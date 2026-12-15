@@ -182,19 +182,19 @@ function decodeGlbJson(glb: Uint8Array): any {
   obcMesh.name = 'PatchedPbrBox';
   scene.add(obcMesh);
 
-  const toonMesh = new THREE.Mesh(
+  const matcapMesh = new THREE.Mesh(
     new THREE.SphereGeometry(0.5, 12, 8),
-    new THREE.MeshToonMaterial({color: 0x33aaee}),
+    new THREE.MeshMatcapMaterial(),
   );
-  toonMesh.name = 'ToonSphere';
-  scene.add(toonMesh);
+  matcapMesh.name = 'MatcapSphere';
+  scene.add(matcapMesh);
 
-  const normalMesh = new THREE.Mesh(
+  const depthMesh = new THREE.Mesh(
     new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshNormalMaterial(),
+    new THREE.MeshDepthMaterial(),
   );
-  normalMesh.name = 'NormalBox';
-  scene.add(normalMesh);
+  depthMesh.name = 'DepthBox';
+  scene.add(depthMesh);
 
   const rectLight = new THREE.RectAreaLight(0xffffff, 5, 2, 1);
   rectLight.name = 'StudioPanel';
@@ -237,8 +237,8 @@ function decodeGlbJson(glb: Uint8Array): any {
 
   assert(has(directAudit, 'TL112', 'ShaderMaterial', 'CustomShaderBox'), 'TL112 flags ShaderMaterial');
   assert(has(directAudit, 'TL112', 'Material.onBeforeCompile', 'PatchedPbrBox'), 'TL112 flags custom onBeforeCompile');
-  assert(has(directAudit, 'TL113', 'MeshToonMaterial', 'ToonSphere'), 'TL113 flags MeshToonMaterial');
-  assert(has(directAudit, 'TL113', 'MeshNormalMaterial', 'NormalBox'), 'TL113 flags MeshNormalMaterial');
+  assert(has(directAudit, 'TL113', 'MeshMatcapMaterial', 'MatcapSphere'), 'TL113 flags MeshMatcapMaterial');
+  assert(has(directAudit, 'TL113', 'MeshDepthMaterial', 'DepthBox'), 'TL113 flags MeshDepthMaterial');
   assert(has(directAudit, 'TL114', 'RectAreaLight', 'StudioPanel'), 'TL114 flags RectAreaLight');
   assert(has(directAudit, 'TL114', 'Data3DTexture', 'VolBox'), 'TL114 flags Data3DTexture');
   assert(has(directAudit, 'TL114', 'CubeTexture', 'CubeTexBox'), 'TL114 flags CubeTexture');

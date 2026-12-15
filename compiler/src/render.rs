@@ -487,6 +487,8 @@ fn shade_pbr_ext(
             node_index: None,
             shadow: None,
             decay: None,
+            rect_width: None,
+            rect_height: None,
         },
         Light3D {
             light_type: "directional".to_string(),
@@ -501,6 +503,8 @@ fn shade_pbr_ext(
             node_index: None,
             shadow: None,
             decay: None,
+            rect_width: None,
+            rect_height: None,
         },
     ];
     let active_lights: &[Light3D] = if lights.is_empty() { &default_lights } else { lights };
@@ -2087,7 +2091,7 @@ fn render_viewport_impl(
                                                 + b2 * ctri[2].color[2],
                                         ];
                                         let mut pixel_mat;
-                                        let active_mat = if let Some(tg) =
+                                        let active_mat_pair = if let Some(tg) =
                                             tsl_opt.filter(|_| has_tsl_frag)
                                         {
                                             let lp_interp = [
@@ -2131,6 +2135,7 @@ fn render_viewport_impl(
                                                 time: time_sec,
                                                 uniform_overrides: None,
                                             };
+                                            let mut tsl_wrote_color = false;
                                             let ev =
                                                 crate::tsl::evaluate_tsl_graph(tg, &fctx, false);
                                             pixel_mat = mat.clone();
@@ -2138,6 +2143,7 @@ fn render_viewport_impl(
                                                 pixel_mat.base_color[0] = col[0];
                                                 pixel_mat.base_color[1] = col[1];
                                                 pixel_mat.base_color[2] = col[2];
+                                                tsl_wrote_color = true;
                                             }
                                             if let Some(opac) = ev.opacity {
                                                 pixel_mat.base_color[3] = opac;
@@ -2159,10 +2165,12 @@ fn render_viewport_impl(
                                                     n[2] + (bn[2] - n[2]) * ns,
                                                 ]);
                                             }
-                                            &pixel_mat
+                                            (Some(&pixel_mat), tsl_wrote_color)
                                         } else {
-                                            mat
+                                            (None, false)
                                         };
+                                        let active_mat = active_mat_pair.0.unwrap_or(mat);
+                                        let tsl_wrote_color = active_mat_pair.1;
                                         shade_pbr_ext(
                                             wp,
                                             n,
@@ -2173,7 +2181,7 @@ fn render_viewport_impl(
                                             metal_scale,
                                             ao_factor,
                                             emissive_add,
-                                            Some(vc_interp),
+                                            if tsl_wrote_color { None } else { Some(vc_interp) },
                                             &scene.lights,
                                             scene_exposure,
                                         )

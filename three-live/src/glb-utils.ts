@@ -296,6 +296,7 @@ export interface LightGpu {
   outerConeAngle?: number;
   nodeIndex?: number;
   shadow?: LightShadowGpu;
+  rectAreaLight?: {width: number; height: number};
   worldSpace?: boolean;
 }
 
@@ -526,6 +527,7 @@ export function extractKhrLights(
     wm?: Float32Array,
     nShadow?: LightShadowGpu,
     nName?: string,
+    nodeIndex?: number,
   ) => {
     const t = rl.type;
     const type =
@@ -542,6 +544,7 @@ export function extractKhrLights(
       intensity: rl.intensity ?? 1,
     };
     if (name) out.name = name;
+    if (nodeIndex !== undefined) out.nodeIndex = nodeIndex;
     if (wm) out.position = [wm[12], wm[13], wm[14]];
     if (type === 'directional' && wm) {
       out.direction = [zx / zl, zy / zl, zz / zl];
@@ -554,6 +557,19 @@ export function extractKhrLights(
       out.range = rl.range;
     }
     if (shadow) out.shadow = shadow;
+    const ra = rl.extras?.rectAreaLight;
+    if (
+      ra &&
+      typeof ra === 'object' &&
+      typeof ra.width === 'number' &&
+      Number.isFinite(ra.width) &&
+      ra.width > 0 &&
+      typeof ra.height === 'number' &&
+      Number.isFinite(ra.height) &&
+      ra.height > 0
+    ) {
+      out.rectAreaLight = {width: ra.width, height: ra.height};
+    }
     lights.push(out);
   };
   // tslint:disable-next-line:no-any
@@ -561,7 +577,7 @@ export function extractKhrLights(
     const li = nd?.extensions?.KHR_lights_punctual?.light;
     if (typeof li === 'number' && rawLights[li]) {
       seen.add(li);
-      pushKhr(rawLights[li], nodeWorldMatrices[ni], nd.extras?.shadow, nd.name);
+      pushKhr(rawLights[li], nodeWorldMatrices[ni], nd.extras?.shadow, nd.name, ni);
     }
   });
   // tslint:disable-next-line:no-any

@@ -448,6 +448,11 @@ export function patchThreeMaterialShaderWithTsl(
   const hasFrag = graph.fragmentReachable.some((r) => r === 1);
 
   let vs = `${uniformDecls}\n${varyings}\n${shader.vertexShader}`;
+  const basicGuardedNormal =
+    /#if[^\n]*\n\s*#include <beginnormal_vertex>/.test(vs);
+  const objNormalInit = basicGuardedNormal
+    ? `vec3 _tslObjN = normal;\n#if defined(USE_ENVMAP) || defined(USE_SKINNING)\n  _tslObjN = objectNormal;\n#endif`
+    : `vec3 _tslObjN = objectNormal;`;
 
   if (graph.usesVertexPosition && graph.outputs.position !== undefined) {
     const vHelpers = emitGlslHelpers(
@@ -461,6 +466,9 @@ vec3 _tslPW=(_m*vec4(_tslPL,1.0)).xyz,_rn=_nm*_tslNL,_tslNW=length(_rn)>1e-5?nor
 ${vBody}
 return _t${graph.outputs.position};}`;
     vs = vs.replace('void main() {', `${posFn}\nvoid main() {`);
+    const assignObjNormal = basicGuardedNormal
+      ? `#if defined(USE_ENVMAP) || defined(USE_SKINNING)\n  objectNormal = _tslNewN;\n  transformedNormal = normalMatrix * objectNormal;\n  #ifdef FLIP_SIDED\n    transformedNormal = -transformedNormal;\n  #endif\n#endif`
+      : `objectNormal = _tslNewN;\n  transformedNormal = normalMatrix * objectNormal;\n  #ifdef FLIP_SIDED\n    transformedNormal = -transformedNormal;\n  #endif`;
     vs = vs.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -480,7 +488,8 @@ return _t${graph.outputs.position};}`;
   #endif
   mat3 _tslNM = mat3(_tslM);
   vec3 _tslBaseP = transformed;
-  vec3 _tslBaseN = objectNormal;
+  ${objNormalInit}
+  vec3 _tslBaseN = _tslObjN;
   vec3 _tslNewP = _tslEvalPos(_tslBaseP, _tslBaseN, _tslVtxUV, _tslVtxVC, _tslInstF, _tslM, _tslNM);
   vec3 _tslNewN = _tslBaseN;
   if (length(_tslBaseN) > 1e-4) {
@@ -494,11 +503,7 @@ return _t${graph.outputs.position};}`;
     if (length(_cn) > 1e-10) _tslNewN = normalize(_cn);
   }
   transformed = _tslNewP;
-  objectNormal = _tslNewN;
-  transformedNormal = normalMatrix * objectNormal;
-  #ifdef FLIP_SIDED
-    transformedNormal = -transformedNormal;
-  #endif
+  ${assignObjNormal}
   vTslLP = _tslNewP;
   vTslLN = _tslNewN;
   vTslUV = _tslVtxUV;
@@ -510,8 +515,9 @@ return _t${graph.outputs.position};}`;
     vs = vs.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
+${objNormalInit}
 vTslLP = transformed;
-vTslLN = objectNormal;
+vTslLN = _tslObjN;
 vTslUV = uv;
 vTslVC = vec4(1.0);
 #ifdef USE_COLOR_ALPHA
@@ -535,7 +541,7 @@ vTslII = 0.0;
     _tslWM = modelMatrix * instanceMatrix;
   #endif
   vTslPW = (_tslWM * vec4(transformed, 1.0)).xyz;
-  vec3 _tslWN = mat3(_tslWM) * objectNormal;
+  vec3 _tslWN = mat3(_tslWM) * vTslLN;
   vTslNW = length(_tslWN) > 1e-5 ? normalize(_tslWN) : vec3(0.0, 1.0, 0.0);
 }`,
   );
@@ -556,7 +562,7 @@ vTslII = 0.0;
     const evalAssigns: string[] = [];
     if (graph.outputs.color !== undefined) {
       evalAssigns.push(
-        `diffuseColor.rgb = max(_t${graph.outputs.color}, vec3(0.0)) * vTslVC.rgb;`,
+        `diffuseColor.rgb = max(_t${graph.outputs.color}, vec3(0.0));`,
       );
     }
     if (graph.outputs.opacity !== undefined) {

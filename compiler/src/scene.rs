@@ -495,6 +495,12 @@ pub struct Light3D {
     /// Optional distance decay exponent (`0..4`; `None` uses default quadratic falloff).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decay: Option<f32>,
+    /// Optional `RectAreaLight` panel width (`extras.rectAreaLight.width`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect_width: Option<f32>,
+    /// Optional `RectAreaLight` panel height (`extras.rectAreaLight.height`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect_height: Option<f32>,
 }
 
 impl Default for Light3D {
@@ -512,6 +518,8 @@ impl Default for Light3D {
             node_index: None,
             shadow: None,
             decay: None,
+            rect_width: None,
+            rect_height: None,
         }
     }
 }

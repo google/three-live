@@ -42,6 +42,7 @@ import {
   mat4FromRotationTranslationScale,
   mat4Invert,
   mat4Multiply,
+  resolveNodeWorldMatrices,
 } from './math';
 import {getSharedRegistry} from './plugin';
 import {encodeRgbaToPngDataUri} from './png-encode';
@@ -396,6 +397,8 @@ export interface USDALightData {
   innerConeAngle?: number;
   outerConeAngle?: number;
   shadow?: LightShadowGpu;
+  rectAreaLight?: {width: number; height: number};
+  orientation?: [number, number, number, number];
 }
 
 export interface ZipEntry {
@@ -656,6 +659,8 @@ export interface ConvertAnimOptions {
   diagnosticsOut?: LoweringDiagnostic[];
   /** Optional GLB attribute quantization mode (`'none'` default, or `'quantize'` for `KHR_mesh_quantization`). */
   compress?: 'none' | 'quantize';
+  /** When `true`, also emits an unlit emissive quad panel for each `THREE.RectAreaLight`. */
+  rectAreaEmitPanel?: boolean;
   /**
    * Output portability preset (default `'portable'`). Under `'portable'`,
    * external glTF 2.0 viewers receive standard fallbacks (such as scale-0
@@ -684,12 +689,38 @@ export function getLastConversionDiagnostics(): LoweringDiagnostic[] {
 }
 
 const NON_PBR_MATERIAL_TYPES = new Set([
-  'MeshToonMaterial',
   'MeshMatcapMaterial',
-  'MeshNormalMaterial',
   'MeshDepthMaterial',
   'MeshDistanceMaterial',
 ]);
+
+const KTX2_MAGIC = [
+  0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+];
+
+function extractKtx2Info(
+  // tslint:disable-next-line:no-any
+  tex: any,
+): {bytes: Uint8Array; width: number; height: number} | null {
+  if (!tex || typeof tex !== 'object') return null;
+  const rawSrc = tex.userData?.ktx2Bytes ?? tex.image?.data;
+  let bytes: Uint8Array | null = null;
+  if (rawSrc instanceof Uint8Array) {
+    bytes = rawSrc;
+  } else if (ArrayBuffer.isView(rawSrc)) {
+    bytes = new Uint8Array(rawSrc.buffer, rawSrc.byteOffset, rawSrc.byteLength);
+  } else if (rawSrc instanceof ArrayBuffer) {
+    bytes = new Uint8Array(rawSrc);
+  }
+  if (!bytes || bytes.byteLength < 80) return null;
+  for (let i = 0; i < 12; i++) {
+    if (bytes[i] !== KTX2_MAGIC[i]) return null;
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = dv.getUint32(20, true);
+  const height = dv.getUint32(24, true);
+  return {bytes, width, height};
+}
 
 const UNSUPPORTED_TEXTURE_FLAGS: ReadonlyArray<[string, string]> = [
   ['isData3DTexture', 'Data3DTexture'],
@@ -825,6 +856,32 @@ export function auditSceneForLowering(
 
   const visited = new Set<object>();
   const seenAuditSkins = new Set<unknown>();
+  // Pre-count directional/punctual lights so MeshToonMaterial can emit a multi-light TL113 note.
+  let sceneLightCount = 0;
+  {
+    const lVisited = new Set<object>();
+    const lStack: any[] = [scene];
+    while (lStack.length > 0) {
+      const o = lStack.pop();
+      if (!o || typeof o !== 'object' || lVisited.has(o)) continue;
+      lVisited.add(o);
+      if (
+        o.isDirectionalLight ||
+        o.isPointLight ||
+        o.isSpotLight ||
+        o.isRectAreaLight ||
+        o.type === 'DirectionalLight' ||
+        o.type === 'PointLight' ||
+        o.type === 'SpotLight' ||
+        o.type === 'RectAreaLight'
+      ) {
+        sceneLightCount++;
+      }
+      if (Array.isArray(o.children)) {
+        for (let i = 0; i < o.children.length; i++) lStack.push(o.children[i]);
+      }
+    }
+  }
   const stack: any[] = [scene];
   while (stack.length > 0) {
     const obj = stack.pop();
@@ -838,8 +895,8 @@ export function auditSceneForLowering(
         severity: 'warning',
         symbol: 'RectAreaLight',
         nodeName,
-        message: `RectAreaLight${nodeName ? ` '${nodeName}'` : ''} has no glTF KHR_lights_punctual or USDZ equivalent.`,
-        hint: 'Use PointLight or SpotLight paired with an emissive MeshStandardMaterial panel.',
+        message: `RectAreaLight${nodeName ? ` '${nodeName}'` : ''} is approximated as a flux-matched KHR_lights_punctual spot light in glTF and exported as a native RectLight in USDZ.`,
+        hint: 'Set light.userData.emitPanel = true (or options.rectAreaEmitPanel) to also emit a visible emissive panel.',
       });
     }
     if (obj.isSkinnedMesh || obj.type === 'SkinnedMesh') {
@@ -980,6 +1037,44 @@ export function auditSceneForLowering(
           message: `Custom material.onBeforeCompile hook${nodeName ? ` on '${nodeName}'` : ''} is WebGL-only and ignored during glTF/USDZ export.`,
           hint: 'Use THREE.TSL node materials instead of patching WebGL shader chunks.',
         });
+      } else if (m.isMeshToonMaterial || mType === 'MeshToonMaterial') {
+        const gmData = m.gradientMap?.image?.data;
+        const gmW = Math.floor(Number(m.gradientMap?.image?.width ?? 0));
+        const gmH = Math.floor(Number(m.gradientMap?.image?.height ?? 1));
+        const gmPx = gmW > 0 && gmH > 0 ? gmW * gmH : 0;
+        const gmFmt = Number(m.gradientMap?.format ?? 0);
+        const gmCh =
+          gmFmt === 1028 || gmFmt === 1021 || gmFmt === 1024 || (gmPx > 0 && gmData?.length === gmPx)
+            ? 1
+            : gmFmt === 1030 || gmFmt === 1025 || (gmPx > 0 && gmData?.length === gmPx * 2)
+              ? 2
+              : gmFmt === 1022 || (gmPx > 0 && gmData?.length === gmPx * 3)
+                ? 3
+                : 4;
+        let hasMultiColorGrad = false;
+        if (gmData && gmCh >= 3 && gmData.length >= gmCh) {
+          const isFloat =
+            gmData instanceof Float32Array || gmData instanceof Float64Array;
+          const eps = isFloat ? 0.03 : 8;
+          for (let gi = 0; gi + 2 < gmData.length; gi += gmCh) {
+            const dr = Math.abs(gmData[gi] - gmData[gi + 1]);
+            const dg = Math.abs(gmData[gi + 1] - gmData[gi + 2]);
+            if (dr > eps || dg > eps) {
+              hasMultiColorGrad = true;
+              break;
+            }
+          }
+        }
+        if (hasMultiColorGrad || sceneLightCount > 1) {
+          push({
+            code: 'TL113',
+            severity: 'warning',
+            symbol: 'MeshToonMaterial',
+            nodeName,
+            message: `MeshToonMaterial${nodeName ? ` on '${nodeName}'` : ''} lowered to quantized TSL band shading (single key light; custom multi-color gradientMap/multi-light approximated).`,
+            hint: 'Use THREE.TSL for custom multi-color ramp shading or multi-light cel shaders.',
+          });
+        }
       } else if (NON_PBR_MATERIAL_TYPES.has(mType)) {
         push({
           code: 'TL113',
@@ -996,13 +1091,16 @@ export function auditSceneForLowering(
         if (!tex || typeof tex !== 'object') continue;
         for (const [flag, sym] of UNSUPPORTED_TEXTURE_FLAGS) {
           if (tex[flag] || tex.type === sym) {
+            if (flag === 'isCompressedTexture' && extractKtx2Info(tex)) {
+              continue;
+            }
             push({
               code: 'TL114',
               severity: 'warning',
               symbol: sym,
               nodeName,
               message: `${sym} on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} cannot be embedded in standard glTF/USDZ.`,
-              hint: 'Use 2D THREE.DataTexture, THREE.CanvasTexture, or THREE.ProceduralTextures.',
+              hint: 'Use 2D THREE.DataTexture, THREE.CanvasTexture, THREE.ProceduralTextures, or KTX2 bytes in CompressedTexture.',
             });
           }
         }
@@ -1406,7 +1504,40 @@ function serializeScene(
   const rawImageCache = new Map<unknown, Map<string, number>>();
   let rawImageBytes = 0;
   const samplers: Array<Record<string, number>> = [];
-  const textures: Array<{sampler: number; source: number}> = [];
+  const textures: Array<Record<string, unknown>> = [];
+  const ktx2ImageLookup = new Map<string, Array<{bytes: Uint8Array; imgIdx: number}>>();
+  // Pre-scan first DirectionalLight world direction for MeshToonMaterial TSL preset lowering.
+  let primaryLightDir: [number, number, number] = [0.5, 0.8, 0.4];
+  {
+    const dirSeen = new Set<object>();
+    const dirStack: any[] = [scene];
+    while (dirStack.length > 0) {
+      const o = dirStack.pop();
+      if (!o || typeof o !== 'object' || dirSeen.has(o)) continue;
+      dirSeen.add(o);
+      if (o.isDirectionalLight || o.type === 'DirectionalLight') {
+        const me = o.matrixWorld?.elements;
+        const px = finUsd(me ? me[12] : o.position?.x, 0.5);
+        const py = finUsd(me ? me[13] : o.position?.y, 0.8);
+        const pz = finUsd(me ? me[14] : o.position?.z, 0.4);
+        const te = o.target?.parent ? o.target?.matrixWorld?.elements : undefined;
+        const tx = finUsd(te ? te[12] : o.target?.position?.x, 0);
+        const ty = finUsd(te ? te[13] : o.target?.position?.y, 0);
+        const tz = finUsd(te ? te[14] : o.target?.position?.z, 0);
+        const dx = px - tx;
+        const dy = py - ty;
+        const dz = pz - tz;
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-6) {
+          primaryLightDir = [dx / len, dy / len, dz / len];
+        }
+        break;
+      }
+      if (Array.isArray(o.children)) {
+        for (let i = o.children.length - 1; i >= 0; i--) dirStack.push(o.children[i]);
+      }
+    }
+  }
   const imageLookup = new Map<string, number>();
   const samplerLookup = new Map<string, number>();
   const textureLookup = new Map<string, number>();
@@ -1470,6 +1601,240 @@ function serializeScene(
       xf: unknown = t,
     ): Record<string, unknown> | undefined => {
       if (!t) return undefined;
+      // KTX2 CompressedTexture pass-through (`KHR_texture_basisu` + optional PNG fallback)
+      const ktxInfo = typeof t === 'object' ? extractKtx2Info(t) : null;
+      if (ktxInfo) {
+        const maxDim = securityLimits.maxTextureDimension;
+        const maxKtxBytes = securityLimits.maxKtx2TextureBytes;
+        if (ktxInfo.bytes.byteLength > maxKtxBytes) {
+          throw new Error(
+            `KTX2 texture size (${ktxInfo.bytes.byteLength} bytes) exceeds maxKtx2TextureBytes (${maxKtxBytes} bytes)`,
+          );
+        }
+        if (
+          ktxInfo.width <= 0 ||
+          ktxInfo.height <= 0 ||
+          ktxInfo.width > maxDim ||
+          ktxInfo.height > maxDim
+        ) {
+          throw new Error(
+            `KTX2 texture dimensions (${ktxInfo.width}x${ktxInfo.height}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
+          );
+        }
+        // Content-addressed deduplication by (byteLength, FNV-1a hash) + byte equality
+        let kh = 0x811c9dc5;
+        const kb = ktxInfo.bytes;
+        const step = Math.max(1, Math.floor(kb.byteLength / 1024));
+        for (let i = 0; i < kb.byteLength; i += step) {
+          kh = Math.imul(kh ^ kb[i]!, 0x01000193) >>> 0;
+        }
+        const ktxHashKey = `${kb.byteLength}:${kh}`;
+        let ktxImgIdx: number | undefined;
+        const ktxBucket = ktx2ImageLookup.get(ktxHashKey);
+        if (ktxBucket) {
+          for (const entry of ktxBucket) {
+            if (entry.bytes.byteLength === kb.byteLength) {
+              let eq = true;
+              for (let i = 0; i < kb.byteLength; i++) {
+                if (entry.bytes[i] !== kb[i]) {
+                  eq = false;
+                  break;
+                }
+              }
+              if (eq) {
+                ktxImgIdx = entry.imgIdx;
+                break;
+              }
+            }
+          }
+        }
+        if (ktxImgIdx === undefined) {
+          if (images.length >= securityLimits.maxTextures) {
+            throw new Error(
+              `Scene exceeds SECURITY_3D_MAX_TEXTURES (${securityLimits.maxTextures})`,
+            );
+          }
+          if (rawImageBytes + kb.byteLength > securityLimits.maxHeapBytes) {
+            throw new Error(
+              `KTX2 payload (${rawImageBytes + kb.byteLength} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+            );
+          }
+          rawImageBytes += kb.byteLength;
+          const bvIdx = addBufferData(kb, 0);
+          ktxImgIdx = images.length;
+          images.push({bufferView: bvIdx, mimeType: 'image/ktx2'});
+          const nextBucket = ktxBucket ?? [];
+          nextBucket.push({bytes: kb, imgIdx: ktxImgIdx});
+          if (!ktxBucket) ktx2ImageLookup.set(ktxHashKey, nextBucket);
+        }
+        // Optional PNG fallback for universal viewers & USDZ (`fallbackDataUri` or `fallbackRgba`)
+        let fallbackImgIdx: number | undefined;
+        const rawFbUri =
+          typeof t.userData?.fallbackDataUri === 'string'
+            ? t.userData.fallbackDataUri
+            : '';
+        const fbUri = rawFbUri.trim();
+        const fbRgba = t.userData?.fallbackRgba;
+        if (fbUri && /^data:image\/(png|jpeg|jpg|webp)(;|,)/i.test(fbUri)) {
+          const maxUriBytes = Math.max(
+            6 * 1024 * 1024,
+            Math.floor((securityLimits.maxHeapBytes * 3) / 8),
+          );
+          if (rawFbUri.length > maxUriBytes) {
+            throw new Error(
+              `Fallback texture URI length (${rawFbUri.length} bytes) exceeds maximum allowed (${maxUriBytes} bytes)`,
+            );
+          }
+          if (rawFbUri.includes('\0')) {
+            throw new Error('Fallback texture URI contains null byte');
+          }
+          if (/^data:image\/png;base64,/i.test(fbUri)) {
+            const b64Head = fbUri
+              .slice(fbUri.indexOf(',') + 1, fbUri.indexOf(',') + 64)
+              .replace(/\s+/g, '');
+            if (b64Head.length >= 32) {
+              const b64Val = (c: number) =>
+                c >= 65 && c <= 90
+                  ? c - 65
+                  : c >= 97 && c <= 122
+                    ? c - 71
+                    : c >= 48 && c <= 57
+                      ? c + 4
+                      : c === 43
+                        ? 62
+                        : c === 47
+                          ? 63
+                          : 0;
+              const hdr = new Uint8Array(24);
+              let hp = 0;
+              for (let bi = 0; bi + 3 < 32 && hp < 24; bi += 4) {
+                const v =
+                  (b64Val(b64Head.charCodeAt(bi)) << 18) |
+                  (b64Val(b64Head.charCodeAt(bi + 1)) << 12) |
+                  (b64Val(b64Head.charCodeAt(bi + 2)) << 6) |
+                  b64Val(b64Head.charCodeAt(bi + 3));
+                if (hp < 24) hdr[hp++] = (v >>> 16) & 255;
+                if (hp < 24) hdr[hp++] = (v >>> 8) & 255;
+                if (hp < 24) hdr[hp++] = v & 255;
+              }
+              if (
+                hdr[12] === 0x49 &&
+                hdr[13] === 0x48 &&
+                hdr[14] === 0x44 &&
+                hdr[15] === 0x52
+              ) {
+                const pw =
+                  ((hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19]) >>> 0;
+                const ph =
+                  ((hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23]) >>> 0;
+                if (pw > maxDim || ph > maxDim) {
+                  throw new Error(
+                    `PNG fallback texture dimensions (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
+                  );
+                }
+              }
+            }
+          }
+          let found = imageLookup.get(fbUri);
+          if (found === undefined) {
+            if (images.length >= securityLimits.maxTextures) {
+              throw new Error(
+                `Scene exceeds SECURITY_3D_MAX_TEXTURES (${securityLimits.maxTextures})`,
+              );
+            }
+            const estDecoded = Math.ceil((fbUri.length * 3) / 4);
+            if (rawImageBytes + estDecoded > securityLimits.maxHeapBytes) {
+              throw new Error(
+                `Fallback texture URI payload exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+              );
+            }
+            rawImageBytes += estDecoded;
+            found = images.length;
+            images.push({uri: fbUri});
+            imageLookup.set(fbUri, found);
+          }
+          fallbackImgIdx = found;
+        } else if (fbRgba && typeof fbRgba === 'object' && fbRgba.data) {
+          const fw = Math.floor(Number(fbRgba.width ?? 0));
+          const fh = Math.floor(Number(fbRgba.height ?? 0));
+          if (fw > maxDim || fh > maxDim) {
+            throw new Error(
+              `Fallback RGBA texture dimensions (${fw}x${fh}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
+            );
+          }
+          const needBytes = fw * fh * 4;
+          if (fw > 0 && fh > 0 && fbRgba.data.length >= needBytes) {
+            if (rawImageBytes + needBytes > securityLimits.maxHeapBytes) {
+              throw new Error(
+                `Fallback RGBA payload (${rawImageBytes + needBytes} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+              );
+            }
+            const clampedRgba =
+              fbRgba.data instanceof Uint8Array
+                ? fbRgba.data.subarray(0, needBytes)
+                : Uint8Array.from(
+                    {length: needBytes},
+                    (_, k) => Number(fbRgba.data[k]) & 0xff,
+                  );
+            const pngUri = encodeRgbaToPngDataUri(
+              clampedRgba,
+              fw,
+              fh,
+              false,
+              false,
+              maxDim,
+            ).uri;
+            let found = imageLookup.get(pngUri);
+            if (found === undefined) {
+              if (images.length >= securityLimits.maxTextures) {
+                throw new Error(
+                  `Scene exceeds SECURITY_3D_MAX_TEXTURES (${securityLimits.maxTextures})`,
+                );
+              }
+              rawImageBytes += needBytes;
+              found = images.length;
+              images.push({uri: pngUri});
+              imageLookup.set(pngUri, found);
+            }
+            fallbackImgIdx = found;
+          }
+        }
+        const wraps = xf as {wrapS?: unknown; wrapT?: unknown} | null;
+        const wrapS = glWrap(wraps?.wrapS);
+        const wrapT = glWrap(wraps?.wrapT);
+        const sampKey = `${wrapS},${wrapT}`;
+        let sampIdx = samplerLookup.get(sampKey);
+        if (sampIdx === undefined) {
+          sampIdx = samplers.length;
+          samplers.push({magFilter: 9729, minFilter: 9987, wrapS, wrapT});
+          samplerLookup.set(sampKey, sampIdx);
+        }
+        const texKey = `ktx2|${ktxImgIdx}|${fallbackImgIdx ?? -1}|${sampIdx}`;
+        let texIdx = textureLookup.get(texKey);
+        if (texIdx === undefined) {
+          const maxGltfTex = securityLimits.maxTextures * 4;
+          if (textures.length >= maxGltfTex) {
+            throw new Error(
+              `Scene exceeds ${maxGltfTex} glTF textures (image + wrap pairs)`,
+            );
+          }
+          texIdx = textures.length;
+          textures.push({
+            sampler: sampIdx,
+            ...(fallbackImgIdx !== undefined ? {source: fallbackImgIdx} : {}),
+            extensions: {KHR_texture_basisu: {source: ktxImgIdx}},
+          });
+          textureLookup.set(texKey, texIdx);
+        }
+        nodeExtensionsUsed.add('KHR_texture_basisu');
+        const info: Record<string, unknown> = {index: texIdx};
+        const uvXform = textureTransformOf(xf);
+        if (uvXform) {
+          info.extensions = {KHR_texture_transform: uvXform};
+          nodeExtensionsUsed.add('KHR_texture_transform');
+        }
+        return info;
+      }
       let rawImgIdx: number | undefined;
       const userSourceUri =
         typeof t === 'object' &&
@@ -1968,8 +2333,25 @@ function serializeScene(
     const tslGraph = (
       m as {_serializeTslGraph?: () => Record<string, unknown> | null}
     )._serializeTslGraph?.();
+    let nonPbrUnlit = false;
     if (tslGraph) {
       matExtras.tsl = tslGraph;
+    } else {
+      const loweredNonPbr = getSharedRegistry().tslNonPbrLowerer?.(
+        m,
+        [r, g, b],
+        primaryLightDir,
+      );
+      if (loweredNonPbr) {
+        matExtras.tsl = loweredNonPbr.tslGraph;
+        if (loweredNonPbr.unlit) nonPbrUnlit = true;
+        if (typeof loweredNonPbr.roughness === 'number') {
+          pbr.roughnessFactor = loweredNonPbr.roughness;
+        }
+        if (typeof loweredNonPbr.metalness === 'number') {
+          pbr.metalnessFactor = loweredNonPbr.metalness;
+        }
+      }
     }
     const rawEnvInt = (m as {envMapIntensity?: unknown}).envMapIntensity;
     if (
@@ -2003,6 +2385,10 @@ function serializeScene(
         : [ei, ei, ei];
     }
     const ext: Record<string, unknown> = {};
+    if (nonPbrUnlit) {
+      nodeExtensionsUsed.add('KHR_materials_unlit');
+      ext.KHR_materials_unlit = {};
+    }
     const cc = finUsd(m.clearcoat, 0);
     if (cc > 0) {
       nodeExtensionsUsed.add('KHR_materials_clearcoat');
@@ -2191,6 +2577,10 @@ function serializeScene(
     innerAngle: number;
     range: number;
     shadowSpec?: LightShadowGpu;
+    isRectArea?: boolean;
+    rectWidth?: number;
+    rectHeight?: number;
+    rectIntensity?: number;
   }> = [];
 
   // Normalize both real Three.js r161 PascalCase light types ('DirectionalLight')
@@ -2198,10 +2588,10 @@ function serializeScene(
   // tslint:disable-next-line:no-any
   const normalizeLightType = (lightObj: any): string => {
     if (lightObj.isDirectionalLight) return 'directional';
-    if (lightObj.isSpotLight) return 'spot';
+    if (lightObj.isSpotLight || lightObj.isRectAreaLight) return 'spot';
     if (lightObj.isPointLight) return 'point';
     if (lightObj.isHemisphereLight) return 'hemisphere';
-    if (lightObj.isAmbientLight || lightObj.isRectAreaLight) return 'ambient';
+    if (lightObj.isAmbientLight) return 'ambient';
     const raw = typeof lightObj.type === 'string' ? lightObj.type : '';
     switch (raw) {
       case 'DirectionalLight':
@@ -2209,6 +2599,7 @@ function serializeScene(
         return 'directional';
       case 'SpotLight':
       case 'spot':
+      case 'RectAreaLight':
         return 'spot';
       case 'PointLight':
       case 'point':
@@ -2218,7 +2609,6 @@ function serializeScene(
         return 'hemisphere';
       case 'AmbientLight':
       case 'ambient':
-      case 'RectAreaLight':
         return 'ambient';
       default:
         return raw || 'ambient';
@@ -2381,6 +2771,11 @@ function serializeScene(
     }
 
     if (isLightObj) {
+      const isRectArea = Boolean(
+        anyObj.isRectAreaLight || anyObj.type === 'RectAreaLight',
+      );
+      const rectWidth = isRectArea ? Math.max(1e-3, finUsd(anyObj.width, 10)) : 0;
+      const rectHeight = isRectArea ? Math.max(1e-3, finUsd(anyObj.height, 10)) : 0;
       const me = anyObj.matrixWorld?.elements;
       const wpx = finUsd(me ? me[12] : obj.position?.x, 0);
       const wpy = finUsd(me ? me[13] : obj.position?.y, 0);
@@ -2394,15 +2789,19 @@ function serializeScene(
       const dy = ty - wpy;
       const dz = tz - wpz;
       const dLen = Math.hypot(dx, dy, dz);
-      const outerAngle = Math.max(
-        0.01,
-        Math.min(Math.PI / 2, finUsd(anyObj.angle, Math.PI / 3)),
-      );
+      const outerAngle = isRectArea
+        ? 0.48 * Math.PI
+        : Math.max(
+            0.01,
+            Math.min(Math.PI / 2, finUsd(anyObj.angle, Math.PI / 3)),
+          );
       const pen = Math.max(0, Math.min(1, finUsd(anyObj.penumbra, 0)));
-      const innerAngle = Math.min(
-        Math.max(0, outerAngle * (1 - pen)),
-        Math.max(0, outerAngle - 1e-4),
-      );
+      const innerAngle = isRectArea
+        ? 0.25 * Math.PI
+        : Math.min(
+            Math.max(0, outerAngle * (1 - pen)),
+            Math.max(0, outerAngle - 1e-4),
+          );
       const range = Math.max(0, finUsd(anyObj.distance, 0));
       const lightType = normalizeLightType(anyObj);
       const isPunctual =
@@ -2447,8 +2846,17 @@ function serializeScene(
         Math.max(0, Math.min(1, finUsd(anyObj.color?.g, 1))),
         Math.max(0, Math.min(1, finUsd(anyObj.color?.b, 1))),
       ];
-      const lightIntensity = Math.max(0, finUsd(anyObj.intensity, 1));
+      const rawIntensity = Math.max(0, finUsd(anyObj.intensity, 1));
+      const lightIntensity = isRectArea
+        ? Math.min(1e6, rawIntensity * rectWidth * rectHeight * Math.PI)
+        : rawIntensity;
+      // For RectAreaLight, local -Z in world space is -(column 2 of matrixWorld)
+      const raDirX = me ? -me[8] : 0;
+      const raDirY = me ? -me[9] : 0;
+      const raDirZ = me ? -me[10] : -1;
+      const raDirLen = Math.hypot(raDirX, raDirY, raDirZ) || 1;
       lights.push({
+        ...(obj.name ? {name: obj.name} : {}),
         type: lightType,
         color: lightColor,
         intensity: lightIntensity,
@@ -2463,8 +2871,11 @@ function serializeScene(
             }
           : lightType === 'spot'
             ? {
-                direction:
-                  dLen > 1e-6 ? [dx / dLen, dy / dLen, dz / dLen] : [0, -1, 0],
+                direction: isRectArea
+                  ? [raDirX / raDirLen, raDirY / raDirLen, raDirZ / raDirLen]
+                  : dLen > 1e-6
+                    ? [dx / dLen, dy / dLen, dz / dLen]
+                    : [0, -1, 0],
                 outerConeAngle: outerAngle,
                 innerConeAngle: innerAngle,
                 range,
@@ -2482,6 +2893,7 @@ function serializeScene(
                 : {}),
         ...(isPunctual ? {nodeIndex: nodes.length} : {}),
         ...(shadowSpec ? {shadow: shadowSpec} : {}),
+        ...(isRectArea ? {rectAreaLight: {width: rectWidth, height: rectHeight}} : {}),
       });
       if (isPunctual) {
         pendingKhrLights.push({
@@ -2502,7 +2914,80 @@ function serializeScene(
           innerAngle,
           range,
           shadowSpec,
+          ...(isRectArea
+            ? {
+                isRectArea: true,
+                rectWidth,
+                rectHeight,
+                rectIntensity: lightIntensity,
+              }
+            : {}),
         });
+      }
+      // Optional emissive unlit quad panel for RectAreaLight (`options.rectAreaEmitPanel` or `light.userData.emitPanel`)
+      if (
+        isRectArea &&
+        (options?.rectAreaEmitPanel === true || obj.userData?.emitPanel === true)
+      ) {
+        if (++totalMeshes > securityLimits.maxMeshes) {
+          throw new Error(
+            `Scene exceeds maximum allowed meshes (${totalMeshes}/${securityLimits.maxMeshes})`,
+          );
+        }
+        if ((totalVertices += 4) > securityLimits.maxVertices) {
+          throw new Error(
+            `Scene exceeds maximum allowed vertices (${totalVertices}/${securityLimits.maxVertices})`,
+          );
+        }
+        if ((totalIndices += 6) > securityLimits.maxIndices) {
+          throw new Error(
+            `Scene exceeds maximum allowed indices (${totalIndices}/${securityLimits.maxIndices})`,
+          );
+        }
+        const hw = rectWidth * 0.5;
+        const hh = rectHeight * 0.5;
+        const pPos = new Float32Array([
+          -hw, -hh, 0,
+           hw, -hh, 0,
+           hw,  hh, 0,
+          -hw,  hh, 0,
+        ]);
+        const pNorm = new Float32Array([
+          0, 0, -1,
+          0, 0, -1,
+          0, 0, -1,
+          0, 0, -1,
+        ]);
+        const pIdx = new Uint16Array([0, 2, 1, 0, 3, 2]);
+        const pMatIdx = materials.length;
+        materials.push({
+          name: `${obj.name || 'RectAreaLight'}_PanelMat`,
+          pbrMetallicRoughness: {
+            baseColorFactor: [lightColor[0], lightColor[1], lightColor[2], 1],
+            metallicFactor: 0,
+            roughnessFactor: 1,
+          },
+          emissiveFactor: [lightColor[0], lightColor[1], lightColor[2]],
+          doubleSided: true,
+          extensions: {KHR_materials_unlit: {}},
+        });
+        materialObjects.push(null);
+        nodeExtensionsUsed.add('KHR_materials_unlit');
+        const pMeshIdx = meshes.length;
+        meshes.push({
+          name: `${obj.name || 'RectAreaLight'}_Panel`,
+          primitives: [
+            {
+              attributes: {
+                POSITION: addAccessor(pPos, 'VEC3', 34962, 5126, 4, [-hw, -hh, 0], [hw, hh, 0]),
+                NORMAL: addAccessor(pNorm, 'VEC3', 34962, 5126, 4),
+              },
+              indices: addAccessor(pIdx, 'SCALAR', 34963, 5123, 6),
+              material: pMatIdx,
+            },
+          ],
+        });
+        node.mesh = pMeshIdx;
       }
     }
 
@@ -2986,6 +3471,7 @@ function serializeScene(
           );
           return sharedColorAcc;
         };
+        let normalFallbackColorAcc: number | null = null;
         const buildPrimAttributes = (
           matRef: Material | null | undefined,
         ): Record<string, number> => {
@@ -3009,6 +3495,28 @@ function serializeScene(
             ) {
               attrs.COLOR_0 = ensureColorAcc();
             }
+          } else if (
+            options?.portability !== 'three-live' &&
+            matRef &&
+            ((matRef as any).isMeshNormalMaterial ||
+              (matRef as any).type === 'MeshNormalMaterial') &&
+            attrs.NORMAL !== undefined &&
+            geo.attributes.normal?.array !== undefined
+          ) {
+            if (normalFallbackColorAcc === null) {
+              const nArr = sanitizeF32(geo.attributes.normal.array, vertexCount, 3);
+              const nc = new Float32Array(vertexCount * 3);
+              for (let vi = 0; vi < vertexCount; vi++) {
+                const b = vi * 3;
+                const nx = nArr[b]!, ny = nArr[b + 1]!, nz = nArr[b + 2]!;
+                const len = Math.hypot(nx, ny, nz) || 1;
+                nc[b] = (nx / len) * 0.5 + 0.5;
+                nc[b + 1] = (ny / len) * 0.5 + 0.5;
+                nc[b + 2] = (nz / len) * 0.5 + 0.5;
+              }
+              normalFallbackColorAcc = addAccessor(nc, 'VEC3', 34962, 5126, vertexCount);
+            }
+            attrs.COLOR_0 = normalFallbackColorAcc;
           }
           return attrs;
         };
@@ -3363,6 +3871,11 @@ function serializeScene(
     for (const p of pendingKhrLights) {
       const khrIdx = khrLights.length;
       const pAny = p.obj as any;
+      const khrExtras: Record<string, unknown> = {};
+      if (p.shadowSpec) khrExtras.shadow = p.shadowSpec;
+      if (p.isRectArea && p.rectWidth && p.rectHeight) {
+        khrExtras.rectAreaLight = {width: p.rectWidth, height: p.rectHeight};
+      }
       khrLights.push({
         name: p.obj.name || `Light_${khrIdx}`,
         type: p.lightType,
@@ -3371,7 +3884,10 @@ function serializeScene(
           Math.max(0, Math.min(1, finUsd(pAny.color?.g, 1))),
           Math.max(0, Math.min(1, finUsd(pAny.color?.b, 1))),
         ],
-        intensity: Math.max(0, finUsd(pAny.intensity, 1)),
+        intensity:
+          p.rectIntensity !== undefined
+            ? p.rectIntensity
+            : Math.max(0, finUsd(pAny.intensity, 1)),
         ...(p.range > 0 && (p.lightType === 'point' || p.lightType === 'spot')
           ? {range: p.range}
           : {}),
@@ -3383,7 +3899,7 @@ function serializeScene(
               },
             }
           : {}),
-        ...(p.shadowSpec ? {extras: {shadow: p.shadowSpec}} : {}),
+        ...(Object.keys(khrExtras).length > 0 ? {extras: khrExtras} : {}),
       });
       khrLightObjects.push(p.obj);
       p.node.extensions = {
@@ -3391,7 +3907,9 @@ function serializeScene(
         KHR_lights_punctual: {light: khrIdx},
       };
       nodeExtensionsUsed.add('KHR_lights_punctual');
-      if (p.lightType === 'directional' || p.lightType === 'spot') {
+      // RectAreaLight already aims along its own local -Z (matching KHR_lights_punctual spot);
+      // do not overwrite its quaternion with a target-derived orientation.
+      if (!p.isRectArea && (p.lightType === 'directional' || p.lightType === 'spot')) {
         const rvx = p.dLen > 1e-6 ? p.dx / p.dLen : 0;
         const rvy = p.dLen > 1e-6 ? p.dy / p.dLen : -1;
         const rvz = p.dLen > 1e-6 ? p.dz / p.dLen : 0;
@@ -5324,6 +5842,7 @@ export function extractMeshesFromGLB(
     return out;
   }
 
+  const warnedKtx2Fallback = new Set<number>();
   function resolveTex(
     info: any,
     scale?: [number, number, number, number],
@@ -5333,7 +5852,22 @@ export function extractMeshesFromGLB(
     if (typeof tIdx !== 'number') return undefined;
     const tDef = gltfTextures[tIdx];
     const imgIdx = tDef?.source;
-    if (typeof imgIdx !== 'number' || !gltfImages[imgIdx]) return undefined;
+    if (typeof imgIdx !== 'number' || !gltfImages[imgIdx]) {
+      if (
+        tDef?.extensions?.KHR_texture_basisu !== undefined &&
+        !warnedKtx2Fallback.has(tIdx)
+      ) {
+        warnedKtx2Fallback.add(tIdx);
+        lastConversionDiagnostics.push({
+          code: 'TL114',
+          severity: 'warning',
+          symbol: 'KHR_texture_basisu',
+          message: `Texture ${tIdx} uses KHR_texture_basisu (KTX2) without a PNG/JPEG fallback source; USDZ / RealityKit will omit this texture.`,
+          hint: 'Attach tex.userData.fallbackRgba or tex.userData.fallbackDataUri to embed a portable PNG fallback alongside KTX2.',
+        });
+      }
+      return undefined;
+    }
     let cached = imgCache.get(imgIdx);
     if (cached === undefined) {
       cached = null;
@@ -6876,23 +7410,39 @@ export function extractMeshesFromGLB(
       ? gltf.asset.extras.lights
       : []);
   const shadowLights: USDALightData[] = [];
+  let cachedLightWorldMats: Float32Array[] | null = null;
   for (let li = 0; li < rawGltfLights.length; li++) {
     const l = rawGltfLights[li];
     if (
-      l?.shadow?.cast &&
+      (l?.shadow?.cast || l?.rectAreaLight) &&
       (l.type === 'directional' || l.type === 'spot' || l.type === 'point')
     ) {
+      let orientation: [number, number, number, number] | undefined;
+      if (l.rectAreaLight && Array.isArray(nodes)) {
+        // Recover full world quaternion of the KHR_lights_punctual node so non-square RectLight keeps roll
+        const lNodeIdx =
+          typeof l.nodeIndex === 'number'
+            ? l.nodeIndex
+            : nodes.findIndex((nd: any) => nd?.extensions?.KHR_lights_punctual?.light === li);
+        if (lNodeIdx >= 0 && lNodeIdx < nodes.length) {
+          if (!cachedLightWorldMats) cachedLightWorldMats = resolveNodeWorldMatrices(gltf);
+          const wm = cachedLightWorldMats[lNodeIdx];
+          if (wm) orientation = decomposeMat4ToTRS(wm, 0).r;
+        }
+      }
       shadowLights.push({
-        name: `Light_${li}`,
+        name: l.name || `Light_${li}`,
         type: l.type,
         color: l.color,
         intensity: l.intensity,
-        position: l.position,
+        position: l.position || [0, 5, 5],
         direction: l.direction,
         range: l.range,
         innerConeAngle: l.innerConeAngle,
         outerConeAngle: l.outerConeAngle,
-        shadow: l.shadow,
+        ...(l.shadow ? {shadow: l.shadow} : {}),
+        ...(l.rectAreaLight ? {rectAreaLight: l.rectAreaLight} : {}),
+        ...(orientation ? {orientation} : {}),
       });
     }
   }
@@ -7002,7 +7552,9 @@ export function generateUSDAFromMeshes(
     lights ??
     (meshes as {__usdaShadowLights?: USDALightData[]}).__usdaShadowLights ??
     [];
-  const activeShadowLights = rawShadowLights.filter((l) => l?.shadow?.cast);
+  const activeShadowLights = rawShadowLights.filter(
+    (l) => Boolean(l?.shadow?.cast || l?.rectAreaLight),
+  );
   const materialsMap = new Map<
     string,
     {
@@ -7867,14 +8419,22 @@ interpolation = "vertex"
         usedLightNames,
         sanitizeUsdIdentifier(l.name, `Light_${li}`),
       );
-      const primType =
-        l.type === 'directional'
+      const isRect = Boolean(l.rectAreaLight);
+      const primType = isRect
+        ? 'RectLight'
+        : l.type === 'directional'
           ? 'DistantLight'
           : l.type === 'spot'
             ? 'DiskLight'
             : 'SphereLight';
-      const schemas =
-        l.type === 'spot' ? '["ShapingAPI", "ShadowAPI"]' : '["ShadowAPI"]';
+      const hasShd = Boolean(l.shadow?.cast);
+      const schemas = isRect
+        ? hasShd
+          ? '["ShadowAPI"]'
+          : ''
+        : l.type === 'spot'
+          ? '["ShapingAPI", "ShadowAPI"]'
+          : '["ShadowAPI"]';
       const [cr, cg, cb] = l.color || [1, 1, 1];
       const [px, py, pz] = l.position || [0, 5, 5];
       let dirX = -px;
@@ -7891,7 +8451,7 @@ interpolation = "vertex"
           dirZ = l.direction[2];
         }
       }
-      const [qx, qy, qz, qw] = quatFromMinusZ(dirX, dirY, dirZ);
+      const [qx, qy, qz, qw] = l.orientation ?? quatFromMinusZ(dirX, dirY, dirZ);
       let xformLines = '';
       const xformOps: string[] = [];
       if (
@@ -7912,7 +8472,11 @@ interpolation = "vertex"
         xformLines += `uniform token[] xformOpOrder = [${xformOps.join(', ')}]\n`;
       }
       let shapingLines = '';
-      if (l.type === 'spot') {
+      if (isRect && l.rectAreaLight) {
+        const rw = Math.max(1e-3, finUsd(l.rectAreaLight.width, 1));
+        const rh = Math.max(1e-3, finUsd(l.rectAreaLight.height, 1));
+        shapingLines += `float inputs:width = ${formatNum(rw)}\nfloat inputs:height = ${formatNum(rh)}\n`;
+      } else if (l.type === 'spot') {
         const outerDeg = ((l.outerConeAngle ?? Math.PI / 3) * 180) / Math.PI;
         const innerDeg = ((l.innerConeAngle ?? outerDeg * 0.8) * 180) / Math.PI;
         const softness =
@@ -7922,7 +8486,7 @@ interpolation = "vertex"
         shapingLines = `float inputs:shaping:cone:angle = ${formatNum(outerDeg)}\nfloat inputs:shaping:cone:softness = ${formatNum(softness)}\n`;
       }
       const rawLs = l.shadow?.lightSize;
-      if (typeof rawLs === 'number' && Number.isFinite(rawLs) && rawLs > 0) {
+      if (!isRect && typeof rawLs === 'number' && Number.isFinite(rawLs) && rawLs > 0) {
         if (l.type === 'directional') {
           const angleDeg = Math.max(0.5, Math.min(25, rawLs * 10));
           shapingLines += `float inputs:angle = ${formatNum(angleDeg)}\n`;
@@ -7931,7 +8495,15 @@ interpolation = "vertex"
           shapingLines += `float inputs:radius = ${formatNum(rad)}\n`;
         }
       }
-      usda += `def ${primType} "${lName}" (\nprepend apiSchemas = ${schemas}\n)\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(l.intensity ?? 1)}\nbool inputs:shadow:enable = 1\n${shapingLines}${xformLines}}\n`;
+      const lightHeader = schemas ? ` (\nprepend apiSchemas = ${schemas}\n)` : '';
+      const shadowEnableLine = hasShd ? `bool inputs:shadow:enable = 1\n` : '';
+      // Recover per-area radiance for USD RectLight (since GLB spot multiplied by width*height*PI)
+      const usdIntensity =
+        isRect && l.rectAreaLight
+          ? (l.intensity ?? 1) /
+            Math.max(1e-6, l.rectAreaLight.width * l.rectAreaLight.height * Math.PI)
+          : (l.intensity ?? 1);
+      usda += `def ${primType} "${lName}"${lightHeader}\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(usdIntensity)}\n${shadowEnableLine}${shapingLines}${xformLines}}\n`;
     }
     usda += `}\n`;
   }

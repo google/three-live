@@ -677,7 +677,17 @@ export function hydrateTslGraphToWebGPUMaterial(
     });
 
     if (graph.outputs.color !== undefined && fVals[graph.outputs.color]) {
-      mat.colorNode = TSL.max(fVals[graph.outputs.color], TSL.vec3(0.0, 0.0, 0.0));
+      const colExpr = TSL.max(fVals[graph.outputs.color], TSL.vec3(0.0, 0.0, 0.0));
+      if (sourceMat?.isMeshBasicMaterial && graph.outputs.emissive === undefined) {
+        // KHR_materials_unlit + extras.tsl: render unlit via emissive channel with zero diffuse/IBL
+        mat.colorNode = TSL.vec3(0.0, 0.0, 0.0);
+        mat.emissiveNode = colExpr;
+        mat.roughness = 1.0;
+        mat.metalness = 0.0;
+        mat.envMapIntensity = 0.0;
+      } else {
+        mat.colorNode = colExpr;
+      }
     }
     if (graph.outputs.opacity !== undefined && fVals[graph.outputs.opacity]) {
       mat.transparent = true;

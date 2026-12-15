@@ -301,6 +301,8 @@ public struct XRPunctualLight: Sendable, Equatable {
   public var innerConeAngle: Float
   public var outerConeAngle: Float
   public var shadow: XRShadowSpec?
+  public var rectWidth: Float? = nil
+  public var rectHeight: Float? = nil
 }
 
 /// Receives scene changes produced by an `XRLiveRuntimeSession`. All methods have no-op
@@ -570,6 +572,7 @@ public final class XRLiveRuntimeSession {
   private var animationNames: [String?] = []
   private var animationClipDurations: [Double] = []
   private var skinJointCounts: [Int] = []
+  private var parsedKtx2TextureCount = 0
   private var nodeIndexByName: [String: Int] = [:]
 
   private var graph: [GraphNode] = []
@@ -865,7 +868,11 @@ public final class XRLiveRuntimeSession {
         let dir = simd_normalize(q.act(SIMD3<Float>(0, 0, -1)))
         let pos: SIMD3<Float> =
           lType == "directional" && simd_length_squared(t) < 1e-6 ? -dir * 5.0 : t
-        let shObj = XRJSON.object(XRJSON.object(def["extras"])?["shadow"])
+        let defExtras = XRJSON.object(def["extras"])
+        let shObj = XRJSON.object(defExtras?["shadow"])
+        let raObj = XRJSON.object(defExtras?["rectAreaLight"])
+        let raW = XRJSON.number(raObj?["width"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
+        let raH = XRJSON.number(raObj?["height"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
         punctualLights.append(
           XRPunctualLight(
             nodeIndex: i,
@@ -878,7 +885,9 @@ public final class XRLiveRuntimeSession {
             range: range,
             innerConeAngle: innerCone,
             outerConeAngle: outerCone,
-            shadow: Self.parseShadowSpec(shObj)
+            shadow: Self.parseShadowSpec(shObj),
+            rectWidth: raW,
+            rectHeight: raH
           ))
       }
     }
@@ -898,6 +907,9 @@ public final class XRLiveRuntimeSession {
           min(.pi / 2, max(0.01, XRJSON.number(l["outerConeAngle"]) ?? (.pi / 3))))
         let innerCone = Float(
           min(Double(outerCone), max(0, XRJSON.number(l["innerConeAngle"]) ?? 0)))
+        let raObj = XRJSON.object(l["rectAreaLight"])
+        let raW = XRJSON.number(raObj?["width"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
+        let raH = XRJSON.number(raObj?["height"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
         punctualLights.append(
           XRPunctualLight(
             nodeIndex: nil,
@@ -910,7 +922,9 @@ public final class XRLiveRuntimeSession {
             range: Float(max(0, XRJSON.number(l["range"]) ?? 0)),
             innerConeAngle: innerCone,
             outerConeAngle: outerCone,
-            shadow: Self.parseShadowSpec(XRJSON.object(l["shadow"]))
+            shadow: Self.parseShadowSpec(XRJSON.object(l["shadow"])),
+            rectWidth: raW,
+            rectHeight: raH
           ))
       }
     }
@@ -1091,6 +1105,15 @@ public final class XRLiveRuntimeSession {
       meshLocalBounds.append(bounds)
     }
 
+    for raw in (XRJSON.array(root["textures"]) ?? []).prefix(Self.maxSceneElements) {
+      if let tObj = XRJSON.object(raw),
+        let tExts = XRJSON.object(tObj["extensions"]),
+        XRJSON.object(tExts["KHR_texture_basisu"]) != nil
+      {
+        parsedKtx2TextureCount += 1
+      }
+    }
+
     for raw in (XRJSON.array(root["skins"]) ?? []).prefix(32) {
       let joints = (XRJSON.array(XRJSON.object(raw)?["joints"]) ?? []).prefix(128)
       let validCount = joints.reduce(into: 0) { acc, entry in
@@ -1246,6 +1269,8 @@ public final class XRLiveRuntimeSession {
   public var materialCount: Int { materials.count }
   /// Number of glTF skins (`gltf.skins.count`, capped at `32`).
   public var skinCount: Int { skinJointCounts.count }
+  /// Number of glTF textures declaring `KHR_texture_basisu` (KTX2).
+  public var ktx2TextureCount: Int { parsedKtx2TextureCount }
   /// Total number of valid joints across all glTF skins.
   public var totalJointCount: Int { skinJointCounts.reduce(0, +) }
   /// Returns the skin index bound to `nodeIndex`, or `nil` when unskinned or out of range.

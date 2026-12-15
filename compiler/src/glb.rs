@@ -524,6 +524,31 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         let img_idx = gltf["textures"].get(tex_idx)?["source"].as_u64()? as usize;
         gltf["images"].get(img_idx)?["uri"].as_str().map(|s| s.to_string())
     };
+    // Enforce SECURITY_3D_MAX_KTX2_TEXTURE_BYTES on any embedded `image/ktx2` bufferViews.
+    if let Some(raw_imgs) = gltf["images"].as_array() {
+        for img in raw_imgs {
+            if img["mimeType"].as_str() == Some("image/ktx2") {
+                if let Some(bv_idx) =
+                    img["bufferView"].as_u64().and_then(|v| usize::try_from(v).ok())
+                {
+                    if let Some(bv) = buffer_views.get(bv_idx) {
+                        let blen = bv["byteLength"]
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .unwrap_or(0);
+                        if blen > crate::constants::SECURITY_3D_MAX_KTX2_TEXTURE_BYTES {
+                            return Err(format!(
+                                "KTX2 image bufferView ({} bytes) exceeds SECURITY_3D_MAX_KTX2_TEXTURE_BYTES ({})",
+                                blen,
+                                crate::constants::SECURITY_3D_MAX_KTX2_TEXTURE_BYTES
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut materials = Vec::new();
     if let Some(mats) = gltf["materials"].as_array() {
         for (i, m) in mats.iter().enumerate() {
@@ -1146,6 +1171,26 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
 
     let mut lights: Vec<crate::scene::Light3D> =
         serde_json::from_value(gltf["asset"]["extras"]["lights"].clone()).unwrap_or_default();
+    if let Some(raw_arr) = gltf["asset"]["extras"]["lights"].as_array() {
+        for (l, raw_l) in lights.iter_mut().zip(raw_arr.iter()) {
+            if let Some(ra) = raw_l["rectAreaLight"].as_object() {
+                if l.rect_width.is_none() {
+                    l.rect_width = ra
+                        .get("width")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .map(|v| v as f32);
+                }
+                if l.rect_height.is_none() {
+                    l.rect_height = ra
+                        .get("height")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .map(|v| v as f32);
+                }
+            }
+        }
+    }
     if lights.is_empty() {
         if let Some(khr_defs) = gltf["extensions"]["KHR_lights_punctual"]["lights"].as_array() {
             for (li, kl) in khr_defs.iter().enumerate() {
@@ -1200,6 +1245,22 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 } else {
                     None
                 };
+                let (rect_width, rect_height) = kl["extras"]["rectAreaLight"]
+                    .as_object()
+                    .map(|ra| {
+                        let rw = ra
+                            .get("width")
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .map(|v| v as f32);
+                        let rh = ra
+                            .get("height")
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .map(|v| v as f32);
+                        (rw, rh)
+                    })
+                    .unwrap_or((None, None));
                 lights.push(crate::scene::Light3D {
                     light_type,
                     color,
@@ -1213,6 +1274,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     node_index,
                     shadow,
                     decay: None,
+                    rect_width,
+                    rect_height,
                 });
             }
         }

@@ -130,6 +130,7 @@ import {
 } from './three-sandbox-wrappers';
 import {type GLBData} from './glb-utils';
 import {installTslExtension} from './tsl/author';
+import {lowerNonPbrMaterialToTsl} from './tsl/presets';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';
 import {
@@ -1209,14 +1210,14 @@ export class RectAreaLight extends RawThree.RectAreaLight {
     height?: number,
   ) {
     super(color, intensity, width, height);
-    warnUnsupported('RectAreaLight', 'AmbientLight');
+    warnUnsupported('RectAreaLight', 'KHR_lights_punctual spot / USD RectLight');
     recordAuthorDiagnostic({
       code: 'TL114',
       severity: 'warning',
       symbol: 'RectAreaLight',
       message:
-        'THREE.RectAreaLight is not in glTF KHR_lights_punctual and degrades to ambient lighting.',
-      hint: 'Use THREE.DirectionalLight, THREE.SpotLight, THREE.PointLight, or an emissive MeshStandardMaterial panel.',
+        'THREE.RectAreaLight is approximated as a flux-matched KHR_lights_punctual spot light in glTF and exported as a native RectLight in USDZ.',
+      hint: 'Set light.userData.emitPanel = true (or options.rectAreaEmitPanel) to also emit a visible emissive panel.',
     });
   }
 }
@@ -1612,6 +1613,10 @@ if (typeof window !== 'undefined') {
   win.ThreeLivePlugins.threeAuthor = threeAuthorPlugin;
   win.ThreeLivePlugins['three_author'] = threeAuthorPlugin;
   win.ThreeLivePlugins['three-author'] = threeAuthorPlugin;
+}
+
+if (!getSharedRegistry().tslNonPbrLowerer) {
+  getSharedRegistry().tslNonPbrLowerer = lowerNonPbrMaterialToTsl;
 }
 
 if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
