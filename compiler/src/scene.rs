@@ -56,12 +56,26 @@ pub struct SceneGraph {
     /// Keyframe animation clips parsed from glTF `animations`.
     #[serde(default)]
     pub animations: Vec<AnimationClip3D>,
+    /// Skeletal skin bindings parsed from glTF `skins`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<Skin3D>,
     /// Scene-authored declarative mood preset catalog (`asset.extras.xr.moods`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moods: Option<serde_json::Value>,
     /// Optional tone-mapping exposure multiplier applied by `--mood` presets (`0.1..=4.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Skin3D {
+    #[serde(default)]
+    pub name: String,
+    pub joints: Vec<usize>,
+    #[serde(default)]
+    pub inverse_bind_matrices: Vec<[f32; 16]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +131,9 @@ pub struct SceneNode {
     pub scale: [f32; 3],
     #[serde(default)]
     pub mesh: Option<usize>,
+    /// Optional index into `SceneGraph::skins` for skinned meshes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<usize>,
     #[serde(default)]
     pub xr_traits: Option<serde_json::Value>,
     #[serde(default)]
@@ -166,6 +183,7 @@ impl Default for SceneNode {
             rotation: identity_rotation(),
             scale: unit_scale(),
             mesh: None,
+            skin: None,
             xr_traits: None,
             xr_normalized: None,
             xr_scenecore: None,
@@ -217,6 +235,10 @@ pub struct Mesh3D {
     pub morph_targets: Vec<MorphTarget3D>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morph_weights: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joint_indices: Vec<[u16; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joint_weights: Vec<[f32; 4]>,
     #[serde(default)]
     pub variant_mappings: Option<serde_json::Value>,
     #[serde(default)]

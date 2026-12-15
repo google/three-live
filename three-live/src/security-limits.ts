@@ -253,6 +253,12 @@ export function resolveSandboxLimits(
 /** Maximum glTF morph targets per mesh (GPU attribute & buffer safety cap). */
 export const MAX_MORPH_TARGETS_PER_MESH = 16;
 
+/** Maximum joints per glTF skin (portable across mobile GPU UBO limits). */
+export const MAX_BONES_PER_SKIN = 128;
+
+/** Maximum skins per glTF scene. */
+export const MAX_SKINS_PER_SCENE = 32;
+
 /** Extracts the 7 worker-side authoring/serialization quota fields. */
 export function toRuntimeSecurityLimits(
   limits: Readonly<RuntimeSecurityLimits>,

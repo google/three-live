@@ -157,6 +157,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Number of glTF materials. */
   val materialCount: Int
 
+  /** Number of glTF skins (`gltf.skins.size`, capped at `32`). */
+  val skinCount: Int
+
+  /** Total number of joints across all glTF skins. */
+  val totalJointCount: Int
+
+  /** Returns the skin index bound to [forNode], or `-1` when unskinned or out of range. */
+  fun skinIndex(forNode: Int): Int =
+    if (forNode in nodeSkin.indices) nodeSkin[forNode] else -1
+
   /** Canonical spatial traits of every node that carries them. */
   val traits: List<XRLiveNodeTraits>
 
@@ -209,6 +219,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val visible: BooleanArray
   private val parent: IntArray
   private val nodeMesh: IntArray
+  private val nodeSkin: IntArray
   private val nodeNames: Array<String?>
   private val nodeExplicitLayers: Array<String?>
   private val nodeSanitizedExtrasJson: Array<String?>
@@ -539,6 +550,18 @@ class XRLiveRuntimeSession(gltfJson: String) {
     dirtyTransform = BooleanArray(n)
     dirtyVisibility = BooleanArray(n)
     cutawayHidden = BooleanArray(n)
+    val rawSkins = (MiniJson.asList(root["skins"]) ?: emptyList()).take(32)
+    skinCount = rawSkins.size
+    var jointTotal = 0
+    for (sk in rawSkins) {
+      val jList = MiniJson.asList(MiniJson.asMap(sk)?.get("joints")) ?: continue
+      for (j in jList.take(128)) {
+        val ji = intIndex(j)
+        if (ji in 0 until n) jointTotal++
+      }
+    }
+    totalJointCount = jointTotal
+    nodeSkin = IntArray(n) { -1 }
     val rawAccessorsForInstancing = MiniJson.asList(root["accessors"]) ?: emptyList()
     for (i in 0 until n) {
       rotation[i * 4 + 3] = 1.0
@@ -551,6 +574,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
       nodeNames[i] = name
       if (name != null && !firstNodeByName.containsKey(name)) firstNodeByName[name] = i
       nodeMesh[i] = intIndex(node["mesh"])
+      val si = intIndex(node["skin"])
+      if (si in 0 until skinCount) nodeSkin[i] = si
       val nodeExtras = MiniJson.asMap(node["extras"])
       nodeSanitizedExtrasJson[i] = sanitizeSelectionExtrasJson(nodeExtras)
       val rawInstIds = MiniJson.asList(nodeExtras?.get("instanceIds"))

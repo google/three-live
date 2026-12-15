@@ -522,6 +522,7 @@ fn init_sim_loop(
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 scale: m.scale,
                 mesh: Some(i),
+                skin: None,
                 xr_traits: m.xr_traits.clone(),
                 xr_normalized: m.xr_normalized.clone(),
                 xr_scenecore: m.xr_scenecore.clone(),

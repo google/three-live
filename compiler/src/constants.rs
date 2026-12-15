@@ -22,6 +22,12 @@ use std::sync::Mutex;
 /// Maximum glTF morph targets per mesh (mirrors `MAX_MORPH_TARGETS_PER_MESH` in JS).
 pub const SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH: usize = 16;
 
+/// Maximum joints per glTF skin (mirrors `MAX_BONES_PER_SKIN` in JS).
+pub const SECURITY_3D_MAX_BONES_PER_SKIN: usize = 128;
+
+/// Maximum skins per glTF scene (mirrors `MAX_SKINS_PER_SCENE` in JS).
+pub const SECURITY_3D_MAX_SKINS_PER_SCENE: usize = 32;
+
 /// Maximum wall-clock time permitted for *untrusted script* execution, in milliseconds.
 ///
 /// This is the security-critical bound. It is what stops hostile or runaway AI-generated

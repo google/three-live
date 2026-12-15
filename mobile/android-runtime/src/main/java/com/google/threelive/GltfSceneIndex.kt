@@ -67,6 +67,18 @@ class GltfSceneIndex(gltfJson: String) {
   /** Mesh index of every node, or `-1`. */
   val nodeMesh: IntArray
 
+  /** Skin index of every node, or `-1`. */
+  val nodeSkin: IntArray
+
+  /** Number of glTF skins (`gltf.skins.size`, capped at `32`). */
+  val skinCount: Int
+
+  /** Joint count per glTF skin (each capped at `128`). */
+  val skinJointCounts: IntArray
+
+  /** Sum of joint counts across all skins in the document. */
+  val totalJointCount: Int
+
   /** Mesh names (`null` when absent). */
   val meshNames: List<String?>
 
@@ -152,9 +164,18 @@ class GltfSceneIndex(gltfJson: String) {
     val nodes = (MiniJson.asList(root["nodes"]) ?: emptyList()).take(MAX_NODES)
     val meshes = (MiniJson.asList(root["meshes"]) ?: emptyList()).take(MAX_NODES)
     val materials = (MiniJson.asList(root["materials"]) ?: emptyList()).take(MAX_NODES)
+    val skins = (MiniJson.asList(root["skins"]) ?: emptyList()).take(MAX_SKINS)
     val n = nodes.size
     nodeNames = nodes.map { MiniJson.asString(MiniJson.asMap(it)?.get("name")) }
     nodeMesh = IntArray(n) { index(MiniJson.asMap(nodes[it])?.get("mesh"), meshes.size) }
+    nodeSkin = IntArray(n) { index(MiniJson.asMap(nodes[it])?.get("skin"), skins.size) }
+    skinCount = skins.size
+    skinJointCounts =
+      IntArray(skins.size) { si ->
+        val rawJoints = MiniJson.asList(MiniJson.asMap(skins[si])?.get("joints")) ?: emptyList()
+        rawJoints.take(MAX_BONES_PER_SKIN).count { index(it, n) >= 0 }
+      }
+    totalJointCount = skinJointCounts.sum()
     nodeBoundsIgnore =
       BooleanArray(n) { i ->
         val node = MiniJson.asMap(nodes[i])
@@ -810,6 +831,10 @@ class GltfSceneIndex(gltfJson: String) {
   companion object {
     /** Upper bound on indexed nodes / meshes (matches the native compiler's node cap order). */
     const val MAX_NODES: Int = 65_536
+    /** Upper bound on skins per scene (matches `MAX_SKINS_PER_SCENE`). */
+    const val MAX_SKINS: Int = 32
+    /** Upper bound on joints per skin (matches `MAX_BONES_PER_SKIN`). */
+    const val MAX_BONES_PER_SKIN: Int = 128
 
     /**
      * De-normalizes a glTF 2.0 (§3.7.2.1) integer accessor value (e.g. `KHR_mesh_quantization`

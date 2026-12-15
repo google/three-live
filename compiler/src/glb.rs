@@ -647,6 +647,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     groups: Vec::new(),
                     morph_targets: Vec::new(),
                     morph_weights: Vec::new(),
+                    joint_indices: Vec::new(),
+                    joint_weights: Vec::new(),
                     variant_mappings: None,
                     xr_traits: None,
                     xr_normalized: None,
@@ -661,20 +663,31 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let any_norm = prims.iter().any(|p| p["attributes"]["NORMAL"].as_u64().is_some());
             let any_uv = prims.iter().any(|p| p["attributes"]["TEXCOORD_0"].as_u64().is_some());
             let any_col = prims.iter().any(|p| p["attributes"]["COLOR_0"].as_u64().is_some());
+            let any_skin = prims.iter().any(|p| {
+                p["attributes"]["JOINTS_0"].as_u64().is_some()
+                    && p["attributes"]["WEIGHTS_0"].as_u64().is_some()
+            });
 
             let mut positions: Vec<[f32; 3]> = Vec::new();
             let mut normals: Vec<[f32; 3]> = Vec::new();
             let mut uvs: Vec<[f32; 2]> = Vec::new();
             let mut colors: Vec<[f32; 3]> = Vec::new();
+            let mut joint_indices: Vec<[u16; 4]> = Vec::new();
+            let mut joint_weights: Vec<[f32; 4]> = Vec::new();
             let mut indices: Vec<u32> = Vec::new();
             let mut groups: Vec<MeshMaterialGroup> = Vec::new();
             let mut prim_ranges: Vec<(&serde_json::Value, usize, usize)> = Vec::new();
+            #[allow(clippy::type_complexity)]
             let mut attr_cache: Vec<(
                 Option<u64>,
                 Option<u64>,
                 Option<u64>,
                 Option<u64>,
                 Option<[u32; 5]>,
+                Option<u64>,
+                Option<u64>,
+                Option<u64>,
+                Option<u64>,
                 usize,
                 usize,
             )> = Vec::new();
@@ -684,6 +697,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 let norm_acc = prim["attributes"]["NORMAL"].as_u64();
                 let uv_acc = prim["attributes"]["TEXCOORD_0"].as_u64();
                 let prim_col_acc = prim["attributes"]["COLOR_0"].as_u64();
+                let j0_acc = prim["attributes"]["JOINTS_0"].as_u64();
+                let w0_acc = prim["attributes"]["WEIGHTS_0"].as_u64();
+                let j1_acc = prim["attributes"]["JOINTS_1"].as_u64();
+                let w1_acc = prim["attributes"]["WEIGHTS_1"].as_u64();
                 let col_acc = prim_col_acc.or_else(|| {
                     let mut shared: Option<u64> = None;
                     for p in prims {
@@ -707,12 +724,13 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     .and_then(|m| gltf["materials"].get(m as usize))
                     .and_then(material_uv_transform);
                 let xform_key = uv_xform.map(|t| t.map(f32::to_bits));
-                let key = (pos_acc, norm_acc, uv_acc, col_acc, xform_key);
+                let key =
+                    (pos_acc, norm_acc, uv_acc, col_acc, xform_key, j0_acc, w0_acc, j1_acc, w1_acc);
 
-                let (v_offset, v_count) = if let Some(&(_, _, _, _, _, off, cnt)) = attr_cache
-                    .iter()
-                    .find(|&&(pa, na, ua, ca, xk, _, _)| (pa, na, ua, ca, xk) == key)
-                {
+                let (v_offset, v_count) = if let Some(&(_, _, _, _, _, _, _, _, _, off, cnt)) =
+                    attr_cache.iter().find(|&&(pa, na, ua, ca, xk, j0, w0, j1, w1, _, _)| {
+                        (pa, na, ua, ca, xk, j0, w0, j1, w1) == key
+                    }) {
                     (off, cnt)
                 } else {
                     let pos_flat =
@@ -773,7 +791,90 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         colors.resize(colors.len() + cnt.saturating_sub(added), [1.0, 1.0, 1.0]);
                     }
 
-                    attr_cache.push((pos_acc, norm_acc, uv_acc, col_acc, xform_key, off, cnt));
+                    if any_skin {
+                        let j_flat = j0_acc
+                            .and_then(|v| usize::try_from(v).ok())
+                            .map(|idx| read_acc_f32(idx, 4))
+                            .unwrap_or_default();
+                        let w_flat = w0_acc
+                            .and_then(|v| usize::try_from(v).ok())
+                            .map(|idx| read_acc_f32(idx, 4))
+                            .unwrap_or_default();
+                        let j1_flat = j1_acc
+                            .and_then(|v| usize::try_from(v).ok())
+                            .map(|idx| read_acc_f32(idx, 4))
+                            .unwrap_or_default();
+                        let w1_flat = w1_acc
+                            .and_then(|v| usize::try_from(v).ok())
+                            .map(|idx| read_acc_f32(idx, 4))
+                            .unwrap_or_default();
+                        let has_set1 = j1_flat.len() >= 4 && w1_flat.len() >= 4;
+                        let mut added_s = 0usize;
+                        for (vi, (jc, wc)) in
+                            j_flat.chunks_exact(4).zip(w_flat.chunks_exact(4)).take(cnt).enumerate()
+                        {
+                            let mut ji = [
+                                jc[0].max(0.0).min(u16::MAX as f32) as u16,
+                                jc[1].max(0.0).min(u16::MAX as f32) as u16,
+                                jc[2].max(0.0).min(u16::MAX as f32) as u16,
+                                jc[3].max(0.0).min(u16::MAX as f32) as u16,
+                            ];
+                            let mut jw = [
+                                if wc[0].is_finite() { wc[0].max(0.0) } else { 0.0 },
+                                if wc[1].is_finite() { wc[1].max(0.0) } else { 0.0 },
+                                if wc[2].is_finite() { wc[2].max(0.0) } else { 0.0 },
+                                if wc[3].is_finite() { wc[3].max(0.0) } else { 0.0 },
+                            ];
+                            if has_set1 && (vi + 1) * 4 <= j1_flat.len().min(w1_flat.len()) {
+                                let b = vi * 4;
+                                let mut cand_j = [0u16; 8];
+                                let mut cand_w = [0.0f32; 8];
+                                for k in 0..4 {
+                                    cand_j[k] = ji[k];
+                                    cand_w[k] = jw[k];
+                                    cand_j[4 + k] =
+                                        j1_flat[b + k].max(0.0).min(u16::MAX as f32) as u16;
+                                    let wv = w1_flat[b + k];
+                                    cand_w[4 + k] = if wv.is_finite() { wv.max(0.0) } else { 0.0 };
+                                }
+                                for k in 0..4 {
+                                    let mut best = k;
+                                    for m in (k + 1)..8 {
+                                        if cand_w[m] > cand_w[best] {
+                                            best = m;
+                                        }
+                                    }
+                                    cand_j.swap(k, best);
+                                    cand_w.swap(k, best);
+                                    ji[k] = cand_j[k];
+                                    jw[k] = cand_w[k];
+                                }
+                            }
+                            let sum = jw[0] + jw[1] + jw[2] + jw[3];
+                            if sum > 1e-6 {
+                                let inv = 1.0 / sum;
+                                for w in &mut jw {
+                                    *w *= inv;
+                                }
+                            } else {
+                                ji = [0, 0, 0, 0];
+                                jw = [1.0, 0.0, 0.0, 0.0];
+                            }
+                            joint_indices.push(ji);
+                            joint_weights.push(jw);
+                            added_s += 1;
+                        }
+                        let rem = cnt.saturating_sub(added_s);
+                        if rem > 0 {
+                            joint_indices.resize(joint_indices.len() + rem, [0, 0, 0, 0]);
+                            joint_weights.resize(joint_weights.len() + rem, [1.0, 0.0, 0.0, 0.0]);
+                        }
+                    }
+
+                    attr_cache.push((
+                        pos_acc, norm_acc, uv_acc, col_acc, xform_key, j0_acc, w0_acc, j1_acc,
+                        w1_acc, off, cnt,
+                    ));
                     (off, cnt)
                 };
                 prim_ranges.push((prim, v_offset, v_count));
@@ -894,6 +995,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 groups,
                 morph_targets,
                 morph_weights,
+                joint_indices,
+                joint_weights,
                 variant_mappings: None,
                 xr_traits: None,
                 xr_normalized: None,
@@ -1000,6 +1103,11 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             };
 
             let mesh = gn["mesh"].as_u64().map(|m| m as usize).filter(|&m| m < meshes.len());
+            let skin_count = gltf["skins"].as_array().map(|a| a.len()).unwrap_or(0);
+            let skin = gn["skin"]
+                .as_u64()
+                .map(|s| s as usize)
+                .filter(|&s| s < skin_count.min(crate::constants::SECURITY_3D_MAX_SKINS_PER_SCENE));
             let xr_normalized = gn["extras"]["xr"].as_object().map(|_| gn["extras"]["xr"].clone());
             let visible =
                 gn["extensions"]["KHR_node_visibility"]["visible"].as_bool().unwrap_or(true);
@@ -1025,6 +1133,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 rotation,
                 scale,
                 mesh,
+                skin,
                 xr_normalized,
                 visible,
                 shadow,
@@ -1266,6 +1375,102 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    // 6. Skeletal skins (`gltf["skins"]`)
+    let mut skins = Vec::new();
+    if let Some(raw_skins) = gltf["skins"].as_array() {
+        for (si, sk) in
+            raw_skins.iter().take(crate::constants::SECURITY_3D_MAX_SKINS_PER_SCENE).enumerate()
+        {
+            let name = sk["name"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Skin_{}", si));
+            // Preserve slot alignment with `usize::MAX` sentinel for invalid joint indices so
+            // `JOINTS_0` vertex indices and `inverseBindMatrices` never shift out of sync.
+            let joints: Vec<usize> = sk["joints"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .take(crate::constants::SECURITY_3D_MAX_BONES_PER_SKIN)
+                        .map(|v| {
+                            v.as_u64()
+                                .and_then(|u| usize::try_from(u).ok())
+                                .filter(|&ni| ni < nodes.len())
+                                .unwrap_or(usize::MAX)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut inverse_bind_matrices = Vec::with_capacity(joints.len());
+            if let Some(ibm_acc_idx) =
+                sk["inverseBindMatrices"].as_u64().and_then(|v| usize::try_from(v).ok())
+            {
+                if let Some(acc) = accessors.get(ibm_acc_idx) {
+                    let is_valid_mat4_f32 = acc["componentType"].as_u64() == Some(5126)
+                        && acc["type"].as_str() == Some("MAT4");
+                    let acc_count =
+                        acc["count"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+                    let read_cnt = acc_count.min(joints.len());
+                    if is_valid_mat4_f32 && read_cnt > 0 {
+                        if let Some(bv_idx) =
+                            acc["bufferView"].as_u64().and_then(|v| usize::try_from(v).ok())
+                        {
+                            if let (Some(bv), Some(data)) =
+                                (buffer_views.get(bv_idx), bv_slice(bv_idx))
+                            {
+                                let acc_off = acc["byteOffset"]
+                                    .as_u64()
+                                    .and_then(|v| usize::try_from(v).ok())
+                                    .unwrap_or(0);
+                                let stride = bv["byteStride"]
+                                    .as_u64()
+                                    .and_then(|v| usize::try_from(v).ok())
+                                    .unwrap_or(64);
+                                if stride >= 64
+                                    && (read_cnt - 1)
+                                        .checked_mul(stride)
+                                        .and_then(|d| acc_off.checked_add(d))
+                                        .and_then(|p| p.checked_add(64))
+                                        .is_some_and(|end| end <= data.len())
+                                {
+                                    for i in 0..read_cnt {
+                                        let base = acc_off + i * stride;
+                                        let mut m = [0.0f32; 16];
+                                        for c in 0..16 {
+                                            let o = base + c * 4;
+                                            let v = f32::from_le_bytes([
+                                                data[o],
+                                                data[o + 1],
+                                                data[o + 2],
+                                                data[o + 3],
+                                            ]);
+                                            m[c] = if v.is_finite() {
+                                                v
+                                            } else if c % 5 == 0 {
+                                                1.0
+                                            } else {
+                                                0.0
+                                            };
+                                        }
+                                        inverse_bind_matrices.push(m);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let ident =
+                [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            inverse_bind_matrices.resize(joints.len(), ident);
+            let skeleton = sk["skeleton"]
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|&ni| ni < nodes.len());
+            skins.push(crate::scene::Skin3D { name, joints, inverse_bind_matrices, skeleton });
+        }
+    }
+
     Ok(SceneGraph {
         meshes,
         materials,
@@ -1280,6 +1485,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         nodes,
         diagnostics: Vec::new(),
         animations,
+        skins,
         moods: gltf["asset"]["extras"]["xr"]["moods"]
             .as_object()
             .map(|_| gltf["asset"]["extras"]["xr"]["moods"].clone()),

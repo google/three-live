@@ -448,6 +448,7 @@ public final class XRLiveRuntimeSession {
     var scale = SIMD3<Double>(1, 1, 1)
     var visible = true
     var mesh: Int?
+    var skin: Int?
     var explicitLayer: String?
     var sanitizedExtrasJson: String?
     var instanceIds: [String]?
@@ -568,6 +569,7 @@ public final class XRLiveRuntimeSession {
   private var meshNames: [String?] = []
   private var animationNames: [String?] = []
   private var animationClipDurations: [Double] = []
+  private var skinJointCounts: [Int] = []
   private var nodeIndexByName: [String: Int] = [:]
 
   private var graph: [GraphNode] = []
@@ -728,6 +730,9 @@ public final class XRLiveRuntimeSession {
       }
       if let mesh = XRJSON.number(n["mesh"]), let mi = Int(exactly: mesh), mi >= 0 {
         state.mesh = mi
+      }
+      if let skin = XRJSON.number(n["skin"]), let si = Int(exactly: skin), si >= 0 {
+        state.skin = si
       }
       let nodeExtras = XRJSON.object(n["extras"])
       state.sanitizedExtrasJson = Self.sanitizeSelectionExtrasJson(nodeExtras)
@@ -1086,6 +1091,21 @@ public final class XRLiveRuntimeSession {
       meshLocalBounds.append(bounds)
     }
 
+    for raw in (XRJSON.array(root["skins"]) ?? []).prefix(32) {
+      let joints = (XRJSON.array(XRJSON.object(raw)?["joints"]) ?? []).prefix(128)
+      let validCount = joints.reduce(into: 0) { acc, entry in
+        if let d = XRJSON.number(entry), let ji = Int(exactly: d), ji >= 0, ji < nodes.count {
+          acc += 1
+        }
+      }
+      skinJointCounts.append(validCount)
+    }
+    for i in nodes.indices {
+      if let si = nodes[i].skin, si >= skinJointCounts.count {
+        nodes[i].skin = nil
+      }
+    }
+
     for raw in (XRJSON.array(root["animations"]) ?? []).prefix(Self.maxSceneElements) {
       let animObj = XRJSON.object(raw)
       animationNames.append(XRJSON.string(animObj?["name"]))
@@ -1224,6 +1244,14 @@ public final class XRLiveRuntimeSession {
   public var nodeCount: Int { nodes.count }
   /// Number of glTF materials.
   public var materialCount: Int { materials.count }
+  /// Number of glTF skins (`gltf.skins.count`, capped at `32`).
+  public var skinCount: Int { skinJointCounts.count }
+  /// Total number of valid joints across all glTF skins.
+  public var totalJointCount: Int { skinJointCounts.reduce(0, +) }
+  /// Returns the skin index bound to `nodeIndex`, or `nil` when unskinned or out of range.
+  public func skinIndex(forNode nodeIndex: Int) -> Int? {
+    nodeIndex >= 0 && nodeIndex < nodes.count ? nodes[nodeIndex].skin : nil
+  }
   /// Whether a behavior graph is loaded.
   public var hasInteractivity: Bool { !graph.isEmpty }
 
