@@ -23,7 +23,7 @@
  * - Applies a 2-pass separable Gaussian blur scaled by `shadowSoftness`.
  * - Renders the shadow catcher plane in an isolated `THREE.Scene` (with
  *   `depthTest: true`, `depthWrite: false`, `FrontSide`) so `viewer.scene`
- *   stays 100% pure for `three-gpu-pathtracer`, raycasting, and bounds.
+ *   stays 100% pure for raycasting and bounds.
  * - Zero per-frame bake cost on static models (even during turntable
  *   `auto-rotate`, since the catcher inherits `modelRoot.matrixWorld`).
  */

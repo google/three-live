@@ -139,7 +139,7 @@ jobs:
               three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts)
                 JS=true
                 ;;
-              three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/pathtracer.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
+              three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
                 JS=true
                 ;;
               three-live/src/plugins/section-caps.ts|three-live/src/plugins/shadow-maps.ts|three-live/src/plugins/shadows.ts|three-live/src/plugins/skinning.ts|three-live/src/plugins/tsl.ts|three-live/src/plugins/variants.ts|three-live/src/plugins/walkthrough.ts|three-live/src/plugins/webxr.ts)

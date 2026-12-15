@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (335 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (326 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 335 | 0 | 0 |
-| iOS / visionOS | 252 | 0 | 83 |
-| Android | 252 | 0 | 83 |
+| Web | 326 | 0 | 0 |
+| iOS / visionOS | 252 | 0 | 74 |
+| Android | 252 | 0 | 74 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -58,16 +58,6 @@ None — all tracked features have full cross-platform parity.
 | `attr:loading.ios` | Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity. |
 | `attr:orbit-sensitivity.android` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
 | `attr:orbit-sensitivity.ios` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
-| `attr:pathtrace-bounces.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-bounces.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-idle-ms.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-idle-ms.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-samples.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-samples.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-scale.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace-scale.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
-| `attr:pathtrace.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:poster.android` | HTML element placeholder image while browser downloads model; native UI handles placeholders. |
 | `attr:poster.ios` | HTML element placeholder image while browser downloads model; native UI handles placeholders. |
 | `attr:renderer.android` | Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android). |
@@ -86,12 +76,6 @@ None — all tracked features have full cross-platform parity.
 | `attr:touch-action.ios` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `attr:with-credentials.android` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
 | `attr:with-credentials.ios` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
-| `bundle:three-live-pathtracer-webgl.min.js.android` | Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native Android uses Filament. |
-| `bundle:three-live-pathtracer-webgl.min.js.ios` | Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native iOS/visionOS uses RealityKit. |
-| `bundle:three-live-pathtracer-webgpu.min.js.android` | Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native Android uses Filament. |
-| `bundle:three-live-pathtracer-webgpu.min.js.ios` | Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native iOS/visionOS uses RealityKit. |
-| `bundle:three-live-pathtracer.min.js.android` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament. |
-| `bundle:three-live-pathtracer.min.js.ios` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native iOS/visionOS uses RealityKit. |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-sandbox-ai.min.js.android` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
@@ -142,8 +126,6 @@ None — all tracked features have full cross-platform parity.
 | `method:registerEffectComposer.ios` | Browser Three.js EffectComposer post-processing hook (@google/model-viewer-effects); native iOS apps configure RealityKit / Metal post-processing directly. |
 | `method:registerRenderer.android` | Browser custom WebGL/Canvas external renderer hook; native Android embeds custom Filament/Vulkan renderers directly. |
 | `method:registerRenderer.ios` | Browser custom WebGL/Canvas external renderer hook; native iOS embeds custom Metal/RealityKit renderers directly. |
-| `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |
-| `method:renderPhoto.ios` | Web-only offscreen path-traced photo capture helper; native iOS captures snapshots via RealityKit/ARView. |
 | `method:resetInteractionPrompt.android` | Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints. |
 | `method:resetInteractionPrompt.ios` | Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints. |
 | `method:showPoster.android` | DOM poster overlay helper; native apps manage placeholder views directly. |
