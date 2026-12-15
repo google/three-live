@@ -108,6 +108,16 @@ class GltfSceneIndex(gltfJson: String) {
   /** Material `emissiveFactor` RGB values (defaults to `[0, 0, 0]`). */
   val materialEmissive: List<FloatArray>
 
+  /** Material `KHR_materials_emissive_strength.emissiveStrength` values (defaults to `1`). */
+  val materialEmissiveStrength: FloatArray
+
+  /** Effective emissive RGB of material [m]: `emissiveFactor * emissiveStrength`. */
+  fun materialEffectiveEmissive(m: Int): FloatArray {
+    val e = materialEmissive.getOrNull(m) ?: return floatArrayOf(0f, 0f, 0f)
+    val s = materialEmissiveStrength.getOrElse(m) { 1f }
+    return floatArrayOf(e[0] * s, e[1] * s, e[2] * s)
+  }
+
   /** Material `metallicFactor` values (defaults to `1`). */
   val materialMetallic: FloatArray
 
@@ -373,7 +383,12 @@ class GltfSceneIndex(gltfJson: String) {
         }
       val gNodes = MiniJson.asList(graph?.get("nodes")) ?: emptyList()
       val gDecls = MiniJson.asList(graph?.get("declarations")) ?: emptyList()
-      gNodes.any { rawGn ->
+      val gVarCount = MiniJson.asList(graph?.get("variables"))?.size ?: 0
+      // A graph XRLiveRuntimeSession rejects never runs, so it cannot supersede fallback clips.
+      val loadable =
+        gNodes.size <= XRLiveRuntimeSession.MAX_GRAPH_NODES &&
+          gVarCount <= XRLiveRuntimeSession.MAX_VARIABLES
+      loadable && gNodes.any { rawGn ->
         val gn = MiniJson.asMap(rawGn)
         val directOp = MiniJson.asString(gn?.get("op"))
         val op =
@@ -392,6 +407,7 @@ class GltfSceneIndex(gltfJson: String) {
       }
     val baseColors = ArrayList<FloatArray>(materials.size)
     val emissives = ArrayList<FloatArray>(materials.size)
+    val emissiveStrengths = FloatArray(materials.size) { 1f }
     val metallics = FloatArray(materials.size) { 1f }
     val roughnesses = FloatArray(materials.size) { 1f }
     val matNames = ArrayList<String>(materials.size)
@@ -441,6 +457,8 @@ class GltfSceneIndex(gltfJson: String) {
       metallics[mIdx] = finiteFloat(pbr?.get("metallicFactor"), 1f)
       roughnesses[mIdx] = finiteFloat(pbr?.get("roughnessFactor"), 1f)
       val mExts = MiniJson.asMap(m?.get("extensions"))
+      val emStrExt = MiniJson.asMap(mExts?.get("KHR_materials_emissive_strength"))
+      emissiveStrengths[mIdx] = maxOf(0f, finiteFloat(emStrExt?.get("emissiveStrength"), 1f))
       val ccExt = MiniJson.asMap(mExts?.get("KHR_materials_clearcoat"))
       if (ccExt != null) {
         matClearcoat[mIdx] = maxOf(0f, finiteFloat(ccExt["clearcoatFactor"], 0f))
@@ -462,6 +480,7 @@ class GltfSceneIndex(gltfJson: String) {
     }
     materialBaseColors = baseColors
     materialEmissive = emissives
+    materialEmissiveStrength = emissiveStrengths
     materialMetallic = metallics
     materialRoughness = roughnesses
     materialNames = matNames

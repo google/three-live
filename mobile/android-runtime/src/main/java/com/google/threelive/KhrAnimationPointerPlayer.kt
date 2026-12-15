@@ -59,7 +59,17 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
     val values: FloatArray,
   )
 
-  class Clip(val name: String, val duration: Double, val channels: List<Channel>)
+  /**
+   * A pointer clip. [duration] spans ALL channels of the source glTF animation (TRS / weights
+   * included) so pointer tracks hold their last value until the whole clip ends. [animIndex] is
+   * the source index in `gltf.animations` (`-1` when unknown).
+   */
+  class Clip(
+    val name: String,
+    val duration: Double,
+    val channels: List<Channel>,
+    val animIndex: Int = -1,
+  )
 
   /** Sink receiving evaluated channel updates during [apply]. */
   interface Sink {
@@ -88,15 +98,42 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
 
   private var scratch = FloatArray(16)
 
+  /**
+   * glTF animation index applied when [apply] is called without a clip name / index (the clip the
+   * host autoplays). `null` falls back to the first parsed pointer clip.
+   */
+  var defaultAnimIndex: Int? = null
+
+  private fun clipForAnimIndex(ai: Int): Clip? {
+    for ((i, c) in clips.withIndex()) {
+      if ((if (c.animIndex >= 0) c.animIndex else i) == ai) return c
+    }
+    return null
+  }
+
+  /**
+   * Resolves the pointer clip for a glTF animation index ([Int]) or name ([String]). Returns `null`
+   * (apply nothing) when that animation has no pointer channels instead of falling back to another
+   * animation's tracks.
+   */
   fun clipFor(nameOrIndex: Any? = null): Clip? {
     if (clips.isEmpty()) return null
     return when (nameOrIndex) {
-      is Int -> clips.getOrNull(nameOrIndex) ?: clips[0]
+      is Int -> clipForAnimIndex(nameOrIndex)
       is String ->
-        if (nameOrIndex.isNotEmpty()) clips.firstOrNull { it.name == nameOrIndex } ?: clips[0]
-        else clips[0]
-      else -> clips[0]
+        if (nameOrIndex.isNotEmpty()) {
+          clips.firstOrNull { it.name == nameOrIndex }
+            ?: nameOrIndex.toIntOrNull()?.takeIf { it >= 0 }?.let { clipForAnimIndex(it) }
+        } else {
+          defaultClip()
+        }
+      else -> defaultClip()
     }
+  }
+
+  private fun defaultClip(): Clip? {
+    val d = defaultAnimIndex
+    return if (d != null) clipForAnimIndex(d) else clips.firstOrNull()
   }
 
   /**
@@ -266,6 +303,11 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
           inter
         } ?: return false
       val nodes = MiniJson.asList(graph["nodes"]) ?: return false
+      // A graph the session rejects never runs, so it cannot supersede fallback clips.
+      if (nodes.size > XRLiveRuntimeSession.MAX_GRAPH_NODES) return false
+      if ((MiniJson.asList(graph["variables"])?.size ?: 0) > XRLiveRuntimeSession.MAX_VARIABLES) {
+        return false
+      }
       val decls = MiniJson.asList(graph["declarations"]) ?: emptyList()
       for (rawNode in nodes) {
         val node = MiniJson.asMap(rawNode) ?: continue
@@ -280,9 +322,14 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       return false
     }
 
-    /** Parses `KHR_animation_pointer` and morph `weights` channels from a binary `.glb` buffer. */
+    /**
+     * Parses `KHR_animation_pointer` and morph `weights` channels from a binary `.glb` buffer.
+     * When [skipSuperseded] is true, clips marked `extras.supersededByInteractivity` are dropped
+     * if the file carries a (loadable) `event/onTick` graph; pass the live session state.
+     */
     @JvmStatic
-    fun fromGlb(glb: ByteBuffer): KhrAnimationPointerPlayer? {
+    @JvmOverloads
+    fun fromGlb(glb: ByteBuffer, skipSuperseded: Boolean = true): KhrAnimationPointerPlayer? {
       val buf = glb.duplicate().order(ByteOrder.LITTLE_ENDIAN)
       buf.rewind()
       if (buf.remaining() < 20) return null
@@ -312,16 +359,21 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       }
       val json = jsonStr ?: return null
       val bin = binBytes ?: return null
-      return fromGltf(json, bin)
+      return fromGltf(json, bin, skipSuperseded)
     }
 
     /** Parses `KHR_animation_pointer` and morph `weights` channels from glTF JSON + BIN bytes. */
     @JvmStatic
-    fun fromGltf(gltfJson: String, bin: ByteArray): KhrAnimationPointerPlayer? {
+    @JvmOverloads
+    fun fromGltf(
+      gltfJson: String,
+      bin: ByteArray,
+      skipSuperseded: Boolean = true,
+    ): KhrAnimationPointerPlayer? {
       val root = MiniJson.parseObjectOrNull(gltfJson) ?: return null
       val anims = MiniJson.asList(root["animations"]) ?: return null
       if (anims.isEmpty()) return null
-      val hasOnTick = hasOnTickInteractivity(root)
+      val hasOnTick = skipSuperseded && hasOnTickInteractivity(root)
       val accessors = MiniJson.asList(root["accessors"]) ?: return null
       val bufferViews = MiniJson.asList(root["bufferViews"]) ?: return null
       val nodes = MiniJson.asList(root["nodes"]) ?: emptyList()
@@ -340,7 +392,6 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
         val channels = ArrayList<Channel>()
         var duration = 0.0
         for (rawCh in rawChannels) {
-          if (totalChannels >= MAX_CHANNELS) break
           val ch = MiniJson.asMap(rawCh) ?: continue
           val sampIdx = asInt(ch["sampler"]) ?: continue
           val samp = MiniJson.asMap(rawSamplers.getOrNull(sampIdx)) ?: continue
@@ -348,6 +399,10 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
           val outIdx = asInt(samp["output"]) ?: continue
           val target = MiniJson.asMap(ch["target"]) ?: continue
           val path = MiniJson.asString(target["path"]) ?: continue
+          // Every channel (TRS included) extends the clip so pointer tracks don't wrap early.
+          val endT = samplerEndTime(accessors, bufferViews, binBuf, inIdx)
+          if (endT > duration) duration = endT
+          if (totalChannels >= MAX_CHANNELS) continue
 
           val kind: ChannelKind
           val targetIndex: Int
@@ -428,11 +483,29 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
           totalChannels++
         }
         if (channels.isNotEmpty()) {
-          val name = MiniJson.asString(anim["name"])?.takeIf { it.isNotEmpty() } ?: "Animation_$ai"
-          clips.add(Clip(name, duration, channels))
+          // Matches renderer / GLTFLoader default clip naming (`animation_<index>`).
+          val name = MiniJson.asString(anim["name"])?.takeIf { it.isNotEmpty() } ?: "animation_$ai"
+          clips.add(Clip(name, duration, channels, ai))
         }
       }
       return if (clips.isEmpty()) null else KhrAnimationPointerPlayer(clips)
+    }
+
+    /** End time of a sampler input accessor (`max[0]`, else its last keyframe). */
+    private fun samplerEndTime(
+      accessors: List<Any?>,
+      bufferViews: List<Any?>,
+      bin: ByteBuffer,
+      inIdx: Int,
+    ): Double {
+      val acc = MiniJson.asMap(accessors.getOrNull(inIdx)) ?: return 0.0
+      val mx = MiniJson.asFiniteDouble(MiniJson.asList(acc["max"])?.firstOrNull())
+      if (mx != null) return Math.max(0.0, mx)
+      val times =
+        readFloatAccessor(accessors, bufferViews, bin, inIdx, expectedComps = 1, maxElements = MAX_KEYFRAMES)
+          ?: return 0.0
+      val last = times.lastOrNull()?.toDouble() ?: return 0.0
+      return if (last.isFinite()) Math.max(0.0, last) else 0.0
     }
 
     private fun isMonotonic(times: FloatArray): Boolean {

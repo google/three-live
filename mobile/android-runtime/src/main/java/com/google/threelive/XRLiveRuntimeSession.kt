@@ -771,6 +771,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
         MiniJson.asMap(MiniJson.asMap(mat["extensions"])?.get("KHR_materials_emissive_strength"))
       val rawEmStr = numOr(emStrExt?.get("emissiveStrength"), 1.0)
       emissiveStrength[i] = Math.max(0.0, rawEmStr)
+      // `emissive` always holds the effective (strength-premultiplied) emission, matching what
+      // the pointer / interactivity writes store, so listeners see one consistent meaning.
+      for (k in 0 until 3) emissive[i * 3 + k] = emissiveBase[i * 3 + k] * emissiveStrength[i]
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
       materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
       materialClearcoat[i] = materialExtensions[i].clearcoatFactor
@@ -1178,7 +1181,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
           }
         }
       }
-      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink)
+      // The session timeline already wraps at `animationDuration`; clamp (hold the last key) rather
+      // than wrapping pointer tracks a second time at their own duration.
+      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink, loop = false)
       flush()
     }
   }
@@ -1373,7 +1378,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
       else -> null
     }
 
-  /** Returns a copy of a material's `emissiveFactor` (RGB), or `null`. */
+  /**
+   * Returns a copy of a material's effective emissive RGB (`emissiveFactor` premultiplied by
+   * `KHR_materials_emissive_strength`), or `null`.
+   */
   fun materialEmissive(materialIndex: Int): FloatArray? =
     when {
       materialIndex in 0 until materialCount ->
@@ -1759,7 +1767,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
     slots.setTexture(slot, current.copy(sampler = update(current.sampler)))
   }
 
-  /** Updates the RGB `emissiveFactor` of [materialIndex] and notifies [listener]. */
+  /**
+   * Updates the RGB `emissiveFactor` of [materialIndex] (the raw factor; the material's
+   * `emissiveStrength` still applies) and notifies [listener].
+   */
   fun setMaterialEmissiveFactor(materialIndex: Int, r: Float, g: Float, b: Float) {
     if (!r.isFinite() || !g.isFinite() || !b.isFinite()) return
     when {
@@ -1767,16 +1778,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
         val rd = r.toDouble()
         val gd = g.toDouble()
         val bd = b.toDouble()
+        val s = emissiveStrength[materialIndex]
         if (
-          emissive[materialIndex * 3] == rd &&
-            emissive[materialIndex * 3 + 1] == gd &&
-            emissive[materialIndex * 3 + 2] == bd
+          emissiveBase[materialIndex * 3] == rd &&
+            emissiveBase[materialIndex * 3 + 1] == gd &&
+            emissiveBase[materialIndex * 3 + 2] == bd &&
+            emissive[materialIndex * 3] == rd * s &&
+            emissive[materialIndex * 3 + 1] == gd * s &&
+            emissive[materialIndex * 3 + 2] == bd * s
         ) {
           return
         }
-        emissive[materialIndex * 3] = rd
-        emissive[materialIndex * 3 + 1] = gd
-        emissive[materialIndex * 3 + 2] = bd
+        emissiveBase[materialIndex * 3] = rd
+        emissiveBase[materialIndex * 3 + 1] = gd
+        emissiveBase[materialIndex * 3 + 2] = bd
+        emissive[materialIndex * 3] = rd * s
+        emissive[materialIndex * 3 + 1] = gd * s
+        emissive[materialIndex * 3 + 2] = bd * s
         dirtyMaterial[materialIndex] = true
         anyDirty = true
         flush()
@@ -4164,11 +4182,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
         XRLiveSceneCoreHelper.extractGlbJsonChunk(glb)
           ?: throw IllegalArgumentException("XRLiveRuntimeSession: not a valid .glb")
       val session = XRLiveRuntimeSession(json)
-      val ptrPlayer = KhrAnimationPointerPlayer.fromGlb(glb)
+      // Only drop superseded fallback clips when this session actually runs an onTick graph.
+      val ptrPlayer =
+        KhrAnimationPointerPlayer.fromGlb(glb, skipSuperseded = session.hasOnTickInteractivity)
       if (ptrPlayer != null) {
+        // Apply the pointer tracks of the clip the session autoplays (never another clip's).
+        ptrPlayer.defaultAnimIndex = session.defaultAutoplayAnimationIndex ?: -1
         session.pointerAnimPlayer = ptrPlayer
-        if (ptrPlayer.maxDuration > session.animationDuration) {
-          session.setAnimationDuration(ptrPlayer.maxDuration)
+        val pd = ptrPlayer.clipFor()?.duration ?: 0.0
+        if (pd > session.animationDuration) {
+          session.setAnimationDuration(pd)
         }
       }
       return session

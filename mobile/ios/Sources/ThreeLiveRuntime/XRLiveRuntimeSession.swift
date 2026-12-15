@@ -679,10 +679,16 @@ public final class XRLiveRuntimeSession {
   public convenience init?(glbData: Data) {
     guard let root = XRLiveGLB.jsonRoot(fromGLB: glbData) else { return nil }
     self.init(gltf: root)
-    if let player = KhrAnimationPointerPlayer.fromGLB(glbData) {
+    // Only drop superseded fallback clips when this session actually runs an onTick graph.
+    if let player = KhrAnimationPointerPlayer.fromGLB(
+      glbData, skipSuperseded: self.hasOnTickInteractivity)
+    {
+      // Apply the pointer tracks of the clip the session autoplays (never another clip's).
+      player.defaultAnimIndex = self.defaultAutoplayAnimationIndex ?? -1
       self.pointerAnimPlayer = player
-      if player.maxDuration > self.animationDuration {
-        self.setAnimationDuration(player.maxDuration)
+      let pd = player.clip()?.duration ?? 0
+      if pd > self.animationDuration {
+        self.setAnimationDuration(pd)
       }
     }
   }
@@ -1085,6 +1091,11 @@ public final class XRLiveRuntimeSession {
         mat.alphaBlend = XRJSON.string(m["alphaMode"]) == "BLEND"
         let parsedExts = XRMaterialExtensionsState.parseMaterial(m)
         mat.extensions = parsedExts
+        // `emissive` always holds the effective (strength-premultiplied) emission, matching what
+        // pointer / interactivity writes store; keep the raw factor as the pointer base.
+        let rawEmissive = mat.emissive
+        mat.emissive = rawEmissive * Double(parsedExts.emissiveStrength)
+        pointerEmissiveBaseByMat[mIdx] = rawEmissive
         mat.clearcoat = Double(parsedExts.clearcoatFactor)
         mat.clearcoatRoughness = Double(parsedExts.clearcoatRoughnessFactor)
         if let extras = XRJSON.object(m["extras"]) {
@@ -1438,7 +1449,9 @@ public final class XRLiveRuntimeSession {
       guard let self = self, matIdx >= 0, matIdx < self.materials.count, rgb.count >= 3 else { return }
       let base = SIMD3<Double>(max(0, Double(rgb[0])), max(0, Double(rgb[1])), max(0, Double(rgb[2])))
       self.pointerEmissiveBaseByMat[matIdx] = base
-      let s = self.pointerEmissiveStrengthByMat[matIdx] ?? 1.0
+      let s =
+        self.pointerEmissiveStrengthByMat[matIdx]
+        ?? Double(self.materials[matIdx].extensions.emissiveStrength)
       self.materials[matIdx].emissive = base * s
       self.dirtyMaterials.insert(matIdx)
     }
@@ -2183,20 +2196,28 @@ public final class XRLiveRuntimeSession {
     materialSlots[materialIndex].setTexture(tex, for: slot)
   }
 
-  /// Returns the RGB `emissiveFactor` of `materialIndex`, or `nil` if out of range.
+  /// Returns the effective emissive RGB of `materialIndex` (`emissiveFactor` premultiplied by
+  /// `KHR_materials_emissive_strength`), or `nil` if out of range.
   public func materialEmissiveFactor(_ materialIndex: Int) -> SIMD3<Float>? {
     guard materialIndex >= 0, materialIndex < materials.count else { return nil }
     let e = materials[materialIndex].emissive
     return SIMD3<Float>(Float(e.x), Float(e.y), Float(e.z))
   }
 
-  /// Updates the RGB `emissiveFactor` of `materialIndex` and notifies the delegate.
+  /// Updates the RGB `emissiveFactor` of `materialIndex` (the raw factor; the material's
+  /// `emissiveStrength` still applies) and notifies the delegate.
   public func setMaterialEmissiveFactor(_ rgb: SIMD3<Float>, materialIndex: Int) {
     guard materialIndex >= 0, materialIndex < materials.count,
       rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite
     else { return }
-    let next = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
-    guard next != materials[materialIndex].emissive else { return }
+    let base = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
+    let s =
+      pointerEmissiveStrengthByMat[materialIndex]
+      ?? Double(materials[materialIndex].extensions.emissiveStrength)
+    let next = base * s
+    guard next != materials[materialIndex].emissive || pointerEmissiveBaseByMat[materialIndex] != base
+    else { return }
+    pointerEmissiveBaseByMat[materialIndex] = base
     materials[materialIndex].emissive = next
     dirtyMaterials.insert(materialIndex)
     flush()
@@ -2759,7 +2780,9 @@ public final class XRLiveRuntimeSession {
       }
     }
     if let player = pointerAnimPlayer {
-      player.apply(at: animationCurrentTime, sink: pointerAnimSink)
+      // The session timeline already wraps at `animationDuration`; clamp (hold the last key)
+      // rather than wrapping pointer tracks a second time at their own duration.
+      player.apply(at: animationCurrentTime, sink: pointerAnimSink, loop: false)
     }
     flush()
   }

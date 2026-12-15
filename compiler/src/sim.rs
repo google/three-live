@@ -626,7 +626,7 @@ fn init_sim_loop(
         .materials
         .iter()
         .enumerate()
-        .map(|(i, m)| (i, m.emissive_base_factor.unwrap_or(m.emissive_factor)))
+        .map(|(i, m)| (i, material_emissive_base(m)))
         .collect();
     let mut khr_emissive_strength: HashMap<usize, f32> =
         working_scene.materials.iter().enumerate().map(|(i, m)| (i, m.emissive_strength)).collect();
@@ -1012,6 +1012,8 @@ fn advance_sim_loop(
                 &mut working_scene.materials,
                 &mut working_scene.lights,
                 &mut working_scene.meshes,
+                &mut khr_emissive_base,
+                &mut khr_emissive_strength,
             );
         }
 
@@ -2972,10 +2974,27 @@ fn khr_unwrap_bool(v: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// Un-multiplied `emissiveFactor` of `mat` (its `emissive_factor` is strength-premultiplied).
+fn material_emissive_base(mat: &crate::scene::Material3D) -> [f32; 3] {
+    if let Some(b) = mat.emissive_base_factor {
+        return b;
+    }
+    let s = mat.emissive_strength;
+    if s > 1e-6 && s.is_finite() {
+        [mat.emissive_factor[0] / s, mat.emissive_factor[1] / s, mat.emissive_factor[2] / s]
+    } else {
+        mat.emissive_factor
+    }
+}
+
 fn khr_unwrap_f64(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()))
 }
 
+/// Applies `clip` at `time_sec`. `emissive_base_by_mat` / `emissive_str_by_mat` are the
+/// sim-level un-multiplied `emissiveFactor` and `emissiveStrength` per material (shared with the
+/// `KHR_interactivity` pointer path); `mat.emissive_factor` always holds their product.
+#[allow(clippy::too_many_arguments)]
 fn apply_animation_clip_at(
     clip: &crate::scene::AnimationClip3D,
     time_sec: f32,
@@ -2983,10 +3002,10 @@ fn apply_animation_clip_at(
     materials: &mut [crate::scene::Material3D],
     lights: &mut [crate::scene::Light3D],
     meshes: &mut [crate::scene::Mesh3D],
+    emissive_base_by_mat: &mut HashMap<usize, [f32; 3]>,
+    emissive_str_by_mat: &mut HashMap<usize, f32>,
 ) {
     use crate::scene::AnimationPath;
-    let mut emissive_base_by_mat: HashMap<usize, [f32; 3]> = HashMap::new();
-    let mut emissive_str_by_mat: HashMap<usize, f32> = HashMap::new();
     let safe_t = if time_sec.is_finite() { time_sec } else { 0.0 };
     for ch in &clip.channels {
         if ch.times.is_empty() {
@@ -3126,9 +3145,8 @@ fn apply_animation_clip_at(
                                         for k in 0..4 {
                                             mat.base_color[k] = eval_comp(k).clamp(0.0, 1.0);
                                         }
-                                        if mat.base_color[3] < 0.999 {
-                                            mat.alpha_blend = true;
-                                        }
+                                        // glTF alphaMode decides blending (OPAQUE ignores
+                                        // alpha), matching Web / Android / iOS.
                                     }
                                     "pbrMetallicRoughness/roughnessFactor" => {
                                         mat.roughness = eval_comp(0).clamp(0.0, 1.0);
@@ -3143,7 +3161,10 @@ fn apply_animation_clip_at(
                                             eval_comp(2).max(0.0),
                                         ];
                                         emissive_base_by_mat.insert(mi, base);
-                                        let s = *emissive_str_by_mat.get(&mi).unwrap_or(&1.0);
+                                        let s = emissive_str_by_mat
+                                            .get(&mi)
+                                            .copied()
+                                            .unwrap_or(mat.emissive_strength);
                                         mat.emissive_factor =
                                             [base[0] * s, base[1] * s, base[2] * s];
                                     }
@@ -3152,7 +3173,7 @@ fn apply_animation_clip_at(
                                         emissive_str_by_mat.insert(mi, s);
                                         let base = *emissive_base_by_mat
                                             .entry(mi)
-                                            .or_insert(mat.emissive_factor);
+                                            .or_insert_with(|| material_emissive_base(mat));
                                         mat.emissive_factor =
                                             [base[0] * s, base[1] * s, base[2] * s];
                                     }
@@ -3503,7 +3524,14 @@ fn dispatch_gltf_khr_interactivity(
                                 anim.u = ((reset_t as f64) / (clip.duration as f64).max(1e-4))
                                     .clamp(0.0, 1.0);
                                 apply_animation_clip_at(
-                                    clip, reset_t, states, materials, lights, meshes,
+                                    clip,
+                                    reset_t,
+                                    states,
+                                    materials,
+                                    lights,
+                                    meshes,
+                                    khr_emissive_base,
+                                    khr_emissive_strength,
                                 );
                             }
                         }
@@ -3648,11 +3676,9 @@ fn dispatch_gltf_khr_interactivity(
                                                         arr.get(3).and_then(|v| v.as_f64())
                                                     {
                                                         if a.is_finite() {
+                                                            // glTF alphaMode decides blending.
                                                             mat.base_color[3] =
                                                                 a.clamp(0.0, 1.0) as f32;
-                                                            if mat.base_color[3] < 0.999 {
-                                                                mat.alpha_blend = true;
-                                                            }
                                                         }
                                                     }
                                                     push_khr_event(
@@ -4676,5 +4702,121 @@ fn parse_color_rgba(val: &Value) -> Option<[f32; 4]> {
             arr.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         ]),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod audit2_material_tests {
+    use super::*;
+    use crate::scene::{AnimationChannel3D, AnimationClip3D, AnimationPath, Material3D};
+
+    fn pointer_clip(pointer: &str, components: usize, values: Vec<f32>) -> AnimationClip3D {
+        AnimationClip3D {
+            name: "clip".into(),
+            duration: 1.0,
+            channels: vec![AnimationChannel3D {
+                target_node: 0,
+                path: AnimationPath::Pointer,
+                times: vec![0.0, 1.0],
+                values,
+                step: false,
+                cubic: false,
+                pointer: Some(pointer.into()),
+                components,
+            }],
+        }
+    }
+
+    fn emissive_mat(base: [f32; 3], strength: f32) -> Material3D {
+        Material3D {
+            emissive_factor: [base[0] * strength, base[1] * strength, base[2] * strength],
+            emissive_base_factor: Some(base),
+            emissive_strength: strength,
+            ..Material3D::default()
+        }
+    }
+
+    #[test]
+    fn emissive_strength_channel_is_idempotent_across_steps() {
+        let clip = pointer_clip(
+            "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength",
+            1,
+            vec![2.0, 2.0],
+        );
+        let mut mats = vec![emissive_mat([0.5, 0.0, 0.0], 2.0)];
+        let mut base: HashMap<usize, [f32; 3]> =
+            mats.iter().enumerate().map(|(i, m)| (i, material_emissive_base(m))).collect();
+        let mut strength: HashMap<usize, f32> =
+            mats.iter().enumerate().map(|(i, m)| (i, m.emissive_strength)).collect();
+        for _ in 0..5 {
+            apply_animation_clip_at(
+                &clip,
+                0.5,
+                &mut [],
+                &mut mats,
+                &mut [],
+                &mut [],
+                &mut base,
+                &mut strength,
+            );
+        }
+        assert!((mats[0].emissive_factor[0] - 1.0).abs() < 1e-5, "{:?}", mats[0].emissive_factor);
+        // Without a shared base map, the strength channel still derives the un-multiplied base.
+        let mut mats2 =
+            vec![Material3D { emissive_base_factor: None, ..emissive_mat([0.5, 0.0, 0.0], 2.0) }];
+        for _ in 0..3 {
+            apply_animation_clip_at(
+                &clip,
+                0.5,
+                &mut [],
+                &mut mats2,
+                &mut [],
+                &mut [],
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+            );
+        }
+        assert!((mats2[0].emissive_factor[0] - 1.0).abs() < 1e-5, "{:?}", mats2[0].emissive_factor);
+    }
+
+    #[test]
+    fn emissive_factor_channel_keeps_material_emissive_strength() {
+        let clip =
+            pointer_clip("/materials/0/emissiveFactor", 3, vec![0.2, 0.0, 0.0, 0.2, 0.0, 0.0]);
+        let mut mats = vec![emissive_mat([1.0, 0.0, 0.0], 5.0)];
+        apply_animation_clip_at(
+            &clip,
+            0.5,
+            &mut [],
+            &mut mats,
+            &mut [],
+            &mut [],
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+        );
+        assert!((mats[0].emissive_factor[0] - 1.0).abs() < 1e-5, "{:?}", mats[0].emissive_factor);
+    }
+
+    #[test]
+    fn base_color_alpha_does_not_force_blend_on_opaque_material() {
+        let clip = pointer_clip(
+            "/materials/0/pbrMetallicRoughness/baseColorFactor",
+            4,
+            vec![1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 0.5],
+        );
+        let mut mats = vec![Material3D::default()];
+        assert!(!mats[0].alpha_blend);
+        apply_animation_clip_at(
+            &clip,
+            0.5,
+            &mut [],
+            &mut mats,
+            &mut [],
+            &mut [],
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+        );
+        assert!((mats[0].base_color[3] - 0.5).abs() < 1e-5);
+        assert!(!mats[0].alpha_blend, "OPAQUE glTF material must stay opaque");
     }
 }

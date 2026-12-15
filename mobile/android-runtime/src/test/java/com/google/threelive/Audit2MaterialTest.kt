@@ -1,0 +1,235 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.threelive
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Audit-2 regressions: pointer clip selection & duration (ANIM-10), emissive strength handling
+ * (PARITY-3/4), graph-liveness gating of superseded clips (PARITY-9), and host camera option
+ * explicitness (PARITY-18).
+ */
+class Audit2MaterialTest {
+
+  private fun packGlb(gltfJson: String, floats: FloatArray): ByteBuffer {
+    val jsonRaw = gltfJson.toByteArray(StandardCharsets.UTF_8)
+    val jsonPad = (4 - (jsonRaw.size % 4)) % 4
+    val jsonLen = jsonRaw.size + jsonPad
+    val binLen = floats.size * 4
+    val total = 12 + 8 + jsonLen + 8 + binLen
+    val buf = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putInt(0x46546C67)
+    buf.putInt(2)
+    buf.putInt(total)
+    buf.putInt(jsonLen)
+    buf.putInt(0x4E4F534A)
+    buf.put(jsonRaw)
+    repeat(jsonPad) { buf.put(0x20.toByte()) }
+    buf.putInt(binLen)
+    buf.putInt(0x004E4942)
+    for (f in floats) buf.putFloat(f)
+    buf.flip()
+    return buf
+  }
+
+  // BIN (floats): [0..2] times 0,1 | [2..4] values 0,1 | [4..6] times 0,4 | [6..12] 2x vec3
+  // | [12..18] emissiveFactor 2x vec3 (0.25, 0, 0)
+  private val binFloats =
+    floatArrayOf(0f, 1f, 0f, 1f, 0f, 4f, 0f, 0f, 0f, 1f, 0f, 0f, 0.25f, 0f, 0f, 0.25f, 0f, 0f)
+
+  private val commonJson =
+    """
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0]}],
+    "nodes": [{"name": "N"}],
+    "buffers": [{"byteLength": ${18 * 4}}],
+    "bufferViews": [
+      {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+      {"buffer": 0, "byteOffset": 8, "byteLength": 8},
+      {"buffer": 0, "byteOffset": 16, "byteLength": 8},
+      {"buffer": 0, "byteOffset": 24, "byteLength": 24},
+      {"buffer": 0, "byteOffset": 48, "byteLength": 24}
+    ],
+    "accessors": [
+      {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+      {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"},
+      {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [4]},
+      {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"},
+      {"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC3"}
+    ]
+    """
+      .trimIndent()
+
+  private fun roughnessPtr(sampler: Int) =
+    """{"sampler": $sampler, "target": {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": "/materials/0/pbrMetallicRoughness/roughnessFactor"}}}}"""
+
+  private val twoClipJson =
+    """
+    {
+      $commonJson,
+      "materials": [{"name": "M", "pbrMetallicRoughness": {"roughnessFactor": 0.3}}],
+      "animations": [
+        {"name": "Walk", "samplers": [{"input": 2, "output": 3}],
+         "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]},
+        {"samplers": [{"input": 2, "output": 3}, {"input": 0, "output": 1}],
+         "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}, ${roughnessPtr(1)}]}
+      ]
+    }
+    """
+      .trimIndent()
+
+  private class RoughnessSink : KhrAnimationPointerPlayer.Sink {
+    var roughness: Float? = null
+
+    override fun setMaterialRoughness(materialIndex: Int, roughness: Float) {
+      this.roughness = roughness
+    }
+  }
+
+  @Test
+  fun pointerClipsMapToTheirAnimationAndSpanTheFullClip() {
+    val player = KhrAnimationPointerPlayer.fromGlb(packGlb(twoClipJson, binFloats))
+    assertNotNull(player)
+    val clip = player!!.clipFor(1)
+    assertNotNull(clip)
+    assertEquals(1, clip!!.animIndex)
+    assertEquals("TRS channels extend the pointer clip", 4.0, clip.duration, 1e-6)
+    assertEquals("animation_1", clip.name)
+    assertSame(clip, player.clipFor("animation_1"))
+    assertNull("TRS-only animation has no pointer clip", player.clipFor(0))
+    assertNull(player.clipFor("Walk"))
+    assertNull("unknown names no longer fall back to clips[0]", player.clipFor("nope"))
+
+    player.defaultAnimIndex = 0
+    val sink = RoughnessSink()
+    assertFalse(player.apply(0.5, sink))
+    assertNull("active TRS-only clip applies no other clip's tracks", sink.roughness)
+
+    player.apply(2.5, sink, 1, loop = true)
+    assertEquals("pointer track holds its last key until the 4 s clip ends", 1f, sink.roughness!!, 1e-6f)
+    player.apply(4.5, sink, 1, loop = true)
+    assertEquals(0.5f, sink.roughness!!, 1e-6f)
+  }
+
+  @Test
+  fun sessionAppliesOnlyTheAutoplayedClipsPointerTracks() {
+    val session = XRLiveRuntimeSession.fromGlb(packGlb(twoClipJson, binFloats))
+    var lastRoughness: Float? = null
+    session.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onMaterialChanged(
+          materialIndex: Int,
+          baseColorFactor: FloatArray,
+          emissiveFactor: FloatArray,
+          metallicFactor: Float,
+          roughnessFactor: Float,
+        ) {
+          lastRoughness = roughnessFactor
+        }
+      }
+    session.start()
+    repeat(3) { session.step(0.25, XRPose()) }
+    assertNull("animation 0 (autoplayed) has no pointer tracks", lastRoughness)
+  }
+
+  @Test
+  fun emissiveIsPremultipliedByStrengthOnLoadAndPointerWrites() {
+    val json =
+      """
+      {
+        $commonJson,
+        "materials": [{"name": "M", "emissiveFactor": [0.5, 0, 0],
+          "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}}],
+        "animations": [{"name": "Glow", "samplers": [{"input": 0, "output": 4}],
+          "channels": [{"sampler": 0, "target": {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": "/materials/0/emissiveFactor"}}}}]}]
+      }
+      """
+        .trimIndent()
+    val session = XRLiveRuntimeSession.fromGlb(packGlb(json, binFloats))
+    assertEquals("load stores effective emissive", 2f, session.materialEmissive(0)!![0], 1e-6f)
+    var lastEmissive: FloatArray? = null
+    session.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onMaterialChanged(
+          materialIndex: Int,
+          baseColorFactor: FloatArray,
+          emissiveFactor: FloatArray,
+          metallicFactor: Float,
+          roughnessFactor: Float,
+        ) {
+          lastEmissive = emissiveFactor.copyOf()
+        }
+      }
+    session.start()
+    session.step(0.25, XRPose())
+    assertEquals("emissiveFactor pointer keeps the file's strength", 1f, lastEmissive!![0], 1e-5f)
+
+    session.setMaterialEmissiveFactor(0, 0.1f, 0f, 0f)
+    assertEquals("host factor is scaled by strength", 0.4f, session.materialEmissive(0)!![0], 1e-5f)
+  }
+
+  private fun onTickGraphJson(nodes: Int): String {
+    val nodeList = (0 until nodes).joinToString(",") { """{"declaration": 0}""" }
+    return """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": "N"}],
+        "animations": [{"name": "Fallback", "extras": {"supersededByInteractivity": true}, "samplers": [], "channels": []}],
+        "extensions": {"KHR_interactivity": {"graph": 0, "graphs": [
+          {"declarations": [{"op": "event/onTick"}], "nodes": [$nodeList]}
+        ]}}
+      }
+      """
+      .trimIndent()
+  }
+
+  @Test
+  fun rejectedGraphsDoNotSupersedeFallbackClips() {
+    assertEquals(listOf(true), GltfSceneIndex(onTickGraphJson(2)).animationSupersededByInteractivity)
+    assertEquals(
+      listOf(false),
+      GltfSceneIndex(onTickGraphJson(XRLiveRuntimeSession.MAX_GRAPH_NODES + 1))
+        .animationSupersededByInteractivity,
+    )
+  }
+
+  @Test
+  fun hostCameraOptionCopyMarksBooleansExplicitLikeIos() {
+    val scene = ThreeLiveSceneCameraOptions(cameraControls = false, disablePan = true)
+    // Default options already hold cameraControls=true / disablePan=false; passing the same value
+    // must still override the scene defaults (Swift `didSet` semantics).
+    val host = ThreeLiveCameraOptions().copy(cameraControls = true, disablePan = false)
+    val merged = scene.applyAsDefaults(host)
+    assertTrue(merged.cameraControls)
+    assertFalse(merged.disablePan)
+    // Fields not passed to copy() keep inheriting scene defaults.
+    val partial = ThreeLiveCameraOptions().copy(cameraOrbit = "0deg 75deg 2m")
+    val mergedPartial = scene.applyAsDefaults(partial)
+    assertFalse(mergedPartial.cameraControls)
+    assertTrue(mergedPartial.disablePan)
+  }
+}
