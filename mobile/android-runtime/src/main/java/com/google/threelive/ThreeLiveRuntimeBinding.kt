@@ -239,6 +239,8 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
         hover(pick?.nodeIndex ?: -1)
       }
 
+      override fun wantsHover(): Boolean = !disposed && session.hasHoverTriggers
+
       override fun onPointerDown(pointer: ThreeLivePointer): Boolean =
         !disposed && pointerHandler?.onPointerDown(pointer) == true
 
@@ -289,8 +291,9 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
   }
 
   /**
-   * Moves the hover target to glTF node [nodeIndex] (`-1` for none), dispatching
-   * `pointer/onHoverOut` for the previous node, then `pointer/onHoverIn` for the new one. Called
+   * Moves the hover target to glTF node [nodeIndex] (`-1` for none) via
+   * [XRLiveRuntimeSession.setHoveredNode]: `pointer/onHoverOut|In` triggers fire only when the
+   * pointer leaves / enters their target subtree (moving within a group fires nothing). Called
    * automatically for renderer hover (mouse / stylus); hosts with other pointers (e.g. XR
    * controllers) may call it directly.
    */
@@ -298,10 +301,8 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
     if (disposed) return
     val node = if (nodeIndex in 0 until scene.nodeCount) nodeIndex else -1
     if (node == hoverNode) return
-    val prev = hoverNode
     hoverNode = node
-    if (prev >= 0) session.dispatchHover(prev, false)
-    if (node >= 0) session.dispatchHover(node, true)
+    session.setHoveredNode(node)
     applyPendingVisibility()
   }
 

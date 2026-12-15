@@ -1152,6 +1152,9 @@ export class ThreeJsView implements WebSceneRenderer {
   // tslint:disable-next-line:no-any
   private hoverGltf: any = null;
   private lastHoverRaycastMs = -Infinity;
+  /** Trailing hover raycast (last throttled pointer position), if scheduled. */
+  private hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private hoverPendingXY: [number, number] | null = null;
 
   public get clearColor(): [number, number, number, number] {
     return this._clearColor;
@@ -1414,7 +1417,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerCancelBound = (e) => this.handlePointerUp(e);
-    this.onPointerLeaveBound = () => this.setHoverNode(-1);
+    this.onPointerLeaveBound = () => {
+      this.cancelHoverTimer();
+      this.setHoverNode(-1);
+    };
     this.onWheelBound = (e) => this.handleWheel(e);
 
     if (typeof canvas.addEventListener === 'function') {
@@ -3273,6 +3279,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
       this.canvas.removeEventListener('pointercancel', this.onPointerCancelBound);
       this.canvas.removeEventListener('pointerleave', this.onPointerLeaveBound);
+      this.cancelHoverTimer();
       this.canvas.removeEventListener('wheel', this.onWheelBound);
       this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
     }
@@ -7742,23 +7749,49 @@ export class ThreeJsView implements WebSceneRenderer {
   /**
    * Hover raycast for plugins implementing `onMeshHover` (KHR_interactivity
    * `pointer/onHoverIn|Out`): mouse / pen only, never while a pointer is down,
-   * throttled to ~30 Hz. Fires out (previous node) then in (new node).
+   * throttled to ~30 Hz with one trailing raycast at the last throttled
+   * position (so a final move off a node is never dropped).
    */
   private updateHover(e: PointerEvent): void {
     const pType = e.pointerType || 'mouse';
     if (pType === 'touch' || this.disableTap) return;
     if (this.activePointers.size > 0 || this.dragging) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (now - this.lastHoverRaycastMs < 33) return;
-    this.lastHoverRaycastMs = now;
+    const wait = 33 - (now - this.lastHoverRaycastMs);
+    if (wait > 0) {
+      this.hoverPendingXY = [e.clientX, e.clientY];
+      if (this.hoverTimer === null && typeof setTimeout === 'function') {
+        this.hoverTimer = setTimeout(() => {
+          this.hoverTimer = null;
+          const xy = this.hoverPendingXY;
+          this.hoverPendingXY = null;
+          if (!xy || this.destroyed || this.activePointers.size > 0 || this.dragging) return;
+          this.hoverRaycastAt(xy[0], xy[1]);
+        }, wait);
+      }
+      return;
+    }
+    // A fresh raycast supersedes any pending trailing one.
+    this.hoverPendingXY = null;
+    this.hoverRaycastAt(e.clientX, e.clientY);
+  }
+
+  private hoverRaycastAt(clientX: number, clientY: number): void {
+    this.lastHoverRaycastMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.hydrateLateInteractivity?.();
     if (this.destroyed) return;
     if (!this.hoverPlugins().length) {
       this.setHoverNode(-1);
       return;
     }
-    const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
+    const hit = this.raycastFromScreenPoint(clientX, clientY);
     this.setHoverNode(hit && typeof hit.nodeIndex === 'number' ? hit.nodeIndex : -1);
+  }
+
+  private cancelHoverTimer(): void {
+    if (this.hoverTimer !== null) clearTimeout(this.hoverTimer);
+    this.hoverTimer = null;
+    this.hoverPendingXY = null;
   }
 
   private hoverPlugins(): ThreeLivePlugin[] {
@@ -7778,9 +7811,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.hoverNodeIndex = nodeIndex;
     const plugins = this.hoverPlugins();
     for (const plugin of plugins) {
-      if (prev >= 0) plugin.onMeshHover?.(this, prev, false);
-      if (this.destroyed) return;
-      if (nodeIndex >= 0) plugin.onMeshHover?.(this, nodeIndex, true);
+      plugin.onMeshHover?.(this, nodeIndex);
       if (this.destroyed) return;
     }
     if (plugins.length) this.requestRender();

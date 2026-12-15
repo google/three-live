@@ -618,7 +618,7 @@ public final class XRLiveRuntimeSession {
   private var evalCount = 0
   /// Value-socket memo. Spec: output value sockets retain their values until a node with flow
   /// sockets executes, so it is cleared before every flow node runs.
-  private var memo: [String: Value] = [:]
+  private var memo: [String: Value?] = [:]
   /// Set (sticky until the next flow node) when an evaluation hits a cap or a value cycle.
   private var evalAborted: String?
   private var evalAborts = 0
@@ -2687,14 +2687,90 @@ public final class XRLiveRuntimeSession {
       hitPoint: hitPoint, meshName: meshName)
   }
 
-  /// Dispatches hover enter / exit on node `nodeIndex` to `pointer/onHoverIn` /
-  /// `pointer/onHoverOut` triggers.
+  private static let hoverInOps: Set<String> = [
+    "pointer/onHoverIn", "event/onHoverIn", "scene/onHoverIn",
+  ]
+  private static let hoverOutOps: Set<String> = [
+    "pointer/onHoverOut", "event/onHoverOut", "scene/onHoverOut",
+  ]
+
+  /// Raw hover enter / exit on node `nodeIndex`: fires every matching `pointer/onHoverIn` /
+  /// `pointer/onHoverOut` trigger unconditionally. Hosts tracking a single hovering pointer
+  /// should prefer `setHoveredNode(_:)`.
   public func dispatchHover(nodeIndex: Int, hovered: Bool) {
-    let ops: Set<String> =
-      hovered
-      ? ["pointer/onHoverIn", "event/onHoverIn", "scene/onHoverIn"]
-      : ["pointer/onHoverOut", "event/onHoverOut", "scene/onHoverOut"]
+    let ops = hovered ? Self.hoverInOps : Self.hoverOutOps
     dispatchPointer(ops: ops, nodeIndex: nodeIndex, hitPoint: nil, meshName: nil)
+  }
+
+  /// Whether the graph has any `pointer/onHoverIn|Out` trigger (hosts can skip hover picks).
+  public var hasHoverTriggers: Bool {
+    graph.contains { Self.hoverInOps.contains($0.op) || Self.hoverOutOps.contains($0.op) }
+  }
+
+  /// glTF node under the hovering pointer, or -1 (see `setHoveredNode(_:)`).
+  public private(set) var hoveredNode = -1
+
+  /// Moves the hovering pointer to glTF node `nodeIndex` (`-1` for none). Each hover trigger
+  /// tracks whether the pointer is inside its target subtree and fires only when that changes
+  /// (moving between two children of a targeted group fires nothing); untargeted triggers follow
+  /// the hovered node itself. All `onHoverOut` triggers fire before any `onHoverIn`. Mirrors Web
+  /// `InteractivityVM.setHoveredNode` and Android `XRLiveRuntimeSession.setHoveredNode`.
+  public func setHoveredNode(_ nodeIndex: Int) {
+    let next = nodeIndex >= 0 ? nodeIndex : -1
+    let prev = hoveredNode
+    guard prev != next else { return }
+    hoveredNode = next
+    startIfNeeded()
+    var outs: [Int] = []
+    var ins: [Int] = []
+    for i in 0..<graph.count {
+      let op = graph[i].op
+      let isOut = Self.hoverOutOps.contains(op)
+      guard isOut || Self.hoverInOps.contains(op) else { continue }
+      guard let target = hoverTriggerTarget(i) else { continue }
+      let before = hoverKey(target, prev)
+      let after = hoverKey(target, next)
+      if before == after { continue }
+      if isOut, before != nil { outs.append(i) }
+      if !isOut, after != nil { ins.append(i) }
+    }
+    for (i, h) in outs.map({ ($0, prev) }) + ins.map({ ($0, next) }) {
+      setOut(i, "nodeIndex", .number(Double(h)))
+      setOut(i, "meshIndex", .number(-1))
+      var budget = 0
+      followFlow(graph[i].flows["out"], budget: &budget)
+    }
+    flush()
+  }
+
+  /// Target of hover trigger `i`: `.some(nil)` when untargeted, `nil` when its evaluation aborted.
+  private func hoverTriggerTarget(_ i: Int) -> Int?? {
+    let node = graph[i]
+    var target = node.config["nodeIndex"] ?? node.config["node"]
+    if target == nil {
+      var visited = Set<Int>()
+      memo.removeAll(keepingCapacity: true)
+      evalAborted = nil
+      evalCount = 0
+      target = readInput(i, "nodeIndex", nil, &visited)
+      if evalAborted != nil {
+        evalAborted = nil
+        evalAborts += 1
+        return nil
+      }
+    }
+    guard let t = target else { return .some(nil) }
+    let n = Self.jsNumber(t)
+    if n.isNaN || n < 0 { return .some(nil) }
+    guard let ti = Int(exactly: n.rounded(.towardZero)) else { return .some(-2) }
+    return .some(ti)
+  }
+
+  /// Per-trigger hover key: the target if `h` is in its subtree, `h` if untargeted, else nil.
+  private func hoverKey(_ target: Int?, _ h: Int) -> Int? {
+    guard h >= 0 else { return nil }
+    guard let t = target else { return h }
+    return isAncestor(h, t) ? t : nil
   }
 
   /// Dispatches a custom event (`event/receive`) by id. Payload values are JSON-compatible
@@ -2703,7 +2779,8 @@ public final class XRLiveRuntimeSession {
     startIfNeeded()
     evalCount = 0
     var budget = 0
-    receiveCustomEvent(.string(id), payload: Self.convertPayload(payload), budget: &budget)
+    receiveCustomEvent(
+      .string(id), payload: Self.convertPayload(payload), budget: &budget, topLevel: true)
   }
 
   /// Dispatches a custom event (`event/receive`) by its index in the graph's `events`.
@@ -2712,7 +2789,8 @@ public final class XRLiveRuntimeSession {
     evalCount = 0
     var budget = 0
     receiveCustomEvent(
-      .number(Double(index)), payload: Self.convertPayload(payload), budget: &budget)
+      .number(Double(index)), payload: Self.convertPayload(payload), budget: &budget,
+      topLevel: true)
   }
 
   /// Advances tweens, delays and `event/onTick` by `dt` seconds (clamped to 0.25 s), then
@@ -3246,6 +3324,7 @@ public final class XRLiveRuntimeSession {
       return outputs[nodeIdx]?[sock]
     }
     let key = "\(nodeIdx):\(sock)"
+    // Missing results (`nil`) are memoized too (Web / Android parity).
     if let cached = memo[key] { return cached }
     if visited.contains(nodeIdx) {
       evalAborted = "value cycle"
@@ -3264,7 +3343,7 @@ public final class XRLiveRuntimeSession {
     let result = evalNode(nodeIdx, sock, &visited)
     visited.remove(nodeIdx)
     if evalAborted != nil { return nil }
-    if let r = result { memo[key] = r }
+    memo.updateValue(result, forKey: key)
     return result
   }
 
@@ -3471,6 +3550,8 @@ public final class XRLiveRuntimeSession {
       budget += 1
       return
     }
+    // Every top-level flow entry (fresh budget) also gets a fresh evaluation budget.
+    if budget == 0 { evalCount = 0 }
     flowDepth += 1
     defer { flowDepth -= 1 }
     // Depth-first (spec `flow/sequence`: each output's subgraph completes before the next
@@ -3530,15 +3611,17 @@ public final class XRLiveRuntimeSession {
         }
         push(node.flows["completed"] ?? node.flows["out"])
       case "flow/doN":
+        // Read `n` before any write so an aborted evaluation has no side effects.
+        var maxC = 0.0
+        if inSock != "reset" {
+          let fb = cfgNum("stopIterations") ?? cfgNum("n") ?? .number(1)
+          maxC = try Self.num(inp("n", fb), 1).rounded(.towardZero)
+        }
         let c = inSock == "reset" ? 0 : (doNCounts[nodeIdx] ?? 0) + 1
         doNCounts[nodeIdx] = c
         setOut(nodeIdx, "currentCount", .number(Double(c)))
         setOut(nodeIdx, "count", .number(Double(c)))
-        if inSock != "reset" {
-          let fb = cfgNum("stopIterations") ?? cfgNum("n") ?? .number(1)
-          let maxC = try Self.num(inp("n", fb), 1).rounded(.towardZero)
-          if Double(c) <= maxC { pushOut() }
-        }
+        if inSock != "reset" && Double(c) <= maxC { pushOut() }
       case "flow/multiGate":
         if inSock == "reset" {
           multiGates[nodeIdx] = 0
@@ -3808,8 +3891,10 @@ public final class XRLiveRuntimeSession {
         pending.removeAll()
         evalAborts += 1
       }
-      // Never stack more work than the remaining step budget can run.
-      for t in pending.reversed() where stack.count + budget < Self.maxStepsPerInvocation {
+      // Never stack more work than the remaining step budget can run. Keep the *first* `room`
+      // outputs (activation order, like the Rust sim), pushed in reverse so output 0 runs first.
+      let room = max(0, Self.maxStepsPerInvocation - budget - stack.count)
+      for t in pending.prefix(room).reversed() {
         stack.append(t)
       }
     }
@@ -3828,8 +3913,12 @@ public final class XRLiveRuntimeSession {
     var visited = Set<Int>()
     memo.removeAll(keepingCapacity: true)
     evalAborted = nil
-    let target =
-      node.config["nodeIndex"] ?? node.config["node"] ?? readInput(i, "nodeIndex", nil, &visited)
+    var target = node.config["nodeIndex"] ?? node.config["node"]
+    if target == nil {
+      // Each trigger's target evaluation has its own budget (Web / Android parity).
+      evalCount = 0
+      target = readInput(i, "nodeIndex", nil, &visited)
+    }
     if evalAborted != nil {
       // A cap hit while resolving the trigger target: the trigger does not fire.
       evalAborted = nil
@@ -3870,7 +3959,9 @@ public final class XRLiveRuntimeSession {
 
   /// Runs matching `event/receive` triggers, charging steps to the caller's `budget` so
   /// nested `event/send` chains share one `maxStepsPerInvocation` budget.
-  private func receiveCustomEvent(_ ev: Value, payload: [String: Value], budget: inout Int) {
+  private func receiveCustomEvent(
+    _ ev: Value, payload: [String: Value], budget: inout Int, topLevel: Bool = false
+  ) {
     guard eventDepth < Self.maxEventNestingDepth else { return }
     eventDepth += 1
     defer { eventDepth -= 1 }
@@ -3884,7 +3975,13 @@ public final class XRLiveRuntimeSession {
       for (k, v) in payload where !Self.forbiddenSegments.contains(k) {
         setOut(i, k, v)
       }
-      followFlow(graph[i].flows["out"], budget: &budget)
+      if topLevel {
+        // Each top-level receiver is its own flow entry with a fresh budget.
+        var fresh = 0
+        followFlow(graph[i].flows["out"], budget: &fresh)
+      } else {
+        followFlow(graph[i].flows["out"], budget: &budget)
+      }
     }
     flush()
   }

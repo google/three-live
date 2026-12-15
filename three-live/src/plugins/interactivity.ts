@@ -357,7 +357,20 @@ export class InteractivityVM {
   public readonly fireOnStart: () => void;
   // tslint:disable-next-line:no-any
   public readonly fireOnSelect: (hit: any) => void;
+  /**
+   * Raw hover enter (`hovered` true) / exit on `nodeIndex`: fires every
+   * matching `pointer/onHoverIn|Out` trigger unconditionally. Hosts tracking a
+   * single hovering pointer should prefer {@link setHoveredNode}.
+   */
   public readonly fireOnHover: (nodeIndex: number, hovered: boolean) => void;
+  /**
+   * Moves the hovering pointer to glTF node `nodeIndex` (`-1` for none). Each
+   * hover trigger tracks whether the pointer is inside its target subtree and
+   * fires only when that changes (moving between two children of a targeted
+   * group fires nothing); untargeted triggers follow the hovered node itself.
+   * All `onHoverOut` triggers fire before any `onHoverIn`.
+   */
+  public readonly setHoveredNode: (nodeIndex: number) => void;
   public readonly receiveCustomEvent: (
     eventIdOrIndex: string | number,
     payload?: Record<string, InteractivityValue>,
@@ -1071,16 +1084,19 @@ export class InteractivityVM {
             break;
           }
           case 'flow/doN': {
+            // Read `n` before any write so an aborted evaluation has no side
+            // effects (counter and `currentCount` unchanged).
+            const maxC =
+              inSock === 'reset'
+                ? 0
+                : Math.trunc(
+                    num(inp('n', (readCfg(node, 'stopIterations') as number) ?? (readCfg(node, 'n') as number) ?? 1), 1),
+                  );
             const c = inSock === 'reset' ? 0 : (doNCounts.get(nodeIdx) || 0) + 1;
             doNCounts.set(nodeIdx, c);
             setOut(nodeIdx, 'currentCount', c);
             setOut(nodeIdx, 'count', c);
-            if (inSock !== 'reset') {
-              const maxC = Math.trunc(
-                num(inp('n', (readCfg(node, 'stopIterations') as number) ?? (readCfg(node, 'n') as number) ?? 1), 1),
-              );
-              if (c <= maxC) pushOut();
-            }
+            if (inSock !== 'reset' && c <= maxC) pushOut();
             break;
           }
           case 'flow/multiGate': {
@@ -1319,9 +1335,10 @@ export class InteractivityVM {
           reportAbort(nodeIdx, op, e.message);
         }
         // Bounded push: pending work never exceeds the remaining step budget.
-        for (let i = pending.length - 1; i >= 0; i--) {
-          if (stack.length + budget.steps < MAX_STEPS_PER_INVOCATION) stack.push(pending[i]);
-        }
+        // Keep the *first* `room` outputs (activation order, like the Rust sim)
+        // and push them in reverse so output 0 runs first.
+        const room = Math.max(0, MAX_STEPS_PER_INVOCATION - budget.steps - stack.length);
+        for (let i = Math.min(pending.length, room) - 1; i >= 0; i--) stack.push(pending[i]);
       }
     };
 
@@ -1512,34 +1529,65 @@ export class InteractivityVM {
       flushSync();
     };
 
-    this.fireOnHover = (nodeIndex: number, hovered: boolean) => {
-      const hoverRe = hovered
-        ? /^(pointer|event|scene)\/onHoverIn$/
-        : /^(pointer|event|scene)\/onHoverOut$/;
+    /**
+     * Hover transition from `prev` to `next` (glTF node, or null for none).
+     * Per-trigger "inside" key for hovered node `h`: the trigger's target when
+     * `h` is in its subtree, `h` itself for untargeted triggers, else null. A
+     * trigger fires when its key changes (`raw`: whenever it is non-null);
+     * all `onHoverOut` triggers fire before any `onHoverIn`.
+     */
+    const hoverFire = (prev: number | null, next: number | null, raw: boolean) => {
+      const keyOf = (tNode: unknown, h: number | null): number | null => {
+        if (h === null) return null;
+        const t = Number(tNode);
+        if (tNode === undefined || tNode === null || t < 0 || Number.isNaN(t)) return h;
+        return isAncestor(h, Math.trunc(t)) ? Math.trunc(t) : null;
+      };
+      const outs: Array<[number, number]> = [];
+      const ins: Array<[number, number]> = [];
       nodes.forEach((node, i) => {
-        if (!hoverRe.test(getOp(node))) return;
+        const m = /^(pointer|event|scene)\/onHover(In|Out)$/.exec(getOp(node));
+        if (!m) return;
         const tNode = readTriggerNode(node, i);
         if (tNode === ABORTED) return;
-        const matches =
-          tNode === undefined || tNode === null || Number(tNode) < 0 || Number.isNaN(Number(tNode))
-            ? true
-            : isAncestor(nodeIndex, Math.trunc(Number(tNode)));
-        if (!matches) return;
-        setOut(i, 'nodeIndex', nodeIndex);
-        followFlow(node.flows?.['out']);
+        const before = keyOf(tNode, prev);
+        const after = keyOf(tNode, next);
+        if (before === after && !raw) return;
+        if (m[2] === 'Out') {
+          if (before !== null) outs.push([i, prev as number]);
+        } else if (after !== null) {
+          ins.push([i, next as number]);
+        }
       });
+      for (const [i, h] of [...outs, ...ins]) {
+        setOut(i, 'nodeIndex', h);
+        followFlow(nodes[i].flows?.['out']);
+      }
       flushSync();
     };
+    this.fireOnHover = (nodeIndex: number, hovered: boolean) =>
+      hovered ? hoverFire(null, nodeIndex, true) : hoverFire(nodeIndex, null, true);
 
+    let hoveredNode: number | null = null;
+    this.setHoveredNode = (nodeIndex: number) => {
+      const next = Number.isInteger(nodeIndex) && nodeIndex >= 0 ? nodeIndex : null;
+      const prev = hoveredNode;
+      if (prev === next) return;
+      hoveredNode = next;
+      hoverFire(prev, next, false);
+    };
+
+    // Top-level deliveries: each receiver is a top-level flow entry with a
+    // fresh step / evaluation budget (nested `event/send` shares the sender's).
     this.receiveCustomEvent = (
       eventIdOrIndex: string | number,
       payload: Record<string, InteractivityValue> = {},
-    ) => receiveWithBudget(eventIdOrIndex, payload, {steps: 0});
+    ) => receiveWithBudget(eventIdOrIndex, payload, null);
 
     function receiveWithBudget(
       eventIdOrIndex: string | number,
       payload: Record<string, InteractivityValue>,
-      budget: {steps: number},
+      budget: {steps: number} | null,
     ): void {
       if (eventDepth >= MAX_EVENT_NESTING_DEPTH) return;
       eventDepth++;
@@ -1552,7 +1600,7 @@ export class InteractivityVM {
           for (const [k, v] of Object.entries(payload)) {
             if (!FORBIDDEN_SEGMENTS.has(k)) setOut(i, k, cloneVal(v));
           }
-          followFlow(node.flows?.['out'], budget);
+          followFlow(node.flows?.['out'], budget ?? {steps: 0});
         });
         flushSync();
       } finally {
@@ -1988,8 +2036,8 @@ export const interactivityPlugin: ThreeLivePlugin & {
   },
 
   // tslint:disable-next-line:no-any
-  onMeshHover(viewer: any, nodeIndex: number, hovered: boolean): void {
-    viewerVMs.get(viewer)?.fireOnHover(nodeIndex, hovered);
+  onMeshHover(viewer: any, nodeIndex: number): void {
+    viewerVMs.get(viewer)?.setHoveredNode(nodeIndex);
   },
 
   // tslint:disable-next-line:no-any

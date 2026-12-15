@@ -1075,13 +1075,87 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
   }
 
-  /** Dispatches hover enter ([hovered] = `true`) or exit to `pointer/onHoverIn|Out` nodes. */
+  /**
+   * Raw hover enter ([hovered] = `true`) or exit on [nodeIndex]: fires every matching
+   * `pointer/onHoverIn|Out` node unconditionally. Hosts tracking a single hovering pointer should
+   * prefer [setHoveredNode].
+   */
   fun dispatchHover(nodeIndex: Int, hovered: Boolean) {
     ensureStarted()
     guard {
       dispatchPointer(if (hovered) HOVER_IN_OPS else HOVER_OUT_OPS, nodeIndex, null)
       flush()
     }
+  }
+
+  /** Whether the graph has any `pointer/onHoverIn|Out` trigger (hosts can skip hover picks). */
+  val hasHoverTriggers: Boolean by lazy {
+    gnodes.any { it.op in HOVER_IN_OPS || it.op in HOVER_OUT_OPS }
+  }
+
+  private var hoveredNode = -1
+
+  /**
+   * Moves the hovering pointer to glTF node [nodeIndex] (`-1` for none). Each hover trigger tracks
+   * whether the pointer is inside its target subtree and fires only when that changes (moving
+   * between two children of a targeted group fires nothing); untargeted triggers follow the
+   * hovered node itself. All `onHoverOut` triggers fire before any `onHoverIn`. Mirrors Web
+   * `InteractivityVM.setHoveredNode` and iOS `XRLiveRuntimeSession.setHoveredNode`.
+   */
+  fun setHoveredNode(nodeIndex: Int) {
+    val next = if (nodeIndex >= 0) nodeIndex else -1
+    val prev = hoveredNode
+    if (prev == next) return
+    hoveredNode = next
+    ensureStarted()
+    guard {
+      val outs = ArrayList<Int>()
+      val ins = ArrayList<Int>()
+      for (i in gnodes.indices) {
+        val op = gnodes[i].op
+        val isOut = op in HOVER_OUT_OPS
+        if (!isOut && op !in HOVER_IN_OPS) continue
+        val tNode = readTriggerNode(i) ?: continue
+        val before = hoverKey(tNode, prev)
+        val after = hoverKey(tNode, next)
+        if (before == after) continue
+        if (isOut && before != null) outs.add(i)
+        if (!isOut && after != null) ins.add(i)
+      }
+      for (i in outs) fireHoverTrigger(i, prev)
+      for (i in ins) fireHoverTrigger(i, next)
+      flush()
+    }
+  }
+
+  /** Trigger target of hover / select node [i]; `null` when its evaluation aborted. */
+  private fun readTriggerNode(i: Int): Any? {
+    val node = gnodes[i]
+    readCfg(node, "nodeIndex")?.let { return it }
+    readCfg(node, "node")?.let { return it }
+    evalCount = 0
+    memo.clear()
+    return try {
+      readIn(i, "nodeIndex", null) ?: NO_TARGET
+    } catch (e: EvalAbort) {
+      evalAborts++
+      null
+    }
+  }
+
+  /** Per-trigger hover key: the target if [h] is in its subtree, [h] if untargeted, else null. */
+  private fun hoverKey(tNode: Any, h: Int): Int? {
+    if (h < 0) return null
+    if (tNode === NO_TARGET) return h
+    val d = jsNumber(tNode)
+    if (d < 0 || d.isNaN()) return h
+    val t = trunc(d).toInt()
+    return if (isAncestor(h, t)) t else null
+  }
+
+  private fun fireHoverTrigger(i: Int, h: Int) {
+    setOut(i, "nodeIndex", h.toDouble())
+    followFlow(gnodes[i].flows["out"])
   }
 
   /**
@@ -2849,6 +2923,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   private fun followFlow(start: Flow?, budget: IntArray = IntArray(1)) {
     if (start == null) return
+    // Every top-level flow entry (fresh budget) also gets a fresh evaluation budget.
+    if (budget[0] == 0) evalCount = 0
     // Depth-first (spec `flow/sequence`: each output's subgraph completes before the next output
     // fires): a LIFO stack where each node's output flows are pushed in reverse activation order.
     val stack = ArrayList<Flow>()
@@ -2888,7 +2964,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
             try {
               while (iter < maxIt && budget[0] < MAX_STEPS_PER_INVOCATION) {
                 setOut(nodeIdx, "index", sIdx + iter * stp)
-                budget[0]++
+                // Each iteration is charged by the body's own steps (Web / iOS parity).
                 followFlow(body, budget)
                 iter++
               }
@@ -2899,17 +2975,20 @@ class XRLiveRuntimeSession(gltfJson: String) {
           enqueue(node.flows["completed"] ?: node.flows["out"])
         }
         "flow/doN" -> {
+          // Read `n` before any write so an aborted evaluation has no side effects.
+          val maxC =
+            if (inSock == "reset") {
+              0.0
+            } else {
+              trunc(
+                num(inp("n", readCfg(node, "stopIterations") ?: readCfg(node, "n") ?: 1.0), 1.0)
+              )
+            }
           val c = if (inSock == "reset") 0 else (doNCounts[nodeIdx] ?: 0) + 1
           doNCounts[nodeIdx] = c
           setOut(nodeIdx, "currentCount", c.toDouble())
           setOut(nodeIdx, "count", c.toDouble())
-          if (inSock != "reset") {
-            val maxC =
-              trunc(
-                num(inp("n", readCfg(node, "stopIterations") ?: readCfg(node, "n") ?: 1.0), 1.0)
-              )
-            if (c <= maxC) pushOut()
-          }
+          if (inSock != "reset" && c <= maxC) pushOut()
         }
         "flow/multiGate" -> {
           if (inSock == "reset") {
@@ -3170,10 +3249,11 @@ class XRLiveRuntimeSession(gltfJson: String) {
         pending.clear()
         evalAborts++
       }
-      // Bounded push: pending work never exceeds the remaining step budget.
-      for (i in pending.size - 1 downTo 0) {
-        if (stack.size + budget[0] < MAX_STEPS_PER_INVOCATION) stack.add(pending[i])
-      }
+      // Bounded push: pending work never exceeds the remaining step budget. Keep the *first*
+      // `room` outputs (activation order, like the Rust sim), pushed in reverse so output 0 runs
+      // first.
+      val room = Math.max(0, MAX_STEPS_PER_INVOCATION - budget[0] - stack.size)
+      for (i in Math.min(pending.size, room) - 1 downTo 0) stack.add(pending[i])
     }
   }
 
@@ -4153,6 +4233,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     private val SELECT_OPS = setOf("pointer/onSelect", "event/onSelect", "scene/onSelect")
     private val HOVER_IN_OPS = setOf("pointer/onHoverIn", "event/onHoverIn", "scene/onHoverIn")
     private val HOVER_OUT_OPS = setOf("pointer/onHoverOut", "event/onHoverOut", "scene/onHoverOut")
+    /** Sentinel: a hover / select trigger without a target node (matches any node). */
+    private val NO_TARGET = Any()
     private val COMBINE_KEYS = arrayOf("a", "b", "c", "d")
     private val TEMPLATE = Regex("\\{([a-zA-Z0-9_]+)\\}")
 

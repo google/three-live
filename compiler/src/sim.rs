@@ -2312,6 +2312,7 @@ fn dispatch_interactivity_entry(
                     states[target_idx].translation,
                     target_pos,
                     duration,
+                    false,
                     states,
                     tweens,
                 );
@@ -2335,6 +2336,7 @@ fn dispatch_interactivity_entry(
                     states[target_idx].scale,
                     target_scl,
                     duration,
+                    false,
                     states,
                     tweens,
                 );
@@ -2585,7 +2587,8 @@ fn khr_val_eq(a: &Value, b: &Value) -> bool {
 /// Mutable evaluation state for one event invocation (memo is per flow node).
 #[derive(Default)]
 struct KhrEvalState {
-    memo: HashMap<(usize, String), Value>,
+    /// Memoized results, including missing (`None`) ones (Web / Android parity).
+    memo: HashMap<(usize, String), Option<Value>>,
     path: Vec<usize>,
     eval_count: usize,
     aborted: Option<&'static str>,
@@ -2736,7 +2739,7 @@ fn khr_eval_value(gnode: &Value, sock: &str, ctx: &mut KhrEvalCtx<'_, '_>) -> Op
     }
     let key = (src_idx, out_sock.to_string());
     if let Some(cached) = ctx.st.memo.get(&key) {
-        return Some(cached.clone());
+        return cached.clone();
     }
     if ctx.st.path.contains(&src_idx) {
         ctx.st.aborted = Some("value cycle");
@@ -2757,9 +2760,7 @@ fn khr_eval_value(gnode: &Value, sock: &str, ctx: &mut KhrEvalCtx<'_, '_>) -> Op
     if ctx.st.aborted.is_some() {
         return None;
     }
-    if let Some(ref v) = result {
-        ctx.st.memo.insert(key, v.clone());
-    }
+    ctx.st.memo.insert(key, result.clone());
     result
 }
 
@@ -3856,6 +3857,7 @@ fn dispatch_gltf_khr_interactivity(
                                             states[target_idx].translation,
                                             to,
                                             dur,
+                                            linear,
                                             states,
                                             tweens,
                                         );
@@ -3867,6 +3869,7 @@ fn dispatch_gltf_khr_interactivity(
                                             states[target_idx].scale,
                                             to,
                                             dur,
+                                            linear,
                                             states,
                                             tweens,
                                         );
@@ -3892,11 +3895,6 @@ fn dispatch_gltf_khr_interactivity(
                                         }
                                     } else if is_vis_ptr {
                                         states[target_idx].visible = khr_unwrap_bool(&val_v);
-                                    }
-                                    if let Some(tw) = tweens.last_mut() {
-                                        if dur > 1e-6 && !is_vis_ptr && tw.node_idx == target_idx {
-                                            tw.linear = linear;
-                                        }
                                     }
                                 }
                             }
@@ -4084,6 +4082,7 @@ fn apply_property_immediate_or_tween(
                 states[target_idx].translation,
                 to,
                 duration,
+                false,
                 states,
                 tweens,
             );
@@ -4100,6 +4099,7 @@ fn apply_property_immediate_or_tween(
                 states[target_idx].scale,
                 to,
                 duration,
+                false,
                 states,
                 tweens,
             );
@@ -4161,6 +4161,7 @@ fn schedule_vec3_tween(
     from: [f32; 3],
     to: [f32; 3],
     duration: f64,
+    linear: bool,
     states: &mut [NodeSimState],
     tweens: &mut Vec<ActiveTween>,
 ) {
@@ -4179,7 +4180,7 @@ fn schedule_vec3_tween(
             to: [to[0], to[1], to[2], 0.0],
             elapsed: 0.0,
             duration,
-            linear: false,
+            linear,
         });
     }
 }
@@ -5257,6 +5258,46 @@ mod khr_vm_tests {
         let (_, scene) = run(&g, json!({}), 0.5);
         let q = scene.nodes[0].rotation;
         assert!(q[3].abs() > 0.999, "{:?}", q);
+    }
+
+    #[test]
+    fn linear_easing_only_applies_to_its_own_tween() {
+        // A smoothstep translation tween followed by a linear tween on a property the sim does
+        // not animate (`weights`): the translation tween must stay smoothstep (VM-R-8).
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let tr = g.add(
+            "pointer/interpolate",
+            json!({ "value": { "value": [0.0, 0.0, 0.0] }, "duration": { "value": 1.0 } }),
+        );
+        g.cfg(tr, json!({ "pointer": "/nodes/0/translation" }));
+        let w = g.add(
+            "pointer/interpolate",
+            json!({ "value": { "value": [1.0] }, "duration": { "value": 1.0 } }),
+        );
+        g.cfg(w, json!({ "pointer": "/nodes/0/weights", "easing": "linear" }));
+        g.flow(start, tr, "out");
+        g.flow(tr, w, "out");
+        let (_, scene) = run(&g, json!({}), 0.25);
+        // Smoothstep at u ~ 0.25 leaves y ~ 35-36; linear would give ~ 31.5-32.
+        assert!(y_of(&scene) > 34.0, "translation tween became linear: y = {}", y_of(&scene));
+    }
+
+    #[test]
+    fn missing_values_are_memoized_within_a_flow_node() {
+        // An unsupported value op read twice by one flow node is evaluated (and reported) once.
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let weird = g.add("foo/bar", json!({}));
+        let xyz = g.add(
+            "math/combine3",
+            json!({ "a": r(weird, "value"), "b": r(weird, "value"), "c": { "value": 0.0 } }),
+        );
+        let set = g.set_translation(r(xyz, "value"));
+        g.flow(start, set, "out");
+        let (report, _) = run(&g, json!({}), 0.1);
+        let n = report.triggered_events.iter().filter(|e| *e == "khr:unsupported:foo/bar").count();
+        assert_eq!(n, 1, "{:?}", report.triggered_events);
     }
 
     #[test]

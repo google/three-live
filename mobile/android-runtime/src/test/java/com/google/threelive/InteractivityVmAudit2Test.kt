@@ -208,4 +208,138 @@ class InteractivityVmAudit2Test {
     assertTrue("wheel quat dot $dot", dot > 0.999)
     assertEquals((1.0 + sin(12.0) * 0.25).toFloat(), s.nodeTransform(bob)!!.translation[1], 1e-4f)
   }
+
+  // ---- Review follow-ups (VM-R-2 .. VM-R-5) ----------------------------------------------------
+
+  /** Scene `group(children a, b)`, `other`; graph events `inG, outG, inAny, outAny`. */
+  private fun multiNodeGltf(nodesJson: String): String =
+    """
+    {
+      "asset": {"version": "2.0"},
+      "scenes": [{"nodes": [0, 3]}],
+      "nodes": [{"name": "group", "children": [1, 2]}, {"name": "a"}, {"name": "b"},
+                {"name": "other"}],
+      "extensions": {"KHR_interactivity": {"graphs": [
+        {"events": [{"id": "inG"}, {"id": "outG"}, {"id": "inAny"}, {"id": "outAny"}],
+         "nodes": [$nodesJson]}
+      ]}}
+    }
+    """
+      .trimIndent()
+
+  private fun yOf(s: XRLiveRuntimeSession, i: Int): Float = s.nodeTransform(i)!!.translation[1]
+
+  @Test
+  fun stepCapKeepsTheFirstPendingOutputs() {
+    // onStart -> for(0..2045){debug/log} -> sequence{0: a.y = 1, 1: b.y = 1}. After 2047 steps only
+    // one slot is left: output 0 runs (Rust sim / Web order), output 1 is dropped.
+    val nodes =
+      """
+      {"op": "event/onStart", "flows": {"out": {"node": 1}}},
+      {"op": "flow/for", "values": {"startIndex": {"value": 0}, "endIndex": {"value": 2045}},
+       "flows": {"body": {"node": 2}, "completed": {"node": 3}}},
+      {"op": "debug/log"},
+      {"op": "flow/sequence", "flows": {"0": {"node": 4}, "1": {"node": 5}}},
+      {"op": "pointer/set", "configuration": {"pointer": "/nodes/1/translation"},
+       "values": {"value": {"value": [0, 1, 0]}}},
+      {"op": "pointer/set", "configuration": {"pointer": "/nodes/2/translation"},
+       "values": {"value": {"value": [0, 1, 0]}}}
+      """
+    val s = XRLiveRuntimeSession(multiNodeGltf(nodes))
+    s.start()
+    assertEquals(1f, yOf(s, 1), 0f)
+    assertEquals(0f, yOf(s, 2), 0f)
+  }
+
+  @Test
+  fun abortedDoNHasNoSideEffects() {
+    // onStart -> sequence{0: doN(n = over-deep chain), 1: y = doN.currentCount}.
+    val len = XRLiveRuntimeSession.MAX_EVAL_DEPTH + 10
+    val nodes = ArrayList<String>()
+    nodes += """{"op": "event/onStart", "flows": {"out": {"node": 1}}}"""
+    nodes += """{"op": "flow/sequence", "flows": {"0": {"node": 2}, "1": {"node": 5}}}"""
+    nodes += """{"op": "flow/doN", "values": {"n": {"node": ${6 + len - 1}}}}"""
+    nodes +=
+      """{"op": "math/combine3", "values": {"a": {"value": 0}, "b": {"node": 2, "socket": "currentCount"}, "c": {"value": 0}}}"""
+    nodes += """{"op": "debug/log"}"""
+    nodes +=
+      """{"op": "pointer/set", "configuration": {"pointer": "/nodes/0/translation"}, "values": {"value": {"node": 3}}}"""
+    nodes += """{"op": "math/add", "values": {"a": {"value": 0}, "b": {"value": 1}}}"""
+    for (i in 1 until len) {
+      nodes += """{"op": "math/add", "values": {"a": {"node": ${6 + i - 1}}, "b": {"value": 0}}}"""
+    }
+    val s = XRLiveRuntimeSession(gltf(nodes.joinToString(",\n")))
+    s.start()
+    assertEquals(1, s.evalAbortCount)
+    assertEquals(0f, y(s), 0f) // currentCount was never written
+  }
+
+  @Test
+  fun evaluationBudgetResetsPerTrigger() {
+    // Two select triggers on node 0, each ~6060 evaluations (60 flow nodes x 101-node chain):
+    // both must run (a shared per-dispatch budget would abort the second at 10000).
+    val nodes = ArrayList<String>()
+    nodes += """{"op": "math/add", "values": {"a": {"value": 0}, "b": {"value": 1}}}"""
+    for (i in 1..100) {
+      nodes += """{"op": "math/add", "values": {"a": {"node": ${i - 1}}, "b": {"value": 0}}}"""
+    }
+    for (k in 0 until 2) {
+      val base = nodes.size
+      nodes += """{"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": ${base + 1}}}}"""
+      nodes +=
+        """{"op": "flow/for", "values": {"startIndex": {"value": 0}, "endIndex": {"value": 60}},
+            "flows": {"body": {"node": ${base + 2}}, "completed": {"node": ${base + 4}}}}"""
+      nodes +=
+        """{"op": "pointer/set", "configuration": {"pointer": "/nodes/3/translation"},
+            "values": {"value": {"node": ${base + 3}}}}"""
+      nodes +=
+        """{"op": "math/combine3", "values": {"a": {"value": 0}, "b": {"node": 100}, "c": {"value": 0}}}"""
+      nodes +=
+        """{"op": "pointer/set", "configuration": {"pointer": "/nodes/${k + 1}/translation"},
+            "values": {"value": {"value": [0, 1, 0]}}}"""
+    }
+    val s = XRLiveRuntimeSession(multiNodeGltf(nodes.joinToString(",\n")))
+    s.dispatchSelect(0)
+    assertEquals(0, s.evalAbortCount)
+    assertEquals(1f, yOf(s, 1), 0f)
+    assertEquals(1f, yOf(s, 2), 0f)
+  }
+
+  @Test
+  fun hoverTracksPerTriggerInsideState() {
+    val nodes =
+      """
+      {"op": "pointer/onHoverIn", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 4}}},
+      {"op": "pointer/onHoverOut", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 5}}},
+      {"op": "pointer/onHoverIn", "flows": {"out": {"node": 6}}},
+      {"op": "pointer/onHoverOut", "flows": {"out": {"node": 7}}},
+      {"op": "event/send", "configuration": {"event": 0}},
+      {"op": "event/send", "configuration": {"event": 1}},
+      {"op": "event/send", "configuration": {"event": 2}},
+      {"op": "event/send", "configuration": {"event": 3}}
+      """
+    val s = XRLiveRuntimeSession(multiNodeGltf(nodes))
+    assertTrue(s.hasHoverTriggers)
+    val events = ArrayList<String>()
+    s.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onInteractivityEvent(eventId: String, payloadJson: String) {
+          events.add(eventId)
+        }
+      }
+    s.setHoveredNode(1)
+    assertEquals(listOf("inG", "inAny"), events)
+    events.clear()
+    s.setHoveredNode(2) // a -> b: still inside the group
+    assertEquals(listOf("outAny", "inAny"), events)
+    events.clear()
+    s.setHoveredNode(2)
+    assertTrue(events.isEmpty())
+    s.setHoveredNode(3) // leaves the group
+    assertEquals(listOf("outG", "outAny", "inAny"), events)
+    events.clear()
+    s.setHoveredNode(-1)
+    assertEquals(listOf("outAny"), events)
+    assertFalse(XRLiveRuntimeSession(gltf("""{"op": "event/onStart"}""")).hasHoverTriggers)
+  }
 }

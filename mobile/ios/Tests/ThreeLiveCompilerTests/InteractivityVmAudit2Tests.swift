@@ -188,4 +188,139 @@ final class InteractivityVmAudit2Tests: XCTestCase {
       try XCTUnwrap(session.nodeTransform(at: bob)).translation.y, Float(1.0 + sin(12.0) * 0.25),
       accuracy: 1e-4)
   }
+
+  // MARK: Review follow-ups (VM-R-2 .. VM-R-5)
+
+  /// Scene `group(children a, b)`, `other`; graph events `inG, outG, inAny, outAny`.
+  private func multiNodeSession(_ nodesJSON: String) throws -> XRLiveRuntimeSession {
+    let json = """
+      {"asset": {"version": "2.0"}, "scenes": [{"nodes": [0, 3]}],
+       "nodes": [{"name": "group", "children": [1, 2]}, {"name": "a"}, {"name": "b"},
+                 {"name": "other"}],
+       "extensions": {"KHR_interactivity": {"graphs": [
+         {"events": [{"id": "inG"}, {"id": "outG"}, {"id": "inAny"}, {"id": "outAny"}],
+          "nodes": [\(nodesJSON)]}]}}}
+      """
+    let root = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    return XRLiveRuntimeSession(gltf: root)
+  }
+
+  private func yOf(_ s: XRLiveRuntimeSession, _ i: Int) -> Float {
+    s.nodeTransform(at: i)?.translation.y ?? .nan
+  }
+
+  func testStepCapKeepsTheFirstPendingOutputs() throws {
+    // onStart -> for(0..2045){debug/log} -> sequence{0: a.y = 1, 1: b.y = 1}. After 2047 steps
+    // one slot is left: output 0 runs (Rust sim / Web order), output 1 is dropped.
+    let nodes = #"""
+      {"op": "event/onStart", "flows": {"out": {"node": 1}}},
+      {"op": "flow/for", "values": {"startIndex": {"value": 0}, "endIndex": {"value": 2045}},
+       "flows": {"body": {"node": 2}, "completed": {"node": 3}}},
+      {"op": "debug/log"},
+      {"op": "flow/sequence", "flows": {"0": {"node": 4}, "1": {"node": 5}}},
+      {"op": "pointer/set", "configuration": {"pointer": "/nodes/1/translation"},
+       "values": {"value": {"value": [0, 1, 0]}}},
+      {"op": "pointer/set", "configuration": {"pointer": "/nodes/2/translation"},
+       "values": {"value": {"value": [0, 1, 0]}}}
+      """#
+    let s = try multiNodeSession(nodes)
+    s.start()
+    XCTAssertEqual(yOf(s, 1), 1)
+    XCTAssertEqual(yOf(s, 2), 0)
+  }
+
+  func testAbortedDoNHasNoSideEffects() throws {
+    // onStart -> sequence{0: doN(n = over-deep chain), 1: y = doN.currentCount}.
+    let len = XRLiveRuntimeSession.maxEvalDepth + 10
+    var nodes: [String] = []
+    nodes.append(#"{"op": "event/onStart", "flows": {"out": {"node": 1}}}"#)
+    nodes.append(#"{"op": "flow/sequence", "flows": {"0": {"node": 2}, "1": {"node": 5}}}"#)
+    nodes.append(#"{"op": "flow/doN", "values": {"n": {"node": \#(6 + len - 1)}}}"#)
+    nodes.append(
+      #"{"op": "math/combine3", "values": {"a": {"value": 0}, "b": {"node": 2, "socket": "currentCount"}, "c": {"value": 0}}}"#
+    )
+    nodes.append(#"{"op": "debug/log"}"#)
+    nodes.append(
+      #"{"op": "pointer/set", "configuration": {"pointer": "/nodes/0/translation"}, "values": {"value": {"node": 3}}}"#
+    )
+    nodes.append(#"{"op": "math/add", "values": {"a": {"value": 0}, "b": {"value": 1}}}"#)
+    for i in 1..<len {
+      nodes.append(#"{"op": "math/add", "values": {"a": {"node": \#(6 + i - 1)}, "b": {"value": 0}}}"#)
+    }
+    let s = try session(nodes.joined(separator: ",\n"))
+    s.start()
+    XCTAssertEqual(s.evalAbortCount, 1)
+    XCTAssertEqual(y(s), 0, "currentCount was never written")
+  }
+
+  func testEvaluationBudgetResetsPerTrigger() throws {
+    // Two select triggers on node 0, each ~6120 evaluations (60 flow nodes x 102 nodes): both
+    // must run (the old per-dispatch budget aborted the second at 10000).
+    var nodes: [String] = []
+    nodes.append(#"{"op": "math/add", "values": {"a": {"value": 0}, "b": {"value": 1}}}"#)
+    for i in 1...100 {
+      nodes.append(#"{"op": "math/add", "values": {"a": {"node": \#(i - 1)}, "b": {"value": 0}}}"#)
+    }
+    for k in 0..<2 {
+      let base = nodes.count
+      nodes.append(
+        #"{"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": \#(base + 1)}}}"#
+      )
+      nodes.append(
+        #"{"op": "flow/for", "values": {"startIndex": {"value": 0}, "endIndex": {"value": 60}}, "flows": {"body": {"node": \#(base + 2)}, "completed": {"node": \#(base + 4)}}}"#
+      )
+      nodes.append(
+        #"{"op": "pointer/set", "configuration": {"pointer": "/nodes/3/translation"}, "values": {"value": {"node": \#(base + 3)}}}"#
+      )
+      nodes.append(
+        #"{"op": "math/combine3", "values": {"a": {"value": 0}, "b": {"node": 100}, "c": {"value": 0}}}"#
+      )
+      nodes.append(
+        #"{"op": "pointer/set", "configuration": {"pointer": "/nodes/\#(k + 1)/translation"}, "values": {"value": {"value": [0, 1, 0]}}}"#
+      )
+    }
+    let s = try multiNodeSession(nodes.joined(separator: ",\n"))
+    s.dispatchSelect(nodeIndex: 0)
+    XCTAssertEqual(s.evalAbortCount, 0)
+    XCTAssertEqual(yOf(s, 1), 1)
+    XCTAssertEqual(yOf(s, 2), 1)
+  }
+
+  func testHoverTracksPerTriggerInsideState() throws {
+    let nodes = #"""
+      {"op": "pointer/onHoverIn", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 4}}},
+      {"op": "pointer/onHoverOut", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 5}}},
+      {"op": "pointer/onHoverIn", "flows": {"out": {"node": 6}}},
+      {"op": "pointer/onHoverOut", "flows": {"out": {"node": 7}}},
+      {"op": "event/send", "configuration": {"event": 0}},
+      {"op": "event/send", "configuration": {"event": 1}},
+      {"op": "event/send", "configuration": {"event": 2}},
+      {"op": "event/send", "configuration": {"event": 3}}
+      """#
+    let s = try multiNodeSession(nodes)
+    XCTAssertTrue(s.hasHoverTriggers)
+    let log = VmAudit2EventLog()
+    s.delegate = log
+    s.setHoveredNode(1)
+    XCTAssertEqual(log.ids, ["inG", "inAny"])
+    log.ids.removeAll()
+    s.setHoveredNode(2)  // a -> b: still inside the group
+    XCTAssertEqual(log.ids, ["outAny", "inAny"])
+    log.ids.removeAll()
+    s.setHoveredNode(2)
+    XCTAssertEqual(log.ids, [])
+    s.setHoveredNode(3)  // leaves the group
+    XCTAssertEqual(log.ids, ["outG", "outAny", "inAny"])
+    log.ids.removeAll()
+    s.setHoveredNode(-1)
+    XCTAssertEqual(log.ids, ["outAny"])
+    XCTAssertFalse(try session(#"{"op": "event/onStart"}"#).hasHoverTriggers)
+  }
+}
+
+/// Records `event/send` ids.
+private final class VmAudit2EventLog: XRLiveRuntimeSessionDelegate {
+  var ids: [String] = []
+  func interactivityEvent(id: String, payloadJSON: String) { ids.append(id) }
 }

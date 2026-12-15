@@ -2807,7 +2807,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '275', noMangleBudgetKb: '278', noTerserBudgetKb: '285'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '396', noMangleBudgetKb: '399', noTerserBudgetKb: '410'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '397', noMangleBudgetKb: '399', noTerserBudgetKb: '410'},
     {name: 'three-live.min.js', budgetKb: '423', noMangleBudgetKb: '426', noTerserBudgetKb: '438'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},

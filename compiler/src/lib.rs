@@ -2515,6 +2515,13 @@ mod html_lint {
             let (report, keyframes) =
                 crate::sim::simulate_scenario_from_source(&glb, true, 6.0, &[], &[0, 360])
                     .expect("C8b GLB simulates via event/onTick");
+            // The VM aborts (rather than approximates) graphs over its evaluation caps; the
+            // compiled C8b graph must stay well inside them.
+            assert!(
+                !report.triggered_events.iter().any(|e| e.starts_with("khr:abort:")),
+                "C8b graph hit a VM cap: {:?}",
+                report.triggered_events
+            );
             assert!(
                 report.triggered_events.iter().any(|e| e.starts_with("khr:event/onTick:")),
                 "expected khr:event/onTick events, got {:?}",
