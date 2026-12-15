@@ -42,6 +42,7 @@ export interface RuntimeSecurityLimits {
   maxIndices: number;
   maxTextures: number;
   maxTextureDimension: number;
+  maxKtx2TextureBytes: number;
   maxScriptBytes: number;
 }
 
@@ -95,6 +96,7 @@ const DEFAULT_LIMITS: Readonly<RuntimeSecurityLimits> = Object.freeze({
     typeof SECURITY_3D_MAX_TEXTURE_DIMENSION !== 'undefined'
       ? SECURITY_3D_MAX_TEXTURE_DIMENSION
       : 2_048,
+  maxKtx2TextureBytes: 8 * 1024 * 1024,
   maxScriptBytes:
     typeof SECURITY_3D_MAX_SCRIPT_BYTES !== 'undefined'
       ? SECURITY_3D_MAX_SCRIPT_BYTES
@@ -142,6 +144,10 @@ export function configureSecurityLimits(
     overrides.maxTextureDimension,
     DEFAULT_LIMITS.maxTextureDimension,
   );
+  securityLimits.maxKtx2TextureBytes = posInt(
+    overrides.maxKtx2TextureBytes,
+    DEFAULT_LIMITS.maxKtx2TextureBytes,
+  );
   securityLimits.maxScriptBytes = posInt(
     overrides.maxScriptBytes,
     DEFAULT_LIMITS.maxScriptBytes,
@@ -177,6 +183,7 @@ const mkPreset = (
     maxIndices,
     maxTextures,
     maxTextureDimension,
+    maxKtx2TextureBytes: DEFAULT_LIMITS.maxKtx2TextureBytes,
     maxScriptBytes,
     timeoutMs,
     maxConcurrentTasks: DEFAULT_CONCURRENT_TASKS,

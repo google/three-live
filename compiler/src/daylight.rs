@@ -727,6 +727,8 @@ pub fn apply_daylight_to_scene(
         node_index: None,
         shadow: None,
         decay: None,
+        rect_width: None,
+        rect_height: None,
     });
     // Always push the hemisphere light (with intensity 0.0 when bounce_off) so
     // the software renderer uses the explicit daylight hemisphere branch instead
@@ -744,6 +746,8 @@ pub fn apply_daylight_to_scene(
         node_index: None,
         shadow: None,
         decay: None,
+        rect_width: None,
+        rect_height: None,
     });
     out.exposure = state.exposure;
 

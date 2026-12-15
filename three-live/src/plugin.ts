@@ -478,6 +478,21 @@ export interface SharedThreeLiveRegistry {
    */
   tslUsdzSerializer?: TslUsdzSerializer;
   /**
+   * Optional non-PBR Three.js material (`MeshNormalMaterial`, `MeshToonMaterial`)
+   * -> `extras.tsl` v1 preset lowerer installed by `installTslExtension` (`C4`).
+   */
+  // tslint:disable-next-line:no-any Dynamic Three.js material across realms.
+  tslNonPbrLowerer?: (
+    mat: any,
+    baseRgb: readonly [number, number, number],
+    lightDir?: readonly [number, number, number],
+  ) => {
+    readonly tslGraph: Record<string, unknown>;
+    readonly unlit?: boolean;
+    readonly roughness?: number;
+    readonly metalness?: number;
+  } | null;
+  /**
    * Optional `three/tsl` `NodeMaterial` shader provider installed by
    * `three-live/webgpu` for WebGPURenderer-native contact shadows, outlines,
    * and transparent-safe Dual-Kawase bloom.

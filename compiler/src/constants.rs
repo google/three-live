@@ -28,6 +28,9 @@ pub const SECURITY_3D_MAX_BONES_PER_SKIN: usize = 128;
 /// Maximum skins per glTF scene (mirrors `MAX_SKINS_PER_SCENE` in JS).
 pub const SECURITY_3D_MAX_SKINS_PER_SCENE: usize = 32;
 
+/// Maximum raw byte size of an embedded KTX2 texture payload (8 MiB).
+pub const SECURITY_3D_MAX_KTX2_TEXTURE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Maximum wall-clock time permitted for *untrusted script* execution, in milliseconds.
 ///
 /// This is the security-critical bound. It is what stops hostile or runaway AI-generated

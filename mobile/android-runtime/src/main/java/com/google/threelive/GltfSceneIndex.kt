@@ -45,6 +45,8 @@ class GltfPunctualLight(
   val outerConeAngle: Float,
   val shadow: GltfShadowSpec?,
   val lightIndex: Int = -1,
+  val rectWidth: Float? = null,
+  val rectHeight: Float? = null,
 )
 
 /**
@@ -158,6 +160,9 @@ class GltfSceneIndex(gltfJson: String) {
 
   /** Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`). */
   val punctualLights: List<GltfPunctualLight>
+
+  /** Number of textures declaring `KHR_texture_basisu` (KTX2). */
+  val ktx2TextureCount: Int
 
   init {
     val root = MiniJson.parseObjectOrNull(gltfJson) ?: emptyMap()
@@ -425,7 +430,13 @@ class GltfSceneIndex(gltfJson: String) {
           finiteFloat(spot?.get("outerConeAngle"), (Math.PI / 3.0).toFloat())
             .coerceIn(0.01f, (Math.PI / 2.0).toFloat())
         val innerCone = finiteFloat(spot?.get("innerConeAngle"), 0f).coerceIn(0f, outerCone)
-        val shObj = MiniJson.asMap(MiniJson.asMap(def["extras"])?.get("shadow"))
+        val defExtras = MiniJson.asMap(def["extras"])
+        val shObj = MiniJson.asMap(defExtras?.get("shadow"))
+        val raObj = MiniJson.asMap(defExtras?.get("rectAreaLight"))
+        val raW =
+          MiniJson.asFiniteDouble(raObj?.get("width"))?.takeIf { it > 0.0 }?.toFloat()
+        val raH =
+          MiniJson.asFiniteDouble(raObj?.get("height"))?.takeIf { it > 0.0 }?.toFloat()
         parsedLights.add(
           GltfPunctualLight(
             nodeIndex = i,
@@ -443,6 +454,8 @@ class GltfSceneIndex(gltfJson: String) {
             outerConeAngle = outerCone,
             shadow = parseShadowSpec(shObj),
             lightIndex = lIdx,
+            rectWidth = raW,
+            rectHeight = raH,
           )
         )
       }
@@ -456,6 +469,11 @@ class GltfSceneIndex(gltfJson: String) {
         if (lType != "directional" && lType != "spot" && lType != "point") continue
         val col = MiniJson.asList(l["color"])
         val shObj = MiniJson.asMap(l["shadow"])
+        val raObj = MiniJson.asMap(l["rectAreaLight"])
+        val raW =
+          MiniJson.asFiniteDouble(raObj?.get("width"))?.takeIf { it > 0.0 }?.toFloat()
+        val raH =
+          MiniJson.asFiniteDouble(raObj?.get("height"))?.takeIf { it > 0.0 }?.toFloat()
         val outerCone =
           finiteFloat(l["outerConeAngle"], (Math.PI / 3.0).toFloat())
             .coerceIn(0.01f, (Math.PI / 2.0).toFloat())
@@ -476,11 +494,19 @@ class GltfSceneIndex(gltfJson: String) {
             innerConeAngle = innerCone,
             outerConeAngle = outerCone,
             shadow = parseShadowSpec(shObj),
+            rectWidth = raW,
+            rectHeight = raH,
           )
         )
       }
     }
     punctualLights = parsedLights
+    val rawTextures = (MiniJson.asList(root["textures"]) ?: emptyList()).take(MAX_NODES)
+    ktx2TextureCount =
+      rawTextures.count {
+        MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(it)?.get("extensions"))?.get("KHR_texture_basisu")) !=
+          null
+      }
   }
 
   /** Number of nodes. */

@@ -1980,6 +1980,108 @@ mod html_lint {
                 mesh_aabb.max[0]
             );
         }
+
+        #[test]
+        fn test_c4_nonpbr_rectarea_and_ktx2() {
+            let script = r#"
+                const key = new THREE.DirectionalLight(0xffffff, 1.5);
+                key.position.set(1, 2, 1);
+                scene.add(key);
+
+                const normMesh = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.5, 8, 8),
+                    new THREE.MeshNormalMaterial()
+                );
+                normMesh.name = 'NormSphere';
+                scene.add(normMesh);
+
+                const toonMesh = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshToonMaterial({ color: 0x3399ff })
+                );
+                toonMesh.name = 'ToonBox';
+                scene.add(toonMesh);
+
+                const rect = new THREE.RectAreaLight(0xffddaa, 2.0, 4.0, 2.0);
+                rect.name = 'StudioSoftbox';
+                rect.position.set(0, 3, 2);
+                rect.lookAt(0, 0, 0);
+                scene.add(rect);
+
+                // KTX2 CompressedTexture with PNG fallback
+                const ktx = new Uint8Array(96);
+                const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
+                for (let i = 0; i < 12; i++) ktx[i] = magic[i];
+                const dv = new DataView(ktx.buffer);
+                dv.setUint32(20, 64, true);
+                dv.setUint32(24, 64, true);
+                const ctex = new THREE.CompressedTexture([], 64, 64);
+                ctex.userData = {
+                    ktx2Bytes: ktx,
+                    fallbackRgba: {
+                        width: 2,
+                        height: 2,
+                        data: new Uint8Array([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255]),
+                    },
+                };
+                const ktxMesh = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.5, 0.5, 0.5),
+                    new THREE.MeshStandardMaterial({ map: ctex })
+                );
+                ktxMesh.name = 'KtxBox';
+                scene.add(ktxMesh);
+            "#;
+
+            let glb = transcode_three_to_glb(script).expect("C4 script compiles to GLB");
+            let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + jlen]).expect("valid glTF JSON");
+
+            // Validate emitted MeshNormalMaterial & MeshToonMaterial extras.tsl graphs with Rust tsl.rs
+            let norm_mat = &gltf["materials"][0];
+            assert!(
+                crate::tsl::validate_tsl_graph(&norm_mat["extras"]["tsl"], "NormMat").is_ok(),
+                "MeshNormalMaterial extras.tsl must validate in Rust tsl.rs"
+            );
+            assert!(norm_mat["extensions"]["KHR_materials_unlit"].is_object());
+            assert!(
+                gltf["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"].is_u64(),
+                "MeshNormalMaterial emits portable COLOR_0 fallback"
+            );
+
+            let toon_mat = &gltf["materials"][1];
+            assert!(
+                crate::tsl::validate_tsl_graph(&toon_mat["extras"]["tsl"], "ToonMat").is_ok(),
+                "MeshToonMaterial extras.tsl must validate in Rust tsl.rs"
+            );
+
+            // Validate KTX2 texture pass-through + PNG fallback
+            assert!(gltf["extensionsUsed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("KHR_texture_basisu")));
+            let tex0 = &gltf["textures"][0];
+            assert!(tex0["extensions"]["KHR_texture_basisu"]["source"].is_u64());
+            assert!(tex0["source"].is_u64(), "PNG fallback source present");
+
+            // Rust GLB parser extracts RectAreaLight width/height onto Light3D
+            let sg = crate::glb::read_glb(&glb).expect("C4 GLB parses cleanly");
+            let rect_light = sg
+                .lights
+                .iter()
+                .find(|l| l.light_type == "spot" && l.rect_width.is_some())
+                .expect("RectAreaLight spot light parsed");
+            assert_eq!(rect_light.rect_width, Some(4.0));
+            assert_eq!(rect_light.rect_height, Some(2.0));
+
+            // USDZ emits native OpenUSD def RectLight
+            let usdz = transcode_three_to_usdz(script).expect("C4 script compiles to USDZ");
+            let usdz_text = String::from_utf8_lossy(&usdz);
+            assert!(usdz_text.contains("def RectLight \"StudioSoftbox\""));
+            assert!(usdz_text.contains("float inputs:width = 4.0"));
+            assert!(usdz_text.contains("float inputs:height = 2.0"));
+        }
     }
 }
 

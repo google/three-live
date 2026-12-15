@@ -1841,6 +1841,8 @@ fn decode_packed_scene_graph(
                 node_index: read_opt_index(l, "node_index").ok().flatten(),
                 shadow,
                 decay: None,
+                rect_width: None,
+                rect_height: None,
             });
         }
     }

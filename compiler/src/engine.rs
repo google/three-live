@@ -1714,6 +1714,8 @@ impl ThreeEngine {
                                 node_index,
                                 shadow,
                                 decay: None,
+                                rect_width: None,
+                                rect_height: None,
                             });
                         }
                     }

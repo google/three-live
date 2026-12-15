@@ -4350,6 +4350,25 @@
       }
     },
     {
+      "id": "runtime:compiler-nonpbr-rectarea-ktx2",
+      "category": "runtime",
+      "name": "Non-PBR TSL presets (MeshNormalMaterial + COLOR_0 fallback, MeshToonMaterial), RectAreaLight (spot + USD RectLight), and KTX2 pass-through (KHR_texture_basisu)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/nonpbr_rectarea_ktx2_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NonPbrRectAreaKtx2Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/NonPbrRectAreaKtx2Test.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

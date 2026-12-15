@@ -894,9 +894,78 @@ export function installTslExtension(threeNs: any, reg?: any): any {
     MeshPhysicalNodeMaterial: MeshStandardNodeMaterial,
   };
 
+  const tslNonPbrLowerer = (
+    // tslint:disable-next-line:no-any
+    mat: any,
+    baseRgb: readonly [number, number, number],
+    lightDir: readonly [number, number, number] = [0.5, 0.8, 0.4],
+  ) => {
+    if (!mat || typeof mat !== 'object') return null;
+    const mType = String(mat.type ?? '');
+    if (mat.isMeshNormalMaterial || mType === 'MeshNormalMaterial') {
+      return {
+        tslGraph: {
+          version: 1,
+          nodes: [
+            {op: 'builtin', type: 'vec3', name: 'normalWorld'},
+            {op: 'normalize', type: 'vec3', args: [0]},
+            {op: 'const', type: 'vec3', value: [0.5, 0.5, 0.5]},
+            {op: 'mul', type: 'vec3', args: [1, 2]},
+            {op: 'add', type: 'vec3', args: [3, 2]},
+          ],
+          outputs: {color: 4},
+        },
+        unlit: true,
+      };
+    }
+    if (mat.isMeshToonMaterial || mType === 'MeshToonMaterial') {
+      const gmW = Number(mat.gradientMap?.image?.width ?? mat.gradientMap?.width ?? 0);
+      const bands = Number.isFinite(gmW) && gmW >= 2 ? Math.min(16, Math.round(gmW)) : 3;
+      const lx = Number.isFinite(lightDir[0]) ? lightDir[0] : 0.5;
+      const ly = Number.isFinite(lightDir[1]) ? lightDir[1] : 0.8;
+      const lz = Number.isFinite(lightDir[2]) ? lightDir[2] : 0.4;
+      const lLen = Math.hypot(lx, ly, lz) || 1;
+      const nL = [lx / lLen, ly / lLen, lz / lLen];
+      const br = Number.isFinite(baseRgb[0]) ? Math.max(0, Math.min(1, baseRgb[0])) : 1;
+      const bg = Number.isFinite(baseRgb[1]) ? Math.max(0, Math.min(1, baseRgb[1])) : 1;
+      const bb = Number.isFinite(baseRgb[2]) ? Math.max(0, Math.min(1, baseRgb[2])) : 1;
+      return {
+        tslGraph: {
+          version: 1,
+          nodes: [
+            {op: 'builtin', type: 'vec3', name: 'normalWorld'},
+            {op: 'normalize', type: 'vec3', args: [0]},
+            {op: 'const', type: 'vec3', value: nL},
+            {op: 'dot', type: 'float', args: [1, 2]},
+            {op: 'const', type: 'float', value: [0]},
+            {op: 'const', type: 'float', value: [1]},
+            {op: 'clamp', type: 'float', args: [3, 4, 5]},
+            {op: 'const', type: 'float', value: [bands]},
+            {op: 'mul', type: 'float', args: [6, 7]},
+            {op: 'floor', type: 'float', args: [8]},
+            {op: 'div', type: 'float', args: [9, 7]},
+            {op: 'const', type: 'float', value: [0.8]},
+            {op: 'mul', type: 'float', args: [10, 11]},
+            {op: 'const', type: 'float', value: [0.2]},
+            {op: 'add', type: 'float', args: [12, 13]},
+            {op: 'clamp', type: 'float', args: [14, 4, 5]},
+            {op: 'construct', type: 'vec3', args: [15, 15, 15]},
+            {op: 'const', type: 'vec3', value: [br, bg, bb]},
+            {op: 'mul', type: 'vec3', args: [17, 16]},
+          ],
+          outputs: {color: 18},
+        },
+        roughness: 1.0,
+        metalness: 0.0,
+      };
+    }
+    return null;
+  };
+
   if (reg && typeof reg === 'object') {
     if (!reg.authorNamespace) reg.authorNamespace = {};
     Object.assign(reg.authorNamespace, exportsMap);
+    if (!reg.tslNonPbrLowerer) reg.tslNonPbrLowerer = tslNonPbrLowerer;
   }
 
   return exportsMap;
