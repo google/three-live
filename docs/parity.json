@@ -4832,6 +4832,44 @@
       }
     },
     {
+      "id": "runtime:walkthrough-arrow-keys-turn",
+      "category": "runtime",
+      "name": "Walkthrough keyboard turning & look presets (arrow-keys=\"turn|look|strafe\", turn-speed, Alt+Arrow strafe/pitch, PageUp/PageDown/Home levelPitch)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/WalkthroughControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "runtime:walkthrough-key-bindings",
+      "category": "runtime",
+      "name": "Walkthrough configurable physical-code keyBindings (18 actions, partial overrides, empty-array disable, null reset, key-bindings attribute)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/WalkthroughControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:glass-ibl-envmap-intensity",
       "category": "runtime",
       "name": "Per-material envMapIntensity & independent PMREM reflections for clearcoat glass",

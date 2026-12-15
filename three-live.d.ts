@@ -442,11 +442,15 @@ export {
   raycastWalkthroughScene,
   WalkthroughController,
   walkthroughPlugin,
+  type WalkthroughAction,
+  type WalkthroughArrowKeysMode,
   type WalkthroughBookmark,
   type WalkthroughCollisionMode,
   type WalkthroughHostElement,
   type WalkthroughInteractKind,
   type WalkthroughInteractTarget,
+  type WalkthroughKeyBindings,
+  type WalkthroughKeyBindingsInput,
   type WalkthroughNavigationMode,
   type WalkthroughPose,
   type WalkthroughRayHit,
@@ -931,6 +935,12 @@ export interface ThreeLiveAttributes {
   'ambient-occlusion-quality'?: AmbientOcclusionQuality | string;
   /** `three-live-walkthrough`: triangle count threshold above which untagged meshes auto-degrade to OBB collision (`10000` default; `0` disables). */
   'collision-max-mesh-tris'?: number | string;
+  /** `three-live-walkthrough`: Arrow-key preset (`'turn'` default: `ArrowLeft`/`ArrowRight` turn yaw, `Alt+Arrow*` strafe/pitch; `'look'`: twin-stick arrows look; `'strafe'`: legacy duplicate of WASD). */
+  'arrow-keys'?: WalkthroughArrowKeysMode | string;
+  /** `three-live-walkthrough`: Keyboard turn rate in deg/s (`85` default, clamped `[15, 360]`; pitch scales by `0.75`). */
+  'turn-speed'?: number | string;
+  /** `three-live-walkthrough`: Optional JSON partial map of `WalkthroughAction` to `KeyboardEvent.code[]` overrides (e.g. `'{"jump":[]}'`). */
+  'key-bindings'?: string;
   /** `xr-live-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
   'splat-renderer'?: 'auto' | 'webgpu' | 'hybrid' | 'webgl2' | string;
   /** `xr-live-spatial` / `xr-live-webgpu`: Spherical Harmonics view-dependent color quality (`'normal'` or `'high'`). */

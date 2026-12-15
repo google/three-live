@@ -464,4 +464,215 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(wt.pose.eyeHeight, wt.config.eyeHeight, accuracy: 0.05)
     XCTAssertLessThan(wt.pose.position.z, -2.4)
   }
+
+  func testArrowKeysTurnLookStrafeTurnSpeedAndKeyBindings() {
+    let wt = WalkthroughController()
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "Floor",
+        min: SIMD3<Double>(-20, -0.2, -20),
+        max: SIMD3<Double>(20, 0, 20),
+        walkable: true
+      )
+    )
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+
+    // 1. Default arrow-keys = .turn, turnSpeedDegPerSec = 85
+    XCTAssertEqual(wt.getArrowKeys(), .turn)
+    XCTAssertEqual(wt.getTurnSpeed(), 85.0, accuracy: 1e-6)
+
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    XCTAssertEqual(wt.pose.yawDeg, 17.0, accuracy: 0.05)
+    XCTAssertEqual(wt.pose.position.x, 0.0, accuracy: 1e-4)
+
+    wt.setKeyDown("ArrowRight", true)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowRight", false)
+    XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 0.05)
+
+    // Alt + ArrowLeft strafes; releasing Alt before ArrowLeft smoothly switches to turning!
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowLeft", true)
+    for _ in 0..<10 { wt.step(dt: 0.05) }
+    XCTAssertLessThan(wt.pose.position.x, -0.2)
+    XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 0.05)
+    wt.setKeyDown("AltLeft", false)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    XCTAssertEqual(wt.pose.yawDeg, 17.0, accuracy: 0.05)
+
+    // Alt + ArrowUp & PageUp/PageDown pitch clamped [-85, +85]; Home levels pitch to 0
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowUp", true)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowUp", false)
+    wt.setKeyDown("AltLeft", false)
+    XCTAssertEqual(wt.pose.pitchDeg, 85.0 * 0.75 * 0.2, accuracy: 0.1)
+    XCTAssertEqual(wt.pose.position.z, 0.0, accuracy: 1e-4)
+
+    wt.setKeyDown("PageUp", true)
+    for _ in 0..<30 { wt.step(dt: 0.1) }
+    wt.setKeyDown("PageUp", false)
+    XCTAssertEqual(wt.pose.pitchDeg, 85.0, accuracy: 1e-6)
+
+    wt.setKeyDown("PageDown", true)
+    for _ in 0..<60 { wt.step(dt: 0.1) }
+    wt.setKeyDown("PageDown", false)
+    XCTAssertEqual(wt.pose.pitchDeg, -85.0, accuracy: 1e-6)
+
+    wt.setKeyDown("Home", true)
+    wt.setKeyDown("Home", false)
+    XCTAssertEqual(wt.pose.pitchDeg, 0.0, accuracy: 1e-6)
+
+    // 2. .look mode (twin-stick) and .strafe mode (legacy)
+    wt.setArrowKeys(.look)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.setKeyDown("ArrowLeft", true)
+    wt.setKeyDown("ArrowUp", true)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    wt.setKeyDown("ArrowUp", false)
+    XCTAssertEqual(wt.pose.yawDeg, 8.5, accuracy: 0.05)
+    XCTAssertEqual(wt.pose.pitchDeg, 85.0 * 0.75 * 0.1, accuracy: 0.05)
+    XCTAssertEqual(wt.pose.position.z, 0.0, accuracy: 1e-4)
+
+    wt.setArrowKeys(.strafe)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.setKeyDown("ArrowLeft", true)
+    for _ in 0..<10 { wt.step(dt: 0.05) }
+    wt.setKeyDown("ArrowLeft", false)
+    XCTAssertLessThan(wt.pose.position.x, -0.2)
+    XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 0.05)
+
+    // 3. turnSpeed clamping [15, 360] & continuous yawInput/pitchInput
+    wt.setArrowKeys(.turn)
+    wt.setTurnSpeed(5.0)
+    XCTAssertEqual(wt.getTurnSpeed(), 15.0, accuracy: 1e-6)
+    wt.setTurnSpeed(999.0)
+    XCTAssertEqual(wt.getTurnSpeed(), 360.0, accuracy: 1e-6)
+    wt.setTurnSpeed(180.0)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.step(dt: 0.1, yawInput: 1.0, pitchInput: 0.5)
+    XCTAssertEqual(wt.pose.yawDeg, 18.0, accuracy: 0.05)
+    XCTAssertEqual(wt.pose.pitchDeg, 180.0 * 0.75 * 0.5 * 0.1, accuracy: 0.05)
+    wt.setTurnSpeed(85.0)
+
+    // 4. Turning cancels bookmark transition while preserving tap-to-glide
+    wt.setBookmarks([CameraBookmark(name: "Far", position: SIMD3<Double>(6, 0, 0), yawDeg: 90, pitchDeg: 10)])
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    XCTAssertTrue(wt.goToBookmark(named: "Far", instant: false, duration: 1.0))
+    wt.step(dt: 0.1)
+    let xMidBookmark = wt.pose.position.x
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    XCTAssertEqual(wt.pose.position.x, xMidBookmark, accuracy: 1e-4, "Keyboard turn cancels bookmark transition")
+
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.glideTo(x: 0, y: 0, z: -4, duration: 0.4)
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    XCTAssertLessThan(wt.pose.position.z, -1.5, "Tap-to-glide continues while turning mid-glide")
+    XCTAssertEqual(wt.pose.yawDeg, 17.0, accuracy: 0.1)
+
+    // 5. setKeyBindings partial override, [] disable, preset switch preservation, nil reset
+    wt.setKeyBindings([.turnLeft: ["KeyQ"], .jump: []])
+    let kb1 = wt.getKeyBindings()
+    XCTAssertEqual(kb1[.turnLeft], ["KeyQ"])
+    XCTAssertEqual(kb1[.jump], [])
+    XCTAssertEqual(kb1[.forward], ["KeyW", "ArrowUp"])
+
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.step(dt: 0.05)
+    wt.setKeyDown("Space", true)
+    wt.setKeyDown("Space", false)
+    XCTAssertTrue(wt.pose.grounded, "Disabled jump ([]) ignores Space")
+
+    wt.setArrowKeys(.look)
+    let kb2 = wt.getKeyBindings()
+    XCTAssertEqual(kb2[.forward], ["KeyW"])
+    XCTAssertEqual(kb2[.turnLeft], ["KeyQ"])
+    XCTAssertEqual(kb2[.jump], [])
+
+    wt.setKeyBindings(nil)
+    wt.setArrowKeys(.turn)
+    XCTAssertEqual(wt.getKeyBindings()[.turnLeft], ["ArrowLeft"])
+    XCTAssertEqual(wt.getKeyBindings()[.jump], ["Space"])
+
+    // 6. Per-attribute applyAttributes preserves mode & pose and ignores malformed JSON
+    wt.teleportTo(x: 3, y: 0, z: -4, yawDeg: 25, pitchDeg: 0)
+    wt.applyAttributes([
+      "arrow-keys": "look",
+      "turn-speed": "120deg/s",
+      "key-bindings": "{\"jump\":[],\"turnLeft\":[\"KeyJ\"]}",
+    ])
+    XCTAssertEqual(wt.mode, .walkthrough)
+    XCTAssertEqual(wt.pose.position.x, 3.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.z, -4.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.getArrowKeys(), .look)
+    XCTAssertEqual(wt.getTurnSpeed(), 120.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.getKeyBindings()[.turnLeft], ["KeyJ"])
+    XCTAssertEqual(wt.getKeyBindings()[.jump], [])
+
+    wt.applyAttributes(["key-bindings": "{malformed json"])
+    XCTAssertEqual(wt.getKeyBindings()[.turnLeft], ["KeyJ"])
+
+    // Empty string resets custom bindings back to active preset defaults
+    wt.applyAttributes(["key-bindings": ""])
+    XCTAssertEqual(wt.getKeyBindings()[.turnLeft], ["ArrowLeft"])
+    XCTAssertEqual(wt.getKeyBindings()[.jump], ["Space"])
+
+    // Explicitly emptied strafeLeft: [] blocks Alt+ArrowLeft strafe remap
+    wt.setArrowKeys(.turn)
+    wt.setKeyBindings([.strafeLeft: []])
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowLeft", true)
+    for _ in 0..<8 { wt.step(dt: 0.05) }
+    wt.setKeyDown("ArrowLeft", false)
+    wt.setKeyDown("AltLeft", false)
+    XCTAssertEqual(wt.pose.position.x, 0.0, accuracy: 1e-4)
+    wt.setKeyBindings(nil)
+
+    // Keyboard move & joystick move cancelling glide clear floorRing.active
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.glideTo(x: 0, y: 0, z: -4, duration: 0.5)
+    XCTAssertTrue(wt.floorRing.active)
+    wt.setKeyDown("KeyW", true)
+    XCTAssertFalse(wt.floorRing.active)
+    wt.setKeyDown("KeyW", false)
+
+    wt.glideTo(x: 0, y: 0, z: -4, duration: 0.5)
+    XCTAssertTrue(wt.floorRing.active)
+    wt.setMoveInput(forward: 1.0, right: 0.0)
+    XCTAssertFalse(wt.floorRing.active)
+    wt.setMoveInput(forward: 0.0, right: 0.0)
+
+    // setKeyDown(..., true) is guarded in .orbit and xrActive, and entering .orbit clears held keys
+    wt.setKeyDown("ArrowLeft", true)
+    wt.setNavigationMode(.orbit)
+    wt.setKeyDown("KeyF", true)
+    XCTAssertEqual(wt.mode, .orbit, "KeyF in .orbit must not switch to .fly")
+    wt.setKeyDown("ArrowRight", true)
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    wt.step(dt: 0.1)
+    XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 1e-4, "Keys pressed or held before/in .orbit do not leak")
+
+    wt.xrActive = true
+    wt.setKeyDown("KeyF", true)
+    XCTAssertEqual(wt.mode, .walkthrough, "KeyF while xrActive must not switch to .fly")
+    wt.xrActive = false
+  }
 }

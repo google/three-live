@@ -34,6 +34,30 @@ import {
 
 export type WalkthroughNavigationMode = 'orbit' | 'walkthrough' | 'fly';
 export type WalkthroughCollisionMode = 'auto' | 'none';
+export type WalkthroughArrowKeysMode = 'turn' | 'look' | 'strafe';
+export type WalkthroughAction =
+  | 'forward'
+  | 'backward'
+  | 'strafeLeft'
+  | 'strafeRight'
+  | 'turnLeft'
+  | 'turnRight'
+  | 'lookUp'
+  | 'lookDown'
+  | 'levelPitch'
+  | 'sprint'
+  | 'jump'
+  | 'crouch'
+  | 'crouchHold'
+  | 'flyToggle'
+  | 'flyUp'
+  | 'flyDown'
+  | 'interact'
+  | 'pointerLock';
+export type WalkthroughKeyBindings = Record<WalkthroughAction, string[]>;
+export type WalkthroughKeyBindingsInput = Partial<
+  Record<WalkthroughAction, readonly string[]>
+>;
 export type WalkthroughInteractKind =
   | 'door'
   | 'window'
@@ -100,6 +124,13 @@ export interface WalkthroughHostElement extends HTMLElement {
   getNavigationMode?: () => WalkthroughNavigationMode;
   setWalkFov?: (fov: number | null) => void;
   getWalkFov?: () => number | null;
+  setArrowKeys?: (mode: WalkthroughArrowKeysMode) => void;
+  getArrowKeys?: () => WalkthroughArrowKeysMode;
+  setTurnSpeed?: (degPerSec: number) => void;
+  getTurnSpeed?: () => number;
+  setKeyBindings?: (bindings: WalkthroughKeyBindingsInput | null) => void;
+  getKeyBindings?: () => WalkthroughKeyBindings;
+  levelPitch?: () => void;
   setFlightMode?: (enabled: boolean) => void;
   setCrouching?: (enabled: boolean) => void;
   jump?: () => boolean;
@@ -128,6 +159,9 @@ const OBSERVED_ATTRS = [
   'camera-start',
   'walk-speed',
   'walk-fov',
+  'arrow-keys',
+  'turn-speed',
+  'key-bindings',
   'max-glide-distance',
   'jump-speed',
   'gravity',
@@ -136,6 +170,90 @@ const OBSERVED_ATTRS = [
   'auto-open-doors',
   'bookmarks-ui',
 ];
+
+const DEFAULT_TURN_SPEED_DEG = 85;
+const MIN_TURN_SPEED_DEG = 15;
+const MAX_TURN_SPEED_DEG = 360;
+const PITCH_SPEED_SCALE = 0.75;
+
+const ALT_TURN_REMAP: ReadonlyArray<
+  readonly [WalkthroughAction, WalkthroughAction, string]
+> = [
+  ['turnLeft', 'strafeLeft', 'ArrowLeft'],
+  ['turnRight', 'strafeRight', 'ArrowRight'],
+  ['forward', 'lookUp', 'ArrowUp'],
+  ['backward', 'lookDown', 'ArrowDown'],
+];
+
+function parseArrowKeysMode(
+  raw: string | null | undefined,
+): WalkthroughArrowKeysMode {
+  const s = raw?.trim().toLowerCase();
+  return s === 'look' || s === 'strafe' ? s : 'turn';
+}
+
+function parseTurnSpeedDeg(raw: string | null | undefined): number {
+  if (!raw) return DEFAULT_TURN_SPEED_DEG;
+  const s = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/(?:deg\/s|dps|deg)$/, '');
+  const n = s ? Number(s) : NaN;
+  return Number.isFinite(n)
+    ? Math.max(MIN_TURN_SPEED_DEG, Math.min(MAX_TURN_SPEED_DEG, n))
+    : DEFAULT_TURN_SPEED_DEG;
+}
+
+// Ordered so indices 0..7 are bookmark-cancelling movement/look actions,
+// 8..9 are flyUp/flyDown, 10..11 are sprint/crouchHold (0..11 = continuous),
+// and 12..17 are discrete actions.
+const BASE_KEY_BINDINGS: WalkthroughKeyBindings = {
+  forward: ['KeyW', 'ArrowUp'],
+  backward: ['KeyS', 'ArrowDown'],
+  strafeLeft: ['KeyA'],
+  strafeRight: ['KeyD'],
+  turnLeft: ['ArrowLeft'],
+  turnRight: ['ArrowRight'],
+  lookUp: ['PageUp'],
+  lookDown: ['PageDown'],
+  flyUp: ['Space', 'KeyE'],
+  flyDown: ['ControlLeft', 'ControlRight', 'KeyQ'],
+  sprint: ['ShiftLeft', 'ShiftRight'],
+  crouchHold: ['ControlLeft', 'ControlRight'],
+  levelPitch: ['Home'],
+  jump: ['Space'],
+  crouch: ['KeyC'],
+  flyToggle: ['KeyF'],
+  interact: ['KeyE'],
+  pointerLock: ['KeyP'],
+};
+
+const WALKTHROUGH_ACTIONS = Object.keys(
+  BASE_KEY_BINDINGS,
+) as WalkthroughAction[];
+
+function presetKeyBindings(
+  mode: WalkthroughArrowKeysMode,
+): WalkthroughKeyBindings {
+  return mode === 'look'
+    ? {
+        ...BASE_KEY_BINDINGS,
+        forward: ['KeyW'],
+        backward: ['KeyS'],
+        lookUp: ['ArrowUp', 'PageUp'],
+        lookDown: ['ArrowDown', 'PageDown'],
+      }
+    : mode === 'strafe'
+      ? {
+          ...BASE_KEY_BINDINGS,
+          strafeLeft: ['KeyA', 'ArrowLeft'],
+          strafeRight: ['KeyD', 'ArrowRight'],
+          turnLeft: [],
+          turnRight: [],
+        }
+      : BASE_KEY_BINDINGS;
+}
 
 const WALKABLE_NY = 0.65;
 const STEP_HEIGHT = 0.3;
@@ -1295,6 +1413,12 @@ export class WalkthroughController {
   } | null = null;
 
   private readonly keys = new Set<string>();
+  private arrowKeys: WalkthroughArrowKeysMode = 'turn';
+  private turnSpeedDeg = DEFAULT_TURN_SPEED_DEG;
+  private customKeyBindings: Partial<Record<WalkthroughAction, string[]>> = {};
+  private resolvedBindings: WalkthroughKeyBindings = {...BASE_KEY_BINDINGS};
+  private readonly boundCodes = new Set<string>();
+  private altEventHeld = false;
   private dragging = false;
   private dragPointerId = -1;
   private dragStartX = 0;
@@ -1316,11 +1440,15 @@ export class WalkthroughController {
   private lastNavAttr: string | null = null;
   private lastCameraStartAttr: string | null = null;
   private lastWalkFovAttr: string | null = null;
+  private lastArrowKeysAttr: string | null = null;
+  private lastTurnSpeedAttr: string | null = null;
+  private lastKeyBindingsAttr: string | null = null;
   private pointerTarget: EventTarget | null = null;
   private listenersAttached = false;
   private disposed = false;
 
   constructor(private readonly host: WalkthroughHostElement) {
+    this.rebuildBindings();
     this.syncFromAttributes(false);
     if (typeof MutationObserver !== 'undefined' && host instanceof Node) {
       this.observer = new MutationObserver((records) => {
@@ -1364,6 +1492,150 @@ export class WalkthroughController {
 
   public getCollisionMode(): WalkthroughCollisionMode {
     return this.collision;
+  }
+
+  public getArrowKeys(): WalkthroughArrowKeysMode {
+    return this.arrowKeys;
+  }
+
+  public setArrowKeys(mode: WalkthroughArrowKeysMode): void {
+    const next = parseArrowKeysMode(mode);
+    if (next === this.arrowKeys) return;
+    this.arrowKeys = next;
+    this.rebuildBindings();
+  }
+
+  public getTurnSpeed(): number {
+    return this.turnSpeedDeg;
+  }
+
+  public setTurnSpeed(degPerSec: number): void {
+    this.turnSpeedDeg =
+      typeof degPerSec === 'number' && Number.isFinite(degPerSec)
+        ? Math.max(MIN_TURN_SPEED_DEG, Math.min(MAX_TURN_SPEED_DEG, degPerSec))
+        : DEFAULT_TURN_SPEED_DEG;
+  }
+
+  public getKeyBindings(): WalkthroughKeyBindings {
+    const copy = {} as WalkthroughKeyBindings;
+    for (const a of WALKTHROUGH_ACTIONS) copy[a] = [...this.resolvedBindings[a]];
+    return copy;
+  }
+
+  public setKeyBindings(bindings: WalkthroughKeyBindingsInput | null): void {
+    const next: Partial<Record<WalkthroughAction, string[]>> = {};
+    if (bindings && typeof bindings === 'object') {
+      for (const a of WALKTHROUGH_ACTIONS) {
+        const raw = bindings[a];
+        if (Array.isArray(raw)) {
+          next[a] = [
+            ...new Set(
+              raw
+                .filter((x): x is string => typeof x === 'string')
+                .map((x) => x.trim())
+                .filter(Boolean),
+            ),
+          ];
+        }
+      }
+    }
+    this.customKeyBindings = next;
+    this.rebuildBindings();
+  }
+
+  /** Levels vertical pitch back to `0°` (cancels active bookmark transitions, preserves click-to-glide). */
+  public levelPitch(): void {
+    this.bookmarkTransition = null;
+    if (this.pitchDeg !== 0) {
+      this.pitchDeg = 0;
+      if (this.mode !== 'orbit') this.applyPoseToViewer(this.host.viewer);
+    }
+  }
+
+  private rebuildBindings(): void {
+    const base = presetKeyBindings(this.arrowKeys);
+    this.boundCodes.clear();
+    for (const a of WALKTHROUGH_ACTIONS) {
+      const codes = [...(this.customKeyBindings[a] ?? base[a])];
+      this.resolvedBindings[a] = codes;
+      for (const code of codes) this.boundCodes.add(code);
+    }
+  }
+
+  private altHeld(): boolean {
+    return (
+      this.keys.has('AltLeft') ||
+      this.keys.has('AltRight') ||
+      this.altEventHeld
+    );
+  }
+
+  private codeBound(code: string, action: WalkthroughAction): boolean {
+    return this.resolvedBindings[action].includes(code);
+  }
+
+  private codeActiveInMode(code: string): boolean {
+    const canFlyAxes = this.flying || this.collision === 'none';
+    const walkColliding = !this.flying && this.collision !== 'none';
+    for (const a of WALKTHROUGH_ACTIONS) {
+      if (!this.resolvedBindings[a].includes(code)) continue;
+      if ((a === 'flyUp' || a === 'flyDown') && !canFlyAxes) continue;
+      if (
+        (a === 'jump' || a === 'interact' || a === 'crouchHold') &&
+        !walkColliding
+      ) {
+        continue;
+      }
+      if (a === 'crouch' && this.flying) continue;
+      return true;
+    }
+    return false;
+  }
+
+  private actionActive(
+    action: WalkthroughAction,
+    altTurnMod: boolean,
+  ): boolean {
+    const canRemapTo = (to: WalkthroughAction) =>
+      this.customKeyBindings[to]?.length !== 0;
+    for (const c of this.resolvedBindings[action]) {
+      if (!this.keys.has(c)) continue;
+      if (
+        altTurnMod &&
+        ALT_TURN_REMAP.some(
+          ([from, to, key]) =>
+            from === action && key === c && canRemapTo(to),
+        )
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return (
+      altTurnMod &&
+      ALT_TURN_REMAP.some(
+        ([from, to, key]) =>
+          to === action &&
+          canRemapTo(to) &&
+          this.keys.has(key) &&
+          this.resolvedBindings[from].includes(key),
+      )
+    );
+  }
+
+  private continuousCode(code: string): boolean {
+    for (let i = 0; i < 12; i++) {
+      if (this.codeBound(code, WALKTHROUGH_ACTIONS[i])) return true;
+    }
+    return false;
+  }
+
+  private cancelsBookmarkCode(code: string): boolean {
+    const end = this.flying || this.collision === 'none' ? 10 : 8;
+    for (let i = 0; i < end; i++) {
+      if (this.codeBound(code, WALKTHROUGH_ACTIONS[i])) return true;
+    }
+    return false;
   }
 
   public getPose(): WalkthroughPose {
@@ -1731,8 +2003,7 @@ export class WalkthroughController {
         this.autoDuckHold = Math.max(0, this.autoDuckHold - dt);
       }
       const holdCrouch =
-        this.collision !== 'none' &&
-        (this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+        this.collision !== 'none' && this.actionActive('crouchHold', false);
       const wantCrouch = this.crouchToggle || holdCrouch;
       const standNeeded = this.standEyeHeight + HEAD_CLEARANCE;
       let headroom = Infinity;
@@ -1775,6 +2046,37 @@ export class WalkthroughController {
         this.currentEyeHeight += (targetEye - this.currentEyeHeight) * alpha;
         if (Math.abs(this.currentEyeHeight - targetEye) <= 1e-4) {
           this.currentEyeHeight = targetEye;
+        }
+        dirty = true;
+      }
+    }
+
+    const altTurnMod = this.arrowKeys === 'turn' && this.altHeld();
+    const act = (a: WalkthroughAction, alt = false) =>
+      this.actionActive(a, alt);
+
+    // 2b. Smooth keyboard turning & pitch adjustment (cancels bookmark transitions, preserves click-to-glide)
+    if (dt > 0) {
+      const turnAxis =
+        (act('turnLeft', altTurnMod) ? 1 : 0) -
+        (act('turnRight', altTurnMod) ? 1 : 0);
+      const pitchAxis =
+        (act('lookUp', altTurnMod) ? 1 : 0) -
+        (act('lookDown', altTurnMod) ? 1 : 0);
+      if (turnAxis !== 0 || pitchAxis !== 0) {
+        this.bookmarkTransition = null;
+        if (turnAxis !== 0) {
+          this.yawDeg += turnAxis * this.turnSpeedDeg * dt;
+        }
+        if (pitchAxis !== 0) {
+          this.pitchDeg = Math.max(
+            -MAX_PITCH_DEG,
+            Math.min(
+              MAX_PITCH_DEG,
+              this.pitchDeg +
+                pitchAxis * this.turnSpeedDeg * PITCH_SPEED_SCALE * dt,
+            ),
+          );
         }
         dirty = true;
       }
@@ -1827,19 +2129,14 @@ export class WalkthroughController {
     // 4. Keyboard movement with smooth exponential acceleration & deceleration
     if (dt > 0 && !this.bookmarkTransition) {
       const fwd =
-        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+        (act('forward', altTurnMod) ? 1 : 0) -
+        (act('backward', altTurnMod) ? 1 : 0);
       const strafe =
-        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        (act('strafeRight', altTurnMod) ? 1 : 0) -
+        (act('strafeLeft', altTurnMod) ? 1 : 0);
       const lift =
         this.flying || this.collision === 'none'
-          ? (this.keys.has('Space') || this.keys.has('KeyE') ? 1 : 0) -
-            (this.keys.has('ControlLeft') ||
-            this.keys.has('ControlRight') ||
-            this.keys.has('KeyQ')
-              ? 1
-              : 0)
+          ? (act('flyUp') ? 1 : 0) - (act('flyDown') ? 1 : 0)
           : 0;
       const hasInput = fwd !== 0 || strafe !== 0 || lift !== 0;
       let targetVx = 0;
@@ -1847,9 +2144,7 @@ export class WalkthroughController {
       let targetVz = 0;
       if (hasInput) {
         this.glide = null;
-        let speed =
-          this.walkSpeed *
-          (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2 : 1);
+        let speed = this.walkSpeed * (act('sprint') ? 2 : 1);
         if (this.crouching && !this.flying) speed *= 0.6;
         const hLen = Math.hypot(fwd, strafe) || 1;
         const nFwd = fwd / hLen;
@@ -2257,6 +2552,7 @@ export class WalkthroughController {
     this.observer = null;
     this.deactivateWalkthrough();
     this.keys.clear();
+    this.altEventHeld = false;
     this.activeTouches.clear();
     this.autoOpenedDoors.clear();
     this.manualDoors.clear();
@@ -2879,6 +3175,56 @@ export class WalkthroughController {
     if (has('walk-speed')) {
       this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
     }
+    if (has('arrow-keys')) {
+      const rawArrow = getA('arrow-keys')?.trim().toLowerCase() ?? null;
+      const arrowChanged =
+        !applyNow ||
+        Boolean(changedAttrs?.has('arrow-keys')) ||
+        rawArrow !== this.lastArrowKeysAttr;
+      this.lastArrowKeysAttr = rawArrow;
+      if (arrowChanged) {
+        const nextArrow = parseArrowKeysMode(rawArrow);
+        if (nextArrow !== this.arrowKeys) {
+          this.arrowKeys = nextArrow;
+          this.rebuildBindings();
+        }
+      }
+    }
+    if (has('turn-speed')) {
+      const rawTurn = getA('turn-speed')?.trim() ?? null;
+      const turnChanged =
+        !applyNow ||
+        Boolean(changedAttrs?.has('turn-speed')) ||
+        rawTurn !== this.lastTurnSpeedAttr;
+      this.lastTurnSpeedAttr = rawTurn;
+      if (turnChanged) {
+        this.turnSpeedDeg = parseTurnSpeedDeg(rawTurn);
+      }
+    }
+    if (has('key-bindings')) {
+      const rawKbAttr = getA('key-bindings')?.trim() ?? null;
+      const kbChanged =
+        !applyNow ||
+        Boolean(changedAttrs?.has('key-bindings')) ||
+        rawKbAttr !== this.lastKeyBindingsAttr;
+      this.lastKeyBindingsAttr = rawKbAttr;
+      if (kbChanged) {
+        if (!rawKbAttr) {
+          if (Object.keys(this.customKeyBindings).length) {
+            this.setKeyBindings(null);
+          }
+        } else {
+          try {
+            const parsed = JSON.parse(rawKbAttr);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              this.setKeyBindings(parsed as WalkthroughKeyBindingsInput);
+            }
+          } catch {
+            // Silently ignore malformed JSON in key-bindings attribute.
+          }
+        }
+      }
+    }
     if (has('max-glide-distance')) {
       const maxGlideRaw = getA('max-glide-distance')?.trim();
       const maxGlide = maxGlideRaw ? parseLengthMeters(maxGlideRaw, 0) : 0;
@@ -2976,8 +3322,7 @@ export class WalkthroughController {
         this.autoCrouched = false;
         this.autoDuckHold = 0;
         const holdCrouch =
-          this.collision !== 'none' &&
-          (this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+          this.collision !== 'none' && this.actionActive('crouchHold', false);
         if (!this.crouchToggle && !holdCrouch && this.canStandUp(this.host.viewer)) {
           this.crouching = false;
           this.currentEyeHeight = this.standEyeHeight;
@@ -3126,6 +3471,7 @@ export class WalkthroughController {
     this.removeHud();
     this.removeBookmarksUi();
     this.keys.clear();
+    this.altEventHeld = false;
     this.glide = null;
     this.bookmarkTransition = null;
     this.glideRing = null;
@@ -3367,62 +3713,73 @@ export class WalkthroughController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (this.mode === 'orbit') return;
+    if (this.mode === 'orbit' || e.defaultPrevented || e.isComposing) return;
     const tgt = e.target as HTMLElement | null;
     if (
       tgt &&
-      (tgt.tagName === 'INPUT' ||
-        tgt.tagName === 'TEXTAREA' ||
+      (/^(?:INPUT|TEXTAREA|SELECT)$/i.test(String(tgt.tagName || '')) ||
         tgt.isContentEditable)
     ) {
       return;
     }
-    if (e.code === 'KeyF') {
-      this.setFlightMode(!this.flying);
-      return;
+    if (e.metaKey) return;
+    const code = e.code;
+    if (code === 'AltLeft' || code === 'AltRight') {
+      this.keys.add(code);
+      this.altEventHeld = true;
+      if (!this.boundCodes.has(code)) return;
+    } else if (e.altKey) {
+      this.altEventHeld = true;
+    } else if (!this.keys.has('AltLeft') && !this.keys.has('AltRight')) {
+      this.altEventHeld = false;
     }
-    if (e.code === 'KeyC' && !this.flying) {
-      this.setCrouching(!this.crouchToggle);
-      return;
-    }
-    if (e.code === 'KeyE' && !this.flying && this.collision !== 'none') {
-      this.interact();
-      return;
-    }
-    if (e.code === 'Space' && !this.flying && this.collision !== 'none') {
-      if (this.jump()) e.preventDefault?.();
-      return;
-    }
-    if (e.code === 'KeyP' && typeof document !== 'undefined') {
-      const canvas = this.host.viewer?.canvas;
-      if (this.isPointerLocked()) {
-        document.exitPointerLock?.();
-      } else {
-        canvas?.requestPointerLock?.();
-      }
-      return;
-    }
+    if (e.ctrlKey && code !== 'ControlLeft' && code !== 'ControlRight') return;
+    if (!this.boundCodes.has(code) || !this.codeActiveInMode(code)) return;
+
+    const b = (a: WalkthroughAction) => this.codeBound(code, a);
+    const noAlt = !e.altKey || code === 'AltLeft' || code === 'AltRight';
     if (
-      /^(Key[WASDQE]|Space|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right))$/.test(
-        e.code,
-      )
+      /^(?:Arrow|Page(?:Up|Down)$|Space$)/.test(code) ||
+      (noAlt && code === 'Home')
     ) {
-      if (!e.code.startsWith('Shift') && !e.code.startsWith('Control')) {
+      e.preventDefault?.();
+    }
+    if (!e.repeat) {
+      if (noAlt && b('flyToggle')) this.setFlightMode(!this.flying);
+      if (noAlt && b('crouch') && !this.flying) {
+        this.setCrouching(!this.crouchToggle);
+      }
+      if (noAlt && b('interact') && !this.flying && this.collision !== 'none') {
+        this.interact();
+      }
+      if (b('jump') && !this.flying && this.collision !== 'none') {
+        this.jump();
+      }
+      if (noAlt && b('levelPitch')) this.levelPitch();
+      if (noAlt && b('pointerLock') && typeof document !== 'undefined') {
+        if (this.isPointerLocked()) document.exitPointerLock?.();
+        else this.host.viewer?.canvas?.requestPointerLock?.();
+      }
+    }
+
+    if (this.continuousCode(code)) {
+      if (this.cancelsBookmarkCode(code)) {
         this.bookmarkTransition = null;
       }
-      this.keys.add(e.code);
-      if (e.code.startsWith('Arrow') || e.code === 'Space') {
-        e.preventDefault?.();
-      }
+      this.keys.add(code);
     }
   };
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'AltLeft' || e.code === 'AltRight' || !e.altKey) {
+      this.altEventHeld = false;
+    }
   };
 
   private readonly onBlur = (): void => {
     this.keys.clear();
+    this.altEventHeld = false;
     this.velX = this.velY = this.velZ = 0;
     this.dragging = false;
     this.activeTouches.clear();
@@ -3547,36 +3904,34 @@ export const walkthroughPlugin: ThreeLivePlugin = {
     el.__tlWalkthroughInstalled = true;
     const ctrl = ensureController(el);
     if (el.viewer) viewerToHost.set(el.viewer, el);
+    const c = () => ensureController(el);
     Object.defineProperty(el, 'walkthroughController', {
       configurable: true,
-      get: () => ensureController(el),
+      get: c,
     });
-    el.setNavigationMode = (mode: WalkthroughNavigationMode) =>
-      ensureController(el).setNavigationMode(mode);
-    el.getNavigationMode = () => ensureController(el).getMode();
-    el.setWalkFov = (fov: number | null) =>
-      ensureController(el).setWalkFov(fov);
-    el.getWalkFov = () => ensureController(el).getWalkFov();
-    el.setFlightMode = (enabled: boolean) =>
-      ensureController(el).setFlightMode(enabled);
-    el.setCrouching = (enabled: boolean) =>
-      ensureController(el).setCrouching(enabled);
-    el.jump = () => ensureController(el).jump();
-    el.interact = () => ensureController(el).interact();
-    el.getBookmarks = () => ensureController(el).getBookmarks();
-    el.setBookmarks = (bookmarks: readonly WalkthroughBookmark[]) =>
-      ensureController(el).setBookmarks(bookmarks);
-    el.goToBookmark = (
-      nameOrIndex: string | number,
-      options?: {instant?: boolean; duration?: number},
-    ) => ensureController(el).goToBookmark(nameOrIndex, options);
-    el.teleportTo = (
-      x: number,
-      y: number,
-      z: number,
-      yawDeg?: number,
-      pitchDeg?: number,
-    ) => ensureController(el).teleportTo(x, y, z, yawDeg, pitchDeg);
+    el.getNavigationMode = () => c().getMode();
+    for (const m of [
+      'setNavigationMode',
+      'setWalkFov',
+      'getWalkFov',
+      'setArrowKeys',
+      'getArrowKeys',
+      'setTurnSpeed',
+      'getTurnSpeed',
+      'setKeyBindings',
+      'getKeyBindings',
+      'levelPitch',
+      'setFlightMode',
+      'setCrouching',
+      'jump',
+      'interact',
+      'getBookmarks',
+      'setBookmarks',
+      'goToBookmark',
+      'teleportTo',
+    ] as const) {
+      (el as any)[m] = (...args: any[]) => (c() as any)[m](...args);
+    }
     if (el.viewer && ctrl.getMode() !== 'orbit') {
       ctrl.onModelLoaded(el.viewer);
     }

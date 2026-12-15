@@ -30,6 +30,35 @@ public enum WalkthroughCollisionMode: String, Sendable, Equatable {
   case none
 }
 
+/// Arrow-key preset for `WalkthroughController` (parity with Web `arrow-keys`).
+public enum WalkthroughArrowKeysMode: String, Sendable, Equatable {
+  case turn
+  case look
+  case strafe
+}
+
+/// Configurable walkthrough actions (18 actions, parity with Web `WalkthroughAction`).
+public enum WalkthroughAction: String, CaseIterable, Sendable, Hashable {
+  case forward
+  case backward
+  case strafeLeft
+  case strafeRight
+  case turnLeft
+  case turnRight
+  case lookUp
+  case lookDown
+  case levelPitch
+  case sprint
+  case jump
+  case crouch
+  case crouchHold
+  case flyToggle
+  case flyUp
+  case flyDown
+  case interact
+  case pointerLock
+}
+
 /// Live first-person walker pose.
 public struct WalkthroughPose: Sendable, Equatable {
   public var position: SIMD3<Double>
@@ -142,6 +171,8 @@ public struct WalkthroughConfig: Sendable, Equatable {
   public var autoOpenDoors: Bool = false
   public var doorOpenRadius: Double = 1.6
   public var interactRange: Double = 2.5
+  public var arrowKeys: WalkthroughArrowKeysMode = .turn
+  public var turnSpeedDegPerSec: Double = 85.0
 
   public init() {}
 }
@@ -159,9 +190,15 @@ public final class WalkthroughController {
   private weak var session: XRLiveRuntimeSession?
   private var colliders: [WalkthroughBoxCollider] = []
   private var keysDown: Set<String> = []
+  private var customKeyBindings: [WalkthroughAction: [String]] = [:]
+  private var resolvedBindings: [WalkthroughAction: [String]] = [:]
+  private var resolvedCanonicalBindings: [WalkthroughAction: [String]] = [:]
+  private var cachedArrowKeysMode: WalkthroughArrowKeysMode = .turn
   private var moveForward: Double = 0
   private var moveRight: Double = 0
   private var moveUp: Double = 0
+  private var lookYawInput: Double = 0
+  private var lookPitchInput: Double = 0
   private var sprintInput: Bool = false
   private var crouchToggle: Bool = false
   private var autoCrouched: Bool = false
@@ -169,6 +206,7 @@ public final class WalkthroughController {
 
   // Glide animation state
   private var glideActive = false
+  private var glideIsBookmark = false
   private var glideStart = SIMD3<Double>.zero
   private var glideTarget = SIMD3<Double>.zero
   private var glideStartYaw: Double = 0
@@ -191,11 +229,15 @@ public final class WalkthroughController {
 
   public init(session: XRLiveRuntimeSession? = nil, config: WalkthroughConfig = WalkthroughConfig()) {
     self.session = session
-    self.config = config
-    self.pose = WalkthroughPose(eyeHeight: config.eyeHeight)
+    var sanitized = config
+    sanitized.turnSpeedDegPerSec = Self.clampTurnSpeed(config.turnSpeedDegPerSec)
+    self.config = sanitized
+    self.cachedArrowKeysMode = sanitized.arrowKeys
+    self.pose = WalkthroughPose(eyeHeight: sanitized.eyeHeight)
     if let s = session {
       self.bookmarks = s.cameraBookmarks
     }
+    rebuildBindings()
   }
 
   public func getBookmarks() -> [CameraBookmark] { bookmarks }
@@ -241,6 +283,7 @@ public final class WalkthroughController {
       glideElapsed = 0
       glideDuration = max(0.05, duration.isFinite ? duration : 0.6)
       glideActive = true
+      glideIsBookmark = true
       floorRing.active = false
     }
     return true
@@ -274,6 +317,239 @@ public final class WalkthroughController {
         onWalkFovChanged?(nil)
       }
     }
+  }
+
+  public func setArrowKeys(_ arrowKeysMode: WalkthroughArrowKeysMode) {
+    config.arrowKeys = arrowKeysMode
+    cachedArrowKeysMode = arrowKeysMode
+    rebuildBindings()
+  }
+
+  public func getArrowKeys() -> WalkthroughArrowKeysMode {
+    config.arrowKeys
+  }
+
+  public func setTurnSpeed(_ degPerSec: Double) {
+    config.turnSpeedDegPerSec = Self.clampTurnSpeed(degPerSec)
+  }
+
+  public func getTurnSpeed() -> Double {
+    Self.clampTurnSpeed(config.turnSpeedDegPerSec)
+  }
+
+  /// Merges partial key-binding overrides on top of the active `arrowKeys` preset defaults.
+  /// Passing `[]` disables an action; passing `nil` resets all custom overrides.
+  public func setKeyBindings(_ overrides: [WalkthroughAction: [String]]?) {
+    var next: [WalkthroughAction: [String]] = [:]
+    if let overrides = overrides {
+      for (action, rawCodes) in overrides {
+        var clean: [String] = []
+        for raw in rawCodes {
+          let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty && !clean.contains(trimmed) {
+            clean.append(trimmed)
+          }
+        }
+        next[action] = clean
+      }
+    }
+    customKeyBindings = next
+    rebuildBindings()
+  }
+
+  /// Returns a defensive copy of the resolved key bindings for all 18 walkthrough actions.
+  public func getKeyBindings() -> [WalkthroughAction: [String]] {
+    syncBindingsIfNeeded()
+    var copy: [WalkthroughAction: [String]] = [:]
+    copy.reserveCapacity(WalkthroughAction.allCases.count)
+    for action in WalkthroughAction.allCases {
+      copy[action] = resolvedBindings[action] ?? []
+    }
+    return copy
+  }
+
+  /// Levels vertical pitch back to `0°` (cancels active bookmark transitions, preserves click-to-glide).
+  public func levelPitch() {
+    guard !xrActive else { return }
+    cancelBookmarkTransition()
+    pose.pitchDeg = 0
+  }
+
+  /// Sets continuous right-stick / gamepad look input (`[-1..1]` for yaw & pitch).
+  public func setLookInput(yaw: Double, pitch: Double) {
+    lookYawInput = max(-1.0, min(1.0, yaw.isFinite ? yaw : 0))
+    lookPitchInput = max(-1.0, min(1.0, pitch.isFinite ? pitch : 0))
+    if abs(lookYawInput) > 1e-3 || abs(lookPitchInput) > 1e-3 {
+      cancelBookmarkTransition()
+    }
+  }
+
+  private func cancelBookmarkTransition() {
+    if glideActive && glideIsBookmark {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = nil
+      glideTargetPitch = nil
+    }
+  }
+
+  private static func clampTurnSpeed(_ raw: Double) -> Double {
+    guard raw.isFinite else { return 85.0 }
+    return max(15.0, min(360.0, raw))
+  }
+
+  private static func parseArrowKeysMode(_ raw: String?) -> WalkthroughArrowKeysMode {
+    let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    if s == "look" { return .look }
+    if s == "strafe" { return .strafe }
+    return .turn
+  }
+
+  private static func parseTurnSpeedDeg(_ raw: String?) -> Double {
+    guard let raw = raw else { return 85.0 }
+    var s = raw.filter { !$0.isWhitespace }.lowercased()
+    guard !s.isEmpty else { return 85.0 }
+    for suffix in ["deg/s", "dps", "deg"] {
+      if s.hasSuffix(suffix) {
+        s = String(s.dropLast(suffix.count))
+        break
+      }
+    }
+    guard let val = Double(s), val.isFinite else { return 85.0 }
+    return clampTurnSpeed(val)
+  }
+
+  private static func presetKeyBindings(for mode: WalkthroughArrowKeysMode) -> [WalkthroughAction: [String]] {
+    [
+      .forward: mode == .look ? ["KeyW"] : ["KeyW", "ArrowUp"],
+      .backward: mode == .look ? ["KeyS"] : ["KeyS", "ArrowDown"],
+      .strafeLeft: mode == .strafe ? ["KeyA", "ArrowLeft"] : ["KeyA"],
+      .strafeRight: mode == .strafe ? ["KeyD", "ArrowRight"] : ["KeyD"],
+      .turnLeft: mode == .strafe ? [] : ["ArrowLeft"],
+      .turnRight: mode == .strafe ? [] : ["ArrowRight"],
+      .lookUp: mode == .look ? ["ArrowUp", "PageUp"] : ["PageUp"],
+      .lookDown: mode == .look ? ["ArrowDown", "PageDown"] : ["PageDown"],
+      .levelPitch: ["Home"],
+      .sprint: ["ShiftLeft", "ShiftRight"],
+      .jump: ["Space"],
+      .crouch: ["KeyC"],
+      .crouchHold: ["ControlLeft", "ControlRight"],
+      .flyToggle: ["KeyF"],
+      .flyUp: ["Space", "KeyE"],
+      .flyDown: ["ControlLeft", "ControlRight", "KeyQ"],
+      .interact: ["KeyE"],
+      .pointerLock: ["KeyP"],
+    ]
+  }
+
+  private static func canonicalKeyCode(_ raw: String) -> String {
+    if raw == " " { return "space" }
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s.isEmpty { return "" }
+    if s == "ctrl" { return "control" }
+    if s == "option" { return "alt" }
+    if s.count == 1, let ch = s.first, ch >= "a" && ch <= "z" {
+      return "key\(ch)"
+    }
+    return s
+  }
+
+  private static func keyMatches(_ pressedCanon: String, boundCanon: String) -> Bool {
+    if pressedCanon == boundCanon { return true }
+    if (pressedCanon == "shift" && (boundCanon == "shiftleft" || boundCanon == "shiftright"))
+      || (boundCanon == "shift" && (pressedCanon == "shiftleft" || pressedCanon == "shiftright"))
+    {
+      return true
+    }
+    if (pressedCanon == "control" && (boundCanon == "controlleft" || boundCanon == "controlright"))
+      || (boundCanon == "control" && (pressedCanon == "controlleft" || pressedCanon == "controlright"))
+    {
+      return true
+    }
+    if (pressedCanon == "alt" && (boundCanon == "altleft" || boundCanon == "altright"))
+      || (boundCanon == "alt" && (pressedCanon == "altleft" || pressedCanon == "altright"))
+    {
+      return true
+    }
+    return false
+  }
+
+  private func syncBindingsIfNeeded() {
+    if cachedArrowKeysMode != config.arrowKeys {
+      cachedArrowKeysMode = config.arrowKeys
+      rebuildBindings()
+    }
+  }
+
+  private func rebuildBindings() {
+    let base = Self.presetKeyBindings(for: config.arrowKeys)
+    var nextResolved: [WalkthroughAction: [String]] = [:]
+    var nextCanon: [WalkthroughAction: [String]] = [:]
+    for action in WalkthroughAction.allCases {
+      let codes = customKeyBindings[action] ?? base[action] ?? []
+      nextResolved[action] = codes
+      nextCanon[action] = codes.map { Self.canonicalKeyCode($0) }.filter { !$0.isEmpty }
+    }
+    resolvedBindings = nextResolved
+    resolvedCanonicalBindings = nextCanon
+  }
+
+  private func isAltHeld() -> Bool {
+    keysDown.contains("alt") || keysDown.contains("altleft") || keysDown.contains("altright")
+  }
+
+  private func isCodeBoundTo(_ pressedCanon: String, action: WalkthroughAction) -> Bool {
+    guard let codes = resolvedCanonicalBindings[action] else { return false }
+    for b in codes {
+      if Self.keyMatches(pressedCanon, boundCanon: b) { return true }
+    }
+    return false
+  }
+
+  private func canAltRemapTo(_ target: WalkthroughAction) -> Bool {
+    guard let custom = customKeyBindings[target] else { return true }
+    return !custom.isEmpty
+  }
+
+  private func isActionActive(_ action: WalkthroughAction, altTurnMod: Bool) -> Bool {
+    let codes = resolvedCanonicalBindings[action] ?? []
+    for b in codes {
+      let held = keysDown.contains { Self.keyMatches($0, boundCanon: b) }
+      if !held { continue }
+      if altTurnMod {
+        if (action == .turnLeft && b == "arrowleft" && canAltRemapTo(.strafeLeft))
+          || (action == .turnRight && b == "arrowright" && canAltRemapTo(.strafeRight))
+          || (action == .forward && b == "arrowup" && canAltRemapTo(.lookUp))
+          || (action == .backward && b == "arrowdown" && canAltRemapTo(.lookDown))
+        {
+          continue
+        }
+      }
+      return true
+    }
+    if altTurnMod {
+      if action == .strafeLeft && canAltRemapTo(.strafeLeft) && keysDown.contains("arrowleft")
+        && (resolvedCanonicalBindings[.turnLeft]?.contains("arrowleft") ?? false)
+      {
+        return true
+      }
+      if action == .strafeRight && canAltRemapTo(.strafeRight) && keysDown.contains("arrowright")
+        && (resolvedCanonicalBindings[.turnRight]?.contains("arrowright") ?? false)
+      {
+        return true
+      }
+      if action == .lookUp && canAltRemapTo(.lookUp) && keysDown.contains("arrowup")
+        && (resolvedCanonicalBindings[.forward]?.contains("arrowup") ?? false)
+      {
+        return true
+      }
+      if action == .lookDown && canAltRemapTo(.lookDown) && keysDown.contains("arrowdown")
+        && (resolvedCanonicalBindings[.backward]?.contains("arrowdown") ?? false)
+      {
+        return true
+      }
+    }
+    return false
   }
 
   /// Applies a partial map of changed walkthrough attributes (`"walk-fov"`, `"walk-speed"`,
@@ -317,6 +593,29 @@ public final class WalkthroughController {
     }
     if let rawSpeed = normalized["walk-speed"] {
       config.walkSpeed = Self.parseSpeedMps(rawSpeed, fallback: 1.4)
+    }
+    if let rawArrow = normalized["arrow-keys"] {
+      setArrowKeys(Self.parseArrowKeysMode(rawArrow))
+    }
+    if let rawTurnSpeed = normalized["turn-speed"] {
+      setTurnSpeed(Self.parseTurnSpeedDeg(rawTurnSpeed))
+    }
+    if let rawKb = normalized["key-bindings"] {
+      let s = rawKb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if s.isEmpty {
+        setKeyBindings(nil)
+      } else if let data = s.data(using: .utf8),
+        let obj = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any]
+      {
+        var parsed: [WalkthroughAction: [String]] = [:]
+        for (k, v) in obj {
+          guard let action = WalkthroughAction(rawValue: k),
+            let arr = v as? [Any]
+          else { continue }
+          parsed[action] = arr.compactMap { $0 as? String }
+        }
+        setKeyBindings(parsed)
+      }
     }
     if let rawFov = normalized["walk-fov"] {
       let s = rawFov?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -377,7 +676,8 @@ public final class WalkthroughController {
       }
       if !config.autoCrouch && autoCrouched {
         autoCrouched = false
-        let holdCrouch = keysDown.contains("control") || keysDown.contains("ctrl")
+        syncBindingsIfNeeded()
+        let holdCrouch = isActionActive(.crouchHold, altTurnMod: false)
         if !crouchToggle && !holdCrouch && hasStandingHeadroom() {
           pose.crouching = false
           pose.eyeHeight = config.eyeHeight
@@ -467,6 +767,9 @@ public final class WalkthroughController {
       crouchToggle = false
       autoCrouched = false
     }
+    if mode == .orbit {
+      keysDown.removeAll()
+    }
     if wasOrbit && mode != .orbit {
       onWalkFovChanged?(inheritsOrbitFov ? nil : config.walkFov)
     } else if !wasOrbit && mode == .orbit {
@@ -527,6 +830,9 @@ public final class WalkthroughController {
     pose.vy = 0
     velocityXZ = .zero
     glideActive = false
+    glideIsBookmark = false
+    glideTargetYaw = nil
+    glideTargetPitch = nil
     floorRing.active = false
     supportingNodeIndex = -1
     supportingNodePrevPos = nil
@@ -554,6 +860,9 @@ public final class WalkthroughController {
   /// Applies drag-look delta in degrees (pitch clamped to `[-85, +85]`).
   public func applyLookDelta(dxDeg: Double, dyDeg: Double) {
     guard !xrActive else { return }
+    if (dxDeg.isFinite && abs(dxDeg) > 1e-6) || (dyDeg.isFinite && abs(dyDeg) > 1e-6) {
+      cancelBookmarkTransition()
+    }
     if dxDeg.isFinite { pose.yawDeg += dxDeg }
     if dyDeg.isFinite { pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + dyDeg)) }
   }
@@ -625,30 +934,65 @@ public final class WalkthroughController {
     sprintInput = sprint
     if abs(moveForward) > 1e-3 || abs(moveRight) > 1e-3 {
       glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = nil
+      glideTargetPitch = nil
+      floorRing.active = false
     }
   }
 
-  /// Handles attached-keyboard key press/release (WASD, Arrows, Shift, Space, C, Control, F, E, Q).
+  /// Handles attached-keyboard key press/release (supports Web `KeyboardEvent.code` strings such as
+  /// `"KeyW"`, `"ArrowLeft"`, `"AltLeft"`, `"PageUp"`, `"Home"`, and legacy lowercase names `"w"`,
+  /// `"arrowleft"`, `"shift"`, `"control"`, `"space"`, `" "`).
   public func setKeyDown(_ key: String, _ down: Bool) {
-    let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    syncBindingsIfNeeded()
+    let k = Self.canonicalKeyCode(key)
     guard !k.isEmpty else { return }
-    if down {
-      let wasDown = keysDown.contains(k)
-      keysDown.insert(k)
-      if !wasDown {
-        if k == "f" { setFlightMode(!pose.flying) }
-        else if k == "c" { setCrouching(!crouchToggle) }
-        else if k == " " || k == "space" {
-          if !pose.flying { _ = jump() }
-        } else if k == "e" && !pose.flying {
-          _ = interact()
-        }
-      }
-      if ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].contains(k) {
-        glideActive = false
-      }
-    } else {
+    if !down {
       keysDown.remove(k)
+      return
+    }
+    guard !xrActive, mode != .orbit else { return }
+    let wasDown = keysDown.contains(k)
+    keysDown.insert(k)
+    if !wasDown {
+      if isCodeBoundTo(k, action: .flyToggle) { setFlightMode(!pose.flying) }
+      if isCodeBoundTo(k, action: .crouch) && !pose.flying { setCrouching(!crouchToggle) }
+      if isCodeBoundTo(k, action: .jump) && !pose.flying { _ = jump() }
+      if isCodeBoundTo(k, action: .interact) && !pose.flying { _ = interact() }
+      if isCodeBoundTo(k, action: .levelPitch) { levelPitch() }
+    }
+    let altTurnMod = (config.arrowKeys == .turn) && isAltHeld()
+    let isDivertedToStrafe =
+      altTurnMod
+      && ((k == "arrowleft" && canAltRemapTo(.strafeLeft)
+          && (resolvedCanonicalBindings[.turnLeft]?.contains("arrowleft") ?? false))
+        || (k == "arrowright" && canAltRemapTo(.strafeRight)
+          && (resolvedCanonicalBindings[.turnRight]?.contains("arrowright") ?? false)))
+    let isDivertedToPitch =
+      altTurnMod
+      && ((k == "arrowup" && canAltRemapTo(.lookUp)
+          && (resolvedCanonicalBindings[.forward]?.contains("arrowup") ?? false))
+        || (k == "arrowdown" && canAltRemapTo(.lookDown)
+          && (resolvedCanonicalBindings[.backward]?.contains("arrowdown") ?? false)))
+    let isMoveKey =
+      isDivertedToStrafe
+      || (!isDivertedToPitch && (isCodeBoundTo(k, action: .forward) || isCodeBoundTo(k, action: .backward)))
+      || isCodeBoundTo(k, action: .strafeLeft)
+      || isCodeBoundTo(k, action: .strafeRight)
+    if isMoveKey {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = nil
+      glideTargetPitch = nil
+      floorRing.active = false
+    } else if isDivertedToPitch
+      || isCodeBoundTo(k, action: .turnLeft)
+      || isCodeBoundTo(k, action: .turnRight)
+      || isCodeBoundTo(k, action: .lookUp)
+      || isCodeBoundTo(k, action: .lookDown)
+    {
+      cancelBookmarkTransition()
     }
   }
 
@@ -662,9 +1006,12 @@ public final class WalkthroughController {
     }
     glideStart = pose.position
     glideTarget = SIMD3<Double>(x, y, z)
+    glideTargetYaw = nil
+    glideTargetPitch = nil
     glideElapsed = 0
     glideDuration = max(0.05, duration.isFinite ? duration : 0.6)
     glideActive = true
+    glideIsBookmark = false
     floorRing = WalkthroughFloorRingState(
       active: true,
       position: glideTarget,
@@ -696,10 +1043,12 @@ public final class WalkthroughController {
     return bestNode
   }
 
-  /// Advances walkthrough physics, damping, stairs, moving-platform riding, glide, and auto-open doors.
-  public func step(dt: Double) {
+  /// Advances walkthrough physics, turning/looking, damping, stairs, moving-platform riding, glide, and auto-open doors.
+  public func step(dt: Double, yawInput: Double = 0, pitchInput: Double = 0) {
     guard !xrActive, mode != .orbit, dt.isFinite, dt > 0 else { return }
+    syncBindingsIfNeeded()
     let clampedDt = min(dt, 0.1)
+    let altTurnMod = (config.arrowKeys == .turn) && isAltHeld()
 
     // 1. Carry walker along supporting moving platform (e.g. elevator cab).
     if supportingNodeIndex >= 0, let curPos = nodeWorldTranslation(supportingNodeIndex) {
@@ -720,7 +1069,7 @@ public final class WalkthroughController {
       }
     }
     if !pose.flying {
-      let wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+      let wantCrouch = crouchToggle || isActionActive(.crouchHold, altTurnMod: false)
       if config.autoCrouch && headroom < standNeeded {
         autoCrouched = true
         pose.crouching = true
@@ -742,6 +1091,40 @@ public final class WalkthroughController {
       pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
     }
 
+    // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels bookmark transitions, preserves tap-to-glide).
+    var yawAxis = lookYawInput + (yawInput.isFinite ? yawInput : 0)
+    var pitchAxis = lookPitchInput + (pitchInput.isFinite ? pitchInput : 0)
+    if isActionActive(.turnLeft, altTurnMod: altTurnMod) { yawAxis += 1 }
+    if isActionActive(.turnRight, altTurnMod: altTurnMod) { yawAxis -= 1 }
+    if isActionActive(.lookUp, altTurnMod: altTurnMod) { pitchAxis += 1 }
+    if isActionActive(.lookDown, altTurnMod: altTurnMod) { pitchAxis -= 1 }
+    yawAxis = max(-1.0, min(1.0, yawAxis))
+    pitchAxis = max(-1.0, min(1.0, pitchAxis))
+    if abs(yawAxis) > 1e-6 || abs(pitchAxis) > 1e-6 {
+      cancelBookmarkTransition()
+      let turnSpeed = Self.clampTurnSpeed(config.turnSpeedDegPerSec)
+      if abs(yawAxis) > 1e-6 {
+        pose.yawDeg += yawAxis * turnSpeed * clampedDt
+      }
+      if abs(pitchAxis) > 1e-6 {
+        pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + pitchAxis * turnSpeed * 0.75 * clampedDt))
+      }
+    }
+
+    // Cancel tap-to-glide / bookmark if active keyboard movement (e.g. Alt+ArrowLeft strafe) is held.
+    if glideActive
+      && (isActionActive(.forward, altTurnMod: altTurnMod)
+        || isActionActive(.backward, altTurnMod: altTurnMod)
+        || isActionActive(.strafeLeft, altTurnMod: altTurnMod)
+        || isActionActive(.strafeRight, altTurnMod: altTurnMod))
+    {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = nil
+      glideTargetPitch = nil
+      floorRing.active = false
+    }
+
     // 3. Tap-to-glide & bookmark transition interpolation.
     if glideActive {
       glideElapsed += clampedDt
@@ -760,6 +1143,7 @@ public final class WalkthroughController {
       floorRing.progress = t
       if t >= 1.0 {
         glideActive = false
+        glideIsBookmark = false
         glideTargetYaw = nil
         glideTargetPitch = nil
         floorRing.active = false
@@ -772,19 +1156,19 @@ public final class WalkthroughController {
     var fwd = moveForward
     var rgt = moveRight
     var up = moveUp
-    if keysDown.contains("w") || keysDown.contains("arrowup") { fwd += 1 }
-    if keysDown.contains("s") || keysDown.contains("arrowdown") { fwd -= 1 }
-    if keysDown.contains("d") || keysDown.contains("arrowright") { rgt += 1 }
-    if keysDown.contains("a") || keysDown.contains("arrowleft") { rgt -= 1 }
+    if isActionActive(.forward, altTurnMod: altTurnMod) { fwd += 1 }
+    if isActionActive(.backward, altTurnMod: altTurnMod) { fwd -= 1 }
+    if isActionActive(.strafeRight, altTurnMod: altTurnMod) { rgt += 1 }
+    if isActionActive(.strafeLeft, altTurnMod: altTurnMod) { rgt -= 1 }
     if pose.flying {
-      if keysDown.contains(" ") || keysDown.contains("space") || keysDown.contains("e") { up += 1 }
-      if keysDown.contains("control") || keysDown.contains("ctrl") || keysDown.contains("q") { up -= 1 }
+      if isActionActive(.flyUp, altTurnMod: false) { up += 1 }
+      if isActionActive(.flyDown, altTurnMod: false) { up -= 1 }
     }
     fwd = max(-1.0, min(1.0, fwd))
     rgt = max(-1.0, min(1.0, rgt))
     up = max(-1.0, min(1.0, up))
 
-    let sprinting = sprintInput || keysDown.contains("shift")
+    let sprinting = sprintInput || isActionActive(.sprint, altTurnMod: false)
     let maxSpeed = config.walkSpeed * (sprinting ? config.sprintMultiplier : 1.0)
     let yaw = pose.yawDeg * .pi / 180.0
     let forwardXZ = SIMD2<Double>(-sin(yaw), -cos(yaw))

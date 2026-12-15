@@ -23,6 +23,7 @@ import {getRegisteredPlugins, registerPlugin} from '../src/plugin';
 import {interactivityPlugin} from '../src/plugins/interactivity';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
+import {ThreeLiveElement} from '../src/three-live-element';
 import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {
   computeCameraPoseFromEye,
@@ -169,6 +170,7 @@ function makeMockHost(
     getAttribute: (k: string) => attrMap.get(k) ?? null,
     hasAttribute: (k: string) => attrMap.has(k),
     setAttribute: (k: string, v: string) => attrMap.set(k, v),
+    removeAttribute: (k: string) => attrMap.delete(k),
     addEventListener: canvas.addEventListener,
     removeEventListener: canvas.removeEventListener,
     dispatchEvent: (ev: any) => {
@@ -2116,6 +2118,517 @@ check(
       hasFractional,
     `lod.ts decimateGeometry outputs metric Float32Array for quantized Interleaved & Int16BufferAttribute (maxAbs=${maxLodAbs.toFixed(3)})`,
   );
+}
+
+// ── Keyboard Turning (`arrow-keys`), `turn-speed`, `keyBindings`, Input Hygiene & Focused Element Yield ──
+{
+  const floorGeom = new THREE.BoxGeometry(20, 0.1, 20);
+  const floorMesh = makeGpuMesh('Floor', floorGeom, {ty: -0.05});
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0 0 0'},
+    [floorMesh],
+    10,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  const makeKeyEv = (
+    code: string,
+    opts: {
+      key?: string;
+      altKey?: boolean;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      shiftKey?: boolean;
+      repeat?: boolean;
+      isComposing?: boolean;
+      defaultPrevented?: boolean;
+      target?: any;
+    } = {},
+  ) => {
+    const ev: any = {
+      code,
+      key: opts.key ?? code,
+      altKey: Boolean(opts.altKey),
+      ctrlKey: Boolean(opts.ctrlKey),
+      metaKey: Boolean(opts.metaKey),
+      shiftKey: Boolean(opts.shiftKey),
+      repeat: Boolean(opts.repeat),
+      isComposing: Boolean(opts.isComposing),
+      defaultPrevented: Boolean(opts.defaultPrevented),
+      target: opts.target ?? null,
+      preventDefault() {
+        ev.defaultPrevented = true;
+      },
+    };
+    return ev;
+  };
+  const fireDown = (code: string, opts?: Parameters<typeof makeKeyEv>[1]) => {
+    const ev = makeKeyEv(code, opts);
+    (ctrl as any).onKeyDown(ev);
+    return ev;
+  };
+  const fireUp = (code: string, opts?: Parameters<typeof makeKeyEv>[1]) => {
+    const ev = makeKeyEv(code, opts);
+    (ctrl as any).onKeyUp(ev);
+    return ev;
+  };
+
+  // 1. Default arrow-keys="turn" & turn-speed=85 deg/s
+  check(
+    host.getArrowKeys!() === 'turn' && host.getTurnSpeed!() === 85,
+    'Default arrow-keys is "turn" and default turn-speed is 85 deg/s',
+  );
+  const evArrowL = fireDown('ArrowLeft');
+  check(evArrowL.defaultPrevented === true, 'Bound ArrowLeft calls preventDefault in walk mode');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowLeft');
+  let p = ctrl.getPose();
+  check(
+    Math.abs(p.yawDeg - 17) < 0.05 && Math.abs(p.position[0]) < 1e-4 && Math.abs(p.position[2]) < 1e-4,
+    `ArrowLeft in default "turn" mode turns yaw CCW (+17 deg in 0.2s @ 85 deg/s) without strafing (yaw=${p.yawDeg.toFixed(2)}, x=${p.position[0].toFixed(4)})`,
+  );
+
+  fireDown('ArrowRight');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowRight');
+  p = ctrl.getPose();
+  check(
+    Math.abs(p.yawDeg) < 0.05,
+    `ArrowRight turns yaw CW back to ~0 deg (yaw=${p.yawDeg.toFixed(2)})`,
+  );
+
+  // ArrowUp / ArrowDown still move forward / backward in "turn" mode
+  fireDown('ArrowUp');
+  for (let i = 0; i < 10; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+  fireUp('ArrowUp');
+  p = ctrl.getPose();
+  check(
+    p.position[2] < -0.25 && Math.abs(p.yawDeg) < 0.05,
+    `ArrowUp moves forward along -Z in "turn" mode (z=${p.position[2].toFixed(3)})`,
+  );
+
+  // Alt + ArrowLeft strafes left without turning; releasing Alt while holding ArrowLeft transitions smoothly to turn!
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('AltLeft', {altKey: true});
+  const evAltArrowL = fireDown('ArrowLeft', {altKey: true});
+  check(evAltArrowL.defaultPrevented === true, 'Alt+ArrowLeft in "turn" mode calls preventDefault');
+  for (let i = 0; i < 10; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+  p = ctrl.getPose();
+  const xAfterAltStrafe = p.position[0];
+  check(
+    xAfterAltStrafe < -0.2 && Math.abs(p.yawDeg) < 0.05,
+    `Alt+ArrowLeft strafes left (-X) without turning yaw (x=${xAfterAltStrafe.toFixed(3)}, yaw=${p.yawDeg.toFixed(2)})`,
+  );
+  // Release Alt BEFORE releasing ArrowLeft -> must smoothly switch to turning left!
+  fireUp('AltLeft', {altKey: false});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowLeft');
+  p = ctrl.getPose();
+  check(
+    Math.abs(p.yawDeg - 17) < 0.1,
+    `Releasing Alt before ArrowLeft smoothly transitions from strafe to turn (yaw=${p.yawDeg.toFixed(2)})`,
+  );
+
+  // Alt + ArrowUp / PageUp / PageDown pitch at 0.75 * turnSpeedDeg clamped to [-85, +85]; Home levels pitch to 0
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('AltLeft', {altKey: true});
+  fireDown('ArrowUp', {altKey: true});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowUp', {altKey: true});
+  fireUp('AltLeft', {altKey: false});
+  p = ctrl.getPose();
+  check(
+    Math.abs(p.pitchDeg - 85 * 0.75 * 0.2) < 0.1 && Math.abs(p.position[2]) < 1e-4,
+    `Alt+ArrowUp pitches up at 0.75*turnSpeed without moving forward (pitch=${p.pitchDeg.toFixed(2)}, z=${p.position[2].toFixed(4)})`,
+  );
+
+  // Clamp pitch at +85 and -85 via PageUp / PageDown
+  fireDown('PageUp');
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('PageUp');
+  check(ctrl.getPose().pitchDeg === 85, `PageUp clamps pitch at +85 deg (got ${ctrl.getPose().pitchDeg})`);
+  fireDown('PageDown');
+  for (let i = 0; i < 60; i++) walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('PageDown');
+  check(ctrl.getPose().pitchDeg === -85, `PageDown clamps pitch at -85 deg (got ${ctrl.getPose().pitchDeg})`);
+  const evHome = fireDown('Home');
+  fireUp('Home');
+  check(
+    evHome.defaultPrevented === true && ctrl.getPose().pitchDeg === 0,
+    `Home levels pitch back to 0 deg and prevents default (pitch=${ctrl.getPose().pitchDeg})`,
+  );
+
+  // 2. arrow-keys="look" (twin-stick: WASD moves, Arrows yaw+pitch)
+  host.setArrowKeys!('look');
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('ArrowUp');
+  fireDown('ArrowLeft');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowUp');
+  fireUp('ArrowLeft');
+  p = ctrl.getPose();
+  check(
+    Math.abs(p.yawDeg - 8.5) < 0.05 &&
+      Math.abs(p.pitchDeg - 85 * 0.75 * 0.1) < 0.05 &&
+      Math.abs(p.position[2]) < 1e-4,
+    `arrow-keys="look" yaws & pitches with Arrow keys without moving (yaw=${p.yawDeg.toFixed(2)}, pitch=${p.pitchDeg.toFixed(2)})`,
+  );
+
+  // 3. arrow-keys="strafe" (legacy: Arrows duplicate WASD, PageUp/PageDown/Home still pitch/level)
+  host.setArrowKeys!('strafe');
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('ArrowLeft');
+  for (let i = 0; i < 10; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+  fireUp('ArrowLeft');
+  p = ctrl.getPose();
+  check(
+    p.position[0] < -0.2 && Math.abs(p.yawDeg) < 0.05,
+    `arrow-keys="strafe" strafes with ArrowLeft without yaw rotation (x=${p.position[0].toFixed(3)}, yaw=${p.yawDeg.toFixed(2)})`,
+  );
+
+  // 4. turn-speed clamping [15, 360] & rate integration
+  host.setArrowKeys!('turn');
+  host.setTurnSpeed!(5);
+  check(host.getTurnSpeed!() === 15, 'setTurnSpeed clamps lower bound to 15 deg/s');
+  host.setTurnSpeed!(999);
+  check(host.getTurnSpeed!() === 360, 'setTurnSpeed clamps upper bound to 360 deg/s');
+  host.setTurnSpeed!(180);
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('ArrowLeft');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowLeft');
+  check(
+    Math.abs(ctrl.getPose().yawDeg - 18) < 0.05,
+    `setTurnSpeed(180) turns +18 deg in 0.1s (yaw=${ctrl.getPose().yawDeg.toFixed(2)})`,
+  );
+  host.setTurnSpeed!(85);
+
+  // 5. Turning cancels bookmarkTransition, while click-to-glide continues smoothly!
+  host.setBookmarks!([{name: 'Far', position: [6, 0, 0], yawDeg: 90, pitchDeg: 10}]);
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  host.goToBookmark!('Far', {duration: 1.0});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  check((ctrl as any).bookmarkTransition !== null, 'Bookmark transition active before keyboard turn');
+  fireDown('ArrowLeft');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowLeft');
+  check(
+    (ctrl as any).bookmarkTransition === null,
+    'Keyboard turning cancels active bookmarkTransition',
+  );
+
+  // Start click-to-glide (direct state mirror of floor click) and turn mid-glide!
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  (ctrl as any).glide = {from: [0, 0, 0], to: [0, 0, -4], elapsed: 0, duration: 0.4};
+  fireDown('ArrowLeft');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('ArrowLeft');
+  p = ctrl.getPose();
+  check(
+    (ctrl as any).glide !== null && p.position[2] < -1.5 && Math.abs(p.yawDeg - 17) < 0.1,
+    `Keyboard turning lets click-to-glide continue mid-glide (z=${p.position[2].toFixed(2)}, yaw=${p.yawDeg.toFixed(2)})`,
+  );
+  (ctrl as any).glide = null;
+
+  // 6. Configurable keyBindings: partial override, preset switching preserves custom overrides,
+  //    [] disables + stops preventDefault, null resets, getKeyBindings returns defensive copy.
+  host.setKeyBindings!({
+    turnLeft: ['KeyQ'],
+    turnRight: ['KeyE'],
+    jump: [],
+    flyUp: [],
+    crouchHold: ['KeyV'],
+  });
+  const kbSnap = host.getKeyBindings!();
+  check(
+    kbSnap.turnLeft.join(',') === 'KeyQ' &&
+      kbSnap.turnRight.join(',') === 'KeyE' &&
+      kbSnap.jump.length === 0 &&
+      kbSnap.forward.join(',') === 'KeyW,ArrowUp',
+    'setKeyBindings merges partial overrides on top of active arrow-keys preset',
+  );
+  // Mutating returned defensive copy must not corrupt controller bindings!
+  kbSnap.forward.push('KeyZ');
+  check(
+    !host.getKeyBindings!().forward.includes('KeyZ'),
+    'getKeyBindings() returns defensive copy',
+  );
+  // Space is disabled for both jump and flyUp -> must NOT jump or call preventDefault!
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  const evSpaceUnbound = fireDown('Space');
+  fireUp('Space');
+  check(
+    evSpaceUnbound.defaultPrevented === false && ctrl.getPose().grounded === true,
+    'Disabled Space (jump: [], flyUp: []) does not jump or call preventDefault()',
+  );
+  // Switching arrow-keys mode updates non-overridden defaults while preserving explicit custom overrides!
+  host.setArrowKeys!('look');
+  const kbAfterSwitch = host.getKeyBindings!();
+  check(
+    kbAfterSwitch.forward.join(',') === 'KeyW' &&
+      kbAfterSwitch.lookUp.join(',') === 'ArrowUp,PageUp' &&
+      kbAfterSwitch.turnLeft.join(',') === 'KeyQ' &&
+      kbAfterSwitch.jump.length === 0,
+    'Switching arrow-keys mode updates preset defaults while preserving explicit custom overrides',
+  );
+  // Remapped crouchHold (KeyV) works independently of crouch toggle (KeyC)
+  fireDown('KeyV');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  check(ctrl.getPose().crouching === true, 'Remapped crouchHold (KeyV) holds crouch');
+  fireUp('KeyV');
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  check(ctrl.getPose().crouching === false, 'Releasing remapped crouchHold stands back up');
+  // null resets all custom overrides to active preset defaults
+  host.setKeyBindings!(null);
+  host.setArrowKeys!('turn');
+  check(
+    host.getKeyBindings!().turnLeft.join(',') === 'ArrowLeft' &&
+      host.getKeyBindings!().jump.join(',') === 'Space',
+    'setKeyBindings(null) resets all custom overrides to active preset defaults',
+  );
+
+  // 7. Web input hygiene: defaultPrevented, metaKey, ctrlKey, repeat, form elements, blur
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  const evPrePrevented = fireDown('ArrowLeft', {defaultPrevented: true});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  check(
+    evPrePrevented.defaultPrevented === true && Math.abs(ctrl.getPose().yawDeg) < 1e-4,
+    'WalkthroughController.onKeyDown respects e.defaultPrevented',
+  );
+  fireDown('KeyF', {metaKey: true});
+  fireDown('KeyF', {ctrlKey: true});
+  check(ctrl.getMode() === 'walkthrough', 'Cmd+F and Ctrl+F never toggle flight mode');
+  fireDown('KeyC', {ctrlKey: true});
+  check(!ctrl.getPose().crouching, 'Ctrl+C never toggles crouch');
+  fireDown('ControlLeft', {ctrlKey: true});
+  walkthroughPlugin.onUpdate!(viewer, 0.05);
+  check(ctrl.getPose().crouching === true, 'Bare ControlLeft (bound to crouchHold) still activates crouchHold');
+  fireUp('ControlLeft', {ctrlKey: false});
+  walkthroughPlugin.onUpdate!(viewer, 0.05);
+
+  // Ignore repeat on discrete toggle (KeyF)
+  fireDown('KeyF', {repeat: true});
+  check(ctrl.getMode() === 'walkthrough', 'e.repeat ignored on discrete flyToggle');
+  // Form elements (INPUT, TEXTAREA, SELECT, contentEditable) ignored
+  for (const tgt of [
+    {tagName: 'INPUT'},
+    {tagName: 'TEXTAREA'},
+    {tagName: 'SELECT'},
+    {tagName: 'DIV', isContentEditable: true},
+  ]) {
+    fireDown('KeyF', {target: tgt});
+  }
+  check(ctrl.getMode() === 'walkthrough', 'INPUT/TEXTAREA/SELECT/contentEditable targets are ignored');
+
+  // Blur clears held keys + Alt state
+  fireDown('AltLeft', {altKey: true});
+  fireDown('ArrowLeft', {altKey: true});
+  (ctrl as any).onBlur();
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  check(
+    (ctrl as any).keys.size === 0 && (ctrl as any).altEventHeld === false,
+    'Window blur clears held keys and Alt modifier state',
+  );
+
+  // 8. Live attribute sync via MutationObserver (changedAttrs) never resets mode or pose; malformed JSON ignored
+  ctrl.teleportTo(3, 0, -4, 25, 0);
+  const navEventsBefore = events.filter((e) => e.type === 'navigation-change').length;
+  host.setAttribute!('arrow-keys', 'look');
+  host.setAttribute!('turn-speed', '120deg/s');
+  host.setAttribute!('key-bindings', '{"jump":[],"turnLeft":["KeyJ"]}');
+  (ctrl as any).syncFromAttributes(true, new Set(['arrow-keys', 'turn-speed', 'key-bindings']));
+  p = ctrl.getPose();
+  check(
+    ctrl.getMode() === 'walkthrough' &&
+      events.filter((e) => e.type === 'navigation-change').length === navEventsBefore &&
+      Math.abs(p.position[0] - 3) < 1e-6 &&
+      Math.abs(p.position[2] + 4) < 1e-6 &&
+      host.getArrowKeys!() === 'look' &&
+      host.getTurnSpeed!() === 120 &&
+      host.getKeyBindings!().turnLeft.join(',') === 'KeyJ' &&
+      host.getKeyBindings!().jump.length === 0,
+    'Live MutationObserver sync of arrow-keys/turn-speed/key-bindings preserves Walk mode and foot position',
+  );
+  // Malformed JSON in key-bindings attribute is silently ignored (never throws)
+  host.setAttribute!('key-bindings', '{not valid json');
+  (ctrl as any).syncFromAttributes(true, new Set(['key-bindings']));
+  check(
+    host.getKeyBindings!().turnLeft.join(',') === 'KeyJ',
+    'Malformed JSON in key-bindings attribute is silently ignored without throwing or wiping bindings',
+  );
+  // Removing key-bindings attribute resets custom bindings back to active preset defaults
+  host.removeAttribute!('key-bindings');
+  (ctrl as any).syncFromAttributes(true, new Set(['key-bindings']));
+  check(
+    host.getKeyBindings!().turnLeft.join(',') === 'ArrowLeft' &&
+      host.getKeyBindings!().jump.join(',') === 'Space',
+    'Removing key-bindings attribute resets custom bindings to active preset defaults',
+  );
+  // 1-arg syncFromAttributes(true) without changedAttrs preserves imperative arrow-keys/turn-speed/key-bindings
+  host.setArrowKeys!('turn');
+  host.setTurnSpeed!(140);
+  host.setKeyBindings!({turnLeft: ['KeyQ']});
+  (ctrl as any).syncFromAttributes(true);
+  check(
+    host.getArrowKeys!() === 'turn' &&
+      host.getTurnSpeed!() === 140 &&
+      host.getKeyBindings!().turnLeft.join(',') === 'KeyQ',
+    '1-arg syncFromAttributes(true) preserves imperative setArrowKeys/setTurnSpeed/setKeyBindings',
+  );
+  host.setKeyBindings!(null);
+  host.setTurnSpeed!(85);
+
+  // P1-1: Tightened e.ctrlKey guard (Ctrl+Q in Fly mode & Ctrl+X when crouchHold=['KeyX'] are ignored)
+  host.setFlightMode!(true);
+  ctrl.teleportTo(0, 2, 0, 0, 0);
+  fireDown('KeyQ', {ctrlKey: true});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('KeyQ', {ctrlKey: false});
+  check(
+    Math.abs(ctrl.getPose().position[1] - 2) < 1e-4,
+    'Ctrl+Q in Fly mode is ignored (never hijacks browser quit shortcut)',
+  );
+  host.setFlightMode!(false);
+  host.setKeyBindings!({crouchHold: ['KeyX']});
+  fireDown('KeyX', {ctrlKey: true});
+  walkthroughPlugin.onUpdate!(viewer, 0.1);
+  fireUp('KeyX', {ctrlKey: false});
+  check(
+    ctrl.getPose().crouching === false,
+    'Ctrl+X when crouchHold=["KeyX"] is ignored (only bare ControlLeft/ControlRight pass ctrlKey guard)',
+  );
+
+  // P1-2: Mode-scoped preventDefault — jump: [] alone stops preventDefault on Space in Walk mode,
+  // while Space still prevents & executes flyUp in Fly mode!
+  host.setKeyBindings!({jump: []});
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  walkthroughPlugin.onUpdate!(viewer, 0.05);
+  const evSpaceWalk = fireDown('Space');
+  fireUp('Space');
+  check(
+    evSpaceWalk.defaultPrevented === false && ctrl.getPose().grounded === true,
+    'setKeyBindings({jump: []}) alone stops preventDefault() on Space in Walk mode',
+  );
+  host.setFlightMode!(true);
+  ctrl.teleportTo(0, 2, 0, 0, 0);
+  const evSpaceFly = fireDown('Space');
+  for (let i = 0; i < 6; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+  fireUp('Space');
+  check(
+    evSpaceFly.defaultPrevented === true && ctrl.getPose().position[1] > 2.1,
+    `setKeyBindings({jump: []}) still prevents & flies up on Space in Fly mode (y=${ctrl.getPose().position[1].toFixed(2)})`,
+  );
+  host.setFlightMode!(false);
+  host.setKeyBindings!(null);
+
+  // P2-6: e.isComposing ignored, and Alt+discrete menu accelerators (Alt+F/Alt+C/Alt+Home) ignored
+  ctrl.teleportTo(0, 0, 0, 0, 20);
+  fireDown('KeyF', {isComposing: true});
+  fireDown('KeyF', {altKey: true});
+  fireDown('KeyC', {altKey: true});
+  const evAltHome = fireDown('Home', {altKey: true});
+  check(
+    ctrl.getMode() === 'walkthrough' &&
+      !ctrl.getPose().crouching &&
+      ctrl.getPose().pitchDeg === 20 &&
+      evAltHome.defaultPrevented === false,
+    'e.isComposing and Alt+F/Alt+C/Alt+Home menu accelerators are ignored',
+  );
+
+  // P2-8: Host-forwarded levelPitch()
+  host.levelPitch!();
+  check(ctrl.getPose().pitchDeg === 0, 'host.levelPitch() levels pitch to 0 deg');
+
+  // P2-9: Explicitly emptied destination action in ALT_TURN_REMAP (strafeLeft: []) prevents Alt+ArrowLeft strafe
+  host.setArrowKeys!('turn');
+  host.setKeyBindings!({strafeLeft: []});
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  fireDown('AltLeft', {altKey: true});
+  fireDown('ArrowLeft', {altKey: true});
+  for (let i = 0; i < 8; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+  fireUp('ArrowLeft', {altKey: true});
+  fireUp('AltLeft', {altKey: false});
+  check(
+    Math.abs(ctrl.getPose().position[0]) < 1e-4,
+    `Explicitly emptied strafeLeft: [] blocks Alt+ArrowLeft strafe remap (x=${ctrl.getPose().position[0].toFixed(4)})`,
+  );
+  host.setKeyBindings!(null);
+
+  // 9. Focused <three-live navigation="walkthrough" camera-controls> yields ArrowLeft from
+  //    ThreeLiveElement.handleKeyDown to WalkthroughController (never orbits or swallows via defaultPrevented)!
+  let nudgeCount = 0;
+  const focusedEl = Object.create(ThreeLiveElement.prototype);
+  let focusedInteractive = true;
+  const focusedAttrs = new Map<string, string>([
+    ['navigation', 'walkthrough'],
+    ['camera-controls', ''],
+    ['camera-start', '0 0 0 0 0'],
+  ]);
+  const focusedViewer: any = {
+    container: focusedEl,
+    canvas: {addEventListener() {}, removeEventListener() {}},
+    meshes: [floorMesh],
+    bounds: {center: [0, 1, 0], min: [-10, 0, -10], max: [10, 3, 10], radius: 10},
+    isInteractive: () => focusedInteractive,
+    setInteractive: (v: boolean) => {
+      focusedInteractive = Boolean(v);
+    },
+    getFieldOfView: () => 45,
+    setFieldOfView: () => {},
+    setTarget: () => {},
+    setCamera: () => {},
+    jumpCameraToGoal: () => {},
+    getCameraOrbit: () => ({theta: 0, phi: Math.PI / 2, radius: 3}),
+    nudgeCamera: () => {
+      nudgeCount++;
+    },
+  };
+  focusedEl.viewer = focusedViewer;
+  focusedEl.isRevealed = true;
+  focusedEl.getAttribute = (k: string) => focusedAttrs.get(k) ?? null;
+  focusedEl.hasAttribute = (k: string) => focusedAttrs.has(k);
+  focusedEl.setAttribute = (k: string, v: string) => focusedAttrs.set(k, v);
+  focusedEl.addEventListener = () => {};
+  focusedEl.removeEventListener = () => {};
+  focusedEl.dispatchEvent = () => true;
+  focusedEl.contains = () => false;
+  walkthroughPlugin.onElementConnected!(focusedEl);
+  walkthroughPlugin.onLoadModel!(focusedViewer);
+  const focusedCtrl = focusedEl.walkthroughController!;
+  const focusedArrowEv = makeKeyEv('ArrowLeft', {key: 'ArrowLeft', target: focusedEl});
+  // Simulate element-level capture/bubble firing BEFORE window listener
+  (ThreeLiveElement.prototype as any).handleKeyDown.call(focusedEl, focusedArrowEv);
+  check(
+    nudgeCount === 0 && focusedArrowEv.defaultPrevented === false,
+    'Focused <three-live navigation="walkthrough" camera-controls> yields ArrowLeft in ThreeLiveElement.handleKeyDown without orbiting or calling preventDefault',
+  );
+  // Event then reaches window listener on WalkthroughController and turns yaw!
+  (focusedCtrl as any).onKeyDown(focusedArrowEv);
+  walkthroughPlugin.onUpdate!(focusedViewer, 0.1);
+  (focusedCtrl as any).onKeyUp(focusedArrowEv);
+  check(
+    focusedArrowEv.defaultPrevented === true &&
+      Math.abs(focusedCtrl.getPose().yawDeg - 8.5) < 0.05,
+    `ArrowLeft from focused <three-live> turns walkthrough yaw cleanly (yaw=${focusedCtrl.getPose().yawDeg.toFixed(2)})`,
+  );
+  // Switching back to orbit restores ThreeLiveElement.handleKeyDown arrow orbiting!
+  focusedEl.setNavigationMode!('orbit');
+  const orbitArrowEv = makeKeyEv('ArrowLeft', {key: 'ArrowLeft', target: focusedEl});
+  (ThreeLiveElement.prototype as any).handleKeyDown.call(focusedEl, orbitArrowEv);
+  check(
+    nudgeCount === 1 && orbitArrowEv.defaultPrevented === true,
+    'Returning to orbit restores ThreeLiveElement.handleKeyDown arrow-key orbiting',
+  );
+
+  walkthroughPlugin.onElementDisconnected!(focusedEl);
+  walkthroughPlugin.onElementDisconnected!(host);
 }
 
 // 6. Async check: asset-resolver.ts de-normalizes quantized POSITION accessor.min/max during fit.
