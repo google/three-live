@@ -4536,16 +4536,20 @@ function serializeScene(
       readonly initIndexAttr: any;
       readonly initDrawStart: number;
       readonly initDrawCount: number;
-      readonly rawPos0: Float64Array | Float32Array;
-      readonly pos0: Float32Array;
-      readonly rawNorm0: Float64Array | Float32Array | null;
-      readonly norm0: Float32Array | null;
+      // tslint:disable-next-line:no-any Native TypedArray.slice() snapshot (zero JS loop iterations)
+      readonly rawPos0: any;
+      pos0: Float32Array | null;
+      // tslint:disable-next-line:no-any Native TypedArray.slice() snapshot
+      readonly rawNorm0: any;
+      norm0: Float32Array | null;
       readonly initPosVersion: number;
       readonly initNormVersion: number;
       readonly initIndexCount: number;
       readonly initIndexVersion: number;
       readonly hasBaseNormals: boolean;
       readonly probeIndices: number[];
+      readonly probeVals0: number[];
+      readonly normProbeVals0: number[] | null;
       deformed: boolean;
       normalsChanged: boolean;
       topologyChanged: boolean;
@@ -4559,6 +4563,31 @@ function serializeScene(
       loweringDiags.push(d);
       lastConversionDiagnostics = loweringDiags;
       if (options?.diagnosticsOut) options.diagnosticsOut.push(d);
+    };
+    const copyBufNative = (arr: any, len: number): any => {
+      if (typeof arr.slice === 'function') return arr.slice(0, len);
+      const out = new Float32Array(len);
+      for (let k = 0; k < len; k++) out[k] = Number(arr[k] ?? 0);
+      return out;
+    };
+    const sanitizeCopyF32 = (arr: any, len: number): Float32Array => {
+      const out =
+        arr instanceof Float32Array && arr.length === len
+          ? arr.slice()
+          : arr instanceof Float32Array
+            ? arr.slice(0, len)
+            : new Float32Array(len);
+      if (!(arr instanceof Float32Array)) {
+        for (let k = 0; k < len; k++) {
+          const v = Number(arr[k] ?? 0);
+          out[k] = Number.isFinite(v) ? v : 0;
+        }
+      } else {
+        for (let k = 0; k < len; k++) {
+          if (!Number.isFinite(out[k]!)) out[k] = 0;
+        }
+      }
+      return out;
     };
     const maxSingleMeshVerts = Math.min(
       MAX_DELTAS_PER_MESH,
@@ -4629,14 +4658,7 @@ function serializeScene(
         continue;
       }
       const len3 = vCount * 3;
-      const useF64Pos = posAttr.array instanceof Float64Array || Array.isArray(posAttr.array);
-      const rawPos0 = useF64Pos ? new Float64Array(len3) : new Float32Array(len3);
-      const pos0 = new Float32Array(len3);
-      for (let k = 0; k < len3; k++) {
-        const v = Number(posAttr.array[k] ?? 0);
-        rawPos0[k] = v;
-        pos0[k] = Number.isFinite(v) ? v : 0;
-      }
+      const rawPos0 = copyBufNative(posAttr.array, len3);
       const normAttr = geo.attributes?.normal;
       const validNormAttr =
         normAttr &&
@@ -4644,28 +4666,21 @@ function serializeScene(
         (normAttr.itemSize === undefined || normAttr.itemSize === 3) &&
         normAttr.array &&
         normAttr.array.length >= len3;
-      let rawNorm0: Float64Array | Float32Array | null = null;
-      let norm0: Float32Array | null = null;
-      if (validNormAttr) {
-        const useF64Norm = normAttr.array instanceof Float64Array || Array.isArray(normAttr.array);
-        rawNorm0 = useF64Norm ? new Float64Array(len3) : new Float32Array(len3);
-        norm0 = new Float32Array(len3);
-        for (let k = 0; k < len3; k++) {
-          const v = Number(normAttr.array[k] ?? 0);
-          rawNorm0[k] = v;
-          norm0[k] = Number.isFinite(v) ? v : 0;
-        }
-      }
-      const probeCount = len3 <= 3000 ? len3 : 64;
+      const rawNorm0 = validNormAttr ? copyBufNative(normAttr.array, len3) : null;
+      const probeCount = Math.min(16, len3);
       const probeIndices: number[] = [];
+      const probeVals0: number[] = [];
+      const normProbeVals0: number[] | null = validNormAttr ? [] : null;
       for (let p = 0; p < probeCount; p++) {
-        probeIndices.push(
-          probeCount === len3
-            ? p
-            : probeCount === 1
-              ? 0
-              : Math.floor((p / (probeCount - 1)) * (len3 - 1)),
-        );
+        const idx =
+          probeCount === 1 ? 0 : Math.floor((p / (probeCount - 1)) * (len3 - 1));
+        probeIndices.push(idx);
+        const pv = Number(posAttr.array[idx] ?? 0);
+        probeVals0.push(Number.isFinite(pv) ? pv : 0);
+        if (normProbeVals0) {
+          const nv = Number(normAttr.array[idx] ?? 0);
+          normProbeVals0.push(Number.isFinite(nv) ? nv : 0);
+        }
       }
       const hasBaseNormals =
         Boolean(validNormAttr) &&
@@ -4686,15 +4701,17 @@ function serializeScene(
         initDrawStart: Number(geo.drawRange?.start ?? 0),
         initDrawCount: Number(geo.drawRange?.count ?? Infinity),
         rawPos0,
-        pos0,
+        pos0: null,
         rawNorm0,
-        norm0,
+        norm0: null,
         initPosVersion: Number(posAttr.version ?? 0),
         initNormVersion: Number(normAttr?.version ?? 0),
         initIndexCount: geo.index ? Number(geo.index.count ?? geo.index.array?.length ?? -1) : -1,
         initIndexVersion: Number(geo.index?.version ?? 0),
         hasBaseNormals,
         probeIndices,
+        probeVals0,
+        normProbeVals0,
         deformed: false,
         normalsChanged: false,
         topologyChanged: false,
@@ -5081,11 +5098,11 @@ function serializeScene(
               let changed =
                 curPos !== de.initPosAttr ||
                 Number(curPos.version ?? 0) !== de.initPosVersion;
-              if (!changed) {
+              if (!changed && isCaptureStep) {
                 for (let pi = 0; pi < de.probeIndices.length; pi++) {
                   const idx = de.probeIndices[pi]!;
                   const v = Number(arr[idx] ?? 0);
-                  if (Math.abs((Number.isFinite(v) ? v : 0) - de.pos0[idx]!) > 1e-5) {
+                  if (Math.abs((Number.isFinite(v) ? v : 0) - de.probeVals0[pi]!) > 1e-5) {
                     changed = true;
                     break;
                   }
@@ -5093,6 +5110,9 @@ function serializeScene(
               }
               if (changed) {
                 de.deformed = true;
+                const len3 = de.vertexCount * 3;
+                de.pos0 = sanitizeCopyF32(de.rawPos0, len3);
+                if (de.rawNorm0) de.norm0 = sanitizeCopyF32(de.rawNorm0, len3);
                 for (const prevStep of captureStepList) {
                   if (prevStep >= step) break;
                   de.capturedPos.set(prevStep, de.pos0);
@@ -5106,12 +5126,7 @@ function serializeScene(
                 de.budgetExhausted = true;
                 continue;
               }
-              const snap = new Float32Array(len3);
-              for (let k = 0; k < len3; k++) {
-                const v = Number(arr[k] ?? 0);
-                snap[k] = Number.isFinite(v) ? v : 0;
-              }
-              de.capturedPos.set(step, snap);
+              de.capturedPos.set(step, sanitizeCopyF32(arr, len3));
               totalCaptureFloatsUsed += len3;
               const curNorm = de.geo.attributes?.normal;
               if (
@@ -5128,11 +5143,11 @@ function serializeScene(
                     Number(curNorm.version ?? 0) !== de.initNormVersion
                   ) {
                     de.normalsChanged = true;
-                  } else {
+                  } else if (de.normProbeVals0) {
                     for (let pi = 0; pi < de.probeIndices.length; pi++) {
                       const idx = de.probeIndices[pi]!;
                       const v = Number(nArr[idx] ?? 0);
-                      if (Math.abs((Number.isFinite(v) ? v : 0) - de.norm0[idx]!) > 1e-4) {
+                      if (Math.abs((Number.isFinite(v) ? v : 0) - de.normProbeVals0[pi]!) > 1e-4) {
                         de.normalsChanged = true;
                         break;
                       }
@@ -5140,12 +5155,7 @@ function serializeScene(
                   }
                 }
                 if (de.normalsChanged && totalCaptureFloatsUsed + len3 <= maxTotalCaptureFloats) {
-                  const nSnap = new Float32Array(len3);
-                  for (let k = 0; k < len3; k++) {
-                    const v = Number(nArr[k] ?? 0);
-                    nSnap[k] = Number.isFinite(v) ? v : 0;
-                  }
-                  de.capturedNorm.set(step, nSnap);
+                  de.capturedNorm.set(step, sanitizeCopyF32(nArr, len3));
                   totalCaptureFloatsUsed += len3;
                 }
               }
@@ -5470,11 +5480,12 @@ function serializeScene(
 
       for (let di = 0; di < deformEntries.length; di++) {
         const de = deformEntries[di]!;
-        if (!de.deformed || de.topologyChanged || de.capturedPos.size === 0) continue;
+        if (!de.deformed || de.topologyChanged || !de.pos0 || de.capturedPos.size === 0) continue;
+        const basePos0 = de.pos0;
         // Verify genuine non-zero vertex deformation
         let maxRms = 0;
         for (const snap of de.capturedPos.values()) {
-          const r = rmsDiff(snap, de.pos0);
+          const r = rmsDiff(snap, basePos0);
           if (r > maxRms) maxRms = r;
         }
         if (maxRms < 1e-4) continue;
@@ -5485,8 +5496,8 @@ function serializeScene(
         const lastStep = stepsSorted[stepsSorted.length - 1]!;
         const pFirst = de.capturedPos.get(firstStep)!;
         const pLast = de.capturedPos.get(lastStep)!;
-        const startsAtRest = rmsDiff(pFirst, de.pos0) < 1e-4;
-        const endsAtRest = rmsDiff(pLast, de.pos0) < 1e-4;
+        const startsAtRest = rmsDiff(pFirst, basePos0) < 1e-4;
+        const endsAtRest = rmsDiff(pLast, basePos0) < 1e-4;
         const cyclicFromStart = !startsAtRest && rmsDiff(pLast, pFirst) < 1e-4;
 
         let candidateSteps: number[];
@@ -5556,9 +5567,9 @@ function serializeScene(
           let tMinX = Infinity, tMinY = Infinity, tMinZ = Infinity;
           let tMaxX = -Infinity, tMaxY = -Infinity, tMaxZ = -Infinity;
           for (let vi = 0; vi < len3; vi += 3) {
-            const dx = pSnap[vi]! - de.pos0[vi]!;
-            const dy = pSnap[vi + 1]! - de.pos0[vi + 1]!;
-            const dz = pSnap[vi + 2]! - de.pos0[vi + 2]!;
+            const dx = pSnap[vi]! - basePos0[vi]!;
+            const dy = pSnap[vi + 1]! - basePos0[vi + 1]!;
+            const dz = pSnap[vi + 2]! - basePos0[vi + 2]!;
             deltaPos[vi] = dx;
             deltaPos[vi + 1] = dy;
             deltaPos[vi + 2] = dz;
