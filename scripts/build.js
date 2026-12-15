@@ -1209,6 +1209,26 @@ async function buildThreeLive() {
     });
   }
 
+  // 10g5. three-live-interactivity (ESM, CJS, IIFE min): standalone,
+  // zero-Three.js KHR_interactivity Behavior Graph VM plugin + Three.js
+  // adapter (bundled in webgpu/studio/full; opt-in for viewer & three-live)
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveInteractivity'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/interactivity.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-interactivity.${ext}`),
+    });
+  }
+
   // 10h. three-live-pathtracer (ESM, CJS, IIFE min): a la carte Web path tracer
   // wrapper over upstream `three-gpu-pathtracer` on `ThreeJsView`
   for (const [format, ext, globalName] of [
@@ -2563,6 +2583,64 @@ async function buildThreeLive() {
         '',
       ].join('\n'),
   );
+  fs.writeFileSync(
+      path.join(tlDist, 'three-live-interactivity.d.ts'),
+      [
+        '// Copyright 2026 Google LLC',
+        '// SPDX-License-Identifier: Apache-2.0',
+        '',
+        'export declare const MAX_GRAPH_NODES: number;',
+        'export declare const MAX_VARIABLES: number;',
+        'export declare const MAX_STEPS_PER_INVOCATION: number;',
+        'export declare const MAX_ACTIVE_TWEENS: number;',
+        'export declare const MAX_ACTIVE_DELAYS: number;',
+        'export type InteractivityValue = boolean | number | string | number[] | undefined;',
+        'export interface InteractivityFlowTarget { readonly node: number; readonly socket?: string; }',
+        'export interface InteractivityValueSocket { readonly node?: number; readonly socket?: string; readonly value?: InteractivityValue; readonly type?: number; }',
+        'export interface InteractivityNode { readonly declaration?: number; readonly op?: string; readonly configuration?: Record<string, unknown>; readonly values?: Record<string, InteractivityValueSocket | InteractivityValue>; readonly flows?: Record<string, InteractivityFlowTarget>; }',
+        'export interface InteractivityDeclaration { readonly op: string; readonly inputValueSockets?: Record<string, unknown>; readonly outputValueSockets?: Record<string, unknown>; }',
+        'export interface InteractivityVariableDef { readonly id?: string; readonly name?: string; readonly type?: number | string; readonly value?: InteractivityValue; }',
+        'export interface InteractivityEventDef { readonly id: string; readonly values?: Record<string, unknown>; }',
+        'export interface InteractivityGraph { readonly declarations?: readonly InteractivityDeclaration[]; readonly nodes?: readonly InteractivityNode[]; readonly variables?: readonly InteractivityVariableDef[]; readonly events?: readonly InteractivityEventDef[]; readonly types?: readonly unknown[]; }',
+        'export interface InteractivityVMState { readonly v: 1; readonly vars: Array<[string | number, InteractivityValue]>; readonly outputs: Array<[number, Record<string, InteractivityValue>]>; readonly doN: Array<[number, number]>; readonly waitAll: Array<[number, string[]]>; readonly throttles: Array<[number, number]>; readonly multiGates: Array<[number, number]>; readonly tweens: unknown[]; readonly delays: unknown[]; readonly nextDelayId: number; readonly elapsed: number; readonly writes: Array<[string, InteractivityValue]>; readonly graphKey: string; }',
+        'export declare function parseSafeGltfPointer(pointer: string): { readonly segments: readonly string[]; } | null;',
+        'export declare class InteractivityVM {',
+        '  readonly fireOnStart: () => void;',
+        '  readonly fireOnSelect: (hit: any) => void;',
+        '  readonly receiveCustomEvent: (eventIdOrIndex: string | number, payload?: Record<string, InteractivityValue>) => void;',
+        '  readonly tick: (dt: number) => void;',
+        '  readonly dispose: () => void;',
+        '  readonly exportState: () => InteractivityVMState;',
+        '  readonly importState: (state: InteractivityVMState) => void;',
+        '  readonly readScenePointer: (pointer: string) => InteractivityValue;',
+        '  readonly writeScenePointer: (pointer: string, value: InteractivityValue) => boolean;',
+        '  onNodeTransformChange?: (nodeIndex: number, trs: { translation: number[]; rotation: number[]; scale: number[]; worldMatrix?: Float32Array }) => void;',
+        '  constructor(viewer: any, gltf: any, graph: InteractivityGraph);',
+        '}',
+        'export declare function installInteractivity(): void;',
+        'export declare function installInteractivityTrsSync(): void;',
+        'export declare function getInteractivityVM(viewerOrElement: any): InteractivityVM | undefined;',
+        'export declare function sendInteractivityEvent(viewerOrElement: any, eventIdOrIndex: string | number, values?: Record<string, InteractivityValue>): boolean;',
+        'export declare const interactivityPlugin: { readonly name: string; sendInteractivityEvent: typeof sendInteractivityEvent; getInteractivityVM: typeof getInteractivityVM; onRegister?(): void; onLoadModel?(viewer: any, gltf: any): void; captureViewerState?(viewer: any): unknown; restoreViewerState?(viewer: any, state: unknown): void; onClearScene?(viewer: any): void; onMeshSelect?(viewer: any, hit: any): void; onUpdate?(viewer: any, dt: number): void; needsContinuousFrame?(viewer: any): boolean; onDestroy?(gl: any, viewer: any): void; };',
+        'export interface ThreeInteractivityEvent { readonly id: string; readonly values: Readonly<Record<string, InteractivityValue>>; }',
+        'export type ThreeInteractivityEventListener = (event: ThreeInteractivityEvent) => void;',
+        'export interface ThreeSelectHitLike { readonly object?: { name?: string; userData?: Record<string, unknown>; parent?: unknown }; readonly point?: { x: number; y: number; z: number } | readonly number[]; readonly face?: { normal?: { x: number; y: number; z: number } } | null; readonly distance?: number; readonly nodeIndex?: number; readonly meshIndex?: number; readonly meshName?: string; }',
+        'export interface ThreeInteractivityBinding { readonly gltf: any; readonly nodes: readonly any[]; readonly materials: readonly any[]; readonly root: any; readonly animations?: readonly any[]; readonly THREE?: any; }',
+        'export declare class ThreeInteractivityRuntime {',
+        '  constructor(binding: ThreeInteractivityBinding, graph: InteractivityGraph);',
+        '  start(): void;',
+        '  tick(dt: number): void;',
+        '  select(target: string | ThreeSelectHitLike | { isObject3D?: boolean; name?: string; userData?: Record<string, any> }): void;',
+        '  sendEvent(eventIdOrIndex: string | number, values?: Record<string, InteractivityValue>): void;',
+        '  onEvent(listener: ThreeInteractivityEventListener): () => void;',
+        '  readPointer(pointer: string): InteractivityValue;',
+        '  syncToThree(): void;',
+        '  dispose(): void;',
+        '}',
+        'export declare function createThreeInteractivityRuntime(binding: ThreeInteractivityBinding): ThreeInteractivityRuntime | null;',
+        '',
+      ].join('\n'),
+  );
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
   // The backend bundles only register themselves; declare their real exports.
   fs.writeFileSync(
@@ -2701,6 +2779,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-postprocessing.min.js'),
       path.join(DIST_DIR, 'three-live-postprocessing.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-interactivity.min.js'),
+      path.join(DIST_DIR, 'three-live-interactivity.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-pathtracer.min.js'),
       path.join(DIST_DIR, 'three-live-pathtracer.min.js'));
   for (const name of ['three-live-pathtracer-webgpu.min.js', 'three-live-pathtracer-webgl.min.js']) {
@@ -2809,7 +2890,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '264', noMangleBudgetKb: '267', noTerserBudgetKb: '273'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '375', noMangleBudgetKb: '378', noTerserBudgetKb: '387'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '384', noMangleBudgetKb: '387', noTerserBudgetKb: '397'},
     {name: 'three-live.min.js', budgetKb: '379', noMangleBudgetKb: '382', noTerserBudgetKb: '393'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -2836,6 +2917,7 @@ function reportSizes() {
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '11', noTerserBudgetKb: '12'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
+    {name: 'three-live-interactivity.min.js', budgetKb: '13', noMangleBudgetKb: '14', noTerserBudgetKb: '14'},
     {name: 'three-live-pathtracer.min.js', budgetKb: '21', noTerserBudgetKb: '22'},
     {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '460'},
     {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '185'},
@@ -2930,6 +3012,7 @@ function reportSizes() {
         ['skyHorizonColor', 'declarative mood preset parser (three-live-lighting)'],
         ['glassEnvAttenuation', 'declarative mood preset evaluator (three-live-lighting)'],
         ['updateFromRgba', 'adaptive exposure controller (three-live-lighting)'],
+        ['MAX_GRAPH_NODES', 'KHR_interactivity VM (three-live-interactivity)'],
       ]) {
         if (vText.includes(sentinel)) {
           failures.push(`dist/three-live-viewer.min.js unexpectedly bundles ${label} (${sentinel})`);
@@ -2945,7 +3028,8 @@ function reportSizes() {
         ['__three_live_daylight_sky__', 'procedural daylight sky dome (three-live-lighting)'],
         ['skyHorizonColor', 'declarative mood preset parser (three-live-lighting)'],
         ['PIXEL_PACK_BUFFER', 'adaptive exposure GPU readback (three-live-lighting)'],
-        ['parseTrackName', 'interactivity TRS sync (three-live-studio)'],
+        ['parseTrackName', 'interactivity TRS sync (three-live-interactivity / three-live-studio)'],
+        ['MAX_GRAPH_NODES', 'KHR_interactivity VM (three-live-interactivity)'],
       ]) {
         if (bText.includes(sentinel)) {
           failures.push(`three-live-viewer.bundler.mjs unexpectedly bundles ${label} (${sentinel})`);

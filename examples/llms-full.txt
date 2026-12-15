@@ -2270,6 +2270,18 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         `registerEffectComposer()` works natively in `three-live-viewer`
         without this add-on).
 
+    -   **Declarative Interactivity (`three-live/interactivity`):** Standalone,
+        zero-Three.js Khronos `KHR_interactivity` Behavior Graph VM plugin
+        (`khr-interactivity`, including `event/onStart`, `pointer/onSelect`,
+        `animation/start`, clamped animation TRS sync, tweens, custom events,
+        and `xr.orbit`) plus the renderer-independent
+        `ThreeInteractivityRuntime` adapter. Bundled automatically in
+        `three-live-webgpu`, `three-live-studio`, and `three-live-full`; load
+        the opt-in `three-live-interactivity.min.js` add-on
+        (`import 'three-live/interactivity'`, zero bundled Three.js) alongside
+        `three-live-viewer` or `three-live` (before or after initial model
+        load) without double-bundling Three.js.
+
 ### Path-Traced Photos (`three-live/pathtracer`, Web-only)
 
 Load the orchestrator plus at least one backend; WebGPU is tried first and

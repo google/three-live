@@ -247,6 +247,11 @@
       "import": "./dist/three-live-postprocessing.js",
       "require": "./dist/three-live-postprocessing.cjs"
     },
+    "./interactivity": {
+      "types": "./dist/three-live-interactivity.d.ts",
+      "import": "./dist/three-live-interactivity.js",
+      "require": "./dist/three-live-interactivity.cjs"
+    },
     "./walkthrough": {
       "types": "./dist/three-live-walkthrough.d.ts",
       "import": "./dist/three-live-walkthrough.js",

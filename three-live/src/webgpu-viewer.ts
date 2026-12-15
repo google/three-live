@@ -33,6 +33,12 @@ import {
 } from './ar-handoff';
 import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
 import {installLightingRuntime} from './lighting-runtime';
+import {
+  getInteractivityVM,
+  installInteractivity,
+  interactivityPlugin,
+  sendInteractivityEvent,
+} from './plugins/interactivity';
 import {installPlanarMirrors} from './mirrors';
 import {installPostProcessing} from './postprocessing-plugin';
 import {
@@ -216,6 +222,7 @@ export function registerWebGPURenderer(): void {
   installLightingRuntime();
   installPlanarMirrors();
   installPostProcessing();
+  installInteractivity();
 
   // Always register as the `'webgpu'` backend on the shared registry so
   // `<three-live renderer="webgpu">` uses WebGPURenderer even when loaded after
@@ -275,7 +282,11 @@ export {
   ThreeJsView as ThreeView,
   createWebGPURendererBackend,
   createWebGPUNodeShaderProvider,
+  getInteractivityVM,
   hydrateTslGraphToWebGPUMaterial,
+  installInteractivity,
+  interactivityPlugin,
+  sendInteractivityEvent,
   activateViewerAR,
   createGLBUSDZBlob,
   createGLBUSDZBlob as createUSDZBlob,

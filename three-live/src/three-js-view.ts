@@ -951,6 +951,9 @@ export class ThreeJsView implements WebSceneRenderer {
   }> = [];
   private originalEmissiveIntensities = new Map<THREE.Material, number>();
   private planarMirrors: PlanarMirrorControllerLike | null = null;
+  private loadedModelPlugins = new WeakSet<ThreeLivePlugin>();
+  private modelReady = false;
+  private inRender = false;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -1434,7 +1437,20 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const reg = getSharedRegistry();
     if (!reg.liveViewerWakers) reg.liveViewerWakers = new Set();
-    this.viewerWaker = () => this.requestRender();
+    this.viewerWaker = () => {
+      try {
+        if (!this.inRender) {
+          this.inRender = true;
+          try {
+            this.hydrateLateInteractivity();
+          } finally {
+            this.inRender = false;
+          }
+        }
+      } finally {
+        this.requestRender();
+      }
+    };
     reg.liveViewerWakers.add(this.viewerWaker);
 
     if (opts.autoStart !== false) {
@@ -1855,8 +1871,12 @@ export class ThreeJsView implements WebSceneRenderer {
 
           this.applySectionPlaneFromElement();
 
+          this.modelReady = true;
           for (const plugin of getRegisteredPlugins()) {
-            plugin.onLoadModel?.(this, this.gltf);
+            if (!this.loadedModelPlugins.has(plugin)) {
+              this.loadedModelPlugins.add(plugin);
+              plugin.onLoadModel?.(this, this.gltf);
+            }
             plugin.onSceneLoaded?.(this);
           }
           this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
@@ -2065,6 +2085,8 @@ export class ThreeJsView implements WebSceneRenderer {
       this.disposeObjectSubtree(child);
     }
 
+    this.modelReady = false;
+    this.loadedModelPlugins = new WeakSet();
     for (const plugin of getRegisteredPlugins()) {
       plugin.onClearScene?.(this);
     }
@@ -2483,6 +2505,18 @@ export class ThreeJsView implements WebSceneRenderer {
     );
   }
 
+  private hydrateLateInteractivity(): void {
+    if (this.destroyed || !this.gltf || !this.gltfRoot || !this.modelReady) return;
+    for (const plugin of getRegisteredPlugins()) {
+      if (plugin.name !== 'khr-interactivity' || this.loadedModelPlugins.has(plugin)) continue;
+      this.loadedModelPlugins.add(plugin);
+      this.syncAllPosedClipsToGltf();
+      plugin.onLoadModel?.(this, this.gltf);
+      if (this.destroyed) return;
+      if (plugin.needsContinuousFrame?.(this)) this.requestRender();
+    }
+  }
+
   public render(xrOverride?: {
     viewMatrix: Float32Array;
     projMatrix: Float32Array;
@@ -2493,6 +2527,15 @@ export class ThreeJsView implements WebSceneRenderer {
     isAR?: boolean;
   }): void {
     if (this.destroyed || this.backendReady === false) return;
+    if (this.inRender && !xrOverride) {
+      this.renderDirty = true;
+      return;
+    }
+    const prevInRender = this.inRender;
+    this.inRender = true;
+    try {
+    this.hydrateLateInteractivity?.();
+    if (this.destroyed) return;
 
     if (this.boundsAndShadowDirty) this.updateBoundingBoxAndShadowIfDirty?.();
 
@@ -2704,6 +2747,9 @@ export class ThreeJsView implements WebSceneRenderer {
         Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
       );
     }
+    } finally {
+      this.inRender = prevInRender;
+    }
   }
 
   /**
@@ -2777,6 +2823,9 @@ export class ThreeJsView implements WebSceneRenderer {
       this.requestRender();
       this.opts?.onAnimationFrame?.();
     }
+
+    this.hydrateLateInteractivity?.();
+    if (this.destroyed) return;
 
     for (const plugin of getRegisteredPlugins()) {
       plugin.onUpdate?.(this, dt);
@@ -4802,6 +4851,24 @@ export class ThreeJsView implements WebSceneRenderer {
     );
   }
 
+  private syncAllPosedClipsToGltf(): void {
+    const active = this.collectActiveMixerClips();
+    const primary = this.activeAction?.getClip?.() as THREE.AnimationClip | undefined;
+    const clamped = this.clampedAnims;
+    if (!clamped?.size && (!primary || active?.includes(primary))) {
+      this.syncClipsToGltf(active);
+      return;
+    }
+    const set = new Set<THREE.AnimationClip>(active ?? []);
+    if (primary) set.add(primary);
+    if (clamped) {
+      for (const st of clamped.values()) {
+        if (st.clip) set.add(st.clip);
+      }
+    }
+    this.syncClipsToGltf(Array.from(set));
+  }
+
   private stepClampedAnimations(dtSec: number): boolean {
     if (!this.mixer || !this.clampedAnims?.size || !Number.isFinite(dtSec) || dtSec < 0) {
       return false;
@@ -5500,8 +5567,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     // Pose every mixer at its restored time without advancing it.
     this.mixer?.update(0);
-    const restoredClip = this.activeAction?.getClip?.();
-    if (restoredClip) this.syncClipsToGltf([restoredClip]);
+    this.syncAllPosedClipsToGltf?.();
     for (const em of extras) em.mx?.update(0);
     this.syncWorldMatrices?.();
     this.invalidateShadowMap?.();
@@ -7574,6 +7640,8 @@ export class ThreeJsView implements WebSceneRenderer {
           // Orbit-mode taps drive plugin selection (KHR_interactivity
           // `pointer/onSelect`, etc.). Walk/fly mode turns `interactive` off
           // and dispatches `onMeshSelect` itself, so this never double-fires.
+          this.hydrateLateInteractivity?.();
+          if (this.destroyed) return;
           for (const plugin of getRegisteredPlugins()) {
             plugin.onMeshSelect?.(this, hit);
           }
