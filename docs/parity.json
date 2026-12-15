@@ -4236,6 +4236,25 @@
       }
     },
     {
+      "id": "runtime:compiler-raf-clock-mixer",
+      "category": "runtime",
+      "name": "requestAnimationFrame / setAnimationLoop baking with deterministic virtual Clock/performance.now/Date.now and AnimationMixer clip auto-export",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_convert_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/BakeAnimationsG3Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/BakeAnimationsG3Test.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

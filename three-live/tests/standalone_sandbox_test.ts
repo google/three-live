@@ -1156,7 +1156,7 @@ async function run() {
     const runRealEngineWorker = (
       userScript: string,
       limits?: 'strict' | 'web' | 'studio' | {maxTextures?: number; maxTextureDimension?: number},
-    ): {ok: boolean; error?: string; rawWidth?: number} => {
+    ): {ok: boolean; error?: string; rawWidth?: number; gltf?: any} => {
       const nonce = 'real-lim-nonce';
       const workerSrc = buildSandboxWorkerSource('inline:engine', nonce, {
         allowClientScripts: true,
@@ -1165,8 +1165,13 @@ async function run() {
         limits,
       });
       let onMsg: ((ev: {data: unknown}) => void) | null = null;
-      let result: {ok: boolean; error?: string; rawWidth?: number} = {ok: false, error: 'no message'};
+      let result: {ok: boolean; error?: string; rawWidth?: number; gltf?: any} = {ok: false, error: 'no message'};
       const proto = {
+        // Simulate modern browser DedicatedWorkerGlobalScope.prototype.requestAnimationFrame
+        requestAnimationFrame(_cb: unknown) {
+          return 999;
+        },
+        cancelAnimationFrame(_id: number) {},
         postMessage(raw: unknown) {
           const v = validateSandboxWorkerMessage(structuredClone(raw), nonce, limits);
           if (!v) {
@@ -1176,8 +1181,15 @@ async function run() {
           if (v.type === 'READY') {
             onMsg?.({data: {type: 'EXECUTE', nonce, script: userScript, texturePack: null}});
           } else if (v.type === '3D_MODEL_READY') {
-            const payload = v.payload as {rawImages?: Array<{width: number} | undefined>};
-            result = {ok: true, rawWidth: payload.rawImages?.[0]?.width};
+            const payload = v.payload as {
+              gltf?: any;
+              rawImages?: Array<{width: number} | undefined>;
+            };
+            result = {
+              ok: true,
+              rawWidth: payload.rawImages?.[0]?.width,
+              gltf: payload.gltf,
+            };
           } else if (v.type === 'ERROR') {
             result = {ok: false, error: v.message};
           }
@@ -1248,6 +1260,45 @@ async function run() {
       try { new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1); return false; } catch { return true; }
     })()`, oneShotRealm);
     assert.equal(secondCallIgnored, true, 'worker bootstrap setter is strictly one-shot');
+
+    // C1 Web Worker test: native DedicatedWorkerGlobalScope.requestAnimationFrame
+    // is overridden & locked, __three_live_worker_hooks__ is revoked, and rAF bakes cleanly.
+    const workerRafRes = runRealEngineWorker(`
+      if (typeof self.__three_live_worker_hooks__ !== 'undefined') {
+        throw new Error('__three_live_worker_hooks__ leaked');
+      }
+      const rafDesc = Object.getOwnPropertyDescriptor(self, 'requestAnimationFrame');
+      if (!rafDesc || rafDesc.writable !== false || rafDesc.configurable !== false) {
+        throw new Error('requestAnimationFrame not locked in worker');
+      }
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({color: 0x3b82f6}),
+      );
+      box.name = 'WorkerRafBox';
+      scene.add(box);
+      scene.userData.animationDuration = 2.0;
+      scene.userData.animationFps = 10;
+      const clock = new THREE.Clock();
+      function animate(ts) {
+        requestAnimationFrame(animate);
+        const dt = clock.getDelta();
+        if (dt < -1e-9) throw new Error('negative clock delta: ' + dt);
+        box.rotation.y = (ts * 0.001) * Math.PI * 0.5;
+      }
+      requestAnimationFrame(animate);
+    `);
+    assert.equal(
+      workerRafRes.ok,
+      true,
+      `worker rAF + Clock compile failed: ${workerRafRes.error}`,
+    );
+    assert.equal(
+      Array.isArray(workerRafRes.gltf?.animations) &&
+        workerRafRes.gltf.animations.length === 1,
+      true,
+      'worker rAF bakes 1 animation even when native DedicatedWorkerGlobalScope.requestAnimationFrame exists',
+    );
   }
 
   sandbox.dispose();

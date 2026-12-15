@@ -73,4 +73,54 @@ final class BakeAnimationsG3Tests: XCTestCase {
     XCTAssertEqual(session.animationCount, 1)
     XCTAssertEqual(session.animationDuration, 20.0, accuracy: 1e-3)
   }
+
+  func testCompileGlbBakesSetAnimationLoopWithVirtualClock() async throws {
+    let script = """
+      const myScene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0x22c55e })
+      );
+      box.name = 'LoopCube';
+      myScene.add(box);
+      myScene.userData.animationDuration = 2.0;
+      myScene.userData.animationFps = 10;
+      const clock = new THREE.Clock();
+      const renderer = new THREE.WebGLRenderer();
+      renderer.setAnimationLoop(() => {
+        box.rotation.y += clock.getDelta() * Math.PI;
+        renderer.render(myScene, cam);
+      });
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    XCTAssertEqual(session.animationCount, 1)
+    XCTAssertEqual(session.animationDuration, 2.0, accuracy: 1e-3)
+  }
+
+  func testCompileGlbExportsPlayedAnimationMixerClip() async throws {
+    let script = """
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial()
+      );
+      box.name = 'MixerCube';
+      scene.add(box);
+      const track = new THREE.VectorKeyframeTrack(
+        'MixerCube.position',
+        [0, 1.5],
+        [0, 0, 0, 3, 0, 0]
+      );
+      const clip = new THREE.AnimationClip('MixerSlide', 1.5, [track]);
+      const mixer = new THREE.AnimationMixer(scene);
+      mixer.clipAction(clip).play();
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    XCTAssertEqual(session.animationCount, 1)
+    XCTAssertEqual(session.animationDuration, 1.5, accuracy: 1e-3)
+  }
 }

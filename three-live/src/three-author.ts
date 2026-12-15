@@ -29,6 +29,23 @@
 
 import {applyTextureTransform, textureTransformOf} from './accessor';
 import {LOG_PREFIX_LOWER} from './brand';
+import {
+  getCapturedCamera,
+  getRafCallback,
+  getRafIsMs,
+  getSimClockEpoch,
+  getSimTimeMs,
+  isInStep,
+  recordConstructedScene,
+  resetCompilerState,
+  resolveActiveScene,
+  setCapturedScene,
+  setInStep,
+  setInteractivityFired,
+  setRafCallback,
+  setSimTimeMs,
+  wasInteractivityFired,
+} from './compiler-state';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {
   configureSecurityLimits,
@@ -52,6 +69,7 @@ import {makePngDeflater} from './png-deflate';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import {
   auditSceneForLowering,
+  detectAnimateTakesDt,
   generateUSDZ,
   glbToUSDZ,
   sceneToCanvas3D,
@@ -108,6 +126,7 @@ import {
   SafeTubeGeometry,
   SafeUint16BufferAttribute,
   SafeUint32BufferAttribute,
+  TrackedAnimationMixer,
 } from './three-sandbox-wrappers';
 import {type GLBData} from './glb-utils';
 import {installTslExtension} from './tsl/author';
@@ -210,6 +229,7 @@ export const {
   Bone,
   SkinnedMesh,
   Raycaster,
+  AnimationAction,
   AnimationClip,
   KeyframeTrack,
   VectorKeyframeTrack,
@@ -369,6 +389,11 @@ function materializeDeclarativeGeometry(node: RawThree.Object3D): void {
 
 export class Scene extends RawThree.Scene {
   public environmentIntensity: number = 1.0;
+
+  constructor() {
+    super();
+    recordConstructedScene(this);
+  }
 
   // Quota enforcement lives here rather than in the renderer because these
   // three methods are the only way a scene leaves the authoring sandbox. The
@@ -591,7 +616,12 @@ export class WebGLRenderer {
     }
     return this;
   }
-  public setAnimationLoop(_cb: ((time: number) => void) | null): this {
+  public setAnimationLoop(cb: ((time: number) => void) | null): this {
+    if (typeof cb === 'function') {
+      setRafCallback(cb, true);
+    } else if (cb === null) {
+      setRafCallback(null);
+    }
     return this;
   }
   public clear(): this {
@@ -644,9 +674,10 @@ export class WebGLRenderer {
   public render(scene: RawThree.Scene, camera?: RawThree.Camera): void {
     // Capture standard LLM boilerplate (`const scene = new THREE.Scene(); renderer.render(scene, camera)`)
     // for headless/Boa extraction when no DOM viewer is attached.
-    if (typeof globalThis !== 'undefined') {
-      (globalThis as any).__three_live_captured_scene__ = scene;
-      if (camera) (globalThis as any).__three_live_captured_camera__ = camera;
+    setCapturedScene(scene, camera);
+    // Never recursively serialize or postMessage while stepping an animation bake / sim tick.
+    if (isInStep()) {
+      return;
     }
 
     if (this.isSandboxed) {
@@ -664,7 +695,11 @@ export class WebGLRenderer {
 
       if (!this.hasInitialModelRendered) {
         this.hasInitialModelRendered = true;
-        const payload = exportSceneToCanvas3D(scene as any);
+        // Skip baking on the Canvas3D light-extraction pass so stateful loops / THREE.Clock
+        // are only baked once by `exportSceneToGLB`.
+        const payload = exportSceneToCanvas3D(scene as any, {
+          bakeAnimations: false,
+        });
         const glb = exportSceneToGLB(scene as any);
         const dynamicLights = (payload.lights || []).map((l: any) => ({
           type: l.type,
@@ -742,12 +777,12 @@ export class WebGLRenderer {
   }
 }
 
+const clockEpochs = new WeakMap<Clock, number>();
+
 function readClockTimeMs(): number {
-  if (
-    typeof globalThis !== 'undefined' &&
-    typeof (globalThis as any).__three_live_sim_time_ms__ === 'number'
-  ) {
-    return (globalThis as any).__three_live_sim_time_ms__;
+  const simMs = getSimTimeMs();
+  if (simMs !== null) {
+    return simMs;
   }
   return typeof performance !== 'undefined' &&
     typeof performance.now === 'function'
@@ -772,6 +807,7 @@ export class Clock {
     this.oldTime = this.startTime;
     this.elapsedTime = 0;
     this.running = true;
+    clockEpochs.set(this, getSimClockEpoch());
   }
 
   public stop(): void {
@@ -789,7 +825,17 @@ export class Clock {
     let diff = 0;
     if (this.autoStart && !this.running) this.start();
     if (this.running) {
+      const curEpoch = getSimClockEpoch();
       const newTime = readClockTimeMs();
+      if (
+        clockEpochs.get(this) !== curEpoch ||
+        (getSimTimeMs() !== null && newTime < this.oldTime)
+      ) {
+        this.startTime = newTime;
+        this.oldTime = newTime;
+        this.elapsedTime = 0;
+        clockEpochs.set(this, curEpoch);
+      }
       diff = (newTime - this.oldTime) / 1000;
       this.oldTime = newTime;
       this.elapsedTime += diff;
@@ -1153,6 +1199,8 @@ export class Points extends RawThree.Points {
   }
 }
 
+export const AnimationMixer = TrackedAnimationMixer;
+
 export class RectAreaLight extends RawThree.RectAreaLight {
   constructor(
     color?: RawThree.ColorRepresentation,
@@ -1260,6 +1308,7 @@ const allThreeExports: Record<string, any> = {
   Scene,
   WebGLRenderer,
   Clock,
+  AnimationMixer,
   SceneQuotaValidator,
   exportSceneToCanvas3D,
   exportSceneToGLB,
@@ -1519,25 +1568,40 @@ if (
     configureSecurityLimits(overrides);
   };
 }
-if (typeof globalRoot.requestAnimationFrame !== 'function') {
-  globalRoot.requestAnimationFrame = (cb?: unknown) => {
-    if (
-      typeof cb === 'function' &&
-      typeof globalRoot.__three_live_raf_cb__ !== 'function'
-    ) {
-      globalRoot.__three_live_raf_cb__ = cb;
-    }
-    if (!globalRoot.__three_live_in_step__) {
-      warnUnsupported(
-        'requestAnimationFrame',
-        'single-frame static evaluation',
-      );
-    }
-    return 0;
-  };
+// One-shot worker bootstrap hook bundle: captured by `sandboxWorkerMain` and
+// immediately revoked & locked off `self` before any untrusted script runs.
+if (
+  typeof globalRoot.document === 'undefined' &&
+  typeof globalRoot.__three_live_worker_hooks__ === 'undefined'
+) {
+  globalRoot.__three_live_worker_hooks__ = Object.freeze({
+    getSimTimeMs,
+    setSimTimeMs,
+    resolveActiveScene: (s?: unknown) =>
+      resolveActiveScene(s, () => new Scene()),
+  });
 }
-if (typeof globalRoot.cancelAnimationFrame !== 'function') {
-  globalRoot.cancelAnimationFrame = () => {};
+if (
+  typeof globalRoot.requestAnimationFrame !== 'function' ||
+  typeof window === 'undefined'
+) {
+  const rafShim = Object.freeze((cb?: unknown) => {
+    if (isInStep()) return 0;
+    if (typeof cb === 'function' && !getRafCallback()) {
+      setRafCallback(cb as (timeMs: number) => unknown, true);
+    }
+    warnUnsupported('requestAnimationFrame', 'single-frame static evaluation');
+    return 0;
+  });
+  const cafShim = Object.freeze(() => {});
+  try {
+    globalRoot.requestAnimationFrame = rafShim;
+  } catch {}
+  try {
+    globalRoot.cancelAnimationFrame = cafShim;
+  } catch {}
+} else if (typeof globalRoot.cancelAnimationFrame !== 'function') {
+  globalRoot.cancelAnimationFrame = Object.freeze(() => {});
 }
 
 if (typeof window !== 'undefined') {
@@ -1603,12 +1667,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     clearAuthorWarnings();
     // Reset Mulberry32 seed inside Three.js MathUtils.seededRandom cleanly.
     MathUtils.seededRandom(1234567 - 0x6d2b79f5);
-    delete globalRoot.__three_live_sim_time_ms__;
-    delete globalRoot.__three_live_raf_cb__;
-    delete globalRoot.__three_live_in_step__;
-    delete globalRoot.__three_live_interactivity_fired__;
-    delete globalRoot.__three_live_captured_scene__;
-    delete globalRoot.__three_live_captured_camera__;
+    resetCompilerState();
     delete globalRoot.animate;
     delete globalRoot.__three_live_animate_takes_dt__;
     defaultScene = new Scene();
@@ -1622,15 +1681,23 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     writable: false,
     configurable: false,
   });
+  Object.defineProperty(globalRoot, '__three_live_has_raf_cb__', {
+    value: Object.freeze(() => typeof getRafCallback() === 'function'),
+    writable: false,
+    configurable: false,
+  });
   const stepJsFn = function (elapsedSec: number, dtSec: number): void {
-    globalRoot.__three_live_sim_time_ms__ = elapsedSec * 1000;
-    globalRoot.__three_live_in_step__ = true;
+    setSimTimeMs(elapsedSec * 1000);
+    setInStep(true);
     try {
-      const fireSelect =
-        !globalRoot.__three_live_interactivity_fired__ && elapsedSec >= 0.15;
-      if (fireSelect) globalRoot.__three_live_interactivity_fired__ = true;
+      const fireSelect = !wasInteractivityFired() && elapsedSec >= 0.15;
+      if (fireSelect) setInteractivityFired(true);
       const seenInter = new Set<object>();
-      globalRoot.scene?.traverse?.((n: any) => {
+      const activeScene = resolveActiveScene(
+        globalRoot.scene,
+        () => defaultScene,
+      );
+      activeScene?.traverse?.((n: any) => {
         const inter = n?.userData?.interactivity;
         if (!inter || typeof inter !== 'object' || seenInter.has(inter)) return;
         seenInter.add(inter);
@@ -1655,30 +1722,21 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           } catch {}
         }
       });
-      if (typeof globalRoot.animate === 'function') {
-        let takesDt = Boolean(globalRoot.__three_live_animate_takes_dt__);
-        if (!takesDt) {
-          const src = String(globalRoot.animate);
-          const m = src.match(
-            /^(?:function\s*\w*\s*\(\s*([^,)=]*)|\(\s*([^,)=]*)|([a-zA-Z_$][\w$]*)\s*=>)/,
-          );
-          const p0 = ((m?.[1] || m?.[2] || m?.[3]) ?? '').trim().toLowerCase();
-          takesDt =
-            p0 === 'dt' ||
-            p0 === 'delta' ||
-            p0 === 'deltatime' ||
-            p0 === 'step';
-        }
+      const rafCb = getRafCallback();
+      if (typeof rafCb === 'function') {
+        rafCb(getRafIsMs() ? elapsedSec * 1000 : elapsedSec);
+      } else if (typeof globalRoot.animate === 'function') {
+        const takesDt =
+          Boolean(globalRoot.__three_live_animate_takes_dt__) ||
+          detectAnimateTakesDt(globalRoot.animate);
         if (takesDt) {
           globalRoot.animate(dtSec, elapsedSec);
         } else {
           globalRoot.animate(elapsedSec, dtSec);
         }
-      } else if (typeof globalRoot.__three_live_raf_cb__ === 'function') {
-        globalRoot.__three_live_raf_cb__(elapsedSec * 1000);
       }
     } finally {
-      globalRoot.__three_live_in_step__ = false;
+      setInStep(false);
     }
   };
   Object.defineProperty(globalRoot, '__three_live_step_js__', {
@@ -1932,10 +1990,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     /** Per-node `userData.interactivity`, kept off `rawNodes` (read by Rust). */
     const nodeInteractivity: unknown[] = [];
     let anyNodeInteractivity = false;
-    const activeScene =
-      globalRoot.__three_live_captured_scene__ ||
-      globalRoot.scene ||
-      defaultScene;
+    const activeScene = resolveActiveScene(
+      globalRoot.scene,
+      () => defaultScene,
+    );
     const sceneWorld = new Matrix4().compose(
       {
         x: fin(activeScene.position?.x, 0),
@@ -2786,7 +2844,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     }
 
     const activeCam =
-      globalRoot.__three_live_captured_camera__ ||
+      getCapturedCamera() ||
       globalRoot.camera ||
       defaultCamera;
     return {

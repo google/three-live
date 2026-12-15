@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import {applyTextureTransform, textureTransformOf} from '../src/accessor';
+import {
+  getRafCallback,
+  resetCompilerState,
+} from '../src/compiler-state';
+import {createHeadlessThreeNamespace} from '../src/three-sandbox-wrappers';
 import THREE, {
   BoxGeometry,
   BufferGeometry,
@@ -35,6 +40,7 @@ import {parseGLB} from '../src/glb-utils';
 import {
   buildUSDZZip,
   calculateCRC32,
+  detectAnimateTakesDt,
   generateUSDA,
   generateUSDZ,
   glbToUSDZ,
@@ -1274,6 +1280,182 @@ async function runTests() {
         pointsCount === 1,
       `generateUSDA uses USD scenegraph instancing for InstancedMesh (protos=${protoCount}, refs=${refCount}, pointsArrays=${pointsCount})`,
     );
+  }
+
+  // Test C1: detectAnimateTakesDt handles comments, arrows, functions, and method shorthand
+  {
+    const obj = {
+      animate(dt: number) {
+        return dt;
+      },
+    };
+    assert(
+      detectAnimateTakesDt(function animate(dt: number) { return dt; }) === true &&
+        detectAnimateTakesDt((delta: number) => delta) === true &&
+        detectAnimateTakesDt(obj.animate) === true &&
+        detectAnimateTakesDt(function (/* dt */ t: number) { return t; }) === false &&
+        detectAnimateTakesDt((time: number) => time) === false,
+      'detectAnimateTakesDt identifies dt/delta params (incl. method shorthand) while ignoring comments',
+    );
+  }
+
+  // Test C1: WebGLRenderer.setAnimationLoop + virtual THREE.Clock bakes into GLB & USDZ without negative delta
+  {
+    resetCompilerState();
+    try {
+      const animScene = new Scene();
+      const box = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+      box.name = 'LoopBox';
+      animScene.add(box);
+      animScene.userData.animationDuration = 2.0;
+      animScene.userData.animationFps = 10;
+      const clock = new THREE.Clock();
+      const observedDeltas: number[] = [];
+      const renderer = new THREE.WebGLRenderer();
+      renderer.setAnimationLoop((_tsMs: number) => {
+        const dt = clock.getDelta();
+        observedDeltas.push(dt);
+        box.rotation.y += dt * Math.PI * 0.5;
+        renderer.render(animScene, new THREE.PerspectiveCamera());
+      });
+      const glb = sceneToGLB(animScene);
+      const parsed = parseGLB(glb);
+      assert(
+        Array.isArray(parsed.gltf.animations) &&
+          parsed.gltf.animations.length === 1 &&
+          parsed.gltf.animations[0].channels.some(
+            (c: any) => c.target.path === 'rotation',
+          ) &&
+          observedDeltas.length > 5 &&
+          observedDeltas.every((d) => d >= -1e-9),
+        'setAnimationLoop + virtual THREE.Clock bakes rotation animation into GLB with non-negative deltas',
+      );
+      // Rest pose restored after baking
+      assert(
+        Math.abs(box.rotation.y) < 1e-5,
+        'setAnimationLoop bake restores original node rotation',
+      );
+      observedDeltas.length = 0;
+      const usda = generateUSDA(animScene);
+      assert(
+        usda.includes('xformOp:orient.timeSamples') &&
+          observedDeltas.length > 5 &&
+          observedDeltas.every((d) => d >= -1e-9),
+        'Sequential generateUSDA after sceneToGLB rebases virtual Clock with zero negative delta',
+      );
+      renderer.setAnimationLoop(null);
+      assert(
+        getRafCallback() === null,
+        'setAnimationLoop(null) clears registered animation loop',
+      );
+    } finally {
+      resetCompilerState();
+    }
+  }
+
+  // Test C1: Named `function animate(ts)` + `requestAnimationFrame(animate)` receives milliseconds
+  {
+    resetCompilerState();
+    const g = globalThis as Record<string, unknown>;
+    const prevAnim = g['animate'];
+    try {
+      const rafScene = new Scene();
+      const box = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+      box.name = 'NamedRafBox';
+      rafScene.add(box);
+      rafScene.userData.animationDuration = 2.0;
+      rafScene.userData.animationFps = 10;
+      let maxArg = 0;
+      function animate(ts: number) {
+        if (ts > maxArg) maxArg = ts;
+        box.position.x = ts * 0.001;
+      }
+      g['animate'] = animate;
+      (globalThis as any).requestAnimationFrame(animate);
+      const glb = sceneToGLB(rafScene);
+      const parsed = parseGLB(glb);
+      assert(
+        Math.abs(maxArg - 2000) < 1e-3 &&
+          Array.isArray(parsed.gltf.animations) &&
+          parsed.gltf.animations.length === 1,
+        'Named function animate(ts) registered via requestAnimationFrame receives ms (2000) instead of seconds (2)',
+      );
+    } finally {
+      if (prevAnim === undefined) delete g['animate'];
+      else g['animate'] = prevAnim;
+      resetCompilerState();
+    }
+  }
+
+  // Test C1: THREE.AnimationMixer played clips (incl. sub-root .position, string clip name, and mixed procedural + mixer)
+  {
+    resetCompilerState();
+    try {
+      const mixScene = new Scene();
+      const boxA = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+      boxA.name = 'SpinBox';
+      const boxB = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+      boxB.name = 'MixerBox';
+      mixScene.add(boxA, boxB);
+      mixScene.userData.animationDuration = 1.0;
+      mixScene.userData.animationFps = 5;
+      mixScene.userData.animate = (t: number) => {
+        boxA.rotation.y = t;
+      };
+      // Sub-root AnimationMixer targeting `boxB` with `.position` relative track and string clip lookup
+      const track = new THREE.VectorKeyframeTrack(
+        '.position',
+        [0, 1.5],
+        [0, 0, 0, 2, 0, 0],
+      );
+      const clip = new THREE.AnimationClip('SlideClip', 1.5, [track]);
+      boxB.animations = [clip];
+      const mixer = new THREE.AnimationMixer(boxB);
+      mixer.clipAction('SlideClip' as any).play();
+      const glb = sceneToGLB(mixScene);
+      const parsed = parseGLB(glb);
+      const names = (parsed.gltf.animations || []).map((a: any) => a.name);
+      assert(
+        names.includes('ProceduralLoop') && names.includes('SlideClip'),
+        'Mixed procedural loop + sub-root AnimationMixer (string clip + .position track) export both clips cleanly',
+      );
+    } finally {
+      resetCompilerState();
+    }
+  }
+
+  // Test C1: Headless BoilerplateWebGLRenderer guards against recursive serialization in setAnimationLoop
+  {
+    resetCompilerState();
+    try {
+      let renderCalls = 0;
+      const headlessThree = createHeadlessThreeNamespace({
+        onRendererRender: (s: any) => {
+          renderCalls++;
+          sceneToGLB(s);
+        },
+      });
+      const hScene = new headlessThree.Scene();
+      const hMesh = new headlessThree.Mesh(
+        new headlessThree.BoxGeometry(1, 1, 1),
+        new headlessThree.MeshStandardMaterial(),
+      );
+      hScene.add(hMesh);
+      hScene.userData.animationDuration = 1.0;
+      hScene.userData.animationFps = 5;
+      const hRenderer = new headlessThree.WebGLRenderer();
+      hRenderer.setAnimationLoop((ts: number) => {
+        hMesh.rotation.y = ts * 0.001;
+        hRenderer.render(hScene, new headlessThree.PerspectiveCamera());
+      });
+      hRenderer.render(hScene, new headlessThree.PerspectiveCamera());
+      assert(
+        renderCalls === 1,
+        'BoilerplateWebGLRenderer.render() skips recursive onRender callbacks during animation baking',
+      );
+    } finally {
+      resetCompilerState();
+    }
   }
 
   // Summary

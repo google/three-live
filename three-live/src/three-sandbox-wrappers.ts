@@ -19,6 +19,12 @@
  *    while emitting `TL111` errors on genuinely unsupported renderer methods.
  */
 
+import {
+  isInStep,
+  recordMixerAction,
+  setCapturedScene,
+  setRafCallback,
+} from './compiler-state';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import {
   DiagnosticRawShaderMaterial,
@@ -1438,6 +1444,31 @@ export class SafeTextureLoader {
  * `dispose`) while throwing `TL111` on genuinely unsupported low-level WebGL
  * methods (`setRenderTarget`, `readRenderTargetPixels`, `compile`, `getContext`).
  */
+export class TrackedAnimationMixer extends RawThree.AnimationMixer {
+  public override clipAction(
+    clip: RawThree.AnimationClip,
+    optionalRoot?: RawThree.Object3D | RawThree.AnimationObjectGroup,
+    blendMode?: RawThree.AnimationBlendMode,
+  ): RawThree.AnimationAction {
+    const action = super.clipAction(clip, optionalRoot, blendMode);
+    if (action) {
+      const resolvedClip =
+        typeof (action as any).getClip === 'function'
+          ? (action as any).getClip()
+          : clip;
+      if (resolvedClip && typeof resolvedClip === 'object') {
+        recordMixerAction({
+          mixer: this,
+          action,
+          clip: resolvedClip,
+          root: optionalRoot ?? this.getRoot(),
+        });
+      }
+    }
+    return action;
+  }
+}
+
 export class BoilerplateWebGLRenderer {
   public domElement: Record<string, any>;
   public shadowMap = {enabled: false, type: RawThree.PCFSoftShadowMap};
@@ -1479,7 +1510,12 @@ export class BoilerplateWebGLRenderer {
     this.clearColor = [c.r, c.g, c.b, alpha];
     return this;
   }
-  public setAnimationLoop(_cb: ((time: number) => void) | null): this {
+  public setAnimationLoop(cb: ((time: number) => void) | null): this {
+    if (typeof cb === 'function') {
+      setRafCallback(cb, true);
+    } else if (cb === null) {
+      setRafCallback(null);
+    }
     return this;
   }
   public clear(): this {
@@ -1490,6 +1526,8 @@ export class BoilerplateWebGLRenderer {
   public render(scene: RawThree.Scene, camera?: RawThree.Camera): void {
     this.capturedScene = scene;
     this.capturedCamera = camera ?? null;
+    setCapturedScene(scene, camera);
+    if (isInStep()) return;
     this.onRender?.(scene, camera);
   }
 
@@ -1608,6 +1646,7 @@ export function createHeadlessThreeNamespace(
     RawShaderMaterial: SafeRawShaderMaterial,
     TextureLoader: ConfiguredTextureLoader,
     WebGLRenderer: ConfiguredWebGLRenderer,
+    AnimationMixer: TrackedAnimationMixer,
   };
 
   return wrapThreeNamespaceWithDiagnostics(ns, {strict});

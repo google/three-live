@@ -74,4 +74,48 @@ class BakeAnimationsG3Test {
     session.setAnimationDuration(0.0)
     assertEquals(0.0, session.animationDuration, 1e-6)
   }
+
+  @Test
+  fun bakedRafAndMixerAnimationsParseDurationAndLoopCleanly() {
+    // Mirrors the glTF payload produced by Phase C1 for rAF / setAnimationLoop + Clock
+    // and AnimationMixer.clipAction(clip).play() auto-export.
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "LoopCube"}],
+        "accessors": [
+          {"componentType": 5126, "count": 21, "type": "SCALAR", "min": [0], "max": [2.0]},
+          {"componentType": 5126, "count": 21, "type": "VEC4"},
+          {"componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1.5]},
+          {"componentType": 5126, "count": 2, "type": "VEC3"}
+        ],
+        "animations": [
+          {
+            "name": "ProceduralLoop",
+            "samplers": [{"input": 0, "output": 1, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}]
+          },
+          {
+            "name": "MixerSlide",
+            "samplers": [{"input": 2, "output": 3, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]
+          }
+        ]
+      }
+      """
+        .trimIndent()
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+    assertEquals(2, session.animationCount)
+    assertEquals(2.0, session.animationDurationAt(0), 1e-6)
+    assertEquals(1.5, session.animationDurationAt(1), 1e-6)
+    repeat(3) { session.step(0.25, XRPose()) }
+    assertEquals(0.75, session.animationCurrentTime, 1e-6)
+    repeat(6) { session.step(0.25, XRPose()) }
+    assertEquals(0.25, session.animationCurrentTime, 1e-6)
+  }
 }

@@ -22,6 +22,12 @@ import {
   type HostedTextureLookup,
 } from './ai-protocol';
 import {
+  getSimTimeMs,
+  resetCompilerState,
+  resolveActiveScene,
+  setSimTimeMs,
+} from './compiler-state';
+import {
   getInternalHost,
   installCompilerPolyfills,
   pureJsUtf8Decode,
@@ -175,10 +181,7 @@ function ensureHostedAuthorGlobals(): void {
     const resetFn = () => {
       clearAuthorWarnings();
       takeDeferredNativeAOImpl?.();
-      delete g['__three_live_sim_time_ms__'];
-      delete g['__three_live_raf_cb__'];
-      delete g['__three_live_in_step__'];
-      delete g['__three_live_interactivity_fired__'];
+      resetCompilerState();
       delete g['animate'];
       delete g['__three_live_animate_takes_dt__'];
       const cam = new PerspectiveCamera(45, 1, 0.1, 1000);
@@ -193,6 +196,38 @@ function ensureHostedAuthorGlobals(): void {
       configurable: false,
     });
   }
+
+  // Install virtual-clock-aware `Date.now` and `performance.now` backed by
+  // closure-private `getSimTimeMs()` so both direct JS and hardened Boa/Node
+  // compilers drive `Date.now()`, `performance.now()`, and `THREE.Clock`
+  // deterministically during script evaluation and animation baking.
+  const VIRTUAL_EPOCH_MS = 1700000000000;
+  const origDateNow = Date.now.bind(Date);
+  const virtualDateNow = Object.freeze(() => {
+    const simMs = getSimTimeMs();
+    return simMs !== null ? Math.floor(VIRTUAL_EPOCH_MS + simMs) : origDateNow();
+  });
+  try {
+    Date.now = virtualDateNow;
+  } catch {}
+  try {
+    const origPerf = g['performance'] as {now?: () => number} | undefined;
+    const origPerfNow =
+      origPerf && typeof origPerf.now === 'function'
+        ? origPerf.now.bind(origPerf)
+        : () => origDateNow();
+    const virtualPerfNow = Object.freeze(() => {
+      const simMs = getSimTimeMs();
+      return simMs !== null ? simMs : origPerfNow();
+    });
+    if (origPerf && typeof origPerf === 'object') {
+      try {
+        origPerf.now = virtualPerfNow;
+      } catch {}
+    } else {
+      g['performance'] = {now: virtualPerfNow};
+    }
+  } catch {}
 
   // Install closure-backed texture-pack dispatchers that consult `scopedPackState`
   // or `capturedHost` without mutating `globalThis` properties during compilation,
@@ -519,22 +554,20 @@ export function wrapIsolatedScript(script: string): string {
   }
   getHost()?.charge?.(byteLen);
   validateStandaloneScriptSyntax(src);
-  const lower = src.toLowerCase();
-  const takesDt =
-    lower.includes('function animate(dt') ||
-    lower.includes('function animate(delta') ||
-    lower.includes('function animate(step') ||
-    lower.includes('animate = (dt') ||
-    lower.includes('animate = function(dt');
+  setSimTimeMs(0);
   return (
     '(function(){\n' +
     src +
     '\n;\n' +
     "if (typeof scene === 'object' && scene !== null && Array.isArray(scene.children)) { globalThis.scene = scene; }\n" +
     "if (typeof camera === 'object' && camera !== null && camera.position) { globalThis.camera = camera; }\n" +
-    `if (typeof animate === 'function') { globalThis.animate = animate; globalThis.__three_live_animate_takes_dt__ = ${takesDt}; }\n` +
+    "if (typeof animate === 'function') { globalThis.animate = animate; }\n" +
     '})()'
   );
+}
+
+function resolveActiveSceneForExport(): Scene {
+  return resolveActiveScene(g['scene'], () => new Scene()) as Scene;
 }
 
 function evaluateWrappedScriptInternal(wrapped: string): void {
@@ -553,24 +586,26 @@ function evaluateWrappedScriptInternal(wrapped: string): void {
 }
 
 function serializeSceneToGLBInternal(options?: ConvertAnimOptions): Uint8Array {
-  const activeScene: Scene =
-    g['scene'] && Array.isArray(g['scene'].children)
-      ? (g['scene'] as Scene)
-      : new Scene();
-  return sceneToGLB(activeScene, {
-    ...options,
-    bakeAnimations: options?.bakeAnimations ?? true,
-  });
+  const activeScene = resolveActiveSceneForExport();
+  try {
+    return sceneToGLB(activeScene, {
+      ...options,
+      bakeAnimations: options?.bakeAnimations ?? true,
+    });
+  } finally {
+    setSimTimeMs(null);
+  }
 }
 
 function serializeSceneToUSDZInternal(
   options?: USDZOptions,
 ): Uint8Array {
-  const activeScene: Scene =
-    g['scene'] && Array.isArray(g['scene'].children)
-      ? (g['scene'] as Scene)
-      : new Scene();
-  return sceneToUSDZ(activeScene, options);
+  const activeScene = resolveActiveSceneForExport();
+  try {
+    return sceneToUSDZ(activeScene, options);
+  } finally {
+    setSimTimeMs(null);
+  }
 }
 
 /** Serializes the currently populated `globalThis.scene` to a binary GLB `Uint8Array`. */
@@ -1410,6 +1445,39 @@ export function installSandboxHardening(
   //    `TextEncoder`, `Uint8Array`, etc.
   const typedArrayBase = Object.getPrototypeOf(Uint8Array);
   const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+  // Replace `performance` with a minimal frozen virtual-clock object (stripping
+  // resource-timing / mark / measure APIs) and ensure `Date.now` / `performance.now`
+  // functions are frozen before freezing built-ins.
+  const origDateNow = Date.now.bind(Date);
+  const VIRTUAL_EPOCH_MS = 1700000000000;
+  try {
+    const frozenDateNow = Object.freeze(() => {
+      const simMs = getSimTimeMs();
+      return simMs !== null
+        ? Math.floor(VIRTUAL_EPOCH_MS + simMs)
+        : origDateNow();
+    });
+    Date.now = frozenDateNow;
+  } catch {}
+  try {
+    const origPerf = g['performance'] as {now?: () => number} | undefined;
+    const origPerfNow =
+      origPerf && typeof origPerf.now === 'function'
+        ? origPerf.now.bind(origPerf)
+        : () => origDateNow();
+    const frozenPerfNow = Object.freeze(() => {
+      const simMs = getSimTimeMs();
+      return simMs !== null ? simMs : origPerfNow();
+    });
+    const virtualPerf = {now: frozenPerfNow};
+    Object.defineProperty(g, 'performance', {
+      value: virtualPerf,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  } catch {}
+
   [
     Object,
     Array,
@@ -1532,6 +1600,8 @@ export function installSandboxHardening(
     'TextDecoder',
     'console',
     'performance',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
   ];
   for (const globalName of lockedGlobals) {
     if (g[globalName] !== undefined) {
@@ -1662,6 +1732,7 @@ export function installSandboxHardening(
     '__three_live_native_texture_pack__',
     '__three_live_native_texture_pack_token__',
     '__three_live_extract_scene_raw__',
+    '__three_live_worker_hooks__',
   ];
   for (const hookName of nativeHooks) {
     const fn = typeof g[hookName] === 'function' ? g[hookName] : undefined;
@@ -1708,10 +1779,12 @@ export function installSandboxHardening(
   const innerReset = g['__three_live_reset_scene__'];
   if (typeof innerReset === 'function') innerReset();
   const baselineKeys = new Set<PropertyKey>(Reflect.ownKeys(g));
+  baselineKeys.add('__three_live_scrub_globals__');
 
   const scrubGlobals = () => {
     assertNotInUserScript('__three_live_scrub_globals__');
     if (typeof innerReset === 'function') innerReset();
+    let failedKey: PropertyKey | null = null;
     for (const key of Reflect.ownKeys(g)) {
       if (!baselineKeys.has(key)) {
         try {
@@ -1721,8 +1794,16 @@ export function installSandboxHardening(
           try {
             g[key] = undefined;
           } catch {}
+          if (failedKey === null) {
+            failedKey = key;
+          }
         }
       }
+    }
+    if (failedKey !== null) {
+      throw new Error(
+        `SecurityError: Failed to scrub non-configurable global "${String(failedKey)}"`,
+      );
     }
   };
 

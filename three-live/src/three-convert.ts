@@ -23,6 +23,18 @@ import {
   materialTextureTransform,
   textureTransformOf,
 } from './accessor';
+import {
+  bumpSimClockEpoch,
+  getMixerActions,
+  getRafCallback,
+  getRafIsMs,
+  getSimTimeMs,
+  isInStep,
+  setInStep,
+  setProbedAtZero,
+  setSimTimeMs,
+  wasProbedAtZero,
+} from './compiler-state';
 import {parseMoodCatalog} from './daylight';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
@@ -446,6 +458,8 @@ export interface LoweringDiagnostic {
 export interface ConvertAnimOptions {
   animateFn?: (time: number) => void;
   animateCallback?: (time: number) => void;
+  /** Explicit override when `animate` expects frame delta (`dt`) instead of elapsed seconds (`t`). */
+  animateTakesDt?: boolean;
   duration?: number;
   fps?: number;
   bakeAnimations?: boolean;
@@ -496,6 +510,98 @@ const TEXTURE_SLOTS = [
   'aoMap',
   'bumpMap',
 ];
+
+/**
+ * Detects whether a procedural `animate` callback expects frame delta (`dt`)
+ * instead of elapsed seconds (`t`), by inspecting its first parameter name.
+ */
+// tslint:disable-next-line:ban-types
+export function detectAnimateTakesDt(fn: Function): boolean {
+  try {
+    const src = Function.prototype.toString
+      .call(fn)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+      .trim();
+    const m = src.match(
+      /^(?:async\s+)?(?:function(?:\s*\*?)?(?:\s+[\w$]*)?|[\w$]+)\s*\(\s*([^,)=]*)|^(?:async\s+)?\(\s*([^,)=]*)|^(?:async\s+)?([a-zA-Z_$][\w$]*)\s*=>/,
+    );
+    const p0 = ((m?.[1] || m?.[2] || m?.[3]) ?? '').trim().toLowerCase();
+    return p0 === 'dt' || p0 === 'delta' || p0 === 'deltatime' || p0 === 'step';
+  } catch {
+    return false;
+  }
+}
+
+interface ResolvedAnimateFn {
+  // tslint:disable-next-line:no-any
+  readonly fn: (arg: number) => any;
+  readonly isMs: boolean;
+  readonly isGlobalAnimate: boolean;
+  readonly isRaf: boolean;
+}
+
+// tslint:disable-next-line:no-any
+function resolveProceduralAnimate(
+  scene: any,
+  options?: ConvertAnimOptions,
+): ResolvedAnimateFn | null {
+  if (options?.bakeAnimations === false) return null;
+  if (typeof options?.animateCallback === 'function') {
+    return {
+      fn: options.animateCallback,
+      isMs: false,
+      isGlobalAnimate: false,
+      isRaf: false,
+    };
+  }
+  if (typeof options?.animateFn === 'function') {
+    return {
+      fn: options.animateFn,
+      isMs: false,
+      isGlobalAnimate: false,
+      isRaf: false,
+    };
+  }
+  if (typeof scene?.userData?.animate === 'function') {
+    return {
+      fn: scene.userData.animate,
+      isMs: false,
+      isGlobalAnimate: false,
+      isRaf: false,
+    };
+  }
+  if (typeof scene?.__animateFn === 'function') {
+    return {
+      fn: scene.__animateFn,
+      isMs: false,
+      isGlobalAnimate: false,
+      isRaf: false,
+    };
+  }
+  // Prefer an explicit `requestAnimationFrame` / `setAnimationLoop` registration
+  // over implicitly hoisted `globalThis.animate` so `function animate(ts) { ... }
+  // requestAnimationFrame(animate);` receives DOMHighResTimeStamp milliseconds.
+  const rafCb = getRafCallback();
+  if (typeof rafCb === 'function') {
+    return {
+      fn: rafCb,
+      isMs: getRafIsMs(),
+      isGlobalAnimate: false,
+      isRaf: true,
+    };
+  }
+  const gObj = globalThis as Record<string, unknown>;
+  if (typeof gObj['animate'] === 'function') {
+    return {
+      fn: gObj['animate'] as (arg: number) => void,
+      isMs: false,
+      isGlobalAnimate: true,
+      isRaf: false,
+    };
+  }
+  return null;
+}
 
 /**
  * Walks a Three.js `Scene` and emits structured `TL112`–`TL114` diagnostics for
@@ -710,15 +816,10 @@ export function auditSceneForLowering(
     }
   }
 
-  // Flag oversized animate(t) bake budgets (`duration * fps + 1 > MAX_BAKE_STEPS`)
+  // Flag oversized animate(t) / rAF bake budgets (`duration * fps + 1 > MAX_BAKE_STEPS`)
   // unless animation baking is explicitly disabled.
   if (options?.bakeAnimations !== false) {
-    const hasAnimFn =
-      typeof options?.animateCallback === 'function' ||
-      typeof options?.animateFn === 'function' ||
-      typeof scene.userData?.animate === 'function' ||
-      typeof scene.__animateFn === 'function' ||
-      typeof (globalThis as Record<string, unknown>)['animate'] === 'function';
+    const hasAnimFn = resolveProceduralAnimate(scene, options) !== null;
     if (hasAnimFn) {
       const ud = scene.userData ?? {};
       const dur = Math.max(
@@ -2777,22 +2878,17 @@ function serializeScene(
     }
   }
 
-  // Auto-bake procedural animate(time) function if provided on options, scene.userData, or globalThis
-  const animateFn =
-    options?.bakeAnimations === false
-      ? undefined
-      : options?.animateCallback ||
-        options?.animateFn ||
-        (typeof (scene as any).userData?.animate === 'function'
-          ? (scene as any).userData.animate
-          : typeof (scene as any).__animateFn === 'function'
-            ? (scene as any).__animateFn
-            : typeof (globalThis as any).animate === 'function'
-              ? (globalThis as any).animate
-              : undefined);
+  // Auto-bake procedural animate(time), requestAnimationFrame, or setAnimationLoop callback
+  const resolvedAnim = resolveProceduralAnimate(scene, options);
+  const trackedMixerActions = getMixerActions();
+  const mixerTimesBeforeBake = trackedMixerActions.map((e) =>
+    Number.isFinite(Number(e.mixer?.time)) ? Number(e.mixer.time) : 0,
+  );
+  const bakedChannelKeys = new Set<string>();
 
   const gltfAnimations: any[] = [];
-  if (typeof animateFn === 'function' && nodeObjects.length > 0) {
+  if (resolvedAnim && nodeObjects.length > 0) {
+    const animateFn = resolvedAnim.fn;
     // Explicit options win; otherwise honor per-scene `scene.userData.animationDuration`
     // (seconds) and `scene.userData.animationFps` authored next to `animate(t)`.
     const sceneUd = (scene as any).userData ?? {};
@@ -2834,22 +2930,41 @@ function serializeScene(
     const rotTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
     const sclTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
     const gObj = globalThis as Record<string, unknown>;
-    const takesDt = Boolean(gObj['__three_live_animate_takes_dt__']);
-    const savedRaf = gObj['requestAnimationFrame'];
-    if (typeof savedRaf === 'function') {
-      gObj['requestAnimationFrame'] = () => 0;
-    }
+    const explicitTakesDt =
+      options?.animateTakesDt ??
+      (typeof sceneUd.animateTakesDt === 'boolean'
+        ? sceneUd.animateTakesDt
+        : undefined);
+    const takesDt = resolvedAnim.isMs
+      ? false
+      : explicitTakesDt !== undefined
+        ? Boolean(explicitTakesDt)
+        : (resolvedAnim.isGlobalAnimate &&
+            Boolean(gObj['__three_live_animate_takes_dt__'])) ||
+          detectAnimateTakesDt(animateFn);
+    const savedSimTime = getSimTimeMs();
+    const savedInStep = isInStep();
+    const skipStepZero = resolvedAnim.isRaf && wasProbedAtZero();
+    bumpSimClockEpoch();
+    setInStep(true);
 
     try {
       let prevT = 0;
+      let consecutiveErrors = 0;
       for (let step = 0; step < numSteps; step++) {
         const t = step === numSteps - 1 ? duration : (step / (numSteps - 1)) * duration;
         times[step] = t;
         const dt = step === 0 ? 0 : t - prevT;
         prevT = t;
-        try {
-          animateFn(takesDt ? dt : t);
-        } catch (_) {}
+        setSimTimeMs(t * 1000);
+        if (consecutiveErrors < 3 && !(step === 0 && skipStepZero)) {
+          try {
+            animateFn(resolvedAnim.isMs ? t * 1000 : takesDt ? dt : t);
+            consecutiveErrors = 0;
+          } catch (_) {
+            consecutiveErrors++;
+          }
+        }
         for (let i = 0; i < nodeObjects.length; i++) {
           const o = nodeObjects[i];
           const s = saved[i];
@@ -2954,9 +3069,9 @@ function serializeScene(
         }
       }
     } finally {
-      if (typeof savedRaf === 'function') {
-        gObj['requestAnimationFrame'] = savedRaf;
-      }
+      setSimTimeMs(savedSimTime);
+      setInStep(savedInStep);
+      setProbedAtZero(false);
     }
 
     // Restore original node transforms
@@ -2995,6 +3110,7 @@ function serializeScene(
         path: string,
       ) => {
         if (!arr) return;
+        bakedChannelKeys.add(`${i}:${path}`);
         channels.push({
           sampler:
             samplers.push({
@@ -3019,24 +3135,50 @@ function serializeScene(
     }
   }
 
-  // Lower declarative THREE.AnimationClip / KeyframeTrack clips (scene.animations + options.animations).
+  // Lower declarative THREE.AnimationClip / KeyframeTrack clips (scene.animations + options.animations + AnimationMixer).
   {
-    const rawClips: any[] = [];
+    const nodeObjectToIndex = new Map<unknown, number>();
+    for (let i = 0; i < nodeObjects.length; i++) {
+      nodeObjectToIndex.set(nodeObjects[i], i);
+    }
+    const rawClips: Array<{clip: any; defaultRoot: unknown; fromMixer: boolean}> = [];
     const seenClips = new Set<unknown>();
-    const collectClips = (list: unknown) => {
+    const collectClips = (list: unknown, defaultRoot: unknown = null, fromMixer = false) => {
       if (!Array.isArray(list)) return;
       for (const c of list) {
         if (c && typeof c === 'object' && !seenClips.has(c)) {
           seenClips.add(c);
-          rawClips.push(c);
+          rawClips.push({clip: c, defaultRoot, fromMixer});
         }
       }
     };
     collectClips((scene as any).animations);
     collectClips(options?.animations);
+    // Export clips played on THREE.AnimationMixer whose root belongs to `scene`
+    // and whose mixer was not already advanced during procedural baking.
+    for (let mi = 0; mi < trackedMixerActions.length; mi++) {
+      const entry = trackedMixerActions[mi];
+      if (
+        !entry.clip ||
+        typeof entry.action?.isRunning !== 'function' ||
+        !entry.action.isRunning()
+      ) {
+        continue;
+      }
+      const afterTime = Number.isFinite(Number(entry.mixer?.time))
+        ? Number(entry.mixer.time)
+        : 0;
+      if (Math.abs(afterTime - (mixerTimesBeforeBake[mi] ?? 0)) > 1e-6) {
+        continue;
+      }
+      const rootInScene =
+        entry.root === scene || nodeObjectToIndex.has(entry.root);
+      if (!rootInScene) continue;
+      collectClips([entry.clip], entry.root, true);
+    }
     for (const obj of nodeObjects) {
-      collectClips((obj as any)?.animations);
-      collectClips((obj as any)?.userData?.animations);
+      collectClips((obj as any)?.animations, obj);
+      collectClips((obj as any)?.userData?.animations, obj);
     }
 
     if (rawClips.length > 0 && nodeObjects.length > 0) {
@@ -3046,14 +3188,14 @@ function serializeScene(
         if (nm && !nodeByName.has(nm)) nodeByName.set(nm, i);
       }
       for (let ci = 0; ci < rawClips.length; ci++) {
-        const clip = rawClips[ci];
+        const {clip, defaultRoot, fromMixer} = rawClips[ci];
         if (!Array.isArray(clip.tracks) || clip.tracks.length === 0) continue;
         const samplers: any[] = [];
         const channels: any[] = [];
         for (const tr of clip.tracks) {
           if (!tr || typeof tr.name !== 'string') continue;
           const dotIdx = tr.name.lastIndexOf('.');
-          if (dotIdx <= 0) continue;
+          if (dotIdx < 0) continue;
           const prop = tr.name.slice(dotIdx + 1);
           const path =
             prop === 'position'
@@ -3064,14 +3206,20 @@ function serializeScene(
                   ? 'scale'
                   : null;
           if (!path) continue;
-          const rawTarget = tr.name.slice(0, dotIdx);
-          const targetName = rawTarget.includes('/')
-            ? rawTarget.slice(rawTarget.lastIndexOf('/') + 1)
-            : rawTarget.startsWith('.')
-              ? rawTarget.slice(1)
-              : rawTarget;
-          const nodeIdx = nodeByName.get(targetName);
+          let nodeIdx: number | undefined;
+          if (dotIdx === 0) {
+            nodeIdx = nodeObjectToIndex.get(defaultRoot);
+          } else {
+            const rawTarget = tr.name.slice(0, dotIdx);
+            const targetName = rawTarget.includes('/')
+              ? rawTarget.slice(rawTarget.lastIndexOf('/') + 1)
+              : rawTarget.startsWith('.')
+                ? rawTarget.slice(1)
+                : rawTarget;
+            nodeIdx = nodeByName.get(targetName);
+          }
           if (nodeIdx === undefined) continue;
+          if (fromMixer && bakedChannelKeys.has(`${nodeIdx}:${path}`)) continue;
           const timesRaw = tr.times as ArrayLike<number> | undefined;
           const valsRaw = tr.values as ArrayLike<number> | undefined;
           const comps = path === 'rotation' ? 4 : 3;

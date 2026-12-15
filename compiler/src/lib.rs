@@ -1579,6 +1579,160 @@ mod html_lint {
                 .iter()
                 .any(|d| d.code == "TL403" && d.message.contains("AllowedBox")));
         }
+
+        #[test]
+        fn test_c1_raf_set_animation_loop_virtual_clock_and_mixer() {
+            // 1. Named function animate(ts) + requestAnimationFrame(animate) + performance.now() & Date.now()
+            let raf_script = r#"
+                const box = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshStandardMaterial({ color: 0x3b82f6 })
+                );
+                box.name = 'RafSpinner';
+                scene.add(box);
+                scene.userData.animationDuration = 2.0;
+                scene.userData.animationFps = 10;
+                const startMs = Date.now();
+                function animate(ts) {
+                    requestAnimationFrame(animate);
+                    const elapsedPerf = performance.now() * 0.001;
+                    const elapsedDate = (Date.now() - startMs) * 0.001;
+                    box.rotation.y = (ts * 0.001) * Math.PI * 0.5;
+                    box.position.x = elapsedPerf * 0.5 + elapsedDate * 0.5;
+                }
+                requestAnimationFrame(animate);
+            "#;
+            let glb = transcode_three_to_glb(raf_script).expect("rAF script should compile");
+            let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+            let anims = gltf["animations"].as_array().expect("rAF should bake animations");
+            assert_eq!(anims.len(), 1);
+            let paths: Vec<&str> = anims[0]["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|c| c["target"]["path"].as_str())
+                .collect();
+            assert!(paths.contains(&"rotation"), "expected rotation track, got {:?}", paths);
+            assert!(
+                paths.contains(&"translation"),
+                "expected translation track from virtual performance.now/Date.now, got {:?}",
+                paths
+            );
+
+            // 2. WebGLRenderer.setAnimationLoop with custom local Scene + THREE.Clock
+            let loop_script = r#"
+                const myScene = new THREE.Scene();
+                const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+                const cube = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshStandardMaterial({ color: 0x22c55e })
+                );
+                cube.name = 'LoopCube';
+                myScene.add(cube);
+                myScene.userData.animationDuration = 2.0;
+                myScene.userData.animationFps = 10;
+                const clock = new THREE.Clock();
+                const renderer = new THREE.WebGLRenderer();
+                renderer.setAnimationLoop(() => {
+                    cube.rotation.y += clock.getDelta() * Math.PI;
+                    renderer.render(myScene, cam);
+                });
+            "#;
+            let loop_glb =
+                transcode_three_to_glb(loop_script).expect("setAnimationLoop should compile");
+            let loop_jlen =
+                u32::from_le_bytes([loop_glb[12], loop_glb[13], loop_glb[14], loop_glb[15]])
+                    as usize;
+            let loop_gltf: serde_json::Value =
+                serde_json::from_slice(&loop_glb[20..20 + loop_jlen]).expect("valid glTF JSON");
+            assert_eq!(loop_gltf["animations"].as_array().map(|a| a.len()), Some(1));
+            assert!(
+                loop_gltf["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["name"].as_str() == Some("LoopCube")),
+                "custom local scene captured from setAnimationLoop should contain LoopCube"
+            );
+
+            // 2b. execute_time_series_probed on custom local Scene + setAnimationLoop works at t=0 and t=1
+            let mut boa_eng = ThreeEngine::new().expect("Boa engine init");
+            let (series, time_varying) = boa_eng
+                .execute_time_series_probed(loop_script, &[0.0, 1.0])
+                .expect("time series should succeed on local scene setAnimationLoop");
+            assert!(time_varying, "setAnimationLoop should be detected as time-varying");
+            assert_eq!(series.len(), 2);
+            assert!(
+                series[0].nodes.iter().any(|n| n.name == "LoopCube")
+                    && series[1].nodes.iter().any(|n| n.name == "LoopCube"),
+                "LoopCube should be extracted at both t=0.0 and t=1.0"
+            );
+
+            // 3. THREE.AnimationMixer declarative .play() without animate loop
+            let mixer_script = r#"
+                const cube = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshStandardMaterial()
+                );
+                cube.name = 'MixerCube';
+                scene.add(cube);
+                const track = new THREE.VectorKeyframeTrack(
+                    'MixerCube.position',
+                    [0, 1.5],
+                    [0, 0, 0, 3, 0, 0]
+                );
+                const clip = new THREE.AnimationClip('MixerSlide', 1.5, [track]);
+                const mixer = new THREE.AnimationMixer(scene);
+                mixer.clipAction(clip).play();
+            "#;
+            let mix_glb =
+                transcode_three_to_glb(mixer_script).expect("AnimationMixer should compile");
+            let mix_jlen =
+                u32::from_le_bytes([mix_glb[12], mix_glb[13], mix_glb[14], mix_glb[15]]) as usize;
+            let mix_gltf: serde_json::Value =
+                serde_json::from_slice(&mix_glb[20..20 + mix_jlen]).expect("valid glTF JSON");
+            assert_eq!(mix_gltf["animations"][0]["name"].as_str(), Some("MixerSlide"));
+
+            // 4. Node engine parity for C1 (rAF, setAnimationLoop + local Scene, AnimationMixer)
+            if std::process::Command::new("node").arg("--version").output().is_ok() {
+                let (node_raf, node_loop, node_mix) = with_engine_kind(JsEngineKind::Node, || {
+                    (
+                        transcode_three_to_glb(raf_script).expect("Node rAF compile"),
+                        transcode_three_to_glb(loop_script).expect("Node setAnimationLoop compile"),
+                        transcode_three_to_glb(mixer_script).expect("Node AnimationMixer compile"),
+                    )
+                });
+                for (label, bytes) in [("raf", node_raf), ("loop", node_loop), ("mixer", node_mix)]
+                {
+                    let jl =
+                        u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+                    let g: serde_json::Value =
+                        serde_json::from_slice(&bytes[20..20 + jl]).expect("valid Node glTF JSON");
+                    assert_eq!(
+                        g["animations"].as_array().map(|a| a.len()),
+                        Some(1),
+                        "Node engine C1 '{}' should export 1 animation",
+                        label
+                    );
+                }
+            }
+
+            // 5. Warm-VM isolation: defining a non-configurable global poisons Boa engine on reset
+            let mut poison_eng = ThreeEngine::new().expect("Boa engine init");
+            let _ = poison_eng.compile_glb(
+                "Object.defineProperty(globalThis, '__pinned_leak__', { value: 1, configurable: false }); scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));",
+            );
+            let follow_up = poison_eng.compile_glb(
+                "scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));",
+            );
+            assert!(
+                follow_up.as_ref().err().is_some_and(|e| e.contains("poisoned")),
+                "Boa engine must poison itself when scrubGlobals cannot delete a non-configurable global, got: {:?}",
+                follow_up.err()
+            );
+        }
     }
 }
 

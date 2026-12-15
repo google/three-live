@@ -254,7 +254,7 @@ enum RawExtractionError {
 /// True when the evaluated scene has hooks that `__three_live_step_js__` advances over time.
 pub(crate) const TIME_VARYING_PROBE_JS: &str = "(function () {\
     var g = globalThis;\
-    if (typeof g.animate === 'function' || typeof g.__three_live_raf_cb__ === 'function') return true;\
+    if (typeof g.animate === 'function' || (typeof g.__three_live_has_raf_cb__ === 'function' && g.__three_live_has_raf_cb__())) return true;\
     var found = false;\
     if (g.scene && typeof g.scene.traverse === 'function') {\
         g.scene.traverse(function (n) {\
@@ -574,9 +574,12 @@ impl ThreeEngine {
             return Ok(());
         }
         let reset_call = "if (typeof __three_live_scrub_globals__ === 'function') { __three_live_scrub_globals__(); } else if (typeof __three_live_reset_scene__ === 'function') { __three_live_reset_scene__(); }";
-        self.context
-            .eval(Source::from_bytes(reset_call.as_bytes()))
-            .map_err(|e| format!("Scene reset error: {}", e))?;
+        if let Err(e) = self.context.eval(Source::from_bytes(reset_call.as_bytes())) {
+            // Fail closed: if global scrubbing failed (e.g., non-configurable user global),
+            // mark this warm VM poisoned so it is never reused for another compile.
+            self.poisoned = true;
+            return Err(format!("Scene reset error: {}", e));
+        }
         Ok(())
     }
 
