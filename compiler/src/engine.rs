@@ -2006,7 +2006,7 @@ pub fn classify_script_error(err_msg: &str, script: &str) -> Diagnostic {
             let hint = if code == "TL110" {
                 "Verify the symbol name against Three.js r161 headless exports or Three-Live plugins."
             } else {
-                "Remove browser/renderer-only Three.js APIs (OrbitControls, EffectComposer, loaders, Web Audio, render targets) and use declarative Three-Live scene/XR traits."
+                "Remove browser/renderer-only Three.js APIs (TrackballControls, ShaderPass, OrbitControls event listeners, loaders, Web Audio, PMREMGenerator, render targets) and use declarative Three-Live scene/XR traits."
             };
             return Diagnostic {
                 code: code.to_string(),

@@ -34,37 +34,251 @@ import kotlin.math.tan
  * `null` keeps the default. Orbit `phi` is the polar angle from +Y (`90deg` = level), like
  * `<model-viewer>`.
  */
-data class ThreeLiveCameraOptions(
-  val cameraOrbit: String? = null,
-  val cameraTarget: String? = null,
-  val minCameraOrbit: String? = null,
-  val maxCameraOrbit: String? = null,
-  val fieldOfView: String? = null,
-  val cameraControls: Boolean = true,
-  val autoRotate: Boolean = false,
-  val autoRotateDelayMs: Long = 3000,
-  val rotationPerSecond: String? = null,
-  val distanceMode: String? = null,
+class ThreeLiveCameraOptions private constructor(
+  val cameraOrbit: String?,
+  val cameraTarget: String?,
+  val minCameraOrbit: String?,
+  val maxCameraOrbit: String?,
+  val fieldOfView: String?,
+  val cameraControls: Boolean,
+  val autoRotate: Boolean,
+  val autoRotateDelayMs: Long,
+  val rotationPerSecond: String?,
+  val distanceMode: String?,
   /**
    * `min-field-of-view` / `max-field-of-view` (`null` keeps the current limits; 12° / 30° by
    * default, like `<model-viewer>`).
    */
-  val minFieldOfView: String? = null,
-  val maxFieldOfView: String? = null,
+  val minFieldOfView: String?,
+  val maxFieldOfView: String?,
   /** `zoom-sensitivity` multiplier for pinch and [OrbitCameraState.zoom] (`null` keeps the current value, 1). */
-  val zoomSensitivity: Double? = null,
+  val zoomSensitivity: Double?,
   /**
    * `orientation` (`"roll pitch yaw"`, radians unless `deg`) and `scale` (`"x y z"`), applied to
    * the model like `<model-viewer>` (scale, then a YXZ Euler rotation). `null` keeps identity.
    */
-  val orientation: String? = null,
-  val scale: String? = null,
-  /** `pan-sensitivity` (`null` keeps the current value, 1) and `disable-pan`. */
-  val panSensitivity: Double? = null,
-  val disablePan: Boolean = false,
+  val orientation: String?,
+  val scale: String?,
+  /** `pan-sensitivity` (`null` keeps the current value, 1), `disable-pan`, and `disable-zoom`. */
+  val panSensitivity: Double?,
+  val disablePan: Boolean,
+  val disableZoom: Boolean,
   /** `skybox-height` (`"1.5m"`; `null` / `0` = no grounded skybox), see [GroundedSkybox]. */
-  val skyboxHeight: String? = null,
-)
+  val skyboxHeight: String?,
+  internal val explicitCameraControls: Boolean?,
+  internal val explicitAutoRotate: Boolean?,
+  internal val explicitDisablePan: Boolean?,
+  internal val explicitDisableZoom: Boolean?,
+) {
+  constructor(
+    cameraOrbit: String? = null,
+    cameraTarget: String? = null,
+    minCameraOrbit: String? = null,
+    maxCameraOrbit: String? = null,
+    fieldOfView: String? = null,
+    cameraControls: Boolean? = null,
+    autoRotate: Boolean? = null,
+    autoRotateDelayMs: Long = 3000,
+    rotationPerSecond: String? = null,
+    distanceMode: String? = null,
+    minFieldOfView: String? = null,
+    maxFieldOfView: String? = null,
+    zoomSensitivity: Double? = null,
+    orientation: String? = null,
+    scale: String? = null,
+    panSensitivity: Double? = null,
+    disablePan: Boolean? = null,
+    disableZoom: Boolean? = null,
+    skyboxHeight: String? = null,
+  ) : this(
+    cameraOrbit = cameraOrbit,
+    cameraTarget = cameraTarget,
+    minCameraOrbit = minCameraOrbit,
+    maxCameraOrbit = maxCameraOrbit,
+    fieldOfView = fieldOfView,
+    cameraControls = cameraControls ?: true,
+    autoRotate = autoRotate ?: false,
+    autoRotateDelayMs = autoRotateDelayMs,
+    rotationPerSecond = rotationPerSecond,
+    distanceMode = distanceMode,
+    minFieldOfView = minFieldOfView,
+    maxFieldOfView = maxFieldOfView,
+    zoomSensitivity = zoomSensitivity,
+    orientation = orientation,
+    scale = scale,
+    panSensitivity = panSensitivity,
+    disablePan = disablePan ?: false,
+    disableZoom = disableZoom ?: false,
+    skyboxHeight = skyboxHeight,
+    explicitCameraControls = cameraControls,
+    explicitAutoRotate = autoRotate,
+    explicitDisablePan = disablePan,
+    explicitDisableZoom = disableZoom,
+  )
+
+  fun copy(
+    cameraOrbit: String? = this.cameraOrbit,
+    cameraTarget: String? = this.cameraTarget,
+    minCameraOrbit: String? = this.minCameraOrbit,
+    maxCameraOrbit: String? = this.maxCameraOrbit,
+    fieldOfView: String? = this.fieldOfView,
+    cameraControls: Boolean = this.cameraControls,
+    autoRotate: Boolean = this.autoRotate,
+    autoRotateDelayMs: Long = this.autoRotateDelayMs,
+    rotationPerSecond: String? = this.rotationPerSecond,
+    distanceMode: String? = this.distanceMode,
+    minFieldOfView: String? = this.minFieldOfView,
+    maxFieldOfView: String? = this.maxFieldOfView,
+    zoomSensitivity: Double? = this.zoomSensitivity,
+    orientation: String? = this.orientation,
+    scale: String? = this.scale,
+    panSensitivity: Double? = this.panSensitivity,
+    disablePan: Boolean = this.disablePan,
+    disableZoom: Boolean = this.disableZoom,
+    skyboxHeight: String? = this.skyboxHeight,
+  ): ThreeLiveCameraOptions =
+    ThreeLiveCameraOptions(
+      cameraOrbit = cameraOrbit,
+      cameraTarget = cameraTarget,
+      minCameraOrbit = minCameraOrbit,
+      maxCameraOrbit = maxCameraOrbit,
+      fieldOfView = fieldOfView,
+      cameraControls = cameraControls,
+      autoRotate = autoRotate,
+      autoRotateDelayMs = autoRotateDelayMs,
+      rotationPerSecond = rotationPerSecond,
+      distanceMode = distanceMode,
+      minFieldOfView = minFieldOfView,
+      maxFieldOfView = maxFieldOfView,
+      zoomSensitivity = zoomSensitivity,
+      orientation = orientation,
+      scale = scale,
+      panSensitivity = panSensitivity,
+      disablePan = disablePan,
+      disableZoom = disableZoom,
+      skyboxHeight = skyboxHeight,
+      explicitCameraControls =
+        if (cameraControls != this.cameraControls) cameraControls else this.explicitCameraControls,
+      explicitAutoRotate =
+        if (autoRotate != this.autoRotate) autoRotate else this.explicitAutoRotate,
+      explicitDisablePan =
+        if (disablePan != this.disablePan) disablePan else this.explicitDisablePan,
+      explicitDisableZoom =
+        if (disableZoom != this.disableZoom) disableZoom else this.explicitDisableZoom,
+    )
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is ThreeLiveCameraOptions) return false
+    return cameraOrbit == other.cameraOrbit &&
+      cameraTarget == other.cameraTarget &&
+      minCameraOrbit == other.minCameraOrbit &&
+      maxCameraOrbit == other.maxCameraOrbit &&
+      fieldOfView == other.fieldOfView &&
+      cameraControls == other.cameraControls &&
+      autoRotate == other.autoRotate &&
+      autoRotateDelayMs == other.autoRotateDelayMs &&
+      rotationPerSecond == other.rotationPerSecond &&
+      distanceMode == other.distanceMode &&
+      minFieldOfView == other.minFieldOfView &&
+      maxFieldOfView == other.maxFieldOfView &&
+      zoomSensitivity == other.zoomSensitivity &&
+      orientation == other.orientation &&
+      scale == other.scale &&
+      panSensitivity == other.panSensitivity &&
+      disablePan == other.disablePan &&
+      disableZoom == other.disableZoom &&
+      skyboxHeight == other.skyboxHeight
+  }
+
+  override fun hashCode(): Int {
+    var result = cameraOrbit?.hashCode() ?: 0
+    result = 31 * result + (cameraTarget?.hashCode() ?: 0)
+    result = 31 * result + (minCameraOrbit?.hashCode() ?: 0)
+    result = 31 * result + (maxCameraOrbit?.hashCode() ?: 0)
+    result = 31 * result + (fieldOfView?.hashCode() ?: 0)
+    result = 31 * result + cameraControls.hashCode()
+    result = 31 * result + autoRotate.hashCode()
+    result = 31 * result + autoRotateDelayMs.hashCode()
+    result = 31 * result + (rotationPerSecond?.hashCode() ?: 0)
+    result = 31 * result + (distanceMode?.hashCode() ?: 0)
+    result = 31 * result + (minFieldOfView?.hashCode() ?: 0)
+    result = 31 * result + (maxFieldOfView?.hashCode() ?: 0)
+    result = 31 * result + (zoomSensitivity?.hashCode() ?: 0)
+    result = 31 * result + (orientation?.hashCode() ?: 0)
+    result = 31 * result + (scale?.hashCode() ?: 0)
+    result = 31 * result + (panSensitivity?.hashCode() ?: 0)
+    result = 31 * result + disablePan.hashCode()
+    result = 31 * result + disableZoom.hashCode()
+    result = 31 * result + (skyboxHeight?.hashCode() ?: 0)
+    return result
+  }
+
+  override fun toString(): String =
+    "ThreeLiveCameraOptions(cameraOrbit=$cameraOrbit, cameraTarget=$cameraTarget, " +
+      "minCameraOrbit=$minCameraOrbit, maxCameraOrbit=$maxCameraOrbit, " +
+      "cameraControls=$cameraControls, autoRotate=$autoRotate, " +
+      "rotationPerSecond=$rotationPerSecond, disablePan=$disablePan, disableZoom=$disableZoom)"
+}
+
+/**
+ * Scene-authored camera option defaults parsed from glTF
+ * `scenes[scene].extras.threeLive.cameraOptions` (e.g. lowered from `THREE.OrbitControls`).
+ * Explicit host [ThreeLiveCameraOptions] take precedence over these defaults.
+ */
+data class ThreeLiveSceneCameraOptions(
+  val cameraTarget: String? = null,
+  val minCameraOrbit: String? = null,
+  val maxCameraOrbit: String? = null,
+  val autoRotate: Boolean? = null,
+  val rotationPerSecond: String? = null,
+  val cameraControls: Boolean? = null,
+  val disablePan: Boolean? = null,
+  val disableZoom: Boolean? = null,
+) {
+  /** Converts scene defaults into standalone [ThreeLiveCameraOptions]. */
+  fun toCameraOptions(): ThreeLiveCameraOptions =
+    ThreeLiveCameraOptions(
+      cameraTarget = cameraTarget,
+      minCameraOrbit = minCameraOrbit,
+      maxCameraOrbit = maxCameraOrbit,
+      cameraControls = cameraControls ?: true,
+      autoRotate = autoRotate ?: false,
+      rotationPerSecond = rotationPerSecond,
+      disablePan = disablePan ?: false,
+      disableZoom = disableZoom ?: false,
+    )
+
+  /**
+   * Applies these scene defaults underneath optional [host] options: when [host] is `null`, every
+   * scene default applies; when [host] is provided, only explicitly set host fields override scene
+   * defaults, while unset string and boolean fields inherit scene defaults.
+   */
+  fun applyAsDefaults(host: ThreeLiveCameraOptions?): ThreeLiveCameraOptions {
+    if (host == null) return toCameraOptions()
+    return ThreeLiveCameraOptions(
+      cameraOrbit = host.cameraOrbit,
+      cameraTarget = host.cameraTarget ?: cameraTarget,
+      minCameraOrbit = host.minCameraOrbit ?: minCameraOrbit,
+      maxCameraOrbit = host.maxCameraOrbit ?: maxCameraOrbit,
+      fieldOfView = host.fieldOfView,
+      cameraControls = host.explicitCameraControls ?: cameraControls ?: host.cameraControls,
+      autoRotate = host.explicitAutoRotate ?: autoRotate ?: host.autoRotate,
+      autoRotateDelayMs = host.autoRotateDelayMs,
+      rotationPerSecond = host.rotationPerSecond ?: rotationPerSecond,
+      distanceMode = host.distanceMode,
+      minFieldOfView = host.minFieldOfView,
+      maxFieldOfView = host.maxFieldOfView,
+      zoomSensitivity = host.zoomSensitivity,
+      orientation = host.orientation,
+      scale = host.scale,
+      panSensitivity = host.panSensitivity,
+      disablePan = host.explicitDisablePan ?: disablePan ?: host.disablePan,
+      disableZoom = host.explicitDisableZoom ?: disableZoom ?: host.disableZoom,
+      skyboxHeight = host.skyboxHeight,
+    )
+  }
+}
 
 /** The `camera-change` detail: the same fields and rounding as the web viewer. */
 data class ThreeLiveCameraChange(
@@ -167,11 +381,14 @@ class OrbitCameraState {
   var modelScale: DoubleArray = doubleArrayOf(1.0, 1.0, 1.0)
     private set
 
-  /** `pan-sensitivity` (default 1) and `disable-pan`. */
+  /** `pan-sensitivity` (default 1), `disable-pan`, and `disable-zoom`. */
   var panSensitivity: Double = 1.0
     private set
 
   var disablePan: Boolean = false
+    private set
+
+  var disableZoom: Boolean = false
     private set
 
   /** `skybox-height` in meters (0 = no grounded skybox). */
@@ -228,6 +445,7 @@ class OrbitCameraState {
     options.zoomSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { zoomSensitivity = it }
     options.panSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { panSensitivity = it }
     disablePan = options.disablePan
+    disableZoom = options.disableZoom
     skyboxHeight = options.skyboxHeight?.trim()?.let { parseMeters(it) }?.coerceAtLeast(0.0) ?: 0.0
     modelOrientation = parseOrientation(options.orientation)
     modelScale = parseScale(options.scale)
@@ -363,16 +581,16 @@ class OrbitCameraState {
     targetPhi = clampPhi(targetPhi + dyPx * DRAG_RAD_PER_PX)
   }
 
-  /** Pinch zoom: a [scaleFactor] above 1 (fingers apart) moves the camera closer. */
+  /** Pinch zoom: a [scaleFactor] above 1 (fingers apart) moves the camera closer. No-op with [disableZoom]. */
   fun pinch(scaleFactor: Double, nowMs: Long) {
-    if (!interactive || !scaleFactor.isFinite() || scaleFactor <= 0.0) return
+    if (!interactive || disableZoom || !scaleFactor.isFinite() || scaleFactor <= 0.0) return
     lastInteractionMs = nowMs
     targetDistance = clampDistance(targetDistance / scaleFactor.pow(zoomSensitivity))
   }
 
   /** `<model-viewer>` `zoom(keyPresses)`: each step moves 10% closer (negative zooms out). */
   fun zoom(steps: Double, nowMs: Long) {
-    if (!interactive || !steps.isFinite() || steps == 0.0) return
+    if (!interactive || disableZoom || !steps.isFinite() || steps == 0.0) return
     lastInteractionMs = nowMs
     targetDistance =
       clampDistance(targetDistance * (if (steps > 0) 0.9 else 1.1).pow(abs(steps) * zoomSensitivity))

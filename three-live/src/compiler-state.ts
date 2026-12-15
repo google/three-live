@@ -20,9 +20,43 @@ export interface TrackedMixerAction {
   readonly root: any;
 }
 
+/**
+ * Cross-platform scene camera options harvested from `THREE.OrbitControls`
+ * and serialized into `scenes[0].extras.threeLive.cameraOptions` (and USDZ
+ * root `customData`), matching the `<three-live>` attribute grammar.
+ */
+export interface SceneCameraOptionsExtra {
+  cameraTarget?: string;
+  minCameraOrbit?: string;
+  maxCameraOrbit?: string;
+  autoRotate?: boolean;
+  rotationPerSecond?: string;
+  cameraControls?: boolean;
+  disablePan?: boolean;
+  disableZoom?: boolean;
+}
+
+export interface TrackedOrbitControls {
+  // tslint:disable-next-line:no-any
+  readonly camera: any;
+  readonly createdSeq: number;
+  applyLookAt(): void;
+  toCameraOptionsExtra(): SceneCameraOptionsExtra;
+  getTargetTuple(): [number, number, number];
+}
+
+export interface TrackedEffectComposer {
+  readonly createdSeq: number;
+  // tslint:disable-next-line:no-any
+  syncBloomForScene(scene: any): void;
+}
+
 const MAX_TRACKED_MIXER_ACTIONS = 64;
 const MAX_TRACKED_SCENES = 16;
+const MAX_TRACKED_CONTROLS = 16;
+const MAX_TRACKED_COMPOSERS = 16;
 
+let stateSeq = 0;
 let simTimeMs: number | null = null;
 let simClockEpoch = 0;
 let rafCb: ((timeMs: number) => unknown) | null = null;
@@ -36,7 +70,15 @@ let capturedScene: any = null;
 let capturedCamera: any = null;
 // tslint:disable-next-line:no-any
 const constructedScenes: any[] = [];
+const sceneSeqMap = new WeakMap<object, number>();
 const mixerActions: TrackedMixerAction[] = [];
+const trackedOrbitControls: TrackedOrbitControls[] = [];
+const trackedEffectComposers: TrackedEffectComposer[] = [];
+
+export function nextCompilerSeq(): number {
+  stateSeq = (stateSeq + 1) | 0;
+  return stateSeq;
+}
 
 export function getSimTimeMs(): number | null {
   return simTimeMs;
@@ -125,11 +167,102 @@ export function setCapturedScene(scene: any, camera?: any): void {
 // tslint:disable-next-line:no-any
 export function recordConstructedScene(scene: any): void {
   if (!scene || typeof scene !== 'object') return;
+  if (!sceneSeqMap.has(scene)) {
+    sceneSeqMap.set(scene, nextCompilerSeq());
+  }
   if (
     constructedScenes.length < MAX_TRACKED_SCENES &&
     !constructedScenes.includes(scene)
   ) {
     constructedScenes.push(scene);
+  }
+}
+
+export function recordOrbitControls(ctrl: TrackedOrbitControls): void {
+  if (!ctrl || typeof ctrl !== 'object') return;
+  if (!trackedOrbitControls.includes(ctrl)) {
+    if (trackedOrbitControls.length >= MAX_TRACKED_CONTROLS) {
+      trackedOrbitControls.shift();
+    }
+    trackedOrbitControls.push(ctrl);
+  }
+}
+
+// tslint:disable-next-line:no-any
+function findAncestorScene(obj: any): any {
+  let cur = obj;
+  let depth = 0;
+  while (cur && typeof cur === 'object' && depth < 64) {
+    if (cur.isScene === true || cur.type === 'Scene') return cur;
+    cur = cur.parent;
+    depth++;
+  }
+  return null;
+}
+
+/**
+ * Resolves the active `OrbitControls` instance associated with `scene`:
+ * 1. Controls whose camera is a descendant of `scene`.
+ * 2. Controls whose camera matches `getCapturedCamera()` when `scene` is `getCapturedScene()`.
+ * 3. Latest standalone controls (camera not attached to a different scene) created at or after `scene`.
+ */
+// tslint:disable-next-line:no-any
+export function resolveOrbitControlsForScene(scene: any): TrackedOrbitControls | null {
+  if (trackedOrbitControls.length === 0) return null;
+  for (let i = trackedOrbitControls.length - 1; i >= 0; i--) {
+    const ctrl = trackedOrbitControls[i]!;
+    if (ctrl.camera && findAncestorScene(ctrl.camera) === scene) {
+      return ctrl;
+    }
+  }
+  if (scene && capturedScene === scene && capturedCamera) {
+    for (let i = trackedOrbitControls.length - 1; i >= 0; i--) {
+      const ctrl = trackedOrbitControls[i]!;
+      if (ctrl.camera === capturedCamera) {
+        return ctrl;
+      }
+    }
+  }
+  const sceneSeq =
+    scene && typeof scene === 'object' ? (sceneSeqMap.get(scene) ?? 0) : 0;
+  let nextSceneSeq = Infinity;
+  if (sceneSeq > 0) {
+    for (let i = 0; i < constructedScenes.length; i++) {
+      const otherSeq = sceneSeqMap.get(constructedScenes[i]!) ?? 0;
+      if (otherSeq > sceneSeq && otherSeq < nextSceneSeq) {
+        nextSceneSeq = otherSeq;
+      }
+    }
+  }
+  for (let i = trackedOrbitControls.length - 1; i >= 0; i--) {
+    const ctrl = trackedOrbitControls[i]!;
+    const camScene = ctrl.camera ? findAncestorScene(ctrl.camera) : null;
+    if (camScene && camScene !== scene) continue;
+    if (
+      (ctrl.createdSeq >= sceneSeq && ctrl.createdSeq < nextSceneSeq) ||
+      sceneSeq === 0
+    ) {
+      return ctrl;
+    }
+  }
+  return null;
+}
+
+export function recordEffectComposer(composer: TrackedEffectComposer): void {
+  if (!composer || typeof composer !== 'object') return;
+  if (!trackedEffectComposers.includes(composer)) {
+    if (trackedEffectComposers.length >= MAX_TRACKED_COMPOSERS) {
+      trackedEffectComposers.shift();
+    }
+    trackedEffectComposers.push(composer);
+  }
+}
+
+// tslint:disable-next-line:no-any
+export function syncEffectComposersForScene(scene: any): void {
+  if (!scene || typeof scene !== 'object') return;
+  for (let i = 0; i < trackedEffectComposers.length; i++) {
+    trackedEffectComposers[i]!.syncBloomForScene(scene);
   }
 }
 
@@ -211,4 +344,6 @@ export function resetCompilerState(): void {
   capturedCamera = null;
   constructedScenes.length = 0;
   mixerActions.length = 0;
+  trackedOrbitControls.length = 0;
+  trackedEffectComposers.length = 0;
 }

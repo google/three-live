@@ -2095,8 +2095,16 @@ fn test_phase1_structured_compiler_and_schema_diagnostics() {
     // Unsupported browser-only APIs throw structured TL111 errors with actionable hints
     for (label, bad_script) in [
         ("GLTFLoader", "new THREE.GLTFLoader();"),
-        ("OrbitControls", "new THREE.OrbitControls();"),
-        ("EffectComposer", "new THREE.EffectComposer();"),
+        ("PMREMGenerator", "new THREE.PMREMGenerator(new THREE.WebGLRenderer());"),
+        ("TrackballControls", "new THREE.TrackballControls();"),
+        (
+            "OrbitControls",
+            "const c = new THREE.OrbitControls(camera, {}); c.addEventListener('change', () => {});",
+        ),
+        (
+            "EffectComposer",
+            "const comp = new THREE.EffectComposer(new THREE.WebGLRenderer()); comp.addPass({ custom: true });",
+        ),
     ] {
         let (bad_scene, bad_diags) =
             three_live_compiler::validate_scene_source(bad_script, "bad_api.js");

@@ -876,7 +876,7 @@
         bloom: XRLiveBloom? = nil
       ) -> XRLivePostProcessor {
         let sceneBloom = XRLivePostProcessing.strongestBloom(
-          (0..<session.nodeCount).map { session.traits(at: $0)?.bloom })
+          [session.sceneBloom] + (0..<session.nodeCount).map { session.traits(at: $0)?.bloom })
         let processor = XRLivePostProcessor(
           toneMapping: toneMapping, exposure: exposure, bloom: bloom ?? sceneBloom)
         processor.attach(to: arView)

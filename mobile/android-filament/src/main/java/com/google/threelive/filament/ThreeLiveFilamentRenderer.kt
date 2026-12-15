@@ -358,6 +358,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     mapNodes(loaded, index)
     if (!instancedAsset) loaded.releaseSourceData()
 
+    val effectiveCam = index.sceneCameraOptions?.applyAsDefaults(hostCameraOptions) ?: hostCameraOptions
+    if (effectiveCam != null) {
+      orbit.applyOptions(effectiveCam)
+    } else {
+      orbit.applyOptions(ThreeLiveCameraOptions())
+    }
     val customBounds = if (index.nodeBoundsIgnore.any { it }) index.computeSceneBounds() else null
     if (customBounds != null) {
       orbit.setBounds(customBounds.first, customBounds.second)
@@ -507,7 +513,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     lightingFixtures = fixtures
     daylightEmissiveMaterials.clear()
     val bloomTrait =
-      traits.mapNotNull { it.bloom }.filter { it.enabled }.maxByOrNull { it.strength }
+      (listOfNotNull(sceneIndex?.sceneBloom) + traits.mapNotNull { it.bloom })
+        .filter { it.enabled && it.strength > 0.0 }
+        .maxByOrNull { it.strength }
     if (bloomTrait != null) {
       setBloomOptions(true, bloomTrait.strength.toFloat())
     } else {
@@ -518,8 +526,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
   }
 
+  private var hostCameraOptions: ThreeLiveCameraOptions? = null
+
   override fun setCameraOptions(options: ThreeLiveCameraOptions) {
-    orbit.applyOptions(options)
+    hostCameraOptions = options
+    val effective = sceneIndex?.sceneCameraOptions?.applyAsDefaults(options) ?: options
+    orbit.applyOptions(effective)
     orbit.snap()
   }
 

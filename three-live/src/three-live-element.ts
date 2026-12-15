@@ -1477,7 +1477,34 @@ export class ThreeLiveElement extends BaseElement {
   /** Host scene limits to apply when `currentModel` is (re)loaded. */
   private currentModelLimits: HostSceneLimits | undefined = undefined;
   // tslint:disable-next-line:no-any
+  private getEffectiveCameraControls(): boolean {
+    return this.hasAttribute('camera-controls')
+      ? this.cameraControls
+      : (this._sceneCameraOptions?.cameraControls ?? this.cameraControls);
+  }
+  private getEffectiveDisablePan(): boolean {
+    return this.hasAttribute('disable-pan')
+      ? this.disablePan
+      : (this._sceneCameraOptions?.disablePan ?? this.disablePan);
+  }
+  private getEffectiveDisableZoom(): boolean {
+    return this.hasAttribute('disable-zoom')
+      ? this.disableZoom
+      : (this._sceneCameraOptions?.disableZoom ?? this.disableZoom);
+  }
+
   private _originalGltfJson: Record<string, any> | null = null;
+  private _sceneCameraOptions: {
+    cameraTarget?: string;
+    minCameraOrbit?: string;
+    maxCameraOrbit?: string;
+    autoRotate?: boolean;
+    rotationPerSecond?: string;
+    cameraControls?: boolean;
+    disablePan?: boolean;
+    disableZoom?: boolean;
+  } | null = null;
+  private _hasSceneCameraDefaults = false;
   private _syncingVariant = false;
   private _assetResolver?: AssetBytesResolver | null;
   private _assetResolverLimits?: AssetResolverLimits | null;
@@ -1918,7 +1945,11 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'camera-target': {
         if (!v) break;
-        const raw = (newVal ?? '').trim().toLowerCase();
+        const rawAttr =
+          newVal === null
+            ? (this._sceneCameraOptions?.cameraTarget ?? '')
+            : newVal;
+        const raw = rawAttr.trim().toLowerCase();
         if (raw === '' || raw.split(/\s+/).every((p) => p === 'auto')) {
           // Removing the attribute (or `camera-target="auto"` / `"auto auto auto"`)
           // returns the orbit pivot to the model's bounding-box center.
@@ -1926,7 +1957,7 @@ export class ThreeLiveElement extends BaseElement {
           (v as {setInitialTarget?: (t: null) => void}).setInitialTarget?.(null);
           break;
         }
-        const t = this.parseCameraTarget(newVal);
+        const t = this.parseCameraTarget(rawAttr);
         if (t) {
           v.setTarget(t[0], t[1], t[2]);
           (
@@ -1939,8 +1970,16 @@ export class ThreeLiveElement extends BaseElement {
       case 'min-camera-orbit':
       case 'max-camera-orbit':
         if (v) {
-          const min = this.parseOrbitLimit(this.getAttr('min-camera-orbit'));
-          const max = this.parseOrbitLimit(this.getAttr('max-camera-orbit'));
+          const min = this.parseOrbitLimit(
+            this.hasAttribute('min-camera-orbit')
+              ? this.getAttr('min-camera-orbit')
+              : (this._sceneCameraOptions?.minCameraOrbit ?? null),
+          );
+          const max = this.parseOrbitLimit(
+            this.hasAttribute('max-camera-orbit')
+              ? this.getAttr('max-camera-orbit')
+              : (this._sceneCameraOptions?.maxCameraOrbit ?? null),
+          );
           v.setOrbitLimits({
             minTheta: min.theta,
             maxTheta: max.theta,
@@ -2136,7 +2175,9 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'camera-controls': {
-        const interactive = this.cameraControls;
+        const interactive = this.hasAttribute('camera-controls')
+          ? this.cameraControls
+          : (this._sceneCameraOptions?.cameraControls ?? this.cameraControls);
         v?.setInteractive?.(interactive);
         this.syncTouchAction();
         this.syncAccessibility();
@@ -2146,13 +2187,17 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'disable-zoom':
         (v as {setDisableZoom?: (b: boolean) => void} | null)?.setDisableZoom?.(
-          this.disableZoom,
+          this.hasAttribute('disable-zoom')
+            ? this.disableZoom
+            : (this._sceneCameraOptions?.disableZoom ?? this.disableZoom),
         );
         break;
 
       case 'disable-pan':
         (v as {setDisablePan?: (b: boolean) => void} | null)?.setDisablePan?.(
-          this.disablePan,
+          this.hasAttribute('disable-pan')
+            ? this.disablePan
+            : (this._sceneCameraOptions?.disablePan ?? this.disablePan),
         );
         break;
 
@@ -2195,7 +2240,11 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'auto-rotate':
-        v?.setAutoRotate(newVal !== null && newVal !== 'false');
+        v?.setAutoRotate(
+          newVal !== null
+            ? newVal !== 'false'
+            : (this._sceneCameraOptions?.autoRotate ?? false),
+        );
         break;
 
       case 'auto-rotate-delay':
@@ -2203,7 +2252,13 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'rotation-per-second':
-        v?.setAutoRotateSpeed(this.parseRotationPerSecond(newVal));
+        v?.setAutoRotateSpeed(
+          this.parseRotationPerSecond(
+            newVal !== null
+              ? newVal
+              : (this._sceneCameraOptions?.rotationPerSecond ?? null),
+          ),
+        );
         break;
 
       case 'ar':
@@ -2417,7 +2472,7 @@ export class ThreeLiveElement extends BaseElement {
     ) {
       return raw;
     }
-    return this.cameraControls ? 'pan-y' : 'auto';
+    return this.getEffectiveCameraControls() ? 'pan-y' : 'auto';
   }
   set touchAction(val: TouchActionMode | null) {
     this.setAttr('touch-action', val);
@@ -3410,7 +3465,7 @@ export class ThreeLiveElement extends BaseElement {
       // `<model-viewer>` shows the prompt by default; `<three-live>` keeps its
       // previous look (no prompt) unless `interaction-prompt="auto"` is set.
       (!this.isModelViewerTag && this.getAttr('interaction-prompt') === null) ||
-      !this.cameraControls ||
+      !this.getEffectiveCameraControls() ||
       this.userInteracted ||
       !this.modelIsVisible
     ) {
@@ -3834,6 +3889,102 @@ export class ThreeLiveElement extends BaseElement {
       }
       recordExtras(this, extraEls);
       pr5.lp = false;
+      const rawScenes = glbData?.gltf?.scenes;
+      const activeSceneIdx =
+        typeof glbData?.gltf?.scene === 'number' &&
+        Array.isArray(rawScenes) &&
+        glbData.gltf.scene >= 0 &&
+        glbData.gltf.scene < rawScenes.length
+          ? glbData.gltf.scene
+          : 0;
+      const rawCamOpts =
+        Array.isArray(rawScenes) && rawScenes[activeSceneIdx]?.extras?.threeLive?.cameraOptions
+          ? rawScenes[activeSceneIdx].extras.threeLive.cameraOptions
+          : null;
+      const sceneCamOpts =
+        rawCamOpts && typeof rawCamOpts === 'object' && !Array.isArray(rawCamOpts)
+          ? (rawCamOpts as NonNullable<ThreeLiveElement['_sceneCameraOptions']>)
+          : null;
+      this._sceneCameraOptions = sceneCamOpts;
+      if (sceneCamOpts || this._hasSceneCameraDefaults) {
+        this._hasSceneCameraDefaults = Boolean(sceneCamOpts);
+        const vExt = this.viewer as unknown as {
+          setInitialTarget?: (t: [number, number, number] | null) => void;
+          setDisableZoom?: (b: boolean) => void;
+          setDisablePan?: (b: boolean) => void;
+        };
+        if (!this.hasAttribute('camera-target')) {
+          if (typeof sceneCamOpts?.cameraTarget === 'string') {
+            const t = this.parseCameraTarget(sceneCamOpts.cameraTarget);
+            if (t) {
+              this.viewer.setTarget(t[0], t[1], t[2]);
+              vExt.setInitialTarget?.(t);
+            }
+          } else {
+            this.viewer.clearTarget?.();
+            vExt.setInitialTarget?.(null);
+          }
+        }
+        if (
+          !this.hasAttribute('min-camera-orbit') ||
+          !this.hasAttribute('max-camera-orbit')
+        ) {
+          const min = this.parseOrbitLimit(
+            this.hasAttribute('min-camera-orbit')
+              ? this.getAttr('min-camera-orbit')
+              : (sceneCamOpts?.minCameraOrbit ?? null),
+          );
+          const max = this.parseOrbitLimit(
+            this.hasAttribute('max-camera-orbit')
+              ? this.getAttr('max-camera-orbit')
+              : (sceneCamOpts?.maxCameraOrbit ?? null),
+          );
+          this.viewer.setOrbitLimits({
+            minTheta: min.theta,
+            maxTheta: max.theta,
+            minPhi: min.phi,
+            maxPhi: max.phi,
+            minDistance: min.distance,
+            maxDistance: max.distance,
+          });
+        }
+        if (!this.hasAttribute('auto-rotate')) {
+          this.viewer.setAutoRotate(
+            typeof sceneCamOpts?.autoRotate === 'boolean'
+              ? sceneCamOpts.autoRotate
+              : false,
+          );
+        }
+        if (!this.hasAttribute('rotation-per-second')) {
+          this.viewer.setAutoRotateSpeed(
+            this.parseRotationPerSecond(sceneCamOpts?.rotationPerSecond ?? null),
+          );
+        }
+        if (!this.hasAttribute('camera-controls')) {
+          this.viewer.setInteractive(
+            typeof sceneCamOpts?.cameraControls === 'boolean'
+              ? sceneCamOpts.cameraControls
+              : this.cameraControls,
+          );
+        }
+        if (!this.hasAttribute('disable-pan')) {
+          vExt.setDisablePan?.(
+            typeof sceneCamOpts?.disablePan === 'boolean'
+              ? sceneCamOpts.disablePan
+              : false,
+          );
+        }
+        if (!this.hasAttribute('disable-zoom')) {
+          vExt.setDisableZoom?.(
+            typeof sceneCamOpts?.disableZoom === 'boolean'
+              ? sceneCamOpts.disableZoom
+              : false,
+          );
+        }
+        this.syncTouchAction();
+        this.syncAccessibility();
+        this.scheduleInteractionPrompt();
+      }
       const targetAttr = this.getAttr('camera-target');
       if (targetAttr && /\bauto\b/i.test(targetAttr)) {
         const t = this.parseCameraTarget(targetAttr);
@@ -4303,7 +4454,7 @@ export class ThreeLiveElement extends BaseElement {
       // Any user input on the element dismisses the interaction prompt.
       const dismiss = (this.onUserInteractionBound = () => {
         if (this.interactSource) this.interactSource = 'user-interaction';
-        if (!this.cameraControls) return;
+        if (!this.getEffectiveCameraControls()) return;
         this.userInteracted = true;
         this.scheduleInteractionPrompt();
       });
@@ -4320,14 +4471,15 @@ export class ThreeLiveElement extends BaseElement {
       this.setAttribute('tabindex', '0');
     }
     const currentRole = this.getAttr('role');
+    const interactive = this.getEffectiveCameraControls();
     if (!currentRole || currentRole === 'application' || currentRole === 'img') {
-      this.setAttribute('role', this.cameraControls ? 'application' : 'img');
+      this.setAttribute('role', interactive ? 'application' : 'img');
     }
     const label = this.getAttr('alt')?.trim() || '3D model';
     const a11y = this.a11y;
     // Like `<model-viewer>`: with camera-controls, append the a11y override or
     // (on `<model-viewer>` tags) the default prompt.
-    const prompt = !this.cameraControls
+    const prompt = !interactive
       ? null
       : a11y && 'interaction-prompt' in a11y
         ? `. ${a11y['interaction-prompt']}`
@@ -4411,7 +4563,7 @@ export class ThreeLiveElement extends BaseElement {
 
     const nav = (this as any).getNavigationMode?.();
     if (
-      !this.cameraControls ||
+      !this.getEffectiveCameraControls() ||
       !this.viewer ||
       (this.viewer as any).isInteractive?.() === false ||
       (nav && nav !== 'orbit')
@@ -4419,7 +4571,7 @@ export class ThreeLiveElement extends BaseElement {
       return;
     }
     // `<model-viewer>`: shift+arrows pan 10px (`<three-live>`: fine orbit).
-    if (e.shiftKey && this.isModelViewerTag && !this.disablePan) {
+    if (e.shiftKey && this.isModelViewerTag && !this.getEffectiveDisablePan()) {
       let dx = 0;
       let dy = 0;
       switch (e.key) {
@@ -4953,10 +5105,14 @@ export class ThreeLiveElement extends BaseElement {
     if (!this.canvas) return;
 
     const viewOpts = {
-      autoRotate: this.autoRotate,
+      autoRotate: this.hasAttribute('auto-rotate')
+        ? this.autoRotate
+        : (this._sceneCameraOptions?.autoRotate ?? this.autoRotate),
       autoRotateDelay: this.autoRotateDelay,
       autoRotateSpeed: this.parseRotationPerSecond(
-        this.getAttr('rotation-per-second'),
+        this.hasAttribute('rotation-per-second')
+          ? this.getAttr('rotation-per-second')
+          : (this._sceneCameraOptions?.rotationPerSecond ?? null),
       ),
       exposure: parseExposureValue(this.getAttr('exposure'), this.exposure),
       exposureMin: this.exposureMin,
@@ -4980,9 +5136,21 @@ export class ThreeLiveElement extends BaseElement {
       fieldOfView: this.clampedFieldOfView(),
       cameraFitFill:
         this.parseCameraFitFill(this.getAttr('camera-fit-fill')) ?? undefined,
-      cameraTarget: this.parseCameraTarget(this.getAttr('camera-target')),
-      minCameraOrbit: this.parseOrbitLimit(this.getAttr('min-camera-orbit')),
-      maxCameraOrbit: this.parseOrbitLimit(this.getAttr('max-camera-orbit')),
+      cameraTarget: this.parseCameraTarget(
+        this.hasAttribute('camera-target')
+          ? this.getAttr('camera-target')
+          : (this._sceneCameraOptions?.cameraTarget ?? null),
+      ),
+      minCameraOrbit: this.parseOrbitLimit(
+        this.hasAttribute('min-camera-orbit')
+          ? this.getAttr('min-camera-orbit')
+          : (this._sceneCameraOptions?.minCameraOrbit ?? null),
+      ),
+      maxCameraOrbit: this.parseOrbitLimit(
+        this.hasAttribute('max-camera-orbit')
+          ? this.getAttr('max-camera-orbit')
+          : (this._sceneCameraOptions?.maxCameraOrbit ?? null),
+      ),
       onMeshClick: (hit: HitDetail) => {
         this.fireEvent('meshclick', hit);
       },
@@ -5038,7 +5206,7 @@ export class ThreeLiveElement extends BaseElement {
       throw err;
     }
 
-    this.viewer.setInteractive(this.cameraControls);
+    this.viewer.setInteractive(this.getEffectiveCameraControls());
     const vExt = this.viewer as unknown as {
       setDisableZoom?: (b: boolean) => void;
       setDisablePan?: (b: boolean) => void;
@@ -5048,8 +5216,8 @@ export class ThreeLiveElement extends BaseElement {
       setShadowMapSize?: (n: number | null) => void;
     };
     vExt.setShadowMapSize?.(parseShadowMapSize(this.getAttr('shadow-map-size')));
-    vExt.setDisableZoom?.(this.disableZoom);
-    vExt.setDisablePan?.(this.disablePan);
+    vExt.setDisableZoom?.(this.getEffectiveDisableZoom());
+    vExt.setDisablePan?.(this.getEffectiveDisablePan());
     vExt.setDisableTap?.(this.disableTap);
     vExt.setOrbitSensitivity?.(this.orbitSensitivity);
     this.viewer.setZoomSensitivity?.(this.zoomSensitivity);

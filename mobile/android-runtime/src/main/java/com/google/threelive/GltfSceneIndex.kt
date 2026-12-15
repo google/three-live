@@ -133,6 +133,10 @@ class GltfSceneIndex(gltfJson: String) {
   val sceneEnvironmentIntensity: Float?
   /** Scene-authored declarative mood catalog (`asset.extras.xr.moods`). */
   val sceneMoods: Map<String, MoodPreset>
+  /** Scene-authored camera option defaults (`scenes[scene].extras.threeLive.cameraOptions`). */
+  val sceneCameraOptions: ThreeLiveSceneCameraOptions?
+  /** Scene-authored bloom options (`scenes[scene].extras.xr.bloom`). */
+  val sceneBloom: XRBloomTrait?
 
   /** True when `asset.generator == "ThreeLiveConvert"` (retains balanced diffuse IBL). */
   val isAuthoredAsset: Boolean
@@ -306,12 +310,49 @@ class GltfSceneIndex(gltfJson: String) {
     val scenes = MiniJson.asList(root["scenes"]) ?: emptyList()
     val sceneIdx =
       index(root["scene"], scenes.size).let { if (it < 0 && scenes.isNotEmpty()) 0 else it }
+    val activeSceneMap = MiniJson.asMap(scenes.getOrNull(sceneIdx))
     val declaredRoots =
-      MiniJson.asList(MiniJson.asMap(scenes.getOrNull(sceneIdx))?.get("nodes"))
+      MiniJson.asList(activeSceneMap?.get("nodes"))
         ?.map { index(it, n) }
         ?.filter { it >= 0 && parents[it] == -1 }
         ?.distinct()
     sceneRoots = (declaredRoots ?: (0 until n).filter { parents[it] == -1 }).toIntArray()
+    val activeSceneExtras = MiniJson.asMap(activeSceneMap?.get("extras"))
+    val rawCamOpts =
+      MiniJson.asMap(MiniJson.asMap(activeSceneExtras?.get("threeLive"))?.get("cameraOptions"))
+    sceneCameraOptions =
+      if (rawCamOpts != null) {
+        val parsed =
+          ThreeLiveSceneCameraOptions(
+            cameraTarget = MiniJson.asString(rawCamOpts["cameraTarget"])?.trim()?.ifEmpty { null },
+            minCameraOrbit = MiniJson.asString(rawCamOpts["minCameraOrbit"])?.trim()?.ifEmpty { null },
+            maxCameraOrbit = MiniJson.asString(rawCamOpts["maxCameraOrbit"])?.trim()?.ifEmpty { null },
+            autoRotate = rawCamOpts["autoRotate"] as? Boolean,
+            rotationPerSecond =
+              MiniJson.asString(rawCamOpts["rotationPerSecond"])?.trim()?.ifEmpty { null },
+            cameraControls = rawCamOpts["cameraControls"] as? Boolean,
+            disablePan = rawCamOpts["disablePan"] as? Boolean,
+            disableZoom = rawCamOpts["disableZoom"] as? Boolean,
+          )
+        if (
+          parsed.cameraTarget != null ||
+            parsed.minCameraOrbit != null ||
+            parsed.maxCameraOrbit != null ||
+            parsed.autoRotate != null ||
+            parsed.rotationPerSecond != null ||
+            parsed.cameraControls != null ||
+            parsed.disablePan != null ||
+            parsed.disableZoom != null
+        ) {
+          parsed
+        } else {
+          null
+        }
+      } else {
+        null
+      }
+    val rawSceneBloom = MiniJson.asMap(activeSceneExtras?.get("xr"))?.get("bloom")
+    sceneBloom = parseSceneBloom(rawSceneBloom)
     animationNames =
       (MiniJson.asList(root["animations"]) ?: emptyList()).map {
         MiniJson.asString(MiniJson.asMap(it)?.get("name"))
@@ -883,6 +924,38 @@ class GltfSceneIndex(gltfJson: String) {
     @JvmStatic
     fun fromGlb(glb: ByteBuffer): GltfSceneIndex? =
       XRLiveSceneCoreHelper.extractGlbJsonChunk(glb)?.let { GltfSceneIndex(it) }
+
+    private fun parseSceneBloom(raw: Any?): XRBloomTrait? {
+      if (raw == null || raw == false) return null
+      if (raw == true) {
+        return XRBloomTrait(enabled = true, strength = 0.35, threshold = 0.85, radius = 0.4)
+      }
+      if (raw is Number) {
+        val s = raw.toDouble()
+        return if (s.isFinite() && s > 0.0) {
+          XRBloomTrait(
+            enabled = true,
+            strength = s.coerceIn(0.0, 5.0),
+            threshold = 0.85,
+            radius = 0.4,
+          )
+        } else {
+          null
+        }
+      }
+      val m = MiniJson.asMap(raw) ?: return null
+      if (m["enabled"] == false) return null
+      val s = MiniJson.asFiniteDouble(m["strength"] ?: m["intensity"]) ?: 0.35
+      if (s <= 0.0) return null
+      val th = (MiniJson.asFiniteDouble(m["threshold"]) ?: 0.85).coerceIn(0.0, 4.0)
+      val rad = (MiniJson.asFiniteDouble(m["radius"]) ?: 0.4).coerceIn(0.0, 2.0)
+      return XRBloomTrait(
+        enabled = true,
+        strength = s.coerceIn(0.0, 5.0),
+        threshold = th,
+        radius = rad,
+      )
+    }
 
     private fun index(v: Any?, size: Int): Int {
       val d = v as? Double ?: return -1

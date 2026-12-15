@@ -83,6 +83,8 @@ export interface PostProcessingViewerLike {
   container?: HTMLElement | null;
   // tslint:disable-next-line:no-any
   meshes?: Array<any>;
+  // tslint:disable-next-line:no-any
+  gltf?: {scene?: number; scenes?: Array<{extras?: {xr?: {bloom?: unknown}}}>} | null;
   getSelectedMesh?: () => string;
   getSelectedMeshes?: () => string[];
 }
@@ -169,7 +171,8 @@ export function computeOutlineClipOffset(
  * Resolves the effective bloom configuration for `viewer`:
  * host `bloom` / `bloom-threshold` / `bloom-radius` attributes take precedence
  * (including `bloom="false" | "0" | "none"` to disable bloom globally),
- * otherwise the highest-strength visible mesh `userData.xr.bloom` trait wins.
+ * otherwise the highest-strength bloom from `scenes[scene].extras.xr.bloom`
+ * and visible mesh `userData.xr.bloom` traits wins.
  */
 export function resolveViewerBloom(
   viewer: PostProcessingViewerLike,
@@ -202,6 +205,18 @@ export function resolveViewerBloom(
     }
   }
   let bestTrait: BloomTraitOptions | null = null;
+  const scenes = viewer.gltf?.scenes;
+  if (Array.isArray(scenes) && scenes.length > 0) {
+    const rawIdx = viewer.gltf?.scene;
+    const sIdx =
+      typeof rawIdx === 'number' && rawIdx >= 0 && rawIdx < scenes.length
+        ? rawIdx
+        : 0;
+    const sceneBloom = parseBloomTrait(scenes[sIdx]?.extras?.xr?.bloom);
+    if (sceneBloom) {
+      bestTrait = sceneBloom;
+    }
+  }
   for (const mesh of viewer.meshes || []) {
     if ((mesh as {visible?: boolean}).visible === false) continue;
     const raw =
