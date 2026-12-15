@@ -519,10 +519,44 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
     };
 
     // 1. Materials
-    let resolve_tex_uri = |tex_info: &serde_json::Value| -> Option<String> {
+    // Images are either base64 `data:` URIs or (since glTF BIN-embedding) `bufferView` +
+    // `mimeType` PNG/JPEG/WebP payloads; the latter are re-exposed as `data:` URIs so USDZ
+    // packaging and the software renderer consume both layouts identically.
+    let mut bv_image_uris: std::collections::HashMap<usize, Option<String>> =
+        std::collections::HashMap::new();
+    let mut resolve_image_uri = |img_idx: usize| -> Option<String> {
+        let img = gltf["images"].get(img_idx)?;
+        if let Some(uri) = img["uri"].as_str() {
+            return Some(uri.to_string());
+        }
+        let mime = img["mimeType"].as_str()?;
+        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+            return None;
+        }
+        let bv_idx = img["bufferView"].as_u64().and_then(|v| usize::try_from(v).ok())?;
+        bv_image_uris
+            .entry(img_idx)
+            .or_insert_with(|| {
+                let bv = buffer_views.get(bv_idx)?;
+                if bv["buffer"].as_u64().unwrap_or(0) != 0 {
+                    return None;
+                }
+                let off =
+                    bv["byteOffset"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+                let len = bv["byteLength"].as_u64().and_then(|v| usize::try_from(v).ok())?;
+                let end = off.checked_add(len).filter(|&e| e <= bin_slice.len())?;
+                Some(format!(
+                    "data:{};base64,{}",
+                    mime,
+                    crate::kernels::encode_base64(&bin_slice[off..end])
+                ))
+            })
+            .clone()
+    };
+    let mut resolve_tex_uri = |tex_info: &serde_json::Value| -> Option<String> {
         let tex_idx = tex_info["index"].as_u64()? as usize;
         let img_idx = gltf["textures"].get(tex_idx)?["source"].as_u64()? as usize;
-        gltf["images"].get(img_idx)?["uri"].as_str().map(|s| s.to_string())
+        resolve_image_uri(img_idx)
     };
     // Enforce SECURITY_3D_MAX_KTX2_TEXTURE_BYTES on any embedded `image/ktx2` bufferViews.
     if let Some(raw_imgs) = gltf["images"].as_array() {

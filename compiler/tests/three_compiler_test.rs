@@ -570,6 +570,19 @@ fn test_three_author_universal_chaining_proxy() {
     assert!(!glb.is_empty());
 }
 
+/// Returns `(mimeType, bytes)` for GLB image `idx`, which the exporter stores as a BIN `bufferView`.
+fn glb_image_bytes(glb: &[u8], gltf: &serde_json::Value, idx: usize) -> (String, Vec<u8>) {
+    let img = &gltf["images"][idx];
+    assert!(img.get("uri").is_none(), "images[{idx}] should be a bufferView image: {img}");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let bin = &glb[28 + json_len..];
+    let bv =
+        &gltf["bufferViews"][img["bufferView"].as_u64().expect("images[].bufferView") as usize];
+    let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let len = bv["byteLength"].as_u64().expect("byteLength") as usize;
+    (img["mimeType"].as_str().unwrap_or_default().to_string(), bin[off..off + len].to_vec())
+}
+
 fn verify_usdz_alignment(zip: &[u8]) -> usize {
     assert!(zip.len() >= 30, "ZIP buffer too small");
     let mut offset = 0;
@@ -3389,8 +3402,9 @@ fn test_data_texture_glb_usdz_and_headless_render() {
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let gltf: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_len]).expect("Valid GLB JSON chunk");
-    let uri = gltf["images"][0]["uri"].as_str().expect("images[0].uri present");
-    assert!(uri.starts_with("data:image/png;base64,"), "Expected inline PNG data URI, got {}", uri);
+    let (mime, png) = glb_image_bytes(&glb, &gltf, 0);
+    assert_eq!(mime, "image/png", "Expected embedded PNG bufferView image");
+    assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
     assert_eq!(gltf["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], 0);
 
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
@@ -3623,8 +3637,9 @@ fn test_canvas_texture_virtual_2d_context_glb_usdz_and_render() {
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let gltf: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_len]).expect("Valid GLB JSON chunk");
-    let uri = gltf["images"][0]["uri"].as_str().expect("images[0].uri present");
-    assert!(uri.starts_with("data:image/png;base64,"));
+    let (mime, png) = glb_image_bytes(&glb, &gltf, 0);
+    assert_eq!(mime, "image/png");
+    assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
 
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
         .expect("USDZ compilation with THREE.CanvasTexture should succeed");
@@ -9966,16 +9981,18 @@ fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
             "Boa and Node Cone index counts must match"
         );
 
-        // Verify Node PNG data URI is DEFLATE-compressed (uncompressed 32x32 RGBA PNG is ~5.6 KB b64)
+        // Verify the Node PNG is DEFLATE-compressed and moved into BIN (uncompressed 32x32 RGBA
+        // PNG is ~4.2 KB)
         let json_len =
             u32::from_le_bytes([glb_node[12], glb_node[13], glb_node[14], glb_node[15]]) as usize;
         let gltf_node: serde_json::Value =
             serde_json::from_slice(&glb_node[20..20 + json_len]).expect("node JSON");
-        let uri = gltf_node["images"][0]["uri"].as_str().expect("PNG data URI");
+        let (mime, png) = glb_image_bytes(&glb_node, &gltf_node, 0);
+        assert_eq!(mime, "image/png");
         assert!(
-            uri.len() < 800,
-            "Expected Node PNG data URI to be DEFLATE-compressed (< 800 chars), got {} chars",
-            uri.len()
+            png.len() < 600,
+            "Expected Node PNG to be DEFLATE-compressed (< 600 bytes), got {} bytes",
+            png.len()
         );
     }
 }
