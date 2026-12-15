@@ -113,7 +113,9 @@ class BakeAnimationsG3Test {
     assertEquals(2, session.animationCount)
     assertEquals(2.0, session.animationDurationAt(0), 1e-6)
     assertEquals(1.5, session.animationDurationAt(1), 1e-6)
-    session.step(0.75, XRPose())
+    repeat(3) { session.step(0.25, XRPose()) }
     assertEquals(0.75, session.animationCurrentTime, 1e-6)
+    repeat(6) { session.step(0.25, XRPose()) }
+    assertEquals(0.25, session.animationCurrentTime, 1e-6)
   }
 }
