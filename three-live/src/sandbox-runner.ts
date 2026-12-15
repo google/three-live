@@ -564,7 +564,7 @@ function resolveSandboxScriptUrl(scriptUrl: string): string {
 }
 
 const REVOKED_WORKER_GLOBALS: readonly string[] =
-  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics __three_live_set_limits__'.split(
+  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics __three_live_set_limits__ __three_live_worker_hooks__'.split(
     ' ',
   );
 
@@ -811,20 +811,57 @@ function sandboxWorkerMain(
       return;
     }
   }
+  const workerHooks =
+    scope.__three_live_worker_hooks__ &&
+    typeof scope.__three_live_worker_hooks__ === 'object'
+      ? scope.__three_live_worker_hooks__
+      : null;
   lockProto('__three_live_set_limits__', undefined);
+  lockProto('__three_live_worker_hooks__', undefined);
 
   for (let i = 0; i < REVOKED.length; i++) {
     lockProto(REVOKED[i], undefined);
   }
 
+  // Lock the engine's synchronous requestAnimationFrame / cancelAnimationFrame
+  // capture shims onto self and its prototype chain so real browser Workers
+  // cannot fall through to native DedicatedWorkerGlobalScope.requestAnimationFrame.
+  if (typeof scope.requestAnimationFrame === 'function') {
+    lockProto('requestAnimationFrame', scope.requestAnimationFrame);
+  }
+  if (typeof scope.cancelAnimationFrame === 'function') {
+    lockProto('cancelAnimationFrame', scope.cancelAnimationFrame);
+  }
+
   // Coarsen self.performance to millisecond resolution and strip resource-timing
-  // methods while keeping performance.now() functional for THREE.Clock.
+  // methods while keeping performance.now() / Date.now() driven by the closure-private
+  // virtual bake clock when active.
+  const origWorkerDateNow = Date.now.bind(Date);
+  const readWorkerSimMs = function () {
+    const ms =
+      workerHooks && typeof workerHooks.getSimTimeMs === 'function'
+        ? workerHooks.getSimTimeMs()
+        : null;
+    return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+  };
+  try {
+    const virtualWorkerDateNow = Object.freeze(function () {
+      const ms = readWorkerSimMs();
+      return ms !== null ? Math.floor(1700000000000 + ms) : origWorkerDateNow();
+    });
+    Object.defineProperty(Date, 'now', {
+      value: virtualWorkerDateNow,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
   lockProto(
     'performance',
     Object.freeze({
-      now: function () {
-        return Date.now();
-      },
+      now: Object.freeze(function () {
+        const ms = readWorkerSimMs();
+        return ms !== null ? ms : origWorkerDateNow();
+      }),
     }),
   );
 
@@ -924,6 +961,9 @@ function sandboxWorkerMain(
     }
 
     try {
+      if (workerHooks && typeof workerHooks.setSimTimeMs === 'function') {
+        workerHooks.setSimTimeMs(0);
+      }
       let scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
       const renderer = new THREE.WebGLRenderer({isSandboxed: true});
@@ -974,7 +1014,7 @@ function sandboxWorkerMain(
                 '(function (THREE, scene, camera, renderer) {\n' +
                   'return (function () {\n' +
                   data.script +
-                  '\n;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();\n})',
+                  '\n;\nif (typeof animate === "function") globalThis.animate = animate;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();\n})',
               ),
             )
           : new Function(
@@ -984,7 +1024,7 @@ function sandboxWorkerMain(
               'renderer',
               'return (function () {\n' +
                 data.script +
-                '\n;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();',
+                '\n;\nif (typeof animate === "function") globalThis.animate = animate;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();',
             );
         createClientScript = null;
         const ret = runClientFn(THREE, scene, camera, renderer);
@@ -995,6 +1035,16 @@ function sandboxWorkerMain(
 
       // Scripts that never call renderer.render() still get serialized.
       if (!sentModel) {
+        if (
+          scene.children.length === 0 &&
+          workerHooks &&
+          typeof workerHooks.resolveActiveScene === 'function'
+        ) {
+          const resolved = workerHooks.resolveActiveScene(scene);
+          if (resolved && resolved.children && resolved.children.length > 0) {
+            scene = resolved;
+          }
+        }
         if (THREE.SceneQuotaValidator) {
           THREE.SceneQuotaValidator.validate(scene);
         }
@@ -1125,6 +1175,10 @@ function sandboxWorkerMain(
     } catch (err) {
       // tslint:disable-next-line:no-any
       fail((err && (err as any).message) || err);
+    } finally {
+      if (workerHooks && typeof workerHooks.setSimTimeMs === 'function') {
+        workerHooks.setSimTimeMs(null);
+      }
     }
   };
 

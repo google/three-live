@@ -926,6 +926,76 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
             vm.runInContext('THREE.CustomAcme.nested.version === 1', extRealm),
           'Untrusted user script cannot mutate frozen custom extension namespace',
         );
+
+        // C1 hardened warm-VM checks: locked requestAnimationFrame, non-mutating
+        // local Scene resolution in setAnimationLoop, and fail-closed scrubGlobals.
+        const rafLocked: boolean = vm.runInContext(
+          `(() => {
+            let strictBlocked = false;
+            try {
+              ThreeEngine.compileToGLB("'use strict'; globalThis.requestAnimationFrame = () => 1;");
+            } catch {
+              strictBlocked = true;
+            }
+            const desc = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+            return strictBlocked && desc && desc.writable === false && desc.configurable === false;
+          })()`,
+          extRealm,
+        );
+        assert(
+          rafLocked,
+          'installSandboxHardening locks requestAnimationFrame against cross-compile hijack',
+        );
+
+        const localLoopRestPoseOk: boolean = vm.runInContext(
+          `(() => {
+            const glb = ThreeEngine.compileToGLB(\`
+              const myScene = new THREE.Scene();
+              const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+              const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+              cube.name = 'LocalLoopCube';
+              myScene.add(cube);
+              myScene.userData.animationDuration = 1.0;
+              myScene.userData.animationFps = 5;
+              const renderer = new THREE.WebGLRenderer();
+              renderer.setAnimationLoop(() => {
+                cube.position.x += 0.5;
+                renderer.render(myScene, cam);
+              });
+            \`);
+            const jLen = new DataView(glb.buffer, glb.byteOffset, glb.byteLength).getUint32(12, true);
+            const gltf = JSON.parse(ThreeEngine.pureJsUtf8Decode(glb.subarray(20, 20 + jLen)));
+            const node = (gltf.nodes || []).find((n) => n.name === 'LocalLoopCube');
+            const restX = node && Array.isArray(node.translation) ? node.translation[0] : 0;
+            return Boolean(node) && Math.abs(restX) < 1e-5 && (gltf.animations || []).length === 1;
+          })()`,
+          extRealm,
+        );
+        assert(
+          localLoopRestPoseOk,
+          'Local Scene in setAnimationLoop resolves without pre-mutating rest pose before baking',
+        );
+
+        const failClosedScrub: boolean = vm.runInContext(
+          `(() => {
+            Object.defineProperty(globalThis, '__attacker_pinned__', {
+              value: 42,
+              writable: false,
+              configurable: false,
+            });
+            try {
+              globalThis.__three_live_scrub_globals__();
+              return false;
+            } catch (e) {
+              return /Failed to scrub non-configurable global/.test(String(e));
+            }
+          })()`,
+          extRealm,
+        );
+        assert(
+          failClosedScrub,
+          'scrubGlobals fails closed (throws) when an untrusted script defines a non-configurable global',
+        );
       }
     }
   }
