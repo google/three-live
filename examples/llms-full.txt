@@ -420,6 +420,9 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
   trunk with root flare, `habit: 'spreading' | 'oval' | 'columnar' | 'conifer' |
   'multi-stem' | 'palm'`, `lean`, `forkHeight`, `crown: {clearHeight?, prune?, clearZones?, leafSize?}`,
   and `userData.asset = {id: 'tree/<habit>', fit: 'contain', anchor: 'bottom'}`.
+  A custom `materials.bark` (for example `{...THREE.ProceduralTexture.wood()}`)
+  keeps the trunk's baked vertex AO automatically; you do not need
+  `vertexColors: true`. Set `bark.userData.vertexAO = false` to turn it off.
 - **`PlantGeometry` / `createPlantPatch(options, materials?)`**: `kind: 'shrub' |
   'grass' | 'fern' | 'groundcover'`, instanced over `radius` or `polygon` with an
   optional `elevationFn(x, z)`.
@@ -2214,7 +2217,10 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         enable real-time Ground-Truth Ambient Occlusion in `three-live`,
         `three-live-full`, and `three-live-webgpu`: Three.js `GTAOPass`
         (normal/depth G-buffer → GTAO → Poisson denoise) on WebGL, and
-        `three/tsl` `ao()` on WebGPU and its WebGL2 fallback. The occlusion is
+        `three/tsl` `depthPass()` → `ao()` → depth-guided `denoise()` on
+        WebGPU and its WebGL2 fallback. Every AO pass refreshes on each
+        `render()` call, so same-tick re-renders (supersampled captures,
+        teleport-and-snapshot) never reuse the previous camera's AO. The occlusion is
         multiplied into the frame right after the scene pass (before contact
         shadows, outlines, and bloom); points, lines, and transparent or
         transmissive materials are excluded so glass doesn't occlude what's

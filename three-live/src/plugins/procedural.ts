@@ -4951,6 +4951,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     'herringbone',
     'hexTile',
     'terrazzo',
+    'bark',
   ];
   // [scale, color, color2, roughness] per preset.
   const PRESET_DEFAULTS: number[][] = [
@@ -4974,6 +4975,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     [8, 0xc2a378, 0x7d654b, 0.52],
     [8, 0xf3f4f6, 0x9aa1ab, 0.28],
     [6, 0xeae5dc, 0x6b7280, 0.24],
+    [12, 0x73695f, 0x2d2722, 0.92],
   ];
   const pHash = (ix: number, iy: number, seed: number): number => {
     let h =
@@ -5047,7 +5049,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   const pByte = (v: number): number =>
     v <= 0 ? 0 : v >= 1 ? 255 : Math.floor(v * 255 + 0.5);
 
-  // Returns [r, g, b, height, roughness, metalness] for one texel.
+  // Returns [r, g, b, height, roughness, metalness, ao?] for one texel.
   const pShade = (
     kind: number,
     N: number,
@@ -5561,6 +5563,89 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0,
       ];
     }
+    if (kind === 20) {
+      // bark: species-neutral braided vertical furrows, fibrous plates, subtle
+      // cross-flakes, and packed cavity AO in orm.R (derived strictly from c & c2).
+      const sb = (o: number) => (seed + o) >>> 0;
+      const f2 = (x: number, y: number, a: number, b: number, o: number) =>
+        pFbm(x, y, a, b, 2, sb(o));
+      const px = S;
+      const py = Math.max(1, Math.floor((S + 3) / 4));
+      const wSlow = f2(u, v, Math.max(1, Math.floor((px + 2) / 3)), py, 1) - 0.5;
+      const wPinch = f2(u, v, px, py * 2, 5) - 0.5;
+      const wJag = f2(u, v, px * 3, py * 6, 9) - 0.5;
+      const sh = wSlow * 1.15 + wJag * 0.34;
+      const phA = u * px + sh + wPinch * 0.68;
+      const phB = u * px + 0.5 + sh - wPinch * 0.62;
+      const wu = u + (sh + wPinch * 0.28) / px;
+      const dA = 0.42 + 0.58 * pSmooth(0.28, 0.68, f2(u, v, px, py, 13));
+      const dB =
+        0.28 + 0.72 * pSmooth(0.32, 0.7, f2(u + 0.5 / px, v + 0.37, px, py, 17));
+      const tA = pTri(phA);
+      const tB = pTri(phB);
+      const ridge =
+        (1 - (1 - pSmooth(0, 0.36, tA)) * dA) *
+        (1 - (1 - pSmooth(0, 0.32, tB)) * dB * 0.9);
+      const dome = pMix(
+        1,
+        0.74 + 0.26 * pSmooth(0, 0.85, Math.min(tA, pMix(1, tB, dB))),
+        ridge,
+      );
+      const spMod = pSmooth(0.38, 0.72, f2(wu, v, px * 2, py * 3, 21));
+      const split =
+        (1 - pSmooth(0, 0.24, pTri(wu * (px * 2) + wJag * 0.6))) *
+        spMod *
+        0.46 *
+        ridge;
+      const fPy = py * 5;
+      const flkV = v * fPy + pVal(phA, v * py, px, py, sb(25)) * 2.9;
+      const flkGate =
+        pSmooth(0.52, 0.84, pVal(phA, v * fPy, px, fPy, sb(29))) * ridge;
+      const flake = (1 - pSmooth(0, 0.13, pTri(flkV))) * flkGate * 0.26;
+      const flkStep = (pVal(phA, flkV, px, fPy, sb(31)) - 0.5) * flkGate;
+      const fiber = pFbm(wu, v, px * 5, py * 6, 3, sb(35));
+      const grit = f2(u, v, px * 9, px * 5, 41);
+      const mottle = f2(
+        u,
+        v,
+        Math.max(1, Math.floor(px / 4)),
+        Math.max(1, Math.floor((py + 1) / 2)),
+        47,
+      );
+      const pTone = pVal(phA, v * (py * 2), px, py * 2, sb(53));
+      const surf = Math.max(0, ridge - split - flake);
+      const colT = pSmooth(0.08, 0.8, surf);
+      const pLum =
+        0.8 +
+        0.34 * (pTone - 0.5) +
+        0.26 * (mottle - 0.5) +
+        0.36 * (fiber - 0.5) +
+        0.2 * (grit - 0.5) +
+        0.18 * dome +
+        0.18 * flkStep;
+      const fLum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
+      const h =
+        0.26 +
+        0.18 * (surf * dome) +
+        0.04 * flkStep +
+        0.03 * (pTone - 0.5) * ridge +
+        0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
+        0.02 * (grit - 0.5);
+      const ro = pMix(
+        Math.min(0.99, rough + 0.06),
+        Math.max(0.05, rough - 0.08),
+        surf * (0.65 + 0.35 * fiber),
+      );
+      return [
+        pMix(c2[0] * fLum, c[0] * pLum, colT),
+        pMix(c2[1] * fLum, c[1] * pLum, colT),
+        pMix(c2[2] * fLum, c[2] * pLum, colT),
+        h,
+        ro,
+        0,
+        0.28 + 0.72 * pSmooth(0, 0.96, surf),
+      ];
+    }
     const n = pFbm(u, v, S, S, 5, seed);
     const patch = pSmooth(0.45, 0.6, n);
     const detail = pFbm(u, v, S * 8, S * 8, 3, (seed + 9) >>> 0);
@@ -5640,7 +5725,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         albedo[o + 1] = pByte(t[1]);
         albedo[o + 2] = pByte(t[2]);
         albedo[o + 3] = 255;
-        orm[o] = 255;
+        orm[o] = t.length > 6 ? pByte(t[6]) : 255;
         orm[o + 1] = pByte(t[4]);
         orm[o + 2] = pByte(t[5]);
         orm[o + 3] = 255;
@@ -5815,6 +5900,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     if (ns > 0) out.normalMap = tex(normal, 'srgb-linear');
     out.roughnessMap = ormTex;
     out.metalnessMap = ormTex;
+    // Share the packed ORM texture as aoMap when the preset encodes cavity AO in R.
+    if (kind === 20) out.aoMap = ormTex;
     if (presetMemo.size >= 64) presetMemo.clear();
     presetMemo.set(memoKey, out);
     return withRepeat({...out}, o.repeat);
@@ -6120,6 +6207,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   // bakes the preset into the mesh's material (tinted by its color unless
   // `color` is given) without overriding maps the author set explicitly.
   const presetWarned = new Set<string>();
+  const PRESET_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'];
   // tslint:disable-next-line:no-any Dynamic Object3D node.
   const materializePreset = (node: any): void => {
     const spec = node?.userData?.xr?.material;
@@ -6169,7 +6257,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       copy.color = new Color(mat._presetTint);
       for (const f of ['_presetKey', '_presetMaps', '_presetOwner'])
         copy[f] = undefined;
-      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+      for (const slot of PRESET_SLOTS) {
         if (mat._presetMaps?.[slot] && copy[slot] === mat._presetMaps[slot])
           copy[slot] = null;
       }
@@ -6184,7 +6272,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           (mat._presetTint === 0xffffff ? undefined : mat._presetTint),
       });
     const owned: Record<string, unknown> = mat._presetMaps || {};
-    for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+    for (const slot of PRESET_SLOTS) {
       if (!mat[slot] || mat[slot] === owned[slot]) {
         mat[slot] = r[slot] ?? null;
         owned[slot] = r[slot] ?? null;

@@ -663,8 +663,9 @@ fn native_kernels_match_pure_js_fallbacks() {
                 return h >>> 0;
             };
             const presetHashes = [];
-            for (const name of ['checkerboard', 'grid', 'wood', 'marble', 'brushedMetal', 'carbonFiber', 'concrete', 'brick', 'fabric', 'leather', 'rust']) {
+            for (const name of ['checkerboard', 'grid', 'wood', 'marble', 'brushedMetal', 'carbonFiber', 'concrete', 'brick', 'fabric', 'leather', 'rust', 'bark']) {
                 const maps = THREE.ProceduralTexture[name]({ size: 16, seed: 7 });
+                if (name === 'bark' && maps.aoMap !== maps.roughnessMap) throw new Error('bark aoMap mismatch');
                 presetHashes.push([
                     fnv(maps.map.image._data),
                     fnv(maps.normalMap.image._data),

@@ -34,7 +34,7 @@ import {
   getAuthorWarnings,
   THREE,
 } from '../src/three-author';
-import {getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
+import {generateUSDA, getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
 
 registerPlugin(framesPlugin);
 registerPlugin(landscapeKitPlugin);
@@ -1178,6 +1178,291 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
   check(
     Array.isArray(bareTT) && Array.isArray(bareCC) && Math.abs(bareCC[0] - bareTT[0]) < 1e-4,
     'Bare foliage:false leaning tree aligns canopyCenter.x with clamped trunkTop.x',
+  );
+}
+
+// 12. General trunk realism: diameter-aware tessellation, C1 flare seam-welded smooth normals,
+//     metric integer-tiled barkUvScale UVs, asymmetric flutes/ridges, neutral grayscale COLOR_0 AO.
+console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & neutral vertex AO');
+{
+  const thin = L.createTree({
+    habit: 'spreading',
+    height: 5,
+    trunkDiameter: 0.2,
+    rootFlare: 1.8,
+    limbs: [],
+    foliage: false,
+    seed: 12,
+    detail: 'medium',
+  });
+  const thick = L.createTree({
+    habit: 'spreading',
+    height: 12,
+    trunkDiameter: 1.2,
+    forkHeight: 0.4,
+    rootFlare: 1.85,
+    gnarl: 0.3,
+    foliage: false,
+    seed: 12,
+    detail: 'medium',
+  });
+  const thinGeo = thin.children.find((c: any) => c.name === 'Trunk').geometry;
+  const thickMesh = thick.children.find((c: any) => c.name === 'Trunk');
+  const thickGeo = thickMesh.geometry;
+  assertValidGeometry(thinGeo, 'thin trunk');
+  assertValidGeometry(thickGeo, 'thick trunk');
+  check(
+    thickGeo.attributes.position.count > thinGeo.attributes.position.count,
+    `Diameter-aware tessellation scales up vertices (thin=${thinGeo.attributes.position.count}, thick=${thickGeo.attributes.position.count})`,
+  );
+
+  // Inspect first trunk ring (y=0, stride = trunkSegs + 1) on thick trunk (1.2m -> trunkSegs=20, circum~3.05m -> uReps=3)
+  const pos = thickGeo.attributes.position.array as Float32Array;
+  const norm = thickGeo.attributes.normal.array as Float32Array;
+  const uv = thickGeo.attributes.uv.array as Float32Array;
+  const col = thickGeo.attributes.color?.array as Float32Array | undefined;
+  let segs = 0;
+  for (let j = 1; j < 40; j++) {
+    if (Math.abs(uv[j * 2 + 1]) > 1e-6) {
+      segs = j - 1;
+      break;
+    }
+  }
+  check(segs >= 16, `1.2m medium trunk uses >=16 radial segments (got ${segs})`);
+  const uMax = uv[segs * 2];
+  check(
+    uMax >= 3 && Math.abs(uMax - Math.round(uMax)) < 1e-5,
+    `1.2m trunk uses seamless integer metric uReps >= 3 (got ${uMax})`,
+  );
+  // Seam wrap position, normal, and vertex color welded identically on ALL rings (incl. twisted upper rings)
+  const stride = segs + 1;
+  let maxSeamPos = 0, maxSeamNorm = 0, maxSeamCol = 0;
+  for (let r = 0; r <= 12; r++) {
+    const i0 = r * stride * 3, iS = (r * stride + segs) * 3;
+    if (iS + 2 >= pos.length) break;
+    maxSeamPos = Math.max(maxSeamPos, Math.hypot(pos[i0] - pos[iS], pos[i0 + 1] - pos[iS + 1], pos[i0 + 2] - pos[iS + 2]));
+    maxSeamNorm = Math.max(maxSeamNorm, Math.hypot(norm[i0] - norm[iS], norm[i0 + 1] - norm[iS + 1], norm[i0 + 2] - norm[iS + 2]));
+    if (col) maxSeamCol = Math.max(maxSeamCol, Math.abs(col[i0] - col[iS]));
+  }
+  check(
+    maxSeamPos < 1e-5 && maxSeamNorm < 1e-5 && maxSeamCol < 1e-6,
+    `Trunk wrap seam welded across all rings (pos=${maxSeamPos}, norm=${maxSeamNorm}, col=${maxSeamCol})`,
+  );
+
+  // Area-weighted smooth normals on flared lower rings tilt upward (+Y > 0.08) instead of flat horizontal radial (ny≈0)
+  let sumFlareNy = 0;
+  for (let j = 0; j < segs; j++) sumFlareNy += norm[j * 3 + 1];
+  const avgFlareNy = sumFlareNy / segs;
+  check(avgFlareNy > 0.08, `Flared trunk base normals tilt upward (avgNy=${avgFlareNy.toFixed(3)})`);
+
+  // Ring 1 clustered tighter near root flare than uniform 1/steps spacing (ring average) & never folds below y=0
+  const ringAvgY = (r: number) => {
+    let s = 0;
+    for (let j = 0; j < segs; j++) s += pos[(r * stride + j) * 3 + 1];
+    return s / segs;
+  };
+  const yRing1 = ringAvgY(1);
+  const yRing2 = ringAvgY(2);
+  check(yRing1 > 0 && yRing2 - yRing1 > yRing1 * 1.02, `Flare rings cluster tighter near base (y1=${yRing1.toFixed(3)}, dy2=${(yRing2 - yRing1).toFixed(3)})`);
+
+  // Ground-damped flare rings never dip below y=0 or invert normals on gnarled/leaning hero trunks
+  for (const cfg of [
+    {height: 12, trunkDiameter: 1.2, rootFlare: 1.85, gnarl: 0.4, lean: 0, detail: 'high' as const, seed: 12},
+    {height: 8, trunkDiameter: 0.9, rootFlare: 2.2, gnarl: 0.5, lean: [1.8, -1.1] as [number, number], detail: 'high' as const, seed: 7},
+    {height: 10, trunkDiameter: 2.0, rootFlare: 2.5, gnarl: 0.4, lean: [1.2, 0.8] as [number, number], detail: 'medium' as const, seed: 3},
+  ]) {
+    const t = L.createTree({habit: 'spreading', ...cfg, foliage: false});
+    const tg = t.children.find((c: any) => c.name === 'Trunk').geometry;
+    const tp = tg.attributes.position.array as Float32Array;
+    const tn = tg.attributes.normal.array as Float32Array;
+    const tu = tg.attributes.uv.array as Float32Array;
+    let tSegs = 0;
+    while (tSegs + 1 < tp.length / 3 && tu[(tSegs + 1) * 2] > tu[tSegs * 2]) tSegs++;
+    const tSt = tSegs + 1;
+    let minY = Infinity, minR1Y = Infinity, minRadDot = Infinity;
+    for (let i = 0; i < tp.length; i += 3) if (tp[i + 1] < minY) minY = tp[i + 1];
+    for (let j = 0; j < tSegs; j++) {
+      const y1 = tp[(tSt + j) * 3 + 1];
+      if (y1 < minR1Y) minR1Y = y1;
+      // Ring 0 centered at (0, 0, 0): radial outward dot must stay positive
+      const rx = tp[j * 3], rz = tp[j * 3 + 2];
+      const rl = Math.hypot(rx, rz) || 1;
+      const d = (rx * tn[j * 3] + rz * tn[j * 3 + 2]) / rl;
+      if (d < minRadDot) minRadDot = d;
+    }
+    check(
+      minY >= -1e-6 && minR1Y > 0.01 && minRadDot > 0.1,
+      `Grounded flare stays >=0 with outward normals (d=${cfg.trunkDiameter}, minY=${minY.toFixed(4)}, r1Y=${minR1Y.toFixed(3)}, radDot=${minRadDot.toFixed(3)})`,
+    );
+  }
+
+  // Multi-harmonic flutes create asymmetric radii (not pure 5-fold symmetry at 2*pi/5)
+  const r0 = Math.hypot(pos[0], pos[2]);
+  const rStep = Math.hypot(pos[Math.round(segs / 5) * 3], pos[Math.round(segs / 5) * 3 + 2]);
+  check(Math.abs(r0 - rStep) > 0.01, `Multi-harmonic flare breaks robotic 5-fold symmetry (|r0-r1|=${Math.abs(r0 - rStep).toFixed(4)})`);
+
+  // Custom barkUvScale increases uReps proportionally and clamps invalid/extreme inputs cleanly
+  const fineUv = L.createTree({
+    habit: 'spreading',
+    height: 12,
+    trunkDiameter: 1.2,
+    barkUvScale: 0.45,
+    foliage: false,
+    seed: 12,
+    detail: 'medium',
+  });
+  const fineUvArr = fineUv.children.find((c: any) => c.name === 'Trunk').geometry.attributes.uv.array as Float32Array;
+  const fineUMax = fineUvArr[segs * 2];
+  check(
+    fineUMax > uMax && Math.abs(fineUMax - Math.round(fineUMax)) < 1e-5,
+    `Smaller barkUvScale increases integer uReps (${uMax} -> ${fineUMax})`,
+  );
+  for (const badScale of [0, -1, NaN, Infinity, 100]) {
+    const bt = L.createTree({habit: 'spreading', height: 8, trunkDiameter: 0.8, barkUvScale: badScale, foliage: false, seed: 2, detail: 'low'});
+    const buv = bt.children.find((c: any) => c.name === 'Trunk').geometry.attributes.uv.array as Float32Array;
+    check(Number.isFinite(buv[0]) && Number.isFinite(buv[10]), `barkUvScale=${badScale} clamps cleanly without NaN/Inf`);
+  }
+
+  // Neutral grayscale vertex-color AO (COLOR_0): darker at base than mid-trunk, R===G===B in [0.48, 1]
+  check(Boolean(col && col.length === pos.length), 'Trunk emits vertex-color AO (color attribute)');
+  check(thickMesh.material?.vertexColors === true, 'createTree default bark material enables vertexColors');
+  let neutralOk = true;
+  let baseAoSum = 0;
+  let midAoSum = 0;
+  const midRing = 7 * stride;
+  for (let i = 0; i < pos.length; i += 3) {
+    const r = col![i], g = col![i + 1], b = col![i + 2];
+    if (Math.abs(r - g) > 1e-6 || Math.abs(g - b) > 1e-6 || r < 0.4799 || r > 1.0001) {
+      neutralOk = false;
+      break;
+    }
+  }
+  for (let j = 0; j < segs; j++) {
+    baseAoSum += col![j * 3];
+    midAoSum += col![(midRing + j) * 3];
+  }
+  check(neutralOk, 'Trunk vertex-color AO is strictly neutral grayscale in [0.48, 1]');
+  check(
+    baseAoSum / segs < 0.65 && midAoSum / segs > 0.9,
+    `Basal AO darkens ground contact cleanly (base=${(baseAoSum / segs).toFixed(3)}, mid=${(midAoSum / segs).toFixed(3)})`,
+  );
+
+  // Baked TreeGeometry forwards COLOR_0 on bark and fills 1.0 on ALL foliage vertices; non-tree geometries stay color-free
+  const bakedTree = new L.TreeGeometry({habit: 'oval', seed: 4, detail: 'low'});
+  const bCol = bakedTree.attributes.color?.array as Float32Array | undefined;
+  const bIdx = bakedTree.index.array;
+  const folGrp = bakedTree.groups.find((g: any) => g.materialIndex === 1);
+  let allFolOne = Boolean(folGrp && bCol);
+  if (folGrp && bCol) {
+    for (let k = folGrp.start; k < folGrp.start + folGrp.count; k++) {
+      const vi = bIdx[k] * 3;
+      if (bCol[vi] !== 1 || bCol[vi + 1] !== 1 || bCol[vi + 2] !== 1) { allFolOne = false; break; }
+    }
+  }
+  check(
+    Boolean(bCol && bCol.length === bakedTree.attributes.position.array.length && bCol[0] < 0.7 && allFolOne),
+    'Baked TreeGeometry carries bark AO and leaves all foliage vertices at 1.0',
+  );
+  const bakedMats = L.materials(bakedTree);
+  const hexMats = L.materials(bakedTree, {bark: 0x554433, foliage: 0x336633});
+  const optOutMats = L.materials(bakedTree, {bark: {color: 0x554433, vertexColors: false}});
+  const nullArrMats = L.materials(bakedTree, [null, 0x00ff00]);
+  check(
+    bakedMats[0]?.vertexColors === true &&
+      !bakedMats[1]?.vertexColors &&
+      hexMats[0]?.vertexColors === true &&
+      !hexMats[1]?.vertexColors &&
+      optOutMats[0]?.vertexColors === false &&
+      nullArrMats[0]?.color?.getHex?.() === 0x6c5846 &&
+      nullArrMats[0]?.vertexColors === true,
+    'materials() enables vertexColors on bark fallback & overrides, honors opt-out, and preserves array null fallback',
+  );
+  for (const [label, g] of [
+    ['FenceGeometry', new L.FenceGeometry({path: [[0, 0, 0], [2, 0, 0]], detail: 'low'})],
+    ['PlantGeometry', new L.PlantGeometry({kind: 'shrub', detail: 'low'})],
+    ['TerrainGeometry', new L.TerrainGeometry({width: 4, depth: 4, detail: 'low'})],
+    ['RetainingWallGeometry', new L.RetainingWallGeometry({path: [[0, 0, 0], [2, 0, 0]], detail: 'low'})],
+    ['PathGeometry', new L.PathGeometry({path: [[0, 0, 0], [2, 0, 0]], detail: 'low'})],
+  ] as const) {
+    check(!g.attributes.color, `${label} emits no extra color attribute`);
+  }
+}
+
+// 13. Custom textured bark keeps COLOR_0 vertex AO automatically (Web/Rust/Android via
+//     glTF COLOR_0 × baseColorTexture; iOS via USD primvars:displayOcclusion → occlusion),
+//     and procedural texture images are stored as GLB bufferViews (no data: URIs).
+{
+  const px = new Uint8Array(8 * 8 * 4);
+  for (let i = 0; i < 64; i++) {
+    px[i * 4] = 90 + (i % 7) * 9;
+    px[i * 4 + 1] = 70 + (i % 5) * 7;
+    px[i * 4 + 2] = 50;
+    px[i * 4 + 3] = 255;
+  }
+  const barkTex = new T.DataTexture(px, 8, 8);
+  barkTex.needsUpdate = true;
+  const texturedBark = new T.MeshStandardMaterial({map: barkTex, roughness: 0.9, name: 'TexturedBark'});
+  const t1 = L.createTree({habit: 'oval', height: 6, foliage: false, seed: 11, detail: 'low'}, {bark: texturedBark});
+  const t2 = L.createTree({habit: 'oval', height: 5, foliage: false, seed: 12, detail: 'low'}, {bark: texturedBark});
+  // tslint:disable-next-line:no-any
+  const trunkOf = (g: any) => g.getObjectByName('Trunk');
+  const m1 = trunkOf(t1)?.material;
+  const m2 = trunkOf(t2)?.material;
+  check(m1?.vertexColors === true && m1?.map === barkTex, 'createTree textured custom bark gets a vertexColors clone keeping map');
+  check(m1 === m2 && m1 !== texturedBark, 'Bark AO clone is shared across trees and leaves the caller material untouched');
+  check(texturedBark.vertexColors !== true && m1?.name === 'TexturedBark', 'Caller bark keeps vertexColors=false; clone keeps material name');
+
+  const optOut = new T.MeshStandardMaterial({map: barkTex});
+  optOut.userData.vertexAO = false;
+  const t3 = L.createTree({habit: 'oval', foliage: false, seed: 13, detail: 'low'}, {bark: optOut});
+  check(trunkOf(t3)?.material === optOut, 'userData.vertexAO=false opts out of the bark AO clone');
+  const vcBark = new T.MeshStandardMaterial({color: 0x664422, vertexColors: true});
+  const t4 = L.createTree({habit: 'oval', foliage: false, seed: 14, detail: 'low'}, {bark: vcBark});
+  check(trunkOf(t4)?.material === vcBark, 'Bark materials already using vertexColors are used as-is');
+
+  const tScene = new T.Scene();
+  tScene.add(t1);
+  const tGlb = sceneToGLB(tScene);
+  const tParsed = parseGLB(tGlb);
+  // tslint:disable-next-line:no-any
+  const tj = tParsed.gltf as any;
+  const trunkNode = tj.nodes.find((n: any) => n.name === 'Trunk' && n.mesh !== undefined);
+  const trunkPrim = trunkNode ? tj.meshes[trunkNode.mesh].primitives[0] : undefined;
+  check(trunkPrim?.attributes?.COLOR_0 !== undefined, 'Exported textured Trunk primitive carries COLOR_0 vertex AO');
+  check(
+    tj.materials?.[trunkPrim?.material]?.pbrMetallicRoughness?.baseColorTexture !== undefined,
+    'Exported textured Trunk keeps baseColorTexture alongside COLOR_0',
+  );
+  const imgs = tj.images ?? [];
+  check(
+    imgs.length > 0 &&
+      imgs.every((im: any) => im.uri === undefined && typeof im.bufferView === 'number' && im.mimeType === 'image/png'),
+    'GLB images are stored as BIN bufferViews with mimeType (no data: URIs)',
+    JSON.stringify(imgs),
+  );
+  const ibv = imgs[0] ? tj.bufferViews[imgs[0].bufferView] : undefined;
+  const sig = ibv && tParsed.bin
+    ? Array.from(new Uint8Array(tParsed.bin, ibv.byteOffset ?? 0, 4))
+    : [];
+  check(
+    sig.join(',') === '137,80,78,71' && (ibv?.byteOffset ?? 0) % 4 === 0,
+    'Image bufferView is 4-byte aligned and holds PNG bytes',
+    sig.join(','),
+  );
+
+  const usda = generateUSDA(tScene);
+  check(/float\[\] primvars:displayOcclusion = \[/.test(usda), 'USDA textured bark emits primvars:displayOcclusion');
+  check(
+    /float inputs:occlusion\.connect = <[^>]*VertexOcclusionReader\.outputs:result>/.test(usda) &&
+      /varname = "displayOcclusion"/.test(usda),
+    'USDA textured bark wires displayOcclusion into UsdPreviewSurface occlusion',
+  );
+  const plainScene = new T.Scene();
+  plainScene.add(L.createTree({habit: 'oval', foliage: false, seed: 11, detail: 'low'}));
+  const plainUsda = generateUSDA(plainScene);
+  check(
+    !/displayOcclusion/.test(plainUsda) && /DisplayColorReader/.test(plainUsda),
+    'Untextured default bark keeps displayColor diffuse path (no displayOcclusion)',
   );
 }
 
