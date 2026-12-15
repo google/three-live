@@ -1924,6 +1924,25 @@
       }
     },
     {
+      "id": "bundle:three-live-postprocessing.min.js",
+      "category": "bundle",
+      "name": "three-live-postprocessing.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/postprocessing_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-pathtracer.min.js",
       "category": "bundle",
       "name": "three-live-pathtracer.min.js",

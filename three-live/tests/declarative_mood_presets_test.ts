@@ -21,9 +21,13 @@ import {
   parseMoodPreset,
 } from '../src/daylight';
 import {parseGLB} from '../src/glb-utils';
+import {installLightingRuntime} from '../src/lighting-runtime';
+import {getSharedRegistry} from '../src/plugin';
 import {sceneToGLB} from '../src/three-convert';
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
+
+installLightingRuntime();
 
 let passed = 0;
 let failed = 0;
@@ -274,6 +278,122 @@ async function run(): Promise<void> {
       'ThreeLiveElement.observedAttributes includes "mood"',
     );
     view.dispose();
+
+    // 4. Lean viewer graceful no-op before lighting plugin loads + late-load activation after loadGLB
+    const reg = getSharedRegistry();
+    const savedHost = reg.lightingRuntimeHost;
+    delete reg.lightingRuntimeHost;
+    try {
+      const leanView = new ThreeJsView(makeMockHost(), makeMockCanvas(), {
+        autoStart: false,
+      } as any);
+      const fakeEnv = new THREE.Texture();
+      (leanView as any).scene.environment = fakeEnv;
+      (leanView as any).defaultEnvTarget = {texture: fakeEnv, dispose: () => {}};
+      await leanView.loadGLBData(glb);
+
+      // Static numeric exposure continues to work with zero lighting plugin
+      leanView.setExposure(1.4);
+      assert(
+        Math.abs(leanView.getExposure() - 1.4) < 1e-5 &&
+          !leanView.isAdaptiveExposureEnabled(),
+        'lean viewer supports static numeric exposure without three-live/lighting',
+      );
+
+      // Mood, time-of-day, and exposure="auto" safely store pending state & no-op without throwing
+      leanView.setExposure('auto');
+      leanView.setMood('dusk');
+      assert(
+        leanView.getMood() === 'dusk' &&
+          leanView.getTimeOfDay() === null &&
+          !leanView.isAdaptiveExposureEnabled(),
+        'lean viewer safely stores pending mood & auto-exposure without throwing when lighting plugin is absent',
+      );
+
+      // Verify idle viewer wakes up automatically when lighting plugin loads late
+      (leanView as any).renderDirty = false;
+      assert(
+        (leanView as any).renderDirty === false,
+        'idle lean viewer starts clean before late-load wakeup',
+      );
+
+      // Late-load lighting runtime AFTER construction and AFTER model load
+      installLightingRuntime();
+      assert(
+        (leanView as any).renderDirty === true,
+        'installLightingRuntime() automatically wakes idle ThreeJsView instances',
+      );
+      leanView.render();
+      assert(
+        leanView.isAdaptiveExposureEnabled(),
+        'late-loaded three-live/lighting activates pending exposure="auto"',
+      );
+      assert(
+        leanView.getAvailableMoods().includes('cozy') &&
+          leanView.getTimeOfDay() !== null &&
+          Math.abs(leanView.getTimeOfDay()! - 18.4) < 1e-4,
+        'late-loaded three-live/lighting parses scene moods and activates pending mood="dusk"',
+      );
+      assert(
+        (leanView as any).daylightHemi?.intensity === 0,
+        'late-loaded three-live/lighting applies bounceOff: true from scene dusk mood',
+      );
+      leanView.dispose();
+
+      // 5. Pending mood + time-of-day state edge cases across late-load
+      // (a) setTimeOfDay('noon') -> setMood(null) -> late-load stays off
+      delete reg.lightingRuntimeHost;
+      const caseA = new ThreeJsView(makeMockHost(), makeMockCanvas(), {
+        autoStart: false,
+      } as any);
+      caseA.setTimeOfDay('noon');
+      caseA.setMood(null);
+      installLightingRuntime();
+      caseA.render();
+      assert(
+        caseA.getMood() === null && caseA.getTimeOfDay() === null,
+        'late-load case (a): setTimeOfDay("noon") -> setMood(null) stays off',
+      );
+      caseA.dispose();
+
+      // (b) mood="off" + time-of-day="noon" keeps noon
+      delete reg.lightingRuntimeHost;
+      const caseB = new ThreeJsView(makeMockHost(), makeMockCanvas(), {
+        autoStart: false,
+        mood: 'off',
+        timeOfDay: 'noon',
+      } as any);
+      installLightingRuntime();
+      caseB.render();
+      assert(
+        caseB.getMood() === null && caseB.getTimeOfDay() === 12,
+        `late-load case (b): mood="off" + time-of-day="noon" keeps noon (got mood=${caseB.getMood()}, tod=${caseB.getTimeOfDay()})`,
+      );
+      caseB.dispose();
+
+      // (c) setMood('dusk') -> setTimeOfDay('noon') -> late-load keeps dusk colors + noon time
+      delete reg.lightingRuntimeHost;
+      const caseC = new ThreeJsView(makeMockHost(), makeMockCanvas(), {
+        autoStart: false,
+      } as any);
+      await caseC.loadGLBData(glb);
+      caseC.setMood('dusk');
+      caseC.setTimeOfDay('noon');
+      installLightingRuntime();
+      caseC.render();
+      const presetC = caseC.getActiveMoodPreset();
+      assert(
+        caseC.getMood() === 'dusk' &&
+          caseC.getTimeOfDay() === 12 &&
+          presetC !== null &&
+          presetC.timeOfDay === undefined &&
+          presetC.bounceOff === true,
+        `late-load case (c): setMood("dusk") -> setTimeOfDay("noon") keeps dusk colors + noon time (tod=${caseC.getTimeOfDay()}, presetTod=${presetC?.timeOfDay})`,
+      );
+      caseC.dispose();
+    } finally {
+      reg.lightingRuntimeHost = savedHost;
+    }
   }
 
   console.log(`=== Declarative Mood Presets tests: ${passed} passed, ${failed} failed ===`);

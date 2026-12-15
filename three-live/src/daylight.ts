@@ -22,7 +22,22 @@
  * and iOS/visionOS RealityKit.
  */
 
+import {
+  evaluateMaterialEnvIntensity,
+  isReflectiveClearcoatGlass,
+  parseDaylightLampsMode,
+  parseSunAzimuth,
+  type DaylightLampsMode,
+} from './constants';
 import type {LightingRole, LightingTraitOptions} from './xr-trait-schema';
+
+export {
+  evaluateMaterialEnvIntensity,
+  isReflectiveClearcoatGlass,
+  parseDaylightLampsMode,
+  parseSunAzimuth,
+  type DaylightLampsMode,
+};
 
 function normalizeRawLightingRole(raw: unknown): LightingRole | null {
   if (typeof raw !== 'string') return null;
@@ -124,9 +139,6 @@ export function parseRawLightingFromXR(
     ...(targetMesh ? {targetMesh} : {}),
   };
 }
-
-/** Host mode for automatic dusk/daylight lamp switching. */
-export type DaylightLampsMode = 'auto' | 'all-punctual' | 'on' | 'off';
 
 /** Named presets accepted by `time-of-day` and `mood` attributes. */
 export const TIME_OF_DAY_PRESETS: Readonly<Record<string, number>> = {
@@ -299,23 +311,6 @@ export function parseTimeOfDay(raw: unknown): number | null {
   const n = Number(s);
   if (!Number.isFinite(n)) return null;
   return ((n % 24) + 24) % 24;
-}
-
-/** Parses `sun-azimuth` into `[0, 360)` degrees (default `145`). */
-export function parseSunAzimuth(raw: unknown, fallback = 145): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return ((n % 360) + 360) % 360;
-}
-
-/** Parses `daylight-lamps` mode (`auto | all-punctual | on | off`, default `'auto'`). */
-export function parseDaylightLampsMode(raw: unknown): DaylightLampsMode {
-  if (typeof raw !== 'string') return 'auto';
-  const s = raw.trim().toLowerCase();
-  if (s === 'all-punctual' || s === 'on' || s === 'off' || s === 'auto') {
-    return s;
-  }
-  return 'auto';
 }
 
 function srgbToLinear(c: number): number {
@@ -791,70 +786,4 @@ export function evaluateSkyDomeColor(
     base[1] + state.sunColor[1] * boost,
     base[2] + state.sunColor[2] * boost,
   ];
-}
-
-/**
- * Returns true for glossy transparent architectural glazing (`transparent`,
- * `clearcoat >= 0.5`, `roughness <= 0.15`), excluding matte/frosted glass.
- * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
- */
-export function isReflectiveClearcoatGlass(
-  transparent: boolean,
-  clearcoat: number,
-  roughness: number,
-): boolean {
-  return (
-    transparent &&
-    Number.isFinite(clearcoat) &&
-    clearcoat >= 0.5 &&
-    Number.isFinite(roughness) &&
-    roughness <= 0.15
-  );
-}
-
-/**
- * Evaluates whether a PBR material should receive an independent per-material
- * PMREM `envMap` intensity (decoupled from `scene.environmentIntensity`), and
- * returns the target `envMapIntensity` or `null` to inherit scene ambient IBL.
- *
- * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
- */
-export function evaluateMaterialEnvIntensity(
-  transparent: boolean,
-  metallic: number,
-  roughness: number,
-  clearcoat: number,
-  origEnv: number,
-  explicitEnv: number | null,
-  dielecEnv: number | null,
-  daylightAmbient: number | null,
-  glassEnvAttenuation = 1,
-): number | null {
-  const dl =
-    daylightAmbient !== null && Number.isFinite(daylightAmbient)
-      ? Math.max(0, Math.min(5, daylightAmbient))
-      : null;
-  const glassAtten = Number.isFinite(glassEnvAttenuation)
-    ? Math.max(0, Math.min(2, glassEnvAttenuation))
-    : 1;
-  if (explicitEnv !== null && Number.isFinite(explicitEnv)) {
-    const base = explicitEnv > 0 ? explicitEnv : 0;
-    return dl !== null ? base * dl * glassAtten : base;
-  }
-  const orig = Number.isFinite(origEnv) ? Math.max(0, origEnv) : 1;
-  const cc = Number.isFinite(clearcoat) ? clamp01(clearcoat) : 0;
-  const isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness);
-  if (dl !== null) {
-    return isGlass ? orig * (1 + 0.35 * cc) * dl * glassAtten : null;
-  }
-  if (dielecEnv !== null && Number.isFinite(dielecEnv)) {
-    const metal = Number.isFinite(metallic) ? clamp01(metallic) : 0;
-    if (!transparent && metal > 0.1) {
-      return orig * (dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65));
-    }
-    if (isGlass) {
-      return orig * Math.max(dielecEnv, 1 + 0.35 * cc);
-    }
-  }
-  return null;
 }

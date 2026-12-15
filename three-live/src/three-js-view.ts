@@ -37,6 +37,7 @@ import {
   DirectionalLight as _T_DirectionalLight,
   DoubleSide as _T_DoubleSide,
   EquirectangularReflectionMapping as _T_EquirectangularReflectionMapping,
+  FramebufferTexture as _T_FramebufferTexture,
   FrontSide as _T_FrontSide,
   Group as _T_Group,
   HemisphereLight as _T_HemisphereLight,
@@ -62,6 +63,7 @@ import {
   PerspectiveCamera as _T_PerspectiveCamera,
   PointLight as _T_PointLight,
   Plane as _T_Plane,
+  PlaneGeometry as _T_PlaneGeometry,
   PropertyBinding as _T_PropertyBinding,
   Quaternion as _T_Quaternion,
   Raycaster as _T_Raycaster,
@@ -70,12 +72,14 @@ import {
   SRGBColorSpace as _T_SRGBColorSpace,
   Scene as _T_Scene,
   ShaderMaterial as _T_ShaderMaterial,
+  SkinnedMesh as _T_SkinnedMesh,
   Sphere as _T_Sphere,
   SphereGeometry as _T_SphereGeometry,
   Texture as _T_Texture,
   TextureLoader as _T_TextureLoader,
   Vector2 as _T_Vector2,
   Vector3 as _T_Vector3,
+  Vector4 as _T_Vector4,
   VideoTexture as _T_VideoTexture,
   WebGLRenderTarget as _T_WebGLRenderTarget,
   WebGLRenderer as _T_WebGLRenderer,
@@ -151,28 +155,15 @@ import {
 import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
 import {parseSurfaceString} from './hotspots';
 import {parseGLBDataWithLoader} from './gltf-structured';
+import type {AdaptiveExposureConfig} from './adaptive-exposure';
 import {
-  AdaptiveExposureController,
-  parseExposureValue,
-  type AdaptiveExposureConfig,
-} from './adaptive-exposure';
-import {
-  evaluateDaylightState,
-  evaluateLampFactor,
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
-  parseMoodCatalog,
-  parseMoodPreset,
-  parseRawLightingFromXR,
-  parseRawLightingTrait,
+  parseExposureValue,
   parseSunAzimuth,
-  parseTimeOfDay,
-  TIME_OF_DAY_PRESETS,
   type DaylightLampsMode,
-  type MoodCatalog,
-  type MoodPreset,
-  type MoodPresetInput,
-} from './daylight';
+} from './constants';
+import type {MoodPreset, MoodPresetInput} from './daylight';
 import {parseExtraVec3} from './extra-model';
 import {
   decodeBufferAttributeToFloat32,
@@ -210,12 +201,13 @@ import {
   getSharedRegistry,
   getRegisteredPlugins,
   registerPlugin,
+  type LightingRuntimeHost,
   type PlanarMirrorControllerLike,
+  type PostProcessingControllerLike,
   type ThreeLivePlugin,
 } from './plugin';
 import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
-import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {
   srgbImageToLinearHalfTexture,
@@ -232,31 +224,55 @@ import type {
 } from './xr-trait-schema';
 
 // Already-imported THREE constructors & helpers passed to opt-in registry hosts
-// so XR / spatial / sim / mirrors bundles never duplicate `three` or `glb-utils`.
+// so XR / spatial / sim / mirrors / lighting / postprocessing / interactivity
+// bundles never duplicate `three` or `glb-utils`.
 const HOST_THREE = {
   Group: _T_Group,
+  Scene: _T_Scene,
   BufferGeometry: _T_BufferGeometry,
   BufferAttribute: _T_BufferAttribute,
+  PlaneGeometry: _T_PlaneGeometry,
+  SphereGeometry: _T_SphereGeometry,
   MeshStandardMaterial: _T_MeshStandardMaterial,
   Mesh: _T_Mesh,
   InstancedMesh: _T_InstancedMesh,
+  SkinnedMesh: _T_SkinnedMesh,
   CanvasTexture: _T_CanvasTexture,
+  FramebufferTexture: _T_FramebufferTexture,
   DoubleSide: _T_DoubleSide,
   FrontSide: _T_FrontSide,
+  BackSide: _T_BackSide,
   SRGBColorSpace: _T_SRGBColorSpace,
+  NoColorSpace: '',
   LinearFilter: _T_LinearFilter,
   LinearMipmapLinearFilter: 1008,
+  ClampToEdgeWrapping: 1001,
+  NoBlending: 0,
+  CustomBlending: 5,
+  AddEquation: 100,
+  OneFactor: 201,
+  OneMinusSrcAlphaFactor: 205,
+  LessEqualDepth: 3,
+  NoToneMapping: _T_NoToneMapping,
   PerspectiveCamera: _T_PerspectiveCamera,
+  OrthographicCamera: _T_OrthographicCamera,
   DirectionalLight: _T_DirectionalLight,
+  HemisphereLight: _T_HemisphereLight,
   Light: _T_Light,
+  Vector2: _T_Vector2,
   Vector3: _T_Vector3,
+  Vector4: _T_Vector4,
+  Quaternion: _T_Quaternion,
   Color: _T_Color,
   Matrix4: _T_Matrix4,
+  PropertyBinding: _T_PropertyBinding,
   ShaderMaterial: _T_ShaderMaterial,
   WebGLRenderTarget: _T_WebGLRenderTarget,
   HalfFloatType: 1016,
   UnsignedByteType: 1009,
   isMeshCutAway,
+  computeDirectionalShadowNormalBias,
+  resolveShadowFilterConfig,
 };
 
 function matsDiffer(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
@@ -909,21 +925,16 @@ export class ThreeJsView implements WebSceneRenderer {
   private studioKeyLight: THREE.DirectionalLight;
   private studioFillLight: THREE.DirectionalLight;
   private shadowMapsMode: ShadowMapsMode = 'auto';
-  private daylightGroup: THREE.Group;
-  private daylightSun: THREE.DirectionalLight;
-  private daylightHemi: THREE.HemisphereLight;
-  private daylightSkyDome: THREE.Mesh | null = null;
-  private daylightSkyMat: THREE.ShaderMaterial | null = null;
-  private daylightEnvTarget: THREE.WebGLRenderTarget | null = null;
-  private daylightPmremTimer: ReturnType<typeof setTimeout> | null = null;
-  private daylightBgColor = new THREE.Color();
+  private lightingHostBound: LightingRuntimeHost | null = null;
+  // tslint:disable-next-line:no-any
+  private lightingBridge: any = null;
+  private viewerWaker: (() => void) | null = null;
   private hasSceneLights = false;
   private timeOfDay: number | null = null;
+  private timeOfDayRaw: string | number | null = null;
   private sunAzimuth = 145;
   private daylightLamps: DaylightLampsMode = 'auto';
-  private sceneMoods: MoodCatalog = {};
   private activeMoodRaw: string | number | MoodPresetInput | null = null;
-  private activeMoodPreset: MoodPreset | null = null;
   private activeMoodExposure: number | null = null;
   private dlEnvScale: number | null = null;
   private dlGlassAtten = 1;
@@ -955,10 +966,8 @@ export class ThreeJsView implements WebSceneRenderer {
       durationSec: number;
       easing: string;
       running: boolean;
-      targetNodeMasks: Array<readonly [number, number]>;
     }
   >();
-  private clipNodeMaskCache = new WeakMap<THREE.AnimationClip, Array<readonly [number, number]>>();
   private sceneModel: SceneGraphModel | null = null;
   private sceneModelMeshArr: THREE.Mesh[] | null = null;
   private activeVideoCount = 0;
@@ -1092,13 +1101,8 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // Appearance state
   private exposure = 1.0;
-  public adaptiveExposure = new AdaptiveExposureController();
-  private meterTarget: THREE.WebGLRenderTarget | null = null;
-  private meterPixels = new Uint8Array(16 * 16 * 4);
-  private meterPbos: [WebGLBuffer, WebGLBuffer] | null = null;
-  private meterFences: [WebGLSync | null, WebGLSync | null] = [null, null];
-  private meterPboIndex = 0;
-  private lastMeterTimeMs = 0;
+  private exposureModeRaw: number | 'auto' = 1.0;
+  private adaptiveExposureCfg: AdaptiveExposureConfig = {};
   private toneMappingMode: ToneMappingMode = 'neutral';
   private shadowIntensity = 0;
   private shadowSoftness = 1;
@@ -1112,7 +1116,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private clippingActive = false;
   private readonly compressionLoaders = new CompressionLoaderManager();
   private readonly contactShadow = new StudioContactShadow();
-  private readonly postProcessing = new ThreePostProcessingController();
+  private postProcessing: PostProcessingControllerLike | null = null;
   private overrideSectionPlane: {
     normal: readonly [number, number, number];
     constant: number;
@@ -1199,30 +1203,19 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.maxDpr =
       typeof opts.maxDpr === 'number' && opts.maxDpr > 0 ? opts.maxDpr : 2;
-    this.adaptiveExposure.configure({
+    this.adaptiveExposureCfg = {
       min: opts.exposureMin,
       max: opts.exposureMax,
       speed: opts.exposureSpeed,
-    });
+    };
     const parsedExposure = parseExposureValue(opts.exposure, 1.0);
-    this.adaptiveExposure.setMode(parsedExposure);
-    this.exposure = this.adaptiveExposure.currentExposure;
-    this.timeOfDay = parseTimeOfDay(opts.timeOfDay);
+    this.exposureModeRaw = parsedExposure;
+    this.exposure = parsedExposure === 'auto' ? 1.0 : parsedExposure;
+    this.timeOfDayRaw = opts.timeOfDay ?? null;
     this.sunAzimuth = parseSunAzimuth(opts.sunAzimuth, 145);
     this.daylightLamps = parseDaylightLampsMode(opts.daylightLamps);
     if (opts.mood !== undefined && opts.mood !== null) {
       this.activeMoodRaw = opts.mood as string | number | MoodPresetInput;
-      this.activeMoodPreset = parseMoodPreset(this.activeMoodRaw, this.sceneMoods);
-      if (this.activeMoodPreset) {
-        if (
-          this.activeMoodPreset.timeOfDay !== undefined &&
-          this.activeMoodPreset.timeOfDay !== null
-        ) {
-          this.timeOfDay = this.activeMoodPreset.timeOfDay;
-        } else if (this.timeOfDay === null) {
-          this.timeOfDay = 12;
-        }
-      }
     }
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
@@ -1379,27 +1372,9 @@ export class ThreeJsView implements WebSceneRenderer {
     );
     this.scene.add(this.studioLights);
 
-    // Physical time-of-day rig (hidden unless `time-of-day` != 'off')
-    this.daylightGroup = new THREE.Group();
-    this.daylightGroup.name = '__three_live_daylight__';
-    this.daylightGroup.visible = false;
-    this.daylightHemi = new THREE.HemisphereLight(0x88b8ff, 0x444444, 0.9);
-    this.daylightSun = new THREE.DirectionalLight(0xffffff, 2.5);
-    this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
-    this.daylightSun.shadow.mapSize.set(1024, 1024);
-    this.daylightSun.shadow.bias = -0.0005;
-    this.daylightSun.shadow.normalBias = 0.015;
-    this.daylightSun.shadow.radius = initShadowFilter.radius;
-    this.daylightSun.shadow.blurSamples = initShadowFilter.blurSamples;
-    this.daylightGroup.add(
-      this.daylightHemi,
-      this.daylightSun,
-      this.daylightSun.target,
-    );
-    this.scene.add(this.daylightGroup);
-    if (this.timeOfDay !== null) {
-      this.applyDaylight();
-    }
+    // Activate procedural daylight / mood / adaptive-exposure immediately if
+    // `lighting-runtime` is already registered (late loads bind automatically).
+    this.ensureLightingRuntimeSynced();
 
     if (this.backendReady) {
       this.initDefaultEnvironment();
@@ -1456,6 +1431,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastReportedFov = this.fovDeg;
     this.lastReportedProjection = this.cameraProjection;
     this.cameraReadyForCallbacks = true;
+
+    const reg = getSharedRegistry();
+    if (!reg.liveViewerWakers) reg.liveViewerWakers = new Set();
+    this.viewerWaker = () => this.requestRender();
+    reg.liveViewerWakers.add(this.viewerWaker);
 
     if (opts.autoStart !== false) {
       this.start();
@@ -1835,24 +1815,8 @@ export class ThreeJsView implements WebSceneRenderer {
                 typeof l?.intensity === 'number' ? l.intensity > 0 : true,
             );
           this.studioLights.visible = !this.hasSceneLights;
-          this.sceneMoods = parseMoodCatalog(this.gltf?.asset?.extras?.xr?.moods);
-          if (this.activeMoodRaw !== null) {
-            this.activeMoodPreset = parseMoodPreset(this.activeMoodRaw, this.sceneMoods);
-            if (this.activeMoodPreset) {
-              if (
-                this.activeMoodPreset.timeOfDay !== undefined &&
-                this.activeMoodPreset.timeOfDay !== null
-              ) {
-                this.timeOfDay = this.activeMoodPreset.timeOfDay;
-              } else if (this.timeOfDay === null) {
-                this.timeOfDay = 12;
-              }
-            } else {
-              this.activeMoodExposure = null;
-              this.timeOfDay = null;
-            }
-          }
           this.collectSceneLights(root);
+          this.ensureLightingRuntimeSynced(true)?.onLoadModel(this, root, HOST_THREE);
           if (!this.planarMirrors) {
             this.planarMirrors =
               getSharedRegistry().createPlanarMirrorController?.(HOST_THREE) ?? null;
@@ -2080,8 +2044,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.initialNodeTransforms = [];
     this.originalEmissives.clear();
     this.originalEmissiveIntensities.clear();
-    this.sceneMoods = {};
-    this.activeMoodPreset = null;
+    (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onClearScene(this);
     this.activeMoodExposure = null;
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
@@ -2090,7 +2053,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
     this.contactShadow.invalidate();
-    this.postProcessing.clearScene();
+    this.postProcessing?.clearScene();
 
     getSharedRegistry().syntheticMeshHost?.clear(this);
 
@@ -2623,9 +2586,8 @@ export class ThreeJsView implements WebSceneRenderer {
         // spatial slot texture upload or dynamic GL buffer creation) touched
         // raw WebGL2 state during `onUpdate` / `onBeforeDrawScene`.
         this.renderer.resetState?.();
-        if (this.daylightSkyDome?.visible) {
-          this.daylightSkyDome.position.copy(renderCam.position);
-        }
+        const lightingHost = this.ensureLightingRuntimeSynced();
+        lightingHost?.updateSkyDomePosition(this, renderCam.position);
         if (!this.planarMirrors && this.gltfRoot && reg.createPlanarMirrorController) {
           this.planarMirrors = reg.createPlanarMirrorController(HOST_THREE);
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
@@ -2690,18 +2652,21 @@ export class ThreeJsView implements WebSceneRenderer {
           Boolean(this.hasAnyMixer() && this.playingAnimation),
         );
         if (!useComposer) {
-          const synthHost = reg.syntheticMeshHost;
-          this.postProcessing.renderOutlines(
-            this,
-            this.renderer,
-            renderCam,
-            vpW,
-            vpH,
-            (entry) =>
-              (entry.object3d ??
-                synthHost?.getObject(this, entry)) as THREE.Mesh | undefined,
-            this.clippingActive ? [this.clippingPlane] : null,
-          );
+          const pp = this.ensurePostProcessing();
+          if (pp) {
+            const synthHost = reg.syntheticMeshHost;
+            pp.renderOutlines(
+              this,
+              this.renderer,
+              renderCam,
+              vpW,
+              vpH,
+              (entry) =>
+                (entry.object3d ??
+                  synthHost?.getObject(this, entry)) as THREE.Mesh | undefined,
+              this.clippingActive ? [this.clippingPlane] : null,
+            );
+          }
         }
       } finally {
         xrState?.restore();
@@ -2731,7 +2696,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.renderer && !( !xrOverride && !this.stereoSBS && pr5.ec )) {
       // Restore clean Three.js state after raw WebGL2 plugins finish.
       this.renderer.resetState?.();
-      this.postProcessing.renderBloom(
+      this.ensurePostProcessing()?.renderBloom(
         this,
         this.renderer,
         dbW,
@@ -2817,19 +2782,7 @@ export class ThreeJsView implements WebSceneRenderer {
       plugin.onUpdate?.(this, dt);
     }
 
-    if (this.adaptiveExposure.enabled) {
-      const nowMs =
-        typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (nowMs - this.lastMeterTimeMs >= 100) {
-        this.lastMeterTimeMs = nowMs;
-        this.sampleAdaptiveExposure();
-      }
-      if (!this.adaptiveExposure.settled) {
-        const res = this.adaptiveExposure.step(dt);
-        this.exposure = res.exposure;
-        this.applyEffectiveExposure();
-      }
-    }
+    this.ensureLightingRuntimeSynced()?.stepAdaptiveExposure(this, dt, HOST_THREE);
   }
 
   public stepFrame(dtSec = 1 / 60): void {
@@ -2912,10 +2865,10 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim())) return true;
     if (this.activeVideoCount > 0) return true;
-    if (this.adaptiveExposure.enabled && !this.adaptiveExposure.settled) {
+    if (getSharedRegistry().lightingRuntimeHost?.needsAdaptiveExposureFrame(this)) {
       return true;
     }
-    if (this.postProcessing.hasPulsingOutline) return true;
+    if (this.postProcessing?.hasPulsingOutline) return true;
     if (this.renderedAtReducedDpr) return true;
 
     for (const plugin of getRegisteredPlugins()) {
@@ -3087,19 +3040,13 @@ export class ThreeJsView implements WebSceneRenderer {
     this.prevPinchDist = null;
     this.wasMultiTouch = false;
     this.setPanning(false, false);
-    if (this.daylightPmremTimer !== null) {
-      clearTimeout(this.daylightPmremTimer);
-      this.daylightPmremTimer = null;
+    if (this.viewerWaker) {
+      getSharedRegistry().liveViewerWakers?.delete(this.viewerWaker);
+      this.viewerWaker = null;
     }
-    this.daylightEnvTarget?.dispose();
-    this.daylightEnvTarget = null;
-    if (this.daylightSkyDome) {
-      this.daylightGroup.remove(this.daylightSkyDome);
-      this.daylightSkyDome.geometry.dispose();
-      this.daylightSkyDome = null;
-    }
-    this.daylightSkyMat?.dispose();
-    this.daylightSkyMat = null;
+    (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onDispose(this);
+    this.lightingHostBound = null;
+    this.lightingBridge = null;
     this.defaultEnvTarget?.dispose();
     this.defaultEnvTarget = null;
     this.legacyEnvTarget?.dispose();
@@ -3111,12 +3058,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.disposeGroundedSkybox();
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = null;
-    this.disposeMeterPbos();
-    this.meterTarget?.dispose();
-    this.meterTarget = null;
     this.compressionLoaders.dispose();
     this.contactShadow.dispose();
-    this.postProcessing.dispose();
+    this.postProcessing?.dispose();
+    this.postProcessing = null;
     getSharedRegistry().screenSpaceAO?.dispose?.(this);
     this.pmremGenerator?.dispose();
     this.pmremGenerator = null;
@@ -4345,9 +4290,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private stepXRAnimations(dtSec: number): void {
     let moved = false;
     if (this.hasAnyMixer() && this.playingAnimation) {
-      const preClips = this.mixer ? this.collectActiveMixerClips() : [];
+      const preClips = this.mixer ? this.collectActiveMixerClips() : null;
       this.mixer?.update(dtSec);
-      if (preClips.length > 0) this.syncClipsToGltf(preClips);
+      this.syncClipsToGltf(preClips);
       for (const em of vPr5(this).em) em.mx?.update(dtSec);
       moved = true;
     }
@@ -4773,12 +4718,20 @@ export class ThreeJsView implements WebSceneRenderer {
     return [...this.selectedMeshNames];
   }
 
+  private ensurePostProcessing(): PostProcessingControllerLike | null {
+    if (!this.postProcessing) {
+      this.postProcessing =
+        getSharedRegistry().createPostProcessingController?.(HOST_THREE) ?? null;
+    }
+    return this.postProcessing;
+  }
+
   public getActiveOutlineCount(): number {
-    return this.postProcessing.activeOutlineCount;
+    return this.postProcessing?.activeOutlineCount ?? 0;
   }
 
   public getActiveBloom(): BloomTraitOptions | null {
-    return this.postProcessing.activeBloom;
+    return this.postProcessing?.activeBloom ?? null;
   }
 
   // ---- Animations, Variants & Transforms ----
@@ -4826,160 +4779,27 @@ export class ThreeJsView implements WebSceneRenderer {
     this.mixer.addEventListener('finished', this.mixerFinishedHandler);
   }
 
-  private resolveClipNodeMasks(
-    clip: THREE.AnimationClip,
-    clipIdx: number,
-  ): Array<readonly [number, number]> {
-    const nodes = this.nodeObjects;
-    if (!Array.isArray(nodes) || nodes.length === 0) return [];
-    const cached = this.clipNodeMaskCache?.get(clip);
-    if (cached) return cached;
-    const masks = new Map<number, number>();
-    const addMask = (idx: number, bit: number) => {
-      if (bit && idx >= 0 && idx < nodes.length) {
-        masks.set(idx, (masks.get(idx) ?? 0) | bit);
-      }
-    };
-    const pathBit = (p: string | undefined): number => {
-      if (p === 'translation' || p === 'position') return 1;
-      if (p === 'rotation' || p === 'quaternion') return 2;
-      if (p === 'scale') return 4;
-      return 0;
-    };
-    const gAnims = this.gltf?.animations;
-    const gAnim =
-      Array.isArray(gAnims) && clipIdx >= 0 && clipIdx < gAnims.length
-        ? gAnims[clipIdx]
-        : Array.isArray(gAnims) && clip.name
-          ? gAnims.find((a: {name?: string}) => a?.name === clip.name)
-          : undefined;
-    if (Array.isArray(gAnim?.channels)) {
-      for (const ch of gAnim.channels) {
-        const n = ch?.target?.node;
-        const bit = pathBit(ch?.target?.path);
-        if (typeof n === 'number' && bit) {
-          addMask(n, bit);
-        }
-      }
-    }
-    if (masks.size === 0 && Array.isArray(clip.tracks)) {
-      for (const tr of clip.tracks) {
-        const parsed = _T_PropertyBinding?.parseTrackName?.(tr.name);
-        const bit = pathBit(parsed?.propertyName);
-        if (!bit) continue;
-        const rawNode = parsed?.nodeName ?? '';
-        if (!rawNode) continue;
-        const leafName = rawNode.includes('/') ? rawNode.slice(rawNode.lastIndexOf('/') + 1) : rawNode;
-        for (let i = 0; i < nodes.length; i++) {
-          const obj = nodes[i];
-          if (!obj) continue;
-          const sanitized =
-            obj.name && _T_PropertyBinding?.sanitizeNodeName
-              ? _T_PropertyBinding.sanitizeNodeName(obj.name)
-              : obj.name;
-          if (
-            obj.name === rawNode ||
-            obj.name === leafName ||
-            sanitized === rawNode ||
-            sanitized === leafName ||
-            obj.uuid === rawNode
-          ) {
-            addMask(i, bit);
-          }
-        }
-      }
-    }
-    const result = Array.from(masks.entries());
-    this.clipNodeMaskCache?.set(clip, result);
-    return result;
+  private collectActiveMixerClips(): THREE.AnimationClip[] | null {
+    const hook = getSharedRegistry().interactivityTrsSync;
+    return hook
+      ? (hook.collectActiveClips(
+          this.activeAction,
+          this.threeClips,
+          _blendMap.get(this),
+        ) as THREE.AnimationClip[])
+      : null;
   }
 
-  private collectActiveMixerClips(): THREE.AnimationClip[] {
-    const seen = new Set<THREE.AnimationClip>();
-    const activeClip = this.activeAction?.getClip?.();
-    if (activeClip) seen.add(activeClip);
-    const blended = _blendMap.get(this);
-    if (blended) {
-      for (const bName of blended.a) {
-        for (let i = this.threeClips.length - 1; i >= 0; i--) {
-          if (this.threeClips[i]?.name === bName) {
-            seen.add(this.threeClips[i]!);
-            break;
-          }
-        }
-      }
-      for (const act of blended.f) {
-        const fc = act?.getClip?.();
-        if (fc) seen.add(fc);
-      }
-    }
-    return Array.from(seen);
-  }
-
-  private syncClipsToGltf(clips: readonly THREE.AnimationClip[]): void {
-    for (let i = 0; i < clips.length; i++) {
-      const clip = clips[i]!;
-      this.syncNodeTransformsToGltf(
-        this.resolveClipNodeMasks(clip, this.threeClips.indexOf(clip)),
-      );
-    }
-  }
-
-  /**
-   * Mirrors animated `nodeObjects[i]` local TRS channels back into
-   * `this.gltf.nodes[i]` so `interactivity.ts`'s `resolveNodeWorldMatrices(gltf)`
-   * never snaps `toggleAnimation` / `AnimationMixer` poses back when another
-   * node's `toggleTransform` fires, while preserving any non-animated TRS
-   * channels on the same node.
-   */
-  private syncNodeTransformsToGltf(
-    nodeMasks: ReadonlyArray<readonly [number, number]>,
-  ): void {
-    const gNodes = this.gltf?.nodes;
-    const nodes = this.nodeObjects;
-    if (!Array.isArray(gNodes) || !Array.isArray(nodes) || nodeMasks.length === 0) return;
-    let tmpPos: THREE.Vector3 | null = null;
-    let tmpQuat: THREE.Quaternion | null = null;
-    let tmpScale: THREE.Vector3 | null = null;
-    const ensureTmp = () => {
-      if (!tmpPos) {
-        tmpPos = new THREE.Vector3();
-        tmpQuat = new THREE.Quaternion();
-        tmpScale = new THREE.Vector3();
-      }
-    };
-    for (let i = 0; i < nodeMasks.length; i++) {
-      const [idx, mask] = nodeMasks[i]!;
-      if (!mask) continue;
-      const obj = nodes[idx];
-      const gn = gNodes[idx];
-      if (!obj || !gn) continue;
-      if (!obj.matrixAutoUpdate) {
-        if ((mask & 7) !== 7) {
-          ensureTmp();
-          obj.matrix.decompose(tmpPos!, tmpQuat!, tmpScale!);
-          if (!(mask & 1)) obj.position.copy(tmpPos!);
-          if (!(mask & 2)) obj.quaternion.copy(tmpQuat!);
-          if (!(mask & 4)) obj.scale.copy(tmpScale!);
-        }
-        obj.matrixAutoUpdate = true;
-      }
-      if (gn.matrix) {
-        if ((mask & 7) !== 7 && Array.isArray(gn.matrix) && gn.matrix.length === 16) {
-          ensureTmp();
-          this.tmpMat4.fromArray(gn.matrix).decompose(tmpPos!, tmpQuat!, tmpScale!);
-          if (!(mask & 1)) gn.translation = [tmpPos!.x, tmpPos!.y, tmpPos!.z];
-          if (!(mask & 2)) gn.rotation = [tmpQuat!.x, tmpQuat!.y, tmpQuat!.z, tmpQuat!.w];
-          if (!(mask & 4)) gn.scale = [tmpScale!.x, tmpScale!.y, tmpScale!.z];
-        }
-        delete gn.matrix;
-      }
-      if (mask & 1) gn.translation = [obj.position.x, obj.position.y, obj.position.z];
-      if (mask & 2) {
-        gn.rotation = [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
-      }
-      if (mask & 4) gn.scale = [obj.scale.x, obj.scale.y, obj.scale.z];
-    }
+  private syncClipsToGltf(clips: readonly THREE.AnimationClip[] | null): void {
+    if (!clips || clips.length === 0) return;
+    getSharedRegistry().interactivityTrsSync?.syncClips(
+      this.gltf,
+      this.nodeObjects,
+      this.threeClips,
+      clips,
+      this.tmpMat4,
+      HOST_THREE,
+    );
   }
 
   private stepClampedAnimations(dtSec: number): boolean {
@@ -4987,7 +4807,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return false;
     }
     let anyActive = false;
-    const touchedMasks = new Map<number, number>();
+    const touchedClips: THREE.AnimationClip[] = [];
     for (const st of this.clampedAnims.values()) {
       if (!st.running) continue;
       anyActive = true;
@@ -5013,15 +4833,11 @@ export class ThreeJsView implements WebSceneRenderer {
       st.action.paused = true;
       st.action.setEffectiveWeight(1);
       st.action.time = eu * (st.clip.duration || 0);
-      for (const [idx, mask] of st.targetNodeMasks) {
-        touchedMasks.set(idx, (touchedMasks.get(idx) ?? 0) | mask);
-      }
+      touchedClips.push(st.clip);
     }
     if (anyActive) {
       this.mixer.update(0);
-      if (touchedMasks.size > 0) {
-        this.syncNodeTransformsToGltf(Array.from(touchedMasks.entries()));
-      }
+      this.syncClipsToGltf(touchedClips);
     }
     return anyActive;
   }
@@ -5086,7 +4902,6 @@ export class ThreeJsView implements WebSceneRenderer {
             durationSec: durSec,
             easing: options.easing || 'linear',
             running: true,
-            targetNodeMasks: this.resolveClipNodeMasks(clip, clipIdx),
           };
           this.clampedAnims.set(key, st);
         } else {
@@ -5686,11 +5501,7 @@ export class ThreeJsView implements WebSceneRenderer {
     // Pose every mixer at its restored time without advancing it.
     this.mixer?.update(0);
     const restoredClip = this.activeAction?.getClip?.();
-    if (restoredClip) {
-      this.syncNodeTransformsToGltf(
-        this.resolveClipNodeMasks(restoredClip, this.threeClips.indexOf(restoredClip)),
-      );
-    }
+    if (restoredClip) this.syncClipsToGltf([restoredClip]);
     for (const em of extras) em.mx?.update(0);
     this.syncWorldMatrices?.();
     this.invalidateShadowMap?.();
@@ -5770,7 +5581,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return a;
     };
     if (this.clampedAnims?.size && this.mixer) {
-      const evalMasks = new Map<number, number>();
+      const evalClips: THREE.AnimationClip[] = [];
       for (const st of this.clampedAnims.values()) {
         const clipDur = st.clip.duration > 0 ? st.clip.duration : 1;
         st.u = Math.max(0, Math.min(1, clamped / clipDur));
@@ -5778,21 +5589,15 @@ export class ThreeJsView implements WebSceneRenderer {
         st.action.enabled = true;
         st.action.paused = true;
         st.action.time = clamped;
-        for (const [idx, mask] of st.targetNodeMasks) {
-          evalMasks.set(idx, (evalMasks.get(idx) ?? 0) | mask);
-        }
+        evalClips.push(st.clip);
       }
       this.mixer.update(0);
-      if (evalMasks.size > 0) this.syncNodeTransformsToGltf(Array.from(evalMasks.entries()));
+      this.syncClipsToGltf(evalClips);
       updated = true;
     }
     this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, undefined);
     const scrubbedClip = this.activeAction?.getClip?.();
-    if (scrubbedClip) {
-      this.syncNodeTransformsToGltf(
-        this.resolveClipNodeMasks(scrubbedClip, this.threeClips.indexOf(scrubbedClip)),
-      );
-    }
+    if (scrubbedClip) this.syncClipsToGltf([scrubbedClip]);
     for (const em of vPr5(this).em) {
       em.ac = scrub(em.mx, em.cl, em.ac, em.an);
     }
@@ -6134,7 +5939,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!clearPrimary && this.meshObjects.length) {
         this.updateFraming(true);
       }
-      if (this.studioLights && this.daylightGroup) this.applyDaylight();
+      if (this.studioLights) this.applyDaylight();
       return [];
     }
 
@@ -6211,7 +6016,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     this.boundsAndShadowDirty = false;
-    if (this.studioLights && this.daylightGroup) this.applyDaylight();
+    if (this.studioLights) this.applyDaylight();
     this.updateFraming(true);
     return this.getExtraModels();
   }
@@ -6368,11 +6173,101 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // ---- Appearance & Lighting ----
 
+  // tslint:disable-next-line:no-any
+  public get adaptiveExposure(): any {
+    return this.ensureLightingRuntimeSynced()?.getAdaptiveExposure(this) ?? null;
+  }
+
+  // tslint:disable-next-line:no-any
+  public set adaptiveExposure(val: any) {
+    Object.defineProperty(this, 'adaptiveExposure', {
+      value: val,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  private ensureLightingRuntimeSynced(
+    deferApply = false,
+  ): LightingRuntimeHost | null {
+    const host = getSharedRegistry().lightingRuntimeHost ?? null;
+    if (host && this.lightingHostBound !== host) {
+      this.lightingHostBound = host;
+      host.syncLateLoad(this, HOST_THREE, deferApply);
+    }
+    return host;
+  }
+
+  /**
+   * Compact internal bridge exposed to `lighting-runtime.ts` using arrow
+   * accessors over `this.*` with short keys distinct from `ThreeJsView`'s
+   * private field names so AST private mangling stays intact across every bundle.
+   * Memoized once per viewer to avoid per-frame closure allocations.
+   */
+  public getLightingBridge() {
+    if (this.lightingBridge) return this.lightingBridge;
+    this.lightingBridge = {
+      d: () => this.destroyed,
+      pg: () => this.pmremGenerator,
+      ce: () => Boolean(this.customEnvTarget),
+      he: () => this.hasCustomEnv,
+      cs: () => Boolean(this.customSkyboxTexture),
+      gr: () => this.gltfRoot,
+      mo: () => this.meshObjects,
+      sl: () => this.sceneLightEntries,
+      sf: () => this.selfTaggedFixtureEntries,
+      oe: () => this.originalEmissiveIntensities,
+      td: () => this.timeOfDay,
+      setTd: (val: number | null) => { this.timeOfDay = val; },
+      tr: () => this.timeOfDayRaw,
+      setTr: (val: string | number | null) => { this.timeOfDayRaw = val; },
+      sa: () => this.sunAzimuth,
+      setSa: (val: number) => { this.sunAzimuth = val; },
+      dl: () => this.daylightLamps,
+      setDl: (val: DaylightLampsMode) => { this.daylightLamps = val; },
+      am: () => this.activeMoodRaw,
+      setAm: (val: string | number | MoodPresetInput | null) => { this.activeMoodRaw = val; },
+      es: () => this.dlEnvScale,
+      em: () => this.exposureModeRaw,
+      ac: () => this.adaptiveExposureCfg,
+      setExp: (val: number) => { this.exposure = val; },
+      setMoodExp: (val: number | null) => { this.activeMoodExposure = val; },
+      setStudioVis: (vis: boolean) => { if (this.studioLights) this.studioLights.visible = vis; },
+      setDlEnv: (envScale: number | null, glassAtten: number, moodExposure: number | null) => {
+        this.dlEnvScale = envScale;
+        this.dlGlassAtten = glassAtten;
+        this.activeMoodExposure = moodExposure;
+      },
+      applyExp: () => { this.applyEffectiveExposure(); },
+      applyEnv: (
+        dielec: number | null,
+        daylightScale: number | null = null,
+        detachAll = false,
+        glassAtten?: number,
+      ) => {
+        this.applyDefaultEnvBalance(dielec, daylightScale, detachAll, glassAtten);
+      },
+      applySms: (light: THREE.DirectionalLight | null | undefined, size: number) => {
+        this.applyShadowMapSize(light, size);
+      },
+      invMirrors: () => { this.planarMirrors?.invalidate(); },
+      reapply: () => {
+        this.applyDaylight();
+        this.applyEffectiveExposure();
+        this.requestRender();
+      },
+    };
+    return this.lightingBridge;
+  }
+
   private applyEffectiveExposure(): void {
     // Match <model-viewer> v4 COMMERCE_EXPOSURE (1.3×) when Khronos PBR Neutral
     // tone mapping is paired with the built-in studio environment
     // (`neutral`, `legacy`, or unset without skybox), disabled under custom
     // HDR/skybox IBL, procedural daylight, or adaptive eye-adaptation.
+    const adaptiveEnabled = Boolean(
+      getSharedRegistry().lightingRuntimeHost?.isAdaptiveExposureEnabled(this),
+    );
     const isBuiltInEnv =
       this.environmentSource === 'neutral' ||
       this.environmentSource === 'legacy';
@@ -6381,9 +6276,9 @@ export class ThreeJsView implements WebSceneRenderer {
       !this.hasCustomEnv &&
       (isBuiltInEnv || !this.skyboxTexture) &&
       this.timeOfDay === null &&
-      !this.adaptiveExposure.enabled;
+      !adaptiveEnabled;
     const baseExposure =
-      !this.adaptiveExposure.enabled && this.activeMoodExposure !== null
+      !adaptiveEnabled && this.activeMoodExposure !== null
         ? this.activeMoodExposure
         : this.exposure;
     this.renderer.toneMappingExposure =
@@ -6391,9 +6286,15 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setExposure(exposure: number | 'auto'): void {
+    const parsed = parseExposureValue(exposure, 1.0);
+    this.exposureModeRaw = parsed;
     this.activeMoodExposure = null;
-    this.adaptiveExposure.setMode(parseExposureValue(exposure, 1.0));
-    this.exposure = this.adaptiveExposure.currentExposure;
+    const host = this.ensureLightingRuntimeSynced();
+    if (host) {
+      host.setExposure(this, parsed);
+    } else if (parsed !== 'auto') {
+      this.exposure = parsed;
+    }
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -6403,175 +6304,14 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setAdaptiveExposureConfig(config: AdaptiveExposureConfig): void {
-    this.adaptiveExposure.configure(config);
+    this.adaptiveExposureCfg = {...this.adaptiveExposureCfg, ...config};
+    this.ensureLightingRuntimeSynced()?.setAdaptiveExposureConfig(this, config);
   }
 
   public isAdaptiveExposureEnabled(): boolean {
-    return this.adaptiveExposure.enabled;
-  }
-
-  private disposeMeterPbos(): void {
-    const gl = this.gl as WebGL2RenderingContext | null;
-    if (!gl) {
-      this.meterPbos = null;
-      this.meterFences = [null, null];
-      return;
-    }
-    for (let i = 0; i < 2; i++) {
-      const fence = this.meterFences[i];
-      if (fence && typeof gl.deleteSync === 'function') {
-        try {
-          gl.deleteSync(fence);
-        } catch {
-          // Ignore if context is lost.
-        }
-      }
-      this.meterFences[i] = null;
-    }
-    if (this.meterPbos && typeof gl.deleteBuffer === 'function') {
-      for (const buf of this.meterPbos) {
-        try {
-          gl.deleteBuffer(buf);
-        } catch {
-          // Ignore if context is lost.
-        }
-      }
-    }
-    this.meterPbos = null;
-  }
-
-  private supportsWebGL2Pbo(
-    gl: WebGLRenderingContext | WebGL2RenderingContext | null,
-  ): gl is WebGL2RenderingContext {
-    if (!gl) return false;
-    const g = gl as WebGL2RenderingContext;
-    return (
-      typeof g.PIXEL_PACK_BUFFER === 'number' &&
-      typeof g.STREAM_READ === 'number' &&
-      typeof g.SYNC_GPU_COMMANDS_COMPLETE === 'number' &&
-      typeof g.fenceSync === 'function' &&
-      typeof g.clientWaitSync === 'function' &&
-      typeof g.deleteSync === 'function' &&
-      typeof g.getBufferSubData === 'function' &&
-      typeof g.createBuffer === 'function' &&
-      typeof g.bindBuffer === 'function' &&
-      typeof g.bufferData === 'function'
+    return Boolean(
+      this.ensureLightingRuntimeSynced()?.isAdaptiveExposureEnabled(this),
     );
-  }
-
-  private sampleAdaptiveExposure(): void {
-    if (this.destroyed || !this.adaptiveExposure.enabled) return;
-    if (
-      typeof this.renderer.setRenderTarget !== 'function' ||
-      typeof this.renderer.readRenderTargetPixels !== 'function'
-    ) {
-      return;
-    }
-    const prevTarget = this.renderer.getRenderTarget();
-    const prevToneMapping = this.renderer.toneMapping;
-    const prevExposure = this.renderer.toneMappingExposure;
-    const gl = this.gl;
-    const usePbo = this.supportsWebGL2Pbo(gl);
-    try {
-      if (!this.meterTarget) {
-        this.meterTarget = new THREE.WebGLRenderTarget(16, 16, {
-          depthBuffer: true,
-          stencilBuffer: false,
-        });
-      }
-
-      if (usePbo) {
-        if (!this.meterPbos) {
-          const b0 = gl.createBuffer();
-          const b1 = gl.createBuffer();
-          if (b0 && b1) {
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b0);
-            gl.bufferData(
-              gl.PIXEL_PACK_BUFFER,
-              this.meterPixels.byteLength,
-              gl.STREAM_READ,
-            );
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b1);
-            gl.bufferData(
-              gl.PIXEL_PACK_BUFFER,
-              this.meterPixels.byteLength,
-              gl.STREAM_READ,
-            );
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-            this.meterPbos = [b0, b1];
-          } else {
-            if (b0) gl.deleteBuffer(b0);
-            if (b1) gl.deleteBuffer(b1);
-          }
-        }
-
-        // Poll the previous ring-buffer slot without stalling the GPU pipeline.
-        if (this.meterPbos) {
-          const readSlot = this.meterPboIndex ^ 1;
-          const pendingFence = this.meterFences[readSlot];
-          if (pendingFence) {
-            const status = gl.clientWaitSync(pendingFence, 0, 0);
-            if (
-              status === gl.ALREADY_SIGNALED ||
-              status === gl.CONDITION_SATISFIED
-            ) {
-              gl.deleteSync(pendingFence);
-              this.meterFences[readSlot] = null;
-              gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.meterPbos[readSlot]);
-              gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.meterPixels);
-              gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-              this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
-            }
-          }
-        }
-      }
-
-      this.renderer.toneMapping = THREE.NoToneMapping;
-      this.renderer.toneMappingExposure = 1.0;
-      this.renderer.setRenderTarget(this.meterTarget);
-      this.renderer.render(this.scene, this.camera);
-
-      if (usePbo && this.meterPbos) {
-        const writeSlot = this.meterPboIndex;
-        if (!this.meterFences[writeSlot]) {
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.meterPbos[writeSlot]);
-          gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-          this.meterFences[writeSlot] = gl.fenceSync(
-            gl.SYNC_GPU_COMMANDS_COMPLETE,
-            0,
-          );
-          this.meterPboIndex = writeSlot ^ 1;
-        }
-      } else {
-        this.renderer.readRenderTargetPixels(
-          this.meterTarget,
-          0,
-          0,
-          16,
-          16,
-          this.meterPixels,
-        );
-        this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
-      }
-    } catch {
-      // Headless / minimal WebGL mock contexts safely skip GPU readback.
-    } finally {
-      if (usePbo) {
-        try {
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        } catch {
-          // Ignore if context is lost.
-        }
-      }
-      try {
-        this.renderer.setRenderTarget(prevTarget);
-      } catch {
-        // Ignore if context is lost.
-      }
-      this.renderer.toneMapping = prevToneMapping;
-      this.renderer.toneMappingExposure = prevExposure;
-    }
   }
 
   public setToneMapping(mode: ToneMappingMode | string): void {
@@ -6586,14 +6326,19 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setTimeOfDay(value: string | number | null): void {
-    this.timeOfDay = parseTimeOfDay(value);
-    if (this.timeOfDay === null) {
-      this.activeMoodPreset = null;
+    this.timeOfDayRaw = value;
+    const host = this.ensureLightingRuntimeSynced(true);
+    if (host) {
+      host.setTimeOfDay(this, value, HOST_THREE);
+    } else if (
+      value === null ||
+      value === undefined ||
+      (typeof value === 'string' &&
+        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()))
+    ) {
+      this.timeOfDay = null;
       this.activeMoodRaw = null;
-    } else if (this.activeMoodPreset) {
-      // Explicit timeOfDay change moves the solar hour while keeping other mood overrides.
-      const {timeOfDay: _ignored, ...rest} = this.activeMoodPreset;
-      this.activeMoodPreset = rest;
+      this.activeMoodExposure = null;
     }
     this.applyDaylight();
     this.applyEffectiveExposure();
@@ -6601,6 +6346,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getTimeOfDay(): number | null {
+    this.ensureLightingRuntimeSynced();
     return this.timeOfDay;
   }
 
@@ -6610,25 +6356,19 @@ export class ThreeJsView implements WebSceneRenderer {
    * `MoodPresetInput` object, or `'off'`/`null` to restore authored lighting).
    */
   public setMood(value: string | number | MoodPresetInput | null): void {
-    this.activeMoodRaw = value ?? null;
-    if (
+    const isOff =
       value === null ||
       value === undefined ||
       (typeof value === 'string' &&
-        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()))
-    ) {
-      this.activeMoodPreset = null;
+        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()));
+    this.activeMoodRaw = isOff ? null : value;
+    this.timeOfDayRaw = null;
+    const host = this.ensureLightingRuntimeSynced(true);
+    if (host) {
+      host.setMood(this, isOff ? null : value, HOST_THREE);
+    } else if (isOff) {
       this.timeOfDay = null;
-    } else {
-      const preset = parseMoodPreset(value, this.sceneMoods);
-      this.activeMoodPreset = preset;
-      if (!preset) {
-        this.timeOfDay = null;
-      } else if (preset.timeOfDay !== undefined && preset.timeOfDay !== null) {
-        this.timeOfDay = preset.timeOfDay;
-      } else if (this.timeOfDay === null) {
-        this.timeOfDay = 12;
-      }
+      this.activeMoodExposure = null;
     }
     this.applyDaylight();
     this.applyEffectiveExposure();
@@ -6636,40 +6376,29 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getMood(): string | null {
-    if (this.activeMoodPreset?.name) return this.activeMoodPreset.name;
+    const host = this.ensureLightingRuntimeSynced();
+    if (host) return host.getMood(this);
     if (typeof this.activeMoodRaw === 'string') {
       const t = this.activeMoodRaw.trim();
       return t && !['off', 'none', 'false'].includes(t.toLowerCase()) ? t : null;
     }
-    return this.activeMoodPreset ? 'custom' : null;
+    return this.activeMoodRaw !== null ? 'custom' : null;
   }
 
   public getActiveMoodPreset(): MoodPreset | null {
-    return this.activeMoodPreset;
+    return this.ensureLightingRuntimeSynced()?.getActiveMoodPreset(this) ?? null;
   }
 
   public getAvailableMoods(): string[] {
-    const names = new Set<string>([
-      'dawn',
-      'morning',
-      'day',
-      'noon',
-      'golden-hour',
-      'dusk',
-      'night',
-    ]);
-    for (const k of Object.keys(this.sceneMoods)) {
-      names.add(k);
-    }
-    return Array.from(names);
+    const host = this.ensureLightingRuntimeSynced();
+    if (host) return host.getAvailableMoods(this);
+    return ['dawn', 'morning', 'day', 'noon', 'golden-hour', 'dusk', 'night'];
   }
 
   public setSunAzimuth(deg: number): void {
     this.sunAzimuth = parseSunAzimuth(deg, 145);
-    if (this.activeMoodPreset && this.activeMoodPreset.sunAzimuth !== undefined) {
-      const {sunAzimuth: _ignored, ...rest} = this.activeMoodPreset;
-      this.activeMoodPreset = rest;
-    }
+    const host = this.ensureLightingRuntimeSynced();
+    host?.setSunAzimuth(this, deg, HOST_THREE);
     if (this.timeOfDay !== null) {
       this.applyDaylight();
       this.requestRender();
@@ -6682,10 +6411,8 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setDaylightLamps(mode: DaylightLampsMode): void {
     this.daylightLamps = parseDaylightLampsMode(mode);
-    if (this.activeMoodPreset && this.activeMoodPreset.daylightLamps !== undefined) {
-      const {daylightLamps: _ignored, ...rest} = this.activeMoodPreset;
-      this.activeMoodPreset = rest;
-    }
+    const host = this.ensureLightingRuntimeSynced();
+    host?.setDaylightLamps(this, mode, HOST_THREE);
     if (this.timeOfDay !== null) {
       this.applyDaylight();
       this.requestRender();
@@ -6700,50 +6427,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
     this.originalEmissiveIntensities.clear();
-
-    // Build fallback lookup from glTF nodes[].extras.xr (lighting / lightRole / emissiveRole) by node name
-    const gltfLightingByName = new Map<string, LightingTraitOptions>();
-    const rawNodes = Array.isArray(this.gltf?.nodes) ? this.gltf.nodes : [];
-    for (const n of rawNodes) {
-      const trait =
-        parseRawLightingFromXR(n?.extras?.xr) ??
-        parseRawLightingFromXR(n?.extensions?.ANDROID_xr_scenecore) ??
-        parseRawLightingTrait(
-          n?.extras?.xr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
-        );
-      if (trait && typeof n?.name === 'string' && n.name.length > 0) {
-        gltfLightingByName.set(n.name, trait);
-      }
-    }
-
-    const cacheMeshMaterials = (mesh: THREE.Mesh) => {
-      const mats = Array.isArray(mesh.material)
-        ? mesh.material
-        : [mesh.material];
-      for (const mat of mats) {
-        if (!mat || this.originalEmissiveIntensities.has(mat)) continue;
-        const std = mat as THREE.MeshStandardMaterial;
-        if (typeof std.emissiveIntensity === 'number') {
-          this.originalEmissiveIntensities.set(mat, std.emissiveIntensity);
-        }
-      }
-    };
-
-    const meshByName = new Map<string, THREE.Mesh>();
-    for (const m of this.meshObjects) {
-      if (m.name) meshByName.set(m.name, m);
-    }
-
     root.traverse((obj) => {
       const light = obj as THREE.Light;
       if (light.isLight) {
-        const directTrait =
-          parseRawLightingFromXR(obj.userData?.xr) ??
-          parseRawLightingFromXR(obj.parent?.userData?.xr) ??
-          (obj.name ? gltfLightingByName.get(obj.name) ?? null : null) ??
-          (obj.parent?.name
-            ? gltfLightingByName.get(obj.parent.name) ?? null
-            : null);
         const rawDecay = (light as unknown as {decay?: unknown}).decay;
         this.sceneLightEntries.push({
           light,
@@ -6752,366 +6438,81 @@ export class ThreeJsView implements WebSceneRenderer {
             typeof rawDecay === 'number' && Number.isFinite(rawDecay)
               ? rawDecay
               : null,
-          trait: directTrait,
+          trait: null,
         });
-        if (directTrait?.targetMesh) {
-          const target = meshByName.get(directTrait.targetMesh);
-          if (target) cacheMeshMaterials(target);
-        }
-        return;
-      }
-      const mesh = obj as THREE.Mesh;
-      if (mesh.isMesh) {
-        const meshTrait =
-          parseRawLightingFromXR(mesh.userData?.xr) ??
-          (mesh.name ? gltfLightingByName.get(mesh.name) ?? null : null);
-        if (meshTrait && meshTrait.role !== 'sun') {
-          this.selfTaggedFixtureEntries.push({mesh, trait: meshTrait});
-          cacheMeshMaterials(mesh);
-        }
       }
     });
   }
 
-  private ensureDaylightSkyDome(): THREE.ShaderMaterial {
-    if (!this.daylightSkyMat) {
-      this.daylightSkyMat = new THREE.ShaderMaterial({
-        uniforms: {
-          uZenithColor: {value: new THREE.Color(0.32, 0.58, 0.92)},
-          uHorizonColor: {value: new THREE.Color(0.76, 0.86, 0.96)},
-          uGroundColor: {value: new THREE.Color(0.32, 0.3, 0.28)},
-          uSunColor: {value: new THREE.Color(1, 0.98, 0.94)},
-          uLightDir: {value: new THREE.Vector3(0, 1, 0)},
-          uIsNight: {value: 0.0},
-        },
-        vertexShader:
-          'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-        fragmentShader:
-          'uniform vec3 uZenithColor, uHorizonColor, uGroundColor, uSunColor, uLightDir; uniform float uIsNight; varying vec3 vDir; void main(){ vec3 d = normalize(vDir); vec3 col; if (d.y < 0.0) { float g = smoothstep(0.0, 0.25, -d.y); col = mix(uHorizonColor, uGroundColor, g); } else { float zt = pow(clamp(d.y, 0.0, 1.0), 0.55); vec3 base = mix(uHorizonColor, uZenithColor, zt); float sd = dot(d, normalize(uLightDir)); float cd = max(0.0, sd); float halo = pow(cd, mix(14.0, 24.0, uIsNight)) * mix(0.45, 0.25, uIsNight); float disc = smoothstep(0.9992, 0.99985, sd) * mix(4.5, 1.2, uIsNight); col = base + uSunColor * (halo + disc); } gl_FragColor = vec4(col, 1.0); #include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
-        side: THREE.BackSide,
-        depthWrite: false,
-        depthTest: false,
-      });
-    }
-    if (!this.daylightSkyDome) {
-      this.daylightSkyDome = new THREE.Mesh(
-        new THREE.SphereGeometry(50, 24, 16),
-        this.daylightSkyMat,
-      );
-      this.daylightSkyDome.name = '__three_live_daylight_sky__';
-      this.daylightSkyDome.renderOrder = -1000;
-      this.daylightSkyDome.frustumCulled = false;
-    }
-    return this.daylightSkyMat;
-  }
-
-  private scheduleDaylightPmremBake(): void {
-    if (this.destroyed || this.customEnvTarget || !this.pmremGenerator) return;
-    if (this.daylightPmremTimer !== null) {
-      clearTimeout(this.daylightPmremTimer);
-    }
-    const bake = () => {
-      this.daylightPmremTimer = null;
-      if (
-        this.destroyed ||
-        this.timeOfDay === null ||
-        this.customEnvTarget ||
-        !this.pmremGenerator ||
-        !this.daylightSkyDome ||
-        !this.daylightSkyMat
-      ) {
-        return;
-      }
-      try {
-        const skyScene = new THREE.Scene();
-        const skyMesh = new THREE.Mesh(
-          this.daylightSkyDome.geometry,
-          this.daylightSkyMat,
-        );
-        skyScene.add(skyMesh);
-        const nextEnv = this.pmremGenerator.fromScene(skyScene, 0.04);
-        const prevEnv = this.daylightEnvTarget;
-        this.daylightEnvTarget = nextEnv;
-        this.scene.environment = nextEnv.texture;
-        this.environmentTexture = nextEnv.texture;
-        this.applyDefaultEnvBalance(null, this.dlEnvScale);
-        prevEnv?.dispose();
-        this.planarMirrors?.invalidate();
-        this.requestRender();
-      } catch {
-        // Headless/mock WebGL contexts may not support PMREMGenerator.
-      }
-    };
-    if (!this.daylightEnvTarget) {
-      bake();
-    } else {
-      this.daylightPmremTimer = setTimeout(bake, 120);
-    }
-  }
-
-  private setDaylightSkyDomeVisible(visible: boolean): void {
-    const dome = this.daylightSkyDome;
-    if (!dome) return;
-    if (visible) {
-      if (dome.parent !== this.daylightGroup) this.daylightGroup.add(dome);
-      dome.visible = true;
-    } else {
-      dome.visible = false;
-      this.daylightGroup.remove(dome);
-    }
-  }
-
   private applyDaylight(): void {
     this.planarMirrors?.invalidate();
-    if (this.timeOfDay === null) {
-      const wasDaylight = this.daylightGroup.visible;
+    const host = this.ensureLightingRuntimeSynced(true);
+    if (host && this.timeOfDay !== null) {
+      host.applyDaylight(this, HOST_THREE);
+      return;
+    }
+    const wasDaylight = host ? host.deactivateDaylight(this) : false;
+    if (!host) {
       this.dlEnvScale = null;
       this.dlGlassAtten = 1;
       this.activeMoodExposure = null;
-      this.daylightGroup.visible = false;
-      this.setDaylightSkyDomeVisible(false);
-      this.studioLights.visible = !this.hasSceneLights;
-      if (this.daylightPmremTimer !== null) {
-        clearTimeout(this.daylightPmremTimer);
-        this.daylightPmremTimer = null;
+    }
+    this.studioLights.visible = !this.hasSceneLights;
+    if (!this.customEnvTarget && !this.hasCustomEnv) {
+      this.scene.environment = this.getActiveDefaultEnvTexture();
+      this.environmentTexture = this.scene.environment;
+    }
+    // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
+    // even when untouched. Treat only non-default values as explicit overrides.
+    // For `ThreeLiveConvert` scenes, scenes with embedded lights, or explicit
+    // directional shadow-map modes (`pcf`/`pcss`), retain balanced diffuse IBL
+    // attenuation and a subtle 0.25 studio key light so architectural surfaces
+    // keep crisp form shading & cast shadows. For standard external glTFs
+    // without scene lights, match `<model-viewer>` directly: full 1.0 IBL
+    // intensity and zero extra analytical directional light (ground contact
+    // shadows are rendered independently by StudioContactShadow).
+    const assetEnvInt = this.gltf?.asset?.extras?.environmentIntensity;
+    const hasExplicitEnvInt =
+      typeof assetEnvInt === 'number' &&
+      Number.isFinite(assetEnvInt) &&
+      Math.abs(assetEnvInt - 1) > 1e-4;
+    const useAuthoredBalance = this.usesAuthoredStudioBalance();
+    if (this.pmremGenerator) {
+      this.studioKeyLight.intensity = useAuthoredBalance ? 0.25 : 0;
+      this.studioKeyLight.castShadow =
+        this.renderer.shadowMap.enabled && this.studioKeyLight.intensity > 0;
+    }
+    const dielecEnv =
+      hasExplicitEnvInt ||
+      this.customEnvTarget ||
+      this.hasCustomEnv ||
+      !useAuthoredBalance
+        ? null
+        : this.hasSceneLights
+          ? 0.32
+          : 0.56;
+    this.scene.environmentIntensity = hasExplicitEnvInt
+      ? Math.max(0, assetEnvInt)
+      : dielecEnv ?? 1;
+    this.applyDefaultEnvBalance(dielecEnv, null);
+    if (!this.customSkyboxTexture) {
+      this.scene.background = null;
+    }
+    for (const entry of this.sceneLightEntries ?? []) {
+      entry.light.intensity = entry.originalIntensity;
+      if (entry.originalDecay !== null) {
+        (entry.light as unknown as {decay: number}).decay = entry.originalDecay;
       }
-      if (!this.customEnvTarget && !this.hasCustomEnv) {
-        this.scene.environment = this.getActiveDefaultEnvTexture();
-        this.environmentTexture = this.scene.environment;
-      }
-      // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
-      // even when untouched. Treat only non-default values as explicit overrides.
-      // For `ThreeLiveConvert` scenes, scenes with embedded lights, or explicit
-      // directional shadow-map modes (`pcf`/`pcss`), retain balanced diffuse IBL
-      // attenuation and a subtle 0.25 studio key light so architectural surfaces
-      // keep crisp form shading & cast shadows. For standard external glTFs
-      // without scene lights, match `<model-viewer>` directly: full 1.0 IBL
-      // intensity and zero extra analytical directional light (ground contact
-      // shadows are rendered independently by StudioContactShadow).
-      const assetEnvInt = this.gltf?.asset?.extras?.environmentIntensity;
-      const hasExplicitEnvInt =
-        typeof assetEnvInt === 'number' &&
-        Number.isFinite(assetEnvInt) &&
-        Math.abs(assetEnvInt - 1) > 1e-4;
-      const useAuthoredBalance = this.usesAuthoredStudioBalance();
-      if (this.pmremGenerator) {
-        this.studioKeyLight.intensity = useAuthoredBalance ? 0.25 : 0;
-        this.studioKeyLight.castShadow =
-          this.renderer.shadowMap.enabled && this.studioKeyLight.intensity > 0;
-      }
-      const dielecEnv =
-        hasExplicitEnvInt ||
-        this.customEnvTarget ||
-        this.hasCustomEnv ||
-        !useAuthoredBalance
-          ? null
-          : this.hasSceneLights
-            ? 0.32
-            : 0.56;
-      this.scene.environmentIntensity = hasExplicitEnvInt
-        ? Math.max(0, assetEnvInt)
-        : dielecEnv ?? 1;
-      this.applyDefaultEnvBalance(dielecEnv, null);
-      if (!this.customSkyboxTexture) {
-        this.scene.background = null;
-      }
-      for (const entry of this.sceneLightEntries) {
-        entry.light.intensity = entry.originalIntensity;
-        if (entry.originalDecay !== null) {
-          (entry.light as unknown as {decay: number}).decay = entry.originalDecay;
-        }
-      }
+    }
+    if (this.originalEmissiveIntensities) {
       for (const [mat, orig] of this.originalEmissiveIntensities) {
         (mat as THREE.MeshStandardMaterial).emissiveIntensity = orig;
       }
-      if (wasDaylight) {
-        // Re-sync studio/scene directional shadow mapSize & normalBias in case
-        // setShadowMapSize() or bounds changed while daylight was active.
-        this.fitShadowCastingLight();
-      }
-      return;
     }
-
-    const state = evaluateDaylightState(
-      this.timeOfDay,
-      this.sunAzimuth,
-      this.activeMoodPreset,
-    );
-    const lampsMode = this.activeMoodPreset?.daylightLamps ?? this.daylightLamps;
-    this.dlEnvScale = state.ambientIntensity;
-    this.dlGlassAtten = state.glassEnvAttenuation;
-    this.activeMoodExposure = state.exposure;
-    this.studioLights.visible = false;
-    this.daylightGroup.visible = true;
-
-    const r = Math.max(this.bounds.radius, 1);
-    const dist = Math.max(8, r * 3);
-    const c = this.bounds.center;
-    this.daylightSun.position.set(
-      c[0] + state.lightDirection[0] * dist,
-      c[1] + state.lightDirection[1] * dist,
-      c[2] + state.lightDirection[2] * dist,
-    );
-    this.daylightSun.target.position.set(c[0], c[1], c[2]);
-    this.daylightSun.target.updateMatrixWorld();
-    this.daylightSun.color.setRGB(
-      state.sunColor[0],
-      state.sunColor[1],
-      state.sunColor[2],
-    );
-    this.daylightSun.intensity = state.sunIntensity;
-    this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
-    const sunMapSize = this.resolveShadowMapSize(1024);
-    this.applyShadowMapSize(this.daylightSun, sunMapSize);
-    const shadowCam = this.daylightSun.shadow.camera;
-    const span = Math.max(5, r * 1.6);
-    const sunFilter = resolveShadowFilterConfig(this.shadowMapsMode);
-    this.daylightSun.shadow.normalBias = computeDirectionalShadowNormalBias(
-      span,
-      sunMapSize,
-    );
-    this.daylightSun.shadow.radius = sunFilter.radius;
-    this.daylightSun.shadow.blurSamples = sunFilter.blurSamples;
-    shadowCam.left = -span;
-    shadowCam.right = span;
-    shadowCam.top = span;
-    shadowCam.bottom = -span;
-    shadowCam.near = 0.1;
-    shadowCam.far = dist + span * 2;
-    shadowCam.updateProjectionMatrix();
-
-    this.daylightHemi.color.setRGB(
-      state.skyZenithColor[0],
-      state.skyZenithColor[1],
-      state.skyZenithColor[2],
-    );
-    this.daylightHemi.groundColor.setRGB(
-      state.groundColor[0],
-      state.groundColor[1],
-      state.groundColor[2],
-    );
-    this.daylightHemi.intensity = state.hemisphereIntensity;
-    this.scene.environmentIntensity = state.ambientIntensity;
-    if (!this.customEnvTarget && !this.hasCustomEnv && this.daylightEnvTarget) {
-      this.scene.environment = this.daylightEnvTarget.texture;
-      this.environmentTexture = this.scene.environment;
-    }
-
-    const skyMat = this.ensureDaylightSkyDome();
-    const u = skyMat.uniforms;
-    (u['uZenithColor'].value as THREE.Color).setRGB(
-      state.skyZenithColor[0],
-      state.skyZenithColor[1],
-      state.skyZenithColor[2],
-    );
-    (u['uHorizonColor'].value as THREE.Color).setRGB(
-      state.skyHorizonColor[0],
-      state.skyHorizonColor[1],
-      state.skyHorizonColor[2],
-    );
-    (u['uGroundColor'].value as THREE.Color).setRGB(
-      state.groundColor[0],
-      state.groundColor[1],
-      state.groundColor[2],
-    );
-    (u['uSunColor'].value as THREE.Color).setRGB(
-      state.sunColor[0],
-      state.sunColor[1],
-      state.sunColor[2],
-    );
-    (u['uLightDir'].value as THREE.Vector3).set(
-      state.lightDirection[0],
-      state.lightDirection[1],
-      state.lightDirection[2],
-    );
-    u['uIsNight'].value = state.isNight ? 1.0 : 0.0;
-
-    if (!this.customSkyboxTexture) {
-      // Render procedural sky dome gradient + sun disc, with blended color as fallback.
-      this.setDaylightSkyDomeVisible(true);
-      this.daylightBgColor.setRGB(
-        state.skyZenithColor[0] * 0.45 + state.skyHorizonColor[0] * 0.55,
-        state.skyZenithColor[1] * 0.45 + state.skyHorizonColor[1] * 0.55,
-        state.skyZenithColor[2] * 0.45 + state.skyHorizonColor[2] * 0.55,
-      );
-      this.scene.background = this.daylightBgColor;
-    } else {
-      this.setDaylightSkyDomeVisible(false);
-    }
-    this.scheduleDaylightPmremBake();
-    this.applyDefaultEnvBalance(
-      null,
-      state.ambientIntensity,
-      false,
-      state.glassEnvAttenuation,
-    );
-
-    const meshByName = new Map<string, THREE.Mesh>();
-    for (const m of this.meshObjects) {
-      if (m.name) meshByName.set(m.name, m);
-    }
-
-    const targetEmissives = new Map<THREE.Material, number>();
-    const bumpMeshEmissive = (mesh: THREE.Mesh, emissiveVal: number) => {
-      const mats = Array.isArray(mesh.material)
-        ? mesh.material
-        : [mesh.material];
-      for (const mat of mats) {
-        if (!mat || !this.originalEmissiveIntensities.has(mat)) continue;
-        const prev = targetEmissives.get(mat) ?? 0;
-        if (emissiveVal > prev) targetEmissives.set(mat, emissiveVal);
-      }
-    };
-
-    for (const entry of this.sceneLightEntries) {
-      const isSun = entry.trait?.role === 'sun';
-      const lightObj = entry.light as unknown as {
-        isPointLight?: boolean;
-        isSpotLight?: boolean;
-        decay?: number;
-      };
-      const isPunctual =
-        Boolean(lightObj.isPointLight || lightObj.isSpotLight) ||
-        entry.originalDecay !== null;
-      const isLamp = !isSun && (isPunctual || Boolean(entry.trait));
-      const factor = evaluateLampFactor(
-        state.elevationDeg,
-        lampsMode,
-        entry.trait,
-      );
-      entry.light.intensity = isLamp
-        ? entry.originalIntensity * factor * state.lampIntensityScale
-        : entry.originalIntensity * factor;
-      if (entry.originalDecay !== null && !isSun) {
-        lightObj.decay =
-          state.lightDecay !== null ? state.lightDecay : entry.originalDecay;
-      }
-      if (entry.trait?.targetMesh) {
-        const target = meshByName.get(entry.trait.targetMesh);
-        if (target) {
-          bumpMeshEmissive(
-            target,
-            factor * entry.trait.emissivePeak * state.emissiveScale,
-          );
-        }
-      }
-    }
-
-    for (const fixture of this.selfTaggedFixtureEntries) {
-      const factor = evaluateLampFactor(
-        state.elevationDeg,
-        lampsMode,
-        fixture.trait,
-      );
-      bumpMeshEmissive(
-        fixture.mesh,
-        factor * fixture.trait.emissivePeak * state.emissiveScale,
-      );
-    }
-
-    for (const [mat] of this.originalEmissiveIntensities) {
-      (mat as THREE.MeshStandardMaterial).emissiveIntensity =
-        targetEmissives.get(mat) ?? 0;
+    if (wasDaylight) {
+      // Re-sync studio/scene directional shadow mapSize & normalBias in case
+      // setShadowMapSize() or bounds changed while daylight was active.
+      this.fitShadowCastingLight();
     }
   }
 
@@ -7234,14 +6635,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.shadowMapSizeOverride = next;
     const studioSize = this.resolveShadowMapSize(1024);
     this.applyShadowMapSize(this.studioKeyLight, studioSize);
-    this.applyShadowMapSize(this.daylightSun, studioSize);
-    if (this.timeOfDay !== null) {
-      const sunSpan = Math.max(5, Math.max(this.bounds.radius, 1) * 1.6);
-      this.daylightSun.shadow.normalBias = computeDirectionalShadowNormalBias(
-        sunSpan,
-        studioSize,
-      );
-    }
+    getSharedRegistry().lightingRuntimeHost?.onShadowMapSizeChanged(this, studioSize, HOST_THREE);
     this.fitShadowCastingLight();
     this.invalidateShadowMap();
     this.requestRender();
@@ -7277,7 +6671,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private fitStudioKeyShadowBounds(): void {
     const studioMapSize = this.resolveShadowMapSize(1024);
     this.applyShadowMapSize(this.studioKeyLight, studioMapSize);
-    this.applyShadowMapSize(this.daylightSun, studioMapSize);
+    getSharedRegistry().lightingRuntimeHost?.onShadowMapSizeChanged(this, studioMapSize, HOST_THREE);
     const [bx, cy, bz] = this.bounds.center;
     // Cover the whole turntable sweep about an off-center pivot.
     const sw = this.turntableSwing(bx, bz);
@@ -7488,16 +6882,20 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.shadowMap.enabled = enabled;
     this.renderer.shadowMap.type = targetType;
 
-    for (const light of [this.studioKeyLight, this.daylightSun]) {
-      light.castShadow =
-        light === this.studioKeyLight ? enabled && light.intensity > 0 : enabled;
-      light.shadow.radius = radius;
-      light.shadow.blurSamples = blurSamples;
-      if (shaderDirty && light.shadow.map) {
-        light.shadow.map.dispose();
-        light.shadow.map = null;
-      }
+    this.studioKeyLight.castShadow = enabled && this.studioKeyLight.intensity > 0;
+    this.studioKeyLight.shadow.radius = radius;
+    this.studioKeyLight.shadow.blurSamples = blurSamples;
+    if (shaderDirty && this.studioKeyLight.shadow.map) {
+      this.studioKeyLight.shadow.map.dispose();
+      this.studioKeyLight.shadow.map = null;
     }
+    getSharedRegistry().lightingRuntimeHost?.syncShadowState(
+      this,
+      enabled,
+      radius,
+      blurSamples,
+      shaderDirty,
+    );
 
     for (const m of this.meshObjects) {
       const mats = materialsOf(m);
@@ -7659,7 +7057,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.applyDaylight();
         }
       } else if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay !== null) {
-        this.scheduleDaylightPmremBake();
+        this.ensureLightingRuntimeSynced()?.onPmremReady(this, HOST_THREE);
       }
       // Studio PMREM provides full IBL; dial down analytical studio fill lights
       // only when a studio PMREM target was actually baked.
@@ -7713,10 +7111,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = null;
     this.hasCustomEnv = false;
     this.customEnvSource = null;
-    this.scene.environment =
-      this.timeOfDay !== null && this.daylightEnvTarget
-        ? this.daylightEnvTarget.texture
-        : this.getActiveDefaultEnvTexture();
+    const dlEnvTex =
+      this.timeOfDay !== null
+        ? getSharedRegistry().lightingRuntimeHost?.getDaylightEnvTexture(this) ?? null
+        : null;
+    this.scene.environment = dlEnvTex ?? this.getActiveDefaultEnvTexture();
     this.environmentTexture = this.scene.environment;
     this.applyDaylight();
     prevCustom?.dispose();
@@ -7779,14 +7178,12 @@ export class ThreeJsView implements WebSceneRenderer {
     if (isEmpty) {
       this.customSkyboxTexture?.dispose();
       this.customSkyboxTexture = null;
-      if (this.timeOfDay !== null) {
-        this.ensureDaylightSkyDome();
-        this.setDaylightSkyDomeVisible(true);
+      const lHost = this.ensureLightingRuntimeSynced();
+      if (lHost) {
+        lHost.onSkyboxChanged(this, false, HOST_THREE);
       } else {
-        this.setDaylightSkyDomeVisible(false);
+        this.scene.background = null;
       }
-      this.scene.background =
-        this.timeOfDay !== null ? this.daylightBgColor : null;
       this.skyboxTexture = null;
       if (this.environmentSource === null) {
         this.restoreDefaultEnv();
@@ -7818,7 +7215,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = tex;
-    this.setDaylightSkyDomeVisible(false);
+    this.ensureLightingRuntimeSynced()?.onSkyboxChanged(this, true, HOST_THREE);
     this.scene.background = tex;
     this.skyboxTexture = tex;
     if (this.environmentSource === null) {
