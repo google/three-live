@@ -360,6 +360,10 @@ export interface DoorOptions {
    * (`0.5..1.0`, default `1.0` when `pocketRecess === 'flush'`, else `0.88`).
    */
   pocketTravelFraction?: number;
+  /** `'bypass'` only: recesses overhead track flush into header so slab tops align with `pocket` doors. */
+  recessedTrack?: boolean;
+  /** Wood-grain UV orientation on door leaves (`'horizontal'` default, `'vertical'` swaps U/V). */
+  grainDirection?: 'horizontal' | 'vertical';
 }
 
 /** Hinge / slide metadata of one door leaf (`DoorGeometry.userData.leaves`). */
@@ -462,6 +466,12 @@ export interface WindowOptions {
   interiorFinish?: unknown;
   /** Circular/arched curve smoothness (`16..128`, default `64` for `style: 'round'`). */
   segments?: number;
+  /** `'corner-90'` only: optional square corner mullion post width in meters (`0` = butt-glazed). */
+  cornerPostWidth?: number;
+  /** `'full'` (default) emits interior return liner & casing; `'flush-return'` omits interior frame past the glazing unit. */
+  interiorFrame?: 'full' | 'flush-return';
+  /** Inward offset (meters, toward `-Z`) of the frame/glazing plane inside `wallDepth` (`[-(wallDepth-frameDepth)/2, +(wallDepth-frameDepth)/2]`). */
+  recess?: number;
   origin?: 'center' | 'sill';
 }
 
@@ -626,10 +636,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const _e3 = 'lever knob push-bar pull edge-pull recessed-pull none';
   const _e4 = 'all frame leaves';
   const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched round corner-90';
-  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom pocketRecess pocketTravelFraction';
-  const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments origin';
-  const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4, pocketRecess: 'proud flush'};
-  const _d1 = {style: _e5, hinge: 'left right', origin: 'center sill'};
+  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom pocketRecess pocketTravelFraction recessedTrack grainDirection';
+  const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments cornerPostWidth interiorFrame recess origin';
+  const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4, pocketRecess: 'proud flush', grainDirection: 'horizontal vertical'};
+  const _d1 = {style: _e5, hinge: 'left right', interiorFrame: 'full flush-return', origin: 'center sill'};
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
     if (__tlVDepth === 0) return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
@@ -4744,6 +4754,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const hingeSide = options.hinge === 'right' ? 'right' : 'left';
       const swingDir = options.swingDirection === 'in' ? -1 : 1;
       const slideSide = options.slideSide ?? 'right';
+      const recessedTrack = isBypass && options.recessedTrack === true;
+      const verticalGrain = options.grainDirection === 'vertical';
+      const swapUv = (b: RawBufs): RawBufs => {
+        if (!verticalGrain) return b;
+        const u = b.uv;
+        for (let i = 0; i + 1 < u.length; i += 2) {
+          const t = u[i];
+          u[i] = u[i + 1];
+          u[i + 1] = t;
+        }
+        return b;
+      };
       const pocketRecessVal: 'proud' | 'flush' =
         options.pocketRecess === 'flush' ? 'flush' : 'proud';
       const pocketTravelVal = clamp(
@@ -5200,7 +5222,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             }
           }
         }
-        const out: RawBufs[] = splitNz(mergeRaw(leafParts), split);
+        const out: RawBufs[] = splitNz(swapUv(mergeRaw(leafParts)), split);
         if (glassParts.length > 0) out.push(tagRaw(mergeRaw(glassParts), 1));
         if (hwParts.length > 0) out.push(tagRaw(mergeRaw(hwParts), 2));
         if (revealParts.length > 0) out.push(tagRaw(mergeRaw(revealParts), 5));
@@ -5371,7 +5393,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               }
             }
           }
-          const leafOut: RawBufs[] = splitNz(mergeRaw(pParts), split);
+          const leafOut: RawBufs[] = splitNz(swapUv(mergeRaw(pParts)), split);
           if (gParts.length > 0) leafOut.push(tagRaw(mergeRaw(gParts), 1));
           const sClosed = (k + 0.5) * panelH;
           const pose = evalTrack(sClosed + openFrac * totalTravel);
@@ -5541,16 +5563,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const pw = (w - 0.006 + (n - 1) * overlap) / n;
         const step = pw - overlap;
         const trackD = zSpan + leafT + 0.016;
+        const tH = recessedTrack ? 0.0036 : trackH;
+        const gH = recessedTrack ? 0.0036 : 0.02;
         add(
           -1,
-          tagRaw(
-            buildBox(0, h - trackH * 0.5 - 2e-4, 0, w - 4e-4, trackH, trackD),
-            4,
-          ),
-          tagRaw(buildBox(0, 0.01, 0, 0.05, 0.02, trackD - 0.006), 4),
+          tagRaw(buildBox(0, h - tH * 0.5 - 2e-4, 0, w - 4e-4, tH, trackD), 4),
+          tagRaw(buildBox(0, gH * 0.5, 0, 0.05, gH, trackD - 0.006), 4),
         );
-        const y0 = 0.025;
-        const lh = h - trackH - 0.029;
+        const y0 = recessedTrack ? 0.004 : 0.025;
+        const lh = recessedTrack ? h - 0.008 : h - trackH - 0.029;
         for (let i = 0; i < n; i++) {
           const x0 = -hW + 0.003 + pw * 0.5 + i * step;
           const dir = x0 > 1e-9 ? -1 : 1;
@@ -5763,6 +5784,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           leaves: isSectional ? nSections : isBypass ? nBy : (options.leaves ?? 1),
           ...(isSectional ? {sections: nSections, trackRadius: Math.min(secTrackR, Math.max(0.15, secHeadroom))} : {}),
           ...(operation === 'pocket' ? {pocketRecess: pocketRecessVal, pocketTravelFraction: pocketTravelVal} : {}),
+          ...(recessedTrack ? {recessedTrack: true} : {}),
+          ...(verticalGrain ? {grainDirection: 'vertical'} : {}),
           hinge: hingeSide,
           handle: handleStyle,
           width: w,
@@ -5829,17 +5852,23 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         options.wallDepth !== undefined
           ? clamp(num(options.wallDepth, fd), fd, 1.5)
           : fd;
+      const flushInt = options.interiorFrame === 'flush-return';
+      const maxRec = !isCorner && wallD > fd + 1e-4 ? (wallD - fd) * 0.5 : 0;
+      const zRec = maxRec > 0 ? -clamp(num(options.recess, 0), -maxRec, maxRec) : 0;
       const split =
         options.splitFrame === true ||
         options.exteriorFinish !== undefined ||
         options.interiorFinish !== undefined ||
-        (!isCorner && wallD > fd + 1e-4);
+        (!isCorner && !flushInt && wallD > fd + 1e-4);
       const roundSegs = clampInt(options.segments, 16, 128, 64);
       const origin = options.origin ?? 'sill';
 
       const hW = w * 0.5;
       const isArched = style === 'arched';
       const retW = clamp(num(options.returnWidth, w), 0.3, 12);
+      const cornerPostW = isCorner
+        ? clamp(num(options.cornerPostWidth, 0), 0, Math.max(0, Math.min(w - fw, retW - fw) * 0.4))
+        : 0;
       const gt = Math.min(0.006, Math.max(0.002, fd * 0.35));
       const isOperableSash =
         style === 'single-hung' ||
@@ -5923,20 +5952,20 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           buildBox(-hW + fw * 0.5, (gy0 + gy1) * 0.5, 0, fw, gy1 - gy0, fd),
           ...sp([buildBox(hW, (gy0 + gy1) * 0.5, -retW + fw * 0.5, fd, gy1 - gy0, fw)], 'x'),
         );
+        if (cornerPostW > 1e-4) {
+          parts.push(
+            ...sp([buildBox(hW, (gy0 + gy1) * 0.5, 0, cornerPostW, gy1 - gy0, cornerPostW)], 'zx'),
+          );
+        }
         if (hasGlazing) {
           const x0 = -hW + fw + 2e-4;
-          const x1 = hW + gt * 0.5;
+          const x1 = cornerPostW > 1e-4 ? hW - cornerPostW * 0.5 - 2e-4 : hW + gt * 0.5;
           const z0 = -retW + fw + 2e-4;
-          const z1 = -gt * 0.5 - 2e-4;
-          parts.push(
-            tagRaw(
-              mergeRaw([
-                buildBox((x0 + x1) * 0.5, (gy0 + gy1) * 0.5, 0, x1 - x0, gy1 - gy0 - 2e-4, gt),
-                buildBox(hW, (gy0 + gy1) * 0.5, (z0 + z1) * 0.5, gt, gy1 - gy0 - 2e-4, z1 - z0),
-              ]),
-              1,
-            ),
-          );
+          const z1 = cornerPostW > 1e-4 ? -cornerPostW * 0.5 - 2e-4 : -gt * 0.5 - 2e-4;
+          const gPanes: RawBufs[] = [];
+          if (x1 > x0) gPanes.push(buildBox((x0 + x1) * 0.5, (gy0 + gy1) * 0.5, 0, x1 - x0, gy1 - gy0 - 2e-4, gt));
+          if (z1 > z0) gPanes.push(buildBox(hW, (gy0 + gy1) * 0.5, (z0 + z1) * 0.5, gt, gy1 - gy0 - 2e-4, z1 - z0));
+          if (gPanes.length > 0) parts.push(tagRaw(mergeRaw(gPanes), 1));
         }
         if (hasSill) {
           const sD = clamp(num(options.sillDepth, fd + 0.07), fd + 0.02, 0.8);
@@ -6224,6 +6253,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         parts.push(extrudeProfile(outer, holes, -fd * 0.5, fd * 0.5, 'z'));
       }
 
+      if (Math.abs(zRec) > 1e-6) xformList(parts, 0, 0, zRec);
+
       if (hasCasing && !isArched) {
         const cw = fw * 0.85;
         const ct = 0.016;
@@ -6258,37 +6289,44 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               cSpan * 0.5 + 2e-4 + ct,
               'z',
             );
-        const casingBack = cloneRaw(casingFace);
-        xformRaw(casingBack, 0, 0, -(cSpan + 4e-4 + ct));
-        parts.push(casingFace, casingBack);
+        parts.push(casingFace);
+        if (!flushInt) {
+          const casingBack = cloneRaw(casingFace);
+          xformRaw(casingBack, 0, 0, -(cSpan + 4e-4 + ct));
+          parts.push(casingBack);
+        }
       }
 
       if (hasSill && !isCorner) {
         const sD = clamp(num(options.sillDepth, fd + 0.07), fd + 0.02, 0.8);
         const sT = clamp(num(options.sillThickness, 0.04), 0.015, 0.2);
         parts.push(
-          buildBox(0, -sT * 0.5 - 1e-4, (sD - fd) * 0.35, w + fw * 1.6, sT, sD),
+          buildBox(0, -sT * 0.5 - 1e-4, zRec + (sD - fd) * (flushInt ? 0.5 : 0.35), w + fw * 1.6, sT, sD),
         );
       }
 
       // Dual exterior (+Z, group 0) / interior (-Z, group 3) wall-depth jamb return liners
       if (wallD > fd + 1e-4 && !isCorner) {
         const retT = 0.014;
-        const zExt0 = fd * 0.5;
+        const zExt0 = zRec + fd * 0.5 + 2e-4;
         const zExt1 = wallD * 0.5;
         const zInt0 = -wallD * 0.5;
-        const zInt1 = -fd * 0.5;
+        const zInt1 = zRec - fd * 0.5 - 2e-4;
+        const pushRet = (outerP: Pt2[], holesP: Pt2[][]) => {
+          if (zExt1 - zExt0 > 1e-4) {
+            const e = extrudeProfile(outerP, holesP, zExt0, zExt1, 'z');
+            pre.add(e);
+            parts.push(e);
+          }
+          if (!flushInt && zInt1 - zInt0 > 1e-4) {
+            const inn = tagRaw(extrudeProfile(outerP, holesP, zInt0, zInt1, 'z'), 3);
+            pre.add(inn);
+            parts.push(inn);
+          }
+        };
         if (isRound) {
           const R = hW;
-          const rIn = Math.max(R * 0.3, R - retT);
-          const extRet = extrudeProfile(ring(R, R), [ring(rIn, R)], zExt0, zExt1, 'z');
-          const intRet = tagRaw(
-            extrudeProfile(ring(R, R), [ring(rIn, R)], zInt0, zInt1, 'z'),
-            3,
-          );
-          pre.add(extRet);
-          pre.add(intRet);
-          parts.push(extRet, intRet);
+          pushRet(ring(R, R), [ring(Math.max(R * 0.3, R - retT), R)]);
         } else if (isArched) {
           const archR = Math.min(hW, h * 0.45);
           const spY = h - archR;
@@ -6307,36 +6345,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             holeRet.push([inHW * Math.cos(a), spY + inArchR * Math.sin(a)]);
           }
           holeRet.push([inHW, spY], [inHW, retT]);
-          const extRet = extrudeProfile(outerRet, [holeRet], zExt0, zExt1, 'z');
-          const intRet = tagRaw(
-            extrudeProfile(outerRet, [holeRet], zInt0, zInt1, 'z'),
-            3,
-          );
-          pre.add(extRet);
-          pre.add(intRet);
-          parts.push(extRet, intRet);
+          pushRet(outerRet, [holeRet]);
         } else {
-          const outerRet: Pt2[] = [
-            [-hW, 0],
-            [hW, 0],
-            [hW, h],
-            [-hW, h],
-          ];
-          const holeRet = makeOpeningHoleCW(
-            0,
-            retT,
-            Math.max(0.04, w - 2 * retT),
-            Math.max(0.04, h - 2 * retT),
-            false,
+          pushRet(
+            [[-hW, 0], [hW, 0], [hW, h], [-hW, h]],
+            [makeOpeningHoleCW(0, retT, Math.max(0.04, w - 2 * retT), Math.max(0.04, h - 2 * retT), false)],
           );
-          const extRet = extrudeProfile(outerRet, [holeRet], zExt0, zExt1, 'z');
-          const intRet = tagRaw(
-            extrudeProfile(outerRet, [holeRet], zInt0, zInt1, 'z'),
-            3,
-          );
-          pre.add(extRet);
-          pre.add(intRet);
-          parts.push(extRet, intRet);
         }
       }
 
@@ -6362,7 +6376,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           splitFrame: split,
           wallDepth: wallD,
           ...(isRound ? {segments: roundSegs} : {}),
-          ...(isCorner ? {returnWidth: retW} : {}),
+          ...(isCorner ? {returnWidth: retW, ...(cornerPostW > 1e-4 ? {cornerPostWidth: cornerPostW} : {})} : {}),
+          ...(flushInt ? {interiorFrame: 'flush-return'} : {}),
+          ...(Math.abs(zRec) > 1e-6 ? {recess: -zRec} : {}),
         },
         groups,
       );
@@ -7713,7 +7729,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           : isPartMap
             ? (pm.frame ?? pm.sash)
             : materials;
-    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined) || (opts.wallDepth !== undefined && num(opts.wallDepth, fd) > fd + 1e-4);
+    const flushInt = opts.interiorFrame === 'flush-return';
+    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined) || (!flushInt && opts.wallDepth !== undefined && num(opts.wallDepth, fd) > fd + 1e-4);
     const splitS = opts.splitFrame === true || (two && pm.sash === undefined);
     const frameMats = pad4(frameMaterials, splitF);
     const sashMats = pad4(sashMaterials, splitS);
@@ -7774,6 +7791,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const clearH = Math.max(0.08, h - 2 * fw);
     const wallD =
       opts.wallDepth !== undefined ? clamp(num(opts.wallDepth, fd), fd, 1.5) : fd;
+    const maxRec = wallD > fd + 1e-4 ? (wallD - fd) * 0.5 : 0;
+    const zRec = maxRec > 0 ? -clamp(num(opts.recess, 0), -maxRec, maxRec) : 0;
     const frameParts: RawBufs[] = [
       extrudeProfile(
         [
@@ -7783,8 +7802,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           [-hW, h],
         ],
         [makeOpeningHoleCW(0, fw, clearW, clearH, false)],
-        -fd * 0.5,
-        fd * 0.5,
+        zRec - fd * 0.5,
+        zRec + fd * 0.5,
         'z',
       ),
     ];
@@ -7804,14 +7823,19 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         Math.max(0.04, h - 2 * retT),
         false,
       );
-      const extRet = extrudeProfile(outerRet, [holeRet], fd * 0.5, wallD * 0.5, 'z');
-      const intRet = tagRaw(
-        extrudeProfile(outerRet, [holeRet], -wallD * 0.5, -fd * 0.5, 'z'),
-        3,
-      );
-      preFrame.add(extRet);
-      preFrame.add(intRet);
-      frameParts.push(extRet, intRet);
+      if (wallD * 0.5 - (zRec + fd * 0.5 + 2e-4) > 1e-4) {
+        const extRet = extrudeProfile(outerRet, [holeRet], zRec + fd * 0.5 + 2e-4, wallD * 0.5, 'z');
+        preFrame.add(extRet);
+        frameParts.push(extRet);
+      }
+      if (!flushInt && zRec - fd * 0.5 - 2e-4 - -wallD * 0.5 > 1e-4) {
+        const intRet = tagRaw(
+          extrudeProfile(outerRet, [holeRet], -wallD * 0.5, zRec - fd * 0.5 - 2e-4, 'z'),
+          3,
+        );
+        preFrame.add(intRet);
+        frameParts.push(intRet);
+      }
     }
     if (hasCasing) {
       const cw = fw * 0.85;
@@ -7847,15 +7871,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             cSpan * 0.5 + 2e-4 + ct,
             'z',
           );
-      const cb = cloneRaw(cf);
-      xformRaw(cb, 0, 0, -(cSpan + 4e-4 + ct));
-      frameParts.push(cf, cb);
+      frameParts.push(cf);
+      if (!flushInt) {
+        const cb = cloneRaw(cf);
+        xformRaw(cb, 0, 0, -(cSpan + 4e-4 + ct));
+        frameParts.push(cb);
+      }
     }
     if (hasSill) {
       const sD = clamp(num(opts.sillDepth, fd + 0.07), fd + 0.02, 0.8);
       const sT = clamp(num(opts.sillThickness, 0.04), 0.015, 0.2);
       frameParts.push(
-        buildBox(0, -sT * 0.5 - 1e-4, (sD - fd) * 0.35, w + fw * 1.6, sT, sD),
+        buildBox(0, -sT * 0.5 - 1e-4, zRec + (sD - fd) * (flushInt ? 0.5 : 0.35), w + fw * 1.6, sT, sD),
       );
     }
     if (yOff !== 0) xformList(frameParts, 0, yOff, 0);
@@ -7888,12 +7915,13 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       sInitFrac: number,
     ) => {
       const idx = sashes.length;
-      const fullInfo: WindowSashInfo = {index: idx, ...info};
+      const [px, py, pz0] = info.pivot;
+      const pz = r6(pz0 + zRec);
+      const fullInfo: WindowSashInfo = {index: idx, ...info, pivot: [px, py, pz]};
       sashes.push(fullInfo);
       sashInitFracs.push(sInitFrac);
-      const [px, py, pz] = info.pivot;
       sashParts = sashParts.flatMap((b) => splitNz(b, splitS));
-      xformList(sashParts, -px, -py + yOff, -pz);
+      xformList(sashParts, -px, -py + yOff, -pz0);
       const pivot = new Group();
       pivot.name = `${name}_sash${idx}`;
       const slideOff =

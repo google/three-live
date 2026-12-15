@@ -9689,6 +9689,78 @@ fn test_architecture_bypass_trimless_clad_round_corner_cable_coves() {
     assert_eq!(cutout["shape"].as_str(), Some("rect"));
     assert!((cutout["width"].as_f64().unwrap_or(0.0) - 2.0).abs() < 1e-6);
 
+    // P7a framing options: recessedTrack bypass aligns with pocket, grainDirection:vertical,
+    // cornerPostWidth, interiorFrame:flush-return, and recess (zero TL210/TL211).
+    let p7a_script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.6 });
+        const dark = new THREE.MeshStandardMaterial({ color: 0x262626, roughness: 0.45 });
+        const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+        scene.add(THREE.Architecture.createDoorGroup(
+          { name: 'P7a_BypassRec', operation: 'bypass', leaves: 2, width: 1.8, height: 2.4, trimless: true, recessedTrack: true, grainDirection: 'vertical' },
+          { frame: mat, leaf: mat }
+        ));
+        const pocket = THREE.Architecture.createDoorGroup(
+          { name: 'P7a_Pocket', operation: 'pocket', width: 0.9, height: 2.4, trimless: true },
+          { frame: mat, leaf: mat }
+        );
+        pocket.position.set(3, 0, 0);
+        scene.add(pocket);
+        const cornerButt = new THREE.Mesh(
+          new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8 }),
+          [dark, glass]
+        );
+        cornerButt.name = 'P7a_CornerButt';
+        scene.add(cornerButt);
+        const cornerPost = new THREE.Mesh(
+          new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8, cornerPostWidth: 0.1 }),
+          [dark, glass]
+        );
+        cornerPost.name = 'P7a_CornerPost';
+        scene.add(cornerPost);
+        const flushWin = THREE.Architecture.createWindowGroup(
+          { name: 'P7a_FlushCasement', style: 'casement', width: 1.0, height: 1.4, frameDepth: 0.1, wallDepth: 0.3, casing: true, sill: true, interiorFrame: 'flush-return', recess: -0.06 },
+          { frame: dark, glass }
+        );
+        scene.add(flushWin);
+    "#;
+    let (_, p7a_diags) = three_live_compiler::validate_scene_source(p7a_script, "p7a_framing.js");
+    let p7a_bad: Vec<_> = p7a_diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(p7a_bad.is_empty(), "P7a options must emit zero TL210/TL211/error, got: {:?}", p7a_bad);
+    let p7a_glb = transcode_three_to_glb(p7a_script).expect("P7a GLB must compile");
+    let p7a_jl = u32::from_le_bytes([p7a_glb[12], p7a_glb[13], p7a_glb[14], p7a_glb[15]]) as usize;
+    let p7a_gltf: serde_json::Value = serde_json::from_slice(&p7a_glb[20..20 + p7a_jl]).unwrap();
+    let p7a_nodes = p7a_gltf["nodes"].as_array().unwrap();
+    let p7a_meshes = p7a_gltf["meshes"].as_array().unwrap();
+    let p7a_accs = p7a_gltf["accessors"].as_array().unwrap();
+    let p7a_pos = |nm: &str| {
+        let n = p7a_nodes.iter().find(|n| n["name"].as_str() == Some(nm)).unwrap();
+        let mi = n["mesh"].as_u64().unwrap() as usize;
+        let ai =
+            p7a_meshes[mi]["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap() as usize;
+        &p7a_accs[ai]
+    };
+    let by_max_y = p7a_pos("P7a_BypassRec_leaf0_mesh")["max"][1].as_f64().unwrap();
+    let pk_max_y = p7a_pos("P7a_Pocket_leaf0_mesh")["max"][1].as_f64().unwrap();
+    assert!(
+        (by_max_y - pk_max_y).abs() < 1e-4,
+        "recessedTrack bypass ({by_max_y}) != pocket ({pk_max_y})"
+    );
+    assert!(
+        p7a_pos("P7a_CornerPost")["count"].as_u64().unwrap()
+            > p7a_pos("P7a_CornerButt")["count"].as_u64().unwrap()
+    );
+    let flush_min_z = p7a_pos("P7a_FlushCasement_frame")["min"][2].as_f64().unwrap();
+    assert!(flush_min_z >= 0.01 - 1e-4, "flush-return protrudes past z=+0.01: {flush_min_z}");
+    let sash_z =
+        p7a_nodes.iter().find(|n| n["name"].as_str() == Some("P7a_FlushCasement_sash0")).unwrap()
+            ["translation"][2]
+            .as_f64()
+            .unwrap();
+    assert!(sash_z > 0.06, "recess=-0.06 must shift sash pivot toward +Z, got {sash_z}");
+
     // Invalid new enum values surface TL211 without panicking.
     let bad_script = r#"
         const g = new THREE.Architecture.DoorGeometry({ operation: 'bypas', handle: 'edge pull' });

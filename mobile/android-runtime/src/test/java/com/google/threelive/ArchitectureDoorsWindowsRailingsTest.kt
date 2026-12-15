@@ -118,4 +118,46 @@ class ArchitectureDoorsWindowsRailingsTest {
     assertEquals("rect", cutout?.get("shape"))
     assertEquals(2.0, (cutout?.get("width") as Number).toDouble(), 1e-6)
   }
+
+  @Test
+  fun p7aDoorAndWindowFramingOptionsParity() {
+    val gltfJson = loadResource("p7a_door_window_framing.gltf.json")
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+
+    val sashIdx = session.nodeIndexOf("P7a_FlushCasement_sash0")
+    assertTrue("Missing P7a_FlushCasement_sash0", sashIdx >= 0)
+    val sashZ = session.nodeTransform(sashIdx)!!.translation[2].toDouble()
+    assertTrue("recess=-0.06 must shift casement sash pivot toward +Z (got $sashZ)", sashZ > 0.06)
+
+    // Verify recessed bypass panel still slides cleanly on selection.
+    val byLeaf = session.nodeIndexOf("P7a_BypassRec_leaf0")
+    val byBefore = session.nodeTransform(byLeaf)!!.translation.copyOf()
+    session.dispatchSelect(byLeaf)
+    advance(session, 0.8)
+    val byAfter = session.nodeTransform(byLeaf)!!.translation
+    assertTrue("recessedTrack bypass leaf must slide on select", abs(byAfter[0] - byBefore[0]) > 0.5f)
+
+    val gltf = requireNotNull(MiniJson.parseObjectOrNull(gltfJson))
+    val nodes = (MiniJson.asList(gltf["nodes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val meshes = (MiniJson.asList(gltf["meshes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val accs = (MiniJson.asList(gltf["accessors"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    fun posAcc(name: String): Map<String, Any?> {
+      val n = requireNotNull(nodes.firstOrNull { it["name"] == name }) { "Missing node $name" }
+      val mi = (n["mesh"] as Number).toInt()
+      val prim = MiniJson.asMap((MiniJson.asList(meshes[mi]["primitives"])!!)[0])!!
+      val ai = (MiniJson.asMap(prim["attributes"])!!["POSITION"] as Number).toInt()
+      return accs[ai]
+    }
+    val byMaxY = ((MiniJson.asList(posAcc("P7a_BypassRec_leaf0_mesh")["max"])!!)[1] as Number).toDouble()
+    val pkMaxY = ((MiniJson.asList(posAcc("P7a_Pocket_leaf0_mesh")["max"])!!)[1] as Number).toDouble()
+    assertEquals("recessedTrack bypass leaf maxY must match pocket leaf maxY", pkMaxY, byMaxY, 1e-4)
+
+    val buttCnt = (posAcc("P7a_CornerButt")["count"] as Number).toInt()
+    val postCnt = (posAcc("P7a_CornerPost")["count"] as Number).toInt()
+    assertTrue("cornerPostWidth must add corner post vertices ($postCnt > $buttCnt)", postCnt > buttCnt)
+
+    val flushMinZ = ((MiniJson.asList(posAcc("P7a_FlushCasement_frame")["min"])!!)[2] as Number).toDouble()
+    assertTrue("flush-return must omit interior frame/casing/sill overhang (got $flushMinZ)", flushMinZ >= 0.01 - 1e-4)
+  }
 }
