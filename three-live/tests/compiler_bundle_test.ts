@@ -318,7 +318,19 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
   const texGltf = JSON.parse(
     pureJsUtf8Decode(texGlb.subarray(20, 20 + texGlbJsonLen)),
   );
-  const pngUri: string = texGltf.images[0].uri;
+  // Images are stored as BIN bufferViews; rebuild a data: URI from the embedded PNG bytes.
+  const texImg = texGltf.images[0];
+  const texBv = texGltf.bufferViews[texImg.bufferView];
+  const texBinStart = 20 + texGlbJsonLen + 8;
+  const pngBytes = texGlb.subarray(
+    texBinStart + (texBv.byteOffset ?? 0),
+    texBinStart + (texBv.byteOffset ?? 0) + texBv.byteLength,
+  );
+  assert(
+    texImg.uri === undefined && texImg.mimeType === 'image/png' && pngBytes[0] === 0x89,
+    'compileToGLB stores procedural PNGs as BIN bufferView images',
+  );
+  const pngUri = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
   const packAdd = JSON.parse(
     aiCall(
       JSON.stringify({

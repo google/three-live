@@ -170,6 +170,11 @@ export interface TreeOptions {
 
 /** Optional materials passed to `THREE.Landscape.createTree`. */
 export interface TreeMaterials {
+  /**
+   * Bark material. Custom materials without `vertexColors` are used via a shared
+   * `vertexColors: true` clone so the trunk's neutral `COLOR_0` vertex AO still
+   * multiplies the albedo (and `map`); set `userData.vertexAO = false` to opt out.
+   */
   // tslint:disable-next-line:no-any Host/worker THREE.Material instances.
   bark?: any;
   // tslint:disable-next-line:no-any Single material or `[shadow, mid, sun]` palette.
@@ -1950,6 +1955,37 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   // tslint:disable-next-line:no-any
   const sprigGeomCache = new Map<string, any>();
 
+  // Custom bark materials (e.g. textured `MeshStandardMaterial({map})`) keep the trunk's neutral
+  // `COLOR_0` vertex AO: one `vertexColors: true` clone per source material (shared across trees),
+  // so three.js, glTF runtimes (COLOR_0 × baseColorTexture × factor), and USDZ all darken
+  // crotches/bases without callers hand-cloning. Opt out with `userData.vertexAO = false`.
+  // tslint:disable-next-line:no-any
+  const barkAOClones = new WeakMap<object, any>();
+  // tslint:disable-next-line:no-any
+  const withBarkVertexAO = (mat: any, geom: any): any => {
+    if (
+      !mat ||
+      typeof mat !== 'object' ||
+      Array.isArray(mat) ||
+      mat.vertexColors === true ||
+      mat.userData?.vertexAO === false ||
+      !geom?.attributes?.color ||
+      typeof mat.clone !== 'function'
+    ) {
+      return mat;
+    }
+    let clone = barkAOClones.get(mat);
+    if (!clone) {
+      clone = mat.clone();
+      clone.vertexColors = true;
+      clone.name = mat.name;
+      clone.userData = {...(mat.userData || {}), vertexAOFrom: mat.uuid};
+      clone.needsUpdate = true;
+      barkAOClones.set(mat, clone);
+    }
+    return clone;
+  };
+
   // Append a MeshBuilder bucket transformed by (pos, quat, scale) into another builder.
   const appendTransformedBucket = (
     dst: MeshBuilder,
@@ -2051,9 +2087,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const barkGeom = new BufferGeometry();
       data.barkBuilder.applyTo(barkGeom);
       barkGeom.userData = {frames: data.frames};
-      const barkMat =
-        materials?.bark ??
-        new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
+      const barkMat = materials?.bark
+        ? withBarkVertexAO(materials.bark, barkGeom)
+        : new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
       const trunkMesh = new Mesh(barkGeom, barkMat);
       trunkMesh.name = 'Trunk';
 

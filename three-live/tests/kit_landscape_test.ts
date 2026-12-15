@@ -34,7 +34,7 @@ import {
   getAuthorWarnings,
   THREE,
 } from '../src/three-author';
-import {getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
+import {generateUSDA, getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
 
 registerPlugin(framesPlugin);
 registerPlugin(landscapeKitPlugin);
@@ -1386,6 +1386,84 @@ console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & 
   ] as const) {
     check(!g.attributes.color, `${label} emits no extra color attribute`);
   }
+}
+
+// 13. Custom textured bark keeps COLOR_0 vertex AO automatically (Web/Rust/Android via
+//     glTF COLOR_0 × baseColorTexture; iOS via USD primvars:displayOcclusion → occlusion),
+//     and procedural texture images are stored as GLB bufferViews (no data: URIs).
+{
+  const px = new Uint8Array(8 * 8 * 4);
+  for (let i = 0; i < 64; i++) {
+    px[i * 4] = 90 + (i % 7) * 9;
+    px[i * 4 + 1] = 70 + (i % 5) * 7;
+    px[i * 4 + 2] = 50;
+    px[i * 4 + 3] = 255;
+  }
+  const barkTex = new T.DataTexture(px, 8, 8);
+  barkTex.needsUpdate = true;
+  const texturedBark = new T.MeshStandardMaterial({map: barkTex, roughness: 0.9, name: 'TexturedBark'});
+  const t1 = L.createTree({habit: 'oval', height: 6, foliage: false, seed: 11, detail: 'low'}, {bark: texturedBark});
+  const t2 = L.createTree({habit: 'oval', height: 5, foliage: false, seed: 12, detail: 'low'}, {bark: texturedBark});
+  // tslint:disable-next-line:no-any
+  const trunkOf = (g: any) => g.getObjectByName('Trunk');
+  const m1 = trunkOf(t1)?.material;
+  const m2 = trunkOf(t2)?.material;
+  check(m1?.vertexColors === true && m1?.map === barkTex, 'createTree textured custom bark gets a vertexColors clone keeping map');
+  check(m1 === m2 && m1 !== texturedBark, 'Bark AO clone is shared across trees and leaves the caller material untouched');
+  check(texturedBark.vertexColors !== true && m1?.name === 'TexturedBark', 'Caller bark keeps vertexColors=false; clone keeps material name');
+
+  const optOut = new T.MeshStandardMaterial({map: barkTex});
+  optOut.userData.vertexAO = false;
+  const t3 = L.createTree({habit: 'oval', foliage: false, seed: 13, detail: 'low'}, {bark: optOut});
+  check(trunkOf(t3)?.material === optOut, 'userData.vertexAO=false opts out of the bark AO clone');
+  const vcBark = new T.MeshStandardMaterial({color: 0x664422, vertexColors: true});
+  const t4 = L.createTree({habit: 'oval', foliage: false, seed: 14, detail: 'low'}, {bark: vcBark});
+  check(trunkOf(t4)?.material === vcBark, 'Bark materials already using vertexColors are used as-is');
+
+  const tScene = new T.Scene();
+  tScene.add(t1);
+  const tGlb = sceneToGLB(tScene);
+  const tParsed = parseGLB(tGlb);
+  // tslint:disable-next-line:no-any
+  const tj = tParsed.gltf as any;
+  const trunkNode = tj.nodes.find((n: any) => n.name === 'Trunk' && n.mesh !== undefined);
+  const trunkPrim = trunkNode ? tj.meshes[trunkNode.mesh].primitives[0] : undefined;
+  check(trunkPrim?.attributes?.COLOR_0 !== undefined, 'Exported textured Trunk primitive carries COLOR_0 vertex AO');
+  check(
+    tj.materials?.[trunkPrim?.material]?.pbrMetallicRoughness?.baseColorTexture !== undefined,
+    'Exported textured Trunk keeps baseColorTexture alongside COLOR_0',
+  );
+  const imgs = tj.images ?? [];
+  check(
+    imgs.length > 0 &&
+      imgs.every((im: any) => im.uri === undefined && typeof im.bufferView === 'number' && im.mimeType === 'image/png'),
+    'GLB images are stored as BIN bufferViews with mimeType (no data: URIs)',
+    JSON.stringify(imgs),
+  );
+  const ibv = imgs[0] ? tj.bufferViews[imgs[0].bufferView] : undefined;
+  const sig = ibv && tParsed.bin
+    ? Array.from(new Uint8Array(tParsed.bin, ibv.byteOffset ?? 0, 4))
+    : [];
+  check(
+    sig.join(',') === '137,80,78,71' && (ibv?.byteOffset ?? 0) % 4 === 0,
+    'Image bufferView is 4-byte aligned and holds PNG bytes',
+    sig.join(','),
+  );
+
+  const usda = generateUSDA(tScene);
+  check(/float\[\] primvars:displayOcclusion = \[/.test(usda), 'USDA textured bark emits primvars:displayOcclusion');
+  check(
+    /float inputs:occlusion\.connect = <[^>]*VertexOcclusionReader\.outputs:result>/.test(usda) &&
+      /varname = "displayOcclusion"/.test(usda),
+    'USDA textured bark wires displayOcclusion into UsdPreviewSurface occlusion',
+  );
+  const plainScene = new T.Scene();
+  plainScene.add(L.createTree({habit: 'oval', foliage: false, seed: 11, detail: 'low'}));
+  const plainUsda = generateUSDA(plainScene);
+  check(
+    !/displayOcclusion/.test(plainUsda) && /DisplayColorReader/.test(plainUsda),
+    'Untextured default bark keeps displayColor diffuse path (no displayOcclusion)',
+  );
 }
 
 console.log(`\n=== kit_landscape_test.ts: ${passed} passed, ${failed} failed ===`);
