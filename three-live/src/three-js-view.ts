@@ -3147,6 +3147,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
         if (this.planarMirrors && this.planarMirrors.count > 0) {
+          if (this.activeVideoCount > 0) this.planarMirrors.invalidate();
           this.planarMirrors.render(
             this.renderer,
             this.scene,
@@ -4292,6 +4293,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setSkyboxHeight(height: number): void {
     this.skyboxHeight = Number.isFinite(height) && height > 0 ? height : 0;
     this.updateGroundedSkybox();
+    this.planarMirrors?.invalidate();
     this.requestRender();
   }
 
@@ -6618,6 +6620,7 @@ export class ThreeJsView implements WebSceneRenderer {
       onUpdate: () => {
         if (this.destroyed) return;
         this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
+        this.planarMirrors?.invalidate();
         this.render();
         this.requestRender();
       },
@@ -6827,6 +6830,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     model.updateMatrixWorld(true);
     this.boundsAndShadowDirty = true;
+    this.planarMirrors?.invalidate();
     this.requestRender();
   }
 
@@ -6912,7 +6916,9 @@ export class ThreeJsView implements WebSceneRenderer {
       return false;
     }
     this.variantName = name;
-    return model.switchVariant(name);
+    const switched = model.switchVariant(name);
+    if (switched) this.planarMirrors?.invalidate();
+    return switched;
   }
 
   public getModelMaterials(): SceneGraphMaterial[] {
@@ -6957,6 +6963,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   /** Marks cached static shadow maps and studio contact shadows dirty so the next render refreshes them. */
   public invalidateShadowMap(): void {
+    this.planarMirrors?.invalidate();
     if (this.renderer?.shadowMap) {
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -7509,6 +7516,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.environmentTexture = nextEnv.texture;
         this.applyDefaultEnvBalance(null, this.dlEnvScale);
         prevEnv?.dispose();
+        this.planarMirrors?.invalidate();
         this.requestRender();
       } catch {
         // Headless/mock WebGL contexts may not support PMREMGenerator.
@@ -7522,6 +7530,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private applyDaylight(): void {
+    this.planarMirrors?.invalidate();
     if (this.timeOfDay === null) {
       this.dlEnvScale = null;
       this.dlGlassAtten = 1;
@@ -8453,6 +8462,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.updateGroundedSkybox();
     this.applyEffectiveExposure();
+    this.planarMirrors?.invalidate();
     this.render();
   }
 
@@ -8487,6 +8497,7 @@ export class ThreeJsView implements WebSceneRenderer {
   // ---- Internal Helpers ----
 
   private syncWorldMatrices(): void {
+    this.planarMirrors?.invalidate();
     this.modelRoot.matrix.fromArray(this.modelRootMatrix);
     this.modelRoot.updateMatrixWorld(true);
     const invRoot = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
@@ -8564,6 +8575,7 @@ export class ThreeJsView implements WebSceneRenderer {
         ('enabled' in active ? (active as {enabled?: boolean}).enabled !== false : true),
     );
     if (!enabled || !active) {
+      if (this.clippingActive) this.planarMirrors?.invalidate();
       this.clippingActive = false;
       for (const m of this.meshObjects) {
         const mats = Array.isArray(m.material) ? m.material : [m.material];
@@ -8575,6 +8587,11 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       return;
     }
+    const prevNx = this.clippingPlane.normal.x;
+    const prevNy = this.clippingPlane.normal.y;
+    const prevNz = this.clippingPlane.normal.z;
+    const prevC = this.clippingPlane.constant;
+    const wasActive = this.clippingActive;
     this.clippingActive = true;
     // ThreeView discards geometry where dot(n, p) > constant; Three.js clips
     // where dot(plane.normal, p) + plane.constant < 0 -> normal = -n, constant = d.
@@ -8586,6 +8603,15 @@ export class ThreeJsView implements WebSceneRenderer {
       ),
       active.constant,
     );
+    if (
+      !wasActive ||
+      Math.abs(this.clippingPlane.normal.x - prevNx) > 1e-6 ||
+      Math.abs(this.clippingPlane.normal.y - prevNy) > 1e-6 ||
+      Math.abs(this.clippingPlane.normal.z - prevNz) > 1e-6 ||
+      Math.abs(this.clippingPlane.constant - prevC) > 1e-6
+    ) {
+      this.planarMirrors?.invalidate();
+    }
     const planes = [this.clippingPlane];
     for (const m of this.meshObjects) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];

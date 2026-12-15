@@ -186,6 +186,9 @@ export interface XRMeshTraits {
         tint?: string;
         samples?: number;
         clipBias?: number;
+        maxBounces?: 1 | 2;
+        dirtyThreshold?: number;
+        anisotropy?: number;
       };
   /**
    * Collision proxy mode for walkthrough, ray queries, and mobile physics:

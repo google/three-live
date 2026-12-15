@@ -1407,6 +1407,12 @@ export interface PlanarMirrorOptions {
   readonly samples: number;
   /** Oblique near-plane clip bias in meters (`0..0.1`, default `0.003`). */
   readonly clipBias: number;
+  /** Maximum inter-mirror reflection bounces (`1 | 2`, default `1`). */
+  readonly maxBounces: 1 | 2;
+  /** Minimum eye translation distance in meters before re-rendering a static mirror (`0..0.5`, default `0.002`). */
+  readonly dirtyThreshold: number;
+  /** Anisotropic filtering level for mipmapped reflection targets (`1..16`, default `4`). */
+  readonly anisotropy: number;
 }
 
 /** Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`). */
@@ -1421,6 +1427,9 @@ export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
       tint: '#ffffff',
       samples: 4,
       clipBias: 0.003,
+      maxBounces: 1,
+      dirtyThreshold: 0.002,
+      anisotropy: 4,
     };
   }
   const r = asRecord(raw);
@@ -1441,6 +1450,9 @@ export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
     tint: safeHexColor(r['tint'], '#ffffff'),
     samples: Math.round(clampNum(r['samples'], 0, 8, 4)),
     clipBias: clampNum(r['clipBias'], 0, 0.1, 0.003),
+    maxBounces: Math.round(clampNum(r['maxBounces'], 1, 2, 1)) === 2 ? 2 : 1,
+    dirtyThreshold: clampNum(r['dirtyThreshold'], 0, 0.5, 0.002),
+    anisotropy: Math.round(clampNum(r['anisotropy'], 1, 16, 4)),
   };
 }
 
@@ -3044,6 +3056,9 @@ export function validateXRTraits(
     checkRange('planarMirror.maxDistance', mirrorObj['maxDistance'], 0.5, 100);
     checkRange('planarMirror.samples', mirrorObj['samples'], 0, 8);
     checkRange('planarMirror.clipBias', mirrorObj['clipBias'], 0, 0.1);
+    checkRange('planarMirror.maxBounces', mirrorObj['maxBounces'], 1, 2);
+    checkRange('planarMirror.dirtyThreshold', mirrorObj['dirtyThreshold'], 0, 0.5);
+    checkRange('planarMirror.anisotropy', mirrorObj['anisotropy'], 1, 16);
     if (mirrorObj['normal'] !== undefined) {
       const nv = mirrorObj['normal'];
       const okVec =

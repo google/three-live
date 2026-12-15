@@ -301,4 +301,181 @@ class PlanarMirrorControllerTest {
     ctrl.register(many)
     assertEquals(PlanarMirrorController.MAX_MIRRORS_PER_SCENE, ctrl.mirrorCount)
   }
+
+  @Test
+  fun kooimaProjection_dirtyCache_andMaxBounces() {
+    val parsed =
+      XRLiveSceneCoreHelper.parsePlanarMirror(
+        mapOf(
+          "resolution" to 256,
+          "maxDistance" to 10.0,
+          "maxBounces" to 2,
+          "dirtyThreshold" to 0.01,
+          "anisotropy" to 8,
+        )
+      )
+    assertNotNull(parsed)
+    assertEquals(2, parsed!!.maxBounces)
+    assertEquals(0.01, parsed.dirtyThreshold, 1e-6)
+    assertEquals(8, parsed.anisotropy)
+
+    val pa = doubleArrayOf(-1.0, 0.0, 0.0)
+    val pb = doubleArrayOf(1.0, 0.0, 0.0)
+    val pc = doubleArrayOf(-1.0, 2.0, 0.0)
+    val eye = doubleArrayOf(0.2, 1.0, 3.0)
+    val kooima =
+      PlanarMirrorController.computeKooimaMirrorCamera(
+        eyePosition = eye,
+        pa = pa,
+        pb = pb,
+        pc = pc,
+        clipBias = 0.003,
+        far = 100.0,
+        depthZeroToOne = true,
+      )
+    assertNotNull(kooima)
+    assertEquals(-3.0, kooima!!.eye[2], 1e-6)
+    assertEquals(3.003, kooima.near, 1e-5)
+
+    val uvA = transformPoint(kooima.textureMatrix, pa[0], pa[1], pa[2])
+    assertEquals(1.0, uvA[0] / uvA[3], 1e-5)
+    assertEquals(0.0, uvA[1] / uvA[3], 1e-5)
+    val uvC = transformPoint(kooima.textureMatrix, pc[0], pc[1], pc[2])
+    assertEquals(1.0, uvC[0] / uvC[3], 1e-5)
+    assertEquals(1.0, uvC[1] / uvC[3], 1e-5)
+
+    assertNull(
+      PlanarMirrorController.computeKooimaMirrorCamera(
+        eyePosition = doubleArrayOf(0.0, 1.0, -1.0),
+        pa = pa,
+        pb = pb,
+        pc = pc,
+      )
+    )
+
+    val opts =
+      XRPlanarMirrorTrait(
+        resolution = 256,
+        roughness = 0.04,
+        maxDistance = 10.0,
+        maxBounces = 2,
+        dirtyThreshold = 0.01,
+        anisotropy = 4,
+      )
+    val ctrl = PlanarMirrorController()
+    ctrl.register(
+      listOf(
+        PlanarMirrorSurface(
+          id = "MirrorA",
+          options = opts,
+          worldCenter = doubleArrayOf(0.0, 1.0, -2.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          quad =
+            PlanarMirrorQuad(
+              pa = doubleArrayOf(-1.0, 0.0, -2.0),
+              pb = doubleArrayOf(1.0, 0.0, -2.0),
+              pc = doubleArrayOf(-1.0, 2.0, -2.0),
+            ),
+        ),
+        PlanarMirrorSurface(
+          id = "MirrorB",
+          options = opts,
+          worldCenter = doubleArrayOf(0.0, 1.0, 2.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, -1.0),
+          quad =
+            PlanarMirrorQuad(
+              pa = doubleArrayOf(1.0, 0.0, 2.0),
+              pb = doubleArrayOf(-1.0, 0.0, 2.0),
+              pc = doubleArrayOf(1.0, 2.0, 2.0),
+            ),
+        ),
+      )
+    )
+
+    val f = 1.0 / tan(PI / 6.0)
+    val proj01 =
+      doubleArrayOf(
+        f, 0.0, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
+        0.0, 0.0, -100.0 / 99.9, -1.0,
+        0.0, 0.0, -10.0 / 99.9, 0.0,
+      )
+
+    val frame1 =
+      ctrl.evaluateFrame(
+        cameraPosition = doubleArrayOf(0.0, 1.0, 0.0),
+        cameraForward = doubleArrayOf(0.0, 0.0, -1.0),
+        cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+        projection = proj01,
+      )
+    assertEquals(4, frame1.size)
+    assertEquals(2, ctrl.lastActiveCount)
+    assertEquals(4, ctrl.lastRenderedCount)
+    assertEquals(1, frame1[0].passIndex)
+    assertEquals(PlanarMirrorSiblingMode.PMREM_FALLBACK, frame1[0].siblingMode)
+    assertTrue(frame1[0].shouldRedraw)
+    assertEquals(2, frame1[2].passIndex)
+    assertEquals(PlanarMirrorSiblingMode.PASS1_REFLECTION, frame1[2].siblingMode)
+    assertTrue(frame1[2].shouldRedraw)
+
+    // Rotation only -> dirty cache hit (0 redraws)
+    val frame2 =
+      ctrl.evaluateFrame(
+        cameraPosition = doubleArrayOf(0.0, 1.0, 0.0),
+        cameraForward = doubleArrayOf(0.3, 0.0, -0.95),
+        cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+        projection = proj01,
+      )
+    assertEquals(2, ctrl.lastActiveCount)
+    assertEquals(0, ctrl.lastRenderedCount)
+    assertTrue(frame2.all { !it.shouldRedraw })
+
+    // Explicit invalidate() forces redraw
+    ctrl.invalidate()
+    ctrl.evaluateFrame(
+      cameraPosition = doubleArrayOf(0.0, 1.0, 0.0),
+      cameraForward = doubleArrayOf(0.3, 0.0, -0.95),
+      cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+      projection = proj01,
+    )
+    assertEquals(4, ctrl.lastRenderedCount)
+
+    // Clamping of v2 fields + PlanarMirrorQuad value equality + dirtyThreshold = 0 always redraws
+    val clamped =
+      XRLiveSceneCoreHelper.parsePlanarMirror(
+        mapOf("maxBounces" to 9, "dirtyThreshold" to 2.0, "anisotropy" to 64)
+      )!!
+    assertEquals(2, clamped.maxBounces)
+    assertEquals(0.5, clamped.dirtyThreshold, 1e-6)
+    assertEquals(16, clamped.anisotropy)
+
+    val q1 = PlanarMirrorQuad(doubleArrayOf(-1.0, 0.0, 0.0), doubleArrayOf(1.0, 0.0, 0.0), doubleArrayOf(-1.0, 2.0, 0.0))
+    val q2 = PlanarMirrorQuad(doubleArrayOf(-1.0, 0.0, 0.0), doubleArrayOf(1.0, 0.0, 0.0), doubleArrayOf(-1.0, 2.0, 0.0))
+    assertEquals(q1, q2)
+    assertEquals(q1.hashCode(), q2.hashCode())
+
+    val ctrlZero = PlanarMirrorController()
+    ctrlZero.register(
+      listOf(
+        PlanarMirrorSurface(
+          id = "InactiveFirst",
+          options = opts,
+          worldCenter = doubleArrayOf(0.0, 1.0, -2.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          visible = false,
+        ),
+        PlanarMirrorSurface(
+          id = "ActiveZero",
+          options = XRPlanarMirrorTrait(dirtyThreshold = 0.0, maxDistance = 10.0),
+          worldCenter = doubleArrayOf(0.0, 1.0, -2.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          quad = q1,
+        ),
+      )
+    )
+    ctrlZero.evaluateFrame(doubleArrayOf(0.0, 1.0, 0.0), doubleArrayOf(0.0, 0.0, -1.0), doubleArrayOf(0.0, 1.0, 0.0), proj01)
+    assertEquals(1, ctrlZero.lastRenderedCount)
+    ctrlZero.evaluateFrame(doubleArrayOf(0.0, 1.0, 0.0), doubleArrayOf(0.0, 0.0, -1.0), doubleArrayOf(0.0, 1.0, 0.0), proj01)
+    assertEquals(1, ctrlZero.lastRenderedCount)
+  }
 }

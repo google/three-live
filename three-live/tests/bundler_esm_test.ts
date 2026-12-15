@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   } catch {
     hasTerser = false;
   }
-  const bundlerBudgetKb = hasTerser ? 122 : 126;
+  const bundlerBudgetKb = hasTerser ? 125 : 128;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,
