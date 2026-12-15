@@ -78,10 +78,10 @@ export interface ThreeLivePlugin {
   onUpdate?(viewer: any, dt: number): void;
   /**
    * Optional hook returning `true` when this plugin requires continuous
-   * `requestAnimationFrame` ticks for `viewer` (e.g., active path-tracing
-   * convergence, XR spatial traits, walkthrough motion, or active interactivity
-   * timers). Returning `false` or omitting allows `ThreeJsView` to sleep at
-   * 0% idle GPU once camera damping and animations settle.
+   * `requestAnimationFrame` ticks for `viewer` (e.g., XR spatial traits,
+   * walkthrough motion, or active interactivity timers). Returning `false` or
+   * omitting allows `ThreeJsView` to sleep at 0% idle GPU once camera damping
+   * and animations settle.
    */
   needsContinuousFrame?(viewer: any): boolean;
   onBeforeDrawPrimitive?(
@@ -253,16 +253,6 @@ export interface SharedThreeLiveRegistry {
     meshes: any[],
     options?: {intensity?: number; radius?: number | 'auto'},
   ) => void;
-  /**
-   * Optional on-demand path-traced photo renderer installed by
-   * `three-live-pathtracer` (`src/plugins/pathtracer.ts`).
-   */
-  // tslint:disable-next-line:no-any
-  renderPhoto?: (
-    viewer: any,
-    options?: Record<string, unknown>,
-    hostElement?: any,
-  ) => Promise<Blob>;
   /**
    * Optional kit option validator (`three-diagnostics.ts`) shared with domain kit
    * installers so unknown option keys (`TL210`) and invalid enum values (`TL211`)

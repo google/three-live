@@ -2797,32 +2797,6 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   /**
-   * Renders an on-demand studio photo using `three-live-pathtracer` when loaded,
-   * falling back to a raster canvas snapshot unless `options.strict === true`.
-   */
-  public async renderPhoto(
-    options: Record<string, unknown> = {},
-  ): Promise<Blob> {
-    const fn = getSharedRegistry().renderPhoto;
-    if (typeof fn === 'function') {
-      return fn(this.viewer, options, this);
-    }
-    if (options['strict']) {
-      throw new Error(
-        'renderPhoto() requires the optional three-live-pathtracer plugin.',
-      );
-    }
-    const mime = options['format'] === 'webp' ? 'image/webp' : 'image/png';
-    if (this.canvas && typeof this.canvas.toBlob === 'function') {
-      const blob = await new Promise<Blob | null>((resolve) =>
-        this.canvas!.toBlob((b) => resolve(b), mime),
-      );
-      if (blob) return blob;
-    }
-    return new Blob([], {type: mime});
-  }
-
-  /**
    * CAD cross-section clipping plane, e.g. `"y:2.8"`, `"-z:0.5"`, `"x:0"`, or
    * `"none"`. Geometry on the positive side of the plane is discarded in the
    * color pass (WebGL2 + WebGPU) and the shadow-map depth pass.
