@@ -465,5 +465,97 @@ function makeVmFromGltf(gltf: any) {
   assert(Math.abs(hBox.position.x) < 1e-6, 'Rejected onHoverIn restores rest position');
 }
 
+// 8. Audit-2 (INTERACT-4/5/6): exact period confirmation, no leaked tracing
+//    state, instant mutations stay instant, opaque opacity is not faded.
+{
+  // 8a. Hidden closure state: x sequence 0,1,0,2 (first return to s0 is coincidental)
+  resetCompilerState();
+  const s8a = new THREE.Scene();
+  const door = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  door.name = 'Door4';
+  let n = 0;
+  door.userData.interactivity = {
+    onSelect: () => {
+      n = (n + 1) % 4;
+      door.position.x = [0, 1, 0, 2][n]!;
+    },
+  };
+  s8a.add(door);
+  const d8a: LoweringDiagnostic[] = [];
+  const g8a = decodeGlb(sceneToGLB(s8a as any, {diagnosticsOut: d8a}));
+  assert(
+    d8a.some((d) => d.code === 'TL116' && d.message.includes('not periodic')),
+    '8a: coincidental period (0,1,0,2) rejected with TL116',
+  );
+  assert(!g8a.extensions?.KHR_interactivity, '8a: rejected handler emits no graph');
+  assert(Math.abs(door.position.x) < 1e-9, '8a: rest pose restored');
+
+  // 8b. Confirmed period-2 toggle leaves closure state at phase 0 and stays instant.
+  resetCompilerState();
+  const s8b = new THREE.Scene();
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  lamp.name = 'Lamp8';
+  let on = false;
+  lamp.userData.interactivity = {
+    onSelect: () => {
+      on = !on;
+      lamp.position.y = on ? 1 : 0;
+      lamp.userData.clicks = (Number(lamp.userData.clicks) || 0) + 1;
+    },
+  };
+  s8b.add(lamp);
+  const d8b: LoweringDiagnostic[] = [];
+  const g8b = decodeGlb(sceneToGLB(s8b as any, {diagnosticsOut: d8b}));
+  assert(d8b.length === 0, `8b: instant toggle traced without diagnostics (got ${d8b.length})`);
+  assert(on === false, '8b: closure state back at phase 0 after tracing (2 full cycles)');
+  assert(lamp.userData.clicks === undefined, '8b: userData counter restored after tracing');
+  const k8b = JSON.stringify(g8b.extensions?.KHR_interactivity ?? {});
+  assert(!k8b.includes('pointer/interpolate'), '8b: instant handler emits no pointer/interpolate tween');
+  const {vm: vm8b} = makeVmFromGltf(g8b);
+  vm8b.dispatchSelect(0);
+  assert(
+    Math.abs((g8b.nodes[0].translation?.[1] ?? 0) - 1) < 1e-6,
+    `8b: click applies y=1 immediately (got ${g8b.nodes[0].translation?.[1]})`,
+  );
+
+  // 8c. Hover handlers are instant too.
+  resetCompilerState();
+  const s8c = new THREE.Scene();
+  const card = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  card.name = 'Card8';
+  card.userData.interactivity = {
+    onHoverIn: () => card.scale.set(2, 2, 2),
+    onHoverOut: () => card.scale.set(1, 1, 1),
+  };
+  s8c.add(card);
+  const g8c = decodeGlb(sceneToGLB(s8c as any));
+  const {vm: vm8c} = makeVmFromGltf(g8c);
+  vm8c.dispatchHover(0, true);
+  assert(
+    Math.abs((g8c.nodes[0].scale?.[0] ?? 1) - 2) < 1e-6,
+    `8c: hover-in applies scale instantly (got ${g8c.nodes[0].scale?.[0]})`,
+  );
+
+  // 8d. Opacity click on an opaque material neither fades nor forces BLEND.
+  resetCompilerState();
+  const s8d = new THREE.Scene();
+  const mat8d = new THREE.MeshStandardMaterial({color: 0xff0000, transparent: false});
+  const ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat8d);
+  ghost.name = 'Ghost';
+  let faded = false;
+  ghost.userData.interactivity = {
+    onSelect: () => {
+      faded = !faded;
+      mat8d.opacity = faded ? 0.3 : 1;
+      mat8d.color.setHex(faded ? 0x00ff00 : 0xff0000);
+    },
+  };
+  s8d.add(ghost);
+  const g8d = decodeGlb(sceneToGLB(s8d as any));
+  assert(g8d.materials[0].alphaMode !== 'BLEND', '8d: opaque material stays opaque');
+  const k8d = JSON.stringify(g8d.extensions?.KHR_interactivity ?? {});
+  assert(k8d.includes('baseColorFactor') && !k8d.includes('0.3'), '8d: colour toggles, alpha does not');
+}
+
 console.log(`callback_tracer_test: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

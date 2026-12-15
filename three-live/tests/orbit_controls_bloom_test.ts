@@ -407,5 +407,85 @@ function decodeGlb(glb: Uint8Array): any {
   );
 }
 
+// 6. Audit-2 (INTERACT-9/10/17): unmapped OrbitControls options are diagnosed,
+//    enableRotate=false locks the orbit, update() clamps, bloom never silently clamps.
+{
+  resetCompilerState();
+  clearAuthorDiagnostics();
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  camera.position.set(0, 0, 20);
+  const controls = new (THREE as any).OrbitControls(camera, {});
+  controls.enableDamping = true;
+  controls.rotateSpeed = 0.5;
+  controls.maxDistance = 10;
+  controls.maxPolarAngle = Math.PI / 4;
+  controls.update();
+  const diags = getAuthorDiagnostics();
+  assert(
+    diags.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.enableDamping'),
+    'enableDamping=true emits TL114',
+  );
+  assert(
+    diags.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.rotateSpeed'),
+    'rotateSpeed emits TL114',
+  );
+  const r = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
+  assert(Math.abs(r - 10) < 1e-6, `update() clamps distance to maxDistance (got ${r})`);
+  const phi = Math.acos(camera.position.y / r);
+  assert(Math.abs(phi - Math.PI / 4) < 1e-6, `update() clamps polar angle (got ${phi})`);
+
+  controls.enableRotate = false;
+  const camOpts = decodeGlb(sceneToGLB(scene as any))?.scenes?.[0]?.extras?.threeLive?.cameraOptions;
+  assert(
+    Boolean(camOpts?.minCameraOrbit) && camOpts.minCameraOrbit.split(' ').slice(0, 2).join(' ') ===
+      camOpts.maxCameraOrbit.split(' ').slice(0, 2).join(' '),
+    `enableRotate=false locks min/max orbit angles (got ${camOpts?.minCameraOrbit} / ${camOpts?.maxCameraOrbit})`,
+  );
+  assert(
+    String(camOpts?.maxCameraOrbit).endsWith('10m'),
+    `enableRotate=false keeps maxDistance (got ${camOpts?.maxCameraOrbit})`,
+  );
+
+  // Orthographic zoom limits have no mapping -> TL111 in strict mode.
+  const HT = createHeadlessThreeNamespace({strict: true});
+  const ortho = new HT.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+  const oc = new HT.OrbitControls(ortho, {});
+  assertThrowsCode(() => {
+    oc.minZoom = 2;
+  }, 'TL111', 'Ortho OrbitControls.minZoom throws TL111 in strict mode');
+  const pc = new HT.OrbitControls(new HT.PerspectiveCamera(45, 1, 0.1, 10), {});
+  pc.minZoom = 2; // no effect on perspective cameras in Three.js either
+  assert(pc.minZoom === 2, 'Perspective OrbitControls.minZoom is accepted (no-op as in Three.js)');
+
+  // Bloom: out-of-range values and multiple passes are diagnosed (strict = TL111 error).
+  const sB = new HT.Scene();
+  const comp = new HT.EffectComposer(new HT.WebGLRenderer());
+  comp.addPass(new HT.RenderPass(sB, new HT.PerspectiveCamera()));
+  const bp = new HT.UnrealBloomPass(new HT.Vector2(256, 256), 8, 3, 5);
+  assert(bp.strength === 8, 'UnrealBloomPass keeps the authored strength');
+  comp.addPass(bp);
+  assertThrowsCode(() => comp.render(), 'TL111', 'Out-of-range bloom throws TL111 in strict mode');
+  bp.strength = 1;
+  bp.radius = 0.5;
+  bp.threshold = 0.5;
+  comp.addPass(new HT.UnrealBloomPass(new HT.Vector2(256, 256), 1, 0.5, 0.5));
+  assertThrowsCode(() => comp.render(), 'TL111', 'Multiple enabled bloom passes throw TL111 in strict mode');
+
+  const HL = createHeadlessThreeNamespace({strict: false});
+  clearAuthorDiagnostics();
+  const sL = new HL.Scene();
+  const compL = new HL.EffectComposer(new HL.WebGLRenderer());
+  compL.addPass(new HL.RenderPass(sL, new HL.PerspectiveCamera()));
+  compL.addPass(new HL.UnrealBloomPass(new HL.Vector2(256, 256), 8, 0.5, 0.5));
+  compL.render();
+  assert(
+    getAuthorDiagnostics().some((d) => d.code === 'TL111' && d.symbol === 'UnrealBloomPass'),
+    'Non-strict out-of-range bloom emits a TL111 warning',
+  );
+  assert(sL.userData?.xr?.bloom?.strength === 5, 'Non-strict bloom is still exported (clamped)');
+}
+
 console.log(`orbit_controls_bloom_test: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

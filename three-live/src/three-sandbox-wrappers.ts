@@ -1651,6 +1651,23 @@ function throwOrWarnUnsupported(
   }
 }
 
+/** Three.js r161 defaults of OrbitControls options without an exact lowering. */
+const ORBIT_FEEL_DEFAULTS: Record<string, unknown> = {
+  enableDamping: false,
+  dampingFactor: 0.05,
+  rotateSpeed: 1,
+  zoomSpeed: 1,
+  panSpeed: 1,
+  keyPanSpeed: 7,
+  screenSpacePanning: true,
+  zoomToCursor: false,
+  minZoom: 0,
+  maxZoom: Infinity,
+  mouseButtons: undefined,
+  touches: undefined,
+  keys: undefined,
+};
+
 /**
  * Lossless headless lowering wrapper for `THREE.OrbitControls`.
  *
@@ -1666,9 +1683,20 @@ export class SafeOrbitControls implements TrackedOrbitControls {
   // tslint:disable-next-line:no-any
   public readonly domElement: any;
   public readonly createdSeq: number;
-  public enableDamping = false;
-  public dampingFactor = 0.05;
   private readonly _strict: boolean;
+  private _enableRotate = true;
+  /** Interaction-feel / binding / ortho-zoom options (see `ORBIT_FEEL_DEFAULTS`). */
+  private readonly _feel: Record<string, unknown> = {...ORBIT_FEEL_DEFAULTS};
+  declare enableDamping: boolean;
+  declare dampingFactor: number;
+  declare rotateSpeed: number;
+  declare zoomSpeed: number;
+  declare panSpeed: number;
+  declare keyPanSpeed: number;
+  declare screenSpacePanning: boolean;
+  declare zoomToCursor: boolean;
+  declare minZoom: number;
+  declare maxZoom: number;
   private _target: RawThree.Vector3;
   private _targetTouched = false;
   private _minAzimuthAngle = -Infinity;
@@ -1852,6 +1880,73 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     this._enableZoom = Boolean(v);
   }
 
+  /**
+   * `enableRotate = false` is lowered exactly by locking the exported orbit to
+   * the camera's current azimuth/polar angle (min == max cameraOrbit).
+   */
+  public get enableRotate(): boolean {
+    return this._enableRotate;
+  }
+  public set enableRotate(v: boolean) {
+    this._enableRotate = Boolean(v);
+    if (!this._enableRotate && !this._spherical()) {
+      throwOrWarnUnsupported(
+        this._strict,
+        'OrbitControls.enableRotate',
+        'OrbitControls.enableRotate=false needs a camera to lock the orbit to.',
+        'Pass the camera to new OrbitControls(camera).',
+      );
+    }
+  }
+
+  /**
+   * Interaction-feel options (damping, speeds, gesture/key bindings) have no
+   * exact cameraOptions mapping: non-default values emit TL114 rather than
+   * being silently dropped (INTERACT-9). Orthographic zoom limits emit TL111
+   * (they do nothing on perspective cameras, as in Three.js).
+   */
+  public _setFeel(key: string, v: unknown): void {
+    const prev = this._feel[key];
+    this._feel[key] = v;
+    if (Object.is(prev, v)) return;
+    if (key === 'minZoom' || key === 'maxZoom') {
+      const cam = this.object;
+      if (cam?.isOrthographicCamera || cam?.type === 'OrthographicCamera') {
+        throwOrWarnUnsupported(
+          this._strict,
+          `OrbitControls.${key}`,
+          `OrbitControls.${key} (orthographic zoom) has no Three-Live equivalent.`,
+          'Use a PerspectiveCamera with min/maxDistance.',
+        );
+      }
+      return;
+    }
+    recordAuthorDiagnostic({
+      code: 'TL114',
+      severity: 'warning',
+      symbol: `OrbitControls.${key}`,
+      message: `OrbitControls.${key} is approximated by the viewer's own gesture handling.`,
+    });
+  }
+
+  /** Camera offset from target as a Y-up `Spherical` (+ the up-space quaternion). */
+  private _spherical(): {sph: RawThree.Spherical; quat: RawThree.Quaternion; t: number[]} | null {
+    const cam = this.object;
+    const pos = cam?.position;
+    if (!pos || !Number.isFinite(pos.x + pos.y + pos.z)) return null;
+    const t = this.getTargetTuple();
+    const quat = new RawThree.Quaternion();
+    const up = cam.up;
+    if (up && Number.isFinite(up.x + up.y + up.z) && up.x * up.x + up.y * up.y + up.z * up.z > 0) {
+      quat.setFromUnitVectors(
+        new RawThree.Vector3(up.x, up.y, up.z).normalize(),
+        new RawThree.Vector3(0, 1, 0),
+      );
+    }
+    const off = new RawThree.Vector3(pos.x - t[0]!, pos.y - t[1]!, pos.z - t[2]!).applyQuaternion(quat);
+    return {sph: new RawThree.Spherical().setFromVector3(off), quat, t};
+  }
+
   public applyLookAt(): void {
     const cam = this.object;
     if (cam && typeof cam.lookAt === 'function') {
@@ -1862,7 +1957,45 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     }
   }
 
+  /**
+   * Mirrors Three.js r161 `OrbitControls.update()` for a static pose: clamps
+   * the camera's azimuth/polar angle/distance around the target to the
+   * configured limits, writes the clamped position back, then looks at the
+   * target (INTERACT-10). Pointer-driven deltas/damping never occur headless.
+   */
   public update(): boolean {
+    const r = this._spherical();
+    const pos = this.object?.position;
+    if (r && typeof pos?.set === 'function') {
+      const {sph, quat, t} = r;
+      const [th0, ph0, r0] = [sph.theta, sph.phi, sph.radius];
+      const PI = Math.PI;
+      let min = this._minAzimuthAngle;
+      let max = this._maxAzimuthAngle;
+      if (Number.isFinite(min) && Number.isFinite(max)) {
+        min += min < -PI ? 2 * PI : min > PI ? -2 * PI : 0;
+        max += max < -PI ? 2 * PI : max > PI ? -2 * PI : 0;
+        sph.theta =
+          min <= max
+            ? Math.max(min, Math.min(max, sph.theta))
+            : sph.theta > (min + max) / 2
+              ? Math.max(min, sph.theta)
+              : Math.min(max, sph.theta);
+      }
+      sph.phi = Math.max(
+        Number.isFinite(this._minPolarAngle) ? this._minPolarAngle : 0,
+        Math.min(Number.isFinite(this._maxPolarAngle) ? this._maxPolarAngle : PI, sph.phi),
+      );
+      sph.makeSafe();
+      sph.radius = Math.max(
+        Number.isFinite(this._minDistance) ? this._minDistance : 0,
+        Math.min(Number.isNaN(this._maxDistance) ? Infinity : this._maxDistance, sph.radius),
+      );
+      if (sph.theta !== th0 || sph.phi !== ph0 || sph.radius !== r0) {
+        const off = new RawThree.Vector3().setFromSpherical(sph).applyQuaternion(quat.invert());
+        pos.set(t[0]! + off.x, t[1]! + off.y, t[2]! + off.z);
+      }
+    }
     this.applyLookAt();
     return true;
   }
@@ -1938,6 +2071,16 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     if (this._touched.enableZoom || !this._enableZoom) {
       out.disableZoom = !this._enableZoom;
     }
+    if (!this._enableRotate) {
+      // Lock the orbit to the current azimuth/polar angle (distance limits kept).
+      const sph = this._spherical()?.sph;
+      if (sph) {
+        const ang = `${fmtCameraNum(sph.theta)}rad ${fmtCameraNum(sph.phi)}rad`;
+        out.minCameraOrbit = `${ang} ${out.minCameraOrbit?.split(' ')[2] ?? 'auto'}`;
+        out.maxCameraOrbit = `${ang} ${out.maxCameraOrbit?.split(' ')[2] ?? 'auto'}`;
+        if (out.autoRotate) this._setFeel('enableRotate+autoRotate', true);
+      }
+    }
     return out;
   }
 
@@ -1980,6 +2123,18 @@ export class SafeOrbitControls implements TrackedOrbitControls {
       'Call resetCamera() on the <three-live> host element instead of OrbitControls.reset().',
     );
   }
+}
+
+for (const key of Object.keys(ORBIT_FEEL_DEFAULTS)) {
+  Object.defineProperty(SafeOrbitControls.prototype, key, {
+    configurable: true,
+    get(this: {_feel: Record<string, unknown>}) {
+      return this._feel[key];
+    },
+    set(this: SafeOrbitControls, v: unknown) {
+      this._setFeel(key, v);
+    },
+  });
 }
 
 const RENDER_PASS_INSTANCES = new WeakSet<SafeRenderPass>();
@@ -2040,9 +2195,11 @@ export class SafeUnrealBloomPass {
     threshold = 0.0,
   ) {
     this.resolution = resolution ?? new RawThree.Vector2(256, 256);
-    this.strength = clampFinite(Number(strength), 0, 5, 1.0);
-    this.radius = clampFinite(Number(radius), 0, 2, 0.0);
-    this.threshold = clampFinite(Number(threshold), 0, 4, 0.0);
+    // Keep the authored values (Three.js does not clamp); out-of-range values
+    // are diagnosed when lowered (INTERACT-17).
+    this.strength = Number.isFinite(Number(strength)) ? Number(strength) : 1.0;
+    this.radius = Number.isFinite(Number(radius)) ? Number(radius) : 0.0;
+    this.threshold = Number.isFinite(Number(threshold)) ? Number(threshold) : 0.0;
     BLOOM_PASS_INSTANCES.add(this);
     recordAuthorDiagnostic({
       code: 'TL115',
@@ -2069,6 +2226,19 @@ export class SafeUnrealBloomPass {
       threshold: clampFinite(Number(this.threshold), 0, 4, 0),
       radius: clampFinite(Number(this.radius), 0, 2, 0),
     };
+  }
+
+  /** Authored fields outside the runtime bloom range (strength 0..5, radius 0..2, threshold 0..4). */
+  public clampedFields(): string[] {
+    return (
+      [
+        ['strength', 5],
+        ['radius', 2],
+        ['threshold', 4],
+      ] as const
+    )
+      .filter(([k, hi]) => !(this[k] >= 0 && this[k] <= hi))
+      .map(([k, hi]) => `${k}=${this[k]} (0..${hi})`);
   }
 
   public setSize(_w?: number, _h?: number): void {}
@@ -2227,6 +2397,24 @@ export class SafeEffectComposer implements TrackedEffectComposer {
     if (!scene || typeof scene !== 'object') return;
     const rp = this._activeRenderPass();
     const bp = rp && rp.scene === scene ? this._activeBloomPass() : null;
+    if (bp) {
+      // INTERACT-17: never silently clamp or drop bloom passes.
+      const n = this.passes.filter(
+        (p) => BLOOM_PASS_INSTANCES.has(p as SafeUnrealBloomPass) && p.enabled !== false,
+      ).length;
+      const bad = [
+        ...(n > 1 ? [`${n} enabled passes (only the last is exported)`] : []),
+        ...(Number(bp.strength) > 0 ? bp.clampedFields() : []),
+      ];
+      if (bad.length > 0) {
+        throwOrWarnUnsupported(
+          this._strict,
+          'UnrealBloomPass',
+          `UnrealBloomPass cannot lower exactly: ${bad.join(', ')}.`,
+          'Use one UnrealBloomPass within the supported ranges.',
+        );
+      }
+    }
     const bloom = bp ? bp.toBloomExtra() : null;
     const prevWritten = this._writtenBloomByScene.get(scene);
     if (!bloom) {

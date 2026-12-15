@@ -299,20 +299,34 @@ export function compileInteractivityGraph(
             configuration: {variable: varIdx},
             values: {value: link(notIdx)},
           });
-          const toIdx = addNode('pointer/interpolate', {
-            configuration: {pointer: ptr},
-            values: {
-              value: {value: toVal},
-              duration: {value: dur},
-            },
-          });
-          const fromIdx = addNode('pointer/interpolate', {
-            configuration: {pointer: ptr},
-            values: {
-              value: {value: fromVal},
-              duration: {value: dur},
-            },
-          });
+          // Zero-duration toggles are instant `pointer/set`s (exactly what an
+          // instant Three.js mutation does), never a degenerate tween.
+          const toIdx =
+            dur > 0
+              ? addNode('pointer/interpolate', {
+                  configuration: {pointer: ptr},
+                  values: {
+                    value: {value: toVal},
+                    duration: {value: dur},
+                  },
+                })
+              : addNode('pointer/set', {
+                  configuration: {pointer: ptr},
+                  values: {value: {value: toVal}},
+                });
+          const fromIdx =
+            dur > 0
+              ? addNode('pointer/interpolate', {
+                  configuration: {pointer: ptr},
+                  values: {
+                    value: {value: fromVal},
+                    duration: {value: dur},
+                  },
+                })
+              : addNode('pointer/set', {
+                  configuration: {pointer: ptr},
+                  values: {value: {value: fromVal}},
+                });
           graphNodes[setIdx].flows = {
             out: {
               node: addNode('flow/branch', {
@@ -331,6 +345,20 @@ export function compileInteractivityGraph(
             duration: {value: dur},
           };
           if (act.from !== undefined) values.from = {value: act.from};
+          if (!(dur > 0)) {
+            entries.push(
+              addNode('pointer/set', {
+                configuration: {
+                  pointer:
+                    typeof act.pointer === 'string'
+                      ? act.pointer
+                      : resolvePtr(targetOf(act, nodeIdx), matOf(targetOf(act, nodeIdx)), act.property),
+                },
+                values: {value: {value: toVal}},
+              }),
+            );
+            continue;
+          }
           entries.push(
             addNode('pointer/interpolate', {
               configuration: {
