@@ -141,7 +141,40 @@ const postMinify = {
   nextJobId: 1,
   // Set once terser has re-minified the bundles (selects size budgets).
   terserApplied: false,
+  // Set when AST-verified private property mangling ran (selects size budgets).
+  privatesMangled: false,
 };
+
+let privateManglePlan = undefined;
+let privateMangleCacheFile = undefined;
+function getPrivateManglePlan() {
+  if (privateManglePlan !== undefined) return privateManglePlan;
+  if (process.env.THREE_LIVE_NO_MANGLE_PRIVATES === '1') {
+    privateManglePlan = null;
+    return null;
+  }
+  const {collectPrivateManglePlan} = require('./mangle-privates');
+  const plan = collectPrivateManglePlan(ROOT_DIR);
+  if (!plan) {
+    console.warn(
+        'WARNING: `typescript` or `three` symbols not found; skipping ' +
+        'AST-verified private property mangling.');
+    privateManglePlan = null;
+    return null;
+  }
+  privateManglePlan = plan;
+  console.log(
+      `--> Private property mangling: ${plan.stats.allowed} allowlisted ` +
+      `(${plan.stats.excluded} excluded, ${(plan.stats.elapsedMs / 1000).toFixed(1)} s)`);
+  return privateManglePlan;
+}
+
+function cleanupMangleCacheFile() {
+  if (privateMangleCacheFile) {
+    try { fs.unlinkSync(privateMangleCacheFile); } catch (e) {}
+    privateMangleCacheFile = undefined;
+  }
+}
 
 function failPostMinifyEntry(entry, error) {
   entry.dead = true;
@@ -152,6 +185,7 @@ function failPostMinifyEntry(entry, error) {
 }
 
 async function abortPostMinify() {
+  cleanupMangleCacheFile();
   const pool = postMinify.pool;
   postMinify.pool = null;
   postMinify.pending = [];
@@ -253,6 +287,7 @@ function schedulePostMinify(options) {
 
 /** Waits for all scheduled post-minify jobs; must run before dist/ copies. */
 async function flushPostMinify() {
+  cleanupMangleCacheFile();
   const pool = postMinify.pool;
   if (!pool) return;
   const pending = postMinify.pending;
@@ -360,14 +395,37 @@ function buildTarget(options) {
   const legalComments = 'none';
   options.legalComments = legalComments;
 
+  const manglePlan = runPostMinify ? getPrivateManglePlan() : null;
+
   if (esbuild) {
-    esbuild.buildSync(options);
+    if (manglePlan) postMinify.privatesMangled = true;
+    const buildOpts = manglePlan
+      ? {
+          ...options,
+          mangleProps: manglePlan.mangleProps,
+          reserveProps: manglePlan.reserveProps,
+          mangleCache: {...manglePlan.mangleCache},
+        }
+      : options;
+    esbuild.buildSync(buildOpts);
   } else {
     const args = [options.entryPoints[0]];
     if (options.bundle) args.push('--bundle', '--tree-shaking=true');
     if (options.format) args.push(`--format=${options.format}`);
     if (options.globalName) args.push(`--global-name=${options.globalName}`);
     if (options.minify) args.push('--minify');
+    if (manglePlan) {
+      if (privateMangleCacheFile === undefined) {
+        privateMangleCacheFile =
+            require('./mangle-privates').writeMangleCacheFile(ROOT_DIR, manglePlan);
+      }
+      if (privateMangleCacheFile) {
+        postMinify.privatesMangled = true;
+        args.push(`--mangle-props=${manglePlan.manglePropsSource}`);
+        args.push('--reserve-props=^__');
+        args.push(`--mangle-cache=${privateMangleCacheFile}`);
+      }
+    }
     if (options.target) args.push(`--target=${options.target}`);
     if (options.platform) args.push(`--platform=${options.platform}`);
     if (Array.isArray(options.external)) {
@@ -2417,9 +2475,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '277', noTerserBudgetKb: '286'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '374', noTerserBudgetKb: '386'},
-    {name: 'three-live.min.js', budgetKb: '376', noTerserBudgetKb: '389'},
+    {name: 'three-live-viewer.min.js', budgetKb: '274', noMangleBudgetKb: '277', noTerserBudgetKb: '286'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '371', noMangleBudgetKb: '374', noTerserBudgetKb: '386'},
+    {name: 'three-live.min.js', budgetKb: '373', noMangleBudgetKb: '376', noTerserBudgetKb: '389'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -2452,23 +2510,27 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '491', noTerserBudgetKb: '512'},
+    {name: 'three-live-full.min.js', budgetKb: '488', noMangleBudgetKb: '491', noTerserBudgetKb: '512'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
     {name: 'three-live-xr.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
-    {name: 'three-live-spatial.min.js', budgetKb: '71', noTerserBudgetKb: '73'},
+    {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
     {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},
   ];
   const failures = [];
   if (!postMinify.terserApplied) {
     console.log('(terser post-pass did not run: using the esbuild-only budgets)');
+  } else if (!postMinify.privatesMangled) {
+    console.log('(private property mangling did not run: using the unmangled budgets)');
   }
   for (const f of files) {
     const filePath = path.join(DIST_DIR, f.name);
     const label = `dist/${f.name}`;
     const budgetKb = !postMinify.terserApplied && f.noTerserBudgetKb ?
-        f.noTerserBudgetKb : f.budgetKb;
+        f.noTerserBudgetKb :
+        (!postMinify.privatesMangled && f.noMangleBudgetKb ?
+            f.noMangleBudgetKb : f.budgetKb);
     // Kept as a string so the label matches the README text exactly.
     const budgetLabel = `< ${budgetKb} KB gz`;
     if (!fs.existsSync(filePath)) {
