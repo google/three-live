@@ -55,8 +55,10 @@ import {
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
+  type PlanarMirrorRendererCaps,
   type PlanarMirrorThreeDeps,
   type ReflectedCameraPose,
+  resolvePlanarMirrorRendererCaps,
 } from './planar-mirror-core';
 
 const THREE_DEPS: PlanarMirrorThreeDeps = {
@@ -94,8 +96,10 @@ export {
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
+  type PlanarMirrorRendererCaps,
   type PlanarMirrorThreeDeps,
   type ReflectedCameraPose,
+  resolvePlanarMirrorRendererCaps,
 };
 
 /**

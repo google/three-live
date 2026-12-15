@@ -251,19 +251,6 @@
       "import": "./three-live/dist/three-live-interactivity.js",
       "require": "./three-live/dist/three-live-interactivity.cjs"
     },
-    "./pathtracer": {
-      "types": "./three-live/dist/three-live-pathtracer.d.ts",
-      "import": "./three-live/dist/three-live-pathtracer.js",
-      "require": "./three-live/dist/three-live-pathtracer.cjs"
-    },
-    "./pathtracer-webgpu": {
-      "types": "./three-live/dist/three-live-pathtracer-webgpu.d.ts",
-      "import": "./three-live/dist/three-live-pathtracer-webgpu.js"
-    },
-    "./pathtracer-webgl": {
-      "types": "./three-live/dist/three-live-pathtracer-webgl.d.ts",
-      "import": "./three-live/dist/three-live-pathtracer-webgl.js"
-    },
     "./layers": {
       "types": "./three-live/dist/three-live-layers.d.ts",
       "import": "./three-live/dist/three-live-layers.js",
@@ -296,7 +283,6 @@
     "test": "node scripts/build.js --test",
     "evals": "node evals/run_evals.ts",
     "bench:gpu": "node scripts/bench-gpu.mjs",
-    "test:pathtracer:e2e": "node scripts/test-pathtracer-e2e.mjs",
     "doctor": "make doctor",
     "build:rust": "make rust",
     "build:ios": "make ios",
@@ -308,12 +294,8 @@
   "devDependencies": {
     "@types/three": "0.187.0",
     "esbuild": "^0.28.2",
-    "oidn-webgpu": "0.6.2",
     "terser": "^5.51.4",
     "three": "0.187.0",
-    "three-gpu-pathtracer": "0.0.31",
-    "three-gpu-pathtracer-webgl": "npm:three-gpu-pathtracer@0.0.28",
-    "three-mesh-bvh": "0.10.1",
     "typescript": "^5.3.3"
   }
 }

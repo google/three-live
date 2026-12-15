@@ -62,6 +62,12 @@ export interface PlanarMirrorThreeDeps {
   // tslint:disable-next-line:no-any
   readonly WebGLRenderTarget: new (w: number, h: number, opts?: any) => WebGLRenderTarget;
 }
+import {
+  getSharedRegistry,
+  type WebGPUNodeShaderProvider,
+  type WebGPUPlanarMirrorFallbackHandle,
+  type WebGPUPlanarMirrorMaterialHandle,
+} from './plugin';
 import type {PlanarMirrorOptions} from './xr-trait-schema';
 
 const HEX_COLOR_RE = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -78,6 +84,130 @@ export interface PlanarMirrorControllerConfig {
   readonly maxVramBytes?: number;
   /** Frames an inactive mirror/scratch RT stays cached before proactive release (`0` = LRU only, default `180`). */
   readonly maxInactiveFrames?: number;
+  /** Optional override for the TSL `NodeMaterial` provider on `WebGPURenderer` (defaults to shared registry). */
+  readonly webgpuShaderProvider?: WebGPUNodeShaderProvider;
+}
+
+/** Normalized render-target capability profile across WebGL1/2 and `WebGPURenderer` (WebGPU & WebGLBackend). */
+export interface PlanarMirrorRendererCaps {
+  readonly isWebGPU: boolean;
+  readonly isWebGPUBackend: boolean;
+  readonly supportsMipmapsAndMsaa: boolean;
+  readonly hasHalfFloat: boolean;
+  readonly maxRenderbufferSize: number;
+  readonly maxAnisotropy: number;
+  readonly maxSamples: number;
+  /** True on `WebGPURenderer` + `WebGLBackend` (r187 runs `generateMipmaps` before MSAA resolve). */
+  readonly needsPostResolveMipmaps: boolean;
+}
+
+/**
+ * Inspects a Three.js `WebGLRenderer` or `WebGPURenderer` (both native
+ * `WebGPUBackend` and its `WebGLBackend` fallback) for mipmap/MSAA, HalfFloat
+ * color-attachment renderability, max texture dimension, MSAA, and anisotropy.
+ */
+// tslint:disable-next-line:no-any Three WebGLRenderer or WebGPURenderer.
+export function resolvePlanarMirrorRendererCaps(renderer: any): PlanarMirrorRendererCaps {
+  const tryGet = <T>(fn: () => T): T | undefined => {
+    try {
+      return fn();
+    } catch {
+      return undefined;
+    }
+  };
+  const isWebGPU = Boolean(tryGet(() => renderer?.isWebGPURenderer));
+  const clampRb = (raw: unknown): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 64 ? Math.min(2048, Math.floor(n)) : 2048;
+  };
+  const clampAniso = (raw: unknown, fb = 1): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fb;
+  };
+  const clampSamples = (raw: unknown, fb: number): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.min(8, Math.floor(n)) : fb;
+  };
+  if (isWebGPU) {
+    const be = tryGet(() => renderer.backend);
+    const cs = tryGet(() => renderer.coordinateSystem);
+    const isWebGLFallback =
+      be?.isWebGLBackend === true ||
+      be?.isWebGPUBackend === false ||
+      (be?.isWebGPUBackend !== true && (cs === 2000 || (!be && cs !== 2001)));
+    const isWebGPUBackend = !isWebGLFallback;
+    const hasExt = (name: string): boolean =>
+      Boolean(
+        tryGet(() => be?.extensions?.has?.(name)) ||
+          tryGet(() => be?.gl?.getExtension?.(name)) ||
+          tryGet(() => renderer?.extensions?.has?.(name)),
+      );
+    // Core WebGPU guarantees renderable + filterable rgba16float; WebGLBackend requires EXT_color_buffer_(half_)float.
+    const hasCbf = !isWebGPUBackend && hasExt('EXT_color_buffer_float');
+    const hasCbhf = !isWebGPUBackend && hasExt('EXT_color_buffer_half_float');
+    const hasHalfFloat = isWebGPUBackend ? true : hasCbf || hasCbhf;
+    const rawRb = tryGet(() =>
+      isWebGPUBackend
+        ? be?.device?.limits?.maxTextureDimension2D
+        : (be?.gl?.getParameter?.(0x84e8) ??
+            be?.gl?.getParameter?.(0x0d33) ??
+            renderer?.capabilities?.maxRenderbufferSize),
+    );
+    const rawAniso = tryGet(() =>
+      typeof renderer.getMaxAnisotropy === 'function'
+        ? renderer.getMaxAnisotropy()
+        : typeof be?.capabilities?.getMaxAnisotropy === 'function'
+          ? be.capabilities.getMaxAnisotropy()
+          : typeof renderer?.capabilities?.getMaxAnisotropy === 'function'
+            ? renderer.capabilities.getMaxAnisotropy()
+            : undefined,
+    );
+    const canPostGenMip = !isWebGPUBackend && typeof tryGet(() => be?.generateMipmaps) === 'function';
+    let maxSamples = 4;
+    if (!isWebGPUBackend) {
+      // WebGLBackend passes samples unclamped to renderbufferStorageMultisample; clamp to GL_MAX_SAMPLES (0x8d57).
+      maxSamples = clampSamples(tryGet(() => be?.gl?.getParameter?.(0x8d57)), 4);
+      // EXT_color_buffer_half_float alone does not guarantee RGBA16F MSAA in WebGL2.
+      if (hasHalfFloat && !hasCbf) {
+        const list = tryGet(() => be?.gl?.getInternalformatParameter?.(0x8d41, 0x881a, 0x80a9));
+        maxSamples = list && list.length > 0 ? Math.min(maxSamples, clampSamples(list[0], 0)) : 0;
+      }
+      // Without post-resolve generateMipmaps, r187 WebGLBackend mipmaps unresolved MSAA textures (black/stale).
+      if (!canPostGenMip) maxSamples = 0;
+    }
+    return {
+      isWebGPU: true,
+      isWebGPUBackend,
+      supportsMipmapsAndMsaa: true,
+      hasHalfFloat,
+      maxRenderbufferSize: clampRb(rawRb),
+      maxAnisotropy: clampAniso(rawAniso, isWebGPUBackend ? 16 : 1),
+      maxSamples,
+      needsPostResolveMipmaps: canPostGenMip,
+    };
+  }
+  const gl2 = Boolean(tryGet(() => renderer?.capabilities?.isWebGL2));
+  const hasHalfFloat =
+    gl2 &&
+    Boolean(
+      tryGet(() => renderer?.extensions?.has?.('EXT_color_buffer_half_float')) ||
+        tryGet(() => renderer?.extensions?.has?.('EXT_color_buffer_float')),
+    );
+  const rawAniso = tryGet(() =>
+    typeof renderer?.capabilities?.getMaxAnisotropy === 'function'
+      ? renderer.capabilities.getMaxAnisotropy()
+      : 1,
+  );
+  return {
+    isWebGPU: false,
+    isWebGPUBackend: false,
+    supportsMipmapsAndMsaa: gl2,
+    hasHalfFloat,
+    maxRenderbufferSize: clampRb(tryGet(() => renderer?.capabilities?.maxRenderbufferSize)),
+    maxAnisotropy: clampAniso(rawAniso, 1),
+    maxSamples: gl2 ? clampSamples(tryGet(() => renderer?.capabilities?.maxSamples), 8) : 0,
+    needsPostResolveMipmaps: false,
+  };
 }
 
 function clampMirrorNum(v: unknown, lo: number, hi: number, fallback: number): number {
@@ -1001,17 +1131,12 @@ interface Depth2PoolEntry {
   readonly s: number;
   readonly mip: boolean;
   readonly hf: boolean;
+  readonly aniso: number;
   readonly bytes: number;
   readonly tm: Matrix4;
+  wgMat: WebGPUPlanarMirrorMaterialHandle | null;
   lastF: number;
   busy: boolean;
-}
-
-interface MirrorRendererCaps {
-  readonly gl2: boolean;
-  readonly hf: boolean;
-  readonly maxRb: number;
-  readonly maxAniso: number;
 }
 
 interface Depth2SiblingPlan {
@@ -1033,12 +1158,17 @@ interface MirrorRecord {
   renderTarget: WebGLRenderTarget | null;
   mirrorMaterial: ShaderMaterial | null;
   fbMat: ShaderMaterial | null;
+  wgMat: WebGPUPlanarMirrorMaterialHandle | null;
+  wgFbMat: WebGPUPlanarMirrorFallbackHandle | null;
   tm: Matrix4;
   usingMirrorMat: boolean;
   vram: number;
   rqW: number;
   rqH: number;
   alS: number;
+  alMip: boolean;
+  alHf: boolean;
+  alAniso: number;
   deg: boolean;
   lastF: number;
   hasR: boolean;
@@ -1148,6 +1278,8 @@ export class PlanarMirrorControllerCore {
   private readonly biasMatrix: Matrix4;
   private readonly _maxVramBytes: number;
   private readonly _maxInactiveFrames: number;
+  private readonly wgProv?: WebGPUNodeShaderProvider;
+  private lastRenderer: unknown = null;
   private mirrors: MirrorRecord[] = [];
   private depth2Pool: Depth2PoolEntry[] = [];
   private _lastActiveCount = 0;
@@ -1192,6 +1324,7 @@ export class PlanarMirrorControllerCore {
       config.maxInactiveFrames >= 0
         ? Math.floor(config.maxInactiveFrames)
         : DEFAULT_MAX_INACTIVE_MIRROR_FRAMES;
+    this.wgProv = config?.webgpuShaderProvider;
     this.biasMatrix = new threeDeps.Matrix4().fromArray(BIAS_MATRIX_ARR);
     this.virtualCamera = new threeDeps.PerspectiveCamera();
     this.tmpWorldPos = new threeDeps.Vector3();
@@ -1341,12 +1474,17 @@ export class PlanarMirrorControllerCore {
         renderTarget: null,
         mirrorMaterial: null,
         fbMat: null,
+        wgMat: null,
+        wgFbMat: null,
         tm: new this.three.Matrix4(),
         usingMirrorMat: false,
         vram: 0,
         rqW: 0,
         rqH: 0,
         alS: 0,
+        alMip: false,
+        alHf: false,
+        alAniso: 1,
         deg: false,
         lastF: -1,
         hasR: false,
@@ -1382,56 +1520,55 @@ export class PlanarMirrorControllerCore {
     }
   }
 
-  // tslint:disable-next-line:no-any Three WebGLRenderer.
-  private readRendererCaps(renderer: any): MirrorRendererCaps {
-    const gl2 = Boolean(renderer?.capabilities?.isWebGL2);
-    const hf =
-      gl2 &&
-      Boolean(
-        renderer?.extensions?.has?.('EXT_color_buffer_half_float') ||
-          renderer?.extensions?.has?.('EXT_color_buffer_float'),
-      );
-    const rawMaxRb = Number(renderer?.capabilities?.maxRenderbufferSize);
-    const maxRb = Number.isFinite(rawMaxRb) && rawMaxRb >= 64 ? Math.min(2048, Math.floor(rawMaxRb)) : 2048;
-    const rawMaxAniso =
-      typeof renderer?.capabilities?.getMaxAnisotropy === 'function'
-        ? Number(renderer.capabilities.getMaxAnisotropy())
-        : 1;
-    const maxAniso = Number.isFinite(rawMaxAniso) && rawMaxAniso >= 1 ? Math.floor(rawMaxAniso) : 1;
-    return {gl2, hf, maxRb, maxAniso};
-  }
-
   private resolveTargetSpec(
     res: number,
     ww: number,
     wh: number,
     samples: number,
     aniso: number,
-    caps: MirrorRendererCaps,
+    caps: PlanarMirrorRendererCaps,
   ): [number, number, number, number] {
-    const [rw, rh] = computeMirrorRenderTargetSize(res, ww, wh, caps.maxRb, MIN_MIRROR_RT_DIM);
-    let ds = caps.gl2 ? samples : 0;
-    if (Math.max(rw, rh) > 1024 && ds > 4) ds = 4;
-    return [rw, rh, ds, caps.gl2 ? Math.min(aniso, caps.maxAniso) : 1];
+    const [rw, rh] = computeMirrorRenderTargetSize(
+      res,
+      ww,
+      wh,
+      caps.maxRenderbufferSize,
+      MIN_MIRROR_RT_DIM,
+    );
+    let ds = caps.supportsMipmapsAndMsaa ? Math.min(samples, caps.maxSamples) : 0;
+    if (caps.isWebGPUBackend) {
+      // Core WebGPU render targets only support 1x (0) or 4x MSAA.
+      ds = ds >= 4 ? 4 : 0;
+    } else if (Math.max(rw, rh) > 1024 && ds > 4) {
+      ds = 4;
+    }
+    return [rw, rh, ds, caps.supportsMipmapsAndMsaa ? Math.min(aniso, caps.maxAnisotropy) : 1];
   }
 
   private createMirrorRenderTarget(
     width: number,
     height: number,
     samples: number,
-    caps: MirrorRendererCaps,
+    caps: PlanarMirrorRendererCaps,
     anisotropy: number,
   ): WebGLRenderTarget {
+    const mip = caps.supportsMipmapsAndMsaa;
     const rt = new this.three.WebGLRenderTarget(width, height, {
-      minFilter: caps.gl2 ? this.three.LinearMipmapLinearFilter : this.three.LinearFilter,
+      minFilter: mip ? this.three.LinearMipmapLinearFilter : this.three.LinearFilter,
       magFilter: this.three.LinearFilter,
-      generateMipmaps: caps.gl2,
-      type: caps.hf ? this.three.HalfFloatType : this.three.UnsignedByteType,
+      generateMipmaps: mip,
+      type: caps.hasHalfFloat ? this.three.HalfFloatType : this.three.UnsignedByteType,
       samples,
     });
     if (rt.texture) {
-      rt.texture.generateMipmaps = caps.gl2;
+      rt.texture.generateMipmaps = mip;
       rt.texture.anisotropy = anisotropy;
+      // Three.js r187 WebGLBackend runs generateMipmaps BEFORE _resolveRenderTarget;
+      // disable pre-resolve auto-update (still allocating mip storage) and call
+      // backend.generateMipmaps(rt.texture) right after renderer.render().
+      if (caps.needsPostResolveMipmaps && mip && samples > 0) {
+        (rt.texture as unknown as {mipmapsAutoUpdate?: boolean}).mipmapsAutoUpdate = false;
+      }
     }
     return rt;
   }
@@ -1458,7 +1595,22 @@ export class PlanarMirrorControllerCore {
     return rec.mirrorMaterial;
   }
 
-  private ensureNeutralFallbackMaterial(rec: MirrorRecord, color: Color): ShaderMaterial {
+  private ensureNeutralFallbackMaterial(
+    rec: MirrorRecord,
+    color: Color,
+    wgProv?: WebGPUNodeShaderProvider,
+  ): Material {
+    if (wgProv?.createPlanarMirrorFallbackMaterial) {
+      if (!rec.wgFbMat) {
+        rec.wgFbMat = wgProv.createPlanarMirrorFallbackMaterial(color, rec.side);
+      } else {
+        rec.wgFbMat.setColor(color, rec.side);
+      }
+      return rec.wgFbMat.material as Material;
+    }
+    if ((this.lastRenderer as {isWebGPURenderer?: boolean} | null)?.isWebGPURenderer) {
+      return rec.originalMaterial as Material;
+    }
     if (!rec.fbMat) {
       rec.fbMat = new this.three.ShaderMaterial({
         uniforms: {uColor: {value: new this.three.Color().copy(color)}},
@@ -1475,6 +1627,10 @@ export class PlanarMirrorControllerCore {
   private releaseMirrorRenderTarget(rec: MirrorRecord, countAsEviction: boolean): void {
     this.restoreOriginal(rec);
     if (rec.mirrorMaterial?.uniforms?.tDiffuse) rec.mirrorMaterial.uniforms.tDiffuse.value = null;
+    if (rec.wgMat) {
+      rec.wgMat.dispose();
+      rec.wgMat = null;
+    }
     if (rec.vram > 0) this.allocatedVramBytes = Math.max(0, this.allocatedVramBytes - rec.vram);
     if (rec.renderTarget) {
       rec.renderTarget.dispose();
@@ -1482,7 +1638,8 @@ export class PlanarMirrorControllerCore {
       if (countAsEviction) this._evictionCount++;
     }
     rec.vram = rec.rqW = rec.rqH = rec.alS = 0;
-    rec.deg = rec.hasR = false;
+    rec.alAniso = 1;
+    rec.alMip = rec.alHf = rec.deg = rec.hasR = false;
     rec.lPS = '';
     rec.d2SkA = -1;
   }
@@ -1490,6 +1647,8 @@ export class PlanarMirrorControllerCore {
   private disposePoolEntryAt(index: number, countAsEviction: boolean): void {
     const entry = this.depth2Pool.splice(index, 1)[0]!;
     if (entry.bytes > 0) this.allocatedVramBytes = Math.max(0, this.allocatedVramBytes - entry.bytes);
+    entry.wgMat?.dispose();
+    entry.wgMat = null;
     entry.rt.dispose();
     if (countAsEviction) this._evictionCount++;
   }
@@ -1542,23 +1701,30 @@ export class PlanarMirrorControllerCore {
 
   private ensureMirrorResources(
     rec: MirrorRecord,
-    // tslint:disable-next-line:no-any Three WebGLRenderer or WebGPURenderer.
-    renderer: any,
-    caps: MirrorRendererCaps,
+    caps: PlanarMirrorRendererCaps,
+    wgProv?: WebGPUNodeShaderProvider,
   ): boolean {
-    if (renderer?.isWebGPURenderer) return false;
+    if (caps.isWebGPU && !wgProv?.createPlanarMirrorMaterial) return false;
     const o = rec.options;
     const [rqW, rqH, ds, aniso] = this.resolveTargetSpec(o.resolution, rec.fW, rec.fH, o.samples, o.anisotropy, caps);
-    const avail = this.computeAvailableBytes(rec);
-    const best = computeBestFit(rqW, rqH, ds, caps.gl2, caps.hf, avail);
+    const mip = caps.supportsMipmapsAndMsaa;
+    const hf = caps.hasHalfFloat;
+    const best = computeBestFit(rqW, rqH, ds, mip, hf, this.computeAvailableBytes(rec));
 
-    if (rec.renderTarget && rec.mirrorMaterial) {
+    const hasMat = caps.isWebGPU ? Boolean(rec.wgMat) : Boolean(rec.mirrorMaterial);
+    if (rec.renderTarget) {
       const aspectChanged = Math.abs(rqW - rec.rqW) > 4 || Math.abs(rqH - rec.rqH) > 4;
+      const formatChanged =
+        rec.alHf !== hf ||
+        rec.alMip !== mip ||
+        (caps.isWebGPU && rec.alAniso !== aniso) ||
+        rec.alS > ds ||
+        (caps.isWebGPUBackend && rec.alS !== 0 && rec.alS !== 4);
       const canUpgrade =
         rec.deg &&
         best !== null &&
         (best.w > rec.renderTarget.width || best.h > rec.renderTarget.height || best.s > rec.alS);
-      if (!aspectChanged && !canUpgrade) {
+      if (hasMat && !aspectChanged && !formatChanged && !canUpgrade) {
         rec.lastF = this.frameSeq;
         return true;
       }
@@ -1574,10 +1740,17 @@ export class PlanarMirrorControllerCore {
       rec.rqW = rqW;
       rec.rqH = rqH;
       rec.alS = best.s;
+      rec.alMip = mip;
+      rec.alHf = hf;
+      rec.alAniso = aniso;
       rec.deg = best.w < rqW || best.h < rqH || best.s < ds;
       rec.lastF = this.frameSeq;
       this.allocatedVramBytes += best.est;
-      this.ensureMirrorMaterial(rec);
+      if (caps.isWebGPU && wgProv?.createPlanarMirrorMaterial) {
+        rec.wgMat = wgProv.createPlanarMirrorMaterial(rec.renderTarget.texture, rec.side);
+      } else {
+        this.ensureMirrorMaterial(rec);
+      }
       return true;
     } catch {
       this.releaseMirrorRenderTarget(rec, false);
@@ -1588,7 +1761,7 @@ export class PlanarMirrorControllerCore {
   private acquireDepth2Target(
     parentRec: MirrorRecord,
     sibRec: MirrorRecord,
-    caps: MirrorRendererCaps,
+    caps: PlanarMirrorRendererCaps,
   ): Depth2PoolEntry | null {
     const po = parentRec.options;
     const so = sibRec.options;
@@ -1600,15 +1773,26 @@ export class PlanarMirrorControllerCore {
       Math.min(po.anisotropy, so.anisotropy),
       caps,
     );
-    const best = computeBestFit(rqW, rqH, ds, caps.gl2, caps.hf, this.computeAvailableBytes());
+    const mip = caps.supportsMipmapsAndMsaa;
+    const hf = caps.hasHalfFloat;
+    const best = computeBestFit(rqW, rqH, ds, mip, hf, this.computeAvailableBytes());
     if (!best) return null;
 
     // Exact idle pool match for the best fit allowed by current available VRAM (no stale-res lock-in).
+    // On WebGPURenderer, GPU samplers are immutable post-creation without destroying the RT, so match aniso.
     for (const e of this.depth2Pool) {
-      if (!e.busy && e.w === best.w && e.h === best.h && e.s === best.s && e.mip === caps.gl2 && e.hf === caps.hf) {
+      if (
+        !e.busy &&
+        e.w === best.w &&
+        e.h === best.h &&
+        e.s === best.s &&
+        e.mip === mip &&
+        e.hf === hf &&
+        (!caps.isWebGPU || e.aniso === aniso)
+      ) {
         e.busy = true;
         e.lastF = this.frameSeq;
-        if (e.rt.texture) e.rt.texture.anisotropy = aniso;
+        if (!caps.isWebGPU && e.rt.texture) e.rt.texture.anisotropy = aniso;
         return e;
       }
     }
@@ -1621,10 +1805,12 @@ export class PlanarMirrorControllerCore {
         w: best.w,
         h: best.h,
         s: best.s,
-        mip: caps.gl2,
-        hf: caps.hf,
+        mip,
+        hf,
+        aniso,
         bytes: best.est,
         tm: new this.three.Matrix4(),
+        wgMat: null,
         lastF: this.frameSeq,
         busy: true,
       };
@@ -1643,6 +1829,7 @@ export class PlanarMirrorControllerCore {
     camFwdArr: readonly [number, number, number],
     camUpArr: readonly [number, number, number],
     depthZeroToOne: boolean,
+    coordinateSystem?: number,
     kooimaOverride?: KooimaMirrorCameraResult | null,
     outTextureMatrix?: Matrix4,
     poseOverride?: ReflectedCameraPose | null,
@@ -1650,6 +1837,13 @@ export class PlanarMirrorControllerCore {
     const texMat = outTextureMatrix ?? rec.tm;
     const vc = this.virtualCamera;
     vc.layers.mask = perspCam.layers.mask;
+    // Match renderer coordinateSystem so WebGPURenderer does not overwrite custom projectionMatrix.
+    const vcCoord = vc as unknown as {coordinateSystem?: number};
+    if (coordinateSystem !== undefined) {
+      vcCoord.coordinateSystem = coordinateSystem;
+    } else if (typeof vcCoord.coordinateSystem === 'number') {
+      vcCoord.coordinateSystem = depthZeroToOne ? 2001 : 2000;
+    }
     const k = kooimaOverride !== undefined ? kooimaOverride : rec.fK;
     if (k) {
       vc.near = k.near;
@@ -1698,13 +1892,42 @@ export class PlanarMirrorControllerCore {
     rt: WebGLRenderTarget,
     texMat: Matrix4,
     distFade: number,
+    wgProv?: WebGPUNodeShaderProvider,
+    poolEntry?: Depth2PoolEntry,
   ): void {
+    const tx = 1.0 / Math.max(1, rt.width);
+    const ty = 1.0 / Math.max(1, rt.height);
+    if (wgProv?.createPlanarMirrorMaterial) {
+      // Dedicated per-pool-entry NodeMaterial prevents uniform/binding aliasing with primary pass.
+      const handle = poolEntry
+        ? (poolEntry.wgMat ??= wgProv.createPlanarMirrorMaterial(rt.texture, rec.side))
+        : (rec.wgMat ??= wgProv.createPlanarMirrorMaterial(rt.texture, rec.side));
+      handle.setParams(
+        rt.texture,
+        texMat.elements,
+        rec.tint,
+        rec.fb,
+        rec.fWN,
+        rec.options.roughness,
+        distFade,
+        tx,
+        ty,
+        rec.side,
+      );
+      rec.mesh.material = handle.material as Material;
+      rec.usingMirrorMat = true;
+      return;
+    }
+    if ((this.lastRenderer as {isWebGPURenderer?: boolean} | null)?.isWebGPURenderer) {
+      this.restoreOriginal(rec);
+      return;
+    }
     const mat = this.ensureMirrorMaterial(rec);
     const u = mat.uniforms;
     u.tDiffuse.value = rt.texture;
     u.uTextureMatrix.value = texMat;
-    u.uTexelSize.value = 1.0 / Math.max(1, rt.width);
-    u.uTexelSizeY.value = 1.0 / Math.max(1, rt.height);
+    u.uTexelSize.value = tx;
+    u.uTexelSizeY.value = ty;
     u.uDistFade.value = distFade;
     u.uRoughness.value = rec.options.roughness;
     u.uWorldNormal.value.copy(rec.fWN);
@@ -1717,7 +1940,11 @@ export class PlanarMirrorControllerCore {
    * activeSib.fallbackColor ?? parentRec.fallbackColor`, otherwise PMREM
    * `originalMaterial`), respecting each mirror's `side` and never hiding siblings.
    */
-  private applySiblingFallbackMaterials(parentRec: MirrorRecord, activeSib?: MirrorRecord): void {
+  private applySiblingFallbackMaterials(
+    parentRec: MirrorRecord,
+    activeSib?: MirrorRecord,
+    wgProv?: WebGPUNodeShaderProvider,
+  ): void {
     const defCol = activeSib?.options.fallbackColor
       ? activeSib.fb
       : parentRec.options.fallbackColor
@@ -1726,7 +1953,7 @@ export class PlanarMirrorControllerCore {
     for (const m of this.mirrors) {
       const col = m.options.fallbackColor ? m.fb : defCol;
       if (col) {
-        m.mesh.material = this.ensureNeutralFallbackMaterial(m, col);
+        m.mesh.material = this.ensureNeutralFallbackMaterial(m, col, wgProv);
         m.usingMirrorMat = true;
       } else {
         this.restoreOriginal(m);
@@ -1849,8 +2076,25 @@ export class PlanarMirrorControllerCore {
     }
 
     this.frameSeq++;
+    if (this.lastRenderer && this.lastRenderer !== renderer) {
+      this.resetGpuResources();
+    }
+    this.lastRenderer = renderer;
+    const caps = resolvePlanarMirrorRendererCaps(renderer);
+    const wgProv = caps.isWebGPU
+      ? (this.wgProv ?? getSharedRegistry().webgpuNodeShaderProvider)
+      : undefined;
     const perspCam = camera as PerspectiveCamera;
-    if (!perspCam.isPerspectiveCamera) {
+    const canRender =
+      Boolean(perspCam.isPerspectiveCamera) &&
+      (!caps.isWebGPU ||
+        (renderer.initialized !== false &&
+          renderer._initialized !== false &&
+          renderer._isDeviceLost !== true &&
+          renderer.reversedDepthBuffer !== true &&
+          typeof wgProv?.createPlanarMirrorMaterial === 'function' &&
+          typeof wgProv?.createPlanarMirrorFallbackMaterial === 'function'));
+    if (!canRender) {
       for (const rec of this.mirrors) {
         rec.fAct = false;
         if (rec.mirrorMaterial?.uniforms?.uTextureMatrix) {
@@ -1862,6 +2106,18 @@ export class PlanarMirrorControllerCore {
       return 0;
     }
 
+    const coordSys =
+      typeof renderer.coordinateSystem === 'number'
+        ? renderer.coordinateSystem
+        : typeof (perspCam as unknown as {coordinateSystem?: number}).coordinateSystem === 'number'
+          ? (perspCam as unknown as {coordinateSystem?: number}).coordinateSystem
+          : undefined;
+    // On WebGPURenderer, backend coordinateSystem is authoritative so WebGLBackend fallback
+    // ([-1, 1] NDC Z, coordSys=2000) never gets [0, 1] clipping even if caller passes isWebGPU=true.
+    const effectiveDepth01 = caps.isWebGPU
+      ? (coordSys !== undefined ? coordSys === 2001 : caps.isWebGPUBackend)
+      : depthZeroToOne;
+
     perspCam.updateMatrixWorld();
     this.tmpCamPos.setFromMatrixPosition(perspCam.matrixWorld);
     this.tmpCamFwd.set(0, 0, -1).transformDirection(perspCam.matrixWorld).normalize();
@@ -1871,6 +2127,14 @@ export class PlanarMirrorControllerCore {
     const camUpArr: [number, number, number] = [this.tmpCamUp.x, this.tmpCamUp.y, this.tmpCamUp.z];
 
     const prevRt = renderer.getRenderTarget?.() ?? null;
+    const prevCubeFace = renderer.getActiveCubeFace?.();
+    const prevMipLevel = renderer.getActiveMipmapLevel?.();
+    const hasMrt = typeof renderer.getMRT === 'function' && typeof renderer.setMRT === 'function';
+    const prevMrt = hasMrt ? renderer.getMRT() : undefined;
+    const prevAutoClear = renderer.autoClear;
+    const prevAutoClearColor = renderer.autoClearColor;
+    const prevAutoClearDepth = renderer.autoClearDepth;
+    const prevAutoClearStencil = renderer.autoClearStencil;
     const prevXrEnabled = renderer.xr?.enabled;
     const prevShadowAuto = renderer.shadowMap?.autoUpdate;
 
@@ -1883,7 +2147,6 @@ export class PlanarMirrorControllerCore {
     }
     this.lastVisibilityMask = visibilityMask;
 
-    const caps = this.readRendererCaps(renderer);
     const gatedIndices: number[] = [];
     const activeIndices: number[] = [];
     let touchedRenderer = false;
@@ -1953,7 +2216,7 @@ export class PlanarMirrorControllerCore {
             rec.fQ.pc,
             rec.options.clipBias,
             perspCam.far,
-            depthZeroToOne,
+            effectiveDepth01,
           );
         }
         gatedIndices.push(i);
@@ -1967,7 +2230,7 @@ export class PlanarMirrorControllerCore {
       const ok = new Array<boolean>(this.mirrors.length).fill(false);
       for (const idx of allocOrder) {
         const rec = this.mirrors[idx]!;
-        if (this.ensureMirrorResources(rec, renderer, caps)) {
+        if (this.ensureMirrorResources(rec, caps, wgProv)) {
           ok[idx] = true;
         } else {
           rec.fAct = false;
@@ -1991,7 +2254,7 @@ export class PlanarMirrorControllerCore {
           camFwdArr,
           camUpArr,
           perspCam.far,
-          depthZeroToOne,
+          effectiveDepth01,
         );
         const peerSig = plans.map((p) => `${p.idx}:${p.rec.fSig}`).join(';');
         const eyeDelta = rec.hasR
@@ -2011,13 +2274,28 @@ export class PlanarMirrorControllerCore {
 
         if (!touchedRenderer) {
           touchedRenderer = true;
-          if (renderer.xr) renderer.xr.enabled = false;
-          if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
+          if (hasMrt) renderer.setMRT(null);
+          if (caps.isWebGPU) {
+            renderer.autoClear = true;
+            if (prevAutoClearColor !== undefined) renderer.autoClearColor = true;
+            if (prevAutoClearDepth !== undefined) renderer.autoClearDepth = true;
+            if (prevAutoClearStencil !== undefined) renderer.autoClearStencil = true;
+          }
+          if (renderer.xr && prevXrEnabled !== undefined) renderer.xr.enabled = false;
+          if (renderer.shadowMap && prevShadowAuto !== undefined) renderer.shadowMap.autoUpdate = false;
         }
 
         const renderedSibs: Array<{sib: MirrorRecord; entry: Depth2PoolEntry}> = [];
         let skippedAvail = -1;
         const baseAvail = this.computeAvailableBytes();
+        const renderPass = (rt: WebGLRenderTarget): void => {
+          renderer.setRenderTarget(rt);
+          if (!caps.isWebGPU) renderer.clear?.();
+          renderer.render(scene, this.virtualCamera);
+          if (caps.needsPostResolveMipmaps && rt.samples > 0 && rt.texture?.generateMipmaps) {
+            renderer.backend?.generateMipmaps?.(rt.texture);
+          }
+        };
         try {
           for (const plan of plans) {
             const entry = this.acquireDepth2Target(rec, plan.rec, caps);
@@ -2025,39 +2303,44 @@ export class PlanarMirrorControllerCore {
               skippedAvail = baseAvail;
               continue;
             }
-            this.applySiblingFallbackMaterials(rec, plan.rec);
+            this.applySiblingFallbackMaterials(rec, plan.rec, wgProv);
             this.configureVirtualCameraForRecord(
               plan.rec,
               perspCam,
               camPosArr,
               camFwdArr,
               camUpArr,
-              depthZeroToOne,
+              effectiveDepth01,
+              coordSys,
               plan.k,
               entry.tm,
               plan.pose,
             );
             plan.rec.mesh.visible = false;
-            renderer.setRenderTarget(entry.rt);
-            renderer.clear?.();
-            renderer.render(scene, this.virtualCamera);
+            renderPass(entry.rt);
             plan.rec.mesh.visible = savedVis[plan.idx]!;
             this._lastRenderedCount++;
             renderedSibs.push({sib: plan.rec, entry});
           }
 
-          this.applySiblingFallbackMaterials(rec);
+          this.applySiblingFallbackMaterials(rec, undefined, wgProv);
           for (const rs of renderedSibs) {
-            this.bindMirrorDisplayMaterial(rs.sib, rs.entry.rt, rs.entry.tm, 1.0);
+            this.bindMirrorDisplayMaterial(rs.sib, rs.entry.rt, rs.entry.tm, 1.0, wgProv, rs.entry);
           }
 
           // Mark invalid before mutating rec.tm / clearing RT so a mid-render throw falls back to PMREM.
           rec.hasR = false;
-          this.configureVirtualCameraForRecord(rec, perspCam, camPosArr, camFwdArr, camUpArr, depthZeroToOne);
+          this.configureVirtualCameraForRecord(
+            rec,
+            perspCam,
+            camPosArr,
+            camFwdArr,
+            camUpArr,
+            effectiveDepth01,
+            coordSys,
+          );
           rec.mesh.visible = false;
-          renderer.setRenderTarget(rec.renderTarget);
-          renderer.clear?.();
-          renderer.render(scene, this.virtualCamera);
+          renderPass(rec.renderTarget!);
           rec.mesh.visible = savedVis[idx]!;
 
           rec.hasR = true;
@@ -2085,7 +2368,7 @@ export class PlanarMirrorControllerCore {
       if (!touchedRenderer) {
         for (const idx of activeIndices) {
           const rec = this.mirrors[idx]!;
-          this.bindMirrorDisplayMaterial(rec, rec.renderTarget!, rec.tm, rec.fFade);
+          this.bindMirrorDisplayMaterial(rec, rec.renderTarget!, rec.tm, rec.fFade, wgProv);
         }
       }
       this._lastActiveCount = activeIndices.length;
@@ -2099,23 +2382,46 @@ export class PlanarMirrorControllerCore {
             m.mirrorMaterial.uniforms.uTextureMatrix.value = m.tm;
           }
           if (m.fAct && m.renderTarget && m.hasR) {
-            this.bindMirrorDisplayMaterial(m, m.renderTarget, m.tm, m.fFade);
+            try {
+              this.bindMirrorDisplayMaterial(m, m.renderTarget, m.tm, m.fFade, wgProv);
+            } catch {
+              this.restoreOriginal(m);
+            }
           } else {
             this.restoreOriginal(m);
           }
         }
+        if (hasMrt) {
+          try {
+            renderer.setMRT(prevMrt);
+          } catch {
+            // Preserve remaining renderer state restoration.
+          }
+        }
+        if (caps.isWebGPU) {
+          if (prevAutoClear !== undefined) renderer.autoClear = prevAutoClear;
+          if (prevAutoClearColor !== undefined) renderer.autoClearColor = prevAutoClearColor;
+          if (prevAutoClearDepth !== undefined) renderer.autoClearDepth = prevAutoClearDepth;
+          if (prevAutoClearStencil !== undefined) renderer.autoClearStencil = prevAutoClearStencil;
+        }
         if (renderer.xr && prevXrEnabled !== undefined) renderer.xr.enabled = prevXrEnabled;
         if (renderer.shadowMap && prevShadowAuto !== undefined) renderer.shadowMap.autoUpdate = prevShadowAuto;
-        renderer.setRenderTarget(prevRt);
+        if (typeof prevCubeFace === 'number') {
+          renderer.setRenderTarget(prevRt, prevCubeFace, prevMipLevel ?? 0);
+        } else {
+          renderer.setRenderTarget(prevRt);
+        }
       }
     }
     return this._lastActiveCount;
   }
 
-  public dispose(): void {
-    this._lastActiveCount = this._lastRenderedCount = this._evictionCount = this.frameSeq = 0;
-    this.lastVisibilityMask = -1;
-    for (const e of this.depth2Pool) e.rt.dispose();
+  private resetGpuResources(): void {
+    for (const e of this.depth2Pool) {
+      e.wgMat?.dispose();
+      e.wgMat = null;
+      e.rt.dispose();
+    }
     this.depth2Pool = [];
     this.allocatedVramBytes = 0;
     for (const rec of this.mirrors) {
@@ -2124,8 +2430,17 @@ export class PlanarMirrorControllerCore {
       rec.mirrorMaterial = null;
       rec.fbMat?.dispose();
       rec.fbMat = null;
+      rec.wgFbMat?.dispose();
+      rec.wgFbMat = null;
       rec.lastF = -1;
     }
+  }
+
+  public dispose(): void {
+    this._lastActiveCount = this._lastRenderedCount = this._evictionCount = this.frameSeq = 0;
+    this.lastVisibilityMask = -1;
+    this.lastRenderer = null;
+    this.resetGpuResources();
     this.mirrors = [];
   }
 }

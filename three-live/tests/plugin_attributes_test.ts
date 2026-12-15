@@ -47,11 +47,6 @@ console.log('=== Testing Plugin-Owned Observed Attributes & Prototype Properties
 {
   const core = new Set(ThreeLiveElement.observedAttributes);
   for (const attr of [
-    'pathtrace',
-    'pathtrace-samples',
-    'pathtrace-bounces',
-    'pathtrace-idle-ms',
-    'pathtrace-scale',
     'explode',
     'explode-mode',
     'explode-scale',

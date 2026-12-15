@@ -917,16 +917,6 @@ export interface ThreeLiveAttributes {
   'shadow-map-size'?: number | 'auto' | string;
   /** Real-time screen-space AO (`three-live`, `three-live-full`, `three-live-webgpu`): `'gtao'`, `'auto'` (desktop only), `'bake'` (baked vertex AO for export), or `'off'` (default). */
   'ambient-occlusion'?: AmbientOcclusionMode | string;
-  /** `three-live-pathtracer`: progressive path tracing mode (`'off' | 'idle' | 'always'`, default `'off'`). */
-  'pathtrace'?: 'off' | 'idle' | 'always';
-  /** `three-live-pathtracer`: target accumulated samples (`1..1024`, default `64`). */
-  'pathtrace-samples'?: number | string;
-  /** `three-live-pathtracer`: maximum ray bounce depth (`1..8`, default `5`). */
-  'pathtrace-bounces'?: number | string;
-  /** `three-live-pathtracer`: idle debounce delay in ms (`0..5000`, default `250`). */
-  'pathtrace-idle-ms'?: number | string;
-  /** `three-live-pathtracer`: internal resolution multiplier (`0.25..2.0`, default `1.0`). */
-  'pathtrace-scale'?: number | string;
   /** Screen-space AO strength (`0.0` to `2.0`, default `1.0`). */
   'ambient-occlusion-intensity'?: number | string;
   /** World-space AO sampling radius in meters or `'auto'` (default: `clamp(0.08 * sceneRadius, 0.05, 1.5)`). */

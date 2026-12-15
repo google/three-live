@@ -904,7 +904,6 @@ export class ThreeJsView implements WebSceneRenderer {
   private legacyEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
   private hasCustomEnv = false;
-  private customEnvSource: THREE.Texture | null = null;
   private customSkyboxTexture: THREE.Texture | null = null;
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
@@ -7374,8 +7373,6 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyCustomEnvTexture(tex: THREE.Texture, disposeInput: boolean): void {
     const prevCustom = this.customEnvTarget;
     this.hasCustomEnv = true;
-    // Equirect source (CPU image data survives `dispose()`) for path tracers.
-    this.customEnvSource = tex;
     if (this.pmremGenerator) {
       this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
       if (disposeInput) tex.dispose();
@@ -7393,7 +7390,6 @@ export class ThreeJsView implements WebSceneRenderer {
     const prevCustom = this.customEnvTarget;
     this.customEnvTarget = null;
     this.hasCustomEnv = false;
-    this.customEnvSource = null;
     const dlEnvTex =
       this.timeOfDay !== null
         ? getSharedRegistry().lightingRuntimeHost?.getDaylightEnvTexture(this) ?? null

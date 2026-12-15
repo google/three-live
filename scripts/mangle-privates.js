@@ -168,8 +168,7 @@ function resolvePackageDir(pkgName, searchRoots) {
  * Auto-discovers third-party packages declared in root (and `three-live/`)
  * `package.json` (`dependencies` + `devDependencies`, excluding build tools)
  * and recursively walks their `dependencies` so transitive bundled libraries
- * (e.g. `three-mesh-bvh`, `@petamoriken/float16`, `fflate`, `oidn-webgpu/dist`)
- * are always scanned.
+ * (e.g. `fflate`) are always scanned.
  */
 function discoverThirdPartyPackageDirs(rootDir) {
   const seedNames = new Set();
@@ -332,7 +331,7 @@ function collectExternalSymbols(rootDir, tsLibDir, outSet) {
   }
 
   // 3. Auto-discovered third-party runtime packages + transitive dependencies
-  //    (with `skipDist: false` so packages like `oidn-webgpu/dist/` are scanned).
+  //    (with `skipDist: false` so packages shipping `dist/` files are scanned).
   for (const pkgDir of discoverThirdPartyPackageDirs(rootDir)) {
     for (const f of listFiles(
         pkgDir, (n) => /\.(?:js|mjs|cjs|ts|d\.ts)$/.test(n), {skipDist: false})) {

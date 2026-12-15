@@ -297,7 +297,7 @@ async function main(): Promise<void> {
 
   // 3. Cross-bundle private fields accessed across files (view-xr-hosts.ts,
   //    webgpu-pass-context.ts, script-host.ts, plugins/walkthrough.ts,
-  //    plugins/pathtracer.ts, xr/plugins/exploded-view.ts, mirrors.ts, etc.)
+  //    xr/plugins/exploded-view.ts, mirrors.ts, etc.)
   const crossBundleFields = [
     '_clearColor',
     '_sandboxLimits',
@@ -317,7 +317,6 @@ async function main(): Promise<void> {
     'meshObjects',
     'modelRoot',
     'orthoCamera',
-    'planarMirrors',
     'renderer',
     'scriptHandle',
     'stepXRAnimations',
@@ -474,7 +473,7 @@ async function main(): Promise<void> {
     }
 
     // 6. Built-IIFE late-load composition smoke test with mangled bundles:
-    //    viewer + lighting + postprocessing + mirrors + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live
+    //    viewer + lighting + postprocessing + mirrors + studio + xr + sim + assets + explode + walkthrough + three-live
     const iifeSequence = [
       'dist/three-live-viewer.min.js',
       'dist/three-live-lighting.min.js',
@@ -485,7 +484,6 @@ async function main(): Promise<void> {
       'dist/three-live-xr.min.js',
       'dist/three-live-sim.min.js',
       'dist/three-live-assets.min.js',
-      'dist/three-live-pathtracer.min.js',
       'dist/three-live-explode.min.js',
       'dist/three-live-walkthrough.min.js',
       'dist/three-live.min.js',
@@ -610,7 +608,7 @@ async function main(): Promise<void> {
       }
       assert(
         compositionErr === null,
-        `late-load IIFE composition (viewer + mirrors + lighting + postprocessing + interactivity + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
+        `late-load IIFE composition (viewer + mirrors + lighting + postprocessing + interactivity + studio + xr + sim + assets + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
       );
 
       assert(
@@ -636,7 +634,7 @@ async function main(): Promise<void> {
       );
 
       const pluginNames = (reg?.plugins || []).map((p: any) => p.name);
-      for (const pName of ['khr-interactivity', 'pathtracer', 'xr-live-exploded-view', 'three-live-walkthrough']) {
+      for (const pName of ['khr-interactivity', 'xr-live-exploded-view', 'three-live-walkthrough']) {
         const count = pluginNames.filter((n: string) => n === pName).length;
         assert(
           pName === 'khr-interactivity' ? count === 1 : count >= 1,

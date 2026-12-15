@@ -14,8 +14,9 @@
 
 /**
  * @fileoverview Native `three/tsl` `NodeMaterial` implementations for
- * `StudioContactShadow` and `ThreePostProcessingController` (silhouette outline
- * + transparent-safe Dual-Kawase bloom) when running on `WebGPURenderer`.
+ * `StudioContactShadow`, `ThreePostProcessingController` (silhouette outline +
+ * transparent-safe Dual-Kawase bloom), and `PlanarMirrorControllerCore`
+ * (off-axis Kooima/oblique planar reflection mirrors) on `WebGPURenderer`.
  *
  * Strictly imported ONLY by `webgpu-viewer.ts` (`three-live-webgpu.min.js`) and
  * `three_webgpu_*_test.ts` so `three-live-viewer.min.js` and Google3 `r161`
@@ -26,16 +27,19 @@
 import {
   AddEquation,
   BackSide,
+  Color,
   CustomBlending,
   DoubleSide,
   FrontSide,
   LessEqualDepth,
+  Matrix4,
   MeshBasicNodeMaterial,
   NoBlending,
   OneFactor,
   OneMinusSrcAlphaFactor,
   Texture,
   Vector2,
+  Vector3,
   Vector4,
 } from 'three';
 // @ts-ignore Provided via `three/tsl` alias in `three-live-webgpu` builds.
@@ -45,6 +49,8 @@ import type {
   WebGPUContactShadowMaterials,
   WebGPUNodeShaderProvider,
   WebGPUOutlineMaterialHandle,
+  WebGPUPlanarMirrorFallbackHandle,
+  WebGPUPlanarMirrorMaterialHandle,
 } from './plugin';
 
 // ---------------------------------------------------------------------------
@@ -382,10 +388,116 @@ function createBloomMaterials(
   };
 }
 
+// ---------------------------------------------------------------------------
+// 4. Off-Axis Planar Reflection Mirrors (Kooima / Oblique Projective TSL)
+// ---------------------------------------------------------------------------
+
+function createPlanarMirrorMaterial(
+  initialTexture: unknown,
+  side: number,
+): WebGPUPlanarMirrorMaterialHandle {
+  const baseTex = TSL.texture(initialTexture as Texture).setUpdateMatrix(false);
+  const uTexMat = TSL.uniform(new Matrix4());
+  const uTint = TSL.uniform(new Color(1, 1, 1));
+  const uFallback = TSL.uniform(new Color(0.75, 0.78, 0.82));
+  const uWorldNormal = TSL.uniform(new Vector3(0, 0, 1));
+  const uRoughness = TSL.uniform(0.04);
+  const uDistFade = TSL.uniform(1.0);
+  const uTexel = TSL.uniform(new Vector2(1 / 512, 1 / 512));
+
+  // Project world position into reflection texture coordinates using uTextureMatrix
+  // (BIAS_MATRIX puts NDC y=+1 at rawUv.y=1; TSL TextureNode uses top-left origin
+  // for render targets on WebGPUBackend and auto-flips on WebGLBackend via setupUV).
+  const proj = uTexMat.mul(TSL.vec4(TSL.positionWorld, 1.0));
+  const validMask = TSL.step(1e-5, proj.w);
+  const safeW = TSL.max(proj.w, 1e-5);
+  const rawUv = proj.xy.div(safeW);
+  const uv = TSL.vec2(rawUv.x, TSL.float(1.0).sub(rawUv.y));
+
+  // Primary sample + uniform-branched 5-tap isotropic roughness blur (skips 4 taps when crisp).
+  // Call setUpdateMatrix(false) on each sample() clone (r187 clone() resets updateMatrix=true).
+  // tslint:disable-next-line:no-any TSL dynamic node type.
+  const tap = (c: any) => baseTex.sample(TSL.clamp(c, 0.001, 0.999)).setUpdateMatrix(false).rgb;
+  const refl = tap(uv).toVar();
+  const r = uTexel.mul(uRoughness.mul(6.0));
+  const blur = refl
+    .mul(0.4)
+    .add(
+      tap(uv.add(TSL.vec2(r.x, r.y)))
+        .add(tap(uv.add(TSL.vec2(r.x.negate(), r.y))))
+        .add(tap(uv.add(TSL.vec2(r.x, r.y.negate()))))
+        .add(tap(uv.add(TSL.vec2(r.x.negate(), r.y.negate()))))
+        .mul(0.15),
+    );
+  const filtered = TSL.select(
+    uRoughness.greaterThan(0.02),
+    TSL.mix(refl, blur, TSL.clamp(uRoughness.mul(1.4), 0.0, 1.0)),
+    refl,
+  );
+
+  // Safe-normalized Schlick Fresnel + roughness attenuation + tint + distance fade (WebGL2 parity).
+  // tslint:disable-next-line:no-any TSL dynamic node type.
+  const safeNorm = (v: any) => v.div(TSL.max(TSL.length(v), 1e-6));
+  const viewDir = safeNorm(TSL.cameraPosition.sub(TSL.positionWorld));
+  const ndotv = TSL.clamp(TSL.dot(safeNorm(uWorldNormal), viewDir), 0.0, 1.0);
+  const fresnel = TSL.mix(0.88, 1.0, TSL.pow(TSL.max(TSL.float(1.0).sub(ndotv), 0.0), 5.0));
+  const specAtten = TSL.mix(1.0, 0.85, uRoughness);
+  const litRefl = filtered.mul(uTint).mul(fresnel).mul(specAtten);
+  const faded = TSL.mix(uFallback, litRefl, TSL.clamp(uDistFade, 0.0, 1.0));
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.colorNode = TSL.mix(uFallback, faded, validMask);
+  mat.side = side as typeof FrontSide;
+  mat.toneMapped = true;
+  mat.fog = false;
+
+  return {
+    material: mat,
+    setParams(tex, tmEls, tint, fb, wn, roughness, distFade, tx, ty, nextSide) {
+      if (tex && baseTex.value !== tex) baseTex.value = tex as Texture;
+      (uTexMat.value as Matrix4).fromArray(tmEls as number[]);
+      (uTint.value as Color).setRGB(tint.r, tint.g, tint.b);
+      (uFallback.value as Color).setRGB(fb.r, fb.g, fb.b);
+      (uWorldNormal.value as Vector3).set(wn.x, wn.y, wn.z);
+      uRoughness.value = roughness;
+      uDistFade.value = distFade;
+      (uTexel.value as Vector2).set(tx, ty);
+      mat.side = nextSide as typeof FrontSide;
+    },
+    dispose() {
+      mat.dispose();
+    },
+  };
+}
+
+function createPlanarMirrorFallbackMaterial(
+  initialColor: {readonly r: number; readonly g: number; readonly b: number},
+  side: number,
+): WebGPUPlanarMirrorFallbackHandle {
+  const uColor = TSL.uniform(new Color().setRGB(initialColor.r, initialColor.g, initialColor.b));
+  const mat = new MeshBasicNodeMaterial();
+  mat.colorNode = uColor;
+  mat.side = side as typeof FrontSide;
+  mat.toneMapped = true;
+  mat.fog = false;
+  return {
+    material: mat,
+    setColor(color, nextSide) {
+      (uColor.value as Color).setRGB(color.r, color.g, color.b);
+      mat.side = nextSide as typeof FrontSide;
+    },
+    dispose() {
+      mat.dispose();
+    },
+  };
+}
+
 export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
   return {
     createContactShadowMaterials,
     createOutlineMaterial,
     createBloomMaterials,
+    createPlanarMirrorMaterial,
+    createPlanarMirrorFallbackMaterial,
   };
 }

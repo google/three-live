@@ -17,8 +17,8 @@
  *
  * Browsers typically enforce a hard cap of ~16 simultaneous WebGL contexts per
  * tab before silently evicting the oldest ones. Rather than forcing every
- * single-viewer page through a shared 2D canvas blit (which breaks WebXR,
- * Gaussian Splatting, and `three-gpu-pathtracer`), `<three-live>` keeps direct
+ * single-viewer page through a shared 2D canvas blit (which breaks WebXR and
+ * Gaussian Splatting), `<three-live>` keeps direct
  * WebGL2 rendering for 1..N viewers and transparently snapshots + releases
  * offscreen LRU contexts once active contexts exceed `maxActiveWebGLContexts`
  * (default 8), automatically rehydrating them when scrolled back into view.

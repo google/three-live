@@ -127,7 +127,7 @@ web, and CLI targets:
     own Three.js or R3F `<Canvas>` alongside Drei and custom post-processing, or
     drop in the `<three-live>` / `<xr-live>` web components (powered by official
     Three.js `r171` via `ThreeJsView`, with opt-in plugins for CAD CSG, domain
-    kits, physical daylight, `three-gpu-pathtracer`, animation, TSL shaders, AI
+    kits, physical daylight, animation, TSL shaders, AI
     editing, and WebXR).
 
 ---

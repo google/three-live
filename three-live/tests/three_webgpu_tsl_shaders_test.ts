@@ -75,6 +75,102 @@ console.log('=== Three WebGPU TSL Shaders & Hydrator Tests ===');
   bloom.setUpParams(2, 1 / 400, 1 / 300, 0.5, 0.45);
   bloom.dispose();
   assert(true, 'bloom materials update params and dispose cleanly');
+
+  const mirrorTex = new THREE.Texture();
+  const mirrorTex2 = new THREE.Texture();
+  const mirror = provider.createPlanarMirrorMaterial!(mirrorTex, THREE.FrontSide);
+  assert(
+    Boolean((mirror.material as {isNodeMaterial?: boolean}).isNodeMaterial) &&
+      (mirror.material as {toneMapped?: boolean}).toneMapped === true,
+    'planarMirror material is a tone-mapped TSL NodeMaterial',
+  );
+  mirror.setParams(
+    mirrorTex2,
+    new THREE.Matrix4().elements,
+    {r: 0.96, g: 0.98, b: 1.0},
+    {r: 0.85, g: 0.83, b: 0.79},
+    {x: 0, y: 0, z: 1},
+    0.05,
+    0.9,
+    1 / 512,
+    1 / 256,
+    THREE.DoubleSide,
+  );
+  assert((mirror.material as {side?: number}).side === THREE.DoubleSide, 'planarMirror updates side and uniforms');
+  assert((mirror.material as {fog?: boolean}).fog === false, 'planarMirror disables scene fog to avoid double-fogging (WebGL2 parity)');
+  mirror.dispose();
+
+  const mirrorFb = provider.createPlanarMirrorFallbackMaterial!({r: 0.85, g: 0.83, b: 0.79}, THREE.FrontSide);
+  assert(
+    Boolean((mirrorFb.material as {isNodeMaterial?: boolean}).isNodeMaterial) &&
+      (mirrorFb.material as {toneMapped?: boolean}).toneMapped === true &&
+      (mirrorFb.material as {fog?: boolean}).fog === false,
+    'planarMirror fallback material is a tone-mapped fog-free TSL NodeMaterial',
+  );
+  mirrorFb.setColor({r: 0.7, g: 0.7, b: 0.7}, THREE.DoubleSide);
+  mirrorFb.dispose();
+
+  // End-to-end PlanarMirrorControllerCore + real WebGPU TSL NodeMaterial + real RenderTarget
+  const reg = getSharedRegistry();
+  registerWebGPURenderer();
+  const mirrorCtrl = reg.createPlanarMirrorController!(
+    {
+      Color: THREE.Color,
+      FrontSide: THREE.FrontSide,
+      HalfFloatType: THREE.HalfFloatType,
+      LinearFilter: THREE.LinearFilter,
+      LinearMipmapLinearFilter: THREE.LinearMipmapLinearFilter,
+      Matrix4: THREE.Matrix4,
+      PerspectiveCamera: THREE.PerspectiveCamera,
+      ShaderMaterial: function () {
+        throw new Error('must not allocate GLSL ShaderMaterial on WebGPU');
+      },
+      UnsignedByteType: THREE.UnsignedByteType,
+      Vector3: THREE.Vector3,
+      WebGLRenderTarget: THREE.WebGLRenderTarget,
+    },
+  );
+  const mScene = new THREE.Scene();
+  const mOrig = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.04});
+  const mMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.8), mOrig);
+  mMesh.userData.xr = {planarMirror: {resolution: 256, samples: 4, maxDistance: 8, fallbackColor: '#d8d3ca'}};
+  mScene.add(mMesh);
+  mScene.updateMatrixWorld(true);
+  const mCam = new THREE.PerspectiveCamera(50, 1, 0.1, 40);
+  mCam.position.set(0, 0, 2);
+  mCam.lookAt(0, 0, 0);
+  mCam.updateMatrixWorld(true);
+  let curRt: any = null;
+  let capturedRt: any = null;
+  const fakeWg = {
+    isWebGPURenderer: true,
+    _initialized: true,
+    coordinateSystem: THREE.WebGPUCoordinateSystem,
+    autoClear: true,
+    backend: {isWebGPUBackend: true, device: {limits: {maxTextureDimension2D: 4096}}},
+    getMaxAnisotropy: () => 16,
+    getMRT: () => null,
+    setMRT: () => {},
+    getRenderTarget: () => curRt,
+    setRenderTarget: (rt: any) => {
+      curRt = rt;
+    },
+    render: () => {
+      capturedRt = curRt;
+    },
+  };
+  assert(mirrorCtrl.collectFromScene(mScene) === 1, 'WebGPU mirror controller discovers planarMirror mesh');
+  assert(mirrorCtrl.render(fakeWg, mScene, mCam, false, true) === 1, 'WebGPU mirror controller renders live pass');
+  assert(
+    Boolean((mMesh.material as {isNodeMaterial?: boolean}).isNodeMaterial) &&
+      capturedRt?.width === 256 &&
+      capturedRt?.height === 128 &&
+      capturedRt?.texture?.type === THREE.HalfFloatType &&
+      capturedRt?.samples === 4,
+    'WebGPU mirror controller binds real TSL MeshBasicNodeMaterial with aspect-matched 4x MSAA HalfFloat RenderTarget',
+  );
+  mirrorCtrl.dispose();
+  assert(mMesh.material === mOrig, 'WebGPU mirror controller restores original material on dispose');
 }
 
 // 2. Native `extras.tsl` -> `MeshStandardNodeMaterial` hydrator covering ALL ops & outputs
