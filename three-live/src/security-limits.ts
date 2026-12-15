@@ -46,6 +46,7 @@ export interface RuntimeSecurityLimits {
   maxGlslSourceChars: number;
   maxGlslUnroll: number;
   maxBakedShaderTextures: number;
+  maxBakedMorphDeltasPerScene: number;
   maxScriptBytes: number;
 }
 
@@ -103,6 +104,7 @@ const DEFAULT_LIMITS: Readonly<RuntimeSecurityLimits> = Object.freeze({
   maxGlslSourceChars: 16_384,
   maxGlslUnroll: 8,
   maxBakedShaderTextures: 8,
+  maxBakedMorphDeltasPerScene: 131_072,
   maxScriptBytes:
     typeof SECURITY_3D_MAX_SCRIPT_BYTES !== 'undefined'
       ? SECURITY_3D_MAX_SCRIPT_BYTES
@@ -166,6 +168,10 @@ export function configureSecurityLimits(
     overrides.maxBakedShaderTextures,
     DEFAULT_LIMITS.maxBakedShaderTextures,
   );
+  securityLimits.maxBakedMorphDeltasPerScene = posInt(
+    overrides.maxBakedMorphDeltasPerScene,
+    DEFAULT_LIMITS.maxBakedMorphDeltasPerScene,
+  );
   securityLimits.maxScriptBytes = posInt(
     overrides.maxScriptBytes,
     DEFAULT_LIMITS.maxScriptBytes,
@@ -205,6 +211,7 @@ const mkPreset = (
     maxGlslSourceChars: DEFAULT_LIMITS.maxGlslSourceChars,
     maxGlslUnroll: DEFAULT_LIMITS.maxGlslUnroll,
     maxBakedShaderTextures: DEFAULT_LIMITS.maxBakedShaderTextures,
+    maxBakedMorphDeltasPerScene: DEFAULT_LIMITS.maxBakedMorphDeltasPerScene,
     maxScriptBytes,
     timeoutMs,
     maxConcurrentTasks: DEFAULT_CONCURRENT_TASKS,
