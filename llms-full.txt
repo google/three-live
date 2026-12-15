@@ -2462,6 +2462,48 @@ shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
     Filament (`compileOnly` `filamat-android` `MaterialBuilder` disk cache with
     automatic CPU PBR fallback), and the Rust CLI/MCP headless PBR rasterizer.
 
+### First-Person Walkthrough Navigation (`three-live/walkthrough`)
+
+Load the opt-in `three-live/walkthrough` plugin (`dist/three-live-walkthrough.min.js`)
+to add flat-screen first-person walking, free-flight, click-to-glide, live
+collision (including `EXT_mesh_gpu_instancing` instances and moving platforms),
+and `KHR_interactivity` door/drawer/elevator interaction:
+
+-   **Modes & Camera:** `navigation="walkthrough" | "fly" | "orbit"`,
+    `camera-start="x y z [yawDeg [pitchDeg]]"`, `eye-height`, `crouch-height`,
+    `auto-crouch`, `walk-speed`, `walk-fov` (default `70deg`, max `100deg`, or
+    `"inherit"`), `max-glide-distance`, `wheel-move`, `jump-speed`, `gravity`,
+    `collision="auto|none"`, `interact-distance`, `auto-open-doors`,
+    `bookmarks-ui`, `drag-look="grab|fps"`, and `hover-ring`.
+-   **Keyboard Turning (`arrow-keys` & `turn-speed`):**
+    -   `arrow-keys="turn"` (default): `ArrowUp`/`ArrowDown` move
+        forward/backward, `ArrowLeft`/`ArrowRight` smoothly turn yaw (`+yawDeg`
+        left/CCW, `-yawDeg` right/CW) at `turn-speed` (default `85` deg/s,
+        clamped `[15, 360]`), `Alt+ArrowLeft`/`ArrowRight` strafe,
+        `Alt+ArrowUp`/`ArrowDown` and `PageUp`/`PageDown` smoothly adjust pitch
+        at `0.75 * turn-speed` (clamped `[-85°, +85°]`), and `Home` levels pitch
+        to `0°`.
+    -   `arrow-keys="look"`: Twin-stick layout (`WASD` moves/strafes,
+        `ArrowLeft`/`ArrowRight` turn yaw, `ArrowUp`/`ArrowDown` and
+        `PageUp`/`PageDown` adjust pitch, `Home` levels pitch).
+    -   `arrow-keys="strafe"`: Legacy layout where `Arrow*` keys duplicate
+        `WASD` movement/strafing (`PageUp`/`PageDown`/`Home` still pitch/level).
+    -   Keyboard turning/looking cancels active bookmark transitions while
+        letting click-to-glide continue smoothly mid-glide.
+-   **Configurable `keyBindings` (`key-bindings` attribute & JS API):**
+    -   Remap any subset of the 18 actions using physical `KeyboardEvent.code`
+        values (`forward`, `backward`, `strafeLeft`, `strafeRight`, `turnLeft`,
+        `turnRight`, `lookUp`, `lookDown`, `levelPitch`, `sprint`, `jump`,
+        `crouch`, `crouchHold`, `flyToggle`, `flyUp`, `flyDown`, `interact`,
+        `pointerLock`).
+    -   `el.setArrowKeys(mode)` / `el.getArrowKeys()`, `el.setTurnSpeed(dps)` /
+        `el.getTurnSpeed()`, `el.setKeyBindings(partial | null)` /
+        `el.getKeyBindings()`, and `el.levelPitch()` update live without leaving
+        Walk/Fly mode or resetting foot position. Passing `[]` disables an
+        action (and stops `preventDefault()` on unbound keys); passing `null`
+        clears all custom overrides back to the active `arrow-keys` preset
+        defaults.
+
 ### Pluggable glTF Decoders (`Meshopt`, `Draco`, `KTX2`)
 
 `ThreeJsView` forwards compressed glTF decoding directly to Three.js's

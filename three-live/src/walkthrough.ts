@@ -24,11 +24,15 @@ import {
 } from './plugins/walkthrough';
 
 export type {
+  WalkthroughAction,
+  WalkthroughArrowKeysMode,
   WalkthroughBookmark,
   WalkthroughCollisionMode,
   WalkthroughHostElement,
   WalkthroughInteractKind,
   WalkthroughInteractTarget,
+  WalkthroughKeyBindings,
+  WalkthroughKeyBindingsInput,
   WalkthroughNavigationMode,
   WalkthroughPose,
   WalkthroughRayHit,

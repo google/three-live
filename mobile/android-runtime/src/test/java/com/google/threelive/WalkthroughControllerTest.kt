@@ -461,4 +461,238 @@ class WalkthroughControllerTest {
     assertEquals(wt.config.eyeHeight, wt.pose.eyeHeight, 0.05)
     assertTrue("Walker should pass cleanly through 1.4m quantized doorway (z=${wt.pose.z})", wt.pose.z < -2.4)
   }
+
+  @Test
+  fun arrowKeysTurnLookStrafeTurnSpeedAndKeyBindings() {
+    val wt = WalkthroughController()
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name = "Floor",
+        minX = -20.0,
+        minY = -0.2,
+        minZ = -20.0,
+        maxX = 20.0,
+        maxY = 0.0,
+        maxZ = 20.0,
+        walkable = true,
+      )
+    )
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+
+    // 1. Default arrow-keys = TURN, turnSpeedDegPerSec = 85
+    assertEquals(WalkthroughArrowKeysMode.TURN, wt.getArrowKeys())
+    assertEquals(85.0, wt.getTurnSpeed(), 1e-6)
+
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(0.1)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    assertEquals(17.0, wt.pose.yawDeg, 0.05)
+    assertEquals(0.0, wt.pose.x, 1e-4)
+
+    wt.setKeyDown("ArrowRight", true)
+    wt.step(0.1)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowRight", false)
+    assertEquals(0.0, wt.pose.yawDeg, 0.05)
+
+    // Alt + ArrowLeft strafes; releasing Alt before ArrowLeft smoothly switches to turning!
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowLeft", true)
+    repeat(10) { wt.step(0.05) }
+    assertTrue("Alt+ArrowLeft strafes left (x=${wt.pose.x})", wt.pose.x < -0.2)
+    assertEquals(0.0, wt.pose.yawDeg, 0.05)
+    wt.setKeyDown("AltLeft", false)
+    wt.step(0.1)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    assertEquals(17.0, wt.pose.yawDeg, 0.05)
+
+    // Alt + ArrowUp & PageUp/PageDown pitch clamped [-85, +85]; Home levels pitch to 0
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowUp", true)
+    wt.step(0.1)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowUp", false)
+    wt.setKeyDown("AltLeft", false)
+    assertEquals(85.0 * 0.75 * 0.2, wt.pose.pitchDeg, 0.1)
+    assertEquals(0.0, wt.pose.z, 1e-4)
+
+    wt.setKeyDown("PageUp", true)
+    repeat(30) { wt.step(0.1) }
+    wt.setKeyDown("PageUp", false)
+    assertEquals(85.0, wt.pose.pitchDeg, 1e-6)
+
+    wt.setKeyDown("PageDown", true)
+    repeat(60) { wt.step(0.1) }
+    wt.setKeyDown("PageDown", false)
+    assertEquals(-85.0, wt.pose.pitchDeg, 1e-6)
+
+    wt.setKeyDown("Home", true)
+    wt.setKeyDown("Home", false)
+    assertEquals(0.0, wt.pose.pitchDeg, 1e-6)
+
+    // 2. LOOK mode (twin-stick) and STRAFE mode (legacy)
+    wt.setArrowKeys(WalkthroughArrowKeysMode.LOOK)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.setKeyDown("ArrowLeft", true)
+    wt.setKeyDown("ArrowUp", true)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    wt.setKeyDown("ArrowUp", false)
+    assertEquals(8.5, wt.pose.yawDeg, 0.05)
+    assertEquals(85.0 * 0.75 * 0.1, wt.pose.pitchDeg, 0.05)
+    assertEquals(0.0, wt.pose.z, 1e-4)
+
+    wt.setArrowKeys(WalkthroughArrowKeysMode.STRAFE)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.setKeyDown("ArrowLeft", true)
+    repeat(10) { wt.step(0.05) }
+    wt.setKeyDown("ArrowLeft", false)
+    assertTrue("STRAFE ArrowLeft strafes left (x=${wt.pose.x})", wt.pose.x < -0.2)
+    assertEquals(0.0, wt.pose.yawDeg, 0.05)
+
+    // 3. turnSpeed clamping [15, 360] & continuous yawInput/pitchInput
+    wt.setArrowKeys(WalkthroughArrowKeysMode.TURN)
+    wt.setTurnSpeed(5.0)
+    assertEquals(15.0, wt.getTurnSpeed(), 1e-6)
+    wt.setTurnSpeed(999.0)
+    assertEquals(360.0, wt.getTurnSpeed(), 1e-6)
+    wt.setTurnSpeed(180.0)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.step(0.1, yawInput = 1.0, pitchInput = 0.5)
+    assertEquals(18.0, wt.pose.yawDeg, 0.05)
+    assertEquals(180.0 * 0.75 * 0.5 * 0.1, wt.pose.pitchDeg, 0.05)
+    wt.setTurnSpeed(85.0)
+
+    // 4. Turning cancels bookmark transition while preserving tap-to-glide
+    wt.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark(
+          name = "Far",
+          x = 6.0,
+          y = 0.0,
+          z = 0.0,
+          yawDeg = 90.0,
+          pitchDeg = 10.0,
+        )
+      )
+    )
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    assertTrue(wt.goToBookmark("Far", instant = false, duration = 1.0))
+    wt.step(0.1)
+    val xMidBookmark = wt.pose.x
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    assertEquals(xMidBookmark, wt.pose.x, 1e-4)
+
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.glideTo(0.0, 0.0, -4.0, duration = 0.4)
+    wt.setKeyDown("ArrowLeft", true)
+    wt.step(0.1)
+    wt.step(0.1)
+    wt.setKeyDown("ArrowLeft", false)
+    assertTrue("Tap-to-glide continues while turning mid-glide (z=${wt.pose.z})", wt.pose.z < -1.5)
+    assertEquals(17.0, wt.pose.yawDeg, 0.1)
+
+    // 5. setKeyBindings partial override, [] disable, preset switch preservation, null reset
+    wt.setKeyBindings(
+      mapOf(
+        WalkthroughAction.TURN_LEFT to listOf("KeyQ"),
+        WalkthroughAction.JUMP to emptyList(),
+      )
+    )
+    val kb1 = wt.getKeyBindings()
+    assertEquals(listOf("KeyQ"), kb1[WalkthroughAction.TURN_LEFT])
+    assertEquals(emptyList<String>(), kb1[WalkthroughAction.JUMP])
+    assertEquals(listOf("KeyW", "ArrowUp"), kb1[WalkthroughAction.FORWARD])
+
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.step(0.05)
+    wt.setKeyDown("Space", true)
+    wt.setKeyDown("Space", false)
+    assertTrue("Disabled jump ([]) ignores Space", wt.pose.grounded)
+
+    wt.setArrowKeys(WalkthroughArrowKeysMode.LOOK)
+    val kb2 = wt.getKeyBindings()
+    assertEquals(listOf("KeyW"), kb2[WalkthroughAction.FORWARD])
+    assertEquals(listOf("KeyQ"), kb2[WalkthroughAction.TURN_LEFT])
+    assertEquals(emptyList<String>(), kb2[WalkthroughAction.JUMP])
+
+    wt.setKeyBindings(null)
+    wt.setArrowKeys(WalkthroughArrowKeysMode.TURN)
+    assertEquals(listOf("ArrowLeft"), wt.getKeyBindings()[WalkthroughAction.TURN_LEFT])
+    assertEquals(listOf("Space"), wt.getKeyBindings()[WalkthroughAction.JUMP])
+
+    // 6. Per-attribute applyAttributes preserves mode & pose and ignores malformed JSON
+    wt.teleportTo(3.0, 0.0, -4.0, yawDeg = 25.0, pitchDeg = 0.0)
+    wt.applyAttributes(
+      mapOf(
+        "arrow-keys" to "look",
+        "turn-speed" to "120deg/s",
+        "key-bindings" to """{"jump":[],"turnLeft":["KeyJ"]}""",
+      )
+    )
+    assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wt.mode)
+    assertEquals(3.0, wt.pose.x, 1e-6)
+    assertEquals(-4.0, wt.pose.z, 1e-6)
+    assertEquals(WalkthroughArrowKeysMode.LOOK, wt.getArrowKeys())
+    assertEquals(120.0, wt.getTurnSpeed(), 1e-6)
+    assertEquals(listOf("KeyJ"), wt.getKeyBindings()[WalkthroughAction.TURN_LEFT])
+    assertEquals(emptyList<String>(), wt.getKeyBindings()[WalkthroughAction.JUMP])
+
+    wt.applyAttributes(mapOf("key-bindings" to "{malformed json"))
+    assertEquals(listOf("KeyJ"), wt.getKeyBindings()[WalkthroughAction.TURN_LEFT])
+
+    // Empty string resets custom bindings back to active preset defaults
+    wt.applyAttributes(mapOf("key-bindings" to ""))
+    assertEquals(listOf("ArrowLeft"), wt.getKeyBindings()[WalkthroughAction.TURN_LEFT])
+    assertEquals(listOf("Space"), wt.getKeyBindings()[WalkthroughAction.JUMP])
+
+    // Explicitly emptied strafeLeft: [] blocks Alt+ArrowLeft strafe remap
+    wt.setArrowKeys(WalkthroughArrowKeysMode.TURN)
+    wt.setKeyBindings(mapOf(WalkthroughAction.STRAFE_LEFT to emptyList()))
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.setKeyDown("AltLeft", true)
+    wt.setKeyDown("ArrowLeft", true)
+    repeat(8) { wt.step(0.05) }
+    wt.setKeyDown("ArrowLeft", false)
+    wt.setKeyDown("AltLeft", false)
+    assertEquals(0.0, wt.pose.x, 1e-4)
+    wt.setKeyBindings(null)
+
+    // Keyboard move & joystick move cancelling glide clear floorRing.active
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.glideTo(0.0, 0.0, -4.0, duration = 0.5)
+    assertTrue(wt.floorRing.active)
+    wt.setKeyDown("KeyW", true)
+    assertFalse(wt.floorRing.active)
+    wt.setKeyDown("KeyW", false)
+
+    wt.glideTo(0.0, 0.0, -4.0, duration = 0.5)
+    assertTrue(wt.floorRing.active)
+    wt.setMoveInput(1.0, 0.0)
+    assertFalse(wt.floorRing.active)
+    wt.setMoveInput(0.0, 0.0)
+
+    // setKeyDown(..., true) is guarded in ORBIT and xrActive, and entering ORBIT clears held keys
+    wt.setKeyDown("ArrowLeft", true)
+    wt.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wt.setKeyDown("KeyF", true)
+    assertEquals(WalkthroughNavigationMode.ORBIT, wt.mode)
+    wt.setKeyDown("ArrowRight", true)
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    wt.step(0.1)
+    assertEquals(0.0, wt.pose.yawDeg, 1e-4)
+
+    wt.xrActive = true
+    wt.setKeyDown("KeyF", true)
+    assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wt.mode)
+    wt.xrActive = false
+  }
 }

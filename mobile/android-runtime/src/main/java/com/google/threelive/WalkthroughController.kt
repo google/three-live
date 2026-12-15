@@ -39,6 +39,42 @@ enum class WalkthroughCollisionMode {
   NONE,
 }
 
+/** Arrow-key preset for [WalkthroughController] (parity with Web `arrow-keys`). */
+enum class WalkthroughArrowKeysMode {
+  TURN,
+  LOOK,
+  STRAFE,
+}
+
+/** Configurable walkthrough actions (18 actions, parity with Web `WalkthroughAction`). */
+enum class WalkthroughAction(val wireName: String) {
+  FORWARD("forward"),
+  BACKWARD("backward"),
+  STRAFE_LEFT("strafeLeft"),
+  STRAFE_RIGHT("strafeRight"),
+  TURN_LEFT("turnLeft"),
+  TURN_RIGHT("turnRight"),
+  LOOK_UP("lookUp"),
+  LOOK_DOWN("lookDown"),
+  LEVEL_PITCH("levelPitch"),
+  SPRINT("sprint"),
+  JUMP("jump"),
+  CROUCH("crouch"),
+  CROUCH_HOLD("crouchHold"),
+  FLY_TOGGLE("flyToggle"),
+  FLY_UP("flyUp"),
+  FLY_DOWN("flyDown"),
+  INTERACT("interact"),
+  POINTER_LOCK("pointerLock");
+
+  companion object {
+    private val BY_WIRE_NAME: Map<String, WalkthroughAction> =
+      values().associateBy { it.wireName }
+
+    fun fromWireName(raw: String): WalkthroughAction? = BY_WIRE_NAME[raw]
+  }
+}
+
 /** Live first-person walker pose. */
 data class WalkthroughPose(
   var x: Double = 0.0,
@@ -106,6 +142,8 @@ constructor(
   var doorOpenRadius: Double = 1.6,
   var interactRange: Double = 2.5,
   var autoCrouch: Boolean = true,
+  var arrowKeys: WalkthroughArrowKeysMode = WalkthroughArrowKeysMode.TURN,
+  var turnSpeedDegPerSec: Double = 85.0,
 )
 
 private val CAMERA_START_UNIT_REGEX =
@@ -132,9 +170,15 @@ constructor(
 
   private val colliders = ArrayList<WalkthroughBoxCollider>()
   private val keysDown = HashSet<String>()
+  private var customKeyBindings: Map<WalkthroughAction, List<String>> = emptyMap()
+  private var resolvedBindings: Map<WalkthroughAction, List<String>> = emptyMap()
+  private var resolvedCanonicalBindings: Map<WalkthroughAction, List<String>> = emptyMap()
+  private var cachedArrowKeysMode: WalkthroughArrowKeysMode = config.arrowKeys
   private var moveForward = 0.0
   private var moveRight = 0.0
   private var moveUp = 0.0
+  private var lookYawInput = 0.0
+  private var lookPitchInput = 0.0
   private var sprintInput = false
   private var crouchToggle = false
   private var autoCrouched = false
@@ -143,6 +187,7 @@ constructor(
 
   // Glide state
   private var glideActive = false
+  private var glideIsBookmark = false
   private var glideStartX = 0.0
   private var glideStartY = 0.0
   private var glideStartZ = 0.0
@@ -169,6 +214,11 @@ constructor(
 
   // Auto-open doors state
   private val openedDoors = HashSet<Int>()
+
+  init {
+    config.turnSpeedDegPerSec = clampTurnSpeed(config.turnSpeedDegPerSec)
+    rebuildBindings()
+  }
 
   fun getBookmarks(): List<XRLiveRuntimeSession.CameraBookmark> = bookmarks
 
@@ -211,6 +261,7 @@ constructor(
       glideElapsed = 0.0
       glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
       glideActive = true
+      glideIsBookmark = true
       floorRing.active = false
     }
     return true
@@ -247,6 +298,157 @@ constructor(
         onWalkFovChanged?.invoke(null)
       }
     }
+  }
+
+  fun setArrowKeys(arrowKeysMode: WalkthroughArrowKeysMode) {
+    config.arrowKeys = arrowKeysMode
+    cachedArrowKeysMode = arrowKeysMode
+    rebuildBindings()
+  }
+
+  fun getArrowKeys(): WalkthroughArrowKeysMode = config.arrowKeys
+
+  fun setTurnSpeed(degPerSec: Double) {
+    config.turnSpeedDegPerSec = clampTurnSpeed(degPerSec)
+  }
+
+  fun getTurnSpeed(): Double = clampTurnSpeed(config.turnSpeedDegPerSec)
+
+  /**
+   * Merges partial key-binding overrides on top of the active [WalkthroughConfig.arrowKeys] preset
+   * defaults. Passing an empty list disables an action; passing `null` clears all custom overrides.
+   */
+  fun setKeyBindings(overrides: Map<WalkthroughAction, List<String>>?) {
+    val next = HashMap<WalkthroughAction, List<String>>()
+    if (overrides != null) {
+      for ((action, rawCodes) in overrides) {
+        val clean = ArrayList<String>(rawCodes.size)
+        for (raw in rawCodes) {
+          val trimmed = raw.trim()
+          if (trimmed.isNotEmpty() && !clean.contains(trimmed)) {
+            clean.add(trimmed)
+          }
+        }
+        next[action] = clean
+      }
+    }
+    customKeyBindings = next
+    rebuildBindings()
+  }
+
+  /** Returns a defensive copy of the resolved key bindings for all 18 walkthrough actions. */
+  fun getKeyBindings(): Map<WalkthroughAction, List<String>> {
+    syncBindingsIfNeeded()
+    val copy = LinkedHashMap<WalkthroughAction, List<String>>(WalkthroughAction.values().size)
+    for (action in WalkthroughAction.values()) {
+      copy[action] = ArrayList(resolvedBindings[action].orEmpty())
+    }
+    return copy
+  }
+
+  /** Levels vertical pitch back to `0°` (cancels active bookmark transitions, preserves tap-to-glide). */
+  fun levelPitch() {
+    if (xrActive) return
+    cancelBookmarkTransition()
+    pose.pitchDeg = 0.0
+  }
+
+  /** Sets continuous right-stick / gamepad look input (`[-1..1]` for yaw & pitch). */
+  fun setLookInput(yaw: Double, pitch: Double) {
+    lookYawInput = max(-1.0, min(1.0, if (yaw.isFinite()) yaw else 0.0))
+    lookPitchInput = max(-1.0, min(1.0, if (pitch.isFinite()) pitch else 0.0))
+    if (abs(lookYawInput) > 1e-3 || abs(lookPitchInput) > 1e-3) {
+      cancelBookmarkTransition()
+    }
+  }
+
+  private fun cancelBookmarkTransition() {
+    if (glideActive && glideIsBookmark) {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = null
+      glideTargetPitch = null
+    }
+  }
+
+  private fun syncBindingsIfNeeded() {
+    if (cachedArrowKeysMode != config.arrowKeys) {
+      cachedArrowKeysMode = config.arrowKeys
+      rebuildBindings()
+    }
+  }
+
+  private fun rebuildBindings() {
+    val base = presetKeyBindings(config.arrowKeys)
+    val nextResolved = HashMap<WalkthroughAction, List<String>>(WalkthroughAction.values().size)
+    val nextCanon = HashMap<WalkthroughAction, List<String>>(WalkthroughAction.values().size)
+    for (action in WalkthroughAction.values()) {
+      val codes = customKeyBindings[action] ?: base[action].orEmpty()
+      nextResolved[action] = codes
+      nextCanon[action] = codes.map { canonicalKeyCode(it) }.filter { it.isNotEmpty() }
+    }
+    resolvedBindings = nextResolved
+    resolvedCanonicalBindings = nextCanon
+  }
+
+  private fun isAltHeld(): Boolean =
+    keysDown.contains("alt") || keysDown.contains("altleft") || keysDown.contains("altright")
+
+  private fun isCodeBoundTo(pressedCanon: String, action: WalkthroughAction): Boolean {
+    val codes = resolvedCanonicalBindings[action] ?: return false
+    for (b in codes) {
+      if (keyMatches(pressedCanon, b)) return true
+    }
+    return false
+  }
+
+  private fun canAltRemapTo(target: WalkthroughAction): Boolean {
+    val custom = customKeyBindings[target] ?: return true
+    return custom.isNotEmpty()
+  }
+
+  private fun isActionActive(action: WalkthroughAction, altTurnMod: Boolean): Boolean {
+    val codes = resolvedCanonicalBindings[action].orEmpty()
+    for (b in codes) {
+      val held = keysDown.any { keyMatches(it, b) }
+      if (!held) continue
+      if (altTurnMod) {
+        if ((action == WalkthroughAction.TURN_LEFT && b == "arrowleft" && canAltRemapTo(WalkthroughAction.STRAFE_LEFT)) ||
+            (action == WalkthroughAction.TURN_RIGHT && b == "arrowright" && canAltRemapTo(WalkthroughAction.STRAFE_RIGHT)) ||
+            (action == WalkthroughAction.FORWARD && b == "arrowup" && canAltRemapTo(WalkthroughAction.LOOK_UP)) ||
+            (action == WalkthroughAction.BACKWARD && b == "arrowdown" && canAltRemapTo(WalkthroughAction.LOOK_DOWN))) {
+          continue
+        }
+      }
+      return true
+    }
+    if (altTurnMod) {
+      if (action == WalkthroughAction.STRAFE_LEFT &&
+          canAltRemapTo(WalkthroughAction.STRAFE_LEFT) &&
+          keysDown.contains("arrowleft") &&
+          resolvedCanonicalBindings[WalkthroughAction.TURN_LEFT]?.contains("arrowleft") == true) {
+        return true
+      }
+      if (action == WalkthroughAction.STRAFE_RIGHT &&
+          canAltRemapTo(WalkthroughAction.STRAFE_RIGHT) &&
+          keysDown.contains("arrowright") &&
+          resolvedCanonicalBindings[WalkthroughAction.TURN_RIGHT]?.contains("arrowright") == true) {
+        return true
+      }
+      if (action == WalkthroughAction.LOOK_UP &&
+          canAltRemapTo(WalkthroughAction.LOOK_UP) &&
+          keysDown.contains("arrowup") &&
+          resolvedCanonicalBindings[WalkthroughAction.FORWARD]?.contains("arrowup") == true) {
+        return true
+      }
+      if (action == WalkthroughAction.LOOK_DOWN &&
+          canAltRemapTo(WalkthroughAction.LOOK_DOWN) &&
+          keysDown.contains("arrowdown") &&
+          resolvedCanonicalBindings[WalkthroughAction.BACKWARD]?.contains("arrowdown") == true) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -291,6 +493,29 @@ constructor(
     }
     if (normalized.containsKey("walk-speed")) {
       config.walkSpeed = parseSpeedMps(normalized["walk-speed"], 1.4)
+    }
+    if (normalized.containsKey("arrow-keys")) {
+      setArrowKeys(parseArrowKeysMode(normalized["arrow-keys"]))
+    }
+    if (normalized.containsKey("turn-speed")) {
+      setTurnSpeed(parseTurnSpeedDeg(normalized["turn-speed"]))
+    }
+    if (normalized.containsKey("key-bindings")) {
+      val s = normalized["key-bindings"]?.trim() ?: ""
+      if (s.isEmpty()) {
+        setKeyBindings(null)
+      } else {
+        val obj = MiniJson.parseObjectOrNull(s)
+        if (obj != null) {
+          val parsed = HashMap<WalkthroughAction, List<String>>()
+          for ((k, v) in obj) {
+            val action = WalkthroughAction.fromWireName(k) ?: continue
+            val arr = MiniJson.asList(v) ?: continue
+            parsed[action] = arr.mapNotNull { it as? String }
+          }
+          setKeyBindings(parsed)
+        }
+      }
     }
     if (normalized.containsKey("walk-fov")) {
       val s = normalized["walk-fov"]?.trim()?.lowercase(Locale.US) ?: ""
@@ -343,7 +568,8 @@ constructor(
       config.autoCrouch = raw == null || (raw != "false" && raw != "off" && raw != "0")
       if (!config.autoCrouch && autoCrouched) {
         autoCrouched = false
-        val holdCrouch = keysDown.contains("control") || keysDown.contains("ctrl")
+        syncBindingsIfNeeded()
+        val holdCrouch = isActionActive(WalkthroughAction.CROUCH_HOLD, altTurnMod = false)
         if (!crouchToggle && !holdCrouch && hasStandingHeadroom()) {
           pose.crouching = false
           pose.eyeHeight = config.eyeHeight
@@ -429,6 +655,9 @@ constructor(
       crouchToggle = false
       autoCrouched = false
     }
+    if (mode == WalkthroughNavigationMode.ORBIT) {
+      keysDown.clear()
+    }
     if (wasOrbit && mode != WalkthroughNavigationMode.ORBIT) {
       onWalkFovChanged?.invoke(if (inheritsOrbitFov) null else config.walkFov)
     } else if (!wasOrbit && mode == WalkthroughNavigationMode.ORBIT) {
@@ -498,6 +727,9 @@ constructor(
     velX = 0.0
     velZ = 0.0
     glideActive = false
+    glideIsBookmark = false
+    glideTargetYaw = null
+    glideTargetPitch = null
     floorRing.active = false
     supportingNodeIndex = -1
     supportingNodePrevPos = null
@@ -526,6 +758,9 @@ constructor(
   /** Applies drag-look delta in degrees (pitch clamped to `[-85, +85]`). */
   fun applyLookDelta(dxDeg: Double, dyDeg: Double) {
     if (xrActive) return
+    if ((dxDeg.isFinite() && abs(dxDeg) > 1e-6) || (dyDeg.isFinite() && abs(dyDeg) > 1e-6)) {
+      cancelBookmarkTransition()
+    }
     if (dxDeg.isFinite()) pose.yawDeg += dxDeg
     if (dyDeg.isFinite()) pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + dyDeg))
   }
@@ -590,27 +825,71 @@ constructor(
     sprintInput = sprint
     if (abs(moveForward) > 1e-3 || abs(moveRight) > 1e-3) {
       glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = null
+      glideTargetPitch = null
+      floorRing.active = false
     }
   }
 
-  /** Handles attached-keyboard key press/release (WASD, Arrows, Shift, Space, C, Control, F, E, Q). */
+  /**
+   * Handles attached-keyboard key press/release (supports Web `KeyboardEvent.code` strings such as
+   * `"KeyW"`, `"ArrowLeft"`, `"AltLeft"`, `"PageUp"`, `"Home"`, and legacy lowercase names `"w"`,
+   * `"arrowleft"`, `"shift"`, `"control"`, `"space"`, `" "`).
+   */
   fun setKeyDown(key: String, down: Boolean) {
-    val k = key.trim().lowercase(Locale.US)
+    syncBindingsIfNeeded()
+    val k = canonicalKeyCode(key)
     if (k.isEmpty()) return
-    if (down) {
-      val wasDown = keysDown.contains(k)
-      keysDown.add(k)
-      if (!wasDown) {
-        when (k) {
-          "f" -> setFlightMode(!pose.flying)
-          "c" -> setCrouching(!crouchToggle)
-          " ", "space" -> if (!pose.flying) jump()
-          "e" -> if (!pose.flying) interact()
-        }
-      }
-      if (k in MOVE_KEYS) glideActive = false
-    } else {
+    if (!down) {
       keysDown.remove(k)
+      return
+    }
+    if (xrActive || mode == WalkthroughNavigationMode.ORBIT) return
+    val wasDown = keysDown.contains(k)
+    keysDown.add(k)
+    if (!wasDown) {
+      if (isCodeBoundTo(k, WalkthroughAction.FLY_TOGGLE)) setFlightMode(!pose.flying)
+      if (isCodeBoundTo(k, WalkthroughAction.CROUCH) && !pose.flying) setCrouching(!crouchToggle)
+      if (isCodeBoundTo(k, WalkthroughAction.JUMP) && !pose.flying) jump()
+      if (isCodeBoundTo(k, WalkthroughAction.INTERACT) && !pose.flying) interact()
+      if (isCodeBoundTo(k, WalkthroughAction.LEVEL_PITCH)) levelPitch()
+    }
+    val altTurnMod = config.arrowKeys == WalkthroughArrowKeysMode.TURN && isAltHeld()
+    val isDivertedToStrafe =
+      altTurnMod &&
+        ((k == "arrowleft" &&
+            canAltRemapTo(WalkthroughAction.STRAFE_LEFT) &&
+            resolvedCanonicalBindings[WalkthroughAction.TURN_LEFT]?.contains("arrowleft") == true) ||
+          (k == "arrowright" &&
+            canAltRemapTo(WalkthroughAction.STRAFE_RIGHT) &&
+            resolvedCanonicalBindings[WalkthroughAction.TURN_RIGHT]?.contains("arrowright") == true))
+    val isDivertedToPitch =
+      altTurnMod &&
+        ((k == "arrowup" &&
+            canAltRemapTo(WalkthroughAction.LOOK_UP) &&
+            resolvedCanonicalBindings[WalkthroughAction.FORWARD]?.contains("arrowup") == true) ||
+          (k == "arrowdown" &&
+            canAltRemapTo(WalkthroughAction.LOOK_DOWN) &&
+            resolvedCanonicalBindings[WalkthroughAction.BACKWARD]?.contains("arrowdown") == true))
+    val isMoveKey =
+      isDivertedToStrafe ||
+        (!isDivertedToPitch &&
+          (isCodeBoundTo(k, WalkthroughAction.FORWARD) || isCodeBoundTo(k, WalkthroughAction.BACKWARD))) ||
+        isCodeBoundTo(k, WalkthroughAction.STRAFE_LEFT) ||
+        isCodeBoundTo(k, WalkthroughAction.STRAFE_RIGHT)
+    if (isMoveKey) {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = null
+      glideTargetPitch = null
+      floorRing.active = false
+    } else if (isDivertedToPitch ||
+        isCodeBoundTo(k, WalkthroughAction.TURN_LEFT) ||
+        isCodeBoundTo(k, WalkthroughAction.TURN_RIGHT) ||
+        isCodeBoundTo(k, WalkthroughAction.LOOK_UP) ||
+        isCodeBoundTo(k, WalkthroughAction.LOOK_DOWN)) {
+      cancelBookmarkTransition()
     }
   }
 
@@ -633,9 +912,12 @@ constructor(
     glideTargetX = x
     glideTargetY = y
     glideTargetZ = z
+    glideTargetYaw = null
+    glideTargetPitch = null
     glideElapsed = 0.0
     glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
     glideActive = true
+    glideIsBookmark = false
     floorRing.active = true
     floorRing.x = x
     floorRing.y = y
@@ -669,10 +951,13 @@ constructor(
     return bestNode
   }
 
-  /** Advances walkthrough physics, damping, stairs, moving-platform riding, glide, and auto-open doors. */
-  fun step(dt: Double) {
+  /** Advances walkthrough physics, turning/looking, damping, stairs, moving-platform riding, glide, and auto-open doors. */
+  @JvmOverloads
+  fun step(dt: Double, yawInput: Double = 0.0, pitchInput: Double = 0.0) {
     if (xrActive || mode == WalkthroughNavigationMode.ORBIT || !dt.isFinite() || dt <= 0.0) return
+    syncBindingsIfNeeded()
     val clampedDt = min(dt, 0.1)
+    val altTurnMod = config.arrowKeys == WalkthroughArrowKeysMode.TURN && isAltHeld()
 
     // 1. Carry walker along supporting moving platform (e.g. elevator cab).
     if (supportingNodeIndex >= 0) {
@@ -699,7 +984,7 @@ constructor(
       }
     }
     if (!pose.flying) {
-      val wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+      val wantCrouch = crouchToggle || isActionActive(WalkthroughAction.CROUCH_HOLD, altTurnMod = false)
       if (config.autoCrouch && headroom < standNeeded) {
         autoCrouched = true
         pose.crouching = true
@@ -719,6 +1004,39 @@ constructor(
       }
       val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
       pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+    }
+
+    // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels bookmark transitions, preserves tap-to-glide).
+    var yawAxis = lookYawInput + (if (yawInput.isFinite()) yawInput else 0.0)
+    var pitchAxis = lookPitchInput + (if (pitchInput.isFinite()) pitchInput else 0.0)
+    if (isActionActive(WalkthroughAction.TURN_LEFT, altTurnMod)) yawAxis += 1.0
+    if (isActionActive(WalkthroughAction.TURN_RIGHT, altTurnMod)) yawAxis -= 1.0
+    if (isActionActive(WalkthroughAction.LOOK_UP, altTurnMod)) pitchAxis += 1.0
+    if (isActionActive(WalkthroughAction.LOOK_DOWN, altTurnMod)) pitchAxis -= 1.0
+    yawAxis = max(-1.0, min(1.0, yawAxis))
+    pitchAxis = max(-1.0, min(1.0, pitchAxis))
+    if (abs(yawAxis) > 1e-6 || abs(pitchAxis) > 1e-6) {
+      cancelBookmarkTransition()
+      val turnSpeed = clampTurnSpeed(config.turnSpeedDegPerSec)
+      if (abs(yawAxis) > 1e-6) {
+        pose.yawDeg += yawAxis * turnSpeed * clampedDt
+      }
+      if (abs(pitchAxis) > 1e-6) {
+        pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + pitchAxis * turnSpeed * 0.75 * clampedDt))
+      }
+    }
+
+    // Cancel tap-to-glide / bookmark if active keyboard movement (e.g. Alt+ArrowLeft strafe) is held.
+    if (glideActive &&
+        (isActionActive(WalkthroughAction.FORWARD, altTurnMod) ||
+            isActionActive(WalkthroughAction.BACKWARD, altTurnMod) ||
+            isActionActive(WalkthroughAction.STRAFE_LEFT, altTurnMod) ||
+            isActionActive(WalkthroughAction.STRAFE_RIGHT, altTurnMod))) {
+      glideActive = false
+      glideIsBookmark = false
+      glideTargetYaw = null
+      glideTargetPitch = null
+      floorRing.active = false
     }
 
     // 3. Tap-to-glide & bookmark transition interpolation.
@@ -743,6 +1061,7 @@ constructor(
       floorRing.progress = t
       if (t >= 1.0) {
         glideActive = false
+        glideIsBookmark = false
         glideTargetYaw = null
         glideTargetPitch = null
         floorRing.active = false
@@ -755,19 +1074,19 @@ constructor(
     var fwd = moveForward
     var rgt = moveRight
     var up = moveUp
-    if (keysDown.contains("w") || keysDown.contains("arrowup")) fwd += 1.0
-    if (keysDown.contains("s") || keysDown.contains("arrowdown")) fwd -= 1.0
-    if (keysDown.contains("d") || keysDown.contains("arrowright")) rgt += 1.0
-    if (keysDown.contains("a") || keysDown.contains("arrowleft")) rgt -= 1.0
+    if (isActionActive(WalkthroughAction.FORWARD, altTurnMod)) fwd += 1.0
+    if (isActionActive(WalkthroughAction.BACKWARD, altTurnMod)) fwd -= 1.0
+    if (isActionActive(WalkthroughAction.STRAFE_RIGHT, altTurnMod)) rgt += 1.0
+    if (isActionActive(WalkthroughAction.STRAFE_LEFT, altTurnMod)) rgt -= 1.0
     if (pose.flying) {
-      if (keysDown.contains(" ") || keysDown.contains("space") || keysDown.contains("e")) up += 1.0
-      if (keysDown.contains("control") || keysDown.contains("ctrl") || keysDown.contains("q")) up -= 1.0
+      if (isActionActive(WalkthroughAction.FLY_UP, altTurnMod = false)) up += 1.0
+      if (isActionActive(WalkthroughAction.FLY_DOWN, altTurnMod = false)) up -= 1.0
     }
     fwd = max(-1.0, min(1.0, fwd))
     rgt = max(-1.0, min(1.0, rgt))
     up = max(-1.0, min(1.0, up))
 
-    val sprinting = sprintInput || keysDown.contains("shift")
+    val sprinting = sprintInput || isActionActive(WalkthroughAction.SPRINT, altTurnMod = false)
     val maxSpeed = config.walkSpeed * (if (sprinting) config.sprintMultiplier else 1.0)
     val yaw = Math.toRadians(pose.yawDeg)
     val fwdX = -sin(yaw)
@@ -1027,7 +1346,89 @@ constructor(
   }
 
   companion object {
-    private val MOVE_KEYS =
-      setOf("w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright")
+    private fun clampTurnSpeed(raw: Double): Double =
+      if (raw.isFinite()) max(15.0, min(360.0, raw)) else 85.0
+
+    private fun parseArrowKeysMode(raw: String?): WalkthroughArrowKeysMode =
+      when (raw?.trim()?.lowercase(Locale.US)) {
+        "look" -> WalkthroughArrowKeysMode.LOOK
+        "strafe" -> WalkthroughArrowKeysMode.STRAFE
+        else -> WalkthroughArrowKeysMode.TURN
+      }
+
+    private fun parseTurnSpeedDeg(raw: String?): Double {
+      var s = raw?.filter { !it.isWhitespace() }?.lowercase(Locale.US) ?: return 85.0
+      if (s.isEmpty()) return 85.0
+      s =
+        when {
+          s.endsWith("deg/s") -> s.dropLast(5)
+          s.endsWith("dps") -> s.dropLast(3)
+          s.endsWith("deg") -> s.dropLast(3)
+          else -> s
+        }
+      val v = s.toDoubleOrNull() ?: return 85.0
+      return clampTurnSpeed(v)
+    }
+
+    private fun presetKeyBindings(
+      mode: WalkthroughArrowKeysMode
+    ): Map<WalkthroughAction, List<String>> =
+      mapOf(
+        WalkthroughAction.FORWARD to
+          if (mode == WalkthroughArrowKeysMode.LOOK) listOf("KeyW") else listOf("KeyW", "ArrowUp"),
+        WalkthroughAction.BACKWARD to
+          if (mode == WalkthroughArrowKeysMode.LOOK) listOf("KeyS") else listOf("KeyS", "ArrowDown"),
+        WalkthroughAction.STRAFE_LEFT to
+          if (mode == WalkthroughArrowKeysMode.STRAFE) listOf("KeyA", "ArrowLeft") else listOf("KeyA"),
+        WalkthroughAction.STRAFE_RIGHT to
+          if (mode == WalkthroughArrowKeysMode.STRAFE) listOf("KeyD", "ArrowRight") else listOf("KeyD"),
+        WalkthroughAction.TURN_LEFT to
+          if (mode == WalkthroughArrowKeysMode.STRAFE) emptyList() else listOf("ArrowLeft"),
+        WalkthroughAction.TURN_RIGHT to
+          if (mode == WalkthroughArrowKeysMode.STRAFE) emptyList() else listOf("ArrowRight"),
+        WalkthroughAction.LOOK_UP to
+          if (mode == WalkthroughArrowKeysMode.LOOK) listOf("ArrowUp", "PageUp") else listOf("PageUp"),
+        WalkthroughAction.LOOK_DOWN to
+          if (mode == WalkthroughArrowKeysMode.LOOK) listOf("ArrowDown", "PageDown") else listOf("PageDown"),
+        WalkthroughAction.LEVEL_PITCH to listOf("Home"),
+        WalkthroughAction.SPRINT to listOf("ShiftLeft", "ShiftRight"),
+        WalkthroughAction.JUMP to listOf("Space"),
+        WalkthroughAction.CROUCH to listOf("KeyC"),
+        WalkthroughAction.CROUCH_HOLD to listOf("ControlLeft", "ControlRight"),
+        WalkthroughAction.FLY_TOGGLE to listOf("KeyF"),
+        WalkthroughAction.FLY_UP to listOf("Space", "KeyE"),
+        WalkthroughAction.FLY_DOWN to listOf("ControlLeft", "ControlRight", "KeyQ"),
+        WalkthroughAction.INTERACT to listOf("KeyE"),
+        WalkthroughAction.POINTER_LOCK to listOf("KeyP"),
+      )
+
+    private fun canonicalKeyCode(raw: String): String {
+      if (raw == " ") return "space"
+      val s = raw.trim().lowercase(Locale.US)
+      if (s.isEmpty()) return ""
+      if (s == "ctrl") return "control"
+      if (s == "option") return "alt"
+      if (s.length == 1 && s[0] in 'a'..'z') return "key${s[0]}"
+      return s
+    }
+
+    private fun keyMatches(pressedCanon: String, boundCanon: String): Boolean {
+      if (pressedCanon == boundCanon) return true
+      if ((pressedCanon == "shift" && (boundCanon == "shiftleft" || boundCanon == "shiftright")) ||
+          (boundCanon == "shift" && (pressedCanon == "shiftleft" || pressedCanon == "shiftright"))) {
+        return true
+      }
+      if ((pressedCanon == "control" &&
+              (boundCanon == "controlleft" || boundCanon == "controlright")) ||
+          (boundCanon == "control" &&
+              (pressedCanon == "controlleft" || pressedCanon == "controlright"))) {
+        return true
+      }
+      if ((pressedCanon == "alt" && (boundCanon == "altleft" || boundCanon == "altright")) ||
+          (boundCanon == "alt" && (pressedCanon == "altleft" || pressedCanon == "altright"))) {
+        return true
+      }
+      return false
+    }
   }
 }

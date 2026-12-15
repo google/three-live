@@ -4409,7 +4409,15 @@ export class ThreeLiveElement extends BaseElement {
       return;
     }
 
-    if (!this.cameraControls || !this.viewer) return;
+    const nav = (this as any).getNavigationMode?.();
+    if (
+      !this.cameraControls ||
+      !this.viewer ||
+      (this.viewer as any).isInteractive?.() === false ||
+      (nav && nav !== 'orbit')
+    ) {
+      return;
+    }
     // `<model-viewer>`: shift+arrows pan 10px (`<three-live>`: fine orbit).
     if (e.shiftKey && this.isModelViewerTag && !this.disablePan) {
       let dx = 0;
