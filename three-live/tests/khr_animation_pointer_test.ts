@@ -272,7 +272,7 @@ console.log('=== Testing Phase C2: Morph Targets, KHR_animation_pointer, & Decim
   const usda = generateUSDA(scene);
   for (const needle of [
     'def SkelRoot "Root"',
-    'def Skeleton "MorphSkeleton"',
+    'rel skel:animationSource = <MorphAnim>',
     'SkelBindingAPI',
     'def BlendShape "Morph_0"',
     'uniform vector3f[] offsets',

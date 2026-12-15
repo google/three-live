@@ -147,6 +147,24 @@ g['__three_live_take_deferred_ao__'] = () => {
 };
 
 const virtualDateCtors = new WeakSet<object>();
+/** The host `Date` constructor replaced by `installVirtualDateCtor()`. */
+let hostDateCtor: DateConstructor | null = null;
+
+/**
+ * Installs `now` on both the virtual `Date` wrapper and the host constructor
+ * it wraps (still reachable via `Object.getPrototypeOf(new Date())` paths),
+ * so no script-visible `Date.now` reads the wall clock while baking.
+ */
+function setVirtualDateNow(now: () => number): void {
+  try {
+    (g['Date'] as DateConstructor).now = now;
+  } catch {}
+  if (hostDateCtor && hostDateCtor !== g['Date']) {
+    try {
+      hostDateCtor.now = now;
+    } catch {}
+  }
+}
 
 /**
  * Replaces the global `Date` constructor with a wrapper whose zero-argument
@@ -179,7 +197,16 @@ function installVirtualDateCtor(): void {
     VirtualDate.now = OrigDate.now;
     VirtualDate.parse = OrigDate.parse;
     VirtualDate.UTC = OrigDate.UTC;
+    // `new Date().constructor` must be the wrapper (identity with `Date`,
+    // and no path back to the host constructor's real clock).
+    Object.defineProperty(OrigDate.prototype, 'constructor', {
+      value: VirtualDate,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
     virtualDateCtors.add(VirtualDate);
+    hostDateCtor = OrigDate;
     g['Date'] = VirtualDate;
   } catch {}
 }
@@ -253,9 +280,7 @@ function ensureHostedAuthorGlobals(): void {
     return simMs !== null ? Math.floor(VIRTUAL_EPOCH_MS + simMs) : origDateNow();
   });
   installVirtualDateCtor();
-  try {
-    Date.now = virtualDateNow;
-  } catch {}
+  setVirtualDateNow(virtualDateNow);
   try {
     const origPerf = g['performance'] as {now?: () => number} | undefined;
     const origPerfNow =
@@ -1513,7 +1538,7 @@ export function installSandboxHardening(
         ? Math.floor(VIRTUAL_EPOCH_MS + simMs)
         : origDateNow();
     });
-    Date.now = frozenDateNow;
+    setVirtualDateNow(frozenDateNow);
   } catch {}
   try {
     const origPerf = g['performance'] as {now?: () => number} | undefined;
@@ -1544,8 +1569,8 @@ export function installSandboxHardening(
     Boolean,
     RegExp,
     Date,
-    // The wrapped `Date` shares its prototype with the original constructor.
-    Date.prototype.constructor,
+    // The host constructor wrapped by the virtual `Date` (shared prototype).
+    hostDateCtor ?? Date,
     Error,
     TypeError,
     RangeError,

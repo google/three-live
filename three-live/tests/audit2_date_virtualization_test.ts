@@ -32,11 +32,17 @@ const CLOCK_SCRIPT = `
   if (typeof Date() !== 'string' || new Date(0).getTime() !== 0 || !(new Date() instanceof Date)) {
     throw new Error('Date wrapper broke Date semantics');
   }
+  if (new Date().constructor !== Date) {
+    throw new Error('new Date().constructor is not the (virtual) Date');
+  }
   const t0 = new Date().getTime();
   scene.userData.animationDuration = 2.0;
   scene.userData.animationFps = 4;
   scene.userData.animate = () => {
     box.position.x = (new Date().getTime() - t0) / 1000;
+    // Review ANIM-R-4: the host constructor's now() must also be virtual.
+    box.position.y = (new Date().constructor.now() - t0) / 1000;
+    box.position.z = (Object.getPrototypeOf(new Date()).constructor.now() - t0) / 1000;
   };
 `;
 
@@ -56,6 +62,12 @@ const CLOCK_SCRIPT = `
     const x0 = dv.getFloat32(0, true);
     const xN = dv.getFloat32((acc.count - 1) * 12, true);
     assert(Math.abs(xN - x0 - 2) < 0.01, `x advances with virtual time over 2s (dx=${(xN - x0).toFixed(3)})`);
+    const y0 = dv.getFloat32(4, true);
+    const yN = dv.getFloat32((acc.count - 1) * 12 + 4, true);
+    assert(Math.abs(yN - y0 - 2) < 0.01, `new Date().constructor.now() is virtual (dy=${(yN - y0).toFixed(3)})`);
+    const z0 = dv.getFloat32(8, true);
+    const zN = dv.getFloat32((acc.count - 1) * 12 + 8, true);
+    assert(Math.abs(zN - z0 - 2) < 0.01, `prototype constructor now() is virtual (dz=${(zN - z0).toFixed(3)})`);
   }
   assert(typeof Date() === 'string' && new Date(5).getTime() === 5, 'Host Date semantics preserved outside baking');
 }

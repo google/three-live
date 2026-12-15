@@ -681,6 +681,9 @@ public final class XRLiveRuntimeSession {
     self.init(gltf: root)
     if let player = KhrAnimationPointerPlayer.fromGLB(glbData) {
       self.pointerAnimPlayer = player
+      for warning in player.warnings {
+        print("W/XRLiveRuntimeSession: \(warning)")
+      }
       if player.maxDuration > self.animationDuration {
         self.setAnimationDuration(player.maxDuration)
       }

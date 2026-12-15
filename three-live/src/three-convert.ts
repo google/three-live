@@ -6445,8 +6445,14 @@ function serializeScene(
     for (let i = 0; i < nodeObjects.length; i++) {
       nodeObjectToIndex.set(nodeObjects[i], i);
     }
-    const rawClips: Array<{clip: any; defaultRoot: unknown; fromMixer: boolean; action: any; mixer: any}> = [];
-    const seenClips = new Set<unknown>();
+    // One entry per clip object; each clip carries the bindings (mixer root +
+    // action) it plays on. A clip played by N mixers (cloned rigs sharing one
+    // clip) gets N bindings merged into one glTF animation, and a mixer
+    // binding replaces the plain scene/options.animations binding so its
+    // action state (timeScale, loop mode, blend mode) is honored.
+    type ClipBinding = {defaultRoot: unknown; fromMixer: boolean; action: any; mixer: any};
+    const rawClips: Array<{clip: any; bindings: ClipBinding[]}> = [];
+    const clipEntryByObj = new Map<unknown, {clip: any; bindings: ClipBinding[]}>();
     const collectClips = (
       list: unknown,
       defaultRoot: unknown = null,
@@ -6456,9 +6462,19 @@ function serializeScene(
     ) => {
       if (!Array.isArray(list)) return;
       for (const c of list) {
-        if (c && typeof c === 'object' && !seenClips.has(c)) {
-          seenClips.add(c);
-          rawClips.push({clip: c, defaultRoot, fromMixer, action, mixer});
+        if (!c || typeof c !== 'object') continue;
+        const binding: ClipBinding = {defaultRoot, fromMixer, action, mixer};
+        const existing = clipEntryByObj.get(c);
+        if (!existing) {
+          const entry = {clip: c, bindings: [binding]};
+          clipEntryByObj.set(c, entry);
+          rawClips.push(entry);
+        } else if (fromMixer) {
+          if (!existing.bindings.some((b) => b.fromMixer)) {
+            existing.bindings = [binding];
+          } else if (!existing.bindings.some((b) => b.defaultRoot === defaultRoot)) {
+            existing.bindings.push(binding);
+          }
         }
       }
     };
@@ -6554,7 +6570,10 @@ function serializeScene(
         cache.set(name, idx ?? null);
         return idx;
       };
+      const clipDiagSeen = new Set<string>();
       const pushClipDiag = (message: string): void => {
+        if (clipDiagSeen.has(message)) return;
+        clipDiagSeen.add(message);
         const d: LoweringDiagnostic = {
           code: 'TL114',
           severity: 'warning',
@@ -6565,55 +6584,9 @@ function serializeScene(
         options?.diagnosticsOut?.push(d);
       };
       for (let ci = 0; ci < rawClips.length; ci++) {
-        const {clip, defaultRoot, fromMixer, action, mixer} = rawClips[ci];
+        const {clip, bindings} = rawClips[ci];
         if (!Array.isArray(clip.tracks) || clip.tracks.length === 0) continue;
         const clipLabel = typeof clip.name === 'string' && clip.name ? clip.name : `Clip_${ci}`;
-        // Three.js interpolant endings used by AnimationAction for the first
-        // loop iteration (ZeroCurvature=2400, ZeroSlope=2401, WrapAround=2402).
-        let endStart = 2401;
-        let endEnd = 2402;
-        let clipTimeScale = 1;
-        if (action && typeof action === 'object') {
-          const zsS = action.zeroSlopeAtStart !== false;
-          const zsE = action.zeroSlopeAtEnd !== false;
-          const loop = Number(action.loop ?? 2201);
-          if (loop === 2202) {
-            endStart = 2401;
-            endEnd = 2401;
-          } else if (loop === 2200) {
-            endStart = zsS ? 2401 : 2400;
-            endEnd = zsE ? 2401 : 2400;
-          } else {
-            endStart = zsS ? 2401 : 2400;
-            endEnd = action.repetitions === 0 ? (zsE ? 2401 : 2400) : 2402;
-          }
-          const ts = finUsd(action.timeScale, 1) * finUsd(mixer?.timeScale, 1);
-          const notes: string[] = [];
-          if (Number(action.blendMode) === 2501) {
-            pushClipDiag(`Clip '${clipLabel}': AdditiveAnimationBlendMode action skipped (not exportable as absolute animation).`);
-            continue;
-          }
-          if (ts > 0 && Math.abs(ts - 1) > 1e-6) {
-            clipTimeScale = ts;
-          } else if (ts <= 0) {
-            notes.push(`timeScale ${ts}`);
-          }
-          if (loop === 2200) notes.push('LoopOnce');
-          if (loop === 2202) notes.push('LoopPingPong');
-          if (loop === 2201 && Number.isFinite(action.repetitions)) {
-            notes.push(`repetitions=${action.repetitions}`);
-          }
-          if (action.clampWhenFinished) notes.push('clampWhenFinished');
-          if (Math.abs(finUsd(action.weight, 1) - 1) > 1e-6 || action._weightInterpolant) {
-            notes.push('weight/fade');
-          }
-          if (action._startTime !== null && action._startTime !== undefined) {
-            notes.push('startAt');
-          }
-          if (notes.length > 0) {
-            pushClipDiag(`Clip '${clipLabel}': action state not exported (${notes.join(', ')}).`);
-          }
-        }
         const unsupportedTracks: string[] = [];
         let droppedKeys = 0;
         const noteUnsupported = (trName: string, why: string): void => {
@@ -6623,632 +6596,729 @@ function serializeScene(
         const samplers: any[] = [];
         const channels: any[] = [];
         const emittedTargets = new Set<string>();
-        const pushClipChannel = (
-          key: string,
-          samplerDef: {input: number; interpolation: string; output: number},
-          target: any,
-        ) => {
-          if (emittedTargets.has(key)) return;
-          if (fromMixer && bakedChannelKeys.has(key)) return;
-          emittedTargets.add(key);
-          channels.push({sampler: samplers.push(samplerDef) - 1, target});
-        };
-
-        // Helper to evaluate a 1D or multi-component track linearly/step at time `tm`
-        const evalLinearTrack = (
-          tArr: Float32Array,
-          vArr: Float32Array,
-          comps: number,
-          tm: number,
-          isStep: boolean,
-        ): number[] => {
-          const n = tArr.length;
-          if (n <= 1 || tm <= tArr[0]!) return Array.from(vArr.subarray(0, comps));
-          if (tm >= tArr[n - 1]!) return Array.from(vArr.subarray((n - 1) * comps, n * comps));
-          let hi = 1;
-          while (hi < n - 1 && tArr[hi]! <= tm) hi++;
-          const lo = hi - 1;
-          if (isStep || tm === tArr[lo]!) {
-            const idx = tm >= tArr[hi]! ? hi : lo;
-            return Array.from(vArr.subarray(idx * comps, (idx + 1) * comps));
+        for (const {defaultRoot, fromMixer, action, mixer} of bindings) {
+          // Three.js CubicInterpolant endings (ZeroCurvature=2400,
+          // ZeroSlope=2401, WrapAround=2402). A repeating loop (also the
+          // assumption for clips without an action) is exported at its
+          // steady state: AnimationAction uses WrapAround at both ends from
+          // the second iteration on; the first iteration's start ending
+          // depends on playback history and is reported if it differs.
+          let endStart = 2402;
+          let endEnd = 2402;
+          let clipTimeScale = 1;
+          if (action && typeof action === 'object') {
+            const zsS = action.zeroSlopeAtStart !== false;
+            const zsE = action.zeroSlopeAtEnd !== false;
+            const loop = Number(action.loop ?? 2201);
+            if (loop === 2202) {
+              endStart = 2401;
+              endEnd = 2401;
+            } else if (loop === 2200 || action.repetitions === 0) {
+              endStart = zsS ? 2401 : 2400;
+              endEnd = zsE ? 2401 : 2400;
+            }
+            const ts = finUsd(action.timeScale, 1) * finUsd(mixer?.timeScale, 1);
+            const notes: string[] = [];
+            if (Number(action.blendMode) === 2501) {
+              pushClipDiag(`Clip '${clipLabel}': AdditiveAnimationBlendMode action skipped (not exportable as absolute animation).`);
+              continue;
+            }
+            if (ts > 0 && Math.abs(ts - 1) > 1e-6) {
+              clipTimeScale = ts;
+            } else if (ts <= 0) {
+              notes.push(`timeScale ${ts}`);
+            }
+            if (loop === 2200) notes.push('LoopOnce');
+            if (loop === 2202) notes.push('LoopPingPong');
+            if (loop === 2201 && Number.isFinite(action.repetitions)) {
+              notes.push(`repetitions=${action.repetitions}`);
+            }
+            if (action.clampWhenFinished) notes.push('clampWhenFinished');
+            if (Math.abs(finUsd(action.weight, 1) - 1) > 1e-6 || action._weightInterpolant) {
+              notes.push('weight/fade');
+            }
+            if (action._startTime !== null && action._startTime !== undefined) {
+              notes.push('startAt');
+            }
+            if (notes.length > 0) {
+              pushClipDiag(`Clip '${clipLabel}': action state not exported (${notes.join(', ')}).`);
+            }
           }
-          const dt = Math.max(1e-6, tArr[hi]! - tArr[lo]!);
-          const u = Math.max(0, Math.min(1, (tm - tArr[lo]!) / dt));
-          const out = new Array<number>(comps);
-          for (let c = 0; c < comps; c++) {
-            out[c] = vArr[lo * comps + c]! + (vArr[hi * comps + c]! - vArr[lo * comps + c]!) * u;
-          }
-          return out;
-        };
+          const pushClipChannel = (
+            key: string,
+            samplerDef: {input: number; interpolation: string; output: number},
+            target: any,
+          ) => {
+            if (emittedTargets.has(key)) return;
+            if (fromMixer && bakedChannelKeys.has(key)) return;
+            emittedTargets.add(key);
+            channels.push({sampler: samplers.push(samplerDef) - 1, target});
+          };
 
-        // Pre-pass: inspect parsed tracks to prevent glTF ANIMATION_DUPLICATE_TARGETS
-        // (visible+scale, multiple morphTargetInfluences[k], and material.color+opacity).
-        const scaleNodesInClip = new Set<number>();
-        const pendingMorphTracks = new Map<
-          number,
-          Array<{
-            singleIdx: number;
+          // Helper to evaluate a 1D or multi-component track linearly/step at time `tm`
+          const evalLinearTrack = (
+            tArr: Float32Array,
+            vArr: Float32Array,
+            comps: number,
+            tm: number,
+            isStep: boolean,
+          ): number[] => {
+            const n = tArr.length;
+            if (n <= 1 || tm <= tArr[0]!) return Array.from(vArr.subarray(0, comps));
+            if (tm >= tArr[n - 1]!) return Array.from(vArr.subarray((n - 1) * comps, n * comps));
+            let hi = 1;
+            while (hi < n - 1 && tArr[hi]! <= tm) hi++;
+            const lo = hi - 1;
+            if (isStep || tm === tArr[lo]!) {
+              const idx = tm >= tArr[hi]! ? hi : lo;
+              return Array.from(vArr.subarray(idx * comps, (idx + 1) * comps));
+            }
+            const dt = Math.max(1e-6, tArr[hi]! - tArr[lo]!);
+            const u = Math.max(0, Math.min(1, (tm - tArr[lo]!) / dt));
+            const out = new Array<number>(comps);
+            for (let c = 0; c < comps; c++) {
+              out[c] = vArr[lo * comps + c]! + (vArr[hi * comps + c]! - vArr[lo * comps + c]!) * u;
+            }
+            return out;
+          };
+
+          // Pre-pass: inspect parsed tracks to prevent glTF ANIMATION_DUPLICATE_TARGETS
+          // (visible+scale, multiple morphTargetInfluences[k], and material.color+opacity).
+          const scaleNodesInClip = new Set<number>();
+          const pendingMorphTracks = new Map<
+            number,
+            Array<{
+              singleIdx: number;
+              timesArr: Float32Array;
+              valsRaw: ArrayLike<number | boolean>;
+              isSmooth: boolean;
+              isStep: boolean;
+            }>
+          >();
+          const pendingBaseColorTracks = new Map<
+            number,
+            {
+              color?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
+              opacity?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
+            }
+          >();
+          const parsedTracks: Array<{
+            trName: string;
+            nodeIdx: number;
+            propPath: string;
             timesArr: Float32Array;
+            tMin: number;
+            tMax: number;
             valsRaw: ArrayLike<number | boolean>;
             isSmooth: boolean;
-            isStep: boolean;
-          }>
-        >();
-        const pendingBaseColorTracks = new Map<
-          number,
-          {
-            color?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
-            opacity?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
-          }
-        >();
-        const parsedTracks: Array<{
-          trName: string;
-          nodeIdx: number;
-          propPath: string;
-          timesArr: Float32Array;
-          tMin: number;
-          tMax: number;
-          valsRaw: ArrayLike<number | boolean>;
-          isSmooth: boolean;
-          baseInterp: 'STEP' | 'LINEAR';
-        }> = [];
+            baseInterp: 'STEP' | 'LINEAR';
+          }> = [];
 
-        for (const tr of clip.tracks) {
-          if (!tr || typeof tr.name !== 'string') continue;
-          let targetStr = '';
-          let propPath = '';
-          const matSubIdx = tr.name.indexOf('.material.');
-          if (matSubIdx >= 0) {
-            targetStr = tr.name.slice(0, matSubIdx);
-            propPath = tr.name.slice(matSubIdx + 1);
-          } else {
-            const dotIdx = tr.name.lastIndexOf('.');
-            if (dotIdx < 0) continue;
-            targetStr = tr.name.slice(0, dotIdx);
-            propPath = tr.name.slice(dotIdx + 1);
-          }
-          let nodeIdx: number | undefined;
-          if (!targetStr) {
-            nodeIdx = nodeObjectToIndex.get(defaultRoot);
-          } else {
-            const boneMatch = targetStr.match(/\.bones\[([^\]]+)\]$/);
-            const targetName = boneMatch
-              ? boneMatch[1]!
-              : targetStr.includes('/')
-                ? targetStr.slice(targetStr.lastIndexOf('/') + 1)
-                : targetStr.startsWith('.')
-                  ? targetStr.slice(1)
-                  : targetStr;
-            // Resolve like Three.js PropertyBinding: inside the mixer root /
-            // owning object's subtree first (cloned rigs share node names).
-            nodeIdx = findNodeIn(defaultRoot ?? scene, targetName);
-            if (nodeIdx === undefined && !fromMixer) nodeIdx = nodeByName.get(targetName);
-          }
-          if (nodeIdx === undefined) {
-            noteUnsupported(tr.name, 'no target node');
-            continue;
-          }
-          const timesRaw = tr.times as ArrayLike<number> | undefined;
-          const valsIn = tr.values as ArrayLike<number | boolean> | undefined;
-          const nKeysIn = timesRaw ? Math.floor(timesRaw.length) : 0;
-          if (nKeysIn < 2 || !valsIn) {
-            noteUnsupported(tr.name, '<2 keys');
-            continue;
-          }
-          const interpMode =
-            typeof tr.getInterpolation === 'function'
-              ? tr.getInterpolation()
-              : tr.interpolation;
-          // Quaternion tracks have no smooth interpolant in Three.js (they slerp).
-          const isSmooth = interpMode === 2302 && propPath !== 'quaternion';
-          const isDiscrete =
-            interpMode === 2300 || typeof valsIn[0] === 'boolean' || typeof valsIn[0] === 'string';
-          const baseInterp: 'STEP' | 'LINEAR' = isDiscrete ? 'STEP' : 'LINEAR';
-          // glTF requires strictly increasing sampler input times: trim
-          // negative times (interpolating a key at t=0), nudge duplicate
-          // (discontinuity) keys by a tiny epsilon, and drop out-of-order keys.
-          const san = sanitizeKeyframeTimes(timesRaw!, valsIn, isDiscrete);
-          droppedKeys += san.dropped;
-          const valsRaw = san.values;
-          const nKeys = san.times.length;
-          if (nKeys < 2) {
-            noteUnsupported(tr.name, '<2 keys');
-            continue;
-          }
-          const timesArr = san.times;
-          if (clipTimeScale !== 1) {
-            for (let k = 0; k < nKeys; k++) timesArr[k] = timesArr[k]! / clipTimeScale;
-          }
-          const tMin = timesArr[0]!;
-          const tMax = timesArr[nKeys - 1]!;
-          if (propPath === 'scale') scaleNodesInClip.add(nodeIdx);
-          parsedTracks.push({
-            trName: tr.name,
-            nodeIdx,
-            propPath,
-            timesArr,
-            tMin,
-            tMax,
-            valsRaw,
-            isSmooth,
-            baseInterp,
-          });
-        }
-
-        // glTF CUBICSPLINE [inTangent, value, outTangent] reproducing Three.js
-        // CubicInterpolant exactly: each Three.js segment is a cubic with exact
-        // endpoint values, so its Hermite tangents are derived per segment
-        // (including the AnimationAction interpolant endings).
-        // CUBICSPLINE over a key set: values and one-sided derivatives come
-        // from the source curve(s), so the result is exact for LINEAR and
-        // Three.js-smooth sources (a Three.js cubic segment restricted to any
-        // sub-interval is still a cubic).
-        const packMergedCubic = (
-          mergedTimes: Float32Array,
-          comps: number,
-          evalVD: (t: number, side: 1 | -1) => {v: number[]; d: number[]},
-        ): Float32Array => {
-          const n = mergedTimes.length;
-          const out = new Float32Array(n * 3 * comps);
-          for (let k = 0; k < n; k++) {
-            const right = evalVD(mergedTimes[k]!, 1);
-            const left = evalVD(mergedTimes[k]!, -1);
-            for (let c = 0; c < comps; c++) {
-              out[k * 3 * comps + c] = k > 0 ? left.d[c]! : 0;
-              out[k * 3 * comps + comps + c] = right.v[c]!;
-              out[k * 3 * comps + 2 * comps + c] = k < n - 1 ? right.d[c]! : 0;
+          for (const tr of clip.tracks) {
+            if (!tr || typeof tr.name !== 'string') continue;
+            let targetStr = '';
+            let propPath = '';
+            const matSubIdx = tr.name.indexOf('.material.');
+            if (matSubIdx >= 0) {
+              targetStr = tr.name.slice(0, matSubIdx);
+              propPath = tr.name.slice(matSubIdx + 1);
+            } else {
+              const dotIdx = tr.name.lastIndexOf('.');
+              if (dotIdx < 0) continue;
+              targetStr = tr.name.slice(0, dotIdx);
+              propPath = tr.name.slice(dotIdx + 1);
             }
-          }
-          return out;
-        };
-        const packMaybeCubic = (
-          timesArr: Float32Array,
-          linearVals: Float32Array,
-          comps: number,
-          isQuat: boolean,
-          isSmooth: boolean,
-          baseInterp: 'STEP' | 'LINEAR',
-        ): {arr: Float32Array; interpolation: 'STEP' | 'LINEAR' | 'CUBICSPLINE'; count: number} => {
-          const nKeys = timesArr.length;
-          if (!isSmooth || isQuat || nKeys < 2) {
-            return {arr: linearVals, interpolation: baseInterp, count: nKeys};
-          }
-          const arr = packMergedCubic(timesArr, comps, (t, side) =>
-            trackVD(timesArr, linearVals, comps, 'SMOOTH', t, side),
-          );
-          return {arr, interpolation: 'CUBICSPLINE', count: nKeys * 3};
-        };
-        const trackVD = (
-          tArr: Float32Array,
-          vArr: Float32Array,
-          comps: number,
-          mode: 'STEP' | 'LINEAR' | 'SMOOTH',
-          t: number,
-          side: 1 | -1,
-        ) => evalThreeTrackVD(tArr, vArr, comps, mode, endStart, endEnd, t, side);
-
-        for (const pt of parsedTracks) {
-          const {nodeIdx, propPath, timesArr, tMin, tMax, valsRaw, isSmooth, baseInterp} = pt;
-          const nKeys = timesArr.length;
-          const buildTimesAcc = () =>
-            addAccessor(timesArr, 'SCALAR', 0, 5126, nKeys, [tMin], [tMax]);
-          const maybeCubic = (linearVals: Float32Array, comps: number, isQuat: boolean) =>
-            packMaybeCubic(timesArr, linearVals, comps, isQuat, isSmooth, baseInterp);
-
-          // 1. Core TRS tracks
-          if (propPath === 'position' || propPath === 'quaternion' || propPath === 'scale') {
-            const path =
-              propPath === 'position'
-                ? 'translation'
-                : propPath === 'quaternion'
-                  ? 'rotation'
-                  : 'scale';
-            const comps = path === 'rotation' ? 4 : 3;
-            if (valsRaw.length < nKeys * comps) continue;
-            const valsArr = new Float32Array(nKeys * comps);
-            for (let k = 0; k < nKeys; k++) {
-              if (comps === 4) {
-                const qx = finUsd(valsRaw[k * 4], 0);
-                const qy = finUsd(valsRaw[k * 4 + 1], 0);
-                const qz = finUsd(valsRaw[k * 4 + 2], 0);
-                const qw = finUsd(valsRaw[k * 4 + 3], 1);
-                const qLen = Math.hypot(qx, qy, qz, qw) || 1;
-                valsArr[k * 4] = qx / qLen;
-                valsArr[k * 4 + 1] = qy / qLen;
-                valsArr[k * 4 + 2] = qz / qLen;
-                valsArr[k * 4 + 3] = qw / qLen;
-              } else {
-                valsArr[k * 3] = finUsd(valsRaw[k * 3], path === 'scale' ? 1 : 0);
-                valsArr[k * 3 + 1] = finUsd(valsRaw[k * 3 + 1], path === 'scale' ? 1 : 0);
-                valsArr[k * 3 + 2] = finUsd(valsRaw[k * 3 + 2], path === 'scale' ? 1 : 0);
-              }
+            let nodeIdx: number | undefined;
+            if (!targetStr) {
+              nodeIdx = nodeObjectToIndex.get(defaultRoot);
+            } else {
+              const boneMatch = targetStr.match(/\.bones\[([^\]]+)\]$/);
+              const targetName = boneMatch
+                ? boneMatch[1]!
+                : targetStr.includes('/')
+                  ? targetStr.slice(targetStr.lastIndexOf('/') + 1)
+                  : targetStr.startsWith('.')
+                    ? targetStr.slice(1)
+                    : targetStr;
+              // Resolve like Three.js PropertyBinding: inside the mixer root /
+              // owning object's subtree first (cloned rigs share node names).
+              nodeIdx = findNodeIn(defaultRoot ?? scene, targetName);
+              if (nodeIdx === undefined && !fromMixer) nodeIdx = nodeByName.get(targetName);
             }
-            const packed = maybeCubic(valsArr, comps, comps === 4);
-            const input = buildTimesAcc();
-            const output = addAccessor(
-              packed.arr,
-              comps === 4 ? 'VEC4' : 'VEC3',
-              0,
-              5126,
-              packed.count,
-            );
-            pushClipChannel(
-              `${nodeIdx}:${path}`,
-              {input, interpolation: packed.interpolation, output},
-              {node: nodeIdx, path},
-            );
-            continue;
-          }
-
-          // 2. Morph target weights (`morphTargetInfluences` or `morphTargetInfluences[k]`) — merged per node below
-          const morphMatch = propPath.match(/^morphTargetInfluences(?:\[([^\]]+)\])?$/);
-          if (morphMatch) {
-            const nc = nodeMorphCounts[nodeIdx] ?? 0;
-            if (nc <= 0) {
-              noteUnsupported(pt.trName, 'no morph targets');
+            if (nodeIdx === undefined) {
+              noteUnsupported(tr.name, 'no target node');
               continue;
             }
-            let singleIdx = -1;
-            if (morphMatch[1] !== undefined) {
-              const key = morphMatch[1];
-              if (/^\d+$/.test(key)) {
-                singleIdx = Number(key);
-              } else {
-                // `CreateFromMorphTargetSequence` style: resolve by name.
-                const dict = (nodeObjects[nodeIdx] as any)?.morphTargetDictionary;
-                const di = dict && typeof dict === 'object' ? dict[key] : undefined;
-                singleIdx = typeof di === 'number' ? di : nc;
-              }
-            }
-            if (singleIdx >= nc) {
-              noteUnsupported(pt.trName, 'morph index out of range');
+            const timesRaw = tr.times as ArrayLike<number> | undefined;
+            const valsIn = tr.values as ArrayLike<number | boolean> | undefined;
+            const nKeysIn = timesRaw ? Math.floor(timesRaw.length) : 0;
+            if (nKeysIn < 1 || !valsIn) {
+              noteUnsupported(tr.name, 'no keys');
               continue;
             }
-            if (singleIdx >= 0 && valsRaw.length < nKeys) continue;
-            if (singleIdx < 0 && valsRaw.length < nKeys * nc) {
-              // Whole-array track over more targets than exported (e.g. > 16).
-              noteUnsupported(pt.trName, 'morph count mismatch');
+            const interpMode =
+              typeof tr.getInterpolation === 'function'
+                ? tr.getInterpolation()
+                : tr.interpolation;
+            // Quaternion tracks have no smooth interpolant in Three.js (they slerp).
+            const isSmooth = interpMode === 2302 && propPath !== 'quaternion';
+            const isDiscrete =
+              interpMode === 2300 || typeof valsIn[0] === 'boolean' || typeof valsIn[0] === 'string';
+            const baseInterp: 'STEP' | 'LINEAR' = isDiscrete ? 'STEP' : 'LINEAR';
+            // glTF requires strictly increasing sampler input times: trim
+            // negative times (interpolating a key at t=0), nudge duplicate
+            // (discontinuity) keys by a tiny epsilon, and drop out-of-order keys.
+            const san = sanitizeKeyframeTimes(timesRaw!, valsIn, isDiscrete);
+            droppedKeys += san.dropped;
+            let valsRaw = san.values;
+            let timesArr = san.times;
+            if (timesArr.length === 1) {
+              // A single key (or all keys before t=0) holds a constant value in
+              // Three.js; glTF holds end values too, so a 2-key constant track
+              // is lossless. The second key sits at the clip end when possible.
+              const t0 = timesArr[0]!;
+              const dur = Number(clip.duration);
+              const t1 =
+                Number.isFinite(dur) && Math.fround(dur) > Math.fround(t0) ? dur : t0 + keyTimeEps(t0);
+              timesArr = new Float32Array([t0, t1]);
+              valsRaw = valsRaw.concat(valsRaw);
+            }
+            const nKeys = timesArr.length;
+            if (nKeys < 2) {
+              noteUnsupported(tr.name, 'no keys');
               continue;
             }
-            let list = pendingMorphTracks.get(nodeIdx);
-            if (!list) {
-              list = [];
-              pendingMorphTracks.set(nodeIdx, list);
+            if (clipTimeScale !== 1) {
+              for (let k = 0; k < nKeys; k++) timesArr[k] = timesArr[k]! / clipTimeScale;
             }
-            list.push({
-              singleIdx,
+            const tMin = timesArr[0]!;
+            const tMax = timesArr[nKeys - 1]!;
+            if (propPath === 'scale') scaleNodesInClip.add(nodeIdx);
+            parsedTracks.push({
+              trName: tr.name,
+              nodeIdx,
+              propPath,
               timesArr,
+              tMin,
+              tMax,
               valsRaw,
               isSmooth,
-              isStep: baseInterp === 'STEP',
+              baseInterp,
             });
-            continue;
           }
 
-          // 3. Visibility (`BooleanKeyframeTrack` -> `KHR_node_visibility/visible` + portable scale-0 fallback)
-          if (propPath === 'visible') {
-            if (valsRaw.length < nKeys) continue;
-            const visArr = new Float32Array(nKeys);
-            for (let k = 0; k < nKeys; k++) {
-              visArr[k] = valsRaw[k] ? 1 : 0;
-            }
-            const input = buildTimesAcc();
-            const output = addAccessor(visArr, 'SCALAR', 0, 5126, nKeys);
-            nodeExtensionsUsed.add('KHR_node_visibility');
-            nodeExtensionsUsed.add('KHR_animation_pointer');
-            if (nodes[nodeIdx]) {
-              nodes[nodeIdx].extensions = {
-                ...(nodes[nodeIdx].extensions || {}),
-                KHR_node_visibility: {visible: nodeObjects[nodeIdx]?.visible !== false},
-              };
-            }
-            const visPtr = `/nodes/${nodeIdx}/extensions/KHR_node_visibility/visible`;
-            pushClipChannel(
-              `ptr:${visPtr}`,
-              {input, interpolation: 'STEP', output},
-              {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: visPtr}}},
-            );
-            if (visibilityScaleFallback && !scaleNodesInClip.has(nodeIdx)) {
-              const o = nodeObjects[nodeIdx];
-              const sx = finUsd(o?.scale?.x, 1),
-                sy = finUsd(o?.scale?.y, 1),
-                sz = finUsd(o?.scale?.z, 1);
-              const sArr = new Float32Array(nKeys * 3);
-              for (let k = 0; k < nKeys; k++) {
-                const v = visArr[k]! >= 0.5 ? 1 : 0;
-                sArr[k * 3] = sx * v;
-                sArr[k * 3 + 1] = sy * v;
-                sArr[k * 3 + 2] = sz * v;
+          if (endStart === 2402) {
+            // First-iteration start endings Three.js may use (ZeroSlope after a
+            // positive first update, ZeroCurvature after an initial update(0)).
+            let firstLoopErr = 0;
+            let range = 0;
+            for (const pt of parsedTracks) {
+              const n = pt.timesArr.length;
+              if (!pt.isSmooth || n < 2) continue;
+              const comps = Math.max(1, Math.floor(pt.valsRaw.length / n));
+              const vals = Array.from(pt.valsRaw, (x) => finUsd(x, 0));
+              let lo = Infinity;
+              let hi = -Infinity;
+              for (const x of vals) {
+                lo = Math.min(lo, x);
+                hi = Math.max(hi, x);
               }
-              const sOut = addAccessor(sArr, 'VEC3', 0, 5126, nKeys);
-              pushClipChannel(
-                `${nodeIdx}:scale`,
-                {input, interpolation: 'STEP', output: sOut},
-                {node: nodeIdx, path: 'scale'},
-              );
-            }
-            continue;
-          }
-
-          // 4. Material pointer tracks (`material.color|opacity|emissive|emissiveIntensity|roughness|metalness`)
-          if (propPath.startsWith('material.')) {
-            const mProp = propPath.slice('material.'.length);
-            const nodeMeshIdx = nodes[nodeIdx]?.mesh;
-            const mIdx =
-              typeof nodeMeshIdx === 'number'
-                ? meshes[nodeMeshIdx]?.primitives?.[0]?.material
-                : undefined;
-            if (typeof mIdx !== 'number' || !materials[mIdx]) {
-              noteUnsupported(pt.trName, 'no material');
-              continue;
-            }
-            if (mProp === 'color' && valsRaw.length >= nKeys * 3) {
-              const cVals = new Float32Array(nKeys * 3);
-              for (let k = 0; k < nKeys * 3; k++) cVals[k] = finUsd(valsRaw[k], 1);
-              const rec = pendingBaseColorTracks.get(mIdx) ?? {};
-              rec.color = {timesArr, vals: cVals, isSmooth, isStep: baseInterp === 'STEP'};
-              pendingBaseColorTracks.set(mIdx, rec);
-              continue;
-            }
-            if (mProp === 'opacity' && valsRaw.length >= nKeys) {
-              const oVals = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) oVals[k] = clampUsd(valsRaw[k], 0, 1, 1);
-              const rec = pendingBaseColorTracks.get(mIdx) ?? {};
-              rec.opacity = {timesArr, vals: oVals, isSmooth, isStep: baseInterp === 'STEP'};
-              pendingBaseColorTracks.set(mIdx, rec);
-              continue;
-            }
-            let pointer = '';
-            let outType: 'SCALAR' | 'VEC3' | 'VEC4' = 'SCALAR';
-            let valsArr: Float32Array | null = null;
-            if (mProp === 'emissive' && valsRaw.length >= nKeys * 3) {
-              pointer = `/materials/${mIdx}/emissiveFactor`;
-              outType = 'VEC3';
-              valsArr = new Float32Array(nKeys * 3);
-              for (let k = 0; k < nKeys * 3; k++) valsArr[k] = finUsd(valsRaw[k], 0);
-            } else if (mProp === 'emissiveIntensity' && valsRaw.length >= nKeys) {
-              pointer = `/materials/${mIdx}/extensions/KHR_materials_emissive_strength/emissiveStrength`;
-              outType = 'SCALAR';
-              valsArr = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
-              const matObj = materialObjects[mIdx] as any;
-              if (matObj?.emissive) {
-                const er = Math.min(1, Math.max(0, finUsd(matObj.emissive.r, 0)));
-                const eg = Math.min(1, Math.max(0, finUsd(matObj.emissive.g, 0)));
-                const eb = Math.min(1, Math.max(0, finUsd(matObj.emissive.b, 0)));
-                if (er > 0 || eg > 0 || eb > 0) {
-                  materials[mIdx].emissiveFactor = [er, eg, eb];
-                } else if (materials[mIdx].emissiveTexture) {
-                  materials[mIdx].emissiveFactor = [1, 1, 1];
-                }
-              } else if (materials[mIdx].emissiveTexture) {
-                materials[mIdx].emissiveFactor = [1, 1, 1];
-              }
-              materials[mIdx].extensions = {
-                ...(materials[mIdx].extensions || {}),
-                KHR_materials_emissive_strength: {emissiveStrength: valsArr[0] ?? 1},
-              };
-              nodeExtensionsUsed.add('KHR_materials_emissive_strength');
-            } else if (mProp === 'roughness' && valsRaw.length >= nKeys) {
-              pointer = `/materials/${mIdx}/pbrMetallicRoughness/roughnessFactor`;
-              outType = 'SCALAR';
-              valsArr = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0.5);
-            } else if (mProp === 'metalness' && valsRaw.length >= nKeys) {
-              pointer = `/materials/${mIdx}/pbrMetallicRoughness/metallicFactor`;
-              outType = 'SCALAR';
-              valsArr = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0);
-            }
-            if (!pointer || !valsArr) {
-              noteUnsupported(pt.trName, 'unsupported');
-            }
-            if (pointer && valsArr) {
-              const comps = outType === 'VEC4' ? 4 : outType === 'VEC3' ? 3 : 1;
-              const packed = maybeCubic(valsArr, comps, false);
-              const input = buildTimesAcc();
-              const output = addAccessor(packed.arr, outType, 0, 5126, packed.count);
-              nodeExtensionsUsed.add('KHR_animation_pointer');
-              pushClipChannel(
-                `ptr:${pointer}`,
-                {input, interpolation: packed.interpolation, output},
-                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
-              );
-            }
-            continue;
-          }
-
-          // 5. Punctual light tracks (`intensity`, `color`)
-          if (propPath === 'intensity' || propPath === 'color') {
-            const lIdx = lightIndexByNodeObj.get(nodeObjects[nodeIdx]);
-            if (lIdx === undefined) {
-              noteUnsupported(pt.trName, 'not a light');
-              continue;
-            }
-            if (propPath === 'intensity' && valsRaw.length >= nKeys) {
-              const valsArr = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
-              const packed = maybeCubic(valsArr, 1, false);
-              const input = buildTimesAcc();
-              const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count);
-              const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/intensity`;
-              nodeExtensionsUsed.add('KHR_animation_pointer');
-              pushClipChannel(
-                `ptr:${ptr}`,
-                {input, interpolation: packed.interpolation, output},
-                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
-              );
-            } else if (propPath === 'color' && valsRaw.length >= nKeys * 3) {
-              const valsArr = new Float32Array(nKeys * 3);
-              for (let k = 0; k < nKeys * 3; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 1);
-              const packed = maybeCubic(valsArr, 3, false);
-              const input = buildTimesAcc();
-              const output = addAccessor(packed.arr, 'VEC3', 0, 5126, packed.count);
-              const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/color`;
-              nodeExtensionsUsed.add('KHR_animation_pointer');
-              pushClipChannel(
-                `ptr:${ptr}`,
-                {input, interpolation: packed.interpolation, output},
-                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
-              );
-            }
-            continue;
-          }
-          noteUnsupported(pt.trName, 'unsupported');
-        }
-
-        // Flush merged per-node morphTargetInfluences tracks (avoids ANIMATION_DUPLICATE_TARGETS)
-        for (const [nodeIdx, tracks] of pendingMorphTracks.entries()) {
-          const nc = nodeMorphCounts[nodeIdx] ?? 0;
-          if (nc <= 0) continue;
-          const restW = (meshes[nodes[nodeIdx]?.mesh]?.weights as number[] | undefined) || [];
-          const timeSet = new Set<number>();
-          let anySmooth = false;
-          let allStep = true;
-          for (const mt of tracks) {
-            for (let k = 0; k < mt.timesArr.length; k++) timeSet.add(mt.timesArr[k]!);
-            if (mt.isSmooth) anySmooth = true;
-            if (!mt.isStep) allStep = false;
-          }
-          const mergedTimes = sortedUniqueF32Times(timeSet);
-          if (mergedTimes.length < 2) continue;
-          const mergedVals = new Float32Array(mergedTimes.length * nc);
-          for (let k = 0; k < mergedTimes.length; k++) {
-            for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = finUsd(restW[w], 0);
-          }
-          for (const mt of tracks) {
-            if (mt.singleIdx >= 0) {
-              const src1 = new Float32Array(mt.timesArr.length);
-              for (let k = 0; k < mt.timesArr.length; k++) src1[k] = finUsd(mt.valsRaw[k], 0);
-              for (let k = 0; k < mergedTimes.length; k++) {
-                const ev = evalLinearTrack(mt.timesArr, src1, 1, mergedTimes[k]!, mt.isStep);
-                mergedVals[k * nc + mt.singleIdx] = ev[0]!;
-              }
-            } else {
-              const srcN = new Float32Array(mt.timesArr.length * nc);
-              for (let k = 0; k < srcN.length; k++) srcN[k] = finUsd(mt.valsRaw[k], 0);
-              for (let k = 0; k < mergedTimes.length; k++) {
-                const ev = evalLinearTrack(mt.timesArr, srcN, nc, mergedTimes[k]!, mt.isStep);
-                for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = ev[w]!;
-              }
-            }
-          }
-          let packed: {arr: Float32Array; interpolation: string; count: number};
-          if (anySmooth) {
-            const srcs = tracks.map((mt) => {
-              const width = mt.singleIdx >= 0 ? 1 : nc;
-              const vals = new Float32Array(mt.timesArr.length * width);
-              for (let k = 0; k < vals.length; k++) vals[k] = finUsd(mt.valsRaw[k], 0);
-              const mode: 'STEP' | 'LINEAR' | 'SMOOTH' = mt.isSmooth ? 'SMOOTH' : mt.isStep ? 'STEP' : 'LINEAR';
-              return {mt, width, vals, mode};
-            });
-            const arr = packMergedCubic(mergedTimes, nc, (t, side) => {
-              const v = new Array<number>(nc);
-              const d = new Array<number>(nc).fill(0);
-              for (let w = 0; w < nc; w++) v[w] = finUsd(restW[w], 0);
-              for (const src of srcs) {
-                const r = trackVD(src.mt.timesArr, src.vals, src.width, src.mode, t, side);
-                if (src.mt.singleIdx >= 0) {
-                  v[src.mt.singleIdx] = r.v[0]!;
-                  d[src.mt.singleIdx] = r.d[0]!;
-                } else {
-                  for (let w = 0; w < nc; w++) {
-                    v[w] = r.v[w]!;
-                    d[w] = r.d[w]!;
+              range = Math.max(range, hi - lo);
+              const t0 = pt.timesArr[0]!;
+              const t1 = pt.timesArr[1]!;
+              for (let j = 1; j < 8; j++) {
+                const t = t0 + ((t1 - t0) * j) / 8;
+                const ref = evalThreeTrackVD(pt.timesArr, vals, comps, 'SMOOTH', 2402, endEnd, t, 1).v;
+                for (const alt of [2401, 2400]) {
+                  const v = evalThreeTrackVD(pt.timesArr, vals, comps, 'SMOOTH', alt, endEnd, t, 1).v;
+                  for (let c = 0; c < comps; c++) {
+                    firstLoopErr = Math.max(firstLoopErr, Math.abs(v[c]! - ref[c]!));
                   }
                 }
               }
-              return {v, d};
-            });
-            packed = {arr, interpolation: 'CUBICSPLINE', count: mergedTimes.length * 3};
-          } else {
-            packed = packMaybeCubic(mergedTimes, mergedVals, nc, false, false, allStep ? 'STEP' : 'LINEAR');
+            }
+            if (firstLoopErr > 1e-4 * Math.max(1, range)) {
+              pushClipDiag(
+                `Clip '${clipLabel}': smooth tracks exported at the looping steady state; Three.js's first iteration (history-dependent start ending) differs by up to ${firstLoopErr.toPrecision(3)}.`,
+              );
+            }
           }
-          const input = addAccessor(
-            mergedTimes,
-            'SCALAR',
-            0,
-            5126,
-            mergedTimes.length,
-            [mergedTimes[0]!],
-            [mergedTimes[mergedTimes.length - 1]!],
-          );
-          const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count * nc);
-          pushClipChannel(
-            `${nodeIdx}:weights`,
-            {input, interpolation: packed.interpolation, output},
-            {node: nodeIdx, path: 'weights'},
-          );
-        }
 
-        // Flush merged per-material color + opacity tracks into a single baseColorFactor channel
-        for (const [mIdx, rec] of pendingBaseColorTracks.entries()) {
-          const pbr = materials[mIdx]?.pbrMetallicRoughness || {};
-          const baseBcf: number[] = Array.isArray(pbr.baseColorFactor)
-            ? pbr.baseColorFactor
-            : [1, 1, 1, 1];
-          const timeSet = new Set<number>();
-          if (rec.color) for (let k = 0; k < rec.color.timesArr.length; k++) timeSet.add(rec.color.timesArr[k]!);
-          if (rec.opacity) for (let k = 0; k < rec.opacity.timesArr.length; k++) timeSet.add(rec.opacity.timesArr[k]!);
-          const mergedTimes = sortedUniqueF32Times(timeSet);
-          if (mergedTimes.length < 2) continue;
-          const valsArr = new Float32Array(mergedTimes.length * 4);
-          let minA = 1;
-          for (let k = 0; k < mergedTimes.length; k++) {
-            const tm = mergedTimes[k]!;
-            const rgb = rec.color
-              ? evalLinearTrack(rec.color.timesArr, rec.color.vals, 3, tm, rec.color.isStep)
-              : [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)];
-            const a = rec.opacity
-              ? evalLinearTrack(rec.opacity.timesArr, rec.opacity.vals, 1, tm, rec.opacity.isStep)[0]!
-              : finUsd(baseBcf[3], 1);
-            if (a < minA) minA = a;
-            valsArr[k * 4] = rgb[0]!;
-            valsArr[k * 4 + 1] = rgb[1]!;
-            valsArr[k * 4 + 2] = rgb[2]!;
-            valsArr[k * 4 + 3] = a;
-          }
-          if (minA < 0.999 && materials[mIdx]) materials[mIdx].alphaMode = 'BLEND';
-          const anySmooth = Boolean(rec.color?.isSmooth || rec.opacity?.isSmooth);
-          const allStep =
-            (!rec.color || rec.color.isStep) && (!rec.opacity || rec.opacity.isStep);
-          const modeOf = (r: {isSmooth: boolean; isStep: boolean}): 'STEP' | 'LINEAR' | 'SMOOTH' =>
-            r.isSmooth ? 'SMOOTH' : r.isStep ? 'STEP' : 'LINEAR';
-          const packed: {arr: Float32Array; interpolation: string; count: number} = anySmooth
-            ? {
-                arr: packMergedCubic(mergedTimes, 4, (t, side) => {
-                  const c = rec.color
-                    ? trackVD(rec.color.timesArr, rec.color.vals, 3, modeOf(rec.color), t, side)
-                    : {
-                        v: [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)],
-                        d: [0, 0, 0],
-                      };
-                  const o = rec.opacity
-                    ? trackVD(rec.opacity.timesArr, rec.opacity.vals, 1, modeOf(rec.opacity), t, side)
-                    : {v: [finUsd(baseBcf[3], 1)], d: [0]};
-                  return {v: [c.v[0]!, c.v[1]!, c.v[2]!, o.v[0]!], d: [c.d[0]!, c.d[1]!, c.d[2]!, o.d[0]!]};
-                }),
-                interpolation: 'CUBICSPLINE',
-                count: mergedTimes.length * 3,
+          // glTF CUBICSPLINE [inTangent, value, outTangent] reproducing Three.js
+          // CubicInterpolant exactly: each Three.js segment is a cubic with exact
+          // endpoint values, so its Hermite tangents are derived per segment
+          // (including the AnimationAction interpolant endings).
+          // CUBICSPLINE over a key set: values and one-sided derivatives come
+          // from the source curve(s), so the result is exact for LINEAR and
+          // Three.js-smooth sources (a Three.js cubic segment restricted to any
+          // sub-interval is still a cubic).
+          const packMergedCubic = (
+            mergedTimes: Float32Array,
+            comps: number,
+            evalVD: (t: number, side: 1 | -1) => {v: number[]; d: number[]},
+          ): Float32Array => {
+            const n = mergedTimes.length;
+            const out = new Float32Array(n * 3 * comps);
+            for (let k = 0; k < n; k++) {
+              const right = evalVD(mergedTimes[k]!, 1);
+              const left = evalVD(mergedTimes[k]!, -1);
+              for (let c = 0; c < comps; c++) {
+                out[k * 3 * comps + c] = k > 0 ? left.d[c]! : 0;
+                out[k * 3 * comps + comps + c] = right.v[c]!;
+                out[k * 3 * comps + 2 * comps + c] = k < n - 1 ? right.d[c]! : 0;
               }
-            : packMaybeCubic(mergedTimes, valsArr, 4, false, false, allStep ? 'STEP' : 'LINEAR');
-          const input = addAccessor(
-            mergedTimes,
-            'SCALAR',
-            0,
-            5126,
-            mergedTimes.length,
-            [mergedTimes[0]!],
-            [mergedTimes[mergedTimes.length - 1]!],
-          );
-          const output = addAccessor(packed.arr, 'VEC4', 0, 5126, packed.count);
-          const pointer = `/materials/${mIdx}/pbrMetallicRoughness/baseColorFactor`;
-          nodeExtensionsUsed.add('KHR_animation_pointer');
-          pushClipChannel(
-            `ptr:${pointer}`,
-            {input, interpolation: packed.interpolation, output},
-            {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
-          );
+            }
+            return out;
+          };
+          const packMaybeCubic = (
+            timesArr: Float32Array,
+            linearVals: Float32Array,
+            comps: number,
+            isQuat: boolean,
+            isSmooth: boolean,
+            baseInterp: 'STEP' | 'LINEAR',
+          ): {arr: Float32Array; interpolation: 'STEP' | 'LINEAR' | 'CUBICSPLINE'; count: number} => {
+            const nKeys = timesArr.length;
+            if (!isSmooth || isQuat || nKeys < 2) {
+              return {arr: linearVals, interpolation: baseInterp, count: nKeys};
+            }
+            const arr = packMergedCubic(timesArr, comps, (t, side) =>
+              trackVD(timesArr, linearVals, comps, 'SMOOTH', t, side),
+            );
+            return {arr, interpolation: 'CUBICSPLINE', count: nKeys * 3};
+          };
+          const trackVD = (
+            tArr: Float32Array,
+            vArr: Float32Array,
+            comps: number,
+            mode: 'STEP' | 'LINEAR' | 'SMOOTH',
+            t: number,
+            side: 1 | -1,
+          ) => evalThreeTrackVD(tArr, vArr, comps, mode, endStart, endEnd, t, side);
+
+          for (const pt of parsedTracks) {
+            const {nodeIdx, propPath, timesArr, tMin, tMax, valsRaw, isSmooth, baseInterp} = pt;
+            const nKeys = timesArr.length;
+            const buildTimesAcc = () =>
+              addAccessor(timesArr, 'SCALAR', 0, 5126, nKeys, [tMin], [tMax]);
+            const maybeCubic = (linearVals: Float32Array, comps: number, isQuat: boolean) =>
+              packMaybeCubic(timesArr, linearVals, comps, isQuat, isSmooth, baseInterp);
+
+            // 1. Core TRS tracks
+            if (propPath === 'position' || propPath === 'quaternion' || propPath === 'scale') {
+              const path =
+                propPath === 'position'
+                  ? 'translation'
+                  : propPath === 'quaternion'
+                    ? 'rotation'
+                    : 'scale';
+              const comps = path === 'rotation' ? 4 : 3;
+              if (valsRaw.length < nKeys * comps) continue;
+              const valsArr = new Float32Array(nKeys * comps);
+              for (let k = 0; k < nKeys; k++) {
+                if (comps === 4) {
+                  const qx = finUsd(valsRaw[k * 4], 0);
+                  const qy = finUsd(valsRaw[k * 4 + 1], 0);
+                  const qz = finUsd(valsRaw[k * 4 + 2], 0);
+                  const qw = finUsd(valsRaw[k * 4 + 3], 1);
+                  const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+                  valsArr[k * 4] = qx / qLen;
+                  valsArr[k * 4 + 1] = qy / qLen;
+                  valsArr[k * 4 + 2] = qz / qLen;
+                  valsArr[k * 4 + 3] = qw / qLen;
+                } else {
+                  valsArr[k * 3] = finUsd(valsRaw[k * 3], path === 'scale' ? 1 : 0);
+                  valsArr[k * 3 + 1] = finUsd(valsRaw[k * 3 + 1], path === 'scale' ? 1 : 0);
+                  valsArr[k * 3 + 2] = finUsd(valsRaw[k * 3 + 2], path === 'scale' ? 1 : 0);
+                }
+              }
+              const packed = maybeCubic(valsArr, comps, comps === 4);
+              const input = buildTimesAcc();
+              const output = addAccessor(
+                packed.arr,
+                comps === 4 ? 'VEC4' : 'VEC3',
+                0,
+                5126,
+                packed.count,
+              );
+              pushClipChannel(
+                `${nodeIdx}:${path}`,
+                {input, interpolation: packed.interpolation, output},
+                {node: nodeIdx, path},
+              );
+              continue;
+            }
+
+            // 2. Morph target weights (`morphTargetInfluences` or `morphTargetInfluences[k]`) — merged per node below
+            const morphMatch = propPath.match(/^morphTargetInfluences(?:\[([^\]]+)\])?$/);
+            if (morphMatch) {
+              const nc = nodeMorphCounts[nodeIdx] ?? 0;
+              if (nc <= 0) {
+                noteUnsupported(pt.trName, 'no morph targets');
+                continue;
+              }
+              let singleIdx = -1;
+              if (morphMatch[1] !== undefined) {
+                const key = morphMatch[1];
+                if (/^\d+$/.test(key)) {
+                  singleIdx = Number(key);
+                } else {
+                  // `CreateFromMorphTargetSequence` style: resolve by name.
+                  const dict = (nodeObjects[nodeIdx] as any)?.morphTargetDictionary;
+                  const di = dict && typeof dict === 'object' ? dict[key] : undefined;
+                  singleIdx = typeof di === 'number' ? di : nc;
+                }
+              }
+              if (singleIdx >= nc) {
+                noteUnsupported(pt.trName, 'morph index out of range');
+                continue;
+              }
+              if (singleIdx >= 0 && valsRaw.length < nKeys) continue;
+              if (singleIdx < 0 && valsRaw.length < nKeys * nc) {
+                // Whole-array track over more targets than exported (e.g. > 16).
+                noteUnsupported(pt.trName, 'morph count mismatch');
+                continue;
+              }
+              let list = pendingMorphTracks.get(nodeIdx);
+              if (!list) {
+                list = [];
+                pendingMorphTracks.set(nodeIdx, list);
+              }
+              list.push({
+                singleIdx,
+                timesArr,
+                valsRaw,
+                isSmooth,
+                isStep: baseInterp === 'STEP',
+              });
+              continue;
+            }
+
+            // 3. Visibility (`BooleanKeyframeTrack` -> `KHR_node_visibility/visible` + portable scale-0 fallback)
+            if (propPath === 'visible') {
+              if (valsRaw.length < nKeys) continue;
+              const visArr = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) {
+                visArr[k] = valsRaw[k] ? 1 : 0;
+              }
+              const input = buildTimesAcc();
+              const output = addAccessor(visArr, 'SCALAR', 0, 5126, nKeys);
+              nodeExtensionsUsed.add('KHR_node_visibility');
+              nodeExtensionsUsed.add('KHR_animation_pointer');
+              if (nodes[nodeIdx]) {
+                nodes[nodeIdx].extensions = {
+                  ...(nodes[nodeIdx].extensions || {}),
+                  KHR_node_visibility: {visible: nodeObjects[nodeIdx]?.visible !== false},
+                };
+              }
+              const visPtr = `/nodes/${nodeIdx}/extensions/KHR_node_visibility/visible`;
+              pushClipChannel(
+                `ptr:${visPtr}`,
+                {input, interpolation: 'STEP', output},
+                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: visPtr}}},
+              );
+              if (visibilityScaleFallback && !scaleNodesInClip.has(nodeIdx)) {
+                const o = nodeObjects[nodeIdx];
+                const sx = finUsd(o?.scale?.x, 1),
+                  sy = finUsd(o?.scale?.y, 1),
+                  sz = finUsd(o?.scale?.z, 1);
+                const sArr = new Float32Array(nKeys * 3);
+                for (let k = 0; k < nKeys; k++) {
+                  const v = visArr[k]! >= 0.5 ? 1 : 0;
+                  sArr[k * 3] = sx * v;
+                  sArr[k * 3 + 1] = sy * v;
+                  sArr[k * 3 + 2] = sz * v;
+                }
+                const sOut = addAccessor(sArr, 'VEC3', 0, 5126, nKeys);
+                pushClipChannel(
+                  `${nodeIdx}:scale`,
+                  {input, interpolation: 'STEP', output: sOut},
+                  {node: nodeIdx, path: 'scale'},
+                );
+              }
+              continue;
+            }
+
+            // 4. Material pointer tracks (`material.color|opacity|emissive|emissiveIntensity|roughness|metalness`)
+            if (propPath.startsWith('material.')) {
+              const mProp = propPath.slice('material.'.length);
+              const nodeMeshIdx = nodes[nodeIdx]?.mesh;
+              const mIdx =
+                typeof nodeMeshIdx === 'number'
+                  ? meshes[nodeMeshIdx]?.primitives?.[0]?.material
+                  : undefined;
+              if (typeof mIdx !== 'number' || !materials[mIdx]) {
+                noteUnsupported(pt.trName, 'no material');
+                continue;
+              }
+              if (mProp === 'color' && valsRaw.length >= nKeys * 3) {
+                const cVals = new Float32Array(nKeys * 3);
+                for (let k = 0; k < nKeys * 3; k++) cVals[k] = finUsd(valsRaw[k], 1);
+                const rec = pendingBaseColorTracks.get(mIdx) ?? {};
+                rec.color = {timesArr, vals: cVals, isSmooth, isStep: baseInterp === 'STEP'};
+                pendingBaseColorTracks.set(mIdx, rec);
+                continue;
+              }
+              if (mProp === 'opacity' && valsRaw.length >= nKeys) {
+                const oVals = new Float32Array(nKeys);
+                for (let k = 0; k < nKeys; k++) oVals[k] = clampUsd(valsRaw[k], 0, 1, 1);
+                const rec = pendingBaseColorTracks.get(mIdx) ?? {};
+                rec.opacity = {timesArr, vals: oVals, isSmooth, isStep: baseInterp === 'STEP'};
+                pendingBaseColorTracks.set(mIdx, rec);
+                continue;
+              }
+              let pointer = '';
+              let outType: 'SCALAR' | 'VEC3' | 'VEC4' = 'SCALAR';
+              let valsArr: Float32Array | null = null;
+              if (mProp === 'emissive' && valsRaw.length >= nKeys * 3) {
+                pointer = `/materials/${mIdx}/emissiveFactor`;
+                outType = 'VEC3';
+                valsArr = new Float32Array(nKeys * 3);
+                for (let k = 0; k < nKeys * 3; k++) valsArr[k] = finUsd(valsRaw[k], 0);
+              } else if (mProp === 'emissiveIntensity' && valsRaw.length >= nKeys) {
+                pointer = `/materials/${mIdx}/extensions/KHR_materials_emissive_strength/emissiveStrength`;
+                outType = 'SCALAR';
+                valsArr = new Float32Array(nKeys);
+                for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
+                const matObj = materialObjects[mIdx] as any;
+                if (matObj?.emissive) {
+                  const er = Math.min(1, Math.max(0, finUsd(matObj.emissive.r, 0)));
+                  const eg = Math.min(1, Math.max(0, finUsd(matObj.emissive.g, 0)));
+                  const eb = Math.min(1, Math.max(0, finUsd(matObj.emissive.b, 0)));
+                  if (er > 0 || eg > 0 || eb > 0) {
+                    materials[mIdx].emissiveFactor = [er, eg, eb];
+                  } else if (materials[mIdx].emissiveTexture) {
+                    materials[mIdx].emissiveFactor = [1, 1, 1];
+                  }
+                } else if (materials[mIdx].emissiveTexture) {
+                  materials[mIdx].emissiveFactor = [1, 1, 1];
+                }
+                materials[mIdx].extensions = {
+                  ...(materials[mIdx].extensions || {}),
+                  KHR_materials_emissive_strength: {emissiveStrength: valsArr[0] ?? 1},
+                };
+                nodeExtensionsUsed.add('KHR_materials_emissive_strength');
+              } else if (mProp === 'roughness' && valsRaw.length >= nKeys) {
+                pointer = `/materials/${mIdx}/pbrMetallicRoughness/roughnessFactor`;
+                outType = 'SCALAR';
+                valsArr = new Float32Array(nKeys);
+                for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0.5);
+              } else if (mProp === 'metalness' && valsRaw.length >= nKeys) {
+                pointer = `/materials/${mIdx}/pbrMetallicRoughness/metallicFactor`;
+                outType = 'SCALAR';
+                valsArr = new Float32Array(nKeys);
+                for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0);
+              }
+              if (!pointer || !valsArr) {
+                noteUnsupported(pt.trName, 'unsupported');
+              }
+              if (pointer && valsArr) {
+                const comps = outType === 'VEC4' ? 4 : outType === 'VEC3' ? 3 : 1;
+                const packed = maybeCubic(valsArr, comps, false);
+                const input = buildTimesAcc();
+                const output = addAccessor(packed.arr, outType, 0, 5126, packed.count);
+                nodeExtensionsUsed.add('KHR_animation_pointer');
+                pushClipChannel(
+                  `ptr:${pointer}`,
+                  {input, interpolation: packed.interpolation, output},
+                  {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
+                );
+              }
+              continue;
+            }
+
+            // 5. Punctual light tracks (`intensity`, `color`)
+            if (propPath === 'intensity' || propPath === 'color') {
+              const lIdx = lightIndexByNodeObj.get(nodeObjects[nodeIdx]);
+              if (lIdx === undefined) {
+                noteUnsupported(pt.trName, 'not a light');
+                continue;
+              }
+              if (propPath === 'intensity' && valsRaw.length >= nKeys) {
+                const valsArr = new Float32Array(nKeys);
+                for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
+                const packed = maybeCubic(valsArr, 1, false);
+                const input = buildTimesAcc();
+                const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count);
+                const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/intensity`;
+                nodeExtensionsUsed.add('KHR_animation_pointer');
+                pushClipChannel(
+                  `ptr:${ptr}`,
+                  {input, interpolation: packed.interpolation, output},
+                  {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
+                );
+              } else if (propPath === 'color' && valsRaw.length >= nKeys * 3) {
+                const valsArr = new Float32Array(nKeys * 3);
+                for (let k = 0; k < nKeys * 3; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 1);
+                const packed = maybeCubic(valsArr, 3, false);
+                const input = buildTimesAcc();
+                const output = addAccessor(packed.arr, 'VEC3', 0, 5126, packed.count);
+                const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/color`;
+                nodeExtensionsUsed.add('KHR_animation_pointer');
+                pushClipChannel(
+                  `ptr:${ptr}`,
+                  {input, interpolation: packed.interpolation, output},
+                  {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
+                );
+              }
+              continue;
+            }
+            noteUnsupported(pt.trName, 'unsupported');
+          }
+
+          // Flush merged per-node morphTargetInfluences tracks (avoids ANIMATION_DUPLICATE_TARGETS)
+          for (const [nodeIdx, tracks] of pendingMorphTracks.entries()) {
+            const nc = nodeMorphCounts[nodeIdx] ?? 0;
+            if (nc <= 0) continue;
+            const restW = (meshes[nodes[nodeIdx]?.mesh]?.weights as number[] | undefined) || [];
+            const timeSet = new Set<number>();
+            let anySmooth = false;
+            let allStep = true;
+            for (const mt of tracks) {
+              for (let k = 0; k < mt.timesArr.length; k++) timeSet.add(mt.timesArr[k]!);
+              if (mt.isSmooth) anySmooth = true;
+              if (!mt.isStep) allStep = false;
+            }
+            const mergedTimes = sortedUniqueF32Times(timeSet);
+            if (mergedTimes.length < 2) continue;
+            const mergedVals = new Float32Array(mergedTimes.length * nc);
+            for (let k = 0; k < mergedTimes.length; k++) {
+              for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = finUsd(restW[w], 0);
+            }
+            for (const mt of tracks) {
+              if (mt.singleIdx >= 0) {
+                const src1 = new Float32Array(mt.timesArr.length);
+                for (let k = 0; k < mt.timesArr.length; k++) src1[k] = finUsd(mt.valsRaw[k], 0);
+                for (let k = 0; k < mergedTimes.length; k++) {
+                  const ev = evalLinearTrack(mt.timesArr, src1, 1, mergedTimes[k]!, mt.isStep);
+                  mergedVals[k * nc + mt.singleIdx] = ev[0]!;
+                }
+              } else {
+                const srcN = new Float32Array(mt.timesArr.length * nc);
+                for (let k = 0; k < srcN.length; k++) srcN[k] = finUsd(mt.valsRaw[k], 0);
+                for (let k = 0; k < mergedTimes.length; k++) {
+                  const ev = evalLinearTrack(mt.timesArr, srcN, nc, mergedTimes[k]!, mt.isStep);
+                  for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = ev[w]!;
+                }
+              }
+            }
+            let packed: {arr: Float32Array; interpolation: string; count: number};
+            if (anySmooth) {
+              const srcs = tracks.map((mt) => {
+                const width = mt.singleIdx >= 0 ? 1 : nc;
+                const vals = new Float32Array(mt.timesArr.length * width);
+                for (let k = 0; k < vals.length; k++) vals[k] = finUsd(mt.valsRaw[k], 0);
+                const mode: 'STEP' | 'LINEAR' | 'SMOOTH' = mt.isSmooth ? 'SMOOTH' : mt.isStep ? 'STEP' : 'LINEAR';
+                return {mt, width, vals, mode};
+              });
+              const arr = packMergedCubic(mergedTimes, nc, (t, side) => {
+                const v = new Array<number>(nc);
+                const d = new Array<number>(nc).fill(0);
+                for (let w = 0; w < nc; w++) v[w] = finUsd(restW[w], 0);
+                for (const src of srcs) {
+                  const r = trackVD(src.mt.timesArr, src.vals, src.width, src.mode, t, side);
+                  if (src.mt.singleIdx >= 0) {
+                    v[src.mt.singleIdx] = r.v[0]!;
+                    d[src.mt.singleIdx] = r.d[0]!;
+                  } else {
+                    for (let w = 0; w < nc; w++) {
+                      v[w] = r.v[w]!;
+                      d[w] = r.d[w]!;
+                    }
+                  }
+                }
+                return {v, d};
+              });
+              packed = {arr, interpolation: 'CUBICSPLINE', count: mergedTimes.length * 3};
+            } else {
+              packed = packMaybeCubic(mergedTimes, mergedVals, nc, false, false, allStep ? 'STEP' : 'LINEAR');
+            }
+            const input = addAccessor(
+              mergedTimes,
+              'SCALAR',
+              0,
+              5126,
+              mergedTimes.length,
+              [mergedTimes[0]!],
+              [mergedTimes[mergedTimes.length - 1]!],
+            );
+            const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count * nc);
+            pushClipChannel(
+              `${nodeIdx}:weights`,
+              {input, interpolation: packed.interpolation, output},
+              {node: nodeIdx, path: 'weights'},
+            );
+          }
+
+          // Flush merged per-material color + opacity tracks into a single baseColorFactor channel
+          for (const [mIdx, rec] of pendingBaseColorTracks.entries()) {
+            const pbr = materials[mIdx]?.pbrMetallicRoughness || {};
+            const baseBcf: number[] = Array.isArray(pbr.baseColorFactor)
+              ? pbr.baseColorFactor
+              : [1, 1, 1, 1];
+            const timeSet = new Set<number>();
+            if (rec.color) for (let k = 0; k < rec.color.timesArr.length; k++) timeSet.add(rec.color.timesArr[k]!);
+            if (rec.opacity) for (let k = 0; k < rec.opacity.timesArr.length; k++) timeSet.add(rec.opacity.timesArr[k]!);
+            const mergedTimes = sortedUniqueF32Times(timeSet);
+            if (mergedTimes.length < 2) continue;
+            const valsArr = new Float32Array(mergedTimes.length * 4);
+            let minA = 1;
+            for (let k = 0; k < mergedTimes.length; k++) {
+              const tm = mergedTimes[k]!;
+              const rgb = rec.color
+                ? evalLinearTrack(rec.color.timesArr, rec.color.vals, 3, tm, rec.color.isStep)
+                : [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)];
+              const a = rec.opacity
+                ? evalLinearTrack(rec.opacity.timesArr, rec.opacity.vals, 1, tm, rec.opacity.isStep)[0]!
+                : finUsd(baseBcf[3], 1);
+              if (a < minA) minA = a;
+              valsArr[k * 4] = rgb[0]!;
+              valsArr[k * 4 + 1] = rgb[1]!;
+              valsArr[k * 4 + 2] = rgb[2]!;
+              valsArr[k * 4 + 3] = a;
+            }
+            if (minA < 0.999 && materials[mIdx]) materials[mIdx].alphaMode = 'BLEND';
+            const anySmooth = Boolean(rec.color?.isSmooth || rec.opacity?.isSmooth);
+            const allStep =
+              (!rec.color || rec.color.isStep) && (!rec.opacity || rec.opacity.isStep);
+            const modeOf = (r: {isSmooth: boolean; isStep: boolean}): 'STEP' | 'LINEAR' | 'SMOOTH' =>
+              r.isSmooth ? 'SMOOTH' : r.isStep ? 'STEP' : 'LINEAR';
+            const packed: {arr: Float32Array; interpolation: string; count: number} = anySmooth
+              ? {
+                  arr: packMergedCubic(mergedTimes, 4, (t, side) => {
+                    const c = rec.color
+                      ? trackVD(rec.color.timesArr, rec.color.vals, 3, modeOf(rec.color), t, side)
+                      : {
+                          v: [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)],
+                          d: [0, 0, 0],
+                        };
+                    const o = rec.opacity
+                      ? trackVD(rec.opacity.timesArr, rec.opacity.vals, 1, modeOf(rec.opacity), t, side)
+                      : {v: [finUsd(baseBcf[3], 1)], d: [0]};
+                    return {v: [c.v[0]!, c.v[1]!, c.v[2]!, o.v[0]!], d: [c.d[0]!, c.d[1]!, c.d[2]!, o.d[0]!]};
+                  }),
+                  interpolation: 'CUBICSPLINE',
+                  count: mergedTimes.length * 3,
+                }
+              : packMaybeCubic(mergedTimes, valsArr, 4, false, false, allStep ? 'STEP' : 'LINEAR');
+            const input = addAccessor(
+              mergedTimes,
+              'SCALAR',
+              0,
+              5126,
+              mergedTimes.length,
+              [mergedTimes[0]!],
+              [mergedTimes[mergedTimes.length - 1]!],
+            );
+            const output = addAccessor(packed.arr, 'VEC4', 0, 5126, packed.count);
+            const pointer = `/materials/${mIdx}/pbrMetallicRoughness/baseColorFactor`;
+            nodeExtensionsUsed.add('KHR_animation_pointer');
+            pushClipChannel(
+              `ptr:${pointer}`,
+              {input, interpolation: packed.interpolation, output},
+              {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
+            );
+          }
         }
         if (unsupportedTracks.length > 0) {
           pushClipDiag(`Clip '${clipLabel}': dropped tracks: ${unsupportedTracks.join('; ')}.`);
@@ -9699,7 +9769,6 @@ export function generateUSDAFromMeshes(
   };
   let rootAnchorPlane: string | null = null;
   let hasAnyMorphTargets = false;
-  let hasUnskinnedMorphTargets = false;
   let allSkins: USDASkinData[] = [];
   const skinBlendAnimByIdx = new Map<
     number,
@@ -9715,9 +9784,7 @@ export function generateUSDAFromMeshes(
     const m = scanStack.pop()!;
     if (m.morphTargets && m.morphTargets.length > 0) {
       hasAnyMorphTargets = true;
-      if (m.skinIndex === undefined) {
-        hasUnskinnedMorphTargets = true;
-      } else if (!skinBlendAnimByIdx.has(m.skinIndex)) {
+      if (m.skinIndex !== undefined && !skinBlendAnimByIdx.has(m.skinIndex)) {
         const shapeNames = m.morphTargets.map((mt, idx) =>
           sanitizeUsdIdentifier(mt.name, `Morph_${idx}`),
         );
@@ -9846,9 +9913,9 @@ export function generateUSDAFromMeshes(
 uniform matrix4d[] bindTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
 uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
 `;
-  if (hasUnskinnedMorphTargets) {
-    skeletonDefs += `def Skeleton "MorphSkeleton"\n{\n${identSkel}}\n`;
-  }
+  // Shared identity skeleton for unanimated, zero-weight morph meshes; only
+  // emitted (at MORPH_SKEL_PLACEHOLDER) if some mesh actually binds it.
+  let sharedMorphSkelUsed = false;
   const formatSkinAnimChannels = (sk: USDASkinData): string => {
     if (!sk.anim || sk.anim.times.length === 0) return '';
     const jointsList = sk.joints.map((j) => `"${j}"`).join(', ');
@@ -10390,6 +10457,7 @@ interpolation = "vertex"
             );
           }
         }
+        if (skelName === 'MorphSkeleton') sharedMorphSkelUsed = true;
         body += `rel skel:skeleton = </Root/${skelName}>\n`;
       }
       body += `uniform token[] skel:blendShapes = [${shapeTokens}]\n`;
@@ -10592,7 +10660,12 @@ interpolation = "vertex"
       }
     }
   }
-  usda = usdaChunks.join('').replace(MORPH_SKEL_PLACEHOLDER, () => morphSkelDefs.join(''));
+  usda = usdaChunks.join('').replace(
+    MORPH_SKEL_PLACEHOLDER,
+    () =>
+      (sharedMorphSkelUsed ? `def Skeleton "MorphSkeleton"\n{\n${identSkel}}\n` : '') +
+      morphSkelDefs.join(''),
+  );
 
   usda += `}
 `;

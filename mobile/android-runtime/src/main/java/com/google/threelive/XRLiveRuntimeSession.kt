@@ -4167,6 +4167,13 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val ptrPlayer = KhrAnimationPointerPlayer.fromGlb(glb)
       if (ptrPlayer != null) {
         session.pointerAnimPlayer = ptrPlayer
+        for (w in ptrPlayer.warnings) {
+          try {
+            android.util.Log.w("XRLiveRuntimeSession", w)
+          } catch (_: Throwable) {
+            // Host JVM unit tests use stubbed android.util.Log.
+          }
+        }
         if (ptrPlayer.maxDuration > session.animationDuration) {
           session.setAnimationDuration(ptrPlayer.maxDuration)
         }

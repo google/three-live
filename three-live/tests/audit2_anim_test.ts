@@ -408,15 +408,30 @@ function channelFor(gltf: any, animIdx: number, pred: (c: any) => boolean): any 
     const s3 = s2 * s;
     return (2 * s3 - 3 * s2 + 1) * v0 + td * (s3 - 2 * s2 + s) * b0 + (-2 * s3 + 3 * s2) * v1 + td * (s3 - s2) * a1;
   };
+  // Review ANIM-R-3: continuous render-loop playback (first update(0)); from
+  // the second iteration on, Three.js uses WrapAround endings at both ends.
+  const probe = box.clone();
+  const mixer = new THREE.AnimationMixer(probe);
+  const action = mixer.clipAction(clip).play();
+  mixer.update(0);
   let maxErr = 0;
-  for (let t = 0; t < 3.96; t += 0.05) {
-    const probe = box.clone();
-    const mixer = new THREE.AnimationMixer(probe);
-    mixer.clipAction(clip).play();
-    mixer.update(t);
-    maxErr = Math.max(maxErr, Math.abs(probe.position.x - hermite(t)));
+  let firstLoopErr = 0;
+  for (let step = 1; step <= 240; step++) {
+    mixer.update(0.05);
+    const elapsed = step * 0.05;
+    const err = Math.abs(probe.position.x - hermite(action.time));
+    if (elapsed > 4.001) maxErr = Math.max(maxErr, err);
+    else firstLoopErr = Math.max(firstLoopErr, err);
   }
-  assert(maxErr < 1e-4, `CUBICSPLINE matches Three.js CubicInterpolant under AnimationMixer (max err ${maxErr.toExponential(2)})`);
+  assert(maxErr < 1e-4, `CUBICSPLINE matches Three.js steady-state loops 2-3 under AnimationMixer (max err ${maxErr.toExponential(2)})`);
+  assert(firstLoopErr > 1e-3, `First Three.js iteration differs (history-dependent start ending, err ${firstLoopErr.toFixed(3)})`);
+  resetCompilerState();
+  const diags: any[] = [];
+  sceneToGLB(scene as any, {diagnosticsOut: diags});
+  assert(
+    diags.some((d) => d.code === 'TL114' && /Ease/.test(d.message) && /first iteration/.test(d.message)),
+    'First-iteration cubic ending difference emits TL114',
+  );
 }
 
 // ANIM-13: animate() exceptions are reported.
@@ -580,6 +595,7 @@ function channelFor(gltf: any, animIdx: number, pred: (c: any) => boolean): any 
   assert(srcCount >= 1 && srcOk, `Every skel:animationSource is authored on a Skeleton prim (${srcCount})`);
   assert(/def Skeleton "Blob_MorphSkel"/.test(usda) && /rel skel:skeleton = <\/Root\/Blob_MorphSkel>/.test(usda), 'Morph mesh binds its own animated Skeleton');
   assert(/def Skeleton "Blob_MorphSkel"[\s\S]*def SkelAnimation "MorphAnim"[\s\S]*blendShapeWeights\.timeSamples/.test(usda), 'SkelAnimation lives under the per-mesh Skeleton');
+  assert(!/def Skeleton "MorphSkeleton"/.test(usda), 'Review ANIM-R-7: unused shared MorphSkeleton is not emitted');
 }
 
 // ANIM-16: USD skeleton follows an animated non-joint ancestor (moving character group).
@@ -674,6 +690,126 @@ function channelFor(gltf: any, animIdx: number, pred: (c: any) => boolean): any 
   }
 }
 
+
+// Review ANIM-R-1: cloned rigs sharing ONE clip on N mixers animate every rig.
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  const clip = new THREE.AnimationClip('Wave', 1, [
+    new THREE.VectorKeyframeTrack('Arm.position', [0, 1], [0, 0, 0, 1, 0, 0]),
+  ]);
+  const armNodes: string[] = [];
+  for (let r = 0; r < 2; r++) {
+    const rig = new THREE.Group();
+    rig.name = `Rig${r}`;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    arm.name = 'Arm';
+    rig.add(arm);
+    scene.add(rig);
+    armNodes.push(arm.name);
+    new THREE.AnimationMixer(rig).clipAction(clip).play();
+  }
+  const diags: any[] = [];
+  const {gltf} = parseGLB(sceneToGLB(scene as any, {diagnosticsOut: diags}));
+  const armIdx = gltf.nodes.map((n: any, i: number) => (n.name === 'Arm' ? i : -1)).filter((i: number) => i >= 0);
+  const anims = gltf.animations ?? [];
+  assert(anims.length === 1, `Shared clip exports one glTF animation (got ${anims.length})`);
+  const tgt = (anims[0]?.channels ?? []).map((c: any) => c.target.node).sort();
+  assert(
+    tgt.length === 2 && tgt[0] === armIdx[0] && tgt[1] === armIdx[1],
+    `Shared clip drives both rigs' Arm nodes (targets ${tgt.join(',')}, arms ${armIdx.join(',')})`,
+  );
+}
+
+// Review ANIM-R-2: a scene.animations clip that a mixer also plays keeps its action state.
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  box.name = 'Shared';
+  scene.add(box);
+  const box2 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  box2.name = 'Adder';
+  scene.add(box2);
+  const clip = new THREE.AnimationClip('Dual', 1, [
+    new THREE.VectorKeyframeTrack('Shared.position', [0, 1], [0, 0, 0, 1, 0, 0]),
+  ]);
+  const addClip = new THREE.AnimationClip('DualAdd', 1, [
+    new THREE.VectorKeyframeTrack('Adder.position', [0, 1], [0, 0, 0, 1, 0, 0]),
+  ]);
+  scene.animations = [clip, addClip];
+  const mixer = new THREE.AnimationMixer(scene);
+  const act = mixer.clipAction(clip);
+  act.timeScale = 2;
+  act.setLoop(THREE.LoopOnce, 1);
+  act.play();
+  const add = mixer.clipAction(addClip);
+  add.blendMode = THREE.AdditiveAnimationBlendMode;
+  add.play();
+  const diags: any[] = [];
+  const {gltf, bin} = parseGLB(sceneToGLB(scene as any, {diagnosticsOut: diags}));
+  const names = (gltf.animations ?? []).map((an: any) => an.name);
+  const di = names.indexOf('Dual');
+  assert(di >= 0, 'Mixer-played scene.animations clip exported');
+  if (di >= 0) {
+    const t = readF32(gltf, bin, gltf.animations[di].samplers[0].input);
+    assert(Math.abs(t[t.length - 1]! - 0.5) < 1e-6, `Mixer timeScale=2 applies to scene.animations clip (end ${t[t.length - 1]})`);
+  }
+  assert(diags.some((d) => d.code === 'TL114' && /'Dual'/.test(d.message) && /LoopOnce/.test(d.message)), 'LoopOnce on scene.animations clip emits TL114');
+  assert(!names.includes('DualAdd'), 'Additive mixer action on a scene.animations clip is not exported as absolute');
+}
+
+// Review ANIM-R-6: single-key and all-negative-time tracks export as constant 2-key tracks.
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  const a = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  a.name = 'One';
+  scene.add(a);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  b.name = 'Neg';
+  scene.add(b);
+  scene.animations = [
+    new THREE.AnimationClip('Const', 2, [
+      new THREE.VectorKeyframeTrack('One.position', [0.5], [2, 0, 0]),
+      new THREE.VectorKeyframeTrack('Neg.position', [-1, -0.5], [0, 0, 0, 0, 3, 0]),
+    ]),
+  ];
+  const diags: any[] = [];
+  const {gltf, bin} = parseGLB(sceneToGLB(scene as any, {diagnosticsOut: diags}));
+  const ia = gltf.nodes.findIndex((n: any) => n.name === 'One');
+  const ib = gltf.nodes.findIndex((n: any) => n.name === 'Neg');
+  const ca = channelFor(gltf, 0, (c: any) => c.target.node === ia && c.target.path === 'translation');
+  const cb = channelFor(gltf, 0, (c: any) => c.target.node === ib && c.target.path === 'translation');
+  assert(Boolean(ca) && Boolean(cb), 'Single-key and all-negative tracks are exported');
+  if (ca && cb) {
+    const ta = readF32(gltf, bin, ca.samp.input);
+    const va = readF32(gltf, bin, ca.samp.output);
+    assert(ta.length === 2 && ta[0] === 0.5 && ta[1] === 2 && va[0] === 2 && va[3] === 2, `Single key holds constant to the clip end (${Array.from(ta)} / ${Array.from(va)})`);
+    const vb = readF32(gltf, bin, cb.samp.output);
+    assert(vb[1] === 3 && vb[4] === 3, `All-negative track holds the last key value (${Array.from(vb)})`);
+  }
+  assert(!diags.some((d) => d.code === 'TL114' && /Const/.test(d.message)), 'No TL114 for losslessly exported constant tracks');
+}
+
+// Review ANIM-R-7: the shared MorphSkeleton is only emitted when a mesh binds it.
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const n = geo.attributes.position.count;
+  geo.morphAttributes.position = [new THREE.BufferAttribute(new Float32Array(n * 3).fill(0.2), 3)];
+  geo.morphTargetsRelative = true;
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+  mesh.name = 'Idle';
+  mesh.updateMorphTargets();
+  scene.add(mesh);
+  const usda = generateUSDA(sceneToGLB(scene as any));
+  assert(
+    /def Skeleton "MorphSkeleton"/.test(usda) && /rel skel:skeleton = <\/Root\/MorphSkeleton>/.test(usda),
+    'Unanimated zero-weight morph mesh binds the shared MorphSkeleton',
+  );
+}
 
 console.log(`Audit-2 animation tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

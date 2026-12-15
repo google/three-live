@@ -113,4 +113,49 @@ final class KhrAnimationPointerPlayerTests: XCTestCase {
     let usdz = try await ThreeCompiler.compileUSDZ(script)
     XCTAssertGreaterThan(usdz.count, 100)
   }
+
+  func testWarnsWhenMorphWeightsExceedSixteenTargets() throws {
+    let targetCount = 17
+    // BIN: times [0, 1], then 2 keys x 17 weights (key 1 ramps weight k to k / 16).
+    var floats: [Float] = [0, 1]
+    floats += [Float](repeating: 0, count: targetCount)
+    floats += (0..<targetCount).map { Float($0) / 16 }
+    let bin = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+    let weightCount = 2 * targetCount
+    let targets: [Any] = (0..<targetCount).map { _ in ["POSITION": 0] as [String: Any] }
+    let primitive: [String: Any] = ["attributes": ["POSITION": 0], "targets": targets]
+    let mesh: [String: Any] = ["name": "ManyMorphs", "primitives": [primitive]]
+    let node: [String: Any] = ["name": "ManyMorphs", "mesh": 0]
+    let bufferViews: [[String: Any]] = [
+      ["buffer": 0, "byteOffset": 0, "byteLength": 8],
+      ["buffer": 0, "byteOffset": 8, "byteLength": weightCount * 4],
+    ]
+    let timesAcc: [String: Any] = [
+      "bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR",
+    ]
+    let weightsAcc: [String: Any] = [
+      "bufferView": 1, "componentType": 5126, "count": weightCount, "type": "SCALAR",
+    ]
+    let sampler: [String: Any] = ["input": 0, "interpolation": "LINEAR", "output": 1]
+    let channelTarget: [String: Any] = ["node": 0, "path": "weights"]
+    let channel: [String: Any] = ["sampler": 0, "target": channelTarget]
+    let animation: [String: Any] = ["name": "Morphs", "samplers": [sampler], "channels": [channel]]
+    var root: [String: Any] = [:]
+    root["asset"] = ["version": "2.0"]
+    root["nodes"] = [node]
+    root["meshes"] = [mesh]
+    root["buffers"] = [["byteLength": floats.count * 4] as [String: Any]]
+    root["bufferViews"] = bufferViews
+    root["accessors"] = [timesAcc, weightsAcc]
+    root["animations"] = [animation]
+    let player = try XCTUnwrap(KhrAnimationPointerPlayer.fromGLTF(root: root, bin: bin))
+    XCTAssertEqual(player.warnings.count, 1)
+    XCTAssertTrue(player.warnings.first?.hasPrefix("TL114") ?? false)
+    XCTAssertTrue(player.warnings.first?.contains("17 morph targets") ?? false)
+    let ch = try XCTUnwrap(player.clips.first?.channels.first)
+    XCTAssertEqual(ch.components, KhrAnimationPointerPlayer.maxMorphWeights)
+    var out = [Float](repeating: 0, count: KhrAnimationPointerPlayer.maxMorphWeights)
+    KhrAnimationPointerPlayer.evaluateChannel(ch, at: 1, into: &out)
+    XCTAssertEqual(out[15], 15.0 / 16.0, accuracy: 1e-5)
+  }
 }
