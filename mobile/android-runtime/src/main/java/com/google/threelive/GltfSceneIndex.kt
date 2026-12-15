@@ -44,6 +44,7 @@ class GltfPunctualLight(
   val innerConeAngle: Float,
   val outerConeAngle: Float,
   val shadow: GltfShadowSpec?,
+  val lightIndex: Int = -1,
 )
 
 /**
@@ -420,6 +421,7 @@ class GltfSceneIndex(gltfJson: String) {
             innerConeAngle = innerCone,
             outerConeAngle = outerCone,
             shadow = parseShadowSpec(shObj),
+            lightIndex = lIdx,
           )
         )
       }

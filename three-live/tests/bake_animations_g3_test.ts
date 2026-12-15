@@ -72,7 +72,10 @@ test('ThreeEngine.compileToGLB bakes animate(t) by default identically to Web sc
 
   const webTimeAcc = webParsed!.gltf.accessors[webAnims[0].samplers[0].input];
   const natTimeAcc = nativeParsed!.gltf.accessors[nativeAnims[0].samplers[0].input];
-  assert.strictEqual(natTimeAcc.count, 31, '2.0s @ 15fps => 31 keyframes');
+  assert.ok(
+    natTimeAcc.count >= 2 && natTimeAcc.count <= 31,
+    `decimated 2.0s @ 15fps keyframes in [2, 31], got ${natTimeAcc.count}`,
+  );
   assert.strictEqual(natTimeAcc.count, webTimeAcc.count, 'keyframe count matches Web');
   assert.ok(Math.abs(natTimeAcc.max[0] - 2.0) < 1e-4, `expected duration 2.0, got ${natTimeAcc.max[0]}`);
 });
@@ -124,7 +127,10 @@ test('MAX_BAKE_STEPS = 300 clamps excessive duration * fps and emits TL114 warni
   const anim = parsed?.gltf?.animations?.[0];
   assert.ok(anim, 'clamped animation clip emitted');
   const timeAcc = parsed!.gltf.accessors[anim.samplers[0].input];
-  assert.strictEqual(timeAcc.count, 300, `expected clamped 300 steps, got ${timeAcc.count}`);
+  assert.ok(
+    timeAcc.count >= 2 && timeAcc.count <= 300,
+    `expected clamped <= 300 steps, got ${timeAcc.count}`,
+  );
   assert.ok(Math.abs(timeAcc.max[0] - 20.0) < 1e-4, 'duration preserved at 20.0s');
 
   const diags = getLastConversionDiagnostics();

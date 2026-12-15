@@ -44,6 +44,9 @@
     var materials: [(Int, XRMaterialState)] = []
     var events: [(String, String)] = []
     var animations: [AnimationRequest] = []
+    var lights: [(Int, SIMD3<Float>?, Float?)] = []
+    var morphWeights: [(Int, [Float])] = []
+    var textureOffsets: [(Int, SIMD2<Float>)] = []
 
     func nodeTransformChanged(_ nodeIndex: Int, transform: XRNodeTransform) {
       transforms.append((nodeIndex, transform))
@@ -71,6 +74,18 @@
 
     func animationEvaluate(index: Int?, name: String?, timeSec: Double) {
       animations.append(.evaluate(index: index, name: name, timeSec: timeSec))
+    }
+
+    func lightChanged(_ lightIndex: Int, color: SIMD3<Float>?, intensity: Float?) {
+      lights.append((lightIndex, color, intensity))
+    }
+
+    func morphWeightsChanged(_ nodeIndex: Int, weights: [Float]) {
+      morphWeights.append((nodeIndex, weights))
+    }
+
+    func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>) {
+      textureOffsets.append((materialIndex, offset))
     }
   }
 
@@ -116,6 +131,12 @@
     public var onGesture: ((XRHandGestureEvent) -> Void)?
     /// Called for every `event/send` with the event id and JSON payload.
     public var onInteractivityEvent: ((String, String) -> Void)?
+    /// Called when an animated `KHR_animation_pointer` punctual light changes color or intensity.
+    public var onLightChanged: ((Int, SIMD3<Float>?, Float?) -> Void)?
+    /// Called when a morphed node's target weights change (`weights` channel).
+    public var onMorphWeightsChanged: ((Int, [Float]) -> Void)?
+    /// Called when a material's `baseColorTexture` `KHR_texture_transform` UV offset changes.
+    public var onTextureOffsetChanged: ((Int, SIMD2<Float>) -> Void)?
     /// Overrides the default `animation/start` handling (play `root.availableAnimations`).
     public var onAnimationStart: ((Int?, String?) -> Void)?
     /// `animation-crossfade-duration` in milliseconds (default `"300"`): how long a newly started
@@ -1038,11 +1059,17 @@
       let materials = collector.materials
       let events = collector.events
       let animations = collector.animations
+      let lights = collector.lights
+      let morphWeights = collector.morphWeights
+      let textureOffsets = collector.textureOffsets
       collector.transforms.removeAll()
       collector.visibility.removeAll()
       collector.materials.removeAll()
       collector.events.removeAll()
       collector.animations.removeAll()
+      collector.lights.removeAll()
+      collector.morphWeights.removeAll()
+      collector.textureOffsets.removeAll()
 
       var changedNodes = Set<Int>()
       for (index, t) in transforms {
@@ -1066,6 +1093,15 @@
       }
       for (id, payload) in events {
         onInteractivityEvent?(id, payload)
+      }
+      for (lightIndex, color, intensity) in lights {
+        onLightChanged?(lightIndex, color, intensity)
+      }
+      for (nodeIndex, weights) in morphWeights {
+        onMorphWeightsChanged?(nodeIndex, weights)
+      }
+      for (materialIndex, offset) in textureOffsets {
+        onTextureOffsetChanged?(materialIndex, offset)
       }
       for request in animations {
         switch request {

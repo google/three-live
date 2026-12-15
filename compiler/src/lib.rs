@@ -1734,6 +1734,99 @@ mod html_lint {
                 follow_up.err()
             );
         }
+
+        #[test]
+        fn test_c2_morph_targets_pointer_animations_and_decimation() {
+            let script = r#"
+                const geo = new THREE.BoxGeometry(1, 1, 1);
+                const pos = geo.attributes.position;
+                const expanded = new Float32Array(pos.count * 3);
+                for (let i = 0; i < pos.count * 3; i++) expanded[i] = pos.array[i] * 2.0;
+                geo.morphAttributes.position = [new THREE.BufferAttribute(expanded, 3)];
+                const mat = new THREE.MeshStandardMaterial({
+                    color: 0xff0000,
+                    emissive: 0xff8000,
+                    emissiveIntensity: 0.0,
+                    roughness: 0.2,
+                });
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.name = 'MorphBox';
+                mesh.morphTargetInfluences = [0.0];
+                scene.add(mesh);
+                const light = new THREE.PointLight(0xffffff, 1.0);
+                light.name = 'PulseLight';
+                scene.add(light);
+                scene.userData.animationDuration = 2.0;
+                scene.userData.animationFps = 15;
+                function animate(t) {
+                    const u = t / 2.0;
+                    mesh.position.x = u * 4.0;
+                    mesh.morphTargetInfluences[0] = u;
+                    mesh.visible = t < 1.0;
+                    mat.opacity = 1.0 - 0.5 * u;
+                    mat.emissiveIntensity = 4.0 * u;
+                    light.intensity = 1.0 + 3.0 * u;
+                }
+            "#;
+            let glb = transcode_three_to_glb(script).expect("C2 script should compile to GLB");
+            let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + jlen]).expect("valid glTF JSON");
+
+            // Core morph targets & KHR_animation_pointer in extensionsUsed (never extensionsRequired)
+            assert_eq!(
+                gltf["meshes"][0]["primitives"][0]["targets"].as_array().map(|a| a.len()),
+                Some(1)
+            );
+            let used: Vec<&str> = gltf["extensionsUsed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert!(used.contains(&"KHR_animation_pointer"));
+            assert!(used.contains(&"KHR_node_visibility"));
+            assert!(
+                !gltf["extensionsRequired"]
+                    .as_array()
+                    .map(|a| a.iter().any(|v| v.as_str() == Some("KHR_animation_pointer")))
+                    .unwrap_or(false),
+                "KHR_animation_pointer must not be in extensionsRequired"
+            );
+
+            // Linear translation decimated from 31 frames down to 2 keyframes
+            let anim0 = &gltf["animations"][0];
+            let trans_ch = anim0["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["target"]["path"].as_str() == Some("translation"))
+                .expect("translation channel");
+            let samp_i = trans_ch["sampler"].as_u64().unwrap() as usize;
+            let in_acc = anim0["samplers"][samp_i]["input"].as_u64().unwrap() as usize;
+            assert_eq!(
+                gltf["accessors"][in_acc]["count"].as_u64(),
+                Some(2),
+                "31-step linear translation must decimate to 2 keyframes"
+            );
+
+            // Rust glb parser decodes morph_targets, Weights channel, and Pointer channels
+            let sg = crate::glb::read_glb(&glb).expect("glb parse succeeds");
+            assert_eq!(sg.meshes[0].morph_targets.len(), 1);
+            assert_eq!(sg.animations.len(), 1);
+            assert!(sg.animations[0]
+                .channels
+                .iter()
+                .any(|c| c.path == crate::scene::AnimationPath::Weights));
+            assert!(sg.animations[0]
+                .channels
+                .iter()
+                .any(|c| c.path == crate::scene::AnimationPath::Pointer));
+
+            // USDZ emits BlendShape + visibility.timeSamples
+            let usdz = transcode_three_to_usdz(script).expect("C2 script should compile to USDZ");
+            assert!(usdz.len() > 200 && &usdz[0..2] == b"PK");
+        }
     }
 }
 

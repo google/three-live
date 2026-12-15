@@ -162,8 +162,8 @@ for (const entry of manifest) {
     const L = 0.24;
     const exact = (theta: number) => R * Math.cos(theta) + Math.sqrt(L * L - (R * Math.sin(theta)) ** 2);
     const keys = bakedTranslation(glb, 'M2_PistonSlider');
-    // scene.userData.animationDuration = 2 s at animationFps = 24 -> 49 samples ending at t = 2.
-    assert(keys.length === 49 && near(keys[keys.length - 1].t, 2.0, 1e-5), `M2: bake honors scene animationDuration/animationFps (49 keys to t = 2 s, got ${keys.length})`);
+    // scene.userData.animationDuration = 2 s at animationFps = 24 -> up to 49 samples (RDP-decimated) ending at t = 2.
+    assert(keys.length >= 2 && keys.length <= 49 && near(keys[keys.length - 1].t, 2.0, 1e-5), `M2: bake honors scene animationDuration/animationFps (<= 49 keys to t = 2 s, got ${keys.length})`);
     const maxKeyErr = Math.max(...keys.map((k) => Math.abs(k.p[0] - exact(k.t * Math.PI))));
     assert(maxKeyErr < 1e-5, `M2: every baked slider keyframe matches x(theta) closed form (max err ${maxKeyErr.toExponential(2)} m)`);
     let maxMidErr = 0;
@@ -205,7 +205,7 @@ for (const entry of manifest) {
     const tote = box(byName('I2_MovingTote'));
     assert(near(tote.min.y, 0.82, 1e-6), 'I2: tote sits on the belt surface');
     const keys = bakedTranslation(glb, 'I2_MovingTote');
-    assert(keys.length > 2 && keys[keys.length - 1].p[0] > keys[0].p[0] + 2.5, 'I2: tote travels infeed -> outfeed without a backward wrap in the last keyframe');
+    assert(keys.length >= 2 && keys[keys.length - 1].p[0] > keys[0].p[0] + 2.5, 'I2: tote travels infeed -> outfeed without a backward wrap in the last keyframe');
     const conv = box(byName('I2_MainConveyor'));
     assert(keys.every((k) => k.p[0] - 0.21 >= conv.min.x - 1e-6 && k.p[0] + 0.21 <= conv.max.x + 1e-6), 'I2: tote stays on the conveyor for the whole loop');
     const gate = gNode('I2_GuardGate');

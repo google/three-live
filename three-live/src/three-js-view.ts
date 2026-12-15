@@ -23,6 +23,10 @@
 
 import type * as THREE from 'three';
 import {
+  KhrAnimationPointerPlayer,
+  parseKhrAnimationPointerClips,
+} from './khr-animation-pointer';
+import {
   ACESFilmicToneMapping as _T_ACESFilmicToneMapping,
   AgXToneMapping as _T_AgXToneMapping,
   AnimationAction as _T_AnimationAction,
@@ -958,6 +962,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
   private threeClips: THREE.AnimationClip[] = [];
+  private pointerAnimPlayer: KhrAnimationPointerPlayer | null = null;
+  private pointerAnimTimeSec = 0;
   private activeAction: THREE.AnimationAction | null = null;
   private clampedAnims = new Map<
     string,
@@ -1818,6 +1824,76 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
 
+          // KHR_animation_pointer runtime evaluator (material, visibility, light tracks)
+          this.pointerAnimPlayer = null;
+          this.pointerAnimTimeSec = 0;
+          if (Array.isArray(this.gltf?.animations) && this.gltf.animations.length > 0) {
+            const ptrClips = parseKhrAnimationPointerClips(
+              this.gltf,
+              glbData.bin,
+            );
+            if (ptrClips.length > 0) {
+              // tslint:disable-next-line:no-any
+              const matList: any[][] = Array.from(
+                {length: Array.isArray(this.gltf.materials) ? this.gltf.materials.length : 0},
+                () => [],
+              );
+              if (associations) {
+                associations.forEach((assoc: any, key: any) => {
+                  if (
+                    typeof assoc?.materials === 'number' &&
+                    assoc.materials >= 0 &&
+                    assoc.materials < matList.length &&
+                    key
+                  ) {
+                    matList[assoc.materials]!.push(key);
+                  }
+                });
+              }
+              // tslint:disable-next-line:no-any
+              const lightList: any[][] = [];
+              const rawNodes = Array.isArray(this.gltf.nodes) ? this.gltf.nodes : [];
+              for (let ni = 0; ni < rawNodes.length; ni++) {
+                const lIdx = rawNodes[ni]?.extensions?.KHR_lights_punctual?.light;
+                if (typeof lIdx === 'number' && lIdx >= 0) {
+                  const obj = this.nodeObjects[ni];
+                  if (obj) {
+                    const lightObj = (obj as any).isLight
+                      ? obj
+                      : obj.children?.find((c: any) => c?.isLight);
+                    if (lightObj) {
+                      if (!lightList[lIdx]) lightList[lIdx] = [];
+                      lightList[lIdx]!.push(lightObj);
+                    }
+                  }
+                }
+              }
+              this.pointerAnimPlayer = new KhrAnimationPointerPlayer(ptrClips, {
+                nodes: this.nodeObjects,
+                materials: matList,
+                lights: lightList,
+              });
+              // Populate duration if animation clip only contains pointer channels
+              for (let ci = 0; ci < ptrClips.length; ci++) {
+                const pc = ptrClips[ci]!;
+                const existing = this.animations.find((a) => a.name === pc.name);
+                if (existing) {
+                  if (pc.duration > existing.duration) existing.duration = pc.duration;
+                } else {
+                  this.animations.push({
+                    name: pc.name,
+                    duration: pc.duration,
+                    channels: [],
+                  });
+                }
+              }
+              if (this.autoplay) {
+                this.playingAnimation = true;
+                this.pointerAnimPlayer.apply(0, this.animationName);
+              }
+            }
+          }
+
           // Variants & scene-graph materials (keep unused variant materials lazy).
           // tslint:disable-next-line:no-any
           this.gltfParser = (gltfResult as any).parser ?? null;
@@ -2056,6 +2132,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.extraUrls = [];
     this.boundsAndShadowDirty = false;
     this.nodeObjects = [];
+    this.pointerAnimPlayer = null;
+    this.pointerAnimTimeSec = 0;
     this.syncOrder = [];
     this.lastNodeWorldMatrices = [];
     this.meshes = [];
@@ -2813,8 +2891,25 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!this.playingAnimation && extraRunning) this.playingAnimation = true;
       else if (!this.mixer && !extraRunning && extras.some((e) => Boolean(e.ac))) this.playingAnimation = false;
       this.animationCurrentTimeSec = this.getCurrentTime();
+      if (this.pointerAnimPlayer) {
+        const activeName =
+          this.activeAction?.getClip?.()?.name ?? this.animationName;
+        this.pointerAnimPlayer.apply(this.animationCurrentTimeSec, activeName);
+      }
       this.syncWorldMatrices();
       this.invalidateShadowMap();
+      this.opts?.onAnimationFrame?.();
+    } else if (this.pointerAnimPlayer && this.playingAnimation) {
+      this.pointerAnimTimeSec += dt * this.animationTimeScale;
+      const clip = this.pointerAnimPlayer.getClip(this.animationName);
+      if (clip && clip.duration > 1e-6) {
+        this.pointerAnimTimeSec =
+          ((this.pointerAnimTimeSec % clip.duration) + clip.duration) %
+          clip.duration;
+      }
+      this.animationCurrentTimeSec = this.pointerAnimTimeSec;
+      this.pointerAnimPlayer.apply(this.pointerAnimTimeSec, this.animationName);
+      this.requestRender();
       this.opts?.onAnimationFrame?.();
     }
     if (this.stepClampedAnimations(dt)) {
@@ -5025,6 +5120,14 @@ export class ThreeJsView implements WebSceneRenderer {
     if ((targetIdx === null || (hasP && targetIdx === 0)) && this.mixer && this.threeClips.length) {
       const act = run(this.mixer, this.threeClips, name, this.activeAction, true);
       if (act && !stopZero) started = true;
+    } else if (
+      (targetIdx === null || (hasP && targetIdx === 0)) &&
+      this.pointerAnimPlayer &&
+      !stopZero
+    ) {
+      if (name) this.animationName = name;
+      this.pointerAnimPlayer.apply(this.pointerAnimTimeSec, name ?? this.animationName, true);
+      started = true;
     }
     const extras = vPr5(this).em;
     for (let i = 0; i < extras.length; i++) {
@@ -5615,7 +5718,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setAutoplay(enabled: boolean): void {
     this.autoplay = enabled;
-    if (enabled && this.hasAnyMixer()) {
+    if (enabled && (this.hasAnyMixer() || Boolean(this.pointerAnimPlayer))) {
       this.playAnimation(this.animationName ?? undefined);
     } else if (!enabled) {
       this.pauseAnimation();
@@ -5667,6 +5770,14 @@ export class ThreeJsView implements WebSceneRenderer {
     for (const em of vPr5(this).em) {
       em.ac = scrub(em.mx, em.cl, em.ac, em.an);
     }
+    if (this.pointerAnimPlayer) {
+      this.pointerAnimTimeSec = clamped;
+      const activeName =
+        this.activeAction?.getClip?.()?.name ?? this.animationName;
+      if (this.pointerAnimPlayer.apply(clamped, activeName, false)) {
+        updated = true;
+      }
+    }
     if (!updated) return;
     this.syncWorldMatrices();
     this.invalidateShadowMap();
@@ -5705,6 +5816,14 @@ export class ThreeJsView implements WebSceneRenderer {
     };
     check(this.activeAction?.getClip?.() ?? this.threeClips[0]);
     for (const em of vPr5(this).em) check(em.ac?.getClip?.() ?? em.cl[0]);
+    if (this.pointerAnimPlayer) {
+      const pc = this.pointerAnimPlayer.getClip(
+        this.activeAction?.getClip?.()?.name ?? this.animationName,
+      );
+      if (pc && Number.isFinite(pc.duration) && pc.duration > maxDur) {
+        maxDur = pc.duration;
+      }
+    }
     return maxDur;
   }
 

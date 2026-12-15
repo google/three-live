@@ -324,6 +324,12 @@ public protocol XRLiveRuntimeSessionDelegate: AnyObject {
   func animationStop()
   /// The active `KHR_materials_variants` variant changed (`nil` when reset to default).
   func variantChanged(_ variantName: String?)
+  /// A punctual light's animated `color` or `intensity` changed (`KHR_animation_pointer`).
+  func lightChanged(_ lightIndex: Int, color: SIMD3<Float>?, intensity: Float?)
+  /// A morphed node's target weights changed (`weights` channel).
+  func morphWeightsChanged(_ nodeIndex: Int, weights: [Float])
+  /// A material's `baseColorTexture` `KHR_texture_transform` offset changed (`KHR_animation_pointer`).
+  func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>)
 }
 
 extension XRLiveRuntimeSessionDelegate {
@@ -335,6 +341,9 @@ extension XRLiveRuntimeSessionDelegate {
   public func animationEvaluate(index: Int?, name: String?, timeSec: Double) {}
   public func animationStop() {}
   public func variantChanged(_ variantName: String?) {}
+  public func lightChanged(_ lightIndex: Int, color: SIMD3<Float>?, intensity: Float?) {}
+  public func morphWeightsChanged(_ nodeIndex: Int, weights: [Float]) {}
+  public func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>) {}
 }
 
 /// Live clamped forward/reverse animation state driven by `toggleAnimation` / `animation/start(clamp: true)`.
@@ -639,6 +648,12 @@ public final class XRLiveRuntimeSession {
   public convenience init?(glbData: Data) {
     guard let root = XRLiveGLB.jsonRoot(fromGLB: glbData) else { return nil }
     self.init(gltf: root)
+    if let player = KhrAnimationPointerPlayer.fromGLB(glbData) {
+      self.pointerAnimPlayer = player
+      if player.maxDuration > self.animationDuration {
+        self.setAnimationDuration(player.maxDuration)
+      }
+    }
   }
 
   /// Creates a session from glTF JSON bytes, or `nil` when the JSON is malformed.
@@ -1262,6 +1277,73 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationCurrentTime: Double = 0.0
   public private(set) var animationDuration: Double = 0.0
   public private(set) var animationTimeScale: Double = 1.0
+  /// Optional `KHR_animation_pointer` & morph `weights` player attached by `init(glbData:)`.
+  public internal(set) var pointerAnimPlayer: KhrAnimationPointerPlayer? = nil
+  private var pointerEmissiveBaseByMat: [Int: SIMD3<Double>] = [:]
+  private var pointerEmissiveStrengthByMat: [Int: Double] = [:]
+  private lazy var pointerAnimSink: KhrAnimationPointerPlayer.Sink = {
+    var sink = KhrAnimationPointerPlayer.Sink()
+    sink.setNodeVisibility = { [weak self] nodeIdx, vis in
+      guard let self = self, nodeIdx >= 0, nodeIdx < self.nodes.count else { return }
+      if self.nodes[nodeIdx].visible != vis {
+        self.setVisible(nodeIdx, vis)
+      }
+    }
+    sink.setMaterialBaseColor = { [weak self] matIdx, rgba in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count, rgba.count >= 4 else { return }
+      self.materials[matIdx].baseColor = SIMD4<Double>(
+        Self.clamp01(Double(rgba[0])), Self.clamp01(Double(rgba[1])),
+        Self.clamp01(Double(rgba[2])), Self.clamp01(Double(rgba[3])))
+      self.dirtyMaterials.insert(matIdx)
+    }
+    sink.setMaterialRoughness = { [weak self] matIdx, r in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count else { return }
+      self.materials[matIdx].roughness = Self.clamp01(Double(r))
+      self.dirtyMaterials.insert(matIdx)
+    }
+    sink.setMaterialMetallic = { [weak self] matIdx, m in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count else { return }
+      self.materials[matIdx].metallic = Self.clamp01(Double(m))
+      self.dirtyMaterials.insert(matIdx)
+    }
+    sink.setMaterialEmissive = { [weak self] matIdx, rgb in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count, rgb.count >= 3 else { return }
+      let base = SIMD3<Double>(max(0, Double(rgb[0])), max(0, Double(rgb[1])), max(0, Double(rgb[2])))
+      self.pointerEmissiveBaseByMat[matIdx] = base
+      let s = self.pointerEmissiveStrengthByMat[matIdx] ?? 1.0
+      self.materials[matIdx].emissive = base * s
+      self.dirtyMaterials.insert(matIdx)
+    }
+    sink.setMaterialEmissiveStrength = { [weak self] matIdx, s in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count else { return }
+      let strength = max(0.0, Double(s))
+      self.pointerEmissiveStrengthByMat[matIdx] = strength
+      let base = self.pointerEmissiveBaseByMat[matIdx] ?? {
+        let b = self.materials[matIdx].emissive
+        self.pointerEmissiveBaseByMat[matIdx] = b
+        return b
+      }()
+      self.materials[matIdx].emissive = base * strength
+      self.materials[matIdx].extensions.emissiveStrength = Float(strength)
+      self.dirtyMaterials.insert(matIdx)
+    }
+    sink.setMaterialTextureOffset = { [weak self] matIdx, u, v in
+      guard let self = self, matIdx >= 0, matIdx < self.materials.count else { return }
+      self.delegate?.textureOffsetChanged(matIdx, offset: SIMD2<Float>(u, v))
+    }
+    sink.setLightIntensity = { [weak self] lIdx, intensity in
+      self?.delegate?.lightChanged(lIdx, color: nil, intensity: intensity)
+    }
+    sink.setLightColor = { [weak self] lIdx, rgb in
+      guard rgb.count >= 3 else { return }
+      self?.delegate?.lightChanged(lIdx, color: SIMD3<Float>(rgb[0], rgb[1], rgb[2]), intensity: nil)
+    }
+    sink.setNodeMorphWeights = { [weak self] nodeIdx, weights in
+      guard let self = self, nodeIdx >= 0, nodeIdx < self.nodes.count else { return }
+      self.delegate?.morphWeightsChanged(nodeIdx, weights: weights)
+    }
+    return sink
+  }()
   /// Independent clamped animation tracks (P1.2 `toggleAnimation` / `playAnimation(clamp: true)`).
   public private(set) var clampedAnimations: [String: XRLiveClampedAnimationState] = [:]
 
@@ -1468,6 +1550,11 @@ public final class XRLiveRuntimeSession {
   public func setAnimationCurrentTime(_ timeSec: Double) {
     let t = timeSec.isFinite ? max(0.0, timeSec) : 0.0
     animationCurrentTime = animationDuration > 0 ? min(animationDuration, t) : t
+    if let player = pointerAnimPlayer,
+      player.apply(at: animationCurrentTime, sink: pointerAnimSink, loop: false)
+    {
+      flush()
+    }
   }
 
   /// Sets the animation playback speed multiplier (`[-10, 10]`, default `1`).
@@ -2522,6 +2609,9 @@ public final class XRLiveRuntimeSession {
         materials[mi].tslBuffer = buf
         applyTslEvaluation(at: mi, graph: g, buffer: buf)
       }
+    }
+    if let player = pointerAnimPlayer {
+      player.apply(at: animationCurrentTime, sink: pointerAnimSink)
     }
     flush()
   }

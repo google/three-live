@@ -1,0 +1,116 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import Foundation
+import XCTest
+import simd
+@testable import ThreeLiveCompiler
+@testable import ThreeLiveRuntime
+
+final class KhrAnimationPointerPlayerTests: XCTestCase {
+  private final class SpyDelegate: XRLiveRuntimeSessionDelegate {
+    var lastMaterial: XRMaterialState?
+    var lastLightIntensity: Float?
+    var lastMorphWeights: [Float]?
+    var lastTexOffset: SIMD2<Float>?
+    var lastVisibility: Bool?
+
+    func materialChanged(_ materialIndex: Int, material: XRMaterialState) {
+      lastMaterial = material
+    }
+    func visibilityChanged(_ nodeIndex: Int, visible: Bool) {
+      lastVisibility = visible
+    }
+    func lightChanged(_ lightIndex: Int, color: SIMD3<Float>?, intensity: Float?) {
+      if let i = intensity { lastLightIntensity = i }
+    }
+    func morphWeightsChanged(_ nodeIndex: Int, weights: [Float]) {
+      lastMorphWeights = weights
+    }
+    func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>) {
+      lastTexOffset = offset
+    }
+  }
+
+  func testCompileGlbAndReplayPointerAndMorphChannels() async throws {
+    let script = """
+      const geo = new THREE.BoxGeometry(1, 1, 1);
+      const pos = geo.attributes.position;
+      const expanded = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count * 3; i++) expanded[i] = pos.array[i] * 2.0;
+      geo.morphAttributes.position = [new THREE.BufferAttribute(expanded, 3)];
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xff0000,
+        emissive: 0xff8000,
+        emissiveIntensity: 0.0,
+        roughness: 0.2,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'MorphGlowBox';
+      mesh.morphTargetInfluences = [0.0];
+      scene.add(mesh);
+      const light = new THREE.PointLight(0xffffff, 1.0);
+      light.name = 'PulseLight';
+      scene.add(light);
+      scene.userData.animationDuration = 2.0;
+      scene.userData.animationFps = 10;
+      function animate(t) {
+        const u = t / 2.0;
+        mesh.morphTargetInfluences[0] = u;
+        mesh.visible = t < 1.5;
+        mat.opacity = 1.0 - 0.5 * u;
+        mat.emissiveIntensity = 4.0 * u;
+        light.intensity = 1.0 + 4.0 * u;
+      }
+    """
+    let glb = try await ThreeCompiler.compile(script)
+    guard let session = XRLiveRuntimeSession(glbData: glb) else {
+      XCTFail("Expected valid XRLiveRuntimeSession from compiled C2 GLB")
+      return
+    }
+    XCTAssertNotNil(session.pointerAnimPlayer)
+    XCTAssertEqual(session.animationDuration, 2.0, accuracy: 1e-3)
+
+    let spy = SpyDelegate()
+    session.delegate = spy
+    session.start()
+    session.step(dt: 0.0)
+    // Step 4 * 0.25s = 1.0s (u = 0.5)
+    for _ in 0..<4 { session.step(dt: 0.25) }
+    XCTAssertEqual(spy.lastMaterial?.baseColorFactor.w ?? -1, 0.75, accuracy: 0.05)
+    XCTAssertEqual(spy.lastMaterial?.emissiveFactor.x ?? -1, 2.0, accuracy: 0.15)
+    XCTAssertEqual(spy.lastLightIntensity ?? -1, 3.0, accuracy: 0.15)
+    XCTAssertEqual(spy.lastMorphWeights?.first ?? -1, 0.5, accuracy: 0.05)
+
+    // Direct CUBICSPLINE check
+    let cubic = KhrAnimationPointerPlayer.Channel(
+      pointer: "/materials/0/pbrMetallicRoughness/roughnessFactor",
+      kind: .matRoughness,
+      targetIndex: 0,
+      components: 1,
+      interpolation: .cubicspline,
+      times: [0, 1],
+      values: [0, 0, 0, 0, 1, 0]
+    )
+    var out: [Float] = [0]
+    KhrAnimationPointerPlayer.evaluateChannel(cubic, at: 0.25, into: &out)
+    XCTAssertEqual(out[0], 0.15625, accuracy: 1e-5)
+
+    // Verify USDZ contains BlendShape + visibility.timeSamples
+    let usdz = try await ThreeCompiler.compileUSDZ(script)
+    XCTAssertGreaterThan(usdz.count, 100)
+  }
+}

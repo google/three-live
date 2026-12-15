@@ -1697,6 +1697,8 @@ fn decode_packed_scene_graph(
             indices,
             material_index,
             groups,
+            morph_targets: Vec::new(),
+            morph_weights: Vec::new(),
             variant_mappings: parse_json_str(m, "variant_mappings_json", MAX_XR_JSON_BYTES),
             xr_traits: parse_json_str(m, "xr_traits_json", MAX_XR_JSON_BYTES),
             xr_normalized: parse_json_str(m, "xr_normalized_json", MAX_XR_JSON_BYTES),
