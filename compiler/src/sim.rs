@@ -145,6 +145,7 @@ enum TweenProperty {
 struct NodeSimState {
     name: String,
     parent: Option<usize>,
+    mesh: Option<usize>,
     base_translation: [f32; 3],
     base_rotation: [f32; 4],
     base_scale: [f32; 3],
@@ -619,6 +620,9 @@ fn init_sim_loop(
                 None,
                 &working_scene.animations,
                 &mut states,
+                &mut working_scene.materials,
+                &mut working_scene.lights,
+                &mut working_scene.meshes,
                 &mut tweens,
                 &mut clip_anims,
                 &mut triggered_events,
@@ -830,6 +834,9 @@ fn advance_sim_loop(
                                 Some(idx),
                                 &working_scene.animations,
                                 &mut states,
+                                &mut working_scene.materials,
+                                &mut working_scene.lights,
+                                &mut working_scene.meshes,
                                 &mut tweens,
                                 &mut clip_anims,
                                 &mut triggered_events,
@@ -967,7 +974,14 @@ fn advance_sim_loop(
                 _ => anim.u,
             };
             let sample_t = (eu * (clip.duration as f64)) as f32;
-            apply_animation_clip_at(clip, sample_t, &mut states);
+            apply_animation_clip_at(
+                clip,
+                sample_t,
+                &mut states,
+                &mut working_scene.materials,
+                &mut working_scene.lights,
+                &mut working_scene.meshes,
+            );
         }
 
         // 4. Step `userData.xr.orbit` trajectories.
@@ -1890,6 +1904,7 @@ fn build_node_sim_state(node: &SceneNode, scene: &SceneGraph) -> NodeSimState {
     NodeSimState {
         name: node.name.clone(),
         parent: node.parent,
+        mesh: node.mesh,
         base_translation: node.translation,
         base_rotation: node.rotation,
         base_scale: node.scale,
@@ -2516,65 +2531,206 @@ fn apply_animation_clip_at(
     clip: &crate::scene::AnimationClip3D,
     time_sec: f32,
     states: &mut [NodeSimState],
+    materials: &mut [crate::scene::Material3D],
+    lights: &mut [crate::scene::Light3D],
+    meshes: &mut [crate::scene::Mesh3D],
 ) {
     use crate::scene::AnimationPath;
+    let mut emissive_base_by_mat: HashMap<usize, [f32; 3]> = HashMap::new();
+    let mut emissive_str_by_mat: HashMap<usize, f32> = HashMap::new();
+    let safe_t = if time_sec.is_finite() { time_sec } else { 0.0 };
     for ch in &clip.channels {
-        let Some(node_st) = states.get_mut(ch.target_node) else {
-            continue;
-        };
         if ch.times.is_empty() {
             continue;
         }
         let comps = match ch.path {
             AnimationPath::Translation | AnimationPath::Scale => 3usize,
             AnimationPath::Rotation => 4usize,
+            AnimationPath::Weights | AnimationPath::Pointer => ch.components.max(1),
         };
-        if ch.values.len() < ch.times.len() * comps {
+        let stride_mul = if ch.cubic { 3usize } else { 1usize };
+        if ch.values.len() < ch.times.len().saturating_mul(comps).saturating_mul(stride_mul) {
             continue;
         }
-        let (i0, i1, alpha) = if time_sec <= ch.times[0] || ch.times.len() == 1 {
-            (0usize, 0usize, 0.0f32)
-        } else if time_sec >= *ch.times.last().unwrap() {
+        let (i0, i1, alpha, dt) = if safe_t <= ch.times[0] || ch.times.len() == 1 {
+            (0usize, 0usize, 0.0f32, 0.0f32)
+        } else if safe_t >= *ch.times.last().unwrap() {
             let last = ch.times.len() - 1;
-            (last, last, 0.0f32)
+            (last, last, 0.0f32, 0.0f32)
         } else {
-            let pos = ch.times.partition_point(|&t| t <= time_sec);
+            let pos = ch.times.partition_point(|&t| t <= safe_t);
             let i0 = pos.saturating_sub(1);
             let i1 = pos.min(ch.times.len() - 1);
             let span = (ch.times[i1] - ch.times[i0]).max(1e-6);
-            let a = if ch.step { 0.0 } else { ((time_sec - ch.times[i0]) / span).clamp(0.0, 1.0) };
-            (i0, i1, a)
+            let a = if ch.step { 0.0 } else { ((safe_t - ch.times[i0]) / span).clamp(0.0, 1.0) };
+            (i0, i1, a, span)
         };
-        let b0 = i0 * comps;
-        let b1 = i1 * comps;
+        let eval_comp = |k: usize| -> f32 {
+            if ch.cubic {
+                let v0 = ch.values[(i0 * 3 + 1) * comps + k];
+                if i0 == i1 || ch.step {
+                    return v0;
+                }
+                let out_t = ch.values[(i0 * 3 + 2) * comps + k];
+                let in_t = ch.values[(i1 * 3) * comps + k];
+                let v1 = ch.values[(i1 * 3 + 1) * comps + k];
+                let s2 = alpha * alpha;
+                let s3 = s2 * alpha;
+                let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+                let h10 = s3 - 2.0 * s2 + alpha;
+                let h01 = -2.0 * s3 + 3.0 * s2;
+                let h11 = s3 - s2;
+                let v = h00 * v0 + h10 * dt * out_t + h01 * v1 + h11 * dt * in_t;
+                if v.is_finite() {
+                    v
+                } else {
+                    v0
+                }
+            } else {
+                let v0 = ch.values[i0 * comps + k];
+                let v1 = ch.values[i1 * comps + k];
+                v0 + (v1 - v0) * alpha
+            }
+        };
         match ch.path {
             AnimationPath::Translation => {
-                for k in 0..3 {
-                    node_st.translation[k] =
-                        ch.values[b0 + k] + (ch.values[b1 + k] - ch.values[b0 + k]) * alpha;
+                if let Some(node_st) = states.get_mut(ch.target_node) {
+                    for k in 0..3 {
+                        node_st.translation[k] = eval_comp(k);
+                    }
                 }
             }
             AnimationPath::Scale => {
-                for k in 0..3 {
-                    node_st.scale[k] =
-                        ch.values[b0 + k] + (ch.values[b1 + k] - ch.values[b0 + k]) * alpha;
+                if let Some(node_st) = states.get_mut(ch.target_node) {
+                    for k in 0..3 {
+                        node_st.scale[k] = eval_comp(k);
+                    }
                 }
             }
             AnimationPath::Rotation => {
-                let mut q0 =
-                    [ch.values[b0], ch.values[b0 + 1], ch.values[b0 + 2], ch.values[b0 + 3]];
-                let mut q1 =
-                    [ch.values[b1], ch.values[b1 + 1], ch.values[b1 + 2], ch.values[b1 + 3]];
-                let dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
-                if dot < 0.0 {
-                    for c in &mut q1 {
-                        *c = -*c;
+                if let Some(node_st) = states.get_mut(ch.target_node) {
+                    let q = if ch.cubic {
+                        [eval_comp(0), eval_comp(1), eval_comp(2), eval_comp(3)]
+                    } else {
+                        let b0 = i0 * 4;
+                        let b1 = i1 * 4;
+                        let q0 = [
+                            ch.values[b0],
+                            ch.values[b0 + 1],
+                            ch.values[b0 + 2],
+                            ch.values[b0 + 3],
+                        ];
+                        let mut q1 = [
+                            ch.values[b1],
+                            ch.values[b1 + 1],
+                            ch.values[b1 + 2],
+                            ch.values[b1 + 3],
+                        ];
+                        let dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
+                        if dot < 0.0 {
+                            for c in &mut q1 {
+                                *c = -*c;
+                            }
+                        }
+                        [
+                            q0[0] + (q1[0] - q0[0]) * alpha,
+                            q0[1] + (q1[1] - q0[1]) * alpha,
+                            q0[2] + (q1[2] - q0[2]) * alpha,
+                            q0[3] + (q1[3] - q0[3]) * alpha,
+                        ]
+                    };
+                    node_st.rotation = normalize_quat(q);
+                }
+            }
+            AnimationPath::Weights => {
+                if let Some(mesh_idx) = states.get(ch.target_node).and_then(|s| s.mesh) {
+                    if let Some(mesh) = meshes.get_mut(mesh_idx) {
+                        if mesh.morph_weights.len() < comps {
+                            mesh.morph_weights.resize(comps, 0.0);
+                        }
+                        for k in 0..comps {
+                            mesh.morph_weights[k] = eval_comp(k);
+                        }
                     }
                 }
-                for k in 0..4 {
-                    q0[k] = q0[k] + (q1[k] - q0[k]) * alpha;
+            }
+            AnimationPath::Pointer => {
+                let Some(ptr) = ch.pointer.as_deref() else {
+                    continue;
+                };
+                if let Some(rest) = ptr.strip_prefix("/nodes/") {
+                    if let Some((idx_s, tail)) = rest.split_once('/') {
+                        if tail == "extensions/KHR_node_visibility/visible" {
+                            if let Ok(ni) = idx_s.parse::<usize>() {
+                                if let Some(st) = states.get_mut(ni) {
+                                    st.visible = eval_comp(0) >= 0.5;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(rest) = ptr.strip_prefix("/materials/") {
+                    if let Some((idx_s, tail)) = rest.split_once('/') {
+                        if let Ok(mi) = idx_s.parse::<usize>() {
+                            if let Some(mat) = materials.get_mut(mi) {
+                                match tail {
+                                    "pbrMetallicRoughness/baseColorFactor" if comps >= 4 => {
+                                        for k in 0..4 {
+                                            mat.base_color[k] = eval_comp(k).clamp(0.0, 1.0);
+                                        }
+                                        if mat.base_color[3] < 0.999 {
+                                            mat.alpha_blend = true;
+                                        }
+                                    }
+                                    "pbrMetallicRoughness/roughnessFactor" => {
+                                        mat.roughness = eval_comp(0).clamp(0.0, 1.0);
+                                    }
+                                    "pbrMetallicRoughness/metallicFactor" => {
+                                        mat.metallic = eval_comp(0).clamp(0.0, 1.0);
+                                    }
+                                    "emissiveFactor" if comps >= 3 => {
+                                        let base = [
+                                            eval_comp(0).max(0.0),
+                                            eval_comp(1).max(0.0),
+                                            eval_comp(2).max(0.0),
+                                        ];
+                                        emissive_base_by_mat.insert(mi, base);
+                                        let s = *emissive_str_by_mat.get(&mi).unwrap_or(&1.0);
+                                        mat.emissive_factor =
+                                            [base[0] * s, base[1] * s, base[2] * s];
+                                    }
+                                    "extensions/KHR_materials_emissive_strength/emissiveStrength" => {
+                                        let s = eval_comp(0).max(0.0);
+                                        emissive_str_by_mat.insert(mi, s);
+                                        let base = *emissive_base_by_mat
+                                            .entry(mi)
+                                            .or_insert(mat.emissive_factor);
+                                        mat.emissive_factor =
+                                            [base[0] * s, base[1] * s, base[2] * s];
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(rest) =
+                    ptr.strip_prefix("/extensions/KHR_lights_punctual/lights/")
+                {
+                    if let Some((idx_s, tail)) = rest.split_once('/') {
+                        if let Ok(li) = idx_s.parse::<usize>() {
+                            if let Some(light) = lights.get_mut(li) {
+                                match tail {
+                                    "intensity" => light.intensity = eval_comp(0).max(0.0),
+                                    "color" if comps >= 3 => {
+                                        for k in 0..3 {
+                                            light.color[k] = eval_comp(k).clamp(0.0, 1.0);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
                 }
-                node_st.rotation = normalize_quat(q0);
             }
         }
     }
@@ -2590,6 +2746,9 @@ fn dispatch_gltf_khr_interactivity(
     selected_node: Option<usize>,
     animations: &[crate::scene::AnimationClip3D],
     states: &mut [NodeSimState],
+    materials: &mut [crate::scene::Material3D],
+    lights: &mut [crate::scene::Light3D],
+    meshes: &mut [crate::scene::Mesh3D],
     tweens: &mut Vec<ActiveTween>,
     clip_anims: &mut Vec<ActiveClipAnim>,
     triggered_events: &mut Vec<String>,
@@ -2790,7 +2949,9 @@ fn dispatch_gltf_khr_interactivity(
                             if let Some(clip) = animations.get(anim.clip_idx) {
                                 anim.u = ((reset_t as f64) / (clip.duration as f64).max(1e-4))
                                     .clamp(0.0, 1.0);
-                                apply_animation_clip_at(clip, reset_t, states);
+                                apply_animation_clip_at(
+                                    clip, reset_t, states, materials, lights, meshes,
+                                );
                             }
                         }
                     }

@@ -1323,6 +1323,8 @@ impl ThreeEngine {
                 indices,
                 material_index,
                 groups,
+                morph_targets: Vec::new(),
+                morph_weights: Vec::new(),
                 variant_mappings,
                 xr_traits,
                 xr_normalized,

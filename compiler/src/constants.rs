@@ -19,6 +19,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
 
+/// Maximum glTF morph targets per mesh (mirrors `MAX_MORPH_TARGETS_PER_MESH` in JS).
+pub const SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH: usize = 16;
+
 /// Maximum wall-clock time permitted for *untrusted script* execution, in milliseconds.
 ///
 /// This is the security-critical bound. It is what stops hostile or runaway AI-generated

@@ -93,6 +93,15 @@ class XRLiveRuntimeSession(gltfJson: String) {
     /** The active `KHR_materials_variants` variant changed (`null` when reset to default). */
     fun onVariantChanged(variantName: String?) {}
 
+    /** A punctual light's animated `color` or `intensity` changed (`KHR_animation_pointer`). */
+    fun onLightChanged(lightIndex: Int, color: FloatArray?, intensity: Float?) {}
+
+    /** A node's morph target weights changed (`weights` channel). */
+    fun onMorphWeightsChanged(nodeIndex: Int, weights: FloatArray) {}
+
+    /** A material's `baseColorTexture` `KHR_texture_transform` offset changed (`KHR_animation_pointer`). */
+    fun onTextureOffsetChanged(materialIndex: Int, offsetU: Float, offsetV: Float) {}
+
     /** An `extras.tsl` material's 68-float uniform/time staging buffer changed. */
     fun onTslUniformsChanged(materialIndex: Int, buf68: FloatArray) {}
   }
@@ -1120,6 +1129,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
           }
         }
       }
+      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink)
       flush()
     }
   }
@@ -1887,6 +1897,84 @@ class XRLiveRuntimeSession(gltfJson: String) {
     private set
   var isLifecyclePaused: Boolean = false
     private set
+  /** Optional `KHR_animation_pointer` / morph `weights` runtime player attached by [fromGlb]. */
+  var pointerAnimPlayer: KhrAnimationPointerPlayer? = null
+    internal set
+
+  private val pointerAnimSink =
+    object : KhrAnimationPointerPlayer.Sink {
+      override fun setNodeVisibility(nodeIndex: Int, visible: Boolean) {
+        if (nodeIndex in 0 until nodeCount && this@XRLiveRuntimeSession.visible[nodeIndex] != visible) {
+          this@XRLiveRuntimeSession.visible[nodeIndex] = visible
+          dirtyVisibility[nodeIndex] = true
+          anyDirty = true
+        }
+      }
+
+      override fun setMaterialBaseColor(materialIndex: Int, rgba: FloatArray) {
+        if (materialIndex !in 0 until materialCount || rgba.size < 4) return
+        for (k in 0 until 4) baseColor[materialIndex * 4 + k] = clamp01(rgba[k].toDouble())
+        markMaterial(materialIndex)
+      }
+
+      override fun setMaterialRoughness(materialIndex: Int, roughness: Float) {
+        if (materialIndex !in 0 until materialCount) return
+        this@XRLiveRuntimeSession.roughness[materialIndex] = clamp01(roughness.toDouble())
+        markMaterial(materialIndex)
+      }
+
+      override fun setMaterialMetallic(materialIndex: Int, metallic: Float) {
+        if (materialIndex !in 0 until materialCount) return
+        this@XRLiveRuntimeSession.metallic[materialIndex] = clamp01(metallic.toDouble())
+        markMaterial(materialIndex)
+      }
+
+      private val emissiveBaseByMat = HashMap<Int, DoubleArray>()
+      private val emissiveStrengthByMat = HashMap<Int, Double>()
+
+      override fun setMaterialEmissive(materialIndex: Int, rgb: FloatArray) {
+        if (materialIndex !in 0 until materialCount || rgb.size < 3) return
+        val base = DoubleArray(3) { Math.max(0.0, rgb[it].toDouble()) }
+        emissiveBaseByMat[materialIndex] = base
+        val s = emissiveStrengthByMat[materialIndex] ?: 1.0
+        for (k in 0 until 3) emissive[materialIndex * 3 + k] = base[k] * s
+        markMaterial(materialIndex)
+      }
+
+      override fun setMaterialEmissiveStrength(materialIndex: Int, strength: Float) {
+        if (materialIndex !in 0 until materialCount) return
+        val s = Math.max(0.0, strength.toDouble())
+        emissiveStrengthByMat[materialIndex] = s
+        val baseIdx = materialIndex * 3
+        val base =
+          emissiveBaseByMat.getOrPut(materialIndex) {
+            doubleArrayOf(emissive[baseIdx], emissive[baseIdx + 1], emissive[baseIdx + 2])
+          }
+        for (k in 0 until 3) emissive[baseIdx + k] = base[k] * s
+        markMaterial(materialIndex)
+      }
+
+      override fun setMaterialTextureOffset(materialIndex: Int, u: Float, v: Float) {
+        if (materialIndex in 0 until materialCount) {
+          listener?.onTextureOffsetChanged(materialIndex, u, v)
+        }
+      }
+
+      override fun setLightIntensity(lightIndex: Int, intensity: Float) {
+        listener?.onLightChanged(lightIndex, null, intensity)
+      }
+
+      override fun setLightColor(lightIndex: Int, rgb: FloatArray) {
+        listener?.onLightChanged(lightIndex, rgb, null)
+      }
+
+      override fun setNodeMorphWeights(nodeIndex: Int, weights: FloatArray) {
+        if (nodeIndex in 0 until nodeCount) {
+          listener?.onMorphWeightsChanged(nodeIndex, weights)
+        }
+      }
+    }
+
   var animationCurrentTime: Double = 0.0
     private set
   var animationTimeScale: Double = 1.0
@@ -1929,6 +2017,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
   fun setAnimationCurrentTime(timeSec: Double) {
     val t = if (timeSec.isFinite()) Math.max(0.0, timeSec) else 0.0
     animationCurrentTime = if (animationDuration > 0.0) Math.min(animationDuration, t) else t
+    if (pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink, loop = false) == true) {
+      flush()
+    }
   }
 
   /** Sets the animation playback speed multiplier (`[-10, 10]`, default `1`). */
@@ -3957,7 +4048,15 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val json =
         XRLiveSceneCoreHelper.extractGlbJsonChunk(glb)
           ?: throw IllegalArgumentException("XRLiveRuntimeSession: not a valid .glb")
-      return XRLiveRuntimeSession(json)
+      val session = XRLiveRuntimeSession(json)
+      val ptrPlayer = KhrAnimationPointerPlayer.fromGlb(glb)
+      if (ptrPlayer != null) {
+        session.pointerAnimPlayer = ptrPlayer
+        if (ptrPlayer.maxDuration > session.animationDuration) {
+          session.setAnimationDuration(ptrPlayer.maxDuration)
+        }
+      }
+      return session
     }
 
     /**

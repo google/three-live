@@ -575,9 +575,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val g = srgbToLinear(baseColorFactor.getOrElse(1) { 1f })
     val b = srgbToLinear(baseColorFactor.getOrElse(2) { 1f })
     val a = baseColorFactor.getOrElse(3) { 1f }.coerceIn(0f, 1f)
-    val er = srgbToLinear(emissiveFactor.getOrElse(0) { 0f })
-    val eg = srgbToLinear(emissiveFactor.getOrElse(1) { 0f })
-    val eb = srgbToLinear(emissiveFactor.getOrElse(2) { 0f })
+    val e0 = emissiveFactor.getOrElse(0) { 0f }.coerceAtLeast(0f)
+    val e1 = emissiveFactor.getOrElse(1) { 0f }.coerceAtLeast(0f)
+    val e2 = emissiveFactor.getOrElse(2) { 0f }.coerceAtLeast(0f)
+    val eScale = maxOf(1f, e0, e1, e2)
+    val er = srgbToLinear(e0 / eScale) * eScale
+    val eg = srgbToLinear(e1 / eScale) * eScale
+    val eb = srgbToLinear(e2 / eScale) * eScale
     val calMetallic = effectiveMetallic(metallicFactor)
     val calRoughness = roughnessFactor.coerceIn(0.04f, 1f)
     for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
@@ -596,6 +600,46 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun setMaterialAlphaCutoff(materialIndex: Int, alphaCutoff: Float) {
     for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
       if (mi.material.blendingMode == Material.BlendingMode.MASKED) mi.setMaskThreshold(alphaCutoff)
+    }
+  }
+
+  override fun setLightProperties(lightIndex: Int, color: FloatArray?, intensity: Float?) {
+    if (disposed || lightIndex < 0) return
+    val lights = sceneIndex?.punctualLights ?: return
+    val lm = engine.lightManager
+    for (pl in lights) {
+      if (pl.lightIndex != lightIndex) continue
+      val entity = nodeEntities.getOrElse(pl.nodeIndex) { 0 }
+      if (entity == 0) continue
+      val li = lm.getInstance(entity)
+      if (li == 0) continue
+      if (color != null && color.size >= 3) {
+        lm.setColor(li, srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]))
+      }
+      if (intensity != null && intensity.isFinite()) {
+        lm.setIntensity(li, filamentLightIntensity(pl.type, intensity.coerceAtLeast(0f)))
+      }
+    }
+  }
+
+  override fun setMorphWeights(nodeIndex: Int, weights: FloatArray) {
+    if (disposed || weights.isEmpty()) return
+    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
+    if (entity == 0) return
+    val rm = engine.renderableManager
+    val ri = rm.getInstance(entity)
+    if (ri != 0) {
+      rm.setMorphWeights(ri, weights, 0)
+    }
+  }
+
+  override fun setMaterialTextureOffset(materialIndex: Int, offsetU: Float, offsetV: Float) {
+    if (disposed || !offsetU.isFinite() || !offsetV.isFinite()) return
+    val mat3 = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, offsetU, offsetV, 1f)
+    for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
+      if (mi.material.hasParameter("baseColorUvMatrix")) {
+        mi.setParameter("baseColorUvMatrix", MaterialInstance.FloatElement.MAT3, mat3, 0, 1)
+      }
     }
   }
 

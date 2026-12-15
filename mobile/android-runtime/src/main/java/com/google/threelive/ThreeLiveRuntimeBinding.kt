@@ -169,6 +169,18 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
         renderer.setMaterialAlphaCutoff(materialIndex, alphaCutoff)
       }
 
+      override fun onLightChanged(lightIndex: Int, color: FloatArray?, intensity: Float?) {
+        renderer.setLightProperties(lightIndex, color, intensity)
+      }
+
+      override fun onMorphWeightsChanged(nodeIndex: Int, weights: FloatArray) {
+        renderer.setMorphWeights(nodeIndex, weights)
+      }
+
+      override fun onTextureOffsetChanged(materialIndex: Int, offsetU: Float, offsetV: Float) {
+        renderer.setMaterialTextureOffset(materialIndex, offsetU, offsetV)
+      }
+
       override fun onTslUniformsChanged(materialIndex: Int, buf68: FloatArray) {
         renderer.setMaterialTslUniforms(materialIndex, buf68)
       }

@@ -69,6 +69,8 @@ pub enum AnimationPath {
     Translation,
     Rotation,
     Scale,
+    Weights,
+    Pointer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,15 @@ pub struct AnimationChannel3D {
     pub values: Vec<f32>,
     #[serde(default)]
     pub step: bool,
+    /// True when `values` stores glTF `CUBICSPLINE` `[inTangent, value, outTangent]` triples.
+    #[serde(default)]
+    pub cubic: bool,
+    /// JSON pointer for `KHR_animation_pointer` channels (when `path == AnimationPath::Pointer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<String>,
+    /// Component stride per keyframe (`1..=4` for pointers, `num_targets` for `Weights`).
+    #[serde(default)]
+    pub components: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -183,6 +194,13 @@ pub struct MeshMaterialGroup {
     pub use_vertex_colors: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MorphTarget3D {
+    pub position_deltas: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normal_deltas: Vec<[f32; 3]>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mesh3D {
     pub name: String,
@@ -195,6 +213,10 @@ pub struct Mesh3D {
     pub material_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<MeshMaterialGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_targets: Vec<MorphTarget3D>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_weights: Vec<f32>,
     #[serde(default)]
     pub variant_mappings: Option<serde_json::Value>,
     #[serde(default)]

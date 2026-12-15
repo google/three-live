@@ -551,7 +551,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let normal_texture = resolve_tex_uri(&m["normalTexture"]);
             let normal_scale = m["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
             let emissive_texture = resolve_tex_uri(&m["emissiveTexture"]);
-            let emissive_factor = m["emissiveFactor"]
+            let raw_emissive_factor = m["emissiveFactor"]
                 .as_array()
                 .map(|a| {
                     [
@@ -561,6 +561,17 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     ]
                 })
                 .unwrap_or([0.0, 0.0, 0.0]);
+            let emissive_strength = m["extensions"]["KHR_materials_emissive_strength"]
+                ["emissiveStrength"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).max(0.0))
+                .unwrap_or(1.0);
+            let emissive_factor = [
+                raw_emissive_factor[0] * emissive_strength,
+                raw_emissive_factor[1] * emissive_strength,
+                raw_emissive_factor[2] * emissive_strength,
+            ];
             let occlusion_texture = resolve_tex_uri(&m["occlusionTexture"]);
             let occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
@@ -616,12 +627,15 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
 
     // 2. Meshes
     let mut meshes = Vec::new();
+    let mut mesh_raw_morph_counts: Vec<usize> = Vec::new();
+    let mut morph_vert_budget = crate::constants::active_limits().max_vertices;
     if let Some(gltf_meshes) = gltf["meshes"].as_array() {
         for (i, gm) in gltf_meshes.iter().enumerate() {
             let name =
                 gm["name"].as_str().map(|s| s.to_string()).unwrap_or_else(|| format!("Mesh_{}", i));
             let prims = gm["primitives"].as_array().map(|p| p.as_slice()).unwrap_or(&[]);
             if prims.is_empty() {
+                mesh_raw_morph_counts.push(0);
                 meshes.push(Mesh3D {
                     name,
                     positions: Vec::new(),
@@ -631,6 +645,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     indices: Vec::new(),
                     material_index: None,
                     groups: Vec::new(),
+                    morph_targets: Vec::new(),
+                    morph_weights: Vec::new(),
                     variant_mappings: None,
                     xr_traits: None,
                     xr_normalized: None,
@@ -652,6 +668,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let mut colors: Vec<[f32; 3]> = Vec::new();
             let mut indices: Vec<u32> = Vec::new();
             let mut groups: Vec<MeshMaterialGroup> = Vec::new();
+            let mut prim_ranges: Vec<(&serde_json::Value, usize, usize)> = Vec::new();
             let mut attr_cache: Vec<(
                 Option<u64>,
                 Option<u64>,
@@ -759,6 +776,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     attr_cache.push((pos_acc, norm_acc, uv_acc, col_acc, xform_key, off, cnt));
                     (off, cnt)
                 };
+                prim_ranges.push((prim, v_offset, v_count));
 
                 let prim_indices: Vec<u32> = if let Some(idx_acc) = prim["indices"].as_u64() {
                     read_acc_u32(idx_acc as usize)
@@ -806,6 +824,65 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 groups.clear();
             }
 
+            // Parse morph targets across all primitives (bounded by max_morph_targets & max_vertices)
+            let mut morph_targets: Vec<crate::scene::MorphTarget3D> = Vec::new();
+            let mut morph_weights: Vec<f32> = Vec::new();
+            let raw_target_count =
+                prims.first().and_then(|p| p["targets"].as_array()).map(|a| a.len()).unwrap_or(0);
+            mesh_raw_morph_counts.push(raw_target_count);
+            let cap =
+                raw_target_count.min(crate::constants::SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH);
+            if cap > 0 && !positions.is_empty() {
+                for ti in 0..cap {
+                    if positions.len() > morph_vert_budget {
+                        break;
+                    }
+                    morph_vert_budget = morph_vert_budget.saturating_sub(positions.len());
+                    let mut position_deltas = vec![[0.0f32, 0.0, 0.0]; positions.len()];
+                    let mut any_norm_target = false;
+                    let mut normal_deltas = Vec::new();
+                    for &(prim, v_off, v_cnt) in &prim_ranges {
+                        let Some(t_val) = prim["targets"].as_array().and_then(|arr| arr.get(ti))
+                        else {
+                            continue;
+                        };
+                        if let Some(mp_acc) = t_val["POSITION"].as_u64() {
+                            let flat = read_acc_f32(mp_acc as usize, 3);
+                            for (k, chunk) in flat.chunks_exact(3).take(v_cnt).enumerate() {
+                                if v_off + k < position_deltas.len() {
+                                    position_deltas[v_off + k] = [chunk[0], chunk[1], chunk[2]];
+                                }
+                            }
+                        }
+                        if let Some(mn_acc) = t_val["NORMAL"].as_u64() {
+                            if !any_norm_target {
+                                normal_deltas = vec![[0.0f32, 0.0, 0.0]; positions.len()];
+                                any_norm_target = true;
+                            }
+                            let nflat = read_acc_f32(mn_acc as usize, 3);
+                            for (k, chunk) in nflat.chunks_exact(3).take(v_cnt).enumerate() {
+                                if v_off + k < normal_deltas.len() {
+                                    normal_deltas[v_off + k] = [chunk[0], chunk[1], chunk[2]];
+                                }
+                            }
+                        }
+                    }
+                    morph_targets
+                        .push(crate::scene::MorphTarget3D { position_deltas, normal_deltas });
+                }
+                if !morph_targets.is_empty() {
+                    let raw_w = gm["weights"].as_array();
+                    for idx in 0..morph_targets.len() {
+                        let w = raw_w
+                            .and_then(|arr| arr.get(idx))
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(0.0) as f32;
+                        morph_weights.push(w);
+                    }
+                }
+            }
+
             meshes.push(Mesh3D {
                 name,
                 positions,
@@ -815,6 +892,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 indices,
                 material_index,
                 groups,
+                morph_targets,
+                morph_weights,
                 variant_mappings: None,
                 xr_traits: None,
                 xr_normalized: None,
@@ -1031,9 +1110,14 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
     }
 
     // 5. Keyframe animation clips (`gltf["animations"]`)
+    const MAX_ANIM_CHANNELS: usize = 512;
+    let mut total_anim_channels = 0usize;
     let mut animations = Vec::new();
     if let Some(anims) = gltf["animations"].as_array() {
         for (ai, anim) in anims.iter().enumerate() {
+            if total_anim_channels >= MAX_ANIM_CHANNELS {
+                break;
+            }
             let name = anim["name"]
                 .as_str()
                 .map(|s| s.to_string())
@@ -1043,24 +1127,84 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let mut duration = 0.0f32;
             if let Some(chs) = anim["channels"].as_array() {
                 for ch in chs {
+                    if total_anim_channels >= MAX_ANIM_CHANNELS {
+                        break;
+                    }
                     let Some(samp_idx) = ch["sampler"].as_u64().map(|v| v as usize) else {
                         continue;
                     };
                     let Some(samp) = samplers.get(samp_idx) else {
                         continue;
                     };
-                    let Some(target_node) = ch["target"]["node"].as_u64().map(|v| v as usize)
-                    else {
-                        continue;
-                    };
-                    if target_node >= nodes.len() {
-                        continue;
-                    }
-                    let (path, comps) = match ch["target"]["path"].as_str() {
-                        Some("translation") => (crate::scene::AnimationPath::Translation, 3usize),
-                        Some("rotation") => (crate::scene::AnimationPath::Rotation, 4usize),
-                        Some("scale") => (crate::scene::AnimationPath::Scale, 3usize),
-                        _ => continue,
+                    let raw_path = ch["target"]["path"].as_str();
+                    let (target_node, path, comps, raw_stride, pointer) = if raw_path
+                        == Some("pointer")
+                    {
+                        let Some(ptr) =
+                            ch["target"]["extensions"]["KHR_animation_pointer"]["pointer"].as_str()
+                        else {
+                            continue;
+                        };
+                        let Some(out_acc_idx) = samp["output"].as_u64().map(|v| v as usize) else {
+                            continue;
+                        };
+                        let acc_comps = accessors
+                            .get(out_acc_idx)
+                            .and_then(|a| a["type"].as_str())
+                            .map(|t| match t {
+                                "VEC4" => 4usize,
+                                "VEC3" => 3usize,
+                                "VEC2" => 2usize,
+                                _ => 1usize,
+                            })
+                            .unwrap_or(1);
+                        (
+                            0usize,
+                            crate::scene::AnimationPath::Pointer,
+                            acc_comps,
+                            acc_comps,
+                            Some(ptr.to_string()),
+                        )
+                    } else {
+                        let Some(tn) = ch["target"]["node"].as_u64().map(|v| v as usize) else {
+                            continue;
+                        };
+                        if tn >= nodes.len() {
+                            continue;
+                        }
+                        match raw_path {
+                            Some("translation") => {
+                                (tn, crate::scene::AnimationPath::Translation, 3usize, 3usize, None)
+                            }
+                            Some("rotation") => {
+                                (tn, crate::scene::AnimationPath::Rotation, 4usize, 4usize, None)
+                            }
+                            Some("scale") => {
+                                (tn, crate::scene::AnimationPath::Scale, 3usize, 3usize, None)
+                            }
+                            Some("weights") => {
+                                let mesh_idx = nodes.get(tn).and_then(|n| n.mesh);
+                                let num_targets = mesh_idx
+                                    .and_then(|mi| meshes.get(mi))
+                                    .map(|m| m.morph_targets.len())
+                                    .unwrap_or(0);
+                                let raw_targets = mesh_idx
+                                    .and_then(|mi| mesh_raw_morph_counts.get(mi))
+                                    .copied()
+                                    .unwrap_or(num_targets);
+                                if num_targets == 0 || raw_targets == 0 {
+                                    continue;
+                                }
+                                (
+                                    tn,
+                                    crate::scene::AnimationPath::Weights,
+                                    num_targets,
+                                    raw_targets,
+                                    None,
+                                )
+                            }
+                            _ => continue,
+                        }
                     };
                     let Some(in_acc) = samp["input"].as_u64().map(|v| v as usize) else {
                         continue;
@@ -1069,12 +1213,17 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         continue;
                     };
                     let times = read_acc_f32(in_acc, 1);
-                    let values = read_acc_f32(out_acc, comps);
+                    let values = if path == crate::scene::AnimationPath::Weights {
+                        read_acc_f32(out_acc, 1)
+                    } else {
+                        read_acc_f32(out_acc, comps)
+                    };
                     let is_cubic = samp["interpolation"].as_str() == Some("CUBICSPLINE");
+                    let cubic_mul = if is_cubic { 3usize } else { 1usize };
                     let expected_vals = times
                         .len()
-                        .checked_mul(comps)
-                        .and_then(|v| v.checked_mul(if is_cubic { 3 } else { 1 }))
+                        .checked_mul(raw_stride)
+                        .and_then(|v| v.checked_mul(cubic_mul))
                         .unwrap_or(usize::MAX);
                     if times.is_empty()
                         || values.len() < expected_vals
@@ -1088,24 +1237,29 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                             duration = last_t;
                         }
                     }
-                    let flat_vals = if is_cubic {
-                        // Extract keyframe values (middle tuple of each [inTangent, value, outTangent] triple).
-                        let mut v = Vec::with_capacity(times.len() * comps);
-                        for k in 0..times.len() {
-                            let base = (k * 3 + 1) * comps;
-                            v.extend_from_slice(&values[base..base + comps]);
-                        }
-                        v
-                    } else {
-                        values[..times.len() * comps].to_vec()
-                    };
+                    let flat_vals =
+                        if path == crate::scene::AnimationPath::Weights && raw_stride > comps {
+                            let frames = times.len() * cubic_mul;
+                            let mut v = Vec::with_capacity(frames * comps);
+                            for f in 0..frames {
+                                let base = f * raw_stride;
+                                v.extend_from_slice(&values[base..base + comps]);
+                            }
+                            v
+                        } else {
+                            values[..times.len() * comps * cubic_mul].to_vec()
+                        };
                     channels.push(crate::scene::AnimationChannel3D {
                         target_node,
                         path,
                         times,
                         values: flat_vals,
                         step: samp["interpolation"].as_str() == Some("STEP"),
+                        cubic: is_cubic,
+                        pointer,
+                        components: comps,
                     });
+                    total_anim_channels += 1;
                 }
             }
             animations.push(crate::scene::AnimationClip3D { name, duration, channels });

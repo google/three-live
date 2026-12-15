@@ -114,6 +114,15 @@ interface ThreeLiveSceneRenderer {
   /** Updates a glTF material's `alphaCutoff` where the material is masked. */
   fun setMaterialAlphaCutoff(materialIndex: Int, alphaCutoff: Float) {}
 
+  /** Updates a punctual light's animated `color` (RGB 0..1) and/or `intensity` (`KHR_animation_pointer`). */
+  fun setLightProperties(lightIndex: Int, color: FloatArray?, intensity: Float?) {}
+
+  /** Updates a morphed node's target weights (`weights` animation channel). */
+  fun setMorphWeights(nodeIndex: Int, weights: FloatArray) {}
+
+  /** Updates a material's `baseColorTexture` `KHR_texture_transform` UV offset. */
+  fun setMaterialTextureOffset(materialIndex: Int, offsetU: Float, offsetV: Float) {}
+
   /**
    * Uploads the 68-float (`272 B`) Loop-Free TSL uniform/time buffer (`uTslP0..uTslP15` +
    * `uTslTime`) for glTF [materialIndex] without recompiling shaders.

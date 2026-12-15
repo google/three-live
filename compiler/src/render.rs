@@ -1564,9 +1564,29 @@ fn render_viewport_impl(
                 let uv1 = mesh.uvs.get(i1).copied().unwrap_or([0.0, 0.0]);
                 let uv2 = mesh.uvs.get(i2).copied().unwrap_or([0.0, 0.0]);
 
-                let ln0_raw = mesh.normals.get(i0).copied().unwrap_or([0.0, 1.0, 0.0]);
-                let ln1_raw = mesh.normals.get(i1).copied().unwrap_or([0.0, 1.0, 0.0]);
-                let ln2_raw = mesh.normals.get(i2).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let eval_vtx_norm = |vi: usize| -> [f32; 3] {
+                    let mut ln = mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    if !mesh.morph_targets.is_empty() && !mesh.morph_weights.is_empty() {
+                        let mut morphed_n = false;
+                        for (mt, &w) in mesh.morph_targets.iter().zip(mesh.morph_weights.iter()) {
+                            if w.is_finite() && w.abs() > 1e-6 && !mt.normal_deltas.is_empty() {
+                                if let Some(dn) = mt.normal_deltas.get(vi) {
+                                    ln[0] += dn[0] * w;
+                                    ln[1] += dn[1] * w;
+                                    ln[2] += dn[2] * w;
+                                    morphed_n = true;
+                                }
+                            }
+                        }
+                        if morphed_n {
+                            ln = normalize3(ln);
+                        }
+                    }
+                    ln
+                };
+                let ln0_raw = eval_vtx_norm(i0);
+                let ln1_raw = eval_vtx_norm(i1);
+                let ln2_raw = eval_vtx_norm(i2);
 
                 let use_vc = grp.use_vertex_colors && !mesh.colors.is_empty();
                 let it = inst_tint.unwrap_or([1.0, 1.0, 1.0]);
@@ -1584,7 +1604,19 @@ fn render_viewport_impl(
 
                 let eval_vtx_pos =
                     |vi: usize, uv_v: [f32; 2], ln_v: [f32; 3], vc_v: [f32; 3]| -> [f32; 3] {
-                        let lp = mesh.positions[vi];
+                        let mut lp = mesh.positions[vi];
+                        if !mesh.morph_targets.is_empty() && !mesh.morph_weights.is_empty() {
+                            for (mt, &w) in mesh.morph_targets.iter().zip(mesh.morph_weights.iter())
+                            {
+                                if w.is_finite() && w.abs() > 1e-6 {
+                                    if let Some(d) = mt.position_deltas.get(vi) {
+                                        lp[0] += d[0] * w;
+                                        lp[1] += d[1] * w;
+                                        lp[2] += d[2] * w;
+                                    }
+                                }
+                            }
+                        }
                         if let Some(tg) = tsl_opt.filter(|g| g.uses_vertex_position) {
                             let wp_init = mat4_transform_point(&model_mat, lp);
                             let wn_init = mat3_transform_normal(&normal_mat, ln_v);
@@ -1626,33 +1658,39 @@ fn render_viewport_impl(
                 let displaced_vtx = tsl_opt.is_some_and(|g| g.uses_vertex_position);
                 let wn0 = if displaced_vtx {
                     face_n
+                } else if ln0_raw[0] * ln0_raw[0]
+                    + ln0_raw[1] * ln0_raw[1]
+                    + ln0_raw[2] * ln0_raw[2]
+                    > 1e-4
+                    && !mesh.normals.is_empty()
+                {
+                    mat3_transform_normal(&normal_mat, ln0_raw)
                 } else {
-                    mesh.normals
-                        .get(i0)
-                        .copied()
-                        .filter(|n| n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-4)
-                        .map(|n| mat3_transform_normal(&normal_mat, n))
-                        .unwrap_or(face_n)
+                    face_n
                 };
                 let wn1 = if displaced_vtx {
                     face_n
+                } else if ln1_raw[0] * ln1_raw[0]
+                    + ln1_raw[1] * ln1_raw[1]
+                    + ln1_raw[2] * ln1_raw[2]
+                    > 1e-4
+                    && !mesh.normals.is_empty()
+                {
+                    mat3_transform_normal(&normal_mat, ln1_raw)
                 } else {
-                    mesh.normals
-                        .get(i1)
-                        .copied()
-                        .filter(|n| n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-4)
-                        .map(|n| mat3_transform_normal(&normal_mat, n))
-                        .unwrap_or(face_n)
+                    face_n
                 };
                 let wn2 = if displaced_vtx {
                     face_n
+                } else if ln2_raw[0] * ln2_raw[0]
+                    + ln2_raw[1] * ln2_raw[1]
+                    + ln2_raw[2] * ln2_raw[2]
+                    > 1e-4
+                    && !mesh.normals.is_empty()
+                {
+                    mat3_transform_normal(&normal_mat, ln2_raw)
                 } else {
-                    mesh.normals
-                        .get(i2)
-                        .copied()
-                        .filter(|n| n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-4)
-                        .map(|n| mat3_transform_normal(&normal_mat, n))
-                        .unwrap_or(face_n)
+                    face_n
                 };
 
                 let v0 = ClipVertex {
@@ -2830,6 +2868,8 @@ mod slice_filter_tests {
             indices,
             material_index: Some(mat_idx),
             groups: Vec::new(),
+            morph_targets: Vec::new(),
+            morph_weights: Vec::new(),
             variant_mappings: None,
             xr_traits: None,
             xr_normalized: None,

@@ -250,6 +250,9 @@ export function resolveSandboxLimits(
   return Object.freeze(out);
 }
 
+/** Maximum glTF morph targets per mesh (GPU attribute & buffer safety cap). */
+export const MAX_MORPH_TARGETS_PER_MESH = 16;
+
 /** Extracts the 7 worker-side authoring/serialization quota fields. */
 export function toRuntimeSecurityLimits(
   limits: Readonly<RuntimeSecurityLimits>,

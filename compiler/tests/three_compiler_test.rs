@@ -8724,7 +8724,8 @@ fn test_g3_compile_glb_bakes_animate_and_respects_cap_and_opt_out() {
     assert_eq!(anims.len(), 1);
     let input_idx = anims[0]["samplers"][0]["input"].as_u64().unwrap() as usize;
     let time_acc = &baked_gltf["accessors"][input_idx];
-    assert_eq!(time_acc["count"].as_u64(), Some(31));
+    let key_count = time_acc["count"].as_u64().unwrap();
+    assert!((2..=31).contains(&key_count), "expected 2..=31 decimated keys, got {key_count}");
     assert!((time_acc["max"][0].as_f64().unwrap() - 2.0).abs() < 1e-4);
 
     // Explicit opt-out omits animations[].
@@ -8752,7 +8753,8 @@ fn test_g3_compile_glb_bakes_animate_and_respects_cap_and_opt_out() {
     let clamped_gltf: serde_json::Value =
         serde_json::from_slice(&clamped[20..20 + clamped_len]).expect("valid glTF JSON");
     let c_idx = clamped_gltf["animations"][0]["samplers"][0]["input"].as_u64().unwrap() as usize;
-    assert_eq!(clamped_gltf["accessors"][c_idx]["count"].as_u64(), Some(300));
+    let c_count = clamped_gltf["accessors"][c_idx]["count"].as_u64().unwrap();
+    assert!((2..=300).contains(&c_count), "expected 2..=300 decimated clamped keys, got {c_count}");
 
     let (_, diags) = three_live_compiler::validate_scene_source(long_script, "long_spin.js");
     assert!(

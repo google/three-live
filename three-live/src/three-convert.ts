@@ -54,7 +54,10 @@ import {
   type LightShadowGpu,
   toGLBData,
 } from './glb-utils';
-import {securityLimits} from './security-limits';
+import {
+  MAX_MORPH_TARGETS_PER_MESH,
+  securityLimits,
+} from './security-limits';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
 
@@ -294,6 +297,24 @@ export interface USDAMeshTimeSamples {
   translations?: Array<[number, number, number]>;
   rotations?: Array<[number, number, number, number]>;
   scales?: Array<[number, number, number]>;
+  visTimes?: number[];
+  visibilities?: boolean[];
+  weightTimes?: number[];
+  weights?: number[][];
+}
+
+export interface USDAMorphTarget {
+  name: string;
+  offsets: Float32Array;
+  normalOffsets?: Float32Array;
+}
+
+export interface USDAMaterialTimeSamples {
+  baseColor?: {times: number[]; values: Array<[number, number, number]>};
+  opacity?: {times: number[]; values: number[]};
+  emissive?: {times: number[]; values: Array<[number, number, number]>};
+  roughness?: {times: number[]; values: number[]};
+  metallic?: {times: number[]; values: number[]};
 }
 
 export interface USDAMeshTexture {
@@ -324,6 +345,9 @@ export interface USDAMeshData {
   textures?: Array<USDAMeshTexture | undefined>;
   xrTraits?: XRMeshTraits;
   timeSamples?: USDAMeshTimeSamples;
+  morphTargets?: USDAMorphTarget[];
+  morphWeights?: number[];
+  materialAnim?: USDAMaterialTimeSamples;
   translation?: [number, number, number];
   rotation?: [number, number, number, number];
   scale?: [number, number, number];
@@ -439,6 +463,142 @@ export {compileInteractivityGraph};
 /** Maximum baked animation samples per `animate(t)` pass (protects Boa deadlines). */
 export const MAX_BAKE_STEPS = 300;
 
+/**
+ * Decimates a densely sampled keyframe track using iterative Ramer–Douglas–Peucker
+ * (for `LINEAR`) or duplicate-run collapsing (for `STEP`), always preserving the
+ * first and last keyframes.
+ */
+export function decimateTrack(
+  times: Float32Array,
+  values: Float32Array,
+  comps: number,
+  isQuat: boolean,
+  eps: number,
+  isStep = false,
+): {times: Float32Array; values: Float32Array} {
+  const n = times.length;
+  if (n <= 2 || comps <= 0 || values.length < n * comps) {
+    return {times, values};
+  }
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[n - 1] = 1;
+
+  if (isStep) {
+    let lastKept = 0;
+    for (let i = 1; i < n - 1; i++) {
+      let diff = false;
+      const a = lastKept * comps;
+      const b = i * comps;
+      for (let c = 0; c < comps; c++) {
+        if (Math.abs(values[b + c]! - values[a + c]!) > 1e-6) {
+          diff = true;
+          break;
+        }
+      }
+      if (diff) {
+        keep[i] = 1;
+        lastKept = i;
+      }
+    }
+  } else {
+    const stack: number[] = [0, n - 1];
+    while (stack.length >= 2) {
+      const end = stack.pop()!;
+      const start = stack.pop()!;
+      if (end - start <= 1) continue;
+      const t0 = times[start]!;
+      const t1 = times[end]!;
+      const dt = t1 - t0;
+      const b0 = start * comps;
+      const b1 = end * comps;
+      let maxErr = 0;
+      let split = -1;
+      for (let i = start + 1; i < end; i++) {
+        const u = dt > 1e-9 ? (times[i]! - t0) / dt : 0;
+        const bi = i * comps;
+        let err = 0;
+        if (isQuat && comps === 4) {
+          let q1x = values[b1]!,
+            q1y = values[b1 + 1]!,
+            q1z = values[b1 + 2]!,
+            q1w = values[b1 + 3]!;
+          const q0x = values[b0]!,
+            q0y = values[b0 + 1]!,
+            q0z = values[b0 + 2]!,
+            q0w = values[b0 + 3]!;
+          let endDot = q0x * q1x + q0y * q1y + q0z * q1z + q0w * q1w;
+          if (endDot < 0) {
+            endDot = -endDot;
+            q1x = -q1x;
+            q1y = -q1y;
+            q1z = -q1z;
+            q1w = -q1w;
+          }
+          if (endDot < 0.1 && end - start > 1) {
+            // Force split across near-180deg rotations to avoid ambiguous SLERP path
+            err = Math.PI;
+          } else {
+            let ix = q0x + (q1x - q0x) * u;
+            let iy = q0y + (q1y - q0y) * u;
+            let iz = q0z + (q1z - q0z) * u;
+            let iw = q0w + (q1w - q0w) * u;
+            const il = Math.hypot(ix, iy, iz, iw) || 1;
+            ix /= il;
+            iy /= il;
+            iz /= il;
+            iw /= il;
+            const dot = Math.min(
+              1,
+              Math.abs(
+                values[bi]! * ix +
+                  values[bi + 1]! * iy +
+                  values[bi + 2]! * iz +
+                  values[bi + 3]! * iw,
+              ),
+            );
+            err = 2 * Math.acos(dot);
+          }
+        } else {
+          for (let c = 0; c < comps; c++) {
+            const pred = values[b0 + c]! + (values[b1 + c]! - values[b0 + c]!) * u;
+            const d = Math.abs(values[bi + c]! - pred);
+            if (d > err) err = d;
+          }
+        }
+        if (err > maxErr) {
+          maxErr = err;
+          split = i;
+        }
+      }
+      if (split > start && maxErr > eps) {
+        keep[split] = 1;
+        stack.push(start, split, split, end);
+      }
+    }
+  }
+
+  let outCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (keep[i]) outCount++;
+  }
+  if (outCount === n) return {times, values};
+  const outTimes = new Float32Array(outCount);
+  const outValues = new Float32Array(outCount * comps);
+  let dst = 0;
+  for (let i = 0; i < n; i++) {
+    if (!keep[i]) continue;
+    outTimes[dst] = times[i]!;
+    const srcOff = i * comps;
+    const dstOff = dst * comps;
+    for (let c = 0; c < comps; c++) {
+      outValues[dstOff + c] = values[srcOff + c]!;
+    }
+    dst++;
+  }
+  return {times: outTimes, values: outValues};
+}
+
 /** Options controlling animation baking during GLB / USDZ serialization. */
 export interface LoweringDiagnostic {
   readonly code:
@@ -470,6 +630,18 @@ export interface ConvertAnimOptions {
   diagnosticsOut?: LoweringDiagnostic[];
   /** Optional GLB attribute quantization mode (`'none'` default, or `'quantize'` for `KHR_mesh_quantization`). */
   compress?: 'none' | 'quantize';
+  /**
+   * Output portability preset (default `'portable'`). Under `'portable'`,
+   * external glTF 2.0 viewers receive standard fallbacks (such as scale-0
+   * visibility animation tracks) alongside `three-live` / Khronos extensions.
+   */
+  portability?: 'portable' | 'three-live';
+  /**
+   * When true (default under `portability: 'portable'`), animated node
+   * visibility also zeroes out the baked `scale` track on invisible frames so
+   * viewers without `KHR_animation_pointer` / `KHR_node_visibility` hide the node.
+   */
+  visibilityScaleFallback?: boolean;
   /**
    * When true, emit raw RGBA8 pixel buffers in `GLBData.rawImages` for
    * procedural `DataTexture` / virtual `CanvasTexture` images instead of
@@ -1107,7 +1279,9 @@ function serializeScene(
   const nodeExtensionsUsed = new Set<string>();
   const nodeExtensionsRequired = new Set<string>();
   const nodeObjects: Object3D[] = [];
+  const nodeMorphCounts: number[] = [];
   const materials: any[] = [];
+  const materialObjects: Array<Material | null> = [];
   const matMap = new Map<Material, number>();
   let defaultMatIdx: number | null = null;
   const images: Array<Record<string, unknown>> = [];
@@ -1122,6 +1296,7 @@ function serializeScene(
   const variantNames: string[] = [];
   const lights: LightGpu[] = [];
   const khrLights: Array<Record<string, unknown>> = [];
+  const khrLightObjects: any[] = [];
 
   function ensureDefaultMaterial(): number {
     if (defaultMatIdx !== null) return defaultMatIdx;
@@ -1135,6 +1310,7 @@ function serializeScene(
       },
       doubleSided: true,
     });
+    materialObjects.push(null);
     return defaultMatIdx;
   }
 
@@ -1815,6 +1991,7 @@ function serializeScene(
       matDef.extensions = ext;
     }
     materials.push(matDef);
+    materialObjects.push(rawMat);
     return matIdx;
   }
 
@@ -2259,6 +2436,7 @@ function serializeScene(
           indices?: number;
           material?: number;
           mode?: number;
+          targets?: Array<Record<string, number>>;
           extensions?: Record<string, unknown>;
         };
         const primMode: number | undefined = (geo as any).__baked
@@ -2603,6 +2781,113 @@ function serializeScene(
             );
           }
         };
+        let meshMorphTargets: Array<Record<string, number>> | undefined;
+        let meshMorphWeights: number[] | undefined;
+        const rawMorphPos = Array.isArray(geo.morphAttributes?.position)
+          ? (geo.morphAttributes.position as Array<{array?: unknown; count?: number}>)
+          : null;
+        if (rawMorphPos && rawMorphPos.length > 0) {
+          const numMorphs = Math.min(
+            MAX_MORPH_TARGETS_PER_MESH,
+            rawMorphPos.length,
+          );
+          if (
+            (totalVertices += vertexCount * numMorphs) >
+            securityLimits.maxVertices
+          ) {
+            throw new Error(
+              `Scene exceeds maximum allowed vertices including morph targets (${totalVertices}/${securityLimits.maxVertices})`,
+            );
+          }
+          const isRelative = Boolean(geo.morphTargetsRelative);
+          const rawMorphNorm = Array.isArray(geo.morphAttributes?.normal)
+            ? (geo.morphAttributes.normal as Array<{array?: unknown; count?: number}>)
+            : null;
+          const baseNormArr =
+            !isRelative &&
+            rawMorphNorm &&
+            geo.attributes.normal?.array !== undefined
+              ? sanitizeF32(geo.attributes.normal.array, vertexCount, 3)
+              : null;
+          const builtTargets: Array<Record<string, number>> = [];
+          for (let ti = 0; ti < numMorphs; ti++) {
+            const mp = rawMorphPos[ti];
+            if (!mp || mp.array === undefined) continue;
+            assertFloatAttr(mp.array);
+            const rawArr = sanitizeF32(mp.array, vertexCount, 3);
+            const deltaPos = new Float32Array(vertexCount * 3);
+            let tMinX = Infinity,
+              tMinY = Infinity,
+              tMinZ = Infinity;
+            let tMaxX = -Infinity,
+              tMaxY = -Infinity,
+              tMaxZ = -Infinity;
+            for (let vi = 0, len = vertexCount * 3; vi < len; vi += 3) {
+              const dx = isRelative ? rawArr[vi]! : rawArr[vi]! - posArr[vi]!;
+              const dy = isRelative
+                ? rawArr[vi + 1]!
+                : rawArr[vi + 1]! - posArr[vi + 1]!;
+              const dz = isRelative
+                ? rawArr[vi + 2]!
+                : rawArr[vi + 2]! - posArr[vi + 2]!;
+              deltaPos[vi] = dx;
+              deltaPos[vi + 1] = dy;
+              deltaPos[vi + 2] = dz;
+              if (dx < tMinX) tMinX = dx;
+              if (dx > tMaxX) tMaxX = dx;
+              if (dy < tMinY) tMinY = dy;
+              if (dy > tMaxY) tMaxY = dy;
+              if (dz < tMinZ) tMinZ = dz;
+              if (dz > tMaxZ) tMaxZ = dz;
+            }
+            const tRec: Record<string, number> = {
+              POSITION: addAccessor(
+                deltaPos,
+                'VEC3',
+                34962,
+                5126,
+                vertexCount,
+                [
+                  Number.isFinite(tMinX) ? tMinX : 0,
+                  Number.isFinite(tMinY) ? tMinY : 0,
+                  Number.isFinite(tMinZ) ? tMinZ : 0,
+                ],
+                [
+                  Number.isFinite(tMaxX) ? tMaxX : 0,
+                  Number.isFinite(tMaxY) ? tMaxY : 0,
+                  Number.isFinite(tMaxZ) ? tMaxZ : 0,
+                ],
+              ),
+            };
+            const mn = rawMorphNorm?.[ti];
+            if (mn && mn.array !== undefined && baseNormArr) {
+              assertFloatAttr(mn.array);
+              const rawNArr = sanitizeF32(mn.array, vertexCount, 3);
+              const deltaNorm = new Float32Array(vertexCount * 3);
+              for (let vi = 0, len = vertexCount * 3; vi < len; vi++) {
+                deltaNorm[vi] = isRelative
+                  ? rawNArr[vi]!
+                  : rawNArr[vi]! - baseNormArr[vi]!;
+              }
+              tRec.NORMAL = addAccessor(
+                deltaNorm,
+                'VEC3',
+                34962,
+                5126,
+                vertexCount,
+              );
+            }
+            builtTargets.push(tRec);
+          }
+          if (builtTargets.length > 0) {
+            meshMorphTargets = builtTargets;
+            const rawInf = (obj as any).morphTargetInfluences;
+            meshMorphWeights = builtTargets.map((_, idx) =>
+              Array.isArray(rawInf) ? finUsd(rawInf[idx], 0) : 0,
+            );
+          }
+        }
+
         const pushPrim = (
           m: Material | undefined,
           indices?: number,
@@ -2612,6 +2897,7 @@ function serializeScene(
             material: m ? serializeMaterial(m) : ensureDefaultMaterial(),
             ...(indices !== undefined ? {indices} : {}),
             ...(primMode !== undefined ? {mode: primMode} : {}),
+            ...(meshMorphTargets ? {targets: meshMorphTargets} : {}),
             ...(variantExtension
               ? {extensions: {KHR_materials_variants: variantExtension}}
               : {}),
@@ -2740,6 +3026,7 @@ function serializeScene(
           meshes.push({
             primitives,
             name: obj.name,
+            ...(meshMorphWeights ? {weights: meshMorphWeights} : {}),
             ...(node.extras ? {extras: node.extras} : {}),
           });
           node.mesh = meshIdx;
@@ -2750,6 +3037,11 @@ function serializeScene(
     const nodeIdx = nodes.length;
     nodes.push(node);
     nodeObjects.push(obj);
+    nodeMorphCounts.push(
+      typeof node.mesh === 'number' && Array.isArray(meshes[node.mesh]?.weights)
+        ? meshes[node.mesh].weights.length
+        : 0,
+    );
     parentKids.push(nodeIdx);
 
     const kids = obj.children;
@@ -2833,6 +3125,7 @@ function serializeScene(
           : {}),
         ...(p.shadowSpec ? {extras: {shadow: p.shadowSpec}} : {}),
       });
+      khrLightObjects.push(p.obj);
       p.node.extensions = {
         ...(p.node.extensions || {}),
         KHR_lights_punctual: {light: khrIdx},
@@ -2881,6 +3174,8 @@ function serializeScene(
 
   // Auto-bake procedural animate(time), requestAnimationFrame, or setAnimationLoop callback
   const resolvedAnim = resolveProceduralAnimate(scene, options);
+  const visibilityScaleFallback =
+    options?.visibilityScaleFallback ?? options?.portability !== 'three-live';
   const trackedMixerActions = getMixerActions();
   const mixerTimesBeforeBake = trackedMixerActions.map((e) =>
     Number.isFinite(Number(e.mixer?.time)) ? Number(e.mixer.time) : 0,
@@ -2925,11 +3220,59 @@ function serializeScene(
         finUsd(o.scale?.z, 1),
       ];
     });
+    const savedVis = nodeObjects.map((o) => o.visible !== false);
+    const savedWeights: Array<number[] | null> = nodeObjects.map((o, i) => {
+      const nc = nodeMorphCounts[i] ?? 0;
+      if (nc <= 0) return null;
+      const inf = (o as any).morphTargetInfluences;
+      return Array.from({length: nc}, (_, k) =>
+        Array.isArray(inf) ? finUsd(inf[k], 0) : 0,
+      );
+    });
+    const readMatSnap = (m: any): number[] | null => {
+      if (!m || typeof m !== 'object') return null;
+      const c = m.color;
+      const em = m.emissive;
+      const mapOff = m.map?.offset;
+      const isBasic = m.type === 'MeshBasicMaterial';
+      return [
+        finUsd(c?.r, 1),
+        finUsd(c?.g, 1),
+        finUsd(c?.b, 1),
+        clampUsd(m.opacity, 0, 1, 1),
+        isBasic ? 1 : clampUsd(m.roughness, 0, 1, 0.5),
+        isBasic ? 0 : clampUsd(m.metalness, 0, 1, 0),
+        finUsd(em?.r, 0),
+        finUsd(em?.g, 0),
+        finUsd(em?.b, 0),
+        Math.max(0, finUsd(m.emissiveIntensity, 1)),
+        finUsd(mapOff?.x, 0),
+        finUsd(mapOff?.y, 0),
+        m.map && mapOff ? 1 : 0,
+      ];
+    };
+    const savedMats = materialObjects.map(readMatSnap);
+    const savedLights = khrLightObjects.map((l) => [
+      Math.max(0, finUsd(l?.intensity, 1)),
+      clampUsd(l?.color?.r, 0, 1, 1),
+      clampUsd(l?.color?.g, 0, 1, 1),
+      clampUsd(l?.color?.b, 0, 1, 1),
+    ]);
 
-    // Lazily allocate per-node TRS tracks only when a node diverges from its rest pose.
+    // Lazily allocate per-node/material/light tracks only when values diverge from rest pose.
     const posTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
     const rotTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
     const sclTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const visTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const weightTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const matColorTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const matRoughTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const matMetalTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const matEmissiveTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const matEmissiveStrTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const matUvOffTracks: Array<Float32Array | null> = new Array(materialObjects.length).fill(null);
+    const lightIntTracks: Array<Float32Array | null> = new Array(khrLightObjects.length).fill(null);
+    const lightColTracks: Array<Float32Array | null> = new Array(khrLightObjects.length).fill(null);
     const gObj = globalThis as Record<string, unknown>;
     const explicitTakesDt =
       options?.animateTakesDt ??
@@ -3067,64 +3410,503 @@ function serializeScene(
             st[step * 3 + 1] = sy;
             st[step * 3 + 2] = sz;
           }
+
+          const vis = o.visible !== false;
+          let vt = visTracks[i];
+          if (!vt && vis !== savedVis[i]) {
+            vt = new Float32Array(numSteps);
+            const restV = savedVis[i] ? 1 : 0;
+            for (let k = 0; k < step; k++) vt[k] = restV;
+            visTracks[i] = vt;
+          }
+          if (vt) vt[step] = vis ? 1 : 0;
+
+          const sw = savedWeights[i];
+          if (sw) {
+            const inf = (o as any).morphTargetInfluences;
+            const nc = sw.length;
+            let wt = weightTracks[i];
+            if (!wt && Array.isArray(inf)) {
+              for (let w = 0; w < nc; w++) {
+                if (Math.abs(finUsd(inf[w], 0) - sw[w]!) > 1e-4) {
+                  wt = new Float32Array(numSteps * nc);
+                  for (let k = 0; k < step; k++) {
+                    for (let j = 0; j < nc; j++) wt[k * nc + j] = sw[j]!;
+                  }
+                  weightTracks[i] = wt;
+                  break;
+                }
+              }
+            }
+            if (wt) {
+              for (let w = 0; w < nc; w++) {
+                wt[step * nc + w] = Array.isArray(inf) ? finUsd(inf[w], 0) : 0;
+              }
+            }
+          }
+        }
+
+        for (let m = 0; m < materialObjects.length; m++) {
+          const ms = savedMats[m];
+          const mo = materialObjects[m] as any;
+          if (!ms || !mo) continue;
+          const r = finUsd(mo.color?.r, 1),
+            g = finUsd(mo.color?.g, 1),
+            b = finUsd(mo.color?.b, 1),
+            op = clampUsd(mo.opacity, 0, 1, 1);
+          let ct = matColorTracks[m];
+          if (
+            !ct &&
+            (Math.abs(r - ms[0]!) > 1e-3 ||
+              Math.abs(g - ms[1]!) > 1e-3 ||
+              Math.abs(b - ms[2]!) > 1e-3 ||
+              Math.abs(op - ms[3]!) > 1e-3)
+          ) {
+            ct = new Float32Array(numSteps * 4);
+            for (let k = 0; k < step; k++) {
+              ct[k * 4] = ms[0]!;
+              ct[k * 4 + 1] = ms[1]!;
+              ct[k * 4 + 2] = ms[2]!;
+              ct[k * 4 + 3] = ms[3]!;
+            }
+            matColorTracks[m] = ct;
+          }
+          if (ct) {
+            ct[step * 4] = r;
+            ct[step * 4 + 1] = g;
+            ct[step * 4 + 2] = b;
+            ct[step * 4 + 3] = op;
+          }
+
+          if (mo.type !== 'MeshBasicMaterial') {
+            const rgh = clampUsd(mo.roughness, 0, 1, 0.5);
+            let rgt = matRoughTracks[m];
+            if (!rgt && Math.abs(rgh - ms[4]!) > 1e-3) {
+              rgt = new Float32Array(numSteps);
+              for (let k = 0; k < step; k++) rgt[k] = ms[4]!;
+              matRoughTracks[m] = rgt;
+            }
+            if (rgt) rgt[step] = rgh;
+
+            const met = clampUsd(mo.metalness, 0, 1, 0);
+            let mt = matMetalTracks[m];
+            if (!mt && Math.abs(met - ms[5]!) > 1e-3) {
+              mt = new Float32Array(numSteps);
+              for (let k = 0; k < step; k++) mt[k] = ms[5]!;
+              matMetalTracks[m] = mt;
+            }
+            if (mt) mt[step] = met;
+          }
+
+          const er = finUsd(mo.emissive?.r, 0),
+            eg = finUsd(mo.emissive?.g, 0),
+            eb = finUsd(mo.emissive?.b, 0);
+          let et = matEmissiveTracks[m];
+          if (
+            !et &&
+            (Math.abs(er - ms[6]!) > 1e-3 ||
+              Math.abs(eg - ms[7]!) > 1e-3 ||
+              Math.abs(eb - ms[8]!) > 1e-3)
+          ) {
+            et = new Float32Array(numSteps * 3);
+            for (let k = 0; k < step; k++) {
+              et[k * 3] = ms[6]!;
+              et[k * 3 + 1] = ms[7]!;
+              et[k * 3 + 2] = ms[8]!;
+            }
+            matEmissiveTracks[m] = et;
+          }
+          if (et) {
+            et[step * 3] = er;
+            et[step * 3 + 1] = eg;
+            et[step * 3 + 2] = eb;
+          }
+
+          const emStr = Math.max(0, finUsd(mo.emissiveIntensity, 1));
+          let est = matEmissiveStrTracks[m];
+          if (!est && Math.abs(emStr - ms[9]!) > 1e-3) {
+            est = new Float32Array(numSteps);
+            for (let k = 0; k < step; k++) est[k] = ms[9]!;
+            matEmissiveStrTracks[m] = est;
+          }
+          if (est) est[step] = emStr;
+
+          if (ms[12] === 1 && mo.map?.offset) {
+            const ox = finUsd(mo.map.offset.x, 0),
+              oy = finUsd(mo.map.offset.y, 0);
+            let uvt = matUvOffTracks[m];
+            if (
+              !uvt &&
+              (Math.abs(ox - ms[10]!) > 1e-4 || Math.abs(oy - ms[11]!) > 1e-4)
+            ) {
+              uvt = new Float32Array(numSteps * 2);
+              for (let k = 0; k < step; k++) {
+                uvt[k * 2] = ms[10]!;
+                uvt[k * 2 + 1] = ms[11]!;
+              }
+              matUvOffTracks[m] = uvt;
+            }
+            if (uvt) {
+              uvt[step * 2] = ox;
+              uvt[step * 2 + 1] = oy;
+            }
+          }
+        }
+
+        for (let l = 0; l < khrLightObjects.length; l++) {
+          const lo = khrLightObjects[l];
+          const ls = savedLights[l];
+          if (!lo || !ls) continue;
+          const li = Math.max(0, finUsd(lo.intensity, 1));
+          let lit = lightIntTracks[l];
+          if (!lit && Math.abs(li - ls[0]!) > 1e-3) {
+            lit = new Float32Array(numSteps);
+            for (let k = 0; k < step; k++) lit[k] = ls[0]!;
+            lightIntTracks[l] = lit;
+          }
+          if (lit) lit[step] = li;
+
+          const lr = clampUsd(lo.color?.r, 0, 1, 1),
+            lg = clampUsd(lo.color?.g, 0, 1, 1),
+            lb = clampUsd(lo.color?.b, 0, 1, 1);
+          let lct = lightColTracks[l];
+          if (
+            !lct &&
+            (Math.abs(lr - ls[1]!) > 1e-3 ||
+              Math.abs(lg - ls[2]!) > 1e-3 ||
+              Math.abs(lb - ls[3]!) > 1e-3)
+          ) {
+            lct = new Float32Array(numSteps * 3);
+            for (let k = 0; k < step; k++) {
+              lct[k * 3] = ls[1]!;
+              lct[k * 3 + 1] = ls[2]!;
+              lct[k * 3 + 2] = ls[3]!;
+            }
+            lightColTracks[l] = lct;
+          }
+          if (lct) {
+            lct[step * 3] = lr;
+            lct[step * 3 + 1] = lg;
+            lct[step * 3 + 2] = lb;
+          }
         }
       }
     } finally {
       setSimTimeMs(savedSimTime);
       setInStep(savedInStep);
       setProbedAtZero(false);
-    }
-
-    // Restore original node transforms
-    for (let i = 0; i < nodeObjects.length; i++) {
-      const o = nodeObjects[i];
-      const s = saved[i];
-      o.position?.set(s[0], s[1], s[2]);
-      o.quaternion?.set(s[3], s[4], s[5], s[6]);
-      o.scale?.set(s[7], s[8], s[9]);
-    }
-    scene.updateMatrixWorld(true);
-
-    let timeAccIdx: number | null = null;
-    const ensureTimeAccessor = (): number => {
-      if (timeAccIdx === null) {
-        timeAccIdx = addAccessor(
-          times,
-          'SCALAR',
-          0,
-          5126,
-          numSteps,
-          [times[0]],
-          [times[numSteps - 1]],
-        );
+      // Restore all snapshotted node, morph, material, and light state
+      for (let i = 0; i < nodeObjects.length; i++) {
+        const o = nodeObjects[i];
+        const s = saved[i];
+        o.position?.set(s[0], s[1], s[2]);
+        o.quaternion?.set(s[3], s[4], s[5], s[6]);
+        o.scale?.set(s[7], s[8], s[9]);
+        o.visible = savedVis[i]!;
+        const sw = savedWeights[i];
+        const inf = (o as any).morphTargetInfluences;
+        if (sw && Array.isArray(inf)) {
+          for (let w = 0; w < sw.length; w++) inf[w] = sw[w]!;
+        }
       }
-      return timeAccIdx;
+      for (let m = 0; m < materialObjects.length; m++) {
+        const ms = savedMats[m];
+        const mo = materialObjects[m] as any;
+        if (!ms || !mo) continue;
+        mo.color?.setRGB?.(ms[0]!, ms[1]!, ms[2]!);
+        if (typeof mo.opacity === 'number') mo.opacity = ms[3]!;
+        if (mo.type !== 'MeshBasicMaterial') {
+          if (typeof mo.roughness === 'number') mo.roughness = ms[4]!;
+          if (typeof mo.metalness === 'number') mo.metalness = ms[5]!;
+        }
+        mo.emissive?.setRGB?.(ms[6]!, ms[7]!, ms[8]!);
+        if (typeof mo.emissiveIntensity === 'number') mo.emissiveIntensity = ms[9]!;
+        if (ms[12] === 1 && mo.map?.offset?.set) {
+          mo.map.offset.set(ms[10]!, ms[11]!);
+        }
+      }
+      for (let l = 0; l < khrLightObjects.length; l++) {
+        const lo = khrLightObjects[l];
+        const ls = savedLights[l];
+        if (!lo || !ls) continue;
+        if (typeof lo.intensity === 'number') lo.intensity = ls[0]!;
+        lo.color?.setRGB?.(ls[1]!, ls[2]!, ls[3]!);
+      }
+      scene.updateMatrixWorld(true);
+    }
+
+    const timeAccCache = new Map<string, number>();
+    const addDecimatedTimeAccessor = (tArr: Float32Array): number => {
+      if (tArr === times) {
+        const fullKey = `__full_${tArr.length}`;
+        let idx = timeAccCache.get(fullKey);
+        if (idx === undefined) {
+          idx = addAccessor(
+            tArr,
+            'SCALAR',
+            0,
+            5126,
+            tArr.length,
+            [tArr[0]!],
+            [tArr[tArr.length - 1]!],
+          );
+          timeAccCache.set(fullKey, idx);
+        }
+        return idx;
+      }
+      if (tArr.length <= 4) {
+        const key = Array.from(tArr, (v) => v.toFixed(5)).join(',');
+        let idx = timeAccCache.get(key);
+        if (idx === undefined) {
+          idx = addAccessor(
+            tArr,
+            'SCALAR',
+            0,
+            5126,
+            tArr.length,
+            [tArr[0]!],
+            [tArr[tArr.length - 1]!],
+          );
+          timeAccCache.set(key, idx);
+        }
+        return idx;
+      }
+      return addAccessor(
+        tArr,
+        'SCALAR',
+        0,
+        5126,
+        tArr.length,
+        [tArr[0]!],
+        [tArr[tArr.length - 1]!],
+      );
     };
 
     const samplers: any[] = [];
     const channels: any[] = [];
 
+    const pushPointerTrack = (
+      arr: Float32Array | null,
+      comps: number,
+      type: 'SCALAR' | 'VEC2' | 'VEC3' | 'VEC4',
+      pointer: string,
+      eps: number,
+      isStep = false,
+    ) => {
+      if (!arr) return;
+      const dec = decimateTrack(times, arr, comps, false, eps, isStep);
+      const outCount = dec.times.length;
+      const sampIdx =
+        samplers.push({
+          input: addDecimatedTimeAccessor(dec.times),
+          interpolation: isStep ? 'STEP' : 'LINEAR',
+          output: addAccessor(dec.values, type, 0, 5126, outCount),
+        }) - 1;
+      channels.push({
+        sampler: sampIdx,
+        target: {
+          path: 'pointer',
+          extensions: {KHR_animation_pointer: {pointer}},
+        },
+      });
+      nodeExtensionsUsed.add('KHR_animation_pointer');
+    };
+
     for (let i = 0; i < nodeObjects.length; i++) {
-      const pushTrack = (
+      // Portable visibility fallback: zero out baked scale on invisible frames
+      let sclStepOnly = false;
+      const vt = visTracks[i];
+      if (vt) {
+        nodeExtensionsUsed.add('KHR_node_visibility');
+        if (nodes[i]) {
+          nodes[i].extensions = {
+            ...(nodes[i].extensions || {}),
+            KHR_node_visibility: {visible: Boolean(savedVis[i])},
+          };
+        }
+        pushPointerTrack(
+          vt,
+          1,
+          'SCALAR',
+          `/nodes/${i}/extensions/KHR_node_visibility/visible`,
+          1e-4,
+          true,
+        );
+        if (visibilityScaleFallback) {
+          let st = sclTracks[i];
+          if (!st) {
+            st = new Float32Array(numSteps * 3);
+            const s = saved[i];
+            for (let k = 0; k < numSteps; k++) {
+              st[k * 3] = s[7];
+              st[k * 3 + 1] = s[8];
+              st[k * 3 + 2] = s[9];
+            }
+            sclTracks[i] = st;
+            sclStepOnly = true;
+          }
+          for (let k = 0; k < numSteps; k++) {
+            if (vt[k]! < 0.5) {
+              st[k * 3] = 0;
+              st[k * 3 + 1] = 0;
+              st[k * 3 + 2] = 0;
+            }
+          }
+        }
+      }
+
+      const pushNodeTrack = (
         arr: Float32Array | null,
-        type: string,
+        comps: number,
+        type: 'VEC3' | 'VEC4',
         path: string,
+        isQuat: boolean,
+        isStep = false,
       ) => {
         if (!arr) return;
+        const dec = decimateTrack(times, arr, comps, isQuat, 1e-4, isStep);
         bakedChannelKeys.add(`${i}:${path}`);
         channels.push({
           sampler:
             samplers.push({
-              input: ensureTimeAccessor(),
-              interpolation: 'LINEAR',
-              output: addAccessor(arr, type, 0, 5126, numSteps),
+              input: addDecimatedTimeAccessor(dec.times),
+              interpolation: isStep ? 'STEP' : 'LINEAR',
+              output: addAccessor(dec.values, type, 0, 5126, dec.times.length),
             }) - 1,
           target: {node: i, path},
         });
       };
-      pushTrack(posTracks[i], 'VEC3', 'translation');
-      pushTrack(rotTracks[i], 'VEC4', 'rotation');
-      pushTrack(sclTracks[i], 'VEC3', 'scale');
+      pushNodeTrack(posTracks[i], 3, 'VEC3', 'translation', false);
+      pushNodeTrack(rotTracks[i], 4, 'VEC4', 'rotation', true);
+      pushNodeTrack(sclTracks[i], 3, 'VEC3', 'scale', false, sclStepOnly);
+
+      const wt = weightTracks[i];
+      const nc = nodeMorphCounts[i] ?? 0;
+      if (wt && nc > 0) {
+        const dec = decimateTrack(times, wt, nc, false, 1e-4, false);
+        bakedChannelKeys.add(`${i}:weights`);
+        channels.push({
+          sampler:
+            samplers.push({
+              input: addDecimatedTimeAccessor(dec.times),
+              interpolation: 'LINEAR',
+              output: addAccessor(
+                dec.values,
+                'SCALAR',
+                0,
+                5126,
+                dec.times.length * nc,
+              ),
+            }) - 1,
+          target: {node: i, path: 'weights'},
+        });
+      }
+    }
+
+    for (let m = 0; m < materialObjects.length; m++) {
+      const ct = matColorTracks[m];
+      if (ct) {
+        let minAlpha = 1;
+        for (let k = 0; k < numSteps; k++) {
+          if (ct[k * 4 + 3]! < minAlpha) minAlpha = ct[k * 4 + 3]!;
+        }
+        if (minAlpha < 0.999 && materials[m]) {
+          materials[m].alphaMode = 'BLEND';
+        }
+        pushPointerTrack(
+          ct,
+          4,
+          'VEC4',
+          `/materials/${m}/pbrMetallicRoughness/baseColorFactor`,
+          1e-3,
+        );
+      }
+      pushPointerTrack(
+        matRoughTracks[m],
+        1,
+        'SCALAR',
+        `/materials/${m}/pbrMetallicRoughness/roughnessFactor`,
+        1e-3,
+      );
+      pushPointerTrack(
+        matMetalTracks[m],
+        1,
+        'SCALAR',
+        `/materials/${m}/pbrMetallicRoughness/metallicFactor`,
+        1e-3,
+      );
+      pushPointerTrack(
+        matEmissiveTracks[m],
+        3,
+        'VEC3',
+        `/materials/${m}/emissiveFactor`,
+        1e-3,
+      );
+      const est = matEmissiveStrTracks[m];
+      if (est) {
+        if (materials[m]) {
+          const ms = savedMats[m];
+          if (ms && (ms[6]! > 0 || ms[7]! > 0 || ms[8]! > 0)) {
+            materials[m].emissiveFactor = [
+              Math.min(1, Math.max(0, ms[6]!)),
+              Math.min(1, Math.max(0, ms[7]!)),
+              Math.min(1, Math.max(0, ms[8]!)),
+            ];
+          } else if (materials[m].emissiveTexture) {
+            materials[m].emissiveFactor = [1, 1, 1];
+          }
+          materials[m].extensions = {
+            ...(materials[m].extensions || {}),
+            KHR_materials_emissive_strength: {
+              emissiveStrength: est[0] ?? 1,
+            },
+          };
+          nodeExtensionsUsed.add('KHR_materials_emissive_strength');
+        }
+        pushPointerTrack(
+          est,
+          1,
+          'SCALAR',
+          `/materials/${m}/extensions/KHR_materials_emissive_strength/emissiveStrength`,
+          1e-3,
+        );
+      }
+      const uvt = matUvOffTracks[m];
+      const baseTex = materials[m]?.pbrMetallicRoughness?.baseColorTexture;
+      if (uvt && baseTex) {
+        baseTex.extensions = {
+          ...(baseTex.extensions || {}),
+          KHR_texture_transform: {
+            ...(baseTex.extensions?.KHR_texture_transform || {}),
+            offset: [uvt[0] ?? 0, uvt[1] ?? 0],
+          },
+        };
+        nodeExtensionsUsed.add('KHR_texture_transform');
+        pushPointerTrack(
+          uvt,
+          2,
+          'VEC2',
+          `/materials/${m}/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset`,
+          1e-4,
+        );
+      }
+    }
+
+    for (let l = 0; l < khrLightObjects.length; l++) {
+      pushPointerTrack(
+        lightIntTracks[l],
+        1,
+        'SCALAR',
+        `/extensions/KHR_lights_punctual/lights/${l}/intensity`,
+        1e-3,
+      );
+      pushPointerTrack(
+        lightColTracks[l],
+        3,
+        'VEC3',
+        `/extensions/KHR_lights_punctual/lights/${l}/color`,
+        1e-3,
+      );
     }
 
     if (channels.length > 0) {
@@ -3188,44 +3970,115 @@ function serializeScene(
         const nm = nodes[i]?.name;
         if (nm && !nodeByName.has(nm)) nodeByName.set(nm, i);
       }
+      const lightIndexByNodeObj = new Map<unknown, number>();
+      for (let li = 0; li < khrLightObjects.length; li++) {
+        lightIndexByNodeObj.set(khrLightObjects[li], li);
+      }
       for (let ci = 0; ci < rawClips.length; ci++) {
         const {clip, defaultRoot, fromMixer} = rawClips[ci];
         if (!Array.isArray(clip.tracks) || clip.tracks.length === 0) continue;
         const samplers: any[] = [];
         const channels: any[] = [];
+        const emittedTargets = new Set<string>();
+        const pushClipChannel = (
+          key: string,
+          samplerDef: {input: number; interpolation: string; output: number},
+          target: any,
+        ) => {
+          if (emittedTargets.has(key)) return;
+          if (fromMixer && bakedChannelKeys.has(key)) return;
+          emittedTargets.add(key);
+          channels.push({sampler: samplers.push(samplerDef) - 1, target});
+        };
+
+        // Helper to evaluate a 1D or multi-component track linearly/step at time `tm`
+        const evalLinearTrack = (
+          tArr: Float32Array,
+          vArr: Float32Array,
+          comps: number,
+          tm: number,
+          isStep: boolean,
+        ): number[] => {
+          const n = tArr.length;
+          if (n <= 1 || tm <= tArr[0]!) return Array.from(vArr.subarray(0, comps));
+          if (tm >= tArr[n - 1]!) return Array.from(vArr.subarray((n - 1) * comps, n * comps));
+          let hi = 1;
+          while (hi < n - 1 && tArr[hi]! <= tm) hi++;
+          const lo = hi - 1;
+          if (isStep || tm === tArr[lo]!) {
+            const idx = tm >= tArr[hi]! ? hi : lo;
+            return Array.from(vArr.subarray(idx * comps, (idx + 1) * comps));
+          }
+          const dt = Math.max(1e-6, tArr[hi]! - tArr[lo]!);
+          const u = Math.max(0, Math.min(1, (tm - tArr[lo]!) / dt));
+          const out = new Array<number>(comps);
+          for (let c = 0; c < comps; c++) {
+            out[c] = vArr[lo * comps + c]! + (vArr[hi * comps + c]! - vArr[lo * comps + c]!) * u;
+          }
+          return out;
+        };
+
+        // Pre-pass: inspect parsed tracks to prevent glTF ANIMATION_DUPLICATE_TARGETS
+        // (visible+scale, multiple morphTargetInfluences[k], and material.color+opacity).
+        const scaleNodesInClip = new Set<number>();
+        const pendingMorphTracks = new Map<
+          number,
+          Array<{
+            singleIdx: number;
+            timesArr: Float32Array;
+            valsRaw: ArrayLike<number | boolean>;
+            isSmooth: boolean;
+            isStep: boolean;
+          }>
+        >();
+        const pendingBaseColorTracks = new Map<
+          number,
+          {
+            color?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
+            opacity?: {timesArr: Float32Array; vals: Float32Array; isSmooth: boolean; isStep: boolean};
+          }
+        >();
+        const parsedTracks: Array<{
+          nodeIdx: number;
+          propPath: string;
+          timesArr: Float32Array;
+          tMin: number;
+          tMax: number;
+          valsRaw: ArrayLike<number | boolean>;
+          isSmooth: boolean;
+          baseInterp: 'STEP' | 'LINEAR';
+        }> = [];
+
         for (const tr of clip.tracks) {
           if (!tr || typeof tr.name !== 'string') continue;
-          const dotIdx = tr.name.lastIndexOf('.');
-          if (dotIdx < 0) continue;
-          const prop = tr.name.slice(dotIdx + 1);
-          const path =
-            prop === 'position'
-              ? 'translation'
-              : prop === 'quaternion'
-                ? 'rotation'
-                : prop === 'scale'
-                  ? 'scale'
-                  : null;
-          if (!path) continue;
+          let targetStr = '';
+          let propPath = '';
+          const matSubIdx = tr.name.indexOf('.material.');
+          if (matSubIdx >= 0) {
+            targetStr = tr.name.slice(0, matSubIdx);
+            propPath = tr.name.slice(matSubIdx + 1);
+          } else {
+            const dotIdx = tr.name.lastIndexOf('.');
+            if (dotIdx < 0) continue;
+            targetStr = tr.name.slice(0, dotIdx);
+            propPath = tr.name.slice(dotIdx + 1);
+          }
           let nodeIdx: number | undefined;
-          if (dotIdx === 0) {
+          if (!targetStr) {
             nodeIdx = nodeObjectToIndex.get(defaultRoot);
           } else {
-            const rawTarget = tr.name.slice(0, dotIdx);
-            const targetName = rawTarget.includes('/')
-              ? rawTarget.slice(rawTarget.lastIndexOf('/') + 1)
-              : rawTarget.startsWith('.')
-                ? rawTarget.slice(1)
-                : rawTarget;
+            const targetName = targetStr.includes('/')
+              ? targetStr.slice(targetStr.lastIndexOf('/') + 1)
+              : targetStr.startsWith('.')
+                ? targetStr.slice(1)
+                : targetStr;
             nodeIdx = nodeByName.get(targetName);
           }
           if (nodeIdx === undefined) continue;
-          if (fromMixer && bakedChannelKeys.has(`${nodeIdx}:${path}`)) continue;
           const timesRaw = tr.times as ArrayLike<number> | undefined;
-          const valsRaw = tr.values as ArrayLike<number> | undefined;
-          const comps = path === 'rotation' ? 4 : 3;
+          const valsRaw = tr.values as ArrayLike<number | boolean> | undefined;
           const nKeys = timesRaw ? Math.floor(timesRaw.length) : 0;
-          if (nKeys < 2 || !valsRaw || valsRaw.length < nKeys * comps) continue;
+          if (nKeys < 2 || !valsRaw) continue;
           const timesArr = new Float32Array(nKeys);
           let tMin = Infinity;
           let tMax = -Infinity;
@@ -3235,41 +4088,443 @@ function serializeScene(
             if (tv < tMin) tMin = tv;
             if (tv > tMax) tMax = tv;
           }
-          const valsArr = new Float32Array(nKeys * comps);
-          for (let k = 0; k < nKeys; k++) {
-            if (comps === 4) {
-              let qx = finUsd(valsRaw[k * 4], 0);
-              let qy = finUsd(valsRaw[k * 4 + 1], 0);
-              let qz = finUsd(valsRaw[k * 4 + 2], 0);
-              let qw = finUsd(valsRaw[k * 4 + 3], 1);
-              const qLen = Math.hypot(qx, qy, qz, qw) || 1;
-              valsArr[k * 4] = qx / qLen;
-              valsArr[k * 4 + 1] = qy / qLen;
-              valsArr[k * 4 + 2] = qz / qLen;
-              valsArr[k * 4 + 3] = qw / qLen;
-            } else {
-              valsArr[k * 3] = finUsd(valsRaw[k * 3], path === 'scale' ? 1 : 0);
-              valsArr[k * 3 + 1] = finUsd(valsRaw[k * 3 + 1], path === 'scale' ? 1 : 0);
-              valsArr[k * 3 + 2] = finUsd(valsRaw[k * 3 + 2], path === 'scale' ? 1 : 0);
-            }
-          }
           const interpMode =
             typeof tr.getInterpolation === 'function'
               ? tr.getInterpolation()
               : tr.interpolation;
-          const interpolation = interpMode === 2300 ? 'STEP' : 'LINEAR';
-          const input = addAccessor(timesArr, 'SCALAR', 0, 5126, nKeys, [tMin], [tMax]);
-          const output = addAccessor(
-            valsArr,
-            comps === 4 ? 'VEC4' : 'VEC3',
+          const isSmooth = interpMode === 2302;
+          const baseInterp: 'STEP' | 'LINEAR' = interpMode === 2300 ? 'STEP' : 'LINEAR';
+          if (propPath === 'scale') scaleNodesInClip.add(nodeIdx);
+          parsedTracks.push({
+            nodeIdx,
+            propPath,
+            timesArr,
+            tMin,
+            tMax,
+            valsRaw,
+            isSmooth,
+            baseInterp,
+          });
+        }
+
+        // Helper to synthesize glTF CUBICSPLINE [inTangent, value, outTangent] when InterpolateSmooth
+        const packMaybeCubic = (
+          timesArr: Float32Array,
+          linearVals: Float32Array,
+          comps: number,
+          isQuat: boolean,
+          isSmooth: boolean,
+          baseInterp: 'STEP' | 'LINEAR',
+        ): {arr: Float32Array; interpolation: 'STEP' | 'LINEAR' | 'CUBICSPLINE'; count: number} => {
+          const nKeys = timesArr.length;
+          if (!isSmooth || nKeys < 2) {
+            return {arr: linearVals, interpolation: baseInterp, count: nKeys};
+          }
+          // Hemisphere-align consecutive quaternions before finite-difference tangents
+          const src = isQuat && comps === 4 ? new Float32Array(linearVals) : linearVals;
+          if (isQuat && comps === 4) {
+            for (let k = 1; k < nKeys; k++) {
+              const p = (k - 1) * 4;
+              const c = k * 4;
+              if (
+                src[p]! * src[c]! +
+                  src[p + 1]! * src[c + 1]! +
+                  src[p + 2]! * src[c + 2]! +
+                  src[p + 3]! * src[c + 3]! <
+                0
+              ) {
+                src[c] = -src[c]!;
+                src[c + 1] = -src[c + 1]!;
+                src[c + 2] = -src[c + 2]!;
+                src[c + 3] = -src[c + 3]!;
+              }
+            }
+          }
+          const out = new Float32Array(nKeys * 3 * comps);
+          for (let k = 0; k < nKeys; k++) {
+            const dstBase = k * 3 * comps;
+            const vBase = k * comps;
+            for (let c = 0; c < comps; c++) {
+              out[dstBase + comps + c] = src[vBase + c]!;
+            }
+            if (k > 0 && k < nKeys - 1) {
+              const dtSpan = Math.max(1e-6, timesArr[k + 1]! - timesArr[k - 1]!);
+              for (let c = 0; c < comps; c++) {
+                const slope =
+                  (src[(k + 1) * comps + c]! - src[(k - 1) * comps + c]!) / dtSpan;
+                out[dstBase + c] = slope;
+                out[dstBase + 2 * comps + c] = slope;
+              }
+            }
+          }
+          if (isQuat && comps === 4) {
+            for (let k = 0; k < nKeys; k++) {
+              const b = (k * 3 + 1) * 4;
+              const l = Math.hypot(out[b]!, out[b + 1]!, out[b + 2]!, out[b + 3]!) || 1;
+              out[b]! /= l;
+              out[b + 1]! /= l;
+              out[b + 2]! /= l;
+              out[b + 3]! /= l;
+            }
+          }
+          return {arr: out, interpolation: 'CUBICSPLINE', count: nKeys * 3};
+        };
+
+        for (const pt of parsedTracks) {
+          const {nodeIdx, propPath, timesArr, tMin, tMax, valsRaw, isSmooth, baseInterp} = pt;
+          const nKeys = timesArr.length;
+          const buildTimesAcc = () =>
+            addAccessor(timesArr, 'SCALAR', 0, 5126, nKeys, [tMin], [tMax]);
+          const maybeCubic = (linearVals: Float32Array, comps: number, isQuat: boolean) =>
+            packMaybeCubic(timesArr, linearVals, comps, isQuat, isSmooth, baseInterp);
+
+          // 1. Core TRS tracks
+          if (propPath === 'position' || propPath === 'quaternion' || propPath === 'scale') {
+            const path =
+              propPath === 'position'
+                ? 'translation'
+                : propPath === 'quaternion'
+                  ? 'rotation'
+                  : 'scale';
+            const comps = path === 'rotation' ? 4 : 3;
+            if (valsRaw.length < nKeys * comps) continue;
+            const valsArr = new Float32Array(nKeys * comps);
+            for (let k = 0; k < nKeys; k++) {
+              if (comps === 4) {
+                const qx = finUsd(valsRaw[k * 4], 0);
+                const qy = finUsd(valsRaw[k * 4 + 1], 0);
+                const qz = finUsd(valsRaw[k * 4 + 2], 0);
+                const qw = finUsd(valsRaw[k * 4 + 3], 1);
+                const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+                valsArr[k * 4] = qx / qLen;
+                valsArr[k * 4 + 1] = qy / qLen;
+                valsArr[k * 4 + 2] = qz / qLen;
+                valsArr[k * 4 + 3] = qw / qLen;
+              } else {
+                valsArr[k * 3] = finUsd(valsRaw[k * 3], path === 'scale' ? 1 : 0);
+                valsArr[k * 3 + 1] = finUsd(valsRaw[k * 3 + 1], path === 'scale' ? 1 : 0);
+                valsArr[k * 3 + 2] = finUsd(valsRaw[k * 3 + 2], path === 'scale' ? 1 : 0);
+              }
+            }
+            const packed = maybeCubic(valsArr, comps, comps === 4);
+            const input = buildTimesAcc();
+            const output = addAccessor(
+              packed.arr,
+              comps === 4 ? 'VEC4' : 'VEC3',
+              0,
+              5126,
+              packed.count,
+            );
+            pushClipChannel(
+              `${nodeIdx}:${path}`,
+              {input, interpolation: packed.interpolation, output},
+              {node: nodeIdx, path},
+            );
+            continue;
+          }
+
+          // 2. Morph target weights (`morphTargetInfluences` or `morphTargetInfluences[k]`) — merged per node below
+          const morphMatch = propPath.match(/^morphTargetInfluences(?:\[(\d+)\])?$/);
+          if (morphMatch) {
+            const nc = nodeMorphCounts[nodeIdx] ?? 0;
+            if (nc <= 0) continue;
+            const singleIdx = morphMatch[1] !== undefined ? Number(morphMatch[1]) : -1;
+            if (singleIdx >= nc) continue;
+            if (singleIdx >= 0 && valsRaw.length < nKeys) continue;
+            if (singleIdx < 0 && valsRaw.length < nKeys * nc) continue;
+            let list = pendingMorphTracks.get(nodeIdx);
+            if (!list) {
+              list = [];
+              pendingMorphTracks.set(nodeIdx, list);
+            }
+            list.push({
+              singleIdx,
+              timesArr,
+              valsRaw,
+              isSmooth,
+              isStep: baseInterp === 'STEP',
+            });
+            continue;
+          }
+
+          // 3. Visibility (`BooleanKeyframeTrack` -> `KHR_node_visibility/visible` + portable scale-0 fallback)
+          if (propPath === 'visible') {
+            if (valsRaw.length < nKeys) continue;
+            const visArr = new Float32Array(nKeys);
+            for (let k = 0; k < nKeys; k++) {
+              visArr[k] = valsRaw[k] ? 1 : 0;
+            }
+            const input = buildTimesAcc();
+            const output = addAccessor(visArr, 'SCALAR', 0, 5126, nKeys);
+            nodeExtensionsUsed.add('KHR_node_visibility');
+            nodeExtensionsUsed.add('KHR_animation_pointer');
+            if (nodes[nodeIdx]) {
+              nodes[nodeIdx].extensions = {
+                ...(nodes[nodeIdx].extensions || {}),
+                KHR_node_visibility: {visible: nodeObjects[nodeIdx]?.visible !== false},
+              };
+            }
+            const visPtr = `/nodes/${nodeIdx}/extensions/KHR_node_visibility/visible`;
+            pushClipChannel(
+              `ptr:${visPtr}`,
+              {input, interpolation: 'STEP', output},
+              {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: visPtr}}},
+            );
+            if (visibilityScaleFallback && !scaleNodesInClip.has(nodeIdx)) {
+              const o = nodeObjects[nodeIdx];
+              const sx = finUsd(o?.scale?.x, 1),
+                sy = finUsd(o?.scale?.y, 1),
+                sz = finUsd(o?.scale?.z, 1);
+              const sArr = new Float32Array(nKeys * 3);
+              for (let k = 0; k < nKeys; k++) {
+                const v = visArr[k]! >= 0.5 ? 1 : 0;
+                sArr[k * 3] = sx * v;
+                sArr[k * 3 + 1] = sy * v;
+                sArr[k * 3 + 2] = sz * v;
+              }
+              const sOut = addAccessor(sArr, 'VEC3', 0, 5126, nKeys);
+              pushClipChannel(
+                `${nodeIdx}:scale`,
+                {input, interpolation: 'STEP', output: sOut},
+                {node: nodeIdx, path: 'scale'},
+              );
+            }
+            continue;
+          }
+
+          // 4. Material pointer tracks (`material.color|opacity|emissive|emissiveIntensity|roughness|metalness`)
+          if (propPath.startsWith('material.')) {
+            const mProp = propPath.slice('material.'.length);
+            const nodeMeshIdx = nodes[nodeIdx]?.mesh;
+            const mIdx =
+              typeof nodeMeshIdx === 'number'
+                ? meshes[nodeMeshIdx]?.primitives?.[0]?.material
+                : undefined;
+            if (typeof mIdx !== 'number' || !materials[mIdx]) continue;
+            if (mProp === 'color' && valsRaw.length >= nKeys * 3) {
+              const cVals = new Float32Array(nKeys * 3);
+              for (let k = 0; k < nKeys * 3; k++) cVals[k] = finUsd(valsRaw[k], 1);
+              const rec = pendingBaseColorTracks.get(mIdx) ?? {};
+              rec.color = {timesArr, vals: cVals, isSmooth, isStep: baseInterp === 'STEP'};
+              pendingBaseColorTracks.set(mIdx, rec);
+              continue;
+            }
+            if (mProp === 'opacity' && valsRaw.length >= nKeys) {
+              const oVals = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) oVals[k] = clampUsd(valsRaw[k], 0, 1, 1);
+              const rec = pendingBaseColorTracks.get(mIdx) ?? {};
+              rec.opacity = {timesArr, vals: oVals, isSmooth, isStep: baseInterp === 'STEP'};
+              pendingBaseColorTracks.set(mIdx, rec);
+              continue;
+            }
+            let pointer = '';
+            let outType: 'SCALAR' | 'VEC3' | 'VEC4' = 'SCALAR';
+            let valsArr: Float32Array | null = null;
+            if (mProp === 'emissive' && valsRaw.length >= nKeys * 3) {
+              pointer = `/materials/${mIdx}/emissiveFactor`;
+              outType = 'VEC3';
+              valsArr = new Float32Array(nKeys * 3);
+              for (let k = 0; k < nKeys * 3; k++) valsArr[k] = finUsd(valsRaw[k], 0);
+            } else if (mProp === 'emissiveIntensity' && valsRaw.length >= nKeys) {
+              pointer = `/materials/${mIdx}/extensions/KHR_materials_emissive_strength/emissiveStrength`;
+              outType = 'SCALAR';
+              valsArr = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
+              const matObj = materialObjects[mIdx] as any;
+              if (matObj?.emissive) {
+                const er = Math.min(1, Math.max(0, finUsd(matObj.emissive.r, 0)));
+                const eg = Math.min(1, Math.max(0, finUsd(matObj.emissive.g, 0)));
+                const eb = Math.min(1, Math.max(0, finUsd(matObj.emissive.b, 0)));
+                if (er > 0 || eg > 0 || eb > 0) {
+                  materials[mIdx].emissiveFactor = [er, eg, eb];
+                } else if (materials[mIdx].emissiveTexture) {
+                  materials[mIdx].emissiveFactor = [1, 1, 1];
+                }
+              } else if (materials[mIdx].emissiveTexture) {
+                materials[mIdx].emissiveFactor = [1, 1, 1];
+              }
+              materials[mIdx].extensions = {
+                ...(materials[mIdx].extensions || {}),
+                KHR_materials_emissive_strength: {emissiveStrength: valsArr[0] ?? 1},
+              };
+              nodeExtensionsUsed.add('KHR_materials_emissive_strength');
+            } else if (mProp === 'roughness' && valsRaw.length >= nKeys) {
+              pointer = `/materials/${mIdx}/pbrMetallicRoughness/roughnessFactor`;
+              outType = 'SCALAR';
+              valsArr = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0.5);
+            } else if (mProp === 'metalness' && valsRaw.length >= nKeys) {
+              pointer = `/materials/${mIdx}/pbrMetallicRoughness/metallicFactor`;
+              outType = 'SCALAR';
+              valsArr = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0);
+            }
+            if (pointer && valsArr) {
+              const comps = outType === 'VEC4' ? 4 : outType === 'VEC3' ? 3 : 1;
+              const packed = maybeCubic(valsArr, comps, false);
+              const input = buildTimesAcc();
+              const output = addAccessor(packed.arr, outType, 0, 5126, packed.count);
+              nodeExtensionsUsed.add('KHR_animation_pointer');
+              pushClipChannel(
+                `ptr:${pointer}`,
+                {input, interpolation: packed.interpolation, output},
+                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
+              );
+            }
+            continue;
+          }
+
+          // 5. Punctual light tracks (`intensity`, `color`)
+          if (propPath === 'intensity' || propPath === 'color') {
+            const lIdx = lightIndexByNodeObj.get(nodeObjects[nodeIdx]);
+            if (lIdx === undefined) continue;
+            if (propPath === 'intensity' && valsRaw.length >= nKeys) {
+              const valsArr = new Float32Array(nKeys);
+              for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
+              const packed = maybeCubic(valsArr, 1, false);
+              const input = buildTimesAcc();
+              const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count);
+              const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/intensity`;
+              nodeExtensionsUsed.add('KHR_animation_pointer');
+              pushClipChannel(
+                `ptr:${ptr}`,
+                {input, interpolation: packed.interpolation, output},
+                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
+              );
+            } else if (propPath === 'color' && valsRaw.length >= nKeys * 3) {
+              const valsArr = new Float32Array(nKeys * 3);
+              for (let k = 0; k < nKeys * 3; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 1);
+              const packed = maybeCubic(valsArr, 3, false);
+              const input = buildTimesAcc();
+              const output = addAccessor(packed.arr, 'VEC3', 0, 5126, packed.count);
+              const ptr = `/extensions/KHR_lights_punctual/lights/${lIdx}/color`;
+              nodeExtensionsUsed.add('KHR_animation_pointer');
+              pushClipChannel(
+                `ptr:${ptr}`,
+                {input, interpolation: packed.interpolation, output},
+                {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
+              );
+            }
+          }
+        }
+
+        // Flush merged per-node morphTargetInfluences tracks (avoids ANIMATION_DUPLICATE_TARGETS)
+        for (const [nodeIdx, tracks] of pendingMorphTracks.entries()) {
+          const nc = nodeMorphCounts[nodeIdx] ?? 0;
+          if (nc <= 0) continue;
+          const restW = (meshes[nodes[nodeIdx]?.mesh]?.weights as number[] | undefined) || [];
+          const timeSet = new Set<number>();
+          let anySmooth = false;
+          let allStep = true;
+          for (const mt of tracks) {
+            for (let k = 0; k < mt.timesArr.length; k++) timeSet.add(mt.timesArr[k]!);
+            if (mt.isSmooth) anySmooth = true;
+            if (!mt.isStep) allStep = false;
+          }
+          const mergedTimes = new Float32Array(Array.from(timeSet).sort((a, b) => a - b));
+          if (mergedTimes.length < 2) continue;
+          const mergedVals = new Float32Array(mergedTimes.length * nc);
+          for (let k = 0; k < mergedTimes.length; k++) {
+            for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = finUsd(restW[w], 0);
+          }
+          for (const mt of tracks) {
+            if (mt.singleIdx >= 0) {
+              const src1 = new Float32Array(mt.timesArr.length);
+              for (let k = 0; k < mt.timesArr.length; k++) src1[k] = finUsd(mt.valsRaw[k], 0);
+              for (let k = 0; k < mergedTimes.length; k++) {
+                const ev = evalLinearTrack(mt.timesArr, src1, 1, mergedTimes[k]!, mt.isStep);
+                mergedVals[k * nc + mt.singleIdx] = ev[0]!;
+              }
+            } else {
+              const srcN = new Float32Array(mt.timesArr.length * nc);
+              for (let k = 0; k < srcN.length; k++) srcN[k] = finUsd(mt.valsRaw[k], 0);
+              for (let k = 0; k < mergedTimes.length; k++) {
+                const ev = evalLinearTrack(mt.timesArr, srcN, nc, mergedTimes[k]!, mt.isStep);
+                for (let w = 0; w < nc; w++) mergedVals[k * nc + w] = ev[w]!;
+              }
+            }
+          }
+          const packed = packMaybeCubic(
+            mergedTimes,
+            mergedVals,
+            nc,
+            false,
+            anySmooth,
+            allStep ? 'STEP' : 'LINEAR',
+          );
+          const input = addAccessor(
+            mergedTimes,
+            'SCALAR',
             0,
             5126,
-            nKeys,
+            mergedTimes.length,
+            [mergedTimes[0]!],
+            [mergedTimes[mergedTimes.length - 1]!],
           );
-          channels.push({
-            sampler: samplers.push({input, interpolation, output}) - 1,
-            target: {node: nodeIdx, path},
-          });
+          const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count * nc);
+          pushClipChannel(
+            `${nodeIdx}:weights`,
+            {input, interpolation: packed.interpolation, output},
+            {node: nodeIdx, path: 'weights'},
+          );
+        }
+
+        // Flush merged per-material color + opacity tracks into a single baseColorFactor channel
+        for (const [mIdx, rec] of pendingBaseColorTracks.entries()) {
+          const pbr = materials[mIdx]?.pbrMetallicRoughness || {};
+          const baseBcf: number[] = Array.isArray(pbr.baseColorFactor)
+            ? pbr.baseColorFactor
+            : [1, 1, 1, 1];
+          const timeSet = new Set<number>();
+          if (rec.color) for (let k = 0; k < rec.color.timesArr.length; k++) timeSet.add(rec.color.timesArr[k]!);
+          if (rec.opacity) for (let k = 0; k < rec.opacity.timesArr.length; k++) timeSet.add(rec.opacity.timesArr[k]!);
+          const mergedTimes = new Float32Array(Array.from(timeSet).sort((a, b) => a - b));
+          if (mergedTimes.length < 2) continue;
+          const valsArr = new Float32Array(mergedTimes.length * 4);
+          let minA = 1;
+          for (let k = 0; k < mergedTimes.length; k++) {
+            const tm = mergedTimes[k]!;
+            const rgb = rec.color
+              ? evalLinearTrack(rec.color.timesArr, rec.color.vals, 3, tm, rec.color.isStep)
+              : [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)];
+            const a = rec.opacity
+              ? evalLinearTrack(rec.opacity.timesArr, rec.opacity.vals, 1, tm, rec.opacity.isStep)[0]!
+              : finUsd(baseBcf[3], 1);
+            if (a < minA) minA = a;
+            valsArr[k * 4] = rgb[0]!;
+            valsArr[k * 4 + 1] = rgb[1]!;
+            valsArr[k * 4 + 2] = rgb[2]!;
+            valsArr[k * 4 + 3] = a;
+          }
+          if (minA < 0.999 && materials[mIdx]) materials[mIdx].alphaMode = 'BLEND';
+          const anySmooth = Boolean(rec.color?.isSmooth || rec.opacity?.isSmooth);
+          const allStep =
+            (!rec.color || rec.color.isStep) && (!rec.opacity || rec.opacity.isStep);
+          const packed = packMaybeCubic(
+            mergedTimes,
+            valsArr,
+            4,
+            false,
+            anySmooth,
+            allStep ? 'STEP' : 'LINEAR',
+          );
+          const input = addAccessor(
+            mergedTimes,
+            'SCALAR',
+            0,
+            5126,
+            mergedTimes.length,
+            [mergedTimes[0]!],
+            [mergedTimes[mergedTimes.length - 1]!],
+          );
+          const output = addAccessor(packed.arr, 'VEC4', 0, 5126, packed.count);
+          const pointer = `/materials/${mIdx}/pbrMetallicRoughness/baseColorFactor`;
+          nodeExtensionsUsed.add('KHR_animation_pointer');
+          pushClipChannel(
+            `ptr:${pointer}`,
+            {input, interpolation: packed.interpolation, output},
+            {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
+          );
         }
         if (channels.length > 0) {
           gltfAnimations.push({
@@ -3527,7 +4782,12 @@ export function extractMeshesFromScene(
   scene: Scene,
   options?: ConvertAnimOptions,
 ): USDAMeshData[] {
-  const [glb, rawNodes] = serializeScene(scene, options);
+  // USDZ emits native `token visibility.timeSamples`; suppress portable scale-0 fallback so
+  // linear `xformOp:scale.timeSamples` does not shrink invisible nodes before vanishing.
+  const [glb, rawNodes] = serializeScene(scene, {
+    visibilityScaleFallback: false,
+    ...options,
+  });
   return extractMeshesFromGLB(glb, rawNodes);
 }
 
@@ -4017,7 +5277,16 @@ export function extractMeshesFromGLB(
           pbr.metallicRoughnessTexture,
           rf !== 1 || mf !== 1 ? [1, rf, mf, 1] : undefined,
         );
-        emissiveColor = rgb3(mat.emissiveFactor, [0, 0, 0]);
+        const rawEmissive = rgb3(mat.emissiveFactor, [0, 0, 0]);
+        const staticEmStr =
+          typeof mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength === 'number'
+            ? Math.max(0, mat.extensions.KHR_materials_emissive_strength.emissiveStrength)
+            : 1;
+        emissiveColor = [
+          rawEmissive[0] * staticEmStr,
+          rawEmissive[1] * staticEmStr,
+          rawEmissive[2] * staticEmStr,
+        ];
         const hasEmissive =
           emissiveColor[0] > 0 || emissiveColor[1] > 0 || emissiveColor[2] > 0;
         const emScale: [number, number, number, number] | undefined =
@@ -4077,6 +5346,42 @@ export function extractMeshesFromGLB(
         }
       }
 
+      let morphTargets: USDAMorphTarget[] | undefined;
+      let morphWeights: number[] | undefined;
+      if (Array.isArray(prim.targets) && prim.targets.length > 0) {
+        const cap = Math.min(MAX_MORPH_TARGETS_PER_MESH, prim.targets.length);
+        const built: USDAMorphTarget[] = [];
+        for (let ti = 0; ti < cap; ti++) {
+          const tgt = prim.targets[ti];
+          if (!tgt || tgt.POSITION === undefined) continue;
+          const {acc: mpAcc, buffer: mpBuf} = getBufferSlice(tgt.POSITION);
+          if (mpAcc.count !== posAcc.count) continue;
+          const offsets = new Float32Array(mpBuf, 0, mpAcc.count * 3);
+          let normalOffsets: Float32Array | undefined;
+          if (tgt.NORMAL !== undefined) {
+            const {acc: mnAcc, buffer: mnBuf} = getBufferSlice(tgt.NORMAL);
+            if (mnAcc.count === posAcc.count) {
+              normalOffsets = new Float32Array(mnBuf, 0, mnAcc.count * 3);
+            }
+          }
+          built.push({
+            name: `Morph_${ti}`,
+            offsets,
+            ...(normalOffsets ? {normalOffsets} : {}),
+          });
+        }
+        if (built.length > 0) {
+          morphTargets = built;
+          const rawW = mesh.weights;
+          morphWeights = built.map((_, idx) =>
+            Array.isArray(rawW) ? finUsd(rawW[idx], 0) : 0,
+          );
+        }
+      }
+
+      const matAnimForPrim =
+        prim.material !== undefined ? matAnimByIndex.get(prim.material) : undefined;
+
       out.push({
         name: prims.length > 1 ? `${instanceName}_p${pIdx}` : instanceName,
         positions,
@@ -4095,6 +5400,8 @@ export function extractMeshesFromGLB(
         emissiveColor,
         ...(textures ? {textures} : {}),
         ...(tslGraph ? {tslGraph} : {}),
+        ...(morphTargets ? {morphTargets, morphWeights} : {}),
+        ...(matAnimForPrim ? {materialAnim: matAnimForPrim} : {}),
         xrTraits: nodeXr || mesh.extras?.xr,
         ...(invisible ? {invisible: true} : {}),
       });
@@ -4102,38 +5409,232 @@ export function extractMeshesFromGLB(
     return out;
   }
 
+  const matAnimByIndex = new Map<number, USDAMaterialTimeSamples>();
+  const readVecTop = (aIdx: number | undefined, stride: number) => {
+    if (aIdx === undefined) return null;
+    const {acc, buffer} = getBufferSlice(aIdx);
+    return new Float32Array(buffer, 0, acc.count * stride);
+  };
+  const readSampledMatValues = (
+    samp: any,
+    stride: number,
+  ): {times: number[]; vals: Float32Array} | null => {
+    if (!samp || samp.input === undefined || samp.output === undefined) return null;
+    const tBuf = readVecTop(samp.input, 1);
+    const vBuf = readVecTop(samp.output, stride);
+    if (!tBuf || !vBuf || tBuf.length === 0) return null;
+    const isCubic = samp.interpolation === 'CUBICSPLINE';
+    const n = tBuf.length;
+    if (vBuf.length < n * stride * (isCubic ? 3 : 1)) return null;
+    const out = isCubic ? new Float32Array(n * stride) : vBuf;
+    if (isCubic) {
+      for (let k = 0; k < n; k++) {
+        const src = (k * 3 + 1) * stride;
+        for (let c = 0; c < stride; c++) out[k * stride + c] = vBuf[src + c]!;
+      }
+    }
+    return {times: Array.from(tBuf), vals: out};
+  };
+  const anim0Top = gltf.animations?.[0];
+  const matEmissiveStrByIdx = new Map<number, {times: number[]; values: number[]}>();
+  if (
+    anim0Top &&
+    Array.isArray(anim0Top.channels) &&
+    Array.isArray(anim0Top.samplers)
+  ) {
+    for (const ch of anim0Top.channels) {
+      const ptr = ch?.target?.extensions?.KHR_animation_pointer?.pointer;
+      if (ch?.target?.path !== 'pointer' || typeof ptr !== 'string') continue;
+      const samp = anim0Top.samplers[ch?.sampler];
+      const matMatch = ptr.match(/^\/materials\/(\d+)\/(.+)$/);
+      if (!matMatch) continue;
+      const mIdx = Number(matMatch[1]);
+      const rest = matMatch[2];
+      let rec = matAnimByIndex.get(mIdx);
+      if (!rec) {
+        rec = {};
+        matAnimByIndex.set(mIdx, rec);
+      }
+      if (rest === 'pbrMetallicRoughness/baseColorFactor') {
+        const s = readSampledMatValues(samp, 4);
+        if (s) {
+          const cols: Array<[number, number, number]> = [];
+          const ops: number[] = [];
+          let opVaries = false;
+          for (let k = 0; k < s.times.length; k++) {
+            cols.push([s.vals[k * 4]!, s.vals[k * 4 + 1]!, s.vals[k * 4 + 2]!]);
+            const op = s.vals[k * 4 + 3]!;
+            ops.push(op);
+            if (op < 0.999) opVaries = true;
+          }
+          rec.baseColor = {times: s.times, values: cols};
+          if (opVaries) rec.opacity = {times: s.times, values: ops};
+        }
+      } else if (rest === 'emissiveFactor') {
+        const s = readSampledMatValues(samp, 3);
+        if (s) {
+          const cols: Array<[number, number, number]> = [];
+          for (let k = 0; k < s.times.length; k++) {
+            cols.push([s.vals[k * 3]!, s.vals[k * 3 + 1]!, s.vals[k * 3 + 2]!]);
+          }
+          rec.emissive = {times: s.times, values: cols};
+        }
+      } else if (rest === 'extensions/KHR_materials_emissive_strength/emissiveStrength') {
+        const s = readSampledMatValues(samp, 1);
+        if (s) {
+          matEmissiveStrByIdx.set(mIdx, {
+            times: s.times,
+            values: Array.from(s.vals.subarray(0, s.times.length)),
+          });
+        }
+      } else if (rest === 'pbrMetallicRoughness/roughnessFactor') {
+        const s = readSampledMatValues(samp, 1);
+        if (s) rec.roughness = {times: s.times, values: Array.from(s.vals.subarray(0, s.times.length))};
+      } else if (rest === 'pbrMetallicRoughness/metallicFactor') {
+        const s = readSampledMatValues(samp, 1);
+        if (s) rec.metallic = {times: s.times, values: Array.from(s.vals.subarray(0, s.times.length))};
+      }
+    }
+    // Fold KHR_materials_emissive_strength into HDR USD inputs:emissiveColor.timeSamples
+    const sampleScalar = (tr: {times: number[]; values: number[]}, t: number): number => {
+      const n = tr.times.length;
+      if (n <= 1 || t <= tr.times[0]!) return tr.values[0]!;
+      if (t >= tr.times[n - 1]!) return tr.values[n - 1]!;
+      let hi = 1;
+      while (hi < n - 1 && tr.times[hi]! < t) hi++;
+      const lo = hi - 1;
+      const dt = Math.max(1e-6, tr.times[hi]! - tr.times[lo]!);
+      const u = Math.max(0, Math.min(1, (t - tr.times[lo]!) / dt));
+      return tr.values[lo]! + (tr.values[hi]! - tr.values[lo]!) * u;
+    };
+    const sampleColor = (
+      tr: {times: number[]; values: Array<[number, number, number]>},
+      t: number,
+    ): [number, number, number] => {
+      const n = tr.times.length;
+      if (n <= 1 || t <= tr.times[0]!) return tr.values[0]!;
+      if (t >= tr.times[n - 1]!) return tr.values[n - 1]!;
+      let hi = 1;
+      while (hi < n - 1 && tr.times[hi]! < t) hi++;
+      const lo = hi - 1;
+      const dt = Math.max(1e-6, tr.times[hi]! - tr.times[lo]!);
+      const u = Math.max(0, Math.min(1, (t - tr.times[lo]!) / dt));
+      const a = tr.values[lo]!;
+      const b = tr.values[hi]!;
+      return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+    };
+    for (const [mIdx, strTr] of matEmissiveStrByIdx.entries()) {
+      const rec = matAnimByIndex.get(mIdx) ?? {};
+      matAnimByIndex.set(mIdx, rec);
+      const staticEm: [number, number, number] = Array.isArray(materials[mIdx]?.emissiveFactor)
+        ? [
+            finUsd(materials[mIdx].emissiveFactor[0], 0),
+            finUsd(materials[mIdx].emissiveFactor[1], 0),
+            finUsd(materials[mIdx].emissiveFactor[2], 0),
+          ]
+        : [0, 0, 0];
+      const baseTr = rec.emissive;
+      const tSet = new Set<number>(strTr.times);
+      if (baseTr) for (const t of baseTr.times) tSet.add(t);
+      const mergedT = Array.from(tSet).sort((a, b) => a - b);
+      const cols: Array<[number, number, number]> = mergedT.map((tm) => {
+        const s = Math.max(0, sampleScalar(strTr, tm));
+        const rgb = baseTr ? sampleColor(baseTr, tm) : staticEm;
+        return [rgb[0] * s, rgb[1] * s, rgb[2] * s];
+      });
+      rec.emissive = {times: mergedT, values: cols};
+    }
+  }
+
   if (nodes.length > 0) {
     const emptyF32 = new Float32Array(0);
     const emptyU16 = new Uint16Array(0);
-    const readVec = (aIdx: number | undefined, stride: number) => {
-      if (aIdx === undefined) return null;
-      const {acc, buffer} = getBufferSlice(aIdx);
-      return new Float32Array(buffer, 0, acc.count * stride);
-    };
+    const readVec = readVecTop;
     const v3 = (a: unknown, fb: number): [number, number, number] =>
       Array.isArray(a) && a.length >= 3
         ? [finUsd(a[0], fb), finUsd(a[1], fb), finUsd(a[2], fb)]
         : [fb, fb, fb];
-    const slice3 = (
-      b: Float32Array | null,
-      k: number,
-      fb: [number, number, number],
-    ): [number, number, number] =>
-      b && b.length >= (k + 1) * 3
-        ? [b[k * 3]!, b[k * 3 + 1]!, b[k * 3 + 2]!]
-        : fb;
-    const slice4 = (
-      b: Float32Array | null,
-      k: number,
-      fb: [number, number, number, number],
-    ): [number, number, number, number] =>
-      b && b.length >= (k + 1) * 4
-        ? [b[k * 4]!, b[k * 4 + 1]!, b[k * 4 + 2]!, b[k * 4 + 3]!]
-        : fb;
+
+    const evalVecTrack = (
+      tBuf: Float32Array | null,
+      vBuf: Float32Array | null,
+      comps: number,
+      time: number,
+      fb: number[],
+      isQuat: boolean,
+      isStep: boolean,
+      isCubic = false,
+    ): number[] => {
+      if (!tBuf || !vBuf || tBuf.length === 0) return fb;
+      const n = tBuf.length;
+      const strideMul = isCubic ? 3 : 1;
+      if (vBuf.length < n * comps * strideMul) return fb;
+      const valAt = (k: number, c: number) => vBuf[(isCubic ? k * 3 + 1 : k) * comps + c]!;
+      const readAt = (k: number) => {
+        const out = new Array<number>(comps);
+        for (let c = 0; c < comps; c++) out[c] = valAt(k, c);
+        return out;
+      };
+      if (time <= tBuf[0]! || n === 1) return readAt(0);
+      if (time >= tBuf[n - 1]!) return readAt(n - 1);
+      let hi = 1;
+      while (hi < n - 1 && tBuf[hi]! <= time) hi++;
+      const lo = hi - 1;
+      if (isStep) {
+        return readAt(time >= tBuf[hi]! ? hi : lo);
+      }
+      const dt = Math.max(1e-6, tBuf[hi]! - tBuf[lo]!);
+      const u = Math.max(0, Math.min(1, (time - tBuf[lo]!) / dt));
+      if (isCubic) {
+        const s2 = u * u;
+        const s3 = s2 * u;
+        const h00 = 2 * s3 - 3 * s2 + 1;
+        const h10 = s3 - 2 * s2 + u;
+        const h01 = -2 * s3 + 3 * s2;
+        const h11 = s3 - s2;
+        const out = new Array<number>(comps);
+        for (let c = 0; c < comps; c++) {
+          const v0 = vBuf[(lo * 3 + 1) * comps + c]!;
+          const outT = vBuf[(lo * 3 + 2) * comps + c]!;
+          const inT = vBuf[hi * 3 * comps + c]!;
+          const v1 = vBuf[(hi * 3 + 1) * comps + c]!;
+          out[c] = h00 * v0 + h10 * dt * outT + h01 * v1 + h11 * dt * inT;
+        }
+        if (isQuat && comps === 4) {
+          const l = Math.hypot(out[0]!, out[1]!, out[2]!, out[3]!) || 1;
+          return [out[0]! / l, out[1]! / l, out[2]! / l, out[3]! / l];
+        }
+        return out;
+      }
+      if (isQuat && comps === 4) {
+        let q1x = valAt(hi, 0), q1y = valAt(hi, 1), q1z = valAt(hi, 2), q1w = valAt(hi, 3);
+        const q0x = valAt(lo, 0), q0y = valAt(lo, 1), q0z = valAt(lo, 2), q0w = valAt(lo, 3);
+        if (q0x * q1x + q0y * q1y + q0z * q1z + q0w * q1w < 0) {
+          q1x = -q1x; q1y = -q1y; q1z = -q1z; q1w = -q1w;
+        }
+        const rx = q0x + (q1x - q0x) * u;
+        const ry = q0y + (q1y - q0y) * u;
+        const rz = q0z + (q1z - q0z) * u;
+        const rw = q0w + (q1w - q0w) * u;
+        const l = Math.hypot(rx, ry, rz, rw) || 1;
+        return [rx / l, ry / l, rz / l, rw / l];
+      }
+      const out = new Array<number>(comps);
+      for (let c = 0; c < comps; c++) {
+        out[c] = valAt(lo, c) + (valAt(hi, c) - valAt(lo, c)) * u;
+      }
+      return out;
+    };
 
     const animByNode = new Map<
       number,
-      {input: number; t?: number; r?: number; s?: number}
+      {
+        tIn?: number; t?: number; tStep?: boolean; tCubic?: boolean;
+        rIn?: number; r?: number; rStep?: boolean; rCubic?: boolean;
+        sIn?: number; s?: number; sStep?: boolean; sCubic?: boolean;
+        wIn?: number; w?: number; wCubic?: boolean;
+        visIn?: number; vis?: number; visCubic?: boolean;
+      }
     >();
     const anim0 = gltf.animations?.[0];
     if (
@@ -4143,18 +5644,33 @@ export function extractMeshesFromGLB(
     ) {
       for (const ch of anim0.channels) {
         const samp = anim0.samplers[ch?.sampler];
-        const nIdx = ch?.target?.node;
+        if (!samp || samp.input === undefined || samp.output === undefined) continue;
         const p = ch?.target?.path;
-        if (!samp || typeof nIdx !== 'number' || samp.input === undefined)
+        const isStep = samp.interpolation === 'STEP';
+        const isCubic = samp.interpolation === 'CUBICSPLINE';
+        if (p === 'pointer') {
+          const ptr = ch?.target?.extensions?.KHR_animation_pointer?.pointer;
+          if (typeof ptr === 'string') {
+            const vm = ptr.match(/^\/nodes\/(\d+)\/extensions\/KHR_node_visibility\/visible$/);
+            if (vm) {
+              const nIdx = Number(vm[1]);
+              let rec = animByNode.get(nIdx);
+              if (!rec) { rec = {}; animByNode.set(nIdx, rec); }
+              rec.visIn = samp.input;
+              rec.vis = samp.output;
+              rec.visCubic = isCubic;
+            }
+          }
           continue;
-        let rec = animByNode.get(nIdx);
-        if (!rec) {
-          rec = {input: samp.input};
-          animByNode.set(nIdx, rec);
         }
-        if (p === 'translation') rec.t = samp.output;
-        else if (p === 'rotation') rec.r = samp.output;
-        else if (p === 'scale') rec.s = samp.output;
+        const nIdx = ch?.target?.node;
+        if (typeof nIdx !== 'number') continue;
+        let rec = animByNode.get(nIdx);
+        if (!rec) { rec = {}; animByNode.set(nIdx, rec); }
+        if (p === 'translation') { rec.tIn = samp.input; rec.t = samp.output; rec.tStep = isStep; rec.tCubic = isCubic; }
+        else if (p === 'rotation') { rec.rIn = samp.input; rec.r = samp.output; rec.rStep = isStep; rec.rCubic = isCubic; }
+        else if (p === 'scale') { rec.sIn = samp.input; rec.s = samp.output; rec.sStep = isStep; rec.sCubic = isCubic; }
+        else if (p === 'weights') { rec.wIn = samp.input; rec.w = samp.output; rec.wCubic = isCubic; }
       }
     }
 
@@ -4229,21 +5745,86 @@ export function extractMeshesFromGLB(
       let timeSamples: USDAMeshTimeSamples | undefined;
       const anim = animByNode.get(nIdx);
       if (anim) {
-        const timesBuf = readVec(anim.input, 1);
-        if (timesBuf && timesBuf.length > 0) {
-          const tBuf = readVec(anim.t, 3);
-          const rBuf = readVec(anim.r, 4);
-          const sBuf = readVec(anim.s, 3);
-          const times = Array.from(timesBuf);
-          const translations: Array<[number, number, number]> = [];
-          const rotations: Array<[number, number, number, number]> = [];
-          const scales: Array<[number, number, number]> = [];
-          for (let k = 0; k < timesBuf.length; k++) {
-            translations.push(slice3(tBuf, k, translation));
-            rotations.push(slice4(rBuf, k, rotation));
-            scales.push(slice3(sBuf, k, scale));
+        const tTimes = readVec(anim.tIn, 1);
+        const rTimes = readVec(anim.rIn, 1);
+        // When native visibility pointer + STEP scale-0 fallback coexist (e.g. from external GLB),
+        // ignore the STEP scale fallback in USDZ so linear xformOp:scale doesn't shrink before hide.
+        const ignoreStepScaleFallback = Boolean(anim.visIn !== undefined && anim.sStep);
+        const sTimes = ignoreStepScaleFallback ? null : readVec(anim.sIn, 1);
+        const tBuf = readVec(anim.t, 3);
+        const rBuf = readVec(anim.r, 4);
+        const sBuf = ignoreStepScaleFallback ? null : readVec(anim.s, 3);
+        const trsTimeSet = new Set<number>();
+        if (tTimes) for (let k = 0; k < tTimes.length; k++) trsTimeSet.add(tTimes[k]!);
+        if (rTimes) for (let k = 0; k < rTimes.length; k++) trsTimeSet.add(rTimes[k]!);
+        if (sTimes) for (let k = 0; k < sTimes.length; k++) trsTimeSet.add(sTimes[k]!);
+        const trsTimes = Array.from(trsTimeSet).sort((a, b) => a - b);
+        const translations: Array<[number, number, number]> = [];
+        const rotations: Array<[number, number, number, number]> = [];
+        const scales: Array<[number, number, number]> = [];
+        for (let k = 0; k < trsTimes.length; k++) {
+          const tm = trsTimes[k]!;
+          translations.push(
+            evalVecTrack(tTimes, tBuf, 3, tm, translation, false, Boolean(anim.tStep), Boolean(anim.tCubic)) as [
+              number,
+              number,
+              number,
+            ],
+          );
+          rotations.push(
+            evalVecTrack(rTimes, rBuf, 4, tm, rotation, true, Boolean(anim.rStep), Boolean(anim.rCubic)) as [
+              number,
+              number,
+              number,
+              number,
+            ],
+          );
+          scales.push(
+            evalVecTrack(sTimes, sBuf, 3, tm, scale, false, Boolean(anim.sStep), Boolean(anim.sCubic)) as [
+              number,
+              number,
+              number,
+            ],
+          );
+        }
+        let visTimes: number[] | undefined;
+        let visibilities: boolean[] | undefined;
+        if (anim.visIn !== undefined && anim.vis !== undefined) {
+          const vt = readVec(anim.visIn, 1);
+          const vv = readVec(anim.vis, 1);
+          const vMul = anim.visCubic ? 3 : 1;
+          if (vt && vv && vt.length > 0 && vv.length >= vt.length * vMul) {
+            visTimes = Array.from(vt);
+            visibilities = Array.from({length: vt.length}, (_, k) =>
+              vv[anim.visCubic ? k * 3 + 1 : k]! >= 0.5,
+            );
           }
-          timeSamples = {times, translations, rotations, scales};
+        }
+        let weightTimes: number[] | undefined;
+        let weights: number[][] | undefined;
+        if (anim.wIn !== undefined && anim.w !== undefined) {
+          const wt = readVec(anim.wIn, 1);
+          const wv = readVec(anim.w, 1);
+          const wMul = anim.wCubic ? 3 : 1;
+          if (wt && wv && wt.length > 0) {
+            const nc = Math.floor(wv.length / (wt.length * wMul));
+            if (nc > 0) {
+              weightTimes = Array.from(wt);
+              weights = Array.from({length: wt.length}, (_, k) =>
+                Array.from({length: nc}, (_, j) =>
+                  finUsd(wv[(anim.wCubic ? k * 3 + 1 : k) * nc + j], 0),
+                ),
+              );
+            }
+          }
+        }
+        if (trsTimes.length > 0 || visTimes || weightTimes) {
+          timeSamples = {
+            times: trsTimes,
+            ...(trsTimes.length > 0 ? {translations, rotations, scales} : {}),
+            ...(visTimes ? {visTimes, visibilities} : {}),
+            ...(weightTimes ? {weightTimes, weights} : {}),
+          };
         }
       }
 
@@ -4336,6 +5917,22 @@ export function extractMeshesFromGLB(
                   : 0,
           );
           if (instCount > 0) {
+            const slice3 = (
+              arr: Float32Array | null,
+              i: number,
+              def: [number, number, number],
+            ): [number, number, number] =>
+              arr && i * 3 + 2 < arr.length
+                ? [arr[i * 3]!, arr[i * 3 + 1]!, arr[i * 3 + 2]!]
+                : def;
+            const slice4 = (
+              arr: Float32Array | null,
+              i: number,
+              def: [number, number, number, number],
+            ): [number, number, number, number] =>
+              arr && i * 4 + 3 < arr.length
+                ? [arr[i * 4]!, arr[i * 4 + 1]!, arr[i * 4 + 2]!, arr[i * 4 + 3]!]
+                : def;
             const children: USDAMeshData[] = [];
             for (let inst = 0; inst < instCount; inst++) {
               const t = slice3(tData, inst, [0, 0, 0]);
@@ -4558,14 +6155,23 @@ export function generateUSDAFromMeshes(
       textures?: Array<USDAMeshTexture | undefined>;
       tslGraph?: unknown;
       useDisplayColor?: boolean;
+      materialAnim?: USDAMaterialTimeSamples;
     }
   >();
 
   let maxTimeCode = 0;
+  const bumpTime = (arr?: number[]) => {
+    if (arr && arr.length > 0) {
+      const last = arr[arr.length - 1]!;
+      if (last > maxTimeCode) maxTimeCode = last;
+    }
+  };
   let rootAnchorPlane: string | null = null;
+  let hasAnyMorphTargets = false;
   const scanStack: USDAMeshData[] = [...meshes];
   while (scanStack.length > 0) {
     const m = scanStack.pop()!;
+    if (m.morphTargets && m.morphTargets.length > 0) hasAnyMorphTargets = true;
     const hasMeshGeo = !m.isXform && m.positions && m.positions.length > 0;
     if (hasMeshGeo) {
       const matName = sanitizeUsdIdentifier(m.materialName, 'DefaultMaterial');
@@ -4586,14 +6192,26 @@ export function generateUSDAFromMeshes(
           textures: m.textures,
           tslGraph: m.tslGraph,
           useDisplayColor: hasVCol,
+          materialAnim: m.materialAnim,
         });
-      } else if (hasVCol) {
-        existingMat.useDisplayColor = true;
+      } else {
+        if (hasVCol) existingMat.useDisplayColor = true;
+        if (m.materialAnim && !existingMat.materialAnim) {
+          existingMat.materialAnim = m.materialAnim;
+        }
+      }
+      if (m.materialAnim) {
+        bumpTime(m.materialAnim.baseColor?.times);
+        bumpTime(m.materialAnim.opacity?.times);
+        bumpTime(m.materialAnim.emissive?.times);
+        bumpTime(m.materialAnim.roughness?.times);
+        bumpTime(m.materialAnim.metallic?.times);
       }
     }
-    if (m.timeSamples && m.timeSamples.times.length > 0) {
-      const lastT = m.timeSamples.times[m.timeSamples.times.length - 1];
-      if (lastT > maxTimeCode) maxTimeCode = lastT;
+    if (m.timeSamples) {
+      bumpTime(m.timeSamples.times);
+      bumpTime(m.timeSamples.visTimes);
+      bumpTime(m.timeSamples.weightTimes);
     } else if (
       m.tslGraph &&
       maxTimeCode <= 0 &&
@@ -4629,6 +6247,17 @@ export function generateUSDAFromMeshes(
     rootAnchorAttrs = `uniform token preliminary:anchoring:type = "plane"\nuniform token preliminary:planeAnchoring:alignment = "${anchorPlane}"\n`;
   }
 
+  const rootPrimType = hasAnyMorphTargets ? 'SkelRoot' : 'Xform';
+  const morphSkeletonDef = hasAnyMorphTargets
+    ? `def Skeleton "MorphSkeleton"
+{
+uniform token[] joints = ["root"]
+uniform matrix4d[] bindTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
+uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
+}
+`
+    : '';
+
   let usda = `#usda 1.0
 (
 defaultPrim = "Root"
@@ -4636,11 +6265,11 @@ metersPerUnit = 1.0
 upAxis = "Y"
 ${stageTiming})
 
-def Xform "Root" (
+def ${rootPrimType} "Root" (
 kind = "component"
 )
 {
-${rootAnchorAttrs}def Scope "Materials"
+${rootAnchorAttrs}${morphSkeletonDef}def Scope "Materials"
 {
 `;
 
@@ -4652,14 +6281,25 @@ ${rootAnchorAttrs}def Scope "Materials"
     const conn = (n: string, o: string) =>
       `.connect = <${matPath}/${n}.outputs:${o}>`;
     const useVCol = Boolean(matProps.useDisplayColor && !dt);
+    const ma = matProps.materialAnim;
+    const fmtScalarTs = (tr: {times: number[]; values: number[]}) =>
+      tr.times
+        .map((t, k) => `${formatNum(t)}: ${formatNum(tr.values[k]!)}`)
+        .join(', ');
+    const fmtColorTs = (tr: {times: number[]; values: Array<[number, number, number]>}) =>
+      tr.times
+        .map((t, k) => `${formatNum(t)}: ${f3(tr.values[k]![0], tr.values[k]![1], tr.values[k]![2])}`)
+        .join(', ');
     const diffuseLine = dt
       ? `color3f inputs:diffuseColor${conn('DiffuseTexture', 'rgb')}`
       : useVCol
         ? `color3f inputs:diffuseColor${conn('DisplayColorReader', 'result')}`
-        : `color3f inputs:diffuseColor = ${f3(r, g, b)}`;
+        : ma?.baseColor
+          ? `color3f inputs:diffuseColor.timeSamples = { ${fmtColorTs(ma.baseColor)} }`
+          : `color3f inputs:diffuseColor = ${f3(r, g, b)}`;
     const mrLines = mrt
       ? `float inputs:metallic${conn('MetallicRoughnessTexture', 'b')}\nfloat inputs:roughness${conn('MetallicRoughnessTexture', 'g')}`
-      : `float inputs:metallic = ${formatNum(matProps.metallic)}\nfloat inputs:roughness = ${formatNum(matProps.roughness)}`;
+      : `${ma?.metallic ? `float inputs:metallic.timeSamples = { ${fmtScalarTs(ma.metallic)} }` : `float inputs:metallic = ${formatNum(matProps.metallic)}`}\n${ma?.roughness ? `float inputs:roughness.timeSamples = { ${fmtScalarTs(ma.roughness)} }` : `float inputs:roughness = ${formatNum(matProps.roughness)}`}`;
     let extraInputs = '';
     if (matProps.clearcoat > 0) {
       extraInputs += `float inputs:clearcoat = ${formatNum(matProps.clearcoat)}\n`;
@@ -4668,11 +6308,15 @@ ${rootAnchorAttrs}def Scope "Materials"
     if (matProps.ior !== 1.5) {
       extraInputs += `float inputs:ior = ${formatNum(matProps.ior)}\n`;
     }
-    if (matProps.opacity < 1.0) {
+    if (ma?.opacity) {
+      extraInputs += `float inputs:opacity.timeSamples = { ${fmtScalarTs(ma.opacity)} }\n`;
+    } else if (matProps.opacity < 1.0) {
       extraInputs += `float inputs:opacity = ${formatNum(matProps.opacity)}\n`;
     }
     if (et) {
       extraInputs += `color3f inputs:emissiveColor${conn('EmissiveTexture', 'rgb')}\n`;
+    } else if (ma?.emissive) {
+      extraInputs += `color3f inputs:emissiveColor.timeSamples = { ${fmtColorTs(ma.emissive)} }\n`;
     } else if (er > 0 || eg > 0 || eb > 0) {
       extraInputs += `color3f inputs:emissiveColor = ${f3(er, eg, eb)}\n`;
     }
@@ -4747,9 +6391,12 @@ def Scope "Meshes"
     xr: XRMeshTraits | undefined,
     isMesh: boolean,
     invisible?: boolean,
+    hasMorphs?: boolean,
+    visTimeSamples?: {visTimes?: number[]; visibilities?: boolean[]},
   ): {header: string; body: string; tail: string} => {
     const schemas: string[] = [];
     if (isMesh) schemas.push('"MaterialBindingAPI"');
+    if (isMesh && hasMorphs) schemas.push('"SkelBindingAPI"');
     const hasRigidBody = Boolean(
       xr?.rigidBody &&
         xr.rigidBody !== 'none' &&
@@ -4807,10 +6454,22 @@ def Scope "Meshes"
       }
     }
     const header = metaLines.length > 0 ? ` (\n${metaLines.join('\n')}\n)` : '';
-    let body =
-      invisible || isColliderOnly
-        ? 'uniform token visibility = "invisible"\n'
-        : '';
+    let body = '';
+    if (
+      visTimeSamples?.visTimes &&
+      visTimeSamples.visibilities &&
+      visTimeSamples.visTimes.length > 0
+    ) {
+      const vPairs = visTimeSamples.visTimes
+        .map(
+          (t, idx) =>
+            `${formatNum(t)}: "${visTimeSamples.visibilities![idx] ? 'inherited' : 'invisible'}"`,
+        )
+        .join(', ');
+      body = `token visibility.timeSamples = { ${vPairs} }\n`;
+    } else if (invisible || isColliderOnly) {
+      body = 'uniform token visibility = "invisible"\n';
+    }
     if (hasPhysics) {
       // tslint:disable-next-line:no-any Compact physics trait inspection.
       const rb: any = xr?.rigidBody ?? xr?.physics;
@@ -4975,6 +6634,49 @@ interpolation = "vertex"
     if (mesh.castShadow === false && activeShadowLights.length > 0) {
       body += `bool primvars:doNotCastShadows = 1\n`;
     }
+    if (mesh.morphTargets && mesh.morphTargets.length > 0) {
+      const shapeNames = mesh.morphTargets.map((mt, idx) =>
+        sanitizeUsdIdentifier(mt.name, `Morph_${idx}`),
+      );
+      body += `rel skel:skeleton = </Root/MorphSkeleton>\n`;
+      body += `uniform token[] skel:blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\n`;
+      body += `rel skel:blendShapeTargets = [${shapeNames.map((s) => `<${s}>`).join(', ')}]\n`;
+      const hasAnimWeights = Boolean(
+        mesh.timeSamples?.weightTimes &&
+          mesh.timeSamples.weights &&
+          mesh.timeSamples.weightTimes.length > 0,
+      );
+      const hasStaticWeights = Boolean(
+        !hasAnimWeights &&
+          mesh.morphWeights &&
+          mesh.morphWeights.some((w) => Math.abs(w) > 1e-6),
+      );
+      if (hasAnimWeights || hasStaticWeights) {
+        body += `rel skel:animationSource = <MorphAnim>\n`;
+      }
+      for (let ti = 0; ti < mesh.morphTargets.length; ti++) {
+        const mt = mesh.morphTargets[ti]!;
+        body += `def BlendShape "${shapeNames[ti]}"\n{\nuniform vector3f[] offsets = [${formatPointsArray(mt.offsets)}]\n`;
+        if (mt.normalOffsets && mt.normalOffsets.length === mt.offsets.length) {
+          body += `uniform vector3f[] normalOffsets = [${formatPointsArray(mt.normalOffsets)}]\n`;
+        }
+        body += `}\n`;
+      }
+      if (hasAnimWeights) {
+        const wt = mesh.timeSamples!.weightTimes!;
+        const wv = mesh.timeSamples!.weights!;
+        const wPairs = wt
+          .map(
+            (t, k) =>
+              `${formatNum(t)}: [${(wv[k] || []).map((v) => formatNum(v)).join(', ')}]`,
+          )
+          .join(', ');
+        body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights.timeSamples = { ${wPairs} }\n}\n`;
+      } else if (hasStaticWeights) {
+        const sw = mesh.morphWeights!.map((v) => formatNum(v)).join(', ');
+        body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights = [${sw}]\n}\n`;
+      }
+    }
     return body;
   };
 
@@ -4994,6 +6696,7 @@ interpolation = "vertex"
     !n.isXform &&
     n.positions.length > 0 &&
     !(n.children && n.children.length > 0) &&
+    !(n.morphTargets && n.morphTargets.length > 0) &&
     !n.xrTraits &&
     !n.timeSamples;
   const findOrInsertProto = (n: USDAMeshData, create: boolean): ProtoBucket | undefined => {
@@ -5094,7 +6797,13 @@ interpolation = "vertex"
 
     const kids = node.children || [];
     if (isXformOnly) {
-      const meta = formatPrimMeta(node.xrTraits, false, node.invisible);
+      const meta = formatPrimMeta(
+        node.xrTraits,
+        false,
+        node.invisible,
+        false,
+        node.timeSamples,
+      );
       usdaChunks.push(
         `def Xform "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${meta.tail}`,
       );
@@ -5105,11 +6814,21 @@ interpolation = "vertex"
       }
     } else if (kids.length > 0) {
       // Avoid nested Gprims: wrap mesh + children inside a parent Xform.
-      const xformMeta = formatPrimMeta(node.xrTraits, false, node.invisible);
+      const xformMeta = formatPrimMeta(
+        node.xrTraits,
+        false,
+        node.invisible,
+        false,
+        node.timeSamples,
+      );
       const meshChildName = `${safeName}_mesh`;
+      const hasMorphs = Boolean(node.morphTargets && node.morphTargets.length > 0);
+      const meshSchemas = hasMorphs
+        ? '["MaterialBindingAPI", "SkelBindingAPI"]'
+        : '["MaterialBindingAPI"]';
       usdaChunks.push(
         `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${formatXformOps(node)}${xformMeta.tail}`,
-        `def Mesh "${meshChildName}" (\nprepend apiSchemas = ["MaterialBindingAPI"]\n)\n{\n${formatMeshBody(node)}}\n`,
+        `def Mesh "${meshChildName}" (\nprepend apiSchemas = ${meshSchemas}\n)\n{\n${formatMeshBody(node)}}\n`,
       );
       emitStack.push({close: true});
       const childSiblings = new Set<string>([meshChildName]);
@@ -5124,7 +6843,14 @@ interpolation = "vertex"
           `def Xform "${safeName}" (\ninstanceable = true\nprepend references = </Root/_Prototypes/${pb.protoName}>\n)\n{\n${visLine}${formatXformOps(node)}}\n`,
         );
       } else {
-        const meta = formatPrimMeta(node.xrTraits, true, node.invisible);
+        const hasMorphs = Boolean(node.morphTargets && node.morphTargets.length > 0);
+        const meta = formatPrimMeta(
+          node.xrTraits,
+          true,
+          node.invisible,
+          hasMorphs,
+          node.timeSamples,
+        );
         usdaChunks.push(
           `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`,
         );
