@@ -154,6 +154,16 @@ fn main() {
     // Layer 4 domain kits bundle — compiled separately from `compiler-bundle.ts`
     // and embedded only when the `kits` Cargo feature is enabled.
     if env::var_os("CARGO_FEATURE_KITS").is_some() {
+        const LAZY_KIT_SLUGS: &[&str] = &[
+            "frames",
+            "mechanical",
+            "architecture",
+            "industrial",
+            "science",
+            "interior",
+            "landscape",
+            "furniture",
+        ];
         for rel in [
             "../three-live/src/kits.ts",
             "../three-live/src/kit-mechanical.ts",
@@ -163,6 +173,7 @@ fn main() {
             "../three-live/src/kit-interior.ts",
             "../three-live/src/kit-landscape.ts",
             "../three-live/src/kit-furniture.ts",
+            "../three-live/src/kits/semantic-domain-types.ts",
             "../three-live/src/kits/frames.ts",
             "../three-live/src/kits/mechanical.ts",
             "../three-live/src/kits/architecture.ts",
@@ -175,46 +186,78 @@ fn main() {
         ] {
             println!("cargo:rerun-if-changed={}", rel);
         }
-        let kits_dest = Path::new(&out_dir).join("three-live-kits.min.js");
-        let kits_entry = Path::new(&manifest_dir).join("../three-live/src/kits.ts");
-        let kits_vendored = Path::new(&manifest_dir).join("assets/three-live-kits.min.js");
-        let mut kits_built = false;
-        if kits_entry.exists() {
-            if let Some(ref esbuild) = esbuild_bin {
-                let status = esbuild_command(esbuild)
-                    .arg(&kits_entry)
-                    .arg("--bundle")
-                    .arg("--format=iife")
-                    .arg("--global-name=ThreeLiveKits")
-                    .arg("--preserve-symlinks")
-                    .arg("--loader:.ts=ts")
-                    .arg("--minify")
-                    .arg("--define:IS_DEV=false")
-                    .arg("--target=es2020")
-                    .arg(format!("--outfile={}", kits_dest.display()))
-                    .status();
-                if let Ok(st) = status {
-                    if st.success() {
-                        kits_built = true;
-                        if let Ok(content) = std::fs::read(&kits_dest) {
-                            let _ = std::fs::create_dir_all(kits_vendored.parent().unwrap());
-                            let _ = std::fs::write(&kits_vendored, content);
-                        }
+        build_or_copy_kit_iife(
+            &manifest_dir,
+            &out_dir,
+            esbuild_bin.as_deref(),
+            "../three-live/src/kits.ts",
+            "three-live-kits.min.js",
+            "ThreeLiveKits",
+        );
+        for slug in LAZY_KIT_SLUGS {
+            let asset = format!("lazy-kit-{}.min.js", slug);
+            println!("cargo:rerun-if-changed=assets/{}", asset);
+            build_or_copy_kit_iife(
+                &manifest_dir,
+                &out_dir,
+                esbuild_bin.as_deref(),
+                &format!("../three-live/src/kits/{}.ts", slug),
+                &asset,
+                "__tl_kit",
+            );
+        }
+    }
+}
+
+fn build_or_copy_kit_iife(
+    manifest_dir: &str,
+    out_dir: &str,
+    esbuild_bin: Option<&str>,
+    entry_rel: &str,
+    asset_name: &str,
+    global_name: &str,
+) {
+    let dest = Path::new(out_dir).join(asset_name);
+    let entry = Path::new(manifest_dir).join(entry_rel);
+    let vendored = Path::new(manifest_dir).join("assets").join(asset_name);
+    let mut built = false;
+    if entry.exists() {
+        if let Some(esbuild) = esbuild_bin {
+            let status = esbuild_command(esbuild)
+                .arg(&entry)
+                .arg("--bundle")
+                .arg("--format=iife")
+                .arg(format!("--global-name={}", global_name))
+                .arg("--preserve-symlinks")
+                .arg("--loader:.ts=ts")
+                .arg("--minify")
+                .arg("--define:IS_DEV=false")
+                .arg("--target=es2020")
+                .arg(format!("--outfile={}", dest.display()))
+                .status();
+            if let Ok(st) = status {
+                if st.success() {
+                    built = true;
+                    if let Ok(content) = std::fs::read(&dest) {
+                        let _ = std::fs::create_dir_all(vendored.parent().unwrap());
+                        let _ = std::fs::write(&vendored, content);
                     }
                 }
             }
         }
-        if !kits_built {
-            if kits_vendored.exists() {
-                std::fs::copy(&kits_vendored, &kits_dest)
-                    .expect("Failed to copy vendored three-live-kits.min.js to OUT_DIR");
-            } else {
-                panic!(
-                    "Could not compile three-live-kits.min.js from source and no vendored asset \
-                     found at {}. Build with `npm run build` or disable the `kits` feature.",
-                    kits_vendored.display()
-                );
-            }
+    }
+    if !built {
+        if vendored.exists() {
+            std::fs::copy(&vendored, &dest).unwrap_or_else(|e| {
+                panic!("Failed to copy vendored {} to OUT_DIR: {}", asset_name, e)
+            });
+        } else {
+            panic!(
+                "Could not compile {} from source and no vendored asset \
+                 found at {}. Build with `npm run build` or disable the `kits` feature.",
+                asset_name,
+                vendored.display()
+            );
         }
     }
 }

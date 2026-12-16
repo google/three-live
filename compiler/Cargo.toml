@@ -28,6 +28,14 @@ include = [
     "exported_symbols_kernels.lds",
     "assets/three-author-engine.min.js",
     "assets/three-live-kits.min.js",
+    "assets/lazy-kit-frames.min.js",
+    "assets/lazy-kit-mechanical.min.js",
+    "assets/lazy-kit-architecture.min.js",
+    "assets/lazy-kit-industrial.min.js",
+    "assets/lazy-kit-science.min.js",
+    "assets/lazy-kit-interior.min.js",
+    "assets/lazy-kit-landscape.min.js",
+    "assets/lazy-kit-furniture.min.js",
     "Cargo.toml",
 ]
 

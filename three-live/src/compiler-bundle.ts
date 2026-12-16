@@ -146,6 +146,148 @@ g['__three_live_take_deferred_ao__'] = () => {
   return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
 };
 
+let hardenLazyNamespace: ((val: unknown) => void) | null = null;
+const lazyLoadedBeforeHardening: unknown[] = [];
+// Bootstrap host-only lazy domain kit registrar: installs enumerable getters on
+// `sharedRegistry.authorNamespace[nsName]` backed by a private host loader callable
+// (never exposed on `globalThis`). Deleted and locked off `globalThis` during
+// `installSandboxHardening()`.
+g['__three_live_register_lazy_kit__'] = (
+  nsName: string,
+  pluginName: string,
+  loaderFn: (name: string) => unknown,
+) => {
+  assertNotInUserScript('__three_live_register_lazy_kit__');
+  if (sandboxHardened) {
+    throw new Error(
+      '__three_live_register_lazy_kit__: cannot register after installSandboxHardening()',
+    );
+  }
+  const safeNs = validateExtensionName(
+    nsName,
+    '__three_live_register_lazy_kit__',
+  );
+  const safePlugin = validateExtensionName(
+    pluginName,
+    '__three_live_register_lazy_kit__',
+  );
+  if (typeof loaderFn !== 'function') {
+    throw new TypeError(
+      '__three_live_register_lazy_kit__: loader must be a function',
+    );
+  }
+  // tslint:disable-next-line:no-any
+  const reg = getSharedRegistry() as Record<string, any>;
+  if (!reg['authorNamespace']) reg['authorNamespace'] = {};
+  const authNs = reg['authorNamespace'] as Record<string, unknown>;
+  let loaded = false;
+  let loading = false;
+  let cached: unknown = undefined;
+  let activeLoader: ((name: string) => unknown) | null = loaderFn;
+  Object.defineProperty(authNs, safeNs, {
+    enumerable: true,
+    // Locked non-configurable by `Object.freeze(authNs)` during sandbox hardening.
+    configurable: true,
+    get() {
+      if (loaded) return cached;
+      if (loading) {
+        throw new Error(
+          `Circular lazy domain kit initialization for 'THREE.${safeNs}'`,
+        );
+      }
+      loading = true;
+      try {
+        const installer = activeLoader!(safeNs);
+        if (typeof installer !== 'function') {
+          throw new TypeError(
+            `Lazy domain kit '${safeNs}' did not return an installer function`,
+          );
+        }
+        const captured: Record<string, unknown> = Object.create(null);
+        let installing = true;
+        // Proxy fresh null-prototype backing targets (not frozen `authNs`/`reg`) to
+        // satisfy ES2020 Proxy invariants while routing cross-kit reads (e.g.
+        // `Furniture` -> `reg.authorNamespace.Interior`) through the real lazy getters.
+        const authNsView = new Proxy(Object.create(null), {
+          get(_t, prop) {
+            if (prop === safeNs) return undefined;
+            if (typeof prop === 'string' && prop in captured) {
+              return captured[prop];
+            }
+            return Reflect.get(authNs, prop);
+          },
+          has(_t, prop) {
+            if (prop === safeNs) return false;
+            if (typeof prop === 'string' && prop in captured) return true;
+            return Reflect.has(authNs, prop);
+          },
+          set(_t, prop, value) {
+            if (installing && typeof prop === 'string') {
+              captured[prop] = value;
+            }
+            return true;
+          },
+          defineProperty(_t, prop, desc) {
+            if (installing && typeof prop === 'string' && 'value' in desc) {
+              captured[prop] = desc.value;
+            }
+            return true;
+          },
+        });
+        const regView = new Proxy(Object.create(null), {
+          get(_t, prop) {
+            if (prop === 'authorNamespace') return authNsView;
+            return Reflect.get(reg, prop);
+          },
+          has(_t, prop) {
+            return prop === 'authorNamespace' || Reflect.has(reg, prop);
+          },
+          set(_t, prop, value) {
+            if (
+              installing &&
+              prop === 'authorNamespace' &&
+              value &&
+              typeof value === 'object'
+            ) {
+              Object.assign(captured, value);
+            }
+            return true;
+          },
+        });
+        let exported: unknown;
+        try {
+          exported = (installer as (t: unknown, r: unknown) => unknown)(
+            THREE,
+            regView,
+          );
+        } finally {
+          installing = false;
+        }
+        const ns =
+          safeNs in captured
+            ? captured[safeNs]
+            : exported && typeof exported === 'object'
+              ? (exported as Record<string, unknown>)[safeNs]
+              : undefined;
+        if (hardenLazyNamespace) {
+          hardenLazyNamespace(ns);
+        } else if (ns !== undefined) {
+          lazyLoadedBeforeHardening.push(ns);
+        }
+        cached = ns;
+        loaded = true;
+        activeLoader = null;
+        return ns;
+      } finally {
+        loading = false;
+      }
+    },
+  });
+  if (!registeredExtensionNames.includes(safePlugin)) {
+    registeredExtensionNames.push(safePlugin);
+  }
+};
+
 const virtualDateCtors = new WeakSet<object>();
 /** The host `Date` constructor replaced by `installVirtualDateCtor()`. */
 let hostDateCtor: DateConstructor | null = null;
@@ -1228,6 +1370,7 @@ export function installSandboxHardening(
     '__three_live_set_limits__',
     '__three_live_set_deferred_ao__',
     '__three_live_take_deferred_ao__',
+    '__three_live_register_lazy_kit__',
   ]) {
     try {
       delete g[bootstrapKey];
@@ -1696,6 +1839,13 @@ export function installSandboxHardening(
         });
       } catch {}
     }
+  }
+
+  // Ensure any lazy domain kits materialized before or after hardening receive
+  // the exact same recursive namespace/class/prototype freeze as eager kits.
+  hardenLazyNamespace = (val: unknown) => hardenGraph(val, 0);
+  while (lazyLoadedBeforeHardening.length > 0) {
+    hardenGraph(lazyLoadedBeforeHardening.pop(), 0);
   }
 
   // 4. Freeze `THREE`, shared plugin registry (`tslUsdzSerializer`, `plugins`),

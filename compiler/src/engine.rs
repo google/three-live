@@ -55,6 +55,169 @@ pub const EMBEDDED_STANDARD_KITS_JS: &str =
 #[cfg(not(all(cargo_build, feature = "kits")))]
 pub const EMBEDDED_STANDARD_KITS_JS: &str = "";
 
+/// Per-namespace Layer 4 domain kit asset evaluated lazily on first `THREE.<namespace>` read.
+struct LazyKitSpec {
+    namespace: &'static str,
+    plugin_name: &'static str,
+    installer_export: &'static str,
+    bundle_js: &'static str,
+}
+
+#[cfg(all(cargo_build, feature = "kits"))]
+const EMBEDDED_LAZY_KITS: &[LazyKitSpec] = &[
+    LazyKitSpec {
+        namespace: "Frames",
+        plugin_name: "kit-frames",
+        installer_export: "installFramesHelper",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-frames.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Mechanical",
+        plugin_name: "kit-mechanical",
+        installer_export: "installMechanicalKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-mechanical.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Architecture",
+        plugin_name: "kit-architecture",
+        installer_export: "installArchitectureKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-architecture.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Industrial",
+        plugin_name: "kit-industrial",
+        installer_export: "installIndustrialKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-industrial.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Science",
+        plugin_name: "kit-science",
+        installer_export: "installScienceKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-science.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Interior",
+        plugin_name: "kit-interior",
+        installer_export: "installInteriorKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-interior.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Landscape",
+        plugin_name: "kit-landscape",
+        installer_export: "installLandscapeKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-landscape.min.js")),
+    },
+    LazyKitSpec {
+        namespace: "Furniture",
+        plugin_name: "kit-furniture",
+        installer_export: "installFurnitureKit",
+        bundle_js: include_str!(concat!(env!("OUT_DIR"), "/lazy-kit-furniture.min.js")),
+    },
+];
+
+#[cfg(not(all(cargo_build, feature = "kits")))]
+const EMBEDDED_LAZY_KITS: &[LazyKitSpec] = &[];
+
+thread_local! {
+    /// Cumulative wall-clock ms spent parsing trusted embedded Layer 4 lazy kits on this thread.
+    /// Subtracted from `eval_with_deadline` elapsed time so cold-realm compiles under strict
+    /// 1,000 ms ceilings are not penalized for deferred one-time first-party kit bootstrap
+    /// (each of the 8 fixed kits can only load once per realm lifetime).
+    static LAZY_KIT_BOOTSTRAP_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Records lazy kit namespaces materialized on the current thread (unit-test instrumentation).
+    static TEST_LAZY_KIT_LOADS: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn lazy_kit_bootstrap_ms() -> f64 {
+    LAZY_KIT_BOOTSTRAP_MS.with(|c| c.get())
+}
+
+#[inline]
+fn elapsed_excluding_lazy_kits(clock: &Stopwatch, lazy_start_ms: f64) -> f64 {
+    let delta = (lazy_kit_bootstrap_ms() - lazy_start_ms).max(0.0);
+    (clock.elapsed_ms() - delta).max(0.0)
+}
+
+/// Host-only native callback backing the per-namespace lazy getters on `THREE.*`.
+/// Never registered on `globalThis`; passed solely to `__three_live_register_lazy_kit__`
+/// prior to sandbox hardening.
+///
+/// Uses Boa's intrinsic indirect `%eval%` (`context.intrinsics().objects().eval()`) rather than
+/// `Script::evaluate` because `Script::prepare_run` in Boa 0.21 does not pop the active JS
+/// closure environment stack before evaluating a global-scoped script, whereas indirect `%eval%`
+/// calls `pop_to_global()` and restores the caller's environment stack via an RAII guard.
+/// `globalThis.eval` and `Function` remain permanently blocked for user scripts.
+fn load_embedded_lazy_kit(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let name = args
+        .first()
+        .and_then(|v| v.as_string())
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default();
+    let Some(spec) = EMBEDDED_LAZY_KITS.iter().find(|k| k.namespace == name) else {
+        return Err(boa_engine::JsNativeError::reference()
+            .with_message(format!("Unknown lazy domain kit '{}'", name))
+            .into());
+    };
+    #[cfg(test)]
+    TEST_LAZY_KIT_LOADS.with(|log| log.borrow_mut().push(spec.namespace));
+    let sw = Stopwatch::start();
+    let wrapped = format!(
+        "\"use strict\";(function() {{\n{}\nreturn __tl_kit.{};\n}})();",
+        spec.bundle_js, spec.installer_export
+    );
+    let eval_fn = context.intrinsics().objects().eval();
+    let src_val = JsValue::from(JsString::from(wrapped.as_str()));
+    // Embedded kit assets are already esbuild-minified; skip Boa's AST optimizer pass.
+    let prev_opt = context.optimizer_options();
+    context.set_optimizer_options(boa_engine::optimizer::OptimizerOptions::empty());
+    let res = eval_fn.call(&JsValue::undefined(), &[src_val], context);
+    context.set_optimizer_options(prev_opt);
+    let spent = sw.elapsed_ms();
+    LAZY_KIT_BOOTSTRAP_MS.with(|c| c.set(c.get() + spent));
+    res
+}
+
+fn register_lazy_standard_kits(context: &mut Context) -> Result<(), String> {
+    if EMBEDDED_LAZY_KITS.is_empty() {
+        return Ok(());
+    }
+    let registrar = context
+        .global_object()
+        .get(js_string!("__three_live_register_lazy_kit__"), context)
+        .map_err(|e| format!("Failed to locate lazy kit registrar: {}", e))?
+        .as_callable()
+        .ok_or_else(|| "Missing __three_live_register_lazy_kit__ bootstrap hook".to_string())?;
+    let loader_fn = boa_engine::NativeFunction::from_fn_ptr(load_embedded_lazy_kit)
+        .to_js_function(context.realm());
+    let loader_val = JsValue::from(loader_fn);
+    for spec in EMBEDDED_LAZY_KITS {
+        registrar
+            .call(
+                &JsValue::undefined(),
+                &[
+                    JsValue::from(js_string!(spec.namespace)),
+                    JsValue::from(js_string!(spec.plugin_name)),
+                    loader_val.clone(),
+                ],
+                context,
+            )
+            .map_err(|e| {
+                format!("Failed to register lazy domain kit '{}': {}", spec.namespace, e)
+            })?;
+    }
+    Ok(())
+}
+
 /// Maximum Unicode scalar length of a registered compiler extension name.
 pub const MAX_COMPILER_EXTENSION_NAME_CHARS: usize = 128;
 /// Maximum UTF-8 byte length of a single registered compiler extension JS bundle.
@@ -230,6 +393,14 @@ pub fn default_kits_enabled() -> bool {
 /// Monotonic generation bumped whenever default-kit toggle or custom extensions change.
 pub(crate) fn compiler_extensions_generation() -> u64 {
     EXTENSION_GENERATION.load(Ordering::Acquire)
+}
+
+/// Atomically snapshots `(generation, load_default_kits, custom_extensions)` for
+/// [`ThreeEngine::new`], which attaches embedded Layer 4 kits lazily per namespace.
+fn active_lazy_kit_state_with_gen() -> (u64, bool, Vec<(String, String)>) {
+    let state = extension_registry().read().unwrap_or_else(|p| p.into_inner());
+    let custom = state.extensions.iter().map(|e| (e.name.clone(), e.script.clone())).collect();
+    (state.generation, state.default_kits_enabled && !EMBEDDED_LAZY_KITS.is_empty(), custom)
 }
 
 /// Atomically snapshots `(generation, active_extension_scripts)` in load order.
@@ -446,21 +617,21 @@ impl ThreeEngine {
     /// (when the `kits` feature and [`default_kits_enabled()`] are true) plus any custom
     /// extensions registered via [`register_compiler_extension`].
     pub fn new() -> Result<Self, String> {
-        let (ext_gen, scripts) = active_extension_scripts_with_gen();
+        let (ext_gen, load_lazy_kits, custom) = active_lazy_kit_state_with_gen();
         let refs: Vec<(&str, &str)> =
-            scripts.iter().map(|(n, s)| (n.as_str(), s.as_ref())).collect();
-        Self::with_extensions_internal(&refs, ext_gen, false)
+            custom.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
+        Self::with_extensions_internal(&refs, ext_gen, false, load_lazy_kits)
     }
 
     /// Creates a pure Layer 3 hardened `ThreeEngine` with zero domain kits or custom extensions.
     pub fn new_core() -> Result<Self, String> {
-        Self::with_extensions_internal(&[], 0, false)
+        Self::with_extensions_internal(&[], 0, false, false)
     }
 
     /// Creates a hardened `ThreeEngine` with an explicit list of trusted `(name, script)`
     /// extension bundles evaluated in order before `ThreeEngine.installSandboxHardening()`.
     pub fn with_extensions(extensions: &[(&str, &str)]) -> Result<Self, String> {
-        Self::with_extensions_internal(extensions, 0, true)
+        Self::with_extensions_internal(extensions, 0, true, false)
     }
 
     /// Returns the extension registry generation snapshot used to initialize this VM.
@@ -472,6 +643,7 @@ impl ThreeEngine {
         extensions: &[(&str, &str)],
         extensions_generation: u64,
         validate_entries: bool,
+        load_lazy_standard_kits: bool,
     ) -> Result<Self, String> {
         if validate_entries {
             if extensions.len() > MAX_COMPILER_EXTENSIONS {
@@ -551,8 +723,11 @@ impl ThreeEngine {
             .ok()
             .and_then(|v| v.as_callable());
 
-        // 3.6. Load Layer 4 domain kits and trusted host extensions before lockdown so
-        //      their `THREE.*` namespaces and prototypes are frozen by step 4.
+        // 3.6. Register per-namespace lazy Layer 4 standard kits (parsed & frozen on first
+        //      `THREE.<Kit>` read) and evaluate any trusted host extensions before lockdown.
+        if load_lazy_standard_kits {
+            register_lazy_standard_kits(&mut context)?;
+        }
         for (ext_name, ext_script) in extensions {
             let wrapped = format!("(function() {{\n{}\n}})();", ext_script);
             context
@@ -690,6 +865,7 @@ impl ThreeEngine {
         let waker = std::task::Waker::noop();
         let mut task_cx = std::task::Context::from_waker(waker);
 
+        let lazy_start_ms = lazy_kit_bootstrap_ms();
         // Nothing ever wakes this future from the outside: the only suspension point is
         // the engine's own budget yield, so we re-poll immediately and use the gap to
         // check the deadline.
@@ -698,7 +874,7 @@ impl ThreeEngine {
                 std::task::Poll::Ready(Ok(val)) => return Ok(val),
                 std::task::Poll::Ready(Err(e)) => return Err(format!("{}: {}", err_prefix, e)),
                 std::task::Poll::Pending => {
-                    let elapsed_ms = clock.elapsed_ms();
+                    let elapsed_ms = elapsed_excluding_lazy_kits(clock, lazy_start_ms);
                     if elapsed_ms > ceiling_ms as f64 {
                         // Dropping the future here skips Boa's `pop_frame()`, leaving the
                         // context inconsistent. That is acceptable only because the engine
@@ -793,6 +969,7 @@ impl ThreeEngine {
         }
 
         let clock = Stopwatch::start();
+        let lazy_start_ms = lazy_kit_bootstrap_ms();
 
         // 1. Evaluate script in isolated FunctionBody scope (also scrubs globals & resets scene).
         //    The ceiling is enforced *during* this call, not after it.
@@ -814,7 +991,7 @@ impl ThreeEngine {
 
         // 3. Check the cumulative ceiling after extraction. Extraction walks native Rust data
         //    structures with no VM yield points, so it can only be checked after.
-        let total_elapsed_ms = clock.elapsed_ms();
+        let total_elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
         if total_elapsed_ms > lim.execution_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
@@ -949,6 +1126,7 @@ impl ThreeEngine {
         }
 
         let clock = Stopwatch::start();
+        let lazy_start_ms = lazy_kit_bootstrap_ms();
 
         // 1. Evaluate user script under active execution ceiling
         if let Err(e) = self.eval_isolated_script(script, &clock) {
@@ -988,7 +1166,7 @@ impl ThreeEngine {
             })?,
         };
 
-        let total_elapsed_ms = clock.elapsed_ms();
+        let total_elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
         if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
@@ -1038,6 +1216,7 @@ impl ThreeEngine {
         }
 
         let clock = Stopwatch::start();
+        let lazy_start_ms = lazy_kit_bootstrap_ms();
 
         // 1. Evaluate script in isolated FunctionBody scope, under the wall-clock deadline
         if let Err(e) = self.eval_isolated_script(script, &clock) {
@@ -1088,7 +1267,7 @@ impl ThreeEngine {
         };
 
         // 3. Check cumulative wall-clock ceiling after USDZ packaging.
-        let total_elapsed_ms = clock.elapsed_ms();
+        let total_elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
         if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
@@ -2629,6 +2808,164 @@ mod vm_tuning_tests {
         assert!(glb.starts_with(b"glTF"));
         assert!(BOA_GC_PRIMED_THRESHOLD.with(|c| c.get()) >= target_boa_gc_threshold(web_bytes));
         assert_eq!(SECURITY_3D_INTERRUPT_CHECK_OPCODES, 100_000);
+    }
+}
+
+#[cfg(test)]
+mod lazy_kits_tests {
+    use super::*;
+
+    struct LazyGuard;
+    impl Drop for LazyGuard {
+        fn drop(&mut self) {
+            clear_compiler_extensions();
+            set_default_kits_enabled(true);
+            TEST_LAZY_KIT_LOADS.with(|log| log.borrow_mut().clear());
+        }
+    }
+
+    fn take_loads() -> Vec<&'static str> {
+        TEST_LAZY_KIT_LOADS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+    }
+
+    #[test]
+    fn test_lazy_domain_kits_load_on_demand_cache_and_freeze() {
+        let _guard = LazyGuard;
+        clear_compiler_extensions();
+        set_default_kits_enabled(true);
+        if EMBEDDED_LAZY_KITS.is_empty() {
+            return;
+        }
+        take_loads();
+
+        // 1. Cold realm initialization loads zero Layer 4 kits.
+        let mut engine = ThreeEngine::new().expect("ThreeEngine::new");
+        assert!(
+            take_loads().is_empty(),
+            "ThreeEngine::new() must not eagerly evaluate any Layer 4 domain kit"
+        );
+
+        // 2. Kit-free scenes, `'Kit' in THREE` checks, and TL110 errors load zero kits;
+        //    bootstrap registrar global must be deleted and locked off globalThis.
+        let core_glb = engine
+            .compile_glb(
+                r#"
+                if (!('Mechanical' in THREE) || !('Frames' in THREE) || !('Furniture' in THREE)) {
+                    throw new Error('lazy kit missing from `in THREE`');
+                }
+                const regDesc = Object.getOwnPropertyDescriptor(globalThis, '__three_live_register_lazy_kit__');
+                if (!regDesc || regDesc.value !== undefined || regDesc.writable || regDesc.configurable) {
+                    throw new Error('__three_live_register_lazy_kit__ must be locked undefined');
+                }
+                scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+                "#,
+            )
+            .expect("kit-free compile succeeds");
+        assert!(core_glb.starts_with(b"glTF"));
+        assert!(
+            take_loads().is_empty(),
+            "kit-free scene and `in THREE` must not trigger kit loads"
+        );
+
+        let unknown_err = engine.compile_glb("void THREE.NonExistentKitSymbolXyz;");
+        assert!(unknown_err.is_err());
+        assert!(take_loads().is_empty(), "TL110 suggestion scan must not trigger lazy kit loads");
+
+        // 3. First read of THREE.Mechanical evaluates ONLY Mechanical, caches it, and freezes it.
+        let mech_glb = engine
+            .compile_glb(
+                r#"
+                const g = new THREE.Mechanical.SpurGearGeometry({teeth: 12, module: 0.04, thickness: 0.05});
+                if (!Object.isFrozen(THREE.Mechanical)) throw new Error('Mechanical not frozen');
+                if (!Object.isFrozen(THREE.Mechanical.SpurGearGeometry)) throw new Error('SpurGearGeometry not frozen');
+                if (Object.isExtensible(THREE.Mechanical.SpurGearGeometry.prototype)) throw new Error('prototype extensible');
+                (function() {
+                    'use strict';
+                    let threw = false;
+                    try { THREE.Mechanical.injected = 1; } catch (_) { threw = true; }
+                    if (!threw) throw new Error('expected strict-mode write to fail');
+                })();
+                scene.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial()));
+                "#,
+            )
+            .expect("Mechanical lazy load compile");
+        assert!(mech_glb.starts_with(b"glTF"));
+        assert_eq!(take_loads(), vec!["Mechanical"]);
+
+        // 4. Subsequent accesses hit the cached namespace with zero additional Rust loads.
+        engine
+            .compile_glb(
+                "scene.add(new THREE.Mesh(new THREE.Mechanical.BoltGeometry(), new THREE.MeshStandardMaterial()));",
+            )
+            .expect("cached Mechanical compile");
+        assert!(take_loads().is_empty(), "second Mechanical access must use cached namespace");
+
+        // 5. All remaining 7 lazy namespaces load cleanly post-hardening and are frozen.
+        let all_ok = engine.compile_glb(
+            r#"
+            const expected = ['Frames', 'Architecture', 'Industrial', 'Science', 'Interior', 'Landscape', 'Furniture'];
+            for (const name of expected) {
+                const ns = THREE[name];
+                if (!ns || typeof ns !== 'object') throw new Error('missing ' + name);
+                if (!Object.isFrozen(ns)) throw new Error('unfrozen ' + name);
+            }
+            if (typeof THREE.Frames.attach !== 'function') throw new Error('Frames.attach missing');
+            scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+            "#,
+        );
+        assert!(all_ok.is_ok(), "all lazy kits should load and freeze: {:?}", all_ok.err());
+        let mut loaded = take_loads();
+        loaded.sort();
+        assert_eq!(
+            loaded,
+            vec![
+                "Architecture",
+                "Frames",
+                "Furniture",
+                "Industrial",
+                "Interior",
+                "Landscape",
+                "Science"
+            ]
+        );
+
+        // 6. new_core() and set_default_kits_enabled(false) expose zero lazy kits.
+        let mut core = ThreeEngine::new_core().expect("new_core");
+        core.compile_glb(
+            "if ('Mechanical' in THREE || 'Frames' in THREE) throw new Error('core must not expose lazy kits');",
+        )
+        .expect("core has no lazy kits");
+        assert!(take_loads().is_empty());
+
+        // 7. Cross-kit lookup: Furniture accessing reg.authorNamespace.Interior loads Interior lazily.
+        let mut cross = ThreeEngine::new().expect("fresh engine for cross-kit lookup");
+        take_loads();
+        let cross_glb = cross
+            .compile_glb(
+                r#"
+                const sofa = new THREE.Furniture.SofaGeometry({ width: 1.8 });
+                const grp = new THREE.Group();
+                grp.add(new THREE.Mesh(sofa, THREE.Furniture.materials ? undefined : new THREE.MeshStandardMaterial()));
+                if (THREE.Furniture.resolveFinish) {
+                    THREE.Furniture.resolveFinish('white_oak');
+                }
+                scene.add(grp);
+                "#,
+            )
+            .expect("Furniture lazy load works in fresh realm");
+        assert!(cross_glb.starts_with(b"glTF"));
+        let cross_loaded = take_loads();
+        assert!(cross_loaded.contains(&"Furniture"), "expected Furniture load: {:?}", cross_loaded);
+        assert!(
+            !cross_loaded.contains(&"Science"),
+            "must not load unrelated Science: {:?}",
+            cross_loaded
+        );
+        assert!(
+            !cross_loaded.contains(&"Mechanical"),
+            "must not load unrelated Mechanical: {:?}",
+            cross_loaded
+        );
     }
 }
 
