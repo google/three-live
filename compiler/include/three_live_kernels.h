@@ -214,6 +214,8 @@ ThreeLiveKernelBuffer three_live_kernel_transform_pos_norm(
 ThreeLiveKernelBuffer three_live_kernel_max_edge_sq(
     ThreeLiveKernelSlice pos_f32, ThreeLiveKernelSlice idx_bytes,
     uint32_t is_u16, ThreeLiveKernelSlice mat16_f64);
+ThreeLiveKernelBuffer three_live_kernel_format_usda_floats(
+    ThreeLiveKernelSlice values_f32);
 
 #ifdef __cplusplus
 }

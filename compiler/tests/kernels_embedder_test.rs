@@ -437,7 +437,7 @@ fn build_external_boa_host(bind_native_kernels: bool) -> Context {
 
     if bind_native_kernels {
         let bound = bind_all_kernels_from_c_abi_table(&mut ctx);
-        assert_eq!(bound, 31);
+        assert_eq!(bound, 32);
     }
 
     ctx.eval(Source::from_bytes(HOSTED_BUNDLE_JS.as_bytes()))
