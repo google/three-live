@@ -2616,7 +2616,7 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
 }
 
 /// Caps non-shadow `point`/`spot` lights in `scene` to `max_active` (subtracting shadow-casting
-/// local lights) using [`crate::scene::select_active_local_lights`]. Returns `true` if modified.
+/// local lights) using [`crate::scene::select_active_local_lights_oriented`]. Returns `true` if modified.
 pub fn apply_max_active_local_lights(
     scene: &mut SceneGraph,
     max_active: Option<u32>,
@@ -2636,7 +2636,7 @@ pub fn apply_max_active_local_lights(
             }
             continue;
         }
-        candidates.push(crate::scene::LocalShadowLightCandidate {
+        candidates.push(crate::scene::LocalLightCandidate {
             id: idx,
             position: [l.position[0] as f64, l.position[1] as f64, l.position[2] as f64],
             intensity: if l.intensity <= crate::scene::LOCAL_LIGHT_MIN_INTENSITY as f32 {
@@ -2646,6 +2646,24 @@ pub fn apply_max_active_local_lights(
             },
             range: l.range as f64,
             is_currently_active: false,
+            direction: if lt == "spot" {
+                Some(
+                    l.direction
+                        .map(|d| [d[0] as f64, d[1] as f64, d[2] as f64])
+                        .unwrap_or([0.0, -1.0, 0.0]),
+                )
+            } else {
+                None
+            },
+            cone_angle_rad: if lt == "spot" {
+                Some(if l.outer_cone_angle > 0.0 {
+                    l.outer_cone_angle as f64
+                } else {
+                    std::f64::consts::FRAC_PI_3
+                })
+            } else {
+                None
+            },
         });
     }
     let budget = (cap as usize).saturating_sub(unmanaged_local);
@@ -2657,9 +2675,17 @@ pub fn apply_max_active_local_lights(
         .as_ref()
         .map(|c| [c.position[0] as f64, c.position[1] as f64, c.position[2] as f64])
         .unwrap_or(fallback_cam);
-    let keep: std::collections::HashSet<usize> = crate::scene::select_active_local_lights(
+    let cam_fwd = scene.camera.as_ref().map(|c| {
+        [
+            c.target[0] as f64 - c.position[0] as f64,
+            c.target[1] as f64 - c.position[1] as f64,
+            c.target[2] as f64 - c.position[2] as f64,
+        ]
+    });
+    let keep: std::collections::HashSet<usize> = crate::scene::select_active_local_lights_oriented(
         &candidates,
         cam_pos,
+        cam_fwd,
         budget,
         None,
         crate::scene::LOCAL_LIGHT_HYSTERESIS_FACTOR,
@@ -3691,5 +3717,67 @@ mod slice_filter_tests {
         // 1 directional + 1 shadow point + 6 lit points (6 daytime 0.001_f32 points culled).
         assert_eq!(scene.lights.len(), 8);
         assert!(!apply_max_active_local_lights(&mut scene, None, [0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn test_apply_max_active_local_lights_prefers_in_view_over_behind_camera_flood() {
+        let mut scene = build_two_story_test_scene();
+        scene.lights.clear();
+        scene.camera = Some(crate::scene::CameraConfig {
+            fov: 60.0,
+            position: [0.0, 0.0, 0.0],
+            target: [0.0, 0.0, -10.0],
+        });
+        scene.lights.push(Light3D {
+            light_type: "point".to_string(),
+            intensity: 5.0,
+            position: [3.0, 0.0, 4.0],
+            range: 8.0,
+            color: [1.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        scene.lights.push(Light3D {
+            light_type: "point".to_string(),
+            intensity: 0.3,
+            position: [0.654, 0.0, -1.35],
+            range: 2.0,
+            color: [0.0, 1.0, 0.0],
+            ..Default::default()
+        });
+        assert!(apply_max_active_local_lights(&mut scene, Some(1), [0.0, 0.0, 0.0]));
+        assert_eq!(scene.lights.len(), 1);
+        assert_eq!(scene.lights[0].color, [0.0, 1.0, 0.0]);
+
+        // Default spotlight direction ([0, -1, 0]) and outer_cone_angle (FRAC_PI_3) match
+        // software shading when authored direction is None and outer_cone_angle is 0.
+        scene.lights.clear();
+        scene.camera = Some(crate::scene::CameraConfig {
+            fov: 60.0,
+            position: [0.0, 0.0, 0.0],
+            target: [0.0, -10.0, 0.0],
+        });
+        scene.lights.push(Light3D {
+            light_type: "point".to_string(),
+            intensity: 4.0,
+            position: [0.0, 4.0, 0.0],
+            range: 8.0,
+            color: [1.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        // Spotlight directly behind camera at y=+4 with default direction [0,-1,0] and
+        // default FRAC_PI_3 cone has coneCenter = (0, 0, 0) == cam_pos -> viewWeight = 1.0!
+        scene.lights.push(Light3D {
+            light_type: "spot".to_string(),
+            intensity: 2.0,
+            position: [0.0, 4.0, 0.0],
+            range: 8.0,
+            direction: None,
+            outer_cone_angle: 0.0,
+            color: [0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        assert!(apply_max_active_local_lights(&mut scene, Some(1), [0.0, 0.0, 0.0]));
+        assert_eq!(scene.lights.len(), 1);
+        assert_eq!(scene.lights[0].color, [0.0, 0.0, 1.0]);
     }
 }

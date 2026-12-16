@@ -2815,6 +2815,83 @@ class XRLiveRuntimeSessionTest {
   }
 
   @Test
+  fun selectActiveLocalLightsForwardConeAndTightSpotlightBounds() {
+    val planes =
+      listOf(
+        doubleArrayOf(0.8660254037844386, 0.0, -0.5, 0.0),
+        doubleArrayOf(-0.8660254037844386, 0.0, -0.5, 0.0),
+        doubleArrayOf(0.0, 0.8660254037844386, -0.5, 0.0),
+        doubleArrayOf(0.0, -0.8660254037844386, -0.5, 0.0),
+        doubleArrayOf(0.0, 0.0, -1.0, -0.5),
+        doubleArrayOf(0.0, 0.0, 1.0, 40.0),
+      )
+    val fwd = doubleArrayOf(0.0, 0.0, -1.0)
+
+    // Dusk repro: distant behind-camera exterior flood (I=5, d=5m, r=8m, dot=-0.8)
+    // vs nearby in-view handrail accent (I=0.3, d=1.5m, r=2m, dot=+0.9).
+    val duskRepro =
+      listOf(
+        LocalShadowLightCandidate(1, 3.0, 0.0, 4.0, 5.0, 8.0),
+        LocalShadowLightCandidate(2, 0.654, 0.0, -1.35, 0.3, 2.0),
+      )
+    assertEquals(
+      listOf(1),
+      RenderScalePolicy.selectActiveLocalLights(duskRepro, 0.0, 0.0, 0.0, 1, planes),
+    )
+    assertEquals(
+      listOf(2),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = duskRepro,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 1,
+        frustumPlanes = planes,
+        cameraForward = fwd,
+      ),
+    )
+
+    // Tight spotlight cone bounding sphere culls away-facing 25-deg spotlights while keeping
+    // forward-shining spotlight and collapsing pi/2 cleanly to the full sphere.
+    val deg25 = 25.0 * kotlin.math.PI / 180.0
+    val spots =
+      listOf(
+        LocalShadowLightCandidate(
+          id = 10, x = 0.0, y = 0.0, z = 0.2, intensity = 50.0, range = 8.0,
+          dirX = 0.0, dirY = 0.0, dirZ = 1.0, coneAngleRad = deg25,
+        ),
+        LocalShadowLightCandidate(
+          id = 11, x = 5.0, y = 0.0, z = -2.0, intensity = 50.0, range = 8.0,
+          dirX = 1.0, dirY = 0.0, dirZ = 0.0, coneAngleRad = deg25,
+        ),
+        LocalShadowLightCandidate(
+          id = 12, x = 0.0, y = 0.0, z = 2.0, intensity = 5.0, range = 8.0,
+          dirX = 0.0, dirY = 0.0, dirZ = -1.0, coneAngleRad = deg25,
+        ),
+        LocalShadowLightCandidate(
+          id = 13, x = 0.0, y = 0.0, z = 2.0, intensity = 10.0, range = 8.0,
+          dirX = 0.0, dirY = 0.0, dirZ = 1.0, coneAngleRad = kotlin.math.PI * 0.25 + 1e-6,
+        ),
+        LocalShadowLightCandidate(
+          id = 14, x = 0.0, y = 0.0, z = 2.0, intensity = 10.0, range = 8.0,
+          dirX = 0.0, dirY = 0.0, dirZ = 1.0, coneAngleRad = kotlin.math.PI * 0.5,
+        ),
+      )
+    assertEquals(
+      listOf(12, 14),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = spots,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 10,
+        frustumPlanes = planes,
+        cameraForward = fwd,
+      ),
+    )
+  }
+
+  @Test
   fun adaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() {
     val (s, _) = session()
     val events = ArrayList<AdaptiveQualityStepResult>()

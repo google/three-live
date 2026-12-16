@@ -271,6 +271,9 @@ object RenderScalePolicy {
   /** Score multiplier keeping currently active local lights sticky across midpoints. */
   const val LOCAL_LIGHT_HYSTERESIS_FACTOR: Double = 1.25
 
+  /** Minimum camera-cone view weight applied to lights directly behind the camera. */
+  const val LOCAL_LIGHT_REAR_WEIGHT: Double = 0.15
+
   /** Parses a declarative `quality` preset string (trimmed, lowercased; unknown → [QualityPreset.AUTO]). */
   @JvmStatic
   fun parseQualityPreset(raw: String?): QualityPreset =
@@ -385,8 +388,9 @@ object RenderScalePolicy {
   /**
    * Selects up to [maxCount] active local punctual lights by inverse-distance intensity
    * (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
-   * normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
-   * (`1.25x` default), and deterministic ascending `id` tie-breaking.
+   * normalized frustum sphere / tight spotlight-cone culling, optional forward camera-cone
+   * alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x`
+   * default), and deterministic ascending `id` tie-breaking.
    */
   @JvmStatic
   @JvmOverloads
@@ -398,34 +402,115 @@ object RenderScalePolicy {
     maxCount: Int,
     frustumPlanes: List<DoubleArray>? = null,
     hysteresis: Double = LOCAL_LIGHT_HYSTERESIS_FACTOR,
+    cameraForward: DoubleArray? = null,
   ): List<Int> {
     if (maxCount <= 0 || candidates.isEmpty()) return emptyList()
     val hyst = if (hysteresis.isFinite() && hysteresis >= 1.0) hysteresis else 1.0
     val cx = if (camX.isFinite()) camX else 0.0
     val cy = if (camY.isFinite()) camY else 0.0
     val cz = if (camZ.isFinite()) camZ else 0.0
+    var hasFwd = false
+    var fx = 0.0
+    var fy = 0.0
+    var fz = 0.0
+    if (cameraForward != null && cameraForward.size >= 3) {
+      val rx = cameraForward[0]
+      val ry = cameraForward[1]
+      val rz = cameraForward[2]
+      if (rx.isFinite() && ry.isFinite() && rz.isFinite()) {
+        val fl = kotlin.math.sqrt(rx * rx + ry * ry + rz * rz)
+        if (fl.isFinite() && fl > 1e-6) {
+          hasFwd = true
+          fx = rx / fl
+          fy = ry / fl
+          fz = rz / fl
+        }
+      }
+    }
     val hasPlanes = frustumPlanes != null && frustumPlanes.size >= 6
+    val halfPi = kotlin.math.PI * 0.5
+    val quarterPi = kotlin.math.PI * 0.25
     val scored = ArrayList<ScoredLocalShadowLight>(candidates.size)
     for (c in candidates) {
       if (!c.intensity.isFinite() || c.intensity <= LOCAL_LIGHT_MIN_INTENSITY) continue
       if (!c.x.isFinite() || !c.y.isFinite() || !c.z.isFinite()) continue
       val range = if (c.range.isFinite() && c.range > 0.0) c.range else 0.0
-      if (hasPlanes && range > 0.0) {
+      var sx = c.x
+      var sy = c.y
+      var sz = c.z
+      var rad = range
+      var hasCone = false
+      val cDirX = c.dirX
+      val cDirY = c.dirY
+      val cDirZ = c.dirZ
+      val cAngle = c.coneAngleRad
+      if (
+        range > 0.0 &&
+        cDirX != null &&
+        cDirY != null &&
+        cDirZ != null &&
+        cAngle != null &&
+        cDirX.isFinite() &&
+        cDirY.isFinite() &&
+        cDirZ.isFinite() &&
+        cAngle.isFinite() &&
+        cAngle > 0.0 &&
+        cAngle < halfPi
+      ) {
+        val dl = kotlin.math.sqrt(cDirX * cDirX + cDirY * cDirY + cDirZ * cDirZ)
+        if (dl.isFinite() && dl > 1e-9) {
+          val a = maxOf(0.01, cAngle)
+          val ca = kotlin.math.cos(a)
+          val h = if (a < quarterPi) range / (2.0 * ca) else range * ca
+          rad = if (a < quarterPi) h else range * kotlin.math.sin(a)
+          val inv = h / dl
+          sx = c.x + cDirX * inv
+          sy = c.y + cDirY * inv
+          sz = c.z + cDirZ * inv
+          hasCone = true
+        }
+      }
+      if (hasPlanes && rad > 0.0) {
         var outside = false
         for (i in 0 until 6) {
           val p = frustumPlanes!![i]
-          if (p.size >= 4 && p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3] < -range) {
+          if (p.size >= 4 && p[0] * sx + p[1] * sy + p[2] * sz + p[3] < -rad) {
             outside = true
             break
           }
         }
         if (outside) continue
       }
-      val dx = c.x - cx
-      val dy = c.y - cy
-      val dz = c.z - cz
-      val dist = maxOf(0.1, kotlin.math.sqrt(dx * dx + dy * dy + dz * dz))
-      val base = c.intensity / (dist * dist + 1.0)
+      val vx = c.x - cx
+      val vy = c.y - cy
+      val vz = c.z - cz
+      val rawDist = kotlin.math.sqrt(vx * vx + vy * vy + vz * vz)
+      val dist = maxOf(0.1, rawDist)
+      var viewWeight = 1.0
+      if (hasFwd) {
+        var fDot =
+          if (rawDist <= 1e-4) {
+            1.0
+          } else {
+            ((fx * vx + fy * vy + fz * vz) / rawDist).coerceIn(-1.0, 1.0)
+          }
+        if (hasCone) {
+          val svx = sx - cx
+          val svy = sy - cy
+          val svz = sz - cz
+          val sd = kotlin.math.sqrt(svx * svx + svy * svy + svz * svz)
+          val cDot =
+            if (sd <= 1e-4) {
+              1.0
+            } else {
+              ((fx * svx + fy * svy + fz * svz) / sd).coerceIn(-1.0, 1.0)
+            }
+          if (cDot > fDot) fDot = cDot
+        }
+        val align = 0.5 + 0.5 * fDot
+        viewWeight = LOCAL_LIGHT_REAR_WEIGHT + (1.0 - LOCAL_LIGHT_REAR_WEIGHT) * align * align
+      }
+      val base = (c.intensity / (dist * dist + 1.0)) * viewWeight
       scored.add(ScoredLocalShadowLight(c.id, true, if (c.isCurrentlyActive) base * hyst else base))
     }
     return scored
@@ -480,7 +565,7 @@ private data class ScoredLocalShadowLight(
   val score: Double,
 )
 
-/** Input descriptor for deterministic nearest-N local shadow light selection. */
+/** Input descriptor for deterministic nearest-N local shadow & active local light selection. */
 data class LocalShadowLightCandidate(
   val id: Int,
   val x: Double,
@@ -489,6 +574,10 @@ data class LocalShadowLightCandidate(
   val intensity: Double,
   val range: Double = 0.0,
   val isCurrentlyActive: Boolean = false,
+  val dirX: Double? = null,
+  val dirY: Double? = null,
+  val dirZ: Double? = null,
+  val coneAngleRad: Double? = null,
 )
 
 /** Screen-space AO execution mode for the adaptive quality ladder (Web `AdaptiveAoMode` parity). */

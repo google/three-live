@@ -43,6 +43,8 @@ export interface LocalLightPoolThree {
 }
 /** Score multiplier keeping currently active pooled lights sticky across midpoints. */
 export const LOCAL_LIGHT_HYSTERESIS_FACTOR = 1.25;
+/** Minimum camera-cone view weight applied to lights directly behind the camera. */
+export const LOCAL_LIGHT_REAR_WEIGHT = 0.15;
 
 /** Normalized frustum plane `[nx, ny, nz, d]` where `nx*x + ny*y + nz*z + d >= 0` is inside. */
 export type FrustumPlane = readonly [number, number, number, number];
@@ -56,11 +58,44 @@ export interface LocalLightCandidate {
   readonly intensity: number;
   readonly range: number;
   readonly isCurrentlyActive: boolean;
+  /** Optional world-space spotlight direction vector (normalized internally) for tight cone bounds. */
+  readonly direction?: readonly [number, number, number] | null;
+  /** Optional spotlight outer half-angle in radians `(0, π/2)` for tight cone bounds. */
+  readonly coneAngleRad?: number | null;
 }
 
 const fin = Number.isFinite;
+const HALF_PI = Math.PI * 0.5;
+const QUARTER_PI = Math.PI * 0.25;
 // Pairs of [rowIndex, sign] for left, right, bottom, top, near, far planes.
 const PLANE_SPEC = [0, 1, 0, -1, 1, 1, 1, -1, 2, 1, 2, -1];
+// Cached per-RENDER AnalyticLightNode subclasses keyed by base PointLightNode/SpotLightNode class.
+// tslint:disable-next-line:no-any
+const renderLightNodeCache = new WeakMap<any, any>();
+
+const dirDot = (
+  fx: number, fy: number, fz: number,
+  x: number, y: number, z: number, d: number,
+): number => (d <= 1e-4 ? 1 : Math.max(-1, Math.min(1, (fx * x + fy * y + fz * z) / d)));
+
+// tslint:disable-next-line:no-any
+function attachPerRenderLightNode(proxy: any): boolean {
+  const base = proxy?._lightNode;
+  if (typeof base !== 'function') return false;
+  let sub = renderLightNodeCache.get(base);
+  if (!sub) {
+    sub = class extends base {
+      // tslint:disable-next-line:no-any
+      constructor(light: any) {
+        super(light);
+        this.updateType = 'render';
+      }
+    };
+    renderLightNodeCache.set(base, sub);
+  }
+  proxy._lightNode = sub;
+  return true;
+}
 
 /**
  * Extracts 6 normalized Gribb-Hartmann frustum planes from column-major
@@ -117,26 +152,57 @@ function scoreLight(
   cx: number, cy: number, cz: number,
   planes: FrustumPlanesInput | null | undefined,
   hyst: number,
+  hasFwd = false, fx = 0, fy = 0, fz = 0,
+  hasDir = false, dx = 0, dy = 0, dz = 0, coneAngle = 0,
 ): number {
   if (!fin(intensity) || intensity <= LOCAL_LIGHT_MIN_INTENSITY || !fin(px) || !fin(py) || !fin(pz)) return -1;
   const r = fin(range) && range > 0 ? range : 0;
-  if (planes && r > 0) {
+  let sx = px, sy = py, sz = pz, rad = r, hasCone = false;
+  if (r > 0 && hasDir && fin(coneAngle) && coneAngle > 0 && coneAngle < HALF_PI) {
+    const dl = Math.hypot(dx, dy, dz);
+    if (fin(dl) && dl > 1e-9) {
+      const a = Math.max(0.01, coneAngle);
+      const ca = Math.cos(a);
+      const h = a < QUARTER_PI ? r / (2 * ca) : r * ca;
+      rad = a < QUARTER_PI ? h : r * Math.sin(a);
+      const inv = h / dl;
+      sx = px + dx * inv;
+      sy = py + dy * inv;
+      sz = pz + dz * inv;
+      hasCone = true;
+    }
+  }
+  if (planes && rad > 0) {
     const flat = planes instanceof Float64Array;
     if (planes.length >= (flat ? 24 : 6)) {
       for (let i = 0; i < 6; i++) {
         const p = flat ? planes : planes[i]!;
         const o = flat ? i * 4 : 0;
-        if (p[o]! * px + p[o + 1]! * py + p[o + 2]! * pz + p[o + 3]! < -r) return -1;
+        if (p[o]! * sx + p[o + 1]! * sy + p[o + 2]! * sz + p[o + 3]! < -rad) return -1;
       }
     }
   }
-  const d = Math.max(0.1, Math.hypot(px - cx, py - cy, pz - cz));
-  return (intensity / (d * d + 1)) * (active ? hyst : 1);
+  const vx = px - cx, vy = py - cy, vz = pz - cz;
+  const rawDist = Math.hypot(vx, vy, vz);
+  const d = Math.max(0.1, rawDist);
+  let viewWeight = 1;
+  if (hasFwd) {
+    let fDot = dirDot(fx, fy, fz, vx, vy, vz, rawDist);
+    if (hasCone) {
+      const svx = sx - cx, svy = sy - cy, svz = sz - cz;
+      const cDot = dirDot(fx, fy, fz, svx, svy, svz, Math.hypot(svx, svy, svz));
+      if (cDot > fDot) fDot = cDot;
+    }
+    const align = 0.5 + 0.5 * fDot;
+    viewWeight = LOCAL_LIGHT_REAR_WEIGHT + (1 - LOCAL_LIGHT_REAR_WEIGHT) * align * align;
+  }
+  return (intensity / (d * d + 1)) * viewWeight * (active ? hyst : 1);
 }
 
 /**
  * Selects up to `maxCount` active local lights by inverse-distance intensity
- * with optional frustum sphere culling, `1.25x` sticky hysteresis, and ascending `id` tie-break.
+ * with optional frustum sphere / tight spotlight-cone culling, forward camera-cone
+ * weighting, `1.25x` sticky hysteresis, and ascending `id` tie-break.
  */
 export function selectActiveLocalLights(
   candidates: readonly LocalLightCandidate[],
@@ -144,6 +210,7 @@ export function selectActiveLocalLights(
   maxCount: number,
   frustumPlanes?: FrustumPlanesInput | null,
   hysteresis = LOCAL_LIGHT_HYSTERESIS_FACTOR,
+  cameraForward?: readonly [number, number, number] | null,
 ): number[] {
   const cap = fin(maxCount) ? Math.round(maxCount) : 0;
   if (cap <= 0 || !candidates.length) return [];
@@ -151,10 +218,22 @@ export function selectActiveLocalLights(
   const cx = fin(cameraPos[0]) ? cameraPos[0] : 0;
   const cy = fin(cameraPos[1]) ? cameraPos[1] : 0;
   const cz = fin(cameraPos[2]) ? cameraPos[2] : 0;
+  let hasFwd = false, fx = 0, fy = 0, fz = 0;
+  if (cameraForward && cameraForward.length >= 3) {
+    const rx = cameraForward[0], ry = cameraForward[1], rz = cameraForward[2];
+    const fl = fin(rx) && fin(ry) && fin(rz) ? Math.hypot(rx, ry, rz) : 0;
+    if (fin(fl) && fl > 1e-6) { hasFwd = true; fx = rx / fl; fy = ry / fl; fz = rz / fl; }
+  }
   const out: Array<[number, number]> = [];
   for (const c of candidates) {
     const [px, py, pz] = c.position;
-    const s = scoreLight(px, py, pz, c.intensity, c.range, c.isCurrentlyActive, cx, cy, cz, frustumPlanes, hyst);
+    const dir = c.direction;
+    const hasDir = Boolean(dir && dir.length >= 3 && fin(dir[0]) && fin(dir[1]) && fin(dir[2]));
+    const s = scoreLight(
+      px, py, pz, c.intensity, c.range, c.isCurrentlyActive, cx, cy, cz, frustumPlanes, hyst,
+      hasFwd, fx, fy, fz,
+      hasDir, hasDir ? dir![0] : 0, hasDir ? dir![1] : 0, hasDir ? dir![2] : 0, c.coneAngleRad ?? 0,
+    );
     if (s >= 0) out.push([c.id, s]);
   }
   out.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
@@ -189,6 +268,10 @@ interface ManagedEntry {
   x: number;
   y: number;
   z: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  ht: boolean;
   s: number;
   k: boolean;
 }
@@ -199,14 +282,17 @@ export class LocalLightPool {
   private src: Light[] = [];
   private grp: Group | null = null;
   private bk: [
-    {e: ManagedEntry[]; p: PointLight[]; ids: number[]},
-    {e: ManagedEntry[]; p: SpotLight[]; ids: number[]},
+    {e: ManagedEntry[]; p: PointLight[]; ids: number[]; cur: number[]},
+    {e: ManagedEntry[]; p: SpotLight[]; ids: number[]; cur: number[]},
   ] = [
-    {e: [], p: [], ids: []},
-    {e: [], p: [], ids: []},
+    {e: [], p: [], ids: [], cur: []},
+    {e: [], p: [], ids: [], cur: []},
   ];
   private on = false;
   private lit = 0;
+  private lst = false;
+  private drt = false;
+  private prn = false;
   private cap: number | null = null;
   private readonly v0: Vector3;
   private readonly v1: Vector3;
@@ -229,6 +315,16 @@ export class LocalLightPool {
   public get spotSlotCount(): number { return this.bk[1].p.length; }
   public get managedCount(): number { return this.bk[0].e.length + this.bk[1].e.length; }
   public get poolGroup(): Group | null { return this.grp; }
+  /** True when the most recent `update()` reassigned a slot or mutated a FRAME-cached uniform. */
+  public get lastUpdateChanged(): boolean { return this.lst; }
+  /** True when every allocated proxy light uses a per-RENDER `_lightNode` (no frameId bump needed). */
+  public get usesPerRenderNodes(): boolean { return this.prn; }
+  /** Consumes and clears the sticky dirty flag set whenever any proxy slot mutated. */
+  public consumeDirty(): boolean {
+    const d = this.drt;
+    this.drt = false;
+    return d;
+  }
 
   private restore(): void {
     for (const b of this.bk) {
@@ -241,12 +337,14 @@ export class LocalLightPool {
   }
 
   private detach(): void {
+    this.prn = false;
     if (!this.grp) return;
     this.grp.parent?.remove(this.grp);
     for (const b of this.bk) {
       for (const l of b.p) l.dispose?.();
       b.p = [];
       b.ids = [];
+      b.cur = [];
     }
     this.grp = null;
   }
@@ -281,6 +379,8 @@ export class LocalLightPool {
     const budget = normCap === null ? Infinity : Math.max(0, normCap - unm);
     if (!this.sc || !tot || tot <= budget) {
       this.on = false;
+      this.lst = false;
+      this.drt = false;
       this.detach();
       return;
     }
@@ -289,7 +389,14 @@ export class LocalLightPool {
     for (let t = 0; t < 2; t++) {
       for (let i = 0; i < el[t]!.length; i++) {
         const l = el[t]![i]!;
-        this.bk[t]!.e.push({l, id: typeof l.id === 'number' ? l.id : i, ov: l.visible !== false, x: 0, y: 0, z: 0, s: -1, k: false});
+        this.bk[t]!.e.push({
+          l,
+          id: typeof l.id === 'number' ? l.id : i,
+          ov: l.visible !== false,
+          x: 0, y: 0, z: 0,
+          tx: 0, ty: 0, tz: 0, ht: false,
+          s: -1, k: false,
+        });
         l.visible = false;
         (l.userData ||= {}).__tlPooledHidden = true;
       }
@@ -301,7 +408,12 @@ export class LocalLightPool {
         this.pv.clear();
         for (const e of b.e) this.pv.add(e.id);
         for (let i = 0; i < b.ids.length; i++) {
-          if (!this.pv.has(b.ids[i]!)) { b.ids[i] = -1; b.p[i]!.intensity = 0; }
+          if (!this.pv.has(b.ids[i]!)) b.ids[i] = -1;
+          if (!this.pv.has(b.cur[i]!)) {
+            if (b.cur[i] !== -1 || b.p[i]!.intensity !== 0) this.drt = true;
+            b.cur[i] = -1;
+            b.p[i]!.intensity = 0;
+          }
         }
       }
       return;
@@ -310,19 +422,24 @@ export class LocalLightPool {
     const g = new this.T.Group();
     g.name = '__tlLocalLightPool';
     g.userData.__tlPoolProxy = true;
+    let allPrn = true;
     for (let t = 0; t < 2; t++) {
       for (let i = 0; i < counts[t]!; i++) {
         const p = t ? new this.T.SpotLight(0xffffff, 0) : new this.T.PointLight(0xffffff, 0);
         p.castShadow = false;
         p.userData.__tlPoolProxy = true;
+        if (!attachPerRenderLightNode(p)) allPrn = false;
         g.add(p);
         if (t) { (p as SpotLight).target.userData.__tlPoolProxy = true; g.add((p as SpotLight).target); }
         this.bk[t]!.p.push(p as PointLight & SpotLight);
         this.bk[t]!.ids.push(-1);
+        this.bk[t]!.cur.push(-1);
       }
     }
     this.sc.add(g);
     this.grp = g;
+    this.prn = allPrn;
+    this.drt = true;
   }
 
   /** Reconfigures the pool cap for the current scene & lights. */
@@ -337,10 +454,20 @@ export class LocalLightPool {
    * main-camera sticky hysteresis IDs are preserved untouched.
    */
   public update(camera: Camera | null | undefined, commitHysteresis = true): number {
-    if (!this.on || !camera) return (this.lit = 0);
+    if (!this.on || !camera) {
+      this.lst = false;
+      return (this.lit = 0);
+    }
     if (camera.matrixWorldAutoUpdate !== false) camera.updateMatrixWorld?.();
     if (camera.getWorldPosition) camera.getWorldPosition(this.v0);
     else this.v0.copy(camera.position);
+    let hasFwd = false, fx = 0, fy = 0, fz = 0;
+    const mw = camera.matrixWorld?.elements;
+    if (mw && mw.length >= 11) {
+      const rx = -mw[8]!, ry = -mw[9]!, rz = -mw[10]!;
+      const fl = fin(rx) && fin(ry) && fin(rz) ? Math.hypot(rx, ry, rz) : 0;
+      if (fin(fl) && fl > 1e-6) { hasFwd = true; fx = rx / fl; fy = ry / fl; fz = rz / fl; }
+    }
     const planes =
       camera.projectionMatrix?.elements && camera.matrixWorldInverse?.elements
         ? extractFrustumPlanes(
@@ -349,19 +476,25 @@ export class LocalLightPool {
             (camera as unknown as {coordinateSystem?: number}).coordinateSystem === 2001,
           )
         : null;
+    this.lst = false;
     let total = 0;
     for (let t = 0; t < 2; t++) {
-      total += this.sync(this.bk[t]!, this.v0.x, this.v0.y, this.v0.z, planes, t === 1, commitHysteresis);
+      total += this.sync(
+        this.bk[t]!, this.v0.x, this.v0.y, this.v0.z, planes, t === 1, commitHysteresis,
+        hasFwd, fx, fy, fz,
+      );
     }
+    if (this.lst) this.drt = true;
     return commitHysteresis ? (this.lit = total) : total;
   }
 
   private sync(
-    b: {e: ManagedEntry[]; p: Array<PointLight | SpotLight>; ids: number[]},
+    b: {e: ManagedEntry[]; p: Array<PointLight | SpotLight>; ids: number[]; cur: number[]},
     cx: number, cy: number, cz: number,
     planes: Float64Array | null,
     isSpot: boolean,
     commit: boolean,
+    hasFwd: boolean, fx: number, fy: number, fz: number,
   ): number {
     const k = b.p.length;
     if (!k) return 0;
@@ -369,9 +502,9 @@ export class LocalLightPool {
     const ids = commit ? b.ids : this.ti;
     pv.clear();
     for (let i = 0; i < k; i++) {
-      const id = b.ids[i]!;
-      if (!commit) ids[i] = id;
-      if (id >= 0) pv.add(id);
+      const hid = b.ids[i]!;
+      if (hid >= 0) pv.add(hid);
+      if (!commit) ids[i] = b.cur[i]!;
     }
     const n = b.e.length;
     for (let i = 0; i < n; i++) {
@@ -384,7 +517,21 @@ export class LocalLightPool {
       l.updateWorldMatrix?.(true, false);
       l.getWorldPosition(v1);
       e.x = v1.x; e.y = v1.y; e.z = v1.z;
-      e.s = scoreLight(v1.x, v1.y, v1.z, l.intensity, l.distance ?? 0, pv.has(e.id), cx, cy, cz, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR);
+      let hasDir = false, dx = 0, dy = 0, dz = 0, ang = 0;
+      if (isSpot && l.target) {
+        l.target.updateWorldMatrix?.(true, false);
+        l.target.getWorldPosition(v1);
+        e.tx = v1.x; e.ty = v1.y; e.tz = v1.z; e.ht = true;
+        dx = v1.x - e.x; dy = v1.y - e.y; dz = v1.z - e.z;
+        ang = l.angle ?? 0;
+        hasDir = true;
+      } else {
+        e.ht = false;
+      }
+      e.s = scoreLight(
+        e.x, e.y, e.z, l.intensity, l.distance ?? 0, pv.has(e.id), cx, cy, cz, planes,
+        LOCAL_LIGHT_HYSTERESIS_FACTOR, hasFwd, fx, fy, fz, hasDir, dx, dy, dz, ang,
+      );
     }
     sl.clear();
     let cnt = 0;
@@ -400,21 +547,34 @@ export class LocalLightPool {
       sl.set(ch.id, bi);
       sx[cnt++] = bi;
     }
-    const copy = (e: ManagedEntry, dst: PointLight | SpotLight) => {
+    const copy = (e: ManagedEntry, dst: PointLight | SpotLight, slot: number) => {
       const s = e.l;
+      const nd = s.distance ?? 0;
+      const ny = s.decay ?? 2;
+      if (
+        b.cur[slot] !== e.id ||
+        dst.intensity !== s.intensity ||
+        dst.distance !== nd ||
+        dst.decay !== ny ||
+        dst.color.r !== s.color.r ||
+        dst.color.g !== s.color.g ||
+        dst.color.b !== s.color.b
+      ) {
+        this.lst = true;
+      }
+      b.cur[slot] = e.id;
       dst.position.set(e.x, e.y, e.z);
       dst.color.copy(s.color);
       dst.intensity = s.intensity;
-      dst.distance = s.distance ?? 0;
-      dst.decay = s.decay ?? 2;
+      dst.distance = nd;
+      dst.decay = ny;
       if (isSpot) {
         const sp = dst as SpotLight;
+        if (sp.angle !== s.angle || sp.penumbra !== s.penumbra) this.lst = true;
         sp.angle = s.angle;
         sp.penumbra = s.penumbra;
-        if (s.target) {
-          s.target.updateWorldMatrix?.(true, false);
-          s.target.getWorldPosition(v1);
-          sp.target.position.copy(v1);
+        if (e.ht) {
+          sp.target.position.set(e.tx, e.ty, e.tz);
           sp.target.updateMatrixWorld?.();
         }
       }
@@ -422,7 +582,7 @@ export class LocalLightPool {
     };
     for (let i = 0; i < k; i++) {
       const ei = ids[i]! >= 0 ? sl.get(ids[i]!) : undefined;
-      if (ei !== undefined) { copy(b.e[ei]!, b.p[i]!); sl.delete(ids[i]!); }
+      if (ei !== undefined) { copy(b.e[ei]!, b.p[i]!, i); sl.delete(ids[i]!); }
       else ids[i] = -1;
     }
     for (let i = 0, cur = 0; i < k; i++) {
@@ -432,8 +592,10 @@ export class LocalLightPool {
         const e = b.e[sx[cur++]!]!;
         sl.delete(e.id);
         ids[i] = e.id;
-        copy(e, b.p[i]!);
+        copy(e, b.p[i]!, i);
       } else {
+        if (b.cur[i] !== -1 || b.p[i]!.intensity !== 0) this.lst = true;
+        b.cur[i] = -1;
         b.p[i]!.intensity = 0;
       }
     }
@@ -446,6 +608,8 @@ export class LocalLightPool {
     this.detach();
     this.on = false;
     this.lit = 0;
+    this.lst = false;
+    this.drt = false;
     this.src = [];
     this.sc = this.cap = null;
   }

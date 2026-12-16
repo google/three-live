@@ -191,6 +191,8 @@ public enum RenderScalePolicy {
   public static let localLightMinIntensity: Double = 1e-3
   /// Score multiplier keeping currently active local lights sticky across midpoints.
   public static let localLightHysteresisFactor: Double = 1.25
+  /// Minimum camera-cone view weight applied to lights directly behind the camera.
+  public static let localLightRearWeight: Double = 0.15
 
   /// Parses a declarative `quality` preset string (trimmed, lowercased; unknown → `.auto`).
   public static func parseQualityPreset(_ raw: String?) -> XRQualityPreset {
@@ -300,20 +302,31 @@ public enum RenderScalePolicy {
 
   /// Selects up to `maxCount` active local punctual lights by inverse-distance intensity
   /// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
-  /// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
-  /// (`1.25x` default), and deterministic ascending `id` tie-breaking.
+  /// normalized frustum sphere / tight spotlight-cone culling, optional forward camera-cone
+  /// alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x`
+  /// default), and deterministic ascending `id` tie-breaking.
   public static func selectActiveLocalLights(
     candidates: [XRLocalShadowLightCandidate],
     cameraPos: SIMD3<Double>,
     maxCount: Int,
     frustumPlanes: [SIMD4<Double>]? = nil,
-    hysteresis: Double = localLightHysteresisFactor
+    hysteresis: Double = localLightHysteresisFactor,
+    cameraForward: SIMD3<Double>? = nil
   ) -> [Int] {
     guard maxCount > 0, !candidates.isEmpty else { return [] }
     let hyst = (hysteresis.isFinite && hysteresis >= 1.0) ? hysteresis : 1.0
     let cx = cameraPos.x.isFinite ? cameraPos.x : 0.0
     let cy = cameraPos.y.isFinite ? cameraPos.y : 0.0
     let cz = cameraPos.z.isFinite ? cameraPos.z : 0.0
+    var fwdUnit: SIMD3<Double>? = nil
+    if let f = cameraForward, f.x.isFinite, f.y.isFinite, f.z.isFinite {
+      let fl = sqrt(f.x * f.x + f.y * f.y + f.z * f.z)
+      if fl.isFinite, fl > 1e-6 {
+        fwdUnit = SIMD3<Double>(f.x / fl, f.y / fl, f.z / fl)
+      }
+    }
+    let halfPi = Double.pi * 0.5
+    let quarterPi = Double.pi * 0.25
     let scored: [(id: Int, score: Double)] = candidates.compactMap { c in
       guard c.intensity.isFinite, c.intensity > localLightMinIntensity else { return nil }
       let px = c.position.x
@@ -321,18 +334,63 @@ public enum RenderScalePolicy {
       let pz = c.position.z
       guard px.isFinite, py.isFinite, pz.isFinite else { return nil }
       let range = (c.range.isFinite && c.range > 0.0) ? c.range : 0.0
-      if let planes = frustumPlanes, planes.count >= 6, range > 0.0 {
+      var sx = px
+      var sy = py
+      var sz = pz
+      var rad = range
+      var hasCone = false
+      if range > 0.0,
+        let dir = c.direction,
+        let angle = c.coneAngleRad,
+        dir.x.isFinite, dir.y.isFinite, dir.z.isFinite,
+        angle.isFinite, angle > 0.0, angle < halfPi
+      {
+        let dl = sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
+        if dl.isFinite, dl > 1e-9 {
+          let a = max(0.01, angle)
+          let ca = cos(a)
+          let h = a < quarterPi ? (range / (2.0 * ca)) : (range * ca)
+          rad = a < quarterPi ? h : (range * sin(a))
+          let inv = h / dl
+          sx = px + dir.x * inv
+          sy = py + dir.y * inv
+          sz = pz + dir.z * inv
+          hasCone = true
+        }
+      }
+      if let planes = frustumPlanes, planes.count >= 6, rad > 0.0 {
         for p in planes.prefix(6) {
-          if p.x * px + p.y * py + p.z * pz + p.w < -range {
+          if p.x * sx + p.y * sy + p.z * sz + p.w < -rad {
             return nil
           }
         }
       }
-      let dx = px - cx
-      let dy = py - cy
-      let dz = pz - cz
-      let dist = max(0.1, sqrt(dx * dx + dy * dy + dz * dz))
-      let base = c.intensity / (dist * dist + 1.0)
+      let vx = px - cx
+      let vy = py - cy
+      let vz = pz - cz
+      let rawDist = sqrt(vx * vx + vy * vy + vz * vz)
+      let dist = max(0.1, rawDist)
+      var viewWeight = 1.0
+      if let f = fwdUnit {
+        var fDot: Double =
+          rawDist <= 1e-4
+          ? 1.0
+          : max(-1.0, min(1.0, (f.x * vx + f.y * vy + f.z * vz) / rawDist))
+        if hasCone {
+          let svx = sx - cx
+          let svy = sy - cy
+          let svz = sz - cz
+          let sd = sqrt(svx * svx + svy * svy + svz * svz)
+          let cDot: Double =
+            sd <= 1e-4
+            ? 1.0
+            : max(-1.0, min(1.0, (f.x * svx + f.y * svy + f.z * svz) / sd))
+          if cDot > fDot { fDot = cDot }
+        }
+        let align = 0.5 + 0.5 * fDot
+        viewWeight = localLightRearWeight + (1.0 - localLightRearWeight) * align * align
+      }
+      let base = (c.intensity / (dist * dist + 1.0)) * viewWeight
       return (id: c.id, score: c.isCurrentlyActive ? base * hyst : base)
     }
     let ordered = scored.sorted { a, b in
@@ -407,26 +465,32 @@ public struct XRQualityPresetConfig: Sendable, Equatable {
   }
 }
 
-/// Input descriptor for deterministic nearest-N local shadow light selection.
+/// Input descriptor for deterministic nearest-N local shadow & active local light selection.
 public struct XRLocalShadowLightCandidate: Sendable, Equatable {
   public var id: Int
   public var position: SIMD3<Double>
   public var intensity: Double
   public var range: Double
   public var isCurrentlyActive: Bool
+  public var direction: SIMD3<Double>?
+  public var coneAngleRad: Double?
 
   public init(
     id: Int,
     position: SIMD3<Double>,
     intensity: Double,
     range: Double = 0.0,
-    isCurrentlyActive: Bool = false
+    isCurrentlyActive: Bool = false,
+    direction: SIMD3<Double>? = nil,
+    coneAngleRad: Double? = nil
   ) {
     self.id = id
     self.position = position
     self.intensity = intensity
     self.range = range
     self.isCurrentlyActive = isCurrentlyActive
+    self.direction = direction
+    self.coneAngleRad = coneAngleRad
   }
 }
 

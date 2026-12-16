@@ -3014,7 +3014,7 @@ function reportSizes() {
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '215', noTerserBudgetKb: '219'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '24', noMangleBudgetKb: '25', noTerserBudgetKb: '25'},
-    {name: 'three-live-lighting.min.js', budgetKb: '44', noTerserBudgetKb: '46'},
+    {name: 'three-live-lighting.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},

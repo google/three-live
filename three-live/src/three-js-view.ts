@@ -3162,6 +3162,18 @@ export class ThreeJsView implements WebSceneRenderer {
     return q === 'low' || q === 'medium' || q === 'high' ? q : (this.getQualityPresetConfig().aoQuality ?? 'medium');
   }
 
+  private refreshWebGpuNodeFrame(pool: LocalLightPool | null | undefined): void {
+    if (!pool?.consumeDirty?.() || pool.usesPerRenderNodes) return;
+    // tslint:disable-next-line:no-any Three.js WebGPURenderer internal node frame
+    const r = this.renderer as any;
+    if (!this.isWebGPURenderer && !r?.isWebGPURenderer) return;
+    const nf = r?._nodes?.nodeFrame;
+    if (!nf) return;
+    if (typeof nf.frameId === 'number') nf.frameId++;
+    else if (typeof nf.update === 'function') nf.update();
+    if (r.info && typeof nf.frameId === 'number') r.info.frame = nf.frameId;
+  }
+
   private resolveMirrorRenderOpts(
     aq: AdaptiveQualityState,
     isStereoXR: boolean,
@@ -3178,6 +3190,7 @@ export class ThreeJsView implements WebSceneRenderer {
       out.onBeforeRenderCamera = (c: THREE.Camera) => {
         onMirrorPoolUpdate?.();
         pool.update(c, false);
+        this.refreshWebGpuNodeFrame(pool);
       };
     }
     return Object.keys(out).length ? (out as PlanarMirrorRenderOptions) : undefined;
@@ -4023,6 +4036,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
         this.localLightPool?.update(renderCam);
+        this.refreshWebGpuNodeFrame(this.localLightPool);
         const isStereoXR = Boolean(
           xrOverride ||
             this.xrSessionActive ||
@@ -4048,7 +4062,10 @@ export class ThreeJsView implements WebSceneRenderer {
                 mOpts,
               ) || 0;
           } finally {
-            if (mirrorUpdatedPool) this.localLightPool?.update(renderCam, true);
+            if (mirrorUpdatedPool) {
+              this.localLightPool?.update(renderCam, true);
+              this.refreshWebGpuNodeFrame(this.localLightPool);
+            }
           }
           if (!this.inCapture) {
             if (aq.mirrorMode === 'full') this.hadVisibleMirrors = this.lastMirrors > 0;
