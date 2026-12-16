@@ -116,20 +116,14 @@ pub struct TextureCompressStats {
 }
 
 /// Re-encodes embedded PNG/JPEG images in a GLB according to `opts`.
-/// Works cleanly on both compiled scenes and imported `.glb` files (F1 pass-through).
+/// Works cleanly on both compiled scenes and imported `.glb` files (F1 pass-through), including
+/// `EXT_meshopt_compression` GLBs with fallback buffers.
 pub fn reencode_glb_textures(
     glb: &[u8],
     opts: TextureCompressOptions,
 ) -> Result<(Vec<u8>, TextureCompressStats), String> {
     if opts.format == TextureFormat::Png {
-        let out = crate::glb_compress::recompress_glb_png_uris(glb.to_vec());
-        let stats = TextureCompressStats {
-            converted: 0,
-            kept_png: 0,
-            bytes_before: glb.len(),
-            bytes_after: out.len(),
-        };
-        return Ok((out, stats));
+        return Ok(optimize_glb_pngs_with_stats(glb));
     }
     let quality = opts.quality.clamp(1, 100);
     reencode_glb_textures_with(
@@ -139,6 +133,23 @@ pub fn reencode_glb_textures(
             encode_texture_default(w, h, rgba, png_bytes, role, fmt, q)
         },
     )
+}
+
+fn optimize_glb_pngs_with_stats(glb: &[u8]) -> (Vec<u8>, TextureCompressStats) {
+    match crate::glb_compress::repack_glb_png_images_with_stats(glb, 9) {
+        Some((out, converted, kept_png, bytes_before, bytes_after)) => {
+            (out, TextureCompressStats { converted, kept_png, bytes_before, bytes_after })
+        }
+        None => (
+            glb.to_vec(),
+            TextureCompressStats {
+                converted: 0,
+                kept_png: 0,
+                bytes_before: glb.len(),
+                bytes_after: glb.len(),
+            },
+        ),
+    }
 }
 
 /// Classifies every image index in `gltf` into `Color`, `Normal`, or `Data` by walking all
@@ -440,13 +451,10 @@ where
         u8,
     ) -> Result<Option<Vec<u8>>, String>,
 {
-    let mut stats = TextureCompressStats::default();
     if opts.format == TextureFormat::Png {
-        let out = crate::glb_compress::recompress_glb_png_uris(glb.to_vec());
-        stats.bytes_before = glb.len();
-        stats.bytes_after = out.len();
-        return Ok((out, stats));
+        return Ok(optimize_glb_pngs_with_stats(glb));
     }
+    let mut stats = TextureCompressStats::default();
     let quality = opts.quality.clamp(1, 100);
     let (mut gltf, bin) = parse_glb(glb)?;
     let Some(images) = gltf.get("images").and_then(Value::as_array).cloned() else {
@@ -568,6 +576,11 @@ where
                 .and_then(Value::as_bool)
                 == Some(true)
         });
+    if buf0_is_fallback {
+        // Buffer 0 is a virtual meshopt fallback buffer with no BIN payload; never repack or
+        // append image bytes into it.
+        return Ok((glb.to_vec(), stats));
+    }
     let mut buf0_slices: Vec<(Buf0SliceKind, usize, usize, usize)> = Vec::new();
     let mut can_compact = true;
     for (i, bv) in views.iter().enumerate() {

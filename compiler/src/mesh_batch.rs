@@ -1896,10 +1896,10 @@ pub fn batch_static_glb(
             return Ok((glb.to_vec(), BatchStaticStats::default()));
         }
         if has_meshopt_buffer_views(&g) {
-            let valid_mopt_bufs = buffers.len() == 1
-                || (buffers.len() == 2
-                    && buffers[1].get("uri").is_none()
-                    && buffer_is_meshopt_fallback(&buffers[1]));
+            let valid_mopt_bufs = buffers
+                .iter()
+                .skip(1)
+                .all(|b| b.get("uri").is_none() && buffer_is_meshopt_fallback(b));
             if !valid_mopt_bufs {
                 return Ok((glb.to_vec(), BatchStaticStats::default()));
             }

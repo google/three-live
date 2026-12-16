@@ -188,6 +188,7 @@ pub struct GlbFeatureFlags {
     pub uses_lighting: bool,
     pub uses_planar_mirror: bool,
     pub uses_deferred_procedural: bool,
+    pub uses_walkthrough: bool,
     pub uses_draco: bool,
     pub uses_basisu: bool,
 }
@@ -1252,6 +1253,12 @@ pub fn plan_export_scripts(
         if features.uses_meshopt {
             auto_candidates.push((PLUGIN_MESHOPT_BUNDLE, "GLB uses EXT_meshopt_compression"));
         }
+        if features.uses_walkthrough && !matches!(nav, Some("walkthrough" | "fly")) {
+            auto_candidates.push((
+                PLUGIN_WALKTHROUGH_BUNDLE,
+                "GLB declares walkthrough/fly navigation metadata (not bundled in core runtimes)",
+            ));
+        }
         // Neither `three-live-webgpu.min.js` nor `three-live-viewer.min.js` bundles procedural.ts.
         if features.uses_deferred_procedural {
             auto_candidates.push((
@@ -1420,6 +1427,41 @@ fn extras_has_planar_mirror(extras: &serde_json::Value) -> bool {
     })
 }
 
+fn extras_has_lightmap_moods(extras: &serde_json::Value) -> bool {
+    let Some(obj) = extras.as_object() else {
+        return false;
+    };
+    let non_empty_obj = |v: &serde_json::Value| v.as_object().is_some_and(|m| !m.is_empty());
+    if obj.get("lightMapMoods").is_some_and(non_empty_obj) {
+        return true;
+    }
+    ["xr", "threeLive"]
+        .iter()
+        .any(|sub| obj.get(*sub).and_then(|v| v.get("lightMapMoods")).is_some_and(non_empty_obj))
+}
+
+fn obj_has_walkthrough_keys(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    if obj.get("walkthrough").is_some_and(is_truthy_extra) {
+        return true;
+    }
+    obj.get("navigation").and_then(|v| v.as_str()).is_some_and(|s| {
+        let t = s.trim();
+        t.eq_ignore_ascii_case("walkthrough") || t.eq_ignore_ascii_case("fly")
+    })
+}
+
+fn extras_has_walkthrough(extras: &serde_json::Value) -> bool {
+    let Some(obj) = extras.as_object() else {
+        return false;
+    };
+    if obj_has_walkthrough_keys(obj) {
+        return true;
+    }
+    ["xr", "threeLive"]
+        .iter()
+        .any(|sub| obj.get(*sub).and_then(|v| v.as_object()).is_some_and(obj_has_walkthrough_keys))
+}
+
 /// Inspects the JSON chunk of a glTF 2.0 binary GLB (`version == 2`) for extensions and extras
 /// that require optional offline plugins or export-time decoder warnings.
 pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
@@ -1454,17 +1496,38 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
         })
     };
 
-    flags.uses_meshopt = has_ext("EXT_meshopt_compression") || has_ext("KHR_meshopt_compression");
+    flags.uses_meshopt = has_ext("EXT_meshopt_compression")
+        || has_ext("KHR_meshopt_compression")
+        || crate::glb_compress::has_meshopt_buffer_views(&root);
     flags.uses_interactivity = has_ext("KHR_interactivity")
         || root.get("extensions").and_then(|e| e.get("KHR_interactivity")).is_some();
-    flags.uses_draco = has_ext("KHR_draco_mesh_compression");
-    flags.uses_basisu = has_ext("KHR_texture_basisu");
+    flags.uses_draco = has_ext("KHR_draco_mesh_compression")
+        || root.get("meshes").and_then(|v| v.as_array()).is_some_and(|ms| {
+            ms.iter().any(|m| {
+                m.get("primitives").and_then(|p| p.as_array()).is_some_and(|ps| {
+                    ps.iter().any(|p| {
+                        p.get("extensions")
+                            .and_then(|e| e.get("KHR_draco_mesh_compression"))
+                            .is_some()
+                    })
+                })
+            })
+        });
+    flags.uses_basisu = has_ext("KHR_texture_basisu")
+        || root.get("textures").and_then(|v| v.as_array()).is_some_and(|ts| {
+            ts.iter()
+                .any(|t| t.get("extensions").and_then(|e| e.get("KHR_texture_basisu")).is_some())
+        });
 
-    if root.get("asset").and_then(|a| a.get("extras")).is_some_and(extras_has_lighting) {
-        flags.uses_lighting = true;
-    }
-    if root.get("extras").is_some_and(extras_has_lighting) {
-        flags.uses_lighting = true;
+    for root_extras in
+        [root.get("asset").and_then(|a| a.get("extras")), root.get("extras")].into_iter().flatten()
+    {
+        if extras_has_lighting(root_extras) {
+            flags.uses_lighting = true;
+        }
+        if extras_has_walkthrough(root_extras) {
+            flags.uses_walkthrough = true;
+        }
     }
     for array_key in ["scenes", "nodes"] {
         if let Some(arr) = root.get(array_key).and_then(|v| v.as_array()) {
@@ -1475,6 +1538,9 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
                     }
                     if !flags.uses_planar_mirror && extras_has_planar_mirror(extras) {
                         flags.uses_planar_mirror = true;
+                    }
+                    if !flags.uses_walkthrough && extras_has_walkthrough(extras) {
+                        flags.uses_walkthrough = true;
                     }
                 }
             }
@@ -1492,11 +1558,18 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
     }
 
     if let Some(mats) = root.get("materials").and_then(|v| v.as_array()) {
-        flags.uses_deferred_procedural = mats.iter().any(|m| {
-            m.get("extras").is_some_and(|e| {
-                crate::material_preset::parse_deferred_material_recipe(e).is_some()
-            })
-        });
+        for m in mats {
+            if let Some(e) = m.get("extras") {
+                if !flags.uses_deferred_procedural
+                    && crate::material_preset::parse_deferred_material_recipe(e).is_some()
+                {
+                    flags.uses_deferred_procedural = true;
+                }
+                if !flags.uses_lighting && extras_has_lightmap_moods(e) {
+                    flags.uses_lighting = true;
+                }
+            }
+        }
     }
 
     flags

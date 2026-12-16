@@ -729,28 +729,69 @@ fn check_opt_idx(val: Option<&Value>, len: usize) -> bool {
     }
 }
 
-fn validate_material_tex_indices(val: &Value, n_tex: usize, depth: usize) -> bool {
-    if depth > MAX_GRAPH_DEPTH {
-        return false;
+fn is_tex_info_key(k: &str) -> bool {
+    matches!(k, "index" | "texCoord" | "scale" | "strength" | "intensity" | "extensions" | "extras")
+}
+
+fn is_explicit_tex_info_key(k: &str) -> bool {
+    matches!(k, "MOZ_lightmap" | "EXT_lightmap")
+}
+
+fn validate_extras_lightmap_moods(extras: &Value, n_tex: usize) -> bool {
+    let Some(obj) = extras.as_object() else {
+        return true;
+    };
+    let check_mood_map = |v: &Value| -> bool {
+        let Some(m) = v.as_object() else {
+            return true;
+        };
+        m.iter().all(|(k, entry)| {
+            is_forbidden_key(k)
+                || entry.as_object().is_none_or(|eo| {
+                    !eo.contains_key("index") || check_opt_idx(eo.get("index"), n_tex)
+                })
+        })
+    };
+    if let Some(lm) = obj.get("lightMapMoods") {
+        if !check_mood_map(lm) {
+            return false;
+        }
     }
-    match val {
-        Value::Array(arr) => arr.iter().all(|v| validate_material_tex_indices(v, n_tex, depth + 1)),
-        Value::Object(map) => {
-            let is_tex_info = map.contains_key("index")
-                && map.keys().all(|k| {
-                    matches!(
-                        k.as_str(),
-                        "index" | "texCoord" | "scale" | "strength" | "extensions" | "extras"
-                    )
-                });
-            if is_tex_info && !check_opt_idx(map.get("index"), n_tex) {
+    for ns in ["xr", "threeLive"] {
+        if let Some(lm) = obj.get(ns).and_then(|v| v.get("lightMapMoods")) {
+            if !check_mood_map(lm) {
                 return false;
             }
-            map.iter()
-                .all(|(k, v)| k == "extras" || validate_material_tex_indices(v, n_tex, depth + 1))
         }
-        _ => true,
     }
+    true
+}
+
+fn validate_material_tex_indices(val: &Value, n_tex: usize, depth: usize) -> bool {
+    fn inner(val: &Value, n_tex: usize, depth: usize, force_tex_info: bool) -> bool {
+        if depth > MAX_GRAPH_DEPTH {
+            return false;
+        }
+        match val {
+            Value::Array(arr) => arr.iter().all(|v| inner(v, n_tex, depth + 1, false)),
+            Value::Object(map) => {
+                let is_tex_info = map.contains_key("index")
+                    && (force_tex_info || map.keys().all(|k| is_tex_info_key(k)));
+                if is_tex_info && !check_opt_idx(map.get("index"), n_tex) {
+                    return false;
+                }
+                map.iter().all(|(k, v)| {
+                    if k == "extras" {
+                        validate_extras_lightmap_moods(v, n_tex)
+                    } else {
+                        inner(v, n_tex, depth + 1, is_explicit_tex_info_key(k))
+                    }
+                })
+            }
+            _ => true,
+        }
+    }
+    inner(val, n_tex, depth, false)
 }
 
 fn validate_asset_gltf_safety(gltf: &Value, bin_len: usize) -> Result<(), String> {
@@ -3027,39 +3068,68 @@ fn shift_u64_field(obj: &mut Map<String, Value>, key: &str, offset: usize) -> Re
     Ok(())
 }
 
+fn shift_extras_lightmap_moods(extras: &mut Value, tex_base: usize) -> Result<(), String> {
+    let Some(obj) = extras.as_object_mut() else {
+        return Ok(());
+    };
+    let shift_mood_map = |v: &mut Value| -> Result<(), String> {
+        if let Some(m) = v.as_object_mut() {
+            for (k, entry) in m.iter_mut() {
+                if !is_forbidden_key(k) {
+                    if let Some(eo) = entry.as_object_mut() {
+                        shift_u64_field(eo, "index", tex_base)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    if let Some(lm) = obj.get_mut("lightMapMoods") {
+        shift_mood_map(lm)?;
+    }
+    for ns in ["xr", "threeLive"] {
+        if let Some(lm) = obj.get_mut(ns).and_then(|v| v.get_mut("lightMapMoods")) {
+            shift_mood_map(lm)?;
+        }
+    }
+    Ok(())
+}
+
 fn shift_material_textures(val: &mut Value, tex_base: usize) -> Result<(), String> {
-    fn inner(val: &mut Value, tex_base: usize, depth: usize) -> Result<(), String> {
+    fn inner(
+        val: &mut Value,
+        tex_base: usize,
+        depth: usize,
+        force_tex_info: bool,
+    ) -> Result<(), String> {
         if depth > MAX_GRAPH_DEPTH {
             return Err("Material JSON exceeds maximum nesting depth".to_string());
         }
         match val {
             Value::Object(map) => {
                 let is_tex_info = map.get("index").and_then(Value::as_u64).is_some()
-                    && map.keys().all(|k| {
-                        matches!(
-                            k.as_str(),
-                            "index" | "texCoord" | "scale" | "strength" | "extensions" | "extras"
-                        )
-                    });
+                    && (force_tex_info || map.keys().all(|k| is_tex_info_key(k)));
                 if is_tex_info {
                     shift_u64_field(map, "index", tex_base)?;
                 }
                 for (k, v) in map.iter_mut() {
-                    if k != "extras" {
-                        inner(v, tex_base, depth + 1)?;
+                    if k == "extras" {
+                        shift_extras_lightmap_moods(v, tex_base)?;
+                    } else {
+                        inner(v, tex_base, depth + 1, is_explicit_tex_info_key(k))?;
                     }
                 }
             }
             Value::Array(arr) => {
                 for v in arr.iter_mut() {
-                    inner(v, tex_base, depth + 1)?;
+                    inner(v, tex_base, depth + 1, false)?;
                 }
             }
             _ => {}
         }
         Ok(())
     }
-    inner(val, tex_base, 0)
+    inner(val, tex_base, 0, false)
 }
 
 struct CachedGlbAssetOk {
@@ -3409,6 +3479,9 @@ fn merge_asset_resources_into_base(
         }
     }
 
+    let has_moz_lightmap =
+        new_mats.iter().any(|m| m.get("extensions").and_then(|e| e.get("MOZ_lightmap")).is_some());
+
     // Pre-validate every target table shape BEFORE mutating `base_obj` or `base_bin` (atomic commit).
     for (key, needed) in [
         ("buffers", !new_fallback_bufs.is_empty()),
@@ -3420,7 +3493,11 @@ fn merge_asset_resources_into_base(
         ("materials", !new_mats.is_empty()),
         ("meshes", !new_meshes.is_empty()),
         ("cameras", !new_cams.is_empty()),
-        ("extensionsUsed", asset_gltf.get("extensionsUsed").and_then(Value::as_array).is_some()),
+        (
+            "extensionsUsed",
+            has_moz_lightmap
+                || asset_gltf.get("extensionsUsed").and_then(Value::as_array).is_some(),
+        ),
         (
             "extensionsRequired",
             asset_gltf.get("extensionsRequired").and_then(Value::as_array).is_some(),
@@ -3529,6 +3606,13 @@ fn merge_asset_resources_into_base(
                     dst.push(e.clone());
                 }
             }
+        }
+    }
+    if has_moz_lightmap {
+        let dst = ensure_array_mut(base_obj, "extensionsUsed")?;
+        let tag = Value::String("MOZ_lightmap".to_string());
+        if !dst.contains(&tag) {
+            dst.push(tag);
         }
     }
 

@@ -9591,10 +9591,10 @@ export function extractMeshesFromGLB(
       if (uv1AccIdx !== undefined) {
         const {values: decodedUvs1} = decodeFloatAccessor(uv1AccIdx, 2);
         uvs1 = decodedUvs1;
-        const lmXform = materialTextureTransform(
-          materials[prim.material]?.extensions?.MOZ_lightmap,
-        );
-        if (lmXform) {
+        const lmXform =
+          materials[prim.material]?.extensions?.MOZ_lightmap?.extensions
+            ?.KHR_texture_transform;
+        if (lmXform && typeof lmXform === 'object') {
           uvs1 = uvs1.slice();
           applyTextureTransform(uvs1, lmXform);
         }

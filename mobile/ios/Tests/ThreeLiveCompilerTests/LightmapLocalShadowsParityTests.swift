@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import Foundation
 import XCTest
 
 @testable import ThreeLiveRuntime
@@ -252,5 +253,198 @@ final class LightmapLocalShadowsParityTests: XCTestCase {
     let xtSession = XRLiveRuntimeSession(gltf: xtGltf)
     XCTAssertEqual(xtSession.materialTextureSlots(for: 0)?.lightMapTexCoord, 0)
     XCTAssertEqual(xtSession.activeLocalShadowLightIndices(cameraPosition: SIMD3<Float>(0, 0, 0)), [1])
+  }
+
+  private static func packGlb(json: [String: Any], bin: Data = Data()) throws -> Data {
+    var jsonData = try JSONSerialization.data(withJSONObject: json)
+    while jsonData.count % 4 != 0 { jsonData.append(0x20) }
+    var binData = bin
+    while binData.count % 4 != 0 { binData.append(0x00) }
+    let hasBin = !binData.isEmpty
+    let total = 12 + 8 + jsonData.count + (hasBin ? 8 + binData.count : 0)
+    var out = Data(capacity: total)
+    func putU32(_ v: UInt32) {
+      var le = v.littleEndian
+      withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+    }
+    putU32(0x46546C67)
+    putU32(2)
+    putU32(UInt32(total))
+    putU32(UInt32(jsonData.count))
+    putU32(0x4E4F534A)
+    out.append(jsonData)
+    if hasBin {
+      putU32(UInt32(binData.count))
+      putU32(0x004E4942)
+      out.append(binData)
+    }
+    return out
+  }
+
+  private static func unpackGlbJson(_ glb: Data) throws -> [String: Any] {
+    let jlen = glb.withUnsafeBytes { ptr -> Int in
+      Int(UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: 12, as: UInt32.self)))
+    }
+    let obj = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jlen)))
+    return try XCTUnwrap(obj as? [String: Any])
+  }
+
+  func testF1BatchedPooledExternalGlbAndAssetResolverLightmapRemap() throws {
+    // 1. Batched + pooled external GLB (shared bufferViews with non-zero byteOffset, normalized
+    //    u16 TEXCOORD_1, RGB8 PNG lightmaps, JPEG albedo, EXT_meshopt_compression fallback buffer).
+    let processedGltf: [String: Any] = [
+      "asset": ["version": "2.0", "generator": "F1-External-PassThrough"],
+      "extensionsUsed": ["MOZ_lightmap", "KHR_mesh_quantization", "EXT_meshopt_compression"],
+      "buffers": [
+        ["byteLength": 512],
+        ["byteLength": 256, "extensions": ["EXT_meshopt_compression": ["fallback": true]]],
+      ],
+      "bufferViews": [
+        ["buffer": 0, "byteOffset": 0, "byteLength": 64],
+        ["buffer": 0, "byteOffset": 64, "byteLength": 64],
+        ["buffer": 0, "byteOffset": 128, "byteLength": 64],
+        ["buffer": 0, "byteOffset": 192, "byteLength": 64],
+        ["buffer": 1, "byteOffset": 0, "byteLength": 96, "byteStride": 4, "target": 34962],
+      ],
+      "accessors": [
+        ["bufferView": 4, "componentType": 5122, "normalized": true, "count": 3, "type": "VEC3"],
+        ["bufferView": 4, "byteOffset": 24, "componentType": 5123, "normalized": true, "count": 3, "type": "VEC2"],
+        ["bufferView": 4, "byteOffset": 36, "componentType": 5123, "normalized": true, "count": 3, "type": "VEC2"],
+      ],
+      "images": [
+        ["bufferView": 0, "mimeType": "image/jpeg", "name": "albedo_jpg"],
+        ["bufferView": 1, "mimeType": "image/png", "name": "lm_day_rgb8"],
+        ["bufferView": 2, "mimeType": "image/png", "name": "lm_dusk_rgb8"],
+        ["bufferView": 3, "mimeType": "image/png", "name": "lm_night_rgb8"],
+      ],
+      "textures": [
+        ["name": "albedoTex", "source": 0],
+        ["name": "lmDayRgb8", "source": 1],
+        ["name": "lmDuskRgb8", "source": 2],
+        ["name": "lmNightRgb8", "source": 3],
+      ],
+      "materials": [
+        [
+          "name": "BatchedBakedWall",
+          "pbrMetallicRoughness": ["baseColorTexture": ["index": 0]],
+          "extensions": [
+            "MOZ_lightmap": ["index": 1, "texCoord": 1, "intensity": 1.4],
+          ],
+          "extras": [
+            "xr": [
+              "lightMapMoods": [
+                "dusk": ["index": 2, "texCoord": 1, "intensity": 0.85],
+                "night": ["index": 3, "intensity": 0.35],
+              ],
+            ],
+          ],
+        ],
+      ],
+      "meshes": [
+        [
+          "name": "Batch_default_mat0_0",
+          "primitives": [
+            ["attributes": ["POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2], "material": 0],
+          ],
+        ],
+      ],
+      "nodes": [["name": "Batch_default_mat0_0", "mesh": 0]],
+    ]
+    let session = XRLiveRuntimeSession(gltf: processedGltf)
+    let slots = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    XCTAssertEqual(slots.lightMapTexCoord, 1)
+    XCTAssertEqual(slots.lightMapIntensity, 1.4, accuracy: 1e-6)
+    let baseLm = try XCTUnwrap(session.activeLightMap(forMaterial: 0))
+    XCTAssertEqual(baseLm.texture.name, "lmDayRgb8")
+    XCTAssertEqual(baseLm.texture.source.bufferView, 1)
+    XCTAssertEqual(baseLm.texture.source.mimeType, "image/png")
+    let duskLm = try XCTUnwrap(session.activeLightMap(forMaterial: 0, mood: "dusk"))
+    XCTAssertEqual(duskLm.texture.name, "lmDuskRgb8")
+    XCTAssertEqual(duskLm.texture.source.bufferView, 2)
+    XCTAssertEqual(duskLm.texCoord, 1)
+    let nightLm = try XCTUnwrap(session.activeLightMap(forMaterial: 0, mood: "NIGHT"))
+    XCTAssertEqual(nightLm.texture.name, "lmNightRgb8")
+    XCTAssertEqual(nightLm.intensity, 0.35, accuracy: 1e-6)
+    XCTAssertEqual(session.activeLightMap(forMaterial: 0, mood: nil), baseLm)
+
+    // 2. AssetResolver remaps MOZ_lightmap (with intensity) + lightMapMoods by texBase = 2,
+    //    auto-propagates MOZ_lightmap to extensionsUsed, and rejects out-of-range mood indices.
+    let bin = Data(repeating: 0, count: 96)
+    let baseGlb = try Self.packGlb(
+      json: [
+        "asset": ["version": "2.0"],
+        "buffers": [["byteLength": 16]],
+        "bufferViews": [
+          ["buffer": 0, "byteOffset": 0, "byteLength": 8],
+          ["buffer": 0, "byteOffset": 8, "byteLength": 8],
+        ],
+        "images": [
+          ["bufferView": 0, "mimeType": "image/png"],
+          ["bufferView": 1, "mimeType": "image/png"],
+        ],
+        "textures": [["name": "base0", "source": 0], ["name": "base1", "source": 1]],
+        "materials": [["name": "BaseMat"]],
+        "nodes": [
+          ["name": "Slot", "extras": ["asset": ["id": "prop", "fit": "none", "anchor": "origin"]]],
+        ],
+        "scenes": [["nodes": [0]]],
+        "scene": 0,
+      ],
+      bin: Data(repeating: 0, count: 16)
+    )
+    func makeAssetGlb(duskIndex: Int) throws -> Data {
+      return try Self.packGlb(
+        json: [
+          "asset": ["version": "2.0"],
+          "buffers": [["byteLength": 96]],
+          "bufferViews": [
+            ["buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962],
+            ["buffer": 0, "byteOffset": 36, "byteLength": 24, "target": 34962],
+            ["buffer": 0, "byteOffset": 60, "byteLength": 24, "target": 34962],
+            ["buffer": 0, "byteOffset": 84, "byteLength": 4],
+            ["buffer": 0, "byteOffset": 88, "byteLength": 4],
+          ],
+          "accessors": [
+            ["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]],
+            ["bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"],
+            ["bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"],
+          ],
+          "images": [
+            ["bufferView": 3, "mimeType": "image/png"],
+            ["bufferView": 4, "mimeType": "image/png"],
+          ],
+          "textures": [["name": "assetDay", "source": 0], ["name": "assetDusk", "source": 1]],
+          "materials": [
+            [
+              "name": "AssetMat",
+              "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.2]],
+              "extras": ["xr": ["lightMapMoods": ["dusk": ["index": duskIndex, "texCoord": 1, "intensity": 0.7]]]],
+            ],
+          ],
+          "meshes": [
+            ["primitives": [["attributes": ["POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2], "material": 0]]],
+          ],
+          "nodes": [["name": "PropRoot", "mesh": 0]],
+          "scenes": [["nodes": [0]]],
+          "scene": 0,
+        ],
+        bin: bin
+      )
+    }
+    let goodAsset = try makeAssetGlb(duskIndex: 1)
+    let res = AssetResolver.resolve(sceneGlb: baseGlb) { _, _ in goodAsset }
+    XCTAssertEqual(res.resolved.count, 1)
+    XCTAssertTrue(res.diagnostics.isEmpty)
+    let outJson = try Self.unpackGlbJson(res.glb)
+    let extsUsed = (outJson["extensionsUsed"] as? [String]) ?? []
+    XCTAssertTrue(extsUsed.contains("MOZ_lightmap"))
+    let splicedSession = XRLiveRuntimeSession(gltf: outJson)
+    XCTAssertEqual(splicedSession.activeLightMap(forMaterial: 1)?.texture.name, "assetDay")
+    XCTAssertEqual(splicedSession.activeLightMap(forMaterial: 1, mood: "dusk")?.texture.name, "assetDusk")
+
+    let badAsset = try makeAssetGlb(duskIndex: 99)
+    let badRes = AssetResolver.resolve(sceneGlb: baseGlb) { _, _ in badAsset }
+    XCTAssertTrue(badRes.resolved.isEmpty)
+    XCTAssertEqual(badRes.diagnostics.first?.code, "ASSET_INVALID_GLB")
   }
 }
