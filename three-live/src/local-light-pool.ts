@@ -73,10 +73,15 @@ const PLANE_SPEC = [0, 1, 0, -1, 1, 1, 1, -1, 2, 1, 2, -1];
 // tslint:disable-next-line:no-any
 const renderLightNodeCache = new WeakMap<any, any>();
 
+const dirDot = (
+  fx: number, fy: number, fz: number,
+  x: number, y: number, z: number, d: number,
+): number => (d <= 1e-4 ? 1 : Math.max(-1, Math.min(1, (fx * x + fy * y + fz * z) / d)));
+
 // tslint:disable-next-line:no-any
-function attachPerRenderLightNode(proxy: any): void {
+function attachPerRenderLightNode(proxy: any): boolean {
   const base = proxy?._lightNode;
-  if (typeof base !== 'function') return;
+  if (typeof base !== 'function') return false;
   let sub = renderLightNodeCache.get(base);
   if (!sub) {
     sub = class extends base {
@@ -89,6 +94,7 @@ function attachPerRenderLightNode(proxy: any): void {
     renderLightNodeCache.set(base, sub);
   }
   proxy._lightNode = sub;
+  return true;
 }
 
 /**
@@ -181,11 +187,10 @@ function scoreLight(
   const d = Math.max(0.1, rawDist);
   let viewWeight = 1;
   if (hasFwd) {
-    let fDot = rawDist <= 1e-4 ? 1 : Math.max(-1, Math.min(1, (fx * vx + fy * vy + fz * vz) / rawDist));
+    let fDot = dirDot(fx, fy, fz, vx, vy, vz, rawDist);
     if (hasCone) {
       const svx = sx - cx, svy = sy - cy, svz = sz - cz;
-      const sd = Math.hypot(svx, svy, svz);
-      const cDot = sd <= 1e-4 ? 1 : Math.max(-1, Math.min(1, (fx * svx + fy * svy + fz * svz) / sd));
+      const cDot = dirDot(fx, fy, fz, svx, svy, svz, Math.hypot(svx, svy, svz));
       if (cDot > fDot) fDot = cDot;
     }
     const align = 0.5 + 0.5 * fDot;
@@ -287,6 +292,7 @@ export class LocalLightPool {
   private lit = 0;
   private lst = false;
   private drt = false;
+  private prn = false;
   private cap: number | null = null;
   private readonly v0: Vector3;
   private readonly v1: Vector3;
@@ -311,6 +317,8 @@ export class LocalLightPool {
   public get poolGroup(): Group | null { return this.grp; }
   /** True when the most recent `update()` reassigned a slot or mutated a FRAME-cached uniform. */
   public get lastUpdateChanged(): boolean { return this.lst; }
+  /** True when every allocated proxy light uses a per-RENDER `_lightNode` (no frameId bump needed). */
+  public get usesPerRenderNodes(): boolean { return this.prn; }
   /** Consumes and clears the sticky dirty flag set whenever any proxy slot mutated. */
   public consumeDirty(): boolean {
     const d = this.drt;
@@ -329,6 +337,7 @@ export class LocalLightPool {
   }
 
   private detach(): void {
+    this.prn = false;
     if (!this.grp) return;
     this.grp.parent?.remove(this.grp);
     for (const b of this.bk) {
@@ -413,12 +422,13 @@ export class LocalLightPool {
     const g = new this.T.Group();
     g.name = '__tlLocalLightPool';
     g.userData.__tlPoolProxy = true;
+    let allPrn = true;
     for (let t = 0; t < 2; t++) {
       for (let i = 0; i < counts[t]!; i++) {
         const p = t ? new this.T.SpotLight(0xffffff, 0) : new this.T.PointLight(0xffffff, 0);
         p.castShadow = false;
         p.userData.__tlPoolProxy = true;
-        attachPerRenderLightNode(p);
+        if (!attachPerRenderLightNode(p)) allPrn = false;
         g.add(p);
         if (t) { (p as SpotLight).target.userData.__tlPoolProxy = true; g.add((p as SpotLight).target); }
         this.bk[t]!.p.push(p as PointLight & SpotLight);
@@ -428,6 +438,7 @@ export class LocalLightPool {
     }
     this.sc.add(g);
     this.grp = g;
+    this.prn = allPrn;
     this.drt = true;
   }
 

@@ -2616,7 +2616,7 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
 }
 
 /// Caps non-shadow `point`/`spot` lights in `scene` to `max_active` (subtracting shadow-casting
-/// local lights) using [`crate::scene::select_active_local_lights`]. Returns `true` if modified.
+/// local lights) using [`crate::scene::select_active_local_lights_oriented`]. Returns `true` if modified.
 pub fn apply_max_active_local_lights(
     scene: &mut SceneGraph,
     max_active: Option<u32>,
@@ -2647,12 +2647,20 @@ pub fn apply_max_active_local_lights(
             range: l.range as f64,
             is_currently_active: false,
             direction: if lt == "spot" {
-                l.direction.map(|d| [d[0] as f64, d[1] as f64, d[2] as f64])
+                Some(
+                    l.direction
+                        .map(|d| [d[0] as f64, d[1] as f64, d[2] as f64])
+                        .unwrap_or([0.0, -1.0, 0.0]),
+                )
             } else {
                 None
             },
-            cone_angle_rad: if lt == "spot" && l.outer_cone_angle > 0.0 {
-                Some(l.outer_cone_angle as f64)
+            cone_angle_rad: if lt == "spot" {
+                Some(if l.outer_cone_angle > 0.0 {
+                    l.outer_cone_angle as f64
+                } else {
+                    std::f64::consts::FRAC_PI_3
+                })
             } else {
                 None
             },
@@ -3739,5 +3747,37 @@ mod slice_filter_tests {
         assert!(apply_max_active_local_lights(&mut scene, Some(1), [0.0, 0.0, 0.0]));
         assert_eq!(scene.lights.len(), 1);
         assert_eq!(scene.lights[0].color, [0.0, 1.0, 0.0]);
+
+        // Default spotlight direction ([0, -1, 0]) and outer_cone_angle (FRAC_PI_3) match
+        // software shading when authored direction is None and outer_cone_angle is 0.
+        scene.lights.clear();
+        scene.camera = Some(crate::scene::CameraConfig {
+            fov: 60.0,
+            position: [0.0, 0.0, 0.0],
+            target: [0.0, -10.0, 0.0],
+        });
+        scene.lights.push(Light3D {
+            light_type: "point".to_string(),
+            intensity: 4.0,
+            position: [0.0, 4.0, 0.0],
+            range: 8.0,
+            color: [1.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        // Spotlight directly behind camera at y=+4 with default direction [0,-1,0] and
+        // default FRAC_PI_3 cone has coneCenter = (0, 0, 0) == cam_pos -> viewWeight = 1.0!
+        scene.lights.push(Light3D {
+            light_type: "spot".to_string(),
+            intensity: 2.0,
+            position: [0.0, 4.0, 0.0],
+            range: 8.0,
+            direction: None,
+            outer_cone_angle: 0.0,
+            color: [0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        assert!(apply_max_active_local_lights(&mut scene, Some(1), [0.0, 0.0, 0.0]));
+        assert_eq!(scene.lights.len(), 1);
+        assert_eq!(scene.lights[0].color, [0.0, 0.0, 1.0]);
     }
 }

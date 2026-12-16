@@ -65,27 +65,37 @@ function makeFakeCanvas(): HTMLCanvasElement {
 }
 
 /**
- * Simulates Three.js r187 `WebGPURenderer` `NodeFrame` where `lightPosition()`
- * updates per `RENDER` while `AnalyticLightNode` (color/intensity/cone) updates
- * per `FRAME` (`frameId`) unless upgraded to `updateType = 'render'`.
+ * Simulates Three.js r187 `WebGPURenderer` `NodeFrame`:
+ *  - `lightPosition()` updates per `RENDER` (`renderId`).
+ *  - `AnalyticLightNode` updates per `RENDER` when `obj._lightNode` yields
+ *    `updateType === 'render'` (r187 per-render subclass path), and otherwise
+ *    caches per `FRAME` (`frameId`, pre-r187 / fallback path).
  */
 function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const container = makeFakeContainer(attrs);
-  let nodeFrameUpdates = 0;
+  let nodeFrameUpdateMethodCalls = 0;
   const nodeFrame = {
     frameId: 1,
     renderId: 0,
+    deltaTime: 0.016,
+    lastTime: 1000,
     update() {
       this.frameId++;
-      nodeFrameUpdates++;
+      this.deltaTime = 0.0001;
+      this.lastTime = 9999;
+      nodeFrameUpdateMethodCalls++;
     },
   };
-  // Per-light FRAME-cached AnalyticLightNode state (simulates stock r187 FRAME caching).
-  const frameCache = new Map<number, {frameId: number; intensity: number; colorHex: number}>();
+  const lightNodes = new Map<number, {updateType: string}>();
+  const nodeCache = new Map<
+    number,
+    {frameId: number; renderId: number; intensity: number; colorHex: number}
+  >();
   const observedPasses: Array<{
     camera: THREE.Camera;
     frameId: number;
     renderId: number;
+    infoFrame: number;
     proxies: Array<{id: number; x: number; y: number; z: number; intensity: number; colorHex: number}>;
   }> = [];
 
@@ -94,6 +104,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     backendFactory: (canvas: HTMLCanvasElement) => {
       mockRenderer = createHeadlessFallbackRenderer(canvas, null);
       mockRenderer.isWebGPURenderer = true;
+      mockRenderer.info = {frame: nodeFrame.frameId, reset: () => {}};
       mockRenderer._nodes = {nodeFrame};
       mockRenderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => {
         nodeFrame.renderId++;
@@ -103,29 +114,38 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
           // Position ALWAYS updates per RENDER (`lightPosition` = NodeUpdateType.RENDER).
           const pos = new THREE.Vector3();
           obj.getWorldPosition(pos);
-          // Color/intensity updates per FRAME (`AnalyticLightNode` = NodeUpdateType.FRAME).
-          let cached = frameCache.get(obj.id);
-          if (!cached || cached.frameId !== nodeFrame.frameId) {
+          // Instantiate _lightNode once per proxy (mirrors LightsNode.setupLightsNode).
+          let ln = lightNodes.get(obj.id);
+          if (!ln) {
+            ln = typeof obj._lightNode === 'function' ? new obj._lightNode(obj) : {updateType: 'frame'};
+            lightNodes.set(obj.id, ln!);
+          }
+          const perRender = ln!.updateType === 'render';
+          let cached = nodeCache.get(obj.id);
+          const stale = !cached || (perRender ? cached.renderId !== nodeFrame.renderId : cached.frameId !== nodeFrame.frameId);
+          if (stale) {
             cached = {
               frameId: nodeFrame.frameId,
+              renderId: nodeFrame.renderId,
               intensity: obj.intensity,
               colorHex: obj.color.getHex(),
             };
-            frameCache.set(obj.id, cached);
+            nodeCache.set(obj.id, cached);
           }
           proxies.push({
             id: obj.id,
             x: pos.x,
             y: pos.y,
             z: pos.z,
-            intensity: cached.intensity,
-            colorHex: cached.colorHex,
+            intensity: cached!.intensity,
+            colorHex: cached!.colorHex,
           });
         });
         observedPasses.push({
           camera: cam,
           frameId: nodeFrame.frameId,
           renderId: nodeFrame.renderId,
+          infoFrame: mockRenderer.info.frame,
           proxies,
         });
       };
@@ -142,17 +162,18 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     renderer: mockRenderer,
     nodeFrame,
     observedPasses,
-    getNodeFrameUpdates: () => nodeFrameUpdates,
-    resetCounters: () => {
-      nodeFrameUpdates = 0;
+    getNodeFrameUpdateMethodCalls: () => nodeFrameUpdateMethodCalls,
+    resetPasses: () => {
       observedPasses.length = 0;
     },
   };
 }
 
-// ---- 1. WebGPU FRAME vs RENDER mirror-pass slot-reassignment flash regression ----
+// ---- 1. Pre-r187 / fallback path (usesPerRenderNodes === false): mirror swap, 2-mirror swap,
+//         unchanged mirror (0 bumps), deltaTime preservation, info.frame sync & same-tick mutations ----
 {
-  const {view, observedPasses, getNodeFrameUpdates, resetCounters} = makeMockWebGpuView();
+  const {view, renderer, nodeFrame, observedPasses, getNodeFrameUpdateMethodCalls, resetPasses} =
+    makeMockWebGpuView();
   view.setMaxActiveLocalLights(1);
   const root = new THREE.Group();
   // Main-camera nearby dim handrail accent at (0, 1, -2), intensity 0.3, warm gold.
@@ -161,12 +182,14 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   // Bright bathroom light behind main camera at (0, 1, +4), intensity 6.0, cool white.
   const bath = new THREE.PointLight(0xccddff, 6.0, 5, 2);
   bath.position.set(0, 1, 4);
-  root.add(handrail, bath);
+  // Second mirror room (hallway) light at (+6, 1, 0), intensity 3.5, range 4.5 (outside mainCam frustum).
+  const hall = new THREE.PointLight(0x66ff88, 3.5, 4.5, 2);
+  hall.position.set(6, 1, 0);
+  root.add(handrail, bath, hall);
   view.scene.add(root);
   root.updateMatrixWorld(true);
 
   const mainCam = view.camera as THREE.PerspectiveCamera;
-  // Pin test camera pose so ThreeJsView's orbit controller doesn't overwrite it during render().
   (view as any).updateCameraTransform = () => {};
   mainCam.position.set(0, 1, 0);
   mainCam.lookAt(0, 1, -10);
@@ -176,98 +199,150 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const pool: LocalLightPool = (view as any).localLightPool;
   assert.strictEqual(pool.isActive, true);
   assert.strictEqual(pool.pointSlotCount, 1);
+  assert.strictEqual(pool.usesPerRenderNodes, false, 'standard THREE.PointLight without _lightNode uses fallback path');
 
-  // Mirror virtual camera faces +Z into the bathroom!
-  const mirrorCam = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
-  mirrorCam.position.set(0, 1, 1);
-  mirrorCam.lookAt(0, 1, 10);
-  mirrorCam.updateMatrixWorld();
+  // Prime frame 1 cleanly (consumes initial configure dirty flag).
+  (view as any).planarMirrors = {count: 0, invalidate: () => {}, dispose: () => {}, render: () => 0};
+  view.render();
 
+  // Mirror 1 faces +Z into the bathroom; Mirror 2 faces +X into the hallway!
+  const mirrorCam1 = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
+  mirrorCam1.position.set(0, 1, 1);
+  mirrorCam1.lookAt(0, 1, 10);
+  mirrorCam1.updateMatrixWorld();
+
+  const mirrorCam2 = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
+  mirrorCam2.position.set(2, 1, 0);
+  mirrorCam2.lookAt(10, 1, 0);
+  mirrorCam2.updateMatrixWorld();
+
+  // Single mirror pass (Mirror 1 -> Main restore) in one frame.
   (view as any).planarMirrors = {
     count: 1,
     invalidate: () => {},
     dispose: () => {},
     render: (r: any, s: any, _c: any, _xr: boolean, _d01: boolean, o: any) => {
-      o?.onBeforeRenderCamera?.(mirrorCam);
-      r.render(s, mirrorCam);
+      o?.onBeforeRenderCamera?.(mirrorCam1);
+      r.render(s, mirrorCam1);
       return 1;
     },
   };
-
-  resetCounters();
+  resetPasses();
+  const baseFrameId = nodeFrame.frameId;
   view.render();
 
-  // Pass 0 = mirror pass (must see bath light: pos (0,1,4) AND intensity 6.0, NOT stale 0.3!).
-  // Pass 1 = main pass (must see handrail light: pos (0,1,-2) AND intensity 0.3, NOT flashing 6.0!).
   assert.strictEqual(observedPasses.length, 2, 'mirror pass + main pass both rendered');
   const mirrorObs = observedPasses[0]!;
   const mainObs = observedPasses[1]!;
-  assert.strictEqual(mirrorObs.camera, mirrorCam);
-  assert.strictEqual(mirrorObs.proxies.length, 1);
+  assert.strictEqual(mirrorObs.camera, mirrorCam1);
   assert.strictEqual(mirrorObs.proxies[0]!.z, 4, 'mirror proxy moved to bathroom light position');
   assert.strictEqual(mirrorObs.proxies[0]!.intensity, 6.0, 'mirror proxy rendered fresh intensity 6.0 (not stale 0.3)');
   assert.strictEqual(mirrorObs.proxies[0]!.colorHex, 0xccddff);
+  assert.strictEqual(mirrorObs.frameId, baseFrameId + 1, 'mirror swap bumps frameId by exactly 1');
+  assert.strictEqual(mirrorObs.infoFrame, mirrorObs.frameId, 'renderer.info.frame stays synced with frameId');
 
   assert.strictEqual(mainObs.camera, mainCam);
-  assert.strictEqual(mainObs.proxies.length, 1);
   assert.strictEqual(mainObs.proxies[0]!.z, -2, 'main proxy restored to handrail position');
   assert.strictEqual(mainObs.proxies[0]!.intensity, 0.3, 'main proxy rendered fresh intensity 0.3 (no 6.0 flash!)');
   assert.strictEqual(mainObs.proxies[0]!.colorHex, 0xffaa33);
-  assert.ok(mainObs.frameId > mirrorObs.frameId, 'nodeFrame advanced between mirror pass and main pass');
-  assert.ok(getNodeFrameUpdates() >= 2, 'nodeFrame refreshed on mirror reassignment and main restore');
+  assert.strictEqual(mainObs.frameId, baseFrameId + 2, 'main restore bumps frameId by exactly 1');
+  assert.strictEqual(mainObs.infoFrame, mainObs.frameId, 'renderer.info.frame synced on main pass');
+  assert.strictEqual(renderer.info.frame, nodeFrame.frameId);
+  assert.strictEqual(nodeFrame.deltaTime, 0.016, 'deltaTime is preserved (never clobbered by nodeFrame.update())');
+  assert.strictEqual(nodeFrame.lastTime, 1000, 'lastTime is preserved (never clobbered by nodeFrame.update())');
+  assert.strictEqual(getNodeFrameUpdateMethodCalls(), 0, 'nodeFrame.update() is never called when frameId is numeric');
 
-  // ---- 2. Zero spurious nodeFrame.update() when mirror pass sees unchanged slots ----
-  // Aim mirror camera at the SAME handrail light -> slot owner & uniforms unchanged!
-  mirrorCam.position.set(0, 1, 0);
-  mirrorCam.lookAt(0, 1, -10);
-  mirrorCam.updateMatrixWorld();
-  resetCounters();
+  // P2-2(a): 2 mirrors in ONE frame selecting different slot owners (Mirror 1 -> Mirror 2 -> Main restore).
+  (view as any).planarMirrors = {
+    count: 2,
+    invalidate: () => {},
+    dispose: () => {},
+    render: (r: any, s: any, _c: any, _xr: boolean, _d01: boolean, o: any) => {
+      o?.onBeforeRenderCamera?.(mirrorCam1);
+      r.render(s, mirrorCam1);
+      o?.onBeforeRenderCamera?.(mirrorCam2);
+      r.render(s, mirrorCam2);
+      return 2;
+    },
+  };
+  resetPasses();
+  const before2Mirrors = nodeFrame.frameId;
+  view.render();
+  assert.strictEqual(observedPasses.length, 3, '2 mirrors + main pass rendered');
+  assert.strictEqual(observedPasses[0]!.proxies[0]!.z, 4);
+  assert.strictEqual(observedPasses[0]!.proxies[0]!.intensity, 6.0, 'Mirror 1 gets fresh bath intensity');
+  assert.strictEqual(observedPasses[0]!.frameId, before2Mirrors + 1);
+  assert.strictEqual(observedPasses[1]!.proxies[0]!.x, 6);
+  assert.strictEqual(observedPasses[1]!.proxies[0]!.intensity, 3.5, 'Mirror 2 gets fresh hall intensity (no bath flash!)');
+  assert.strictEqual(observedPasses[1]!.proxies[0]!.colorHex, 0x66ff88);
+  assert.strictEqual(observedPasses[1]!.frameId, before2Mirrors + 2);
+  assert.strictEqual(observedPasses[2]!.proxies[0]!.z, -2);
+  assert.strictEqual(observedPasses[2]!.proxies[0]!.intensity, 0.3, 'Main pass restores fresh handrail intensity (no hall flash!)');
+  assert.strictEqual(observedPasses[2]!.frameId, before2Mirrors + 3);
+
+  // Zero spurious frameId bumps when mirror pass sees unchanged slots!
+  const sameMirrorCam = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
+  sameMirrorCam.position.set(0, 1, 0);
+  sameMirrorCam.lookAt(0, 1, -10);
+  sameMirrorCam.updateMatrixWorld();
+  (view as any).planarMirrors = {
+    count: 1,
+    invalidate: () => {},
+    dispose: () => {},
+    render: (r: any, s: any, _c: any, _xr: boolean, _d01: boolean, o: any) => {
+      o?.onBeforeRenderCamera?.(sameMirrorCam);
+      r.render(s, sameMirrorCam);
+      return 1;
+    },
+  };
+  resetPasses();
+  const beforeUnchanged = nodeFrame.frameId;
   view.render();
   assert.strictEqual(observedPasses.length, 2);
   assert.strictEqual(
-    getNodeFrameUpdates(),
-    0,
-    'unchanged mirror pass + steady-state main pass trigger 0 spurious nodeFrame.update() calls',
+    nodeFrame.frameId,
+    beforeUnchanged,
+    'unchanged mirror pass + steady-state main pass trigger 0 spurious frameId bumps',
   );
   assert.strictEqual(observedPasses[0]!.proxies[0]!.intensity, 0.3);
   assert.strictEqual(observedPasses[1]!.proxies[0]!.intensity, 0.3);
 
-  // ---- 3. Synchronous same-tick render() after light mutation & cap change ----
+  // Synchronous same-tick render() after light mutation & cap change.
   (view as any).planarMirrors.count = 0;
-  resetCounters();
-  // Steady frame first -> 0 updates.
+  resetPasses();
+  const beforeSteady = nodeFrame.frameId;
   view.render();
-  assert.strictEqual(getNodeFrameUpdates(), 0, 'steady-state main render triggers 0 nodeFrame updates');
-  // Mutate authored light intensity/color synchronously (same frameId as previous render!)
+  assert.strictEqual(nodeFrame.frameId, beforeSteady, 'steady-state main render triggers 0 frameId bumps');
   handrail.intensity = 1.75;
   handrail.color.setHex(0x55ffcc);
   view.render();
-  assert.strictEqual(getNodeFrameUpdates(), 1, 'synchronous light mutation advances nodeFrame once');
+  assert.strictEqual(nodeFrame.frameId, beforeSteady + 1, 'synchronous light mutation advances frameId by 1');
   const afterMut = observedPasses[observedPasses.length - 1]!;
   assert.strictEqual(afterMut.proxies[0]!.intensity, 1.75, 'same-tick render sees updated intensity 1.75');
   assert.strictEqual(afterMut.proxies[0]!.colorHex, 0x55ffcc, 'same-tick render sees updated color');
 
-  // Synchronous cap reconfiguration via setMaxActiveLocalLights -> syncLocalLightPool updates pool
-  // before render(), leaving sticky dirty flag that render() consumes to refresh nodeFrame!
-  resetCounters();
+  // Synchronous cap reconfiguration via setMaxActiveLocalLights -> sticky dirty consumed on render().
+  const beforeCap = nodeFrame.frameId;
   bath.position.set(0, 1, -1.5);
   bath.updateMatrixWorld(true);
-  view.setMaxActiveLocalLights(2); // now both lights fit -> pool deactivates cleanly, then back to 1
-  view.setMaxActiveLocalLights(1); // pool re-created with new proxy -> sticky dirty = true!
-  assert.strictEqual(getNodeFrameUpdates(), 0, 'setMaxActiveLocalLights alone does not touch nodeFrame');
+  view.setMaxActiveLocalLights(3);
+  view.setMaxActiveLocalLights(1);
+  assert.strictEqual(nodeFrame.frameId, beforeCap, 'setMaxActiveLocalLights alone does not bump frameId');
   view.render();
-  assert.strictEqual(getNodeFrameUpdates(), 1, 'subsequent same-tick render consumes sticky dirty & advances nodeFrame');
+  assert.strictEqual(nodeFrame.frameId, beforeCap + 1, 'subsequent same-tick render consumes sticky dirty & bumps frameId');
   const afterCap = observedPasses[observedPasses.length - 1]!;
   assert.strictEqual(afterCap.proxies[0]!.intensity, 6.0, 'new closer bath light renders fresh intensity 6.0');
+  assert.strictEqual(nodeFrame.deltaTime, 0.016, 'deltaTime still untouched across all fallback refreshes');
 
   view.dispose();
   check(
     true,
-    'WebGPU FRAME vs RENDER flash fix: mirror reassignment, zero spurious updates when unchanged, and same-tick mutations',
+    'Pre-r187 fallback path: mirror/2-mirror/same-tick swaps bump frameId cleanly without clobbering deltaTime & sync info.frame',
   );
 }
 
-// ---- 4. Per-RENDER _lightNode subclass wrapping on WebGPU proxy lights ----
+// ---- 2. r187 WebGPU _lightNode per-RENDER path (usesPerRenderNodes === true):
+//         0 mid-frame frameId bumps, deltaTime untouched, mirror/main both render fresh uniforms! ----
 {
   class FakePointLightNode {
     static get type() { return 'PointLightNode'; }
@@ -286,50 +361,119 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   (WebGpuPointLight.prototype as any)._lightNode = FakePointLightNode;
   (WebGpuSpotLight.prototype as any)._lightNode = FakeSpotLightNode;
 
-  const scene = new THREE.Scene();
-  const lights: THREE.Light[] = [];
-  for (let i = 0; i < 4; i++) {
-    const p = new WebGpuPointLight(0xffffff, 5, 10, 2);
-    p.position.set(i, 1, -3);
-    scene.add(p);
-    lights.push(p);
-  }
-  for (let i = 0; i < 4; i++) {
-    const s = new WebGpuSpotLight(0xffffff, 5, 10, 0.5, 0.2, 2);
-    s.position.set(i, 3, -3);
-    s.target.position.set(i, 0, -3);
-    scene.add(s, s.target);
-    lights.push(s);
-  }
-  const pool = new LocalLightPool({
+  const {view, renderer, nodeFrame, observedPasses, getNodeFrameUpdateMethodCalls, resetPasses} =
+    makeMockWebGpuView();
+  const root = new THREE.Group();
+  const handrail = new WebGpuPointLight(0xffaa33, 0.3, 4, 2);
+  handrail.position.set(0, 1, -2);
+  const bath = new WebGpuPointLight(0xccddff, 6.0, 5, 2);
+  bath.position.set(0, 1, 4);
+  const spotA = new WebGpuSpotLight(0xffe080, 4.0, 8, 0.4, 0.2, 2);
+  spotA.position.set(0, 3, -3);
+  spotA.target.position.set(0, 0, -3);
+  const spotB = new WebGpuSpotLight(0x80d0ff, 9.0, 8, 0.4, 0.2, 2);
+  spotB.position.set(0, 3, 4);
+  spotB.target.position.set(0, 0, 4);
+  root.add(handrail, bath, spotA, spotA.target, spotB, spotB.target);
+  view.scene.add(root);
+  root.updateMatrixWorld(true);
+
+  const mainCam = view.camera as THREE.PerspectiveCamera;
+  (view as any).updateCameraTransform = () => {};
+  mainCam.position.set(0, 1, 0);
+  mainCam.lookAt(0, 1, -10);
+  mainCam.updateMatrixWorld();
+
+  // Inject WebGPU-enabled LocalLightPool (mimicking HOST_THREE from three/webgpu).
+  const webGpuPool = new LocalLightPool({
     Group: THREE.Group,
     Matrix4: THREE.Matrix4,
     Vector3: THREE.Vector3,
     PointLight: WebGpuPointLight,
     SpotLight: WebGpuSpotLight,
   });
-  pool.configure(scene, lights, 4); // 2 point slots + 2 spot slots
-  const ptProxies = pool.poolGroup!.children.filter((c: any) => c.isPointLight) as any[];
-  const spProxies = pool.poolGroup!.children.filter((c: any) => c.isSpotLight) as any[];
-  assert.strictEqual(ptProxies.length, 2);
-  assert.strictEqual(spProxies.length, 2);
-  // Both point proxies share the exact same cached subclass; base prototype untouched!
-  assert.strictEqual(ptProxies[0]._lightNode, ptProxies[1]._lightNode);
-  assert.strictEqual(spProxies[0]._lightNode, spProxies[1]._lightNode);
-  assert.strictEqual((WebGpuPointLight.prototype as any)._lightNode, FakePointLightNode);
+  webGpuPool.configure(view.scene, [handrail, bath, spotA, spotB], 2); // 1 point + 1 spot
+  assert.strictEqual(webGpuPool.usesPerRenderNodes, true, 'all WebGPU proxies upgraded to per-RENDER _lightNode');
+  (view as any).localLightPool = webGpuPool;
+
+  const ptProxies = webGpuPool.poolGroup!.children.filter((c: any) => c.isPointLight) as any[];
+  const spProxies = webGpuPool.poolGroup!.children.filter((c: any) => c.isSpotLight) as any[];
+  assert.strictEqual(ptProxies.length, 1);
+  assert.strictEqual(spProxies.length, 1);
   const ptNode = new ptProxies[0]._lightNode(ptProxies[0]);
   const spNode = new spProxies[0]._lightNode(spProxies[0]);
-  assert.ok(ptNode instanceof FakePointLightNode, 'point proxy lightNode inherits PointLightNode');
-  assert.ok(spNode instanceof FakeSpotLightNode, 'spot proxy lightNode inherits SpotLightNode');
+  assert.ok(ptNode instanceof FakePointLightNode);
+  assert.ok(spNode instanceof FakeSpotLightNode);
   assert.strictEqual(ptNode.constructor.type, 'PointLightNode');
   assert.strictEqual(spNode.constructor.type, 'SpotLightNode');
-  assert.strictEqual(ptNode.updateType, 'render', 'point proxy AnalyticLightNode updates per RENDER');
-  assert.strictEqual(spNode.updateType, 'render', 'spot proxy AnalyticLightNode updates per RENDER');
-  pool.dispose();
-  check(true, 'LocalLightPool upgrades WebGPU proxy _lightNode subclasses to NodeUpdateType.RENDER (cached per type)');
+  assert.strictEqual(ptNode.updateType, 'render');
+  assert.strictEqual(spNode.updateType, 'render');
+  assert.strictEqual((WebGpuPointLight.prototype as any)._lightNode, FakePointLightNode);
+
+  // Verify two proxies of the same type reuse the single cached subclass.
+  const cachePool = new LocalLightPool({
+    Group: THREE.Group,
+    Matrix4: THREE.Matrix4,
+    Vector3: THREE.Vector3,
+    PointLight: WebGpuPointLight,
+    SpotLight: WebGpuSpotLight,
+  });
+  const tmpScene = new THREE.Scene();
+  const tmpPts = Array.from({length: 4}, () => new WebGpuPointLight(0xffffff, 5));
+  cachePool.configure(tmpScene, tmpPts, 2);
+  assert.strictEqual(cachePool.usesPerRenderNodes, true);
+  assert.strictEqual(
+    (cachePool.poolGroup!.children[0] as any)._lightNode,
+    (cachePool.poolGroup!.children[1] as any)._lightNode,
+    'multiple proxies share one cached per-RENDER _lightNode subclass',
+  );
+  cachePool.dispose();
+  assert.strictEqual(cachePool.usesPerRenderNodes, false, 'dispose() resets usesPerRenderNodes');
+
+  // Render with mirror pass swapping BOTH point & spot slots -> 0 frameId bumps, 0 deltaTime clobber,
+  // yet BOTH mirror pass and main pass observe exact fresh uniforms!
+  const mirrorCam = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
+  mirrorCam.position.set(0, 1, 1);
+  mirrorCam.lookAt(0, 1, 10);
+  mirrorCam.updateMatrixWorld();
+  (view as any).planarMirrors = {
+    count: 1,
+    invalidate: () => {},
+    dispose: () => {},
+    render: (r: any, s: any, _c: any, _xr: boolean, _d01: boolean, o: any) => {
+      o?.onBeforeRenderCamera?.(mirrorCam);
+      r.render(s, mirrorCam);
+      return 1;
+    },
+  };
+  resetPasses();
+  const startFrameId = nodeFrame.frameId;
+  view.render();
+
+  assert.strictEqual(nodeFrame.frameId, startFrameId, 'r187 per-RENDER path performs ZERO mid-frame frameId bumps');
+  assert.strictEqual(renderer.info.frame, startFrameId, 'renderer.info.frame untouched');
+  assert.strictEqual(nodeFrame.deltaTime, 0.016, 'deltaTime completely untouched');
+  assert.strictEqual(nodeFrame.lastTime, 1000, 'lastTime completely untouched');
+  assert.strictEqual(getNodeFrameUpdateMethodCalls(), 0);
+  assert.strictEqual(observedPasses.length, 2);
+  const mPt = observedPasses[0]!.proxies.find((p) => p.id === ptProxies[0].id)!;
+  const mSp = observedPasses[0]!.proxies.find((p) => p.id === spProxies[0].id)!;
+  assert.strictEqual(mPt.z, 4);
+  assert.strictEqual(mPt.intensity, 6.0, 'mirror point proxy renders fresh 6.0 via per-RENDER node');
+  assert.strictEqual(mSp.z, 4);
+  assert.strictEqual(mSp.intensity, 9.0, 'mirror spot proxy renders fresh 9.0 via per-RENDER node');
+  const mainPt = observedPasses[1]!.proxies.find((p) => p.id === ptProxies[0].id)!;
+  const mainSp = observedPasses[1]!.proxies.find((p) => p.id === spProxies[0].id)!;
+  assert.strictEqual(mainPt.z, -2);
+  assert.strictEqual(mainPt.intensity, 0.3, 'main point proxy restores fresh 0.3 with 0 frameId bump');
+  assert.strictEqual(mainSp.z, -3);
+  assert.strictEqual(mainSp.intensity, 4.0, 'main spot proxy restores fresh 4.0 with 0 frameId bump');
+
+  view.dispose();
+  check(true, 'r187 WebGPU _lightNode per-RENDER path: usesPerRenderNodes=true skips mid-frame frameId bumps with zero flashes');
 }
 
-// ---- 5. Forward camera-cone scoring: dusk behind-camera flood vs nearby handrail accent ----
+// ---- 3. Forward camera-cone scoring: dusk behind-camera flood vs nearby handrail accent + edge cases ----
 {
   const cam = new THREE.PerspectiveCamera(60, 1, 0.5, 40);
   cam.position.set(0, 0, 0);
@@ -339,26 +483,31 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const planes = extractFrustumPlanes(vp.elements)!;
   const fwd = [0, 0, -1] as const;
 
-  // Exact dusk repro: distant exterior flood behind camera (I=5, d=5m, r=8m, dot=-0.8)
-  // vs nearby handrail accent in view (I=0.3, d=1.5m, r=2m, dot=+0.9).
-  // Note: exterior flood at (3, 0, 4) has d = 5 m, dot = -4/5 = -0.8, and its 8 m sphere
-  // touches the z=-0.5 near plane (distance behind near plane is 4.5 < 8)!
-  // Handrail at (0.654, 0, -1.35) has d = 1.5 m, dot = +0.9.
   const duskRepro = [
     {id: 1, position: [3, 0, 4] as const, intensity: 5.0, range: 8.0, isCurrentlyActive: false},
     {id: 2, position: [0.654, 0, -1.35] as const, intensity: 0.3, range: 2.0, isCurrentlyActive: false},
   ];
-  // Without cameraForward (backwards-compat raw formula): 5/26=0.192 > 0.3/3.25=0.092 -> id 1 wins.
   assert.deepStrictEqual(
     selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR),
     [1],
     'cameraForward=undefined preserves backwards-compatible inverse-square ranking',
   );
-  // With cameraForward=[0,0,-1]: handrail wins decisively!
   assert.deepStrictEqual(
     selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
     [2],
     'dusk repro: nearby in-view handrail accent beats distant behind-camera exterior flood',
+  );
+
+  // P2-2(c): NaN / [0, 0, 0] cameraForward gracefully falls back to unweighted scoring (viewWeight = 1.0).
+  assert.deepStrictEqual(
+    selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [0, 0, 0]),
+    [1],
+    'zero cameraForward [0,0,0] falls back cleanly to viewWeight = 1.0',
+  );
+  assert.deepStrictEqual(
+    selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [NaN, 0, -1]),
+    [1],
+    'NaN cameraForward falls back cleanly to viewWeight = 1.0',
   );
 
   // Extreme behind-camera flood (I=6, d=4m, dot=-0.9) vs dim nearby accent (I=0.25, d=1.2m, dot=+0.9).
@@ -375,7 +524,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   // At-camera / overhead light (d = 0) gets full forwardDot = +1 (viewWeight = 1.0).
   const overheadCheck = [
     {id: 30, position: [0, 0, 0] as const, intensity: 0.2, range: 3.0, isCurrentlyActive: false},
-    {id: 31, position: [0, 0, 0.08] as const, intensity: 0.3, range: 3.0, isCurrentlyActive: false}, // behind camera (dot = -1, weight = 0.15)
+    {id: 31, position: [0, 0, 0.08] as const, intensity: 0.3, range: 3.0, isCurrentlyActive: false},
   ];
   assert.deepStrictEqual(
     selectActiveLocalLights(overheadCheck, [0, 0, 0], 1, null, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
@@ -395,7 +544,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   );
   assert.strictEqual(LOCAL_LIGHT_REAR_WEIGHT, 0.15);
 
-  // End-to-end LocalLightPool.update(cam) automatically extracts -Z forward from camera.matrixWorld.
+  // End-to-end LocalLightPool.update(cam) extracts -Z forward from camera.matrixWorld.
   const scene = new THREE.Scene();
   const floodPt = new THREE.PointLight(0xff0000, 5.0, 8.0, 2);
   floodPt.position.set(3, 0, 4);
@@ -410,10 +559,10 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   assert.strictEqual(proxy.color.getHex(), 0x00ff00, 'LocalLightPool.update(cam) picks in-view handrail over behind-camera flood');
   pool.dispose();
 
-  check(true, 'Forward camera-cone scoring protects nearby in-view accents from behind-camera floods');
+  check(true, 'Forward camera-cone scoring protects nearby in-view accents & handles NaN/[0,0,0] cameraForward fallbacks');
 }
 
-// ---- 6. Tight spotlight cone bounding sphere culling (angle < pi/4, >= pi/4, pi/2 collapse) ----
+// ---- 4. Tight spotlight cone bounding sphere culling + camPos == coneCenter & degenerate direction ----
 {
   const cam = new THREE.PerspectiveCamera(60, 1, 0.5, 40);
   cam.position.set(0, 0, 0);
@@ -424,11 +573,6 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const fwd = [0, 0, -1] as const;
   const deg25 = (25 * Math.PI) / 180;
 
-  // Narrow 25° spotlight at (0, 0, 0.2) (0.2 m behind camera) pointing AWAY (+Z), r = 8 m:
-  // Full 8 m sphere intersects frustum deeply (-0.2 - 0.5 = -0.7 >= -8),
-  // but tight cone sphere has C = (0, 0, 4.6135), R = 4.4135 -> near plane -5.1135 < -4.4135 -> CULLED!
-  // Off-axis 25° spotlight at (5, 0, -2) pointing AWAY (+X), r = 8 m -> also CULLED!
-  // Behind-camera 25° spotlight at (0, 0, 2) pointing INTO frustum (-Z), r = 8 m -> KEPT (and boosted via cone center)!
   const spotCands = [
     {
       id: 1,
@@ -464,31 +608,57 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     'away-facing 25° spotlights behind & off-axis are frustum-culled by tight cone sphere while into-frustum spot is kept',
   );
 
-  // Behind-camera spotlight shining forward into view (dotApex = -1, dotCone = +1 -> viewWeight = 1.0)
-  // beats a same-position behind-camera point light of 2x higher intensity (viewWeight = 0.15)!
-  const spotVsPointBehind = [
-    {id: 10, position: [0, 0, 2] as const, intensity: 4, range: 8, isCurrentlyActive: false}, // point behind: 4/5 * 0.15 = 0.12
+  // P2-2(b): camPos == coneCenter (sd <= 1e-4 -> cDot = 1.0, full viewWeight = 1.0).
+  // For alpha = pi/3 (>= pi/4), h = r * cos(pi/3) = r * 0.5. With r = 8, h = 4.
+  // Place spotlight behind camera at (0, 0, 4) shining -Z -> coneCenter = (0, 0, 0) === camPos!
+  // Compare against a behind-camera point light at (0, 0, 4) with 2x higher intensity (viewWeight = 0.15):
+  //   spot score = (2 / 17) * 1.0 = 0.1176 > point score = (4 / 17) * 0.15 = 0.0353!
+  const camAtConeCenter = [
+    {id: 20, position: [0, 0, 4] as const, intensity: 4, range: 8, isCurrentlyActive: false},
     {
-      id: 11,
-      position: [0, 0, 2] as const,
+      id: 21,
+      position: [0, 0, 4] as const,
       intensity: 2,
       range: 8,
       isCurrentlyActive: false,
       direction: [0, 0, -1] as const,
-      coneAngleRad: deg25,
-    }, // spot shining forward: 2/5 * 1.0 = 0.40
+      coneAngleRad: Math.PI / 3,
+    },
   ];
   assert.deepStrictEqual(
-    selectActiveLocalLights(spotVsPointBehind, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
-    [11],
-    'behind-camera spotlight illuminating the view ahead uses cone center alignment and is not penalized',
+    selectActiveLocalLights(camAtConeCenter, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [21],
+    'camPos == coneCenter (sd <= 1e-4) yields cDot = 1.0 and full viewWeight = 1.0',
+  );
+
+  // P2-2(c): degenerate spotlight directions ([0, 0, 0] and [NaN, 0, 0]) fall back cleanly to full-sphere test.
+  const degenerateSpots = [
+    {
+      id: 30,
+      position: [0, 0, 2] as const,
+      intensity: 10,
+      range: 8,
+      isCurrentlyActive: false,
+      direction: [0, 0, 0] as const,
+      coneAngleRad: deg25,
+    },
+    {
+      id: 31,
+      position: [0, 0, 2] as const,
+      intensity: 12,
+      range: 8,
+      isCurrentlyActive: false,
+      direction: [NaN, 0, 0] as const,
+      coneAngleRad: deg25,
+    },
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(degenerateSpots, [0, 0, 0], 10, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [31, 30],
+    'zero and NaN spotlight directions fall back cleanly to full-sphere frustum test',
   );
 
   // Continuity across alpha = pi/4 and collapse to full sphere at alpha = pi/2.
-  // Spotlight at (0, 0, 2) pointing +Z with r = 8:
-  //   At alpha = pi/4: h = 8/sqrt(2) = 5.6569, C.z = 7.6569, R = 5.6569 -> near -8.1569 < -5.6569 -> culled!
-  //   At alpha = pi/4 - 1e-6 and pi/4 + 1e-6: both cleanly culled (continuous!).
-  //   At alpha = pi/2: collapses to full sphere C = (0,0,2), R = 8 -> near -2.5 >= -8 -> KEPT!
   const boundarySpots = [
     {
       id: 100,
@@ -528,10 +698,10 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const spScene = new THREE.Scene();
   const awaySpot = new THREE.SpotLight(0xff0000, 50, 8, deg25, 0.2, 2);
   awaySpot.position.set(0, 0, 0.2);
-  awaySpot.target.position.set(0, 0, 5); // pointing +Z away from camera!
+  awaySpot.target.position.set(0, 0, 5);
   const intoSpot = new THREE.SpotLight(0x0088ff, 5, 8, deg25, 0.2, 2);
   intoSpot.position.set(0, 0, 2);
-  intoSpot.target.position.set(0, 0, -6); // shining -Z into frustum!
+  intoSpot.target.position.set(0, 0, -6);
   spScene.add(awaySpot, awaySpot.target, intoSpot, intoSpot.target);
   spScene.updateMatrixWorld(true);
   const spPool = new LocalLightPool(THREE);
@@ -541,7 +711,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   assert.strictEqual(spProxy.color.getHex(), 0x0088ff, 'LocalLightPool culls away-facing SpotLight and keeps forward-shining SpotLight');
   spPool.dispose();
 
-  check(true, 'Tight spotlight cone bounding sphere culls away-facing spots, stays continuous at pi/4, and collapses at pi/2');
+  check(true, 'Tight spotlight cone bounding sphere handles away-facing cull, camPos==coneCenter, degenerate dirs, pi/4 & pi/2');
 }
 
 console.log(`\nALL ${passed} P1.2 LocalLightPool checks PASSED`);
