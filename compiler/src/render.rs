@@ -33,6 +33,34 @@ pub enum RenderViewMode {
     Quad,
 }
 
+/// Default sampler anisotropy cap (parity with `<three-live texture-anisotropy="8">`).
+pub const DEFAULT_TEXTURE_ANISOTROPY: u32 = 8;
+/// Minimum sampler anisotropy cap (`1` disables anisotropic filtering).
+pub const MIN_TEXTURE_ANISOTROPY: u32 = 1;
+/// Maximum sampler anisotropy cap across Web, iOS, and Android.
+pub const MAX_TEXTURE_ANISOTROPY: u32 = 16;
+
+/// Clamps a requested texture anisotropy value to `[1, 16]`, defaulting to `8` for non-finite/non-positive values.
+pub fn clamp_texture_anisotropy(raw: f64) -> u32 {
+    if !raw.is_finite() || raw <= 0.0 {
+        return DEFAULT_TEXTURE_ANISOTROPY;
+    }
+    raw.clamp(MIN_TEXTURE_ANISOTROPY as f64, MAX_TEXTURE_ANISOTROPY as f64).round() as u32
+}
+
+/// Computes the effective anisotropy given a requested cap and device maximum.
+pub fn effective_texture_anisotropy(requested: u32, device_max: u32) -> u32 {
+    let req = clamp_texture_anisotropy(requested as f64);
+    let max_cap = device_max.clamp(MIN_TEXTURE_ANISOTROPY, MAX_TEXTURE_ANISOTROPY);
+    req.min(max_cap)
+}
+
+/// Returns `true` when glTF 2.0 sampler filter codes are mipmapped linear (anisotropy-eligible).
+/// glTF codes: `9729` (`LINEAR`), `9985` (`LINEAR_MIPMAP_NEAREST`), `9986` (`NEAREST_MIPMAP_LINEAR`), `9987` (`LINEAR_MIPMAP_LINEAR`).
+pub fn is_anisotropy_eligible_sampler(min_filter: u32, mag_filter: u32) -> bool {
+    mag_filter == 9729 && matches!(min_filter, 9985 | 9986 | 9987)
+}
+
 /// Options for rendering a single frame or quad contact sheet.
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
@@ -49,6 +77,8 @@ pub struct RenderOptions {
     pub sun_azimuth_deg: f64,
     /// Policy for automatic daylight-dependent lamp switching (`auto`, `all-punctual`, `on`, `off`).
     pub daylight_lamps: crate::daylight::DaylightLampsMode,
+    /// Maximum sampler anisotropy cap (`1..=16`, default `8`; parity with `<three-live texture-anisotropy>`).
+    pub texture_anisotropy: u32,
 }
 
 impl Default for RenderOptions {
@@ -63,6 +93,7 @@ impl Default for RenderOptions {
             mood: None,
             sun_azimuth_deg: 145.0,
             daylight_lamps: crate::daylight::DaylightLampsMode::Auto,
+            texture_anisotropy: DEFAULT_TEXTURE_ANISOTROPY,
         }
     }
 }
@@ -3213,5 +3244,29 @@ mod slice_filter_tests {
         apply_explode(&mut explicit, 1.0, "radial", 1.0);
         assert_eq!(explicit.nodes[1].translation, orig_a);
         assert!((explicit.nodes[2].translation[1] - (y_before + 0.5)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn texture_anisotropy_policy_clamps_and_filters_samplers() {
+        assert_eq!(RenderOptions::default().texture_anisotropy, 8);
+        assert_eq!(clamp_texture_anisotropy(8.0), 8);
+        assert_eq!(clamp_texture_anisotropy(1.0), 1);
+        assert_eq!(clamp_texture_anisotropy(0.25), 1);
+        assert_eq!(clamp_texture_anisotropy(64.0), 16);
+        assert_eq!(clamp_texture_anisotropy(0.0), 8);
+        assert_eq!(clamp_texture_anisotropy(-4.0), 8);
+        assert_eq!(clamp_texture_anisotropy(f64::NAN), 8);
+        assert_eq!(clamp_texture_anisotropy(f64::INFINITY), 8);
+        assert_eq!(effective_texture_anisotropy(8, 16), 8);
+        assert_eq!(effective_texture_anisotropy(8, 4), 4);
+        assert_eq!(effective_texture_anisotropy(1, 16), 1);
+        assert_eq!(effective_texture_anisotropy(8, 0), 1);
+        assert!(is_anisotropy_eligible_sampler(9987, 9729));
+        assert!(is_anisotropy_eligible_sampler(9985, 9729));
+        assert!(is_anisotropy_eligible_sampler(9986, 9729));
+        assert!(!is_anisotropy_eligible_sampler(9728, 9729));
+        assert!(!is_anisotropy_eligible_sampler(9729, 9729));
+        assert!(!is_anisotropy_eligible_sampler(9984, 9729));
+        assert!(!is_anisotropy_eligible_sampler(9987, 9728));
     }
 }

@@ -1843,6 +1843,22 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialTextureSlots.getOrNull(materialIndex)?.setTexture(slot, texture)
   }
 
+  /** Active default anisotropic texture filtering cap (parity with `<three-live texture-anisotropy>`). */
+  var textureAnisotropy: Int = RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY
+    private set
+
+  /** Updates the anisotropic texture filtering cap (`[1, 16]`) on all loaded material samplers. */
+  fun setTextureAnisotropy(value: Int) {
+    val clamped = RenderScalePolicy.clampTextureAnisotropy(value)
+    textureAnisotropy = clamped
+    for (slots in materialTextureSlots) {
+      for (slot in TextureSlot.values()) {
+        val current = slots.texture(slot) ?: continue
+        slots.setTexture(slot, current.copy(sampler = current.sampler.withMaxAnisotropy(clamped)))
+      }
+    }
+  }
+
   /** Updates the sampler of a bound texture on [materialIndex] for [slot]. */
   fun updateMaterialSampler(
     materialIndex: Int,

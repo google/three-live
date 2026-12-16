@@ -2210,6 +2210,22 @@ public final class XRLiveRuntimeSession {
     materialSlots[materialIndex].setTexture(texture, for: slot)
   }
 
+  /// Active default anisotropic texture filtering cap (parity with `<three-live texture-anisotropy>`).
+  public private(set) var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy
+
+  /// Updates the anisotropic texture filtering cap (`[1, 16]`) on all loaded material samplers.
+  public func setTextureAnisotropy(_ value: Int) {
+    let clamped = RenderScalePolicy.clampTextureAnisotropy(value)
+    textureAnisotropy = clamped
+    for i in materialSlots.indices {
+      for slot in XRTextureSlot.allCases {
+        guard var tex = materialSlots[i].texture(for: slot) else { continue }
+        tex.sampler.setMaxAnisotropy(clamped)
+        materialSlots[i].setTexture(tex, for: slot)
+      }
+    }
+  }
+
   /// Mutates the sampler of a bound texture slot on `materialIndex`.
   public func updateMaterialSampler(
     materialIndex: Int,

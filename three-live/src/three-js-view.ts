@@ -338,6 +338,61 @@ export function computeDirectionalShadowNormalBias(
 }
 
 /**
+ * Applies clamped anisotropic texture filtering (`[1, min(16, deviceMax)]`, default `8`)
+ * to mipmapped linear 2D PBR textures under `root` (WebGL2 & WebGPU).
+ */
+// tslint:disable-next-line:no-any
+export function applyTextureAnisotropyToRoot(root: any, requested: number, target: any): number {
+  const req =
+    requested > 0 && Number.isFinite(requested)
+      ? Math.round(Math.max(1, Math.min(16, requested)))
+      : 8;
+  let cap = target;
+  if (cap && typeof cap === 'object') {
+    let isGpu = false;
+    try {
+      const b = cap.backend;
+      isGpu = Boolean(b?.isWebGPUBackend);
+      cap = (cap.getMaxAnisotropy ? cap : b?.capabilities?.getMaxAnisotropy ? b.capabilities : cap.capabilities)?.getMaxAnisotropy?.();
+    } catch {
+      cap = 0;
+    }
+    if (!(cap >= 1)) cap = isGpu ? 16 : 1;
+  }
+  const eff = Math.min(req, cap >= 1 ? (Number.isFinite(cap) ? Math.min(16, cap) | 0 : 16) : 1);
+  // Three.js filter codes: 1006=Linear, 1005/1007/1008=mipmapped linear.
+  // tslint:disable-next-line:no-any
+  root?.traverse?.((o: any) => {
+    const m = o.material;
+    if (!m) return;
+    for (const mat of Array.isArray(m) ? m : [m]) {
+      if (!mat || typeof mat !== 'object') continue;
+      for (const k of Object.keys(mat)) {
+        if (k === 'envMap') continue;
+        const t = mat[k];
+        if (!t?.isTexture) continue;
+        const mn = t.minFilter ?? 1008;
+        if (
+          !t.isRenderTargetTexture &&
+          !t.isCubeTexture &&
+          !t.isData3DTexture &&
+          !t.isDataArrayTexture &&
+          !t.isDepthTexture &&
+          (t.generateMipmaps !== false || t.mipmaps?.length > 1) &&
+          (t.magFilter ?? 1006) === 1006 &&
+          (mn === 1008 || mn === 1007 || mn === 1005) &&
+          t.anisotropy !== eff
+        ) {
+          t.anisotropy = eff;
+          if (t.image !== null && t.image?.complete !== false) t.needsUpdate = true;
+        }
+      }
+    }
+  });
+  return eff;
+}
+
+/**
  * Resolves bleed-free PCF shadow filter parameters for a `shadow-maps` mode.
  * Never selects `VSMShadowMap` so distant overhead occluders (e.g. tall tree
  * canopies) cannot cause Chebyshev light bleeding through closed doors/walls.
@@ -1117,6 +1172,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private shadowIntensity = 0;
   private shadowSoftness = 1;
   private maxDpr = 2;
+  private textureAnisotropy = 8;
   private _clearColor: [number, number, number, number] = [0, 0, 0, 0];
   private selectedMeshNames = new Set<string>();
   private variantName: string | null = null;
@@ -1222,6 +1278,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.maxDpr =
       typeof opts.maxDpr === 'number' && opts.maxDpr > 0 ? opts.maxDpr : 2;
+    this.textureAnisotropy = opts.textureAnisotropy ?? 8;
     this.adaptiveExposureCfg = {
       min: opts.exposureMin,
       max: opts.exposureMax,
@@ -1337,6 +1394,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.backendReady = true;
       if (backendHandle.isAsync) {
         this.initDefaultEnvironment();
+        this.applyTextureAnisotropy();
         this.resize();
         this.invalidateShadowMap();
         this.requestRender();
@@ -1682,6 +1740,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.gltfRoot = root;
           this.applyModelTransform();
           this.modelRoot.add(root);
+          this.applyTextureAnisotropy(root);
           this.modelRoot.matrix.fromArray(this.modelRootMatrix);
           this.modelRoot.updateMatrixWorld(true);
 
@@ -2043,6 +2102,7 @@ export class ThreeJsView implements WebSceneRenderer {
           root.position.set(offset[0], offset[1], offset[2]);
         }
         this.backdropRoot.add(root);
+        this.applyTextureAnisotropy(root);
         root.updateMatrixWorld(true);
         const collected: unknown[] = [];
         root.traverse((obj) => {
@@ -6011,6 +6071,7 @@ export class ThreeJsView implements WebSceneRenderer {
       onUpdate: () => {
         if (this.destroyed) return;
         this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
+        this.applyTextureAnisotropy(this.modelRoot);
         this.planarMirrors?.invalidate();
         this.render();
         this.requestRender();
@@ -6299,6 +6360,7 @@ export class ThreeJsView implements WebSceneRenderer {
       root.scale.set(scale[0], scale[1], scale[2]);
       root.userData.boundsIgnore = background;
       this.modelRoot.add(root);
+      this.applyTextureAnisotropy(root);
       root.updateMatrixWorld(true);
 
       // tslint:disable-next-line:no-any
@@ -7567,6 +7629,19 @@ export class ThreeJsView implements WebSceneRenderer {
   public setMaxDpr(maxDpr: number): void {
     this.maxDpr = Math.max(0.25, Math.min(4, maxDpr));
     this.resize();
+  }
+
+  public setTextureAnisotropy(anisotropy: number): void {
+    this.textureAnisotropy = anisotropy;
+    this.applyTextureAnisotropy();
+    this.planarMirrors?.invalidate();
+    this.requestRender();
+  }
+
+  private applyTextureAnisotropy(root?: THREE.Object3D): void {
+    for (const r of root ? [root] : [this.modelRoot, this.backdropRoot]) {
+      applyTextureAnisotropyToRoot(r, this.textureAnisotropy, this.renderer);
+    }
   }
 
   public resetTurntableRotation(theta = 0): void {

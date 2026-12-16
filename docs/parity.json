@@ -686,6 +686,25 @@
       }
     },
     {
+      "id": "attr:texture-anisotropy",
+      "category": "attribute",
+      "name": "<three-live texture-anisotropy>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RenderQualityParityTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:time-of-day",
       "category": "attribute",
       "name": "<three-live time-of-day>",

@@ -23,6 +23,8 @@ import {
 export interface HydrateOptions {
   /** Automatically call `interactivity.start()` after hydration (default `true`). */
   readonly autoStartInteractivity?: boolean;
+  /** Maximum anisotropic texture filtering cap (1..16, default 8). */
+  readonly maxAnisotropy?: number;
   /** Optional custom texture decoder for embedded image bytes / data URIs. */
   readonly decodeTexture?: (
     source: {readonly uri?: string; readonly bytes?: Uint8Array; readonly mimeType?: string},
@@ -219,18 +221,36 @@ function applySampler(
   texture: any,
   // tslint:disable-next-line:no-any
   THREE: any,
+  maxAniso?: number,
 ): void {
-  const sampler =
-    typeof texDef.sampler === 'number' ? gltf?.samplers?.[texDef.sampler] : null;
-  if (sampler && THREE.RepeatWrapping !== undefined) {
-    const mapWrap = (w?: number) =>
-      w === 33071
+  const s =
+    typeof texDef?.sampler === 'number' ? gltf?.samplers?.[texDef.sampler] : null;
+  if (s && THREE.RepeatWrapping !== undefined) {
+    const w = (v?: number) =>
+      v === 33071
         ? THREE.ClampToEdgeWrapping
-        : w === 33648
+        : v === 33648
           ? THREE.MirroredRepeatWrapping
           : THREE.RepeatWrapping;
-    texture.wrapS = mapWrap(sampler.wrapS);
-    texture.wrapT = mapWrap(sampler.wrapT);
+    texture.wrapS = w(s.wrapS);
+    texture.wrapT = w(s.wrapT);
+  }
+  const mn = s?.minFilter ?? 9987;
+  const tm = texture.minFilter ?? 1008;
+  if (
+    !texture.isRenderTargetTexture &&
+    !texture.isCubeTexture &&
+    !texture.isData3DTexture &&
+    !texture.isDataArrayTexture &&
+    (texture.generateMipmaps !== false || texture.mipmaps?.length > 1) &&
+    (s?.magFilter ?? 9729) === 9729 &&
+    (mn === 9987 || mn === 9985 || mn === 9986) &&
+    (tm === 1008 || tm === 1007 || tm === 1005)
+  ) {
+    texture.anisotropy =
+      maxAniso! > 0 && Number.isFinite(maxAniso)
+        ? Math.round(Math.max(1, Math.min(16, maxAniso!)))
+        : 8;
   }
 }
 
@@ -272,7 +292,6 @@ function createTextureFromGltfImage(
     texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.generateMipmaps = true;
     texture.needsUpdate = true;
-    applySampler(gltf, texDef, texture, THREE);
     return texture;
   }
 
@@ -327,7 +346,6 @@ function createTextureFromGltfImage(
     texture.userData = {mimeType, byteLength: bytes?.byteLength ?? uri?.length ?? 0};
   }
 
-  applySampler(gltf, texDef, texture, THREE);
   return texture;
 }
 
@@ -370,6 +388,7 @@ export function hydrateGLBDataToThree(
         glbData.rawImages,
       );
       if (tex) {
+        applySampler(gltf, gltf?.textures?.[texInfo.index], tex, THREE, options?.maxAnisotropy);
         if (isColor && THREE.SRGBColorSpace && 'colorSpace' in tex) {
           tex.colorSpace = THREE.SRGBColorSpace;
         }

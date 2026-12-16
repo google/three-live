@@ -190,6 +190,17 @@
         if clamped != maxDpr { maxDpr = clamped }
       }
     }
+    /// Maximum sampler anisotropy cap (parity with `<three-live texture-anisotropy>`, default `8`, clamped `[1, 16]`).
+    public var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy {
+      didSet {
+        let clamped = RenderScalePolicy.clampTextureAnisotropy(textureAnisotropy)
+        if clamped != textureAnisotropy {
+          textureAnisotropy = clamped
+          return
+        }
+        session.setTextureAnisotropy(clamped)
+      }
+    }
     /// Called whenever a sensitive operation on this session is refused by capability policy.
     public var onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)?
 
@@ -232,6 +243,7 @@
     public init(session: XRLiveRuntimeSession, root: Entity) {
       self.session = session
       self.root = root
+      self.textureAnisotropy = session.textureAnisotropy
       self.daylightController.setSceneMoods(session.sceneMoods)
       session.delegate = collector
       bindEntities()

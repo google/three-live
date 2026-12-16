@@ -119,4 +119,57 @@ object RenderScalePolicy {
       "pcss" -> 3.5f
       else -> 2f
     }
+
+  /** Default anisotropic texture filtering cap (parity with `<three-live texture-anisotropy="8">`). */
+  const val DEFAULT_TEXTURE_ANISOTROPY: Int = 8
+  /** Minimum anisotropic texture filtering cap (`1` disables anisotropic filtering). */
+  const val MIN_TEXTURE_ANISOTROPY: Int = 1
+  /** Maximum anisotropic texture filtering cap across platforms. */
+  const val MAX_TEXTURE_ANISOTROPY: Int = 16
+
+  /** Clamps a requested `texture-anisotropy` integer to `[1, 16]`, falling back to `8` for `<= 0`. */
+  @JvmStatic
+  fun clampTextureAnisotropy(raw: Int): Int {
+    if (raw <= 0) return DEFAULT_TEXTURE_ANISOTROPY
+    return raw.coerceIn(MIN_TEXTURE_ANISOTROPY, MAX_TEXTURE_ANISOTROPY)
+  }
+
+  /** Clamps a floating-point `texture-anisotropy` to `[1, 16]`, defaulting to `8` for non-finite/`<= 0`. */
+  @JvmStatic
+  fun clampTextureAnisotropy(raw: Double): Int {
+    if (!raw.isFinite() || raw <= 0.0) return DEFAULT_TEXTURE_ANISOTROPY
+    val clamped = raw.coerceIn(MIN_TEXTURE_ANISOTROPY.toDouble(), MAX_TEXTURE_ANISOTROPY.toDouble())
+    return Math.round(clamped).toInt()
+  }
+
+  /** Effective sampler anisotropy capped by [deviceMax] (clamped to `[1, 16]`). */
+  @JvmStatic
+  @JvmOverloads
+  fun effectiveTextureAnisotropy(
+    requested: Int = DEFAULT_TEXTURE_ANISOTROPY,
+    deviceMax: Int = MAX_TEXTURE_ANISOTROPY,
+  ): Int {
+    val cap = deviceMax.coerceIn(MIN_TEXTURE_ANISOTROPY, MAX_TEXTURE_ANISOTROPY)
+    return min(clampTextureAnisotropy(requested), cap)
+  }
+
+  /** True when glTF 2.0 sampler filter codes are mipmapped linear (anisotropy-eligible). */
+  @JvmStatic
+  fun isAnisotropyEligibleSampler(minFilter: Int, magFilter: Int): Boolean =
+    magFilter == 9729 && (minFilter == 9985 || minFilter == 9986 || minFilter == 9987)
+
+  /** Resolves Filament `TextureSampler.anisotropy` (`1f` when ineligible, else effective `[1f, 16f]`). */
+  @JvmStatic
+  @JvmOverloads
+  fun filamentAnisotropy(
+    requested: Int,
+    minFilter: Int,
+    magFilter: Int,
+    deviceMax: Int = MAX_TEXTURE_ANISOTROPY,
+  ): Float =
+    if (isAnisotropyEligibleSampler(minFilter, magFilter)) {
+      effectiveTextureAnisotropy(requested, deviceMax).toFloat()
+    } else {
+      1f
+    }
 }

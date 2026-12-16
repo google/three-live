@@ -47,10 +47,23 @@ data class SamplerState(
   val scaleV: Double = 1.0,
   val offsetU: Double = 0.0,
   val offsetV: Double = 0.0,
+  val maxAnisotropy: Int = RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY,
 ) {
   /** True when any `KHR_texture_transform` field differs from glTF identity. */
   val hasTextureTransform: Boolean
     get() = rotation != 0.0 || scaleU != 1.0 || scaleV != 1.0 || offsetU != 0.0 || offsetV != 0.0
+
+  /** Returns a copy with [maxAnisotropy] clamped to `[1, 16]` (ignores `<= 0`). */
+  fun withMaxAnisotropy(value: Int): SamplerState =
+    if (value > 0) copy(maxAnisotropy = RenderScalePolicy.clampTextureAnisotropy(value)) else this
+
+  /** Effective anisotropy (`1` for nearest / non-mipmapped samplers, else clamped to `[1, deviceMax]`). */
+  fun effectiveAnisotropy(deviceMax: Int = RenderScalePolicy.MAX_TEXTURE_ANISOTROPY): Int =
+    if (RenderScalePolicy.isAnisotropyEligibleSampler(minFilter, magFilter)) {
+      RenderScalePolicy.effectiveTextureAnisotropy(maxAnisotropy, deviceMax)
+    } else {
+      1
+    }
 
   fun withMinFilter(filter: Int): SamplerState =
     if (filter in VALID_MIN_FILTERS) copy(minFilter = filter) else this
