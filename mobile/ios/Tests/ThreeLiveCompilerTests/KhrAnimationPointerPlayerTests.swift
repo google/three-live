@@ -57,6 +57,7 @@ final class KhrAnimationPointerPlayerTests: XCTestCase {
         emissive: 0xff8000,
         emissiveIntensity: 0.0,
         roughness: 0.2,
+        transparent: true,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = 'MorphGlowBox';

@@ -70,10 +70,21 @@ public final class KhrAnimationPointerPlayer {
     }
   }
 
+  /// A pointer clip. `duration` spans ALL channels of the source glTF animation (TRS / weights
+  /// included) so pointer tracks hold their last value until the whole clip ends. `animIndex` is
+  /// the source index in `gltf.animations` (`-1` when unknown).
   public struct Clip: Sendable {
     public let name: String
     public let duration: Double
     public let channels: [Channel]
+    public let animIndex: Int
+
+    public init(name: String, duration: Double, channels: [Channel], animIndex: Int = -1) {
+      self.name = name
+      self.duration = duration
+      self.channels = channels
+      self.animIndex = animIndex
+    }
   }
 
   public struct Sink {
@@ -112,13 +123,30 @@ public final class KhrAnimationPointerPlayer {
     self.warnings = warnings
   }
 
+  /// glTF animation index applied when no clip name / index is given (the clip the host
+  /// autoplays). `nil` falls back to the first parsed pointer clip.
+  public var defaultAnimIndex: Int? = nil
+
+  private func clip(forAnimIndex ai: Int) -> Clip? {
+    for (i, c) in clips.enumerated() where (c.animIndex >= 0 ? c.animIndex : i) == ai {
+      return c
+    }
+    return nil
+  }
+
+  /// Resolves the pointer clip for a glTF animation `index` or `name`. Returns `nil` (apply
+  /// nothing) when that animation has no pointer channels instead of falling back to another
+  /// animation's tracks.
   public func clip(named name: String? = nil, index: Int? = nil) -> Clip? {
     guard !clips.isEmpty else { return nil }
-    if let i = index, i >= 0, i < clips.count { return clips[i] }
-    if let n = name, !n.isEmpty, let found = clips.first(where: { $0.name == n }) {
-      return found
+    if let i = index { return clip(forAnimIndex: i) }
+    if let n = name, !n.isEmpty {
+      if let found = clips.first(where: { $0.name == n }) { return found }
+      if let i = Int(n), i >= 0 { return clip(forAnimIndex: i) }
+      return nil
     }
-    return clips[0]
+    if let d = defaultAnimIndex { return clip(forAnimIndex: d) }
+    return clips.first
   }
 
   /// Evaluates the active clip at `timeSec` and delivers updates to `sink`.
@@ -248,7 +276,9 @@ public final class KhrAnimationPointerPlayer {
   }
 
   /// Parses `KHR_animation_pointer` and morph `weights` channels from a binary `.glb` buffer.
-  public static func fromGLB(_ glb: Data) -> KhrAnimationPointerPlayer? {
+  /// When `skipSuperseded` is `true`, clips marked `extras.supersededByInteractivity` are dropped
+  /// if the file carries a (loadable) `event/onTick` graph; pass the live session state.
+  public static func fromGLB(_ glb: Data, skipSuperseded: Bool = true) -> KhrAnimationPointerPlayer? {
     guard glb.count >= 20 else { return nil }
     guard readU32LE(glb, at: 0) == glbMagic, readU32LE(glb, at: 4) == 2 else { return nil }
     let totalLen = Int(readU32LE(glb, at: 8))
@@ -273,7 +303,7 @@ public final class KhrAnimationPointerPlayer {
       let bd = binData,
       let root = (try? JSONSerialization.jsonObject(with: jd)) as? [String: Any]
     else { return nil }
-    return fromGLTF(root: root, bin: bd)
+    return fromGLTF(root: root, bin: bd, skipSuperseded: skipSuperseded)
   }
 
   private static func hasOnTickInteractivity(root: [String: Any]) -> Bool {
@@ -282,12 +312,16 @@ public final class KhrAnimationPointerPlayer {
     else { return false }
     let graph: [String: Any]?
     if let graphs = inter["graphs"] as? [Any] {
-      let gi = intVal(inter["graph"]) ?? 0
+      let rawGi = inter["graph"]
+      let gi = (rawGi == nil || rawGi is NSNull) ? 0 : (intVal(rawGi) ?? -1)
       graph = (gi >= 0 && gi < graphs.count) ? (graphs[gi] as? [String: Any]) : nil
     } else {
       graph = inter
     }
     guard let g = graph, let nodes = g["nodes"] as? [Any] else { return false }
+    // A graph the session rejects never runs, so it cannot supersede fallback clips.
+    if nodes.count > XRLiveRuntimeSession.maxGraphNodes { return false }
+    if ((g["variables"] as? [Any])?.count ?? 0) > XRLiveRuntimeSession.maxVariables { return false }
     let decls = (g["declarations"] as? [Any]) ?? []
     for rawNode in nodes {
       guard let n = rawNode as? [String: Any] else { continue }
@@ -307,12 +341,14 @@ public final class KhrAnimationPointerPlayer {
   }
 
   /// Parses `KHR_animation_pointer` and morph `weights` channels from a parsed glTF JSON root + BIN data.
-  public static func fromGLTF(root: [String: Any], bin: Data) -> KhrAnimationPointerPlayer? {
+  public static func fromGLTF(
+    root: [String: Any], bin: Data, skipSuperseded: Bool = true
+  ) -> KhrAnimationPointerPlayer? {
     guard let anims = root["animations"] as? [Any], !anims.isEmpty,
       let accessors = root["accessors"] as? [Any],
       let bufferViews = root["bufferViews"] as? [Any]
     else { return nil }
-    let hasOnTick = hasOnTickInteractivity(root: root)
+    let hasOnTick = skipSuperseded && hasOnTickInteractivity(root: root)
     let nodes = (root["nodes"] as? [Any]) ?? []
     let meshes = (root["meshes"] as? [Any]) ?? []
 
@@ -332,7 +368,6 @@ public final class KhrAnimationPointerPlayer {
       var channels: [Channel] = []
       var duration = 0.0
       for rawCh in rawChannels {
-        if totalChannels >= maxChannels { break }
         guard let ch = rawCh as? [String: Any],
           let sampIdx = intVal(ch["sampler"]), sampIdx >= 0, sampIdx < rawSamplers.count,
           let samp = rawSamplers[sampIdx] as? [String: Any],
@@ -341,6 +376,10 @@ public final class KhrAnimationPointerPlayer {
           let target = ch["target"] as? [String: Any],
           let path = target["path"] as? String
         else { continue }
+        // Every channel (TRS included) extends the clip so pointer tracks don't wrap early.
+        let endT = samplerEndTime(accessors, bufferViews, bin, inIdx)
+        if endT > duration { duration = endT }
+        if totalChannels >= maxChannels { continue }
 
         let kind: ChannelKind
         let targetIndex: Int
@@ -440,11 +479,29 @@ public final class KhrAnimationPointerPlayer {
         totalChannels += 1
       }
       if !channels.isEmpty {
-        let name = (anim["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Animation_\(ai)"
-        clips.append(Clip(name: name, duration: duration, channels: channels))
+        // Matches session / GLTFLoader default clip naming (`animation_<index>`).
+        let name = (anim["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "animation_\(ai)"
+        clips.append(Clip(name: name, duration: duration, channels: channels, animIndex: ai))
       }
     }
     return clips.isEmpty ? nil : KhrAnimationPointerPlayer(clips: clips, warnings: warnings)
+  }
+
+  /// End time of a sampler input accessor (`max[0]`, else its last keyframe).
+  private static func samplerEndTime(
+    _ accessors: [Any], _ bufferViews: [Any], _ bin: Data, _ inIdx: Int
+  ) -> Double {
+    guard inIdx >= 0, inIdx < accessors.count, let acc = accessors[inIdx] as? [String: Any]
+    else { return 0 }
+    if let mx = (acc["max"] as? [Any])?.first.flatMap({ XRJSON.number($0) }), mx.isFinite {
+      return max(0, mx)
+    }
+    guard
+      let times = readFloatAccessor(
+        accessors, bufferViews, bin, inIdx, expectedComps: 1, maxElements: maxKeyframes),
+      let last = times.last, last.isFinite
+    else { return 0 }
+    return max(0, Double(last))
   }
 
   private static func isMonotonic(_ times: [Float]) -> Bool {

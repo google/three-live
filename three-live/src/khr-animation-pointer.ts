@@ -43,8 +43,15 @@ export interface KhrPointerChannel {
 
 export interface KhrPointerClip {
   readonly name: string;
+  /**
+   * Full glTF animation duration: max input time over ALL channels of the
+   * animation (TRS / weights included), so pointer tracks hold their final
+   * value until the whole clip ends instead of wrapping early.
+   */
   readonly duration: number;
   readonly channels: readonly KhrPointerChannel[];
+  /** Index of the source animation in `gltf.animations` (defaults to the clip's array index). */
+  readonly animIndex?: number;
 }
 
 export interface KhrPointerTargets {
@@ -64,6 +71,9 @@ const COMP_COUNTS: Record<string, number> = {
 };
 
 const MAX_POINTER_CHANNELS = 512;
+/** Keep in sync with `MAX_GRAPH_NODES` / `MAX_VARIABLES` in `plugins/interactivity.ts`. */
+export const INTERACTIVITY_MAX_GRAPH_NODES = 1024;
+export const INTERACTIVITY_MAX_VARIABLES = 256;
 const MAX_POINTER_KEYFRAMES = 16384;
 
 function parsePointerTarget(
@@ -175,6 +185,23 @@ function readFloatAccessor(
   return out;
 }
 
+/** End time of an animation sampler input (accessor `max[0]`, else the last keyframe). */
+function samplerEndTime(
+  // tslint:disable-next-line:no-any
+  gltf: any,
+  bin: Uint8Array,
+  // tslint:disable-next-line:no-any
+  samp: any,
+): number {
+  if (!samp || typeof samp.input !== 'number') return 0;
+  const acc = gltf?.accessors?.[samp.input];
+  const mx = Array.isArray(acc?.max) ? Number(acc.max[0]) : NaN;
+  if (Number.isFinite(mx)) return Math.max(0, mx);
+  const times = readFloatAccessor(gltf, bin, samp.input, 1, MAX_POINTER_KEYFRAMES);
+  const last = times && times.length > 0 ? times[times.length - 1]! : 0;
+  return Number.isFinite(last) ? Math.max(0, last) : 0;
+}
+
 function isMonotonicTimes(times: Float32Array): boolean {
   let prev = -Infinity;
   for (let i = 0; i < times.length; i++) {
@@ -196,6 +223,12 @@ export function gltfHasOnTickInteractivity(gltf: any): boolean {
   if (!ext || typeof ext !== 'object') return false;
   const graph = Array.isArray(ext.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
   if (!graph || !Array.isArray(graph.nodes)) return false;
+  // A graph the runtime VM rejects never runs, so it must not suppress the
+  // portable fallback clips (mirrors `InteractivityVM` / native session limits).
+  if (graph.nodes.length > INTERACTIVITY_MAX_GRAPH_NODES) return false;
+  if (Array.isArray(graph.variables) && graph.variables.length > INTERACTIVITY_MAX_VARIABLES) {
+    return false;
+  }
   const decls = Array.isArray(graph.declarations) ? graph.declarations : [];
   for (const n of graph.nodes) {
     if (!n || typeof n !== 'object') continue;
@@ -246,8 +279,13 @@ export function parseKhrAnimationPointerClips(
     const channels: KhrPointerChannel[] = [];
     let duration = 0;
     for (const ch of anim.channels) {
-      if (totalChannels >= MAX_POINTER_CHANNELS) break;
-      if (ch?.target?.path !== 'pointer') continue;
+      if (ch?.target?.path !== 'pointer') {
+        // Non-pointer (TRS / weights) channels still extend the clip duration.
+        const end = samplerEndTime(gltf, bin, anim.samplers[ch?.sampler]);
+        if (end > duration) duration = end;
+        continue;
+      }
+      if (totalChannels >= MAX_POINTER_CHANNELS) continue;
       const pointer = ch?.target?.extensions?.KHR_animation_pointer?.pointer;
       if (typeof pointer !== 'string') continue;
       const parsed = parsePointerTarget(pointer);
@@ -288,9 +326,11 @@ export function parseKhrAnimationPointerClips(
     }
     if (channels.length > 0) {
       clips.push({
-        name: typeof anim.name === 'string' && anim.name ? anim.name : `Animation_${ai}`,
+        // Matches three.js GLTFLoader default clip naming (`animation_${index}`).
+        name: typeof anim.name === 'string' && anim.name ? anim.name : `animation_${ai}`,
         duration,
         channels,
+        animIndex: ai,
       });
     }
   }
@@ -371,19 +411,56 @@ export class KhrAnimationPointerPlayer {
   private readonly targets: KhrPointerTargets;
   private readonly scratch = new Float32Array(4);
 
-  constructor(clips: readonly KhrPointerClip[], targets: KhrPointerTargets) {
+  private defaultAnimIndex: number | null;
+
+  /**
+   * @param defaultAnimIndex glTF animation index played when no clip is named
+   *     (the clip the mixer would autoplay). When omitted, the first parsed
+   *     pointer clip is used.
+   */
+  constructor(
+    clips: readonly KhrPointerClip[],
+    targets: KhrPointerTargets,
+    defaultAnimIndex?: number | null,
+  ) {
     this.clips = clips;
     this.targets = targets;
+    this.defaultAnimIndex =
+      typeof defaultAnimIndex === 'number' && Number.isInteger(defaultAnimIndex)
+        ? defaultAnimIndex
+        : null;
   }
 
+  /** Updates the glTF animation index used when no clip is named (e.g. late interactivity). */
+  public setDefaultAnimIndex(ai: number | null): void {
+    this.defaultAnimIndex = typeof ai === 'number' && Number.isInteger(ai) ? ai : null;
+  }
+
+  private clipForAnimIndex(ai: number): KhrPointerClip | null {
+    for (let i = 0; i < this.clips.length; i++) {
+      const c = this.clips[i]!;
+      if ((c.animIndex ?? i) === ai) return c;
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the pointer clip for a glTF animation index or name. Returns
+   * `null` (apply nothing) when the requested animation has no pointer
+   * channels, rather than falling back to another animation's tracks.
+   */
   public getClip(nameOrIndex?: string | number | null): KhrPointerClip | null {
     if (this.clips.length === 0) return null;
     if (typeof nameOrIndex === 'number') {
-      return this.clips[nameOrIndex] ?? this.clips[0] ?? null;
+      return Number.isInteger(nameOrIndex) ? this.clipForAnimIndex(nameOrIndex) : null;
     }
     if (typeof nameOrIndex === 'string' && nameOrIndex) {
-      return this.clips.find((c) => c.name === nameOrIndex) ?? this.clips[0] ?? null;
+      const byName = this.clips.find((c) => c.name === nameOrIndex);
+      if (byName) return byName;
+      const idx = Number(nameOrIndex);
+      return Number.isInteger(idx) && idx >= 0 ? this.clipForAnimIndex(idx) : null;
     }
+    if (this.defaultAnimIndex !== null) return this.clipForAnimIndex(this.defaultAnimIndex);
     return this.clips[0] ?? null;
   }
 
@@ -422,11 +499,10 @@ export class KhrAnimationPointerPlayer {
           const a = Math.max(0, Math.min(1, buf[3]!));
           forEachTarget(this.targets.materials[ch.index], (mat) => {
             mat.color?.setRGB?.(buf[0]!, buf[1]!, buf[2]!);
+            // glTF `alphaMode` (mirrored by GLTFLoader into `transparent` /
+            // `alphaTest`) decides blending: OPAQUE ignores alpha, BLEND keeps
+            // texture alpha. Never toggle `transparent` from the factor.
             if (typeof mat.opacity === 'number') mat.opacity = a;
-            if (a < 0.999 && !mat.transparent) {
-              mat.transparent = true;
-              mat.needsUpdate = true;
-            }
             changed = true;
           });
           break;
