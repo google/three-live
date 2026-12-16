@@ -406,4 +406,184 @@ final class DaylightControllerTests: XCTestCase {
       dayOfYear: 80, unitDir: SIMD3<Double>(0, 0.17, 0.98))
     XCTAssertEqual(customPos.dayOfYear, 80)
   }
+
+  func testP7bRicherMoodsGoldenParityAndZeroDrift() {
+    let gltf: [String: Any] = [
+      "asset": [
+        "version": "2.0",
+        "extras": [
+          "xr": [
+            "moods": [
+              "day": ["timeOfDay": 12.0] as [String: Any],
+              "dusk": [
+                "time_of_day": 18.4,
+                "lamp_intensity_scale": 0.0,
+                "light_decay": 1.6,
+                "role_overrides": [
+                  "  Pendant ": ["intensity_scale": 2.0, "color": "#ffd0a0", "decay": 1.4],
+                  "Sconce": ["intensity": 1.75, "intensity_scale": 9.0, "decay": 1.2],
+                  "interior-lamp": ["intensityScale": 0.5],
+                ],
+                "bloom": ["strength": 0.9, "threshold": 0.6],
+                "sky": [
+                  "mode": "twilight", "clouds": 0.6, "ibl_neutrality": 0.4, "ibl_ground_lift": 0.15,
+                ],
+                "fog": ["color": "#222038", "far": 1800.0],
+              ] as [String: Any],
+              "clean": [
+                "timeOfDay": 14.0,
+                "bloom": NSNull(),
+                "fog": NSNull(),
+              ] as [String: Any],
+              "fog_none": [
+                "timeOfDay": 14.0,
+                "bloom": false,
+                "fog": ["type": "none"],
+              ] as [String: Any],
+            ] as [String: Any]
+          ]
+        ],
+      ],
+      "scene": 0,
+      "scenes": [[
+        "nodes": [0],
+        "extras": [
+          "xr": [
+            "bloom": ["strength": 0.4, "threshold": 0.85, "radius": 0.4],
+            "sky": [
+              "mode": "atmospheric", "clouds": 0.1, "iblNeutrality": 0.8, "iblGroundLift": 0.05,
+            ],
+            "fog": [
+              "type": "linear", "color": "#dbe8f2", "near": 25.0, "far": 200.0,
+              "autoMatchHorizon": true,
+            ],
+          ]
+        ],
+      ]],
+      "extensions": [
+        "KHR_lights_punctual": [
+          "lights": [[
+            "name": "PendantB",
+            "type": "point",
+            "color": [0.8, 0.85, 0.9],
+            "intensity": 1.5,
+            "extras": [
+              "decay": 2.0,
+              "xr": [
+                "role": "pendant",
+                "moods": [
+                  "DAY": ["intensity": 0.0],
+                  "Dusk": ["intensity": 2.4, "color": "#ffca8a", "decay": 1.3],
+                ],
+              ],
+            ],
+          ]]
+        ]
+      ],
+      "nodes": [[
+        "name": "PendantB",
+        "extensions": ["KHR_lights_punctual": ["light": 0]],
+      ]],
+    ]
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertEqual(session.punctualLights.count, 1)
+    let pl = session.punctualLights[0]
+    XCTAssertEqual(pl.role, "pendant")
+    XCTAssertEqual(pl.decay ?? -1, 2.0, accuracy: 1e-5)
+    XCTAssertEqual(pl.moodOverrides["day"]?.intensity ?? -1, 0.0, accuracy: 1e-5)
+    XCTAssertEqual(pl.moodOverrides["dusk"]?.intensity ?? -1, 2.4, accuracy: 1e-5)
+
+    let ctrl = DaylightController()
+    ctrl.setSceneMoods(session.sceneMoods)
+    ctrl.setSkyOptions(session.sceneSky)
+    ctrl.setFogOptions(session.fog)
+
+    let baseBloom = session.sceneBloom
+    let baseLight = XRLightBaseline(intensity: pl.intensity, color: pl.color, decay: pl.decay)
+    let warmRole = DaylightController.parseMoodColor("#ffd0a0")!
+    let warmLight = DaylightController.parseMoodColor("#ffca8a")!
+
+    // -> dusk: precedence check (per-light > roleOverrides > global)
+    ctrl.setMood("dusk")
+    let rRole = ctrl.resolveLight(baseline: baseLight, role: "PENDANT", perLightMoods: nil)
+    XCTAssertEqual(rRole.intensity, 3.0, accuracy: 1e-4)
+    XCTAssertEqual(rRole.color.x, warmRole.x, accuracy: 1e-4)
+    XCTAssertEqual(rRole.decay ?? -1, 1.4, accuracy: 1e-4)
+
+    let rAbs = ctrl.resolveLight(baseline: baseLight, role: "sconce", perLightMoods: nil)
+    XCTAssertEqual(rAbs.intensity, 1.75, accuracy: 1e-4)
+    XCTAssertEqual(rAbs.decay ?? -1, 1.2, accuracy: 1e-4)
+
+    let rPer = ctrl.resolveLight(
+      baseline: baseLight, role: pl.role, perLightMoods: pl.moodOverrides)
+    XCTAssertEqual(rPer.intensity, 2.4, accuracy: 1e-4)
+    XCTAssertEqual(rPer.color.x, warmLight.x, accuracy: 1e-4)
+    XCTAssertEqual(rPer.decay ?? -1, 1.3, accuracy: 1e-4)
+
+    let duskFog = ctrl.effectiveFogOptions()
+    XCTAssertEqual(duskFog?.color, "#222038")
+    XCTAssertEqual(duskFog?.near ?? -1, 25.0, accuracy: 1e-4)
+    XCTAssertEqual(duskFog?.far ?? -1, 1800.0, accuracy: 1e-4)
+    XCTAssertEqual(duskFog?.autoMatchHorizon, false)
+    XCTAssertEqual(ctrl.effectiveSkyOptions()?.mode, .twilight)
+    XCTAssertEqual(ctrl.effectiveSkyOptions()?.clouds ?? -1, 0.6, accuracy: 1e-4)
+    let duskBloom = ctrl.effectiveBloomOptions(baseline: baseBloom)
+    XCTAssertEqual(duskBloom?.strength ?? -1, 0.9, accuracy: 1e-4)
+    XCTAssertEqual(duskBloom?.threshold ?? -1, 0.6, accuracy: 1e-4)
+    XCTAssertEqual(duskBloom?.radius ?? -1, 0.4, accuracy: 1e-4)
+
+    // -> clean / fogNone: explicit null suppression
+    ctrl.setMood("clean")
+    XCTAssertNil(ctrl.effectiveFogOptions())
+    XCTAssertNil(ctrl.effectiveBloomOptions(baseline: baseBloom))
+    ctrl.setMood("fog-none")
+    XCTAssertNil(ctrl.effectiveFogOptions())
+    XCTAssertNil(ctrl.effectiveBloomOptions(baseline: baseBloom))
+
+    // -> day -> nil: exact zero-drift baseline restoration
+    ctrl.setMood("day")
+    let rDay = ctrl.resolveLight(
+      baseline: baseLight, role: pl.role, perLightMoods: pl.moodOverrides)
+    XCTAssertEqual(rDay.intensity, 0.0)
+    XCTAssertEqual(rDay.color, baseLight.color)
+    XCTAssertEqual(rDay.decay, baseLight.decay)
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.far ?? -1, 200.0, accuracy: 1e-4)
+    XCTAssertEqual(ctrl.effectiveSkyOptions()?.mode, .atmospheric)
+    XCTAssertEqual(ctrl.effectiveBloomOptions(baseline: baseBloom)?.strength ?? -1, 0.4, accuracy: 1e-4)
+
+    ctrl.setMood(nil as String?)
+    let rOff = ctrl.resolveLight(
+      baseline: baseLight, role: pl.role, perLightMoods: pl.moodOverrides)
+    XCTAssertEqual(rOff.intensity, baseLight.intensity)
+    XCTAssertEqual(rOff.color, baseLight.color)
+    XCTAssertEqual(rOff.decay, baseLight.decay)
+    XCTAssertEqual(ctrl.effectiveFogOptions(), session.fog)
+    XCTAssertEqual(ctrl.effectiveSkyOptions(), session.sceneSky)
+    XCTAssertEqual(ctrl.effectiveBloomOptions(baseline: baseBloom)?.strength ?? -1, 0.4, accuracy: 1e-4)
+
+    // Audit regressions: P1-2 catalog key vs custom display name, P2 disabled baseline bloom & fog type:null
+    let namedCatalog = DaylightController.parseMoodCatalog([
+      "dusk": ["name": "Warm Evening", "timeOfDay": 18.4, "lampIntensityScale": 0.0, "lightDecay": 1.1]
+    ])
+    ctrl.setSceneMoods(namedCatalog)
+    ctrl.setMood("dusk")
+    let rCat = ctrl.resolveLight(
+      baseline: baseLight, role: nil,
+      perLightMoods: DaylightController.parseLightMoodOverrides([
+        "dusk": ["intensity": 2.2], "warm-evening": ["intensity": 4.4],
+      ]))
+    XCTAssertEqual(rCat.intensity, 2.2, accuracy: 1e-4)
+    let rDisp = ctrl.resolveLight(
+      baseline: baseLight, role: nil,
+      perLightMoods: DaylightController.parseLightMoodOverrides(["warm-evening": ["intensity": 3.3]]))
+    XCTAssertEqual(rDisp.intensity, 3.3, accuracy: 1e-4)
+    let rSun = ctrl.resolveLight(baseline: baseLight, role: "sun", perLightMoods: nil)
+    XCTAssertEqual(rSun.decay ?? -1, 2.0, accuracy: 1e-4)
+    let disBloom = DaylightController.resolveMoodBloom(
+      XRLiveBloom(enabled: false, strength: 2.5, threshold: 0.2, radius: 1.5),
+      hasOverride: true, override: XRMoodBloomOverride(enabled: true))
+    XCTAssertEqual(disBloom?.strength ?? -1, 0.35, accuracy: 1e-4)
+    XCTAssertFalse(DaylightController.parseMoodFogOverride(["type": NSNull(), "far": 100.0]).hasOverride)
+  }
 }

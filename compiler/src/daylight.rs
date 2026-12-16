@@ -16,10 +16,12 @@
 //! `emissiveRole` / `lighting` lamp switching mirroring `three-live/src/daylight.ts`,
 //! `DaylightController.swift`, and `DaylightController.kt`.
 
-pub use crate::scene::{FogConfig, SkyConfig as SkyOptions, SolarConfig as SolarOptions};
+pub use crate::scene::{
+    BloomConfig, FogConfig, MoodLightOverride, SkyConfig as SkyOptions, SolarConfig as SolarOptions,
+};
 use crate::scene::{Light3D, SceneGraph};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Evaluated NOAA/Spencer (1971) geographic solar ephemeris position.
 /// Mirrored identically in `three-live/src/daylight.ts`, `DaylightController.swift`,
@@ -513,9 +515,55 @@ pub struct LightingTraitOptions {
     pub target_mesh: Option<String>,
 }
 
+/// Per-mood post-processing bloom override (`mood.bloom`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoodBloomOverride {
+    pub enabled: Option<bool>,
+    pub strength: Option<f32>,
+    pub threshold: Option<f32>,
+    pub radius: Option<f32>,
+}
+
+/// Partial procedural sky override layered over baseline sky (`mood.sky`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkyOverride {
+    pub mode: Option<String>,
+    pub clouds: Option<f32>,
+    pub ibl_neutrality: Option<f32>,
+    pub ibl_ground_lift: Option<f32>,
+}
+
+/// Partial distance fog override layered over baseline fog (`mood.fog`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FogOverride {
+    pub fog_type: Option<String>,
+    pub color: Option<String>,
+    pub near: Option<f32>,
+    pub far: Option<f32>,
+    pub density: Option<f32>,
+    pub auto_match_horizon: Option<bool>,
+}
+
+/// Immutable baseline snapshot for a punctual light prior to mood modulation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightBaseline {
+    pub intensity: f32,
+    pub color: [f32; 3],
+    pub decay: Option<f32>,
+}
+
+/// Resolved effective punctual light properties for an active mood.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedLightState {
+    pub intensity: f32,
+    pub color: [f32; 3],
+    pub decay: Option<f32>,
+}
+
 /// Declarative lighting mood preset overriding physical time-of-day defaults
 /// (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
-/// toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
+/// toggle, glass reflection attenuation, lamp/emissive scaling, exposure,
+/// per-role light overrides, and layered bloom/sky/fog overrides).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MoodPreset {
     pub name: Option<String>,
@@ -537,6 +585,14 @@ pub struct MoodPreset {
     pub emissive_scale: Option<f32>,
     pub glass_env_attenuation: Option<f32>,
     pub exposure: Option<f32>,
+    /// Per-role punctual light overrides (`roleOverrides` / `role_overrides`, lowercase keys).
+    pub role_overrides: BTreeMap<String, MoodLightOverride>,
+    /// `None` = inherit baseline; `Some(None)` = explicit `null` disable; `Some(Some(ov))` = merge.
+    pub bloom: Option<Option<MoodBloomOverride>>,
+    /// Partial procedural sky override merged onto baseline sky.
+    pub sky: Option<SkyOverride>,
+    /// `None` = inherit baseline; `Some(None)` = explicit `null` suppress; `Some(Some(ov))` = merge.
+    pub fog: Option<Option<FogOverride>>,
 }
 
 /// Evaluated physical solar & sky state for a given hour, compass azimuth, and optional mood preset.
@@ -650,10 +706,14 @@ pub fn parse_lighting_from_xr(xr: &Value) -> Option<LightingTraitOptions> {
     if let Some(nested) = obj.get("lighting").and_then(Value::as_object) {
         return Some(parse_lighting_obj(nested, "interior-lamp", true));
     }
-    let role =
-        obj.get("lightRole").and_then(Value::as_str).and_then(normalize_lighting_role).or_else(
-            || obj.get("emissiveRole").and_then(Value::as_str).and_then(normalize_lighting_role),
-        )?;
+    let role = obj
+        .get("lightRole")
+        .and_then(Value::as_str)
+        .and_then(normalize_lighting_role)
+        .or_else(|| {
+            obj.get("emissiveRole").and_then(Value::as_str).and_then(normalize_lighting_role)
+        })
+        .or_else(|| obj.get("role").and_then(Value::as_str).and_then(normalize_lighting_role))?;
     Some(parse_lighting_obj(obj, role, false))
 }
 
@@ -722,10 +782,18 @@ pub fn parse_mood_color(val: &Value) -> Option<[f32; 3]> {
     None
 }
 
+fn is_forbidden_key(k: &str) -> bool {
+    matches!(k, "__proto__" | "constructor" | "prototype")
+}
+
 fn normalize_mood_key(raw: &str) -> String {
+    let trimmed_low = raw.trim().to_ascii_lowercase();
+    if is_forbidden_key(&trimmed_low) {
+        return String::new();
+    }
     let mut out = String::new();
     let mut prev_dash = false;
-    for ch in raw.trim().to_ascii_lowercase().chars() {
+    for ch in trimmed_low.chars() {
         if ch.is_ascii_whitespace() || ch == '_' || ch == '-' {
             if !prev_dash && !out.is_empty() {
                 out.push('-');
@@ -739,7 +807,512 @@ fn normalize_mood_key(raw: &str) -> String {
     if out.ends_with('-') {
         out.pop();
     }
+    let capped: String = out.chars().take(64).collect();
+    if is_forbidden_key(&capped) {
+        String::new()
+    } else {
+        capped
+    }
+}
+
+fn normalize_role_key(raw: &str) -> String {
+    let k: String = raw.trim().to_ascii_lowercase().chars().take(64).collect();
+    if k.is_empty() || is_forbidden_key(&k) {
+        String::new()
+    } else {
+        k
+    }
+}
+
+fn non_neg_f32(val: Option<&Value>, hi: f64) -> Option<f32> {
+    let v = val?.as_f64()?;
+    if !v.is_finite() || v < 0.0 {
+        return None;
+    }
+    Some(v.min(hi) as f32)
+}
+
+fn non_null<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| obj.get(*k).filter(|v| !v.is_null()))
+}
+
+/// Parses a single `MoodLightOverride` (rejecting negative/non-finite numbers).
+pub fn parse_mood_light_override(val: &Value) -> Option<MoodLightOverride> {
+    let obj = val.as_object()?;
+    let intensity = non_neg_f32(obj.get("intensity"), 1e6);
+    let intensity_scale = non_neg_f32(non_null(obj, &["intensityScale", "intensity_scale"]), 100.0);
+    let color = obj.get("color").and_then(parse_mood_color);
+    let decay = non_neg_f32(obj.get("decay"), 4.0);
+    if intensity.is_none() && intensity_scale.is_none() && color.is_none() && decay.is_none() {
+        return None;
+    }
+    Some(MoodLightOverride { intensity, intensity_scale, color, decay })
+}
+
+/// Parses `mood.roleOverrides` / `role_overrides` (capped at 64 lowercase keys).
+pub fn parse_role_overrides(val: &Value) -> BTreeMap<String, MoodLightOverride> {
+    let mut out = BTreeMap::new();
+    let Some(map) = val.as_object() else {
+        return out;
+    };
+    for (k, v) in map {
+        if is_forbidden_key(k) {
+            continue;
+        }
+        let key = normalize_role_key(k);
+        if key.is_empty() {
+            continue;
+        }
+        if !out.contains_key(&key) && out.len() >= 64 {
+            break;
+        }
+        if let Some(ov) = parse_mood_light_override(v) {
+            out.insert(key, ov);
+        }
+    }
     out
+}
+
+/// Parses per-light `userData.xr.moods` (capped at 32 normalized mood keys).
+pub fn parse_light_mood_overrides(val: &Value) -> BTreeMap<String, MoodLightOverride> {
+    let mut out = BTreeMap::new();
+    let Some(map) = val.as_object() else {
+        return out;
+    };
+    for (k, v) in map {
+        if is_forbidden_key(k) {
+            continue;
+        }
+        let key = normalize_mood_key(k);
+        if key.is_empty() || matches!(key.as_str(), "off" | "none" | "false") {
+            continue;
+        }
+        if !out.contains_key(&key) && out.len() >= 32 {
+            break;
+        }
+        if let Some(ov) = parse_mood_light_override(v) {
+            out.insert(key, ov);
+        }
+    }
+    out
+}
+
+/// Extracts normalized per-light `moods` overrides from an `extras.xr` object.
+pub fn parse_light_mood_overrides_from_xr(xr: &Value) -> BTreeMap<String, MoodLightOverride> {
+    xr.as_object().and_then(|o| o.get("moods")).map(parse_light_mood_overrides).unwrap_or_default()
+}
+
+/// Extracts a light's role string (preserving custom roles such as `"pendant"` or `"sconce"`).
+pub fn parse_light_role_from_xr(xr: &Value) -> Option<String> {
+    let obj = xr.as_object()?;
+    let lighting_role = obj.get("lighting").and_then(Value::as_object).and_then(|l| l.get("role"));
+    for cand in [obj.get("role"), lighting_role, obj.get("lightRole"), obj.get("emissiveRole")] {
+        if let Some(s) = cand.and_then(Value::as_str) {
+            let k = normalize_role_key(s);
+            if !k.is_empty() {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// Parses scene-level `extras.xr.bloom` into a normalized [`BloomConfig`].
+pub fn parse_bloom_from_xr(xr: &Value) -> Option<BloomConfig> {
+    let raw = xr.as_object()?.get("bloom")?;
+    let ov = parse_mood_bloom_override(raw)?;
+    resolve_mood_bloom(None, Some(&ov))
+}
+
+/// Parses `mood.bloom`. Returns `None` if invalid (inherit), `Some(None)` if explicitly
+/// disabled (`null` / `false`), or `Some(Some(override))`.
+pub fn parse_mood_bloom_override(val: &Value) -> Option<Option<MoodBloomOverride>> {
+    if val.is_null() || val.as_bool() == Some(false) {
+        return Some(None);
+    }
+    if val.as_bool() == Some(true) {
+        return Some(Some(MoodBloomOverride { enabled: Some(true), ..Default::default() }));
+    }
+    if let Some(n) = val.as_f64() {
+        if !n.is_finite() || n < 0.0 {
+            return None;
+        }
+        let s = n.min(5.0) as f32;
+        return Some(Some(MoodBloomOverride {
+            enabled: Some(s > 0.0),
+            strength: Some(s),
+            threshold: None,
+            radius: None,
+        }));
+    }
+    let obj = val.as_object()?;
+    let enabled = obj.get("enabled").and_then(Value::as_bool);
+    let strength = non_neg_f32(non_null(obj, &["strength", "intensity"]), 5.0);
+    let threshold = non_neg_f32(obj.get("threshold"), 4.0);
+    let radius = non_neg_f32(obj.get("radius"), 2.0);
+    if enabled.is_none() && strength.is_none() && threshold.is_none() && radius.is_none() {
+        return None;
+    }
+    Some(Some(MoodBloomOverride { enabled, strength, threshold, radius }))
+}
+
+/// Parses partial `mood.sky` override without injecting a default `mode`.
+pub fn parse_mood_sky_override(val: &Value) -> Option<SkyOverride> {
+    let norm_mode = |s: &str| -> Option<String> {
+        let m = s.trim().to_ascii_lowercase();
+        if matches!(m.as_str(), "gradient" | "atmospheric" | "twilight") {
+            Some(m)
+        } else {
+            None
+        }
+    };
+    if let Some(s) = val.as_str() {
+        return Some(SkyOverride { mode: Some(norm_mode(s)?), ..Default::default() });
+    }
+    let obj = val.as_object()?;
+    let mode = obj.get("mode").and_then(Value::as_str).and_then(norm_mode);
+    let clouds = non_neg_f32(non_null(obj, &["clouds", "skyClouds", "sky_clouds"]), 1.0);
+    let ibl_neutrality = non_neg_f32(non_null(obj, &["iblNeutrality", "ibl_neutrality"]), 1.0);
+    let ibl_ground_lift = non_neg_f32(non_null(obj, &["iblGroundLift", "ibl_ground_lift"]), 0.5);
+    if mode.is_none() && clouds.is_none() && ibl_neutrality.is_none() && ibl_ground_lift.is_none() {
+        return None;
+    }
+    Some(SkyOverride { mode, clouds, ibl_neutrality, ibl_ground_lift })
+}
+
+fn parse_mood_fog_obj(obj: &serde_json::Map<String, Value>) -> Option<Option<FogOverride>> {
+    let fog_type = if let Some(tv) = obj.get("type") {
+        let s = tv.as_str()?.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "none" | "off" | "false") {
+            return Some(None);
+        }
+        if matches!(s.as_str(), "linear" | "exp2") {
+            Some(s)
+        } else {
+            return None;
+        }
+    } else {
+        None
+    };
+    let auto_col = obj
+        .get("color")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("auto"));
+    let color = if auto_col { None } else { obj.get("color").and_then(normalize_fog_hex_val) };
+    let auto_match_horizon = if auto_col {
+        Some(true)
+    } else {
+        non_null(obj, &["autoMatchHorizon", "auto_match_horizon"]).and_then(Value::as_bool)
+    };
+    let near = non_neg_f32(obj.get("near"), 1e6);
+    let far = non_neg_f32(obj.get("far"), 1e6);
+    let density = non_neg_f32(obj.get("density"), 10.0);
+    if fog_type.is_none()
+        && color.is_none()
+        && auto_match_horizon.is_none()
+        && near.is_none()
+        && far.is_none()
+        && density.is_none()
+    {
+        return None;
+    }
+    Some(Some(FogOverride { fog_type, color, near, far, density, auto_match_horizon }))
+}
+
+/// Parses partial `mood.fog`. Returns `None` if invalid (inherit), `Some(None)` if explicitly
+/// suppressed (`null`, `false`, `"none"|"off"|"false"`, `{type:"none"}`), or `Some(Some(ov))`.
+pub fn parse_mood_fog_override(val: &Value) -> Option<Option<FogOverride>> {
+    if val.is_null() || val.as_bool() == Some(false) {
+        return Some(None);
+    }
+    if let Some(obj) = val.as_object() {
+        return parse_mood_fog_obj(obj);
+    }
+    let s = val.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if matches!(low.as_str(), "none" | "off" | "false") {
+        return Some(None);
+    }
+    if s.starts_with('{') && s.ends_with('}') {
+        let j: Value = serde_json::from_str(s).ok()?;
+        return parse_mood_fog_obj(j.as_object()?);
+    }
+    let full = parse_fog_spec(s)?;
+    Some(Some(FogOverride {
+        fog_type: Some(full.fog_type),
+        color: Some(full.color),
+        near: full.near,
+        far: full.far,
+        density: full.density,
+        auto_match_horizon: Some(full.auto_match_horizon),
+    }))
+}
+
+/// Layers a partial `mood.sky` override onto baseline sky options without mutating `base`.
+pub fn resolve_mood_sky(
+    base: Option<&SkyOptions>,
+    override_opt: Option<&SkyOverride>,
+) -> Option<SkyOptions> {
+    let Some(ov) = override_opt else {
+        return base.cloned();
+    };
+    Some(SkyOptions {
+        mode: ov
+            .mode
+            .clone()
+            .or_else(|| base.map(|b| b.mode.clone()))
+            .unwrap_or_else(|| "atmospheric".to_string()),
+        clouds: ov.clouds.or_else(|| base.and_then(|b| b.clouds)),
+        ibl_neutrality: ov.ibl_neutrality.or_else(|| base.and_then(|b| b.ibl_neutrality)),
+        ibl_ground_lift: ov.ibl_ground_lift.or_else(|| base.and_then(|b| b.ibl_ground_lift)),
+    })
+}
+
+/// Layers a partial `mood.fog` override onto baseline fog without mutating `base`.
+/// `override_opt = None` inherits `base`; `Some(None)` suppresses fog (`None`).
+pub fn resolve_mood_fog(
+    base: Option<&FogConfig>,
+    override_opt: Option<&Option<FogOverride>>,
+) -> Option<FogConfig> {
+    let Some(inner) = override_opt else {
+        return base.cloned();
+    };
+    let ov = inner.as_ref()?;
+    let fog_type = if let Some(ref t) = ov.fog_type {
+        t.clone()
+    } else if ov.density.is_some() && ov.near.is_none() && ov.far.is_none() {
+        "exp2".to_string()
+    } else if (ov.near.is_some() || ov.far.is_some()) && ov.density.is_none() {
+        "linear".to_string()
+    } else {
+        base.map(|b| b.fog_type.clone()).unwrap_or_else(|| "linear".to_string())
+    };
+    let color = ov
+        .color
+        .clone()
+        .or_else(|| base.map(|b| b.color.clone()))
+        .unwrap_or_else(|| "#dbe8f2".to_string());
+    let auto_match_horizon = ov.auto_match_horizon.unwrap_or_else(|| {
+        if ov.color.is_some() {
+            false
+        } else {
+            base.is_some_and(|b| b.auto_match_horizon)
+        }
+    });
+    if fog_type == "exp2" {
+        let density = ov
+            .density
+            .or_else(|| base.and_then(|b| b.density))
+            .map(f64::from)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.clamp(0.0, 10.0) as f32)
+            .unwrap_or(0.01);
+        Some(FogConfig {
+            fog_type,
+            color,
+            near: None,
+            far: None,
+            density: Some(density),
+            auto_match_horizon,
+        })
+    } else {
+        let near_d = ov
+            .near
+            .or_else(|| base.and_then(|b| b.near))
+            .map(f64::from)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.clamp(0.0, 1e6))
+            .unwrap_or(10.0);
+        let far_d = ov
+            .far
+            .or_else(|| base.and_then(|b| b.far))
+            .map(f64::from)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.clamp(0.0, 1e6).max(near_d + 0.01))
+            .unwrap_or_else(|| (near_d + 1.0).max(100.0));
+        Some(FogConfig {
+            fog_type,
+            color,
+            near: Some(near_d as f32),
+            far: Some(far_d as f32),
+            density: None,
+            auto_match_horizon,
+        })
+    }
+}
+
+/// Resolves effective bloom from baseline and mood bloom override.
+/// `override_opt = None` inherits baseline; `Some(None)` or `enabled == Some(false)` returns `None`.
+pub fn resolve_mood_bloom(
+    base: Option<&BloomConfig>,
+    override_opt: Option<&Option<MoodBloomOverride>>,
+) -> Option<BloomConfig> {
+    let norm_base = base.filter(|b| b.enabled).and_then(|b| {
+        let s = f64::from(b.strength);
+        if !s.is_finite() || s <= 0.0 {
+            return None;
+        }
+        let thr = f64::from(b.threshold);
+        let rad = f64::from(b.radius);
+        Some(BloomConfig {
+            enabled: true,
+            strength: s.min(5.0) as f32,
+            threshold: if thr.is_finite() && thr >= 0.0 { thr.min(4.0) as f32 } else { 0.8 },
+            radius: if rad.is_finite() && rad >= 0.0 { rad.min(2.0) as f32 } else { 0.5 },
+        })
+    });
+    let Some(inner) = override_opt else {
+        return norm_base;
+    };
+    let ov = inner.as_ref()?;
+    if ov.enabled == Some(false) {
+        return None;
+    }
+    let strength = ov
+        .strength
+        .map(f64::from)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.min(5.0) as f32)
+        .or_else(|| norm_base.as_ref().map(|b| b.strength))
+        .unwrap_or(0.35);
+    if strength <= 0.0 {
+        return None;
+    }
+    let threshold = ov
+        .threshold
+        .map(f64::from)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.min(4.0) as f32)
+        .or_else(|| norm_base.as_ref().map(|b| b.threshold))
+        .unwrap_or(0.8);
+    let radius = ov
+        .radius
+        .map(f64::from)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.min(2.0) as f32)
+        .or_else(|| norm_base.as_ref().map(|b| b.radius))
+        .unwrap_or(0.5);
+    Some(BloomConfig { enabled: true, strength, threshold, radius })
+}
+
+fn lookup_role_override<'a>(
+    map: &'a BTreeMap<String, MoodLightOverride>,
+    role: &str,
+) -> Option<&'a MoodLightOverride> {
+    let key = normalize_role_key(role);
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(ov) = map.get(&key) {
+        return Some(ov);
+    }
+    for (k, v) in map {
+        if normalize_role_key(k) == key {
+            return Some(v);
+        }
+    }
+    let canon = normalize_lighting_role(&key)?;
+    if let Some(ov) = map.get(canon) {
+        return Some(ov);
+    }
+    for (k, v) in map {
+        if normalize_lighting_role(&normalize_role_key(k)) == Some(canon) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn lookup_mood_light_override<'a>(
+    map: &'a BTreeMap<String, MoodLightOverride>,
+    mood_key: &str,
+) -> Option<&'a MoodLightOverride> {
+    if mood_key.is_empty() {
+        return None;
+    }
+    if let Some(ov) = map.get(mood_key) {
+        return Some(ov);
+    }
+    for (k, v) in map {
+        if normalize_mood_key(k) == mood_key {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Resolves a single punctual light's effective `{intensity, color, decay}` from its
+/// immutable baseline snapshot, mirroring `daylight.ts::resolveEffectiveLightForMood` 1:1.
+/// Precedence: `per_light_moods[mood]` > `preset.role_overrides[role]` > global > `baseline`.
+/// `intensity` replaces; else `intensity_scale` multiplies `baseline.intensity` directly.
+pub fn resolve_light_for_mood(
+    baseline: &LightBaseline,
+    role: Option<&str>,
+    per_light_moods: Option<&BTreeMap<String, MoodLightOverride>>,
+    mood_name: Option<&str>,
+    preset: Option<&MoodPreset>,
+    global_lamp_factor: f32,
+    global_decay: Option<f32>,
+) -> ResolvedLightState {
+    let base_int = if baseline.intensity.is_finite() && baseline.intensity >= 0.0 {
+        baseline.intensity
+    } else {
+        0.0
+    };
+    let g_factor = if global_lamp_factor.is_finite() && global_lamp_factor >= 0.0 {
+        global_lamp_factor
+    } else {
+        1.0
+    };
+    let mut intensity = base_int * g_factor;
+    let mut color = baseline.color;
+    let mut decay = match global_decay {
+        Some(d) if d.is_finite() && d >= 0.0 => Some(d.min(4.0)),
+        _ => baseline.decay,
+    };
+
+    let mut apply_ov = |ov: &MoodLightOverride| {
+        if let Some(abs_i) = ov.intensity.filter(|v| v.is_finite() && *v >= 0.0) {
+            intensity = abs_i.min(1e6);
+        } else if let Some(sc) = ov.intensity_scale.filter(|v| v.is_finite() && *v >= 0.0) {
+            intensity = base_int * sc.min(100.0);
+        }
+        if let Some(c) = ov.color {
+            color = c;
+        }
+        if let Some(d) = ov.decay.filter(|v| v.is_finite() && *v >= 0.0) {
+            decay = Some(d.min(4.0));
+        }
+    };
+
+    if let (Some(p), Some(r)) = (preset, role) {
+        if !p.role_overrides.is_empty() {
+            if let Some(ov) = lookup_role_override(&p.role_overrides, r) {
+                apply_ov(ov);
+            }
+        }
+    }
+    if let Some(plm) = per_light_moods {
+        let req_key = mood_name.map(normalize_mood_key).unwrap_or_default();
+        let preset_key =
+            preset.and_then(|p| p.name.as_deref()).map(normalize_mood_key).unwrap_or_default();
+        let ov = (!req_key.is_empty())
+            .then(|| lookup_mood_light_override(plm, &req_key))
+            .flatten()
+            .or_else(|| {
+                (!preset_key.is_empty() && preset_key != req_key)
+                    .then(|| lookup_mood_light_override(plm, &preset_key))
+                    .flatten()
+            });
+        if let Some(ov) = ov {
+            apply_ov(ov);
+        }
+    }
+
+    ResolvedLightState { intensity, color, decay }
 }
 
 fn parse_named_time_of_day(key: &str) -> Option<f64> {
@@ -777,22 +1350,20 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
     };
 
     let get_f64 = |a: &str, b: &str| -> Option<f64> {
-        obj.get(a).or_else(|| obj.get(b)).and_then(Value::as_f64).filter(|v| v.is_finite())
+        non_null(obj, &[a, b]).and_then(Value::as_f64).filter(|v| v.is_finite())
     };
     let get_f32_clamped = |a: &str, b: &str, lo: f64, hi: f64| -> Option<f32> {
         get_f64(a, b).map(|v| v.clamp(lo, hi) as f32)
     };
     let get_color = |a: &str, b: &str| -> Option<[f32; 3]> {
-        obj.get(a).or_else(|| obj.get(b)).and_then(parse_mood_color)
+        non_null(obj, &[a, b]).and_then(parse_mood_color)
     };
 
     MoodPreset {
         name,
         time_of_day,
         sun_azimuth: get_f64("sunAzimuth", "sun_azimuth").map(|v| v.rem_euclid(360.0)),
-        daylight_lamps: obj
-            .get("daylightLamps")
-            .or_else(|| obj.get("daylight_lamps"))
+        daylight_lamps: non_null(obj, &["daylightLamps", "daylight_lamps"])
             .and_then(Value::as_str)
             .map(DaylightLampsMode::parse),
         sun_color: get_color("sunColor", "sun_color"),
@@ -809,7 +1380,7 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
             0.0,
             5.0,
         ),
-        bounce_off: obj.get("bounceOff").or_else(|| obj.get("bounce_off")).and_then(Value::as_bool),
+        bounce_off: non_null(obj, &["bounceOff", "bounce_off"]).and_then(Value::as_bool),
         light_decay: get_f32_clamped("lightDecay", "light_decay", 0.0, 4.0),
         lamp_intensity_scale: get_f32_clamped(
             "lampIntensityScale",
@@ -825,7 +1396,59 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
             2.0,
         ),
         exposure: get_f32_clamped("exposure", "exposure", 0.1, 4.0),
+        role_overrides: non_null(obj, &["roleOverrides", "role_overrides"])
+            .map(parse_role_overrides)
+            .unwrap_or_default(),
+        bloom: obj.get("bloom").and_then(parse_mood_bloom_override),
+        sky: obj.get("sky").and_then(parse_mood_sky_override),
+        fog: obj.get("fog").and_then(parse_mood_fog_override),
     }
+}
+
+/// Merges `asset.extras.xr.moods` and `scenes[active].extras.xr.moods` under normalized keys so
+/// scene entries always override asset entries regardless of case / `BTreeMap` sort order.
+pub fn merge_mood_catalog_json(
+    asset_moods: Option<&serde_json::Map<String, Value>>,
+    scene_moods: Option<&serde_json::Map<String, Value>>,
+) -> Option<Value> {
+    if asset_moods.is_none() && scene_moods.is_none() {
+        return None;
+    }
+    let mut merged = serde_json::Map::new();
+    let mut insert_map = |src: &serde_json::Map<String, Value>| {
+        for (k, v) in src {
+            if is_forbidden_key(k) {
+                continue;
+            }
+            let key = normalize_mood_key(k);
+            if key.is_empty() || matches!(key.as_str(), "off" | "none" | "false") {
+                continue;
+            }
+            let Some(obj) = v.as_object() else {
+                continue;
+            };
+            if !merged.contains_key(&key) && merged.len() >= 32 {
+                continue;
+            }
+            let mut entry = obj.clone();
+            let has_name =
+                entry.get("name").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+            if !has_name {
+                let raw_name: String = k.trim().chars().take(64).collect();
+                if !raw_name.is_empty() {
+                    entry.insert("name".to_string(), Value::String(raw_name));
+                }
+            }
+            merged.insert(key, Value::Object(entry));
+        }
+    };
+    if let Some(am) = asset_moods {
+        insert_map(am);
+    }
+    if let Some(sm) = scene_moods {
+        insert_map(sm);
+    }
+    Some(Value::Object(merged))
 }
 
 /// Parses a scene-authored mood catalog (`asset.extras.xr.moods`, capped at 32 entries).
@@ -835,11 +1458,11 @@ pub fn parse_mood_catalog(val: &Value) -> HashMap<String, MoodPreset> {
         return out;
     };
     for (k, v) in map {
-        if out.len() >= 32 {
-            break;
-        }
         let key = normalize_mood_key(k);
         if key.is_empty() || matches!(key.as_str(), "off" | "none" | "false") {
+            continue;
+        }
+        if !out.contains_key(&key) && out.len() >= 32 {
             continue;
         }
         if let Some(obj) = v.as_object() {
@@ -1119,14 +1742,19 @@ pub fn apply_daylight_to_scene(
     );
     let effective_mode = preset.daylight_lamps.unwrap_or(mode);
     let mut out = scene.clone();
+    out.sky = resolve_mood_sky(scene.sky.as_ref(), preset.sky.as_ref());
+    out.fog = resolve_mood_fog(scene.fog.as_ref(), preset.fog.as_ref());
+    out.bloom = resolve_mood_bloom(scene.bloom.as_ref(), preset.bloom.as_ref());
     if let Some(ref mut fog) = out.fog {
         if fog.auto_match_horizon {
             fog.color = linear_rgb_to_hex(state.sky_horizon_color);
         }
     }
 
-    // Parse per-node lighting/emissive traits from nodes[*].xr_traits / xr_normalized
+    // Parse per-node lighting/emissive traits, custom roles, and per-light mood overrides
     let mut node_traits: HashMap<usize, LightingTraitOptions> = HashMap::new();
+    let mut node_roles: HashMap<usize, String> = HashMap::new();
+    let mut node_light_moods: HashMap<usize, BTreeMap<String, MoodLightOverride>> = HashMap::new();
     let mut name_to_nodes: HashMap<String, Vec<usize>> = HashMap::new();
     for (ni, node) in out.nodes.iter().enumerate() {
         if !node.name.is_empty() {
@@ -1135,6 +1763,13 @@ pub fn apply_daylight_to_scene(
         if let Some(xr_val) = node.xr_traits.as_ref().or(node.xr_normalized.as_ref()) {
             if let Some(lt) = parse_lighting_from_xr(xr_val) {
                 node_traits.insert(ni, lt);
+            }
+            if let Some(r) = parse_light_role_from_xr(xr_val) {
+                node_roles.insert(ni, r);
+            }
+            let lm = parse_light_mood_overrides_from_xr(xr_val);
+            if !lm.is_empty() {
+                node_light_moods.insert(ni, lm);
             }
         }
     }
@@ -1156,6 +1791,56 @@ pub fn apply_daylight_to_scene(
         None
     };
 
+    let resolve_role_for_node = |start_ni: usize| -> Option<String> {
+        let mut cur = Some(start_ni);
+        let mut depth = 0usize;
+        while let Some(ni) = cur {
+            if depth >= 16 {
+                break;
+            }
+            if let Some(r) = node_roles.get(&ni) {
+                return Some(r.clone());
+            }
+            cur = out.nodes.get(ni).and_then(|n| n.parent);
+            depth += 1;
+        }
+        None
+    };
+
+    let resolve_moods_for_node = |start_ni: usize| -> BTreeMap<String, MoodLightOverride> {
+        let mut chain = Vec::new();
+        let mut cur = Some(start_ni);
+        let mut depth = 0usize;
+        while let Some(ni) = cur {
+            if depth >= 16 {
+                break;
+            }
+            chain.push(ni);
+            cur = out.nodes.get(ni).and_then(|n| n.parent);
+            depth += 1;
+        }
+        let mut merged = BTreeMap::new();
+        for ni in chain.into_iter().rev() {
+            if let Some(m) = node_light_moods.get(&ni) {
+                for (k, v) in m {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        merged
+    };
+
+    let trimmed_mood = mood.trim();
+    let raw_requested_mood = if !trimmed_mood.is_empty() && !trimmed_mood.starts_with('{') {
+        Some(trimmed_mood)
+    } else {
+        None
+    };
+    let active_mood_name = raw_requested_mood.or(preset.name.as_deref());
+    let req_mood_key = raw_requested_mood.map(normalize_mood_key).unwrap_or_default();
+    let preset_name_key = preset.name.as_deref().map(normalize_mood_key).unwrap_or_default();
+    let empty_json_obj = serde_json::Map::new();
+
     // Track per-node emissive multipliers directly by node index (supports unnamed & duplicate-named meshes)
     let mut node_emissive_peak: HashMap<usize, f32> = HashMap::new();
     let mut bump_node_emissive = |ni: usize, val: f32| {
@@ -1167,21 +1852,52 @@ pub fn apply_daylight_to_scene(
 
     // Modulate existing punctual lights & suppress authored directional suns in favor of physical sun
     for light in out.lights.iter_mut() {
-        let lt = light.node_index.and_then(|ni| resolve_trait_for_node(ni));
-        if light.light_type == "directional" {
-            if lt.is_none_or(|t| t.role == "sun") {
-                light.intensity = 0.0;
-                continue;
-            }
+        let lt = light.node_index.and_then(&resolve_trait_for_node);
+        let role = light
+            .role
+            .clone()
+            .or_else(|| light.node_index.and_then(&resolve_role_for_node))
+            .or_else(|| lt.map(|t| t.role.clone()));
+        let synth_lt = if lt.is_none() {
+            role.as_deref()
+                .and_then(normalize_lighting_role)
+                .map(|r| parse_lighting_obj(&empty_json_obj, r, false))
+        } else {
+            None
+        };
+        let eff_lt = lt.or(synth_lt.as_ref());
+        let mut merged_moods = light.node_index.map(&resolve_moods_for_node).unwrap_or_default();
+        for (k, v) in &light.mood_overrides {
+            merged_moods.insert(k.clone(), v.clone());
         }
-        let is_sun = lt.is_some_and(|t| t.role == "sun");
-        let factor = evaluate_lamp_factor(state.elevation_deg, effective_mode, lt);
-        light.intensity *= if is_sun { factor } else { factor * state.lamp_intensity_scale };
-        if !is_sun {
-            if let Some(decay) = state.light_decay {
-                light.decay = Some(decay);
-            }
+        let has_explicit_override = role
+            .as_deref()
+            .is_some_and(|r| lookup_role_override(&preset.role_overrides, r).is_some())
+            || lookup_mood_light_override(&merged_moods, &req_mood_key).is_some()
+            || lookup_mood_light_override(&merged_moods, &preset_name_key).is_some();
+        if light.light_type == "directional"
+            && eff_lt.is_none_or(|t| t.role == "sun")
+            && !has_explicit_override
+        {
+            light.intensity = 0.0;
+            continue;
         }
+        let is_sun = role.as_deref() == Some("sun");
+        let factor = evaluate_lamp_factor(state.elevation_deg, effective_mode, eff_lt);
+        let baseline =
+            LightBaseline { intensity: light.intensity, color: light.color, decay: light.decay };
+        let resolved = resolve_light_for_mood(
+            &baseline,
+            role.as_deref(),
+            if merged_moods.is_empty() { None } else { Some(&merged_moods) },
+            active_mood_name,
+            Some(&preset),
+            if is_sun { factor } else { factor * state.lamp_intensity_scale },
+            if is_sun { None } else { state.light_decay },
+        );
+        light.intensity = resolved.intensity;
+        light.color = resolved.color;
+        light.decay = resolved.decay;
         if let Some(t) = lt {
             if let Some(ref target) = t.target_mesh {
                 if let Some(indices) = name_to_nodes.get(target) {
@@ -1200,7 +1916,6 @@ pub fn apply_daylight_to_scene(
     out.lights.push(Light3D {
         light_type: "directional".to_string(),
         color: state.sun_color,
-        ground_color: None,
         intensity: state.sun_intensity,
         position: [
             state.light_direction[0] * 20.0,
@@ -1208,14 +1923,7 @@ pub fn apply_daylight_to_scene(
             state.light_direction[2] * 20.0,
         ],
         direction: Some(state.light_direction),
-        range: 0.0,
-        inner_cone_angle: 0.0,
-        outer_cone_angle: 0.0,
-        node_index: None,
-        shadow: None,
-        decay: None,
-        rect_width: None,
-        rect_height: None,
+        ..Default::default()
     });
     // Always push the hemisphere light (with intensity 0.0 when bounce_off) so
     // the software renderer uses the explicit daylight hemisphere branch instead
@@ -1226,15 +1934,7 @@ pub fn apply_daylight_to_scene(
         ground_color: Some(state.ground_color),
         intensity: state.hemisphere_intensity,
         position: [0.0, 10.0, 0.0],
-        direction: None,
-        range: 0.0,
-        inner_cone_angle: 0.0,
-        outer_cone_angle: 0.0,
-        node_index: None,
-        shadow: None,
-        decay: None,
-        rect_width: None,
-        rect_height: None,
+        ..Default::default()
     });
     out.exposure = state.exposure;
 
@@ -1634,5 +2334,371 @@ mod tests {
         assert_eq!(day_of_year_from_iso(Some("2026-+6-21")), 172);
         assert_eq!(day_of_year_from_iso(Some("2026-06-+1")), 172);
         assert_eq!(day_of_year_from_iso(Some("2026-01-15")), 15);
+    }
+
+    #[test]
+    fn test_p7b_richer_moods_golden_parity_and_zero_drift() {
+        let catalog_json = serde_json::json!({
+            "day": { "timeOfDay": 12.0 },
+            "dusk": {
+                "time_of_day": 18.4,
+                "lamp_intensity_scale": 0.0,
+                "light_decay": 1.6,
+                "role_overrides": {
+                    "  Pendant ": { "intensity_scale": 2.0, "color": "#ffd0a0", "decay": 1.4 },
+                    "Sconce": { "intensity": 1.75, "intensity_scale": 9.0, "decay": 1.2 },
+                    "interior-lamp": { "intensityScale": 0.5 },
+                    "__proto__": { "intensity": 99.0 }
+                },
+                "bloom": { "strength": 0.9, "threshold": 0.6 },
+                "sky": { "mode": "twilight", "clouds": 0.6, "ibl_neutrality": 0.4, "ibl_ground_lift": 0.15 },
+                "fog": { "color": "#222038", "far": 1800.0 }
+            },
+            "clean": { "timeOfDay": 14.0, "bloom": null, "fog": null },
+            "fog_none": { "timeOfDay": 14.0, "bloom": false, "fog": { "type": "none" } },
+            "__proto__": { "timeOfDay": 1.0 }
+        });
+        let cat = parse_mood_catalog(&catalog_json);
+        assert!(!cat.contains_key("__proto__"));
+        let day = parse_mood_preset("day", Some(&cat)).unwrap();
+        let dusk = parse_mood_preset("DUSK", Some(&cat)).unwrap();
+        let clean = parse_mood_preset("clean", Some(&cat)).unwrap();
+        let fog_none = parse_mood_preset("fog-none", Some(&cat)).unwrap();
+
+        assert!(!dusk.role_overrides.contains_key("__proto__"));
+        assert!(day.fog.is_none() && day.bloom.is_none(), "omitted => None (inherit)");
+        assert_eq!(clean.fog, Some(None), "fog: null => Some(None) suppress");
+        assert_eq!(clean.bloom, Some(None), "bloom: null => Some(None) disable");
+        assert_eq!(fog_none.fog, Some(None));
+        assert_eq!(fog_none.bloom, Some(None));
+
+        let base = LightBaseline { intensity: 1.5, color: [0.8, 0.85, 0.9], decay: Some(2.0) };
+        let per_light = parse_light_mood_overrides(&serde_json::json!({
+            "DAY": { "intensity": 0.0 },
+            "Dusk": { "intensity": 2.4, "color": "#ffca8a", "decay": 1.3 },
+            "constructor": { "intensity": 5.0 }
+        }));
+        assert!(!per_light.contains_key("constructor"));
+        let warm_role = parse_mood_color(&serde_json::json!("#ffd0a0")).unwrap();
+        let warm_light = parse_mood_color(&serde_json::json!("#ffca8a")).unwrap();
+
+        // Global fallback
+        let r_glob = resolve_light_for_mood(
+            &base,
+            Some("other"),
+            None,
+            Some("dusk"),
+            Some(&dusk),
+            0.0,
+            Some(1.6),
+        );
+        assert_eq!(r_glob.intensity, 0.0);
+        assert_eq!(r_glob.color, [0.8, 0.85, 0.9]);
+        assert_eq!(r_glob.decay, Some(1.6));
+
+        // roleOverrides.intensityScale multiplies baseline directly even when global_lamp_factor == 0
+        let r_role = resolve_light_for_mood(
+            &base,
+            Some("PENDANT"),
+            None,
+            Some("dusk"),
+            Some(&dusk),
+            0.0,
+            Some(1.6),
+        );
+        assert!((r_role.intensity - 3.0).abs() < 1e-5);
+        assert!((r_role.color[0] - warm_role[0]).abs() < 1e-5);
+        assert!((r_role.decay.unwrap() - 1.4).abs() < 1e-5);
+
+        // intensity beats intensityScale
+        let r_abs = resolve_light_for_mood(
+            &base,
+            Some("sconce"),
+            None,
+            Some("dusk"),
+            Some(&dusk),
+            0.5,
+            Some(1.6),
+        );
+        assert!((r_abs.intensity - 1.75).abs() < 1e-5);
+        assert!((r_abs.decay.unwrap() - 1.2).abs() < 1e-5);
+
+        // Shorthand role alias 'interior' -> 'interior-lamp'
+        let r_alias = resolve_light_for_mood(
+            &base,
+            Some("interior"),
+            None,
+            Some("dusk"),
+            Some(&dusk),
+            1.0,
+            None,
+        );
+        assert!((r_alias.intensity - 0.75).abs() < 1e-5);
+
+        // Per-light overrides win over roleOverrides & global
+        let r_per = resolve_light_for_mood(
+            &base,
+            Some("pendant"),
+            Some(&per_light),
+            Some("dusk"),
+            Some(&dusk),
+            0.0,
+            Some(1.6),
+        );
+        assert!((r_per.intensity - 2.4).abs() < 1e-5);
+        assert!((r_per.color[0] - warm_light[0]).abs() < 1e-5);
+        assert!((r_per.decay.unwrap() - 1.3).abs() < 1e-5);
+
+        // Explicit intensity: 0 honored & un-overridden fields stay bit-exact baseline
+        let r_zero = resolve_light_for_mood(
+            &base,
+            Some("pendant"),
+            Some(&per_light),
+            Some("day"),
+            Some(&day),
+            1.0,
+            None,
+        );
+        assert_eq!(r_zero.intensity, 0.0);
+        assert_eq!(r_zero.color, [0.8, 0.85, 0.9]);
+        assert_eq!(r_zero.decay, Some(2.0));
+
+        // Partial sky / fog / bloom merge + suppression + negative rejection
+        let base_sky = SkyOptions {
+            mode: "atmospheric".into(),
+            clouds: Some(0.1),
+            ibl_neutrality: Some(0.8),
+            ibl_ground_lift: Some(0.05),
+        };
+        let p_sky = parse_mood_sky_override(&serde_json::json!({ "clouds": 0.65 })).unwrap();
+        let m_sky = resolve_mood_sky(Some(&base_sky), Some(&p_sky)).unwrap();
+        assert_eq!(m_sky.mode, "atmospheric");
+        assert!((m_sky.clouds.unwrap() - 0.65).abs() < 1e-5);
+        assert!((m_sky.ibl_neutrality.unwrap() - 0.8).abs() < 1e-5);
+
+        let base_fog = FogConfig {
+            fog_type: "linear".into(),
+            color: "#dbe8f2".into(),
+            near: Some(25.0),
+            far: Some(200.0),
+            density: None,
+            auto_match_horizon: true,
+        };
+        let m_fog = resolve_mood_fog(Some(&base_fog), dusk.fog.as_ref()).unwrap();
+        assert_eq!(m_fog.color, "#222038");
+        assert_eq!(m_fog.near, Some(25.0));
+        assert_eq!(m_fog.far, Some(1800.0));
+        assert!(!m_fog.auto_match_horizon);
+        assert!(resolve_mood_fog(Some(&base_fog), clean.fog.as_ref()).is_none());
+        assert_eq!(resolve_mood_fog(Some(&base_fog), day.fog.as_ref()), Some(base_fog.clone()));
+
+        let base_bloom = BloomConfig { enabled: true, strength: 0.4, threshold: 0.85, radius: 0.4 };
+        let m_bloom = resolve_mood_bloom(Some(&base_bloom), dusk.bloom.as_ref()).unwrap();
+        assert!((m_bloom.strength - 0.9).abs() < 1e-5);
+        assert!((m_bloom.threshold - 0.6).abs() < 1e-5);
+        assert!((m_bloom.radius - 0.4).abs() < 1e-5);
+        assert!(resolve_mood_bloom(Some(&base_bloom), clean.bloom.as_ref()).is_none());
+        assert_eq!(
+            resolve_mood_bloom(Some(&base_bloom), day.bloom.as_ref()),
+            Some(base_bloom.clone())
+        );
+
+        assert!(parse_mood_light_override(
+            &serde_json::json!({ "intensity": -1.0, "decay": -0.5, "color": "not-hex" })
+        )
+        .is_none());
+
+        // Zero-drift apply_daylight_to_scene: day -> dusk -> day never mutates baseline SceneGraph
+        let mut scene = SceneGraph {
+            moods: Some(catalog_json),
+            sky: Some(base_sky.clone()),
+            fog: Some(base_fog.clone()),
+            bloom: Some(base_bloom.clone()),
+            ..Default::default()
+        };
+        scene.lights.push(Light3D {
+            light_type: "point".into(),
+            color: [0.8, 0.85, 0.9],
+            intensity: 1.5,
+            decay: Some(2.0),
+            role: Some("pendant".into()),
+            mood_overrides: per_light,
+            ..Default::default()
+        });
+        let (s_dusk, _) =
+            apply_daylight_to_scene(&scene, "dusk", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert!((s_dusk.lights[0].intensity - 2.4).abs() < 1e-5);
+        assert_eq!(s_dusk.fog.as_ref().unwrap().far, Some(1800.0));
+        assert_eq!(s_dusk.sky.as_ref().unwrap().mode, "twilight");
+        assert!((s_dusk.bloom.as_ref().unwrap().strength - 0.9).abs() < 1e-5);
+
+        let (s_clean, _) =
+            apply_daylight_to_scene(&scene, "clean", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert!(s_clean.fog.is_none());
+        assert!(s_clean.bloom.is_none());
+
+        let (s_day, _) =
+            apply_daylight_to_scene(&scene, "day", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert_eq!(s_day.lights[0].intensity, 0.0);
+        assert_eq!(s_day.lights[0].color, [0.8, 0.85, 0.9]);
+        assert_eq!(s_day.lights[0].decay, Some(2.0));
+        assert_eq!(s_day.sky, Some(base_sky));
+        assert_eq!(s_day.bloom, Some(base_bloom));
+        // Original baseline untouched
+        assert_eq!(scene.lights[0].intensity, 1.5);
+        assert_eq!(scene.lights[0].color, [0.8, 0.85, 0.9]);
+        assert_eq!(scene.fog, Some(base_fog));
+    }
+
+    #[test]
+    fn test_p7b_audit_regressions() {
+        // P1-1: normalized asset + scene mood merge (scene "Dusk" overrides asset "dusk" even at 32 entries)
+        let mut asset_map = serde_json::Map::new();
+        asset_map.insert("dusk".into(), serde_json::json!({ "timeOfDay": 18.0, "exposure": 1.0 }));
+        for i in 0..31 {
+            asset_map.insert(format!("m{i:02}"), serde_json::json!({ "timeOfDay": 12.0 }));
+        }
+        let mut scene_map = serde_json::Map::new();
+        scene_map.insert("Dusk".into(), serde_json::json!({ "timeOfDay": 19.5, "exposure": 0.7 }));
+        let merged = merge_mood_catalog_json(Some(&asset_map), Some(&scene_map)).unwrap();
+        let cat = parse_mood_catalog(&merged);
+        assert_eq!(cat.len(), 32);
+        assert_eq!(cat["dusk"].time_of_day, Some(19.5));
+        assert!((cat["dusk"].exposure.unwrap() - 0.7).abs() < 1e-5);
+        assert_eq!(cat["dusk"].name.as_deref(), Some("Dusk"));
+
+        // P1-2: per-light xr.moods matches catalog key AND custom display name (catalog key wins)
+        let named_cat = serde_json::json!({
+            "dusk": { "name": "Warm Evening", "timeOfDay": 18.4, "lampIntensityScale": 0.0 }
+        });
+        let mut s_named = SceneGraph { moods: Some(named_cat), ..Default::default() };
+        s_named.lights.push(Light3D {
+            light_type: "point".into(),
+            intensity: 1.0,
+            mood_overrides: parse_light_mood_overrides(&serde_json::json!({
+                "dusk": { "intensity": 2.2 },
+                "warm-evening": { "intensity": 4.4 }
+            })),
+            ..Default::default()
+        });
+        s_named.lights.push(Light3D {
+            light_type: "point".into(),
+            intensity: 1.0,
+            mood_overrides: parse_light_mood_overrides(&serde_json::json!({
+                "warm-evening": { "intensity": 3.3 }
+            })),
+            ..Default::default()
+        });
+        let (r_named, _) =
+            apply_daylight_to_scene(&s_named, "dusk", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert!((r_named.lights[0].intensity - 2.2).abs() < 1e-5);
+        assert!((r_named.lights[1].intensity - 3.3).abs() < 1e-5);
+
+        // P1-5: xr.role === "sun" skips lampIntensityScale & lightDecay; canonical xr.role parses as trait
+        assert_eq!(
+            parse_lighting_from_xr(&serde_json::json!({ "role": "interior" })).unwrap().role,
+            "interior-lamp"
+        );
+        let mut s_sun = SceneGraph {
+            moods: Some(serde_json::json!({
+                "dusk": { "timeOfDay": 18.4, "lampIntensityScale": 0.0, "lightDecay": 1.1 }
+            })),
+            ..Default::default()
+        };
+        s_sun.lights.push(Light3D {
+            light_type: "point".into(),
+            intensity: 2.0,
+            decay: Some(2.0),
+            role: Some("sun".into()),
+            ..Default::default()
+        });
+        let (r_sun, _) =
+            apply_daylight_to_scene(&s_sun, "dusk", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert_eq!(r_sun.lights[0].decay, Some(2.0));
+
+        // P2: disabled baseline bloom does not leak strength into partial override
+        let disabled_base =
+            BloomConfig { enabled: false, strength: 2.5, threshold: 0.2, radius: 1.5 };
+        let partial_ov =
+            Some(Some(MoodBloomOverride { enabled: Some(true), ..Default::default() }));
+        let rb = resolve_mood_bloom(Some(&disabled_base), partial_ov.as_ref()).unwrap();
+        assert!((rb.strength - 0.35).abs() < 1e-5);
+        assert!((rb.threshold - 0.8).abs() < 1e-5);
+        assert!((rb.radius - 0.5).abs() < 1e-5);
+
+        // P2: exact normalized key beats alias in unnormalized roleOverrides map
+        let mut unnorm = BTreeMap::new();
+        unnorm.insert(
+            "interior-lamp".into(),
+            MoodLightOverride { intensity: Some(1.0), ..Default::default() },
+        );
+        unnorm.insert(
+            " Interior ".into(),
+            MoodLightOverride { intensity: Some(5.0), ..Default::default() },
+        );
+        assert_eq!(lookup_role_override(&unnorm, "interior").unwrap().intensity, Some(5.0));
+
+        // P2: JSON null on camelCase falls back to snake_case; fog { type: null, far: 100 } rejected
+        let ov_null = parse_mood_light_override(
+            &serde_json::json!({ "intensityScale": null, "intensity_scale": 2.5 }),
+        )
+        .unwrap();
+        assert!((ov_null.intensity_scale.unwrap() - 2.5).abs() < 1e-5);
+        let sky_null = parse_mood_sky_override(
+            &serde_json::json!({ "iblNeutrality": null, "ibl_neutrality": 0.6 }),
+        )
+        .unwrap();
+        assert!((sky_null.ibl_neutrality.unwrap() - 0.6).abs() < 1e-5);
+        assert!(
+            parse_mood_fog_override(&serde_json::json!({ "type": null, "far": 100.0 })).is_none()
+        );
+
+        // P1-1 / P1-7 / P2 glb::read_glb: OOB scene -> 0, scene bloom:null suppresses asset bloom,
+        // scene "Dusk" beats asset "dusk", malformed decay/role doesn't drop light
+        let gltf = serde_json::json!({
+            "asset": {
+                "version": "2.0",
+                "extras": {
+                    "xr": {
+                        "bloom": { "strength": 0.8 },
+                        "moods": { "dusk": { "timeOfDay": 18.0 } }
+                    },
+                    "lights": [{
+                        "type": "point",
+                        "color": [1.0, 1.0, 1.0],
+                        "intensity": 1.25,
+                        "decay": "bad-decay",
+                        "role": 123
+                    }]
+                }
+            },
+            "scene": 99,
+            "scenes": [{
+                "extras": {
+                    "xr": {
+                        "bloom": null,
+                        "moods": { "Dusk": { "timeOfDay": 19.25 } }
+                    }
+                }
+            }]
+        });
+        let mut jb = serde_json::to_vec(&gltf).unwrap();
+        while jb.len() % 4 != 0 {
+            jb.push(b' ');
+        }
+        let mut glb = Vec::with_capacity(20 + jb.len());
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((20 + jb.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(&jb);
+        let parsed = crate::glb::read_glb(&glb).unwrap();
+        assert_eq!(parsed.lights.len(), 1);
+        assert!(parsed.lights[0].decay.is_none());
+        assert!(parsed.lights[0].role.is_none());
+        assert!(parsed.bloom.is_none());
+        let parsed_cat = parse_mood_catalog(parsed.moods.as_ref().unwrap());
+        assert_eq!(parsed_cat["dusk"].time_of_day, Some(19.25));
     }
 }

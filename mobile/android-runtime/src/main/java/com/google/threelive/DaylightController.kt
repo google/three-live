@@ -115,10 +115,104 @@ data class SolarPosition(
   }
 }
 
+/** Per-role or per-light declarative mood override (`roleOverrides[role]` / `light.userData.xr.moods[mood]`). */
+data class MoodLightOverride(
+  val intensity: Float? = null,
+  val intensityScale: Float? = null,
+  val color: FloatArray? = null,
+  val decay: Float? = null,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is MoodLightOverride) return false
+    val colEq =
+      (color == null && other.color == null) ||
+        (color != null && other.color != null && color.contentEquals(other.color))
+    return intensity == other.intensity &&
+      intensityScale == other.intensityScale &&
+      colEq &&
+      decay == other.decay
+  }
+
+  override fun hashCode(): Int {
+    var result = intensity?.hashCode() ?: 0
+    result = 31 * result + (intensityScale?.hashCode() ?: 0)
+    result = 31 * result + (color?.contentHashCode() ?: 0)
+    result = 31 * result + (decay?.hashCode() ?: 0)
+    return result
+  }
+}
+
+/** Per-mood post-processing bloom override (`mood.bloom`). */
+data class MoodBloomOverride(
+  val enabled: Boolean? = null,
+  val strength: Float? = null,
+  val threshold: Float? = null,
+  val radius: Float? = null,
+)
+
+/** Partial procedural sky override layered onto baseline sky (`mood.sky`). */
+data class SkyOverride(
+  val mode: SkyMode? = null,
+  val clouds: Float? = null,
+  val iblNeutrality: Float? = null,
+  val iblGroundLift: Float? = null,
+)
+
+/** Partial distance fog override layered onto baseline fog (`mood.fog`). */
+data class FogOverride(
+  val type: FogType? = null,
+  val color: String? = null,
+  val near: Float? = null,
+  val far: Float? = null,
+  val density: Float? = null,
+  val autoMatchHorizon: Boolean? = null,
+)
+
+/** Immutable baseline snapshot captured once per punctual light prior to mood modulation. */
+data class LightBaseline(
+  val intensity: Float,
+  val color: FloatArray,
+  val decay: Float? = null,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is LightBaseline) return false
+    return intensity == other.intensity && color.contentEquals(other.color) && decay == other.decay
+  }
+
+  override fun hashCode(): Int {
+    var result = intensity.hashCode()
+    result = 31 * result + color.contentHashCode()
+    result = 31 * result + (decay?.hashCode() ?: 0)
+    return result
+  }
+}
+
+/** Resolved effective punctual light properties for an active mood (zero-drift over baseline). */
+data class ResolvedLightState(
+  val intensity: Float,
+  val color: FloatArray,
+  val decay: Float? = null,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is ResolvedLightState) return false
+    return intensity == other.intensity && color.contentEquals(other.color) && decay == other.decay
+  }
+
+  override fun hashCode(): Int {
+    var result = intensity.hashCode()
+    result = 31 * result + color.contentHashCode()
+    result = 31 * result + (decay?.hashCode() ?: 0)
+    return result
+  }
+}
+
 /**
  * Declarative lighting mood preset overriding physical time-of-day defaults (custom dusk/twilight
  * sky & sun colors, punctual light decay, ground bounce toggle, glass reflection attenuation,
- * lamp/emissive scaling, and exposure).
+ * lamp/emissive scaling, exposure, per-role light overrides, and layered bloom/sky/fog overrides).
  */
 data class MoodPreset(
   val name: String? = null,
@@ -140,6 +234,14 @@ data class MoodPreset(
   val emissiveScale: Float? = null,
   val glassEnvAttenuation: Float? = null,
   val exposure: Float? = null,
+  val roleOverrides: Map<String, MoodLightOverride> = emptyMap(),
+  /** When `true` and `bloom == null`, explicitly disables bloom for this mood (`bloom: null`). */
+  val hasBloomOverride: Boolean = false,
+  val bloom: MoodBloomOverride? = null,
+  val sky: SkyOverride? = null,
+  /** When `true` and `fog == null`, explicitly suppresses fog for this mood (`fog: null`). */
+  val hasFogOverride: Boolean = false,
+  val fog: FogOverride? = null,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -164,7 +266,13 @@ data class MoodPreset(
       lampIntensityScale == other.lampIntensityScale &&
       emissiveScale == other.emissiveScale &&
       glassEnvAttenuation == other.glassEnvAttenuation &&
-      exposure == other.exposure
+      exposure == other.exposure &&
+      roleOverrides == other.roleOverrides &&
+      (hasBloomOverride || bloom != null) == (other.hasBloomOverride || other.bloom != null) &&
+      bloom == other.bloom &&
+      sky == other.sky &&
+      (hasFogOverride || fog != null) == (other.hasFogOverride || other.fog != null) &&
+      fog == other.fog
   }
 
   override fun hashCode(): Int {
@@ -187,6 +295,12 @@ data class MoodPreset(
     result = 31 * result + (emissiveScale?.hashCode() ?: 0)
     result = 31 * result + (glassEnvAttenuation?.hashCode() ?: 0)
     result = 31 * result + (exposure?.hashCode() ?: 0)
+    result = 31 * result + roleOverrides.hashCode()
+    result = 31 * result + (hasBloomOverride || bloom != null).hashCode()
+    result = 31 * result + (bloom?.hashCode() ?: 0)
+    result = 31 * result + (sky?.hashCode() ?: 0)
+    result = 31 * result + (hasFogOverride || fog != null).hashCode()
+    result = 31 * result + (fog?.hashCode() ?: 0)
     return result
   }
 }
@@ -279,15 +393,36 @@ class DaylightController {
 
   fun loadSceneMoodsFromGltfJson(gltfJson: String) {
     val root = MiniJson.asMap(MiniJson.parse(gltfJson))
+    val merged = LinkedHashMap<String, MoodPreset>()
     val asset = MiniJson.asMap(root?.get("asset"))
     val extras = MiniJson.asMap(asset?.get("extras"))
     val xr = MiniJson.asMap(extras?.get("xr"))
     val moodsRaw = MiniJson.asMap(xr?.get("moods"))
     if (moodsRaw != null) {
-      setSceneMoods(parseMoodCatalog(moodsRaw))
-    } else {
-      setSceneMoods(emptyMap())
+      merged.putAll(parseMoodCatalog(moodsRaw))
     }
+    val scenes = MiniJson.asList(root?.get("scenes"))
+    if (!scenes.isNullOrEmpty()) {
+      val rawIdx = (root?.get("scene") as? Number)?.toDouble()
+      val sIdx =
+        if (
+          rawIdx != null &&
+            rawIdx.isFinite() &&
+            rawIdx == kotlin.math.floor(rawIdx) &&
+            rawIdx >= 0.0 &&
+            rawIdx < scenes.size.toDouble()
+        ) {
+          rawIdx.toInt()
+        } else {
+          0
+        }
+      val sXr = MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(scenes[sIdx])?.get("extras"))?.get("xr"))
+      val sMoodsRaw = MiniJson.asMap(sXr?.get("moods"))
+      if (sMoodsRaw != null) {
+        merged.putAll(parseMoodCatalog(sMoodsRaw))
+      }
+    }
+    setSceneMoods(merged)
   }
 
   fun setMood(value: String?) {
@@ -377,6 +512,53 @@ class DaylightController {
     return evaluateDaylightState(h, sunAzimuthDeg, activeMood, _solarOptions)
   }
 
+  /** Returns effective sky options with active `mood.sky` merged onto baseline `skyOptions`. */
+  fun effectiveSkyOptions(): SkyOptions? = mergeMoodSky(_skyOptions, activeMood?.sky)
+
+  /** Returns effective fog options with active `mood.fog` merged onto baseline `fogOptions` (`null` suppresses). */
+  fun effectiveFogOptions(): FogOptions? {
+    val mood = activeMood ?: return _fogOptions
+    return mergeMoodFog(_fogOptions, mood.hasFogOverride || mood.fog != null, mood.fog)
+  }
+
+  /** Returns effective bloom options with active `mood.bloom` merged onto immutable `baseline`. */
+  fun effectiveBloomOptions(baseline: XRBloomTrait?): XRBloomTrait? {
+    val mood = activeMood ?: return resolveMoodBloom(baseline, false, null)
+    return resolveMoodBloom(baseline, mood.hasBloomOverride || mood.bloom != null, mood.bloom)
+  }
+
+  /** Resolves a punctual light's effective `{intensity, color, decay}` from its immutable baseline. */
+  fun resolveLight(
+    baseline: LightBaseline,
+    role: String?,
+    perLightMoods: Map<String, MoodLightOverride>?,
+    trait: XRLightingTrait? = null,
+    isLamp: Boolean = true,
+  ): ResolvedLightState {
+    val state =
+      evaluate()
+        ?: return ResolvedLightState(baseline.intensity, baseline.color.copyOf(), baseline.decay)
+    val mode = activeMood?.daylightLamps ?: daylightLamps
+    val effRole = role ?: trait?.role
+    val effTrait = trait ?: defaultLightingTraitForRole(effRole)
+    val factor = evaluateLampFactor(state.elevationDeg, mode, effTrait)
+    val isSun = effRole != null && normalizeRoleKey(effRole) == "sun"
+    val globalFactor = if (isLamp && !isSun) factor * state.lampIntensityScale else factor
+    val globalDecay = if (isSun) null else state.lightDecay
+    val rawName =
+      activeMoodRaw?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("{") }
+        ?: activeMood?.name
+    return Companion.resolveLight(
+      baseline = baseline,
+      role = effRole,
+      perLightMoods = perLightMoods,
+      moodName = rawName,
+      preset = activeMood,
+      globalLampFactor = globalFactor,
+      globalDecay = globalDecay,
+    )
+  }
+
   /**
    * Computes the lamp intensity multiplier (`0..10`) for a punctual light node
    * given the current `timeOfDay`, `daylightLamps` mode, and active mood overrides.
@@ -455,10 +637,15 @@ class DaylightController {
       return lin.toFloat()
     }
 
+    private fun isForbiddenKey(k: String): Boolean =
+      k == "__proto__" || k == "constructor" || k == "prototype"
+
     private fun normalizeMoodKey(raw: String): String {
+      val low = raw.trim().lowercase(Locale.ROOT)
+      if (isForbiddenKey(low)) return ""
       val sb = StringBuilder()
       var prevDash = false
-      for (ch in raw.trim().lowercase()) {
+      for (ch in low) {
         if (ch.isWhitespace() || ch == '_' || ch == '-') {
           if (!prevDash && sb.isNotEmpty()) {
             sb.append('-')
@@ -470,7 +657,432 @@ class DaylightController {
         }
       }
       if (sb.endsWith('-')) sb.deleteCharAt(sb.length - 1)
-      return sb.toString()
+      val capped = sb.toString().take(64)
+      return if (isForbiddenKey(capped)) "" else capped
+    }
+
+    private fun normalizeRoleKey(raw: String): String {
+      val k = raw.trim().lowercase(Locale.ROOT).take(64)
+      return if (k.isEmpty() || isForbiddenKey(k)) "" else k
+    }
+
+    private fun normalizeLightingRoleAlias(raw: String): String? =
+      when (raw.trim().lowercase(Locale.ROOT)) {
+        "interior", "interior-lamp", "interior_lamp" -> "interior-lamp"
+        "exterior", "exterior-night", "exterior_night", "exterior-lamp", "exterior_lamp" ->
+          "exterior-lamp"
+        "task" -> "task"
+        "accent" -> "accent"
+        "sun" -> "sun"
+        else -> null
+      }
+
+    private fun defaultLightingTraitForRole(role: String?): XRLightingTrait? {
+      val canon = role?.let { normalizeLightingRoleAlias(it) } ?: return null
+      return when (canon) {
+        "interior-lamp" -> XRLightingTrait(role = canon, duskThreshold = 10.0, fadeWidth = 12.0, emissivePeak = 2.5)
+        "exterior-lamp" -> XRLightingTrait(role = canon, duskThreshold = 2.0, fadeWidth = 8.0, emissivePeak = 3.0)
+        "task" -> XRLightingTrait(role = canon, duskThreshold = 16.0, fadeWidth = 10.0, emissivePeak = 2.0)
+        "accent" -> XRLightingTrait(role = canon, duskThreshold = 6.0, fadeWidth = 12.0, emissivePeak = 1.8)
+        "sun" -> XRLightingTrait(role = canon, duskThreshold = 0.0, fadeWidth = 12.0, emissivePeak = 0.0)
+        else -> null
+      }
+    }
+
+    private fun nonNegFloat(raw: Any?, hi: Double): Float? {
+      val d = (raw as? Number)?.toDouble() ?: return null
+      if (!d.isFinite() || d < 0.0) return null
+      return min(hi, d).toFloat()
+    }
+
+    /** Parses a single [MoodLightOverride] (rejecting negative/non-finite numbers). */
+    fun parseMoodLightOverride(raw: Any?): MoodLightOverride? {
+      val map = MiniJson.asMap(raw) ?: return null
+      val intensity = nonNegFloat(map["intensity"], 1e6)
+      val intensityScale = nonNegFloat(map["intensityScale"] ?: map["intensity_scale"], 100.0)
+      val color = parseMoodColor(map["color"])
+      val decay = nonNegFloat(map["decay"], 4.0)
+      if (intensity == null && intensityScale == null && color == null && decay == null) return null
+      return MoodLightOverride(
+        intensity = intensity,
+        intensityScale = intensityScale,
+        color = color,
+        decay = decay,
+      )
+    }
+
+    /** Parses `mood.roleOverrides` / `role_overrides` (capped at 64 lowercase safe keys). */
+    fun parseRoleOverrides(raw: Any?): Map<String, MoodLightOverride> {
+      val map = MiniJson.asMap(raw) ?: return emptyMap()
+      val out = LinkedHashMap<String, MoodLightOverride>()
+      for ((k, v) in map) {
+        if (isForbiddenKey(k)) continue
+        val key = normalizeRoleKey(k)
+        if (key.isEmpty()) continue
+        if (!out.containsKey(key) && out.size >= 64) break
+        val ov = parseMoodLightOverride(v) ?: continue
+        out[key] = ov
+      }
+      return out
+    }
+
+    /** Parses per-light `userData.xr.moods` (capped at 32 normalized mood keys). */
+    fun parseLightMoodOverrides(raw: Any?): Map<String, MoodLightOverride> {
+      val map = MiniJson.asMap(raw) ?: return emptyMap()
+      val out = LinkedHashMap<String, MoodLightOverride>()
+      for ((k, v) in map) {
+        if (isForbiddenKey(k)) continue
+        val key = normalizeMoodKey(k)
+        if (key.isEmpty() || key == "off" || key == "none" || key == "false") continue
+        if (!out.containsKey(key) && out.size >= 32) break
+        val ov = parseMoodLightOverride(v) ?: continue
+        out[key] = ov
+      }
+      return out
+    }
+
+    /** Extracts normalized per-light `moods` overrides from an `extras.xr` map. */
+    fun parseLightMoodOverridesFromXR(xr: Map<String, Any?>?): Map<String, MoodLightOverride> =
+      if (xr == null) emptyMap() else parseLightMoodOverrides(xr["moods"])
+
+    /** Extracts a light's role string (preserving custom roles like `"pendant"` or `"sconce"`). */
+    fun parseLightRoleFromXR(xr: Map<String, Any?>?): String? {
+      if (xr == null) return null
+      val lightingRole = MiniJson.asMap(xr["lighting"])?.get("role")
+      for (cand in listOf(xr["role"], lightingRole, xr["lightRole"], xr["emissiveRole"])) {
+        if (cand is String) {
+          val k = normalizeRoleKey(cand)
+          if (k.isNotEmpty()) return k
+        }
+      }
+      return null
+    }
+
+    /**
+     * Parses `mood.bloom`, distinguishing invalid `(false to null)` from explicit disable
+     * `(true to null)`.
+     */
+    fun parseMoodBloomOverride(raw: Any?): Pair<Boolean, MoodBloomOverride?> {
+      if (raw == null || raw == false) return true to null
+      if (raw == true) return true to MoodBloomOverride(enabled = true)
+      if (raw is Number) {
+        val d = raw.toDouble()
+        if (!d.isFinite() || d < 0.0) return false to null
+        val s = min(5.0, d).toFloat()
+        return true to MoodBloomOverride(enabled = s > 0f, strength = s)
+      }
+      val map = MiniJson.asMap(raw) ?: return false to null
+      val enabled = map["enabled"] as? Boolean
+      val strength = nonNegFloat(map["strength"] ?: map["intensity"], 5.0)
+      val threshold = nonNegFloat(map["threshold"], 4.0)
+      val radius = nonNegFloat(map["radius"], 2.0)
+      if (enabled == null && strength == null && threshold == null && radius == null) {
+        return false to null
+      }
+      return true to
+        MoodBloomOverride(
+          enabled = enabled,
+          strength = strength,
+          threshold = threshold,
+          radius = radius,
+        )
+    }
+
+    /** Parses partial `mood.sky` override without injecting a default `mode`. */
+    fun parseMoodSkyOverride(raw: Any?): SkyOverride? {
+      if (raw is String) return parseSkyMode(raw)?.let { SkyOverride(mode = it) }
+      val map = MiniJson.asMap(raw) ?: return null
+      val mode = (map["mode"] as? String)?.let { parseSkyMode(it) }
+      val clouds = nonNegFloat(map["clouds"] ?: map["skyClouds"] ?: map["sky_clouds"], 1.0)
+      val iblNeut = nonNegFloat(map["iblNeutrality"] ?: map["ibl_neutrality"], 1.0)
+      val iblLift = nonNegFloat(map["iblGroundLift"] ?: map["ibl_ground_lift"], 0.5)
+      if (mode == null && clouds == null && iblNeut == null && iblLift == null) return null
+      return SkyOverride(
+        mode = mode,
+        clouds = clouds,
+        iblNeutrality = iblNeut,
+        iblGroundLift = iblLift,
+      )
+    }
+
+    private fun parseMoodFogMap(map: Map<String, Any?>): Pair<Boolean, FogOverride?> {
+      var fogType: FogType? = null
+      if (map.containsKey("type")) {
+        val s = (map["type"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: return false to null
+        if (s == "none" || s == "off" || s == "false") return true to null
+        fogType =
+          when (s) {
+            "linear" -> FogType.LINEAR
+            "exp2" -> FogType.EXP2
+            else -> return false to null
+          }
+      }
+      val autoCol = (map["color"] as? String)?.trim()?.lowercase(Locale.ROOT) == "auto"
+      val color = if (autoCol) null else normalizeFogHex(map["color"])
+      val rawAh = map["autoMatchHorizon"] ?: map["auto_match_horizon"]
+      val autoMatch: Boolean? = if (autoCol) true else rawAh as? Boolean
+      val near = nonNegFloat(map["near"], 1e6)
+      val far = nonNegFloat(map["far"], 1e6)
+      val density = nonNegFloat(map["density"], 10.0)
+      if (
+        fogType == null &&
+          color == null &&
+          autoMatch == null &&
+          near == null &&
+          far == null &&
+          density == null
+      ) {
+        return false to null
+      }
+      return true to
+        FogOverride(
+          type = fogType,
+          color = color,
+          near = near,
+          far = far,
+          density = density,
+          autoMatchHorizon = autoMatch,
+        )
+    }
+
+    /**
+     * Parses partial `mood.fog`, distinguishing invalid `(false to null)` from explicit suppress
+     * `(true to null)`.
+     */
+    fun parseMoodFogOverride(raw: Any?): Pair<Boolean, FogOverride?> {
+      if (raw == null || raw == false) return true to null
+      if (raw is Boolean) return false to null
+      val asMap = MiniJson.asMap(raw)
+      if (asMap != null) return parseMoodFogMap(asMap)
+      val s = (raw as? String)?.trim() ?: return false to null
+      if (s.isEmpty()) return false to null
+      val low = s.lowercase(Locale.ROOT)
+      if (low == "none" || low == "off" || low == "false") return true to null
+      if (s.startsWith("{") && s.endsWith("}")) {
+        val parsed =
+          try {
+            MiniJson.asMap(MiniJson.parse(s))
+          } catch (_: Throwable) {
+            null
+          } ?: return false to null
+        return parseMoodFogMap(parsed)
+      }
+      val full = parseFog(s) ?: return false to null
+      return true to
+        FogOverride(
+          type = full.type,
+          color = full.color,
+          near = full.near,
+          far = full.far,
+          density = full.density,
+          autoMatchHorizon = full.autoMatchHorizon,
+        )
+    }
+
+    /** Layers partial `mood.sky` override onto baseline sky options without mutating [base]. */
+    fun mergeMoodSky(base: SkyOptions?, override: SkyOverride?): SkyOptions? {
+      if (override == null) return base?.copy()
+      return SkyOptions(
+        mode = override.mode ?: base?.mode ?: SkyMode.ATMOSPHERIC,
+        clouds = override.clouds ?: base?.clouds,
+        iblNeutrality = override.iblNeutrality ?: base?.iblNeutrality,
+        iblGroundLift = override.iblGroundLift ?: base?.iblGroundLift,
+      )
+    }
+
+    /** Layers partial `mood.fog` override onto baseline fog (`hasOverride && override == null` suppresses). */
+    fun mergeMoodFog(
+      base: FogOptions?,
+      hasOverride: Boolean,
+      override: FogOverride?,
+    ): FogOptions? {
+      if (!hasOverride) return base?.copy()
+      if (override == null) return null
+      val fogType =
+        when {
+          override.type != null -> override.type
+          override.density != null && override.near == null && override.far == null -> FogType.EXP2
+          (override.near != null || override.far != null) && override.density == null ->
+            FogType.LINEAR
+          else -> base?.type ?: FogType.LINEAR
+        }
+      val color = override.color ?: base?.color ?: "#dbe8f2"
+      val autoMatch =
+        override.autoMatchHorizon ?: if (override.color != null) false else (base?.autoMatchHorizon ?: false)
+      if (fogType == FogType.EXP2) {
+        val d =
+          (override.density ?: base?.density)
+            ?.takeIf { it.isFinite() && it >= 0f }
+            ?.toDouble()
+            ?.coerceIn(0.0, 10.0) ?: 0.01
+        return FogOptions(
+          type = FogType.EXP2,
+          color = color,
+          density = d.toFloat(),
+          autoMatchHorizon = autoMatch,
+        )
+      }
+      val near =
+        (override.near ?: base?.near)
+          ?.takeIf { it.isFinite() && it >= 0f }
+          ?.toDouble()
+          ?.coerceIn(0.0, 1e6) ?: 10.0
+      val far =
+        (override.far ?: base?.far)
+          ?.takeIf { it.isFinite() && it >= 0f }
+          ?.toDouble()
+          ?.coerceIn(0.0, 1e6)
+          ?.let { max(near + 0.01, it) } ?: max(near + 1.0, 100.0)
+      return FogOptions(
+        type = FogType.LINEAR,
+        color = color,
+        near = near.toFloat(),
+        far = far.toFloat(),
+        autoMatchHorizon = autoMatch,
+      )
+    }
+
+    /** Resolves effective bloom from immutable [baseline] and mood bloom override. */
+    fun resolveMoodBloom(
+      baseline: XRBloomTrait?,
+      hasOverride: Boolean,
+      override: MoodBloomOverride?,
+    ): XRBloomTrait? {
+      val normBase =
+        if (baseline != null && baseline.enabled && baseline.strength.isFinite() && baseline.strength > 0.0) {
+          XRBloomTrait(
+            enabled = true,
+            strength = baseline.strength.coerceAtMost(5.0),
+            threshold =
+              baseline.threshold.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(4.0) ?: 0.8,
+            radius = baseline.radius.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(2.0) ?: 0.5,
+          )
+        } else {
+          null
+        }
+      if (!hasOverride) return normBase
+      if (override == null || override.enabled == false) return null
+      val strength =
+        override.strength
+          ?.takeIf { it.isFinite() && it >= 0f }
+          ?.toDouble()
+          ?.coerceAtMost(5.0) ?: normBase?.strength ?: 0.35
+      if (strength <= 0.0) return null
+      val threshold =
+        override.threshold
+          ?.takeIf { it.isFinite() && it >= 0f }
+          ?.toDouble()
+          ?.coerceAtMost(4.0) ?: normBase?.threshold ?: 0.8
+      val radius =
+        override.radius
+          ?.takeIf { it.isFinite() && it >= 0f }
+          ?.toDouble()
+          ?.coerceAtMost(2.0) ?: normBase?.radius ?: 0.5
+      return XRBloomTrait(
+        enabled = true,
+        strength = strength,
+        threshold = threshold,
+        radius = radius,
+      )
+    }
+
+    private fun lookupRoleOverride(
+      map: Map<String, MoodLightOverride>,
+      role: String,
+    ): MoodLightOverride? {
+      val key = normalizeRoleKey(role)
+      if (key.isEmpty()) return null
+      map[key]?.let { return it }
+      for ((k, v) in map) {
+        if (normalizeRoleKey(k) == key) return v
+      }
+      val canon = normalizeLightingRoleAlias(key) ?: return null
+      map[canon]?.let { return it }
+      for ((k, v) in map) {
+        if (normalizeLightingRoleAlias(normalizeRoleKey(k)) == canon) return v
+      }
+      return null
+    }
+
+    private fun lookupMoodLightOverride(
+      map: Map<String, MoodLightOverride>,
+      moodKey: String,
+    ): MoodLightOverride? {
+      if (moodKey.isEmpty()) return null
+      map[moodKey]?.let { return it }
+      for ((k, v) in map) {
+        if (normalizeMoodKey(k) == moodKey) return v
+      }
+      return null
+    }
+
+    /**
+     * Resolves a punctual light's effective `{intensity, color, decay}` from its immutable baseline
+     * snapshot, mirroring `daylight.ts::resolveEffectiveLightForMood` 1:1.
+     * Precedence: `perLightMoods[mood]` > `preset.roleOverrides[role]` > global > `baseline`.
+     * `intensity` replaces; else `intensityScale` multiplies `baseline.intensity` directly.
+     */
+    fun resolveLight(
+      baseline: LightBaseline,
+      role: String?,
+      perLightMoods: Map<String, MoodLightOverride>?,
+      moodName: String?,
+      preset: MoodPreset?,
+      globalLampFactor: Float = 1.0f,
+      globalDecay: Float? = null,
+    ): ResolvedLightState {
+      val baseInt =
+        if (baseline.intensity.isFinite() && baseline.intensity >= 0f) baseline.intensity else 0f
+      val gFactor =
+        if (globalLampFactor.isFinite() && globalLampFactor >= 0f) globalLampFactor else 1f
+      var intensity = baseInt * gFactor
+      var color =
+        if (baseline.color.size >= 3) {
+          floatArrayOf(baseline.color[0], baseline.color[1], baseline.color[2])
+        } else {
+          floatArrayOf(1f, 1f, 1f)
+        }
+      var decay: Float? =
+        if (globalDecay != null && globalDecay.isFinite() && globalDecay >= 0f) {
+          min(4.0f, globalDecay)
+        } else {
+          baseline.decay
+        }
+
+      fun applyOv(ov: MoodLightOverride) {
+        val absI = ov.intensity
+        val sc = ov.intensityScale
+        if (absI != null && absI.isFinite() && absI >= 0f) {
+          intensity = min(1e6f, absI)
+        } else if (sc != null && sc.isFinite() && sc >= 0f) {
+          intensity = baseInt * min(100.0f, sc)
+        }
+        val c = ov.color
+        if (c != null && c.size >= 3) {
+          color = floatArrayOf(c[0], c[1], c[2])
+        }
+        val d = ov.decay
+        if (d != null && d.isFinite() && d >= 0f) {
+          decay = min(4.0f, d)
+        }
+      }
+
+      if (preset != null && preset.roleOverrides.isNotEmpty() && role != null) {
+        lookupRoleOverride(preset.roleOverrides, role)?.let { applyOv(it) }
+      }
+      if (perLightMoods != null) {
+        val reqKey = moodName?.let { normalizeMoodKey(it) } ?: ""
+        val presetKey = preset?.name?.let { normalizeMoodKey(it) } ?: ""
+        val ov =
+          (if (reqKey.isNotEmpty()) lookupMoodLightOverride(perLightMoods, reqKey) else null)
+            ?: (if (presetKey.isNotEmpty() && presetKey != reqKey) {
+              lookupMoodLightOverride(perLightMoods, presetKey)
+            } else {
+              null
+            })
+        if (ov != null) applyOv(ov)
+      }
+      return ResolvedLightState(intensity = intensity, color = color, decay = decay)
     }
 
     /** Parses `#rgb` / `#rrggbb` hex (sRGB -> linear) or 3-element linear RGB list. */
@@ -541,6 +1153,12 @@ class DaylightController {
           parseDaylightLampsMode(it)
         }
       val bounceOff = (map["bounceOff"] ?: map["bounce_off"]) as? Boolean
+      val roleOverrides = parseRoleOverrides(map["roleOverrides"] ?: map["role_overrides"])
+      val (hasBloomOv, bloomOv) =
+        if (map.containsKey("bloom")) parseMoodBloomOverride(map["bloom"]) else (false to null)
+      val skyOv = if (map.containsKey("sky")) parseMoodSkyOverride(map["sky"]) else null
+      val (hasFogOv, fogOv) =
+        if (map.containsKey("fog")) parseMoodFogOverride(map["fog"]) else (false to null)
       return MoodPreset(
         name = name,
         timeOfDay = timeOfDay,
@@ -561,16 +1179,22 @@ class DaylightController {
         emissiveScale = clampF("emissiveScale", "emissive_scale", 0.0, 10.0),
         glassEnvAttenuation = clampF("glassEnvAttenuation", "glass_env_attenuation", 0.0, 2.0),
         exposure = clampF("exposure", "exposure", 0.1, 4.0),
+        roleOverrides = roleOverrides,
+        hasBloomOverride = hasBloomOv,
+        bloom = bloomOv,
+        sky = skyOv,
+        hasFogOverride = hasFogOv,
+        fog = fogOv,
       )
     }
 
     fun parseMoodCatalog(raw: Map<String, Any?>): Map<String, MoodPreset> {
       val out = LinkedHashMap<String, MoodPreset>()
       for ((k, v) in raw) {
-        if (out.size >= 32) break
         val key = normalizeMoodKey(k)
         if (key.isEmpty() || key == "off" || key == "none" || key == "false") continue
         val m = MiniJson.asMap(v) ?: continue
+        if (!out.containsKey(key) && out.size >= 32) continue
         out[key] = parseMoodMap(m, k)
       }
       return out

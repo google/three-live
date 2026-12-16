@@ -47,6 +47,9 @@ class GltfPunctualLight(
   val lightIndex: Int = -1,
   val rectWidth: Float? = null,
   val rectHeight: Float? = null,
+  val role: String? = null,
+  val decay: Float? = null,
+  val moodOverrides: Map<String, MoodLightOverride> = emptyMap(),
 )
 
 /**
@@ -372,7 +375,14 @@ class GltfSceneIndex(gltfJson: String) {
       } else {
         null
       }
-    val rawSceneBloom = MiniJson.asMap(activeSceneExtras?.get("xr"))?.get("bloom")
+    val activeSceneXrForBloom = MiniJson.asMap(activeSceneExtras?.get("xr"))
+    val assetXrForBloom = MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))?.get("xr"))
+    val rawSceneBloom =
+      if (activeSceneXrForBloom?.containsKey("bloom") == true) {
+        activeSceneXrForBloom["bloom"]
+      } else {
+        assetXrForBloom?.get("bloom")
+      }
     sceneBloom = parseSceneBloom(rawSceneBloom)
     val rawAnimsList = MiniJson.asList(root["animations"]) ?: emptyList()
     animationNames =
@@ -444,8 +454,14 @@ class GltfSceneIndex(gltfJson: String) {
         null
       }
     val rootAssetXr = MiniJson.asMap(rootAssetExtras?.get("xr"))
-    val rawMoods = MiniJson.asMap(rootAssetXr?.get("moods"))
-    sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
+    val mergedMoods = LinkedHashMap<String, MoodPreset>()
+    MiniJson.asMap(rootAssetXr?.get("moods"))?.let {
+      mergedMoods.putAll(DaylightController.parseMoodCatalog(it))
+    }
+    MiniJson.asMap(MiniJson.asMap(activeSceneExtras?.get("xr"))?.get("moods"))?.let {
+      mergedMoods.putAll(DaylightController.parseMoodCatalog(it))
+    }
+    sceneMoods = mergedMoods
     val envState = SceneEnvironmentState.parseFromGltf(root)
     sceneFog = envState.fog
     sceneSky = envState.sky
@@ -550,6 +566,19 @@ class GltfSceneIndex(gltfJson: String) {
           MiniJson.asFiniteDouble(raObj?.get("width"))?.takeIf { it > 0.0 }?.toFloat()
         val raH =
           MiniJson.asFiniteDouble(raObj?.get("height"))?.takeIf { it > 0.0 }?.toFloat()
+        val lDecay =
+          MiniJson.asFiniteDouble(defExtras?.get("decay"))
+            ?.takeIf { it >= 0.0 }
+            ?.coerceAtMost(4.0)
+            ?.toFloat()
+        val nodeXr = MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(nodes[i])?.get("extras"))?.get("xr"))
+        val defXr = MiniJson.asMap(defExtras?.get("xr"))
+        val lRole =
+          DaylightController.parseLightRoleFromXR(defXr)
+            ?: DaylightController.parseLightRoleFromXR(nodeXr)
+        val lMoods = LinkedHashMap<String, MoodLightOverride>()
+        lMoods.putAll(DaylightController.parseLightMoodOverridesFromXR(nodeXr))
+        lMoods.putAll(DaylightController.parseLightMoodOverridesFromXR(defXr))
         parsedLights.add(
           GltfPunctualLight(
             nodeIndex = i,
@@ -569,6 +598,9 @@ class GltfSceneIndex(gltfJson: String) {
             lightIndex = lIdx,
             rectWidth = raW,
             rectHeight = raH,
+            role = lRole,
+            decay = lDecay,
+            moodOverrides = lMoods,
           )
         )
       }
@@ -591,6 +623,20 @@ class GltfSceneIndex(gltfJson: String) {
           finiteFloat(l["outerConeAngle"], (Math.PI / 3.0).toFloat())
             .coerceIn(0.01f, (Math.PI / 2.0).toFloat())
         val innerCone = finiteFloat(l["innerConeAngle"], 0f).coerceIn(0f, outerCone)
+        val lDecay =
+          MiniJson.asFiniteDouble(l["decay"])
+            ?.takeIf { it >= 0.0 }
+            ?.coerceAtMost(4.0)
+            ?.toFloat()
+        val lXr = MiniJson.asMap(MiniJson.asMap(l["extras"])?.get("xr"))
+        val lRole =
+          DaylightController.parseLightRoleFromXR(l)
+            ?: DaylightController.parseLightRoleFromXR(lXr)
+        val lMoods = LinkedHashMap<String, MoodLightOverride>()
+        lMoods.putAll(DaylightController.parseLightMoodOverridesFromXR(lXr))
+        for (mk in listOf("moods", "moodOverrides", "mood_overrides")) {
+          lMoods.putAll(DaylightController.parseLightMoodOverrides(l[mk]))
+        }
         parsedLights.add(
           GltfPunctualLight(
             nodeIndex = -1,
@@ -609,6 +655,9 @@ class GltfSceneIndex(gltfJson: String) {
             shadow = parseShadowSpec(shObj),
             rectWidth = raW,
             rectHeight = raH,
+            role = lRole,
+            decay = lDecay,
+            moodOverrides = lMoods,
           )
         )
       }

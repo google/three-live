@@ -309,6 +309,9 @@ public struct XRPunctualLight: Sendable, Equatable {
   public var shadow: XRShadowSpec?
   public var rectWidth: Float? = nil
   public var rectHeight: Float? = nil
+  public var role: String? = nil
+  public var decay: Float? = nil
+  public var moodOverrides: [String: XRMoodLightOverride] = [:]
 }
 
 /// Receives scene changes produced by an `XRLiveRuntimeSession`. All methods have no-op
@@ -935,6 +938,18 @@ public final class XRLiveRuntimeSession {
         let raObj = XRJSON.object(defExtras?["rectAreaLight"])
         let raW = XRJSON.number(raObj?["width"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
         let raH = XRJSON.number(raObj?["height"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
+        let lDecay = XRJSON.number(defExtras?["decay"]).flatMap {
+          $0.isFinite && $0 >= 0 ? Float(min(4.0, $0)) : nil
+        }
+        let nodeXr = XRJSON.object(XRJSON.object(n["extras"])?["xr"])
+        let defXr = XRJSON.object(defExtras?["xr"])
+        let lRole =
+          DaylightController.parseLightRole(fromXR: defXr)
+          ?? DaylightController.parseLightRole(fromXR: nodeXr)
+        var lMoods = DaylightController.parseLightMoodOverrides(fromXR: nodeXr)
+        for (mk, mov) in DaylightController.parseLightMoodOverrides(fromXR: defXr) {
+          lMoods[mk] = mov
+        }
         punctualLights.append(
           XRPunctualLight(
             nodeIndex: i,
@@ -949,7 +964,10 @@ public final class XRLiveRuntimeSession {
             outerConeAngle: outerCone,
             shadow: Self.parseShadowSpec(shObj),
             rectWidth: raW,
-            rectHeight: raH
+            rectHeight: raH,
+            role: lRole,
+            decay: lDecay,
+            moodOverrides: lMoods
           ))
       }
     }
@@ -972,6 +990,19 @@ public final class XRLiveRuntimeSession {
         let raObj = XRJSON.object(l["rectAreaLight"])
         let raW = XRJSON.number(raObj?["width"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
         let raH = XRJSON.number(raObj?["height"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
+        let lDecay = XRJSON.number(l["decay"]).flatMap {
+          $0.isFinite && $0 >= 0 ? Float(min(4.0, $0)) : nil
+        }
+        let lXr = XRJSON.object(XRJSON.object(l["extras"])?["xr"])
+        let lRole =
+          DaylightController.parseLightRole(fromXR: l)
+          ?? DaylightController.parseLightRole(fromXR: lXr)
+        var lMoods = DaylightController.parseLightMoodOverrides(fromXR: lXr)
+        for key in ["moods", "moodOverrides", "mood_overrides"] {
+          for (mk, mov) in DaylightController.parseLightMoodOverrides(l[key]) {
+            lMoods[mk] = mov
+          }
+        }
         punctualLights.append(
           XRPunctualLight(
             nodeIndex: nil,
@@ -986,7 +1017,10 @@ public final class XRLiveRuntimeSession {
             outerConeAngle: outerCone,
             shadow: Self.parseShadowSpec(XRJSON.object(l["shadow"])),
             rectWidth: raW,
-            rectHeight: raH
+            rectHeight: raH,
+            role: lRole,
+            decay: lDecay,
+            moodOverrides: lMoods
           ))
       }
     }
@@ -1009,8 +1043,34 @@ public final class XRLiveRuntimeSession {
       availableVariants = variantEntries.map { $0.name }
     }
 
+    let parseSceneBloom: (Any?) -> XRLiveBloom? = { rawBloom in
+      guard let rawBloom = rawBloom, !(rawBloom is NSNull) else { return nil }
+      if let bBool = XRJSON.bool(rawBloom) {
+        return bBool ? XRLiveBloom(enabled: true, strength: 0.35, threshold: 0.85, radius: 0.4) : nil
+      }
+      if let bNum = XRJSON.number(rawBloom), bNum.isFinite, bNum > 0 {
+        return XRLiveBloom(
+          enabled: true, strength: Float(min(5, bNum)), threshold: 0.85, radius: 0.4)
+      }
+      if let bObj = XRJSON.object(rawBloom), XRJSON.bool(bObj["enabled"]) != false {
+        let s = XRJSON.number(bObj["strength"]) ?? XRJSON.number(bObj["intensity"]) ?? 0.35
+        if s.isFinite && s > 0 {
+          let th = XRJSON.number(bObj["threshold"]) ?? 0.85
+          let rad = XRJSON.number(bObj["radius"]) ?? 0.4
+          return XRLiveBloom(
+            enabled: true,
+            strength: Float(s),
+            threshold: Float(th.isFinite ? th : 0.85),
+            radius: Float(rad.isFinite ? rad : 0.4)
+          )
+        }
+      }
+      return nil
+    }
+    var sceneHasBloomKey = false
     if let rawScenes = XRJSON.array(root["scenes"]), !rawScenes.isEmpty {
-      let sceneIdx = max(0, min(rawScenes.count - 1, Int(XRJSON.number(root["scene"]) ?? 0)))
+      let rawSi = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
+      let sceneIdx = (rawSi >= 0 && rawSi < rawScenes.count) ? rawSi : 0
       if let sceneObj = XRJSON.object(rawScenes[sceneIdx]),
         let sceneExtras = XRJSON.object(sceneObj["extras"])
       {
@@ -1061,26 +1121,10 @@ public final class XRLiveRuntimeSession {
           }
         }
         if let xrObj = XRJSON.object(sceneExtras["xr"]),
-          let rawBloom = xrObj["bloom"]
+          xrObj.keys.contains("bloom")
         {
-          if let bBool = XRJSON.bool(rawBloom), bBool {
-            sceneBloom = XRLiveBloom(enabled: true, strength: 0.35, threshold: 0.85, radius: 0.4)
-          } else if let bNum = XRJSON.number(rawBloom), bNum.isFinite, bNum > 0 {
-            sceneBloom = XRLiveBloom(
-              enabled: true, strength: Float(min(5, bNum)), threshold: 0.85, radius: 0.4)
-          } else if let bObj = XRJSON.object(rawBloom), XRJSON.bool(bObj["enabled"]) != false {
-            let s = XRJSON.number(bObj["strength"]) ?? XRJSON.number(bObj["intensity"]) ?? 0.35
-            if s.isFinite && s > 0 {
-              let th = XRJSON.number(bObj["threshold"]) ?? 0.85
-              let rad = XRJSON.number(bObj["radius"]) ?? 0.4
-              sceneBloom = XRLiveBloom(
-                enabled: true,
-                strength: Float(s),
-                threshold: Float(th.isFinite ? th : 0.85),
-                radius: Float(rad.isFinite ? rad : 0.4)
-              )
-            }
-          }
+          sceneHasBloomKey = true
+          sceneBloom = parseSceneBloom(xrObj["bloom"])
         }
       }
     }
@@ -1094,10 +1138,26 @@ public final class XRLiveRuntimeSession {
         {
           sceneEnvironmentIntensity = Float(max(0.0, envInt))
         }
-        if let xrObj = XRJSON.object(assetExtras["xr"]),
-          let moodsObj = XRJSON.object(xrObj["moods"])
-        {
-          sceneMoods = DaylightController.parseMoodCatalog(moodsObj)
+        if let xrObj = XRJSON.object(assetExtras["xr"]) {
+          if !sceneHasBloomKey && xrObj.keys.contains("bloom") {
+            sceneBloom = parseSceneBloom(xrObj["bloom"])
+          }
+          if let moodsObj = XRJSON.object(xrObj["moods"]) {
+            sceneMoods = DaylightController.parseMoodCatalog(moodsObj)
+          }
+        }
+      }
+    }
+    if let scenes = XRJSON.array(root["scenes"]), !scenes.isEmpty {
+      let rawIdx = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
+      let sIdx = (rawIdx >= 0 && rawIdx < scenes.count) ? rawIdx : 0
+      if let sObj = XRJSON.object(scenes[sIdx]),
+        let sExtras = XRJSON.object(sObj["extras"]),
+        let sXr = XRJSON.object(sExtras["xr"]),
+        let moodsObj = XRJSON.object(sXr["moods"])
+      {
+        for (k, v) in DaylightController.parseMoodCatalog(moodsObj) {
+          sceneMoods[k] = v
         }
       }
     }

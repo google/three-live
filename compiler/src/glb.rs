@@ -1212,10 +1212,19 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
-    let mut lights: Vec<crate::scene::Light3D> =
-        serde_json::from_value(gltf["asset"]["extras"]["lights"].clone()).unwrap_or_default();
+    let mut lights: Vec<crate::scene::Light3D> = Vec::new();
     if let Some(raw_arr) = gltf["asset"]["extras"]["lights"].as_array() {
-        for (l, raw_l) in lights.iter_mut().zip(raw_arr.iter()) {
+        for raw_l in raw_arr {
+            let mut sanitized = raw_l.clone();
+            if let Some(obj) = sanitized.as_object_mut() {
+                obj.remove("moodOverrides");
+                obj.remove("mood_overrides");
+                obj.remove("decay");
+                obj.remove("role");
+            }
+            let Ok(mut l) = serde_json::from_value::<crate::scene::Light3D>(sanitized) else {
+                continue;
+            };
             if let Some(ra) = raw_l["rectAreaLight"].as_object() {
                 if l.rect_width.is_none() {
                     l.rect_width = ra
@@ -1232,6 +1241,24 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         .map(|v| v as f32);
                 }
             }
+            l.decay = raw_l
+                .get("decay")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.min(4.0) as f32);
+            l.role = crate::daylight::parse_light_role_from_xr(raw_l)
+                .or_else(|| crate::daylight::parse_light_role_from_xr(&raw_l["extras"]["xr"]));
+            let mut lm =
+                crate::daylight::parse_light_mood_overrides_from_xr(&raw_l["extras"]["xr"]);
+            for key in ["moods", "moodOverrides", "mood_overrides"] {
+                if let Some(mv) = raw_l.get(key) {
+                    for (mk, mov) in crate::daylight::parse_light_mood_overrides(mv) {
+                        lm.insert(mk, mov);
+                    }
+                }
+            }
+            l.mood_overrides = lm;
+            lights.push(l);
         }
     }
     if lights.is_empty() {
@@ -1304,6 +1331,13 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         (rw, rh)
                     })
                     .unwrap_or((None, None));
+                let decay = kl["extras"]["decay"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.min(4.0) as f32);
+                let khr_xr = &kl["extras"]["xr"];
+                let role = crate::daylight::parse_light_role_from_xr(khr_xr);
+                let mood_overrides = crate::daylight::parse_light_mood_overrides_from_xr(khr_xr);
                 lights.push(crate::scene::Light3D {
                     light_type,
                     color,
@@ -1316,12 +1350,49 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     outer_cone_angle,
                     node_index,
                     shadow,
-                    decay: None,
+                    decay,
                     rect_width,
                     rect_height,
+                    role,
+                    mood_overrides,
                 });
             }
         }
+    }
+    // Enrich lights from linked glTF node `extras.xr` and `KHR_lights_punctual.lights[*].extras.xr`.
+    let khr_defs_opt = gltf["extensions"]["KHR_lights_punctual"]["lights"].as_array();
+    let gltf_nodes_opt = gltf["nodes"].as_array();
+    for light in lights.iter_mut() {
+        let Some(ni) = light.node_index else { continue };
+        let node_xr = nodes.get(ni).and_then(|n| n.xr_normalized.as_ref());
+        let kl = gltf_nodes_opt
+            .and_then(|arr| arr.get(ni))
+            .and_then(|gn| gn["extensions"]["KHR_lights_punctual"]["light"].as_u64())
+            .and_then(|li| usize::try_from(li).ok())
+            .and_then(|li| khr_defs_opt.and_then(|kd| kd.get(li)));
+        let khr_xr = kl.map(|k| &k["extras"]["xr"]);
+        if light.decay.is_none() {
+            light.decay = kl
+                .and_then(|k| k["extras"]["decay"].as_f64())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.min(4.0) as f32);
+        }
+        if light.role.is_none() {
+            light.role = khr_xr
+                .and_then(crate::daylight::parse_light_role_from_xr)
+                .or_else(|| node_xr.and_then(crate::daylight::parse_light_role_from_xr));
+        }
+        let mut merged =
+            node_xr.map(crate::daylight::parse_light_mood_overrides_from_xr).unwrap_or_default();
+        if let Some(kxr) = khr_xr {
+            for (k, v) in crate::daylight::parse_light_mood_overrides_from_xr(kxr) {
+                merged.insert(k, v);
+            }
+        }
+        for (k, v) in &light.mood_overrides {
+            merged.insert(k.clone(), v.clone());
+        }
+        light.mood_overrides = merged;
     }
 
     // 5. Keyframe animation clips (`gltf["animations"]`)
@@ -1577,8 +1648,12 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
-    let active_scene_idx =
-        gltf["scene"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+    let scenes_len = gltf["scenes"].as_array().map(|a| a.len()).unwrap_or(0);
+    let active_scene_idx = gltf["scene"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&i| i < scenes_len)
+        .unwrap_or(0);
     let scene_xr = &gltf["scenes"][active_scene_idx]["extras"]["xr"];
     let asset_xr = &gltf["asset"]["extras"]["xr"];
     let fog = crate::daylight::parse_fog_from_xr(scene_xr)
@@ -1587,6 +1662,15 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         .or_else(|| crate::daylight::parse_sky_from_xr(asset_xr));
     let solar = crate::daylight::parse_solar_from_xr(scene_xr)
         .or_else(|| crate::daylight::parse_solar_from_xr(asset_xr));
+    let bloom = if scene_xr.as_object().is_some_and(|o| o.contains_key("bloom")) {
+        crate::daylight::parse_bloom_from_xr(scene_xr)
+    } else {
+        crate::daylight::parse_bloom_from_xr(asset_xr)
+    };
+    let moods = crate::daylight::merge_mood_catalog_json(
+        asset_xr["moods"].as_object(),
+        scene_xr["moods"].as_object(),
+    );
 
     Ok(SceneGraph {
         meshes,
@@ -1603,10 +1687,11 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         diagnostics: Vec::new(),
         animations,
         skins,
-        moods: asset_xr["moods"].as_object().map(|_| asset_xr["moods"].clone()),
+        moods,
         exposure: None,
         fog,
         sky,
         solar,
+        bloom,
     })
 }

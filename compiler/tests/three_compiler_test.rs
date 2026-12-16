@@ -12123,6 +12123,128 @@ fn test_declarative_mood_presets_parity() {
 }
 
 #[test]
+fn test_p7b_richer_moods_glb_roundtrip_and_render() {
+    use three_live_compiler::{
+        apply_daylight_to_scene, parse_mood_color, read_glb, render_scene_rgba_filtered,
+        transcode_three_to_glb, DaylightLampsMode, RenderOptions, RenderSliceFilter,
+        RenderViewMode, ThreeEngine,
+    };
+
+    let script = r#"
+        scene.userData.xr = {
+            bloom: { strength: 0.4, threshold: 0.85, radius: 0.4 },
+            sky: { mode: 'atmospheric', clouds: 0.15, iblNeutrality: 0.7 },
+            fog: { type: 'linear', color: '#dbe8f2', near: 20, far: 160 },
+            moods: {
+                day: { timeOfDay: 12 },
+                dusk: {
+                    timeOfDay: 18.4,
+                    lampIntensityScale: 0.5,
+                    lightDecay: 1.6,
+                    roleOverrides: {
+                        pendant: { intensityScale: 2.0, color: '#ffd0a0', decay: 1.4 }
+                    },
+                    bloom: { strength: 0.95, threshold: 0.55 },
+                    sky: { mode: 'twilight', clouds: 0.65 },
+                    fog: { type: 'linear', color: '#ff4020', near: 0.5, far: 4.0 }
+                },
+                clean: { timeOfDay: 14, bloom: null, fog: null }
+            }
+        };
+        const box = new THREE.Mesh(
+            new THREE.BoxGeometry(2, 2, 2),
+            new THREE.MeshStandardMaterial({ color: 0xdddddd })
+        );
+        const pA = new THREE.PointLight(0xffffff, 1.0, 12);
+        pA.name = 'PendantA';
+        pA.position.set(-1, 2.5, 1);
+        pA.userData.xr = { role: 'pendant' };
+
+        const pB = new THREE.PointLight(0x88ccff, 1.5, 12);
+        pB.name = 'PendantB';
+        pB.position.set(1, 2.5, 1);
+        pB.userData.xr = {
+            role: 'pendant',
+            moods: {
+                day: { intensity: 0 },
+                dusk: { intensity: 2.4, color: '#ffca8a', decay: 1.3 }
+            }
+        };
+        scene.add(box, pA, pB);
+        camera.position.set(0, 0, 8);
+        camera.lookAt(0, 0, 0);
+    "#;
+
+    // 1. GLB round-trip
+    let glb = transcode_three_to_glb(script).expect("compile P7b scene");
+    let graph = read_glb(&glb).expect("read_glb P7b scene");
+    assert_eq!(graph.lights.len(), 2);
+    assert_eq!(graph.lights[0].role.as_deref(), Some("pendant"));
+    assert_eq!(graph.lights[1].role.as_deref(), Some("pendant"));
+    assert!(graph.lights[1].mood_overrides.contains_key("dusk"));
+    assert_eq!(graph.lights[1].mood_overrides["day"].intensity, Some(0.0));
+    assert!((graph.bloom.as_ref().expect("scene bloom").strength - 0.4).abs() < 1e-4);
+
+    let c_role = parse_mood_color(&serde_json::json!("#ffd0a0")).unwrap();
+    let c_light = parse_mood_color(&serde_json::json!("#ffca8a")).unwrap();
+
+    let (dusk_g, _) =
+        apply_daylight_to_scene(&graph, "dusk", 145.0, DaylightLampsMode::Auto).unwrap();
+    assert!((dusk_g.lights[0].intensity - 2.0).abs() < 1e-4);
+    assert!((dusk_g.lights[0].color[0] - c_role[0]).abs() < 1e-4);
+    assert_eq!(dusk_g.lights[0].decay, Some(1.4));
+    assert!((dusk_g.lights[1].intensity - 2.4).abs() < 1e-4);
+    assert!((dusk_g.lights[1].color[0] - c_light[0]).abs() < 1e-4);
+    assert_eq!(dusk_g.lights[1].decay, Some(1.3));
+    assert_eq!(dusk_g.sky.as_ref().unwrap().mode, "twilight");
+    assert_eq!(dusk_g.sky.as_ref().unwrap().ibl_neutrality, Some(0.7));
+    assert!((dusk_g.bloom.as_ref().unwrap().strength - 0.95).abs() < 1e-4);
+    assert!((dusk_g.bloom.as_ref().unwrap().radius - 0.4).abs() < 1e-4);
+    assert_eq!(dusk_g.fog.as_ref().unwrap().color, "#ff4020");
+
+    let (clean_g, _) =
+        apply_daylight_to_scene(&graph, "clean", 145.0, DaylightLampsMode::Auto).unwrap();
+    assert!(clean_g.bloom.is_none());
+    assert!(clean_g.fog.is_none());
+
+    let (day_g, _) =
+        apply_daylight_to_scene(&graph, "day", 145.0, DaylightLampsMode::Auto).unwrap();
+    assert!((day_g.lights[0].intensity - 1.0).abs() < 1e-4);
+    assert_eq!(day_g.lights[1].intensity, 0.0);
+    assert_eq!(day_g.fog.as_ref().unwrap().color, "#dbe8f2");
+    assert!((day_g.bloom.as_ref().unwrap().strength - 0.4).abs() < 1e-4);
+
+    // 2. Render diff between --mood=dusk (strong red-orange fog) and --mood=day
+    let mut r_opts = RenderOptions {
+        width: 64,
+        height: 64,
+        view: RenderViewMode::Camera,
+        show_grid: false,
+        show_annotations: false,
+        mood: Some("day".into()),
+        ..Default::default()
+    };
+    let (_, _, day_px) = render_scene_rgba_filtered(&graph, &r_opts, &RenderSliceFilter::default());
+    r_opts.mood = Some("dusk".into());
+    let (_, _, dusk_px) =
+        render_scene_rgba_filtered(&graph, &r_opts, &RenderSliceFilter::default());
+    let mid = (32 * 64 + 32) * 4;
+    assert!(
+        dusk_px[mid] > dusk_px[mid + 2] + 100 && dusk_px != day_px,
+        "dusk mood fog/lights visibly change rendered pixels vs day (dusk={:?}, day={:?})",
+        &dusk_px[mid..mid + 3],
+        &day_px[mid..mid + 3]
+    );
+
+    // 3. Direct JS -> Rust extraction preserves light role, mood_overrides, and env_xr bloom
+    let mut eng = ThreeEngine::new().expect("ThreeEngine::new");
+    let direct = eng.execute(script).expect("ThreeEngine::execute");
+    assert_eq!(direct.lights[0].role.as_deref(), Some("pendant"));
+    assert!(direct.lights[1].mood_overrides.contains_key("dusk"));
+    assert!((direct.bloom.as_ref().expect("direct bloom").strength - 0.4).abs() < 1e-4);
+}
+
+#[test]
 fn test_directional_shadow_normal_bias_and_no_vsm_parity() {
     use three_live_compiler::{
         compute_directional_shadow_normal_bias, shadow_mode_pcf_radius, shadow_mode_uses_vsm,

@@ -858,6 +858,12 @@ export function hydrateGLBDataToThree(
     if (light) {
       if (ld.name) light.name = ld.name;
       if (ld.shadow?.cast) light.castShadow = true;
+      if (ld.decay !== undefined && (ld.type === 'point' || ld.type === 'spot')) {
+        light.decay = ld.decay;
+      }
+      if (ld.xr) {
+        light.userData = {...(light.userData || {}), xr: ld.xr};
+      }
       root.add(light);
       lights.push(light);
     }

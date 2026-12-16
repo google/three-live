@@ -588,34 +588,16 @@ fn shade_pbr_ext(
         Light3D {
             light_type: "directional".to_string(),
             color: [1.0, 0.98, 0.95],
-            ground_color: None,
             intensity: 1.35,
             position: [4.0, 7.0, 5.0],
-            direction: None,
-            range: 0.0,
-            inner_cone_angle: 0.0,
-            outer_cone_angle: 0.0,
-            node_index: None,
-            shadow: None,
-            decay: None,
-            rect_width: None,
-            rect_height: None,
+            ..Default::default()
         },
         Light3D {
             light_type: "directional".to_string(),
             color: [0.55, 0.70, 0.95],
-            ground_color: None,
             intensity: 0.55,
             position: [-4.0, 3.0, -3.0],
-            direction: None,
-            range: 0.0,
-            inner_cone_angle: 0.0,
-            outer_cone_angle: 0.0,
-            node_index: None,
-            shadow: None,
-            decay: None,
-            rect_width: None,
-            rect_height: None,
+            ..Default::default()
         },
     ];
     let active_lights: &[Light3D] = if lights.is_empty() { &default_lights } else { lights };

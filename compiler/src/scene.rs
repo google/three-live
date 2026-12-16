@@ -15,6 +15,7 @@
 //! Intermediate 3D Scene Graph representation for Three-Live Transcoder.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Structured compiler, schema, spatial, or HTML host diagnostic (`TL1xx–TL4xx`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -61,6 +62,33 @@ pub struct SkyConfig {
     pub ibl_neutrality: Option<f32>,
     #[serde(default, rename = "iblGroundLift", skip_serializing_if = "Option::is_none")]
     pub ibl_ground_lift: Option<f32>,
+}
+
+/// Scene-level post-processing bloom configuration (`scenes[0].extras.xr.bloom`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BloomConfig {
+    pub enabled: bool,
+    pub strength: f32,
+    pub threshold: f32,
+    pub radius: f32,
+}
+
+/// Per-role or per-light declarative mood override (`roleOverrides[role]` / `light.userData.xr.moods[mood]`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct MoodLightOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+    #[serde(
+        default,
+        rename = "intensityScale",
+        alias = "intensity_scale",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub intensity_scale: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decay: Option<f32>,
 }
 
 /// Scene-level geographic solar ephemeris options (`scenes[0].extras.xr.solar`).
@@ -121,6 +149,9 @@ pub struct SceneGraph {
     /// Scene-authored geographic solar position config (`scenes[0].extras.xr.solar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solar: Option<SolarConfig>,
+    /// Scene-authored post-processing bloom config (`scenes[0].extras.xr.bloom`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bloom: Option<BloomConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -565,6 +596,17 @@ pub struct Light3D {
     /// Optional `RectAreaLight` panel height (`extras.rectAreaLight.height`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rect_height: Option<f32>,
+    /// Optional light role string (`extras.xr.role` / `lighting.role` / `lightRole`, e.g. `"pendant"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Per-mood declarative light overrides (`light.userData.xr.moods`, normalized lowercase keys).
+    #[serde(
+        default,
+        rename = "moodOverrides",
+        alias = "mood_overrides",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub mood_overrides: BTreeMap<String, MoodLightOverride>,
 }
 
 impl Default for Light3D {
@@ -584,6 +626,8 @@ impl Default for Light3D {
             decay: None,
             rect_width: None,
             rect_height: None,
+            role: None,
+            mood_overrides: BTreeMap::new(),
         }
     }
 }

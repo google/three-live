@@ -235,6 +235,12 @@
     private var arSurfacePreviewContainer: Entity?
     private var lastStudioExposure: Float?
     private var envBalancedMaterials = Set<Int>()
+    private var lightBaselines: [Int: XRLightBaseline] = [:]
+    #if os(iOS) && canImport(CoreImage)
+      private var activePostProcessor: AnyObject?
+      private var baselineBloom: XRLiveBloom?
+      private var hostBloomDisabled: Bool = false
+    #endif
     private let collector = XRLiveChangeCollector()
     private var gestureTracker = XRHandGestureTracker()
     private var updateSubscription: Combine.Cancellable?
@@ -248,6 +254,10 @@
       self.daylightController.setSkyOptions(session.sceneSky)
       self.daylightController.setSolarOptions(session.sceneSolar)
       self.daylightController.setFogOptions(session.fog)
+      for (idx, lightDef) in session.punctualLights.enumerated() {
+        self.lightBaselines[idx] = XRLightBaseline(
+          intensity: lightDef.intensity, color: lightDef.color, decay: lightDef.decay)
+      }
       session.delegate = collector
       bindEntities()
       applyMaterialEnvBalance(daylightAmbientIntensity: nil)
@@ -574,6 +584,40 @@
       daylightController.setFog(raw)
     }
 
+    private func snapshotLightBaseline(index: Int, lightDef: XRPunctualLight) -> XRLightBaseline {
+      if let existing = lightBaselines[index] { return existing }
+      let snap = XRLightBaseline(
+        intensity: lightDef.intensity, color: lightDef.color, decay: lightDef.decay)
+      lightBaselines[index] = snap
+      return snap
+    }
+
+    private static func decayRadiusScale(_ decay: Float?) -> Float {
+      guard let d = decay, d.isFinite else { return 1.0 }
+      // RealityKit lights use quadratic falloff; soften/tighten effective attenuation radius.
+      return max(0.35, min(2.5, pow(2.0, 2.0 - max(0.0, min(4.0, d)))))
+    }
+
+    private func syncPostProcessingBloom() {
+      #if os(iOS) && canImport(CoreImage)
+        if #available(iOS 15.0, *), let proc = activePostProcessor as? XRLivePostProcessor {
+          proc.bloom =
+            hostBloomDisabled
+            ? nil : daylightController.effectiveBloomOptions(baseline: baselineBloom)
+        }
+      #endif
+    }
+
+    /// Effective sky options with active mood `sky` override merged over baseline.
+    public var effectiveSkyOptions: XRSkyOptions? {
+      daylightController.effectiveSkyOptions()
+    }
+
+    /// Effective distance fog options with active mood `fog` override merged over baseline.
+    public var effectiveFogOptions: XRFogOptions? {
+      daylightController.effectiveFogOptions()
+    }
+
     /// Applies the current `DaylightController` state to RealityKit directional/punctual lights
     /// and emissive lamp meshes, or restores studio lights when `timeOfDay` is `nil`.
     public func applyDaylight() {
@@ -582,6 +626,7 @@
         installStudioLights(exposure: exp)
         applyMaterialEnvBalance(daylightAmbientIntensity: nil)
         applyDaylightEmissives(active: false)
+        syncPostProcessingBloom()
         return
       }
       #if !os(visionOS)
@@ -625,27 +670,31 @@
           container.addChild(hemiFill)
         }
 
-        // Instantiate authored punctual lamps modulated by daylightController.lampFactorFor
-        // (including mood lampIntensityScale & daylightLamps mode), within RealityKit's light budget.
+        // Instantiate authored punctual lamps resolved from their immutable baseline snapshot
+        // (precedence: per-light xr.moods > mood.roleOverrides > global lamp/decay > baseline).
         let punctualBudget = state.hemisphereIntensity > 0 ? 6 : 7
         let orderedPunctuals = Array(
-          session.punctualLights.filter { $0.type == "point" || $0.type == "spot" }
+          session.punctualLights.enumerated()
+            .filter { $0.element.type == "point" || $0.element.type == "spot" }
             .prefix(punctualBudget))
-        for lightDef in orderedPunctuals {
+        for (lightIdx, lightDef) in orderedPunctuals {
+          let baseline = snapshotLightBaseline(index: lightIdx, lightDef: lightDef)
           let trait = lightDef.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
-          let factor = daylightController.lampFactorFor(trait)
-          let effectiveIntensity = max(0, lightDef.intensity * factor)
+          let effRole = lightDef.role ?? trait?.role
+          let resolved = daylightController.resolveLight(
+            baseline: baseline,
+            role: effRole,
+            perLightMoods: lightDef.moodOverrides,
+            trait: trait,
+            isLamp: effRole != "sun")
+          let effectiveIntensity = max(0, resolved.intensity.isFinite ? resolved.intensity : 0)
           if effectiveIntensity <= 1e-4 { continue }
           let color = XRPlatformColor(
-            red: Self.srgbComponent(lightDef.color.x),
-            green: Self.srgbComponent(lightDef.color.y),
-            blue: Self.srgbComponent(lightDef.color.z),
+            red: Self.srgbComponent(resolved.color.x),
+            green: Self.srgbComponent(resolved.color.y),
+            blue: Self.srgbComponent(resolved.color.z),
             alpha: 1.0)
-          let decayScale: Float = {
-            guard let decay = state.lightDecay, decay.isFinite else { return 1.0 }
-            // RealityKit lights use quadratic falloff; soften/tighten effective attenuation radius.
-            return max(0.35, min(2.5, pow(2.0, 2.0 - decay)))
-          }()
+          let decayScale = Self.decayRadiusScale(resolved.decay)
           if lightDef.type == "spot" {
             let spot = SpotLight()
             spot.light.intensity = effectiveIntensity * 600 * scale
@@ -677,7 +726,7 @@
         }
 
         if let skyDome = Self.makeDaylightSkyDomeEntity(
-          state: state, sky: daylightController.skyOptions)
+          state: state, sky: daylightController.effectiveSkyOptions())
         {
           container.addChild(skyDome)
         }
@@ -688,6 +737,7 @@
         daylightAmbientIntensity: state.ambientIntensity,
         glassEnvAttenuation: state.glassEnvAttenuation)
       applyDaylightEmissives(active: true)
+      syncPostProcessingBloom()
     }
 
     private func applyDaylightEmissives(active: Bool) {
@@ -874,7 +924,7 @@
               spot.light.innerAngleInDegrees = lightDef.innerConeAngle * 180 / .pi
               spot.light.outerAngleInDegrees = lightDef.outerConeAngle * 180 / .pi
               if lightDef.range > 0 {
-                spot.light.attenuationRadius = lightDef.range
+                spot.light.attenuationRadius = lightDef.range * Self.decayRadiusScale(lightDef.decay)
               }
               if wantsShadow {
                 spot.shadow = SpotLightComponent.Shadow()
@@ -894,7 +944,7 @@
               pt.light.intensity = max(0, lightDef.intensity * 600) * scale
               pt.light.color = color
               if lightDef.range > 0 {
-                pt.light.attenuationRadius = lightDef.range
+                pt.light.attenuationRadius = lightDef.range * Self.decayRadiusScale(lightDef.decay)
               }
               pt.position = lightDef.position
               container.addChild(pt)
@@ -908,7 +958,7 @@
       #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) && canImport(CoreImage)
       /// Installs full-screen `tone-mapping` and `bloom` post-processing on `arView`, using the
       /// strongest `bloom` trait in the scene (or `bloom` when given). Returns the processor so
       /// hosts can change `toneMapping`, `exposure` or `bloom` at runtime.
@@ -921,8 +971,15 @@
       ) -> XRLivePostProcessor {
         let sceneBloom = XRLivePostProcessing.strongestBloom(
           [session.sceneBloom] + (0..<session.nodeCount).map { session.traits(at: $0)?.bloom })
+        let explicitDisable = bloom.map { !$0.enabled || !$0.strength.isFinite || $0.strength <= 0 } ?? false
+        self.hostBloomDisabled = explicitDisable
+        let baseBloom = explicitDisable ? nil : (bloom ?? sceneBloom)
+        self.baselineBloom = baseBloom
+        let effectiveBloom =
+          explicitDisable ? nil : daylightController.effectiveBloomOptions(baseline: baseBloom)
         let processor = XRLivePostProcessor(
-          toneMapping: toneMapping, exposure: exposure, bloom: bloom ?? sceneBloom)
+          toneMapping: toneMapping, exposure: exposure, bloom: effectiveBloom)
+        self.activePostProcessor = processor
         processor.attach(to: arView)
         return processor
       }

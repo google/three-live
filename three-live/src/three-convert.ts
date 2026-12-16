@@ -39,7 +39,11 @@ import {
   syncEffectComposersForScene,
   wasProbedAtZero,
 } from './compiler-state';
-import {parseMoodCatalog} from './daylight';
+import {
+  parseLightMoodOverridesFromXR,
+  parseLightRoleFromXR,
+  parseMoodCatalog,
+} from './daylight';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {
   mat4DecomposeTRS as decomposeMat4ToTRS,
@@ -3901,6 +3905,18 @@ function serializeScene(
       const raDirY = me ? -me[9] : 0;
       const raDirZ = me ? -me[10] : -1;
       const raDirLen = Math.hypot(raDirX, raDirY, raDirZ) || 1;
+      const lightRawXr = (obj as {userData?: {xr?: unknown}}).userData?.xr;
+      const lightRole = parseLightRoleFromXR(lightRawXr);
+      const lightMoods = parseLightMoodOverridesFromXR(lightRawXr);
+      const hasLightMoods = Object.keys(lightMoods).length > 0;
+      const rawLightDecay = anyObj.decay;
+      const lightDecay =
+        typeof rawLightDecay === 'number' &&
+        Number.isFinite(rawLightDecay) &&
+        rawLightDecay >= 0 &&
+        Math.abs(rawLightDecay - 2) > 1e-6
+          ? Math.min(4, rawLightDecay)
+          : undefined;
       lights.push({
         ...(obj.name ? {name: obj.name} : {}),
         type: lightType,
@@ -3939,6 +3955,9 @@ function serializeScene(
                 : {}),
         ...(isPunctual ? {nodeIndex: nodes.length} : {}),
         ...(shadowSpec ? {shadow: shadowSpec} : {}),
+        ...(lightDecay !== undefined ? {decay: lightDecay} : {}),
+        ...(lightRole ? {role: lightRole} : {}),
+        ...(hasLightMoods ? {moodOverrides: lightMoods} : {}),
         ...(isRectArea
           ? {rectAreaLight: {width: rectWidth, height: rectHeight, luminance: rawIntensity}}
           : {}),
@@ -5083,6 +5102,26 @@ function serializeScene(
           width: p.rectWidth,
           height: p.rectHeight,
           ...(p.rectLuminance !== undefined ? {luminance: p.rectLuminance} : {}),
+        };
+      }
+      const pDecay = pAny.decay;
+      if (
+        (p.lightType === 'point' || p.lightType === 'spot') &&
+        typeof pDecay === 'number' &&
+        Number.isFinite(pDecay) &&
+        pDecay >= 0 &&
+        Math.abs(pDecay - 2) > 1e-6
+      ) {
+        khrExtras.decay = Math.min(4, pDecay);
+      }
+      const pRawXr = pAny.userData?.xr;
+      const pRole = parseLightRoleFromXR(pRawXr);
+      const pMoods = parseLightMoodOverridesFromXR(pRawXr);
+      const hasPMoods = Object.keys(pMoods).length > 0;
+      if (pRole || hasPMoods) {
+        khrExtras.xr = {
+          ...(pRole ? {role: pRole} : {}),
+          ...(hasPMoods ? {moods: pMoods} : {}),
         };
       }
       khrLights.push({
@@ -10643,8 +10682,12 @@ export function extractMeshesFromGLB(
   const isXrObj = (v: unknown): v is Record<string, unknown> =>
     Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   if (isXrObj(axr) || isXrObj(sxr)) {
+    const ux: Record<string, unknown> = {...(isXrObj(axr) ? axr : {}), ...(isXrObj(sxr) ? sxr : {})};
+    if (isXrObj(axr) && isXrObj(sxr) && isXrObj(axr['moods']) && isXrObj(sxr['moods'])) {
+      ux['moods'] = {...axr['moods'], ...sxr['moods']};
+    }
     // tslint:disable-next-line:no-any
-    (result as any).__usdaXr = {...(isXrObj(axr) ? axr : {}), ...(isXrObj(sxr) ? sxr : {})};
+    (result as any).__usdaXr = ux;
   }
 
   return result;
@@ -11095,6 +11138,9 @@ uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0)
       }
     }
     if (ls.length) xrDicts.push(`    dictionary ${name} = {\n      ${ls.join('\n      ')}\n    }`);
+  }
+  if (ux.moods && typeof ux.moods === 'object' && !Array.isArray(ux.moods) && Object.keys(ux.moods).length > 0) {
+    xrDicts.push(`    string moodsJson = "${sanitizeUsdStringLiteral(JSON.stringify(ux.moods))}"`);
   }
   if (xrDicts.length) rootCustomDataBlocks.push(`  dictionary xr = {\n${xrDicts.join('\n')}\n  }`);
   const rootCustomDataMeta =

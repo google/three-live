@@ -1079,6 +1079,12 @@ export class ThreeJsView implements WebSceneRenderer {
   private timeOfDayRaw: string | number | null = null;
   private sunAzimuth = 145;
   private daylightLamps: DaylightLampsMode = 'auto';
+  public moodBloomOverride?: {
+    readonly enabled?: boolean;
+    readonly strength?: number;
+    readonly threshold?: number;
+    readonly radius?: number;
+  } | null;
   private skyCfg: Record<string, unknown> = {};
   private activeMoodRaw: string | number | MoodPresetInput | null = null;
   private activeMoodExposure: number | null = null;
@@ -2348,6 +2354,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.originalEmissiveIntensities.clear();
     (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onClearScene(this);
     this.activeMoodExposure = null;
+    this.moodBloomOverride = undefined;
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
     this.clampedAnims?.clear();
@@ -6722,6 +6729,7 @@ export class ThreeJsView implements WebSceneRenderer {
       cs: () => Boolean(this.customSkyboxTexture),
       gr: () => this.gltfRoot,
       mo: () => this.meshObjects,
+      no: () => this.nodeObjects,
       sl: () => this.sceneLightEntries,
       sf: () => this.selfTaggedFixtureEntries,
       oe: () => this.originalEmissiveIntensities,
@@ -6984,7 +6992,7 @@ export class ThreeJsView implements WebSceneRenderer {
       host.applyDaylight(this, HOST_THREE);
       return;
     }
-    const wasDaylight = host ? host.deactivateDaylight(this) : false;
+    const wasDaylight = host ? host.deactivateDaylight(this, HOST_THREE) : false;
     if (!host) {
       this.dlEnvScale = null;
       this.dlGlassAtten = 1;

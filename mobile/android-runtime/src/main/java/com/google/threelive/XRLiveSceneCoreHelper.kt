@@ -1750,6 +1750,7 @@ object XRLiveSceneCoreHelper {
     val role =
       normalizeLightingRole(xr["lightRole"] ?: sc["lightRole"])
         ?: normalizeLightingRole(xr["emissiveRole"] ?: sc["emissiveRole"])
+        ?: normalizeLightingRole(xr["role"] ?: sc["role"])
         ?: return null
     val (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(role)
     val duskThreshold = clampNum(xr["duskThreshold"] ?: sc["duskThreshold"], -30.0, 45.0, defaultDusk)

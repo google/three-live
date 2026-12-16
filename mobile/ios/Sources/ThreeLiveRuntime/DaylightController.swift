@@ -135,9 +135,125 @@ public struct XRSolarPosition: Equatable, Sendable {
   }
 }
 
+/// Per-role or per-light declarative mood override (`roleOverrides[role]` / `light.userData.xr.moods[mood]`).
+public struct XRMoodLightOverride: Equatable, Sendable {
+  public var intensity: Float?
+  public var intensityScale: Float?
+  public var color: SIMD3<Float>?
+  public var decay: Float?
+
+  public init(
+    intensity: Float? = nil,
+    intensityScale: Float? = nil,
+    color: SIMD3<Float>? = nil,
+    decay: Float? = nil
+  ) {
+    self.intensity = intensity
+    self.intensityScale = intensityScale
+    self.color = color
+    self.decay = decay
+  }
+}
+
+/// Per-mood post-processing bloom override (`mood.bloom`).
+public struct XRMoodBloomOverride: Equatable, Sendable {
+  public var enabled: Bool?
+  public var strength: Float?
+  public var threshold: Float?
+  public var radius: Float?
+
+  public init(
+    enabled: Bool? = nil,
+    strength: Float? = nil,
+    threshold: Float? = nil,
+    radius: Float? = nil
+  ) {
+    self.enabled = enabled
+    self.strength = strength
+    self.threshold = threshold
+    self.radius = radius
+  }
+}
+
+/// Partial procedural sky override layered onto baseline sky (`mood.sky`).
+public struct XRSkyOverride: Equatable, Sendable {
+  public var mode: XRSkyMode?
+  public var clouds: Float?
+  public var iblNeutrality: Float?
+  public var iblGroundLift: Float?
+
+  public init(
+    mode: XRSkyMode? = nil,
+    clouds: Float? = nil,
+    iblNeutrality: Float? = nil,
+    iblGroundLift: Float? = nil
+  ) {
+    self.mode = mode
+    self.clouds = clouds
+    self.iblNeutrality = iblNeutrality
+    self.iblGroundLift = iblGroundLift
+  }
+}
+
+/// Partial distance fog override layered onto baseline fog (`mood.fog`).
+public struct XRFogOverride: Equatable, Sendable {
+  public var type: XRFogType?
+  public var color: String?
+  public var near: Float?
+  public var far: Float?
+  public var density: Float?
+  public var autoMatchHorizon: Bool?
+
+  public init(
+    type: XRFogType? = nil,
+    color: String? = nil,
+    near: Float? = nil,
+    far: Float? = nil,
+    density: Float? = nil,
+    autoMatchHorizon: Bool? = nil
+  ) {
+    self.type = type
+    self.color = color
+    self.near = near
+    self.far = far
+    self.density = density
+    self.autoMatchHorizon = autoMatchHorizon
+  }
+}
+
+/// Immutable baseline snapshot captured once per punctual light prior to mood modulation.
+public struct XRLightBaseline: Equatable, Sendable {
+  public var intensity: Float
+  public var color: SIMD3<Float>
+  public var decay: Float?
+
+  public init(intensity: Float, color: SIMD3<Float>, decay: Float? = nil) {
+    self.intensity = intensity
+    self.color = color
+    self.decay = decay
+  }
+}
+
+/// Resolved effective punctual light properties for an active mood (zero-drift over baseline).
+public struct XRResolvedLightState: Equatable, Sendable {
+  public var intensity: Float
+  public var color: SIMD3<Float>
+  public var decay: Float?
+
+  public init(intensity: Float, color: SIMD3<Float>, decay: Float? = nil) {
+    self.intensity = intensity
+    self.color = color
+    self.decay = decay
+  }
+}
+
+/// Alias matching `XR*` type prefix across `ThreeLiveRuntime`.
+public typealias XRMoodPreset = MoodPreset
+
 /// Declarative lighting mood preset overriding physical time-of-day defaults
 /// (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
-/// toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
+/// toggle, glass reflection attenuation, lamp/emissive scaling, exposure,
+/// per-role light overrides, and layered bloom/sky/fog overrides).
 public struct MoodPreset: Equatable, Sendable {
   public var name: String?
   public var timeOfDay: Double?
@@ -158,6 +274,14 @@ public struct MoodPreset: Equatable, Sendable {
   public var emissiveScale: Float?
   public var glassEnvAttenuation: Float?
   public var exposure: Float?
+  public var roleOverrides: [String: XRMoodLightOverride]
+  /// When `true` and `bloom == nil`, explicitly disables bloom for this mood (`bloom: null`).
+  public var hasBloomOverride: Bool
+  public var bloom: XRMoodBloomOverride?
+  public var sky: XRSkyOverride?
+  /// When `true` and `fog == nil`, explicitly suppresses fog for this mood (`fog: null`).
+  public var hasFogOverride: Bool
+  public var fog: XRFogOverride?
 
   public init(
     name: String? = nil,
@@ -178,7 +302,13 @@ public struct MoodPreset: Equatable, Sendable {
     lampIntensityScale: Float? = nil,
     emissiveScale: Float? = nil,
     glassEnvAttenuation: Float? = nil,
-    exposure: Float? = nil
+    exposure: Float? = nil,
+    roleOverrides: [String: XRMoodLightOverride] = [:],
+    hasBloomOverride: Bool = false,
+    bloom: XRMoodBloomOverride? = nil,
+    sky: XRSkyOverride? = nil,
+    hasFogOverride: Bool = false,
+    fog: XRFogOverride? = nil
   ) {
     self.name = name
     self.timeOfDay = timeOfDay
@@ -199,6 +329,12 @@ public struct MoodPreset: Equatable, Sendable {
     self.emissiveScale = emissiveScale
     self.glassEnvAttenuation = glassEnvAttenuation
     self.exposure = exposure
+    self.roleOverrides = roleOverrides
+    self.hasBloomOverride = hasBloomOverride || bloom != nil
+    self.bloom = bloom
+    self.sky = sky
+    self.hasFogOverride = hasFogOverride || fog != nil
+    self.fog = fog
   }
 }
 
@@ -299,15 +435,27 @@ public final class DaylightController {
   }
 
   public func loadSceneMoods(fromGLTFJSON root: [String: Any]) {
+    var merged: [String: MoodPreset] = [:]
     if let asset = root["asset"] as? [String: Any],
       let extras = asset["extras"] as? [String: Any],
       let xr = extras["xr"] as? [String: Any],
       let moodsRaw = xr["moods"] as? [String: Any]
     {
-      setSceneMoods(Self.parseMoodCatalog(moodsRaw))
-    } else {
-      setSceneMoods([:])
+      merged = Self.parseMoodCatalog(moodsRaw)
     }
+    if let scenes = root["scenes"] as? [[String: Any]], !scenes.isEmpty {
+      let rawIdx = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
+      let sIdx = (rawIdx >= 0 && rawIdx < scenes.count) ? rawIdx : 0
+      if let extras = scenes[sIdx]["extras"] as? [String: Any],
+        let xr = extras["xr"] as? [String: Any],
+        let moodsRaw = xr["moods"] as? [String: Any]
+      {
+        for (k, v) in Self.parseMoodCatalog(moodsRaw) {
+          merged[k] = v
+        }
+      }
+    }
+    setSceneMoods(merged)
   }
 
   public func setMood(_ value: String?) {
@@ -405,6 +553,67 @@ public final class DaylightController {
       hour: h, sunAzimuthDeg: sunAzimuthDeg, preset: activeMood, solar: solarOptions)
   }
 
+  /// Returns the effective procedural sky options with active `mood.sky` layered on top of
+  /// baseline `skyOptions` (never mutating `skyOptions`).
+  public func effectiveSkyOptions() -> XRSkyOptions? {
+    Self.mergeMoodSky(skyOptions, override: activeMood?.sky)
+  }
+
+  /// Returns the effective distance fog options with active `mood.fog` layered on top of
+  /// baseline `fogOptions` (`hasFogOverride && fog == nil` suppresses fog; never mutates `fogOptions`).
+  public func effectiveFogOptions() -> XRFogOptions? {
+    guard let mood = activeMood else { return fogOptions }
+    return Self.mergeMoodFog(fogOptions, hasOverride: mood.hasFogOverride, override: mood.fog)
+  }
+
+  /// Returns the effective bloom options with active `mood.bloom` layered on top of `baseline`
+  /// (`hasBloomOverride && bloom == nil` disables bloom; never mutates `baseline`).
+  public func effectiveBloomOptions(baseline: XRLiveBloom?) -> XRLiveBloom? {
+    guard let mood = activeMood else {
+      return Self.resolveMoodBloom(baseline, hasOverride: false, override: nil)
+    }
+    return Self.resolveMoodBloom(
+      baseline, hasOverride: mood.hasBloomOverride, override: mood.bloom)
+  }
+
+  /// Resolves a punctual light's effective `{intensity, color, decay}` from its immutable
+  /// `baseline` snapshot for the currently active mood & daylight state.
+  public func resolveLight(
+    baseline: XRLightBaseline,
+    role: String?,
+    perLightMoods: [String: XRMoodLightOverride]?,
+    trait: XRLiveLighting? = nil,
+    isLamp: Bool = true
+  ) -> XRResolvedLightState {
+    guard let state = evaluate() else {
+      return XRResolvedLightState(
+        intensity: baseline.intensity, color: baseline.color, decay: baseline.decay)
+    }
+    let mode = activeMood?.daylightLamps ?? daylightLamps
+    let effRole = role ?? trait?.role
+    let effTrait = trait ?? effRole.flatMap { XRLiveTraitParser.parseLightingFromXR(["role": $0]) }
+    let factor = Self.evaluateLampFactor(
+      elevationDeg: state.elevationDeg, mode: mode, trait: effTrait)
+    let isSun = effRole.map(Self.normalizeRoleKey) == "sun"
+    let globalFactor = (isLamp && !isSun) ? factor * state.lampIntensityScale : factor
+    let globalDecay = isSun ? nil : state.lightDecay
+    let rawMoodName: String? = {
+      if let r = activeMoodRaw {
+        let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty && !t.hasPrefix("{") { return t }
+      }
+      return activeMood?.name
+    }()
+    return Self.resolveLight(
+      baseline: baseline,
+      role: effRole,
+      perLightMoods: perLightMoods,
+      moodName: rawMoodName,
+      preset: activeMood,
+      globalLampFactor: globalFactor,
+      globalDecay: globalDecay)
+  }
+
   /// Computes the lamp intensity multiplier (`0..10`) for a punctual light node.
   public func lampFactorFor(_ trait: XRLiveLighting?) -> Float {
     guard let state = evaluate() else { return 1.0 }
@@ -470,8 +679,13 @@ public final class DaylightController {
     return Float(lin)
   }
 
+  private static func isForbiddenKey(_ k: String) -> Bool {
+    k == "__proto__" || k == "constructor" || k == "prototype"
+  }
+
   private static func normalizeMoodKey(_ raw: String) -> String {
     let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if isForbiddenKey(lower) { return "" }
     var out = ""
     var prevDash = false
     for ch in lower {
@@ -486,7 +700,353 @@ public final class DaylightController {
       }
     }
     if out.hasSuffix("-") { out.removeLast() }
+    let capped = String(out.prefix(64))
+    return isForbiddenKey(capped) ? "" : capped
+  }
+
+  private static func normalizeRoleKey(_ raw: String) -> String {
+    let k = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(64))
+    return (k.isEmpty || isForbiddenKey(k)) ? "" : k
+  }
+
+  private static func normalizeLightingRoleAlias(_ raw: String) -> String? {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "interior", "interior-lamp", "interior_lamp": return "interior-lamp"
+    case "exterior", "exterior-night", "exterior_night", "exterior-lamp", "exterior_lamp":
+      return "exterior-lamp"
+    case "task": return "task"
+    case "accent": return "accent"
+    case "sun": return "sun"
+    default: return nil
+    }
+  }
+
+  private static func nonNull(_ dict: [String: Any], _ keys: String...) -> Any? {
+    for k in keys {
+      if let v = dict[k], !(v is NSNull) { return v }
+    }
+    return nil
+  }
+
+  private static func nonNegFloat(_ raw: Any?, max hi: Double) -> Float? {
+    guard let v = XRJSON.number(raw), v.isFinite, v >= 0.0 else { return nil }
+    return Float(min(hi, v))
+  }
+
+  /// Parses a single `XRMoodLightOverride` (rejecting negative/non-finite numbers).
+  public static func parseMoodLightOverride(_ raw: Any?) -> XRMoodLightOverride? {
+    guard let dict = raw as? [String: Any] else { return nil }
+    let intensity = nonNegFloat(dict["intensity"], max: 1e6)
+    let intensityScale = nonNegFloat(nonNull(dict, "intensityScale", "intensity_scale"), max: 100.0)
+    let color = parseMoodColor(dict["color"])
+    let decay = nonNegFloat(dict["decay"], max: 4.0)
+    if intensity == nil && intensityScale == nil && color == nil && decay == nil { return nil }
+    return XRMoodLightOverride(
+      intensity: intensity, intensityScale: intensityScale, color: color, decay: decay)
+  }
+
+  /// Parses `mood.roleOverrides` / `role_overrides` (capped at 64 lowercase safe keys).
+  public static func parseRoleOverrides(_ raw: Any?) -> [String: XRMoodLightOverride] {
+    guard let dict = raw as? [String: Any] else { return [:] }
+    var out: [String: XRMoodLightOverride] = [:]
+    for k in dict.keys.sorted() {
+      if isForbiddenKey(k) { continue }
+      let key = normalizeRoleKey(k)
+      if key.isEmpty { continue }
+      if out[key] == nil && out.count >= 64 { break }
+      if let ov = parseMoodLightOverride(dict[k]) {
+        out[key] = ov
+      }
+    }
     return out
+  }
+
+  /// Parses per-light `userData.xr.moods` (capped at 32 normalized mood keys).
+  public static func parseLightMoodOverrides(_ raw: Any?) -> [String: XRMoodLightOverride] {
+    guard let dict = raw as? [String: Any] else { return [:] }
+    var out: [String: XRMoodLightOverride] = [:]
+    for k in dict.keys.sorted() {
+      if isForbiddenKey(k) { continue }
+      let key = normalizeMoodKey(k)
+      if key.isEmpty || key == "off" || key == "none" || key == "false" { continue }
+      if out[key] == nil && out.count >= 32 { continue }
+      if let ov = parseMoodLightOverride(dict[k]) {
+        out[key] = ov
+      }
+    }
+    return out
+  }
+
+  /// Extracts normalized per-light `moods` overrides from an `extras.xr` dictionary.
+  public static func parseLightMoodOverrides(fromXR xr: [String: Any]?) -> [String: XRMoodLightOverride] {
+    guard let xr = xr else { return [:] }
+    return parseLightMoodOverrides(xr["moods"])
+  }
+
+  /// Extracts a light's role string (preserving custom roles like `"pendant"` or `"sconce"`).
+  public static func parseLightRole(fromXR xr: [String: Any]?) -> String? {
+    guard let xr = xr else { return nil }
+    let lightingRole = (xr["lighting"] as? [String: Any])?["role"]
+    let cands: [Any?] = [xr["role"], lightingRole, xr["lightRole"], xr["emissiveRole"]]
+    for cand in cands {
+      if let s = cand as? String {
+        let k = normalizeRoleKey(s)
+        if !k.isEmpty { return k }
+      }
+    }
+    return nil
+  }
+
+  /// Parses `mood.bloom`, distinguishing absent/invalid `(false, nil)` from explicit disable `(true, nil)`.
+  public static func parseMoodBloomOverride(_ raw: Any?) -> (hasOverride: Bool, value: XRMoodBloomOverride?) {
+    guard let r = raw, !(r is NSNull) else { return (true, nil) }
+    if let b = XRJSON.bool(r) {
+      return b ? (true, XRMoodBloomOverride(enabled: true)) : (true, nil)
+    }
+    if let n = XRJSON.number(r) {
+      guard n.isFinite, n >= 0.0 else { return (false, nil) }
+      let s = Float(min(5.0, n))
+      return (true, XRMoodBloomOverride(enabled: s > 0.0, strength: s))
+    }
+    guard let dict = r as? [String: Any] else { return (false, nil) }
+    let enabled = XRJSON.bool(dict["enabled"])
+    let strength = nonNegFloat(nonNull(dict, "strength", "intensity"), max: 5.0)
+    let threshold = nonNegFloat(dict["threshold"], max: 4.0)
+    let radius = nonNegFloat(dict["radius"], max: 2.0)
+    if enabled == nil && strength == nil && threshold == nil && radius == nil {
+      return (false, nil)
+    }
+    return (
+      true,
+      XRMoodBloomOverride(enabled: enabled, strength: strength, threshold: threshold, radius: radius)
+    )
+  }
+
+  /// Parses partial `mood.sky` override without injecting a default `mode`.
+  public static func parseMoodSkyOverride(_ raw: Any?) -> XRSkyOverride? {
+    if let s = raw as? String {
+      return parseSkyMode(s).map { XRSkyOverride(mode: $0) }
+    }
+    guard let dict = raw as? [String: Any] else { return nil }
+    let mode = (dict["mode"] as? String).flatMap { parseSkyMode($0) }
+    let clouds = nonNegFloat(nonNull(dict, "clouds", "skyClouds", "sky_clouds"), max: 1.0)
+    let iblNeut = nonNegFloat(nonNull(dict, "iblNeutrality", "ibl_neutrality"), max: 1.0)
+    let iblLift = nonNegFloat(nonNull(dict, "iblGroundLift", "ibl_ground_lift"), max: 0.5)
+    if mode == nil && clouds == nil && iblNeut == nil && iblLift == nil { return nil }
+    return XRSkyOverride(
+      mode: mode, clouds: clouds, iblNeutrality: iblNeut, iblGroundLift: iblLift)
+  }
+
+  private static func parseMoodFogDict(_ dict: [String: Any]) -> (hasOverride: Bool, value: XRFogOverride?) {
+    var fogType: XRFogType? = nil
+    if dict.keys.contains("type") {
+      guard let s = dict["type"] as? String else { return (false, nil) }
+      let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if low == "none" || low == "off" || low == "false" { return (true, nil) }
+      if low == "linear" {
+        fogType = .linear
+      } else if low == "exp2" {
+        fogType = .exp2
+      } else {
+        return (false, nil)
+      }
+    }
+    let autoCol = (dict["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased() == "auto"
+    let color = autoCol ? nil : normalizeFogHex(dict["color"])
+    let autoMatch: Bool? =
+      autoCol ? true : XRJSON.bool(nonNull(dict, "autoMatchHorizon", "auto_match_horizon"))
+    let near = nonNegFloat(dict["near"], max: 1e6)
+    let far = nonNegFloat(dict["far"], max: 1e6)
+    let density = nonNegFloat(dict["density"], max: 10.0)
+    if fogType == nil && color == nil && autoMatch == nil && near == nil && far == nil
+      && density == nil
+    {
+      return (false, nil)
+    }
+    return (
+      true,
+      XRFogOverride(
+        type: fogType, color: color, near: near, far: far, density: density,
+        autoMatchHorizon: autoMatch)
+    )
+  }
+
+  /// Parses partial `mood.fog`, distinguishing absent/invalid `(false, nil)` from explicit suppress `(true, nil)`.
+  public static func parseMoodFogOverride(_ raw: Any?) -> (hasOverride: Bool, value: XRFogOverride?) {
+    guard let r = raw, !(r is NSNull) else { return (true, nil) }
+    if let b = XRJSON.bool(r) {
+      return b ? (false, nil) : (true, nil)
+    }
+    if let dict = r as? [String: Any] { return parseMoodFogDict(dict) }
+    guard let s = (r as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty
+    else { return (false, nil) }
+    let low = s.lowercased()
+    if low == "none" || low == "off" || low == "false" { return (true, nil) }
+    if s.hasPrefix("{") && s.hasSuffix("}") {
+      guard let data = s.data(using: .utf8),
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      else { return (false, nil) }
+      return parseMoodFogDict(obj)
+    }
+    guard let full = parseFog(s) else { return (false, nil) }
+    return (
+      true,
+      XRFogOverride(
+        type: full.type, color: full.color, near: full.near, far: full.far,
+        density: full.density, autoMatchHorizon: full.autoMatchHorizon)
+    )
+  }
+
+  /// Layers partial `mood.sky` override onto baseline sky options without mutating `base`.
+  public static func mergeMoodSky(_ base: XRSkyOptions?, override ov: XRSkyOverride?) -> XRSkyOptions? {
+    guard let ov = ov else { return base }
+    return XRSkyOptions(
+      mode: ov.mode ?? base?.mode ?? .atmospheric,
+      clouds: ov.clouds ?? base?.clouds,
+      iblNeutrality: ov.iblNeutrality ?? base?.iblNeutrality,
+      iblGroundLift: ov.iblGroundLift ?? base?.iblGroundLift)
+  }
+
+  /// Layers partial `mood.fog` override onto baseline fog (`hasOverride && ov == nil` suppresses fog).
+  public static func mergeMoodFog(
+    _ base: XRFogOptions?,
+    hasOverride: Bool,
+    override ov: XRFogOverride?
+  ) -> XRFogOptions? {
+    if !hasOverride { return base }
+    guard let ov = ov else { return nil }
+    let fogType: XRFogType = {
+      if let t = ov.type { return t }
+      if ov.density != nil && ov.near == nil && ov.far == nil { return .exp2 }
+      if (ov.near != nil || ov.far != nil) && ov.density == nil { return .linear }
+      return base?.type ?? .linear
+    }()
+    let color = ov.color ?? base?.color ?? "#dbe8f2"
+    let autoMatch = ov.autoMatchHorizon ?? (ov.color != nil ? false : (base?.autoMatchHorizon ?? false))
+    if fogType == .exp2 {
+      let rawD = (ov.density ?? base?.density).flatMap { $0.isFinite && $0 >= 0 ? Double($0) : nil } ?? 0.01
+      return XRFogOptions(
+        type: .exp2, color: color, density: Float(max(0.0, min(10.0, rawD))),
+        autoMatchHorizon: autoMatch)
+    }
+    let near = (ov.near ?? base?.near).flatMap {
+      $0.isFinite && $0 >= 0 ? max(0.0, min(1e6, Double($0))) : nil
+    } ?? 10.0
+    let far = (ov.far ?? base?.far).flatMap {
+      $0.isFinite && $0 >= 0 ? max(near + 0.01, min(1e6, Double($0))) : nil
+    } ?? max(near + 1.0, 100.0)
+    return XRFogOptions(
+      type: .linear, color: color, near: Float(near), far: Float(far),
+      autoMatchHorizon: autoMatch)
+  }
+
+  /// Resolves effective bloom from immutable baseline and mood bloom override.
+  public static func resolveMoodBloom(
+    _ baseline: XRLiveBloom?,
+    hasOverride: Bool,
+    override ov: XRMoodBloomOverride?
+  ) -> XRLiveBloom? {
+    let normBase: XRLiveBloom? = {
+      guard let b = baseline, b.enabled, b.strength.isFinite, b.strength > 0 else { return nil }
+      let s = Float(min(5.0, Double(b.strength)))
+      let thr = (b.threshold.isFinite && b.threshold >= 0) ? Float(min(4.0, Double(b.threshold))) : 0.8
+      let rad = (b.radius.isFinite && b.radius >= 0) ? Float(min(2.0, Double(b.radius))) : 0.5
+      return XRLiveBloom(enabled: true, strength: s, threshold: thr, radius: rad)
+    }()
+    if !hasOverride { return normBase }
+    guard let ov = ov, ov.enabled != false else { return nil }
+    let strength: Float = ov.strength.flatMap {
+      $0.isFinite && $0 >= 0 ? Float(min(5.0, Double($0))) : nil
+    } ?? normBase?.strength ?? 0.35
+    if strength <= 0 { return nil }
+    let threshold: Float = ov.threshold.flatMap {
+      $0.isFinite && $0 >= 0 ? Float(min(4.0, Double($0))) : nil
+    } ?? normBase?.threshold ?? 0.8
+    let radius: Float = ov.radius.flatMap {
+      $0.isFinite && $0 >= 0 ? Float(min(2.0, Double($0))) : nil
+    } ?? normBase?.radius ?? 0.5
+    return XRLiveBloom(enabled: true, strength: strength, threshold: threshold, radius: radius)
+  }
+
+  private static func lookupRoleOverride(
+    _ map: [String: XRMoodLightOverride], role: String
+  ) -> XRMoodLightOverride? {
+    let key = normalizeRoleKey(role)
+    if key.isEmpty { return nil }
+    if let hit = map[key] { return hit }
+    let sortedKeys = map.keys.sorted()
+    for k in sortedKeys where normalizeRoleKey(k) == key {
+      return map[k]
+    }
+    guard let canon = normalizeLightingRoleAlias(key) else { return nil }
+    if let hit = map[canon] { return hit }
+    for k in sortedKeys where normalizeLightingRoleAlias(normalizeRoleKey(k)) == canon {
+      return map[k]
+    }
+    return nil
+  }
+
+  private static func lookupMoodLightOverride(
+    _ map: [String: XRMoodLightOverride], moodKey: String
+  ) -> XRMoodLightOverride? {
+    if moodKey.isEmpty { return nil }
+    if let hit = map[moodKey] { return hit }
+    for k in map.keys.sorted() {
+      if normalizeMoodKey(k) == moodKey { return map[k] }
+    }
+    return nil
+  }
+
+  /// Resolves a punctual light's effective `{intensity, color, decay}` from its immutable baseline
+  /// snapshot, mirroring `daylight.ts::resolveEffectiveLightForMood` 1:1.
+  /// Precedence: `perLightMoods[mood]` > `preset.roleOverrides[role]` > global > `baseline`.
+  /// `intensity` replaces; else `intensityScale` multiplies `baseline.intensity` directly.
+  public static func resolveLight(
+    baseline: XRLightBaseline,
+    role: String?,
+    perLightMoods: [String: XRMoodLightOverride]?,
+    moodName: String?,
+    preset: MoodPreset?,
+    globalLampFactor: Float = 1.0,
+    globalDecay: Float? = nil
+  ) -> XRResolvedLightState {
+    let baseInt: Float = (baseline.intensity.isFinite && baseline.intensity >= 0) ? baseline.intensity : 0
+    let gFactor: Float = (globalLampFactor.isFinite && globalLampFactor >= 0) ? globalLampFactor : 1
+    var intensity = baseInt * gFactor
+    var color = baseline.color
+    var decay: Float? = {
+      if let gd = globalDecay, gd.isFinite, gd >= 0 { return Float(min(4.0, Double(gd))) }
+      return baseline.decay
+    }()
+
+    func applyOv(_ ov: XRMoodLightOverride) {
+      if let absI = ov.intensity, absI.isFinite, absI >= 0 {
+        intensity = Float(min(1e6, Double(absI)))
+      } else if let sc = ov.intensityScale, sc.isFinite, sc >= 0 {
+        intensity = baseInt * Float(min(100.0, Double(sc)))
+      }
+      if let c = ov.color { color = c }
+      if let d = ov.decay, d.isFinite, d >= 0 {
+        decay = Float(min(4.0, Double(d)))
+      }
+    }
+
+    if let p = preset, !p.roleOverrides.isEmpty, let r = role,
+      let ov = lookupRoleOverride(p.roleOverrides, role: r)
+    {
+      applyOv(ov)
+    }
+    if let plm = perLightMoods {
+      let reqKey = moodName.map(normalizeMoodKey) ?? ""
+      let presetKey = (preset?.name).map(normalizeMoodKey) ?? ""
+      let ov =
+        (!reqKey.isEmpty ? lookupMoodLightOverride(plm, moodKey: reqKey) : nil)
+        ?? (!presetKey.isEmpty && presetKey != reqKey
+          ? lookupMoodLightOverride(plm, moodKey: presetKey) : nil)
+      if let ov = ov { applyOv(ov) }
+    }
+    return XRResolvedLightState(intensity: intensity, color: color, decay: decay)
   }
 
   /// Parses `#rgb` / `#rrggbb` hex (sRGB -> linear) or 3-element linear RGB array.
@@ -495,7 +1055,7 @@ public final class DaylightController {
       var hex = s.trimmingCharacters(in: .whitespacesAndNewlines)
       if hex.hasPrefix("#") { hex.removeFirst() }
       let chars = Array(hex)
-      guard chars.allSatisfy({ $0.isHexDigit }) else { return nil }
+      guard chars.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
       if chars.count == 3 {
         guard let r = UInt8(String([chars[0], chars[0]]), radix: 16),
           let g = UInt8(String([chars[1], chars[1]]), radix: 16),
@@ -534,7 +1094,7 @@ public final class DaylightController {
 
   private static func parseMoodDict(_ dict: [String: Any], fallbackName: String? = nil) -> MoodPreset {
     func num(_ a: String, _ b: String) -> Double? {
-      guard let d = XRJSON.number(dict[a] ?? dict[b]), d.isFinite else { return nil }
+      guard let d = XRJSON.number(nonNull(dict, a, b)), d.isFinite else { return nil }
       return d
     }
     func clampF(_ a: String, _ b: String, _ lo: Double, _ hi: Double) -> Float? {
@@ -560,18 +1120,24 @@ public final class DaylightController {
       if let n = name { return presets[normalizeMoodKey(n)] }
       return nil
     }()
-    let bounceOff: Bool? = XRJSON.bool(dict["bounceOff"] ?? dict["bounce_off"])
-    let lamps: DaylightLampsMode? = ((dict["daylightLamps"] ?? dict["daylight_lamps"]) as? String)
+    let bounceOff: Bool? = XRJSON.bool(nonNull(dict, "bounceOff", "bounce_off"))
+    let lamps: DaylightLampsMode? = (nonNull(dict, "daylightLamps", "daylight_lamps") as? String)
       .map { parseDaylightLampsMode($0) }
+    let roleOverrides = parseRoleOverrides(nonNull(dict, "roleOverrides", "role_overrides"))
+    let parsedBloom: (hasOverride: Bool, value: XRMoodBloomOverride?) =
+      dict.keys.contains("bloom") ? parseMoodBloomOverride(dict["bloom"]) : (false, nil)
+    let parsedSky = dict.keys.contains("sky") ? parseMoodSkyOverride(dict["sky"]) : nil
+    let parsedFog: (hasOverride: Bool, value: XRFogOverride?) =
+      dict.keys.contains("fog") ? parseMoodFogOverride(dict["fog"]) : (false, nil)
     return MoodPreset(
       name: name,
       timeOfDay: timeOfDay,
       sunAzimuth: num("sunAzimuth", "sun_azimuth").map { parseSunAzimuth($0) },
       daylightLamps: lamps,
-      sunColor: parseMoodColor(dict["sunColor"] ?? dict["sun_color"]),
-      skyZenithColor: parseMoodColor(dict["skyZenithColor"] ?? dict["sky_zenith_color"]),
-      skyHorizonColor: parseMoodColor(dict["skyHorizonColor"] ?? dict["sky_horizon_color"]),
-      groundColor: parseMoodColor(dict["groundColor"] ?? dict["ground_color"]),
+      sunColor: parseMoodColor(nonNull(dict, "sunColor", "sun_color")),
+      skyZenithColor: parseMoodColor(nonNull(dict, "skyZenithColor", "sky_zenith_color")),
+      skyHorizonColor: parseMoodColor(nonNull(dict, "skyHorizonColor", "sky_horizon_color")),
+      groundColor: parseMoodColor(nonNull(dict, "groundColor", "ground_color")),
       sunIntensity: clampF("sunIntensity", "sun_intensity", 0.0, 20.0),
       sunIntensityScale: clampF("sunIntensityScale", "sun_intensity_scale", 0.0, 5.0),
       ambientIntensity: clampF("ambientIntensity", "ambient_intensity", 0.0, 5.0),
@@ -582,7 +1148,13 @@ public final class DaylightController {
       lampIntensityScale: clampF("lampIntensityScale", "lamp_intensity_scale", 0.0, 10.0),
       emissiveScale: clampF("emissiveScale", "emissive_scale", 0.0, 10.0),
       glassEnvAttenuation: clampF("glassEnvAttenuation", "glass_env_attenuation", 0.0, 2.0),
-      exposure: clampF("exposure", "exposure", 0.1, 4.0))
+      exposure: clampF("exposure", "exposure", 0.1, 4.0),
+      roleOverrides: roleOverrides,
+      hasBloomOverride: parsedBloom.hasOverride,
+      bloom: parsedBloom.value,
+      sky: parsedSky,
+      hasFogOverride: parsedFog.hasOverride,
+      fog: parsedFog.value)
   }
 
   public static func parseMoodCatalog(_ raw: [String: Any]) -> [String: MoodPreset] {
@@ -591,7 +1163,7 @@ public final class DaylightController {
       let key = normalizeMoodKey(k)
       if key.isEmpty || key == "off" || key == "none" || key == "false" { continue }
       guard let dict = raw[k] as? [String: Any] else { continue }
-      if out[key] == nil && out.count >= 32 { break }
+      if out[key] == nil && out.count >= 32 { continue }
       out[key] = parseMoodDict(dict, fallbackName: k)
     }
     return out

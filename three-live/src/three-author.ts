@@ -2638,7 +2638,29 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           color: [node.color.r, node.color.g, node.color.b],
           intensity: node.intensity,
           position: [px, py, pz],
+          node_index: nodeIdx,
         };
+        const rawDecay = (node as any).decay;
+        if (typeof rawDecay === 'number' && Number.isFinite(rawDecay) && rawDecay >= 0) {
+          lightEntry.decay = Math.min(4, rawDecay);
+        }
+        const lxr = node.userData?.xr;
+        if (lxr && typeof lxr === 'object' && !Array.isArray(lxr)) {
+          const rawRole =
+            lxr.role ??
+            (lxr.lighting && typeof lxr.lighting === 'object' ? lxr.lighting.role : undefined) ??
+            lxr.lightRole ??
+            lxr.emissiveRole;
+          if (typeof rawRole === 'string' && rawRole.trim()) {
+            lightEntry.role = rawRole.trim().toLowerCase().slice(0, 64);
+          }
+          if (lxr.moods && typeof lxr.moods === 'object' && !Array.isArray(lxr.moods)) {
+            const safeLM = toSafeJson(lxr.moods);
+            if (safeLM && typeof safeLM === 'object') {
+              lightEntry.moods_json = JSON.stringify(safeLM);
+            }
+          }
+        }
         if (node instanceof SpotLight || node instanceof DirectionalLight) {
           const tgt = node.target;
           let tx = fin(tgt?.position?.x, 0);
@@ -3341,6 +3363,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     }
     if (axr?.solar && typeof axr.solar === 'object' && !Array.isArray(axr.solar)) {
       envXr.solar = toSafeJson(axr.solar);
+    }
+    if (axr?.bloom !== undefined && axr.bloom !== null) {
+      envXr.bloom = toSafeJson(axr.bloom);
     }
     return {
       meshes: rawMeshes,
