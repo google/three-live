@@ -2200,12 +2200,16 @@
       }
       guard sceneMinY.isFinite else { return }
       let supports = boxes.filter { $0.isSupport }
-      let casters = boxes.filter { !$0.isSupport }
-      let activeCasters = casters.isEmpty ? boxes : casters
-      if !casters.isEmpty {
-        for s in supports {
-          contactShadows[s.index].entity.isEnabled = false
-        }
+      let casters = boxes.filter {
+        !$0.isSupport && session.effectiveCastShadow(forNode: contactShadows[$0.index].node)
+      }
+      let activeCasters =
+        casters.isEmpty
+        ? boxes.filter { session.effectiveCastShadow(forNode: contactShadows[$0.index].node) }
+        : casters
+      let activeIndices = Set(activeCasters.map { $0.index })
+      for b in boxes where !activeIndices.contains(b.index) {
+        contactShadows[b.index].entity.isEnabled = false
       }
       let defaultMinY = (floorY ?? sceneMinY) + 0.002
       var placedClusters:

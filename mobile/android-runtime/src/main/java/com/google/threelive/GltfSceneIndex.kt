@@ -448,6 +448,7 @@ constructor(
     val roughnesses = FloatArray(materials.size) { 1f }
     val matNames = ArrayList<String>(materials.size)
     val matBlend = BooleanArray(materials.size)
+    val matGlass = BooleanArray(materials.size)
     val matDoubleSided = BooleanArray(materials.size)
     val matClearcoat = FloatArray(materials.size)
     val matClearcoatRoughness = FloatArray(materials.size)
@@ -511,6 +512,9 @@ constructor(
         matClearcoat[mIdx] = maxOf(0f, finiteFloat(ccExt["clearcoatFactor"], 0f))
         matClearcoatRoughness[mIdx] = maxOf(0f, finiteFloat(ccExt["clearcoatRoughnessFactor"], 0f))
       }
+      val txExt = MiniJson.asMap(mExts?.get("KHR_materials_transmission"))
+      val txFactor = finiteFloat(txExt?.get("transmissionFactor"), 0f)
+      matGlass[mIdx] = matBlend[mIdx] || baseColors[mIdx][3] < 0.99f || txFactor > 0.01f
       val extras = MiniJson.asMap(m?.get("extras"))
       val rawEnvInt = MiniJson.asFiniteDouble(extras?.get("envMapIntensity"))
       if (rawEnvInt != null) {
@@ -542,13 +546,52 @@ constructor(
     val rawReceive = arrayOfNulls<Boolean>(n)
     for (i in 0 until n) {
       val extras = MiniJson.asMap(MiniJson.asMap(nodes[i])?.get("extras"))
-      val sh = MiniJson.asMap(extras?.get("shadow")) ?: continue
-      (sh["cast"] as? Boolean)?.let { rawCast[i] = it }
-      (sh["receive"] as? Boolean)?.let { rawReceive[i] = it }
+      val meshExtras =
+        MiniJson.asMap(meshes.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") })
+      rawCast[i] = readAuthoredCastShadow(extras) ?: readAuthoredCastShadow(meshExtras)
+      rawReceive[i] = readAuthoredReceiveShadow(extras) ?: readAuthoredReceiveShadow(meshExtras)
     }
-    val hasExplicitCaster = (0 until n).any { rawCast[it] == true }
+    val isGlassNode =
+      BooleanArray(n) { i ->
+        val meshIdx = nodeMesh[i]
+        if (meshIdx in meshPrimitiveMaterials.indices) {
+          val primMats = meshPrimitiveMaterials[meshIdx]
+          primMats.isNotEmpty() && primMats.all { mi -> mi in matGlass.indices && matGlass[mi] }
+        } else {
+          false
+        }
+      }
+    val ancCast =
+      Array<Boolean?>(n) { i ->
+        var found: Boolean? = null
+        var cur = parents[i]
+        var depth = 0
+        while (cur >= 0 && depth < 64) {
+          val pc = rawCast[cur]
+          if (pc != null) {
+            found = pc
+            break
+          }
+          cur = parents[cur]
+          depth++
+        }
+        found
+      }
+    val hasExplicitCaster =
+      (0 until n).any {
+        nodeMesh[it] >= 0 && rawCast[it] == true && !isGlassNode[it] && ancCast[it] != false
+      }
     nodeHasExplicitShadow = BooleanArray(n) { rawCast[it] != null || rawReceive[it] != null }
-    nodeCastShadow = BooleanArray(n) { rawCast[it] ?: !hasExplicitCaster }
+    nodeCastShadow =
+      BooleanArray(n) { i ->
+        when {
+          rawCast[i] != null -> rawCast[i] == true
+          ancCast[i] == false -> false
+          isGlassNode[i] -> false
+          ancCast[i] == true -> true
+          else -> !hasExplicitCaster
+        }
+      }
     nodeReceiveShadow = BooleanArray(n) { rawReceive[it] ?: true }
 
     val parsedLights = ArrayList<GltfPunctualLight>()
@@ -1553,6 +1596,32 @@ constructor(
     private fun finiteFloat(v: Any?, fallback: Float): Float {
       val d = v as? Double ?: return fallback
       return if (d.isFinite()) d.toFloat() else fallback
+    }
+
+    internal fun readAuthoredCastShadow(extras: Map<String, Any?>?): Boolean? {
+      if (extras == null) return null
+      val sh = MiniJson.asMap(extras["shadow"])
+      (sh?.get("cast") as? Boolean)?.let { return it }
+      (extras["castShadow"] as? Boolean)?.let { return it }
+      val xr = MiniJson.asMap(extras["xr"])
+      if (xr != null) {
+        (MiniJson.asMap(xr["shadow"])?.get("cast") as? Boolean)?.let { return it }
+        (xr["castShadow"] as? Boolean)?.let { return it }
+      }
+      return null
+    }
+
+    internal fun readAuthoredReceiveShadow(extras: Map<String, Any?>?): Boolean? {
+      if (extras == null) return null
+      val sh = MiniJson.asMap(extras["shadow"])
+      (sh?.get("receive") as? Boolean)?.let { return it }
+      (extras["receiveShadow"] as? Boolean)?.let { return it }
+      val xr = MiniJson.asMap(extras["xr"])
+      if (xr != null) {
+        (MiniJson.asMap(xr["shadow"])?.get("receive") as? Boolean)?.let { return it }
+        (xr["receiveShadow"] as? Boolean)?.let { return it }
+      }
+      return null
     }
 
     private fun parseShadowSpec(shObj: Map<String, Any?>?): GltfShadowSpec? {

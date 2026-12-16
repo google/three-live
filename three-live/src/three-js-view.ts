@@ -216,13 +216,13 @@ import {
   decodeIndexAttribute,
 } from './accessor';
 import {
-  doesCutawaySuppressShadow,
   getDecoder,
   isMeshCutAway,
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   parseGLB,
   registerDecoder,
+  resolveCutawayCached,
   sanitizeSelectionExtras,
   sanitizeTextureUri,
   toGLBData,
@@ -1038,9 +1038,122 @@ const vPr5 = (v: object): ViewPr5State => {
   return s;
 };
 
+const own = (o: unknown, k: string): unknown =>
+  o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k)
+    ? (o as Record<string, unknown>)[k]
+    : undefined;
+const posNum = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+const clampPow2 = (v: number, lo: number): number =>
+  2 ** Math.round(Math.log2(Math.max(lo, Math.min(4096, v))));
+// tslint:disable-next-line:no-any
+const disposeShdMap = (sh: any): void => {
+  if (!sh) return;
+  if (sh.map) { sh.map.dispose(); sh.map = null; }
+  if (sh.mapPass) { sh.mapPass.dispose?.(); sh.mapPass = null; }
+};
+
 const isGlassMesh = (m: THREE.Mesh): boolean => {
   const mats = materialsOf(m);
-  return mats.length > 0 && mats.every((mt) => Boolean(mt?.transparent));
+  return (
+    mats.length > 0 &&
+    // tslint:disable-next-line:no-any
+    mats.every((a: any) =>
+      Boolean(
+        a && (a.transparent || (a.opacity ?? 1) < 0.99 || a.transmission > 0.01),
+      ),
+    )
+  );
+};
+
+// Per-mesh shadow bits: 1=authored false, 2=background, 4=cutaway suppressed,
+// 8=unauthored glass, 16=authored own true.
+const meshShd = new WeakMap<THREE.Mesh, number>();
+
+const readCast = (ex: unknown): boolean | undefined => {
+  for (const s of [ex, own(ex, 'xr')]) {
+    const v = own(own(s, 'shadow'), 'cast');
+    if (typeof v === 'boolean') return v;
+    const w = own(s, 'castShadow');
+    if (typeof w === 'boolean') return w;
+  }
+  return undefined;
+};
+
+const applyMeshCast = (m: THREE.Mesh, enabled: boolean, f: number): boolean => {
+  meshShd.set(m, f);
+  const next = enabled && !(f & 15);
+  const ch = m.castShadow !== next;
+  m.castShadow = next;
+  return ch;
+};
+
+const getMeshShd = (m: THREE.Mesh, ex?: unknown): number => {
+  let f = meshShd.get(m);
+  if (f !== undefined) return f;
+  const oc = readCast(m.userData) ?? readCast(ex);
+  return (oc === false ? 1 : 0) | (oc === true ? 16 : isGlassMesh(m) ? 8 : 0);
+};
+
+const setupMeshShadow = (
+  m: THREE.Mesh,
+  // tslint:disable-next-line:no-any
+  assocMap: any,
+  // tslint:disable-next-line:no-any
+  gltf: any,
+  meshIdx: number,
+  modelIdx: number,
+  fallbackGltfMesh: number,
+  enabled: boolean,
+  bg: boolean,
+  stopAt: THREE.Object3D,
+  // tslint:disable-next-line:no-any
+): [number, any] => {
+  const a = assocMap?.get(m);
+  const pa = m.parent ? assocMap?.get(m.parent) : undefined;
+  const ni = a?.nodes ?? pa?.nodes;
+  const gn = typeof ni === 'number' ? gltf?.nodes?.[ni] : null;
+  const mi =
+    a?.meshes ?? (a?.nodes == null ? pa?.meshes : undefined) ?? gn?.mesh;
+  const gm = typeof mi === 'number' ? gltf?.meshes?.[mi] : null;
+  const oc = readCast(gn?.extras) ?? readCast(m.userData) ?? readCast(gm?.extras);
+  let ac: boolean | undefined;
+  for (
+    let cur = m.parent, d = 0;
+    oc === undefined && cur && d++ < 64;
+    cur = cur.parent
+  ) {
+    ac = readCast(cur.userData);
+    if (ac !== undefined || cur === stopAt) break;
+  }
+  applyMeshCast(
+    m,
+    enabled,
+    (oc === false || (oc === undefined && ac === false) ? 1 : 0) |
+      (bg ? 2 : 0) |
+      (oc === true ? 16 : isGlassMesh(m) ? 8 : 0),
+  );
+  m.receiveShadow = enabled;
+  const ud = m.userData;
+  ud.__tlMeshIndex = meshIdx;
+  ud.__tlModelIndex = modelIdx;
+  ud.__tlGltfMesh = mi ?? fallbackGltfMesh;
+  ud.__tlGltfPrim = a?.primitives ?? 0;
+  return [ni ?? fallbackGltfMesh, gn];
+};
+
+const refreshVariantShd = (v: ThreeJsView): void => {
+  // tslint:disable-next-line:no-any
+  const self = v as any;
+  const en = Boolean(self.renderer?.shadowMap?.enabled);
+  let ch = false;
+  for (const m of self.meshObjects ?? []) {
+    const f = meshShd.get(m);
+    if (f !== undefined && !(f & 16) && applyMeshCast(m, en, (f & ~8) | (isGlassMesh(m) ? 8 : 0))) {
+      ch = true;
+    }
+  }
+  if (ch) self.invalidateShadowMap?.();
 };
 
 const pickAnimClip = (
@@ -2145,21 +2258,17 @@ export class ThreeJsView implements WebSceneRenderer {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
               ensureInstancedBounds(m);
-              m.castShadow = this.renderer.shadowMap.enabled && !isGlassMesh(m);
-              m.receiveShadow = this.renderer.shadowMap.enabled;
-              m.userData.__tlMeshIndex = meshIdx;
-              m.userData.__tlModelIndex = 0;
-              const assoc = associations?.get(m);
-              const parentAssoc = m.parent ? associations?.get(m.parent) : undefined;
-              m.userData.__tlGltfMesh = assoc?.meshes ?? parentAssoc?.meshes ?? meshIdx;
-              m.userData.__tlGltfPrim = assoc?.primitives ?? 0;
-              const gltfNodeIndex = assoc?.nodes ?? parentAssoc?.nodes ?? meshIdx;
-              const gltfNode =
-                Array.isArray(this.gltf?.nodes) &&
-                gltfNodeIndex >= 0 &&
-                gltfNodeIndex < this.gltf.nodes.length
-                  ? this.gltf.nodes[gltfNodeIndex]
-                  : null;
+              const [gltfNodeIndex, gltfNode] = setupMeshShadow(
+                m,
+                associations,
+                this.gltf,
+                meshIdx,
+                0,
+                meshIdx,
+                this.renderer.shadowMap.enabled,
+                false,
+                root,
+              );
               const extras =
                 gltfNode?.extras ??
                 (m.userData && Object.keys(m.userData).length > 0
@@ -2469,12 +2578,7 @@ export class ThreeJsView implements WebSceneRenderer {
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
-      if (mesh.material) {
-        const mats = Array.isArray(mesh.material)
-          ? mesh.material
-          : [mesh.material];
-        for (const mat of mats) mat.dispose();
-      }
+      for (const mat of materialsOf(mesh)) mat?.dispose();
     });
   }
 
@@ -3595,22 +3699,19 @@ export class ThreeJsView implements WebSceneRenderer {
       const prevVis = obj.visible;
       const prevCast = obj.castShadow;
       let vis = entry.visible !== false;
-      if (vis && this.cutawayEnabled) {
-        const worldEls = obj.matrixWorld.elements;
-        if (isMeshCutAway(entry, worldEls, eyePos[0], eyePos[1], eyePos[2])) {
-          vis = false;
-          obj.castShadow =
-            this.renderer.shadowMap.enabled &&
-            !doesCutawaySuppressShadow(
-              entry,
-              worldEls,
-              eyePos[0],
-              eyePos[1],
-              eyePos[2],
-            );
-        } else {
-          obj.castShadow = this.renderer.shadowMap.enabled;
-        }
+      const cut = resolveCutawayCached(entry);
+      const sup = Boolean(
+        cut &&
+          vis &&
+          this.cutawayEnabled &&
+          isMeshCutAway(entry, obj.matrixWorld.elements, eyePos[0], eyePos[1], eyePos[2]) &&
+          ((vis = false), !cut.castShadow),
+      );
+      const sf = meshShd.get(obj);
+      if (sup) {
+        applyMeshCast(obj, this.renderer.shadowMap.enabled, getMeshShd(obj, entry.extras) | 4);
+      } else if (sf && sf & 4) {
+        applyMeshCast(obj, this.renderer.shadowMap.enabled, sf & ~4);
       }
       obj.visible = vis;
       if (obj.visible !== prevVis || obj.castShadow !== prevCast) {
@@ -7706,13 +7807,17 @@ export class ThreeJsView implements WebSceneRenderer {
         if (!(obj as THREE.Mesh).isMesh) return;
         const m = obj as THREE.Mesh;
         ensureInstancedBounds(m);
-        m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
-        m.receiveShadow = this.renderer.shadowMap.enabled;
-        m.userData.__tlMeshIndex = meshIdx++;
-        m.userData.__tlModelIndex = modelIndex;
-        const a = assocMap?.get(m) ?? (m.parent ? assocMap?.get(m.parent) : undefined);
-        m.userData.__tlGltfMesh = a?.meshes ?? localIdx++;
-        m.userData.__tlGltfPrim = a?.primitives ?? 0;
+        setupMeshShadow(
+          m,
+          assocMap,
+          spec.glb.gltf,
+          meshIdx++,
+          modelIndex,
+          localIdx++,
+          this.renderer.shadowMap.enabled,
+          background,
+          root,
+        );
         meshes.push(m);
         this.meshObjects.push(m);
         this.trackTransmissive(m);
@@ -7777,7 +7882,13 @@ export class ThreeJsView implements WebSceneRenderer {
       model.userData.boundsIgnore = background;
       if (entry) {
         entry.bg = background;
-        for (const m of entry.ms) m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
+        for (const m of entry.ms) {
+          applyMeshCast(
+            m,
+            this.renderer.shadowMap.enabled,
+            (getMeshShd(m) & ~2) | (background ? 2 : 0),
+          );
+        }
       }
     }
     model.updateMatrixWorld(true);
@@ -7873,6 +7984,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.variantName = name;
     const switched = model.switchVariant(name);
     if (switched) {
+      refreshVariantShd(this);
       this.planarMirrors?.invalidate();
       const gen = this.glbLoadGeneration;
       // Re-kick synchronously for already-loaded variant materials and again once
@@ -7889,6 +8001,7 @@ export class ThreeJsView implements WebSceneRenderer {
             this.gltfRoot &&
             this.gltf
           ) {
+            refreshVariantShd(this);
             return done + (await this.procHydrate('m', this.gltfRoot, this.gltf));
           }
           return done;
@@ -8315,31 +8428,22 @@ export class ThreeJsView implements WebSceneRenderer {
       const sh = ud.shadow ?? ex?.shadow;
       if (l.isDirectionalLight) {
         if (l.shadow && typeof ud.__tlAuthoredShadowMapSize !== 'number') {
-          const sx = l.shadow.mapSize?.x;
-          const rawDir =
-            typeof sh?.mapSize === 'number' && Number.isFinite(sh.mapSize) && sh.mapSize > 0
-              ? sh.mapSize
-              : typeof sx === 'number' && Number.isFinite(sx) && sx > 0 && sx !== 512
-                ? sx
-                : 2048;
-          ud.__tlAuthoredShadowMapSize = 2 ** Math.round(Math.log2(Math.max(256, Math.min(4096, rawDir))));
+          const sx = posNum(l.shadow.mapSize?.x);
+          const rawDir = posNum(sh?.mapSize) ?? (sx !== 512 ? sx : undefined) ?? 2048;
+          ud.__tlAuthoredShadowMapSize = clampPow2(rawDir, 256);
         }
         return;
       }
       if (!l.isPointLight && !l.isSpotLight) return;
       if (typeof ud.__tlAuthoredCastShadow !== 'boolean') {
         ud.__tlAuthoredCastShadow = Boolean(
-          l.castShadow || sh?.cast === true || ud.castShadow === true || ud.xr?.castShadow === true || ex?.castShadow === true || ex?.xr?.castShadow === true,
+          l.castShadow || readCast(ud) === true || readCast(ex) === true,
         );
       }
       if (!ud.__tlAuthoredCastShadow) return;
       if (l.shadow) {
         const f = resolveShadowFilterConfig(this.shadowMapsMode);
-        const rawReq =
-          typeof sh?.mapSize === 'number' && Number.isFinite(sh.mapSize) && sh.mapSize > 0
-            ? sh.mapSize
-            : 512;
-        const pow2Req = 2 ** Math.round(Math.log2(Math.max(128, Math.min(4096, rawReq))));
+        const pow2Req = clampPow2(posNum(sh?.mapSize) ?? 512, 128);
         ud.__tlAuthoredShadowMapSize = pow2Req;
         this.applyShadowMapSize(l, Math.min(pow2Req, this.resolveShadowMapSize(pow2Req)));
         l.shadow.bias = Number.isFinite(sh?.bias) ? sh.bias : -0.0005;
@@ -8442,9 +8546,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const cands: LocalShadowLightCandidate[] = [];
       for (let i = 0; i < list.length; i++) {
         const l = list[i]!;
-        if (!(typeof l.intensity === 'number' && Number.isFinite(l.intensity) && l.intensity > 0) || !isVis(l)) {
-          continue;
-        }
+        if (!posNum(l.intensity) || !isVis(l)) continue;
         const p = l.getWorldPosition(tmp);
         cands.push({
           id: i,
@@ -8471,17 +8573,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (l.castShadow === on) continue;
       l.castShadow = on;
       changed = true;
-      if (!on && canDisposeMap && l.shadow) {
-        if (l.shadow.map) {
-          l.shadow.map.dispose();
-          l.shadow.map = null;
-        }
-        const shAny = l.shadow as unknown as {mapPass?: {dispose?: () => void} | null};
-        if (shAny.mapPass) {
-          shAny.mapPass.dispose?.();
-          shAny.mapPass = null;
-        }
-      }
+      if (!on && canDisposeMap) disposeShdMap(l.shadow);
     }
     if (changed) this.invalidateShadowMap();
   }
@@ -8625,20 +8717,11 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     };
     for (const m of this.meshObjects) {
-      if (Array.isArray(m.material)) {
-        for (const mat of m.material) visit(mat);
-      } else {
-        visit(m.material);
-      }
+      for (const mat of materialsOf(m)) visit(mat);
     }
-    if (this.sceneModel) {
-      for (const m of this.sceneModel.materials) {
-        if (m.isLoaded) for (const tm of m._m) visit(tm);
-      }
-    }
-    for (const em of vPr5(this).em) {
-      if (em.m) {
-        for (const m of em.m.materials) {
+    for (const sm of [this.sceneModel, ...vPr5(this).em.map((e) => e.m)]) {
+      if (sm) {
+        for (const m of sm.materials) {
           if (m.isLoaded) for (const tm of m._m) visit(tm);
         }
       }
@@ -8672,10 +8755,8 @@ export class ThreeJsView implements WebSceneRenderer {
    * ~5 cm texels and visible sawtooth edges on eaves).
    */
   public setShadowMapSize(size: number | null): void {
-    const next =
-      typeof size === 'number' && Number.isFinite(size) && size > 0
-        ? Math.max(512, Math.min(4096, 2 ** Math.round(Math.log2(size))))
-        : null;
+    const p = posNum(size);
+    const next = p !== undefined ? clampPow2(p, 512) : null;
     if (next === this.shadowMapSizeOverride) return;
     this.shadowMapSizeOverride = next;
     this.reapplyShadowMapSizes(true);
@@ -8741,8 +8822,7 @@ export class ThreeJsView implements WebSceneRenderer {
     // WebGLRenderer only reallocates when `map` is null; WebGPURenderer's
     // ShadowNode resizes from `mapSize` each frame.
     if (!(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer) {
-      shadow.map?.dispose();
-      shadow.map = null;
+      disposeShdMap(shadow);
     }
     return true;
   }
@@ -8772,10 +8852,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioKeyLight.target.position.set(cx, cy, cz);
     this.studioKeyLight.target.updateMatrixWorld();
     const cam = this.studioKeyLight.shadow.camera;
-    cam.left = -r;
-    cam.right = r;
-    cam.top = r;
-    cam.bottom = -r;
+    cam.left = cam.bottom = -r;
+    cam.right = cam.top = r;
     cam.near = Math.max(0.05, dist - r * 2.2);
     cam.far = dist + r * 2.4;
     cam.updateProjectionMatrix();
@@ -8809,14 +8887,8 @@ export class ThreeJsView implements WebSceneRenderer {
           kl.name.length > 0
         ) {
           explicitShadowNames.add(kl.name);
-          // Three.js `LightShadow` defaults `normalBias` to 0, which older
-          // exporters serialize unconditionally; treat only `> 0` as explicit
-          // so auto texel-scaled biasing remains active by default.
-          const rawNb =
-            kl.extras.shadow.normalBias ?? kl.extras.shadow.normal_bias;
-          if (typeof rawNb === 'number' && Number.isFinite(rawNb) && rawNb > 0) {
-            explicitNormalBiasByName.set(kl.name, rawNb);
-          }
+          const nb = posNum(kl.extras.shadow.normalBias ?? kl.extras.shadow.normal_bias);
+          if (nb !== undefined) explicitNormalBiasByName.set(kl.name, nb);
         }
       }
     }
@@ -8825,67 +8897,56 @@ export class ThreeJsView implements WebSceneRenderer {
       const dl = entry.light as THREE.DirectionalLight;
       if (dl && (dl as unknown as {isDirectionalLight?: boolean}).isDirectionalLight) {
         dl.castShadow = false;
-        if ((dl.intensity ?? 0) > 0) {
-          candidates.push(dl);
-        }
+        if ((dl.intensity ?? 0) > 0) candidates.push(dl);
       }
     }
     const explicitCandidates =
       explicitShadowNames.size > 0
         ? candidates.filter(
             (dl) =>
-              (dl.name && explicitShadowNames.has(dl.name)) ||
-              (dl.parent?.name && explicitShadowNames.has(dl.parent.name)),
+              explicitShadowNames.has(dl.name) ||
+              explicitShadowNames.has(dl.parent?.name || ''),
           )
         : [];
     const pool = explicitCandidates.length > 0 ? explicitCandidates : candidates;
     if (enabled && pool.length > 0 && this.bounds) {
-      let key = pool[0];
-      for (let i = 1; i < pool.length; i++) {
-        if ((pool[i].intensity ?? 0) > (key.intensity ?? 0)) {
-          key = pool[i];
-        }
-      }
+      const key = pool.reduce((a, b) =>
+        (b.intensity ?? 0) > (a.intensity ?? 0) ? b : a,
+      );
       const r = Math.max(0.25, this.bounds.radius || 1);
       const [cx, cy, cz] = this.bounds.center;
       const half = r * 1.4;
       key.updateMatrixWorld?.(true);
-      const dir = new THREE.Vector3();
+      const dir = new _T_Vector3();
       if (key.target) {
         key.target.updateMatrixWorld?.(true);
-        const wp = new THREE.Vector3();
-        const wt = new THREE.Vector3();
+        const wp = new _T_Vector3();
+        const wt = new _T_Vector3();
         key.getWorldPosition(wp);
         key.target.getWorldPosition(wt);
         dir.subVectors(wt, wp);
       }
       if (dir.lengthSq() < 1e-6) {
-        const q = new THREE.Quaternion();
+        const q = new _T_Quaternion();
         key.getWorldQuaternion?.(q);
         dir.set(0, 0, -1).applyQuaternion(q);
       }
-      if (dir.lengthSq() < 1e-6) {
-        dir.set(-0.5, -0.7, -0.5);
-      }
+      if (dir.lengthSq() < 1e-6) dir.set(-0.5, -0.7, -0.5);
       dir.normalize();
       const parent = key.parent ?? this.scene;
       parent.updateMatrixWorld?.(true);
-      const invParent = new THREE.Matrix4().copy(parent.matrixWorld).invert();
-      const desiredPos = new THREE.Vector3(
-        cx - dir.x * r * 3,
-        cy - dir.y * r * 3,
-        cz - dir.z * r * 3,
-      ).applyMatrix4(invParent);
-      const desiredTgt = new THREE.Vector3(cx, cy, cz).applyMatrix4(invParent);
+      const invParent = new _T_Matrix4().copy(parent.matrixWorld).invert();
+      key.position.copy(
+        new _T_Vector3(
+          cx - dir.x * r * 3,
+          cy - dir.y * r * 3,
+          cz - dir.z * r * 3,
+        ).applyMatrix4(invParent),
+      );
       if (key.target) {
-        if (key.target.parent !== parent) {
-          parent.add(key.target);
-        }
-        key.position.copy(desiredPos);
-        key.target.position.copy(desiredTgt);
+        if (key.target.parent !== parent) parent.add(key.target);
+        key.target.position.copy(new _T_Vector3(cx, cy, cz).applyMatrix4(invParent));
         key.target.updateMatrixWorld?.(true);
-      } else {
-        key.position.copy(desiredPos);
       }
       key.updateMatrixWorld?.(true);
       key.castShadow = true;
@@ -8900,24 +8961,11 @@ export class ThreeJsView implements WebSceneRenderer {
             | {shadow?: {normalBias?: unknown; normal_bias?: unknown}}
             | undefined
         )?.shadow;
-        let explicitNormalBias: number | undefined;
-        if (udShadow !== undefined) {
-          const rawUdNb = udShadow?.normalBias ?? udShadow?.normal_bias;
-          if (
-            typeof rawUdNb === 'number' &&
-            Number.isFinite(rawUdNb) &&
-            rawUdNb > 0
-          ) {
-            explicitNormalBias = rawUdNb;
-          }
-        } else if (key.name && explicitNormalBiasByName.has(key.name)) {
-          explicitNormalBias = explicitNormalBiasByName.get(key.name);
-        } else if (
-          key.parent?.name &&
-          explicitNormalBiasByName.has(key.parent.name)
-        ) {
-          explicitNormalBias = explicitNormalBiasByName.get(key.parent.name);
-        }
+        const explicitNormalBias =
+          udShadow !== undefined
+            ? posNum(udShadow?.normalBias ?? udShadow?.normal_bias)
+            : (explicitNormalBiasByName.get(key.name) ??
+              explicitNormalBiasByName.get(key.parent?.name || ''));
         const filter = resolveShadowFilterConfig(this.shadowMapsMode);
         key.shadow.bias = -0.0002;
         key.shadow.normalBias = computeDirectionalShadowNormalBias(
@@ -8929,48 +8977,37 @@ export class ThreeJsView implements WebSceneRenderer {
         key.shadow.blurSamples = filter.blurSamples;
         const sc = key.shadow.camera;
         if (sc) {
-          sc.left = -half;
-          sc.right = half;
-          sc.top = half;
-          sc.bottom = -half;
+          sc.left = sc.bottom = -half;
+          sc.right = sc.top = half;
           sc.near = r * 0.5;
           sc.far = r * 6.0;
           sc.updateProjectionMatrix?.();
         }
-        if (!this.isWebGPURenderer && key.shadow.map) {
-          key.shadow.map.dispose();
-          key.shadow.map = null;
-        }
+        if (!this.isWebGPURenderer) disposeShdMap(key.shadow);
       }
     }
     this.invalidateShadowMap();
   }
 
   private syncShadowState(): void {
+    const mode = this.shadowMapsMode;
     const enabled =
-      this.shadowMapsMode !== 'off' &&
-      (this.shadowMapsMode === 'pcf' ||
-        this.shadowMapsMode === 'pcss' ||
-        this.shadowIntensity > 0);
+      mode !== 'off' &&
+      (mode === 'pcf' || mode === 'pcss' || this.shadowIntensity > 0);
     // Always use bleed-free depth PCF; soften penumbra via `shadow.radius`
     // rather than VSM (prevents distant-occluder Chebyshev light bleeding).
-    const targetType = THREE.PCFShadowMap;
-    const {radius, blurSamples} = resolveShadowFilterConfig(this.shadowMapsMode);
+    const targetType = _T_PCFShadowMap;
+    const {radius, blurSamples} = resolveShadowFilterConfig(mode);
+    const sm = this.renderer.shadowMap;
+    const shaderDirty = sm.enabled !== enabled || sm.type !== targetType;
+    sm.enabled = enabled;
+    sm.type = targetType;
 
-    const prevEnabled = this.renderer.shadowMap.enabled;
-    const prevType = this.renderer.shadowMap.type;
-    const shaderDirty = prevEnabled !== enabled || prevType !== targetType;
-
-    this.renderer.shadowMap.enabled = enabled;
-    this.renderer.shadowMap.type = targetType;
-
-    this.studioKeyLight.castShadow = enabled && this.studioKeyLight.intensity > 0;
-    this.studioKeyLight.shadow.radius = radius;
-    this.studioKeyLight.shadow.blurSamples = blurSamples;
-    if (shaderDirty && this.studioKeyLight.shadow.map) {
-      this.studioKeyLight.shadow.map.dispose();
-      this.studioKeyLight.shadow.map = null;
-    }
+    const sk = this.studioKeyLight;
+    sk.castShadow = enabled && sk.intensity > 0;
+    sk.shadow.radius = radius;
+    sk.shadow.blurSamples = blurSamples;
+    if (shaderDirty) disposeShdMap(sk.shadow);
     getSharedRegistry().lightingRuntimeHost?.syncShadowState(
       this,
       enabled,
@@ -8979,28 +9016,19 @@ export class ThreeJsView implements WebSceneRenderer {
       shaderDirty,
     );
 
-    for (const m of this.meshObjects) {
-      const mats = materialsOf(m);
-      const isGlassOnly =
-        mats.length > 0 &&
-        mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
-      m.castShadow = enabled && !isGlassOnly;
-      m.receiveShadow = enabled;
+    const syncRecv = (o: THREE.Mesh) => {
+      o.receiveShadow = enabled;
       if (shaderDirty) {
-        for (const mat of mats) {
-          if (mat) mat.needsUpdate = true;
-        }
+        for (const mat of materialsOf(o)) if (mat) mat.needsUpdate = true;
       }
+    };
+    for (const m of this.meshObjects) {
+      m.castShadow = enabled && !(getMeshShd(m) & 15);
+      syncRecv(m);
     }
     for (const b of this.backdropMeshes) {
       const obj = (b as {object3d?: THREE.Mesh}).object3d;
-      if (!obj) continue;
-      obj.receiveShadow = enabled;
-      if (shaderDirty) {
-        for (const mat of materialsOf(obj)) {
-          if (mat) mat.needsUpdate = true;
-        }
-      }
+      if (obj) syncRecv(obj);
     }
 
     for (const l of this.localShadowLights ?? []) {
@@ -9009,29 +9037,18 @@ export class ThreeJsView implements WebSceneRenderer {
         l.shadow.blurSamples = blurSamples;
       }
     }
-    if (this.hasSceneLights) {
-      this.fitShadowCastingLight();
-    }
+    if (this.hasSceneLights) this.fitShadowCastingLight();
     this.updateLocalShadowLights(true);
 
     const effectiveContactIntensity =
-      this.shadowMapsMode === 'off'
-        ? 0
-        : this.shadowIntensity > 0
-          ? this.shadowIntensity
-          : enabled
-            ? 0.8
-            : 0;
+      mode === 'off' ? 0 : this.shadowIntensity > 0 ? this.shadowIntensity : enabled ? 0.8 : 0;
     const effectiveContactSoftness =
-      this.shadowMapsMode === 'pcf'
+      mode === 'pcf'
         ? Math.min(this.shadowSoftness, 0.35)
-        : this.shadowMapsMode === 'pcss'
+        : mode === 'pcss'
           ? Math.max(this.shadowSoftness, 1.35)
           : this.shadowSoftness;
-    this.contactShadow.setParams(
-      effectiveContactIntensity,
-      effectiveContactSoftness,
-    );
+    this.contactShadow.setParams(effectiveContactIntensity, effectiveContactSoftness);
     this.invalidateShadowMap();
     this.requestRender();
   }

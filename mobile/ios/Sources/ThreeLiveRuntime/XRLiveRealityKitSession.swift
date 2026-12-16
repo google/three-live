@@ -47,6 +47,7 @@
     var lights: [(Int, SIMD3<Float>?, Float?)] = []
     var morphWeights: [(Int, [Float])] = []
     var textureOffsets: [(Int, SIMD2<Float>)] = []
+    var variantDidChange = false
 
     func nodeTransformChanged(_ nodeIndex: Int, transform: XRNodeTransform) {
       transforms.append((nodeIndex, transform))
@@ -86,6 +87,10 @@
 
     func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>) {
       textureOffsets.append((materialIndex, offset))
+    }
+
+    func variantChanged(_ variantName: String?) {
+      variantDidChange = true
     }
   }
 
@@ -157,19 +162,8 @@
         guard shadowMapsMode != oldValue else { return }
         #if os(visionOS)
           if #available(visionOS 2.0, *) {
-            let shadowsEnabled = shadowMapsMode != .off
-            let hasShadowCasters =
-              shadowsEnabled && session.punctualLights.contains { $0.shadow?.cast == true }
-            let promote = shadowMapsMode == .pcf || shadowMapsMode == .pcss
             for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
-              if shadowsEnabled && (hasShadowCasters || promote) {
-                let casts =
-                  session.hasExplicitShadow(at: nodeIndex) || hasShadowCasters
-                  ? session.castsShadow(at: nodeIndex) : promote
-                entity.components.set(GroundingShadowComponent(castsShadow: casts))
-              } else {
-                entity.components.remove(GroundingShadowComponent.self)
-              }
+              syncGroundingShadow(forNode: nodeIndex, entity: entity)
             }
           }
         #else
@@ -181,6 +175,22 @@
         #endif
       }
     }
+
+    #if os(visionOS)
+      @available(visionOS 2.0, *)
+      private func syncGroundingShadow(forNode nodeIndex: Int, entity: Entity) {
+        let shadowsEnabled = shadowMapsMode != .off
+        let hasShadowCasters =
+          shadowsEnabled && session.punctualLights.contains { $0.shadow?.cast == true }
+        let promote = shadowMapsMode == .pcf || shadowMapsMode == .pcss
+        if shadowsEnabled && (hasShadowCasters || promote) {
+          entity.components.set(
+            GroundingShadowComponent(castsShadow: session.effectiveCastShadow(forNode: nodeIndex)))
+        } else {
+          entity.components.remove(GroundingShadowComponent.self)
+        }
+      }
+    #endif
     /// Active ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
     public var ambientOcclusionMode: XRAmbientOcclusionMode = .off
 
@@ -486,12 +496,10 @@
       // Apply calibrated studio materials (sRGB tint + calibrated metallic factor) to all
       // bound entities immediately so initial colors and reflections match Web and Android.
       // One pass over bound nodes (O(nodes x primitives)) rather than per material.
-      let hasShadowCasters = session.punctualLights.contains { $0.shadow?.cast == true }
       for (nodeIndex, entity) in entitiesByNode {
         #if os(visionOS)
-          if #available(visionOS 2.0, *), hasShadowCasters, session.hasMesh(at: nodeIndex) {
-            entity.components.set(
-              GroundingShadowComponent(castsShadow: session.castsShadow(at: nodeIndex)))
+          if #available(visionOS 2.0, *), session.hasMesh(at: nodeIndex) {
+            syncGroundingShadow(forNode: nodeIndex, entity: entity)
           }
         #endif
         let primitives = session.materialIndices(forNode: nodeIndex)
@@ -1405,6 +1413,7 @@
       let lights = collector.lights
       let morphWeights = collector.morphWeights
       let textureOffsets = collector.textureOffsets
+      let variantChanged = collector.variantDidChange
       collector.transforms.removeAll()
       collector.visibility.removeAll()
       collector.materials.removeAll()
@@ -1413,6 +1422,7 @@
       collector.lights.removeAll()
       collector.morphWeights.removeAll()
       collector.textureOffsets.removeAll()
+      collector.variantDidChange = false
 
       var changedNodes = Set<Int>()
       for (index, t) in transforms {
@@ -1431,6 +1441,22 @@
       for (index, visible) in visibility {
         entitiesByNode[index]?.isEnabled = visible
       }
+      #if os(visionOS)
+        if #available(visionOS 2.0, *) {
+          if variantChanged {
+            for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
+              syncGroundingShadow(forNode: nodeIndex, entity: entity)
+            }
+          } else if !visibility.isEmpty {
+            let visNodes = Set(visibility.map { $0.0 })
+            for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
+              if visNodes.contains(nodeIndex) || hasChangedAncestor(nodeIndex, in: visNodes) {
+                syncGroundingShadow(forNode: nodeIndex, entity: entity)
+              }
+            }
+          }
+        }
+      #endif
       for (materialIndex, state) in materials {
         applyMaterial(materialIndex, state)
       }

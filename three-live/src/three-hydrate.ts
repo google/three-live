@@ -690,6 +690,49 @@ export function hydrateGLBDataToThree(
   const cameras: any[] = [];
   const rawNodes = Array.isArray(gltf?.nodes) ? gltf.nodes : [];
   const rawMeshes = Array.isArray(gltf?.meshes) ? gltf.meshes : [];
+  const parentOf = new Int32Array(rawNodes.length).fill(-1);
+  for (let i = 0; i < rawNodes.length; i++) {
+    const children = rawNodes[i]?.children;
+    if (!Array.isArray(children)) continue;
+    for (const cIdx of children) {
+      if (
+        typeof cIdx === 'number' &&
+        cIdx >= 0 &&
+        cIdx < rawNodes.length &&
+        cIdx !== i &&
+        parentOf[cIdx] === -1
+      ) {
+        parentOf[cIdx] = i;
+      }
+    }
+  }
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const ownVal = (o: unknown, k: string): unknown =>
+    o && typeof o === 'object' && hasOwn.call(o, k)
+      ? (o as Record<string, unknown>)[k]
+      : undefined;
+  const ownBool = (o: unknown, k: string): boolean | undefined => {
+    const v = ownVal(o, k);
+    return typeof v === 'boolean' ? v : undefined;
+  };
+  const readCast = (o: unknown): boolean | undefined => {
+    const xr = ownVal(o, 'xr');
+    return (
+      ownBool(ownVal(o, 'shadow'), 'cast') ??
+      ownBool(o, 'castShadow') ??
+      ownBool(ownVal(xr, 'shadow'), 'cast') ??
+      ownBool(xr, 'castShadow')
+    );
+  };
+  const readReceive = (o: unknown): boolean | undefined => {
+    const xr = ownVal(o, 'xr');
+    return (
+      ownBool(ownVal(o, 'shadow'), 'receive') ??
+      ownBool(o, 'receiveShadow') ??
+      ownBool(ownVal(xr, 'shadow'), 'receive') ??
+      ownBool(xr, 'receiveShadow')
+    );
+  };
   let meshObjectCount = 0;
 
   for (let i = 0; i < rawNodes.length; i++) {
@@ -720,6 +763,37 @@ export function hydrateGLBDataToThree(
           ownedMaterials.push(mat);
         }
         const mode = prim.mode ?? 4;
+
+        // tslint:disable-next-line:no-any
+        const applyMeshShadows = (meshObj: any) => {
+          const isGlassMat = Boolean(
+            mat &&
+              (mat.transparent ||
+                (mat.opacity ?? 1) < 0.99 ||
+                mat.transmission > 0.01),
+          );
+          const ownCast = readCast(gn.extras) ?? readCast(gMesh?.extras);
+          let ancCast: boolean | undefined;
+          if (ownCast === undefined) {
+            for (let cur = parentOf[i], d = 0; cur >= 0 && d++ < 64; cur = parentOf[cur]) {
+              ancCast = readCast(rawNodes[cur]?.extras);
+              if (ancCast !== undefined) break;
+            }
+          }
+          if (ownCast !== undefined) {
+            meshObj.castShadow = ownCast;
+          } else if (ancCast === false || isGlassMat) {
+            meshObj.castShadow = false;
+          } else if (ancCast === true) {
+            meshObj.castShadow = true;
+          }
+          const authoredReceive =
+            readReceive(gn.extras) ?? readReceive(gMesh?.extras);
+          if (authoredReceive !== undefined) {
+            meshObj.receiveShadow = authoredReceive;
+          }
+          return meshObj;
+        };
 
         if (instExt?.attributes && typeof THREE.InstancedMesh === 'function' && mode === 4) {
           const tAcc =
@@ -785,7 +859,7 @@ export function hydrateGLBDataToThree(
           if (typeof inst.computeBoundingSphere === 'function') inst.computeBoundingSphere();
           ownedInstancedMeshes.push(inst);
           meshObjectCount++;
-          return inst;
+          return applyMeshShadows(inst);
         }
 
         meshObjectCount++;
@@ -806,7 +880,7 @@ export function hydrateGLBDataToThree(
             ? new THREE.LineSegments(geom, lineMat)
             : new THREE.Line(geom, lineMat);
         }
-        return new THREE.Mesh(geom, mat);
+        return applyMeshShadows(new THREE.Mesh(geom, mat));
       };
 
       if (prims.length === 1) {

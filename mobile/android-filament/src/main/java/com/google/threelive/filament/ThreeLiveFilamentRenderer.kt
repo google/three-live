@@ -175,6 +175,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var nodeEntities = IntArray(0)
   private val entityToNode = HashMap<Int, Int>()
   private val hiddenEntities = HashSet<Int>()
+  private val cutawayShadowSuppressed = HashSet<Int>()
+  private var baseCastShadowByNode = BooleanArray(0)
   private var materialInstances: Array<MutableList<MaterialInstance>> = emptyArray()
   private val ownedTslMaterials = ArrayList<Material>()
   private val ownedTslInstances = ArrayList<MaterialInstance>()
@@ -609,6 +611,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     )
     applyShadowLightState()
+    syncNodeCastShadows()
   }
 
   /**
@@ -869,6 +872,67 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val ri = rm.getInstance(entity)
     if (visible) hiddenEntities.remove(entity) else hiddenEntities.add(entity)
     if (ri != 0) rm.setLayerMask(ri, 0xFF, if (visible) VISIBLE_LAYER else 0)
+  }
+
+  override fun setNodeBaseCastShadow(nodeIndex: Int, baseCastShadow: Boolean) {
+    val index = sceneIndex ?: return
+    if (nodeIndex !in 0 until index.nodeCount) return
+    if (baseCastShadowByNode.size != index.nodeCount) {
+      baseCastShadowByNode = index.nodeCastShadow.copyOf()
+    }
+    baseCastShadowByNode[nodeIndex] = baseCastShadow
+    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
+    if (entity == 0) return
+    val ri = engine.renderableManager.getInstance(entity)
+    if (ri != 0) {
+      engine.renderableManager.setCastShadows(
+        ri,
+        shadowMapsMode != "off" && baseCastShadow && !cutawayShadowSuppressed.contains(nodeIndex),
+      )
+    }
+  }
+
+  override fun setNodeCastShadow(nodeIndex: Int, castShadow: Boolean) {
+    val index = sceneIndex ?: return
+    if (nodeIndex !in 0 until index.nodeCount) return
+    val baseCast =
+      if (nodeIndex in baseCastShadowByNode.indices) {
+        baseCastShadowByNode[nodeIndex]
+      } else {
+        index.nodeCastShadow[nodeIndex]
+      }
+    val effective = shadowMapsMode != "off" && baseCast && castShadow
+    if (baseCast && !castShadow) {
+      cutawayShadowSuppressed.add(nodeIndex)
+    } else {
+      cutawayShadowSuppressed.remove(nodeIndex)
+    }
+    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
+    if (entity == 0) return
+    val ri = engine.renderableManager.getInstance(entity)
+    if (ri != 0) engine.renderableManager.setCastShadows(ri, effective)
+  }
+
+  private fun syncNodeCastShadows() {
+    val index = sceneIndex ?: return
+    val rm = engine.renderableManager
+    val shadowsOn = shadowMapsMode != "off"
+    for (node in 0 until index.nodeCount) {
+      val entity = nodeEntities.getOrElse(node) { 0 }
+      if (entity == 0) continue
+      val ri = rm.getInstance(entity)
+      if (ri == 0) continue
+      val baseCast =
+        if (node in baseCastShadowByNode.indices) {
+          baseCastShadowByNode[node]
+        } else {
+          index.nodeCastShadow[node]
+        }
+      rm.setCastShadows(
+        ri,
+        shadowsOn && baseCast && !cutawayShadowSuppressed.contains(node),
+      )
+    }
   }
 
   override fun setMaterialFactors(
@@ -1937,10 +2001,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
 
+    cutawayShadowSuppressed.clear()
+    baseCastShadowByNode = index.nodeCastShadow.copyOf()
+    val shadowsOn = shadowMapsMode != "off"
     for (node in 0 until index.nodeCount) {
       val ri = rm.getInstance(nodeEntities[node].takeIf { it != 0 } ?: continue)
       if (ri == 0) continue
-      rm.setCastShadows(ri, index.nodeCastShadow[node])
+      rm.setCastShadows(ri, shadowsOn && index.nodeCastShadow[node])
       rm.setReceiveShadows(ri, index.nodeReceiveShadow[node])
       val mats = index.materialsOfNode(node)
       for (p in 0 until minOf(rm.getPrimitiveCount(ri), mats.size)) {
@@ -2684,6 +2751,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     nodeEntities = IntArray(0)
     entityToNode.clear()
     hiddenEntities.clear()
+    cutawayShadowSuppressed.clear()
+    baseCastShadowByNode = BooleanArray(0)
     materialInstances = emptyArray()
     nodeLightingTraits = emptyMap()
     lightingFixtures = emptyList()
@@ -3082,6 +3151,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     applyFilamentFog(daylightController.effectiveFogOptions())
     applyFilamentBloom(effectiveBloom())
     applyShadowLightState()
+    syncNodeCastShadows()
   }
 
   private fun applyDaylightEmissives(active: Boolean) {
