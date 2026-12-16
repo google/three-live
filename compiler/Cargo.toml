@@ -45,10 +45,6 @@ path = "src/lib.rs"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
-# Use enum-based JsValueInner (`jsvalue-enum`) instead of 48-bit NaN-boxing so heap
-# pointers with ARM64 Top-Byte Ignore (TBI) / MTE tags on Android 11+ (`0xb400...`)
-# or 5-level paging (LA57) do not trip Boa's 48-bit pointer mask assertion.
-boa_engine = { version = "0.21", features = ["jsvalue-enum"], optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 # Raw DEFLATE for playground scene links (`scene_link.rs`) and stored PNG recompression (`kernels.rs`).
@@ -57,6 +53,16 @@ miniz_oxide = "0.8"
 jpeg-decoder = { version = "0.3", default-features = false, optional = true }
 clap = { version = "4.4", features = ["derive"], optional = true }
 jni = { version = "0.21", optional = true }
+
+# Use 8-byte NaN-boxed `JsValue` on platforms with <=48-bit user-space pointers
+# (Linux/macOS/iOS/Windows/wasm32) for better cache density and faster bytecode dispatch.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+boa_engine = { version = "0.21", optional = true }
+
+# Android 11+ Scudo tags ARM64 heap pointers with Top-Byte Ignore (TBI) / MTE (`0xb400...`),
+# which would trip Boa's 48-bit NaN-boxing pointer mask assertion; keep `jsvalue-enum` always on.
+[target.'cfg(target_os = "android")'.dependencies]
+boa_engine = { version = "0.21", features = ["jsvalue-enum"], optional = true }
 
 # Optional on wasm32: only needed when `boa` is enabled (`src/time.rs` `Date.now()` and
 # `boa_engine`'s `getrandom` dependency). Boa-free `kernels` builds on `wasm32` pull in zero
@@ -90,6 +96,9 @@ cli = ["boa", "dep:clap"]
 # Retained as a marker so existing `--features wasm` invocations keep working with Layer 4 kits.
 wasm = ["boa", "kits"]
 jni = ["dep:jni"]
+# Opt-in 16-byte enum `JsValueInner` for non-Android hosts with >48-bit heap pointers
+# (e.g. Intel 5-level paging LA57 or Linux ARM64 MTE). Always enabled on Android.
+jsvalue-enum = ["boa_engine?/jsvalue-enum"]
 
 [dev-dependencies]
 serde_json = "1.0"

@@ -368,6 +368,79 @@ impl boa_engine::context::HostHooks for ThreeLiveHostHooks {
     }
 }
 
+/// `boa_gc` 0.21 starts every thread at a hardcoded 1 MiB threshold with no public setter.
+const BOA_GC_DEFAULT_THRESHOLD_BYTES: usize = 1024 * 1024;
+/// Upper bound on primed `boa_gc` collection threshold per thread (kept modest on `wasm32`
+/// where linear memory cannot shrink back to the host).
+#[cfg(not(target_arch = "wasm32"))]
+const BOA_GC_MAX_PRIMED_THRESHOLD_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const BOA_GC_MAX_PRIMED_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
+/// Small stack-safe chunk size for transient `boa_gc` threshold priming (<= ~32 KiB stack even
+/// in unoptimized debug builds before copy elision).
+const BOA_GC_BALLAST_CHUNK_BYTES: usize = 8 * 1024;
+
+#[allow(dead_code)] // Size alone drives `boa_gc`'s monotonic `bytes_allocated` accounting.
+struct GcBallast([u8; BOA_GC_BALLAST_CHUNK_BYTES]);
+
+impl boa_engine::gc::Finalize for GcBallast {}
+
+// SAFETY: `GcBallast` contains only plain `u8` bytes and owns no `Gc` handles, so tracing
+// and finalization are O(1) no-ops.
+unsafe impl boa_engine::gc::Trace for GcBallast {
+    unsafe fn trace(&self, _tracer: &mut boa_engine::gc::Tracer) {}
+    unsafe fn trace_non_roots(&self) {}
+    fn run_finalizer(&self) {}
+}
+
+#[inline(never)]
+fn alloc_gc_ballast_chunk() -> boa_engine::gc::Gc<GcBallast> {
+    boa_engine::gc::Gc::new(GcBallast([0u8; BOA_GC_BALLAST_CHUNK_BYTES]))
+}
+
+thread_local! {
+    /// Highest `boa_gc` target threshold already primed on this thread.
+    static BOA_GC_PRIMED_THRESHOLD: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(BOA_GC_DEFAULT_THRESHOLD_BYTES) };
+}
+
+/// Computes the desired `boa_gc` collection threshold for a given `CompilerLimits::max_heap_bytes`
+/// (`strict` 16 MiB -> 8 MiB, `web` 64 MiB -> 32 MiB, `studio` 256 MiB -> 64 MiB; `wasm32` capped
+/// at 8 MiB).
+#[inline]
+fn target_boa_gc_threshold(max_heap_bytes: usize) -> usize {
+    (max_heap_bytes / 2).min(BOA_GC_MAX_PRIMED_THRESHOLD_BYTES)
+}
+
+/// Raises `boa_gc`'s strictly monotonic thread-local collection threshold to at least
+/// `target_boa_gc_threshold(max_heap_bytes)` using transient zero-trace ballast that is
+/// immediately dropped and reclaimed via `force_collect()` (zero permanently pinned RAM).
+///
+/// `boa_gc` 0.21 exposes no public threshold configuration API; leaving it at the 1 MiB default
+/// forces ~100+ full mark-sweep passes on large procedural scenes. Priming once before
+/// `Context::builder().build()` scans only empty-trace chunks on an empty heap.
+fn prime_boa_gc_threshold(max_heap_bytes: usize) {
+    let target = target_boa_gc_threshold(max_heap_bytes);
+    if !boa_engine::gc::finalizer_safe() {
+        return;
+    }
+    let already = BOA_GC_PRIMED_THRESHOLD.with(|c| c.get());
+    if target <= already {
+        return;
+    }
+    let count = target.div_ceil(BOA_GC_BALLAST_CHUNK_BYTES);
+    let mut ballast = Vec::with_capacity(count);
+    for _ in 0..count {
+        ballast.push(alloc_gc_ballast_chunk());
+    }
+    // `boa_gc::Allocator::manage_state` runs prior to adding the incoming allocation's size, so
+    // one tiny sentinel allocation while all ballast is rooted ensures the final bump executes.
+    let trigger = boa_engine::gc::Gc::new(0u8);
+    drop((trigger, ballast));
+    boa_engine::gc::force_collect();
+    BOA_GC_PRIMED_THRESHOLD.with(|c| c.set(target));
+}
+
 impl ThreeEngine {
     /// Creates a hardened `ThreeEngine` loaded with the embedded Layer 4 standard kits
     /// (when the `kits` feature and [`default_kits_enabled()`] are true) plus any custom
@@ -421,6 +494,9 @@ impl ThreeEngine {
             }
         }
         let initial_limits = active_limits();
+        // Prime `boa_gc`'s thread-local threshold while the heap is empty so both realm init
+        // and large procedural compiles avoid repeated full mark-sweeps from the 1 MiB default.
+        prime_boa_gc_threshold(initial_limits.max_heap_bytes);
         let max_heap_bytes =
             std::rc::Rc::new(std::cell::Cell::new(initial_limits.max_heap_bytes as u64));
         let mut context = Context::builder()
@@ -510,6 +586,7 @@ impl ThreeEngine {
             return Ok(lim);
         }
         self.max_heap_bytes.set(lim.max_heap_bytes as u64);
+        prime_boa_gc_threshold(lim.max_heap_bytes);
         let mut rt = boa_engine::vm::RuntimeLimits::default();
         rt.set_loop_iteration_limit(lim.loop_iteration_limit);
         rt.set_recursion_limit(lim.recursion_limit);
@@ -2476,6 +2553,83 @@ fn extract_f32_4(val: &JsValue, default: [f32; 4], context: &mut Context) -> [f3
         }
     }
     default
+}
+
+#[cfg(test)]
+mod vm_tuning_tests {
+    use super::*;
+
+    #[test]
+    fn test_jsvalue_layout_matches_target_and_feature() {
+        #[cfg(not(any(target_os = "android", feature = "jsvalue-enum")))]
+        assert_eq!(
+            std::mem::size_of::<JsValue>(),
+            8,
+            "non-Android builds should use 8-byte NaN-boxed JsValue unless `jsvalue-enum` is enabled"
+        );
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_os = "android", feature = "jsvalue-enum")
+        ))]
+        assert_eq!(
+            std::mem::size_of::<JsValue>(),
+            16,
+            "Android and `jsvalue-enum` builds must retain 16-byte enum JsValue for >48-bit pointers"
+        );
+    }
+
+    #[test]
+    fn test_target_boa_gc_threshold_scales_with_profile() {
+        assert_eq!(target_boa_gc_threshold(1024 * 1024), 512 * 1024);
+        assert_eq!(
+            target_boa_gc_threshold(CompilerLimits::strict().max_heap_bytes),
+            8 * 1024 * 1024
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(
+                target_boa_gc_threshold(CompilerLimits::web().max_heap_bytes),
+                32 * 1024 * 1024
+            );
+            assert_eq!(
+                target_boa_gc_threshold(CompilerLimits::studio().max_heap_bytes),
+                64 * 1024 * 1024
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            assert_eq!(
+                target_boa_gc_threshold(CompilerLimits::web().max_heap_bytes),
+                8 * 1024 * 1024
+            );
+            assert_eq!(
+                target_boa_gc_threshold(CompilerLimits::studio().max_heap_bytes),
+                8 * 1024 * 1024
+            );
+        }
+    }
+
+    #[test]
+    fn test_prime_boa_gc_threshold_is_idempotent_and_safe_on_upgrade() {
+        let strict_bytes = CompilerLimits::strict().max_heap_bytes;
+        let web_bytes = CompilerLimits::web().max_heap_bytes;
+        prime_boa_gc_threshold(strict_bytes);
+        let after_first = BOA_GC_PRIMED_THRESHOLD.with(|c| c.get());
+        assert!(after_first >= target_boa_gc_threshold(strict_bytes));
+        prime_boa_gc_threshold(strict_bytes);
+        assert_eq!(BOA_GC_PRIMED_THRESHOLD.with(|c| c.get()), after_first);
+
+        let mut engine = ThreeEngine::new_core().expect("new_core after GC priming");
+        let glb = with_limits(CompilerLimits::web(), || {
+            engine.compile_glb(
+                "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));",
+            )
+        })
+        .expect("compile succeeds after live strict->web threshold upgrade");
+        assert!(glb.starts_with(b"glTF"));
+        assert!(BOA_GC_PRIMED_THRESHOLD.with(|c| c.get()) >= target_boa_gc_threshold(web_bytes));
+        assert_eq!(SECURITY_3D_INTERRUPT_CHECK_OPCODES, 100_000);
+    }
 }
 
 #[cfg(test)]
