@@ -4440,6 +4440,7 @@ function serializeScene(
   // functions into `KHR_interactivity` `event/onTick` BEFORE sampling mutates scene state.
   // tslint:disable-next-line:no-any
   let onTickCompiled: any = null;
+  let onTickDiag: LoweringDiagnostic | null = null;
   let skipProceduralBake = false;
   if (
     resolvedAnim &&
@@ -4480,15 +4481,30 @@ function serializeScene(
       });
       if (onTickCompiled) {
         const isThreeLiveOnly = options?.portability === 'three-live';
-        if (isThreeLiveOnly) {
+        // INTERACT-8: the onTick graph is merged with the callback-traced /
+        // declarative interactivity graph only after tracing (much later). That
+        // merge can overflow the runtime caps, in which case the onTick graph is
+        // dropped, so the baked fallback clip may only be skipped when no other
+        // interactivity source exists (the onTick graph alone is always within caps).
+        const sceneUdI = (scene as any).userData ?? {};
+        const hasOtherInteractivity =
+          Boolean(sceneUdI.interactivity) ||
+          Boolean(sceneUdI.gltfExtensions?.KHR_interactivity) ||
+          nodes.some((n: any) => n?.extras?.interactivity != null) ||
+          nodeObjects.some((o: any) => o?.userData?.interactivity != null);
+        const omitFallbackClip = isThreeLiveOnly && !hasOtherInteractivity;
+        if (omitFallbackClip) {
           skipProceduralBake = true;
         }
         const diag: LoweringDiagnostic = {
           code: 'TL115',
           severity: 'warning',
-          message: `Procedural animate() losslessly lowered to KHR_interactivity event/onTick (${onTickCompiled.nodeCount} graph nodes)${isThreeLiveOnly ? '' : ' with portable baked fallback clip'}.`,
-          hint: 'Author declarative node.userData.interactivity or set portability: "three-live" to omit the baked fallback clip.',
+          message: `Procedural animate() losslessly lowered to KHR_interactivity event/onTick (${onTickCompiled.nodeCount} graph nodes)${omitFallbackClip ? '' : ' with portable baked fallback clip'}.`,
+          hint: isThreeLiveOnly && !omitFallbackClip
+            ? 'Fallback clip kept: other userData.interactivity is merged into the same graph later.'
+            : 'Author declarative node.userData.interactivity or set portability: "three-live" to omit the baked fallback clip.',
         };
+        onTickDiag = diag;
         lastConversionDiagnostics.push(diag);
         options?.diagnosticsOut?.push(diag);
       }
@@ -4849,8 +4865,10 @@ function serializeScene(
         if (consecutiveErrors < 3 && !(step === 0 && skipStepZero)) {
           try {
             const arg0 = resolvedAnim.isMs ? t * 1000 : takesDt ? dt : t;
-            const arg1 = takesDt ? t : dt;
-            (animateFn as (a: number, b: number) => unknown)(arg0, arg1);
+            // rAF / setAnimationLoop pass only a timestamp (2nd arg is
+            // undefined or an XRFrame), never a numeric delta (INTERACT-16).
+            const arg1 = resolvedAnim.isMs ? undefined : takesDt ? t : dt;
+            (animateFn as (a: number, b: number | undefined) => unknown)(arg0, arg1);
             consecutiveErrors = 0;
           } catch (_) {
             consecutiveErrors++;
@@ -5000,7 +5018,9 @@ function serializeScene(
           const r = finUsd(mo.color?.r, 1),
             g = finUsd(mo.color?.g, 1),
             b = finUsd(mo.color?.b, 1),
-            op = clampUsd(mo.opacity, 0, 1, 1);
+            // Opacity has no visible effect unless `transparent` (INTERACT-6 /
+            // PARITY-6): hold the rest alpha so no alpha track / BLEND is baked.
+            op = mo.transparent === true ? clampUsd(mo.opacity, 0, 1, 1) : ms[3]!;
           let ct = matColorTracks[m];
           if (
             !ct &&
@@ -5771,7 +5791,7 @@ function serializeScene(
         for (let k = 0; k < numSteps; k++) {
           if (ct[k * 4 + 3]! < minAlpha) minAlpha = ct[k * 4 + 3]!;
         }
-        if (minAlpha < 0.999 && materials[m]) {
+        if (minAlpha < 0.999 && materials[m] && (materialObjects[m] as any)?.transparent === true) {
           materials[m].alphaMode = 'BLEND';
         }
         pushPointerTrack(
@@ -5813,7 +5833,8 @@ function serializeScene(
               Math.min(1, Math.max(0, ms[7]!)),
               Math.min(1, Math.max(0, ms[8]!)),
             ];
-          } else if (materials[m].emissiveTexture) {
+          } else if (materials[m].emissiveTexture && !(materialObjects[m] as any)?._em) {
+            // Explicit black emissive x map renders black in Three.js (INTERACT-7).
             materials[m].emissiveFactor = [1, 1, 1];
           }
           materials[m].extensions = {
@@ -6556,6 +6577,24 @@ function serializeScene(
           if (Object.keys(a.extras).length === 0) delete a.extras;
         }
       }
+      // The "losslessly lowered" TL115 no longer applies: swap it for an honest one.
+      if (onTickDiag) {
+        const dropDiag = (arr: LoweringDiagnostic[] | undefined) => {
+          if (!arr) return;
+          const i = arr.indexOf(onTickDiag!);
+          if (i >= 0) arr.splice(i, 1);
+        };
+        dropDiag(lastConversionDiagnostics);
+        dropDiag(options?.diagnosticsOut);
+        const fallbackDiag: LoweringDiagnostic = {
+          code: 'TL115',
+          severity: 'warning',
+          message:
+            'Procedural animate() onTick graph exceeded the merged interactivity graph caps; exported as a baked ProceduralLoop clip instead.',
+        };
+        lastConversionDiagnostics.push(fallbackDiag);
+        options?.diagnosticsOut?.push(fallbackDiag);
+      }
     } else {
       interactivityExt = mergedExt;
       if (Array.isArray(onTickCompiled.extensionsUsed)) {
@@ -6589,7 +6628,11 @@ function serializeScene(
                 Math.min(1, Math.max(0, eg)),
                 Math.min(1, Math.max(0, eb)),
               ];
-            } else if (materials[mi].emissiveTexture) {
+            } else if (materials[mi].emissiveTexture && !matObj?._em) {
+              // Mirrors the static material lowering: an emissiveMap without an
+              // explicitly authored emissive colour is exported with a white
+              // base. An explicit black emissive multiplies the map to zero in
+              // Three.js, so never synthesize [1,1,1] there (INTERACT-7).
               materials[mi].emissiveFactor = [1, 1, 1];
             }
             materials[mi].extensions = {
@@ -6606,7 +6649,8 @@ function serializeScene(
       }
       if (Array.isArray(onTickCompiled.opacityMaterialIndices)) {
         for (const mi of onTickCompiled.opacityMaterialIndices) {
-          if (materials[mi]) {
+          // Opacity only renders on `transparent` Three.js materials (INTERACT-6).
+          if (materials[mi] && materialObjects[mi]?.transparent === true) {
             materials[mi].alphaMode = 'BLEND';
             if (!materials[mi].pbrMetallicRoughness) {
               materials[mi].pbrMetallicRoughness = {};

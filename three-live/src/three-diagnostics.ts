@@ -79,6 +79,22 @@ export function recordAuthorDiagnostic(diag: AuthorDiagnostic): void {
   recordedDiagnostics.push(diag);
 }
 
+/**
+ * Replaces a previously recorded diagnostic (matched by code/symbol/message,
+ * so every instance sharing it is covered) with `next`, e.g. to retract a
+ * "lowered losslessly" claim once a lossy diagnostic fires for the same API.
+ */
+export function replaceAuthorDiagnostic(prev: AuthorDiagnostic, next: AuthorDiagnostic): void {
+  const keyOf = (d: AuthorDiagnostic) => `${d.code}|${d.symbol ?? ''}|${d.nodeName ?? ''}|${d.message}`;
+  const key = keyOf(prev);
+  const i = recordedDiagnostics.findIndex((d) => keyOf(d) === key);
+  if (i >= 0) {
+    recordedDiagnostics.splice(i, 1);
+    recordedKeys.delete(key);
+  }
+  recordAuthorDiagnostic(next);
+}
+
 /** Returns all structured diagnostics recorded during the current compile. */
 export function getAuthorDiagnostics(): AuthorDiagnostic[] {
   return recordedDiagnostics.slice();

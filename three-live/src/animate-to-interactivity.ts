@@ -169,6 +169,18 @@ function tokenize(src: string): Token[] | null {
       if (ch === '0' && i + 1 < n && (src[i + 1] === 'x' || src[i + 1] === 'X')) {
         return null; // Reject hex/binary/octal literals
       }
+      if (ch === '0' && i + 1 < n && src[i + 1]! >= '0' && src[i + 1]! <= '9') {
+        // Legacy octal (`010` === 8 in sloppy mode) / `09`-style decimal
+        // literals have mode-dependent semantics; reject (INTERACT-13).
+        return null;
+      }
+      if (
+        ch === '0' &&
+        i + 1 < n &&
+        (src[i + 1] === 'b' || src[i + 1] === 'B' || src[i + 1] === 'o' || src[i + 1] === 'O')
+      ) {
+        return null;
+      }
       let hasDot = false;
       while (i < n) {
         const c = src[i]!;
@@ -701,9 +713,9 @@ type GraphVal =
   | {kind: 'node'; node: number; socket: string; valType: 'float' | 'bool' | 'vec3' | 'vec4'};
 
 type RefBinding =
-  | {kind: 'scene'}
-  | {kind: 'node'; index: number}
-  | {kind: 'material'; index: number};
+  | {kind: 'scene'; inferred?: boolean}
+  | {kind: 'node'; index: number; inferred?: boolean}
+  | {kind: 'material'; index: number; inferred?: boolean};
 
 interface LocalVar {
   constFlag: boolean;
@@ -718,6 +730,53 @@ function isFiniteNum(v: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Closed numeric interval `[lo, hi]` (may be unbounded) used to prove op safety. */
+type Interval = readonly [number, number];
+const UNBOUNDED: Interval = [-Infinity, Infinity];
+/**
+ * Runtimes sanitize `|divisor| <= 1e-12` to `0` (and `sqrt` of negatives to
+ * `0`), while JS yields `±Infinity` / `NaN`. Divisors must provably stay
+ * outside this band for the lowering to remain exact (INTERACT-14/PARITY-17).
+ */
+const DIV_EPS = 1e-12;
+/**
+ * Tree-expanded evaluation budget for one `event/onTick` invocation. Web,
+ * Android and iOS evaluate value sockets without memoization (10k evals per
+ * invocation shared across every flow node) and Rust caps recursion depth at
+ * 48, so graphs above these conservative limits fall back to the bake
+ * (INTERACT-2).
+ */
+const MAX_EXPANDED_EVALS = 2000;
+const MAX_EVAL_DEPTH = 40;
+
+function ivNorm(lo: number, hi: number): Interval {
+  if (Number.isNaN(lo) || Number.isNaN(hi)) return UNBOUNDED;
+  return lo <= hi ? [lo, hi] : [hi, lo];
+}
+
+function ivMul(a: Interval, b: Interval): Interval {
+  const c = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]];
+  if (c.some((x) => Number.isNaN(x))) return UNBOUNDED;
+  return [Math.min(...c), Math.max(...c)];
+}
+
+const ivFinite = (iv: Interval): boolean => Number.isFinite(iv[0]) && Number.isFinite(iv[1]);
+
+/**
+ * Elapsed-time horizon (seconds, ~31.7 years) used to bound `event/onTick`
+ * time sockets so that overflow to `±Infinity` (which runtimes sanitize to
+ * defaults, unlike JS) can be proven impossible (COMPILER-R-2).
+ */
+const TIME_HORIZON_S = 1e9;
+
+/** Interval of `x ** y` (or `null` when it may be NaN); `x ** y` is monotone per argument on each sign branch. */
+function ivPow(ra: Interval, rb: Interval, expInt: number | null): Interval | null {
+  const c = [ra[0] ** rb[0], ra[0] ** rb[1], ra[1] ** rb[0], ra[1] ** rb[1]];
+  if (c.some((x) => Number.isNaN(x))) return null;
+  if (expInt !== null && expInt > 0 && expInt % 2 === 0 && ra[0] < 0 && ra[1] > 0) c.push(0);
+  return [Math.min(...c), Math.max(...c)];
+}
+
 class GraphBuilder {
   readonly declarations: Array<{op: string}> = [];
   private readonly declMap = new Map<string, number>();
@@ -727,9 +786,32 @@ class GraphBuilder {
   readonly variables: Array<{id: string; type: string; value: any}> = [];
   readonly onTickNode: number;
   overflowed = false;
+  /** Set when an op could diverge from JS numeric semantics (unsafe div/sqrt/pow, non-finite const). */
+  unsafe = false;
+  private readonly ranges = new Map<string, Interval>();
 
   constructor() {
     this.onTickNode = this.addNode('event/onTick', {});
+  }
+
+  setRange(node: number, socket: string, iv: Interval): void {
+    this.ranges.set(`${node}:${socket}`, iv);
+  }
+
+  rangeOf(v: GraphVal): Interval {
+    if (v.kind === 'constNum') return [v.value, v.value];
+    if (v.kind === 'constBool') return UNBOUNDED;
+    return this.ranges.get(`${v.node}:${v.socket}`) ?? UNBOUNDED;
+  }
+
+  /** Records `out` as the range of a float output; flags overflow when finite inputs can yield `±Infinity`. */
+  private setOut(idx: number, out: Interval, ...inputs: Interval[]): void {
+    if (!ivFinite(out) && inputs.every(ivFinite)) this.unsafe = true;
+    this.setRange(idx, 'value', out);
+  }
+
+  private static excludesZeroBand(iv: Interval): boolean {
+    return iv[0] > DIV_EPS || iv[1] < -DIV_EPS;
   }
 
   ensureDecl(op: string): number {
@@ -764,7 +846,12 @@ class GraphBuilder {
   }
 
   numConst(v: number): GraphVal {
-    return {kind: 'constNum', value: Number.isFinite(v) ? v : 0};
+    if (!Number.isFinite(v)) {
+      // JS would propagate Infinity/NaN; runtimes sanitize to 0. Reject.
+      this.unsafe = true;
+      return {kind: 'constNum', value: 0};
+    }
+    return {kind: 'constNum', value: v};
   }
 
   boolConst(v: boolean): GraphVal {
@@ -772,6 +859,10 @@ class GraphBuilder {
   }
 
   emitUnary(op: string, a: GraphVal, outType: 'float' | 'bool' = 'float'): GraphVal {
+    if (op === 'math/sqrt' && outType === 'float' && !(this.rangeOf(a)[0] >= 0)) {
+      // `Math.sqrt(negative)` is NaN in JS but 0 on every runtime.
+      this.unsafe = true;
+    }
     if (a.kind === 'constNum' && outType === 'float') {
       const x = a.value;
       if (op === 'math/neg') return this.numConst(-x);
@@ -781,12 +872,31 @@ class GraphBuilder {
       if (op === 'math/tan') return this.numConst(Math.tan(x));
       if (op === 'math/floor') return this.numConst(Math.floor(x));
       if (op === 'math/ceil') return this.numConst(Math.ceil(x));
-      if (op === 'math/sqrt') return this.numConst(Math.sqrt(Math.max(0, x)));
+      if (op === 'math/sqrt') return this.numConst(Math.sqrt(x));
     }
     if (a.kind === 'constBool' && op === 'math/not') {
       return this.boolConst(!a.value);
     }
     const idx = this.addNode(op, {values: {a: this.valInput(a)}});
+    if (outType === 'float') {
+      const r = this.rangeOf(a);
+      let out: Interval = UNBOUNDED;
+      if (op === 'math/neg') out = [-r[1], -r[0]];
+      else if (op === 'math/abs') {
+        out =
+          r[0] >= 0
+            ? r
+            : r[1] <= 0
+              ? [-r[1], -r[0]]
+              : [0, Math.max(-r[0], r[1])];
+      } else if (op === 'math/sin' || op === 'math/cos') out = [-1, 1];
+      // |tan(x)| < 1.7e16 for every double x (pi/2 is not representable).
+      else if (op === 'math/tan') out = [-1.7e16, 1.7e16];
+      else if (op === 'math/floor') out = ivNorm(Math.floor(r[0]), Math.floor(r[1]));
+      else if (op === 'math/ceil') out = ivNorm(Math.ceil(r[0]), Math.ceil(r[1]));
+      else if (op === 'math/sqrt') out = [Math.sqrt(Math.max(0, r[0])), Math.sqrt(Math.max(0, r[1]))];
+      this.setOut(idx, out, r);
+    }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
 
@@ -796,14 +906,30 @@ class GraphBuilder {
     b: GraphVal,
     outType: 'float' | 'bool' = 'float',
   ): GraphVal {
+    const ra = this.rangeOf(a);
+    const rb = this.rangeOf(b);
+    if ((op === 'math/div' || op === 'math/rem') && !GraphBuilder.excludesZeroBand(rb)) {
+      // Divisor may reach (or come within 1e-12 of) zero: JS gives ±Infinity/NaN,
+      // runtimes give 0. Reject so the caller falls back to the exact bake.
+      this.unsafe = true;
+    }
+    const expConstInt =
+      op === 'math/pow' && b.kind === 'constNum' && Number.isInteger(b.value) ? b.value : null;
+    if (op === 'math/pow') {
+      const baseSafe =
+        ra[0] > 0 ||
+        (ra[0] >= 0 && b.kind === 'constNum' && b.value > 0) ||
+        (expConstInt !== null && (expConstInt >= 0 || GraphBuilder.excludesZeroBand(ra)));
+      if (!baseSafe) this.unsafe = true;
+    }
     if (a.kind === 'constNum' && b.kind === 'constNum') {
       const x = a.value;
       const y = b.value;
       if (op === 'math/add') return this.numConst(x + y);
       if (op === 'math/sub') return this.numConst(x - y);
       if (op === 'math/mul') return this.numConst(x * y);
-      if (op === 'math/div' && Math.abs(y) > 1e-12) return this.numConst(x / y);
-      if (op === 'math/rem' && Math.abs(y) > 1e-12) return this.numConst(x % y);
+      if (op === 'math/div') return this.numConst(x / y);
+      if (op === 'math/rem') return this.numConst(x % y);
       if (op === 'math/min') return this.numConst(Math.min(x, y));
       if (op === 'math/max') return this.numConst(Math.max(x, y));
       if (op === 'math/pow') return this.numConst(Math.pow(x, y));
@@ -820,7 +946,9 @@ class GraphBuilder {
       if (op === 'math/eq') return this.boolConst(a.value === b.value);
       if (op === 'math/ne') return this.boolConst(a.value !== b.value);
     }
-    // Algebraic identities to keep graphs compact
+    // Algebraic identities to keep graphs compact. `x * 0 -> 0` is exact here
+    // because every emitted value is provably finite (unsafe div/sqrt/pow and
+    // non-finite constants are rejected above).
     if (op === 'math/add') {
       if (a.kind === 'constNum' && a.value === 0) return b;
       if (b.kind === 'constNum' && b.value === 0) return a;
@@ -836,6 +964,23 @@ class GraphBuilder {
     const idx = this.addNode(op, {
       values: {a: this.valInput(a), b: this.valInput(b)},
     });
+    if (outType === 'float') {
+      let out: Interval = UNBOUNDED;
+      if (op === 'math/add') out = ivNorm(ra[0] + rb[0], ra[1] + rb[1]);
+      else if (op === 'math/sub') out = ivNorm(ra[0] - rb[1], ra[1] - rb[0]);
+      else if (op === 'math/mul') {
+        // `x * x` is a square (COMPILER-R-3): never negative.
+        out = sameVal(a, b) ? ivPow(ra, [2, 2], 2)! : ivMul(ra, rb);
+      } else if (op === 'math/div' && GraphBuilder.excludesZeroBand(rb)) {
+        out = ivMul(ra, ivNorm(1 / rb[0], 1 / rb[1]));
+      } else if (op === 'math/rem') {
+        const m = Math.max(Math.abs(rb[0]), Math.abs(rb[1]));
+        out = ra[0] >= 0 ? [0, m] : ra[1] <= 0 ? [-m, 0] : [-m, m];
+      } else if (op === 'math/min') out = [Math.min(ra[0], rb[0]), Math.min(ra[1], rb[1])];
+      else if (op === 'math/max') out = [Math.max(ra[0], rb[0]), Math.max(ra[1], rb[1])];
+      else if (op === 'math/pow') out = ivPow(ra, rb, expConstInt) ?? UNBOUNDED;
+      this.setOut(idx, out, ra, rb);
+    }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
 
@@ -852,6 +997,11 @@ class GraphBuilder {
         b: this.valInput(b),
       },
     });
+    if (outType === 'float') {
+      const ra = this.rangeOf(a);
+      const rb = this.rangeOf(b);
+      this.setOut(idx, [Math.min(ra[0], rb[0]), Math.max(ra[1], rb[1])], ra, rb);
+    }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
 
@@ -882,6 +1032,10 @@ interface StateSlot {
   valType: 'float' | 'bool';
   initial: number | boolean;
   readNode: GraphVal;
+}
+
+function sameVal(a: GraphVal, b: GraphVal): boolean {
+  return a.kind === 'node' && b.kind === 'node' && a.node === b.node && a.socket === b.socket;
 }
 
 function getValType(v: GraphVal): 'float' | 'bool' {
@@ -1130,61 +1284,84 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   if (!parsed || parsed.params.length === 0 || parsed.body.length === 0) {
     return null;
   }
+  // rAF / setAnimationLoop callbacks receive only a millisecond timestamp (plus
+  // an XRFrame/undefined), never a numeric delta: a 2nd parameter is not a
+  // time value we can lower exactly (INTERACT-16).
+  if (ctx.isMs && parsed.params.length > 1) return null;
 
-  // Build unambiguous lookup tables for nodes, materials, and explicit bindings
+  // Build unambiguous lookup tables for nodes, materials, and explicit bindings.
+  // Names are matched exactly (case-sensitive, like Three.js); any binding made
+  // by name is later verified by a dynamic write-set probe (INTERACT-1/12).
   const nodeObjToIdx = new Map<unknown, number>();
   const nodeNameExact = new Map<string, number | -1>();
-  const nodeNameLower = new Map<string, number | -1>();
   for (let i = 0; i < ctx.nodeObjects.length; i++) {
     nodeObjToIdx.set(ctx.nodeObjects[i], i);
     const rawName =
-      typeof ctx.gltfNodes[i]?.name === 'string'
-        ? ctx.gltfNodes[i].name
-        : typeof ctx.nodeObjects[i]?.name === 'string'
-          ? ctx.nodeObjects[i].name
+      typeof ctx.nodeObjects[i]?.name === 'string' && ctx.nodeObjects[i].name
+        ? ctx.nodeObjects[i].name
+        : typeof ctx.gltfNodes[i]?.name === 'string'
+          ? ctx.gltfNodes[i].name
           : '';
     if (!rawName) continue;
     nodeNameExact.set(rawName, nodeNameExact.has(rawName) ? -1 : i);
-    const low = rawName.toLowerCase();
-    nodeNameLower.set(low, nodeNameLower.has(low) ? -1 : i);
   }
 
   const matObjToIdx = new Map<unknown, number>();
   const matNameExact = new Map<string, number | -1>();
-  const matNameLower = new Map<string, number | -1>();
   for (let i = 0; i < ctx.materialObjects.length; i++) {
     matObjToIdx.set(ctx.materialObjects[i], i);
     const rawName =
-      typeof ctx.gltfMaterials[i]?.name === 'string'
-        ? ctx.gltfMaterials[i].name
-        : typeof ctx.materialObjects[i]?.name === 'string'
-          ? ctx.materialObjects[i].name
+      typeof ctx.materialObjects[i]?.name === 'string' && ctx.materialObjects[i].name
+        ? ctx.materialObjects[i].name
+        : typeof ctx.gltfMaterials[i]?.name === 'string'
+          ? ctx.gltfMaterials[i].name
           : '';
     if (!rawName) continue;
     matNameExact.set(rawName, matNameExact.has(rawName) ? -1 : i);
-    const low = rawName.toLowerCase();
-    matNameLower.set(low, matNameLower.has(low) ? -1 : i);
   }
 
   const resolveUniqueNodeByName = (name: string): number => {
     const ex = nodeNameExact.get(name);
-    if (typeof ex === 'number' && ex >= 0) return ex;
-    if (ex === -1) return -1;
-    const lo = nodeNameLower.get(name.toLowerCase());
-    return typeof lo === 'number' && lo >= 0 ? lo : -1;
+    return typeof ex === 'number' && ex >= 0 ? ex : -1;
   };
 
   const resolveUniqueMatByName = (name: string): number => {
     const ex = matNameExact.get(name);
-    if (typeof ex === 'number' && ex >= 0) return ex;
-    if (ex === -1) return -1;
-    const lo = matNameLower.get(name.toLowerCase());
-    return typeof lo === 'number' && lo >= 0 ? lo : -1;
+    return typeof ex === 'number' && ex >= 0 ? ex : -1;
+  };
+
+  /**
+   * `scene.getObjectByName(name)` with exact Three.js semantics (case-sensitive,
+   * depth-first, first match wins). Returns -1 when unresolvable/not exported.
+   */
+  const resolveGetObjectByName = (name: string): number => {
+    const sc = ctx.scene;
+    if (sc && typeof sc.getObjectByName === 'function') {
+      let obj: unknown;
+      try {
+        obj = sc.getObjectByName(name);
+      } catch {
+        return -1;
+      }
+      const idx = obj ? nodeObjToIdx.get(obj) : undefined;
+      return idx === undefined ? -1 : idx;
+    }
+    return resolveUniqueNodeByName(name);
+  };
+
+  /** Targets whose binding was inferred (by name) rather than given by object identity. */
+  const inferredNodes = new Set<number>();
+  const inferredMats = new Set<number>();
+  const noteTarget = (b: RefBinding): void => {
+    if (!b.inferred) return;
+    if (b.kind === 'node') inferredNodes.add(b.index);
+    else if (b.kind === 'material') inferredMats.add(b.index);
   };
 
   const refBindings = new Map<string, RefBinding>();
   const constBindings = new Map<string, number>();
-  refBindings.set('scene', {kind: 'scene'});
+  // The free identifier `scene` is assumed to be the exported scene (by name).
+  refBindings.set('scene', {kind: 'scene', inferred: true});
 
   const rawAnimBindings = ctx.scene?.userData?.animBindings;
   if (rawAnimBindings && typeof rawAnimBindings === 'object' && !Array.isArray(rawAnimBindings)) {
@@ -1217,6 +1394,12 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   };
   const elapsedVal = ctx.isMs ? gb.emitBinary('math/mul', elapsedRaw, gb.numConst(1000)) : elapsedRaw;
 
+  // Elapsed time and tick delta are non-negative and bounded by the horizon.
+  gb.setRange(elapsedRaw.node, elapsedRaw.socket, [0, TIME_HORIZON_S]);
+  gb.setRange(dtRaw.node, dtRaw.socket, [0, TIME_HORIZON_S]);
+  if (elapsedVal.kind === 'node' && elapsedVal !== elapsedRaw) {
+    gb.setRange(elapsedVal.node, elapsedVal.socket, [0, TIME_HORIZON_S * 1000]);
+  }
   const locals = new Map<string, LocalVar>();
   if (parsed.params.length === 1) {
     const p0 = parsed.params[0]!;
@@ -1303,9 +1486,9 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
       const bound = localRefs.get(expr.name) ?? refBindings.get(expr.name);
       if (bound) return bound;
       const ni = resolveUniqueNodeByName(expr.name);
-      if (ni >= 0) return {kind: 'node', index: ni};
+      if (ni >= 0) return {kind: 'node', index: ni, inferred: true};
       const mi = resolveUniqueMatByName(expr.name);
-      if (mi >= 0) return {kind: 'material', index: mi};
+      if (mi >= 0) return {kind: 'material', index: mi, inferred: true};
       return null;
     }
     if (expr.type === 'member' && expr.prop === 'material') {
@@ -1316,7 +1499,9 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
       if (!mat || Array.isArray(mat)) return null;
       const mi = matObjToIdx.get(mat);
       if (mi === undefined) return null;
-      return {kind: 'material', index: mi};
+      return parent.inferred
+        ? {kind: 'material', index: mi, inferred: true}
+        : {kind: 'material', index: mi};
     }
     return null;
   };
@@ -1343,6 +1528,7 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
       }
       const nodeRef = resolveRefExpr(expr.object.object, curLocals, localRefs);
       if (!nodeRef || nodeRef.kind !== 'node') return null;
+      noteTarget(nodeRef);
       if (vecProp === 'rotation') {
         if (getNodeInitRot(nodeRef.index, expr.prop) === null) return null;
         return {
@@ -1363,11 +1549,13 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
     if (expr.prop === 'visible') {
       const nodeRef = resolveRefExpr(expr.object, curLocals, localRefs);
       if (!nodeRef || nodeRef.kind !== 'node') return null;
+      noteTarget(nodeRef);
       return {kind: 'vis', ni: nodeRef.index, key: `vis_${nodeRef.index}`};
     }
     if (expr.prop === 'emissiveIntensity' || expr.prop === 'opacity') {
       const matRef = resolveRefExpr(expr.object, curLocals, localRefs);
       if (!matRef || matRef.kind !== 'material') return null;
+      noteTarget(matRef);
       const k = expr.prop === 'emissiveIntensity' ? 'emInt' : 'opac';
       return {kind: k, mi: matRef.index, key: `${k}_${matRef.index}`};
     }
@@ -1609,9 +1797,14 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
         ) {
           const objRef = resolveRefExpr(st.init.callee.object, curLocals, curRefs);
           if (!objRef || objRef.kind !== 'scene') return false;
-          const ni = resolveUniqueNodeByName(st.init.args[0]!.value);
+          const ni = resolveGetObjectByName(st.init.args[0]!.value);
           if (ni < 0) return false;
-          curRefs.set(st.name, {kind: 'node', index: ni});
+          curRefs.set(
+            st.name,
+            objRef.inferred
+              ? {kind: 'node', index: ni, inferred: true}
+              : {kind: 'node', index: ni},
+          );
           continue;
         }
         const maybeRef = resolveRefExpr(st.init, curLocals, curRefs);
@@ -1675,6 +1868,7 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
         const vecProp = st.callee.object.prop;
         const nodeRef = resolveRefExpr(st.callee.object.object, curLocals, curRefs);
         if (!nodeRef || nodeRef.kind !== 'node') return false;
+        noteTarget(nodeRef);
         if (method === 'setScalar' && vecProp === 'scale' && st.args.length === 1) {
           const sv = evalExpr(st.args[0]!, curLocals, curTargets, curRefs);
           if (!sv || getValType(sv) !== 'float') return false;
@@ -1806,7 +2000,26 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   if (!execStmts(parsed.body, locals, targetValues, new Map(), true)) {
     return null;
   }
-  if (writtenKeys.size === 0 || gb.overflowed) return null;
+  if (writtenKeys.size === 0 || gb.overflowed || gb.unsafe) return null;
+
+  // INTERACT-18: target channels that are read but never written must observe
+  // live values (another graph or clip may drive them), not a frozen
+  // compile-time snapshot. Translation/scale/visibility read via `pointer/get`;
+  // Euler rotation / material reads have no exact pointer form -> bake.
+  const liveReads: Array<{getIdx: number; key: string}> = [];
+  const extraVisNodes = new Set<number>();
+  for (const key of stateReadKeys) {
+    if (writtenKeys.has(key)) continue;
+    const kind = key.split('_')[0];
+    if (kind !== 'pos' && kind !== 'scl' && kind !== 'vis') return null;
+    const slot = stateSlots.get(key);
+    if (!slot || slot.readNode.kind !== 'node') return null;
+    liveReads.push({getIdx: slot.readNode.node, key});
+  }
+  // Opacity on a non-transparent Three.js material has no visible effect: keep
+  // the JS state (for reads) but never emit an alpha write / force BLEND.
+  const isTransparentMat = (mi: number): boolean =>
+    ctx.materialObjects[mi]?.transparent === true;
 
   // Group written keys by glTF pointer target
   const posNodes = new Set<number>();
@@ -1973,6 +2186,7 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   }
 
   for (const mi of opacMats) {
+    if (!isTransparentMat(mi)) continue;
     const v = targetValues.get(`opac_${mi}`)!;
     const clamped = gb.addNode('math/clamp', {
       values: {
@@ -2051,7 +2265,101 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
     }
   }
 
-  if (flowActions.length === 0 || gb.overflowed) return null;
+  if (flowActions.length === 0 || gb.overflowed || gb.unsafe) return null;
+  if (hasGeometricStateGrowth(gb, dirtySlots)) return null;
+
+  // Rewire read-only channels (INTERACT-18) to live `pointer/get` reads.
+  for (const {getIdx, key} of liveReads) {
+    const parts = key.split('_');
+    const ni = Number(parts[1]);
+    if (parts[0] === 'vis') {
+      gb.nodes[getIdx] = {
+        declaration: gb.ensureDecl('pointer/get'),
+        configuration: {pointer: `/nodes/${ni}/extensions/KHR_node_visibility/visible`},
+      };
+      extensionsUsed.add('KHR_node_visibility');
+      extraVisNodes.add(ni);
+      continue;
+    }
+    const prop = parts[0] === 'pos' ? 'translation' : 'scale';
+    const sock = parts[2] === 'x' ? '0' : parts[2] === 'y' ? '1' : '2';
+    const ptrIdx = gb.addNode('pointer/get', {configuration: {pointer: `/nodes/${ni}/${prop}`}});
+    gb.nodes[getIdx] = {
+      declaration: gb.ensureDecl('math/extract3'),
+      values: {a: {node: ptrIdx, socket: 'value'}},
+    };
+    for (const n of gb.nodes) {
+      const vals = n?.values;
+      if (!vals || typeof vals !== 'object') continue;
+      for (const v of Object.values(vals) as Array<Record<string, unknown>>) {
+        if (v && v['node'] === getIdx && v['socket'] === 'value') v['socket'] = sock;
+      }
+    }
+  }
+  if (gb.overflowed) return null;
+
+  // INTERACT-2: bound the tree-expanded (non-memoized) evaluation cost and the
+  // recursion depth of every value socket the tick pulls, so that all four
+  // runtimes (Web/Android/iOS: no memo + 10k eval cap; Rust: depth 48) compute
+  // the same exact result. Above these limits fall back to the bake.
+  {
+    const costMemo = new Map<number, number>();
+    const depthMemo = new Map<number, number>();
+    // tslint:disable-next-line:no-any
+    const inputsOf = (n: any): number[] => {
+      const out: number[] = [];
+      const vals = n?.values;
+      if (vals && typeof vals === 'object') {
+        for (const v of Object.values(vals) as Array<Record<string, unknown>>) {
+          if (v && typeof v['node'] === 'number') out.push(v['node'] as number);
+        }
+      }
+      return out;
+    };
+    const visit = (idx: number, stack: Set<number>): void => {
+      if (costMemo.has(idx)) return;
+      if (stack.has(idx)) {
+        costMemo.set(idx, Infinity);
+        depthMemo.set(idx, Infinity);
+        return;
+      }
+      const n = gb.nodes[idx];
+      // Event/flow nodes expose cached outputs (1 eval, no recursion).
+      const isLeaf = idx === gb.onTickNode;
+      let cost = 1;
+      let depth = 1;
+      if (!isLeaf) {
+        stack.add(idx);
+        for (const c of inputsOf(n)) {
+          visit(c, stack);
+          cost += costMemo.get(c)!;
+          depth = Math.max(depth, 1 + depthMemo.get(c)!);
+        }
+        stack.delete(idx);
+      }
+      costMemo.set(idx, Math.min(cost, 1e12));
+      depthMemo.set(idx, depth);
+    };
+    let total = 0;
+    let maxDepth = 0;
+    for (const fa of flowActions) {
+      for (const c of inputsOf(gb.nodes[fa])) {
+        visit(c, new Set());
+        total += costMemo.get(c)!;
+        maxDepth = Math.max(maxDepth, depthMemo.get(c)!);
+      }
+    }
+    if (!(total <= MAX_EXPANDED_EVALS) || !(maxDepth <= MAX_EVAL_DEPTH)) return null;
+  }
+
+  // INTERACT-1: verify every name-inferred binding (free identifiers matched to
+  // node/material names, `scene`, `scene.getObjectByName`) against the real
+  // closure by probing `animateFn` and diffing the scene. The observed write set
+  // must be covered by the compiled write set, and every inferred target must be
+  // observed changing; otherwise the closure refers to different objects.
+  if (!probeAnimateWriteSet(ctx, writtenKeys, inferredNodes, inferredMats, gb, flowActions)) {
+    return null;
+  }
 
   // Wire sequential flow chain from `event/onTick` through all actions.
   gb.nodes[gb.onTickNode].flows = {
@@ -2075,12 +2383,366 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
       graph: 0,
     },
     extensionsUsed: [...extensionsUsed],
-    visibilityNodeIndices: [...visNodes],
+    visibilityNodeIndices: [...new Set([...visNodes, ...extraVisNodes])],
     emissiveStrengthMaterialIndices: [...emIntMats],
-    opacityMaterialIndices: [...opacMats],
+    opacityMaterialIndices: [...opacMats].filter(isTransparentMat),
     nodeCount: gb.nodes.length,
   };
 });
+
+/** Ops whose output stays within a linear bound of their inputs. */
+const LINEAR_OPS = /^math\/(add|sub|neg|abs|min|max|floor|ceil|sqrt|select|combine\d|extract\d)$/;
+/** Ops with a bounded (or boolean) output: growth cannot propagate through them. */
+const BOUNDED_OPS = /^math\/(sin|cos|tan|rem|clamp|lt|le|gt|ge|eq|ne|and|or|not|quat)/;
+
+/**
+ * True when persistent state could grow geometrically (e.g. `s *= 1.01`,
+ * `s = s * v`): a dependency cycle between state slots through a
+ * multiplicative edge. Such state overflows to `±Infinity` after finite time,
+ * where JS and the runtimes (which sanitize non-finite values) diverge
+ * (COMPILER-R-2). Additive accumulators (`s += dt`) are fine.
+ */
+function hasGeometricStateGrowth(
+  gb: GraphBuilder,
+  slots: ReadonlyArray<{slot: StateSlot; nextVal: GraphVal}>,
+): boolean {
+  const readIdx = slots.map(({slot}) => (slot.readNode.kind === 'node' ? slot.readNode.node : -1));
+  const memo = new Map<number, Map<number, boolean>>();
+  // Slot reads reachable from `idx`, each flagged if reached through a multiplicative op.
+  const deps = (idx: number): Map<number, boolean> => {
+    let m = memo.get(idx);
+    if (m) return m;
+    m = new Map();
+    memo.set(idx, m);
+    const si = readIdx.indexOf(idx);
+    if (si >= 0) return m.set(si, false);
+    const n = gb.nodes[idx];
+    const op = gb.declarations[n?.declaration]?.op ?? '';
+    if (BOUNDED_OPS.test(op)) return m;
+    const vals = n?.values ?? {};
+    for (const k of Object.keys(vals)) {
+      const v = vals[k];
+      if (!v || typeof v.node !== 'number' || (op === 'math/select' && k === 'condition')) continue;
+      let growth = !LINEAR_OPS.test(op);
+      const other = op === 'math/mul' ? vals[k === 'a' ? 'b' : 'a'] : op === 'math/div' && k === 'a' ? vals['b'] : null;
+      if (other && typeof other.value === 'number') {
+        growth = op === 'math/mul' ? Math.abs(other.value) > 1 : Math.abs(other.value) < 1;
+      }
+      for (const [s, g] of deps(v.node)) m.set(s, m.get(s) || g || growth);
+    }
+    return m;
+  };
+  // edges[t] = slots feeding slot t's next value (flagged when multiplicative).
+  const edges = slots.map(({nextVal}) =>
+    nextVal.kind === 'node' ? deps(nextVal.node) : new Map<number, boolean>(),
+  );
+  const reaches = (from: number, to: number): boolean => {
+    const seen = new Set<number>();
+    const stack = [from];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      if (cur === to) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      edges.forEach((e, t) => {
+        if (e.has(cur)) stack.push(t);
+      });
+    }
+    return false;
+  };
+  return edges.some((e, t) => [...e].some(([src, g]) => g && reaches(t, src)));
+}
+
+/**
+ * Executes the emitted onTick flow chain headlessly with the Web runtime's
+ * value semantics. `state` maps glTF pointers to values; `vars` holds graph
+ * variables. Throws on any op outside the C8b emission set.
+ */
+function runOnTickGraph(
+  gb: GraphBuilder,
+  flowActions: readonly number[],
+  state: Map<string, unknown>,
+  vars: unknown[],
+  elapsed: number,
+  dt: number,
+): void {
+  type V = unknown;
+  const bad = (): never => {
+    throw new Error('c8b');
+  };
+  const num = (v: V): number => (typeof v === 'number' ? v : typeof v === 'boolean' ? Number(v) : NaN);
+  const arr = (v: V): number[] => {
+    return Array.isArray(v) ? (v as number[]) : bad();
+  };
+  const evalNode = (idx: number, sock: string): V => {
+    if (idx === gb.onTickNode) {
+      return /elapsed|Start/i.test(sock) ? elapsed : dt;
+    }
+    const n = gb.nodes[idx];
+    const op: string = gb.declarations[n?.declaration]?.op ?? '';
+    const inp = (k: string): V => {
+      const b = n.values?.[k];
+      if (!b) bad();
+      return typeof b.node === 'number' ? evalNode(b.node, b.socket ?? 'value') : b.value;
+    };
+    if (op === 'variable/get') return vars[n.configuration.variable];
+    if (op === 'pointer/get') {
+      if (!state.has(n.configuration.pointer)) bad();
+      return state.get(n.configuration.pointer);
+    }
+    const m = op.slice(5);
+    if (m.startsWith('extract')) return arr(inp('a'))[Number(sock)];
+    if (m.startsWith('combine')) return ['a', 'b', 'c', 'd'].slice(0, Number(m[7])).map((k) => num(inp(k)));
+    if (m === 'select') return inp('condition') ? inp('a') : inp('b');
+    if (m === 'not') return !inp('a');
+    if (m === 'clamp') return Math.min(Math.max(num(inp('a')), num(inp('b'))), num(inp('c')));
+    if (m === 'quatFromAxisAngle') {
+      const [x, y, z] = arr(inp('a'));
+      const l = Math.hypot(x!, y!, z!);
+      const h = num(inp('b')) * 0.5;
+      const sn = Math.sin(h) / l;
+      return [x! * sn, y! * sn, z! * sn, Math.cos(h)];
+    }
+    if (m === 'quatMul') {
+      const [ax, ay, az, aw] = arr(inp('a')) as [number, number, number, number];
+      const [bx, by, bz, bw] = arr(inp('b')) as [number, number, number, number];
+      const q = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+      ];
+      const l = Math.hypot(...q);
+      return q.map((c) => c / l);
+    }
+    const un: Record<string, (x: number) => number> = {
+      neg: (x) => -x,
+      abs: Math.abs,
+      floor: Math.floor,
+      ceil: Math.ceil,
+      sqrt: (x) => Math.sqrt(Math.max(0, x)),
+      sin: Math.sin,
+      cos: Math.cos,
+      tan: Math.tan,
+    };
+    if (un[m] && !n.values?.b) return un[m]!(num(inp('a')));
+    const a = inp('a');
+    const b = inp('b');
+    const x = num(a);
+    const y = num(b);
+    switch (m) {
+      case 'add': return x + y;
+      case 'sub': return x - y;
+      case 'mul': return x * y;
+      case 'div': return Math.abs(y) < 1e-12 ? 0 : x / y;
+      case 'rem': return Math.abs(y) < 1e-12 ? 0 : x % y;
+      case 'min': return Math.min(x, y);
+      case 'max': return Math.max(x, y);
+      case 'pow': return Math.pow(x, y);
+      case 'lt': return x < y;
+      case 'le': return x <= y;
+      case 'gt': return x > y;
+      case 'ge': return x >= y;
+      case 'eq': return a === b;
+      case 'ne': return a !== b;
+      case 'and': return Boolean(a) && Boolean(b);
+      case 'or': return Boolean(a) || Boolean(b);
+      default: return bad();
+    }
+  };
+  for (const fa of flowActions) {
+    const n = gb.nodes[fa];
+    const op = gb.declarations[n.declaration]?.op;
+    const b = n.values.value;
+    const v = typeof b.node === 'number' ? evalNode(b.node, b.socket ?? 'value') : b.value;
+    if (op === 'pointer/set') state.set(n.configuration.pointer, v);
+    else if (op === 'variable/set') vars[n.configuration.variable] = v;
+    else bad();
+  }
+}
+
+const closeTo = (a: unknown, b: number): boolean =>
+  typeof a === 'number' && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+
+/** Deterministic probe times (seconds); irregular to avoid coincidental equality. */
+const PROBE_TIMES = [0.7313, 1.9177, 3.4109, 7.7731, 13.0517];
+
+function sameChannel(a: number | boolean, b: number | boolean): boolean {
+  // tslint:disable-next-line:triple-equals
+  return a === b || (typeof a === 'number' && typeof b === 'number' && a !== a && b !== b);
+}
+
+/**
+ * Invokes `animateFn` at a few deterministic times on the live scene, diffs
+ * node TRS/visibility and material opacity/emissiveIntensity against the
+ * pre-probe state, restores everything, and checks the write set (INTERACT-1).
+ * Compiled functions are restricted to `Math.*` calls and scene-target writes,
+ * so the probe has no side effects beyond the restored channels.
+ */
+function probeAnimateWriteSet(
+  ctx: CompileAnimateToOnTickContext,
+  writtenKeys: ReadonlySet<string>,
+  inferredNodes: ReadonlySet<number>,
+  inferredMats: ReadonlySet<number>,
+  gb: GraphBuilder,
+  flowActions: readonly number[],
+): boolean {
+  const snap = (): Map<string, number | boolean> => {
+    const m = new Map<string, number | boolean>();
+    for (let i = 0; i < ctx.nodeObjects.length; i++) {
+      const o = ctx.nodeObjects[i];
+      if (!o || typeof o !== 'object') continue;
+      for (const ax of AXES) {
+        m.set(`pos_${i}_${ax}`, Number(o.position?.[ax]));
+        m.set(`rot_${i}_${ax}`, Number(o.rotation?.[ax]));
+        m.set(`scl_${i}_${ax}`, Number(o.scale?.[ax]));
+      }
+      m.set(`vis_${i}`, o.visible !== false);
+    }
+    for (let i = 0; i < ctx.materialObjects.length; i++) {
+      const mo = ctx.materialObjects[i];
+      if (!mo || typeof mo !== 'object') continue;
+      m.set(`emInt_${i}`, Number(mo.emissiveIntensity));
+      m.set(`opac_${i}`, Number(mo.opacity));
+    }
+    return m;
+  };
+  const before = snap();
+  const changed = new Set<string>();
+  let ok = true;
+  // COMPILER-R-1: the emitted graph is run headlessly alongside `animateFn`
+  // and must reproduce every written channel's value at every probe time
+  // (catches swapped / mis-inferred bindings that touch the same write set).
+  const ptrState = new Map<string, unknown>();
+  const nodePtr = (i: number, p: string) => `/nodes/${i}/${p}`;
+  const visPtr = (i: number) => nodePtr(i, 'extensions/KHR_node_visibility/visible');
+  const emPtr = (i: number) => `/materials/${i}/extensions/KHR_materials_emissive_strength/emissiveStrength`;
+  const bcfPtr = (i: number) => `/materials/${i}/pbrMetallicRoughness/baseColorFactor`;
+  const quatOf = (o: {quaternion?: {x: number; y: number; z: number; w: number}}): number[] => {
+    const q = o.quaternion;
+    return q ? [q.x, q.y, q.z, q.w].map(Number) : [0, 0, 0, 1];
+  };
+  for (let i = 0; i < ctx.nodeObjects.length; i++) {
+    const o = ctx.nodeObjects[i];
+    if (!o || typeof o !== 'object') continue;
+    const g = (p: string) => AXES.map((ax) => before.get(`${p}_${i}_${ax}`) as number);
+    ptrState.set(nodePtr(i, 'translation'), g('pos'));
+    ptrState.set(nodePtr(i, 'scale'), g('scl'));
+    ptrState.set(nodePtr(i, 'rotation'), quatOf(o));
+    ptrState.set(visPtr(i), before.get(`vis_${i}`));
+  }
+  for (let i = 0; i < ctx.materialObjects.length; i++) {
+    const mo = ctx.materialObjects[i];
+    if (!mo || typeof mo !== 'object') continue;
+    ptrState.set(emPtr(i), before.get(`emInt_${i}`));
+    ptrState.set(bcfPtr(i), [1, 1, 1, before.get(`opac_${i}`)]);
+  }
+  const graphVars = gb.variables.map((v) => v.value);
+  const valueMismatch = (): boolean => {
+    for (const k of writtenKeys) {
+      const [kind, si, ax] = k.split('_');
+      const i = Number(si);
+      const axi = ax === 'x' ? 0 : ax === 'y' ? 1 : 2;
+      const o = ctx.nodeObjects[i];
+      const mo = ctx.materialObjects[i];
+      if (kind === 'pos' || kind === 'scl') {
+        const js = Number((kind === 'pos' ? o.position : o.scale)[ax!]);
+        const gv = ptrState.get(nodePtr(i, kind === 'pos' ? 'translation' : 'scale')) as number[];
+        if (!closeTo(gv?.[axi], js)) return true;
+      } else if (kind === 'rot') {
+        const q = quatOf(o);
+        const gq = ptrState.get(nodePtr(i, 'rotation')) as number[];
+        const dot = q.reduce((sum, c, j) => sum + c * Number(gq?.[j]), 0);
+        if (!(Math.abs(dot) >= 1 - 1e-6)) return true;
+      } else if (kind === 'vis') {
+        if (Boolean(ptrState.get(visPtr(i))) !== (o.visible !== false)) return true;
+      } else if (kind === 'emInt') {
+        if (!closeTo(ptrState.get(emPtr(i)), Math.max(0, Number(mo.emissiveIntensity)))) return true;
+      } else if (kind === 'opac' && mo?.transparent === true) {
+        const gv = (ptrState.get(bcfPtr(i)) as number[])?.[3];
+        if (!closeTo(gv, Math.min(1, Math.max(0, Number(mo.opacity))))) return true;
+      }
+    }
+    return false;
+  };
+  try {
+    let prevT = 0;
+    for (const t of PROBE_TIMES) {
+      const dt = t - prevT;
+      prevT = t;
+      if (ctx.isMs) {
+        ctx.animateFn(t * 1000);
+      } else {
+        ctx.animateFn(ctx.takesDt ? dt : t, ctx.takesDt ? t : dt);
+      }
+      const cur = snap();
+      for (const [k, v] of cur) {
+        const b = before.get(k);
+        if (b === undefined || !sameChannel(b, v)) changed.add(k);
+      }
+      runOnTickGraph(gb, flowActions, ptrState, graphVars, t, dt);
+      if (valueMismatch()) ok = false;
+    }
+  } catch {
+    ok = false;
+  } finally {
+    // Restore every channel that moved (grouped per object so Euler/quaternion
+    // stay in sync through Three's own setters).
+    const nodesToRestore = new Set<number>();
+    const matsToRestore = new Set<number>();
+    for (const k of changed) {
+      const parts = k.split('_');
+      const idx = Number(parts[1]);
+      if (parts[0] === 'emInt' || parts[0] === 'opac') matsToRestore.add(idx);
+      else nodesToRestore.add(idx);
+    }
+    for (const i of nodesToRestore) {
+      const o = ctx.nodeObjects[i];
+      try {
+        const g = (p: string, ax: Axis) => before.get(`${p}_${i}_${ax}`) as number;
+        if (typeof o.position?.set === 'function') o.position.set(g('pos', 'x'), g('pos', 'y'), g('pos', 'z'));
+        if (typeof o.rotation?.set === 'function') {
+          o.rotation.set(g('rot', 'x'), g('rot', 'y'), g('rot', 'z'), o.rotation.order);
+        }
+        if (typeof o.scale?.set === 'function') o.scale.set(g('scl', 'x'), g('scl', 'y'), g('scl', 'z'));
+        const vis = before.get(`vis_${i}`) as boolean;
+        if ((o.visible !== false) !== vis) o.visible = vis;
+      } catch {
+        ok = false;
+      }
+    }
+    for (const i of matsToRestore) {
+      const mo = ctx.materialObjects[i];
+      try {
+        const ei = before.get(`emInt_${i}`) as number;
+        const op = before.get(`opac_${i}`) as number;
+        if (!sameChannel(Number(mo.emissiveIntensity), ei)) mo.emissiveIntensity = ei;
+        if (!sameChannel(Number(mo.opacity), op)) mo.opacity = op;
+      } catch {
+        ok = false;
+      }
+    }
+  }
+  if (!ok) return false;
+  for (const k of changed) {
+    if (!writtenKeys.has(k)) return false;
+  }
+  for (const ni of inferredNodes) {
+    let seen = false;
+    for (const k of changed) {
+      const parts = k.split('_');
+      if (parts[0] !== 'emInt' && parts[0] !== 'opac' && Number(parts[1]) === ni) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) return false;
+  }
+  for (const mi of inferredMats) {
+    if (!changed.has(`emInt_${mi}`) && !changed.has(`opac_${mi}`)) return false;
+  }
+  return true;
+}
 
 const MAX_MERGED_GRAPH_NODES = 1024;
 const MAX_MERGED_GRAPH_VARIABLES = 256;
