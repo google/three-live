@@ -102,7 +102,7 @@ public enum RenderScalePolicy {
   /// Effective sampler anisotropy capped by `deviceMax` (clamped to `[1, 16]`).
   public static func effectiveTextureAnisotropy(
     requested: Int = defaultTextureAnisotropy,
-    deviceMax: Int
+    deviceMax: Int = maxTextureAnisotropy
   ) -> Int {
     let cap = max(minTextureAnisotropy, min(maxTextureAnisotropy, deviceMax))
     return min(clampTextureAnisotropy(requested), cap)

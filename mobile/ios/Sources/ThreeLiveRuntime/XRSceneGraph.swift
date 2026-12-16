@@ -60,12 +60,12 @@ public struct XRSamplerState: Sendable, Equatable {
     magFilter: Int = 9729,
     wrapS: Int = 10497,
     wrapT: Int = 10497,
-    maxAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy,
     rotation: Double = 0.0,
     scaleU: Double = 1.0,
     scaleV: Double = 1.0,
     offsetU: Double = 0.0,
-    offsetV: Double = 0.0
+    offsetV: Double = 0.0,
+    maxAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy
   ) {
     self.name = name
     self.minFilter = Self.validMinFilters.contains(minFilter) ? minFilter : 9987

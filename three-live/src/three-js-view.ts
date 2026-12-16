@@ -349,38 +349,42 @@ export function applyTextureAnisotropyToRoot(root: any, requested: number, targe
       : 8;
   let cap = target;
   if (cap && typeof cap === 'object') {
-    const b = cap.backend;
+    let isGpu = false;
     try {
+      const b = cap.backend;
+      isGpu = Boolean(b?.isWebGPUBackend);
       cap = (cap.getMaxAnisotropy ? cap : b?.capabilities?.getMaxAnisotropy ? b.capabilities : cap.capabilities)?.getMaxAnisotropy?.();
     } catch {
       cap = 0;
     }
-    if (!(cap >= 1)) cap = b?.isWebGPUBackend ? 16 : 1;
+    if (!(cap >= 1)) cap = isGpu ? 16 : 1;
   }
-  const eff = Math.min(req, cap >= 1 && Number.isFinite(cap) ? Math.min(16, cap) | 0 : 1);
+  const eff = Math.min(req, cap >= 1 ? (Number.isFinite(cap) ? Math.min(16, cap) | 0 : 16) : 1);
   // Three.js filter codes: 1006=Linear, 1005/1007/1008=mipmapped linear.
   // tslint:disable-next-line:no-any
   root?.traverse?.((o: any) => {
     const m = o.material;
     if (!m) return;
     for (const mat of Array.isArray(m) ? m : [m]) {
-      for (const k in mat) {
+      if (!mat || typeof mat !== 'object') continue;
+      for (const k of Object.keys(mat)) {
         if (k === 'envMap') continue;
         const t = mat[k];
-        const mn = t?.minFilter ?? 1008;
+        if (!t?.isTexture) continue;
+        const mn = t.minFilter ?? 1008;
         if (
-          t?.isTexture &&
           !t.isRenderTargetTexture &&
           !t.isCubeTexture &&
+          !t.isData3DTexture &&
+          !t.isDataArrayTexture &&
+          !t.isDepthTexture &&
           (t.generateMipmaps !== false || t.mipmaps?.length > 1) &&
           (t.magFilter ?? 1006) === 1006 &&
-          mn > 1004 &&
-          mn < 1009 &&
-          mn !== 1006 &&
+          (mn === 1008 || mn === 1007 || mn === 1005) &&
           t.anisotropy !== eff
         ) {
           t.anisotropy = eff;
-          t.needsUpdate = true;
+          if (t.image !== null && t.image?.complete !== false) t.needsUpdate = true;
         }
       }
     }
@@ -1390,7 +1394,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.backendReady = true;
       if (backendHandle.isAsync) {
         this.initDefaultEnvironment();
-        this.applyTextureAnisotropy(this.modelRoot);
+        this.applyTextureAnisotropy();
         this.resize();
         this.invalidateShadowMap();
         this.requestRender();
@@ -1736,7 +1740,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.gltfRoot = root;
           this.applyModelTransform();
           this.modelRoot.add(root);
-this.applyTextureAnisotropy(root);
+          this.applyTextureAnisotropy(root);
           this.modelRoot.matrix.fromArray(this.modelRootMatrix);
           this.modelRoot.updateMatrixWorld(true);
 
@@ -2098,6 +2102,7 @@ this.applyTextureAnisotropy(root);
           root.position.set(offset[0], offset[1], offset[2]);
         }
         this.backdropRoot.add(root);
+        this.applyTextureAnisotropy(root);
         root.updateMatrixWorld(true);
         const collected: unknown[] = [];
         root.traverse((obj) => {
@@ -6066,6 +6071,7 @@ this.applyTextureAnisotropy(root);
       onUpdate: () => {
         if (this.destroyed) return;
         this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
+        this.applyTextureAnisotropy(this.modelRoot);
         this.planarMirrors?.invalidate();
         this.render();
         this.requestRender();
@@ -6354,7 +6360,7 @@ this.applyTextureAnisotropy(root);
       root.scale.set(scale[0], scale[1], scale[2]);
       root.userData.boundsIgnore = background;
       this.modelRoot.add(root);
-this.applyTextureAnisotropy(root);
+      this.applyTextureAnisotropy(root);
       root.updateMatrixWorld(true);
 
       // tslint:disable-next-line:no-any
@@ -6520,10 +6526,7 @@ this.applyTextureAnisotropy(root);
     }
     this.variantName = name;
     const switched = model.switchVariant(name);
-    if (switched) {
-      this.applyTextureAnisotropy(this.modelRoot);
-      this.planarMirrors?.invalidate();
-    }
+    if (switched) this.planarMirrors?.invalidate();
     return switched;
   }
 
@@ -7630,13 +7633,15 @@ this.applyTextureAnisotropy(root);
 
   public setTextureAnisotropy(anisotropy: number): void {
     this.textureAnisotropy = anisotropy;
-    this.applyTextureAnisotropy(this.modelRoot);
+    this.applyTextureAnisotropy();
     this.planarMirrors?.invalidate();
     this.requestRender();
   }
 
-  private applyTextureAnisotropy(root: THREE.Object3D): void {
-    applyTextureAnisotropyToRoot(root, this.textureAnisotropy, this.renderer);
+  private applyTextureAnisotropy(root?: THREE.Object3D): void {
+    for (const r of root ? [root] : [this.modelRoot, this.backdropRoot]) {
+      applyTextureAnisotropyToRoot(r, this.textureAnisotropy, this.renderer);
+    }
   }
 
   public resetTurntableRotation(theta = 0): void {

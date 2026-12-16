@@ -1933,7 +1933,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     )
     if (mi.material.hasParameter("baseColorMap")) {
       val sampler =
-        TextureSampler(
+        createTextureSampler(
           TextureSampler.MinFilter.LINEAR,
           TextureSampler.MagFilter.LINEAR,
           TextureSampler.WrapMode.CLAMP_TO_EDGE,

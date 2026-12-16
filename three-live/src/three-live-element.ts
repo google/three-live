@@ -2120,7 +2120,10 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'texture-anisotropy':
-        v?.setTextureAnisotropy?.(this.textureAnisotropy);
+        if (v) {
+          v.setTextureAnisotropy?.(this.textureAnisotropy);
+          v.render();
+        }
         break;
 
       case 'shadow-intensity':

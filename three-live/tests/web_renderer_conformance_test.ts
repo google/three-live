@@ -354,10 +354,13 @@ async function runAsyncConformance(): Promise<void> {
         applyTextureAnisotropyToRoot(null, 1, 16) === 1 &&
         applyTextureAnisotropyToRoot(null, 0.2, 16) === 1 &&
         applyTextureAnisotropyToRoot(null, 64, 16) === 16 &&
+        applyTextureAnisotropyToRoot(null, 1e20, 16) === 16 &&
+        applyTextureAnisotropyToRoot(null, Number.POSITIVE_INFINITY, 16) === 8 &&
+        applyTextureAnisotropyToRoot(null, 12, Number.POSITIVE_INFINITY) === 12 &&
         applyTextureAnisotropyToRoot(null, 0, 16) === 8 &&
         applyTextureAnisotropyToRoot(null, -2, 16) === 8 &&
         applyTextureAnisotropyToRoot(null, Number.NaN, 16) === 8,
-      'applyTextureAnisotropyToRoot clamps finite positive values to [1, 16] and defaults to 8',
+      'applyTextureAnisotropyToRoot clamps finite positive values to [1, 16], Infinity cap to 16, and defaults invalid requested to 8',
     );
     assert(
       applyTextureAnisotropyToRoot(null, 16, {capabilities: {getMaxAnisotropy: () => 16}}) === 16 &&
@@ -365,6 +368,8 @@ async function runAsyncConformance(): Promise<void> {
         applyTextureAnisotropyToRoot(null, 16, {backend: {capabilities: {getMaxAnisotropy: () => 4}}}) === 4 &&
         applyTextureAnisotropyToRoot(null, 16, {backend: {isWebGPUBackend: true}}) === 16 &&
         applyTextureAnisotropyToRoot(null, 16, {backend: {isWebGPUBackend: false}}) === 1 &&
+        applyTextureAnisotropyToRoot(null, 16, {getMaxAnisotropy() { throw new Error('boom'); }, backend: {isWebGPUBackend: true}}) === 16 &&
+        applyTextureAnisotropyToRoot(null, 16, {get backend() { throw new Error('boom'); }}) === 1 &&
         applyTextureAnisotropyToRoot(null, 16, {}) === 1,
       'applyTextureAnisotropyToRoot resolves max anisotropy across WebGL2, WebGPU, and fallback renderers',
     );
@@ -393,11 +398,16 @@ async function runAsyncConformance(): Promise<void> {
     const rtTex = mkTex({isRenderTargetTexture: true});
     const cubeTex = mkTex({isCubeTexture: true});
     const noMip = mkTex({generateMipmaps: false});
+    const tex3d = mkTex({isData3DTexture: true});
+    const texArr = mkTex({isDataArrayTexture: true});
+    const fracFilter = mkTex({minFilter: 1005.5});
+    const pendingImg = mkTex({image: {complete: false}});
     const envMap = mkTex();
     const fakeRoot = {
       traverse(fn: (o: unknown) => void) {
         fn({
           material: [
+            null,
             {
               map,
               normalMap,
@@ -408,6 +418,7 @@ async function runAsyncConformance(): Promise<void> {
               clearcoatMap,
               clearcoatNormalMap,
               sheenColorMap,
+              bumpMap: pendingImg,
             },
             {
               map: nearest,
@@ -416,6 +427,9 @@ async function runAsyncConformance(): Promise<void> {
               metalnessMap: nearestMip,
               emissiveMap: cubeTex,
               clearcoatMap: noMip,
+              clearcoatNormalMap: tex3d,
+              sheenColorMap: texArr,
+              bumpMap: fracFilter,
               envMap,
               aoMap: ktx2Mip,
             },
@@ -429,10 +443,12 @@ async function runAsyncConformance(): Promise<void> {
         [map, normalMap, roughnessMap, metalnessMap, aoMap, emissiveMap, clearcoatMap, clearcoatNormalMap, sheenColorMap, ktx2Mip].every(
           (t) => t.anisotropy === 8 && t.needsUpdate === true,
         ) &&
-        [nearest, rtTex, linearNoMip, nearestMip, cubeTex, noMip, envMap].every(
+        pendingImg.anisotropy === 8 &&
+        pendingImg.needsUpdate === false &&
+        [nearest, rtTex, linearNoMip, nearestMip, cubeTex, noMip, tex3d, texArr, fracFilter, envMap].every(
           (t) => t.anisotropy === 1 && t.needsUpdate === false,
         ),
-      'applyTextureAnisotropyToRoot applies min(8, 16) to all 9 eligible PBR slots and skips nearest/non-mip/RT/cube',
+      'applyTextureAnisotropyToRoot applies min(8, 16) to eligible 2D PBR textures (incl. KTX2), avoids needsUpdate on incomplete images, and skips ineligible textures',
     );
     // Opt-out to 1 and clamp to deviceMax = 4
     assert(
@@ -461,24 +477,34 @@ async function runAsyncConformance(): Promise<void> {
       }),
     });
     const liveTex = mkTex();
-    // Attach a minimal mesh onto modelRoot prior to async ready to verify re-apply.
-    // tslint:disable-next-line:no-any
-    (asyncView as any).modelRoot.add({
+    const backdropTex = mkTex();
+    const mkNode = (tex: ReturnType<typeof mkTex>) => ({
       isObject3D: true,
       parent: null,
       children: [],
-      material: {map: liveTex, dispose() {}},
+      material: {map: tex, dispose() {}},
       dispatchEvent() {},
       removeFromParent() {},
       traverse(fn: (o: unknown) => void) {
         fn(this);
       },
     });
+    // Attach minimal meshes onto modelRoot and backdropRoot prior to async ready.
+    // tslint:disable-next-line:no-any
+    (asyncView as any).modelRoot.add(mkNode(liveTex));
+    // tslint:disable-next-line:no-any
+    (asyncView as any).backdropRoot.add(mkNode(backdropTex));
     resolveAnisoReady();
     await asyncView.backendReadyPromise;
-    assert(liveTex.anisotropy === 8, 'ThreeJsView applies default anisotropy=8 after async WebGPU backend ready');
+    assert(
+      liveTex.anisotropy === 8 && backdropTex.anisotropy === 8,
+      'ThreeJsView applies default anisotropy=8 to modelRoot and backdropRoot after async WebGPU backend ready',
+    );
     asyncView.setTextureAnisotropy(1);
-    assert(liveTex.anisotropy === 1, 'ThreeJsView.setTextureAnisotropy(1) disables anisotropy live');
+    assert(
+      liveTex.anisotropy === 1 && backdropTex.anisotropy === 1,
+      'ThreeJsView.setTextureAnisotropy(1) disables anisotropy live on both modelRoot and backdropRoot',
+    );
     asyncView.setTextureAnisotropy(32);
     assert(liveTex.anisotropy === 16, 'ThreeJsView.setTextureAnisotropy(32) clamps to 16');
     asyncView.destroy();
@@ -491,10 +517,12 @@ async function runAsyncConformance(): Promise<void> {
         samplers: [
           {minFilter: 9987, magFilter: 9729, wrapS: 10497, wrapT: 10497},
           {minFilter: 9728, magFilter: 9728, wrapS: 10497, wrapT: 10497},
+          {minFilter: 9999, magFilter: 9729},
         ],
         textures: [
           {source: 0, sampler: 0},
           {source: 0, sampler: 1},
+          {source: 0, sampler: 2},
         ],
         materials: [
           {
@@ -504,6 +532,10 @@ async function runAsyncConformance(): Promise<void> {
           {
             name: 'm_near',
             pbrMetallicRoughness: {baseColorTexture: {index: 1}},
+          },
+          {
+            name: 'm_bad',
+            pbrMetallicRoughness: {baseColorTexture: {index: 2}},
           },
         ],
       },
@@ -555,14 +587,27 @@ async function runAsyncConformance(): Promise<void> {
     };
     const hDef = hydrateGLBDataToThree(miniGlb, stubThree);
     const hOptOut = hydrateGLBDataToThree(miniGlb, stubThree, {maxAnisotropy: 1});
+    const hKtx = hydrateGLBDataToThree(miniGlb, stubThree, {
+      decodeTexture: () => ({
+        anisotropy: 1,
+        generateMipmaps: false,
+        mipmaps: [{}, {}],
+        minFilter: 1008,
+        magFilter: 1006,
+        dispose() {},
+      }),
+    });
     assert(
       hDef.materials[0].map.anisotropy === 8 &&
         hDef.materials[1].map.anisotropy === 1 &&
-        hOptOut.materials[0].map.anisotropy === 1,
-      'hydrateGLBDataToThree applies default maxAnisotropy=8 on mipmapped linear, skips nearest, and honors maxAnisotropy:1',
+        hDef.materials[2].map.anisotropy === 1 &&
+        hOptOut.materials[0].map.anisotropy === 1 &&
+        hKtx.materials[0].map.anisotropy === 8,
+      'hydrateGLBDataToThree applies default maxAnisotropy=8 on linear + pre-mipmapped KTX2, skips nearest/invalid filters, and honors maxAnisotropy:1',
     );
     hDef.dispose();
     hOptOut.dispose();
+    hKtx.dispose();
   }
 }
 

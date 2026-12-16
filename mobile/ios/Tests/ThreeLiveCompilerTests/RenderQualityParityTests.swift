@@ -91,7 +91,7 @@ final class RenderQualityParityTests: XCTestCase {
     XCTAssertGreaterThan(usdz.count, 500)
   }
 
-  func testTextureAnisotropyPolicyAndSessionSamplers() throws {
+  func testTextureAnisotropyPolicyAndSessionSamplers() {
     XCTAssertEqual(RenderScalePolicy.defaultTextureAnisotropy, 8)
     XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(8), 8)
     XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(1), 1)

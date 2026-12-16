@@ -194,7 +194,11 @@
     public var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy {
       didSet {
         let clamped = RenderScalePolicy.clampTextureAnisotropy(textureAnisotropy)
-        if clamped != textureAnisotropy { textureAnisotropy = clamped }
+        if clamped != textureAnisotropy {
+          textureAnisotropy = clamped
+          return
+        }
+        session.setTextureAnisotropy(clamped)
       }
     }
     /// Called whenever a sensitive operation on this session is refused by capability policy.
@@ -239,6 +243,7 @@
     public init(session: XRLiveRuntimeSession, root: Entity) {
       self.session = session
       self.root = root
+      self.textureAnisotropy = session.textureAnisotropy
       self.daylightController.setSceneMoods(session.sceneMoods)
       session.delegate = collector
       bindEntities()

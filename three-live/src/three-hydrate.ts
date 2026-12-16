@@ -238,12 +238,14 @@ function applySampler(
   const mn = s?.minFilter ?? 9987;
   const tm = texture.minFilter ?? 1008;
   if (
-    texture.generateMipmaps !== false &&
-    s?.magFilter !== 9728 &&
-    mn > 9984 &&
-    (texture.magFilter ?? 1006) === 1006 &&
-    tm > 1004 &&
-    tm !== 1006
+    !texture.isRenderTargetTexture &&
+    !texture.isCubeTexture &&
+    !texture.isData3DTexture &&
+    !texture.isDataArrayTexture &&
+    (texture.generateMipmaps !== false || texture.mipmaps?.length > 1) &&
+    (s?.magFilter ?? 9729) === 9729 &&
+    (mn === 9987 || mn === 9985 || mn === 9986) &&
+    (tm === 1008 || tm === 1007 || tm === 1005)
   ) {
     texture.anisotropy =
       maxAniso! > 0 && Number.isFinite(maxAniso)
