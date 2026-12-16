@@ -797,6 +797,18 @@ public enum XRTslMaterialValidator {
     return (col, op, em, rgh, met)
   }
 
+  /// Ops / builtins the vertex CPU evaluator cannot reproduce exactly (world-space builtins need
+  /// the model matrix; the 3D / cellular / triplanar noises are not ported from `cpu.ts`).
+  static let unsupportedVertexCpuOps: Set<String> = [
+    "simplexNoise3D", "voronoi2D", "triplanar", "fresnel", "bumpFromHeight",
+  ]
+  static let unsupportedVertexCpuBuiltins: Set<String> = [
+    "positionWorld", "normalWorld", "viewDirection", "vertexColor", "instanceIndex",
+  ]
+
+  /// Evaluates vertex-stage `outputs.position` on CPU (local-space builtins, uniforms, time and
+  /// the scalar op set of `cpu.ts`). Returns `nil` for graphs it cannot evaluate exactly instead of
+  /// silently diverging from the Web evaluator (SHADE-17).
   public static func evaluateVertexPositionCpu(
     graph: XRTslValidatedGraph,
     buf68: [Float],
@@ -805,6 +817,12 @@ public enum XRTslMaterialValidator {
     uv: SIMD2<Float> = SIMD2<Float>(0, 0)
   ) -> SIMD3<Float>? {
     guard let posOut = graph.outputs["position"] else { return nil }
+    for (i, n) in graph.nodes.enumerated() where graph.vertexReachable[i] {
+      if unsupportedVertexCpuOps.contains(n.op) { return nil }
+      if n.op == "builtin", let b = n.builtin, unsupportedVertexCpuBuiltins.contains(b) {
+        return nil
+      }
+    }
     var regs = [SIMD4<Float>](repeating: .zero, count: graph.nodes.count)
     let timeWrapped = safeMod(buf68.count > 64 ? buf68[64] : 0, timePeriodSec)
 
@@ -830,14 +848,12 @@ public enum XRTslMaterialValidator {
         }
       case "builtin":
         switch n.builtin {
-        case "positionLocal", "positionWorld":
+        case "positionLocal":
           dst = SIMD4<Float>(positionLocal.x, positionLocal.y, positionLocal.z, 0)
-        case "normalLocal", "normalWorld":
+        case "normalLocal":
           dst = SIMD4<Float>(normalLocal.x, normalLocal.y, normalLocal.z, 0)
         case "uv":
           dst = SIMD4<Float>(uv.x, uv.y, 0, 0)
-        case "vertexColor":
-          dst = SIMD4<Float>(1, 1, 1, 1)
         case "time":
           dst.x = timeWrapped
         default: break
@@ -961,9 +977,7 @@ public enum XRTslMaterialValidator {
         var dp: Float = 0
         for c in 0..<ar { dp += regs[a1][c] * regs[a0][c] }
         for c in 0..<ar { dst[c] = regs[a0][c] - 2 * dp * regs[a1][c] }
-      case "simplexNoise2D", "voronoi2D": dst.x = simplexNoise2D(regs[a0].x, regs[a0].y)
-      case "simplexNoise3D", "triplanar":
-        dst.x = simplexNoise2D(regs[a0].x + regs[a0].z * 0.37, regs[a0].y)
+      case "simplexNoise2D": dst.x = simplexNoise2D(regs[a0].x, regs[a0].y)
       case "checker":
         dst.x = safeMod(floor(regs[a0].x) + floor(regs[a0].y), 2.0) >= 1.0 ? 1.0 : 0.0
       case "hueShift":

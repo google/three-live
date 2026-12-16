@@ -36,9 +36,9 @@ class NonPbrRectAreaKtx2Test {
                 "name": "StudioSoftbox",
                 "type": "spot",
                 "color": [1.0, 0.87, 0.67],
-                "intensity": 50.265,
+                "intensity": 16.0,
                 "spot": { "innerConeAngle": 0.7854, "outerConeAngle": 1.508 },
-                "extras": { "rectAreaLight": { "width": 4.0, "height": 2.0 } }
+                "extras": { "rectAreaLight": { "width": 4.0, "height": 2.0, "luminance": 2.0 } }
               }
             ]
           }
@@ -107,6 +107,9 @@ class NonPbrRectAreaKtx2Test {
     assertNotNull("MeshToonMaterial TSL graph validates", index.materialTslGraphs[1])
     assertEquals(1, index.punctualLights.size)
     assertEquals("spot", index.punctualLights[0].type)
+    // Pure-JVM android-runtime has no JNI; the shared Rust exporter that produces
+    // intensity = L*w*h (2*4*2 = 16) is tested end-to-end in compiler/src/lib.rs.
+    assertEquals(16.0f, index.punctualLights[0].intensity, 0.001f)
     assertEquals(4.0f, index.punctualLights[0].rectWidth)
     assertEquals(2.0f, index.punctualLights[0].rectHeight)
     assertEquals(1, index.ktx2TextureCount)

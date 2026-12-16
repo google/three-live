@@ -336,7 +336,11 @@ export class ThreeLiveSandbox {
           };
           try {
             const glbBuffer = payload instanceof ArrayBuffer ? payload : null;
-            const glbData = toGLBData(payload);
+            // Freshly compiled output: KTX2-without-fallback marks KHR_texture_basisu
+            // as required, but compile must not depend on a registered decoder.
+            const glbData = toGLBData(payload, {
+              skipRequiredDecoderCheck: true,
+            });
             const nodes = glbData?.gltf?.nodes;
             const hasAssets =
               resolver &&

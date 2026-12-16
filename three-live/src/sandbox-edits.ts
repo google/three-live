@@ -76,8 +76,10 @@ export const editSandboxedNode: EditSandboxedNode = async (
       'editSandboxedNode requires either `replacementScript` or `replacement`.',
     );
   }
+  // Structural splice only (never decodes payloads): skip the decoder gate.
   const resolved = toGLBData(
     (await replacement) as GLBData | ArrayBuffer | ArrayBufferView,
+    {skipRequiredDecoderCheck: true},
   );
   // The splicer needs strict glTF: re-encode any raw RGBA images first.
   const strictReplacement = materializeRawImages(resolved);

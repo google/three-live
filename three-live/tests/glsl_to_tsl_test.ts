@@ -47,6 +47,15 @@ function approx(a: number, b: number, eps = 1e-3): boolean {
   return Math.abs(a - b) <= eps;
 }
 
+/**
+ * ShaderMaterial writes gl_FragColor to the sRGB framebuffer unconverted, so
+ * the transpiled (linear) extras.tsl color is the sRGB decode of it.
+ */
+function lin(c: number): number {
+  const x = Math.min(1, Math.max(0, c));
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
 const STANDARD_VS = `
 varying vec2 vUv;
 varying vec3 vNormal;
@@ -60,10 +69,15 @@ void main() {
 }
 `;
 
-// 1. Fresnel rim shader (view-dependent + 16x16 mean-color probe)
+// 1. Fresnel rim shader (view-dependent + 16x16 mean-color probe). World-space
+// normal: view-space `normalMatrix * normal` is not representable (TL117).
+const WORLD_NORMAL_VS = STANDARD_VS.replace(
+  'normalize(normalMatrix * normal)',
+  'normalize(mat3(modelMatrix) * normal)',
+);
 {
   const res = compileGlslToTsl({
-    vertexShader: STANDARD_VS,
+    vertexShader: WORLD_NORMAL_VS,
     fragmentShader: `
       uniform vec3 uBase;
       uniform vec3 uRim;
@@ -95,19 +109,19 @@ void main() {
       viewDirection: [0, 0, 1],
     });
     assert(
-      facing.color !== undefined && approx(facing.color[0], 0.1, 0.02),
+      facing.color !== undefined && approx(facing.color[0], lin(0.1), 0.02),
       `Fixture 1 facing color ~= uBase (${facing.color})`,
     );
     assert(
-      grazing.color !== undefined && approx(grazing.color[0], 0.9, 0.02),
+      grazing.color !== undefined && approx(grazing.color[0], lin(0.9), 0.02),
       `Fixture 1 grazing color ~= uRim (${grazing.color})`,
     );
     const baked = bakeTslFallbackPbr(res.graph, res.validated);
     assert(
       baked?.mode === 'factor-probe' &&
         Array.isArray(baked.baseColorFactor) &&
-        baked.baseColorFactor[0] > 0.1 &&
-        baked.baseColorFactor[0] < 0.9,
+        baked.baseColorFactor[0] > lin(0.1) &&
+        baked.baseColorFactor[0] < lin(0.9),
       'Fixture 1 Fresnel uses 16x16 mean-color probe between base and rim',
     );
   }
@@ -163,7 +177,7 @@ void main() {
     const hi = evaluateTslGraphCpu(res.validated, {uv: [0.12, 0.5]});
     assert(
       lo.color !== undefined && hi.color !== undefined &&
-        approx(lo.color[0], 0.1) && approx(hi.color[0], 0.95),
+        approx(lo.color[0], lin(0.1)) && approx(hi.color[0], lin(0.95)),
       'Fixture 3 UV stripes evaluate exact stripe values',
     );
   }
@@ -207,12 +221,44 @@ void main() {
   }
 }
 
-// 6. 3-octave unrolled fBM with canonical snoise helper
+// 6. 3-octave unrolled fBM with the canonical Ashima snoise helper (verified
+// by evaluation, then lowered to the builtin simplexNoise2D op).
+const ASHIMA_SNOISE_2D = `
+      vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec3 permute(vec3 x) { return mod289(((x*34.0)+10.0)*x); }
+      float snoise(vec2 v) {
+        const vec4 C = vec4(0.211324865405187,  // (3.0-sqrt(3.0))/6.0
+                            0.366025403784439,  // 0.5*(sqrt(3.0)-1.0)
+                           -0.577350269189626,  // -1.0 + 2.0 * C.x
+                            0.024390243902439); // 1.0 / 41.0
+        vec2 i  = floor(v + dot(v, C.yy) );
+        vec2 x0 = v -   i + dot(i, C.xx);
+        vec2 i1;
+        i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        vec4 x12 = x0.xyxy + C.xxzz;
+        x12.xy -= i1;
+        i = mod289(i);
+        vec3 p = permute( permute( i.y + vec3(0.0, i1.y, 1.0 )) + i.x + vec3(0.0, i1.x, 1.0 ));
+        vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
+        m = m*m ;
+        m = m*m ;
+        vec3 x = 2.0 * fract(p * C.www) - 1.0;
+        vec3 h = abs(x) - 0.5;
+        vec3 ox = floor(x + 0.5);
+        vec3 a0 = x - ox;
+        m *= 1.79284291400159 - 0.85373472095314 * ( a0*a0 + h*h );
+        vec3 g;
+        g.x  = a0.x  * x0.x  + h.x  * x0.y;
+        g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+        return 130.0 * dot(m, g);
+      }
+`;
 {
   const res = compileGlslToTsl({
     fragmentShader: `
       varying vec2 vUv;
-      float snoise(vec2 p) { return 0.5; }
+      ${ASHIMA_SNOISE_2D}
       void main() {
         float sum = 0.0;
         float amp = 0.5;
@@ -290,7 +336,7 @@ void main() {
   if (res.ok) {
     const ev = evaluateTslGraphCpu(res.validated, {uv: [0, 0]});
     assert(
-      ev.color !== undefined && approx(ev.color[0], 1.0, 1e-2),
+      ev.color !== undefined && approx(ev.color[0], lin(1.0), 1e-2),
       'Fixture 8 palette(0).r ~= 1.0',
     );
   }
@@ -368,7 +414,7 @@ void main() {
   if (res.ok) {
     const ev = evaluateTslGraphCpu(res.validated, {uv: [0.5, 0.5]});
     assert(
-      ev.color !== undefined && approx(ev.color[0], 0) && approx(ev.color[1], 0.75),
+      ev.color !== undefined && approx(ev.color[0], 0) && approx(ev.color[1], lin(0.75)),
       'Fixture 11 #ifdef took active branch with GAIN=0.75',
     );
   }
@@ -397,8 +443,8 @@ void main() {
     const hi = evaluateTslGraphCpu(res.validated, {uv: [0.8, 0.8]});
     assert(
       lo.color !== undefined && hi.color !== undefined &&
-        approx(lo.color[0], 0.2) && approx(lo.color[1], 0.3) &&
-        approx(hi.color[0], 1.0) && approx(hi.color[1], 0.9),
+        approx(lo.color[0], lin(0.2)) && approx(lo.color[1], lin(0.3)) &&
+        approx(hi.color[0], lin(1.0)) && approx(hi.color[1], lin(0.9)),
       'Fixture 12 branchless if/else + ternary match exact values',
     );
   }
@@ -422,7 +468,7 @@ void main() {
     const ev = evaluateTslGraphCpu(res.validated, {uv: [0.5, 0.5]});
     assert(
       ev.color !== undefined &&
-        approx(ev.color[0], 0.2) && approx(ev.color[1], 0.4) && approx(ev.color[2], 0.625, 1e-2),
+        approx(ev.color[0], lin(0.2)) && approx(ev.color[1], lin(0.4)) && approx(ev.color[2], lin(0.625), 1e-2),
       `Fixture 13 computed expected swizzled + math result (${ev.color})`,
     );
   }
@@ -769,7 +815,7 @@ void main() {
   if (edgeRes.ok) {
     const ev = evaluateTslGraphCpu(edgeRes.validated, {uv: [0.5, 0.5]});
     assert(
-      ev.color !== undefined && approx(ev.color[0], 0.3 + 0.1 + 0.2 + 0.25, 1e-2),
+      ev.color !== undefined && approx(ev.color[0], lin(0.3 + 0.1 + 0.2 + 0.25), 1e-2),
       `Edge fixture evaluates expected 0.85 (got ${ev.color?.[0]})`,
     );
   }
