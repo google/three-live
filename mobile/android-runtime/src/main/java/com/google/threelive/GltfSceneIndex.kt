@@ -17,6 +17,7 @@
 package com.google.threelive
 
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Shadow map configuration parsed from `KHR_lights_punctual` `extras.shadow`. */
 data class GltfShadowSpec(
@@ -59,7 +60,12 @@ class GltfPunctualLight(
  * Construction never throws on malformed content: invalid references become `-1` / empty, child
  * links that would form a cycle or give a node two parents are dropped, and counts are capped.
  */
-class GltfSceneIndex(gltfJson: String) {
+class GltfSceneIndex
+@JvmOverloads
+constructor(
+  gltfJson: String,
+  glbBin: ByteArray? = null,
+) {
   /** Node names (`null` when absent). */
   val nodeNames: List<String?>
 
@@ -185,6 +191,8 @@ class GltfSceneIndex(gltfJson: String) {
   private val nodeColliderMode: Array<String?>
   private val nodeNavigableMode: Array<String?>
   private val nodeInteractKind: Array<String?>
+  private val meshTriangles: List<Pair<FloatArray, IntArray?>?>
+  private val meshCollisionBvhs: Array<PlanarMirrorOcclusionBvh?>
 
   /** Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`). */
   val punctualLights: List<GltfPunctualLight>
@@ -697,6 +705,15 @@ class GltfSceneIndex(gltfJson: String) {
         MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(it)?.get("extensions"))?.get("EXT_texture_webp")) !=
           null
       }
+    meshTriangles =
+      if (glbBin != null) {
+        val rawBufferViews = (MiniJson.asList(root["bufferViews"]) ?: emptyList()).take(MAX_NODES)
+        val rawBuffers = (MiniJson.asList(root["buffers"]) ?: emptyList()).take(MAX_NODES)
+        extractMeshTriangles(meshes, accessors, rawBufferViews, rawBuffers, glbBin)
+      } else {
+        List(meshes.size) { null }
+      }
+    meshCollisionBvhs = arrayOfNulls(meshes.size)
   }
 
   /** Number of nodes. */
@@ -803,6 +820,30 @@ class GltfSceneIndex(gltfJson: String) {
   fun isNodeColliderOnly(nodeIndex: Int): Boolean =
     nodeIndex in nodeColliderMode.indices && nodeColliderMode[nodeIndex] == "only"
 
+  /** Canonical `xr.collider` mode for [nodeIndex] (`"false"`, `"true"`, `"box"`, `"capsule"`, `"only"`), or `null`. */
+  fun colliderModeOfNode(nodeIndex: Int): String? = nodeColliderMode.getOrNull(nodeIndex)
+
+  /** Explicit `xr.navigable` hint for [nodeIndex] (`true` = walkable, `false` = blocked, `null` = auto slope). */
+  fun navigableHintOfNode(nodeIndex: Int): Boolean? =
+    when (nodeNavigableMode.getOrNull(nodeIndex)) {
+      "walkable" -> true
+      "blocked" -> false
+      else -> null
+    }
+
+  /** Returns `true` when [nodeIndex] and all of its ancestors are visible in the static glTF hierarchy. */
+  fun isNodeEffectivelyVisible(nodeIndex: Int): Boolean {
+    if (nodeIndex !in 0 until nodeCount) return false
+    var cur = nodeIndex
+    var depth = 0
+    while (cur >= 0 && depth < 64) {
+      if (!nodeOwnVisible[cur]) return false
+      cur = parents[cur]
+      depth++
+    }
+    return true
+  }
+
   /** Returns `true` when node [nodeIndex] is not marked `navigable: false | "blocked"`. */
   fun isNodeWalkable(nodeIndex: Int): Boolean =
     nodeIndex in nodeNavigableMode.indices && nodeNavigableMode[nodeIndex] != "blocked"
@@ -816,15 +857,36 @@ class GltfSceneIndex(gltfJson: String) {
     nodeIndex in nodeInteractKind.indices && nodeInteractKind[nodeIndex] == "door"
 
   /**
-   * Computes the world-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` of [nodeIndex] by
-   * transforming its de-normalized [meshBounds] through the full ancestor local-matrix chain
-   * (applying any `KHR_mesh_quantization` center/scale transform). Returns `null` when the node
-   * has no mesh bounds or is hidden (unless [includeHidden] is `true`).
+   * Decoded local-space triangle positions (and optional index array) for [nodeIndex]'s glTF mesh
+   * when constructed from a binary `.glb`, or `null` when unavailable.
+   */
+  fun meshTrianglesForNode(nodeIndex: Int): Pair<FloatArray, IntArray?>? {
+    val mi = nodeMesh.getOrElse(nodeIndex) { -1 }
+    return meshTriangles.getOrNull(mi)
+  }
+
+  /**
+   * Lazily builds and caches a local-space 8-bin SAH BVH ([PlanarMirrorOcclusionBvh]) per glTF
+   * mesh index for exact walkthrough triangle collision.
+   */
+  fun collisionBvhForNode(nodeIndex: Int): PlanarMirrorOcclusionBvh? {
+    val mi = nodeMesh.getOrElse(nodeIndex) { -1 }
+    if (mi !in meshCollisionBvhs.indices) return null
+    meshCollisionBvhs[mi]?.let { return it }
+    val tri = meshTriangles.getOrNull(mi) ?: return null
+    val bvh = PlanarMirrorOcclusionBvh(tri.first, tri.second)
+    if (bvh.triCount <= 0) return null
+    meshCollisionBvhs[mi] = bvh
+    return bvh
+  }
+
+  /**
+   * Computes the column-major 4x4 world matrix of [nodeIndex] through its full ancestor chain.
+   * Returns `null` when [nodeIndex] is invalid or hidden (unless [includeHidden] is `true`).
    */
   @JvmOverloads
-  fun computeNodeWorldBounds(nodeIndex: Int, includeHidden: Boolean = false): DoubleArray? {
+  fun computeNodeWorldMatrix(nodeIndex: Int, includeHidden: Boolean = false): DoubleArray? {
     if (nodeIndex !in 0 until nodeCount) return null
-    val mb = meshBounds.getOrNull(nodeMesh[nodeIndex]) ?: return null
     val chain = IntArray(64)
     var cur = nodeIndex
     var depth = 0
@@ -838,6 +900,20 @@ class GltfSceneIndex(gltfJson: String) {
     for (k in depth - 1 downTo 0) {
       world = XRSpatialMath.mat4Multiply(world, nodeLocalMatrices[chain[k]], DoubleArray(16))
     }
+    return world
+  }
+
+  /**
+   * Computes the world-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` of [nodeIndex] by
+   * transforming its de-normalized [meshBounds] through the full ancestor local-matrix chain
+   * (applying any `KHR_mesh_quantization` center/scale transform). Returns `null` when the node
+   * has no mesh bounds or is hidden (unless [includeHidden] is `true`).
+   */
+  @JvmOverloads
+  fun computeNodeWorldBounds(nodeIndex: Int, includeHidden: Boolean = false): DoubleArray? {
+    if (nodeIndex !in 0 until nodeCount) return null
+    val mb = meshBounds.getOrNull(nodeMesh[nodeIndex]) ?: return null
+    val world = computeNodeWorldMatrix(nodeIndex, includeHidden = includeHidden) ?: return null
     val wb = SpatialMeasure.computeWorldBounds(mb.copyOfRange(0, 3), mb.copyOfRange(3, 6), world)
     return doubleArrayOf(wb.min[0], wb.min[1], wb.min[2], wb.max[0], wb.max[1], wb.max[2])
   }
@@ -1071,8 +1147,370 @@ class GltfSceneIndex(gltfJson: String) {
 
     /** Builds an index from a binary glTF, or `null` when [glb] is not a valid `.glb`. */
     @JvmStatic
-    fun fromGlb(glb: ByteBuffer): GltfSceneIndex? =
-      XRLiveSceneCoreHelper.extractGlbJsonChunk(glb)?.let { GltfSceneIndex(it) }
+    fun fromGlb(glb: ByteBuffer): GltfSceneIndex? {
+      val json = XRLiveSceneCoreHelper.extractGlbJsonChunk(glb) ?: return null
+      val bin = XRLiveSceneCoreHelper.extractGlbBinaryChunk(glb)
+      return GltfSceneIndex(json, bin)
+    }
+
+    private const val MAX_TRIANGLES_PER_MESH = 500_000
+    private const val MAX_VERTICES_PER_MESH = MAX_TRIANGLES_PER_MESH * 3
+
+    private fun exactInt(v: Any?): Int? {
+      val d = MiniJson.asFiniteDouble(v) ?: return null
+      if (d != Math.floor(d) || d < Int.MIN_VALUE.toDouble() || d > Int.MAX_VALUE.toDouble()) {
+        return null
+      }
+      return d.toInt()
+    }
+
+    private fun exactNonNegInt(v: Any?): Int? {
+      val n = exactInt(v) ?: return null
+      return if (n >= 0) n else null
+    }
+
+    private fun optionalExactInt(map: Map<String, Any?>, key: String, defaultValue: Int = 0): Int? {
+      val raw = map[key] ?: return defaultValue
+      return exactNonNegInt(raw)
+    }
+
+    private fun growFloatArray(buf: FloatArray, minSize: Int): FloatArray {
+      if (minSize <= buf.size) return buf
+      var cap = if (buf.isEmpty()) 256 else buf.size
+      while (cap < minSize) cap = if (cap <= Int.MAX_VALUE / 2) cap * 2 else minSize
+      return buf.copyOf(cap)
+    }
+
+    private fun growIntArray(buf: IntArray, minSize: Int): IntArray {
+      if (minSize <= buf.size) return buf
+      var cap = if (buf.isEmpty()) 256 else buf.size
+      while (cap < minSize) cap = if (cap <= Int.MAX_VALUE / 2) cap * 2 else minSize
+      return buf.copyOf(cap)
+    }
+
+    private fun extractMeshTriangles(
+      meshes: List<Any?>,
+      accessors: List<Any?>,
+      bufferViews: List<Any?>,
+      buffers: List<Any?>,
+      bin: ByteArray,
+    ): List<Pair<FloatArray, IntArray?>?> {
+      if (meshes.isEmpty() || accessors.isEmpty() || bufferViews.isEmpty() || bin.isEmpty()) {
+        return List(meshes.size) { null }
+      }
+      val buf0 = MiniJson.asMap(buffers.firstOrNull())
+      val binBuffer0Valid =
+        if (buf0 == null || buf0["uri"] != null) {
+          false
+        } else {
+          val exts = MiniJson.asMap(buf0["extensions"])
+          val isFallback =
+            MiniJson.asMap(exts?.get("EXT_meshopt_compression"))?.get("fallback") == true ||
+              MiniJson.asMap(exts?.get("KHR_meshopt_compression"))?.get("fallback") == true
+          !isFallback
+        }
+      val decodedBvs = HashMap<Int, Pair<ByteArray, Int>>()
+
+      fun resolveBufferView(bvIdx: Int): Pair<ByteArray, Int>? {
+        val bv = MiniJson.asMap(bufferViews.getOrNull(bvIdx)) ?: return null
+        decodedBvs[bvIdx]?.let { return it }
+        val declaredStride = optionalExactInt(bv, "byteStride") ?: return null
+        val exts = MiniJson.asMap(bv["extensions"])
+        val mopt =
+          MiniJson.asMap(exts?.get("EXT_meshopt_compression"))
+            ?: MiniJson.asMap(exts?.get("KHR_meshopt_compression"))
+        if (mopt != null) {
+          if (!binBuffer0Valid) return null
+          val bufIdx = optionalExactInt(mopt, "buffer") ?: return null
+          val mOff = optionalExactInt(mopt, "byteOffset") ?: return null
+          val mLen = exactNonNegInt(mopt["byteLength"]) ?: return null
+          val mStride = exactNonNegInt(mopt["byteStride"]) ?: return null
+          val mCount = exactNonNegInt(mopt["count"]) ?: return null
+          val mMode = MiniJson.asString(mopt["mode"]) ?: return null
+          val rawFilter = mopt["filter"]
+          val mFilter =
+            if (rawFilter == null) "NONE" else (MiniJson.asString(rawFilter) ?: return null)
+          if (bufIdx != 0 || mStride <= 0 || mLen > bin.size || mOff > bin.size - mLen) return null
+          val slice = bin.copyOfRange(mOff, mOff + mLen)
+          val decoded =
+            try {
+              MeshoptDecoder.decodeBuffer(slice, mCount, mStride, mMode, mFilter)
+            } catch (_: Throwable) {
+              return null
+            }
+          val entry = decoded to (if (declaredStride > 0) declaredStride else mStride)
+          decodedBvs[bvIdx] = entry
+          return entry
+        }
+        if (!binBuffer0Valid) return null
+        val bufIdx = optionalExactInt(bv, "buffer") ?: return null
+        val off = optionalExactInt(bv, "byteOffset") ?: return null
+        val len = exactNonNegInt(bv["byteLength"]) ?: return null
+        if (bufIdx != 0 || len > bin.size || off > bin.size - len) return null
+        val slice = bin.copyOfRange(off, off + len)
+        val entry = slice to declaredStride
+        decodedBvs[bvIdx] = entry
+        return entry
+      }
+
+      fun readPositions(accIdx: Int): FloatArray? {
+        val acc = MiniJson.asMap(accessors.getOrNull(accIdx)) ?: return null
+        if (acc["sparse"] != null || MiniJson.asString(acc["type"]) != "VEC3") return null
+        val compType = exactNonNegInt(acc["componentType"]) ?: return null
+        val count = exactNonNegInt(acc["count"]) ?: return null
+        if (count <= 0 || count > MAX_VERTICES_PER_MESH) return null
+        val bvIdx = exactNonNegInt(acc["bufferView"]) ?: return null
+        val (data, bvStride) = resolveBufferView(bvIdx) ?: return null
+        val compSize =
+          when (compType) {
+            5120, 5121 -> 1
+            5122, 5123 -> 2
+            5126 -> 4
+            else -> return null
+          }
+        val elemBytes = 3 * compSize
+        val stride = if (bvStride > 0) bvStride else elemBytes
+        if (stride < elemBytes || stride > 4096) return null
+        val accOff = optionalExactInt(acc, "byteOffset") ?: return null
+        val lastEnd = accOff.toLong() + (count - 1).toLong() * stride.toLong() + elemBytes.toLong()
+        if (lastEnd > data.size.toLong()) return null
+        val normalized = acc["normalized"] == true
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(count * 3)
+        for (i in 0 until count) {
+          val baseOff = accOff + i * stride
+          for (c in 0 until 3) {
+            val o = baseOff + c * compSize
+            val valF =
+              when (compType) {
+                5126 -> buf.getFloat(o)
+                5120 -> denormalizeAccessorValue(buf.get(o).toDouble(), 5120, normalized).toFloat()
+                5121 -> denormalizeAccessorValue((buf.get(o).toInt() and 0xFF).toDouble(), 5121, normalized).toFloat()
+                5122 -> denormalizeAccessorValue(buf.getShort(o).toDouble(), 5122, normalized).toFloat()
+                5123 -> denormalizeAccessorValue((buf.getShort(o).toInt() and 0xFFFF).toDouble(), 5123, normalized).toFloat()
+                else -> return null
+              }
+            if (!valF.isFinite()) return null
+            out[i * 3 + c] = valF
+          }
+        }
+        return out
+      }
+
+      fun readIndices(accIdx: Int): IntArray? {
+        val acc = MiniJson.asMap(accessors.getOrNull(accIdx)) ?: return null
+        if (acc["sparse"] != null || MiniJson.asString(acc["type"]) != "SCALAR" || acc["normalized"] == true) {
+          return null
+        }
+        val compType = exactNonNegInt(acc["componentType"]) ?: return null
+        val count = exactNonNegInt(acc["count"]) ?: return null
+        if (count < 3 || count > MAX_TRIANGLES_PER_MESH * 3) return null
+        val bvIdx = exactNonNegInt(acc["bufferView"]) ?: return null
+        val (data, bvStride) = resolveBufferView(bvIdx) ?: return null
+        val compSize =
+          when (compType) {
+            5121 -> 1
+            5123 -> 2
+            5125 -> 4
+            else -> return null
+          }
+        val stride = if (bvStride > 0) bvStride else compSize
+        if (stride < compSize || stride > 4096) return null
+        val accOff = optionalExactInt(acc, "byteOffset") ?: return null
+        val lastEnd = accOff.toLong() + (count - 1).toLong() * stride.toLong() + compSize.toLong()
+        if (lastEnd > data.size.toLong()) return null
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val out = IntArray(count)
+        for (i in 0 until count) {
+          val o = accOff + i * stride
+          out[i] =
+            when (compType) {
+              5121 -> buf.get(o).toInt() and 0xFF
+              5123 -> buf.getShort(o).toInt() and 0xFFFF
+              5125 -> buf.getInt(o)
+              else -> return null
+            }
+        }
+        return out
+      }
+
+      return meshes.map { rawMesh ->
+        val prims = MiniJson.asList(MiniJson.asMap(rawMesh)?.get("primitives"))
+        if (prims.isNullOrEmpty()) return@map null
+        var posBuf = FloatArray(0)
+        var posLen = 0
+        var idxBuf = IntArray(0)
+        var idxLen = 0
+        val posAccBase = HashMap<Int, Int>()
+        val posAccVertCount = HashMap<Int, Int>()
+        var mergedVertCount = 0
+        var totalTris = 0
+        var meshComplete = true
+        var fastResult: Pair<FloatArray, IntArray?>? = null
+
+        for (rawPrim in prims) {
+          val prim = MiniJson.asMap(rawPrim)
+          if (prim == null) {
+            meshComplete = false
+            break
+          }
+          val mode = optionalExactInt(prim, "mode", defaultValue = 4)
+          if (mode == null) {
+            meshComplete = false
+            break
+          }
+          // Skip non-surface primitives (POINTS=0, LINES=1, LINE_LOOP=2, LINE_STRIP=3).
+          if (mode == 0 || mode == 1 || mode == 2 || mode == 3) continue
+          // Any other non-TRIANGLES surface primitive (e.g. TRIANGLE_STRIP/FAN) forces box fallback.
+          if (mode != 4) {
+            meshComplete = false
+            break
+          }
+          val primExts = MiniJson.asMap(prim["extensions"])
+          if (primExts != null && primExts["KHR_draco_mesh_compression"] != null) {
+            meshComplete = false
+            break
+          }
+          val attrs = MiniJson.asMap(prim["attributes"])
+          val posAcc = attrs?.let { exactNonNegInt(it["POSITION"]) }
+          if (posAcc == null) {
+            meshComplete = false
+            break
+          }
+          val rawIdx = prim["indices"]
+          val idxAcc: Int?
+          if (rawIdx == null) {
+            idxAcc = null
+          } else {
+            val parsedIdx = exactNonNegInt(rawIdx)
+            if (parsedIdx == null) {
+              meshComplete = false
+              break
+            }
+            idxAcc = parsedIdx
+          }
+
+          val existingBase = posAccBase[posAcc]
+          val decodedPos: FloatArray?
+          val baseVert: Int
+          val vertCount: Int
+          if (existingBase != null) {
+            decodedPos = null
+            baseVert = existingBase
+            vertCount = posAccVertCount[posAcc] ?: 0
+          } else {
+            val positions = readPositions(posAcc)
+            if (positions == null) {
+              meshComplete = false
+              break
+            }
+            val vc = positions.size / 3
+            if (vc < 3 || vc > MAX_VERTICES_PER_MESH - mergedVertCount) {
+              meshComplete = false
+              break
+            }
+            decodedPos = positions
+            baseVert = mergedVertCount
+            vertCount = vc
+          }
+
+          if (idxAcc != null) {
+            val indices = readIndices(idxAcc)
+            if (indices == null) {
+              meshComplete = false
+              break
+            }
+            val triCount = indices.size / 3
+            if (triCount <= 0 || triCount > MAX_TRIANGLES_PER_MESH - totalTris) {
+              meshComplete = false
+              break
+            }
+            val usedIdxCount = triCount * 3
+            var indicesValid = true
+            for (k in 0 until usedIdxCount) {
+              if (indices[k] !in 0 until vertCount) {
+                indicesValid = false
+                break
+              }
+            }
+            if (!indicesValid) {
+              meshComplete = false
+              break
+            }
+            if (prims.size == 1 && decodedPos != null) {
+              val trimmedIdx = if (indices.size == usedIdxCount) indices else indices.copyOf(usedIdxCount)
+              fastResult = decodedPos to trimmedIdx
+              mergedVertCount += vertCount
+              posAccBase[posAcc] = baseVert
+              posAccVertCount[posAcc] = vertCount
+              totalTris += triCount
+            } else {
+              if (decodedPos != null) {
+                posBuf = growFloatArray(posBuf, posLen + decodedPos.size)
+                System.arraycopy(decodedPos, 0, posBuf, posLen, decodedPos.size)
+                posLen += decodedPos.size
+                mergedVertCount += vertCount
+                posAccBase[posAcc] = baseVert
+                posAccVertCount[posAcc] = vertCount
+              }
+              idxBuf = growIntArray(idxBuf, idxLen + usedIdxCount)
+              for (k in 0 until usedIdxCount) {
+                idxBuf[idxLen + k] = baseVert + indices[k]
+              }
+              idxLen += usedIdxCount
+              totalTris += triCount
+            }
+          } else {
+            val triCount = vertCount / 3
+            if (triCount <= 0 || triCount > MAX_TRIANGLES_PER_MESH - totalTris) {
+              meshComplete = false
+              break
+            }
+            if (prims.size == 1 && decodedPos != null) {
+              val usedFloats = triCount * 9
+              val trimmedPos = if (decodedPos.size == usedFloats) decodedPos else decodedPos.copyOf(usedFloats)
+              fastResult = trimmedPos to null
+              mergedVertCount += vertCount
+              posAccBase[posAcc] = baseVert
+              posAccVertCount[posAcc] = vertCount
+              totalTris += triCount
+            } else {
+              if (decodedPos != null) {
+                posBuf = growFloatArray(posBuf, posLen + decodedPos.size)
+                System.arraycopy(decodedPos, 0, posBuf, posLen, decodedPos.size)
+                posLen += decodedPos.size
+                mergedVertCount += vertCount
+                posAccBase[posAcc] = baseVert
+                posAccVertCount[posAcc] = vertCount
+              }
+              val usedIdxCount = triCount * 3
+              idxBuf = growIntArray(idxBuf, idxLen + usedIdxCount)
+              for (k in 0 until usedIdxCount) {
+                idxBuf[idxLen + k] = baseVert + k
+              }
+              idxLen += usedIdxCount
+              totalTris += triCount
+            }
+          }
+        }
+        if (!meshComplete || totalTris <= 0) {
+          null
+        } else if (fastResult != null) {
+          fastResult
+        } else {
+          val posArr = if (posLen == posBuf.size) posBuf else posBuf.copyOf(posLen)
+          val idxArr =
+            if (idxLen == 0) {
+              null
+            } else if (idxLen == idxBuf.size) {
+              idxBuf
+            } else {
+              idxBuf.copyOf(idxLen)
+            }
+          posArr to idxArr
+        }
+      }
+    }
 
     private fun parseSceneBloom(raw: Any?): XRBloomTrait? {
       if (raw == null || raw == false) return null

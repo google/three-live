@@ -166,6 +166,7 @@ const OBSERVED_ATTRS = [
   'jump-speed',
   'gravity',
   'collision',
+  'collision-max-mesh-tris',
   'interact-distance',
   'auto-open-doors',
   'bookmarks-ui',
@@ -3988,7 +3989,14 @@ export class WalkthroughController {
         if (poseDirty) this.applyPoseToViewer(this.host.viewer);
         if (
           poseDirty ||
-          ['gravity', 'interact-distance', 'auto-open-doors', 'auto-crouch', 'collision'].some(has)
+          [
+            'gravity',
+            'interact-distance',
+            'auto-open-doors',
+            'auto-crouch',
+            'collision',
+            'collision-max-mesh-tris',
+          ].some(has)
         ) {
           this.wakeViewer(undefined, true);
         }

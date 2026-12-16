@@ -444,9 +444,13 @@ object XRLiveSceneCoreHelper {
 
   private const val GLB_MAGIC = 0x46546C67 // "glTF"
   private const val CHUNK_TYPE_JSON = 0x4E4F534A // "JSON"
+  private const val CHUNK_TYPE_BIN = 0x004E4942 // "BIN\0"
 
   /** Largest accepted GLB JSON chunk (checked before allocating). */
   const val MAX_JSON_CHUNK_BYTES = 32 * 1024 * 1024
+
+  /** Largest accepted GLB binary (`BIN`) chunk (checked before allocating). */
+  const val MAX_BIN_CHUNK_BYTES = 256 * 1024 * 1024
 
   /** Hard cap on particles per emitter (mirrors `MAX_PARTICLES_PER_EMITTER`). */
   const val MAX_PARTICLES_PER_EMITTER = 2000
@@ -488,6 +492,32 @@ object XRLiveSceneCoreHelper {
     val bytes = ByteArray(chunkLen)
     buf.get(bytes)
     return String(bytes, StandardCharsets.UTF_8).trim()
+  }
+
+  /** Extracts the raw binary (`BIN`) chunk bytes from a binary glTF 2.0 (`.glb`) [ByteBuffer]. */
+  @JvmStatic
+  fun extractGlbBinaryChunk(glb: ByteBuffer): ByteArray? {
+    val buf = glb.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+    buf.rewind()
+    if (buf.remaining() < 20) return null
+    val magic = buf.int
+    val version = buf.int
+    val totalLen = buf.int
+    if (magic != GLB_MAGIC || version != 2 || totalLen < 20) return null
+
+    while (buf.remaining() >= 8) {
+      val chunkLen = buf.int
+      val chunkType = buf.int
+      if (chunkLen < 0 || chunkLen > buf.remaining()) return null
+      if (chunkType == CHUNK_TYPE_BIN) {
+        if (chunkLen == 0 || chunkLen > MAX_BIN_CHUNK_BYTES) return null
+        val bytes = ByteArray(chunkLen)
+        buf.get(bytes)
+        return bytes
+      }
+      buf.position(buf.position() + chunkLen)
+    }
+    return null
   }
 
   /**

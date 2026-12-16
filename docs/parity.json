@@ -6558,6 +6558,28 @@
           "notes": "DeferredProceduralRecipe parses & validates all 24 presets on MaterialTextureSlots / XRLiveRuntimeSession.deferredProceduralRecipes(); materializeDeferredProceduralTextures(synthesizer) deduplicates by memoKey (128-recipe & 128 MiB RGBA caps), pre-checks missing slots, restores pre-fallback PBR factors, and shares the packed ORM occlusion slot. ThreeLiveKernels.unpackMaterialPresetBuffer decodes C-ABI v1 three_live_kernel_material_preset payloads (512 px C-ABI kernel cap and default shiplap buttJoints/boardAspect; non-default shiplap requires an extended synthesizer; hosts invoke the C-ABI kernel via tableAddress()/JNI). Host Filament renderer layer handles GPU Texture upload and normalScale/aoStrength scalar binding."
         }
       }
+    },
+    {
+      "id": "attr:collision-max-mesh-tris",
+      "category": "attribute",
+      "name": "<three-live collision-max-mesh-tris> (three-live-walkthrough plugin)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_sah_bvh_test.ts",
+          "notes": "Observed in three-live/walkthrough OBSERVED_ATTRS; overrides the default exact-triangle SAH BVH cap (10,000 tris for untagged props, 250,000 tris for merged Batch_* meshes; <= 0 disables cap)."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/WalkthroughControllerTests.swift",
+          "notes": "WalkthroughConfig.collisionMaxMeshTris, WalkthroughController.applyAttributes([\"collision-max-mesh-tris\": ...]), and WalkthroughController.addColliders(from:) SAH BVH wiring via XRLiveRuntimeSession.collisionBvh(forNode:)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt",
+          "notes": "WalkthroughConfig.collisionMaxMeshTris, WalkthroughController.applyAttributes(mapOf(\"collision-max-mesh-tris\" to ...)), and WalkthroughController.addCollidersFromSceneIndex SAH BVH wiring via GltfSceneIndex.collisionBvhForNode."
+        }
+      }
     }
   ],
   "exceptions": {

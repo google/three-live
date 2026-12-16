@@ -3413,7 +3413,7 @@ mod tests {
                         }
                     },
                     {"mesh": 0, "translation": [2.0, 0.0, 1.0]},
-                    {"mesh": 0, "translation": [12.0, 3.0, -5.0]},
+                    {"mesh": 0, "translation": [5.0, 1.5, 2.5]},
                     {
                         "name": "BlockedGroup",
                         "children": [4, 5],
@@ -3425,7 +3425,7 @@ mod tests {
                         }
                     },
                     {"mesh": 0, "translation": [-8.0, 0.0, 4.0]},
-                    {"mesh": 0, "translation": [-2.0, 2.0, 9.0]}
+                    {"mesh": 0, "translation": [-5.0, 1.0, 6.0]}
                 ],
                 "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
                 "accessors": [

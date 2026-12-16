@@ -845,7 +845,14 @@ public final class XRLiveRuntimeSession {
   private var physicsFountainTimer: Float = 0.0
   private var physicsFountainIndex: Int = 0
   private var physicsSettledTime: Float = 0.0
+  private struct DecodedMeshTriangles {
+    let positions: [Float]
+    let indices: [UInt32]?
+  }
+
   private var meshLocalBounds: [(min: SIMD3<Float>, max: SIMD3<Float>)?] = []
+  private var meshTriangleData: [Int: DecodedMeshTriangles] = [:]
+  private var meshCollisionBvhCache: [Int: PlanarMirrorOcclusionBvh] = [:]
   private var grabbed = Set<Int>()
 
   // MARK: Initialization
@@ -889,6 +896,9 @@ public final class XRLiveRuntimeSession {
   public convenience init?(glbData: Data) {
     guard let root = XRLiveGLB.jsonRoot(fromGLB: glbData) else { return nil }
     self.init(gltf: root)
+    if let bin = XRLiveGLB.binaryChunk(fromGLB: glbData) {
+      self.loadMeshTriangles(root: root, bin: bin)
+    }
     // Only drop superseded fallback clips when this session actually runs an onTick graph.
     if let player = KhrAnimationPointerPlayer.fromGLB(
       glbData, skipSuperseded: self.hasOnTickInteractivity)
@@ -2833,6 +2843,396 @@ public final class XRLiveRuntimeSession {
       mesh < meshLocalBounds.count
     else { return nil }
     return meshLocalBounds[mesh]
+  }
+
+  /// The glTF mesh index referenced by node `index`, or `nil` when absent.
+  public func meshIndex(forNode index: Int) -> Int? {
+    guard index >= 0, index < nodes.count else { return nil }
+    return nodes[index].mesh
+  }
+
+  /// Decoded local-space triangle positions (and optional index buffer) for node `index`'s glTF
+  /// mesh when loaded from a `.glb`, or `nil` when unavailable (e.g. JSON-only sessions).
+  public func meshTriangles(forNode index: Int) -> (positions: [Float], indices: [UInt32]?)? {
+    guard let mesh = meshIndex(forNode: index), let tri = meshTriangleData[mesh] else { return nil }
+    return (positions: tri.positions, indices: tri.indices)
+  }
+
+  /// Lazily builds and caches a local-space 8-bin SAH BVH (`PlanarMirrorOcclusionBvh`) per glTF
+  /// mesh index for exact walkthrough triangle collision (`addColliders(from:)`).
+  public func collisionBvh(forNode index: Int) -> PlanarMirrorOcclusionBvh? {
+    guard let mesh = meshIndex(forNode: index) else { return nil }
+    if let cached = meshCollisionBvhCache[mesh] {
+      return cached
+    }
+    guard let tri = meshTriangleData[mesh] else { return nil }
+    let bvh = PlanarMirrorOcclusionBvh(positions: tri.positions, indices: tri.indices)
+    guard bvh.triCount > 0 else { return nil }
+    meshCollisionBvhCache[mesh] = bvh
+    return bvh
+  }
+
+  private func loadMeshTriangles(root: [String: Any], bin: Data) {
+    let rawMeshes = Array((XRJSON.array(root["meshes"]) ?? []).prefix(Self.maxSceneElements))
+    let rawAccessors = Array((XRJSON.array(root["accessors"]) ?? []).prefix(Self.maxSceneElements))
+    let rawBufferViews = Array((XRJSON.array(root["bufferViews"]) ?? []).prefix(Self.maxSceneElements))
+    guard !rawMeshes.isEmpty, !rawAccessors.isEmpty, !rawBufferViews.isEmpty else { return }
+
+    let rawBuffers = XRJSON.array(root["buffers"]) ?? []
+    let binBuffer0Valid: Bool = {
+      guard let first = rawBuffers.first, let buf0 = XRJSON.object(first) else { return false }
+      if let uri = buf0["uri"], !(uri is NSNull) { return false }
+      if let exts = XRJSON.object(buf0["extensions"]) {
+        if XRJSON.bool(XRJSON.object(exts["EXT_meshopt_compression"])?["fallback"]) == true
+          || XRJSON.bool(XRJSON.object(exts["KHR_meshopt_compression"])?["fallback"]) == true
+        {
+          return false
+        }
+      }
+      return true
+    }()
+
+    let maxTrianglesPerMesh = 500_000
+    let maxVerticesPerMesh = maxTrianglesPerMesh * 3
+    var decodedBvs: [Int: (data: Data, stride: Int)] = [:]
+
+    func exactNonNegInt(_ raw: Any?) -> Int? {
+      guard let num = XRJSON.number(raw), let v = Int(exactly: num), v >= 0 else { return nil }
+      return v
+    }
+
+    func optionalExactInt(_ dict: [String: Any], _ key: String, defaultValue: Int = 0) -> Int? {
+      guard let raw = dict[key], !(raw is NSNull) else { return defaultValue }
+      return exactNonNegInt(raw)
+    }
+
+    func resolveBufferView(_ bvIdx: Int) -> (data: Data, stride: Int)? {
+      guard bvIdx >= 0, bvIdx < rawBufferViews.count,
+        let bv = XRJSON.object(rawBufferViews[bvIdx])
+      else { return nil }
+      if let cached = decodedBvs[bvIdx] {
+        return cached
+      }
+      guard let declaredStride = optionalExactInt(bv, "byteStride") else { return nil }
+      if let exts = XRJSON.object(bv["extensions"]),
+        let mopt = XRJSON.object(exts["EXT_meshopt_compression"])
+          ?? XRJSON.object(exts["KHR_meshopt_compression"])
+      {
+        guard binBuffer0Valid,
+          let bufIdx = optionalExactInt(mopt, "buffer"), bufIdx == 0,
+          let mOff = optionalExactInt(mopt, "byteOffset"),
+          let mLen = exactNonNegInt(mopt["byteLength"]),
+          let mStride = exactNonNegInt(mopt["byteStride"]), mStride > 0,
+          let mCount = exactNonNegInt(mopt["count"]),
+          let mMode = XRJSON.string(mopt["mode"]),
+          mLen <= bin.count, mOff <= bin.count - mLen
+        else { return nil }
+        let rawFilter = mopt["filter"]
+        let mFilter: String
+        if rawFilter == nil || rawFilter is NSNull {
+          mFilter = "NONE"
+        } else if let s = XRJSON.string(rawFilter) {
+          mFilter = s
+        } else {
+          return nil
+        }
+        let start = bin.startIndex + mOff
+        let slice = bin.subdata(in: start..<(start + mLen))
+        let decodedOpt = try? MeshoptDecoder.decodeBuffer(
+          slice, count: mCount, byteStride: mStride, mode: mMode, filter: mFilter
+        )
+        guard let decoded = decodedOpt else { return nil }
+        let entry = (data: decoded, stride: declaredStride > 0 ? declaredStride : mStride)
+        decodedBvs[bvIdx] = entry
+        return entry
+      }
+      guard binBuffer0Valid,
+        let bufIdx = optionalExactInt(bv, "buffer"), bufIdx == 0,
+        let off = optionalExactInt(bv, "byteOffset"),
+        let len = exactNonNegInt(bv["byteLength"]),
+        len <= bin.count, off <= bin.count - len
+      else { return nil }
+      let start = bin.startIndex + off
+      let slice = bin.subdata(in: start..<(start + len))
+      let entry = (data: slice, stride: declaredStride)
+      decodedBvs[bvIdx] = entry
+      return entry
+    }
+
+    func readU16LE(_ data: Data, at offset: Int) -> UInt16 {
+      let s = data.startIndex + offset
+      return UInt16(data[s]) | (UInt16(data[s + 1]) << 8)
+    }
+
+    func readU32LE(_ data: Data, at offset: Int) -> UInt32 {
+      let s = data.startIndex + offset
+      let b0 = UInt32(data[s])
+      let b1 = UInt32(data[s + 1]) << 8
+      let b2 = UInt32(data[s + 2]) << 16
+      let b3 = UInt32(data[s + 3]) << 24
+      return b0 | b1 | b2 | b3
+    }
+
+    func readPositions(_ accIdx: Int) -> [Float]? {
+      guard accIdx >= 0, accIdx < rawAccessors.count,
+        let acc = XRJSON.object(rawAccessors[accIdx]),
+        acc["sparse"] == nil || acc["sparse"] is NSNull,
+        XRJSON.string(acc["type"]) == "VEC3",
+        let compType = exactNonNegInt(acc["componentType"]),
+        let count = exactNonNegInt(acc["count"]),
+        count > 0, count <= maxVerticesPerMesh,
+        let bvIdx = exactNonNegInt(acc["bufferView"]),
+        let resolved = resolveBufferView(bvIdx)
+      else { return nil }
+      let compSize: Int
+      switch compType {
+      case 5120, 5121: compSize = 1
+      case 5122, 5123: compSize = 2
+      case 5126: compSize = 4
+      default: return nil
+      }
+      let elemBytes = 3 * compSize
+      let stride = resolved.stride > 0 ? resolved.stride : elemBytes
+      guard stride >= elemBytes, stride <= 4096,
+        let accOff = optionalExactInt(acc, "byteOffset"),
+        accOff <= resolved.data.count
+      else { return nil }
+      let span = Int64(count - 1) * Int64(stride) + Int64(elemBytes)
+      guard span <= Int64(resolved.data.count - accOff) else { return nil }
+      let normalized = XRJSON.bool(acc["normalized"]) == true
+      let data = resolved.data
+      var out = [Float]()
+      out.reserveCapacity(count * 3)
+      for i in 0..<count {
+        let baseOff = accOff + i * stride
+        for c in 0..<3 {
+          let o = baseOff + c * compSize
+          let val: Float
+          switch compType {
+          case 5126:
+            val = Float(bitPattern: readU32LE(data, at: o))
+          case 5120:
+            let raw = Double(Int8(bitPattern: data[data.startIndex + o]))
+            val = Float(Self.denormalizeAccessorValue(raw, componentType: 5120, normalized: normalized))
+          case 5121:
+            let raw = Double(data[data.startIndex + o])
+            val = Float(Self.denormalizeAccessorValue(raw, componentType: 5121, normalized: normalized))
+          case 5122:
+            let raw = Double(Int16(bitPattern: readU16LE(data, at: o)))
+            val = Float(Self.denormalizeAccessorValue(raw, componentType: 5122, normalized: normalized))
+          case 5123:
+            let raw = Double(readU16LE(data, at: o))
+            val = Float(Self.denormalizeAccessorValue(raw, componentType: 5123, normalized: normalized))
+          default:
+            return nil
+          }
+          guard val.isFinite else { return nil }
+          out.append(val)
+        }
+      }
+      return out
+    }
+
+    func readIndices(_ accIdx: Int) -> [UInt32]? {
+      guard accIdx >= 0, accIdx < rawAccessors.count,
+        let acc = XRJSON.object(rawAccessors[accIdx]),
+        acc["sparse"] == nil || acc["sparse"] is NSNull,
+        XRJSON.string(acc["type"]) == "SCALAR",
+        XRJSON.bool(acc["normalized"]) != true,
+        let compType = exactNonNegInt(acc["componentType"]),
+        let count = exactNonNegInt(acc["count"]),
+        count >= 3, count <= maxTrianglesPerMesh * 3,
+        let bvIdx = exactNonNegInt(acc["bufferView"]),
+        let resolved = resolveBufferView(bvIdx)
+      else { return nil }
+      let compSize: Int
+      switch compType {
+      case 5121: compSize = 1
+      case 5123: compSize = 2
+      case 5125: compSize = 4
+      default: return nil
+      }
+      let stride = resolved.stride > 0 ? resolved.stride : compSize
+      guard stride >= compSize, stride <= 4096,
+        let accOff = optionalExactInt(acc, "byteOffset"),
+        accOff <= resolved.data.count
+      else { return nil }
+      let span = Int64(count - 1) * Int64(stride) + Int64(compSize)
+      guard span <= Int64(resolved.data.count - accOff) else { return nil }
+      let data = resolved.data
+      var out = [UInt32]()
+      out.reserveCapacity(count)
+      for i in 0..<count {
+        let o = accOff + i * stride
+        switch compType {
+        case 5121:
+          out.append(UInt32(data[data.startIndex + o]))
+        case 5123:
+          out.append(UInt32(readU16LE(data, at: o)))
+        case 5125:
+          out.append(readU32LE(data, at: o))
+        default:
+          return nil
+        }
+      }
+      return out
+    }
+
+    for (meshIdx, rawMesh) in rawMeshes.enumerated() {
+      guard let meshObj = XRJSON.object(rawMesh),
+        let prims = XRJSON.array(meshObj["primitives"]), !prims.isEmpty
+      else { continue }
+      var mergedPos: [Float] = []
+      var mergedIdx: [UInt32] = []
+      var posAccToRange: [Int: (baseVert: Int, vertCount: Int)] = [:]
+      var mergedVertCount = 0
+      var totalTris = 0
+      var meshComplete = true
+      var singleNonIndexedPos: [Float]? = nil
+
+      for rawPrim in prims {
+        guard let prim = XRJSON.object(rawPrim),
+          let mode = optionalExactInt(prim, "mode", defaultValue: 4)
+        else {
+          meshComplete = false
+          break
+        }
+        // Skip non-surface primitives (POINTS=0, LINES=1, LINE_LOOP=2, LINE_STRIP=3).
+        if mode == 0 || mode == 1 || mode == 2 || mode == 3 {
+          continue
+        }
+        // Any other non-TRIANGLES surface primitive (e.g. TRIANGLE_STRIP/FAN) forces box fallback.
+        guard mode == 4 else {
+          meshComplete = false
+          break
+        }
+        if let primExts = XRJSON.object(prim["extensions"]),
+          let draco = primExts["KHR_draco_mesh_compression"], !(draco is NSNull)
+        {
+          meshComplete = false
+          break
+        }
+        guard let attrs = XRJSON.object(prim["attributes"]),
+          let posAcc = exactNonNegInt(attrs["POSITION"])
+        else {
+          meshComplete = false
+          break
+        }
+        let rawIdx = prim["indices"]
+        let idxAcc: Int?
+        if rawIdx == nil || rawIdx is NSNull {
+          idxAcc = nil
+        } else if let parsedIdx = exactNonNegInt(rawIdx) {
+          idxAcc = parsedIdx
+        } else {
+          meshComplete = false
+          break
+        }
+
+        let decodedPos: [Float]?
+        let baseVert: Int
+        let vertCount: Int
+        if let existing = posAccToRange[posAcc] {
+          decodedPos = nil
+          baseVert = existing.baseVert
+          vertCount = existing.vertCount
+        } else {
+          guard let positions = readPositions(posAcc) else {
+            meshComplete = false
+            break
+          }
+          let vc = positions.count / 3
+          guard vc >= 3, vc <= maxVerticesPerMesh - mergedVertCount else {
+            meshComplete = false
+            break
+          }
+          decodedPos = positions
+          baseVert = mergedVertCount
+          vertCount = vc
+        }
+
+        if let idxAcc = idxAcc {
+          guard let indices = readIndices(idxAcc) else {
+            meshComplete = false
+            break
+          }
+          let triCount = indices.count / 3
+          guard triCount > 0, triCount <= maxTrianglesPerMesh - totalTris else {
+            meshComplete = false
+            break
+          }
+          var indicesValid = true
+          for k in 0..<(triCount * 3) {
+            if UInt64(indices[k]) >= UInt64(vertCount) {
+              indicesValid = false
+              break
+            }
+          }
+          guard indicesValid else {
+            meshComplete = false
+            break
+          }
+          if let positions = decodedPos {
+            if mergedPos.isEmpty {
+              mergedPos = positions
+            } else {
+              mergedPos.append(contentsOf: positions)
+            }
+            mergedVertCount += vertCount
+            posAccToRange[posAcc] = (baseVert: baseVert, vertCount: vertCount)
+          }
+          if baseVert == 0 && mergedIdx.isEmpty && indices.count == triCount * 3 {
+            mergedIdx = indices
+          } else {
+            let baseU32 = UInt32(baseVert)
+            mergedIdx.reserveCapacity(mergedIdx.count + triCount * 3)
+            for k in 0..<(triCount * 3) {
+              mergedIdx.append(baseU32 + indices[k])
+            }
+          }
+          totalTris += triCount
+        } else {
+          let triCount = vertCount / 3
+          guard triCount > 0, triCount <= maxTrianglesPerMesh - totalTris else {
+            meshComplete = false
+            break
+          }
+          if prims.count == 1, let positions = decodedPos {
+            singleNonIndexedPos =
+              (positions.count == triCount * 9) ? positions : Array(positions.prefix(triCount * 9))
+            mergedVertCount += vertCount
+            posAccToRange[posAcc] = (baseVert: baseVert, vertCount: vertCount)
+            totalTris += triCount
+          } else {
+            if let positions = decodedPos {
+              if mergedPos.isEmpty {
+                mergedPos = positions
+              } else {
+                mergedPos.append(contentsOf: positions)
+              }
+              mergedVertCount += vertCount
+              posAccToRange[posAcc] = (baseVert: baseVert, vertCount: vertCount)
+            }
+            let baseU32 = UInt32(baseVert)
+            mergedIdx.reserveCapacity(mergedIdx.count + triCount * 3)
+            for k in 0..<(triCount * 3) {
+              mergedIdx.append(baseU32 + UInt32(k))
+            }
+            totalTris += triCount
+          }
+        }
+      }
+      if meshComplete && totalTris > 0 {
+        if let fastPos = singleNonIndexedPos {
+          meshTriangleData[meshIdx] = DecodedMeshTriangles(positions: fastPos, indices: nil)
+        } else {
+          meshTriangleData[meshIdx] = DecodedMeshTriangles(
+            positions: mergedPos,
+            indices: mergedIdx.isEmpty ? nil : mergedIdx
+          )
+        }
+      }
+    }
   }
 
   /// Returns `true` when node `index` or any of its ancestors sets `boundsIgnore: true`.
