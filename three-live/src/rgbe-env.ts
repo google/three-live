@@ -29,6 +29,50 @@ import {
   LinearSRGBColorSpace,
   RGBAFormat,
 } from 'three';
+import {getSharedRegistry} from './plugin';
+import {
+  BoundedLruCache,
+  DEFAULT_ENV_CACHE_BYTES,
+  DEFAULT_ENV_CACHE_SIZE,
+  isLargeDataUri,
+  isNoStoreResponse,
+  resolveCacheKey,
+} from './resource-lru-cache';
+
+interface DecodedHdrPayload {
+  d: Uint16Array;
+  w: number;
+  h: number;
+  ns?: boolean;
+}
+interface EnvPayloadStore {
+  cache: BoundedLruCache<DecodedHdrPayload>;
+  inFlight: Map<string, Promise<DecodedHdrPayload | null>>;
+}
+
+function getEnvPayloadStore(): EnvPayloadStore {
+  const reg = getSharedRegistry();
+  let st = reg.envPayloadCache as EnvPayloadStore | undefined;
+  if (!st) {
+    st = {
+      cache: new BoundedLruCache<DecodedHdrPayload>(DEFAULT_ENV_CACHE_SIZE, DEFAULT_ENV_CACHE_BYTES),
+      inFlight: new Map(),
+    };
+    reg.envPayloadCache = st;
+  }
+  return st;
+}
+
+/** Clears the shared decoded HDR/UltraHDR payload cache and all active viewers' GPU env caches. */
+export function clearEnvironmentPayloadCache(): void {
+  const reg = getSharedRegistry();
+  const st = reg.envPayloadCache as EnvPayloadStore | undefined;
+  if (st) {
+    st.cache.clear();
+    st.inFlight.clear();
+  }
+  reg.envCacheClearers?.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
+}
 
 const HALF_ONE = 0x3c00;
 const HALF_MAX = 0x7bff;
@@ -278,7 +322,12 @@ export function parseRGBEBuffer(buffer: ArrayBuffer): DataTexture {
   return makeHdrDataTexture(halfData, width, height);
 }
 
-function makeHdrDataTexture(halfData: Uint16Array, width: number, height: number): DataTexture {
+function makeHdrDataTexture(
+  halfData: Uint16Array,
+  width: number,
+  height: number,
+  noStore = false,
+): DataTexture {
   const tex = new DataTexture(halfData, width, height, RGBAFormat, HalfFloatType);
   tex.mapping = EquirectangularReflectionMapping;
   tex.colorSpace = LinearSRGBColorSpace;
@@ -286,6 +335,7 @@ function makeHdrDataTexture(halfData: Uint16Array, width: number, height: number
   tex.magFilter = LinearFilter;
   tex.generateMipmaps = false;
   tex.flipY = true;
+  if (noStore) tex.userData.noStore = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -646,25 +696,72 @@ async function loadEnvTexture(src: string, withCreds: boolean, ultraHdr: boolean
   const s = src.trim(), low = s.toLowerCase();
   const isHdr = isHdrUrl(s);
   const isBlob = low.startsWith('blob:');
-  let buf: ArrayBuffer | null = null;
-  if (low.startsWith('data:')) {
-    buf = decodeDataUriToBuffer(s);
-  } else if (isBlob || isHdr || (ultraHdr && isJpegUrl(s) && typeof createImageBitmap === 'function')) {
-    if (typeof fetch !== 'function') return null;
-    try {
-      const res = withCreds ? await fetch(s, {credentials: 'include'}) : await fetch(s);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      buf = await res.arrayBuffer();
-    } catch (e) {
-      if (isHdr || isBlob) throw new Error(`Failed to fetch environment "${s}": ${e instanceof Error ? e.message : e}`);
-      // Fall back to TextureLoader (<img>) for ordinary LDR JPEGs under CSP/file://.
-      return null;
+  const isData = low.startsWith('data:');
+  const canFetch = isBlob || isHdr || (ultraHdr && isJpegUrl(s) && typeof createImageBitmap === 'function');
+  if (!isData && !canFetch) return null;
+  if (!isData && typeof fetch !== 'function') return null;
+
+  const cacheable = !isLargeDataUri(s);
+  const store = getEnvPayloadStore();
+  const key = cacheable
+    ? `${resolveCacheKey(s, withCreds ? 'include' : 'same-origin')}\0${ultraHdr ? 1 : 0}`
+    : '';
+  if (cacheable) {
+    const cached = store.cache.get(key);
+    if (cached) return makeHdrDataTexture(cached.d, cached.w, cached.h);
+  }
+
+  let pending = cacheable ? store.inFlight.get(key) : undefined;
+  if (!pending) {
+    const gen = store.cache.generation;
+    let settled = false;
+    let tracked: Promise<DecodedHdrPayload | null> | undefined;
+    const dropPending = () => {
+      if (cacheable && tracked && store.inFlight.get(key) === tracked) store.inFlight.delete(key);
+    };
+    pending = (async (): Promise<DecodedHdrPayload | null> => {
+      try {
+        let buf: ArrayBuffer | null = null;
+        let noStore = false;
+        if (isData) {
+          buf = decodeDataUriToBuffer(s);
+        } else {
+          try {
+            const res = withCreds ? await fetch(s, {credentials: 'include'}) : await fetch(s);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            noStore = isNoStoreResponse(res);
+            if (noStore) dropPending();
+            buf = await res.arrayBuffer();
+          } catch (e) {
+            if (isHdr || isBlob) throw new Error(`Failed to fetch environment "${s}": ${e instanceof Error ? e.message : e}`);
+            // Fall back to TextureLoader (<img>) for ordinary LDR JPEGs under CSP/file://.
+            return null;
+          }
+        }
+        if (!buf) return null;
+        let tex: DataTexture | null = null;
+        if (isHdr || isRGBEBuffer(buf)) tex = parseRGBEBuffer(buf);
+        else if (ultraHdr && isJpegBuffer(buf)) tex = await decodeUltraHDRBuffer(buf).catch(() => null);
+        if (!tex) return null;
+        const img = tex.image as {data: Uint16Array; width: number; height: number};
+        const payload: DecodedHdrPayload = {d: img.data, w: img.width, h: img.height, ...(noStore ? {ns: true} : {})};
+        if (cacheable && !noStore && store.cache.generation === gen) {
+          store.cache.set(key, payload, payload.d.byteLength);
+        }
+        return payload;
+      } finally {
+        settled = true;
+        dropPending();
+      }
+    })();
+    tracked = pending;
+    if (cacheable && !settled) {
+      store.inFlight.set(key, tracked);
+      tracked.catch(() => {});
     }
   }
-  if (!buf) return null;
-  if (isHdr || isRGBEBuffer(buf)) return parseRGBEBuffer(buf);
-  // Return null for non-UltraHDR JPEGs so TextureLoader handles LDR upright across WebGL2 & WebGPU.
-  return ultraHdr && isJpegBuffer(buf) ? decodeUltraHDRBuffer(buf).catch(() => null) : null;
+  const payload = await pending;
+  return payload ? makeHdrDataTexture(payload.d, payload.w, payload.h, Boolean(payload.ns)) : null;
 }
 
 /**

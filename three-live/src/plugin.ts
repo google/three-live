@@ -418,6 +418,12 @@ export interface SharedThreeLiveRegistry {
   minimumRenderScale?: number;
   /** `<model-viewer>` `modelCacheSize`. */
   modelCacheSize?: number;
+  /** Shared page-wide bounded LRU model byte cache (`resource-lru-cache.ts`). */
+  modelByteCache?: unknown;
+  /** Shared page-wide bounded LRU decoded HDR/UltraHDR environment payload cache (`rgbe-env.ts`). */
+  envPayloadCache?: unknown;
+  /** Callbacks clearing per-renderer GPU PMREM/skybox caches on live viewers. */
+  envCacheClearers?: Set<() => void>;
   /** `<model-viewer>` `mapURLs()` callback applied to model resource URLs. */
   mapURL?: ((url: string) => string) | null;
   /**

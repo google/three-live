@@ -59,6 +59,7 @@ pub mod planar_mirror;
 pub mod reference;
 #[cfg(feature = "boa")]
 pub mod render;
+pub mod resource_cache;
 #[cfg(feature = "boa")]
 pub mod scene;
 #[cfg(feature = "boa")]

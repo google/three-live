@@ -263,6 +263,13 @@ import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {
+  BoundedLruCache,
+  DEFAULT_ENV_CACHE_BYTES,
+  DEFAULT_ENV_CACHE_SIZE,
+  isLargeDataUri,
+  resolveCacheKey,
+} from './resource-lru-cache';
+import {
   srgbImageToLinearHalfTexture,
   tryLoadEnvironmentTexture,
 } from './rgbe-env';
@@ -1167,6 +1174,17 @@ export class ThreeJsView implements WebSceneRenderer {
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
   private hasCustomEnv = false;
   private customSkyboxTexture: THREE.Texture | null = null;
+  private customSkyboxKey: string | null = null;
+  private envPmremCache = new BoundedLruCache<THREE.WebGLRenderTarget>(
+    DEFAULT_ENV_CACHE_SIZE,
+    DEFAULT_ENV_CACHE_SIZE,
+    (rt) => { if (rt !== this.customEnvTarget) rt.dispose(); },
+  );
+  private skyboxTexCache = new BoundedLruCache<THREE.Texture>(
+    DEFAULT_ENV_CACHE_SIZE,
+    DEFAULT_ENV_CACHE_BYTES,
+    (tx) => { if (tx !== this.customSkyboxTexture && tx !== this.scene?.environment) tx.dispose(); },
+  );
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
   private backdropLoadSeq = 0;
@@ -1206,6 +1224,7 @@ export class ThreeJsView implements WebSceneRenderer {
   // tslint:disable-next-line:no-any
   private lightingBridge: any = null;
   private viewerWaker: (() => void) | null = null;
+  private envCacheClearer: (() => void) | null = null;
   private hasSceneLights = false;
   private timeOfDay: number | null = null;
   private timeOfDayRaw: string | number | null = null;
@@ -1857,6 +1876,9 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     };
     reg.liveViewerWakers.add(this.viewerWaker);
+    if (!reg.envCacheClearers) reg.envCacheClearers = new Set();
+    this.envCacheClearer = () => this.clearEnvironmentCache();
+    reg.envCacheClearers.add(this.envCacheClearer);
 
     if (opts.autoStart !== false) {
       this.start();
@@ -4573,6 +4595,10 @@ export class ThreeJsView implements WebSceneRenderer {
       getSharedRegistry().liveViewerWakers?.delete(this.viewerWaker);
       this.viewerWaker = null;
     }
+    if (this.envCacheClearer) {
+      getSharedRegistry().envCacheClearers?.delete(this.envCacheClearer);
+      this.envCacheClearer = null;
+    }
     (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onDispose(this);
     this.lightingHostBound = null;
     this.lightingBridge = null;
@@ -4580,13 +4606,13 @@ export class ThreeJsView implements WebSceneRenderer {
     this.defaultEnvTarget = null;
     this.legacyEnvTarget?.dispose();
     this.legacyEnvTarget = null;
-    this.customEnvTarget?.dispose();
-    this.customEnvTarget = null;
-    if (this.scene) this.scene.environment = null;
+    this.disposeEnvCaches();
+    if (this.scene) {
+      this.scene.environment = null;
+      if (this.scene.background === this.skyboxTexture) this.scene.background = null;
+    }
     this.environmentTexture = null;
-    this.disposeGroundedSkybox();
-    this.customSkyboxTexture?.dispose();
-    this.customSkyboxTexture = null;
+    this.skyboxTexture = null;
     this.compressionLoaders.dispose();
     this.contactShadow.dispose();
     this.postProcessing?.dispose();
@@ -8988,10 +9014,7 @@ export class ThreeJsView implements WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap,
   ): Promise<THREE.Texture> {
     if (typeof src === 'string') {
-      const withCreds = Boolean(
-        this.container?.hasAttribute?.('with-credentials') &&
-          this.container?.getAttribute?.('with-credentials') !== 'false',
-      );
+      const withCreds = this.hasEnvCredentials();
       const envTex = await tryLoadEnvironmentTexture(src, withCreds);
       if (envTex) {
         return envTex;
@@ -9112,20 +9135,96 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  private applyCustomEnvTexture(tex: THREE.Texture, disposeInput: boolean): void {
+  private hasEnvCredentials(): boolean {
+    return Boolean(
+      this.container?.hasAttribute?.('with-credentials') &&
+        this.container?.getAttribute?.('with-credentials') !== 'false',
+    );
+  }
+
+  private envUrlKey(src: string | HTMLImageElement | ImageBitmap | null): string | null {
+    if (typeof src !== 'string') return null;
+    const t = src.trim();
+    return t && !isLargeDataUri(t)
+      ? resolveCacheKey(t, this.hasEnvCredentials() ? 'include' : 'same-origin')
+      : null;
+  }
+
+  private disposeUncachedEnvTarget(rt: THREE.WebGLRenderTarget | null): void {
+    if (rt && rt !== this.customEnvTarget && !this.envPmremCache?.hasValue(rt)) rt.dispose();
+  }
+
+  private disposeUncachedSkybox(tx: THREE.Texture | null): void {
+    if (
+      tx &&
+      tx !== this.customSkyboxTexture &&
+      tx !== this.scene?.environment &&
+      !this.skyboxTexCache?.hasValue(tx)
+    ) {
+      tx.dispose();
+    }
+  }
+
+  private disposeEnvCaches(): void {
+    const curEnv = this.customEnvTarget;
+    this.customEnvTarget = null;
+    if (curEnv && !this.envPmremCache?.hasValue(curEnv)) curEnv.dispose();
+    this.envPmremCache?.clear();
+    this.disposeGroundedSkybox();
+    const curSky = this.customSkyboxTexture;
+    this.customSkyboxTexture = null;
+    this.customSkyboxKey = null;
+    if (this.scene?.environment === curSky) this.scene.environment = null;
+    if (curSky && !this.skyboxTexCache?.hasValue(curSky)) curSky.dispose();
+    this.skyboxTexCache?.clear();
+  }
+
+  /** Clears per-renderer GPU PMREM & skybox caches without disposing active textures. */
+  public clearEnvironmentCache(): void {
+    this.customSkyboxKey = null;
+    this.envPmremCache?.clear();
+    this.skyboxTexCache?.clear();
+  }
+
+  private bindCustomEnvTarget(rt: THREE.WebGLRenderTarget): void {
+    const prev = this.customEnvTarget;
+    this.hasCustomEnv = true;
+    this.customEnvTarget = rt;
+    this.scene.environment = rt.texture;
+    this.environmentTexture = rt.texture;
+    this.applyDaylight();
+    this.disposeUncachedEnvTarget(prev);
+  }
+
+  private applyCustomEnvTexture(
+    tex: THREE.Texture,
+    disposeInput: boolean,
+    cacheKey?: string | null,
+  ): void {
+    if (this.pmremGenerator) {
+      const hit = cacheKey ? this.envPmremCache.get(cacheKey) : undefined;
+      if (hit) {
+        if (disposeInput) tex.dispose();
+        this.bindCustomEnvTarget(hit);
+        return;
+      }
+      let rt: THREE.WebGLRenderTarget;
+      try {
+        rt = this.pmremGenerator.fromEquirectangular(tex);
+      } finally {
+        if (disposeInput) tex.dispose();
+      }
+      this.bindCustomEnvTarget(rt);
+      if (cacheKey) this.envPmremCache.set(cacheKey, rt, 1);
+      return;
+    }
     const prevCustom = this.customEnvTarget;
     this.hasCustomEnv = true;
-    if (this.pmremGenerator) {
-      this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
-      if (disposeInput) tex.dispose();
-      this.scene.environment = this.customEnvTarget.texture;
-    } else {
-      this.customEnvTarget = null;
-      this.scene.environment = tex;
-    }
-    this.environmentTexture = this.scene.environment;
+    this.customEnvTarget = null;
+    this.scene.environment = tex;
+    this.environmentTexture = tex;
     this.applyDaylight();
-    prevCustom?.dispose();
+    this.disposeUncachedEnvTarget(prevCustom);
   }
 
   private restoreDefaultEnv(): void {
@@ -9139,7 +9238,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.scene.environment = dlEnvTex ?? this.getActiveDefaultEnvTexture();
     this.environmentTexture = this.scene.environment;
     this.applyDaylight();
-    prevCustom?.dispose();
+    this.disposeUncachedEnvTarget(prevCustom);
   }
 
   private allowRemoteTexture(
@@ -9173,7 +9272,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // `<model-viewer>` parity: when `environment-image` is unset (empty/null,
       // not explicit `'neutral'`/`'legacy'`), fall back to `skybox-image` if set.
       if (isEmpty && this.customSkyboxTexture) {
-        this.applyCustomEnvTexture(this.customSkyboxTexture, false);
+        this.applyCustomEnvTexture(this.customSkyboxTexture, false, this.customSkyboxKey);
       } else {
         this.restoreDefaultEnv();
       }
@@ -9181,12 +9280,31 @@ export class ThreeJsView implements WebSceneRenderer {
       this.render();
       return;
     }
+    const key = this.envUrlKey(src);
+    if (key && this.pmremGenerator) {
+      const hit = this.envPmremCache.get(key);
+      if (hit) {
+        this.bindCustomEnvTarget(hit);
+        this.applyEffectiveExposure();
+        this.render();
+        return;
+      }
+      if (this.customSkyboxKey === key && this.customSkyboxTexture) {
+        this.applyCustomEnvTexture(this.customSkyboxTexture, false, key);
+        this.applyEffectiveExposure();
+        this.render();
+        return;
+      }
+    }
+    const envGen = this.envPmremCache.generation;
     const tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.envLoadSeq) {
       tex.dispose();
       return;
     }
-    this.applyCustomEnvTexture(tex, true);
+    const cacheKey =
+      key && !tex.userData?.noStore && this.envPmremCache.generation === envGen ? key : null;
+    this.applyCustomEnvTexture(tex, true, cacheKey);
     this.applyEffectiveExposure();
     this.render();
   }
@@ -9197,8 +9315,9 @@ export class ThreeJsView implements WebSceneRenderer {
     const seq = ++this.skyboxLoadSeq;
     const isEmpty = !src || (typeof src === 'string' && !src.trim());
     if (isEmpty) {
-      this.customSkyboxTexture?.dispose();
+      const prevSky = this.customSkyboxTexture;
       this.customSkyboxTexture = null;
+      this.customSkyboxKey = null;
       const lHost = this.ensureLightingRuntimeSynced();
       if (lHost) {
         lHost.onSkyboxChanged(this, false, HOST_THREE);
@@ -9209,6 +9328,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.environmentSource === null) {
         this.restoreDefaultEnv();
       }
+      this.disposeUncachedSkybox(prevSky);
       this.updateGroundedSkybox();
       this.applyEffectiveExposure();
       this.render();
@@ -9219,28 +9339,46 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.skyboxLoadSeq) return;
-    let tex = await this.loadEquirectTexture(src);
-    if (this.destroyed || seq !== this.skyboxLoadSeq) {
-      tex.dispose();
-      return;
-    }
-    // Match `<model-viewer>` skybox tone mapping & exposure: Three.js skips
-    // tone mapping on `SRGBColorSpace` scene backgrounds, whereas upstream
-    // `HDRJPGLoader` supplies linear `HalfFloatType` textures for LDR skyboxes.
-    if (tex.colorSpace === THREE.SRGBColorSpace && tex.image) {
-      const linearTex = srgbImageToLinearHalfTexture(tex.image);
-      if (linearTex) {
+    const key = this.envUrlKey(src);
+    const skyGen = this.skyboxTexCache.generation;
+    const envGen = this.envPmremCache.generation;
+    let noStore = false;
+    let tex = key ? this.skyboxTexCache.get(key) : undefined;
+    if (!tex) {
+      tex = await this.loadEquirectTexture(src);
+      if (this.destroyed || seq !== this.skyboxLoadSeq) {
         tex.dispose();
-        tex = linearTex;
+        return;
+      }
+      noStore = Boolean(tex.userData?.noStore);
+      // Match `<model-viewer>` skybox tone mapping & exposure: Three.js skips
+      // tone mapping on `SRGBColorSpace` scene backgrounds, whereas upstream
+      // `HDRJPGLoader` supplies linear `HalfFloatType` textures for LDR skyboxes.
+      if (tex.colorSpace === THREE.SRGBColorSpace && tex.image) {
+        const linearTex = srgbImageToLinearHalfTexture(tex.image);
+        if (linearTex) {
+          tex.dispose();
+          tex = linearTex;
+        }
       }
     }
-    this.customSkyboxTexture?.dispose();
+    const skyKey = key && !noStore && this.skyboxTexCache.generation === skyGen ? key : null;
+    const envKey = key && !noStore && this.envPmremCache.generation === envGen ? key : null;
+    const prevSky = this.customSkyboxTexture;
     this.customSkyboxTexture = tex;
+    this.customSkyboxKey = skyKey;
     this.ensureLightingRuntimeSynced()?.onSkyboxChanged(this, true, HOST_THREE);
     this.scene.background = tex;
     this.skyboxTexture = tex;
     if (this.environmentSource === null) {
-      this.applyCustomEnvTexture(tex, false);
+      this.applyCustomEnvTexture(tex, false, envKey);
+    }
+    // Dispose uncached prevSky BEFORE inserting into skyboxTexCache so evicting prevSky never double-disposes.
+    this.disposeUncachedSkybox(prevSky);
+    if (skyKey && !this.skyboxTexCache.hasValue(tex)) {
+      const img = tex.image as {data?: {byteLength?: number}; width?: number; height?: number} | null;
+      const bytes = img?.data?.byteLength || (img?.width || 0) * (img?.height || 0) * 4 || 1;
+      this.skyboxTexCache.set(skyKey, tex, bytes);
     }
     this.updateGroundedSkybox();
     this.applyEffectiveExposure();
