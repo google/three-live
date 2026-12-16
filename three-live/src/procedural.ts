@@ -21,8 +21,9 @@ import {registerPlugin} from './plugin';
 import {
   installProceduralExtension,
   proceduralPlugin,
+  type ProceduralMaterialRecipe,
 } from './plugins/procedural';
 
 registerPlugin(proceduralPlugin);
 
-export {installProceduralExtension, proceduralPlugin};
+export {installProceduralExtension, proceduralPlugin, type ProceduralMaterialRecipe};

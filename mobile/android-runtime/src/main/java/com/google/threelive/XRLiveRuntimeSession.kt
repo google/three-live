@@ -197,8 +197,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val emissive: FloatArray,
     /** Raw `emissiveFactor` (before `emissiveStrength`). */
     val emissiveBase: FloatArray,
-    val metallic: Float,
-    val roughness: Float,
+    var metallic: Float,
+    var roughness: Float,
     val alphaCutoff: Float,
     val alphaBlend: Boolean,
   )
@@ -214,6 +214,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
   )
 
   private val materialTextureSlots: MutableList<MaterialTextureSlots>
+  private val deferredRecipes = LinkedHashMap<Int, DeferredProceduralRecipe>()
+  private val materializedProcedural = HashMap<Int, DeferredProceduralMaps>()
   private val materialExtensions: MutableList<MaterialExtensionsState>
   private val authoredLocalShadowLights: List<AuthoredLocalShadowLight>
   private val activeLocalShadowLightIds = HashSet<Int>()
@@ -825,6 +827,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialNames = Array(m) { "" }
     materialTextureSlots = MaterialTextureSlots.parseFromGltf(root, maxMaterials = m)
     while (materialTextureSlots.size < m) materialTextureSlots.add(MaterialTextureSlots())
+    for (idx in 0 until materialTextureSlots.size) {
+      val rec = materialTextureSlots[idx].deferredProceduralRecipe
+      if (rec != null) deferredRecipes[idx] = rec
+    }
     materialExtensions = MaterialExtensionsState.parseFromGltf(root, maxMaterials = m)
     while (materialExtensions.size < m) materialExtensions.add(MaterialExtensionsState())
     val parsedLocalShadows = ArrayList<AuthoredLocalShadowLight>()
@@ -1902,7 +1908,13 @@ class XRLiveRuntimeSession(gltfJson: String) {
               val clonedExts =
                 materialExtensions.getOrNull(originalMaterialIndex) ?: MaterialExtensionsState()
               materialExtensions.add(clonedExts)
-              (materialCount + clonedMaterials.size - 1).also { createdIndex = it }
+              (materialCount + clonedMaterials.size - 1).also { newIdx ->
+                deferredRecipes[originalMaterialIndex]?.let { deferredRecipes[newIdx] = it }
+                materializedProcedural[originalMaterialIndex]?.let {
+                  materializedProcedural[newIdx] = it
+                }
+                createdIndex = newIdx
+              }
             }
         meshVariantMappings[mi][pi].add(VariantMapping(newIdx, mutableListOf(entry.id)))
       }
@@ -1994,6 +2006,140 @@ class XRLiveRuntimeSession(gltfJson: String) {
     activeLocalShadowLightIds.clear()
     activeLocalShadowLightIds.addAll(selected)
     return selected
+  }
+
+  /** Returns validated deferred procedural preset recipes keyed by material index. */
+  fun deferredProceduralRecipes(): Map<Int, DeferredProceduralRecipe> =
+    LinkedHashMap(deferredRecipes)
+
+  /** Returns synthesized RGBA8 procedural maps for [materialIndex], or `null` if not materialized. */
+  fun materializedProceduralMaps(materialIndex: Int): DeferredProceduralMaps? =
+    materializedProcedural[materialIndex]
+
+  /**
+   * Materializes all pending deferred procedural preset recipes via [synthesizer] (e.g. backed by
+   * `ThreeLiveKernels` `material_preset`), deduplicating synthesis by canonical
+   * [DeferredProceduralRecipe.memoKey] up to [DeferredProceduralRecipe.MAX_DEFERRED_RECIPES],
+   * restoring original pre-fallback PBR factors, and sharing the packed ORM [TextureState] across
+   * [TextureSlot.METALLIC_ROUGHNESS] and [TextureSlot.OCCLUSION] (`orm.R`).
+   * Returns the number of materials newly materialized.
+   */
+  fun materializeDeferredProceduralTextures(synthesizer: ProceduralPresetSynthesizer): Int {
+    if (deferredRecipes.isEmpty()) return 0
+    val cache = HashMap<String, DeferredProceduralMaps>()
+    var synthBytes = 0L
+    for ((idx, maps) in materializedProcedural) {
+      val rec = deferredRecipes[idx]
+      if (rec != null && !cache.containsKey(rec.memoKey)) {
+        cache[rec.memoKey] = maps
+        synthBytes += maps.size.toLong() * maps.size.toLong() * 12L
+      }
+    }
+    var hydrated = 0
+    for (matIdx in deferredRecipes.keys.sorted()) {
+      if (matIdx !in 0 until totalMaterialCount || matIdx !in materialTextureSlots.indices) continue
+      if (materializedProcedural.containsKey(matIdx)) continue
+      val recipe = deferredRecipes[matIdx] ?: continue
+      val slotBox = materialTextureSlots[matIdx]
+      val wantBase = "map" in recipe.slots && slotBox.texture(TextureSlot.BASE_COLOR) == null
+      val wantNorm = "normalMap" in recipe.slots && slotBox.texture(TextureSlot.NORMAL) == null
+      val wantMr =
+        ("roughnessMap" in recipe.slots || "metalnessMap" in recipe.slots) &&
+          slotBox.texture(TextureSlot.METALLIC_ROUGHNESS) == null
+      val wantOcc =
+        recipe.expectsOcclusionSlot && slotBox.texture(TextureSlot.OCCLUSION) == null
+      if (!(wantBase || wantNorm || wantMr || wantOcc)) continue
+
+      val maps =
+        cache[recipe.memoKey]
+          ?: run {
+            val needBytes = recipe.size.toLong() * recipe.size.toLong() * 12L
+            if (
+              cache.size >= DeferredProceduralRecipe.MAX_DEFERRED_RECIPES ||
+                synthBytes + needBytes > DeferredProceduralRecipe.MAX_DEFERRED_SYNTH_BYTES
+            ) {
+              return@run null
+            }
+            val produced = synthesizer.synthesize(recipe) ?: return@run null
+            if (produced.size != recipe.size || !produced.isValid) return@run null
+            cache[recipe.memoKey] = produced
+            synthBytes += needBytes
+            produced
+          }
+          ?: continue
+
+      val sampler =
+        SamplerState(
+            name = "${recipe.preset}_sampler",
+            minFilter = 9987,
+            magFilter = 9729,
+            wrapS = 10497,
+            wrapT = 10497,
+            maxAnisotropy = textureAnisotropy,
+          )
+          .withRotation(recipe.rotation)
+          .withScale(recipe.repeat[0], recipe.repeat[1])
+          .withOffset(recipe.offset[0], recipe.offset[1])
+
+      fun makeState(role: String): TextureState {
+        val uri = "procedural://${recipe.memoKey}/$role"
+        return TextureState(
+          name = "${recipe.preset}_$role",
+          sampler = sampler,
+          source = ImageState(name = uri, uri = uri, bufferView = null, mimeType = "image/x-rgba8"),
+        )
+      }
+
+      if (wantBase) {
+        slotBox.setTexture(TextureSlot.BASE_COLOR, makeState("albedo"))
+        val r = recipe.baseTint[0].coerceIn(0.0, 1.0)
+        val g = recipe.baseTint[1].coerceIn(0.0, 1.0)
+        val b = recipe.baseTint[2].coerceIn(0.0, 1.0)
+        if (matIdx < materialCount) {
+          baseColor[matIdx * 4] = r
+          baseColor[matIdx * 4 + 1] = g
+          baseColor[matIdx * 4 + 2] = b
+        } else {
+          val cm = clonedMaterials[matIdx - materialCount]
+          cm.baseColor[0] = r.toFloat()
+          cm.baseColor[1] = g.toFloat()
+          cm.baseColor[2] = b.toFloat()
+        }
+      }
+      if (wantNorm) {
+        slotBox.setTexture(TextureSlot.NORMAL, makeState("normal"))
+      }
+      if (wantMr || wantOcc) {
+        // Share the exact same packed ORM texture across METALLIC_ROUGHNESS and OCCLUSION (`orm.R`).
+        val ormState = makeState("orm")
+        if (wantMr) {
+          slotBox.setTexture(TextureSlot.METALLIC_ROUGHNESS, ormState)
+          if ("roughnessMap" in recipe.slots) {
+            val ro = recipe.baseRoughness.coerceIn(0.0, 1.0)
+            if (matIdx < materialCount) {
+              roughness[matIdx] = ro
+            } else {
+              clonedMaterials[matIdx - materialCount].roughness = ro.toFloat()
+            }
+          }
+          if ("metalnessMap" in recipe.slots) {
+            val me = recipe.baseMetalness.coerceIn(0.0, 1.0)
+            if (matIdx < materialCount) {
+              metallic[matIdx] = me
+            } else {
+              clonedMaterials[matIdx - materialCount].metallic = me.toFloat()
+            }
+          }
+        }
+        if (wantOcc) {
+          slotBox.setTexture(TextureSlot.OCCLUSION, ormState)
+        }
+      }
+      materializedProcedural[matIdx] = maps
+      if (matIdx < materialCount) dirtyMaterial[matIdx] = true
+      hydrated++
+    }
+    return hydrated
   }
 
   /** Assigns or clears a texture binding on [materialIndex] for [slot]. */

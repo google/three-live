@@ -976,6 +976,15 @@ export interface ConvertAnimOptions {
    * round-tripping through stored PNG + Base64 data URIs (`transferMode: 'structured'`).
    */
   rawImages?: boolean;
+  /**
+   * Controls how `THREE.ProceduralTexture.*` / `userData.xr.material` preset
+   * maps are serialized to GLB: `'embed'` (default) bakes PNG textures;
+   * `'defer'` omits preset PNGs, emits canonical `material.extras.xr.material`
+   * with `deferred: true`, and stores average linear PBR fallback factors so
+   * external glTF viewers render accurate base shading while three-live
+   * runtimes hydrate bit-identical textures on demand.
+   */
+  proceduralTextures?: 'embed' | 'defer';
 }
 
 let lastConversionDiagnostics: LoweringDiagnostic[] = [];
@@ -1864,10 +1873,11 @@ export function auditSceneForLowering(
         }
         if (
           tex.isCanvasTexture &&
-          typeof tex.source !== 'string' &&
+          !tex.userData?.__tlProceduralRecipe &&
           typeof tex.userData?.sourceUri !== 'string' &&
-          !(tex.image && typeof tex.image === 'object' && tex.image.data) &&
-          typeof tex.image?.toDataURL !== 'function'
+          !(tex.image && typeof tex.image === 'object' && (tex.image.data || tex.image._data)) &&
+          typeof tex.image?.toDataURL !== 'function' &&
+          typeof tex.source !== 'string'
         ) {
           push({
             code: 'TL114',
@@ -2354,6 +2364,9 @@ function serializeScene(
   const nodes: any[] = [];
   const quantizeGlb = options?.compress === 'quantize';
   const emitRawImages = Boolean(options?.rawImages);
+  const deferProcedural = options?.proceduralTextures === 'defer';
+  const deferredRecipeKeys = new Set<string>();
+  let warnedDeferredCap = false;
   const nodeExtensionsUsed = new Set<string>();
   const nodeExtensionsRequired = new Set<string>();
   const nodeObjects: Object3D[] = [];
@@ -3170,29 +3183,7 @@ function serializeScene(
     const pk = (m as any)._packPbr?.() as
       | {mrUri?: string; normUri?: string; normScale?: number}
       | undefined;
-    const baseTex = addTex(m.map);
-    if (baseTex) pbr.baseColorTexture = baseTex;
     const mMaps = m as unknown as Record<string, unknown>;
-    const mrSrc = mMaps['roughnessMap'] || mMaps['metalnessMap'];
-    const mrTex = addTex(pk?.mrUri || mrSrc, mrSrc);
-    if (mrTex) pbr.metallicRoughnessTexture = mrTex;
-    const mapObj = m.map as any;
-    const avg =
-      emitRawImages && mapObj?.isCanvasTexture && !mapObj._ms && !mapObj._cs
-        ? undefined
-        : mapObj?.avgColor;
-    if (Array.isArray(avg) && avg.length >= 3) {
-      matExtras.avgColor = [
-        finUsd(avg[0], 1),
-        finUsd(avg[1], 1),
-        finUsd(avg[2], 1),
-      ];
-    }
-    const normSrc = mMaps['normalMap'] || mMaps['bumpMap'];
-    const normTex: Record<string, unknown> | undefined = addTex(
-      pk?.normUri || (m as any).normalMap,
-      normSrc,
-    );
     const rawNs = (m as any).normalScale;
     const ns = pk?.normUri
       ? finUsd(pk.normScale, 1)
@@ -3201,58 +3192,32 @@ function serializeScene(
         : rawNs
           ? Math.max(0, (finUsd(rawNs.x, 1) + finUsd(rawNs.y, 1)) * 0.5)
           : 1;
-    if (normTex && ns !== 1) normTex.scale = ns;
-    const emTex = addTex((m as any).emissiveMap);
-    const aoTex: Record<string, unknown> | undefined = addTex((m as any).aoMap);
     const os = Math.max(0, Math.min(1, finUsd((m as any).aoMapIntensity, 1)));
-    if (aoTex && os !== 1) aoTex.strength = os;
-    const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
-    if (aoTex && posInt((m as any).aoMap?.channel)) aoTex.texCoord = (m as any).aoMap.channel;
-    const lmSrc = (m as any).lightMap;
-    const lmTex = addTex(lmSrc);
-    const lmInt = Math.max(0, finUsd((m as any).lightMapIntensity, 1));
-    const bindLmTc = (info: Record<string, unknown>, tex: any, explicit?: unknown) => {
-      if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit >= 0) {
-        info.texCoord = explicit;
-      } else if (posInt(tex?.channel)) {
-        info.texCoord = tex.channel;
-      } else {
-        info.texCoord = 1;
-      }
-      if (info.texCoord === 1) autoLmTexCoords.push({matIdx, info});
-    };
-    if (lmTex) {
-      bindLmTc(lmTex, lmSrc);
-      lmTex.intensity = lmInt;
-    }
-    const exportedMoods: Record<string, Record<string, unknown>> = Object.create(null);
-    for (const [mName, entry] of lightmapMoodEntries((m as any).userData?.xr?.lightMapMoods)) {
-      const moodMap = entry && typeof entry === 'object' && 'map' in entry ? entry.map : entry;
-      const mt = addTex(moodMap);
-      if (!mt) continue;
-      bindLmTc(mt, moodMap, entry?.texCoord);
-      mt.intensity = Math.max(0, finUsd(entry?.intensity, lmInt));
-      exportedMoods[mName] = mt;
-    }
-    if (Object.keys(exportedMoods).length) {
-      matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapMoods: exportedMoods};
-    }
+
+    // Resolve TSL / ShaderMaterial / non-PBR lowering BEFORE procedural deferral
+    // so roughness/metalness adjustments and TSL fallback baking never collide
+    // with deferred slot stripping (P0-5).
     const tslGraph = (
       m as {_serializeTslGraph?: () => Record<string, unknown> | null}
     )._serializeTslGraph?.();
+    const isShaderMat = Boolean(
+      (m as any).isShaderMaterial ||
+        (m as any).isRawShaderMaterial ||
+        m.type === 'ShaderMaterial' ||
+        m.type === 'RawShaderMaterial',
+    );
+    const isBasicMat = Boolean(
+      (m as any).isMeshBasicMaterial || m.type === 'MeshBasicMaterial',
+    );
     let nonPbrUnlit = false;
     let shaderHasOpacity = false;
     let shouldBakeTslFallback = false;
+    let hasLoweredNonPbr = false;
     let validatedTslForBake: unknown = null;
     if (tslGraph) {
       matExtras.tsl = tslGraph;
       shouldBakeTslFallback = bakeAuthoredTsl;
-    } else if (
-      (m as any).isShaderMaterial ||
-      (m as any).isRawShaderMaterial ||
-      m.type === 'ShaderMaterial' ||
-      m.type === 'RawShaderMaterial'
-    ) {
+    } else if (isShaderMat) {
       const glslFn = getSharedRegistry().glslToTsl;
       const cleanFs = String((m as any).fragmentShader ?? '')
         .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -3292,6 +3257,7 @@ function serializeScene(
         primaryLightDir,
       );
       if (loweredNonPbr) {
+        hasLoweredNonPbr = true;
         matExtras.tsl = loweredNonPbr.tslGraph;
         if (loweredNonPbr.unlit) nonPbrUnlit = true;
         if (typeof loweredNonPbr.roughness === 'number') {
@@ -3302,6 +3268,233 @@ function serializeScene(
         }
       }
     }
+    const origRoughBeforeDefer =
+      typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 0.5;
+    const origMetalBeforeDefer =
+      typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 0;
+    const deferAllowed =
+      deferProcedural && !isShaderMat && !shouldBakeTslFallback && !hasLoweredNonPbr;
+
+    // P1a: Inspect canonical procedural preset tags attached by `makePreset()` /
+    // `withRepeat()`. Only pristine slots with repeat wrap, flipY=false, channel 0,
+    // auto UV matrix, valid positive repeat, and matching recipe/transform are owned;
+    // mutated or non-standard textures remain embedded (P0-6).
+    const procSlots = [
+      ['map', 'albedo'],
+      ['normalMap', 'normal'],
+      ['roughnessMap', 'orm'],
+      ['metalnessMap', 'orm'],
+      ['aoMap', 'orm'],
+    ] as const;
+    // tslint:disable-next-line:no-any
+    let pProc: {sig: string; rec: any; hasAo: boolean; avg: any; xf: any} | null = null;
+    const ownedProc = new Set<string>();
+    for (const [sn, role] of procSlots) {
+      if (isBasicMat && sn !== 'map') continue;
+      // tslint:disable-next-line:no-any
+      const tx = mMaps[sn] as any;
+      const ud = tx && typeof tx === 'object' && !tx._ms ? tx.userData : null;
+      const rec = ud?.__tlProceduralRecipe;
+      if (
+        !rec ||
+        typeof rec.preset !== 'string' ||
+        ud.__tlProceduralRole !== role ||
+        glWrap(tx.wrapS) !== 10497 ||
+        glWrap(tx.wrapT) !== 10497 ||
+        tx.flipY !== false ||
+        (tx.channel ?? 0) !== 0 ||
+        tx.matrixAutoUpdate === false ||
+        typeof tx.image !== 'object' ||
+        !tx.image ||
+        (tx._procImg !== undefined && tx.image !== tx._procImg) ||
+        (typeof ud.__tlProceduralVer === 'number' &&
+          tx.image._ver !== ud.__tlProceduralVer) ||
+        (typeof ud.__tlProceduralFs === 'number' && tx._fs !== ud.__tlProceduralFs) ||
+        Boolean(ud.sourceUri && tx._autoEncodedUri !== ud.sourceUri)
+      ) {
+        continue;
+      }
+      const rxRaw = tx.repeat?.x;
+      const ryRaw = tx.repeat?.y;
+      if (
+        (typeof rxRaw === 'number' && (!Number.isFinite(rxRaw) || rxRaw < 1e-3 || rxRaw > 1e4)) ||
+        (typeof ryRaw === 'number' && (!Number.isFinite(ryRaw) || ryRaw < 1e-3 || ryRaw > 1e4))
+      ) {
+        continue;
+      }
+      const xf = textureTransformOf(tx);
+      if (xf?.scale && xf.scale.some((v) => !Number.isFinite(v) || v < 1e-3 || v > 1e4)) {
+        continue;
+      }
+      const sig = JSON.stringify([
+        rec.preset, rec.size, rec.scale, rec.color, rec.color2,
+        rec.roughness, rec.normalStrength, rec.seed, rec.buttJoints ?? 2, rec.boardAspect ?? 1, xf,
+      ]);
+      if (!pProc) {
+        pProc = {
+          sig,
+          rec,
+          hasAo: Boolean(ud.__tlProceduralHasAo),
+          avg: deferAllowed && '__tlProceduralAvg' in ud ? ud : null,
+          xf,
+        };
+        ownedProc.add(sn);
+      } else if (pProc.sig === sig) {
+        ownedProc.add(sn);
+        if (deferAllowed && !pProc.avg && '__tlProceduralAvg' in ud) pProc.avg = ud;
+      }
+    }
+    if (deferAllowed && (r < 0 || g < 0 || b < 0)) {
+      ownedProc.delete('map');
+    }
+    if (
+      pk?.mrUri ||
+      (mMaps['roughnessMap'] && !ownedProc.has('roughnessMap')) ||
+      (mMaps['metalnessMap'] && !ownedProc.has('metalnessMap'))
+    ) {
+      ownedProc.delete('roughnessMap');
+      ownedProc.delete('metalnessMap');
+    }
+    if (pk?.normUri) ownedProc.delete('normalMap');
+    const deferMap = deferAllowed && ownedProc.has('map');
+    const deferMr = deferAllowed && (ownedProc.has('roughnessMap') || ownedProc.has('metalnessMap'));
+    const deferNorm = deferAllowed && ownedProc.has('normalMap');
+    const deferAo = deferAllowed && ownedProc.has('aoMap');
+    if (pProc && ownedProc.size) {
+      const {rec: pr, xf} = pProc;
+      const outRec: Record<string, unknown> = {
+        preset: pr.preset,
+        size: pr.size,
+        scale: pr.scale,
+        color: pr.color,
+        color2: pr.color2,
+        roughness: pr.roughness,
+        normalStrength: pr.normalStrength,
+        seed: pr.seed,
+        ...(pr.buttJoints != null && pr.buttJoints !== 2 ? {buttJoints: pr.buttJoints} : {}),
+        ...(pr.boardAspect != null && pr.boardAspect !== 1 ? {boardAspect: pr.boardAspect} : {}),
+        ...(xf?.scale ? {repeat: xf.scale.slice(0, 2)} : {}),
+        ...(xf?.rotation ? {rotation: xf.rotation} : {}),
+        ...(xf?.offset ? {offset: xf.offset.slice(0, 2)} : {}),
+        ...(pProc.hasAo && !mMaps['aoMap'] ? {includeAo: false} : {}),
+        ...(ownedProc.has('aoMap') && os !== 1 ? {aoStrength: os} : {}),
+        slots: procSlots.map(([s]) => s).filter((s) => ownedProc.has(s)),
+      };
+      if (deferAllowed) {
+        outRec.deferred = true;
+        const pa = pProc.avg?.__tlProceduralAvg;
+        if (deferMap && pa?.albedo) {
+          const tr = clampUsd(r, 0, 1, 1);
+          const tg = clampUsd(g, 0, 1, 1);
+          const tb = clampUsd(b, 0, 1, 1);
+          if (tr !== 1 || tg !== 1 || tb !== 1) outRec.baseTint = [tr, tg, tb];
+          pbr.baseColorFactor = [
+            clampUsd(tr * pa.albedo[0], 0, 1, tr),
+            clampUsd(tg * pa.albedo[1], 0, 1, tg),
+            clampUsd(tb * pa.albedo[2], 0, 1, tb),
+            clampUsd(opacity, 0, 1, 1),
+          ];
+          matExtras.avgColor = pa.albedo.map((v: number) => clampUsd(v, 0, 1, 1));
+        }
+        if (ownedProc.has('roughnessMap') && pa?.roughness !== undefined) {
+          const or = clampUsd(pbr.roughnessFactor, 0, 1, 1);
+          if (or !== 1) outRec.baseRoughness = or;
+          pbr.roughnessFactor = clampUsd(or * pa.roughness, 0, 1, or);
+        }
+        if (ownedProc.has('metalnessMap') && pa?.metalness !== undefined) {
+          const om = clampUsd(pbr.metallicFactor, 0, 1, 0);
+          if (om !== 1) outRec.baseMetalness = om;
+          pbr.metallicFactor = clampUsd(om * pa.metalness, 0, 1, om);
+        }
+        if (deferNorm && ns !== 1) outRec.normalScale = ns;
+        if (deferAo && os !== 1) outRec.aoMapIntensity = os;
+        const mk = [
+          pr.preset, pr.size, pr.scale, pr.color, pr.color2,
+          pr.roughness, pr.normalStrength, pr.seed, pr.buttJoints ?? 2, pr.boardAspect ?? 1,
+        ].join('|');
+        deferredRecipeKeys.add(mk);
+        if (deferredRecipeKeys.size > 128 && !warnedDeferredCap) {
+          warnedDeferredCap = true;
+          const diag: LoweringDiagnostic = {
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'ProceduralTexture',
+            message: 'Scene exports more than 128 unique deferred procedural preset recipes; runtimes cap hydration at 128 unique recipes per GLB.',
+            hint: 'Share preset parameters/seeds across materials or compile with --procedural-textures=embed.',
+          };
+          loweringDiags.push(diag);
+          options?.diagnosticsOut?.push(diag);
+        }
+      }
+      // tslint:disable-next-line:no-any
+      const ux = (rawMat as any)?.userData?.xr;
+      const exXr = ux && typeof ux === 'object' && !Array.isArray(ux) ? ux : {};
+      const exMat = exXr.material && typeof exXr.material === 'object' && !Array.isArray(exXr.material) ? exXr.material : {};
+      const mergedMat: Record<string, unknown> = {...exMat, ...outRec};
+      if (!deferAllowed && 'deferred' in mergedMat) delete mergedMat.deferred;
+      matExtras.xr = {...exXr, material: mergedMat};
+    }
+
+    const baseTex = deferMap ? undefined : addTex(m.map);
+    if (baseTex) pbr.baseColorTexture = baseTex;
+    const mrSrc = mMaps['roughnessMap'] || mMaps['metalnessMap'];
+    const mrTex = deferMr ? undefined : addTex(pk?.mrUri || mrSrc, mrSrc);
+    if (mrTex) pbr.metallicRoughnessTexture = mrTex;
+    const mapObj = m.map as any;
+    const avg =
+      deferMap ||
+      (emitRawImages && mapObj?.isCanvasTexture && !mapObj._ms && !mapObj._cs)
+        ? undefined
+        : mapObj?.avgColor;
+    if (Array.isArray(avg) && avg.length >= 3) {
+      matExtras.avgColor = [
+        finUsd(avg[0], 1),
+        finUsd(avg[1], 1),
+        finUsd(avg[2], 1),
+      ];
+    }
+    const normSrc = mMaps['normalMap'] || mMaps['bumpMap'];
+    const normTex: Record<string, unknown> | undefined = deferNorm
+      ? undefined
+      : addTex(pk?.normUri || (m as any).normalMap, normSrc);
+    if (normTex && ns !== 1) normTex.scale = ns;
+    const emTex = addTex((m as any).emissiveMap);
+    const aoTex: Record<string, unknown> | undefined = deferAo
+      ? undefined
+      : addTex((m as any).aoMap);
+    if (aoTex && os !== 1) aoTex.strength = os;
+    const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+    if (aoTex && posInt((m as any).aoMap?.channel)) aoTex.texCoord = (m as any).aoMap.channel;
+    const lmSrc = (m as any).lightMap;
+    const lmTex = addTex(lmSrc);
+    const lmInt = Math.max(0, finUsd((m as any).lightMapIntensity, 1));
+    // tslint:disable-next-line:no-any
+    const bindLmTc = (info: Record<string, unknown>, tex: any, explicit?: unknown) => {
+      if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit >= 0) {
+        info.texCoord = explicit;
+      } else if (posInt(tex?.channel)) {
+        info.texCoord = tex.channel;
+      } else {
+        info.texCoord = 1;
+      }
+      if (info.texCoord === 1) autoLmTexCoords.push({matIdx, info});
+    };
+    if (lmTex) {
+      bindLmTc(lmTex, lmSrc);
+      lmTex.intensity = lmInt;
+    }
+    const exportedMoods: Record<string, Record<string, unknown>> = Object.create(null);
+    for (const [mName, entry] of lightmapMoodEntries((m as any).userData?.xr?.lightMapMoods)) {
+      const moodMap = entry && typeof entry === 'object' && 'map' in entry ? entry.map : entry;
+      const mt = addTex(moodMap);
+      if (!mt) continue;
+      bindLmTc(mt, moodMap, entry?.texCoord);
+      mt.intensity = Math.max(0, finUsd(entry?.intensity, lmInt));
+      exportedMoods[mName] = mt;
+    }
+    if (Object.keys(exportedMoods).length) {
+      matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapMoods: exportedMoods};
+    }
     let bakedEmTex: Record<string, unknown> | undefined;
     let bakedEmFactor: [number, number, number] | undefined;
     if (shouldBakeTslFallback && matExtras.tsl) {
@@ -3310,16 +3503,15 @@ function serializeScene(
         const baked = baker(matExtras.tsl, validatedTslForBake, {
           size: shaderBakeSize,
           baseColor: [r, g, b, opacity],
-          baseRoughness:
-            typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 0.5,
-          baseMetallic:
-            typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 0,
+          baseRoughness: origRoughBeforeDefer,
+          baseMetallic: origMetalBeforeDefer,
           allowTextures: bakedShaderTextureCount < maxBakedShaderTextures,
         });
         if (baked) {
           if (
             baked.baseColorUri &&
             !pbr.baseColorTexture &&
+            !deferMap &&
             bakedShaderTextureCount < maxBakedShaderTextures
           ) {
             const bt = addTex(baked.baseColorUri);
@@ -3330,13 +3522,15 @@ function serializeScene(
             }
           } else if (
             Array.isArray(baked.baseColorFactor) &&
-            !pbr.baseColorTexture
+            !pbr.baseColorTexture &&
+            !deferMap
           ) {
             pbr.baseColorFactor = baked.baseColorFactor;
           }
           if (
             baked.metallicRoughnessUri &&
             !pbr.metallicRoughnessTexture &&
+            !deferMr &&
             bakedShaderTextureCount < maxBakedShaderTextures
           ) {
             const mt = addTex(baked.metallicRoughnessUri);
@@ -3349,13 +3543,15 @@ function serializeScene(
           } else {
             if (
               typeof baked.roughnessFactor === 'number' &&
-              !pbr.metallicRoughnessTexture
+              !pbr.metallicRoughnessTexture &&
+              !deferMr
             ) {
               pbr.roughnessFactor = baked.roughnessFactor;
             }
             if (
               typeof baked.metalnessFactor === 'number' &&
-              !pbr.metallicRoughnessTexture
+              !pbr.metallicRoughnessTexture &&
+              !deferMr
             ) {
               pbr.metallicFactor = baked.metalnessFactor;
             }
@@ -8937,6 +9133,8 @@ export function extractMeshesFromScene(
     visibilityScaleFallback: false,
     ...options,
     compileAnimateToGraph: false,
+    // USDZ / QuickLook has no JS procedural runtime — always embed preset PNGs.
+    proceduralTextures: 'embed',
   });
   return extractMeshesFromGLB(glb, rawNodes);
 }

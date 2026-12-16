@@ -182,6 +182,24 @@ impl From<CliTextureFormat> for three_live_compiler::TextureFormat {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliProceduralTextures {
+    /// Embed procedural preset PBR maps as PNGs in the GLB (default).
+    Embed,
+    /// Omit preset PNGs, emit canonical `extras.xr.material` (`deferred: true`), and write average
+    /// linear PBR fallback factors for lazy client-side synthesis.
+    Defer,
+}
+
+impl From<CliProceduralTextures> for three_live_compiler::ProceduralTexturesMode {
+    fn from(m: CliProceduralTextures) -> Self {
+        match m {
+            CliProceduralTextures::Embed => Self::Embed,
+            CliProceduralTextures::Defer => Self::Defer,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum DiagnosticFormat {
     Text,
     Json,
@@ -448,6 +466,10 @@ enum Commands {
             value_name = "MODE"
         )]
         batch_static: Option<CliBatchStaticMode>,
+
+        /// Procedural preset texture mode for GLB/HTML output (embed or defer; USDZ always embeds)
+        #[arg(long, value_enum, default_value_t = CliProceduralTextures::Embed)]
+        procedural_textures: CliProceduralTextures,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1298,8 +1320,10 @@ fn run(command: Commands) {
             navigation,
             embed_source,
             batch_static,
+            procedural_textures,
         } => {
             let glb_compression: three_live_compiler::GlbCompression = compress.into();
+            let proc_mode: three_live_compiler::ProceduralTexturesMode = procedural_textures.into();
             let batch_static_mode: three_live_compiler::BatchStaticMode =
                 batch_static.map(Into::into).unwrap_or(three_live_compiler::BatchStaticMode::Off);
             let tex_opts = three_live_compiler::TextureCompressOptions {
@@ -1327,6 +1351,29 @@ fn run(command: Commands) {
                     }
                     Err(err) => {
                         eprintln!("GLB texture compression error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            };
+            let maybe_materialize_deferred = |glb: Vec<u8>,
+                                              force_embed: bool|
+             -> (Vec<u8>, usize) {
+                if !(force_embed || proc_mode == three_live_compiler::ProceduralTexturesMode::Embed)
+                    || !three_live_compiler::glb_has_deferred_procedural_textures(&glb)
+                {
+                    return (glb, 0);
+                }
+                let decoded = match three_live_compiler::decompress_meshopt_glb(&glb) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        eprintln!("GLB meshopt decompression error: {}", err);
+                        std::process::exit(1);
+                    }
+                };
+                match three_live_compiler::materialize_deferred_glb_textures(&decoded) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        eprintln!("Procedural texture materialization error: {}", err);
                         std::process::exit(1);
                     }
                 }
@@ -1573,10 +1620,17 @@ fn run(command: Commands) {
             };
 
             let (result_bytes, ext, extra_info) = if is_input_glb {
-                let (batched_input, batches_emitted) =
-                    maybe_batch_static_glb(maybe_resolve_glb(input_bytes));
+                let resolved_input = maybe_resolve_glb(input_bytes);
+                let (materialized_input, materialized_count) =
+                    maybe_materialize_deferred(resolved_input, target_format == Format::Usdz);
+                let (batched_input, batches_emitted) = maybe_batch_static_glb(materialized_input);
                 match target_format {
                     Format::Usdz => {
+                        if proc_mode == three_live_compiler::ProceduralTexturesMode::Defer {
+                            eprintln!(
+                                "Warning: --procedural-textures=defer is not supported for USDZ; embedding materialized procedural textures."
+                            );
+                        }
                         check_usdz_texture_format();
                         let tex_encoded = maybe_reencode_textures(batched_input);
                         match transcode_glb_to_usdz(&tex_encoded) {
@@ -1597,7 +1651,7 @@ fn run(command: Commands) {
                                     std::process::exit(1);
                                 }
                             }
-                        } else if batches_emitted > 0 {
+                        } else if batches_emitted > 0 || materialized_count > 0 {
                             let pooled = three_live_compiler::pool_glb_buffer_views(&tex_encoded)
                                 .unwrap_or(tex_encoded);
                             (pooled, "glb", String::new())
@@ -1623,7 +1677,7 @@ fn run(command: Commands) {
                                     std::process::exit(1);
                                 }
                             }
-                        } else if batches_emitted > 0 {
+                        } else if batches_emitted > 0 || materialized_count > 0 {
                             three_live_compiler::pool_glb_buffer_views(&tex_encoded)
                                 .unwrap_or(tex_encoded)
                         } else {
@@ -1648,17 +1702,25 @@ fn run(command: Commands) {
                     raw_source
                 };
                 match target_format {
-                    Format::Glb => match three_live_compiler::transcode_three_to_glb_with_options(
-                        &script,
-                        !no_bake_animations,
-                    ) {
-                        Ok(bytes) => (pack_compiled_glb(bytes), "glb", String::new()),
-                        Err(err) => {
-                            eprintln!("Transcoding error: {}", err);
-                            std::process::exit(1);
+                    Format::Glb => {
+                        match three_live_compiler::transcode_three_to_glb_with_procedural_mode(
+                            &script,
+                            !no_bake_animations,
+                            proc_mode,
+                        ) {
+                            Ok(bytes) => (pack_compiled_glb(bytes), "glb", String::new()),
+                            Err(err) => {
+                                eprintln!("Transcoding error: {}", err);
+                                std::process::exit(1);
+                            }
                         }
-                    },
+                    }
                     Format::Usdz => {
+                        if proc_mode == three_live_compiler::ProceduralTexturesMode::Defer {
+                            eprintln!(
+                                "Warning: --procedural-textures=defer is not supported for USDZ; embedding procedural textures."
+                            );
+                        }
                         check_usdz_texture_format();
                         if asset_dir.is_some()
                             || batch_static_mode != three_live_compiler::BatchStaticMode::Off
@@ -1727,9 +1789,10 @@ fn run(command: Commands) {
                                 ))
                             }
                             three_live_compiler::html_export::HtmlEmbedSource::Glb => {
-                                match three_live_compiler::transcode_three_to_glb_with_options(
+                                match three_live_compiler::transcode_three_to_glb_with_procedural_mode(
                                     &script,
                                     !no_bake_animations,
+                                    proc_mode,
                                 ) {
                                     Ok(bytes) => {
                                         let packed = pack_compiled_glb(bytes);

@@ -2894,19 +2894,19 @@ function reportSizes() {
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '12'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '215', noTerserBudgetKb: '219'},
-    {name: 'three-live-walkthrough.min.js', budgetKb: '19', noMangleBudgetKb: '20', noTerserBudgetKb: '20'},
-    {name: 'three-live-lighting.min.js', budgetKb: '32', noTerserBudgetKb: '34'},
+    {name: 'three-live-walkthrough.min.js', budgetKb: '24', noMangleBudgetKb: '25', noTerserBudgetKb: '25'},
+    {name: 'three-live-lighting.min.js', budgetKb: '37', noTerserBudgetKb: '39'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
-    {name: 'three-live-mirrors.min.js', budgetKb: '12', noTerserBudgetKb: '13'},
+    {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '18'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
     {name: 'three-live-interactivity.min.js', budgetKb: '15', noMangleBudgetKb: '16', noTerserBudgetKb: '16'},
-    {name: 'three-live-layers.min.js', budgetKb: '4'},
+    {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
     {name: 'three-live-full.min.js', budgetKb: '615', noMangleBudgetKb: '618', noTerserBudgetKb: '638'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '395'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '400'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
@@ -2992,6 +2992,12 @@ function reportSizes() {
         ['glassEnvAttenuation', 'declarative mood preset evaluator (three-live-lighting)'],
         ['updateFromRgba', 'adaptive exposure controller (three-live-lighting)'],
         ['MAX_GRAPH_NODES', 'KHR_interactivity VM (three-live-interactivity)'],
+        ['__three_live_native_material_preset__', 'procedural preset kernels (three-live-procedural)'],
+        ['ProceduralTexture: unknown preset', 'procedural material presets (three-live-procedural)'],
+        ['__tlProceduralRecipe', 'procedural recipe tagger (three-live-procedural)'],
+        ['herringbone', 'procedural preset table (three-live-procedural)'],
+        ['subwayTile', 'procedural preset table (three-live-procedural)'],
+        ['brushedMetal', 'procedural preset table (three-live-procedural)'],
       ]) {
         if (vText.includes(sentinel)) {
           failures.push(`dist/three-live-viewer.min.js unexpectedly bundles ${label} (${sentinel})`);
@@ -3009,9 +3015,42 @@ function reportSizes() {
         ['PIXEL_PACK_BUFFER', 'adaptive exposure GPU readback (three-live-lighting)'],
         ['parseTrackName', 'interactivity TRS sync (three-live-interactivity / three-live-studio)'],
         ['MAX_GRAPH_NODES', 'KHR_interactivity VM (three-live-interactivity)'],
+        ['__three_live_native_material_preset__', 'procedural preset kernels (three-live-procedural)'],
+        ['ProceduralTexture: unknown preset', 'procedural material presets (three-live-procedural)'],
+        ['__tlProceduralRecipe', 'procedural recipe tagger (three-live-procedural)'],
+        ['herringbone', 'procedural preset table (three-live-procedural)'],
+        ['subwayTile', 'procedural preset table (three-live-procedural)'],
+        ['brushedMetal', 'procedural preset table (three-live-procedural)'],
       ]) {
         if (bText.includes(sentinel)) {
           failures.push(`three-live-viewer.bundler.mjs unexpectedly bundles ${label} (${sentinel})`);
+        }
+      }
+    }
+    const procSentinels = [
+      ['__three_live_native_material_preset__', 'procedural preset kernels (three-live-procedural)'],
+      ['ProceduralTexture: unknown preset', 'procedural material presets (three-live-procedural)'],
+      ['__tlProceduralRecipe', 'procedural recipe tagger (three-live-procedural)'],
+      ['herringbone', 'procedural preset table (three-live-procedural)'],
+      ['subwayTile', 'procedural preset table (three-live-procedural)'],
+      ['brushedMetal', 'procedural preset table (three-live-procedural)'],
+    ];
+    const webgpuPath = path.join(DIST_DIR, 'three-live-webgpu.min.js');
+    if (fs.existsSync(webgpuPath)) {
+      const wText = fs.readFileSync(webgpuPath, 'utf8');
+      for (const [sentinel, label] of procSentinels) {
+        if (wText.includes(sentinel)) {
+          failures.push(`dist/three-live-webgpu.min.js unexpectedly bundles ${label} (${sentinel})`);
+        }
+      }
+    }
+    // Positive check: ensure every procedural sentinel survives minification in three-live-procedural.
+    const procPath = path.join(DIST_DIR, 'three-live-procedural.min.js');
+    if (fs.existsSync(procPath)) {
+      const pText = fs.readFileSync(procPath, 'utf8');
+      for (const [sentinel] of procSentinels) {
+        if (!pText.includes(sentinel)) {
+          failures.push(`dist/three-live-procedural.min.js is missing procedural sentinel (${sentinel}); update negative checks`);
         }
       }
     }

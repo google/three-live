@@ -1299,13 +1299,18 @@ export class SafeTexture extends RawThree.Texture {
 
   override copy(source: this): this {
     super.copy(source);
-    if (typeof (source as any).source === 'string') {
-      (this as any).source = (source as any).source;
+    // Avoid triggering lazy `CanvasTexture.source` / `avgColor` PNG encoding during
+    // `clone()` (e.g. `withRepeat()` on deferred procedural presets) unless already set.
+    // tslint:disable-next-line:no-any Inspect CanvasTexture internal backing flags.
+    const sc = source as any;
+    const isLazyCanvas = Boolean(sc.isCanvasTexture) && !sc._ms;
+    if (!isLazyCanvas && typeof sc.source === 'string') {
+      (this as any).source = sc.source;
     }
-    if ((source as any)._imgFallback !== undefined) {
-      this._imgFallback = (source as any)._imgFallback;
+    if (sc._imgFallback !== undefined) {
+      this._imgFallback = sc._imgFallback;
     }
-    if (source.avgColor) {
+    if ((!isLazyCanvas || sc._cs) && source.avgColor) {
       this.avgColor = [...source.avgColor];
     }
     this.width = source.width;

@@ -104,6 +104,9 @@ let wrapIsolatedScript = null;
 let scrubGlobals = null;
 let extractRawScript = null;
 let serializeGlbScript = null;
+let serializeGlbDeferScript = null;
+let serializeGlbNoBakeScript = null;
+let serializeGlbNoBakeDeferScript = null;
 let probeScript = null;
 let packToken = 0;
 let packEntries = new Map();
@@ -458,6 +461,9 @@ function handleRequest(req, bin) {
     scrubGlobals = ctxGlobal.__three_live_scrub_globals__;
     extractRawScript = new vm.Script('__three_live_extract_scene_raw__()');
     serializeGlbScript = new vm.Script('ThreeEngine.serializeCurrentSceneToGLB()');
+    serializeGlbDeferScript = new vm.Script("ThreeEngine.serializeCurrentSceneToGLB({ proceduralTextures: 'defer' })");
+    serializeGlbNoBakeScript = new vm.Script('ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false })');
+    serializeGlbNoBakeDeferScript = new vm.Script("ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false, proceduralTextures: 'defer' })");
     probeScript = new vm.Script(req.timeVaryingProbeJs);
     if (req.limits && setLimitsFn) setLimitsFn(req.limits);
     writeFrame({ ok: true }, null);
@@ -590,8 +596,13 @@ function handleRequest(req, bin) {
         if (setDeferredAoFn) setDeferredAoFn(false);
       }
       let glbVal;
+      const bakeAnim = req.bakeAnimations !== false;
+      const deferProc = req.proceduralTextures === 'defer';
+      const serScript = bakeAnim
+        ? (deferProc ? serializeGlbDeferScript : serializeGlbScript)
+        : (deferProc ? serializeGlbNoBakeDeferScript : serializeGlbNoBakeScript);
       try {
-        glbVal = serializeGlbScript.runInContext(ctx, {
+        glbVal = serScript.runInContext(ctx, {
           timeout: remainingMs(t0, transcodeMs, 'SECURITY_3D_TRANSCODE_CEILING_MS'),
         });
       } catch (err) {
@@ -1397,12 +1408,19 @@ pub fn execute_time_series_probed(
 }
 
 pub fn compile_glb(script: &str) -> Result<Vec<u8>, String> {
+    compile_glb_with_options(script, true)
+}
+
+pub fn compile_glb_with_options(script: &str, bake_animations: bool) -> Result<Vec<u8>, String> {
     let lim = active_limits();
     check_script_len(script, lim)?;
     let deadline = Instant::now() + Duration::from_millis(lim.transcode_ceiling_ms);
+    let proc_mode = crate::constants::active_procedural_textures_mode().as_str();
     let hdr = json!({
         "op": "compile_glb",
         "script": script,
+        "bakeAnimations": bake_animations,
+        "proceduralTextures": proc_mode,
         "execMs": lim.execution_ceiling_ms,
         "transcodeMs": lim.transcode_ceiling_ms,
     });

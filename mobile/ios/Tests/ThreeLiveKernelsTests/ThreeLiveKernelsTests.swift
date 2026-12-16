@@ -173,4 +173,72 @@ final class ThreeLiveKernelsTests: XCTestCase {
     XCTAssertEqual(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self)), 48)
     XCTAssertEqual(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self)), 36)
   }
+
+  func testDeferredProceduralMaterializationViaNativeKernel() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "materials": [
+        [
+          "name": "asphalt_road",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [0.08, 0.08, 0.09, 1.0],
+            "roughnessFactor": 0.9,
+            "metallicFactor": 0.0,
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "asphalt",
+                "size": 32,
+                "scale": 32,
+                "seed": 7,
+                "aoStrength": 0.8,
+                "baseTint": [1.0, 1.0, 1.0],
+                "baseRoughness": 1.0,
+                "baseMetalness": 0.0,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ]
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let count = session.materializeDeferredProceduralTextures { recipe in
+      guard let out = ThreeLiveKernels.generateMaterialPreset(
+        kind: recipe.kind,
+        size: UInt32(recipe.size),
+        scale: Int64(recipe.scale),
+        seed: recipe.seed,
+        color: (recipe.colorRgb.x, recipe.colorRgb.y, recipe.colorRgb.z),
+        color2: (recipe.color2Rgb.x, recipe.color2Rgb.y, recipe.color2Rgb.z),
+        roughness: recipe.roughness,
+        normalStrength: recipe.normalStrength
+      ) else { return nil }
+      return XRDeferredProceduralMaps(
+        size: out.size,
+        albedo: out.albedo,
+        normal: out.normal,
+        orm: out.orm,
+        hasAo: recipe.hasAo
+      )
+    }
+    XCTAssertEqual(count, 1)
+    let maps = try XCTUnwrap(session.materializedProceduralMaps[0])
+    XCTAssertEqual(maps.size, 32)
+    XCTAssertEqual(maps.albedo.count, 32 * 32 * 4)
+    XCTAssertEqual(maps.normal.count, 32 * 32 * 4)
+    XCTAssertEqual(maps.orm.count, 32 * 32 * 4)
+    // Verify packed cavity AO in orm.R has relief variation (< 255) for asphalt.
+    var minAo: UInt8 = 255
+    for i in stride(from: 0, to: maps.orm.count, by: 4) {
+      if maps.orm[i] < minAo { minAo = maps.orm[i] }
+    }
+    XCTAssertLessThan(minAo, 250, "asphalt orm.R must contain packed cavity AO")
+    let slots = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    XCTAssertEqual(
+      slots.texture(for: .metallicRoughness)?.source,
+      slots.texture(for: .occlusion)?.source
+    )
+  }
 }

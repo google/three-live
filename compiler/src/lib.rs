@@ -122,6 +122,11 @@ mod boa_api {
     pub use crate::glb_compress::{
         compress_glb, decompress_meshopt_glb, pool_glb_buffer_views, GlbCompression,
     };
+    pub use crate::material_preset::{
+        glb_has_deferred_procedural_textures, materialize_deferred_glb_textures,
+        parse_deferred_material_recipe, DeferredMaterialRecipe, MAX_DEFERRED_MATERIAL_RECIPES,
+        MAX_DEFERRED_SYNTH_BYTES, PRESET_DEFAULTS,
+    };
     pub use crate::mcp::*;
     pub use crate::mesh_batch::{batch_static_glb, BatchStaticMode, BatchStaticStats};
     pub use crate::reference::{
@@ -347,7 +352,28 @@ pub fn transcode_three_to_glb_with_options(
     if bake_animations {
         return transcode_three_to_glb(script);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::compile_glb_with_options(script, false);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
     with_three_engine(|engine| engine.compile_glb_with_options(script, false))
+}
+
+/// Evaluates a Three.js script and compiles to GLB with explicit animation baking and procedural
+/// preset texture storage (`ProceduralTexturesMode::Embed` or `Defer`).
+#[cfg(feature = "boa")]
+pub fn transcode_three_to_glb_with_procedural_mode(
+    script: &str,
+    bake_animations: bool,
+    mode: ProceduralTexturesMode,
+) -> Result<Vec<u8>, String> {
+    with_procedural_textures_mode(mode, || {
+        transcode_three_to_glb_with_options(script, bake_animations)
+    })
 }
 
 /// Evaluates a Three.js script and compiles to GLB with optional built-in compression
@@ -457,15 +483,18 @@ pub fn transcode_glb_to_usdz(glb: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(feature = "boa")]
 pub fn transcode_glb_to_usdz_with_ao(glb: &[u8], ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
     let decoded = crate::glb_compress::decompress_meshopt_glb(glb)?;
+    // USDZ / QuickLook has no procedural preset runtime: materialize any deferred preset recipes
+    // into real PNG textures before lowering to USD.
+    let (materialized, _) = crate::material_preset::materialize_deferred_glb_textures(&decoded)?;
     #[cfg(not(target_arch = "wasm32"))]
     if active_engine_kind() == JsEngineKind::Node {
-        return crate::node_engine::glb_to_usdz_with_ao(&decoded, ao);
+        return crate::node_engine::glb_to_usdz_with_ao(&materialized, ao);
     }
     #[cfg(target_arch = "wasm32")]
     if active_engine_kind() == JsEngineKind::Node {
         return Err("--engine node is unavailable on WebAssembly targets".to_string());
     }
-    with_three_engine(|engine| engine.glb_to_usdz_with_ao(&decoded, ao))
+    with_three_engine(|engine| engine.glb_to_usdz_with_ao(&materialized, ao))
 }
 
 /// Returns `true` when `source` or `filename` looks like an HTML document containing

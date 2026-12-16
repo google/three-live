@@ -291,6 +291,7 @@ const HOST_THREE = {
   FrontSide: _T_FrontSide,
   BackSide: _T_BackSide,
   SRGBColorSpace: _T_SRGBColorSpace,
+  LinearSRGBColorSpace: 'srgb-linear',
   NoColorSpace: '',
   LinearFilter: _T_LinearFilter,
   LinearMipmapLinearFilter: 1008,
@@ -322,6 +323,55 @@ const HOST_THREE = {
   computeDirectionalShadowNormalBias,
   resolveShadowFilterConfig,
 };
+
+function hydrateProcRoot(
+  // tslint:disable-next-line:no-any Live ThreeJsView instance.
+  view: any,
+  root: THREE.Object3D | null | undefined,
+  gltf: unknown,
+  signal: {aborted: boolean},
+  getAniso: () => number,
+  trackTex?: Set<THREE.Texture>,
+): Promise<number> {
+  const host = !view.destroyed && root ? getSharedRegistry().proceduralMaterialHost : undefined;
+  if (!host) return Promise.resolve(0);
+  const maxAnisotropy = applyTextureAnisotropyToRoot(null, getAniso(), view.renderer);
+  const sink: Set<THREE.Texture> | undefined = trackTex ?? view.createdTextures;
+  try {
+    return host
+      .hydrateMaterials(root, gltf, HOST_THREE, {
+        signal,
+        maxAnisotropy,
+        onBatch: () => {
+          if (!view.destroyed && !signal.aborted) {
+            applyTextureAnisotropyToRoot(root, getAniso(), view.renderer);
+            view.planarMirrors?.invalidate();
+            view.requestRender();
+          }
+        },
+        registerDisposable: (t) => sink?.add(t as THREE.Texture),
+      })
+      .catch(() => 0);
+  } catch {
+    return Promise.resolve(0);
+  }
+}
+
+function chainProc(
+  // tslint:disable-next-line:no-any Live ThreeJsView instance.
+  view: any,
+  tasks: Array<Promise<number>>,
+): Promise<number> {
+  const prev: Promise<number> =
+    view.deferredProceduralPromise?.catch?.(() => 0) ?? Promise.resolve(0);
+  if (!tasks.length) return (view.deferredProceduralPromise = prev);
+  const next = Promise.all([prev, ...tasks]).then(
+    (cs) => cs.reduce((a, b) => a + b, 0),
+    () => 0,
+  );
+  view.deferredProceduralPromise = next;
+  return next;
+}
 
 function matsDiffer(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   for (let i = 0; i < 16; i++) {
@@ -1261,6 +1311,12 @@ export class ThreeJsView implements WebSceneRenderer {
   private inputSensitivity = 1;
   private minFovDeg = 1;
   private gltfRoot: THREE.Object3D | null = null;
+  private procHydrateAbort: {aborted: boolean} | null = null;
+  private backdropProcAbort: {aborted: boolean} | null = null;
+  private backdropProcTextures = new Set<THREE.Texture>();
+  private extraProcAbort: {aborted: boolean} | null = null;
+  private procHydrateDone = false;
+  public deferredProceduralPromise: Promise<number> = Promise.resolve(0);
   public extraUrls: string[] = [];
   public boundsAndShadowDirty = false;
   private modelOrientation = [0, 0, 0];
@@ -2257,6 +2313,7 @@ export class ThreeJsView implements WebSceneRenderer {
               this.selectVariant(this.variantName);
             }
             this.render();
+            this.kickDeferredProcedural();
             this.requestRender();
           }
           resolve();
@@ -2317,11 +2374,32 @@ export class ThreeJsView implements WebSceneRenderer {
         this.backdropMeshes = collected;
         this.updateCameraTransform();
         this.render();
+        const bSig = (this.backdropProcAbort = {aborted: false});
+        chainProc(this, [
+          hydrateProcRoot(
+            this,
+            root,
+            glbData.gltf,
+            bSig,
+            () => this.textureAnisotropy,
+            this.backdropProcTextures,
+          ),
+        ]);
       })
       .catch(() => {});
   }
 
   private clearBackdrop(): void {
+    if (this.backdropProcAbort) {
+      this.backdropProcAbort.aborted = true;
+      this.backdropProcAbort = null;
+    }
+    for (const t of this.backdropProcTextures) {
+      try {
+        t.dispose?.();
+      } catch {}
+    }
+    this.backdropProcTextures.clear();
     while (this.backdropRoot.children.length > 0) {
       const child = this.backdropRoot.children[0];
       this.backdropRoot.remove(child);
@@ -2369,6 +2447,16 @@ export class ThreeJsView implements WebSceneRenderer {
   public clearScene(): void {
     // Cancels any in-flight model parse so it can't land after the clear.
     this.glbLoadGeneration++;
+    if (this.procHydrateAbort) {
+      this.procHydrateAbort.aborted = true;
+      this.procHydrateAbort = null;
+    }
+    if (this.extraProcAbort) {
+      this.extraProcAbort.aborted = true;
+      this.extraProcAbort = null;
+    }
+    this.procHydrateDone = false;
+    this.deferredProceduralPromise = Promise.resolve(0);
     if (this.mixer) {
       if (this.mixerLoopCb) {
         this.mixer.removeEventListener('loop', this.mixerLoopCb);
@@ -2473,14 +2561,17 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public whenTexturesReady(timeoutMs?: number): Promise<void> {
+    const ready = this.pendingLoadPromise
+      .then(() => this.deferredProceduralPromise)
+      .then(() => {});
     if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
-      return this.pendingLoadPromise;
+      return ready;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, Math.max(0, timeoutMs));
     });
-    return Promise.race([this.pendingLoadPromise, timeout]).then(() => {
+    return Promise.race([ready, timeout]).then(() => {
       if (timer !== undefined) clearTimeout(timer);
     });
   }
@@ -2975,8 +3066,49 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.animationName;
   }
 
+  private kickDeferredProcedural(force = false): Promise<number> {
+    const host =
+      !this.destroyed && (!this.procHydrateDone || force)
+        ? getSharedRegistry().proceduralMaterialHost
+        : undefined;
+    if (!host) return chainProc(this, []);
+    const tasks: Array<Promise<number>> = [];
+    const getAniso = () => this.textureAnisotropy;
+    if (this.gltfRoot && this.gltf) {
+      const sig =
+        this.procHydrateAbort && !this.procHydrateAbort.aborted
+          ? this.procHydrateAbort
+          : (this.procHydrateAbort = {aborted: false});
+      tasks.push(hydrateProcRoot(this, this.gltfRoot, this.gltf, sig, getAniso));
+    }
+    if (this.backdropRoot?.children?.length) {
+      const bSig =
+        this.backdropProcAbort && !this.backdropProcAbort.aborted
+          ? this.backdropProcAbort
+          : (this.backdropProcAbort = {aborted: false});
+      tasks.push(
+        hydrateProcRoot(this, this.backdropRoot, null, bSig, getAniso, this.backdropProcTextures),
+      );
+    }
+    const extras = this.extraUrls?.length ? vPr5(this).em : [];
+    if (extras.length) {
+      const eSig =
+        this.extraProcAbort && !this.extraProcAbort.aborted
+          ? this.extraProcAbort
+          : (this.extraProcAbort = {aborted: false});
+      for (const em of extras) {
+        tasks.push(hydrateProcRoot(this, em.r, em.g, eSig, getAniso));
+      }
+    }
+    if (!tasks.length) return chainProc(this, []);
+    this.procHydrateDone = true;
+    return chainProc(this, tasks);
+  }
+
   private hydrateLateInteractivity(): void {
-    if (this.destroyed || !this.gltf || !this.gltfRoot || !this.modelReady) return;
+    if (this.destroyed) return;
+    if (!this.procHydrateDone) this.kickDeferredProcedural();
+    if (!this.gltf || !this.gltfRoot || !this.modelReady) return;
     for (const plugin of getRegisteredPlugins()) {
       if (plugin.name !== 'khr-interactivity' || this.loadedModelPlugins.has(plugin)) continue;
       this.loadedModelPlugins.add(plugin);
@@ -6632,6 +6764,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.clearScene();
       pr5.lg = gen;
     } else {
+      if (this.extraProcAbort) {
+        this.extraProcAbort.aborted = true;
+        this.extraProcAbort = null;
+      }
       clearExtraEntries(this, (o) => this.disposeObjectSubtree(o));
       this.meshObjects = [...pr5.pm];
     }
@@ -6721,6 +6857,13 @@ export class ThreeJsView implements WebSceneRenderer {
     this.boundsAndShadowDirty = false;
     if (this.studioLights) this.applyDaylight();
     this.updateFraming(true);
+    if (loaded.length) {
+      const eSig = (this.extraProcAbort = {aborted: false});
+      chainProc(
+        this,
+        loaded.map((em) => hydrateProcRoot(this, em.r, em.g, eSig, () => this.textureAnisotropy)),
+      );
+    }
     return this.getExtraModels();
   }
 
@@ -6845,7 +6988,36 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.variantName = name;
     const switched = model.switchVariant(name);
-    if (switched) this.planarMirrors?.invalidate();
+    if (switched) {
+      this.planarMirrors?.invalidate();
+      const gen = this.glbLoadGeneration;
+      // Re-kick synchronously for already-loaded variant materials and again once
+      // any lazy `GLTFLoader` variant material promise settles (P0-4).
+      const prev = this.kickDeferredProcedural(true);
+      this.deferredProceduralPromise = prev
+        .catch(() => 0)
+        .then(async (done) => {
+          await model.whenVariantReady?.();
+          if (
+            !this.destroyed &&
+            this.sceneModel === model &&
+            this.glbLoadGeneration === gen &&
+            this.gltfRoot &&
+            this.gltf
+          ) {
+            const sig =
+              this.procHydrateAbort && !this.procHydrateAbort.aborted
+                ? this.procHydrateAbort
+                : (this.procHydrateAbort = {aborted: false});
+            return (
+              done +
+              (await hydrateProcRoot(this, this.gltfRoot, this.gltf, sig, () => this.textureAnisotropy))
+            );
+          }
+          return done;
+        })
+        .catch(() => 0);
+    }
     return switched;
   }
 

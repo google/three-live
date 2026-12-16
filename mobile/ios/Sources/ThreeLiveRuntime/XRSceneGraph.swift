@@ -219,19 +219,23 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
   public var lightMapTexCoord: Int
   public var lightMapMoods: [String: XRTextureState]
   public var lightMapMoodBindings: [String: XRLightMapBinding]
+  /// Validated deferred procedural preset recipe (`extras.xr.material` with `deferred: true`), if any.
+  public var deferredProceduralRecipe: XRDeferredProceduralRecipe?
 
   public init(
     slots: [XRTextureSlot: XRTextureState] = [:],
     lightMapIntensity: Double = 1.0,
     lightMapTexCoord: Int = 1,
     lightMapMoods: [String: XRTextureState] = [:],
-    lightMapMoodBindings: [String: XRLightMapBinding] = [:]
+    lightMapMoodBindings: [String: XRLightMapBinding] = [:],
+    deferredProceduralRecipe: XRDeferredProceduralRecipe? = nil
   ) {
     self.slots = slots
     self.lightMapIntensity = lightMapIntensity.isFinite ? max(0.0, lightMapIntensity) : 1.0
     self.lightMapTexCoord = max(0, lightMapTexCoord)
     self.lightMapMoods = lightMapMoods
     self.lightMapMoodBindings = lightMapMoodBindings
+    self.deferredProceduralRecipe = deferredProceduralRecipe
   }
 
   /// Resolves the active lightmap binding for `mood`, falling back to base `MOZ_lightmap`
@@ -513,6 +517,9 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
             count += 1
           }
         }
+        matSlots.deferredProceduralRecipe = XRDeferredProceduralRecipe.parse(
+          fromMaterialExtras: XRJSON.object(m["extras"])
+        )
       }
       result.append(matSlots)
     }

@@ -29,6 +29,7 @@ import {
   resolveLightmapTexCoord,
   setLightMapMoodRecord,
 } from './lightmap-shadows';
+import {getSharedRegistry} from './plugin';
 import {
   createThreeInteractivityRuntime,
   type ThreeInteractivityRuntime,
@@ -39,6 +40,14 @@ export interface HydrateOptions {
   readonly autoStartInteractivity?: boolean;
   /** Maximum anisotropic texture filtering cap (1..16, default 8). */
   readonly maxAnisotropy?: number;
+  /** Hydrate `extras.xr.material.deferred` textures when `proceduralMaterialHost` is registered (default `true`). */
+  readonly hydrateDeferredProcedural?: boolean;
+  /** Run deferred procedural texture synthesis synchronously (default `false`). */
+  readonly syncProcedural?: boolean;
+  /** Time budget (ms) per async deferred procedural hydration micro-batch (default `12`). */
+  readonly maxProceduralBatchMs?: number;
+  /** Invoked after each async deferred procedural hydration micro-batch. */
+  readonly onProceduralBatch?: () => void;
   /** Optional custom texture decoder for embedded image bytes / data URIs. */
   readonly decodeTexture?: (
     source: {readonly uri?: string; readonly bytes?: Uint8Array; readonly mimeType?: string},
@@ -88,6 +97,8 @@ export interface HydratedThreeScene {
   readonly fog: any | null;
   /** Active `KHR_interactivity` runtime bound to this scene, if present. */
   readonly interactivity: ThreeInteractivityRuntime | null;
+  /** Resolves with the number of deferred procedural materials hydrated, when triggered. */
+  readonly proceduralReady?: Promise<number>;
   /** Underlying validated `GLBData` (for `SceneEditor` / `prepareSceneEdit` / GLB export). */
   readonly glbData: GLBData;
   /** Summary statistics for observability and telemetry. */
@@ -1045,10 +1056,31 @@ export function hydrateGLBDataToThree(
     interactivity.start();
   }
 
+  // 8. Optional deferred procedural PBR preset hydration (lazy via shared registry).
+  const procAbort = {aborted: false};
+  const reqProcAniso = options?.maxAnisotropy;
+  const procMaxAniso =
+    typeof reqProcAniso === 'number' && reqProcAniso > 0 && Number.isFinite(reqProcAniso)
+      ? Math.round(Math.max(1, Math.min(16, reqProcAniso)))
+      : 8;
+  const proceduralReady =
+    options?.hydrateDeferredProcedural !== false
+      ? getSharedRegistry().proceduralMaterialHost?.hydrateMaterials(root, gltf, THREE, {
+          materials,
+          sync: options?.syncProcedural,
+          maxBatchMs: options?.maxProceduralBatchMs,
+          maxAnisotropy: procMaxAniso,
+          onBatch: options?.onProceduralBatch,
+          signal: procAbort,
+          registerDisposable: (t) => ownedTextures.push(t),
+        }).catch(() => 0)
+      : undefined;
+
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    procAbort.aborted = true;
     interactivity?.dispose();
     for (const inst of ownedInstancedMeshes) {
       inst.dispose?.();
@@ -1079,6 +1111,7 @@ export function hydrateGLBDataToThree(
     animations,
     fog,
     interactivity,
+    ...(proceduralReady ? {proceduralReady} : {}),
     glbData,
     stats: {
       nodeCount: nodes.length,

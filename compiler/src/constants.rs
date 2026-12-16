@@ -525,14 +525,89 @@ impl FromStr for JsEngineKind {
     }
 }
 
+/// Controls how `THREE.ProceduralTexture.*` preset textures are emitted in GLB exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProceduralTexturesMode {
+    /// Bake procedural preset maps as embedded PNG textures (default, universal glTF 2.0).
+    #[default]
+    Embed,
+    /// Omit preset PNGs, emit canonical `material.extras.xr.material` with `deferred: true`,
+    /// and store average linear PBR fallback factors for external viewers.
+    Defer,
+}
+
+impl ProceduralTexturesMode {
+    /// Canonical lowercase CLI/JS identifier (`"embed"` or `"defer"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Embed => "embed",
+            Self::Defer => "defer",
+        }
+    }
+}
+
+impl fmt::Display for ProceduralTexturesMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ProceduralTexturesMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "embed" => Ok(Self::Embed),
+            "defer" => Ok(Self::Defer),
+            other => Err(format!(
+                "Invalid procedural textures mode {:?} (expected: embed or defer)",
+                other
+            )),
+        }
+    }
+}
+
 static DEFAULT_ENGINE_KIND: Mutex<JsEngineKind> = Mutex::new(JsEngineKind::Boa);
 static DEFAULT_NODE_BIN: Mutex<Option<String>> = Mutex::new(None);
 static DEFAULT_ASSET_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+static DEFAULT_PROCEDURAL_TEXTURES_MODE: Mutex<ProceduralTexturesMode> =
+    Mutex::new(ProceduralTexturesMode::Embed);
 
 thread_local! {
     static ACTIVE_ENGINE_KIND: Cell<Option<JsEngineKind>> = const { Cell::new(None) };
     static ACTIVE_NODE_BIN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static ACTIVE_ASSET_DIR: RefCell<Option<Option<std::path::PathBuf>>> = const { RefCell::new(None) };
+    static ACTIVE_PROCEDURAL_TEXTURES_MODE: Cell<Option<ProceduralTexturesMode>> = const { Cell::new(None) };
+}
+
+/// Sets the process-wide default [`ProceduralTexturesMode`] used outside any
+/// [`with_procedural_textures_mode`] scope.
+pub fn set_default_procedural_textures_mode(mode: ProceduralTexturesMode) {
+    if let Ok(mut slot) = DEFAULT_PROCEDURAL_TEXTURES_MODE.lock() {
+        *slot = mode;
+    }
+}
+
+/// Returns the [`ProceduralTexturesMode`] active on the current thread (defaulting to `Embed`).
+#[inline]
+pub fn active_procedural_textures_mode() -> ProceduralTexturesMode {
+    ACTIVE_PROCEDURAL_TEXTURES_MODE.with(|c| c.get()).unwrap_or_else(|| {
+        DEFAULT_PROCEDURAL_TEXTURES_MODE.lock().map(|g| *g).unwrap_or(ProceduralTexturesMode::Embed)
+    })
+}
+
+/// Executes `f` with `mode` active on the current thread, restoring the previous value on exit or
+/// panic.
+pub fn with_procedural_textures_mode<R>(mode: ProceduralTexturesMode, f: impl FnOnce() -> R) -> R {
+    struct ProcModeGuard(Option<ProceduralTexturesMode>);
+    impl Drop for ProcModeGuard {
+        fn drop(&mut self) {
+            ACTIVE_PROCEDURAL_TEXTURES_MODE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = ACTIVE_PROCEDURAL_TEXTURES_MODE.with(|c| c.replace(Some(mode)));
+    let _guard = ProcModeGuard(prev);
+    f()
 }
 
 /// Sets the process-wide default [`JsEngineKind`] used outside any [`with_engine_kind`] scope.

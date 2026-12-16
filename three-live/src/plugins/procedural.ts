@@ -21,8 +21,13 @@
 import {
   getSharedRegistry,
   registerWorkerExtensionInstaller,
+  wakeLiveViewers,
+  type ProceduralMaterialHost,
+  type ProceduralMaterialRecipe,
   type ThreeLivePlugin,
 } from '../plugin';
+
+export type {ProceduralMaterialRecipe};
 
 /**
  * Self-contained installer that attaches `Box3`, `Sphere`, and extended
@@ -37,6 +42,1450 @@ import {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installProceduralExtension(threeNs: any, reg?: any): any {
+  const finNum = (v: unknown, d = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  };
+  const clamp01 = (v: unknown): number =>
+    Math.max(0, Math.min(1, finNum(v, 0)));
+
+  // =========================================================================
+  // A8: Deterministic PBR material presets (`THREE.ProceduralTexture.*`)
+  // Byte-identical mirror of `compiler/src/material_preset.rs` (integer hashing
+  // and IEEE `+ - * / floor sqrt` only, same operation order). The Boa engine
+  // uses the native kernels; Web workers run these.
+  // =========================================================================
+  const PRESET_NAMES = [
+    'checkerboard',
+    'grid',
+    'wood',
+    'marble',
+    'brushedMetal',
+    'carbonFiber',
+    'concrete',
+    'brick',
+    'fabric',
+    'leather',
+    'rust',
+    'clapboard',
+    'shiplap',
+    'stucco',
+    'shingle',
+    'subwayTile',
+    'stackedTile',
+    'herringbone',
+    'hexTile',
+    'terrazzo',
+    'bark',
+    'asphalt',
+    'soil',
+    'turf',
+  ];
+  // Bitmask of preset indices packing cavity AO into orm.R (wired to aoMap).
+  const AO_PRESET_MASK = 0xf7fdc4;
+  // [scale, color, color2, roughness] per preset.
+  const PRESET_DEFAULTS: number[][] = [
+    [8, 0x334155, 0xe2e8f0, 0.6],
+    [8, 0xf8fafc, 0x64748b, 0.7],
+    [10, 0x8b5a2b, 0, 0.6],
+    [3, 0xf1f5f9, 0x475569, 0.25],
+    [1, 0xb8bcc2, 0, 0.32],
+    [8, 0x1f2328, 0, 0.35],
+    [4, 0x9ca3af, 0, 0.9],
+    [8, 0x9a3b2e, 0xc8c2b8, 0.85],
+    [32, 0x3b5b8c, 0, 0.9],
+    [12, 0x5a3a28, 0, 0.6],
+    [4, 0x8b3a1a, 0x8a9099, 0.9],
+    [8, 0xe8e4da, 0, 0.7],
+    [8, 0xa47148, 0x3b2a1e, 0.6],
+    [4, 0xe9dcc4, 0, 0.92],
+    [8, 0x4b5563, 0x1f2937, 0.85],
+    [8, 0xf4f5f7, 0xb8bec6, 0.22],
+    [8, 0xf2f0eb, 0x9ca3af, 0.35],
+    [8, 0xc2a378, 0x7d654b, 0.52],
+    [8, 0xf3f4f6, 0x9aa1ab, 0.28],
+    [6, 0xeae5dc, 0x6b7280, 0.24],
+    [12, 0x73695f, 0x2d2722, 0.92],
+    [32, 0x3b3e43, 0x909398, 0.9],
+    [14, 0x6b523e, 0x2e2218, 0.95],
+    [20, 0x648246, 0x525230, 0.88],
+  ];
+  const pHash = (ix: number, iy: number, seed: number): number => {
+    let h =
+      Math.imul(ix, 0x27d4eb2d) ^
+      Math.imul(iy, 0x165667b1) ^
+      Math.imul(seed, 0x9e3779b9);
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return h >>> 0;
+  };
+  const pRnd = (ix: number, iy: number, seed: number): number =>
+    pHash(ix, iy, seed) / 4294967296;
+  const pMod = (a: number, p: number): number => ((a % p) + p) % p;
+  const pVal = (
+    x: number,
+    y: number,
+    px: number,
+    py: number,
+    seed: number,
+  ): number => {
+    const xf0 = Math.floor(x);
+    const yf0 = Math.floor(y);
+    const fx = x - xf0;
+    const fy = y - yf0;
+    const x0 = pMod(xf0, px);
+    const y0 = pMod(yf0, py);
+    const x1 = (x0 + 1) % px;
+    const y1 = (y0 + 1) % py;
+    const u = fx * fx * (3 - 2 * fx);
+    const v = fy * fy * (3 - 2 * fy);
+    const a = pRnd(x0, y0, seed);
+    const b = pRnd(x1, y0, seed);
+    const c = pRnd(x0, y1, seed);
+    const d = pRnd(x1, y1, seed);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+  const pFbm = (
+    u: number,
+    v: number,
+    px: number,
+    py: number,
+    oct: number,
+    seed: number,
+  ): number => {
+    let sum = 0;
+    let amp = 0.5;
+    let norm = 0;
+    let f = 1;
+    for (let o = 0; o < oct; o++) {
+      const pfx = px * f;
+      const pfy = py * f;
+      sum += amp * pVal(u * pfx, v * pfy, pfx, pfy, (seed + o) >>> 0);
+      norm += amp;
+      amp *= 0.5;
+      f *= 2;
+    }
+    return sum / norm;
+  };
+  const pFrac = (x: number): number => x - Math.floor(x);
+  const pTri = (x: number): number => Math.abs(pFrac(x) * 2 - 1);
+  const pSmooth = (e0: number, e1: number, x: number): number => {
+    let t = (x - e0) / (e1 - e0);
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    return t * t * (3 - 2 * t);
+  };
+  const pMix = (a: number, b: number, t: number): number => a + (b - a) * t;
+  const pCl = (x: number, lo: number, hi: number): number =>
+    x < lo ? lo : x > hi ? hi : x;
+  const pVor = (
+    u: number,
+    v: number,
+    p: number,
+    off: number,
+    jitter: number,
+    seed: number,
+    s1 = (seed + 1) >>> 0,
+  ): [number, number, number, number] => {
+    const gu = u * p;
+    const gv = v * p;
+    const cx = Math.floor(gu);
+    const cy = Math.floor(gv);
+    let f1 = 1e9;
+    let f2 = 1e9;
+    let bx = 0;
+    let by = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const wx = pMod(nx, p);
+        const wy = pMod(ny, p);
+        const px = nx + off + jitter * pRnd(wx, wy, seed) - gu;
+        const py = ny + off + jitter * pRnd(wx, wy, s1) - gv;
+        const d = px * px + py * py;
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+          bx = wx;
+          by = wy;
+        } else if (d < f2) {
+          f2 = d;
+        }
+      }
+    }
+    return [Math.sqrt(f1), Math.sqrt(f2), bx, by];
+  };
+  const pDir = (
+    wx: number,
+    wy: number,
+    s0: number,
+    s1: number,
+    fx: number,
+    fy: number,
+  ): [number, number] => {
+    const rx = pRnd(wx, wy, s0) * 2 - 1 + fx;
+    const ry = pRnd(wx, wy, s1) * 2 - 1 + fy;
+    const l2 = rx * rx + ry * ry;
+    if (l2 < 1e-4) return [1, 0];
+    const inv = 1 / Math.sqrt(l2);
+    return [rx * inv, ry * inv];
+  };
+  const pByte = (v: number): number =>
+    v <= 0 ? 0 : v >= 1 ? 255 : Math.floor(v * 255 + 0.5);
+
+  // Returns [r, g, b, height, roughness, metalness, ao?] for one texel.
+  const pShade = (
+    kind: number,
+    N: number,
+    S: number,
+    seed: number,
+    c: number[],
+    c2: number[],
+    rough: number,
+    u: number,
+    v: number,
+    xi: number,
+    yi: number,
+    buttJoints = 2,
+    boardAspect = 1,
+  ): number[] => {
+    const k = (m: number) => [c[0] * m, c[1] * m, c[2] * m];
+    const sb = (o: number) => (seed + o) >>> 0;
+    const f2 = (x: number, y: number, a: number, b: number, o: number) =>
+      pFbm(x, y, a, b, 2, sb(o));
+    const vSq = (p: number, o: number) => pVal(u * p, v * p, p, p, sb(o));
+    const pRo = (a: number, b: number, t: number) =>
+      pMix(pCl(rough + a, 0.05, 0.99), Math.max(0.05, rough - b), t);
+    const rgb3 = (fn: (a: number, b: number) => number) => [
+      fn(c[0], c2[0]),
+      fn(c[1], c2[1]),
+      fn(c[2], c2[2]),
+    ];
+    const mixC = (a: number[], b: number[], t: number) => [
+      pMix(a[0], b[0], t),
+      pMix(a[1], b[1], t),
+      pMix(a[2], b[2], t),
+    ];
+    if (kind === 0) {
+      const odd = pMod(Math.floor(u * S) + Math.floor(v * S), 2) === 1 ? c2 : c;
+      return [odd[0], odd[1], odd[2], 0.5, rough, 0];
+    }
+    if (kind === 1) {
+      const fu = pFrac(u * S);
+      const fv = pFrac(v * S);
+      const lw = Math.max(0.035, S / N);
+      const line = 1 - pSmooth(lw * 0.5, lw, Math.min(fu, 1 - fu, fv, 1 - fv));
+      return [...mixC(c, c2, line), 0.3 + 0.4 * line, rough, 0];
+    }
+    if (kind === 2) {
+      const dw = pFbm(u, v, 1, 3, 2, (seed + 41) >>> 0);
+      const vW = v + (dw - 0.5) * 0.08;
+      const dome = pFbm(u, vW, 1, 3, 3, seed);
+      const swell = pFbm(u, vW, 1, 6, 3, (seed + 5) >>> 0);
+      const ripple = pFbm(u, vW, 2, 14, 2, (seed + 11) >>> 0);
+      const kV = S >= 4 ? Math.floor(S / 4) : 1;
+      const rad = v * kV + (dome * 1.55 + swell * 0.55 + ripple * 0.08) * S;
+      const phase = pFrac(rad);
+      const ring = pSmooth(0.75, 0.93, phase) * (1 - pSmooth(0.93, 1.0, phase));
+      const ringVar = pFbm(u, vW, 1, 8, 2, (seed + 23) >>> 0);
+      const late = ring * (0.35 + 0.65 * ringVar);
+      const broad = pFbm(u, v, 1, 4, 3, (seed + 17) >>> 0);
+      const fiberMed = pFbm(u, vW, 2, 36, 3, (seed + 7) >>> 0);
+      const fiberFine = pFbm(u, vW, 4, 80, 2, (seed + 31) >>> 0);
+      const fiber = fiberMed * 0.6 + fiberFine * 0.4;
+      const poreN = pFbm(u, vW, 8, 96, 2, (seed + 13) >>> 0);
+      const pore = pSmooth(0.7, 0.88, poreN);
+      const base = 1.03 + (broad - 0.5) * 0.12 + (fiber - 0.5) * 0.13;
+      const dark = late * 0.15 + pore * 0.09;
+      return [
+        c[0] * (base - dark * 0.82),
+        c[1] * (base - dark * 0.98),
+        c[2] * (base - dark * 1.18),
+        0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
+        rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
+        0,
+        1 - 0.16 * pore - 0.05 * late - 0.03 * (1 - pSmooth(0.25, 0.72, fiber)),
+      ];
+    }
+    if (kind === 3) {
+      const n = pFbm(u, v, 3, 3, 5, seed);
+      const v1 = pTri((u + v) * S + n * 2.5);
+      const v2 = v1 * v1;
+      const v4 = v2 * v2;
+      const vein = v4 * v4;
+      const cloud = 0.92 + 0.08 * n;
+      const m = mixC(c, c2, vein * 0.85);
+      return [
+        m[0] * cloud,
+        m[1] * cloud,
+        m[2] * cloud,
+        0.5 - vein * 0.2,
+        rough + vein * 0.1,
+        0,
+      ];
+    }
+    if (kind === 4) {
+      const n = pFbm(u, v, 2, 96 * S, 2, seed);
+      const fine = pRnd(xi, yi, (seed + 3) >>> 0);
+      return [
+        ...k(0.94 + 0.05 * n + 0.01 * fine),
+        0.48 + n * 0.035,
+        rough + (n - 0.5) * 0.05,
+        1,
+      ];
+    }
+    if (kind === 5) {
+      const g = S * 2;
+      const gu = u * g;
+      const gv = v * g;
+      const fu = gu - Math.floor(gu);
+      const fv = gv - Math.floor(gv);
+      const hz = pMod(Math.floor(gu) + Math.floor(gv), 2) === 0;
+      const q = hz ? fv * 2 - 1 : fu * 2 - 1;
+      const bump = 1 - q * q;
+      const sheen = 0.08 * (hz ? pTri(fv * 8) : pTri(fu * 8));
+      const m = 0.6 + 0.4 * bump;
+      return [
+        c[0] * m + sheen,
+        c[1] * m + sheen,
+        c[2] * m + sheen,
+        bump * 0.8,
+        rough + 0.1 * (1 - bump),
+        0,
+      ];
+    }
+    if (kind === 6) {
+      const n = pFbm(u, v, S, S, 5, seed);
+      const sp = pRnd(xi, yi, (seed + 31) >>> 0);
+      const s16 = S * 16;
+      const pit = pSmooth(
+        0.82,
+        0.9,
+        pVal(u * s16, v * s16, s16, s16, (seed + 17) >>> 0),
+      );
+      return [
+        ...k((0.82 + 0.25 * n + 0.06 * (sp - 0.5)) * (1 - 0.35 * pit)),
+        0.5 + 0.25 * (n - 0.5) - 0.3 * pit,
+        rough - 0.05 * n,
+        0,
+        (0.93 + 0.07 * pSmooth(0.25, 0.75, n)) * (1 - 0.16 * pit),
+      ];
+    }
+    if (kind === 7) {
+      const half = Math.floor(S / 2);
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
+      const bi = Math.floor(bu);
+      const fu = bu - bi;
+      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
+      const mw = Math.max(0.075, (2.8 * S) / N);
+      const mortar = 1 - pSmooth(mw * 0.1, mw * 1.45, d);
+      const bx = pMod(bi, half);
+      const by = pMod(row, S);
+      const vr = pRnd(bx, by, seed);
+      const kt = pRnd(bx, by, sb(19)) - 0.5;
+      const n = pFbm(u, v, S, S, 3, sb(5));
+      const bm = 0.8 + 0.25 * vr + 0.15 * (n - 0.5);
+      const mm = 0.9 + 0.1 * n;
+      const faceAo =
+        0.93 +
+        0.07 * pSmooth(0.22, 0.8, n) -
+        0.05 * (1 - pSmooth(mw, mw * 2.6, d));
+      return [
+        pMix(c[0] * bm * (1 + 0.08 * kt), c2[0] * mm, mortar),
+        pMix(c[1] * bm * (1 + 0.02 * kt), c2[1] * mm, mortar),
+        pMix(c[2] * bm * (1 - 0.06 * kt), c2[2] * mm, mortar),
+        (1 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
+        pMix(rough, 0.95, mortar),
+        0,
+        pMix(faceAo, 0.5 + 0.1 * n, mortar),
+      ];
+    }
+    if (kind === 8) {
+      const gu = u * S;
+      const gv = v * S;
+      const qu = (gu - Math.floor(gu)) * 2 - 1;
+      const qv = (gv - Math.floor(gv)) * 2 - 1;
+      const over = pMod(Math.floor(gu) + Math.floor(gv), 2) === 0;
+      const h = over ? 1 - qu * qu : 1 - qv * qv;
+      const cross = over ? 1 - qv * qv : 1 - qu * qu;
+      const n = f2(u, v, 4, 4, 0);
+      return [
+        ...k((0.75 + 0.25 * h) * (0.95 + 0.1 * (n - 0.5))),
+        h,
+        rough,
+        0,
+        0.72 + 0.28 * (h * (0.75 + 0.25 * cross)),
+      ];
+    }
+    if (kind === 9) {
+      const [d1, d2] = pVor(u, v, S, 0, 1, seed);
+      const crease = 1 - pSmooth(0, 0.12, d2 - d1);
+      const n = pFbm(u, v, 4, 4, 3, sb(3));
+      return [
+        ...k((0.85 + 0.2 * (n - 0.5)) * (1 - 0.3 * crease)),
+        0.6 - 0.4 * crease + 0.1 * (n - 0.5),
+        rough + 0.15 * crease,
+        0,
+      ];
+    }
+    if (kind === 11) {
+      // clapboard: horizontally lapped bevel siding, S boards per tile.
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const lap = pSmooth(0, 0.08, fv);
+      const grain = pFbm(u, v, 3, S * 24, 2, (seed + 7) >>> 0);
+      const tone = pRnd(0, pMod(row, S), (seed + 11) >>> 0);
+      const m =
+        (0.78 + 0.22 * lap) *
+        (0.94 + 0.12 * (grain - 0.5)) *
+        (0.97 + 0.06 * tone);
+      const ao =
+        (0.5 + 0.5 * pSmooth(0.03, 0.22, fv)) *
+        (0.96 + 0.04 * pSmooth(0.25, 0.75, grain));
+      return [
+        ...k(m),
+        0.2 + 0.7 * fv,
+        rough + 0.1 * (1 - lap),
+        0,
+        ao,
+      ];
+    }
+    if (kind === 12) {
+      // shiplap / plank: staggered straight-grain boards with optional butt joints.
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const gw = Math.max(0.04, (1.5 * S) / N);
+      let gap: number;
+      let vr: number;
+      if (buttJoints <= 0) {
+        gap = 1 - pSmooth(gw * 0.5, gw, Math.min(fv, 1 - fv));
+        vr = pRnd(0, pMod(row, S), seed);
+      } else {
+        const bu = u * buttJoints + pRnd(0, pMod(row, S), sb(11));
+        const bi = Math.floor(bu);
+        const fu = bu - bi;
+        if (buttJoints === 2 && boardAspect === 1) {
+          const d = Math.min(
+            Math.min(fu, 1 - fu) * 0.5 * S,
+            Math.min(fv, 1 - fv),
+          );
+          gap = 1 - pSmooth(gw * 0.5, gw, d);
+        } else {
+          const du = (Math.min(fu, 1 - fu) * S * boardAspect) / buttJoints;
+          const gwU = Math.max(gw, (1.5 * S * boardAspect) / N);
+          const gapU = 1 - pSmooth(gwU * 0.5, gwU, du);
+          const gapV = 1 - pSmooth(gw * 0.5, gw, Math.min(fv, 1 - fv));
+          gap = Math.max(gapU, gapV);
+        }
+        vr = pRnd(pMod(bi, buttJoints), pMod(row, S), seed);
+      }
+      const grain = f2(u, v, 4, S * 24, 7);
+      const bm = 0.8 + 0.25 * vr + 0.12 * (grain - 0.5);
+      const faceAo =
+        0.96 +
+        0.04 * pSmooth(0.25, 0.75, grain) -
+        0.06 * (1 - pSmooth(gw, gw * 2.4, Math.min(fv, 1 - fv)));
+      return [
+        ...rgb3((a, b) => pMix(a * bm, b, gap)),
+        (1 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
+        pMix(rough, 0.95, gap),
+        0,
+        pMix(faceAo, 0.44 + 0.08 * grain, gap),
+      ];
+    }
+    if (kind === 13) {
+      // stucco: isotropic sand-float plaster.
+      const n = pFbm(u, v, S, S, 5, seed);
+      const sp = pRnd(xi, yi, sb(31));
+      const trowel = f2(u, v, S * 8, S * 8, 13);
+      return [
+        ...k(0.9 + 0.14 * (n - 0.5) + 0.05 * (sp - 0.5)),
+        0.5 + 0.3 * (trowel - 0.5) + 0.12 * (sp - 0.5),
+        rough + 0.05 * (trowel - 0.5),
+        0,
+        0.76 + 0.24 * pSmooth(0.16, 0.68, trowel * 0.78 + n * 0.22),
+      ];
+    }
+    if (kind === 14) {
+      // shingle: staggered roof shingle tabs with slots and drip-edge shadows.
+      const half = Math.floor(S / 2);
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
+      const bi = Math.floor(bu);
+      const fu = bu - bi;
+      const gap = 1 - pSmooth(0.02, 0.05, Math.min(fu, 1 - fu));
+      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
+      const grit = f2(u, v, S * 8, S * 8, 5);
+      const bm =
+        (0.8 + 0.3 * vr + 0.1 * (grit - 0.5)) *
+        (1 - 0.35 * pSmooth(0.85, 1, fv));
+      const tabAo =
+        (0.95 + 0.05 * pSmooth(0.25, 0.75, grit)) *
+        (1 - 0.48 * pSmooth(0.76, 1, fv));
+      return [
+        ...rgb3((a, b) => pMix(a * bm, b, gap)),
+        (1 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
+        pMix(rough, 0.95, gap),
+        0,
+        pMix(tabAo, 0.46 + 0.08 * grit, gap),
+      ];
+    }
+    if (kind === 15) {
+      // subwayTile: running-bond ceramic subway tile with crisp recessed grout.
+      const half = Math.floor(S / 2);
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
+      const bi = Math.floor(bu);
+      const fu = bu - bi;
+      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
+      const gw = Math.max(0.035, (2.2 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const bevel = pSmooth(gw * 0.8, gw * 3.0, d);
+      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
+      const n = f2(u, v, S, S, 7);
+      const tm = 0.94 + 0.08 * vr + 0.03 * (n - 0.5);
+      const gm = 0.92 + 0.12 * n;
+      return [
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
+        (1 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
+        pMix(rough, 0.92, grout),
+        0,
+        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
+      ];
+    }
+    if (kind === 16) {
+      // stackedTile: architectural stacked 2:1 grid tile with recessed grout.
+      const half = Math.max(1, Math.floor(S / 2));
+      const gu = u * half;
+      const gv = v * S;
+      const bi = Math.floor(gu);
+      const row = Math.floor(gv);
+      const fu = gu - bi;
+      const fv = gv - row;
+      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
+      const gw = Math.max(0.032, (2.2 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const bevel = pSmooth(gw * 0.8, gw * 2.6, d);
+      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
+      const n = pFbm(u, v, S, S, 3, sb(11));
+      const tm = 0.92 + 0.12 * vr + 0.06 * (n - 0.5);
+      const gm = 0.92 + 0.12 * n;
+      return [
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
+        (1 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
+        pMix(rough, 0.94, grout),
+        0,
+        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
+      ];
+    }
+    if (kind === 17) {
+      // herringbone: seamless 2x1 domino herringbone wood/tile bond.
+      const gu = u * S;
+      const gv = v * S;
+      const ix = Math.floor(gu);
+      const iy = Math.floor(gv);
+      const fx = gu - ix;
+      const fy = gv - iy;
+      const m = pMod(ix - iy, 4);
+      let tx = ix;
+      let ty = iy;
+      let d = 0;
+      if (m === 0) d = Math.min(fx, Math.min(fy, 1 - fy));
+      else if (m === 1) {
+        tx = ix - 1;
+        d = Math.min(1 - fx, Math.min(fy, 1 - fy));
+      } else if (m === 2) {
+        ty = iy - 1;
+        d = Math.min(1 - fy, Math.min(fx, 1 - fx));
+      } else d = Math.min(fy, Math.min(fx, 1 - fx));
+      const gw = Math.max(0.03, (1.8 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const vr = pRnd(pMod(tx, S), pMod(ty, S), seed);
+      const grain =
+        m === 0 || m === 1 ? f2(u, v, S, S * 6, 5) : f2(u, v, S * 6, S, 9);
+      const bm = 0.84 + 0.22 * vr + 0.14 * (grain - 0.5);
+      const faceAo =
+        (0.97 + 0.03 * pSmooth(0.25, 0.75, grain)) *
+        (0.94 + 0.06 * pSmooth(gw, gw * 2.5, d));
+      return [
+        ...rgb3((a, b) => pMix(a * bm, b, grout)),
+        (1 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+        pMix(rough, 0.92, grout),
+        0,
+        pMix(faceAo, 0.58 + 0.08 * grain, grout),
+      ];
+    }
+    if (kind === 18) {
+      // hexTile: seamless periodic hexagonal mosaic tile via staggered Voronoi.
+      const gu = u * S;
+      const gv = v * S;
+      const cy0 = Math.floor(gv);
+      let f1 = 1e9;
+      let f2d = 1e9;
+      let bx = 0;
+      let by = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = cy0 + dy;
+        const wy = pMod(ny, S);
+        const rowOff = pMod(wy, 2) === 1 ? 0.5 : 0;
+        const cx0 = Math.floor(gu - rowOff);
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx0 + dx;
+          const wx = pMod(nx, S);
+          const px = nx + rowOff - gu;
+          const py = ny - gv;
+          const dist2 = px * px + py * py;
+          if (dist2 < f1) {
+            f2d = f1;
+            f1 = dist2;
+            bx = wx;
+            by = wy;
+          } else if (dist2 < f2d) {
+            f2d = dist2;
+          }
+        }
+      }
+      const d = (Math.sqrt(f2d) - Math.sqrt(f1)) * 0.5;
+      const gw = Math.max(0.032, (2.0 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const vr = pRnd(bx, by, seed);
+      const n = f2(u, v, S, S, 13);
+      const tm = 0.92 + 0.12 * vr + 0.04 * (n - 0.5);
+      const gm = 0.92 + 0.1 * n;
+      const bevel = pSmooth(gw, gw * 2.5, d);
+      return [
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
+        (1 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
+        pMix(rough, 0.94, grout),
+        0,
+        pMix(0.94 + 0.06 * bevel, 0.58 + 0.08 * n, grout),
+      ];
+    }
+    if (kind === 19) {
+      // terrazzo: honed mineral binder with two-scale angular aggregate chips.
+      const [d1, d2, bx, by] = pVor(u, v, S, 0.15, 0.7, seed);
+      const chipRad = 0.16 + 0.18 * pRnd(bx, by, sb(5));
+      const chipMask =
+        pRnd(bx, by, sb(3)) > 0.42
+          ? (1 - pSmooth(chipRad * 0.85, chipRad, d1)) *
+            pSmooth(0.02, 0.07, d2 - d1)
+          : 0;
+      const [g1, , bx2, by2] = pVor(u, v, S * 2, 0.15, 0.7, sb(17), sb(19));
+      const fleckMask =
+        pRnd(bx2, by2, sb(23)) > 0.58 ? 1 - pSmooth(0.16, 0.22, g1) : 0;
+      const tone1 = 0.55 + 0.65 * pRnd(bx, by, sb(7));
+      const tone2 = 0.45 + 0.75 * pRnd(bx2, by2, sb(29));
+      const n = pFbm(u, v, S * 2, S * 2, 3, sb(11));
+      const bm = 0.94 + 0.1 * (n - 0.5);
+      return [
+        ...rgb3((a, b) =>
+          pMix(pMix(a * bm, b * tone2, fleckMask * 0.85), b * tone1, chipMask),
+        ),
+        0.55 + 0.08 * (n - 0.5) + 0.1 * chipMask + 0.04 * fleckMask,
+        pMix(
+          rough + 0.12,
+          Math.max(0.08, rough - 0.1),
+          Math.max(chipMask, fleckMask),
+        ),
+        0,
+      ];
+    }
+    if (kind === 20) {
+      // bark: species-neutral braided vertical furrows, fibrous plates, subtle
+      // cross-flakes, and packed cavity AO in orm.R (derived strictly from c & c2).
+      const px = S;
+      const py = Math.max(1, Math.floor((S + 3) / 4));
+      const wSlow = f2(u, v, Math.max(1, Math.floor((px + 2) / 3)), py, 1) - 0.5;
+      const wPinch = f2(u, v, px, py * 2, 5) - 0.5;
+      const wJag = f2(u, v, px * 3, py * 6, 9) - 0.5;
+      const sh = wSlow * 1.15 + wJag * 0.34;
+      const phA = u * px + sh + wPinch * 0.68;
+      const phB = u * px + 0.5 + sh - wPinch * 0.62;
+      const wu = u + (sh + wPinch * 0.28) / px;
+      const dA = 0.42 + 0.58 * pSmooth(0.28, 0.68, f2(u, v, px, py, 13));
+      const dB =
+        0.28 + 0.72 * pSmooth(0.32, 0.7, f2(u + 0.5 / px, v + 0.37, px, py, 17));
+      const tA = pTri(phA);
+      const tB = pTri(phB);
+      const ridge =
+        (1 - (1 - pSmooth(0, 0.36, tA)) * dA) *
+        (1 - (1 - pSmooth(0, 0.32, tB)) * dB * 0.9);
+      const dome = pMix(
+        1,
+        0.74 + 0.26 * pSmooth(0, 0.85, Math.min(tA, pMix(1, tB, dB))),
+        ridge,
+      );
+      const spMod = pSmooth(0.38, 0.72, f2(wu, v, px * 2, py * 3, 21));
+      const split =
+        (1 - pSmooth(0, 0.24, pTri(wu * (px * 2) + wJag * 0.6))) *
+        spMod *
+        0.46 *
+        ridge;
+      const fPy = py * 5;
+      const flkV = v * fPy + pVal(phA, v * py, px, py, sb(25)) * 2.9;
+      const flkGate =
+        pSmooth(0.52, 0.84, pVal(phA, v * fPy, px, fPy, sb(29))) * ridge;
+      const flake = (1 - pSmooth(0, 0.13, pTri(flkV))) * flkGate * 0.26;
+      const flkStep = (pVal(phA, flkV, px, fPy, sb(31)) - 0.5) * flkGate;
+      const fiber = pFbm(wu, v, px * 5, py * 6, 3, sb(35));
+      const grit = f2(u, v, px * 9, px * 5, 41);
+      const mottle = f2(
+        u,
+        v,
+        Math.max(1, Math.floor(px / 4)),
+        Math.max(1, Math.floor((py + 1) / 2)),
+        47,
+      );
+      const pTone = pVal(phA, v * (py * 2), px, py * 2, sb(53));
+      const surf = Math.max(0, ridge - split - flake);
+      const colT = pSmooth(0.08, 0.8, surf);
+      const pLum =
+        0.8 +
+        0.34 * (pTone - 0.5) +
+        0.26 * (mottle - 0.5) +
+        0.36 * (fiber - 0.5) +
+        0.2 * (grit - 0.5) +
+        0.18 * dome +
+        0.18 * flkStep;
+      const fLum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
+      const h =
+        0.26 +
+        0.18 * (surf * dome) +
+        0.04 * flkStep +
+        0.03 * (pTone - 0.5) * ridge +
+        0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
+        0.02 * (grit - 0.5);
+      const ro = pRo(0.06, 0.08, surf * (0.65 + 0.35 * fiber));
+      return [
+        pMix(c2[0] * fLum, c[0] * pLum, colT),
+        pMix(c2[1] * fLum, c[1] * pLum, colT),
+        pMix(c2[2] * fLum, c[2] * pLum, colT),
+        h,
+        ro,
+        0,
+        0.28 + 0.72 * pSmooth(0, 0.96, surf),
+      ];
+    }
+    if (kind === 21) {
+      // asphalt: dense rolled bitumen with fine fractured aggregate, grit, and micro-pits.
+      const s2 = S * 2;
+      const s3 = S * 3;
+      const s4 = S * 4;
+      const pm = Math.max(1, Math.floor(S / 6));
+      const wx = ((vSq(s3, 1) - 0.5) * 0.36) / S;
+      const wy = ((vSq(s3, 2) - 0.5) * 0.36) / S;
+      const [d1, d2, bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.86) * 0.5, 0.86, sb(3));
+      const e1 = d2 - d1;
+      const r1 = 0.28 + 0.16 * pRnd(bx1, by1, sb(5));
+      const stone1 =
+        pRnd(bx1, by1, sb(7)) > 0.36
+          ? pSmooth(0.04, 0.19, e1) * (1 - pSmooth(r1 * 0.62, r1 * 1.18, d1))
+          : 0;
+      const crown1 = stone1 * (0.55 + 0.45 * pSmooth(0.04, 0.28, e1));
+      const t1 = pRnd(bx1, by1, sb(9));
+      const am1 =
+        t1 > 0.84 ? 0.46 + 0.28 * ((t1 - 0.84) / 0.16) : 0.06 + 0.36 * (t1 / 0.84);
+      const al1 = 0.84 + 0.26 * pRnd(bx1, by1, sb(11));
+      const [f1, f2d, bx2, by2] = pVor(u + wx * 0.5, v + wy * 0.5, s2, (1 - 0.88) * 0.5, 0.88, sb(15));
+      const stone2 =
+        pRnd(bx2, by2, sb(19)) > 0.22
+          ? pSmooth(0.05, 0.2, f2d - f1) * (1 - pSmooth(0.24, 0.5, f1))
+          : 0;
+      const t2 = pRnd(bx2, by2, sb(21));
+      const am2 =
+        t2 > 0.82 ? 0.58 + 0.38 * ((t2 - 0.82) / 0.18) : 0.05 + 0.4 * (t2 / 0.82);
+      const al2 = 0.8 + 0.32 * pRnd(bx2, by2, sb(23));
+      const grit = vSq(s4, 27);
+      const fine = vSq(S * 6, 31);
+      const spark = pSmooth(0.77, 0.93, fine);
+      const gap = 1 - Math.max(stone1 * 0.92, stone2 * 0.78);
+      const pit = Math.max(
+        pSmooth(0.18, 0.82, gap) * pSmooth(0.48, 0.82, vSq(s2, 35)),
+        (1 - stone1 * 0.45) * pSmooth(0.78, 0.93, vSq(s4, 39)),
+      );
+      const mv = f2(u, v, pm, pm, 43) - 0.5;
+      const bLum = (0.82 + 0.28 * grit + 0.12 * (fine - 0.5) + 0.05 * mv) * (1 - 0.3 * pit);
+      const gMod = 0.9 + 0.2 * grit + 0.05 * mv;
+      return [
+        ...rgb3((a, b) =>
+          pMix(
+            pMix(
+              pMix(a * bLum, pMix(a, b, am2) * (al2 * gMod), stone2),
+              pMix(a, b, am1) * (al1 * gMod),
+              stone1,
+            ),
+            b * 1.02,
+            spark * 0.44,
+          ),
+        ),
+        0.46 + 0.028 * (grit - 0.5) + 0.018 * (fine - 0.5) + 0.046 * stone2 + 0.06 * crown1 - 0.078 * pit,
+        pRo(0.06, 0.12, pCl(Math.min(1, crown1 * 0.72 + stone2 * 0.36) * (1 - pit) + 0.08 * mv, 0, 1)),
+        0,
+        pCl(1 - 0.16 * gap * (0.45 + 0.55 * (1 - grit)) - 0.2 * pit, 0.68, 1),
+      ];
+    }
+    if (kind === 22) {
+      // soil: loose crumbly garden earth with rounded clods, granules, grit, and mulch chips.
+      const s2 = S * 2;
+      const pm = Math.max(1, Math.floor(S / 4));
+      const bed = pFbm(u, v, S, S, 3, sb(1));
+      const clump = pFbm(u, v, s2, s2, 3, sb(5));
+      const grain = f2(u, v, S * 4, S * 4, 41);
+      const micro = vSq(S * 8, 45);
+      const wx = ((clump - 0.5) * 0.56) / S;
+      const wy = ((grain - 0.5) * 0.42) / S;
+      const [d1, , bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.9) * 0.5, 0.9, sb(9));
+      const cr1 = 0.22 + 0.24 * pRnd(bx1, by1, sb(12));
+      const clod1 =
+        pRnd(bx1, by1, sb(13)) > 0.34
+          ? (1 - pSmooth(cr1 * 0.3, cr1, d1 + 0.14 * (grain - 0.5))) *
+            (0.55 + 0.45 * pRnd(bx1, by1, sb(14)))
+          : 0;
+      const ct1 = pRnd(bx1, by1, sb(15));
+      const [e1, , bx2, by2] = pVor(u + wx * 0.35, v + wy * 0.35, S * 3, (1 - 0.92) * 0.5, 0.92, sb(19));
+      const cr2 = 0.22 + 0.22 * pRnd(bx2, by2, sb(22));
+      const crumb =
+        (1 - pSmooth(cr2 * 0.25, cr2, e1 + 0.1 * (micro - 0.5))) *
+        (0.4 + 0.6 * pRnd(bx2, by2, sb(23)));
+      const ct2 = pRnd(bx2, by2, sb(25));
+      const pebble = pRnd(bx2, by2, sb(27)) > 0.87 ? 1 - pSmooth(0.08, 0.22, e1) : 0;
+      const gu = u * s2;
+      const gv = v * s2;
+      const cx = Math.floor(gu);
+      const cy = Math.floor(gv);
+      let chipM = 0;
+      let chipT = 0.5;
+      let chipRib = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const wx0 = pMod(nx, s2);
+          const wy0 = pMod(ny, s2);
+          const cr = (o: number) => pRnd(wx0, wy0, sb(o));
+          if (cr(31) <= 0.56) continue;
+          const px = gu - (nx + 0.16 + 0.68 * cr(32));
+          if (Math.abs(px) > 0.56) continue;
+          const py = gv - (ny + 0.16 + 0.68 * cr(33));
+          if (px * px + py * py > 0.34) continue;
+          const [ax, ay] = pDir(wx0, wy0, sb(34), sb(35), 0, 0);
+          const hl = 0.22 + 0.3 * cr(36);
+          const hw = 0.045 + 0.068 * cr(37);
+          const ac = Math.abs(py * ax - px * ay);
+          const m =
+            (1 - pSmooth(hl * 0.66, hl, Math.abs(px * ax + py * ay))) *
+            (1 - pSmooth(hw * 0.35, hw, ac));
+          if (m > chipM) {
+            chipM = m;
+            chipT = cr(38);
+            chipRib = 1 - Math.min(1, ac / hw);
+          }
+        }
+      }
+      const mv = f2(u, v, pm, pm, 49) - 0.5;
+      const soilH = pCl(
+        (bed * 0.34 + clump * 0.34 + grain * 0.22 + micro * 0.1 - 0.16) * 1.45 +
+          0.38 * clod1 +
+          0.24 * crumb -
+          0.16 * pSmooth(0.62, 0.88, 1 - clump),
+        0,
+        1,
+      );
+      const surf = pCl(Math.max(soilH, chipM * (0.68 + 0.28 * chipRib)), 0, 1);
+      const colT = pSmooth(0.14, 0.78, soilH);
+      const topLum =
+        0.86 + 0.24 * (ct1 - 0.5) * clod1 + 0.22 * (ct2 - 0.5) * crumb + 0.34 * (grain - 0.5) + 0.22 * (micro - 0.5) + 0.12 * clod1 + 0.06 * mv;
+      const crevLum = 0.76 + 0.36 * grain + 0.14 * (micro - 0.5) + 0.05 * mv;
+      const chipLum = (0.86 + 0.48 * chipT) * (0.82 + 0.28 * chipRib + 0.14 * (grain - 0.5));
+      return [
+        ...rgb3((a, b) =>
+          pMix(
+            pMix(pMix(b * crevLum, a * topLum, colT), a * (1.36 + 0.28 * ct2), pebble * 0.62),
+            pMix(b, a, 0.38 + 0.62 * chipT) * chipLum,
+            chipM * 0.84,
+          ),
+        ),
+        0.34 + 0.13 * soilH + 0.036 * clod1 + 0.032 * crumb + 0.034 * (grain - 0.5) + 0.024 * (micro - 0.5) + 0.054 * chipM * chipRib + 0.032 * pebble,
+        pRo(0.04, 0.03, pCl(surf * 0.65 + pebble * 0.35, 0, 1)),
+        0,
+        pCl(0.52 + 0.48 * pSmooth(0.06, 0.78, surf), 0.52, 1),
+      ];
+    }
+    if (kind === 23) {
+      // turf: four periodic overlapping layers of lush tapered curved blades over thatch.
+      const pf = Math.max(1, Math.floor(S / 4));
+      const pm = Math.max(1, Math.floor(S / 5));
+      const s2 = S * 2;
+      const s3 = S * 3;
+      const s4 = S * 4;
+      const thatch =
+        (pVal(u * s4, v * s2, s4, s2, sb(1)) +
+          pVal(u * s2, v * s4, s2, s4, sb(2)) +
+          pVal((u + v) * s3, (u - v) * s3, s3, s3, sb(3))) *
+        (1 / 3);
+      const flowX = (vSq(pf, 9) - 0.5) * 0.72;
+      const flowY = (vSq(pf, 10) - 0.5) * 0.72;
+      const mv = f2(u, v, pm, pm, 11) - 0.5;
+      let bestH = 0.14 * thatch;
+      let accMix = 0.18 + 0.28 * thatch + 0.08 * mv;
+      let accLum = 0.58 + 0.36 * thatch + 0.07 * mv;
+      let accAo = 0.5 + 0.18 * pSmooth(0.18, 0.82, thatch);
+      for (let layer = 0; layer < 4; layer++) {
+        const pg = S + (layer === 0 ? 0 : Math.max(layer, Math.floor((S * layer) / 5)));
+        const ls = sb(16 + layer * 16);
+        const lf = layer / 3;
+        const gu = u * pg;
+        const gv = v * pg;
+        const cx = Math.floor(gu);
+        const cy = Math.floor(gv);
+        let lh = -1;
+        let lcov = 0;
+        let lmix = 0;
+        let llum = 0;
+        let lao = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            const wx = pMod(nx, pg);
+            const wy = pMod(ny, pg);
+            const br = (o: number) => pRnd(wx, wy, (ls + o) >>> 0);
+            const px = gu - (nx + 0.15 + 0.7 * br(0));
+            if (Math.abs(px) > 0.78) continue;
+            const py = gv - (ny + 0.15 + 0.7 * br(1));
+            if (px * px + py * py > 0.62) continue;
+            const [ax, ay] = pDir(wx, wy, (ls + 2) >>> 0, (ls + 3) >>> 0, flowX, flowY);
+            const t = (px * ax + py * ay) / (2 * (0.48 + 0.2 * br(4))) + 0.5;
+            if (t <= 0 || t >= 1) continue;
+            const ac = Math.abs(
+              py * ax - px * ay - (br(5) - 0.5) * 0.3 * (t * (1 - t) * 4 - 0.5),
+            );
+            const hw =
+              (0.21 + 0.09 * br(6)) * (1 - 0.72 * t * t) * pSmooth(0, 0.12, t);
+            if (ac >= hw || hw <= 1e-4) continue;
+            const cov = 1 - pSmooth(hw * 0.36, hw, ac);
+            if (cov <= 0) continue;
+            const rib = 1 - ac / hw;
+            const tone = br(7);
+            const dry = br(8) < 0.13 ? 0.62 : 0;
+            const lift = pSmooth(0, 0.88, t);
+            const bh = 0.2 + 0.52 * lf + 0.24 * lift + 0.04 * rib;
+            const over = bh > lh;
+            if (!over && lcov >= 0.999) continue;
+            const ncov = over ? cov + lcov * (1 - cov) : lcov + (1 - lcov) * cov;
+            const w = (over ? cov : (1 - lcov) * cov) / ncov;
+            lmix = pMix(lmix, pCl((0.52 + 0.48 * t) * (1 - dry) + 0.06 * mv, 0, 1), w);
+            llum = pMix(
+              llum,
+              (0.68 + 0.44 * lift + 0.12 * rib) *
+                (0.86 + 0.28 * tone) *
+                (0.82 + 0.18 * lf) *
+                (1 + 0.22 * dry) +
+                0.05 * (thatch - 0.5) +
+                0.06 * mv,
+              w,
+            );
+            lao = pMix(lao, 0.6 + 0.4 * (0.44 * lf + 0.56 * lift), w);
+            lh = pMix(over && lh < 0 ? bh : lh, bh, w);
+            lcov = ncov;
+          }
+        }
+        if (lcov > 0) {
+          const sh = 1 - 0.2 * lcov * (1 - lcov) * 4;
+          bestH = pMix(bestH, lh, lcov);
+          accMix = pMix(accMix, lmix, lcov);
+          accLum = pMix(accLum * sh, llum, lcov);
+          accAo = pMix(accAo * (0.88 + 0.12 * sh), lao, lcov);
+        }
+      }
+      const m = pCl(accMix, 0, 1);
+      return [
+        ...rgb3((a, b) => pMix(b, a, m) * accLum),
+        0.3 + 0.18 * bestH,
+        pRo(0.08, 0.1, pSmooth(0.24, 0.94, bestH)),
+        0,
+        pCl(accAo, 0.5, 1),
+      ];
+    }
+    const n = pFbm(u, v, S, S, 5, seed);
+    const patch = pSmooth(0.45, 0.6, n);
+    const detail = pFbm(u, v, S * 8, S * 8, 3, sb(9));
+    const mm = 0.9 + 0.1 * detail;
+    const rm = 0.7 + 0.5 * detail;
+    return [
+      ...rgb3((a, b) => pMix(b * mm, a * rm, patch)),
+      0.4 + 0.4 * patch * detail + 0.1 * patch,
+      pMix(0.35, rough, patch),
+      1 - patch,
+      1 - patch * (0.06 + 0.32 * (1 - pSmooth(0.2, 0.72, detail))),
+    ];
+  };
+
+  // Generates [albedo, normal, orm] RGBA8 buffers from canonical params.
+  const presetPixels = (
+    kind: number,
+    N: number,
+    S: number,
+    seed: number,
+    c: number[],
+    c2: number[],
+    rough: number,
+    ns: number,
+    buttJoints = 2,
+    boardAspect = 1,
+  ): Uint8Array[] => {
+    const g = globalThis as Record<string, unknown>;
+    if (buttJoints === 2 && boardAspect === 1) {
+      const nat = g['__three_live_native_material_preset__'];
+      if (typeof nat === 'function') {
+        const res = nat(kind, N, S, seed, ...c, ...c2, rough, ns);
+        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
+      }
+    } else {
+      const natExt = g['__three_live_native_material_preset_ext__'];
+      if (typeof natExt === 'function') {
+        const res = natExt(
+          kind,
+          N,
+          S,
+          seed,
+          ...c,
+          ...c2,
+          rough,
+          ns,
+          buttJoints,
+          boardAspect,
+        );
+        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
+      }
+    }
+    const albedo = new Uint8Array(N * N * 4);
+    const orm = new Uint8Array(N * N * 4);
+    const height = new Float64Array(N * N);
+    for (let y = 0; y < N; y++) {
+      const v = (y + 0.5) / N;
+      for (let x = 0; x < N; x++) {
+        const t = pShade(
+          kind,
+          N,
+          S,
+          seed,
+          c,
+          c2,
+          rough,
+          (x + 0.5) / N,
+          v,
+          x,
+          y,
+          buttJoints,
+          boardAspect,
+        );
+        const o = (y * N + x) * 4;
+        albedo[o] = pByte(t[0]);
+        albedo[o + 1] = pByte(t[1]);
+        albedo[o + 2] = pByte(t[2]);
+        albedo[o + 3] = 255;
+        orm[o] =
+          t.length > 6 ? pByte(kind === 20 ? t[6] : pCl(t[6], 0.38, 1)) : 255;
+        orm[o + 1] = pByte(t[4]);
+        orm[o + 2] = pByte(t[5]);
+        orm[o + 3] = 255;
+        height[y * N + x] = t[3];
+      }
+    }
+    return [albedo, heightToNormal(height, N, ns), orm];
+  };
+
+  // Wrap-around central-difference normals from a seamless height field. Shared
+  // by presets and AI textures; mirrors `height_to_normal` in material_preset.rs.
+  const heightToNormal = (
+    height: ArrayLike<number>,
+    N: number,
+    ns: number,
+  ): Uint8Array => {
+    const normal = new Uint8Array(N * N * 4);
+    const sc = ns * N * 0.0625;
+    for (let y = 0; y < N; y++) {
+      const yu = (y + N - 1) % N;
+      const yd = (y + 1) % N;
+      for (let x = 0; x < N; x++) {
+        const nx =
+          -(height[y * N + ((x + 1) % N)] - height[y * N + ((x + N - 1) % N)]) *
+          sc;
+        const ny = (height[yd * N + x] - height[yu * N + x]) * sc;
+        const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+        const o = (y * N + x) * 4;
+        normal[o] = pByte(nx * inv * 0.5 + 0.5);
+        normal[o + 1] = pByte(ny * inv * 0.5 + 0.5);
+        normal[o + 2] = pByte(inv * 0.5 + 0.5);
+        normal[o + 3] = 255;
+      }
+    }
+    return normal;
+  };
+
+
+  // Canonical deferred procedural preset parser + progressive hydration host (P1a).
+  const PRESET_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'];
+  const MAX_DEFERRED_RECIPES = 128;
+  const MAX_DEFERRED_SYNTH_BYTES = 128 * 1024 * 1024;
+  const hex6 = (n: number): string =>
+    '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+  const hexIntToRgb = (h: number): [number, number, number] => [
+    ((h >> 16) & 255) / 255,
+    ((h >> 8) & 255) / 255,
+    (h & 255) / 255,
+  ];
+  const parseHexField = (v: unknown, def: number): [string, [number, number, number]] | null => {
+    if (v == null) return [hex6(def), hexIntToRgb(def)];
+    if (typeof v !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(v)) return null;
+    const h = parseInt(v.slice(1), 16);
+    return ['#' + v.slice(1).toLowerCase(), hexIntToRgb(h)];
+  };
+  const canonScale = (kind: number, raw: number): number => {
+    let S = Math.round(pCl(raw, 1, 256));
+    if (((0x4c181 >>> kind) & 1) && S % 2) S = Math.min(256, S + 1);
+    return kind === 17 ? Math.min(256, Math.max(4, Math.ceil(S / 4) * 4)) : S;
+  };
+  const optFin = (v: unknown, def: number): number | null =>
+    v == null ? def : typeof v === 'number' && Number.isFinite(v) ? v : null;
+  const optVec = (v: unknown, len: number, def: number[]): number[] | null =>
+    v == null
+      ? def
+      : Array.isArray(v) && v.length >= len && v.slice(0, len).every((x) => typeof x === 'number' && Number.isFinite(x))
+        ? v.slice(0, len)
+        : null;
+  // tslint:disable-next-line:no-any Dynamic glTF material.extras.xr.material payload.
+  const parseDeferredRecipe = (raw: any) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.deferred !== true) return null;
+    const preset = raw.preset;
+    const kind = typeof preset === 'string' ? PRESET_NAMES.indexOf(preset) : -1;
+    if (kind < 0) return null;
+    const d = PRESET_DEFAULTS[kind];
+    const isShip = kind === 12;
+    const nums = [
+      optFin(raw.size, 256),
+      optFin(raw.scale, d[0]),
+      optFin(raw.roughness, d[3]),
+      optFin(raw.normalStrength, 1),
+      optFin(raw.seed, 1),
+      isShip ? optFin(raw.buttJoints, 2) : 2,
+      isShip ? optFin(raw.boardAspect, 1) : 1,
+      optFin(raw.aoMapIntensity != null ? raw.aoMapIntensity : raw.aoStrength, 1),
+      optFin(raw.normalScale, 1),
+      optFin(raw.baseRoughness, 1),
+      optFin(raw.baseMetalness, 1),
+      optFin(raw.rotation, 0),
+    ];
+    const c1 = parseHexField(raw.color, d[1]);
+    const c2 = parseHexField(raw.color2, d[2] || d[1]);
+    const rTint = optVec(raw.baseTint, 3, [1, 1, 1]);
+    const rRep = optVec(raw.repeat, 2, [1, 1]);
+    const rOff = optVec(raw.offset, 2, [0, 0]);
+    if (
+      nums.includes(null) || !c1 || !c2 || !rTint || !rRep || !rOff ||
+      (isShip && raw.boardAspect != null && nums[6]! <= 0) ||
+      rTint.some((x) => x < 0)
+    ) {
+      return null;
+    }
+    const size = Math.round(pCl(nums[0]!, 16, 1024));
+    const scale = canonScale(kind, nums[1]!);
+    const roughness = pCl(nums[2]!, 0, 1);
+    const normalStrength = pCl(nums[3]!, 0, 8);
+    const seed = Math.round(Math.abs(nums[4]!)) >>> 0;
+    const buttJoints = isShip ? Math.round(pCl(nums[5]!, 0, 16)) : 2;
+    const boardAspect = isShip ? pCl(nums[6]!, 0.125, 16) : 1;
+    const hasAo = ((AO_PRESET_MASK >>> kind) & 1) === 1;
+    const includeAo = raw.includeAo !== false;
+    const aoOk = hasAo && includeAo;
+    if (raw.slots != null && !Array.isArray(raw.slots)) return null;
+    const slots = Array.isArray(raw.slots)
+      ? Array.from(
+          new Set(
+            raw.slots.filter(
+              (s: unknown): s is string =>
+                typeof s === 'string' && PRESET_SLOTS.includes(s) && (s !== 'aoMap' || aoOk),
+            ),
+          ),
+        )
+      : PRESET_SLOTS.filter((s) => (s === 'normalMap' ? normalStrength > 0 : s === 'aoMap' ? aoOk : true));
+    if (!slots.length) return null;
+    return {
+      preset,
+      kind,
+      hasAo,
+      memoKey: [preset, size, scale, c1[0], c2[0], roughness, normalStrength, seed, buttJoints, boardAspect].join('|'),
+      size,
+      scale,
+      color: c1[0],
+      color2: c2[0],
+      colorRgb: c1[1],
+      color2Rgb: c2[1],
+      roughness,
+      normalStrength,
+      seed,
+      buttJoints,
+      boardAspect,
+      aoStrength: pCl(nums[7]!, 0, 1),
+      includeAo,
+      slots,
+      deferred: true,
+      baseTint: rTint as [number, number, number],
+      baseRoughness: pCl(nums[9]!, 0, 1),
+      baseMetalness: pCl(nums[10]!, 0, 1),
+      normalScale: Math.max(0, nums[8]!),
+      repeat: [pCl(rRep[0], 1e-3, 1e4), pCl(rRep[1], 1e-3, 1e4)] as [number, number],
+      offset: rOff as [number, number],
+      rotation: nums[11]!,
+    };
+  };
+  // Per-root GPU DataTexture cache (clean viewer-scoped disposal + shared buffers + 128 MiB cap).
+  // tslint:disable-next-line:no-any
+  const rootProcCache = new WeakMap<object, {entries: Map<string, any>; bytes: number}>();
+  const synthRec = (r: NonNullable<ReturnType<typeof parseDeferredRecipe>>) =>
+    presetPixels(r.kind, r.size, r.scale, r.seed, r.colorRgb, r.color2Rgb, r.roughness, r.normalStrength, r.buttJoints, r.boardAspect);
+  // tslint:disable-next-line:no-any
+  const matMissingSlot = (mat: any, r: NonNullable<ReturnType<typeof parseDeferredRecipe>>, s: string): boolean => {
+    if (mat.isShaderMaterial || mat.isRawShaderMaterial) return false;
+    if (s === 'map') return !mat.map;
+    if (mat.isMeshBasicMaterial) return false;
+    if (s === 'normalMap') return !mat.normalMap;
+    if (s === 'roughnessMap') return !mat.roughnessMap;
+    if (s === 'metalnessMap') return !mat.metalnessMap;
+    if (s === 'aoMap') return r.hasAo && r.includeAo && !mat.aoMap;
+    return false;
+  };
+  const createProceduralMaterialHost = (): ProceduralMaterialHost => ({
+    parseRecipe: parseDeferredRecipe,
+    synthesize(raw: unknown) {
+      const r = parseDeferredRecipe(raw && typeof raw === 'object' && !Array.isArray(raw) ? {...raw, deferred: true} : null);
+      if (!r) return null;
+      const [albedo, normal, orm] = synthRec(r);
+      return {size: r.size, albedo, normal, orm, hasAo: r.hasAo};
+    },
+    // tslint:disable-next-line:no-any
+    hydrateMaterials(root: any, gltf: any, three: any, opts?: any): Promise<number> {
+      const signal = opts?.signal;
+      if (signal?.aborted || typeof three?.DataTexture !== 'function') return Promise.resolve(0);
+      type PR = NonNullable<ReturnType<typeof parseDeferredRecipe>>;
+      // tslint:disable-next-line:no-any
+      const seen = new Set<any>();
+      // tslint:disable-next-line:no-any
+      const grouped = new Map<string, {rec: PR; items: Array<{mat: any; rec: PR}>}>();
+      const gltfMats = Array.isArray(gltf?.materials) ? gltf.materials : null;
+      const state =
+        (root && typeof root === 'object' && rootProcCache.get(root)) ||
+        {entries: new Map(), bytes: 0};
+      if (root && typeof root === 'object' && !rootProcCache.has(root)) {
+        rootProcCache.set(root, state);
+      }
+      const cache = state.entries;
+      let newUnique = 0;
+      let pendingBytes = 0;
+      // tslint:disable-next-line:no-any
+      const addMat = (mat: any, gi?: number) => {
+        if (!mat || typeof mat !== 'object' || seen.has(mat) || mat.userData?.__tlProceduralHydrated) return;
+        seen.add(mat);
+        const rec = parseDeferredRecipe(
+          mat.userData?.xr?.material ?? (gi !== undefined ? gltfMats?.[gi]?.extras?.xr?.material : undefined),
+        );
+        if (!rec || !rec.slots.some((s) => matMissingSlot(mat, rec, s))) return;
+        let g = grouped.get(rec.memoKey);
+        if (!g) {
+          if (!cache.has(rec.memoKey)) {
+            const needBytes = rec.size * rec.size * 12;
+            if (
+              cache.size + newUnique >= MAX_DEFERRED_RECIPES ||
+              state.bytes + pendingBytes + needBytes > MAX_DEFERRED_SYNTH_BYTES
+            ) {
+              return;
+            }
+            newUnique++;
+            pendingBytes += needBytes;
+          }
+          grouped.set(rec.memoKey, (g = {rec, items: []}));
+        }
+        g.items.push({mat, rec});
+      };
+      if (Array.isArray(opts?.materials)) opts.materials.forEach(addMat);
+      // tslint:disable-next-line:no-any
+      root?.traverse?.((o: any) => {
+        const m = o?.material;
+        if (Array.isArray(m)) m.forEach((x) => addMat(x));
+        else if (m) addMat(m);
+      });
+      if (!grouped.size) return Promise.resolve(0);
+      const maxAniso = finNum(opts?.maxAnisotropy, 1);
+      const regDisp = typeof opts?.registerDisposable === 'function' ? opts.registerDisposable : null;
+      const linCs = three.LinearSRGBColorSpace ?? 'srgb-linear';
+      const roles = ['albedo', 'normal', 'orm'] as const;
+      const mkTex = (bytes: Uint8Array, size: number, ri: number, preset: string) => {
+        const t = new three.DataTexture(bytes, size, size, three.RGBAFormat ?? 1023, three.UnsignedByteType ?? 1009);
+        t.wrapS = t.wrapT = three.RepeatWrapping ?? 1000;
+        t.magFilter = three.LinearFilter ?? 1006;
+        t.minFilter = three.LinearMipmapLinearFilter ?? 1008;
+        t.generateMipmaps = true;
+        t.flipY = false;
+        t.colorSpace = ri === 0 ? (three.SRGBColorSpace ?? 'srgb') : (three.NoColorSpace ?? '');
+        if (maxAniso > 1) t.anisotropy = maxAniso;
+        t.name = `${preset}_${roles[ri]}`;
+        t.needsUpdate = true;
+        regDisp?.(t);
+        return t;
+      };
+      // tslint:disable-next-line:no-any
+      const roleTex = (e: any, r: PR, ri: 0 | 1 | 2, xk: string) => {
+        const base = e.base[ri] || (e.base[ri] = mkTex(e.maps[ri], r.size, ri, r.preset));
+        if (!xk) return base;
+        let b = e.xf.get(xk);
+        if (!b) e.xf.set(xk, (b = []));
+        if (!b[ri]) {
+          const hasClone = typeof base.clone === 'function';
+          const c = hasClone ? base.clone() : mkTex(e.maps[ri], r.size, ri, r.preset);
+          if (hasClone) regDisp?.(c);
+          c.repeat?.set?.(r.repeat[0], r.repeat[1]);
+          c.offset?.set?.(r.offset[0], r.offset[1]);
+          c.rotation = r.rotation;
+          // Match glTF KHR_texture_transform order T * R * S (GLTFLoader.extendTexture).
+          if (r.rotation !== 0 && typeof c.matrix?.set === 'function') {
+            const cs = Math.cos(r.rotation);
+            const sn = Math.sin(r.rotation);
+            c.matrix.set(
+              r.repeat[0] * cs, r.repeat[1] * sn, r.offset[0],
+              -r.repeat[0] * sn, r.repeat[1] * cs, r.offset[1],
+              0, 0, 1,
+            );
+            c.matrixAutoUpdate = false;
+          }
+          c.needsUpdate = true;
+          b[ri] = c;
+        }
+        return b[ri];
+      };
+      // tslint:disable-next-line:no-any
+      const applyMat = (mat: any, r: PR, e: any): boolean => {
+        if (mat.isShaderMaterial || mat.isRawShaderMaterial) return false;
+        const xk =
+          r.repeat[0] !== 1 || r.repeat[1] !== 1 || r.offset[0] || r.offset[1] || r.rotation
+            ? `${r.repeat},${r.offset},${r.rotation}`
+            : '';
+        let filled = 0;
+        for (const s of r.slots) {
+          if (!matMissingSlot(mat, r, s)) continue;
+          if (s === 'map') {
+            mat.map = roleTex(e, r, 0, xk);
+            mat.color?.setRGB
+              ? mat.color.setRGB(r.baseTint[0], r.baseTint[1], r.baseTint[2], linCs)
+              : mat.color && ([mat.color.r, mat.color.g, mat.color.b] = r.baseTint);
+            filled++;
+          } else if (s === 'normalMap') {
+            mat.normalMap = roleTex(e, r, 1, xk);
+            mat.normalScale?.set
+              ? mat.normalScale.set(r.normalScale, r.normalScale)
+              : mat.normalScale && (mat.normalScale.x = mat.normalScale.y = r.normalScale);
+            filled++;
+          } else if (s === 'roughnessMap') {
+            mat.roughnessMap = roleTex(e, r, 2, xk);
+            mat.roughness = r.baseRoughness;
+            filled++;
+          } else if (s === 'metalnessMap') {
+            mat.metalnessMap = roleTex(e, r, 2, xk);
+            mat.metalness = r.baseMetalness;
+            filled++;
+          } else if (s === 'aoMap') {
+            mat.aoMap = roleTex(e, r, 2, xk);
+            mat.aoMapIntensity = r.aoStrength;
+            filled++;
+          }
+        }
+        mat.userData = {
+          ...(mat.userData && typeof mat.userData === 'object' ? mat.userData : {}),
+          __tlProceduralHydrated: true,
+        };
+        if (filled > 0) mat.needsUpdate = true;
+        return filled > 0;
+      };
+      const sync = opts?.sync === true;
+      const maxBatchMs =
+        typeof opts?.maxBatchMs === 'number' && Number.isFinite(opts.maxBatchMs) && opts.maxBatchMs >= 0
+          ? opts.maxBatchMs
+          : 12;
+      const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+      const groups = Array.from(grouped.values());
+      let gi = 0;
+      let hydrated = 0;
+      const step = () => {
+        const t0 = now();
+        let n = 0;
+        while (gi < groups.length && !signal?.aborted) {
+          const grp = groups[gi++];
+          // Re-check before synthesizing in case a concurrent pass already hydrated all targets.
+          const pending = grp.items.filter(
+            (it) =>
+              !it.mat.userData?.__tlProceduralHydrated &&
+              it.rec.slots.some((s) => matMissingSlot(it.mat, it.rec, s)),
+          );
+          if (!pending.length) continue;
+          let e = cache.get(grp.rec.memoKey);
+          if (!e) {
+            const needBytes = grp.rec.size * grp.rec.size * 12;
+            if (cache.size >= MAX_DEFERRED_RECIPES || state.bytes + needBytes > MAX_DEFERRED_SYNTH_BYTES) {
+              continue;
+            }
+            const maps = synthRec(grp.rec);
+            if (signal?.aborted) break;
+            state.bytes += needBytes;
+            cache.set(grp.rec.memoKey, (e = {maps, base: [], xf: new Map()}));
+          }
+          for (const it of pending) {
+            if (signal?.aborted) break;
+            if (it.mat.userData?.__tlProceduralHydrated) continue;
+            if (applyMat(it.mat, it.rec, e)) {
+              n++;
+              hydrated++;
+            }
+          }
+          if (!sync && gi < groups.length && now() - t0 >= maxBatchMs) break;
+        }
+        if (n > 0 && !signal?.aborted) opts?.onBatch?.();
+      };
+      try {
+        step();
+      } catch {
+        return Promise.resolve(hydrated);
+      }
+      if (sync || gi >= groups.length || signal?.aborted) return Promise.resolve(hydrated);
+      return (async () => {
+        try {
+          while (gi < groups.length && !signal?.aborted) {
+            await new Promise<void>((res) =>
+              typeof setTimeout === 'function' ? setTimeout(res, 0) : Promise.resolve().then(res),
+            );
+            if (!signal?.aborted) step();
+          }
+        } catch {}
+        return hydrated;
+      })();
+    },
+  });
+  if (reg && typeof reg === 'object' && !reg.proceduralMaterialHost) {
+    reg.proceduralMaterialHost = createProceduralMaterialHost();
+  }
+
   if (!threeNs || !threeNs.Vector3 || !threeNs.BufferGeometry) return null;
 
   const Vector3 = threeNs.Vector3;
@@ -2997,6 +4446,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
 
     get source(): string {
       if (this._ms) return this._ms;
+      // tslint:disable-next-line:no-any Skip eager PNG encode during copy()/clone().
+      if ((this as any)._skipSync) return this._cs;
       syncCanvasTex(this);
       return this._cs;
     }
@@ -3006,13 +4457,41 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
 
     get avgColor(): RgbaTuple {
       // A manual `source` keeps the average that came with it.
-      if (!this._ms) syncCanvasTex(this);
+      // tslint:disable-next-line:no-any Skip eager PNG encode during copy()/clone().
+      if (!this._ms && !(this as any)._skipSync) syncCanvasTex(this);
       return this._ca;
     }
     set avgColor(v: RgbaTuple) {
       if (Array.isArray(v) && v.length === 4) {
         this._ca = [v[0], v[1], v[2], v[3]];
       }
+    }
+
+    // tslint:disable-next-line:no-any Avoid invoking lazy PNG encoder when cloning CanvasTexture.
+    override copy(src: any): this {
+      if (!src) return this;
+      const hadSkip = Boolean(src._skipSync);
+      src._skipSync = true;
+      try {
+        super.copy?.(src);
+      } finally {
+        if (!hadSkip) delete src._skipSync;
+      }
+      this._bk = typeof src._bk === 'string' ? src._bk : '';
+      this._cs = typeof src._cs === 'string' ? src._cs : '';
+      this._ms = typeof src._ms === 'string' ? src._ms : '';
+      if (Array.isArray(src._ca) && src._ca.length === 4) {
+        this._ca = [src._ca[0], src._ca[1], src._ca[2], src._ca[3]];
+      }
+      if (typeof src._fs === 'number') this._fs = src._fs;
+      if (src._pngDim !== undefined) this._pngDim = src._pngDim;
+      // tslint:disable-next-line:no-any Preserve backing identity and lazy avg getter for procedural deferral.
+      if (src._procImg !== undefined) (this as any)._procImg = src._procImg;
+      if (src.userData && typeof src.userData === 'object' && this.userData && typeof this.userData === 'object') {
+        const avgDesc = Object.getOwnPropertyDescriptor(src.userData, '__tlProceduralAvg');
+        if (avgDesc) Object.defineProperty(this.userData, '__tlProceduralAvg', avgDesc);
+      }
+      return this;
     }
   }
 
@@ -3924,12 +5403,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     });
   }
 
-  const finNum = (v: unknown, d = 0): number => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : d;
-  };
-  const clamp01 = (v: unknown): number =>
-    Math.max(0, Math.min(1, finNum(v, 0)));
+
   // tslint:disable-next-line:no-any Coerce Vector2-like object to fresh Vector2.
   const toV2 = (v: any): any => new Vector2(finNum(v?.x), finNum(v?.y));
 
@@ -4924,1104 +6398,16 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     Object.freeze(cls.prototype);
   }
 
-  // =========================================================================
-  // A8: Deterministic PBR material presets (`THREE.ProceduralTexture.*`)
-  // Byte-identical mirror of `compiler/src/material_preset.rs` (integer hashing
-  // and IEEE `+ - * / floor sqrt` only, same operation order). The Boa engine
-  // uses the native kernels; Web workers run these.
-  // =========================================================================
-  const PRESET_NAMES = [
-    'checkerboard',
-    'grid',
-    'wood',
-    'marble',
-    'brushedMetal',
-    'carbonFiber',
-    'concrete',
-    'brick',
-    'fabric',
-    'leather',
-    'rust',
-    'clapboard',
-    'shiplap',
-    'stucco',
-    'shingle',
-    'subwayTile',
-    'stackedTile',
-    'herringbone',
-    'hexTile',
-    'terrazzo',
-    'bark',
-    'asphalt',
-    'soil',
-    'turf',
-  ];
-  // Bitmask of preset indices packing cavity AO into orm.R (wired to aoMap).
-  const AO_PRESET_MASK = 0xf7fdc4;
-  // [scale, color, color2, roughness] per preset.
-  const PRESET_DEFAULTS: number[][] = [
-    [8, 0x334155, 0xe2e8f0, 0.6],
-    [8, 0xf8fafc, 0x64748b, 0.7],
-    [10, 0x8b5a2b, 0, 0.6],
-    [3, 0xf1f5f9, 0x475569, 0.25],
-    [1, 0xb8bcc2, 0, 0.32],
-    [8, 0x1f2328, 0, 0.35],
-    [4, 0x9ca3af, 0, 0.9],
-    [8, 0x9a3b2e, 0xc8c2b8, 0.85],
-    [32, 0x3b5b8c, 0, 0.9],
-    [12, 0x5a3a28, 0, 0.6],
-    [4, 0x8b3a1a, 0x8a9099, 0.9],
-    [8, 0xe8e4da, 0, 0.7],
-    [8, 0xa47148, 0x3b2a1e, 0.6],
-    [4, 0xe9dcc4, 0, 0.92],
-    [8, 0x4b5563, 0x1f2937, 0.85],
-    [8, 0xf4f5f7, 0xb8bec6, 0.22],
-    [8, 0xf2f0eb, 0x9ca3af, 0.35],
-    [8, 0xc2a378, 0x7d654b, 0.52],
-    [8, 0xf3f4f6, 0x9aa1ab, 0.28],
-    [6, 0xeae5dc, 0x6b7280, 0.24],
-    [12, 0x73695f, 0x2d2722, 0.92],
-    [32, 0x3b3e43, 0x909398, 0.9],
-    [14, 0x6b523e, 0x2e2218, 0.95],
-    [20, 0x648246, 0x525230, 0.88],
-  ];
-  const pHash = (ix: number, iy: number, seed: number): number => {
-    let h =
-      Math.imul(ix, 0x27d4eb2d) ^
-      Math.imul(iy, 0x165667b1) ^
-      Math.imul(seed, 0x9e3779b9);
-    h ^= h >>> 15;
-    h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13;
-    h = Math.imul(h, 0xc2b2ae35);
-    h ^= h >>> 16;
-    return h >>> 0;
-  };
-  const pRnd = (ix: number, iy: number, seed: number): number =>
-    pHash(ix, iy, seed) / 4294967296;
-  const pMod = (a: number, p: number): number => ((a % p) + p) % p;
-  const pVal = (
-    x: number,
-    y: number,
-    px: number,
-    py: number,
-    seed: number,
-  ): number => {
-    const xf0 = Math.floor(x);
-    const yf0 = Math.floor(y);
-    const fx = x - xf0;
-    const fy = y - yf0;
-    const x0 = pMod(xf0, px);
-    const y0 = pMod(yf0, py);
-    const x1 = (x0 + 1) % px;
-    const y1 = (y0 + 1) % py;
-    const u = fx * fx * (3 - 2 * fx);
-    const v = fy * fy * (3 - 2 * fy);
-    const a = pRnd(x0, y0, seed);
-    const b = pRnd(x1, y0, seed);
-    const c = pRnd(x0, y1, seed);
-    const d = pRnd(x1, y1, seed);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  };
-  const pFbm = (
-    u: number,
-    v: number,
-    px: number,
-    py: number,
-    oct: number,
-    seed: number,
-  ): number => {
-    let sum = 0;
-    let amp = 0.5;
-    let norm = 0;
-    let f = 1;
-    for (let o = 0; o < oct; o++) {
-      const pfx = px * f;
-      const pfy = py * f;
-      sum += amp * pVal(u * pfx, v * pfy, pfx, pfy, (seed + o) >>> 0);
-      norm += amp;
-      amp *= 0.5;
-      f *= 2;
-    }
-    return sum / norm;
-  };
-  const pFrac = (x: number): number => x - Math.floor(x);
-  const pTri = (x: number): number => Math.abs(pFrac(x) * 2 - 1);
-  const pSmooth = (e0: number, e1: number, x: number): number => {
-    let t = (x - e0) / (e1 - e0);
-    if (t < 0) t = 0;
-    else if (t > 1) t = 1;
-    return t * t * (3 - 2 * t);
-  };
-  const pMix = (a: number, b: number, t: number): number => a + (b - a) * t;
-  const pCl = (x: number, lo: number, hi: number): number =>
-    x < lo ? lo : x > hi ? hi : x;
-  const pVor = (
-    u: number,
-    v: number,
-    p: number,
-    off: number,
-    jitter: number,
-    seed: number,
-    s1 = (seed + 1) >>> 0,
-  ): [number, number, number, number] => {
-    const gu = u * p;
-    const gv = v * p;
-    const cx = Math.floor(gu);
-    const cy = Math.floor(gv);
-    let f1 = 1e9;
-    let f2 = 1e9;
-    let bx = 0;
-    let by = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        const wx = pMod(nx, p);
-        const wy = pMod(ny, p);
-        const px = nx + off + jitter * pRnd(wx, wy, seed) - gu;
-        const py = ny + off + jitter * pRnd(wx, wy, s1) - gv;
-        const d = px * px + py * py;
-        if (d < f1) {
-          f2 = f1;
-          f1 = d;
-          bx = wx;
-          by = wy;
-        } else if (d < f2) {
-          f2 = d;
-        }
-      }
-    }
-    return [Math.sqrt(f1), Math.sqrt(f2), bx, by];
-  };
-  const pDir = (
-    wx: number,
-    wy: number,
-    s0: number,
-    s1: number,
-    fx: number,
-    fy: number,
-  ): [number, number] => {
-    const rx = pRnd(wx, wy, s0) * 2 - 1 + fx;
-    const ry = pRnd(wx, wy, s1) * 2 - 1 + fy;
-    const l2 = rx * rx + ry * ry;
-    if (l2 < 1e-4) return [1, 0];
-    const inv = 1 / Math.sqrt(l2);
-    return [rx * inv, ry * inv];
-  };
-  const pByte = (v: number): number =>
-    v <= 0 ? 0 : v >= 1 ? 255 : Math.floor(v * 255 + 0.5);
-
-  // Returns [r, g, b, height, roughness, metalness, ao?] for one texel.
-  const pShade = (
-    kind: number,
-    N: number,
-    S: number,
-    seed: number,
-    c: number[],
-    c2: number[],
-    rough: number,
-    u: number,
-    v: number,
-    xi: number,
-    yi: number,
-    buttJoints = 2,
-    boardAspect = 1,
-  ): number[] => {
-    const k = (m: number) => [c[0] * m, c[1] * m, c[2] * m];
-    const sb = (o: number) => (seed + o) >>> 0;
-    const f2 = (x: number, y: number, a: number, b: number, o: number) =>
-      pFbm(x, y, a, b, 2, sb(o));
-    const vSq = (p: number, o: number) => pVal(u * p, v * p, p, p, sb(o));
-    const pRo = (a: number, b: number, t: number) =>
-      pMix(pCl(rough + a, 0.05, 0.99), Math.max(0.05, rough - b), t);
-    const rgb3 = (fn: (a: number, b: number) => number) => [
-      fn(c[0], c2[0]),
-      fn(c[1], c2[1]),
-      fn(c[2], c2[2]),
-    ];
-    const mixC = (a: number[], b: number[], t: number) => [
-      pMix(a[0], b[0], t),
-      pMix(a[1], b[1], t),
-      pMix(a[2], b[2], t),
-    ];
-    if (kind === 0) {
-      const odd = pMod(Math.floor(u * S) + Math.floor(v * S), 2) === 1 ? c2 : c;
-      return [odd[0], odd[1], odd[2], 0.5, rough, 0];
-    }
-    if (kind === 1) {
-      const fu = pFrac(u * S);
-      const fv = pFrac(v * S);
-      const lw = Math.max(0.035, S / N);
-      const line = 1 - pSmooth(lw * 0.5, lw, Math.min(fu, 1 - fu, fv, 1 - fv));
-      return [...mixC(c, c2, line), 0.3 + 0.4 * line, rough, 0];
-    }
-    if (kind === 2) {
-      const dw = pFbm(u, v, 1, 3, 2, (seed + 41) >>> 0);
-      const vW = v + (dw - 0.5) * 0.08;
-      const dome = pFbm(u, vW, 1, 3, 3, seed);
-      const swell = pFbm(u, vW, 1, 6, 3, (seed + 5) >>> 0);
-      const ripple = pFbm(u, vW, 2, 14, 2, (seed + 11) >>> 0);
-      const kV = S >= 4 ? Math.floor(S / 4) : 1;
-      const rad = v * kV + (dome * 1.55 + swell * 0.55 + ripple * 0.08) * S;
-      const phase = pFrac(rad);
-      const ring = pSmooth(0.75, 0.93, phase) * (1 - pSmooth(0.93, 1.0, phase));
-      const ringVar = pFbm(u, vW, 1, 8, 2, (seed + 23) >>> 0);
-      const late = ring * (0.35 + 0.65 * ringVar);
-      const broad = pFbm(u, v, 1, 4, 3, (seed + 17) >>> 0);
-      const fiberMed = pFbm(u, vW, 2, 36, 3, (seed + 7) >>> 0);
-      const fiberFine = pFbm(u, vW, 4, 80, 2, (seed + 31) >>> 0);
-      const fiber = fiberMed * 0.6 + fiberFine * 0.4;
-      const poreN = pFbm(u, vW, 8, 96, 2, (seed + 13) >>> 0);
-      const pore = pSmooth(0.7, 0.88, poreN);
-      const base = 1.03 + (broad - 0.5) * 0.12 + (fiber - 0.5) * 0.13;
-      const dark = late * 0.15 + pore * 0.09;
-      return [
-        c[0] * (base - dark * 0.82),
-        c[1] * (base - dark * 0.98),
-        c[2] * (base - dark * 1.18),
-        0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
-        rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
-        0,
-        1 - 0.16 * pore - 0.05 * late - 0.03 * (1 - pSmooth(0.25, 0.72, fiber)),
-      ];
-    }
-    if (kind === 3) {
-      const n = pFbm(u, v, 3, 3, 5, seed);
-      const v1 = pTri((u + v) * S + n * 2.5);
-      const v2 = v1 * v1;
-      const v4 = v2 * v2;
-      const vein = v4 * v4;
-      const cloud = 0.92 + 0.08 * n;
-      const m = mixC(c, c2, vein * 0.85);
-      return [
-        m[0] * cloud,
-        m[1] * cloud,
-        m[2] * cloud,
-        0.5 - vein * 0.2,
-        rough + vein * 0.1,
-        0,
-      ];
-    }
-    if (kind === 4) {
-      const n = pFbm(u, v, 2, 96 * S, 2, seed);
-      const fine = pRnd(xi, yi, (seed + 3) >>> 0);
-      return [
-        ...k(0.94 + 0.05 * n + 0.01 * fine),
-        0.48 + n * 0.035,
-        rough + (n - 0.5) * 0.05,
-        1,
-      ];
-    }
-    if (kind === 5) {
-      const g = S * 2;
-      const gu = u * g;
-      const gv = v * g;
-      const fu = gu - Math.floor(gu);
-      const fv = gv - Math.floor(gv);
-      const hz = pMod(Math.floor(gu) + Math.floor(gv), 2) === 0;
-      const q = hz ? fv * 2 - 1 : fu * 2 - 1;
-      const bump = 1 - q * q;
-      const sheen = 0.08 * (hz ? pTri(fv * 8) : pTri(fu * 8));
-      const m = 0.6 + 0.4 * bump;
-      return [
-        c[0] * m + sheen,
-        c[1] * m + sheen,
-        c[2] * m + sheen,
-        bump * 0.8,
-        rough + 0.1 * (1 - bump),
-        0,
-      ];
-    }
-    if (kind === 6) {
-      const n = pFbm(u, v, S, S, 5, seed);
-      const sp = pRnd(xi, yi, (seed + 31) >>> 0);
-      const s16 = S * 16;
-      const pit = pSmooth(
-        0.82,
-        0.9,
-        pVal(u * s16, v * s16, s16, s16, (seed + 17) >>> 0),
-      );
-      return [
-        ...k((0.82 + 0.25 * n + 0.06 * (sp - 0.5)) * (1 - 0.35 * pit)),
-        0.5 + 0.25 * (n - 0.5) - 0.3 * pit,
-        rough - 0.05 * n,
-        0,
-        (0.93 + 0.07 * pSmooth(0.25, 0.75, n)) * (1 - 0.16 * pit),
-      ];
-    }
-    if (kind === 7) {
-      const half = Math.floor(S / 2);
-      const gv = v * S;
-      const row = Math.floor(gv);
-      const fv = gv - row;
-      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
-      const bi = Math.floor(bu);
-      const fu = bu - bi;
-      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
-      const mw = Math.max(0.075, (2.8 * S) / N);
-      const mortar = 1 - pSmooth(mw * 0.1, mw * 1.45, d);
-      const bx = pMod(bi, half);
-      const by = pMod(row, S);
-      const vr = pRnd(bx, by, seed);
-      const kt = pRnd(bx, by, sb(19)) - 0.5;
-      const n = pFbm(u, v, S, S, 3, sb(5));
-      const bm = 0.8 + 0.25 * vr + 0.15 * (n - 0.5);
-      const mm = 0.9 + 0.1 * n;
-      const faceAo =
-        0.93 +
-        0.07 * pSmooth(0.22, 0.8, n) -
-        0.05 * (1 - pSmooth(mw, mw * 2.6, d));
-      return [
-        pMix(c[0] * bm * (1 + 0.08 * kt), c2[0] * mm, mortar),
-        pMix(c[1] * bm * (1 + 0.02 * kt), c2[1] * mm, mortar),
-        pMix(c[2] * bm * (1 - 0.06 * kt), c2[2] * mm, mortar),
-        (1 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
-        pMix(rough, 0.95, mortar),
-        0,
-        pMix(faceAo, 0.5 + 0.1 * n, mortar),
-      ];
-    }
-    if (kind === 8) {
-      const gu = u * S;
-      const gv = v * S;
-      const qu = (gu - Math.floor(gu)) * 2 - 1;
-      const qv = (gv - Math.floor(gv)) * 2 - 1;
-      const over = pMod(Math.floor(gu) + Math.floor(gv), 2) === 0;
-      const h = over ? 1 - qu * qu : 1 - qv * qv;
-      const cross = over ? 1 - qv * qv : 1 - qu * qu;
-      const n = f2(u, v, 4, 4, 0);
-      return [
-        ...k((0.75 + 0.25 * h) * (0.95 + 0.1 * (n - 0.5))),
-        h,
-        rough,
-        0,
-        0.72 + 0.28 * (h * (0.75 + 0.25 * cross)),
-      ];
-    }
-    if (kind === 9) {
-      const [d1, d2] = pVor(u, v, S, 0, 1, seed);
-      const crease = 1 - pSmooth(0, 0.12, d2 - d1);
-      const n = pFbm(u, v, 4, 4, 3, sb(3));
-      return [
-        ...k((0.85 + 0.2 * (n - 0.5)) * (1 - 0.3 * crease)),
-        0.6 - 0.4 * crease + 0.1 * (n - 0.5),
-        rough + 0.15 * crease,
-        0,
-      ];
-    }
-    if (kind === 11) {
-      // clapboard: horizontally lapped bevel siding, S boards per tile.
-      const gv = v * S;
-      const row = Math.floor(gv);
-      const fv = gv - row;
-      const lap = pSmooth(0, 0.08, fv);
-      const grain = pFbm(u, v, 3, S * 24, 2, (seed + 7) >>> 0);
-      const tone = pRnd(0, pMod(row, S), (seed + 11) >>> 0);
-      const m =
-        (0.78 + 0.22 * lap) *
-        (0.94 + 0.12 * (grain - 0.5)) *
-        (0.97 + 0.06 * tone);
-      const ao =
-        (0.5 + 0.5 * pSmooth(0.03, 0.22, fv)) *
-        (0.96 + 0.04 * pSmooth(0.25, 0.75, grain));
-      return [
-        ...k(m),
-        0.2 + 0.7 * fv,
-        rough + 0.1 * (1 - lap),
-        0,
-        ao,
-      ];
-    }
-    if (kind === 12) {
-      // shiplap / plank: staggered straight-grain boards with optional butt joints.
-      const gv = v * S;
-      const row = Math.floor(gv);
-      const fv = gv - row;
-      const gw = Math.max(0.04, (1.5 * S) / N);
-      let gap: number;
-      let vr: number;
-      if (buttJoints <= 0) {
-        gap = 1 - pSmooth(gw * 0.5, gw, Math.min(fv, 1 - fv));
-        vr = pRnd(0, pMod(row, S), seed);
-      } else {
-        const bu = u * buttJoints + pRnd(0, pMod(row, S), sb(11));
-        const bi = Math.floor(bu);
-        const fu = bu - bi;
-        if (buttJoints === 2 && boardAspect === 1) {
-          const d = Math.min(
-            Math.min(fu, 1 - fu) * 0.5 * S,
-            Math.min(fv, 1 - fv),
-          );
-          gap = 1 - pSmooth(gw * 0.5, gw, d);
-        } else {
-          const du = (Math.min(fu, 1 - fu) * S * boardAspect) / buttJoints;
-          const gwU = Math.max(gw, (1.5 * S * boardAspect) / N);
-          const gapU = 1 - pSmooth(gwU * 0.5, gwU, du);
-          const gapV = 1 - pSmooth(gw * 0.5, gw, Math.min(fv, 1 - fv));
-          gap = Math.max(gapU, gapV);
-        }
-        vr = pRnd(pMod(bi, buttJoints), pMod(row, S), seed);
-      }
-      const grain = f2(u, v, 4, S * 24, 7);
-      const bm = 0.8 + 0.25 * vr + 0.12 * (grain - 0.5);
-      const faceAo =
-        0.96 +
-        0.04 * pSmooth(0.25, 0.75, grain) -
-        0.06 * (1 - pSmooth(gw, gw * 2.4, Math.min(fv, 1 - fv)));
-      return [
-        ...rgb3((a, b) => pMix(a * bm, b, gap)),
-        (1 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
-        pMix(rough, 0.95, gap),
-        0,
-        pMix(faceAo, 0.44 + 0.08 * grain, gap),
-      ];
-    }
-    if (kind === 13) {
-      // stucco: isotropic sand-float plaster.
-      const n = pFbm(u, v, S, S, 5, seed);
-      const sp = pRnd(xi, yi, sb(31));
-      const trowel = f2(u, v, S * 8, S * 8, 13);
-      return [
-        ...k(0.9 + 0.14 * (n - 0.5) + 0.05 * (sp - 0.5)),
-        0.5 + 0.3 * (trowel - 0.5) + 0.12 * (sp - 0.5),
-        rough + 0.05 * (trowel - 0.5),
-        0,
-        0.76 + 0.24 * pSmooth(0.16, 0.68, trowel * 0.78 + n * 0.22),
-      ];
-    }
-    if (kind === 14) {
-      // shingle: staggered roof shingle tabs with slots and drip-edge shadows.
-      const half = Math.floor(S / 2);
-      const gv = v * S;
-      const row = Math.floor(gv);
-      const fv = gv - row;
-      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
-      const bi = Math.floor(bu);
-      const fu = bu - bi;
-      const gap = 1 - pSmooth(0.02, 0.05, Math.min(fu, 1 - fu));
-      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const grit = f2(u, v, S * 8, S * 8, 5);
-      const bm =
-        (0.8 + 0.3 * vr + 0.1 * (grit - 0.5)) *
-        (1 - 0.35 * pSmooth(0.85, 1, fv));
-      const tabAo =
-        (0.95 + 0.05 * pSmooth(0.25, 0.75, grit)) *
-        (1 - 0.48 * pSmooth(0.76, 1, fv));
-      return [
-        ...rgb3((a, b) => pMix(a * bm, b, gap)),
-        (1 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
-        pMix(rough, 0.95, gap),
-        0,
-        pMix(tabAo, 0.46 + 0.08 * grit, gap),
-      ];
-    }
-    if (kind === 15) {
-      // subwayTile: running-bond ceramic subway tile with crisp recessed grout.
-      const half = Math.floor(S / 2);
-      const gv = v * S;
-      const row = Math.floor(gv);
-      const fv = gv - row;
-      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
-      const bi = Math.floor(bu);
-      const fu = bu - bi;
-      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
-      const gw = Math.max(0.035, (2.2 * S) / N);
-      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
-      const bevel = pSmooth(gw * 0.8, gw * 3.0, d);
-      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const n = f2(u, v, S, S, 7);
-      const tm = 0.94 + 0.08 * vr + 0.03 * (n - 0.5);
-      const gm = 0.92 + 0.12 * n;
-      return [
-        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
-        pMix(rough, 0.92, grout),
-        0,
-        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
-      ];
-    }
-    if (kind === 16) {
-      // stackedTile: architectural stacked 2:1 grid tile with recessed grout.
-      const half = Math.max(1, Math.floor(S / 2));
-      const gu = u * half;
-      const gv = v * S;
-      const bi = Math.floor(gu);
-      const row = Math.floor(gv);
-      const fu = gu - bi;
-      const fv = gv - row;
-      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
-      const gw = Math.max(0.032, (2.2 * S) / N);
-      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
-      const bevel = pSmooth(gw * 0.8, gw * 2.6, d);
-      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const n = pFbm(u, v, S, S, 3, sb(11));
-      const tm = 0.92 + 0.12 * vr + 0.06 * (n - 0.5);
-      const gm = 0.92 + 0.12 * n;
-      return [
-        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
-        pMix(rough, 0.94, grout),
-        0,
-        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
-      ];
-    }
-    if (kind === 17) {
-      // herringbone: seamless 2x1 domino herringbone wood/tile bond.
-      const gu = u * S;
-      const gv = v * S;
-      const ix = Math.floor(gu);
-      const iy = Math.floor(gv);
-      const fx = gu - ix;
-      const fy = gv - iy;
-      const m = pMod(ix - iy, 4);
-      let tx = ix;
-      let ty = iy;
-      let d = 0;
-      if (m === 0) d = Math.min(fx, Math.min(fy, 1 - fy));
-      else if (m === 1) {
-        tx = ix - 1;
-        d = Math.min(1 - fx, Math.min(fy, 1 - fy));
-      } else if (m === 2) {
-        ty = iy - 1;
-        d = Math.min(1 - fy, Math.min(fx, 1 - fx));
-      } else d = Math.min(fy, Math.min(fx, 1 - fx));
-      const gw = Math.max(0.03, (1.8 * S) / N);
-      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
-      const vr = pRnd(pMod(tx, S), pMod(ty, S), seed);
-      const grain =
-        m === 0 || m === 1 ? f2(u, v, S, S * 6, 5) : f2(u, v, S * 6, S, 9);
-      const bm = 0.84 + 0.22 * vr + 0.14 * (grain - 0.5);
-      const faceAo =
-        (0.97 + 0.03 * pSmooth(0.25, 0.75, grain)) *
-        (0.94 + 0.06 * pSmooth(gw, gw * 2.5, d));
-      return [
-        ...rgb3((a, b) => pMix(a * bm, b, grout)),
-        (1 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
-        pMix(rough, 0.92, grout),
-        0,
-        pMix(faceAo, 0.58 + 0.08 * grain, grout),
-      ];
-    }
-    if (kind === 18) {
-      // hexTile: seamless periodic hexagonal mosaic tile via staggered Voronoi.
-      const gu = u * S;
-      const gv = v * S;
-      const cy0 = Math.floor(gv);
-      let f1 = 1e9;
-      let f2d = 1e9;
-      let bx = 0;
-      let by = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = cy0 + dy;
-        const wy = pMod(ny, S);
-        const rowOff = pMod(wy, 2) === 1 ? 0.5 : 0;
-        const cx0 = Math.floor(gu - rowOff);
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = cx0 + dx;
-          const wx = pMod(nx, S);
-          const px = nx + rowOff - gu;
-          const py = ny - gv;
-          const dist2 = px * px + py * py;
-          if (dist2 < f1) {
-            f2d = f1;
-            f1 = dist2;
-            bx = wx;
-            by = wy;
-          } else if (dist2 < f2d) {
-            f2d = dist2;
-          }
-        }
-      }
-      const d = (Math.sqrt(f2d) - Math.sqrt(f1)) * 0.5;
-      const gw = Math.max(0.032, (2.0 * S) / N);
-      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
-      const vr = pRnd(bx, by, seed);
-      const n = f2(u, v, S, S, 13);
-      const tm = 0.92 + 0.12 * vr + 0.04 * (n - 0.5);
-      const gm = 0.92 + 0.1 * n;
-      const bevel = pSmooth(gw, gw * 2.5, d);
-      return [
-        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
-        pMix(rough, 0.94, grout),
-        0,
-        pMix(0.94 + 0.06 * bevel, 0.58 + 0.08 * n, grout),
-      ];
-    }
-    if (kind === 19) {
-      // terrazzo: honed mineral binder with two-scale angular aggregate chips.
-      const [d1, d2, bx, by] = pVor(u, v, S, 0.15, 0.7, seed);
-      const chipRad = 0.16 + 0.18 * pRnd(bx, by, sb(5));
-      const chipMask =
-        pRnd(bx, by, sb(3)) > 0.42
-          ? (1 - pSmooth(chipRad * 0.85, chipRad, d1)) *
-            pSmooth(0.02, 0.07, d2 - d1)
-          : 0;
-      const [g1, , bx2, by2] = pVor(u, v, S * 2, 0.15, 0.7, sb(17), sb(19));
-      const fleckMask =
-        pRnd(bx2, by2, sb(23)) > 0.58 ? 1 - pSmooth(0.16, 0.22, g1) : 0;
-      const tone1 = 0.55 + 0.65 * pRnd(bx, by, sb(7));
-      const tone2 = 0.45 + 0.75 * pRnd(bx2, by2, sb(29));
-      const n = pFbm(u, v, S * 2, S * 2, 3, sb(11));
-      const bm = 0.94 + 0.1 * (n - 0.5);
-      return [
-        ...rgb3((a, b) =>
-          pMix(pMix(a * bm, b * tone2, fleckMask * 0.85), b * tone1, chipMask),
-        ),
-        0.55 + 0.08 * (n - 0.5) + 0.1 * chipMask + 0.04 * fleckMask,
-        pMix(
-          rough + 0.12,
-          Math.max(0.08, rough - 0.1),
-          Math.max(chipMask, fleckMask),
-        ),
-        0,
-      ];
-    }
-    if (kind === 20) {
-      // bark: species-neutral braided vertical furrows, fibrous plates, subtle
-      // cross-flakes, and packed cavity AO in orm.R (derived strictly from c & c2).
-      const px = S;
-      const py = Math.max(1, Math.floor((S + 3) / 4));
-      const wSlow = f2(u, v, Math.max(1, Math.floor((px + 2) / 3)), py, 1) - 0.5;
-      const wPinch = f2(u, v, px, py * 2, 5) - 0.5;
-      const wJag = f2(u, v, px * 3, py * 6, 9) - 0.5;
-      const sh = wSlow * 1.15 + wJag * 0.34;
-      const phA = u * px + sh + wPinch * 0.68;
-      const phB = u * px + 0.5 + sh - wPinch * 0.62;
-      const wu = u + (sh + wPinch * 0.28) / px;
-      const dA = 0.42 + 0.58 * pSmooth(0.28, 0.68, f2(u, v, px, py, 13));
-      const dB =
-        0.28 + 0.72 * pSmooth(0.32, 0.7, f2(u + 0.5 / px, v + 0.37, px, py, 17));
-      const tA = pTri(phA);
-      const tB = pTri(phB);
-      const ridge =
-        (1 - (1 - pSmooth(0, 0.36, tA)) * dA) *
-        (1 - (1 - pSmooth(0, 0.32, tB)) * dB * 0.9);
-      const dome = pMix(
-        1,
-        0.74 + 0.26 * pSmooth(0, 0.85, Math.min(tA, pMix(1, tB, dB))),
-        ridge,
-      );
-      const spMod = pSmooth(0.38, 0.72, f2(wu, v, px * 2, py * 3, 21));
-      const split =
-        (1 - pSmooth(0, 0.24, pTri(wu * (px * 2) + wJag * 0.6))) *
-        spMod *
-        0.46 *
-        ridge;
-      const fPy = py * 5;
-      const flkV = v * fPy + pVal(phA, v * py, px, py, sb(25)) * 2.9;
-      const flkGate =
-        pSmooth(0.52, 0.84, pVal(phA, v * fPy, px, fPy, sb(29))) * ridge;
-      const flake = (1 - pSmooth(0, 0.13, pTri(flkV))) * flkGate * 0.26;
-      const flkStep = (pVal(phA, flkV, px, fPy, sb(31)) - 0.5) * flkGate;
-      const fiber = pFbm(wu, v, px * 5, py * 6, 3, sb(35));
-      const grit = f2(u, v, px * 9, px * 5, 41);
-      const mottle = f2(
-        u,
-        v,
-        Math.max(1, Math.floor(px / 4)),
-        Math.max(1, Math.floor((py + 1) / 2)),
-        47,
-      );
-      const pTone = pVal(phA, v * (py * 2), px, py * 2, sb(53));
-      const surf = Math.max(0, ridge - split - flake);
-      const colT = pSmooth(0.08, 0.8, surf);
-      const pLum =
-        0.8 +
-        0.34 * (pTone - 0.5) +
-        0.26 * (mottle - 0.5) +
-        0.36 * (fiber - 0.5) +
-        0.2 * (grit - 0.5) +
-        0.18 * dome +
-        0.18 * flkStep;
-      const fLum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
-      const h =
-        0.26 +
-        0.18 * (surf * dome) +
-        0.04 * flkStep +
-        0.03 * (pTone - 0.5) * ridge +
-        0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
-        0.02 * (grit - 0.5);
-      const ro = pRo(0.06, 0.08, surf * (0.65 + 0.35 * fiber));
-      return [
-        pMix(c2[0] * fLum, c[0] * pLum, colT),
-        pMix(c2[1] * fLum, c[1] * pLum, colT),
-        pMix(c2[2] * fLum, c[2] * pLum, colT),
-        h,
-        ro,
-        0,
-        0.28 + 0.72 * pSmooth(0, 0.96, surf),
-      ];
-    }
-    if (kind === 21) {
-      // asphalt: dense rolled bitumen with fine fractured aggregate, grit, and micro-pits.
-      const s2 = S * 2;
-      const s3 = S * 3;
-      const s4 = S * 4;
-      const pm = Math.max(1, Math.floor(S / 6));
-      const wx = ((vSq(s3, 1) - 0.5) * 0.36) / S;
-      const wy = ((vSq(s3, 2) - 0.5) * 0.36) / S;
-      const [d1, d2, bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.86) * 0.5, 0.86, sb(3));
-      const e1 = d2 - d1;
-      const r1 = 0.28 + 0.16 * pRnd(bx1, by1, sb(5));
-      const stone1 =
-        pRnd(bx1, by1, sb(7)) > 0.36
-          ? pSmooth(0.04, 0.19, e1) * (1 - pSmooth(r1 * 0.62, r1 * 1.18, d1))
-          : 0;
-      const crown1 = stone1 * (0.55 + 0.45 * pSmooth(0.04, 0.28, e1));
-      const t1 = pRnd(bx1, by1, sb(9));
-      const am1 =
-        t1 > 0.84 ? 0.46 + 0.28 * ((t1 - 0.84) / 0.16) : 0.06 + 0.36 * (t1 / 0.84);
-      const al1 = 0.84 + 0.26 * pRnd(bx1, by1, sb(11));
-      const [f1, f2d, bx2, by2] = pVor(u + wx * 0.5, v + wy * 0.5, s2, (1 - 0.88) * 0.5, 0.88, sb(15));
-      const stone2 =
-        pRnd(bx2, by2, sb(19)) > 0.22
-          ? pSmooth(0.05, 0.2, f2d - f1) * (1 - pSmooth(0.24, 0.5, f1))
-          : 0;
-      const t2 = pRnd(bx2, by2, sb(21));
-      const am2 =
-        t2 > 0.82 ? 0.58 + 0.38 * ((t2 - 0.82) / 0.18) : 0.05 + 0.4 * (t2 / 0.82);
-      const al2 = 0.8 + 0.32 * pRnd(bx2, by2, sb(23));
-      const grit = vSq(s4, 27);
-      const fine = vSq(S * 6, 31);
-      const spark = pSmooth(0.77, 0.93, fine);
-      const gap = 1 - Math.max(stone1 * 0.92, stone2 * 0.78);
-      const pit = Math.max(
-        pSmooth(0.18, 0.82, gap) * pSmooth(0.48, 0.82, vSq(s2, 35)),
-        (1 - stone1 * 0.45) * pSmooth(0.78, 0.93, vSq(s4, 39)),
-      );
-      const mv = f2(u, v, pm, pm, 43) - 0.5;
-      const bLum = (0.82 + 0.28 * grit + 0.12 * (fine - 0.5) + 0.05 * mv) * (1 - 0.3 * pit);
-      const gMod = 0.9 + 0.2 * grit + 0.05 * mv;
-      return [
-        ...rgb3((a, b) =>
-          pMix(
-            pMix(
-              pMix(a * bLum, pMix(a, b, am2) * (al2 * gMod), stone2),
-              pMix(a, b, am1) * (al1 * gMod),
-              stone1,
-            ),
-            b * 1.02,
-            spark * 0.44,
-          ),
-        ),
-        0.46 + 0.028 * (grit - 0.5) + 0.018 * (fine - 0.5) + 0.046 * stone2 + 0.06 * crown1 - 0.078 * pit,
-        pRo(0.06, 0.12, pCl(Math.min(1, crown1 * 0.72 + stone2 * 0.36) * (1 - pit) + 0.08 * mv, 0, 1)),
-        0,
-        pCl(1 - 0.16 * gap * (0.45 + 0.55 * (1 - grit)) - 0.2 * pit, 0.68, 1),
-      ];
-    }
-    if (kind === 22) {
-      // soil: loose crumbly garden earth with rounded clods, granules, grit, and mulch chips.
-      const s2 = S * 2;
-      const pm = Math.max(1, Math.floor(S / 4));
-      const bed = pFbm(u, v, S, S, 3, sb(1));
-      const clump = pFbm(u, v, s2, s2, 3, sb(5));
-      const grain = f2(u, v, S * 4, S * 4, 41);
-      const micro = vSq(S * 8, 45);
-      const wx = ((clump - 0.5) * 0.56) / S;
-      const wy = ((grain - 0.5) * 0.42) / S;
-      const [d1, , bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.9) * 0.5, 0.9, sb(9));
-      const cr1 = 0.22 + 0.24 * pRnd(bx1, by1, sb(12));
-      const clod1 =
-        pRnd(bx1, by1, sb(13)) > 0.34
-          ? (1 - pSmooth(cr1 * 0.3, cr1, d1 + 0.14 * (grain - 0.5))) *
-            (0.55 + 0.45 * pRnd(bx1, by1, sb(14)))
-          : 0;
-      const ct1 = pRnd(bx1, by1, sb(15));
-      const [e1, , bx2, by2] = pVor(u + wx * 0.35, v + wy * 0.35, S * 3, (1 - 0.92) * 0.5, 0.92, sb(19));
-      const cr2 = 0.22 + 0.22 * pRnd(bx2, by2, sb(22));
-      const crumb =
-        (1 - pSmooth(cr2 * 0.25, cr2, e1 + 0.1 * (micro - 0.5))) *
-        (0.4 + 0.6 * pRnd(bx2, by2, sb(23)));
-      const ct2 = pRnd(bx2, by2, sb(25));
-      const pebble = pRnd(bx2, by2, sb(27)) > 0.87 ? 1 - pSmooth(0.08, 0.22, e1) : 0;
-      const gu = u * s2;
-      const gv = v * s2;
-      const cx = Math.floor(gu);
-      const cy = Math.floor(gv);
-      let chipM = 0;
-      let chipT = 0.5;
-      let chipRib = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          const wx0 = pMod(nx, s2);
-          const wy0 = pMod(ny, s2);
-          const cr = (o: number) => pRnd(wx0, wy0, sb(o));
-          if (cr(31) <= 0.56) continue;
-          const px = gu - (nx + 0.16 + 0.68 * cr(32));
-          if (Math.abs(px) > 0.56) continue;
-          const py = gv - (ny + 0.16 + 0.68 * cr(33));
-          if (px * px + py * py > 0.34) continue;
-          const [ax, ay] = pDir(wx0, wy0, sb(34), sb(35), 0, 0);
-          const hl = 0.22 + 0.3 * cr(36);
-          const hw = 0.045 + 0.068 * cr(37);
-          const ac = Math.abs(py * ax - px * ay);
-          const m =
-            (1 - pSmooth(hl * 0.66, hl, Math.abs(px * ax + py * ay))) *
-            (1 - pSmooth(hw * 0.35, hw, ac));
-          if (m > chipM) {
-            chipM = m;
-            chipT = cr(38);
-            chipRib = 1 - Math.min(1, ac / hw);
-          }
-        }
-      }
-      const mv = f2(u, v, pm, pm, 49) - 0.5;
-      const soilH = pCl(
-        (bed * 0.34 + clump * 0.34 + grain * 0.22 + micro * 0.1 - 0.16) * 1.45 +
-          0.38 * clod1 +
-          0.24 * crumb -
-          0.16 * pSmooth(0.62, 0.88, 1 - clump),
-        0,
-        1,
-      );
-      const surf = pCl(Math.max(soilH, chipM * (0.68 + 0.28 * chipRib)), 0, 1);
-      const colT = pSmooth(0.14, 0.78, soilH);
-      const topLum =
-        0.86 + 0.24 * (ct1 - 0.5) * clod1 + 0.22 * (ct2 - 0.5) * crumb + 0.34 * (grain - 0.5) + 0.22 * (micro - 0.5) + 0.12 * clod1 + 0.06 * mv;
-      const crevLum = 0.76 + 0.36 * grain + 0.14 * (micro - 0.5) + 0.05 * mv;
-      const chipLum = (0.86 + 0.48 * chipT) * (0.82 + 0.28 * chipRib + 0.14 * (grain - 0.5));
-      return [
-        ...rgb3((a, b) =>
-          pMix(
-            pMix(pMix(b * crevLum, a * topLum, colT), a * (1.36 + 0.28 * ct2), pebble * 0.62),
-            pMix(b, a, 0.38 + 0.62 * chipT) * chipLum,
-            chipM * 0.84,
-          ),
-        ),
-        0.34 + 0.13 * soilH + 0.036 * clod1 + 0.032 * crumb + 0.034 * (grain - 0.5) + 0.024 * (micro - 0.5) + 0.054 * chipM * chipRib + 0.032 * pebble,
-        pRo(0.04, 0.03, pCl(surf * 0.65 + pebble * 0.35, 0, 1)),
-        0,
-        pCl(0.52 + 0.48 * pSmooth(0.06, 0.78, surf), 0.52, 1),
-      ];
-    }
-    if (kind === 23) {
-      // turf: four periodic overlapping layers of lush tapered curved blades over thatch.
-      const pf = Math.max(1, Math.floor(S / 4));
-      const pm = Math.max(1, Math.floor(S / 5));
-      const s2 = S * 2;
-      const s3 = S * 3;
-      const s4 = S * 4;
-      const thatch =
-        (pVal(u * s4, v * s2, s4, s2, sb(1)) +
-          pVal(u * s2, v * s4, s2, s4, sb(2)) +
-          pVal((u + v) * s3, (u - v) * s3, s3, s3, sb(3))) *
-        (1 / 3);
-      const flowX = (vSq(pf, 9) - 0.5) * 0.72;
-      const flowY = (vSq(pf, 10) - 0.5) * 0.72;
-      const mv = f2(u, v, pm, pm, 11) - 0.5;
-      let bestH = 0.14 * thatch;
-      let accMix = 0.18 + 0.28 * thatch + 0.08 * mv;
-      let accLum = 0.58 + 0.36 * thatch + 0.07 * mv;
-      let accAo = 0.5 + 0.18 * pSmooth(0.18, 0.82, thatch);
-      for (let layer = 0; layer < 4; layer++) {
-        const pg = S + (layer === 0 ? 0 : Math.max(layer, Math.floor((S * layer) / 5)));
-        const ls = sb(16 + layer * 16);
-        const lf = layer / 3;
-        const gu = u * pg;
-        const gv = v * pg;
-        const cx = Math.floor(gu);
-        const cy = Math.floor(gv);
-        let lh = -1;
-        let lcov = 0;
-        let lmix = 0;
-        let llum = 0;
-        let lao = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = cx + dx;
-            const ny = cy + dy;
-            const wx = pMod(nx, pg);
-            const wy = pMod(ny, pg);
-            const br = (o: number) => pRnd(wx, wy, (ls + o) >>> 0);
-            const px = gu - (nx + 0.15 + 0.7 * br(0));
-            if (Math.abs(px) > 0.78) continue;
-            const py = gv - (ny + 0.15 + 0.7 * br(1));
-            if (px * px + py * py > 0.62) continue;
-            const [ax, ay] = pDir(wx, wy, (ls + 2) >>> 0, (ls + 3) >>> 0, flowX, flowY);
-            const t = (px * ax + py * ay) / (2 * (0.48 + 0.2 * br(4))) + 0.5;
-            if (t <= 0 || t >= 1) continue;
-            const ac = Math.abs(
-              py * ax - px * ay - (br(5) - 0.5) * 0.3 * (t * (1 - t) * 4 - 0.5),
-            );
-            const hw =
-              (0.21 + 0.09 * br(6)) * (1 - 0.72 * t * t) * pSmooth(0, 0.12, t);
-            if (ac >= hw || hw <= 1e-4) continue;
-            const cov = 1 - pSmooth(hw * 0.36, hw, ac);
-            if (cov <= 0) continue;
-            const rib = 1 - ac / hw;
-            const tone = br(7);
-            const dry = br(8) < 0.13 ? 0.62 : 0;
-            const lift = pSmooth(0, 0.88, t);
-            const bh = 0.2 + 0.52 * lf + 0.24 * lift + 0.04 * rib;
-            const over = bh > lh;
-            if (!over && lcov >= 0.999) continue;
-            const ncov = over ? cov + lcov * (1 - cov) : lcov + (1 - lcov) * cov;
-            const w = (over ? cov : (1 - lcov) * cov) / ncov;
-            lmix = pMix(lmix, pCl((0.52 + 0.48 * t) * (1 - dry) + 0.06 * mv, 0, 1), w);
-            llum = pMix(
-              llum,
-              (0.68 + 0.44 * lift + 0.12 * rib) *
-                (0.86 + 0.28 * tone) *
-                (0.82 + 0.18 * lf) *
-                (1 + 0.22 * dry) +
-                0.05 * (thatch - 0.5) +
-                0.06 * mv,
-              w,
-            );
-            lao = pMix(lao, 0.6 + 0.4 * (0.44 * lf + 0.56 * lift), w);
-            lh = pMix(over && lh < 0 ? bh : lh, bh, w);
-            lcov = ncov;
-          }
-        }
-        if (lcov > 0) {
-          const sh = 1 - 0.2 * lcov * (1 - lcov) * 4;
-          bestH = pMix(bestH, lh, lcov);
-          accMix = pMix(accMix, lmix, lcov);
-          accLum = pMix(accLum * sh, llum, lcov);
-          accAo = pMix(accAo * (0.88 + 0.12 * sh), lao, lcov);
-        }
-      }
-      const m = pCl(accMix, 0, 1);
-      return [
-        ...rgb3((a, b) => pMix(b, a, m) * accLum),
-        0.3 + 0.18 * bestH,
-        pRo(0.08, 0.1, pSmooth(0.24, 0.94, bestH)),
-        0,
-        pCl(accAo, 0.5, 1),
-      ];
-    }
-    const n = pFbm(u, v, S, S, 5, seed);
-    const patch = pSmooth(0.45, 0.6, n);
-    const detail = pFbm(u, v, S * 8, S * 8, 3, sb(9));
-    const mm = 0.9 + 0.1 * detail;
-    const rm = 0.7 + 0.5 * detail;
-    return [
-      ...rgb3((a, b) => pMix(b * mm, a * rm, patch)),
-      0.4 + 0.4 * patch * detail + 0.1 * patch,
-      pMix(0.35, rough, patch),
-      1 - patch,
-      1 - patch * (0.06 + 0.32 * (1 - pSmooth(0.2, 0.72, detail))),
-    ];
-  };
-
-  // Generates [albedo, normal, orm] RGBA8 buffers from canonical params.
-  const presetPixels = (
-    kind: number,
-    N: number,
-    S: number,
-    seed: number,
-    c: number[],
-    c2: number[],
-    rough: number,
-    ns: number,
-    buttJoints = 2,
-    boardAspect = 1,
-  ): Uint8Array[] => {
-    const g = globalThis as Record<string, unknown>;
-    if (buttJoints === 2 && boardAspect === 1) {
-      const nat = g['__three_live_native_material_preset__'];
-      if (typeof nat === 'function') {
-        const res = nat(kind, N, S, seed, ...c, ...c2, rough, ns);
-        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
-      }
-    } else {
-      const natExt = g['__three_live_native_material_preset_ext__'];
-      if (typeof natExt === 'function') {
-        const res = natExt(
-          kind,
-          N,
-          S,
-          seed,
-          ...c,
-          ...c2,
-          rough,
-          ns,
-          buttJoints,
-          boardAspect,
-        );
-        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
-      }
-    }
-    const albedo = new Uint8Array(N * N * 4);
-    const orm = new Uint8Array(N * N * 4);
-    const height = new Float64Array(N * N);
-    for (let y = 0; y < N; y++) {
-      const v = (y + 0.5) / N;
-      for (let x = 0; x < N; x++) {
-        const t = pShade(
-          kind,
-          N,
-          S,
-          seed,
-          c,
-          c2,
-          rough,
-          (x + 0.5) / N,
-          v,
-          x,
-          y,
-          buttJoints,
-          boardAspect,
-        );
-        const o = (y * N + x) * 4;
-        albedo[o] = pByte(t[0]);
-        albedo[o + 1] = pByte(t[1]);
-        albedo[o + 2] = pByte(t[2]);
-        albedo[o + 3] = 255;
-        orm[o] =
-          t.length > 6 ? pByte(kind === 20 ? t[6] : pCl(t[6], 0.38, 1)) : 255;
-        orm[o + 1] = pByte(t[4]);
-        orm[o + 2] = pByte(t[5]);
-        orm[o + 3] = 255;
-        height[y * N + x] = t[3];
-      }
-    }
-    return [albedo, heightToNormal(height, N, ns), orm];
-  };
-
-  // Wrap-around central-difference normals from a seamless height field. Shared
-  // by presets and AI textures; mirrors `height_to_normal` in material_preset.rs.
-  const heightToNormal = (
-    height: ArrayLike<number>,
-    N: number,
-    ns: number,
-  ): Uint8Array => {
-    const normal = new Uint8Array(N * N * 4);
-    const sc = ns * N * 0.0625;
-    for (let y = 0; y < N; y++) {
-      const yu = (y + N - 1) % N;
-      const yd = (y + 1) % N;
-      for (let x = 0; x < N; x++) {
-        const nx =
-          -(height[y * N + ((x + 1) % N)] - height[y * N + ((x + N - 1) % N)]) *
-          sc;
-        const ny = (height[yd * N + x] - height[yu * N + x]) * sc;
-        const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
-        const o = (y * N + x) * 4;
-        normal[o] = pByte(nx * inv * 0.5 + 0.5);
-        normal[o + 1] = pByte(ny * inv * 0.5 + 0.5);
-        normal[o + 2] = pByte(inv * 0.5 + 0.5);
-        normal[o + 3] = 255;
-      }
-    }
-    return normal;
-  };
-
-  const presetRgb = (val: unknown, def: number): number[] => {
+  const presetHex = (val: unknown, def: number): number => {
     let hex = def;
     try {
       if (val !== undefined && val !== null) hex = new Color(val).getHex();
     } catch {}
-    return [
-      ((hex >> 16) & 255) / 255,
-      ((hex >> 8) & 255) / 255,
-      (hex & 255) / 255,
-    ];
+    return (hex >>> 0) & 0xffffff;
+  };
+  const srgbByteToLin = (u8: number): number => {
+    const x = u8 / 255;
+    return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
   };
 
   // tslint:disable-next-line:no-any Cached preset texture sets.
@@ -6042,15 +6428,38 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     for (const k of Object.keys(set)) {
       const t = set[k];
       if (!t || typeof t.clone !== 'function') continue;
-      let c = clones.get(t);
+      // tslint:disable-next-line:no-any Cloned texture.
+      let c: any = clones.get(t);
       if (!c) {
         c = t.clone();
-        (c as {repeat: {set(x: number, y: number): void}}).repeat.set(rx, ry);
+        c.repeat.set(rx, ry);
+        const sud = t.userData;
+        if (sud && sud.__tlProceduralRecipe) {
+          c.userData = {
+            ...(c.userData && typeof c.userData === 'object' ? c.userData : {}),
+            __tlProceduralRecipe: {...sud.__tlProceduralRecipe, repeat: [rx, ry]},
+            __tlProceduralRole: sud.__tlProceduralRole,
+            __tlProceduralHasAo: sud.__tlProceduralHasAo,
+            __tlProceduralVer: sud.__tlProceduralVer,
+            __tlProceduralFs: c._fs,
+          };
+          const avgDesc = Object.getOwnPropertyDescriptor(sud, '__tlProceduralAvg');
+          if (avgDesc) Object.defineProperty(c.userData, '__tlProceduralAvg', avgDesc);
+          if (t._procImg) c._procImg = t._procImg;
+        }
         clones.set(t, c);
       }
       set[k] = c;
     }
     return set;
+  };
+  // Precomputed 256-entry sRGB byte -> linear LUT (worker-self-contained, zero Math.pow per pixel).
+  let srgbLinLut: Float64Array | null = null;
+  const getSrgbLinLut = (): Float64Array => {
+    if (srgbLinLut) return srgbLinLut;
+    const lut = new Float64Array(256);
+    for (let i = 0; i < 256; i++) lut[i] = srgbByteToLin(i);
+    return (srgbLinLut = lut);
   };
   // tslint:disable-next-line:no-any Material preset options bag.
   const makePreset = (name: string, opts: any = {}): any => {
@@ -6062,26 +6471,13 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     }
     const o = opts && typeof opts === 'object' ? opts : {};
     const d = PRESET_DEFAULTS[kind];
-    let S = Math.max(1, Math.min(256, Math.round(finNum(o.scale, d[0]))));
-    // Alternating layouts only tile with an even cell count (or multiple of 4 for herringbone).
-    if (
-      (kind === 0 ||
-        kind === 7 ||
-        kind === 8 ||
-        kind === 14 ||
-        kind === 15 ||
-        kind === 18) &&
-      S % 2 === 1
-    ) {
-      S++;
-    }
-    if (kind === 17) {
-      S = Math.max(4, Math.ceil(S / 4) * 4);
-    }
+    const S = canonScale(kind, finNum(o.scale, d[0]));
     const N = Math.max(16, Math.min(512, Math.round(finNum(o.size, 256))));
     const seed = Math.round(Math.abs(finNum(o.seed, 1))) >>> 0;
-    const c = presetRgb(o.color, d[1]);
-    const c2 = presetRgb(o.color2, d[2] || d[1]);
+    const h1 = presetHex(o.color, d[1]);
+    const h2 = presetHex(o.color2, d[2] || d[1]);
+    const c = hexIntToRgb(h1);
+    const c2 = hexIntToRgb(h2);
     const rough = clamp01(finNum(o.roughness, d[3]));
     const ns = Math.max(0, Math.min(8, finNum(o.normalStrength, 1)));
     const buttJoints =
@@ -6108,8 +6504,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       N,
       S,
       seed,
-      ...c,
-      ...c2,
+      h1,
+      h2,
       rough,
       ns,
       ...(kind === 12 && (buttJoints !== 2 || boardAspect !== 1)
@@ -6143,7 +6539,69 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       buttJoints,
       boardAspect,
     );
-    const tex = (bytes: Uint8Array, cs: string) => {
+    const recipe: ProceduralMaterialRecipe = {
+      preset: name,
+      size: N,
+      scale: S,
+      color: hex6(h1),
+      color2: hex6(h2),
+      roughness: rough,
+      normalStrength: ns,
+      seed,
+      ...(kind === 12 && buttJoints !== 2 ? {buttJoints} : {}),
+      ...(kind === 12 && boardAspect !== 1 ? {boardAspect} : {}),
+    };
+    // Lazily compute average linear PBR fallback factors only when accessed (defer mode).
+    // Exact over all pixels for N <= 64; for larger tiles uses an odd (coprime-to-2^k) 2D stride
+    // (<= 74x74 = 5,476 samples, e.g. step=5 at 256, step=7 at 512) with a 256-entry sRGB->linear
+    // LUT so Boa's 250,000 cumulative call-frame loop limit is never exceeded (even with many
+    // 512x512 presets) and power-of-2 periodic tiles never alias. Hydration restores exact
+    // baseTint/baseRoughness/baseMetalness so hydrated output stays bit-identical (ΔE = 0).
+    let avgCache: {
+      albedo: [number, number, number];
+      roughness: number;
+      metalness: number;
+    } | null = null;
+    let avgAlb: Uint8Array | null = albedo;
+    let avgOrm: Uint8Array | null = orm;
+    const getAvg = () => {
+      if (avgCache) return avgCache;
+      const a = avgAlb!;
+      const om = avgOrm!;
+      const lut = getSrgbLinLut();
+      const step = N <= 64 ? 1 : (Math.ceil(N / 74) | 1);
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumRo = 0;
+      let sumMe = 0;
+      let samples = 0;
+      const rowBytes = N * 4;
+      for (let y = 0; y < N; y += step) {
+        const row = y * rowBytes;
+        for (let x = 0; x < N; x += step) {
+          const i = row + (x << 2);
+          sumR += lut[a[i]];
+          sumG += lut[a[i + 1]];
+          sumB += lut[a[i + 2]];
+          sumRo += om[i + 1];
+          sumMe += om[i + 2];
+          samples++;
+        }
+      }
+      avgAlb = null;
+      avgOrm = null;
+      return (avgCache = {
+        albedo: [sumR / samples, sumG / samples, sumB / samples],
+        roughness: sumRo / (samples * 255),
+        metalness: sumMe / (samples * 255),
+      });
+    };
+    const tex = (
+      bytes: Uint8Array,
+      cs: string,
+      role: 'albedo' | 'normal' | 'orm',
+    ) => {
       const vc = new VirtualCanvas(N, N);
       vc._data.set(bytes);
       vc._ver++;
@@ -6152,14 +6610,31 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       t.wrapS = t.wrapT = 1000;
       t.flipY = false;
       t.colorSpace = cs;
-      t.name = `${name}_${cs === 'srgb' ? 'albedo' : bytes === normal ? 'normal' : 'orm'}`;
+      t.name = `${name}_${role}`;
+      const ud: Record<string, unknown> = {
+        ...(t.userData && typeof t.userData === 'object' ? t.userData : {}),
+        __tlProceduralRecipe: recipe,
+        __tlProceduralRole: role,
+        __tlProceduralHasAo: hasAo,
+        __tlProceduralVer: vc._ver,
+        __tlProceduralFs: t._fs,
+      };
+      Object.defineProperty(ud, '__tlProceduralAvg', {
+        get: getAvg,
+        enumerable: false,
+        configurable: true,
+      });
+      t.userData = ud;
+      // Non-serialized identity marker to catch direct `tex.image = other` swaps.
+      // tslint:disable-next-line:no-any
+      (t as any)._procImg = vc;
       return t;
     };
-    const ormTex = tex(orm, 'srgb-linear');
+    const ormTex = tex(orm, 'srgb-linear', 'orm');
     // tslint:disable-next-line:no-any Spreadable MeshStandardMaterial params.
-    const out: any = {map: tex(albedo, 'srgb')};
+    const out: any = {map: tex(albedo, 'srgb', 'albedo')};
     // normalStrength: 0 skips the normal map (one texture fewer per preset).
-    if (ns > 0) out.normalMap = tex(normal, 'srgb-linear');
+    if (ns > 0) out.normalMap = tex(normal, 'srgb-linear', 'normal');
     out.roughnessMap = ormTex;
     out.metalnessMap = ormTex;
     // Share the packed ORM texture as aoMap when the preset encodes cavity AO in R.
@@ -6469,7 +6944,6 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   // bakes the preset into the mesh's material (tinted by its color unless
   // `color` is given) without overriding maps the author set explicitly.
   const presetWarned = new Set<string>();
-  const PRESET_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'];
   // tslint:disable-next-line:no-any Dynamic Object3D node.
   const materializePreset = (node: any): void => {
     const spec = node?.userData?.xr?.material;
@@ -6620,8 +7094,7 @@ export const proceduralPlugin: ThreeLivePlugin = {
       (typeof globalThis !== 'undefined'
         ? (globalThis as Record<string, unknown>)['THREE']
         : undefined);
-    if (threeNs) {
-      installProceduralExtension(threeNs, reg);
-    }
+    installProceduralExtension(threeNs ?? null, reg);
+    wakeLiveViewers();
   },
 };

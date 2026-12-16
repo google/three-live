@@ -127,7 +127,11 @@ data class TextureState(
 )
 
 /** Per-material texture slot bindings (`TextureInfo` + `MOZ_lightmap` parity). */
-class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap()) {
+class MaterialTextureSlots(
+  initial: Map<TextureSlot, TextureState> = emptyMap(),
+  /** Validated deferred procedural preset recipe (`extras.xr.material.deferred == true`), if any. */
+  var deferredProceduralRecipe: DeferredProceduralRecipe? = null,
+) {
   private val slots = HashMap<TextureSlot, TextureState>(initial)
   private val _lightMapMoods = LinkedHashMap<String, LightMapMoodEntry>()
 
@@ -178,7 +182,7 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
   fun snapshot(): Map<TextureSlot, TextureState> = HashMap(slots)
 
   fun copy(): MaterialTextureSlots {
-    val dup = MaterialTextureSlots(slots)
+    val dup = MaterialTextureSlots(slots, deferredProceduralRecipe)
     dup.lightMapIntensity = lightMapIntensity
     dup.lightMapTexCoord = lightMapTexCoord
     dup._lightMapMoods.putAll(_lightMapMoods)
@@ -412,6 +416,8 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
               count++
             }
           }
+          matSlots.deferredProceduralRecipe =
+            DeferredProceduralRecipe.parse(MiniJson.asMap(m["extras"]))
         }
         out.add(matSlots)
       }

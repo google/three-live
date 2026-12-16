@@ -40,6 +40,72 @@ public enum ThreeLiveKernels {
     descriptors().count
   }
 
+  /// Synthesized RGBA8 maps returned by `three_live_kernel_material_preset` (C-ABI v1).
+  public struct MaterialPresetOutput: Sendable, Equatable {
+    public let size: Int
+    public let albedo: Data
+    public let normal: Data
+    public let orm: Data
+
+    public init(size: Int, albedo: Data, normal: Data, orm: Data) {
+      self.size = size
+      self.albedo = albedo
+      self.normal = normal
+      self.orm = orm
+    }
+  }
+
+  /// Synthesizes canonical `[albedo, normal, orm]` RGBA8 textures via the C-ABI v1
+  /// `three_live_kernel_material_preset` kernel (freeing the Rust buffer before returning).
+  /// `orm.R` carries cavity AO for all AO-bearing presets (`0x00F7_FDC4`).
+  public static func generateMaterialPreset(
+    kind: UInt32,
+    size: UInt32,
+    scale: Int64,
+    seed: UInt32,
+    color: (Double, Double, Double),
+    color2: (Double, Double, Double),
+    roughness: Double,
+    normalStrength: Double
+  ) -> MaterialPresetOutput? {
+    guard kind < 24, size >= 4, size <= 512, scale >= 1, scale <= 256,
+      color.0.isFinite, color.1.isFinite, color.2.isFinite,
+      color2.0.isFinite, color2.1.isFinite, color2.2.isFinite,
+      roughness.isFinite, normalStrength.isFinite
+    else { return nil }
+    let buf = three_live_kernel_material_preset(
+      kind,
+      size,
+      scale,
+      seed,
+      color.0,
+      color.1,
+      color.2,
+      color2.0,
+      color2.1,
+      color2.2,
+      roughness,
+      normalStrength
+    )
+    defer {
+      if buf.data != nil {
+        three_live_kernel_free(buf.data, buf.capacity)
+      }
+    }
+    guard buf.status == UInt32(THREE_LIVE_KERNEL_OK),
+      let dataPtr = buf.data,
+      buf.len >= 4
+    else { return nil }
+    let mapLen = Int(UnsafeRawPointer(dataPtr).loadUnaligned(fromByteOffset: 0, as: UInt32.self))
+    let dim = Int(size)
+    let expected = dim * dim * 4
+    guard mapLen == expected, buf.len == 4 + mapLen * 3 else { return nil }
+    let albedo = Data(bytes: dataPtr.advanced(by: 4), count: mapLen)
+    let normal = Data(bytes: dataPtr.advanced(by: 4 + mapLen), count: mapLen)
+    let orm = Data(bytes: dataPtr.advanced(by: 4 + mapLen * 2), count: mapLen)
+    return MaterialPresetOutput(size: dim, albedo: albedo, normal: normal, orm: orm)
+  }
+
   /// Looks up a kernel descriptor by its `__three_live_host__` method name (e.g. `"box"`).
   public static func descriptor(named name: String) -> ThreeLiveKernelDescriptor? {
     for desc in descriptors() {

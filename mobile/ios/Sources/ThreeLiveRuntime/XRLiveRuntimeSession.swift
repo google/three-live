@@ -675,6 +675,10 @@ public final class XRLiveRuntimeSession {
   private var perfQualityTier: Int = 0
   private var perfQualityPreset: String = "auto"
   private var perfBackend: String = "metal"
+  /// Validated deferred procedural preset recipes keyed by glTF material index (`extras.xr.material.deferred == true`).
+  public private(set) var deferredProceduralRecipes: [Int: XRDeferredProceduralRecipe] = [:]
+  /// Synthesized RGBA8 procedural maps produced by `materializeDeferredProceduralTextures(using:)`, keyed by material index.
+  public private(set) var materializedProceduralMaps: [Int: XRDeferredProceduralMaps] = [:]
 
   private var nodes: [NodeState] = []
   private var nodeInstanceCounts: [Int] = []
@@ -1307,6 +1311,13 @@ public final class XRLiveRuntimeSession {
     )
     while materialSlots.count < materials.count {
       materialSlots.append(XRMaterialTextureSlots())
+    }
+    deferredProceduralRecipes.removeAll(keepingCapacity: false)
+    materializedProceduralMaps.removeAll(keepingCapacity: false)
+    for (idx, slots) in materialSlots.enumerated() {
+      if let recipe = slots.deferredProceduralRecipe {
+        deferredProceduralRecipes[idx] = recipe
+      }
     }
 
     for raw in (XRJSON.array(root["meshes"]) ?? []).prefix(Self.maxSceneElements) {
@@ -2316,6 +2327,12 @@ public final class XRLiveRuntimeSession {
             : XRMaterialTextureSlots()
           materialSlots.append(clonedSlots)
           newIdx = materials.count - 1
+          if let recipe = deferredProceduralRecipes[originalMaterialIndex] {
+            deferredProceduralRecipes[newIdx] = recipe
+          }
+          if let maps = materializedProceduralMaps[originalMaterialIndex] {
+            materializedProceduralMaps[newIdx] = maps
+          }
           createdIndex = newIdx
         }
         meshVariantMappings[mi][pi].append(VariantMapping(material: newIdx, variants: [entry.id]))
@@ -2374,6 +2391,118 @@ public final class XRLiveRuntimeSession {
   ) -> XRLightMapBinding? {
     guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
     return materialSlots[materialIndex].activeLightMap(forMood: mood)
+  }
+
+  /// Materializes all pending `deferredProceduralRecipes` using `synthesizer` (e.g. backed by
+  /// `ThreeLiveKernels.generateMaterialPreset`), deduplicating synthesis by canonical `memoKey` up
+  /// to `XRDeferredProceduralRecipe.maxDeferredRecipes`, restoring pre-fallback PBR factors, and
+  /// sharing the packed ORM slot between `.metallicRoughness` and `.occlusion`.
+  /// Returns the number of materials newly materialized.
+  @discardableResult
+  public func materializeDeferredProceduralTextures(
+    using synthesizer: XRProceduralPresetSynthesizer
+  ) -> Int {
+    guard !deferredProceduralRecipes.isEmpty else { return 0 }
+    var cache: [String: XRDeferredProceduralMaps] = [:]
+    var synthBytes = 0
+    for (idx, maps) in materializedProceduralMaps {
+      if let rec = deferredProceduralRecipes[idx], cache[rec.memoKey] == nil {
+        cache[rec.memoKey] = maps
+        synthBytes += maps.size * maps.size * 12
+      }
+    }
+    var hydrated = 0
+    for matIdx in deferredProceduralRecipes.keys.sorted() {
+      guard matIdx >= 0, matIdx < materials.count, matIdx < materialSlots.count,
+        materializedProceduralMaps[matIdx] == nil,
+        let recipe = deferredProceduralRecipes[matIdx]
+      else { continue }
+
+      let wantBase =
+        recipe.slots.contains("map") && materialSlots[matIdx].texture(for: .baseColor) == nil
+      let wantNorm =
+        recipe.slots.contains("normalMap") && materialSlots[matIdx].texture(for: .normal) == nil
+      let wantMr =
+        (recipe.slots.contains("roughnessMap") || recipe.slots.contains("metalnessMap"))
+        && materialSlots[matIdx].texture(for: .metallicRoughness) == nil
+      let wantOcc =
+        recipe.expectsOcclusionSlot && materialSlots[matIdx].texture(for: .occlusion) == nil
+      guard wantBase || wantNorm || wantMr || wantOcc else { continue }
+
+      let maps: XRDeferredProceduralMaps
+      if let hit = cache[recipe.memoKey] {
+        maps = hit
+      } else {
+        let needBytes = recipe.size * recipe.size * 12
+        guard cache.count < XRDeferredProceduralRecipe.maxDeferredRecipes,
+          synthBytes + needBytes <= XRDeferredProceduralRecipe.maxDeferredSynthBytes
+        else { continue }
+        guard let produced = synthesizer(recipe),
+          produced.size == recipe.size,
+          produced.isValid
+        else { continue }
+        cache[recipe.memoKey] = produced
+        synthBytes += needBytes
+        maps = produced
+      }
+
+      let sampler = XRSamplerState(
+        name: "\(recipe.preset)_sampler",
+        minFilter: 9987,
+        magFilter: 9729,
+        wrapS: 10497,
+        wrapT: 10497,
+        rotation: recipe.rotation,
+        scaleU: recipe.repeatScale.x,
+        scaleV: recipe.repeatScale.y,
+        offsetU: recipe.offset.x,
+        offsetV: recipe.offset.y,
+        maxAnisotropy: textureAnisotropy
+      )
+
+      func makeState(_ role: String) -> XRTextureState {
+        let uri = "procedural://\(recipe.memoKey)/\(role)"
+        return XRTextureState(
+          name: "\(recipe.preset)_\(role)",
+          sampler: sampler,
+          source: XRImageState(name: uri, uri: uri, bufferView: nil, mimeType: "image/x-rgba8")
+        )
+      }
+
+      if wantBase {
+        materialSlots[matIdx].setTexture(makeState("albedo"), for: .baseColor)
+        let alpha = materials[matIdx].baseColor.w
+        materials[matIdx].baseColor = SIMD4<Double>(
+          Self.clamp01(recipe.baseTint.x),
+          Self.clamp01(recipe.baseTint.y),
+          Self.clamp01(recipe.baseTint.z),
+          alpha
+        )
+      }
+      if wantNorm {
+        materialSlots[matIdx].setTexture(makeState("normal"), for: .normal)
+      }
+      if wantMr || wantOcc {
+        // Share the exact same packed ORM texture across metallicRoughness and occlusion (`orm.R`).
+        let ormState = makeState("orm")
+        if wantMr {
+          materialSlots[matIdx].setTexture(ormState, for: .metallicRoughness)
+          if recipe.slots.contains("roughnessMap") {
+            materials[matIdx].roughness = Self.clamp01(recipe.baseRoughness)
+          }
+          if recipe.slots.contains("metalnessMap") {
+            materials[matIdx].metallic = Self.clamp01(recipe.baseMetalness)
+          }
+        }
+        if wantOcc {
+          materialSlots[matIdx].setTexture(ormState, for: .occlusion)
+        }
+      }
+      materializedProceduralMaps[matIdx] = maps
+      dirtyMaterials.insert(matIdx)
+      hydrated += 1
+    }
+    return hydrated
   }
 
   /// Assigns or clears a texture slot on `materialIndex`.
