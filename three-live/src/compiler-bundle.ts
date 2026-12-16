@@ -1906,6 +1906,16 @@ export function installSandboxHardening(
   });
 }
 
+// Work around boa_parser 0.21.1 rejecting contextual keywords `of` and `async`
+// as ClassExpression names (it only matches Yield | Await). Referencing them
+// as free globals prevents esbuild's minifier from assigning those identifiers
+// to top-level bindings/classes in the embedded compiler bundle.
+declare const of: unknown;
+declare const async: unknown;
+if (g['__three_live_reserve_boa_keywords__']) {
+  g['__three_live_reserve_boa_keywords__'] = [typeof of, typeof async];
+}
+
 export {compileGlbToUSDZ as glbToUSDZ};
 // tslint:disable-next-line:no-default-export
 export default THREE;

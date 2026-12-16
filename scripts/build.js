@@ -672,6 +672,13 @@ async function buildThreeLive() {
     postMinify: false,
     outfile: compilerBundleMin,
   });
+  const badBoaClassMatch = /\bclass\s+(of|async)\s*(?:extends\b|\{)/.exec(
+      fs.readFileSync(compilerBundleMin, 'utf8'));
+  if (badBoaClassMatch) {
+    throw new Error(
+        `three-live-compiler-bundle.min.js emitted \`${badBoaClassMatch[0]}\`, ` +
+        `which boa_parser 0.21.1 rejects in ClassExpression.`);
+  }
   const engineJs = path.join(tlDist, 'three-author-engine.js');
   fs.copyFileSync(compilerBundleMin, engineJs);
 
