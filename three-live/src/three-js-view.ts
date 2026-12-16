@@ -337,6 +337,78 @@ export function computeDirectionalShadowNormalBias(
   );
 }
 
+/** Options for supersampled `toBlob()` / `toDataURL()` canvas captures (WebGL2 & WebGPU). */
+export interface CaptureOptions {
+  /** Multiplier applied to CSS width/height (e.g. `1`, `2`, `4`). Non-finite or `<= 0` falls back to `1`. */
+  scale?: number;
+  /** Explicit output width in pixels (overrides `scale`; preserves aspect if `height` omitted). */
+  width?: number;
+  /** Explicit output height in pixels (overrides `scale`; preserves aspect if `width` omitted). */
+  height?: number;
+  /** Maximum longest-edge dimension (clamped to `min(maxDimension, deviceMaxTex, 4096)`). */
+  maxDimension?: number;
+  /** Image MIME type (`'image/png'`, `'image/jpeg'`, `'image/webp'`). */
+  mimeType?: string;
+  /** Lossy compression quality in `[0, 1]` (takes precedence over legacy `qualityArgument`). */
+  quality?: number;
+  /** Legacy `<model-viewer>` alias for `quality`. */
+  qualityArgument?: number;
+  /** Legacy `<model-viewer>` option preserved for type compatibility. */
+  idealAspect?: boolean;
+}
+
+/**
+ * Resolves even, aspect-preserving capture dimensions clamped proportionally to
+ * `min(maxDimension, deviceMax, 4096)` (≥ 2 px). Matches Rust/iOS/Android capture helpers.
+ */
+export function resolveCaptureDimensions(
+  baseW: number,
+  baseH: number,
+  opts?: CaptureOptions,
+  deviceMax?: number,
+): [number, number] {
+  const pos = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+  const cap = Math.max(
+    2,
+    Math.floor(Math.min(pos(opts?.maxDimension) ?? 4096, pos(deviceMax) ?? 4096, 4096) / 2) * 2,
+  );
+  const bw = pos(baseW) ?? 300;
+  const bh = pos(baseH) ?? 150;
+  const baseMax = Math.max(bw, bh);
+  const rw = bw / baseMax;
+  const rh = bh / baseMax;
+  const ow = pos(opts?.width);
+  const oh = pos(opts?.height);
+  let w: number;
+  let h: number;
+  if (ow && oh) {
+    w = ow;
+    h = oh;
+  } else if (ow) {
+    w = ow;
+    h = rw > 0 ? (ow / rw) * rh : cap;
+  } else if (oh) {
+    h = oh;
+    w = rh > 0 ? (oh / rh) * rw : cap;
+  } else {
+    const s = Math.min(pos(opts?.scale) ?? 1, cap / baseMax);
+    w = bw * s;
+    h = bh * s;
+  }
+  const longest = Math.max(w, h);
+  if (!Number.isFinite(longest)) {
+    w = rw * cap;
+    h = rh * cap;
+  } else if (longest > cap) {
+    const k = cap / longest;
+    w *= k;
+    h *= k;
+  }
+  const even = (n: number) => Math.max(2, Math.min(cap, Math.round(Math.max(2, Math.min(cap, n)) / 2) * 2));
+  return [even(w), even(h)];
+}
+
 /**
  * Applies clamped anisotropic texture filtering (`[1, min(16, deviceMax)]`, default `8`)
  * to mipmapped linear 2D PBR textures under `root` (WebGL2 & WebGPU).
@@ -1014,6 +1086,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private loadedModelPlugins = new WeakSet<ThreeLivePlugin>();
   private modelReady = false;
   private inRender = false;
+  private inCapture = false;
+  private captureHold = false;
+  private capturePendingResize = false;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -2303,6 +2378,10 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public resize(): void {
+    if (this.inCapture) {
+      this.capturePendingResize = true;
+      return;
+    }
     const containerRect =
       typeof this.container?.getBoundingClientRect === 'function'
         ? this.container.getBoundingClientRect()
@@ -2372,6 +2451,10 @@ export class ThreeJsView implements WebSceneRenderer {
    * (on attach and whenever the rendered DPR changes, like `<model-viewer>`).
    */
   private syncPixelRatio(w = this.lastCssWidth, h = this.lastCssHeight): void {
+    if (this.inCapture) {
+      this.capturePendingResize = true;
+      return;
+    }
     const dpr = this.getEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
@@ -2795,6 +2878,10 @@ export class ThreeJsView implements WebSceneRenderer {
     isAR?: boolean;
   }): void {
     if (this.destroyed || this.backendReady === false) return;
+    if (this.captureHold) {
+      this.renderDirty = true;
+      return;
+    }
     if (this.inRender && !xrOverride) {
       this.renderDirty = true;
       return;
@@ -3120,6 +3207,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public stepFrame(dtSec = 1 / 60): void {
     if (this.destroyed || this.paused) return;
+    if (this.captureHold) {
+      this.renderDirty = true;
+      return;
+    }
     // Clear before update/render so a re-entrant requestRender() inside a
     // plugin hook marks the next frame dirty without being wiped out.
     this.renderDirty = false;
@@ -7623,6 +7714,107 @@ export class ThreeJsView implements WebSceneRenderer {
       ];
     } else {
       this.clearColor = [rOrRgba, g ?? 0, b ?? 0, a];
+    }
+  }
+
+  /**
+   * Prepares a clean, optionally supersampled single-frame capture (WebGL2 & WebGPU), guarding
+   * against re-entrant captures and deferring viewport resizes until the returned `restore()`
+   * callback executes. Returns `null` if destroyed or a capture is already in progress.
+   */
+  public beginCapture(opts?: CaptureOptions): (() => void) | null {
+    if (this.destroyed || this.inCapture || this.inRender || this.backendReady === false) return null;
+    this.inCapture = true;
+    const sized =
+      opts != null &&
+      (opts.scale !== undefined ||
+        opts.width !== undefined ||
+        opts.height !== undefined ||
+        opts.maxDimension !== undefined);
+    // tslint:disable-next-line:no-any
+    const r = this.renderer as any;
+    const cam = this.camera;
+    const canResize = sized && Boolean(r && cam);
+    const prevDpr = canResize ? (r.getPixelRatio?.() ?? this.getEffectiveDpr()) : 1;
+    const safeDpr = prevDpr > 0 && Number.isFinite(prevDpr) ? prevDpr : 1;
+    const prevW =
+      this.lastCssWidth ||
+      this.canvas?.clientWidth ||
+      (this.canvas?.width ? this.canvas.width / safeDpr : 300);
+    const prevH =
+      this.lastCssHeight ||
+      this.canvas?.clientHeight ||
+      (this.canvas?.height ? this.canvas.height / safeDpr : 150);
+    const prevAspect = cam?.aspect ?? 1;
+    const prevFov = cam?.fov ?? 45;
+    const prevProj = canResize && this.projMatrix?.slice ? this.projMatrix.slice() : null;
+    const pr5 = vPr5(this);
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      this.captureHold = false;
+      try {
+        if (canResize) {
+          this.lastCssWidth = prevW;
+          this.lastCssHeight = prevH;
+          cam.aspect = prevAspect;
+          cam.fov = prevFov;
+          cam.updateProjectionMatrix?.();
+          if (prevProj) this.projMatrix?.set?.(prevProj);
+          if (!this.destroyed) {
+            try {
+              r.setPixelRatio?.(prevDpr);
+              r.setSize?.(prevW, prevH, false);
+              const [pxW, pxH] = viewPxSize(this, prevDpr, prevW, prevH);
+              pr5.ec?.setSize?.(pxW, pxH, false);
+              pr5.er?.resize?.(pxW, pxH);
+            } finally {
+              this.planarMirrors?.invalidate?.();
+            }
+          }
+        }
+      } finally {
+        this.inCapture = false;
+        if (!this.destroyed) {
+          if (this.capturePendingResize) {
+            this.capturePendingResize = false;
+            this.resize();
+          }
+          if (canResize) this.render();
+          else if (this.renderDirty) this.requestRender();
+        }
+      }
+    };
+    try {
+      if (canResize) {
+        const bgl = r.backend?.gl;
+        const cands = [
+          r.backend?.device?.limits?.maxTextureDimension2D,
+          r.capabilities?.maxTextureSize,
+          r.capabilities?.maxRenderbufferSize,
+          bgl?.getParameter?.(0x0d33),
+          bgl?.getParameter?.(0x84e8),
+        ].filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+        const devMax = cands.length > 0 ? Math.min(...cands) : 4096;
+        const [outW, outH] = resolveCaptureDimensions(prevW, prevH, opts, devMax);
+        this.lastCssWidth = outW;
+        this.lastCssHeight = outH;
+        r.setPixelRatio?.(1);
+        r.setSize?.(outW, outH, false);
+        pr5.ec?.setSize?.(outW, outH, false);
+        pr5.er?.resize?.(outW, outH);
+        cam.aspect = outW / outH;
+        cam.updateProjectionMatrix?.();
+        if (cam.projectionMatrix?.elements) this.projMatrix?.set?.(cam.projectionMatrix.elements);
+        this.planarMirrors?.invalidate?.();
+      }
+      this.render();
+      this.captureHold = true;
+      return restore;
+    } catch (e) {
+      restore();
+      throw e;
     }
   }
 

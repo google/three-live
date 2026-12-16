@@ -2406,10 +2406,14 @@
           "test": "three-live/tests/three_live_element_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Provided via ARViewFrameSource.capturePhoto(...).dataURL (os(iOS)); .webp falls back to PNG (image/png), AR mode resamples at view resolution, and non-AR contentScaleFactor caps at 4x / 4096px."
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt",
+          "notes": "Provided via RendererFrameSource / ThreeLiveFilamentRenderer.capturePhoto(...).toDataURL() (PNG/JPEG/WebP); reads back active swapchain resolution and scales to clamped even dimensions <= 4096px."
         }
       }
     },
@@ -2423,10 +2427,14 @@
           "test": "three-live/tests/three_live_element_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Provided via ARViewFrameSource.capturePhoto(...).data (os(iOS)); .webp falls back to PNG (image/png), AR mode resamples at view resolution, and non-AR contentScaleFactor caps at 4x / 4096px."
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt",
+          "notes": "Provided via RendererFrameSource / ThreeLiveFilamentRenderer.capturePhoto(...).bytes (PNG/JPEG/WebP); reads back active swapchain resolution and scales to clamped even dimensions <= 4096px."
         }
       }
     },
@@ -6282,22 +6290,6 @@
     "bundle:three-live-webgpu.min.js.android": {
       "kind": "permanent",
       "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
-    },
-    "method:toDataURL.ios": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toDataURL.android": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toBlob.ios": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toBlob.android": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
     },
     "method:showToast.ios": {
       "kind": "permanent",

@@ -84,6 +84,56 @@ constructor(
   }
 
   /**
+   * Captures a clean, optionally supersampled photo snapshot without HUD overlays (parity with Web
+   * `toBlob` / `toDataURL` and iOS `ARViewFrameSource.capturePhoto`).
+   */
+  @JvmOverloads
+  fun capturePhoto(
+    scale: Double? = null,
+    maxDimension: Int = com.google.threelive.PhotoCaptureDimensions.MAX_DIMENSION,
+    format: com.google.threelive.CapturePhotoFormat = com.google.threelive.CapturePhotoFormat.PNG,
+    quality: Double = 0.92,
+    onPhoto: (com.google.threelive.CapturedPhoto?) -> Unit,
+  ) {
+    capturePhoto(
+      com.google.threelive.CapturePhotoOptions(
+        scale = scale,
+        maxDimension = maxDimension,
+        format = format,
+        quality = quality,
+      ),
+      onPhoto,
+    )
+  }
+
+  /** Captures a photo snapshot with explicit [options]. */
+  fun capturePhoto(
+    options: com.google.threelive.CapturePhotoOptions,
+    onPhoto: (com.google.threelive.CapturedPhoto?) -> Unit,
+  ) {
+    if (paused) {
+      onPhoto(null)
+      return
+    }
+    val policy = capabilities ?: ThreeLiveCapabilities.default
+    if (
+      !capabilityGuard.check(
+        policy = policy,
+        capability = ThreeLiveCapability.CAMERA,
+        feature = "rendererFrameSource",
+        dedup = true,
+        listener = onCapabilityDenied,
+      )
+    ) {
+      onPhoto(null)
+      return
+    }
+    renderer.capturePhoto(options) { photo ->
+      onPhoto(if (paused) null else photo)
+    }
+  }
+
+  /**
    * The most recently delivered frame (its matrices describe what the model last saw), or `null`.
    */
   val latestFrame: CapturedFrame?

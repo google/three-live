@@ -638,6 +638,41 @@ final class NativeEventsTests: XCTestCase {
           projection: p, timestamp: TimeInterval(i)))
     }
     XCTAssertEqual(h.latest?.timestamp, 5)
+
+    // P6a: supersampled photo dimension resolution & data URL parity
+    let d2 = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 2, deviceMax: 8192)
+    XCTAssertEqual(d2.width, 1920)
+    XCTAssertEqual(d2.height, 1080)
+    let d16 = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 16, deviceMax: 8192)
+    XCTAssertEqual(d16.width, 4096)
+    XCTAssertEqual(d16.height, 2304)
+    let dCap = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 4, maxDimension: 2048, deviceMax: 8192)
+    XCTAssertEqual(dCap.width, 2048)
+    XCTAssertEqual(dCap.height, 1152)
+    let dDev = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 4, maxDimension: 4096, deviceMax: 1024)
+    XCTAssertEqual(dDev.width, 1024)
+    XCTAssertEqual(dDev.height, 576)
+    let dW = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 3, width: 1280)
+    XCTAssertEqual(dW.width, 1280)
+    XCTAssertEqual(dW.height, 720)
+    let dH = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 3, height: 1080)
+    XCTAssertEqual(dH.width, 1920)
+    XCTAssertEqual(dH.height, 1080)
+    let dHuge = XRFrameCapture.resolvePhotoDimensions(baseWidth: 8000, baseHeight: 4000, scale: 1e308)
+    XCTAssertEqual(dHuge.width, 4096)
+    XCTAssertEqual(dHuge.height, 2048)
+    let dTiny = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 1e-323)
+    XCTAssertEqual(dTiny.width, 2)
+    XCTAssertEqual(dTiny.height, 2)
+    for bad in [0.0, -2.0, Double.nan, Double.infinity, -Double.infinity] {
+      let db = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: bad)
+      XCTAssertEqual(db.width, 960)
+      XCTAssertEqual(db.height, 540)
+    }
+    let photo = XRCapturedPhoto(data: Data([0x68, 0x69]), mimeType: XRCapturePhotoFormat.png.mimeType, width: 1920, height: 1080)
+    XCTAssertEqual(photo.dataURL, "data:image/png;base64,aGk=")
+    XCTAssertEqual(XRFrameCapture.clampQuality(1.5), 1.0)
+    XCTAssertEqual(XRFrameCapture.clampQuality(.nan), 0.92, accuracy: 1e-6)
   }
 
   // MARK: Gemini Live

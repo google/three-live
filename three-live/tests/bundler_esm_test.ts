@@ -108,11 +108,11 @@ async function main(): Promise<void> {
   }
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 115
-      : 118
+      ? 117
+      : 120
     : hasPrivMangle
-      ? 119
-      : 122;
+      ? 121
+      : 124;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,
@@ -329,8 +329,10 @@ async function main(): Promise<void> {
         fs.writeFileSync(
           consumerTs,
           [
-            `import type {EffectComposerInterface, ExtraModelElement, Material, ModelViewerElement, RendererInterface, RGB} from ${JSON.stringify(bundlerEntry)};`,
+            `import type {CaptureOptions, EffectComposerInterface, ExtraModelElement, Material, ModelViewerElement, RendererInterface, RGB} from ${JSON.stringify(bundlerEntry)};`,
             `const el: ModelViewerElement = document.createElement('model-viewer');`,
+            `const capOpts: CaptureOptions = {scale: 2, maxDimension: 4096, mimeType: 'image/webp', quality: 0.85, idealAspect: false};`,
+            `const capUrl: string = el.toDataURL(capOpts); const capBlob: Promise<Blob> = el.toBlob(capOpts);`,
             `const extra: ExtraModelElement = document.createElement('extra-model');`,
             `const src: string | null = el.src;`,
             `const extras = el.extraModels;`,
@@ -342,7 +344,7 @@ async function main(): Promise<void> {
             `const ef: RGB | undefined = mat?.emissiveFactor;`,
             `mat?.setClearcoatFactor(0.8); mat?.setIor(1.6); mat?.setAnisotropyRotation(0.5);`,
             `const badCheck: number = el.src;`, // intentional error proving el.src is NOT `any`
-            `export {src, extra, extras, usdzP, usdzCap, ef, badCheck};`,
+            `export {src, extra, extras, usdzP, usdzCap, ef, capUrl, capBlob, badCheck};`,
           ].join('\n'),
         );
         const prog = ts.createProgram([consumerTs], {

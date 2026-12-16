@@ -460,6 +460,11 @@ enum Commands {
         #[arg(long)]
         height: Option<u32>,
 
+        /// Supersample multiplier applied to the default viewport dimensions (e.g. 2 or 4;
+        /// overridden by explicit --width / --height; clamped to even dims <= 4096)
+        #[arg(long)]
+        scale: Option<f64>,
+
         /// Draw 1.0m / 0.25m reference ground grid and X/Y/Z origin axes
         #[arg(long)]
         grid: bool,
@@ -1879,6 +1884,7 @@ fn run(command: Commands) {
             view,
             width,
             height,
+            scale,
             grid,
             annotations,
             turntable,
@@ -2004,6 +2010,9 @@ fn run(command: Commands) {
                 if !slice_filter.layers.is_empty() {
                     apply_layer_filter(&mut ref_scene, &slice_filter.layers);
                 }
+                if scale.is_some() {
+                    eprintln!("Warning: --scale is ignored in --reference comparison mode; use --height instead.");
+                }
                 let cmp = three_live_compiler::compare_scene_to_reference(
                     &ref_scene,
                     &reference_img,
@@ -2047,10 +2056,6 @@ fn run(command: Commands) {
                 );
                 return;
             }
-            let default_dim = if render_view == RenderViewMode::Quad { 1024 } else { 512 };
-            let w = width.unwrap_or(default_dim).clamp(64, 2048);
-            let h = height.unwrap_or(default_dim).clamp(64, 2048);
-
             let out_path = output.unwrap_or_else(|| {
                 if turntable {
                     input.with_extension("gif")
@@ -2073,6 +2078,33 @@ fn run(command: Commands) {
                     1
                 })
                 .clamp(1, 60);
+
+            let default_dim = if render_view == RenderViewMode::Quad { 1024 } else { 512 };
+            let max_dim = if turntable || frame_count > 1 || trigger_select.is_some() {
+                2048
+            } else {
+                three_live_compiler::render::MAX_CAPTURE_DIMENSION
+            };
+            let (w, h) = if let Some(s) = scale {
+                if !s.is_finite() || s <= 0.0 {
+                    eprintln!("Warning: ignoring invalid --scale {}; falling back to 1.0", s);
+                }
+                let (rw, rh) = three_live_compiler::render::resolve_capture_dimensions(
+                    default_dim,
+                    default_dim,
+                    Some(s),
+                    width,
+                    height,
+                    Some(max_dim),
+                    Some(max_dim),
+                );
+                (rw.clamp(64, max_dim), rh.clamp(64, max_dim))
+            } else {
+                (
+                    width.unwrap_or(default_dim).clamp(64, max_dim),
+                    height.unwrap_or(default_dim).clamp(64, max_dim),
+                )
+            };
 
             if turntable || frame_count > 1 || trigger_select.is_some() {
                 let world_matrices = compute_node_world_matrices(&scene);

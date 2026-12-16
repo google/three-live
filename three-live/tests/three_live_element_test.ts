@@ -19,7 +19,7 @@ import {
 import {hotspotPlugin} from '../src/plugins/hotspots';
 import {installScriptHost} from '../src/script-host';
 import {authorScriptRunner} from '../src/three-author';
-import {ThreeJsView} from '../src/three-js-view';
+import {resolveCaptureDimensions, ThreeJsView} from '../src/three-js-view';
 import {
   isSameOriginRelativeUrl,
   parseShadowMapSize,
@@ -1038,6 +1038,164 @@ async function runElementTests() {
   );
   const blob = await instance.toBlob();
   assert(blob instanceof Blob, 'instance.toBlob() resolves to Blob');
+
+  // P6a: Supersampled toBlob / toDataURL + resolveCaptureDimensions + WebGL2/WebGPU clamping
+  {
+    const eq2 = (a: [number, number], b: [number, number]) => a[0] === b[0] && a[1] === b[1];
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 2}, 8192), [1920, 1080]), 'resolveCaptureDimensions 960x540 scale:2 -> 1920x1080');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 16}, 8192), [4096, 2304]), 'resolveCaptureDimensions scale:16 clamps proportionally to 4096x2304');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 4, maxDimension: 2048}, 8192), [2048, 1152]), 'resolveCaptureDimensions honors maxDimension');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 4, maxDimension: 4096}, 1024), [1024, 576]), 'resolveCaptureDimensions honors deviceMax');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 3, width: 1280}), [1280, 720]), 'resolveCaptureDimensions explicit width overrides scale');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 3, height: 1080}), [1920, 1080]), 'resolveCaptureDimensions explicit height overrides scale');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 3, width: 800, height: 800}), [800, 800]), 'resolveCaptureDimensions explicit width+height');
+    for (const bad of [0, -2, NaN, Infinity, -Infinity]) {
+      assert(eq2(resolveCaptureDimensions(960, 540, {scale: bad}), [960, 540]), `resolveCaptureDimensions guards bad scale=${String(bad)}`);
+    }
+    const [ew, eh] = resolveCaptureDimensions(101, 51, {scale: 1, maxDimension: 101});
+    assert(ew % 2 === 0 && eh % 2 === 0 && ew <= 100 && eh <= 100, 'resolveCaptureDimensions rounds to even <= cap');
+    assert(eq2(resolveCaptureDimensions(8000, 4000, {scale: 1e308}), [4096, 2048]), 'resolveCaptureDimensions clamps huge finite scale preserving aspect');
+    assert(eq2(resolveCaptureDimensions(960, 540, {scale: 1e-323}), [2, 2]), 'resolveCaptureDimensions clamps tiny subnormal scale to [2,2]');
+    assert(eq2(resolveCaptureDimensions(960, 540, {width: 1, height: 10000}), [2, 4096]), 'resolveCaptureDimensions clamps extreme aspect safely');
+
+    // Simulate ThreeJsView.beginCapture via prototype on both WebGL2 and WebGPU renderer shapes
+    const runViewCapture = async (isWebGpu: boolean, devMax: number) => {
+      let curDpr = 2;
+      let curW = 960;
+      let curH = 540;
+      let styleMutated = false;
+      let renderCount = 0;
+      let mirrorInvalidations = 0;
+      let resizeCalls = 0;
+      const renderedSizes: Array<[number, number, number, number]> = [];
+      const mockCam: any = {
+        aspect: 960 / 540,
+        fov: 45,
+        projectionMatrix: {elements: new Float32Array(16)},
+        updateProjectionMatrix() {},
+      };
+      const mockCanvas: any = {
+        width: 1920,
+        height: 1080,
+        clientWidth: 960,
+        clientHeight: 540,
+        lastMime: undefined as string | undefined,
+        lastQ: undefined as number | undefined,
+        toDataURL(mime?: string, q?: number) {
+          this.lastMime = mime;
+          this.lastQ = q;
+          return `data:${mime ?? 'image/png'};size=${this.width}x${this.height}`;
+        },
+        pendingBlobCb: null as ((b: Blob | null) => void) | null,
+        toBlob(cb: (b: Blob | null) => void, mime?: string, q?: number) {
+          this.lastMime = mime;
+          this.lastQ = q;
+          const tag = `${this.width}x${this.height}`;
+          this.pendingBlobCb = (override) => cb(override ?? new Blob([tag], {type: mime ?? 'image/png'}));
+        },
+      };
+      const mockRenderer: any = {
+        getPixelRatio: () => curDpr,
+        setPixelRatio: (d: number) => { curDpr = d; },
+        setSize: (w: number, h: number, updateStyle?: boolean) => {
+          if (updateStyle) styleMutated = true;
+          curW = w;
+          curH = h;
+          mockCanvas.width = Math.round(w * curDpr);
+          mockCanvas.height = Math.round(h * curDpr);
+        },
+        ...(isWebGpu
+          ? {backend: {device: {limits: {maxTextureDimension2D: devMax}}}}
+          : {capabilities: {maxTextureSize: devMax}}),
+      };
+      const fakeView: any = {
+        destroyed: false,
+        inCapture: false,
+        captureHold: false,
+        capturePendingResize: false,
+        lastCssWidth: 960,
+        lastCssHeight: 540,
+        canvas: mockCanvas,
+        renderer: mockRenderer,
+        camera: mockCam,
+        projMatrix: new Float32Array(16),
+        planarMirrors: {invalidate: () => { mirrorInvalidations++; }},
+        getEffectiveDpr: () => 2,
+        render() {
+          if (this.captureHold) return;
+          renderCount++;
+          renderedSizes.push([mockCanvas.width, mockCanvas.height, curDpr, mockCam.aspect]);
+        },
+        resize() {
+          if (this.inCapture) { this.capturePendingResize = true; return; }
+          resizeCalls++;
+        },
+        beginCapture: ThreeJsView.prototype.beginCapture,
+      };
+      const savedViewer = (instance as any).viewer;
+      const savedCanvas = (instance as any).canvas;
+      (instance as any).viewer = fakeView;
+      (instance as any).canvas = mockCanvas;
+      try {
+        // Async toBlob({ scale: 2, mimeType: 'image/webp', quality: 0.85 })
+        const p1 = instance.toBlob({scale: 2, mimeType: 'image/webp', quality: 0.85});
+        assert(mockCanvas.width === Math.min(1920, devMax) && curDpr === 1, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} renders at supersampled size with dpr=1`);
+        // Stray render while captureHold is active is skipped; resize is deferred
+        const rcBeforeHold = renderCount;
+        fakeView.render();
+        assert(renderCount === rcBeforeHold, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} skips stray renders during captureHold`);
+        fakeView.resize();
+        assert(resizeCalls === 0, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} defers resize during active capture`);
+        // Re-entrant capture rejected / empty
+        assert(instance.toDataURL({scale: 2}) === '', `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} blocks re-entrant toDataURL`);
+        let reentrantRejected = false;
+        try { await instance.toBlob({scale: 2}); } catch { reentrantRejected = true; }
+        assert(reentrantRejected, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} rejects re-entrant toBlob`);
+        mockCanvas.pendingBlobCb!(null);
+        const b1 = await p1;
+        assert(b1.type === 'image/webp' && mockCanvas.lastQ === 0.85, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} forwards mimeType & quality`);
+        // Exact restore + deferred resize fired + mirrors invalidated before & after
+        assert(curDpr === 2 && curW === 960 && curH === 540 && Math.abs(mockCam.aspect - 960 / 540) < 1e-6 && mockCam.fov === 45 && !styleMutated, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} restores dpr/size/aspect/fov without touching CSS style`);
+        assert(resizeCalls === 1 && mirrorInvalidations >= 2, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} replays deferred resize & refreshes planar mirrors`);
+        // Sync toDataURL with object options & scale: 16 clamp + quality clamp + NaN fallback + quality: 0
+        const url = instance.toDataURL({scale: 16, mimeType: 'image/jpeg', quality: 1.8});
+        const expW = Math.min(4096, devMax);
+        const expH = Math.round((expW * 540) / 960 / 2) * 2;
+        assert(url === `data:image/jpeg;size=${expW}x${expH}` && mockCanvas.lastQ === 1, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} toDataURL clamps scale:16 -> ${expW}x${expH}`);
+        instance.toDataURL({mimeType: 'image/jpeg', quality: 0, qualityArgument: 0.8});
+        assert(mockCanvas.lastQ === 0, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} quality: 0 takes precedence over qualityArgument`);
+        instance.toDataURL({mimeType: 'image/jpeg', quality: NaN, qualityArgument: 0.75});
+        assert(mockCanvas.lastQ === 0.75, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} non-finite quality falls back to qualityArgument`);
+        // inRender guard rejects capture mid-frame
+        fakeView.inRender = true;
+        assert(instance.toDataURL({scale: 2}) === '', `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} blocks capture during active render`);
+        fakeView.inRender = false;
+        // Mid-capture dispose skips mutating disposed renderer while releasing inCapture
+        const pDisp = instance.toBlob({scale: 2});
+        let setSizeAfterDispose = false;
+        const origSetSize = mockRenderer.setSize;
+        mockRenderer.setSize = (w: number, h: number, s?: boolean) => { setSizeAfterDispose = true; origSetSize(w, h, s); };
+        fakeView.destroyed = true;
+        mockCanvas.pendingBlobCb!(null);
+        await pDisp;
+        mockRenderer.setSize = origSetSize;
+        fakeView.destroyed = false;
+        mockRenderer.setPixelRatio(2);
+        mockRenderer.setSize(960, 540, false);
+        assert(!setSizeAfterDispose && !fakeView.inCapture, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} skips renderer mutation if disposed mid-capture`);
+        // Restore even when toDataURL throws
+        mockCanvas.toDataURL = () => { throw new Error('tainted'); };
+        let threw = false;
+        try { instance.toDataURL({width: 800, height: 800}); } catch { threw = true; }
+        assert(threw && !fakeView.inCapture && curW === 960 && curH === 540 && curDpr === 2, `P6a ${isWebGpu ? 'WebGPU' : 'WebGL2'} restores viewport on thrown capture`);
+      } finally {
+        (instance as any).viewer = savedViewer;
+        (instance as any).canvas = savedCanvas;
+      }
+    };
+    await runViewCapture(false, 8192);
+    await runViewCapture(true, 1024);
+  }
 
   // Test model.materials and getMaterialByName
   const modelFacade = instance.model;

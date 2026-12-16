@@ -98,6 +98,79 @@ impl Default for RenderOptions {
     }
 }
 
+/// Hard upper bound (in pixels) for supersampled frame capture (`--scale` / `toBlob` / `toDataURL`).
+pub const MAX_CAPTURE_DIMENSION: u32 = 4096;
+
+/// Resolves even, aspect-preserving output dimensions for supersampled frame capture, matching
+/// Web `resolveCaptureDimensions`, iOS `XRFrameCapture.resolvePhotoDimensions`, and Android
+/// `PhotoCaptureDimensions.resolve`.
+///
+/// Explicit `width`/`height` override `scale`. Non-finite or `<= 0` inputs fall back cleanly
+/// (`scale -> 1.0`, ignored invalid overrides). Results are clamped proportionally to
+/// `min(max_dimension, device_max, MAX_CAPTURE_DIMENSION)` (even, `>= 2`).
+pub fn resolve_capture_dimensions(
+    base_w: u32,
+    base_h: u32,
+    scale: Option<f64>,
+    width: Option<u32>,
+    height: Option<u32>,
+    max_dimension: Option<u32>,
+    device_max: Option<u32>,
+) -> (u32, u32) {
+    let cap_raw = max_dimension
+        .filter(|&v| v > 0)
+        .unwrap_or(MAX_CAPTURE_DIMENSION)
+        .min(device_max.filter(|&v| v > 0).unwrap_or(MAX_CAPTURE_DIMENSION))
+        .min(MAX_CAPTURE_DIMENSION);
+    let cap = (cap_raw & !1).max(2);
+    let bw = (if base_w > 0 { base_w } else { 512 }) as f64;
+    let bh = (if base_h > 0 { base_h } else { 512 }) as f64;
+    let base_max = bw.max(bh);
+    let rw = bw / base_max;
+    let rh = bh / base_max;
+    let cap_f = cap as f64;
+    let ow = width.filter(|&v| v > 0).map(|v| v as f64);
+    let oh = height.filter(|&v| v > 0).map(|v| v as f64);
+    let (mut w, mut h) = match (ow, oh) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => {
+            let h = if rw > 0.0 { (w / rw) * rh } else { cap_f };
+            if h.is_finite() {
+                (w, h)
+            } else {
+                (rw * cap_f, rh * cap_f)
+            }
+        }
+        (None, Some(h)) => {
+            let w = if rh > 0.0 { (h / rh) * rw } else { cap_f };
+            if w.is_finite() {
+                (w, h)
+            } else {
+                (rw * cap_f, rh * cap_f)
+            }
+        }
+        (None, None) => {
+            let raw_s = scale.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+            let s = raw_s.min(cap_f / base_max);
+            (bw * s, bh * s)
+        }
+    };
+    let longest = w.max(h);
+    if !longest.is_finite() {
+        w = rw * cap_f;
+        h = rh * cap_f;
+    } else if longest > cap_f {
+        let k = cap_f / longest;
+        w *= k;
+        h *= k;
+    }
+    let to_even = |v: f64| -> u32 {
+        let c = v.clamp(2.0, cap_f);
+        (((c / 2.0).round() as u32) * 2).clamp(2, cap)
+    };
+    (to_even(w), to_even(h))
+}
+
 /// Optional world-space section clip planes (`x <= clip_x`, `y <= clip_y`, `z <= clip_z`)
 /// and named layer/group filter applied during headless rendering (`--clip-x/y/z`, `--layers`).
 #[derive(Debug, Clone, Default)]
@@ -1313,11 +1386,12 @@ fn render_viewport_impl(
     time_sec: f32,
     filter: Option<&RenderSliceFilter>,
 ) -> (Vec<u8>, Option<Vec<u8>>) {
-    let w = width.clamp(32, 2048) as usize;
-    let h = height.clamp(32, 2048) as usize;
-    // 2x2 SSAA
-    let ss_w = w * 2;
-    let ss_h = h * 2;
+    let w = width.clamp(32, MAX_CAPTURE_DIMENSION) as usize;
+    let h = height.clamp(32, MAX_CAPTURE_DIMENSION) as usize;
+    // 2x2 SSAA up to 2048px; drop to 1x above 2048px so 4096x4096 stays <= 128 MiB.
+    let ss = if w.max(h) > 2048 { 1usize } else { 2usize };
+    let ss_w = w * ss;
+    let ss_h = h * ss;
     let mut ss_buf = if let Some(hl) = scene.lights.iter().find(|l| l.light_type == "hemisphere") {
         RasterBuffer::new_with_sky_gradient(
             ss_w,
@@ -2305,19 +2379,27 @@ fn render_viewport_impl(
         }
     }
 
-    // Downsample 2x2 SSAA -> w x h
+    // Downsample 2x2 SSAA (or copy 1x when > 2048px) -> w x h
     let mask = if want_mask {
         let mut m = vec![0u8; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let r0 = (y * 2) * ss_w + x * 2;
-                let r1 = r0 + ss_w;
-                let hits = ss_buf.cov[r0] as u8
-                    + ss_buf.cov[r0 + 1] as u8
-                    + ss_buf.cov[r1] as u8
-                    + ss_buf.cov[r1 + 1] as u8;
-                if hits >= 2 {
-                    m[y * w + x] = 255;
+        if ss == 1 {
+            for (dst, &cov) in m.iter_mut().zip(ss_buf.cov.iter()) {
+                if cov {
+                    *dst = 255;
+                }
+            }
+        } else {
+            for y in 0..h {
+                for x in 0..w {
+                    let r0 = (y * 2) * ss_w + x * 2;
+                    let r1 = r0 + ss_w;
+                    let hits = ss_buf.cov[r0] as u8
+                        + ss_buf.cov[r0 + 1] as u8
+                        + ss_buf.cov[r1] as u8
+                        + ss_buf.cov[r1 + 1] as u8;
+                    if hits >= 2 {
+                        m[y * w + x] = 255;
+                    }
                 }
             }
         }
@@ -2326,20 +2408,33 @@ fn render_viewport_impl(
         None
     };
     let mut out_rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let p00 = ss_buf.color[(y * 2) * ss_w + (x * 2)];
-            let p10 = ss_buf.color[(y * 2) * ss_w + (x * 2 + 1)];
-            let p01 = ss_buf.color[(y * 2 + 1) * ss_w + (x * 2)];
-            let p11 = ss_buf.color[(y * 2 + 1) * ss_w + (x * 2 + 1)];
-            let dst = (y * w + x) * 4;
-            out_rgba[dst] =
-                ((p00[0] as u32 + p10[0] as u32 + p01[0] as u32 + p11[0] as u32 + 2) >> 2) as u8;
-            out_rgba[dst + 1] =
-                ((p00[1] as u32 + p10[1] as u32 + p01[1] as u32 + p11[1] as u32 + 2) >> 2) as u8;
-            out_rgba[dst + 2] =
-                ((p00[2] as u32 + p10[2] as u32 + p01[2] as u32 + p11[2] as u32 + 2) >> 2) as u8;
+    if ss == 1 {
+        for (i, p) in ss_buf.color.iter().enumerate() {
+            let dst = i * 4;
+            out_rgba[dst] = p[0];
+            out_rgba[dst + 1] = p[1];
+            out_rgba[dst + 2] = p[2];
             out_rgba[dst + 3] = 255;
+        }
+    } else {
+        for y in 0..h {
+            for x in 0..w {
+                let p00 = ss_buf.color[(y * 2) * ss_w + (x * 2)];
+                let p10 = ss_buf.color[(y * 2) * ss_w + (x * 2 + 1)];
+                let p01 = ss_buf.color[(y * 2 + 1) * ss_w + (x * 2)];
+                let p11 = ss_buf.color[(y * 2 + 1) * ss_w + (x * 2 + 1)];
+                let dst = (y * w + x) * 4;
+                out_rgba[dst] =
+                    ((p00[0] as u32 + p10[0] as u32 + p01[0] as u32 + p11[0] as u32 + 2) >> 2)
+                        as u8;
+                out_rgba[dst + 1] =
+                    ((p00[1] as u32 + p10[1] as u32 + p01[1] as u32 + p11[1] as u32 + 2) >> 2)
+                        as u8;
+                out_rgba[dst + 2] =
+                    ((p00[2] as u32 + p10[2] as u32 + p01[2] as u32 + p11[2] as u32 + 2) >> 2)
+                        as u8;
+                out_rgba[dst + 3] = 255;
+            }
         }
     }
 
@@ -2434,8 +2529,8 @@ pub fn render_scene_rgba_filtered(
     });
     let scene = mood_owned.as_ref().map(|(s, _)| s).unwrap_or(scene);
     if opts.view == RenderViewMode::Quad {
-        let cell_w = (opts.width / 2).max(128);
-        let cell_h = (opts.height / 2).max(128);
+        let cell_w = (opts.width / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
+        let cell_h = (opts.height / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
         let full_w = (cell_w * 2) as usize;
         let full_h = (cell_h * 2) as usize;
 
@@ -2525,10 +2620,12 @@ pub fn render_scene_rgba_filtered(
             RenderViewMode::Quad => "QUAD",
         };
         let hdr = opts.label_override.as_deref().unwrap_or(default_hdr);
+        let out_w = opts.width.clamp(32, MAX_CAPTURE_DIMENSION);
+        let out_h = opts.height.clamp(32, MAX_CAPTURE_DIMENSION);
         let rgba = render_viewport_rgba_filtered(
             scene,
-            opts.width,
-            opts.height,
+            out_w,
+            out_h,
             opts.view,
             opts.show_grid,
             opts.show_annotations,
@@ -2536,7 +2633,7 @@ pub fn render_scene_rgba_filtered(
             0.0,
             filter,
         );
-        (opts.width, opts.height, rgba)
+        (out_w, out_h, rgba)
     }
 }
 
@@ -3268,5 +3365,83 @@ mod slice_filter_tests {
         assert!(!is_anisotropy_eligible_sampler(9729, 9729));
         assert!(!is_anisotropy_eligible_sampler(9984, 9729));
         assert!(!is_anisotropy_eligible_sampler(9987, 9728));
+    }
+
+    #[test]
+    fn test_resolve_capture_dimensions_parity() {
+        // 2x supersample
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(2.0), None, None, None, Some(8192)),
+            (1920, 1080)
+        );
+        // 16x clamps proportionally to 4096 hard cap, even dimensions
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(16.0), None, None, None, Some(8192)),
+            (4096, 2304)
+        );
+        // max_dimension and device_max both clamp
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(4.0), None, None, Some(2048), Some(8192)),
+            (2048, 1152)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(4.0), None, None, Some(4096), Some(1024)),
+            (1024, 576)
+        );
+        // Explicit width/height override scale
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), Some(1280), None, None, None),
+            (1280, 720)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), None, Some(1080), None, None),
+            (1920, 1080)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), Some(800), Some(800), None, None),
+            (800, 800)
+        );
+        // Guard against scale <= 0 and non-finite values
+        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                resolve_capture_dimensions(960, 540, Some(bad), None, None, None, None),
+                (960, 540),
+                "bad scale {bad:?} must fall back to 1x"
+            );
+        }
+        // Extreme finite scale clamps proportionally to cap without overflow (even if base > cap).
+        assert_eq!(
+            resolve_capture_dimensions(512, 512, Some(1e308), None, None, None, None),
+            (4096, 4096)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(8000, 4000, Some(1e308), None, None, None, None),
+            (4096, 2048)
+        );
+        // Tiny subnormal scale clamps safely down to (2, 2).
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(1e-323), None, None, None, None),
+            (2, 2)
+        );
+        // Odd dimensions round to even within cap
+        let (ow, oh) = resolve_capture_dimensions(101, 51, Some(1.0), None, None, Some(101), None);
+        assert_eq!(ow % 2, 0);
+        assert_eq!(oh % 2, 0);
+        assert!(ow <= 100 && oh <= 100);
+        // Single-view render > 2048px (P0-1 regression) produces matching buffer & valid PNG!
+        let scene = build_two_story_test_scene();
+        let (rw, rh, rgba) = render_scene_rgba(
+            &scene,
+            &RenderOptions {
+                width: 2200,
+                height: 64,
+                view: RenderViewMode::Camera,
+                ..Default::default()
+            },
+        );
+        assert_eq!((rw, rh), (2200, 64));
+        assert_eq!(rgba.len(), 2200 * 64 * 4);
+        let png = encode_png_rgba(rw, rh, &rgba).expect("PNG encode >2048px");
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
     }
 }

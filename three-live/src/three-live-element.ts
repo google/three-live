@@ -18,6 +18,8 @@
  * responsive layout, mesh inspection, and one-tap spatial/AR launch.
  */
 
+import type {CaptureOptions} from './three-js-view';
+export type {CaptureOptions};
 import {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
@@ -3538,31 +3540,65 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.jumpCameraToGoal();
   }
 
-  public toDataURL(type?: string, quality?: any): string {
-    this.viewer?.render?.();
-    return this.canvas ? this.canvas.toDataURL(type, quality) : '';
+  public toDataURL(type?: string | CaptureOptions, quality?: number): string {
+    if (!this.canvas) return '';
+    const clampQ = (x: unknown): number | undefined =>
+      typeof x === 'number' && Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : undefined;
+    const opts = type && typeof type === 'object' ? type : undefined;
+    const mime = opts ? opts.mimeType : type;
+    const q = opts ? (clampQ(opts.quality) ?? clampQ(opts.qualityArgument)) : clampQ(quality);
+    const v = this.viewer as {beginCapture?: (o?: CaptureOptions) => (() => void) | null; render?: () => void} | null;
+    const restore = v?.beginCapture ? v.beginCapture(opts) : (v?.render?.(), () => {});
+    if (!restore) return '';
+    try {
+      return this.canvas.toDataURL(mime, q);
+    } finally {
+      restore();
+    }
   }
 
-  public toBlob(options?: {
-    mimeType?: string;
-    qualityArgument?: number;
-  }): Promise<Blob> {
-    this.viewer?.render?.();
+  public toBlob(options?: CaptureOptions): Promise<Blob> {
     return new Promise((resolve, reject) => {
       if (!this.canvas || typeof this.canvas.toBlob !== 'function') {
-        reject(
-          new Error('Canvas toBlob is not supported in this environment.'),
-        );
+        reject(new Error('Canvas toBlob is not supported in this environment.'));
         return;
       }
-      this.canvas.toBlob(
-        (blob) => {
-          if (blob) resolve(blob);
-          else reject(new Error('Failed to capture canvas blob.'));
-        },
-        options?.mimeType,
-        options?.qualityArgument,
-      );
+      const clampQ = (x: unknown): number | undefined =>
+        typeof x === 'number' && Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : undefined;
+      const q = clampQ(options?.quality) ?? clampQ(options?.qualityArgument);
+      const v = this.viewer as {beginCapture?: (o?: CaptureOptions) => (() => void) | null; render?: () => void} | null;
+      let restore: (() => void) | null;
+      try {
+        restore = v?.beginCapture ? v.beginCapture(options) : (v?.render?.(), () => {});
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      if (!restore) {
+        reject(new Error('Capture unavailable or already in progress.'));
+        return;
+      }
+      const done = restore;
+      let settled = false;
+      const finish = (blob: Blob | null, err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          done();
+        } catch {
+          // Always settle caller promise even if restore hits context loss.
+        }
+        if (err !== undefined) reject(err);
+        else if (blob) resolve(blob);
+        else reject(new Error('Failed to capture canvas blob.'));
+      };
+      const timer = setTimeout(() => finish(null, new Error('Canvas toBlob timed out.')), 30000);
+      try {
+        this.canvas.toBlob((blob) => finish(blob), options?.mimeType, q);
+      } catch (e) {
+        finish(null, e);
+      }
     });
   }
 
