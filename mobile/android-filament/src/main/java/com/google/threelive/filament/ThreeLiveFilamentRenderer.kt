@@ -450,6 +450,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       index.computeIdealAspect(
         target = if (orbit.hasCustomTarget) orbit.turntablePivot else null,
         radius = orbit.framingRadius,
+        framedFovDeg = orbit.framedFieldOfViewDeg,
       )
         ?: run {
           val h = loaded.boundingBox.halfExtent
@@ -458,6 +459,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
             h[1].toDouble(),
             h[2].toDouble(),
             orbit.framingRadius,
+            framedFovDeg = orbit.framedFieldOfViewDeg,
           )
         }
     orbit.setIdealAspect(idealAspect)

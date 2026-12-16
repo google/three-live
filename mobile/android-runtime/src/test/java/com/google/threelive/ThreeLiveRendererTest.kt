@@ -290,6 +290,12 @@ class ThreeLiveRendererTest {
       ThreeLiveCameraOptions(fieldOfView = "60deg", minFieldOfView = "10deg", maxFieldOfView = "30deg")
     )
     assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+    assertEquals(60.0, cam.framedFieldOfViewDeg, 1e-9)
+    // Raising maxFieldOfView without fieldOfView preserves current clamped FOV (matches <model-viewer>).
+    cam.applyOptions(ThreeLiveCameraOptions(maxFieldOfView = "60deg"))
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(fieldOfView = "45deg"))
+    assertEquals(45.0, cam.fieldOfViewDeg, 1e-9)
   }
 
   @Test
@@ -327,8 +333,11 @@ class ThreeLiveRendererTest {
     assertTrue(cam.effectiveFieldOfViewDeg(0.5) > 50.0)
     // Landscape viewport (aspect 1.6 >= idealAspect) leaves vertical FOV unchanged.
     assertEquals(30.0, cam.effectiveFieldOfViewDeg(1.6), 1e-9)
-    // Extreme narrow viewport caps at 120 deg (matches web computeEffectiveFovDeg).
-    assertEquals(120.0, cam.effectiveFieldOfViewDeg(0.05), 1e-9)
+    // Extreme narrow viewport widens past 120 deg like <model-viewer> adjustedFoV (capped only at 179 deg).
+    val expectedExtreme =
+      2.0 * Math.toDegrees(Math.atan(Math.tan(halfRad) * (expectedWide / 0.05)))
+    assertTrue(expectedExtreme > 120.0)
+    assertEquals(expectedExtreme, cam.effectiveFieldOfViewDeg(0.05), 1e-9)
     // viewportRay uses the widened vertical FOV in portrait.
     cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m"))
     cam.snap()

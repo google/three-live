@@ -314,7 +314,8 @@
         orbit.setBounds(center: sceneBounds.center, radius: sceneBounds.radius)
         let ideal = loaded.live.session.sceneIdealAspect(
           forTarget: orbit.hasCustomTarget ? orbit.turntablePivot : nil,
-          radius: orbit.framingRadius)
+          radius: orbit.framingRadius,
+          framedFovDeg: orbit.framedFieldOfViewDeg)
         orbit.setIdealAspect(ideal)
       }
       applyFieldOfView()

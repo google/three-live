@@ -229,7 +229,9 @@ public struct XROrbitCameraState: Sendable {
   /// `<model-viewer>`; `effectiveFieldOfViewDeg(aspect:)` widens it on narrow viewports by
   /// `idealAspect`.
   public private(set) var maximumFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
-  private var requestedFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
+  /// Configured, unadjusted framing FOV in degrees (`<model-viewer>` `ModelScene.framedFoVDeg`),
+  /// used for `idealDistance` and `computeIdealAspect`.
+  public private(set) var framedFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
   /// `zoom-sensitivity` (default 1).
   public private(set) var zoomSensitivity: Double = 1
   /// Distance framing mode: `"auto"` / `"relative"` (`1.05 × idealDistance`) or `"absolute"`
@@ -307,7 +309,8 @@ public struct XROrbitCameraState: Sendable {
     }
     autoRotateDelay = max(0, o.autoRotateDelay)
     autoRotateSpeed = Self.parseRotationPerSecond(o.rotationPerSecond)
-    if let f = Self.parseFieldOfView(o.fieldOfView) { requestedFieldOfViewDeg = f }
+    let parsedFov = Self.parseFieldOfView(o.fieldOfView)
+    if let f = parsedFov { framedFieldOfViewDeg = min(179, max(1, f)) }
     if let z = o.zoomSensitivity, z.isFinite, z >= 0 { zoomSensitivity = z }
     if let p = o.panSensitivity, p.isFinite, p >= 0 { panSensitivity = p }
     disablePan = o.disablePan
@@ -322,7 +325,8 @@ public struct XROrbitCameraState: Sendable {
     if let v = Self.parseFieldOfView(o.minFieldOfView) { minimumFieldOfViewDeg = min(179, max(1, v)) }
     if let v = Self.parseFieldOfView(o.maxFieldOfView) { maximumFieldOfViewDeg = min(179, max(1, v)) }
     maximumFieldOfViewDeg = max(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
-    fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, requestedFieldOfViewDeg))
+    let baseFov = parsedFov != nil ? framedFieldOfViewDeg : fieldOfViewDeg
+    fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, baseFov))
     if let mode = o.distanceMode?.trimmingCharacters(in: .whitespaces).lowercased(),
       mode == "absolute" || mode == "relative" || mode == "auto"
     {
@@ -373,7 +377,7 @@ public struct XROrbitCameraState: Sendable {
   /// 2)`, or `3.0m` when `distanceMode == "absolute"`. `%` radii and `zoom` are relative to it.
   public var idealDistance: Double {
     if distanceMode == "absolute" { return Self.absoluteDistance }
-    return framingRadius / max(0.1, sin(fieldOfViewDeg * .pi / 360))
+    return framingRadius / max(0.1, sin(framedFieldOfViewDeg * .pi / 360))
   }
 
   /// Radius of a sphere about the camera target that encloses the bounds (`<model-viewer>`
@@ -431,26 +435,27 @@ public struct XROrbitCameraState: Sendable {
 
   /// Vertical field of view (degrees) widened for a viewport of `aspect` (width / height) so the
   /// framed model is not clipped horizontally, matching `<model-viewer>` `ModelScene.adjustedFoV`
-  /// and the web viewer (`computeEffectiveFovDeg`):
-  /// `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped at `120°` (or
-  /// `fieldOfViewDeg` when an explicit `max-field-of-view` exceeds `120°`).
+  /// and the web viewer (`adjustFovDeg`):
+  /// `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped only at `179°` to
+  /// avoid singular projection matrices. `minimumFieldOfViewDeg` stays un-widened.
   public func effectiveFieldOfViewDeg(aspect: Double) -> Double {
-    adjustedFieldOfViewDeg(fieldOfViewDeg, aspect: aspect)
+    let maxDeg = effectiveMaximumFieldOfViewDeg(aspect: aspect)
+    return min(maxDeg, max(minimumFieldOfViewDeg, adjustedFieldOfViewDeg(fieldOfViewDeg, aspect: aspect)))
   }
 
   /// `maximumFieldOfViewDeg` widened for a narrow viewport of `aspect` (width / height).
   public func effectiveMaximumFieldOfViewDeg(aspect: Double) -> Double {
-    adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect: aspect)
+    max(minimumFieldOfViewDeg, adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect: aspect))
   }
 
   private func adjustedFieldOfViewDeg(_ fovDeg: Double, aspect: Double) -> Double {
     let a = (aspect.isFinite && aspect > 0) ? max(0.01, aspect) : 1.0
     let ideal = (idealAspect.isFinite && idealAspect > 0) ? idealAspect : 1.0
+    let clamped = min(179.0, max(1.0, fovDeg))
     let scale = max(1.0, ideal / a)
-    if scale <= 1.0 { return fovDeg }
-    let vertical = tan(fovDeg * .pi / 360) * scale
-    let cap = min(179.0, max(120.0, fovDeg))
-    return min(cap, 2 * atan(vertical) * 180 / .pi)
+    if scale <= 1.0 { return clamped }
+    let vertical = tan(clamped * .pi / 360) * scale
+    return min(179.0, 2 * atan(vertical) * 180 / .pi)
   }
 
   /// Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from world-space

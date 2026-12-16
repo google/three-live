@@ -1325,6 +1325,8 @@ export class ThreeJsView implements WebSceneRenderer {
   } | null = null;
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
+  /** Configured framing FOV (`<model-viewer>` `ModelScene.framedFoVDeg`, unadjusted). */
+  private framedFovDeg = DEFAULT_FOV_DEG;
   private idealAspect = 1;
   // Bounding-sphere radius measured about the camera target at load
   // (`<model-viewer>` ModelScene.updateFraming()); `null` = `bounds.radius`.
@@ -1622,7 +1624,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.autoplay = Boolean(opts.autoplay);
     this.animationName = opts.animationName ?? null;
     this.variantName = opts.variantName ?? null;
-    this.fovDeg = opts.fieldOfView ?? DEFAULT_FOV_DEG;
+    this.framedFovDeg = opts.fieldOfView ?? DEFAULT_FOV_DEG;
+    this.fovDeg = Math.max(1, Math.min(179, this.framedFovDeg));
     this.cameraFitFill = opts.cameraFitFill ?? null;
     if (opts.distanceMode) this.distanceMode = opts.distanceMode;
     if (opts.cameraTarget) {
@@ -2211,7 +2214,10 @@ export class ThreeJsView implements WebSceneRenderer {
           this.syncOrder = order;
           this.invalidateShadowMap();
 
+          const oldFramed = this.adjustFovDeg(this.framedFovDeg);
+          const oldMax = this.getEffectiveMaxFovDeg();
           this.computeSceneFraming(associations, true);
+          this.rescaleFovForFraming(oldFramed, oldMax);
           this.modelRootMatrix.set(savedRoot);
           this.fitStudioKeyShadowBounds();
           this.updateGroundedSkybox();
@@ -2717,7 +2723,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastCssWidth = w;
     this.lastCssHeight = h;
     this.syncPixelRatio(w, h);
+    const oldFramed = this.adjustFovDeg(this.framedFovDeg);
+    const oldMax = this.getEffectiveMaxFovDeg();
     this.camera.aspect = w / h;
+    this.rescaleFovForFraming(oldFramed, oldMax);
+    this.camera.fov = this.fovDeg;
     this.camera.updateProjectionMatrix();
     if (
       !this.userAdjustedDistance &&
@@ -4532,16 +4542,55 @@ export class ThreeJsView implements WebSceneRenderer {
     return Math.max(legacy, Math.min(gap * 0.35, sphere.radius));
   }
 
-  private computeEffectiveFovDeg(): number {
+  /**
+   * `<model-viewer>` `ModelScene.adjustedFoV(fovDeg)`: widens vertical FOV on
+   * viewports narrower than `idealAspect` so the framed model stays unclipped.
+   * Capped only at 179deg to avoid singular projection matrices.
+   */
+  public adjustFovDeg(fovDeg: number): number {
+    const base = Number.isFinite(fovDeg) ? Math.max(1, Math.min(179, fovDeg)) : DEFAULT_FOV_DEG;
     const ideal =
-      typeof this.idealAspect === 'number' && Number.isFinite(this.idealAspect)
+      typeof this.idealAspect === 'number' &&
+      Number.isFinite(this.idealAspect) &&
+      this.idealAspect > 0
         ? this.idealAspect
         : 1;
     const aspect = Math.max(0.01, this.camera?.aspect || 1);
     const scale = Math.max(1, ideal / aspect);
-    if (scale <= 1) return this.fovDeg;
-    const vertical = Math.tan((this.fovDeg * Math.PI) / 360) * scale;
-    return Math.min(120, (2 * Math.atan(vertical) * 180) / Math.PI);
+    if (scale <= 1) return base;
+    const vertical = Math.tan((base * Math.PI) / 360) * scale;
+    return Math.min(179, (2 * Math.atan(vertical) * 180) / Math.PI);
+  }
+
+  private getEffectiveMaxFovDeg(): number {
+    return this.fovZoom ? Math.max(this.minFovDeg, this.adjustFovDeg(this.maxFovDeg)) : 179;
+  }
+
+  /** Aspect-adjusted `max-field-of-view` in degrees (`<model-viewer>` parity). */
+  public getMaximumFieldOfView(): number {
+    return this.getEffectiveMaxFovDeg();
+  }
+
+  /**
+   * Scales the live FOV proportionally when `aspect` or `idealAspect` changes,
+   * matching `<model-viewer>` `$onResize` / `updateFraming()`.
+   */
+  private rescaleFovForFraming(oldFramed: number, oldMax: number): void {
+    if (!Number.isFinite(this.fovDeg)) return;
+    const newFramed = this.adjustFovDeg(this.framedFovDeg);
+    const newMax = this.getEffectiveMaxFovDeg();
+    if (Math.abs(newFramed - oldFramed) <= 1e-9 && Math.abs(newMax - oldMax) <= 1e-9) {
+      return;
+    }
+    // Preserve an explicit FOV set outside orbit limits (e.g. walkthrough walk-fov).
+    if (this.fovZoom && (this.fovDeg > oldMax + 1e-6 || this.fovDeg < this.minFovDeg - 1e-6)) {
+      return;
+    }
+    const ratio = oldFramed > 1e-9 ? newFramed / oldFramed : 1;
+    const scaled = this.fovDeg * (Number.isFinite(ratio) ? ratio : 1);
+    this.fovDeg = this.fovZoom
+      ? Math.max(this.minFovDeg, Math.min(newMax, scaled))
+      : Math.max(1, Math.min(179, scaled));
   }
 
   private updateCameraTransform(): void {
@@ -4553,7 +4602,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.camera.position.set(eyeX, eyeY, eyeZ);
     this.camera.lookAt(c[0], c[1], c[2]);
-    this.camera.fov = this.computeEffectiveFovDeg();
+    this.camera.fov = this.fovDeg;
     this.camera.near = this.computeNearPlane(eyeX, eyeY, eyeZ);
     const fg = this.scene?.fog as {isFog?: boolean; far?: number} | null | undefined;
     this.camera.far = Math.max(
@@ -4756,10 +4805,31 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public setFieldOfViewLimits(minDeg: number, maxDeg: number): void {
     const lo = Number.isFinite(minDeg) ? Math.max(1, Math.min(179, minDeg)) : 1;
-    const hi = Number.isFinite(maxDeg) ? Math.max(lo, Math.min(179, maxDeg)) : 179;
+    const hi = Number.isFinite(maxDeg) ? Math.max(1, Math.min(179, maxDeg)) : 179;
     this.minFovDeg = lo;
     this.maxFovDeg = hi;
     this.fovZoom = true;
+    const clamped = Math.max(lo, Math.min(this.getEffectiveMaxFovDeg(), this.fovDeg));
+    if (clamped !== this.fovDeg) {
+      this.setFieldOfView(clamped);
+    }
+  }
+
+  /**
+   * `<model-viewer>` `field-of-view` attribute sync: updates `framedFovDeg`
+   * (used for `idealAspect` and `100%` framing distance) and sets the live
+   * aspect-adjusted FOV clamped to `[min-field-of-view, adjustedFoV(max)]`.
+   */
+  public setFramedFieldOfView(fovDeg: number): void {
+    const framed = Number.isFinite(fovDeg)
+      ? Math.max(1, Math.min(179, fovDeg))
+      : DEFAULT_FOV_DEG;
+    this.framedFovDeg = framed;
+    const adjusted = this.adjustFovDeg(framed);
+    const target = this.fovZoom
+      ? Math.max(this.minFovDeg, Math.min(this.getEffectiveMaxFovDeg(), adjusted))
+      : adjusted;
+    this.setFieldOfView(target);
   }
 
   /**
@@ -4787,18 +4857,19 @@ export class ThreeJsView implements WebSceneRenderer {
     const r = this.targetDistance;
     const out = deltaZoom > 0;
     const fov = this.fovDeg;
+    const maxFov = this.getEffectiveMaxFovDeg();
     const lo = Math.min(this.minFovDeg, fov);
-    const hi = Math.max(this.maxFovDeg, out ? 0 : fov);
+    const hi = Math.max(maxFov, out ? 0 : fov);
     if (
       this.fovZoom &&
-      (out ? fov < this.maxFovDeg - 1e-6 : fov > this.minFovDeg + 1e-6)
+      (out ? fov < maxFov - 1e-6 : fov > this.minFovDeg + 1e-6)
     ) {
       const goal = out
         ? this.clampDistance(Math.max(this.initialDistance, r))
         : this.clampDistance(0);
       const ratio =
         (goal - r) /
-        (Math.log(out ? this.maxFovDeg : this.minFovDeg) - Math.log(fov));
+        (Math.log(out ? maxFov : this.minFovDeg) - Math.log(fov));
       const next = r + deltaZoom * (Number.isFinite(ratio) ? ratio : 0);
       // Reach (never pass) the goal radius as the FOV reaches its limit.
       this.targetDistance = this.clampDistance(
@@ -4860,7 +4931,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const k =
       this.inputSensitivity *
       this.currDistance *
-      this.computeEffectiveFovDeg() *
+      this.fovDeg *
       this.panPerPixel;
     const [a, b, c, d, e] = this.panProj;
     const {center, radius} = this.bounds;
@@ -4946,7 +5017,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!this.disableZoom) {
         this.targetDistance = this.clampDistance(this.initialDistance);
         if (this.fovZoom) {
-          this.setFieldOfView(this.maxFovDeg);
+          this.setFieldOfView(this.getEffectiveMaxFovDeg());
         }
       }
     }
@@ -5094,7 +5165,11 @@ export class ThreeJsView implements WebSceneRenderer {
     const tgt = this.customTarget;
     const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : center;
     this.framingRadius = tgt ? tightRadius(effectiveMeshes, fc, effectiveBox) : null;
-    const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
+    const framed =
+      Number.isFinite(this.framedFovDeg) && this.framedFovDeg > 0 && this.framedFovDeg < 180
+        ? this.framedFovDeg
+        : DEFAULT_FOV_DEG;
+    const half = (framed * Math.PI) / 360;
     const ideal = (this.framingRadius ?? radius) / Math.max(0.1, Math.sin(half));
     let maxTan = 0;
     for (const m of effectiveMeshes) {
@@ -5126,11 +5201,14 @@ export class ThreeJsView implements WebSceneRenderer {
     const savedRoot = new Float32Array(this.modelRootMatrix);
     this.modelRoot.matrix.identity();
     this.modelRoot.updateMatrixWorld(true);
+    const oldFramed = this.adjustFovDeg(this.framedFovDeg);
+    const oldMax = this.getEffectiveMaxFovDeg();
     const ok = this.computeSceneFraming(undefined, false);
     this.modelRootMatrix.set(savedRoot);
     this.modelRoot.matrix.fromArray(savedRoot);
     this.modelRoot.updateMatrixWorld(true);
     if (!ok) return;
+    this.rescaleFovForFraming(oldFramed, oldMax);
     // The pivot may have moved with the bounds center: rebuild a non-zero yaw.
     if (this.turntableRotation !== 0) this.lastAppliedTurntable = Number.NaN;
     if (reframe && !this.userAdjustedDistance) {
@@ -5384,7 +5462,11 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.distanceMode === 'absolute') {
       return 3.0;
     }
-    const halfFovRad = ((this.fovDeg || DEFAULT_FOV_DEG) * Math.PI) / 360;
+    const framed =
+      Number.isFinite(this.framedFovDeg) && this.framedFovDeg > 0 && this.framedFovDeg < 180
+        ? this.framedFovDeg
+        : DEFAULT_FOV_DEG;
+    const halfFovRad = (framed * Math.PI) / 360;
     const sinHalfFov = Math.max(0.1, Math.sin(halfFovRad));
     return (this.framingRadius ?? this.bounds.radius) / sinHalfFov;
   }
@@ -5442,7 +5524,11 @@ export class ThreeJsView implements WebSceneRenderer {
       cw > 0 && ch > 0
         ? Math.max(0.1, cw / ch)
         : Math.max(0.1, Number.isFinite(this.camera?.aspect) && this.camera.aspect > 0 ? this.camera.aspect : 1);
-    const fovRad = (this.fovDeg * Math.PI) / 180;
+    const framed =
+      Number.isFinite(this.framedFovDeg) && this.framedFovDeg > 0 && this.framedFovDeg < 180
+        ? this.framedFovDeg
+        : DEFAULT_FOV_DEG;
+    const fovRad = (framed * Math.PI) / 180;
     const tanV = Math.max(1e-4, Math.tan(fovRad * 0.5));
     const tanH = tanV * aspect;
 
@@ -7587,10 +7673,13 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public applyExternalRendererFraming(info: ExternalRendererFramingInfo): void {
+    const oldFramed = this.adjustFovDeg(this.framedFovDeg);
+    const oldMax = this.getEffectiveMaxFovDeg();
     const r = Math.max(0.001, Number(info?.framedRadius) || 1);
     this.bounds = {min: [-r, -r, -r], max: [r, r, r], center: [0, 0, 0], radius: r};
     this.idealAspect = Number(info?.fieldOfViewAspect) || 1;
     this.framingRadius = r;
+    this.rescaleFovForFraming(oldFramed, oldMax);
     if (!this.userAdjustedDistance) {
       this.initialDistance = this.currDistance = this.targetDistance = this.clampDistance(
         this.computeDefaultInitialDistance(),

@@ -380,7 +380,7 @@ async function run(): Promise<void> {
       const c = (el as any).canvas;
       v.jumpCameraToGoal();
       const t0 = el.getCameraTarget();
-      const k = (v.currDistance * v.computeEffectiveFovDeg() * 0.018) / 480;
+      const k = (v.currDistance * v.getFieldOfView() * 0.018) / 480;
       const changes: any[] = [];
       v.opts.onCameraChange = (cam: any) => changes.push(cam);
       c.dispatch('pointerdown', {pointerId: 1, pointerType: 'mouse', button: 2, clientX: 300, clientY: 200});
@@ -408,7 +408,7 @@ async function run(): Promise<void> {
       c.dispatch('pointermove', {pointerId: 12, pointerType: 'touch', clientX: 420, clientY: 200});
       const t3 = el.getCameraTarget();
       const th2 = v.currTheta;
-      const k2 = (v.currDistance * v.computeEffectiveFovDeg() * 0.018) / 480;
+      const k2 = (v.currDistance * v.getFieldOfView() * 0.018) / 480;
       // The pinch moves the field of view between the two finger events, so allow 20%.
       const want = -Math.cos(th2) * 20 * k2;
       assert(Math.abs((t3.x - t2.x) / want - 1) < 0.2, `two-finger drag pans by the average motion (${t3.x - t2.x} vs ${want})`);

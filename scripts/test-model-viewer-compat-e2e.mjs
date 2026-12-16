@@ -655,6 +655,7 @@ export function buildTestPage({mode, crossOriginBase}) {
         el.setAttribute('camera-controls', '');
         el.setAttribute('camera-orbit', '0deg 75deg 2.5m');
         el.setAttribute('camera-target', '0m 0.5m 0m');
+        el.setAttribute('max-field-of-view', '60deg');
         el.setAttribute('field-of-view', '45deg');
         const loadP = waitForEvent(el, 'load', 8000);
         stage.appendChild(el);
