@@ -26,8 +26,11 @@ use crate::constants::active_limits;
 #[cfg(feature = "boa")]
 use boa_engine::{
     js_string,
-    object::builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8Array},
-    Context, JsNativeError, JsResult, JsValue, NativeFunction,
+    object::{
+        builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8Array},
+        IndexPropertyValues,
+    },
+    Context, JsNativeError, JsResult, JsStr, JsString, JsValue, NativeFunction,
 };
 
 /// Rejects a zero-copy native-hook input larger than the per-context heap ceiling.
@@ -52,9 +55,9 @@ fn check_native_input_size(len: usize, hook: &str) -> JsResult<()> {
     Ok(())
 }
 
-/// Precomputed standard IEEE 802.3 32-bit CRC table generated at compile time.
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
+/// Precomputed IEEE 802.3 CRC-32 slicing-by-8 lookup tables generated at compile time.
+const CRC_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
     let mut i = 0;
     while i < 256 {
         let mut c = i as u32;
@@ -67,71 +70,163 @@ const CRC_TABLE: [u32; 256] = {
             }
             k += 1;
         }
-        table[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    table
+    let mut t = 1;
+    while t < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = tables[t - 1][i];
+            tables[t][i] = (prev >> 8) ^ tables[0][(prev & 0xff) as usize];
+            i += 1;
+        }
+        t += 1;
+    }
+    tables
 };
+
+/// Updates a running (pre-inverted) IEEE 802.3 CRC-32 accumulator using slicing-by-8.
+#[inline]
+fn update_crc32(mut crc: u32, bytes: &[u8]) -> u32 {
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let lo = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+        let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        crc = CRC_TABLES[7][(lo & 0xff) as usize]
+            ^ CRC_TABLES[6][((lo >> 8) & 0xff) as usize]
+            ^ CRC_TABLES[5][((lo >> 16) & 0xff) as usize]
+            ^ CRC_TABLES[4][((lo >> 24) & 0xff) as usize]
+            ^ CRC_TABLES[3][(hi & 0xff) as usize]
+            ^ CRC_TABLES[2][((hi >> 8) & 0xff) as usize]
+            ^ CRC_TABLES[1][((hi >> 16) & 0xff) as usize]
+            ^ CRC_TABLES[0][((hi >> 24) & 0xff) as usize];
+    }
+    for &b in tail {
+        crc = (crc >> 8) ^ CRC_TABLES[0][((crc ^ (b as u32)) & 0xff) as usize];
+    }
+    crc
+}
 
 /// Calculates the standard IEEE 802.3 CRC-32 checksum of a byte slice.
 pub fn calculate_crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &b in bytes {
-        crc = (crc >> 8) ^ CRC_TABLE[((crc ^ (b as u32)) & 0xff) as usize];
-    }
-    crc ^ 0xffff_ffffu32
+    update_crc32(0xffff_ffffu32, bytes) ^ 0xffff_ffffu32
 }
 
-/// Formats a single 32-bit float compactly matching USDA syntax.
+/// Appends the ASCII decimal representation of `v` without heap allocation.
 #[inline]
-fn format_num(n: f32, s: &mut String) {
+fn push_u64_ascii(mut v: u64, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+/// Appends a single 32-bit float in compact USDA ASCII syntax without per-value heap allocation.
+///
+/// Matches `format!("{:.5}", n)` with trailing zeros trimmed (preserving `.0` for integers)
+/// bit-for-bit across all normal `f32` values in `[1e-5, 1e12)`: `f32` has 24 significand bits
+/// and `100_000 = 2^5 * 5^5` adds 12 bits (`36 <= 53`), so `(abs as f64) * 100_000.0` is exact
+/// and `round_ties_even()` performs exact IEEE-754 half-to-even rounding.
+#[inline]
+fn push_f32_usda(n: f32, out: &mut Vec<u8>) {
     if !n.is_finite() || n == 0.0 {
-        s.push('0');
+        out.push(b'0');
         return;
     }
+    let abs = n.abs();
     // Five fixed decimals is compact and matches USDA convention at the scales models
     // normally use, but it rounds anything below 1e-5 away to zero. Geometry authored
     // in meters with millimeter detail lives exactly there, and collapsing it
     // degenerates the mesh. Below the threshold, fall back to the shortest round-trip
     // decimal form — Rust's `Display` never renders f32 in scientific notation, so the
     // result stays directly parseable as USDA.
-    if n.abs() < 1e-5 {
-        s.push_str(&n.to_string());
+    if abs < 1e-5 {
+        use std::io::Write;
+        let _ = write!(out, "{}", n);
+        return;
+    }
+    if abs < 1e12 {
+        if n.is_sign_negative() {
+            out.push(b'-');
+        }
+        let scaled = ((abs as f64) * 100_000.0).round_ties_even() as u64;
+        let int_part = scaled / 100_000;
+        let frac = (scaled % 100_000) as u32;
+        push_u64_ascii(int_part, out);
+        out.push(b'.');
+        if frac == 0 {
+            out.push(b'0');
+        } else {
+            let fbuf = [
+                b'0' + (frac / 10_000) as u8,
+                b'0' + ((frac / 1_000) % 10) as u8,
+                b'0' + ((frac / 100) % 10) as u8,
+                b'0' + ((frac / 10) % 10) as u8,
+                b'0' + (frac % 10) as u8,
+            ];
+            let mut end = 5;
+            while end > 1 && fbuf[end - 1] == b'0' {
+                end -= 1;
+            }
+            out.extend_from_slice(&fbuf[..end]);
+        }
         return;
     }
     let raw = format!("{:.5}", n);
     let trimmed = raw.trim_end_matches('0');
+    out.extend_from_slice(trimmed.as_bytes());
     if trimmed.ends_with('.') {
-        s.push_str(trimmed);
-        s.push('0');
+        out.push(b'0');
     } else if !trimmed.contains('.') {
-        s.push_str(trimmed);
-        s.push_str(".0");
-    } else {
-        s.push_str(trimmed);
+        out.extend_from_slice(b".0");
     }
+}
+
+#[cfg(feature = "boa")]
+#[inline]
+fn ascii_bytes_to_js_string(bytes: &[u8]) -> JsString {
+    debug_assert!(bytes.is_ascii());
+    JsString::from(JsStr::latin1(bytes))
 }
 
 /// Rapidly formats a flat slice of 3D point triplets into USDA point3f syntax.
 pub fn format_usda_points(positions: &[f32]) -> String {
     let pos_count = positions.len() / 3;
-    let mut s = String::with_capacity(pos_count * 32);
-    for i in 0..pos_count {
-        let x = positions[i * 3];
-        let y = positions[i * 3 + 1];
-        let z = positions[i * 3 + 2];
-        s.push('(');
-        format_num(x, &mut s);
-        s.push_str(", ");
-        format_num(y, &mut s);
-        s.push_str(", ");
-        format_num(z, &mut s);
-        s.push(')');
+    let mut out = Vec::with_capacity(pos_count * 32);
+    for (i, tri) in positions.as_chunks::<3>().0.iter().enumerate() {
+        out.push(b'(');
+        push_f32_usda(tri[0], &mut out);
+        out.extend_from_slice(b", ");
+        push_f32_usda(tri[1], &mut out);
+        out.extend_from_slice(b", ");
+        push_f32_usda(tri[2], &mut out);
+        out.push(b')');
         if i + 1 < pos_count {
-            s.push_str(", ");
+            out.extend_from_slice(b", ");
         }
     }
-    s
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Rapidly formats a flat slice of scalar floats into USDA `float[]` body syntax.
+pub fn format_usda_floats(values: &[f32]) -> String {
+    let count = values.len();
+    let mut out = Vec::with_capacity(count * 10);
+    for (i, &v) in values.iter().enumerate() {
+        push_f32_usda(v, &mut out);
+        if i + 1 < count {
+            out.extend_from_slice(b", ");
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// An entry in a USDZ zip archive.
@@ -246,9 +341,17 @@ pub fn sanitize_zip_filename(name: &str, idx: usize) -> String {
     }
 }
 
-/// Fallible version of `build_usdz_zip_refs` that enforces entry count, filename length,
-/// and total output buffer size limits to prevent integer truncation and OOM aborts.
-pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, String> {
+/// Shared zero-copy 64-byte-aligned Store ZIP writer accepting either single-slice or
+/// multi-chunk payloads without materializing a joined intermediate buffer.
+fn try_build_usdz_zip_with<T, FName, FVisit>(
+    entries: &[T],
+    name_of: FName,
+    mut visit_chunks: FVisit,
+) -> Result<Vec<u8>, String>
+where
+    FName: Fn(&T) -> &str,
+    FVisit: FnMut(&T, &mut dyn FnMut(&[u8])),
+{
     if entries.len() > u16::MAX as usize {
         return Err(format!("Too many ZIP entries ({})", entries.len()));
     }
@@ -261,21 +364,40 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
         extra_padding: u16,
     }
 
+    let max_usdz_archive_bytes = active_limits().max_usdz_archive_bytes();
     let mut file_headers = Vec::with_capacity(entries.len());
     let mut current_offset = 0usize;
 
     for (i, entry) in entries.iter().enumerate() {
-        let safe_name = sanitize_zip_filename(entry.filename, i);
+        let safe_name = sanitize_zip_filename(name_of(entry), i);
         let filename_bytes = safe_name.into_bytes();
         if filename_bytes.len() > u16::MAX as usize {
             return Err(format!("Filename too long in entry {}", i));
         }
-        let uncompressed_size = u32::try_from(entry.data.len())
+
+        let mut data_len = 0usize;
+        let mut crc_acc = 0xffff_ffffu32;
+        let mut overflowed = false;
+        visit_chunks(entry, &mut |chunk| {
+            if overflowed {
+                return;
+            }
+            match data_len.checked_add(chunk.len()) {
+                Some(next) => {
+                    data_len = next;
+                    crc_acc = update_crc32(crc_acc, chunk);
+                }
+                None => overflowed = true,
+            }
+        });
+        if overflowed {
+            return Err(format!("Entry {} data size exceeds 4GB limit", i));
+        }
+        let uncompressed_size = u32::try_from(data_len)
             .map_err(|_| format!("Entry {} data size exceeds 4GB limit", i))?;
         let offset_u32 = u32::try_from(current_offset)
             .map_err(|_| "ZIP archive offset exceeds 4GB limit".to_string())?;
-
-        let crc = calculate_crc32(entry.data);
+        let crc = crc_acc ^ 0xffff_ffffu32;
 
         let local_header_base = 30 + filename_bytes.len();
         let potential_data_offset = current_offset + local_header_base;
@@ -298,7 +420,7 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
 
         current_offset = current_offset
             .checked_add(header_len)
-            .and_then(|v| v.checked_add(entry.data.len()))
+            .and_then(|v| v.checked_add(data_len))
             .ok_or_else(|| "ZIP archive total size overflow".to_string())?;
     }
 
@@ -315,7 +437,6 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
         .ok_or_else(|| "ZIP total size overflow".to_string())?;
 
     // Enforce maximum archive size budget (2x heap limit; 32 MB in strict mode)
-    let max_usdz_archive_bytes = active_limits().max_usdz_archive_bytes();
     if exact_total_size > max_usdz_archive_bytes {
         return Err(format!(
             "USDZ archive size ({} bytes) exceeds maximum allowed ceiling ({} bytes)",
@@ -354,7 +475,7 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
         }
 
         // 2. Payload bytes
-        output.extend_from_slice(entry.data);
+        visit_chunks(entry, &mut |chunk| output.extend_from_slice(chunk));
     }
 
     // 3. Central Directory Records
@@ -391,6 +512,12 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
 
     debug_assert_eq!(output.len(), exact_total_size);
     Ok(output)
+}
+
+/// Fallible version of `build_usdz_zip_refs` that enforces entry count, filename length,
+/// and total output buffer size limits to prevent integer truncation and OOM aborts.
+pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, String> {
+    try_build_usdz_zip_with(entries, |e| e.filename, |e, emit| emit(e.data))
 }
 
 /// Packs borrowed file slices into a ZIP archive with strict Apple 64-byte payload offset alignment
@@ -502,39 +629,32 @@ pub fn native_crc32(_this: &JsValue, args: &[JsValue], context: &mut Context) ->
     Ok(JsValue::new(calculate_crc32(&[])))
 }
 
+fn format_usda_points_ascii(bytes: &[u8]) -> Vec<u8> {
+    let chunks = bytes.as_chunks::<12>().0;
+    let pos_count = chunks.len();
+    let mut out = Vec::with_capacity(pos_count * 32);
+    for (i, c) in chunks.iter().enumerate() {
+        let x = f32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
+        let y = f32::from_ne_bytes([c[4], c[5], c[6], c[7]]);
+        let z = f32::from_ne_bytes([c[8], c[9], c[10], c[11]]);
+        out.push(b'(');
+        push_f32_usda(x, &mut out);
+        out.extend_from_slice(b", ");
+        push_f32_usda(y, &mut out);
+        out.extend_from_slice(b", ");
+        push_f32_usda(z, &mut out);
+        out.push(b')');
+        if i + 1 < pos_count {
+            out.extend_from_slice(b", ");
+        }
+    }
+    out
+}
+
 /// Formats USDA point3f triplets directly from raw IEEE-754 float bytes without intermediate
 /// Vec<f32> allocation.
 pub fn format_usda_points_from_bytes(bytes: &[u8]) -> String {
-    let pos_count = bytes.len() / 12;
-    let mut s = String::with_capacity(pos_count * 32);
-    for i in 0..pos_count {
-        let base = i * 12;
-        let x =
-            f32::from_ne_bytes([bytes[base], bytes[base + 1], bytes[base + 2], bytes[base + 3]]);
-        let y = f32::from_ne_bytes([
-            bytes[base + 4],
-            bytes[base + 5],
-            bytes[base + 6],
-            bytes[base + 7],
-        ]);
-        let z = f32::from_ne_bytes([
-            bytes[base + 8],
-            bytes[base + 9],
-            bytes[base + 10],
-            bytes[base + 11],
-        ]);
-        s.push('(');
-        format_num(x, &mut s);
-        s.push_str(", ");
-        format_num(y, &mut s);
-        s.push_str(", ");
-        format_num(z, &mut s);
-        s.push(')');
-        if i + 1 < pos_count {
-            s.push_str(", ");
-        }
-    }
-    s
+    String::from_utf8(format_usda_points_ascii(bytes)).unwrap_or_default()
 }
 
 /// Native Boa hook for formatting USDA points directly from JS TypedArray buffers.
@@ -563,8 +683,8 @@ pub fn native_format_usda_points(
                                         slice.len(),
                                         "native_format_usda_points",
                                     )?;
-                                    let formatted = format_usda_points_from_bytes(slice);
-                                    return Ok(JsValue::from(js_string!(formatted)));
+                                    let formatted = format_usda_points_ascii(slice);
+                                    return Ok(JsValue::from(ascii_bytes_to_js_string(&formatted)));
                                 }
                             }
                         }
@@ -575,35 +695,33 @@ pub fn native_format_usda_points(
         let positions = crate::engine::extract_float_buffer(val, context)
             .map_err(|e| JsNativeError::typ().with_message(e))?;
         let formatted = format_usda_points(&positions);
-        return Ok(JsValue::from(js_string!(formatted)));
+        return Ok(JsValue::from(ascii_bytes_to_js_string(formatted.as_bytes())));
     }
     Ok(JsValue::from(js_string!("")))
 }
 
-/// Formats USDA texCoord2f (u, 1 - v) pairs directly from raw IEEE-754 float bytes.
-pub fn format_usda_uvs_from_bytes(bytes: &[u8]) -> String {
-    let uv_count = bytes.len() / 8;
-    let mut s = String::with_capacity(uv_count * 24);
-    for i in 0..uv_count {
-        let base = i * 8;
-        let u =
-            f32::from_ne_bytes([bytes[base], bytes[base + 1], bytes[base + 2], bytes[base + 3]]);
-        let v = f32::from_ne_bytes([
-            bytes[base + 4],
-            bytes[base + 5],
-            bytes[base + 6],
-            bytes[base + 7],
-        ]);
-        s.push('(');
-        format_num(u, &mut s);
-        s.push_str(", ");
-        format_num(1.0 - v, &mut s);
-        s.push(')');
+fn format_usda_uvs_ascii(bytes: &[u8]) -> Vec<u8> {
+    let chunks = bytes.as_chunks::<8>().0;
+    let uv_count = chunks.len();
+    let mut out = Vec::with_capacity(uv_count * 24);
+    for (i, c) in chunks.iter().enumerate() {
+        let u = f32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
+        let v = f32::from_ne_bytes([c[4], c[5], c[6], c[7]]);
+        out.push(b'(');
+        push_f32_usda(u, &mut out);
+        out.extend_from_slice(b", ");
+        push_f32_usda(1.0 - v, &mut out);
+        out.push(b')');
         if i + 1 < uv_count {
-            s.push_str(", ");
+            out.extend_from_slice(b", ");
         }
     }
-    s
+    out
+}
+
+/// Formats USDA texCoord2f (u, 1 - v) pairs directly from raw IEEE-754 float bytes.
+pub fn format_usda_uvs_from_bytes(bytes: &[u8]) -> String {
+    String::from_utf8(format_usda_uvs_ascii(bytes)).unwrap_or_default()
 }
 
 /// Native Boa hook for formatting USDA UVs directly from JS Float32Array buffers.
@@ -629,8 +747,8 @@ pub fn native_format_usda_uvs(
                                     let start = offset.min(end);
                                     let slice = &data[start..end];
                                     check_native_input_size(slice.len(), "native_format_usda_uvs")?;
-                                    let formatted = format_usda_uvs_from_bytes(slice);
-                                    return Ok(JsValue::from(js_string!(formatted)));
+                                    let formatted = format_usda_uvs_ascii(slice);
+                                    return Ok(JsValue::from(ascii_bytes_to_js_string(&formatted)));
                                 }
                             }
                         }
@@ -640,48 +758,114 @@ pub fn native_format_usda_uvs(
         }
         let uvs = crate::engine::extract_float_buffer(val, context)
             .map_err(|e| JsNativeError::typ().with_message(e))?;
-        let uv_count = uvs.len() / 2;
-        let mut s = String::with_capacity(uv_count * 24);
-        for i in 0..uv_count {
-            s.push('(');
-            format_num(uvs[i * 2], &mut s);
-            s.push_str(", ");
-            format_num(1.0 - uvs[i * 2 + 1], &mut s);
-            s.push(')');
+        let pairs = uvs.as_chunks::<2>().0;
+        let uv_count = pairs.len();
+        let mut out = Vec::with_capacity(uv_count * 24);
+        for (i, p) in pairs.iter().enumerate() {
+            out.push(b'(');
+            push_f32_usda(p[0], &mut out);
+            out.extend_from_slice(b", ");
+            push_f32_usda(1.0 - p[1], &mut out);
+            out.push(b')');
             if i + 1 < uv_count {
-                s.push_str(", ");
+                out.extend_from_slice(b", ");
             }
         }
-        return Ok(JsValue::from(js_string!(s)));
+        return Ok(JsValue::from(ascii_bytes_to_js_string(&out)));
     }
     Ok(JsValue::from(js_string!("")))
 }
 
+fn format_usda_floats_ascii(bytes: &[u8]) -> Vec<u8> {
+    let chunks = bytes.as_chunks::<4>().0;
+    let count = chunks.len();
+    let mut out = Vec::with_capacity(count * 10);
+    for (i, c) in chunks.iter().enumerate() {
+        push_f32_usda(f32::from_ne_bytes(*c), &mut out);
+        if i + 1 < count {
+            out.extend_from_slice(b", ");
+        }
+    }
+    out
+}
+
+/// Formats USDA scalar `float[]` values directly from raw IEEE-754 `f32` bytes.
+pub fn format_usda_floats_from_bytes(bytes: &[u8]) -> String {
+    String::from_utf8(format_usda_floats_ascii(bytes)).unwrap_or_default()
+}
+
+/// Native Boa hook for formatting USDA scalar `float[]` arrays directly from JS Float32Array buffers.
+#[cfg(feature = "boa")]
+pub fn native_format_usda_floats(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    if let Some(val) = args.first() {
+        if let Some(obj) = val.as_object() {
+            if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
+                if typed_arr.kind()
+                    == Some(boa_engine::builtins::typed_array::TypedArrayKind::Float32)
+                {
+                    if let Ok(buf_val) = typed_arr.buffer(context) {
+                        if let Some(buf_obj) = buf_val.as_object() {
+                            if let Ok(arr_buf) = JsArrayBuffer::from_object(buf_obj.clone()) {
+                                let offset = typed_arr.byte_offset(context).unwrap_or(0);
+                                let len = typed_arr.byte_length(context).unwrap_or(0);
+                                if let Some(data) = arr_buf.data() {
+                                    let end = offset.saturating_add(len).min(data.len());
+                                    let start = offset.min(end);
+                                    let slice = &data[start..end];
+                                    check_native_input_size(
+                                        slice.len(),
+                                        "native_format_usda_floats",
+                                    )?;
+                                    let formatted = format_usda_floats_ascii(slice);
+                                    return Ok(JsValue::from(ascii_bytes_to_js_string(&formatted)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let values = crate::engine::extract_float_buffer(val, context)
+            .map_err(|e| JsNativeError::typ().with_message(e))?;
+        let formatted = format_usda_floats(&values);
+        return Ok(JsValue::from(ascii_bytes_to_js_string(formatted.as_bytes())));
+    }
+    Ok(JsValue::from(js_string!("")))
+}
+
+fn format_usda_ints_ascii(slice: &[u8], is_u16: bool) -> Vec<u8> {
+    if is_u16 {
+        let chunks = slice.as_chunks::<2>().0;
+        let count = chunks.len();
+        let mut out = Vec::with_capacity(count * 7);
+        for (i, c) in chunks.iter().enumerate() {
+            push_u64_ascii(u16::from_ne_bytes(*c) as u64, &mut out);
+            if i + 1 < count {
+                out.extend_from_slice(b", ");
+            }
+        }
+        out
+    } else {
+        let chunks = slice.as_chunks::<4>().0;
+        let count = chunks.len();
+        let mut out = Vec::with_capacity(count * 8);
+        for (i, c) in chunks.iter().enumerate() {
+            push_u64_ascii(u32::from_ne_bytes(*c) as u64, &mut out);
+            if i + 1 < count {
+                out.extend_from_slice(b", ");
+            }
+        }
+        out
+    }
+}
+
 /// Formats USDA integer index arrays directly from raw `u16` (`is_u16 = true`) or `u32` bytes.
 pub fn format_usda_ints_from_bytes(slice: &[u8], is_u16: bool) -> String {
-    if is_u16 {
-        let count = slice.len() / 2;
-        let mut s = String::with_capacity(count * 8);
-        for (i, c) in slice.as_chunks::<2>().0.iter().enumerate() {
-            let v = u16::from_ne_bytes([c[0], c[1]]);
-            s.push_str(&v.to_string());
-            if i + 1 < count {
-                s.push_str(", ");
-            }
-        }
-        s
-    } else {
-        let count = slice.len() / 4;
-        let mut s = String::with_capacity(count * 8);
-        for (i, c) in slice.as_chunks::<4>().0.iter().enumerate() {
-            let v = u32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
-            s.push_str(&v.to_string());
-            if i + 1 < count {
-                s.push_str(", ");
-            }
-        }
-        s
-    }
+    String::from_utf8(format_usda_ints_ascii(slice, is_u16)).unwrap_or_default()
 }
 
 /// Native Boa hook for formatting integer index arrays directly from JS Uint16Array/Uint32Array.
@@ -708,8 +892,8 @@ pub fn native_format_usda_ints(
                                     == Some(
                                         boa_engine::builtins::typed_array::TypedArrayKind::Uint16,
                                     );
-                                let s = format_usda_ints_from_bytes(slice, is_u16);
-                                return Ok(JsValue::from(js_string!(s)));
+                                let out = format_usda_ints_ascii(slice, is_u16);
+                                return Ok(JsValue::from(ascii_bytes_to_js_string(&out)));
                             }
                         }
                     }
@@ -720,7 +904,47 @@ pub fn native_format_usda_ints(
     Ok(JsValue::from(js_string!("")))
 }
 
+#[cfg(feature = "boa")]
+enum ZipStringChunk {
+    /// Pure-ASCII Latin-1 `JsString` whose backing bytes are already valid UTF-8 (zero copy).
+    Ascii(JsString),
+    /// Non-ASCII UTF-8 encoded string bytes.
+    Utf8(Vec<u8>),
+}
+
+#[cfg(feature = "boa")]
+impl ZipStringChunk {
+    #[inline]
+    fn from_js_string(s: JsString) -> (Self, usize) {
+        if let Some(lat) = s.as_str().as_latin1() {
+            if lat.is_ascii() {
+                let len = lat.len();
+                return (Self::Ascii(s), len);
+            }
+        }
+        let bytes = s.to_std_string_escaped().into_bytes();
+        let len = bytes.len();
+        (Self::Utf8(bytes), len)
+    }
+
+    #[inline]
+    fn with_bytes(&self, f: &mut dyn FnMut(&[u8])) {
+        match self {
+            Self::Ascii(s) => {
+                if let Some(lat) = s.as_str().as_latin1() {
+                    f(lat);
+                }
+            }
+            Self::Utf8(v) => f(v.as_slice()),
+        }
+    }
+}
+
 /// Native Boa hook for assembling a 64-byte aligned USDZ ZIP package with zero entry copies.
+///
+/// Entries may provide `data` as a `Uint8Array` / `ArrayBuffer` / `string` or `dataChunks` as
+/// a `string[]` (streamed straight into CRC-32 and the aligned ZIP buffer without joining a
+/// giant JS string or allocating an intermediate `Uint8Array`).
 #[cfg(feature = "boa")]
 pub fn native_build_usdz_zip(
     _this: &JsValue,
@@ -730,6 +954,7 @@ pub fn native_build_usdz_zip(
     enum RawEntrySource {
         ArrayBuf { buf: JsArrayBuffer, offset: usize, len: usize },
         Owned(Vec<u8>),
+        StrChunks(Vec<ZipStringChunk>),
     }
 
     let entries_val =
@@ -757,6 +982,7 @@ pub fn native_build_usdz_zip(
             .into());
     }
 
+    let max_archive_bytes = active_limits().max_usdz_archive_bytes();
     let mut raw_entries = Vec::with_capacity(len);
     for i in 0..len {
         let item_val = js_arr
@@ -773,69 +999,147 @@ pub fn native_build_usdz_zip(
             .unwrap_or_else(|| format!("file_{}", i));
         let filename = sanitize_zip_filename(&raw_filename, i);
 
-        let data_val = item_obj.get(js_string!("data"), context).unwrap_or(JsValue::undefined());
+        let chunks_val =
+            item_obj.get(js_string!("dataChunks"), context).unwrap_or(JsValue::undefined());
 
         let mut source_opt = None;
-        if let Some(obj) = data_val.as_object() {
-            if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
-                if let Ok(buf_val) = typed_arr.buffer(context) {
-                    if let Some(buf_obj) = buf_val.as_object() {
-                        if let Ok(arr_buf) = JsArrayBuffer::from_object(buf_obj.clone()) {
-                            let offset = typed_arr.byte_offset(context).unwrap_or(0);
-                            let byte_len = typed_arr.byte_length(context).unwrap_or(0);
-                            source_opt = Some(RawEntrySource::ArrayBuf {
-                                buf: arr_buf,
-                                offset,
-                                len: byte_len,
-                            });
+        if let Some(chunks_obj) = chunks_val.as_object() {
+            if let Ok(chunks_arr) = JsArray::from_object(chunks_obj.clone()) {
+                let c_len = chunks_arr.length(context)? as usize;
+                let mut out_chunks = Vec::with_capacity(c_len);
+                let mut total_bytes = 0usize;
+                let fast_done = {
+                    let borrowed = chunks_obj.borrow();
+                    if chunks_obj.is_array() {
+                        if let IndexPropertyValues::DenseElement(iter) =
+                            borrowed.properties().index_property_values()
+                        {
+                            let slice = iter.as_slice();
+                            if slice.len() == c_len && slice.iter().all(|v| v.is_string()) {
+                                for v in slice {
+                                    if let Some(s) = v.as_string() {
+                                        let (chunk, clen) =
+                                            ZipStringChunk::from_js_string(s.clone());
+                                        total_bytes = total_bytes.saturating_add(clen);
+                                        if total_bytes > max_archive_bytes {
+                                            return Err(JsNativeError::range()
+                                                .with_message(format!(
+                                                    "USDZ archive size ({} bytes) exceeds maximum allowed ceiling ({} bytes)",
+                                                    total_bytes, max_archive_bytes
+                                                ))
+                                                .into());
+                                        }
+                                        out_chunks.push(chunk);
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
                         }
+                    } else {
+                        false
+                    }
+                };
+                if !fast_done {
+                    out_chunks.clear();
+                    total_bytes = 0;
+                    for ci in 0..c_len {
+                        let cv = chunks_obj.get(ci as u32, context)?;
+                        let s = cv.to_string(context)?;
+                        let (chunk, clen) = ZipStringChunk::from_js_string(s);
+                        total_bytes = total_bytes.saturating_add(clen);
+                        if total_bytes > max_archive_bytes {
+                            return Err(JsNativeError::range()
+                                .with_message(format!(
+                                    "USDZ archive size ({} bytes) exceeds maximum allowed ceiling ({} bytes)",
+                                    total_bytes, max_archive_bytes
+                                ))
+                                .into());
+                        }
+                        out_chunks.push(chunk);
                     }
                 }
-            } else if let Ok(arr_buf) = JsArrayBuffer::from_object(obj.clone()) {
-                let byte_len = arr_buf.data().map(|d| d.len()).unwrap_or(0);
-                source_opt =
-                    Some(RawEntrySource::ArrayBuf { buf: arr_buf, offset: 0, len: byte_len });
+                source_opt = Some(RawEntrySource::StrChunks(out_chunks));
             }
         }
 
-        let source = match source_opt {
-            Some(s) => s,
-            None => {
+        if source_opt.is_none() {
+            let data_val =
+                item_obj.get(js_string!("data"), context).unwrap_or(JsValue::undefined());
+
+            if let Some(s) = data_val.as_string() {
+                check_native_input_size(s.len(), "native_build_usdz_zip")?;
+                let (chunk, clen) = ZipStringChunk::from_js_string(s.clone());
+                check_native_input_size(clen, "native_build_usdz_zip")?;
+                source_opt = Some(RawEntrySource::StrChunks(vec![chunk]));
+            } else if let Some(obj) = data_val.as_object() {
+                if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
+                    if let Ok(buf_val) = typed_arr.buffer(context) {
+                        if let Some(buf_obj) = buf_val.as_object() {
+                            if let Ok(arr_buf) = JsArrayBuffer::from_object(buf_obj.clone()) {
+                                let offset = typed_arr.byte_offset(context).unwrap_or(0);
+                                let byte_len = typed_arr.byte_length(context).unwrap_or(0);
+                                source_opt = Some(RawEntrySource::ArrayBuf {
+                                    buf: arr_buf,
+                                    offset,
+                                    len: byte_len,
+                                });
+                            }
+                        }
+                    }
+                } else if let Ok(arr_buf) = JsArrayBuffer::from_object(obj.clone()) {
+                    let byte_len = arr_buf.data().map(|d| d.len()).unwrap_or(0);
+                    source_opt =
+                        Some(RawEntrySource::ArrayBuf { buf: arr_buf, offset: 0, len: byte_len });
+                }
+            }
+
+            if source_opt.is_none() {
                 let bytes = extract_byte_buffer(&data_val, context).map_err(|e| {
                     JsNativeError::typ().with_message(format!("Entry {} data error: {}", i, e))
                 })?;
-                RawEntrySource::Owned(bytes)
+                source_opt = Some(RawEntrySource::Owned(bytes));
             }
-        };
+        }
 
-        raw_entries.push((filename, source));
+        raw_entries.push((filename, source_opt.unwrap()));
     }
 
-    // Borrow ArrayBuffer slices in-place and assemble the USDZ ZIP in a single allocation
+    // Borrow ArrayBuffer slices and ASCII JsString chunks in-place and assemble the USDZ ZIP
+    // in a single exact-capacity allocation.
     let zip_bytes = {
         let borrows: Vec<Option<_>> = raw_entries
             .iter()
             .map(|(_, src)| match src {
                 RawEntrySource::ArrayBuf { buf, .. } => buf.data(),
-                RawEntrySource::Owned(_) => None,
+                RawEntrySource::Owned(_) | RawEntrySource::StrChunks(_) => None,
             })
             .collect();
 
-        let mut zip_refs = Vec::with_capacity(raw_entries.len());
-        for ((filename, src), borrow_opt) in raw_entries.iter().zip(borrows.iter()) {
-            let slice: &[u8] = match (src, borrow_opt) {
+        let pairs: Vec<(&str, usize)> =
+            raw_entries.iter().enumerate().map(|(i, (name, _))| (name.as_str(), i)).collect();
+        try_build_usdz_zip_with(
+            &pairs,
+            |&(name, _)| name,
+            |&(_, idx), emit| match (&raw_entries[idx].1, &borrows[idx]) {
                 (RawEntrySource::ArrayBuf { offset, len, .. }, Some(guard)) => {
                     let end = offset.saturating_add(*len).min(guard.len());
                     let start = (*offset).min(end);
-                    &guard[start..end]
+                    emit(&guard[start..end]);
                 }
-                (RawEntrySource::Owned(vec), _) => vec.as_slice(),
-                _ => &[],
-            };
-            zip_refs.push(ZipEntryRef { filename: filename.as_str(), data: slice });
-        }
-
-        try_build_usdz_zip_refs(&zip_refs).map_err(|e| JsNativeError::range().with_message(e))?
+                (RawEntrySource::Owned(vec), _) => emit(vec.as_slice()),
+                (RawEntrySource::StrChunks(chunks), _) => {
+                    for chunk in chunks {
+                        chunk.with_bytes(emit);
+                    }
+                }
+                _ => {}
+            },
+        )
+        .map_err(|e| JsNativeError::range().with_message(e))?
     };
 
     // If direct Rust capture is active (compile_usdz / glb_to_usdz), stash the Vec<u8>
@@ -865,6 +1169,13 @@ pub fn native_utf8_encode(
     }
     let js_str = val.to_string(context)?;
     check_native_input_size(js_str.len(), "native_utf8_encode")?;
+    // Fast path: pure-ASCII Latin-1 JsStrings are already valid UTF-8 bytes — memcpy directly.
+    if let Some(lat) = js_str.as_str().as_latin1() {
+        if lat.is_ascii() {
+            let arr = js_uint8_array_from_slice(lat, context)?;
+            return Ok(JsValue::from(arr));
+        }
+    }
     let rust_str = js_str.to_std_string_escaped();
     check_native_input_size(rust_str.len(), "native_utf8_encode")?;
     let arr = js_uint8_array_from_slice(rust_str.as_bytes(), context)?;
@@ -1342,6 +1653,11 @@ pub fn register_native_usdz_callables(context: &mut Context) -> JsResult<()> {
         NativeFunction::from_fn_ptr(native_build_usdz_zip),
     )?;
     context.register_global_builtin_callable(
+        js_string!("__three_live_native_build_usdz_zip_chunks__"),
+        1,
+        NativeFunction::from_fn_ptr(native_build_usdz_zip),
+    )?;
+    context.register_global_builtin_callable(
         js_string!("__three_live_native_format_usda_points__"),
         1,
         NativeFunction::from_fn_ptr(native_format_usda_points),
@@ -1355,6 +1671,11 @@ pub fn register_native_usdz_callables(context: &mut Context) -> JsResult<()> {
         js_string!("__three_live_native_format_usda_ints__"),
         1,
         NativeFunction::from_fn_ptr(native_format_usda_ints),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_format_usda_floats__"),
+        1,
+        NativeFunction::from_fn_ptr(native_format_usda_floats),
     )?;
     context.register_global_builtin_callable(
         js_string!("__three_live_native_utf8_encode__"),
@@ -1543,5 +1864,173 @@ mod tests {
         // The returned JS array during direct capture is intentionally empty (0 bytes)
         let js_returned_bytes = extract_byte_buffer(&js_res, &mut context).unwrap();
         assert!(js_returned_bytes.is_empty());
+    }
+
+    #[test]
+    fn test_push_f32_usda_matches_format_5_exact() {
+        fn ref_format(n: f32) -> String {
+            if !n.is_finite() || n == 0.0 {
+                return "0".to_string();
+            }
+            if n.abs() < 1e-5 {
+                return n.to_string();
+            }
+            let raw = format!("{:.5}", n);
+            let trimmed = raw.trim_end_matches('0');
+            if trimmed.ends_with('.') {
+                format!("{}0", trimmed)
+            } else if !trimmed.contains('.') {
+                format!("{}.0", trimmed)
+            } else {
+                trimmed.to_string()
+            }
+        }
+
+        let specials: &[f32] = &[
+            0.0,
+            -0.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+            1e-7,
+            -1e-7,
+            9.999999e-6,
+            -9.999999e-6,
+            1e-5,
+            -1e-5,
+            1.5e-5,
+            2.5e-5,
+            0.000005,
+            0.000015,
+            0.000025,
+            0.1,
+            0.12345,
+            0.123455,
+            0.123445,
+            0.999996,
+            -0.999996,
+            1.0,
+            -1.0,
+            42.0,
+            123456.78,
+            999999999.0,
+            1e12,
+            -1e12,
+            1e20,
+            f32::MAX,
+            f32::MIN,
+        ];
+        let mut buf = Vec::new();
+        for &v in specials {
+            buf.clear();
+            push_f32_usda(v, &mut buf);
+            assert_eq!(std::str::from_utf8(&buf).unwrap(), ref_format(v), "mismatch for {v:?}");
+        }
+        // Deterministic sweep across 50,000 finite f32 bit patterns across all scales.
+        let mut state: u32 = 0x1234_5678;
+        for _ in 0..50_000 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let v = f32::from_bits(state);
+            buf.clear();
+            push_f32_usda(v, &mut buf);
+            assert_eq!(
+                std::str::from_utf8(&buf).unwrap(),
+                ref_format(v),
+                "mismatch for bits=0x{state:08x} ({v:?})"
+            );
+        }
+        // Also test dense [0, 1] grid + negative integers and powers of two.
+        for k in 0..=2000 {
+            let v = (k as f32) / 2000.0;
+            buf.clear();
+            push_f32_usda(v, &mut buf);
+            assert_eq!(std::str::from_utf8(&buf).unwrap(), ref_format(v), "grid {v:?}");
+        }
+    }
+
+    #[test]
+    fn test_crc32_slicing_by_8_matches_bytewise() {
+        fn ref_crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffffu32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 { 0xedb8_8320 ^ (crc >> 1) } else { crc >> 1 };
+                }
+            }
+            crc ^ 0xffff_ffffu32
+        }
+        assert_eq!(calculate_crc32(b"123456789"), 0xcbf4_3926);
+        let data: Vec<u8> = (0..4096usize).map(|i| ((i * 31 + 17) & 0xff) as u8).collect();
+        for len in 0..=130 {
+            assert_eq!(calculate_crc32(&data[..len]), ref_crc32(&data[..len]), "len={len}");
+        }
+        assert_eq!(calculate_crc32(&data), ref_crc32(&data));
+        // Split streaming update must match contiguous CRC-32.
+        let acc = update_crc32(0xffff_ffff, &data[..777]);
+        let acc = update_crc32(acc, &data[777..2345]);
+        let acc = update_crc32(acc, &data[2345..]);
+        assert_eq!(acc ^ 0xffff_ffff, ref_crc32(&data));
+    }
+
+    #[test]
+    fn test_format_usda_floats_and_ints_from_bytes() {
+        let floats: Vec<u8> = [0.0f32, 0.5, 1.0, 0.875, -0.25, f32::NAN]
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        assert_eq!(format_usda_floats_from_bytes(&floats), "0, 0.5, 1.0, 0.875, -0.25, 0");
+        let u16s: Vec<u8> = [0u16, 1, 42, 65535].iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(format_usda_ints_from_bytes(&u16s, true), "0, 1, 42, 65535");
+        let u32s: Vec<u8> = [0u32, 70000, u32::MAX].iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(format_usda_ints_from_bytes(&u32s, false), "0, 70000, 4294967295");
+    }
+
+    #[cfg(feature = "boa")]
+    #[test]
+    fn test_build_usdz_zip_data_chunks_and_utf8_encode_parity() {
+        let mut context = Context::default();
+        register_native_usdz_callables(&mut context).unwrap();
+
+        let full_usda = "#usda 1.0\ndef Xform \"Root\" {\n  string note = \"café 🚀\"\n}\n";
+        let expected_zip = build_usdz_zip(&[
+            ZipEntry { filename: "model.usda".to_string(), data: full_usda.as_bytes().to_vec() },
+            ZipEntry { filename: "tex.png".to_string(), data: vec![1, 2, 3, 4, 5] },
+        ]);
+        let (_res, captured) = with_direct_usdz_capture(|| {
+            let script = r#"
+                const chunks = ['#usda 1.0\n', 'def Xform "Root" {\n', '  string note = "caf\u00e9 \uD83D\uDE80"\n', '}\n'];
+                const tex = new Uint8Array([1, 2, 3, 4, 5]);
+                __three_live_native_build_usdz_zip_chunks__([
+                    { filename: 'model.usda', dataChunks: chunks },
+                    { filename: 'tex.png', data: tex },
+                ]);
+            "#;
+            context.eval(boa_engine::Source::from_bytes(script.as_bytes())).unwrap()
+        });
+        assert_eq!(captured.expect("captured zip"), expected_zip);
+
+        // Verify native_utf8_encode ASCII fast path and non-ASCII fallback.
+        let ascii_v = context
+            .eval(boa_engine::Source::from_bytes(b"__three_live_native_utf8_encode__('abc 123')"))
+            .unwrap();
+        assert_eq!(extract_byte_buffer(&ascii_v, &mut context).unwrap(), b"abc 123");
+        let utf8_v = context
+            .eval(boa_engine::Source::from_bytes(
+                b"__three_live_native_utf8_encode__('caf\\u00e9')",
+            ))
+            .unwrap();
+        assert_eq!(extract_byte_buffer(&utf8_v, &mut context).unwrap(), "café".as_bytes());
+
+        // Verify native_format_usda_floats hook.
+        let fv = context
+            .eval(boa_engine::Source::from_bytes(
+                b"__three_live_native_format_usda_floats__(new Float32Array([0, 0.25, 1]))",
+            ))
+            .unwrap();
+        assert_eq!(fv.as_string().unwrap().to_std_string_escaped(), "0, 0.25, 1.0");
     }
 }

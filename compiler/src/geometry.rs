@@ -562,9 +562,41 @@ pub fn generate_box_segmented(
 /// - `2`: `COLOR_0` check — non-finite -> `1.0`, `< 0.0` -> `0.0`, reports `inUnit` (all `<= 1.0`).
 /// - `3`: finite check, non-finite -> `1.0` (e.g. `instanceColor`).
 ///
+/// Computes 3-argument scaled Euclidean norm matching JS `Math.hypot(x, y, z)`.
+#[inline]
+fn hypot3_f64(x: f64, y: f64, z: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() || z.is_infinite() {
+        return f64::INFINITY;
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let m = ax.max(ay).max(az);
+    if m == 0.0 {
+        return 0.0;
+    }
+    let sx = ax / m;
+    let sy = ay / m;
+    let sz = az / m;
+    m * (sx * sx + sy * sy + sz * sz).sqrt()
+}
+
+/// Sanitizes or analyzes packed `f32` attribute bytes.
+///
+/// Modes:
+/// - `0`: replace non-finite with `0.0`.
+/// - `1`: `POSITION` (`comps >= 3`): replace non-finite with `0.0` and compute `[minXYZ, maxXYZ]`.
+/// - `2`: `COLOR_0`: replace non-finite with `1.0`, clamp `< 0.0` to `0.0`, report `inUnit`.
+/// - `3`: replace non-finite with `1.0` without clamping.
+/// - `4`: `NORMAL` (`comps == 3`): unit-normalize each `(x, y, z)` in `f64` matching JS
+///   `Math.hypot(x, y, z) || 1`; zero-copy header when every stored `f32` bit pattern is unchanged.
+/// - `5`: neutral vertex AO (`comps == 3`): checks whether RGB colors are grayscale within `0.02`
+///   and have at least one sample `< 0.999`; returns `[0; 8]` otherwise, or
+///   `[1, 0..0, ao_0..ao_{count-1}]` (`8 + count` floats) with `clamp((r+g+b)/3, 0, 1)`.
+///
 /// Returns `[dirty (0|1), minX, minY, minZ, maxX, maxY, maxZ, inUnit (0|1)]` (8 floats) when
-/// clean (zero buffer copy), or appends the `count * comps` sanitized floats starting at index 8
-/// when `dirty == 1.0`. Returns empty `Vec` if `bytes` has fewer than `count * comps * 4` bytes.
+/// clean (zero buffer copy), or appends the sanitized floats starting at index 8 when
+/// `dirty == 1.0`. Returns empty `Vec` if `bytes` has fewer than `count * comps * 4` bytes.
 pub fn sanitize_f32_bytes(bytes: &[u8], count: usize, comps: usize, mode: u32) -> Vec<f32> {
     let Some(n) = count.checked_mul(comps) else {
         return Vec::new();
@@ -576,6 +608,64 @@ pub fn sanitize_f32_bytes(bytes: &[u8], count: usize, comps: usize, mode: u32) -
         return Vec::new();
     }
     let chunks = bytes[..need_bytes].as_chunks::<4>().0;
+    if mode == 4 && comps == 3 {
+        let mut out: Vec<f32> = Vec::new();
+        for vi in 0..count {
+            let b = vi * 3;
+            let ix = f32::from_ne_bytes(chunks[b]);
+            let iy = f32::from_ne_bytes(chunks[b + 1]);
+            let iz = f32::from_ne_bytes(chunks[b + 2]);
+            let nx = ix as f64;
+            let ny = iy as f64;
+            let nz = iz as f64;
+            let len = hypot3_f64(nx, ny, nz);
+            let d = if len != 0.0 && !len.is_nan() { len } else { 1.0 };
+            let ox = (nx / d) as f32;
+            let oy = (ny / d) as f32;
+            let oz = (nz / d) as f32;
+            if out.is_empty() {
+                if ox.to_bits() != ix.to_bits()
+                    || oy.to_bits() != iy.to_bits()
+                    || oz.to_bits() != iz.to_bits()
+                {
+                    out = Vec::with_capacity(8 + n);
+                    out.extend_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+                    for c in &chunks[..b] {
+                        out.push(f32::from_ne_bytes(*c));
+                    }
+                    out.push(ox);
+                    out.push(oy);
+                    out.push(oz);
+                }
+            } else {
+                out.push(ox);
+                out.push(oy);
+                out.push(oz);
+            }
+        }
+        return if out.is_empty() { vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] } else { out };
+    }
+    if mode == 5 && comps == 3 {
+        let mut out = Vec::with_capacity(8 + count);
+        out.extend_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        let mut occluded = false;
+        for vi in 0..count {
+            let b = vi * 3;
+            let r = f32::from_ne_bytes(chunks[b]) as f64;
+            let g = f32::from_ne_bytes(chunks[b + 1]) as f64;
+            let bl = f32::from_ne_bytes(chunks[b + 2]) as f64;
+            if (r - g).abs() > 0.02 || (g - bl).abs() > 0.02 || (r - bl).abs() > 0.02 {
+                return vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            }
+            let avg = (r + g + bl) / 3.0;
+            let v = if avg.is_nan() { f64::NAN } else { avg.clamp(0.0, 1.0) };
+            if v < 0.999 {
+                occluded = true;
+            }
+            out.push(v as f32);
+        }
+        return if occluded { out } else { vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] };
+    }
     let mut dirty = false;
     let mut in_unit = true;
     let mut min_x = f32::INFINITY;

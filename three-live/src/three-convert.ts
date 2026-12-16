@@ -8799,6 +8799,8 @@ export function extractMeshesFromGLB(
   function getBufferSlice(accessorIndex: number): {
     acc: any;
     buffer: ArrayBuffer;
+    byteOffset: number;
+    byteLength: number;
   } {
     const acc = accessors[accessorIndex];
     if (!acc) throw new Error(`Accessor ${accessorIndex} not found`);
@@ -8807,7 +8809,8 @@ export function extractMeshesFromGLB(
       throw new Error(`Invalid accessor count ${acc.count}`);
     }
     const ct = Number(acc.componentType ?? 5126);
-    const elemSize = compByteSize(ct) * typeComps(acc.type);
+    const compBytes = compByteSize(ct);
+    const elemSize = compBytes * typeComps(acc.type);
     const bv = bufferViews[acc.bufferView ?? 0];
     if (!bv) {
       throw new Error(
@@ -8840,10 +8843,11 @@ export function extractMeshesFromGLB(
       );
     }
     if (count === 0) {
-      return {acc, buffer: new ArrayBuffer(0)};
+      return {acc, buffer: new ArrayBuffer(0), byteOffset: 0, byteLength: 0};
     }
+    const byteLength = count * elemSize;
     if (stride !== elemSize) {
-      const packed = new Uint8Array(count * elemSize);
+      const packed = new Uint8Array(byteLength);
       const src = new Uint8Array(binBuffer, bvOff + accOff, needed);
       for (let i = 0; i < count; i++) {
         packed.set(
@@ -8851,14 +8855,17 @@ export function extractMeshesFromGLB(
           i * elemSize,
         );
       }
-      return {acc, buffer: packed.buffer};
+      return {acc, buffer: packed.buffer, byteOffset: 0, byteLength};
+    }
+    const rawOff = bvOff + accOff;
+    if (rawOff % compBytes === 0) {
+      return {acc, buffer: binBuffer, byteOffset: rawOff, byteLength};
     }
     return {
       acc,
-      buffer: binBuffer.slice(
-        bvOff + accOff,
-        bvOff + accOff + count * elemSize,
-      ),
+      buffer: binBuffer.slice(rawOff, rawOff + byteLength),
+      byteOffset: 0,
+      byteLength,
     };
   }
 
@@ -8866,7 +8873,7 @@ export function extractMeshesFromGLB(
     accessorIndex: number,
     comps: number,
   ): {acc: any; values: Float32Array} {
-    const {acc, buffer} = getBufferSlice(accessorIndex);
+    const {acc, buffer, byteOffset} = getBufferSlice(accessorIndex);
     if (typeComps(acc.type) !== comps) {
       throw new Error(
         `Accessor ${accessorIndex} has type ${acc.type} (expected ${comps} components)`,
@@ -8876,36 +8883,44 @@ export function extractMeshesFromGLB(
     const total = count * comps;
     const ct = Number(acc.componentType ?? 5126);
     if (ct === 5126) {
-      return {acc, values: new Float32Array(buffer, 0, total)};
+      return {acc, values: new Float32Array(buffer, byteOffset, total)};
     }
     const norm = acc.normalized === true;
     const out = new Float32Array(total);
     if (ct === 5120) {
-      const src = new Int8Array(buffer, 0, total);
+      const src = new Int8Array(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) {
         out[i] = norm ? Math.max(-1, src[i]! / 127) : src[i]!;
       }
     } else if (ct === 5121) {
-      const src = new Uint8Array(buffer, 0, total);
+      const src = new Uint8Array(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) {
         out[i] = norm ? src[i]! / 255 : src[i]!;
       }
     } else if (ct === 5122) {
-      const src = new Int16Array(buffer, 0, total);
+      const src = new Int16Array(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) {
         out[i] = norm ? Math.max(-1, src[i]! / 32767) : src[i]!;
       }
     } else if (ct === 5123) {
-      const src = new Uint16Array(buffer, 0, total);
+      const src = new Uint16Array(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) {
         out[i] = norm ? src[i]! / 65535 : src[i]!;
       }
     } else if (ct === 5125) {
-      const src = new Uint32Array(buffer, 0, total);
+      const src = new Uint32Array(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) out[i] = src[i]!;
     }
     return {acc, values: out};
   }
+
+  interface CachedExtractedPrim {
+    suffix: string;
+    vCount: number;
+    iCount: number;
+    base: Omit<USDAMeshData, 'name' | 'xrTraits' | 'invisible'>;
+  }
+  const extractedPrimCache = new Map<number, CachedExtractedPrim[]>();
 
   function extractPrimitives(
     meshIdx: number,
@@ -8916,6 +8931,40 @@ export function extractMeshesFromGLB(
     const out: USDAMeshData[] = [];
     const mesh = meshes[meshIdx];
     if (!mesh) return out;
+    const xrTraits = nodeXr || mesh.extras?.xr;
+    const cached = extractedPrimCache.get(meshIdx);
+    if (cached) {
+      for (let ci = 0; ci < cached.length; ci++) {
+        const entry = cached[ci]!;
+        if (++extractedMeshes > securityLimits.maxMeshes) {
+          throw new Error(
+            `GLB exceeds maximum allowed primitives (${extractedMeshes}/${securityLimits.maxMeshes})`,
+          );
+        }
+        extractedVertices += entry.vCount;
+        if (extractedVertices > securityLimits.maxVertices) {
+          throw new Error(
+            `GLB exceeds maximum allowed vertices (${extractedVertices}/${securityLimits.maxVertices})`,
+          );
+        }
+        if (entry.iCount > 0) {
+          extractedIndices += entry.iCount;
+          if (extractedIndices > securityLimits.maxIndices) {
+            throw new Error(
+              `GLB exceeds maximum allowed indices (${extractedIndices}/${securityLimits.maxIndices})`,
+            );
+          }
+        }
+        out.push({
+          ...entry.base,
+          name: entry.suffix ? `${instanceName}${entry.suffix}` : instanceName,
+          xrTraits,
+          ...(invisible ? {invisible: true} : {}),
+        });
+      }
+      return out;
+    }
+    const toCache: CachedExtractedPrim[] = [];
     const prims = mesh.primitives || [];
     for (let pIdx = 0; pIdx < prims.length; pIdx++) {
       const prim = prims[pIdx];
@@ -8942,15 +8991,25 @@ export function extractMeshesFromGLB(
           normAccIdx,
           3,
         );
-        normals = new Float32Array(rawNormals.length);
-        for (let i = 0; i < normAcc.count; i++) {
-          const nx = rawNormals[i * 3];
-          const ny = rawNormals[i * 3 + 1];
-          const nz = rawNormals[i * 3 + 2];
-          const len = Math.hypot(nx, ny, nz) || 1;
-          normals[i * 3] = nx / len;
-          normals[i * 3 + 1] = ny / len;
-          normals[i * 3 + 2] = nz / len;
+        const nCount = normAcc.count;
+        const natNorm = callNativeSanitizeF32(rawNormals, nCount, 3, 4);
+        if (natNorm) {
+          normals =
+            natNorm[0] === 0
+              ? rawNormals
+              : natNorm.subarray(8, 8 + nCount * 3);
+        } else {
+          normals = new Float32Array(rawNormals.length);
+          for (let i = 0; i < nCount; i++) {
+            const b = i * 3;
+            const nx = rawNormals[b]!;
+            const ny = rawNormals[b + 1]!;
+            const nz = rawNormals[b + 2]!;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            normals[b] = nx / len;
+            normals[b + 1] = ny / len;
+            normals[b + 2] = nz / len;
+          }
         }
       }
 
@@ -8971,38 +9030,62 @@ export function extractMeshesFromGLB(
       let colors: Float32Array | undefined;
       const colAccIdx = prim.attributes?.COLOR_0;
       if (colAccIdx !== undefined) {
-        const {acc: colAcc, buffer: colBuf} = getBufferSlice(colAccIdx);
+        const {acc: colAcc, buffer: colBuf, byteOffset: colOff} =
+          getBufferSlice(colAccIdx);
         const comps = colAcc.type === 'VEC4' ? 4 : 3;
         const vCount = Math.min(posAcc.count, Number(colAcc.count ?? 0));
         if (vCount > 0) {
           const ct = colAcc.componentType ?? 5126;
-          const raw =
-            ct === 5121
-              ? new Uint8Array(colBuf, 0, vCount * comps)
-              : ct === 5123
-                ? new Uint16Array(colBuf, 0, vCount * comps)
-                : new Float32Array(colBuf, 0, vCount * comps);
-          const s =
-            colAcc.normalized === false
-              ? 1
-              : ct === 5121
-                ? 1 / 255
-                : ct === 5123
-                  ? 1 / 65535
-                  : 1;
-          colors = new Float32Array(vCount * 3);
-          for (let i = 0; i < vCount; i++) {
-            for (let k = 0; k < 3; k++) {
-              colors[i * 3 + k] = finUsd(raw[i * comps + k]! * s, 1);
+          if (ct === 5121 || ct === 5123) {
+            const raw =
+              ct === 5121
+                ? new Uint8Array(colBuf, colOff, vCount * comps)
+                : new Uint16Array(colBuf, colOff, vCount * comps);
+            const s =
+              colAcc.normalized === false
+                ? 1
+                : ct === 5121
+                  ? 1 / 255
+                  : 1 / 65535;
+            colors = new Float32Array(vCount * 3);
+            for (let i = 0, o = 0, r = 0; i < vCount; i++, o += 3, r += comps) {
+              colors[o] = raw[r]! * s;
+              colors[o + 1] = raw[r + 1]! * s;
+              colors[o + 2] = raw[r + 2]! * s;
+            }
+          } else {
+            const raw = new Float32Array(colBuf, colOff, vCount * comps);
+            const natCol =
+              comps === 3 ? callNativeSanitizeF32(raw, vCount, 3, 3) : null;
+            if (natCol) {
+              colors =
+                natCol[0] === 0 ? raw : natCol.subarray(8, 8 + vCount * 3);
+            } else {
+              colors = new Float32Array(vCount * 3);
+              for (
+                let i = 0, o = 0, r = 0;
+                i < vCount;
+                i++, o += 3, r += comps
+              ) {
+                const c0 = raw[r]!;
+                const c1 = raw[r + 1]!;
+                const c2 = raw[r + 2]!;
+                colors[o] = c0 - c0 === 0 ? c0 : 1;
+                colors[o + 1] = c1 - c1 === 0 ? c1 : 1;
+                colors[o + 2] = c2 - c2 === 0 ? c2 : 1;
+              }
             }
           }
         }
       }
 
       let indices: Uint16Array | Uint32Array;
+      let countedIdx = 0;
       if (prim.indices !== undefined) {
-        const {acc: idxAcc, buffer: idxBuf} = getBufferSlice(prim.indices);
-        extractedIndices += idxAcc.count;
+        const {acc: idxAcc, buffer: idxBuf, byteOffset: idxOff} =
+          getBufferSlice(prim.indices);
+        countedIdx = idxAcc.count;
+        extractedIndices += countedIdx;
         if (extractedIndices > securityLimits.maxIndices) {
           throw new Error(
             `GLB exceeds maximum allowed indices (${extractedIndices}/${securityLimits.maxIndices})`,
@@ -9010,20 +9093,26 @@ export function extractMeshesFromGLB(
         }
         indices =
           idxAcc.componentType === 5125
-            ? new Uint32Array(idxBuf, 0, idxAcc.count)
+            ? new Uint32Array(idxBuf, idxOff, countedIdx)
             : idxAcc.componentType === 5121
-              ? Uint16Array.from(new Uint8Array(idxBuf, 0, idxAcc.count))
-              : new Uint16Array(idxBuf, 0, idxAcc.count);
+              ? Uint16Array.from(new Uint8Array(idxBuf, idxOff, countedIdx))
+              : new Uint16Array(idxBuf, idxOff, countedIdx);
         // Validate on the host: the sandbox worker's own index checks are not
         // a trust boundary, and out-of-range indices are invalid glTF that
         // would otherwise be written verbatim into USDA faceVertexIndices.
         const vertexCount = posAcc.count;
-        for (const idx of indices) {
-          if (idx >= vertexCount) {
-            throw new Error(
-              `SecurityError: Index buffer value (${idx}) out of vertex ` +
-                `bounds [0, ${vertexCount}).`,
-            );
+        if (
+          callNativeValidateIndices(indices, indices.length, vertexCount) ===
+          0xffffffff
+        ) {
+          for (let i = 0; i < indices.length; i++) {
+            const idx = indices[i]!;
+            if (idx >= vertexCount) {
+              throw new Error(
+                `SecurityError: Index buffer value (${idx}) out of vertex ` +
+                  `bounds [0, ${vertexCount}).`,
+              );
+            }
           }
         }
       } else {
@@ -9146,12 +9235,20 @@ export function extractMeshesFromGLB(
       }
 
       if (colors) {
-        if (color[0] !== 1 || color[1] !== 1 || color[2] !== 1) {
+        const cr = color[0];
+        const cg = color[1];
+        const cb = color[2];
+        if (cr !== 1 || cg !== 1 || cb !== 1) {
+          const dst =
+            colors.buffer === binBuffer
+              ? new Float32Array(colors.length)
+              : colors;
           for (let i = 0; i < colors.length; i += 3) {
-            colors[i] = colors[i]! * color[0];
-            colors[i + 1] = colors[i + 1]! * color[1];
-            colors[i + 2] = colors[i + 2]! * color[2];
+            dst[i] = colors[i]! * cr;
+            dst[i + 1] = colors[i + 1]! * cg;
+            dst[i + 2] = colors[i + 2]! * cb;
           }
+          colors = dst;
         }
         if (!textures?.[0]) {
           materialName = `${materialName}_vc`;
@@ -9166,14 +9263,16 @@ export function extractMeshesFromGLB(
         for (let ti = 0; ti < cap; ti++) {
           const tgt = prim.targets[ti];
           if (!tgt || tgt.POSITION === undefined) continue;
-          const {acc: mpAcc, buffer: mpBuf} = getBufferSlice(tgt.POSITION);
+          const {acc: mpAcc, buffer: mpBuf, byteOffset: mpOff} =
+            getBufferSlice(tgt.POSITION);
           if (mpAcc.count !== posAcc.count) continue;
-          const offsets = new Float32Array(mpBuf, 0, mpAcc.count * 3);
+          const offsets = new Float32Array(mpBuf, mpOff, mpAcc.count * 3);
           let normalOffsets: Float32Array | undefined;
           if (tgt.NORMAL !== undefined) {
-            const {acc: mnAcc, buffer: mnBuf} = getBufferSlice(tgt.NORMAL);
+            const {acc: mnAcc, buffer: mnBuf, byteOffset: mnOff} =
+              getBufferSlice(tgt.NORMAL);
             if (mnAcc.count === posAcc.count) {
-              normalOffsets = new Float32Array(mnBuf, 0, mnAcc.count * 3);
+              normalOffsets = new Float32Array(mnBuf, mnOff, mnAcc.count * 3);
             }
           }
           built.push({
@@ -9212,25 +9311,27 @@ export function extractMeshesFromGLB(
           ) {
             return null;
           }
-          const {buffer: jBuf} = getBufferSlice(jIdxAttr);
-          const {buffer: wBuf} = getBufferSlice(wIdxAttr);
+          const {buffer: jBuf, byteOffset: jOff, byteLength: jLen} =
+            getBufferSlice(jIdxAttr);
+          const {buffer: wBuf, byteOffset: wOff, byteLength: wLen} =
+            getBufferSlice(wIdxAttr);
           const vCnt = Math.min(posAcc.count, Number(jAcc.count ?? 0), Number(wAcc.count ?? 0));
           const jElemBytes = jAcc.componentType === 5123 ? 8 : 4;
           const wElemBytes =
             wAcc.componentType === 5121 ? 4 : wAcc.componentType === 5123 ? 8 : 16;
-          if (vCnt <= 0 || jBuf.byteLength < vCnt * jElemBytes || wBuf.byteLength < vCnt * wElemBytes) {
+          if (vCnt <= 0 || jLen < vCnt * jElemBytes || wLen < vCnt * wElemBytes) {
             return null;
           }
           const jRaw =
             jAcc.componentType === 5123
-              ? new Uint16Array(jBuf, 0, vCnt * 4)
-              : new Uint8Array(jBuf, 0, vCnt * 4);
+              ? new Uint16Array(jBuf, jOff, vCnt * 4)
+              : new Uint8Array(jBuf, jOff, vCnt * 4);
           const wRaw =
             wAcc.componentType === 5121
-              ? new Uint8Array(wBuf, 0, vCnt * 4)
+              ? new Uint8Array(wBuf, wOff, vCnt * 4)
               : wAcc.componentType === 5123
-                ? new Uint16Array(wBuf, 0, vCnt * 4)
-                : new Float32Array(wBuf, 0, vCnt * 4);
+                ? new Uint16Array(wBuf, wOff, vCnt * 4)
+                : new Float32Array(wBuf, wOff, vCnt * 4);
           const wScale =
             wAcc.componentType === 5121
               ? 1 / 255
@@ -9295,8 +9396,8 @@ export function extractMeshesFromGLB(
       const matAnimForPrim =
         prim.material !== undefined ? matAnimByIndex.get(prim.material) : undefined;
 
-      out.push({
-        name: prims.length > 1 ? `${instanceName}_p${pIdx}` : instanceName,
+      const suffix = prims.length > 1 ? `_p${pIdx}` : '';
+      const base: Omit<USDAMeshData, 'name' | 'xrTraits' | 'invisible'> = {
         positions,
         indices,
         normals,
@@ -9316,18 +9417,24 @@ export function extractMeshesFromGLB(
         ...(morphTargets ? {morphTargets, morphWeights} : {}),
         ...(jointIndices && jointWeights ? {jointIndices, jointWeights} : {}),
         ...(matAnimForPrim ? {materialAnim: matAnimForPrim} : {}),
-        xrTraits: nodeXr || mesh.extras?.xr,
+      };
+      toCache.push({suffix, vCount: posAcc.count, iCount: countedIdx, base});
+      out.push({
+        ...base,
+        name: suffix ? `${instanceName}${suffix}` : instanceName,
+        xrTraits,
         ...(invisible ? {invisible: true} : {}),
       });
     }
+    extractedPrimCache.set(meshIdx, toCache);
     return out;
   }
 
   const matAnimByIndex = new Map<number, USDAMaterialTimeSamples>();
   const readVecTop = (aIdx: number | undefined, stride: number) => {
     if (aIdx === undefined) return null;
-    const {acc, buffer} = getBufferSlice(aIdx);
-    return new Float32Array(buffer, 0, acc.count * stride);
+    const {acc, buffer, byteOffset} = getBufferSlice(aIdx);
+    return new Float32Array(buffer, byteOffset, acc.count * stride);
   };
   const readSampledMatValues = (
     samp: any,
@@ -10442,8 +10549,10 @@ export function sanitizeUsdStringLiteral(val: unknown): string {
 }
 
 function formatNum(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  if (Math.abs(n) < 1e-7) return '0';
+  if (n === 0 || n - n !== 0) return '0';
+  const a = n < 0 ? -n : n;
+  if (a < 1e-7) return '0';
+  if (a < 1e9 && (n | 0) === n) return `${n}.0`;
   const str = Number(n.toFixed(5)).toString();
   return str.indexOf('.') === -1 ? `${str}.0` : str;
 }
@@ -10495,6 +10604,19 @@ function formatIndicesArray(
   return Array.from(indices).join(', ');
 }
 
+function formatFloatsArray(values: Float32Array): string {
+  if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
+    const nativeFn = (globalThis as any)
+      .__three_live_native_format_usda_floats__;
+    if (typeof nativeFn === 'function') {
+      return nativeFn(values);
+    }
+  }
+  const parts = new Array<string>(values.length);
+  for (let i = 0; i < values.length; i++) parts[i] = formatNum(values[i]!);
+  return parts.join(', ');
+}
+
 /**
  * Generates valid Universal Scene Description ASCII (.usda) text from mesh/node data.
  */
@@ -10503,6 +10625,14 @@ export function generateUSDAFromMeshes(
   lights?: USDALightData[],
   options?: {includeAnchoringProperties?: boolean},
 ): string {
+  return generateUSDAChunksFromMeshes(meshes, lights, options).join('');
+}
+
+function generateUSDAChunksFromMeshes(
+  meshes: USDAMeshData[],
+  lights?: USDALightData[],
+  options?: {includeAnchoringProperties?: boolean},
+): string[] {
   const rawShadowLights: USDALightData[] =
     lights ??
     (meshes as {__usdaShadowLights?: USDALightData[]}).__usdaShadowLights ??
@@ -10535,9 +10665,16 @@ export function generateUSDAFromMeshes(
   const neutralVertexAO = (colors: Float32Array): Float32Array | null => {
     let ao = vertexAOCache.get(colors);
     if (ao !== undefined) return ao;
-    ao = new Float32Array(colors.length / 3);
+    const count = (colors.length / 3) | 0;
+    const nat = callNativeSanitizeF32(colors, count, 3, 5);
+    if (nat) {
+      ao = nat[0] === 0 ? null : nat.subarray(8, 8 + count);
+      vertexAOCache.set(colors, ao);
+      return ao;
+    }
+    ao = new Float32Array(count);
     let occluded = false;
-    for (let i = 0; i < ao.length; i++) {
+    for (let i = 0; i < count; i++) {
       const r = colors[i * 3]!;
       const g = colors[i * 3 + 1]!;
       const b = colors[i * 3 + 2]!;
@@ -10996,6 +11133,89 @@ def Scope "Meshes"
 {
 `;
 
+  const xrSer = getSharedRegistry().xrTraitSerializer;
+  const PLAIN_MESH_META = {
+    header: ' (\nprepend apiSchemas = ["MaterialBindingAPI"]\n)',
+    body: '',
+    tail: '',
+  };
+  const PLAIN_XFORM_META = {header: '', body: '', tail: ''};
+  const FALLBACK_XR_KEYS = [
+    'grab',
+    'billboard',
+    'follow',
+    'anchor',
+    'physics',
+    'collider',
+    'boundsIgnore',
+  ];
+  const xrUsdWeakCache = new WeakMap<
+    object,
+    {lines: string[]; prims: string}
+  >();
+  const xrUsdKeyCache = new Map<string, {lines: string[]; prims: string}>();
+  const resolveXrUsd = (
+    xr: XRMeshTraits,
+  ): {lines: string[]; prims: string} => {
+    const byRef = xrUsdWeakCache.get(xr);
+    if (byRef) return byRef;
+    let primKey: string | null = null;
+    const rec = xr as Record<string, unknown>;
+    const keys = Object.keys(rec);
+    if (keys.length <= 6) {
+      let acc = '';
+      let ok = true;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]!;
+        const v = rec[k];
+        const t = typeof v;
+        if (
+          v !== null &&
+          t !== 'string' &&
+          t !== 'number' &&
+          t !== 'boolean' &&
+          t !== 'undefined'
+        ) {
+          ok = false;
+          break;
+        }
+        acc += `${k}\u0001${t}\u0001${String(v)}\u0000`;
+      }
+      if (ok) {
+        primKey = acc;
+        const byKey = xrUsdKeyCache.get(primKey);
+        if (byKey) {
+          xrUsdWeakCache.set(xr, byKey);
+          return byKey;
+        }
+      }
+    }
+    const lines: string[] =
+      xrSer?.usdLines(xr, sanitizeUsdStringLiteral) ?? [];
+    if (!lines.length) {
+      for (let i = 0; i < FALLBACK_XR_KEYS.length; i++) {
+        const k = FALLBACK_XR_KEYS[i]!;
+        const v: unknown =
+          k === 'follow' && typeof xr.follow === 'object'
+            ? (xr.follow.mode ?? 'head')
+            : rec[k];
+        if (v !== undefined && (k !== 'boundsIgnore' || v === true)) {
+          lines.push(
+            typeof v === 'boolean'
+              ? `bool ${k} = ${v ? 1 : 0}`
+              : `string ${k} = "${sanitizeUsdStringLiteral(v)}"`,
+          );
+        }
+      }
+    }
+    const entry = {lines, prims: xrSer?.usdPrims?.(xr) ?? ''};
+    xrUsdWeakCache.set(xr, entry);
+    if (primKey !== null && xrUsdKeyCache.size < 512) {
+      xrUsdKeyCache.set(primKey, entry);
+    }
+    return entry;
+  };
+
   const formatPrimMeta = (
     xr: XRMeshTraits | undefined,
     isMesh: boolean,
@@ -11003,6 +11223,9 @@ def Scope "Meshes"
     hasMorphs?: boolean,
     visTimeSamples?: {visTimes?: number[]; visibilities?: boolean[]},
   ): {header: string; body: string; tail: string} => {
+    if (!xr && !invisible && !hasMorphs && !visTimeSamples?.visTimes?.length) {
+      return isMesh ? PLAIN_MESH_META : PLAIN_XFORM_META;
+    }
     const schemas: string[] = [];
     if (isMesh) schemas.push('"MaterialBindingAPI"');
     if (isMesh && hasMorphs) schemas.push('"SkelBindingAPI"');
@@ -11035,32 +11258,11 @@ def Scope "Meshes"
     if (schemas.length > 0) {
       metaLines.push(`prepend apiSchemas = [${schemas.join(', ')}]`);
     }
-    const ser = getSharedRegistry().xrTraitSerializer;
-    if (xr) {
-      const xrDictLines: string[] =
-        ser?.usdLines(xr, sanitizeUsdStringLiteral) ?? [];
-      if (!xrDictLines.length) {
-        for (const k of 'grab billboard follow anchor physics collider boundsIgnore'.split(
-          ' ',
-        )) {
-          const v: unknown =
-            k === 'follow' && typeof xr.follow === 'object'
-              ? (xr.follow.mode ?? 'head')
-              : (xr as Record<string, unknown>)[k];
-          if (v !== undefined && (k !== 'boundsIgnore' || v === true)) {
-            xrDictLines.push(
-              typeof v === 'boolean'
-                ? `bool ${k} = ${v ? 1 : 0}`
-                : `string ${k} = "${sanitizeUsdStringLiteral(v)}"`,
-            );
-          }
-        }
-      }
-      if (xrDictLines.length > 0) {
-        metaLines.push(
-          `customData = {\n  dictionary xr = {\n    ${xrDictLines.join('\n    ')}\n  }\n}`,
-        );
-      }
+    const cachedXr = xr ? resolveXrUsd(xr) : null;
+    if (cachedXr && cachedXr.lines.length > 0) {
+      metaLines.push(
+        `customData = {\n  dictionary xr = {\n    ${cachedXr.lines.join('\n    ')}\n  }\n}`,
+      );
     }
     const header = metaLines.length > 0 ? ` (\n${metaLines.join('\n')}\n)` : '';
     let body = '';
@@ -11095,7 +11297,7 @@ def Scope "Meshes"
     const tail =
       (parsedAe
         ? `def SpatialAudio "AudioEmitter"\n{\n${parsedAe.src ? `asset inputs:file = @${sanitizeUsdStringLiteral(parsedAe.src).replace(/@/g, '')}@\n` : ''}uniform token inputs:auralMode = "${parsedAe.isGlobal ? 'nonSpatial' : 'spatial'}"\nuniform token inputs:playbackMode = "${parsedAe.loop ? 'loopFromStart' : 'onceFromStart'}"\ndouble gain = ${formatNum(parsedAe.volume)}\n}\n`
-        : '') + (xr ? (ser?.usdPrims?.(xr) ?? '') : '');
+        : '') + (cachedXr ? cachedXr.prims : '');
     return {header, body, tail};
   };
 
@@ -11176,27 +11378,38 @@ def Scope "Meshes"
     ) {
       body = cached.geomBody;
     } else {
-      const posCount = mesh.positions.length / 3;
+      const posCount = (mesh.positions.length / 3) | 0;
       let minX = Infinity,
         minY = Infinity,
         minZ = Infinity;
       let maxX = -Infinity,
         maxY = -Infinity,
         maxZ = -Infinity;
-      for (let i = 0; i < posCount; i++) {
-        const x = mesh.positions[i * 3];
-        const y = mesh.positions[i * 3 + 1];
-        const z = mesh.positions[i * 3 + 2];
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        if (z < minZ) minZ = z;
-        if (z > maxZ) maxZ = z;
-      }
-      if (!isFinite(minX)) {
-        minX = minY = minZ = -1;
-        maxX = maxY = maxZ = 1;
+      const natBounds =
+        posCount > 0 ? callNativeSanitizeF32(mesh.positions, posCount, 3, 1) : null;
+      if (natBounds && natBounds[0] === 0) {
+        minX = natBounds[1]!;
+        minY = natBounds[2]!;
+        minZ = natBounds[3]!;
+        maxX = natBounds[4]!;
+        maxY = natBounds[5]!;
+        maxZ = natBounds[6]!;
+      } else {
+        for (let i = 0; i < posCount; i++) {
+          const x = mesh.positions[i * 3];
+          const y = mesh.positions[i * 3 + 1];
+          const z = mesh.positions[i * 3 + 2];
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+        if (!isFinite(minX)) {
+          minX = minY = minZ = -1;
+          maxX = maxY = maxZ = 1;
+        }
       }
       const triCount = Math.floor(mesh.indices.length / 3);
       const faceVertexCountsStr =
@@ -11240,9 +11453,7 @@ interpolation = "vertex"
     if (vao) {
       let aoStr = vertexAOStrCache.get(vao);
       if (aoStr === undefined) {
-        const parts = new Array<string>(vao.length);
-        for (let i = 0; i < vao.length; i++) parts[i] = formatNum(vao[i]!);
-        aoStr = `float[] primvars:displayOcclusion = [${parts.join(', ')}] (\ninterpolation = "vertex"\n)\n`;
+        aoStr = `float[] primvars:displayOcclusion = [${formatFloatsArray(vao)}] (\ninterpolation = "vertex"\n)\n`;
         vertexAOStrCache.set(vao, aoStr);
       }
       body += aoStr;
@@ -11264,8 +11475,8 @@ interpolation = "vertex"
       const skName = skinPrimNames[mesh.skinIndex!]!;
       body += `rel skel:skeleton = </Root/${skName}>\n`;
       body += `matrix4d primvars:skel:geomBindTransform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )\n`;
-      body += `int[] primvars:skel:jointIndices = [${Array.from(mesh.jointIndices!).join(', ')}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
-      body += `float[] primvars:skel:jointWeights = [${Array.from(mesh.jointWeights!, (w) => formatNum(w)).join(', ')}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
+      body += `int[] primvars:skel:jointIndices = [${formatIndicesArray(mesh.jointIndices!)}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
+      body += `float[] primvars:skel:jointWeights = [${formatFloatsArray(mesh.jointWeights!)}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
     }
     if (mesh.morphTargets && mesh.morphTargets.length > 0) {
       const shapeNames = mesh.morphTargets.map((mt, idx) =>
@@ -11504,18 +11715,17 @@ interpolation = "vertex"
       }
     }
   }
-  usda = usdaChunks.join('').replace(
+  usdaChunks[0] = usdaChunks[0]!.replace(
     MORPH_SKEL_PLACEHOLDER,
     () =>
       (sharedMorphSkelUsed ? `def Skeleton "MorphSkeleton"\n{\n${identSkel}}\n` : '') +
       morphSkelDefs.join(''),
   );
 
-  usda += `}
-`;
+  let usdaTail = `}\n`;
 
   if (activeShadowLights.length > 0) {
-    usda += `def Scope "Lights"\n{\n`;
+    usdaTail += `def Scope "Lights"\n{\n`;
     const usedLightNames = new Set<string>();
     for (let li = 0; li < activeShadowLights.length; li++) {
       const l = activeShadowLights[li];
@@ -11612,15 +11822,15 @@ interpolation = "vertex"
             : (l.intensity ?? 1) /
               Math.max(1e-6, l.rectAreaLight.width * l.rectAreaLight.height)
           : (l.intensity ?? 1);
-      usda += `def ${primType} "${lName}"${lightHeader}\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(usdIntensity)}\n${shadowEnableLine}${shapingLines}${xformLines}}\n`;
+      usdaTail += `def ${primType} "${lName}"${lightHeader}\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(usdIntensity)}\n${shadowEnableLine}${shapingLines}${xformLines}}\n`;
     }
-    usda += `}\n`;
+    usdaTail += `}\n`;
   }
 
-  usda += `}
-`;
+  usdaTail += `}\n`;
+  usdaChunks.push(usdaTail);
 
-  return usda;
+  return usdaChunks;
 }
 
 /**
@@ -11792,11 +12002,22 @@ function packMeshesToUSDZ(
   meshes: USDAMeshData[],
   options?: USDZOptions,
 ): Uint8Array {
-  const entries: ZipEntry[] = [
-    {
-      filename: 'model.usda',
-      data: encodeUtf8(generateUSDAFromMeshes(meshes, undefined, options)),
-    },
+  const nativeChunkZip =
+    typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS
+      ? (globalThis as any).__three_live_native_build_usdz_zip_chunks__
+      : undefined;
+  const useChunkZip = typeof nativeChunkZip === 'function';
+  const entries: Array<ZipEntry & {dataChunks?: string[]}> = [
+    useChunkZip
+      ? {
+          filename: 'model.usda',
+          data: new Uint8Array(0),
+          dataChunks: generateUSDAChunksFromMeshes(meshes, undefined, options),
+        }
+      : {
+          filename: 'model.usda',
+          data: encodeUtf8(generateUSDAFromMeshes(meshes, undefined, options)),
+        },
   ];
   const seenFiles = new Set<string>(['model.usda']);
   const stack: USDAMeshData[] = [...meshes];
@@ -11814,7 +12035,7 @@ function packMeshesToUSDZ(
       }
     }
   }
-  return buildUSDZZip(entries);
+  return useChunkZip ? nativeChunkZip(entries) : buildUSDZZip(entries);
 }
 
 /** Options for USDZ export (`sceneToUSDZ`, `glbToUSDZ`, `generateUSDZ`). */

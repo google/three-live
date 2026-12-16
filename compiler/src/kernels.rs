@@ -40,8 +40,8 @@ use crate::material_preset::{
 };
 use crate::usdz::{
     calculate_crc32, decode_b64_image_data_uri, encode_rgba_png_data_uri_impl,
-    format_usda_ints_from_bytes, format_usda_points_from_bytes, format_usda_uvs_from_bytes,
-    try_build_usdz_zip_refs, ZipEntryRef,
+    format_usda_floats_from_bytes, format_usda_ints_from_bytes, format_usda_points_from_bytes,
+    format_usda_uvs_from_bytes, try_build_usdz_zip_refs, ZipEntryRef,
 };
 
 /// ABI version of `three_live_kernels.h`.
@@ -1450,6 +1450,22 @@ pub unsafe extern "C" fn three_live_kernel_format_usda_ints(
     })
 }
 
+/// # Safety
+/// `values_f32` must reference valid `f32` bytes when non-empty.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_format_usda_floats(
+    values_f32: ThreeLiveKernelSlice,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let bytes = match values_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let s = format_usda_floats_from_bytes(bytes);
+        ThreeLiveKernelBuffer::from_vec(s.into_bytes())
+    })
+}
+
 /// Builds a 64-byte aligned USDZ archive from packed entries:
 /// `[count: u32][name_len: u32, name_utf8, data_len: u32, data_bytes]*` (little-endian `u32`).
 ///
@@ -2330,13 +2346,22 @@ unsafe extern "C" fn invoke_max_edge_sq(
     })
 }
 
+unsafe extern "C" fn invoke_format_usda_floats(
+    _scalars: *const f64,
+    _scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| three_live_kernel_format_usda_floats(slice_at_raw(slices, slice_count, 0)))
+}
+
 macro_rules! cstr {
     ($s:literal) => {
         concat!($s, "\0").as_ptr() as *const c_char
     };
 }
 
-static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 31] = [
+static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 32] = [
     ThreeLiveKernelDescriptor {
         kernel_id: 1,
         name: cstr!("box"),
@@ -2585,6 +2610,14 @@ static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 31] = [
         fn_ptr: three_live_kernel_max_edge_sq as *const c_void,
         invoke: invoke_max_edge_sq,
     },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 32,
+        name: cstr!("format_usda_floats"),
+        js_global_name: cstr!("__three_live_native_format_usda_floats__"),
+        signature: cstr!("(b)->str"),
+        fn_ptr: three_live_kernel_format_usda_floats as *const c_void,
+        invoke: invoke_format_usda_floats,
+    },
 ];
 
 /// Returns a pointer to the static [`ThreeLiveKernelDescriptor`] table and writes its length to
@@ -2608,11 +2641,11 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn table_has_31_valid_descriptors_and_safe_deallocation() {
+    fn table_has_32_valid_descriptors_and_safe_deallocation() {
         assert_eq!(three_live_kernels_abi_version(), THREE_LIVE_KERNELS_ABI_VERSION);
         let mut count = 0usize;
         let ptr = unsafe { three_live_kernels_table(&mut count) };
-        assert_eq!(count, 31);
+        assert_eq!(count, 32);
         assert!(!ptr.is_null());
 
         let slice = unsafe { std::slice::from_raw_parts(ptr, count) };
@@ -3097,5 +3130,73 @@ mod tests {
             )
         });
         assert!((me_u16[0] - 52.0).abs() < 1e-4, "got {:?}", me_u16);
+
+        // 27 (extended): sanitize_f32 mode 4 (normalize VEC3) & mode 5 (neutral vertex AO)
+        let n_unit = to_f32_bytes(&[0.0, 1.0, 0.0, -1.0, 0.0, 0.0]);
+        let n_clean = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: n_unit.as_ptr(), len: n_unit.len() },
+                2,
+                3,
+                4,
+            )
+        });
+        assert_eq!(n_clean.len(), 8);
+        assert_eq!(n_clean[0], 0.0);
+        let n_raw = to_f32_bytes(&[0.0, 1.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0]);
+        let n_norm = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: n_raw.as_ptr(), len: n_raw.len() },
+                3,
+                3,
+                4,
+            )
+        });
+        assert_eq!(n_norm.len(), 17);
+        assert_eq!(n_norm[0], 1.0);
+        assert!((n_norm[11] - 0.6).abs() < 1e-6 && (n_norm[12] - 0.8).abs() < 1e-6);
+        assert_eq!(&n_norm[14..17], &[0.0, 0.0, 0.0]);
+
+        let ao_rgb = to_f32_bytes(&[0.5, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        let ao_out = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: ao_rgb.as_ptr(), len: ao_rgb.len() },
+                2,
+                3,
+                5,
+            )
+        });
+        assert_eq!(ao_out.len(), 10);
+        assert_eq!(ao_out[0], 1.0);
+        assert!((ao_out[8] - 0.5).abs() < 1e-6 && (ao_out[9] - 1.0).abs() < 1e-6);
+
+        let tinted_rgb = to_f32_bytes(&[0.9, 0.2, 0.2]);
+        let tinted_out = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: tinted_rgb.as_ptr(), len: tinted_rgb.len() },
+                1,
+                3,
+                5,
+            )
+        });
+        assert_eq!(tinted_out.len(), 8);
+        assert_eq!(tinted_out[0], 0.0);
+
+        // 32: format_usda_floats
+        let f_bytes = to_f32_bytes(&[0.0, 0.5, 1.0]);
+        let f_buf = unsafe {
+            three_live_kernel_format_usda_floats(ThreeLiveKernelSlice {
+                data: f_bytes.as_ptr(),
+                len: f_bytes.len(),
+            })
+        };
+        assert_eq!(f_buf.status, THREE_LIVE_KERNEL_OK);
+        let f_str = unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(f_buf.data, f_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { three_live_kernel_free(f_buf.data, f_buf.capacity) };
+        assert_eq!(f_str, "0, 0.5, 1.0");
     }
 }

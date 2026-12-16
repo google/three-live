@@ -1961,9 +1961,11 @@ export function installSandboxHardening(
   const nativeHooks = [
     '__three_live_native_crc32__',
     '__three_live_native_build_usdz_zip__',
+    '__three_live_native_build_usdz_zip_chunks__',
     '__three_live_native_format_usda_points__',
     '__three_live_native_format_usda_uvs__',
     '__three_live_native_format_usda_ints__',
+    '__three_live_native_format_usda_floats__',
     '__three_live_native_utf8_encode__',
     '__three_live_native_utf8_decode__',
     '__three_live_native_encode_rgba_png__',
