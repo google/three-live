@@ -29,9 +29,11 @@ use crate::constants::{
     SECURITY_3D_MAX_HEAP_BYTES, SECURITY_3D_MAX_INDICES, SECURITY_3D_MAX_VERTICES,
 };
 use crate::geometry::{
-    buffers_to_csg_polygons, compute_vertex_normals_slice, csg_polygons_to_geometry, evaluate_csg,
-    generate_box, generate_cylinder, generate_plane, generate_sphere, generate_torus,
-    generate_torus_knot, NativeGeometry,
+    buffers_to_csg_polygons, compute_vertex_normals_slice, csg_polygons_to_geometry,
+    decompose_mat4_batch_bytes, evaluate_csg, generate_box, generate_box_segmented,
+    generate_cylinder, generate_plane, generate_sphere, generate_torus, generate_torus_knot,
+    max_world_edge_sq_bytes, sanitize_f32_bytes, transform_pos_norm_bytes, validate_indices_bytes,
+    NativeGeometry,
 };
 use crate::material_preset::{
     generate_material_preset, height_to_normal, unit_to_byte, PresetParams, MATERIAL_PRESETS,
@@ -1708,6 +1710,150 @@ pub unsafe extern "C" fn three_live_kernel_ao_bake(
     })
 }
 
+fn f32_slice_to_kernel_buf(vals: &[f32]) -> ThreeLiveKernelBuffer {
+    let mut out = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        out.extend_from_slice(&v.to_ne_bytes());
+    }
+    ThreeLiveKernelBuffer::from_vec(out)
+}
+
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub extern "C" fn three_live_kernel_box_segmented(
+    width: f32,
+    height: f32,
+    depth: f32,
+    width_segments: u32,
+    height_segments: u32,
+    depth_segments: u32,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let ws = (width_segments as usize).clamp(1, 2048);
+        let hs = (height_segments as usize).clamp(1, 2048);
+        let ds = (depth_segments as usize).clamp(1, 2048);
+        let est_verts =
+            2usize.saturating_mul((ws + 1) * (hs + 1) + (ws + 1) * (ds + 1) + (hs + 1) * (ds + 1));
+        let est_idx = 12usize.saturating_mul(ws * hs + ws * ds + hs * ds);
+        if est_verts > SECURITY_3D_MAX_VERTICES || est_idx > SECURITY_3D_MAX_INDICES {
+            return ThreeLiveKernelBuffer::err(THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
+        }
+        pack_geometry(&generate_box_segmented(width, height, depth, ws, hs, ds))
+    })
+}
+
+/// # Safety
+/// `data_f32` must reference valid `f32` bytes when non-empty.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_sanitize_f32(
+    data_f32: ThreeLiveKernelSlice,
+    count: u32,
+    comps: u32,
+    mode: u32,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let bytes = match data_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        if comps == 0 || comps > 16 {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        f32_slice_to_kernel_buf(&sanitize_f32_bytes(bytes, count as usize, comps as usize, mode))
+    })
+}
+
+/// # Safety
+/// `ints_bytes` must reference valid `u16` or `u32` bytes when non-empty.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_validate_indices(
+    ints_bytes: ThreeLiveKernelSlice,
+    is_u16: u32,
+    count: u32,
+    vertex_count: u32,
+) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ints_bytes
+            .as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES)
+            .map(|b| validate_indices_bytes(b, is_u16 != 0, count as usize, vertex_count as usize))
+            .unwrap_or(u32::MAX)
+    }))
+    .unwrap_or(u32::MAX)
+}
+
+/// # Safety
+/// `matrices_f32` must reference valid `f32` bytes when non-empty.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_decompose_mat4_batch(
+    matrices_f32: ThreeLiveKernelSlice,
+    count: u32,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let bytes = match matrices_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        if count == 0 || count > 65536 {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        f32_slice_to_kernel_buf(&decompose_mat4_batch_bytes(bytes, count as usize))
+    })
+}
+
+/// # Safety
+/// `pos_f32`/`norm_f32` must point to valid `f32` memory and `mat16_f64` to 16 native-endian `f64`s (128 bytes).
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_transform_pos_norm(
+    pos_f32: ThreeLiveKernelSlice,
+    norm_f32: ThreeLiveKernelSlice,
+    mat16_f64: ThreeLiveKernelSlice,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let pb = match pos_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let nb = match norm_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let mb = match mat16_f64.as_bytes_capped(1024) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        if pb.len() / 12 > SECURITY_3D_MAX_VERTICES {
+            return ThreeLiveKernelBuffer::err(THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
+        }
+        f32_slice_to_kernel_buf(&transform_pos_norm_bytes(pb, nb, mb))
+    })
+}
+
+/// # Safety
+/// All non-empty `ThreeLiveKernelSlice` arguments must point to valid memory (`mat16_f64`: 16 `f64`s, 128 bytes).
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_max_edge_sq(
+    pos_f32: ThreeLiveKernelSlice,
+    idx_bytes: ThreeLiveKernelSlice,
+    is_u16: u32,
+    mat16_f64: ThreeLiveKernelSlice,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let pb = match pos_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let ib = match idx_bytes.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let mb = match mat16_f64.as_bytes_capped(1024) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let max_sq = max_world_edge_sq_bytes(pb, ib, is_u16 != 0, mb);
+        f32_slice_to_kernel_buf(&[max_sq])
+    })
+}
+
 // =============================================================================================
 // Uniform C-ABI Dispatcher Trampolines & Descriptor Table
 // =============================================================================================
@@ -2088,13 +2234,109 @@ unsafe extern "C" fn invoke_ao_bake(
     })
 }
 
+unsafe extern "C" fn invoke_box_segmented(
+    scalars: *const f64,
+    scalar_count: usize,
+    _slices: *const ThreeLiveKernelSlice,
+    _slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        three_live_kernel_box_segmented(
+            scalar_at_raw(scalars, scalar_count, 0, 1.0) as f32,
+            scalar_at_raw(scalars, scalar_count, 1, 1.0) as f32,
+            scalar_at_raw(scalars, scalar_count, 2, 1.0) as f32,
+            scalar_at_raw(scalars, scalar_count, 3, 1.0).max(1.0) as u32,
+            scalar_at_raw(scalars, scalar_count, 4, 1.0).max(1.0) as u32,
+            scalar_at_raw(scalars, scalar_count, 5, 1.0).max(1.0) as u32,
+        )
+    })
+}
+
+unsafe extern "C" fn invoke_sanitize_f32(
+    scalars: *const f64,
+    scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let count = scalar_at_raw(scalars, scalar_count, 0, 0.0).max(0.0) as u32;
+        let comps = scalar_at_raw(scalars, scalar_count, 1, 0.0).max(0.0) as u32;
+        let mode = scalar_at_raw(scalars, scalar_count, 2, 0.0).max(0.0) as u32;
+        three_live_kernel_sanitize_f32(slice_at_raw(slices, slice_count, 0), count, comps, mode)
+    })
+}
+
+unsafe extern "C" fn invoke_validate_indices(
+    scalars: *const f64,
+    scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let is_u16 = if scalar_at_raw(scalars, scalar_count, 0, 0.0) != 0.0 { 1 } else { 0 };
+        let count = scalar_at_raw(scalars, scalar_count, 1, 0.0).max(0.0) as u32;
+        let vc = scalar_at_raw(scalars, scalar_count, 2, 0.0).max(0.0) as u32;
+        let max_idx = three_live_kernel_validate_indices(
+            slice_at_raw(slices, slice_count, 0),
+            is_u16,
+            count,
+            vc,
+        );
+        ThreeLiveKernelBuffer::from_vec(max_idx.to_ne_bytes().to_vec())
+    })
+}
+
+unsafe extern "C" fn invoke_decompose_mat4_batch(
+    scalars: *const f64,
+    scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let count = scalar_at_raw(scalars, scalar_count, 0, 0.0).max(0.0) as u32;
+        three_live_kernel_decompose_mat4_batch(slice_at_raw(slices, slice_count, 0), count)
+    })
+}
+
+unsafe extern "C" fn invoke_transform_pos_norm(
+    _scalars: *const f64,
+    _scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        three_live_kernel_transform_pos_norm(
+            slice_at_raw(slices, slice_count, 0),
+            slice_at_raw(slices, slice_count, 1),
+            slice_at_raw(slices, slice_count, 2),
+        )
+    })
+}
+
+unsafe extern "C" fn invoke_max_edge_sq(
+    scalars: *const f64,
+    scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let is_u16 = if scalar_at_raw(scalars, scalar_count, 0, 0.0) != 0.0 { 1 } else { 0 };
+        three_live_kernel_max_edge_sq(
+            slice_at_raw(slices, slice_count, 0),
+            slice_at_raw(slices, slice_count, 1),
+            is_u16,
+            slice_at_raw(slices, slice_count, 2),
+        )
+    })
+}
+
 macro_rules! cstr {
     ($s:literal) => {
         concat!($s, "\0").as_ptr() as *const c_char
     };
 }
 
-static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 25] = [
+static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 31] = [
     ThreeLiveKernelDescriptor {
         kernel_id: 1,
         name: cstr!("box"),
@@ -2295,6 +2537,54 @@ static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 25] = [
         fn_ptr: three_live_kernel_ao_bake as *const c_void,
         invoke: invoke_ao_bake,
     },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 26,
+        name: cstr!("box_segmented"),
+        js_global_name: cstr!("__three_live_native_box_segmented__"),
+        signature: cstr!("(f,f,f,f,f,f)->geom"),
+        fn_ptr: three_live_kernel_box_segmented as *const c_void,
+        invoke: invoke_box_segmented,
+    },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 27,
+        name: cstr!("sanitize_f32"),
+        js_global_name: cstr!("__three_live_native_sanitize_f32__"),
+        signature: cstr!("(b,f,f,f)->f32"),
+        fn_ptr: three_live_kernel_sanitize_f32 as *const c_void,
+        invoke: invoke_sanitize_f32,
+    },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 28,
+        name: cstr!("validate_indices"),
+        js_global_name: cstr!("__three_live_native_validate_indices__"),
+        signature: cstr!("(i,f,f)->u32"),
+        fn_ptr: three_live_kernel_validate_indices as *const c_void,
+        invoke: invoke_validate_indices,
+    },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 29,
+        name: cstr!("decompose_mat4_batch"),
+        js_global_name: cstr!("__three_live_native_decompose_mat4_batch__"),
+        signature: cstr!("(b,f)->f32"),
+        fn_ptr: three_live_kernel_decompose_mat4_batch as *const c_void,
+        invoke: invoke_decompose_mat4_batch,
+    },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 30,
+        name: cstr!("transform_pos_norm"),
+        js_global_name: cstr!("__three_live_native_transform_pos_norm__"),
+        signature: cstr!("(b,b,b)->f32"),
+        fn_ptr: three_live_kernel_transform_pos_norm as *const c_void,
+        invoke: invoke_transform_pos_norm,
+    },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 31,
+        name: cstr!("max_edge_sq"),
+        js_global_name: cstr!("__three_live_native_max_edge_sq__"),
+        signature: cstr!("(b,i,b)->f32"),
+        fn_ptr: three_live_kernel_max_edge_sq as *const c_void,
+        invoke: invoke_max_edge_sq,
+    },
 ];
 
 /// Returns a pointer to the static [`ThreeLiveKernelDescriptor`] table and writes its length to
@@ -2318,11 +2608,11 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn table_has_25_valid_descriptors_and_safe_deallocation() {
+    fn table_has_31_valid_descriptors_and_safe_deallocation() {
         assert_eq!(three_live_kernels_abi_version(), THREE_LIVE_KERNELS_ABI_VERSION);
         let mut count = 0usize;
         let ptr = unsafe { three_live_kernels_table(&mut count) };
-        assert_eq!(count, 25);
+        assert_eq!(count, 31);
         assert!(!ptr.is_null());
 
         let slice = unsafe { std::slice::from_raw_parts(ptr, count) };
@@ -2568,5 +2858,244 @@ mod tests {
         assert_eq!(row_png[25], 2);
         verify_crcs(&row_png);
         assert_eq!(decode_png_rgba(&row_png).unwrap().2, row);
+    }
+
+    #[test]
+    fn tier1_fast_path_kernels_c_abi_and_quotas() {
+        let to_f32_bytes =
+            |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_ne_bytes()).collect() };
+        let read_f32_and_free = |buf: ThreeLiveKernelBuffer| -> Vec<f32> {
+            assert_eq!(buf.status, THREE_LIVE_KERNEL_OK);
+            assert_eq!(buf.len % 4, 0);
+            let vals = if buf.len == 0 {
+                Vec::new()
+            } else {
+                let bytes = unsafe { std::slice::from_raw_parts(buf.data, buf.len) };
+                bytes.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect()
+            };
+            unsafe { three_live_kernel_free(buf.data, buf.capacity) };
+            vals
+        };
+
+        // 26: box_segmented (2x3x4 -> 94 verts, 312 indices; oversized -> quota error)
+        let box_buf = three_live_kernel_box_segmented(2.0, 3.0, 4.0, 2, 3, 4);
+        assert_eq!(box_buf.status, THREE_LIVE_KERNEL_OK);
+        unsafe {
+            let b = std::slice::from_raw_parts(box_buf.data, box_buf.len);
+            let pos_len = u32::from_le_bytes(b[0..4].try_into().unwrap());
+            let norm_len = u32::from_le_bytes(b[4..8].try_into().unwrap());
+            let uv_len = u32::from_le_bytes(b[8..12].try_into().unwrap());
+            let idx_len = u32::from_le_bytes(b[12..16].try_into().unwrap());
+            assert_eq!((pos_len, norm_len, uv_len, idx_len), (282, 282, 188, 312));
+            // First face is +X (matches Three.js BoxGeometry)
+            let nx0 = f32::from_le_bytes(b[16 + 282 * 4..16 + 283 * 4].try_into().unwrap());
+            assert!((nx0 - 1.0).abs() < 1e-6, "expected +X first face normal, got {nx0}");
+            three_live_kernel_free(box_buf.data, box_buf.capacity);
+        }
+        let quota_buf = three_live_kernel_box_segmented(1.0, 1.0, 1.0, 500, 500, 500);
+        assert_eq!(quota_buf.status, THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
+        assert!(quota_buf.data.is_null());
+
+        // 27: sanitize_f32 (modes 0/1/2/3 clean 8-float header + dirty 8+n payload)
+        let clean_pos = to_f32_bytes(&[-1.5, 2.0, 0.25, 3.5, -4.0, 1.75]);
+        let clean_res = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: clean_pos.as_ptr(), len: clean_pos.len() },
+                2,
+                3,
+                1,
+            )
+        });
+        assert_eq!(clean_res, vec![0.0, -1.5, -4.0, 0.25, 3.5, 2.0, 1.75, 1.0]);
+
+        let dirty_pos = to_f32_bytes(&[f32::NAN, 2.0, f32::INFINITY, -1.0, 0.5, 3.0]);
+        let dirty_res = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: dirty_pos.as_ptr(), len: dirty_pos.len() },
+                2,
+                3,
+                1,
+            )
+        });
+        assert_eq!(dirty_res.len(), 14);
+        assert_eq!(dirty_res[0], 1.0);
+        assert_eq!(&dirty_res[1..7], &[-1.0, 0.5, 0.0, 0.0, 2.0, 3.0]);
+        assert_eq!(&dirty_res[8..14], &[0.0, 2.0, 0.0, -1.0, 0.5, 3.0]);
+
+        // Mode 2 (COLOR_0): NaN -> 1, <0 -> 0, tracks inUnit (<= 1.0)
+        let dirty_col = to_f32_bytes(&[-0.2, 1.5, f32::NAN]);
+        let col_res = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: dirty_col.as_ptr(), len: dirty_col.len() },
+                1,
+                3,
+                2,
+            )
+        });
+        assert_eq!(col_res[0], 1.0);
+        assert_eq!(col_res[7], 0.0); // 1.5 > 1.0 => not inUnit
+        assert_eq!(&col_res[8..11], &[0.0, 1.5, 1.0]);
+
+        // Mode 3 (instanceColor): non-finite -> 1.0
+        let inst_col = to_f32_bytes(&[0.5, f32::NEG_INFINITY, 0.25]);
+        let ic_res = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: inst_col.as_ptr(), len: inst_col.len() },
+                1,
+                3,
+                3,
+            )
+        });
+        assert_eq!(ic_res[0], 1.0);
+        assert_eq!(&ic_res[8..11], &[0.5, 1.0, 0.25]);
+
+        // Mode 0 (generic): clean returns 8-float header
+        let uv_b = to_f32_bytes(&[0.0, 1.0, 0.5, 0.5]);
+        let uv_res = read_f32_and_free(unsafe {
+            three_live_kernel_sanitize_f32(
+                ThreeLiveKernelSlice { data: uv_b.as_ptr(), len: uv_b.len() },
+                2,
+                2,
+                0,
+            )
+        });
+        assert_eq!(uv_res.len(), 8);
+        assert_eq!(uv_res[0], 0.0);
+
+        // 28: validate_indices (u16/u32 valid, OOB -> u32::MAX, truncated -> u32::MAX)
+        let u16_b: Vec<u8> = [0u16, 4, 2].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let u16_s = ThreeLiveKernelSlice { data: u16_b.as_ptr(), len: u16_b.len() };
+        assert_eq!(unsafe { three_live_kernel_validate_indices(u16_s, 1, 3, 5) }, 4);
+        assert_eq!(unsafe { three_live_kernel_validate_indices(u16_s, 1, 3, 4) }, u32::MAX);
+        assert_eq!(unsafe { three_live_kernel_validate_indices(u16_s, 1, 4, 10) }, u32::MAX);
+        let u32_b: Vec<u8> = [1u32, 70000, 3].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let u32_s = ThreeLiveKernelSlice { data: u32_b.as_ptr(), len: u32_b.len() };
+        assert_eq!(unsafe { three_live_kernel_validate_indices(u32_s, 0, 3, 70001) }, 70000);
+        assert_eq!(unsafe { three_live_kernel_validate_indices(u32_s, 0, 3, 70000) }, u32::MAX);
+
+        // 29: decompose_mat4_batch (90deg Y rot + scale + translate, and mirrored negative det)
+        #[rustfmt::skip]
+        let mats = to_f32_bytes(&[
+            // Mat 0: rotY(+90deg) * scale(2, 3, 4) + translate(10, 20, 30)
+            0.0, 0.0, -2.0, 0.0,
+            0.0, 3.0,  0.0, 0.0,
+            4.0, 0.0,  0.0, 0.0,
+            10.0, 20.0, 30.0, 1.0,
+            // Mat 1: mirror X (det < 0), NaN tx -> 0
+            -1.0, 0.0, 0.0, 0.0,
+             0.0, 2.0, 0.0, 0.0,
+             0.0, 0.0, 3.0, 0.0,
+            f32::NAN, 1.0, -2.0, 1.0,
+        ]);
+        let trs = read_f32_and_free(unsafe {
+            three_live_kernel_decompose_mat4_batch(
+                ThreeLiveKernelSlice { data: mats.as_ptr(), len: mats.len() },
+                2,
+            )
+        });
+        assert_eq!(trs.len(), 20);
+        assert_eq!(&trs[0..6], &[10.0, 20.0, 30.0, 0.0, 1.0, -2.0]);
+        let s2 = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (trs[6]).abs() < 1e-5
+                && (trs[7] - s2).abs() < 1e-5
+                && (trs[8]).abs() < 1e-5
+                && (trs[9] - s2).abs() < 1e-5
+        );
+        assert!(
+            (trs[14] - 2.0).abs() < 1e-5
+                && (trs[15] - 3.0).abs() < 1e-5
+                && (trs[16] - 4.0).abs() < 1e-5
+        );
+        assert!(
+            (trs[17] - -1.0).abs() < 1e-5
+                && (trs[18] - 2.0).abs() < 1e-5
+                && (trs[19] - 3.0).abs() < 1e-5
+        );
+
+        // 30: transform_pos_norm with f64 matrix: non-uniform scale (2, 1, 1) + translate (5, 0, 0)
+        let to_f64_bytes =
+            |v: &[f64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_ne_bytes()).collect() };
+        let p = to_f32_bytes(&[1.0, 2.0, 3.0]);
+        let n = to_f32_bytes(&[s2, s2, 0.0]);
+        #[rustfmt::skip]
+        let m_scale = to_f64_bytes(&[
+            2.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            5.0, 0.0, 0.0, 1.0,
+        ]);
+        let pn = read_f32_and_free(unsafe {
+            three_live_kernel_transform_pos_norm(
+                ThreeLiveKernelSlice { data: p.as_ptr(), len: p.len() },
+                ThreeLiveKernelSlice { data: n.as_ptr(), len: n.len() },
+                ThreeLiveKernelSlice { data: m_scale.as_ptr(), len: m_scale.len() },
+            )
+        });
+        assert_eq!(&pn[0..3], &[7.0, 2.0, 3.0]);
+        // Inverse-transpose scales nx by 0.5, ny by 1.0 -> normalize(0.5, 1.0, 0.0)
+        let inv_l = (0.25f32 + 1.0).sqrt();
+        assert!(
+            (pn[3] - 0.5 / inv_l).abs() < 1e-5
+                && (pn[4] - 1.0 / inv_l).abs() < 1e-5
+                && pn[5].abs() < 1e-5
+        );
+
+        // Verify f64 translation precision (non-f32-exact offset survives intact)
+        let exact_off: f64 = 100000.3;
+        let local_x: f32 = -100000.0;
+        let p_hi = to_f32_bytes(&[local_x, 0.0, 0.0]);
+        #[rustfmt::skip]
+        let m_hi = to_f64_bytes(&[
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            exact_off, 0.0, 0.0, 1.0,
+        ]);
+        let pn_hi = read_f32_and_free(unsafe {
+            three_live_kernel_transform_pos_norm(
+                ThreeLiveKernelSlice { data: p_hi.as_ptr(), len: p_hi.len() },
+                ThreeLiveKernelSlice { data: std::ptr::null(), len: 0 },
+                ThreeLiveKernelSlice { data: m_hi.as_ptr(), len: m_hi.len() },
+            )
+        });
+        assert_eq!(pn_hi[0].to_bits(), ((local_x as f64 + exact_off) as f32).to_bits());
+        assert_ne!(
+            pn_hi[0].to_bits(),
+            ((local_x as f64 + (exact_off as f32) as f64) as f32).to_bits()
+        );
+        // Short 64-byte f32 slice is cleanly rejected (returns empty)
+        let m_short = to_f32_bytes(&[1.0; 16]);
+        let pn_short = read_f32_and_free(unsafe {
+            three_live_kernel_transform_pos_norm(
+                ThreeLiveKernelSlice { data: p_hi.as_ptr(), len: p_hi.len() },
+                ThreeLiveKernelSlice { data: std::ptr::null(), len: 0 },
+                ThreeLiveKernelSlice { data: m_short.as_ptr(), len: m_short.len() },
+            )
+        });
+        assert!(pn_short.is_empty());
+
+        // 31: max_edge_sq (non-indexed and u16 indexed with scale(2,1,1))
+        let tri_p = to_f32_bytes(&[0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0, 0.0]);
+        let tri_i: Vec<u8> = [0u16, 1, 2].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        // World vertices: (5,0,0), (11,0,0), (5,4,0) -> hypotenuse^2 = 36 + 16 = 52
+        let me_non_idx = read_f32_and_free(unsafe {
+            three_live_kernel_max_edge_sq(
+                ThreeLiveKernelSlice { data: tri_p.as_ptr(), len: tri_p.len() },
+                ThreeLiveKernelSlice { data: std::ptr::null(), len: 0 },
+                0,
+                ThreeLiveKernelSlice { data: m_scale.as_ptr(), len: m_scale.len() },
+            )
+        });
+        assert!((me_non_idx[0] - 52.0).abs() < 1e-4, "got {:?}", me_non_idx);
+        let me_u16 = read_f32_and_free(unsafe {
+            three_live_kernel_max_edge_sq(
+                ThreeLiveKernelSlice { data: tri_p.as_ptr(), len: tri_p.len() },
+                ThreeLiveKernelSlice { data: tri_i.as_ptr(), len: tri_i.len() },
+                1,
+                ThreeLiveKernelSlice { data: m_scale.as_ptr(), len: m_scale.len() },
+            )
+        });
+        assert!((me_u16[0] - 52.0).abs() < 1e-4, "got {:?}", me_u16);
     }
 }

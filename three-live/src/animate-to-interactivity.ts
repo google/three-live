@@ -1056,29 +1056,44 @@ function getValType(v: GraphVal): 'float' | 'bool' {
  * omits user function bodies.
  */
 export function extractAnimateSourceFromScript(script: string): string | null {
-  if (!script || script.length > 512 * 1024) return null;
+  if (!script || script.length > 512 * 1024 || script.indexOf('animate') === -1) {
+    return null;
+  }
   const n = script.length;
   let i = 0;
   let braceDepth = 0;
   let found: string | null = null;
 
-  const isIdentStart = (c: string) =>
-    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_' || c === '$';
-  const isIdentChar = (c: string) => isIdentStart(c) || (c >= '0' && c <= '9');
+  // Use integer charCodeAt comparisons so interpreted VMs (Boa) allocate zero
+  // single-character GC strings during scanning.
+  const isIdentStartCode = (c: number) =>
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
+  const isIdentCharCode = (c: number) =>
+    isIdentStartCode(c) || (c >= 48 && c <= 57);
+  const isIdentChar = (c: string) => isIdentCharCode(c.charCodeAt(0));
 
   const skipWsAndComments = (pos: number): number => {
     let p = pos;
     while (p < n) {
-      const ch = script[p]!;
-      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      const ch = script.charCodeAt(p);
+      if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
         p++;
-      } else if (ch === '/' && p + 1 < n && script[p + 1] === '/') {
-        p += 2;
-        while (p < n && script[p] !== '\n') p++;
-      } else if (ch === '/' && p + 1 < n && script[p + 1] === '*') {
-        p += 2;
-        while (p + 1 < n && !(script[p] === '*' && script[p + 1] === '/')) p++;
-        p += 2;
+      } else if (ch === 47 && p + 1 < n) {
+        const next = script.charCodeAt(p + 1);
+        if (next === 47) {
+          p += 2;
+          // Avoid String.prototype.indexOf(needle, fromIndex) in loops: Boa 0.21's
+          // JsStr::index_of does `.windows().skip(from_index)`, which is O(N) per call.
+          while (p < n && script.charCodeAt(p) !== 10) p++;
+        } else if (next === 42) {
+          p += 2;
+          while (p + 1 < n && !(script.charCodeAt(p) === 42 && script.charCodeAt(p + 1) === 47)) {
+            p++;
+          }
+          p += 2;
+        } else {
+          break;
+        }
       } else {
         break;
       }
@@ -1087,11 +1102,11 @@ export function extractAnimateSourceFromScript(script: string): string | null {
   };
 
   const skipQuoted = (pos: number): number => {
-    const q = script[pos]!;
+    const q = script.charCodeAt(pos);
     let p = pos + 1;
     while (p < n) {
-      const c = script[p]!;
-      if (c === '\\') {
+      const c = script.charCodeAt(p);
+      if (c === 92) {
         p += 2;
         continue;
       }
@@ -1102,28 +1117,33 @@ export function extractAnimateSourceFromScript(script: string): string | null {
   };
 
   const scanBalancedBraces = (openIdx: number): number => {
-    if (openIdx >= n || script[openIdx] !== '{') return -1;
+    if (openIdx >= n || script.charCodeAt(openIdx) !== 123) return -1;
     let d = 0;
     let p = openIdx;
     while (p < n) {
-      const ch = script[p]!;
-      if (ch === "'" || ch === '"' || ch === '`') {
+      const ch = script.charCodeAt(p);
+      if (ch === 39 || ch === 34 || ch === 96) {
         p = skipQuoted(p);
         continue;
       }
-      if (ch === '/' && p + 1 < n && script[p + 1] === '/') {
-        p += 2;
-        while (p < n && script[p] !== '\n') p++;
-        continue;
+      if (ch === 47 && p + 1 < n) {
+        const next = script.charCodeAt(p + 1);
+        if (next === 47) {
+          p += 2;
+          while (p < n && script.charCodeAt(p) !== 10) p++;
+          continue;
+        }
+        if (next === 42) {
+          p += 2;
+          while (p + 1 < n && !(script.charCodeAt(p) === 42 && script.charCodeAt(p + 1) === 47)) {
+            p++;
+          }
+          p += 2;
+          continue;
+        }
       }
-      if (ch === '/' && p + 1 < n && script[p + 1] === '*') {
-        p += 2;
-        while (p + 1 < n && !(script[p] === '*' && script[p + 1] === '/')) p++;
-        p += 2;
-        continue;
-      }
-      if (ch === '{') d++;
-      else if (ch === '}') {
+      if (ch === 123) d++;
+      else if (ch === 125) {
         d--;
         if (d === 0) return p + 1;
       }
@@ -1133,36 +1153,56 @@ export function extractAnimateSourceFromScript(script: string): string | null {
   };
 
   while (i < n) {
-    const ch = script[i]!;
-    if (ch === "'" || ch === '"' || ch === '`') {
+    const ch = script.charCodeAt(i);
+    if (ch === 39 || ch === 34 || ch === 96) {
       i = skipQuoted(i);
       continue;
     }
-    if (ch === '/' && i + 1 < n && script[i + 1] === '/') {
-      i += 2;
-      while (i < n && script[i] !== '\n') i++;
-      continue;
+    if (ch === 47 && i + 1 < n) {
+      const next = script.charCodeAt(i + 1);
+      if (next === 47) {
+        i += 2;
+        while (i < n && script.charCodeAt(i) !== 10) i++;
+        continue;
+      }
+      if (next === 42) {
+        i += 2;
+        while (i + 1 < n && !(script.charCodeAt(i) === 42 && script.charCodeAt(i + 1) === 47)) {
+          i++;
+        }
+        i += 2;
+        continue;
+      }
     }
-    if (ch === '/' && i + 1 < n && script[i + 1] === '*') {
-      i += 2;
-      while (i + 1 < n && !(script[i] === '*' && script[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    if (ch === '{') {
+    if (ch === 123) {
       braceDepth++;
       i++;
       continue;
     }
-    if (ch === '}') {
+    if (ch === 125) {
       braceDepth = Math.max(0, braceDepth - 1);
       i++;
       continue;
     }
-    if (braceDepth === 0 && isIdentStart(ch)) {
+    if (braceDepth === 0 && isIdentStartCode(ch)) {
       const idStart = i;
       i++;
-      while (i < n && isIdentChar(script[i]!)) i++;
+      while (i < n && isIdentCharCode(script.charCodeAt(i))) i++;
+      const wLen = i - idStart;
+      // Fast filter by length & first char before slicing a JS string:
+      // 'function'(8), 'const'(5), 'let'(3), 'var'(3), 'animate'(7), 'globalThis'(10), 'window'(6).
+      if (
+        !(
+          (wLen === 8 && ch === 102) ||
+          (wLen === 5 && ch === 99) ||
+          (wLen === 3 && (ch === 108 || ch === 118)) ||
+          (wLen === 7 && ch === 97) ||
+          (wLen === 10 && ch === 103) ||
+          (wLen === 6 && ch === 119)
+        )
+      ) {
+        continue;
+      }
       const word = script.slice(idStart, i);
 
       if (word === 'function') {

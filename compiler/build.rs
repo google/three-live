@@ -93,6 +93,8 @@ fn main() {
         let three_examples_dir = repo_root.join("node_modules/three/examples");
         if let Some(ref esbuild) = esbuild_bin {
             let mut cmd = esbuild_command(esbuild);
+            let legacy_source = three_src_dir.join("textures/Source.js");
+            let texture_source = three_src_dir.join("textures/TextureSource.js");
 
             cmd.arg(&entry_path)
                 .arg("--bundle")
@@ -101,8 +103,14 @@ fn main() {
                 .arg("--preserve-symlinks")
                 .arg("--loader:.ts=ts")
                 .arg("--minify")
-                .arg(format!("--alias:three={}", headless_path.display()))
-                .arg(format!("--alias:three/src={}", three_src_dir.display()));
+                .arg(format!("--alias:three={}", headless_path.display()));
+            if !legacy_source.exists() && texture_source.exists() {
+                cmd.arg(format!(
+                    "--alias:three/src/textures/Source.js={}",
+                    texture_source.display()
+                ));
+            }
+            cmd.arg(format!("--alias:three/src={}", three_src_dir.display()));
             if three_examples_dir.exists() {
                 cmd.arg(format!("--alias:three/examples={}", three_examples_dir.display()));
             }

@@ -466,6 +466,586 @@ pub fn generate_box(width: f32, height: f32, depth: f32) -> NativeGeometry {
     NativeGeometry { positions, normals, uvs, indices }
 }
 
+/// Generates a segmented Box geometry matching Three.js `BoxGeometry` vertex layout, normals,
+/// UVs, triangle winding, and face order (`+X, -X, +Y, -Y, +Z, -Z`).
+pub fn generate_box_segmented(
+    width: f32,
+    height: f32,
+    depth: f32,
+    width_segments: usize,
+    height_segments: usize,
+    depth_segments: usize,
+) -> NativeGeometry {
+    let ws = width_segments.clamp(1, 2048);
+    let hs = height_segments.clamp(1, 2048);
+    let ds = depth_segments.clamp(1, 2048);
+
+    let v_count = 2 * ((ws + 1) * (hs + 1) + (ws + 1) * (ds + 1) + (hs + 1) * (ds + 1));
+    let i_count = 12 * (ws * hs + ws * ds + hs * ds);
+    let mut positions = Vec::with_capacity(v_count * 3);
+    let mut normals = Vec::with_capacity(v_count * 3);
+    let mut uvs = Vec::with_capacity(v_count * 2);
+    let mut indices = Vec::with_capacity(i_count);
+    let mut number_of_vertices = 0u32;
+
+    let mut build_plane = |u: usize,
+                           v: usize,
+                           w: usize,
+                           udir: f64,
+                           vdir: f64,
+                           pw: f64,
+                           ph: f64,
+                           pd: f64,
+                           grid_x: usize,
+                           grid_y: usize| {
+        let gx_f = grid_x as f64;
+        let gy_f = grid_y as f64;
+        let seg_w = pw / gx_f;
+        let seg_h = ph / gy_f;
+        let w_half = pw * 0.5;
+        let h_half = ph * 0.5;
+        let d_half = pd * 0.5;
+        let gx1 = grid_x + 1;
+        let gy1 = grid_y + 1;
+        let n_sign = if pd > 0.0 { 1.0f32 } else { -1.0f32 };
+
+        for iy in 0..gy1 {
+            let y = iy as f64 * seg_h - h_half;
+            let uv_v = (1.0 - (iy as f64 / gy_f)) as f32;
+            for ix in 0..gx1 {
+                let x = ix as f64 * seg_w - w_half;
+                let mut p = [0.0f32; 3];
+                p[u] = (x * udir) as f32;
+                p[v] = (y * vdir) as f32;
+                p[w] = d_half as f32;
+                positions.extend_from_slice(&p);
+
+                let mut n = [0.0f32; 3];
+                n[w] = n_sign;
+                normals.extend_from_slice(&n);
+
+                uvs.push((ix as f64 / gx_f) as f32);
+                uvs.push(uv_v);
+            }
+        }
+
+        let gx1_u = gx1 as u32;
+        for iy in 0..grid_y as u32 {
+            for ix in 0..grid_x as u32 {
+                let a = number_of_vertices + ix + gx1_u * iy;
+                let b = number_of_vertices + ix + gx1_u * (iy + 1);
+                let c = number_of_vertices + (ix + 1) + gx1_u * (iy + 1);
+                let d = number_of_vertices + (ix + 1) + gx1_u * iy;
+                indices.extend_from_slice(&[a, b, d, b, c, d]);
+            }
+        }
+        number_of_vertices += (gx1 * gy1) as u32;
+    };
+
+    // Exact Three.js BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z (f64 arithmetic for bit parity).
+    let (wf, hf, df) = (width as f64, height as f64, depth as f64);
+    build_plane(2, 1, 0, -1.0, -1.0, df, hf, wf, ds, hs);
+    build_plane(2, 1, 0, 1.0, -1.0, df, hf, -wf, ds, hs);
+    build_plane(0, 2, 1, 1.0, 1.0, wf, df, hf, ws, ds);
+    build_plane(0, 2, 1, 1.0, -1.0, wf, df, -hf, ws, ds);
+    build_plane(0, 1, 2, 1.0, -1.0, wf, hf, df, ws, hs);
+    build_plane(0, 1, 2, -1.0, -1.0, wf, hf, -df, ws, hs);
+
+    NativeGeometry { positions, normals, uvs, indices }
+}
+
+/// Scans a native-endian `f32` byte slice for finite values and optional bounds / color clamping.
+///
+/// Modes:
+/// - `0`: finite check, non-finite -> `0.0`.
+/// - `1`: mode `0` plus `VEC3` min/max over sanitized values (`comps >= 3`).
+/// - `2`: `COLOR_0` check — non-finite -> `1.0`, `< 0.0` -> `0.0`, reports `inUnit` (all `<= 1.0`).
+/// - `3`: finite check, non-finite -> `1.0` (e.g. `instanceColor`).
+///
+/// Returns `[dirty (0|1), minX, minY, minZ, maxX, maxY, maxZ, inUnit (0|1)]` (8 floats) when
+/// clean (zero buffer copy), or appends the `count * comps` sanitized floats starting at index 8
+/// when `dirty == 1.0`. Returns empty `Vec` if `bytes` has fewer than `count * comps * 4` bytes.
+pub fn sanitize_f32_bytes(bytes: &[u8], count: usize, comps: usize, mode: u32) -> Vec<f32> {
+    let Some(n) = count.checked_mul(comps) else {
+        return Vec::new();
+    };
+    let Some(need_bytes) = n.checked_mul(4) else {
+        return Vec::new();
+    };
+    if bytes.len() < need_bytes {
+        return Vec::new();
+    }
+    let chunks = bytes[..need_bytes].as_chunks::<4>().0;
+    let mut dirty = false;
+    let mut in_unit = true;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+
+    match mode {
+        1 if comps >= 3 => {
+            for vi in 0..count {
+                let b = vi * comps;
+                let mut x = f32::from_ne_bytes(chunks[b]);
+                let mut y = f32::from_ne_bytes(chunks[b + 1]);
+                let mut z = f32::from_ne_bytes(chunks[b + 2]);
+                if !x.is_finite() {
+                    x = 0.0;
+                    dirty = true;
+                }
+                if !y.is_finite() {
+                    y = 0.0;
+                    dirty = true;
+                }
+                if !z.is_finite() {
+                    z = 0.0;
+                    dirty = true;
+                }
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+                if z < min_z {
+                    min_z = z;
+                }
+                if z > max_z {
+                    max_z = z;
+                }
+                for k in 3..comps {
+                    if !f32::from_ne_bytes(chunks[b + k]).is_finite() {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        2 => {
+            for c in chunks {
+                let v = f32::from_ne_bytes(*c);
+                let s = if v.is_finite() {
+                    if v < 0.0 {
+                        dirty = true;
+                        0.0
+                    } else {
+                        v
+                    }
+                } else {
+                    dirty = true;
+                    1.0
+                };
+                if s > 1.0 {
+                    in_unit = false;
+                }
+            }
+        }
+        _ => {
+            for c in chunks {
+                if !f32::from_ne_bytes(*c).is_finite() {
+                    dirty = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    let hdr = [
+        if dirty { 1.0 } else { 0.0 },
+        if min_x.is_finite() { min_x } else { 0.0 },
+        if min_y.is_finite() { min_y } else { 0.0 },
+        if min_z.is_finite() { min_z } else { 0.0 },
+        if max_x.is_finite() { max_x } else { 0.0 },
+        if max_y.is_finite() { max_y } else { 0.0 },
+        if max_z.is_finite() { max_z } else { 0.0 },
+        if in_unit { 1.0 } else { 0.0 },
+    ];
+    if !dirty {
+        return hdr.to_vec();
+    }
+
+    let mut out = Vec::with_capacity(8 + n);
+    out.extend_from_slice(&hdr);
+    match mode {
+        2 => {
+            for c in chunks {
+                let v = f32::from_ne_bytes(*c);
+                out.push(if v.is_finite() { v.max(0.0) } else { 1.0 });
+            }
+        }
+        3 => {
+            for c in chunks {
+                let v = f32::from_ne_bytes(*c);
+                out.push(if v.is_finite() { v } else { 1.0 });
+            }
+        }
+        _ => {
+            for c in chunks {
+                let v = f32::from_ne_bytes(*c);
+                out.push(if v.is_finite() { v } else { 0.0 });
+            }
+        }
+    }
+    out
+}
+
+/// Validates that the first `count` unsigned indices in `bytes` are strictly `< vertex_count`.
+/// Returns `max_idx`, or `u32::MAX` if truncated or any index is out of bounds.
+pub fn validate_indices_bytes(
+    bytes: &[u8],
+    is_u16: bool,
+    count: usize,
+    vertex_count: usize,
+) -> u32 {
+    if count == 0 {
+        return 0;
+    }
+    if vertex_count == 0 || vertex_count > u32::MAX as usize {
+        return u32::MAX;
+    }
+    let vc = vertex_count as u32;
+    let mut max_idx = 0u32;
+    if is_u16 {
+        let Some(need) = count.checked_mul(2) else {
+            return u32::MAX;
+        };
+        if bytes.len() < need {
+            return u32::MAX;
+        }
+        for c in bytes[..need].as_chunks::<2>().0 {
+            let idx = u16::from_ne_bytes(*c) as u32;
+            if idx >= vc {
+                return u32::MAX;
+            }
+            if idx > max_idx {
+                max_idx = idx;
+            }
+        }
+    } else {
+        let Some(need) = count.checked_mul(4) else {
+            return u32::MAX;
+        };
+        if bytes.len() < need {
+            return u32::MAX;
+        }
+        for c in bytes[..need].as_chunks::<4>().0 {
+            let idx = u32::from_ne_bytes(*c);
+            if idx >= vc {
+                return u32::MAX;
+            }
+            if idx > max_idx {
+                max_idx = idx;
+            }
+        }
+    }
+    max_idx
+}
+
+/// Batch-decomposes `count` column-major 4x4 `f32` matrices into tightly packed
+/// `TRANSLATION[0..3*count]`, `ROTATION[3*count..7*count]`, `SCALE[7*count..10*count]`,
+/// matching `three-live/src/math.ts::mat4DecomposeTRS` in `f64` precision.
+pub fn decompose_mat4_batch_bytes(bytes: &[u8], count: usize) -> Vec<f32> {
+    let Some(need) = count.checked_mul(64) else {
+        return Vec::new();
+    };
+    if count == 0 || bytes.len() < need {
+        return Vec::new();
+    }
+    let chunks = bytes[..need].as_chunks::<4>().0;
+    let mut out = vec![0.0f32; count * 10];
+    let r_base = count * 3;
+    let s_base = count * 7;
+
+    let fin = |idx: usize, fb: f64| -> f64 {
+        let v = f32::from_ne_bytes(chunks[idx]) as f64;
+        if v.is_finite() {
+            v
+        } else {
+            fb
+        }
+    };
+
+    for i in 0..count {
+        let o = i * 16;
+        let m00 = fin(o, 1.0);
+        let m01 = fin(o + 1, 0.0);
+        let m02 = fin(o + 2, 0.0);
+        let m10 = fin(o + 4, 0.0);
+        let m11 = fin(o + 5, 1.0);
+        let m12 = fin(o + 6, 0.0);
+        let m20 = fin(o + 8, 0.0);
+        let m21 = fin(o + 9, 0.0);
+        let m22 = fin(o + 10, 1.0);
+        let tx = fin(o + 12, 0.0);
+        let ty = fin(o + 13, 0.0);
+        let tz = fin(o + 14, 0.0);
+
+        let mut sx = (m00 * m00 + m01 * m01 + m02 * m02).sqrt();
+        let sy = (m10 * m10 + m11 * m11 + m12 * m12).sqrt();
+        let sz = (m20 * m20 + m21 * m21 + m22 * m22).sqrt();
+
+        let det = m00 * (m11 * m22 - m21 * m12) - m10 * (m01 * m22 - m21 * m02)
+            + m20 * (m01 * m12 - m11 * m02);
+        if det < 0.0 {
+            sx = -sx;
+        }
+
+        let inv_sx = if sx.abs() > 1e-8 { 1.0 / sx } else { 0.0 };
+        let inv_sy = if sy.abs() > 1e-8 { 1.0 / sy } else { 0.0 };
+        let inv_sz = if sz.abs() > 1e-8 { 1.0 / sz } else { 0.0 };
+
+        let r00 = m00 * inv_sx;
+        let r01 = m01 * inv_sx;
+        let r02 = m02 * inv_sx;
+        let r10 = m10 * inv_sy;
+        let r11 = m11 * inv_sy;
+        let r12 = m12 * inv_sy;
+        let r20 = m20 * inv_sz;
+        let r21 = m21 * inv_sz;
+        let r22 = m22 * inv_sz;
+
+        let trace = r00 + r11 + r22;
+        let (mut qx, mut qy, mut qz, mut qw) = (0.0, 0.0, 0.0, 1.0);
+        if trace > 0.0 {
+            let s = 0.5 / (trace + 1.0).sqrt();
+            qw = 0.25 / s;
+            qx = (r12 - r21) * s;
+            qy = (r20 - r02) * s;
+            qz = (r01 - r10) * s;
+        } else if r00 > r11 && r00 > r22 {
+            let s = 2.0 * (1.0 + r00 - r11 - r22).max(0.0).sqrt();
+            if s > 1e-8 {
+                qw = (r12 - r21) / s;
+                qx = 0.25 * s;
+                qy = (r10 + r01) / s;
+                qz = (r20 + r02) / s;
+            }
+        } else if r11 > r22 {
+            let s = 2.0 * (1.0 + r11 - r00 - r22).max(0.0).sqrt();
+            if s > 1e-8 {
+                qw = (r20 - r02) / s;
+                qx = (r10 + r01) / s;
+                qy = 0.25 * s;
+                qz = (r12 + r21) / s;
+            }
+        } else {
+            let s = 2.0 * (1.0 + r22 - r00 - r11).max(0.0).sqrt();
+            if s > 1e-8 {
+                qw = (r01 - r10) / s;
+                qx = (r20 + r02) / s;
+                qy = (r12 + r21) / s;
+                qz = 0.25 * s;
+            }
+        }
+        let q_len = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
+        if q_len > 1e-8 && q_len.is_finite() {
+            qx /= q_len;
+            qy /= q_len;
+            qz /= q_len;
+            qw /= q_len;
+        } else {
+            qx = 0.0;
+            qy = 0.0;
+            qz = 0.0;
+            qw = 1.0;
+        }
+
+        let ti = i * 3;
+        out[ti] = tx as f32;
+        out[ti + 1] = ty as f32;
+        out[ti + 2] = tz as f32;
+
+        let ri = r_base + i * 4;
+        out[ri] = qx as f32;
+        out[ri + 1] = qy as f32;
+        out[ri + 2] = qz as f32;
+        out[ri + 3] = qw as f32;
+
+        let si = s_base + i * 3;
+        out[si] = sx as f32;
+        out[si + 1] = sy as f32;
+        out[si + 2] = sz as f32;
+    }
+    out
+}
+
+/// Transforms `VEC3` positions by column-major 4x4 `f64` `mat_bytes` (128 bytes, matching
+/// Three.js `Matrix4.elements` double precision) and (when `norm_bytes` has at least
+/// `v_count * 12` bytes) transforms normals by the inverse-transpose upper 3x3 and
+/// unit-normalizes (matching `three-live/src/ao-baker.ts::extractWorldMeshData`).
+/// Returns `wPos` (`3*v`) followed by `wNorm` (`3*v`, when normals were provided).
+pub fn transform_pos_norm_bytes(pos_bytes: &[u8], norm_bytes: &[u8], mat_bytes: &[u8]) -> Vec<f32> {
+    let v_count = pos_bytes.len() / 12;
+    if v_count == 0 || mat_bytes.len() < 128 {
+        return Vec::new();
+    }
+    let mc = mat_bytes[..128].as_chunks::<8>().0;
+    let m = |k: usize| f64::from_ne_bytes(mc[k]);
+    let (a00, a10, a20) = (m(0), m(1), m(2));
+    let (a01, a11, a21) = (m(4), m(5), m(6));
+    let (a02, a12, a22) = (m(8), m(9), m(10));
+    let (tx, ty, tz) = (m(12), m(13), m(14));
+
+    let has_norm = norm_bytes.len() >= v_count * 12;
+    let mut out = Vec::with_capacity(v_count * if has_norm { 6 } else { 3 });
+
+    let pc = pos_bytes[..v_count * 12].as_chunks::<4>().0;
+    for i in 0..v_count {
+        let b = i * 3;
+        let x = f32::from_ne_bytes(pc[b]) as f64;
+        let y = f32::from_ne_bytes(pc[b + 1]) as f64;
+        let z = f32::from_ne_bytes(pc[b + 2]) as f64;
+        out.push((a00 * x + a01 * y + a02 * z + tx) as f32);
+        out.push((a10 * x + a11 * y + a12 * z + ty) as f32);
+        out.push((a20 * x + a21 * y + a22 * z + tz) as f32);
+    }
+
+    if has_norm {
+        // Exact cofactor matrix / det = (A^-1)^T for non-uniform scale correctness.
+        let b00 = a11 * a22 - a12 * a21;
+        let b01 = a12 * a20 - a10 * a22;
+        let b02 = a10 * a21 - a11 * a20;
+        let det = a00 * b00 + a01 * b01 + a02 * b02;
+        let use_inv = det.is_finite() && det.abs() > 1e-10;
+        let inv_d = if use_inv { 1.0 / det } else { 1.0 };
+        let (n00, n01, n02) =
+            if use_inv { (b00 * inv_d, b01 * inv_d, b02 * inv_d) } else { (a00, a01, a02) };
+        let (n10, n11, n12) = if use_inv {
+            (
+                (a02 * a21 - a01 * a22) * inv_d,
+                (a00 * a22 - a02 * a20) * inv_d,
+                (a01 * a20 - a00 * a21) * inv_d,
+            )
+        } else {
+            (a10, a11, a12)
+        };
+        let (n20, n21, n22) = if use_inv {
+            (
+                (a01 * a12 - a02 * a11) * inv_d,
+                (a02 * a10 - a00 * a12) * inv_d,
+                (a00 * a11 - a01 * a10) * inv_d,
+            )
+        } else {
+            (a20, a21, a22)
+        };
+
+        let nc = norm_bytes[..v_count * 12].as_chunks::<4>().0;
+        for i in 0..v_count {
+            let b = i * 3;
+            let x = f32::from_ne_bytes(nc[b]) as f64;
+            let y = f32::from_ne_bytes(nc[b + 1]) as f64;
+            let z = f32::from_ne_bytes(nc[b + 2]) as f64;
+            let nx = n00 * x + n01 * y + n02 * z;
+            let ny = n10 * x + n11 * y + n12 * z;
+            let nz = n20 * x + n21 * y + n22 * z;
+            let nl = (nx * nx + ny * ny + nz * nz).sqrt();
+            if nl > 1e-6 {
+                out.push((nx / nl) as f32);
+                out.push((ny / nl) as f32);
+                out.push((nz / nl) as f32);
+            } else {
+                out.extend_from_slice(&[0.0, 1.0, 0.0]);
+            }
+        }
+    }
+    out
+}
+
+/// Computes the maximum squared world-space triangle edge length across a mesh without allocating.
+/// When `idx_bytes` is empty, vertices are treated as sequential non-indexed triangles.
+pub fn max_world_edge_sq_bytes(
+    pos_bytes: &[u8],
+    idx_bytes: &[u8],
+    is_u16: bool,
+    mat_bytes: &[u8],
+) -> f32 {
+    let v_count = pos_bytes.len() / 12;
+    if v_count < 3 || mat_bytes.len() < 128 {
+        return 0.0;
+    }
+    let mc = mat_bytes[..128].as_chunks::<8>().0;
+    let m = |k: usize| f64::from_ne_bytes(mc[k]);
+    let (a00, a10, a20) = (m(0), m(1), m(2));
+    let (a01, a11, a21) = (m(4), m(5), m(6));
+    let (a02, a12, a22) = (m(8), m(9), m(10));
+    let pc = pos_bytes[..v_count * 12].as_chunks::<4>().0;
+
+    let edge_sq = |ia: usize, ib: usize| -> f64 {
+        let a = ia * 3;
+        let b = ib * 3;
+        let lx = f32::from_ne_bytes(pc[b]) as f64 - f32::from_ne_bytes(pc[a]) as f64;
+        let ly = f32::from_ne_bytes(pc[b + 1]) as f64 - f32::from_ne_bytes(pc[a + 1]) as f64;
+        let lz = f32::from_ne_bytes(pc[b + 2]) as f64 - f32::from_ne_bytes(pc[a + 2]) as f64;
+        let dx = a00 * lx + a01 * ly + a02 * lz;
+        let dy = a10 * lx + a11 * ly + a12 * lz;
+        let dz = a20 * lx + a21 * ly + a22 * lz;
+        dx * dx + dy * dy + dz * dz
+    };
+
+    let mut max_sq = 0.0f64;
+    let mut check_tri = |i0: usize, i1: usize, i2: usize| {
+        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+            return;
+        }
+        let d0 = edge_sq(i0, i1);
+        let d1 = edge_sq(i1, i2);
+        let d2 = edge_sq(i2, i0);
+        if d0 > max_sq {
+            max_sq = d0;
+        }
+        if d1 > max_sq {
+            max_sq = d1;
+        }
+        if d2 > max_sq {
+            max_sq = d2;
+        }
+    };
+
+    if idx_bytes.is_empty() {
+        let mut t = 0;
+        while t + 2 < v_count {
+            check_tri(t, t + 1, t + 2);
+            t += 3;
+        }
+    } else if is_u16 {
+        let ic = idx_bytes.as_chunks::<2>().0;
+        let mut t = 0;
+        while t + 2 < ic.len() {
+            check_tri(
+                u16::from_ne_bytes(ic[t]) as usize,
+                u16::from_ne_bytes(ic[t + 1]) as usize,
+                u16::from_ne_bytes(ic[t + 2]) as usize,
+            );
+            t += 3;
+        }
+    } else {
+        let ic = idx_bytes.as_chunks::<4>().0;
+        let mut t = 0;
+        while t + 2 < ic.len() {
+            check_tri(
+                u32::from_ne_bytes(ic[t]) as usize,
+                u32::from_ne_bytes(ic[t + 1]) as usize,
+                u32::from_ne_bytes(ic[t + 2]) as usize,
+            );
+            t += 3;
+        }
+    }
+
+    if max_sq.is_finite() && max_sq <= f32::MAX as f64 {
+        max_sq as f32
+    } else {
+        f32::INFINITY
+    }
+}
+
 /// Generates a Plane geometry with width_segments x height_segments subdivisions.
 pub fn generate_plane(
     width: f32,
@@ -1646,6 +2226,252 @@ pub fn native_compute_vertex_normals(
     Ok(JsValue::from(out))
 }
 
+#[cfg(feature = "boa")]
+fn resolve_typed_array(
+    val: &JsValue,
+    context: &mut Context,
+) -> Option<(JsArrayBuffer, usize, usize, TypedArrayKind)> {
+    let obj = val.as_object()?;
+    let ta = JsTypedArray::from_object(obj).ok()?;
+    let kind = ta.kind()?;
+    let buf_obj = ta.buffer(context).ok()?.as_object()?;
+    let arr_buf = JsArrayBuffer::from_object(buf_obj).ok()?;
+    let offset = ta.byte_offset(context).ok()?;
+    let len = ta.byte_length(context).ok()?;
+    Some((arr_buf, offset, offset.saturating_add(len), kind))
+}
+
+#[cfg(feature = "boa")]
+pub fn native_box_segmented(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let width = args.first().and_then(|v| v.as_number()).unwrap_or(1.0) as f32;
+    let height = args.get(1).and_then(|v| v.as_number()).unwrap_or(1.0) as f32;
+    let depth = args.get(2).and_then(|v| v.as_number()).unwrap_or(1.0) as f32;
+    let ws =
+        (args.get(3).and_then(|v| v.as_number()).unwrap_or(1.0).max(1.0) as usize).clamp(1, 2048);
+    let hs =
+        (args.get(4).and_then(|v| v.as_number()).unwrap_or(1.0).max(1.0) as usize).clamp(1, 2048);
+    let ds =
+        (args.get(5).and_then(|v| v.as_number()).unwrap_or(1.0).max(1.0) as usize).clamp(1, 2048);
+
+    let est_verts =
+        2usize.saturating_mul((ws + 1) * (hs + 1) + (ws + 1) * (ds + 1) + (hs + 1) * (ds + 1));
+    let est_idx = 12usize.saturating_mul(ws * hs + ws * ds + hs * ds);
+    let lim = active_limits();
+    if est_verts > lim.max_vertices || est_idx > lim.max_indices {
+        return Err(JsNativeError::range()
+            .with_message(format!(
+                "BoxGeometry ({ws}x{hs}x{ds}) exceeds vertex/index quota ({est_verts}/{})",
+                lim.max_vertices
+            ))
+            .into());
+    }
+    let geo = generate_box_segmented(width, height, depth, ws, hs, ds);
+    if est_verts <= 65535 {
+        let obj = JsObject::with_object_proto(context.intrinsics());
+        let pos_arr = js_float32_array_from_slice(&geo.positions, context)?;
+        let norm_arr = js_float32_array_from_slice(&geo.normals, context)?;
+        let uv_arr = js_float32_array_from_slice(&geo.uvs, context)?;
+        let u16_idx: Vec<u16> = geo.indices.iter().map(|&v| v as u16).collect();
+        let idx_arr = js_uint16_array_from_slice(&u16_idx, context)?;
+        obj.set(js_string!("positions"), pos_arr, false, context)?;
+        obj.set(js_string!("normals"), norm_arr, false, context)?;
+        obj.set(js_string!("uvs"), uv_arr, false, context)?;
+        obj.set(js_string!("indices"), idx_arr, false, context)?;
+        Ok(JsValue::from(obj))
+    } else {
+        geo.to_js_object(context).map(JsValue::from)
+    }
+}
+
+#[cfg(feature = "boa")]
+pub fn native_sanitize_f32(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let count = args.get(1).and_then(|v| v.as_number()).unwrap_or(0.0);
+    let comps = args.get(2).and_then(|v| v.as_number()).unwrap_or(0.0);
+    let mode = args.get(3).and_then(|v| v.as_number()).unwrap_or(0.0) as u32;
+    if !count.is_finite() || count < 0.0 || !comps.is_finite() || comps <= 0.0 || comps > 16.0 {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let count = count as usize;
+    let comps = comps as usize;
+    if count.saturating_mul(comps) > active_limits().max_native_f32_len() {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let Some((buf, start, end, kind)) = args.first().and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    };
+    if kind != TypedArrayKind::Float32 {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let result = {
+        let Some(data) = buf.data() else {
+            return js_float32_array_from_slice(&[], context).map(JsValue::from);
+        };
+        let e = end.min(data.len());
+        sanitize_f32_bytes(&data[start.min(e)..e], count, comps, mode)
+    };
+    js_float32_array_from_slice(&result, context).map(JsValue::from)
+}
+
+#[cfg(feature = "boa")]
+pub fn native_validate_indices(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let count = args.get(1).and_then(|v| v.as_number()).unwrap_or(-1.0);
+    let vc = args.get(2).and_then(|v| v.as_number()).unwrap_or(-1.0);
+    if !count.is_finite() || count < 0.0 || !vc.is_finite() || vc < 0.0 {
+        return Ok(JsValue::from(u32::MAX));
+    }
+    let Some((buf, start, end, kind)) = args.first().and_then(|v| resolve_typed_array(v, context))
+    else {
+        return Ok(JsValue::from(u32::MAX));
+    };
+    let is_u16 = match kind {
+        TypedArrayKind::Uint16 => true,
+        TypedArrayKind::Uint32 => false,
+        _ => return Ok(JsValue::from(u32::MAX)),
+    };
+    let max_idx = {
+        let Some(data) = buf.data() else {
+            return Ok(JsValue::from(u32::MAX));
+        };
+        let e = end.min(data.len());
+        validate_indices_bytes(&data[start.min(e)..e], is_u16, count as usize, vc as usize)
+    };
+    Ok(JsValue::from(max_idx))
+}
+
+#[cfg(feature = "boa")]
+pub fn native_decompose_mat4_batch(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let count_f = args.get(1).and_then(|v| v.as_number()).unwrap_or(0.0);
+    if !count_f.is_finite() || count_f <= 0.0 || count_f > 65536.0 {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let count = count_f as usize;
+    let Some((buf, start, end, kind)) = args.first().and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    };
+    if kind != TypedArrayKind::Float32 {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let out = {
+        let Some(data) = buf.data() else {
+            return js_float32_array_from_slice(&[], context).map(JsValue::from);
+        };
+        let e = end.min(data.len());
+        decompose_mat4_batch_bytes(&data[start.min(e)..e], count)
+    };
+    js_float32_array_from_slice(&out, context).map(JsValue::from)
+}
+
+#[cfg(feature = "boa")]
+pub fn native_transform_pos_norm(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let Some((p_buf, p_s, p_e, p_k)) = args.first().and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    };
+    let n_res = args.get(1).and_then(|v| resolve_typed_array(v, context));
+    let Some((m_buf, m_s, m_e, m_k)) = args.get(2).and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    };
+    if p_k != TypedArrayKind::Float32 || m_k != TypedArrayKind::Float64 {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let v_count = p_e.saturating_sub(p_s) / 12;
+    if v_count == 0 || v_count > active_limits().max_vertices {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let out = {
+        let (Some(pd), Some(md)) = (p_buf.data(), m_buf.data()) else {
+            return js_float32_array_from_slice(&[], context).map(JsValue::from);
+        };
+        let pe = p_e.min(pd.len());
+        let me = m_e.min(md.len());
+        let p_slice = &pd[p_s.min(pe)..pe];
+        let m_slice = &md[m_s.min(me)..me];
+        if let Some((ref nb, ns, ne, TypedArrayKind::Float32)) = n_res {
+            if let Some(nd) = nb.data() {
+                let nee = ne.min(nd.len());
+                transform_pos_norm_bytes(p_slice, &nd[ns.min(nee)..nee], m_slice)
+            } else {
+                transform_pos_norm_bytes(p_slice, &[], m_slice)
+            }
+        } else {
+            transform_pos_norm_bytes(p_slice, &[], m_slice)
+        }
+    };
+    js_float32_array_from_slice(&out, context).map(JsValue::from)
+}
+
+#[cfg(feature = "boa")]
+pub fn native_max_edge_sq(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let Some((p_buf, p_s, p_e, TypedArrayKind::Float32)) =
+        args.first().and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[f32::INFINITY], context).map(JsValue::from);
+    };
+    let i_res = args.get(1).and_then(|v| resolve_typed_array(v, context));
+    let Some((m_buf, m_s, m_e, TypedArrayKind::Float64)) =
+        args.get(2).and_then(|v| resolve_typed_array(v, context))
+    else {
+        return js_float32_array_from_slice(&[f32::INFINITY], context).map(JsValue::from);
+    };
+    let max_sq = {
+        let (Some(pd), Some(md)) = (p_buf.data(), m_buf.data()) else {
+            return js_float32_array_from_slice(&[f32::INFINITY], context).map(JsValue::from);
+        };
+        let pe = p_e.min(pd.len());
+        let me = m_e.min(md.len());
+        let p_slice = &pd[p_s.min(pe)..pe];
+        let m_slice = &md[m_s.min(me)..me];
+        match i_res {
+            Some((ref ib, is, ie, TypedArrayKind::Uint16)) => {
+                if let Some(id) = ib.data() {
+                    let iee = ie.min(id.len());
+                    max_world_edge_sq_bytes(p_slice, &id[is.min(iee)..iee], true, m_slice)
+                } else {
+                    f32::INFINITY
+                }
+            }
+            Some((ref ib, is, ie, TypedArrayKind::Uint32)) => {
+                if let Some(id) = ib.data() {
+                    let iee = ie.min(id.len());
+                    max_world_edge_sq_bytes(p_slice, &id[is.min(iee)..iee], false, m_slice)
+                } else {
+                    f32::INFINITY
+                }
+            }
+            None => max_world_edge_sq_bytes(p_slice, &[], false, m_slice),
+            _ => f32::INFINITY,
+        }
+    };
+    js_float32_array_from_slice(&[max_sq], context).map(JsValue::from)
+}
+
 /// Registers all native geometry accelerators on the global object.
 #[cfg(feature = "boa")]
 pub fn register_native_geometry_callables(context: &mut Context) -> JsResult<()> {
@@ -1668,6 +2494,11 @@ pub fn register_native_geometry_callables(context: &mut Context) -> JsResult<()>
         js_string!("__three_live_native_box__"),
         3,
         NativeFunction::from_fn_ptr(native_box),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_box_segmented__"),
+        6,
+        NativeFunction::from_fn_ptr(native_box_segmented),
     )?;
     context.register_global_builtin_callable(
         js_string!("__three_live_native_plane__"),
@@ -1698,6 +2529,31 @@ pub fn register_native_geometry_callables(context: &mut Context) -> JsResult<()>
         js_string!("__three_live_native_compute_vertex_normals__"),
         2,
         NativeFunction::from_fn_ptr(native_compute_vertex_normals),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_sanitize_f32__"),
+        4,
+        NativeFunction::from_fn_ptr(native_sanitize_f32),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_validate_indices__"),
+        3,
+        NativeFunction::from_fn_ptr(native_validate_indices),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_decompose_mat4_batch__"),
+        2,
+        NativeFunction::from_fn_ptr(native_decompose_mat4_batch),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_transform_pos_norm__"),
+        3,
+        NativeFunction::from_fn_ptr(native_transform_pos_norm),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_max_edge_sq__"),
+        3,
+        NativeFunction::from_fn_ptr(native_max_edge_sq),
     )?;
     Ok(())
 }

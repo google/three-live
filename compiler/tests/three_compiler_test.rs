@@ -12504,3 +12504,142 @@ fn test_planar_mirror_v3_aspect_lru_depth2_and_fallback_color() {
     assert!(compute_depth2_sibling_kooima_camera(&k1, &q_vanity, &q_coplanar, 0.003, 50.0, true)
         .is_none());
 }
+
+#[test]
+fn test_tier1_single_parse_isolation_lockdown_and_native_primitives() {
+    // 1. Verify bootstrap single-parse prep hook is deleted & locked to undefined,
+    //    and all new native hooks are non-writable / non-configurable.
+    let lockdown_and_primitives_script = r#"
+        if (typeof globalThis.__three_live_prepare_isolated__ !== 'undefined') {
+            throw new Error('prepare_isolated bootstrap hook leaked to user script');
+        }
+        const prepDesc = Object.getOwnPropertyDescriptor(globalThis, '__three_live_prepare_isolated__');
+        if (!prepDesc || prepDesc.writable || prepDesc.configurable) {
+            throw new Error('prepare_isolated descriptor must be locked non-writable/non-configurable');
+        }
+        for (const name of [
+            '__three_live_native_box_segmented__',
+            '__three_live_native_sanitize_f32__',
+            '__three_live_native_validate_indices__',
+            '__three_live_native_decompose_mat4_batch__',
+            '__three_live_native_transform_pos_norm__',
+            '__three_live_native_max_edge_sq__',
+            '__three_live_native_irradiance_bake__',
+            '__three_live_native_material_preset_ext__',
+        ]) {
+            const d = Object.getOwnPropertyDescriptor(globalThis, name);
+            if (!d || d.writable || d.configurable) {
+                throw new Error('native hook not locked: ' + name);
+            }
+        }
+
+        // Regression test for Boa 0.21 `new Function()` PutLexicalValue scope bug:
+        // nested arrow IIFE with captured arrow helpers and nested `for (let)` loops
+        // (matching `house.js`'s `casellaOakTex` generator) must run cleanly via Script::parse.
+        const _nestedVal = (() => {
+            const h2 = (x, y) => Math.imul(x, 374761393) + Math.imul(y, 668265263);
+            const vn = (u, v) => h2(u | 0, v | 0) + h2((u + 1) | 0, (v + 1) | 0);
+            let sum = 0;
+            for (let iy = 0; iy < 4; iy++) {
+                const vf = iy / 4;
+                for (let ix = 0; ix < 4; ix++) {
+                    const a = vn(ix, vf);
+                    sum += a & 15;
+                }
+            }
+            return sum;
+        })();
+        if (!Number.isFinite(_nestedVal)) throw new Error('nested closure IIFE failed');
+
+        // 2. Verify all native primitive wrappers skip wasted super() while preserving
+        //    instanceof, type, parameters, groups, and worldUv.
+        const segBox = new THREE.BoxGeometry(2, 3, 4, 2, 3, 4);
+        if (!(segBox instanceof THREE.BoxGeometry) || !(segBox instanceof THREE.BufferGeometry)) {
+            throw new Error('segBox instanceof mismatch');
+        }
+        if (segBox.type !== 'BoxGeometry' || segBox.parameters.widthSegments !== 2 ||
+            segBox.parameters.heightSegments !== 3 || segBox.parameters.depthSegments !== 4) {
+            throw new Error('segBox metadata mismatch: ' + JSON.stringify(segBox.parameters));
+        }
+        if (segBox.attributes.position.count !== 94 || segBox.index.count !== 312 || segBox.groups.length !== 6) {
+            throw new Error('segBox geometry counts mismatch');
+        }
+        // First face is +X (normal.x === 1, group count = 4*3*6 = 72)
+        if (Math.abs(segBox.attributes.normal.array[0] - 1) > 1e-5 || segBox.groups[0].count !== 72) {
+            throw new Error('segBox face ordering mismatch');
+        }
+        const segWorldUv = new THREE.BoxGeometry(2, 3, 4, 2, 3, 4, { uvGenerator: 'world' });
+        let maxU = 0;
+        const wuv = segWorldUv.attributes.uv.array;
+        for (let i = 0; i < wuv.length; i += 2) if (wuv[i] > maxU) maxU = wuv[i];
+        if (Math.abs(maxU - 4) > 1e-4) {
+            throw new Error('segBox worldUv scaling mismatch: maxU=' + maxU);
+        }
+
+        const checks = [
+            [new THREE.BoxGeometry(1, 2, 3), THREE.BoxGeometry, 'BoxGeometry'],
+            [new THREE.PlaneGeometry(2, 3, 2, 2), THREE.PlaneGeometry, 'PlaneGeometry'],
+            [new THREE.SphereGeometry(1, 12, 8), THREE.SphereGeometry, 'SphereGeometry'],
+            [new THREE.CylinderGeometry(0.5, 0.8, 2, 12), THREE.CylinderGeometry, 'CylinderGeometry'],
+            [new THREE.ConeGeometry(0.6, 1.5, 10), THREE.ConeGeometry, 'ConeGeometry'],
+            [new THREE.TorusGeometry(1, 0.25, 8, 16), THREE.TorusGeometry, 'TorusGeometry'],
+            [new THREE.TorusKnotGeometry(1, 0.2, 24, 6), THREE.TorusKnotGeometry, 'TorusKnotGeometry'],
+        ];
+        const mat = new THREE.MeshStandardMaterial({ color: 0x88aacc });
+        for (const [geo, Ctor, expectedType] of checks) {
+            if (!(geo instanceof Ctor) || !(geo instanceof THREE.BufferGeometry) || geo.type !== expectedType) {
+                throw new Error('wrapper identity mismatch for ' + expectedType + ' (got ' + geo.type + ')');
+            }
+            if (!geo.parameters || !geo.attributes.position || !geo.index) {
+                throw new Error('wrapper buffers/parameters missing for ' + expectedType);
+            }
+            scene.add(new THREE.Mesh(geo, mat));
+        }
+
+        // 3. InstancedMesh + vertex color + AOBaker (both non-subdivided and subdivided meshes)
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4, 2, 1, 2), mat);
+        floor.position.set(0, -0.1, 0);
+        const small = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), mat);
+        small.position.set(0, 0.1, 0);
+        scene.add(floor, small);
+        const ao = THREE.AOBaker.bake(scene, { samples: 8, radius: 0.6, maxEdgeLength: 1.0 });
+        if (!ao.usedNativeKernel) {
+            throw new Error('expected native AO kernel');
+        }
+        const inst = new THREE.InstancedMesh(segBox, mat, 4);
+        const d = new THREE.Object3D();
+        for (let i = 0; i < 4; i++) {
+            d.position.set(i * 3, 0, 0);
+            d.rotation.y = i * 0.4;
+            d.scale.set(1, 1 + 0.1 * i, i === 3 ? -1 : 1);
+            d.updateMatrix();
+            inst.setMatrixAt(i, d.matrix);
+            inst.setColorAt(i, new THREE.Color(0.2 * i, 0.5, 0.9));
+        }
+        scene.add(inst);
+    "#;
+    let glb = transcode_three_to_glb(lockdown_and_primitives_script)
+        .expect("Tier 1 lockdown & native primitive script must compile to GLB");
+    assert!(glb.len() > 200 && &glb[0..4] == b"glTF");
+
+    // 4. Single-parse path still rejects breakout syntax (including balanced-looking IIFE escapes
+    //    and trailing unmatched `}` that Boa 0.21's `Function()` stops on silently) and enforces
+    //    the opcode-budgeted deadline even across nested function calls.
+    assert!(validate_three_script("}}); globalThis.pwned = 1; (() => {{").is_err());
+    assert!(validate_three_script("})(); globalThis.pwned = 1; (function(){").is_err());
+    assert!(validate_three_script("const x = 1; }").is_err());
+    assert!(validate_three_script("'use strict'; __undeclared_var_tier1 = 1;").is_err());
+    // Ensure a valid script containing `}` inside strings/comments/regexes still passes.
+    assert!(validate_three_script(
+        "const s = '}'; const r = /}/; /* } */ // }\nscene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshBasicMaterial()));"
+    ).is_ok());
+    let budget_burn = r#"
+        function spin() { let s = 0; for (let i = 0; i < 10000; i++) s += i; return s; }
+        let acc = 0;
+        for (let j = 0; j < 200000; j++) acc += spin();
+    "#;
+    assert!(
+        transcode_three_to_glb(budget_burn).is_err(),
+        "nested-call CPU burn must still time out under single-parse budgeted eval"
+    );
+}

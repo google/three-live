@@ -75,6 +75,12 @@ _three_live_kernel_format_usda_uvs
 _three_live_kernel_format_usda_ints
 _three_live_kernel_build_usdz_zip
 _three_live_kernel_ao_bake
+_three_live_kernel_box_segmented
+_three_live_kernel_sanitize_f32
+_three_live_kernel_validate_indices
+_three_live_kernel_decompose_mat4_batch
+_three_live_kernel_transform_pos_norm
+_three_live_kernel_max_edge_sq
 "
     ALLOWED_PREFIX="^_three_live_kernel"
     MIN_LIB_BYTES=$((32 * 1024))

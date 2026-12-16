@@ -212,6 +212,10 @@ const THREE = createHeadlessThreeNamespace({strict: true});
     calls.push('box');
     return fakeBuffers();
   };
+  g.__three_live_native_box_segmented__ = () => {
+    calls.push('box_segmented');
+    return fakeBuffers();
+  };
   g.__three_live_native_plane__ = () => {
     calls.push('plane');
     return fakeBuffers();
@@ -247,9 +251,11 @@ const THREE = createHeadlessThreeNamespace({strict: true});
 
   try {
     const b = new THREE.BoxGeometry(2, 3, 4, {uvGenerator: 'world'});
+    const bs = new THREE.BoxGeometry(2, 3, 4, 2, 3, 4);
     const p = new THREE.PlaneGeometry(1, 1);
     const s = new THREE.SphereGeometry(1, 16, 12);
     const c = new THREE.CylinderGeometry(1, 1, 2, 12);
+    const cone = new THREE.ConeGeometry(0.5, 2, 12);
     const t = new THREE.TorusGeometry(1, 0.2, 8, 16);
     const tk = new THREE.TorusKnotGeometry(1, 0.2, 16, 6);
     const ba = new THREE.BufferAttribute([1, 2, 3], 3);
@@ -258,21 +264,24 @@ const THREE = createHeadlessThreeNamespace({strict: true});
     custom.setIndex([0, 1, 2]);
     custom.computeVertexNormals();
 
-    assert(b instanceof THREE.BufferGeometry, 'native BoxGeometry is genuine BufferGeometry');
-    assert(p instanceof THREE.BufferGeometry, 'native PlaneGeometry is genuine BufferGeometry');
-    assert(s instanceof THREE.BufferGeometry, 'native SphereGeometry is genuine BufferGeometry');
-    assert(c instanceof THREE.BufferGeometry, 'native CylinderGeometry is genuine BufferGeometry');
-    assert(t instanceof THREE.BufferGeometry, 'native TorusGeometry is genuine BufferGeometry');
-    assert(tk instanceof THREE.BufferGeometry, 'native TorusKnotGeometry is genuine BufferGeometry');
+    assert(b instanceof THREE.BufferGeometry && b instanceof THREE.BoxGeometry && b.type === 'BoxGeometry', 'native BoxGeometry preserves identity');
+    assert(bs instanceof THREE.BufferGeometry && bs instanceof THREE.BoxGeometry && bs.groups.length === 6 && bs.parameters.widthSegments === 2, 'native segmented BoxGeometry preserves identity & groups');
+    assert(p instanceof THREE.BufferGeometry && p instanceof THREE.PlaneGeometry && p.type === 'PlaneGeometry', 'native PlaneGeometry preserves identity');
+    assert(s instanceof THREE.BufferGeometry && s instanceof THREE.SphereGeometry && s.type === 'SphereGeometry', 'native SphereGeometry preserves identity');
+    assert(c instanceof THREE.BufferGeometry && c instanceof THREE.CylinderGeometry && c.type === 'CylinderGeometry', 'native CylinderGeometry preserves identity');
+    assert(cone instanceof THREE.BufferGeometry && cone instanceof THREE.ConeGeometry && cone.type === 'ConeGeometry', 'native ConeGeometry preserves identity');
+    assert(t instanceof THREE.BufferGeometry && t instanceof THREE.TorusGeometry && t.type === 'TorusGeometry', 'native TorusGeometry preserves identity');
+    assert(tk instanceof THREE.BufferGeometry && tk instanceof THREE.TorusKnotGeometry && tk.type === 'TorusKnotGeometry', 'native TorusKnotGeometry preserves identity');
     assert(
-      ['box', 'plane', 'sphere', 'cylinder', 'torus', 'torus_knot', 'f32', 'idx', 'normals'].every(
+      ['box', 'box_segmented', 'plane', 'sphere', 'cylinder', 'torus', 'torus_knot', 'f32', 'idx', 'normals'].every(
         (k) => calls.includes(k),
       ),
-      `all 9 Rust native kernel hooks invoked (got ${calls.join(',')})`,
+      `all 10 Rust native kernel hooks invoked (got ${calls.join(',')})`,
     );
   } finally {
     delete g.__three_live_native_hooks__;
     delete g.__three_live_native_box__;
+    delete g.__three_live_native_box_segmented__;
     delete g.__three_live_native_plane__;
     delete g.__three_live_native_sphere__;
     delete g.__three_live_native_cylinder__;

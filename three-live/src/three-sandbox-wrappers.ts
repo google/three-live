@@ -54,10 +54,12 @@ export const MAX_SANDBOX_TEXTURE_DIM = securityLimits.maxTextureDimension;
 export const MAX_SANDBOX_INSTANCES_PER_MESH = 10_000;
 
 function nativeHooksActive(): boolean {
-  // Allow both compile-time ENABLE_NATIVE_HOOKS=true and explicit runtime hooks in tests/Boa.
+  // Strip native Rust kernel glue from browser builds (`ENABLE_NATIVE_HOOKS=false`)
+  // while keeping unbundled TS test harnesses able to opt in at runtime.
   return (
     (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) ||
-    Boolean((globalThis as Record<string, unknown>).__three_live_native_hooks__)
+    (typeof ENABLE_NATIVE_HOOKS === 'undefined' &&
+      Boolean((globalThis as Record<string, unknown>).__three_live_native_hooks__))
   );
 }
 
@@ -294,6 +296,28 @@ export function installBufferGeometryGuards(): void {
   }
 }
 
+const origReflectConstruct = Reflect.construct;
+
+/**
+ * Allocates an empty `BufferGeometry` instance whose prototype matches `ctor`
+ * (e.g., `new.target` in a `Safe*Geometry` subclass) so native Rust primitive
+ * hooks never waste work building and discarding a dummy JS mesh via `super()`.
+ */
+function allocNativeGeometry<T extends RawThree.BufferGeometry>(
+  // tslint:disable-next-line:ban-types
+  ctor: Function,
+  type: string,
+  parameters: Record<string, unknown>,
+): T {
+  const self = origReflectConstruct(RawThree.BufferGeometry, [], ctor) as T & {
+    type: string;
+    parameters: Record<string, unknown>;
+  };
+  self.type = type;
+  self.parameters = parameters;
+  return self;
+}
+
 function setBoxMaterialGroups(geo: RawThree.BufferGeometry): void {
   geo.clearGroups();
   // Match Three.js BoxGeometry material face order [+X, -X, +Y, -Y, +Z, -Z]
@@ -304,6 +328,58 @@ function setBoxMaterialGroups(geo: RawThree.BufferGeometry): void {
   geo.addGroup(18, 6, 3);
   geo.addGroup(0, 6, 4);
   geo.addGroup(6, 6, 5);
+}
+
+function setSegmentedBoxMaterialGroups(
+  geo: RawThree.BufferGeometry,
+  ws: number,
+  hs: number,
+  ds: number,
+): void {
+  geo.clearGroups();
+  const cX = ds * hs * 6;
+  const cY = ws * ds * 6;
+  const cZ = ws * hs * 6;
+  let start = 0;
+  geo.addGroup(start, cX, 0); start += cX;
+  geo.addGroup(start, cX, 1); start += cX;
+  geo.addGroup(start, cY, 2); start += cY;
+  geo.addGroup(start, cY, 3); start += cY;
+  geo.addGroup(start, cZ, 4); start += cZ;
+  geo.addGroup(start, cZ, 5);
+}
+
+function scaleSegmentedBoxWorldUvs(
+  arr: Float32Array,
+  width: number,
+  height: number,
+  depth: number,
+  ws: number,
+  hs: number,
+  ds: number,
+): void {
+  // Three.js BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z.
+  const uw = Math.abs(width);
+  const uh = Math.abs(height);
+  const ud = Math.abs(depth);
+  const cX = (ds + 1) * (hs + 1);
+  const cY = (ws + 1) * (ds + 1);
+  const cZ = (ws + 1) * (hs + 1);
+  const counts = [cX, cX, cY, cY, cZ, cZ];
+  const suArr = [ud, ud, uw, uw, uw, uw];
+  const svArr = [uh, uh, ud, ud, uh, uh];
+  let vOff = 0;
+  for (let f = 0; f < 6; f++) {
+    const su = suArr[f]!;
+    const sv = svArr[f]!;
+    const cnt = counts[f]!;
+    for (let i = 0; i < cnt; i++) {
+      const idx2 = (vOff + i) * 2;
+      arr[idx2] *= su;
+      arr[idx2 + 1] *= sv;
+    }
+    vOff += cnt;
+  }
 }
 
 export class SafeBoxGeometry extends RawThree.BoxGeometry {
@@ -339,86 +415,78 @@ export class SafeBoxGeometry extends RawThree.BoxGeometry {
     assertIndexBudget(estIdx, 'BoxGeometry');
 
     const worldUv = opts?.uvGenerator === 'world';
-    const nativeFn =
-      ws === 1 && hs === 1 && ds === 1
-        ? getNativeHook('__three_live_native_box__')
-        : null;
+    const isUnitSeg = ws === 1 && hs === 1 && ds === 1;
+    const nativeFn = isUnitSeg
+      ? getNativeHook('__three_live_native_box__')
+      : getNativeHook('__three_live_native_box_segmented__');
 
     if (nativeFn) {
-      // Construct minimal 1x1x1 base and replace buffers with native Rust kernel output.
-      super(width, height, depth, 1, 1, 1);
-      const native = nativeFn(width, height, depth);
+      const self = allocNativeGeometry<SafeBoxGeometry>(
+        new.target,
+        'BoxGeometry',
+        {
+          width,
+          height,
+          depth,
+          widthSegments: ws,
+          heightSegments: hs,
+          depthSegments: ds,
+        },
+      );
+      const native = isUnitSeg
+        ? nativeFn(width, height, depth)
+        : nativeFn(width, height, depth, ws, hs, ds);
       let uvs: Float32Array = native.uvs;
-      if (worldUv && uvs && uvs.length >= 48) {
-        const uw = Math.abs(width);
-        const uh = Math.abs(height);
-        const ud = Math.abs(depth);
-        const scales: ReadonlyArray<[number, number]> = [
-          [uw, uh],
-          [uw, uh],
-          [uw, ud],
-          [uw, ud],
-          [ud, uh],
-          [ud, uh],
-        ];
-        const scaled = new Float32Array(uvs.length);
-        for (let f = 0; f < 6; f++) {
-          const [su, sv] = scales[f];
-          const base = f * 8;
-          for (let k = 0; k < 8; k += 2) {
-            scaled[base + k] = uvs[base + k] * su;
-            scaled[base + k + 1] = uvs[base + k + 1] * sv;
+      if (worldUv && uvs) {
+        if (isUnitSeg && uvs.length >= 48) {
+          const uw = Math.abs(width);
+          const uh = Math.abs(height);
+          const ud = Math.abs(depth);
+          const suArr = [uw, uw, uw, uw, ud, ud];
+          const svArr = [uh, uh, ud, ud, uh, uh];
+          const scaled = new Float32Array(uvs.length);
+          for (let f = 0; f < 6; f++) {
+            const su = suArr[f]!;
+            const sv = svArr[f]!;
+            const base = f * 8;
+            for (let k = 0; k < 8; k += 2) {
+              scaled[base + k] = uvs[base + k] * su;
+              scaled[base + k + 1] = uvs[base + k + 1] * sv;
+            }
           }
+          uvs = scaled;
+        } else if (!isUnitSeg) {
+          scaleSegmentedBoxWorldUvs(uvs, width, height, depth, ws, hs, ds);
         }
-        uvs = scaled;
       }
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         uvs,
         native.indices,
       );
-      setBoxMaterialGroups(this);
-      return;
+      if (isUnitSeg) {
+        setBoxMaterialGroups(self);
+      } else {
+        setSegmentedBoxMaterialGroups(self, ws, hs, ds);
+      }
+      return self;
     }
 
     super(width, height, depth, ws, hs, ds);
     if (worldUv) {
-      // Scale real Three.js BoxGeometry UVs (face order +X, -X, +Y, -Y, +Z, -Z) to world meters.
       const uvAttr = this.getAttribute('uv');
       if (uvAttr && uvAttr.array) {
-        const uw = Math.abs(width);
-        const uh = Math.abs(height);
-        const ud = Math.abs(depth);
-        const faceCounts = [
-          (ds + 1) * (hs + 1),
-          (ds + 1) * (hs + 1),
-          (ws + 1) * (ds + 1),
-          (ws + 1) * (ds + 1),
-          (ws + 1) * (hs + 1),
-          (ws + 1) * (hs + 1),
-        ];
-        const faceScales: ReadonlyArray<[number, number]> = [
-          [ud, uh],
-          [ud, uh],
-          [uw, ud],
-          [uw, ud],
-          [uw, uh],
-          [uw, uh],
-        ];
-        let vOff = 0;
-        const arr = uvAttr.array as Float32Array;
-        for (let f = 0; f < 6; f++) {
-          const [su, sv] = faceScales[f];
-          const cnt = faceCounts[f];
-          for (let i = 0; i < cnt; i++) {
-            const idx2 = (vOff + i) * 2;
-            arr[idx2] *= su;
-            arr[idx2 + 1] *= sv;
-          }
-          vOff += cnt;
-        }
+        scaleSegmentedBoxWorldUvs(
+          uvAttr.array as Float32Array,
+          width,
+          height,
+          depth,
+          ws,
+          hs,
+          ds,
+        );
         uvAttr.needsUpdate = true;
       }
     }
@@ -438,16 +506,20 @@ export class SafePlaneGeometry extends RawThree.PlaneGeometry {
     assertIndexBudget(ws * hs * 6, 'PlaneGeometry');
     const nativeFn = getNativeHook('__three_live_native_plane__');
     if (nativeFn) {
-      super(width, height, 1, 1);
+      const self = allocNativeGeometry<SafePlaneGeometry>(
+        new.target,
+        'PlaneGeometry',
+        {width, height, widthSegments: ws, heightSegments: hs},
+      );
       const native = nativeFn(width, height, ws, hs);
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         native.uvs,
         native.indices,
       );
-      return;
+      return self;
     }
     super(width, height, ws, hs);
   }
@@ -475,16 +547,28 @@ export class SafeSphereGeometry extends RawThree.SphereGeometry {
         ? getNativeHook('__three_live_native_sphere__')
         : null;
     if (nativeFn) {
-      super(radius, 3, 2);
+      const self = allocNativeGeometry<SafeSphereGeometry>(
+        new.target,
+        'SphereGeometry',
+        {
+          radius,
+          widthSegments: ws,
+          heightSegments: hs,
+          phiStart,
+          phiLength,
+          thetaStart,
+          thetaLength,
+        },
+      );
       const native = nativeFn(radius, ws, hs);
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         native.uvs,
         native.indices,
       );
-      return;
+      return self;
     }
     super(radius, ws, hs, phiStart, phiLength, thetaStart, thetaLength);
   }
@@ -514,28 +598,41 @@ export class SafeCylinderGeometry extends RawThree.CylinderGeometry {
         : null;
     if (nativeFn) {
       const effRs = Math.min(2048, rs);
-      super(radiusTop, radiusBottom, height, 3, 1, true);
+      const self = allocNativeGeometry<SafeCylinderGeometry>(
+        new.target,
+        'CylinderGeometry',
+        {
+          radiusTop,
+          radiusBottom,
+          height,
+          radialSegments: rs,
+          heightSegments: hs,
+          openEnded,
+          thetaStart,
+          thetaLength,
+        },
+      );
       const native = nativeFn(radiusTop, radiusBottom, height, effRs);
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         native.uvs,
         native.indices,
       );
-      this.clearGroups();
+      self.clearGroups();
       const torsoCount =
         ((radiusTop > 0 ? 1 : 0) + (radiusBottom > 0 ? 1 : 0)) * effRs * 3;
-      this.addGroup(0, torsoCount, 0);
+      self.addGroup(0, torsoCount, 0);
       let capStart = torsoCount;
       if (radiusTop > 0) {
-        this.addGroup(capStart, effRs * 3, 1);
+        self.addGroup(capStart, effRs * 3, 1);
         capStart += effRs * 3;
       }
       if (radiusBottom > 0) {
-        this.addGroup(capStart, effRs * 3, 2);
+        self.addGroup(capStart, effRs * 3, 2);
       }
-      return;
+      return self;
     }
     super(
       radiusTop,
@@ -588,16 +685,20 @@ export class SafeTorusGeometry extends RawThree.TorusGeometry {
     assertIndexBudget(rs * ts * 6, 'TorusGeometry');
     const nativeFn = getNativeHook('__three_live_native_torus__');
     if (nativeFn) {
-      super(radius, tube, 3, 3, arc);
+      const self = allocNativeGeometry<SafeTorusGeometry>(
+        new.target,
+        'TorusGeometry',
+        {radius, tube, radialSegments: rs, tubularSegments: ts, arc},
+      );
       const native = nativeFn(radius, tube, rs, ts, arc);
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         native.uvs,
         native.indices,
       );
-      return;
+      return self;
     }
     super(radius, tube, rs, ts, arc);
   }
@@ -618,16 +719,20 @@ export class SafeTorusKnotGeometry extends RawThree.TorusKnotGeometry {
     assertIndexBudget(rs * ts * 6, 'TorusKnotGeometry');
     const nativeFn = getNativeHook('__three_live_native_torus_knot__');
     if (nativeFn) {
-      super(radius, tube, 3, 3, p, q);
+      const self = allocNativeGeometry<SafeTorusKnotGeometry>(
+        new.target,
+        'TorusKnotGeometry',
+        {radius, tube, tubularSegments: ts, radialSegments: rs, p, q},
+      );
       const native = nativeFn(radius, tube, ts, rs, p, q);
       populateGeometryFromBuffers(
-        this,
+        self,
         native.positions,
         native.normals,
         native.uvs,
         native.indices,
       );
-      return;
+      return self;
     }
     super(radius, tube, ts, rs, p, q);
   }

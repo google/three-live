@@ -2874,7 +2874,7 @@ function reportSizes() {
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
     {name: 'three-live-full.min.js', budgetKb: '582', noMangleBudgetKb: '585', noTerserBudgetKb: '605'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '369'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '372'},
     {name: 'three-live-xr.min.js', budgetKb: '42', noTerserBudgetKb: '44'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
@@ -3083,6 +3083,9 @@ function runTestFile(entryPoint, outfile) {
     platform: 'node',
     format: 'cjs',
     minify: false,
+    ...(entryPoint.endsWith('three_headless_compat_test.ts')
+      ? { define: { 'ENABLE_NATIVE_HOOKS': 'true' } }
+      : {}),
     outfile,
   });
   console.log(`--> Running test: ${path.relative(ROOT_DIR, entryPoint)}`);
