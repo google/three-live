@@ -2137,6 +2137,9 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             skins: Vec::new(),
             moods,
             exposure: None,
+            fog: None,
+            sky: None,
+            solar: None,
         })
     }
 

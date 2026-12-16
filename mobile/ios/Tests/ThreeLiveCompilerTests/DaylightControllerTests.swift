@@ -275,4 +275,110 @@ final class DaylightControllerTests: XCTestCase {
     ctrl.setMood("off")
     XCTAssertNil(ctrl.evaluate())
   }
+
+  func testP3SolarPositionNeutralIBLAndFogParity() {
+    // Day-of-year (incl. leap year)
+    XCTAssertEqual(DaylightController.dayOfYear(nil), 172)
+    XCTAssertEqual(DaylightController.dayOfYear("2026-06-21"), 172)
+    XCTAssertEqual(DaylightController.dayOfYear("2026-12-21"), 355)
+    XCTAssertEqual(DaylightController.dayOfYear("2024-03-01"), 61)
+    XCTAssertEqual(DaylightController.dayOfYear("2026-03-01"), 60)
+
+    // Golden NOAA/Spencer solar ephemeris (matches TS/Rust/Kotlin within < 0.01°)
+    let sf = XRSolarOptions(
+      latitude: 37.7749, longitude: -122.4194, date: "2026-06-21",
+      timeOfDay: 12.0, tzOffsetHours: -7.0, northYawDeg: 0.0)
+    let p1 = DaylightController.computeSolarPosition(sf, timeOfDay: 12.0)
+    XCTAssertEqual(p1.elevationDeg, 69.130188, accuracy: 1e-4)
+    XCTAssertEqual(p1.azimuthDeg, 128.266373, accuracy: 1e-4)
+    XCTAssertEqual(p1.declinationDeg, 23.452046, accuracy: 1e-4)
+    XCTAssertEqual(p1.eqTimeMinutes, -1.328237, accuracy: 1e-4)
+
+    let p2 = DaylightController.computeSolarPosition(sf, timeOfDay: 19.5)
+    XCTAssertEqual(p2.elevationDeg, 10.602515, accuracy: 1e-4)
+    XCTAssertEqual(p2.azimuthDeg, 291.544214, accuracy: 1e-4)
+    XCTAssertEqual(p2.unitDir.x, -0.914255, accuracy: 1e-4)
+    XCTAssertEqual(p2.unitDir.y, 0.183994, accuracy: 1e-4)
+    XCTAssertEqual(p2.unitDir.z, -0.360950, accuracy: 1e-4)
+
+    let p2b = DaylightController.computeSolarPosition(sf, timeOfDay: 20.0)
+    XCTAssertEqual(p2b.elevationDeg, 5.174933, accuracy: 1e-4)
+    XCTAssertEqual(p2b.azimuthDeg, 295.811867, accuracy: 1e-4)
+
+    let syd = XRSolarOptions(
+      latitude: -33.8688, longitude: 151.2093, date: "2026-12-21",
+      timeOfDay: 12.0, tzOffsetHours: 10.0, northYawDeg: 0.0)
+    let p3 = DaylightController.computeSolarPosition(syd, timeOfDay: 12.0)
+    XCTAssertEqual(p3.elevationDeg, 79.439167, accuracy: 1e-4)
+    XCTAssertEqual(p3.azimuthDeg, 351.195438, accuracy: 1e-4)
+    XCTAssertLessThan(p3.unitDir.z, 0.0)
+
+    var sfYaw = sf
+    sfYaw.northYawDeg = 90.0
+    let p4 = DaylightController.computeSolarPosition(sfYaw, timeOfDay: 19.5)
+    XCTAssertEqual(p4.unitDir.x, 0.360950, accuracy: 1e-4)
+    XCTAssertEqual(p4.unitDir.z, -0.914255, accuracy: 1e-4)
+
+    // Neutral IBL desaturation (>= 70% |R-B| reduction at 0.8) & ground lift
+    let nRgb = DaylightController.neutralizeSkyRGB(r: 0.32, g: 0.58, b: 0.92, neutrality: 0.8)
+    let reduction = 1.0 - abs(nRgb.x - nRgb.z) / abs(0.32 - 0.92)
+    XCTAssertEqual(reduction, 0.8, accuracy: 1e-6)
+    let lifted = DaylightController.neutralizeSkyRGB(
+      r: 0.1, g: 0.1, b: 0.12, neutrality: 0.5, groundLift: 0.4, isGround: true, groundFactor: 1.0)
+    XCTAssertGreaterThan(lifted.x, 0.25)
+
+    // Distance fog parsing & factor
+    XCTAssertNil(DaylightController.parseFog("none"))
+    XCTAssertNil(DaylightController.parseFog("off"))
+    let lin = DaylightController.parseFog("linear #DBE8F2 65 240 auto")!
+    XCTAssertEqual(lin.type, .linear)
+    XCTAssertEqual(lin.color, "#dbe8f2")
+    XCTAssertEqual(lin.near ?? 0, 65, accuracy: 1e-4)
+    XCTAssertEqual(lin.far ?? 0, 240, accuracy: 1e-4)
+    XCTAssertTrue(lin.autoMatchHorizon)
+    XCTAssertEqual(DaylightController.fogFactor(lin, distance: 152.5), 0.5, accuracy: 1e-4)
+
+    let exp2 = DaylightController.parseFog("exp2 #abc 0.008")!
+    XCTAssertEqual(exp2.type, .exp2)
+    XCTAssertEqual(exp2.color, "#aabbcc")
+    XCTAssertEqual(exp2.density ?? 0, 0.008, accuracy: 1e-5)
+
+    let jsonFog = DaylightController.parseFog(
+      "{\"type\":\"linear\",\"color\":\"#dbe8f2\",\"near\":10,\"far\":50}")!
+    XCTAssertEqual(jsonFog.near ?? 0, 10, accuracy: 1e-4)
+    XCTAssertEqual(jsonFog.far ?? 0, 50, accuracy: 1e-4)
+
+    // XRSceneEnvironmentState parsing from glTF root JSON
+    let gltfRoot: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [[
+        "extras": [
+          "xr": [
+            "fog": ["type": "linear", "color": "#dbe8f2", "near": 20.0, "far": 120.0],
+            "sky": ["mode": "atmospheric", "clouds": 0.4, "iblNeutrality": 0.8, "iblGroundLift": 0.2],
+            "solar": [
+              "latitude": 37.7749, "longitude": -122.4194,
+              "date": "2026-06-21", "timeOfDay": 19.5, "tzOffsetHours": -7.0, "northYawDeg": 15.0,
+            ],
+          ]
+        ]
+      ]],
+    ]
+    let env = XRSceneEnvironmentState.parseFromGLTF(gltfRoot)
+    XCTAssertEqual(env.fog?.far ?? 0, 120, accuracy: 1e-4)
+    XCTAssertEqual(env.sky?.mode, .atmospheric)
+    XCTAssertEqual(env.sky?.clouds ?? 0, 0.4, accuracy: 1e-4)
+    XCTAssertEqual(env.sky?.iblNeutrality ?? 0, 0.8, accuracy: 1e-4)
+    XCTAssertEqual(env.solar?.latitude ?? 0, 37.7749, accuracy: 1e-4)
+    XCTAssertEqual(env.solar?.northYawDeg ?? 0, 15.0, accuracy: 1e-4)
+
+    let ctrl = DaylightController()
+    ctrl.setSkyOptions(env.sky)
+    ctrl.setSolarOptions(env.solar)
+    ctrl.setFogOptions(env.fog)
+    let eval = ctrl.evaluate()!
+    XCTAssertEqual(eval.elevationDeg, 10.602515, accuracy: 1e-4)
+    XCTAssertEqual(eval.sunAzimuthDeg, 291.544214, accuracy: 1e-4)
+  }
 }

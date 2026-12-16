@@ -32,6 +32,53 @@ pub struct Diagnostic {
     pub hint: Option<String>,
 }
 
+/// Scene-level distance fog configuration (`scenes[0].extras.xr.fog`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FogConfig {
+    /// `"linear"` or `"exp2"`.
+    #[serde(rename = "type")]
+    pub fog_type: String,
+    /// Normalized lowercase `#rrggbb` sRGB hex color.
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f32>,
+    #[serde(default, rename = "autoMatchHorizon", skip_serializing_if = "std::ops::Not::not")]
+    pub auto_match_horizon: bool,
+}
+
+/// Scene-level procedural sky & neutral IBL configuration (`scenes[0].extras.xr.sky`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SkyConfig {
+    /// `"gradient"`, `"atmospheric"`, or `"twilight"`.
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<f32>,
+    #[serde(default, rename = "iblNeutrality", skip_serializing_if = "Option::is_none")]
+    pub ibl_neutrality: Option<f32>,
+    #[serde(default, rename = "iblGroundLift", skip_serializing_if = "Option::is_none")]
+    pub ibl_ground_lift: Option<f32>,
+}
+
+/// Scene-level geographic solar ephemeris options (`scenes[0].extras.xr.solar`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SolarConfig {
+    pub latitude: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, rename = "timeOfDay", skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<f64>,
+    #[serde(default, rename = "tzOffsetHours", skip_serializing_if = "Option::is_none")]
+    pub tz_offset_hours: Option<f64>,
+    #[serde(default, rename = "northYawDeg", skip_serializing_if = "Option::is_none")]
+    pub north_yaw_deg: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SceneGraph {
     pub meshes: Vec<Mesh3D>,
@@ -65,6 +112,15 @@ pub struct SceneGraph {
     /// Optional tone-mapping exposure multiplier applied by `--mood` presets (`0.1..=4.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
+    /// Scene-authored distance fog (`scenes[0].extras.xr.fog`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<FogConfig>,
+    /// Scene-authored procedural sky & neutral IBL config (`scenes[0].extras.xr.sky`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky: Option<SkyConfig>,
+    /// Scene-authored geographic solar position config (`scenes[0].extras.xr.solar`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solar: Option<SolarConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

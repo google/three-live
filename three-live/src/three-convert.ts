@@ -8351,9 +8351,32 @@ function serializeScene(
       }
     }
   }
-  if (normalizedSceneBloom) {
-    sceneExtras.xr = {bloom: normalizedSceneBloom};
+  // tslint:disable-next-line:no-any
+  const sxrIn = (scene as any).userData?.xr;
+  // tslint:disable-next-line:no-any
+  const tf = (scene as any).fog;
+  const rf = sxrIn?.fog;
+  let fogOut: Record<string, unknown> | undefined;
+  const ah = rf?.autoMatchHorizon ? {autoMatchHorizon: true} : {};
+  if (tf?.isFog || tf?.isFogExp2) {
+    const color = tf.color?.getHexString ? '#' + String(tf.color.getHexString()).toLowerCase() : '#dbe8f2';
+    fogOut = tf.isFogExp2
+      ? {type: 'exp2', color, density: finUsd(tf.density, 0.01), ...ah}
+      : {type: 'linear', color, near: finUsd(tf.near, 10), far: Math.max(finUsd(tf.near, 10) + 0.01, finUsd(tf.far, 100)), ...ah};
+  } else if (rf && (rf.type === 'linear' || rf.type === 'exp2')) {
+    fogOut = {...rf};
   }
+  const rs = sxrIn?.sky;
+  const skyOut = typeof rs === 'string' ? {mode: rs} : rs && typeof rs === 'object' ? {...rs} : undefined;
+  const rsol = sxrIn?.solar;
+  const solarOut = rsol && typeof rsol.latitude === 'number' && Number.isFinite(rsol.latitude) ? {...rsol} : undefined;
+  const sxrOut: Record<string, unknown> = {
+    ...(normalizedSceneBloom ? {bloom: normalizedSceneBloom} : {}),
+    ...(fogOut ? {fog: fogOut} : {}),
+    ...(skyOut ? {sky: skyOut} : {}),
+    ...(solarOut ? {solar: solarOut} : {}),
+  };
+  if (Object.keys(sxrOut).length > 0) sceneExtras.xr = sxrOut;
 
   const gltf: any = {
     asset: {
@@ -10349,6 +10372,9 @@ export function extractMeshesFromGLB(
       radius: finUsd(rawUsdBloom.radius, 0.4),
     };
   }
+  const usdXr = activeSceneExtras?.xr ?? gltf?.asset?.extras?.xr;
+  // tslint:disable-next-line:no-any
+  if (usdXr && typeof usdXr === 'object') (result as any).__usdaXr = usdXr;
 
   return result;
 }
@@ -10774,11 +10800,29 @@ uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0)
       };
     }
   ).__usdaSceneBloom;
-  if (usdSceneBloom && usdSceneBloom.enabled && usdSceneBloom.strength > 0) {
-    rootCustomDataBlocks.push(
-      `  dictionary xr = {\n    dictionary bloom = {\n      bool enabled = 1\n      double strength = ${formatNum(usdSceneBloom.strength)}\n      double threshold = ${formatNum(usdSceneBloom.threshold)}\n      double radius = ${formatNum(usdSceneBloom.radius)}\n    }\n  }`,
-    );
+  // tslint:disable-next-line:no-any
+  const ux = (meshes as any).__usdaXr || {};
+  // USD lacks native universal distance fog; preserve canonical fog/sky/solar in customData.xr.
+  const xrDicts: string[] = [];
+  for (const [name, obj] of [
+    ['bloom', usdSceneBloom?.enabled && usdSceneBloom.strength > 0 ? usdSceneBloom : null],
+    ['fog', ux.fog],
+    ['sky', ux.sky],
+    ['solar', ux.solar],
+  ] as const) {
+    if (!obj || typeof obj !== 'object') continue;
+    const ls = Object.entries(obj)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) =>
+        typeof v === 'boolean'
+          ? `bool ${k} = ${v ? 1 : 0}`
+          : typeof v === 'number'
+            ? `double ${k} = ${formatNum(v)}`
+            : `string ${k} = "${v}"`,
+      );
+    if (ls.length) xrDicts.push(`    dictionary ${name} = {\n      ${ls.join('\n      ')}\n    }`);
   }
+  if (xrDicts.length) rootCustomDataBlocks.push(`  dictionary xr = {\n${xrDicts.join('\n')}\n  }`);
   const rootCustomDataMeta =
     rootCustomDataBlocks.length > 0
       ? `customData = {\n${rootCustomDataBlocks.join('\n')}\n}\n`

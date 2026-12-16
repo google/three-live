@@ -150,6 +150,12 @@ class GltfSceneIndex(gltfJson: String) {
   val sceneCameraOptions: ThreeLiveSceneCameraOptions?
   /** Scene-authored bloom options (`scenes[scene].extras.xr.bloom`). */
   val sceneBloom: XRBloomTrait?
+  /** Scene-authored distance fog (`scenes[scene].extras.xr.fog`). */
+  val sceneFog: FogOptions?
+  /** Scene-authored procedural sky & neutral IBL config (`scenes[scene].extras.xr.sky`). */
+  val sceneSky: SkyOptions?
+  /** Scene-authored geographic solar ephemeris options (`scenes[scene].extras.xr.solar`). */
+  val sceneSolar: SolarOptions?
 
   /** True when `asset.generator == "ThreeLiveConvert"` (retains balanced diffuse IBL). */
   val isAuthoredAsset: Boolean
@@ -440,6 +446,10 @@ class GltfSceneIndex(gltfJson: String) {
     val rootAssetXr = MiniJson.asMap(rootAssetExtras?.get("xr"))
     val rawMoods = MiniJson.asMap(rootAssetXr?.get("moods"))
     sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
+    val envState = SceneEnvironmentState.parseFromGltf(root)
+    sceneFog = envState.fog
+    sceneSky = envState.sky
+    sceneSolar = envState.solar
     for (mIdx in materials.indices) {
       val m = MiniJson.asMap(materials[mIdx])
       val matName = MiniJson.asString(m?.get("name")) ?: ""

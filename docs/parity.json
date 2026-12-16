@@ -800,6 +800,139 @@
       }
     },
     {
+      "id": "attr:sky",
+      "category": "attribute",
+      "name": "<three-live sky>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:sky-clouds",
+      "category": "attribute",
+      "name": "<three-live sky-clouds>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ibl-neutrality",
+      "category": "attribute",
+      "name": "<three-live ibl-neutrality>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:solar-latitude",
+      "category": "attribute",
+      "name": "<three-live solar-latitude>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:solar-date",
+      "category": "attribute",
+      "name": "<three-live solar-date>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:north-yaw",
+      "category": "attribute",
+      "name": "<three-live north-yaw>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:fog",
+      "category": "attribute",
+      "name": "<three-live fog>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:shadow-intensity",
       "category": "attribute",
       "name": "<three-live shadow-intensity>",

@@ -28,6 +28,9 @@ import {
   parseDaylightLampsMode,
   parseSunAzimuth,
   type DaylightLampsMode,
+  type FogOptions,
+  type FogType,
+  type SkyMode,
 } from './constants';
 import type {LightingRole, LightingTraitOptions} from './xr-trait-schema';
 
@@ -37,7 +40,72 @@ export {
   parseDaylightLampsMode,
   parseSunAzimuth,
   type DaylightLampsMode,
+  type FogOptions,
+  type FogType,
+  type SkyMode,
 };
+
+/** Procedural sky & neutral IBL configuration (`extras.xr.sky` / host attrs). */
+export interface SkyOptions {
+  readonly mode: SkyMode;
+  /** Cloud cover in `[0, 1]` (default `0`). */
+  readonly clouds?: number;
+  /** Desaturation applied only to IBL PMREM sky (`0..1`, default `0`). */
+  readonly iblNeutrality?: number;
+  /** Warm-neutral ground hemisphere lift for IBL PMREM (`0..0.5`, default `0`). */
+  readonly iblGroundLift?: number;
+}
+
+/** Geographic solar position inputs (`extras.xr.solar` / host attrs). */
+export interface SolarOptions {
+  /** Geographic latitude in degrees (`-90..+90`, North positive). */
+  readonly latitude: number;
+  /** Geographic longitude in degrees (`-180..+180`, East positive, default `0`). */
+  readonly longitude?: number;
+  /** ISO `'YYYY-MM-DD'` date string or day-of-year `1..366` (default `172` = June 21). */
+  readonly date?: string | number;
+  /** Local clock time in hours (`0..24`). */
+  readonly timeOfDay?: number;
+  /** Timezone UTC offset in hours (`-14..+14`; defaults to `longitude / 15` = local solar time). */
+  readonly tzOffsetHours?: number;
+  /** Compass yaw rotation in degrees (`0`: `-Z` is North, `+X` East, `+Z` South, `-X` West). */
+  readonly northYawDeg?: number;
+}
+
+/** Evaluated NOAA/Spencer (1971) geographic solar ephemeris result. */
+export interface SolarPosition {
+  /** Solar elevation above horizon in degrees (`-90..+90`). */
+  readonly elevationDeg: number;
+  /** Compass azimuth clockwise from North in `[0, 360)` (`0=N, 90=E, 180=S, 270=W`). */
+  readonly azimuthDeg: number;
+  /** Solar declination in degrees. */
+  readonly declinationDeg: number;
+  /** Equation of time in minutes. */
+  readonly eqTimeMinutes: number;
+  /** 1-based day of year (`1..366`). */
+  readonly dayOfYear: number;
+  /** Right-handed Y-up unit vector from origin toward the sun (with `northYawDeg` applied). */
+  readonly unitDir: readonly [number, number, number];
+}
+
+/** Options for CPU-rendered WebGPU-native equirectangular procedural sky generation. */
+export interface SkyRenderOptions {
+  readonly width?: number;
+  readonly height?: number;
+  readonly mode?: SkyMode;
+  readonly zenithColor: readonly [number, number, number];
+  readonly horizonColor: readonly [number, number, number];
+  readonly groundColor: readonly [number, number, number];
+  readonly sunColor: readonly [number, number, number];
+  readonly sunDir: readonly [number, number, number];
+  readonly elevationDeg?: number;
+  readonly isNight?: boolean;
+  readonly clouds?: number;
+  readonly iblNeutrality?: number;
+  readonly iblGroundLift?: number;
+  /** Optional reusable RGBA8 buffer of length `width * height * 4`. */
+  readonly out?: Uint8Array;
+}
 
 function normalizeRawLightingRole(raw: unknown): LightingRole | null {
   if (typeof raw !== 'string') return null;
@@ -556,6 +624,7 @@ export function evaluateDaylightState(
   rawHour: number,
   rawAzimuthDeg = 145,
   preset?: MoodPreset | null,
+  solar?: SolarOptions | null,
 ): DaylightState {
   const effectiveHour =
     preset?.timeOfDay !== undefined && preset.timeOfDay !== null
@@ -564,17 +633,30 @@ export function evaluateDaylightState(
   const hour = Number.isFinite(effectiveHour)
     ? ((effectiveHour % 24) + 24) % 24
     : 12;
-  const sunAzimuthDeg = parseSunAzimuth(
-    preset?.sunAzimuth !== undefined ? preset.sunAzimuth : rawAzimuthDeg,
-  );
-  const elevationDeg = 75 * Math.sin(((hour - 6) / 12) * Math.PI);
-  const elRad = (elevationDeg * Math.PI) / 180;
-  const azRad = (sunAzimuthDeg * Math.PI) / 180;
-
-  const cosEl = Math.cos(elRad);
-  const sx = cosEl * Math.sin(azRad);
-  const sy = Math.sin(elRad);
-  const sz = cosEl * Math.cos(azRad);
+  let sunAzimuthDeg: number;
+  let elevationDeg: number;
+  let sx: number;
+  let sy: number;
+  let sz: number;
+  if (solar && Number.isFinite(solar.latitude)) {
+    const pos = computeSolarPosition({...solar, timeOfDay: hour});
+    sunAzimuthDeg = pos.azimuthDeg;
+    elevationDeg = pos.elevationDeg;
+    sx = pos.unitDir[0];
+    sy = pos.unitDir[1];
+    sz = pos.unitDir[2];
+  } else {
+    sunAzimuthDeg = parseSunAzimuth(
+      preset?.sunAzimuth !== undefined ? preset.sunAzimuth : rawAzimuthDeg,
+    );
+    elevationDeg = 75 * Math.sin(((hour - 6) / 12) * Math.PI);
+    const elRad = (elevationDeg * Math.PI) / 180;
+    const azRad = (sunAzimuthDeg * Math.PI) / 180;
+    const cosEl = Math.cos(elRad);
+    sx = cosEl * Math.sin(azRad);
+    sy = Math.sin(elRad);
+    sz = cosEl * Math.cos(azRad);
+  }
 
   const isNight = elevationDeg < -4;
   let lightDirection: [number, number, number];
@@ -786,4 +868,401 @@ export function evaluateSkyDomeColor(
     base[1] + state.sunColor[1] * boost,
     base[2] + state.sunColor[2] * boost,
   ];
+}
+
+const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const cl = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isOffStr = (s: string): boolean => s === 'none' || s === 'off' || s === 'false';
+
+/** Parses a `sky` attribute mode (`gradient | atmospheric | twilight`). */
+export function parseSkyMode(raw: unknown): SkyMode | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  return s === 'gradient' || s === 'atmospheric' || s === 'twilight' ? s : null;
+}
+
+function normFogHex(raw: unknown): string | null {
+  const h2 = (v: number) => cl(Math.round(v), 0, 255).toString(16).padStart(2, '0');
+  if (fin(raw)) return '#' + cl(Math.round(raw), 0, 0xffffff).toString(16).padStart(6, '0');
+  if (typeof raw === 'string') {
+    const t = raw.trim().replace(/^0x/i, '#');
+    const m = HEX_RGB_RE.exec(t);
+    if (!m) return null;
+    const h = m[1]!.toLowerCase();
+    return '#' + (h.length === 3 ? h[0]! + h[0]! + h[1]! + h[1]! + h[2]! + h[2]! : h);
+  }
+  if (Array.isArray(raw) && raw.length >= 3) {
+    const [a, b, c] = [+raw[0], +raw[1], +raw[2]];
+    if (fin(a) && fin(b) && fin(c)) {
+      const k = a > 1 || b > 1 || c > 1 ? 1 : 255;
+      return '#' + h2(a * k) + h2(b * k) + h2(c * k);
+    }
+  }
+  return null;
+}
+
+function normFogObj(r: Record<string, unknown>): FogOptions | null {
+  const rt = typeof r['type'] === 'string' ? r['type'].trim().toLowerCase() : '';
+  if (isOffStr(rt)) return null;
+  const type: FogType | null =
+    rt === 'linear' || rt === 'exp2'
+      ? rt
+      : !rt
+        ? r['density'] !== undefined && r['near'] === undefined && r['far'] === undefined
+          ? 'exp2'
+          : 'linear'
+        : null;
+  if (!type) return null;
+  const color = normFogHex(r['color']) ?? '#dbe8f2';
+  const ah =
+    (typeof r['color'] === 'string' && r['color'].trim().toLowerCase() === 'auto') ||
+    r['autoMatchHorizon'] === true ||
+    r['auto_match_horizon'] === true;
+  const extra = ah ? {autoMatchHorizon: true as const} : {};
+  if (type === 'exp2') {
+    const d = Number(r['density']);
+    return {type, color, density: fin(d) ? cl(d, 0, 10) : 0.01, ...extra};
+  }
+  const n = Number(r['near']);
+  const f = Number(r['far']);
+  const near = fin(n) ? cl(n, 0, 1e6) : 10;
+  return {type, color, near, far: fin(f) ? cl(f, near + 0.01, 1e6) : Math.max(near + 1, 100), ...extra};
+}
+
+/** Parses `<three-live fog="...">` (`linear`/`exp2`/`none`/JSON) or plain object. */
+export function parseFogAttribute(raw: unknown): FogOptions | null {
+  if (isObj(raw)) return normFogObj(raw);
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || isOffStr(s.toLowerCase())) return null;
+  if (s[0] === '{' && s[s.length - 1] === '}') {
+    try {
+      const j = JSON.parse(s);
+      return isObj(j) ? normFogObj(j) : null;
+    } catch {
+      return null;
+    }
+  }
+  const parts = s.split(/\s+/);
+  const kind = parts[0]!.toLowerCase();
+  if (kind !== 'linear' && kind !== 'exp2') return null;
+  let color = '#dbe8f2';
+  let autoMatchHorizon = false;
+  const nums: number[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    const tok = parts[i]!;
+    const tl = tok.toLowerCase();
+    const hx = normFogHex(tok);
+    if (tl === 'auto' || tl === 'auto-horizon') autoMatchHorizon = true;
+    else if (hx && (tok[0] === '#' || tl.startsWith('0x'))) color = hx;
+    else if (fin(+tok)) nums.push(+tok);
+    else if (hx) color = hx;
+  }
+  return normFogObj(
+    kind === 'exp2'
+      ? {type: kind, color, density: nums[0], autoMatchHorizon}
+      : {type: kind, color, near: nums[0], far: nums[1], autoMatchHorizon},
+  );
+}
+
+/** Parses scene-level `extras.xr.fog`. */
+export function parseFogFromXR(xrRaw: unknown): FogOptions | null {
+  return isObj(xrRaw) ? parseFogAttribute(xrRaw['fog']) : null;
+}
+
+/** Converts an ISO `'YYYY-MM-DD'` date or day-of-year (`1..366`) to 1-based DOY (default `172`). */
+export function dayOfYearFromIsoDate(date?: string | number | null): number {
+  if (fin(date)) return cl(Math.round(date), 1, 366);
+  if (typeof date !== 'string') return 172;
+  const s = date.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s && fin(+s) ? cl(Math.round(+s), 1, 366) : 172;
+  const [y, mo, d] = [+m[1]!, +m[2]!, +m[3]!];
+  if (mo < 1 || mo > 12) return 172;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const lens = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (d < 1 || d > lens[mo - 1]!) return 172;
+  let sum = d;
+  for (let i = 0; i < mo - 1; i++) sum += lens[i]!;
+  return sum;
+}
+
+/** Spencer (1971) / NOAA geographic solar ephemeris (mirrors Rust/Swift/Kotlin to < 0.01°). */
+export function computeSolarPosition(
+  opts: SolarOptions & {readonly timeOfDay: number},
+): SolarPosition {
+  const {PI, sin, cos, asin, atan2, hypot} = Math;
+  const rad = PI / 180;
+  const latR = (fin(opts.latitude) ? cl(opts.latitude, -90, 90) : 0) * rad;
+  const lon = fin(opts.longitude) ? cl(opts.longitude, -180, 180) : 0;
+  const doy = dayOfYearFromIsoDate(opts.date);
+  const hr = fin(opts.timeOfDay) ? ((opts.timeOfDay % 24) + 24) % 24 : 12;
+  const tz = fin(opts.tzOffsetHours) ? cl(opts.tzOffsetHours, -14, 14) : lon / 15;
+  const ny = fin(opts.northYawDeg) ? ((opts.northYawDeg % 360) + 360) % 360 : 0;
+
+  const g = ((2 * PI) / 365) * (doy - 1 + (hr - 12) / 24);
+  const eq =
+    229.18 *
+    (7.5e-5 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2 * g) - 0.040849 * sin(2 * g));
+  const decl =
+    0.006918 -
+    0.399912 * cos(g) +
+    0.070257 * sin(g) -
+    0.006758 * cos(2 * g) +
+    0.000907 * sin(2 * g) -
+    0.002697 * cos(3 * g) +
+    0.00148 * sin(3 * g);
+
+  const ha = ((hr * 60 + eq + 4 * lon - 60 * tz) / 4 - 180) * rad;
+  const sinEl = cl(sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha), -1, 1);
+  const elR = asin(sinEl);
+  const azDeg = (((atan2(-sin(ha) * cos(decl), cos(latR) * sin(decl) - sin(latR) * cos(decl) * cos(ha)) / rad) % 360) + 360) % 360;
+  const phi = (azDeg + ny) * rad;
+  const ce = cos(elR);
+  const [ux, uy, uz] = [ce * sin(phi), sinEl, -ce * cos(phi)];
+  const len = hypot(ux, uy, uz) || 1;
+  return {
+    elevationDeg: elR / rad,
+    azimuthDeg: azDeg,
+    declinationDeg: decl / rad,
+    eqTimeMinutes: eq,
+    dayOfYear: doy,
+    unitDir: [ux / len, uy / len, uz / len],
+  };
+}
+
+/** Parses scene-level `extras.xr.sky`. */
+export function parseSkyFromXR(xrRaw: unknown): SkyOptions | null {
+  if (!isObj(xrRaw)) return null;
+  const raw = xrRaw['sky'];
+  if (typeof raw === 'string') {
+    const mode = parseSkyMode(raw);
+    return mode ? {mode} : null;
+  }
+  if (!isObj(raw)) return null;
+  const mode = raw['mode'] !== undefined ? parseSkyMode(raw['mode']) : 'atmospheric';
+  if (!mode) return null;
+  const clouds = clampRange(raw['clouds'] ?? raw['skyClouds'] ?? raw['sky_clouds'], 0, 1);
+  const iblNeutrality = clampRange(raw['iblNeutrality'] ?? raw['ibl_neutrality'], 0, 1);
+  const iblGroundLift = clampRange(raw['iblGroundLift'] ?? raw['ibl_ground_lift'], 0, 0.5);
+  return {
+    mode,
+    ...(clouds !== undefined ? {clouds} : {}),
+    ...(iblNeutrality !== undefined ? {iblNeutrality} : {}),
+    ...(iblGroundLift !== undefined ? {iblGroundLift} : {}),
+  };
+}
+
+/** Parses scene-level `extras.xr.solar`. */
+export function parseSolarFromXR(xrRaw: unknown): SolarOptions | null {
+  if (!isObj(xrRaw) || !isObj(xrRaw['solar'])) return null;
+  const r = xrRaw['solar'];
+  const latitude = clampRange(r['latitude'], -90, 90);
+  if (latitude === undefined) return null;
+  const longitude = clampRange(r['longitude'], -180, 180);
+  const dr = r['date'];
+  const date =
+    typeof dr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dr.trim())
+      ? dr.trim()
+      : fin(dr)
+        ? cl(Math.round(dr), 1, 366)
+        : undefined;
+  const timeOfDay = parseTimeOfDay(r['timeOfDay'] ?? r['time_of_day']);
+  const tzOffsetHours = clampRange(r['tzOffsetHours'] ?? r['tz_offset_hours'] ?? r['tzOffset'], -14, 14);
+  const ny = r['northYawDeg'] ?? r['north_yaw_deg'] ?? r['northYaw'];
+  return {
+    latitude,
+    ...(longitude !== undefined ? {longitude} : {}),
+    ...(date !== undefined ? {date} : {}),
+    ...(timeOfDay !== null ? {timeOfDay} : {}),
+    ...(tzOffsetHours !== undefined ? {tzOffsetHours} : {}),
+    ...(fin(ny) ? {northYawDeg: parseSunAzimuth(ny, 0)} : {}),
+  };
+}
+
+/** Desaturates linear RGB sky radiance toward luma by `neutrality` (`0..1`) and lifts ground (`0..0.5`). */
+export function neutralizeSkyRgb(
+  r: number,
+  g: number,
+  b: number,
+  neutrality: number,
+  groundLift = 0,
+  isGround = false,
+  groundFactor = 1,
+): [number, number, number] {
+  const n = fin(neutrality) ? clamp01(neutrality) : 0;
+  const gl = fin(groundLift) ? cl(groundLift, 0, 0.5) : 0;
+  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  let [or, og, ob] = [r + (l - r) * n, g + (l - g) * n, b + (l - b) * n];
+  if (isGround && gl > 0) {
+    const a = gl * clamp01(groundFactor);
+    const bl = Math.max(0.55, l);
+    const w = 0.02 * (1 - n);
+    or += (bl * (1 + w) - or) * a;
+    og += (bl - og) * a;
+    ob += (bl * (1 - w) - ob) * a;
+  }
+  return [or, og, ob];
+}
+
+function hash3(ix: number, iy: number, iz: number): number {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function noise3(x: number, y: number, z: number): number {
+  const [ix, iy, iz] = [Math.floor(x), Math.floor(y), Math.floor(z)];
+  const [fx, fy, fz] = [x - ix, y - iy, z - iz];
+  const [ux, uy, uz] = [fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy), fz * fz * (3 - 2 * fz)];
+  const lx = (dy: number, dz: number) => {
+    const a = hash3(ix, iy + dy, iz + dz);
+    return a + (hash3(ix + 1, iy + dy, iz + dz) - a) * ux;
+  };
+  const n0 = lx(0, 0) + (lx(1, 0) - lx(0, 0)) * uy;
+  const n1 = lx(0, 1) + (lx(1, 1) - lx(0, 1)) * uy;
+  return n0 + (n1 - n0) * uz;
+}
+
+function linToSrgbU8(v: number): number {
+  if (!(v > 0)) return 0;
+  const c = v <= 0.85 ? v : 0.85 + 0.15 * (1 - Math.exp(-(v - 0.85) * 2.5));
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return cl(Math.round(s * 255), 0, 255);
+}
+
+/**
+ * Renders a deterministic, WebGPU-native procedural equirectangular RGBA8 (sRGB)
+ * sky texture matching Three.js `equirectUv(dir)` (`flipY = false`), using 3D unit
+ * directions for seamless longitude wrap (`u = 0/1`) and zero pole pinch.
+ */
+export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array {
+  const {PI, sin, cos, pow, exp, max, hypot, sqrt, floor, asin} = Math;
+  const w = cl(Math.round(opts.width ?? 256), 4, 2048);
+  const h = cl(Math.round(opts.height ?? 128), 2, 1024);
+  const out = opts.out && opts.out.length >= w * h * 4 ? opts.out : new Uint8Array(w * h * 4);
+  const mode: SkyMode = opts.mode ?? 'gradient';
+  const {zenithColor: zc, horizonColor: hc, groundColor: gc, sunColor: sc} = opts;
+  const sl = hypot(opts.sunDir[0], opts.sunDir[1], opts.sunDir[2]) || 1;
+  const [ldx, ldy, ldz] = [opts.sunDir[0] / sl, opts.sunDir[1] / sl, opts.sunDir[2] / sl];
+  const night = Boolean(opts.isNight);
+  const elev = fin(opts.elevationDeg) ? opts.elevationDeg : (asin(cl(ldy, -1, 1)) * 180) / PI;
+  const clouds = fin(opts.clouds) ? clamp01(opts.clouds) : 0;
+  const neut = fin(opts.iblNeutrality) ? clamp01(opts.iblNeutrality) : 0;
+  const gLift = fin(opts.iblGroundLift) ? cl(opts.iblGroundLift, 0, 0.5) : 0;
+  const warmH = 1 - smoothstep(0, 32, max(0, elev));
+  const twi = mode === 'twilight' ? 1 : mode === 'atmospheric' ? warmH * (night ? 0.15 : 0.7) : 0;
+  const hl = hypot(ldx, ldz) || 1;
+  const [hlx, hlz] = [ldx / hl, ldz / hl];
+  const gg = night ? 0.78 : 0.72;
+  const cp = new Float64Array(w);
+  const sp = new Float64Array(w);
+  for (let x = 0; x < w; x++) {
+    const p = ((x + 0.5) / w - 0.5) * 2 * PI;
+    cp[x] = cos(p);
+    sp[x] = sin(p);
+  }
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  let off = 0;
+  for (let y = 0; y < h; y++) {
+    const lat = ((y + 0.5) / h - 0.5) * PI;
+    const ny = sin(lat);
+    const cLat = cos(lat);
+    const gnd = ny < 0;
+    const gb = gnd ? smoothstep(0, 0.25, -ny) : 0;
+    const glf = gnd ? smoothstep(0, 0.3, -ny) : 0;
+    const zt = gnd ? 0 : pow(ny, mode === 'gradient' ? 0.55 : 0.48);
+    const haze = gnd ? 0 : exp(-ny * 3.4) * 0.22;
+    const belt = gnd ? 0 : pow(1 - ny, 4) * twi;
+    const mid = !gnd && mode === 'twilight' ? exp(-pow((ny - 0.24) / 0.16, 2)) * 0.45 : 0;
+    const cf = !gnd && clouds > 0 && ny > 0.01 ? smoothstep(0.03, 0.25, ny) : 0;
+    const cProj = cf > 0 ? 1.85 / (ny + 0.28) : 0;
+
+    for (let x = 0; x < w; x++) {
+      const nx = cLat * cp[x]!;
+      const nz = cLat * sp[x]!;
+      let r: number;
+      let g: number;
+      let b: number;
+      if (gnd) {
+        r = lerp(hc[0], gc[0], gb);
+        g = lerp(hc[1], gc[1], gb);
+        b = lerp(hc[2], gc[2], gb);
+      } else {
+        r = lerp(hc[0], zc[0], zt);
+        g = lerp(hc[1], zc[1], zt);
+        b = lerp(hc[2], zc[2], zt);
+        const sd = nx * ldx + ny * ldy + nz * ldz;
+        const cd = sd > 0 ? sd : 0;
+        let boost: number;
+        if (mode === 'gradient') {
+          boost = pow(cd, night ? 24 : 14) * (night ? 0.25 : 0.45) + smoothstep(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5);
+        } else {
+          if (mid) {
+            r = lerp(r, 0.36, mid);
+            g = lerp(g, 0.22, mid);
+            b = lerp(b, 0.48, mid);
+          } else {
+            r = lerp(r, hc[0], haze);
+            g = lerp(g, hc[1], haze);
+            b = lerp(b, hc[2], haze);
+          }
+          if (belt > 1e-4) {
+            const bw = belt * (0.35 + 0.65 * pow(max(0, cp[x]! * hlx + sp[x]! * hlz), 1.5)) * 0.65;
+            r = lerp(r, mode === 'twilight' ? 0.98 : 0.96, bw);
+            g = lerp(g, mode === 'twilight' ? 0.44 : 0.58, bw);
+            b = lerp(b, mode === 'twilight' ? 0.24 : 0.32, bw);
+          }
+          const dn = 1 + gg * gg - 2 * gg * sd;
+          boost =
+            ((1 - gg * gg) / (dn * sqrt(dn))) * (night ? 0.025 : 0.055 + 0.05 * warmH) +
+            pow(cd, night ? 48 : 32) * (night ? 0.18 : 0.38) +
+            smoothstep(0.9985, 0.9996, sd) * (night ? 1.4 : 4.5);
+          if (night && ny > 0.08) {
+            const sh = hash3(floor(nx * 190 + 256), floor(ny * 190 + 256), floor(nz * 190 + 256));
+            if (sh > 0.9972) {
+              const st = ((sh - 0.9972) / 0.0028) * smoothstep(0.08, 0.35, ny) * 0.65;
+              r += st * 0.92;
+              g += st * 0.95;
+              b += st;
+            }
+          }
+        }
+        r += sc[0] * boost;
+        g += sc[1] * boost;
+        b += sc[2] * boost;
+        if (cf > 0) {
+          const px = nx * cProj + 4.2;
+          const py = ny * 1.4 - 1.7;
+          const pz = nz * cProj + 8.5;
+          const fv =
+            0.57 * noise3(px, py, pz) +
+            0.29 * noise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1) +
+            0.14 * noise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2);
+          const lo = 0.74 - clouds * 0.48;
+          const mk = smoothstep(lo, lo + 0.26, fv) * cf * Math.min(1, clouds * 1.15);
+          if (mk > 1e-4) {
+            const sv = pow(cd, 6) * (night ? 0.12 : 0.42);
+            const lb = night ? 0.16 : 0.86;
+            r = lerp(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk);
+            g = lerp(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk);
+            b = lerp(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk);
+          }
+        }
+      }
+      if (neut > 0 || gLift > 0) {
+        const nr = neutralizeSkyRgb(r, g, b, neut, gLift, gnd, glf);
+        r = nr[0];
+        g = nr[1];
+        b = nr[2];
+      }
+      out[off++] = linToSrgbU8(r);
+      out[off++] = linToSrgbU8(g);
+      out[off++] = linToSrgbU8(b);
+      out[off++] = 255;
+    }
+  }
+  return out;
 }

@@ -18,12 +18,17 @@ package com.google.threelive
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Host mode for automatic dusk/daylight lamp switching (`daylight-lamps`). */
 enum class DaylightLampsMode {
@@ -31,6 +36,81 @@ enum class DaylightLampsMode {
   ALL_PUNCTUAL,
   ON,
   OFF,
+}
+
+/** Procedural equirectangular sky mode (`<three-live sky="...">`). */
+enum class SkyMode(val wireName: String) {
+  GRADIENT("gradient"),
+  ATMOSPHERIC("atmospheric"),
+  TWILIGHT("twilight"),
+}
+
+/** Scene-level procedural sky & neutral IBL configuration (`extras.xr.sky`). */
+data class SkyOptions(
+  val mode: SkyMode = SkyMode.ATMOSPHERIC,
+  val clouds: Float? = null,
+  val iblNeutrality: Float? = null,
+  val iblGroundLift: Float? = null,
+)
+
+/** Distance fog falloff curve (`<three-live fog="...">`). */
+enum class FogType(val wireName: String) {
+  LINEAR("linear"),
+  EXP2("exp2"),
+}
+
+/** Cross-platform distance fog specification (`extras.xr.fog`). */
+data class FogOptions(
+  val type: FogType = FogType.LINEAR,
+  val color: String = "#dbe8f2",
+  val near: Float? = null,
+  val far: Float? = null,
+  val density: Float? = null,
+  val autoMatchHorizon: Boolean = false,
+)
+
+/** Geographic solar ephemeris inputs (`extras.xr.solar` / host attrs). */
+data class SolarOptions(
+  val latitude: Double,
+  val longitude: Double? = null,
+  val date: String? = null,
+  val timeOfDay: Double? = null,
+  val tzOffsetHours: Double? = null,
+  val northYawDeg: Double? = null,
+)
+
+/**
+ * Evaluated NOAA/Spencer (1971) geographic solar position.
+ * Mirrors `SolarPosition` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.swift`.
+ */
+data class SolarPosition(
+  val elevationDeg: Double,
+  val azimuthDeg: Double,
+  val declinationDeg: Double,
+  val eqTimeMinutes: Double,
+  val dayOfYear: Int,
+  val unitDir: DoubleArray,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is SolarPosition) return false
+    return elevationDeg == other.elevationDeg &&
+      azimuthDeg == other.azimuthDeg &&
+      declinationDeg == other.declinationDeg &&
+      eqTimeMinutes == other.eqTimeMinutes &&
+      dayOfYear == other.dayOfYear &&
+      unitDir.contentEquals(other.unitDir)
+  }
+
+  override fun hashCode(): Int {
+    var result = elevationDeg.hashCode()
+    result = 31 * result + azimuthDeg.hashCode()
+    result = 31 * result + declinationDeg.hashCode()
+    result = 31 * result + eqTimeMinutes.hashCode()
+    result = 31 * result + dayOfYear
+    result = 31 * result + unitDir.contentHashCode()
+    return result
+  }
 }
 
 /**
@@ -148,6 +228,15 @@ class DaylightController {
   var activeMood: MoodPreset? = null
     private set
   private var activeMoodRaw: String? = null
+  private var _skyOptions: SkyOptions? = null
+  val skyOptions: SkyOptions?
+    get() = _skyOptions
+  private var _solarOptions: SolarOptions? = null
+  val solarOptions: SolarOptions?
+    get() = _solarOptions
+  private var _fogOptions: FogOptions? = null
+  val fogOptions: FogOptions?
+    get() = _fogOptions
 
   fun setTimeOfDay(value: String?) {
     timeOfDay = parseTimeOfDay(value)
@@ -254,10 +343,32 @@ class DaylightController {
     setDaylightLamps(parseDaylightLampsMode(mode))
   }
 
-  /** Evaluates the current solar/sky state, or `null` when `timeOfDay` is off. */
+  fun setSkyOptions(opts: SkyOptions?) {
+    _skyOptions = opts
+  }
+
+  fun setSolarOptions(opts: SolarOptions?) {
+    _solarOptions = opts
+  }
+
+  fun setFogOptions(opts: FogOptions?) {
+    _fogOptions = opts
+  }
+
+  fun setFog(raw: String?) {
+    _fogOptions = parseFog(raw)
+  }
+
+  /** Evaluates the current solar/sky state, or `null` when `timeOfDay` (and sky/solar) are off. */
   fun evaluate(): DaylightState? {
-    val h = timeOfDay ?: return null
-    return evaluateDaylightState(h, sunAzimuthDeg, activeMood)
+    val h =
+      timeOfDay
+        ?: if (_skyOptions != null || _solarOptions?.timeOfDay != null) {
+          _solarOptions?.timeOfDay ?: 12.0
+        } else {
+          return null
+        }
+    return evaluateDaylightState(h, sunAzimuthDeg, activeMood, _solarOptions)
   }
 
   /**
@@ -488,18 +599,32 @@ class DaylightController {
       rawHour: Double,
       rawAzimuthDeg: Double = 145.0,
       preset: MoodPreset? = null,
+      solar: SolarOptions? = null,
     ): DaylightState {
       val effectiveHour = preset?.timeOfDay ?: rawHour
       val hour = if (effectiveHour.isFinite()) ((effectiveHour % 24.0) + 24.0) % 24.0 else 12.0
-      val sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?: rawAzimuthDeg)
-      val elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * PI)
-      val elRad = elevationDeg * PI / 180.0
-      val azRad = sunAzimuthDeg * PI / 180.0
-
-      val cosEl = cos(elRad)
-      val sx = cosEl * sin(azRad)
-      val sy = sin(elRad)
-      val sz = cosEl * cos(azRad)
+      val sunAzimuthDeg: Double
+      val elevationDeg: Double
+      val sx: Double
+      val sy: Double
+      val sz: Double
+      if (solar != null && solar.latitude.isFinite()) {
+        val pos = computeSolarPosition(solar, hour)
+        sunAzimuthDeg = pos.azimuthDeg
+        elevationDeg = pos.elevationDeg
+        sx = pos.unitDir[0]
+        sy = pos.unitDir[1]
+        sz = pos.unitDir[2]
+      } else {
+        sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?: rawAzimuthDeg)
+        elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * PI)
+        val elRad = elevationDeg * PI / 180.0
+        val azRad = sunAzimuthDeg * PI / 180.0
+        val cosEl = cos(elRad)
+        sx = cosEl * sin(azRad)
+        sy = sin(elRad)
+        sz = cosEl * cos(azRad)
+      }
 
       val isNight = elevationDeg < -4.0
       val lightDirection =
@@ -834,6 +959,366 @@ class DaylightController {
       val logBoost = min(24.0, max(-24.0, (gainMapMin * (1.0 - logRec) + gainMapMax * logRec) * weight))
       val hdr = (lin + offsetSDR) * 2.0.pow(logBoost) - offsetHDR
       return if (hdr.isFinite()) min(65504.0, max(0.0, hdr)) else if (hdr > 0.0) 65504.0 else 0.0
+    }
+
+    // ---- Geographic Solar Position, Neutral IBL & Distance Fog (P3 Parity) ----
+
+    /**
+     * Converts an ISO `"YYYY-MM-DD"` date string or numeric day-of-year (`1..366`) into a
+     * 1-based day of year. Defaults to `172` (June 21).
+     */
+    fun dayOfYear(date: String?): Int {
+      val s = date?.trim() ?: return 172
+      if (s.isEmpty()) return 172
+      val parts = s.split('-')
+      if (parts.size == 3 && parts[0].length == 4 && parts[1].length == 2 && parts[2].length == 2) {
+        val y = parts[0].toIntOrNull() ?: return 172
+        val m = parts[1].toIntOrNull() ?: return 172
+        val d = parts[2].toIntOrNull() ?: return 172
+        if (m !in 1..12) return 172
+        val leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+        val lens = intArrayOf(31, if (leap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+        if (d !in 1..lens[m - 1]) return 172
+        var sum = d
+        for (i in 0 until m - 1) sum += lens[i]
+        return sum
+      }
+      val n = s.toDoubleOrNull()
+      if (n != null && n.isFinite()) {
+        return max(1.0, min(366.0, n)).roundToInt()
+      }
+      return 172
+    }
+
+    /**
+     * Computes geographic solar position using Spencer (1971) / NOAA fractional-year ephemeris.
+     * Matches TS `computeSolarPosition`, Rust `compute_solar_position`, and Swift to < 0.01°.
+     */
+    fun computeSolarPosition(opts: SolarOptions, rawTimeOfDay: Double): SolarPosition {
+      val latDeg = if (opts.latitude.isFinite()) max(-90.0, min(90.0, opts.latitude)) else 0.0
+      val lonDeg =
+        opts.longitude?.takeIf { it.isFinite() }?.let { max(-180.0, min(180.0, it)) } ?: 0.0
+      val doy = dayOfYear(opts.date)
+      val hour = if (rawTimeOfDay.isFinite()) ((rawTimeOfDay % 24.0) + 24.0) % 24.0 else 12.0
+      val tz =
+        opts.tzOffsetHours?.takeIf { it.isFinite() }?.let { max(-14.0, min(14.0, it)) }
+          ?: (lonDeg / 15.0)
+      val northYaw =
+        opts.northYawDeg?.takeIf { it.isFinite() }?.let { ((it % 360.0) + 360.0) % 360.0 } ?: 0.0
+
+      val gamma = (2.0 * PI / 365.0) * ((doy - 1).toDouble() + (hour - 12.0) / 24.0)
+      val cg = cos(gamma)
+      val sg = sin(gamma)
+      val c2 = cos(2.0 * gamma)
+      val s2 = sin(2.0 * gamma)
+      val c3 = cos(3.0 * gamma)
+      val s3 = sin(3.0 * gamma)
+
+      val eqTime =
+        229.18 * (0.000075 + 0.001868 * cg - 0.032077 * sg - 0.014615 * c2 - 0.040849 * s2)
+      val decl =
+        0.006918 - 0.399912 * cg + 0.070257 * sg - 0.006758 * c2 + 0.000907 * s2 -
+          0.002697 * c3 + 0.00148 * s3
+
+      val tst = hour * 60.0 + eqTime + 4.0 * lonDeg - 60.0 * tz
+      val ha = (tst / 4.0 - 180.0) * PI / 180.0
+      val latR = latDeg * PI / 180.0
+      val sinLat = sin(latR)
+      val cosLat = cos(latR)
+      val sinDecl = sin(decl)
+      val cosDecl = cos(decl)
+
+      val sinEl = max(-1.0, min(1.0, sinLat * sinDecl + cosLat * cosDecl * cos(ha)))
+      val elR = asin(sinEl)
+      val azR = atan2(-sin(ha) * cosDecl, cosLat * sinDecl - sinLat * cosDecl * cos(ha))
+      val azimuthDeg = (((azR * 180.0 / PI) % 360.0) + 360.0) % 360.0
+      val phi = (azimuthDeg + northYaw) * PI / 180.0
+      val cosEl = cos(elR)
+      val ux = cosEl * sin(phi)
+      val uy = sinEl
+      val uz = -cosEl * cos(phi)
+      val len = sqrt(ux * ux + uy * uy + uz * uz).let { if (it > 0.0) it else 1.0 }
+
+      return SolarPosition(
+        elevationDeg = elR * 180.0 / PI,
+        azimuthDeg = azimuthDeg,
+        declinationDeg = decl * 180.0 / PI,
+        eqTimeMinutes = eqTime,
+        dayOfYear = doy,
+        unitDir = doubleArrayOf(ux / len, uy / len, uz / len),
+      )
+    }
+
+    /**
+     * Desaturates linear RGB sky radiance toward Rec. 709 luma by [neutrality] (`0..1`) and
+     * optionally lifts ground-hemisphere samples toward warm-neutral bounce (`0..0.5`).
+     */
+    fun neutralizeSkyRgb(
+      r: Double,
+      g: Double,
+      b: Double,
+      neutrality: Double,
+      groundLift: Double = 0.0,
+      isGround: Boolean = false,
+      groundFactor: Double = 1.0,
+    ): DoubleArray {
+      val n = if (neutrality.isFinite()) clamp01(neutrality) else 0.0
+      val gl = if (groundLift.isFinite()) max(0.0, min(0.5, groundLift)) else 0.0
+      val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      var or = r + (luma - r) * n
+      var og = g + (luma - g) * n
+      var ob = b + (luma - b) * n
+      if (isGround && gl > 0.0) {
+        val amt = gl * (if (groundFactor.isFinite()) clamp01(groundFactor) else 0.0)
+        val baseL = max(0.55, luma)
+        val warm = 0.02 * (1.0 - n)
+        or += (baseL * (1.0 + warm) - or) * amt
+        og += (baseL - og) * amt
+        ob += (baseL * (1.0 - warm) - ob) * amt
+      }
+      return doubleArrayOf(or, og, ob)
+    }
+
+    /** Parses a `<three-live sky="...">` mode string. */
+    fun parseSkyMode(raw: String?): SkyMode? =
+      when (raw?.trim()?.lowercase()) {
+        "gradient" -> SkyMode.GRADIENT
+        "atmospheric" -> SkyMode.ATMOSPHERIC
+        "twilight" -> SkyMode.TWILIGHT
+        else -> null
+      }
+
+    private fun hexByte(v: Int): String {
+      val digits = "0123456789abcdef"
+      val c = v.coerceIn(0, 255)
+      return "${digits[(c ushr 4) and 0xf]}${digits[c and 0xf]}"
+    }
+
+    private fun normalizeFogHex(raw: Any?): String? {
+      if (raw is String) {
+        val t = raw.trim().lowercase()
+        val h =
+          when {
+            t.startsWith("#") -> t.substring(1)
+            t.startsWith("0x") -> t.substring(2)
+            else -> t
+          }
+        if (h.any { ch -> !(ch in '0'..'9' || ch in 'a'..'f') }) return null
+        if (h.length == 3) return "#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}"
+        if (h.length == 6) return "#$h"
+        return null
+      }
+      if (raw is Number) {
+        val d = raw.toDouble()
+        if (!d.isFinite()) return null
+        val u = max(0.0, min(16_777_215.0, d)).roundToInt()
+        return "#${hexByte((u ushr 16) and 0xff)}${hexByte((u ushr 8) and 0xff)}${hexByte(u and 0xff)}"
+      }
+      val list = MiniJson.asList(raw) ?: return null
+      if (list.size < 3) return null
+      val a = (list[0] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val b = (list[1] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val c = (list[2] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val scale = if (a > 1.0 || b > 1.0 || c > 1.0) 1.0 else 255.0
+      return "#${hexByte(max(0.0, min(255.0, a * scale)).roundToInt())}" +
+        "${hexByte(max(0.0, min(255.0, b * scale)).roundToInt())}" +
+        "${hexByte(max(0.0, min(255.0, c * scale)).roundToInt())}"
+    }
+
+    private fun parseFogMap(map: Map<String, Any?>): FogOptions? {
+      val rawType = (map["type"] as? String)?.trim()?.lowercase() ?: ""
+      if (rawType == "none" || rawType == "off" || rawType == "false") return null
+      val fogType =
+        when (rawType) {
+          "linear" -> FogType.LINEAR
+          "exp2" -> FogType.EXP2
+          "" ->
+            if (map.containsKey("density") && !map.containsKey("near") && !map.containsKey("far")) {
+              FogType.EXP2
+            } else {
+              FogType.LINEAR
+            }
+          else -> return null
+        }
+      val autoCol = (map["color"] as? String)?.trim()?.lowercase() == "auto"
+      val color = normalizeFogHex(map["color"]) ?: "#dbe8f2"
+      val autoMatch =
+        autoCol || (map["autoMatchHorizon"] ?: map["auto_match_horizon"]) == true
+      if (fogType == FogType.EXP2) {
+        val d = (map["density"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 0.01
+        return FogOptions(
+          type = FogType.EXP2,
+          color = color,
+          density = max(0.0, min(10.0, d)).toFloat(),
+          autoMatchHorizon = autoMatch,
+        )
+      }
+      val near =
+        (map["near"] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          max(0.0, min(1e6, it))
+        } ?: 10.0
+      val far =
+        (map["far"] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          max(near + 0.01, min(1e6, it))
+        } ?: max(near + 1.0, 100.0)
+      return FogOptions(
+        type = FogType.LINEAR,
+        color = color,
+        near = near.toFloat(),
+        far = far.toFloat(),
+        autoMatchHorizon = autoMatch,
+      )
+    }
+
+    /**
+     * Parses `<three-live fog="...">` strings (`"linear #dbe8f2 65 240"`, `"exp2 #dbe8f2 0.008"`,
+     * `"none"`, JSON object) or a parsed JSON map from `extras.xr.fog`.
+     */
+    fun parseFog(raw: Any?): FogOptions? {
+      val asMap = MiniJson.asMap(raw)
+      if (asMap != null) return parseFogMap(asMap)
+      val s = (raw as? String)?.trim() ?: return null
+      if (s.isEmpty()) return null
+      val low = s.lowercase()
+      if (low == "none" || low == "off" || low == "false") return null
+      if (s.startsWith("{") && s.endsWith("}")) {
+        val parsed =
+          try {
+            MiniJson.asMap(MiniJson.parse(s))
+          } catch (_: Throwable) {
+            null
+          } ?: return null
+        return parseFogMap(parsed)
+      }
+      val parts = s.split(Regex("\\s+"))
+      val kind = parts[0].lowercase()
+      if (kind != "linear" && kind != "exp2") return null
+      var color = "#dbe8f2"
+      var autoMatch = false
+      val nums = ArrayList<Double>()
+      for (i in 1 until parts.size) {
+        val tok = parts[i]
+        val tl = tok.lowercase()
+        if (tl == "auto" || tl == "auto-horizon") {
+          autoMatch = true
+          continue
+        }
+        if (tok.startsWith("#") || tl.startsWith("0x")) {
+          val h = normalizeFogHex(tok)
+          if (h != null) {
+            color = h
+            continue
+          }
+        }
+        val n = tok.toDoubleOrNull()
+        if (n != null && n.isFinite()) {
+          nums.add(n)
+        } else {
+          val h = normalizeFogHex(tok)
+          if (h != null) color = h
+        }
+      }
+      if (kind == "exp2") {
+        val d = max(0.0, min(10.0, nums.getOrElse(0) { 0.01 })).toFloat()
+        return FogOptions(type = FogType.EXP2, color = color, density = d, autoMatchHorizon = autoMatch)
+      }
+      val near = max(0.0, min(1e6, nums.getOrElse(0) { 10.0 }))
+      val far = if (nums.size > 1) max(near + 0.01, min(1e6, nums[1])) else max(near + 1.0, 100.0)
+      return FogOptions(
+        type = FogType.LINEAR,
+        color = color,
+        near = near.toFloat(),
+        far = far.toFloat(),
+        autoMatchHorizon = autoMatch,
+      )
+    }
+
+    /** Parses scene-level `extras.xr.fog`. */
+    fun parseFogFromXR(xr: Map<String, Any?>?): FogOptions? = parseFog(xr?.get("fog"))
+
+    /** Parses scene-level `extras.xr.sky`. */
+    fun parseSkyFromXR(xr: Map<String, Any?>?): SkyOptions? {
+      val raw = xr?.get("sky") ?: return null
+      if (raw is String) return parseSkyMode(raw)?.let { SkyOptions(mode = it) }
+      val m = MiniJson.asMap(raw) ?: return null
+      val mode =
+        if (m.containsKey("mode")) {
+          parseSkyMode(m["mode"] as? String) ?: return null
+        } else {
+          SkyMode.ATMOSPHERIC
+        }
+      fun clampOpt(lo: Double, hi: Double, vararg keys: String): Float? {
+        for (k in keys) {
+          val v = (m[k] as? Number)?.toDouble()
+          if (v != null && v.isFinite()) return max(lo, min(hi, v)).toFloat()
+        }
+        return null
+      }
+      return SkyOptions(
+        mode = mode,
+        clouds = clampOpt(0.0, 1.0, "clouds", "skyClouds", "sky_clouds"),
+        iblNeutrality = clampOpt(0.0, 1.0, "iblNeutrality", "ibl_neutrality"),
+        iblGroundLift = clampOpt(0.0, 0.5, "iblGroundLift", "ibl_ground_lift"),
+      )
+    }
+
+    /** Parses scene-level `extras.xr.solar`. */
+    fun parseSolarFromXR(xr: Map<String, Any?>?): SolarOptions? {
+      val m = MiniJson.asMap(xr?.get("solar")) ?: return null
+      val lat = (m["latitude"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val lon =
+        (m["longitude"] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          max(-180.0, min(180.0, it))
+        }
+      val dateRaw = m["date"]
+      val date =
+        when (dateRaw) {
+          is String -> dateRaw.trim().takeIf { it.isNotEmpty() }
+          is Number ->
+            dateRaw.toDouble().takeIf { it.isFinite() }?.let {
+              max(1.0, min(366.0, it)).roundToInt().toString()
+            }
+          else -> null
+        }
+      val todRaw = m["timeOfDay"] ?: m["time_of_day"]
+      val tod =
+        when (todRaw) {
+          is String -> parseTimeOfDay(todRaw)
+          is Number ->
+            todRaw.toDouble().takeIf { it.isFinite() }?.let { ((it % 24.0) + 24.0) % 24.0 }
+          else -> null
+        }
+      val tz =
+        ((m["tzOffsetHours"] ?: m["tz_offset_hours"] ?: m["tzOffset"]) as? Number)
+          ?.toDouble()
+          ?.takeIf { it.isFinite() }
+          ?.let { max(-14.0, min(14.0, it)) }
+      val ny =
+        ((m["northYawDeg"] ?: m["north_yaw_deg"] ?: m["northYaw"]) as? Number)
+          ?.toDouble()
+          ?.takeIf { it.isFinite() }
+          ?.let { parseSunAzimuth(it, 0.0) }
+      return SolarOptions(
+        latitude = max(-90.0, min(90.0, lat)),
+        longitude = lon,
+        date = date,
+        timeOfDay = tod,
+        tzOffsetHours = tz,
+        northYawDeg = ny,
+      )
+    }
+
+    /** Computes analytic distance fog blend factor in `[0, 1]`. */
+    fun fogFactor(fog: FogOptions, distance: Float): Float {
+      if (!distance.isFinite() || distance <= 0f) return 0f
+      if (fog.type == FogType.EXP2) {
+        val d = max(0.0, min(10.0, (fog.density ?: 0.01f).toDouble()))
+        val x = d * distance.toDouble()
+        return clamp01(1.0 - exp(-(x * x))).toFloat()
+      }
+      val near = max(0.0, (fog.near ?: 10f).toDouble())
+      val far = max(near + 0.01, (fog.far ?: 100f).toDouble())
+      return clamp01((distance.toDouble() - near) / (far - near)).toFloat()
     }
   }
 }

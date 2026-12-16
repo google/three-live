@@ -1964,5 +1964,8 @@ fn decode_packed_scene_graph(
         skins: Vec::new(),
         moods,
         exposure: None,
+        fog: None,
+        sky: None,
+        solar: None,
     })
 }

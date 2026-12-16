@@ -165,3 +165,24 @@ export function evaluateMaterialEnvIntensity(
   }
   return null;
 }
+
+/** Procedural equirectangular sky mode (`<three-live sky="...">`). */
+export type SkyMode = 'gradient' | 'atmospheric' | 'twilight';
+
+/** Distance fog curve type. */
+export type FogType = 'linear' | 'exp2';
+
+/** Cross-platform distance fog specification (`<three-live fog="...">` / `extras.xr.fog`). */
+export interface FogOptions {
+  readonly type: FogType;
+  /** Normalized lowercase `#rrggbb` sRGB hex color. */
+  readonly color: string;
+  /** Linear fog start distance in meters (`type === 'linear'`). */
+  readonly near?: number;
+  /** Linear fog full-opacity distance in meters (`type === 'linear'`). */
+  readonly far?: number;
+  /** Exponential-squared fog density (`type === 'exp2'`). */
+  readonly density?: number;
+  /** When `true`, syncs fog color to the active daylight sky horizon color. */
+  readonly autoMatchHorizon?: boolean;
+}

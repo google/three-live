@@ -455,6 +455,33 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
   }
 
+  /** Configures Filament's view distance fog from cross-platform `FogOptions` (`null` disables). */
+  fun setFogOptions(fog: com.google.threelive.FogOptions?) {
+    if (disposed) return
+    daylightController.setFogOptions(fog)
+    val opts = com.google.android.filament.View.FogOptions()
+    if (fog == null) {
+      opts.enabled = false
+    } else {
+      opts.enabled = true
+      opts.color =
+        com.google.threelive.DaylightController.parseMoodColor(fog.color)
+          ?: floatArrayOf(0.71f, 0.81f, 0.89f)
+      opts.maximumOpacity = 1.0f
+      opts.fogColorFromIbl = fog.autoMatchHorizon
+      if (fog.type == com.google.threelive.FogType.EXP2) {
+        opts.distance = 0f
+        opts.density = (fog.density ?: 0.01f).coerceIn(0f, 10f)
+      } else {
+        val near = (fog.near ?: 10f).coerceAtLeast(0f)
+        val far = (fog.far ?: 100f).coerceAtLeast(near + 0.01f)
+        opts.distance = near
+        opts.density = (2.5f / (far - near)).coerceIn(0.0001f, 10f)
+      }
+    }
+    filamentView.fogOptions = opts
+  }
+
   /**
    * Configures Filament's depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`).
    * `"pcss"` switches Filament's view shadow type to `ShadowType.PCSS` so each shadow-casting
@@ -1692,6 +1719,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
     envBalancedMaterials.clear()
     daylightController.setSceneMoods(index.sceneMoods)
+    daylightController.setSkyOptions(index.sceneSky)
+    daylightController.setSolarOptions(index.sceneSolar)
+    setFogOptions(index.sceneFog)
     applyDaylight()
   }
 

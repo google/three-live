@@ -23,6 +23,102 @@ public enum DaylightLampsMode: String, Equatable, Sendable {
   case off = "off"
 }
 
+/// Procedural equirectangular sky mode (`<three-live sky="...">`).
+public enum XRSkyMode: String, Equatable, Sendable {
+  case gradient = "gradient"
+  case atmospheric = "atmospheric"
+  case twilight = "twilight"
+}
+
+/// Scene-level procedural sky & neutral IBL configuration (`extras.xr.sky`).
+public struct XRSkyOptions: Equatable, Sendable {
+  public var mode: XRSkyMode
+  public var clouds: Float?
+  public var iblNeutrality: Float?
+  public var iblGroundLift: Float?
+
+  public init(
+    mode: XRSkyMode = .atmospheric,
+    clouds: Float? = nil,
+    iblNeutrality: Float? = nil,
+    iblGroundLift: Float? = nil
+  ) {
+    self.mode = mode
+    self.clouds = clouds
+    self.iblNeutrality = iblNeutrality
+    self.iblGroundLift = iblGroundLift
+  }
+}
+
+/// Distance fog falloff curve (`<three-live fog="...">`).
+public enum XRFogType: String, Equatable, Sendable {
+  case linear = "linear"
+  case exp2 = "exp2"
+}
+
+/// Cross-platform distance fog specification (`extras.xr.fog`).
+public struct XRFogOptions: Equatable, Sendable {
+  public var type: XRFogType
+  public var color: String
+  public var near: Float?
+  public var far: Float?
+  public var density: Float?
+  public var autoMatchHorizon: Bool
+
+  public init(
+    type: XRFogType = .linear,
+    color: String = "#dbe8f2",
+    near: Float? = nil,
+    far: Float? = nil,
+    density: Float? = nil,
+    autoMatchHorizon: Bool = false
+  ) {
+    self.type = type
+    self.color = color
+    self.near = near
+    self.far = far
+    self.density = density
+    self.autoMatchHorizon = autoMatchHorizon
+  }
+}
+
+/// Geographic solar ephemeris inputs (`extras.xr.solar` / host attrs).
+public struct XRSolarOptions: Equatable, Sendable {
+  public var latitude: Double
+  public var longitude: Double?
+  public var date: String?
+  public var timeOfDay: Double?
+  public var tzOffsetHours: Double?
+  public var northYawDeg: Double?
+
+  public init(
+    latitude: Double,
+    longitude: Double? = nil,
+    date: String? = nil,
+    timeOfDay: Double? = nil,
+    tzOffsetHours: Double? = nil,
+    northYawDeg: Double? = nil
+  ) {
+    self.latitude = latitude
+    self.longitude = longitude
+    self.date = date
+    self.timeOfDay = timeOfDay
+    self.tzOffsetHours = tzOffsetHours
+    self.northYawDeg = northYawDeg
+  }
+}
+
+/// Evaluated NOAA/Spencer (1971) geographic solar position.
+/// Mirrors `SolarPosition` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.kt`.
+public struct XRSolarPosition: Equatable, Sendable {
+  public let elevationDeg: Double
+  public let azimuthDeg: Double
+  public let declinationDeg: Double
+  public let eqTimeMinutes: Double
+  public let dayOfYear: Int
+  public let unitDir: SIMD3<Double>
+}
+
 /// Declarative lighting mood preset overriding physical time-of-day defaults
 /// (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
 /// toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
@@ -121,6 +217,9 @@ public final class DaylightController {
   public private(set) var daylightLamps: DaylightLampsMode = .auto
   public private(set) var sceneMoods: [String: MoodPreset] = [:]
   public private(set) var activeMood: MoodPreset?
+  public private(set) var skyOptions: XRSkyOptions?
+  public private(set) var solarOptions: XRSolarOptions?
+  public private(set) var fogOptions: XRFogOptions?
   private var activeMoodRaw: String?
 
   public static let presets: [String: Double] = [
@@ -258,11 +357,30 @@ public final class DaylightController {
     setDaylightLamps(Self.parseDaylightLampsMode(raw))
   }
 
-  /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` is off.
+  public func setSkyOptions(_ opts: XRSkyOptions?) {
+    skyOptions = opts
+  }
+
+  public func setSolarOptions(_ opts: XRSolarOptions?) {
+    solarOptions = opts
+  }
+
+  public func setFogOptions(_ opts: XRFogOptions?) {
+    fogOptions = opts
+  }
+
+  public func setFog(_ raw: String?) {
+    fogOptions = Self.parseFog(raw)
+  }
+
+  /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` (and sky/solar) are off.
   public func evaluate() -> DaylightState? {
-    guard let h = timeOfDay else { return nil }
+    let resolvedHour: Double? =
+      timeOfDay ?? (skyOptions != nil || solarOptions?.timeOfDay != nil
+        ? (solarOptions?.timeOfDay ?? 12.0) : nil)
+    guard let h = resolvedHour else { return nil }
     return Self.evaluateDaylightState(
-      hour: h, sunAzimuthDeg: sunAzimuthDeg, preset: activeMood)
+      hour: h, sunAzimuthDeg: sunAzimuthDeg, preset: activeMood, solar: solarOptions)
   }
 
   /// Computes the lamp intensity multiplier (`0..10`) for a punctual light node.
@@ -485,7 +603,8 @@ public final class DaylightController {
   public static func evaluateDaylightState(
     hour rawHour: Double,
     sunAzimuthDeg rawAzimuthDeg: Double = 145.0,
-    preset: MoodPreset? = nil
+    preset: MoodPreset? = nil,
+    solar: XRSolarOptions? = nil
   ) -> DaylightState {
     let effectiveHour = preset?.timeOfDay ?? rawHour
     let hour =
@@ -493,15 +612,28 @@ public final class DaylightController {
       ? ((effectiveHour.truncatingRemainder(dividingBy: 24.0)) + 24.0)
         .truncatingRemainder(dividingBy: 24.0)
       : 12.0
-    let sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?? rawAzimuthDeg)
-    let elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * .pi)
-    let elRad = elevationDeg * .pi / 180.0
-    let azRad = sunAzimuthDeg * .pi / 180.0
-
-    let cosEl = cos(elRad)
-    let sx = cosEl * sin(azRad)
-    let sy = sin(elRad)
-    let sz = cosEl * cos(azRad)
+    let sunAzimuthDeg: Double
+    let elevationDeg: Double
+    let sx: Double
+    let sy: Double
+    let sz: Double
+    if let sol = solar, sol.latitude.isFinite {
+      let pos = computeSolarPosition(sol, timeOfDay: hour)
+      sunAzimuthDeg = pos.azimuthDeg
+      elevationDeg = pos.elevationDeg
+      sx = pos.unitDir.x
+      sy = pos.unitDir.y
+      sz = pos.unitDir.z
+    } else {
+      sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?? rawAzimuthDeg)
+      elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * .pi)
+      let elRad = elevationDeg * .pi / 180.0
+      let azRad = sunAzimuthDeg * .pi / 180.0
+      let cosEl = cos(elRad)
+      sx = cosEl * sin(azRad)
+      sy = sin(elRad)
+      sz = cosEl * cos(azRad)
+    }
 
     let isNight = elevationDeg < -4.0
     let lightDirection: SIMD3<Float>
@@ -846,5 +978,358 @@ public final class DaylightController {
     let logBoost = min(24.0, max(-24.0, (gainMapMin * (1.0 - logRec) + gainMapMax * logRec) * weight))
     let hdr = (lin + offsetSDR) * pow(2.0, logBoost) - offsetHDR
     return min(65504.0, max(0.0, hdr.isFinite ? hdr : (hdr > 0 ? 65504.0 : 0.0)))
+  }
+
+  // MARK: - Geographic Solar Position, Neutral IBL & Distance Fog (P3 Parity)
+
+  /// Converts an ISO `"YYYY-MM-DD"` date string or numeric day-of-year (`1..366`) into a
+  /// 1-based day of year. Defaults to `172` (June 21).
+  public static func dayOfYear(_ date: String?) -> Int {
+    guard let raw = date else { return 172 }
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return 172 }
+    let parts = s.split(separator: "-", omittingEmptySubsequences: false)
+    if parts.count == 3 && parts[0].count == 4 && parts[1].count == 2 && parts[2].count == 2 {
+      guard let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+        m >= 1 && m <= 12
+      else { return 172 }
+      let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+      let lens = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+      guard d >= 1 && d <= lens[m - 1] else { return 172 }
+      var sum = d
+      for i in 0..<(m - 1) { sum += lens[i] }
+      return sum
+    }
+    if let n = Double(s), n.isFinite {
+      return Int(max(1.0, min(366.0, n.rounded())))
+    }
+    return 172
+  }
+
+  /// Computes geographic solar position using Spencer (1971) / NOAA fractional-year ephemeris.
+  /// Matches TS `computeSolarPosition`, Rust `compute_solar_position`, and Kotlin to < 0.01°.
+  public static func computeSolarPosition(
+    _ opts: XRSolarOptions,
+    timeOfDay rawTimeOfDay: Double
+  ) -> XRSolarPosition {
+    let latDeg = opts.latitude.isFinite ? max(-90.0, min(90.0, opts.latitude)) : 0.0
+    let lonDeg: Double = {
+      guard let l = opts.longitude, l.isFinite else { return 0.0 }
+      return max(-180.0, min(180.0, l))
+    }()
+    let doy = dayOfYear(opts.date)
+    let hour =
+      rawTimeOfDay.isFinite
+      ? ((rawTimeOfDay.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+        .truncatingRemainder(dividingBy: 24.0)
+      : 12.0
+    let tz: Double = {
+      if let t = opts.tzOffsetHours, t.isFinite { return max(-14.0, min(14.0, t)) }
+      return lonDeg / 15.0
+    }()
+    let northYaw: Double = {
+      guard let ny = opts.northYawDeg, ny.isFinite else { return 0.0 }
+      return ((ny.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+        .truncatingRemainder(dividingBy: 360.0)
+    }()
+
+    let gamma = (2.0 * .pi / 365.0) * (Double(doy - 1) + (hour - 12.0) / 24.0)
+    let cg = cos(gamma)
+    let sg = sin(gamma)
+    let c2 = cos(2.0 * gamma)
+    let s2 = sin(2.0 * gamma)
+    let c3 = cos(3.0 * gamma)
+    let s3 = sin(3.0 * gamma)
+
+    let eqTime =
+      229.18 * (0.000075 + 0.001868 * cg - 0.032077 * sg - 0.014615 * c2 - 0.040849 * s2)
+    let decl =
+      0.006918 - 0.399912 * cg + 0.070257 * sg - 0.006758 * c2 + 0.000907 * s2
+      - 0.002697 * c3 + 0.00148 * s3
+
+    let tst = hour * 60.0 + eqTime + 4.0 * lonDeg - 60.0 * tz
+    let ha = (tst / 4.0 - 180.0) * .pi / 180.0
+    let latR = latDeg * .pi / 180.0
+    let sinLat = sin(latR)
+    let cosLat = cos(latR)
+    let sinDecl = sin(decl)
+    let cosDecl = cos(decl)
+
+    let sinEl = max(-1.0, min(1.0, sinLat * sinDecl + cosLat * cosDecl * cos(ha)))
+    let elR = asin(sinEl)
+    let azR = atan2(-sin(ha) * cosDecl, cosLat * sinDecl - sinLat * cosDecl * cos(ha))
+    let azDegRaw = azR * 180.0 / .pi
+    let azimuthDeg = ((azDegRaw.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+      .truncatingRemainder(dividingBy: 360.0)
+    let phi = (azimuthDeg + northYaw) * .pi / 180.0
+    let cosEl = cos(elR)
+    let ux = cosEl * sin(phi)
+    let uy = sinEl
+    let uz = -cosEl * cos(phi)
+    let len = sqrt(ux * ux + uy * uy + uz * uz)
+    let inv = len > 0.0 ? 1.0 / len : 1.0
+
+    return XRSolarPosition(
+      elevationDeg: elR * 180.0 / .pi,
+      azimuthDeg: azimuthDeg,
+      declinationDeg: decl * 180.0 / .pi,
+      eqTimeMinutes: eqTime,
+      dayOfYear: doy,
+      unitDir: SIMD3<Double>(ux * inv, uy * inv, uz * inv)
+    )
+  }
+
+  /// Desaturates linear RGB sky radiance toward Rec. 709 luminance by `neutrality` (`0..1`)
+  /// and optionally lifts ground hemisphere samples toward warm-neutral bounce (`0..0.5`).
+  public static func neutralizeSkyRGB(
+    r: Double,
+    g: Double,
+    b: Double,
+    neutrality: Double,
+    groundLift: Double = 0.0,
+    isGround: Bool = false,
+    groundFactor: Double = 1.0
+  ) -> SIMD3<Double> {
+    let n = neutrality.isFinite ? clamp01(neutrality) : 0.0
+    let gl = groundLift.isFinite ? max(0.0, min(0.5, groundLift)) : 0.0
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    var or = r + (luma - r) * n
+    var og = g + (luma - g) * n
+    var ob = b + (luma - b) * n
+    if isGround && gl > 0.0 {
+      let amt = gl * (groundFactor.isFinite ? clamp01(groundFactor) : 0.0)
+      let baseL = max(0.55, luma)
+      let warm = 0.02 * (1.0 - n)
+      or += (baseL * (1.0 + warm) - or) * amt
+      og += (baseL - og) * amt
+      ob += (baseL * (1.0 - warm) - ob) * amt
+    }
+    return SIMD3<Double>(or, og, ob)
+  }
+
+  /// Parses a `<three-live sky="...">` mode string.
+  public static func parseSkyMode(_ raw: String?) -> XRSkyMode? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+      return nil
+    }
+    return XRSkyMode(rawValue: s)
+  }
+
+  private static func formatHexByte(_ v: Int) -> String {
+    let digits = Array("0123456789abcdef")
+    let c = max(0, min(255, v))
+    return String([digits[(c >> 4) & 0xF], digits[c & 0xF]])
+  }
+
+  private static func normalizeFogHex(_ raw: Any?) -> String? {
+    if let s = raw as? String {
+      var h = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if h.hasPrefix("#") {
+        h.removeFirst()
+      } else if h.hasPrefix("0x") {
+        h.removeFirst(2)
+      }
+      let chars = Array(h)
+      guard chars.allSatisfy({ $0.isHexDigit }) else { return nil }
+      if chars.count == 3 {
+        return "#" + String([chars[0], chars[0], chars[1], chars[1], chars[2], chars[2]])
+      }
+      if chars.count == 6 { return "#" + h }
+      return nil
+    }
+    if let n = XRJSON.number(raw), n.isFinite {
+      let u = Int(max(0.0, min(16_777_215.0, n.rounded())))
+      return "#" + formatHexByte((u >> 16) & 0xFF) + formatHexByte((u >> 8) & 0xFF)
+        + formatHexByte(u & 0xFF)
+    }
+    if let arr = raw as? [Any], arr.count >= 3,
+      let a = XRJSON.number(arr[0]), let b = XRJSON.number(arr[1]), let c = XRJSON.number(arr[2]),
+      a.isFinite, b.isFinite, c.isFinite
+    {
+      let scale = (a > 1.0 || b > 1.0 || c > 1.0) ? 1.0 : 255.0
+      let ri = Int(max(0.0, min(255.0, (a * scale).rounded())))
+      let gi = Int(max(0.0, min(255.0, (b * scale).rounded())))
+      let bi = Int(max(0.0, min(255.0, (c * scale).rounded())))
+      return "#" + formatHexByte(ri) + formatHexByte(gi) + formatHexByte(bi)
+    }
+    return nil
+  }
+
+  private static func parseFogDict(_ dict: [String: Any]) -> XRFogOptions? {
+    let rawType = (dict["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased() ?? ""
+    if rawType == "none" || rawType == "off" || rawType == "false" { return nil }
+    let fogType: XRFogType
+    if rawType == "linear" {
+      fogType = .linear
+    } else if rawType == "exp2" {
+      fogType = .exp2
+    } else if rawType.isEmpty {
+      fogType = (dict["density"] != nil && dict["near"] == nil && dict["far"] == nil)
+        ? .exp2 : .linear
+    } else {
+      return nil
+    }
+    let autoCol = (dict["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased() == "auto"
+    let color = normalizeFogHex(dict["color"]) ?? "#dbe8f2"
+    let autoMatch =
+      autoCol || XRJSON.bool(dict["autoMatchHorizon"] ?? dict["auto_match_horizon"]) == true
+    if fogType == .exp2 {
+      let d = XRJSON.number(dict["density"]).flatMap { $0.isFinite ? $0 : nil } ?? 0.01
+      return XRFogOptions(
+        type: .exp2, color: color, density: Float(max(0.0, min(10.0, d))),
+        autoMatchHorizon: autoMatch)
+    }
+    let near = XRJSON.number(dict["near"]).flatMap { $0.isFinite ? max(0.0, min(1e6, $0)) : nil }
+      ?? 10.0
+    let far = XRJSON.number(dict["far"]).flatMap {
+      $0.isFinite ? max(near + 0.01, min(1e6, $0)) : nil
+    } ?? max(near + 1.0, 100.0)
+    return XRFogOptions(
+      type: .linear, color: color, near: Float(near), far: Float(far),
+      autoMatchHorizon: autoMatch)
+  }
+
+  /// Parses `<three-live fog="...">` strings (`"linear #dbe8f2 65 240"`, `"exp2 #dbe8f2 0.008"`,
+  /// `"none"`, JSON object) or dictionary `extras.xr.fog`.
+  public static func parseFog(_ raw: Any?) -> XRFogOptions? {
+    if let dict = raw as? [String: Any] { return parseFogDict(dict) }
+    guard let s = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty
+    else { return nil }
+    let low = s.lowercased()
+    if low == "none" || low == "off" || low == "false" { return nil }
+    if s.hasPrefix("{") && s.hasSuffix("}") {
+      guard let data = s.data(using: .utf8),
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      else { return nil }
+      return parseFogDict(obj)
+    }
+    let parts = s.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard let first = parts.first?.lowercased(), first == "linear" || first == "exp2" else {
+      return nil
+    }
+    var color = "#dbe8f2"
+    var autoMatch = false
+    var nums: [Double] = []
+    for tok in parts.dropFirst() {
+      let tl = tok.lowercased()
+      if tl == "auto" || tl == "auto-horizon" {
+        autoMatch = true
+        continue
+      }
+      if tok.hasPrefix("#") || tl.hasPrefix("0x"), let h = normalizeFogHex(tok) {
+        color = h
+        continue
+      }
+      if let n = Double(tok), n.isFinite {
+        nums.append(n)
+      } else if let h = normalizeFogHex(tok) {
+        color = h
+      }
+    }
+    if first == "exp2" {
+      let d = nums.first ?? 0.01
+      return XRFogOptions(
+        type: .exp2, color: color, density: Float(max(0.0, min(10.0, d))),
+        autoMatchHorizon: autoMatch)
+    }
+    let near = max(0.0, min(1e6, nums.first ?? 10.0))
+    let far = nums.count > 1 ? max(near + 0.01, min(1e6, nums[1])) : max(near + 1.0, 100.0)
+    return XRFogOptions(
+      type: .linear, color: color, near: Float(near), far: Float(far),
+      autoMatchHorizon: autoMatch)
+  }
+
+  /// Parses scene-level `extras.xr.fog`.
+  public static func parseFog(fromXR xr: [String: Any]?) -> XRFogOptions? {
+    guard let xr = xr else { return nil }
+    return parseFog(xr["fog"])
+  }
+
+  /// Parses scene-level `extras.xr.sky`.
+  public static func parseSky(fromXR xr: [String: Any]?) -> XRSkyOptions? {
+    guard let raw = xr?["sky"] else { return nil }
+    if let s = raw as? String {
+      return parseSkyMode(s).map { XRSkyOptions(mode: $0) }
+    }
+    guard let dict = raw as? [String: Any] else { return nil }
+    let mode: XRSkyMode
+    if let ms = dict["mode"] as? String {
+      guard let parsed = parseSkyMode(ms) else { return nil }
+      mode = parsed
+    } else if dict["mode"] != nil {
+      return nil
+    } else {
+      mode = .atmospheric
+    }
+    func clampOpt(_ keys: [String], _ lo: Double, _ hi: Double) -> Float? {
+      for k in keys {
+        if let v = XRJSON.number(dict[k]), v.isFinite {
+          return Float(max(lo, min(hi, v)))
+        }
+      }
+      return nil
+    }
+    return XRSkyOptions(
+      mode: mode,
+      clouds: clampOpt(["clouds", "skyClouds", "sky_clouds"], 0.0, 1.0),
+      iblNeutrality: clampOpt(["iblNeutrality", "ibl_neutrality"], 0.0, 1.0),
+      iblGroundLift: clampOpt(["iblGroundLift", "ibl_ground_lift"], 0.0, 0.5)
+    )
+  }
+
+  /// Parses scene-level `extras.xr.solar`.
+  public static func parseSolar(fromXR xr: [String: Any]?) -> XRSolarOptions? {
+    guard let dict = xr?["solar"] as? [String: Any],
+      let lat = XRJSON.number(dict["latitude"]), lat.isFinite
+    else { return nil }
+    let lon = XRJSON.number(dict["longitude"]).flatMap {
+      $0.isFinite ? max(-180.0, min(180.0, $0)) : nil
+    }
+    let date: String? = {
+      if let s = dict["date"] as? String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+      }
+      if let n = XRJSON.number(dict["date"]), n.isFinite {
+        return String(Int(max(1.0, min(366.0, n.rounded()))))
+      }
+      return nil
+    }()
+    let todRaw = dict["timeOfDay"] ?? dict["time_of_day"]
+    let tod: Double? = {
+      if let s = todRaw as? String { return parseTimeOfDay(s) }
+      if let n = XRJSON.number(todRaw), n.isFinite {
+        return ((n.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+          .truncatingRemainder(dividingBy: 24.0)
+      }
+      return nil
+    }()
+    let tz = XRJSON.number(dict["tzOffsetHours"] ?? dict["tz_offset_hours"] ?? dict["tzOffset"])
+      .flatMap { $0.isFinite ? max(-14.0, min(14.0, $0)) : nil }
+    let ny = XRJSON.number(dict["northYawDeg"] ?? dict["north_yaw_deg"] ?? dict["northYaw"])
+      .flatMap { $0.isFinite ? parseSunAzimuth($0, fallback: 0.0) : nil }
+    return XRSolarOptions(
+      latitude: max(-90.0, min(90.0, lat)),
+      longitude: lon,
+      date: date,
+      timeOfDay: tod,
+      tzOffsetHours: tz,
+      northYawDeg: ny
+    )
+  }
+
+  /// Computes analytic distance fog blend factor in `[0, 1]`.
+  public static func fogFactor(_ fog: XRFogOptions, distance: Float) -> Float {
+    guard distance.isFinite, distance > 0 else { return 0 }
+    if fog.type == .exp2 {
+      let d = Double(max(0, min(10, fog.density ?? 0.01)))
+      let x = d * Double(distance)
+      return Float(clamp01(1.0 - exp(-(x * x))))
+    }
+    let near = Double(max(0, fog.near ?? 10))
+    let far = Double(max(near + 0.01, Double(fog.far ?? 100)))
+    return Float(clamp01((Double(distance) - near) / (far - near)))
   }
 }

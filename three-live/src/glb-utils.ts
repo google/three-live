@@ -229,6 +229,26 @@ export interface ViewOptions {
   sunAzimuth?: number;
   /** Daylight-dependent lamp switching mode (`'auto' | 'all-punctual' | 'on' | 'off'`). */
   daylightLamps?: 'auto' | 'all-punctual' | 'on' | 'off';
+  /** Procedural equirectangular sky mode (`'gradient' | 'atmospheric' | 'twilight'`). */
+  sky?: string | null;
+  /** Procedural sky fBM cloud cover (`0..1`). */
+  skyClouds?: number | string | null;
+  /** White-balanced neutral IBL desaturation (`0..1`). */
+  iblNeutrality?: number | string | null;
+  /** Warm-neutral IBL ground hemisphere lift (`0..0.5`). */
+  iblGroundLift?: number | string | null;
+  /** Geographic solar latitude (`-90..90`). */
+  solarLatitude?: number | string | null;
+  /** Geographic solar longitude (`-180..180`). */
+  solarLongitude?: number | string | null;
+  /** Geographic solar ISO date (`'YYYY-MM-DD'`) or day-of-year (`1..366`). */
+  solarDate?: string | number | null;
+  /** Geographic solar timezone UTC offset in hours (`-14..14`). */
+  solarTzOffset?: number | string | null;
+  /** Compass north yaw in degrees (`0`: `-Z` is North). */
+  northYaw?: number | string | null;
+  /** Distance fog attribute string (`'linear #dbe8f2 65 240'`, `'exp2 #dbe8f2 0.008'`, `'none'`) or object. */
+  fog?: string | Record<string, unknown> | null;
   shadowIntensity?: number;
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;

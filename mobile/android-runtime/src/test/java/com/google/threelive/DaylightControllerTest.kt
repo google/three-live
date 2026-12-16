@@ -360,4 +360,117 @@ class DaylightControllerTest {
     ctrl.setMood("off")
     assertNull(ctrl.evaluate())
   }
+
+  @Test
+  fun testP3SolarPositionNeutralIblAndFogParity() {
+    assertEquals(172, DaylightController.dayOfYear(null))
+    assertEquals(172, DaylightController.dayOfYear("2026-06-21"))
+    assertEquals(355, DaylightController.dayOfYear("2026-12-21"))
+    assertEquals(61, DaylightController.dayOfYear("2024-03-01"))
+    assertEquals(60, DaylightController.dayOfYear("2026-03-01"))
+
+    // Golden NOAA/Spencer solar ephemeris (matches TS/Rust/Swift within < 0.01°)
+    val sf =
+      SolarOptions(
+        latitude = 37.7749,
+        longitude = -122.4194,
+        date = "2026-06-21",
+        timeOfDay = 12.0,
+        tzOffsetHours = -7.0,
+        northYawDeg = 0.0,
+      )
+    val p1 = DaylightController.computeSolarPosition(sf, 12.0)
+    assertEquals(69.130188, p1.elevationDeg, 1e-4)
+    assertEquals(128.266373, p1.azimuthDeg, 1e-4)
+    assertEquals(23.452046, p1.declinationDeg, 1e-4)
+    assertEquals(-1.328237, p1.eqTimeMinutes, 1e-4)
+
+    val p2 = DaylightController.computeSolarPosition(sf, 19.5)
+    assertEquals(10.602515, p2.elevationDeg, 1e-4)
+    assertEquals(291.544214, p2.azimuthDeg, 1e-4)
+    assertEquals(-0.914255, p2.unitDir[0], 1e-4)
+    assertEquals(0.183994, p2.unitDir[1], 1e-4)
+    assertEquals(-0.360950, p2.unitDir[2], 1e-4)
+
+    val p2b = DaylightController.computeSolarPosition(sf, 20.0)
+    assertEquals(5.174933, p2b.elevationDeg, 1e-4)
+    assertEquals(295.811867, p2b.azimuthDeg, 1e-4)
+
+    val syd =
+      SolarOptions(
+        latitude = -33.8688,
+        longitude = 151.2093,
+        date = "2026-12-21",
+        timeOfDay = 12.0,
+        tzOffsetHours = 10.0,
+        northYawDeg = 0.0,
+      )
+    val p3 = DaylightController.computeSolarPosition(syd, 12.0)
+    assertEquals(79.439167, p3.elevationDeg, 1e-4)
+    assertEquals(351.195438, p3.azimuthDeg, 1e-4)
+    assertTrue(p3.unitDir[2] < 0.0)
+
+    val p4 = DaylightController.computeSolarPosition(sf.copy(northYawDeg = 90.0), 19.5)
+    assertEquals(0.360950, p4.unitDir[0], 1e-4)
+    assertEquals(-0.914255, p4.unitDir[2], 1e-4)
+
+    // Neutral IBL desaturation (80% >= 70% |R-B| reduction) & ground lift
+    val nRgb = DaylightController.neutralizeSkyRgb(0.32, 0.58, 0.92, 0.8)
+    val reduction = 1.0 - kotlin.math.abs(nRgb[0] - nRgb[2]) / kotlin.math.abs(0.32 - 0.92)
+    assertEquals(0.8, reduction, 1e-6)
+    val lifted = DaylightController.neutralizeSkyRgb(0.1, 0.1, 0.12, 0.5, 0.4, true, 1.0)
+    assertTrue(lifted[0] > 0.25)
+
+    // Distance fog parsing & factor
+    assertNull(DaylightController.parseFog("none"))
+    assertNull(DaylightController.parseFog("off"))
+    val lin = DaylightController.parseFog("linear #DBE8F2 65 240 auto")!!
+    assertEquals(FogType.LINEAR, lin.type)
+    assertEquals("#dbe8f2", lin.color)
+    assertEquals(65f, lin.near!!, 1e-4f)
+    assertEquals(240f, lin.far!!, 1e-4f)
+    assertTrue(lin.autoMatchHorizon)
+    assertEquals(0.5f, DaylightController.fogFactor(lin, 152.5f), 1e-4f)
+
+    val exp2 = DaylightController.parseFog("exp2 #abc 0.008")!!
+    assertEquals(FogType.EXP2, exp2.type)
+    assertEquals("#aabbcc", exp2.color)
+    assertEquals(0.008f, exp2.density!!, 1e-5f)
+
+    val jsonFog = DaylightController.parseFog("""{"type":"linear","color":"#dbe8f2","near":10,"far":50}""")!!
+    assertEquals(10f, jsonFog.near!!, 1e-4f)
+    assertEquals(50f, jsonFog.far!!, 1e-4f)
+
+    // SceneEnvironmentState parsing from glTF root JSON
+    val gltfJson =
+      """{
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{
+          "extras": {
+            "xr": {
+              "fog": {"type": "linear", "color": "#dbe8f2", "near": 20, "far": 120},
+              "sky": {"mode": "atmospheric", "clouds": 0.4, "iblNeutrality": 0.8, "iblGroundLift": 0.2},
+              "solar": {"latitude": 37.7749, "longitude": -122.4194, "date": "2026-06-21", "timeOfDay": 19.5, "tzOffsetHours": -7, "northYawDeg": 15}
+            }
+          }
+        }]
+      }"""
+    val root = MiniJson.asMap(MiniJson.parse(gltfJson))!!
+    val env = SceneEnvironmentState.parseFromGltf(root)
+    assertEquals(120f, env.fog!!.far!!, 1e-4f)
+    assertEquals(SkyMode.ATMOSPHERIC, env.sky!!.mode)
+    assertEquals(0.4f, env.sky!!.clouds!!, 1e-4f)
+    assertEquals(0.8f, env.sky!!.iblNeutrality!!, 1e-4f)
+    assertEquals(37.7749, env.solar!!.latitude, 1e-4)
+    assertEquals(15.0, env.solar!!.northYawDeg!!, 1e-4)
+
+    val c = DaylightController()
+    c.setSkyOptions(env.sky)
+    c.setSolarOptions(env.solar)
+    c.setFogOptions(env.fog)
+    val eval = c.evaluate()!!
+    assertEquals(10.602515, eval.elevationDeg, 1e-4)
+    assertEquals(291.544214, eval.sunAzimuthDeg, 1e-4)
+  }
 }

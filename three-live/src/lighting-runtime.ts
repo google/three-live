@@ -28,16 +28,32 @@ import {
   type DaylightLampsMode,
 } from './constants';
 import {
+  computeSolarPosition,
+  dayOfYearFromIsoDate,
   evaluateDaylightState,
   evaluateLampFactor,
+  neutralizeSkyRgb,
+  parseFogAttribute,
+  parseFogFromXR,
   parseMoodCatalog,
   parseMoodPreset,
   parseRawLightingFromXR,
   parseRawLightingTrait,
+  parseSkyFromXR,
+  parseSkyMode,
+  parseSolarFromXR,
   parseTimeOfDay,
+  renderEquirectangularSkyRGBA,
+  type FogOptions,
+  type FogType,
   type MoodCatalog,
   type MoodPreset,
   type MoodPresetInput,
+  type SkyMode,
+  type SkyOptions,
+  type SkyRenderOptions,
+  type SolarOptions,
+  type SolarPosition,
 } from './daylight';
 import {
   getSharedRegistry,
@@ -46,38 +62,25 @@ import {
 } from './plugin';
 import type {LightingTraitOptions} from './xr-trait-schema';
 
-const VS_DAYLIGHT_SKY = /* glsl */ `
-varying vec3 vDir;
-void main() {
-  vDir = position;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}
-`;
+const SKY_TEX_W = 256;
+const SKY_TEX_H = 128;
 
-const FS_DAYLIGHT_SKY = /* glsl */ `
-uniform vec3 uZenithColor, uHorizonColor, uGroundColor, uSunColor, uLightDir;
-uniform float uIsNight;
-varying vec3 vDir;
-void main() {
-  vec3 d = normalize(vDir);
-  vec3 col;
-  if (d.y < 0.0) {
-    float g = smoothstep(0.0, 0.25, -d.y);
-    col = mix(uHorizonColor, uGroundColor, g);
-  } else {
-    float zt = pow(clamp(d.y, 0.0, 1.0), 0.55);
-    vec3 base = mix(uHorizonColor, uZenithColor, zt);
-    float sd = dot(d, normalize(uLightDir));
-    float cd = max(0.0, sd);
-    float halo = pow(cd, mix(14.0, 24.0, uIsNight)) * mix(0.45, 0.25, uIsNight);
-    float disc = smoothstep(0.9992, 0.99985, sd) * mix(4.5, 1.2, uIsNight);
-    col = base + uSunColor * (halo + disc);
-  }
-  gl_FragColor = vec4(col, 1.0);
-#include <tonemapping_fragment>
-#include <colorspace_fragment>
+interface HostSkyConfig {
+  sky?: SkyMode | string | null;
+  clouds?: number | null;
+  skyClouds?: number | null;
+  iblNeutrality?: number | null;
+  iblGroundLift?: number | null;
+  solarLat?: number | null;
+  solarLatitude?: number | null;
+  solarLon?: number | null;
+  solarLongitude?: number | null;
+  solarDate?: string | number | null;
+  solarTz?: number | null;
+  solarTzOffset?: number | null;
+  northYaw?: number | null;
+  fog?: unknown;
 }
-`;
 
 interface LightingViewerState {
   ae: AdaptiveExposureController;
@@ -99,12 +102,22 @@ interface LightingViewerState {
   // tslint:disable-next-line:no-any
   skyMat: any | null;
   // tslint:disable-next-line:no-any
+  skyTex: any | null;
+  skyBuf: Uint8Array | null;
+  iblBuf: Uint8Array | null;
+  lastSky: Omit<SkyRenderOptions, 'out'> | null;
+  // tslint:disable-next-line:no-any
   envTgt: any | null;
   pmremTimer: ReturnType<typeof setTimeout> | null;
   // tslint:disable-next-line:no-any
   bgCol: any | null;
   moods: MoodCatalog;
   preset: MoodPreset | null;
+  sceneSky: SkyOptions | null;
+  sceneSolar: SolarOptions | null;
+  sceneFog: FogOptions | null;
+  explicitFog: FogOptions | null | undefined;
+  activeFog: FogOptions | null;
 }
 
 const viewerStates = /*#__PURE__*/ new WeakMap<object, LightingViewerState>();
@@ -125,15 +138,105 @@ function getState(viewer: object): LightingViewerState {
       hemi: null,
       dome: null,
       skyMat: null,
+      skyTex: null,
+      skyBuf: null,
+      iblBuf: null,
+      lastSky: null,
       envTgt: null,
       pmremTimer: null,
       bgCol: null,
       moods: {},
       preset: null,
+      sceneSky: null,
+      sceneSolar: null,
+      sceneFog: null,
+      explicitFog: undefined,
+      activeFog: null,
     };
     viewerStates.set(viewer, st);
   }
   return st;
+}
+
+// tslint:disable-next-line:no-any
+function readSceneSkyAndSolar(viewer: any, st: LightingViewerState): void {
+  const g = viewer.gltf;
+  const si = typeof g?.scene === 'number' ? g.scene : 0;
+  const sxr = g?.scenes?.[si]?.extras?.xr;
+  const axr = g?.asset?.extras?.xr;
+  st.sceneSky = parseSkyFromXR(sxr) ?? parseSkyFromXR(axr);
+  st.sceneSolar = parseSolarFromXR(sxr) ?? parseSolarFromXR(axr);
+  st.sceneFog = parseFogFromXR(sxr) ?? parseFogFromXR(axr);
+}
+
+function resolveExplicitFog(raw: unknown): FogOptions | null | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'string' && isOffValue(raw)) return null;
+  return parseFogAttribute(raw) ?? undefined;
+}
+
+// tslint:disable-next-line:no-any
+function applyFogState(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
+  const eff = st.explicitFog !== undefined ? st.explicitFog : st.sceneFog;
+  st.activeFog = eff;
+  if (!viewer.scene) return;
+  if (!eff) {
+    viewer.scene.fog = null;
+    return;
+  }
+  if (eff.type === 'exp2') {
+    viewer.scene.fog = new T.FogExp2(eff.color, eff.density ?? 0.01);
+    return;
+  }
+  const far = eff.far ?? 100;
+  viewer.scene.fog = new T.Fog(eff.color, eff.near ?? 10, far);
+  const mf = far * 1.25;
+  if (viewer.camera && mf > viewer.camera.far) {
+    viewer.camera.far = mf;
+    viewer.camera.updateProjectionMatrix?.();
+  }
+}
+
+function numOpt(a: unknown, b?: unknown, fb?: number): number | undefined {
+  for (const v of [a, b]) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim() && Number.isFinite(+v)) return +v;
+  }
+  return fb;
+}
+
+function resolveSolarOptions(st: LightingViewerState, sc?: HostSkyConfig): SolarOptions | null {
+  const b = st.sceneSolar;
+  const latitude = numOpt(sc?.solarLat, sc?.solarLatitude, b?.latitude);
+  if (latitude === undefined) return null;
+  return {
+    latitude,
+    longitude: numOpt(sc?.solarLon, sc?.solarLongitude, b?.longitude),
+    date: sc?.solarDate !== undefined && sc.solarDate !== null && sc.solarDate !== '' ? sc.solarDate : b?.date,
+    timeOfDay: b?.timeOfDay,
+    tzOffsetHours: numOpt(sc?.solarTz, sc?.solarTzOffset, b?.tzOffsetHours),
+    northYawDeg: numOpt(sc?.northYaw, undefined, b?.northYawDeg),
+  };
+}
+
+// tslint:disable-next-line:no-any
+function createEquirectSkyTexture(buf: Uint8Array, T: Record<string, any>): any {
+  const tex = new T.DataTexture(
+    buf,
+    SKY_TEX_W,
+    SKY_TEX_H,
+    T.RGBAFormat ?? 1023,
+    T.UnsignedByteType ?? 1009,
+  );
+  tex.mapping = T.EquirectangularReflectionMapping ?? 303;
+  tex.colorSpace = T.SRGBColorSpace ?? 'srgb';
+  tex.magFilter = T.LinearFilter ?? 1006;
+  tex.minFilter = T.LinearFilter ?? 1006;
+  tex.wrapS = T.RepeatWrapping ?? 1000;
+  tex.wrapT = T.ClampToEdgeWrapping ?? 1001;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function supportsWebGL2Pbo(
@@ -313,26 +416,32 @@ function ensureDaylightRig(viewer: any, st: LightingViewerState, T: Record<strin
 
 // tslint:disable-next-line:no-any
 function ensureDaylightSkyDome(viewer: any, st: LightingViewerState, T: Record<string, any>): any {
+  if (!st.skyTex) {
+    st.skyBuf = new Uint8Array(SKY_TEX_W * SKY_TEX_H * 4);
+    st.skyTex = createEquirectSkyTexture(st.skyBuf, T);
+  }
   if (!st.skyMat) {
-    st.skyMat = new T.ShaderMaterial({
-      uniforms: {
-        uZenithColor: {value: new T.Color(0.32, 0.58, 0.92)},
-        uHorizonColor: {value: new T.Color(0.76, 0.86, 0.96)},
-        uGroundColor: {value: new T.Color(0.32, 0.3, 0.28)},
-        uSunColor: {value: new T.Color(1, 0.98, 0.94)},
-        uLightDir: {value: new T.Vector3(0, 1, 0)},
-        uIsNight: {value: 0.0},
-      },
-      vertexShader: VS_DAYLIGHT_SKY,
-      fragmentShader: FS_DAYLIGHT_SKY,
+    // Renderer-agnostic MeshBasicMaterial + equirectangular DataTexture:
+    // works identically on WebGL2 and WebGPU with zero GLSL/WGSL divergence.
+    st.skyMat = new T.MeshBasicMaterial({
+      map: st.skyTex,
       side: T.BackSide,
       depthWrite: false,
       depthTest: false,
+      fog: false,
+      toneMapped: false,
     });
     viewer.daylightSkyMat = st.skyMat;
   }
   if (!st.dome) {
-    st.dome = new T.Mesh(new T.SphereGeometry(50, 24, 16), st.skyMat);
+    const geom = new T.SphereGeometry(50, 24, 16);
+    const uv = geom.getAttribute?.('uv');
+    if (uv && typeof uv.getX === 'function' && typeof uv.setX === 'function') {
+      // Align SphereGeometry longitude with Three.js equirectUv(dir).
+      for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+      uv.needsUpdate = true;
+    }
+    st.dome = new T.Mesh(geom, st.skyMat);
     st.dome.name = '__three_live_daylight_sky__';
     st.dome.renderOrder = -1000;
     st.dome.frustumCulled = false;
@@ -354,6 +463,13 @@ function setDaylightSkyDomeVisible(st: LightingViewerState, visible: boolean): v
 }
 
 // tslint:disable-next-line:no-any
+function isDaylightActive(viewer: any, st: LightingViewerState, ctx: any): boolean {
+  if (ctx.td() !== null) return true;
+  const sc = ctx.sc?.() as HostSkyConfig | undefined;
+  return Boolean(parseSkyMode(sc?.sky) || st.sceneSky || st.sceneSolar?.timeOfDay !== undefined);
+}
+
+// tslint:disable-next-line:no-any
 function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
   const ctx = viewer.getLightingBridge();
   if (ctx.d() || ctx.ce() || !ctx.pg()) return;
@@ -364,14 +480,45 @@ function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Reco
     st.pmremTimer = null;
     const c = viewer.getLightingBridge();
     const pg = c.pg();
-    if (c.d() || c.td() === null || c.ce() || !pg || !st.dome || !st.skyMat) {
+    if (c.d() || !isDaylightActive(viewer, st, c) || c.ce() || !pg || !st.dome || !st.skyMat) {
       return;
     }
+    // tslint:disable-next-line:no-any
+    let tempIblTex: any = null;
+    // tslint:disable-next-line:no-any
+    let tempIblMat: any = null;
     try {
-      const skyScene = new T.Scene();
-      const skyMesh = new T.Mesh(st.dome.geometry, st.skyMat);
-      skyScene.add(skyMesh);
-      const nextEnv = pg.fromScene(skyScene, 0.04);
+      const last = st.lastSky;
+      const useNeutralIbl = Boolean(
+        last && ((last.iblNeutrality ?? 0) > 0 || (last.iblGroundLift ?? 0) > 0),
+      );
+      let envSrcTex = st.skyTex;
+      if (useNeutralIbl && last) {
+        if (!st.iblBuf) st.iblBuf = new Uint8Array(SKY_TEX_W * SKY_TEX_H * 4);
+        renderEquirectangularSkyRGBA({...last, out: st.iblBuf});
+        tempIblTex = createEquirectSkyTexture(st.iblBuf, T);
+        envSrcTex = tempIblTex;
+      }
+      let nextEnv;
+      if (envSrcTex && typeof pg.fromEquirectangular === 'function') {
+        nextEnv = pg.fromEquirectangular(envSrcTex);
+      } else {
+        const skyScene = new T.Scene();
+        let mat = st.skyMat;
+        if (tempIblTex) {
+          tempIblMat = new T.MeshBasicMaterial({
+            map: tempIblTex,
+            side: T.BackSide,
+            depthWrite: false,
+            depthTest: false,
+            fog: false,
+            toneMapped: false,
+          });
+          mat = tempIblMat;
+        }
+        skyScene.add(new T.Mesh(st.dome.geometry, mat));
+        nextEnv = pg.fromScene(skyScene, 0.04);
+      }
       const prevEnv = st.envTgt;
       st.envTgt = nextEnv;
       viewer.daylightEnvTarget = nextEnv;
@@ -383,6 +530,9 @@ function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Reco
       viewer.requestRender();
     } catch {
       // Headless/mock WebGL contexts may not support PMREMGenerator.
+    } finally {
+      tempIblMat?.dispose?.();
+      tempIblTex?.dispose?.();
     }
   };
   if (!st.envTgt) {
@@ -543,13 +693,16 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
     if (viewer.gltf) {
       st.moods = parseMoodCatalog(viewer.gltf?.asset?.extras?.xr?.moods);
+      readSceneSkyAndSolar(viewer, st);
     }
+    st.explicitFog = resolveExplicitFog((ctx.sc?.() as HostSkyConfig | undefined)?.fog);
+    applyFogState(viewer, st, _T);
     const root = ctx.gr();
     if (root) {
       collectSceneLightTraits(viewer, root);
     }
     resolvePendingMoodAndTime(viewer, st);
-    if (!deferApply && (ctx.td() !== null || st.ae.enabled)) {
+    if (!deferApply && (isDaylightActive(viewer, st, ctx) || st.ae.enabled)) {
       ctx.reapply();
     }
   },
@@ -557,6 +710,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   onLoadModel(viewer, root, _T) {
     const st = getState(viewer);
     st.moods = parseMoodCatalog(viewer.gltf?.asset?.extras?.xr?.moods);
+    readSceneSkyAndSolar(viewer, st);
+    applyFogState(viewer, st, _T);
     resolvePendingMoodAndTime(viewer, st);
     collectSceneLightTraits(viewer, root);
   },
@@ -566,6 +721,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st) return;
     st.moods = {};
     st.preset = null;
+    st.sceneSky = null;
+    st.sceneSolar = null;
+    st.sceneFog = null;
+    if (st.explicitFog === undefined) {
+      st.activeFog = null;
+      if (viewer.scene) viewer.scene.fog = null;
+    }
   },
 
   onDispose(viewer) {
@@ -587,6 +749,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.skyMat?.dispose?.();
     st.skyMat = null;
     viewer.daylightSkyMat = null;
+    st.skyTex?.dispose?.();
+    st.skyTex = null;
+    st.skyBuf = null;
+    st.iblBuf = null;
+    st.lastSky = null;
     st.sun?.shadow?.map?.dispose?.();
     if (st.grp) {
       viewer.scene?.remove?.(st.grp);
@@ -753,14 +920,41 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     return wasDaylight;
   },
 
+  wantsDaylight(viewer) {
+    const st = getState(viewer);
+    return isDaylightActive(viewer, st, viewer.getLightingBridge());
+  },
+
+  setFog(viewer, value, T) {
+    const st = getState(viewer);
+    st.explicitFog = resolveExplicitFog(value);
+    applyFogState(viewer, st, T);
+    if (st.activeFog?.autoMatchHorizon && isDaylightActive(viewer, st, viewer.getLightingBridge())) {
+      this.applyDaylight(viewer, T);
+    }
+  },
+
+  getFog(viewer) {
+    return viewerStates.get(viewer)?.activeFog ?? null;
+  },
+
   applyDaylight(viewer, T) {
     const st = getState(viewer);
     const ctx = viewer.getLightingBridge();
-    const td = ctx.td();
+    const sc = ctx.sc?.() as HostSkyConfig | undefined;
+    const explicitMode = parseSkyMode(sc?.sky);
+    const rawTd = ctx.td();
+    const td =
+      rawTd !== null
+        ? rawTd
+        : explicitMode || st.sceneSky || st.sceneSolar?.timeOfDay !== undefined
+          ? (st.sceneSolar?.timeOfDay ?? 12)
+          : null;
     if (td === null) return;
     ensureDaylightRig(viewer, st, T);
 
-    const state = evaluateDaylightState(td, ctx.sa(), st.preset);
+    const solar = resolveSolarOptions(st, sc);
+    const state = evaluateDaylightState(td, ctx.sa(), st.preset, solar);
     const lampsMode: DaylightLampsMode = st.preset?.daylightLamps ?? ctx.dl();
     ctx.setDlEnv(
       state.ambientIntensity,
@@ -819,34 +1013,43 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       viewer.environmentTexture = viewer.scene.environment;
     }
 
-    const skyMat = ensureDaylightSkyDome(viewer, st, T);
-    const u = skyMat.uniforms;
-    u['uZenithColor'].value.setRGB(
-      state.skyZenithColor[0],
-      state.skyZenithColor[1],
-      state.skyZenithColor[2],
-    );
-    u['uHorizonColor'].value.setRGB(
-      state.skyHorizonColor[0],
-      state.skyHorizonColor[1],
-      state.skyHorizonColor[2],
-    );
-    u['uGroundColor'].value.setRGB(
-      state.groundColor[0],
-      state.groundColor[1],
-      state.groundColor[2],
-    );
-    u['uSunColor'].value.setRGB(
-      state.sunColor[0],
-      state.sunColor[1],
-      state.sunColor[2],
-    );
-    u['uLightDir'].value.set(
-      state.lightDirection[0],
-      state.lightDirection[1],
-      state.lightDirection[2],
-    );
-    u['uIsNight'].value = state.isNight ? 1.0 : 0.0;
+    ensureDaylightSkyDome(viewer, st, T);
+    const skyMode: SkyMode = explicitMode ?? st.sceneSky?.mode ?? 'gradient';
+    const clouds = numOpt(sc?.clouds, sc?.skyClouds, st.sceneSky?.clouds ?? 0)!;
+    const iblNeutrality = numOpt(sc?.iblNeutrality, undefined, st.sceneSky?.iblNeutrality ?? 0)!;
+    const iblGroundLift = numOpt(sc?.iblGroundLift, undefined, st.sceneSky?.iblGroundLift ?? 0)!;
+    const baseSkyOpts: Omit<SkyRenderOptions, 'out'> = {
+      width: SKY_TEX_W,
+      height: SKY_TEX_H,
+      mode: skyMode,
+      zenithColor: state.skyZenithColor,
+      horizonColor: state.skyHorizonColor,
+      groundColor: state.groundColor,
+      sunColor: state.sunColor,
+      sunDir: state.lightDirection,
+      elevationDeg: state.elevationDeg,
+      isNight: state.isNight,
+      clouds,
+      iblNeutrality,
+      iblGroundLift,
+    };
+    st.lastSky = baseSkyOpts;
+    if (st.skyBuf && st.skyTex) {
+      renderEquirectangularSkyRGBA({
+        ...baseSkyOpts,
+        iblNeutrality: 0,
+        iblGroundLift: 0,
+        out: st.skyBuf,
+      });
+      st.skyTex.needsUpdate = true;
+    }
+    if (st.activeFog?.autoMatchHorizon && viewer.scene?.fog?.color?.setRGB) {
+      viewer.scene.fog.color.setRGB(
+        state.skyHorizonColor[0],
+        state.skyHorizonColor[1],
+        state.skyHorizonColor[2],
+      );
+    }
 
     if (!ctx.cs()) {
       setDaylightSkyDomeVisible(st, true);
@@ -981,8 +1184,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       return;
     }
     const ctx = viewer.getLightingBridge();
-    if (ctx.td() !== null) {
-      const s = getState(viewer);
+    const s = getState(viewer);
+    if (isDaylightActive(viewer, s, ctx)) {
       ensureDaylightRig(viewer, s, T);
       ensureDaylightSkyDome(viewer, s, T);
       setDaylightSkyDomeVisible(s, true);
@@ -1009,12 +1212,28 @@ export function installLightingRuntime(): void {
 export {
   AdaptiveExposureController,
   type AdaptiveExposureConfig,
+  computeSolarPosition,
+  dayOfYearFromIsoDate,
   evaluateDaylightState,
   evaluateLampFactor,
+  neutralizeSkyRgb,
+  parseFogAttribute,
+  parseFogFromXR,
   parseMoodCatalog,
   parseMoodPreset,
+  parseSkyFromXR,
+  parseSkyMode,
+  parseSolarFromXR,
   parseTimeOfDay,
+  renderEquirectangularSkyRGBA,
+  type FogOptions,
+  type FogType,
   type MoodCatalog,
   type MoodPreset,
   type MoodPresetInput,
+  type SkyMode,
+  type SkyOptions,
+  type SkyRenderOptions,
+  type SolarOptions,
+  type SolarPosition,
 };

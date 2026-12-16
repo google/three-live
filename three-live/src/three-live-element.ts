@@ -749,6 +749,13 @@ export interface ThreeLiveElement {
   exposureSpeed: number;
   bloomThreshold: number;
   bloomRadius: number;
+  sky: string | null;
+  skyClouds: number;
+  iblNeutrality: number;
+  solarLatitude: string | null;
+  solarDate: string | null;
+  northYaw: number;
+  fog: string | null;
   /** Optional `three-live-lighting` (`lightingPlugin`) ambient occlusion properties. */
   ambientOcclusion?: AmbientOcclusionMode;
   ambientOcclusionIntensity?: number;
@@ -997,7 +1004,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2155,6 +2162,21 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'daylight-lamps':
         v?.setDaylightLamps?.(this.daylightLamps);
+        v?.render();
+        break;
+
+      case 'sky':
+      case 'sky-clouds':
+      case 'ibl-neutrality':
+      case 'solar-latitude':
+      case 'solar-date':
+      case 'north-yaw':
+        v?.setSkyConfig?.({[name.replace(/-./g, (m) => m[1]!.toUpperCase())]: newVal});
+        v?.render();
+        break;
+
+      case 'fog':
+        v?.setFog?.(newVal);
         v?.render();
         break;
 
@@ -5149,6 +5171,13 @@ export class ThreeLiveElement extends BaseElement {
       mood: this.hasAttribute('mood') ? this.mood : undefined,
       sunAzimuth: this.sunAzimuth,
       daylightLamps: this.daylightLamps,
+      sky: this.sky,
+      skyClouds: this.getAttr('sky-clouds'),
+      iblNeutrality: this.getAttr('ibl-neutrality'),
+      solarLatitude: this.solarLatitude,
+      solarDate: this.solarDate,
+      northYaw: this.getAttr('north-yaw'),
+      fog: this.fog,
       environmentImage: this.environmentImage,
       autoplay: this.autoplay,
       animationName: this.animationName || undefined,
@@ -5924,7 +5953,7 @@ export class ThreeLiveElement extends BaseElement {
   ) => Object.defineProperty(ThreeLiveElement.prototype, prop, {get, set, configurable: true});
   const kebab = (s: string) =>
     s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit fieldOfView iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName'.split(
+  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit fieldOfView iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName sky solarLatitude solarDate fog'.split(
     ' ',
   )) {
     const a = kebab(p);
@@ -5983,6 +6012,9 @@ export class ThreeLiveElement extends BaseElement {
     ['exposureSpeed', ADAPTIVE_EXPOSURE_DEFAULT_SPEED],
     ['bloomThreshold', HOST_BLOOM_DEFAULT_THRESHOLD],
     ['bloomRadius', HOST_BLOOM_DEFAULT_RADIUS],
+    ['skyClouds', 0],
+    ['iblNeutrality', 0],
+    ['northYaw', 0],
   ] as const) {
     const a = kebab(p);
     def(

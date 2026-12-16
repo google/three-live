@@ -40,9 +40,12 @@ import {
   BufferGeometry as _T_BufferGeometry,
   CanvasTexture as _T_CanvasTexture,
   Color as _T_Color,
+  DataTexture as _T_DataTexture,
   DirectionalLight as _T_DirectionalLight,
   DoubleSide as _T_DoubleSide,
   EquirectangularReflectionMapping as _T_EquirectangularReflectionMapping,
+  Fog as _T_Fog,
+  FogExp2 as _T_FogExp2,
   FramebufferTexture as _T_FramebufferTexture,
   FrontSide as _T_FrontSide,
   Group as _T_Group,
@@ -58,6 +61,7 @@ import {
   Matrix3 as _T_Matrix3,
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
+  MeshBasicMaterial as _T_MeshBasicMaterial,
   MeshPhysicalMaterial as _T_MeshPhysicalMaterial,
   MeshStandardMaterial as _T_MeshStandardMaterial,
   NeutralToneMapping as _T_NeutralToneMapping,
@@ -73,6 +77,7 @@ import {
   PropertyBinding as _T_PropertyBinding,
   Quaternion as _T_Quaternion,
   Raycaster as _T_Raycaster,
+  RGBAFormat as _T_RGBAFormat,
   ReinhardToneMapping as _T_ReinhardToneMapping,
   RepeatWrapping as _T_RepeatWrapping,
   SRGBColorSpace as _T_SRGBColorSpace,
@@ -168,6 +173,7 @@ import {
   parseExposureValue,
   parseSunAzimuth,
   type DaylightLampsMode,
+  type FogOptions,
 } from './constants';
 import type {MoodPreset, MoodPresetInput} from './daylight';
 import {parseExtraVec3} from './extra-model';
@@ -239,12 +245,19 @@ const HOST_THREE = {
   BufferAttribute: _T_BufferAttribute,
   PlaneGeometry: _T_PlaneGeometry,
   SphereGeometry: _T_SphereGeometry,
+  MeshBasicMaterial: _T_MeshBasicMaterial,
   MeshStandardMaterial: _T_MeshStandardMaterial,
   Mesh: _T_Mesh,
   InstancedMesh: _T_InstancedMesh,
   SkinnedMesh: _T_SkinnedMesh,
   CanvasTexture: _T_CanvasTexture,
+  DataTexture: _T_DataTexture,
   FramebufferTexture: _T_FramebufferTexture,
+  EquirectangularReflectionMapping: _T_EquirectangularReflectionMapping,
+  RepeatWrapping: _T_RepeatWrapping,
+  RGBAFormat: _T_RGBAFormat,
+  Fog: _T_Fog,
+  FogExp2: _T_FogExp2,
   DoubleSide: _T_DoubleSide,
   FrontSide: _T_FrontSide,
   BackSide: _T_BackSide,
@@ -1066,6 +1079,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private timeOfDayRaw: string | number | null = null;
   private sunAzimuth = 145;
   private daylightLamps: DaylightLampsMode = 'auto';
+  private skyCfg: Record<string, unknown> = {};
   private activeMoodRaw: string | number | MoodPresetInput | null = null;
   private activeMoodExposure: number | null = null;
   private dlEnvScale: number | null = null;
@@ -1365,6 +1379,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.timeOfDayRaw = opts.timeOfDay ?? null;
     this.sunAzimuth = parseSunAzimuth(opts.sunAzimuth, 145);
     this.daylightLamps = parseDaylightLampsMode(opts.daylightLamps);
+    this.skyCfg = opts as unknown as Record<string, unknown>;
     if (opts.mood !== undefined && opts.mood !== null) {
       this.activeMoodRaw = opts.mood as string | number | MoodPresetInput;
     }
@@ -3571,10 +3586,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera.lookAt(c[0], c[1], c[2]);
     this.camera.fov = this.computeEffectiveFovDeg();
     this.camera.near = this.computeNearPlane(eyeX, eyeY, eyeZ);
-    this.camera.far =
-      this.backdropMeshes.length > 0
-        ? Math.max(1000, this.bounds.radius * 100)
-        : Math.max(1000, this.bounds.radius * 100);
+    const fg = this.scene?.fog as {isFog?: boolean; far?: number} | null | undefined;
+    this.camera.far = Math.max(
+      1000,
+      this.bounds.radius * 100,
+      fg?.isFog && fg.far ? fg.far * 1.25 : 0,
+    );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
     if (this.cameraProjection === 'orthographic') {
@@ -6700,6 +6717,7 @@ export class ThreeJsView implements WebSceneRenderer {
       setSa: (val: number) => { this.sunAzimuth = val; },
       dl: () => this.daylightLamps,
       setDl: (val: DaylightLampsMode) => { this.daylightLamps = val; },
+      sc: () => this.skyCfg,
       am: () => this.activeMoodRaw,
       setAm: (val: string | number | MoodPresetInput | null) => { this.activeMoodRaw = val; },
       es: () => this.dlEnvScale,
@@ -6898,6 +6916,22 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.daylightLamps;
   }
 
+  public setSkyConfig(patch: Record<string, unknown>): void {
+    this.skyCfg = {...this.skyCfg, ...patch};
+    this.applyDaylight();
+    this.requestRender();
+  }
+
+  public setFog(value: FogOptions | Record<string, unknown> | string | null): void {
+    this.skyCfg = {...this.skyCfg, fog: value === null || value === '' ? undefined : value};
+    this.ensureLightingRuntimeSynced(true)?.setFog?.(this, value, HOST_THREE);
+    this.requestRender();
+  }
+
+  public getFog(): FogOptions | null {
+    return this.ensureLightingRuntimeSynced()?.getFog?.(this) ?? null;
+  }
+
   private collectSceneLights(root: THREE.Object3D): void {
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
@@ -6922,7 +6956,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyDaylight(): void {
     this.planarMirrors?.invalidate();
     const host = this.ensureLightingRuntimeSynced(true);
-    if (host && this.timeOfDay !== null) {
+    if (host && (this.timeOfDay !== null || host.wantsDaylight?.(this))) {
       host.applyDaylight(this, HOST_THREE);
       return;
     }

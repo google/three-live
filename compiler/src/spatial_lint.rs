@@ -1621,6 +1621,9 @@ pub fn build_validation_report(
         &mut diagnostics,
     );
 
+    // TL311: Geographic `extras.xr.solar` contradicting an authored directional sun light (> 45°)
+    lint_solar_direction_mismatch(scene, &mut diagnostics);
+
     // TL307: Ground Plane Alignment (y = 0.0)
     if scene_aabb.is_valid() {
         let min_y = scene_aabb.min[1];
@@ -3180,5 +3183,65 @@ fn lint_walkable_step_continuity(
                 name_a, name_b
             )),
         });
+    }
+}
+
+/// Emits `TL311` (info) when `extras.xr.solar` disagrees with an authored directional sun light
+/// direction by more than 45 degrees.
+fn lint_solar_direction_mismatch(scene: &SceneGraph, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(ref solar) = scene.solar else {
+        return;
+    };
+    let hour = solar.time_of_day.unwrap_or(12.0);
+    let pos = crate::daylight::compute_solar_position(solar, hour);
+    let sd = pos.unit_dir;
+    for light in &scene.lights {
+        if light.light_type != "directional" || light.intensity <= 0.0 {
+            continue;
+        }
+        let node_name = light
+            .node_index
+            .and_then(|ni| scene.nodes.get(ni))
+            .map(|n| n.name.clone())
+            .filter(|s| !s.is_empty());
+        let is_non_sun = light
+            .node_index
+            .and_then(|ni| scene.nodes.get(ni))
+            .and_then(|n| n.xr_traits.as_ref().or(n.xr_normalized.as_ref()))
+            .and_then(crate::daylight::parse_lighting_from_xr)
+            .is_some_and(|t| t.role != "sun");
+        if is_non_sun {
+            continue;
+        }
+        let raw_dir = light.direction.unwrap_or(light.position);
+        let len = ((raw_dir[0] as f64).powi(2)
+            + (raw_dir[1] as f64).powi(2)
+            + (raw_dir[2] as f64).powi(2))
+        .sqrt();
+        if len < 1e-6 {
+            continue;
+        }
+        let dot = ((raw_dir[0] as f64) * sd[0]
+            + (raw_dir[1] as f64) * sd[1]
+            + (raw_dir[2] as f64) * sd[2])
+            / len;
+        let angle_deg = dot.clamp(-1.0, 1.0).acos().to_degrees();
+        if angle_deg > 45.0 {
+            diagnostics.push(Diagnostic {
+                code: "TL311".to_string(),
+                severity: "info".to_string(),
+                message: format!(
+                    "Authored directional sun light diverges by {:.1}° from extras.xr.solar (elev {:.1}°, az {:.1}°).",
+                    angle_deg, pos.elevation_deg, pos.azimuth_deg
+                ),
+                node: node_name,
+                line: None,
+                column: None,
+                hint: Some(
+                    "Align the DirectionalLight position with computeSolarPosition(...) or drive lighting via time-of-day/solar attributes."
+                        .to_string(),
+                ),
+            });
+        }
     }
 }

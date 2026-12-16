@@ -16,6 +16,11 @@
 //!
 //! Provides hardware-accelerated CRC-32, rapid USDA floating-point formatting,
 //! and 64-byte payload-aligned uncompressed ZIP archiving for Apple RealityKit.
+//!
+//! Note on scene environment metadata: USD lacks a native universal distance-fog
+//! prim, so `three-live/src/three-convert.ts` preserves `extras.xr.{fog,sky,solar}`
+//! (alongside `bloom`) in the root prim's `customData = { dictionary xr = { ... } }`
+//! metadata during USDA generation.
 
 use crate::constants::active_limits;
 #[cfg(feature = "boa")]

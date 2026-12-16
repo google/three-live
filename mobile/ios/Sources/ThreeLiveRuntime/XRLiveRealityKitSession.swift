@@ -245,6 +245,9 @@
       self.root = root
       self.textureAnisotropy = session.textureAnisotropy
       self.daylightController.setSceneMoods(session.sceneMoods)
+      self.daylightController.setSkyOptions(session.sceneSky)
+      self.daylightController.setSolarOptions(session.sceneSolar)
+      self.daylightController.setFogOptions(session.fog)
       session.delegate = collector
       bindEntities()
       applyMaterialEnvBalance(daylightAmbientIntensity: nil)

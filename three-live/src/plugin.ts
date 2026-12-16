@@ -699,6 +699,12 @@ export interface LightingRuntimeHost {
   // tslint:disable-next-line:no-any
   setDaylightLamps(viewer: any, mode: any, three: Record<string, any>): void;
   // tslint:disable-next-line:no-any
+  wantsDaylight?(viewer: any): boolean;
+  // tslint:disable-next-line:no-any
+  setFog?(viewer: any, value: unknown, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  getFog?(viewer: any): any | null;
+  // tslint:disable-next-line:no-any
   applyDaylight(viewer: any, three: Record<string, any>): void;
   // tslint:disable-next-line:no-any
   deactivateDaylight(viewer: any): boolean;
