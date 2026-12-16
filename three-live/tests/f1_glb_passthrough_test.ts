@@ -334,11 +334,16 @@ async function run(): Promise<void> {
 
   // 4. `three-author.ts` ENABLE_SERVER_EXTRACT (`__three_live_extract_scene_raw__`) raw_uvs1 remap
   //    on seam-split `uvSpace: 'world-metric'` welded cube (both single-group and multi-group!).
-  const thisDir = typeof import.meta.url === 'string'
-    ? path.dirname(fileURLToPath(import.meta.url))
-    : process.cwd();
+  const thisDir = typeof __dirname === 'string' && __dirname.length > 0
+    ? __dirname
+    : (typeof import.meta.url === 'string' && import.meta.url.startsWith('file:')
+      ? path.dirname(fileURLToPath(import.meta.url))
+      : process.cwd());
   const bundleCandidates = [
+    path.resolve(thisDir, '../three-live-compiler-bundle.min.js'),
     path.resolve(thisDir, '../dist/three-live-compiler-bundle.min.js'),
+    path.resolve(thisDir, '../../dist/three-live-compiler-bundle.min.js'),
+    path.resolve(thisDir, '../../../dist/three-live-compiler-bundle.min.js'),
     path.resolve(process.cwd(), 'three-live/dist/three-live-compiler-bundle.min.js'),
     path.resolve(process.cwd(), 'dist/three-live-compiler-bundle.min.js'),
   ];
