@@ -116,20 +116,14 @@ pub struct TextureCompressStats {
 }
 
 /// Re-encodes embedded PNG/JPEG images in a GLB according to `opts`.
-/// Works cleanly on both compiled scenes and imported `.glb` files (F1 pass-through).
+/// Works cleanly on both compiled scenes and imported `.glb` files (F1 pass-through), including
+/// `EXT_meshopt_compression` GLBs with fallback buffers.
 pub fn reencode_glb_textures(
     glb: &[u8],
     opts: TextureCompressOptions,
 ) -> Result<(Vec<u8>, TextureCompressStats), String> {
     if opts.format == TextureFormat::Png {
-        let out = crate::glb_compress::recompress_glb_png_uris(glb.to_vec());
-        let stats = TextureCompressStats {
-            converted: 0,
-            kept_png: 0,
-            bytes_before: glb.len(),
-            bytes_after: out.len(),
-        };
-        return Ok((out, stats));
+        return Ok(optimize_glb_pngs_with_stats(glb));
     }
     let quality = opts.quality.clamp(1, 100);
     reencode_glb_textures_with(
@@ -139,6 +133,72 @@ pub fn reencode_glb_textures(
             encode_texture_default(w, h, rgba, png_bytes, role, fmt, q)
         },
     )
+}
+
+fn optimize_glb_pngs_with_stats(glb: &[u8]) -> (Vec<u8>, TextureCompressStats) {
+    match crate::glb_compress::repack_glb_png_images_with_stats(glb, 9) {
+        Some((out, converted, kept_png, bytes_before, bytes_after)) => {
+            (out, TextureCompressStats { converted, kept_png, bytes_before, bytes_after })
+        }
+        None => {
+            let mut kept_png = 0usize;
+            let mut img_bytes = 0usize;
+            if let Ok((gltf, _)) = parse_glb(glb) {
+                let views = gltf.get("bufferViews").and_then(Value::as_array);
+                let mut seen_bvs: HashSet<usize> = HashSet::new();
+                if let Some(images) = gltf.get("images").and_then(Value::as_array) {
+                    for img in images {
+                        if let Some(uri) = img.get("uri").and_then(Value::as_str) {
+                            if let Some((mime, _)) = parse_data_uri(uri) {
+                                if matches!(
+                                    mime.as_str(),
+                                    "image/png"
+                                        | "image/jpeg"
+                                        | "image/jpg"
+                                        | "image/webp"
+                                        | "image/ktx2"
+                                ) {
+                                    kept_png += 1;
+                                    img_bytes = img_bytes.saturating_add(uri.len());
+                                }
+                            }
+                        } else if img
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .is_some_and(|m| m.eq_ignore_ascii_case("image/png"))
+                        {
+                            if let Some(bvi) = img
+                                .get("bufferView")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| usize::try_from(n).ok())
+                            {
+                                if let Some(len) = views
+                                    .and_then(|vs| vs.get(bvi))
+                                    .and_then(|v| v.get("byteLength"))
+                                    .and_then(Value::as_u64)
+                                    .and_then(|n| usize::try_from(n).ok())
+                                {
+                                    kept_png += 1;
+                                    if seen_bvs.insert(bvi) {
+                                        img_bytes = img_bytes.saturating_add(len);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (
+                glb.to_vec(),
+                TextureCompressStats {
+                    converted: 0,
+                    kept_png,
+                    bytes_before: img_bytes,
+                    bytes_after: img_bytes,
+                },
+            )
+        }
+    }
 }
 
 /// Classifies every image index in `gltf` into `Color`, `Normal`, or `Data` by walking all
@@ -325,7 +385,8 @@ fn parse_data_uri(uri: &str) -> Option<(String, &str)> {
     let (meta, b64) = uri[5..].split_once(',')?;
     let mut parts = meta.split(';');
     let mime = parts.next()?.trim();
-    if !parts.any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+    // Per RFC 2397, `;base64` must be the final parameter immediately before `,`.
+    if !parts.next_back().is_some_and(|p| p.trim().eq_ignore_ascii_case("base64")) {
         return None;
     }
     Some((mime.to_ascii_lowercase(), b64))
@@ -440,13 +501,10 @@ where
         u8,
     ) -> Result<Option<Vec<u8>>, String>,
 {
-    let mut stats = TextureCompressStats::default();
     if opts.format == TextureFormat::Png {
-        let out = crate::glb_compress::recompress_glb_png_uris(glb.to_vec());
-        stats.bytes_before = glb.len();
-        stats.bytes_after = out.len();
-        return Ok((out, stats));
+        return Ok(optimize_glb_pngs_with_stats(glb));
     }
+    let mut stats = TextureCompressStats::default();
     let quality = opts.quality.clamp(1, 100);
     let (mut gltf, bin) = parse_glb(glb)?;
     let Some(images) = gltf.get("images").and_then(Value::as_array).cloned() else {
@@ -560,14 +618,12 @@ where
         .get("buffers")
         .and_then(Value::as_array)
         .and_then(|a| a.first())
-        .and_then(|b| b.get("extensions"))
-        .is_some_and(|e| {
-            e.get("EXT_meshopt_compression")
-                .or_else(|| e.get("KHR_meshopt_compression"))
-                .and_then(|m| m.get("fallback"))
-                .and_then(Value::as_bool)
-                == Some(true)
-        });
+        .is_some_and(crate::glb_compress::is_meshopt_fallback_buffer);
+    if buf0_is_fallback {
+        // Buffer 0 is a virtual meshopt fallback buffer with no BIN payload; never repack or
+        // append image bytes into it.
+        return Ok((glb.to_vec(), stats));
+    }
     let mut buf0_slices: Vec<(Buf0SliceKind, usize, usize, usize)> = Vec::new();
     let mut can_compact = true;
     for (i, bv) in views.iter().enumerate() {
@@ -612,7 +668,7 @@ where
         }
         // Check raw bufferView slice independently of meshopt extension so a view with both
         // `buffer: 0` fallback bytes and meshopt metadata never drops its raw slice.
-        if !buf0_is_fallback && bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) == 0 {
+        if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) == 0 {
             let Some(off) =
                 bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0).try_into().ok()
             else {

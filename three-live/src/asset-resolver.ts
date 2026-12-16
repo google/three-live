@@ -216,9 +216,11 @@ const TEX_INFO_KEYS = new Set([
   'texCoord',
   'scale',
   'strength',
+  'intensity',
   'extensions',
   'extras',
 ]);
+const EXPLICIT_TEX_INFO_KEYS = new Set(['MOZ_lightmap', 'EXT_lightmap']);
 const MERGED_ROOT_EXTENSIONS = new Set([
   'KHR_materials_variants',
   'KHR_lights_punctual',
@@ -1394,18 +1396,46 @@ function countGlbTriangles(model: GLBData): number {
 }
 
 // tslint:disable-next-line:no-any
-function validateMaterialTextureIndices(val: any, nTex: number, depth = 0): boolean {
+function ownObj(obj: any, key: string): Record<string, any> | null {
+  return isPlainObj(obj) && hasOwn(obj, key) && isPlainObj(obj[key]) ? obj[key] : null;
+}
+
+// tslint:disable-next-line:no-any
+function visitExtrasLightmapMoods(extras: any, fn: (entry: Record<string, any>) => boolean): boolean {
+  if (!extras || typeof extras !== 'object' || Array.isArray(extras)) return true;
+  const maps = [
+    ownObj(extras, 'lightMapMoods'),
+    ownObj(ownObj(extras, 'xr'), 'lightMapMoods'),
+    ownObj(ownObj(extras, 'threeLive'), 'lightMapMoods'),
+  ];
+  for (const mm of maps) {
+    if (!mm) continue;
+    for (const mk of Object.keys(mm)) {
+      if (FORBIDDEN_KEYS.has(mk)) continue;
+      const e = ownObj(mm, mk);
+      if (e && !fn(e)) return false;
+    }
+  }
+  return true;
+}
+
+// tslint:disable-next-line:no-any
+function validateMaterialTextureIndices(val: any, nTex: number, depth = 0, forceTexInfo = false): boolean {
   if (!val || typeof val !== 'object') return true;
   if (depth > MAX_GRAPH_DEPTH) return false;
   if (Array.isArray(val)) {
     return val.every((item) => validateMaterialTextureIndices(item, nTex, depth + 1));
   }
   const keys = Object.keys(val);
-  if (hasOwn(val, 'index') && keys.every((k) => TEX_INFO_KEYS.has(k))) {
+  if (hasOwn(val, 'index') && (forceTexInfo || keys.every((k) => TEX_INFO_KEYS.has(k)))) {
     if (!isNonNegInt(val.index) || val.index >= nTex) return false;
   }
   for (const k of keys) {
-    if (k !== 'extras' && !validateMaterialTextureIndices(val[k], nTex, depth + 1)) {
+    if (k === 'extras') {
+      if (!visitExtrasLightmapMoods(val[k], (e) => !hasOwn(e, 'index') || (isNonNegInt(e.index) && e.index < nTex))) {
+        return false;
+      }
+    } else if (!validateMaterialTextureIndices(val[k], nTex, depth + 1, EXPLICIT_TEX_INFO_KEYS.has(k))) {
       return false;
     }
   }
@@ -1700,7 +1730,7 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
 
 // tslint:disable-next-line:no-any
 function shiftIndex(obj: Record<string, any> | undefined, key: string, base: number): void {
-  if (!obj || base === 0) return;
+  if (!obj || base === 0 || !hasOwn(obj, key)) return;
   const v = obj[key];
   if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
     obj[key] = v + base;
@@ -1708,7 +1738,7 @@ function shiftIndex(obj: Record<string, any> | undefined, key: string, base: num
 }
 
 // tslint:disable-next-line:no-any
-function shiftMaterialTextures(val: any, texBase: number, depth = 0): void {
+function shiftMaterialTextures(val: any, texBase: number, depth = 0, forceTexInfo = false): void {
   if (!val || typeof val !== 'object' || texBase === 0 || depth > MAX_GRAPH_DEPTH) return;
   if (Array.isArray(val)) {
     for (let i = 0; i < val.length; i++) shiftMaterialTextures(val[i], texBase, depth + 1);
@@ -1716,16 +1746,24 @@ function shiftMaterialTextures(val: any, texBase: number, depth = 0): void {
   }
   const keys = Object.keys(val);
   if (
+    hasOwn(val, 'index') &&
     typeof val.index === 'number' &&
     Number.isInteger(val.index) &&
     val.index >= 0 &&
-    keys.every((k) => TEX_INFO_KEYS.has(k))
+    (forceTexInfo || keys.every((k) => TEX_INFO_KEYS.has(k)))
   ) {
     val.index += texBase;
   }
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    if (k !== 'extras') shiftMaterialTextures(val[k], texBase, depth + 1);
+    if (k === 'extras') {
+      visitExtrasLightmapMoods(val[k], (e) => {
+        shiftIndex(e, 'index', texBase);
+        return true;
+      });
+    } else {
+      shiftMaterialTextures(val[k], texBase, depth + 1, EXPLICIT_TEX_INFO_KEYS.has(k));
+    }
   }
 }
 
@@ -2109,6 +2147,14 @@ function mergeAssetResources(
           set.add(name);
           dst.push(name);
         }
+      }
+    }
+  }
+  if (Array.isArray(assetGltf.materials)) {
+    for (const lmExt of EXPLICIT_TEX_INFO_KEYS) {
+      if (assetGltf.materials.some((m: Record<string, any>) => ownObj(ownObj(m, 'extensions'), lmExt) !== null)) {
+        const dst = ensureArray(baseGltf, 'extensionsUsed');
+        if (!dst.includes(lmExt)) dst.push(lmExt);
       }
     }
   }

@@ -23,8 +23,8 @@
 
 use crate::glb_compress::{
     assemble_glb, collect_extension_accessors, collect_extra_buffer_views, decompress_meshopt_glb,
-    has_meshopt_buffer_views, parse_glb_chunks, push_aligned, read_accessor_f32, read_accessor_u32,
-    remap_extra_buffer_views, remove_extension,
+    has_meshopt_buffer_views, is_meshopt_fallback_buffer, parse_glb_chunks, push_aligned,
+    read_accessor_f32, read_accessor_u32, remap_extra_buffer_views, remove_extension,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -1810,16 +1810,6 @@ fn value_contains_any_key(val: &Value, keys: &[&str]) -> bool {
     }
 }
 
-fn buffer_is_meshopt_fallback(buf: &Value) -> bool {
-    buf.get("extensions").and_then(Value::as_object).is_some_and(|e| {
-        e.get("EXT_meshopt_compression")
-            .or_else(|| e.get("KHR_meshopt_compression"))
-            .and_then(|m| m.get("fallback"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    })
-}
-
 fn any_mesh_uses_quantization(meshes: &[Value], accs: &[Value]) -> bool {
     let check_attr = |sem: &str, ai: usize| -> bool {
         let Some(acc) = accs.get(ai) else {
@@ -1892,15 +1882,14 @@ pub fn batch_static_glb(
         let Some(buffers) = g.get("buffers").and_then(Value::as_array) else {
             return Ok((glb.to_vec(), BatchStaticStats::default()));
         };
-        if buffers.is_empty() || buffers[0].get("uri").is_some() {
+        if buffers.is_empty()
+            || buffers[0].get("uri").is_some()
+            || is_meshopt_fallback_buffer(&buffers[0])
+        {
             return Ok((glb.to_vec(), BatchStaticStats::default()));
         }
         if has_meshopt_buffer_views(&g) {
-            let valid_mopt_bufs = buffers.len() == 1
-                || (buffers.len() == 2
-                    && buffers[1].get("uri").is_none()
-                    && buffer_is_meshopt_fallback(&buffers[1]));
-            if !valid_mopt_bufs {
+            if !buffers.iter().skip(1).all(is_meshopt_fallback_buffer) {
                 return Ok((glb.to_vec(), BatchStaticStats::default()));
             }
             let decoded = decompress_meshopt_glb(glb)?;
@@ -1916,7 +1905,7 @@ pub fn batch_static_glb(
         .get("buffers")
         .and_then(Value::as_array)
         .and_then(|a| a.first())
-        .is_some_and(buffer_is_meshopt_fallback);
+        .is_some_and(is_meshopt_fallback_buffer);
 
     let nodes = gltf.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
     let meshes = gltf.get("meshes").and_then(Value::as_array).cloned().unwrap_or_default();

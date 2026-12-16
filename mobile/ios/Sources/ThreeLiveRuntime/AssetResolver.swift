@@ -390,8 +390,9 @@ public enum AssetResolver {
     "KHR_lights_punctual",
   ]
   private static let texInfoAllowedKeys: Set<String> = [
-    "index", "texCoord", "scale", "strength", "extensions", "extras",
+    "index", "texCoord", "scale", "strength", "intensity", "extensions", "extras",
   ]
+  private static let explicitTexInfoKeys: Set<String> = ["MOZ_lightmap", "EXT_lightmap"]
   private static let safeImageDataUriPrefixes: [String] = [
     "data:image/png;base64,",
     "data:image/jpeg;base64,",
@@ -1430,14 +1431,48 @@ public enum AssetResolver {
     return extFb || khrFb
   }
 
-  private static func validateMaterialTextureIndices(_ value: Any, nTex: Int, depth: Int) -> Bool {
+  private static func validateExtrasLightmapMoods(_ extras: Any, nTex: Int) -> Bool {
+    guard let dict = XRJSON.object(extras) else { return true }
+    func checkMoodMap(_ raw: Any?) -> Bool {
+      guard let moods = XRJSON.object(raw) else { return true }
+      for (k, v) in moods where !forbiddenKeys.contains(k) {
+        if let entry = XRJSON.object(v), entry["index"] != nil {
+          guard let idx = intValue(entry["index"]), idx < nTex else { return false }
+        }
+      }
+      return true
+    }
+    if !checkMoodMap(dict["lightMapMoods"]) { return false }
+    for ns in ["xr", "threeLive"] {
+      if !checkMoodMap(XRJSON.object(dict[ns])?["lightMapMoods"]) { return false }
+    }
+    return true
+  }
+
+  private static func validateMaterialTextureIndices(
+    _ value: Any,
+    nTex: Int,
+    depth: Int,
+    forceTexInfo: Bool = false
+  ) -> Bool {
     if depth > maxGraphDepth { return false }
     if let dict = XRJSON.object(value) {
-      if dict["index"] != nil && dict.keys.allSatisfy({ texInfoAllowedKeys.contains($0) }) {
+      if dict["index"] != nil
+        && (forceTexInfo || dict.keys.allSatisfy({ texInfoAllowedKeys.contains($0) }))
+      {
         guard let idx = intValue(dict["index"]), idx < nTex else { return false }
       }
-      for (k, v) in dict where k != "extras" {
-        if !validateMaterialTextureIndices(v, nTex: nTex, depth: depth + 1) { return false }
+      for (k, v) in dict {
+        if k == "extras" {
+          if !validateExtrasLightmapMoods(v, nTex: nTex) { return false }
+        } else if !validateMaterialTextureIndices(
+          v,
+          nTex: nTex,
+          depth: depth + 1,
+          forceTexInfo: explicitTexInfoKeys.contains(k)
+        ) {
+          return false
+        }
       }
       return true
     }
@@ -1887,16 +1922,55 @@ public enum AssetResolver {
     dict[key] = v + offset
   }
 
-  private static func shiftMaterialTextures(_ value: Any, texBase: Int, depth: Int = 0) -> Any {
+  private static func shiftExtrasLightmapMoods(_ extras: Any, texBase: Int) -> Any {
+    guard var dict = XRJSON.object(extras) else { return extras }
+    func shiftMoodMap(_ raw: Any) -> Any {
+      guard var moods = XRJSON.object(raw) else { return raw }
+      for (k, v) in moods where !forbiddenKeys.contains(k) {
+        if var entry = XRJSON.object(v) {
+          shiftIntField(&entry, "index", by: texBase)
+          moods[k] = entry
+        }
+      }
+      return moods
+    }
+    if let lm = dict["lightMapMoods"] {
+      dict["lightMapMoods"] = shiftMoodMap(lm)
+    }
+    for ns in ["xr", "threeLive"] {
+      if var sub = XRJSON.object(dict[ns]), let lm = sub["lightMapMoods"] {
+        sub["lightMapMoods"] = shiftMoodMap(lm)
+        dict[ns] = sub
+      }
+    }
+    return dict
+  }
+
+  private static func shiftMaterialTextures(
+    _ value: Any,
+    texBase: Int,
+    depth: Int = 0,
+    forceTexInfo: Bool = false
+  ) -> Any {
     if texBase == 0 || depth > maxGraphDepth { return value }
     if var dict = XRJSON.object(value) {
       let isTexInfo =
-        intValue(dict["index"]) != nil && dict.keys.allSatisfy { texInfoAllowedKeys.contains($0) }
+        intValue(dict["index"]) != nil
+        && (forceTexInfo || dict.keys.allSatisfy { texInfoAllowedKeys.contains($0) })
       if isTexInfo {
         shiftIntField(&dict, "index", by: texBase)
       }
-      for (k, v) in dict where k != "extras" {
-        dict[k] = shiftMaterialTextures(v, texBase: texBase, depth: depth + 1)
+      for (k, v) in dict {
+        if k == "extras" {
+          dict[k] = shiftExtrasLightmapMoods(v, texBase: texBase)
+        } else {
+          dict[k] = shiftMaterialTextures(
+            v,
+            texBase: texBase,
+            depth: depth + 1,
+            forceTexInfo: explicitTexInfoKeys.contains(k)
+          )
+        }
       }
       return dict
     }
@@ -2318,6 +2392,16 @@ public enum AssetResolver {
           }
         }
         baseGltf[extKey] = dst
+      }
+    }
+    for lmExt in ["MOZ_lightmap", "EXT_lightmap"] {
+      if assetMats.contains(where: { XRJSON.object(XRJSON.object($0["extensions"])?[lmExt]) != nil })
+      {
+        var dst = XRJSON.array(baseGltf["extensionsUsed"]) ?? []
+        if !dst.contains(where: { XRJSON.string($0) == lmExt }) {
+          dst.append(lmExt)
+          baseGltf["extensionsUsed"] = dst
+        }
       }
     }
 

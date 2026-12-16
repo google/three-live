@@ -269,7 +269,9 @@ object AssetResolver {
   private val FORBIDDEN_KEYS = setOf("__proto__", "constructor", "prototype")
   private val MERGED_ROOT_EXTENSIONS = setOf("KHR_materials_variants", "KHR_lights_punctual")
   private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9._/-]{1,128}$")
-  private val TEX_INFO_KEYS = setOf("index", "texCoord", "scale", "strength", "extensions", "extras")
+  private val TEX_INFO_KEYS =
+    setOf("index", "texCoord", "scale", "strength", "intensity", "extensions", "extras")
+  private val EXPLICIT_TEX_INFO_KEYS = setOf("MOZ_lightmap", "EXT_lightmap")
   private val SAFE_IMAGE_DATA_URI_PREFIXES =
     listOf(
       "data:image/png;base64,",
@@ -1249,16 +1251,46 @@ object AssetResolver {
     return extFb || khrFb
   }
 
-  private fun validateMaterialTextureIndices(value: Any?, nTex: Int, depth: Int): Boolean {
+  private fun validateExtrasLightmapMoods(extras: Any?, nTex: Int): Boolean {
+    val map = MiniJson.asMap(extras) ?: return true
+    fun checkMoodMap(raw: Any?): Boolean {
+      val moods = MiniJson.asMap(raw) ?: return true
+      for ((k, v) in moods) {
+        if (k in FORBIDDEN_KEYS) continue
+        val entry = MiniJson.asMap(v) ?: continue
+        if (entry.containsKey("index")) {
+          val idx = intVal(entry["index"]) ?: return false
+          if (idx >= nTex) return false
+        }
+      }
+      return true
+    }
+    if (!checkMoodMap(map["lightMapMoods"])) return false
+    for (ns in listOf("xr", "threeLive")) {
+      if (!checkMoodMap(MiniJson.asMap(map[ns])?.get("lightMapMoods"))) return false
+    }
+    return true
+  }
+
+  private fun validateMaterialTextureIndices(
+    value: Any?,
+    nTex: Int,
+    depth: Int,
+    forceTexInfo: Boolean = false,
+  ): Boolean {
     if (depth > MAX_GRAPH_DEPTH) return false
     val map = MiniJson.asMap(value)
     if (map != null) {
-      if (map.containsKey("index") && map.keys.all { it in TEX_INFO_KEYS }) {
+      if (map.containsKey("index") && (forceTexInfo || map.keys.all { it in TEX_INFO_KEYS })) {
         val idx = intVal(map["index"]) ?: return false
         if (idx >= nTex) return false
       }
       for ((k, v) in map) {
-        if (k != "extras" && !validateMaterialTextureIndices(v, nTex, depth + 1)) return false
+        if (k == "extras") {
+          if (!validateExtrasLightmapMoods(v, nTex)) return false
+        } else if (!validateMaterialTextureIndices(v, nTex, depth + 1, k in EXPLICIT_TEX_INFO_KEYS)) {
+          return false
+        }
       }
       return true
     }
@@ -1681,14 +1713,40 @@ object AssetResolver {
     map[key] = v + offset
   }
 
-  private fun shiftMaterialTextures(value: Any?, texBase: Int, depth: Int = 0) {
+  private fun shiftExtrasLightmapMoods(extras: Any?, texBase: Int) {
+    val map = asMutableMap(extras) ?: return
+    fun shiftMoodMap(raw: Any?) {
+      val moods = asMutableMap(raw) ?: return
+      for ((k, v) in moods) {
+        if (k in FORBIDDEN_KEYS) continue
+        val entry = asMutableMap(v) ?: continue
+        shiftIntField(entry, "index", texBase)
+      }
+    }
+    shiftMoodMap(map["lightMapMoods"])
+    for (ns in listOf("xr", "threeLive")) {
+      shiftMoodMap(asMutableMap(map[ns])?.get("lightMapMoods"))
+    }
+  }
+
+  private fun shiftMaterialTextures(
+    value: Any?,
+    texBase: Int,
+    depth: Int = 0,
+    forceTexInfo: Boolean = false,
+  ) {
     if (texBase == 0 || depth > MAX_GRAPH_DEPTH) return
     val map = asMutableMap(value)
     if (map != null) {
-      val isTexInfo = intVal(map["index"]) != null && map.keys.all { it in TEX_INFO_KEYS }
+      val isTexInfo =
+        intVal(map["index"]) != null && (forceTexInfo || map.keys.all { it in TEX_INFO_KEYS })
       if (isTexInfo) shiftIntField(map, "index", texBase)
       for ((k, v) in map) {
-        if (k != "extras") shiftMaterialTextures(v, texBase, depth + 1)
+        if (k == "extras") {
+          shiftExtrasLightmapMoods(v, texBase)
+        } else {
+          shiftMaterialTextures(v, texBase, depth + 1, k in EXPLICIT_TEX_INFO_KEYS)
+        }
       }
       return
     }
@@ -2041,6 +2099,16 @@ object AssetResolver {
         for (item in assetExts) {
           if (item is String && existing.add(item)) dst.add(item)
         }
+      }
+    }
+    for (lmExt in listOf("MOZ_lightmap", "EXT_lightmap")) {
+      val hasLmExt =
+        assetMats?.any {
+          asMutableMap(asMutableMap(asMutableMap(it)?.get("extensions"))?.get(lmExt)) != null
+        } == true
+      if (hasLmExt) {
+        val dst = ensureMutableList(baseGltf, "extensionsUsed")
+        if (!dst.contains(lmExt)) dst.add(lmExt)
       }
     }
 
