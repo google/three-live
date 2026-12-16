@@ -3191,6 +3191,77 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     )
   }
 
+  func testSelectActiveLocalLightsForwardConeAndTightSpotlightBounds() {
+    let planes: [SIMD4<Double>] = [
+      SIMD4(0.8660254037844386, 0, -0.5, 0),
+      SIMD4(-0.8660254037844386, 0, -0.5, 0),
+      SIMD4(0, 0.8660254037844386, -0.5, 0),
+      SIMD4(0, -0.8660254037844386, -0.5, 0),
+      SIMD4(0, 0, -1, -0.5),
+      SIMD4(0, 0, 1, 40),
+    ]
+    let fwd = SIMD3<Double>(0, 0, -1)
+
+    // Dusk repro: distant behind-camera exterior flood (I=5, d=5m, r=8m, dot=-0.8)
+    // vs nearby in-view handrail accent (I=0.3, d=1.5m, r=2m, dot=+0.9).
+    let duskRepro = [
+      XRLocalShadowLightCandidate(id: 1, position: SIMD3(3, 0, 4), intensity: 5.0, range: 8.0),
+      XRLocalShadowLightCandidate(id: 2, position: SIMD3(0.654, 0, -1.35), intensity: 0.3, range: 2.0),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: duskRepro, cameraPos: SIMD3(0, 0, 0), maxCount: 1, frustumPlanes: planes
+      ),
+      [1]
+    )
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: duskRepro,
+        cameraPos: SIMD3(0, 0, 0),
+        maxCount: 1,
+        frustumPlanes: planes,
+        cameraForward: fwd
+      ),
+      [2]
+    )
+
+    // Tight spotlight cone bounding sphere culls away-facing 25-deg spotlights while keeping
+    // forward-shining spotlight and collapsing pi/2 cleanly to the full sphere.
+    let deg25 = 25.0 * Double.pi / 180.0
+    let spots = [
+      XRLocalShadowLightCandidate(
+        id: 10, position: SIMD3(0, 0, 0.2), intensity: 50, range: 8,
+        direction: SIMD3(0, 0, 1), coneAngleRad: deg25
+      ),
+      XRLocalShadowLightCandidate(
+        id: 11, position: SIMD3(5, 0, -2), intensity: 50, range: 8,
+        direction: SIMD3(1, 0, 0), coneAngleRad: deg25
+      ),
+      XRLocalShadowLightCandidate(
+        id: 12, position: SIMD3(0, 0, 2), intensity: 5, range: 8,
+        direction: SIMD3(0, 0, -1), coneAngleRad: deg25
+      ),
+      XRLocalShadowLightCandidate(
+        id: 13, position: SIMD3(0, 0, 2), intensity: 10, range: 8,
+        direction: SIMD3(0, 0, 1), coneAngleRad: Double.pi * 0.25 + 1e-6
+      ),
+      XRLocalShadowLightCandidate(
+        id: 14, position: SIMD3(0, 0, 2), intensity: 10, range: 8,
+        direction: SIMD3(0, 0, 1), coneAngleRad: Double.pi * 0.5
+      ),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: spots,
+        cameraPos: SIMD3(0, 0, 0),
+        maxCount: 10,
+        frustumPlanes: planes,
+        cameraForward: fwd
+      ),
+      [12, 14]
+    )
+  }
+
   func testAdaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() throws {
     let gltfJSON = #"{"asset":{"version":"2.0"}}"#
     let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))

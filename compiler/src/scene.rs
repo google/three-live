@@ -817,6 +817,8 @@ pub const MAX_ACTIVE_LOCAL_LIGHTS_LIMIT: u32 = 128;
 pub const LOCAL_LIGHT_MIN_INTENSITY: f64 = 1e-3;
 /// Score multiplier keeping currently active local lights sticky across midpoints.
 pub const LOCAL_LIGHT_HYSTERESIS_FACTOR: f64 = 1.25;
+/// Minimum camera-cone view weight applied to lights directly behind the camera.
+pub const LOCAL_LIGHT_REAR_WEIGHT: f64 = 0.15;
 
 /// Parses a `quality` preset string (trimmed, ASCII case-insensitive; unknown -> [`QualityPreset::Auto`]).
 pub fn parse_quality_preset(raw: &str) -> QualityPreset {
@@ -944,13 +946,41 @@ pub fn parse_max_active_local_lights(raw: &str) -> Option<Option<u32>> {
     }
 }
 
-/// Selects up to `max_count` active local punctual lights by inverse-distance intensity
-/// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
-/// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
-/// (`1.25x` default), and deterministic ascending `id` tie-breaking.
-pub fn select_active_local_lights(
-    candidates: &[LocalShadowLightCandidate],
+/// Extended candidate descriptor for [`select_active_local_lights_oriented`] with optional
+/// spotlight cone orientation (`direction`, `cone_angle_rad`) for tight bounding-sphere culling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalLightCandidate {
+    pub id: usize,
+    pub position: [f64; 3],
+    pub intensity: f64,
+    pub range: f64,
+    pub is_currently_active: bool,
+    pub direction: Option<[f64; 3]>,
+    pub cone_angle_rad: Option<f64>,
+}
+
+impl From<&LocalShadowLightCandidate> for LocalLightCandidate {
+    fn from(c: &LocalShadowLightCandidate) -> Self {
+        Self {
+            id: c.id,
+            position: c.position,
+            intensity: c.intensity,
+            range: c.range,
+            is_currently_active: c.is_currently_active,
+            direction: None,
+            cone_angle_rad: None,
+        }
+    }
+}
+
+/// Selects up to `max_count` active local punctual lights by inverse-distance intensity with
+/// `<= 1e-3` intensity culling, optional 6-plane frustum sphere / tight spotlight-cone culling,
+/// optional forward camera-cone alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`),
+/// sticky hysteresis (`1.25x` default), and deterministic ascending `id` tie-breaking.
+pub fn select_active_local_lights_oriented(
+    candidates: &[LocalLightCandidate],
     camera_pos: [f64; 3],
+    camera_forward: Option<[f64; 3]>,
     max_count: usize,
     frustum_planes: Option<&[[f64; 4]; 6]>,
     hysteresis: f64,
@@ -962,6 +992,17 @@ pub fn select_active_local_lights(
     let cx = if camera_pos[0].is_finite() { camera_pos[0] } else { 0.0 };
     let cy = if camera_pos[1].is_finite() { camera_pos[1] } else { 0.0 };
     let cz = if camera_pos[2].is_finite() { camera_pos[2] } else { 0.0 };
+    let fwd_unit = camera_forward.and_then(|[fx, fy, fz]| {
+        if !fx.is_finite() || !fy.is_finite() || !fz.is_finite() {
+            return None;
+        }
+        let fl = (fx * fx + fy * fy + fz * fz).sqrt();
+        if fl.is_finite() && fl > 1e-6 {
+            Some([fx / fl, fy / fl, fz / fl])
+        } else {
+            None
+        }
+    });
 
     let mut scored: Vec<(usize, f64)> = candidates
         .iter()
@@ -974,18 +1015,73 @@ pub fn select_active_local_lights(
                 return None;
             }
             let range = if c.range.is_finite() && c.range > 0.0 { c.range } else { 0.0 };
-            if let (Some(planes), true) = (frustum_planes, range > 0.0) {
+            let (mut sx, mut sy, mut sz, mut rad, mut has_cone) = (px, py, pz, range, false);
+            if range > 0.0 {
+                if let (Some([dx, dy, dz]), Some(angle)) = (c.direction, c.cone_angle_rad) {
+                    if dx.is_finite()
+                        && dy.is_finite()
+                        && dz.is_finite()
+                        && angle.is_finite()
+                        && angle > 0.0
+                        && angle < std::f64::consts::FRAC_PI_2
+                    {
+                        let dl = (dx * dx + dy * dy + dz * dz).sqrt();
+                        if dl.is_finite() && dl > 1e-9 {
+                            let a = angle.max(0.01);
+                            let ca = a.cos();
+                            let h = if a < std::f64::consts::FRAC_PI_4 {
+                                range / (2.0 * ca)
+                            } else {
+                                range * ca
+                            };
+                            rad = if a < std::f64::consts::FRAC_PI_4 { h } else { range * a.sin() };
+                            let inv = h / dl;
+                            sx = px + dx * inv;
+                            sy = py + dy * inv;
+                            sz = pz + dz * inv;
+                            has_cone = true;
+                        }
+                    }
+                }
+            }
+            if let (Some(planes), true) = (frustum_planes, rad > 0.0) {
                 for p in planes {
-                    if p[0] * px + p[1] * py + p[2] * pz + p[3] < -range {
+                    if p[0] * sx + p[1] * sy + p[2] * sz + p[3] < -rad {
                         return None;
                     }
                 }
             }
-            let dx = px - cx;
-            let dy = py - cy;
-            let dz = pz - cz;
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.1);
-            let base = c.intensity / (dist * dist + 1.0);
+            let vx = px - cx;
+            let vy = py - cy;
+            let vz = pz - cz;
+            let raw_dist = (vx * vx + vy * vy + vz * vz).sqrt();
+            let dist = raw_dist.max(0.1);
+            let view_weight = if let Some([fx, fy, fz]) = fwd_unit {
+                let mut f_dot = if raw_dist <= 1e-4 {
+                    1.0
+                } else {
+                    ((fx * vx + fy * vy + fz * vz) / raw_dist).clamp(-1.0, 1.0)
+                };
+                if has_cone {
+                    let svx = sx - cx;
+                    let svy = sy - cy;
+                    let svz = sz - cz;
+                    let sd = (svx * svx + svy * svy + svz * svz).sqrt();
+                    let c_dot = if sd <= 1e-4 {
+                        1.0
+                    } else {
+                        ((fx * svx + fy * svy + fz * svz) / sd).clamp(-1.0, 1.0)
+                    };
+                    if c_dot > f_dot {
+                        f_dot = c_dot;
+                    }
+                }
+                let align = 0.5 + 0.5 * f_dot;
+                LOCAL_LIGHT_REAR_WEIGHT + (1.0 - LOCAL_LIGHT_REAR_WEIGHT) * align * align
+            } else {
+                1.0
+            };
+            let base = (c.intensity / (dist * dist + 1.0)) * view_weight;
             let score = if c.is_currently_active { base * hyst } else { base };
             Some((c.id, score))
         })
@@ -995,6 +1091,29 @@ pub fn select_active_local_lights(
         b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0))
     });
     scored.into_iter().take(max_count).map(|(id, _)| id).collect()
+}
+
+/// Selects up to `max_count` active local punctual lights by inverse-distance intensity
+/// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
+/// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
+/// (`1.25x` default), and deterministic ascending `id` tie-breaking.
+pub fn select_active_local_lights(
+    candidates: &[LocalShadowLightCandidate],
+    camera_pos: [f64; 3],
+    max_count: usize,
+    frustum_planes: Option<&[[f64; 4]; 6]>,
+    hysteresis: f64,
+) -> Vec<usize> {
+    let extended: Vec<LocalLightCandidate> =
+        candidates.iter().map(LocalLightCandidate::from).collect();
+    select_active_local_lights_oriented(
+        &extended,
+        camera_pos,
+        None,
+        max_count,
+        frustum_planes,
+        hysteresis,
+    )
 }
 
 /// Punctual light shadow-map parameters (`extras.shadow`).
@@ -1275,5 +1394,120 @@ mod quality_preset_tests {
             vec![4, 5, 3]
         );
         assert!(select_active_local_lights(&cands, [0.0, 0.0, 0.0], 0, None, 1.25).is_empty());
+    }
+
+    #[test]
+    fn select_active_local_lights_oriented_prefers_forward_and_culls_tight_spot_cone() {
+        let planes: [[f64; 4]; 6] = [
+            [0.866_025_403_784_438_6, 0.0, -0.5, 0.0],
+            [-0.866_025_403_784_438_6, 0.0, -0.5, 0.0],
+            [0.0, 0.866_025_403_784_438_6, -0.5, 0.0],
+            [0.0, -0.866_025_403_784_438_6, -0.5, 0.0],
+            [0.0, 0.0, -1.0, -0.5],
+            [0.0, 0.0, 1.0, 40.0],
+        ];
+        let fwd = Some([0.0, 0.0, -1.0]);
+        let dusk_repro = [
+            LocalLightCandidate {
+                id: 1,
+                position: [3.0, 0.0, 4.0],
+                intensity: 5.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+            LocalLightCandidate {
+                id: 2,
+                position: [0.654, 0.0, -1.35],
+                intensity: 0.3,
+                range: 2.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &dusk_repro,
+                [0.0, 0.0, 0.0],
+                None,
+                1,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &dusk_repro,
+                [0.0, 0.0, 0.0],
+                fwd,
+                1,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![2]
+        );
+
+        let deg25 = 25.0_f64.to_radians();
+        let spots = [
+            LocalLightCandidate {
+                id: 10,
+                position: [0.0, 0.0, 0.2],
+                intensity: 50.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: Some([0.0, 0.0, 1.0]),
+                cone_angle_rad: Some(deg25),
+            },
+            LocalLightCandidate {
+                id: 11,
+                position: [5.0, 0.0, -2.0],
+                intensity: 50.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: Some([1.0, 0.0, 0.0]),
+                cone_angle_rad: Some(deg25),
+            },
+            LocalLightCandidate {
+                id: 12,
+                position: [0.0, 0.0, 2.0],
+                intensity: 5.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: Some([0.0, 0.0, -1.0]),
+                cone_angle_rad: Some(deg25),
+            },
+            LocalLightCandidate {
+                id: 13,
+                position: [0.0, 0.0, 2.0],
+                intensity: 10.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: Some([0.0, 0.0, 1.0]),
+                cone_angle_rad: Some(std::f64::consts::FRAC_PI_4 + 1e-6),
+            },
+            LocalLightCandidate {
+                id: 14,
+                position: [0.0, 0.0, 2.0],
+                intensity: 10.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: Some([0.0, 0.0, 1.0]),
+                cone_angle_rad: Some(std::f64::consts::FRAC_PI_2),
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &spots,
+                [0.0, 0.0, 0.0],
+                fwd,
+                10,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![12, 14]
+        );
     }
 }
