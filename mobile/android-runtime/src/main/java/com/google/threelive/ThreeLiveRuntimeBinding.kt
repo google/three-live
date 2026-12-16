@@ -348,7 +348,10 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
     val done = HashSet<Int>()
     for (root in changed) {
       for (i in scene.subtree(root)) {
-        if (done.add(i)) renderer.setNodeVisible(i, session.isEffectivelyVisible(i))
+        if (done.add(i)) {
+          renderer.setNodeVisible(i, session.isEffectivelyVisible(i))
+          renderer.setNodeCastShadow(i, session.effectiveCastShadow(i, scene.nodeCastShadow[i]))
+        }
       }
     }
   }

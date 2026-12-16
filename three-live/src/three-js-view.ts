@@ -216,13 +216,13 @@ import {
   decodeIndexAttribute,
 } from './accessor';
 import {
-  doesCutawaySuppressShadow,
   getDecoder,
   isMeshCutAway,
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   parseGLB,
   registerDecoder,
+  resolveCutawayCached,
   sanitizeSelectionExtras,
   sanitizeTextureUri,
   toGLBData,
@@ -1033,7 +1033,67 @@ const vPr5 = (v: object): ViewPr5State => {
 
 const isGlassMesh = (m: THREE.Mesh): boolean => {
   const mats = materialsOf(m);
-  return mats.length > 0 && mats.every((mt) => Boolean(mt?.transparent));
+  return (
+    mats.length > 0 &&
+    mats.every((mt) => {
+      // tslint:disable-next-line:no-any
+      const a = mt as any;
+      return Boolean(
+        a &&
+          (a.transparent ||
+            (a.opacity != null && a.opacity < 0.99) ||
+            a.transmission > 0.01),
+      );
+    })
+  );
+};
+
+// Per-mesh shadow caster bitmask: 1=glass/authored cast:false, 2=background, 4=cutaway suppressed.
+const meshShd = new WeakMap<THREE.Mesh, number>();
+
+// tslint:disable-next-line:no-any
+const readCast = (ex: any): boolean | undefined => {
+  if (!ex || typeof ex !== 'object') return undefined;
+  const c =
+    typeof ex.shadow?.cast === 'boolean'
+      ? ex.shadow.cast
+      : typeof ex.castShadow === 'boolean'
+        ? ex.castShadow
+        : typeof ex.xr?.shadow?.cast === 'boolean'
+          ? ex.xr.shadow.cast
+          : ex.xr?.castShadow;
+  return typeof c === 'boolean' ? c : undefined;
+};
+
+const initMeshShadow = (
+  m: THREE.Mesh,
+  enabled: boolean,
+  bg: boolean,
+  // tslint:disable-next-line:no-any
+  gltfNode?: any,
+  // tslint:disable-next-line:no-any
+  gltfMesh?: any,
+  stopAt?: THREE.Object3D | null,
+): void => {
+  let authored =
+    readCast(m.userData) ??
+    readCast(gltfNode?.extras) ??
+    readCast(gltfMesh?.extras);
+  for (let cur = m.parent, d = 0; authored === undefined && cur && d++ < 32; cur = cur.parent) {
+    authored = readCast(cur.userData);
+    if (cur === stopAt) break;
+  }
+  const f = (isGlassMesh(m) || authored === false ? 1 : 0) | (bg ? 2 : 0);
+  meshShd.set(m, f);
+  m.castShadow = enabled && !f;
+  m.receiveShadow = enabled;
+};
+
+const canMeshCast = (m: THREE.Mesh, ex?: unknown): boolean => {
+  const f = meshShd.get(m);
+  return f !== undefined
+    ? !f
+    : !isGlassMesh(m) && (readCast(m.userData) ?? readCast(ex)) !== false;
 };
 
 const pickAnimClip = (
@@ -2121,14 +2181,9 @@ export class ThreeJsView implements WebSceneRenderer {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
               ensureInstancedBounds(m);
-              m.castShadow = this.renderer.shadowMap.enabled && !isGlassMesh(m);
-              m.receiveShadow = this.renderer.shadowMap.enabled;
-              m.userData.__tlMeshIndex = meshIdx;
-              m.userData.__tlModelIndex = 0;
               const assoc = associations?.get(m);
               const parentAssoc = m.parent ? associations?.get(m.parent) : undefined;
-              m.userData.__tlGltfMesh = assoc?.meshes ?? parentAssoc?.meshes ?? meshIdx;
-              m.userData.__tlGltfPrim = assoc?.primitives ?? 0;
+              const gltfMeshIdx = assoc?.meshes ?? parentAssoc?.meshes ?? meshIdx;
               const gltfNodeIndex = assoc?.nodes ?? parentAssoc?.nodes ?? meshIdx;
               const gltfNode =
                 Array.isArray(this.gltf?.nodes) &&
@@ -2136,6 +2191,19 @@ export class ThreeJsView implements WebSceneRenderer {
                 gltfNodeIndex < this.gltf.nodes.length
                   ? this.gltf.nodes[gltfNodeIndex]
                   : null;
+              const gltfMesh = this.gltf?.meshes?.[gltfMeshIdx];
+              initMeshShadow(
+                m,
+                this.renderer.shadowMap.enabled,
+                false,
+                gltfNode,
+                gltfMesh,
+                root,
+              );
+              m.userData.__tlMeshIndex = meshIdx;
+              m.userData.__tlModelIndex = 0;
+              m.userData.__tlGltfMesh = gltfMeshIdx;
+              m.userData.__tlGltfPrim = assoc?.primitives ?? 0;
               const extras =
                 gltfNode?.extras ??
                 (m.userData && Object.keys(m.userData).length > 0
@@ -3558,22 +3626,25 @@ export class ThreeJsView implements WebSceneRenderer {
       const prevVis = obj.visible;
       const prevCast = obj.castShadow;
       let vis = entry.visible !== false;
-      if (vis && this.cutawayEnabled) {
-        const worldEls = obj.matrixWorld.elements;
-        if (isMeshCutAway(entry, worldEls, eyePos[0], eyePos[1], eyePos[2])) {
-          vis = false;
-          obj.castShadow =
-            this.renderer.shadowMap.enabled &&
-            !doesCutawaySuppressShadow(
-              entry,
-              worldEls,
-              eyePos[0],
-              eyePos[1],
-              eyePos[2],
-            );
-        } else {
-          obj.castShadow = this.renderer.shadowMap.enabled;
-        }
+      const cut = resolveCutawayCached(entry);
+      let sup = false;
+      if (
+        cut &&
+        vis &&
+        this.cutawayEnabled &&
+        isMeshCutAway(entry, obj.matrixWorld.elements, eyePos[0], eyePos[1], eyePos[2])
+      ) {
+        vis = false;
+        sup = !cut.castShadow;
+      }
+      const sf = meshShd.get(obj);
+      if (sup) {
+        meshShd.set(obj, (sf ?? (canMeshCast(obj, entry.extras) ? 0 : 1)) | 4);
+        obj.castShadow = false;
+      } else if (sf && sf & 4) {
+        const nf = sf & ~4;
+        meshShd.set(obj, nf);
+        obj.castShadow = this.renderer.shadowMap.enabled && !nf;
       }
       obj.visible = vis;
       if (obj.visible !== prevVis || obj.castShadow !== prevCast) {
@@ -7641,11 +7712,17 @@ export class ThreeJsView implements WebSceneRenderer {
         if (!(obj as THREE.Mesh).isMesh) return;
         const m = obj as THREE.Mesh;
         ensureInstancedBounds(m);
-        m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
-        m.receiveShadow = this.renderer.shadowMap.enabled;
+        const a = assocMap?.get(m) ?? (m.parent ? assocMap?.get(m.parent) : undefined);
+        initMeshShadow(
+          m,
+          this.renderer.shadowMap.enabled,
+          background,
+          a ? spec.glb.gltf?.nodes?.[a.nodes] : null,
+          a ? spec.glb.gltf?.meshes?.[a.meshes] : null,
+          root,
+        );
         m.userData.__tlMeshIndex = meshIdx++;
         m.userData.__tlModelIndex = modelIndex;
-        const a = assocMap?.get(m) ?? (m.parent ? assocMap?.get(m.parent) : undefined);
         m.userData.__tlGltfMesh = a?.meshes ?? localIdx++;
         m.userData.__tlGltfPrim = a?.primitives ?? 0;
         meshes.push(m);
@@ -7712,7 +7789,11 @@ export class ThreeJsView implements WebSceneRenderer {
       model.userData.boundsIgnore = background;
       if (entry) {
         entry.bg = background;
-        for (const m of entry.ms) m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
+        for (const m of entry.ms) {
+          const f = ((meshShd.get(m) ?? (isGlassMesh(m) ? 1 : 0)) & ~2) | (background ? 2 : 0);
+          meshShd.set(m, f);
+          m.castShadow = this.renderer.shadowMap.enabled && !f;
+        }
       }
     }
     model.updateMatrixWorld(true);
@@ -8915,10 +8996,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     for (const m of this.meshObjects) {
       const mats = materialsOf(m);
-      const isGlassOnly =
-        mats.length > 0 &&
-        mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
-      m.castShadow = enabled && !isGlassOnly;
+      m.castShadow = enabled && canMeshCast(m);
       m.receiveShadow = enabled;
       if (shaderDirty) {
         for (const mat of mats) {

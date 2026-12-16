@@ -640,6 +640,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val lodNodes: IntArray
   private val cutawayNodes: IntArray
   private val cutawayHidden: BooleanArray
+  private val nodeCastShadow: BooleanArray
   private val lodChildren = HashMap<Int, IntArray>()
   private val lodActiveLevels = HashMap<Int, Int>()
   private val lodForcedLevels = HashMap<Int, Int>()
@@ -1014,6 +1015,51 @@ class XRLiveRuntimeSession(gltfJson: String) {
         }
       }
     }
+
+    val rawCast = arrayOfNulls<Boolean>(n)
+    for (i in 0 until n) {
+      val nodeExtras = MiniJson.asMap(MiniJson.asMap(nodes[i])?.get("extras"))
+      val meshExtras =
+        MiniJson.asMap(
+          rawMeshesList.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") }
+        )
+      rawCast[i] =
+        GltfSceneIndex.readAuthoredCastShadow(nodeExtras)
+          ?: GltfSceneIndex.readAuthoredCastShadow(meshExtras)
+    }
+    val hasExplicitCaster = (0 until n).any { rawCast[it] == true }
+    nodeCastShadow =
+      BooleanArray(n) { i ->
+        var authored = rawCast[i]
+        if (authored == null) {
+          var cur = parent[i]
+          var depth = 0
+          while (cur >= 0 && depth < 64) {
+            val pc = rawCast[cur]
+            if (pc != null) {
+              authored = pc
+              break
+            }
+            cur = parent[cur]
+            depth++
+          }
+        }
+        val mi = nodeMesh[i]
+        val isGlass =
+          if (mi in meshDefaultMaterials.indices) {
+            val primMats = meshDefaultMaterials[mi]
+            primMats.isNotEmpty() &&
+              primMats.all { matIdx ->
+                matIdx in 0 until m &&
+                  (materialAlphaBlend[matIdx] ||
+                    baseColor[matIdx * 4 + 3] < 0.99 ||
+                    materialExtensions[matIdx].transmissionFactor > 0.01f)
+              }
+          } else {
+            false
+          }
+        authored ?: (!hasExplicitCaster && !isGlass)
+      }
 
     // Traits.
     traits = XRLiveSceneCoreHelper.parseNodeTraits(root)
@@ -1773,9 +1819,26 @@ class XRLiveRuntimeSession(gltfJson: String) {
   fun isCutAwayShadowSuppressed(nodeIndex: Int): Boolean =
     isCutAway(nodeIndex) && traitByNode[nodeIndex]?.cutaway?.castShadow == false
 
-  /** Effective shadow casting for [nodeIndex], respecting `cutaway.castShadow = false`. */
+  /**
+   * Base shadow-casting flag for [nodeIndex] (accounts for `extras.shadow.cast`,
+   * `extras.castShadow`, transparent/glass materials, and explicit vs auto-caster modes).
+   */
+  fun baseCastShadow(nodeIndex: Int): Boolean =
+    nodeIndex in 0 until nodeCount && nodeCastShadow[nodeIndex]
+
+  /**
+   * Effective shadow casting for [nodeIndex], respecting base shadow casting
+   * (`extras.shadow.cast`, transparent/glass materials) and `cutaway.castShadow = false`.
+   */
+  fun effectiveCastShadow(nodeIndex: Int): Boolean =
+    baseCastShadow(nodeIndex) && !isCutAwayShadowSuppressed(nodeIndex)
+
+  /**
+   * Effective shadow casting for [nodeIndex], respecting base shadow casting, caller override
+   * [authoredCastShadow], and `cutaway.castShadow = false`.
+   */
   fun effectiveCastShadow(nodeIndex: Int, authoredCastShadow: Boolean): Boolean =
-    authoredCastShadow && !isCutAwayShadowSuppressed(nodeIndex)
+    baseCastShadow(nodeIndex) && authoredCastShadow && !isCutAwayShadowSuppressed(nodeIndex)
 
   /**
    * Hides [nodeIndex] from the camera while the camera is on the side its world-space outward

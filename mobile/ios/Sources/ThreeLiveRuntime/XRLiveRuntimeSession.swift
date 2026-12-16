@@ -997,11 +997,6 @@ public final class XRLiveRuntimeSession {
         }
         state.instanceIds = parsedIds
       }
-      if let shObj = XRJSON.object(nodeExtras?["shadow"]) {
-        state.rawCastShadow = XRJSON.bool(shObj["cast"])
-        state.rawReceiveShadow = XRJSON.bool(shObj["receive"])
-      }
-      state.traits = XRLiveTraitParser.normalize(nodeExtras?["xr"])
       let meshExtras: [String: Any]? = {
         guard let mi = state.mesh,
           let rawMeshes = XRJSON.array(root["meshes"]),
@@ -1009,6 +1004,11 @@ public final class XRLiveRuntimeSession {
         else { return nil }
         return XRJSON.object(XRJSON.object(rawMeshes[mi])?["extras"])
       }()
+      state.rawCastShadow =
+        Self.parseNodeCastShadow(nodeExtras) ?? Self.parseNodeCastShadow(meshExtras)
+      state.rawReceiveShadow =
+        Self.parseNodeReceiveShadow(nodeExtras) ?? Self.parseNodeReceiveShadow(meshExtras)
+      state.traits = XRLiveTraitParser.normalize(nodeExtras?["xr"])
       if XRJSON.bool(nodeExtras?["boundsIgnore"]) == true
         || XRJSON.bool(XRJSON.object(ext?["ANDROID_xr_scenecore"])?["boundsIgnore"]) == true
         || XRJSON.bool(meshExtras?["boundsIgnore"]) == true
@@ -1076,12 +1076,6 @@ public final class XRLiveRuntimeSession {
       for (idx, ci) in ch.enumerated() where ci >= 0 && ci < nodes.count {
         nodes[ci].visible = (idx == 0)
       }
-    }
-
-    let hasExplicitCaster = nodes.contains { $0.rawCastShadow == true }
-    for i in 0..<nodes.count {
-      nodes[i].castShadow = nodes[i].rawCastShadow ?? !hasExplicitCaster
-      nodes[i].receiveShadow = nodes[i].rawReceiveShadow ?? true
     }
 
     if let rootExts = XRJSON.object(root["extensions"]),
@@ -1480,6 +1474,25 @@ public final class XRLiveRuntimeSession {
       meshVariantMappings.append(primMappingsList)
       meshNames.append(XRJSON.string(XRJSON.object(raw)?["name"]))
       meshLocalBounds.append(bounds)
+    }
+
+    let hasExplicitCaster = nodes.contains { $0.rawCastShadow == true }
+    for i in 0..<nodes.count {
+      var authoredCast = nodes[i].rawCastShadow
+      if authoredCast == nil {
+        var cur = parentOf[i]
+        var depth = 0
+        while let p = cur, depth < 64 {
+          if let pc = nodes[p].rawCastShadow {
+            authoredCast = pc
+            break
+          }
+          cur = parentOf[p]
+          depth += 1
+        }
+      }
+      nodes[i].castShadow = authoredCast ?? (!hasExplicitCaster && !isGlassNode(at: i))
+      nodes[i].receiveShadow = nodes[i].rawReceiveShadow ?? true
     }
 
     for raw in (XRJSON.array(root["textures"]) ?? []).prefix(Self.maxSceneElements) {
@@ -2124,6 +2137,65 @@ public final class XRLiveRuntimeSession {
     index >= 0 && index < nodes.count ? nodes[index].traits : nil
   }
 
+  private static func parseNodeCastShadow(_ extras: [String: Any]?) -> Bool? {
+    guard let extras = extras else { return nil }
+    if let sh = XRJSON.object(extras["shadow"]), let c = XRJSON.bool(sh["cast"]) {
+      return c
+    }
+    if let c = XRJSON.bool(extras["castShadow"]) {
+      return c
+    }
+    if let xr = XRJSON.object(extras["xr"]) {
+      if let xrSh = XRJSON.object(xr["shadow"]), let c = XRJSON.bool(xrSh["cast"]) {
+        return c
+      }
+      if let c = XRJSON.bool(xr["castShadow"]) {
+        return c
+      }
+    }
+    return nil
+  }
+
+  private static func parseNodeReceiveShadow(_ extras: [String: Any]?) -> Bool? {
+    guard let extras = extras else { return nil }
+    if let sh = XRJSON.object(extras["shadow"]), let r = XRJSON.bool(sh["receive"]) {
+      return r
+    }
+    if let r = XRJSON.bool(extras["receiveShadow"]) {
+      return r
+    }
+    if let xr = XRJSON.object(extras["xr"]) {
+      if let xrSh = XRJSON.object(xr["shadow"]), let r = XRJSON.bool(xrSh["receive"]) {
+        return r
+      }
+      if let r = XRJSON.bool(xr["receiveShadow"]) {
+        return r
+      }
+    }
+    return nil
+  }
+
+  private func isGlassMaterial(_ materialIndex: Int) -> Bool {
+    guard materialIndex >= 0, materialIndex < materials.count else { return false }
+    let mat = materials[materialIndex]
+    return mat.alphaBlend || mat.baseColor.w < 0.99 || mat.extensions.transmissionFactor > 0.01
+  }
+
+  /// Whether node `index` references a mesh whose primitives all use transparent/glass materials.
+  public func isGlassNode(at index: Int) -> Bool {
+    guard index >= 0, index < nodes.count, let mi = nodes[index].mesh, mi < meshMaterials.count
+    else { return false }
+    let mats = meshMaterials[mi]
+    guard !mats.isEmpty else { return false }
+    return mats.allSatisfy { isGlassMaterial($0) }
+  }
+
+  /// Base shadow-casting flag for node `index` (accounts for `extras.shadow.cast`,
+  /// `extras.castShadow`, transparent/glass materials, and explicit vs auto-caster modes).
+  public func baseCastShadow(forNode index: Int) -> Bool {
+    castsShadow(at: index)
+  }
+
   /// Effective shadow-casting flag for node `index` (accounts for explicit and auto-caster modes).
   public func castsShadow(at index: Int) -> Bool {
     index >= 0 && index < nodes.count ? nodes[index].castShadow : false
@@ -2226,9 +2298,16 @@ public final class XRLiveRuntimeSession {
     return cutawayHidden.contains(index) && nodes[index].traits?.cutaway?.castShadow == false
   }
 
-  /// Effective shadow casting for node `index`, respecting `cutaway.castShadow = false`.
+  /// Effective shadow casting for node `index`, respecting base shadow casting
+  /// (`extras.shadow.cast`, transparent/glass materials) and `cutaway.castShadow = false`.
+  public func effectiveCastShadow(forNode index: Int) -> Bool {
+    castsShadow(at: index) && !isCutAwayShadowSuppressed(index)
+  }
+
+  /// Effective shadow casting for node `index`, respecting base shadow casting,
+  /// caller override `authoredCastShadow`, and `cutaway.castShadow = false`.
   public func effectiveCastShadow(_ index: Int, authoredCastShadow: Bool) -> Bool {
-    authoredCastShadow && !isCutAwayShadowSuppressed(index)
+    castsShadow(at: index) && authoredCastShadow && !isCutAwayShadowSuppressed(index)
   }
 
   /// Hides node `index` from the camera while the camera is on the side its world-space

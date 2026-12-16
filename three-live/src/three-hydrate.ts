@@ -721,6 +721,44 @@ export function hydrateGLBDataToThree(
         }
         const mode = prim.mode ?? 4;
 
+        // tslint:disable-next-line:no-any
+        const applyMeshShadows = (meshObj: any) => {
+          // tslint:disable-next-line:no-any
+          const readCast = (o: any): boolean | undefined => {
+            if (!o || typeof o !== 'object') return undefined;
+            if (typeof o.shadow?.cast === 'boolean') return o.shadow.cast;
+            if (typeof o.castShadow === 'boolean') return o.castShadow;
+            if (typeof o.xr?.shadow?.cast === 'boolean') return o.xr.shadow.cast;
+            if (typeof o.xr?.castShadow === 'boolean') return o.xr.castShadow;
+            return undefined;
+          };
+          // tslint:disable-next-line:no-any
+          const readReceive = (o: any): boolean | undefined => {
+            if (!o || typeof o !== 'object') return undefined;
+            if (typeof o.shadow?.receive === 'boolean') return o.shadow.receive;
+            if (typeof o.receiveShadow === 'boolean') return o.receiveShadow;
+            return undefined;
+          };
+          const isGlassMat = Boolean(
+            mat &&
+              (mat.transparent ||
+                (typeof mat.opacity === 'number' && mat.opacity < 0.99) ||
+                (typeof mat.transmission === 'number' && mat.transmission > 0.01)),
+          );
+          const authoredCast = readCast(gn.extras) ?? readCast(gMesh?.extras);
+          if (authoredCast !== undefined) {
+            meshObj.castShadow = authoredCast && !isGlassMat;
+          } else if (isGlassMat) {
+            meshObj.castShadow = false;
+          }
+          const authoredReceive =
+            readReceive(gn.extras) ?? readReceive(gMesh?.extras);
+          if (authoredReceive !== undefined) {
+            meshObj.receiveShadow = authoredReceive;
+          }
+          return meshObj;
+        };
+
         if (instExt?.attributes && typeof THREE.InstancedMesh === 'function' && mode === 4) {
           const tAcc =
             typeof instExt.attributes.TRANSLATION === 'number'
@@ -785,7 +823,7 @@ export function hydrateGLBDataToThree(
           if (typeof inst.computeBoundingSphere === 'function') inst.computeBoundingSphere();
           ownedInstancedMeshes.push(inst);
           meshObjectCount++;
-          return inst;
+          return applyMeshShadows(inst);
         }
 
         meshObjectCount++;
@@ -806,7 +844,7 @@ export function hydrateGLBDataToThree(
             ? new THREE.LineSegments(geom, lineMat)
             : new THREE.Line(geom, lineMat);
         }
-        return new THREE.Mesh(geom, mat);
+        return applyMeshShadows(new THREE.Mesh(geom, mat));
       };
 
       if (prims.length === 1) {

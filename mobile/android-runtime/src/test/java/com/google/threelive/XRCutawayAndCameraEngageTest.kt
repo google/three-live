@@ -192,4 +192,129 @@ class XRCutawayAndCameraEngageTest {
     fpWorld.run(2)
     assertFalse("character-controller=none restores viewHidden", fpWorld.bodies[0].viewHidden)
   }
+
+  @Test
+  fun glassAndAuthoredNoCastShadowPreservedAcrossCutawayRestoration() {
+    val json =
+      """{
+        "asset": {"version": "2.0"},
+        "materials": [
+          {"name": "Opaque", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1.0]}},
+          {"name": "BlendGlass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.85, 0.95, 0.35]}},
+          {"name": "LowAlphaGlass", "alphaMode": "OPAQUE", "pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.85, 0.95, 0.4]}},
+          {"name": "TxGlass", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]}, "extensions": {"KHR_materials_transmission": {"transmissionFactor": 0.9}}}
+        ],
+        "meshes": [
+          {"name": "OpaqueMesh", "primitives": [{"material": 0}]},
+          {"name": "BlendGlassMesh", "primitives": [{"material": 1}]},
+          {"name": "LowAlphaMesh", "primitives": [{"material": 2}]},
+          {"name": "TxGlassMesh", "primitives": [{"material": 3}]},
+          {"name": "MixedMesh", "primitives": [{"material": 0}, {"material": 1}]}
+        ],
+        "nodes": [
+          {"name": "OpaqueWall", "mesh": 0},
+          {"name": "BlendWindow", "mesh": 1},
+          {"name": "LowAlphaWindow", "mesh": 2},
+          {"name": "TxWindow", "mesh": 3},
+          {"name": "NoCastShadowObj", "mesh": 0, "extras": {"shadow": {"cast": false}}},
+          {"name": "NoCastFlat", "mesh": 0, "extras": {"castShadow": false}},
+          {"name": "NoCastXrObj", "mesh": 0, "extras": {"xr": {"shadow": {"cast": false}}}},
+          {"name": "NoCastXrFlat", "mesh": 0, "extras": {"xr": {"castShadow": false}}},
+          {"name": "OpaqueCutRoof", "mesh": 0, "translation": [0, 3, 0], "extras": {"xr": {"cutaway": {"normal": [0, 1, 0], "castShadow": false}}}},
+          {"name": "GlassCutRoof", "mesh": 1, "translation": [0, 3, 0], "extras": {"xr": {"cutaway": {"normal": [0, 1, 0], "castShadow": false}}}},
+          {"name": "NoCastCutRoof", "mesh": 0, "translation": [0, 3, 0], "extras": {"shadow": {"cast": false}, "xr": {"cutaway": {"normal": [0, 1, 0], "castShadow": false}}}},
+          {"name": "MixedWallWindow", "mesh": 4}
+        ]
+      }"""
+
+    val idx = GltfSceneIndex(json)
+    assertTrue("opaque wall casts shadows", idx.nodeCastShadow[0])
+    assertFalse("BLEND glass does not cast shadows", idx.nodeCastShadow[1])
+    assertFalse("baseColorFactor[3] < 0.99 does not cast shadows", idx.nodeCastShadow[2])
+    assertFalse("KHR_materials_transmission does not cast shadows", idx.nodeCastShadow[3])
+    assertFalse("extras.shadow.cast=false opted out", idx.nodeCastShadow[4])
+    assertFalse("extras.castShadow=false opted out", idx.nodeCastShadow[5])
+    assertFalse("extras.xr.shadow.cast=false opted out", idx.nodeCastShadow[6])
+    assertFalse("extras.xr.castShadow=false opted out", idx.nodeCastShadow[7])
+    assertTrue("opaque cutaway roof starts casting", idx.nodeCastShadow[8])
+    assertFalse("glass cutaway roof starts non-casting", idx.nodeCastShadow[9])
+    assertFalse("extras.shadow.cast=false cutaway roof starts non-casting", idx.nodeCastShadow[10])
+    assertTrue("mixed opaque+glass mesh still casts shadows", idx.nodeCastShadow[11])
+
+    val s = XRLiveRuntimeSession(json)
+    assertTrue(s.baseCastShadow(0))
+    assertFalse(s.baseCastShadow(1))
+    assertFalse(s.baseCastShadow(2))
+    assertFalse(s.baseCastShadow(3))
+    assertFalse(s.baseCastShadow(4))
+    assertFalse(s.baseCastShadow(5))
+    assertFalse(s.baseCastShadow(6))
+    assertFalse(s.baseCastShadow(7))
+    assertTrue(s.baseCastShadow(8))
+    assertFalse(s.baseCastShadow(9))
+    assertFalse(s.baseCastShadow(10))
+    assertTrue(s.baseCastShadow(11))
+
+    // Camera above roofs -> all 3 cutaway roofs cut away
+    s.step(1.0 / 60, pose(0f, 8f, 5f))
+    assertTrue(s.isCutAway(8))
+    assertFalse("opaque roof shadow suppressed while cut away", s.effectiveCastShadow(8))
+    assertFalse("glass roof stays non-casting while cut away", s.effectiveCastShadow(9))
+    assertFalse("no-cast roof stays non-casting while cut away", s.effectiveCastShadow(10))
+    assertFalse("non-cutaway glass stays non-casting", s.effectiveCastShadow(1, true))
+    assertFalse("non-cutaway cast=false stays non-casting", s.effectiveCastShadow(4, true))
+
+    // Camera below roofs -> un-cut-away restores ONLY OpaqueCutRoof
+    s.step(1.0 / 60, pose(0f, 1f, 5f))
+    assertFalse(s.isCutAway(8))
+    assertTrue("opaque roof restores shadow when un-cut-away", s.effectiveCastShadow(8))
+    assertTrue(s.effectiveCastShadow(8, idx.nodeCastShadow[8]))
+    assertFalse("glass roof stays non-casting after cutaway restore", s.effectiveCastShadow(9))
+    assertFalse(s.effectiveCastShadow(9, true))
+    assertFalse("no-cast roof stays non-casting after cutaway restore", s.effectiveCastShadow(10))
+    assertFalse(s.effectiveCastShadow(10, true))
+
+    // Cut away again, then disable cutawayEnabled -> only OpaqueCutRoof casts
+    s.step(1.0 / 60, pose(0f, 8f, 5f))
+    assertFalse(s.effectiveCastShadow(8))
+    s.cutawayEnabled = false
+    s.step(1.0 / 60, pose(0f, 8f, 5f))
+    assertTrue(s.effectiveCastShadow(8))
+    assertFalse(s.effectiveCastShadow(9))
+    assertFalse(s.effectiveCastShadow(10))
+  }
+
+  @Test
+  fun shadowInheritanceAndExplicitGlassOverride() {
+    val json =
+      """{
+        "asset": {"version": "2.0"},
+        "materials": [
+          {"name": "Opaque", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1.0]}},
+          {"name": "Glass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.9, 1.0, 0.3]}}
+        ],
+        "meshes": [
+          {"primitives": [{"material": 0}]},
+          {"primitives": [{"material": 1}]}
+        ],
+        "nodes": [
+          {"name": "NoCastParent", "children": [1, 2], "extras": {"shadow": {"cast": false}}},
+          {"name": "InheritedChild", "mesh": 0},
+          {"name": "OverrideChild", "mesh": 0, "extras": {"shadow": {"cast": true}}},
+          {"name": "ExplicitGlass", "mesh": 1, "extras": {"shadow": {"cast": true}}},
+          {"name": "ImplicitGlass", "mesh": 1}
+        ]
+      }"""
+    val idx = GltfSceneIndex(json)
+    assertFalse("child inherits parent extras.shadow.cast=false", idx.nodeCastShadow[1])
+    assertTrue("child explicit extras.shadow.cast=true overrides parent", idx.nodeCastShadow[2])
+    assertTrue("explicit extras.shadow.cast=true opts glass in", idx.nodeCastShadow[3])
+    assertFalse("unflagged glass stays non-casting", idx.nodeCastShadow[4])
+
+    val s = XRLiveRuntimeSession(json)
+    assertFalse(s.baseCastShadow(1))
+    assertTrue(s.baseCastShadow(2))
+    assertTrue(s.baseCastShadow(3))
+    assertFalse(s.baseCastShadow(4))
+  }
 }
