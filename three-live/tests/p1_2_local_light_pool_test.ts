@@ -216,7 +216,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   mirrorCam2.lookAt(10, 1, 0);
   mirrorCam2.updateMatrixWorld();
 
-  // Single mirror pass (Mirror 1 -> Main restore) in one frame.
+  // Single mirror pass (Mirror 1 -> Main restore) in one rAF frame.
   (view as any).planarMirrors = {
     count: 1,
     invalidate: () => {},
@@ -228,6 +228,9 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     },
   };
   resetPasses();
+  // Simulate WebGPURenderer Animation advancing frameId for the next rAF frame.
+  nodeFrame.frameId++;
+  renderer.info.frame = nodeFrame.frameId;
   const baseFrameId = nodeFrame.frameId;
   view.render();
 
@@ -252,7 +255,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   assert.strictEqual(nodeFrame.lastTime, 1000, 'lastTime is preserved (never clobbered by nodeFrame.update())');
   assert.strictEqual(getNodeFrameUpdateMethodCalls(), 0, 'nodeFrame.update() is never called when frameId is numeric');
 
-  // P2-2(a): 2 mirrors in ONE frame selecting different slot owners (Mirror 1 -> Mirror 2 -> Main restore).
+  // P2-2(a): 2 mirrors in ONE rAF frame selecting different slot owners (Mirror 1 -> Mirror 2 -> Main restore).
   (view as any).planarMirrors = {
     count: 2,
     invalidate: () => {},
@@ -266,6 +269,8 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     },
   };
   resetPasses();
+  nodeFrame.frameId++;
+  renderer.info.frame = nodeFrame.frameId;
   const before2Mirrors = nodeFrame.frameId;
   view.render();
   assert.strictEqual(observedPasses.length, 3, '2 mirrors + main pass rendered');
@@ -280,7 +285,7 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   assert.strictEqual(observedPasses[2]!.proxies[0]!.intensity, 0.3, 'Main pass restores fresh handrail intensity (no hall flash!)');
   assert.strictEqual(observedPasses[2]!.frameId, before2Mirrors + 3);
 
-  // Zero spurious frameId bumps when mirror pass sees unchanged slots!
+  // Zero spurious frameId bumps when mirror pass sees unchanged slots on a new rAF frame!
   const sameMirrorCam = new THREE.PerspectiveCamera(60, 1, 0.1, 40);
   sameMirrorCam.position.set(0, 1, 0);
   sameMirrorCam.lookAt(0, 1, -10);
@@ -296,6 +301,8 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
     },
   };
   resetPasses();
+  nodeFrame.frameId++;
+  renderer.info.frame = nodeFrame.frameId;
   const beforeUnchanged = nodeFrame.frameId;
   view.render();
   assert.strictEqual(observedPasses.length, 2);
@@ -307,21 +314,28 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   assert.strictEqual(observedPasses[0]!.proxies[0]!.intensity, 0.3);
   assert.strictEqual(observedPasses[1]!.proxies[0]!.intensity, 0.3);
 
-  // Synchronous same-tick render() after light mutation & cap change.
+  // Steady-state rAF frame triggers 0 frameId bumps & preserves deltaTime; subsequent
+  // synchronous same-tick render() calls after light mutation & cap change advance frameId
+  // by exactly 1 (never double-bumping with #376's top-of-render same-tick frame advance!).
   (view as any).planarMirrors.count = 0;
   resetPasses();
+  nodeFrame.frameId++;
+  renderer.info.frame = nodeFrame.frameId;
   const beforeSteady = nodeFrame.frameId;
   view.render();
   assert.strictEqual(nodeFrame.frameId, beforeSteady, 'steady-state main render triggers 0 frameId bumps');
+  assert.strictEqual(nodeFrame.deltaTime, 0.016, 'deltaTime still untouched across all rAF/mirror fallback refreshes');
+  assert.strictEqual(getNodeFrameUpdateMethodCalls(), 0, 'nodeFrame.update() not called across normal rAF frames');
+
   handrail.intensity = 1.75;
   handrail.color.setHex(0x55ffcc);
   view.render();
-  assert.strictEqual(nodeFrame.frameId, beforeSteady + 1, 'synchronous light mutation advances frameId by 1');
+  assert.strictEqual(nodeFrame.frameId, beforeSteady + 1, 'synchronous light mutation advances frameId by exactly 1 (no double-bump)');
   const afterMut = observedPasses[observedPasses.length - 1]!;
   assert.strictEqual(afterMut.proxies[0]!.intensity, 1.75, 'same-tick render sees updated intensity 1.75');
   assert.strictEqual(afterMut.proxies[0]!.colorHex, 0x55ffcc, 'same-tick render sees updated color');
 
-  // Synchronous cap reconfiguration via setMaxActiveLocalLights -> sticky dirty consumed on render().
+  // Synchronous cap reconfiguration via setMaxActiveLocalLights -> sticky dirty consumed on render() without double-bump.
   const beforeCap = nodeFrame.frameId;
   bath.position.set(0, 1, -1.5);
   bath.updateMatrixWorld(true);
@@ -329,10 +343,10 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   view.setMaxActiveLocalLights(1);
   assert.strictEqual(nodeFrame.frameId, beforeCap, 'setMaxActiveLocalLights alone does not bump frameId');
   view.render();
-  assert.strictEqual(nodeFrame.frameId, beforeCap + 1, 'subsequent same-tick render consumes sticky dirty & bumps frameId');
+  assert.strictEqual(nodeFrame.frameId, beforeCap + 1, 'subsequent same-tick render advances frameId by exactly 1 (no double-bump)');
   const afterCap = observedPasses[observedPasses.length - 1]!;
   assert.strictEqual(afterCap.proxies[0]!.intensity, 6.0, 'new closer bath light renders fresh intensity 6.0');
-  assert.strictEqual(nodeFrame.deltaTime, 0.016, 'deltaTime still untouched across all fallback refreshes');
+  assert.strictEqual(getNodeFrameUpdateMethodCalls(), 2, 'top-of-render same-tick update fired once per synchronous render');
 
   view.dispose();
   check(
