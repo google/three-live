@@ -8351,9 +8351,57 @@ function serializeScene(
       }
     }
   }
-  if (normalizedSceneBloom) {
-    sceneExtras.xr = {bloom: normalizedSceneBloom};
+  // tslint:disable-next-line:no-any
+  const sxrIn = (scene as any).userData?.xr;
+  // tslint:disable-next-line:no-any
+  const tf = (scene as any).fog;
+  const rf = sxrIn?.fog;
+  let fogOut: Record<string, unknown> | undefined;
+  const ah = rf?.autoMatchHorizon ? {autoMatchHorizon: true} : {};
+  const clampN = (v: unknown, lo: number, hi: number, fb: number): number =>
+    Math.max(lo, Math.min(hi, finUsd(v, fb)));
+  const isPlain = (v: unknown): v is Record<string, unknown> =>
+    Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  if (tf?.isFog || tf?.isFogExp2) {
+    const color = tf.color?.getHexString ? '#' + String(tf.color.getHexString()).toLowerCase() : '#dbe8f2';
+    if (tf.isFogExp2) {
+      fogOut = {type: 'exp2', color, density: clampN(tf.density, 0, 10, 0.01), ...ah};
+    } else {
+      const near = clampN(tf.near, 0, 1e6, 10);
+      fogOut = {
+        type: 'linear',
+        color,
+        near,
+        far: Math.max(near + 0.01, clampN(tf.far, 0, 1e6, Math.max(near + 1, 100))),
+        ...ah,
+      };
+    }
+  } else if (isPlain(rf) && (rf.type === 'linear' || rf.type === 'exp2')) {
+    fogOut = {...rf};
+    if (rf.type === 'exp2') {
+      if (rf.density !== undefined) fogOut.density = clampN(rf.density, 0, 10, 0.01);
+    } else {
+      const near = rf.near !== undefined ? clampN(rf.near, 0, 1e6, 10) : undefined;
+      if (near !== undefined) fogOut.near = near;
+      if (rf.far !== undefined) {
+        fogOut.far = Math.max((near ?? 0) + 0.01, clampN(rf.far, 0, 1e6, 100));
+      }
+    }
   }
+  const rs = sxrIn?.sky;
+  const skyOut = typeof rs === 'string' ? {mode: rs} : isPlain(rs) ? {...rs} : undefined;
+  const rsol = sxrIn?.solar;
+  const solarOut =
+    isPlain(rsol) && typeof rsol.latitude === 'number' && Number.isFinite(rsol.latitude)
+      ? {...rsol}
+      : undefined;
+  const sxrOut: Record<string, unknown> = {
+    ...(normalizedSceneBloom ? {bloom: normalizedSceneBloom} : {}),
+    ...(fogOut ? {fog: fogOut} : {}),
+    ...(skyOut ? {sky: skyOut} : {}),
+    ...(solarOut ? {solar: solarOut} : {}),
+  };
+  if (Object.keys(sxrOut).length > 0) sceneExtras.xr = sxrOut;
 
   const gltf: any = {
     asset: {
@@ -10349,6 +10397,14 @@ export function extractMeshesFromGLB(
       radius: finUsd(rawUsdBloom.radius, 0.4),
     };
   }
+  const axr = gltf?.asset?.extras?.xr;
+  const sxr = activeSceneExtras?.xr;
+  const isXrObj = (v: unknown): v is Record<string, unknown> =>
+    Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  if (isXrObj(axr) || isXrObj(sxr)) {
+    // tslint:disable-next-line:no-any
+    (result as any).__usdaXr = {...(isXrObj(axr) ? axr : {}), ...(isXrObj(sxr) ? sxr : {})};
+  }
 
   return result;
 }
@@ -10774,11 +10830,32 @@ uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0)
       };
     }
   ).__usdaSceneBloom;
-  if (usdSceneBloom && usdSceneBloom.enabled && usdSceneBloom.strength > 0) {
-    rootCustomDataBlocks.push(
-      `  dictionary xr = {\n    dictionary bloom = {\n      bool enabled = 1\n      double strength = ${formatNum(usdSceneBloom.strength)}\n      double threshold = ${formatNum(usdSceneBloom.threshold)}\n      double radius = ${formatNum(usdSceneBloom.radius)}\n    }\n  }`,
-    );
+  // tslint:disable-next-line:no-any
+  const ux = (meshes as any).__usdaXr || {};
+  // USD lacks native universal distance fog; preserve canonical fog/sky/solar in customData.xr.
+  const xrDicts: string[] = [];
+  const rawUsdSky = typeof ux.sky === 'string' ? {mode: ux.sky} : ux.sky;
+  const usdKeyRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  for (const [name, obj] of [
+    ['bloom', usdSceneBloom?.enabled && usdSceneBloom.strength > 0 ? usdSceneBloom : null],
+    ['fog', ux.fog],
+    ['sky', rawUsdSky],
+    ['solar', ux.solar],
+  ] as const) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    const ls: string[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+      if (!usdKeyRe.test(k) || v === null || v === undefined || typeof v === 'object') continue;
+      if (typeof v === 'boolean') ls.push(`bool ${k} = ${v ? 1 : 0}`);
+      else if (typeof v === 'number') {
+        if (Number.isFinite(v)) ls.push(`double ${k} = ${formatNum(v)}`);
+      } else if (typeof v === 'string') {
+        ls.push(`string ${k} = "${sanitizeUsdStringLiteral(v)}"`);
+      }
+    }
+    if (ls.length) xrDicts.push(`    dictionary ${name} = {\n      ${ls.join('\n      ')}\n    }`);
   }
+  if (xrDicts.length) rootCustomDataBlocks.push(`  dictionary xr = {\n${xrDicts.join('\n')}\n  }`);
   const rootCustomDataMeta =
     rootCustomDataBlocks.length > 0
       ? `customData = {\n${rootCustomDataBlocks.join('\n')}\n}\n`

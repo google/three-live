@@ -1577,6 +1577,17 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    let active_scene_idx =
+        gltf["scene"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+    let scene_xr = &gltf["scenes"][active_scene_idx]["extras"]["xr"];
+    let asset_xr = &gltf["asset"]["extras"]["xr"];
+    let fog = crate::daylight::parse_fog_from_xr(scene_xr)
+        .or_else(|| crate::daylight::parse_fog_from_xr(asset_xr));
+    let sky = crate::daylight::parse_sky_from_xr(scene_xr)
+        .or_else(|| crate::daylight::parse_sky_from_xr(asset_xr));
+    let solar = crate::daylight::parse_solar_from_xr(scene_xr)
+        .or_else(|| crate::daylight::parse_solar_from_xr(asset_xr));
+
     Ok(SceneGraph {
         meshes,
         materials,
@@ -1592,9 +1603,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         diagnostics: Vec::new(),
         animations,
         skins,
-        moods: gltf["asset"]["extras"]["xr"]["moods"]
-            .as_object()
-            .map(|_| gltf["asset"]["extras"]["xr"]["moods"].clone()),
+        moods: asset_xr["moods"].as_object().map(|_| asset_xr["moods"].clone()),
         exposure: None,
+        fog,
+        sky,
+        solar,
     })
 }

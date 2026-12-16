@@ -1433,6 +1433,9 @@ fn render_viewport_impl(
         }
     }
 
+    let scene_fog = scene.fog.as_ref();
+    let scene_fog_rgb =
+        scene_fog.map(|f| crate::daylight::fog_color_srgb(&f.color)).unwrap_or([0; 3]);
     let aspect = (w as f32) / (h as f32);
     let (view, proj, eye_pos, _is_ortho) = compute_view_camera(scene, &scene_aabb, mode, aspect);
     let vp = mat4_mul(&proj, &view);
@@ -2132,7 +2135,7 @@ fn render_viewport_impl(
                                     let v = b0 * ctri[0].uv[1]
                                         + b1 * ctri[1].uv[1]
                                         + b2 * ctri[2].uv[1];
-                                    let rgba = if has_pbr_maps {
+                                    let mut rgba = if has_pbr_maps {
                                         let wp = [
                                             b0 * ctri[0].world_pos[0]
                                                 + b1 * ctri[1].world_pos[0]
@@ -2346,6 +2349,47 @@ fn render_viewport_impl(
                                         }
                                         out
                                     };
+                                    if let Some(fog) = scene_fog {
+                                        let fx = b0 * ctri[0].world_pos[0]
+                                            + b1 * ctri[1].world_pos[0]
+                                            + b2 * ctri[2].world_pos[0]
+                                            - eye_pos[0];
+                                        let fy = b0 * ctri[0].world_pos[1]
+                                            + b1 * ctri[1].world_pos[1]
+                                            + b2 * ctri[2].world_pos[1]
+                                            - eye_pos[1];
+                                        let fz = b0 * ctri[0].world_pos[2]
+                                            + b1 * ctri[1].world_pos[2]
+                                            + b2 * ctri[2].world_pos[2]
+                                            - eye_pos[2];
+                                        let dist = (fx * fx + fy * fy + fz * fz).sqrt();
+                                        let ff = crate::daylight::fog_factor(fog, dist);
+                                        if ff > 1e-4 {
+                                            let srgb_to_lin = |s: f32| -> f32 {
+                                                if s <= 0.04045 {
+                                                    s / 12.92
+                                                } else {
+                                                    ((s + 0.055) / 1.055).powf(2.4)
+                                                }
+                                            };
+                                            let lin_to_srgb = |l: f32| -> f32 {
+                                                if l <= 0.0031308 {
+                                                    l * 12.92
+                                                } else {
+                                                    1.055 * l.powf(1.0 / 2.4) - 0.055
+                                                }
+                                            };
+                                            for c in 0..3 {
+                                                let l0 = srgb_to_lin((rgba[c] as f32) / 255.0);
+                                                let l1 =
+                                                    srgb_to_lin((scene_fog_rgb[c] as f32) / 255.0);
+                                                let blended = lin_to_srgb(l0 + (l1 - l0) * ff);
+                                                rgba[c] =
+                                                    (blended * 255.0).round().clamp(0.0, 255.0)
+                                                        as u8;
+                                            }
+                                        }
+                                    }
                                     if !ss_buf.cov.is_empty() && rgba[3] >= 32 {
                                         let ci = py * ss_buf.w + px;
                                         if ci < ss_buf.cov.len() && z <= ss_buf.depth[ci] {

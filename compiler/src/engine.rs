@@ -2101,6 +2101,17 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         )
         .filter(|v| v.is_object());
 
+        let env_xr = read_json_field(
+            &scene_obj,
+            "env_xr_json",
+            MAX_INTERACTIVITY_JSON_BYTES,
+            &mut self.context,
+        )
+        .filter(|v| v.is_object());
+        let fog = env_xr.as_ref().and_then(crate::daylight::parse_fog_from_xr);
+        let sky = env_xr.as_ref().and_then(crate::daylight::parse_sky_from_xr);
+        let solar = env_xr.as_ref().and_then(crate::daylight::parse_solar_from_xr);
+
         let mut diagnostics: Vec<Diagnostic> = scene_obj
             .get(js_string!("diagnostics_json"), &mut self.context)
             .ok()
@@ -2137,6 +2148,9 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             skins: Vec::new(),
             moods,
             exposure: None,
+            fog,
+            sky,
+            solar,
         })
     }
 

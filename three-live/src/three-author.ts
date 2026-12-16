@@ -3131,6 +3131,40 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       : activeCam.target
         ? [activeCam.target.x, activeCam.target.y, activeCam.target.z]
         : [0, 0, 0];
+    const envXr: Record<string, unknown> = {};
+    const axr = activeScene?.userData?.xr;
+    const afog = activeScene?.fog;
+    if (afog?.isFog || afog?.isFogExp2) {
+      const col = afog.color?.getHexString
+        ? '#' + String(afog.color.getHexString()).toLowerCase()
+        : '#dbe8f2';
+      const ah = axr?.fog?.autoMatchHorizon ? {autoMatchHorizon: true} : {};
+      if (afog.isFogExp2) {
+        const d =
+          typeof afog.density === 'number' && Number.isFinite(afog.density)
+            ? Math.max(0, Math.min(10, afog.density))
+            : 0.01;
+        envXr.fog = {type: 'exp2', color: col, density: d, ...ah};
+      } else {
+        const near =
+          typeof afog.near === 'number' && Number.isFinite(afog.near)
+            ? Math.max(0, Math.min(1e6, afog.near))
+            : 10;
+        const farRaw =
+          typeof afog.far === 'number' && Number.isFinite(afog.far)
+            ? Math.max(0, Math.min(1e6, afog.far))
+            : Math.max(near + 1, 100);
+        envXr.fog = {type: 'linear', color: col, near, far: Math.max(near + 0.01, farRaw), ...ah};
+      }
+    } else if (axr?.fog !== undefined && axr.fog !== null) {
+      envXr.fog = toSafeJson(axr.fog);
+    }
+    if (axr?.sky !== undefined && axr.sky !== null) {
+      envXr.sky = typeof axr.sky === 'string' ? {mode: axr.sky} : toSafeJson(axr.sky);
+    }
+    if (axr?.solar && typeof axr.solar === 'object' && !Array.isArray(axr.solar)) {
+      envXr.solar = toSafeJson(axr.solar);
+    }
     return {
       meshes: rawMeshes,
       nodes: rawNodes,
@@ -3149,6 +3183,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         !Array.isArray(activeScene.userData.xr.moods)
           ? JSON.stringify(toSafeJson(activeScene.userData.xr.moods))
           : null,
+      env_xr_json: Object.keys(envXr).length > 0 ? JSON.stringify(envXr) : null,
       diagnostics_json:
         diagnostics.length > 0 ? JSON.stringify(diagnostics) : null,
       camera: {

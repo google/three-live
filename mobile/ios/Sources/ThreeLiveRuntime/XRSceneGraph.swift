@@ -634,3 +634,36 @@ public struct XRMaterialExtensionsState: Sendable, Equatable {
     return out
   }
 }
+
+/// Scene-level atmosphere metadata (`fog`, `sky`, `solar`) parsed from `scenes[scene].extras.xr`
+/// (with fallback to `asset.extras.xr`).
+public struct XRSceneEnvironmentState: Equatable, Sendable {
+  public var fog: XRFogOptions?
+  public var sky: XRSkyOptions?
+  public var solar: XRSolarOptions?
+
+  public init(fog: XRFogOptions? = nil, sky: XRSkyOptions? = nil, solar: XRSolarOptions? = nil) {
+    self.fog = fog
+    self.sky = sky
+    self.solar = solar
+  }
+
+  public static func parseFromGLTF(_ root: [String: Any]) -> XRSceneEnvironmentState {
+    var sceneXr: [String: Any]?
+    if let scenes = XRJSON.array(root["scenes"]), !scenes.isEmpty {
+      let rawIdx = XRJSON.number(root["scene"]).flatMap { $0.isFinite ? $0 : nil } ?? 0.0
+      let clamped = Int(max(0.0, min(Double(scenes.count - 1), rawIdx.rounded(.towardZero))))
+      let sObj = XRJSON.object(scenes[clamped])
+      sceneXr = XRJSON.object(XRJSON.object(sObj?["extras"])?["xr"])
+    }
+    let assetXr = XRJSON.object(XRJSON.object(XRJSON.object(root["asset"])?["extras"])?["xr"])
+    return XRSceneEnvironmentState(
+      fog: DaylightController.parseFog(fromXR: sceneXr)
+        ?? DaylightController.parseFog(fromXR: assetXr),
+      sky: DaylightController.parseSky(fromXR: sceneXr)
+        ?? DaylightController.parseSky(fromXR: assetXr),
+      solar: DaylightController.parseSolar(fromXR: sceneXr)
+        ?? DaylightController.parseSolar(fromXR: assetXr)
+    )
+  }
+}

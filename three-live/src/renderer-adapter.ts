@@ -190,6 +190,10 @@ export interface WebSceneRenderer {
   getSunAzimuth?(): number;
   setDaylightLamps?(mode: 'auto' | 'all-punctual' | 'on' | 'off'): void;
   getDaylightLamps?(): 'auto' | 'all-punctual' | 'on' | 'off';
+  setSkyConfig?(patch: Record<string, unknown>): void;
+  setFog?(value: string | Record<string, unknown> | null): void;
+  // tslint:disable-next-line:no-any
+  getFog?(): any | null;
   setToneMapping(mode: ToneMappingMode | string): void;
   getToneMapping(): ToneMappingMode;
   setShadow(intensity: number, softness?: number): void;

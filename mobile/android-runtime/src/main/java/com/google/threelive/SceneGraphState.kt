@@ -465,3 +465,36 @@ data class MaterialExtensionsState(
     }
   }
 }
+
+/**
+ * Scene-level atmosphere metadata (`fog`, `sky`, `solar`) parsed from `scenes[scene].extras.xr`
+ * (falling back to `asset.extras.xr`).
+ */
+data class SceneEnvironmentState(
+  val fog: FogOptions? = null,
+  val sky: SkyOptions? = null,
+  val solar: SolarOptions? = null,
+) {
+  companion object {
+    fun parseFromGltf(root: Map<String, Any?>): SceneEnvironmentState {
+      val scenes = MiniJson.asList(root["scenes"])
+      val sceneXr =
+        if (!scenes.isNullOrEmpty()) {
+          val rawIdx = (root["scene"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+          val idx = rawIdx.coerceIn(0.0, (scenes.size - 1).toDouble()).toInt()
+          MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(scenes[idx])?.get("extras"))?.get("xr"))
+        } else {
+          null
+        }
+      val assetXr =
+        MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))?.get("xr"))
+      return SceneEnvironmentState(
+        fog = DaylightController.parseFogFromXR(sceneXr) ?: DaylightController.parseFogFromXR(assetXr),
+        sky = DaylightController.parseSkyFromXR(sceneXr) ?: DaylightController.parseSkyFromXR(assetXr),
+        solar =
+          DaylightController.parseSolarFromXR(sceneXr)
+            ?: DaylightController.parseSolarFromXR(assetXr),
+      )
+    }
+  }
+}

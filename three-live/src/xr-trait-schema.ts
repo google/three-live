@@ -1576,6 +1576,78 @@ export function parseLightingFromXR(
   };
 }
 
+export interface SkyTraitOptions {
+  readonly mode: 'gradient' | 'atmospheric' | 'twilight';
+  readonly clouds?: number;
+  readonly iblNeutrality?: number;
+  readonly iblGroundLift?: number;
+}
+export function parseSkyTrait(raw: unknown): SkyTraitOptions | null {
+  const pm = (v: unknown) => {
+    const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+    return s === 'gradient' || s === 'atmospheric' || s === 'twilight' ? s : null;
+  };
+  if (typeof raw === 'string') {
+    const m = pm(raw);
+    return m ? {mode: m} : null;
+  }
+  const r = asRecord(raw);
+  const mode = r ? (r['mode'] !== undefined ? pm(r['mode']) : 'atmospheric') : null;
+  if (!r || !mode) return null;
+  const o: Record<string, unknown> = {mode};
+  const opt = (k: string, v: unknown, hi: number) => {
+    if (typeof v === 'number' && Number.isFinite(v)) o[k] = clampNum(v, 0, hi, 0);
+  };
+  opt('clouds', r['clouds'] ?? r['skyClouds'], 1);
+  opt('iblNeutrality', r['iblNeutrality'], 1);
+  opt('iblGroundLift', r['iblGroundLift'], 0.5);
+  return o as unknown as SkyTraitOptions;
+}
+
+export interface FogTraitOptions {
+  readonly type: 'linear' | 'exp2';
+  readonly color: string;
+  readonly near?: number;
+  readonly far?: number;
+  readonly density?: number;
+  readonly autoMatchHorizon?: boolean;
+}
+export function parseFogTrait(raw: unknown): FogTraitOptions | null {
+  const r = asRecord(raw);
+  const t = r && typeof r['type'] === 'string' ? r['type'].trim().toLowerCase() : 'linear';
+  if (!r || (t !== 'linear' && t !== 'exp2')) return null;
+  const color = safeHexColor(r['color'], '#dbe8f2');
+  const ah = r['autoMatchHorizon'] === true ? {autoMatchHorizon: true as const} : {};
+  if (t === 'exp2') return {type: t, color, density: clampNum(r['density'], 0, 10, 0.01), ...ah};
+  const near = clampNum(r['near'], 0, 1e6, 10);
+  return {type: t, color, near, far: Math.max(near + 0.01, clampNum(r['far'], 0.01, 1e6, Math.max(near + 1, 100))), ...ah};
+}
+
+export interface SolarTraitOptions {
+  readonly latitude: number;
+  readonly longitude?: number;
+  readonly date?: string | number;
+  readonly timeOfDay?: number;
+  readonly tzOffsetHours?: number;
+  readonly northYawDeg?: number;
+}
+export function parseSolarTrait(raw: unknown): SolarTraitOptions | null {
+  const r = asRecord(raw);
+  if (!r || typeof r['latitude'] !== 'number' || !Number.isFinite(r['latitude'])) return null;
+  const o: Record<string, unknown> = {latitude: clampNum(r['latitude'], -90, 90, 0)};
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  if (num(r['longitude']) !== null) o['longitude'] = clampNum(r['longitude'], -180, 180, 0);
+  const d = r['date'];
+  if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim())) o['date'] = d.trim();
+  else if (num(d) !== null) o['date'] = Math.round(clampNum(d, 1, 366, 172));
+  const tod = num(r['timeOfDay']);
+  if (tod !== null) o['timeOfDay'] = ((tod % 24) + 24) % 24;
+  if (num(r['tzOffsetHours']) !== null) o['tzOffsetHours'] = clampNum(r['tzOffsetHours'], -14, 14, 0);
+  const ny = num(r['northYawDeg']);
+  if (ny !== null) o['northYawDeg'] = ((ny % 360) + 360) % 360;
+  return o as unknown as SolarTraitOptions;
+}
+
 /** Canonical `userData.xr.collider` proxy modes. */
 export type ColliderMode = boolean | 'box' | 'capsule' | 'only';
 

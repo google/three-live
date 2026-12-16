@@ -69,6 +69,9 @@ export interface HydratedThreeScene {
   /** Reconstructed `THREE.AnimationClip` instances. */
   // tslint:disable-next-line:no-any
   readonly animations: readonly any[];
+  /** Reconstructed `THREE.Fog` / `THREE.FogExp2` from `extras.xr.fog`, if present. */
+  // tslint:disable-next-line:no-any
+  readonly fog: any | null;
   /** Active `KHR_interactivity` runtime bound to this scene, if present. */
   readonly interactivity: ThreeInteractivityRuntime | null;
   /** Underlying validated `GLBData` (for `SceneEditor` / `prepareSceneEdit` / GLB export). */
@@ -925,6 +928,24 @@ export function hydrateGLBDataToThree(
     }
   }
 
+  // 6b. Scene-level `extras.xr.fog` hydration
+  const rf = gltf?.scenes?.[gltf.scene || 0]?.extras?.xr?.fog ?? gltf?.asset?.extras?.xr?.fog;
+  const rawFogCol = typeof rf?.color === 'string' ? rf.color.trim().toLowerCase() : '';
+  const fogCol = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(rawFogCol) ? rawFogCol : '#dbe8f2';
+  const clampFogN = (v: unknown, lo: number, hi: number, fb: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+  const fogNear = clampFogN(rf?.near, 0, 1e6, 10);
+  const fog =
+    rf?.type === 'linear' && THREE.Fog
+      ? new THREE.Fog(
+          fogCol,
+          fogNear,
+          Math.max(fogNear + 0.01, clampFogN(rf?.far, 0, 1e6, Math.max(fogNear + 1, 100))),
+        )
+      : rf?.type === 'exp2' && THREE.FogExp2
+        ? new THREE.FogExp2(fogCol, clampFogN(rf?.density, 0, 10, 0.01))
+        : null;
+
   // 7. Interactive behavior graph (`KHR_interactivity`)
   const interactivity = createThreeInteractivityRuntime({
     gltf,
@@ -970,6 +991,7 @@ export function hydrateGLBDataToThree(
     lights,
     cameras,
     animations,
+    fog,
     interactivity,
     glbData,
     stats: {

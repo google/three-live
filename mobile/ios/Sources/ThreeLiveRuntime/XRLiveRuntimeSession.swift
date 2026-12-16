@@ -561,6 +561,15 @@ public final class XRLiveRuntimeSession {
   /// Scene-authored bloom options parsed from `scenes[scene].extras.xr.bloom`.
   public private(set) var sceneBloom: XRLiveBloom?
 
+  /// Scene-authored distance fog parsed from `scenes[scene].extras.xr.fog`.
+  public private(set) var fog: XRFogOptions?
+
+  /// Scene-authored procedural sky & neutral IBL config (`scenes[scene].extras.xr.sky`).
+  public private(set) var sceneSky: XRSkyOptions?
+
+  /// Scene-authored geographic solar ephemeris options (`scenes[scene].extras.xr.solar`).
+  public private(set) var sceneSolar: XRSolarOptions?
+
   /// Resolves effective camera options by applying `sceneCameraOptions` underneath optional `host`
   /// overrides (explicit host options win).
   public func resolvedCameraOptions(host: XRCameraOptions? = nil) -> XRCameraOptions? {
@@ -1092,6 +1101,11 @@ public final class XRLiveRuntimeSession {
         }
       }
     }
+
+    let sceneEnvState = XRSceneEnvironmentState.parseFromGLTF(root)
+    fog = sceneEnvState.fog
+    sceneSky = sceneEnvState.sky
+    sceneSolar = sceneEnvState.solar
 
     for (mIdx, raw) in (XRJSON.array(root["materials"]) ?? []).prefix(Self.maxSceneElements)
       .enumerated()

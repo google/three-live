@@ -425,6 +425,12 @@ class XRLiveRuntimeSession(gltfJson: String) {
   val sceneEnvironmentIntensity: Float?
   /** Scene-authored declarative mood catalog (`asset.extras.xr.moods`). */
   val sceneMoods: Map<String, MoodPreset>
+  /** Scene-authored distance fog (`scenes[scene].extras.xr.fog`). */
+  val fog: FogOptions?
+  /** Scene-authored procedural sky & neutral IBL config (`scenes[scene].extras.xr.sky`). */
+  val sceneSky: SkyOptions?
+  /** Scene-authored geographic solar ephemeris options (`scenes[scene].extras.xr.solar`). */
+  val sceneSolar: SolarOptions?
 
   private val baseColor: DoubleArray
   private val emissive: DoubleArray
@@ -741,6 +747,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val assetXr = MiniJson.asMap(assetExtras?.get("xr"))
     val rawMoods = MiniJson.asMap(assetXr?.get("moods"))
     sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
+    val envState = SceneEnvironmentState.parseFromGltf(root)
+    fog = envState.fog
+    sceneSky = envState.sky
+    sceneSolar = envState.solar
     baseColor = DoubleArray(m * 4) { 1.0 }
     emissive = DoubleArray(m * 3)
     emissiveBase = DoubleArray(m * 3)

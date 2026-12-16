@@ -97,10 +97,14 @@ mod boa_api {
     use std::cell::RefCell;
 
     pub use crate::daylight::{
-        apply_daylight_to_scene, evaluate_daylight_state, evaluate_daylight_state_with_mood,
-        evaluate_lamp_factor, evaluate_material_env_intensity, normalize_lighting_role,
+        apply_daylight_to_scene, compute_solar_position, day_of_year_from_iso,
+        evaluate_daylight_state, evaluate_daylight_state_with_mood,
+        evaluate_daylight_state_with_solar, evaluate_lamp_factor, evaluate_material_env_intensity,
+        fog_factor, neutralize_sky_rgb, normalize_lighting_role, parse_fog_from_xr, parse_fog_spec,
         parse_lighting_from_xr, parse_mood_catalog, parse_mood_color, parse_mood_preset,
-        parse_time_of_day, DaylightLampsMode, DaylightState, LightingTraitOptions, MoodPreset,
+        parse_sky_from_xr, parse_solar_from_xr, parse_time_of_day, DaylightLampsMode,
+        DaylightState, FogConfig, LightingTraitOptions, MoodPreset, SkyOptions, SolarOptions,
+        SolarPosition,
     };
     pub use crate::engine::{
         classify_script_error, clear_compiler_extensions, default_kits_enabled,
