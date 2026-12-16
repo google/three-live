@@ -98,6 +98,60 @@ impl Default for RenderOptions {
     }
 }
 
+/// Hard upper bound (in pixels) for supersampled frame capture (`--scale` / `toBlob` / `toDataURL`).
+pub const MAX_CAPTURE_DIMENSION: u32 = 4096;
+
+/// Resolves even, aspect-preserving output dimensions for supersampled frame capture, matching
+/// Web `resolveCaptureDimensions`, iOS `XRFrameCapture.resolvePhotoDimensions`, and Android
+/// `PhotoCaptureDimensions.resolve`.
+///
+/// Explicit `width`/`height` override `scale`. Non-finite or `<= 0` inputs fall back cleanly
+/// (`scale -> 1.0`, ignored invalid overrides). Results are clamped proportionally to
+/// `min(max_dimension, device_max, MAX_CAPTURE_DIMENSION)` (even, `>= 2`).
+pub fn resolve_capture_dimensions(
+    base_w: u32,
+    base_h: u32,
+    scale: Option<f64>,
+    width: Option<u32>,
+    height: Option<u32>,
+    max_dimension: Option<u32>,
+    device_max: Option<u32>,
+) -> (u32, u32) {
+    let cap_raw = max_dimension
+        .filter(|&v| v > 0)
+        .unwrap_or(MAX_CAPTURE_DIMENSION)
+        .min(device_max.filter(|&v| v > 0).unwrap_or(MAX_CAPTURE_DIMENSION))
+        .min(MAX_CAPTURE_DIMENSION);
+    let cap = (cap_raw & !1).max(2);
+    let bw = (if base_w > 0 { base_w } else { 512 }) as f64;
+    let bh = (if base_h > 0 { base_h } else { 512 }) as f64;
+    let ow = width.filter(|&v| v > 0).map(|v| v as f64);
+    let oh = height.filter(|&v| v > 0).map(|v| v as f64);
+    let (mut w, mut h) = match (ow, oh) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w * (bh / bw)),
+        (None, Some(h)) => (h * (bw / bh), h),
+        (None, None) => {
+            let s = scale.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+            (bw * s, bh * s)
+        }
+    };
+    let longest = w.max(h);
+    if !longest.is_finite() || longest <= 0.0 {
+        w = bw;
+        h = bh;
+    } else if longest > cap as f64 {
+        let k = cap as f64 / longest;
+        w *= k;
+        h *= k;
+    }
+    let to_even = |v: f64| -> u32 {
+        let c = v.clamp(2.0, cap as f64);
+        (((c / 2.0).round() as u32) * 2).clamp(2, cap)
+    };
+    (to_even(w), to_even(h))
+}
+
 /// Optional world-space section clip planes (`x <= clip_x`, `y <= clip_y`, `z <= clip_z`)
 /// and named layer/group filter applied during headless rendering (`--clip-x/y/z`, `--layers`).
 #[derive(Debug, Clone, Default)]
@@ -3268,5 +3322,59 @@ mod slice_filter_tests {
         assert!(!is_anisotropy_eligible_sampler(9729, 9729));
         assert!(!is_anisotropy_eligible_sampler(9984, 9729));
         assert!(!is_anisotropy_eligible_sampler(9987, 9728));
+    }
+
+    #[test]
+    fn test_resolve_capture_dimensions_parity() {
+        // 2x supersample
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(2.0), None, None, None, Some(8192)),
+            (1920, 1080)
+        );
+        // 16x clamps proportionally to 4096 hard cap, even dimensions
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(16.0), None, None, None, Some(8192)),
+            (4096, 2304)
+        );
+        // max_dimension and device_max both clamp
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(4.0), None, None, Some(2048), Some(8192)),
+            (2048, 1152)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(4.0), None, None, Some(4096), Some(1024)),
+            (1024, 576)
+        );
+        // Explicit width/height override scale
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), Some(1280), None, None, None),
+            (1280, 720)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), None, Some(1080), None, None),
+            (1920, 1080)
+        );
+        assert_eq!(
+            resolve_capture_dimensions(960, 540, Some(3.0), Some(800), Some(800), None, None),
+            (800, 800)
+        );
+        // Guard against scale <= 0 and non-finite values
+        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                resolve_capture_dimensions(960, 540, Some(bad), None, None, None, None),
+                (960, 540),
+                "bad scale {bad:?} must fall back to 1x"
+            );
+        }
+        // Extreme finite scale overflows to infinity safely -> capped proportionally
+        assert_eq!(
+            resolve_capture_dimensions(512, 512, Some(1e308), None, None, None, None),
+            (512, 512)
+        );
+        // Odd dimensions round to even within cap
+        let (ow, oh) = resolve_capture_dimensions(101, 51, Some(1.0), None, None, Some(101), None);
+        assert_eq!(ow % 2, 0);
+        assert_eq!(oh % 2, 0);
+        assert!(ow <= 100 && oh <= 100);
     }
 }

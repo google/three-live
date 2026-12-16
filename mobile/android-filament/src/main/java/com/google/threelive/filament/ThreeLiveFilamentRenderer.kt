@@ -20,6 +20,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -225,6 +226,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var disposed = false
 
   private var pendingCapture: Pair<Int, (CapturedFrame?) -> Unit>? = null
+  private var pendingPhotoCapture:
+    Pair<com.google.threelive.CapturePhotoOptions, (com.google.threelive.CapturedPhoto?) -> Unit>? =
+    null
   private var captureInFlight = false
   private val encoder = Executors.newSingleThreadExecutor { r ->
     Thread(r, "three-live-capture").apply { isDaemon = true }
@@ -1033,6 +1037,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     listener = null
     pendingCapture?.second?.invoke(null)
     pendingCapture = null
+    pendingPhotoCapture?.second?.invoke(null)
+    pendingPhotoCapture = null
     encoder.shutdown()
     clearDynamicMeshes()
     destroyAsset()
@@ -1352,9 +1358,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val sc = swapChain ?: return
     if (renderer.beginFrame(sc, frameTimeNanos)) {
       renderer.render(filamentView)
-      pendingCapture?.let { (maxEdge, callback) ->
+      val cap = pendingCapture
+      if (cap != null) {
         pendingCapture = null
-        readFrame(maxEdge, callback)
+        readFrame(cap.first, cap.second)
+      } else {
+        pendingPhotoCapture?.let { (opts, callback) ->
+          pendingPhotoCapture = null
+          readPhoto(opts, callback)
+        }
       }
       renderer.endFrame()
     }
@@ -1362,11 +1374,79 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun captureFrame(maxEdge: Int, callback: (CapturedFrame?) -> Unit) {
     mainHandler.post {
-      if (disposed || swapChain == null || captureInFlight || pendingCapture != null) {
+      if (
+        disposed ||
+          swapChain == null ||
+          captureInFlight ||
+          pendingCapture != null ||
+          pendingPhotoCapture != null
+      ) {
         callback(null)
       } else {
         pendingCapture = maxEdge to callback
       }
+    }
+  }
+
+  /**
+   * Captures the next rendered swapchain frame encoded in [options.format] (PNG/JPEG/WebP) at
+   * dimensions resolved via [com.google.threelive.PhotoCaptureDimensions.resolve] (clamped to even
+   * dims <= `min(maxDimension, 4096)`). Note: reads from the active swapchain surface resolution.
+   */
+  override fun capturePhoto(
+    options: com.google.threelive.CapturePhotoOptions,
+    callback: (com.google.threelive.CapturedPhoto?) -> Unit,
+  ) {
+    mainHandler.post {
+      if (
+        disposed ||
+          swapChain == null ||
+          captureInFlight ||
+          pendingCapture != null ||
+          pendingPhotoCapture != null
+      ) {
+        callback(null)
+      } else {
+        pendingPhotoCapture = options to callback
+      }
+    }
+  }
+
+  private fun readPhoto(
+    options: com.google.threelive.CapturePhotoOptions,
+    callback: (com.google.threelive.CapturedPhoto?) -> Unit,
+  ) {
+    val w = viewportWidth
+    val h = viewportHeight
+    if (w <= 0 || h <= 0) {
+      callback(null)
+      return
+    }
+    val pixels = ByteBuffer.allocateDirect(w * h * 4)
+    captureInFlight = true
+    val descriptor =
+      Texture.PixelBufferDescriptor(
+        pixels,
+        Texture.Format.RGBA,
+        Texture.Type.UBYTE,
+        1,
+        0,
+        0,
+        w,
+        mainHandler,
+      ) {
+        captureInFlight = false
+        if (disposed || encoder.isShutdown) {
+          callback(null)
+        } else {
+          encoder.execute { callback(encodePhoto(pixels, w, h, options)) }
+        }
+      }
+    try {
+      renderer.readPixels(0, 0, w, h, descriptor)
+    } catch (e: RuntimeException) {
+      captureInFlight = false
+      callback(null)
     }
   }
 
@@ -3251,6 +3331,56 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         if (upright !== src) upright.recycle()
         src.recycle()
         CapturedFrame(out.toByteArray(), size[0], size[1], world, proj, System.currentTimeMillis())
+      } catch (e: RuntimeException) {
+        null
+      } catch (e: OutOfMemoryError) {
+        null
+      }
+    }
+
+    /** RGBA (bottom-up from GL) -> upright encoded photo at resolved clamped even dimensions. */
+    private fun encodePhoto(
+      pixels: ByteBuffer,
+      w: Int,
+      h: Int,
+      options: com.google.threelive.CapturePhotoOptions,
+    ): com.google.threelive.CapturedPhoto? {
+      return try {
+        pixels.rewind()
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        src.copyPixelsFromBuffer(pixels)
+        val size =
+          com.google.threelive.PhotoCaptureDimensions.resolve(
+            baseWidth = w,
+            baseHeight = h,
+            scale = options.scale,
+            width = options.width,
+            height = options.height,
+            maxDimension = options.maxDimension,
+            deviceMax = com.google.threelive.PhotoCaptureDimensions.MAX_DIMENSION,
+          )
+        val m = Matrix()
+        m.postScale(size[0].toFloat() / w, -size[1].toFloat() / h)
+        val upright = Bitmap.createBitmap(src, 0, 0, w, h, m, true)
+        val out = ByteArrayOutputStream()
+        val q = com.google.threelive.PhotoCaptureDimensions.clampQuality(options.quality)
+        val qPct = Math.round(q * 100.0).toInt().coerceIn(0, 100)
+        val compressFmt =
+          when (options.format) {
+            com.google.threelive.CapturePhotoFormat.PNG -> Bitmap.CompressFormat.PNG
+            com.google.threelive.CapturePhotoFormat.JPEG -> Bitmap.CompressFormat.JPEG
+            com.google.threelive.CapturePhotoFormat.WEBP ->
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+              } else {
+                @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+              }
+          }
+        val ok = upright.compress(compressFmt, if (options.format == com.google.threelive.CapturePhotoFormat.PNG) 100 else qPct, out)
+        if (upright !== src) upright.recycle()
+        src.recycle()
+        if (!ok) null
+        else com.google.threelive.CapturedPhoto(out.toByteArray(), options.format.mimeType, size[0], size[1])
       } catch (e: RuntimeException) {
         null
       } catch (e: OutOfMemoryError) {

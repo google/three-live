@@ -160,6 +160,17 @@ interface ThreeLiveSceneRenderer {
     callback(null)
   }
 
+  /**
+   * Captures a clean, optionally supersampled photo snapshot (PNG/JPEG/WebP, parity with Web
+   * `toBlob`/`toDataURL`) and calls [callback] once, or `null` when unsupported / busy.
+   */
+  fun capturePhoto(
+    options: CapturePhotoOptions = CapturePhotoOptions(),
+    callback: (CapturedPhoto?) -> Unit,
+  ) {
+    callback(null)
+  }
+
   /** Starts (looping) the glTF animation at [animationIndex]; `-1` plays every animation. */
   fun playAnimation(animationIndex: Int) {}
 
@@ -463,6 +474,102 @@ class CapturedFrame(
   val projection: FloatArray,
   val timestampMs: Long,
 )
+
+/** Image encoding format for supersampled photo capture (`toBlob` / `toDataURL` parity). */
+enum class CapturePhotoFormat(val mimeType: String) {
+  PNG("image/png"),
+  JPEG("image/jpeg"),
+  WEBP("image/webp"),
+}
+
+/** Options matching Web `CaptureOptions` (`toBlob` / `toDataURL`) and iOS `XRCapturePhotoOptions`. */
+data class CapturePhotoOptions
+@JvmOverloads
+constructor(
+  val scale: Double? = null,
+  val width: Int? = null,
+  val height: Int? = null,
+  val maxDimension: Int = PhotoCaptureDimensions.MAX_DIMENSION,
+  val format: CapturePhotoFormat = CapturePhotoFormat.PNG,
+  val quality: Double = 0.92,
+)
+
+/** Encoded photo returned by [ThreeLiveSceneRenderer.capturePhoto] / `RendererFrameSource`. */
+class CapturedPhoto(
+  val bytes: ByteArray,
+  val mimeType: String,
+  val width: Int,
+  val height: Int,
+) {
+  /** RFC 2397 data URL (`data:<mimeType>;base64,...`), matching Web `toDataURL()`. */
+  fun toDataURL(): String =
+    "data:$mimeType;base64,${com.google.threelive.gemini.LiveBase64.encode(bytes)}"
+}
+
+/** Shared dimension clamping helper matching Web `resolveCaptureDimensions` and Rust/iOS. */
+object PhotoCaptureDimensions {
+  const val MAX_DIMENSION: Int = 4096
+
+  @JvmStatic
+  @JvmOverloads
+  fun resolve(
+    baseWidth: Int,
+    baseHeight: Int,
+    scale: Double? = null,
+    width: Int? = null,
+    height: Int? = null,
+    maxDimension: Int? = null,
+    deviceMax: Int? = null,
+  ): IntArray {
+    val reqMax = if (maxDimension != null && maxDimension > 0) maxDimension else MAX_DIMENSION
+    val devMax = if (deviceMax != null && deviceMax > 0) deviceMax else MAX_DIMENSION
+    val cap = maxOf(2, (minOf(reqMax, devMax, MAX_DIMENSION) / 2) * 2)
+    val bw = (if (baseWidth > 0) baseWidth else 300).toDouble()
+    val bh = (if (baseHeight > 0) baseHeight else 150).toDouble()
+    val ow = if (width != null && width > 0) width.toDouble() else null
+    val oh = if (height != null && height > 0) height.toDouble() else null
+    var w: Double
+    var h: Double
+    when {
+      ow != null && oh != null -> {
+        w = ow
+        h = oh
+      }
+      ow != null -> {
+        w = ow
+        h = ow * (bh / bw)
+      }
+      oh != null -> {
+        w = oh * (bw / bh)
+        h = oh
+      }
+      else -> {
+        val s = if (scale != null && scale.isFinite() && scale > 0.0) scale else 1.0
+        w = bw * s
+        h = bh * s
+      }
+    }
+    val longest = maxOf(w, h)
+    if (!longest.isFinite() || longest <= 0.0) {
+      w = bw
+      h = bh
+    } else if (longest > cap.toDouble()) {
+      val k = cap.toDouble() / longest
+      w *= k
+      h *= k
+    }
+    fun toEven(v: Double): Int {
+      val clamped = v.coerceIn(2.0, cap.toDouble())
+      return (Math.round(clamped / 2.0).toInt() * 2).coerceIn(2, cap)
+    }
+    return intArrayOf(toEven(w), toEven(h))
+  }
+
+  /** Clamps lossy compression quality to `[0, 1]` (default `0.92` for non-finite values). */
+  @JvmStatic
+  fun clampQuality(quality: Double): Double =
+    if (quality.isFinite()) quality.coerceIn(0.0, 1.0) else 0.92
+}
 
 /** A hit on the loaded scene. [nodeIndex] is the glTF node owning the hit renderable. */
 class ThreeLivePick

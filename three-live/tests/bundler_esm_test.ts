@@ -108,11 +108,11 @@ async function main(): Promise<void> {
   }
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 115
-      : 118
+      ? 116
+      : 119
     : hasPrivMangle
-      ? 119
-      : 122;
+      ? 120
+      : 123;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,

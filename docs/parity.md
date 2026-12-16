@@ -13,8 +13,8 @@ Source of truth: [`docs/parity.json`](parity.json) (329 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 329 | 0 | 0 |
-| iOS / visionOS | 255 | 0 | 74 |
-| Android | 255 | 0 | 74 |
+| iOS / visionOS | 257 | 0 | 72 |
+| Android | 257 | 0 | 72 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -132,10 +132,6 @@ None — all tracked features have full cross-platform parity.
 | `method:showPoster.ios` | DOM poster overlay helper; native apps manage placeholder views directly. |
 | `method:showToast.android` | DOM toast overlay helper; native apps use platform UI notifications. |
 | `method:showToast.ios` | DOM toast overlay helper; native apps use platform UI notifications. |
-| `method:toBlob.android` | HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
-| `method:toBlob.ios` | HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
-| `method:toDataURL.android` | HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
-| `method:toDataURL.ios` | HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
 | `method:unregisterEffectComposer.android` | Browser Three.js EffectComposer teardown hook; native Android apps manage Filament post-processing directly. |
 | `method:unregisterEffectComposer.ios` | Browser Three.js EffectComposer teardown hook; native iOS apps manage RealityKit / Metal post-processing directly. |
 | `method:unregisterRenderer.android` | Browser custom WebGL/Canvas external renderer teardown hook; native Android manages Filament/Vulkan renderers directly. |

@@ -3538,16 +3538,28 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.jumpCameraToGoal();
   }
 
-  public toDataURL(type?: string, quality?: any): string {
-    this.viewer?.render?.();
-    return this.canvas ? this.canvas.toDataURL(type, quality) : '';
+  public toDataURL(
+    type?: string | import('./three-js-view').CaptureOptions,
+    quality?: number,
+  ): string {
+    if (!this.canvas) return '';
+    const opts = type && typeof type === 'object' ? type : undefined;
+    const mime = opts ? opts.mimeType : type;
+    const rawQ = opts ? (opts.quality ?? opts.qualityArgument) : quality;
+    const q = typeof rawQ === 'number' && Number.isFinite(rawQ) ? Math.max(0, Math.min(1, rawQ)) : rawQ;
+    const v = this.viewer as {beginCapture?: (o?: typeof opts) => (() => void) | null; render?: () => void} | null;
+    const restore = v?.beginCapture ? v.beginCapture(opts) : (v?.render?.(), () => {});
+    if (!restore) return '';
+    try {
+      return this.canvas.toDataURL(mime, q);
+    } finally {
+      restore();
+    }
   }
 
-  public toBlob(options?: {
-    mimeType?: string;
-    qualityArgument?: number;
-  }): Promise<Blob> {
-    this.viewer?.render?.();
+  public toBlob(
+    options?: import('./three-js-view').CaptureOptions,
+  ): Promise<Blob> {
     return new Promise((resolve, reject) => {
       if (!this.canvas || typeof this.canvas.toBlob !== 'function') {
         reject(
@@ -3555,14 +3567,35 @@ export class ThreeLiveElement extends BaseElement {
         );
         return;
       }
-      this.canvas.toBlob(
-        (blob) => {
-          if (blob) resolve(blob);
-          else reject(new Error('Failed to capture canvas blob.'));
-        },
-        options?.mimeType,
-        options?.qualityArgument,
-      );
+      const rawQ = options?.quality ?? options?.qualityArgument;
+      const q = typeof rawQ === 'number' && Number.isFinite(rawQ) ? Math.max(0, Math.min(1, rawQ)) : rawQ;
+      const v = this.viewer as {beginCapture?: (o?: typeof options) => (() => void) | null; render?: () => void} | null;
+      let restore: (() => void) | null;
+      try {
+        restore = v?.beginCapture ? v.beginCapture(options) : (v?.render?.(), () => {});
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      if (!restore) {
+        reject(new Error('Capture already in progress.'));
+        return;
+      }
+      const done = restore;
+      try {
+        this.canvas.toBlob(
+          (blob) => {
+            done();
+            if (blob) resolve(blob);
+            else reject(new Error('Failed to capture canvas blob.'));
+          },
+          options?.mimeType,
+          q,
+        );
+      } catch (e) {
+        done();
+        reject(e);
+      }
     });
   }
 

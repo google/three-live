@@ -337,6 +337,59 @@ export function computeDirectionalShadowNormalBias(
   );
 }
 
+/** Options for supersampled `toBlob()` / `toDataURL()` canvas captures (WebGL2 & WebGPU). */
+export interface CaptureOptions {
+  /** Multiplier applied to CSS width/height (e.g. `1`, `2`, `4`). Non-finite or `<= 0` falls back to `1`. */
+  scale?: number;
+  /** Explicit output width in pixels (overrides `scale`; preserves aspect if `height` omitted). */
+  width?: number;
+  /** Explicit output height in pixels (overrides `scale`; preserves aspect if `width` omitted). */
+  height?: number;
+  /** Maximum longest-edge dimension (clamped to `min(maxDimension, deviceMaxTex, 4096)`). */
+  maxDimension?: number;
+  /** Image MIME type (`'image/png'`, `'image/jpeg'`, `'image/webp'`). */
+  mimeType?: string;
+  /** Lossy compression quality in `[0, 1]` (takes precedence over legacy `qualityArgument`). */
+  quality?: number;
+  /** Legacy `<model-viewer>` alias for `quality`. */
+  qualityArgument?: number;
+}
+
+/**
+ * Resolves even, aspect-preserving capture dimensions clamped proportionally to
+ * `min(maxDimension, deviceMax, 4096)` (≥ 2 px). Matches Rust/iOS/Android capture helpers.
+ */
+export function resolveCaptureDimensions(
+  baseW: number,
+  baseH: number,
+  opts?: CaptureOptions,
+  deviceMax?: number,
+): [number, number] {
+  const pos = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+  const cap = Math.max(
+    2,
+    Math.floor(Math.min(pos(opts?.maxDimension) ?? 4096, pos(deviceMax) ?? 4096, 4096) / 2) * 2,
+  );
+  const bw = pos(baseW) ?? 300;
+  const bh = pos(baseH) ?? 150;
+  const ow = pos(opts?.width);
+  const oh = pos(opts?.height);
+  let w = ow ?? (oh ? oh * (bw / bh) : bw * (pos(opts?.scale) ?? 1));
+  let h = oh ?? (ow ? ow * (bh / bw) : bh * (pos(opts?.scale) ?? 1));
+  const longest = Math.max(w, h);
+  if (!Number.isFinite(longest) || longest <= 0) {
+    w = bw;
+    h = bh;
+  } else if (longest > cap) {
+    const k = cap / longest;
+    w *= k;
+    h *= k;
+  }
+  const even = (n: number) => Math.max(2, Math.min(cap, Math.round(Math.max(2, Math.min(cap, n)) / 2) * 2));
+  return [even(w), even(h)];
+}
+
 /**
  * Applies clamped anisotropic texture filtering (`[1, min(16, deviceMax)]`, default `8`)
  * to mipmapped linear 2D PBR textures under `root` (WebGL2 & WebGPU).
@@ -1014,6 +1067,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private loadedModelPlugins = new WeakSet<ThreeLivePlugin>();
   private modelReady = false;
   private inRender = false;
+  private inCapture = false;
+  private captureHold = false;
+  private capturePendingResize = false;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -2303,6 +2359,10 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public resize(): void {
+    if (this.inCapture) {
+      this.capturePendingResize = true;
+      return;
+    }
     const containerRect =
       typeof this.container?.getBoundingClientRect === 'function'
         ? this.container.getBoundingClientRect()
@@ -2794,7 +2854,7 @@ export class ThreeJsView implements WebSceneRenderer {
     clear?: boolean;
     isAR?: boolean;
   }): void {
-    if (this.destroyed || this.backendReady === false) return;
+    if (this.destroyed || this.backendReady === false || this.captureHold) return;
     if (this.inRender && !xrOverride) {
       this.renderDirty = true;
       return;
@@ -7623,6 +7683,88 @@ export class ThreeJsView implements WebSceneRenderer {
       ];
     } else {
       this.clearColor = [rOrRgba, g ?? 0, b ?? 0, a];
+    }
+  }
+
+  /**
+   * Prepares a clean, optionally supersampled single-frame capture (WebGL2 & WebGPU), guarding
+   * against re-entrant captures and deferring viewport resizes until the returned `restore()`
+   * callback executes. Returns `null` if destroyed or a capture is already in progress.
+   */
+  public beginCapture(opts?: CaptureOptions): (() => void) | null {
+    if (this.destroyed || this.inCapture) return null;
+    this.inCapture = true;
+    const sized =
+      opts != null &&
+      (opts.scale !== undefined ||
+        opts.width !== undefined ||
+        opts.height !== undefined ||
+        opts.maxDimension !== undefined);
+    // tslint:disable-next-line:no-any
+    const r = this.renderer as any;
+    const cam = this.camera;
+    const canResize = sized && Boolean(r && cam);
+    const prevW = this.lastCssWidth || this.canvas?.clientWidth || this.canvas?.width || 300;
+    const prevH = this.lastCssHeight || this.canvas?.clientHeight || this.canvas?.height || 150;
+    const prevDpr = canResize ? (r.getPixelRatio?.() ?? this.getEffectiveDpr()) : 1;
+    const prevAspect = cam?.aspect ?? 1;
+    const prevFov = cam?.fov ?? 45;
+    const pr5 = vPr5(this);
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      this.captureHold = false;
+      try {
+        if (canResize) {
+          this.lastCssWidth = prevW;
+          this.lastCssHeight = prevH;
+          r.setPixelRatio?.(prevDpr);
+          r.setSize?.(prevW, prevH, false);
+          const [pxW, pxH] = viewPxSize(this, prevDpr, prevW, prevH);
+          pr5.ec?.setSize?.(pxW, pxH, false);
+          pr5.er?.resize?.(pxW, pxH);
+          cam.aspect = prevAspect;
+          cam.fov = prevFov;
+          cam.updateProjectionMatrix?.();
+          if (cam.projectionMatrix?.elements) this.projMatrix?.set?.(cam.projectionMatrix.elements);
+          this.planarMirrors?.invalidate?.();
+        }
+      } finally {
+        this.inCapture = false;
+        if (!this.destroyed) {
+          if (this.capturePendingResize) {
+            this.capturePendingResize = false;
+            this.resize();
+          }
+          if (canResize) this.render();
+        }
+      }
+    };
+    try {
+      if (canResize) {
+        const devMax =
+          r.backend?.device?.limits?.maxTextureDimension2D ??
+          r.capabilities?.maxTextureSize ??
+          4096;
+        const [outW, outH] = resolveCaptureDimensions(prevW, prevH, opts, devMax);
+        this.lastCssWidth = outW;
+        this.lastCssHeight = outH;
+        r.setPixelRatio?.(1);
+        r.setSize?.(outW, outH, false);
+        pr5.ec?.setSize?.(outW, outH, false);
+        pr5.er?.resize?.(outW, outH);
+        cam.aspect = outW / outH;
+        cam.updateProjectionMatrix?.();
+        if (cam.projectionMatrix?.elements) this.projMatrix?.set?.(cam.projectionMatrix.elements);
+        this.planarMirrors?.invalidate?.();
+      }
+      this.render();
+      this.captureHold = true;
+      return restore;
+    } catch (e) {
+      restore();
+      throw e;
     }
   }
 

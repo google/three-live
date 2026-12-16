@@ -43,12 +43,136 @@ public struct XRCapturedFrame: Sendable {
   }
 }
 
+/// Image encoding format for supersampled photo capture (`capturePhoto` / Web `toBlob`/`toDataURL`).
+public enum XRCapturePhotoFormat: String, Sendable, CaseIterable {
+  case png
+  case jpeg
+  case webp
+
+  public var mimeType: String {
+    switch self {
+    case .png: return "image/png"
+    case .jpeg: return "image/jpeg"
+    case .webp: return "image/webp"
+    }
+  }
+}
+
+/// Options matching Web `CaptureOptions` (`toBlob` / `toDataURL`) and Android `CapturePhotoOptions`.
+public struct XRCapturePhotoOptions: Sendable {
+  public var scale: Double?
+  public var width: Int?
+  public var height: Int?
+  public var maxDimension: Int
+  public var format: XRCapturePhotoFormat
+  public var quality: Double
+
+  public init(
+    scale: Double? = nil,
+    width: Int? = nil,
+    height: Int? = nil,
+    maxDimension: Int = XRFrameCapture.maxPhotoDimension,
+    format: XRCapturePhotoFormat = .png,
+    quality: Double = 0.92
+  ) {
+    self.scale = scale
+    self.width = width
+    self.height = height
+    self.maxDimension = maxDimension
+    self.format = format
+    self.quality = quality
+  }
+}
+
+/// Encoded photo returned by `ARViewFrameSource.capturePhoto(...)`.
+public struct XRCapturedPhoto: Sendable {
+  public var data: Data
+  public var mimeType: String
+  public var width: Int
+  public var height: Int
+
+  public init(data: Data, mimeType: String, width: Int, height: Int) {
+    self.data = data
+    self.mimeType = mimeType
+    self.width = width
+    self.height = height
+  }
+
+  /// RFC 2397 data URL (`data:<mimeType>;base64,...`), matching Web `toDataURL()`.
+  public var dataURL: String {
+    XRFrameCapture.encodeDataURL(data: data, mimeType: mimeType)
+  }
+}
+
 /// Platform-neutral helpers for frame capture.
 public enum XRFrameCapture {
   /// Default longest edge of streamed frames, in pixels.
   public static let defaultMaxEdge = 768
+  /// Hard upper bound (in pixels) for supersampled photo capture (`toBlob` / `toDataURL` parity).
+  public static let maxPhotoDimension = 4096
   /// Number of sent frames whose matrices are kept.
   public static let history = 4
+
+  /// Resolves even, aspect-preserving photo dimensions clamped proportionally to
+  /// `min(maxDimension, deviceMax, maxPhotoDimension)` (≥ 2 px). Explicit `width`/`height`
+  /// override `scale`; non-finite or `<= 0` scale values fall back safely to `1.0`.
+  public static func resolvePhotoDimensions(
+    baseWidth: Int,
+    baseHeight: Int,
+    scale: Double? = nil,
+    width: Int? = nil,
+    height: Int? = nil,
+    maxDimension: Int? = nil,
+    deviceMax: Int? = nil
+  ) -> (width: Int, height: Int) {
+    let reqMax = (maxDimension ?? maxPhotoDimension) > 0 ? (maxDimension ?? maxPhotoDimension) : maxPhotoDimension
+    let devMax = (deviceMax ?? maxPhotoDimension) > 0 ? (deviceMax ?? maxPhotoDimension) : maxPhotoDimension
+    let cap = max(2, (min(reqMax, min(devMax, maxPhotoDimension)) / 2) * 2)
+    let bw = Double(baseWidth > 0 ? baseWidth : 300)
+    let bh = Double(baseHeight > 0 ? baseHeight : 150)
+    let ow = width.flatMap { $0 > 0 ? Double($0) : nil }
+    let oh = height.flatMap { $0 > 0 ? Double($0) : nil }
+    var w: Double
+    var h: Double
+    if let ow = ow, let oh = oh {
+      w = ow
+      h = oh
+    } else if let ow = ow {
+      w = ow
+      h = ow * (bh / bw)
+    } else if let oh = oh {
+      w = oh * (bw / bh)
+      h = oh
+    } else {
+      let s = scale.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
+      w = bw * s
+      h = bh * s
+    }
+    let longest = max(w, h)
+    if !longest.isFinite || longest <= 0 {
+      w = bw
+      h = bh
+    } else if longest > Double(cap) {
+      let k = Double(cap) / longest
+      w *= k
+      h *= k
+    }
+    func toEven(_ v: Double) -> Int {
+      let clamped = max(2.0, min(Double(cap), v))
+      return max(2, min(cap, Int((clamped / 2.0).rounded()) * 2))
+    }
+    return (toEven(w), toEven(h))
+  }
+
+  /// Clamps a lossy compression quality to `[0, 1]` (default `0.92` for non-finite inputs).
+  public static func clampQuality(_ quality: Double) -> Double {
+    quality.isFinite ? max(0.0, min(1.0, quality)) : 0.92
+  }
+
+  /// Formats raw image bytes as a base64 `data:` URL.
+  public static func encodeDataURL(data: Data, mimeType: String) -> String {
+    "data:\(mimeType);base64,\(data.base64EncodedString())"
+  }
 
   /// Scales `(width, height)` so the longest edge is at most `maxEdge`, keeping aspect (≥ 1 px).
   public static func fit(width: Int, height: Int, maxEdge: Int) -> (width: Int, height: Int) {
@@ -124,6 +248,7 @@ public final class XRFrameHistory: @unchecked Sendable {
     private weak var arView: ARView?
     private let maxEdge: Int
     private let fieldOfViewDegrees: () -> Double
+    private var photoInFlight = false
 
     /// - Parameters:
     ///   - fieldOfViewDegrees: the vertical field of view of the non-AR camera (AR mode uses
@@ -223,6 +348,99 @@ public final class XRFrameHistory: @unchecked Sendable {
           timestamp: Date().timeIntervalSince1970)
         history.remember(frame)
         done(frame)
+      }
+    }
+
+    /// Captures a clean, optionally supersampled photo snapshot without HUD overlays (parity with
+    /// Web `toBlob`/`toDataURL`). Guards against re-entrant captures and clamps output to even
+    /// dimensions `<= min(maxDimension, 4096)`. On non-AR views, temporarily elevates
+    /// `contentScaleFactor` up to the requested multiplier and restores it upon completion.
+    /// Note: UIKit has no built-in WebP encoder, so `.webp` falls back to PNG (`image/png`).
+    public func capturePhoto(
+      scale: Double? = nil,
+      maxDimension: Int = XRFrameCapture.maxPhotoDimension,
+      format: XRCapturePhotoFormat = .png,
+      quality: Double = 0.92,
+      completion: @escaping (XRCapturedPhoto?) -> Void
+    ) {
+      capturePhoto(
+        options: XRCapturePhotoOptions(
+          scale: scale, maxDimension: maxDimension, format: format, quality: quality),
+        completion: completion)
+    }
+
+    /// Captures a photo snapshot with full `XRCapturePhotoOptions`.
+    public func capturePhoto(
+      options: XRCapturePhotoOptions = XRCapturePhotoOptions(),
+      completion: @escaping (XRCapturedPhoto?) -> Void
+    ) {
+      guard !paused, !photoInFlight, let arView = arView else {
+        completion(nil)
+        return
+      }
+      let policy = capabilities ?? ThreeLiveCapabilities.defaultPolicy
+      guard
+        capabilityGuard.check(
+          policy: policy,
+          capability: .camera,
+          feature: "arViewFrameSource",
+          dedup: true,
+          onDenied: onCapabilityDenied
+        )
+      else {
+        completion(nil)
+        return
+      }
+      let bounds = arView.bounds.size
+      guard bounds.width > 0, bounds.height > 0 else {
+        completion(nil)
+        return
+      }
+      let baseW = max(1, Int(bounds.width.rounded()))
+      let baseH = max(1, Int(bounds.height.rounded()))
+      let target = XRFrameCapture.resolvePhotoDimensions(
+        baseWidth: baseW,
+        baseHeight: baseH,
+        scale: options.scale,
+        width: options.width,
+        height: options.height,
+        maxDimension: options.maxDimension,
+        deviceMax: XRFrameCapture.maxPhotoDimension
+      )
+      photoInFlight = true
+      let prevScale = arView.contentScaleFactor
+      let wantScale = max(Double(target.width) / Double(baseW), Double(target.height) / Double(baseH))
+      let changedScale = arView.cameraMode != .ar && wantScale > Double(prevScale)
+      if changedScale {
+        arView.contentScaleFactor = CGFloat(min(4.0, wantScale))
+      }
+      let q = CGFloat(XRFrameCapture.clampQuality(options.quality))
+      let fmt = options.format
+      arView.snapshot(saveToHDR: false) { [weak self, weak arView] image in
+        if changedScale, let arView = arView {
+          arView.contentScaleFactor = prevScale
+        }
+        self?.photoInFlight = false
+        guard let image = image else {
+          completion(nil)
+          return
+        }
+        let renderFmt = UIGraphicsImageRendererFormat.default()
+        renderFmt.scale = 1
+        let renderer = UIGraphicsImageRenderer(
+          size: CGSize(width: target.width, height: target.height), format: renderFmt)
+        let rect = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+        let data: Data
+        let mime: String
+        switch fmt {
+        case .jpeg:
+          data = renderer.jpegData(withCompressionQuality: q) { _ in image.draw(in: rect) }
+          mime = fmt.mimeType
+        case .png, .webp:
+          data = renderer.pngData { _ in image.draw(in: rect) }
+          mime = XRCapturePhotoFormat.png.mimeType
+        }
+        completion(XRCapturedPhoto(data: data, mimeType: mime, width: target.width, height: target.height))
       }
     }
   }

@@ -2406,10 +2406,12 @@
           "test": "three-live/tests/three_live_element_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt"
         }
       }
     },
@@ -2423,10 +2425,12 @@
           "test": "three-live/tests/three_live_element_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt"
         }
       }
     },
@@ -6282,22 +6286,6 @@
     "bundle:three-live-webgpu.min.js.android": {
       "kind": "permanent",
       "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
-    },
-    "method:toDataURL.ios": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toDataURL.android": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toBlob.ios": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
-    },
-    "method:toBlob.android": {
-      "kind": "permanent",
-      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
     },
     "method:showToast.ios": {
       "kind": "permanent",
