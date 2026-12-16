@@ -241,6 +241,25 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val target = DoubleArray(3)
   private val rootMatrix = FloatArray(16)
   private val scratch16 = FloatArray(16)
+  private val localShadowWorldXf = FloatArray(16)
+  private var _maxLocalShadowLights: Int = RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS
+  private val activeLocalShadowLightNodes = HashSet<Int>()
+  private var lastLocalShadowCamPos: DoubleArray? = null
+
+  /** Maximum simultaneous shadow-casting local punctual lights (`0..16`, default `4`). */
+  val maxLocalShadowLights: Int
+    get() = _maxLocalShadowLights
+
+  /** Sets the maximum simultaneous shadow-casting local lights (`0..16`, default `4`). */
+  fun setMaxLocalShadowLights(count: Int) {
+    val next = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    if (next == _maxLocalShadowLights) return
+    _maxLocalShadowLights = next
+    lastLocalShadowCamPos = null
+    if (!disposed) {
+      applyShadowLightState()
+    }
+  }
 
   private val frameCallback =
     object : Choreographer.FrameCallback {
@@ -1422,6 +1441,47 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val far = Math.max(orbit.boundsRadius * 20, 100.0)
     camera.setProjection(orbit.effectiveFieldOfViewDeg(aspect), aspect, 0.05, far, Camera.Fov.VERTICAL)
     camera.getModelMatrix(cameraWorld)
+    if (shadowMapsMode != "off") {
+      val idx = sceneIndex
+      if (idx != null) {
+        var hasLocalCaster = false
+        for (pl in idx.punctualLights) {
+          if ((pl.type == "point" || pl.type == "spot") && pl.shadow?.cast == true) {
+            hasLocalCaster = true
+            break
+          }
+        }
+        if (hasLocalCaster) {
+          val prev = lastLocalShadowCamPos
+          val moved =
+            if (prev == null) {
+              true
+            } else {
+              val dx = eye[0] - prev[0]
+              val dy = eye[1] - prev[1]
+              val dz = eye[2] - prev[2]
+              val d2 = dx * dx + dy * dy + dz * dz
+              d2.isFinite() && d2 > 0.01
+            }
+          if (moved) {
+            val nextLocal =
+              computeActiveLocalShadowNodes(
+                index = idx,
+                timeOfDayActive = daylightController.isActive,
+                camX = eye[0],
+                camY = eye[1],
+                camZ = eye[2],
+              )
+            lastLocalShadowCamPos = doubleArrayOf(eye[0], eye[1], eye[2])
+            if (nextLocal.size != activeLocalShadowLightNodes.size ||
+                !activeLocalShadowLightNodes.containsAll(nextLocal)
+            ) {
+              applyShadowLightState()
+            }
+          }
+        }
+      }
+    }
 
     advanceAnimation(dt)
     if (dt > 0.0 && tslGraphsByIndex.any { it?.usesTime == true }) {
@@ -1810,6 +1870,79 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
   }
 
+  private fun computeActiveLocalShadowNodes(
+    index: GltfSceneIndex,
+    timeOfDayActive: Boolean,
+    camX: Double,
+    camY: Double,
+    camZ: Double,
+  ): List<Int> {
+    if (_maxLocalShadowLights <= 0) return emptyList()
+    val tm = engine.transformManager
+    val localCandidates = ArrayList<com.google.threelive.LocalShadowLightCandidate>()
+    for (pl in index.punctualLights) {
+      if (pl.shadow?.cast != true || (pl.type != "point" && pl.type != "spot")) continue
+      val entity = nodeEntities.getOrElse(pl.nodeIndex) { 0 }
+      if (entity == 0 || entity in hiddenEntities) continue
+      val baseline =
+        lightBaselines.getOrPut(pl.nodeIndex) {
+          com.google.threelive.LightBaseline(
+            intensity = pl.intensity,
+            color =
+              if (pl.color.size >= 3) floatArrayOf(pl.color[0], pl.color[1], pl.color[2])
+              else floatArrayOf(1f, 1f, 1f),
+            decay = pl.decay,
+          )
+        }
+      val effIntensity =
+        if (timeOfDayActive) {
+          val trait = nodeLightingTraits[pl.nodeIndex]
+          val effRole = pl.role ?: trait?.role
+          daylightController
+            .resolveLight(
+              baseline = baseline,
+              role = effRole,
+              perLightMoods = pl.moodOverrides,
+              trait = trait,
+              isLamp = effRole != "sun",
+            )
+            .intensity
+            .toDouble()
+        } else {
+          baseline.intensity.toDouble()
+        }
+      if (!effIntensity.isFinite() || effIntensity <= 0.0) continue
+      val ti = tm.getInstance(entity)
+      var wx = 0.0
+      var wy = 0.0
+      var wz = 0.0
+      if (ti != 0) {
+        tm.getWorldTransform(ti, localShadowWorldXf)
+        wx = localShadowWorldXf[12].toDouble()
+        wy = localShadowWorldXf[13].toDouble()
+        wz = localShadowWorldXf[14].toDouble()
+      }
+      localCandidates.add(
+        com.google.threelive.LocalShadowLightCandidate(
+          id = pl.nodeIndex,
+          x = wx,
+          y = wy,
+          z = wz,
+          intensity = effIntensity,
+          range = pl.range.toDouble(),
+          isCurrentlyActive = activeLocalShadowLightNodes.contains(pl.nodeIndex),
+        ),
+      )
+    }
+    return RenderScalePolicy.selectNearestLocalShadowLights(
+      candidates = localCandidates,
+      camX = camX,
+      camY = camY,
+      camZ = camZ,
+      maxCount = _maxLocalShadowLights,
+    )
+  }
+
   private fun applyShadowLightState() {
     val lm = engine.lightManager
     val shadowsDisabled = shadowMapsMode == "off"
@@ -1817,11 +1950,36 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val hasScenePunctualLights = index?.punctualLights?.any { it.intensity > 0f } == true
     val timeOfDayActive = daylightController.isActive
     val useStudioLights = studioLightsEnabled(hasScenePunctualLights, timeOfDayActive)
+    val shadowLightNodeSet = HashSet<Int>()
+    if (!shadowsDisabled && index != null) {
+      orbit.eye(eye)
+      var dirShadowCount = 0
+      for (pl in index.punctualLights) {
+        if (pl.shadow?.cast == true && pl.type == "directional" && dirShadowCount < 4) {
+          shadowLightNodeSet.add(pl.nodeIndex)
+          dirShadowCount++
+        }
+      }
+      val chosenLocal =
+        computeActiveLocalShadowNodes(
+          index = index,
+          timeOfDayActive = timeOfDayActive,
+          camX = eye[0],
+          camY = eye[1],
+          camZ = eye[2],
+        )
+      activeLocalShadowLightNodes.clear()
+      activeLocalShadowLightNodes.addAll(chosenLocal)
+      shadowLightNodeSet.addAll(chosenLocal)
+      lastLocalShadowCamPos = doubleArrayOf(eye[0], eye[1], eye[2])
+    } else {
+      activeLocalShadowLightNodes.clear()
+    }
     val shadowLights =
-      if (shadowsDisabled || index == null) {
+      if (shadowLightNodeSet.isEmpty() || index == null) {
         emptyList()
       } else {
-        index.punctualLights.filter { it.shadow?.cast == true }.take(4)
+        index.punctualLights.filter { it.shadow?.cast == true && shadowLightNodeSet.contains(it.nodeIndex) }
       }
     val sunInstance = lm.getInstance(sunEntity)
     val fillInstance = lm.getInstance(fillLightEntity)
@@ -2355,6 +2513,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     asset = null
     sceneIndex = null
+    activeLocalShadowLightNodes.clear()
+    lastLocalShadowCamPos = null
     boneMatricesDirty = false
     nodeEntities = IntArray(0)
     entityToNode.clear()

@@ -11150,6 +11150,560 @@ fn test_phase5a_parallel_ao_node_vs_boa_parity_and_bounce() {
 }
 
 #[test]
+fn test_p4lite_moz_lightmap_roundtrip_compress_pool_and_render() {
+    use three_live_compiler::{
+        compress_glb, encode_png_rgba, pool_glb_buffer_views, read_glb, render_scene_rgba,
+        transcode_three_to_glb, GlbCompression, RenderOptions, RenderViewMode,
+    };
+
+    // 1. Build a standard external GLB (Blender/xatlas/Hubs style) with TEXCOORD_1,
+    //    MOZ_lightmap (bright green on left half of uv1, dark on right half), and
+    //    extras.xr.lightMapMoods.cozy (bright red/warm). uv0 points to the dark right half
+    //    so only true TEXCOORD_1 sampling picks the bright green left half!
+    let mut base_rgba = vec![0u8; 4 * 4 * 4];
+    for y in 0..4 {
+        for x in 0..4 {
+            let o = (y * 4 + x) * 4;
+            if x < 2 {
+                // Left half (u1 in [0.05, 0.35]): strong green indirect lightmap
+                base_rgba[o] = 10;
+                base_rgba[o + 1] = 245;
+                base_rgba[o + 2] = 20;
+                base_rgba[o + 3] = 255;
+            } else {
+                // Right half (u0 in [0.70, 0.95]): near-black
+                base_rgba[o] = 2;
+                base_rgba[o + 1] = 2;
+                base_rgba[o + 2] = 2;
+                base_rgba[o + 3] = 255;
+            }
+        }
+    }
+    let mut cozy_rgba = vec![0u8; 4 * 4 * 4];
+    for px in cozy_rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[240, 40, 15, 255]);
+    }
+    let base_png = encode_png_rgba(4, 4, &base_rgba).expect("encode base lm png");
+    let cozy_png = encode_png_rgba(4, 4, &cozy_rgba).expect("encode cozy lm png");
+
+    // Front-facing quad in XY plane facing +Z
+    let positions: [f32; 12] = [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let normals: [f32; 12] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let uv0: [f32; 8] = [0.7, 0.1, 0.95, 0.1, 0.95, 0.9, 0.7, 0.9]; // dark half
+    let uv1: [f32; 8] = [0.05, 0.1, 0.35, 0.1, 0.35, 0.9, 0.05, 0.9]; // bright green half
+    let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut bvs: Vec<serde_json::Value> = Vec::new();
+    let mut push_bv = |bytes: &[u8], target: Option<u32>| -> usize {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let off = bin.len();
+        bin.extend_from_slice(bytes);
+        let idx = bvs.len();
+        let mut obj =
+            serde_json::json!({ "buffer": 0, "byteOffset": off, "byteLength": bytes.len() });
+        if let Some(t) = target {
+            obj["target"] = serde_json::json!(t);
+        }
+        bvs.push(obj);
+        idx
+    };
+    let pos_bytes: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let nrm_bytes: Vec<u8> = normals.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let uv0_bytes: Vec<u8> = uv0.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let uv1_bytes: Vec<u8> = uv1.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let idx_bytes: Vec<u8> = indices.iter().flat_map(|u| u.to_le_bytes()).collect();
+
+    let bv_pos = push_bv(&pos_bytes, Some(34962));
+    let bv_nrm = push_bv(&nrm_bytes, Some(34962));
+    let bv_uv0 = push_bv(&uv0_bytes, Some(34962));
+    let bv_uv1 = push_bv(&uv1_bytes, Some(34962));
+    let bv_idx = push_bv(&idx_bytes, Some(34963));
+    let bv_base_png = push_bv(&base_png, None);
+    let bv_cozy_png = push_bv(&cozy_png, None);
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    let gltf_json = serde_json::json!({
+        "asset": {
+            "version": "2.0",
+            "generator": "ExternalLightmapTest",
+            "extras": {
+                "lights": [
+                    { "light_type": "directional", "color": [1.0, 1.0, 1.0], "intensity": 0.05, "position": [0.0, 0.0, 4.0], "direction": [0.0, 0.0, 1.0] }
+                ]
+            }
+        },
+        "extensionsUsed": ["MOZ_lightmap"],
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "BakedQuad", "mesh": 0 }],
+        "meshes": [{
+            "name": "BakedQuad",
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 3 },
+                "indices": 4,
+                "material": 0
+            }]
+        }],
+        "materials": [{
+            "name": "WallMat",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.9, 0.9, 0.9, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.9
+            },
+            "extensions": {
+                "MOZ_lightmap": { "index": 0, "texCoord": 1, "intensity": 1.6 }
+            },
+            "extras": {
+                "xr": {
+                    "lightMapMoods": {
+                        "cozy": { "index": 1, "texCoord": 1, "intensity": 1.5 }
+                    }
+                }
+            }
+        }],
+        "textures": [{ "source": 0 }, { "source": 1 }],
+        "images": [
+            { "bufferView": bv_base_png, "mimeType": "image/png" },
+            { "bufferView": bv_cozy_png, "mimeType": "image/png" }
+        ],
+        "accessors": [
+            { "bufferView": bv_pos, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 0.0] },
+            { "bufferView": bv_nrm, "componentType": 5126, "count": 4, "type": "VEC3" },
+            { "bufferView": bv_uv0, "componentType": 5126, "count": 4, "type": "VEC2" },
+            { "bufferView": bv_uv1, "componentType": 5126, "count": 4, "type": "VEC2" },
+            { "bufferView": bv_idx, "componentType": 5123, "count": 6, "type": "SCALAR" }
+        ],
+        "bufferViews": bvs,
+        "buffers": [{ "byteLength": bin.len() }]
+    });
+
+    let mut jbytes = serde_json::to_vec(&gltf_json).unwrap();
+    while jbytes.len() % 4 != 0 {
+        jbytes.push(b' ');
+    }
+    let total = 12 + 8 + jbytes.len() + 8 + bin.len();
+    let mut ext_glb = Vec::with_capacity(total);
+    ext_glb.extend_from_slice(b"glTF");
+    ext_glb.extend_from_slice(&2u32.to_le_bytes());
+    ext_glb.extend_from_slice(&(total as u32).to_le_bytes());
+    ext_glb.extend_from_slice(&(jbytes.len() as u32).to_le_bytes());
+    ext_glb.extend_from_slice(b"JSON");
+    ext_glb.extend_from_slice(&jbytes);
+    ext_glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    ext_glb.extend_from_slice(b"BIN\0");
+    ext_glb.extend_from_slice(&bin);
+
+    // 2. Round-trip through read_glb, pool_glb_buffer_views, AND compress_glb(Meshopt)
+    let pooled = pool_glb_buffer_views(&ext_glb).expect("pool_glb_buffer_views");
+    let meshopt = compress_glb(&ext_glb, GlbCompression::Meshopt).expect("compress_glb(Meshopt)");
+
+    for (label, bytes) in [("raw", &ext_glb), ("pooled", &pooled), ("meshopt", &meshopt)] {
+        let jl = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let j: serde_json::Value = serde_json::from_slice(&bytes[20..20 + jl]).unwrap();
+        let used = j["extensionsUsed"].as_array().expect("extensionsUsed");
+        assert!(
+            used.iter().any(|v| v == "MOZ_lightmap"),
+            "{label}: MOZ_lightmap in extensionsUsed"
+        );
+        if let Some(req) = j["extensionsRequired"].as_array() {
+            assert!(
+                !req.iter().any(|v| v == "MOZ_lightmap"),
+                "{label}: MOZ_lightmap must not be in extensionsRequired"
+            );
+        }
+        assert!(
+            j["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"].is_number(),
+            "{label}: TEXCOORD_1 preserved"
+        );
+        assert_eq!(
+            j["materials"][0]["extensions"]["MOZ_lightmap"]["texCoord"], 1,
+            "{label}: texCoord"
+        );
+        assert!(
+            j["materials"][0]["extras"]["xr"]["lightMapMoods"]["cozy"]["index"].is_number(),
+            "{label}: lightMapMoods preserved"
+        );
+        let sg = read_glb(bytes).unwrap_or_else(|e| panic!("{label} read_glb: {e}"));
+        assert_eq!(sg.meshes[0].uvs1.len(), 4, "{label}: uvs1 decoded");
+        assert!(sg.materials[0].lightmap_texture.is_some(), "{label}: lightmap_texture decoded");
+        assert_eq!(sg.materials[0].lightmap_tex_coord, 1, "{label}: lightmap_tex_coord");
+        assert!((sg.materials[0].lightmap_intensity - 1.6).abs() < 1e-4, "{label}: intensity");
+        let cozy = sg.materials[0].lightmap_moods.get("cozy").expect("cozy mood decoded");
+        assert_eq!(cozy.tex_coord, 1);
+        assert!((cozy.intensity - 1.5).abs() < 1e-4);
+    }
+
+    // 3. Software rasterizer: bright green uv1 lightmap visibly boosts green vs un-lightmapped,
+    //    and mood="cozy" shifts pixel strongly red!
+    let sg_lm = read_glb(&meshopt).expect("read meshopt glb");
+    let mut sg_plain = sg_lm.clone();
+    sg_plain.materials[0].lightmap_texture = None;
+    sg_plain.materials[0].lightmap_moods.clear();
+
+    let center_rgb = |sg: &three_live_compiler::SceneGraph, mood: Option<&str>| -> [u8; 3] {
+        let (w, h, rgba) = render_scene_rgba(
+            sg,
+            &RenderOptions {
+                width: 64,
+                height: 64,
+                view: RenderViewMode::Front,
+                mood: mood.map(str::to_string),
+                ..Default::default()
+            },
+        );
+        let idx = (((h / 2) * w + (w / 2)) * 4) as usize;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+    };
+    let plain_px = center_rgb(&sg_plain, None);
+    let base_px = center_rgb(&sg_lm, None);
+    let cozy_px = center_rgb(&sg_lm, Some("cozy"));
+    assert!(
+        base_px[1] > plain_px[1].saturating_add(40) && base_px[1] > base_px[0].saturating_add(40),
+        "expected MOZ_lightmap on TEXCOORD_1 to strongly boost green: plain={plain_px:?} base={base_px:?}"
+    );
+    assert!(
+        cozy_px[0] > base_px[0].saturating_add(40) && cozy_px[0] > cozy_px[1].saturating_add(40),
+        "expected lightMapMoods['cozy'] to shift strongly red: base={base_px:?} cozy={cozy_px:?}"
+    );
+
+    // 4. Confirm compiling a JS scene with lightMap + uv1 + lightMapMoods round-trips cleanly.
+    let js_script = r#"
+        const mkTex = (r, g, b) => {
+            const d = new Uint8Array([r,g,b,255, r,g,b,255, r,g,b,255, r,g,b,255]);
+            const t = new THREE.DataTexture(d, 2, 2);
+            t.channel = 1;
+            t.needsUpdate = true;
+            return t;
+        };
+        const geo = new THREE.PlaneGeometry(2, 2);
+        geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array([0,0, 1,0, 0,1, 1,1]), 2));
+        const mat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            lightMap: mkTex(40, 220, 60),
+            lightMapIntensity: 1.2,
+        });
+        mat.userData.xr = { lightMapMoods: { dusk: { map: mkTex(220, 100, 40), intensity: 0.8 } } };
+        scene.add(new THREE.Mesh(geo, mat));
+    "#;
+    let compiled_glb =
+        transcode_three_to_glb(js_script).expect("compile JS scene with MOZ_lightmap");
+    let compiled_sg = read_glb(&compiled_glb).expect("read compiled MOZ_lightmap GLB");
+    assert_eq!(compiled_sg.meshes[0].uvs1.len(), 4);
+    assert!(compiled_sg.materials[0].lightmap_texture.is_some());
+    assert_eq!(compiled_sg.materials[0].lightmap_tex_coord, 1);
+    assert!(compiled_sg.materials[0].lightmap_moods.contains_key("dusk"));
+    let (b_uri, b_tc, b_int) = sg_lm.materials[0].resolve_lightmap(None).unwrap();
+    let (c_uri, _, c_int) = sg_lm.materials[0].resolve_lightmap(Some("cozy")).unwrap();
+    assert_ne!(b_uri, c_uri);
+    assert!((c_int - 1.5).abs() < 1e-4);
+    assert_eq!(sg_lm.materials[0].resolve_lightmap(Some("off")).unwrap(), (b_uri, b_tc, b_int));
+
+    // 5. P1-6 hardening: sanitize_lightmap_intensity guards f64->f32 overflow & sanitize_lightmap_moods
+    //    caps at 16 entries and rejects prototype/empty keys.
+    assert_eq!(three_live_compiler::scene::sanitize_lightmap_intensity(Some(1e300), 1.0), 1.0);
+    assert_eq!(three_live_compiler::scene::sanitize_lightmap_intensity(Some(-2.0), 1.0), 0.0);
+    let mut dirty_moods = std::collections::BTreeMap::new();
+    dirty_moods.insert(
+        "__proto__".to_string(),
+        three_live_compiler::scene::LightMapMood3D {
+            texture: "data:image/png;base64,AA==".into(),
+            tex_coord: 1,
+            intensity: 1.0,
+        },
+    );
+    for idx in 0..20 {
+        dirty_moods.insert(
+            format!("m{idx:02}"),
+            three_live_compiler::scene::LightMapMood3D {
+                texture: "data:image/png;base64,AA==".into(),
+                tex_coord: 1,
+                intensity: if idx == 0 { f32::NAN } else { 0.5 },
+            },
+        );
+    }
+    let clean_moods = three_live_compiler::scene::sanitize_lightmap_moods(dirty_moods, 1.2);
+    assert_eq!(clean_moods.len(), 16);
+    assert!(!clean_moods.contains_key("__proto__"));
+    assert!((clean_moods["m00"].intensity - 1.2).abs() < 1e-5);
+
+    // 6. P1-1: KHR_texture_transform.texCoord overrides MOZ_lightmap.texCoord in read_glb.
+    let json_len = u32::from_le_bytes(meshopt[12..16].try_into().unwrap()) as usize;
+    let mut xt_json: serde_json::Value =
+        serde_json::from_slice(&meshopt[20..20 + json_len]).unwrap();
+    xt_json["materials"][0]["extensions"]["MOZ_lightmap"]["extensions"] = serde_json::json!({
+        "KHR_texture_transform": { "texCoord": 0, "offset": [0.1, 0.2], "scale": [0.5, 0.5] }
+    });
+    let bin_hdr = 20 + json_len;
+    let mut xt_json_bytes = serde_json::to_vec(&xt_json).unwrap();
+    while xt_json_bytes.len() % 4 != 0 {
+        xt_json_bytes.push(b' ');
+    }
+    let bin_tail = &meshopt[bin_hdr..];
+    let total_len = (20 + xt_json_bytes.len() + bin_tail.len()) as u32;
+    let mut xt_glb = Vec::with_capacity(total_len as usize);
+    xt_glb.extend_from_slice(b"glTF");
+    xt_glb.extend_from_slice(&2u32.to_le_bytes());
+    xt_glb.extend_from_slice(&total_len.to_le_bytes());
+    xt_glb.extend_from_slice(&(xt_json_bytes.len() as u32).to_le_bytes());
+    xt_glb.extend_from_slice(b"JSON");
+    xt_glb.extend_from_slice(&xt_json_bytes);
+    xt_glb.extend_from_slice(bin_tail);
+    let xt_sg = read_glb(&xt_glb).expect("read_glb with KHR_texture_transform.texCoord");
+    assert_eq!(xt_sg.materials[0].lightmap_tex_coord, 0);
+}
+
+#[test]
+fn test_p4lite_select_nearest_shadow_lights_golden_parity() {
+    use three_live_compiler::{
+        clamp_max_local_shadow_lights, clamp_max_local_shadow_lights_f64,
+        select_nearest_shadow_lights, LocalShadowLightCandidate, LOCAL_SHADOW_HYSTERESIS_FACTOR,
+    };
+
+    // Identical golden fixture shared with Web TS, iOS Swift, and Android Kotlin.
+    let candidates = vec![
+        LocalShadowLightCandidate {
+            id: 0,
+            position: [10.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 1,
+            position: [1.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 2,
+            position: [3.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 3,
+            position: [2.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 4,
+            position: [8.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 5,
+            position: [4.0, 0.0, 0.0],
+            intensity: 30.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 6,
+            position: [0.5, 0.0, 0.0],
+            intensity: 100.0,
+            range: 0.1,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 7,
+            position: [5.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+    ];
+    assert_eq!(
+        select_nearest_shadow_lights(
+            &candidates,
+            [0.0, 0.0, 0.0],
+            4,
+            LOCAL_SHADOW_HYSTERESIS_FACTOR
+        ),
+        vec![1, 3, 5, 2]
+    );
+    assert_eq!(
+        select_nearest_shadow_lights(
+            &candidates,
+            [0.0, 0.0, 0.0],
+            0,
+            LOCAL_SHADOW_HYSTERESIS_FACTOR
+        ),
+        Vec::<usize>::new()
+    );
+
+    // Hysteresis at 5.2 (stays 0) vs 5.6 (switches to 1).
+    let pair = vec![
+        LocalShadowLightCandidate {
+            id: 0,
+            position: [0.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: true,
+        },
+        LocalShadowLightCandidate {
+            id: 1,
+            position: [10.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+    ];
+    assert_eq!(
+        select_nearest_shadow_lights(&pair, [5.2, 0.0, 0.0], 1, LOCAL_SHADOW_HYSTERESIS_FACTOR),
+        vec![0]
+    );
+    assert_eq!(
+        select_nearest_shadow_lights(&pair, [5.6, 0.0, 0.0], 1, LOCAL_SHADOW_HYSTERESIS_FACTOR),
+        vec![1]
+    );
+
+    // Deterministic tie-break by ascending id.
+    let tied = vec![
+        LocalShadowLightCandidate {
+            id: 7,
+            position: [2.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 2,
+            position: [-2.0, 0.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+        LocalShadowLightCandidate {
+            id: 5,
+            position: [0.0, 2.0, 0.0],
+            intensity: 10.0,
+            range: 0.0,
+            is_currently_active: false,
+        },
+    ];
+    assert_eq!(
+        select_nearest_shadow_lights(&tied, [0.0, 0.0, 0.0], 2, LOCAL_SHADOW_HYSTERESIS_FACTOR),
+        vec![2, 5]
+    );
+
+    // Clamping + non-finite guards.
+    assert_eq!(clamp_max_local_shadow_lights(-5), 0);
+    assert_eq!(clamp_max_local_shadow_lights(99), 16);
+    assert_eq!(clamp_max_local_shadow_lights_f64(f64::NAN), 4);
+    assert_eq!(clamp_max_local_shadow_lights_f64(f64::INFINITY), 4);
+    assert_eq!(clamp_max_local_shadow_lights_f64(-2.0), 0);
+    assert_eq!(clamp_max_local_shadow_lights_f64(1e12), 16);
+}
+
+#[test]
+fn test_p4lite_node_engine_vertex_irradiance_parity() {
+    use three_live_compiler::{
+        read_glb, transcode_three_to_glb, validate_three_script, with_engine_kind, JsEngineKind,
+    };
+
+    let script = r#"
+        const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 0.2, 4, 4, 1, 4),
+            new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.9 })
+        );
+        floor.name = 'Floor';
+        floor.position.set(0, -0.1, 0);
+        scene.add(floor);
+
+        // Bright red wall + warm emissive panel to drive chromatic 1-bounce irradiance.
+        const redWall = new THREE.Mesh(
+            new THREE.BoxGeometry(0.2, 2.5, 4, 1, 2, 2),
+            new THREE.MeshStandardMaterial({
+                color: 0xff2211,
+                emissive: 0xff4400,
+                emissiveIntensity: 1.5,
+                roughness: 0.9,
+            })
+        );
+        redWall.name = 'RedWall';
+        redWall.position.set(-1.5, 1.25, 0);
+        scene.add(redWall);
+
+        THREE.AOBaker.bake(scene, {
+            samples: 16,
+            radius: 3.0,
+            intensity: 1.0,
+            bounce: true,
+            bounceIntensity: 1.0,
+            emissiveBoost: 1.5,
+            sunDirection: [0.6, 0.75, 0.25],
+            sunColor: [1.0, 0.96, 0.88],
+            skyColor: [0.25, 0.35, 0.55],
+        });
+    "#;
+
+    let boa_sg = with_engine_kind(JsEngineKind::Boa, || validate_three_script(script))
+        .expect("Boa validate irradiance");
+    let node_sg = with_engine_kind(JsEngineKind::Node, || validate_three_script(script))
+        .expect("Node validate irradiance");
+
+    let boa_floor = boa_sg.meshes.iter().find(|m| m.name == "Floor").expect("Boa Floor");
+    let node_floor = node_sg.meshes.iter().find(|m| m.name == "Floor").expect("Node Floor");
+    assert_eq!(boa_floor.colors.len(), boa_floor.positions.len());
+    assert_eq!(node_floor.colors.len(), boa_floor.colors.len());
+
+    // Confirm chromatic red bounce is actually present on BOTH engines (not flat gray AO!).
+    let max_chroma = |cols: &[[f32; 3]]| -> f32 {
+        cols.iter().map(|c| (c[0] - c[2]).abs()).fold(0.0f32, f32::max)
+    };
+    assert!(
+        max_chroma(&boa_floor.colors) > 0.05 && max_chroma(&node_floor.colors) > 0.05,
+        "expected chromatic 1-bounce irradiance on both Boa ({}) and Node ({})",
+        max_chroma(&boa_floor.colors),
+        max_chroma(&node_floor.colors)
+    );
+
+    let mut max_diff_sg = 0.0f32;
+    for (bc, nc) in boa_floor.colors.iter().zip(node_floor.colors.iter()) {
+        for c in 0..3 {
+            max_diff_sg = max_diff_sg.max((bc[c] - nc[c]).abs());
+        }
+    }
+    assert!(
+        max_diff_sg < 1e-3,
+        "execute_three_script Boa vs Node irradiance max diff too large: {max_diff_sg}"
+    );
+
+    // Also verify compile_glb deferred native irradiance parity between Boa and Node.
+    let boa_glb = with_engine_kind(JsEngineKind::Boa, || transcode_three_to_glb(script))
+        .expect("Boa compile_glb irradiance");
+    let node_glb = with_engine_kind(JsEngineKind::Node, || transcode_three_to_glb(script))
+        .expect("Node compile_glb irradiance");
+    let boa_g = read_glb(&boa_glb).expect("read boa glb");
+    let node_g = read_glb(&node_glb).expect("read node glb");
+    let bf = boa_g.meshes.iter().find(|m| m.name == "Floor").expect("Boa GLB Floor");
+    let nf = node_g.meshes.iter().find(|m| m.name == "Floor").expect("Node GLB Floor");
+    assert_eq!(bf.colors.len(), nf.colors.len());
+    let mut max_diff_glb = 0.0f32;
+    for (bc, nc) in bf.colors.iter().zip(nf.colors.iter()) {
+        for c in 0..3 {
+            max_diff_glb = max_diff_glb.max((bc[c] - nc[c]).abs());
+        }
+    }
+    assert!(
+        max_diff_glb < 1e-2,
+        "compile_glb Boa vs Node irradiance max diff too large: {max_diff_glb}"
+    );
+}
+
+#[test]
 fn test_phase5a_spatial_lint_tl309_floating_and_tl310_walkable_steps() {
     use three_live_compiler::spatial_lint::build_validation_report;
     use three_live_compiler::validate_three_script;

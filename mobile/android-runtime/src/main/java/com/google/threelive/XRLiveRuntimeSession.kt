@@ -206,8 +206,27 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val variantEntries = ArrayList<VariantEntry>()
   private var nextVariantId = 0
   private val clonedMaterials = ArrayList<ClonedMaterial>()
+  private data class AuthoredLocalShadowLight(
+    val id: Int,
+    val nodeIndex: Int,
+    val intensity: Double,
+    val range: Double,
+  )
+
   private val materialTextureSlots: MutableList<MaterialTextureSlots>
   private val materialExtensions: MutableList<MaterialExtensionsState>
+  private val authoredLocalShadowLights: List<AuthoredLocalShadowLight>
+  private val activeLocalShadowLightIds = HashSet<Int>()
+  private var _maxLocalShadowLights: Int = RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS
+
+  /** Maximum simultaneous shadow-casting local punctual lights (`0..16`, default `4`). */
+  val maxLocalShadowLights: Int
+    get() = _maxLocalShadowLights
+
+  /** Sets the maximum simultaneous shadow-casting local punctual lights, clamped to `0..16`. */
+  fun setMaxLocalShadowLights(count: Int) {
+    _maxLocalShadowLights = RenderScalePolicy.clampMaxLocalShadowLights(count)
+  }
 
   private val nodeInstanceCounts: IntArray
   private val meshDefaultMaterials: Array<IntArray>
@@ -791,6 +810,46 @@ class XRLiveRuntimeSession(gltfJson: String) {
     while (materialTextureSlots.size < m) materialTextureSlots.add(MaterialTextureSlots())
     materialExtensions = MaterialExtensionsState.parseFromGltf(root, maxMaterials = m)
     while (materialExtensions.size < m) materialExtensions.add(MaterialExtensionsState())
+    val parsedLocalShadows = ArrayList<AuthoredLocalShadowLight>()
+    val rootExts = MiniJson.asMap(root["extensions"])
+    val khrLightsDef = MiniJson.asList(MiniJson.asMap(rootExts?.get("KHR_lights_punctual"))?.get("lights"))
+    val rawLightNodes = MiniJson.asList(root["nodes"])
+    if (khrLightsDef != null && rawLightNodes != null) {
+      var lightOrdinal = 0
+      for (ni in rawLightNodes.indices) {
+        val ndObj = MiniJson.asMap(rawLightNodes[ni]) ?: continue
+        val ndExt = MiniJson.asMap(ndObj["extensions"]) ?: continue
+        val lp = MiniJson.asMap(ndExt["KHR_lights_punctual"]) ?: continue
+        val rawIdx = (lp["light"] as? Number)?.toDouble() ?: continue
+        if (!rawIdx.isFinite()) continue
+        val li = rawIdx.toInt()
+        if (li.toDouble() != rawIdx || li !in khrLightsDef.indices) continue
+        val ld = MiniJson.asMap(khrLightsDef[li]) ?: continue
+        val lType = (MiniJson.asString(ld["type"]) ?: "directional").lowercase(java.util.Locale.ROOT)
+        if (lType != "directional" && lType != "spot" && lType != "point") continue
+        val ldExtras = MiniJson.asMap(ld["extras"])
+        val shObj = MiniJson.asMap(ldExtras?.get("shadow"))
+        val xrObj = MiniJson.asMap(ldExtras?.get("xr"))
+        val casts =
+          shObj?.get("cast") == true ||
+            ldExtras?.get("castShadow") == true ||
+            xrObj?.get("castShadow") == true
+        if ((lType == "point" || lType == "spot") && casts) {
+          val intensity = maxOf(0.0, numOr(ld["intensity"], 1.0))
+          val range = maxOf(0.0, numOr(ld["range"], 0.0))
+          parsedLocalShadows.add(
+            AuthoredLocalShadowLight(
+              id = lightOrdinal,
+              nodeIndex = ni,
+              intensity = intensity,
+              range = range,
+            ),
+          )
+        }
+        lightOrdinal++
+      }
+    }
+    authoredLocalShadowLights = parsedLocalShadows
     tslGraphs = arrayOfNulls(m)
     tslBuffers = arrayOfNulls(m)
     dirtyTsl = BooleanArray(m)
@@ -1870,6 +1929,51 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Returns the texture slots for [materialIndex], or `null` when out of range. */
   fun materialTextureSlots(materialIndex: Int): MaterialTextureSlots? =
     materialTextureSlots.getOrNull(materialIndex)
+
+  /**
+   * Resolves the active `MOZ_lightmap` entry for [materialIndex] under [mood]
+   * (`extras.xr.lightMapMoods[mood] ?? baseLightMap`).
+   */
+  fun activeLightMap(materialIndex: Int, mood: String? = null): LightMapMoodEntry? =
+    materialTextureSlots.getOrNull(materialIndex)?.activeLightMap(mood)
+
+  /**
+   * Selects up to [maxLocalShadowLights] authored local shadow lights (`point` / `spot`) nearest
+   * to `(camX, camY, camZ)` with 1.25x hysteresis. Never counts directional or non-shadow lights.
+   */
+  fun activeLocalShadowLightIndices(camX: Double, camY: Double, camZ: Double): List<Int> {
+    if (authoredLocalShadowLights.isEmpty()) {
+      activeLocalShadowLightIds.clear()
+      return emptyList()
+    }
+    val candidates =
+      authoredLocalShadowLights.mapNotNull { entry ->
+        if (!isEffectivelyVisible(entry.nodeIndex) || !entry.intensity.isFinite() || entry.intensity <= 0.0) {
+          return@mapNotNull null
+        }
+        val wp = nodeWorldPosition(entry.nodeIndex) ?: return@mapNotNull null
+        LocalShadowLightCandidate(
+          id = entry.id,
+          x = wp[0].toDouble(),
+          y = wp[1].toDouble(),
+          z = wp[2].toDouble(),
+          intensity = entry.intensity,
+          range = entry.range,
+          isCurrentlyActive = activeLocalShadowLightIds.contains(entry.id),
+        )
+      }
+    val selected =
+      RenderScalePolicy.selectNearestLocalShadowLights(
+        candidates = candidates,
+        camX = camX,
+        camY = camY,
+        camZ = camZ,
+        maxCount = _maxLocalShadowLights,
+      )
+    activeLocalShadowLightIds.clear()
+    activeLocalShadowLightIds.addAll(selected)
+    return selected
+  }
 
   /** Assigns or clears a texture binding on [materialIndex] for [slot]. */
   fun setMaterialTexture(materialIndex: Int, slot: TextureSlot, texture: TextureState?) {

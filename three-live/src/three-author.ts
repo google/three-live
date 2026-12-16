@@ -545,17 +545,8 @@ export class SceneQuotaValidator {
             : [anyObj.material];
           for (const mat of matList) {
             if (!mat) continue;
-            for (const k of [
-              'map',
-              'normalMap',
-              'roughnessMap',
-              'metalnessMap',
-              'emissiveMap',
-              'aoMap',
-              'bumpMap',
-            ]) {
-              const tex = (mat as Record<string, unknown>)[k];
-              if (!tex) continue;
+            const recordTex = (tex: unknown) => {
+              if (!tex) return;
               textureObjs.add(tex);
               const img = (tex as {image?: unknown}).image;
               const src = (tex as {source?: unknown}).source;
@@ -566,6 +557,29 @@ export class SceneQuotaValidator {
                     ? src
                     : tex,
               );
+            };
+            for (const k of [
+              'map',
+              'normalMap',
+              'roughnessMap',
+              'metalnessMap',
+              'emissiveMap',
+              'aoMap',
+              'lightMap',
+              'bumpMap',
+            ]) {
+              recordTex((mat as Record<string, unknown>)[k]);
+            }
+            const lmMoods = (mat as {userData?: {xr?: {lightMapMoods?: unknown}}})
+              .userData?.xr?.lightMapMoods;
+            if (lmMoods && typeof lmMoods === 'object') {
+              for (const entry of Object.values(lmMoods as Record<string, unknown>)) {
+                const moodMap =
+                  entry && typeof entry === 'object' && 'map' in entry
+                    ? (entry as {map?: unknown}).map
+                    : entry;
+                recordTex(moodMap);
+              }
             }
           }
         }
@@ -1896,6 +1910,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     const rawMeshes: any[] = [];
     const materials: any[] = [];
     const lights: any[] = [];
+    const autoLmMats: Array<{
+      matIdx: number;
+      autoBase: boolean;
+      autoMoods: string[];
+      moods: Record<string, {texture: string; tex_coord: number; intensity: number}> | null;
+    }> = [];
 
     const materialRefs: RawThree.Material[] = [];
     let rawBakedShaderTexCount = 0;
@@ -1975,6 +1995,71 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         const aoStrength = Number.isFinite(aoRaw)
           ? Math.max(0, Math.min(1, aoRaw))
           : 1;
+        const lmObj = (m as unknown as {lightMap?: {channel?: unknown}}).lightMap;
+        const lmUri = tUri(lmObj);
+        const lmRawInt = (m as unknown as {lightMapIntensity?: unknown}).lightMapIntensity;
+        const lmIntensity =
+          typeof lmRawInt === 'number' && Number.isFinite(lmRawInt)
+            ? Math.max(0, lmRawInt)
+            : 1;
+        const lmExplicitCh =
+          typeof lmObj?.channel === 'number' &&
+          Number.isInteger(lmObj.channel) &&
+          lmObj.channel > 0
+            ? lmObj.channel
+            : null;
+        const lmTexCoord = lmExplicitCh ?? 1;
+        const lmAutoBase = Boolean(lmUri) && lmTexCoord === 1;
+        const rawLmMoods = (
+          m as unknown as {userData?: {xr?: {lightMapMoods?: unknown}}}
+        ).userData?.xr?.lightMapMoods;
+        let lmMoodsMap: Record<
+          string,
+          {texture: string; tex_coord: number; intensity: number}
+        > | null = null;
+        const lmAutoMoods: string[] = [];
+        if (rawLmMoods && typeof rawLmMoods === 'object' && !Array.isArray(rawLmMoods)) {
+          let count = 0;
+          for (const [mName, entry] of Object.entries(
+            rawLmMoods as Record<string, unknown>,
+          )) {
+            if (
+              count >= 16 ||
+              !mName ||
+              mName === '__proto__' ||
+              mName === 'constructor' ||
+              mName === 'prototype'
+            ) {
+              continue;
+            }
+            const eObj =
+              entry && typeof entry === 'object'
+                ? (entry as {map?: unknown; texCoord?: unknown; intensity?: unknown})
+                : null;
+            const moodTex = eObj && 'map' in eObj ? eObj.map : entry;
+            const moodUri = tUri(moodTex);
+            if (!moodUri) continue;
+            const tc =
+              typeof eObj?.texCoord === 'number' &&
+              Number.isInteger(eObj.texCoord) &&
+              eObj.texCoord >= 0
+                ? eObj.texCoord
+                : typeof (moodTex as {channel?: unknown})?.channel === 'number' &&
+                    Number.isInteger((moodTex as {channel?: unknown}).channel) &&
+                    ((moodTex as {channel?: number}).channel as number) > 0
+                  ? ((moodTex as {channel: number}).channel)
+                  : 1;
+            const mi = eObj?.intensity;
+            const mInt =
+              typeof mi === 'number' && Number.isFinite(mi)
+                ? Math.max(0, mi)
+                : lmIntensity;
+            if (!lmMoodsMap) lmMoodsMap = Object.create(null);
+            lmMoodsMap![mName] = {texture: moodUri, tex_coord: tc, intensity: mInt};
+            if (tc === 1) lmAutoMoods.push(mName);
+            count++;
+          }
+        }
         const emUri = tUri(m.emissiveMap);
         const ei = Number.isFinite(m.emissiveIntensity)
           ? Math.max(0, m.emissiveIntensity)
@@ -2146,6 +2231,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           emissive_texture: matEmTex,
           occlusion_texture: aoUri || null,
           occlusion_strength: aoStrength,
+          lightmap_texture: lmUri || null,
+          lightmap_tex_coord: lmTexCoord,
+          lightmap_intensity: lmIntensity,
+          lightmap_moods_json: lmMoodsMap ? JSON.stringify(lmMoodsMap) : null,
           clearcoat: m.clearcoat || 0.0,
           clearcoat_roughness: m.clearcoatRoughness || 0.0,
           transmission: m.transmission || 0.0,
@@ -2160,6 +2249,14 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           tsl_json: tslGraph ? JSON.stringify(tslGraph) : null,
         });
         idx = materials.length - 1;
+        if (lmAutoBase || lmAutoMoods.length > 0) {
+          autoLmMats.push({
+            matIdx: idx,
+            autoBase: lmAutoBase,
+            autoMoods: lmAutoMoods,
+            moods: lmMoodsMap,
+          });
+        }
       }
       return idx;
     }
@@ -2488,6 +2585,22 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           const origRawUvs = geo.attributes.uv ? geo.attributes.uv.array : null;
           const primaryMatRef =
             primaryMatIdx === null ? null : (materialRefs[primaryMatIdx] ?? null);
+          const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
+          let rawUvs1: ArrayLike<number> | null =
+            uv1Attr?.array &&
+            (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
+              ? uv1Attr.array
+              : null;
+          if (rawUvs1 && primaryMatRef) {
+            const lmXf = textureTransformOf(
+              (primaryMatRef as unknown as {lightMap?: unknown})?.lightMap,
+            );
+            if (lmXf) {
+              const out1 = Float32Array.from(rawUvs1);
+              applyTextureTransform(out1, lmXf);
+              rawUvs1 = out1;
+            }
+          }
           rawMeshes.push({
             name: node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
@@ -2495,6 +2608,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               ? geo.attributes.normal.array
               : null,
             raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef),
+            raw_uvs1: rawUvs1,
             raw_colors: rawColors,
             raw_indices: geo.index ? geo.index.array : null,
             raw_groups: rawGroups,
@@ -3366,6 +3480,40 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     }
     if (axr?.bloom !== undefined && axr.bloom !== null) {
       envXr.bloom = toSafeJson(axr.bloom);
+    }
+    if (autoLmMats.length > 0) {
+      const matsWithUv1 = new Set<number>();
+      for (const rm of rawMeshes) {
+        if (!rm.raw_uvs1) continue;
+        if (typeof rm.material_index === 'number') {
+          matsWithUv1.add(rm.material_index);
+        }
+        if (rm.raw_groups) {
+          for (let k = 0; k < rm.raw_groups.length; k += 4) {
+            const gi = rm.raw_groups[k + 2];
+            if (typeof gi === 'number' && gi !== 0xffffffff) {
+              matsWithUv1.add(gi);
+            }
+          }
+        }
+        if (rm.variant_mappings_json) {
+          try {
+            for (const vm of JSON.parse(rm.variant_mappings_json)) {
+              if (typeof vm?.material === 'number') matsWithUv1.add(vm.material);
+            }
+          } catch {}
+        }
+      }
+      for (const item of autoLmMats) {
+        const tc = matsWithUv1.has(item.matIdx) ? 1 : 0;
+        const matRec = materials[item.matIdx];
+        if (!matRec) continue;
+        if (item.autoBase) matRec.lightmap_tex_coord = tc;
+        if (item.moods && item.autoMoods.length > 0) {
+          for (const mk of item.autoMoods) item.moods[mk]!.tex_coord = tc;
+          matRec.lightmap_moods_json = JSON.stringify(item.moods);
+        }
+      }
     }
     return {
       meshes: rawMeshes,

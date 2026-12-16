@@ -312,6 +312,9 @@ pub struct Mesh3D {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Secondary UV channel (`TEXCOORD_1`), used by `MOZ_lightmap` baked lightmaps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uvs1: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
@@ -369,6 +372,44 @@ impl Mesh3D {
     }
 }
 
+/// Per-mood baked lightmap override (`material.extras.xr.lightMapMoods[mood]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LightMapMood3D {
+    pub texture: String,
+    #[serde(default = "default_one_u32")]
+    pub tex_coord: u32,
+    #[serde(default = "default_one")]
+    pub intensity: f32,
+}
+
+/// Sanitizes a deserialized `lightMapMoods` map (max 16 entries, rejects empty/prototype keys and
+/// empty texture URIs, clamps non-finite/negative `f32` intensities to `fallback` / `>= 0.0`).
+pub fn sanitize_lightmap_moods(
+    raw: std::collections::BTreeMap<String, LightMapMood3D>,
+    fallback_intensity: f32,
+) -> std::collections::BTreeMap<String, LightMapMood3D> {
+    let fb = if fallback_intensity.is_finite() { fallback_intensity.max(0.0) } else { 1.0 };
+    let mut out = std::collections::BTreeMap::new();
+    for (k, mut v) in raw {
+        if out.len() >= 16
+            || k.is_empty()
+            || matches!(k.as_str(), "__proto__" | "constructor" | "prototype")
+            || v.texture.is_empty()
+        {
+            continue;
+        }
+        v.intensity = if v.intensity.is_finite() { v.intensity.max(0.0) } else { fb };
+        out.insert(k, v);
+    }
+    out
+}
+
+/// Safely converts a JSON `f64` intensity into a finite non-negative `f32` (checking `is_finite`
+/// *after* narrowing to `f32` so values > `f32::MAX` don't become `inf`).
+pub fn sanitize_lightmap_intensity(raw: Option<f64>, fallback: f32) -> f32 {
+    raw.map(|v| v as f32).filter(|v| v.is_finite()).map(|v| v.max(0.0)).unwrap_or(fallback)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material3D {
     pub name: String,
@@ -398,6 +439,18 @@ pub struct Material3D {
     pub occlusion_texture: Option<String>,
     #[serde(default = "default_one")]
     pub occlusion_strength: f32,
+    /// Optional baked indirect lightmap data URI (`extensions.MOZ_lightmap`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightmap_texture: Option<String>,
+    /// UV channel index for `MOZ_lightmap` (defaults to `1` when `TEXCOORD_1` exists, else `0`).
+    #[serde(default = "default_one_u32")]
+    pub lightmap_tex_coord: u32,
+    /// Linear multiplier for `MOZ_lightmap` diffuse indirect irradiance (`>= 0.0`, default `1.0`).
+    #[serde(default = "default_one")]
+    pub lightmap_intensity: f32,
+    /// Optional per-mood lightmap overrides (`extras.xr.lightMapMoods`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lightmap_moods: std::collections::BTreeMap<String, LightMapMood3D>,
     #[serde(default)]
     pub clearcoat: f32,
     #[serde(default)]
@@ -430,6 +483,40 @@ fn default_one() -> f32 {
     1.0
 }
 
+fn default_one_u32() -> u32 {
+    1
+}
+
+impl Material3D {
+    /// Resolves the active `(texture_uri, tex_coord, intensity)` for `mood`, falling back to
+    /// the base `MOZ_lightmap` when `mood` is `None`/empty/`off` or unlisted in `lightmap_moods`.
+    pub fn resolve_lightmap(&self, mood: Option<&str>) -> Option<(&str, u32, f32)> {
+        if let Some(raw) = mood {
+            let key = raw.trim();
+            let lower = key.to_ascii_lowercase();
+            if !key.is_empty() && !matches!(lower.as_str(), "off" | "none" | "false") {
+                if let Some(entry) = self.lightmap_moods.get(key).or_else(|| {
+                    self.lightmap_moods
+                        .iter()
+                        .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                        .map(|(_, v)| v)
+                }) {
+                    let intensity =
+                        if entry.intensity.is_finite() { entry.intensity.max(0.0) } else { 1.0 };
+                    return Some((entry.texture.as_str(), entry.tex_coord, intensity));
+                }
+            }
+        }
+        let tex = self.lightmap_texture.as_deref()?;
+        let intensity = if self.lightmap_intensity.is_finite() {
+            self.lightmap_intensity.max(0.0)
+        } else {
+            1.0
+        };
+        Some((tex, self.lightmap_tex_coord, intensity))
+    }
+}
+
 impl Default for Material3D {
     fn default() -> Self {
         Self {
@@ -448,6 +535,10 @@ impl Default for Material3D {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: default_one(),
+            lightmap_texture: None,
+            lightmap_tex_coord: default_one_u32(),
+            lightmap_intensity: default_one(),
+            lightmap_moods: std::collections::BTreeMap::new(),
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             transmission: 0.0,
@@ -506,6 +597,98 @@ pub fn shadow_mode_pcf_radius(mode: &str) -> f32 {
         "pcss" => 3.5,
         _ => 2.0,
     }
+}
+
+/// Default maximum simultaneous shadow-casting local punctual lights (`point` / `spot`).
+pub const DEFAULT_MAX_LOCAL_SHADOW_LIGHTS: usize = 4;
+/// Hard upper cap for `max-local-shadow-lights`.
+pub const MAX_LOCAL_SHADOW_LIGHTS_LIMIT: usize = 16;
+/// Score multiplier keeping currently active local shadow lights sticky across midpoints.
+pub const LOCAL_SHADOW_HYSTERESIS_FACTOR: f64 = 1.25;
+
+/// Clamps an integer `max-local-shadow-lights` count into `0..=16`.
+pub fn clamp_max_local_shadow_lights(raw: i64) -> usize {
+    if raw <= 0 {
+        0
+    } else {
+        (raw as usize).min(MAX_LOCAL_SHADOW_LIGHTS_LIMIT)
+    }
+}
+
+/// Clamps a floating-point `max-local-shadow-lights` count into `0..=16` (non-finite -> `4`).
+pub fn clamp_max_local_shadow_lights_f64(raw: f64) -> usize {
+    if !raw.is_finite() {
+        return DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
+    }
+    if raw <= 0.0 {
+        return 0;
+    }
+    (raw.round() as usize).min(MAX_LOCAL_SHADOW_LIGHTS_LIMIT)
+}
+
+/// Input descriptor for deterministic nearest-N local shadow light selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalShadowLightCandidate {
+    pub id: usize,
+    pub position: [f64; 3],
+    pub intensity: f64,
+    pub range: f64,
+    pub is_currently_active: bool,
+}
+
+/// Selects up to `max_count` local punctual lights (`point` / `spot`) to cast dynamic shadows
+/// using inverse-distance intensity weighting with hysteresis (`1.25x` default) and deterministic
+/// ascending `id` tie-breaking. Exact parity with Web `selectNearestShadowLights`, iOS
+/// `RenderScalePolicy.selectNearestLocalShadowLights`, and Android `RenderScalePolicy`.
+pub fn select_nearest_shadow_lights(
+    candidates: &[LocalShadowLightCandidate],
+    camera_pos: [f64; 3],
+    max_count: usize,
+    hysteresis: f64,
+) -> Vec<usize> {
+    let cap = max_count.min(MAX_LOCAL_SHADOW_LIGHTS_LIMIT);
+    if cap == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
+    if candidates.len() <= cap {
+        let mut ids: Vec<usize> = candidates.iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        return ids;
+    }
+    let hyst = if hysteresis.is_finite() && hysteresis >= 1.0 { hysteresis } else { 1.0 };
+    let cx = if camera_pos[0].is_finite() { camera_pos[0] } else { 0.0 };
+    let cy = if camera_pos[1].is_finite() { camera_pos[1] } else { 0.0 };
+    let cz = if camera_pos[2].is_finite() { camera_pos[2] } else { 0.0 };
+
+    let mut scored: Vec<(usize, bool, f64)> = candidates
+        .iter()
+        .map(|c| {
+            let [px, py, pz] = c.position;
+            let valid_pos = px.is_finite() && py.is_finite() && pz.is_finite();
+            let raw_dist = if valid_pos {
+                let dx = px - cx;
+                let dy = py - cy;
+                let dz = pz - cz;
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            } else {
+                f64::INFINITY
+            };
+            let dist = raw_dist.max(0.1);
+            let eff_range = if c.range.is_finite() && c.range > 0.0 { c.range } else { 0.0 };
+            let in_range = valid_pos && !(eff_range > 0.0 && raw_dist > eff_range * 2.5);
+            let eff_int = (if c.intensity.is_finite() { c.intensity } else { 0.0 }).max(1e-3);
+            let base = if valid_pos { eff_int / (dist * dist + 1.0) } else { 0.0 };
+            let score = if c.is_currently_active { base * hyst } else { base };
+            (c.id, in_range, score)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    scored.into_iter().take(cap).map(|(id, _, _)| id).collect()
 }
 
 /// Punctual light shadow-map parameters (`extras.shadow`).

@@ -2371,6 +2371,7 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'emissivePeak',
   'targetMesh',
   'planarMirror',
+  'lightMapMoods',
   'material',
   'traits',
   'schemaVersion',

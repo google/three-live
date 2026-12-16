@@ -67,13 +67,14 @@ pub enum TextureRole {
     /// `diffuseTexture`, `sheenColorTexture`, `specularColorTexture`,
     /// `diffuseTransmissionColorTexture`). Eligible for opaque JPEG, lossy WebP, and KTX2 ETC1S sRGB.
     Color,
-    /// sRGB color packed with precision data (e.g. `specularGlossinessTexture`, or mixed `Color`
-    /// and `DataSrgb`). Preserved with lossless WebP / KTX2 UASTC sRGB; never JPEG.
+    /// sRGB color requiring precision/lossless preservation (e.g. `specularGlossinessTexture`,
+    /// baked sRGB lightmaps such as `MOZ_lightmap` / `lightMapMoods`, or mixed `Color` and
+    /// `DataSrgb`). Preserved with lossless WebP / KTX2 UASTC sRGB; never JPEG.
     DataSrgb,
     /// Used exclusively by `normalTexture` / `clearcoatNormalTexture` (linear tangent-space XYZ).
     /// Encoded as lossless WebP or 3-channel linear KTX2 UASTC; never JPEG.
     Normal,
-    /// Linear non-color data (ORM, occlusion, roughness, transmission, lightmaps, unreferenced, or
+    /// Linear non-color data (ORM, occlusion, roughness, transmission, unreferenced, or
     /// any image shared across incompatible sRGB/linear roles).
     Data,
 }
@@ -180,16 +181,25 @@ pub fn classify_gltf_image_roles(gltf: &Value) -> Vec<TextureRole> {
             | "specularColorTexture"
             | "diffuseTransmissionColorTexture" => Some(TextureRole::Color),
             // KHR_materials_pbrSpecularGlossiness packs sRGB RGB specular with linear glossiness A.
-            "specularGlossinessTexture" => Some(TextureRole::DataSrgb),
-            "MOZ_lightmap" | "EXT_lightmap" | "lightMap" | "lightmap" | "lightMaps"
-            | "lightmaps" | "lightMapMoods" | "aoMap" => Some(TextureRole::Data),
+            // Baked LDR lightmaps (`MOZ_lightmap`, `extras.xr.lightMapMoods`, etc.) are sRGB across
+            // Web (`SRGBColorSpace`), Rust (`sample_srgb`), and USDA (`sourceColorSpace = "sRGB"`),
+            // and need UASTC/lossless precision to avoid ETC1S/JPEG gradient banding.
+            "specularGlossinessTexture"
+            | "MOZ_lightmap"
+            | "EXT_lightmap"
+            | "lightMap"
+            | "lightmap"
+            | "lightMaps"
+            | "lightmaps"
+            | "lightMapMoods" => Some(TextureRole::DataSrgb),
+            "aoMap" => Some(TextureRole::Data),
+            _ if k.ends_with("Lightmap") || k.ends_with("lightmap") || k.ends_with("LightMap") => {
+                Some(TextureRole::DataSrgb)
+            }
             _ if k.ends_with("Texture")
                 || k.ends_with("texture")
                 || k.ends_with("Textures")
-                || k.ends_with("textures")
-                || k.ends_with("Lightmap")
-                || k.ends_with("lightmap")
-                || k.ends_with("LightMap") =>
+                || k.ends_with("textures") =>
             {
                 Some(TextureRole::Data)
             }
@@ -1978,14 +1988,15 @@ mod tests {
         .unwrap()
         .is_none());
 
-        // P1-2 & P1-3: unrelated `{"index": 0}` must not taint Color; sRGB extension color maps
-        // stay Color; specularGlossinessTexture is DataSrgb; lightMaps array & lightMapMoods map
-        // are Data.
+        // P1-2 & P1-3 + P4-lite: unrelated `{"index": 0}` must not taint Color; sRGB extension
+        // color maps stay Color; specularGlossinessTexture, MOZ_lightmap, lightMaps & lightMapMoods
+        // are DataSrgb; aoMap stays linear Data.
         let role_gltf = json!({
-            "images": [{}, {}, {}, {}, {}, {}, {}],
+            "images": [{}, {}, {}, {}, {}, {}, {}, {}, {}],
             "textures": [
                 {"source": 0}, {"source": 1}, {"source": 2},
-                {"source": 3}, {"source": 4}, {"source": 5}, {"source": 6}
+                {"source": 3}, {"source": 4}, {"source": 5},
+                {"source": 6}, {"source": 7}, {"source": 8}
             ],
             "nodes": [{"extras": {"customObj": {"index": 0}}}],
             "materials": [{
@@ -1996,12 +2007,14 @@ mod tests {
                         "diffuseTexture": {"index": 2},
                         "specularGlossinessTexture": {"index": 3}
                     },
-                    "KHR_materials_clearcoat": {"clearcoatNormalTexture": {"index": 4}}
+                    "KHR_materials_clearcoat": {"clearcoatNormalTexture": {"index": 4}},
+                    "MOZ_lightmap": {"index": 7, "texCoord": 1, "intensity": 1.0}
                 },
                 "extras": {
                     "xr": {
                         "lightMaps": [{"index": 5}],
-                        "lightMapMoods": {"dusk": {"index": 6}}
+                        "lightMapMoods": {"dusk": {"index": 6}},
+                        "aoMap": {"index": 8}
                     }
                 }
             }]
@@ -2014,7 +2027,9 @@ mod tests {
                 TextureRole::Color,
                 TextureRole::DataSrgb,
                 TextureRole::Normal,
-                TextureRole::Data,
+                TextureRole::DataSrgb,
+                TextureRole::DataSrgb,
+                TextureRole::DataSrgb,
                 TextureRole::Data,
             ]
         );

@@ -1548,6 +1548,17 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                 uvs.push([chunk[0], chunk[1]]);
             }
 
+            // Secondary UVs (TEXCOORD_1)
+            let raw_uv1_val = mesh_obj
+                .get(js_string!("raw_uvs1"), &mut self.context)
+                .unwrap_or(JsValue::undefined());
+            let raw_uvs1 = extract_float_buffer(&raw_uv1_val, &mut self.context)
+                .map_err(RawExtractionError::Format)?;
+            let mut uvs1 = Vec::with_capacity(raw_uvs1.len() / 2);
+            for chunk in raw_uvs1.as_chunks::<2>().0 {
+                uvs1.push([chunk[0], chunk[1]]);
+            }
+
             // Raw Vertex Colors (RGB)
             let raw_col_val = mesh_obj
                 .get(js_string!("raw_colors"), &mut self.context)
@@ -1647,6 +1658,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                 positions,
                 normals,
                 uvs,
+                uvs1,
                 colors,
                 indices,
                 material_index,
@@ -1787,6 +1799,45 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 .clamp(0.0, 1.0)
                                 as f32;
 
+                            let lightmap_texture = mat_obj
+                                .get(js_string!("lightmap_texture"), &mut self.context)
+                                .ok()
+                                .and_then(|v| {
+                                    v.as_string()
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
+                                        .map(|s| s.to_std_string_escaped())
+                                });
+
+                            let lightmap_tex_coord = mat_obj
+                                .get(js_string!("lightmap_tex_coord"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_number())
+                                .filter(|v| v.is_finite() && *v >= 0.0)
+                                .map(|v| v.round() as u32)
+                                .unwrap_or(1);
+
+                            let lightmap_intensity = crate::scene::sanitize_lightmap_intensity(
+                                mat_obj
+                                    .get(js_string!("lightmap_intensity"), &mut self.context)
+                                    .ok()
+                                    .and_then(|v| v.as_number()),
+                                1.0,
+                            );
+
+                            let lightmap_moods = mat_obj
+                                .get(js_string!("lightmap_moods_json"), &mut self.context)
+                                .ok()
+                                .and_then(|v| {
+                                    v.as_string()
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
+                                        .map(|s| s.to_std_string_escaped())
+                                })
+                                .and_then(|s| serde_json::from_str(&s).ok())
+                                .map(|m| {
+                                    crate::scene::sanitize_lightmap_moods(m, lightmap_intensity)
+                                })
+                                .unwrap_or_default();
+
                             let clearcoat = mat_obj
                                 .get(js_string!("clearcoat"), &mut self.context)
                                 .ok()
@@ -1853,6 +1904,10 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 emissive_texture,
                                 occlusion_texture,
                                 occlusion_strength,
+                                lightmap_texture,
+                                lightmap_tex_coord,
+                                lightmap_intensity,
+                                lightmap_moods,
                                 clearcoat,
                                 clearcoat_roughness,
                                 transmission,

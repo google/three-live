@@ -528,6 +528,72 @@ public final class XRLiveRuntimeSession {
   /// Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`).
   public private(set) var punctualLights: [XRPunctualLight] = []
 
+  /// Maximum simultaneous shadow-casting local punctual lights (`0...16`, default `4`).
+  public private(set) var maxLocalShadowLights: Int = RenderScalePolicy.defaultMaxLocalShadowLights
+
+  /// Currently active local shadow-casting light indices (used for 1.25x hysteresis).
+  private var activeLocalShadowLightIds: Set<Int> = []
+
+  /// Updates `maxLocalShadowLights`, clamping into `0...16`.
+  public func setMaxLocalShadowLights(_ count: Int) {
+    maxLocalShadowLights = RenderScalePolicy.clampMaxLocalShadowLights(count)
+  }
+
+  /// Selects up to `maxLocalShadowLights` local punctual lights (`point` / `spot`) whose authored
+  /// `shadow?.cast == true` nearest/most important to `cameraPosition`, with 1.25x hysteresis.
+  /// Excludes hidden nodes and lights with non-positive effective intensity, evaluates live world
+  /// node positions when bound to a node, and never counts directional or non-shadow lights.
+  public func activeLocalShadowLightIndices(
+    cameraPosition: SIMD3<Float>,
+    allowedTypes: Set<String> = ["point", "spot"],
+    intensityOverrides: [Int: Float]? = nil,
+    commitState: Bool = true
+  ) -> [Int] {
+    var candidates: [XRLocalShadowLightCandidate] = []
+    for (idx, light) in punctualLights.enumerated() {
+      guard allowedTypes.contains(light.type), light.shadow?.cast == true else {
+        continue
+      }
+      if let ni = light.nodeIndex, !isEffectivelyVisible(ni) {
+        continue
+      }
+      let rawIntensity = intensityOverrides?[idx] ?? light.intensity
+      let effIntensity = Double(rawIntensity)
+      guard effIntensity.isFinite, effIntensity > 0.0 else {
+        continue
+      }
+      let pos =
+        light.nodeIndex.map { XRSpatialMath.decompose(worldMatrix(of: $0)).translation }
+        ?? light.position
+      candidates.append(
+        XRLocalShadowLightCandidate(
+          id: idx,
+          position: SIMD3<Double>(
+            Double(pos.x),
+            Double(pos.y),
+            Double(pos.z)
+          ),
+          intensity: effIntensity,
+          range: Double(light.range),
+          isCurrentlyActive: activeLocalShadowLightIds.contains(idx)
+        )
+      )
+    }
+    let selected = RenderScalePolicy.selectNearestLocalShadowLights(
+      candidates: candidates,
+      cameraPosition: SIMD3<Double>(
+        Double(cameraPosition.x),
+        Double(cameraPosition.y),
+        Double(cameraPosition.z)
+      ),
+      maxCount: maxLocalShadowLights
+    )
+    if commitState {
+      activeLocalShadowLightIds = Set(selected)
+    }
+    return selected
+  }
+
   /// True when the scene has no active authored punctual lights and should use the default studio rig.
   public var usesDefaultStudioLights: Bool { !punctualLights.contains { $0.intensity > 0 } }
 
@@ -934,7 +1000,19 @@ public final class XRLiveRuntimeSession {
         let pos: SIMD3<Float> =
           lType == "directional" && simd_length_squared(t) < 1e-6 ? -dir * 5.0 : t
         let defExtras = XRJSON.object(def["extras"])
-        let shObj = XRJSON.object(defExtras?["shadow"])
+        let rawShObj = XRJSON.object(defExtras?["shadow"])
+        let castAlias =
+          XRJSON.bool(defExtras?["castShadow"]) == true
+          || XRJSON.bool(XRJSON.object(defExtras?["xr"])?["castShadow"]) == true
+        let shObj: [String: Any]?
+        if var existing = rawShObj {
+          if existing["cast"] == nil && castAlias { existing["cast"] = true }
+          shObj = existing
+        } else if castAlias {
+          shObj = ["cast": true]
+        } else {
+          shObj = nil
+        }
         let raObj = XRJSON.object(defExtras?["rectAreaLight"])
         let raW = XRJSON.number(raObj?["width"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
         let raH = XRJSON.number(raObj?["height"]).flatMap { $0.isFinite && $0 > 0 ? Float($0) : nil }
@@ -2272,6 +2350,16 @@ public final class XRLiveRuntimeSession {
   public func materialTextureSlots(for materialIndex: Int) -> XRMaterialTextureSlots? {
     guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
     return materialSlots[materialIndex]
+  }
+
+  /// Resolves the active `MOZ_lightmap` binding for `materialIndex` under `mood`
+  /// (`extras.xr.lightMapMoods[mood] ?? baseLightMap`).
+  public func activeLightMap(
+    forMaterial materialIndex: Int,
+    mood: String? = nil
+  ) -> XRLightMapBinding? {
+    guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
+    return materialSlots[materialIndex].activeLightMap(forMood: mood)
   }
 
   /// Assigns or clears a texture slot on `materialIndex`.

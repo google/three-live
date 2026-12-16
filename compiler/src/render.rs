@@ -79,6 +79,10 @@ pub struct RenderOptions {
     pub daylight_lamps: crate::daylight::DaylightLampsMode,
     /// Maximum sampler anisotropy cap (`1..=16`, default `8`; parity with `<three-live texture-anisotropy>`).
     pub texture_anisotropy: u32,
+    /// Reserved cap for simultaneous shadow-casting local punctual lights (`0..=16`, default `4`;
+    /// parity with `<three-live max-local-shadow-lights>` — the CPU software rasterizer does not
+    /// yet render dynamic local shadow maps).
+    pub max_local_shadow_lights: usize,
 }
 
 impl Default for RenderOptions {
@@ -94,6 +98,7 @@ impl Default for RenderOptions {
             sun_azimuth_deg: 145.0,
             daylight_lamps: crate::daylight::DaylightLampsMode::Auto,
             texture_anisotropy: DEFAULT_TEXTURE_ANISOTROPY,
+            max_local_shadow_lights: crate::scene::DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
         }
     }
 }
@@ -512,6 +517,7 @@ fn shade_pbr_ext(
     metal_scale: f32,
     ao_factor: f32,
     emissive_add: [f32; 3],
+    lightmap_irradiance: Option<[f32; 3]>,
     instance_tint: Option<[f32; 3]>,
     lights: &[Light3D],
     exposure: f32,
@@ -701,6 +707,16 @@ fn shade_pbr_ext(
         }
     }
 
+    if let Some(lm) = lightmap_irradiance {
+        // Lambertian diffuse BRDF factor `1 / PI` matches Three.js WebGL2
+        // `RE_IndirectDiffuse_Physical` and WebGPU `LightMapNode` irradiance conventions.
+        for c in 0..3 {
+            if lm[c].is_finite() && lm[c] > 0.0 {
+                lo[c] += diffuse_albedo[c] * lm[c] * std::f32::consts::FRAC_1_PI;
+            }
+        }
+    }
+
     for c in 0..3 {
         if emissive_add[c].is_finite() && emissive_add[c] > 0.0 {
             lo[c] += emissive_add[c];
@@ -739,6 +755,7 @@ fn shade_pbr(
         1.0,
         1.0,
         mat.emissive_factor,
+        None,
         instance_tint,
         lights,
         exposure,
@@ -856,6 +873,7 @@ struct ClipVertex {
     local_pos: [f32; 3],
     local_norm: [f32; 3],
     uv: [f32; 2],
+    uv1: [f32; 2],
     color: [f32; 3],
 }
 
@@ -889,6 +907,7 @@ impl ClipVertex {
                 a.local_norm[2] + t * (b.local_norm[2] - a.local_norm[2]),
             ]),
             uv: [a.uv[0] + t * (b.uv[0] - a.uv[0]), a.uv[1] + t * (b.uv[1] - a.uv[1])],
+            uv1: [a.uv1[0] + t * (b.uv1[0] - a.uv1[0]), a.uv1[1] + t * (b.uv1[1] - a.uv1[1])],
             color: [
                 a.color[0] + t * (b.color[0] - a.color[0]),
                 a.color[1] + t * (b.color[1] - a.color[1]),
@@ -1494,6 +1513,7 @@ fn render_viewport_impl(
         normal: Option<DecodedTexture>,
         emissive: Option<DecodedTexture>,
         occlusion: Option<DecodedTexture>,
+        lightmap: Option<(DecodedTexture, u32, f32)>,
         tsl: Option<crate::tsl::ValidatedTslGraph>,
     }
     let default_mat = Material3D::default();
@@ -1510,6 +1530,9 @@ fn render_viewport_impl(
             normal: m.normal_texture.as_deref().and_then(decode_png_data_uri),
             emissive: m.emissive_texture.as_deref().and_then(decode_png_data_uri),
             occlusion: m.occlusion_texture.as_deref().and_then(decode_png_data_uri),
+            lightmap: m
+                .resolve_lightmap(None)
+                .and_then(|(uri, tc, inten)| decode_png_data_uri(uri).map(|t| (t, tc, inten))),
             tsl: m.tsl.as_ref().and_then(|v| crate::tsl::validate_tsl_graph(v, &m.name).ok()),
         })
         .collect();
@@ -1605,6 +1628,7 @@ fn render_viewport_impl(
         let active_groups: &[crate::scene::MeshMaterialGroup] =
             if mesh.groups.is_empty() { &fallback_group } else { &mesh.groups };
         let has_uvs = !mesh.uvs.is_empty();
+        let has_uvs1 = !mesh.uvs1.is_empty();
         let tri_count: usize =
             active_groups.iter().map(|g| g.count.min(draw_limit.saturating_sub(g.start)) / 3).sum();
 
@@ -1684,6 +1708,7 @@ fn render_viewport_impl(
                 let has_tsl_frag =
                     tsl_opt.is_some_and(|tg| tg.fragment_reachable.iter().any(|&r| r));
                 let has_pbr_maps = has_tsl_frag
+                    || ((has_uvs || has_uvs1) && maps.lightmap.is_some())
                     || (has_uvs
                         && (maps.metallic_roughness.is_some()
                             || maps.normal.is_some()
@@ -1709,6 +1734,9 @@ fn render_viewport_impl(
                 let uv0 = mesh.uvs.get(i0).copied().unwrap_or([0.0, 0.0]);
                 let uv1 = mesh.uvs.get(i1).copied().unwrap_or([0.0, 0.0]);
                 let uv2 = mesh.uvs.get(i2).copied().unwrap_or([0.0, 0.0]);
+                let uv1_0 = mesh.uvs1.get(i0).copied().unwrap_or(uv0);
+                let uv1_1 = mesh.uvs1.get(i1).copied().unwrap_or(uv1);
+                let uv1_2 = mesh.uvs1.get(i2).copied().unwrap_or(uv2);
 
                 let eval_vtx_norm = |vi: usize| -> [f32; 3] {
                     let mut ln = mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
@@ -1911,6 +1939,7 @@ fn render_viewport_impl(
                     local_pos: lp0,
                     local_norm: normalize3(ln0_raw),
                     uv: uv0,
+                    uv1: uv1_0,
                     color: vc0,
                 };
                 let v1 = ClipVertex {
@@ -1920,6 +1949,7 @@ fn render_viewport_impl(
                     local_pos: lp1,
                     local_norm: normalize3(ln1_raw),
                     uv: uv1,
+                    uv1: uv1_1,
                     color: vc1,
                 };
                 let v2 = ClipVertex {
@@ -1929,6 +1959,7 @@ fn render_viewport_impl(
                     local_pos: lp2,
                     local_norm: normalize3(ln2_raw),
                     uv: uv2,
+                    uv1: uv1_2,
                     color: vc2,
                 };
 
@@ -2281,6 +2312,28 @@ fn render_viewport_impl(
                                         };
                                         let active_mat = active_mat_pair.0.unwrap_or(mat);
                                         let tsl_wrote_color = active_mat_pair.1;
+                                        let lightmap_irradiance = maps.lightmap.as_ref().map(
+                                            |(lm_tex, lm_tc, lm_int)| {
+                                                let lm_uv = if *lm_tc == 1 && has_uvs1 {
+                                                    [
+                                                        b0 * ctri[0].uv1[0]
+                                                            + b1 * ctri[1].uv1[0]
+                                                            + b2 * ctri[2].uv1[0],
+                                                        b0 * ctri[0].uv1[1]
+                                                            + b1 * ctri[1].uv1[1]
+                                                            + b2 * ctri[2].uv1[1],
+                                                    ]
+                                                } else {
+                                                    [u, v]
+                                                };
+                                                let s = lm_tex.sample_srgb(lm_uv);
+                                                [
+                                                    (s[0] as f32 / 255.0).powf(2.2) * *lm_int,
+                                                    (s[1] as f32 / 255.0).powf(2.2) * *lm_int,
+                                                    (s[2] as f32 / 255.0).powf(2.2) * *lm_int,
+                                                ]
+                                            },
+                                        );
                                         shade_pbr_ext(
                                             wp,
                                             n,
@@ -2291,6 +2344,7 @@ fn render_viewport_impl(
                                             metal_scale,
                                             ao_factor,
                                             emissive_add,
+                                            lightmap_irradiance,
                                             if tsl_wrote_color { None } else { Some(vc_interp) },
                                             &scene.lights,
                                             scene_exposure,
@@ -2560,7 +2614,34 @@ pub fn render_scene_rgba_filtered(
             opts.daylight_lamps,
         )
     });
-    let scene = mood_owned.as_ref().map(|(s, _)| s).unwrap_or(scene);
+    let base_scene = mood_owned.as_ref().map(|(s, _)| s).unwrap_or(scene);
+    let lm_mood_owned = opts.mood.as_deref().and_then(|mood_name| {
+        if !base_scene.materials.iter().any(|m| !m.lightmap_moods.is_empty()) {
+            return None;
+        }
+        let mut cloned = base_scene.clone();
+        let mut changed = false;
+        for m in &mut cloned.materials {
+            if let Some((uri, tc, inten)) = m.resolve_lightmap(Some(mood_name)) {
+                let uri_owned = uri.to_string();
+                if m.lightmap_texture.as_deref() != Some(uri_owned.as_str())
+                    || m.lightmap_tex_coord != tc
+                    || (m.lightmap_intensity - inten).abs() > 1e-6
+                {
+                    m.lightmap_texture = Some(uri_owned);
+                    m.lightmap_tex_coord = tc;
+                    m.lightmap_intensity = inten;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            Some(cloned)
+        } else {
+            None
+        }
+    });
+    let scene = lm_mood_owned.as_ref().unwrap_or(base_scene);
     if opts.view == RenderViewMode::Quad {
         let cell_w = (opts.width / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
         let cell_h = (opts.height / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
@@ -3143,6 +3224,7 @@ mod slice_filter_tests {
             positions,
             normals,
             uvs: Vec::new(),
+            uvs1: Vec::new(),
             colors: Vec::new(),
             indices,
             material_index: Some(mat_idx),

@@ -131,9 +131,13 @@ mod boa_api {
     };
     pub use crate::render::*;
     pub use crate::scene::{
-        compute_directional_shadow_normal_bias, shadow_mode_pcf_radius, shadow_mode_uses_vsm,
-        CameraConfig, Diagnostic, MeshMaterialGroup, SceneGraph, MAX_AUTO_SHADOW_NORMAL_BIAS,
-        MAX_EXPLICIT_SHADOW_NORMAL_BIAS, MIN_AUTO_SHADOW_NORMAL_BIAS,
+        clamp_max_local_shadow_lights, clamp_max_local_shadow_lights_f64,
+        compute_directional_shadow_normal_bias, select_nearest_shadow_lights,
+        shadow_mode_pcf_radius, shadow_mode_uses_vsm, CameraConfig, Diagnostic, LightMapMood3D,
+        LocalShadowLightCandidate, MeshMaterialGroup, SceneGraph, DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+        LOCAL_SHADOW_HYSTERESIS_FACTOR, MAX_AUTO_SHADOW_NORMAL_BIAS,
+        MAX_EXPLICIT_SHADOW_NORMAL_BIAS, MAX_LOCAL_SHADOW_LIGHTS_LIMIT,
+        MIN_AUTO_SHADOW_NORMAL_BIAS,
     };
     pub use crate::sim::*;
     pub use crate::spatial_lint::*;
@@ -1301,9 +1305,15 @@ mod html_lint {
                 &m.normal_texture,
                 &m.emissive_texture,
                 &m.occlusion_texture,
+                &m.lightmap_texture,
             ] {
                 if let Some(u) = t.as_deref().filter(|u| !u.is_empty()) {
                     uris.insert(u);
+                }
+            }
+            for mood_entry in m.lightmap_moods.values() {
+                if !mood_entry.texture.is_empty() {
+                    uris.insert(mood_entry.texture.as_str());
                 }
             }
         }
