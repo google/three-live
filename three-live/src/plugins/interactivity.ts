@@ -87,8 +87,28 @@ export const MAX_ACTIVE_TWEENS = 128;
 /** Maximum concurrent scheduled delays active per viewer. */
 export const MAX_ACTIVE_DELAYS = 64;
 const MAX_EVENT_NESTING_DEPTH = 16;
-/** Maximum value-socket evaluations per top-level invocation. */
-const MAX_EVALS_PER_INVOCATION = 10000;
+/**
+ * Maximum value-socket evaluations (memo misses) per top-level invocation.
+ * Shared with Rust `sim.rs`, Android and iOS `XRLiveRuntimeSession`.
+ */
+export const MAX_EVALS_PER_INVOCATION = 10000;
+/**
+ * Maximum nesting of value-node evaluation (nodes on one evaluation path).
+ * Shared with Rust `sim.rs`, Android and iOS `XRLiveRuntimeSession`.
+ */
+export const MAX_EVAL_DEPTH = 128;
+
+/**
+ * Thrown when a value evaluation hits a cap (depth, evaluation budget) or a
+ * value cycle. The flow node being executed is aborted (no side effects, no
+ * output flows) instead of substituting default values.
+ */
+class EvalAbort extends Error {}
+
+/** `event/onTick` delta outputs: spec `timeSinceLastTick` plus legacy aliases. */
+const TICK_DT_SOCKETS = ['timeSinceLastTick', 'timeDelta', 'deltaTime', 'dt'];
+/** `event/onTick` elapsed outputs: spec `timeSinceStart` plus legacy aliases. */
+const TICK_T_SOCKETS = ['timeSinceStart', 'timeElapsed', 'elapsedTime'];
 /** Maximum nesting of `flow/for` bodies (each recursion uses native stack). */
 const MAX_FOR_NESTING = 8;
 
@@ -337,13 +357,33 @@ export class InteractivityVM {
   public readonly fireOnStart: () => void;
   // tslint:disable-next-line:no-any
   public readonly fireOnSelect: (hit: any) => void;
+  /**
+   * Raw hover enter (`hovered` true) / exit on `nodeIndex`: fires every
+   * matching `pointer/onHoverIn|Out` trigger unconditionally. Hosts tracking a
+   * single hovering pointer should prefer {@link setHoveredNode}.
+   */
   public readonly fireOnHover: (nodeIndex: number, hovered: boolean) => void;
+  /**
+   * Moves the hovering pointer to glTF node `nodeIndex` (`-1` for none). Each
+   * hover trigger tracks whether the pointer is inside its target subtree and
+   * fires only when that changes (moving between two children of a targeted
+   * group fires nothing); untargeted triggers follow the hovered node itself.
+   * All `onHoverOut` triggers fire before any `onHoverIn`.
+   */
+  public readonly setHoveredNode: (nodeIndex: number) => void;
   public readonly receiveCustomEvent: (
     eventIdOrIndex: string | number,
     payload?: Record<string, InteractivityValue>,
   ) => void;
   public readonly tick: (dt: number) => void;
   public readonly dispose: () => void;
+  /**
+   * Number of flow nodes aborted because a value evaluation hit a cap
+   * (`MAX_EVAL_DEPTH`, `MAX_EVALS_PER_INVOCATION`) or a value cycle.
+   */
+  public readonly getEvalAbortCount: () => number;
+  /** Whether the graph has any `pointer/onHoverIn|Out` trigger. */
+  public readonly hasHoverTriggers: boolean;
   /**
    * Plain, cloneable snapshot of the graph's runtime state (variables, node
    * outputs, flow-control counters, in-flight tweens/delays) plus the last
@@ -399,6 +439,13 @@ export class InteractivityVM {
     let elapsed = 0;
     let eventDepth = 0;
     let evalCount = 0;
+    let evalAborts = 0;
+    /**
+     * Value-socket memo. Spec: output value sockets retain their values until
+     * a node with flow sockets executes, so it is cleared before every flow
+     * node runs (which also covers `variable/set` / `pointer/set`).
+     */
+    const memo = new Map<string, InteractivityValue>();
     let forDepth = 0;
     let transformsDirty = false;
     const dirtyTransformNodes = new Set<number>();
@@ -428,6 +475,9 @@ export class InteractivityVM {
 
     const getOp = (n: InteractivityNode): string =>
       n.op || (typeof n.declaration === 'number' ? decls[n.declaration]?.op || '' : '');
+    this.hasHoverTriggers = nodes.some(
+      (n) => !!n && /^(pointer|event|scene)\/onHover(In|Out)$/.test(getOp(n)),
+    );
 
     const setOut = (idx: number, sock: string, val: InteractivityValue) => {
       if (FORBIDDEN_SEGMENTS.has(sock)) return;
@@ -736,24 +786,38 @@ export class InteractivityVM {
       sock: string,
       visited: Set<number>,
     ): InteractivityValue => {
-      if (
-        nodeIdx < 0 ||
-        nodeIdx >= nodes.length ||
-        visited.has(nodeIdx) ||
-        visited.size > 128 ||
-        // Diamond-shaped value DAGs would otherwise cost 2^N evaluations.
-        ++evalCount > MAX_EVALS_PER_INVOCATION
-      ) {
-        return undefined;
-      }
+      if (nodeIdx < 0 || nodeIdx >= nodes.length) return undefined;
       const node = nodes[nodeIdx];
       const op = getOp(node);
       // Trigger/flow nodes expose their last outputs (e.g. onSelect nodeIndex).
       if (/^(event\/|pointer\/on|scene\/on|flow\/)/.test(op)) {
         return cloneVal(outputs.get(nodeIdx)?.[sock]);
       }
+      const key = `${nodeIdx}:${sock}`;
+      if (memo.has(key)) return cloneVal(memo.get(key));
+      if (visited.has(nodeIdx)) throw new EvalAbort('value cycle');
+      if (visited.size >= MAX_EVAL_DEPTH) throw new EvalAbort('MAX_EVAL_DEPTH');
+      if (++evalCount > MAX_EVALS_PER_INVOCATION) {
+        throw new EvalAbort('MAX_EVALS_PER_INVOCATION');
+      }
       visited.add(nodeIdx);
       try {
+        const result = evalOp(nodeIdx, node, op, sock, visited);
+        // Only completed evaluations are memoized (caps throw past this).
+        memo.set(key, cloneVal(result));
+        return result;
+      } finally {
+        visited.delete(nodeIdx);
+      }
+    };
+
+    const evalOp = (
+      nodeIdx: number,
+      node: InteractivityNode,
+      op: string,
+      sock: string,
+      visited: Set<number>,
+    ): InteractivityValue => {
         const inp = (name: string, fb: InteractivityValue = 0) =>
           readIn(nodeIdx, name, fb, visited);
         if (op === 'variable/get') {
@@ -819,8 +883,9 @@ export class InteractivityVM {
             return l > 1e-8 ? a.map((x) => x / l) : a.map(() => 0);
           }
           if (m === 'quatFromAxisAngle') {
-            const axRaw = inp('a', inp('axis', [0, 1, 0]));
-            const angle = num(inp('b', inp('angle', 0)), 0);
+            // Spec sockets are `axis` / `angle`; `a` / `b` are legacy aliases.
+            const axRaw = inp('axis', inp('a', [0, 1, 0]));
+            const angle = num(inp('angle', inp('b', 0)), 0);
             const ax = Array.isArray(axRaw) ? num(axRaw[0], 0) : 0;
             const ay = Array.isArray(axRaw) ? num(axRaw[1], 1) : 1;
             const az = Array.isArray(axRaw) ? num(axRaw[2], 0) : 0;
@@ -880,9 +945,6 @@ export class InteractivityVM {
         if (op === 'type/intToFloat') return num(inp('a', 0));
         if (op === 'type/floatToInt') return Math.trunc(num(inp('a', 0)));
         return undefined;
-      } finally {
-        visited.delete(nodeIdx);
-      }
     };
 
     const flushSync = () => {
@@ -956,27 +1018,32 @@ export class InteractivityVM {
     ) => {
       if (!startTarget || typeof startTarget.node !== 'number') return;
       if (budget.steps === 0) evalCount = 0;
-      const queue: InteractivityFlowTarget[] = [startTarget];
-      // Bounded enqueue: pending work never exceeds the remaining step budget.
-      const enqueue = (t: InteractivityFlowTarget): void => {
-        if (queue.length + budget.steps < MAX_STEPS_PER_INVOCATION) queue.push(t);
-      };
-      while (queue.length > 0 && budget.steps < MAX_STEPS_PER_INVOCATION) {
+      // Depth-first (spec `flow/sequence`: each output's subgraph completes
+      // before the next output fires): a LIFO stack where each node's output
+      // flows are pushed in reverse activation order.
+      const stack: InteractivityFlowTarget[] = [startTarget];
+      while (stack.length > 0 && budget.steps < MAX_STEPS_PER_INVOCATION) {
         budget.steps++;
-        const cur = queue.shift();
+        const cur = stack.pop();
         if (!cur || cur.node < 0 || cur.node >= nodes.length) continue;
         const nodeIdx = cur.node;
         const node = nodes[nodeIdx];
         if (!node) continue;
+        memo.clear();
         const inSock = cur.socket || 'in';
         const op = getOp(node);
         const inp = (name: string, fb: InteractivityValue = undefined) =>
           readIn(nodeIdx, name, fb, new Set());
+        const pending: InteractivityFlowTarget[] = [];
+        const enqueue = (t: InteractivityFlowTarget): void => {
+          pending.push(t);
+        };
         const pushOut = (sock = 'out') => {
           const t = node.flows?.[sock];
           if (t) enqueue(t);
         };
 
+        const execFlowNode = (): void => {
         switch (op) {
           case 'flow/branch':
             pushOut(bool(inp('condition', false)) ? 'true' : 'false');
@@ -1017,16 +1084,19 @@ export class InteractivityVM {
             break;
           }
           case 'flow/doN': {
+            // Read `n` before any write so an aborted evaluation has no side
+            // effects (counter and `currentCount` unchanged).
+            const maxC =
+              inSock === 'reset'
+                ? 0
+                : Math.trunc(
+                    num(inp('n', (readCfg(node, 'stopIterations') as number) ?? (readCfg(node, 'n') as number) ?? 1), 1),
+                  );
             const c = inSock === 'reset' ? 0 : (doNCounts.get(nodeIdx) || 0) + 1;
             doNCounts.set(nodeIdx, c);
             setOut(nodeIdx, 'currentCount', c);
             setOut(nodeIdx, 'count', c);
-            if (inSock !== 'reset') {
-              const maxC = Math.trunc(
-                num(inp('n', (readCfg(node, 'stopIterations') as number) ?? (readCfg(node, 'n') as number) ?? 1), 1),
-              );
-              if (c <= maxC) pushOut();
-            }
+            if (inSock !== 'reset' && c <= maxC) pushOut();
             break;
           }
           case 'flow/multiGate': {
@@ -1153,7 +1223,10 @@ export class InteractivityVM {
               if (curVal !== undefined) {
                 if (dur <= 0) {
                   writePtr(ptr, target);
+                  // Spec: `out` fires when started, `done` on completion.
+                  pushOut();
                   pushOut('done');
+                  break;
                 } else {
                   addTween({
                     key: `ptr:${ptr}`,
@@ -1252,8 +1325,31 @@ export class InteractivityVM {
             pushOut();
             break;
         }
+        };
+
+        try {
+          execFlowNode();
+        } catch (e) {
+          if (!(e instanceof EvalAbort)) throw e;
+          pending.length = 0;
+          reportAbort(nodeIdx, op, e.message);
+        }
+        // Bounded push: pending work never exceeds the remaining step budget.
+        // Keep the *first* `room` outputs (activation order, like the Rust sim)
+        // and push them in reverse so output 0 runs first.
+        const room = Math.max(0, MAX_STEPS_PER_INVOCATION - budget.steps - stack.length);
+        for (let i = Math.min(pending.length, room) - 1; i >= 0; i--) stack.push(pending[i]);
       }
     };
+
+    const reportAbort = (nodeIdx: number, op: string, reason: string): void => {
+      evalAborts++;
+      if (evalAborts === 1 && typeof console !== 'undefined') {
+        console.warn(`KHR_interactivity: node ${nodeIdx} (${op}) aborted: ${reason}`);
+      }
+    };
+
+    this.getEvalAbortCount = () => evalAborts;
 
     this.readScenePointer = readPtr;
     this.writeScenePointer = writePtr;
@@ -1371,6 +1467,22 @@ export class InteractivityVM {
       flushSync();
     };
 
+    const ABORTED = Symbol('aborted');
+    /** Trigger target node (config or value socket); `ABORTED` on a cap hit. */
+    const readTriggerNode = (node: InteractivityNode, i: number): unknown => {
+      const cfg = readCfg(node, 'nodeIndex') ?? readCfg(node, 'node');
+      if (cfg !== undefined && cfg !== null) return cfg;
+      memo.clear();
+      evalCount = 0;
+      try {
+        return readIn(i, 'nodeIndex', undefined, new Set());
+      } catch (e) {
+        if (!(e instanceof EvalAbort)) throw e;
+        reportAbort(i, getOp(node), e.message);
+        return ABORTED;
+      }
+    };
+
     this.fireOnStart = () => {
       nodes.forEach((n) => {
         if (getOp(n) === 'event/onStart') followFlow(n.flows?.['out']);
@@ -1388,10 +1500,8 @@ export class InteractivityVM {
           : (viewer?.meshes?.[mIdx]?.nodeIndex ?? -1);
       nodes.forEach((node, i) => {
         if (!/^(pointer|event|scene)\/onSelect$/.test(getOp(node))) return;
-        const tNode =
-          readCfg(node, 'nodeIndex') ??
-          readCfg(node, 'node') ??
-          readIn(i, 'nodeIndex', undefined, new Set());
+        const tNode = readTriggerNode(node, i);
+        if (tNode === ABORTED) return;
         const tMesh = readCfg(node, 'meshName');
         const matches =
           typeof tMesh === 'string' && tMesh
@@ -1419,36 +1529,65 @@ export class InteractivityVM {
       flushSync();
     };
 
-    this.fireOnHover = (nodeIndex: number, hovered: boolean) => {
-      const hoverRe = hovered
-        ? /^(pointer|event|scene)\/onHoverIn$/
-        : /^(pointer|event|scene)\/onHoverOut$/;
+    /**
+     * Hover transition from `prev` to `next` (glTF node, or null for none).
+     * Per-trigger "inside" key for hovered node `h`: the trigger's target when
+     * `h` is in its subtree, `h` itself for untargeted triggers, else null. A
+     * trigger fires when its key changes (`raw`: whenever it is non-null);
+     * all `onHoverOut` triggers fire before any `onHoverIn`.
+     */
+    const hoverFire = (prev: number | null, next: number | null, raw: boolean) => {
+      const keyOf = (tNode: unknown, h: number | null): number | null => {
+        if (h === null) return null;
+        const t = Number(tNode);
+        if (tNode === undefined || tNode === null || t < 0 || Number.isNaN(t)) return h;
+        return isAncestor(h, Math.trunc(t)) ? Math.trunc(t) : null;
+      };
+      const outs: Array<[number, number]> = [];
+      const ins: Array<[number, number]> = [];
       nodes.forEach((node, i) => {
-        if (!hoverRe.test(getOp(node))) return;
-        const tNode =
-          readCfg(node, 'nodeIndex') ??
-          readCfg(node, 'node') ??
-          readIn(i, 'nodeIndex', undefined, new Set());
-        const matches =
-          tNode === undefined || tNode === null || Number(tNode) < 0 || Number.isNaN(Number(tNode))
-            ? true
-            : isAncestor(nodeIndex, Math.trunc(Number(tNode)));
-        if (!matches) return;
-        setOut(i, 'nodeIndex', nodeIndex);
-        followFlow(node.flows?.['out']);
+        const m = /^(pointer|event|scene)\/onHover(In|Out)$/.exec(getOp(node));
+        if (!m) return;
+        const tNode = readTriggerNode(node, i);
+        if (tNode === ABORTED) return;
+        const before = keyOf(tNode, prev);
+        const after = keyOf(tNode, next);
+        if (before === after && !raw) return;
+        if (m[2] === 'Out') {
+          if (before !== null) outs.push([i, prev as number]);
+        } else if (after !== null) {
+          ins.push([i, next as number]);
+        }
       });
+      for (const [i, h] of [...outs, ...ins]) {
+        setOut(i, 'nodeIndex', h);
+        followFlow(nodes[i].flows?.['out']);
+      }
       flushSync();
     };
+    this.fireOnHover = (nodeIndex: number, hovered: boolean) =>
+      hovered ? hoverFire(null, nodeIndex, true) : hoverFire(nodeIndex, null, true);
 
+    let hoveredNode: number | null = null;
+    this.setHoveredNode = (nodeIndex: number) => {
+      const next = Number.isInteger(nodeIndex) && nodeIndex >= 0 ? nodeIndex : null;
+      const prev = hoveredNode;
+      if (prev === next) return;
+      hoveredNode = next;
+      hoverFire(prev, next, false);
+    };
+
+    // Top-level deliveries: each receiver is a top-level flow entry with a
+    // fresh step / evaluation budget (nested `event/send` shares the sender's).
     this.receiveCustomEvent = (
       eventIdOrIndex: string | number,
       payload: Record<string, InteractivityValue> = {},
-    ) => receiveWithBudget(eventIdOrIndex, payload, {steps: 0});
+    ) => receiveWithBudget(eventIdOrIndex, payload, null);
 
     function receiveWithBudget(
       eventIdOrIndex: string | number,
       payload: Record<string, InteractivityValue>,
-      budget: {steps: number},
+      budget: {steps: number} | null,
     ): void {
       if (eventDepth >= MAX_EVENT_NESTING_DEPTH) return;
       eventDepth++;
@@ -1461,7 +1600,7 @@ export class InteractivityVM {
           for (const [k, v] of Object.entries(payload)) {
             if (!FORBIDDEN_SEGMENTS.has(k)) setOut(i, k, cloneVal(v));
           }
-          followFlow(node.flows?.['out'], budget);
+          followFlow(node.flows?.['out'], budget ?? {steps: 0});
         });
         flushSync();
       } finally {
@@ -1471,15 +1610,15 @@ export class InteractivityVM {
 
     this.tick = (dt: number) => {
       if (!Number.isFinite(dt) || dt < 0) return;
+      // Only the per-tick delta (integration, tweens, delays) is clamped;
+      // elapsed time tracks the real clock (THREE.Clock parity, no drift).
       const d = Math.min(dt, 0.25);
-      elapsed += d;
+      elapsed += dt;
       nodes.forEach((n, i) => {
         if (getOp(n) === 'event/onTick') {
-          setOut(i, 'timeDelta', d);
-          setOut(i, 'deltaTime', d);
-          setOut(i, 'dt', d);
-          setOut(i, 'timeElapsed', elapsed);
-          setOut(i, 'elapsedTime', elapsed);
+          // Spec sockets plus legacy aliases.
+          for (const k of TICK_DT_SOCKETS) setOut(i, k, d);
+          for (const k of TICK_T_SOCKETS) setOut(i, k, elapsed);
           followFlow(n.flows?.['out']);
         }
       });
@@ -1518,6 +1657,7 @@ export class InteractivityVM {
       waitAll.clear();
       throttles.clear();
       multiGates.clear();
+      memo.clear();
       dirtyTransformNodes.clear();
       transformsDirty = false;
       this.onNodeTransformChange = undefined;
@@ -1896,8 +2036,13 @@ export const interactivityPlugin: ThreeLivePlugin & {
   },
 
   // tslint:disable-next-line:no-any
-  onMeshHover(viewer: any, nodeIndex: number, hovered: boolean): void {
-    viewerVMs.get(viewer)?.fireOnHover(nodeIndex, hovered);
+  onMeshHover(viewer: any, nodeIndex: number): void {
+    viewerVMs.get(viewer)?.setHoveredNode(nodeIndex);
+  },
+
+  // tslint:disable-next-line:no-any
+  wantsMeshHover(viewer: any): boolean {
+    return viewerVMs.get(viewer)?.hasHoverTriggers === true;
   },
 
   // tslint:disable-next-line:no-any

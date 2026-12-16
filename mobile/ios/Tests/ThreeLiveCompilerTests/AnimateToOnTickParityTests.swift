@@ -103,22 +103,24 @@ final class AnimateToOnTickParityTests: XCTestCase {
     let spy = OnTickSpyDelegate()
     session.delegate = spy
     session.start()
-    for _ in 0..<10 {
+    // Sample at t = 6 s, past the 4 s fallback-clip bake window, so only the
+    // onTick graph (not baked samples) can produce these values.
+    for _ in 0..<60 {
       session.step(dt: 0.1)
     }
 
     let wheelTransform = try XCTUnwrap(spy.transforms[wheelIdx])
     let sx = Float(sin(0.25))
     let cx = Float(cos(0.25))
-    let sy = Float(sin(1.0))
-    let cy = Float(cos(1.0))
+    let sy = Float(sin(6.0))
+    let cy = Float(cos(6.0))
     let qv = wheelTransform.rotation.vector
     let dot = abs(qv.x * (sx * cy) + qv.y * (cx * sy) + qv.z * (sx * sy) + qv.w * (cx * cy))
     XCTAssertGreaterThan(dot, 0.999)
 
     let bobTransform = try XCTUnwrap(spy.transforms[bobIdx])
     XCTAssertEqual(bobTransform.translation.x, 1.5, accuracy: 1e-4)
-    XCTAssertEqual(bobTransform.translation.y, Float(1.0 + sin(2.0) * 0.25), accuracy: 1e-3)
+    XCTAssertEqual(bobTransform.translation.y, Float(1.0 + sin(12.0) * 0.25), accuracy: 1e-3)
     XCTAssertEqual(bobTransform.translation.z, -2.0, accuracy: 1e-4)
 
     let bobMeshIdx = try XCTUnwrap(nodes[bobIdx]["mesh"] as? Int)
@@ -126,7 +128,7 @@ final class AnimateToOnTickParityTests: XCTestCase {
     let bobPrims = try XCTUnwrap(meshes[bobMeshIdx]["primitives"] as? [[String: Any]])
     let bobMatIdx = try XCTUnwrap(bobPrims[0]["material"] as? Int)
     let bobMat = try XCTUnwrap(spy.materials[bobMatIdx])
-    let expectedStrength = Float(1.5 + sin(3.0) * 0.5)
+    let expectedStrength = Float(1.5 + sin(18.0) * 0.5)
     XCTAssertEqual(bobMat.emissiveFactor.y, expectedStrength, accuracy: 1e-2)
 
     // USDZ export always preserves baked .timeSamples (including wheel's 2nd-arg dt rotation!)

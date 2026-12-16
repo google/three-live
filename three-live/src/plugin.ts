@@ -54,6 +54,14 @@ export interface ThreeLivePlugin {
   onSceneLoaded?(viewer: any): void;
   onClearScene?(viewer: any): void;
   onMeshSelect?(viewer: any, hit: any): void;
+  /**
+   * The desktop pointer (mouse / pen) now hovers glTF node `nodeIndex` (`-1`
+   * for empty space or after leaving the canvas). Dispatched by `ThreeJsView`
+   * from throttled `pointermove` raycasts, once per change of hovered node.
+   */
+  onMeshHover?(viewer: any, nodeIndex: number): void;
+  /** Whether `viewer` needs hover raycasts for this plugin (default `true`). */
+  wantsMeshHover?(viewer: any): boolean;
   onResolveShader?(
     primitiveDef: any,
     materialDef: any,

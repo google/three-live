@@ -564,7 +564,7 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
          "variables": [{"id": "n", "value": 0}],
          "nodes": [
            {"op": "event/onStart", "flows": {"out": {"node": 1}}},
-           {"op": "flow/sequence", "flows": {"0": {"node": 1}, "1": {"node": 2}}},
+           {"op": "flow/sequence", "flows": {"0": {"node": 2}, "1": {"node": 1}}},
            {"op": "variable/set", "configuration": {"variable": 0},
             "values": {"value": {"node": 3}}, "flows": {"out": {"node": 5}}},
            {"op": "math/add", "values": {"a": {"node": 4}, "b": {"value": 1}}},

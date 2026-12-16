@@ -22,6 +22,12 @@
 import Foundation
 import simd
 
+/// Thrown inside `followFlow` when a value evaluation hit a cap or a value cycle; aborts the
+/// executing flow node (no side effects, no output flows) instead of substituting defaults.
+private struct EvalAbort: Error {
+  let reason: String
+}
+
 // MARK: - Public value types
 
 /// A value flowing through a `KHR_interactivity` graph. JavaScript `undefined` is `nil`.
@@ -380,8 +386,8 @@ public final class XRLiveRuntimeSession {
   public static let maxActiveTweens = 128
   /// Maximum concurrent scheduled delays.
   public static let maxActiveDelays = 64
-  /// Maximum value-graph (`evalSocket`) evaluations per top-level invocation; bounds
-  /// diamond-shaped math chains that would otherwise cost 2^N.
+  /// Maximum value-graph (`evalSocket`) evaluations (memo misses) per top-level invocation.
+  /// Shared with Web `MAX_EVALS_PER_INVOCATION`, Rust `sim.rs` and Android.
   public static let maxEvaluationsPerInvocation = 10_000
   /// Maximum nested `flow/for` bodies.
   public static let maxForDepth = 8
@@ -391,7 +397,9 @@ public final class XRLiveRuntimeSession {
   public static let maxSceneElements = 65_536
   static let maxEventNestingDepth = 16
   static let maxFlowDepth = 32
-  static let maxEvalDepth = 256
+  /// Maximum nested value-node evaluation depth. Shared with Web `MAX_EVAL_DEPTH`, Rust `sim.rs`
+  /// and Android.
+  public static let maxEvalDepth = 128
   static let forbiddenSegments: Set<String> = ["__proto__", "constructor", "prototype"]
 
   typealias Value = XRInteractivityValue
@@ -608,8 +616,17 @@ public final class XRLiveRuntimeSession {
   private var flowDepth = 0
   private var forDepth = 0
   private var evalCount = 0
-  private var evalDepth = 0
+  /// Value-socket memo. Spec: output value sockets retain their values until a node with flow
+  /// sockets executes, so it is cleared before every flow node runs.
+  private var memo: [String: Value?] = [:]
+  /// Set (sticky until the next flow node) when an evaluation hits a cap or a value cycle.
+  private var evalAborted: String?
+  private var evalAborts = 0
   private var started = false
+
+  /// Number of flow nodes aborted because a value evaluation hit `maxEvalDepth`,
+  /// `maxEvaluationsPerInvocation` or a value cycle (instead of substituting defaults).
+  public var evalAbortCount: Int { evalAborts }
 
   private var opIndex: [String: [Int]] = [:]
 
@@ -2706,14 +2723,90 @@ public final class XRLiveRuntimeSession {
       hitPoint: hitPoint, meshName: meshName)
   }
 
-  /// Dispatches hover enter / exit on node `nodeIndex` to `pointer/onHoverIn` /
-  /// `pointer/onHoverOut` triggers.
+  private static let hoverInOps: Set<String> = [
+    "pointer/onHoverIn", "event/onHoverIn", "scene/onHoverIn",
+  ]
+  private static let hoverOutOps: Set<String> = [
+    "pointer/onHoverOut", "event/onHoverOut", "scene/onHoverOut",
+  ]
+
+  /// Raw hover enter / exit on node `nodeIndex`: fires every matching `pointer/onHoverIn` /
+  /// `pointer/onHoverOut` trigger unconditionally. Hosts tracking a single hovering pointer
+  /// should prefer `setHoveredNode(_:)`.
   public func dispatchHover(nodeIndex: Int, hovered: Bool) {
-    let ops: Set<String> =
-      hovered
-      ? ["pointer/onHoverIn", "event/onHoverIn", "scene/onHoverIn"]
-      : ["pointer/onHoverOut", "event/onHoverOut", "scene/onHoverOut"]
+    let ops = hovered ? Self.hoverInOps : Self.hoverOutOps
     dispatchPointer(ops: ops, nodeIndex: nodeIndex, hitPoint: nil, meshName: nil)
+  }
+
+  /// Whether the graph has any `pointer/onHoverIn|Out` trigger (hosts can skip hover picks).
+  public var hasHoverTriggers: Bool {
+    graph.contains { Self.hoverInOps.contains($0.op) || Self.hoverOutOps.contains($0.op) }
+  }
+
+  /// glTF node under the hovering pointer, or -1 (see `setHoveredNode(_:)`).
+  public private(set) var hoveredNode = -1
+
+  /// Moves the hovering pointer to glTF node `nodeIndex` (`-1` for none). Each hover trigger
+  /// tracks whether the pointer is inside its target subtree and fires only when that changes
+  /// (moving between two children of a targeted group fires nothing); untargeted triggers follow
+  /// the hovered node itself. All `onHoverOut` triggers fire before any `onHoverIn`. Mirrors Web
+  /// `InteractivityVM.setHoveredNode` and Android `XRLiveRuntimeSession.setHoveredNode`.
+  public func setHoveredNode(_ nodeIndex: Int) {
+    let next = nodeIndex >= 0 ? nodeIndex : -1
+    let prev = hoveredNode
+    guard prev != next else { return }
+    hoveredNode = next
+    startIfNeeded()
+    var outs: [Int] = []
+    var ins: [Int] = []
+    for i in 0..<graph.count {
+      let op = graph[i].op
+      let isOut = Self.hoverOutOps.contains(op)
+      guard isOut || Self.hoverInOps.contains(op) else { continue }
+      guard let target = hoverTriggerTarget(i) else { continue }
+      let before = hoverKey(target, prev)
+      let after = hoverKey(target, next)
+      if before == after { continue }
+      if isOut, before != nil { outs.append(i) }
+      if !isOut, after != nil { ins.append(i) }
+    }
+    for (i, h) in outs.map({ ($0, prev) }) + ins.map({ ($0, next) }) {
+      setOut(i, "nodeIndex", .number(Double(h)))
+      setOut(i, "meshIndex", .number(-1))
+      var budget = 0
+      followFlow(graph[i].flows["out"], budget: &budget)
+    }
+    flush()
+  }
+
+  /// Target of hover trigger `i`: `.some(nil)` when untargeted, `nil` when its evaluation aborted.
+  private func hoverTriggerTarget(_ i: Int) -> Int?? {
+    let node = graph[i]
+    var target = node.config["nodeIndex"] ?? node.config["node"]
+    if target == nil {
+      var visited = Set<Int>()
+      memo.removeAll(keepingCapacity: true)
+      evalAborted = nil
+      evalCount = 0
+      target = readInput(i, "nodeIndex", nil, &visited)
+      if evalAborted != nil {
+        evalAborted = nil
+        evalAborts += 1
+        return nil
+      }
+    }
+    guard let t = target else { return .some(nil) }
+    let n = Self.jsNumber(t)
+    if n.isNaN || n < 0 { return .some(nil) }
+    guard let ti = Int(exactly: n.rounded(.towardZero)) else { return .some(-2) }
+    return .some(ti)
+  }
+
+  /// Per-trigger hover key: the target if `h` is in its subtree, `h` if untargeted, else nil.
+  private func hoverKey(_ target: Int?, _ h: Int) -> Int? {
+    guard h >= 0 else { return nil }
+    guard let t = target else { return h }
+    return isAncestor(h, t) ? t : nil
   }
 
   /// Dispatches a custom event (`event/receive`) by id. Payload values are JSON-compatible
@@ -2722,7 +2815,8 @@ public final class XRLiveRuntimeSession {
     startIfNeeded()
     evalCount = 0
     var budget = 0
-    receiveCustomEvent(.string(id), payload: Self.convertPayload(payload), budget: &budget)
+    receiveCustomEvent(
+      .string(id), payload: Self.convertPayload(payload), budget: &budget, topLevel: true)
   }
 
   /// Dispatches a custom event (`event/receive`) by its index in the graph's `events`.
@@ -2731,7 +2825,8 @@ public final class XRLiveRuntimeSession {
     evalCount = 0
     var budget = 0
     receiveCustomEvent(
-      .number(Double(index)), payload: Self.convertPayload(payload), budget: &budget)
+      .number(Double(index)), payload: Self.convertPayload(payload), budget: &budget,
+      topLevel: true)
   }
 
   /// Advances tweens, delays and `event/onTick` by `dt` seconds (clamped to 0.25 s), then
@@ -3248,24 +3343,45 @@ public final class XRLiveRuntimeSession {
     return Self.parseSafePointer(result) != nil ? result : nil
   }
 
+  /// Evaluates output `sock` of value node `nodeIdx`, memoized per flow-node execution. A cap
+  /// (`maxEvalDepth`, `maxEvaluationsPerInvocation`) or value cycle sets `evalAborted`, which
+  /// aborts the executing flow node; cap failures are never memoized.
   private func evalSocket(_ nodeIdx: Int, _ sock: String, _ visited: inout Set<Int>) -> Value? {
-    evalCount += 1
-    guard evalCount <= Self.maxEvaluationsPerInvocation, evalDepth < Self.maxEvalDepth else {
-      return nil
-    }
-    evalDepth += 1
-    defer { evalDepth -= 1 }
-    guard nodeIdx >= 0, nodeIdx < graph.count, !visited.contains(nodeIdx), visited.count <= 128
-    else { return nil }
-    let node = graph[nodeIdx]
-    let op = node.op
+    if evalAborted != nil { return nil }
+    guard nodeIdx >= 0, nodeIdx < graph.count else { return nil }
+    let op = graph[nodeIdx].op
     if op.hasPrefix("event/") || op.hasPrefix("pointer/on") || op.hasPrefix("scene/on")
       || op.hasPrefix("flow/") || op.hasPrefix("customEvent/")
     {
       return outputs[nodeIdx]?[sock]
     }
+    let key = "\(nodeIdx):\(sock)"
+    // Missing results (`nil`) are memoized too (Web / Android parity).
+    if let cached = memo[key] { return cached }
+    if visited.contains(nodeIdx) {
+      evalAborted = "value cycle"
+      return nil
+    }
+    if visited.count >= Self.maxEvalDepth {
+      evalAborted = "MAX_EVAL_DEPTH"
+      return nil
+    }
+    evalCount += 1
+    if evalCount > Self.maxEvaluationsPerInvocation {
+      evalAborted = "MAX_EVALS_PER_INVOCATION"
+      return nil
+    }
     visited.insert(nodeIdx)
-    defer { visited.remove(nodeIdx) }
+    let result = evalNode(nodeIdx, sock, &visited)
+    visited.remove(nodeIdx)
+    if evalAborted != nil { return nil }
+    memo.updateValue(result, forKey: key)
+    return result
+  }
+
+  private func evalNode(_ nodeIdx: Int, _ sock: String, _ visited: inout Set<Int>) -> Value? {
+    let node = graph[nodeIdx]
+    let op = node.op
     func inp(_ name: String, _ fb: Value? = .number(0)) -> Value? {
       readInput(nodeIdx, name, fb, &visited)
     }
@@ -3361,8 +3477,9 @@ public final class XRLiveRuntimeSession {
       let l = x.reduce(0) { $0 + $1 * $1 }.squareRoot()
       return .vector(l > 1e-8 ? x.map { $0 / l } : x.map { _ in 0.0 })
     case "quatFromAxisAngle":
-      let axRaw = inp("a", inp("axis", .vector([0, 1, 0])))
-      let angle = Self.num(inp("b", inp("angle", .number(0))), 0)
+      // Spec sockets are `axis` / `angle`; `a` / `b` are legacy aliases.
+      let axRaw = inp("axis", inp("a", .vector([0, 1, 0])))
+      let angle = Self.num(inp("angle", inp("b", .number(0))), 0)
       let ax: Double
       let ay: Double
       let az: Double
@@ -3465,43 +3582,54 @@ public final class XRLiveRuntimeSession {
       budget += 1
       return
     }
+    // Every top-level flow entry (fresh budget) also gets a fresh evaluation budget.
+    if budget == 0 { evalCount = 0 }
     flowDepth += 1
     defer { flowDepth -= 1 }
-    var queue: [FlowTarget] = [start]
-    var head = 0
-    while head < queue.count && budget < Self.maxStepsPerInvocation {
+    // Depth-first (spec `flow/sequence`: each output's subgraph completes before the next
+    // output fires): a LIFO stack where each node's output flows are pushed in reverse order.
+    var stack: [FlowTarget] = [start]
+    while let cur = stack.popLast(), budget < Self.maxStepsPerInvocation {
       budget += 1
-      let cur = queue[head]
-      head += 1
       guard cur.node >= 0, cur.node < graph.count else { continue }
       let nodeIdx = cur.node
       let node = graph[nodeIdx]
       let inSock = cur.socket ?? "in"
-      func inp(_ name: String, _ fb: Value? = nil) -> Value? {
+      // Spec: output value sockets are retained only until a flow node executes.
+      memo.removeAll(keepingCapacity: true)
+      evalAborted = nil
+      var pending: [FlowTarget] = []
+      func inp(_ name: String, _ fb: Value? = nil) throws -> Value? {
         var visited = Set<Int>()
-        return readInput(nodeIdx, name, fb, &visited)
+        let v = readInput(nodeIdx, name, fb, &visited)
+        if let reason = evalAborted { throw EvalAbort(reason: reason) }
+        return v
+      }
+      func resolvePtr() throws -> String? {
+        var visited = Set<Int>()
+        let p = resolvePointer(nodeIdx, &visited)
+        if let reason = evalAborted { throw EvalAbort(reason: reason) }
+        return p
       }
       func push(_ target: FlowTarget?) {
-        // Never enqueue more work than the remaining step budget can run.
-        if let t = target, (queue.count - head) + budget < Self.maxStepsPerInvocation {
-          queue.append(t)
-        }
+        if let t = target { pending.append(t) }
       }
       func pushOut(_ sock: String = "out") { push(node.flows[sock]) }
       func cfgNum(_ key: String) -> Value? { node.config[key] }
 
+      do {
       switch node.op {
       case "flow/branch":
-        pushOut(Self.jsBool(inp("condition", .bool(false))) ? "true" : "false")
+        try pushOut(Self.jsBool(inp("condition", .bool(false))) ? "true" : "false")
       case "flow/sequence":
         for k in Self.sortedSequenceKeys(Array(node.flows.keys)) { pushOut(k) }
       case "flow/switch":
-        let sel = inp("selection", inp("value", .number(0)))
+        let sel = try inp("selection", inp("value", .number(0)))
         push(node.flows[Self.jsString(sel)] ?? node.flows["default"])
       case "flow/for":
-        let sIdx = Self.num(inp("startIndex", .number(0))).rounded(.towardZero)
-        let eIdx = Self.num(inp("endIndex", .number(0))).rounded(.towardZero)
-        let stp = max(1, Self.num(inp("step", .number(1)), 1).rounded(.towardZero))
+        let sIdx = try Self.num(inp("startIndex", .number(0))).rounded(.towardZero)
+        let eIdx = try Self.num(inp("endIndex", .number(0))).rounded(.towardZero)
+        let stp = try max(1, Self.num(inp("step", .number(1)), 1).rounded(.towardZero))
         if let body = node.flows["body"], eIdx > sIdx, forDepth < Self.maxForDepth {
           forDepth += 1
           defer { forDepth -= 1 }
@@ -3515,15 +3643,17 @@ public final class XRLiveRuntimeSession {
         }
         push(node.flows["completed"] ?? node.flows["out"])
       case "flow/doN":
+        // Read `n` before any write so an aborted evaluation has no side effects.
+        var maxC = 0.0
+        if inSock != "reset" {
+          let fb = cfgNum("stopIterations") ?? cfgNum("n") ?? .number(1)
+          maxC = try Self.num(inp("n", fb), 1).rounded(.towardZero)
+        }
         let c = inSock == "reset" ? 0 : (doNCounts[nodeIdx] ?? 0) + 1
         doNCounts[nodeIdx] = c
         setOut(nodeIdx, "currentCount", .number(Double(c)))
         setOut(nodeIdx, "count", .number(Double(c)))
-        if inSock != "reset" {
-          let fb = cfgNum("stopIterations") ?? cfgNum("n") ?? .number(1)
-          let maxC = Self.num(inp("n", fb), 1).rounded(.towardZero)
-          if Double(c) <= maxC { pushOut() }
-        }
+        if inSock != "reset" && Double(c) <= maxC { pushOut() }
       case "flow/multiGate":
         if inSock == "reset" {
           multiGates[nodeIdx] = 0
@@ -3559,7 +3689,7 @@ public final class XRLiveRuntimeSession {
           throttles[nodeIdx] = nil
           break
         }
-        let dur = max(0, Self.num(inp("duration", .number(0))))
+        let dur = try max(0, Self.num(inp("duration", .number(0))))
         if let last = throttles[nodeIdx], elapsed - last < dur {
           setOut(nodeIdx, "lastRemainingTime", .number(max(0, dur - (elapsed - last))))
         } else {
@@ -3573,7 +3703,7 @@ public final class XRLiveRuntimeSession {
           setOut(nodeIdx, "lastDelayIndex", .number(-1))
           break
         }
-        let dur = max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0))))
+        let dur = try max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0))))
         let done = node.flows["done"] ?? node.flows["out"]
         if dur <= 0 {
           setOut(nodeIdx, "lastDelayIndex", .number(-1))
@@ -3589,7 +3719,7 @@ public final class XRLiveRuntimeSession {
           pushOut("out")
         }
       case "flow/cancelDelay":
-        let dIdx = Self.num(inp("delayIndex", .number(-1)), -1).rounded(.towardZero)
+        let dIdx = try Self.num(inp("delayIndex", .number(-1)), -1).rounded(.towardZero)
         if dIdx < 0 {
           delays.removeAll()
         } else {
@@ -3597,14 +3727,14 @@ public final class XRLiveRuntimeSession {
         }
         pushOut()
       case "variable/set":
-        setVar(Self.varKey(cfgNum("variable") ?? cfgNum("id")), inp("value"))
+        try setVar(Self.varKey(cfgNum("variable") ?? cfgNum("id")), inp("value"))
         pushOut()
       case "variable/interpolate":
         let key = Self.varKey(cfgNum("variable") ?? cfgNum("id"))
-        let target = inp("value", inp("target"))
-        let dur = max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0.3)), 0.3))
+        let target = try inp("value", inp("target"))
+        let dur = try max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0.3)), 0.3))
         if let key = key, let target = target {
-          addTween(
+          try addTween(
             Tween(
               key: "var:\(key)", pointer: nil, varKey: key,
               from: inp("from") ?? vars[key] ?? .number(0), to: target, duration: dur,
@@ -3613,23 +3743,24 @@ public final class XRLiveRuntimeSession {
         }
         pushOut()
       case "pointer/set":
-        let val = inp("value")
-        var ptrVisited = Set<Int>()
-        if let ptr = resolvePointer(nodeIdx, &ptrVisited), let val = val {
+        let val = try inp("value")
+        if let ptr = try resolvePtr(), let val = val {
           cancelTween("ptr:" + ptr)
           writePointer(ptr, val)
         }
         pushOut()
       case "pointer/interpolate":
-        let target = inp("value", inp("target"))
-        let dur = max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0.3)), 0.3))
-        var ptrVisited = Set<Int>()
-        if let ptr = resolvePointer(nodeIdx, &ptrVisited), let target = target,
-          let current = inp("from") ?? readPointer(ptr)
+        let target = try inp("value", inp("target"))
+        let dur = try max(0, Self.num(inp("duration", cfgNum("duration") ?? .number(0.3)), 0.3))
+        if let ptr = try resolvePtr(), let target = target,
+          let current = try inp("from") ?? readPointer(ptr)
         {
           if dur <= 0 {
             writePointer(ptr, target)
+            // Spec: `out` fires when started, `done` on completion.
+            pushOut()
             pushOut("done")
+            break
           } else {
             addTween(
               Tween(
@@ -3640,7 +3771,7 @@ public final class XRLiveRuntimeSession {
         }
         pushOut()
       case "animation/start":
-        let ref = inp("animation") ?? cfgNum("animation") ?? cfgNum("clipName")
+        let ref = try inp("animation") ?? cfgNum("animation") ?? cfgNum("clipName")
         var index: Int?
         var name: String?
         switch ref {
@@ -3665,14 +3796,14 @@ public final class XRLiveRuntimeSession {
         let isClamp: Bool
         if case .bool(true)? = cfgNum("clamp") {
           isClamp = true
-        } else if case .bool(true)? = inp("clamp") {
+        } else if case .bool(true)? = try inp("clamp") {
           isClamp = true
         } else {
           isClamp = false
         }
         if isClamp {
           let speedVal: Double
-          if case .number(let s)? = inp("speed"), s.isFinite {
+          if case .number(let s)? = try inp("speed"), s.isFinite {
             speedVal = s
           } else if case .number(let s)? = cfgNum("speed"), s.isFinite {
             speedVal = s
@@ -3680,7 +3811,7 @@ public final class XRLiveRuntimeSession {
             speedVal = 1.0
           }
           let durOverride: Double?
-          if case .number(let d)? = inp("duration"), d.isFinite, d > 0 {
+          if case .number(let d)? = try inp("duration"), d.isFinite, d > 0 {
             durOverride = d
           } else if case .number(let d)? = cfgNum("duration"), d.isFinite, d > 0 {
             durOverride = d
@@ -3757,7 +3888,7 @@ public final class XRLiveRuntimeSession {
             st.running = false
             if node.op == "animation/resetAt" {
               let t: Double
-              if case .number(let n)? = inp("time"), n.isFinite {
+              if case .number(let n)? = try inp("time"), n.isFinite {
                 t = max(0.0, n)
               } else {
                 t = 0.0
@@ -3777,7 +3908,7 @@ public final class XRLiveRuntimeSession {
         let id = resolveEventId(cfgNum("event") ?? cfgNum("id"))
         var payload: [String: Value] = [:]
         for k in node.valueKeys where !Self.forbiddenSegments.contains(k) {
-          if let v = inp(k) { payload[k] = v }
+          if let v = try inp(k) { payload[k] = v }
         }
         if !id.isEmpty {
           delegate?.interactivityEvent(id: id, payloadJSON: Self.payloadJSON(payload))
@@ -3786,6 +3917,17 @@ public final class XRLiveRuntimeSession {
         pushOut()
       default:
         pushOut()
+      }
+      } catch {
+        // A value cap / cycle aborts the flow node: no side effects, no output flows.
+        pending.removeAll()
+        evalAborts += 1
+      }
+      // Never stack more work than the remaining step budget can run. Keep the *first* `room`
+      // outputs (activation order, like the Rust sim), pushed in reverse so output 0 runs first.
+      let room = max(0, Self.maxStepsPerInvocation - budget - stack.count)
+      for t in pending.prefix(room).reversed() {
+        stack.append(t)
       }
     }
   }
@@ -3801,8 +3943,20 @@ public final class XRLiveRuntimeSession {
       return meshName == mesh
     }
     var visited = Set<Int>()
-    let target =
-      node.config["nodeIndex"] ?? node.config["node"] ?? readInput(i, "nodeIndex", nil, &visited)
+    memo.removeAll(keepingCapacity: true)
+    evalAborted = nil
+    var target = node.config["nodeIndex"] ?? node.config["node"]
+    if target == nil {
+      // Each trigger's target evaluation has its own budget (Web / Android parity).
+      evalCount = 0
+      target = readInput(i, "nodeIndex", nil, &visited)
+    }
+    if evalAborted != nil {
+      // A cap hit while resolving the trigger target: the trigger does not fire.
+      evalAborted = nil
+      evalAborts += 1
+      return false
+    }
     guard let t = target else { return true }
     let n = Self.jsNumber(t)
     if n.isNaN || n < 0 { return true }
@@ -3837,7 +3991,9 @@ public final class XRLiveRuntimeSession {
 
   /// Runs matching `event/receive` triggers, charging steps to the caller's `budget` so
   /// nested `event/send` chains share one `maxStepsPerInvocation` budget.
-  private func receiveCustomEvent(_ ev: Value, payload: [String: Value], budget: inout Int) {
+  private func receiveCustomEvent(
+    _ ev: Value, payload: [String: Value], budget: inout Int, topLevel: Bool = false
+  ) {
     guard eventDepth < Self.maxEventNestingDepth else { return }
     eventDepth += 1
     defer { eventDepth -= 1 }
@@ -3851,16 +4007,27 @@ public final class XRLiveRuntimeSession {
       for (k, v) in payload where !Self.forbiddenSegments.contains(k) {
         setOut(i, k, v)
       }
-      followFlow(graph[i].flows["out"], budget: &budget)
+      if topLevel {
+        // Each top-level receiver is its own flow entry with a fresh budget.
+        var fresh = 0
+        followFlow(graph[i].flows["out"], budget: &fresh)
+      } else {
+        followFlow(graph[i].flows["out"], budget: &budget)
+      }
     }
     flush()
   }
 
   private func tick(_ dt: Double) {
     guard dt.isFinite, dt >= 0 else { return }
+    // Only the per-tick delta (integration, tweens, delays) is clamped; elapsed time tracks the
+    // real clock (THREE.Clock parity, no drift after hitches).
     let d = min(dt, 0.25)
-    elapsed += d
+    elapsed += dt
     for i in opIndex["event/onTick"] ?? [] {
+      // Spec sockets plus legacy aliases.
+      setOut(i, "timeSinceLastTick", .number(d))
+      setOut(i, "timeSinceStart", .number(elapsed))
       setOut(i, "timeDelta", .number(d))
       setOut(i, "deltaTime", .number(d))
       setOut(i, "dt", .number(d))

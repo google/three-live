@@ -949,11 +949,17 @@
       return true
     }
 
-    /// Dispatches hover enter / exit on the node bound to `entity`.
+    /// Dispatches hover enter / exit on the node bound to `entity` through
+    /// `XRLiveRuntimeSession.setHoveredNode(_:)` (per-trigger inside state: hover triggers fire
+    /// only when the pointer enters / leaves their target subtree).
     @discardableResult
     public func handleHover(on entity: Entity, hovered: Bool) -> Bool {
       guard let index = nodeIndex(for: entity) else { return false }
-      session.dispatchHover(nodeIndex: index, hovered: hovered)
+      if hovered {
+        session.setHoveredNode(index)
+      } else if session.hoveredNode == index {
+        session.setHoveredNode(-1)
+      }
       applyPendingChanges()
       return true
     }

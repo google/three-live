@@ -2587,10 +2587,19 @@ mod html_lint {
                 "portable mode marks fallback ProceduralLoop clip as supersededByInteractivity"
             );
 
-            // Simulate the compiled .glb in Rust sim.rs and verify event/onTick advances wheel & bob
+            // Simulate the compiled .glb in Rust sim.rs and verify event/onTick advances wheel & bob.
+            // Sample at t = 6 s, past the 4 s fallback-clip bake window, so only the graph can
+            // produce these values.
             let (report, keyframes) =
-                crate::sim::simulate_scenario_from_source(&glb, true, 1.0, &[], &[0, 60])
+                crate::sim::simulate_scenario_from_source(&glb, true, 6.0, &[], &[0, 360])
                     .expect("C8b GLB simulates via event/onTick");
+            // The VM aborts (rather than approximates) graphs over its evaluation caps; the
+            // compiled C8b graph must stay well inside them.
+            assert!(
+                !report.triggered_events.iter().any(|e| e.starts_with("khr:abort:")),
+                "C8b graph hit a VM cap: {:?}",
+                report.triggered_events
+            );
             assert!(
                 report.triggered_events.iter().any(|e| e.starts_with("khr:event/onTick:")),
                 "expected khr:event/onTick events, got {:?}",
@@ -2602,13 +2611,13 @@ mod html_lint {
                 .iter()
                 .find(|n| n.name == "wheel")
                 .expect("wheel node in final keyframe");
-            let expected_half = 0.5f32 * 2.0 * 1.0;
+            let expected_half = 0.5f32 * 2.0 * 6.0;
             let dot = (wheel_node.rotation[1] * expected_half.sin()
                 + wheel_node.rotation[3] * expected_half.cos())
             .abs();
             assert!(
                 dot > 0.999,
-                "expected wheel rotation around Y ~ 2.0 rad, got {:?}",
+                "expected wheel rotation around Y ~ 12.0 rad, got {:?}",
                 wheel_node.rotation
             );
             let bob_node = final_scene
@@ -2616,7 +2625,7 @@ mod html_lint {
                 .iter()
                 .find(|n| n.name == "bob")
                 .expect("bob node in final keyframe");
-            let expected_y = 1.0f32 + (2.0f32).sin() * 0.25;
+            let expected_y = 1.0f32 + (12.0f32).sin() * 0.25;
             assert!(
                 (bob_node.translation[1] - expected_y).abs() < 1e-3,
                 "expected bob y ~ {}, got {}",
@@ -2628,7 +2637,7 @@ mod html_lint {
 
             // Verify bob's emissiveStrength animated cleanly from initial emissiveIntensity = 0.0 (no blackout)
             let bob_mat = &final_scene.materials[1];
-            let expected_em_strength = 1.5f32 + (3.0f32).sin() * 0.5;
+            let expected_em_strength = 1.5f32 + (18.0f32).sin() * 0.5;
             assert!(
                 (bob_mat.emissive_factor[1] - expected_em_strength).abs() < 2e-2,
                 "expected bob green emissive ~ {}, got {:?}",

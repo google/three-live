@@ -130,6 +130,8 @@ struct ActiveTween {
     to: [f32; 4],
     elapsed: f64,
     duration: f64,
+    /// `easing: "linear"` (`pointer/interpolate`); smoothstep otherwise.
+    linear: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -940,8 +942,8 @@ fn advance_sim_loop(
             tw.elapsed = (tw.elapsed + SIM_DT_SEC).min(tw.duration);
             let u =
                 if tw.duration <= 1e-6 { 1.0 } else { (tw.elapsed / tw.duration).clamp(0.0, 1.0) };
-            // Smoothstep easing for natural motion.
-            let s = (u * u * (3.0 - 2.0 * u)) as f32;
+            // Smoothstep easing (Web/Android/iOS default), or linear.
+            let s = if tw.linear { u as f32 } else { (u * u * (3.0 - 2.0 * u)) as f32 };
             if tw.node_idx < states.len() {
                 match tw.property {
                     TweenProperty::Translation => {
@@ -956,11 +958,15 @@ fn advance_sim_loop(
                         }
                     }
                     TweenProperty::Rotation => {
-                        let mut q = [0.0f32; 4];
-                        for k in 0..4 {
-                            q[k] = tw.from[k] + (tw.to[k] - tw.from[k]) * s;
-                        }
-                        states[tw.node_idx].rotation = normalize_quat(q);
+                        // Shortest-path slerp, identical to Web/Android/iOS `quatSlerp`.
+                        let f = |q: [f32; 4]| q.map(|c| c as f64);
+                        let q = khr_quat_slerp(
+                            khr_norm_quat(&f(tw.from)),
+                            khr_norm_quat(&f(tw.to)),
+                            s as f64,
+                        );
+                        states[tw.node_idx].rotation =
+                            normalize_quat([q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]);
                     }
                     TweenProperty::MaterialColor(mat_idx) => {
                         if let Some(mat) = working_scene.materials.get_mut(mat_idx) {
@@ -2308,6 +2314,7 @@ fn dispatch_interactivity_entry(
                     states[target_idx].translation,
                     target_pos,
                     duration,
+                    false,
                     states,
                     tweens,
                 );
@@ -2331,6 +2338,7 @@ fn dispatch_interactivity_entry(
                     states[target_idx].scale,
                     target_scl,
                     duration,
+                    false,
                     states,
                     tweens,
                 );
@@ -2362,6 +2370,7 @@ fn dispatch_interactivity_entry(
                         to: target_rot,
                         elapsed: 0.0,
                         duration,
+                        linear: false,
                     });
                 }
             }
@@ -2487,7 +2496,8 @@ fn khr_is_ancestor(hit_idx: usize, target_idx: usize, states: &[NodeSimState]) -
 }
 
 fn collect_khr_select_target_nodes(khr: &Value, node_count: usize) -> Vec<usize> {
-    let Some(g0) = khr.get("graphs").and_then(|g| g.as_array()).and_then(|a| a.first()) else {
+    // Same graph selection (`graph` index) as execution.
+    let Some(g0) = khr_active_graph(khr) else {
         return Vec::new();
     };
     let Some(nodes) = g0.get("nodes").and_then(|n| n.as_array()) else {
@@ -2527,7 +2537,15 @@ fn khr_resolve_var_idx(gnode: &Value, vars_meta: &[Value]) -> Option<usize> {
     })
 }
 
+/// Value-socket evaluations (memo misses) per top-level invocation; shared with
+/// Web `MAX_EVALS_PER_INVOCATION` and Android/iOS `XRLiveRuntimeSession`.
 const KHR_MAX_EVALS_PER_INVOCATION: usize = 10_000;
+/// Nested value-node evaluation depth; shared with Web `MAX_EVAL_DEPTH` and
+/// Android/iOS `XRLiveRuntimeSession`.
+const KHR_MAX_EVAL_DEPTH: usize = 128;
+/// Synchronous flow steps per event invocation; shared with Web
+/// `MAX_STEPS_PER_INVOCATION` and Android/iOS `XRLiveRuntimeSession`.
+const KHR_MAX_STEPS_PER_INVOCATION: usize = 2048;
 
 fn khr_active_graph(khr: &Value) -> Option<&Value> {
     if let Some(graphs) = khr.get("graphs").and_then(|g| g.as_array()) {
@@ -2535,7 +2553,7 @@ fn khr_active_graph(khr: &Value) -> Option<&Value> {
         // otherwise no graph runs (Web `graphs[ext.graph ?? 0]`, Android, iOS agree).
         let gi = match khr.get("graph") {
             None | Some(Value::Null) => Some(0usize),
-            Some(v) => v.as_u64().map(|u| u as usize).or_else(|| {
+            Some(v) => v.as_u64().and_then(|u| usize::try_from(u).ok()).or_else(|| {
                 v.as_f64()
                     .filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f < 4_294_967_296.0)
                     .map(|f| f as usize)
@@ -2567,7 +2585,18 @@ fn khr_val_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-struct KhrEvalCtx<'a> {
+/// Mutable evaluation state for one event invocation (memo is per flow node).
+#[derive(Default)]
+struct KhrEvalState {
+    /// Memoized results, including missing (`None`) ones (Web / Android parity).
+    memo: HashMap<(usize, String), Option<Value>>,
+    path: Vec<usize>,
+    eval_count: usize,
+    aborted: Option<&'static str>,
+    notes: Vec<String>,
+}
+
+struct KhrEvalCtx<'a, 'b> {
     nodes: &'a [Value],
     decls: &'a [Value],
     vars_meta: &'a [Value],
@@ -2577,8 +2606,7 @@ struct KhrEvalCtx<'a> {
     khr_emissive_base: &'a HashMap<usize, [f32; 3]>,
     khr_emissive_strength: &'a HashMap<usize, f32>,
     tick_info: Option<(f64, f64)>,
-    eval_count: usize,
-    memo: HashMap<(usize, String), Option<Value>>,
+    st: &'b mut KhrEvalState,
 }
 
 fn khr_num_val(v: f64) -> Option<Value> {
@@ -2684,43 +2712,84 @@ fn khr_read_pointer(
     None
 }
 
-fn khr_eval_value(
-    gnode: &Value,
-    sock: &str,
-    ctx: &mut KhrEvalCtx<'_>,
-    depth: usize,
-) -> Option<Value> {
-    if depth > 48 || ctx.eval_count >= KHR_MAX_EVALS_PER_INVOCATION {
+fn khr_is_event_like(op: &str) -> bool {
+    op.starts_with("event/")
+        || op.starts_with("pointer/on")
+        || op.starts_with("scene/on")
+        || op.starts_with("flow/")
+}
+
+/// Evaluates input value socket `sock` of `gnode`. Mirrors Web
+/// `InteractivityVM.evalSocket`: value sockets are memoized per flow-node
+/// execution (spec: output values are retained until a flow node executes),
+/// and hitting `KHR_MAX_EVAL_DEPTH` / `KHR_MAX_EVALS_PER_INVOCATION` or a value
+/// cycle aborts the whole flow node (sticky `ctx.st.aborted`) instead of
+/// substituting default values. Cap failures are never memoized.
+fn khr_eval_value(gnode: &Value, sock: &str, ctx: &mut KhrEvalCtx<'_, '_>) -> Option<Value> {
+    if ctx.st.aborted.is_some() {
         return None;
     }
-    ctx.eval_count += 1;
     let binding = gnode.get("values").and_then(|v| v.get(sock))?;
-    if let Some(src_idx) = binding.get("node").and_then(|v| v.as_u64()).map(|v| v as usize) {
-        let out_sock = binding.get("socket").and_then(|v| v.as_str()).unwrap_or("value");
-        let cache_key = (src_idx, out_sock.to_string());
-        if let Some(cached) = ctx.memo.get(&cache_key) {
-            return cached.clone();
-        }
-        let result = khr_eval_node_output(src_idx, out_sock, ctx, depth + 1);
-        ctx.memo.insert(cache_key, result.clone());
-        return result;
+    let Some(src_idx) = binding.get("node").and_then(|v| v.as_u64()).map(|v| v as usize) else {
+        return binding.get("value").cloned().or_else(|| Some(binding.clone()));
+    };
+    let out_sock = binding.get("socket").and_then(|v| v.as_str()).unwrap_or("value");
+    let src = ctx.nodes.get(src_idx)?;
+    if khr_is_event_like(khr_node_op(src, ctx.decls)) {
+        return khr_eval_node_output(src_idx, out_sock, ctx);
     }
-    binding.get("value").cloned().or_else(|| Some(binding.clone()))
+    let key = (src_idx, out_sock.to_string());
+    if let Some(cached) = ctx.st.memo.get(&key) {
+        return cached.clone();
+    }
+    if ctx.st.path.contains(&src_idx) {
+        ctx.st.aborted = Some("value cycle");
+        return None;
+    }
+    if ctx.st.path.len() >= KHR_MAX_EVAL_DEPTH {
+        ctx.st.aborted = Some("MAX_EVAL_DEPTH");
+        return None;
+    }
+    ctx.st.eval_count += 1;
+    if ctx.st.eval_count > KHR_MAX_EVALS_PER_INVOCATION {
+        ctx.st.aborted = Some("MAX_EVALS_PER_INVOCATION");
+        return None;
+    }
+    ctx.st.path.push(src_idx);
+    let result = khr_eval_node_output(src_idx, out_sock, ctx);
+    ctx.st.path.pop();
+    if ctx.st.aborted.is_some() {
+        return None;
+    }
+    ctx.st.memo.insert(key, result.clone());
+    result
+}
+
+/// Reads input `name` as a finite number (JS `num(v, def)`), `def` when missing.
+fn khr_inp_f(src: &Value, name: &str, ctx: &mut KhrEvalCtx<'_, '_>, def: f64) -> f64 {
+    khr_eval_value(src, name, ctx)
+        .and_then(|v| khr_unwrap_f64(&v))
+        .filter(|n| n.is_finite())
+        .unwrap_or(def)
+}
+
+fn khr_inp_bool(src: &Value, name: &str, ctx: &mut KhrEvalCtx<'_, '_>) -> bool {
+    khr_eval_value(src, name, ctx).map(|v| khr_unwrap_bool(&v)).unwrap_or(false)
 }
 
 fn khr_eval_node_output(
     src_idx: usize,
     out_sock: &str,
-    ctx: &mut KhrEvalCtx<'_>,
-    depth: usize,
+    ctx: &mut KhrEvalCtx<'_, '_>,
 ) -> Option<Value> {
     let src = ctx.nodes.get(src_idx)?;
     let src_op = khr_node_op(src, ctx.decls);
     if src_op == "event/onTick" {
         let (dt, elapsed) = ctx.tick_info?;
         return match out_sock {
-            "timeDelta" | "deltaTime" | "dt" => khr_num_val(dt),
-            "timeElapsed" | "elapsedTime" => khr_num_val(elapsed),
+            // Spec sockets first; the rest are legacy aliases.
+            "timeSinceLastTick" | "timeDelta" | "deltaTime" | "dt" => khr_num_val(dt),
+            "timeSinceStart" | "timeElapsed" | "elapsedTime" => khr_num_val(elapsed),
             _ => None,
         };
     }
@@ -2739,239 +2808,417 @@ fn khr_eval_node_output(
         );
     }
     if let Some(m) = src_op.strip_prefix("math/") {
-        let inp_f = |c: &mut KhrEvalCtx<'_>, name: &str, def: f64| -> f64 {
-            khr_eval_value(src, name, c, depth)
-                .and_then(|v| khr_unwrap_f64(&v))
-                .filter(|n| n.is_finite())
-                .unwrap_or(def)
-        };
-        return match m {
-            "pi" => khr_num_val(std::f64::consts::PI),
-            "e" => khr_num_val(std::f64::consts::E),
-            "neg" => khr_num_val(-inp_f(ctx, "a", 0.0)),
-            "abs" => khr_num_val(inp_f(ctx, "a", 0.0).abs()),
-            "sin" => khr_num_val(inp_f(ctx, "a", 0.0).sin()),
-            "cos" => khr_num_val(inp_f(ctx, "a", 0.0).cos()),
-            "tan" => khr_num_val(inp_f(ctx, "a", 0.0).tan()),
-            "floor" => khr_num_val(inp_f(ctx, "a", 0.0).floor()),
-            "ceil" => khr_num_val(inp_f(ctx, "a", 0.0).ceil()),
-            "sqrt" => khr_num_val(inp_f(ctx, "a", 0.0).max(0.0).sqrt()),
-            "add" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                khr_num_val(a + b)
-            }
-            "sub" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                khr_num_val(a - b)
-            }
-            "mul" => {
-                let a = inp_f(ctx, "a", 1.0);
-                let b = inp_f(ctx, "b", 1.0);
-                khr_num_val(a * b)
-            }
-            "div" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 1.0);
-                khr_num_val(if b.abs() <= 1e-12 { 0.0 } else { a / b })
-            }
-            "rem" | "mod" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 1.0);
-                khr_num_val(if b.abs() <= 1e-12 { 0.0 } else { a % b })
-            }
-            "min" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                khr_num_val(a.min(b))
-            }
-            "max" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                khr_num_val(a.max(b))
-            }
-            "pow" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 1.0);
-                khr_num_val(a.powf(b))
-            }
-            "clamp" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let lo = khr_eval_value(src, "b", ctx, depth)
-                    .or_else(|| khr_eval_value(src, "min", ctx, depth))
-                    .and_then(|v| khr_unwrap_f64(&v))
-                    .unwrap_or(0.0);
-                let hi = khr_eval_value(src, "c", ctx, depth)
-                    .or_else(|| khr_eval_value(src, "max", ctx, depth))
-                    .and_then(|v| khr_unwrap_f64(&v))
-                    .unwrap_or(1.0);
-                khr_num_val(a.max(lo).min(hi))
-            }
-            "combine2" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                Some(khr_vec_val(&[a, b]))
-            }
-            "combine3" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                let c = inp_f(ctx, "c", 0.0);
-                Some(khr_vec_val(&[a, b, c]))
-            }
-            "combine4" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                let c = inp_f(ctx, "c", 0.0);
-                let d = inp_f(ctx, "d", 0.0);
-                Some(khr_vec_val(&[a, b, c, d]))
-            }
-            "extract2" | "extract3" | "extract4" => {
-                let v = khr_eval_value(src, "a", ctx, depth)?;
-                let idx = match out_sock {
-                    "0" | "x" => 0,
-                    "1" | "y" => 1,
-                    "2" | "z" => 2,
-                    _ => 3,
-                };
-                let val =
-                    v.as_array().and_then(|a| a.get(idx)).and_then(|e| e.as_f64()).unwrap_or(0.0);
-                khr_num_val(val)
-            }
-            "quatFromAxisAngle" => {
-                let ax_v = khr_eval_value(src, "a", ctx, depth)
-                    .or_else(|| khr_eval_value(src, "axis", ctx, depth))
-                    .unwrap_or_else(|| khr_vec_val(&[0.0, 1.0, 0.0]));
-                let ax = khr_unwrap_vec(&ax_v, 3, &[0.0, 1.0, 0.0]);
-                let angle = khr_eval_value(src, "b", ctx, depth)
-                    .or_else(|| khr_eval_value(src, "angle", ctx, depth))
-                    .and_then(|v| khr_unwrap_f64(&v))
-                    .unwrap_or(0.0);
-                let len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
-                if len <= 1e-8 {
-                    Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]))
-                } else {
-                    let half = angle * 0.5;
-                    let s = half.sin() / len;
-                    Some(khr_vec_val(&[ax[0] * s, ax[1] * s, ax[2] * s, half.cos()]))
-                }
-            }
-            "quatMul" => {
-                let av = khr_eval_value(src, "a", ctx, depth)
-                    .unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
-                let bv = khr_eval_value(src, "b", ctx, depth)
-                    .unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
-                let a = khr_unwrap_vec(&av, 4, &[0.0, 0.0, 0.0, 1.0]);
-                let b = khr_unwrap_vec(&bv, 4, &[0.0, 0.0, 0.0, 1.0]);
-                let qx = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-                let qy = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-                let qz = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-                let qw = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-                let len = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
-                if len > 1e-8 {
-                    Some(khr_vec_val(&[qx / len, qy / len, qz / len, qw / len]))
-                } else {
-                    Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]))
-                }
-            }
-            "eq" => {
-                let a = khr_eval_value(src, "a", ctx, depth);
-                let b = khr_eval_value(src, "b", ctx, depth);
-                Some(Value::Bool(match (a, b) {
-                    (Some(va), Some(vb)) => khr_val_eq(&va, &vb),
-                    _ => false,
-                }))
-            }
-            "ne" => {
-                let a = khr_eval_value(src, "a", ctx, depth);
-                let b = khr_eval_value(src, "b", ctx, depth);
-                Some(Value::Bool(match (a, b) {
-                    (Some(va), Some(vb)) => !khr_val_eq(&va, &vb),
-                    _ => true,
-                }))
-            }
-            "lt" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                Some(Value::Bool(a < b))
-            }
-            "le" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                Some(Value::Bool(a <= b))
-            }
-            "gt" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                Some(Value::Bool(a > b))
-            }
-            "ge" => {
-                let a = inp_f(ctx, "a", 0.0);
-                let b = inp_f(ctx, "b", 0.0);
-                Some(Value::Bool(a >= b))
-            }
-            "and" => {
-                let a = khr_eval_value(src, "a", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                let b = khr_eval_value(src, "b", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                Some(Value::Bool(a && b))
-            }
-            "or" => {
-                let a = khr_eval_value(src, "a", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                let b = khr_eval_value(src, "b", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                Some(Value::Bool(a || b))
-            }
-            "xor" => {
-                let a = khr_eval_value(src, "a", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                let b = khr_eval_value(src, "b", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                Some(Value::Bool(a ^ b))
-            }
-            "not" => {
-                let a = khr_eval_value(src, "a", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                Some(Value::Bool(!a))
-            }
-            "select" => {
-                let cond = khr_eval_value(src, "condition", ctx, depth)
-                    .map(|v| khr_unwrap_bool(&v))
-                    .unwrap_or(false);
-                if cond {
-                    khr_eval_value(src, "a", ctx, depth)
-                } else {
-                    khr_eval_value(src, "b", ctx, depth)
-                }
-            }
-            _ => None,
-        };
+        return khr_eval_math(m, src, out_sock, ctx);
     }
-    let inp_f = |c: &mut KhrEvalCtx<'_>, name: &str, def: f64| -> f64 {
-        khr_eval_value(src, name, c, depth)
-            .and_then(|v| khr_unwrap_f64(&v))
-            .filter(|n| n.is_finite())
-            .unwrap_or(def)
-    };
     match src_op {
         "type/boolToInt" | "type/boolToFloat" => {
-            let a =
-                khr_eval_value(src, "a", ctx, depth).map(|v| khr_unwrap_bool(&v)).unwrap_or(false);
-            khr_num_val(if a { 1.0 } else { 0.0 })
+            khr_num_val(if khr_inp_bool(src, "a", ctx) { 1.0 } else { 0.0 })
         }
-        "type/intToBool" | "type/floatToBool" => Some(Value::Bool(inp_f(ctx, "a", 0.0) != 0.0)),
-        "type/intToFloat" => khr_num_val(inp_f(ctx, "a", 0.0)),
-        "type/floatToInt" => khr_num_val(inp_f(ctx, "a", 0.0).trunc()),
-        _ => None,
+        "type/intToBool" | "type/floatToBool" => {
+            Some(Value::Bool(khr_inp_f(src, "a", ctx, 0.0) != 0.0))
+        }
+        "type/intToFloat" => khr_num_val(khr_inp_f(src, "a", ctx, 0.0)),
+        "type/floatToInt" => khr_num_val(khr_inp_f(src, "a", ctx, 0.0).trunc()),
+        _ if khr_is_event_like(src_op) => None,
+        other => {
+            ctx.st.notes.push(format!("khr:unsupported:{}", other));
+            None
+        }
+    }
+}
+
+/// Scalar-or-vector number (JS `typeof x === 'number'` vs `Array.isArray(x)`).
+enum KhrNum {
+    S(f64),
+    V(Vec<f64>),
+}
+
+/// JS `Number(v)` with non-finite results mapped to 0 (Web `num(v)`).
+fn khr_js_num(v: &Value) -> f64 {
+    let n = match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                0.0
+            } else {
+                t.parse::<f64>().unwrap_or(0.0)
+            }
+        }
+        Value::Array(a) if a.len() == 1 => khr_js_num(&a[0]),
+        _ => 0.0,
+    };
+    if n.is_finite() {
+        n
+    } else {
+        0.0
+    }
+}
+
+fn khr_num_of(v: &Value) -> KhrNum {
+    match v {
+        Value::Array(a) => KhrNum::V(a.iter().map(khr_js_num).collect()),
+        other => KhrNum::S(khr_js_num(other)),
+    }
+}
+
+fn khr_inp_num(src: &Value, name: &str, ctx: &mut KhrEvalCtx<'_, '_>, def: f64) -> KhrNum {
+    match khr_eval_value(src, name, ctx) {
+        Some(v) => khr_num_of(&v),
+        None => KhrNum::S(def),
+    }
+}
+
+fn khr_num_value(k: KhrNum) -> Option<Value> {
+    match k {
+        KhrNum::S(x) => khr_num_val(x),
+        KhrNum::V(v) => Some(khr_vec_val(&v)),
+    }
+}
+
+/// Web `applyUn`: per component on vectors.
+fn khr_apply_un(a: KhrNum, f: fn(f64) -> f64) -> KhrNum {
+    match a {
+        KhrNum::S(x) => KhrNum::S(f(x)),
+        KhrNum::V(v) => KhrNum::V(v.into_iter().map(f).collect()),
+    }
+}
+
+/// Web `applyBin`: per component (vector/vector truncates to the shorter).
+fn khr_apply_bin(a: KhrNum, b: KhrNum, f: fn(f64, f64) -> f64) -> KhrNum {
+    match (a, b) {
+        (KhrNum::V(x), KhrNum::V(y)) => {
+            KhrNum::V(x.iter().zip(y.iter()).map(|(p, q)| f(*p, *q)).collect())
+        }
+        (KhrNum::V(x), KhrNum::S(q)) => KhrNum::V(x.into_iter().map(|p| f(p, q)).collect()),
+        (KhrNum::S(p), KhrNum::V(y)) => KhrNum::V(y.into_iter().map(|q| f(p, q)).collect()),
+        (KhrNum::S(p), KhrNum::S(q)) => KhrNum::S(f(p, q)),
+    }
+}
+
+/// Web `UNARY_MATH`.
+fn khr_unary_fn(m: &str) -> Option<fn(f64) -> f64> {
+    let f: fn(f64) -> f64 = match m {
+        "neg" => |x| -x,
+        "abs" => f64::abs,
+        // JS Math.sign (keeps +-0).
+        "sign" => |x| {
+            if x > 0.0 {
+                1.0
+            } else if x < 0.0 {
+                -1.0
+            } else {
+                x
+            }
+        },
+        "floor" => f64::floor,
+        "ceil" => f64::ceil,
+        // JS Math.round (halves round toward +inf).
+        "round" => |x| (x + 0.5).floor(),
+        "trunc" => f64::trunc,
+        "fract" => |x| x - x.floor(),
+        "sqrt" => |x| x.max(0.0).sqrt(),
+        "cbrt" => f64::cbrt,
+        "exp" => f64::exp,
+        "log" => |x| if x > 0.0 { x.ln() } else { 0.0 },
+        "sin" => f64::sin,
+        "cos" => f64::cos,
+        "tan" => f64::tan,
+        "asin" => |x| x.clamp(-1.0, 1.0).asin(),
+        "acos" => |x| x.clamp(-1.0, 1.0).acos(),
+        "atan" => f64::atan,
+        "rad" => |x| x * std::f64::consts::PI / 180.0,
+        "deg" => |x| x * 180.0 / std::f64::consts::PI,
+        "saturate" => |x| x.clamp(0.0, 1.0),
+        _ => return None,
+    };
+    Some(f)
+}
+
+/// Web `BINARY_MATH` (same `|y| < 1e-12` division guard as Web/Android/iOS).
+fn khr_binary_fn(m: &str) -> Option<fn(f64, f64) -> f64> {
+    let f: fn(f64, f64) -> f64 = match m {
+        "add" => |x, y| x + y,
+        "sub" => |x, y| x - y,
+        "mul" => |x, y| x * y,
+        "div" => |x, y| if y.abs() < 1e-12 { 0.0 } else { x / y },
+        "rem" | "mod" => |x, y| if y.abs() < 1e-12 { 0.0 } else { x % y },
+        "min" => f64::min,
+        "max" => f64::max,
+        "pow" => f64::powf,
+        "atan2" => f64::atan2,
+        _ => return None,
+    };
+    Some(f)
+}
+
+/// Web `normQuat`.
+fn khr_norm_quat(q: &[f64]) -> [f64; 4] {
+    let c = |i: usize, d: f64| q.get(i).copied().filter(|x| x.is_finite()).unwrap_or(d);
+    let (x, y, z, w) = (c(0, 0.0), c(1, 0.0), c(2, 0.0), c(3, 1.0));
+    let l = (x * x + y * y + z * z + w * w).sqrt();
+    if l > 1e-8 {
+        [x / l, y / l, z / l, w / l]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Shortest-path quaternion slerp, identical to Web `quatSlerp` (hemisphere
+/// flip; midpoint for nearly-opposite inputs).
+fn khr_quat_slerp(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
+    let mut b = b;
+    let mut cos_half = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    if cos_half < 0.0 {
+        b = [-b[0], -b[1], -b[2], -b[3]];
+        cos_half = -cos_half;
+    }
+    if cos_half.abs() >= 1.0 {
+        return a;
+    }
+    let half = cos_half.acos();
+    let sin_half = (1.0 - cos_half * cos_half).sqrt();
+    if sin_half.abs() < 0.001 {
+        return [
+            0.5 * (a[0] + b[0]),
+            0.5 * (a[1] + b[1]),
+            0.5 * (a[2] + b[2]),
+            0.5 * (a[3] + b[3]),
+        ];
+    }
+    let ra = ((1.0 - t) * half).sin() / sin_half;
+    let rb = (t * half).sin() / sin_half;
+    [a[0] * ra + b[0] * rb, a[1] * ra + b[1] * rb, a[2] * ra + b[2] * rb, a[3] * ra + b[3] * rb]
+}
+
+fn khr_f64_array(v: &Value) -> Option<Vec<f64>> {
+    v.as_array().map(|a| a.iter().map(khr_js_num).collect())
+}
+
+/// Web `lerpVal` (`math/mix`, `math/quatSlerp`).
+fn khr_lerp_val(a: Value, b: Value, t: f64, is_quat: bool) -> Option<Value> {
+    if let (Value::Number(_), Value::Number(_)) = (&a, &b) {
+        let (x, y) = (khr_js_num(&a), khr_js_num(&b));
+        return khr_num_val(x + (y - x) * t);
+    }
+    if let (Some(x), Some(y)) = (khr_f64_array(&a), khr_f64_array(&b)) {
+        if is_quat && x.len() == 4 && y.len() == 4 {
+            let q = khr_quat_slerp(khr_norm_quat(&x), khr_norm_quat(&y), t);
+            return Some(khr_vec_val(&q));
+        }
+        let out: Vec<f64> = x.iter().zip(y.iter()).map(|(p, q)| p + (q - p) * t).collect();
+        return Some(khr_vec_val(&out));
+    }
+    Some(if t >= 0.5 { b } else { a })
+}
+
+fn khr_eval_math(
+    m: &str,
+    src: &Value,
+    out_sock: &str,
+    ctx: &mut KhrEvalCtx<'_, '_>,
+) -> Option<Value> {
+    if let Some(f) = khr_unary_fn(m) {
+        let a = khr_inp_num(src, "a", ctx, 0.0);
+        return khr_num_value(khr_apply_un(a, f));
+    }
+    if let Some(f) = khr_binary_fn(m) {
+        let da = if m == "mul" { 1.0 } else { 0.0 };
+        let db = if matches!(m, "mul" | "div" | "rem" | "mod" | "pow") { 1.0 } else { 0.0 };
+        let a = khr_inp_num(src, "a", ctx, da);
+        let b = khr_inp_num(src, "b", ctx, db);
+        return khr_num_value(khr_apply_bin(a, b, f));
+    }
+    match m {
+        "pi" => khr_num_val(std::f64::consts::PI),
+        "e" => khr_num_val(std::f64::consts::E),
+        "random" => {
+            // Deterministic stand-in so simulations stay reproducible.
+            ctx.st.notes.push("khr:approx:math/random".to_string());
+            khr_num_val(0.5)
+        }
+        "clamp" => {
+            let a = khr_inp_num(src, "a", ctx, 0.0);
+            let lo = khr_eval_value(src, "b", ctx)
+                .or_else(|| khr_eval_value(src, "min", ctx))
+                .map(|v| khr_num_of(&v))
+                .unwrap_or(KhrNum::S(0.0));
+            let hi = khr_eval_value(src, "c", ctx)
+                .or_else(|| khr_eval_value(src, "max", ctx))
+                .map(|v| khr_num_of(&v))
+                .unwrap_or(KhrNum::S(1.0));
+            khr_num_value(khr_apply_bin(khr_apply_bin(a, lo, f64::max), hi, f64::min))
+        }
+        "mix" | "quatSlerp" => {
+            let a = khr_eval_value(src, "a", ctx).unwrap_or_else(|| Value::from(0.0));
+            let b = khr_eval_value(src, "b", ctx).unwrap_or_else(|| Value::from(1.0));
+            let t = khr_eval_value(src, "c", ctx)
+                .or_else(|| khr_eval_value(src, "t", ctx))
+                .map(|v| khr_js_num(&v))
+                .unwrap_or(0.5);
+            khr_lerp_val(a, b, t, m == "quatSlerp")
+        }
+        "dot" | "cross" | "length" | "distance" | "normalize" => khr_eval_vec_op(m, src, ctx),
+        "quatFromAxisAngle" | "quatMul" => khr_eval_quat_op(m, src, ctx),
+        "combine2" | "combine3" | "combine4" => {
+            let n = (m.as_bytes()[7] - b'0') as usize;
+            let mut out = Vec::with_capacity(n);
+            for key in ["a", "b", "c", "d"].iter().take(n) {
+                out.push(khr_inp_f(src, key, ctx, 0.0));
+            }
+            Some(khr_vec_val(&out))
+        }
+        "extract2" | "extract3" | "extract4" => {
+            let v = khr_eval_value(src, "a", ctx)?;
+            let idx = match out_sock {
+                "0" | "x" => 0,
+                "1" | "y" => 1,
+                "2" | "z" => 2,
+                _ => 3,
+            };
+            let val = v.as_array().and_then(|a| a.get(idx)).and_then(|e| e.as_f64()).unwrap_or(0.0);
+            khr_num_val(val)
+        }
+        _ => khr_eval_logic_op(m, src, ctx),
+    }
+}
+
+fn khr_eval_vec_op(m: &str, src: &Value, ctx: &mut KhrEvalCtx<'_, '_>) -> Option<Value> {
+    let a = khr_eval_value(src, "a", ctx);
+    let av = a.as_ref().and_then(khr_f64_array);
+    let an = a.as_ref().map(khr_js_num).unwrap_or(0.0);
+    match m {
+        "length" => {
+            khr_num_val(av.map(|x| x.iter().map(|c| c * c).sum::<f64>().sqrt()).unwrap_or(an.abs()))
+        }
+        "normalize" => match av {
+            Some(x) => {
+                let l = x.iter().map(|c| c * c).sum::<f64>().sqrt();
+                let out: Vec<f64> =
+                    if l > 1e-8 { x.iter().map(|c| c / l).collect() } else { vec![0.0; x.len()] };
+                Some(khr_vec_val(&out))
+            }
+            None => khr_num_val(if an >= 0.0 { 1.0 } else { -1.0 }),
+        },
+        _ => {
+            let b = khr_eval_value(src, "b", ctx);
+            let bv = b.as_ref().and_then(khr_f64_array);
+            let bn = b.as_ref().map(khr_js_num).unwrap_or(0.0);
+            let at = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+            match (m, av, bv) {
+                ("dot", Some(x), Some(y)) => {
+                    khr_num_val(x.iter().enumerate().map(|(i, c)| c * at(&y, i)).sum())
+                }
+                ("dot", _, _) => khr_num_val(an * bn),
+                ("cross", Some(x), Some(y)) => Some(khr_vec_val(&[
+                    at(&x, 1) * at(&y, 2) - at(&x, 2) * at(&y, 1),
+                    at(&x, 2) * at(&y, 0) - at(&x, 0) * at(&y, 2),
+                    at(&x, 0) * at(&y, 1) - at(&x, 1) * at(&y, 0),
+                ])),
+                ("cross", _, _) => Some(khr_vec_val(&[0.0, 0.0, 0.0])),
+                ("distance", Some(x), Some(y)) => khr_num_val(
+                    x.iter()
+                        .enumerate()
+                        .map(|(i, c)| (c - at(&y, i)) * (c - at(&y, i)))
+                        .sum::<f64>()
+                        .sqrt(),
+                ),
+                _ => khr_num_val((an - bn).abs()),
+            }
+        }
+    }
+}
+
+fn khr_eval_quat_op(m: &str, src: &Value, ctx: &mut KhrEvalCtx<'_, '_>) -> Option<Value> {
+    if m == "quatFromAxisAngle" {
+        // Spec sockets are `axis` / `angle`; `a` / `b` are legacy aliases.
+        let ax_v = khr_eval_value(src, "axis", ctx)
+            .or_else(|| khr_eval_value(src, "a", ctx))
+            .unwrap_or_else(|| khr_vec_val(&[0.0, 1.0, 0.0]));
+        let ax = khr_unwrap_vec(&ax_v, 3, &[0.0, 1.0, 0.0]);
+        let angle = khr_eval_value(src, "angle", ctx)
+            .or_else(|| khr_eval_value(src, "b", ctx))
+            .and_then(|v| khr_unwrap_f64(&v))
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0);
+        let len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+        if len <= 1e-8 {
+            return Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
+        }
+        let half = angle * 0.5;
+        let s = half.sin() / len;
+        return Some(khr_vec_val(&[ax[0] * s, ax[1] * s, ax[2] * s, half.cos()]));
+    }
+    let av = khr_eval_value(src, "a", ctx).unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
+    let bv = khr_eval_value(src, "b", ctx).unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
+    let a = khr_unwrap_vec(&av, 4, &[0.0, 0.0, 0.0, 1.0]);
+    let b = khr_unwrap_vec(&bv, 4, &[0.0, 0.0, 0.0, 1.0]);
+    let qx = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    let qy = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    let qz = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    let qw = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+    let len = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
+    if len > 1e-8 {
+        Some(khr_vec_val(&[qx / len, qy / len, qz / len, qw / len]))
+    } else {
+        Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]))
+    }
+}
+
+fn khr_eval_logic_op(m: &str, src: &Value, ctx: &mut KhrEvalCtx<'_, '_>) -> Option<Value> {
+    match m {
+        "eq" | "ne" => {
+            let a = khr_eval_value(src, "a", ctx);
+            let b = khr_eval_value(src, "b", ctx);
+            let eq = match (a, b) {
+                (Some(va), Some(vb)) => khr_val_eq(&va, &vb),
+                _ => false,
+            };
+            Some(Value::Bool(if m == "eq" { eq } else { !eq }))
+        }
+        "lt" | "le" | "gt" | "ge" => {
+            let a = khr_inp_f(src, "a", ctx, 0.0);
+            let b = khr_inp_f(src, "b", ctx, 0.0);
+            Some(Value::Bool(match m {
+                "lt" => a < b,
+                "le" => a <= b,
+                "gt" => a > b,
+                _ => a >= b,
+            }))
+        }
+        // Simulator values are always finite (non-finite results are stored as 0).
+        "isNaN" | "isInf" => {
+            let _ = khr_eval_value(src, "a", ctx);
+            Some(Value::Bool(false))
+        }
+        "and" | "or" | "xor" => {
+            let a = khr_inp_bool(src, "a", ctx);
+            let b = khr_inp_bool(src, "b", ctx);
+            Some(Value::Bool(match m {
+                "and" => a && b,
+                "or" => a || b,
+                _ => a ^ b,
+            }))
+        }
+        "not" => Some(Value::Bool(!khr_inp_bool(src, "a", ctx))),
+        "select" => {
+            if khr_inp_bool(src, "condition", ctx) {
+                khr_eval_value(src, "a", ctx)
+            } else {
+                khr_eval_value(src, "b", ctx)
+            }
+        }
+        _ => {
+            ctx.st.notes.push(format!("khr:unsupported:math/{}", m));
+            None
+        }
     }
 }
 
@@ -3279,16 +3526,28 @@ fn dispatch_gltf_khr_interactivity(
             continue;
         };
 
+        // Depth-first flow (spec `flow/sequence`): LIFO stack, outputs pushed in
+        // reverse activation order.
         let mut stack: Vec<usize> = vec![start_next];
         let mut steps = 0usize;
+        let ev_state = std::cell::RefCell::new(KhrEvalState::default());
         while let Some(cur_idx) = stack.pop() {
-            if steps >= 256 {
+            if steps >= KHR_MAX_STEPS_PER_INVOCATION {
                 break;
             }
             steps += 1;
             let Some(act_node) = nodes.get(cur_idx) else {
                 continue;
             };
+            {
+                // Spec: output value sockets are retained only until a flow node runs.
+                let mut st = ev_state.borrow_mut();
+                st.memo.clear();
+                st.path.clear();
+                st.aborted = None;
+            }
+            let stack_len_before = stack.len();
+            let is_aborted = || ev_state.borrow().aborted.is_some();
             let act_op = khr_node_op(act_node, decls);
             let push_flow = |node_val: &Value, sock: &str, stk: &mut Vec<usize>| {
                 if let Some(next) = node_val
@@ -3317,10 +3576,9 @@ fn dispatch_gltf_khr_interactivity(
                     khr_emissive_base: em_base_ref,
                     khr_emissive_strength: em_str_ref,
                     tick_info,
-                    eval_count: 0,
-                    memo: HashMap::new(),
+                    st: &mut ev_state.borrow_mut(),
                 };
-                khr_eval_value(act_node, sock, &mut ctx, 0)
+                khr_eval_value(act_node, sock, &mut ctx)
             };
 
             match act_op {
@@ -3482,31 +3740,36 @@ fn dispatch_gltf_khr_interactivity(
                         };
                         let duration_sec = dur_opt.unwrap_or(clip_dur / speed_mag).max(1e-4);
                         let target_u = if dir > 0.0 { 1.0 } else { 0.0 };
-                        push_khr_event(
-                            triggered_events,
-                            format!(
-                                "khr:{}:animation/{}:{}",
-                                op,
-                                if dir > 0.0 { "forward" } else { "reverse" },
-                                animations[ci].name
-                            ),
-                        );
-                        if let Some(existing) = clip_anims.iter_mut().find(|a| a.clip_idx == ci) {
-                            existing.target_u = target_u;
-                            existing.duration_sec = duration_sec;
-                            existing.easing = easing;
-                            existing.clamp = clamp;
-                            existing.running = true;
+                        if is_aborted() {
+                            // Cap hit while evaluating inputs: no side effects.
                         } else {
-                            clip_anims.push(ActiveClipAnim {
-                                clip_idx: ci,
-                                u: if dir < 0.0 { 1.0 } else { 0.0 },
-                                target_u,
-                                duration_sec,
-                                easing,
-                                clamp,
-                                running: true,
-                            });
+                            push_khr_event(
+                                triggered_events,
+                                format!(
+                                    "khr:{}:animation/{}:{}",
+                                    op,
+                                    if dir > 0.0 { "forward" } else { "reverse" },
+                                    animations[ci].name
+                                ),
+                            );
+                            if let Some(existing) = clip_anims.iter_mut().find(|a| a.clip_idx == ci)
+                            {
+                                existing.target_u = target_u;
+                                existing.duration_sec = duration_sec;
+                                existing.easing = easing;
+                                existing.clamp = clamp;
+                                existing.running = true;
+                            } else {
+                                clip_anims.push(ActiveClipAnim {
+                                    clip_idx: ci,
+                                    u: if dir < 0.0 { 1.0 } else { 0.0 },
+                                    target_u,
+                                    duration_sec,
+                                    easing,
+                                    clamp,
+                                    running: true,
+                                });
+                            }
                         }
                     }
                     push_flow(act_node, "out", &mut stack);
@@ -3526,7 +3789,9 @@ fn dispatch_gltf_khr_interactivity(
                     } else {
                         -1.0
                     };
-                    for anim in clip_anims.iter_mut() {
+                    let anims_to_stop: &mut [ActiveClipAnim] =
+                        if is_aborted() { &mut [] } else { clip_anims.as_mut_slice() };
+                    for anim in anims_to_stop.iter_mut() {
                         anim.running = false;
                         if reset_t >= 0.0 {
                             if let Some(clip) = animations.get(anim.clip_idx) {
@@ -3547,7 +3812,9 @@ fn dispatch_gltf_khr_interactivity(
                     }
                     push_flow(act_node, "out", &mut stack);
                 }
-                "pointer/set" | "pointer/interpolate" | _ => {
+                "debug/log" => push_flow(act_node, "out", &mut stack),
+                "pointer/set" | "pointer/interpolate" => {
+                    let linear = khr_read_cfg_str(act_node, "easing") == Some("linear");
                     let ptr = khr_read_cfg_str(act_node, "pointer").unwrap_or("");
                     let parts: Vec<&str> = ptr.split('/').collect();
                     if parts.len() >= 4 && parts[1] == "nodes" {
@@ -3570,7 +3837,17 @@ fn dispatch_gltf_khr_interactivity(
                                         khr_emissive_strength,
                                     )
                                     .and_then(|v| khr_unwrap_f64(&v))
-                                    .unwrap_or(0.5)
+                                    .or_else(|| {
+                                        act_node
+                                            .get("configuration")
+                                            .and_then(|c| c.get("duration"))
+                                            .and_then(|v| v.get("value").or(Some(v)))
+                                            .and_then(khr_unwrap_f64)
+                                    })
+                                    .filter(|d| d.is_finite())
+                                    // Same default as Web/Android/iOS.
+                                    .unwrap_or(0.3)
+                                    .max(0.0)
                                 };
                                 let raw_val = eval_val(
                                     "value",
@@ -3607,6 +3884,7 @@ fn dispatch_gltf_khr_interactivity(
                                             states[target_idx].translation,
                                             to,
                                             dur,
+                                            linear,
                                             states,
                                             tweens,
                                         );
@@ -3618,6 +3896,7 @@ fn dispatch_gltf_khr_interactivity(
                                             states[target_idx].scale,
                                             to,
                                             dur,
+                                            linear,
                                             states,
                                             tweens,
                                         );
@@ -3638,6 +3917,7 @@ fn dispatch_gltf_khr_interactivity(
                                                 to,
                                                 elapsed: 0.0,
                                                 duration: dur,
+                                                linear,
                                             });
                                         }
                                     } else if is_vis_ptr {
@@ -3786,6 +4066,24 @@ fn dispatch_gltf_khr_interactivity(
                     push_flow(act_node, "done", &mut stack);
                     push_flow(act_node, "out", &mut stack);
                 }
+                other => {
+                    // Not simulated: report it instead of guessing (was treated as
+                    // `pointer/set`); continue along `out` like the Web VM default.
+                    push_khr_event(triggered_events, format!("khr:unsupported:{}", other));
+                    push_flow(act_node, "out", &mut stack);
+                }
+            }
+            let (aborted, notes) = {
+                let mut st = ev_state.borrow_mut();
+                (st.aborted, std::mem::take(&mut st.notes))
+            };
+            for note in notes {
+                push_khr_event(triggered_events, note);
+            }
+            if let Some(reason) = aborted {
+                // A value cap / cycle aborts the flow node: drop its output flows.
+                stack.truncate(stack_len_before);
+                push_khr_event(triggered_events, format!("khr:abort:{}:{}", act_op, reason));
             }
         }
     }
@@ -3809,6 +4107,7 @@ fn apply_property_immediate_or_tween(
                 states[target_idx].translation,
                 to,
                 duration,
+                false,
                 states,
                 tweens,
             );
@@ -3825,6 +4124,7 @@ fn apply_property_immediate_or_tween(
                 states[target_idx].scale,
                 to,
                 duration,
+                false,
                 states,
                 tweens,
             );
@@ -3841,6 +4141,7 @@ fn apply_property_immediate_or_tween(
                     to,
                     elapsed: 0.0,
                     duration,
+                    linear: false,
                 });
             }
         }
@@ -3868,6 +4169,7 @@ fn apply_property_immediate_or_tween(
                                 to: rgba,
                                 elapsed: 0.0,
                                 duration,
+                                linear: false,
                             });
                         }
                     }
@@ -3884,6 +4186,7 @@ fn schedule_vec3_tween(
     from: [f32; 3],
     to: [f32; 3],
     duration: f64,
+    linear: bool,
     states: &mut [NodeSimState],
     tweens: &mut Vec<ActiveTween>,
 ) {
@@ -3902,6 +4205,7 @@ fn schedule_vec3_tween(
             to: [to[0], to[1], to[2], 0.0],
             elapsed: 0.0,
             duration,
+            linear,
         });
     }
 }
@@ -4711,6 +5015,334 @@ fn parse_color_rgba(val: &Value) -> Option<[f32; 4]> {
             arr.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         ]),
         _ => None,
+    }
+}
+
+/// Audit-2 (vm slice) regression tests for the `KHR_interactivity` evaluator:
+/// memoized value sockets, shared caps that abort instead of substituting
+/// defaults, spec socket names, vector math, unknown-op reporting, slerp
+/// tweens, graph selection, and the shared C8b golden past the bake window.
+#[cfg(test)]
+mod khr_vm_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pack_glb(gltf: &Value) -> Vec<u8> {
+        let mut json_bytes = serde_json::to_vec(gltf).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out
+    }
+
+    /// Graph builder with inline `op`s.
+    #[derive(Default)]
+    struct G {
+        nodes: Vec<Value>,
+    }
+
+    impl G {
+        fn add(&mut self, op: &str, values: Value) -> usize {
+            self.nodes.push(json!({ "op": op, "values": values }));
+            self.nodes.len() - 1
+        }
+        fn cfg(&mut self, idx: usize, cfg: Value) {
+            self.nodes[idx]["configuration"] = cfg;
+        }
+        fn flow(&mut self, from: usize, to: usize, sock: &str) {
+            if !self.nodes[from]["flows"].is_object() {
+                self.nodes[from]["flows"] = json!({});
+            }
+            self.nodes[from]["flows"][sock] = json!({ "node": to, "socket": "in" });
+        }
+        fn set_translation(&mut self, value: Value) -> usize {
+            let n = self.add("pointer/set", json!({ "value": value }));
+            self.cfg(n, json!({ "pointer": "/nodes/0/translation" }));
+            n
+        }
+    }
+
+    fn r(node: usize, socket: &str) -> Value {
+        json!({ "node": node, "socket": socket })
+    }
+
+    fn run(g: &G, extra: Value, secs: f64) -> (SimulationReport, SceneGraph) {
+        let mut khr = json!({ "graphs": [{ "nodes": g.nodes }] });
+        if let Value::Object(m) = extra {
+            for (k, v) in m {
+                khr[k] = v;
+            }
+        }
+        let gltf = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "m", "translation": [0.0, 42.0, 0.0] }],
+            "extensionsUsed": ["KHR_interactivity"],
+            "extensions": { "KHR_interactivity": khr }
+        });
+        let ticks = (secs / SIM_DT_SEC).round() as usize;
+        let (report, frames) =
+            simulate_scenario_from_source(&pack_glb(&gltf), true, secs, &[], &[ticks])
+                .expect("simulates");
+        (report, frames.last().expect("frame").1.clone())
+    }
+
+    const STACK_PROBE: usize = 512 * 1024;
+
+    fn y_of(scene: &SceneGraph) -> f32 {
+        scene.nodes[0].translation[1]
+    }
+
+    /// `t` -> 60 / 200 chained `+ 0.01` -> translation.y (INTERACT-2 deep chain).
+    fn chain_graph(len: usize) -> G {
+        let mut g = G::default();
+        let tick = g.add("event/onTick", json!({}));
+        let mut a =
+            g.add("math/mul", json!({ "a": r(tick, "timeSinceStart"), "b": { "value": 1.0 } }));
+        for _ in 0..len {
+            a = g.add("math/add", json!({ "a": r(a, "value"), "b": { "value": 0.01 } }));
+        }
+        let xyz = g.add(
+            "math/combine3",
+            json!({ "a": { "value": 0.0 }, "b": r(a, "value"), "c": { "value": 0.0 } }),
+        );
+        let set = g.set_translation(r(xyz, "value"));
+        g.flow(tick, set, "out");
+        g
+    }
+
+    #[test]
+    fn deep_chain_past_old_depth_48_is_exact_at_t6() {
+        let (_, scene) = run(&chain_graph(60), json!({}), 6.0);
+        assert!((y_of(&scene) - 6.6).abs() < 1e-3, "got {}", y_of(&scene));
+    }
+
+    #[test]
+    fn over_deep_chain_aborts_without_default_substitution() {
+        // Recursion to the full depth cap must fit a small (JNI-sized) native stack.
+        let (report, scene) = std::thread::Builder::new()
+            .stack_size(STACK_PROBE)
+            .spawn(|| run(&chain_graph(KHR_MAX_EVAL_DEPTH + 10), json!({}), 0.1))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(y_of(&scene), 42.0, "aborted pointer/set must not write defaults");
+        assert!(
+            report.triggered_events.iter().any(|e| e.starts_with("khr:abort:pointer/set:")),
+            "{:?}",
+            report.triggered_events
+        );
+    }
+
+    #[test]
+    fn diamond_graph_is_memoized_and_exact() {
+        let mut g = G::default();
+        let tick = g.add("event/onTick", json!({}));
+        let sin = g.add("math/sin", json!({ "a": r(tick, "timeSinceStart") }));
+        let mut a = g.add("math/mul", json!({ "a": r(sin, "value"), "b": { "value": 0.5 } }));
+        for _ in 0..9 {
+            let aa = g.add("math/mul", json!({ "a": r(a, "value"), "b": r(a, "value") }));
+            let aa5 = g.add("math/mul", json!({ "a": r(aa, "value"), "b": { "value": 0.5 } }));
+            let a5 = g.add("math/mul", json!({ "a": r(a, "value"), "b": { "value": 0.5 } }));
+            a = g.add("math/add", json!({ "a": r(aa5, "value"), "b": r(a5, "value") }));
+        }
+        let xyz = g.add(
+            "math/combine3",
+            json!({ "a": { "value": 0.0 }, "b": r(a, "value"), "c": { "value": 0.0 } }),
+        );
+        let set = g.set_translation(r(xyz, "value"));
+        g.flow(tick, set, "out");
+        let (report, scene) = run(&g, json!({}), 1.0);
+        let mut want = 1.0f64.sin() * 0.5;
+        for _ in 0..9 {
+            want = want * want * 0.5 + want * 0.5;
+        }
+        assert!((y_of(&scene) as f64 - want).abs() < 1e-6, "got {} want {}", y_of(&scene), want);
+        assert!(!report.triggered_events.iter().any(|e| e.starts_with("khr:abort:")));
+    }
+
+    #[test]
+    fn sequence_is_depth_first_and_spec_quat_inputs_are_read() {
+        // onStart -> sequence{0: v=1 -> set y = v*10, 1: v=2}
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let seq = g.add("flow/sequence", json!({}));
+        let set_v1 = g.add("variable/set", json!({ "value": { "value": 1.0 } }));
+        g.cfg(set_v1, json!({ "variable": 0 }));
+        let get_v = g.add("variable/get", json!({}));
+        g.cfg(get_v, json!({ "variable": 0 }));
+        let mul = g.add("math/mul", json!({ "a": r(get_v, "value"), "b": { "value": 10.0 } }));
+        let xyz = g.add(
+            "math/combine3",
+            json!({ "a": { "value": 0.0 }, "b": r(mul, "value"), "c": { "value": 0.0 } }),
+        );
+        let set_y = g.set_translation(r(xyz, "value"));
+        let set_v2 = g.add("variable/set", json!({ "value": { "value": 2.0 } }));
+        g.cfg(set_v2, json!({ "variable": 0 }));
+        let quat = g.add(
+            "math/quatFromAxisAngle",
+            json!({ "axis": { "value": [1.0, 0.0, 0.0] }, "angle": { "value": std::f64::consts::FRAC_PI_2 } }),
+        );
+        let set_r = g.add("pointer/set", json!({ "value": r(quat, "value") }));
+        g.cfg(set_r, json!({ "pointer": "/nodes/0/rotation" }));
+        g.flow(start, seq, "out");
+        g.flow(seq, set_v1, "0");
+        g.flow(seq, set_v2, "1");
+        g.flow(set_v1, set_y, "out");
+        g.flow(set_v2, set_r, "out");
+        let khr_graph = json!({ "nodes": g.nodes, "variables": [{ "id": "v", "value": 0.0 }] });
+        let gltf = json!({
+            "asset": { "version": "2.0" },
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "m" }],
+            "extensions": { "KHR_interactivity": { "graphs": [khr_graph] } }
+        });
+        let (_, frames) =
+            simulate_scenario_from_source(&pack_glb(&gltf), true, 0.1, &[], &[6]).unwrap();
+        let scene = &frames.last().unwrap().1;
+        assert!((scene.nodes[0].translation[1] - 10.0).abs() < 1e-5, "{:?}", scene.nodes[0]);
+        let q = scene.nodes[0].rotation;
+        assert!((q[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5, "{:?}", q);
+        assert!((q[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5, "{:?}", q);
+    }
+
+    #[test]
+    fn vector_math_is_per_component_like_web() {
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let add = g.add(
+            "math/add",
+            json!({ "a": { "value": [1.0, 2.0, 3.0] }, "b": { "value": [10.0, 20.0, 30.0] } }),
+        );
+        let n = g.add("math/normalize", json!({ "a": { "value": [0.0, 3.0, 4.0] } }));
+        let len = g.add("math/length", json!({ "a": r(n, "value") }));
+        let mul = g.add("math/mul", json!({ "a": r(add, "value"), "b": r(len, "value") }));
+        let set = g.set_translation(r(mul, "value"));
+        g.flow(start, set, "out");
+        let (_, scene) = run(&g, json!({}), 0.1);
+        assert_eq!(scene.nodes[0].translation, [11.0, 22.0, 33.0]);
+    }
+
+    #[test]
+    fn unknown_ops_are_reported_not_treated_as_pointer_set() {
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let weird = g.add("flow/doN", json!({ "value": { "value": [0.0, 7.0, 0.0] } }));
+        // A pointer config on the unknown op must not be written.
+        g.cfg(weird, json!({ "pointer": "/nodes/0/translation" }));
+        g.flow(start, weird, "out");
+        let (report, scene) = run(&g, json!({}), 0.1);
+        assert_eq!(y_of(&scene), 42.0);
+        assert!(
+            report.triggered_events.iter().any(|e| e == "khr:unsupported:flow/doN"),
+            "{:?}",
+            report.triggered_events
+        );
+    }
+
+    #[test]
+    fn invalid_graph_index_means_no_graph() {
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let set = g.set_translation(json!({ "value": [0.0, 1.0, 0.0] }));
+        g.flow(start, set, "out");
+        let (_, scene) = run(&g, json!({ "graph": -1 }), 0.1);
+        assert_eq!(y_of(&scene), 42.0, "graph -1 must not run graph 0");
+        let (_, scene) = run(&g, json!({ "graph": 0 }), 0.1);
+        assert_eq!(y_of(&scene), 1.0);
+    }
+
+    #[test]
+    fn select_targets_follow_the_active_graph() {
+        let sel = |node: u64| json!({ "nodes": [{ "op": "pointer/onSelect", "configuration": { "nodeIndex": node } }] });
+        let khr = json!({ "graph": 1, "graphs": [sel(0), sel(2)] });
+        assert_eq!(collect_khr_select_target_nodes(&khr, 4), vec![2]);
+    }
+
+    #[test]
+    fn rotation_tween_takes_the_shortest_path() {
+        // Tween from identity to -identity (the same rotation): slerp with the
+        // hemisphere flip stays at identity; the old nlerp passed through ~0.
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let interp = g.add(
+            "pointer/interpolate",
+            json!({ "value": { "value": [0.0, 0.0, 0.0, -1.0] }, "duration": { "value": 1.0 } }),
+        );
+        g.cfg(interp, json!({ "pointer": "/nodes/0/rotation", "easing": "linear" }));
+        g.flow(start, interp, "out");
+        let (_, scene) = run(&g, json!({}), 0.5);
+        let q = scene.nodes[0].rotation;
+        assert!(q[3].abs() > 0.999, "{:?}", q);
+    }
+
+    #[test]
+    fn linear_easing_only_applies_to_its_own_tween() {
+        // A smoothstep translation tween followed by a linear tween on a property the sim does
+        // not animate (`weights`): the translation tween must stay smoothstep (VM-R-8).
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let tr = g.add(
+            "pointer/interpolate",
+            json!({ "value": { "value": [0.0, 0.0, 0.0] }, "duration": { "value": 1.0 } }),
+        );
+        g.cfg(tr, json!({ "pointer": "/nodes/0/translation" }));
+        let w = g.add(
+            "pointer/interpolate",
+            json!({ "value": { "value": [1.0] }, "duration": { "value": 1.0 } }),
+        );
+        g.cfg(w, json!({ "pointer": "/nodes/0/weights", "easing": "linear" }));
+        g.flow(start, tr, "out");
+        g.flow(tr, w, "out");
+        let (_, scene) = run(&g, json!({}), 0.25);
+        // Smoothstep at u ~ 0.25 leaves y ~ 35-36; linear would give ~ 31.5-32.
+        assert!(y_of(&scene) > 34.0, "translation tween became linear: y = {}", y_of(&scene));
+    }
+
+    #[test]
+    fn missing_values_are_memoized_within_a_flow_node() {
+        // An unsupported value op read twice by one flow node is evaluated (and reported) once.
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let weird = g.add("foo/bar", json!({}));
+        let xyz = g.add(
+            "math/combine3",
+            json!({ "a": r(weird, "value"), "b": r(weird, "value"), "c": { "value": 0.0 } }),
+        );
+        let set = g.set_translation(r(xyz, "value"));
+        g.flow(start, set, "out");
+        let (report, _) = run(&g, json!({}), 0.1);
+        let n = report.triggered_events.iter().filter(|e| *e == "khr:unsupported:foo/bar").count();
+        assert_eq!(n, 1, "{:?}", report.triggered_events);
+    }
+
+    #[test]
+    fn c8b_golden_matches_past_the_bake_window() {
+        let glb = include_bytes!("../../testdata/golden/c8b_ontick.glb");
+        let (report, frames) =
+            simulate_scenario_from_source(glb, true, 6.0, &[], &[360]).expect("golden simulates");
+        assert!(!report.triggered_events.iter().any(|e| e.starts_with("khr:abort:")));
+        let scene = &frames.last().unwrap().1;
+        let wheel = scene.nodes.iter().find(|n| n.name == "wheel").expect("wheel");
+        // q = qx(0.5) * qy(12.0) (Euler XYZ), t = 6 s.
+        let (sx, cx) = (0.25f32.sin(), 0.25f32.cos());
+        let (sy, cy) = (6.0f32.sin(), 6.0f32.cos());
+        let want = [sx * cy, cx * sy, sx * sy, cx * cy];
+        let q = wheel.rotation;
+        let dot = (q[0] * want[0] + q[1] * want[1] + q[2] * want[2] + q[3] * want[3]).abs();
+        assert!(dot > 0.999, "wheel {:?} want {:?}", q, want);
+        let bob = scene.nodes.iter().find(|n| n.name == "bob").expect("bob");
+        let want_y = 1.0 + (12.0f32).sin() * 0.25;
+        assert!((bob.translation[1] - want_y).abs() < 1e-3, "bob y {}", bob.translation[1]);
     }
 }
 

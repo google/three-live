@@ -324,6 +324,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     )
     sv.setOnTouchListener(TouchHandler(context))
+    sv.setOnHoverListener(HoverHandler())
     surfaceView = sv
     return sv
   }
@@ -2110,6 +2111,59 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   // ---- Touch input -----------------------------------------------------------------------------
 
   /** Orbit drag, pinch zoom, tap pick, long press, and pointer capture for spatial features. */
+  /**
+   * Mouse / stylus hover: picks throttled to ~30 Hz (plus one trailing pick at the last throttled
+   * position, so a final move off a node is never dropped), reported through
+   * [ThreeLiveRendererListener.onHover]. Skipped entirely when the listener does not want hover.
+   */
+  private inner class HoverHandler : View.OnHoverListener {
+    private var lastPickMs = 0L
+    private var exitSeq = 0
+    private var pendingX = 0f
+    private var pendingY = 0f
+    private var trailingScheduled = false
+    private val trailingPick = Runnable {
+      trailingScheduled = false
+      if (!disposed) pickAt(pendingX, pendingY)
+    }
+
+    private fun pickAt(x: Float, y: Float) {
+      lastPickMs = SystemClock.uptimeMillis()
+      val seq = exitSeq
+      pick(x, y) { hit -> if (seq == exitSeq && !disposed) listener?.onHover(hit) }
+    }
+
+    override fun onHover(v: View, event: MotionEvent): Boolean {
+      if (disposed) return false
+      when (event.actionMasked) {
+        MotionEvent.ACTION_HOVER_ENTER,
+        MotionEvent.ACTION_HOVER_MOVE -> {
+          if (listener?.wantsHover() != true) return false
+          val wait = 33 - (SystemClock.uptimeMillis() - lastPickMs)
+          if (wait <= 0) {
+            mainHandler.removeCallbacks(trailingPick)
+            trailingScheduled = false
+            pickAt(event.x, event.y)
+          } else {
+            pendingX = event.x
+            pendingY = event.y
+            if (!trailingScheduled) {
+              trailingScheduled = true
+              mainHandler.postDelayed(trailingPick, wait)
+            }
+          }
+        }
+        MotionEvent.ACTION_HOVER_EXIT -> {
+          exitSeq++
+          mainHandler.removeCallbacks(trailingPick)
+          trailingScheduled = false
+          listener?.onHover(null)
+        }
+      }
+      return false
+    }
+  }
+
   private inner class TouchHandler(context: Context) : View.OnTouchListener {
     private var lastX = 0f
     private var lastY = 0f
