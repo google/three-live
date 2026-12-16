@@ -3399,6 +3399,807 @@ for (const [name, fn] of [
         diagCodes(p7CaseRig).length === 0,
       'createWindowGroup applies interiorFrame:flush-return and recess to frame and operable sash pivots',
     );
+
+    // P8a: WallNetworkGeometry Core Usability (flush openings & anchors, circular smooth reveals,
+    // face alignment & T-junction face snapping, per-segment/side materials & returnSplit, canonical frames/openings).
+    const triCentroidsIn = (
+      g: Json,
+      pred: (cx: number, cy: number, cz: number, matIdx: number) => boolean,
+    ): number => {
+      const p = g.getAttribute('position').array as Float32Array;
+      const ix = g.index.array as Uint16Array | Uint32Array;
+      const grps = g.groups?.length ? g.groups : [{start: 0, count: ix.length, materialIndex: 0}];
+      let hits = 0;
+      for (const gr of grps) {
+        for (let t = gr.start; t + 2 < gr.start + gr.count; t += 3) {
+          const a = ix[t] * 3;
+          const b = ix[t + 1] * 3;
+          const c = ix[t + 2] * 3;
+          if (
+            pred(
+              (p[a] + p[b] + p[c]) / 3,
+              (p[a + 1] + p[b + 1] + p[c + 1]) / 3,
+              (p[a + 2] + p[b + 2] + p[c + 2]) / 3,
+              gr.materialIndex,
+            )
+          ) {
+            hits++;
+          }
+        }
+      }
+      return hits;
+    };
+
+    // 1. Flush openings & all anchors (fill-clear, clear-start, clear-end, start, end, ceiling-flush, full-height, legacy default).
+    const p8FlushNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      baseboardHeight: 0.12,
+      corniceHeight: 0.12,
+      walls: [
+        // South [0,0]->[4,0]: clear span [0.1, 3.9], ceiling-flush fill-clear half-wall window (y=0.9..2.8)
+        {
+          id: 'south_half',
+          start: [0, 0],
+          end: [4, 0],
+          openings: [{id: 'ribbon', anchor: 'fill-clear', y: 0.9, height: 1.9}],
+        },
+        // East [4,0]->[4,4]: clear span [0.1, 3.9], transom-only fill-clear door (y=0..2.1)
+        {
+          id: 'east_transom',
+          start: [4, 0],
+          end: [4, 4],
+          openings: [{id: 'transom_door', anchor: 'fill-clear', y: 0, height: 2.1}],
+        },
+        // North [4,4]->[0,4]: clear span [0.1, 3.9], full-height fill-clear cased opening (y=0..2.8, zero solid span!)
+        {
+          id: 'north_open',
+          start: [4, 4],
+          end: [0, 4],
+          openings: [{id: 'full_pass', anchor: 'fill-clear', y: 0, height: 2.8}],
+        },
+        // West [0,4]->[0,0]: clear span [0.1, 3.9], clear-start door + clear-end ceiling-flush window + start/end tested below
+        {
+          id: 'west_mixed',
+          start: [0, 4],
+          end: [0, 0],
+          openings: [
+            {id: 'cs_door', anchor: 'clear-start', x: 0, y: 0, width: 1.0, height: 2.4},
+            {id: 'ce_win', anchor: 'clear-end', x: 0, y: 1.0, width: 1.2, height: 1.8},
+          ],
+        },
+      ],
+    });
+    auditGeometry(p8FlushNet, 'P8a WallNetworkGeometry flush fill-clear/clear-start/clear-end room', {
+      expectWatertight: true,
+    });
+    // Check both the exact wall clear span [0.1, 3.9] across wall thickness AND the proud trim zone outside adj. cornices (0.03m).
+    const southAboveHead = triCentroidsIn(
+      p8FlushNet,
+      (cx, cy, cz) =>
+        cy > 0.901 &&
+        ((cx > 0.101 && cx < 3.899 && Math.abs(cz) < 0.1) ||
+          (cx > 0.14 && cx < 3.86 && Math.abs(cz) < 0.2)),
+    );
+    const eastBelowTransom = triCentroidsIn(
+      p8FlushNet,
+      (cx, cy, cz) =>
+        cy < 2.099 &&
+        ((cz > 0.101 && cz < 3.899 && Math.abs(cx - 4) < 0.1) ||
+          (cz > 0.14 && cz < 3.86 && Math.abs(cx - 4) < 0.2)),
+    );
+    const northInsideClear = triCentroidsIn(
+      p8FlushNet,
+      (cx, cy, cz) =>
+        cy > 0.001 &&
+        cy < 2.799 &&
+        ((cx > 0.101 && cx < 3.899 && Math.abs(cz - 4) < 0.1) ||
+          (cx > 0.14 && cx < 3.86 && Math.abs(cz - 4) < 0.2)),
+    );
+    assert(
+      southAboveHead === 0 &&
+        eastBelowTransom === 0 &&
+        northInsideClear === 0 &&
+        Math.abs(p8FlushNet.userData.openings.ribbon.width - 3.8) < 1e-4 &&
+        Math.abs(p8FlushNet.userData.openings.ribbon.height - 1.9) < 1e-4 &&
+        Math.abs(p8FlushNet.userData.openings.full_pass.width - 3.8) < 1e-4 &&
+        Math.abs(p8FlushNet.userData.openings.full_pass.height - 2.8) < 1e-4 &&
+        Math.abs(p8FlushNet.userData.openings.cs_door.position[2] - 3.4) < 1e-4 &&
+        Math.abs(p8FlushNet.userData.openings.ce_win.position[2] - 0.7) < 1e-4 &&
+        diagCodes(p8FlushNet).length === 0,
+      'P8a fill-clear/clear-start/clear-end cut zero fake headers, zero side nibs, split baseboards/cornices, and emit metadata',
+    );
+
+    // Adjacent flush openings, start/end anchors, fill-clear inset, fill-clear window (sill+transom),
+    // fill-clear arch, full-open isolated wall (no crash), and legacy allowFlushEdges:false default.
+    const p8AnchorsNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'w_se',
+          start: [0, 0],
+          end: [6, 0],
+          openings: [
+            {id: 'a_start', anchor: 'start', x: 0.5, y: 0, width: 1.0, height: 2.8, allowFlushEdges: true},
+            {id: 'a_adj', anchor: 'start', x: 1.5, y: 0.9, width: 1.0, height: 1.9, allowFlushEdges: true},
+            {id: 'a_end', anchor: 'end', x: 0.4, y: 1.0, width: 1.2, height: 1.8, allowFlushEdges: true},
+          ],
+        },
+        {
+          id: 'w_inset',
+          start: [0, 3],
+          end: [4, 3],
+          openings: [{id: 'fc_win', anchor: 'fill-clear', x: 0.2, y: 0.9, height: 1.2}],
+        },
+        {
+          id: 'w_sill_transom',
+          start: [0, 12],
+          end: [4, 12],
+          openings: [
+            {id: 'dup', anchor: 'clear-start', x: 0, y: 0.9, width: 2.0, height: 1.2},
+            {id: 'dup', anchor: 'clear-end', x: 0, y: 0.9, width: 2.0, height: 1.2},
+          ],
+        },
+        {
+          id: 'w_arch',
+          start: [0, 6],
+          end: [3, 6],
+          openings: [{id: 'fc_arch', anchor: 'fill-clear', y: 0, height: 2.2, shape: 'arch'}],
+        },
+        {
+          id: 'w_legacy',
+          start: [0, 9],
+          end: [4, 9],
+          openings: [{id: 'leg_clamped', x: 0, y: 0, width: 1.0, height: 2.8}],
+        },
+      ],
+    });
+    auditGeometry(p8AnchorsNet, 'P8a start/end/adjacent/sill+transom/arch flush openings', {
+      expectWatertight: true,
+    });
+    const p8EmptyOpen = new Arch.WallNetworkGeometry({
+      walls: [{id: 'solo', start: [0, 0], end: [3, 0], height: 2.6, openings: [{id: 'void', anchor: 'fill-clear', y: 0, height: 2.6}]}],
+    });
+    assert(
+      Math.abs(p8AnchorsNet.userData.openings.a_start.position[0] - 1.0) < 1e-4 &&
+        Math.abs(p8AnchorsNet.userData.openings.a_end.position[0] - 5.0) < 1e-4 &&
+        Math.abs(p8AnchorsNet.userData.openings.fc_win.width - 3.6) < 1e-4 &&
+        Boolean(p8AnchorsNet.userData.openings.dup && p8AnchorsNet.userData.openings.dup_1) &&
+        Math.abs(p8AnchorsNet.userData.openings.leg_clamped.height - 2.76) < 1e-4 &&
+        p8AnchorsNet.userData.openings.fc_arch.shape === 'arch' &&
+        p8EmptyOpen.getAttribute('position').count === 0 &&
+        p8EmptyOpen.userData.openings.void?.width === 3 &&
+        p8EmptyOpen.userData.frames.void_center?.position[1] === 1.3,
+      'P8a start/end anchors, fill-clear inset, duplicate-id disambiguation, legacy 40mm clamp, shape:arch, and empty wall metadata work cleanly',
+    );
+
+    // Clear-start edge-flush window (C-shape) + returnSplit meeting a hub portal (watertight!)
+    const p8CWinNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.24,
+      walls: [
+        {
+          id: 'legA',
+          start: [0, 0],
+          end: [4, 0],
+          frontMaterial: 'stucco',
+          backMaterial: 'drywall',
+          returnSplit: 0.5,
+          openings: [{id: 'c_win', anchor: 'clear-start', x: 0, y: 0.9, width: 1.4, height: 1.2}],
+        },
+        {
+          id: 'legB',
+          start: [0, 0],
+          end: [0, 3],
+          frontMaterial: 'stucco',
+          backMaterial: 'drywall',
+          returnSplit: 0.5,
+          openings: [{id: 'b_open', anchor: 'fill-clear', y: 0, height: 2.8}],
+        },
+      ],
+    });
+    auditGeometry(p8CWinNet, 'P8a edge-flush C-window + full-open portal with returnSplit:0.5', {
+      expectWatertight: true,
+    });
+
+    // 2. Circular openings with smooth inward radial normals on BOTH WallGeometry & WallNetworkGeometry.
+    const checkCircleBarrel = (
+      g: Json,
+      cx: number,
+      cy: number,
+      cz: number,
+      r: number,
+      axX: number,
+      axZ: number, // unit tangent along wall
+    ) => {
+      const p = g.getAttribute('position').array as Float32Array;
+      const n = g.getAttribute('normal').array as Float32Array;
+      let barrelVerts = 0;
+      let minDot = 1;
+      for (let i = 0; i < p.length; i += 3) {
+        const dx = p[i] - cx;
+        const dy = p[i + 1] - cy;
+        const dz = p[i + 2] - cz;
+        const u = dx * axX + dz * axZ;
+        const dist = Math.hypot(u, dy);
+        // Planar wall caps have |n · wallNormal| ≈ 1; barrel vertices have n in (wallTangent, Y) plane.
+        const nPlane = Math.hypot(n[i] * axX + n[i + 2] * axZ, n[i + 1]);
+        if (Math.abs(dist - r) < 1e-3 && nPlane > 0.9) {
+          const rx = -(u * axX) / dist;
+          const ry = -dy / dist;
+          const rz = -(u * axZ) / dist;
+          const d = n[i] * rx + n[i + 1] * ry + n[i + 2] * rz;
+          if (d < minDot) minDot = d;
+          barrelVerts++;
+        }
+      }
+      const centerFaceHits = triCentroidsIn(g, (tx, ty, tz) => {
+        const u = (tx - cx) * axX + (tz - cz) * axZ;
+        return Math.hypot(u, ty - cy) < r * 0.7;
+      });
+      return {barrelVerts, minDot, centerFaceHits};
+    };
+    const p8CircWall = new Arch.WallGeometry({
+      length: 4,
+      height: 3,
+      thickness: 0.24,
+      openings: [{id: 'oc_w', shape: 'circle', x: 0.3, y: 1.0, radius: 0.55}],
+    });
+    auditGeometry(p8CircWall, 'P8a WallGeometry circular opening (64 segs)', {expectWatertight: true});
+    const cwCheck = checkCircleBarrel(p8CircWall, 0.3, 1.55, 0, 0.55, 1, 0);
+
+    const p8CircNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {
+          id: 'oc_wall',
+          start: [0, 0],
+          end: [0, 4],
+          height: 3,
+          thickness: 0.3,
+          frontMaterial: 'stucco',
+          backMaterial: 'drywall',
+          returnSplit: 0.5,
+          openings: [{id: 'oc_n', shape: 'circle', x: 0, y: 0.9, radius: 0.6}],
+        },
+        // Also verify width/height fallback (radius omitted, height given -> cy = sill + h/2)
+        {
+          id: 'oc_wall2',
+          start: [0, 4],
+          end: [4, 4],
+          height: 3,
+          thickness: 0.2,
+          openings: [{id: 'oc_wh', shape: 'circle', x: 0, y: 0.8, width: 0.8, height: 1.2, segments: 32}],
+        },
+      ],
+    });
+    auditGeometry(p8CircNet, 'P8a WallNetworkGeometry circular openings + returnSplit', {expectWatertight: true});
+    const cnCheck = checkCircleBarrel(p8CircNet, 0, 1.5, 2, 0.6, 0, 1);
+    assert(
+      cwCheck.barrelVerts >= 64 * 4 &&
+        cwCheck.minDot > 0.999 &&
+        cwCheck.centerFaceHits === 0 &&
+        cnCheck.barrelVerts >= 64 * 8 &&
+        cnCheck.minDot > 0.999 &&
+        cnCheck.centerFaceHits === 0 &&
+        p8CircWall.userData.openings.oc_w?.radius === 0.55 &&
+        p8CircWall.userData.frames.opening_0_center &&
+        p8CircWall.userData.frames.oc_w_center &&
+        p8CircNet.userData.openings.oc_n?.shape === 'circle' &&
+        p8CircNet.userData.openings.oc_n?.radius === 0.6 &&
+        Math.abs(p8CircNet.userData.openings.oc_wh.center[1] - 1.4) < 1e-4 &&
+        Math.abs(p8CircNet.userData.openings.oc_wh.radius - 0.4) < 1e-4 &&
+        diagCodes(p8CircWall).length === 0 &&
+        diagCodes(p8CircNet).length === 0,
+      `P8a circular openings emit smooth inward radial normals on WallGeometry (dot=${cwCheck.minDot.toFixed(4)}) and WallNetworkGeometry (dot=${cnCheck.minDot.toFixed(4)})`,
+    );
+
+    // 3. Face alignment (left / right) on mixed-thickness L-corner + T-junction face snapping.
+    const p8AlignT = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      walls: [
+        // CW outer boundary [0,0]->[5,0]->[5,4] with align:'left' keeps outer faces strictly on z=0 and x=5.
+        {id: 'ext_n', start: [0, 0], end: [5, 0], thickness: 0.3, align: 'left'},
+        {id: 'ext_e', start: [5, 0], end: [5, 4], thickness: 0.2, align: 'left'},
+        // Interior partition stops at ext_n's inner face (z=0.30, NOT centerline z=0.15!) -> must face-snap!
+        {id: 'part_t', start: [2.5, 0.3], end: [2.5, 3.5], thickness: 0.12},
+        // Non-snapping wall stopping 0.4m away from ext_n's inner face -> must NOT snap!
+        {id: 'island', start: [1.0, 0.7], end: [1.0, 2.5], thickness: 0.12},
+      ],
+    });
+    auditGeometry(p8AlignT, 'P8a mixed-thickness align:left L-corner + T-junction face snap', {
+      expectWatertight: true,
+    });
+    const alignRightSolo = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [4, 0], thickness: 0.24, align: 'right'}],
+    });
+    const atBB = p8AlignT.boundingBox;
+    const arBB = alignRightSolo.boundingBox;
+    assert(
+      Math.abs(atBB.min.z - 0) < 1e-4 &&
+        Math.abs(atBB.max.x - 5) < 1e-4 &&
+        Math.abs(arBB.max.z - 0) < 1e-4 &&
+        Math.abs(arBB.min.z - -0.24) < 1e-4 &&
+        p8AlignT.parameters.junctionCount === 2 && // L-corner at (4.9, 0.15) + snapped T-junction at (2.5, 0.15)
+        p8AlignT.parameters.wallCount === 5 && // ext_n split into 2 + ext_e + part_t + island
+        diagCodes(p8AlignT).length === 0,
+      `P8a align:left/right align outer faces exactly and T-junction face snap bridges inner face to centerline (junctions=${p8AlignT.parameters.junctionCount}, walls=${p8AlignT.parameters.wallCount})`,
+    );
+
+    // 4. Per-segment / per-side named materials, returnMaterial, returnSplit, legacy 3-slot preservation, and buildWallNetwork map.
+    const matStucco = new MeshStandardMaterial({color: 0xd6cfc4, roughness: 0.85});
+    const matDrywall = new MeshStandardMaterial({color: 0xf5f5f4, roughness: 0.75});
+    const matTile = new MeshStandardMaterial({color: 0x94b8c8, roughness: 0.25});
+    const matWood = new MeshStandardMaterial({color: 0x8c5a32, roughness: 0.55});
+    const matPlaster = new MeshStandardMaterial({color: 0xe8e2d8, roughness: 0.7});
+    const matTrim = new MeshStandardMaterial({color: 0x44403c, roughness: 0.5});
+
+    const p8MatGroup = Arch.buildWallNetwork(
+      {
+        defaultHeight: 2.8,
+        defaultThickness: 0.24,
+        levelY: 0.5,
+        walls: [
+          {
+            id: 'w_split',
+            start: [0, 0],
+            end: [4, 0],
+            frontMaterial: 'stucco',
+            backMaterial: 'drywall',
+            returnSplit: 0.5,
+            openings: [{id: 'win_split', x: 0, y: 0.9, width: 1.2, height: 1.2}],
+          },
+          {
+            id: 'w_ret',
+            start: [4, 0],
+            end: [4, 4],
+            frontMaterial: 'tile',
+            backMaterial: 'drywall',
+            returnMaterial: 'wood',
+            openings: [{id: 'door_ret', x: 0, y: 0, width: 0.9, height: 2.1}],
+          },
+          {
+            id: 'w_key',
+            start: [4, 4],
+            end: [0, 4],
+            materialKey: 'plaster',
+          },
+        ],
+      },
+      {stucco: matStucco, drywall: matDrywall, tile: matTile, wood: matWood, plaster: matPlaster, trim: matTrim},
+    );
+    const p8MatMesh = p8MatGroup.children[0];
+    const p8MatGeo = p8MatMesh.geometry;
+    auditGeometry(p8MatGeo, 'P8a multi-material wall network with returnSplit & returnMaterial', {
+      expectWatertight: true,
+    });
+    const slots: string[] = p8MatGeo.userData.materialSlots;
+    const stuccoIdx = slots.indexOf('stucco');
+    const drywallIdx = slots.indexOf('drywall');
+    const woodIdx = slots.indexOf('wood');
+    const splitRetFront = triCentroidsIn(
+      p8MatGeo,
+      (cx, cy, cz, mi) => cx > 1.39 && cx < 2.61 && Math.abs(cy - 1.4) < 1e-3 && cz > 0.01 && cz < 0.11 && mi === stuccoIdx,
+    );
+    const splitRetBack = triCentroidsIn(
+      p8MatGeo,
+      (cx, cy, cz, mi) => cx > 1.39 && cx < 2.61 && Math.abs(cy - 1.4) < 1e-3 && cz < -0.01 && cz > -0.11 && mi === drywallIdx,
+    );
+    const woodRetTris = triCentroidsIn(
+      p8MatGeo,
+      (cx, cy, cz, mi) => Math.abs(cx - 4) < 0.12 && cz > 1.54 && cz < 2.46 && cy > 0.5 && cy < 2.61 && mi === woodIdx,
+    );
+    // Legacy mode (no named keys, no returnSplit) keeps 3-slot layout with no materialSlots.
+    const p8LegacyGeo = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [4, 0], openings: [{x: 0, y: 0, width: 0.9, height: 2.1}]}],
+    });
+    const p8LegacySplit = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [4, 0], returnSplit: 0.5, openings: [{x: 0, y: 0.9, width: 1.0, height: 1.0}]}],
+    });
+    const p8SingleMatGrp = Arch.buildWallNetwork({walls: [{start: [0, 0], end: [3, 0]}]}, matStucco);
+    const hubDrywallCorner = triCentroidsIn(
+      p8MatGeo,
+      (cx, _cy, cz, mi) => cx > 3.88 && cx < 4.13 && cz < -0.119 && mi === drywallIdx,
+    );
+    const p8MatScene = new Scene();
+    p8MatScene.add(p8MatGroup);
+    const p8MatParsed = parseGLB(sceneToGLB(p8MatScene));
+    const p8MatPrims = (p8MatParsed.gltf.meshes as Json[])?.[0]?.primitives?.length ?? 0;
+    assert(
+      Array.isArray(slots) &&
+        slots.join(',') === 'stucco,drywall,tile,wood,plaster,trim' &&
+        p8MatGroup.userData.materialSlots === slots &&
+        Array.isArray(p8MatMesh.material) &&
+        p8MatMesh.material[stuccoIdx] === matStucco &&
+        p8MatMesh.material[woodIdx] === matWood &&
+        p8MatMesh.material[slots.indexOf('plaster')] === matPlaster &&
+        splitRetFront > 0 &&
+        splitRetBack > 0 &&
+        woodRetTris > 0 &&
+        hubDrywallCorner > 0 &&
+        p8MatPrims === 6 &&
+        p8LegacyGeo.userData.materialSlots === undefined &&
+        p8LegacyGeo.groups.every((g: Json) => g.materialIndex <= 2) &&
+        p8LegacySplit.userData.materialSlots?.join(',') === 'front,back,trim' &&
+        p8SingleMatGrp.children[0].material === matStucco &&
+        diagCodes(p8MatGeo).length === 0,
+      `P8a named material slots (${slots.join(',')}), hub face continuity, returnSplit, returnMaterial, GLB (${p8MatPrims} prims), and legacy modes work verbatim`,
+    );
+
+    // 5. Canonical opening frames + resolved metadata match createDoorGroup & createWindowGroup with 0mm protrusion on angled/NS/EW walls!
+    const p8DiagNet = Arch.buildWallNetwork(
+      {
+        defaultHeight: 2.8,
+        levelY: 0.25,
+        walls: [
+          {
+            id: 'diag',
+            start: [0, 0],
+            end: [3, 4], // len=5, dir=(0.6, 0.8), frontNormal=(-0.8, 0, 0.6)
+            thickness: 0.22,
+            openings: [
+              {id: 'entry', x: -1.0, y: 0, width: 0.9, height: 2.1},
+              {x: 1.0, y: 0.9, width: 1.1, height: 1.2}, // default key: diag_opening_1
+            ],
+          },
+        ],
+      },
+      matDrywall,
+    );
+    const entryMeta = p8DiagNet.userData.openings.entry;
+    const entrySillF = p8DiagNet.userData.frames.entry_sill;
+    const entryCtrF = p8DiagNet.userData.frames.entry_center;
+    const defMeta = p8DiagNet.userData.openings.diag_opening_1;
+    const fittedDoor = Arch.createDoorGroup(
+      {
+        name: 'FittedDiagDoor',
+        width: entryMeta.width,
+        height: entryMeta.height,
+        frameDepth: entryMeta.thickness,
+        trimless: true,
+        handle: 'none',
+      },
+      {frame: matWood, leaf: matDrywall},
+    );
+    fittedDoor.position.set(entryMeta.position[0], entryMeta.position[1], entryMeta.position[2]);
+    fittedDoor.rotation.y = entryMeta.rotationY;
+    const doorFrameMesh = fittedDoor.children.find((c: Json) => c.name === 'FittedDiagDoor_frame');
+    const dfPos = doorFrameMesh.geometry.getAttribute('position').array as Float32Array;
+    const cR = Math.cos(entryMeta.rotationY);
+    const sR = Math.sin(entryMeta.rotationY);
+    let maxNormalDist = 0;
+    for (let i = 0; i < dfPos.length; i += 3) {
+      const lx = dfPos[i];
+      const lz = dfPos[i + 2];
+      const wx = entryMeta.position[0] + lx * cR + lz * sR;
+      const wz = entryMeta.position[2] - lx * sR + lz * cR;
+      const nd = Math.abs(
+        (wx - entryMeta.center[0]) * entryMeta.frontNormal[0] +
+          (wz - entryMeta.center[2]) * entryMeta.frontNormal[2],
+      );
+      if (nd > maxNormalDist) maxNormalDist = nd;
+    }
+    const p8BadOpts = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [3, 0], align: 'outside' as Json, openings: [{anchor: 'middle' as Json, shape: 'hex' as Json}]}],
+    });
+    const badP8Diags = diagCodes(p8BadOpts);
+    assert(
+      Math.abs(entryMeta.frontNormal[0] - -0.8) < 1e-4 &&
+        Math.abs(entryMeta.frontNormal[2] - 0.6) < 1e-4 &&
+        Math.abs(entryMeta.position[0] - 0.9) < 1e-4 &&
+        Math.abs(entryMeta.position[1] - 0.25) < 1e-4 &&
+        Math.abs(entryMeta.position[2] - 1.2) < 1e-4 &&
+        Math.abs(entryMeta.center[1] - 1.3) < 1e-4 &&
+        Math.abs(entryMeta.sill - 0) < 1e-4 &&
+        entrySillF.up[1] === 1 &&
+        Math.abs(entryCtrF.position[1] - 1.3) < 1e-4 &&
+        defMeta?.wallId === 'diag' &&
+        Math.abs(maxNormalDist - entryMeta.thickness * 0.5) < 1e-4 &&
+        badP8Diags.includes('TL211:WallSegment.align') &&
+        badP8Diags.includes('TL211:WallOpening.anchor') &&
+        badP8Diags.includes('TL211:WallOpening.shape'),
+      `P8a canonical frames & openings align createDoorGroup on angled wall with 0mm protrusion (maxDist=${maxNormalDist.toFixed(4)} vs hT=${(entryMeta.thickness * 0.5).toFixed(4)}) and validate enums`,
+    );
+
+    // Also check asymmetric returnSplit (0.25 from front => split plane at z = +0.06 on t=0.24),
+    // WallGeometry flush edges + cutaway circle, and createWindowGroup aligned to userData.openings.
+    const p8AsymGeo = new Arch.WallNetworkGeometry({
+      walls: [
+        {
+          id: 'asym',
+          start: [0, 0],
+          end: [4, 0],
+          thickness: 0.24,
+          frontMaterial: 'stucco',
+          backMaterial: 'drywall',
+          returnSplit: 0.25,
+          openings: [{id: 'aw', x: 0, y: 0.9, width: 1.0, height: 1.0}],
+        },
+      ],
+    });
+    auditGeometry(p8AsymGeo, 'P8a asymmetric returnSplit:0.25', {expectWatertight: true});
+    const asymMidBack = triCentroidsIn(
+      p8AsymGeo,
+      (cx, cy, cz, mi) => cx > 1.5 && cx < 2.5 && Math.abs(cy - 0.9) < 1e-3 && cz < 0.06 && mi === 1,
+    );
+    const asymFront = triCentroidsIn(
+      p8AsymGeo,
+      (cx, cy, cz, mi) => cx > 1.5 && cx < 2.5 && Math.abs(cy - 0.9) < 1e-3 && cz > 0.06 && mi === 0,
+    );
+    const p8CutCirc = new Arch.WallGeometry({
+      length: 4,
+      height: 2.8,
+      thickness: 0.2,
+      cutaway: 'front',
+      curbHeight: 0.5,
+      openings: [{id: 'low_c', shape: 'circle', x: 0, y: 0.1, radius: 0.6, allowFlushEdges: true}],
+    });
+    const p8Win = Arch.createWindowGroup(
+      {name: 'FittedDiagWin', style: 'fixed', width: defMeta.width, height: defMeta.height, frameDepth: defMeta.thickness, sill: false},
+      {frame: matWood},
+    );
+    p8Win.position.set(defMeta.position[0], defMeta.position[1], defMeta.position[2]);
+    p8Win.rotation.y = defMeta.rotationY;
+    const wfPos = p8Win.children.find((c: Json) => c.name === 'FittedDiagWin_frame').geometry.getAttribute('position').array as Float32Array;
+    let maxWinND = 0;
+    for (let i = 0; i < wfPos.length; i += 3) {
+      const wx = defMeta.position[0] + wfPos[i] * cR + wfPos[i + 2] * sR;
+      const wz = defMeta.position[2] - wfPos[i] * sR + wfPos[i + 2] * cR;
+      const nd = Math.abs((wx - defMeta.center[0]) * defMeta.frontNormal[0] + (wz - defMeta.center[2]) * defMeta.frontNormal[2]);
+      if (nd > maxWinND) maxWinND = nd;
+    }
+    // Check aligned outer-face inward T-junction (partition starts on aligned wall's outer line z=0 going inward -> trims cleanly, no stub warning).
+    const p8BuriedT = new Arch.WallNetworkGeometry({
+      walls: [
+        {id: 'ext', start: [0, 0], end: [6, 0], thickness: 0.24, align: 'left'},
+        {id: 'inw', start: [3, 0], end: [3, 3], thickness: 0.12},
+      ],
+    });
+    auditGeometry(p8BuriedT, 'P8a aligned outer-face inward T-junction trim', {expectWatertight: true});
+    assert(
+      asymMidBack > 0 &&
+        asymFront > 0 &&
+        p8CutCirc.getAttribute('position').count > 20 &&
+        Math.abs(maxWinND - defMeta.thickness * 0.5) < 1e-4 &&
+        p8BuriedT.parameters.junctionCount === 1 &&
+        p8BuriedT.parameters.wallCount === 3 &&
+        !p8BuriedT.userData.warnings,
+      'P8a asymmetric returnSplit:0.25, WallGeometry cutaway circle, createWindowGroup 0mm fit, and aligned inward T-junction work cleanly',
+    );
+
+    // P8a audit regression tests (P1-1..P1-8, P2-1..P2-4):
+    // P1-1: Interior arch flush-adjacent to rect, full-height opening, and another arch -> strictly watertight!
+    const p8AdjArchNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'adj_int',
+          start: [0, 0],
+          end: [7, 0],
+          openings: [
+            {id: 'arch_l', anchor: 'start', x: 0.8, y: 0.8, width: 1.0, height: 1.3, shape: 'arch', allowFlushEdges: true},
+            {id: 'rect_m', anchor: 'start', x: 1.8, y: 0.8, width: 1.0, height: 1.5, allowFlushEdges: true},
+            {id: 'arch_r', anchor: 'start', x: 2.8, y: 0.8, width: 1.0, height: 1.3, shape: 'arch', allowFlushEdges: true},
+            {id: 'arch_r2', anchor: 'start', x: 3.8, y: 0.8, width: 1.0, height: 1.3, shape: 'arch', allowFlushEdges: true},
+            {id: 'full_r', anchor: 'start', x: 4.8, y: 0, width: 1.0, height: 2.8, allowFlushEdges: true},
+          ],
+        },
+        {
+          id: 'arch_over_rect',
+          start: [0, 3],
+          end: [4, 3],
+          openings: [
+            {id: 'low_r', anchor: 'start', x: 1.0, y: 0.4, width: 1.2, height: 0.6, allowFlushEdges: true},
+            {id: 'hi_a', anchor: 'start', x: 1.0, y: 1.0, width: 1.2, height: 1.3, shape: 'arch', allowFlushEdges: true},
+          ],
+        },
+      ],
+    });
+    auditGeometry(p8AdjArchNet, 'P8a P1-1 interior arches flush-adjacent to rects/arches/full-height', {
+      expectWatertight: true,
+    });
+    assert(
+      Object.keys(p8AdjArchNet.userData.openings).length === 7,
+      `P8a P1-1 retains all 7 flush-adjacent interior arch/rect openings cleanly`,
+    );
+
+    // P1-2 & P2-4: Circle tangency, arch apex tangency, invalid radius<=0, and out-of-bounds circle rejected with warnings & watertight mesh.
+    const p8TangNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'tang_w',
+          start: [0, 0],
+          end: [6, 0],
+          openings: [
+            {id: 'fh', anchor: 'start', x: 0.5, y: 0, width: 1.0, height: 2.8, allowFlushEdges: true},
+            // Tangent circle right at x=1.5 -> must skip with warning (no non-manifold tangency!)
+            {id: 'tan_c', anchor: 'start', x: 1.5, y: 1.0, radius: 0.4, shape: 'circle', allowFlushEdges: true},
+            // Spaced circle with clearance -> kept!
+            {id: 'ok_c', anchor: 'start', x: 1.6, y: 1.0, radius: 0.4, shape: 'circle', allowFlushEdges: true},
+            // Arch + rect kissing apex at y=2.0 -> rect skipped with warning!
+            {id: 'base_a', anchor: 'start', x: 3.0, y: 0.6, width: 1.0, height: 1.4, shape: 'arch', allowFlushEdges: true},
+            {id: 'kiss_r', anchor: 'start', x: 3.0, y: 2.0, width: 1.0, height: 0.7, allowFlushEdges: true},
+            // Invalid radius<=0 and out-of-bounds circle -> skipped with warning!
+            {id: 'bad_r', shape: 'circle', x: 0, y: 1.0, radius: 0, allowFlushEdges: true},
+            {id: 'oob_c', shape: 'circle', x: 20, y: 1.0, radius: 0.3, allowFlushEdges: true},
+          ],
+        },
+      ],
+    });
+    auditGeometry(p8TangNet, 'P8a P1-2 circle/arch tangency & invalid circle guards', {expectWatertight: true});
+    assert(
+      !p8TangNet.userData.openings.tan_c &&
+        Boolean(p8TangNet.userData.openings.ok_c) &&
+        Boolean(p8TangNet.userData.openings.base_a) &&
+        !p8TangNet.userData.openings.kiss_r &&
+        !p8TangNet.userData.openings.bad_r &&
+        !p8TangNet.userData.openings.oob_c &&
+        (p8TangNet.userData.warnings?.length ?? 0) >= 4,
+      `P8a P1-2/P2-4 reject tangent circle, arch-apex-kissing rect, radius<=0, and OOB circle with warnings (${p8TangNet.userData.warnings?.length ?? 0})`,
+    );
+
+    // P1-3: Split-wall fill-clear emits on EVERY bay; clear-start/end target emitted sub-segs & route x past first bay; circle ow clamped.
+    const p8SplitNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'ribbon_all',
+          start: [0, 0],
+          end: [6, 0],
+          openings: [{id: 'bay', anchor: 'fill-clear', y: 1.0, height: 1.8}],
+        },
+        {id: 'mid_t', start: [3, 0], end: [3, 2], thickness: 0.2},
+        // Duplicate first half [0,4]->[3,4] so split wall's k=0 is skipped; plus clear-start x reaching second bay!
+        {id: 'pre_dup', start: [0, 4], end: [2, 4], thickness: 0.2},
+        {
+          id: 'span_cs',
+          start: [0, 4],
+          end: [8, 4],
+          openings: [
+            {id: 'cs_emit', anchor: 'clear-start', x: 0.3, y: 0, width: 0.9, height: 2.1},
+            {id: 'cs_far', anchor: 'clear-start', x: 3.6, y: 0, width: 0.9, height: 2.1},
+            {id: 'ce_far', anchor: 'clear-end', x: 3.6, y: 1.0, width: 0.8, height: 1.0},
+          ],
+        },
+        {id: 't_at_5', start: [5, 4], end: [5, 6], thickness: 0.2},
+        // Circle with huge width & small height on split wall uses min(width,height) for routing!
+        {
+          id: 'circ_split',
+          start: [0, 8],
+          end: [6, 8],
+          openings: [{id: 'cs_circ', shape: 'circle', anchor: 'start', x: 2.0, y: 1.0, width: 4.0, height: 0.8}],
+        },
+        {id: 't_at_3c', start: [3, 8], end: [3, 10], thickness: 0.2},
+      ],
+    });
+    auditGeometry(p8SplitNet, 'P8a P1-3 split-wall fill-clear/clear-start/clear-end/circle routing', {
+      expectWatertight: true,
+    });
+    assert(
+      Boolean(p8SplitNet.userData.openings.bay && p8SplitNet.userData.openings.bay_1) &&
+        Math.abs(p8SplitNet.userData.openings.bay.width - 2.9) < 1e-4 &&
+        Math.abs(p8SplitNet.userData.openings.bay_1.width - 2.9) < 1e-4 &&
+        Boolean(p8SplitNet.userData.openings.cs_emit) &&
+        p8SplitNet.userData.openings.cs_emit.position[0] > 2.0 &&
+        Boolean(p8SplitNet.userData.openings.cs_far) &&
+        p8SplitNet.userData.openings.cs_far.position[0] > 5.0 &&
+        Boolean(p8SplitNet.userData.openings.ce_far) &&
+        p8SplitNet.userData.openings.ce_far.position[0] < 5.0 &&
+        Math.abs((p8SplitNet.userData.openings.cs_circ?.position[0] ?? 0) - 2.4) < 1e-4,
+      'P8a P1-3 emits fill-clear across all split bays, routes clear-start/end across emitted sub-segs, and computes circle width accurately',
+    );
+
+    // P1-4: 45-degree wall starting on aligned outer face trims cleanly with zero protruding exterior stub; short wall guarded.
+    const p8ObliqueNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      walls: [
+        {id: 'ext', start: [0, 0], end: [6, 0], thickness: 0.24, align: 'left'},
+        {id: 'diag45', start: [2, 0], end: [5, 3], thickness: 0.14},
+      ],
+    });
+    auditGeometry(p8ObliqueNet, 'P8a P1-4 45-deg oblique wall inward trim on aligned outer face', {
+      expectWatertight: true,
+    });
+    assert(
+      Math.abs(p8ObliqueNet.boundingBox.min.z - 0) < 1e-4 &&
+        p8ObliqueNet.parameters.junctionCount === 1 &&
+        p8ObliqueNet.parameters.wallCount === 3,
+      `P8a P1-4 trims 45-deg oblique inward T-junction with zero exterior protrusion (minZ=${p8ObliqueNet.boundingBox.min.z.toFixed(5)})`,
+    );
+
+    // P1-5: Authored start/end/center coordinates remain anchored to raw endpoints after align & T-face snapping.
+    const p8RawAnchorNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      walls: [
+        {
+          id: 'ext_n',
+          start: [0, 0],
+          end: [5, 0],
+          thickness: 0.3,
+          align: 'left',
+          openings: [
+            {id: 'raw_ctr', x: -1.1, y: 1.0, radius: 0.45, shape: 'circle'},
+            {id: 'raw_end', anchor: 'end', x: 0.5, y: 0.9, width: 1.0, height: 1.2},
+          ],
+        },
+        {id: 'ext_e', start: [5, 0], end: [5, 4], thickness: 0.2, align: 'left'},
+        {
+          id: 'part_t',
+          start: [2.5, 0.3],
+          end: [2.5, 3.6],
+          thickness: 0.12,
+          openings: [
+            {id: 'raw_start', anchor: 'start', x: 0.5, y: 0, width: 0.9, height: 2.1},
+          ],
+        },
+      ],
+    });
+    auditGeometry(p8RawAnchorNet, 'P8a P1-5 raw-endpoint anchoring across align & face snap', {expectWatertight: true});
+    assert(
+      Math.abs(p8RawAnchorNet.userData.openings.raw_ctr.position[0] - 1.4) < 1e-4 &&
+        Math.abs(p8RawAnchorNet.userData.openings.raw_end.position[0] - 4.0) < 1e-4 &&
+        Math.abs(p8RawAnchorNet.userData.openings.raw_start.position[2] - 1.25) < 1e-4,
+      'P8a P1-5 preserves authored raw start/end/center coordinates after align corner trim and T-face snapping',
+    );
+
+    // P1-6: WallGeometry cutaway circle with segments % 4 === 3 (e.g. 11 and 15) produces intact arched clip!
+    const p8Cut11 = new Arch.WallGeometry({
+      length: 4,
+      height: 2.8,
+      thickness: 0.2,
+      cutaway: 'front',
+      curbHeight: 0.15,
+      openings: [{id: 'c11', shape: 'circle', x: 0, y: 0.05, radius: 0.6, segments: 11, allowFlushEdges: true}],
+    });
+    const p8CutPlain = new Arch.WallGeometry({length: 4, height: 2.8, thickness: 0.2, cutaway: 'front', curbHeight: 0.15});
+    assert(
+      p8Cut11.getAttribute('position').count > p8CutPlain.getAttribute('position').count + 6,
+      `P8a P1-6 cutaway circle with segments=11 (%4===3) clips arc cleanly (verts=${p8Cut11.getAttribute('position').count} > ${p8CutPlain.getAttribute('position').count})`,
+    );
+
+    // P1-7: buildWallNetwork material classification (PBR params obj, Color, short array padding) & P2-1 returnSplit precedence over returnMaterial.
+    const p8PbrGrp = Arch.buildWallNetwork(
+      {walls: [{start: [0, 0], end: [3, 0], frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'unused_wood', returnSplit: 0.5, openings: [{x: 0, y: 0.9, width: 1.0, height: 1.0}]}]},
+      {color: 0xff0000, roughness: 0.2},
+    );
+    const p8ColorLike = {getHex: () => 0x336699};
+    const p8ColGrp = Arch.buildWallNetwork({walls: [{start: [0, 0], end: [3, 0]}]}, p8ColorLike);
+    const p8ShortArrGrp = Arch.buildWallNetwork(
+      {walls: [{start: [0, 0], end: [3, 0], frontMaterial: 'a', backMaterial: 'b', returnMaterial: 'c', openings: [{x: 0, y: 0.9, width: 1, height: 1}]}]},
+      [matStucco, matDrywall],
+    );
+    const p8TinySplit = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [3, 0], thickness: 0.02, frontMaterial: 'a', backMaterial: 'b', returnSplit: 0.0005, openings: [{x: 0, y: 0.9, width: 1, height: 1}]}],
+    });
+    auditGeometry(p8TinySplit, 'P8a P2-2 ultra-thin returnSplit below 2e-5m guard', {expectWatertight: true});
+    // P1-8: WallGeometry opening id='opening_1' at index 0 must not be clobbered by anonymous opening at index 1.
+    const p8IdCollision = new Arch.WallGeometry({
+      length: 5,
+      height: 2.8,
+      openings: [
+        {id: 'opening_1', x: -1.2, y: 0, width: 0.9, height: 2.1},
+        {x: 1.2, y: 0.9, width: 0.9, height: 1.0},
+      ],
+    });
+    assert(
+      !Array.isArray(p8PbrGrp.children[0].material) &&
+        p8PbrGrp.children[0].material.color?.getHex?.() === 0xff0000 &&
+        Math.abs(p8PbrGrp.children[0].material.roughness - 0.2) < 1e-6 &&
+        !Array.isArray(p8ColGrp.children[0].material) &&
+        p8ColGrp.children[0].material.color?.getHex?.() === 0x336699 &&
+        Array.isArray(p8ShortArrGrp.children[0].material) &&
+        p8ShortArrGrp.children[0].material.length === 4 &&
+        p8ShortArrGrp.children[0].material[2] === matStucco &&
+        p8ShortArrGrp.children[0].material[3] === matStucco &&
+        p8PbrGrp.userData.materialSlots?.join(',') === 'stucco,drywall,trim' &&
+        Math.abs(p8IdCollision.userData.frames.opening_1_sill.position[0] - -1.2) < 1e-4 &&
+        Math.abs(p8IdCollision.userData.frames.opening_1_1_sill.position[0] - 1.2) < 1e-4,
+      'P8a P1-7/P1-8/P2-1/P2-2 handle PBR param obj, Color, short array padding, returnSplit slot precedence, and frame key collision cleanly',
+    );
   }
 }
 

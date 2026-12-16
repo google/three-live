@@ -265,4 +265,120 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     let postCount = (try posAcc("P7a_CornerPost")["count"] as? NSNumber)?.intValue ?? 0
     XCTAssertGreaterThan(postCount, buttCount, "cornerPostWidth must add corner post geometry")
   }
+
+  func testP8aWallNetworkCoreUsabilityParity() async throws {
+    let script = """
+      const stucco = new THREE.MeshStandardMaterial({ color: 0xd6cfc4, roughness: 0.85 });
+      const drywall = new THREE.MeshStandardMaterial({ color: 0xf5f5f4, roughness: 0.75 });
+      const tile = new THREE.MeshStandardMaterial({ color: 0x94b8c8, roughness: 0.25 });
+      const wood = new THREE.MeshStandardMaterial({ color: 0x8c5a32, roughness: 0.55 });
+      const trim = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.5 });
+      const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+
+      const net = THREE.Architecture.buildWallNetwork(
+        {
+          defaultHeight: 2.8,
+          walls: [
+            {
+              id: 'ext_n', start: [0, 0], end: [5, 0], thickness: 0.3, align: 'left',
+              frontMaterial: 'drywall', backMaterial: 'stucco', returnSplit: 0.5,
+              openings: [{ id: 'oculus', shape: 'circle', x: -1.1, y: 1.0, radius: 0.5 }],
+            },
+            {
+              id: 'ext_e', start: [5, 0], end: [5, 4], thickness: 0.2, align: 'left',
+              frontMaterial: 'tile', backMaterial: 'stucco', returnMaterial: 'wood',
+              openings: [{ id: 'ribbon', anchor: 'fill-clear', y: 1.0, height: 1.8 }],
+            },
+            {
+              id: 'part_t', start: [2.5, 0.3], end: [2.5, 3.6], thickness: 0.12,
+              materialKey: 'drywall',
+              openings: [{ id: 'entry', anchor: 'clear-start', x: 0.4, y: 0, width: 0.9, height: 2.2 }],
+            },
+          ],
+        },
+        { stucco, drywall, tile, wood, trim }
+      );
+      net.name = 'P8a_WallNetGroup';
+      net.children[0].name = 'P8a_WallNet';
+      scene.add(net);
+
+      const entry = net.userData.openings.entry;
+      const entryFrame = net.userData.frames.entry_sill;
+      const door = THREE.Architecture.createDoorGroup(
+        { name: 'P8a_EntryDoor', width: entry.width, height: entry.height, frameDepth: entry.thickness, trimless: true },
+        { frame: wood, leaf: drywall }
+      );
+      door.position.set(entryFrame.position[0], entryFrame.position[1], entryFrame.position[2]);
+      door.rotation.y = entry.rotationY;
+      scene.add(door);
+
+      const oculus = net.userData.openings.oculus;
+      const ocWin = THREE.Architecture.createWindowGroup(
+        { name: 'P8a_OculusWin', style: 'round', width: oculus.width, height: oculus.height, frameDepth: oculus.thickness },
+        { frame: trim, glass }
+      );
+      ocWin.position.set(oculus.position[0], oculus.position[1], oculus.position[2]);
+      ocWin.rotation.y = oculus.rotationY;
+      scene.add(ocWin);
+
+      const ribbon = net.userData.openings.ribbon;
+      const ribWin = THREE.Architecture.createWindowGroup(
+        { name: 'P8a_RibbonWin', style: 'fixed', width: ribbon.width, height: ribbon.height, frameDepth: ribbon.thickness, sill: false },
+        { frame: trim, glass }
+      );
+      ribWin.position.set(ribbon.position[0], ribbon.position[1], ribbon.position[2]);
+      ribWin.rotation.y = ribbon.rotationY;
+      scene.add(ribWin);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+
+    let doorIdx = try XCTUnwrap(session.nodeIndex(named: "P8a_EntryDoor"))
+    let doorPos = try XCTUnwrap(session.nodeTransform(at: doorIdx)).translation
+    XCTAssertEqual(Double(doorPos.x), 2.5, accuracy: 1e-4)
+    XCTAssertEqual(Double(doorPos.z), 1.15, accuracy: 1e-4, "T-junction face snap + clear-start entry frame")
+
+    let ocIdx = try XCTUnwrap(session.nodeIndex(named: "P8a_OculusWin"))
+    let ocPos = try XCTUnwrap(session.nodeTransform(at: ocIdx)).translation
+    XCTAssertEqual(Double(ocPos.x), 1.4, accuracy: 1e-4)
+    XCTAssertEqual(Double(ocPos.y), 1.0, accuracy: 1e-4)
+    XCTAssertEqual(Double(ocPos.z), 0.15, accuracy: 1e-4)
+
+    let ribIdx = try XCTUnwrap(session.nodeIndex(named: "P8a_RibbonWin"))
+    let ribPos = try XCTUnwrap(session.nodeTransform(at: ribIdx)).translation
+    XCTAssertEqual(Double(ribPos.x), 4.9, accuracy: 1e-4)
+    XCTAssertEqual(Double(ribPos.z), 2.15, accuracy: 1e-4, "fill-clear ribbon window centered in aligned clear span")
+
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any]
+    )
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
+    let wnNode = try XCTUnwrap(nodes.first(where: { ($0["name"] as? String) == "P8a_WallNet" }))
+    let wnMi = try XCTUnwrap(wnNode["mesh"] as? Int)
+    let wnPrims = try XCTUnwrap(meshes[wnMi]["primitives"] as? [[String: Any]])
+    XCTAssertEqual(wnPrims.count, 5, "named material map must produce 5 distinct primitives")
+
+    var minZ = Double.infinity
+    var maxX = -Double.infinity
+    var totalVerts = 0
+    var seenAcc = Set<Int>()
+    for pr in wnPrims {
+      let attrs = try XCTUnwrap(pr["attributes"] as? [String: Any])
+      let ai = try XCTUnwrap(attrs["POSITION"] as? Int)
+      let acc = accs[ai]
+      if let lo = acc["min"] as? [NSNumber], lo.count >= 3 { minZ = min(minZ, lo[2].doubleValue) }
+      if let hi = acc["max"] as? [NSNumber], hi.count >= 3 { maxX = max(maxX, hi[0].doubleValue) }
+      if seenAcc.insert(ai).inserted {
+        totalVerts += (acc["count"] as? NSNumber)?.intValue ?? 0
+      }
+    }
+    XCTAssertEqual(minZ, 0.0, accuracy: 1e-4, "align:left north outer face sits at z=0")
+    XCTAssertEqual(maxX, 5.0, accuracy: 1e-4, "align:left east outer face sits at x=5")
+    XCTAssertGreaterThan(totalVerts, 600, "64-segment circular opening with returnSplit barrel")
+  }
 }

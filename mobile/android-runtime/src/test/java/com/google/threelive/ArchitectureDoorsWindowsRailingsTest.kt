@@ -160,4 +160,58 @@ class ArchitectureDoorsWindowsRailingsTest {
     val flushMinZ = ((MiniJson.asList(posAcc("P7a_FlushCasement_frame")["min"])!!)[2] as Number).toDouble()
     assertTrue("flush-return must omit interior frame/casing/sill overhang (got $flushMinZ)", flushMinZ >= 0.01 - 1e-4)
   }
+
+  @Test
+  fun p8aWallNetworkCoreUsabilityParity() {
+    val gltfJson = loadResource("p8a_wall_network_core.gltf.json")
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+
+    val doorIdx = session.nodeIndexOf("P8a_EntryDoor")
+    assertTrue("Missing P8a_EntryDoor", doorIdx >= 0)
+    val doorPos = session.nodeTransform(doorIdx)!!.translation
+    assertEquals(2.5, doorPos[0].toDouble(), 1e-4)
+    assertEquals("T-junction face snap + clear-start entry frame", 1.15, doorPos[2].toDouble(), 1e-4)
+
+    val ocIdx = session.nodeIndexOf("P8a_OculusWin")
+    assertTrue("Missing P8a_OculusWin", ocIdx >= 0)
+    val ocPos = session.nodeTransform(ocIdx)!!.translation
+    assertEquals(1.4, ocPos[0].toDouble(), 1e-4)
+    assertEquals(1.0, ocPos[1].toDouble(), 1e-4)
+    assertEquals(0.15, ocPos[2].toDouble(), 1e-4)
+
+    val ribIdx = session.nodeIndexOf("P8a_RibbonWin")
+    assertTrue("Missing P8a_RibbonWin", ribIdx >= 0)
+    val ribPos = session.nodeTransform(ribIdx)!!.translation
+    assertEquals(4.9, ribPos[0].toDouble(), 1e-4)
+    assertEquals("fill-clear ribbon window centered in aligned clear span", 2.15, ribPos[2].toDouble(), 1e-4)
+
+    val gltf = requireNotNull(MiniJson.parseObjectOrNull(gltfJson))
+    val nodes = (MiniJson.asList(gltf["nodes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val meshes = (MiniJson.asList(gltf["meshes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val accs = (MiniJson.asList(gltf["accessors"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val wnNode = requireNotNull(nodes.firstOrNull { it["name"] == "P8a_WallNet" }) { "Missing P8a_WallNet" }
+    val wnMi = (wnNode["mesh"] as Number).toInt()
+    val wnPrims = (MiniJson.asList(meshes[wnMi]["primitives"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    assertEquals("named material map must emit 5 distinct primitives", 5, wnPrims.size)
+
+    var minZ = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var totalVerts = 0
+    val seenAcc = mutableSetOf<Int>()
+    for (pr in wnPrims) {
+      val ai = (MiniJson.asMap(pr["attributes"])!!["POSITION"] as Number).toInt()
+      val acc = accs[ai]
+      val lo = MiniJson.asList(acc["min"])!!
+      val hi = MiniJson.asList(acc["max"])!!
+      minZ = minOf(minZ, (lo[2] as Number).toDouble())
+      maxX = maxOf(maxX, (hi[0] as Number).toDouble())
+      if (seenAcc.add(ai)) {
+        totalVerts += (acc["count"] as Number).toInt()
+      }
+    }
+    assertEquals("align:left north outer face sits at z=0", 0.0, minZ, 1e-4)
+    assertEquals("align:left east outer face sits at x=5", 5.0, maxX, 1e-4)
+    assertTrue("64-segment circular opening with returnSplit barrel ($totalVerts > 600)", totalVerts > 600)
+  }
 }

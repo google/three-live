@@ -9776,6 +9776,144 @@ fn test_architecture_bypass_trimless_clad_round_corner_cable_coves() {
 }
 
 #[test]
+fn test_p8a_wall_network_core_usability() {
+    let script = r#"
+        const stucco = new THREE.MeshStandardMaterial({ color: 0xd6cfc4, roughness: 0.85 });
+        const drywall = new THREE.MeshStandardMaterial({ color: 0xf5f5f4, roughness: 0.75 });
+        const tile = new THREE.MeshStandardMaterial({ color: 0x94b8c8, roughness: 0.25 });
+        const wood = new THREE.MeshStandardMaterial({ color: 0x8c5a32, roughness: 0.55 });
+        const trim = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.5 });
+        const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+
+        const net = THREE.Architecture.buildWallNetwork(
+          {
+            defaultHeight: 2.8,
+            walls: [
+              {
+                id: 'ext_n', start: [0, 0], end: [5, 0], thickness: 0.3, align: 'left',
+                frontMaterial: 'drywall', backMaterial: 'stucco', returnSplit: 0.5,
+                openings: [{ id: 'oculus', shape: 'circle', x: -1.1, y: 1.0, radius: 0.5 }],
+              },
+              {
+                id: 'ext_e', start: [5, 0], end: [5, 4], thickness: 0.2, align: 'left',
+                frontMaterial: 'tile', backMaterial: 'stucco', returnMaterial: 'wood',
+                openings: [{ id: 'ribbon', anchor: 'fill-clear', y: 1.0, height: 1.8 }],
+              },
+              {
+                id: 'part_t', start: [2.5, 0.3], end: [2.5, 3.6], thickness: 0.12,
+                materialKey: 'drywall',
+                openings: [{ id: 'entry', anchor: 'clear-start', x: 0.4, y: 0, width: 0.9, height: 2.2 }],
+              },
+            ],
+          },
+          { stucco, drywall, tile, wood, trim }
+        );
+        net.name = 'P8a_WallNetGroup';
+        net.children[0].name = 'P8a_WallNet';
+        scene.add(net);
+
+        const entry = net.userData.openings.entry;
+        const entryFrame = net.userData.frames.entry_sill;
+        const door = THREE.Architecture.createDoorGroup(
+          { name: 'P8a_EntryDoor', width: entry.width, height: entry.height, frameDepth: entry.thickness, trimless: true },
+          { frame: wood, leaf: drywall }
+        );
+        door.position.set(entryFrame.position[0], entryFrame.position[1], entryFrame.position[2]);
+        door.rotation.y = entry.rotationY;
+        scene.add(door);
+
+        const oculus = net.userData.openings.oculus;
+        const ocWin = THREE.Architecture.createWindowGroup(
+          { name: 'P8a_OculusWin', style: 'round', width: oculus.width, height: oculus.height, frameDepth: oculus.thickness },
+          { frame: trim, glass }
+        );
+        ocWin.position.set(oculus.position[0], oculus.position[1], oculus.position[2]);
+        ocWin.rotation.y = oculus.rotationY;
+        scene.add(ocWin);
+
+        const ribbon = net.userData.openings.ribbon;
+        const ribWin = THREE.Architecture.createWindowGroup(
+          { name: 'P8a_RibbonWin', style: 'fixed', width: ribbon.width, height: ribbon.height, frameDepth: ribbon.thickness, sill: false },
+          { frame: trim, glass }
+        );
+        ribWin.position.set(ribbon.position[0], ribbon.position[1], ribbon.position[2]);
+        ribWin.rotation.y = ribbon.rotationY;
+        scene.add(ribWin);
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "p8a_wall_network.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(bad.is_empty(), "P8a options must emit zero TL210/TL211/error, got: {:?}", bad);
+
+    let glb = transcode_three_to_glb(script).expect("P8a GLB must compile");
+    let parsed_sg = three_live_compiler::read_glb(&glb).expect("read_glb must parse P8a GLB");
+    assert!(parsed_sg.nodes.len() >= 4, "expected WallNetwork + door/window nodes");
+
+    let usdz = three_live_compiler::transcode_three_to_usdz(script).expect("P8a USDZ must compile");
+    assert!(usdz.len() > 256 && verify_usdz_alignment(&usdz) >= 1, "expected valid USDZ archive");
+
+    let jl = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    let nodes = gltf["nodes"].as_array().unwrap();
+    let meshes = gltf["meshes"].as_array().unwrap();
+    let accs = gltf["accessors"].as_array().unwrap();
+    let node_of = |nm: &str| {
+        nodes
+            .iter()
+            .find(|n| n["name"].as_str() == Some(nm))
+            .unwrap_or_else(|| panic!("missing {nm}"))
+    };
+    let wn_mi = node_of("P8a_WallNet")["mesh"].as_u64().unwrap() as usize;
+    let wn_prims = meshes[wn_mi]["primitives"].as_array().unwrap();
+    assert_eq!(
+        wn_prims.len(),
+        5,
+        "expected 5 named material primitives (drywall/stucco/tile/wood/trim)"
+    );
+    let mut min_z = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut total_verts = 0u64;
+    let mut seen_acc = std::collections::HashSet::new();
+    for pr in wn_prims {
+        let ai = pr["attributes"]["POSITION"].as_u64().unwrap() as usize;
+        min_z = min_z.min(accs[ai]["min"][2].as_f64().unwrap());
+        max_x = max_x.max(accs[ai]["max"][0].as_f64().unwrap());
+        if seen_acc.insert(ai) {
+            total_verts += accs[ai]["count"].as_u64().unwrap();
+        }
+    }
+    assert!(min_z.abs() < 1e-4, "align:left outer north face must be on z=0, got {min_z}");
+    assert!((max_x - 5.0).abs() < 1e-4, "align:left outer east face must be on x=5, got {max_x}");
+    assert!(
+        total_verts > 600,
+        "expected 64-seg circular opening with split barrel, got {total_verts} unique verts"
+    );
+
+    let tr = |nm: &str| {
+        let t = node_of(nm)["translation"].as_array().unwrap();
+        (t[0].as_f64().unwrap(), t[1].as_f64().unwrap(), t[2].as_f64().unwrap())
+    };
+    let (dx, dy, dz) = tr("P8a_EntryDoor");
+    assert!(
+        (dx - 2.5).abs() < 1e-4 && dy.abs() < 1e-4 && (dz - 1.15).abs() < 1e-4,
+        "entry door frame mismatch: ({dx},{dy},{dz})"
+    );
+    let (ox, oy, oz) = tr("P8a_OculusWin");
+    assert!(
+        (ox - 1.4).abs() < 1e-4 && (oy - 1.0).abs() < 1e-4 && (oz - 0.15).abs() < 1e-4,
+        "oculus frame mismatch: ({ox},{oy},{oz})"
+    );
+    let (rx, ry, rz) = tr("P8a_RibbonWin");
+    assert!(
+        (rx - 4.9).abs() < 1e-4 && (ry - 1.0).abs() < 1e-4 && (rz - 2.15).abs() < 1e-4,
+        "ribbon fill-clear frame mismatch: ({rx},{ry},{rz})"
+    );
+}
+
+#[test]
 fn test_material_env_map_intensity_glb_round_trip() {
     let script = r#"
         scene.environmentIntensity = 0.20;
