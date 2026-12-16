@@ -220,6 +220,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val authoredLocalShadowLights: List<AuthoredLocalShadowLight>
   private val activeLocalShadowLightIds = HashSet<Int>()
   private var _maxLocalShadowLights: Int = RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS
+  private var maxDprOverride: Double? = null
+  private var textureAnisotropyOverride: Int? = null
+  private var maxLocalShadowLightsOverride: Int? = null
+  private var hasMaxActiveLocalLightsOverride: Boolean = false
+  private var maxActiveLocalLightsOverride: Int? = null
+
+  /** Active declarative rendering quality preset (parity with `<three-live quality>`). */
+  var qualityPreset: QualityPreset = RenderScalePolicy.DEFAULT_QUALITY_PRESET
+    private set
+
+  /** Effective maximum device pixel ratio cap (parity with `<three-live max-dpr>`). */
+  var maxDpr: Double = RenderScalePolicy.DEFAULT_MAX_DPR
+    private set
+
+  /** Effective maximum simultaneous active non-shadow local punctual lights (`null` = unlimited). */
+  var maxActiveLocalLights: Int? = RenderScalePolicy.DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS
+    private set
 
   /** Maximum simultaneous shadow-casting local punctual lights (`0..16`, default `4`). */
   val maxLocalShadowLights: Int
@@ -227,7 +244,81 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Sets the maximum simultaneous shadow-casting local punctual lights, clamped to `0..16`. */
   fun setMaxLocalShadowLights(count: Int) {
-    _maxLocalShadowLights = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    val clamped = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    maxLocalShadowLightsOverride = clamped
+    _maxLocalShadowLights = clamped
+  }
+
+  /** Clears any explicit [maxLocalShadowLights] override so [qualityPreset] controls it. */
+  fun clearMaxLocalShadowLightsOverride() {
+    maxLocalShadowLightsOverride = null
+    _maxLocalShadowLights =
+      getQualityPresetConfig().maxLocalShadowLights ?: RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS
+  }
+
+  /** Sets an explicit [maxDpr] override clamped to `[0.5, 4.0]`. */
+  fun setMaxDpr(value: Double) {
+    val clamped = RenderScalePolicy.clampMaxDpr(value)
+    maxDprOverride = clamped
+    maxDpr = clamped
+  }
+
+  /** Clears any explicit [maxDpr] override so [qualityPreset] controls it. */
+  fun clearMaxDprOverride() {
+    maxDprOverride = null
+    maxDpr = getQualityPresetConfig().maxDpr ?: RenderScalePolicy.DEFAULT_MAX_DPR
+  }
+
+  /** Sets an explicit [maxActiveLocalLights] cap (`null` or `< 0` = unlimited, else `[0, 128]`). */
+  fun setMaxActiveLocalLights(cap: Int?) {
+    val clamped = RenderScalePolicy.clampMaxActiveLocalLights(cap)
+    hasMaxActiveLocalLightsOverride = true
+    maxActiveLocalLightsOverride = clamped
+    maxActiveLocalLights = clamped
+  }
+
+  /** Clears any explicit [maxActiveLocalLights] override so [qualityPreset] controls it. */
+  fun clearMaxActiveLocalLightsOverride() {
+    hasMaxActiveLocalLightsOverride = false
+    maxActiveLocalLightsOverride = null
+    maxActiveLocalLights = getQualityPresetConfig().maxActiveLocalLights
+  }
+
+  /** Returns the resolved configuration table for [qualityPreset]. */
+  fun getQualityPresetConfig(): QualityPresetConfig =
+    RenderScalePolicy.resolveQualityPresetConfig(qualityPreset)
+
+  /** Parses and applies a declarative quality preset string (`auto|low|medium|high|ultra`). */
+  fun setQualityPreset(raw: String) {
+    setQualityPreset(RenderScalePolicy.parseQualityPreset(raw))
+  }
+
+  /** Applies a declarative [QualityPreset]; explicit per-knob overrides continue to win. */
+  fun setQualityPreset(preset: QualityPreset) {
+    if (preset == qualityPreset) return
+    qualityPreset = preset
+    perfQualityPreset = preset.wireName
+    val cfg = RenderScalePolicy.resolveQualityPresetConfig(preset)
+    maxDpr = maxDprOverride ?: (cfg.maxDpr ?: RenderScalePolicy.DEFAULT_MAX_DPR)
+    applyEffectiveTextureAnisotropy(
+      textureAnisotropyOverride
+        ?: (cfg.textureAnisotropy ?: RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY),
+    )
+    _maxLocalShadowLights =
+      maxLocalShadowLightsOverride
+        ?: (cfg.maxLocalShadowLights ?: RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS)
+    maxActiveLocalLights =
+      if (hasMaxActiveLocalLightsOverride) maxActiveLocalLightsOverride else cfg.maxActiveLocalLights
+    val res =
+      if (cfg.adaptive) {
+        adaptiveQuality.setEnabled(true)
+        adaptiveQuality.resetToFull(settled = false, reason = "preset-change")
+      } else {
+        adaptiveQuality.setEnabled(false).copy(settled = false, reason = "preset-change")
+      }
+    perfQualityTier = res.state.tier
+    perfDynamicDprScale = res.state.dprScale
+    onQualityChange?.invoke(res)
   }
 
   private val nodeInstanceCounts: IntArray
@@ -2159,6 +2250,20 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Updates the anisotropic texture filtering cap (`[1, 16]`) on all loaded material samplers. */
   fun setTextureAnisotropy(value: Int) {
+    val clamped = RenderScalePolicy.clampTextureAnisotropy(value)
+    textureAnisotropyOverride = clamped
+    applyEffectiveTextureAnisotropy(clamped)
+  }
+
+  /** Clears any explicit [textureAnisotropy] override so [qualityPreset] controls it. */
+  fun clearTextureAnisotropyOverride() {
+    textureAnisotropyOverride = null
+    applyEffectiveTextureAnisotropy(
+      getQualityPresetConfig().textureAnisotropy ?: RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY,
+    )
+  }
+
+  private fun applyEffectiveTextureAnisotropy(value: Int) {
     val clamped = RenderScalePolicy.clampTextureAnisotropy(value)
     textureAnisotropy = clamped
     for (slots in materialTextureSlots) {

@@ -255,6 +255,10 @@ export interface ViewOptions {
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;
   maxLocalShadowLights?: number;
+  /** Declarative rendering quality preset (`'auto' | 'low' | 'medium' | 'high' | 'ultra'`). */
+  quality?: import('./adaptive-quality').QualityPreset;
+  /** Max active non-shadow local punctual lights (`0..128`, `null` = unlimited, `undefined` = inherit preset). */
+  maxActiveLocalLights?: number | null;
   ambientOcclusion?: AmbientOcclusionMode;
   ambientOcclusionIntensity?: number;
   ambientOcclusionRadius?: number | 'auto';

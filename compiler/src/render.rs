@@ -83,6 +83,14 @@ pub struct RenderOptions {
     /// parity with `<three-live max-local-shadow-lights>` — the CPU software rasterizer does not
     /// yet render dynamic local shadow maps).
     pub max_local_shadow_lights: usize,
+    /// Declarative quality preset (`auto`, `low`, `medium`, `high`, `ultra`; parity with
+    /// `<three-live quality>` — CLI `render --quality` derives `max_active_local_lights`,
+    /// `texture_anisotropy`, and `max_local_shadow_lights` from the shared table).
+    pub quality: crate::scene::QualityPreset,
+    /// Maximum simultaneous active non-shadow local punctual lights (`None` = unlimited, default
+    /// `Some(16)`; enforced via [`select_active_local_lights`] in [`render_scene_rgba_filtered`]
+    /// alongside `<= LOCAL_LIGHT_MIN_INTENSITY as f32` intensity culling in the software shader).
+    pub max_active_local_lights: Option<u32>,
 }
 
 impl Default for RenderOptions {
@@ -99,6 +107,8 @@ impl Default for RenderOptions {
             daylight_lamps: crate::daylight::DaylightLampsMode::Auto,
             texture_anisotropy: DEFAULT_TEXTURE_ANISOTROPY,
             max_local_shadow_lights: crate::scene::DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+            quality: crate::scene::DEFAULT_QUALITY_PRESET,
+            max_active_local_lights: Some(crate::scene::DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS),
         }
     }
 }
@@ -632,6 +642,12 @@ fn shade_pbr_ext(
                 let irr = gnd[c] + w * (light.color[c] - gnd[c]);
                 lo[c] += diffuse_albedo[c] * irr * (light.intensity * 0.55) * ao;
             }
+            continue;
+        }
+        if (lt == "point" || lt == "spot")
+            && (!light.intensity.is_finite()
+                || light.intensity <= crate::scene::LOCAL_LIGHT_MIN_INTENSITY as f32)
+        {
             continue;
         }
         let (l, atten) = if lt == "point" {
@@ -2599,6 +2615,68 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
     render_scene_rgba_filtered(scene, opts, &RenderSliceFilter::default())
 }
 
+/// Caps non-shadow `point`/`spot` lights in `scene` to `max_active` (subtracting shadow-casting
+/// local lights) using [`crate::scene::select_active_local_lights`]. Returns `true` if modified.
+pub fn apply_max_active_local_lights(
+    scene: &mut SceneGraph,
+    max_active: Option<u32>,
+    fallback_cam: [f64; 3],
+) -> bool {
+    let Some(cap) = max_active else { return false };
+    let mut unmanaged_local = 0usize;
+    let mut candidates = Vec::new();
+    for (idx, l) in scene.lights.iter().enumerate() {
+        let lt = l.light_type.as_str();
+        if lt != "point" && lt != "spot" {
+            continue;
+        }
+        if l.shadow.as_ref().is_some_and(|s| s.cast) {
+            if l.intensity > crate::scene::LOCAL_LIGHT_MIN_INTENSITY as f32 {
+                unmanaged_local += 1;
+            }
+            continue;
+        }
+        candidates.push(crate::scene::LocalShadowLightCandidate {
+            id: idx,
+            position: [l.position[0] as f64, l.position[1] as f64, l.position[2] as f64],
+            intensity: if l.intensity <= crate::scene::LOCAL_LIGHT_MIN_INTENSITY as f32 {
+                0.0
+            } else {
+                l.intensity as f64
+            },
+            range: l.range as f64,
+            is_currently_active: false,
+        });
+    }
+    let budget = (cap as usize).saturating_sub(unmanaged_local);
+    if candidates.len() <= budget {
+        return false;
+    }
+    let cam_pos = scene
+        .camera
+        .as_ref()
+        .map(|c| [c.position[0] as f64, c.position[1] as f64, c.position[2] as f64])
+        .unwrap_or(fallback_cam);
+    let keep: std::collections::HashSet<usize> = crate::scene::select_active_local_lights(
+        &candidates,
+        cam_pos,
+        budget,
+        None,
+        crate::scene::LOCAL_LIGHT_HYSTERESIS_FACTOR,
+    )
+    .into_iter()
+    .collect();
+    let eligible: std::collections::HashSet<usize> = candidates.iter().map(|c| c.id).collect();
+    let mut idx = 0usize;
+    let before = scene.lights.len();
+    scene.lights.retain(|_| {
+        let cur = idx;
+        idx += 1;
+        !eligible.contains(&cur) || keep.contains(&cur)
+    });
+    scene.lights.len() != before
+}
+
 /// Renders the scene according to [`RenderOptions`] with optional world-space clip planes
 /// and layer filtering ([`RenderSliceFilter`]).
 pub fn render_scene_rgba_filtered(
@@ -2641,7 +2719,24 @@ pub fn render_scene_rgba_filtered(
             None
         }
     });
-    let scene = lm_mood_owned.as_ref().unwrap_or(base_scene);
+    let pre_cap_scene = lm_mood_owned.as_ref().unwrap_or(base_scene);
+    let capped_owned = opts.max_active_local_lights.and_then(|cap| {
+        let local_cnt = pre_cap_scene
+            .lights
+            .iter()
+            .filter(|l| l.light_type == "point" || l.light_type == "spot")
+            .count();
+        if local_cnt <= cap as usize {
+            return None;
+        }
+        let mut cloned = pre_cap_scene.clone();
+        if apply_max_active_local_lights(&mut cloned, Some(cap), [0.0, 0.0, 0.0]) {
+            Some(cloned)
+        } else {
+            None
+        }
+    });
+    let scene = capped_owned.as_ref().unwrap_or(pre_cap_scene);
     if opts.view == RenderViewMode::Quad {
         let cell_w = (opts.width / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
         let cell_h = (opts.height / 2).clamp(128, MAX_CAPTURE_DIMENSION / 2);
@@ -3558,5 +3653,43 @@ mod slice_filter_tests {
         assert_eq!(rgba.len(), 2200 * 64 * 4);
         let png = encode_png_rgba(rw, rh, &rgba).expect("PNG encode >2048px");
         assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn test_apply_max_active_local_lights_culls_f32_floor_and_preserves_unmanaged() {
+        let mut scene = build_two_story_test_scene();
+        scene.lights.clear();
+        scene.lights.push(Light3D {
+            light_type: "directional".to_string(),
+            intensity: 2.0,
+            ..Default::default()
+        });
+        scene.lights.push(Light3D {
+            light_type: "point".to_string(),
+            intensity: 5.0,
+            position: [0.0, 2.0, 0.0],
+            shadow: Some(crate::scene::LightShadowConfig {
+                cast: true,
+                map_size: 512,
+                bias: -0.0005,
+                normal_bias: 0.0,
+                radius: 0.0,
+                light_size: 0.0,
+            }),
+            ..Default::default()
+        });
+        for i in 0..12 {
+            scene.lights.push(Light3D {
+                light_type: "point".to_string(),
+                intensity: if i < 6 { 0.001_f32 } else { 10.0 },
+                position: [i as f32, 1.0, 0.0],
+                ..Default::default()
+            });
+        }
+        assert!(0.001_f32 <= crate::scene::LOCAL_LIGHT_MIN_INTENSITY as f32);
+        assert!(apply_max_active_local_lights(&mut scene, Some(8), [0.0, 0.0, 0.0]));
+        // 1 directional + 1 shadow point + 6 lit points (6 daytime 0.001_f32 points culled).
+        assert_eq!(scene.lights.len(), 8);
+        assert!(!apply_max_active_local_lights(&mut scene, None, [0.0, 0.0, 0.0]));
     }
 }

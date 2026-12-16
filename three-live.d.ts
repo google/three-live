@@ -915,6 +915,9 @@ export interface ThreeLiveAttributes {
   'shadow-maps'?: ShadowMapsMode | string;
   /** Directional shadow-map resolution (`512`–`4096`, or `'auto'`: 1024, or 2048 for scenes larger than 8 m radius). */
   'shadow-map-size'?: number | 'auto' | string;
+  'max-local-shadow-lights'?: number | 'auto' | string;
+  'max-active-local-lights'?: number | 'auto' | 'unlimited' | string;
+  quality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra' | string;
   /** Real-time screen-space AO (`three-live`, `three-live-full`, `three-live-webgpu`): `'gtao'`, `'auto'` (desktop only), `'bake'` (baked vertex AO for export), or `'off'` (default). */
   'ambient-occlusion'?: AmbientOcclusionMode | string;
   /** Screen-space AO strength (`0.0` to `2.0`, default `1.0`). */
@@ -1416,6 +1419,8 @@ export type {
   PerfStats,
   QualityChangeDetail,
   QualityPreset,
+  QualityPresetAoQuality,
+  QualityPresetConfig,
 } from './three-live/src/three-js-view';
 export type ModelViewerElement = ThreeLiveElement;
 

@@ -55,6 +55,8 @@ import {
 import {glbToUSDZ} from './three-convert';
 import {
   ThreeJsView,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
   type AdaptiveAoMode,
   type AdaptiveEffectHints,
   type AdaptiveMirrorMode,
@@ -63,6 +65,8 @@ import {
   type PerfStats,
   type QualityChangeDetail,
   type QualityPreset,
+  type QualityPresetAoQuality,
+  type QualityPresetConfig,
 } from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {createWebGPURendererBackend} from './three-renderer-backend-webgpu';
@@ -290,6 +294,8 @@ export {
 export {
   ThreeJsView,
   ThreeJsView as ThreeView,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
   type AdaptiveAoMode,
   type AdaptiveEffectHints,
   type AdaptiveMirrorMode,
@@ -298,6 +304,8 @@ export {
   type PerfStats,
   type QualityChangeDetail,
   type QualityPreset,
+  type QualityPresetAoQuality,
+  type QualityPresetConfig,
   createWebGPURendererBackend,
   createWebGPUNodeShaderProvider,
   getInteractivityVM,

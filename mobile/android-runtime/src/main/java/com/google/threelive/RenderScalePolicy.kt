@@ -254,7 +254,225 @@ object RenderScalePolicy {
       .take(cap)
       .map { it.id }
   }
+
+  /** Default declarative quality preset (parity with `<three-live quality="auto">`). */
+  @JvmField
+  val DEFAULT_QUALITY_PRESET: QualityPreset = QualityPreset.AUTO
+
+  /** Default cap on simultaneous active non-shadow local punctual lights (`auto` / `medium`). */
+  const val DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS: Int = 16
+
+  /** Hard upper clamp for numeric `max-active-local-lights` overrides (`null` = unlimited). */
+  const val MAX_ACTIVE_LOCAL_LIGHTS_LIMIT: Int = 128
+
+  /** Punctual lights at or below this intensity are culled without consuming an active slot. */
+  const val LOCAL_LIGHT_MIN_INTENSITY: Double = 1e-3
+
+  /** Score multiplier keeping currently active local lights sticky across midpoints. */
+  const val LOCAL_LIGHT_HYSTERESIS_FACTOR: Double = 1.25
+
+  /** Parses a declarative `quality` preset string (trimmed, lowercased; unknown → [QualityPreset.AUTO]). */
+  @JvmStatic
+  fun parseQualityPreset(raw: String?): QualityPreset =
+    when (raw?.trim()?.lowercase(java.util.Locale.ROOT)) {
+      "low" -> QualityPreset.LOW
+      "medium" -> QualityPreset.MEDIUM
+      "high" -> QualityPreset.HIGH
+      "ultra" -> QualityPreset.ULTRA
+      else -> DEFAULT_QUALITY_PRESET
+    }
+
+  /** Resolves the canonical [QualityPresetConfig] table (exact parity with Web, Rust, and iOS). */
+  @JvmStatic
+  fun resolveQualityPresetConfig(preset: QualityPreset): QualityPresetConfig =
+    when (preset) {
+      QualityPreset.AUTO ->
+        QualityPresetConfig(
+          preset = QualityPreset.AUTO,
+          adaptive = true,
+          maxDpr = null,
+          shadowMapSize = null,
+          aoQuality = null,
+          bloom = null,
+          mirrorResolutionScale = 1.0,
+          mirrorMaxSamples = null,
+          mirrorMaxBounces = null,
+          textureAnisotropy = null,
+          maxActiveLocalLights = 16,
+          maxLocalShadowLights = null,
+          transmissionScale = 1.0,
+        )
+      QualityPreset.LOW ->
+        QualityPresetConfig(
+          preset = QualityPreset.LOW,
+          adaptive = false,
+          maxDpr = 1.0,
+          shadowMapSize = 1024,
+          aoQuality = QualityPresetAoQuality.OFF,
+          bloom = false,
+          mirrorResolutionScale = 0.5,
+          mirrorMaxSamples = 0,
+          mirrorMaxBounces = 1,
+          textureAnisotropy = 2,
+          maxActiveLocalLights = 8,
+          maxLocalShadowLights = 1,
+          transmissionScale = 0.5,
+        )
+      QualityPreset.MEDIUM ->
+        QualityPresetConfig(
+          preset = QualityPreset.MEDIUM,
+          adaptive = true,
+          maxDpr = 1.5,
+          shadowMapSize = 2048,
+          aoQuality = QualityPresetAoQuality.LOW,
+          bloom = true,
+          mirrorResolutionScale = 0.75,
+          mirrorMaxSamples = 2,
+          mirrorMaxBounces = 1,
+          textureAnisotropy = 4,
+          maxActiveLocalLights = 16,
+          maxLocalShadowLights = 2,
+          transmissionScale = 0.75,
+        )
+      QualityPreset.HIGH ->
+        QualityPresetConfig(
+          preset = QualityPreset.HIGH,
+          adaptive = false,
+          maxDpr = 2.0,
+          shadowMapSize = 2048,
+          aoQuality = QualityPresetAoQuality.MEDIUM,
+          bloom = true,
+          mirrorResolutionScale = 1.0,
+          mirrorMaxSamples = 4,
+          mirrorMaxBounces = 2,
+          textureAnisotropy = 8,
+          maxActiveLocalLights = 24,
+          maxLocalShadowLights = 4,
+          transmissionScale = 1.0,
+        )
+      QualityPreset.ULTRA ->
+        QualityPresetConfig(
+          preset = QualityPreset.ULTRA,
+          adaptive = false,
+          maxDpr = null,
+          shadowMapSize = 4096,
+          aoQuality = QualityPresetAoQuality.HIGH,
+          bloom = true,
+          mirrorResolutionScale = 1.0,
+          mirrorMaxSamples = 4,
+          mirrorMaxBounces = 2,
+          textureAnisotropy = 8,
+          maxActiveLocalLights = null,
+          maxLocalShadowLights = 8,
+          transmissionScale = 1.0,
+        )
+    }
+
+  /** Clamps an integer `max-active-local-lights` override (`null` or `< 0` → `null` unlimited, else `[0, 128]`). */
+  @JvmStatic
+  fun clampMaxActiveLocalLights(raw: Int?): Int? =
+    if (raw == null || raw < 0) null else raw.coerceAtMost(MAX_ACTIVE_LOCAL_LIGHTS_LIMIT)
+
+  /** Clamps a floating-point `max-active-local-lights` override (`NaN` → `16`, `< 0` or infinite → `null`, else `[0, 128]`). */
+  @JvmStatic
+  fun clampMaxActiveLocalLights(raw: Double): Int? {
+    if (raw.isNaN()) return DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS
+    if (raw < 0.0 || !raw.isFinite()) return null
+    val clamped = raw.coerceIn(0.0, MAX_ACTIVE_LOCAL_LIGHTS_LIMIT.toDouble())
+    return kotlin.math.floor(clamped + 0.5).toInt().coerceIn(0, MAX_ACTIVE_LOCAL_LIGHTS_LIMIT)
+  }
+
+  /**
+   * Selects up to [maxCount] active local punctual lights by inverse-distance intensity
+   * (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
+   * normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
+   * (`1.25x` default), and deterministic ascending `id` tie-breaking.
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun selectActiveLocalLights(
+    candidates: List<LocalShadowLightCandidate>,
+    camX: Double,
+    camY: Double,
+    camZ: Double,
+    maxCount: Int,
+    frustumPlanes: List<DoubleArray>? = null,
+    hysteresis: Double = LOCAL_LIGHT_HYSTERESIS_FACTOR,
+  ): List<Int> {
+    if (maxCount <= 0 || candidates.isEmpty()) return emptyList()
+    val hyst = if (hysteresis.isFinite() && hysteresis >= 1.0) hysteresis else 1.0
+    val cx = if (camX.isFinite()) camX else 0.0
+    val cy = if (camY.isFinite()) camY else 0.0
+    val cz = if (camZ.isFinite()) camZ else 0.0
+    val hasPlanes = frustumPlanes != null && frustumPlanes.size >= 6
+    val scored = ArrayList<ScoredLocalShadowLight>(candidates.size)
+    for (c in candidates) {
+      if (!c.intensity.isFinite() || c.intensity <= LOCAL_LIGHT_MIN_INTENSITY) continue
+      if (!c.x.isFinite() || !c.y.isFinite() || !c.z.isFinite()) continue
+      val range = if (c.range.isFinite() && c.range > 0.0) c.range else 0.0
+      if (hasPlanes && range > 0.0) {
+        var outside = false
+        for (i in 0 until 6) {
+          val p = frustumPlanes!![i]
+          if (p.size >= 4 && p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3] < -range) {
+            outside = true
+            break
+          }
+        }
+        if (outside) continue
+      }
+      val dx = c.x - cx
+      val dy = c.y - cy
+      val dz = c.z - cz
+      val dist = maxOf(0.1, kotlin.math.sqrt(dx * dx + dy * dy + dz * dz))
+      val base = c.intensity / (dist * dist + 1.0)
+      scored.add(ScoredLocalShadowLight(c.id, true, if (c.isCurrentlyActive) base * hyst else base))
+    }
+    return scored
+      .sortedWith(
+        Comparator { a, b ->
+          val cmp = java.lang.Double.compare(b.score, a.score)
+          if (cmp != 0) cmp else Integer.compare(a.id, b.id)
+        },
+      )
+      .take(maxCount)
+      .map { it.id }
+  }
 }
+
+/** Declarative rendering quality preset (parity with `<three-live quality="auto|low|medium|high|ultra">`). */
+enum class QualityPreset(val wireName: String) {
+  AUTO("auto"),
+  LOW("low"),
+  MEDIUM("medium"),
+  HIGH("high"),
+  ULTRA("ultra"),
+}
+
+/** Screen-space AO quality specified by [QualityPresetConfig]. */
+enum class QualityPresetAoQuality(val wireName: String) {
+  OFF("off"),
+  LOW("low"),
+  MEDIUM("medium"),
+  HIGH("high"),
+}
+
+/** Resolved declarative quality preset table (exact parity with Web, Rust, and iOS). */
+data class QualityPresetConfig(
+  val preset: QualityPreset,
+  val adaptive: Boolean,
+  val maxDpr: Double?,
+  val shadowMapSize: Int?,
+  val aoQuality: QualityPresetAoQuality?,
+  val bloom: Boolean?,
+  val mirrorResolutionScale: Double,
+  val mirrorMaxSamples: Int?,
+  val mirrorMaxBounces: Int?,
+  val textureAnisotropy: Int?,
+  val maxActiveLocalLights: Int?,
+  val maxLocalShadowLights: Int?,
+  val transmissionScale: Double,
+)
 
 private data class ScoredLocalShadowLight(
   val id: Int,

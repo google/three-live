@@ -33,11 +33,13 @@
 import type {
   Camera,
   Color,
+  Intersection,
   Material,
   Matrix4,
   Mesh,
   Object3D,
   PerspectiveCamera,
+  Raycaster,
   Scene,
   ShaderMaterial,
   Side,
@@ -55,6 +57,7 @@ export interface PlanarMirrorThreeDeps {
   readonly LinearMipmapLinearFilter: number;
   readonly Matrix4: new () => Matrix4;
   readonly PerspectiveCamera: new () => PerspectiveCamera;
+  readonly Raycaster?: new () => Raycaster;
   // tslint:disable-next-line:no-any
   readonly ShaderMaterial: new (params: any) => ShaderMaterial;
   readonly UnsignedByteType: number;
@@ -80,6 +83,7 @@ export const MAX_PLANAR_MIRROR_VRAM_BYTES = 64 * 1024 * 1024;
 /** Default inactive-frame age after which an idle mirror/scratch RT is proactively released. */
 export const DEFAULT_MAX_INACTIVE_MIRROR_FRAMES = 180;
 const MIN_MIRROR_RT_DIM = 64;
+const OCC_QUAD_OFFSETS = [0, 0, -0.375, -0.375, 0.375, -0.375, -0.375, 0.375, 0.375, 0.375];
 
 /** Optional runtime tuning for {@link PlanarMirrorControllerCore}. */
 export interface PlanarMirrorControllerConfig {
@@ -384,6 +388,7 @@ function parsePlanarMirrorConfig(raw: unknown): PlanarMirrorOptions | null {
     dirtyThreshold: clampMirrorNum(r.dirtyThreshold, 0, 0.5, 0.002),
     anisotropy: Math.round(clampMirrorNum(r.anisotropy, 1, 16, 4)),
     ...(fallbackColor ? {fallbackColor} : {}),
+    ...(r.occlusionCheck === true ? {occlusionCheck: true} : {}),
   };
 }
 
@@ -447,7 +452,8 @@ export type PlanarMirrorFallbackReason =
   | 'back-facing'
   | 'out-of-range'
   | 'degenerate'
-  | 'vram-budget';
+  | 'vram-budget'
+  | 'occluded';
 
 export interface PlanarMirrorGateResult {
   readonly active: boolean;
@@ -1308,6 +1314,10 @@ export class PlanarMirrorControllerCore {
   private readonly tmpEdgeU: Vector3;
   private readonly tmpEdgeV: Vector3;
   private readonly tmpCross: Vector3;
+  private occRay: Raycaster | null = null;
+  private readonly occHits: Intersection[] = [];
+  private readonly occMeshes: Object3D[] = [];
+  private readonly occStack: Object3D[] = [];
 
   constructor(threeDeps: PlanarMirrorThreeDeps, config?: PlanarMirrorControllerConfig) {
     if (!threeDeps) {
@@ -1707,10 +1717,19 @@ export class PlanarMirrorControllerCore {
     rec: MirrorRecord,
     caps: PlanarMirrorRendererCaps,
     wgProv?: WebGPUNodeShaderProvider,
+    resScale = 1,
+    maxSamplesCap = 8,
   ): boolean {
     if (caps.isWebGPU && !wgProv?.createPlanarMirrorMaterial) return false;
     const o = rec.options;
-    const [rqW, rqH, ds, aniso] = this.resolveTargetSpec(o.resolution, rec.fW, rec.fH, o.samples, o.anisotropy, caps);
+    const [rqW, rqH, ds, aniso] = this.resolveTargetSpec(
+      o.resolution * resScale,
+      rec.fW,
+      rec.fH,
+      Math.min(o.samples, maxSamplesCap),
+      o.anisotropy,
+      caps,
+    );
     const mip = caps.supportsMipmapsAndMsaa;
     const hf = caps.hasHalfFloat;
     const best = computeBestFit(rqW, rqH, ds, mip, hf, this.computeAvailableBytes(rec));
@@ -1723,6 +1742,7 @@ export class PlanarMirrorControllerCore {
         rec.alMip !== mip ||
         (caps.isWebGPU && rec.alAniso !== aniso) ||
         rec.alS > ds ||
+        (best !== null && best.s > rec.alS) ||
         (caps.isWebGPUBackend && rec.alS !== 0 && rec.alS !== 4);
       const canUpgrade =
         rec.deg &&
@@ -1766,14 +1786,16 @@ export class PlanarMirrorControllerCore {
     parentRec: MirrorRecord,
     sibRec: MirrorRecord,
     caps: PlanarMirrorRendererCaps,
+    resScale = 1,
+    maxSamplesCap = 8,
   ): Depth2PoolEntry | null {
     const po = parentRec.options;
     const so = sibRec.options;
     const [rqW, rqH, ds, aniso] = this.resolveTargetSpec(
-      Math.min(po.resolution, so.resolution),
+      Math.min(po.resolution, so.resolution) * resScale,
       sibRec.fW,
       sibRec.fH,
-      Math.min(po.samples, so.samples),
+      Math.min(po.samples, so.samples, maxSamplesCap),
       Math.min(po.anisotropy, so.anisotropy),
       caps,
     );
@@ -2038,6 +2060,83 @@ export class PlanarMirrorControllerCore {
     return plans;
   }
 
+  // tslint:disable-next-line:no-any
+  private static isOpaqueOccMat(m: any): boolean {
+    return Boolean(
+      m &&
+        m.visible !== false &&
+        m.colorWrite !== false &&
+        !(m.transparent && (m.opacity ?? 1) < 0.99) &&
+        !(m.transmission > 0.01),
+    );
+  }
+
+  private isMirrorOccluded(
+    rec: MirrorRecord,
+    scene: Scene,
+    eye: Vector3,
+    camera: PerspectiveCamera,
+  ): boolean {
+    if (!this.three.Raycaster) return false;
+    const rc = (this.occRay ??= new this.three.Raycaster());
+    rc.camera = camera;
+    const meshes = this.occMeshes;
+    const stack = this.occStack;
+    meshes.length = 0;
+    stack.length = 0;
+    stack.push(scene);
+    const isOp = PlanarMirrorControllerCore.isOpaqueOccMat;
+    while (stack.length > 0) {
+      // tslint:disable-next-line:no-any
+      const o = stack.pop() as any;
+      if (!o || !o.visible || o === rec.mesh || o.userData?.noOcclusion) continue;
+      if (o.isMesh && o.material) {
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        if (ms.some(isOp)) meshes.push(o);
+      }
+      const ch = o.children;
+      if (ch) for (let j = 0; j < ch.length; j++) stack.push(ch[j]);
+    }
+    if (!meshes.length) return false;
+    const [cx, cy, cz] = rec.fC, q = rec.fQ, hits = this.occHits;
+    const ux = q ? q.pb[0] - q.pa[0] : 0, uy = q ? q.pb[1] - q.pa[1] : 0, uz = q ? q.pb[2] - q.pa[2] : 0;
+    const vx = q ? q.pc[0] - q.pa[0] : 0, vy = q ? q.pc[1] - q.pa[1] : 0, vz = q ? q.pc[2] - q.pa[2] : 0;
+    try {
+      for (let i = 0; i < (q ? 10 : 2); i += 2) {
+        const su = OCC_QUAD_OFFSETS[i]!, sv = OCC_QUAD_OFFSETS[i + 1]!;
+        const d = this.tmpEdgeU
+          .set(cx + ux * su + vx * sv - eye.x, cy + uy * su + vy * sv - eye.y, cz + uz * su + vz * sv - eye.z)
+          .length();
+        if (d <= 0.03) return false;
+        rc.set(eye, this.tmpEdgeU.divideScalar(d));
+        rc.near = 0.01;
+        rc.far = d - 0.02;
+        let blocked = false;
+        for (let mi = 0; mi < meshes.length && !blocked; mi++) {
+          // tslint:disable-next-line:no-any
+          const mesh = meshes[mi] as any;
+          hits.length = 0;
+          rc.intersectObject(mesh, false, hits);
+          const mat = mesh.material;
+          for (let hi = 0; hi < hits.length; hi++) {
+            const miHit = hits[hi]!.face?.materialIndex;
+            const opaque = Array.isArray(mat)
+              ? miHit != null
+                ? isOp(mat[miHit])
+                : mat.some(isOp)
+              : isOp(mat);
+            if (opaque) { blocked = true; break; }
+          }
+        }
+        if (!blocked) return false;
+      }
+      return true;
+    } finally {
+      meshes.length = 0;
+      hits.length = 0;
+    }
+  }
+
   private evictStaleTargets(includeMirrors = false): void {
     if (this._maxInactiveFrames <= 0) return;
     if (includeMirrors) {
@@ -2206,7 +2305,15 @@ export class PlanarMirrorControllerCore {
         rec.fFb = gate.fallbackReason;
         rec.fDist = gate.distance;
 
-        if (!gate.active) {
+        if (
+          !gate.active ||
+          ((rec.options.occlusionCheck || opts?.occlusionCheck) &&
+            this.isMirrorOccluded(rec, scene, this.tmpCamPos, perspCam))
+        ) {
+          if (gate.active) {
+            rec.fAct = false;
+            rec.fFb = 'occluded';
+          }
           this.restoreOriginal(rec);
           rec.lPS = '';
           rec.d2SkA = -1;
@@ -2231,11 +2338,13 @@ export class PlanarMirrorControllerCore {
       if (gatedIndices.length === 0) return 0;
 
       // Phase 0b: Allocate aspect-matched primary RTs nearest-first, evicting LRU inactive first.
+      const resScale = opts?.resolutionScale != null ? clampMirrorNum(opts.resolutionScale, 0.25, 1, 1) : 1;
+      const maxSamplesCap = opts?.maxSamples != null ? Math.round(clampMirrorNum(opts.maxSamples, 0, 8, 8)) : 8;
       const allocOrder = gatedIndices.slice().sort((a, b) => this.mirrors[a]!.fDist - this.mirrors[b]!.fDist || a - b);
       const ok = new Array<boolean>(this.mirrors.length).fill(false);
       for (const idx of allocOrder) {
         const rec = this.mirrors[idx]!;
-        if (this.ensureMirrorResources(rec, caps, wgProv)) {
+        if (this.ensureMirrorResources(rec, caps, wgProv, resScale, maxSamplesCap)) {
           ok[idx] = true;
         } else {
           rec.fAct = false;
@@ -2311,6 +2420,7 @@ export class PlanarMirrorControllerCore {
         let skippedAvail = -1;
         const baseAvail = this.computeAvailableBytes();
         const renderPass = (rt: WebGLRenderTarget): void => {
+          opts?.onBeforeRenderCamera?.(this.virtualCamera);
           renderer.setRenderTarget(rt);
           if (!caps.isWebGPU) renderer.clear?.();
           // Re-center the procedural daylight sky dome on the reflected virtual camera so
@@ -2335,7 +2445,7 @@ export class PlanarMirrorControllerCore {
         };
         try {
           for (const plan of plans) {
-            const entry = this.acquireDepth2Target(rec, plan.rec, caps);
+            const entry = this.acquireDepth2Target(rec, plan.rec, caps, resScale, maxSamplesCap);
             if (!entry) {
               skippedAvail = baseAvail;
               continue;

@@ -75,13 +75,15 @@ interface ThreeLiveSceneRenderer {
 
   /**
    * Configures screen-space ambient occlusion (`"off"`, `"gtao"`, `"bake"`, or `"auto"`, matching
-   * the web `ambient-occlusion` attribute). Renderers without screen-space AO ignore it.
+   * the web `ambient-occlusion` attribute). Passing `""` or `"auto"` for [quality] inherits the
+   * active quality preset's AO quality (defaulting to `"medium"` when unset). Renderers without
+   * screen-space AO ignore it.
    */
   fun setAmbientOcclusion(
     mode: String,
     intensity: Float = 1.0f,
     radius: Float = 0.3f,
-    quality: String = "medium",
+    quality: String = "",
   ) {}
 
   /** Sets a node's local transform (translation xyz, rotation quaternion xyzw, scale xyz). */

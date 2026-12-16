@@ -126,6 +126,7 @@ export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
     const cfg = resolveScreenSpaceAOConfig(
       viewer?.container,
       Number(viewer?.bounds?.radius) || 1,
+      {presetQuality: viewer?.getQualityPresetConfig?.()?.aoQuality},
     );
     let s = states.get(viewer);
     if (!cfg.enabled || cfg.intensity <= 0) {

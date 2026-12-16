@@ -10,7 +10,15 @@
  * Pure (no Three.js import) so both bundles and tests can share it.
  */
 
+import type {QualityPresetAoQuality} from './adaptive-quality';
 import type {AmbientOcclusionMode, AmbientOcclusionQuality} from './plugin';
+
+/** Optional runtime inputs for {@link resolveScreenSpaceAOConfig}. */
+export interface ResolveScreenSpaceAOOptions {
+  lowPower?: boolean;
+  /** Default AO quality from the active `quality` preset (`'off'` suppresses AO unless `ambient-occlusion-quality` is explicit). */
+  presetQuality?: QualityPresetAoQuality;
+}
 
 /** Host attributes owned by the screen-space AO plugins. */
 export const AMBIENT_OCCLUSION_ATTRIBUTES = [
@@ -111,12 +119,17 @@ function prefersLowPower(): boolean {
 export function resolveScreenSpaceAOConfig(
   host: AttributeHost | null | undefined,
   sceneRadius: number,
-  opts: {lowPower?: boolean} = {},
+  opts: ResolveScreenSpaceAOOptions = {},
 ): ScreenSpaceAOConfig {
   const get = (n: string) => host?.getAttribute?.(n) ?? null;
   const mode = parseAmbientOcclusionMode(get('ambient-occlusion'));
   const lowPower = opts.lowPower ?? prefersLowPower();
-  const enabled = mode === 'gtao' || (mode === 'auto' && !lowPower);
+  const q = get('ambient-occlusion-quality')?.trim().toLowerCase();
+  const hasExplicitQ = q === 'low' || q === 'medium' || q === 'high';
+  const pq = opts.presetQuality ?? null;
+  const enabled =
+    (mode === 'gtao' || (mode === 'auto' && !lowPower)) &&
+    (hasExplicitQ || pq !== 'off');
 
   const intensityRaw = Number(get('ambient-occlusion-intensity'));
   const intensity =
@@ -133,9 +146,11 @@ export function resolveScreenSpaceAOConfig(
 
   // low: half-res, 8 samples; medium (default): half-res, 12; high: full-res, 16.
   // Matches Android Filament (`resolution = if (quality == "high") 1.0f else 0.5f`).
-  const q = get('ambient-occlusion-quality')?.trim().toLowerCase();
-  const quality: AmbientOcclusionQuality =
-    q === 'low' || q === 'high' ? q : 'medium';
+  const quality: AmbientOcclusionQuality = hasExplicitQ
+    ? q
+    : pq === 'low' || pq === 'medium' || pq === 'high'
+      ? pq
+      : 'medium';
 
   return {
     enabled,

@@ -2713,6 +2713,108 @@ class XRLiveRuntimeSessionTest {
   }
 
   @Test
+  fun qualityPresetsOverridesAndActiveLocalLightSelection() {
+    assertEquals(QualityPreset.LOW, RenderScalePolicy.parseQualityPreset(" LOW "))
+    assertEquals(QualityPreset.MEDIUM, RenderScalePolicy.parseQualityPreset("Medium"))
+    assertEquals(QualityPreset.HIGH, RenderScalePolicy.parseQualityPreset("HIGH"))
+    assertEquals(QualityPreset.ULTRA, RenderScalePolicy.parseQualityPreset("ultra"))
+    assertEquals(QualityPreset.AUTO, RenderScalePolicy.parseQualityPreset("bogus"))
+
+    val lowCfg = RenderScalePolicy.resolveQualityPresetConfig(QualityPreset.LOW)
+    assertFalse(lowCfg.adaptive)
+    assertEquals(1.0, lowCfg.maxDpr!!, 1e-6)
+    assertEquals(1024, lowCfg.shadowMapSize)
+    assertEquals(QualityPresetAoQuality.OFF, lowCfg.aoQuality)
+    assertEquals(false, lowCfg.bloom)
+    assertEquals(0.5, lowCfg.mirrorResolutionScale, 1e-6)
+    assertEquals(0, lowCfg.mirrorMaxSamples)
+    assertEquals(1, lowCfg.mirrorMaxBounces)
+    assertEquals(2, lowCfg.textureAnisotropy)
+    assertEquals(8, lowCfg.maxActiveLocalLights)
+    assertEquals(1, lowCfg.maxLocalShadowLights)
+    assertEquals(0.5, lowCfg.transmissionScale, 1e-6)
+
+    val ultraCfg = RenderScalePolicy.resolveQualityPresetConfig(QualityPreset.ULTRA)
+    assertNull(ultraCfg.maxDpr)
+    assertEquals(4096, ultraCfg.shadowMapSize)
+    assertEquals(QualityPresetAoQuality.HIGH, ultraCfg.aoQuality)
+    assertNull(ultraCfg.maxActiveLocalLights)
+    assertEquals(8, ultraCfg.maxLocalShadowLights)
+
+    assertNull(RenderScalePolicy.clampMaxActiveLocalLights(null))
+    assertNull(RenderScalePolicy.clampMaxActiveLocalLights(Double.POSITIVE_INFINITY))
+    assertEquals(16, RenderScalePolicy.clampMaxActiveLocalLights(Double.NaN))
+    assertEquals(128, RenderScalePolicy.clampMaxActiveLocalLights(250))
+
+    val (s, _) = session()
+    val reasons = ArrayList<String>()
+    s.onQualityChange = { reasons.add(it.reason) }
+    s.setQualityPreset("low")
+    assertEquals(QualityPreset.LOW, s.qualityPreset)
+    assertEquals("low", s.getPerfStats().qualityPreset)
+    assertEquals(false, s.adaptiveQuality.enabled)
+    assertEquals(1.0, s.maxDpr, 1e-6)
+    assertEquals(2, s.textureAnisotropy)
+    assertEquals(1, s.maxLocalShadowLights)
+    assertEquals(8, s.maxActiveLocalLights)
+    assertEquals("preset-change", reasons.last())
+
+    // Explicit overrides persist across preset switches and fall back when cleared.
+    s.setMaxDpr(2.5)
+    s.setMaxActiveLocalLights(12)
+    s.setQualityPreset(QualityPreset.MEDIUM)
+    assertEquals(true, s.adaptiveQuality.enabled)
+    assertEquals(2.5, s.maxDpr, 1e-6)
+    assertEquals(4, s.textureAnisotropy)
+    assertEquals(2, s.maxLocalShadowLights)
+    assertEquals(12, s.maxActiveLocalLights)
+    s.clearMaxDprOverride()
+    s.clearMaxActiveLocalLightsOverride()
+    assertEquals(1.5, s.maxDpr, 1e-6)
+    assertEquals(16, s.maxActiveLocalLights)
+
+    // Switching between two adaptive presets (medium -> auto) resets degraded tier & EMA.
+    val heavy = AdaptiveEffectHints(hasThrottleable = true, hasSkippable = true)
+    repeat(4) { i ->
+      s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = 1.0 + i * 0.05, deviceDpr = 2.0, hints = heavy)
+    }
+    assertEquals(1, s.adaptiveQuality.tier)
+    val countBeforeSame = reasons.size
+    s.setQualityPreset(QualityPreset.MEDIUM)
+    assertEquals(countBeforeSame, reasons.size)
+    s.setQualityPreset(QualityPreset.AUTO)
+    assertEquals(0, s.adaptiveQuality.tier)
+    assertEquals(0.0, s.adaptiveQuality.emaMs, 1e-6)
+    assertEquals("preset-change", reasons.last())
+
+    val planes =
+      listOf(
+        doubleArrayOf(1.0, 0.0, 0.0, 10.0),
+        doubleArrayOf(-1.0, 0.0, 0.0, 10.0),
+        doubleArrayOf(0.0, 1.0, 0.0, 10.0),
+        doubleArrayOf(0.0, -1.0, 0.0, 10.0),
+        doubleArrayOf(0.0, 0.0, -1.0, 0.0),
+        doubleArrayOf(0.0, 0.0, 1.0, 50.0),
+      )
+    val cands =
+      listOf(
+        LocalShadowLightCandidate(1, 0.0, 0.0, -2.0, 0.001, 5.0),
+        LocalShadowLightCandidate(2, 0.0, 0.0, 8.0, 100.0, 3.0),
+        LocalShadowLightCandidate(3, 0.0, 0.0, 8.0, 10.0, 0.0),
+        LocalShadowLightCandidate(4, 0.0, 0.0, -3.0, 10.0, 5.0, isCurrentlyActive = true),
+        LocalShadowLightCandidate(5, 0.0, 0.0, -3.0, 11.0, 5.0),
+      )
+    assertEquals(
+      listOf(4, 5),
+      RenderScalePolicy.selectActiveLocalLights(cands, 0.0, 0.0, 0.0, 2, planes),
+    )
+    assertEquals(
+      listOf(4, 5, 3),
+      RenderScalePolicy.selectActiveLocalLights(cands, 0.0, 0.0, 0.0, 10, planes),
+    )
+  }
+
+  @Test
   fun adaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() {
     val (s, _) = session()
     val events = ArrayList<AdaptiveQualityStepResult>()

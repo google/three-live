@@ -180,6 +180,231 @@ public enum RenderScalePolicy {
     }
     return ordered.prefix(cap).map(\.id)
   }
+
+  /// Default declarative quality preset (parity with `<three-live quality="auto">`).
+  public static let defaultQualityPreset: XRQualityPreset = .auto
+  /// Default cap on simultaneous active non-shadow local punctual lights (`auto` / `medium`).
+  public static let defaultMaxActiveLocalLights: Int = 16
+  /// Hard upper clamp for numeric `max-active-local-lights` overrides (`nil` = unlimited).
+  public static let maxActiveLocalLightsLimit: Int = 128
+  /// Punctual lights at or below this intensity are culled without consuming an active slot.
+  public static let localLightMinIntensity: Double = 1e-3
+  /// Score multiplier keeping currently active local lights sticky across midpoints.
+  public static let localLightHysteresisFactor: Double = 1.25
+
+  /// Parses a declarative `quality` preset string (trimmed, lowercased; unknown → `.auto`).
+  public static func parseQualityPreset(_ raw: String?) -> XRQualityPreset {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return XRQualityPreset(rawValue: trimmed) ?? defaultQualityPreset
+  }
+
+  /// Resolves the canonical `XRQualityPresetConfig` table (exact parity with Web, Rust, Android).
+  public static func resolveQualityPresetConfig(_ preset: XRQualityPreset) -> XRQualityPresetConfig {
+    switch preset {
+    case .auto:
+      return XRQualityPresetConfig(
+        preset: .auto,
+        adaptive: true,
+        maxDpr: nil,
+        shadowMapSize: nil,
+        aoQuality: nil,
+        bloom: nil,
+        mirrorResolutionScale: 1.0,
+        mirrorMaxSamples: nil,
+        mirrorMaxBounces: nil,
+        textureAnisotropy: nil,
+        maxActiveLocalLights: 16,
+        maxLocalShadowLights: nil,
+        transmissionScale: 1.0
+      )
+    case .low:
+      return XRQualityPresetConfig(
+        preset: .low,
+        adaptive: false,
+        maxDpr: 1.0,
+        shadowMapSize: 1024,
+        aoQuality: .off,
+        bloom: false,
+        mirrorResolutionScale: 0.5,
+        mirrorMaxSamples: 0,
+        mirrorMaxBounces: 1,
+        textureAnisotropy: 2,
+        maxActiveLocalLights: 8,
+        maxLocalShadowLights: 1,
+        transmissionScale: 0.5
+      )
+    case .medium:
+      return XRQualityPresetConfig(
+        preset: .medium,
+        adaptive: true,
+        maxDpr: 1.5,
+        shadowMapSize: 2048,
+        aoQuality: .low,
+        bloom: true,
+        mirrorResolutionScale: 0.75,
+        mirrorMaxSamples: 2,
+        mirrorMaxBounces: 1,
+        textureAnisotropy: 4,
+        maxActiveLocalLights: 16,
+        maxLocalShadowLights: 2,
+        transmissionScale: 0.75
+      )
+    case .high:
+      return XRQualityPresetConfig(
+        preset: .high,
+        adaptive: false,
+        maxDpr: 2.0,
+        shadowMapSize: 2048,
+        aoQuality: .medium,
+        bloom: true,
+        mirrorResolutionScale: 1.0,
+        mirrorMaxSamples: 4,
+        mirrorMaxBounces: 2,
+        textureAnisotropy: 8,
+        maxActiveLocalLights: 24,
+        maxLocalShadowLights: 4,
+        transmissionScale: 1.0
+      )
+    case .ultra:
+      return XRQualityPresetConfig(
+        preset: .ultra,
+        adaptive: false,
+        maxDpr: nil,
+        shadowMapSize: 4096,
+        aoQuality: .high,
+        bloom: true,
+        mirrorResolutionScale: 1.0,
+        mirrorMaxSamples: 4,
+        mirrorMaxBounces: 2,
+        textureAnisotropy: 8,
+        maxActiveLocalLights: nil,
+        maxLocalShadowLights: 8,
+        transmissionScale: 1.0
+      )
+    }
+  }
+
+  /// Clamps an integer `max-active-local-lights` override (`nil` or `< 0` → `nil` unlimited, else `0...128`).
+  public static func clampMaxActiveLocalLights(_ raw: Int?) -> Int? {
+    guard let v = raw, v >= 0 else { return nil }
+    return min(maxActiveLocalLightsLimit, v)
+  }
+
+  /// Clamps a floating-point `max-active-local-lights` override (`NaN` → `16`, `< 0` or infinite → `nil`, else `0...128`).
+  public static func clampMaxActiveLocalLights(double raw: Double) -> Int? {
+    if raw.isNaN { return defaultMaxActiveLocalLights }
+    if raw < 0.0 || !raw.isFinite { return nil }
+    if raw >= Double(maxActiveLocalLightsLimit) { return maxActiveLocalLightsLimit }
+    return min(maxActiveLocalLightsLimit, Int(raw.rounded()))
+  }
+
+  /// Selects up to `maxCount` active local punctual lights by inverse-distance intensity
+  /// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
+  /// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
+  /// (`1.25x` default), and deterministic ascending `id` tie-breaking.
+  public static func selectActiveLocalLights(
+    candidates: [XRLocalShadowLightCandidate],
+    cameraPos: SIMD3<Double>,
+    maxCount: Int,
+    frustumPlanes: [SIMD4<Double>]? = nil,
+    hysteresis: Double = localLightHysteresisFactor
+  ) -> [Int] {
+    guard maxCount > 0, !candidates.isEmpty else { return [] }
+    let hyst = (hysteresis.isFinite && hysteresis >= 1.0) ? hysteresis : 1.0
+    let cx = cameraPos.x.isFinite ? cameraPos.x : 0.0
+    let cy = cameraPos.y.isFinite ? cameraPos.y : 0.0
+    let cz = cameraPos.z.isFinite ? cameraPos.z : 0.0
+    let scored: [(id: Int, score: Double)] = candidates.compactMap { c in
+      guard c.intensity.isFinite, c.intensity > localLightMinIntensity else { return nil }
+      let px = c.position.x
+      let py = c.position.y
+      let pz = c.position.z
+      guard px.isFinite, py.isFinite, pz.isFinite else { return nil }
+      let range = (c.range.isFinite && c.range > 0.0) ? c.range : 0.0
+      if let planes = frustumPlanes, planes.count >= 6, range > 0.0 {
+        for p in planes.prefix(6) {
+          if p.x * px + p.y * py + p.z * pz + p.w < -range {
+            return nil
+          }
+        }
+      }
+      let dx = px - cx
+      let dy = py - cy
+      let dz = pz - cz
+      let dist = max(0.1, sqrt(dx * dx + dy * dy + dz * dz))
+      let base = c.intensity / (dist * dist + 1.0)
+      return (id: c.id, score: c.isCurrentlyActive ? base * hyst : base)
+    }
+    let ordered = scored.sorted { a, b in
+      if a.score != b.score { return a.score > b.score }
+      return a.id < b.id
+    }
+    return ordered.prefix(maxCount).map(\.id)
+  }
+}
+
+/// Declarative rendering quality preset (parity with `<three-live quality="auto|low|medium|high|ultra">`).
+public enum XRQualityPreset: String, Sendable, Equatable, CaseIterable {
+  case auto
+  case low
+  case medium
+  case high
+  case ultra
+}
+
+/// Screen-space AO quality specified by `XRQualityPresetConfig`.
+public enum XRQualityPresetAoQuality: String, Sendable, Equatable {
+  case off
+  case low
+  case medium
+  case high
+}
+
+/// Resolved declarative quality preset table (exact parity with Web, Rust, and Android).
+public struct XRQualityPresetConfig: Sendable, Equatable {
+  public let preset: XRQualityPreset
+  public let adaptive: Bool
+  public let maxDpr: Double?
+  public let shadowMapSize: Int?
+  public let aoQuality: XRQualityPresetAoQuality?
+  public let bloom: Bool?
+  public let mirrorResolutionScale: Double
+  public let mirrorMaxSamples: Int?
+  public let mirrorMaxBounces: Int?
+  public let textureAnisotropy: Int?
+  public let maxActiveLocalLights: Int?
+  public let maxLocalShadowLights: Int?
+  public let transmissionScale: Double
+
+  public init(
+    preset: XRQualityPreset,
+    adaptive: Bool,
+    maxDpr: Double?,
+    shadowMapSize: Int?,
+    aoQuality: XRQualityPresetAoQuality?,
+    bloom: Bool?,
+    mirrorResolutionScale: Double,
+    mirrorMaxSamples: Int?,
+    mirrorMaxBounces: Int?,
+    textureAnisotropy: Int?,
+    maxActiveLocalLights: Int?,
+    maxLocalShadowLights: Int?,
+    transmissionScale: Double
+  ) {
+    self.preset = preset
+    self.adaptive = adaptive
+    self.maxDpr = maxDpr
+    self.shadowMapSize = shadowMapSize
+    self.aoQuality = aoQuality
+    self.bloom = bloom
+    self.mirrorResolutionScale = mirrorResolutionScale
+    self.mirrorMaxSamples = mirrorMaxSamples
+    self.mirrorMaxBounces = mirrorMaxBounces
+    self.textureAnisotropy = textureAnisotropy
+    self.maxActiveLocalLights = maxActiveLocalLights
+    self.maxLocalShadowLights = maxLocalShadowLights
+    self.transmissionScale = transmissionScale
+  }
 }
 
 /// Input descriptor for deterministic nearest-N local shadow light selection.

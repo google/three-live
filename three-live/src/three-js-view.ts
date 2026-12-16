@@ -172,7 +172,11 @@ import {
   ADAPTIVE_SETTLE_DEBOUNCE_MS,
   ADAPTIVE_STEP_DOWN_MS,
   AdaptiveQualityController,
+  clampMaxActiveLocalLights,
+  DEFAULT_QUALITY_PRESET,
   FULL_QUALITY_STATE,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
   type AdaptiveAoMode,
   type AdaptiveEffectHints,
   type AdaptiveMirrorMode,
@@ -181,7 +185,10 @@ import {
   type AdaptiveQualityTier,
   type QualityChangeDetail,
   type QualityPreset,
+  type QualityPresetAoQuality,
+  type QualityPresetConfig,
 } from './adaptive-quality';
+import {LOCAL_LIGHT_MIN_INTENSITY, LocalLightPool} from './local-light-pool';
 import {
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
@@ -253,6 +260,7 @@ import {
   registerPlugin,
   type LightingRuntimeHost,
   type PlanarMirrorControllerLike,
+  type PlanarMirrorRenderOptions,
   type PostProcessingControllerLike,
   type ThreeLivePlugin,
 } from './plugin';
@@ -320,6 +328,7 @@ const HOST_THREE = {
   NoToneMapping: _T_NoToneMapping,
   PerspectiveCamera: _T_PerspectiveCamera,
   OrthographicCamera: _T_OrthographicCamera,
+  Raycaster: _T_Raycaster,
   DirectionalLight: _T_DirectionalLight,
   HemisphereLight: _T_HemisphereLight,
   Light: _T_Light,
@@ -446,6 +455,8 @@ export function computeDirectionalShadowNormalBias(
 
 export {
   AdaptiveQualityController,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
   type AdaptiveAoMode,
   type AdaptiveEffectHints,
   type AdaptiveMirrorMode,
@@ -453,6 +464,8 @@ export {
   type AdaptiveQualityTier,
   type QualityChangeDetail,
   type QualityPreset,
+  type QualityPresetAoQuality,
+  type QualityPresetConfig,
 };
 
 const THROTTLED_MIRROR_OPTS = {
@@ -1213,6 +1226,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private studioFillLight: THREE.DirectionalLight;
   private shadowMapsMode: ShadowMapsMode = 'auto';
   private maxLocalShadowLights = DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
+  private maxLocalShadowLightsOverride: number | null = null;
+  private maxActiveLocalLightsOverride: number | null | undefined = undefined;
+  private localLightPool = new LocalLightPool();
   private localShadowLights: THREE.Light[] = [];
   private lastLocalShadowCamPos: [number, number, number] | null = null;
   private readonly localShadowTmpPos = new THREE.Vector3();
@@ -1382,6 +1398,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private glbLoadGeneration = 0;
   private frameErrorWarned = false;
   private adaptiveQuality = new AdaptiveQualityController();
+  private qualityPreset: QualityPreset = DEFAULT_QUALITY_PRESET;
+  private qualityPresetCfg: QualityPresetConfig = resolveQualityPresetConfig(DEFAULT_QUALITY_PRESET);
   private adaptiveSettleDebounceMs = ADAPTIVE_SETTLE_DEBOUNCE_MS;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastInteractiveMs = -Infinity;
@@ -1439,7 +1457,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private shadowIntensity = 0;
   private shadowSoftness = 1;
   private maxDpr = 2;
+  private maxDprOverride: number | null = null;
   private textureAnisotropy = 8;
+  private textureAnisotropyOverride: number | null = null;
   private _clearColor: [number, number, number, number] = [0, 0, 0, 0];
   private selectedMeshNames = new Set<string>();
   private variantName: string | null = null;
@@ -1543,9 +1563,20 @@ export class ThreeJsView implements WebSceneRenderer {
     this.canvas = canvas;
     this.opts = opts;
 
-    this.maxDpr =
-      typeof opts.maxDpr === 'number' && opts.maxDpr > 0 ? opts.maxDpr : 2;
-    this.textureAnisotropy = opts.textureAnisotropy ?? 8;
+    if (opts.quality !== undefined) {
+      this.qualityPreset = parseQualityPreset(opts.quality);
+      this.qualityPresetCfg = resolveQualityPresetConfig(this.qualityPreset);
+      this.adaptiveQuality.setEnabled(this.qualityPresetCfg.adaptive);
+    }
+    const fin = Number.isFinite;
+    if (typeof opts.maxDpr === 'number' && fin(opts.maxDpr) && opts.maxDpr > 0) this.maxDprOverride = Math.max(0.25, Math.min(4, opts.maxDpr));
+    if (typeof opts.textureAnisotropy === 'number' && fin(opts.textureAnisotropy)) this.textureAnisotropyOverride = opts.textureAnisotropy;
+    if (typeof opts.maxLocalShadowLights === 'number' && fin(opts.maxLocalShadowLights)) this.maxLocalShadowLightsOverride = clampMaxLocalShadowLights(opts.maxLocalShadowLights);
+    if (opts.maxActiveLocalLights !== undefined) this.maxActiveLocalLightsOverride = clampMaxActiveLocalLights(opts.maxActiveLocalLights);
+    const qc = this.qualityPresetCfg;
+    this.maxDpr = this.maxDprOverride ?? qc.maxDpr ?? 2;
+    this.textureAnisotropy = this.textureAnisotropyOverride ?? qc.textureAnisotropy ?? 8;
+    this.maxLocalShadowLights = this.maxLocalShadowLightsOverride ?? qc.maxLocalShadowLights ?? DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
     this.adaptiveExposureCfg = {
       min: opts.exposureMin,
       max: opts.exposureMax,
@@ -1667,6 +1698,7 @@ export class ThreeJsView implements WebSceneRenderer {
         ),
         this._clearColor[3],
       );
+      this.applyTransmissionScale(this.qualityPresetCfg.transmissionScale);
     };
     configureRendererState();
 
@@ -2571,6 +2603,7 @@ export class ThreeJsView implements WebSceneRenderer {
     (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onClearScene(this);
     this.activeMoodExposure = null;
     this.moodBloomOverride = undefined;
+    this.localLightPool?.dispose();
     this.sceneLightEntries = [];
     this.localShadowLights = [];
     this.lastLocalShadowCamPos = null;
@@ -2801,20 +2834,23 @@ export class ThreeJsView implements WebSceneRenderer {
       frameMs,
       fps: frameMs > 0 ? 1e3 / frameMs : 0,
       settled,
-      preset: 'auto',
+      preset: this.qualityPreset ?? DEFAULT_QUALITY_PRESET,
       reason,
     });
   }
 
   private applyTransmissionScale(scale: number): void {
     if (this.isWebGPURenderer) return;
+    const eff = this.inCapture
+      ? 1.0
+      : Math.min(this.qualityPresetCfg?.transmissionScale ?? 1.0, scale);
     const r = this.renderer as {transmissionResolutionScale?: number} | null;
     if (
       r &&
       typeof r.transmissionResolutionScale === 'number' &&
-      r.transmissionResolutionScale !== scale
+      r.transmissionResolutionScale !== eff
     ) {
-      r.transmissionResolutionScale = scale;
+      r.transmissionResolutionScale = eff;
     }
   }
 
@@ -2962,6 +2998,104 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.adaptiveQuality?.enabled ?? true;
   }
 
+  /** Returns the active declarative `quality` preset name. */
+  public getQualityPreset(): QualityPreset {
+    return this.qualityPreset ?? DEFAULT_QUALITY_PRESET;
+  }
+
+  /** Returns the resolved configuration table for the active `quality` preset. */
+  public getQualityPresetConfig(): QualityPresetConfig {
+    return this.qualityPresetCfg ?? resolveQualityPresetConfig(this.qualityPreset);
+  }
+
+  /** Sets the declarative `quality` preset (`auto|low|medium|high|ultra`); explicit overrides still win. */
+  public setQualityPreset(preset: QualityPreset | string | null | undefined): void {
+    const next = parseQualityPreset(preset);
+    const prev = this.getQualityPreset();
+    const cfg = (this.qualityPresetCfg = resolveQualityPresetConfig(next));
+    this.qualityPreset = next;
+    if (next === prev) return;
+    const dprCh = (this.maxDprOverride ?? cfg.maxDpr ?? 2) !== this.maxDpr;
+    const aniso = this.textureAnisotropyOverride ?? cfg.textureAnisotropy ?? 8;
+    const sh = this.maxLocalShadowLightsOverride ?? cfg.maxLocalShadowLights ?? DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
+    this.maxDpr = this.maxDprOverride ?? cfg.maxDpr ?? 2;
+    if (aniso !== this.textureAnisotropy) { this.textureAnisotropy = aniso; this.applyTextureAnisotropy?.(); }
+    this.reapplyShadowMapSizes?.(false);
+    if (sh !== this.maxLocalShadowLights) { this.maxLocalShadowLights = sh; this.updateLocalShadowLights?.(true); }
+    this.syncLocalLightPool?.();
+    const ctrl = this.aqCtrl();
+    const prevDyn = this.dynamicDprScale ?? 1;
+    const prevMs = this.currentPacingFrameMs?.(ctrl.emaMs) ?? 0;
+    const res = cfg.adaptive
+      ? (ctrl.setEnabled(true), ctrl.resetToFull(false))
+      : ctrl.setEnabled(false);
+    this.clearAdaptiveSettleTimer?.();
+    this.dynamicDprScale = 1;
+    this.renderTimeEmaMs = 0;
+    this.renderedAtReducedDpr = false;
+    this.clearAdaptiveEffectLatches?.();
+    this.applyTransmissionScale?.(res.state.transmissionScale);
+    this.planarMirrors?.invalidate?.();
+    if (dprCh || res.dprChanged || Math.abs((this.dynamicDprScale ?? 1) - prevDyn) > 1e-4) {
+      (this.resize ?? this.syncPixelRatio)?.call(this);
+    } else if (res.changed) this.emitRenderScale?.();
+    this.emitQualityChange(res, false, 'preset-change', prevMs, prevDyn);
+    if (!this.destroyed && !this.paused) this.requestRender?.();
+  }
+
+  /** Sets the max active non-shadow local lights (`undefined` = inherit preset, `null` = unlimited, `0..128`). */
+  public setMaxActiveLocalLights(cap: number | null | undefined): void {
+    const prev = this.getMaxActiveLocalLights();
+    this.maxActiveLocalLightsOverride = cap === undefined ? undefined : clampMaxActiveLocalLights(cap);
+    if (this.getMaxActiveLocalLights() !== prev) {
+      this.syncLocalLightPool?.();
+      if (!this.destroyed && !this.paused) this.requestRender?.();
+    }
+  }
+
+  /** Returns the effective active non-shadow local light cap (`null` = unlimited). */
+  public getMaxActiveLocalLights(): number | null {
+    return this.maxActiveLocalLightsOverride !== undefined
+      ? this.maxActiveLocalLightsOverride
+      : this.getQualityPresetConfig().maxActiveLocalLights;
+  }
+
+  private syncLocalLightPool(): void {
+    if (!this.scene) return;
+    const ls: THREE.Light[] = (this.sceneLightEntries ?? []).map((e) => e.light);
+    // tslint:disable-next-line:no-any
+    this.modelRoot?.traverse?.((o: any) => { if (o?.isLight) ls.push(o); });
+    const pool = (this.localLightPool ??= new LocalLightPool());
+    pool.configure(this.scene, ls, this.getMaxActiveLocalLights());
+    if (pool.isActive && this.camera) pool.update(this.camera);
+  }
+
+  private getEffectiveAoQuality(): QualityPresetAoQuality {
+    const q = this.container?.getAttribute?.('ambient-occlusion-quality')?.trim().toLowerCase();
+    return q === 'low' || q === 'medium' || q === 'high' ? q : (this.getQualityPresetConfig().aoQuality ?? 'medium');
+  }
+
+  private resolveMirrorRenderOpts(
+    aq: AdaptiveQualityState,
+    isStereoXR: boolean,
+    onMirrorPoolUpdate?: () => void,
+  ): PlanarMirrorRenderOptions | undefined {
+    const pc = this.getQualityPresetConfig();
+    const thr = aq.mirrorMode === 'throttle' && !isStereoXR;
+    const pool = this.localLightPool?.isActive ? this.localLightPool : null;
+    const out: Record<string, unknown> = thr ? {...THROTTLED_MIRROR_OPTS} : {};
+    if (!thr && pc.mirrorMaxBounces !== null) out.maxBouncesCap = pc.mirrorMaxBounces;
+    if (pc.mirrorResolutionScale < 1) out.resolutionScale = pc.mirrorResolutionScale;
+    if (pc.mirrorMaxSamples !== null) out.maxSamples = pc.mirrorMaxSamples;
+    if (pool) {
+      out.onBeforeRenderCamera = (c: THREE.Camera) => {
+        onMirrorPoolUpdate?.();
+        pool.update(c, false);
+      };
+    }
+    return Object.keys(out).length ? (out as PlanarMirrorRenderOptions) : undefined;
+  }
+
   private isBloomLikelyActive(): boolean {
     if (this.xrSessionActive || this.stereoSBS || Boolean(vPr5(this).ec)) return false;
     if (
@@ -2971,7 +3105,7 @@ export class ThreeJsView implements WebSceneRenderer {
     ) {
       return false;
     }
-    // Match resolveViewerBloom() precedence: explicit host disable > moodBloomOverride > active/host bloom.
+    // Match resolveViewerBloom() precedence: explicit host attr > preset disable > moodBloomOverride > active bloom.
     const raw = this.container?.getAttribute?.('bloom');
     let hostPositive = false;
     if (raw != null) {
@@ -2980,6 +3114,8 @@ export class ThreeJsView implements WebSceneRenderer {
       const v = t === '' || t === 'true' ? 0.35 : Number(t);
       if (!Number.isFinite(v) || v <= 0) return false;
       hostPositive = true;
+    } else if (this.getQualityPresetConfig?.().bloom === false) {
+      return false;
     }
     const ov = this.moodBloomOverride;
     if (ov !== undefined) {
@@ -3010,17 +3146,15 @@ export class ThreeJsView implements WebSceneRenderer {
             autoOk = true;
           }
         }
+        const effAoQ = this.getEffectiveAoQuality?.() ?? 'medium';
         const aoAttrOn =
           Boolean(reg.screenSpaceAO) &&
+          effAoQ !== 'off' &&
           aoRaw != null &&
           (aoMode === '' || aoMode === 'gtao' || autoOk) &&
           (!Number.isFinite(aoInt) || aoInt > 0);
         aoOn = this.hadAoEnabled || aoAttrOn;
-        aoFullRes =
-          this.hadAoFullRes ||
-          (aoOn &&
-            this.container?.getAttribute?.('ambient-occlusion-quality')?.trim().toLowerCase() ===
-              'high');
+        aoFullRes = this.hadAoFullRes || (aoOn && effAoQ === 'high');
       }
     }
     const hasMirrors =
@@ -3728,6 +3862,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.planarMirrors = reg.createPlanarMirrorController(HOST_THREE);
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
+        this.localLightPool?.update(renderCam);
         const isStereoXR = Boolean(
           xrOverride ||
             this.xrSessionActive ||
@@ -3738,15 +3873,23 @@ export class ThreeJsView implements WebSceneRenderer {
           this.lastMirrors = 0;
         } else if (this.planarMirrors && this.planarMirrors.count > 0) {
           if (this.activeVideoCount > 0) this.planarMirrors.invalidate();
-          this.lastMirrors =
-            this.planarMirrors.render(
-              this.renderer,
-              this.scene,
-              renderCam,
-              isStereoXR,
-              this.backendType === 'webgpu',
-              aq.mirrorMode === 'throttle' && !isStereoXR ? THROTTLED_MIRROR_OPTS : undefined,
-            ) || 0;
+          let mirrorUpdatedPool = false;
+          const mOpts = this.resolveMirrorRenderOpts?.(aq, isStereoXR, () => {
+            mirrorUpdatedPool = true;
+          });
+          try {
+            this.lastMirrors =
+              this.planarMirrors.render(
+                this.renderer,
+                this.scene,
+                renderCam,
+                isStereoXR,
+                this.backendType === 'webgpu',
+                mOpts,
+              ) || 0;
+          } finally {
+            if (mirrorUpdatedPool) this.localLightPool?.update(renderCam, true);
+          }
           if (!this.inCapture) {
             if (aq.mirrorMode === 'full') this.hadVisibleMirrors = this.lastMirrors > 0;
             else if (this.lastMirrors > 0) this.hadVisibleMirrors = true;
@@ -3804,9 +3947,7 @@ export class ThreeJsView implements WebSceneRenderer {
             }),
           );
           if (!this.inCapture) {
-            const isHigh =
-              this.container?.getAttribute?.('ambient-occlusion-quality')?.trim().toLowerCase() ===
-              'high';
+            const isHigh = this.getEffectiveAoQuality?.() === 'high';
             if (aq.aoMode === 'full') {
               this.hasObservedAoFull = Boolean(reg.screenSpaceAO);
               this.hadAoEnabled = aoRan;
@@ -7345,6 +7486,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.boundsAndShadowDirty = false;
     if (this.studioLights) this.applyDaylight();
+    this.syncLocalLightPool?.();
     this.updateFraming(true);
     if (loaded.length) {
       const eSig = (this.extraProcAbort = {aborted: false});
@@ -7545,7 +7687,13 @@ export class ThreeJsView implements WebSceneRenderer {
     let shadowCastingLights = 0;
     this.scene?.traverse?.((obj) => {
       const l = obj as unknown as LightWithShadowLike;
-      if (l.isLight && (l.intensity ?? 1) > 0 && isEffectivelyVisible(obj)) {
+      const ud = obj.userData as {__tlPoolProxy?: boolean; __tlPooledHidden?: boolean} | undefined;
+      if (
+        l.isLight &&
+        !ud?.__tlPooledHidden &&
+        (l.intensity ?? 1) > (ud?.__tlPoolProxy ? LOCAL_LIGHT_MIN_INTENSITY : 0) &&
+        isEffectivelyVisible(obj)
+      ) {
         activeLights++;
         if (smEnabled && l.castShadow && l.shadow) shadowCastingLights++;
       }
@@ -7568,7 +7716,7 @@ export class ThreeJsView implements WebSceneRenderer {
       shadowInvalidationCount: this.shInvs,
       activeMirrors: this.lastMirrors,
       qualityTier: this.adaptiveQuality?.tier ?? 0,
-      qualityPreset: 'auto',
+      qualityPreset: this.qualityPreset ?? DEFAULT_QUALITY_PRESET,
       backend: b === 'webgpu' || b === 'webgl2' ? b : 'unknown',
     };
   }
@@ -7861,6 +8009,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private collectSceneLights(root: THREE.Object3D): void {
+    this.localLightPool?.dispose();
     this.sceneLightEntries = [];
     this.localShadowLights = [];
     this.lastLocalShadowCamPos = null;
@@ -7882,7 +8031,7 @@ export class ThreeJsView implements WebSceneRenderer {
     root.traverse((obj) => {
       // tslint:disable-next-line:no-any
       const l = obj as any;
-      if (!l.isLight) return;
+      if (!l.isLight || l.userData?.__tlPoolProxy) return;
       lockLightShadow(l as LightWithShadowLike, false);
       this.sceneLightEntries.push({
         light: l,
@@ -7890,10 +8039,23 @@ export class ThreeJsView implements WebSceneRenderer {
         originalDecay: typeof l.decay === 'number' && Number.isFinite(l.decay) ? l.decay : null,
         trait: null,
       });
-      if (!l.isPointLight && !l.isSpotLight) return;
       const ud = (l.userData = l.userData || {});
       const ex = khrByLight.get(l);
       const sh = ud.shadow ?? ex?.shadow;
+      if (l.isDirectionalLight) {
+        if (l.shadow && typeof ud.__tlAuthoredShadowMapSize !== 'number') {
+          const sx = l.shadow.mapSize?.x;
+          const rawDir =
+            typeof sh?.mapSize === 'number' && Number.isFinite(sh.mapSize) && sh.mapSize > 0
+              ? sh.mapSize
+              : typeof sx === 'number' && Number.isFinite(sx) && sx > 0 && sx !== 512
+                ? sx
+                : 2048;
+          ud.__tlAuthoredShadowMapSize = 2 ** Math.round(Math.log2(Math.max(256, Math.min(4096, rawDir))));
+        }
+        return;
+      }
+      if (!l.isPointLight && !l.isSpotLight) return;
       if (typeof ud.__tlAuthoredCastShadow !== 'boolean') {
         ud.__tlAuthoredCastShadow = Boolean(
           l.castShadow || sh?.cast === true || ud.castShadow === true || ud.xr?.castShadow === true || ex?.castShadow === true || ex?.xr?.castShadow === true,
@@ -7907,6 +8069,7 @@ export class ThreeJsView implements WebSceneRenderer {
             ? sh.mapSize
             : 512;
         const pow2Req = 2 ** Math.round(Math.log2(Math.max(128, Math.min(4096, rawReq))));
+        ud.__tlAuthoredShadowMapSize = pow2Req;
         this.applyShadowMapSize(l, Math.min(pow2Req, this.resolveShadowMapSize(pow2Req)));
         l.shadow.bias = Number.isFinite(sh?.bias) ? sh.bias : -0.0005;
         l.shadow.radius = f.radius;
@@ -7914,6 +8077,7 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       this.localShadowLights.push(l);
     });
+    this.syncLocalLightPool?.();
   }
 
   private resolveLightMapMoodName(v: string | number | MoodPresetInput | null): string | null {
@@ -7955,9 +8119,14 @@ export class ThreeJsView implements WebSceneRenderer {
     for (const mesh of this.meshObjects) applyLightMapMoodToMaterials(materialsOf(mesh), mood);
   }
 
-  /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, default `4`). */
-  public setMaxLocalShadowLights(count: number): void {
-    const next = clampMaxLocalShadowLights(count);
+  /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, or `null` to inherit preset). */
+  public setMaxLocalShadowLights(count: number | null | undefined): void {
+    this.maxLocalShadowLightsOverride =
+      count === null || count === undefined ? null : clampMaxLocalShadowLights(count);
+    const next =
+      this.maxLocalShadowLightsOverride ??
+      this.getQualityPresetConfig?.().maxLocalShadowLights ??
+      DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
     if (next === this.maxLocalShadowLights) return;
     this.maxLocalShadowLights = next;
     this.updateLocalShadowLights(true);
@@ -8226,32 +8395,65 @@ export class ThreeJsView implements WebSceneRenderer {
         : null;
     if (next === this.shadowMapSizeOverride) return;
     this.shadowMapSizeOverride = next;
-    const studioSize = this.resolveShadowMapSize(1024);
-    this.applyShadowMapSize(this.studioKeyLight, studioSize);
-    getSharedRegistry().lightingRuntimeHost?.onShadowMapSizeChanged(this, studioSize, HOST_THREE);
-    this.fitShadowCastingLight();
-    this.invalidateShadowMap();
+    this.reapplyShadowMapSizes(true);
     this.requestRender();
+  }
+
+  private reapplyShadowMapSizes(force: boolean): void {
+    const studioSize = this.resolveShadowMapSize(1024);
+    let ch = this.applyShadowMapSize(this.studioKeyLight, studioSize);
+    for (const e of this.sceneLightEntries ?? []) {
+      // tslint:disable-next-line:no-any
+      const l = e.light as any;
+      if (l?.isDirectionalLight && l.castShadow) {
+        const dirReq = l.userData?.__tlAuthoredShadowMapSize ?? 2048;
+        if (this.applyShadowMapSize(l, this.resolveShadowMapSize(dirReq))) ch = true;
+      }
+    }
+    for (const l of this.localShadowLights ?? []) {
+      const req = (l.userData as {__tlAuthoredShadowMapSize?: number})?.__tlAuthoredShadowMapSize ?? 512;
+      if (this.applyShadowMapSize(l as unknown as THREE.DirectionalLight, Math.min(req, this.resolveShadowMapSize(req)))) ch = true;
+    }
+    const lrh = this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost;
+    if (lrh) {
+      let a = 0, b = 0;
+      const hash = (o: THREE.Object3D) => {
+        // tslint:disable-next-line:no-any
+        const s = (o as any).shadow?.mapSize?.x;
+        return s ? s : 0;
+      };
+      this.scene?.traverse?.((o) => { a = (a * 31 + hash(o)) | 0; });
+      lrh.onShadowMapSizeChanged(this, studioSize, HOST_THREE);
+      this.scene?.traverse?.((o) => { b = (b * 31 + hash(o)) | 0; });
+      if (a !== b) ch = true;
+    }
+    if (force || ch) {
+      const prev = this.shInvs;
+      this.fitShadowCastingLight?.();
+      if (this.shInvs === prev) this.invalidateShadowMap?.();
+    }
   }
 
   public getShadowMapSize(): number {
     return this.resolveShadowMapSize(1024);
   }
 
+  /**
+   * Resolves a shadow map size against explicit override, preset cap, scene scale, and device limit.
+   */
   private resolveShadowMapSize(base: number): number {
-    const maxTex =
-      (this.renderer as unknown as {capabilities?: {maxTextureSize?: number}})
-        ?.capabilities?.maxTextureSize ?? 4096;
-    const auto = this.bounds.radius > 8 ? Math.max(base, 2048) : base;
-    return Math.max(256, Math.min(this.shadowMapSizeOverride ?? auto, maxTex, 4096));
+    const maxTex = (this.renderer as {capabilities?: {maxTextureSize?: number}})?.capabilities?.maxTextureSize ?? 4096;
+    const auto = (this.bounds?.radius ?? 0) > 8 ? Math.max(base, 2048) : base;
+    const cap = this.qualityPresetCfg?.shadowMapSize ?? null;
+    return Math.max(256, Math.min(this.shadowMapSizeOverride ?? (cap !== null ? Math.min(auto, cap) : auto), maxTex, 4096));
   }
 
   private applyShadowMapSize(
     light: THREE.DirectionalLight | null | undefined,
     size: number,
-  ): void {
+  ): boolean {
     const shadow = light?.shadow;
-    if (!shadow || (shadow.mapSize.x === size && shadow.mapSize.y === size)) return;
+    if (!shadow || (shadow.mapSize.x === size && shadow.mapSize.y === size)) return false;
     shadow.mapSize.set(size, size);
     // WebGLRenderer only reallocates when `map` is null; WebGPURenderer's
     // ShadowNode resizes from `mapSize` each frame.
@@ -8259,6 +8461,7 @@ export class ThreeJsView implements WebSceneRenderer {
       shadow.map?.dispose();
       shadow.map = null;
     }
+    return true;
   }
 
   private fitStudioKeyShadowBounds(): void {
@@ -8404,7 +8607,10 @@ export class ThreeJsView implements WebSceneRenderer {
       key.updateMatrixWorld?.(true);
       key.castShadow = true;
       if (key.shadow) {
-        const mapSize = this.resolveShadowMapSize(2048);
+        const dirReq =
+          (key.userData as {__tlAuthoredShadowMapSize?: number} | undefined)
+            ?.__tlAuthoredShadowMapSize ?? 2048;
+        const mapSize = this.resolveShadowMapSize(dirReq);
         this.applyShadowMapSize(key, mapSize);
         const udShadow = (
           key.userData as
@@ -8448,7 +8654,7 @@ export class ThreeJsView implements WebSceneRenderer {
           sc.far = r * 6.0;
           sc.updateProjectionMatrix?.();
         }
-        if (key.shadow.map) {
+        if (!this.isWebGPURenderer && key.shadow.map) {
           key.shadow.map.dispose();
           key.shadow.map = null;
         }
@@ -8961,8 +9167,12 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  public setMaxDpr(maxDpr: number): void {
-    this.maxDpr = Math.max(0.25, Math.min(4, maxDpr));
+  public setMaxDpr(maxDpr: number | null | undefined): void {
+    this.maxDprOverride =
+      typeof maxDpr === 'number' && Number.isFinite(maxDpr) && maxDpr > 0
+        ? Math.max(0.25, Math.min(4, maxDpr))
+        : null;
+    this.maxDpr = this.maxDprOverride ?? this.getQualityPresetConfig?.().maxDpr ?? 2;
     const ctrl = this.adaptiveQuality;
     if (ctrl && ctrl.tier >= 3) {
       const prevDpr = this.dynamicDprScale ?? 1.0;
@@ -8975,11 +9185,22 @@ export class ThreeJsView implements WebSceneRenderer {
     this.resize();
   }
 
-  public setTextureAnisotropy(anisotropy: number): void {
-    this.textureAnisotropy = anisotropy;
+  public getMaxDpr(): number {
+    return this.maxDpr;
+  }
+
+  public setTextureAnisotropy(anisotropy: number | null | undefined): void {
+    this.textureAnisotropyOverride =
+      typeof anisotropy === 'number' && Number.isFinite(anisotropy) ? anisotropy : null;
+    this.textureAnisotropy =
+      this.textureAnisotropyOverride ?? this.getQualityPresetConfig?.().textureAnisotropy ?? 8;
     this.applyTextureAnisotropy();
     this.planarMirrors?.invalidate();
     this.requestRender();
+  }
+
+  public getTextureAnisotropy(): number {
+    return this.textureAnisotropy;
   }
 
   private applyTextureAnisotropy(root?: THREE.Object3D): void {
