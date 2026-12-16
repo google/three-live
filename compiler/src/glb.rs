@@ -1447,7 +1447,18 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 .as_u64()
                 .map(|s| s as usize)
                 .filter(|&s| s < skin_count.min(crate::constants::SECURITY_3D_MAX_SKINS_PER_SCENE));
-            let xr_normalized = gn["extras"]["xr"].as_object().map(|_| gn["extras"]["xr"].clone());
+            let mut xr_normalized =
+                gn["extras"]["xr"].as_object().map(|_| gn["extras"]["xr"].clone());
+            if gn["extras"]["boundsIgnore"].as_bool() == Some(true) {
+                let obj = xr_normalized
+                    .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                if let Some(m) = obj.as_object_mut() {
+                    m.entry("boundsIgnore".to_string()).or_insert(serde_json::Value::Bool(true));
+                }
+            }
+            let xr_scenecore = gn["extensions"]["ANDROID_xr_scenecore"]
+                .as_object()
+                .map(|_| gn["extensions"]["ANDROID_xr_scenecore"].clone());
             let visible =
                 gn["extensions"]["KHR_node_visibility"]["visible"].as_bool().unwrap_or(true);
             let shadow = gn["extras"]["shadow"].as_object().and_then(|_| {
@@ -1474,6 +1485,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 mesh,
                 skin,
                 xr_normalized,
+                xr_scenecore,
                 visible,
                 shadow,
                 asset,
