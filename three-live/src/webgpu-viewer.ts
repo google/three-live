@@ -53,7 +53,11 @@ import {
   type WebRendererFactory,
 } from './renderer-adapter';
 import {glbToUSDZ} from './three-convert';
-import {ThreeJsView} from './three-js-view';
+import {
+  ThreeJsView,
+  type PerfStats,
+  type QualityPreset,
+} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {createWebGPURendererBackend} from './three-renderer-backend-webgpu';
 import {
@@ -280,6 +284,8 @@ export {
 export {
   ThreeJsView,
   ThreeJsView as ThreeView,
+  type PerfStats,
+  type QualityPreset,
   createWebGPURendererBackend,
   createWebGPUNodeShaderProvider,
   getInteractivityVM,

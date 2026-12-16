@@ -2669,6 +2669,49 @@ class XRLiveRuntimeSessionTest {
     )
   }
 
+  @Test
+  fun getPerfStatsReportsDefaultsFrameEmaAndMetrics() {
+    val (s, _) = session()
+    val initial = s.getPerfStats()
+    assertEquals(0, initial.qualityTier)
+    assertEquals("auto", initial.qualityPreset)
+    assertEquals("filament", initial.backend)
+    assertEquals(1.0, initial.dpr, 1e-6)
+    assertEquals(1.0, initial.dynamicDprScale, 1e-6)
+    assertEquals(0.0, initial.fps, 1e-6)
+
+    val head = XRPose()
+    s.step(0.02, head)
+    s.step(0.02, head)
+    s.updatePerfMetrics(
+      dpr = 2.5,
+      renderSubmitMs = 3.2,
+      drawCalls = 42,
+      triangles = 12000,
+      textures = 10,
+      geometries = 8,
+      activeLights = 3,
+      shadowCastingLights = 1,
+      shadowBakeCount = 1,
+      shadowInvalidationCount = 1,
+      activeMirrors = 2,
+    )
+    val after = s.getPerfStats()
+    assertEquals(20.0, after.frameMs, 1e-3)
+    assertEquals(50.0, after.fps, 1e-2)
+    assertEquals(3.2, after.renderSubmitMs, 1e-6)
+    assertEquals(2.5, after.dpr, 1e-6)
+    assertEquals(42, after.drawCalls)
+    assertEquals(12000, after.triangles)
+    assertEquals(10, after.textures)
+    assertEquals(8, after.geometries)
+    assertEquals(3, after.activeLights)
+    assertEquals(1, after.shadowCastingLights)
+    assertEquals(1, after.shadowBakeCount)
+    assertEquals(1, after.shadowInvalidationCount)
+    assertEquals(2, after.activeMirrors)
+  }
+
   private fun assertThrows(block: () -> Unit) {
     try {
       block()

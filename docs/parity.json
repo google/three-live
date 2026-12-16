@@ -2615,6 +2615,27 @@
       }
     },
     {
+      "id": "method:getPerfStats",
+      "category": "method",
+      "name": "ThreeLiveElement.getPerfStats()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/perf_f5ab_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
+          "notes": "Provided via XRLiveRuntimeSession.getPerfStats() -> XRPerfStats (with updatePerfMetrics() for Metal/RealityKit renderer counters)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt",
+          "notes": "Provided via XRLiveRuntimeSession.getPerfStats(): PerfStats (with updatePerfMetrics() for Filament renderer counters)."
+        }
+      }
+    },
+    {
       "id": "method:positionAndNormalFromPoint",
       "category": "method",
       "name": "ThreeLiveElement.positionAndNormalFromPoint()",

@@ -512,20 +512,18 @@ function resolvePrimitiveIndices(mesh: any, prim: any): ArrayLike<number> | null
   return idx ?? null;
 }
 
+const emptyBox = (): number[] => [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+
 function getLocalBox(pos: ArrayLike<number> & object): number[] {
   let b = localBoxCache.get(pos);
   if (!b) {
-    b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    b = emptyBox();
     for (let i = 0; i + 2 < pos.length; i += 3) {
-      const x = pos[i];
-      const y = pos[i + 1];
-      const z = pos[i + 2];
-      if (x < b[0]) b[0] = x;
-      if (y < b[1]) b[1] = y;
-      if (z < b[2]) b[2] = z;
-      if (x > b[3]) b[3] = x;
-      if (y > b[4]) b[4] = y;
-      if (z > b[5]) b[5] = z;
+      for (let a = 0; a < 3; a++) {
+        const v = pos[i + a];
+        if (v < b[a]) b[a] = v;
+        if (v > b[a + 3]) b[a + 3] = v;
+      }
     }
     localBoxCache.set(pos, b);
   }
@@ -554,22 +552,55 @@ function getMeshWorldMatrix(mesh: any, viewer?: any): ArrayLike<number> {
  */
 function getMeshInstanceMatrices(
   mesh: any,
-): {array: ArrayLike<number>; count: number} | null {
+): {array: ArrayLike<number>; count: number; version: number | undefined} | null {
   const obj = mesh?.object3d;
-  let arr: ArrayLike<number> | undefined;
-  let count: number | undefined;
-  if (obj?.isInstancedMesh && obj.instanceMatrix?.array) {
-    arr = obj.instanceMatrix.array;
-    count = typeof obj.count === 'number' ? obj.count : undefined;
-  } else if (mesh?.instanceMatrices) {
-    arr = mesh.instanceMatrices;
-    count = mesh.instanceCount;
-  }
+  const im = obj?.isInstancedMesh ? obj.instanceMatrix : null;
+  const arr: ArrayLike<number> | undefined = im?.array ?? mesh?.instanceMatrices;
   if (!arr || arr.length < 16) return null;
-  const max = Math.floor(arr.length / 16);
-  const n = Math.max(0, Math.min(max, count ?? max));
-  return n > 0 ? {array: arr, count: n} : null;
+  const max = (arr.length / 16) | 0;
+  const rawCount = im?.array ? obj.count : mesh.instanceCount;
+  const count = Math.max(0, Math.min(max, typeof rawCount === 'number' ? rawCount : max));
+  return count > 0
+    ? {array: arr, count, version: typeof im?.version === 'number' ? im.version : undefined}
+    : null;
 }
+
+const instUnionBoxCache = new WeakMap<object, {a: unknown; k: string; b: number[]}>();
+
+function expandAffineBox(out: number[], b: readonly number[], m: ArrayLike<number>, o: number): void {
+  for (let a = 0; a < 3; a++) {
+    let w = m[o + 12 + a], r = 0;
+    for (let j = 0; j < 3; j++) {
+      const mv = m[o + j * 4 + a];
+      w += mv * (b[j] + b[j + 3]) * 0.5;
+      r += Math.abs(mv) * (b[j + 3] - b[j]) * 0.5;
+    }
+    if (w - r < out[a]) out[a] = w - r;
+    if (w + r > out[a + 3]) out[a + 3] = w + r;
+  }
+}
+
+const _worldAabbScratch = [0, 0, 0, 0, 0, 0];
+
+const isOffAttr = (s: string): boolean => s === 'false' || s === 'off' || s === '0';
+
+function getInstancedUnionLocalBox(
+  arr: ArrayLike<number>,
+  count: number,
+  version: number | undefined,
+  lb: readonly number[],
+): number[] {
+  const k = `${count}|${version ?? [0, (count >> 1) * 16, (count - 1) * 16].map((i) => [0, 5, 10, 12, 13, 14].map((j) => arr[i + j]))}`;
+  const hit = instUnionBoxCache.get(lb as object);
+  if (hit && hit.a === arr && hit.k === k) return hit.b;
+  const b = emptyBox();
+  for (let i = 0; i < count; i++) expandAffineBox(b, lb, arr, i * 16);
+  instUnionBoxCache.set(lb as object, {a: arr, k, b});
+  return b;
+}
+
+const isViewerAnimating = (v: any): boolean =>
+  Boolean(v?.playingAnimation || v?.hasRunningClampedAnim?.() || (v?.isAnimationPaused && !v.isAnimationPaused()));
 
 /** out = a × b[off..off+16] for column-major affine matrices. */
 function mulAffineMat4(
@@ -663,46 +694,25 @@ function rayHitsWorldAabb(
   b: readonly number[],
   m: ArrayLike<number>,
 ): boolean {
-  let minX = Infinity,
-    minY = Infinity,
-    minZ = Infinity;
-  let maxX = -Infinity,
-    maxY = -Infinity,
-    maxZ = -Infinity;
-  for (let c = 0; c < 8; c++) {
-    const x = b[c & 1 ? 3 : 0];
-    const y = b[c & 2 ? 4 : 1];
-    const z = b[c & 4 ? 5 : 2];
-    const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
-    const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
-    const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-    if (wx < minX) minX = wx;
-    if (wy < minY) minY = wy;
-    if (wz < minZ) minZ = wz;
-    if (wx > maxX) maxX = wx;
-    if (wy > maxY) maxY = wy;
-    if (wz > maxZ) maxZ = wz;
-  }
-  let tMin = 0;
-  let tMax = maxDist;
-  const slab = (o: number, d: number, lo: number, hi: number): boolean => {
-    if (Math.abs(d) < 1e-9) return o >= lo - 1e-5 && o <= hi + 1e-5;
-    let t0 = (lo - o) / d;
-    let t1 = (hi - o) / d;
-    if (t0 > t1) {
-      const tmp = t0;
-      t0 = t1;
-      t1 = tmp;
+  const wb = _worldAabbScratch;
+  wb[0] = wb[1] = wb[2] = Infinity;
+  wb[3] = wb[4] = wb[5] = -Infinity;
+  expandAffineBox(wb, b, m, 0);
+  let tMin = 0, tMax = maxDist;
+  for (let a = 0; a < 3; a++) {
+    const o = a === 0 ? ox : a === 1 ? oy : oz;
+    const d = a === 0 ? dx : a === 1 ? dy : dz;
+    if (Math.abs(d) < 1e-9) {
+      if (o < wb[a] - 1e-5 || o > wb[a + 3] + 1e-5) return false;
+      continue;
     }
+    let t0 = (wb[a] - o) / d, t1 = (wb[a + 3] - o) / d;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
     if (t0 > tMin) tMin = t0;
     if (t1 < tMax) tMax = t1;
-    return tMin <= tMax;
-  };
-  return (
-    slab(ox, dx, minX, maxX) &&
-    slab(oy, dy, minY, maxY) &&
-    slab(oz, dz, minZ, maxZ)
-  );
+    if (tMin > tMax) return false;
+  }
+  return true;
 }
 
 /**
@@ -1044,20 +1054,21 @@ export function raycastWalkthroughScene(
     const prims = mesh.primitives;
     if (!Array.isArray(prims)) continue;
 
-    // `EXT_mesh_gpu_instancing` / `THREE.InstancedMesh`: test every instance
-    // (node world × per-instance local matrix), not just the parent node.
     const instMats = getMeshInstanceMatrices(mesh);
     const instCount = instMats ? instMats.count : 1;
-    for (let inst = 0; inst < instCount; inst++) {
-    const wm = instMats
-      ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
-      : nodeWm;
-    curInstanceId = instMats ? inst : undefined;
     for (const prim of prims) {
       const pos = resolvePrimitivePositions(mesh, prim);
       if (!pos || pos.length < 9) continue;
       const localBox = getLocalBox(pos as ArrayLike<number> & object);
-      if (!rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, localBox, wm)) {
+      if (
+        instMats &&
+        instCount > 1 &&
+        !rayHitsWorldAabb(
+          ox, oy, oz, dx, dy, dz, bestT,
+          getInstancedUnionLocalBox(instMats.array, instCount, instMats.version, localBox),
+          nodeWm,
+        )
+      ) {
         continue;
       }
       const idx = resolvePrimitiveIndices(mesh, prim);
@@ -1065,6 +1076,14 @@ export function raycastWalkthroughScene(
       const useBoxProxy =
         collider === 'box' || (collider === undefined && triCount > maxMeshTris);
       const useCapsuleProxy = collider === 'capsule';
+      for (let inst = 0; inst < instCount; inst++) {
+      const wm = instMats
+        ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
+        : nodeWm;
+      curInstanceId = instMats ? inst : undefined;
+      if (!rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, localBox, wm)) {
+        continue;
+      }
 
       if (useBoxProxy || useCapsuleProxy) {
         const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
@@ -1437,15 +1456,80 @@ export class WalkthroughController {
   } | null = null;
 
   private observer: MutationObserver | null = null;
-  private lastNavAttr: string | null = null;
-  private lastCameraStartAttr: string | null = null;
-  private lastWalkFovAttr: string | null = null;
-  private lastArrowKeysAttr: string | null = null;
-  private lastTurnSpeedAttr: string | null = null;
-  private lastKeyBindingsAttr: string | null = null;
+  private readonly lastAttrs = new Map<string, string | null>();
   private pointerTarget: EventTarget | null = null;
   private listenersAttached = false;
   private disposed = false;
+  private needsSettleStep = false;
+  private verticalSettling = false;
+  private lastTargetEyeHeight = 1.65;
+  private probeMeshes: unknown = null;
+  private hrKey = '';
+  private hrVal = Infinity;
+  private hudKey = '';
+
+  private wakeViewer(viewer?: any, settle = false): void {
+    if (settle) {
+      this.needsSettleStep = true;
+      this.hrKey = this.hudKey = '';
+    }
+    (viewer ?? this.host.viewer)?.requestRender?.();
+  }
+
+  private probeKey(viewer: any, extra: string): string {
+    const m = viewer?.meshes;
+    if (m !== this.probeMeshes) {
+      this.probeMeshes = m;
+      this.hrKey = this.hudKey = '';
+    }
+    return `${m?.length}|${viewer?.getShadowInvalidationCount?.()}|${this.footPos}|${extra}`;
+  }
+
+  private syncTargetEye(): void {
+    this.lastTargetEyeHeight = this.crouching ? this.crouchEyeHeight : this.standEyeHeight;
+    this.hrKey = this.hudKey = '';
+  }
+
+  private stopMotion(): void {
+    this.glide = this.bookmarkTransition = this.glideRing = this.standingMesh = this.standingLocalFoot = null;
+    this.removeGlideRing();
+    this.velX = this.velY = this.velZ = this.vy = 0;
+  }
+
+  private wtMoving(): boolean {
+    return (
+      Boolean(this.glide || this.bookmarkTransition) ||
+      Math.hypot(this.velX, this.velY, this.velZ) > 1e-4
+    );
+  }
+
+  /** Returns `true` only while walk/fly has active input/motion/settling (0% idle GPU). */
+  public needsContinuousFrame(viewer?: any): boolean {
+    const v = viewer ?? this.host.viewer;
+    if (this.disposed || this.mode === 'orbit' || v?.xrSessionActive) return false;
+    if (
+      !this.initializedPose ||
+      this.needsSettleStep ||
+      this.verticalSettling ||
+      this.dragging ||
+      this.activeTouches.size > 0 ||
+      this.glideRing ||
+      this.wtMoving() ||
+      Math.abs(this.vy) > 1e-4
+    ) {
+      return true;
+    }
+    for (const c of this.keys) {
+      if ((c !== 'AltLeft' && c !== 'AltRight') || this.continuousCode(c)) return true;
+    }
+    return (
+      !this.flying &&
+      ((this.collision !== 'none' && !this.grounded && this.gravity > 0) ||
+        this.autoDuckHold > 0 ||
+        Math.abs(this.currentEyeHeight - this.lastTargetEyeHeight) > 1e-4 ||
+        Boolean(this.standingMesh && this.standingLocalFoot && isViewerAnimating(v)))
+    );
+  }
 
   constructor(private readonly host: WalkthroughHostElement) {
     this.rebuildBindings();
@@ -1673,8 +1757,10 @@ export class WalkthroughController {
       this.standingLocalFoot = null;
     }
     if (next !== 'orbit') {
+      this.syncTargetEye();
       if (!wasActive) this.activateWalkthrough();
       else this.applyPoseToViewer(this.host.viewer);
+      this.wakeViewer(undefined, true);
     } else {
       this.deactivateWalkthrough();
     }
@@ -1709,6 +1795,8 @@ export class WalkthroughController {
       this.standingLocalFoot = null;
       this.glide = null;
     }
+    this.syncTargetEye();
+    this.wakeViewer(undefined, true);
     if (typeof CustomEvent !== 'undefined') {
       this.host.dispatchEvent?.(
         new CustomEvent('flight-change', {
@@ -1732,6 +1820,8 @@ export class WalkthroughController {
       this.autoCrouched = true;
       this.crouching = true;
     }
+    this.syncTargetEye();
+    this.wakeViewer();
   }
 
   /** Launches an upward jump when grounded & not flying. Returns true if jumped. */
@@ -1762,6 +1852,7 @@ export class WalkthroughController {
     this.grounded = false;
     this.standingMesh = null;
     this.standingLocalFoot = null;
+    this.wakeViewer(v);
     return true;
   }
 
@@ -1825,13 +1916,7 @@ export class WalkthroughController {
     if (this.mode === 'orbit') {
       this.setNavigationMode('walkthrough');
     }
-    this.glide = null;
-    this.glideRing = null;
-    this.removeGlideRing();
-    this.velX = this.velY = this.velZ = 0;
-    this.vy = 0;
-    this.standingMesh = null;
-    this.standingLocalFoot = null;
+    this.stopMotion();
     const targetYaw = bm.yawDeg ?? this.yawDeg;
     const targetPitch = bm.pitchDeg ?? this.pitchDeg;
     const dur = options?.instant
@@ -1846,6 +1931,7 @@ export class WalkthroughController {
       this.grounded = !this.flying;
       this.refreshStandingPlatform(this.host.viewer);
       this.applyPoseToViewer(this.host.viewer);
+      this.wakeViewer(undefined, true);
     } else {
       this.bookmarkTransition = {
         fromPos: [this.footPos[0], this.footPos[1], this.footPos[2]],
@@ -1857,6 +1943,7 @@ export class WalkthroughController {
         elapsed: 0,
         duration: dur,
       };
+      this.wakeViewer(undefined, true);
     }
     this.renderBookmarksUi();
     if (typeof CustomEvent !== 'undefined') {
@@ -1884,22 +1971,17 @@ export class WalkthroughController {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       return;
     }
-    this.glide = null;
-    this.bookmarkTransition = null;
-    this.glideRing = null;
-    this.removeGlideRing();
-    this.velX = this.velY = this.velZ = 0;
-    this.vy = 0;
-    this.standingMesh = null;
-    this.standingLocalFoot = null;
+    this.stopMotion();
     this.footPos = [x, y, z];
     if (yawDeg !== undefined && Number.isFinite(yawDeg)) this.yawDeg = yawDeg;
     if (pitchDeg !== undefined && Number.isFinite(pitchDeg)) {
       this.pitchDeg = Math.max(-MAX_PITCH_DEG, Math.min(MAX_PITCH_DEG, pitchDeg));
     }
     this.initializedPose = true;
+    this.hrKey = this.hudKey = '';
     if (this.mode !== 'orbit') {
       this.applyPoseToViewer(this.host.viewer);
+      this.wakeViewer(undefined, true);
     }
   }
 
@@ -1947,6 +2029,7 @@ export class WalkthroughController {
     this.manualDoors.clear();
     this.doorAnchors.clear();
     this.doorOpen.clear();
+    this.hrKey = this.hudKey = '';
     if (!this.customBookmarks) {
       this.bookmarks = extractWalkthroughBookmarks(
         viewer?.gltf,
@@ -1955,6 +2038,7 @@ export class WalkthroughController {
       this.activeBookmarkIndex = -1;
     }
     if (this.mode !== 'orbit') {
+      this.needsSettleStep = true;
       this.initStartPose(viewer, false);
       this.activateWalkthrough(viewer);
     }
@@ -1967,6 +2051,9 @@ export class WalkthroughController {
     // Yield cleanly to <xr-live> spatial-locomotion during immersive WebXR sessions.
     if (viewer.xrSessionActive) return;
     const dt = Math.max(0, Math.min(0.1, Number(dtSeconds) || 0));
+    const wasSettling = this.needsSettleStep;
+    const wasMoving = this.wtMoving();
+    if (dt > 0) this.needsSettleStep = this.verticalSettling = false;
     let dirty = false;
 
     if (!this.initializedPose) {
@@ -2008,16 +2095,18 @@ export class WalkthroughController {
       const standNeeded = this.standEyeHeight + HEAD_CLEARANCE;
       let headroom = Infinity;
       if (this.collision !== 'none' && (this.autoCrouch || this.crouching)) {
-        headroom = this.measureHeadroom(viewer);
-        const activeDest = this.glide?.to ?? this.bookmarkTransition?.toPos;
-        if (this.autoCrouch && activeDest) {
-          const destH = this.measureHeadroom(
-            viewer,
-            activeDest[0],
-            activeDest[1],
-            activeDest[2],
-          );
-          if (destH < headroom) headroom = destH;
+        const dest = this.autoCrouch ? (this.glide?.to ?? this.bookmarkTransition?.toPos) : undefined;
+        const hk = this.probeKey(viewer, dest ? `${dest}` : '');
+        if (hk === this.hrKey && !isViewerAnimating(viewer)) {
+          headroom = this.hrVal;
+        } else {
+          headroom = this.measureHeadroom(viewer);
+          if (dest) {
+            const destH = this.measureHeadroom(viewer, dest[0], dest[1], dest[2]);
+            if (destH < headroom) headroom = destH;
+          }
+          this.hrKey = hk;
+          this.hrVal = headroom;
         }
       }
       const lowOverhead =
@@ -2041,6 +2130,7 @@ export class WalkthroughController {
       if (this.autoCrouch && headroom < standNeeded) {
         targetEye = Math.min(targetEye, Math.max(0.45, headroom - HEAD_CLEARANCE));
       }
+      this.lastTargetEyeHeight = targetEye;
       if (Math.abs(this.currentEyeHeight - targetEye) > 1e-4) {
         const alpha = Math.min(1, dt * 14);
         this.currentEyeHeight += (targetEye - this.currentEyeHeight) * alpha;
@@ -2203,13 +2293,16 @@ export class WalkthroughController {
       !this.bookmarkTransition &&
       dt > 0
     ) {
-      if (this.stepVerticalPhysics(viewer, dt)) dirty = true;
+      if (this.stepVerticalPhysics(viewer, dt)) {
+        dirty = true;
+        this.verticalSettling = true;
+      }
     }
 
-    // 6. Optional proximity auto-open doors
+    // 6. Optional proximity auto-open doors (also flush on settle / motion stop so idle never stalls below 0.12s)
     if (this.autoOpenRadius > 0 && dt > 0) {
       this.autoOpenAccum += dt;
-      if (this.autoOpenAccum >= 0.12) {
+      if (this.autoOpenAccum >= 0.12 || wasSettling || (wasMoving && !this.wtMoving())) {
         this.autoOpenAccum = 0;
         this.stepAutoOpenDoors(viewer);
       }
@@ -2342,9 +2435,7 @@ export class WalkthroughController {
   private readonly onWheel = (e: WheelEvent): void => {
     if (this.mode === 'orbit') return;
     const attr = this.host.getAttribute?.('wheel-move');
-    if (attr != null && ['false', 'off', '0'].includes(attr.trim().toLowerCase())) {
-      return;
-    }
+    if (attr != null && isOffAttr(attr.trim().toLowerCase())) return;
     const v = this.host.viewer;
     if (!v) return;
     e.preventDefault?.();
@@ -2366,6 +2457,9 @@ export class WalkthroughController {
       -Math.cos(yaw) * cp * step,
     );
     this.applyPoseToViewer(v);
+    if (this.autoOpenRadius > 0 || this.autoCrouch || !this.grounded) {
+      this.wakeViewer(v, true);
+    }
     v.render?.();
   };
 
@@ -2799,6 +2893,7 @@ export class WalkthroughController {
     for (const plugin of getRegisteredPlugins()) {
       plugin.onMeshSelect?.(viewer, detail);
     }
+    this.wakeViewer(viewer, true);
     if (typeof CustomEvent !== 'undefined') {
       this.host.dispatchEvent?.(
         new CustomEvent('meshclick', {
@@ -2921,6 +3016,12 @@ export class WalkthroughController {
     const mount = this.uiMountRoot;
     if (typeof document === 'undefined' || !mount.appendChild) return;
     const locked = this.isPointerLocked();
+    const k = this.probeKey(
+      viewer,
+      `${locked}|${this.yawDeg}|${this.pitchDeg}|${this.currentEyeHeight}|${this.interactDistance}`,
+    );
+    if (k === this.hudKey && !isViewerAnimating(viewer)) return;
+    this.hudKey = k;
     let promptText = '';
     if (locked && Array.isArray(viewer?.meshes)) {
       const hit = raycastWalkthroughScene(
@@ -2938,18 +3039,23 @@ export class WalkthroughController {
       this.removeHud();
       return;
     }
-    if (!this.hudEl) {
-      const el = document.createElement('div');
-      el.setAttribute('data-tl-walkthrough-hud', '');
-      el.style.cssText =
-        'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:25;pointer-events:none;color:#f8fafc;font:600 12px/1.3 system-ui,sans-serif;text-shadow:0 1px 3px rgba(0,0,0,.85)';
-      mount.appendChild(el);
-      this.hudEl = el;
-    }
+    this.hudEl ??= this.mountOverlay(
+      mount,
+      'hud',
+      'top:50%;left:50%;transform:translate(-50%,-50%);z-index:25;pointer-events:none;color:#f8fafc;font:600 12px/1.3 system-ui,sans-serif;text-shadow:0 1px 3px rgba(0,0,0,.85)',
+    );
     if (this.lastHudText !== promptText) {
       this.lastHudText = promptText;
       this.hudEl.textContent = promptText;
     }
+  }
+
+  private mountOverlay(mount: any, suffix: string, css: string): HTMLDivElement {
+    const el = document.createElement('div');
+    el.setAttribute(`data-tl-walkthrough-${suffix}`, '');
+    el.style.cssText = `position:absolute;${css}`;
+    mount.appendChild(el);
+    return el;
   }
 
   private removeHud(): void {
@@ -2974,14 +3080,11 @@ export class WalkthroughController {
       if (this.ringEl) this.ringEl.style.display = 'none';
       return;
     }
-    if (!this.ringEl) {
-      const el = document.createElement('div');
-      el.setAttribute('data-tl-walkthrough-ring', '');
-      el.style.cssText =
-        'position:absolute;left:0;top:0;width:44px;height:44px;border-radius:50%;border:2px solid rgba(56,189,248,0.92);box-shadow:0 0 10px rgba(56,189,248,0.45),inset 0 0 6px rgba(56,189,248,0.25);pointer-events:none;z-index:24;box-sizing:border-box';
-      mount.appendChild(el);
-      this.ringEl = el;
-    }
+    this.ringEl ??= this.mountOverlay(
+      mount,
+      'ring',
+      'left:0;top:0;width:44px;height:44px;border-radius:50%;border:2px solid rgba(56,189,248,.92);box-shadow:0 0 10px rgba(56,189,248,.45),inset 0 0 6px rgba(56,189,248,.25);pointer-events:none;z-index:24;box-sizing:border-box',
+    );
     const scale = 0.65 + 0.55 * (1 - (1 - t) ** 2);
     const opacity = Math.max(0, 1 - t ** 1.6);
     this.ringEl.style.display = '';
@@ -3054,14 +3157,11 @@ export class WalkthroughController {
       if (this.hoverRingEl) this.hoverRingEl.style.display = 'none';
       return;
     }
-    if (!this.hoverRingEl) {
-      const el = document.createElement('div');
-      el.setAttribute('data-tl-walkthrough-hover-ring', '');
-      el.style.cssText =
-        'position:absolute;left:0;top:0;width:40px;height:40px;border-radius:50%;border:2px solid rgba(255,255,255,0.7);box-shadow:0 0 6px rgba(15,23,42,0.35);pointer-events:none;z-index:23;box-sizing:border-box;opacity:0.75';
-      mount.appendChild(el);
-      this.hoverRingEl = el;
-    }
+    this.hoverRingEl ??= this.mountOverlay(
+      mount,
+      'hover-ring',
+      'left:0;top:0;width:40px;height:40px;border-radius:50%;border:2px solid rgba(255,255,255,.7);box-shadow:0 0 6px rgba(15,23,42,.35);pointer-events:none;z-index:23;box-sizing:border-box;opacity:.75',
+    );
     this.hoverRingEl.style.display = '';
     this.hoverRingEl.style.transform = `translate(${proj.x.toFixed(1)}px,${proj.y.toFixed(1)}px) translate(-50%,-50%) scale(1,0.55)`;
   }
@@ -3084,14 +3184,11 @@ export class WalkthroughController {
       this.removeBookmarksUi();
       return;
     }
-    if (!this.bookmarksEl) {
-      const bar = document.createElement('div');
-      bar.setAttribute('data-tl-walkthrough-bookmarks', '');
-      bar.style.cssText =
-        'position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)';
-      mount.appendChild(bar);
-      this.bookmarksEl = bar;
-    }
+    this.bookmarksEl ??= this.mountOverlay(
+      mount,
+      'bookmarks',
+      'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
+    );
     while (this.bookmarksEl.firstChild) {
       this.bookmarksEl.removeChild(this.bookmarksEl.firstChild);
     }
@@ -3172,56 +3269,44 @@ export class WalkthroughController {
       }
       if (this.currentEyeHeight !== prevEye) poseDirty = true;
     }
+    const hasA = (k: string) => Boolean(this.host.hasAttribute?.(k));
+    const lowA = (k: string) => getA(k)?.trim().toLowerCase() ?? '';
+    const takeA = (k: string, lower = false): string | null | undefined => {
+      if (!has(k)) return undefined;
+      const t = getA(k)?.trim();
+      const raw = t == null ? null : lower ? t.toLowerCase() : t;
+      const changed =
+        !applyNow ||
+        Boolean(changedAttrs?.has(k)) ||
+        raw !== (this.lastAttrs.get(k) ?? null);
+      this.lastAttrs.set(k, raw);
+      return changed ? raw : undefined;
+    };
     if (has('walk-speed')) {
       this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
     }
-    if (has('arrow-keys')) {
-      const rawArrow = getA('arrow-keys')?.trim().toLowerCase() ?? null;
-      const arrowChanged =
-        !applyNow ||
-        Boolean(changedAttrs?.has('arrow-keys')) ||
-        rawArrow !== this.lastArrowKeysAttr;
-      this.lastArrowKeysAttr = rawArrow;
-      if (arrowChanged) {
-        const nextArrow = parseArrowKeysMode(rawArrow);
-        if (nextArrow !== this.arrowKeys) {
-          this.arrowKeys = nextArrow;
-          this.rebuildBindings();
-        }
+    const rawArrow = takeA('arrow-keys', true);
+    if (rawArrow !== undefined) {
+      const nextArrow = parseArrowKeysMode(rawArrow);
+      if (nextArrow !== this.arrowKeys) {
+        this.arrowKeys = nextArrow;
+        this.rebuildBindings();
       }
     }
-    if (has('turn-speed')) {
-      const rawTurn = getA('turn-speed')?.trim() ?? null;
-      const turnChanged =
-        !applyNow ||
-        Boolean(changedAttrs?.has('turn-speed')) ||
-        rawTurn !== this.lastTurnSpeedAttr;
-      this.lastTurnSpeedAttr = rawTurn;
-      if (turnChanged) {
-        this.turnSpeedDeg = parseTurnSpeedDeg(rawTurn);
-      }
-    }
-    if (has('key-bindings')) {
-      const rawKbAttr = getA('key-bindings')?.trim() ?? null;
-      const kbChanged =
-        !applyNow ||
-        Boolean(changedAttrs?.has('key-bindings')) ||
-        rawKbAttr !== this.lastKeyBindingsAttr;
-      this.lastKeyBindingsAttr = rawKbAttr;
-      if (kbChanged) {
-        if (!rawKbAttr) {
-          if (Object.keys(this.customKeyBindings).length) {
-            this.setKeyBindings(null);
+    const rawTurn = takeA('turn-speed');
+    if (rawTurn !== undefined) this.turnSpeedDeg = parseTurnSpeedDeg(rawTurn);
+    const rawKbAttr = takeA('key-bindings');
+    if (rawKbAttr !== undefined) {
+      if (!rawKbAttr) {
+        if (Object.keys(this.customKeyBindings).length) this.setKeyBindings(null);
+      } else {
+        try {
+          const parsed = JSON.parse(rawKbAttr);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            this.setKeyBindings(parsed as WalkthroughKeyBindingsInput);
           }
-        } else {
-          try {
-            const parsed = JSON.parse(rawKbAttr);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              this.setKeyBindings(parsed as WalkthroughKeyBindingsInput);
-            }
-          } catch {
-            // Silently ignore malformed JSON in key-bindings attribute.
-          }
+        } catch {
+          // Silently ignore malformed JSON in key-bindings attribute.
         }
       }
     }
@@ -3230,94 +3315,49 @@ export class WalkthroughController {
       const maxGlide = maxGlideRaw ? parseLengthMeters(maxGlideRaw, 0) : 0;
       this.maxGlideDistance = Number.isFinite(maxGlide) && maxGlide > 0 ? maxGlide : null;
     }
-    if (has('walk-fov')) {
-      const rawFovAttr = getA('walk-fov')?.trim().toLowerCase() ?? null;
-      const walkFovAttrChanged =
-        !applyNow ||
-        Boolean(changedAttrs?.has('walk-fov')) ||
-        rawFovAttr !== this.lastWalkFovAttr;
-      this.lastWalkFovAttr = rawFovAttr;
-      if (walkFovAttrChanged) {
-        const prevFov = this.walkFov;
-        if (
-          rawFovAttr === 'inherit' ||
-          rawFovAttr === 'none' ||
-          rawFovAttr === 'off'
-        ) {
-          this.walkFov = null;
-        } else if (rawFovAttr) {
-          const fn = Number(rawFovAttr.replace(/deg$/i, ''));
-          this.walkFov =
-            Number.isFinite(fn) && fn > 0
-              ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
-              : DEFAULT_WALK_FOV;
-        } else {
-          // Respect an explicit host `field-of-view` if no explicit `walk-fov` was requested.
-          this.walkFov = this.host.hasAttribute?.('field-of-view')
-            ? null
+    const rawFovAttr = takeA('walk-fov', true);
+    if (rawFovAttr !== undefined) {
+      const prevFov = this.walkFov;
+      if (rawFovAttr === 'inherit' || rawFovAttr === 'none' || rawFovAttr === 'off') {
+        this.walkFov = null;
+      } else if (rawFovAttr) {
+        const fn = Number(rawFovAttr.replace(/deg$/i, ''));
+        this.walkFov =
+          Number.isFinite(fn) && fn > 0
+            ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
             : DEFAULT_WALK_FOV;
-        }
-        if (changedAttrs?.has('walk-fov') || this.walkFov !== prevFov) {
-          fovDirty = true;
-        }
+      } else {
+        this.walkFov = hasA('field-of-view') ? null : DEFAULT_WALK_FOV;
       }
+      if (changedAttrs?.has('walk-fov') || this.walkFov !== prevFov) fovDirty = true;
     }
+    const numA = (k: string, cur: number, def: number, max: number) => {
+      const r = getA(k)?.trim();
+      if (!r) return def;
+      const n = Number(r);
+      return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : cur;
+    };
     if (has('bookmarks-ui')) {
       const prevBm = this.showBookmarksUi;
-      if (this.host.hasAttribute?.('bookmarks-ui')) {
-        const rawBmUi = getA('bookmarks-ui')?.trim().toLowerCase() ?? '';
-        this.showBookmarksUi = rawBmUi !== 'false' && rawBmUi !== 'off' && rawBmUi !== '0';
-      } else {
-        this.showBookmarksUi = false;
-      }
+      this.showBookmarksUi = hasA('bookmarks-ui') && !isOffAttr(lowA('bookmarks-ui'));
       if (changedAttrs?.has('bookmarks-ui') || this.showBookmarksUi !== prevBm) {
         bookmarksDirty = true;
       }
     }
-    if (has('jump-speed')) {
-      const jumpRaw = getA('jump-speed')?.trim();
-      if (jumpRaw) {
-        const jn = Number(jumpRaw);
-        if (Number.isFinite(jn)) this.jumpSpeed = Math.max(0, Math.min(15, jn));
-      } else {
-        this.jumpSpeed = 4.6;
-      }
-    }
-    if (has('gravity')) {
-      const gravRaw = getA('gravity')?.trim();
-      if (gravRaw) {
-        const gn = Number(gravRaw);
-        if (Number.isFinite(gn)) this.gravity = Math.max(0, Math.min(30, gn));
-      } else {
-        this.gravity = 9.81;
-      }
-    }
+    if (has('jump-speed')) this.jumpSpeed = numA('jump-speed', this.jumpSpeed, 4.6, 15);
+    if (has('gravity')) this.gravity = numA('gravity', this.gravity, 9.81, 30);
     if (has('interact-distance')) {
-      this.interactDistance = parseLengthMeters(
-        getA('interact-distance'),
-        2.8,
-        0.5,
-        12,
-      );
+      this.interactDistance = parseLengthMeters(getA('interact-distance'), 2.8, 0.5, 12);
     }
     if (has('auto-open-doors')) {
-      if (this.host.hasAttribute?.('auto-open-doors')) {
-        const rawAuto = getA('auto-open-doors')?.trim().toLowerCase() ?? '';
-        this.autoOpenRadius =
-          rawAuto === 'false' || rawAuto === 'off' || rawAuto === '0'
-            ? 0
-            : parseLengthMeters(rawAuto, 1.6, 0.5, 6);
-      } else {
-        this.autoOpenRadius = 0;
-      }
+      const rawAuto = lowA('auto-open-doors');
+      this.autoOpenRadius =
+        !hasA('auto-open-doors') || isOffAttr(rawAuto)
+          ? 0
+          : parseLengthMeters(rawAuto, 1.6, 0.5, 6);
     }
     if (has('auto-crouch')) {
-      if (this.host.hasAttribute?.('auto-crouch')) {
-        const rawAc = getA('auto-crouch')?.trim().toLowerCase() ?? '';
-        this.autoCrouch = rawAc !== 'false' && rawAc !== 'off' && rawAc !== '0';
-      } else {
-        this.autoCrouch = true;
-      }
+      this.autoCrouch = !hasA('auto-crouch') || !isOffAttr(lowA('auto-crouch'));
       if (!this.autoCrouch && this.autoCrouched) {
         this.autoCrouched = false;
         this.autoDuckHold = 0;
@@ -3331,55 +3371,37 @@ export class WalkthroughController {
       }
     }
     if (has('collision')) {
-      this.collision =
-        getA('collision')?.trim().toLowerCase() === 'none' ? 'none' : 'auto';
+      this.collision = lowA('collision') === 'none' ? 'none' : 'auto';
     }
 
-    if (has('camera-start')) {
-      const rawStart = getA('camera-start')?.trim() ?? null;
-      const cameraStartChanged =
-        !applyNow ||
-        Boolean(changedAttrs?.has('camera-start')) ||
-        rawStart !== this.lastCameraStartAttr;
-      this.lastCameraStartAttr = rawStart;
-      if (cameraStartChanged) {
-        const start = parseCameraStart(rawStart);
-        if (start) {
-          this.footPos = [...start.position];
-          if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
-          if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
-          this.glide = null;
-          this.glideRing = null;
-          this.removeGlideRing();
-          this.bookmarkTransition = null;
-          this.velX = this.velY = this.velZ = 0;
-          this.vy = 0;
-          this.lastGroundY = null;
-          this.standingMesh = null;
-          this.standingLocalFoot = null;
-          this.initializedPose = true;
-          if (applyNow) {
-            if (this.host.viewer) this.refreshStandingPlatform(this.host.viewer);
-            poseDirty = true;
-          }
-        }
+    const rawStart = takeA('camera-start');
+    const start = rawStart !== undefined ? parseCameraStart(rawStart) : null;
+    if (start) {
+      this.footPos = [...start.position];
+      if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
+      if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
+      this.stopMotion();
+      this.lastGroundY = null;
+      this.initializedPose = true;
+      if (applyNow) {
+        if (this.host.viewer) this.refreshStandingPlatform(this.host.viewer);
+        poseDirty = true;
       }
     }
 
-    let navChanged = false;
-    let wantMode: WalkthroughNavigationMode = this.mode;
-    if (has('navigation')) {
-      const rawNav = getA('navigation')?.trim().toLowerCase() ?? null;
-      navChanged =
-        applyNow &&
-        (Boolean(changedAttrs?.has('navigation')) || rawNav !== this.lastNavAttr);
-      this.lastNavAttr = rawNav;
-      wantMode =
-        rawNav === 'fly'
+    const rawNav = takeA('navigation', true);
+    const navChanged = applyNow && rawNav !== undefined;
+    const wantMode: WalkthroughNavigationMode =
+      rawNav === undefined
+        ? this.mode
+        : rawNav === 'fly'
           ? 'fly'
           : rawNav === 'walkthrough'
             ? 'walkthrough'
             : 'orbit';
+
+    if (has('eye-height') || has('crouch-height') || has('auto-crouch') || has('collision')) {
+      this.syncTargetEye();
     }
 
     if (applyNow) {
@@ -3390,8 +3412,12 @@ export class WalkthroughController {
         if (fovDirty) {
           this.applyWalkFovToViewer(this.host.viewer);
         }
-        if (poseDirty) {
-          this.applyPoseToViewer(this.host.viewer);
+        if (poseDirty) this.applyPoseToViewer(this.host.viewer);
+        if (
+          poseDirty ||
+          ['gravity', 'interact-distance', 'auto-open-doors', 'auto-crouch', 'collision'].some(has)
+        ) {
+          this.wakeViewer(undefined, true);
         }
       }
       if (bookmarksDirty || navChanged) {
@@ -3460,7 +3486,9 @@ export class WalkthroughController {
       v.resetTurntableRotation?.(0);
       this.applyWalkFovToViewer(v);
       this.initStartPose(v, false);
+      this.syncTargetEye();
       this.applyPoseToViewer(v);
+      this.wakeViewer(v, true);
     }
     this.attachInputListeners();
     this.renderBookmarksUi();
@@ -3472,22 +3500,15 @@ export class WalkthroughController {
     this.removeBookmarksUi();
     this.keys.clear();
     this.altEventHeld = false;
-    this.glide = null;
-    this.bookmarkTransition = null;
-    this.glideRing = null;
-    this.removeGlideRing();
+    this.stopMotion();
     this.clearHoverRing();
     this.hoverRingEl?.remove?.();
     this.hoverRingEl = null;
-    this.velX = this.velY = this.velZ = 0;
-    this.vy = 0;
-    this.crouching = false;
-    this.crouchToggle = false;
-    this.autoCrouched = false;
+    this.crouching = this.crouchToggle = this.autoCrouched = false;
     this.autoDuckHold = 0;
     this.currentEyeHeight = this.standEyeHeight;
-    this.standingMesh = null;
-    this.standingLocalFoot = null;
+    this.syncTargetEye();
+    this.needsSettleStep = this.verticalSettling = false;
     const v = this.host.viewer;
     if (v) {
       if (this.savedFov !== null && typeof v.setFieldOfView === 'function') {
@@ -3545,7 +3566,12 @@ export class WalkthroughController {
     );
     viewer.setCamera(finalPose.thetaDeg, finalPose.phiDeg, finalPose.distance);
     viewer.jumpCameraToGoal?.();
+    viewer.requestRender?.();
   }
+
+  private readonly onPointerLockChange = (): void => {
+    if (this.mode !== 'orbit' && !this.disposed) this.wakeViewer(undefined, true);
+  };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (this.mode === 'orbit') return;
@@ -3555,6 +3581,7 @@ export class WalkthroughController {
         const pts = Array.from(this.activeTouches.values());
         this.lastPinchY = (pts[0].y + pts[1].y) * 0.5;
         this.dragging = false;
+        this.wakeViewer();
         return;
       }
     }
@@ -3563,6 +3590,7 @@ export class WalkthroughController {
     this.dragStartX = this.lastX = e.clientX;
     this.dragStartY = this.lastY = e.clientY;
     this.dragMoved = false;
+    this.wakeViewer();
     try {
       (e.target as Element)?.setPointerCapture?.(e.pointerId);
     } catch {
@@ -3637,7 +3665,13 @@ export class WalkthroughController {
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch') this.activeTouches.delete(e.pointerId);
+    if (e.pointerType === 'touch') {
+      const wasPinch = this.activeTouches.size >= 2;
+      this.activeTouches.delete(e.pointerId);
+      if (wasPinch && this.activeTouches.size < 2 && this.mode !== 'orbit') {
+        this.wakeViewer(undefined, true);
+      }
+    }
     if (!this.dragging || e.pointerId !== this.dragPointerId) return;
     this.dragging = false;
     this.dragPointerId = -1;
@@ -3707,6 +3741,7 @@ export class WalkthroughController {
             duration: 0.45,
           };
           this.updateGlideRing(v, 0);
+          this.wakeViewer(v);
         }
       }
     }
@@ -3767,96 +3802,82 @@ export class WalkthroughController {
         this.bookmarkTransition = null;
       }
       this.keys.add(code);
+      this.wakeViewer();
     }
   };
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
-    this.keys.delete(e.code);
+    const hadKey = this.keys.delete(e.code);
     if (e.code === 'AltLeft' || e.code === 'AltRight' || !e.altKey) {
       this.altEventHeld = false;
+    }
+    if (hadKey && this.mode !== 'orbit') {
+      this.needsSettleStep = true;
+      this.wakeViewer();
     }
   };
 
   private readonly onBlur = (): void => {
+    const had =
+      this.keys.size > 0 ||
+      this.dragging ||
+      this.activeTouches.size > 0 ||
+      this.wtMoving();
     this.keys.clear();
-    this.altEventHeld = false;
-    this.velX = this.velY = this.velZ = 0;
-    this.dragging = false;
     this.activeTouches.clear();
+    this.altEventHeld = this.dragging = false;
+    this.velX = this.velY = this.velZ = 0;
+    if (had && this.mode !== 'orbit') this.wakeViewer(undefined, true);
   };
+
+  private toggleGlobalListeners(on: boolean): void {
+    const fn = on ? 'addEventListener' : 'removeEventListener';
+    this.host[fn]?.('pointerup', this.onHostPointerUpCapture as EventListener, true);
+    if (typeof window !== 'undefined') {
+      for (const [ev, h] of [
+        ['pointermove', this.onPointerMove],
+        ['pointerup', this.onPointerUp],
+        ['pointercancel', this.onPointerUp],
+        ['keydown', this.onKeyDown],
+        ['keyup', this.onKeyUp],
+        ['blur', this.onBlur],
+      ] as const) {
+        window[fn](ev, h as EventListener);
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document[fn]?.('pointerlockchange', this.onPointerLockChange);
+    }
+  }
+
+  private togglePointerTarget(t: EventTarget | null, on: boolean): void {
+    const fn = on ? 'addEventListener' : 'removeEventListener';
+    t?.[fn]?.('pointerdown', this.onPointerDown as EventListener);
+    t?.[fn]?.('wheel', this.onWheel as EventListener, on ? {passive: false} : undefined);
+  }
 
   private attachInputListeners(): void {
     const target: EventTarget = this.host.viewer?.canvas ?? this.host;
     if (this.listenersAttached) {
       if (this.pointerTarget !== target) {
-        this.pointerTarget?.removeEventListener?.(
-          'pointerdown',
-          this.onPointerDown as EventListener,
-        );
-        this.pointerTarget?.removeEventListener?.(
-          'wheel',
-          this.onWheel as EventListener,
-        );
-        target.addEventListener?.(
-          'pointerdown',
-          this.onPointerDown as EventListener,
-        );
-        target.addEventListener?.('wheel', this.onWheel as EventListener, {
-          passive: false,
-        });
+        this.togglePointerTarget(this.pointerTarget, false);
+        this.togglePointerTarget(target, true);
         this.pointerTarget = target;
       }
       return;
     }
     this.listenersAttached = true;
     this.pointerTarget = target;
-    target.addEventListener?.(
-      'pointerdown',
-      this.onPointerDown as EventListener,
-    );
-    target.addEventListener?.('wheel', this.onWheel as EventListener, {
-      passive: false,
-    });
-    this.host.addEventListener?.(
-      'pointerup',
-      this.onHostPointerUpCapture as EventListener,
-      true,
-    );
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pointermove', this.onPointerMove);
-      window.addEventListener('pointerup', this.onPointerUp);
-      window.addEventListener('pointercancel', this.onPointerUp);
-      window.addEventListener('keydown', this.onKeyDown);
-      window.addEventListener('keyup', this.onKeyUp);
-      window.addEventListener('blur', this.onBlur);
-    }
+    this.togglePointerTarget(target, true);
+    this.toggleGlobalListeners(true);
   }
 
   private detachInputListeners(): void {
     if (!this.listenersAttached) return;
     this.listenersAttached = false;
-    this.pointerTarget?.removeEventListener?.(
-      'pointerdown',
-      this.onPointerDown as EventListener,
-    );
-    this.pointerTarget?.removeEventListener?.(
-      'wheel',
-      this.onWheel as EventListener,
-    );
-    this.host.removeEventListener?.(
-      'pointerup',
-      this.onHostPointerUpCapture as EventListener,
-      true,
-    );
+    this.togglePointerTarget(this.pointerTarget, false);
     this.pointerTarget = null;
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pointermove', this.onPointerMove);
-      window.removeEventListener('pointerup', this.onPointerUp);
-      window.removeEventListener('pointercancel', this.onPointerUp);
-      window.removeEventListener('keydown', this.onKeyDown);
-      window.removeEventListener('keyup', this.onKeyUp);
-      window.removeEventListener('blur', this.onBlur);
-    }
+    this.toggleGlobalListeners(false);
   }
 }
 
@@ -3960,7 +3981,7 @@ export const walkthroughPlugin: ThreeLivePlugin = {
   },
   needsContinuousFrame(viewer: any): boolean {
     const ctrl = controllerForViewer(viewer);
-    return Boolean(ctrl && ctrl.mode !== 'orbit');
+    return Boolean(ctrl?.needsContinuousFrame(viewer));
   },
   onXRSessionEnd(viewer: unknown): void {
     controllerForViewer(viewer)?.onXRSessionEnd(viewer);

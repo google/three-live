@@ -68,6 +68,7 @@ import {
   type WebGPUPlanarMirrorFallbackHandle,
   type WebGPUPlanarMirrorMaterialHandle,
 } from './plugin';
+import {suspendShadowUpdates} from './shadow-cache';
 import type {PlanarMirrorOptions} from './xr-trait-schema';
 
 const HEX_COLOR_RE = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -2136,7 +2137,7 @@ export class PlanarMirrorControllerCore {
     const prevAutoClearDepth = renderer.autoClearDepth;
     const prevAutoClearStencil = renderer.autoClearStencil;
     const prevXrEnabled = renderer.xr?.enabled;
-    const prevShadowAuto = renderer.shadowMap?.autoUpdate;
+    let restoreShadows: (() => void) | null = null;
 
     const savedVis = this.mirrors.map((m) => m.mesh.visible);
     const effectiveVis = this.mirrors.map((m) => isEffectivelyVisible(m.mesh));
@@ -2282,7 +2283,7 @@ export class PlanarMirrorControllerCore {
             if (prevAutoClearStencil !== undefined) renderer.autoClearStencil = true;
           }
           if (renderer.xr && prevXrEnabled !== undefined) renderer.xr.enabled = false;
-          if (renderer.shadowMap && prevShadowAuto !== undefined) renderer.shadowMap.autoUpdate = false;
+          restoreShadows = suspendShadowUpdates(scene, renderer, false);
         }
 
         const renderedSibs: Array<{sib: MirrorRecord; entry: Depth2PoolEntry}> = [];
@@ -2420,7 +2421,10 @@ export class PlanarMirrorControllerCore {
           if (prevAutoClearStencil !== undefined) renderer.autoClearStencil = prevAutoClearStencil;
         }
         if (renderer.xr && prevXrEnabled !== undefined) renderer.xr.enabled = prevXrEnabled;
-        if (renderer.shadowMap && prevShadowAuto !== undefined) renderer.shadowMap.autoUpdate = prevShadowAuto;
+        if (restoreShadows) {
+          restoreShadows();
+          restoreShadows = null;
+        }
         if (typeof prevCubeFace === 'number') {
           renderer.setRenderTarget(prevRt, prevCubeFace, prevMipLevel ?? 0);
         } else {

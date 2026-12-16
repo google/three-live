@@ -18,8 +18,8 @@
  * responsive layout, mesh inspection, and one-tap spatial/AR launch.
  */
 
-import type {CaptureOptions} from './three-js-view';
-export type {CaptureOptions};
+import type {CaptureOptions, PerfStats, QualityPreset} from './three-js-view';
+export type {CaptureOptions, PerfStats, QualityPreset};
 import {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
@@ -3643,6 +3643,14 @@ export class ThreeLiveElement extends BaseElement {
         finish(null, e);
       }
     });
+  }
+
+  /** Returns a lightweight snapshot of live rendering performance metrics. */
+  public getPerfStats(): PerfStats | null {
+    return (
+      (this.viewer as {getPerfStats?: () => PerfStats} | null)?.getPerfStats?.() ??
+      null
+    );
   }
 
   public positionAndNormalFromPoint(

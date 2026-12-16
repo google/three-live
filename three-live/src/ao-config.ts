@@ -131,7 +131,8 @@ export function resolveScreenSpaceAOConfig(
       ? Math.max(0.05, Math.min(10, radiusNum))
       : autoAmbientOcclusionRadius(sceneRadius);
 
-  // low: half-res, 8 samples; medium (default): full-res, 12; high: full-res, 16.
+  // low: half-res, 8 samples; medium (default): half-res, 12; high: full-res, 16.
+  // Matches Android Filament (`resolution = if (quality == "high") 1.0f else 0.5f`).
   const q = get('ambient-occlusion-quality')?.trim().toLowerCase();
   const quality: AmbientOcclusionQuality =
     q === 'low' || q === 'high' ? q : 'medium';
@@ -143,7 +144,7 @@ export function resolveScreenSpaceAOConfig(
     radius,
     thickness: Math.max(0.05, radius),
     quality,
-    halfRes: quality === 'low',
+    halfRes: quality !== 'high',
     samples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
     denoiseSamples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
   };

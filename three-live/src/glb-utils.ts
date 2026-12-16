@@ -214,6 +214,8 @@ export interface ViewOptions {
   maxDpr?: number;
   /** Maximum anisotropic texture filtering cap (1..16, default 8; clamped to device max). */
   textureAnisotropy?: number;
+  /** Retain the WebGL2 drawing buffer after presentation (default `false`). */
+  preserveDrawingBuffer?: boolean;
   exposure?: number | 'auto';
   /** Minimum automatic exposure clamp (`0.05..10.0`, default `0.35`). */
   exposureMin?: number;

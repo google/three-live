@@ -661,6 +661,20 @@ public final class XRLiveRuntimeSession {
   private var variantEntries: [VariantEntry] = []
   private var nextVariantId = 0
   private var materialSlots: [XRMaterialTextureSlots] = []
+  private var perfFrameTimeEmaMs: Double = 0.0
+  private var perfRenderSubmitMs: Double = 0.0
+  private var perfDpr: Double = 1.0
+  private var perfDynamicDprScale: Double = 1.0
+  private var perfDrawCalls: Int = 0
+  private var perfTriangles: Int = 0
+  private var perfTextures: Int = 0
+  private var perfGeometries: Int = 0
+  private var perfShadowBakeCount: Int = 0
+  private var perfShadowInvalidationCount: Int = 0
+  private var perfActiveMirrors: Int = 0
+  private var perfQualityTier: Int = 0
+  private var perfQualityPreset: String = "auto"
+  private var perfBackend: String = "metal"
 
   private var nodes: [NodeState] = []
   private var nodeInstanceCounts: [Int] = []
@@ -3016,6 +3030,10 @@ public final class XRLiveRuntimeSession {
   /// steps lazy follow (`headPose` / `handPoses` in world space) and orbit traits.
   public func step(dt: Double, headPose: XRPose? = nil, handPoses: [XRHand: XRPose] = [:]) {
     if isLifecyclePaused { return }
+    if dt.isFinite && dt > 0 && dt <= 0.25 {
+      let ms = dt * 1000.0
+      perfFrameTimeEmaMs = perfFrameTimeEmaMs == 0.0 ? ms : (perfFrameTimeEmaMs * 0.8 + ms * 0.2)
+    }
     if dt.isFinite && dt > 0 && animationDuration > 0 {
       let next = animationCurrentTime + min(dt, 0.25) * animationTimeScale
       let wrapped = next.truncatingRemainder(dividingBy: animationDuration)
@@ -5067,6 +5085,65 @@ public final class XRLiveRuntimeSession {
     return out
   }
 
+  /// Updates live host renderer telemetry reported by `getPerfStats()`.
+  public func updatePerfMetrics(
+    frameMs: Double? = nil,
+    renderSubmitMs: Double? = nil,
+    dpr: Double? = nil,
+    dynamicDprScale: Double? = nil,
+    drawCalls: Int? = nil,
+    triangles: Int? = nil,
+    textures: Int? = nil,
+    geometries: Int? = nil,
+    shadowBakeCount: Int? = nil,
+    shadowInvalidationCount: Int? = nil,
+    activeMirrors: Int? = nil,
+    qualityTier: Int? = nil,
+    qualityPreset: String? = nil,
+    backend: String? = nil
+  ) {
+    if let v = frameMs, v.isFinite && v >= 0 { perfFrameTimeEmaMs = v }
+    if let v = renderSubmitMs, v.isFinite && v >= 0 { perfRenderSubmitMs = v }
+    if let v = dpr, v.isFinite && v > 0 { perfDpr = v }
+    if let v = dynamicDprScale, v.isFinite && v > 0 { perfDynamicDprScale = v }
+    if let v = drawCalls { perfDrawCalls = max(0, v) }
+    if let v = triangles { perfTriangles = max(0, v) }
+    if let v = textures { perfTextures = max(0, v) }
+    if let v = geometries { perfGeometries = max(0, v) }
+    if let v = shadowBakeCount { perfShadowBakeCount = max(0, v) }
+    if let v = shadowInvalidationCount { perfShadowInvalidationCount = max(0, v) }
+    if let v = activeMirrors { perfActiveMirrors = max(0, v) }
+    if let v = qualityTier { perfQualityTier = max(0, v) }
+    if let v = qualityPreset { perfQualityPreset = v }
+    if let v = backend { perfBackend = v }
+  }
+
+  /// Returns a lightweight snapshot of live runtime performance metrics (Web `getPerfStats()` parity).
+  public func getPerfStats() -> XRPerfStats {
+    let activeLights = punctualLights.filter { $0.intensity > 0 }.count
+    let shadowCastingLights = punctualLights.filter { $0.intensity > 0 && ($0.shadow?.cast ?? false) }.count
+    let fps = perfFrameTimeEmaMs > 0.0 ? (1000.0 / perfFrameTimeEmaMs) : 0.0
+    return XRPerfStats(
+      fps: fps,
+      frameMs: perfFrameTimeEmaMs,
+      renderSubmitMs: perfRenderSubmitMs,
+      dpr: perfDpr,
+      dynamicDprScale: perfDynamicDprScale,
+      drawCalls: perfDrawCalls,
+      triangles: perfTriangles,
+      textures: perfTextures,
+      geometries: perfGeometries,
+      activeLights: activeLights,
+      shadowCastingLights: shadowCastingLights,
+      shadowBakeCount: perfShadowBakeCount,
+      shadowInvalidationCount: perfShadowInvalidationCount,
+      activeMirrors: perfActiveMirrors,
+      qualityTier: perfQualityTier,
+      qualityPreset: perfQualityPreset,
+      backend: perfBackend
+    )
+  }
+
   private func flush() {
     let transforms = dirtyTransforms.sorted()
     let visibility = dirtyVisibility.sorted()
@@ -5084,6 +5161,65 @@ public final class XRLiveRuntimeSession {
     for i in mats where i < materials.count {
       d.materialChanged(i, material: Self.publicMaterial(materials[i]))
     }
+  }
+}
+
+/// Lightweight snapshot of live rendering performance metrics (Web `PerfStats` parity).
+public struct XRPerfStats: Sendable, Equatable {
+  public var fps: Double
+  public var frameMs: Double
+  public var renderSubmitMs: Double
+  public var dpr: Double
+  public var dynamicDprScale: Double
+  public var drawCalls: Int
+  public var triangles: Int
+  public var textures: Int
+  public var geometries: Int
+  public var activeLights: Int
+  public var shadowCastingLights: Int
+  public var shadowBakeCount: Int
+  public var shadowInvalidationCount: Int
+  public var activeMirrors: Int
+  public var qualityTier: Int
+  public var qualityPreset: String
+  public var backend: String
+
+  public init(
+    fps: Double = 0.0,
+    frameMs: Double = 0.0,
+    renderSubmitMs: Double = 0.0,
+    dpr: Double = 1.0,
+    dynamicDprScale: Double = 1.0,
+    drawCalls: Int = 0,
+    triangles: Int = 0,
+    textures: Int = 0,
+    geometries: Int = 0,
+    activeLights: Int = 0,
+    shadowCastingLights: Int = 0,
+    shadowBakeCount: Int = 0,
+    shadowInvalidationCount: Int = 0,
+    activeMirrors: Int = 0,
+    qualityTier: Int = 0,
+    qualityPreset: String = "auto",
+    backend: String = "metal"
+  ) {
+    self.fps = fps
+    self.frameMs = frameMs
+    self.renderSubmitMs = renderSubmitMs
+    self.dpr = dpr
+    self.dynamicDprScale = dynamicDprScale
+    self.drawCalls = drawCalls
+    self.triangles = triangles
+    self.textures = textures
+    self.geometries = geometries
+    self.activeLights = activeLights
+    self.shadowCastingLights = shadowCastingLights
+    self.shadowBakeCount = shadowBakeCount
+    self.shadowInvalidationCount = shadowInvalidationCount
+    self.activeMirrors = activeMirrors
+    self.qualityTier = qualityTier
+    self.qualityPreset = qualityPreset
+    self.backend = backend
   }
 }
 

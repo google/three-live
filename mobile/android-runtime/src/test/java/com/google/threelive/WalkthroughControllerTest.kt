@@ -695,4 +695,64 @@ class WalkthroughControllerTest {
     assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wt.mode)
     wt.xrActive = false
   }
+
+  @Test
+  fun needsContinuousFrameIdleSleepAndWake() {
+    val wt = WalkthroughController()
+    addFloor(wt)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    assertTrue("teleportTo schedules a settle tick", wt.needsContinuousFrame())
+    wt.step(0.0)
+    assertTrue("dt == 0 tick preserves pending settle step", wt.needsContinuousFrame())
+    wt.step(0.016)
+    assertFalse("Settled idle walkthrough returns false", wt.needsContinuousFrame())
+
+    // Bare Alt modifier stays idle; remapped continuous Alt wakes loop.
+    wt.setKeyDown("AltLeft", true)
+    assertFalse("Bare AltLeft stays idle", wt.needsContinuousFrame())
+    wt.setKeyBindings(mapOf(WalkthroughAction.FORWARD to listOf("AltLeft")))
+    assertTrue("AltLeft bound to continuous action wakes loop", wt.needsContinuousFrame())
+    wt.setKeyBindings(null)
+    wt.setKeyDown("AltLeft", false)
+    wt.step(0.016)
+    assertFalse(wt.needsContinuousFrame())
+
+    // Hold-crouch release keeps loop active via settle step until eye height recovers.
+    wt.setKeyDown("ControlLeft", true)
+    repeat(120) { wt.step(0.05) }
+    wt.setKeyDown("ControlLeft", false)
+    assertTrue("Releasing hold-crouch queues settle step", wt.needsContinuousFrame())
+    wt.step(0.016)
+    assertTrue("Eye height recovery keeps loop active", wt.needsContinuousFrame())
+    repeat(120) { wt.step(0.05) }
+    assertFalse("Sleeps once hold-crouch recovery completes", wt.needsContinuousFrame())
+
+    wt.setKeyDown("KeyW", true)
+    assertTrue(wt.needsContinuousFrame())
+    wt.step(0.1)
+    wt.setKeyDown("KeyW", false)
+    assertTrue("Residual damping velocity keeps loop active", wt.needsContinuousFrame())
+    repeat(120) { wt.step(0.05) }
+    assertFalse("Sleeps once velocity damps to zero", wt.needsContinuousFrame())
+
+    wt.setCrouching(true)
+    assertTrue(wt.needsContinuousFrame())
+    repeat(120) { wt.step(0.05) }
+    assertFalse("Sleeps once crouch eye-height finishes", wt.needsContinuousFrame())
+
+    wt.setCrouching(false)
+    repeat(120) { wt.step(0.05) }
+    assertTrue(wt.jump())
+    assertTrue(wt.needsContinuousFrame())
+    repeat(120) { wt.step(0.05) }
+    assertFalse("Sleeps after landing", wt.needsContinuousFrame())
+
+    wt.setMoveInput(1.0, 0.0)
+    assertTrue(wt.needsContinuousFrame())
+    wt.xrActive = true
+    assertFalse(wt.needsContinuousFrame())
+    wt.xrActive = false
+    wt.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    assertFalse(wt.needsContinuousFrame())
+  }
 }

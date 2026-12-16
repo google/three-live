@@ -15,7 +15,7 @@
 import * as assert from 'assert';
 import * as THREE from 'three/webgpu';
 import {NodeUpdateType} from 'three/tsl';
-import {createWebGPUAOState, webgpuScreenSpaceAO} from '../src/webgpu-gtao';
+import {createWebGPUAOState, getWebGPUAOState, webgpuScreenSpaceAO} from '../src/webgpu-gtao';
 
 let passed = 0;
 function check(cond: unknown, msg: string): void {
@@ -35,8 +35,15 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
   check(
     s.scenePass.updateBeforeType === NodeUpdateType.RENDER &&
       s.aoNode.updateBeforeType === NodeUpdateType.RENDER &&
-      s.denoiseNode.updateBeforeType === NodeUpdateType.RENDER,
-    'depth prepass, GTAO, and denoise refresh on every render() call (no stale same-tick AO)',
+      s.denoiseNode.updateBeforeType === NodeUpdateType.RENDER &&
+      s.denoisePass?.updateBeforeType === NodeUpdateType.RENDER,
+    'depth prepass, GTAO, denoise, and RTT denoise pass refresh on every render() call (no stale same-tick AO)',
+  );
+  check(
+    Boolean(s.denoisePass?.isRTTNode) &&
+      s.denoisePass.renderTarget?.texture?.format === THREE.RedFormat &&
+      s.denoisePass.renderTarget?.texture?.type === THREE.UnsignedByteType,
+    'denoise is rendered into an R8 RTTNode so half-res cuts denoise shading work by 4x',
   );
   check(
     s.denoiseNode.constructor?.type === 'DenoiseNode' || s.denoiseNode.type === 'DenoiseNode' ||
@@ -52,6 +59,10 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
       s.material.blendDst === THREE.ZeroFactor && s.material.depthTest === false,
     'composite multiplies AO into the frame (DstColor x Zero, no depth test)',
   );
+  s.denoisePass?.dispose?.();
+  s.denoiseNode?.dispose?.();
+  s.aoNode?.dispose?.();
+  s.scenePass?.dispose?.();
   s.material.dispose();
 }
 
@@ -111,6 +122,135 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
 
   webgpuScreenSpaceAO.render({viewer, renderer: fakeRenderer, scene, camera, width: 32, height: 32});
   check(seen.length === 2, 'a second same-tick render() re-runs the AO composite');
+
+  // 3. Resolution scaling: low & medium (default) scale depth/AO/denoise to 0.5x (never 0.25x); high -> 1x.
+  const stMed = getWebGPUAOState(viewer)!;
+  check(
+    stMed.scenePass.getResolutionScale() === 0.5 &&
+      stMed.aoNode.resolutionScale === 0.5 &&
+      stMed.denoisePass?.getResolutionScale() === 0.5,
+    'default medium quality scales scenePass, aoNode, and denoisePass to 0.5x',
+  );
+  stMed.scenePass.setSize(1920, 1080);
+  stMed.aoNode.setSize(1920, 1080);
+  stMed.denoisePass.setSize(1920, 1080);
+  check(
+    stMed.scenePass.renderTarget.width === 960 &&
+      stMed.scenePass.renderTarget.height === 540 &&
+      stMed.aoNode._aoRenderTarget.width === 960 &&
+      stMed.aoNode._aoRenderTarget.height === 540 &&
+      stMed.denoisePass.renderTarget.width === 960 &&
+      stMed.denoisePass.renderTarget.height === 540 &&
+      stMed.aoNode._resolutionScale?.value === 1,
+    'all three targets allocate exact 960x540 for 1920x1080 and keep aoNode._resolutionScale=1 (1:1 depth, no 2x2 gather bias)',
+  );
+
+  // 4. M8a: 0px drawing buffer skips AO cleanly; 1px dimension clamps scale to 1 (no 0px texture).
+  let dbW = 0;
+  let dbH = 100;
+  let guardRenders = 0;
+  const sizedRenderer = {
+    isWebGPURenderer: true,
+    autoClear: true,
+    getDrawingBufferSize: (t: {set(w: number, h: number): unknown}) => t.set(dbW, dbH),
+    render() {
+      guardRenders++;
+    },
+  };
+  check(
+    webgpuScreenSpaceAO.render({viewer, renderer: sizedRenderer, scene, camera, width: 100, height: 100}) === false &&
+      guardRenders === 0,
+    '0px drawing buffer skips AO render without allocating 0px targets',
+  );
+  dbW = 1;
+  dbH = 100;
+  check(
+    webgpuScreenSpaceAO.render({viewer, renderer: sizedRenderer, scene, camera, width: 1, height: 100}) === true &&
+      stMed.scenePass.getResolutionScale() === 1 &&
+      stMed.aoNode.resolutionScale === 1 &&
+      stMed.denoisePass.getResolutionScale() === 1,
+    '1px drawing buffer forces scale=1 so Math.floor(dim * 0.5) never produces a 0px texture',
+  );
+
+  // 5. M9: scenePass.updateBefore executes at most 1x per webgpuScreenSpaceAO.render()
+  //    (across nested denoisePass + aoNode renderIds), and refreshes on back-to-back calls.
+  const passProto = Object.getPrototypeOf(stMed.scenePass);
+  const origProtoUpdateBefore = passProto.updateBefore;
+  let depthPrepassCalls = 0;
+  passProto.updateBefore = () => {
+    depthPrepassCalls++;
+  };
+  const dedupViewer = {
+    container: {getAttribute: (n: string) => (n === 'ambient-occlusion' ? 'gtao' : null)},
+    bounds: {radius: 4},
+  };
+  try {
+    const nestedRenderer = {
+      isWebGPURenderer: true,
+      autoClear: true,
+      getDrawingBufferSize: (t: {set(w: number, h: number): unknown}) => t.set(1280, 720),
+      render() {
+        const s = getWebGPUAOState(dedupViewer)!;
+        // Simulate nested denoisePass (renderId N+1) and aoNode (renderId N+2) triggers.
+        s.scenePass.updateBefore({renderId: 1});
+        s.scenePass.updateBefore({renderId: 2});
+      },
+    };
+    webgpuScreenSpaceAO.render({viewer: dedupViewer, renderer: nestedRenderer, scene, camera, width: 1280, height: 720});
+    check(
+      depthPrepassCalls === 1,
+      `nested denoisePass + aoNode updateBefore triggers run scenePass only 1x per AO render (got ${depthPrepassCalls})`,
+    );
+    // Back-to-back same-tick AO render (e.g. supersampled capture) refreshes cleanly.
+    webgpuScreenSpaceAO.render({viewer: dedupViewer, renderer: nestedRenderer, scene, camera, width: 2560, height: 1440});
+    check(
+      depthPrepassCalls === 2,
+      `second back-to-back same-tick AO render refreshes scenePass (got ${depthPrepassCalls})`,
+    );
+  } finally {
+    passProto.updateBefore = origProtoUpdateBefore;
+    webgpuScreenSpaceAO.dispose?.(dedupViewer);
+  }
+
+  let quality = 'low';
+  const qViewer = {
+    container: {
+      getAttribute: (n: string) =>
+        n === 'ambient-occlusion' ? 'gtao' : n === 'ambient-occlusion-quality' ? quality : null,
+    },
+    bounds: {radius: 4},
+  };
+  webgpuScreenSpaceAO.render({viewer: qViewer, renderer: fakeRenderer, scene, camera, width: 1920, height: 1080});
+  const stQ = getWebGPUAOState(qViewer)!;
+  check(
+    stQ.scenePass.getResolutionScale() === 0.5 &&
+      stQ.aoNode.resolutionScale === 0.5 &&
+      stQ.denoisePass?.getResolutionScale() === 0.5,
+    'low quality scales scenePass, aoNode, and denoisePass to 0.5x',
+  );
+  quality = 'high';
+  webgpuScreenSpaceAO.render({viewer: qViewer, renderer: fakeRenderer, scene, camera, width: 1920, height: 1080});
+  check(
+    stQ.scenePass.getResolutionScale() === 1 &&
+      stQ.aoNode.resolutionScale === 1 &&
+      stQ.denoisePass?.getResolutionScale() === 1 &&
+      stQ.scenePass.updateBeforeType === NodeUpdateType.RENDER &&
+      stQ.aoNode.updateBeforeType === NodeUpdateType.RENDER &&
+      stQ.denoiseNode.updateBeforeType === NodeUpdateType.RENDER &&
+      stQ.denoisePass?.updateBeforeType === NodeUpdateType.RENDER,
+    'high quality restores 1.0x across all three stages while preserving NodeUpdateType.RENDER',
+  );
+  stQ.scenePass.setSize(1920, 1080);
+  stQ.aoNode.setSize(1920, 1080);
+  stQ.denoisePass.setSize(1920, 1080);
+  check(
+    stQ.scenePass.renderTarget.width === 1920 &&
+      stQ.aoNode._aoRenderTarget.width === 1920 &&
+      stQ.denoisePass.renderTarget.width === 1920,
+    'high quality allocates full 1920x1080 backing dimensions',
+  );
+
+  webgpuScreenSpaceAO.dispose?.(qViewer);
   webgpuScreenSpaceAO.dispose?.(viewer);
 }
 

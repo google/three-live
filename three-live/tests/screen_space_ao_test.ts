@@ -47,7 +47,7 @@ check(parseAmbientOcclusionMode('nonsense') === 'off', 'unknown mode -> off');
   const off = resolveScreenSpaceAOConfig(host({}), 5, {lowPower: false});
   check(!off.enabled, 'no attribute -> AO disabled');
   const on = resolveScreenSpaceAOConfig(host({'ambient-occlusion': 'gtao'}), 5, {lowPower: true});
-  check(on.enabled && on.quality === 'medium' && !on.halfRes, 'gtao enabled even on low-power; medium = full-res');
+  check(on.enabled && on.quality === 'medium' && on.halfRes, 'gtao enabled even on low-power; medium = half-res (matches Filament)');
   check(
     Math.abs(on.radius - autoAmbientOcclusionRadius(5)) < 1e-9 && Math.abs(on.radius - 0.4) < 1e-9,
     'auto radius = clamp(0.08 * sceneRadius, 0.05, 1.5)',
@@ -73,9 +73,10 @@ check(parseAmbientOcclusionMode('nonsense') === 'off', 'unknown mode -> off');
     tuned.intensity === 2 && tuned.radius === 0.3 && tuned.halfRes && tuned.samples === 8,
     'intensity clamps to 2, radius accepts meters, low = half-res 8 samples',
   );
+  const highCfg = resolveScreenSpaceAOConfig(host({'ambient-occlusion': 'gtao', 'ambient-occlusion-quality': 'high'}), 5);
   check(
-    resolveScreenSpaceAOConfig(host({'ambient-occlusion': 'gtao', 'ambient-occlusion-quality': 'high'}), 5).samples === 16,
-    'high quality = 16 samples',
+    highCfg.samples === 16 && !highCfg.halfRes,
+    'high quality = full-res 16 samples',
   );
 }
 

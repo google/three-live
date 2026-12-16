@@ -675,4 +675,67 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(wt.mode, .walkthrough, "KeyF while xrActive must not switch to .fly")
     wt.xrActive = false
   }
+
+  func testNeedsContinuousFrameIdleSleepAndWake() {
+    let wt = WalkthroughController()
+    addFloor(wt)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    XCTAssertTrue(wt.needsContinuousFrame, "teleportTo schedules a settle tick")
+    wt.step(dt: 0)
+    XCTAssertTrue(wt.needsContinuousFrame, "dt == 0 tick preserves pending settle step")
+    wt.step(dt: 0.016)
+    XCTAssertFalse(wt.needsContinuousFrame, "Settled idle walkthrough returns false")
+
+    // Bare Alt modifier does not wake continuous loop, while remapped Alt does.
+    wt.setKeyDown("AltLeft", true)
+    XCTAssertFalse(wt.needsContinuousFrame, "Bare AltLeft stays idle")
+    wt.setKeyBindings([.forward: ["AltLeft"]])
+    XCTAssertTrue(wt.needsContinuousFrame, "AltLeft bound to continuous action wakes loop")
+    wt.setKeyBindings(nil)
+    wt.setKeyDown("AltLeft", false)
+    wt.step(dt: 0.016)
+    XCTAssertFalse(wt.needsContinuousFrame)
+
+    // Hold-crouch release keeps loop active via settle step until eye height recovers.
+    wt.setKeyDown("ControlLeft", true)
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    wt.setKeyDown("ControlLeft", false)
+    XCTAssertTrue(wt.needsContinuousFrame, "Releasing hold-crouch queues settle step")
+    wt.step(dt: 0.016)
+    XCTAssertTrue(wt.needsContinuousFrame, "Eye height recovery keeps loop active")
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.needsContinuousFrame, "Sleeps once hold-crouch recovery completes")
+
+    // Held movement key wakes loop; releasing keeps loop active until velocity damps out.
+    wt.setKeyDown("KeyW", true)
+    XCTAssertTrue(wt.needsContinuousFrame)
+    wt.step(dt: 0.1)
+    wt.setKeyDown("KeyW", false)
+    XCTAssertTrue(wt.needsContinuousFrame, "Damping residual velocity keeps loop active")
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.needsContinuousFrame, "Sleeps once velocity damps to zero")
+
+    // Crouch eye-height transition stays active until snapped.
+    wt.setCrouching(true)
+    XCTAssertTrue(wt.needsContinuousFrame)
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.needsContinuousFrame, "Sleeps once crouch eye-height finishes")
+
+    // Airborne jump keeps loop active until grounded.
+    wt.setCrouching(false)
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.jump())
+    XCTAssertTrue(wt.needsContinuousFrame)
+    for _ in 0..<120 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.needsContinuousFrame, "Sleeps after landing")
+
+    // Orbit mode & XR active always return false.
+    wt.setMoveInput(forward: 1.0, right: 0.0)
+    XCTAssertTrue(wt.needsContinuousFrame)
+    wt.xrActive = true
+    XCTAssertFalse(wt.needsContinuousFrame)
+    wt.xrActive = false
+    wt.setNavigationMode(.orbit)
+    XCTAssertFalse(wt.needsContinuousFrame)
+  }
 }

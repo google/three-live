@@ -765,6 +765,8 @@ export function hydrateGLBDataToThree(
           }
           if (inst.instanceMatrix) inst.instanceMatrix.needsUpdate = true;
           if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          if (typeof inst.computeBoundingBox === 'function') inst.computeBoundingBox();
+          if (typeof inst.computeBoundingSphere === 'function') inst.computeBoundingSphere();
           ownedInstancedMeshes.push(inst);
           meshObjectCount++;
           return inst;

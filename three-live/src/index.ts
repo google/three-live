@@ -132,7 +132,12 @@ export {
   type HitDetail,
   type ToneMappingMode,
 } from './glb-utils';
-export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';
+export {
+  ThreeJsView,
+  ThreeJsView as ThreeView,
+  type PerfStats,
+  type QualityPreset,
+} from './three-js-view';
 export {
   activateAR,
   createUSDZBlob,
