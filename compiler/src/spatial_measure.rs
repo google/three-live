@@ -27,6 +27,8 @@ use std::collections::BinaryHeap;
 
 /// Default contact / datum-alignment tolerance in meters (2 mm).
 pub const DEFAULT_MEASURE_TOLERANCE_M: f64 = 0.002;
+/// Maximum allowed contact / datum-alignment tolerance in meters.
+pub const MAX_MEASURE_TOLERANCE_M: f64 = 1_000.0;
 /// Hard per-side triangle cap to guard against DoS on extreme meshes.
 pub const MAX_TRIS_PER_SIDE: usize = 100_000;
 /// Hard triangle-pair test cap for BVH surface-clearance search.
@@ -49,11 +51,28 @@ pub fn is_glb_input(bytes: &[u8], filename: &str) -> bool {
         || filename.trim().to_ascii_lowercase().ends_with(".glb")
 }
 
-/// Loads a [`SceneGraph`] from raw `.js`, `.html`, or `.glb` bytes (including
-/// `KHR_mesh_quantization` and `EXT_meshopt_compression` via `decompress_meshopt_glb`), honoring
-/// active compiler limits and JS engine selection.
-pub fn load_scene_from_bytes(bytes: &[u8], filename: &str) -> Result<SceneGraph, String> {
-    if is_glb_input(bytes, filename) {
+/// Fast byte check to avoid cloning the entire GLB when `meshopt_compression` is absent.
+fn glb_json_mentions_meshopt(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return false;
+    }
+    let jlen = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let Some(jend) = 20usize.checked_add(jlen).filter(|&e| e <= bytes.len()) else {
+        return false;
+    };
+    let needle = b"meshopt_compression";
+    bytes[20..jend].windows(needle.len()).any(|w| w == needle)
+}
+
+/// Loads a [`SceneGraph`] from raw `.js`, `.html`, or `.glb` bytes with explicit format selection
+/// (`is_glb = true` treats `bytes` as binary glTF 2.0 even if `filename` has no `.glb` suffix;
+/// `is_glb = false` treats `bytes` as UTF-8 JS/HTML even if `filename` ends with `.glb`).
+pub fn load_scene_from_bytes_with_format(
+    bytes: &[u8],
+    filename: &str,
+    is_glb: bool,
+) -> Result<SceneGraph, String> {
+    if is_glb {
         let max_bytes = crate::constants::active_limits().max_usdz_archive_bytes();
         if bytes.len() > max_bytes {
             return Err(format!(
@@ -62,8 +81,12 @@ pub fn load_scene_from_bytes(bytes: &[u8], filename: &str) -> Result<SceneGraph,
                 max_bytes
             ));
         }
-        let decoded = crate::glb_compress::decompress_meshopt_glb(bytes)?;
-        crate::glb::read_glb(&decoded)
+        if glb_json_mentions_meshopt(bytes) {
+            let decoded = crate::glb_compress::decompress_meshopt_glb(bytes)?;
+            crate::glb::read_glb(&decoded)
+        } else {
+            crate::glb::read_glb(bytes)
+        }
     } else {
         let source = std::str::from_utf8(bytes)
             .map_err(|_| "Input script is not valid UTF-8.".to_string())?;
@@ -80,6 +103,13 @@ pub fn load_scene_from_bytes(bytes: &[u8], filename: &str) -> Result<SceneGraph,
             }
         })
     }
+}
+
+/// Loads a [`SceneGraph`] from raw `.js`, `.html`, or `.glb` bytes (including
+/// `KHR_mesh_quantization` and `EXT_meshopt_compression` via `decompress_meshopt_glb`), honoring
+/// active compiler limits and JS engine selection.
+pub fn load_scene_from_bytes(bytes: &[u8], filename: &str) -> Result<SceneGraph, String> {
+    load_scene_from_bytes_with_format(bytes, filename, is_glb_input(bytes, filename))
 }
 
 /// Options controlling spatial measurement queries.
@@ -117,6 +147,8 @@ impl MeasureOptions {
     fn sanitized(mut self) -> Self {
         if !self.tolerance.is_finite() || self.tolerance < 0.0 {
             self.tolerance = DEFAULT_MEASURE_TOLERANCE_M;
+        } else {
+            self.tolerance = clean_zero(self.tolerance.clamp(0.0, MAX_MEASURE_TOLERANCE_M));
         }
         self.max_tris_per_side = self.max_tris_per_side.min(MAX_TRIS_PER_SIDE);
         self.max_tri_pair_tests = self.max_tri_pair_tests.min(MAX_TRI_PAIR_TESTS);
@@ -264,6 +296,8 @@ pub struct NearestNeighborEntry {
 pub struct SingleNodeMeasurement {
     pub node: NodeMeasureSummary,
     pub nearest: Vec<NearestNeighborEntry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nearest_truncated: bool,
 }
 
 /// Listing of all geometry-bearing nodes in a scene with AABB + grounding.
@@ -749,6 +783,15 @@ impl<'a> SceneIndex<'a> {
     }
 
     fn summarize_node(&self, root: usize, opts: MeasureOptions) -> NodeMeasureSummary {
+        self.summarize_node_with_grounding(root, opts, true)
+    }
+
+    fn summarize_node_with_grounding(
+        &self,
+        root: usize,
+        opts: MeasureOptions,
+        with_grounding: bool,
+    ) -> NodeMeasureSummary {
         let members = self.collect_target_nodes(root, opts);
         let mut aabb = Aabb64::empty();
         let mut mesh_node_count = 0usize;
@@ -762,8 +805,9 @@ impl<'a> SceneIndex<'a> {
         }
         let has_geometry = aabb.is_valid();
         let (aabb_summary, grounding) = if has_geometry {
-            let g = self.compute_grounding(root, &aabb, opts);
-            (Some(aabb.to_summary()), Some(g))
+            let g =
+                if with_grounding { Some(self.compute_grounding(root, &aabb, opts)) } else { None };
+            (Some(aabb.to_summary()), g)
         } else {
             (None, None)
         };
@@ -794,9 +838,15 @@ impl<'a> SceneIndex<'a> {
         for &ni in &members {
             if tris.len() >= cap {
                 if self.single_tri_counts[ni] > 0 {
-                    truncated = true;
+                    // Verify at least one remaining valid triangle exists before marking truncated.
+                    let mut probe = Vec::new();
+                    if append_single_node_triangles(self.scene, ni, &self.world_mats, 0, &mut probe)
+                    {
+                        truncated = true;
+                        break;
+                    }
                 }
-                break;
+                continue;
             }
             let hit_cap =
                 append_single_node_triangles(self.scene, ni, &self.world_mats, cap, &mut tris);
@@ -857,28 +907,29 @@ impl<'a> SceneIndex<'a> {
                             j,
                             &self.world_mats,
                             [ov_min_x, ov_max_x, ov_min_z, ov_max_z],
+                            min_y,
                             max_support_y,
-                            false,
                         ) {
                             (ty, area.max(1e-10).min(aabb_overlap_area), true)
                         } else {
-                            // No triangles actually cover the XZ overlap region (e.g. empty corner of
-                            // an L-shaped mesh whose AABB still overlapped).
+                            // No upward-facing triangles cover the XZ overlap region (e.g. empty
+                            // corner of an L-shape or a downward-facing underside/ceiling).
                             continue;
                         }
                     } else {
                         (cand_aabb.max[1], aabb_overlap_area, false)
                     }
                 } else if tri_count > 0 && tri_count <= MAX_SUPPORT_REFINE_TRIS {
-                    // Candidate's AABB rises above target bottom (e.g., stepped floor, stairs, or
-                    // combined floor+wall shell): inspect upward-facing triangles below target min_y.
+                    // Candidate's AABB rises above target bottom (e.g., stepped floor, sloped
+                    // ramp, stairs, or combined floor+wall shell): clip upward-facing triangles
+                    // against both the XZ footprint and y <= max_support_y.
                     if let Some((ty, area)) = refine_support_top_y_in_xz(
                         self.scene,
                         j,
                         &self.world_mats,
                         [ov_min_x, ov_max_x, ov_min_z, ov_max_z],
+                        min_y,
                         max_support_y,
-                        true,
                     ) {
                         if area <= 1e-8 {
                             continue;
@@ -891,14 +942,14 @@ impl<'a> SceneIndex<'a> {
                     continue;
                 };
 
-            let gap = clean_zero(target_aabb.min[1] - support_top_y);
+            let gap = clean_zero(min_y - support_top_y);
             let candidate = SupportBelowReport {
                 node_index: j,
                 name: display_node_name(self.scene, j),
                 support_top_y: clean_zero(support_top_y),
                 gap,
                 overlap_area_xz: clean_zero(overlap_area_xz),
-                contact: gap.abs() <= opts.tolerance,
+                contact: support_top_y >= min_y - opts.tolerance && support_top_y <= max_support_y,
                 triangle_refined,
             };
 
@@ -938,18 +989,25 @@ impl<'a> SceneIndex<'a> {
     }
 }
 
+#[inline]
+fn mat4_det3x3_f64(m: &Mat4) -> f64 {
+    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+        + m[8] * (m[1] * m[6] - m[5] * m[2])
+}
+
+/// Returns `(mesh, skinned_world_positions, instance_world_matrices, instances_truncated)`.
 fn node_mesh_and_matrices<'a>(
     scene: &'a SceneGraph,
     node_idx: usize,
     world_mats: &[Mat4],
-) -> Option<(&'a Mesh3D, Vec<Option<Vec3>>, Vec<Mat4>)> {
+) -> Option<(&'a Mesh3D, Vec<Option<Vec3>>, Vec<Mat4>, bool)> {
     let base_world = *world_mats.get(node_idx)?;
     if scene.nodes.is_empty() {
         let mesh = scene.meshes.get(node_idx)?;
         if mesh.positions.is_empty() {
             return None;
         }
-        return Some((mesh, Vec::new(), vec![base_world]));
+        return Some((mesh, Vec::new(), vec![base_world], false));
     }
     let node = scene.nodes.get(node_idx)?;
     let mesh = scene.meshes.get(node.mesh?)?;
@@ -1008,12 +1066,14 @@ fn node_mesh_and_matrices<'a>(
                     };
                     skinned.push(wp);
                 }
-                return Some((mesh, skinned, Vec::new()));
+                return Some((mesh, skinned, Vec::new(), false));
             }
         }
     }
 
-    let inst_count = (node.instance_matrices.len() / 16).min(MAX_INSTANCES_PER_NODE);
+    let raw_inst_count = node.instance_matrices.len() / 16;
+    let instances_truncated = raw_inst_count > MAX_INSTANCES_PER_NODE;
+    let inst_count = raw_inst_count.min(MAX_INSTANCES_PER_NODE);
     if inst_count > 0 {
         let mut mats = Vec::with_capacity(inst_count);
         for inst in 0..inst_count {
@@ -1024,9 +1084,9 @@ fn node_mesh_and_matrices<'a>(
             }
             mats.push(mat4_mul_f64(&base_world, &im));
         }
-        Some((mesh, Vec::new(), mats))
+        Some((mesh, Vec::new(), mats, instances_truncated))
     } else {
-        Some((mesh, Vec::new(), vec![base_world]))
+        Some((mesh, Vec::new(), vec![base_world], false))
     }
 }
 
@@ -1035,7 +1095,7 @@ fn compute_single_node_aabb_and_tricount(
     node_idx: usize,
     world_mats: &[Mat4],
 ) -> (Option<Aabb64>, usize) {
-    let Some((mesh, skinned, mats)) = node_mesh_and_matrices(scene, node_idx, world_mats) else {
+    let Some((mesh, skinned, mats, _)) = node_mesh_and_matrices(scene, node_idx, world_mats) else {
         return (None, 0);
     };
     let base_tris =
@@ -1066,7 +1126,20 @@ fn append_single_node_triangles(
     cap: usize,
     out: &mut Vec<BvhTri>,
 ) -> bool {
-    let Some((mesh, skinned, mats)) = node_mesh_and_matrices(scene, node_idx, world_mats) else {
+    append_single_node_triangles_with_signs(scene, node_idx, world_mats, cap, out, None)
+}
+
+fn append_single_node_triangles_with_signs(
+    scene: &SceneGraph,
+    node_idx: usize,
+    world_mats: &[Mat4],
+    cap: usize,
+    out: &mut Vec<BvhTri>,
+    mut out_signs: Option<&mut Vec<f64>>,
+) -> bool {
+    let Some((mesh, skinned, mats, instances_truncated)) =
+        node_mesh_and_matrices(scene, node_idx, world_mats)
+    else {
         return false;
     };
     let base_tris =
@@ -1084,10 +1157,11 @@ fn append_single_node_triangles(
     };
 
     if !skinned.is_empty() {
+        let sign = world_mats
+            .get(node_idx)
+            .map(|m| if mat4_det3x3_f64(m) < 0.0 { -1.0 } else { 1.0 })
+            .unwrap_or(1.0);
         for t in 0..base_tris {
-            if out.len() >= cap {
-                return true;
-            }
             let Some((i0, i1, i2)) = tri_indices(t) else {
                 continue;
             };
@@ -1096,14 +1170,18 @@ fn append_single_node_triangles(
             else {
                 continue;
             };
+            if out.len() >= cap {
+                return true;
+            }
             out.push(BvhTri::new([*a, *b, *c]));
+            if let Some(ref mut signs) = out_signs {
+                signs.push(sign);
+            }
         }
     } else {
         for m in &mats {
+            let sign = if mat4_det3x3_f64(m) < 0.0 { -1.0 } else { 1.0 };
             for t in 0..base_tris {
-                if out.len() >= cap {
-                    return true;
-                }
                 let Some((i0, i1, i2)) = tri_indices(t) else {
                     continue;
                 };
@@ -1119,24 +1197,46 @@ fn append_single_node_triangles(
                 ) else {
                     continue;
                 };
+                if out.len() >= cap {
+                    return true;
+                }
                 out.push(BvhTri::new([a, b, c]));
+                if let Some(ref mut signs) = out_signs {
+                    signs.push(sign);
+                }
             }
         }
     }
-    false
+    instances_truncated && base_tris > 0
 }
 
-/// Clips a 3D triangle against an axis-aligned XZ rectangle `[min_x, max_x, min_z, max_z]` using
-/// Sutherland-Hodgman and returns `(max_y, xz_area)` of the clipped polygon.
-fn clip_tri_to_xz_rect(v: [Vec3; 3], rect: [f64; 4]) -> Option<(f64, f64)> {
+/// Clips a 3D triangle against an axis-aligned XZ rectangle `[min_x, max_x, min_z, max_z]` and an
+/// optional upper plane `y <= max_y` using Sutherland-Hodgman, returning `(max_y, xz_area)` of the
+/// clipped polygon.
+fn clip_tri_to_xz_rect(
+    v: [Vec3; 3],
+    rect: [f64; 4],
+    max_y_clip: Option<f64>,
+) -> Option<(f64, f64)> {
     let [min_x, max_x, min_z, max_z] = rect;
     let mut poly: Vec<Vec3> = vec![v[0], v[1], v[2]];
-    let mut next: Vec<Vec3> = Vec::with_capacity(8);
+    let mut next: Vec<Vec3> = Vec::with_capacity(9);
 
-    // 4 clip half-planes: x >= min_x, x <= max_x, z >= min_z, z <= max_z
-    let planes: [(usize, f64, f64); 4] =
-        [(0, 1.0, min_x), (0, -1.0, -max_x), (2, 1.0, min_z), (2, -1.0, -max_z)];
-    for (axis, sign, bound) in planes {
+    // Clip half-planes: x >= min_x, x <= max_x, z >= min_z, z <= max_z, and optional y <= max_y.
+    let mut planes = [
+        (0usize, 1.0, min_x),
+        (0, -1.0, -max_x),
+        (2, 1.0, min_z),
+        (2, -1.0, -max_z),
+        (1, -1.0, 0.0),
+    ];
+    let plane_count = if let Some(my) = max_y_clip {
+        planes[4] = (1, -1.0, -my);
+        5
+    } else {
+        4
+    };
+    for &(axis, sign, bound) in &planes[..plane_count] {
         if poly.is_empty() {
             return None;
         }
@@ -1192,6 +1292,9 @@ fn clip_tri_to_xz_rect(v: [Vec3; 3], rect: [f64; 4]) -> Option<(f64, f64)> {
             area2 += a[0] * b[1] - a[1] * b[0];
         }
     }
+    if let Some(my) = max_y_clip {
+        max_y = max_y.min(my);
+    }
     let area = 0.5 * area2.abs();
     if max_y.is_finite() && area > 1e-10 {
         Some((max_y, area))
@@ -1200,21 +1303,32 @@ fn clip_tri_to_xz_rect(v: [Vec3; 3], rect: [f64; 4]) -> Option<(f64, f64)> {
     }
 }
 
-/// Refines the highest supporting surface Y of `node_idx` within `xz_rect` and `<= max_support_y`.
+/// Refines the highest upward-facing supporting surface Y of `node_idx` within `xz_rect` and
+/// clipped to `y <= max_support_y` (respecting negative-determinant mirrored transforms).
 fn refine_support_top_y_in_xz(
     scene: &SceneGraph,
     node_idx: usize,
     world_mats: &[Mat4],
     xz_rect: [f64; 4],
+    target_min_y: f64,
     max_support_y: f64,
-    upward_only: bool,
 ) -> Option<(f64, f64)> {
     let mut tris = Vec::new();
-    append_single_node_triangles(scene, node_idx, world_mats, MAX_SUPPORT_REFINE_TRIS, &mut tris);
+    let mut signs = Vec::new();
+    append_single_node_triangles_with_signs(
+        scene,
+        node_idx,
+        world_mats,
+        MAX_SUPPORT_REFINE_TRIS,
+        &mut tris,
+        Some(&mut signs),
+    );
     let [min_x, max_x, min_z, max_z] = xz_rect;
     let mut best_y = f64::NEG_INFINITY;
     let mut total_area = 0.0f64;
-    for tri in &tris {
+    let mut tol_clip_y = f64::NEG_INFINITY;
+    let mut tol_clip_area = 0.0f64;
+    for (tri, &sign) in tris.iter().zip(signs.iter()) {
         if tri.aabb.max[0] < min_x - 1e-6
             || tri.aabb.min[0] > max_x + 1e-6
             || tri.aabb.max[2] < min_z - 1e-6
@@ -1223,25 +1337,49 @@ fn refine_support_top_y_in_xz(
         {
             continue;
         }
-        if upward_only {
-            let n = v_cross(v_sub(tri.v[1], tri.v[0]), v_sub(tri.v[2], tri.v[0]));
-            let len = v_dot(n, n).sqrt();
-            if len <= 1e-12 || (n[1].abs() / len) < 0.5 {
-                continue;
-            }
+        let n = v_cross(v_sub(tri.v[1], tri.v[0]), v_sub(tri.v[2], tri.v[0]));
+        let len = v_dot(n, n).sqrt();
+        if len <= 1e-12 || (sign * n[1] / len) < 0.5 {
+            continue;
         }
-        let Some((cy, area)) = clip_tri_to_xz_rect(tri.v, xz_rect) else {
+        let (clipped, is_tol_clip) = if tri.aabb.max[1] <= max_support_y {
+            (clip_tri_to_xz_rect(tri.v, xz_rect, None), false)
+        } else {
+            // Check whether the portion inside the XZ footprint actually crosses max_support_y;
+            // if so (e.g. a sloped ramp slicing through target_min_y), clip to target_min_y for
+            // an exact zero-gap contact datum, reserving the tolerance-band clip as a fallback
+            // when no triangle crosses below target_min_y (so an adjacent upper-ramp triangle
+            // starting at target_min_y doesn't artificially shift contact to target_min_y + tol).
+            match clip_tri_to_xz_rect(tri.v, xz_rect, None) {
+                Some((cy, area)) if cy <= max_support_y => (Some((cy, area)), false),
+                Some(_) => match clip_tri_to_xz_rect(tri.v, xz_rect, Some(target_min_y)) {
+                    Some(hit) => (Some(hit), false),
+                    None => (clip_tri_to_xz_rect(tri.v, xz_rect, Some(max_support_y)), true),
+                },
+                None => (None, false),
+            }
+        };
+        let Some((cy, area)) = clipped else {
             continue;
         };
         if cy <= max_support_y {
-            if cy > best_y {
-                best_y = cy;
+            if is_tol_clip {
+                if cy > tol_clip_y {
+                    tol_clip_y = cy;
+                }
+                tol_clip_area += area;
+            } else {
+                if cy > best_y {
+                    best_y = cy;
+                }
+                total_area += area;
             }
-            total_area += area;
         }
     }
-    if best_y.is_finite() {
+    if best_y.is_finite() && (!tol_clip_y.is_finite() || best_y >= target_min_y - 1e-9) {
         Some((best_y, total_area))
+    } else if tol_clip_y.is_finite() {
+        Some((tol_clip_y, tol_clip_area))
     } else {
         None
     }
@@ -1298,8 +1436,9 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     }
 
     let sum = va + vb + vc;
-    if sum.abs() <= 1e-30 {
-        // Degenerate collinear triangle: fall back to closest of the 3 edges.
+    let deg_thresh = (1e-24 * v_dot(ab, ab) * v_dot(ac, ac)).max(1e-30);
+    if va < 0.0 || vb < 0.0 || vc < 0.0 || sum <= deg_thresh {
+        // Degenerate or near-collinear triangle: fall back to closest of the 3 edges.
         let (c0, _) = closest_points_segment_segment(a, b, p, p);
         let (c1, _) = closest_points_segment_segment(b, c, p, p);
         let (c2, _) = closest_points_segment_segment(c, a, p, p);
@@ -1369,8 +1508,8 @@ fn segment_intersects_triangle(p0: Vec3, p1: Vec3, a: Vec3, b: Vec3, c: Vec3) ->
     let e2 = v_sub(c, a);
     let h = v_cross(dir, e2);
     let det = v_dot(e1, h);
-    let scale = (v_dot(dir, dir) * v_dot(e1, e1) * v_dot(e2, e2)).sqrt();
-    if scale <= 1e-30 || det.abs() <= 1e-12 * scale {
+    let scale = v_dot(dir, dir).sqrt() * v_dot(e1, e1).sqrt() * v_dot(e2, e2).sqrt();
+    if !scale.is_finite() || scale <= 1e-30 || det.abs() <= 1e-12 * scale {
         return None;
     }
     let inv_det = 1.0 / det;
@@ -1399,12 +1538,25 @@ fn cross2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 }
 
 fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    const EPS: f64 = 1e-12;
+    let area2 = cross2(a, b, c).abs();
+    if area2 <= 1e-24 {
+        return false;
+    }
+    let min_x = a[0].min(b[0]).min(c[0]);
+    let max_x = a[0].max(b[0]).max(c[0]);
+    let min_y = a[1].min(b[1]).min(c[1]);
+    let max_y = a[1].max(b[1]).max(c[1]);
+    let max_edge = (max_x - min_x).max(max_y - min_y).max(1.0);
+    let pad = 1e-12 * max_edge;
+    if p[0] < min_x - pad || p[0] > max_x + pad || p[1] < min_y - pad || p[1] > max_y + pad {
+        return false;
+    }
+    let eps = 1e-12 * area2;
     let d1 = cross2(a, b, p);
     let d2 = cross2(b, c, p);
     let d3 = cross2(c, a, p);
-    let has_neg = d1 < -EPS || d2 < -EPS || d3 < -EPS;
-    let has_pos = d1 > EPS || d2 > EPS || d3 > EPS;
+    let has_neg = d1 < -eps || d2 < -eps || d3 < -eps;
+    let has_pos = d1 > eps || d2 > eps || d3 > eps;
     !(has_neg && has_pos)
 }
 
@@ -1449,6 +1601,9 @@ fn segments_intersect_2d_param(
 /// Checks whether two 3D triangles intersect (edge-pierce or coplanar overlap), returning a
 /// shared world-space witness point when they do.
 fn triangles_intersect(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> Option<Vec3> {
+    if aabb_aabb_dist_sq(&Aabb64::from_tri(t1), &Aabb64::from_tri(t2)) > 1e-18 {
+        return None;
+    }
     const EDGES: [(usize, usize); 3] = [(0, 1), (1, 2), (2, 0)];
     for &(i, j) in &EDGES {
         if let Some(p) = segment_intersects_triangle(t1[i], t1[j], t2[0], t2[1], t2[2]) {
@@ -1702,21 +1857,17 @@ impl Ord for HeapPair {
     }
 }
 
-fn compute_surface_clearance(
-    tris_from: Vec<BvhTri>,
+#[allow(clippy::too_many_arguments)]
+fn compute_surface_clearance_bvhs(
+    bvh_a: &Bvh,
     total_from: usize,
     from_truncated: bool,
-    tris_to: Vec<BvhTri>,
+    bvh_b: &Bvh,
     total_to: usize,
     to_truncated: bool,
     aabb_lower_bound: f64,
     opts: MeasureOptions,
 ) -> Option<SurfaceClearanceReport> {
-    if tris_from.is_empty() || tris_to.is_empty() {
-        return None;
-    }
-    let bvh_a = Bvh::build(tris_from);
-    let bvh_b = Bvh::build(tris_to);
     if bvh_a.nodes.is_empty() || bvh_b.nodes.is_empty() {
         return None;
     }
@@ -1728,11 +1879,12 @@ fn compute_surface_clearance(
     let mut best_p2 = bvh_b.tris[0].v[0];
     let mut best_intersecting = false;
     let mut pair_tests = 0usize;
-    let mut truncated = from_truncated || to_truncated;
+    let mut budget_exhausted = false;
 
     if max_tests == 0 {
         let d2 = v_dist_sq(best_p1, best_p2);
-        let dist = clean_zero(d2.sqrt());
+        let intersecting = d2 <= 1e-22;
+        let dist = if intersecting { 0.0 } else { clean_zero(d2.sqrt()) };
         return Some(SurfaceClearanceReport {
             distance: dist,
             aabb_lower_bound: clean_zero(aabb_lower_bound),
@@ -1740,8 +1892,8 @@ fn compute_surface_clearance(
             point_on_to: clean_vec3(best_p2),
             delta: clean_vec3(v_sub(best_p2, best_p1)),
             touching: dist <= opts.tolerance,
-            intersecting: false,
-            exact: false,
+            intersecting,
+            exact: intersecting,
             truncated: true,
             triangles_from: total_from,
             triangles_to: total_to,
@@ -1767,7 +1919,7 @@ fn compute_surface_clearance(
             'leaf: for ta in &bvh_a.tris[sa..ea] {
                 for tb in &bvh_b.tris[sb..eb] {
                     if pair_tests >= max_tests {
-                        truncated = true;
+                        budget_exhausted = true;
                         break 'leaf;
                     }
                     pair_tests += 1;
@@ -1786,12 +1938,12 @@ fn compute_surface_clearance(
                     }
                 }
             }
-            if truncated || best_intersecting {
+            if budget_exhausted || best_intersecting {
                 break;
             }
         } else {
             if heap.len() + 2 > max_heap {
-                truncated = true;
+                budget_exhausted = true;
                 break;
             }
             let split_a = !na.is_leaf()
@@ -1817,6 +1969,7 @@ fn compute_surface_clearance(
     if !best_sq.is_finite() {
         best_sq = v_dist_sq(best_p1, best_p2);
     }
+    let truncated = from_truncated || to_truncated || budget_exhausted;
     let distance = if best_intersecting { 0.0 } else { clean_zero(best_sq.sqrt()) };
     Some(SurfaceClearanceReport {
         distance,
@@ -1826,12 +1979,40 @@ fn compute_surface_clearance(
         delta: clean_vec3(v_sub(best_p2, best_p1)),
         touching: distance <= opts.tolerance,
         intersecting: best_intersecting,
-        exact: !truncated,
+        exact: !truncated || best_intersecting,
         truncated,
         triangles_from: total_from,
         triangles_to: total_to,
         pair_tests,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_surface_clearance(
+    tris_from: Vec<BvhTri>,
+    total_from: usize,
+    from_truncated: bool,
+    tris_to: Vec<BvhTri>,
+    total_to: usize,
+    to_truncated: bool,
+    aabb_lower_bound: f64,
+    opts: MeasureOptions,
+) -> Option<SurfaceClearanceReport> {
+    if tris_from.is_empty() || tris_to.is_empty() {
+        return None;
+    }
+    let bvh_a = Bvh::build(tris_from);
+    let bvh_b = Bvh::build(tris_to);
+    compute_surface_clearance_bvhs(
+        &bvh_a,
+        total_from,
+        from_truncated,
+        &bvh_b,
+        total_to,
+        to_truncated,
+        aabb_lower_bound,
+        opts,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1867,6 +2048,7 @@ fn compute_aabb_gap(a: &AabbSummary, b: &AabbSummary, tolerance: f64) -> AabbGap
 }
 
 fn compute_alignment(a: &AabbSummary, b: &AabbSummary, tolerance: f64) -> DatumAlignmentReport {
+    let tolerance = clean_zero(tolerance);
     let bottom_delta = clean_zero(b.min[1] - a.min[1]);
     let top_delta = clean_zero(b.max[1] - a.max[1]);
     let center_y_delta = clean_zero(b.center[1] - a.center[1]);
@@ -1887,26 +2069,45 @@ fn compute_alignment(a: &AabbSummary, b: &AabbSummary, tolerance: f64) -> DatumA
 // Node lookup (exact -> case-insensitive -> #index -> unique substring)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
+const MAX_LEVENSHTEIN_CHARS: usize = 128;
+const MAX_SCORED_SUGGESTION_NAMES: usize = 4096;
+
+/// Bounded Levenshtein edit distance (capped at 128 chars per input), returning `max_dist` as
+/// soon as the distance is proven to be `>= max_dist`.
+pub(crate) fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
+    if max_dist == 0 {
+        return 0;
+    }
+    let ac: Vec<char> = a.chars().take(MAX_LEVENSHTEIN_CHARS).collect();
+    let bc: Vec<char> = b.chars().take(MAX_LEVENSHTEIN_CHARS).collect();
+    if ac.len().abs_diff(bc.len()) >= max_dist {
+        return max_dist;
+    }
     if ac.is_empty() {
-        return bc.len();
+        return bc.len().min(max_dist);
     }
     if bc.is_empty() {
-        return ac.len();
+        return ac.len().min(max_dist);
     }
     let mut dp: Vec<usize> = (0..=bc.len()).collect();
     for (i, &ca) in ac.iter().enumerate() {
         let mut prev = dp[0];
         dp[0] = i + 1;
+        let mut row_min = dp[0];
         for (j, &cb) in bc.iter().enumerate() {
             let tmp = dp[j + 1];
-            dp[j + 1] = if ca == cb { prev } else { 1 + prev.min(dp[j + 1]).min(dp[j]) };
+            let val = if ca == cb { prev } else { 1 + prev.min(dp[j + 1]).min(dp[j]) };
+            dp[j + 1] = val;
+            if val < row_min {
+                row_min = val;
+            }
             prev = tmp;
         }
+        if row_min >= max_dist {
+            return max_dist;
+        }
     }
-    dp[bc.len()]
+    dp[bc.len()].min(max_dist)
 }
 
 fn format_candidates(scene: &SceneGraph, indices: &[usize], limit: usize) -> String {
@@ -2001,19 +2202,35 @@ pub fn resolve_node_target(scene: &SceneGraph, target: &str) -> Result<usize, St
         ));
     }
 
-    // Closest up to 10 available named nodes.
-    let mut named: Vec<(usize, usize)> = (0..count)
-        .filter_map(|i| {
-            let n = raw_node_name(scene, i);
-            if n.is_empty() {
-                None
-            } else {
-                Some((levenshtein(&q_lower, &n.to_ascii_lowercase()), i))
+    // Closest up to 10 available named nodes (bounded length + unique-name cap + distance pruning).
+    let q_char_len = q_lower.chars().take(MAX_LEVENSHTEIN_CHARS).count();
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut top: Vec<(usize, usize)> = Vec::with_capacity(11);
+    for i in 0..count {
+        let n = raw_node_name(scene, i);
+        if n.is_empty() {
+            continue;
+        }
+        let n_lower: String =
+            n.chars().take(MAX_LEVENSHTEIN_CHARS).collect::<String>().to_ascii_lowercase();
+        if !seen_names.insert(n_lower.clone()) {
+            continue;
+        }
+        let max_dist = if top.len() >= 10 { top[9].0 } else { usize::MAX };
+        let n_char_len = n_lower.chars().count();
+        if n_char_len.abs_diff(q_char_len) < max_dist {
+            let d = levenshtein_bounded(&q_lower, &n_lower, max_dist);
+            if top.len() < 10 || d < top[9].0 {
+                top.push((d, i));
+                top.sort_unstable();
+                top.truncate(10);
             }
-        })
-        .collect();
-    named.sort_unstable();
-    if named.is_empty() {
+        }
+        if seen_names.len() >= MAX_SCORED_SUGGESTION_NAMES {
+            break;
+        }
+    }
+    if top.is_empty() {
         Err(format!(
             "Node {:?} not found. Scene has {} unnamed node(s); select by #<index> (#0..#{}).",
             q,
@@ -2021,7 +2238,7 @@ pub fn resolve_node_target(scene: &SceneGraph, target: &str) -> Result<usize, St
             count - 1
         ))
     } else {
-        let suggestions: Vec<usize> = named.into_iter().take(10).map(|(_, i)| i).collect();
+        let suggestions: Vec<usize> = top.into_iter().map(|(_, i)| i).collect();
         Err(format!(
             "Node {:?} not found. Closest available nodes: {}.",
             q,
@@ -2122,21 +2339,16 @@ pub fn measure_node(
     let k = nearest_k.min(MAX_NEAREST_NEIGHBORS);
 
     let Some(ref target_aabb) = node.aabb else {
-        return Ok(SingleNodeMeasurement { node, nearest: Vec::new() });
+        return Ok(SingleNodeMeasurement { node, nearest: Vec::new(), nearest_truncated: false });
     };
     if k == 0 {
-        return Ok(SingleNodeMeasurement { node, nearest: Vec::new() });
+        return Ok(SingleNodeMeasurement { node, nearest: Vec::new(), nearest_truncated: false });
     }
 
     let excluded = index.hierarchy_exclusion_mask(target_idx);
-    let has_any_named = (0..index.count).any(|j| {
-        !excluded[j]
-            && !index.effective_bounds_ignore[j]
-            && (opts.include_hidden || index.effective_visible[j])
-            && !raw_node_name(scene, j).is_empty()
-    });
-
-    let mut candidates: Vec<(NodeMeasureSummary, AabbGapReport, DatumAlignmentReport)> = Vec::new();
+    // Summarize geometry cheaply without grounding first; compute grounding only for the final top-K.
+    let mut all_geom: Vec<(bool, NodeMeasureSummary)> = Vec::new();
+    let mut has_any_named_geom = false;
     for j in 0..index.count {
         if excluded[j] || index.effective_bounds_ignore[j] {
             continue;
@@ -2144,17 +2356,27 @@ pub fn measure_node(
         if !opts.include_hidden && !index.effective_visible[j] {
             continue;
         }
-        if has_any_named && raw_node_name(scene, j).is_empty() {
+        let summary = index.summarize_node_with_grounding(j, opts, false);
+        if !summary.has_geometry {
             continue;
         }
-        let summary = index.summarize_node(j, opts);
-        let Some(ref ca) = summary.aabb else {
-            continue;
-        };
-        let gap = compute_aabb_gap(target_aabb, ca, opts.tolerance);
-        let align = compute_alignment(target_aabb, ca, opts.tolerance);
-        candidates.push((summary, gap, align));
+        let is_named = !raw_node_name(scene, j).is_empty();
+        if is_named {
+            has_any_named_geom = true;
+        }
+        all_geom.push((is_named, summary));
     }
+
+    let mut candidates: Vec<(NodeMeasureSummary, AabbGapReport, DatumAlignmentReport)> = all_geom
+        .into_iter()
+        .filter(|(is_named, _)| !has_any_named_geom || *is_named)
+        .filter_map(|(_, summary)| {
+            let ca = summary.aabb?;
+            let gap = compute_aabb_gap(target_aabb, &ca, opts.tolerance);
+            let align = compute_alignment(target_aabb, &ca, opts.tolerance);
+            Some((summary, gap, align))
+        })
+        .collect();
 
     candidates.sort_by(|a, b| {
         a.1.euclidean
@@ -2168,6 +2390,7 @@ pub fn measure_node(
     });
 
     let mut nearest = Vec::new();
+    let mut nearest_truncated = false;
     if opts.aabb_only || node.triangle_count == 0 {
         for (summary, gap, align) in candidates.into_iter().take(k) {
             nearest.push(NearestNeighborEntry {
@@ -2179,33 +2402,47 @@ pub fn measure_node(
         }
     } else {
         // Because `aabb_gap.euclidean <= surface_clearance.distance`, scanning in ascending AABB
-        // order and stopping once `gap.euclidean >= kth_best_surface_dist` yields the exact top-K.
+        // order and stopping once `gap.euclidean > kth_best_surface_dist` yields the exact top-K
+        // with deterministic tie-breaking on equal distances. Build the target BVH once.
         let (target_tris, target_total, target_trunc) =
             index.collect_world_triangles(target_idx, opts);
+        let bvh_target = Bvh::build(target_tris);
         let eval_cap = k.saturating_mul(8).max(32);
         let mut evaluated: Vec<NearestNeighborEntry> = Vec::new();
-        for (summary, gap, align) in candidates.into_iter().take(eval_cap) {
+        let mut iter = candidates.into_iter();
+        let mut eval_count = 0usize;
+        for (summary, gap, align) in iter.by_ref() {
             if evaluated.len() >= k {
                 let kth_dist = evaluated[k - 1]
                     .surface_clearance
                     .map(|c| c.distance)
                     .unwrap_or(evaluated[k - 1].aabb_gap.euclidean);
-                if gap.euclidean >= kth_dist - 1e-12 {
+                if gap.euclidean > kth_dist {
                     break;
                 }
             }
-            let clearance = if summary.triangle_count > 0 {
+            if eval_count >= eval_cap {
+                nearest_truncated = true;
+                break;
+            }
+            eval_count += 1;
+            let clearance = if summary.triangle_count > 0 && !bvh_target.nodes.is_empty() {
                 let (ct, c_tot, c_trunc) = index.collect_world_triangles(summary.node_index, opts);
-                compute_surface_clearance(
-                    target_tris.clone(),
-                    target_total,
-                    target_trunc,
-                    ct,
-                    c_tot,
-                    c_trunc,
-                    gap.euclidean,
-                    opts,
-                )
+                if ct.is_empty() {
+                    None
+                } else {
+                    let bvh_cand = Bvh::build(ct);
+                    compute_surface_clearance_bvhs(
+                        &bvh_target,
+                        target_total,
+                        target_trunc,
+                        &bvh_cand,
+                        c_tot,
+                        c_trunc,
+                        gap.euclidean,
+                        opts,
+                    )
+                }
             } else {
                 None
             };
@@ -2227,7 +2464,15 @@ pub fn measure_node(
         nearest = evaluated;
     }
 
-    Ok(SingleNodeMeasurement { node, nearest })
+    // Populate grounding only for the final returned top-K neighbors.
+    for entry in &mut nearest {
+        if let Some(ref a) = entry.node.aabb {
+            let a64 = Aabb64 { min: a.min, max: a.max };
+            entry.node.grounding = Some(index.compute_grounding(entry.node.node_index, &a64, opts));
+        }
+    }
+
+    Ok(SingleNodeMeasurement { node, nearest, nearest_truncated })
 }
 
 /// Lists all geometry-bearing named nodes (or all geometry-bearing nodes if none are named),
@@ -2235,12 +2480,8 @@ pub fn measure_node(
 pub fn measure_all_nodes(scene: &SceneGraph, opts: MeasureOptions) -> NodeListMeasurement {
     let opts = opts.sanitized();
     let index = SceneIndex::build(scene);
-    let has_any_named = (0..index.count).any(|i| {
-        !index.effective_bounds_ignore[i]
-            && (opts.include_hidden || index.effective_visible[i])
-            && !raw_node_name(scene, i).is_empty()
-    });
-    let mut nodes = Vec::new();
+    let mut all_geom: Vec<(bool, NodeMeasureSummary)> = Vec::new();
+    let mut has_any_named_geom = false;
     for i in 0..index.count {
         if index.effective_bounds_ignore[i] {
             continue;
@@ -2248,14 +2489,27 @@ pub fn measure_all_nodes(scene: &SceneGraph, opts: MeasureOptions) -> NodeListMe
         if !opts.include_hidden && !index.effective_visible[i] {
             continue;
         }
-        if has_any_named && raw_node_name(scene, i).is_empty() {
+        let summary = index.summarize_node_with_grounding(i, opts, false);
+        if !summary.has_geometry {
             continue;
         }
-        let summary = index.summarize_node(i, opts);
-        if summary.has_geometry {
-            nodes.push(summary);
+        let is_named = !raw_node_name(scene, i).is_empty();
+        if is_named {
+            has_any_named_geom = true;
         }
+        all_geom.push((is_named, summary));
     }
+    let mut nodes: Vec<NodeMeasureSummary> = all_geom
+        .into_iter()
+        .filter(|(is_named, _)| !has_any_named_geom || *is_named)
+        .map(|(_, mut summary)| {
+            if let Some(ref a) = summary.aabb {
+                let a64 = Aabb64 { min: a.min, max: a.max };
+                summary.grounding = Some(index.compute_grounding(summary.node_index, &a64, opts));
+            }
+            summary
+        })
+        .collect();
     nodes.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
@@ -2482,11 +2736,11 @@ mod tests {
     fn test_clip_tri_to_xz_rect_stepped() {
         // Horizontal triangle covering [0..4] x [0..4] at y = 0.5 clipped to [1..2] x [1..2]
         let tri = [[0.0, 0.5, 0.0], [4.0, 0.5, 0.0], [0.0, 0.5, 4.0]];
-        let (y, area) = clip_tri_to_xz_rect(tri, [1.0, 2.0, 1.0, 2.0]).unwrap();
+        let (y, area) = clip_tri_to_xz_rect(tri, [1.0, 2.0, 1.0, 2.0], None).unwrap();
         assert!((y - 0.5).abs() < 1e-12);
         assert!((area - 1.0).abs() < 1e-12);
 
         // Disjoint rect returns None
-        assert!(clip_tri_to_xz_rect(tri, [3.0, 4.0, 3.0, 4.0]).is_none());
+        assert!(clip_tri_to_xz_rect(tri, [3.0, 4.0, 3.0, 4.0], None).is_none());
     }
 }

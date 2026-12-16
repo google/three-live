@@ -371,17 +371,39 @@ pub fn mat4_perspective(fov_y_deg: f32, aspect: f32, near: f32, far: f32) -> [f3
 }
 
 /// Computes world-space 4x4 matrices for every node in `scene.nodes` (or one per mesh for legacy
-/// flat scenes).
+/// flat scenes). Order-independent (`parent > child` supported) and cycle-safe.
 pub fn compute_node_world_matrices(scene: &SceneGraph) -> Vec<[f32; 16]> {
     if !scene.nodes.is_empty() {
-        let mut world = Vec::with_capacity(scene.nodes.len());
-        for (i, n) in scene.nodes.iter().enumerate() {
-            let local = mat4_from_trs(n.translation, n.rotation, n.scale);
-            let w = match n.parent {
-                Some(p) if p < i => mat4_mul(&world[p], &local),
-                _ => local,
-            };
-            world.push(w);
+        let count = scene.nodes.len();
+        let locals: Vec<[f32; 16]> =
+            scene.nodes.iter().map(|n| mat4_from_trs(n.translation, n.rotation, n.scale)).collect();
+        let mut world = locals.clone();
+        // 0 = unvisited, 1 = on current chain (cycle guard), 2 = resolved
+        let mut state = vec![0u8; count];
+        let mut chain = Vec::new();
+        for start in 0..count {
+            if state[start] == 2 {
+                continue;
+            }
+            chain.clear();
+            let mut cur = start;
+            while state[cur] == 0 {
+                state[cur] = 1;
+                chain.push(cur);
+                match scene.nodes[cur].parent {
+                    Some(p) if p < count && p != cur => cur = p,
+                    _ => break,
+                }
+            }
+            for &idx in chain.iter().rev() {
+                world[idx] = match scene.nodes[idx].parent {
+                    Some(p) if p < count && p != idx && state[p] == 2 => {
+                        mat4_mul(&world[p], &locals[idx])
+                    }
+                    _ => locals[idx],
+                };
+                state[idx] = 2;
+            }
         }
         world
     } else {

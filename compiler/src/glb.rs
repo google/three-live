@@ -1382,15 +1382,15 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         out
     };
 
-    // 3. Nodes (reconstruct parent indices in pre-order)
+    // 3. Nodes (reconstruct parent indices, supporting valid glTF ordering where child < parent)
     let mut nodes = Vec::new();
     if let Some(gltf_nodes) = gltf["nodes"].as_array() {
         let mut parents: Vec<Option<usize>> = vec![None; gltf_nodes.len()];
         for (p_idx, gn) in gltf_nodes.iter().enumerate() {
             if let Some(children) = gn["children"].as_array() {
                 for c in children {
-                    if let Some(c_idx) = c.as_u64().map(|v| v as usize) {
-                        if c_idx < gltf_nodes.len() && c_idx > p_idx {
+                    if let Some(c_idx) = c.as_u64().and_then(|v| usize::try_from(v).ok()) {
+                        if c_idx < gltf_nodes.len() && c_idx != p_idx && parents[c_idx].is_none() {
                             parents[c_idx] = Some(p_idx);
                         }
                     }

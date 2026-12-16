@@ -37,9 +37,9 @@ use crate::spatial_lint::{
     build_validation_report, compute_node_world_aabbs, compute_node_world_matrices, WorldAABB,
 };
 use crate::spatial_measure::{
-    is_glb_input, load_scene_from_bytes, measure_all_nodes, measure_node, measure_node_pair,
-    measure_node_pairs_batch, MeasureOptions, DEFAULT_MEASURE_TOLERANCE_M, MAX_BATCH_PAIRS,
-    MAX_NEAREST_NEIGHBORS,
+    is_glb_input, load_scene_from_bytes_with_format, measure_all_nodes, measure_node,
+    measure_node_pair, measure_node_pairs_batch, MeasureOptions, DEFAULT_MEASURE_TOLERANCE_M,
+    MAX_BATCH_PAIRS, MAX_MEASURE_TOLERANCE_M, MAX_NEAREST_NEIGHBORS,
 };
 use crate::time::Stopwatch;
 use crate::{
@@ -1191,8 +1191,9 @@ fn mcp_tool_definitions_base() -> Value {
                     "tolerance": {
                         "type": "number",
                         "minimum": 0,
+                        "maximum": MAX_MEASURE_TOLERANCE_M,
                         "default": DEFAULT_MEASURE_TOLERANCE_M,
-                        "description": "Contact, grounding, and datum-alignment tolerance in meters (default 0.002)."
+                        "description": "Contact, grounding, and datum-alignment tolerance in meters (0..=1000, default 0.002)."
                     },
                     "aabbOnly": {
                         "type": "boolean",
@@ -1224,12 +1225,27 @@ struct LoadedSource {
 }
 
 fn load_source_from_args(args: &Value, default_name: &str) -> Result<LoadedSource, String> {
-    if let Some(raw_b64) = args.get("glbBase64").and_then(Value::as_str) {
+    let raw_b64_val = args.get("glbBase64").filter(|v| !v.is_null());
+    let inline_code_val = args
+        .get("code")
+        .or_else(|| args.get("source"))
+        .or_else(|| args.get("script"))
+        .filter(|v| !v.is_null());
+    if raw_b64_val.is_some() && inline_code_val.is_some() {
+        return Err("Provide either `code` or `glbBase64`, not both.".to_string());
+    }
+    if let Some(b64_v) = raw_b64_val {
+        let raw_b64 = b64_v.as_str().ok_or_else(|| "`glbBase64` must be a string.".to_string())?;
         let trimmed = raw_b64.trim();
-        let payload = if trimmed.starts_with("data:") {
-            trimmed.split_once(";base64,").map(|(_, p)| p).ok_or_else(|| {
+        let payload = if trimmed.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:")) {
+            let rest = &trimmed[5..];
+            let (meta, body) = rest.split_once(',').ok_or_else(|| {
                 "Invalid data URI in `glbBase64` (expected `;base64,`).".to_string()
-            })?
+            })?;
+            if !meta.split(';').any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+                return Err("Invalid data URI in `glbBase64` (expected `;base64,`).".to_string());
+            }
+            body
         } else {
             trimmed
         };
@@ -1263,12 +1279,8 @@ fn load_source_from_args(args: &Value, default_name: &str) -> Result<LoadedSourc
             .to_string();
         return Ok(LoadedSource { raw_bytes, filename, is_glb: true });
     }
-    let inline_code = args
-        .get("code")
-        .or_else(|| args.get("source"))
-        .or_else(|| args.get("script"))
-        .and_then(Value::as_str);
-    if let Some(code) = inline_code {
+    if let Some(code_v) = inline_code_val {
+        let code = code_v.as_str().ok_or_else(|| "`code` must be a string.".to_string())?;
         let filename = args
             .get("inputPath")
             .or_else(|| args.get("path"))
@@ -1741,11 +1753,12 @@ fn call_tool_measure(args: &Value) -> Value {
     let tolerance = match args.get("tolerance").filter(|v| !v.is_null()) {
         None => DEFAULT_MEASURE_TOLERANCE_M,
         Some(v) => match v.as_f64() {
-            Some(t) if t.is_finite() && t >= 0.0 => t,
+            Some(t) if t.is_finite() && (0.0..=MAX_MEASURE_TOLERANCE_M).contains(&t) => t,
             _ => {
-                return tool_error_result(
-                    "`tolerance` must be a finite non-negative number in meters.".to_string(),
-                )
+                return tool_error_result(format!(
+                    "`tolerance` must be a finite number in 0..={} meters.",
+                    MAX_MEASURE_TOLERANCE_M
+                ))
             }
         },
     };
@@ -1798,20 +1811,19 @@ fn call_tool_measure(args: &Value) -> Value {
     if to_opt.is_some() && from_opt.is_none() {
         return tool_error_result("`to` requires `from`.".to_string());
     }
+    if nearest > 0 && from_opt.is_none() {
+        return tool_error_result("`nearest` requires `from`.".to_string());
+    }
 
     let src = match load_source_from_args(args, "inline.js") {
         Ok(s) => s,
         Err(e) => return tool_error_result(e),
     };
-    let load_name = if src.is_glb && !src.filename.to_ascii_lowercase().ends_with(".glb") {
-        "inline.glb"
-    } else {
-        src.filename.as_str()
-    };
-    let mut scene = match load_scene_from_bytes(&src.raw_bytes, load_name) {
-        Ok(s) => s,
-        Err(e) => return tool_error_result(e),
-    };
+    let mut scene =
+        match load_scene_from_bytes_with_format(&src.raw_bytes, &src.filename, src.is_glb) {
+            Ok(s) => s,
+            Err(e) => return tool_error_result(e),
+        };
     let asset_report = maybe_resolve_scene_assets(&mut scene);
     let opts = MeasureOptions {
         include_subtree,

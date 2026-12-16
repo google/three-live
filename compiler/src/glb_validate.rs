@@ -37,7 +37,7 @@ use crate::constants::{
 };
 use crate::scene::{CameraConfig, Diagnostic, SceneGraph};
 use crate::spatial_lint::{build_validation_report, compute_node_world_matrices, ValidationReport};
-use crate::spatial_measure::levenshtein;
+use crate::spatial_measure::levenshtein_bounded;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -47,13 +47,17 @@ const CHUNK_TYPE_JSON: u32 = 0x4E4F534A; // "JSON"
 const CHUNK_TYPE_BIN: u32 = 0x004E4942; // "BIN\0"
 const MAX_STRUCTURAL_DIAGS: usize = 32;
 const MAX_SCHEMA_DIAGS: usize = 48;
+const MAX_QUOTA_DIAGS: usize = 32;
+const MAX_INFO_DIAGS: usize = 32;
 const MAX_KTX2_IMAGE_HEADER_BYTES: usize = 64 * 1024;
 
 /// glTF 2.0 extensions recognized by the Three-Live toolchain (`three-convert.ts` / `glb.rs`).
 const SUPPORTED_GLTF_EXTENSIONS: &[&str] = &[
     "ANDROID_xr_scenecore",
+    "EXT_lightmap",
     "EXT_mesh_gpu_instancing",
     "EXT_meshopt_compression",
+    "EXT_texture_avif",
     "EXT_texture_webp",
     "KHR_animation_pointer",
     "KHR_audio_emitter",
@@ -61,6 +65,7 @@ const SUPPORTED_GLTF_EXTENSIONS: &[&str] = &[
     "KHR_lights_punctual",
     "KHR_materials_anisotropy",
     "KHR_materials_clearcoat",
+    "KHR_materials_diffuse_transmission",
     "KHR_materials_dispersion",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
@@ -78,9 +83,11 @@ const SUPPORTED_GLTF_EXTENSIONS: &[&str] = &[
     "KHR_texture_transform",
     "MOZ_hubs_components",
     "MOZ_lightmap",
+    "MSFT_lod",
 ];
 
-/// Canonical `extras.xr` keys (mirrors `CANONICAL_XR_KEYS` in `three-live/src/xr-trait-schema.ts`).
+/// Canonical `extras.xr` keys (mirrors `CANONICAL_XR_KEYS` in `three-live/src/xr-trait-schema.ts`
+/// plus first-party compiler/walkthrough/continuous-solar metadata keys).
 const CANONICAL_XR_KEYS: &[&str] = &[
     "agent",
     "anchor",
@@ -96,6 +103,8 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "collidable",
     "collider",
     "cutaway",
+    "daylightControls",
+    "daylight_controls",
     "dimensions",
     "duskThreshold",
     "emissivePeak",
@@ -108,19 +117,28 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "grab",
     "handles",
     "holdToAsk",
+    "id",
     "ik",
     "integrity",
     "interact",
     "joint",
     "label",
+    "layer",
+    "layers",
+    "lightMapIntensityScale",
     "lightMapMoods",
+    "lightMapRole",
     "lightRole",
+    "light_map_intensity_scale",
+    "light_map_role",
     "lighting",
     "lod",
     "material",
+    "mobility",
     "moods",
     "name",
     "navigable",
+    "noCollide",
     "objective",
     "orbit",
     "outline",
@@ -132,10 +150,13 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "role",
     "scale",
     "schemaVersion",
+    "sectionCap",
     "sky",
     "snapSocket",
     "snapTo",
     "solar",
+    "solarEvent",
+    "solar_event",
     "spatialAudio",
     "spatialSlot",
     "spawner",
@@ -145,6 +166,7 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "targetMesh",
     "text",
     "traits",
+    "walkthrough",
     "worldUnderstanding",
     "zone",
 ];
@@ -152,12 +174,17 @@ const CANONICAL_XR_KEYS: &[&str] = &[
 const EXTRA_SCENE_ASSET_XR_KEYS: &[&str] = &[
     "alt",
     "daylight",
+    "daylightControls",
+    "daylight_controls",
     "defaultMood",
     "environment",
     "exposure",
     "maxActiveLocalLights",
     "maxLocalShadowLights",
     "quality",
+    "solarEvent",
+    "solar_event",
+    "walkthrough",
 ];
 
 const XR_KEY_SYNONYMS: &[(&str, &str)] = &[
@@ -193,9 +220,114 @@ const XR_KEY_SYNONYMS: &[(&str, &str)] = &[
 const INTERACT_KINDS: &[&str] = &["door", "window", "drawer", "elevator"];
 
 const AMBIENT_SOUND_PRESETS: &[&str] = &[
-    "hum", "wind", "rain", "water", "fire", "forest", "ocean", "city", "chime", "static", "tone",
-    "drone", "buzz", "alarm",
+    "alarm",
+    "beacon",
+    "buzz",
+    "chime",
+    "chimeloop",
+    "city",
+    "drone",
+    "fire",
+    "forest",
+    "geiger",
+    "hum",
+    "machinery",
+    "ocean",
+    "rain",
+    "reactor",
+    "static",
+    "tone",
+    "water",
+    "wind",
 ];
+
+/// UTF-8-safe ASCII case-insensitive prefix stripper.
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+/// Streams a base64 payload byte-by-byte (never slicing on arbitrary UTF-8 byte offsets), skipping
+/// ASCII whitespace (` `, `\n`, `\r`, `\t`), returning `(decoded_header_prefix, full_decoded_len)`.
+fn decode_base64_prefix_and_len(
+    payload: &str,
+    max_header_bytes: usize,
+) -> (Option<Vec<u8>>, Option<usize>) {
+    let max_b64_chars = (max_header_bytes / 3) * 4;
+    let mut prefix = Vec::with_capacity(payload.len().min(max_b64_chars));
+    let mut total_non_ws = 0usize;
+    let mut trailing_pad = 0usize;
+    let mut seen_pad = false;
+    let mut header_valid = true;
+    let mut all_valid = true;
+    for b in payload.bytes() {
+        if matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
+            continue;
+        }
+        total_non_ws += 1;
+        let is_pad = b == b'=';
+        let is_b64 = b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        if is_pad {
+            seen_pad = true;
+            trailing_pad += 1;
+        } else if !is_b64 || seen_pad {
+            all_valid = false;
+            if prefix.len() < max_b64_chars {
+                header_valid = false;
+            }
+        }
+        if header_valid && prefix.len() < max_b64_chars {
+            prefix.push(b);
+        }
+    }
+    let full_decoded_len = if total_non_ws == 0 {
+        Some(0)
+    } else if all_valid && trailing_pad <= 2 {
+        let rem = total_non_ws % 4;
+        if rem == 0 {
+            Some((total_non_ws / 4).saturating_mul(3).saturating_sub(trailing_pad))
+        } else if rem > 1 && trailing_pad == 0 {
+            Some((total_non_ws / 4).saturating_mul(3).saturating_add(rem - 1))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let header = if header_valid && !prefix.is_empty() {
+        if total_non_ws > prefix.len() {
+            let aligned = (prefix.len() / 4) * 4;
+            prefix.truncate(aligned);
+        }
+        std::str::from_utf8(&prefix)
+            .ok()
+            .and_then(|s| crate::kernels::decode_base64_str(s, max_header_bytes))
+    } else {
+        None
+    };
+    (header, full_decoded_len)
+}
+
+#[inline]
+fn is_empty_json_obj(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.is_empty())
+}
+
+#[inline]
+fn is_fog_suppressed(v: &Value) -> bool {
+    v.is_null()
+        || v.as_bool() == Some(false)
+        || v.as_str().is_some_and(|s| {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "none" | "off" | "false")
+        })
+        || v.as_object().and_then(|o| o.get("type")).and_then(Value::as_str).is_some_and(|s| {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "none" | "off" | "false")
+        })
+}
 
 fn diag(
     code: &str,
@@ -583,6 +715,9 @@ fn is_safe_sim_id(val: &Value) -> bool {
 }
 
 fn closest_canonical_xr_key(key: &str, extra_allowed: &[&'static str]) -> Option<&'static str> {
+    if key.len() > 64 {
+        return None;
+    }
     let lower = key.to_ascii_lowercase();
     let mut best: Option<&'static str> = None;
     let mut best_dist = 4usize;
@@ -590,7 +725,7 @@ fn closest_canonical_xr_key(key: &str, extra_allowed: &[&'static str]) -> Option
         if cand == "traits" {
             continue;
         }
-        let d = levenshtein(&lower, &cand.to_ascii_lowercase());
+        let d = levenshtein_bounded(&lower, &cand.to_ascii_lowercase(), best_dist);
         if d < best_dist {
             best_dist = d;
             best = Some(cand);
@@ -752,7 +887,7 @@ fn validate_moods_field(
             }
         }
         if let Some(mb) = m_rec.get("bloom") {
-            if crate::daylight::parse_mood_bloom_override(mb).is_none() {
+            if !is_empty_json_obj(mb) && crate::daylight::parse_mood_bloom_override(mb).is_none() {
                 push_capped(
                     diags,
                     count,
@@ -768,7 +903,7 @@ fn validate_moods_field(
             }
         }
         if let Some(ms) = m_rec.get("sky").filter(|v| !v.is_null()) {
-            if crate::daylight::parse_mood_sky_override(ms).is_none() {
+            if !is_empty_json_obj(ms) && crate::daylight::parse_mood_sky_override(ms).is_none() {
                 push_capped(
                     diags,
                     count,
@@ -784,7 +919,10 @@ fn validate_moods_field(
             }
         }
         if let Some(mf) = m_rec.get("fog") {
-            if crate::daylight::parse_mood_fog_override(mf).is_none() {
+            if !is_empty_json_obj(mf)
+                && !is_fog_suppressed(mf)
+                && crate::daylight::parse_mood_fog_override(mf).is_none()
+            {
                 push_capped(
                     diags,
                     count,
@@ -794,7 +932,7 @@ fn validate_moods_field(
                         "warning",
                         format!("{}.fog on '{}' is malformed.", path, label),
                         Some(label.to_string()),
-                        Some("Use null, false, a fog string, or { type?, color?, near?, far?, density? }."),
+                        Some("Use null, false, 'none', a fog string, or { type?, color?, near?, far?, density? }."),
                     ),
                 );
             }
@@ -829,6 +967,10 @@ fn validate_scene_level_xr(
         {
             continue;
         }
+        if *count >= MAX_SCHEMA_DIAGS {
+            *count += 1;
+            continue;
+        }
         let closest = closest_canonical_xr_key(key, EXTRA_SCENE_ASSET_XR_KEYS);
         push_capped(
             diags,
@@ -850,9 +992,10 @@ fn validate_scene_level_xr(
         );
     }
     if let Some(fog) = obj.get("fog") {
-        if !fog.is_null()
-            && fog.as_bool() != Some(false)
+        if !is_fog_suppressed(fog)
+            && !is_empty_json_obj(fog)
             && crate::daylight::parse_fog_from_xr(xr_val).is_none()
+            && !matches!(crate::daylight::parse_mood_fog_override(fog), Some(None))
         {
             push_capped(
                 diags,
@@ -863,14 +1006,13 @@ fn validate_scene_level_xr(
                     "warning",
                     format!("Malformed extras.xr.fog on '{}'.", label),
                     Some(label.to_string()),
-                    Some("Expected { type: 'linear'|'exp2', color: '#rrggbb', near?, far?, density? }."),
+                    Some("Expected 'none' or { type: 'linear'|'exp2'|'none', color: '#rrggbb', near?, far?, density? }."),
                 ),
             );
         }
     }
     if let Some(sky) = obj.get("sky").filter(|v| !v.is_null()) {
-        let _ = sky;
-        if crate::daylight::parse_sky_from_xr(xr_val).is_none() {
+        if !is_empty_json_obj(sky) && crate::daylight::parse_sky_from_xr(xr_val).is_none() {
             push_capped(
                 diags,
                 count,
@@ -911,7 +1053,8 @@ fn validate_scene_level_xr(
         }
     }
     if let Some(bloom) = obj.get("bloom") {
-        if crate::daylight::parse_mood_bloom_override(bloom).is_none() {
+        if !is_empty_json_obj(bloom) && crate::daylight::parse_mood_bloom_override(bloom).is_none()
+        {
             push_capped(
                 diags,
                 count,
@@ -927,8 +1070,8 @@ fn validate_scene_level_xr(
         }
     }
     if let Some(lighting) = obj.get("lighting").filter(|v| !v.is_null()) {
-        let _ = lighting;
-        if crate::daylight::parse_lighting_from_xr(xr_val).is_none() {
+        let is_preset_str = lighting.as_str().is_some_and(|s| !s.trim().is_empty());
+        if !is_preset_str && crate::daylight::parse_lighting_from_xr(xr_val).is_none() {
             push_capped(
                 diags,
                 count,
@@ -1048,6 +1191,16 @@ fn validate_node_xr(
             );
             continue;
         }
+        // Suppress legacy compat flags emitted alongside canonical `grab`/`scale` by serializer.
+        if (key == "grabbable"
+            && obj.contains_key("grab")
+            && obj.get("grabbable").and_then(Value::as_bool) == Some(true))
+            || (key == "scalable"
+                && obj.contains_key("scale")
+                && obj.get("scalable").and_then(Value::as_bool) == Some(true))
+        {
+            continue;
+        }
         let lower = key.to_ascii_lowercase();
         if let Some(&(_, target)) = XR_KEY_SYNONYMS.iter().find(|&&(k, _)| k == lower) {
             push_capped(
@@ -1066,6 +1219,10 @@ fn validate_node_xr(
                 ),
             );
         } else {
+            if *count >= MAX_SCHEMA_DIAGS {
+                *count += 1;
+                continue;
+            }
             let closest = closest_canonical_xr_key(key, &[]);
             push_capped(
                 diags,
@@ -1091,7 +1248,7 @@ fn validate_node_xr(
     }
 
     for role_key in ["lightRole", "emissiveRole"] {
-        if let Some(rv) = obj.get(role_key) {
+        if let Some(rv) = obj.get(role_key).filter(|v| !v.is_null()) {
             let ok = rv.as_str().and_then(crate::daylight::normalize_lighting_role).is_some();
             if !ok {
                 push_capped(
@@ -1109,7 +1266,7 @@ fn validate_node_xr(
             }
         }
     }
-    if let Some(rv) = obj.get("role") {
+    if let Some(rv) = obj.get("role").filter(|v| !v.is_null()) {
         if rv.as_str().is_none_or(|s| s.trim().is_empty()) {
             push_capped(
                 diags,
@@ -1125,7 +1282,7 @@ fn validate_node_xr(
             );
         }
     }
-    if let Some(iv) = obj.get("interact") {
+    if let Some(iv) = obj.get("interact").filter(|v| !v.is_null() && v.as_bool() != Some(false)) {
         let valid_kind = iv
             .as_str()
             .map(|s| INTERACT_KINDS.contains(&s.trim().to_ascii_lowercase().as_str()))
@@ -1224,10 +1381,12 @@ fn validate_node_xr(
         check_range("orbit.height", o.get("height"), -10.0, 10.0);
     }
     if let Some(o) = obj.get("follow").and_then(Value::as_object) {
-        check_range("follow.distance", o.get("distance"), 0.1, 10.0);
-        check_range("follow.deadzoneDeg", o.get("deadzoneDeg"), 0.0, 90.0);
-        check_range("follow.stiffness", o.get("stiffness"), 0.5, 40.0);
-        check_range("follow.height", o.get("height"), -2.0, 2.0);
+        if o.get("lazy").and_then(Value::as_bool) != Some(false) {
+            check_range("follow.distance", o.get("distance"), 0.1, 10.0);
+            check_range("follow.deadzoneDeg", o.get("deadzoneDeg"), 0.0, 90.0);
+            check_range("follow.stiffness", o.get("stiffness"), 0.5, 40.0);
+            check_range("follow.height", o.get("height"), -2.0, 2.0);
+        }
     }
     if let Some(o) = obj.get("handles").and_then(Value::as_object) {
         check_range("handles.minScale", o.get("minScale"), 0.001, 1000.0);
@@ -1235,13 +1394,27 @@ fn validate_node_xr(
         check_range("handles.maxScale", o.get("maxScale"), lo, 1000.0);
     }
     if let Some(o) = obj.get("gaze").and_then(Value::as_object) {
-        check_range("gaze.dwellMs", o.get("dwellMs"), 100.0, 10_000.0);
+        if o.get("enabled").and_then(Value::as_bool) != Some(false) {
+            check_range("gaze.dwellMs", o.get("dwellMs"), 250.0, 10_000.0);
+        }
     }
     if let Some(o) = obj.get("bloom").and_then(Value::as_object) {
-        check_range("bloom.strength", o.get("strength"), 0.0, 5.0);
+        if o.get("enabled").and_then(Value::as_bool) != Some(false) {
+            check_range(
+                "bloom.strength",
+                o.get("strength").or_else(|| o.get("intensity")),
+                0.0,
+                5.0,
+            );
+        }
     }
     if let Some(o) = obj.get("outline").and_then(Value::as_object) {
-        check_range("outline.thickness", o.get("thickness"), 0.0, 0.5);
+        if o.get("enabled").and_then(Value::as_bool) != Some(false) {
+            let raw_t = o.get("thickness").or_else(|| o.get("width"));
+            if !raw_t.and_then(Value::as_f64).is_some_and(|t| t > 0.0 && t < 0.25) {
+                check_range("outline.thickness", raw_t, 0.5, 20.0);
+            }
+        }
     }
 
     // Security URL & identifier checks (TL203)
@@ -1269,7 +1442,8 @@ fn validate_node_xr(
             if !AMBIENT_SOUND_PRESETS.contains(&s.trim().to_ascii_lowercase().as_str()) {
                 check_url("audio", v);
             }
-        } else if let Some(src) = v.as_object().and_then(|o| o.get("src")) {
+        } else if let Some(src) = v.as_object().and_then(|o| o.get("src")).filter(|v| !v.is_null())
+        {
             check_url("audio.src", src);
         }
     }
@@ -1281,7 +1455,9 @@ fn validate_node_xr(
                 check_url("audioEmitter", v);
             }
         } else if let Some(o) = v.as_object() {
-            if let Some(src) = o.get("src").or_else(|| o.get("url")).or_else(|| o.get("uri")) {
+            if let Some(src) =
+                ["src", "url", "uri"].iter().find_map(|k| o.get(*k).filter(|v| !v.is_null()))
+            {
                 check_url("audioEmitter.src", src);
             }
         }
@@ -1302,14 +1478,27 @@ fn validate_node_xr(
             );
         }
     };
-    if let Some(id) = obj.get("anchor").and_then(Value::as_object).and_then(|o| o.get("id")) {
+    if let Some(id) = obj
+        .get("anchor")
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("id"))
+        .filter(|v| !v.is_null())
+    {
         check_anchor("anchor.id", id);
     }
-    if let Some(id) = obj.get("anchorPersist").and_then(Value::as_object).and_then(|o| o.get("id"))
+    if let Some(id) = obj
+        .get("anchorPersist")
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("id"))
+        .filter(|v| !v.is_null())
     {
         check_anchor("anchorPersist.id", id);
     }
-    if let Some(grp) = obj.get("integrity").and_then(Value::as_object).and_then(|o| o.get("group"))
+    if let Some(grp) = obj
+        .get("integrity")
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("group"))
+        .filter(|v| !v.is_null())
     {
         if !is_safe_sim_id(grp) {
             push_capped(
@@ -1554,21 +1743,23 @@ fn validate_material_xr(
             let has_str_tex =
                 mo.get("texture").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
             match tex_idx {
-                Some(idx) if (idx as usize) >= textures_len => push_capped(
-                    diags,
-                    count,
-                    MAX_SCHEMA_DIAGS,
-                    diag(
-                        "TL202",
-                        "warning",
-                        format!(
-                            "extras.xr.lightMapMoods.{} on material '{}' references texture index {} (only {} textures).",
-                            mk, mat_label, idx, textures_len
+                Some(idx) if usize::try_from(idx).map_or(true, |u| u >= textures_len) => {
+                    push_capped(
+                        diags,
+                        count,
+                        MAX_SCHEMA_DIAGS,
+                        diag(
+                            "TL202",
+                            "warning",
+                            format!(
+                                "extras.xr.lightMapMoods.{} on material '{}' references texture index {} (only {} textures).",
+                                mk, mat_label, idx, textures_len
+                            ),
+                            Some(mat_label.to_string()),
+                            None::<&str>,
                         ),
-                        Some(mat_label.to_string()),
-                        None::<&str>,
-                    ),
-                ),
+                    );
+                }
                 None if !has_str_tex => push_capped(
                     diags,
                     count,
@@ -1742,7 +1933,10 @@ fn inspect_khr_interactivity(
                 .get("op")
                 .and_then(Value::as_str)
                 .or_else(|| {
-                    let di = gn.get("declaration").and_then(Value::as_u64)? as usize;
+                    let di = gn
+                        .get("declaration")
+                        .and_then(Value::as_u64)
+                        .and_then(|u| usize::try_from(u).ok())?;
                     decls?.get(di)?.get("op")?.as_str()
                 })
                 .unwrap_or("");
@@ -1913,9 +2107,14 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         return (None, diags);
     }
 
-    let Some((raw_gltf, _raw_bin)) = parse_raw_glb(glb, &mut diags) else {
+    let Some((raw_gltf, raw_bin)) = parse_raw_glb(glb, &mut diags) else {
         return (None, diags);
     };
+
+    let mut struct_count = 0usize;
+    let mut schema_count = 0usize;
+    let mut quota_count = 0usize;
+    let mut info_count = 0usize;
 
     // Preserve original extension declarations before optional meshopt decompression strips them.
     let orig_ext_required: Vec<String> = raw_gltf
@@ -1931,26 +2130,58 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
 
     for ext in &orig_ext_required {
         if !SUPPORTED_GLTF_EXTENSIONS.contains(&ext.as_str()) {
-            diags.push(diag(
-                "TL100",
-                "error",
-                format!("Unsupported required glTF extension '{}' in extensionsRequired.", ext),
-                None,
-                Some("Re-export using supported extensions (e.g. KHR_mesh_quantization / EXT_meshopt_compression)."),
-            ));
+            push_capped(
+                &mut diags,
+                &mut struct_count,
+                MAX_STRUCTURAL_DIAGS,
+                diag(
+                    "TL100",
+                    "error",
+                    format!("Unsupported required glTF extension '{}' in extensionsRequired.", ext),
+                    None,
+                    Some("Re-export using supported extensions (e.g. KHR_mesh_quantization / EXT_meshopt_compression)."),
+                ),
+            );
         }
     }
     for ext in &orig_ext_used {
         if !SUPPORTED_GLTF_EXTENSIONS.contains(&ext.as_str())
             && !orig_ext_required.iter().any(|r| r == ext)
         {
-            diags.push(diag(
-                "TL114",
-                "info",
-                format!("Unrecognized optional glTF extension '{}' in extensionsUsed; viewers may ignore it.", ext),
-                None,
-                None::<&str>,
-            ));
+            push_capped(
+                &mut diags,
+                &mut info_count,
+                MAX_INFO_DIAGS,
+                diag(
+                    "TL114",
+                    "info",
+                    format!("Unrecognized optional glTF extension '{}' in extensionsUsed; viewers may ignore it.", ext),
+                    None,
+                    None::<&str>,
+                ),
+            );
+        }
+    }
+
+    // Check external non-data buffer URIs (TL103) *before* meshopt decompression.
+    if let Some(raw_buffers) = raw_gltf.get("buffers").and_then(Value::as_array) {
+        for (bi, buf) in raw_buffers.iter().enumerate() {
+            if let Some(uri) = buf.get("uri").and_then(Value::as_str) {
+                if strip_ascii_prefix_ignore_case(uri.trim_start(), "data:").is_none() {
+                    push_capped(
+                        &mut diags,
+                        &mut struct_count,
+                        MAX_STRUCTURAL_DIAGS,
+                        diag(
+                            "TL103",
+                            "error",
+                            format!("buffers[{}] references external non-data URI {:?}; GLB must be self-contained.", bi, uri),
+                            None,
+                            Some("Embed all buffer data in the GLB binary chunk (BIN) or a data: URI."),
+                        ),
+                    );
+                }
+            }
         }
     }
 
@@ -1974,15 +2205,18 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         None
     };
 
-    let work_bytes = decoded_owned.as_deref().unwrap_or(glb);
-    let mut scratch_diags = Vec::new();
-    let Some((gltf, bin)) = parse_raw_glb(work_bytes, &mut scratch_diags) else {
-        diags.extend(scratch_diags);
-        return (None, diags);
+    // Reuse `(raw_gltf, raw_bin)` directly when no meshopt decompression ran.
+    let (work_bytes, gltf, bin): (&[u8], Value, &[u8]) = match decoded_owned.as_deref() {
+        Some(decoded) => {
+            let mut scratch_diags = Vec::new();
+            let Some((g, b)) = parse_raw_glb(decoded, &mut scratch_diags) else {
+                diags.extend(scratch_diags);
+                return (None, diags);
+            };
+            (decoded, g, b)
+        }
+        None => (glb, raw_gltf, raw_bin),
     };
-
-    let mut struct_count = 0usize;
-    let mut schema_count = 0usize;
 
     // Asset version check (glTF 2.x)
     let asset_ver = gltf.get("asset").and_then(|a| a.get("version")).and_then(Value::as_str);
@@ -2025,28 +2259,62 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    // Buffers: reject external non-data URIs (TL103) and check BIN chunk length (TL100).
+    // Buffers: validate `byteLength` (TL100) and BIN/data-URI capacities (TL103 already emitted above).
     let mut buf0_is_bin = false;
+    let mut buf_effective_lens: Vec<Option<usize>> = vec![None; buffers.len()];
     for (bi, buf) in buffers.iter().enumerate() {
+        let declared_len =
+            buf.get("byteLength").and_then(Value::as_u64).and_then(|u| usize::try_from(u).ok());
+        if declared_len.is_none() {
+            push_capped(
+                &mut diags,
+                &mut struct_count,
+                MAX_STRUCTURAL_DIAGS,
+                diag(
+                    "TL100",
+                    "error",
+                    format!("buffers[{}] has missing or invalid byteLength.", bi),
+                    None,
+                    None::<&str>,
+                ),
+            );
+        }
         if let Some(uri) = buf.get("uri").and_then(Value::as_str) {
-            if !uri.trim_start().to_ascii_lowercase().starts_with("data:") {
-                push_capped(
-                    &mut diags,
-                    &mut struct_count,
-                    MAX_STRUCTURAL_DIAGS,
-                    diag(
-                        "TL103",
-                        "error",
-                        format!("buffers[{}] references external non-data URI {:?}; GLB must be self-contained.", bi, uri),
-                        None,
-                        Some("Embed all buffer data in the GLB binary chunk (BIN) or a data: URI."),
-                    ),
-                );
+            if let Some(rest) = strip_ascii_prefix_ignore_case(uri.trim_start(), "data:") {
+                let mut limit = declared_len;
+                if let Some((meta, payload)) = rest.split_once(',') {
+                    if meta.split(';').any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+                        let (_, full_len) = decode_base64_prefix_and_len(payload, 0);
+                        if let (Some(dlen), Some(actual)) = (declared_len, full_len) {
+                            if actual < dlen {
+                                push_capped(
+                                    &mut diags,
+                                    &mut struct_count,
+                                    MAX_STRUCTURAL_DIAGS,
+                                    diag(
+                                        "TL100",
+                                        "error",
+                                        format!(
+                                            "buffers[{}].byteLength ({}) exceeds data URI decoded size ({}).",
+                                            bi, dlen, actual
+                                        ),
+                                        None,
+                                        None::<&str>,
+                                    ),
+                                );
+                            }
+                            limit = Some(dlen.min(actual));
+                        }
+                    }
+                }
+                buf_effective_lens[bi] = limit;
+            } else {
+                buf_effective_lens[bi] = declared_len;
             }
         } else if bi == 0 {
             buf0_is_bin = true;
-            if let Some(blen) = buf.get("byteLength").and_then(Value::as_u64) {
-                if (blen as usize) > bin.len() {
+            if let Some(blen) = declared_len {
+                if blen > bin.len() {
                     push_capped(
                         &mut diags,
                         &mut struct_count,
@@ -2064,8 +2332,12 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                         ),
                     );
                 }
+                buf_effective_lens[0] = Some(blen.min(bin.len()));
+            } else {
+                buf_effective_lens[0] = Some(bin.len());
             }
         } else {
+            buf_effective_lens[bi] = declared_len;
             push_capped(
                 &mut diags,
                 &mut struct_count,
@@ -2084,9 +2356,11 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         }
     }
 
-    // BufferViews bounds check (TL100).
+    // BufferViews bounds & byteStride validation (TL100).
     let mut bv_slices: Vec<Option<&[u8]>> = vec![None; buffer_views.len()];
     let mut bv_lengths: Vec<Option<usize>> = vec![None; buffer_views.len()];
+    let mut bv_strides: Vec<Option<usize>> = vec![None; buffer_views.len()];
+    let mut bv_stride_invalid: Vec<bool> = vec![false; buffer_views.len()];
     for (bvi, bv) in buffer_views.iter().enumerate() {
         let buf_idx =
             bv.get("buffer").and_then(Value::as_u64).and_then(|u| usize::try_from(u).ok());
@@ -2096,6 +2370,26 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             None => Some(0usize),
             Some(v) => v.as_u64().and_then(|u| usize::try_from(u).ok()),
         };
+        if let Some(sv) = bv.get("byteStride").filter(|v| !v.is_null()) {
+            match sv.as_u64().and_then(|u| usize::try_from(u).ok()) {
+                Some(st) => bv_strides[bvi] = Some(st),
+                None => {
+                    bv_stride_invalid[bvi] = true;
+                    push_capped(
+                        &mut diags,
+                        &mut struct_count,
+                        MAX_STRUCTURAL_DIAGS,
+                        diag(
+                            "TL100",
+                            "error",
+                            format!("bufferViews[{}] has invalid byteStride ({}).", bvi, sv),
+                            None,
+                            None::<&str>,
+                        ),
+                    );
+                }
+            }
+        }
         let (Some(bi), Some(blen), Some(boff)) = (buf_idx, byte_len, byte_off) else {
             push_capped(
                 &mut diags,
@@ -2135,9 +2429,14 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             continue;
         }
         bv_lengths[bvi] = Some(blen);
-        if bi == 0 && buf0_is_bin {
-            match boff.checked_add(blen).and_then(|end| bin.get(boff..end)) {
-                Some(slice) => bv_slices[bvi] = Some(slice),
+        if let Some(buf_limit) = buf_effective_lens[bi] {
+            let end_opt = boff.checked_add(blen).filter(|&end| end <= buf_limit);
+            match end_opt {
+                Some(end) => {
+                    if bi == 0 && buf0_is_bin {
+                        bv_slices[bvi] = bin.get(boff..end);
+                    }
+                }
                 None => push_capped(
                     &mut diags,
                     &mut struct_count,
@@ -2146,11 +2445,8 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                         "TL100",
                         "error",
                         format!(
-                            "bufferViews[{}] range [{}..+{}) exceeds BIN chunk size ({}).",
-                            bvi,
-                            boff,
-                            blen,
-                            bin.len()
+                            "bufferViews[{}] range [{}..+{}) exceeds buffers[{}] size ({}).",
+                            bvi, boff, blen, bi, buf_limit
                         ),
                         None,
                         None::<&str>,
@@ -2249,17 +2545,32 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                 );
                 continue;
             }
-            let aoff = acc
-                .get("byteOffset")
-                .and_then(Value::as_u64)
-                .and_then(|u| usize::try_from(u).ok())
-                .unwrap_or(0);
+            let aoff = match acc.get("byteOffset").filter(|v| !v.is_null()) {
+                None => 0usize,
+                Some(v) => match v.as_u64().and_then(|u| usize::try_from(u).ok()) {
+                    Some(off) => off,
+                    None => {
+                        push_capped(
+                            &mut diags,
+                            &mut struct_count,
+                            MAX_STRUCTURAL_DIAGS,
+                            diag(
+                                "TL100",
+                                "error",
+                                format!("accessors[{}] has invalid byteOffset ({}).", ai, v),
+                                None,
+                                None::<&str>,
+                            ),
+                        );
+                        continue;
+                    }
+                },
+            };
+            if bv_stride_invalid[bvi] {
+                continue;
+            }
             let elem_bytes = csize * comps;
-            let stride = buffer_views[bvi]
-                .get("byteStride")
-                .and_then(Value::as_u64)
-                .and_then(|u| usize::try_from(u).ok())
-                .unwrap_or(elem_bytes);
+            let stride = bv_strides[bvi].unwrap_or(elem_bytes);
             if stride < elem_bytes {
                 push_capped(
                     &mut diags,
@@ -2316,24 +2627,24 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             ktx2_image_indices.insert(ii);
         }
         let mut owned_data: Option<Vec<u8>> = None;
+        let mut full_decoded_len: Option<usize> = None;
         let data_opt: Option<&[u8]> = if let Some(uri) = img.get("uri").and_then(Value::as_str) {
             let trimmed = uri.trim();
-            if let Some(rest) = trimmed.strip_prefix("data:") {
+            if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "data:") {
                 if let Some((meta, payload)) = rest.split_once(',') {
                     let meta_l = meta.to_ascii_lowercase();
-                    if meta_l.starts_with("image/webp") {
+                    if meta_l.trim_start().starts_with("image/webp") {
                         webp_image_indices.insert(ii);
-                    } else if meta_l.starts_with("image/ktx2") {
+                    } else if meta_l.trim_start().starts_with("image/ktx2") {
                         ktx2_image_indices.insert(ii);
                     }
-                    if meta_l.ends_with(";base64") {
-                        // Decode just enough prefix for header inspection (64 KiB covers PNG/WebP/KTX2/JPEG SOF).
-                        let prefix_len = payload.len().min((MAX_KTX2_IMAGE_HEADER_BYTES / 3) * 4);
-                        let aligned = (prefix_len / 4) * 4;
-                        let slice =
-                            if aligned == payload.len() { payload } else { &payload[..aligned] };
-                        owned_data =
-                            crate::kernels::decode_base64_str(slice, MAX_KTX2_IMAGE_HEADER_BYTES);
+                    if meta_l.split(';').any(|p| p.trim() == "base64") {
+                        // Stream base64 safely (never slice UTF-8 byte offsets), preserving exact
+                        // full decoded length for the 8 MiB KTX2 check while capping header decode.
+                        let (hdr, flen) =
+                            decode_base64_prefix_and_len(payload, MAX_KTX2_IMAGE_HEADER_BYTES);
+                        owned_data = hdr;
+                        full_decoded_len = flen;
                     }
                 }
                 owned_data.as_deref()
@@ -2375,6 +2686,7 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                 );
                 None
             } else {
+                full_decoded_len = bv_slices[bvi].map(|s| s.len()).or(bv_lengths[bvi]);
                 bv_slices[bvi]
             }
         } else {
@@ -2396,37 +2708,66 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         if let Some(bytes) = data_opt {
             if bytes.len() >= 12 && &bytes[0..12] == b"\xABKTX 20\xBB\r\n\x1A\n" {
                 ktx2_image_indices.insert(ii);
-                if bytes.len() > SECURITY_3D_MAX_KTX2_TEXTURE_BYTES {
-                    diags.push(diag(
-                        "TL105",
-                        "error",
-                        format!(
-                            "images[{}] KTX2 payload is {} bytes (max {}).",
-                            ii,
-                            bytes.len(),
-                            SECURITY_3D_MAX_KTX2_TEXTURE_BYTES
-                        ),
-                        None,
-                        Some("Downscale or recompress the KTX2 texture below 8 MiB."),
-                    ));
-                }
             } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
                 webp_image_indices.insert(ii);
             }
             if let Some((w, h)) = peek_image_dimensions(bytes) {
-                max_seen_tex_dim = max_seen_tex_dim.max(w).max(h);
-                if w > active.max_texture_dimension || h > active.max_texture_dimension {
-                    diags.push(diag(
+                if w == 0 || h == 0 {
+                    push_capped(
+                        &mut diags,
+                        &mut struct_count,
+                        MAX_STRUCTURAL_DIAGS,
+                        diag(
+                            "TL100",
+                            "error",
+                            format!(
+                                "images[{}] declares invalid zero image dimensions ({}x{}).",
+                                ii, w, h
+                            ),
+                            None,
+                            None::<&str>,
+                        ),
+                    );
+                } else {
+                    max_seen_tex_dim = max_seen_tex_dim.max(w).max(h);
+                    if w > active.max_texture_dimension || h > active.max_texture_dimension {
+                        push_capped(
+                            &mut diags,
+                            &mut quota_count,
+                            MAX_QUOTA_DIAGS,
+                            diag(
+                                "TL105",
+                                "error",
+                                format!(
+                                    "images[{}] dimensions {}x{} exceed active max_texture_dimension ({}).",
+                                    ii, w, h, active.max_texture_dimension
+                                ),
+                                None,
+                                Some("Downscale the texture or pass --limits-profile web|studio (or --max-texture-dim)."),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        if ktx2_image_indices.contains(&ii) {
+            let effective_len = full_decoded_len.or_else(|| data_opt.map(|b| b.len())).unwrap_or(0);
+            if effective_len > SECURITY_3D_MAX_KTX2_TEXTURE_BYTES {
+                push_capped(
+                    &mut diags,
+                    &mut quota_count,
+                    MAX_QUOTA_DIAGS,
+                    diag(
                         "TL105",
                         "error",
                         format!(
-                            "images[{}] dimensions {}x{} exceed active max_texture_dimension ({}).",
-                            ii, w, h, active.max_texture_dimension
+                            "images[{}] KTX2 payload is {} bytes (max {}).",
+                            ii, effective_len, SECURITY_3D_MAX_KTX2_TEXTURE_BYTES
                         ),
                         None,
-                        Some("Downscale the texture or pass --limits-profile web|studio (or --max-texture-dim)."),
-                    ));
-                }
+                        Some("Downscale or recompress the KTX2 texture below 8 MiB."),
+                    ),
+                );
             }
         }
     }
@@ -2625,7 +2966,7 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         validate_material_xr(mat, &mat_label, textures.len(), &mut diags, &mut schema_count);
         if let Some(tsl) = mat.get("extras").and_then(|e| e.get("tsl")).filter(|v| !v.is_null()) {
             if let Err(tsl_diag) = crate::tsl::validate_tsl_graph(tsl, &mat_label) {
-                diags.push(tsl_diag);
+                push_capped(&mut diags, &mut schema_count, MAX_SCHEMA_DIAGS, tsl_diag);
             }
         }
     }
@@ -2688,61 +3029,69 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                             .and_then(|u| usize::try_from(u).ok())
                         {
                             if let Some(Some(data)) = bv_slices.get(bvi) {
-                                let aoff =
-                                    acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)
-                                        as usize;
-                                let stride = buffer_views[bvi]
-                                    .get("byteStride")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(12)
-                                    as usize;
-                                if stride >= 12 {
-                                    let mut found_non_finite = false;
-                                    for v in 0..cnt {
-                                        let Some(base) =
-                                            v.checked_mul(stride).and_then(|d| aoff.checked_add(d))
-                                        else {
-                                            break;
-                                        };
-                                        if base + 12 > data.len() {
-                                            break;
+                                let aoff_opt = match acc.get("byteOffset").filter(|v| !v.is_null())
+                                {
+                                    None => Some(0usize),
+                                    Some(v) => v.as_u64().and_then(|u| usize::try_from(u).ok()),
+                                };
+                                let stride_opt = if bv_stride_invalid[bvi] {
+                                    None
+                                } else {
+                                    Some(bv_strides[bvi].unwrap_or(12))
+                                };
+                                if let (Some(aoff), Some(stride)) = (aoff_opt, stride_opt) {
+                                    if stride >= 12 {
+                                        let mut found_non_finite = false;
+                                        for v in 0..cnt {
+                                            let Some(base) = v
+                                                .checked_mul(stride)
+                                                .and_then(|d| aoff.checked_add(d))
+                                            else {
+                                                break;
+                                            };
+                                            if base
+                                                .checked_add(12)
+                                                .is_none_or(|end| end > data.len())
+                                            {
+                                                break;
+                                            }
+                                            let x = f32::from_le_bytes([
+                                                data[base],
+                                                data[base + 1],
+                                                data[base + 2],
+                                                data[base + 3],
+                                            ]);
+                                            let y = f32::from_le_bytes([
+                                                data[base + 4],
+                                                data[base + 5],
+                                                data[base + 6],
+                                                data[base + 7],
+                                            ]);
+                                            let z = f32::from_le_bytes([
+                                                data[base + 8],
+                                                data[base + 9],
+                                                data[base + 10],
+                                                data[base + 11],
+                                            ]);
+                                            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                                                found_non_finite = true;
+                                                break;
+                                            }
                                         }
-                                        let x = f32::from_le_bytes([
-                                            data[base],
-                                            data[base + 1],
-                                            data[base + 2],
-                                            data[base + 3],
-                                        ]);
-                                        let y = f32::from_le_bytes([
-                                            data[base + 4],
-                                            data[base + 5],
-                                            data[base + 6],
-                                            data[base + 7],
-                                        ]);
-                                        let z = f32::from_le_bytes([
-                                            data[base + 8],
-                                            data[base + 9],
-                                            data[base + 10],
-                                            data[base + 11],
-                                        ]);
-                                        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                                            found_non_finite = true;
-                                            break;
+                                        if found_non_finite {
+                                            push_capped(
+                                                &mut diags,
+                                                &mut struct_count,
+                                                MAX_STRUCTURAL_DIAGS,
+                                                diag(
+                                                    "TL100",
+                                                    "error",
+                                                    format!("Mesh '{}' primitive[{}] POSITION accessor[{}] contains NaN or Inf vertex coordinates.", mesh_label, pi, pos_ai),
+                                                    Some(mesh_label.clone()),
+                                                    Some("Sanitize non-finite vertex positions before exporting."),
+                                                ),
+                                            );
                                         }
-                                    }
-                                    if found_non_finite {
-                                        push_capped(
-                                            &mut diags,
-                                            &mut struct_count,
-                                            MAX_STRUCTURAL_DIAGS,
-                                            diag(
-                                                "TL100",
-                                                "error",
-                                                format!("Mesh '{}' primitive[{}] POSITION accessor[{}] contains NaN or Inf vertex coordinates.", mesh_label, pi, pos_ai),
-                                                Some(mesh_label.clone()),
-                                                Some("Sanitize non-finite vertex positions before exporting."),
-                                            ),
-                                        );
                                     }
                                 }
                             }
@@ -2828,19 +3177,24 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             }
             if let Some(targets) = prim.get("targets").and_then(Value::as_array) {
                 if targets.len() > SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH {
-                    diags.push(diag(
-                        "TL105",
-                        "error",
-                        format!(
-                            "Mesh '{}' primitive[{}] has {} morph targets (max {}).",
-                            mesh_label,
-                            pi,
-                            targets.len(),
-                            SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH
+                    push_capped(
+                        &mut diags,
+                        &mut quota_count,
+                        MAX_QUOTA_DIAGS,
+                        diag(
+                            "TL105",
+                            "error",
+                            format!(
+                                "Mesh '{}' primitive[{}] has {} morph targets (max {}).",
+                                mesh_label,
+                                pi,
+                                targets.len(),
+                                SECURITY_3D_MAX_MORPH_TARGETS_PER_MESH
+                            ),
+                            Some(mesh_label.clone()),
+                            None::<&str>,
                         ),
-                        Some(mesh_label.clone()),
-                        None::<&str>,
-                    ));
+                    );
                 }
             }
         }
@@ -2872,18 +3226,23 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
     for (si, sk) in skins.iter().enumerate() {
         if let Some(joints) = sk.get("joints").and_then(Value::as_array) {
             if joints.len() > SECURITY_3D_MAX_BONES_PER_SKIN {
-                diags.push(diag(
-                    "TL105",
-                    "error",
-                    format!(
-                        "skins[{}] has {} joints, exceeding SECURITY_3D_MAX_BONES_PER_SKIN ({}).",
-                        si,
-                        joints.len(),
-                        SECURITY_3D_MAX_BONES_PER_SKIN
+                push_capped(
+                    &mut diags,
+                    &mut quota_count,
+                    MAX_QUOTA_DIAGS,
+                    diag(
+                        "TL105",
+                        "error",
+                        format!(
+                            "skins[{}] has {} joints, exceeding SECURITY_3D_MAX_BONES_PER_SKIN ({}).",
+                            si,
+                            joints.len(),
+                            SECURITY_3D_MAX_BONES_PER_SKIN
+                        ),
+                        None,
+                        None::<&str>,
                     ),
-                    None,
-                    None::<&str>,
-                ));
+                );
             }
             for j in joints {
                 if j.as_u64()
@@ -3036,7 +3395,9 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
     }
     let node_names: HashSet<&str> = nodes
         .iter()
-        .filter_map(|n| n.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
+        .filter_map(|n| {
+            n.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        })
         .collect();
     for (ni, gn) in nodes.iter().enumerate() {
         let raw_name = gn.get("name").and_then(Value::as_str).unwrap_or("").trim();
@@ -3117,6 +3478,34 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                 }
             }
         }
+        // Validate TRS / matrix lengths and finite f32 values (TL100) + zero-scale checks (TL304).
+        for (prop, expected_len) in
+            [("translation", 3usize), ("rotation", 4usize), ("scale", 3usize), ("matrix", 16usize)]
+        {
+            if let Some(val) = gn.get(prop).filter(|v| !v.is_null()) {
+                let valid = val.as_array().is_some_and(|arr| {
+                    arr.len() == expected_len
+                        && arr.iter().all(|e| e.as_f64().is_some_and(|x| (x as f32).is_finite()))
+                });
+                if !valid {
+                    push_capped(
+                        &mut diags,
+                        &mut struct_count,
+                        MAX_STRUCTURAL_DIAGS,
+                        diag(
+                            "TL100",
+                            "error",
+                            format!(
+                                "Node '{}' has invalid or non-finite '{}' transform (expected {} finite numbers).",
+                                label, prop, expected_len
+                            ),
+                            Some(label.clone()),
+                            None::<&str>,
+                        ),
+                    );
+                }
+            }
+        }
         if let Some(scale) = gn.get("scale").and_then(Value::as_array) {
             if gn.get("mesh").is_some()
                 && scale.len() >= 3
@@ -3134,6 +3523,29 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
                         Some("Use non-zero scale values or hide the node via KHR_node_visibility."),
                     ),
                 );
+            }
+        } else if let Some(mat) = gn.get("matrix").and_then(Value::as_array) {
+            if gn.get("mesh").is_some() && mat.len() == 16 {
+                let zero_col = (0..3).any(|col| {
+                    let c0 = mat[col * 4].as_f64().unwrap_or(0.0);
+                    let c1 = mat[col * 4 + 1].as_f64().unwrap_or(0.0);
+                    let c2 = mat[col * 4 + 2].as_f64().unwrap_or(0.0);
+                    (c0 * c0 + c1 * c1 + c2 * c2).sqrt() <= 1e-7
+                });
+                if zero_col {
+                    push_capped(
+                        &mut diags,
+                        &mut schema_count,
+                        MAX_SCHEMA_DIAGS,
+                        diag(
+                            "TL304",
+                            "warning",
+                            format!("Node '{}' matrix has a zero-length basis column; mesh will collapse to zero thickness.", label),
+                            Some(label.clone()),
+                            Some("Use non-zero scale values or hide the node via KHR_node_visibility."),
+                        ),
+                    );
+                }
             }
         }
         let xr_opt = gn.get("extras").and_then(|e| e.get("xr"));
@@ -3162,7 +3574,10 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
 
     // Avoid excessive parsing work on grossly oversized GLBs after TL105 is already emitted.
     if total_vertices > active.max_vertices.saturating_mul(4)
+        || total_indices > active.max_indices.saturating_mul(4)
+        || meshes.len() > active.max_meshes.saturating_mul(4)
         || nodes.len() > active.max_scene_nodes().saturating_mul(4)
+        || images.len() > active.max_textures.saturating_mul(4)
     {
         return (None, diags);
     }
@@ -3179,7 +3594,6 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             if scene.camera.is_none() {
                 scene.camera = extract_authored_camera(&gltf, &scene);
             }
-            scene.diagnostics = diags.clone();
             (Some(scene), diags)
         }
         Err(e) => {

@@ -2034,8 +2034,13 @@ fn run(command: Commands) {
             list_nodes,
             json: json_flag,
         } => {
-            if !tolerance.is_finite() || tolerance < 0.0 {
-                eprintln!("Error: --tolerance must be a finite non-negative number in meters");
+            if !tolerance.is_finite()
+                || !(0.0..=three_live_compiler::MAX_MEASURE_TOLERANCE_M).contains(&tolerance)
+            {
+                eprintln!(
+                    "Error: --tolerance must be a finite number in 0..={} meters",
+                    three_live_compiler::MAX_MEASURE_TOLERANCE_M
+                );
                 std::process::exit(2);
             }
             if to.is_some() && from.is_none() {
