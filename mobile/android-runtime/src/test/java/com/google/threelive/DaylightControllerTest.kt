@@ -855,5 +855,62 @@ class DaylightControllerTest {
         )
       assertEquals(-0.833, pos.elevationDeg, 0.05)
     }
+
+    // 9. solar-longitude & solar-tz parity (Oakland Jun 21: PDT -7 vs PST -8 + clamping)
+    val oakPdt =
+      SolarOptions(
+        latitude = 37.8044,
+        longitude = -122.2711,
+        date = "2026-06-21",
+        tzOffsetHours = -7.0,
+      )
+    val oakPst = oakPdt.copy(tzOffsetHours = -8.0)
+    val evPdt =
+      DaylightController.solveSolarEvents(
+        latitudeDeg = 37.8044,
+        date = "2026-06-21",
+        longitudeDeg = -122.2711,
+        tzOffsetHours = -7.0,
+      )
+    val evPst =
+      DaylightController.solveSolarEvents(
+        latitudeDeg = 37.8044,
+        date = "2026-06-21",
+        longitudeDeg = -122.2711,
+        tzOffsetHours = -8.0,
+      )
+    assertEquals(13.173723, evPdt.solarNoonHours, 1e-4)
+    assertEquals(12.173570, evPst.solarNoonHours, 1e-4)
+    assertEquals(1.0, evPdt.solarNoonHours - evPst.solarNoonHours, 1e-3)
+    val solarCtrl = DaylightController()
+    solarCtrl.setSolarOptions(oakPdt)
+    solarCtrl.setTimeOfDay("sunset")
+    val sunsetPdt = solarCtrl.timeOfDay!!
+    solarCtrl.setSolarOptions(oakPst)
+    val sunsetPst = solarCtrl.timeOfDay!!
+    assertEquals(20.567810, sunsetPdt, 1e-4)
+    assertEquals(19.567644, sunsetPst, 1e-4)
+    val clampedLo =
+      DaylightController.computeSolarPosition(
+        SolarOptions(
+          latitude = 37.8044,
+          longitude = -250.0,
+          date = "2026-06-21",
+          tzOffsetHours = -20.0,
+        ),
+        12.0,
+      )
+    val edgeLo =
+      DaylightController.computeSolarPosition(
+        SolarOptions(
+          latitude = 37.8044,
+          longitude = -180.0,
+          date = "2026-06-21",
+          tzOffsetHours = -14.0,
+        ),
+        12.0,
+      )
+    assertEquals(edgeLo.elevationDeg, clampedLo.elevationDeg, 1e-6)
+    assertEquals(edgeLo.azimuthDeg, clampedLo.azimuthDeg, 1e-6)
   }
 }

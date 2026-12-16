@@ -125,14 +125,14 @@ interface HostSkyConfig {
   skyClouds?: number | null;
   iblNeutrality?: number | null;
   iblGroundLift?: number | null;
-  solarLat?: number | null;
-  solarLatitude?: number | null;
-  solarLon?: number | null;
-  solarLongitude?: number | null;
+  solarLat?: number | string | null;
+  solarLatitude?: number | string | null;
+  solarLon?: number | string | null;
+  solarLongitude?: number | string | null;
   solarDate?: string | number | null;
-  solarTz?: number | null;
-  solarTzOffset?: number | null;
-  northYaw?: number | null;
+  solarTz?: number | string | null;
+  solarTzOffset?: number | string | null;
+  northYaw?: number | string | null;
   fog?: unknown;
   daylightControls?: string | boolean | null;
 }
@@ -497,11 +497,11 @@ function numOpt(a: unknown, b?: unknown, fb?: number): number | undefined {
 
 function resolveSolarOptions(st: LightingViewerState, sc?: HostSkyConfig): SolarOptions | null {
   const b = st.sceneSolar;
-  const latitude = numOpt(sc?.solarLat, sc?.solarLatitude, b?.latitude);
+  const latitude = numOpt(sc?.solarLatitude, sc?.solarLat, b?.latitude);
   if (latitude === undefined) return null;
   return {
     latitude,
-    longitude: numOpt(sc?.solarLon, sc?.solarLongitude, b?.longitude),
+    longitude: numOpt(sc?.solarLongitude, sc?.solarLon, b?.longitude),
     date: sc?.solarDate !== undefined && sc.solarDate !== null && sc.solarDate !== '' ? sc.solarDate : b?.date,
     timeOfDay: b?.timeOfDay,
     ...(b?.timeOfDayEvent ? {timeOfDayEvent: b.timeOfDayEvent} : {}),

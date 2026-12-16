@@ -246,9 +246,13 @@ export interface ViewOptions {
   /** Geographic solar ISO date (`'YYYY-MM-DD'`) or day-of-year (`1..366`). */
   solarDate?: string | number | null;
   /** Geographic solar timezone UTC offset in hours (`-14..14`). */
+  solarTz?: number | string | null;
+  /** Alias for `solarTz` (`-14..14` UTC offset hours). */
   solarTzOffset?: number | string | null;
   /** Compass north yaw in degrees (`0`: `-Z` is North). */
   northYaw?: number | string | null;
+  /** Enable synchronous per-shader WebGL/WebGPU error checks (default `false`). */
+  checkShaderErrors?: boolean;
   /** Distance fog attribute string (`'linear #dbe8f2 65 240'`, `'exp2 #dbe8f2 0.008'`, `'none'`) or object. */
   fog?: string | Record<string, unknown> | null;
   shadowIntensity?: number;

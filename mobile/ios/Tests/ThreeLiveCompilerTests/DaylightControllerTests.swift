@@ -767,5 +767,34 @@ final class DaylightControllerTests: XCTestCase {
         timeOfDay: rise)
       XCTAssertEqual(pos.elevationDeg, -0.833, accuracy: 0.05)
     }
+
+    // 9. solar-longitude & solar-tz parity (Oakland Jun 21: PDT -7 vs PST -8 + clamping)
+    let oakPdt = XRSolarOptions(
+      latitude: 37.8044, longitude: -122.2711, date: "2026-06-21", tzOffsetHours: -7.0)
+    let oakPst = XRSolarOptions(
+      latitude: 37.8044, longitude: -122.2711, date: "2026-06-21", tzOffsetHours: -8.0)
+    let evPdt = DaylightController.solveSolarEvents(
+      latitudeDeg: 37.8044, date: "2026-06-21", longitudeDeg: -122.2711, tzOffsetHours: -7.0)
+    let evPst = DaylightController.solveSolarEvents(
+      latitudeDeg: 37.8044, date: "2026-06-21", longitudeDeg: -122.2711, tzOffsetHours: -8.0)
+    XCTAssertEqual(evPdt.solarNoonHours, 13.173723, accuracy: 1e-4)
+    XCTAssertEqual(evPst.solarNoonHours, 12.173570, accuracy: 1e-4)
+    XCTAssertEqual(evPdt.solarNoonHours - evPst.solarNoonHours, 1.0, accuracy: 1e-3)
+    let solarCtrl = DaylightController()
+    solarCtrl.setSolarOptions(oakPdt)
+    solarCtrl.setTimeOfDay("sunset")
+    let sunsetPdt = try XCTUnwrap(solarCtrl.timeOfDay)
+    solarCtrl.setSolarOptions(oakPst)
+    let sunsetPst = try XCTUnwrap(solarCtrl.timeOfDay)
+    XCTAssertEqual(sunsetPdt, 20.567810, accuracy: 1e-4)
+    XCTAssertEqual(sunsetPst, 19.567644, accuracy: 1e-4)
+    let clampedLo = DaylightController.computeSolarPosition(
+      XRSolarOptions(latitude: 37.8044, longitude: -250.0, date: "2026-06-21", tzOffsetHours: -20.0),
+      timeOfDay: 12.0)
+    let edgeLo = DaylightController.computeSolarPosition(
+      XRSolarOptions(latitude: 37.8044, longitude: -180.0, date: "2026-06-21", tzOffsetHours: -14.0),
+      timeOfDay: 12.0)
+    XCTAssertEqual(clampedLo.elevationDeg, edgeLo.elevationDeg, accuracy: 1e-6)
+    XCTAssertEqual(clampedLo.azimuthDeg, edgeLo.azimuthDeg, accuracy: 1e-6)
   }
 }

@@ -274,8 +274,10 @@ import {
   type ShadowLike,
 } from './shadow-cache';
 import {
+  applyShaderErrorChecking,
   createThreeRendererBackend,
   type ThreeRendererBackendFactory,
+  type ThreeRendererBackendOptions,
 } from './three-renderer-backend';
 import type {
   BloomTraitOptions,
@@ -1370,6 +1372,10 @@ export class ThreeJsView implements WebSceneRenderer {
   private destroyed = false;
   /** Bumped per model load; a superseded in-flight parse must not add its root. */
   private glbLoadGeneration = 0;
+  private readonly checkShaderErrors: boolean;
+  private cancelPendingCompile: (() => void) | null = null;
+  private deferredRenderDuringCompile = false;
+  private prewarmedGeneration = 0;
   private frameErrorWarned = false;
   private adaptiveQuality = new AdaptiveQualityController();
   private qualityPreset: QualityPreset = DEFAULT_QUALITY_PRESET;
@@ -1610,15 +1616,24 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (opts.clearColor) this._clearColor = [...opts.clearColor];
 
+    this.checkShaderErrors = opts.checkShaderErrors === true;
     // Initialize Three.js renderer via pluggable backend factory (WebGLRenderer
     // by default; WebGPURenderer with automatic WebGLBackend fallback in
     // `three-live/webgpu`).
     const bf =
       (opts as ViewOptions & {backendFactory?: ThreeRendererBackendFactory})
         .backendFactory ?? createThreeRendererBackend;
+    const backendOpts: ThreeRendererBackendOptions = {};
+    if (opts.preserveDrawingBuffer !== undefined) {
+      backendOpts.preserveDrawingBuffer = opts.preserveDrawingBuffer;
+    }
+    if (opts.checkShaderErrors !== undefined) {
+      backendOpts.checkShaderErrors = opts.checkShaderErrors;
+    }
     const backendHandle =
-      opts.preserveDrawingBuffer !== undefined
-        ? bf(canvas, true, {preserveDrawingBuffer: opts.preserveDrawingBuffer})
+      opts.preserveDrawingBuffer !== undefined ||
+      opts.checkShaderErrors !== undefined
+        ? bf(canvas, true, backendOpts)
         : bf(canvas, true);
     this.renderer = backendHandle.renderer;
     this.backendType = backendHandle.backendType;
@@ -1644,6 +1659,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.gl = this.backendReady ? extractWebGLContext(this.renderer) : null;
 
     const configureRendererState = () => {
+      applyShaderErrorChecking(this.renderer, this.checkShaderErrors);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
       this.applyEffectiveExposure();
@@ -1676,26 +1692,41 @@ export class ThreeJsView implements WebSceneRenderer {
       if (backendHandle.renderer !== this.renderer) {
         this.renderer = backendHandle.renderer;
         configureRendererState();
+      } else {
+        applyShaderErrorChecking(this.renderer, this.checkShaderErrors);
       }
       this.backendType = backendHandle.backendType;
       this.gl = extractWebGLContext(this.renderer);
       this.backendReady = true;
-      if (backendHandle.isAsync) {
-        this.initDefaultEnvironment();
-        this.applyTextureAnisotropy();
-        this.resize();
-        this.invalidateShadowMap();
-        this.requestRender();
-      }
       // Observe GPUDevice.lost on native WebGPU backend (mirrors webglcontextlost).
       // tslint:disable-next-line:no-any
       const gpuDevice = (this.renderer as any)?.backend?.device;
       if (gpuDevice?.lost && typeof gpuDevice.lost.then === 'function') {
         gpuDevice.lost.then((info: {reason?: string; message?: string}) => {
-          if (this.destroyed || info?.reason === 'destroyed') return;
+          if (this.destroyed) return;
+          this.flushPendingCompile();
+          if (info?.reason === 'destroyed') return;
           this.contextLost = true;
           this.stop();
         });
+      }
+      if (backendHandle.isAsync) {
+        this.initDefaultEnvironment();
+        this.applyTextureAnisotropy();
+        this.resize();
+        this.invalidateShadowMap();
+        if (this.modelReady) {
+          this.prewarmShaders(
+            this.glbLoadGeneration,
+            (flushDirect) => {
+              if (!this.running && flushDirect) this.render();
+              else this.requestRender();
+            },
+            () => {},
+          );
+        } else {
+          this.requestRender();
+        }
       }
     });
     this.pendingLoadPromise = this.backendReadyPromise;
@@ -2296,9 +2327,16 @@ export class ThreeJsView implements WebSceneRenderer {
             if (this.variantName) {
               this.selectVariant(this.variantName);
             }
-            this.render();
-            this.kickDeferredProcedural();
-            this.requestRender();
+            this.prewarmShaders(
+              generation,
+              () => {
+                this.render();
+                this.kickDeferredProcedural();
+                this.requestRender();
+              },
+              resolve,
+            );
+            return;
           }
           resolve();
         },
@@ -2416,9 +2454,135 @@ export class ThreeJsView implements WebSceneRenderer {
     });
   }
 
+  private flushPendingCompile(): void {
+    const cancel = this.cancelPendingCompile;
+    if (cancel) {
+      this.cancelPendingCompile = null;
+      cancel();
+    }
+  }
+
+  /**
+   * Pre-warms WebGL2 (`KHR_parallel_shader_compile`) / WebGPU shader pipelines
+   * via `renderer.compileAsync(scene, camera)` after daylight, IBL, variant,
+   * and local light pool state are bound. While pending, `render()` / `stepFrame()`
+   * defer so rAF cannot stall on half-compiled shaders. Falls back synchronously
+   * to `onReady()` when unavailable or on error, and resolves immediately if
+   * superseded by `clearScene()` / `dispose()` / context loss.
+   */
+  private prewarmShaders(
+    generation: number,
+    onReady: (flushDirect: boolean) => void,
+    onDone: () => void,
+  ): void {
+    this.flushPendingCompile();
+    // tslint:disable-next-line:no-any Three.js WebGLRenderer & WebGPURenderer expose compileAsync.
+    const r = this.renderer as any;
+    const isLost = () =>
+      this.contextLost ||
+      this.gl?.isContextLost?.() === true ||
+      (this.isWebGPURenderer && r?._isDeviceLost === true);
+    const done = (ready: boolean, flushDirect = false) => {
+      try {
+        if (ready && !this.destroyed && generation === this.glbLoadGeneration) {
+          onReady(flushDirect);
+        }
+      } finally {
+        onDone();
+      }
+    };
+    const canCompile =
+      this.prewarmedGeneration !== generation &&
+      this.backendReady &&
+      !isLost() &&
+      typeof r?.compileAsync === 'function' &&
+      (!this.isWebGPURenderer ||
+        (r.initialized !== false && r._initialized !== false));
+    if (!canCompile) {
+      done(!isLost());
+      return;
+    }
+    this.prewarmedGeneration = generation;
+    const canvas = this.canvas;
+    const hasEvt =
+      typeof canvas?.addEventListener === 'function' &&
+      typeof canvas?.removeEventListener === 'function';
+    let lostDuringCall = false;
+    const onPreLost = () => {
+      lostDuringCall = true;
+    };
+    if (hasEvt) canvas.addEventListener('webglcontextlost', onPreLost, {once: true});
+    let ret: unknown;
+    // tslint:disable-next-line:no-any Thenable hook checked inside try/catch.
+    let thenFn: any = null;
+    try {
+      if (this.camera) this.updateCameraTransform?.();
+      const renderCam: THREE.Camera =
+        this.cameraProjection === 'orthographic' && this.orthoCamera
+          ? this.orthoCamera
+          : this.camera;
+      renderCam?.updateMatrixWorld?.();
+      if (this.localLightPool?.isActive) {
+        this.localLightPool.update(renderCam, true);
+      }
+      ret = r.compileAsync(this.scene, renderCam);
+      if (ret && (typeof ret === 'object' || typeof ret === 'function')) {
+        // tslint:disable-next-line:no-any
+        const tf = (ret as any).then;
+        if (typeof tf === 'function') thenFn = tf;
+      }
+    } catch {
+      if (hasEvt) canvas.removeEventListener('webglcontextlost', onPreLost);
+      done(!lostDuringCall && !isLost());
+      return;
+    }
+    if (hasEvt) canvas.removeEventListener('webglcontextlost', onPreLost);
+    if (this.destroyed || lostDuringCall || isLost() || generation !== this.glbLoadGeneration) {
+      if (thenFn) {
+        try {
+          thenFn.call(ret, () => {}, () => {});
+        } catch {}
+      }
+      done(false);
+      return;
+    }
+    if (thenFn) {
+      let settled = false;
+      const finish = (cancelled: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (this.cancelPendingCompile === cancel) this.cancelPendingCompile = null;
+        const flushDirect = this.deferredRenderDuringCompile;
+        this.deferredRenderDuringCompile = false;
+        if (hasEvt) canvas.removeEventListener('webglcontextlost', cancel);
+        const ok = !cancelled && !isLost();
+        if (!ok && this.renderDirty && !this.destroyed && !isLost()) {
+          this.requestRender();
+        }
+        done(ok, flushDirect);
+      };
+      const cancel = () => finish(true);
+      this.deferredRenderDuringCompile = false;
+      this.cancelPendingCompile = cancel;
+      if (hasEvt) canvas.addEventListener('webglcontextlost', cancel, {once: true});
+      try {
+        thenFn.call(
+          ret,
+          () => finish(false),
+          () => finish(false),
+        );
+      } catch {
+        finish(false);
+      }
+      return;
+    }
+    done(true);
+  }
+
   public clearScene(): void {
-    // Cancels any in-flight model parse so it can't land after the clear.
+    // Cancels any in-flight model parse or async shader pre-warm so it can't land after the clear.
     this.glbLoadGeneration++;
+    this.flushPendingCompile();
     this.procAbort('m');
     this.procAbort('e');
     this.procHydrateDone = false;
@@ -3661,8 +3825,9 @@ export class ThreeJsView implements WebSceneRenderer {
     isAR?: boolean;
   }): void {
     if (this.destroyed || this.backendReady === false) return;
-    if (this.captureHold) {
+    if (this.captureHold || (this.cancelPendingCompile && !this.inCapture && !xrOverride)) {
       this.renderDirty = true;
+      if (this.cancelPendingCompile) this.deferredRenderDuringCompile = true;
       return;
     }
     if (this.inRender && !xrOverride) {
@@ -4095,7 +4260,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public stepFrame(dtSec = 1 / 60): void {
     if (this.destroyed || this.paused) return;
-    if (this.captureHold) {
+    if (this.captureHold || this.cancelPendingCompile) {
       this.renderDirty = true;
       return;
     }
@@ -4180,7 +4345,7 @@ export class ThreeJsView implements WebSceneRenderer {
    * When `false`, `ThreeJsView` sleeps at 0% idle GPU until `requestRender()`.
    */
   public shouldContinueLoop(nowMs?: number): boolean {
-    if (this.destroyed || this.paused) return false;
+    if (this.destroyed || this.paused || this.cancelPendingCompile) return false;
     if (this.renderDirty || this.dragging || this.xrSessionActive || this.targetGoal) {
       return true;
     }
@@ -4231,6 +4396,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (
       this.running &&
       !this.paused &&
+      !this.cancelPendingCompile &&
       !this.inRafTick &&
       this.rafId === null &&
       typeof requestAnimationFrame !== 'undefined'
@@ -8009,7 +8175,16 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setSkyConfig(patch: Record<string, unknown>): void {
     if (getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(this)) return;
-    this.skyCfg = {...this.skyCfg, ...patch};
+    const next: Record<string, unknown> = {...this.skyCfg, ...patch};
+    for (const [a, b] of [
+      ['solarLatitude', 'solarLat'],
+      ['solarLongitude', 'solarLon'],
+      ['solarTz', 'solarTzOffset'],
+    ] as const) {
+      if (a in patch && !(b in patch)) delete next[b];
+      else if (b in patch && !(a in patch)) delete next[a];
+    }
+    this.skyCfg = next;
     this.applyDaylight();
     this.applyEffectiveExposure();
     this.requestRender();
