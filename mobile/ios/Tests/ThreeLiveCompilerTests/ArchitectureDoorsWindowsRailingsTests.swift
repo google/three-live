@@ -195,4 +195,74 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
       XCTFail("Unable to inspect PR2_Closet_frame / PR2_FlushPocket_frame / PR2_GolaCab primitives in GLB")
     }
   }
+
+  func testP7aDoorAndWindowFramingOptionsParity() async throws {
+    let script = """
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.6 });
+      const dark = new THREE.MeshStandardMaterial({ color: 0x262626, roughness: 0.45 });
+      const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+      scene.add(THREE.Architecture.createDoorGroup(
+        { name: 'P7a_BypassRec', operation: 'bypass', leaves: 2, width: 1.8, height: 2.4, trimless: true, recessedTrack: true, grainDirection: 'vertical' },
+        { frame: mat, leaf: mat }
+      ));
+      const pocket = THREE.Architecture.createDoorGroup(
+        { name: 'P7a_Pocket', operation: 'pocket', width: 0.9, height: 2.4, trimless: true },
+        { frame: mat, leaf: mat }
+      );
+      pocket.position.set(3, 0, 0);
+      scene.add(pocket);
+      const cornerButt = new THREE.Mesh(
+        new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8 }),
+        [dark, glass]
+      );
+      cornerButt.name = 'P7a_CornerButt';
+      cornerButt.position.set(-2, 0, 0);
+      scene.add(cornerButt);
+      const cornerPost = new THREE.Mesh(
+        new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8, cornerPostWidth: 0.1 }),
+        [dark, glass]
+      );
+      cornerPost.name = 'P7a_CornerPost';
+      cornerPost.position.set(-4, 0, 0);
+      scene.add(cornerPost);
+      const flushWin = THREE.Architecture.createWindowGroup(
+        { name: 'P7a_FlushCasement', style: 'casement', width: 1.0, height: 1.4, frameDepth: 0.1, wallDepth: 0.3, casing: true, sill: true, interiorFrame: 'flush-return', recess: -0.06 },
+        { frame: dark, glass }
+      );
+      flushWin.position.set(0, 0.9, -2);
+      scene.add(flushWin);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+
+    let sashIdx = try XCTUnwrap(session.nodeIndex(named: "P7a_FlushCasement_sash0"))
+    let sashPos = try XCTUnwrap(session.nodeTransform(at: sashIdx)).translation
+    XCTAssertGreaterThan(sashPos.z, 0.06, "recess=-0.06 shifts casement sash pivot toward +Z")
+
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any]
+    )
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
+    func posAcc(_ name: String) throws -> [String: Any] {
+      let n = try XCTUnwrap(nodes.first(where: { ($0["name"] as? String) == name }))
+      let mi = try XCTUnwrap(n["mesh"] as? Int)
+      let prims = try XCTUnwrap(meshes[mi]["primitives"] as? [[String: Any]])
+      let attrs = try XCTUnwrap(prims[0]["attributes"] as? [String: Any])
+      let ai = try XCTUnwrap(attrs["POSITION"] as? Int)
+      return accs[ai]
+    }
+    let byMaxY = ((try posAcc("P7a_BypassRec_leaf0_mesh")["max"] as? [NSNumber])?[1])?.doubleValue ?? 0
+    let pkMaxY = ((try posAcc("P7a_Pocket_leaf0_mesh")["max"] as? [NSNumber])?[1])?.doubleValue ?? -1
+    XCTAssertEqual(byMaxY, pkMaxY, accuracy: 1e-4, "recessedTrack bypass leaf aligns with pocket door")
+    let flushMinZ = ((try posAcc("P7a_FlushCasement_frame")["min"] as? [NSNumber])?[2])?.doubleValue ?? -1
+    XCTAssertGreaterThanOrEqual(flushMinZ, 0.01 - 1e-4, "flush-return omits interior frame/casing/sill overhang")
+    let buttCount = (try posAcc("P7a_CornerButt")["count"] as? NSNumber)?.intValue ?? 0
+    let postCount = (try posAcc("P7a_CornerPost")["count"] as? NSNumber)?.intValue ?? 0
+    XCTAssertGreaterThan(postCount, buttCount, "cornerPostWidth must add corner post geometry")
+  }
 }

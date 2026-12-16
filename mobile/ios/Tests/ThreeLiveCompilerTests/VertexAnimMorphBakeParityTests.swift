@@ -20,9 +20,32 @@ import XCTest
 final class VertexAnimMorphBakeParityTests: XCTestCase {
   private final class MorphSpyDelegate: XRLiveRuntimeSessionDelegate {
     var sawNonZeroWeight = false
+    var latest: [Int: [Float]] = [:]
     func morphWeightsChanged(_ nodeIndex: Int, weights: [Float]) {
+      latest[nodeIndex] = weights
       if weights.contains(where: { $0 > 0.5 }) {
         sawNonZeroWeight = true
+      }
+    }
+  }
+
+  /// Reads a tightly packed little-endian FLOAT accessor from the GLB BIN chunk.
+  private func readFloats(
+    _ gltf: [String: Any], _ glb: Data, accessor accIdx: Int, comps: Int
+  ) throws -> [Float] {
+    let jsonLen = glb.withUnsafeBytes { raw -> Int in
+      Int(raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self).littleEndian)
+    }
+    let binStart = 20 + jsonLen + 8
+    let accessors = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
+    let views = try XCTUnwrap(gltf["bufferViews"] as? [[String: Any]])
+    let acc = accessors[accIdx]
+    let bv = views[try XCTUnwrap(acc["bufferView"] as? Int)]
+    let off = binStart + ((bv["byteOffset"] as? Int) ?? 0) + ((acc["byteOffset"] as? Int) ?? 0)
+    let n = try XCTUnwrap(acc["count"] as? Int) * comps
+    return glb.withUnsafeBytes { raw in
+      (0..<n).map { i in
+        Float(bitPattern: raw.loadUnaligned(fromByteOffset: off + i * 4, as: UInt32.self).littleEndian)
       }
     }
   }
@@ -85,9 +108,28 @@ final class VertexAnimMorphBakeParityTests: XCTestCase {
     let spy = MorphSpyDelegate()
     session.delegate = spy
     session.start()
-    for _ in 0..<8 {
-      session.step(dt: 0.1)
+
+    // End-to-end: replayed weights must deform the compiler-produced targets
+    // like Three.js (vertex x = 0.5: z = 0.35 * sin(PI * t)).
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let flagNode = try XCTUnwrap(nodes.firstIndex { $0["name"] as? String == "WaveFlag" })
+    let attrs = try XCTUnwrap(prims[0]["attributes"] as? [String: Any])
+    let base = try readFloats(gltf, glb, accessor: try XCTUnwrap(attrs["POSITION"] as? Int), comps: 3)
+    let deltas = try targets.map {
+      try readFloats(gltf, glb, accessor: try XCTUnwrap($0["POSITION"] as? Int), comps: 3)
     }
+    let probe = try XCTUnwrap(
+      (0..<(base.count / 3)).first { abs(base[$0 * 3] - 0.5) < 1e-4 && abs(base[$0 * 3 + 1]) < 1e-4 })
+    func deformedZ() throws -> Float {
+      let w = try XCTUnwrap(spy.latest[flagNode])
+      var z = base[probe * 3 + 2]
+      for k in 0..<min(w.count, deltas.count) { z += w[k] * deltas[k][probe * 3 + 2] }
+      return z
+    }
+    for _ in 0..<5 { session.step(dt: 0.1) }
+    XCTAssertEqual(try deformedZ(), 0.35, accuracy: 0.02)
+    for _ in 0..<10 { session.step(dt: 0.1) }
+    XCTAssertEqual(try deformedZ(), -0.35, accuracy: 0.02)
     XCTAssertTrue(spy.sawNonZeroWeight, "iOS runtime must replay C8a baked morph target weights")
 
     // USDZ export carries BlendShape + blendShapeWeights.timeSamples for RealityKit
