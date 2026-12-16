@@ -190,6 +190,8 @@ constructor(
   private val nodeLocalMatrices: List<DoubleArray>
   private val nodeColliderMode: Array<String?>
   private val nodeNavigableMode: Array<String?>
+  /** True when any non-internal node in the scene explicitly opts in as walkable. */
+  val hasExplicitWalkable: Boolean
   private val nodeInteractKind: Array<String?>
   private val meshTriangles: List<Pair<FloatArray, IntArray?>?>
   private val meshCollisionBvhs: Array<PlanarMirrorOcclusionBvh?>
@@ -251,8 +253,27 @@ constructor(
         val node = MiniJson.asMap(nodes[i])
         val extras = MiniJson.asMap(node?.get("extras"))
         val xr = MiniJson.asMap(extras?.get("xr"))
+        val wt = MiniJson.asMap(xr?.get("walkthrough") ?: extras?.get("walkthrough"))
         val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
-        XRLiveSceneCoreHelper.parseNavigable(xr?.get("navigable") ?: sc?.get("navigable") ?: extras?.get("navigable"))
+        val mExtras = MiniJson.asMap(meshes.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") })
+        val mxr = MiniJson.asMap(mExtras?.get("xr"))
+        XRLiveSceneCoreHelper.parseNavigable(extras?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(xr?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(xr?.get("navigable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(extras?.get("navigable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(sc?.get("navigable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(sc?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(wt?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(wt?.get("navigable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(mExtras?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(mxr?.get("walkable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(mxr?.get("navigable"))
+          ?: XRLiveSceneCoreHelper.parseNavigable(mExtras?.get("navigable"))
+      }
+    hasExplicitWalkable =
+      (0 until n).any { i ->
+        val nm = nodeNames[i]
+        (nm == null || !nm.startsWith("__")) && nodeNavigableMode[i] == "walkable"
       }
     nodeInteractKind =
       Array(n) { i ->
@@ -887,9 +908,17 @@ constructor(
     return true
   }
 
-  /** Returns `true` when node [nodeIndex] is not marked `navigable: false | "blocked"`. */
-  fun isNodeWalkable(nodeIndex: Int): Boolean =
-    nodeIndex in nodeNavigableMode.indices && nodeNavigableMode[nodeIndex] != "blocked"
+  /**
+   * Returns `true` when [nodeIndex] is a walkable surface: if [hasExplicitWalkable] is `true`,
+   * only nodes explicitly tagged walkable (`walkable: true` / `navigable: "walkable"`) return
+   * `true`; otherwise all nodes not tagged blocked return `true`.
+   */
+  fun isNodeWalkable(nodeIndex: Int): Boolean {
+    if (nodeIndex !in nodeNavigableMode.indices) return false
+    val nav = nodeNavigableMode[nodeIndex]
+    if (nav == "blocked") return false
+    return if (hasExplicitWalkable) nav == "walkable" else true
+  }
 
   /** Returns `true` when node [nodeIndex] declares a canonical `xr.interact` kind. */
   fun isNodeInteractive(nodeIndex: Int): Boolean =

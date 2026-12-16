@@ -1052,6 +1052,30 @@ public final class XRLiveRuntimeSession {
       if state.traits?.collider == "only" {
         state.visible = false
       }
+      if state.traits?.navigable == nil {
+        let sc = XRJSON.object(ext?["ANDROID_xr_scenecore"])
+        let wt = XRJSON.object(nodeExtras?["walkthrough"])
+        let mxr = XRJSON.object(meshExtras?["xr"])
+        let navCandidates: [Any?] = [
+          nodeExtras?["walkable"],
+          nodeExtras?["navigable"],
+          wt?["walkable"],
+          wt?["navigable"],
+          sc?["navigable"],
+          sc?["walkable"],
+          meshExtras?["walkable"],
+          meshExtras?["navigable"],
+          mxr?["walkable"],
+          mxr?["navigable"],
+        ]
+        for cand in navCandidates {
+          if let parsed = XRLiveTraitParser.parseNavigable(cand) {
+            if state.traits == nil { state.traits = XRLiveNodeTraits() }
+            state.traits?.navigable = parsed
+            break
+          }
+        }
+      }
       if state.traits?.lod == nil, XRJSON.object(ext?["MSFT_lod"]) != nil {
         if state.traits == nil { state.traits = XRLiveNodeTraits() }
         state.traits?.lod = XRLiveLod()

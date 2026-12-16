@@ -1116,9 +1116,11 @@ public final class WalkthroughController {
       return c <= 0 ? Int.max : c
     }()
 
+    let hasExplicitWalkableMesh = meshColliders.contains(where: { $0.navigable == true })
     func classifyWalkable(_ ny: Double, _ nav: Bool?) -> Bool {
       if nav == true { return ny > 0.25 }
       if nav == false { return false }
+      if hasExplicitWalkableMesh { return false }
       return ny > Self.walkableNormalY
     }
     func passesFilter(_ ny: Double, _ walkable: Bool) -> Bool {
@@ -1145,7 +1147,7 @@ public final class WalkthroughController {
         }
         if !isVisible && !isOnly { continue }
         if filter != .all && (mode == "false" || mode == "none" || mode == "off") { continue }
-        if filter == .walkable && mc.navigable == false { continue }
+        if filter == .walkable && (mc.navigable == false || (hasExplicitWalkableMesh && mc.navigable != true)) { continue }
         if mc.isDoor, mc.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: mc.nodeIndex),
           Swift.abs(tr.rotation.imag.y) > 0.25
         {
@@ -1301,6 +1303,15 @@ public final class WalkthroughController {
   /// transforms. Nodes with `xr.collider == "false"` are skipped.
   @discardableResult
   public func addColliders(from session: XRLiveRuntimeSession) -> Int {
+    var hasExplicitWalkable = false
+    for i in 0..<session.nodeCount {
+      let name = session.nodeName(at: i) ?? ""
+      if name.hasPrefix("__") { continue }
+      if session.traits(at: i)?.navigable == "walkable" {
+        hasExplicitWalkable = true
+        break
+      }
+    }
     var added = 0
     for i in 0..<session.nodeCount {
       let name = session.nodeName(at: i) ?? "node_\(i)"
@@ -1357,13 +1368,15 @@ public final class WalkthroughController {
       let tr0 = (self.session === session) ? nodeWorldTranslation(i) : nil
       let cMin = tr0.map { wMin - $0 } ?? wMin
       let cMax = tr0.map { wMax - $0 } ?? wMax
+      let nav = t?.navigable
+      let isWalkable = hasExplicitWalkable ? (nav == "walkable") : (nav != "blocked")
       addBoxCollider(
         WalkthroughBoxCollider(
           name: name,
           nodeIndex: tr0 != nil ? i : -1,
           min: cMin,
           max: cMax,
-          walkable: t?.navigable != "blocked",
+          walkable: isWalkable,
           interactive: t?.interact != nil,
           isDoor: t?.interact == "door"
         )

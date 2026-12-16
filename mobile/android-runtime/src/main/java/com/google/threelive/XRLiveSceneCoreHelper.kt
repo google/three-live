@@ -1188,10 +1188,20 @@ object XRLiveSceneCoreHelper {
   /** Port of `parseNavigable()`. */
   @JvmStatic
   fun parseNavigable(raw: Any?): String? {
-    if (raw == true || raw == "walkable") return "walkable"
-    if (raw == false || raw == "blocked") return "blocked"
+    if (raw == true) return "walkable"
+    if (raw == false) return "blocked"
+    if (raw is String) {
+      val s = raw.trim().lowercase(java.util.Locale.ROOT)
+      if (s == "walkable" || s == "blocked") return s
+      return null
+    }
     val m = MiniJson.asMap(raw)?.get("mode")
-    if (m == "walkable" || m == "blocked") return m as String
+    if (m == true) return "walkable"
+    if (m == false) return "blocked"
+    if (m is String) {
+      val s = m.trim().lowercase(java.util.Locale.ROOT)
+      if (s == "walkable" || s == "blocked") return s
+    }
     return null
   }
 
@@ -1677,7 +1687,13 @@ object XRLiveSceneCoreHelper {
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
       ik = parseIK(xr["ik"] ?: sc["ik"]),
       lod = parseLod(xr["lod"] ?: sc["lod"]),
-      navigable = parseNavigable(xr["navigable"] ?: sc["navigable"]),
+      navigable =
+        parseNavigable(xr["navigable"])
+          ?: parseNavigable(xr["walkable"])
+          ?: parseNavigable(sc["navigable"])
+          ?: parseNavigable(sc["walkable"])
+          ?: parseNavigable(MiniJson.asMap(xr["walkthrough"])?.get("navigable"))
+          ?: parseNavigable(MiniJson.asMap(xr["walkthrough"])?.get("walkable")),
       interact = parseInteract(xr["interact"]),
       sync = (xr["sync"] as? Boolean) ?: (MiniJson.asMap(sc["sync"])?.get("enabled") as? Boolean),
       pointerEvents = if (xr["pointerEvents"] == "none") "none" else null,

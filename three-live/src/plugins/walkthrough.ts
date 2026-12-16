@@ -1321,6 +1321,164 @@ function resolveCollisionMaxMeshTris(viewer?: any): {limit: number; explicit: bo
   return {limit: DEFAULT_COLLISION_MAX_MESH_TRIS, explicit: false};
 }
 
+type NavHint = boolean | 'walkable' | 'blocked';
+
+function normalizeNavHint(raw: unknown): NavHint | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'walkable' || s === 'blocked') return s;
+    return undefined;
+  }
+  if (raw && typeof raw === 'object') {
+    return normalizeNavHint((raw as any).mode);
+  }
+  return undefined;
+}
+
+function extractNavHintFromMeta(meta: any): NavHint | undefined {
+  if (!meta || typeof meta !== 'object') return undefined;
+  const xr = meta.xr;
+  const wt = xr?.walkthrough ?? meta.walkthrough;
+  return (
+    normalizeNavHint(meta.walkable) ??
+    normalizeNavHint(xr?.walkable) ??
+    normalizeNavHint(xr?.navigable) ??
+    normalizeNavHint(meta.navigable) ??
+    normalizeNavHint(wt?.walkable) ??
+    normalizeNavHint(wt?.navigable)
+  );
+}
+
+function resolveNodeNavHint(node: any, gltf?: any): NavHint | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  const sc = node.extensions?.ANDROID_xr_scenecore;
+  const mExtras =
+    typeof node.mesh === 'number' ? gltf?.meshes?.[node.mesh]?.extras : undefined;
+  return (
+    extractNavHintFromMeta(node.extras) ??
+    normalizeNavHint(sc?.navigable) ??
+    normalizeNavHint(sc?.walkable) ??
+    extractNavHintFromMeta(mExtras)
+  );
+}
+
+/**
+ * Resolves the canonical walkable/navigable hint for a mesh/node from
+ * `mesh.extras`, `mesh.userData`, `gltf.nodes[nodeIndex].extras`,
+ * `extensions.ANDROID_xr_scenecore.navigable`, or `gltf.meshes[].extras`.
+ */
+export function resolveMeshNavHint(
+  mesh: any,
+  gltf?: any,
+  nodeIndex?: number,
+): NavHint | undefined {
+  const fromMesh =
+    extractNavHintFromMeta(mesh?.extras) ??
+    extractNavHintFromMeta(mesh?.userData);
+  if (fromMesh !== undefined) return fromMesh;
+  const nIdx =
+    typeof nodeIndex === 'number' && nodeIndex >= 0
+      ? nodeIndex
+      : typeof mesh?.nodeIndex === 'number'
+        ? mesh.nodeIndex
+        : -1;
+  if (nIdx >= 0 && Array.isArray(gltf?.nodes) && nIdx < gltf.nodes.length) {
+    return resolveNodeNavHint(gltf.nodes[nIdx], gltf);
+  }
+  return undefined;
+}
+
+const explicitWalkableCache = new WeakMap<
+  object,
+  {gltf: unknown; meshes: unknown; meshCount: number; nodeCount: number; value: boolean}
+>();
+
+/**
+ * Returns `true` when any mesh or glTF node in the loaded scene explicitly opts
+ * in with `walkable: true`, `navigable: 'walkable'`, or
+ * `ANDROID_xr_scenecore.navigable.mode === 'walkable'`. Weakly cached for O(1)
+ * per-frame hover checks.
+ */
+export function sceneHasExplicitWalkable(viewer: any): boolean {
+  if (!viewer || typeof viewer !== 'object') return false;
+  const gltf = viewer.gltf;
+  const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : null;
+  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
+  const meshCount = meshes ? meshes.length : 0;
+  const nodeCount = nodes ? nodes.length : 0;
+  const keyObj: object = gltf && typeof gltf === 'object' ? gltf : viewer;
+  const cached = explicitWalkableCache.get(keyObj);
+  if (
+    cached &&
+    cached.gltf === gltf &&
+    cached.meshes === meshes &&
+    cached.meshCount === meshCount &&
+    cached.nodeCount === nodeCount
+  ) {
+    return cached.value;
+  }
+  let found = false;
+  if (meshes) {
+    for (let i = 0; i < meshCount; i++) {
+      const m = meshes[i];
+      if (!m || m.isPluginMesh || String(m.name ?? '').startsWith('__')) continue;
+      const hint = resolveMeshNavHint(m, gltf);
+      if (hint === true || hint === 'walkable') {
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found && nodes) {
+    for (let i = 0; i < nodeCount; i++) {
+      const nd = nodes[i];
+      if (!nd || String(nd.name ?? '').startsWith('__')) continue;
+      const hint = resolveNodeNavHint(nd, gltf);
+      if (hint === true || hint === 'walkable') {
+        found = true;
+        break;
+      }
+    }
+  }
+  explicitWalkableCache.set(keyObj, {
+    gltf,
+    meshes,
+    meshCount,
+    nodeCount,
+    value: found,
+  });
+  return found;
+}
+
+/**
+ * Determines whether a screen-ray hit qualifies as a walkable glide / hover
+ * target. Blocked surfaces are always rejected; in scenes with any explicit
+ * walkable tag, only tagged surfaces (`ny > 0.25`) qualify; untagged scenes
+ * fall back to `ny > WALKABLE_NY`.
+ */
+export function isWalkableSurfaceForGlide(
+  hit: any,
+  meshObj: any,
+  viewer: any,
+): boolean {
+  if (!hit || !Array.isArray(hit.normal)) return false;
+  const ny = hit.normal[1];
+  if (typeof ny !== 'number' || !Number.isFinite(ny)) return false;
+  const nIdx =
+    typeof hit.nodeIndex === 'number'
+      ? hit.nodeIndex
+      : (meshObj?.nodeIndex ?? -1);
+  const navHint =
+    resolveMeshNavHint(meshObj, viewer?.gltf, nIdx) ??
+    extractNavHintFromMeta(hit.extras);
+  if (navHint === false || navHint === 'blocked') return false;
+  if (sceneHasExplicitWalkable(viewer)) {
+    return (navHint === true || navHint === 'walkable') && ny > 0.25;
+  }
+  return ny > WALKABLE_NY;
+}
+
 /**
  * Pure-math raycast against `ThreeView` `meshes` (respecting live animated
  * transforms, `visible`, `isPluginMesh`, `userData.xr.collider` proxy modes
@@ -1408,7 +1566,7 @@ export function raycastWalkthroughScene(
     if (filter !== 'all' && collider === false) {
       continue;
     }
-    const navHint = meta.walkable ?? xr.navigable;
+    const navHint = resolveMeshNavHint(mesh, viewer?.gltf);
     if (filter === 'walkable' && (navHint === false || navHint === 'blocked')) {
       continue;
     }
@@ -3651,11 +3809,12 @@ export class WalkthroughController {
         return;
       }
       const hit = v.raycastFromScreenPoint?.(xy[0], xy[1]);
+      const mIdx = typeof hit?.meshIndex === 'number' ? hit.meshIndex : -1;
+      const meshObj = mIdx >= 0 ? v.meshes?.[mIdx] : undefined;
       const ok =
         hit &&
         Array.isArray(hit.hitPoint) &&
-        Array.isArray(hit.normal) &&
-        hit.normal[1] > WALKABLE_NY;
+        isWalkableSurfaceForGlide(hit, meshObj, v);
       if (!ok || !this.hasGlideHeadroom(v, hit.hitPoint)) {
         this.clearHoverRing();
         return;
@@ -3690,6 +3849,20 @@ export class WalkthroughController {
     if (this.hoverRingEl) this.hoverRingEl.style.display = 'none';
   }
 
+  private readonly onBookmarksWheel = (e: WheelEvent): void => {
+    const el = this.bookmarksEl;
+    if (!el || !(el.scrollWidth > el.clientWidth)) return;
+    const dx = e.deltaX || 0;
+    const dy = e.deltaY || 0;
+    if (Math.abs(dy) > Math.abs(dx)) {
+      el.scrollLeft += dy;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    } else if (dx !== 0) {
+      e.stopPropagation?.();
+    }
+  };
+
   private renderBookmarksUi(): void {
     const mount = this.uiMountRoot;
     if (
@@ -3702,11 +3875,18 @@ export class WalkthroughController {
       this.removeBookmarksUi();
       return;
     }
-    this.bookmarksEl ??= this.mountOverlay(
-      mount,
-      'bookmarks',
-      'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
-    );
+    if (!this.bookmarksEl) {
+      this.bookmarksEl = this.mountOverlay(
+        mount,
+        'bookmarks',
+        'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;scroll-behavior:smooth;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
+      );
+      this.bookmarksEl.addEventListener?.(
+        'wheel',
+        this.onBookmarksWheel as EventListener,
+        {passive: false},
+      );
+    }
     while (this.bookmarksEl.firstChild) {
       this.bookmarksEl.removeChild(this.bookmarksEl.firstChild);
     }
@@ -3717,12 +3897,19 @@ export class WalkthroughController {
       btn.textContent = bm.name;
       btn.setAttribute('data-bookmark-index', String(i));
       const active = i === this.activeBookmarkIndex;
-      btn.style.cssText = `cursor:pointer;border:1px solid ${active ? 'rgba(56,189,248,.9)' : 'rgba(148,163,184,.3)'};background:${active ? 'rgba(56,189,248,.22)' : 'rgba(30,41,59,.65)'};color:#f8fafc;border-radius:999px;padding:4px 10px;font:500 12px/1.2 system-ui,sans-serif;white-space:nowrap`;
+      btn.style.cssText = `flex:0 0 auto;cursor:pointer;border:1px solid ${active ? 'rgba(56,189,248,.9)' : 'rgba(148,163,184,.3)'};background:${active ? 'rgba(56,189,248,.22)' : 'rgba(30,41,59,.65)'};color:#f8fafc;border-radius:999px;padding:4px 10px;font:500 12px/1.2 system-ui,sans-serif;white-space:nowrap`;
       btn.addEventListener?.('click', (ev: Event) => {
         ev.stopPropagation?.();
         this.goToBookmark(i);
       });
       this.bookmarksEl.appendChild(btn);
+      if (active) {
+        btn.scrollIntoView?.({
+          block: 'nearest',
+          inline: 'nearest',
+          behavior: 'smooth',
+        });
+      }
     }
     this.syncBookmarksBottomInset(mount);
   }
@@ -3783,6 +3970,10 @@ export class WalkthroughController {
       null;
     mount?.style?.removeProperty?.('--tl-bottom-inset');
     this.bookmarksMount = null;
+    this.bookmarksEl?.removeEventListener?.(
+      'wheel',
+      this.onBookmarksWheel as EventListener,
+    );
     this.bookmarksEl?.remove?.();
     this.bookmarksEl = null;
   }
@@ -4289,7 +4480,7 @@ export class WalkthroughController {
         meshName: String(hit.meshName ?? meshObj?.name ?? ''),
         meshIndex: mIdx,
         nodeIndex: nIdx,
-        walkable: Array.isArray(hit.normal) && hit.normal[1] > WALKABLE_NY,
+        walkable: isWalkableSurfaceForGlide(hit, meshObj, v),
         mesh: meshObj,
       };
       if (dist <= this.interactDistance) {

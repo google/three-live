@@ -982,11 +982,12 @@ constructor(
         else -> effectiveCapParam
       }
 
+    val hasExplicitWalkableMesh = meshColliders.any { it.navigable == true }
     fun classifyWalkable(ny: Double, nav: Boolean?): Boolean =
       when (nav) {
         true -> ny > 0.25
         false -> false
-        null -> ny > WALKABLE_NORMAL_Y
+        null -> if (hasExplicitWalkableMesh) false else ny > WALKABLE_NORMAL_Y
       }
     fun passesFilter(ny: Double, walkable: Boolean): Boolean =
       when (filter) {
@@ -1014,7 +1015,8 @@ constructor(
           }
         if (!isVisible && !isOnly) continue
         if (filter != WalkthroughRayFilter.ALL && (mode == "false" || mode == "none" || mode == "off")) continue
-        if (filter == WalkthroughRayFilter.WALKABLE && mc.navigable == false) continue
+        if (filter == WalkthroughRayFilter.WALKABLE &&
+            (mc.navigable == false || (hasExplicitWalkableMesh && mc.navigable != true))) continue
         if (mc.isDoor && mc.nodeIndex >= 0) {
           val tr = session?.nodeTransform(mc.nodeIndex)
           if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
