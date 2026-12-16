@@ -9976,6 +9976,86 @@ fn test_phase2b_glb_quantize_and_meshopt_compression_roundtrip() {
 }
 
 #[test]
+fn test_p5a_pooled_meshopt_50_mesh_scene_and_usdz() {
+    use three_live_compiler::{
+        compress_glb, decompress_meshopt_glb, pool_glb_buffer_views, read_glb,
+        transcode_glb_to_usdz, transcode_three_to_glb, GlbCompression,
+    };
+
+    let script = r#"
+        const matA = new THREE.MeshStandardMaterial({ color: 0x4477aa, roughness: 0.4 });
+        const matB = new THREE.MeshStandardMaterial({ color: 0xcc8844, roughness: 0.6 });
+        for (let i = 0; i < 25; i++) {
+            const box = new THREE.Mesh(new THREE.BoxGeometry(0.4 + i * 0.01, 0.5, 0.3), matA);
+            box.name = 'Box_' + i;
+            box.position.set(i * 1.1, 0.25, 0);
+            scene.add(box);
+            // Open-ended 3-sided cone => odd triangle count (u16 byteLength % 4 == 2)
+            const cone = new THREE.Mesh(new THREE.ConeGeometry(0.25 + i * 0.005, 0.6, 3, 1, true), matB);
+            cone.name = 'OddCone_' + i;
+            cone.position.set(i * 1.1, 0.3, 1.4);
+            scene.add(cone);
+        }
+    "#;
+
+    let raw = transcode_three_to_glb(script).expect("raw 50-mesh GLB");
+    let pooled = pool_glb_buffer_views(&raw).expect("pooled uncompressed GLB");
+    let quant = compress_glb(&raw, GlbCompression::Quantize).expect("quantized pooled GLB");
+    let meshopt = compress_glb(&raw, GlbCompression::Meshopt).expect("meshopt pooled GLB");
+
+    let parse_json = |glb: &[u8]| -> (serde_json::Value, usize) {
+        let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        (serde_json::from_slice(&glb[20..20 + jl]).unwrap(), jl)
+    };
+    let (rj, _) = parse_json(&raw);
+    let (pj, _) = parse_json(&pooled);
+    let (qj, _) = parse_json(&quant);
+    let (mj, mj_len) = parse_json(&meshopt);
+
+    let r_bvs = rj["bufferViews"].as_array().unwrap().len();
+    let p_bvs = pj["bufferViews"].as_array().unwrap().len();
+    let q_bvs = qj["bufferViews"].as_array().unwrap().len();
+    let m_bvs = mj["bufferViews"].as_array().unwrap().len();
+    assert!(r_bvs >= 150, "expected >=150 raw BVs for 50 unique meshes, got {r_bvs}");
+    assert!(p_bvs <= 6, "expected <=6 uncompressed pooled BVs, got {p_bvs}");
+    assert!(q_bvs <= 6, "expected <=6 quantized pooled BVs, got {q_bvs}");
+    assert!(m_bvs <= 8, "expected <=8 meshopt pooled BVs, got {m_bvs}");
+
+    let r_bv_json = serde_json::to_vec(&rj["bufferViews"]).unwrap().len();
+    let m_bv_json = serde_json::to_vec(&mj["bufferViews"]).unwrap().len();
+    assert!(
+        m_bv_json * 10 < r_bv_json,
+        "bufferViews JSON should drop >90%: {m_bv_json} vs {r_bv_json} (total json={mj_len})"
+    );
+    // OCTAHEDRAL normal filter must remain active on the pooled NORMAL stream.
+    assert!(mj["bufferViews"].as_array().unwrap().iter().any(|bv| {
+        bv["extensions"]["EXT_meshopt_compression"]["filter"].as_str() == Some("OCTAHEDRAL")
+    }));
+    // World AABBs across raw, pooled, quantized, meshopt, and decompressed must match.
+    let sg_raw = read_glb(&raw).expect("read raw");
+    let sg_pool = read_glb(&pooled).expect("read pooled");
+    let sg_mopt = read_glb(&meshopt).expect("read meshopt");
+    let sg_dec = read_glb(&decompress_meshopt_glb(&meshopt).expect("decomp")).expect("read decomp");
+    assert_eq!(sg_pool.meshes.len(), 50);
+    assert_eq!(sg_mopt.meshes.len(), 50);
+    assert_eq!(sg_dec.meshes.len(), 50);
+    let mats_r = three_live_compiler::compute_node_world_matrices(&sg_raw);
+    let mats_m = three_live_compiler::compute_node_world_matrices(&sg_mopt);
+    let aabbs_r = three_live_compiler::compute_node_world_aabbs(&sg_raw, &mats_r);
+    let aabbs_m = three_live_compiler::compute_node_world_aabbs(&sg_mopt, &mats_m);
+    for (i, ro) in aabbs_r.iter().enumerate() {
+        let Some(ra) = ro.as_ref() else { continue };
+        let ma = aabbs_m[i].as_ref().expect("meshopt aabb");
+        for a in 0..3 {
+            assert!((ra.min[a] - ma.min[a]).abs() < 2e-3);
+            assert!((ra.max[a] - ma.max[a]).abs() < 2e-3);
+        }
+    }
+    let usdz = transcode_glb_to_usdz(&meshopt).expect("pooled meshopt -> USDZ");
+    assert_eq!(&usdz[0..4], b"PK\x03\x04");
+}
+
+#[test]
 fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
     use three_live_compiler::{read_glb, transcode_three_to_glb, with_engine_kind, JsEngineKind};
 

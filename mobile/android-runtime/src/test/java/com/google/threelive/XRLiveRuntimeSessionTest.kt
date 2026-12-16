@@ -2157,6 +2157,43 @@ class XRLiveRuntimeSessionTest {
       )
     assertArrayEquals(rustTriExp, MeshoptDecoder.decodeBuffer(rustTriEnc, 24, 2, "TRIANGLES"))
 
+    // P5a cross-platform golden interop: pooled multi-mesh TRIANGLES (0xfe 0x00 reset + 6-byte
+    // odd-count alignment padding at 546..551) and pooled OCTAHEDRAL normals sliced by byteOffset.
+    val pooledTriEnc =
+      fromHex(
+        "e1f000f000f000f000f000f000fe00f000f000f000f000f000ff170e170e170e170e170e170e100e100e100e100e100e100e100e100e100e10ff1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1fffffffffffffff007f0002ff1f221f221f221f221f221f221f221f221f221f221f221f221f221f221f221f221f22ff390207ff080207ff080207ff0500009a0878027602007687566778a9866589689801690000"
+      )
+    val pooledTriDec = MeshoptDecoder.decodeBuffer(pooledTriEnc, 285, 2, "TRIANGLES")
+    assertEquals(570, pooledTriDec.size)
+    fun u16Slice(d: ByteArray, byteOffset: Int, count: Int): IntArray =
+      IntArray(count) { i ->
+        val o = byteOffset + i * 2
+        (d[o].toInt() and 0xFF) or ((d[o + 1].toInt() and 0xFF) shl 8)
+      }
+    assertArrayEquals(intArrayOf(0, 1, 2, 0, 2, 3), u16Slice(pooledTriDec, 0, 6))
+    assertArrayEquals(intArrayOf(0, 1, 2, 0, 2, 3), u16Slice(pooledTriDec, 72, 6))
+    assertArrayEquals(intArrayOf(0, 17, 1, 1, 17, 18), u16Slice(pooledTriDec, 144, 6))
+    assertArrayEquals(intArrayOf(0, 17, 1, 1, 17, 18), u16Slice(pooledTriDec, 336, 6))
+    assertArrayEquals(intArrayOf(4, 5, 1, 5, 6, 2, 6, 7, 3), u16Slice(pooledTriDec, 528, 9))
+    assertArrayEquals(intArrayOf(0, 0, 0), u16Slice(pooledTriDec, 546, 3))
+    assertArrayEquals(intArrayOf(4, 5, 1, 5, 6, 2, 6, 7, 3), u16Slice(pooledTriDec, 552, 9))
+
+    val pooledOctEnc =
+      fromHex(
+        "a0d5550100c0c000fefdc0c0c0c0fe04fefec000c0c0fdfe04fecc68cc00cc68cc00c478c400c478c43fc0303f4a36344a044a3436cff00c0f4a4a36344a044a34f3ff9f6f364a42302e3a080744083afcffe7db2e304242302e3a08074408ff0000003a2e304255750100c000c0fe04c00000c0fefe00c0c00004fef333f333403c3b3c3b083a393a39c03fffc0474a36344a49333549000ffff04a36344a4933354900002308020107392d2f4142302e3a089ce7ffff070807392d2f4142302e3ae700000008070000000000000000000000000000000000000000000000000000000000000000000000007f00"
+      )
+    val pooledOctDec =
+      MeshoptDecoder.decodeBuffer(pooledOctEnc, 132, 4, "ATTRIBUTES", "OCTAHEDRAL")
+    assertEquals(528, pooledOctDec.size)
+    assertArrayEquals(
+      fromHex("00007f0000007f0000007f0000007f00"),
+      pooledOctDec.copyOfRange(0, 16),
+    )
+    assertArrayEquals(
+      fromHex("00eb7d0030ec740059ec590074ec3000"),
+      pooledOctDec.copyOfRange(392, 408),
+    )
+
     val exp =
       ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, (-1 shl 24) or 1).array()
     MeshoptDecoder.applyFilter(exp, 1, 4, "EXPONENTIAL")

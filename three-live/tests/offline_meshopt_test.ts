@@ -45,6 +45,12 @@ function assert(cond: unknown, msg: string): void {
 const RUST_MESHOPT_BOX_GLB_B64 =
   'Z2xURgIAAAB8CQAANAgAAEpTT057ImFjY2Vzc29ycyI6W3siYnVmZmVyVmlldyI6MCwiYnl0ZU9mZnNldCI6MCwiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjM2LCJ0eXBlIjoiU0NBTEFSIn0seyJidWZmZXJWaWV3IjoxLCJieXRlT2Zmc2V0IjowLCJjb21wb25lbnRUeXBlIjo1MTIyLCJjb3VudCI6MjQsIm1heCI6WzEwOTIyLDIxODQ1LDMyNzY3XSwibWluIjpbLTEwOTIyLC0yMTg0NSwtMzI3NjddLCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MiwiYnl0ZU9mZnNldCI6MCwiY29tcG9uZW50VHlwZSI6NTEyMCwiY291bnQiOjI0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MywiYnl0ZU9mZnNldCI6MCwiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjI0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMiJ9XSwiYXNzZXQiOnsiZXh0cmFzIjp7ImVudmlyb25tZW50SW50ZW5zaXR5IjoxfSwiZ2VuZXJhdG9yIjoiVGhyZWVMaXZlQ29udmVydCIsInZlcnNpb24iOiIyLjAifSwiYnVmZmVyVmlld3MiOlt7ImJ1ZmZlciI6MSwiYnl0ZUxlbmd0aCI6NzIsImJ5dGVPZmZzZXQiOjAsImV4dGVuc2lvbnMiOnsiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iOnsiYnVmZmVyIjowLCJieXRlTGVuZ3RoIjoyOSwiYnl0ZU9mZnNldCI6MCwiYnl0ZVN0cmlkZSI6MiwiY291bnQiOjM2LCJtb2RlIjoiVFJJQU5HTEVTIn19LCJ0YXJnZXQiOjM0OTYzfSx7ImJ1ZmZlciI6MSwiYnl0ZUxlbmd0aCI6MTkyLCJieXRlT2Zmc2V0Ijo3MiwiYnl0ZVN0cmlkZSI6OCwiZXh0ZW5zaW9ucyI6eyJFWFRfbWVzaG9wdF9jb21wcmVzc2lvbiI6eyJidWZmZXIiOjAsImJ5dGVMZW5ndGgiOjEzNSwiYnl0ZU9mZnNldCI6MzIsImJ5dGVTdHJpZGUiOjgsImNvdW50IjoyNCwibW9kZSI6IkFUVFJJQlVURVMifX0sInRhcmdldCI6MzQ5NjJ9LHsiYnVmZmVyIjoxLCJieXRlTGVuZ3RoIjo5NiwiYnl0ZU9mZnNldCI6MjY0LCJieXRlU3RyaWRlIjo0LCJleHRlbnNpb25zIjp7IkVYVF9tZXNob3B0X2NvbXByZXNzaW9uIjp7ImJ1ZmZlciI6MCwiYnl0ZUxlbmd0aCI6NjAsImJ5dGVPZmZzZXQiOjE2OCwiYnl0ZVN0cmlkZSI6NCwiY291bnQiOjI0LCJmaWx0ZXIiOiJPQ1RBSEVEUkFMIiwibW9kZSI6IkFUVFJJQlVURVMifX0sInRhcmdldCI6MzQ5NjJ9LHsiYnVmZmVyIjoxLCJieXRlTGVuZ3RoIjo5NiwiYnl0ZU9mZnNldCI6MzYwLCJieXRlU3RyaWRlIjo0LCJleHRlbnNpb25zIjp7IkVYVF9tZXNob3B0X2NvbXByZXNzaW9uIjp7ImJ1ZmZlciI6MCwiYnl0ZUxlbmd0aCI6NjksImJ5dGVPZmZzZXQiOjIyOCwiYnl0ZVN0cmlkZSI6NCwiY291bnQiOjI0LCJtb2RlIjoiQVRUUklCVVRFUyJ9fSwidGFyZ2V0IjozNDk2Mn1dLCJidWZmZXJzIjpbeyJieXRlTGVuZ3RoIjoyOTd9LHsiYnl0ZUxlbmd0aCI6NDU2LCJleHRlbnNpb25zIjp7IkVYVF9tZXNob3B0X2NvbXByZXNzaW9uIjp7ImZhbGxiYWNrIjp0cnVlfX19XSwiZXh0ZW5zaW9uc1JlcXVpcmVkIjpbIktIUl9tZXNoX3F1YW50aXphdGlvbiIsIkVYVF9tZXNob3B0X2NvbXByZXNzaW9uIl0sImV4dGVuc2lvbnNVc2VkIjpbIktIUl9tZXNoX3F1YW50aXphdGlvbiIsIkVYVF9tZXNob3B0X2NvbXByZXNzaW9uIl0sIm1hdGVyaWFscyI6W3siZG91YmxlU2lkZWQiOnRydWUsIm5hbWUiOiIiLCJwYnJNZXRhbGxpY1JvdWdobmVzcyI6eyJiYXNlQ29sb3JGYWN0b3IiOlswLjAzMzEwNDc2NjU2NTE1MjA4NiwwLjEzMjg2ODMyMTU0NDE0NjI3LDAuMzE4NTQ2Nzc4MTE0MzUzNTYsMV0sIm1ldGFsbGljRmFjdG9yIjowLCJyb3VnaG5lc3NGYWN0b3IiOjAuNH19XSwibWVzaGVzIjpbeyJuYW1lIjoiTWVzaG9wdEJveCIsInByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiTk9STUFMIjoyLCJQT1NJVElPTiI6MSwiVEVYQ09PUkRfMCI6M30sImluZGljZXMiOjAsIm1hdGVyaWFsIjowfV19XSwibm9kZXMiOlt7Im1lc2giOjAsIm5hbWUiOiJNZXNob3B0Qm94Iiwic2NhbGUiOlsxLjUsMS41LDEuNV0sInRyYW5zbGF0aW9uIjpbMC4wLDAuMCwwLjBdfV0sInNjZW5lIjowLCJzY2VuZXMiOlt7Im5hbWUiOiJTY2VuZSIsIm5vZGVzIjpbMF19XX0sAQAAQklOAOHwAPAA8ADwAPAA8AAAdodWZ3iphmWJaJgBaQAAAAAAoAUz8/MzqKeop6inqKeop8DAAACopwUz8/MzqqmqqaqpqqmqqcDAAACqqQUMzADAq6yrrAzMAACrrKsFDMwAwKmqqaoMzAAAqaqpCQDAzAwEAwQDBANDBAAAAAAFAIBIBCGSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFbVq6r/fwAAAKAFAMDAAP79wMAAAP4EBQDAAMD+BMAAAAD+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AKAFEhISEhISAAAFEhISEhISAAAFBISEhISEAAAFBISEhISEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
+// Real 6-mesh (BoxA, BoxB, OddConeA, OddConeB, CylA, CylB) GLB compressed with P5a same-stride
+// bufferView pooling (24 accessors -> 4 pooled EXT_meshopt_compression BVs, incl. OCTAHEDRAL
+// normals, 0xfe 0x00 index reset, and 6-byte odd-count u16 TRIANGLES alignment padding).
+const RUST_POOLED_MESHOPT_GLB_B64 =
+  'Z2xURgIAAABsGQAAcBQAAEpTT057ImFjY2Vzc29ycyI6W3siYnVmZmVyVmlldyI6MywiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjM2LCJ0eXBlIjoiU0NBTEFSIn0seyJidWZmZXJWaWV3IjoyLCJjb21wb25lbnRUeXBlIjo1MTIyLCJjb3VudCI6MjQsIm1heCI6WzEwOTIyLDIxODQ1LDMyNzY3XSwibWluIjpbLTEwOTIyLC0yMTg0NSwtMzI3NjddLCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MSwiY29tcG9uZW50VHlwZSI6NTEyMCwiY291bnQiOjI0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MCwiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjI0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMiJ9LHsiYnVmZmVyVmlldyI6MywiYnl0ZU9mZnNldCI6NzIsImNvbXBvbmVudFR5cGUiOjUxMjMsImNvdW50IjozNiwidHlwZSI6IlNDQUxBUiJ9LHsiYnVmZmVyVmlldyI6MiwiYnl0ZU9mZnNldCI6MTkyLCJjb21wb25lbnRUeXBlIjo1MTIyLCJjb3VudCI6MjQsIm1heCI6WzMyNzY3LDE2Mzg0LDE2Mzg0XSwibWluIjpbLTMyNzY3LC0xNjM4NCwtMTYzODRdLCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MSwiYnl0ZU9mZnNldCI6OTYsImNvbXBvbmVudFR5cGUiOjUxMjAsImNvdW50IjoyNCwibm9ybWFsaXplZCI6dHJ1ZSwidHlwZSI6IlZFQzMifSx7ImJ1ZmZlclZpZXciOjAsImJ5dGVPZmZzZXQiOjk2LCJjb21wb25lbnRUeXBlIjo1MTIzLCJjb3VudCI6MjQsIm5vcm1hbGl6ZWQiOnRydWUsInR5cGUiOiJWRUMyIn0seyJidWZmZXJWaWV3IjozLCJieXRlT2Zmc2V0Ijo1MjgsImNvbXBvbmVudFR5cGUiOjUxMjMsImNvdW50Ijo5LCJ0eXBlIjoiU0NBTEFSIn0seyJidWZmZXJWaWV3IjoyLCJieXRlT2Zmc2V0IjozODQsImNvbXBvbmVudFR5cGUiOjUxMjIsImNvdW50Ijo4LCJtYXgiOlsxODkxOCwzMjc2NywxNjM4NF0sIm1pbiI6Wy0xODkxOCwtMzI3NjcsLTE2Mzg0XSwibm9ybWFsaXplZCI6dHJ1ZSwidHlwZSI6IlZFQzMifSx7ImJ1ZmZlclZpZXciOjEsImJ5dGVPZmZzZXQiOjE5MiwiY29tcG9uZW50VHlwZSI6NTEyMCwiY291bnQiOjgsIm5vcm1hbGl6ZWQiOnRydWUsInR5cGUiOiJWRUMzIn0seyJidWZmZXJWaWV3IjowLCJieXRlT2Zmc2V0IjoxOTIsImNvbXBvbmVudFR5cGUiOjUxMjMsImNvdW50Ijo4LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMiJ9LHsiYnVmZmVyVmlldyI6MywiYnl0ZU9mZnNldCI6NTUyLCJjb21wb25lbnRUeXBlIjo1MTIzLCJjb3VudCI6OSwidHlwZSI6IlNDQUxBUiJ9LHsiYnVmZmVyVmlldyI6MiwiYnl0ZU9mZnNldCI6NDQ4LCJjb21wb25lbnRUeXBlIjo1MTIyLCJjb3VudCI6OCwibWF4IjpbMjI3MDIsMzI3NjcsMTk2NjBdLCJtaW4iOlstMjI3MDIsLTMyNzY3LC0xOTY2MF0sIm5vcm1hbGl6ZWQiOnRydWUsInR5cGUiOiJWRUMzIn0seyJidWZmZXJWaWV3IjoxLCJieXRlT2Zmc2V0IjoyMjQsImNvbXBvbmVudFR5cGUiOjUxMjAsImNvdW50Ijo4LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MCwiYnl0ZU9mZnNldCI6MjI0LCJjb21wb25lbnRUeXBlIjo1MTIzLCJjb3VudCI6OCwibm9ybWFsaXplZCI6dHJ1ZSwidHlwZSI6IlZFQzIifSx7ImJ1ZmZlclZpZXciOjMsImJ5dGVPZmZzZXQiOjE0NCwiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjk2LCJ0eXBlIjoiU0NBTEFSIn0seyJidWZmZXJWaWV3IjoyLCJieXRlT2Zmc2V0Ijo1MTIsImNvbXBvbmVudFR5cGUiOjUxMjIsImNvdW50IjozNCwibWF4IjpbMzI3NjcsMzI3NjcsMzI3NjddLCJtaW4iOlstMzI3NjcsLTMyNzY3LC0zMjc2N10sIm5vcm1hbGl6ZWQiOnRydWUsInR5cGUiOiJWRUMzIn0seyJidWZmZXJWaWV3IjoxLCJieXRlT2Zmc2V0IjoyNTYsImNvbXBvbmVudFR5cGUiOjUxMjAsImNvdW50IjozNCwibm9ybWFsaXplZCI6dHJ1ZSwidHlwZSI6IlZFQzMifSx7ImJ1ZmZlclZpZXciOjAsImJ5dGVPZmZzZXQiOjI1NiwiY29tcG9uZW50VHlwZSI6NTEyMywiY291bnQiOjM0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMiJ9LHsiYnVmZmVyVmlldyI6MywiYnl0ZU9mZnNldCI6MzM2LCJjb21wb25lbnRUeXBlIjo1MTIzLCJjb3VudCI6OTYsInR5cGUiOiJTQ0FMQVIifSx7ImJ1ZmZlclZpZXciOjIsImJ5dGVPZmZzZXQiOjc4NCwiY29tcG9uZW50VHlwZSI6NTEyMiwiY291bnQiOjM0LCJtYXgiOlszMjc2NywzMjc2NywzMjc2N10sIm1pbiI6Wy0zMjc2NywtMzI3NjcsLTMyNzY3XSwibm9ybWFsaXplZCI6dHJ1ZSwidHlwZSI6IlZFQzMifSx7ImJ1ZmZlclZpZXciOjEsImJ5dGVPZmZzZXQiOjM5MiwiY29tcG9uZW50VHlwZSI6NTEyMCwiY291bnQiOjM0LCJub3JtYWxpemVkIjp0cnVlLCJ0eXBlIjoiVkVDMyJ9LHsiYnVmZmVyVmlldyI6MCwiYnl0ZU9mZnNldCI6MzkyLCJjb21wb25lbnRUeXBlIjo1MTIzLCJjb3VudCI6MzQsIm5vcm1hbGl6ZWQiOnRydWUsInR5cGUiOiJWRUMyIn1dLCJhc3NldCI6eyJleHRyYXMiOnsiZW52aXJvbm1lbnRJbnRlbnNpdHkiOjF9LCJnZW5lcmF0b3IiOiJUaHJlZUxpdmVDb252ZXJ0IiwidmVyc2lvbiI6IjIuMCJ9LCJidWZmZXJWaWV3cyI6W3siYnVmZmVyIjoxLCJieXRlTGVuZ3RoIjo1MjgsImJ5dGVPZmZzZXQiOjAsImJ5dGVTdHJpZGUiOjQsImV4dGVuc2lvbnMiOnsiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iOnsiYnVmZmVyIjowLCJieXRlTGVuZ3RoIjoyNTMsImJ5dGVPZmZzZXQiOjAsImJ5dGVTdHJpZGUiOjQsImNvdW50IjoxMzIsIm1vZGUiOiJBVFRSSUJVVEVTIn19LCJ0YXJnZXQiOjM0OTYyfSx7ImJ1ZmZlciI6MSwiYnl0ZUxlbmd0aCI6NTI4LCJieXRlT2Zmc2V0Ijo1MjgsImJ5dGVTdHJpZGUiOjQsImV4dGVuc2lvbnMiOnsiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iOnsiYnVmZmVyIjowLCJieXRlTGVuZ3RoIjoyMzgsImJ5dGVPZmZzZXQiOjI1NiwiYnl0ZVN0cmlkZSI6NCwiY291bnQiOjEzMiwiZmlsdGVyIjoiT0NUQUhFRFJBTCIsIm1vZGUiOiJBVFRSSUJVVEVTIn19LCJ0YXJnZXQiOjM0OTYyfSx7ImJ1ZmZlciI6MSwiYnl0ZUxlbmd0aCI6MTA1NiwiYnl0ZU9mZnNldCI6MTA1NiwiYnl0ZVN0cmlkZSI6OCwiZXh0ZW5zaW9ucyI6eyJFWFRfbWVzaG9wdF9jb21wcmVzc2lvbiI6eyJidWZmZXIiOjAsImJ5dGVMZW5ndGgiOjU3NSwiYnl0ZU9mZnNldCI6NDk2LCJieXRlU3RyaWRlIjo4LCJjb3VudCI6MTMyLCJtb2RlIjoiQVRUUklCVVRFUyJ9fSwidGFyZ2V0IjozNDk2Mn0seyJidWZmZXIiOjEsImJ5dGVMZW5ndGgiOjU3MCwiYnl0ZU9mZnNldCI6MjExMiwiZXh0ZW5zaW9ucyI6eyJFWFRfbWVzaG9wdF9jb21wcmVzc2lvbiI6eyJidWZmZXIiOjAsImJ5dGVMZW5ndGgiOjE3MywiYnl0ZU9mZnNldCI6MTA3MiwiYnl0ZVN0cmlkZSI6MiwiY291bnQiOjI4NSwibW9kZSI6IlRSSUFOR0xFUyJ9fSwidGFyZ2V0IjozNDk2M31dLCJidWZmZXJzIjpbeyJieXRlTGVuZ3RoIjoxMjQ1fSx7ImJ5dGVMZW5ndGgiOjI2ODIsImV4dGVuc2lvbnMiOnsiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iOnsiZmFsbGJhY2siOnRydWV9fX1dLCJleHRlbnNpb25zUmVxdWlyZWQiOlsiS0hSX21lc2hfcXVhbnRpemF0aW9uIiwiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iXSwiZXh0ZW5zaW9uc1VzZWQiOlsiS0hSX21lc2hfcXVhbnRpemF0aW9uIiwiRVhUX21lc2hvcHRfY29tcHJlc3Npb24iXSwibWF0ZXJpYWxzIjpbeyJkb3VibGVTaWRlZCI6dHJ1ZSwibmFtZSI6IiIsInBick1ldGFsbGljUm91Z2huZXNzIjp7ImJhc2VDb2xvckZhY3RvciI6WzAuMDU3ODA1NDMwMTgzNzkyNjk0LDAuMTg0NDc0OTk0NDkwMDMwMSwwLjQwMTk3Nzc3OTgyMTk0NjYsMV0sIm1ldGFsbGljRmFjdG9yIjowLCJyb3VnaG5lc3NGYWN0b3IiOjAuNH19XSwibWVzaGVzIjpbeyJuYW1lIjoiQm94QSIsInByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiTk9STUFMIjoyLCJQT1NJVElPTiI6MSwiVEVYQ09PUkRfMCI6M30sImluZGljZXMiOjAsIm1hdGVyaWFsIjowfV19LHsibmFtZSI6IkJveEIiLCJwcmltaXRpdmVzIjpbeyJhdHRyaWJ1dGVzIjp7Ik5PUk1BTCI6NiwiUE9TSVRJT04iOjUsIlRFWENPT1JEXzAiOjd9LCJpbmRpY2VzIjo0LCJtYXRlcmlhbCI6MH1dfSx7Im5hbWUiOiJPZGRDb25lQSIsInByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiTk9STUFMIjoxMCwiUE9TSVRJT04iOjksIlRFWENPT1JEXzAiOjExfSwiaW5kaWNlcyI6OCwibWF0ZXJpYWwiOjB9XX0seyJuYW1lIjoiT2RkQ29uZUIiLCJwcmltaXRpdmVzIjpbeyJhdHRyaWJ1dGVzIjp7Ik5PUk1BTCI6MTQsIlBPU0lUSU9OIjoxMywiVEVYQ09PUkRfMCI6MTV9LCJpbmRpY2VzIjoxMiwibWF0ZXJpYWwiOjB9XX0seyJuYW1lIjoiQ3lsQSIsInByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiTk9STUFMIjoxOCwiUE9TSVRJT04iOjE3LCJURVhDT09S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';
+
 function decodeBase64(b64: string): Uint8Array {
   const buf = Buffer.from(b64, 'base64');
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -202,6 +208,88 @@ async function run(): Promise<void> {
           copiedSentinel.join(',') === sentinel.join(','),
         'KHR_meshopt_compression decodes cleanly from non-zero-offset subarray with mixed uncompressed bufferView & deletes empty extension arrays',
       );
+    }
+
+    // 4b. P5a pooled multi-mesh EXT_meshopt_compression GLB (non-zero accessor.byteOffset,
+    //     OCTAHEDRAL filter, 0xfe 0x00 index reset, and 6-byte odd-count u16 padding)
+    {
+      const pooledBytes = decodeBase64(RUST_POOLED_MESHOPT_GLB_B64);
+      const parsed = parseGLB(pooledBytes);
+      const bvs = parsed.gltf.bufferViews;
+      const accs = parsed.gltf.accessors;
+      assert(
+        bvs.length === 4 &&
+          accs.length === 24 &&
+          bvs.every((bv: any) => {
+            const ext = bv.extensions?.EXT_meshopt_compression;
+            if (!ext || bv.byteLength !== ext.count * ext.byteStride) return false;
+            return bv.target === 34963
+              ? bv.byteStride === undefined
+              : bv.byteStride === ext.byteStride && bv.byteStride >= 4 && bv.byteStride <= 252 && bv.byteStride % 4 === 0;
+          }) &&
+          bvs.some((bv: any) => bv.extensions.EXT_meshopt_compression.filter === 'OCTAHEDRAL') &&
+          accs.filter((a: any) => (a.byteOffset || 0) > 0).length === 20 &&
+          accs.every((a: any) => {
+            const off = a.byteOffset || 0;
+            const stride = bvs[a.bufferView]?.byteStride;
+            return off % 4 === 0 && (stride === undefined || off % stride === 0);
+          }),
+        `P5a pooled fixture has 24 accessors packed into 4 aligned meshopt BVs (bvs=${bvs.length}, accs=${accs.length})`,
+      );
+      const extracted = extractMeshesFromGLB(parsed);
+      const expectedVerts: Record<string, [number, number]> = {
+        BoxA: [24, 36],
+        BoxB: [24, 36],
+        OddConeA: [8, 9],
+        OddConeB: [8, 9],
+        CylA: [34, 96],
+        CylB: [34, 96],
+      };
+      const seenNames = new Set<string>();
+      let allMatch = extracted.length === 6;
+      let badNormal = false;
+      for (const m of extracted) {
+        seenNames.add(m.name);
+        const exp = expectedVerts[m.name];
+        if (
+          !exp ||
+          m.positions.length !== exp[0] * 3 ||
+          m.normals.length !== exp[0] * 3 ||
+          m.uvs.length !== exp[0] * 2 ||
+          m.indices.length !== exp[1]
+        ) {
+          allMatch = false;
+        }
+        for (let i = 0; i < m.normals.length; i += 3) {
+          const len = Math.hypot(m.normals[i]!, m.normals[i + 1]!, m.normals[i + 2]!);
+          if (!Number.isFinite(len) || Math.abs(len - 1.0) > 0.05) badNormal = true;
+        }
+        for (let i = 0; i < m.indices.length; i++) {
+          if (m.indices[i]! >= (exp?.[0] ?? 0)) allMatch = false;
+        }
+      }
+      const oddConeB = extracted.find((m) => m.name === 'OddConeB');
+      assert(
+        allMatch &&
+          seenNames.size === 6 &&
+          !badNormal &&
+          oddConeB !== undefined &&
+          Array.from(oddConeB.indices).join(',') === '4,5,1,5,6,2,6,7,3',
+        'extractMeshesFromGLB slices all 6 unique pooled meshopt meshes with exact OddConeB post-pad indices & unit OCTAHEDRAL normals',
+      );
+      const view = new ThreeJsView(makeLockedHost(), makeMockCanvas(), {autoStart: false} as any);
+      await view.loadGLB(pooledBytes);
+      const b = view.bounds;
+      assert(
+        view.meshes.length === 6 &&
+          Math.abs(b.min[0] - -0.5) < 0.05 &&
+          Math.abs(b.max[0] - 20.6) < 0.05 &&
+          Math.abs(b.max[2] - 1.5) < 0.05,
+        `ThreeJsView loads 6-mesh pooled meshopt GLB offline with exact world bounds (meshes=${view.meshes.length}, x=[${b.min[0].toFixed(2)}, ${b.max[0].toFixed(2)}], maxZ=${b.max[2].toFixed(2)})`,
+      );
+      view.dispose();
+      const usdz = glbToUSDZ(pooledBytes);
+      assert(usdz.byteLength > 1000 && usdz[0] === 0x50 && usdz[1] === 0x4b, 'glbToUSDZ handles pooled multi-mesh meshopt GLB');
     }
 
     // 5. Security & spec parameter validation in decodeMeshoptBufferViews
