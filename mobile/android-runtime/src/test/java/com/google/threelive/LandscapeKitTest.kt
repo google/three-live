@@ -258,6 +258,7 @@ class LandscapeKitTest {
     // Board fence with centered posts & topCap: [0=boards, 1=posts/rails/cap]
     val bsPrims = primsOf("SingleBoardFence")
     val bdPrims = primsOf("DoubleBoardFence")
+    assertEquals(2, bsPrims.size)
     assertEquals(2, bdPrims.size)
     assertEquals("Double-sided board fence boards must double", indexCount(bsPrims[0]) * 2, indexCount(bdPrims[0]))
     assertEquals("Double-sided board fence posts/rails/cap must not duplicate", indexCount(bsPrims[1]), indexCount(bdPrims[1]))

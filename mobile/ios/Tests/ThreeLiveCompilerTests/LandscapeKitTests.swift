@@ -453,6 +453,7 @@ final class LandscapeKitTests: XCTestCase {
 
     let bsPrims = try prims(named: "SingleBoardFence")
     let bdPrims = try prims(named: "DoubleBoardFence")
+    XCTAssertEqual(bsPrims.count, 2, "Single-sided board fence should emit 2 primitives")
     XCTAssertEqual(bdPrims.count, 2, "Double-sided board fence should emit 2 primitives")
     XCTAssertEqual(try indexCount(for: bdPrims[0]), try indexCount(for: bsPrims[0]) * 2, "board fence boards double")
     XCTAssertEqual(try indexCount(for: bdPrims[1]), try indexCount(for: bsPrims[1]), "board fence posts/rails/cap not duplicated")

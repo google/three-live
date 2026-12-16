@@ -1290,6 +1290,274 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
       'FenceGeometry style=picket with doubleSided:true emits TL211 warning and keeps single-sided geometry',
       JSON.stringify(pDiags),
     );
+
+    // 8. P1-1: Horizontal shiplap with boardSpanH <= boardGap never produces inverted/zero-area planks or negative UVs
+    for (const skirtH of [0.10, 0.15]) {
+      for (const detail of ['low', 'medium'] as const) {
+        const tightH = new L.FenceGeometry({
+          path: [[0, 0, 0], [4, 0, 0]],
+          style: 'shiplap',
+          orientation: 'horizontal',
+          postSide: 'back',
+          height: 0.4,
+          skirtHeight: skirtH,
+          boardGap: 0.3,
+          doubleSided: true,
+          detail,
+        });
+        auditFence(tightH, `doubleSided(P1-1 tight horiz skirt=${skirtH}, detail=${detail})`);
+        const uvArr = tightH.attributes.uv.array as Float32Array;
+        let hasNegUv = false;
+        for (let i = 0; i < uvArr.length; i++) {
+          if (uvArr[i] < -1e-6) { hasNegUv = true; break; }
+        }
+        check(!hasNegUv, `P1-1 tight horiz (skirt=${skirtH}, detail=${detail}): zero negative UVs`);
+        // Confirm +Z outer planks have +Z normals (not inverted)
+        const bGrp = tightH.groups.find((g: any) => g.materialIndex === 0);
+        const pos = tightH.attributes.position.array as Float32Array;
+        const nrm = tightH.attributes.normal.array as Float32Array;
+        const idx = tightH.index.array as Uint16Array | Uint32Array;
+        const {maxZ: bMaxZ} = groupZBounds(tightH, 0);
+        let outerPlankPosOk = 0, outerPlankBad = 0;
+        for (let t = 0; t < bGrp.count; t += 3) {
+          const a = idx[bGrp.start + t], b = idx[bGrp.start + t + 1], c = idx[bGrp.start + t + 2];
+          const zAvg = (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3;
+          if (Math.abs(zAvg - bMaxZ) < 1e-4) {
+            if (nrm[a * 3 + 2] > 0.99) outerPlankPosOk++;
+            else outerPlankBad++;
+          }
+        }
+        check(
+          outerPlankPosOk >= 2 && outerPlankBad === 0,
+          `P1-1 tight horiz (skirt=${skirtH}, detail=${detail}): outer +Z planks have outward +Z normals (ok=${outerPlankPosOk}, bad=${outerPlankBad})`,
+        );
+      }
+    }
+
+    // 9. P1-2: Long doubleSided fences cover 100% of bays symmetrically without stripping trailing bays
+    {
+      // (i) 128-bay horizontal shiplap (2 segments x 64 capped bays)
+      const h128 = new L.FenceGeometry({
+        path: [[0, 0, 0], [64, 0, 0], [128, 0, 0]],
+        style: 'shiplap',
+        orientation: 'horizontal',
+        postSide: 'back',
+        postSpacing: 0.5,
+        height: 1.8,
+        doubleSided: true,
+        detail: 'low',
+      });
+      assertValidGeometry(h128, 'P1-2(128-bay horiz shiplap doubleSided)');
+      const h128Grp = h128.groups.find((g: any) => g.materialIndex === 0);
+      const hPos = h128.attributes.position.array as Float32Array;
+      const hIdx = h128.index.array as Uint16Array | Uint32Array;
+      const {maxZ: hMaxZ, minZ: hMinZ} = groupZBounds(h128, 0);
+      const coveredPos = new Set<number>();
+      const coveredNeg = new Set<number>();
+      for (let t = 0; t < h128Grp.count; t += 3) {
+        const a = hIdx[h128Grp.start + t], b = hIdx[h128Grp.start + t + 1], c = hIdx[h128Grp.start + t + 2];
+        const zAvg = (hPos[a * 3 + 2] + hPos[b * 3 + 2] + hPos[c * 3 + 2]) / 3;
+        const xAvg = (hPos[a * 3] + hPos[b * 3] + hPos[c * 3]) / 3;
+        const bayIdx = Math.floor(xAvg);
+        if (Math.abs(zAvg - hMaxZ) < 1e-4) coveredPos.add(bayIdx);
+        else if (Math.abs(zAvg - hMinZ) < 1e-4) coveredNeg.add(bayIdx);
+      }
+      check(
+        coveredPos.size === 128 && coveredNeg.size === 128 && Math.abs(hMinZ + hMaxZ) < 1e-5,
+        `P1-2 128-bay horiz shiplap covers all 128 bays symmetrically (+Z=${coveredPos.size}, -Z=${coveredNeg.size})`,
+      );
+
+      // (ii) 90m & 1000m capped-segment board fence (postSpacing: 0.5 -> 64 bays with horizLen > postSpacing)
+      for (const runLen of [90, 1000]) {
+        const longB = new L.FenceGeometry({
+          path: [[0, 0, 0], [runLen, 0, 0]],
+          style: 'board',
+          postSide: 'back',
+          postSpacing: 0.5,
+          height: 1.8,
+          doubleSided: true,
+          detail: 'medium',
+        });
+        assertValidGeometry(longB, `P1-2(${runLen}m board postSpacing=0.5 doubleSided)`);
+        const bGrp = longB.groups.find((g: any) => g.materialIndex === 0);
+        const p = longB.attributes.position.array as Float32Array;
+        const ix = longB.index.array as Uint16Array | Uint32Array;
+        let maxXPos = -Infinity, maxXNeg = -Infinity, posTris = 0, negTris = 0;
+        for (let t = 0; t < bGrp.count; t += 3) {
+          const a = ix[bGrp.start + t], b = ix[bGrp.start + t + 1], c = ix[bGrp.start + t + 2];
+          const zAvg = (p[a * 3 + 2] + p[b * 3 + 2] + p[c * 3 + 2]) / 3;
+          const xMax = Math.max(p[a * 3], p[b * 3], p[c * 3]);
+          if (zAvg > 0) { posTris++; if (xMax > maxXPos) maxXPos = xMax; }
+          else if (zAvg < 0) { negTris++; if (xMax > maxXNeg) maxXNeg = xMax; }
+        }
+        check(
+          Math.abs(maxXPos - runLen) < 1e-2 && Math.abs(maxXNeg - runLen) < 1e-2 && posTris === negTris,
+          `P1-2 ${runLen}m board doubleSided reaches full length symmetrically (maxX +Z=${maxXPos.toFixed(2)}, -Z=${maxXNeg.toFixed(2)}, tris=${posTris}/${negTris})`,
+        );
+      }
+    }
+
+    // 10. P1-3: Strict boolean check (doubleSided: 'false' stays single-sided & emits no TL211 on picket)
+    {
+      const sBase = {path: [[0, 0, 0], [4, 0, 0]], style: 'shiplap', orientation: 'vertical', postSide: 'back', detail: 'medium'};
+      const gStrFalse = new L.FenceGeometry({...sBase, doubleSided: 'false'} as any);
+      const gDefault = new L.FenceGeometry(sBase);
+      check(
+        gStrFalse.index.count === gDefault.index.count &&
+          JSON.stringify(gStrFalse.groups) === JSON.stringify(gDefault.groups),
+        `P1-3 doubleSided:'false' string stays single-sided`,
+      );
+      const pStrFalse = new L.FenceGeometry({path: [[0, 0, 0], [4, 0, 0]], style: 'picket', doubleSided: 'false', detail: 'low'} as any);
+      check(
+        !(pStrFalse.__tlKitDiags && pStrFalse.__tlKitDiags.length > 0),
+        `P1-3 picket with doubleSided:'false' emits no TL211 warning`,
+        JSON.stringify(pStrFalse.__tlKitDiags),
+      );
+    }
+
+    // 11. P1-4: Closed square has zero duplicate seam post; 90-deg L-turn closes outer corner with zero inner board/cap overlap
+    {
+      // Helper: exact 2D SAT interior overlap check on horizontal (+Y) top-cap faces
+      // tslint:disable-next-line:no-any
+      const countTopCapOverlaps = (geom: any, capTopY: number): number => {
+        const grp = geom.groups.find((g: any) => g.materialIndex === 1);
+        const pos = geom.attributes.position.array as Float32Array;
+        const idx = geom.index.array as Uint16Array | Uint32Array;
+        const tris: [number, number][][] = [];
+        for (let t = 0; t < grp.count; t += 3) {
+          const a = idx[grp.start + t], b = idx[grp.start + t + 1], c = idx[grp.start + t + 2];
+          const ay = pos[a * 3 + 1], by = pos[b * 3 + 1], cy = pos[c * 3 + 1];
+          if (Math.abs((ay + by + cy) / 3 - capTopY) > 1e-3) continue;
+          const ax = pos[a * 3], az = pos[a * 3 + 2];
+          const bx = pos[b * 3], bz = pos[b * 3 + 2];
+          const cx = pos[c * 3], cz = pos[c * 3 + 2];
+          const cross = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+          if (Math.abs(cross) < 1e-10) continue;
+          tris.push(cross > 0 ? [[ax, az], [bx, bz], [cx, cz]] : [[ax, az], [cx, cz], [bx, bz]]);
+        }
+        const sep = (t1: [number, number][], t2: [number, number][]) => {
+          for (let e = 0; e < 3; e++) {
+            const p = t1[e], q = t1[(e + 1) % 3];
+            const dx = q[0] - p[0], dy = q[1] - p[1];
+            const tol = 1e-4 * Math.hypot(dx, dy);
+            if (
+              dx * (t2[0][1] - p[1]) - dy * (t2[0][0] - p[0]) <= tol &&
+              dx * (t2[1][1] - p[1]) - dy * (t2[1][0] - p[0]) <= tol &&
+              dx * (t2[2][1] - p[1]) - dy * (t2[2][0] - p[0]) <= tol
+            ) return true;
+          }
+          return false;
+        };
+        let ov = 0;
+        for (let i = 0; i < tris.length; i++) {
+          for (let j = i + 1; j < tris.length; j++) {
+            if (!sep(tris[i], tris[j]) && !sep(tris[j], tris[i])) ov++;
+          }
+        }
+        return ov;
+      };
+
+      // Closed square: 4 sides x 4m at postSpacing=2 -> 8 bays, 8 posts (NOT 9!), 4 corner caps
+      const sq = new L.FenceGeometry({
+        path: [[0, 0, 0], [4, 0, 0], [4, 0, 4], [0, 0, 4], [0, 0, 0]],
+        style: 'shiplap',
+        orientation: 'horizontal',
+        postSide: 'back',
+        postSpacing: 2.0,
+        postSize: 0.1,
+        thickness: 0.04,
+        height: 1.8,
+        topCap: true,
+        doubleSided: true,
+        detail: 'medium',
+      });
+      assertValidGeometry(sq, 'P1-4(closed square doubleSided)');
+      // Group 1 = 8 posts + 4 corner caps + 8 bay caps = 20 boxes = 240 tris (no duplicate 9th seam post!)
+      const sqPosts = groupZBounds(sq, 1);
+      check(
+        sqPosts.tris === 240 && countTopCapOverlaps(sq, 1.84) === 0,
+        `P1-4 closed square: 8 unique posts + 4 corner caps + 8 bay caps (tris=${sqPosts.tris}, capOverlaps=${countTopCapOverlaps(sq, 1.84)})`,
+      );
+
+      // 90-deg L-turn: outer corner closed at (4 + dblOuterFace, y, -dblOuterFace), zero inner board/cap overlap
+      const lTurn = new L.FenceGeometry({
+        path: [[0, 0, 0], [4, 0, 0], [4, 0, 4]],
+        style: 'shiplap',
+        orientation: 'vertical',
+        postSide: 'back',
+        postSpacing: 2.0,
+        postSize: 0.1,
+        thickness: 0.04,
+        skirtHeight: 0.16,
+        height: 1.8,
+        topCap: true,
+        doubleSided: true,
+        detail: 'medium',
+      });
+      assertValidGeometry(lTurn, 'P1-4(90deg L-turn doubleSided)');
+      const dblOuter = 0.05 + 2 * (0.04 * 0.56) + 0.002; // 0.0968
+      // Verify boards (group 0) never enter the corner post box (x > 4 - dblOuter && z < dblOuter)
+      const lbGrp = lTurn.groups.find((g: any) => g.materialIndex === 0);
+      const lPos = lTurn.attributes.position.array as Float32Array;
+      const lIdx = lTurn.index.array as Uint16Array | Uint32Array;
+      let boardInCorner = 0;
+      for (let t = 0; t < lbGrp.count; t += 3) {
+        const a = lIdx[lbGrp.start + t], b = lIdx[lbGrp.start + t + 1], c = lIdx[lbGrp.start + t + 2];
+        const cx = (lPos[a * 3] + lPos[b * 3] + lPos[c * 3]) / 3;
+        const cz = (lPos[a * 3 + 2] + lPos[b * 3 + 2] + lPos[c * 3 + 2]) / 3;
+        if (cx > 4 - dblOuter + 1e-4 && cz < dblOuter - 1e-4) boardInCorner++;
+      }
+      // Verify outer corner post vertex exists at (4 + dblOuter, mid, -dblOuter)
+      const lpGrp = lTurn.groups.find((g: any) => g.materialIndex === 1);
+      let hasOuterCorner = false;
+      for (let t = 0; t < lpGrp.count; t++) {
+        const vi = lIdx[lpGrp.start + t] * 3;
+        if (
+          Math.abs(lPos[vi] - (4 + dblOuter)) < 1e-4 &&
+          Math.abs(lPos[vi + 2] - -dblOuter) < 1e-4 &&
+          lPos[vi + 1] < 1.8
+        ) {
+          hasOuterCorner = true;
+          break;
+        }
+      }
+      const lCapOv = countTopCapOverlaps(lTurn, 1.84);
+      check(
+        hasOuterCorner && boardInCorner === 0 && lCapOv === 0,
+        `P1-4 90deg L-turn closes outer corner cleanly with zero inner board intrusion or cap overlap (outer=${hasOuterCorner}, intr=${boardInCorner}, capOv=${lCapOv})`,
+      );
+    }
+
+    // 12. Downward stepped slope (y: 1.5 -> 0) double-sided with & without skirt
+    for (const skirtHeight of [0.16, 0]) {
+      const downOpts = {
+        path: [[0, 1.5, 0], [6, 0, 0]],
+        style: 'shiplap',
+        orientation: 'vertical',
+        postSide: 'back',
+        gradeMode: 'stepped',
+        skirtHeight,
+        postEmbedDepth: 0.3,
+        thickness: 0.03,
+        postSpacing: 2.0,
+        detail: 'medium',
+      };
+      const d1 = new L.FenceGeometry(downOpts);
+      const d2 = new L.FenceGeometry({...downOpts, doubleSided: true});
+      auditFence(d2, `doubleSided(downward stepped 1.5->0, skirt=${skirtHeight})`);
+      check(
+        groupZBounds(d2, 1).tris === groupZBounds(d1, 1).tris &&
+          groupZBounds(d2, 0).tris === groupZBounds(d1, 0).tris * 2,
+        `doubleSided downward stepped (skirt=${skirtHeight}): matches single-sided posts and doubles boards`,
+      );
+      if (skirtHeight > 0) {
+        const sk1 = groupZBounds(d1, 2), sk2 = groupZBounds(d2, 2);
+        check(
+          sk2.tris === sk1.tris * 2 && Math.abs(sk2.minZ + sk2.maxZ) < 1e-5 && Math.abs(sk2.minY - 0) < 1e-4,
+          `doubleSided downward stepped skirt/wedges doubled, symmetric, and reach y=0`,
+        );
+      }
+    }
   }
 
   // 11c. createTree crown.clearZones raises only the specified zone & keeps opposite side low

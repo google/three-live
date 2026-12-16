@@ -455,7 +455,8 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
   'raked'`, `postSide: 'center' | 'back' | 'front'`, `doubleSided: true`
   good-neighbor mode on `'shiplap'`/`'board'` sharing one centered post/rail/cap
   frame with finished boards, outward `backing` grooves, and skirt/wedges on
-  both sides, `postEmbedDepth`,
+  both sides (`'board'` aligns boards across both faces; use `'shiplap'` for
+  100% opaque privacy), `postEmbedDepth`,
   `skirtHeight`), plus named-slot **`THREE.Landscape.materials(geo, spec)`**.
 
 ```js

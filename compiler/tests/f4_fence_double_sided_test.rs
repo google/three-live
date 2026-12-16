@@ -324,8 +324,9 @@ fn test_f4_fence_double_sided_glb_and_usdz_parity() {
 
 #[test]
 fn test_f4_ios_parity_script_and_android_fixture_match() {
-    // Runs the exact Boa script used in LandscapeKitTests.swift to ensure zero drift on iOS/Android.
-    let ios_script = r#"
+    // Compiles the detail:'low' parity fixture scene to cross-check against the Android JSON
+    // resource, then extracts and executes LandscapeKitTests.swift's inline JS script below.
+    let fixture_script = r#"
         const sOpts = {
             path: [[0, 0, 0], [4, 0, 0]],
             style: 'shiplap',
@@ -361,7 +362,8 @@ fn test_f4_ios_parity_script_and_android_fixture_match() {
             detail: 'low',
         };
         const boardMats = { boards: 0x8e6b48, posts: 0x3f3831 };
-        const bsM = new THREE.Mesh(new THREE.Landscape.FenceGeometry(bOpts), THREE.Landscape.materials(new THREE.Landscape.FenceGeometry(bOpts), boardMats));
+        const bsG = new THREE.Landscape.FenceGeometry(bOpts);
+        const bsM = new THREE.Mesh(bsG, THREE.Landscape.materials(bsG, boardMats));
         bsM.name = 'SingleBoardFence';
         bsM.position.set(0, 0, 2);
         scene.add(bsM);
@@ -371,7 +373,7 @@ fn test_f4_ios_parity_script_and_android_fixture_match() {
         bdM.position.set(0, 0, 4);
         scene.add(bdM);
     "#;
-    let glb = transcode_three_to_glb(ios_script).expect("compile parity fixture script");
+    let glb = transcode_three_to_glb(fixture_script).expect("compile parity fixture script");
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let rust_gltf: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_len]).expect("parse rust gltf json");
