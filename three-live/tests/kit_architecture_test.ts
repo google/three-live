@@ -4709,6 +4709,215 @@ for (const [name, fn] of [
         trisTouchingZone(p8bParityGeo, 5.89, 6.11, 0.901, 2.299, 3.89, 4.11) === 0,
       'P8b parity scene spans y=[-1.5,4.4], zero warnings, unobstructed corner hub',
     );
+
+    // 10. P8b audit regression tests (P1-1..P1-6 + P2).
+    // P1-1: Disjoint vertical-step wall (left [0,1], right [2,3]) -> openings spanning the step have loMax > hiMin and must be skipped with warning (no ghost openings).
+    const p8bDisjointStep = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2, baseboardHeight: 0.1, corniceHeight: 0.1,
+      walls: [{
+        id: 'dstep', start: [0, 0], end: [6, 0],
+        baseYProfile: [[0, 0], [0.5, 0], [0.5, 2.0], [1, 2.0]],
+        topYProfile: [[0, 1.0], [0.5, 1.0], [0.5, 3.0], [1, 3.0]],
+        openings: [
+          {id: 'ghost_c', shape: 'circle', x: 0, y: 0.2, radius: 0.4},
+          {id: 'ghost_r', x: 0, y: 0.2, width: 1.0, height: 0.6},
+          {id: 'ghost_a', shape: 'arch', x: 0, y: 0.2, width: 1.0, height: 0.6},
+          {id: 'elev_door', anchor: 'end', x: 0.5, y: 2.0, width: 0.8}, // P2: elevated flat step door default height (clamped to step)
+        ],
+      }],
+    });
+    const stP11 = auditGeometry(p8bDisjointStep, 'P8b P1-1 disjoint vertical-step wall skips spanning openings', {expectWatertight: true});
+    assert(
+      !p8bDisjointStep.userData.openings.ghost_c &&
+        !p8bDisjointStep.userData.openings.ghost_r &&
+        !p8bDisjointStep.userData.openings.ghost_a &&
+        (p8bDisjointStep.userData.warnings?.filter((w: string) => w.includes('exceeds elevation profile')).length ?? 0) >= 3 &&
+        stP11.unmatchedHalfEdges === 0 && stP11.duplicateHalfEdges === 0 && stP11.flippedNormalTris === 0,
+      'P8b P1-1 skips circle/rect/arch spanning disjoint step with warnings (zero ghost openings)',
+    );
+
+    // P1-2: Doors, flush openings, arch, wrapCorner on sloped baseYProfile/topYProfile, gable apex & V-valley -> zero non-manifold pinch edges (dupDir===0).
+    const p8bSlopePinch = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2, baseboardHeight: 0.12, corniceHeight: 0.12,
+      walls: [
+        {
+          id: 'sl_base', start: [0, 0], end: [5, 0],
+          baseYProfile: [[0, 0], [1, -1.5]], topYProfile: [[0, 2.8], [1, 3.8]],
+          openings: [
+            {id: 'sb_door', anchor: 'start', x: 0.0, allowFlushEdges: true, y: 0, width: 1.0, height: 2.8},
+            {id: 'sb_arch', shape: 'arch', x: 0.5, y: -0.6, width: 0.9, height: 3.4, allowFlushEdges: true},
+            {id: 'sb_wrap', wrapCorner: 'end', width: 1.0, y: 0.9, height: 2.65},
+          ],
+        },
+        {
+          id: 'sl_turn', start: [5, 0], end: [5, 4],
+          baseYProfile: [[0, -1.5], [0.5, -0.4], [1, -1.5]], // inverted-V base ridge
+          topYProfile: [[0, 3.8], [0.5, 2.6], [1, 3.8]],     // V-valley roof
+          openings: [
+            {id: 'st_wrap', wrapCorner: 'start', width: 1.0, y: 0.9, height: 2.65},
+            {id: 'st_val', x: 0, y: -0.4, width: 1.0, height: 3.0, allowFlushEdges: true},
+          ],
+        },
+        {
+          id: 'sl_gable', start: [5, 4], end: [0, 4],
+          baseY: -1.5,
+          topYProfile: [[0, 3.8], [0.5, 4.6], [1, 3.0]],
+          openings: [{id: 'sg_apex', x: 0, y: 0.0, width: 1.2, height: 5.8, allowFlushEdges: true}],
+        },
+      ],
+    });
+    const stP12 = auditGeometry(p8bSlopePinch, 'P8b P1-2 sloped base/top flush doors, arch, wrapCorner, V-valley & gable apex (zero pinches)', {expectWatertight: true});
+    // Also verify P2 elevated door default height (2.1m when sill === loY on baseYProfile >= 1.0).
+    const p8bElevDoor = new Arch.WallNetworkGeometry({
+      walls: [{id: 'ed', start: [0, 0], end: [4, 0], baseYProfile: [[0, 1.0], [1, 1.0]], topYProfile: [[0, 4.0], [1, 4.0]], openings: [{id: 'd1', x: 0, y: 1.0, width: 0.9}]}],
+    });
+    auditGeometry(p8bElevDoor, 'P8b P2 elevated flat baseYProfile door default height', {expectWatertight: true});
+    assert(
+      stP12.unmatchedHalfEdges === 0 && stP12.duplicateHalfEdges === 0 && stP12.flippedNormalTris === 0 &&
+        Math.abs(p8bElevDoor.userData.openings.d1.height - 2.1) < 1e-4,
+      `P8b P1-2 zero pinches (bnd=${stP12.unmatchedHalfEdges}, dup=${stP12.duplicateHalfEdges}) & P2 elevated door h=${p8bElevDoor.userData.openings.d1.height}`,
+    );
+
+    // P1-3: 5e-5 portal sliver between stacked flush openings + 0.9 vs 0.900006 wrapCorner sill + 3-way 2.8/2.800008/2.800016 hub -> all bnd=0, dup=0!
+    const p8bSliverHub = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'sa', start: [0, 0], end: [3, 0], height: 2.8, openings: [{wrapCorner: 'end', width: 1.0, y: 0.4, height: 0.5}, {wrapCorner: 'end', width: 1.0, y: 0.90005, height: 0.8}]},
+        {id: 'sb', start: [3, 0], end: [3, 3], height: 2.8, openings: [{wrapCorner: 'start', width: 1.0, y: 0.4, height: 0.5}, {wrapCorner: 'start', width: 1.0, y: 0.90005, height: 0.8}]},
+      ],
+    });
+    const p8bSubTolWrap = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'wa', start: [0, 0], end: [3, 0], height: 2.8, openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'wb', start: [3, 0], end: [3, 3], height: 2.8, openings: [{wrapCorner: 'start', width: 1.0, y: 0.900006, height: 1.2}]},
+      ],
+    });
+    const p8bThreeEps = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 't1', start: [0, 0], end: [3, 0], height: 2.8},
+        {id: 't2', start: [3, 0], end: [6, 0], height: 2.800008},
+        {id: 't3', start: [3, 0], end: [3, 3], height: 2.800016},
+      ],
+    });
+    const stSl = auditGeometry(p8bSliverHub, 'P8b P1-3 5e-5m stacked wrapCorner sliver', {expectWatertight: true});
+    const stSub = auditGeometry(p8bSubTolWrap, 'P8b P1-3 0.9 vs 0.900006 wrapCorner sill cap snap', {expectWatertight: true});
+    const st3e = auditGeometry(p8bThreeEps, 'P8b P1-3 3-way 2.8/2.800008/2.800016 hub snap', {expectWatertight: true});
+    assert(
+      stSl.unmatchedHalfEdges === 0 && stSl.duplicateHalfEdges === 0 &&
+        stSub.unmatchedHalfEdges === 0 && stSub.duplicateHalfEdges === 0 &&
+        st3e.unmatchedHalfEdges === 0 && st3e.duplicateHalfEdges === 0,
+      'P8b P1-3 exact snapped hub index bands yield bnd=0, dup=0 across sliver & sub-tolerance hubs',
+    );
+
+    // P1-4: Vertical profile step at cA + 5e-6 (below buildWallElev 1e-5 X merge tolerance) -> bnd=0, dup=0!
+    const stepT = (0.1 + 5e-6) / 4.0;
+    const p8bMicroStep = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'ms_a', start: [0, 3], end: [0, 0], height: 2.8},
+        {id: 'ms_b', start: [0, 0], end: [4, 0], topYProfile: [[0, 2.8], [stepT, 2.8], [stepT, 3.8], [1, 3.8]]},
+      ],
+    });
+    const stP14 = auditGeometry(p8bMicroStep, 'P8b P1-4 vertical step at cA + 5e-6 filtered consistently', {expectWatertight: true});
+    assert(stP14.unmatchedHalfEdges === 0 && stP14.duplicateHalfEdges === 0, 'P8b P1-4 micro boundary step stays watertight');
+
+    // P1-5: Mixed-height & sloped-to-flat hub portal step face continues adjacent coplanar tall face UV u with 0.000 jump!
+    const p8bStepUvT = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'ta', start: [0, 0], end: [3, 0], height: 4.0},
+        {id: 'tb', start: [3, 0], end: [6, 0], height: 4.0},
+        {id: 'tc', start: [3, 0], end: [3, 3], height: 2.8},
+      ],
+    });
+    const p8bStepUvL1 = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'la', start: [0, 0], end: [4, 0], height: 4.0},
+        {id: 'lb', start: [4, 0], end: [4, 4], height: 2.8},
+      ],
+    });
+    const p8bStepUvL2 = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'la2', start: [0, 0], end: [4, 0], height: 2.8},
+        {id: 'lb2', start: [4, 0], end: [4, 4], height: 4.0},
+      ],
+    });
+    const p8bStepUvBase = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'ba', start: [0, 0], end: [4, 0], baseY: 0, height: 2.8},
+        {id: 'bb', start: [4, 0], end: [4, 4], baseY: -1.0, height: 3.8},
+      ],
+    });
+    const p8bStepUvSlope = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'sla', start: [0, 0], end: [4, 0], topYProfile: [[0, 2.8], [1, 3.8]]},
+        {id: 'slb', start: [4, 0], end: [4, 4], height: 2.8},
+      ],
+    });
+    const tWallU = uvAt(p8bStepUvT, 2.9, 3.0, 0.1, 0, 1, (cx) => cx < 2.9) ?? uvAt(p8bStepUvT, 2.9, 4.0, 0.1, 0, 1, (cx) => cx < 2.9);
+    const tStepU = uvAt(p8bStepUvT, 2.9, 4.0, 0.1, 0, 1, (cx) => cx > 2.9 && cx < 3.1);
+    const l1WallU = uvAt(p8bStepUvL1, 3.9, 4.0, 0.1, 0, 1, (cx) => cx < 3.9);
+    const l1StepU = uvAt(p8bStepUvL1, 3.9, 4.0, 0.1, 0, 1, (cx) => cx > 3.9);
+    const l2WallU = uvAt(p8bStepUvL2, 3.9, 4.0, 0.1, -1, 0, (_cx, cz) => cz > 0.1);
+    const l2StepU = uvAt(p8bStepUvL2, 3.9, 4.0, 0.1, -1, 0, (_cx, cz) => cz < 0.1);
+    const bsWallU = uvAt(p8bStepUvBase, 3.9, -1.0, 0.1, -1, 0, (_cx, cz) => cz > 0.1);
+    const bsStepU = uvAt(p8bStepUvBase, 3.9, -1.0, 0.1, -1, 0, (_cx, cz) => cz < 0.1);
+    const slTopY = 2.8 + 3.9 / 4.0;
+    const slWallU = uvAt(p8bStepUvSlope, 3.9, slTopY, 0.1, 0, 1, (cx) => cx < 3.9);
+    const slStepU = uvAt(p8bStepUvSlope, 3.9, slTopY, 0.1, 0, 1, (cx) => cx > 3.9);
+    assert(
+      tWallU !== null && tStepU !== null && Math.abs(tWallU[0] - tStepU[0]) < 1e-4 && Math.abs(tStepU[0] - 2.9) < 1e-4 &&
+        l1WallU !== null && l1StepU !== null && Math.abs(l1WallU[0] - l1StepU[0]) < 1e-4 && Math.abs(l1StepU[0] - 3.9) < 1e-4 &&
+        l2WallU !== null && l2StepU !== null && Math.abs(l2WallU[0] - l2StepU[0]) < 1e-4 && Math.abs(l2StepU[0] - 3.9) < 1e-4 &&
+        bsWallU !== null && bsStepU !== null && Math.abs(bsWallU[0] - bsStepU[0]) < 1e-4 && Math.abs(bsStepU[0] - 3.9) < 1e-4 &&
+        slWallU !== null && slStepU !== null && Math.abs(slWallU[0] - slStepU[0]) < 1e-4 && Math.abs(slStepU[0] - 3.9) < 1e-4,
+      `P8b P1-5 hub portal step faces continue coplanar tall-face UVs (T=${tWallU?.[0].toFixed(3)}/${tStepU?.[0].toFixed(3)}, L1=${l1WallU?.[0].toFixed(3)}/${l1StepU?.[0].toFixed(3)}, L2=${l2WallU?.[0].toFixed(3)}/${l2StepU?.[0].toFixed(3)}, B=${bsWallU?.[0].toFixed(3)}/${bsStepU?.[0].toFixed(3)}, SL=${slWallU?.[0].toFixed(3)}/${slStepU?.[0].toFixed(3)})`,
+    );
+
+    // P1-6: Opening id:'corner_1' must NOT overwrite hub corner_1_sill / corner_1_center frame!
+    // Plus P2: standalone WallGeometry wrapCorner warns via TL211, near-collinear (~0.3 deg) warns, T-split overflowing wrapCorner stays pinned to first sub-seg.
+    const p8bCornerIdClash = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 4], end: [4, 4], openings: [{id: 'corner_1', wrapCorner: 'end', width: 1.2, y: 0.9, height: 1.2}]},
+        {id: 'b', start: [4, 4], end: [4, 0], openings: [{id: 'leg_b', wrapCorner: 'start', width: 1.2, y: 0.9, height: 1.2}]},
+      ],
+    });
+    const p8bStandaloneWc = new Arch.WallGeometry({length: 4, height: 2.8, openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}]});
+    const p8bNearCol = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'nc1', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'nc2', start: [3, 0], end: [6, 0.015], openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}]}, // cross ~ 0.005 <= 0.01
+      ],
+    });
+    auditGeometry(p8bNearCol, 'P8b P2 near-collinear 0.3-deg wrapCorner fallback', {expectWatertight: true});
+    const p8bSplitOverflow = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'so_l', start: [0, 3], end: [0, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'so_m', start: [0, 0], end: [6, 0], openings: [{id: 'so_w', wrapCorner: 'start', width: 3.0, y: 0.9, height: 1.2}]},
+        {id: 'so_t', start: [1.5, 0], end: [1.5, 3]},
+      ],
+    });
+    auditGeometry(p8bSplitOverflow, 'P8b P2 T-split overflowing wrapCorner pinned to first sub-seg', {expectWatertight: true});
+    assert(
+      Math.abs(p8bCornerIdClash.userData.frames.corner_1_sill.position[0] - 4.0) < 1e-4 &&
+        Math.abs(p8bCornerIdClash.userData.frames.corner_1_sill.position[2] - 4.0) < 1e-4 &&
+        Boolean(p8bCornerIdClash.userData.openings.corner_1_1) &&
+        Math.abs(p8bCornerIdClash.userData.frames.corner_1_1_sill.position[0] - 3.3) < 1e-4 &&
+        diagCodes(p8bStandaloneWc).includes('TL211:WallOpening.wrapCorner') &&
+        (p8bNearCol.userData.warnings?.some((w: string) => w.includes('collinear')) ?? false) &&
+        p8bSplitOverflow.userData.openings.so_w?.wrapCorner === 'start' &&
+        trisTouchingZone(p8bSplitOverflow, -0.11, 0.11, 0.901, 2.099, -0.11, 0.11) === 0,
+      'P8b P1-6 reserves corner_N in usedK; P2 handles standalone WallGeometry TL211, near-collinear, and T-split overflow wrapCorner',
+    );
   }
 }
 

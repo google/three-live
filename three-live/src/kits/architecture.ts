@@ -2040,10 +2040,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     if (lo !== undefined && r.length >= 2) { r[0] = lo; r[r.length - 1] = hi!; }
     return r;
   };
+  const snY = (a: readonly number[], v: number) => a.reduce((b, e, k) => (abs(e - v) < abs(a[b] - v) ? k : b), 0);
   const subIv = (iv: Pt2[], y0: number, y1: number): Pt2[] =>
     iv.flatMap(([a, b]): Pt2[] =>
-      y1 <= a + 1e-5 || y0 >= b - 1e-5 ? [[a, b]] : [...(y0 - a > 1e-4 ? [[a, y0] as Pt2] : []), ...(b - y1 > 1e-4 ? [[y1, b] as Pt2] : [])],
+      y1 <= a + 1e-6 || y0 >= b - 1e-6 ? [[a, b]] : [...(y0 - a > 1e-6 ? [[a, y0] as Pt2] : []), ...(b - y1 > 1e-6 ? [[y1, b] as Pt2] : [])],
     );
+  type YB4 = [number, number, number, number];
 
   function wallSpans(w: WallSegmentSpec, wid: string, bY: number, h: number, warns: string[]): YSpan[] {
     if (w.baseYProfile == null && w.topYProfile == null) return [[0, 1, bY, bY, bY + h, bY + h]];
@@ -2069,7 +2071,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const ev = (p: Pt2[], t: number, rt: boolean): number => {
       for (let i = rt ? p.length - 1 : 0; rt ? i >= 0 : i < p.length; i += rt ? -1 : 1) if (abs(p[i][0] - t) <= 1e-6) return p[i][1];
       const i = p.findIndex((q, k) => k + 1 < p.length && t > q[0] && t < p[k + 1][0]);
-      return lr(p[i][1], p[i + 1][1], (t - p[i][0]) / (p[i + 1][0] - p[i][0]));
+      return i < 0 ? p[p.length - 1][1] : lr(p[i][1], p[i + 1][1], (t - p[i][0]) / (p[i + 1][0] - p[i][0]));
     };
     const ts = uqS([...bP, ...tP].map((q) => q[0]), 1e-6, 0, 1), sp: YSpan[] = [];
     let inv = 0;
@@ -2090,27 +2092,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const rL = s1 - s0, f0 = spT[0], l0 = spT[spT.length - 1], out: YSpan[] = [];
     for (const q of [[x0, s0, f0[2], f0[2], f0[4], f0[4]], ...spT.map((p) => [s0 + p[0] * rL, s0 + p[1] * rL, p[2], p[3], p[4], p[5]]), [s1, x1, l0[3], l0[3], l0[5], l0[5]]] as YSpan[]) {
       const c0 = mx(x0, q[0]), c1 = mn(x1, q[1]);
-      if (c1 - c0 > 1e-6 && q[1] - q[0] > 1e-6) out.push([c0, c1, spY(q, c0, false), spY(q, c1, false), spY(q, c0, true), spY(q, c1, true)]);
+      if (c1 - c0 > 2e-5 && q[1] - q[0] > 1e-6) out.push([c0, c1, spY(q, c0, false), spY(q, c1, false), spY(q, c0, true), spY(q, c1, true)]);
     }
-    if (!out.length) out.push([x0, x1, f0[2], f0[2], f0[4], f0[4]]);
+    if (!out.length) {
+      const tm = rL > 1e-6 ? clamp(((x0 + x1) * 0.5 - s0) / rL, 0, 1) : 0;
+      const q = spT.find((p) => tm >= p[0] - 1e-6 && tm <= p[1] + 1e-6) ?? f0;
+      const b = spY(q, tm, false), t = spY(q, tm, true);
+      out.push([x0, x1, b, b, t, t]);
+    }
     out[0][0] = x0; out[out.length - 1][1] = x1;
     for (let k = 0; k < out.length - 1; k++) out[k + 1][0] = out[k][1];
     return out;
   }
 
-  function spanBounds(sp: readonly YSpan[], xa: number, xb: number): Pt2 {
-    let lo = -1e9, hi = 1e9;
+  function spanBounds(sp: readonly YSpan[], xa: number, xb: number): YB4 {
+    let l0 = 1e9, l1 = -1e9, h0 = 1e9, h1 = -1e9, hit = false;
     for (const q of sp) {
       const c0 = mx(xa, q[0]), c1 = mn(xb, q[1]);
-      if (c1 > c0 + 1e-6) { lo = mx(lo, spY(q, c0, false), spY(q, c1, false)); hi = mn(hi, spY(q, c0, true), spY(q, c1, true)); }
+      if (c1 > c0 + 1e-6) {
+        hit = true;
+        const ba = spY(q, c0, false), bb = spY(q, c1, false), ta = spY(q, c0, true), tb = spY(q, c1, true);
+        l0 = mn(l0, ba, bb); l1 = mx(l1, ba, bb); h0 = mn(h0, ta, tb); h1 = mx(h1, ta, tb);
+      }
     }
-    return lo <= hi ? [lo, hi] : [sp[0][2], sp[0][4]];
+    return hit && l1 <= h0 ? [l0, l1, h0, h1] : [0, 0, 0, 0];
   }
 
   function resolveWallOps(
     items: readonly TagOp[], s0: number, s1: number, c0: number, c1: number,
     h: number, mg: number, strict: boolean, warns?: string[], widW?: string,
-    bY = 0, yBnd?: (a: number, b: number) => Pt2, isSl = false,
+    bY = 0, yBnd?: (a: number, b: number) => YB4, isSl = false,
   ): POp[] {
     const sp = c1 - c0, out: POp[] = [];
     for (const [op, wid, oi] of items) {
@@ -2136,11 +2147,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const rReq = op.radius != null ? num(op.radius, 0.45) : mn(wIn, hIn) * 0.5;
         const rE = clamp(rReq, 0.02, mx(0.02, sp * 0.5)), cxE = aCx(rE * 2);
         const fitC = (a0: number, b0: number) => {
-          const [lo, hi] = yBnd ? yBnd(a0, b0) : [bY, bY + h];
+          const [l0, lo, hi, h1] = yBnd ? yBnd(a0, b0) : [bY, bY, bY + h, bY + h];
           eps = epsOf(hi - lo);
-          return [lo, hi, mn(sp, hi - lo) * 0.5 - eps];
+          const cg = lo - l0 > 1e-5 || h1 - hi > 1e-5 ? mx(5e-4, eps) : eps;
+          return [lo, hi, cg, hi - lo <= 0 ? -1 : mn(sp - 2 * eps, hi - lo - 2 * cg) * 0.5];
         };
-        let [loY, hiY, maxR] = fitC(clamp(cxE - rE, c0, c1), clamp(cxE + rE, c0, c1));
+        let [loY, hiY, cGap, maxR] = fitC(clamp(cxE - rE, c0, c1), clamp(cxE + rE, c0, c1));
         if (maxR < 0.02) { wrn('exceeds elevation profile'); continue; }
         r = clamp(rReq, 0.02, maxR);
         const cxR = aCx(r * 2);
@@ -2148,8 +2160,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           wrn('overlaps junction trim'); continue;
         }
         const cx = clamp(cxR, c0 + eps + r, c1 - eps - r);
-        if (yBnd && isSl) { [loY, hiY, maxR] = fitC(cx - r, cx + r); if (maxR < 0.02) { wrn('exceeds elevation profile'); continue; } r = mn(r, maxR); }
-        const cyReq = op.radius == null && op.height != null ? sillR + hIn * 0.5 : sillR + r, cy = clamp(cyReq, loY + eps + r, hiY - eps - r);
+        if (yBnd && isSl) { [loY, hiY, cGap, maxR] = fitC(cx - r, cx + r); if (maxR < 0.02) { wrn('exceeds elevation profile'); continue; } r = mn(r, maxR); }
+        const cyReq = op.radius == null && op.height != null ? sillR + hIn * 0.5 : sillR + r, cy = clamp(cyReq, loY + cGap + r, hiY - cGap - r);
         if (isSl && (r < rReq - 1e-4 || abs(cy - cyReq) > 1e-4)) wrn('exceeds elevation profile; clipped');
         y0 = cy - r; y1 = cy + r; x0 = cx - r; x1 = cx + r; sg = clampInt(op.segments, 8, MAX_SEGS, 64);
       } else {
@@ -2163,13 +2175,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           if (c1 - x1 <= (wc === 'end' ? 1e-3 : 1e-4)) x1 = c1;
           if (x1 - x0 < 0.02) { wrn('overlaps junction trim'); continue; }
         } else if (!strict) { const cx = clamp(cxR, c0 + mg + w * 0.5, c1 - mg - w * 0.5); x0 = cx - w * 0.5; x1 = cx + w * 0.5; }
-        const [loY, hiY] = yBnd ? yBnd(x0, x1) : [bY, bY + h];
+        const [loMin, loY, hiY, hiMax] = yBnd ? yBnd(x0, x1) : [bY, bY, bY + h, bY + h];
+        if (hiY - loY < minD) { wrn('exceeds elevation profile'); continue; }
         eps = epsOf(hiY - loY);
-        const pad = fl ? 0 : eps, tg = sh === 'arch' ? eps : pad, reqH = num(op.height, yr <= 0.02 ? 2.1 : 1.2);
-        y0 = sillR <= loY + (fl ? 1e-4 : 0.02) ? loY : clamp(sillR, loY + pad, mx(loY, hiY - pad - tg - minD));
+        const pad = fl ? 0 : eps;
+        const bGap = loY - loMin > 1e-5 ? mx(5e-4, mn(eps, 1e-3)) : 0;
+        const tGap = hiMax - hiY > 1e-5 ? mx(5e-4, mn(eps, 1e-3)) : 0;
+        const bPad = mx(pad, bGap), tg = sh === 'arch' ? mx(eps, tGap) : mx(pad, tGap);
+        const reqH = num(op.height, sillR <= loY + 0.02 ? 2.1 : 1.2);
+        y0 = sillR <= loY + (fl ? bGap + 1e-4 : 0.02) ? loY + bGap : clamp(sillR, loY + bPad, mx(loY + bGap, hiY - bPad - tg - minD));
         const av = hiY - tg - y0;
-        if (hiY - loY - pad - tg < minD || av < minD) { wrn('exceeds elevation profile'); continue; }
-        if (isSl && (sillR < loY - 1e-4 || sillR > hiY - pad - tg - minD + 1e-4 || y0 + reqH > hiY - tg + 1e-4)) wrn('exceeds elevation profile; clipped');
+        if (hiY - loY - bPad - tg < minD || av < minD) { wrn('exceeds elevation profile'); continue; }
+        if (isSl && (sillR < loY - 1e-4 || sillR > hiY - bPad - tg - minD + 1e-4 || y0 + reqH > hiY - tg + 1e-4)) wrn('exceeds elevation profile; clipped');
         y1 = y0 + clamp(reqH, minD, av);
         if (fl && !tg && hiY - y1 <= 1e-4) y1 = hiY;
       }
@@ -2221,7 +2238,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   }
 
   const solidIv = (rc: WDecomp['rc'], ex: number, isA: boolean, yLo: number, yHi: number): Pt2[] =>
-    rc.reduce<Pt2[]>((iv, [x0, x1, y0, y1]) => ((isA ? x0 > ex + 1e-4 : x1 < ex - 1e-4) ? iv : subIv(iv, y0, y1)), [[yLo, yHi]]);
+    rc.reduce<Pt2[]>((iv, [x0, x1, y0, y1]) => ((isA ? x0 > ex + 1e-5 : x1 < ex - 1e-5) ? iv : subIv(iv, y0, y1)), [[yLo, yHi]]);
 
   function buildWallElev(
     xMin: number, xMax: number, yLo: number, yHi: number, z0: number, z1: number,
@@ -2257,14 +2274,17 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     });
     const yL: number[][] = [], vB: number[] = [], vP: Pt2[] = [];
     const addY = (a: number[], v: number) => { if (!a.some((e) => abs(e - v) < 1e-5)) a.push(v); };
-    const snY = (a: number[], v: number) => a.reduce((b, e, k) => (abs(e - v) < abs(a[b] - v) ? k : b), 0);
     for (let i = 0; i <= nx; i++) {
       const a: number[] = [];
-      for (const v of [...(i === 0 && kL ? kL : []), ...(i === nx && kR ? kR : [])]) addY(a, v);
-      for (const s of dc.sp) if (abs(xs[i] - s[0]) < 1e-4 || abs(xs[i] - s[1]) < 1e-4) addY(a, s[2]);
-      if (i > 0) for (const t of cols[i - 1]) { addY(a, t[1]); addY(a, t[3]); }
-      if (i < nx) for (const t of cols[i]) { addY(a, t[0]); addY(a, t[2]); }
-      a.sort((p, q) => p - q); vB.push(vP.length); yL.push(a);
+      if (i === 0 && kL?.length) a.push(...kL);
+      else if (i === nx && kR?.length) a.push(...kR);
+      else {
+        for (const s of dc.sp) if (abs(xs[i] - s[0]) < 1e-4 || abs(xs[i] - s[1]) < 1e-4) addY(a, s[2]);
+        if (i > 0) for (const t of cols[i - 1]) { addY(a, t[1]); addY(a, t[3]); }
+        if (i < nx) for (const t of cols[i]) { addY(a, t[0]); addY(a, t[2]); }
+        a.sort((p, q) => p - q);
+      }
+      vB.push(vP.length); yL.push(a);
       for (const y of a) vP.push([xs[i], y]);
     }
     const sC: Q4[][] = cols.map((tr, i) => tr.map(([l0, l1, h0, h1]): Q4 => {
@@ -2393,7 +2413,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const tagged: TagOp[] = [];
       if (Array.isArray(options.openings)) {
         options.openings.slice(0, MAX_OPENINGS).forEach((op, i) => {
-          if (op) { vOpt('WallOpening', op, _kOp, _dOp, this); tagged.push([op, 'wall', i]); }
+          if (!op) return;
+          vOpt('WallOpening', op, _kOp, _dOp, this);
+          if (wcOf(op.wrapCorner)) kd(this, 'WallOpening.wrapCorner', 'wrapCorner requires WallNetworkGeometry; ignored');
+          tagged.push([op.wrapCorner != null ? {...op, wrapCorner: undefined} : op, 'wall', i]);
         });
       }
       const placed = resolveWallOps(tagged, -hL, hL, -hL, hL, h, margin, false);
@@ -2751,7 +2774,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           : fl ? mx(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, rawL);
         const oc = a === 'clear-start' ? fCS + xv + ow * 0.5 : a === 'clear-end' ? lCE - xv - ow * 0.5
           : a === 'start' ? r0 + xv + ow * 0.5 : a === 'end' ? r1 - xv - ow * 0.5 : (r0 + r1) * 0.5 + xv;
-        let tgt = list.find((e, idx) => (idx ? oc >= e.d0 : oc >= e.d0 - 1e-4) && (idx === list.length - 1 ? oc <= e.d1 + 1e-4 : oc < e.d1));
+        let tgt = wc && a === `clear-${wc}` && xv <= 1e-3
+          ? (wc === 'start' ? first : last)
+          : list.find((e, idx) => (idx ? oc >= e.d0 : oc >= e.d0 - 1e-4) && (idx === list.length - 1 ? oc <= e.d1 + 1e-4 : oc < e.d1));
         if (!tgt && fl && op.shape !== 'circle') {
           let bOv = 0.02;
           for (const e of list) { const ov = mn(oc + ow * 0.5, e.d1 - e.seg.cB) - mx(oc - ow * 0.5, e.d0 + e.seg.cA); if (ov > bOv) { bOv = ov; tgt = e; } }
@@ -2784,6 +2809,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
 
     // 3c. Validate & intersect wrapCorner bands at degree-2 non-collinear L-hubs, then emit metadata.
     const hubOpen: Pt2[][] = nodes.map(() => []);
+    const usedK = new Set<string>();
     nodes.forEach((J, ni) => {
       const inc = adj[ni], deg = inc.length;
       if (deg < 2) return;
@@ -2793,7 +2819,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const hw = (m: string) => warns.push(`Hub (${cPt[0]},${cPt[1]}) wrapCorner ${m}`);
       const fail = (m: string) => { hw(m); for (const a of wr) for (const p of a) p.wc = undefined; };
       if (deg !== 2) return fail(`degree ${deg} != 2`);
-      if (abs(inc[0].du * inc[1].dv - inc[0].dv * inc[1].du) <= 1e-4) return fail('collinear junction');
+      if (abs(inc[0].du * inc[1].dv - inc[0].dv * inc[1].du) <= 1e-2) return fail('collinear junction');
       if (!wr[0].length || !wr[1].length) return fail(`only one leg ("${segs[(wr[0].length ? inc[0] : inc[1]).si].id}")`);
       const mSet = new Set<POp>(), rawB: Pt2[] = [];
       for (const a of wr[0]) for (const b of wr[1]) {
@@ -2805,18 +2831,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (const p of [...wr[0], ...wr[1]]) if (!mSet.has(p)) { hw(`no overlap >= 0.02m for [${r6(p.y0)},${r6(p.y1)}]`); p.wc = undefined; }
       const mgB: Pt2[] = [];
       for (const [lo, hi] of rawB.sort((a, b) => a[0] - b[0])) {
-        const lt = mgB[mgB.length - 1]; if (lt && lo <= lt[1] + 1e-4) lt[1] = mx(lt[1], hi); else mgB.push([lo, hi]);
+        const lt = mgB[mgB.length - 1]; if (lt && lo <= lt[1] + 1e-5) lt[1] = mx(lt[1], hi); else mgB.push([lo, hi]);
       }
       hubOpen[ni] = mgB;
       const bu = -(inc[0].du + inc[1].du), bv = -(inc[0].dv + inc[1].dv), bl = hyp(bu, bv) || 1;
       const bn: [number, number, number] = [r6(bu / bl), 0, r6(-bv / bl)];
       mgB.forEach(([lo, hi], bi) => {
         const hk = bi ? `corner_${ni}_${bi}` : `corner_${ni}`;
+        usedK.add(hk);
         frames[`${hk}_sill`] = {position: [cPt[0], r6(ly + lo), cPt[1]], normal: bn, up: [0, 1, 0]};
         frames[`${hk}_center`] = {position: [cPt[0], r6(ly + (lo + hi) * 0.5), cPt[1]], normal: bn, up: [0, 1, 0]};
       });
     });
-    const usedK = new Set<string>();
     let oc = 0;
     for (const s of segs) {
       const pA = nodes[s.nA], rY = Math.atan2(s.dv, s.du);
@@ -2838,7 +2864,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
 
     // 4a. Assemble junction hubs & wire oriented face chains for continuous world-meter UVs.
     interface HE2 { a: Pt2; b: Pt2; el: number; pk?: number; m: number; u0: number; tm?: [number, number, number, number, number, number]; }
-    interface HRec { ni: number; poly: Pt2[]; hE: HE2[]; hs: number[]; solB: Pt2[]; minY: number; maxY: number; cMat: number; }
+    interface HRec { ni: number; poly: Pt2[]; hE: HE2[]; hs: number[]; solBi: Uint8Array; solIvs: Pt2[]; pSol: Uint8Array[]; pSpan: Pt2[]; cMat: number; }
     const hubs: HRec[] = [], nF = segs.length * 2;
     const nextF = new Int32Array(nF).fill(-1), prevF = new Int32Array(nF).fill(-1), linkE: Array<HE2[] | undefined> = new Array(nF);
     const onS = (sd: string, h: number, w: string) => h > 1e-4 && (sd === 'both' || sd === w);
@@ -2880,8 +2906,26 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       if (poly.length < 3 || signedArea2D(poly) <= 1e-8) return;
       const minY = mn(...inc.map((e) => e.bY)), maxY = mx(...inc.map((e) => e.tY));
       const hs = nH[ni] = uqS([minY, maxY, ...inc.flatMap((e) => [e.bY, e.tY, ...(e.st ? segs[e.si].sA : segs[e.si].sB).flat()]), ...hubOpen[ni].flat()], 1e-5, minY, maxY);
-      const solB = hubOpen[ni].reduce<Pt2[]>((iv, [lo, hi]) => subIv(iv, lo, hi), [[minY, maxY]]);
-      hubs.push({ni, poly, hE, hs, solB, minY, maxY, cMat: deg === 2 && segs[inc[0].si].rm === segs[inc[1].si].rm ? segs[inc[0].si].rm : tMat});
+      const nb = hs.length - 1;
+      const pSol = inc.map((he) => {
+        const b = new Uint8Array(nb);
+        for (const [y0, y1] of he.st ? segs[he.si].sA : segs[he.si].sB) {
+          for (let j = snY(hs, y0), j1 = snY(hs, y1); j < j1; j++) b[j] = 1;
+        }
+        return b;
+      });
+      const pSpan: Pt2[] = inc.map((he) => [snY(hs, he.bY), snY(hs, he.tY)]);
+      const solBi = new Uint8Array(nb).fill(1);
+      for (const [lo, hi] of hubOpen[ni]) {
+        for (let j = snY(hs, lo), j1 = snY(hs, hi); j < j1; j++) if (pSol.every((b) => !b[j])) solBi[j] = 0;
+      }
+      const solIvs: Pt2[] = [];
+      for (let j = 0; j < nb;) {
+        if (!solBi[j]) { j++; continue; }
+        let j1 = j + 1; while (j1 < nb && solBi[j1]) j1++;
+        solIvs.push([j, j1]); j = j1;
+      }
+      hubs.push({ni, poly, hE, hs, solBi, solIvs, pSol, pSpan, cMat: deg === 2 && segs[inc[0].si].rm === segs[inc[1].si].rm ? segs[inc[0].si].rm : tMat});
       for (let k = 0; k < deg; k++) {
         const he = inc[k], nHe = inc[(k + 1) % deg], fi = he.si * 2 + (he.st ? 1 : 0), fo = nHe.si * 2 + (nHe.st ? 0 : 1);
         nextF[fi] = fo; prevF[fo] = fi; linkE[fi] = secE[k];
@@ -2890,23 +2934,24 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
 
     // 4b. Walk oriented face chains for deterministic continuous world-meter UVs.
     const faceU0 = new Float64Array(nF), fVis = new Uint8Array(nF);
+    const fLen = (fi: number) => { const s = segs[fi >> 1]; return mx(0, s.l - s.cA - s.cB); };
     const fOrd = Array.from({length: nF}, (_, i) => i).sort((a, b) => (a & 1 ? segs[a >> 1].nB : segs[a >> 1].nA) - (b & 1 ? segs[b >> 1].nB : segs[b >> 1].nA) || a - b);
     const walkU = (st: number) => {
       for (let cur = st, u = 0; cur >= 0 && !fVis[cur]; cur = nextF[cur]) {
-        fVis[cur] = 1; faceU0[cur] = u; const s = segs[cur >> 1]; u += mx(0, s.l - s.cA - s.cB);
+        fVis[cur] = 1; faceU0[cur] = u; u += fLen(cur);
         for (const e of linkE[cur] ?? []) { e.u0 = u; u += e.el; }
       }
     };
     for (const pass of [0, 1]) for (const fi of fOrd) if (!fVis[fi] && (pass || prevF[fi] < 0)) walkU(fi);
 
-    // 4c. Emit hub solid-band caps, vertical quads, and solid-backed trim.
+    // 4c. Emit hub solid-band caps (snapped to hs), vertical quads (continuous step UVs), and solid-backed trim.
     for (const hb of hubs) {
-      if (!hb.solB.length) continue;
-      const inc = adj[hb.ni], deg = inc.length, {verts: cV, tris: cT} = triangulatePolygonWithHoles(hb.poly, []);
-      for (const [sb0, sb1] of hb.solB) {
-        if (sb1 <= sb0 + 1e-6) continue;
+      if (!hb.solIvs.length) continue;
+      const inc = adj[hb.ni], deg = inc.length, nb = hb.hs.length - 1;
+      const {verts: cV, tris: cT} = triangulatePolygonWithHoles(hb.poly, []);
+      for (const [i0, i1] of hb.solIvs) {
         for (const up of [true, false]) {
-          const yL = up ? sb1 : sb0, capM = (up ? yL < hb.maxY - 1e-5 : yL > hb.minY + 1e-5) ? hb.cMat : tMat;
+          const yi = up ? i1 : i0, yL = hb.hs[yi], capM = (up ? yi < nb : yi > 0) ? hb.cMat : tMat;
           const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
           for (const [u, v] of cV) { pos.push(u, ly + yL, -v); nrm.push(0, up ? 1 : -1, 0); uv.push(u, v); }
           for (let i = 0; i + 2 < cT.length; i += 3) idx.push(cT[i], cT[i + (up ? 1 : 2)], cT[i + (up ? 2 : 1)]);
@@ -2914,26 +2959,33 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
       }
       for (const e of hb.hE) {
-        for (let bi = 0; bi < hb.hs.length - 1; bi++) {
-          const y0 = hb.hs[bi], y1 = hb.hs[bi + 1], ym = (y0 + y1) * 0.5;
-          if (!hb.solB.some(([a, b]) => ym > a && ym < b)) continue;
-          let qm = e.m;
+        for (let bi = 0; bi < nb; bi++) {
+          if (!hb.solBi[bi]) continue;
+          let qm = e.m, qu0 = e.u0;
           if (e.pk !== undefined) {
-            const he = inc[e.pk];
-            if ((he.st ? segs[he.si].sA : segs[he.si].sB).some(([a, b]) => ym > a && ym < b)) continue;
-            if (y1 > he.tY + 1e-5 || y0 < he.bY - 1e-5) {
-              const pH = inc[(e.pk + deg - 1) % deg], nHe = inc[(e.pk + 1) % deg];
-              const pO = pH.tY >= y1 - 1e-5 && pH.bY <= y0 + 1e-5, nO = nHe.tY >= y1 - 1e-5 && nHe.bY <= y0 + 1e-5;
+            if (hb.pSol[e.pk][bi]) continue;
+            const [sLo, sHi] = hb.pSpan[e.pk];
+            if (bi >= sHi || bi < sLo) {
+              const pK = (e.pk + deg - 1) % deg, nK = (e.pk + 1) % deg, he = inc[e.pk], pH = inc[pK], nHe = inc[nK];
+              const pO = hb.pSpan[pK][1] > bi && hb.pSpan[pK][0] <= bi, nO = hb.pSpan[nK][1] > bi && hb.pSpan[nK][0] <= bi;
               qm = !hasNM ? 0 : pO && nO ? (lMat(pH) === rMat(nHe) ? lMat(pH) : tMat) : pO ? lMat(pH) : nO ? rMat(nHe) : tMat;
+              const fiP = pH.si * 2 + (pH.st ? 1 : 0), fiK = he.si * 2 + (he.st ? 1 : 0);
+              const lP = linkE[fiP], lN = linkE[fiK], pu = -he.dv, pv = he.du;
+              const eP = lP?.length ? lP[lP.length - 1] : undefined, eN = lN?.length ? lN[0] : undefined;
+              const pDot = eP ? (pu * (eP.b[0] - eP.a[0]) + pv * (eP.b[1] - eP.a[1])) / eP.el : -(pu * pH.du + pv * pH.dv);
+              const nDot = eN ? (pu * (eN.b[0] - eN.a[0]) + pv * (eN.b[1] - eN.a[1])) / eN.el : pu * nHe.du + pv * nHe.dv;
+              const uAtR = eP ? eP.u0 + eP.el : faceU0[fiP] + fLen(fiP);
+              const uAtL = eN ? eN.u0 : nextF[fiK] >= 0 ? faceU0[nextF[fiK]] : 0;
+              qu0 = (pO && (!nO || pDot >= nDot) ? uAtR : nO ? uAtL - segs[he.si].t : 0) + e.u0;
             }
           }
-          body.push(hubQ(e.a, e.b, ly + y0, ly + y1, qm, e.u0));
+          body.push(hubQ(e.a, e.b, ly + hb.hs[bi], ly + hb.hs[bi + 1], qm, qu0));
         }
         if (e.tm && e.el > 0.01) {
           const [bH, bP, bB, cH, cP, cT0] = e.tm, mx0 = (e.a[0] + e.b[0]) * 0.5, mz = -(e.a[1] + e.b[1]) * 0.5;
           const aY = Math.atan2(e.b[1] - e.a[1], e.b[0] - e.a[0]), nx = (e.b[1] - e.a[1]) / e.el, nz = (e.b[0] - e.a[0]) / e.el;
           for (const [th, tp, y0] of [[bH, bP, bB], [cH, cP, cT0 - cH]]) {
-            if (th > 1e-4 && hb.solB.some(([a, b]) => y0 >= a - 1e-4 && y0 + th <= b + 1e-4)) {
+            if (th > 1e-4 && hb.solIvs.some(([i0, i1]) => y0 >= hb.hs[i0] - 1e-4 && y0 + th <= hb.hs[i1] + 1e-4)) {
               trim.push(tagRaw(xformRaw(buildBox(0, 0, 0, mx(0.004, e.el - 4e-4), th, tp), mx0 + nx * (tp * 0.5 + 2e-4), ly + y0 + th * 0.5, mz + nz * (tp * 0.5 + 2e-4), aY), tMat));
             }
           }
@@ -2978,8 +3030,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       }
       for (const b of byM.values()) { toW(b); body.push(b); }
       for (const p of s.ys) {
-        if (s.bH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[2], p[2] + s.bH, s.bP, s.bS, hT, (q) => q.x1 > p[0] && q.x0 < p[1] && q.y0 <= spanBounds([p], q.x0, q.x1)[0] + mx(0.02, s.bH - 1e-4), 0, mx(0.001, s.bP * 0.05), 2e-4, toW, tMat, p[3]);
-        if (s.cH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[4] - s.cH, p[4], s.cP, s.cS, hT, (q) => q.x1 > p[0] && q.x0 < p[1] && q.y1 >= spanBounds([p], q.x0, q.x1)[1] - s.cH - 0.006, 0, mx(0.001, s.cP * 0.05), 2e-4, toW, tMat, p[5] - s.cH);
+        if (s.bH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[2], p[2] + s.bH, s.bP, s.bS, hT, (q) => q.x1 > p[0] + 1e-6 && q.x0 < p[1] - 1e-6 && q.y0 <= spanBounds([p], q.x0, q.x1)[1] + mx(0.02, s.bH - 1e-4), 0, mx(0.001, s.bP * 0.05), 2e-4, toW, tMat, p[3]);
+        if (s.cH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[4] - s.cH, p[4], s.cP, s.cS, hT, (q) => q.x1 > p[0] + 1e-6 && q.x0 < p[1] - 1e-6 && q.y1 >= spanBounds([p], q.x0, q.x1)[2] - s.cH - 0.006, 0, mx(0.001, s.cP * 0.05), 2e-4, toW, tMat, p[5] - s.cH);
       }
     }
 
