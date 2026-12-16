@@ -36,11 +36,53 @@ enum class TextureSlot {
   LIGHT_MAP,
 }
 
+/**
+ * Semantic role for a baked `MOZ_lightmap` during continuous solar scrubbing.
+ * Mirrors `LightMapRole` in `constants.ts`, `compiler/src/scene.rs`, and `XRSceneGraph.swift`.
+ */
+enum class LightMapRole(val wireName: String) {
+  COMBINED("combined"),
+  SKY_AMBIENT("sky-ambient"),
+  ELECTRIC("electric");
+
+  companion object {
+    /** Strictly parses `extras.xr.lightMapRole` (`"sky-ambient" | "electric" | "combined"`). */
+    fun tryParse(raw: String?): LightMapRole? {
+      if (raw == null) return null
+      val low = raw.trim().lowercase(java.util.Locale.ROOT)
+      val sb = StringBuilder()
+      var prevDash = false
+      for (ch in low) {
+        if (ch.isWhitespace() || ch == '_' || ch == '-') {
+          if (!prevDash && sb.isNotEmpty()) {
+            sb.append('-')
+            prevDash = true
+          }
+        } else {
+          sb.append(ch)
+          prevDash = false
+        }
+      }
+      if (sb.endsWith('-')) sb.deleteCharAt(sb.length - 1)
+      return when (sb.toString()) {
+        "sky-ambient", "skyambient" -> SKY_AMBIENT
+        "electric" -> ELECTRIC
+        "combined" -> COMBINED
+        else -> null
+      }
+    }
+
+    /** Parses `extras.xr.lightMapRole`, defaulting to [COMBINED]. */
+    fun parse(raw: String?): LightMapRole = tryParse(raw) ?: COMBINED
+  }
+}
+
 /** Resolved `MOZ_lightmap` or `extras.xr.lightMapMoods[mood]` texture binding. */
 data class LightMapMoodEntry(
   val texture: TextureState,
   val texCoord: Int = 1,
   val intensity: Double = 1.0,
+  val role: LightMapRole = LightMapRole.COMBINED,
 )
 
 /** glTF 2.0 sampler + `KHR_texture_transform` state (`<model-viewer>` `Sampler` parity). */
@@ -137,6 +179,7 @@ class MaterialTextureSlots(
 
   var lightMapIntensity: Double = 1.0
   var lightMapTexCoord: Int = 1
+  var lightMapRole: LightMapRole = LightMapRole.COMBINED
   val lightMapMoods: Map<String, LightMapMoodEntry>
     get() = LinkedHashMap(_lightMapMoods)
 
@@ -148,6 +191,7 @@ class MaterialTextureSlots(
       texture = entry.texture,
       texCoord = maxOf(0, entry.texCoord),
       intensity = if (entry.intensity.isFinite()) maxOf(0.0, entry.intensity) else 1.0,
+      role = if (entry.role != LightMapRole.COMBINED) entry.role else lightMapRole,
     )
 
   fun putLightMapMood(mood: String, entry: LightMapMoodEntry) {
@@ -170,7 +214,36 @@ class MaterialTextureSlots(
     }
     val base = slots[TextureSlot.LIGHT_MAP] ?: return null
     val safeInt = if (lightMapIntensity.isFinite()) maxOf(0.0, lightMapIntensity) else 1.0
-    return LightMapMoodEntry(texture = base, texCoord = maxOf(0, lightMapTexCoord), intensity = safeInt)
+    return LightMapMoodEntry(
+      texture = base,
+      texCoord = maxOf(0, lightMapTexCoord),
+      intensity = safeInt,
+      role = lightMapRole,
+    )
+  }
+
+  /**
+   * Resolves the active lightmap entry modulated by a continuous [DaylightState]
+   * (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+   * Returns the unscaled active entry when [daylight] is `null`.
+   */
+  fun effectiveLightMap(
+    mood: String? = null,
+    daylight: DaylightState? = null,
+    lampsMode: DaylightLampsMode = DaylightLampsMode.AUTO,
+  ): LightMapMoodEntry? {
+    val entry = activeLightMap(mood) ?: return null
+    if (daylight == null) return entry
+    val scaled =
+      DaylightController.computeEffectiveLightmapIntensity(
+        baseIntensity = entry.intensity,
+        role = entry.role,
+        skyAmbientFactor = daylight.skyAmbientFactor.toDouble(),
+        autoLampFactor = daylight.autoLampFactor.toDouble(),
+        daylightLampsMode = lampsMode,
+        moodScale = daylight.lightMapIntensityScale.toDouble(),
+      )
+    return entry.copy(intensity = scaled)
   }
 
   fun texture(slot: TextureSlot): TextureState? = slots[slot]
@@ -185,6 +258,7 @@ class MaterialTextureSlots(
     val dup = MaterialTextureSlots(slots, deferredProceduralRecipe)
     dup.lightMapIntensity = lightMapIntensity
     dup.lightMapTexCoord = lightMapTexCoord
+    dup.lightMapRole = lightMapRole
     dup._lightMapMoods.putAll(_lightMapMoods)
     return dup
   }
@@ -381,6 +455,8 @@ class MaterialTextureSlots(
           }
           val extras = MiniJson.asMap(m["extras"])
           val xr = MiniJson.asMap(extras?.get("xr"))
+          matSlots.lightMapRole =
+            LightMapRole.parse((xr?.get("lightMapRole") ?: xr?.get("light_map_role")) as? String)
           val moodsObj = MiniJson.asMap(xr?.get("lightMapMoods"))
           if (moodsObj != null) {
             var count = 0

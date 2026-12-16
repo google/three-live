@@ -2375,6 +2375,8 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'targetMesh',
   'planarMirror',
   'lightMapMoods',
+  'lightMapRole',
+  'light_map_role',
   'material',
   'traits',
   'schemaVersion',
@@ -2929,7 +2931,30 @@ export function validateXRTraits(
             "Use null to suppress fog or { type?, color?, near?, far?, density?, autoMatchHorizon? }.",
           );
         }
+        const lms = mRec['lightMapIntensityScale'] ?? mRec['light_map_intensity_scale'];
+        if (lms !== undefined && (typeof lms !== 'number' || !Number.isFinite(lms) || lms < 0)) {
+          pushDiag(
+            'TL202',
+            `userData.xr.moods.${mk}.lightMapIntensityScale on node '${nodeName}' must be a finite number >= 0.`,
+            'Use a non-negative multiplier (e.g. 0.5 or 1.0).',
+          );
+        }
       }
+    }
+  }
+
+  const rawLmRole = r['lightMapRole'] ?? r['light_map_role'];
+  if (rawLmRole !== undefined) {
+    const norm =
+      typeof rawLmRole === 'string'
+        ? rawLmRole.trim().toLowerCase().replace(/[\s_]+/g, '-')
+        : '';
+    if (norm !== 'sky-ambient' && norm !== 'skyambient' && norm !== 'electric' && norm !== 'combined') {
+      pushDiag(
+        'TL202',
+        `userData.xr.lightMapRole on node '${nodeName}' must be 'sky-ambient', 'electric', or 'combined'.`,
+        "Use 'sky-ambient' for baked sky visibility, 'electric' for baked lamp bounce, or 'combined' (default).",
+      );
     }
   }
 

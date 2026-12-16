@@ -2493,6 +2493,19 @@ public final class XRLiveRuntimeSession {
     return materialSlots[materialIndex].activeLightMap(forMood: mood)
   }
 
+  /// Resolves the active `MOZ_lightmap` binding modulated by `daylight`
+  /// (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+  public func effectiveLightMap(
+    forMaterial materialIndex: Int,
+    mood: String? = nil,
+    daylight: DaylightState?,
+    lampsMode: DaylightLampsMode = .auto
+  ) -> XRLightMapBinding? {
+    guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
+    return materialSlots[materialIndex].effectiveLightMap(
+      forMood: mood, daylight: daylight, lampsMode: lampsMode)
+  }
+
   /// Materializes all pending `deferredProceduralRecipes` using `synthesizer` (e.g. backed by
   /// `ThreeLiveKernels.generateMaterialPreset`), deduplicating synthesis by canonical `memoKey` up
   /// to `XRDeferredProceduralRecipe.maxDeferredRecipes`, restoring pre-fallback PBR factors, and

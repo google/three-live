@@ -90,6 +90,7 @@ public struct XRSolarOptions: Equatable, Sendable {
   public var timeOfDay: Double?
   public var tzOffsetHours: Double?
   public var northYawDeg: Double?
+  public var timeOfDayEvent: String?
 
   public init(
     latitude: Double,
@@ -97,7 +98,8 @@ public struct XRSolarOptions: Equatable, Sendable {
     date: String? = nil,
     timeOfDay: Double? = nil,
     tzOffsetHours: Double? = nil,
-    northYawDeg: Double? = nil
+    northYawDeg: Double? = nil,
+    timeOfDayEvent: String? = nil
   ) {
     self.latitude = latitude
     self.longitude = longitude
@@ -105,6 +107,137 @@ public struct XRSolarOptions: Equatable, Sendable {
     self.timeOfDay = timeOfDay
     self.tzOffsetHours = tzOffsetHours
     self.northYawDeg = northYawDeg
+    self.timeOfDayEvent = timeOfDayEvent
+  }
+}
+
+/// Polar day/night classification for a latitude and date (against `-0.833°` horizon).
+public enum XRPolarState: String, Equatable, Sendable {
+  case normal = "normal"
+  case polarDay = "polar-day"
+  case polarNight = "polar-night"
+}
+
+/// Analytically solved daily solar event times in `[0, 24)` (`nil` when uncrossed).
+/// Mirrors `SolarEvents` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.kt`.
+public struct XRSolarEvents: Equatable, Sendable {
+  public let polarState: XRPolarState
+  public let dayLengthHours: Double
+  public let minElevationDeg: Double
+  public let maxElevationDeg: Double
+  public let solarNoonHours: Double
+  public let solarMidnightHours: Double
+  public let declinationDeg: Double
+  public let eqTimeMinutes: Double
+  public let dayOfYear: Int
+  public let northYawDeg: Double
+  public let dawn: Double?
+  public let blueHourMorning: Double?
+  public let sunrise: Double?
+  public let goldenHourMorning: Double?
+  public let morning: Double?
+  public let midday: Double
+  public let afternoon: Double?
+  public let goldenHour: Double?
+  public let sunset: Double?
+  public let blueHour: Double?
+  public let dusk: Double?
+  public let night: Double?
+
+  public init(
+    polarState: XRPolarState,
+    dayLengthHours: Double,
+    minElevationDeg: Double,
+    maxElevationDeg: Double,
+    solarNoonHours: Double,
+    solarMidnightHours: Double,
+    declinationDeg: Double,
+    eqTimeMinutes: Double,
+    dayOfYear: Int,
+    northYawDeg: Double,
+    dawn: Double?,
+    blueHourMorning: Double?,
+    sunrise: Double?,
+    goldenHourMorning: Double?,
+    morning: Double?,
+    midday: Double,
+    afternoon: Double?,
+    goldenHour: Double?,
+    sunset: Double?,
+    blueHour: Double?,
+    dusk: Double?,
+    night: Double?
+  ) {
+    self.polarState = polarState
+    self.dayLengthHours = dayLengthHours
+    self.minElevationDeg = minElevationDeg
+    self.maxElevationDeg = maxElevationDeg
+    self.solarNoonHours = solarNoonHours
+    self.solarMidnightHours = solarMidnightHours
+    self.declinationDeg = declinationDeg
+    self.eqTimeMinutes = eqTimeMinutes
+    self.dayOfYear = dayOfYear
+    self.northYawDeg = northYawDeg
+    self.dawn = dawn
+    self.blueHourMorning = blueHourMorning
+    self.sunrise = sunrise
+    self.goldenHourMorning = goldenHourMorning
+    self.morning = morning
+    self.midday = midday
+    self.afternoon = afternoon
+    self.goldenHour = goldenHour
+    self.sunset = sunset
+    self.blueHour = blueHour
+    self.dusk = dusk
+    self.night = night
+  }
+}
+
+/// Continuous C1 elevation-driven physical solar lighting (all colors in linear RGB).
+/// Mirrors `SolarElevationLighting` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.kt`.
+public struct XRSolarElevationLighting: Equatable, Sendable {
+  public let elevationDeg: Double
+  public let skyZenith: SIMD3<Double>
+  public let skyHorizon: SIMD3<Double>
+  public let groundColor: SIMD3<Double>
+  public let fogHorizonColor: SIMD3<Double>
+  public let sunColorTempK: Double
+  public let sunColor: SIMD3<Double>
+  public let sunIntensity: Double
+  public let sunsetGlow: Double
+  public let ambientIntensity: Double
+  public let hemisphereIntensity: Double
+  public let skyAmbientFactor: Double
+  public let autoLampFactor: Double
+
+  public init(
+    elevationDeg: Double,
+    skyZenith: SIMD3<Double>,
+    skyHorizon: SIMD3<Double>,
+    groundColor: SIMD3<Double>,
+    fogHorizonColor: SIMD3<Double>,
+    sunColorTempK: Double,
+    sunColor: SIMD3<Double>,
+    sunIntensity: Double,
+    sunsetGlow: Double,
+    ambientIntensity: Double,
+    hemisphereIntensity: Double,
+    skyAmbientFactor: Double,
+    autoLampFactor: Double
+  ) {
+    self.elevationDeg = elevationDeg
+    self.skyZenith = skyZenith
+    self.skyHorizon = skyHorizon
+    self.groundColor = groundColor
+    self.fogHorizonColor = fogHorizonColor
+    self.sunColorTempK = sunColorTempK
+    self.sunColor = sunColor
+    self.sunIntensity = sunIntensity
+    self.sunsetGlow = sunsetGlow
+    self.ambientIntensity = ambientIntensity
+    self.hemisphereIntensity = hemisphereIntensity
+    self.skyAmbientFactor = skyAmbientFactor
+    self.autoLampFactor = autoLampFactor
   }
 }
 
@@ -282,6 +415,10 @@ public struct MoodPreset: Equatable, Sendable {
   /// When `true` and `fog == nil`, explicitly suppresses fog for this mood (`fog: null`).
   public var hasFogOverride: Bool
   public var fog: XRFogOverride?
+  /// Optional symbolic solar event name (e.g. `"sunset"`) dynamically re-solved against `XRSolarOptions`.
+  public var timeOfDayEvent: String?
+  /// Optional per-mood `MOZ_lightmap` intensity scale (`0..10`, default `1`).
+  public var lightMapIntensityScale: Float?
 
   public init(
     name: String? = nil,
@@ -308,7 +445,9 @@ public struct MoodPreset: Equatable, Sendable {
     bloom: XRMoodBloomOverride? = nil,
     sky: XRSkyOverride? = nil,
     hasFogOverride: Bool = false,
-    fog: XRFogOverride? = nil
+    fog: XRFogOverride? = nil,
+    timeOfDayEvent: String? = nil,
+    lightMapIntensityScale: Float? = nil
   ) {
     self.name = name
     self.timeOfDay = timeOfDay
@@ -335,6 +474,8 @@ public struct MoodPreset: Equatable, Sendable {
     self.sky = sky
     self.hasFogOverride = hasFogOverride || fog != nil
     self.fog = fog
+    self.timeOfDayEvent = timeOfDayEvent
+    self.lightMapIntensityScale = lightMapIntensityScale
   }
 }
 
@@ -358,6 +499,73 @@ public struct DaylightState: Equatable, Sendable {
   public let emissiveScale: Float
   public let glassEnvAttenuation: Float
   public let exposure: Float?
+  public let solarElevationDeg: Double
+  public let solarAzimuthDeg: Double
+  public let sunDirection: SIMD3<Float>
+  public let sunColorTempK: Double
+  public let sunsetGlow: Float
+  public let fogHorizonColor: SIMD3<Float>
+  public let autoLampFactor: Float
+  public let skyAmbientFactor: Float
+  public let lightMapIntensityScale: Float
+
+  public init(
+    hour: Double,
+    sunAzimuthDeg: Double,
+    elevationDeg: Double,
+    lightDirection: SIMD3<Float>,
+    isNight: Bool,
+    sunColor: SIMD3<Float>,
+    sunIntensity: Float,
+    skyZenithColor: SIMD3<Float>,
+    skyHorizonColor: SIMD3<Float>,
+    groundColor: SIMD3<Float>,
+    ambientIntensity: Float,
+    hemisphereIntensity: Float,
+    bounceOff: Bool,
+    lightDecay: Float?,
+    lampIntensityScale: Float,
+    emissiveScale: Float,
+    glassEnvAttenuation: Float,
+    exposure: Float?,
+    solarElevationDeg: Double? = nil,
+    solarAzimuthDeg: Double? = nil,
+    sunDirection: SIMD3<Float>? = nil,
+    sunColorTempK: Double = 5750.0,
+    sunsetGlow: Float = 0.0,
+    fogHorizonColor: SIMD3<Float>? = nil,
+    autoLampFactor: Float = 0.0,
+    skyAmbientFactor: Float = 1.0,
+    lightMapIntensityScale: Float = 1.0
+  ) {
+    self.hour = hour
+    self.sunAzimuthDeg = sunAzimuthDeg
+    self.elevationDeg = elevationDeg
+    self.lightDirection = lightDirection
+    self.isNight = isNight
+    self.sunColor = sunColor
+    self.sunIntensity = sunIntensity
+    self.skyZenithColor = skyZenithColor
+    self.skyHorizonColor = skyHorizonColor
+    self.groundColor = groundColor
+    self.ambientIntensity = ambientIntensity
+    self.hemisphereIntensity = hemisphereIntensity
+    self.bounceOff = bounceOff
+    self.lightDecay = lightDecay
+    self.lampIntensityScale = lampIntensityScale
+    self.emissiveScale = emissiveScale
+    self.glassEnvAttenuation = glassEnvAttenuation
+    self.exposure = exposure
+    self.solarElevationDeg = solarElevationDeg ?? elevationDeg
+    self.solarAzimuthDeg = solarAzimuthDeg ?? sunAzimuthDeg
+    self.sunDirection = sunDirection ?? lightDirection
+    self.sunColorTempK = sunColorTempK
+    self.sunsetGlow = sunsetGlow
+    self.fogHorizonColor = fogHorizonColor ?? skyHorizonColor
+    self.autoLampFactor = autoLampFactor
+    self.skyAmbientFactor = skyAmbientFactor
+    self.lightMapIntensityScale = lightMapIntensityScale
+  }
 }
 
 /// Cross-platform physical time-of-day solar model and daylight-dependent lamp
@@ -365,6 +573,8 @@ public struct DaylightState: Equatable, Sendable {
 /// `DaylightController.kt`.
 public final class DaylightController {
   public private(set) var timeOfDay: Double?
+  /// Active symbolic solar event name (e.g. `"sunset"`), re-solved automatically when `solarOptions` changes.
+  public private(set) var activeTimeOfDayEvent: String?
   public private(set) var sunAzimuthDeg: Double = 145.0
   public private(set) var daylightLamps: DaylightLampsMode = .auto
   public private(set) var sceneMoods: [String: MoodPreset] = [:]
@@ -378,44 +588,71 @@ public final class DaylightController {
   /// `solarOptions.timeOfDay`.
   public var isActive: Bool {
     timeOfDay != nil || skyOptions != nil || solarOptions?.timeOfDay != nil
+      || solarOptions?.timeOfDayEvent != nil
   }
 
   public static let presets: [String: Double] = [
     "dawn": 6.0,
+    "blue-hour-morning": 5.75,
+    "sunrise": 6.0,
+    "golden-hour-morning": 6.5,
     "morning": 9.0,
     "day": 12.0,
     "noon": 12.0,
+    "midday": 12.0,
+    "afternoon": 16.5,
     "golden-hour": 17.5,
     "golden_hour": 17.5,
     "goldenhour": 17.5,
+    "golden-hour-evening": 17.5,
+    "sunset": 18.0,
+    "blue-hour": 18.2,
+    "blue_hour": 18.2,
+    "bluehour": 18.2,
+    "blue-hour-evening": 18.2,
     "dusk": 18.25,
+    "twilight": 18.25,
     "night": 22.5,
+    "midnight": 0.0,
   ]
 
   public init() {}
 
   public func setTimeOfDay(_ value: String?) {
-    timeOfDay = Self.parseTimeOfDay(value)
+    let evKey = Self.isSolarEventName(value)
+    timeOfDay = Self.parseTimeOfDay(value, solar: solarOptions)
     if timeOfDay == nil {
+      activeTimeOfDayEvent = nil
       activeMood = nil
       activeMoodRaw = nil
-    } else if var m = activeMood {
-      m.timeOfDay = nil
-      activeMood = m
+    } else {
+      activeTimeOfDayEvent = evKey
+      if var m = activeMood {
+        m.timeOfDay = nil
+        m.timeOfDayEvent = nil
+        activeMood = m
+      }
     }
   }
 
+  /// Sets a symbolic solar event shortcut (e.g. `"sunset"`, `"golden-hour"`, `"blue-hour"`),
+  /// dynamically re-solved whenever `setSolarOptions(_:)` updates latitude or date.
+  public func setTimeOfDayEvent(_ event: String?) {
+    setTimeOfDay(event)
+  }
+
   public func setTimeOfDay(hour: Double?) {
+    activeTimeOfDayEvent = nil
     guard let h = hour, h.isFinite else {
       timeOfDay = nil
       activeMood = nil
       activeMoodRaw = nil
       return
     }
-    timeOfDay = ((h.truncatingRemainder(dividingBy: 24.0)) + 24.0)
-      .truncatingRemainder(dividingBy: 24.0)
+    timeOfDay = Self.wrap24(h)
     if var m = activeMood {
       m.timeOfDay = nil
+      m.timeOfDayEvent = nil
       activeMood = m
     }
   }
@@ -462,22 +699,29 @@ public final class DaylightController {
     activeMoodRaw = value
     guard let raw = value else {
       activeMood = nil
+      activeTimeOfDayEvent = nil
       timeOfDay = nil
       return
     }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if trimmed.isEmpty || trimmed == "off" || trimmed == "none" || trimmed == "false" {
       activeMood = nil
+      activeTimeOfDayEvent = nil
       timeOfDay = nil
       return
     }
     guard let preset = Self.parseMoodPreset(raw, catalog: sceneMoods) else {
       activeMood = nil
+      activeTimeOfDayEvent = nil
       timeOfDay = nil
       return
     }
     activeMood = preset
-    if let h = preset.timeOfDay {
+    activeTimeOfDayEvent = preset.timeOfDayEvent
+    let resolvedHour =
+      preset.timeOfDayEvent.flatMap { Self.resolveSolarEventTime($0, solar: solarOptions) }
+      ?? preset.timeOfDay
+    if let h = resolvedHour {
       timeOfDay = h
     } else if timeOfDay == nil {
       timeOfDay = 12.0
@@ -488,11 +732,16 @@ public final class DaylightController {
     activeMoodRaw = nil
     guard let preset = preset else {
       activeMood = nil
+      activeTimeOfDayEvent = nil
       timeOfDay = nil
       return
     }
     activeMood = preset
-    if let h = preset.timeOfDay {
+    activeTimeOfDayEvent = preset.timeOfDayEvent
+    let resolvedHour =
+      preset.timeOfDayEvent.flatMap { Self.resolveSolarEventTime($0, solar: solarOptions) }
+      ?? preset.timeOfDay
+    if let h = resolvedHour {
       timeOfDay = h
     } else if timeOfDay == nil {
       timeOfDay = 12.0
@@ -500,7 +749,10 @@ public final class DaylightController {
   }
 
   public var availableMoods: [String] {
-    var out = ["dawn", "morning", "day", "noon", "golden-hour", "dusk", "night"]
+    var out = [
+      "dawn", "sunrise", "morning", "day", "noon", "midday", "afternoon",
+      "golden-hour", "sunset", "blue-hour", "dusk", "night", "midnight",
+    ]
     for k in sceneMoods.keys.sorted() where !out.contains(k) {
       out.append(k)
     }
@@ -533,6 +785,11 @@ public final class DaylightController {
 
   public func setSolarOptions(_ opts: XRSolarOptions?) {
     solarOptions = opts
+    if let ev = activeTimeOfDayEvent ?? activeMood?.timeOfDayEvent,
+      let resolved = Self.resolveSolarEventTime(ev, solar: opts)
+    {
+      timeOfDay = resolved
+    }
   }
 
   public func setFogOptions(_ opts: XRFogOptions?) {
@@ -544,13 +801,38 @@ public final class DaylightController {
   }
 
   /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` (and sky/solar) are off.
+  /// Supports live scrubbing and automatically re-solves any active symbolic solar event.
   public func evaluate() -> DaylightState? {
+    let eventHour = (activeTimeOfDayEvent ?? activeMood?.timeOfDayEvent)
+      .flatMap { Self.resolveSolarEventTime($0, solar: solarOptions) }
+    let sceneSolarHour = solarOptions?.timeOfDayEvent
+      .flatMap { Self.resolveSolarEventTime($0, solar: solarOptions) }
+      ?? solarOptions?.timeOfDay
     let resolvedHour: Double? =
-      timeOfDay ?? (skyOptions != nil || solarOptions?.timeOfDay != nil
-        ? (solarOptions?.timeOfDay ?? 12.0) : nil)
+      eventHour ?? timeOfDay ?? ((skyOptions != nil || sceneSolarHour != nil)
+        ? (sceneSolarHour ?? 12.0) : nil)
     guard let h = resolvedHour else { return nil }
     return Self.evaluateDaylightState(
       hour: h, sunAzimuthDeg: sunAzimuthDeg, preset: activeMood, solar: solarOptions)
+  }
+
+  /// Computes effective decoupled `MOZ_lightmap` intensity for the active daylight state
+  /// (returns clamped unscaled `baseIntensity` when daylight is inactive).
+  public func effectiveLightmapIntensity(
+    baseIntensity: Double,
+    role: XRLightMapRole
+  ) -> Double {
+    let base = baseIntensity.isFinite && baseIntensity > 0.0 ? baseIntensity : 0.0
+    guard let state = evaluate() else { return base }
+    let mode = activeMood?.daylightLamps ?? daylightLamps
+    return Self.computeEffectiveLightmapIntensity(
+      baseIntensity: base,
+      role: role,
+      skyAmbientFactor: Double(state.skyAmbientFactor),
+      autoLampFactor: Double(state.autoLampFactor),
+      daylightLampsMode: mode,
+      moodScale: Double(state.lightMapIntensityScale)
+    )
   }
 
   /// Returns the effective procedural sky options with active `mood.sky` layered on top of
@@ -647,14 +929,301 @@ public final class DaylightController {
     return out
   }
 
-  public static func parseTimeOfDay(_ raw: String?) -> Double? {
+  private static func wrap24(_ x: Double) -> Double {
+    ((x.truncatingRemainder(dividingBy: 24.0)) + 24.0).truncatingRemainder(dividingBy: 24.0)
+  }
+
+  /// Returns the canonical solar event key if `raw` matches a supported solar event name.
+  public static func isSolarEventName(_ raw: String?) -> String? {
+    guard let raw = raw else { return nil }
+    var key = normalizeMoodKey(raw)
+    if key == "goldenhour" { key = "golden-hour" }
+    else if key == "bluehour" { key = "blue-hour" }
+    else if key == "goldenhour-morning" { key = "golden-hour-morning" }
+    else if key == "goldenhour-evening" { key = "golden-hour-evening" }
+    else if key == "bluehour-morning" { key = "blue-hour-morning" }
+    else if key == "bluehour-evening" { key = "blue-hour-evening" }
+    return presets[key] != nil ? key : nil
+  }
+
+  /// Continuous C1 Tanner/Planckian correlated color temperature (`1000..40000 K`)
+  /// to linear sRGB `SIMD3<Double>` in `[0, 1]`. Mirrors `daylight.ts::kelvinToLinearRgb`.
+  public static func kelvinToLinearRgb(_ kelvin: Double) -> SIMD3<Double> {
+    let k = kelvin.isFinite ? max(1000.0, min(40000.0, kelvin)) : 5750.0
+    let t = k / 100.0
+    let rLo = 1.0
+    let gLo = clamp01((99.4708025861 * log(t) - 161.1195681661) / 255.0)
+    let bLo =
+      t <= 19.0
+      ? 0.0
+      : clamp01((138.5177312231 * log(t - 10.0) - 305.0447927307) / 255.0)
+        * smoothstep(19.0, 20.5, t)
+    func lin(_ c: Double) -> Double {
+      let x = clamp01(c)
+      return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+    }
+    if t <= 64.0 {
+      return SIMD3<Double>(lin(rLo), lin(gLo), lin(bLo))
+    }
+    let rHi = clamp01((329.698727446 * pow(t - 60.0, -0.1332047592)) / 255.0)
+    let gHi = clamp01((288.1221695283 * pow(t - 60.0, -0.0755148492)) / 255.0)
+    let bHi = 1.0
+    let w = smoothstep(64.0, 68.0, t)
+    return SIMD3<Double>(
+      lin(rLo + (rHi - rLo) * w),
+      lin(gLo + (gHi - gLo) * w),
+      lin(bLo + (bHi - bLo) * w)
+    )
+  }
+
+  // Physical solar-elevation knots (strictly ascending deg):
+  // [elev, zR,zG,zB, hR,hG,hB, gR,gG,gB, sunCCT_K, sunIntensity, ambientIntensity]
+  private static let solarElevationKnots: [[Double]] = [
+    [-18.0, 0.02, 0.03, 0.08, 0.04, 0.06, 0.12, 0.03, 0.03, 0.05, 1850.0, 0.00, 0.10],
+    [-12.0, 0.04, 0.07, 0.17, 0.09, 0.12, 0.24, 0.05, 0.05, 0.08, 1850.0, 0.00, 0.14],
+    [-6.0, 0.09, 0.16, 0.36, 0.34, 0.28, 0.42, 0.08, 0.08, 0.11, 1850.0, 0.00, 0.24],
+    [-2.0, 0.16, 0.25, 0.48, 0.78, 0.42, 0.28, 0.12, 0.11, 0.12, 1850.0, 0.00, 0.36],
+    [0.0, 0.20, 0.32, 0.56, 0.92, 0.49, 0.28, 0.15, 0.13, 0.13, 1850.0, 0.18, 0.45],
+    [3.0, 0.24, 0.41, 0.69, 0.94, 0.60, 0.36, 0.20, 0.18, 0.16, 2800.0, 0.78, 0.58],
+    [6.0, 0.27, 0.48, 0.78, 0.91, 0.70, 0.49, 0.24, 0.22, 0.20, 3600.0, 1.38, 0.70],
+    [15.0, 0.31, 0.56, 0.89, 0.81, 0.83, 0.88, 0.30, 0.28, 0.26, 4800.0, 2.25, 0.90],
+    [35.0, 0.32, 0.58, 0.92, 0.76, 0.86, 0.96, 0.32, 0.30, 0.28, 5650.0, 2.72, 0.99],
+    [65.0, 0.30, 0.57, 0.94, 0.74, 0.86, 0.97, 0.33, 0.31, 0.29, 6050.0, 2.80, 1.00],
+    [90.0, 0.28, 0.56, 0.95, 0.73, 0.86, 0.98, 0.33, 0.31, 0.29, 6200.0, 2.82, 1.00],
+  ]
+
+  /// Evaluates pure, deterministic, C1-continuous physical solar & sky lighting solely from
+  /// solar elevation (`elevationDeg` clamped to `[-90, 90]`).
+  /// Mirrors `daylight.ts::evaluateSolarElevationLighting` 1:1.
+  public static func evaluateSolarElevationLighting(
+    _ elevationDeg: Double
+  ) -> XRSolarElevationLighting {
+    let e = elevationDeg.isFinite ? max(-90.0, min(90.0, elevationDeg)) : 45.0
+    let knots = solarElevationKnots
+    let last = knots.count - 1
+    var i = 0
+    if e >= knots[last][0] {
+      i = last - 1
+    } else if e > knots[0][0] {
+      while i < last - 1 && e > knots[i + 1][0] {
+        i += 1
+      }
+    }
+    let a = knots[i]
+    let b = knots[i + 1]
+    let u = smoothstep(a[0], b[0], e)
+    func mixK(_ k: Int) -> Double { a[k] + (b[k] - a[k]) * u }
+    let skyZenith = SIMD3<Double>(mixK(1), mixK(2), mixK(3))
+    let skyHorizon = SIMD3<Double>(mixK(4), mixK(5), mixK(6))
+    let groundColor = SIMD3<Double>(mixK(7), mixK(8), mixK(9))
+    let sunColorTempK = mixK(10)
+    let sunColor = kelvinToLinearRgb(sunColorTempK)
+    let sunIntensity: Double =
+      e <= -1.5 ? 0.0 : (e < 0.0 ? 0.18 * smoothstep(-1.5, 0.0, e) : mixK(11))
+    let sunsetGlow = smoothstep(-14.0, -1.0, e) * (1.0 - smoothstep(4.0, 22.0, e))
+    let ambientIntensity = mixK(12)
+    let hemisphereIntensity = 0.9 * ambientIntensity
+    let skyAmbientFactor = 0.06 + 0.94 * smoothstep(-12.0, 20.0, e)
+    let autoLampFactor = smoothstep(10.0, -4.0, e)
+    return XRSolarElevationLighting(
+      elevationDeg: e,
+      skyZenith: skyZenith,
+      skyHorizon: skyHorizon,
+      groundColor: groundColor,
+      fogHorizonColor: skyHorizon,
+      sunColorTempK: sunColorTempK,
+      sunColor: sunColor,
+      sunIntensity: sunIntensity,
+      sunsetGlow: sunsetGlow,
+      ambientIntensity: ambientIntensity,
+      hemisphereIntensity: hemisphereIntensity,
+      skyAmbientFactor: skyAmbientFactor,
+      autoLampFactor: autoLampFactor
+    )
+  }
+
+  private static func spencerDeclEq(doy: Int, hour: Double) -> (eq: Double, decl: Double) {
+    let g = (2.0 * .pi / 365.0) * (Double(doy - 1) + (hour - 12.0) / 24.0)
+    let eq =
+      229.18
+      * (0.000075 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2.0 * g)
+        - 0.040849 * sin(2.0 * g))
+    let decl =
+      0.006918 - 0.399912 * cos(g) + 0.070257 * sin(g) - 0.006758 * cos(2.0 * g)
+      + 0.000907 * sin(2.0 * g) - 0.002697 * cos(3.0 * g) + 0.00148 * sin(3.0 * g)
+    return (eq: eq, decl: decl)
+  }
+
+  /// Analytically solves daily solar event clock hours in `[0, 24)` matching
+  /// `computeSolarPosition` (Spencer/NOAA ephemeris) with 1-step refinement and
+  /// polar-day/polar-night classification. Mirrors `daylight.ts::solveSolarEvents`.
+  public static func solveSolarEvents(
+    latitudeDeg: Double,
+    date: String? = nil,
+    northYawDeg: Double = 0.0,
+    longitudeDeg: Double = 0.0,
+    tzOffsetHours: Double? = nil
+  ) -> XRSolarEvents {
+    let rad = Double.pi / 180.0
+    let lat = latitudeDeg.isFinite ? max(-90.0, min(90.0, latitudeDeg)) : 0.0
+    let lon = longitudeDeg.isFinite ? max(-180.0, min(180.0, longitudeDeg)) : 0.0
+    let tz: Double
+    if let rawTz = tzOffsetHours, rawTz.isFinite {
+      tz = max(-14.0, min(14.0, rawTz))
+    } else {
+      tz = lon / 15.0
+    }
+    let ny = parseSunAzimuth(northYawDeg, fallback: 0.0)
+    let doy = dayOfYear(date)
+    let sinLat = sin(lat * rad)
+    let cosLat = cos(lat * rad)
+
+    let s0 = spencerDeclEq(doy: doy, hour: 12.0)
+    let noon0 = wrap24((720.0 - 4.0 * lon - s0.eq + 60.0 * tz) / 60.0)
+    let sn = spencerDeclEq(doy: doy, hour: noon0)
+    let solarNoonHours = wrap24((720.0 - 4.0 * lon - sn.eq + 60.0 * tz) / 60.0)
+    let solarMidnightHours = wrap24(solarNoonHours + 12.0)
+    let sinD = sin(sn.decl)
+    let cosD = cos(sn.decl)
+    let maxElevationDeg = asin(max(-1.0, min(1.0, sinLat * sinD + cosLat * cosD))) / rad
+    let minElevationDeg = asin(max(-1.0, min(1.0, sinLat * sinD - cosLat * cosD))) / rad
+
+    let sinRise = sin(-0.833 * rad)
+    let denom = cosLat * cosD
+    let cosRise =
+      abs(denom) < 1e-12
+      ? (sinLat * sinD >= sinRise ? -2.0 : 2.0)
+      : (sinRise - sinLat * sinD) / denom
+    let polarState: XRPolarState =
+      cosRise <= -1.0 ? .polarDay : (cosRise >= 1.0 ? .polarNight : .normal)
+    let dayLengthHours: Double
+    switch polarState {
+    case .polarDay: dayLengthHours = 24.0
+    case .polarNight: dayLengthHours = 0.0
+    case .normal: dayLengthHours = (2.0 * acos(cosRise) / rad) / 15.0
+    }
+
+    func solveCrossing(_ targetDeg: Double, rising: Bool) -> Double? {
+      let sinT = sin(targetDeg * rad)
+      func at(eq: Double, decl: Double) -> Double? {
+        let d = cosLat * cos(decl)
+        if abs(d) < 1e-12 { return nil }
+        let cosHa = (sinT - sinLat * sin(decl)) / d
+        if cosHa > 1.0 || cosHa < -1.0 { return nil }
+        let haDeg = (acos(cosHa) / rad) * (rising ? -1.0 : 1.0)
+        return wrap24((720.0 + 4.0 * haDeg - 4.0 * lon - eq + 60.0 * tz) / 60.0)
+      }
+      guard let h1 = at(eq: sn.eq, decl: sn.decl) else { return nil }
+      let s2 = spencerDeclEq(doy: doy, hour: h1)
+      return at(eq: s2.eq, decl: s2.decl) ?? h1
+    }
+
+    return XRSolarEvents(
+      polarState: polarState,
+      dayLengthHours: dayLengthHours,
+      minElevationDeg: minElevationDeg,
+      maxElevationDeg: maxElevationDeg,
+      solarNoonHours: solarNoonHours,
+      solarMidnightHours: solarMidnightHours,
+      declinationDeg: sn.decl / rad,
+      eqTimeMinutes: sn.eq,
+      dayOfYear: doy,
+      northYawDeg: ny,
+      dawn: solveCrossing(-6.0, rising: true),
+      blueHourMorning: solveCrossing(-4.5, rising: true),
+      sunrise: solveCrossing(-0.833, rising: true),
+      goldenHourMorning: solveCrossing(6.0, rising: true),
+      morning: solveCrossing(15.0, rising: true),
+      midday: solarNoonHours,
+      afternoon: solveCrossing(25.0, rising: false),
+      goldenHour: solveCrossing(6.0, rising: false),
+      sunset: solveCrossing(-0.833, rising: false),
+      blueHour: solveCrossing(-4.5, rising: false),
+      dusk: solveCrossing(-6.0, rising: false),
+      night: solveCrossing(-18.0, rising: false)
+    )
+  }
+
+  /// Resolves a symbolic solar event name into a clock hour in `[0, 24)`.
+  /// Dynamically solves against `solar` when provided, clamping uncrossed polar/white-night
+  /// targets to `solarMidnightHours` or `solarNoonHours` (never returns `NaN`).
+  public static func resolveSolarEventTime(
+    _ name: String,
+    solar: XRSolarOptions? = nil
+  ) -> Double? {
+    guard let key = isSolarEventName(name) else { return nil }
+    guard let sol = solar, sol.latitude.isFinite else { return presets[key] }
+    let ev = solveSolarEvents(
+      latitudeDeg: sol.latitude,
+      date: sol.date,
+      northYawDeg: sol.northYawDeg ?? 0.0,
+      longitudeDeg: sol.longitude ?? 0.0,
+      tzOffsetHours: sol.tzOffsetHours
+    )
+    func pick(_ val: Double?, _ targetDeg: Double) -> Double {
+      if let v = val { return v }
+      return ev.minElevationDeg >= targetDeg ? ev.solarMidnightHours : ev.solarNoonHours
+    }
+    switch key {
+    case "dawn": return pick(ev.dawn, -6.0)
+    case "blue-hour-morning": return pick(ev.blueHourMorning, -4.5)
+    case "sunrise": return pick(ev.sunrise, -0.833)
+    case "golden-hour-morning": return pick(ev.goldenHourMorning, 6.0)
+    case "morning": return pick(ev.morning, 15.0)
+    case "midday", "noon", "day": return ev.midday
+    case "afternoon": return pick(ev.afternoon, 25.0)
+    case "golden-hour", "golden-hour-evening": return pick(ev.goldenHour, 6.0)
+    case "sunset": return pick(ev.sunset, -0.833)
+    case "blue-hour", "blue-hour-evening": return pick(ev.blueHour, -4.5)
+    case "dusk", "twilight": return pick(ev.dusk, -6.0)
+    case "night": return pick(ev.night, -18.0)
+    case "midnight": return ev.solarMidnightHours
+    default: return presets[key]
+    }
+  }
+
+  /// Computes effective decoupled `MOZ_lightmap` intensity for continuous solar scrubbing.
+  /// Mirrors `daylight.ts::computeEffectiveLightmapIntensity`.
+  public static func computeEffectiveLightmapIntensity(
+    baseIntensity: Double,
+    role: XRLightMapRole,
+    skyAmbientFactor: Double,
+    autoLampFactor: Double,
+    daylightLampsMode: DaylightLampsMode = .auto,
+    moodScale: Double? = nil
+  ) -> Double {
+    let base = baseIntensity.isFinite && baseIntensity > 0.0 ? baseIntensity : 0.0
+    let ms: Double
+    if let s = moodScale, s.isFinite, s >= 0.0 {
+      ms = min(10.0, s)
+    } else {
+      ms = 1.0
+    }
+    switch role {
+    case .skyAmbient:
+      let sf = skyAmbientFactor.isFinite ? clamp01(skyAmbientFactor) : 1.0
+      return base * sf * ms
+    case .electric:
+      let af = autoLampFactor.isFinite ? clamp01(autoLampFactor) : 0.0
+      let ef: Double
+      switch daylightLampsMode {
+      case .off: ef = 0.0
+      case .on: ef = 1.0
+      case .auto, .allPunctual: ef = af
+      }
+      return base * ef * ms
+    case .combined:
+      return base * ms
+    }
+  }
+
+  public static func parseTimeOfDay(_ raw: String?, solar: XRSolarOptions? = nil) -> Double? {
     guard let raw = raw else { return nil }
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if s.isEmpty || s == "off" || s == "none" || s == "false" { return nil }
-    if let preset = presets[s] { return preset }
+    if let evHour = resolveSolarEventTime(s, solar: solar) { return wrap24(evHour) }
     guard let n = Double(s), n.isFinite else { return nil }
-    return ((n.truncatingRemainder(dividingBy: 24.0)) + 24.0)
-      .truncatingRemainder(dividingBy: 24.0)
+    return wrap24(n)
   }
 
   public static func parseSunAzimuth(_ raw: Double, fallback: Double = 145.0) -> Double {
@@ -1107,18 +1676,19 @@ public final class DaylightController {
       }
       return fallbackName.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
     }()
-    let timeOfDay: Double? = {
+    let (timeOfDay, timeOfDayEvent): (Double?, String?) = {
       if dict["timeOfDay"] != nil || dict["time_of_day"] != nil {
-        let raw = dict["timeOfDay"] ?? dict["time_of_day"]
-        if let s = raw as? String { return parseTimeOfDay(s) }
+        let raw = nonNull(dict, "timeOfDay", "time_of_day")
+        if let s = raw as? String { return (parseTimeOfDay(s), isSolarEventName(s)) }
         if let d = num("timeOfDay", "time_of_day") {
-          return ((d.truncatingRemainder(dividingBy: 24.0)) + 24.0)
-            .truncatingRemainder(dividingBy: 24.0)
+          return (wrap24(d), nil)
         }
-        return nil
+        return (nil, nil)
       }
-      if let n = name { return presets[normalizeMoodKey(n)] }
-      return nil
+      if let n = name, let evKey = isSolarEventName(normalizeMoodKey(n)) {
+        return (presets[evKey], evKey)
+      }
+      return (nil, nil)
     }()
     let bounceOff: Bool? = XRJSON.bool(nonNull(dict, "bounceOff", "bounce_off"))
     let lamps: DaylightLampsMode? = (nonNull(dict, "daylightLamps", "daylight_lamps") as? String)
@@ -1154,7 +1724,10 @@ public final class DaylightController {
       bloom: parsedBloom.value,
       sky: parsedSky,
       hasFogOverride: parsedFog.hasOverride,
-      fog: parsedFog.value)
+      fog: parsedFog.value,
+      timeOfDayEvent: timeOfDayEvent,
+      lightMapIntensityScale: nonNegFloat(
+        nonNull(dict, "lightMapIntensityScale", "light_map_intensity_scale"), max: 10.0))
   }
 
   public static func parseMoodCatalog(_ raw: [String: Any]) -> [String: MoodPreset] {
@@ -1191,7 +1764,7 @@ public final class DaylightController {
     let key = normalizeMoodKey(trimmed)
     if let hit = catalog?[key] { return hit }
     guard let hour = parseTimeOfDay(trimmed) else { return nil }
-    return MoodPreset(name: key, timeOfDay: hour)
+    return MoodPreset(name: key, timeOfDay: hour, timeOfDayEvent: isSolarEventName(trimmed))
   }
 
   public static func evaluateDaylightState(
@@ -1200,18 +1773,20 @@ public final class DaylightController {
     preset: MoodPreset? = nil,
     solar: XRSolarOptions? = nil
   ) -> DaylightState {
-    let effectiveHour = preset?.timeOfDay ?? rawHour
-    let hour =
-      effectiveHour.isFinite
-      ? ((effectiveHour.truncatingRemainder(dividingBy: 24.0)) + 24.0)
-        .truncatingRemainder(dividingBy: 24.0)
-      : 12.0
+    let validSolar: XRSolarOptions? = (solar != nil && solar!.latitude.isFinite) ? solar : nil
+    let effectiveHour: Double =
+      (validSolar != nil
+        ? preset?.timeOfDayEvent.flatMap { resolveSolarEventTime($0, solar: validSolar) }
+        : nil)
+      ?? preset?.timeOfDay
+      ?? rawHour
+    let hour = effectiveHour.isFinite ? wrap24(effectiveHour) : 12.0
     let sunAzimuthDeg: Double
     let elevationDeg: Double
     let sx: Double
     let sy: Double
     let sz: Double
-    if let sol = solar, sol.latitude.isFinite {
+    if let sol = validSolar {
       let pos = computeSolarPosition(sol, timeOfDay: hour)
       sunAzimuthDeg = pos.azimuthDeg
       elevationDeg = pos.elevationDeg
@@ -1229,6 +1804,9 @@ public final class DaylightController {
       sz = cosEl * cos(azRad)
     }
 
+    let sLen = sqrt(sx * sx + sy * sy + sz * sz)
+    let sInv = sLen > 0 ? 1.0 / sLen : 1.0
+    let sunDirection = SIMD3<Float>(Float(sx * sInv), Float(sy * sInv), Float(sz * sInv))
     let isNight = elevationDeg < -4.0
     let lightDirection: SIMD3<Float>
     if isNight {
@@ -1239,43 +1817,23 @@ public final class DaylightController {
       let inv = mLen > 0 ? 1.0 / mLen : 1.0
       lightDirection = SIMD3<Float>(Float(mx * inv), Float(my * inv), Float(mz * inv))
     } else {
-      let sLen = sqrt(sx * sx + sy * sy + sz * sz)
-      let inv = sLen > 0 ? 1.0 / sLen : 1.0
-      lightDirection = SIMD3<Float>(Float(sx * inv), Float(sy * inv), Float(sz * inv))
+      lightDirection = sunDirection
     }
 
-    let dayT = smoothstep(-6.0, 15.0, elevationDeg)
-    let horizonWarmth = 1.0 - smoothstep(0.0, 32.0, max(0.0, elevationDeg))
-    let twilightPeak =
-      smoothstep(-12.0, 0.0, elevationDeg) * (1.0 - smoothstep(4.0, 24.0, elevationDeg))
-
-    let noonSun = SIMD3<Float>(1.0, 0.98, 0.94)
-    let goldenSun = SIMD3<Float>(1.0, 0.62, 0.30)
+    let solarL = evaluateSolarElevationLighting(elevationDeg)
     let moonColor = SIMD3<Float>(0.55, 0.68, 0.92)
-    let daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth)
-    let baseSunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
-    let baseSunIntensity = Float(dayT > 0.0 ? 0.12 + 2.68 * pow(dayT, 0.85) : 0.12)
-
-    let nightZenith = SIMD3<Float>(0.04, 0.06, 0.14)
-    let twilightZenith = SIMD3<Float>(0.22, 0.30, 0.52)
-    let dayZenith = SIMD3<Float>(0.32, 0.58, 0.92)
-    let baseSkyZenith = lerpRgb(
-      lerpRgb(nightZenith, dayZenith, smoothstep(-8.0, 22.0, elevationDeg)),
-      twilightZenith,
-      twilightPeak * 0.6)
-
-    let nightHorizon = SIMD3<Float>(0.07, 0.09, 0.16)
-    let twilightHorizon = SIMD3<Float>(0.92, 0.52, 0.32)
-    let dayHorizon = SIMD3<Float>(0.76, 0.86, 0.96)
-    let baseSkyHorizon = lerpRgb(
-      lerpRgb(nightHorizon, dayHorizon, smoothstep(-8.0, 22.0, elevationDeg)),
-      twilightHorizon,
-      twilightPeak * 0.85)
-
-    let nightGround = SIMD3<Float>(0.05, 0.05, 0.07)
-    let dayGround = SIMD3<Float>(0.32, 0.30, 0.28)
-    let baseGround = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
-    let baseAmbient = Float(0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg))
+    let solarSunCol = SIMD3<Float>(
+      Float(solarL.sunColor.x), Float(solarL.sunColor.y), Float(solarL.sunColor.z))
+    let baseSunColor = lerpRgb(moonColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
+    let moonIntensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevationDeg))
+    let baseSunIntensity = Float(solarL.sunIntensity + moonIntensity)
+    let baseSkyZenith = SIMD3<Float>(
+      Float(solarL.skyZenith.x), Float(solarL.skyZenith.y), Float(solarL.skyZenith.z))
+    let baseSkyHorizon = SIMD3<Float>(
+      Float(solarL.skyHorizon.x), Float(solarL.skyHorizon.y), Float(solarL.skyHorizon.z))
+    let baseGround = SIMD3<Float>(
+      Float(solarL.groundColor.x), Float(solarL.groundColor.y), Float(solarL.groundColor.z))
+    let baseAmbient = Float(solarL.ambientIntensity)
 
     let bounceOff = preset?.bounceOff ?? false
     let sunColor = preset?.sunColor ?? baseSunColor
@@ -1291,6 +1849,7 @@ public final class DaylightController {
     let emissiveScale = preset?.emissiveScale ?? 1.0
     let glassEnvAttenuation = preset?.glassEnvAttenuation ?? 1.0
     let exposure = preset?.exposure
+    let lightMapIntensityScale = preset?.lightMapIntensityScale ?? 1.0
 
     return DaylightState(
       hour: hour,
@@ -1310,7 +1869,16 @@ public final class DaylightController {
       lampIntensityScale: lampIntensityScale,
       emissiveScale: emissiveScale,
       glassEnvAttenuation: glassEnvAttenuation,
-      exposure: exposure)
+      exposure: exposure,
+      solarElevationDeg: elevationDeg,
+      solarAzimuthDeg: sunAzimuthDeg,
+      sunDirection: sunDirection,
+      sunColorTempK: solarL.sunColorTempK,
+      sunsetGlow: Float(solarL.sunsetGlow),
+      fogHorizonColor: skyHorizonColor,
+      autoLampFactor: Float(solarL.autoLampFactor),
+      skyAmbientFactor: Float(solarL.skyAmbientFactor),
+      lightMapIntensityScale: lightMapIntensityScale)
   }
 
   public static func evaluateLampFactor(
@@ -1322,21 +1890,14 @@ public final class DaylightController {
     if mode == .on { return 1.0 }
     if mode == .off { return trait != nil ? 0.0 : 1.0 }
 
-    let duskThreshold: Double
-    let fadeWidth: Double
     if let t = trait {
-      duskThreshold = t.duskThreshold
-      fadeWidth = t.fadeWidth
-    } else if mode == .allPunctual {
-      duskThreshold = 10.0
-      fadeWidth = 12.0
-    } else {
-      return 1.0
+      let half = max(0.25, t.fadeWidth * 0.5)
+      return Float(smoothstep(t.duskThreshold + half, t.duskThreshold - half, elevationDeg))
     }
-
-    let half = max(0.25, fadeWidth * 0.5)
-    let u = clamp01((duskThreshold + half - elevationDeg) / (2.0 * half))
-    return Float(u * u * (3.0 - 2.0 * u))
+    if mode == .allPunctual {
+      return Float(smoothstep(10.0, -4.0, elevationDeg))
+    }
+    return 1.0
   }
 
   private static func skyHash3(_ ix: Int32, _ iy: Int32, _ iz: Int32) -> Double {
@@ -1385,19 +1946,41 @@ public final class DaylightController {
 
     let mode = sky?.mode ?? .gradient
     let clouds = sky?.clouds.flatMap { $0.isFinite ? max(0.0, min(1.0, Double($0))) : nil } ?? 0.0
+    let elev = state.elevationDeg
+    let glow = state.sunsetGlow.isFinite
+      ? clamp01(Double(state.sunsetGlow))
+      : smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
+    let dayW = smoothstep(-6.0, -1.0, elev)
+    let dirVis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev))
+    let sDir = state.sunDirection
+    let sHLen = sqrt(Double(sDir.x) * Double(sDir.x) + Double(sDir.z) * Double(sDir.z))
+    let hlx = sHLen > 1e-6 ? Double(sDir.x) / sHLen : 1.0
+    let hlz = sHLen > 1e-6 ? Double(sDir.z) / sHLen : 0.0
+    let nHLen = sqrt(nx * nx + nz * nz)
+    let cpx = nHLen > 1e-6 ? nx / nHLen : 1.0
+    let spz = nHLen > 1e-6 ? nz / nHLen : 0.0
+    let azAlign = nHLen > 1e-6 ? max(0.0, cpx * hlx + spz * hlz) : 0.0
+
     if sky == nil || (mode == .gradient && clouds <= 0.0) {
+      let ay = ny < 0.0 ? 0.0 : ny
+      var base =
+        ny < 0.0
+        ? state.skyHorizonColor
+        : lerpRgb(state.skyHorizonColor, state.skyZenithColor, pow(clamp01(ny), 0.55))
+      if glow > 1e-4 {
+        let gw = pow(1.0 - ay, 4.0) * glow * (0.15 + 0.85 * pow(azAlign, 1.5)) * 0.45
+        base = lerpRgb(base, SIMD3<Float>(0.98, 0.48, 0.24), gw)
+      }
       if ny < 0.0 {
         let g = smoothstep(0.0, 0.25, -ny)
-        return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+        return lerpRgb(base, state.groundColor, g)
       }
-      let zenithT = pow(clamp01(ny), 0.55)
-      let base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
       let ld = state.lightDirection
       let sunDot = nx * Double(ld.x) + ny * Double(ld.y) + nz * Double(ld.z)
       let clampedDot = max(0.0, sunDot)
-      let halo = pow(clampedDot, state.isNight ? 24.0 : 14.0) * (state.isNight ? 0.25 : 0.45)
-      let disc = smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5)
-      let boost = Float(halo + disc)
+      let halo = pow(clampedDot, 24.0 - 10.0 * dayW) * (0.25 + 0.20 * dayW)
+      let disc = smoothstep(0.9992, 0.99985, sunDot) * (1.2 + 3.3 * dayW)
+      let boost = Float((halo + disc) * dirVis)
       return base + state.sunColor * boost
     }
 
@@ -1413,16 +1996,9 @@ public final class DaylightController {
     let ldx = Double(ld.x) * lInv
     let ldy = Double(ld.y) * lInv
     let ldz = Double(ld.z) * lInv
-    let night = state.isNight
-    let warmH = 1.0 - ss(0.0, 32.0, max(0.0, state.elevationDeg))
-    let twi = mode == .twilight ? 1.0 : (mode == .atmospheric ? warmH * (night ? 0.15 : 0.7) : 0.0)
-    let hLen = max(1e-6, sqrt(ldx * ldx + ldz * ldz))
-    let hlx = ldx / hLen
-    let hlz = ldz / hLen
-    let nHLen = sqrt(nx * nx + nz * nz)
-    let cpx = nHLen > 1e-6 ? nx / nHLen : 1.0
-    let spz = nHLen > 1e-6 ? nz / nHLen : 0.0
-    let gg = night ? 0.78 : 0.72
+    let warmH = 1.0 - ss(0.0, 32.0, max(0.0, elev))
+    let twi = mode == .twilight ? 1.0 : (mode == .atmospheric ? glow * 0.78 : glow)
+    let gg = 0.78 - 0.06 * dayW
 
     let gnd = ny < 0.0
     let ay = gnd ? 0.0 : ny
@@ -1437,6 +2013,7 @@ public final class DaylightController {
     var b = gnd ? Double(hc.z) : mix(Double(hc.z), Double(zc.z), zt)
     let sd = nx * ldx + ny * ldy + nz * ldz
     let cd = max(0.0, sd)
+    let belt = pow(1.0 - ay, 4.0) * twi
     if mode != .gradient {
       let mid = mode == .twilight ? exp(-pow((ay - 0.24) / 0.16, 2.0)) * 0.45 : 0.0
       if mid > 0.0 {
@@ -1449,33 +2026,36 @@ public final class DaylightController {
         g = mix(g, Double(hc.y), haze)
         b = mix(b, Double(hc.z), haze)
       }
-      let belt = pow(1.0 - ay, 4.0) * twi
       if belt > 1e-4 {
-        let azAlign = max(0.0, cpx * hlx + spz * hlz)
         let bw = belt * (0.35 + 0.65 * pow(azAlign, 1.5)) * 0.65
         r = mix(r, mode == .twilight ? 0.98 : 0.96, bw)
         g = mix(g, mode == .twilight ? 0.44 : 0.58, bw)
         b = mix(b, mode == .twilight ? 0.24 : 0.32, bw)
       }
+    } else if belt > 1e-4 {
+      let bw = belt * (0.15 + 0.85 * pow(azAlign, 1.5)) * 0.45
+      r = mix(r, 0.98, bw)
+      g = mix(g, 0.48, bw)
+      b = mix(b, 0.24, bw)
     }
     if gnd {
       r = mix(r, Double(gc.x), gb)
       g = mix(g, Double(gc.y), gb)
       b = mix(b, Double(gc.z), gb)
     }
-    let boostFade = ss(-0.08, 0.04, ny)
+    let boostFade = ss(-0.08, 0.04, ny) * dirVis
     if boostFade > 0.0 {
       let boost: Double
       if mode == .gradient {
         boost =
-          pow(cd, night ? 24.0 : 14.0) * (night ? 0.25 : 0.45)
-          + ss(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5)
+          pow(cd, 24.0 - 10.0 * dayW) * (0.25 + 0.20 * dayW)
+          + ss(0.9992, 0.99985, sd) * (1.2 + 3.3 * dayW)
       } else {
         let dn = max(1e-6, 1.0 + gg * gg - 2.0 * gg * sd)
         boost =
-          ((1.0 - gg * gg) / (dn * sqrt(dn))) * (night ? 0.025 : 0.055 + 0.05 * warmH)
-          + pow(cd, night ? 48.0 : 32.0) * (night ? 0.18 : 0.38)
-          + ss(0.9985, 0.9996, sd) * (night ? 1.4 : 4.5)
+          ((1.0 - gg * gg) / (dn * sqrt(dn))) * (0.025 + (0.03 + 0.05 * warmH) * dayW)
+          + pow(cd, 48.0 - 16.0 * dayW) * (0.18 + 0.20 * dayW)
+          + ss(0.9985, 0.9996, sd) * (1.4 + 3.1 * dayW)
       }
       r += Double(sc.x) * boost * boostFade
       g += Double(sc.y) * boost * boostFade
@@ -1495,8 +2075,8 @@ public final class DaylightController {
         let lo = 0.74 - clouds * 0.48
         let mk = ss(lo, lo + 0.26, fv) * cf * min(1.0, clouds * 1.15)
         if mk > 1e-4 {
-          let sv = pow(cd, 6.0) * (night ? 0.12 : 0.42)
-          let lb = night ? 0.16 : 0.86
+          let sv = pow(cd, 6.0) * (0.12 + 0.30 * dayW)
+          let lb = 0.16 + 0.70 * dayW
           r = mix(r, lb * (0.45 * Double(hc.x) + 0.55 * Double(sc.x)) + Double(sc.x) * sv, mk)
           g = mix(g, lb * (0.45 * Double(hc.y) + 0.55 * Double(sc.y)) + Double(sc.y) * sv, mk)
           b = mix(b, lb * (0.45 * Double(hc.z) + 0.55 * Double(sc.z)) + Double(sc.z) * sv, mk)
@@ -2031,27 +2611,26 @@ public final class DaylightController {
       }
       return nil
     }()
-    let todRaw = dict["timeOfDay"] ?? dict["time_of_day"]
-    let tod: Double? = {
-      if let s = todRaw as? String { return parseTimeOfDay(s) }
-      if let n = XRJSON.number(todRaw), n.isFinite {
-        return ((n.truncatingRemainder(dividingBy: 24.0)) + 24.0)
-          .truncatingRemainder(dividingBy: 24.0)
-      }
-      return nil
-    }()
     let tz = XRJSON.number(dict["tzOffsetHours"] ?? dict["tz_offset_hours"] ?? dict["tzOffset"])
       .flatMap { $0.isFinite ? max(-14.0, min(14.0, $0)) : nil }
     let ny = XRJSON.number(dict["northYawDeg"] ?? dict["north_yaw_deg"] ?? dict["northYaw"])
       .flatMap { $0.isFinite ? parseSunAzimuth($0, fallback: 0.0) : nil }
-    return XRSolarOptions(
+    var baseSolar = XRSolarOptions(
       latitude: max(-90.0, min(90.0, lat)),
       longitude: lon,
       date: date,
-      timeOfDay: tod,
+      timeOfDay: nil,
       tzOffsetHours: tz,
       northYawDeg: ny
     )
+    let todRaw = nonNull(dict, "timeOfDay", "time_of_day")
+    if let s = todRaw as? String {
+      baseSolar.timeOfDayEvent = isSolarEventName(s)
+      baseSolar.timeOfDay = parseTimeOfDay(s, solar: baseSolar)
+    } else if let n = XRJSON.number(todRaw), n.isFinite {
+      baseSolar.timeOfDay = wrap24(n)
+    }
+    return baseSolar
   }
 
   /// Computes analytic distance fog blend factor in `[0, 1]`.

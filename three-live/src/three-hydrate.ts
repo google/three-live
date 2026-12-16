@@ -25,6 +25,7 @@ import {
   type LightMapMoodBinding,
   lightmapMoodEntries,
   materialHasTexCoord1,
+  parseLightMapRole,
   resolveLightmapIntensity,
   resolveLightmapTexCoord,
   setLightMapMoodRecord,
@@ -600,10 +601,14 @@ export function hydrateGLBDataToThree(
       }
     }
     const hasLmMoods = Object.keys(resolvedLmMoods).length > 0;
+    const lmRole = parseLightMapRole(
+      gm.extras?.xr?.lightMapRole ?? gm.extras?.xr?.light_map_role,
+    );
     if (lightMap || hasLmMoods) {
       setLightMapMoodRecord(mat, {
         base: {map: lightMap ?? null, intensity: lmIntensity, texCoord: lmTc},
         moods: resolvedLmMoods,
+        ...(lmRole !== 'combined' ? {role: lmRole} : {}),
       });
     }
     materials.push(mat);

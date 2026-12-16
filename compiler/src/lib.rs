@@ -97,19 +97,22 @@ mod boa_api {
     use std::cell::RefCell;
 
     pub use crate::daylight::{
-        apply_daylight_to_scene, compute_solar_position, day_of_year_from_iso,
-        evaluate_daylight_state, evaluate_daylight_state_with_mood,
+        apply_daylight_to_scene, compute_effective_lightmap_intensity, compute_solar_position,
+        day_of_year_from_iso, evaluate_daylight_state, evaluate_daylight_state_with_mood,
         evaluate_daylight_state_with_solar, evaluate_lamp_factor, evaluate_material_env_intensity,
-        fog_factor, neutralize_sky_rgb, normalize_lighting_role, parse_bloom_from_xr,
-        parse_fog_from_xr, parse_fog_spec, parse_light_mood_overrides,
-        parse_light_mood_overrides_from_xr, parse_light_role_from_xr, parse_lighting_from_xr,
+        evaluate_solar_elevation_lighting, fog_factor, is_solar_event_name, kelvin_to_linear_rgb,
+        neutralize_sky_rgb, normalize_lighting_role, parse_bloom_from_xr, parse_fog_from_xr,
+        parse_fog_spec, parse_light_mood_overrides, parse_light_mood_overrides_from_xr,
+        parse_light_role_from_xr, parse_lighting_from_xr, parse_lightmap_role,
         parse_mood_bloom_override, parse_mood_catalog, parse_mood_color, parse_mood_fog_override,
         parse_mood_light_override, parse_mood_preset, parse_mood_sky_override,
         parse_role_overrides, parse_sky_from_xr, parse_solar_from_xr, parse_time_of_day,
-        resolve_light_for_mood, resolve_mood_bloom, resolve_mood_fog, resolve_mood_sky,
-        BloomConfig, DaylightLampsMode, DaylightState, FogConfig, FogOverride, LightBaseline,
-        LightingTraitOptions, MoodBloomOverride, MoodLightOverride, MoodPreset, ResolvedLightState,
-        SkyOptions, SkyOverride, SolarOptions, SolarPosition,
+        parse_time_of_day_with_solar, resolve_light_for_mood, resolve_mood_bloom, resolve_mood_fog,
+        resolve_mood_sky, resolve_solar_event_time, solve_solar_events,
+        solve_solar_events_with_options, try_parse_lightmap_role, BloomConfig, DaylightLampsMode,
+        DaylightState, FogConfig, FogOverride, LightBaseline, LightMapRole, LightingTraitOptions,
+        MoodBloomOverride, MoodLightOverride, MoodPreset, PolarState, ResolvedLightState,
+        SkyOptions, SkyOverride, SolarElevationLighting, SolarEvents, SolarOptions, SolarPosition,
     };
     pub use crate::engine::{
         classify_script_error, clear_compiler_extensions, default_kits_enabled,

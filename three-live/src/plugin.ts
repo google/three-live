@@ -818,6 +818,14 @@ export interface LightingRuntimeHost {
   onPmremReady(viewer: any, three: Record<string, any>): void;
   // tslint:disable-next-line:no-any
   onSkyboxChanged(viewer: any, hasCustomSkybox: boolean, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  syncControls?(viewer: any): void;
+  // tslint:disable-next-line:no-any
+  setScrubbing?(viewer: any, active: boolean, three?: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  flushIbl?(viewer: any, three?: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  applyLightMapScale?(viewer: any, three?: Record<string, any>): void;
 }
 
 /** Minimal runtime interface for `ThreePostProcessingController` across bundles. */

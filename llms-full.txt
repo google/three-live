@@ -105,7 +105,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 | Decking / pavers / outdoor ground / bark | `THREE.ProceduralTexture` (24 presets) | `shiplap({ buttJoints: 0 })` for continuous decking (`boardAspect` when `buttJoints > 0`); `brick`/`stackedTile`/`subwayTile`/`herringbone`/`hexTile`/`terrazzo` for tile & pavers; `asphalt`/`soil`/`turf`/`bark` for outdoor surfaces; 17 relief & outdoor presets pack cavity AO into `orm.R` → `aoMap` (optional `aoStrength`); default `size: 256` keeps `--procedural-textures=defer` client hydration fast (omits preset PNGs, emits `material.extras.xr.material` with `deferred: true` + average linear PBR fallbacks; USDZ always embeds) |
 | Contact AO / soft bounce | `THREE.AOBaker` / vertex irradiance | Bakes contact AO & 1-bounce irradiance into `COLOR_0` (Web via `three-live/lighting` and native CLI) |
 | Real-time mirrors | `userData.xr = { planarMirror: true \| { maxBounces: 2 } }` (`three-live/mirrors`) | Kooima off-axis projection on WebGPU + WebGL2 + iOS + Android, PMREM fallback |
-| Day / dusk / night lighting | `scene.userData.xr = { moods: { ... } }` + `mood="..."` | Declarative time-of-day, sun/sky/ground, `bounceOff`, `lightDecay`, `glassEnvAttenuation`, `exposure` |
+| Continuous solar lighting & moods | `scene.userData.xr = { solar: { latitude, date, northYaw }, moods: { ... } }` + `time-of-day="sunset"` + `daylight-controls` | Elevation-driven $C^1$ physical sun/sky/CCT/fog/lamp curves, dynamic solar-event shortcuts (`dawn`/`sunrise`/`golden-hour`/`sunset`/`blue-hour`/`dusk`/`night`), opt-in scrubber pill, `lightMapRole` (`sky-ambient`/`electric`/`combined`), `lightMapIntensityScale`, plus declarative mood overrides (`bounceOff`, `lightDecay`, `glassEnvAttenuation`, `exposure`) |
 
 ## DO vs. DO NOT Cheat Sheet
 
@@ -167,6 +167,18 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
     `RectAreaLight` -> `TL113`; unsupported custom uniforms/features -> `TL114`).
 
 --------------------------------------------------------------------------------
+
+### Continuous Physical Solar Lighting & Decoupled Baked Lightmaps
+
+For sunlit architectural, landscape, and outdoor scenes, prefer **continuous elevation-driven physical solar lighting** over hardcoded discrete day/dusk lighting rigs. All four platforms (Web WebGL2+WebGPU, Rust, iOS, Android) share the same $C^1$-smooth physical solar curves (`evaluateSolarElevationLighting` + `kelvinToLinearRgb`) and analytical Spencer/NOAA solar-event solver (`solveSolarEvents` / `resolveSolarEventTime`):
+
+- **Scene defaults:** Author `scene.userData.xr = { solar: { latitude: 37.7749, date: '2026-06-21', northYaw: 0, timeOfDay: 'golden-hour' } }` (or set `time-of-day`, `solar-latitude`, `solar-date`, `north-yaw` on `<three-live>`). Symbolic shortcuts (`dawn`, `sunrise`, `golden-hour-morning`, `morning`, `midday`, `afternoon`, `golden-hour`, `sunset`, `blue-hour`, `dusk`, `night`, `midnight`) re-solve automatically whenever `solar-latitude` or `solar-date` changes (including seasonal solstice drift and polar day/night without `NaN`).
+- **Opt-in live scrubber UI:** Add `daylight-controls` (or `daylight-controls="compact"` to omit the date picker) on `<three-live>` with `three-live/lighting` loaded for a translucent floating time-of-day slider (with elevation/compass readout and sunrise/sunset ticks), date/season picker, solar-event chips, and polar badge. Rapid scrubbing updates sun, sky dome, horizon fog, continuous electric lamps (`autoLampFactor`, smooth `+10°` → `-4°`), and decoupled lightmaps immediately while throttling PMREM IBL rebakes (~150 ms) with a final bake on release.
+- **Layer moods as thin overrides:** Keep `scene.userData.xr.moods` concise — set `timeOfDay: 'sunset'` (or `'blue-hour'`) plus any stylistic `exposure`, `bloom`, `fog`, `roleOverrides`, or `lightMapIntensityScale` overrides on top of the physical elevation curve.
+- **Keep baked `TEXCOORD_1` `MOZ_lightmap` decoupled for live scrubbing:** Never bake directional direct sunlight into a static lightmap on a scene meant to scrub across time of day or seasons. Instead, keep the sun dynamic and tag baked indirect lightmaps with `material.userData.xr = { lightMapRole: 'sky-ambient' | 'electric' | 'combined' }` (default `'combined'`):
+  - `'sky-ambient'`: Baked sky-visibility / hemisphere indirect bounce — automatically scales with `skyAmbientFactor` (`0.06..1.0`, smoothstep `-12°..+20°`) and optional mood `lightMapIntensityScale`.
+  - `'electric'`: Baked interior / architectural lamp bounce — automatically scales with the effective electric lamp factor (`autoLampFactor` in `'auto'`/`'all-punctual'`, `1` in `'on'`, `0` in `'off'`) and optional mood `lightMapIntensityScale`.
+  - `'combined'` (default): Keeps legacy unmodulated intensity (scaled only by mood `lightMapIntensityScale` if specified), composing cleanly with `extras.xr.lightMapMoods`.
 
 ## Canonical Few-Shot Templates
 

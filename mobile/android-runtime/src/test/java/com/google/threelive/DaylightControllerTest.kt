@@ -674,4 +674,171 @@ class DaylightControllerTest {
     assertEquals(0.35, disBloom.strength, 1e-4)
     assertFalse(DaylightController.parseMoodFogOverride(mapOf("type" to null, "far" to 100.0)).first)
   }
+
+  @Test
+  fun f3ContinuousSolarCurvesAndGoldenParity() {
+    // 1. Kelvin Planckian curve golden parity (< 1e-4 vs Web/Rust/iOS)
+    val kelvinGoldens =
+      listOf(
+        1850.0 to doubleArrayOf(1.0, 0.219944, 0.0),
+        2800.0 to doubleArrayOf(1.0, 0.403749, 0.115251),
+        3600.0 to doubleArrayOf(1.0, 0.547832, 0.288560),
+        4800.0 to doubleArrayOf(1.0, 0.745043, 0.570002),
+        5750.0 to doubleArrayOf(1.0, 0.887214, 0.789235),
+        6200.0 to doubleArrayOf(1.0, 0.950853, 0.890193),
+        6600.0 to doubleArrayOf(1.0, 0.985168, 0.989052),
+        10000.0 to doubleArrayOf(0.588681, 0.701615, 1.0),
+      )
+    for ((k, exp) in kelvinGoldens) {
+      val c = DaylightController.kelvinToLinearRgb(k)
+      assertEquals("K=$k R", exp[0], c[0], 1e-4)
+      assertEquals("K=$k G", exp[1], c[1], 1e-4)
+      assertEquals("K=$k B", exp[2], c[2], 1e-4)
+    }
+
+    // 2. Solar elevation curve golden parity
+    val elevGoldens =
+      listOf(
+        doubleArrayOf(-18.0, 1850.0, 0.0, 0.0, 0.10, 0.06, 1.0),
+        doubleArrayOf(-6.0, 1850.0, 0.0, 0.670005, 0.24, 0.146748, 1.0),
+        doubleArrayOf(-1.5, 1850.0, 0.0, 0.995676, 0.374062, 0.297202, 0.915725),
+        doubleArrayOf(0.0, 1850.0, 0.18, 1.0, 0.45, 0.357422, 0.801749),
+        doubleArrayOf(3.0, 2800.0, 0.78, 1.0, 0.58, 0.485995, 0.5),
+        doubleArrayOf(6.0, 3600.0, 1.38, 0.965706, 0.70, 0.617666, 0.198251),
+        doubleArrayOf(15.0, 4800.0, 2.25, 0.336077, 0.90, 0.938324, 0.0),
+        doubleArrayOf(45.0, 5753.703704, 2.740741, 0.0, 0.992593, 1.0, 0.0),
+        doubleArrayOf(90.0, 6200.0, 2.82, 0.0, 1.0, 1.0, 0.0),
+      )
+    for (g in elevGoldens) {
+      val s = DaylightController.evaluateSolarElevationLighting(g[0])
+      assertEquals("e=${g[0]} K", g[1], s.sunColorTempK, 1e-3)
+      assertEquals("e=${g[0]} sun", g[2], s.sunIntensity, 1e-4)
+      assertEquals("e=${g[0]} glow", g[3], s.sunsetGlow, 1e-4)
+      assertEquals("e=${g[0]} amb", g[4], s.ambientIntensity, 1e-4)
+      assertEquals("e=${g[0]} skyF", g[5], s.skyAmbientFactor, 1e-4)
+      assertEquals("e=${g[0]} lamp", g[6], s.autoLampFactor, 1e-4)
+    }
+
+    // 3. Continuity sweep across [-90, +90] in 0.25 deg steps + non-finite guard
+    var prev = DaylightController.evaluateSolarElevationLighting(-90.0)
+    for (step in 1..720) {
+      val cur = DaylightController.evaluateSolarElevationLighting(-90.0 + step * 0.25)
+      assertTrue(cur.sunIntensity.isFinite() && cur.sunsetGlow.isFinite())
+      assertTrue(kotlin.math.abs(cur.sunIntensity - prev.sunIntensity) < 0.08)
+      assertTrue(kotlin.math.abs(cur.sunsetGlow - prev.sunsetGlow) < 0.05)
+      assertTrue(kotlin.math.abs(cur.autoLampFactor - prev.autoLampFactor) < 0.03)
+      assertTrue(kotlin.math.abs(cur.skyAmbientFactor - prev.skyAmbientFactor) < 0.02)
+      prev = cur
+    }
+    assertEquals(45.0, DaylightController.evaluateSolarElevationLighting(Double.NaN).elevationDeg, 1e-6)
+
+    // 4. Analytical solar event solver: seasonal drift, timezone, southern hemisphere, polar
+    val sfJun = DaylightController.solveSolarEvents(37.7749, "2026-06-21")
+    val sfDec = DaylightController.solveSolarEvents(37.7749, "2026-12-21")
+    assertEquals(PolarState.NORMAL, sfJun.polarState)
+    assertEquals(14.782661, sfJun.dayLengthHours, 1e-4)
+    assertEquals(12.022141, sfJun.solarNoonHours, 1e-4)
+    assertEquals(4.629849, sfJun.sunrise!!, 1e-4)
+    assertEquals(18.761419, sfJun.goldenHour!!, 1e-4)
+    assertEquals(19.414717, sfJun.sunset!!, 1e-4)
+    assertEquals(19.782453, sfJun.blueHour!!, 1e-4)
+    assertEquals(19.937376, sfJun.dusk!!, 1e-4)
+    assertEquals(21.335282, sfJun.night!!, 1e-4)
+    assertEquals(16.738614, sfDec.sunset!!, 1e-4)
+    assertTrue(sfJun.sunset!! - sfDec.sunset!! > 2.5)
+
+    val sfPdt = DaylightController.solveSolarEvents(37.7749, "2026-06-21", 0.0, -122.4194, -7.0)
+    assertEquals(20.576202, sfPdt.sunset!!, 1e-4)
+
+    val sydDec = DaylightController.solveSolarEvents(-33.8688, "2026-12-21", 0.0, 151.2093, 10.0)
+    assertEquals(14.406318, sydDec.dayLengthHours, 1e-4)
+    assertEquals(19.088804, sydDec.sunset!!, 1e-4)
+
+    val trJun = DaylightController.solveSolarEvents(71.0, "2026-06-21")
+    assertEquals(PolarState.POLAR_DAY, trJun.polarState)
+    assertEquals(24.0, trJun.dayLengthHours, 1e-6)
+    assertNull(trJun.sunrise)
+    assertNull(trJun.sunset)
+
+    val trDec = DaylightController.solveSolarEvents(71.0, "2026-12-21")
+    assertEquals(PolarState.POLAR_NIGHT, trDec.polarState)
+    assertEquals(0.0, trDec.dayLengthHours, 1e-6)
+    assertNull(trDec.sunrise)
+    assertEquals(12.332748, trDec.blueHour!!, 1e-4)
+
+    val osloOpts = SolarOptions(latitude = 60.0, date = "2026-06-21")
+    val oslo = DaylightController.solveSolarEvents(60.0, "2026-06-21")
+    assertNull(oslo.night)
+    assertEquals(oslo.solarMidnightHours, DaylightController.resolveSolarEventTime("night", osloOpts)!!, 1e-4)
+
+    // 5. Symbolic event retention & dynamic re-resolution on setSolarOptions
+    val ctrl = DaylightController()
+    ctrl.setSolarOptions(SolarOptions(latitude = 37.7749, date = "2026-06-21"))
+    ctrl.setTimeOfDayEvent("sunset")
+    val junState = ctrl.evaluate()!!
+    assertEquals(19.414717, junState.hour, 1e-4)
+    ctrl.setSolarOptions(SolarOptions(latitude = 37.7749, date = "2026-12-21"))
+    val decState = ctrl.evaluate()!!
+    assertEquals(16.738614, decState.hour, 1e-4)
+
+    // 6. Azimuth-aligned twilight sunsetGlow at -4.5 deg (blue hour)
+    val sfSolar = SolarOptions(latitude = 37.7749, date = "2026-06-21")
+    val blueHr = DaylightController.resolveSolarEventTime("blue-hour", sfSolar)!!
+    val blueState = DaylightController.evaluateDaylightState(blueHr, solar = sfSolar)
+    val sd = blueState.sunDirection
+    val toward = DaylightController.evaluateSkyDomeColor(sd[0].toDouble(), 0.05, sd[2].toDouble(), blueState)
+    val away = DaylightController.evaluateSkyDomeColor(-sd[0].toDouble(), 0.05, -sd[2].toDouble(), blueState)
+    assertTrue(toward[0] > away[0] + 0.05f)
+
+    // 7. Decoupled MOZ_lightmap roles + computeEffectiveLightmapIntensity
+    assertEquals(
+      0.6,
+      DaylightController.computeEffectiveLightmapIntensity(
+        1.2, LightMapRole.SKY_AMBIENT, 0.5, 0.8, DaylightLampsMode.AUTO),
+      1e-6,
+    )
+    assertEquals(
+      0.96,
+      DaylightController.computeEffectiveLightmapIntensity(
+        1.2, LightMapRole.ELECTRIC, 0.5, 0.8, DaylightLampsMode.AUTO),
+      1e-6,
+    )
+    assertEquals(
+      0.0,
+      DaylightController.computeEffectiveLightmapIntensity(
+        1.2, LightMapRole.ELECTRIC, 0.5, 0.8, DaylightLampsMode.OFF),
+      1e-6,
+    )
+    assertEquals(
+      0.6,
+      DaylightController.computeEffectiveLightmapIntensity(
+        1.2, LightMapRole.COMBINED, 0.06, 1.0, DaylightLampsMode.AUTO, 0.5),
+      1e-6,
+    )
+
+    val gltf =
+      mapOf<String, Any?>(
+        "images" to listOf(mapOf("uri" to "data:image/png;base64,AA==")),
+        "textures" to listOf(mapOf("source" to 0)),
+        "materials" to
+          listOf(
+            mapOf(
+              "extensions" to mapOf("MOZ_lightmap" to mapOf("index" to 0, "texCoord" to 1, "intensity" to 1.5)),
+              "extras" to mapOf("xr" to mapOf("lightMapRole" to "sky-ambient")),
+            ),
+            mapOf(
+              "extensions" to mapOf("MOZ_lightmap" to mapOf("index" to 0, "texCoord" to 1, "intensity" to 1.2)),
+              "extras" to mapOf("xr" to mapOf("light_map_role" to "electric")),
+            ),
+          ),
+      )
+    val mats = MaterialTextureSlots.parseFromGltf(gltf)
+    assertEquals(LightMapRole.SKY_AMBIENT, mats[0].lightMapRole)
+    assertEquals(LightMapRole.ELECTRIC, mats[1].lightMapRole)
+    val nightState = DaylightController.evaluateDaylightState(22.5)
+    val skyNight = mats[0].effectiveLightMap(null, nightState, DaylightLampsMode.AUTO)!!
+    val elecNight = mats[1].effectiveLightMap(null, nightState, DaylightLampsMode.AUTO)!!
+    assertEquals(1.5 * 0.06, skyNight.intensity, 1e-4)
+    assertEquals(1.2, elecNight.intensity, 1e-4)
+  }
 }

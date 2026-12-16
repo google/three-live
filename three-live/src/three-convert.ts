@@ -73,6 +73,7 @@ import {
   lightmapMoodEntries,
   resolveLightmapIntensity,
   resolveLightmapTexCoord,
+  tryParseLightMapRole,
 } from './lightmap-shadows';
 import {
   MAX_BONES_PER_SKIN,
@@ -3494,6 +3495,12 @@ function serializeScene(
     }
     if (Object.keys(exportedMoods).length) {
       matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapMoods: exportedMoods};
+    }
+    const rawLmRole =
+      (m as any).userData?.xr?.lightMapRole ?? (m as any).userData?.xr?.light_map_role;
+    const normLmRole = tryParseLightMapRole(rawLmRole);
+    if (normLmRole) {
+      matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapRole: normLmRole};
     }
     let bakedEmTex: Record<string, unknown> | undefined;
     let bakedEmFactor: [number, number, number] | undefined;

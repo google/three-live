@@ -19,6 +19,14 @@
  * do not pay for `GLTFLoader` plugin or shadow-budget code.
  */
 
+import {
+  parseLightMapRole,
+  tryParseLightMapRole,
+  type LightMapRole,
+} from './constants';
+
+export {parseLightMapRole, tryParseLightMapRole, type LightMapRole};
+
 /** Default / max simultaneous shadow-casting local punctual lights and sticky hysteresis factor. */
 export const DEFAULT_MAX_LOCAL_SHADOW_LIGHTS = 4;
 export const MAX_LOCAL_SHADOW_LIGHTS_LIMIT = 16;
@@ -95,6 +103,7 @@ export interface LightMapMoodBinding {
 export interface LightMapMoodRecord {
   readonly base: LightMapMoodBinding;
   readonly moods: Record<string, LightMapMoodBinding>;
+  readonly role?: LightMapRole;
 }
 
 const lmMoodRecords = /*#__PURE__*/ new WeakMap<object, LightMapMoodRecord>();
@@ -201,21 +210,29 @@ export function resolveLightmapIntensity(def: {intensity?: unknown} | null | und
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
 }
 
-/** Swaps `mat.lightMap` / `mat.lightMapIntensity` to `mood` or restores the base `MOZ_lightmap`. */
-// tslint:disable-next-line:no-any
-export function applyLightMapMoodToMaterial(mat: any, mood: string | null | undefined): boolean {
-  const rec = getLightMapMoodRecord(mat);
-  if (!rec) return false;
+/** Resolves the active `LightMapMoodBinding` from `rec` for `mood` (or `rec.base`). */
+export function resolveActiveLightMapBinding(
+  rec: LightMapMoodRecord,
+  mood: string | null | undefined,
+): LightMapMoodBinding {
   const key = typeof mood === 'string' ? mood.trim() : '';
   const low = key.toLowerCase();
-  let target = rec.base;
   if (key && low !== 'off' && low !== 'none' && low !== 'false') {
     const ks = Object.keys(rec.moods).sort();
     const hit = Object.prototype.hasOwnProperty.call(rec.moods, key)
       ? key
       : ks.find((k) => k.toLowerCase() === low);
-    if (hit) target = rec.moods[hit]!;
+    if (hit) return rec.moods[hit]!;
   }
+  return rec.base;
+}
+
+/** Swaps `mat.lightMap` / `mat.lightMapIntensity` to `mood` or restores the base `MOZ_lightmap`. */
+// tslint:disable-next-line:no-any
+export function applyLightMapMoodToMaterial(mat: any, mood: string | null | undefined): boolean {
+  const rec = getLightMapMoodRecord(mat);
+  if (!rec) return false;
+  const target = resolveActiveLightMapBinding(rec, mood);
   const mapChg = mat.lightMap !== target.map;
   if (!mapChg && mat.lightMapIntensity === target.intensity) return false;
   mat.lightMap = target.map;
@@ -351,10 +368,17 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
         const intensity = resolveLightmapIntensity(v, baseInt);
         jobs.push(loadTex(v, tc).then((t) => { if (t) moods[k] = {map: t, intensity, texCoord: tc}; }));
       }
+      const lmRole = parseLightMapRole(
+        md.extras?.xr?.lightMapRole ?? md.extras?.xr?.light_map_role,
+      );
       const p = Promise.all(jobs).then(() => {
         const rec: LightMapMoodRecord | null =
           baseMap || Object.keys(moods).length > 0
-            ? {base: {map: baseMap, intensity: baseInt, texCoord: baseTc}, moods}
+            ? {
+                base: {map: baseMap, intensity: baseInt, texCoord: baseTc},
+                moods,
+                ...(lmRole !== 'combined' ? {role: lmRole} : {}),
+              }
             : null;
         resolved.set(mi, rec);
         return rec;

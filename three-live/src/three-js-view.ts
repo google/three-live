@@ -233,6 +233,7 @@ import {
   eachLightMapTexture,
   getLightMapMoodRecord,
   parseMoodName,
+  resolveActiveLightMapBinding,
   selectNearestShadowLights,
   setLightMapMoodRecord,
   type LocalShadowLightCandidate,
@@ -346,6 +347,8 @@ const HOST_THREE = {
   isMeshCutAway,
   computeDirectionalShadowNormalBias,
   resolveShadowFilterConfig,
+  getLightMapMoodRecord,
+  resolveActiveLightMapBinding,
 };
 
 function hydrateProcRoot(
@@ -1606,6 +1609,7 @@ export class ThreeJsView implements WebSceneRenderer {
       solarTzOffset: rawOpts['solarTzOffset'],
       northYaw: rawOpts['northYaw'],
       fog: rawOpts['fog'],
+      daylightControls: rawOpts['daylightControls'],
     };
     if (opts.mood !== undefined && opts.mood !== null) {
       this.activeMoodRaw = opts.mood as string | number | MoodPresetInput;
@@ -8087,6 +8091,19 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
+  public setDaylightControls(value: string | boolean | null): void {
+    this.skyCfg = {...this.skyCfg, daylightControls: value};
+    this.ensureLightingRuntimeSynced()?.syncControls?.(this);
+  }
+
+  public setDaylightScrubbing(active: boolean): void {
+    this.ensureLightingRuntimeSynced()?.setScrubbing?.(this, Boolean(active), HOST_THREE);
+  }
+
+  public flushDaylightIbl(): void {
+    this.ensureLightingRuntimeSynced()?.flushIbl?.(this, HOST_THREE);
+  }
+
   public setFog(value: FogOptions | Record<string, unknown> | string | null): void {
     this.skyCfg = {...this.skyCfg, fog: value === null || value === '' ? undefined : value};
     this.ensureLightingRuntimeSynced(true)?.setFog?.(this, value, HOST_THREE);
@@ -8189,6 +8206,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.registerLightMapTextures(root);
       const mood = this.resolveLightMapMoodName(this.activeMoodRaw ?? this.timeOfDayRaw);
       root.traverse((o) => { applyLightMapMoodToMaterials(materialsOf(o as THREE.Mesh), mood); });
+      getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE);
       this.applyTextureAnisotropy(root);
       if (rerender) {
         this.render();
@@ -8206,6 +8224,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyLightMapMoods(mood: string | null): void {
     if (!this.gltfRoot || !this.meshObjects) return;
     for (const mesh of this.meshObjects) applyLightMapMoodToMaterials(materialsOf(mesh), mood);
+    getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE);
   }
 
   /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, or `null` to inherit preset). */

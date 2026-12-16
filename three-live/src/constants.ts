@@ -186,3 +186,21 @@ export interface FogOptions {
   /** When `true`, syncs fog color to the active daylight sky horizon color. */
   readonly autoMatchHorizon?: boolean;
 }
+
+/** Semantic role for a baked `MOZ_lightmap` during continuous solar scrubbing. */
+export type LightMapRole = 'sky-ambient' | 'electric' | 'combined';
+
+/** Strictly parses `extras.xr.lightMapRole` (`'sky-ambient' | 'electric' | 'combined'`), or `null`. */
+export function tryParseLightMapRole(raw: unknown): LightMapRole | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (s === 'sky-ambient' || s === 'skyambient') return 'sky-ambient';
+  if (s === 'electric') return 'electric';
+  if (s === 'combined') return 'combined';
+  return null;
+}
+
+/** Parses `extras.xr.lightMapRole`, defaulting to `'combined'`. */
+export function parseLightMapRole(raw: unknown): LightMapRole {
+  return tryParseLightMapRole(raw) ?? 'combined';
+}

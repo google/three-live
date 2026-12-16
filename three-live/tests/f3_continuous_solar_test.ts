@@ -1,0 +1,1065 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * F3 — Continuous Physical Solar Lighting Tests (Web Parity).
+ *
+ * Covers:
+ *  1. C^1 continuity sweep across [-90°, +90°] in 0.25° steps (plus kelvinToLinearRgb
+ *     across 1900 K / 6600 K and evaluateDaylightState directional irradiance across -4°).
+ *  2. Exact 6-decimal golden parity table shared verbatim with Rust, iOS, and Android.
+ *  3. solveSolarEvents seasonal drift (SF Jun 21 vs Dec 21, Sydney Dec 21), strict event
+ *     ordering, < 0.01° round-trip vs computeSolarPosition, polar day/night & white nights
+ *     with zero NaN in resolveSolarEventTime.
+ *  4. True-solar-azimuth-aligned twilight sunsetGlow in evaluateSkyDomeColor and
+ *     renderEquirectangularSkyRGBA (including at -5° when lightDirection is moonlight).
+ *  5. Symbolic event re-resolution on solar-date / solar-latitude change + live-scrub
+ *     PMREM throttle (~150 ms) + trailing/explicit flushIbl + skyBuf reuse + shadow update.
+ *  6. Opt-in daylight-controls floating UI pill (mock DOM: mount, compact mode, zero
+ *     innerHTML, slider scrub/end, date change, event chip press, polar badge,
+ *     pointer/wheel stopPropagation, bidirectional sync, clean dispose).
+ *  7. Decoupled P4-lite MOZ_lightmap roles ('sky-ambient' | 'electric' | 'combined'),
+ *     per-mood lightMapIntensityScale, lightingRuntimeHost modulation + lightMapMoods
+ *     composition + zero-drift restore, xr-trait-schema TL202 validation, and
+ *     sceneToGLB -> parseGLB round-trip.
+ *  8. Bundle isolation sentinels + ThreeLiveElement observedAttributes check.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as THREE from 'three';
+import {
+  computeEffectiveLightmapIntensity,
+  computeSolarPosition,
+  evaluateDaylightState,
+  evaluateLampFactor,
+  evaluateSkyDomeColor,
+  evaluateSolarElevationLighting,
+  isSolarEventName,
+  kelvinToLinearRgb,
+  parseMoodPreset,
+  parseSolarFromXR,
+  parseTimeOfDay,
+  renderEquirectangularSkyRGBA,
+  resolveSolarEventTime,
+  solveSolarEvents,
+  type DaylightLampsMode,
+  type SolarOptions,
+} from '../src/daylight';
+import {
+  createDaylightControls,
+  formatCompassDirection,
+  formatHourHHMM,
+  formatSolarSeason,
+  parseDaylightControlsMode,
+} from '../src/daylight-controls';
+import {parseLightMapRole, tryParseLightMapRole} from '../src/constants';
+import {
+  getLightMapMoodRecord,
+  resolveActiveLightMapBinding,
+  setLightMapMoodRecord,
+} from '../src/lightmap-shadows';
+import {
+  DAYLIGHT_PMREM_SCRUB_INTERVAL_MS,
+  installLightingRuntime,
+} from '../src/lighting-runtime';
+import {getSharedRegistry} from '../src/plugin';
+import {sceneToGLB} from '../src/three-convert';
+import {parseGLB} from '../src/glb-utils';
+import {validateXRTraits} from '../src/xr-trait-schema';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, msg: string): void {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    console.error(`  ❌ [FAIL] ${msg}`);
+  }
+}
+
+function assertClose(actual: number, expected: number, eps: number, msg: string): void {
+  if (Number.isFinite(actual) && Math.abs(actual - expected) <= eps) {
+    passed++;
+  } else {
+    failed++;
+    console.error(`  ❌ [FAIL] ${msg}: expected ${expected} ± ${eps}, got ${actual}`);
+  }
+}
+
+function assertVec3Close(
+  actual: readonly [number, number, number],
+  expected: readonly [number, number, number],
+  eps: number,
+  msg: string,
+): void {
+  const ok =
+    actual.every(Number.isFinite) &&
+    Math.abs(actual[0] - expected[0]) <= eps &&
+    Math.abs(actual[1] - expected[1]) <= eps &&
+    Math.abs(actual[2] - expected[2]) <= eps;
+  if (ok) {
+    passed++;
+  } else {
+    failed++;
+    console.error(
+      `  ❌ [FAIL] ${msg}: expected [${expected.join(', ')}] ± ${eps}, got [${actual.join(', ')}]`,
+    );
+  }
+}
+
+console.log('=== Testing F3: Continuous Physical Solar Lighting ===');
+
+// ---------------------------------------------------------------------------
+// 1. C^1 Continuity sweep across [-90°, +90°] + Kelvin & moonlight transitions
+// ---------------------------------------------------------------------------
+{
+  const step = 0.25;
+  let allFinite = true;
+  let maxSunJump = 0;
+  let maxGlowJump = 0;
+  let maxTempJump = 0;
+  let maxColorJump = 0;
+  let maxLampJump = 0;
+  let maxSkyFJump = 0;
+  let maxAmbJump = 0;
+  let maxHemiJump = 0;
+  let fogMatchesHorizon = true;
+  let prev = evaluateSolarElevationLighting(-90);
+  for (let e = -90 + step; e <= 90 + 1e-9; e += step) {
+    const cur = evaluateSolarElevationLighting(e);
+    const nums = [
+      cur.elevationDeg,
+      cur.sunColorTempK,
+      cur.sunIntensity,
+      cur.sunsetGlow,
+      cur.ambientIntensity,
+      cur.hemisphereIntensity,
+      cur.skyAmbientFactor,
+      cur.autoLampFactor,
+      ...cur.skyZenith,
+      ...cur.skyHorizon,
+      ...cur.groundColor,
+      ...cur.fogHorizonColor,
+      ...cur.sunColor,
+    ];
+    if (!nums.every(Number.isFinite)) allFinite = false;
+    for (let c = 0; c < 3; c++) {
+      if (Math.abs(cur.fogHorizonColor[c] - cur.skyHorizon[c]) > 1e-9) fogMatchesHorizon = false;
+      maxColorJump = Math.max(
+        maxColorJump,
+        Math.abs(cur.skyZenith[c] - prev.skyZenith[c]),
+        Math.abs(cur.skyHorizon[c] - prev.skyHorizon[c]),
+        Math.abs(cur.groundColor[c] - prev.groundColor[c]),
+        Math.abs(cur.sunColor[c] - prev.sunColor[c]),
+      );
+    }
+    maxSunJump = Math.max(maxSunJump, Math.abs(cur.sunIntensity - prev.sunIntensity));
+    maxGlowJump = Math.max(maxGlowJump, Math.abs(cur.sunsetGlow - prev.sunsetGlow));
+    maxTempJump = Math.max(maxTempJump, Math.abs(cur.sunColorTempK - prev.sunColorTempK));
+    maxLampJump = Math.max(maxLampJump, Math.abs(cur.autoLampFactor - prev.autoLampFactor));
+    maxSkyFJump = Math.max(maxSkyFJump, Math.abs(cur.skyAmbientFactor - prev.skyAmbientFactor));
+    maxAmbJump = Math.max(maxAmbJump, Math.abs(cur.ambientIntensity - prev.ambientIntensity));
+    maxHemiJump = Math.max(maxHemiJump, Math.abs(cur.hemisphereIntensity - prev.hemisphereIntensity));
+    prev = cur;
+  }
+  assert(allFinite, '0.25° sweep across [-90°, +90°] produces all finite values');
+  assert(fogMatchesHorizon, 'fogHorizonColor tracks skyHorizon continuously everywhere');
+  assert(maxSunJump < 0.08, `sunIntensity has no step jump (max 0.25° delta=${maxSunJump.toFixed(4)})`);
+  assert(maxGlowJump < 0.05, `sunsetGlow has no step jump (max 0.25° delta=${maxGlowJump.toFixed(4)})`);
+  assert(maxTempJump < 125, `sunColorTempK has no step jump (max 0.25° delta=${maxTempJump.toFixed(2)} K)`);
+  assert(maxColorJump < 0.05, `all RGB channels are smooth (max 0.25° delta=${maxColorJump.toFixed(4)})`);
+  assert(maxLampJump < 0.03, `autoLampFactor is smooth (max 0.25° delta=${maxLampJump.toFixed(4)})`);
+  assert(maxSkyFJump < 0.02, `skyAmbientFactor is smooth (max 0.25° delta=${maxSkyFJump.toFixed(4)})`);
+  assert(maxAmbJump < 0.025 && maxHemiJump < 0.025, 'ambient & hemisphere intensities are smooth');
+
+  // Verify C^1 derivative continuity right at every knot (left slope == right slope).
+  const knots = [-18, -12, -6, -4, -2, -1.5, 0, 3, 6, 15, 35, 65];
+  const h = 1e-4;
+  let maxSlopeJump = 0;
+  for (const k of knots) {
+    const lo = evaluateSolarElevationLighting(k - h);
+    const mi = evaluateSolarElevationLighting(k);
+    const hi = evaluateSolarElevationLighting(k + h);
+    const pairs: Array<[number, number, number, number]> = [
+      [lo.sunIntensity, mi.sunIntensity, hi.sunIntensity, 2.82],
+      [lo.sunsetGlow, mi.sunsetGlow, hi.sunsetGlow, 1.0],
+      [lo.sunColorTempK, mi.sunColorTempK, hi.sunColorTempK, 6200],
+      [lo.ambientIntensity, mi.ambientIntensity, hi.ambientIntensity, 1.0],
+      [lo.skyAmbientFactor, mi.skyAmbientFactor, hi.skyAmbientFactor, 1.0],
+      [lo.autoLampFactor, mi.autoLampFactor, hi.autoLampFactor, 1.0],
+      [lo.skyHorizon[0], mi.skyHorizon[0], hi.skyHorizon[0], 1.0],
+      [lo.skyZenith[2], mi.skyZenith[2], hi.skyZenith[2], 1.0],
+    ];
+    for (const [a, b, c, scale] of pairs) {
+      const dL = (b - a) / (h * scale);
+      const dR = (c - b) / (h * scale);
+      maxSlopeJump = Math.max(maxSlopeJump, Math.abs(dR - dL));
+    }
+  }
+  assert(maxSlopeJump < 1e-3, `C^1 derivative continuity across all knots (max jump=${maxSlopeJump.toExponential(3)})`);
+
+  // Kelvin continuity across 1900 K and 6600 K boundaries + non-finite guard.
+  let maxKJump = 0;
+  let pk = kelvinToLinearRgb(1000);
+  for (let k = 1025; k <= 12000; k += 25) {
+    const ck = kelvinToLinearRgb(k);
+    for (let c = 0; c < 3; c++) maxKJump = Math.max(maxKJump, Math.abs(ck[c] - pk[c]));
+    pk = ck;
+  }
+  assert(maxKJump < 0.015, `kelvinToLinearRgb is continuous across 1900 K & 6600 K (max delta=${maxKJump.toFixed(4)})`);
+  assertVec3Close(kelvinToLinearRgb(Number.NaN), kelvinToLinearRgb(5750), 1e-6, 'kelvinToLinearRgb(NaN) falls back safely');
+  assertClose(evaluateSolarElevationLighting(Number.NaN).elevationDeg, 45, 1e-6, 'evaluateSolarElevationLighting(NaN) clamps safely');
+  assertClose(evaluateSolarElevationLighting(-200).elevationDeg, -90, 1e-6, 'elevation clamps to -90');
+  assertClose(evaluateSolarElevationLighting(200).elevationDeg, 90, 1e-6, 'elevation clamps to +90');
+
+  // Monotonicity checks.
+  assert(evaluateSolarElevationLighting(-1.5).sunIntensity === 0, 'sunIntensity is 0 at -1.5°');
+  assert(evaluateSolarElevationLighting(0).sunIntensity > 0, 'sunIntensity rises smoothly before/at 0°');
+  assert(evaluateSolarElevationLighting(10).autoLampFactor === 0, 'autoLampFactor is 0 at +10°');
+  assert(evaluateSolarElevationLighting(-4).autoLampFactor === 1, 'autoLampFactor is 1 at -4°');
+  assertClose(evaluateSolarElevationLighting(3).autoLampFactor, 0.5, 1e-6, 'autoLampFactor is 0.5 at midpoint +3°');
+  assertClose(evaluateSolarElevationLighting(-12).skyAmbientFactor, 0.06, 1e-6, 'skyAmbientFactor floor is 0.06 at -12°');
+  assertClose(evaluateSolarElevationLighting(20).skyAmbientFactor, 1.0, 1e-6, 'skyAmbientFactor ceiling is 1.0 at +20°');
+
+  // Directional irradiance (sunIntensity * lightDirection) is continuous across the -4° moonlight handoff.
+  const solarEq: SolarOptions = {latitude: 0, date: '2026-03-20'};
+  const evM4 = solveSolarEvents(0, '2026-03-20');
+  // Sample finely around -4° (between blueHour -4.5° and sunset -0.833°).
+  const hStart = evM4.sunset!;
+  const hEnd = evM4.dusk!;
+  let maxIrrJump = 0;
+  let maxM4Jump = 0;
+  let prevSt = evaluateDaylightState(hStart, 145, undefined, solarEq);
+  for (let i = 1; i <= 80; i++) {
+    const curSt = evaluateDaylightState(hStart + ((hEnd - hStart) * i) / 80, 145, undefined, solarEq);
+    for (let c = 0; c < 3; c++) {
+      const pIrr = prevSt.sunIntensity * prevSt.lightDirection[c];
+      const cIrr = curSt.sunIntensity * curSt.lightDirection[c];
+      const d = Math.abs(cIrr - pIrr);
+      maxIrrJump = Math.max(maxIrrJump, d);
+      if (curSt.solarElevationDeg <= -3.5 && curSt.solarElevationDeg >= -4.5) {
+        maxM4Jump = Math.max(maxM4Jump, d);
+      }
+    }
+    prevSt = curSt;
+  }
+  assert(
+    maxIrrJump < 0.02 && maxM4Jump < 0.002,
+    `directional irradiance continuous across -4° moonlight transition (max=${maxIrrJump.toFixed(5)}, @-4°=${maxM4Jump.toFixed(5)})`,
+  );
+
+  // evaluateLampFactor uses continuous autoLampFactor for untagged all-punctual fixtures.
+  assertClose(evaluateLampFactor(3, 'all-punctual'), 0.5, 1e-5, 'evaluateLampFactor(3°, all-punctual) = 0.5');
+  assertClose(evaluateLampFactor(10, 'all-punctual'), 0.0, 1e-5, 'evaluateLampFactor(10°, all-punctual) = 0.0');
+  assertClose(evaluateLampFactor(-4, 'all-punctual'), 1.0, 1e-5, 'evaluateLampFactor(-4°, all-punctual) = 1.0');
+}
+
+// ---------------------------------------------------------------------------
+// 2. Canonical 6-decimal golden parity table (shared w/ Rust, iOS, Android)
+// ---------------------------------------------------------------------------
+{
+  const kelvinGoldens: Array<[number, [number, number, number]]> = [
+    [1850, [1.0, 0.219944, 0.0]],
+    [2800, [1.0, 0.403749, 0.115251]],
+    [3600, [1.0, 0.547832, 0.28856]],
+    [4800, [1.0, 0.745043, 0.570002]],
+    [5750, [1.0, 0.887214, 0.789235]],
+    [6200, [1.0, 0.950853, 0.890193]],
+    [6600, [1.0, 0.985168, 0.989052]],
+    [10000, [0.588681, 0.701615, 1.0]],
+  ];
+  for (const [k, exp] of kelvinGoldens) {
+    assertVec3Close(kelvinToLinearRgb(k), exp, 1e-4, `kelvinToLinearRgb(${k})`);
+  }
+
+  const elevGoldens: Array<{
+    e: number;
+    K: number;
+    sun: number;
+    glow: number;
+    amb: number;
+    hemi: number;
+    skyF: number;
+    lamp: number;
+    hz: [number, number, number];
+  }> = [
+    {e: -18, K: 1850, sun: 0, glow: 0, amb: 0.1, hemi: 0.09, skyF: 0.06, lamp: 1, hz: [0.04, 0.06, 0.12]},
+    {e: -6, K: 1850, sun: 0, glow: 0.670005, amb: 0.24, hemi: 0.216, skyF: 0.146748, lamp: 1, hz: [0.34, 0.28, 0.42]},
+    {e: -1.5, K: 1850, sun: 0, glow: 0.995676, amb: 0.374062, hemi: 0.336656, skyF: 0.297202, lamp: 0.915725, hz: [0.801875, 0.430937, 0.28]},
+    {e: 0, K: 1850, sun: 0.18, glow: 1, amb: 0.45, hemi: 0.405, skyF: 0.357422, lamp: 0.801749, hz: [0.92, 0.49, 0.28]},
+    {e: 3, K: 2800, sun: 0.78, glow: 1, amb: 0.58, hemi: 0.522, skyF: 0.485995, lamp: 0.5, hz: [0.94, 0.6, 0.36]},
+    {e: 6, K: 3600, sun: 1.38, glow: 0.965706, amb: 0.7, hemi: 0.63, skyF: 0.617666, lamp: 0.198251, hz: [0.91, 0.7, 0.49]},
+    {e: 15, K: 4800, sun: 2.25, glow: 0.336077, amb: 0.9, hemi: 0.81, skyF: 0.938324, lamp: 0, hz: [0.81, 0.83, 0.88]},
+    {e: 45, K: 5753.703704, sun: 2.740741, glow: 0, amb: 0.992593, hemi: 0.893333, skyF: 1, lamp: 0, hz: [0.754815, 0.86, 0.962593]},
+    {e: 90, K: 6200, sun: 2.82, glow: 0, amb: 1, hemi: 0.9, skyF: 1, lamp: 0, hz: [0.73, 0.86, 0.98]},
+  ];
+  for (const g of elevGoldens) {
+    const s = evaluateSolarElevationLighting(g.e);
+    assertClose(s.sunColorTempK, g.K, 1e-3, `elev=${g.e} sunColorTempK`);
+    assertClose(s.sunIntensity, g.sun, 1e-4, `elev=${g.e} sunIntensity`);
+    assertClose(s.sunsetGlow, g.glow, 1e-4, `elev=${g.e} sunsetGlow`);
+    assertClose(s.ambientIntensity, g.amb, 1e-4, `elev=${g.e} ambientIntensity`);
+    assertClose(s.hemisphereIntensity, g.hemi, 1e-4, `elev=${g.e} hemisphereIntensity`);
+    assertClose(s.skyAmbientFactor, g.skyF, 1e-4, `elev=${g.e} skyAmbientFactor`);
+    assertClose(s.autoLampFactor, g.lamp, 1e-4, `elev=${g.e} autoLampFactor`);
+    assertVec3Close(s.skyHorizon, g.hz, 1e-4, `elev=${g.e} skyHorizon`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. solveSolarEvents: seasonal drift, ordering, ephemeris accuracy, polar
+// ---------------------------------------------------------------------------
+{
+  const sfJun = solveSolarEvents(37.7749, '2026-06-21', 0);
+  const sfDec = solveSolarEvents(37.7749, '2026-12-21', 0);
+  assert(sfJun.polarState === 'normal' && sfDec.polarState === 'normal', 'SF Jun/Dec are normal');
+  assertClose(sfJun.dayLengthHours, 14.782661, 1e-4, 'SF Jun dayLength');
+  assertClose(sfJun.solarNoonHours, 12.022141, 1e-4, 'SF Jun noon');
+  assertClose(sfJun.sunrise!, 4.629849, 1e-4, 'SF Jun sunrise');
+  assertClose(sfJun.goldenHour!, 18.761419, 1e-4, 'SF Jun goldenHour');
+  assertClose(sfJun.sunset!, 19.414717, 1e-4, 'SF Jun sunset');
+  assertClose(sfJun.blueHour!, 19.782453, 1e-4, 'SF Jun blueHour');
+  assertClose(sfJun.dusk!, 19.937376, 1e-4, 'SF Jun dusk');
+  assertClose(sfJun.night!, 21.335282, 1e-4, 'SF Jun night');
+
+  assertClose(sfDec.dayLengthHours, 9.546755, 1e-4, 'SF Dec dayLength');
+  assertClose(sfDec.sunrise!, 7.188756, 1e-4, 'SF Dec sunrise');
+  assertClose(sfDec.sunset!, 16.738614, 1e-4, 'SF Dec sunset');
+  assert(sfJun.sunset! - sfDec.sunset! > 2.5, `SF sunset shifts > 2.5 h between solstices (${(sfJun.sunset! - sfDec.sunset!).toFixed(3)} h)`);
+
+  // Strict monotonic daily ordering for SF Jun 21.
+  const ordered = [
+    sfJun.dawn!,
+    sfJun.blueHourMorning!,
+    sfJun.sunrise!,
+    sfJun.goldenHourMorning!,
+    sfJun.morning!,
+    sfJun.midday,
+    sfJun.afternoon!,
+    sfJun.goldenHour!,
+    sfJun.sunset!,
+    sfJun.blueHour!,
+    sfJun.dusk!,
+    sfJun.night!,
+  ];
+  assert(ordered.every((v, i) => i === 0 || v > ordered[i - 1]), 'SF Jun solar events are strictly increasing');
+
+  // Exact < 0.01° round-trip against computeSolarPosition.
+  const targets: Array<[string, number, number]> = [
+    ['dawn', sfJun.dawn!, -6],
+    ['sunrise', sfJun.sunrise!, -0.833],
+    ['goldenHourMorning', sfJun.goldenHourMorning!, 6],
+    ['midday', sfJun.midday, sfJun.maxElevationDeg],
+    ['goldenHour', sfJun.goldenHour!, 6],
+    ['sunset', sfJun.sunset!, -0.833],
+    ['blueHour', sfJun.blueHour!, -4.5],
+    ['dusk', sfJun.dusk!, -6],
+    ['night', sfJun.night!, -18],
+  ];
+  for (const [label, hr, expectedElev] of targets) {
+    const pos = computeSolarPosition({latitude: 37.7749, date: '2026-06-21', timeOfDay: hr});
+    assertClose(pos.elevationDeg, expectedElev, 0.01, `SF Jun ${label} round-trip elev`);
+  }
+
+  // Longitude + timezone offset (SF PDT, Sydney Dec AEST southern hemisphere summer).
+  const sfPdt = solveSolarEvents(37.7749, '2026-06-21', 0, -122.4194, -7);
+  assertClose(sfPdt.solarNoonHours, 13.183611, 1e-4, 'SF Jun PDT solar noon');
+  assertClose(sfPdt.sunset!, 20.576202, 1e-4, 'SF Jun PDT sunset');
+
+  const sydDec = solveSolarEvents(-33.8688, '2026-12-21', 0, 151.2093, 10);
+  const sydJun = solveSolarEvents(-33.8688, '2026-06-21', 0, 151.2093, 10);
+  assertClose(sydDec.dayLengthHours, 14.406318, 1e-4, 'Sydney Dec summer dayLength');
+  assertClose(sydDec.sunset!, 19.088804, 1e-4, 'Sydney Dec summer sunset');
+  assert(sydDec.dayLengthHours > sydJun.dayLengthHours + 4, 'Southern hemisphere summer is longer in Dec than Jun');
+
+  // Polar day (+71° N Jun 21), Polar night (+71° N Dec 21), White nights (+60° N Jun 21).
+  const tromsoJun = solveSolarEvents(71, '2026-06-21', 0);
+  assert(tromsoJun.polarState === 'polar-day', 'Tromsø Jun is polar-day');
+  assertClose(tromsoJun.dayLengthHours, 24, 1e-6, 'Tromsø Jun dayLength = 24');
+  assert(tromsoJun.sunrise === null && tromsoJun.sunset === null && tromsoJun.night === null, 'Tromsø Jun has null sunrise/sunset/night');
+  assertClose(tromsoJun.goldenHour!, 22.391289, 1e-4, 'Tromsø Jun still crosses +6° golden hour');
+
+  const tromsoDec = solveSolarEvents(71, '2026-12-21', 0);
+  assert(tromsoDec.polarState === 'polar-night', 'Tromsø Dec is polar-night');
+  assertClose(tromsoDec.dayLengthHours, 0, 1e-6, 'Tromsø Dec dayLength = 0');
+  assert(tromsoDec.sunrise === null && tromsoDec.sunset === null && tromsoDec.goldenHour === null, 'Tromsø Dec has null sunrise/sunset/goldenHour');
+  assertClose(tromsoDec.blueHour!, 12.332748, 1e-4, 'Tromsø Dec still reaches -4.5° blue hour');
+
+  const osloJun = solveSolarEvents(60, '2026-06-21', 0);
+  assert(osloJun.polarState === 'normal', 'Oslo Jun is normal (sun dips below horizon)');
+  assert(osloJun.night === null, 'Oslo Jun has white nights (night === null)');
+
+  // resolveSolarEventTime: zero NaN across all aliases and polar regimes + proper clamping.
+  const allAliases = [
+    'dawn', 'sunrise', 'morning', 'midday', 'noon', 'afternoon',
+    'golden-hour', 'golden_hour', 'GOLDEN-HOUR-MORNING', 'golden-hour-evening',
+    'sunset', 'blue-hour', 'blue_hour', 'blue-hour-morning', 'dusk', 'twilight',
+    'night', 'midnight',
+  ];
+  const solarRegimes: Array<SolarOptions | undefined> = [
+    undefined,
+    {latitude: 37.7749, date: '2026-06-21'},
+    {latitude: 71, date: '2026-06-21'},
+    {latitude: 71, date: '2026-12-21'},
+    {latitude: 60, date: '2026-06-21'},
+  ];
+  let allEventsFinite = true;
+  for (const s of solarRegimes) {
+    for (const alias of allAliases) {
+      const t = resolveSolarEventTime(alias, s);
+      if (t === null || !Number.isFinite(t) || t < 0 || t >= 24) allEventsFinite = false;
+    }
+  }
+  assert(allEventsFinite, 'resolveSolarEventTime returns finite [0, 24) for all aliases & polar regimes');
+  assertClose(resolveSolarEventTime('night', {latitude: 60, date: '2026-06-21'})!, osloJun.solarMidnightHours, 1e-4, 'Oslo white-night clamps to solar midnight');
+  assertClose(resolveSolarEventTime('sunset', {latitude: 71, date: '2026-06-21'})!, tromsoJun.solarMidnightHours, 1e-4, 'Polar day sunset clamps to solar midnight');
+  assertClose(resolveSolarEventTime('sunrise', {latitude: 71, date: '2026-12-21'})!, tromsoDec.solarNoonHours, 1e-4, 'Polar night sunrise clamps to solar noon');
+  assert(isSolarEventName('  Golden_Hour ') === 'golden-hour', 'isSolarEventName normalizes whitespace/case/underscores');
+  assert(isSolarEventName('not-an-event') === null, 'isSolarEventName rejects unknown strings');
+  // Legacy parseTimeOfDay compatibility without solar, dynamic with solar.
+  assertClose(parseTimeOfDay('sunset')!, 18.0, 1e-6, 'parseTimeOfDay("sunset") preserves legacy 18.0 without solar');
+  assertClose(parseTimeOfDay('sunset', {latitude: 37.7749, date: '2026-06-21'})!, sfJun.sunset!, 1e-4, 'parseTimeOfDay("sunset", solar) resolves dynamically');
+
+  // parseSolarFromXR retains symbolic timeOfDayEvent and resolves timeOfDay dynamically.
+  const parsedSolar = parseSolarFromXR({solar: {latitude: 37.7749, date: '2026-06-21', timeOfDay: 'sunset'}});
+  assert(parsedSolar !== null && parsedSolar.timeOfDayEvent === 'sunset', 'parseSolarFromXR preserves timeOfDayEvent');
+  assertClose(parsedSolar!.timeOfDay!, sfJun.sunset!, 1e-4, 'parseSolarFromXR resolves sunset hour');
+
+  // parseMoodPreset with symbolic timeOfDay re-solves across seasons in evaluateDaylightState.
+  const moodPreset = parseMoodPreset({name: 'Evening', timeOfDay: 'golden-hour', lightMapIntensityScale: 0.75})!;
+  assert(moodPreset.timeOfDayEvent === 'golden-hour', 'parseMoodPreset captures timeOfDayEvent');
+  assertClose(moodPreset.lightMapIntensityScale!, 0.75, 1e-6, 'parseMoodPreset parses lightMapIntensityScale');
+  const stJun = evaluateDaylightState(12, 145, moodPreset, {latitude: 37.7749, date: '2026-06-21'});
+  const stDec = evaluateDaylightState(12, 145, moodPreset, {latitude: 37.7749, date: '2026-12-21'});
+  assertClose(stJun.hour, sfJun.goldenHour!, 1e-4, 'mood symbolic timeOfDay resolves for Jun');
+  assertClose(stDec.hour, sfDec.goldenHour!, 1e-4, 'mood symbolic timeOfDay resolves for Dec');
+  assertClose(stJun.solarElevationDeg, 6.0, 0.01, 'Jun golden-hour elevation == +6°');
+  assertClose(stDec.solarElevationDeg, 6.0, 0.01, 'Dec golden-hour elevation == +6°');
+  assertClose(stJun.lightMapIntensityScale, 0.75, 1e-6, 'DaylightState carries lightMapIntensityScale');
+}
+
+// ---------------------------------------------------------------------------
+// 4. Azimuth-aligned twilight sunsetGlow (including below -4° moonlight flip)
+// ---------------------------------------------------------------------------
+{
+  const solar: SolarOptions = {latitude: 37.7749, date: '2026-06-21'};
+  const blueHr = resolveSolarEventTime('blue-hour', solar)!; // -4.5°: isNight=true, lightDir flipped!
+  const blueSt = evaluateDaylightState(blueHr, 145, undefined, solar);
+  assert(blueSt.isNight && blueSt.sunsetGlow > 0.75, `blue-hour isNight with strong sunsetGlow (${blueSt.sunsetGlow.toFixed(3)})`);
+  // Direction toward true sun azimuth at slight elevation vs exact opposite azimuth.
+  const [sx, , sz] = blueSt.sunDirection;
+  const hLen = Math.hypot(sx, sz) || 1;
+  const toward = evaluateSkyDomeColor(sx / hLen, 0.05, sz / hLen, blueSt);
+  const away = evaluateSkyDomeColor(-sx / hLen, 0.05, -sz / hLen, blueSt);
+  assert(
+    toward[0] > away[0] + 0.05 && toward[0] - toward[2] > away[0] - away[2],
+    `evaluateSkyDomeColor sunsetGlow aligns to true sunDirection at -4.5° (toward R=${toward[0].toFixed(3)}, away R=${away[0].toFixed(3)})`,
+  );
+
+  // Also verify renderEquirectangularSkyRGBA aligns twilight glow to solarDir (not flipped moonlight).
+  const W = 64;
+  const H = 32;
+  const rgba = renderEquirectangularSkyRGBA({
+    width: W,
+    height: H,
+    mode: 'gradient',
+    zenithColor: blueSt.skyZenithColor,
+    horizonColor: blueSt.skyHorizonColor,
+    groundColor: blueSt.groundColor,
+    sunColor: blueSt.sunColor,
+    sunDir: blueSt.lightDirection,
+    solarDir: blueSt.sunDirection,
+    sunsetGlow: blueSt.sunsetGlow,
+    isNight: blueSt.isNight,
+    elevationDeg: blueSt.solarElevationDeg,
+    clouds: 0,
+  });
+  const sampleDir = (dx: number, dy: number, dz: number): [number, number, number] => {
+    const l = Math.hypot(dx, dy, dz) || 1;
+    const nx = dx / l;
+    const ny = dy / l;
+    const nz = dz / l;
+    // Match renderEquirectangularSkyRGBA equirect mapping: phi = u * 2PI, dx = -cos(phi)*cos(th), dz = -sin(phi)*cos(th)
+    // Check both pixel nearest to max cos(dot) along horizon row.
+    const row = Math.max(0, Math.min(H - 1, Math.round((0.5 - Math.asin(ny) / Math.PI) * H - 0.5)));
+    let bestU = 0;
+    let bestDot = -2;
+    for (let x = 0; x < W; x++) {
+      const phi = ((x + 0.5) / W) * Math.PI * 2;
+      // Match Three.js EquirectangularReflectionMapping (u=0 -> -X or +X; check daylight.ts formula directly):
+      const px = -Math.cos(phi);
+      const pz = Math.sin(phi);
+      // Compare with horizontal projection; fallback checked below via row max.
+      const dot = px * nx + pz * nz;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestU = x;
+      }
+    }
+    const idx = (row * W + bestU) * 4;
+    return [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
+  };
+  // At row just above horizon, ensure clear red warmth asymmetry between sunward & anti-sunward pixels.
+  const horizRow = Math.floor(H * 0.47);
+  let maxWarm = -999;
+  let minWarm = 999;
+  for (let x = 0; x < W; x++) {
+    const idx = (horizRow * W + x) * 4;
+    const warm = rgba[idx] - rgba[idx + 2];
+    if (warm > maxWarm) maxWarm = warm;
+    if (warm < minWarm) minWarm = warm;
+  }
+  assert(maxWarm - minWarm > 18, `renderEquirectangularSkyRGBA has strong azimuthal twilight glow (delta R-B=${maxWarm - minWarm})`);
+  // Also verify shifting solarDir by 180° flips which half is warmer.
+  const rgbaFlip = renderEquirectangularSkyRGBA({
+    width: W,
+    height: H,
+    mode: 'gradient',
+    zenithColor: blueSt.skyZenithColor,
+    horizonColor: blueSt.skyHorizonColor,
+    groundColor: blueSt.groundColor,
+    sunColor: blueSt.sunColor,
+    sunDir: blueSt.lightDirection,
+    solarDir: [-blueSt.sunDirection[0], blueSt.sunDirection[1], -blueSt.sunDirection[2]],
+    sunsetGlow: blueSt.sunsetGlow,
+    isNight: blueSt.isNight,
+    elevationDeg: blueSt.solarElevationDeg,
+    clouds: 0,
+  });
+  let maxX1 = 0;
+  let maxX2 = 0;
+  for (let x = 1; x < W; x++) {
+    if (rgba[(horizRow * W + x) * 4] > rgba[(horizRow * W + maxX1) * 4]) maxX1 = x;
+    if (rgbaFlip[(horizRow * W + x) * 4] > rgbaFlip[(horizRow * W + maxX2) * 4]) maxX2 = x;
+  }
+  const sep = Math.min(Math.abs(maxX1 - maxX2), W - Math.abs(maxX1 - maxX2));
+  assert(sep >= W / 2 - 2, `flipping solarDir rotates equirect glow peak by ~180° (maxX1=${maxX1}, maxX2=${maxX2}, sep=${sep})`);
+  void sampleDir;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Mock DOM helper & daylight-controls floating UI lifecycle test
+// ---------------------------------------------------------------------------
+class MockEl {
+  tagName: string;
+  className = '';
+  textContent = '';
+  type = '';
+  min = '';
+  max = '';
+  step = '';
+  value = '';
+  title = '';
+  style: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  children: MockEl[] = [];
+  parentNode: MockEl | null = null;
+  listeners = new Map<string, Set<(e: unknown) => void>>();
+  private _innerHtmlUsed = false;
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+  get innerHTML(): string {
+    return '';
+  }
+  set innerHTML(_v: string) {
+    this._innerHtmlUsed = true;
+    throw new Error('innerHTML MUST NOT be used in daylight-controls');
+  }
+  get innerHtmlUsed(): boolean {
+    return this._innerHtmlUsed;
+  }
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, String(v));
+  }
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string): boolean {
+    return this.attrs.has(k);
+  }
+  appendChild(child: MockEl): MockEl {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  removeChild(child: MockEl): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+  addEventListener(ev: string, fn: (e: unknown) => void): void {
+    let set = this.listeners.get(ev);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(ev, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(ev: string, fn: (e: unknown) => void): void {
+    this.listeners.get(ev)?.delete(fn);
+  }
+  dispatch(ev: string, payload: Record<string, unknown> = {}): void {
+    for (const fn of [...(this.listeners.get(ev) ?? [])]) fn(payload);
+  }
+  findByAttr(k: string, v: string): MockEl | null {
+    if (this.attrs.get(k) === v) return this;
+    for (const c of this.children) {
+      const hit = c.findByAttr(k, v);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  totalListenerCount(): number {
+    let n = 0;
+    for (const s of this.listeners.values()) n += s.size;
+    for (const c of this.children) n += c.totalListenerCount();
+    return n;
+  }
+}
+
+{
+  // Attribute parser & formatting helpers.
+  assert(parseDaylightControlsMode(null) === null, 'controls null -> off');
+  assert(parseDaylightControlsMode(undefined) === null, 'controls undefined -> off');
+  assert(parseDaylightControlsMode(false) === null, 'controls false -> off');
+  assert(parseDaylightControlsMode('false') === null, 'controls "false" -> off');
+  assert(parseDaylightControlsMode('0') === null, 'controls "0" -> off');
+  assert(parseDaylightControlsMode('none') === null, 'controls "none" -> off');
+  assert(parseDaylightControlsMode('') === 'full', 'controls "" -> full');
+  assert(parseDaylightControlsMode(true) === 'full', 'controls true -> full');
+  assert(parseDaylightControlsMode('true') === 'full', 'controls "true" -> full');
+  assert(parseDaylightControlsMode('compact') === 'compact', 'controls "compact" -> compact');
+  assert(formatHourHHMM(6.5) === '06:30', `formatHourHHMM(6.5) == 06:30 (got ${formatHourHHMM(6.5)})`);
+  assert(formatHourHHMM(19.4167) === '19:25', `formatHourHHMM(19.4167) == 19:25 (got ${formatHourHHMM(19.4167)})`);
+  assert(formatCompassDirection(0) === 'N' && formatCompassDirection(180) === 'S' && formatCompassDirection(225) === 'SW', 'formatCompassDirection');
+  assert(formatSolarSeason(172, 37.8) === 'Summer' && formatSolarSeason(172, -33.9) === 'Winter', 'formatSolarSeason hemisphere-aware');
+
+  // Verify source contains zero innerHTML usage.
+  const repoRootDc = fs.existsSync(path.join(process.cwd(), 'three-live/src/daylight-controls.ts'))
+    ? process.cwd()
+    : path.resolve(__dirname, '../..');
+  const dcSource = fs.readFileSync(path.join(repoRootDc, 'three-live/src/daylight-controls.ts'), 'utf8');
+  assert(!/\.innerHTML\b|outerHTML\b|insertAdjacentHTML\b/.test(dcSource), 'daylight-controls.ts never assigns innerHTML/outerHTML/insertAdjacentHTML');
+
+  // Mount in mock DOM and exercise full interaction lifecycle.
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).document = {
+    createElement: (tag: string) => new MockEl(tag),
+  };
+  try {
+    const mount = new MockEl('div');
+    const log: string[] = [];
+    const handle = createDaylightControls(
+      mount,
+      {
+        onScrubStart: () => log.push('start'),
+        onTimeInput: (h) => log.push(`input:${h.toFixed(2)}`),
+        onScrubEnd: (h) => log.push(`end:${h.toFixed(2)}`),
+        onDateChange: (d) => log.push(`date:${d}`),
+        onEventSelect: (k) => log.push(`event:${k}`),
+      },
+      'full',
+    );
+    assert(handle !== null && mount.children.length === 1, 'createDaylightControls mounts root pill');
+    const root = handle!.root as MockEl;
+    assert(root.className === 'tl-daylight-controls', 'root class is tl-daylight-controls');
+    assert(root.getAttribute('role') === 'group' && !!root.getAttribute('aria-label'), 'accessible group role & label');
+
+    // Sync normal SF Jun sunset.
+    const sfSolar: SolarOptions = {latitude: 37.7749, date: '2026-06-21'};
+    const sunsetH = resolveSolarEventTime('sunset', sfSolar)!;
+    handle!.sync({
+      mode: 'full',
+      state: evaluateDaylightState(sunsetH, 145, undefined, sfSolar),
+      solar: sfSolar,
+      activeEvent: 'sunset',
+    });
+    const timeEl = root.findByAttr('data-tl-dc', 'time')!;
+    const solarEl = root.findByAttr('data-tl-dc', 'solar')!;
+    const polarEl = root.findByAttr('data-tl-dc', 'polar')!;
+    const seasonEl = root.findByAttr('data-tl-dc', 'season')!;
+    const dateGroup = root.findByAttr('data-tl-dc', 'date-group')!;
+    const dateInput = root.findByAttr('data-tl-dc', 'date')!;
+    const slider = root.findByAttr('data-tl-dc', 'slider')!;
+    const tickRise = root.findByAttr('data-tl-dc', 'tick-sunrise')!;
+    const tickSet = root.findByAttr('data-tl-dc', 'tick-sunset')!;
+    const sunsetChip = root.findByAttr('data-tl-dc-event', 'sunset')!;
+    const dawnChip = root.findByAttr('data-tl-dc-event', 'dawn')!;
+
+    assert(timeEl.textContent === '19:25', `time readout formatted (${timeEl.textContent})`);
+    assert(solarEl.textContent.includes('-0.8°') && solarEl.textContent.includes('NW'), `solar readout shows elev+compass (${solarEl.textContent})`);
+    assert(polarEl.style.display === 'none', 'polar badge hidden for normal latitude');
+    assert(seasonEl.textContent === 'Summer' && dateInput.value === '2026-06-21', 'date & season synced');
+    assert(tickRise.style.display === 'block' && tickSet.style.display === 'block', 'sunrise/sunset ticks visible');
+    assert(sunsetChip.getAttribute('aria-pressed') === 'true' && dawnChip.getAttribute('aria-pressed') === 'false', 'active event chip aria-pressed synced');
+
+    // Pointer/wheel events stop propagation so orbit controls don't move.
+    let stopped = 0;
+    for (const ev of ['pointerdown', 'pointermove', 'mousedown', 'touchstart', 'wheel']) {
+      root.dispatch(ev, {stopPropagation: () => { stopped++; }});
+    }
+    assert(stopped === 5, `root stops propagation on all 5 orbit-blocking events (got ${stopped})`);
+
+    // Slider drag -> input -> pointerup.
+    slider.value = '15.50';
+    slider.dispatch('input');
+    slider.dispatch('pointerup');
+    assert(
+      log.includes('start') && log.includes('input:15.50') && log.includes('end:15.50'),
+      `slider scrub emits start/input/end (${log.join(',')})`,
+    );
+
+    // Date change + chip click.
+    dateInput.value = '2026-12-21';
+    dateInput.dispatch('change');
+    dateInput.value = 'invalid-date';
+    dateInput.dispatch('change');
+    dawnChip.dispatch('click');
+    assert(log.includes('date:2026-12-21') && !log.includes('date:invalid-date'), 'date change validates ISO YYYY-MM-DD');
+    assert(log.includes('event:dawn'), 'chip click emits onEventSelect');
+
+    // Compact mode + Polar Day / Polar Night badges.
+    const polarDaySolar: SolarOptions = {latitude: 71, date: '2026-06-21'};
+    handle!.sync({
+      mode: 'compact',
+      state: evaluateDaylightState(0, 145, undefined, polarDaySolar),
+      solar: polarDaySolar,
+      activeEvent: null,
+    });
+    assert(dateGroup.style.display === 'none', 'compact mode hides date group');
+    assert(polarEl.textContent === 'Polar Day' && polarEl.style.display === 'inline-block', 'Polar Day badge shown');
+    assert(tickRise.style.display === 'none' && tickSet.style.display === 'none', 'sunrise/sunset ticks hidden on polar day');
+
+    const polarNightSolar: SolarOptions = {latitude: 71, date: '2026-12-21'};
+    handle!.sync({
+      mode: 'full',
+      state: evaluateDaylightState(12, 145, undefined, polarNightSolar),
+      solar: polarNightSolar,
+      activeEvent: null,
+    });
+    assert(polarEl.textContent === 'Polar Night' && polarEl.style.display === 'inline-block', 'Polar Night badge shown');
+
+    // Clean teardown removes element & detaches every listener.
+    assert(root.totalListenerCount() > 0, 'listeners attached prior to dispose');
+    handle!.dispose();
+    assert(mount.children.length === 0, 'dispose removes pill from mount');
+    assert(root.totalListenerCount() === 0, `dispose removes all listeners (left=${root.totalListenerCount()})`);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. LightingRuntimeHost: dynamic event re-resolution, PMREM scrub throttle,
+//    skyBuf reuse, shadow invalidation & decoupled lightMapRole zero-drift!
+// ---------------------------------------------------------------------------
+{
+  installLightingRuntime();
+  const host = getSharedRegistry().lightingRuntimeHost!;
+  assert(Boolean(host), 'lightingRuntimeHost registered');
+
+  // Materials: sky-ambient (with lightMapMoods), electric (direct lightMap), combined (default).
+  const lmTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const lmCozy = new THREE.DataTexture(new Uint8Array([255, 180, 120, 255]), 1, 1);
+  const matSky = new THREE.MeshStandardMaterial({lightMap: lmTex, lightMapIntensity: 1.5});
+  setLightMapMoodRecord(matSky, {
+    base: {tex: lmTex, intensity: 1.5, texCoord: 1},
+    moods: {evening: {tex: lmCozy, intensity: 2.0, texCoord: 1}},
+    role: 'sky-ambient',
+  });
+  const matElec = new THREE.MeshStandardMaterial({lightMap: lmTex, lightMapIntensity: 1.2});
+  matElec.userData = {xr: {lightMapRole: 'electric'}};
+  const matComb = new THREE.MeshStandardMaterial({lightMap: lmTex, lightMapIntensity: 0.9});
+  const meshes = [
+    new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), matSky),
+    new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), matElec),
+    new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), matComb),
+  ];
+
+  let td: number | null = null;
+  let tr: string | number | null = null;
+  let sa = 145;
+  let dl: DaylightLampsMode = 'auto';
+  let am: unknown = null;
+  let dlEnv = 1;
+  let pmremBakes = 0;
+  let renderRequests = 0;
+  const skyCfg: Record<string, unknown> = {
+    sky: 'gradient',
+    solarLatitude: 37.7749,
+    solarDate: '2026-06-21',
+  };
+  const scene = new THREE.Scene();
+  const uiRoot = new MockEl('div');
+  const container = new MockEl('div');
+  (container as unknown as {uiRoot: MockEl}).uiRoot = uiRoot;
+  const renderer = {
+    shadowMap: {enabled: true, needsUpdate: false},
+    toneMapping: THREE.NoToneMapping,
+    toneMappingExposure: 1,
+  };
+  const pmremGenerator = {
+    fromEquirectangular: (_tex: unknown) => {
+      pmremBakes++;
+      return {texture: new THREE.Texture(), dispose: () => {}};
+    },
+  };
+  const bridge = {
+    d: () => false,
+    pg: () => pmremGenerator,
+    ce: () => false,
+    he: () => false,
+    cs: () => false,
+    gr: () => null,
+    mo: () => meshes,
+    no: () => [],
+    sl: () => [],
+    sf: () => [],
+    oe: () => new Map(),
+    td: () => td,
+    setTd: (v: number | null) => { td = v; },
+    tr: () => tr,
+    setTr: (v: string | number | null) => { tr = v; },
+    sa: () => sa,
+    setSa: (v: number) => { sa = v; },
+    dl: () => dl,
+    setDl: (v: DaylightLampsMode) => { dl = v; },
+    sc: () => skyCfg,
+    am: () => am,
+    setAm: (v: unknown) => { am = v; },
+    es: () => dlEnv,
+    setDlEnv: (v: number) => { dlEnv = v; },
+    em: () => null,
+    ac: () => null,
+    setExp: () => {},
+    setMoodExp: () => {},
+    setStudioVis: () => {},
+    applyEnv: () => {},
+    applyExp: () => {},
+    applySms: () => {},
+    reapply: () => {},
+  };
+  const viewer: Record<string, unknown> = {
+    scene,
+    camera: new THREE.PerspectiveCamera(45, 1, 0.1, 100),
+    renderer,
+    container,
+    bounds: {center: new THREE.Vector3(0, 0, 0), radius: 5},
+    shadowMaps: 'auto',
+    getShadowMapSize: () => 1024,
+    getLightingBridge: () => bridge,
+    requestRender: () => { renderRequests++; },
+  };
+  const T = {
+    ...THREE,
+    getLightMapMoodRecord,
+    resolveActiveLightMapBinding,
+    resolveShadowFilterConfig: () => ({radius: 2, blurSamples: 8}),
+    computeDirectionalShadowNormalBias: () => 0.02,
+  };
+
+  // (a) Symbolic event re-resolution on solar-date change (Jun -> Dec shifts sunset ~2.68 h).
+  host.setTimeOfDay(viewer, 'sunset', T);
+  host.applyDaylight(viewer, T);
+  const junTd = td!;
+  assertClose(junTd, 19.414717, 1e-4, 'host resolves sunset for Jun 21');
+  const firstSkyTex = (viewer.daylightSkyMat as THREE.MeshBasicMaterial | undefined)?.map as THREE.DataTexture | undefined;
+  const firstSkyData = firstSkyTex?.image?.data;
+  assert(pmremBakes === 1, `initial applyDaylight triggers 1 PMREM bake (got ${pmremBakes})`);
+
+  skyCfg.solarDate = '2026-12-21';
+  host.applyDaylight(viewer, T);
+  const decTd = td!;
+  assertClose(decTd, 16.738614, 1e-4, 'changing solarDate dynamically re-solves active sunset event');
+  assert(junTd - decTd > 2.5, 'runtime sunset shifted > 2.5 h on solstice change');
+
+  // (b) Live scrubbing throttles PMREM bakes while immediately updating sky buffer & shadows.
+  assert(DAYLIGHT_PMREM_SCRUB_INTERVAL_MS === 150, 'PMREM scrub interval is 150 ms');
+  const bakesBeforeScrub = pmremBakes;
+  host.setScrubbing!(viewer, true, T);
+  for (let i = 0; i < 20; i++) {
+    renderer.shadowMap.needsUpdate = false;
+    const sun = viewer.daylightSun as THREE.DirectionalLight;
+    sun.shadow.needsUpdate = false;
+    host.setTimeOfDay(viewer, 6 + i * 0.6, T);
+    host.applyDaylight(viewer, T);
+    assert(renderer.shadowMap.needsUpdate && sun.shadow.needsUpdate, `scrub frame ${i} invalidates sun shadow`);
+  }
+  assert(
+    pmremBakes === bakesBeforeScrub,
+    `20 rapid synchronous scrub frames trigger 0 extra PMREM bakes (before=${bakesBeforeScrub}, after=${pmremBakes})`,
+  );
+  const afterSkyData = ((viewer.daylightSkyMat as THREE.MeshBasicMaterial | undefined)?.map as THREE.DataTexture | undefined)?.image?.data;
+  assert(firstSkyData !== undefined && afterSkyData === firstSkyData, 'equirectangular skyBuf Uint8Array is reused across frames');
+
+  // Releasing scrub triggers crisp final PMREM rebake immediately.
+  host.setScrubbing!(viewer, false, T);
+  assert(pmremBakes === bakesBeforeScrub + 1, `setScrubbing(false) flushes final PMREM bake (got ${pmremBakes})`);
+
+  // (c) Decoupled MOZ_lightmap modulation across noon, night, lamps mode, moodScale & zero-drift restore.
+  host.setTimeOfDay(viewer, 'midday', T);
+  host.applyDaylight(viewer, T);
+  const noonSt = evaluateDaylightState(td!, sa, undefined, {latitude: 37.7749, date: '2026-12-21'});
+  assertClose(matSky.lightMapIntensity, 1.5 * noonSt.skyAmbientFactor, 1e-4, 'sky-ambient scaled at midday');
+  assertClose(matElec.lightMapIntensity, 1.2 * noonSt.autoLampFactor, 1e-4, 'electric scaled to 0 at midday');
+  assertClose(matComb.lightMapIntensity, 0.9, 1e-4, 'combined unchanged at midday');
+
+  host.setTimeOfDay(viewer, 'night', T);
+  host.applyDaylight(viewer, T);
+  assertClose(matSky.lightMapIntensity, 1.5 * 0.06, 1e-4, 'sky-ambient drops to 0.06x at night');
+  assertClose(matElec.lightMapIntensity, 1.2 * 1.0, 1e-4, 'electric rises to 1.0x at night');
+  assertClose(matComb.lightMapIntensity, 0.9, 1e-4, 'combined unchanged at night');
+
+  // Mood with lightMapMoods + lightMapIntensityScale composes with zero drift across repeated calls.
+  host.setMood(viewer, {name: 'evening', timeOfDay: 'golden-hour', lightMapIntensityScale: 0.5}, T);
+  host.applyDaylight(viewer, T);
+  host.applyLightMapScale!(viewer, T);
+  host.applyLightMapScale!(viewer, T);
+  const ghLighting = evaluateSolarElevationLighting(6.0);
+  assertClose(matSky.lightMapIntensity, 2.0 * ghLighting.skyAmbientFactor * 0.5, 1e-3, 'lightMapMoods + sky-ambient + moodScale compose with zero drift');
+  assertClose(matElec.lightMapIntensity, 1.2 * ghLighting.autoLampFactor * 0.5, 1e-3, 'electric + moodScale compose with zero drift');
+  assertClose(matComb.lightMapIntensity, 0.9 * 0.5, 1e-4, 'combined respects moodScale with zero drift');
+
+  // Deactivate daylight restores exact unscaled baseline intensities.
+  host.deactivateDaylight(viewer, T);
+  assertClose(matSky.lightMapIntensity, 1.5, 1e-6, 'deactivateDaylight restores sky-ambient base intensity');
+  assertClose(matElec.lightMapIntensity, 1.2, 1e-6, 'deactivateDaylight restores electric base intensity');
+  assertClose(matComb.lightMapIntensity, 0.9, 1e-6, 'deactivateDaylight restores combined base intensity');
+
+  // Opt-in daylight-controls via host.syncControls (off by default, mounts on uiRoot when enabled, disposes when disabled).
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).document = {createElement: (tag: string) => new MockEl(tag)};
+  try {
+    host.syncControls!(viewer);
+    assert(uiRoot.children.length === 0, 'daylight-controls is off by default');
+    skyCfg.daylightControls = 'true';
+    host.syncControls!(viewer);
+    assert(uiRoot.children.length === 1 && uiRoot.children[0].className === 'tl-daylight-controls', 'daylight-controls mounts on uiRoot');
+    skyCfg.daylightControls = 'false';
+    host.syncControls!(viewer);
+    assert(uiRoot.children.length === 0, 'daylight-controls="false" cleanly tears down pill');
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+
+  host.onDispose(viewer);
+  void renderRequests;
+}
+
+// ---------------------------------------------------------------------------
+// 7. LightMapRole parsing, pure formula, schema TL202, and GLB round-trip
+// ---------------------------------------------------------------------------
+{
+  assert(tryParseLightMapRole('sky-ambient') === 'sky-ambient', 'tryParse sky-ambient');
+  assert(tryParseLightMapRole('SKY_AMBIENT') === 'sky-ambient', 'tryParse SKY_AMBIENT');
+  assert(tryParseLightMapRole('skyAmbient') === 'sky-ambient', 'tryParse skyAmbient');
+  assert(tryParseLightMapRole('electric') === 'electric', 'tryParse electric');
+  assert(tryParseLightMapRole('combined') === 'combined', 'tryParse combined');
+  assert(tryParseLightMapRole('bogus') === null, 'tryParse rejects unknown role');
+  assert(parseLightMapRole('bogus') === 'combined', 'parseLightMapRole defaults to combined');
+
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'sky-ambient', 0.5, 0.8, 'auto'), 0.6, 1e-6, 'lm sky-ambient auto');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'sky-ambient', 0.5, 0.8, 'off', 0.75), 0.45, 1e-6, 'lm sky-ambient + moodScale');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'electric', 0.5, 0.8, 'auto'), 0.96, 1e-6, 'lm electric auto');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'electric', 0.5, 0.8, 'on'), 1.2, 1e-6, 'lm electric on');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'electric', 0.5, 0.8, 'off'), 0.0, 1e-6, 'lm electric off');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'electric', 0.5, 0.8, 'all-punctual', 1.5), 1.44, 1e-6, 'lm electric all-punctual + scale');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'combined', 0.06, 1.0, 'auto'), 1.2, 1e-6, 'lm combined auto');
+  assertClose(computeEffectiveLightmapIntensity(1.2, 'combined', 0.06, 1.0, 'auto', 0.5), 0.6, 1e-6, 'lm combined + scale');
+
+  // xr-trait-schema validation: valid roles produce 0 issues; invalid role or negative scale emits TL202.
+  const okDiags = validateXRTraits({
+    lightMapRole: 'sky-ambient',
+    moods: {dusk: {timeOfDay: 'sunset', lightMapIntensityScale: 0.8}},
+  });
+  assert(okDiags.filter((d) => d.code === 'TL202').length === 0, 'valid lightMapRole & lightMapIntensityScale pass schema');
+  const badDiags = validateXRTraits({
+    lightMapRole: 'invalid-role',
+    moods: {dusk: {timeOfDay: 'sunset', lightMapIntensityScale: -1}},
+  });
+  const tl202 = badDiags.filter((d) => d.code === 'TL202');
+  assert(tl202.length >= 2, `invalid lightMapRole & negative lightMapIntensityScale emit TL202 (got ${tl202.length})`);
+
+  // sceneToGLB -> parseGLB round-trip for material.extras.xr.lightMapRole (both camelCase & snake_case).
+  const glbScene = new THREE.Scene();
+  const lm = new THREE.DataTexture(new Uint8Array([200, 220, 255, 255]), 1, 1);
+  lm.needsUpdate = true;
+  const g1 = new THREE.PlaneGeometry(2, 2);
+  g1.setAttribute('uv1', g1.attributes.uv.clone());
+  const m1 = new THREE.MeshStandardMaterial({name: 'SkyWall', lightMap: lm, lightMapIntensity: 1.4});
+  m1.userData = {xr: {lightMapRole: 'sky-ambient'}};
+  const m2 = new THREE.MeshStandardMaterial({name: 'LampWall', lightMap: lm, lightMapIntensity: 1.1});
+  m2.userData = {xr: {light_map_role: 'electric'}};
+  glbScene.add(new THREE.Mesh(g1, m1));
+  glbScene.add(new THREE.Mesh(g1.clone(), m2));
+  const glbBuf = sceneToGLB(glbScene as unknown as Parameters<typeof sceneToGLB>[0]);
+  const parsed = parseGLB(glbBuf);
+  const mats = (parsed.gltf.materials ?? []) as Array<{name?: string; extras?: {xr?: {lightMapRole?: string}}}>;
+  const pSky = mats.find((m) => m.name === 'SkyWall');
+  const pElec = mats.find((m) => m.name === 'LampWall');
+  assert(pSky?.extras?.xr?.lightMapRole === 'sky-ambient', `GLB round-trip preserves sky-ambient (got ${pSky?.extras?.xr?.lightMapRole})`);
+  assert(pElec?.extras?.xr?.lightMapRole === 'electric', `GLB round-trip normalizes light_map_role -> electric (got ${pElec?.extras?.xr?.lightMapRole})`);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Bundle isolation sentinels & ThreeLiveElement attribute check
+// ---------------------------------------------------------------------------
+{
+  const repoRoot = fs.existsSync(path.join(process.cwd(), 'three-live/src/three-live-element.ts'))
+    ? process.cwd()
+    : path.resolve(__dirname, '../..');
+  const elSrc = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
+  assert(elSrc.includes('daylight-controls'), 'ThreeLiveElement observes daylight-controls');
+
+  const viewerMin = path.join(repoRoot, 'dist/three-live-viewer.min.js');
+  const viewerBundler = path.join(repoRoot, 'three-live/dist/three-live-viewer.bundler.mjs');
+  const lightingMin = path.join(repoRoot, 'dist/three-live-lighting.min.js');
+  const sentinels = [
+    'solveSolarEvents',
+    'evaluateSolarElevationLighting',
+    'kelvinToLinearRgb',
+    'tl-daylight-controls',
+  ];
+  if (fs.existsSync(viewerMin)) {
+    const vTxt = fs.readFileSync(viewerMin, 'utf8');
+    for (const tok of sentinels) {
+      assert(!vTxt.includes(tok), `dist/three-live-viewer.min.js excludes ${tok}`);
+    }
+  }
+  if (fs.existsSync(viewerBundler)) {
+    const bTxt = fs.readFileSync(viewerBundler, 'utf8');
+    for (const tok of sentinels) {
+      assert(!bTxt.includes(tok), `three-live-viewer.bundler.mjs excludes ${tok}`);
+    }
+  }
+  if (fs.existsSync(lightingMin)) {
+    const lTxt = fs.readFileSync(lightingMin, 'utf8');
+    for (const tok of sentinels) {
+      assert(lTxt.includes(tok), `dist/three-live-lighting.min.js exports/includes ${tok}`);
+    }
+  }
+}
+
+console.log(`F3 Continuous Solar tests: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

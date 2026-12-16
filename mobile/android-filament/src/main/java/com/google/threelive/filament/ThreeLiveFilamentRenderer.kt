@@ -2950,6 +2950,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     applyDaylight()
   }
 
+  /**
+   * Sets a symbolic solar event shortcut (e.g. `"sunset"`, `"golden-hour"`, `"blue-hour"`),
+   * re-solved automatically on subsequent [setSolarOptions] calls, and refreshes Filament daylight.
+   */
+  fun setTimeOfDayEvent(event: String?) {
+    daylightController.setTimeOfDayEvent(event)
+    applyDaylight()
+  }
+
   /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */
   fun applyDaylight() {
     if (disposed) return
