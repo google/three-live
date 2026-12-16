@@ -480,6 +480,9 @@ export {
   type IKQuat,
   type TwoBoneIKSolution,
 } from './three-live/src/plugins/ik';
+/** `three-live/animation`: KHR_animation_pointer runtime + animated / skinned USDZ writer installers. */
+export {installAnimationPointer} from './three-live/src/khr-animation-pointer';
+export {installUsdzAnimExt} from './three-live/src/usdz-anim-ext';
 export {
   extractNodeInstancing,
   instancingPlugin,

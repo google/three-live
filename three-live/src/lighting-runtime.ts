@@ -532,7 +532,11 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
   const p = st.lastLmParams;
   if (!p) return;
   const three = T ?? st.lastThree;
-  const getRec = typeof three?.getLightMapMoodRecord === 'function' ? three.getLightMapMoodRecord : null;
+  // `MOZ_lightmap` records live in the registered `lightmapShadows` host (Viewer Slim Tier 1).
+  const getRec =
+    typeof three?.getLightMapMoodRecord === 'function'
+      ? three.getLightMapMoodRecord
+      : (getSharedRegistry().lightmapShadows?.get ?? null);
   const ctx = viewer.getLightingBridge();
   const seen = new Set<unknown>();
   for (const mesh of ctx.mo?.() || []) {
@@ -590,7 +594,11 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
 // tslint:disable-next-line:no-any
 function restoreLightmapBaselines(st: LightingViewerState, T?: Record<string, any> | null): void {
   const three = T ?? st.lastThree;
-  const getRec = typeof three?.getLightMapMoodRecord === 'function' ? three.getLightMapMoodRecord : null;
+  // `MOZ_lightmap` records live in the registered `lightmapShadows` host (Viewer Slim Tier 1).
+  const getRec =
+    typeof three?.getLightMapMoodRecord === 'function'
+      ? three.getLightMapMoodRecord
+      : (getSharedRegistry().lightmapShadows?.get ?? null);
   for (const mat of st.lmTouched) {
     const rec = getRec ? getRec(mat) : undefined;
     if (rec?.base && typeof rec.base.intensity === 'number') {
@@ -2247,7 +2255,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
 /**
  * Registers the procedural daylight, mood preset, and adaptive-exposure runtime
- * host on `getSharedRegistry()` (idempotent).
+ * host on `getSharedRegistry()` (idempotent). Entries pair it with
+ * `installLightmapShadows()` (`lightmap-shadows.ts`) for `MOZ_lightmap` and
+ * nearest-N local shadow lights.
  */
 export function installLightingRuntime(): void {
   const reg = getSharedRegistry();

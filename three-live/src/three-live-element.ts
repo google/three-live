@@ -122,7 +122,7 @@ import {
   clampMaxLocalShadowLights,
   DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
   parseMaxLocalShadowLights,
-} from './lightmap-shadows';
+} from './lightmap-core';
 import {
   defaultLottieLoaderLocation,
   resolveDracoDecoderLocation,

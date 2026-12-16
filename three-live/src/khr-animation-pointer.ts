@@ -20,6 +20,21 @@
  * nodes, materials, and punctual lights in sync with `AnimationMixer`.
  */
 
+import {
+  gltfHasOnTickInteractivity,
+  INTERACTIVITY_MAX_GRAPH_NODES,
+  INTERACTIVITY_MAX_VARIABLES,
+  isAnimationSupersededByInteractivity,
+} from './interactivity-supersede';
+import {getSharedRegistry, wakeLiveViewers} from './plugin';
+
+export {
+  gltfHasOnTickInteractivity,
+  INTERACTIVITY_MAX_GRAPH_NODES,
+  INTERACTIVITY_MAX_VARIABLES,
+  isAnimationSupersededByInteractivity,
+};
+
 export type KhrPointerKind =
   | 'nodeVisibility'
   | 'matBaseColor'
@@ -71,9 +86,6 @@ const COMP_COUNTS: Record<string, number> = {
 };
 
 const MAX_POINTER_CHANNELS = 512;
-/** Keep in sync with `MAX_GRAPH_NODES` / `MAX_VARIABLES` in `plugins/interactivity.ts`. */
-export const INTERACTIVITY_MAX_GRAPH_NODES = 1024;
-export const INTERACTIVITY_MAX_VARIABLES = 256;
 const MAX_POINTER_KEYFRAMES = 16384;
 
 function parsePointerTarget(
@@ -210,48 +222,6 @@ function isMonotonicTimes(times: Float32Array): boolean {
     prev = t;
   }
   return true;
-}
-
-/**
- * Returns `true` when `gltf.extensions.KHR_interactivity` contains an active
- * `event/onTick` node that supersedes baked fallback animation clips marked
- * with `extras.supersededByInteractivity === true`.
- */
-// tslint:disable-next-line:no-any
-export function gltfHasOnTickInteractivity(gltf: any): boolean {
-  const ext = gltf?.extensions?.KHR_interactivity;
-  if (!ext || typeof ext !== 'object') return false;
-  const graph = Array.isArray(ext.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
-  if (!graph || !Array.isArray(graph.nodes)) return false;
-  // A graph the runtime VM rejects never runs, so it must not suppress the
-  // portable fallback clips (mirrors `InteractivityVM` / native session limits).
-  if (graph.nodes.length > INTERACTIVITY_MAX_GRAPH_NODES) return false;
-  if (Array.isArray(graph.variables) && graph.variables.length > INTERACTIVITY_MAX_VARIABLES) {
-    return false;
-  }
-  const decls = Array.isArray(graph.declarations) ? graph.declarations : [];
-  for (const n of graph.nodes) {
-    if (!n || typeof n !== 'object') continue;
-    const op =
-      typeof n.op === 'string'
-        ? n.op
-        : typeof n.declaration === 'number'
-          ? decls[n.declaration]?.op
-          : undefined;
-    if (op === 'event/onTick') return true;
-  }
-  return false;
-}
-
-/**
- * Returns `true` when animation clip `animIndex` is a portable baked fallback
- * superseded by an active `KHR_interactivity` `event/onTick` graph.
- */
-// tslint:disable-next-line:no-any
-export function isAnimationSupersededByInteractivity(gltf: any, animIndex: number): boolean {
-  if (!gltf || !Array.isArray(gltf.animations)) return false;
-  const anim = gltf.animations[animIndex];
-  return Boolean(anim?.extras?.supersededByInteractivity === true) && gltfHasOnTickInteractivity(gltf);
 }
 
 /** Parses all `KHR_animation_pointer` channels across `gltf.animations`. */
@@ -586,4 +556,22 @@ export class KhrAnimationPointerPlayer {
     }
     return changed;
   }
+}
+
+/** Shared `KHR_animation_pointer` runtime host (see `SharedThreeLiveRegistry.animationPointer`). */
+export const animationPointerHost = {
+  parse: parseKhrAnimationPointerClips,
+  Player: KhrAnimationPointerPlayer,
+};
+
+/**
+ * Installs the `KHR_animation_pointer` runtime (material, visibility, and
+ * punctual-light tracks) on the shared registry so `ThreeJsView` evaluates
+ * pointer clips, and re-hydrates already-loaded viewers. Idempotent.
+ */
+export function installAnimationPointer(): void {
+  const reg = getSharedRegistry();
+  if (reg.animationPointer) return;
+  reg.animationPointer = animationPointerHost;
+  wakeLiveViewers();
 }

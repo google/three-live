@@ -48,9 +48,12 @@ import {
 } from './three-convert';
 import type {GLBData} from './glb-utils';
 import type {ThreeJsView as ThreeView} from './three-js-view';
+import {installUsdzAnimExt} from './usdz-anim-ext';
 import {installViewXRHosts} from './view-xr-hosts';
 
 installViewXRHosts();
+// Scene -> USDZ AR packaging keeps animated / skinned UsdSkel export.
+installUsdzAnimExt();
 
 export {
   buildUSDZZip,

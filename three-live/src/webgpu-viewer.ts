@@ -52,7 +52,11 @@ import {
   registerWebRendererFactory,
   type WebRendererFactory,
 } from './renderer-adapter';
+import {installLightmapShadows} from './lightmap-shadows';
 import {glbToUSDZ} from './three-convert';
+// Next to three-convert / three-js-view for gzip locality (optional).
+import {installUsdzAnimExt} from './usdz-anim-ext';
+import {installAnimationPointer} from './khr-animation-pointer';
 import {
   ThreeJsView,
   parseQualityPreset,
@@ -233,7 +237,10 @@ export function registerWebGPURenderer(): void {
     registerPlugin(webgpuTslViewerPlugin);
   }
   installWebGPUScreenSpaceAO();
+  installLightmapShadows();
   installLightingRuntime();
+  installUsdzAnimExt();
+  installAnimationPointer();
   installPlanarMirrors();
   installPostProcessing();
   installInteractivity();

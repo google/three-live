@@ -77,6 +77,7 @@ import {installTslExtension} from './tsl/author';
 import {bakeTslFallbackPbr} from './tsl/bake';
 import {compileGlslToTsl} from './tsl/from-glsl';
 import {serializeTslToUsda} from './tsl/usdz';
+import {installUsdzAnimExt} from './usdz-anim-ext';
 import {registerSimTraitSchema} from './xr-sim-schema';
 import {registerXRTraitSerializer} from './xr-trait-schema';
 
@@ -398,6 +399,7 @@ function ensureHostedAuthorGlobals(): void {
   setDeferredNativeAOImpl = aoExt.setDeferredNativeAO;
   takeDeferredNativeAOImpl = aoExt.takeDeferredNativeAO;
   getSharedRegistry().bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+  installUsdzAnimExt();
 
   if (typeof g['__three_live_reset_scene__'] !== 'function') {
     const sharedReg = getSharedRegistry();

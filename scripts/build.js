@@ -328,6 +328,11 @@ function buildTarget(options) {
     // Viewer bundles that keep `three` external import the default
     // KTX2Loader lazily instead of bundling it.
     'THREE_LIVE_LAZY_KTX2': keepsThreeExternal ? 'true' : 'false',
+    // Bundles that install the KHR_animation_pointer / MOZ_lightmap hosts at
+    // init compile out ThreeJsView's late plugin re-hydration paths.
+    'THREE_LIVE_BUNDLED_HOSTS':
+        /[\\/]src[\\/](?:index|full|webgpu-viewer|three-view-entry)\.ts$/.test(
+            String((options.entryPoints || [])[0] || '')) ? 'true' : 'false',
     ...(options.format !== 'esm'
       ? {'import.meta.url': '"https://three-live.local/"'}
       : {}),
@@ -347,7 +352,7 @@ function buildTarget(options) {
   const threeExamplesDir = path.join(threePkgDir, 'examples');
   const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
   const isHeadlessOnly =
-    /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
+    /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-convert-bundle\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
   const isWebGPUEntry =
     /webgpu-viewer\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
     !process.env.THREE_SRC_DIR &&
@@ -540,7 +545,7 @@ async function buildThreeLive() {
 
   // 2. ThreeView / ThreeJsView (ESM & CJS)
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-js-view.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-view-entry.ts')],
     bundle: true,
     format: 'esm',
     minify: true,
@@ -549,7 +554,7 @@ async function buildThreeLive() {
     outfile: path.join(tlDist, 'three-view.js'),
   });
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-js-view.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-view-entry.ts')],
     bundle: true,
     format: 'cjs',
     minify: true,
@@ -606,9 +611,9 @@ async function buildThreeLive() {
     outfile: path.join(tlDist, 'three-xr.cjs'),
   });
 
-  // 5. ThreeConvert (ESM & CJS)
+  // 5. ThreeConvert (ESM & CJS) — full converter incl. animated USD writer
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-convert.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-convert-bundle.ts')],
     bundle: true,
     format: 'esm',
     minify: true,
@@ -617,7 +622,7 @@ async function buildThreeLive() {
     outfile: path.join(tlDist, 'three-convert.js'),
   });
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-convert.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-convert-bundle.ts')],
     bundle: true,
     format: 'cjs',
     minify: true,
@@ -2344,6 +2349,7 @@ async function buildThreeLive() {
       '};',
       '',
       'export declare function installLightingRuntime(): void;',
+      'export declare function installLightmapShadows(): void;',
       'export declare function installAOBakerExtension(threeNs?: any, registry?: any): void;',
       'export declare function bakeUsdzMeshesAO(meshes: any[], options?: {intensity?: number; radius?: number | \'auto\'}): void;',
       'export declare const DAYLIGHT_PMREM_SCRUB_INTERVAL_MS: number;',
@@ -2967,7 +2973,13 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '295', noMangleBudgetKb: '298', noTerserBudgetKb: '305'},
+    // <model-viewer> ceiling (284.3 KB gz). Raising it needs an explicit
+    // "viewer budget" note in the PR (see Viewer Slim Tier 1).
+    {name: 'three-live-viewer.min.js', budgetKb: '284', noMangleBudgetKb: '287', noTerserBudgetKb: '294'},
+    // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
+    // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
+    // in bundles that ship every plugin, in exchange for −12 KB gz in
+    // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
     {name: 'three-live-webgpu.min.js', budgetKb: '445', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
     {name: 'three-live.min.js', budgetKb: '489', noMangleBudgetKb: '493', noTerserBudgetKb: '505'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
@@ -2981,7 +2993,7 @@ function reportSizes() {
     {name: 'three-live-kit-furniture.min.js', budgetKb: '30'},
     {name: 'three-live-kits.min.js', budgetKb: '228'},
     {name: 'three-live-procedural.min.js', budgetKb: '40'},
-    {name: 'three-live-animation.min.js', budgetKb: '12'},
+    {name: 'three-live-animation.min.js', budgetKb: '17'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},

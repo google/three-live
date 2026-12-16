@@ -101,6 +101,9 @@ pub const PLUGIN_INTERACTIVITY_BUNDLE: &str = "three-live-interactivity.min.js";
 pub const PLUGIN_MIRRORS_BUNDLE: &str = "three-live-mirrors.min.js";
 /// Plugin bundle filename for deferred procedural PBR material preset hydration (P1a).
 pub const PLUGIN_PROCEDURAL_BUNDLE: &str = "three-live-procedural.min.js";
+/// Plugin bundle filename for `KHR_animation_pointer` playback and the animated / skinned
+/// USDZ writer (UsdSkel, BlendShapes, `timeSamples`), omitted by the lean WebGL viewer.
+pub const PLUGIN_ANIMATION_BUNDLE: &str = "three-live-animation.min.js";
 
 /// Environment variable checked when `--dist-dir` is omitted.
 pub const ENV_DIST_DIR: &str = "THREE_LIVE_DIST_DIR";
@@ -191,6 +194,9 @@ pub struct GlbFeatureFlags {
     pub uses_walkthrough: bool,
     pub uses_draco: bool,
     pub uses_basisu: bool,
+    /// `KHR_animation_pointer` channels, skins, or morph targets (pointer playback and
+    /// animated / skinned AR Quick Look USDZ need `three-live-animation` in the lean viewer).
+    pub uses_animation_ext: bool,
 }
 
 /// Resolved script plan returned by [`plan_export_scripts`], shared between CLI and library API.
@@ -1266,12 +1272,20 @@ pub fn plan_export_scripts(
                 "GLB declares deferred procedural material presets",
             ));
         }
-        // `three-live-viewer.min.js` (WebGL GLB mode) bundles no sidecar plugins.
+        // `three-live-viewer.min.js` (WebGL GLB mode) bundles no sidecar plugins: lighting
+        // (daylight / moods / fog / sky + MOZ_lightmap + nearest-N local shadows), animation
+        // (KHR_animation_pointer + animated / skinned USDZ), interactivity, and mirrors are opt-in.
         if options.renderer == HtmlRenderer::WebGl {
             if mood_enables_lighting(options.mood.as_deref()) || features.uses_lighting {
                 auto_candidates.push((
                     PLUGIN_LIGHTING_BUNDLE,
                     "mood/lighting metadata with lean WebGL viewer",
+                ));
+            }
+            if features.uses_animation_ext {
+                auto_candidates.push((
+                    PLUGIN_ANIMATION_BUNDLE,
+                    "GLB declares KHR_animation_pointer / skins / morph targets with lean WebGL viewer",
                 ));
             }
             if features.uses_interactivity {
@@ -1560,6 +1574,42 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
                     .is_some_and(serde_json::Value::is_object)
             })
         });
+    flags.uses_lighting = has_ext("MOZ_lightmap");
+
+    let arr_of = |key: &str| root.get(key).and_then(|v| v.as_array());
+    let pointer_channels = arr_of("animations").is_some_and(|anims| {
+        anims.iter().any(|a| {
+            a.get("channels").and_then(|c| c.as_array()).is_some_and(|chs| {
+                chs.iter().any(|ch| {
+                    ch.get("target").and_then(|t| t.get("path")).and_then(|p| p.as_str())
+                        == Some("pointer")
+                })
+            })
+        })
+    });
+    let has_skins = arr_of("skins").is_some_and(|s| !s.is_empty());
+    let has_morphs = arr_of("meshes").is_some_and(|meshes| {
+        meshes.iter().any(|m| {
+            m.get("primitives").and_then(|p| p.as_array()).is_some_and(|prims| {
+                prims.iter().any(|p| {
+                    p.get("targets").and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty())
+                })
+            })
+        })
+    });
+    flags.uses_animation_ext =
+        has_ext("KHR_animation_pointer") || pointer_channels || has_skins || has_morphs;
+
+    if let Some(mats) = arr_of("materials") {
+        if mats.iter().any(|m| {
+            m.get("extensions")
+                .and_then(|e| e.get("MOZ_lightmap"))
+                .is_some_and(serde_json::Value::is_object)
+                || m.get("extras").is_some_and(extras_has_lightmap_moods)
+        }) {
+            flags.uses_lighting = true;
+        }
+    }
 
     for root_extras in
         [root.get("asset").and_then(|a| a.get("extras")), root.get("extras")].into_iter().flatten()
@@ -2570,8 +2620,80 @@ mod tests {
         );
         let f2 = inspect_glb_features(&with_extras);
         assert!(f2.uses_lighting && f2.uses_planar_mirror && f2.uses_interactivity);
+        assert!(!f2.uses_animation_ext);
+
+        // MOZ_lightmap (extensionsUsed, material extension, or extras.xr.lightMapMoods) -> lighting.
+        for json in [
+            r#"{"asset":{"version":"2.0"},"extensionsUsed":["MOZ_lightmap"]}"#,
+            r#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"MOZ_lightmap":{"index":0}}}]}"#,
+            r#"{"asset":{"version":"2.0"},"materials":[{"extras":{"xr":{"lightMapMoods":{"dusk":{"index":1}}}}}]}"#,
+        ] {
+            let f = inspect_glb_features(&make_minimal_glb(json));
+            assert!(f.uses_lighting && !f.uses_animation_ext, "lightmap not detected: {json}");
+        }
+
+        // KHR_animation_pointer (extension or pointer channel), skins, morph targets -> animation.
+        for json in [
+            r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"]}"#,
+            r#"{"asset":{"version":"2.0"},"animations":[{"channels":[{"sampler":0,"target":{"path":"pointer"}}],"samplers":[]}]}"#,
+            r#"{"asset":{"version":"2.0"},"skins":[{"joints":[0]}]}"#,
+            r#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{},"targets":[{"POSITION":1}]}]}]}"#,
+        ] {
+            let f = inspect_glb_features(&make_minimal_glb(json));
+            assert!(f.uses_animation_ext && !f.uses_lighting, "animation not detected: {json}");
+        }
+        let trs_only = make_minimal_glb(
+            r#"{"asset":{"version":"2.0"},"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[]}],"skins":[]}"#,
+        );
+        assert!(!inspect_glb_features(&trs_only).uses_animation_ext);
 
         assert!(!glb_uses_meshopt(b"not-a-glb"));
+    }
+
+    #[test]
+    fn webgl_viewer_auto_inlines_animation_and_lightmap_plugins() {
+        // Viewer Slim Tier 1: the lean WebGL viewer omits KHR_animation_pointer playback,
+        // animated / skinned USDZ, and MOZ_lightmap; GLB exports must inline the plugins.
+        let glb = make_minimal_glb(
+            r#"{
+              "asset": { "version": "2.0" },
+              "extensionsUsed": ["KHR_animation_pointer", "MOZ_lightmap"],
+              "skins": [{ "joints": [0] }],
+              "materials": [{ "extensions": { "MOZ_lightmap": { "index": 0 } } }]
+            }"#,
+        );
+        let dir = make_temp_dist_dir(
+            "auto_plugins_anim_lm",
+            &[
+                (RUNTIME_WEBGL_VIEWER_BUNDLE, "var V=1;"),
+                (RUNTIME_WEBGPU_BUNDLE, "var G=1;"),
+                (PLUGIN_LIGHTING_BUNDLE, "var L=1;"),
+                (PLUGIN_ANIMATION_BUNDLE, "var A=1;"),
+            ],
+        );
+        let webgl = HtmlExportOptions { renderer: HtmlRenderer::WebGl, ..Default::default() };
+        let plan = plan_export_scripts(HtmlPayload::Glb(&glb), &webgl, &dir).unwrap();
+        assert_eq!(
+            plan.filenames,
+            vec![RUNTIME_WEBGL_VIEWER_BUNDLE, PLUGIN_LIGHTING_BUNDLE, PLUGIN_ANIMATION_BUNDLE]
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+        // The WebGPU runtime bundles both features; no sidecars.
+        let webgpu = HtmlExportOptions { renderer: HtmlRenderer::WebGpu, ..Default::default() };
+        let plan_gpu = plan_export_scripts(HtmlPayload::Glb(&glb), &webgpu, &dir).unwrap();
+        assert!(!plan_gpu.filenames.iter().any(|f| f == PLUGIN_ANIMATION_BUNDLE));
+        assert!(!plan_gpu.filenames.iter().any(|f| f == PLUGIN_LIGHTING_BUNDLE));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Missing animation bundle -> clear offline warning.
+        let dir_min = make_temp_dist_dir(
+            "auto_plugins_anim_min",
+            &[(RUNTIME_WEBGL_VIEWER_BUNDLE, "var V=1;")],
+        );
+        let plan_min = plan_export_scripts(HtmlPayload::Glb(&glb), &webgl, &dir_min).unwrap();
+        let _ = fs::remove_dir_all(&dir_min);
+        assert!(plan_min.warnings.iter().any(|w| w.contains(PLUGIN_ANIMATION_BUNDLE)));
     }
 
     #[test]

@@ -24,28 +24,28 @@ import {
   tryParseLightMapRole,
   type LightMapRole,
 } from './constants';
+import {
+  clampMaxLocalShadowLights,
+  DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+  lightmapMoodEntries,
+  resolveLightmapIntensity,
+  resolveLightmapTexCoord,
+} from './lightmap-core';
+import {getSharedRegistry, wakeLiveViewers} from './plugin';
+
+export {
+  clampMaxLocalShadowLights,
+  DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+  lightmapMoodEntries,
+  resolveLightmapIntensity,
+  resolveLightmapTexCoord,
+};
+export {MAX_LOCAL_SHADOW_LIGHTS_LIMIT, parseMaxLocalShadowLights} from './lightmap-core';
 
 export {parseLightMapRole, tryParseLightMapRole, type LightMapRole};
 
-/** Default / max simultaneous shadow-casting local punctual lights and sticky hysteresis factor. */
-export const DEFAULT_MAX_LOCAL_SHADOW_LIGHTS = 4;
-export const MAX_LOCAL_SHADOW_LIGHTS_LIMIT = 16;
+/** Sticky hysteresis factor for nearest-N local shadow light selection. */
 export const LOCAL_SHADOW_HYSTERESIS_FACTOR = 1.25;
-
-/** Clamps a numeric `max-local-shadow-lights` count into `[0, 16]` (default `4` if non-finite). */
-export function clampMaxLocalShadowLights(raw: number | null | undefined): number {
-  return typeof raw === 'number' && Number.isFinite(raw)
-    ? raw <= 0
-      ? 0
-      : Math.min(MAX_LOCAL_SHADOW_LIGHTS_LIMIT, Math.round(raw))
-    : DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
-}
-
-/** Parses `<three-live max-local-shadow-lights>` attribute string into `[0, 16]` (default `4`). */
-export function parseMaxLocalShadowLights(raw: string | null | undefined): number {
-  const v = String(raw ?? '').trim().toLowerCase();
-  return !v || v === 'auto' ? DEFAULT_MAX_LOCAL_SHADOW_LIGHTS : clampMaxLocalShadowLights(Number(v));
-}
 
 /** Input descriptor for deterministic nearest-N local shadow light selection. */
 export interface LocalShadowLightCandidate {
@@ -167,16 +167,6 @@ export function parseMoodName(v: unknown): string | null {
     : null;
 }
 
-/** Filters up to 16 safe `[moodName, value]` entries from a `lightMapMoods` plain object. */
-// tslint:disable-next-line:no-any
-export function lightmapMoodEntries(raw: unknown): Array<[string, any]> {
-  return raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.entries(raw)
-        .filter(([k]) => k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
-        .slice(0, 16)
-    : [];
-}
-
 /** Returns true if any primitive (or `KHR_materials_variants` mapping) referencing `materialIndex` declares `TEXCOORD_1`. */
 // tslint:disable-next-line:no-any
 export function materialHasTexCoord1(gltf: any, materialIndex: number): boolean {
@@ -191,23 +181,6 @@ export function materialHasTexCoord1(gltf: any, materialIndex: number): boolean 
     }
   }
   return false;
-}
-
-/** Resolves a `MOZ_lightmap` `texCoord`, preferring `KHR_texture_transform.texCoord`, then `texCoord`, else `1` when `uv1` exists (`0` otherwise). */
-export function resolveLightmapTexCoord(
-  def: {texCoord?: unknown; extensions?: {KHR_texture_transform?: {texCoord?: unknown}}} | null | undefined,
-  hasUv1: boolean,
-): number {
-  const xt = def?.extensions?.KHR_texture_transform?.texCoord;
-  if (typeof xt === 'number' && Number.isInteger(xt) && xt >= 0) return xt;
-  const tc = def?.texCoord;
-  return typeof tc === 'number' && Number.isInteger(tc) && tc >= 0 ? tc : hasUv1 ? 1 : 0;
-}
-
-/** Resolves a `MOZ_lightmap` `intensity` clamped to finite `>= 0` (default `1`). */
-export function resolveLightmapIntensity(def: {intensity?: unknown} | null | undefined, fallback = 1): number {
-  const v = def?.intensity;
-  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
 }
 
 /** Resolves the active `LightMapMoodBinding` from `rec` for `mood` (or `rec.base`). */
@@ -409,4 +382,40 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
       afterRoot: (res: {scene?: any}) => attachLightMapMoodsToRoot(parser, res?.scene),
     };
   };
+}
+
+/**
+ * Shared `MOZ_lightmap` + nearest-N local shadow-light host consumed by
+ * `ThreeJsView` via `getSharedRegistry().lightmapShadows` (short keys keep the
+ * cross-bundle seam cheap in every bundle).
+ */
+export const lightmapShadowHost = {
+  /** `GLTFLoader` plugin factory (`createMozLightmapGltfPlugin`). */
+  plugin: createMozLightmapGltfPlugin,
+  /** Attaches cached mood records onto (cloned / variant) materials under a root. */
+  attach: attachLightMapMoodsToRoot,
+  /** Applies a lightmap mood across materials. */
+  apply: applyLightMapMoodToMaterials,
+  /** Iterates live base + mood lightmap textures of a material. */
+  each: eachLightMapTexture,
+  get: getLightMapMoodRecord,
+  set: setLightMapMoodRecord,
+  /** Mood-name extraction from string / JSON / `{name}` inputs. */
+  mood: parseMoodName,
+  /** Deterministic nearest-N local shadow light selection. */
+  select: selectNearestShadowLights,
+};
+
+/**
+ * Installs `MOZ_lightmap` / `extras.xr.lightMapMoods` hydration and nearest-N
+ * local shadow-light selection for `ThreeJsView` (installed by
+ * `three-live/lighting`, `three-live`, `three-live-full`, `three-live-webgpu`,
+ * and `three-view.js`), then wakes live viewers so already-loaded models
+ * hydrate. Idempotent.
+ */
+export function installLightmapShadows(): void {
+  const reg = getSharedRegistry();
+  if (reg.lightmapShadows) return;
+  reg.lightmapShadows = lightmapShadowHost;
+  wakeLiveViewers();
 }

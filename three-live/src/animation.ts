@@ -18,9 +18,14 @@
  * Keyframe animation playback, cross-fading, skeletal skinning, and morph
  * target blending are handled natively by `ThreeJsView` (`THREE.AnimationMixer`
  * + `GLTFLoader`). This bundle registers the portable FABRIK / two-bone IK
- * solvers.
+ * solvers, the `KHR_animation_pointer` runtime (material, node-visibility, and
+ * punctual-light tracks), and the animated / skinned USDZ writer (UsdSkel,
+ * BlendShapes, `timeSamples`) used by AR Quick Look export. The lean
+ * `three-live-viewer` omits the latter two (static USDZ, no pointer playback)
+ * until this bundle loads; already-loaded viewers re-hydrate automatically.
  */
 
+import {installAnimationPointer} from './khr-animation-pointer';
 import {registerPlugin} from './plugin';
 import {
   ikPlugin,
@@ -32,12 +37,17 @@ import {
   type IKQuat,
   type TwoBoneIKSolution,
 } from './plugins/ik';
+import {installUsdzAnimExt} from './usdz-anim-ext';
 
 registerPlugin(ikPlugin);
+installUsdzAnimExt();
+installAnimationPointer();
 
 export {
   ikPlugin,
   IKSolver,
+  installAnimationPointer,
+  installUsdzAnimExt,
   quatFromUnitVectors,
   solveFABRIK,
   solveTwoBoneIK,

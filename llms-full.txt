@@ -1982,7 +1982,7 @@ bundles and entry points.
 | Attribute | Type | Bundle | Description |
 | :--- | :--- | :--- | :--- |
 | `src` | `string` | `three-live-viewer`+ | URL or path to binary `.glb` model. |
-| `ios-src` | `string` | `three-live-viewer`+ | Optional URL or path to Apple `.usdz` model for iOS Quick Look (auto-transcoded from GLB if omitted). |
+| `ios-src` | `string` | `three-live-viewer`+ | Optional URL or path to Apple `.usdz` model for iOS Quick Look (auto-transcoded from GLB if omitted; the lean `three-live-viewer` transcodes static USDZ like `<model-viewer>`, and loading `three-live/animation` adds UsdSkel skinning, BlendShapes, and keyframe `timeSamples`). |
 | `poster` | `string` | `three-live-viewer`+ | URL to a placeholder image shown before 3D rendering initializes. |
 | `scale` | `string` | `three-live-viewer`+ | Per-axis model scale `"x y z"` (e.g. `"1 2 1"`), applied before `orientation` like `<model-viewer>`; updates bounds, `getDimensions()`, `exportScene()` and AR (re-frame with `updateFraming()`). |
 | `orientation` | `string` | `three-live-viewer`+ | Model rotation `"roll pitch yaw"` (radians unless `deg`, e.g. `"0deg 0deg 90deg"`), a YXZ Euler applied after `scale`. |
@@ -2033,7 +2033,7 @@ bundles and entry points.
 | `renderer` | `"auto" \| "threejs" \| "webgpu" \| "webgl2"` | `three-live-viewer`+ | Renderer backend selection (backed by upstream Three.js `ThreeJsView` by default). |
 | `quality` | `"auto" \| "low" \| "medium" \| "high" \| "ultra"` | `three-live-viewer`+ | Declarative rendering quality preset coordinating adaptive quality, `max-dpr`, `shadow-map-size` cap, AO quality (`low` disables unless `ambient-occlusion-quality` is explicit), `bloom` (`low` suppresses scene/mood bloom unless `bloom` is explicit), planar mirror resolution scale / MSAA samples / max bounces, `texture-anisotropy`, `max-active-local-lights`, `max-local-shadow-lights`, and WebGL2 `transmissionResolutionScale`. Explicit attributes always override individual preset knobs, and removing an explicit attribute returns control to the active preset. Emits `quality-change` with `reason: "preset-change"`. |
 | `max-active-local-lights` | `number \| "auto" \| "unlimited"` | `three-live-viewer`+ | Caps simultaneous active non-shadow local punctual lights (`0`–`128`, or `"unlimited"`, default inherited from `quality`: `16` on `auto`/`medium`, `8` on `low`, `24` on `high`, unlimited on `ultra`). When eligible lights exceed the cap, `LocalLightPool` hides authored lights once at configure time and updates a fixed-identity set of proxy lights in-place with `<= 1e-3` intensity culling, frustum sphere culling, and `1.25×` sticky hysteresis (zero shader recompiles). |
-| `max-local-shadow-lights` | `number \| "auto"` | `three-live-viewer`+ | Caps simultaneous shadow-casting local punctual lights (`0`–`16`, default `4` or active `quality` preset). |
+| `max-local-shadow-lights` | `number \| "auto"` | `three-live-viewer`+ | Caps simultaneous shadow-casting local punctual lights (`0`–`16`, default `4` or active `quality` preset). Nearest-to-camera selection with hysteresis ships with `three-live/lighting` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`); the lean `three-live-viewer` keeps the first N authored shadow lights until it loads. |
 | `section-cap` | `"none" \| "solid"` | `three-live-studio` | `"solid"` fills the cut faces of closed meshes with flat poché caps (`section-cap-color`, default `#6b7280`) while `section-plane` is active; drawn in the WebGL2 pass. |
 
 --------------------------------------------------------------------------------
@@ -2302,7 +2302,13 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         the box while daylight/mood/auto-exposure calls store pending state and
         activate automatically if `three-live-lighting.min.js`
         (`import 'three-live/lighting'`, zero bundled Three.js) loads later —
-        even after initial model load.
+        even after initial model load. The same host also provides
+        `MOZ_lightmap` baked lightmaps (`TEXCOORD_1` + `extras.xr.lightMapMoods`
+        mood swapping) and nearest-N local shadow-light selection
+        (`max-local-shadow-lights`): the bare viewer renders lightmapped assets
+        without lightmaps (and keeps the first N authored local shadow lights)
+        until `three-live/lighting` loads, after which already-loaded models
+        re-hydrate automatically.
 
     -   **Post-Processing (`three-live/postprocessing`):** Dual-Kawase 3-mip
         `bloom` (`bloom`, `bloom-threshold`, `bloom-radius`, `userData.xr.bloom`)
@@ -2338,6 +2344,23 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
     `three-live-full.min.js`) to enable 64-joint GPU vertex skinning
     (`JOINTS_0`/`WEIGHTS_0`), morph target blending (`weights`), and smooth clip
     cross-fading (`el.crossFadeTo('Walk', 0.3)`).
+-   **`KHR_animation_pointer` Playback & Animated USDZ
+    (`three-live/animation`):** `three-live`, `three-live-full`, and
+    `three-live-webgpu` evaluate `KHR_animation_pointer` material, node
+    visibility, and punctual-light tracks and export animated / skinned USDZ
+    (UsdSkel skeletons + `SkelAnimation`, BlendShapes, node and material
+    `timeSamples`) for AR Quick Look. Like `<model-viewer>`, the bare
+    `three-live-viewer` ignores pointer channels and exports static USDZ;
+    load `three-live-animation.min.js` (`import 'three-live/animation'`, zero
+    bundled Three.js) to enable both — already-loaded viewers re-hydrate
+    pointer clips automatically and dispatch a bubbling `animations-change`
+    event (plus `play` when a pointer-only clip auto-starts) since
+    `availableAnimations` grew after `load`. The CLI's standalone HTML export
+    (`--renderer=webgl`) inlines `three-live-animation.min.js` /
+    `three-live-lighting.min.js` automatically when a GLB uses these features.
+    Keep plugin bundles on the same release as the viewer. Headless / compiler USDZ (`three-author`,
+    `three-live/convert`, the compiler bundle) always includes the
+    animated writer.
 -   **Analytical 2-Bone & FABRIK Inverse Kinematics (`ikPlugin` /
     `userData.xr.ik` / `THREE.IKSolver`):** Attach `mesh.userData.xr.ik = {
     root: 'Shoulder', mid: 'Forearm', effector: 'Wrist', target: 'TargetNode',
