@@ -20,6 +20,7 @@
 //! Gemini CLI, Windsurf, Zed, Cline, and MCP Inspector).
 
 use crate::glb::read_glb;
+use crate::glb_validate::validate_glb_bytes;
 use crate::gym::{GymObserveOptions, GymSession, GymStepOutput};
 use crate::reference::{compare_scene_to_reference, decode_reference_image, load_reference_bytes};
 use crate::render::{
@@ -34,6 +35,11 @@ use crate::sim::{
 };
 use crate::spatial_lint::{
     build_validation_report, compute_node_world_aabbs, compute_node_world_matrices, WorldAABB,
+};
+use crate::spatial_measure::{
+    is_glb_input, load_scene_from_bytes_with_format, measure_all_nodes, measure_node,
+    measure_node_pair, measure_node_pairs_batch, MeasureOptions, DEFAULT_MEASURE_TOLERANCE_M,
+    MAX_BATCH_PAIRS, MAX_MEASURE_TOLERANCE_M, MAX_NEAREST_NEIGHBORS,
 };
 use crate::time::Stopwatch;
 use crate::{
@@ -612,11 +618,15 @@ fn mcp_tool_definitions_base() -> Value {
                 "properties": {
                     "code": {
                         "type": "string",
-                        "description": "Inline Three.js scene script (using pre-defined `THREE` and `scene` globals) or HTML document. Provide either `code` or `inputPath`."
+                        "description": "Inline Three.js scene script (using pre-defined `THREE` and `scene` globals) or HTML document. Provide `code`, `glbBase64`, or `inputPath`."
+                    },
+                    "glbBase64": {
+                        "type": "string",
+                        "description": "Optional base64-encoded binary glTF 2.0 (.glb) payload (supports optional `data:model/gltf-binary;base64,` prefix; decoded size capped by active compiler limits)."
                     },
                     "inputPath": {
                         "type": "string",
-                        "description": "Path to a .js, .html, or .glb file on disk when `code` is not provided."
+                        "description": "Path to a .js, .html, or .glb file on disk when `code` and `glbBase64` are not provided."
                     },
                     "cameraPosition": {
                         "type": "array",
@@ -1120,6 +1130,90 @@ fn mcp_tool_definitions_base() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
+        },
+        {
+            "name": "three_live_measure",
+            "description": "Measure world-space node-to-node spatial relationships in a Three.js script (.js), HTML page (.html), or binary glTF (.glb, including KHR_mesh_quantization and EXT_meshopt_compression). Returns exact world AABBs, grounding (offset from y=0 and nearest support below with triangle refinement), signed per-axis AABB gaps, head/bottom/center-Y datum alignment, and exact BVH-accelerated 3D triangle-to-triangle minimum surface clearance. Modes: `from`+`to` (pair), `pairs` (batch up to 64 pairs), `from` with optional `nearest` (single node + top-K nearest named nodes), or omit both / `listNodes: true` (all geometry-bearing nodes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "Inline Three.js scene script or HTML document. Provide `code`, `glbBase64`, or `inputPath`."
+                    },
+                    "glbBase64": {
+                        "type": "string",
+                        "description": "Base64-encoded binary glTF 2.0 (.glb) payload (optional `data:model/gltf-binary;base64,` prefix; decoded size capped by active compiler limits)."
+                    },
+                    "inputPath": {
+                        "type": "string",
+                        "description": "Path to a .js, .html, or .glb file on disk when `code` and `glbBase64` are not provided."
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "Source node name (exact, case-insensitive, unique substring) or `#<index>`."
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "Target node name or `#<index>` for pairwise measurement (requires `from`)."
+                    },
+                    "pairs": {
+                        "type": "array",
+                        "maxItems": MAX_BATCH_PAIRS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            },
+                            "required": ["from", "to"],
+                            "additionalProperties": false
+                        },
+                        "description": "Batch of `{from, to}` node pairs to measure against a single scene index (max 64)."
+                    },
+                    "nearest": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_NEAREST_NEIGHBORS,
+                        "default": 0,
+                        "description": "When measuring a single `from` node, return the K nearest non-overlapping-hierarchy named nodes (max 64)."
+                    },
+                    "includeSubtree": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Aggregate geometry from descendant nodes (default true; false measures only the node's own mesh)."
+                    },
+                    "includeHidden": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include hidden nodes (`visible == false` or hidden ancestor; default false)."
+                    },
+                    "tolerance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": MAX_MEASURE_TOLERANCE_M,
+                        "default": DEFAULT_MEASURE_TOLERANCE_M,
+                        "description": "Contact, grounding, and datum-alignment tolerance in meters (0..=1000, default 0.002)."
+                    },
+                    "aabbOnly": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Skip exact triangle-to-triangle BVH surface clearance and return AABB metrics only (default false)."
+                    },
+                    "listNodes": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "List all geometry-bearing nodes with world AABBs and grounding."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": "Measure World-Space Node Clearances & Alignment",
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -1131,12 +1225,62 @@ struct LoadedSource {
 }
 
 fn load_source_from_args(args: &Value, default_name: &str) -> Result<LoadedSource, String> {
-    let inline_code = args
+    let raw_b64_val = args.get("glbBase64").filter(|v| !v.is_null());
+    let inline_code_val = args
         .get("code")
         .or_else(|| args.get("source"))
         .or_else(|| args.get("script"))
-        .and_then(Value::as_str);
-    if let Some(code) = inline_code {
+        .filter(|v| !v.is_null());
+    if raw_b64_val.is_some() && inline_code_val.is_some() {
+        return Err("Provide either `code` or `glbBase64`, not both.".to_string());
+    }
+    if let Some(b64_v) = raw_b64_val {
+        let raw_b64 = b64_v.as_str().ok_or_else(|| "`glbBase64` must be a string.".to_string())?;
+        let trimmed = raw_b64.trim();
+        let payload = if trimmed.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:")) {
+            let rest = &trimmed[5..];
+            let (meta, body) = rest.split_once(',').ok_or_else(|| {
+                "Invalid data URI in `glbBase64` (expected `;base64,`).".to_string()
+            })?;
+            if !meta.split(';').any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+                return Err("Invalid data URI in `glbBase64` (expected `;base64,`).".to_string());
+            }
+            body
+        } else {
+            trimmed
+        };
+        let max_bytes = crate::constants::active_limits().max_heap_bytes;
+        let non_ws = payload.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        let pad = payload
+            .bytes()
+            .rev()
+            .filter(|b| !b.is_ascii_whitespace())
+            .take_while(|&b| b == b'=')
+            .count()
+            .min(2);
+        let est_bytes = (non_ws / 4).saturating_mul(3).saturating_sub(pad);
+        if est_bytes > max_bytes || non_ws > max_bytes.div_ceil(3).saturating_mul(4) {
+            return Err(format!(
+                "`glbBase64` decoded size exceeds active limit ({} bytes).",
+                max_bytes
+            ));
+        }
+        let raw_bytes = crate::kernels::decode_base64_str(payload, max_bytes).ok_or_else(|| {
+            format!(
+                "Invalid or oversized base64 payload in `glbBase64` (max {} decoded bytes).",
+                max_bytes
+            )
+        })?;
+        let filename = args
+            .get("inputPath")
+            .or_else(|| args.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("inline.glb")
+            .to_string();
+        return Ok(LoadedSource { raw_bytes, filename, is_glb: true });
+    }
+    if let Some(code_v) = inline_code_val {
+        let code = code_v.as_str().ok_or_else(|| "`code` must be a string.".to_string())?;
         let filename = args
             .get("inputPath")
             .or_else(|| args.get("path"))
@@ -1151,10 +1295,13 @@ fn load_source_from_args(args: &Value, default_name: &str) -> Result<LoadedSourc
     if let Some(path_str) = path_arg {
         let raw_bytes = fs::read(path_str)
             .map_err(|e| format!("Failed reading inputPath {:?}: {}", path_str, e))?;
-        let is_glb = raw_bytes.len() >= 4 && &raw_bytes[0..4] == b"glTF";
+        let is_glb = is_glb_input(&raw_bytes, path_str);
         return Ok(LoadedSource { raw_bytes, filename: path_str.to_string(), is_glb });
     }
-    Err("Either `code` (string) or `inputPath` (file path) must be provided.".to_string())
+    Err(
+        "Either `code` (string), `glbBase64` (base64-encoded GLB), or `inputPath` (file path) must be provided."
+            .to_string(),
+    )
 }
 
 fn parse_vec3_opt(val: Option<&Value>) -> Option<[f32; 3]> {
@@ -1195,18 +1342,7 @@ fn apply_camera_overrides(scene: &mut SceneGraph, args: &Value) {
 
 fn decode_scene_with_diags(src: &LoadedSource) -> (Option<SceneGraph>, Vec<Diagnostic>) {
     if src.is_glb {
-        match read_glb(&src.raw_bytes) {
-            Ok(scene) => (Some(scene), Vec::new()),
-            Err(e) => (
-                None,
-                vec![Diagnostic {
-                    code: "TL100".to_string(),
-                    severity: "error".to_string(),
-                    message: e,
-                    ..Default::default()
-                }],
-            ),
-        }
+        validate_glb_bytes(&src.raw_bytes)
     } else {
         match String::from_utf8(src.raw_bytes.clone()) {
             Ok(source_str) => validate_scene_source(&source_str, &src.filename),
@@ -1297,6 +1433,7 @@ fn dispatch_tool(tool_name: &str, args: &Value) -> Option<Value> {
         "three_live_from_image" => call_tool_from_image(&args),
         "three_live_bake_textures" => call_tool_bake_textures(&args),
         "three_live_list_assets" => call_tool_list_assets(&args),
+        "three_live_measure" => call_tool_measure(&args),
         _ => return None,
     })
 }
@@ -1610,6 +1747,149 @@ fn attach_asset_report(
         "assetDiagnostics".to_string(),
         serde_json::to_value(&r.diagnostics).unwrap_or_else(|_| json!([])),
     );
+}
+
+fn call_tool_measure(args: &Value) -> Value {
+    let tolerance = match args.get("tolerance").filter(|v| !v.is_null()) {
+        None => DEFAULT_MEASURE_TOLERANCE_M,
+        Some(v) => match v.as_f64() {
+            Some(t) if t.is_finite() && (0.0..=MAX_MEASURE_TOLERANCE_M).contains(&t) => t,
+            _ => {
+                return tool_error_result(format!(
+                    "`tolerance` must be a finite number in 0..={} meters.",
+                    MAX_MEASURE_TOLERANCE_M
+                ))
+            }
+        },
+    };
+    let include_subtree = args.get("includeSubtree").and_then(Value::as_bool).unwrap_or(true);
+    let include_hidden = args.get("includeHidden").and_then(Value::as_bool).unwrap_or(false);
+    let aabb_only = args.get("aabbOnly").and_then(Value::as_bool).unwrap_or(false);
+    let list_nodes = args.get("listNodes").and_then(Value::as_bool).unwrap_or(false);
+    let nearest = match args.get("nearest").filter(|v| !v.is_null()) {
+        None => 0usize,
+        Some(v) => match v.as_u64().and_then(|u| usize::try_from(u).ok()) {
+            Some(k) if k <= MAX_NEAREST_NEIGHBORS => k,
+            _ => {
+                return tool_error_result(format!(
+                    "`nearest` must be an integer in 0..={}.",
+                    MAX_NEAREST_NEIGHBORS
+                ))
+            }
+        },
+    };
+    let from_opt = args.get("from").and_then(Value::as_str);
+    let to_opt = args.get("to").and_then(Value::as_str);
+    let pairs_opt = match args.get("pairs").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => {
+            let Some(arr) = v.as_array() else {
+                return tool_error_result(
+                    "`pairs` must be an array of `{from, to}` objects.".to_string(),
+                );
+            };
+            if arr.len() > MAX_BATCH_PAIRS {
+                return tool_error_result(format!(
+                    "`pairs` contains {} entries (maximum {}).",
+                    arr.len(),
+                    MAX_BATCH_PAIRS
+                ));
+            }
+            let mut parsed = Vec::with_capacity(arr.len());
+            for (i, item) in arr.iter().enumerate() {
+                let Some(f) = item.get("from").and_then(Value::as_str) else {
+                    return tool_error_result(format!("`pairs[{}].from` must be a string.", i));
+                };
+                let Some(t) = item.get("to").and_then(Value::as_str) else {
+                    return tool_error_result(format!("`pairs[{}].to` must be a string.", i));
+                };
+                parsed.push((f.to_string(), t.to_string()));
+            }
+            Some(parsed)
+        }
+    };
+    if to_opt.is_some() && from_opt.is_none() {
+        return tool_error_result("`to` requires `from`.".to_string());
+    }
+    if nearest > 0 && from_opt.is_none() {
+        return tool_error_result("`nearest` requires `from`.".to_string());
+    }
+
+    let src = match load_source_from_args(args, "inline.js") {
+        Ok(s) => s,
+        Err(e) => return tool_error_result(e),
+    };
+    let mut scene =
+        match load_scene_from_bytes_with_format(&src.raw_bytes, &src.filename, src.is_glb) {
+            Ok(s) => s,
+            Err(e) => return tool_error_result(e),
+        };
+    let asset_report = maybe_resolve_scene_assets(&mut scene);
+    let opts = MeasureOptions {
+        include_subtree,
+        include_hidden,
+        tolerance,
+        aabb_only,
+        ..Default::default()
+    };
+
+    let mut payload = if let Some(pairs) = pairs_opt {
+        let results = match measure_node_pairs_batch(&scene, &pairs, opts) {
+            Ok(r) => r,
+            Err(e) => return tool_error_result(e),
+        };
+        json!({
+            "mode": "batch",
+            "input": src.filename,
+            "tolerance": tolerance,
+            "count": results.len(),
+            "pairs": results,
+        })
+    } else if list_nodes || (from_opt.is_none() && to_opt.is_none()) {
+        let list = measure_all_nodes(&scene, opts);
+        let mut v = serde_json::to_value(&list).unwrap_or_else(|_| json!({}));
+        if let Some(o) = v.as_object_mut() {
+            o.insert("mode".to_string(), json!("list"));
+            o.insert("input".to_string(), json!(src.filename));
+        }
+        v
+    } else if let (Some(f), Some(t)) = (from_opt, to_opt) {
+        let res = match measure_node_pair(&scene, f, t, opts) {
+            Ok(r) => r,
+            Err(e) => return tool_error_result(e),
+        };
+        let mut v = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+        if let Some(o) = v.as_object_mut() {
+            o.insert("mode".to_string(), json!("pair"));
+            o.insert("input".to_string(), json!(src.filename));
+        }
+        v
+    } else if let Some(f) = from_opt {
+        let res = match measure_node(&scene, f, nearest, opts) {
+            Ok(r) => r,
+            Err(e) => return tool_error_result(e),
+        };
+        let mut v = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+        if let Some(o) = v.as_object_mut() {
+            o.insert("mode".to_string(), json!("node"));
+            o.insert("input".to_string(), json!(src.filename));
+        }
+        v
+    } else {
+        unreachable!()
+    };
+
+    attach_asset_report(&mut payload, asset_report.as_ref());
+    let json_text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": json_text
+            }
+        ],
+        "isError": false
+    })
 }
 
 fn call_tool_validate(args: &Value) -> Value {
@@ -2720,7 +3000,8 @@ mod tests {
                 "three_live_gym_close",
                 "three_live_from_image",
                 "three_live_bake_textures",
-                "three_live_list_assets"
+                "three_live_list_assets",
+                "three_live_measure"
             ]
         );
     }

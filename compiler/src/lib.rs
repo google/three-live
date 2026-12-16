@@ -40,6 +40,8 @@ pub mod glb;
 #[cfg(feature = "boa")]
 pub mod glb_compress;
 #[cfg(feature = "boa")]
+pub mod glb_validate;
+#[cfg(feature = "boa")]
 pub mod gym;
 #[cfg(feature = "boa")]
 pub mod html_export;
@@ -69,6 +71,8 @@ pub mod semantic_domain_types;
 pub mod sim;
 #[cfg(feature = "boa")]
 pub mod spatial_lint;
+#[cfg(feature = "boa")]
+pub mod spatial_measure;
 #[cfg(feature = "boa")]
 pub mod texture_compress;
 #[cfg(feature = "boa")]
@@ -122,6 +126,7 @@ mod boa_api {
     pub use crate::glb_compress::{
         compress_glb, decompress_meshopt_glb, pool_glb_buffer_views, GlbCompression,
     };
+    pub use crate::glb_validate::{validate_and_lint_glb, validate_glb_bytes};
     pub use crate::material_preset::{
         glb_has_deferred_procedural_textures, materialize_deferred_glb_textures,
         parse_deferred_material_recipe, DeferredMaterialRecipe, MAX_DEFERRED_MATERIAL_RECIPES,
@@ -150,6 +155,7 @@ mod boa_api {
     };
     pub use crate::sim::*;
     pub use crate::spatial_lint::*;
+    pub use crate::spatial_measure::*;
     pub use crate::texture_compress::{
         classify_gltf_image_roles, encode_jpeg_rgba_420, reencode_glb_textures,
         reencode_glb_textures_with, TextureCompressOptions, TextureCompressStats, TextureFormat,

@@ -1382,16 +1382,30 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         out
     };
 
-    // 3. Nodes (reconstruct parent indices in pre-order)
+    // 3. Nodes (reconstruct parent indices, supporting valid glTF ordering where child < parent)
     let mut nodes = Vec::new();
     if let Some(gltf_nodes) = gltf["nodes"].as_array() {
         let mut parents: Vec<Option<usize>> = vec![None; gltf_nodes.len()];
         for (p_idx, gn) in gltf_nodes.iter().enumerate() {
             if let Some(children) = gn["children"].as_array() {
                 for c in children {
-                    if let Some(c_idx) = c.as_u64().map(|v| v as usize) {
-                        if c_idx < gltf_nodes.len() && c_idx > p_idx {
-                            parents[c_idx] = Some(p_idx);
+                    if let Some(c_idx) = c.as_u64().and_then(|v| usize::try_from(v).ok()) {
+                        if c_idx < gltf_nodes.len() && c_idx != p_idx && parents[c_idx].is_none() {
+                            // Allow valid glTF child_idx < parent_idx links while rejecting cycles.
+                            let mut creates_cycle = false;
+                            let mut anc = Some(p_idx);
+                            let mut steps = 0usize;
+                            while let Some(a) = anc {
+                                if a == c_idx || steps >= gltf_nodes.len() {
+                                    creates_cycle = true;
+                                    break;
+                                }
+                                anc = parents[a];
+                                steps += 1;
+                            }
+                            if !creates_cycle {
+                                parents[c_idx] = Some(p_idx);
+                            }
                         }
                     }
                 }
@@ -1447,7 +1461,18 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 .as_u64()
                 .map(|s| s as usize)
                 .filter(|&s| s < skin_count.min(crate::constants::SECURITY_3D_MAX_SKINS_PER_SCENE));
-            let xr_normalized = gn["extras"]["xr"].as_object().map(|_| gn["extras"]["xr"].clone());
+            let mut xr_normalized =
+                gn["extras"]["xr"].as_object().map(|_| gn["extras"]["xr"].clone());
+            if gn["extras"]["boundsIgnore"].as_bool() == Some(true) {
+                let obj = xr_normalized
+                    .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                if let Some(m) = obj.as_object_mut() {
+                    m.entry("boundsIgnore".to_string()).or_insert(serde_json::Value::Bool(true));
+                }
+            }
+            let xr_scenecore = gn["extensions"]["ANDROID_xr_scenecore"]
+                .as_object()
+                .map(|_| gn["extensions"]["ANDROID_xr_scenecore"].clone());
             let visible =
                 gn["extensions"]["KHR_node_visibility"]["visible"].as_bool().unwrap_or(true);
             let shadow = gn["extras"]["shadow"].as_object().and_then(|_| {
@@ -1474,6 +1499,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 mesh,
                 skin,
                 xr_normalized,
+                xr_scenecore,
                 visible,
                 shadow,
                 asset,

@@ -472,9 +472,10 @@ enum Commands {
         procedural_textures: CliProceduralTextures,
     },
 
-    /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
+    /// Validate a Three.js script (.js), HTML document (.html), or binary glTF (.glb) and report
+    /// compiler/schema/spatial/a11y diagnostics (TL100–TL606)
     Validate {
-        /// Input JavaScript (.js) or HTML (.html) file path
+        /// Input JavaScript (.js), HTML (.html), or binary glTF (.glb) file path
         input: PathBuf,
 
         /// Output structured JSON diagnostics report
@@ -484,6 +485,49 @@ enum Commands {
         /// Diagnostic output format (text or json)
         #[arg(long, value_enum, default_value_t = DiagnosticFormat::Text)]
         diagnostic_format: DiagnosticFormat,
+    },
+
+    /// Measure world-space AABB gaps, exact surface clearance, datum alignment, and grounding
+    /// between nodes in a .js, .html, or .glb scene
+    Measure {
+        /// Input JavaScript (.js), HTML (.html), or binary glTF (.glb) file path
+        input: PathBuf,
+
+        /// Source node name, unique substring, or #<index>
+        #[arg(long, value_name = "NODE")]
+        from: Option<String>,
+
+        /// Target node name, unique substring, or #<index> (requires --from)
+        #[arg(long, value_name = "NODE")]
+        to: Option<String>,
+
+        /// Return the K nearest non-overlapping-hierarchy named nodes to --from
+        #[arg(long, value_name = "N")]
+        nearest: Option<usize>,
+
+        /// Measure only the target node's own mesh instead of aggregating its descendant subtree
+        #[arg(long)]
+        no_subtree: bool,
+
+        /// Include hidden nodes (visible == false or hidden ancestor)
+        #[arg(long)]
+        include_hidden: bool,
+
+        /// Contact, grounding, and datum-alignment tolerance in meters
+        #[arg(long, default_value_t = three_live_compiler::DEFAULT_MEASURE_TOLERANCE_M, value_name = "METERS")]
+        tolerance: f64,
+
+        /// Skip exact triangle-to-triangle BVH surface clearance (AABB metrics only)
+        #[arg(long)]
+        aabb_only: bool,
+
+        /// List all geometry-bearing nodes with world AABB and grounding
+        #[arg(long)]
+        list_nodes: bool,
+
+        /// Output structured JSON measurement report
+        #[arg(long)]
+        json: bool,
     },
 
     /// Inspect a binary 3D container (GLB or USDZ)
@@ -1857,19 +1901,8 @@ fn run(command: Commands) {
             let filename = input.to_string_lossy().to_string();
             let start = Instant::now();
             let (mut scene_opt, mut base_diags) =
-                if input_bytes.len() >= 4 && &input_bytes[0..4] == b"glTF" {
-                    match read_glb(&input_bytes) {
-                        Ok(scene) => (Some(scene), Vec::new()),
-                        Err(e) => (
-                            None,
-                            vec![three_live_compiler::Diagnostic {
-                                code: "TL100".to_string(),
-                                severity: "error".to_string(),
-                                message: e,
-                                ..Default::default()
-                            }],
-                        ),
-                    }
+                if three_live_compiler::is_glb_input(&input_bytes, &filename) {
+                    three_live_compiler::validate_glb_bytes(&input_bytes)
                 } else {
                     let source = match String::from_utf8(input_bytes) {
                         Ok(s) => s,
@@ -1985,6 +2018,135 @@ fn run(command: Commands) {
                 }
                 if !report.valid {
                     std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Measure {
+            input,
+            from,
+            to,
+            nearest,
+            no_subtree,
+            include_hidden,
+            tolerance,
+            aabb_only,
+            list_nodes,
+            json: json_flag,
+        } => {
+            if !tolerance.is_finite()
+                || !(0.0..=three_live_compiler::MAX_MEASURE_TOLERANCE_M).contains(&tolerance)
+            {
+                eprintln!(
+                    "Error: --tolerance must be a finite number in 0..={} meters",
+                    three_live_compiler::MAX_MEASURE_TOLERANCE_M
+                );
+                std::process::exit(2);
+            }
+            if to.is_some() && from.is_none() {
+                eprintln!("Error: --to requires --from <NODE>");
+                std::process::exit(2);
+            }
+            if nearest.is_some() && from.is_none() {
+                eprintln!("Error: --nearest requires --from <NODE>");
+                std::process::exit(2);
+            }
+            let input_bytes = match fs::read(&input) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("Error reading input file {:?}: {}", input, e);
+                    std::process::exit(1);
+                }
+            };
+            let filename = input.to_string_lossy().to_string();
+            let mut scene =
+                match three_live_compiler::load_scene_from_bytes(&input_bytes, &filename) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if json_flag {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "error": e,
+                                    "input": filename,
+                                }))
+                                .unwrap_or_default()
+                            );
+                        } else {
+                            eprintln!("Error loading {:?}: {}", input, e);
+                        }
+                        std::process::exit(1);
+                    }
+                };
+            if let Some(dir) = three_live_compiler::active_asset_dir() {
+                let r = three_live_compiler::asset_resolver::resolve_assets_from_dir(
+                    &mut scene,
+                    &dir,
+                    &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
+                );
+                for d in &r.diagnostics {
+                    eprintln!("[{}] ({}) {}", d.code, d.node_name, d.message);
+                }
+            }
+            let opts = three_live_compiler::MeasureOptions {
+                include_subtree: !no_subtree,
+                include_hidden,
+                tolerance,
+                aabb_only,
+                ..Default::default()
+            };
+            let emit_err = |msg: String| -> ! {
+                if json_flag {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "error": msg,
+                            "input": filename,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    eprintln!("Error: {}", msg);
+                }
+                std::process::exit(1);
+            };
+            if list_nodes || (from.is_none() && to.is_none()) {
+                let res = three_live_compiler::measure_all_nodes(&scene, opts);
+                if json_flag {
+                    let mut v = serde_json::to_value(&res).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("mode".to_string(), serde_json::json!("list"));
+                        o.insert("input".to_string(), serde_json::json!(filename));
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                } else {
+                    print!("{}", three_live_compiler::format_node_list_text(&res));
+                }
+            } else if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
+                let res = three_live_compiler::measure_node_pair(&scene, f, t, opts)
+                    .unwrap_or_else(|e| emit_err(e));
+                if json_flag {
+                    let mut v = serde_json::to_value(&res).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("mode".to_string(), serde_json::json!("pair"));
+                        o.insert("input".to_string(), serde_json::json!(filename));
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                } else {
+                    print!("{}", three_live_compiler::format_pair_measurement_text(&res));
+                }
+            } else if let Some(f) = from.as_deref() {
+                let res = three_live_compiler::measure_node(&scene, f, nearest.unwrap_or(0), opts)
+                    .unwrap_or_else(|e| emit_err(e));
+                if json_flag {
+                    let mut v = serde_json::to_value(&res).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("mode".to_string(), serde_json::json!("node"));
+                        o.insert("input".to_string(), serde_json::json!(filename));
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                } else {
+                    print!("{}", three_live_compiler::format_single_node_text(&res));
                 }
             }
         }
