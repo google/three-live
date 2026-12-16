@@ -1455,10 +1455,20 @@ public enum XRLiveTraitParser {
     return XRLiveAnchorPersist(id: id, persist: true)
   }
 
-  /// Parses a `navigable` trait (`true | false | "walkable" | "blocked"`).
+  /// Parses a `navigable` trait (`true | false | "walkable" | "blocked"` or `{mode: ...}`).
   public static func parseNavigable(_ raw: Any?) -> String? {
     if let b = XRJSON.bool(raw) { return b ? "walkable" : "blocked" }
-    if let s = XRJSON.string(raw), s == "walkable" || s == "blocked" { return s }
+    if let s = XRJSON.string(raw) {
+      let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if low == "walkable" || low == "blocked" { return low }
+    }
+    if let obj = XRJSON.object(raw), let mode = obj["mode"] {
+      if let b = XRJSON.bool(mode) { return b ? "walkable" : "blocked" }
+      if let s = XRJSON.string(mode) {
+        let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low == "walkable" || low == "blocked" { return low }
+      }
+    }
     return nil
   }
 
@@ -1881,7 +1891,12 @@ public enum XRLiveTraitParser {
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
     out.lod = parseLod(r["lod"])
-    out.navigable = parseNavigable(r["navigable"])
+    let wtObj = XRJSON.object(r["walkthrough"])
+    out.navigable =
+      parseNavigable(r["walkable"])
+      ?? parseNavigable(r["navigable"])
+      ?? parseNavigable(wtObj?["walkable"])
+      ?? parseNavigable(wtObj?["navigable"])
     out.interact = parseInteract(r["interact"])
     out.sync = XRJSON.bool(r["sync"])
     out.pointerEventsNone = XRJSON.string(r["pointerEvents"]) == "none"

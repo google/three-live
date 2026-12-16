@@ -550,6 +550,7 @@ object XRLiveSceneCoreHelper {
   @JvmStatic
   fun parseNodeTraits(root: Map<String, Any?>): List<XRLiveNodeTraits> {
     val nodes = MiniJson.asList(root["nodes"]) ?: return emptyList()
+    val meshes = MiniJson.asList(root["meshes"])
     val khrAudioRoot = MiniJson.asMap(MiniJson.asMap(root["extensions"])?.get("KHR_audio_emitter"))
     val results = ArrayList<XRLiveNodeTraits>()
     for ((idx, raw) in nodes.withIndex()) {
@@ -562,13 +563,22 @@ object XRLiveSceneCoreHelper {
       val sc = MiniJson.asMap(extMap?.get("ANDROID_xr_scenecore"))
       val msftLod = MiniJson.asMap(extMap?.get("MSFT_lod"))
       val khrAudioMap = extractKhrAudioEmitterMap(khrAudioRoot, node)
+      val meshIdx = (node["mesh"] as? Number)?.toInt() ?: -1
+      val meshExtras =
+        if (meshes != null && meshIdx in meshes.indices) {
+          MiniJson.asMap(MiniJson.asMap(meshes[meshIdx])?.get("extras"))
+        } else {
+          null
+        }
+      val resolvedNav = extractNodeNavigable(extras, sc, meshExtras)
       if (
         rawXr == null &&
           sc == null &&
           khrAudioMap == null &&
           msftLod == null &&
           !topBoundsIgnore &&
-          topCollider == null
+          topCollider == null &&
+          resolvedNav == null
       )
         continue
       val xr =
@@ -597,7 +607,7 @@ object XRLiveSceneCoreHelper {
           rawXr ?: emptyMap()
         }
       val name = MiniJson.asString(node["name"]) ?: "Node_$idx"
-      results.add(buildTraits(idx, name, xr, sc ?: emptyMap()))
+      results.add(buildTraits(idx, name, xr, sc ?: emptyMap(), resolvedNav))
     }
     return results
   }
@@ -1188,12 +1198,51 @@ object XRLiveSceneCoreHelper {
   /** Port of `parseNavigable()`. */
   @JvmStatic
   fun parseNavigable(raw: Any?): String? {
-    if (raw == true || raw == "walkable") return "walkable"
-    if (raw == false || raw == "blocked") return "blocked"
+    if (raw == true) return "walkable"
+    if (raw == false) return "blocked"
+    if (raw is String) {
+      val s = raw.trim().lowercase(java.util.Locale.ROOT)
+      if (s == "walkable" || s == "blocked") return s
+      return null
+    }
     val m = MiniJson.asMap(raw)?.get("mode")
-    if (m == "walkable" || m == "blocked") return m as String
+    if (m == true) return "walkable"
+    if (m == false) return "blocked"
+    if (m is String) {
+      val s = m.trim().lowercase(java.util.Locale.ROOT)
+      if (s == "walkable" || s == "blocked") return s
+    }
     return null
   }
+
+  /** Extracts canonical navigable (`"walkable"` | `"blocked"`) from an `extras` map. */
+  @JvmStatic
+  fun extractMetaNavigable(meta: Map<String, Any?>?): String? {
+    if (meta == null) return null
+    val xr = MiniJson.asMap(meta["xr"])
+    val xrWt = MiniJson.asMap(xr?.get("walkthrough"))
+    val topWt = MiniJson.asMap(meta["walkthrough"])
+    return parseNavigable(meta["walkable"])
+      ?: parseNavigable(xr?.get("walkable"))
+      ?: parseNavigable(xr?.get("navigable"))
+      ?: parseNavigable(meta["navigable"])
+      ?: parseNavigable(xrWt?.get("walkable"))
+      ?: parseNavigable(xrWt?.get("navigable"))
+      ?: parseNavigable(topWt?.get("walkable"))
+      ?: parseNavigable(topWt?.get("navigable"))
+  }
+
+  /** Extracts canonical navigable for a glTF node with exact cross-platform precedence. */
+  @JvmStatic
+  fun extractNodeNavigable(
+    nodeExtras: Map<String, Any?>?,
+    sc: Map<String, Any?>?,
+    meshExtras: Map<String, Any?>?,
+  ): String? =
+    extractMetaNavigable(nodeExtras)
+      ?: parseNavigable(sc?.get("navigable"))
+      ?: parseNavigable(sc?.get("walkable"))
+      ?: extractMetaNavigable(meshExtras)
 
   /** Port of `parseBloomTrait()`. */
   @JvmStatic
@@ -1513,6 +1562,7 @@ object XRLiveSceneCoreHelper {
     name: String,
     xr: Map<String, Any?>,
     sc: Map<String, Any?>,
+    resolvedNav: String? = null,
   ): XRLiveNodeTraits {
     val traitList = (xr["traits"] as? List<*>) ?: emptyList<Any?>()
     fun has(t: String) = traitList.contains(t)
@@ -1677,7 +1727,14 @@ object XRLiveSceneCoreHelper {
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
       ik = parseIK(xr["ik"] ?: sc["ik"]),
       lod = parseLod(xr["lod"] ?: sc["lod"]),
-      navigable = parseNavigable(xr["navigable"] ?: sc["navigable"]),
+      navigable =
+        resolvedNav
+          ?: parseNavigable(xr["walkable"])
+          ?: parseNavigable(xr["navigable"])
+          ?: parseNavigable(MiniJson.asMap(xr["walkthrough"])?.get("walkable"))
+          ?: parseNavigable(MiniJson.asMap(xr["walkthrough"])?.get("navigable"))
+          ?: parseNavigable(sc["navigable"])
+          ?: parseNavigable(sc["walkable"]),
       interact = parseInteract(xr["interact"]),
       sync = (xr["sync"] as? Boolean) ?: (MiniJson.asMap(sc["sync"])?.get("enabled") as? Boolean),
       pointerEvents = if (xr["pointerEvents"] == "none") "none" else null,

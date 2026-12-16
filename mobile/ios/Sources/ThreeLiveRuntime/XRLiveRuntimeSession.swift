@@ -1052,6 +1052,12 @@ public final class XRLiveRuntimeSession {
       if state.traits?.collider == "only" {
         state.visible = false
       }
+      if let parsedNav = Self.extractNodeNavigable(
+        nodeExtras: nodeExtras, ext: ext, meshExtras: meshExtras
+      ) {
+        if state.traits == nil { state.traits = XRLiveNodeTraits() }
+        state.traits?.navigable = parsedNav
+      }
       if state.traits?.lod == nil, XRJSON.object(ext?["MSFT_lod"]) != nil {
         if state.traits == nil { state.traits = XRLiveNodeTraits() }
         state.traits?.lod = XRLiveLod()
@@ -2151,6 +2157,52 @@ public final class XRLiveRuntimeSession {
   /// Canonical XR traits of node `index`, if any.
   public func traits(at index: Int) -> XRLiveNodeTraits? {
     index >= 0 && index < nodes.count ? nodes[index].traits : nil
+  }
+
+  /// Effective `navigable` trait (`"walkable"` or `"blocked"`) for node `index`, walking ancestor
+  /// nodes up to 64 hops so children inherit parent group tags (child wins over parent).
+  public func effectiveNavigable(at index: Int) -> String? {
+    var cur: Int? = index
+    var depth = 0
+    while let c = cur, c >= 0, c < nodes.count, depth < 64 {
+      if let nav = nodes[c].traits?.navigable { return nav }
+      cur = parentOf[c]
+      depth += 1
+    }
+    return nil
+  }
+
+  private static func extractMetaNavigable(_ meta: [String: Any]?) -> String? {
+    guard let meta = meta else { return nil }
+    let xr = XRJSON.object(meta["xr"])
+    let xrWt = XRJSON.object(xr?["walkthrough"])
+    let topWt = XRJSON.object(meta["walkthrough"])
+    let cands: [Any?] = [
+      meta["walkable"],
+      xr?["walkable"],
+      xr?["navigable"],
+      meta["navigable"],
+      xrWt?["walkable"],
+      xrWt?["navigable"],
+      topWt?["walkable"],
+      topWt?["navigable"],
+    ]
+    for c in cands {
+      if let p = XRLiveTraitParser.parseNavigable(c) { return p }
+    }
+    return nil
+  }
+
+  private static func extractNodeNavigable(
+    nodeExtras: [String: Any]?,
+    ext: [String: Any]?,
+    meshExtras: [String: Any]?
+  ) -> String? {
+    if let fromNode = extractMetaNavigable(nodeExtras) { return fromNode }
+    let sc = XRJSON.object(ext?["ANDROID_xr_scenecore"])
+    if let p = XRLiveTraitParser.parseNavigable(sc?["navigable"]) { return p }
+    if let p = XRLiveTraitParser.parseNavigable(sc?["walkable"]) { return p }
+    return extractMetaNavigable(meshExtras)
   }
 
   private static func parseNodeCastShadow(_ extras: [String: Any]?) -> Bool? {

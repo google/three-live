@@ -174,6 +174,7 @@ public struct WalkthroughMeshCollider: Sendable {
   public var isDoor: Bool
   public var interactive: Bool
   public var visible: Bool
+  public var explicitWalkable: Bool
 
   public init(
     name: String,
@@ -185,7 +186,8 @@ public struct WalkthroughMeshCollider: Sendable {
     isBatched: Bool = false,
     isDoor: Bool = false,
     interactive: Bool = false,
-    visible: Bool = true
+    visible: Bool = true,
+    explicitWalkable: Bool = false
   ) {
     self.name = name
     self.nodeIndex = nodeIndex
@@ -197,6 +199,7 @@ public struct WalkthroughMeshCollider: Sendable {
     self.isDoor = isDoor
     self.interactive = interactive
     self.visible = visible
+    self.explicitWalkable = (navigable == false) ? false : (explicitWalkable || navigable == true)
   }
 
   public init(
@@ -210,7 +213,8 @@ public struct WalkthroughMeshCollider: Sendable {
     isBatched: Bool = false,
     isDoor: Bool = false,
     interactive: Bool = false,
-    visible: Bool = true
+    visible: Bool = true,
+    explicitWalkable: Bool = false
   ) {
     self.init(
       name: name,
@@ -222,7 +226,8 @@ public struct WalkthroughMeshCollider: Sendable {
       isBatched: isBatched,
       isDoor: isDoor,
       interactive: interactive,
-      visible: visible
+      visible: visible,
+      explicitWalkable: explicitWalkable
     )
   }
 }
@@ -236,6 +241,7 @@ public struct WalkthroughBoxCollider: Sendable, Equatable {
   public var walkable: Bool
   public var interactive: Bool
   public var isDoor: Bool
+  public var explicitWalkable: Bool
 
   public init(
     name: String,
@@ -244,7 +250,8 @@ public struct WalkthroughBoxCollider: Sendable, Equatable {
     max: SIMD3<Double>,
     walkable: Bool = true,
     interactive: Bool = false,
-    isDoor: Bool = false
+    isDoor: Bool = false,
+    explicitWalkable: Bool = false
   ) {
     self.name = name
     self.nodeIndex = nodeIndex
@@ -253,6 +260,7 @@ public struct WalkthroughBoxCollider: Sendable, Equatable {
     self.walkable = walkable
     self.interactive = interactive
     self.isDoor = isDoor
+    self.explicitWalkable = explicitWalkable
   }
 }
 
@@ -1061,8 +1069,15 @@ public final class WalkthroughController {
   }
 
   /// Registers a triangle-mesh collider backed by a flat-array 8-bin SAH BVH.
-  public func addMeshCollider(_ collider: WalkthroughMeshCollider) {
-    meshColliders.append(collider)
+  public func addMeshCollider(
+    _ collider: WalkthroughMeshCollider,
+    explicitWalkable: Bool = false
+  ) {
+    var c = collider
+    if explicitWalkable && c.navigable != false {
+      c.explicitWalkable = true
+    }
+    meshColliders.append(c)
   }
 
   /// Number of registered box colliders.
@@ -1076,19 +1091,64 @@ public final class WalkthroughController {
     meshColliders.removeAll()
   }
 
+  /// `true` when any non-internal box or mesh collider explicitly opts in as walkable.
+  public var hasExplicitWalkable: Bool {
+    colliders.contains(where: { !$0.name.hasPrefix("__") && $0.explicitWalkable })
+      || meshColliders.contains(where: {
+        !$0.name.hasPrefix("__") && ($0.explicitWalkable || $0.navigable == true)
+      })
+  }
+
+  /// Returns `true` when `nodeIndex` qualifies as a tap-to-glide / hover walkable surface:
+  /// blocked nodes always return `false`; if any non-internal scene node resolves to `"walkable"`,
+  /// only nodes resolving to `"walkable"` (including ancestor inheritance) qualify; untagged
+  /// scenes allow any non-blocked node.
+  public func isNodeGlideWalkable(_ nodeIndex: Int, in session: XRLiveRuntimeSession) -> Bool {
+    guard nodeIndex >= 0, nodeIndex < session.nodeCount else { return false }
+    let nav = session.effectiveNavigable(at: nodeIndex)
+    if nav == "blocked" { return false }
+    var sceneHasExplicit = false
+    for i in 0..<session.nodeCount {
+      let name = session.nodeName(at: i) ?? ""
+      if name.hasPrefix("__") { continue }
+      if session.localBounds(forNode: i) != nil && session.effectiveNavigable(at: i) == "walkable" {
+        sceneHasExplicit = true
+        break
+      }
+    }
+    return sceneHasExplicit ? (nav == "walkable") : true
+  }
+
   /// Closest-hit raycast across registered SAH BVH mesh colliders (visited near-to-far by world
   /// AABB, with filter-aware `bestT` pruning so closer walls never hide farther walkable floors)
   /// and box colliders. Mirrors `raycastWalkthroughScene` in `walkthrough.ts`.
+  /// Pass `strictWalkable: true` for tap-to-glide / hover picking so untagged furniture is
+  /// rejected whenever the scene declares any explicit walkable surface.
   public func raycast(
     origin: SIMD3<Double>,
     direction: SIMD3<Double>,
     maxDistance: Double,
     filter: WalkthroughRayFilter = .all,
-    collisionMaxMeshTris: Int? = nil
+    collisionMaxMeshTris: Int? = nil,
+    strictWalkable: Bool = false
   ) -> WalkthroughRayHit? {
     return raycastInternal(
       origin: origin, direction: direction, minDistance: 1e-5, maxDistance: maxDistance,
-      filter: filter, collisionMaxMeshTris: collisionMaxMeshTris, includeBoxes: true
+      filter: filter, collisionMaxMeshTris: collisionMaxMeshTris, includeBoxes: true,
+      strictWalkable: strictWalkable
+    )
+  }
+
+  /// Tap-to-glide walkable raycast applying explicit-walkable opt-in filtering when present.
+  public func raycastGlideWalkable(
+    origin: SIMD3<Double>,
+    direction: SIMD3<Double>,
+    maxDistance: Double,
+    collisionMaxMeshTris: Int? = nil
+  ) -> WalkthroughRayHit? {
+    return raycast(
+      origin: origin, direction: direction, maxDistance: maxDistance,
+      filter: .walkable, collisionMaxMeshTris: collisionMaxMeshTris, strictWalkable: true
     )
   }
 
@@ -1099,7 +1159,8 @@ public final class WalkthroughController {
     maxDistance: Double,
     filter: WalkthroughRayFilter,
     collisionMaxMeshTris: Int? = nil,
-    includeBoxes: Bool
+    includeBoxes: Bool,
+    strictWalkable: Bool = false
   ) -> WalkthroughRayHit? {
     let dLen = (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).squareRoot()
     guard (origin.x + origin.y + origin.z).isFinite, dLen.isFinite, dLen >= 1e-9,
@@ -1116,9 +1177,11 @@ public final class WalkthroughController {
       return c <= 0 ? Int.max : c
     }()
 
-    func classifyWalkable(_ ny: Double, _ nav: Bool?) -> Bool {
-      if nav == true { return ny > 0.25 }
+    let enforceExplicit = strictWalkable && hasExplicitWalkable
+    func classifyWalkable(_ ny: Double, _ nav: Bool?, _ explicit: Bool) -> Bool {
       if nav == false { return false }
+      if nav == true || explicit { return ny > 0.25 }
+      if enforceExplicit { return false }
       return ny > Self.walkableNormalY
     }
     func passesFilter(_ ny: Double, _ walkable: Bool) -> Bool {
@@ -1145,7 +1208,8 @@ public final class WalkthroughController {
         }
         if !isVisible && !isOnly { continue }
         if filter != .all && (mode == "false" || mode == "none" || mode == "off") { continue }
-        if filter == .walkable && mc.navigable == false { continue }
+        let mcExplicit = mc.explicitWalkable || mc.navigable == true
+        if filter == .walkable && (mc.navigable == false || (enforceExplicit && !mcExplicit)) { continue }
         if mc.isDoor, mc.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: mc.nodeIndex),
           Swift.abs(tr.rotation.imag.y) > 0.25
         {
@@ -1198,7 +1262,7 @@ public final class WalkthroughController {
           if let (bt, bln) = Self.intersectLocalBox(
             origin: lo, dir: ld, bmin: lb.min, bmax: lb.max, minT: minDistance, maxT: bestT
           ), let wn = toWorldNormal(bln) {
-            let wk = classifyWalkable(wn.y, mc.navigable)
+            let wk = classifyWalkable(wn.y, mc.navigable, mc.explicitWalkable)
             if passesFilter(wn.y, wk) {
               bestT = bt
               best = WalkthroughRayHit(
@@ -1215,7 +1279,7 @@ public final class WalkthroughController {
           origin: lo, direction: ld, tMin: minDistance, tMax: bestT, cull: .double,
           where: { _, ln in
             guard let wn = toWorldNormal(ln) else { return false }
-            let wk = classifyWalkable(wn.y, mc.navigable)
+            let wk = classifyWalkable(wn.y, mc.navigable, mc.explicitWalkable)
             guard passesFilter(wn.y, wk) else { return false }
             acceptedNormal = wn
             acceptedWalkable = wk
@@ -1233,7 +1297,8 @@ public final class WalkthroughController {
 
     if includeBoxes {
       for c in colliders {
-        if filter == .walkable && !c.walkable { continue }
+        let boxWalkable = c.walkable && (!enforceExplicit || c.explicitWalkable)
+        if filter == .walkable && !boxWalkable { continue }
         if c.isDoor, c.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: c.nodeIndex),
           Swift.abs(tr.rotation.imag.y) > 0.25
         {
@@ -1244,7 +1309,7 @@ public final class WalkthroughController {
           origin: origin, dir: dir, bmin: bmin, bmax: bmax, minT: minDistance, maxT: bestT
         ) {
           let wn = (bn.x * dir.x + bn.y * dir.y + bn.z * dir.z > 0) ? -bn : bn
-          let wk = c.walkable && wn.y > Self.walkableNormalY
+          let wk = boxWalkable && wn.y > Self.walkableNormalY
           if passesFilter(wn.y, wk) {
             bestT = bt
             best = WalkthroughRayHit(
@@ -1313,8 +1378,10 @@ public final class WalkthroughController {
         colliderMode == "only" || colliderMode == "proxy" || colliderMode == "invisible"
       guard isVisible || isColliderOnly else { continue }
       let m = session.sceneMatrix(of: i)
+      let nav = session.effectiveNavigable(at: i)
       let navHint: Bool? =
-        (t?.navigable == "walkable") ? true : (t?.navigable == "blocked") ? false : nil
+        (nav == "walkable") ? true : (nav == "blocked") ? false : nil
+      let isExplicitWalkable = (nav == "walkable")
 
       if colliderMode != "box" && colliderMode != "obb",
         let bvh = session.collisionBvh(forNode: i),
@@ -1331,8 +1398,10 @@ public final class WalkthroughController {
             isBatched: name.hasPrefix("Batch_"),
             isDoor: t?.interact == "door",
             interactive: t?.interact != nil,
-            visible: isVisible
-          )
+            visible: isVisible,
+            explicitWalkable: isExplicitWalkable
+          ),
+          explicitWalkable: isExplicitWalkable
         )
         added += 1
         continue
@@ -1363,9 +1432,10 @@ public final class WalkthroughController {
           nodeIndex: tr0 != nil ? i : -1,
           min: cMin,
           max: cMax,
-          walkable: t?.navigable != "blocked",
+          walkable: nav != "blocked",
           interactive: t?.interact != nil,
-          isDoor: t?.interact == "door"
+          isDoor: t?.interact == "door",
+          explicitWalkable: isExplicitWalkable
         )
       )
       added += 1

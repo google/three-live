@@ -1161,4 +1161,240 @@ class WalkthroughControllerTest {
     assertEquals(2.0, hitR!!.distance, 1e-3)
     assertNull(wtShared.raycast(0.0, 0.5, 2.0, 0.0, 0.0, -1.0, 10.0))
   }
+
+  @Test
+  fun explicitWalkableOptInAndUntaggedFallback() {
+    // (a) Explicit-walkable scene: tagged floors & inherited group children qualify for glide,
+    // untagged Desk & blocked surface rejected for glide, while physics grounding stays solid
+    // on untagged floors next to an explicit walkable rug/floor (P0-1 + P0-2 + P1-2)!
+    val explicitGltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "accessors": [{
+          "componentType": 5126,
+          "type": "VEC3",
+          "count": 8,
+          "min": [-1.0, -1.0, -1.0],
+          "max": [1.0, 1.0, 1.0]
+        }],
+        "meshes": [{"name": "UnitCube", "primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0.0, -0.1, 0.0], "scale": [6.0, 0.1, 6.0], "extras": {"walkable": true}},
+          {"name": "RampFloor", "mesh": 0, "translation": [8.0, -0.1, 0.0], "scale": [2.0, 0.1, 2.0], "extras": {"xr": {"navigable": "walkable"}}},
+          {"name": "SceneCoreFloor", "mesh": 0, "translation": [14.0, -0.1, 0.0], "scale": [2.0, 0.1, 2.0], "extensions": {"ANDROID_xr_scenecore": {"navigable": {"mode": "walkable"}}}},
+          {"name": "Desk", "mesh": 0, "translation": [0.0, 0.4, 0.0], "scale": [1.0, 0.4, 1.0]},
+          {"name": "BlockedMat", "mesh": 0, "translation": [-4.0, 0.05, 0.0], "scale": [1.0, 0.05, 1.0], "extras": {"xr": {"navigable": "blocked"}}},
+          {"name": "UntaggedHallFloor", "mesh": 0, "translation": [-14.0, -0.1, 0.0], "scale": [4.0, 0.1, 4.0]},
+          {"name": "WalkableGroup", "extras": {"xr": {"walkable": true}}, "children": [7, 8]},
+          {"name": "InheritedChildFloor", "mesh": 0, "translation": [20.0, -0.1, 0.0], "scale": [2.0, 0.1, 2.0]},
+          {"name": "BlockedChildOverride", "mesh": 0, "translation": [20.0, 0.05, 0.0], "scale": [1.0, 0.05, 1.0], "extras": {"xr": {"navigable": "blocked"}}}
+        ],
+        "scenes": [{"nodes": [0, 1, 2, 3, 4, 5, 6]}],
+        "scene": 0
+      }
+      """.trimIndent()
+    val explicitIndex = GltfSceneIndex(explicitGltfJson)
+    assertTrue(explicitIndex.hasExplicitWalkable)
+    // Physics rule (isNodeWalkable): non-blocked untagged floors stay solid; blocked stays false.
+    assertTrue(explicitIndex.isNodeWalkable(0))
+    assertTrue(explicitIndex.isNodeWalkable(3))
+    assertTrue(explicitIndex.isNodeWalkable(5))
+    assertFalse(explicitIndex.isNodeWalkable(4))
+    assertFalse(explicitIndex.isNodeWalkable(8))
+    // Glide opt-in rule (isNodeGlideWalkable) + P0-2 ancestor inheritance:
+    assertTrue(explicitIndex.isNodeGlideWalkable(0))
+    assertTrue(explicitIndex.isNodeGlideWalkable(1))
+    assertTrue(explicitIndex.isNodeGlideWalkable(2))
+    assertFalse(explicitIndex.isNodeGlideWalkable(3))
+    assertFalse(explicitIndex.isNodeGlideWalkable(4))
+    assertFalse(explicitIndex.isNodeGlideWalkable(5))
+    assertTrue(explicitIndex.isNodeGlideWalkable(7))
+    assertFalse(explicitIndex.isNodeGlideWalkable(8))
+
+    // P1-2: XRLiveRuntimeSession.traits (via parseNodeTraits) captures top-level extras.walkable too!
+    val explicitSession = XRLiveRuntimeSession(explicitGltfJson)
+    assertEquals("walkable", explicitSession.traits.first { it.nodeIndex == 0 }.navigable)
+    assertEquals("walkable", explicitSession.traits.first { it.nodeIndex == 1 }.navigable)
+    assertEquals("walkable", explicitSession.traits.first { it.nodeIndex == 2 }.navigable)
+    assertEquals("blocked", explicitSession.traits.first { it.nodeIndex == 4 }.navigable)
+
+    val wt = WalkthroughController(session = explicitSession)
+    assertEquals(8, wt.addCollidersFromSceneIndex(explicitIndex))
+    assertTrue(wt.hasExplicitWalkable)
+
+    // Strict glide raycast rejects untagged Desk and hits tagged Floor underneath.
+    val deskStrictHit =
+      wt.raycast(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.ALL, strictWalkable = true)!!
+    assertEquals("Desk", deskStrictHit.meshName)
+    assertFalse(deskStrictHit.walkable)
+
+    val floorUnderDesk = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("Floor", floorUnderDesk.meshName)
+    assertTrue(floorUnderDesk.walkable)
+
+    val rampHit = wt.raycastGlideWalkable(8.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("RampFloor", rampHit.meshName)
+    assertTrue(rampHit.walkable)
+
+    val scHit = wt.raycastGlideWalkable(14.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("SceneCoreFloor", scHit.meshName)
+    assertTrue(scHit.walkable)
+
+    // P0-2: InheritedChildFloor accepted for glide, BlockedChildOverride rejected.
+    val inheritedHit = wt.raycastGlideWalkable(20.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("InheritedChildFloor", inheritedHit.meshName)
+    assertTrue(inheritedHit.walkable)
+
+    // P0-1: Physics walking/grounding on untagged floor next to walkable:true rug must NOT fall through!
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(-14.0, 0.05, 0.0, yawDeg = 0.0)
+    repeat(20) { wt.step(0.05) }
+    assertTrue("Walker must stay grounded on untagged floor even when another surface sets walkable:true", wt.pose.grounded)
+    assertEquals(0.0, wt.pose.y, 0.02)
+    // Meanwhile strict glide picking rejects UntaggedHallFloor.
+    assertTrue(wt.raycastGlideWalkable(-14.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0) == null)
+
+    // MeshCollider opt-in parity + P2-2 (__-prefixed helper ignored):
+    wt.clearColliders()
+    val floorTris = floatArrayOf(
+      -2f, 0f, -2f, 2f, 0f, -2f, 2f, 0f, 2f,
+      -2f, 0f, -2f, 2f, 0f, 2f, -2f, 0f, 2f,
+    )
+    val deskTris = floatArrayOf(
+      -1f, 0.8f, -1f, 1f, 0.8f, -1f, 1f, 0.8f, 1f,
+      -1f, 0.8f, -1f, 1f, 0.8f, 1f, -1f, 0.8f, 1f,
+    )
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "__internal_nav", positions = floorTris, navigable = true))
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "UntaggedDeskMesh", positions = deskTris))
+    assertFalse(wt.hasExplicitWalkable)
+
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "WalkableFloorMesh", positions = floorTris, navigable = true))
+    assertTrue(wt.hasExplicitWalkable)
+    // Physics raycast (strictWalkable = false) still supports untagged mesh floor/desk
+    val physMeshHit = wt.raycast(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.WALKABLE)!!
+    assertEquals("UntaggedDeskMesh", physMeshHit.meshName)
+    // Strict glide raycast rejects untagged desk mesh and hits WalkableFloorMesh underneath
+    val meshDeskHit =
+      wt.raycast(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.ALL, strictWalkable = true)!!
+    assertEquals("UntaggedDeskMesh", meshDeskHit.meshName)
+    assertFalse(meshDeskHit.walkable)
+    val meshFloorHit = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("WalkableFloorMesh", meshFloorHit.meshName)
+    assertTrue(meshFloorHit.walkable)
+
+    // (b) Untagged scene: untagged floor stays walkable=true for both physics and glide,
+    // and navigable="blocked" stays walkable=false.
+    val untaggedGltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "accessors": [{
+          "componentType": 5126,
+          "type": "VEC3",
+          "count": 8,
+          "min": [-1.0, -1.0, -1.0],
+          "max": [1.0, 1.0, 1.0]
+        }],
+        "meshes": [{"name": "UnitCube", "primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [
+          {"name": "PlainFloor", "mesh": 0, "translation": [0.0, -0.1, 0.0], "scale": [6.0, 0.1, 6.0]},
+          {"name": "BlockedPad", "mesh": 0, "translation": [2.0, 0.05, 0.0], "scale": [1.0, 0.05, 1.0], "extras": {"xr": {"navigable": "blocked"}}}
+        ],
+        "scenes": [{"nodes": [0, 1]}],
+        "scene": 0
+      }
+      """.trimIndent()
+    val untaggedIndex = GltfSceneIndex(untaggedGltfJson)
+    assertFalse(untaggedIndex.hasExplicitWalkable)
+    assertTrue(untaggedIndex.isNodeWalkable(0))
+    assertFalse(untaggedIndex.isNodeWalkable(1))
+    assertTrue(untaggedIndex.isNodeGlideWalkable(0))
+    assertFalse(untaggedIndex.isNodeGlideWalkable(1))
+
+    val untaggedSession = XRLiveRuntimeSession(untaggedGltfJson)
+    val untaggedWt = WalkthroughController(session = untaggedSession)
+    assertEquals(2, untaggedWt.addCollidersFromSceneIndex(untaggedIndex))
+    assertFalse(untaggedWt.hasExplicitWalkable)
+
+    val plainHit = untaggedWt.raycastGlideWalkable(-2.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("PlainFloor", plainHit.meshName)
+    assertTrue(plainHit.walkable)
+
+    val blockedPadHit =
+      untaggedWt.raycast(2.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.ALL, strictWalkable = true)!!
+    assertEquals("BlockedPad", blockedPadHit.meshName)
+    assertFalse(blockedPadHit.walkable)
+
+    val floorUnderBlocked = untaggedWt.raycastGlideWalkable(2.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("PlainFloor", floorUnderBlocked.meshName)
+    assertTrue(floorUnderBlocked.walkable)
+  }
+
+  @Test
+  fun sahBvhMeshCollidersExplicitWalkableStrictGlideAndPhysicsGrounding() {
+    val explicitFloorVerts = floatArrayOf(
+      -4f, 0f, 4f, 4f, 0f, 4f, 4f, 0f, -4f,
+      -4f, 0f, 4f, 4f, 0f, -4f, -4f, 0f, -4f,
+    )
+    val deskVerts = floatArrayOf(
+      -1f, 0.8f, 1f, 1f, 0.8f, 1f, 1f, 0.8f, -1f,
+      -1f, 0.8f, 1f, 1f, 0.8f, -1f, -1f, 0.8f, -1f,
+    )
+    val untaggedHallVerts = floatArrayOf(
+      -14f, 0f, 4f, -6f, 0f, 4f, -6f, 0f, -4f,
+      -14f, 0f, 4f, -6f, 0f, -4f, -14f, 0f, -4f,
+    )
+    val inheritedChildVerts = floatArrayOf(
+      6f, 0f, 4f, 14f, 0f, 4f, 14f, 0f, -4f,
+      6f, 0f, 4f, 14f, 0f, -4f, 6f, 0f, -4f,
+    )
+    val nodesJson =
+      """[{"name":"ExplicitFloor","mesh":0,"extras":{"walkable":true}},{"name":"Desk","mesh":1},{"name":"UntaggedHallFloor","mesh":2},{"name":"WalkableGroup","extras":{"xr":{"walkable":true}},"children":[4]},{"name":"InheritedChildFloor","mesh":3}]"""
+    val glb =
+      buildGlbWithMeshes(
+        listOf(explicitFloorVerts, deskVerts, untaggedHallVerts, inheritedChildVerts),
+        nodesJson,
+        4,
+      )
+    val index = GltfSceneIndex.fromGlb(glb)!!
+    val session = XRLiveRuntimeSession.fromGlb(glb)
+    val wt = WalkthroughController(session = session)
+    assertEquals(4, wt.addCollidersFromSceneIndex(index))
+    assertEquals(4, wt.meshColliderCount)
+    assertEquals(0, wt.boxColliderCount)
+    assertTrue(wt.hasExplicitWalkable)
+
+    val deskStrict =
+      wt.raycast(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.ALL, strictWalkable = true)!!
+    assertEquals("Desk", deskStrict.meshName)
+    assertFalse(deskStrict.walkable)
+
+    val floorUnderDesk = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("ExplicitFloor", floorUnderDesk.meshName)
+    assertTrue(floorUnderDesk.walkable)
+
+    val inheritedHit = wt.raycastGlideWalkable(10.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("InheritedChildFloor", inheritedHit.meshName)
+    assertTrue(inheritedHit.walkable)
+
+    assertNull(wt.raycastGlideWalkable(-10.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0))
+
+    // Physics grounding on UntaggedHallFloor (SAH BVH mesh collider) must NOT fall through!
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(-10.0, 0.05, 0.0, yawDeg = 0.0)
+    repeat(20) { wt.step(0.05) }
+    assertTrue("Physics grounding must stay solid on untagged SAH BVH mesh floor", wt.pose.grounded)
+    assertEquals(0.0, wt.pose.y, 0.02)
+
+    // Explicit addMeshCollider(collider, explicitWalkable = true) updates hasExplicitWalkable cleanly.
+    wt.clearColliders()
+    assertFalse(wt.hasExplicitWalkable)
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "ManualFloor", positions = explicitFloorVerts), explicitWalkable = true)
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "ManualDesk", positions = deskVerts))
+    assertTrue(wt.hasExplicitWalkable)
+    val manualGlideHit = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("ManualFloor", manualGlideHit.meshName)
+    assertTrue(manualGlideHit.walkable)
+  }
 }

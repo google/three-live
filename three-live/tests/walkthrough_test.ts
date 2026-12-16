@@ -37,7 +37,12 @@ import {
   type WalkthroughHostElement,
   walkthroughPlugin,
 } from '../src/walkthrough';
-import {walkthroughLookSign} from '../src/plugins/walkthrough';
+import {
+  isWalkableSurfaceForGlide,
+  resolveMeshNavHint,
+  sceneHasExplicitWalkable,
+  walkthroughLookSign,
+} from '../src/plugins/walkthrough';
 
 installArchitectureKit(THREE);
 registerPlugin(interactivityPlugin);
@@ -2643,6 +2648,554 @@ check(
 
   walkthroughPlugin.onElementDisconnected!(focusedEl);
   walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// ── PR C (P1a): Walk-mode hover ring & click-to-glide walkable/navigable filtering ──
+{
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(10, 0.2, 10), {
+    ty: -0.1,
+    extras: {walkable: true},
+  });
+  const ramp = makeGpuMesh('Ramp', new THREE.BoxGeometry(2, 0.2, 2), {
+    tx: 2,
+    ty: 0.2,
+    extras: {xr: {navigable: 'walkable'}},
+  });
+  const desk = makeGpuMesh('Desk', new THREE.BoxGeometry(1.4, 0.75, 0.8), {
+    tx: -2,
+    ty: 0.375,
+  });
+  const blocked = makeGpuMesh('BlockedMat', new THREE.BoxGeometry(2, 0.1, 2), {
+    tz: -3,
+    ty: 0.05,
+    extras: {xr: {navigable: 'blocked'}},
+  });
+  const scFloor: any = makeGpuMesh('SceneCoreFloor', new THREE.BoxGeometry(2, 0.2, 2), {
+    tx: 4,
+    ty: -0.1,
+  });
+  scFloor.nodeIndex = 4;
+  const door: any = makeGpuMesh('FrontDoor', new THREE.BoxGeometry(1, 2.1, 0.1), {
+    tz: -1.5,
+    ty: 1.05,
+    extras: {xr: {interact: 'door'}},
+  });
+  door.nodeIndex = 5;
+
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+    [floor, ramp, desk, blocked, scFloor, door],
+    8,
+  );
+  viewer.gltf = {
+    nodes: [
+      {name: 'Floor', extras: {walkable: true}},
+      {name: 'Ramp', extras: {xr: {navigable: 'walkable'}}},
+      {name: 'Desk'},
+      {name: 'BlockedMat', extras: {xr: {navigable: 'blocked'}}},
+      {
+        name: 'SceneCoreFloor',
+        extensions: {ANDROID_xr_scenecore: {navigable: {mode: 'walkable'}}},
+      },
+      {name: 'FrontDoor', extras: {xr: {interact: 'door'}}},
+    ],
+  };
+  viewer.projectPointToScreen = (pt: [number, number, number]) => ({
+    x: 320 + pt[0] * 20,
+    y: 240 + pt[2] * 20,
+    z: 0.5,
+    visible: true,
+  });
+  let hoverEl: any = null;
+  (host as any).appendChild = (el: any) => {
+    if (el.getAttribute?.('data-tl-walkthrough-hover-ring') === '') hoverEl = el;
+    return el;
+  };
+  const origDoc = (globalThis as any).document;
+  const origRaf = (globalThis as any).requestAnimationFrame;
+  const rafQueue: FrameRequestCallback[] = [];
+  (globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  (globalThis as any).document = {
+    pointerLockElement: null,
+    createElement: (tag: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        tagName: tag.toUpperCase(),
+        style: {} as Record<string, string>,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        remove: () => {},
+      };
+    },
+  };
+  try {
+    check(
+      sceneHasExplicitWalkable(viewer) === true &&
+        resolveMeshNavHint(scFloor, viewer.gltf) === 'walkable' &&
+        resolveMeshNavHint(desk, viewer.gltf) === undefined &&
+        resolveMeshNavHint(blocked, viewer.gltf) === 'blocked',
+      'resolveMeshNavHint & sceneHasExplicitWalkable resolve walkable, xr.navigable, and ANDROID_xr_scenecore.navigable',
+    );
+    check(
+      isWalkableSurfaceForGlide({meshIndex: 0, normal: [0, 1, 0]}, floor, viewer) === true &&
+        isWalkableSurfaceForGlide({meshIndex: 0, normal: [1, 0, 0]}, floor, viewer) === false &&
+        isWalkableSurfaceForGlide({meshIndex: 1, normal: [0, 0.5, 0.866]}, ramp, viewer) === true &&
+        isWalkableSurfaceForGlide({meshIndex: 2, normal: [0, 1, 0]}, desk, viewer) === false &&
+        isWalkableSurfaceForGlide({meshIndex: 3, normal: [0, 1, 0]}, blocked, viewer) === false &&
+        isWalkableSurfaceForGlide({meshIndex: 4, nodeIndex: 4, normal: [0, 1, 0]}, scFloor, viewer) === true,
+      'isWalkableSurfaceForGlide accepts tagged floor/ramp/scenecore and rejects untagged desk, vertical face, and blocked surface',
+    );
+
+    walkthroughPlugin.onElementConnected!(host);
+    walkthroughPlugin.onLoadModel!(viewer);
+    const ctrl = host.walkthroughController!;
+    const hoverAt = (hit: any) => {
+      (ctrl as any).glideRing = null;
+      viewer.setPickHit(hit);
+      (ctrl as any).scheduleHoverRing({
+        pointerType: 'mouse',
+        clientX: 160,
+        clientY: 160,
+        target: viewer.canvas,
+      });
+      while (rafQueue.length > 0) rafQueue.shift()!(0);
+    };
+    const clickAt = (hit: any) => {
+      (ctrl as any).glide = null;
+      (ctrl as any).glideRing = null;
+      viewer.setPickHit(hit);
+      (ctrl as any).onPointerDown({
+        pointerType: 'mouse',
+        pointerId: 31,
+        clientX: 160,
+        clientY: 160,
+        target: viewer.canvas,
+      });
+      (ctrl as any).onPointerUp({
+        pointerType: 'mouse',
+        pointerId: 31,
+        clientX: 160,
+        clientY: 160,
+        target: viewer.canvas,
+      });
+    };
+
+    // Hover + click over untagged Desk (ny = 1) must be REJECTED when scene has explicit walkable floor
+    hoverAt({meshIndex: 2, meshName: 'Desk', nodeIndex: 2, hitPoint: [-2, 0.75, 0], normal: [0, 1, 0]});
+    check(
+      (ctrl as any).hoverPoint === null && (hoverEl === null || hoverEl.style.display === 'none'),
+      'Hover ring stays hidden over untagged Desk (ny=1) in explicit-walkable scene',
+    );
+    clickAt({meshIndex: 2, meshName: 'Desk', nodeIndex: 2, hitPoint: [-2, 0.75, 0], normal: [0, 1, 0]});
+    check(
+      (ctrl as any).glide === null,
+      'Click-to-glide rejects untagged Desk (ny=1) in explicit-walkable scene',
+    );
+
+    // Hover + click over tagged Floor (ny = 1) succeeds
+    hoverAt({meshIndex: 0, meshName: 'Floor', nodeIndex: 0, hitPoint: [0, 0, -2], normal: [0, 1, 0]});
+    check(
+      (ctrl as any).hoverPoint !== null && hoverEl !== null && hoverEl.style.display === '',
+      'Hover ring shows over explicit walkable Floor',
+    );
+    clickAt({meshIndex: 0, meshName: 'Floor', nodeIndex: 0, hitPoint: [0, 0, -2], normal: [0, 1, 0]});
+    check((ctrl as any).glide !== null, 'Click-to-glide glides onto explicit walkable Floor');
+
+    // Hover + click over explicit walkable Ramp (ny = 0.5) succeeds
+    hoverAt({meshIndex: 1, meshName: 'Ramp', nodeIndex: 1, hitPoint: [2, 0.3, -1], normal: [0, 0.5, 0.866]});
+    check(
+      (ctrl as any).hoverPoint !== null && hoverEl.style.display === '',
+      'Hover ring shows over explicit xr.navigable="walkable" Ramp (ny=0.5)',
+    );
+    clickAt({meshIndex: 1, meshName: 'Ramp', nodeIndex: 1, hitPoint: [2, 0.3, -1], normal: [0, 0.5, 0.866]});
+    check((ctrl as any).glide !== null, 'Click-to-glide glides onto explicit walkable Ramp (ny=0.5)');
+
+    // Clicking non-walkable interactive Door STILL fires interact and does NOT glide
+    const beforeInteract = events.filter((e) => e.type === 'walkthrough-interact').length;
+    clickAt({meshIndex: 5, meshName: 'FrontDoor', nodeIndex: 5, hitPoint: [0, 1.1, -1.5], normal: [0, 0, 1]});
+    const afterInteract = events.filter((e) => e.type === 'walkthrough-interact').length;
+    check(
+      afterInteract === beforeInteract + 1 && (ctrl as any).glide === null,
+      'Interactive non-walkable Door still dispatches interact before walkable glide filtering',
+    );
+
+    walkthroughPlugin.onElementDisconnected!(host);
+
+    // Untagged scene: ny > 0.65 still glides/hovers, steep slope (ny = 0.5) rejected, navigable="blocked" rejected!
+    const plainFloor = makeGpuMesh('PlainFloor', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+    const blockedRug = makeGpuMesh('BlockedRug', new THREE.BoxGeometry(2, 0.05, 2), {
+      tx: 2,
+      ty: 0.025,
+      extras: {xr: {navigable: 'blocked'}},
+    });
+    const untagged = makeMockHost(
+      {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+      [plainFloor, blockedRug],
+      6,
+    );
+    untagged.viewer.projectPointToScreen = viewer.projectPointToScreen;
+    walkthroughPlugin.onElementConnected!(untagged.host);
+    walkthroughPlugin.onLoadModel!(untagged.viewer);
+    const uCtrl = untagged.host.walkthroughController!;
+    check(
+      sceneHasExplicitWalkable(untagged.viewer) === false,
+      'sceneHasExplicitWalkable returns false for untagged scene',
+    );
+    // Blocked rug rejected even with ny = 1
+    untagged.viewer.setPickHit({
+      meshIndex: 1,
+      meshName: 'BlockedRug',
+      hitPoint: [2, 0.05, 0],
+      normal: [0, 1, 0],
+    });
+    (uCtrl as any).onPointerDown({pointerType: 'mouse', pointerId: 40, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    (uCtrl as any).onPointerUp({pointerType: 'mouse', pointerId: 40, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    check(
+      (uCtrl as any).glide === null,
+      'Untagged scene still rejects navigable="blocked" surface on click-to-glide',
+    );
+    // Steep untagged surface (ny = 0.5 <= 0.65) rejected
+    untagged.viewer.setPickHit({
+      meshIndex: 0,
+      meshName: 'PlainFloor',
+      hitPoint: [0, 0, -2],
+      normal: [0, 0.5, 0.866],
+    });
+    (uCtrl as any).onPointerDown({pointerType: 'mouse', pointerId: 41, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    (uCtrl as any).onPointerUp({pointerType: 'mouse', pointerId: 41, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    check(
+      (uCtrl as any).glide === null,
+      'Untagged scene rejects steep surface (ny=0.5 <= 0.65) on click-to-glide',
+    );
+    // Flat untagged floor (ny = 1 > 0.65) accepted
+    untagged.viewer.setPickHit({
+      meshIndex: 0,
+      meshName: 'PlainFloor',
+      hitPoint: [0, 0, -2],
+      normal: [0, 1, 0],
+    });
+    (uCtrl as any).onPointerDown({pointerType: 'mouse', pointerId: 42, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    (uCtrl as any).onPointerUp({pointerType: 'mouse', pointerId: 42, clientX: 50, clientY: 50, target: untagged.viewer.canvas});
+    check(
+      (uCtrl as any).glide !== null,
+      'Untagged scene continues to glide on flat floor (ny=1 > 0.65)',
+    );
+    walkthroughPlugin.onElementDisconnected!(untagged.host);
+  } finally {
+    if (origRaf === undefined) delete (globalThis as any).requestAnimationFrame;
+    else (globalThis as any).requestAnimationFrame = origRaf;
+    if (origDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origDoc;
+  }
+}
+
+// ── PR C (P1b): Single-row horizontally scrollable bookmarks-ui (17 rooms) ──
+{
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'bookmarks-ui': ''},
+    [floor],
+    10,
+  );
+  let barEl: any = null;
+  let barRemoved = false;
+  let scrollIntoViewCalled = false;
+  const scrollToCalls: Array<any> = [];
+  (host as any).appendChild = (el: any) => {
+    if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
+    return el;
+  };
+  const origDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    pointerLockElement: null,
+    createElement: (tag: string) => {
+      const attrs = new Map<string, string>();
+      const children: any[] = [];
+      const listeners = new Map<string, Set<Function>>();
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        style: {} as Record<string, string>,
+        children,
+        scrollWidth: 1600,
+        clientWidth: 420,
+        scrollLeft: 0,
+        offsetLeft: 0,
+        offsetWidth: 90,
+        _listeners: listeners,
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        appendChild: (c: any) => {
+          c.offsetLeft = children.length * 96;
+          children.push(c);
+          return c;
+        },
+        removeChild: (c: any) => {
+          const i = children.indexOf(c);
+          if (i >= 0) children.splice(i, 1);
+          return c;
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: (type: string, fn: Function) => {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type)!.add(fn);
+        },
+        removeEventListener: (type: string, fn: Function) => {
+          listeners.get(type)?.delete(fn);
+        },
+        scrollTo: (opts: any) => {
+          scrollToCalls.push(opts);
+        },
+        scrollIntoView: () => {
+          scrollIntoViewCalled = true;
+        },
+        remove: () => {
+          barRemoved = true;
+        },
+      };
+      return el;
+    },
+  };
+  try {
+    walkthroughPlugin.onElementConnected!(host);
+    walkthroughPlugin.onLoadModel!(viewer);
+    const rooms = Array.from({length: 17}, (_, i) => ({
+      name: `Room ${i + 1} Gallery Wing`,
+      position: [i * 0.5, 0, 0] as [number, number, number],
+      yaw: 0,
+      pitch: 0,
+    }));
+    host.setBookmarks!(rooms);
+    const barCss = String(barEl?.style?.cssText ?? '');
+    check(
+      barEl !== null &&
+        barEl.children.length === 17 &&
+        barCss.includes('flex-wrap:nowrap') &&
+        !barCss.includes('flex-wrap:wrap') &&
+        barCss.includes('justify-content:flex-start') &&
+        barCss.includes('overflow-x:auto') &&
+        barCss.includes('overflow-y:hidden') &&
+        barCss.includes('scrollbar-width:none') &&
+        barCss.includes('-webkit-overflow-scrolling:touch') &&
+        barCss.includes('box-sizing:border-box') &&
+        !barCss.includes('scroll-behavior:smooth'),
+      'bookmarks-ui renders 17 rooms in a single-row horizontally scrollable strip with box-sizing:border-box and no scroll-behavior:smooth wheel stall',
+    );
+    const allPillsNoWrap = barEl.children.every((btn: any) => {
+      const css = String(btn?.style?.cssText ?? '');
+      return css.includes('flex:0 0 auto') && css.includes('white-space:nowrap');
+    });
+    check(
+      allPillsNoWrap,
+      'Every bookmark pill button sets flex:0 0 auto and white-space:nowrap',
+    );
+
+    // Wheel-to-horizontal-scroll translation on vertical wheel (pixel mode)
+    const wheelListeners = Array.from(barEl._listeners.get('wheel') ?? []) as Function[];
+    check(wheelListeners.length === 1, 'bookmarks-ui attaches exactly one wheel listener');
+    let prevented = false;
+    let stopped = false;
+    wheelListeners[0]({
+      deltaMode: 0,
+      deltaX: 0,
+      deltaY: 120,
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    });
+    check(
+      barEl.scrollLeft === 120 && prevented && stopped,
+      `Vertical wheel deltaY scrolls bookmarks strip horizontally (scrollLeft=${barEl.scrollLeft}) and stops propagation`,
+    );
+
+    // Firefox DOM_DELTA_LINE (deltaMode === 1) scales by 33px per line
+    wheelListeners[0]({
+      deltaMode: 1,
+      deltaX: 0,
+      deltaY: 3,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+    check(
+      barEl.scrollLeft === 219,
+      `Wheel deltaMode=1 (line) scales deltaY by 33px (scrollLeft=${barEl.scrollLeft})`,
+    );
+
+    // Horizontal wheel stops propagation without hijacking native horizontal scroll
+    let horizPrevented = false;
+    let horizStopped = false;
+    wheelListeners[0]({
+      deltaMode: 0,
+      deltaX: 50,
+      deltaY: 4,
+      preventDefault: () => {
+        horizPrevented = true;
+      },
+      stopPropagation: () => {
+        horizStopped = true;
+      },
+    });
+    check(
+      barEl.scrollLeft === 219 && !horizPrevented && horizStopped,
+      'Horizontal wheel stops propagation so orbit/walk wheel does not hijack horizontal scrolling',
+    );
+
+    // Selecting bookmark 12 centers via barEl.scrollTo({left, behavior: 'smooth'}) without calling outer scrollIntoView
+    scrollToCalls.length = 0;
+    scrollIntoViewCalled = false;
+    host.goToBookmark!(12, {instant: true});
+    const expectedLeft = 12 * 96 - (420 - 90) * 0.5;
+    check(
+      !scrollIntoViewCalled &&
+        scrollToCalls.length === 1 &&
+        scrollToCalls[0]?.left === expectedLeft &&
+        scrollToCalls[0]?.behavior === 'smooth',
+      `Activating bookmark 12 calls barEl.scrollTo({left: ${expectedLeft}, behavior: smooth}) without calling scrollIntoView`,
+    );
+
+    // Fallback when scrollTo is unavailable sets scrollLeft directly
+    delete barEl.scrollTo;
+    barEl.scrollLeft = 0;
+    host.goToBookmark!(5, {instant: true});
+    const expectedLeft5 = 5 * 96 - (420 - 90) * 0.5;
+    check(
+      !scrollIntoViewCalled && barEl.scrollLeft === expectedLeft5,
+      `Fallback without scrollTo sets barEl.scrollLeft directly (${barEl.scrollLeft})`,
+    );
+
+    // Re-rendering does not duplicate the wheel listener, and disconnect removes it cleanly
+    check(
+      (barEl._listeners.get('wheel')?.size ?? 0) === 1,
+      'Re-rendering bookmarks-ui keeps a single wheel listener',
+    );
+    walkthroughPlugin.onElementDisconnected!(host);
+    check(
+      barRemoved && (barEl._listeners.get('wheel')?.size ?? 0) === 0,
+      'removeBookmarksUi detaches wheel listener and removes strip cleanly',
+    );
+  } finally {
+    if (origDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origDoc;
+  }
+}
+
+// ── PR C audit regressions: P0-2 ancestor inheritance, P1-3 modelIndex>0, P1-4 cyclic/proto, P1-5 precedence ──
+{
+  // P0-2: Parent group with extras.xr.walkable=true inherited by untagged child floor mesh;
+  // child override navigable='blocked' wins over parent.
+  const childFloor: any = makeGpuMesh('ChildFloor', new THREE.BoxGeometry(6, 0.2, 6), {ty: -0.1});
+  childFloor.nodeIndex = 1;
+  const childBlocked: any = makeGpuMesh('ChildBlocked', new THREE.BoxGeometry(2, 0.2, 2), {tx: 4, ty: -0.1});
+  childBlocked.nodeIndex = 2;
+  const untaggedDesk: any = makeGpuMesh('UntaggedDesk', new THREE.BoxGeometry(1, 0.8, 1), {tx: -2, ty: 0.4});
+  untaggedDesk.nodeIndex = 3;
+  const ancViewer: any = {
+    meshes: [childFloor, childBlocked, untaggedDesk],
+    gltf: {
+      nodes: [
+        {name: 'FloorGroup', extras: {xr: {walkable: true}}, children: [1, 2]},
+        {name: 'ChildFloor', mesh: 0},
+        {name: 'ChildBlocked', mesh: 1, extras: {xr: {navigable: 'blocked'}}},
+        {name: 'UntaggedDesk', mesh: 2},
+      ],
+      meshes: [{name: 'M0'}, {name: 'M1'}, {name: 'M2'}],
+    },
+  };
+  check(
+    sceneHasExplicitWalkable(ancViewer) === true &&
+      resolveMeshNavHint(childFloor, ancViewer.gltf) === true &&
+      resolveMeshNavHint(childBlocked, ancViewer.gltf) === 'blocked' &&
+      resolveMeshNavHint(untaggedDesk, ancViewer.gltf) === undefined &&
+      isWalkableSurfaceForGlide({meshIndex: 0, nodeIndex: 1, normal: [0, 1, 0]}, childFloor, ancViewer) === true &&
+      isWalkableSurfaceForGlide({meshIndex: 1, nodeIndex: 2, normal: [0, 1, 0]}, childBlocked, ancViewer) === false &&
+      isWalkableSurfaceForGlide({meshIndex: 2, nodeIndex: 3, normal: [0, 1, 0]}, untaggedDesk, ancViewer) === false,
+    'P0-2: Child floor inherits parent group xr.walkable=true, child navigable=blocked wins, untagged desk rejected',
+  );
+
+  // P1-3: Multi-model (modelIndex > 0) hit must NOT index Model 0's gltf.nodes[0] or Model 0's meshObj!
+  const extraHitUntagged = {
+    modelIndex: 1,
+    meshIndex: 0,
+    nodeIndex: 0,
+    normal: [0, 1, 0],
+  };
+  const extraHitWalkable = {
+    modelIndex: 1,
+    meshIndex: 0,
+    nodeIndex: 0,
+    normal: [0, 1, 0],
+    extras: {walkable: true},
+  };
+  check(
+    isWalkableSurfaceForGlide(extraHitUntagged, childFloor, ancViewer) === false &&
+      isWalkableSurfaceForGlide(extraHitWalkable, childFloor, ancViewer) === true,
+    'P1-3: Extra-model hit (modelIndex > 0) resolves from hit.extras without reading Model 0 gltf.nodes[0]',
+  );
+
+  // P1-4: Cyclic {mode: self} never stack-overflows, and Object.prototype pollution is ignored.
+  const cyclic: any = {};
+  cyclic.mode = cyclic;
+  const cyclicMesh: any = {name: 'Cyclic', extras: {xr: {navigable: cyclic}}};
+  (Object.prototype as any).walkable = true;
+  (Object.prototype as any).mode = 'walkable';
+  try {
+    const cleanMesh: any = {name: 'Clean', extras: {}};
+    check(
+      resolveMeshNavHint(cyclicMesh) === undefined &&
+        resolveMeshNavHint(cleanMesh) === undefined &&
+        resolveMeshNavHint({name: 'Arr', extras: [true]}) === undefined,
+      'P1-4: Cyclic {mode: self}, prototype-inherited walkable/mode, and array extras are safely ignored',
+    );
+  } finally {
+    delete (Object.prototype as any).walkable;
+    delete (Object.prototype as any).mode;
+  }
+
+  // P1-5: Canonical precedence + independent xr.walkthrough / top walkthrough + node SceneCore beats mesh.userData.
+  const scBlockedMesh: any = {
+    name: 'ScBlocked',
+    nodeIndex: 0,
+    userData: {walkable: true}, // copied from gltf.meshes[0].extras
+  };
+  const precGltf = {
+    nodes: [
+      {
+        name: 'ScBlocked',
+        mesh: 0,
+        extensions: {ANDROID_xr_scenecore: {navigable: {mode: 'blocked'}}},
+      },
+      {
+        name: 'SplitWalkthrough',
+        mesh: 1,
+        extras: {
+          xr: {walkthrough: {noCollide: false}},
+          walkthrough: {walkable: true},
+        },
+      },
+      {
+        name: 'PrecedenceNode',
+        mesh: 0,
+        extras: {
+          walkable: false,
+          xr: {walkable: true, navigable: 'walkable'},
+        },
+      },
+    ],
+    meshes: [{extras: {walkable: true}}, {}],
+  };
+  check(
+    resolveMeshNavHint(scBlockedMesh, precGltf, 0) === 'blocked' &&
+      resolveMeshNavHint({name: 'SplitWalkthrough', nodeIndex: 1}, precGltf, 1) === true &&
+      resolveMeshNavHint({name: 'PrecedenceNode', nodeIndex: 2}, precGltf, 2) === false,
+    'P1-5: Node ANDROID_xr_scenecore beats mesh.userData, empty xr.walkthrough does not shadow top walkthrough, and node.extras.walkable has highest precedence',
+  );
 }
 
 // 6. Async check: asset-resolver.ts de-normalizes quantized POSITION accessor.min/max during fit.
