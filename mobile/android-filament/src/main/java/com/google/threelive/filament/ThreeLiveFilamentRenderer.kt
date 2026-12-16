@@ -2096,8 +2096,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       var dirShadowCount = 0
       for (pl in index.punctualLights) {
         if (pl.shadow?.cast == true && pl.type == "directional" && dirShadowCount < 4) {
-          shadowLightNodeSet.add(pl.nodeIndex)
-          dirShadowCount++
+          val muted =
+            timeOfDayActive &&
+              daylightController.shouldMuteAuthoredDirectional(
+                lightType = pl.type,
+                role = pl.role,
+                perLightMoods = pl.moodOverrides,
+                trait = nodeLightingTraits[pl.nodeIndex],
+              )
+          if (!muted) {
+            shadowLightNodeSet.add(pl.nodeIndex)
+            dirShadowCount++
+          }
         }
       }
       val chosenLocal =
@@ -2182,16 +2192,31 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val trait = nodeLightingTraits[pl.nodeIndex]
       val resolved =
         if (timeOfDayActive) {
-          val effRole = pl.role ?: trait?.role
-          val isSun = effRole == "sun"
-          val isLamp = !isSun && (pl.type == "point" || pl.type == "spot" || trait != null)
-          daylightController.resolveLight(
-            baseline = baseline,
-            role = effRole,
-            perLightMoods = pl.moodOverrides,
-            trait = trait,
-            isLamp = isLamp,
-          )
+          val effRole = pl.role?.trim()?.takeIf { it.isNotEmpty() } ?: trait?.role
+          if (
+            daylightController.shouldMuteAuthoredDirectional(
+              lightType = pl.type,
+              role = effRole,
+              perLightMoods = pl.moodOverrides,
+              trait = trait,
+            )
+          ) {
+            com.google.threelive.ResolvedLightState(
+              intensity = 0f,
+              color = baseline.color,
+              decay = baseline.decay,
+            )
+          } else {
+            val isSun = effRole == "sun"
+            val isLamp = !isSun && (pl.type == "point" || pl.type == "spot" || trait != null)
+            daylightController.resolveLight(
+              baseline = baseline,
+              role = effRole,
+              perLightMoods = pl.moodOverrides,
+              trait = trait,
+              isLamp = isLamp,
+            )
+          }
         } else {
           com.google.threelive.ResolvedLightState(
             intensity = baseline.intensity,

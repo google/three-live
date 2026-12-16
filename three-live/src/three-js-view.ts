@@ -1161,6 +1161,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public renderer: THREE.WebGLRenderer;
   public backendType: 'webgl2' | 'webgpu' = 'webgl2';
   public readonly isWebGPURenderer: boolean = false;
+  private lastWebGpuFrameId = -1;
   public readonly backendReadyPromise: Promise<void>;
   private backendReady = true;
   public scene: THREE.Scene;
@@ -1679,6 +1680,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const configureRendererState = () => {
       applyShaderErrorChecking(this.renderer, this.checkShaderErrors);
+      this.lastWebGpuFrameId = -1;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
       this.applyEffectiveExposure();
@@ -3968,6 +3970,8 @@ export class ThreeJsView implements WebSceneRenderer {
         if ((prevAutoReset = rInfo.autoReset) !== undefined) rInfo.autoReset = false;
         rInfo.reset?.();
       }
+      // tslint:disable-next-line:no-any
+      let wgNf: any = null;
       try {
         // Ensure Three.js GL state cache is clean in case any plugin (e.g.
         // spatial slot texture upload or dynamic GL buffer creation) touched
@@ -3975,6 +3979,22 @@ export class ThreeJsView implements WebSceneRenderer {
         this.renderer.resetState?.();
         const lightingHost = this.ensureLightingRuntimeSynced();
         lightingHost?.updateSkyDomePosition(this, renderCam.position);
+        // Advance WebGPURenderer's NodeFrame on back-to-back synchronous render()
+        // calls so AnalyticLightNode (updateType = FRAME) and ShadowNode
+        // (_cameraFrameId) refresh without waiting for the next rAF tick.
+        if (!xrOverride && !prevInRender && (this.backendType === 'webgpu' || this.isWebGPURenderer)) {
+          // tslint:disable-next-line:no-any
+          const rAny = this.renderer as any;
+          wgNf = rAny._nodes?.nodeFrame ?? rAny.nodes?.nodeFrame ?? null;
+          if (
+            typeof wgNf?.update === 'function' &&
+            typeof wgNf.frameId === 'number' &&
+            (wgNf.frameId === 0 || wgNf.frameId === this.lastWebGpuFrameId)
+          ) {
+            wgNf.update();
+            if (rInfo && typeof rInfo.frame === 'number') rInfo.frame = wgNf.frameId;
+          }
+        }
         const sm = this.renderer.shadowMap;
         let hasCaster = false;
         let anyNeeds = false;
@@ -4126,6 +4146,7 @@ export class ThreeJsView implements WebSceneRenderer {
           }
         }
       } finally {
+        if (typeof wgNf?.frameId === 'number') this.lastWebGpuFrameId = wgNf.frameId;
         xrState?.restore();
       }
 
@@ -4625,6 +4646,7 @@ export class ThreeJsView implements WebSceneRenderer {
       plugin.onDestroy?.(this.gl as any, this);
       plugin.onDispose?.(this);
     }
+    this.lastWebGpuFrameId = -1;
     this.renderer.dispose();
   }
 
@@ -8206,6 +8228,7 @@ export class ThreeJsView implements WebSceneRenderer {
       ['solarLatitude', 'solarLat'],
       ['solarLongitude', 'solarLon'],
       ['solarTz', 'solarTzOffset'],
+      ['skyClouds', 'clouds'],
     ] as const) {
       if (a in patch && !(b in patch)) delete next[b];
       else if (b in patch && !(a in patch)) delete next[a];

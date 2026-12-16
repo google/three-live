@@ -161,7 +161,7 @@ export function createDaylightControls(
   setAttr(root, 'aria-label', 'Solar lighting controls');
   setStyle(
     root,
-    'position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:21;' +
+    'position:absolute;bottom:var(--tl-daylight-bottom,calc(12px + var(--tl-bottom-inset,0px)));left:50%;transform:translateX(-50%);z-index:21;' +
       'max-width:calc(100% - 24px);width:min(420px,calc(100% - 24px));box-sizing:border-box;' +
       'background:rgba(15,23,42,.84);color:#f1f5f9;font:12px/1.35 system-ui,-apple-system,sans-serif;' +
       'padding:8px 12px;border-radius:12px;border:1px solid rgba(148,163,184,.26);' +
@@ -389,6 +389,105 @@ export function createDaylightControls(
   mount.appendChild(root);
 
   let disposed = false;
+  // Avoid overlapping walkthrough's bottom-centered `bookmarks-ui` pill.
+  // If `mount` already provides `--tl-bottom-inset` (e.g. set by walkthrough),
+  // clear any inline fallback on `root` so CSS inherits `mount`'s value live;
+  // otherwise measure a visible `[data-tl-walkthrough-bookmarks]` sibling.
+  // tslint:disable-next-line:no-any
+  const findBookmarksEl = (): any => {
+    if (typeof mount.querySelector === 'function') {
+      return mount.querySelector('[data-tl-walkthrough-bookmarks]');
+    }
+    if (Array.isArray(mount.children)) {
+      return (
+        // tslint:disable-next-line:no-any
+        mount.children.find((c: any) =>
+          typeof c?.getAttribute === 'function'
+            ? c.getAttribute('data-tl-walkthrough-bookmarks') !== null
+            : Boolean(c?.attrs && 'data-tl-walkthrough-bookmarks' in c.attrs),
+        ) ?? null
+      );
+    }
+    return null;
+  };
+  // tslint:disable-next-line:no-any
+  let bottomMo: any = null;
+  // tslint:disable-next-line:no-any
+  let observedBm: any = null;
+  const setRootBottomInset = (val: string | null) => {
+    if (!root.style) return;
+    if (typeof root.style.setProperty === 'function') {
+      if (val === null) root.style.removeProperty?.('--tl-bottom-inset');
+      else root.style.setProperty('--tl-bottom-inset', val);
+    } else if (val === null) {
+      delete root.style['--tl-bottom-inset'];
+    } else {
+      root.style['--tl-bottom-inset'] = val;
+    }
+  };
+  const syncBottomOffset = () => {
+    if (disposed || !root.style) return;
+    const bm = findBookmarksEl();
+    if (bottomMo && bm !== observedBm) {
+      bottomMo.disconnect();
+      observedBm = null;
+      try {
+        bottomMo.observe(mount, {childList: true, attributes: true, attributeFilter: ['style']});
+        if (bm) {
+          bottomMo.observe(bm, {attributes: true, attributeFilter: ['style', 'hidden']});
+          observedBm = bm;
+        }
+      } catch {
+        // Headless mock mounts may not satisfy native Node checks; `sync()` still updates.
+      }
+    }
+    const mountInset =
+      typeof mount.style?.getPropertyValue === 'function'
+        ? String(mount.style.getPropertyValue('--tl-bottom-inset') || '').trim()
+        : typeof mount.style?.['--tl-bottom-inset'] === 'string'
+          ? mount.style['--tl-bottom-inset'].trim()
+          : '';
+    if (mountInset) {
+      setRootBottomInset(null);
+      return;
+    }
+    const bmVisible =
+      Boolean(bm) &&
+      bm.isConnected !== false &&
+      !bm.hidden &&
+      bm.style?.display !== 'none';
+    if (bmVisible) {
+      const rectH =
+        typeof bm.getBoundingClientRect === 'function'
+          ? Number(bm.getBoundingClientRect()?.height)
+          : NaN;
+      const offH = Number(bm.offsetHeight);
+      const rawH =
+        Number.isFinite(rectH) && rectH > 0
+          ? rectH
+          : Number.isFinite(offH) && offH > 0
+            ? offH
+            : 44;
+      setRootBottomInset(`${Math.max(44, Math.ceil(rawH)) + 8}px`);
+    } else {
+      setRootBottomInset(null);
+    }
+  };
+  if (typeof MutationObserver === 'function') {
+    try {
+      bottomMo = new MutationObserver(() => syncBottomOffset());
+      bottomMo.observe(mount, {childList: true, attributes: true, attributeFilter: ['style']});
+      cleanups.push(() => {
+        bottomMo?.disconnect?.();
+        bottomMo = null;
+        observedBm = null;
+      });
+    } catch {
+      bottomMo = null;
+    }
+  }
+  syncBottomOffset();
+
   const placeTick = (
     // tslint:disable-next-line:no-any
     el: any,
@@ -411,6 +510,7 @@ export function createDaylightControls(
     mount,
     sync(snap: DaylightControlsSnapshot) {
       if (disposed) return;
+      syncBottomOffset();
       setAttr(root, 'data-tl-daylight-controls', snap.mode);
       if (dateGroup.style) {
         dateGroup.style.display = snap.mode === 'compact' ? 'none' : 'flex';

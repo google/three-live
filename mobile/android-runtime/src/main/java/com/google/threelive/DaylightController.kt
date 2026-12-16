@@ -565,6 +565,7 @@ class DaylightController {
     }
     val lower = value.trim().lowercase(Locale.ROOT)
     if (lower.isEmpty() || lower == "off" || lower == "none" || lower == "false") {
+      activeMoodRaw = null
       activeMood = null
       activeTimeOfDayEvent = null
       timeOfDay = null
@@ -574,6 +575,8 @@ class DaylightController {
     activeMood = preset
     activeTimeOfDayEvent = preset?.timeOfDayEvent
     if (preset == null) {
+      // Retain activeMoodRaw for deferred replay when setSceneMoods() runs after setMood();
+      // resolvedActiveMoodName() gates on activeMood != null so unresolved names never take effect.
       timeOfDay = null
     } else {
       val resolved =
@@ -718,6 +721,11 @@ class DaylightController {
     return resolveMoodBloom(baseline, mood.hasBloomOverride || mood.bloom != null, mood.bloom)
   }
 
+  private fun resolvedActiveMoodName(): String? {
+    val mood = activeMood ?: return null
+    return activeMoodRaw?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("{") } ?: mood.name
+  }
+
   /** Resolves a punctual light's effective `{intensity, color, decay}` from its immutable baseline. */
   fun resolveLight(
     baseline: LightBaseline,
@@ -730,23 +738,41 @@ class DaylightController {
       evaluate()
         ?: return ResolvedLightState(baseline.intensity, baseline.color.copyOf(), baseline.decay)
     val mode = activeMood?.daylightLamps ?: daylightLamps
-    val effRole = role ?: trait?.role
+    val effRole = role?.trim()?.takeIf { it.isNotEmpty() } ?: trait?.role
     val effTrait = trait ?: defaultLightingTraitForRole(effRole)
     val factor = evaluateLampFactor(state.elevationDeg, mode, effTrait)
     val isSun = effRole != null && normalizeRoleKey(effRole) == "sun"
     val globalFactor = if (isLamp && !isSun) factor * state.lampIntensityScale else factor
     val globalDecay = if (isSun) null else state.lightDecay
-    val rawName =
-      activeMoodRaw?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("{") }
-        ?: activeMood?.name
     return Companion.resolveLight(
       baseline = baseline,
       role = effRole,
       perLightMoods = perLightMoods,
-      moodName = rawName,
+      moodName = resolvedActiveMoodName(),
       preset = activeMood,
       globalLampFactor = globalFactor,
       globalDecay = globalDecay,
+    )
+  }
+
+  /**
+   * Returns `true` when an authored directional light acts as a fallback sun that should be muted
+   * while physical daylight is active (untagged or `role: "sun"` with no explicit mood override).
+   */
+  fun shouldMuteAuthoredDirectional(
+    lightType: String,
+    role: String?,
+    perLightMoods: Map<String, MoodLightOverride>?,
+    trait: XRLightingTrait? = null,
+  ): Boolean {
+    if (!isActive) return false
+    val effRole = role?.trim()?.takeIf { it.isNotEmpty() } ?: trait?.role
+    return Companion.shouldMuteAuthoredDirectional(
+      lightType = lightType,
+      role = effRole,
+      perLightMoods = perLightMoods,
+      moodName = resolvedActiveMoodName(),
+      preset = activeMood,
     )
   }
 
@@ -1542,6 +1568,55 @@ class DaylightController {
         if (normalizeMoodKey(k) == moodKey) return v
       }
       return null
+    }
+
+    /**
+     * Returns `true` when the active mood supplies an explicit override for this light via
+     * `preset.roleOverrides[role]` or `perLightMoods[mood]`.
+     */
+    fun hasExplicitLightMoodOverride(
+      role: String?,
+      perLightMoods: Map<String, MoodLightOverride>?,
+      moodName: String?,
+      preset: MoodPreset?,
+    ): Boolean {
+      if (preset != null && preset.roleOverrides.isNotEmpty() && role != null) {
+        if (lookupRoleOverride(preset.roleOverrides, role) != null) return true
+      }
+      if (perLightMoods != null && perLightMoods.isNotEmpty()) {
+        val reqKey = moodName?.let { normalizeMoodKey(it) } ?: ""
+        val presetKey = preset?.name?.let { normalizeMoodKey(it) } ?: ""
+        if (reqKey.isNotEmpty() && lookupMoodLightOverride(perLightMoods, reqKey) != null) {
+          return true
+        }
+        if (
+          presetKey.isNotEmpty() &&
+            presetKey != reqKey &&
+            lookupMoodLightOverride(perLightMoods, presetKey) != null
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+
+    /**
+     * Returns `true` when an authored directional light acts as a fallback sun that should be muted
+     * while physical daylight is active (matches Web, Rust, and iOS).
+     */
+    fun shouldMuteAuthoredDirectional(
+      lightType: String,
+      role: String?,
+      perLightMoods: Map<String, MoodLightOverride>?,
+      moodName: String?,
+      preset: MoodPreset?,
+    ): Boolean {
+      if (lightType != "directional") return false
+      val norm = role?.let { normalizeRoleKey(it) } ?: ""
+      if (norm.isNotEmpty() && norm != "sun" && normalizeLightingRoleAlias(norm) != "sun") {
+        return false
+      }
+      return !hasExplicitLightMoodOverride(role, perLightMoods, moodName, preset)
     }
 
     /**

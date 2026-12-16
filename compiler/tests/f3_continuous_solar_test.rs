@@ -21,14 +21,15 @@
 #![cfg(feature = "boa")]
 
 use std::collections::BTreeMap;
-use three_live_compiler::scene::{Material3D, Mesh3D, SceneNode};
+use three_live_compiler::scene::{Light3D, Material3D, Mesh3D, SceneNode, SkyConfig};
 use three_live_compiler::{
     apply_daylight_to_scene, compute_effective_lightmap_intensity, compute_solar_position,
     evaluate_daylight_state_with_solar, evaluate_solar_elevation_lighting, kelvin_to_linear_rgb,
-    parse_lightmap_role, parse_mood_preset, parse_solar_from_xr, parse_time_of_day_with_solar,
-    read_glb, render_scene_rgba, resolve_solar_event_time, solve_solar_events,
-    solve_solar_events_with_options, try_parse_lightmap_role, DaylightLampsMode, LightMapMood3D,
-    LightMapRole, PolarState, RenderOptions, RenderViewMode, SceneGraph, SolarOptions,
+    neutralize_sky_rgb, parse_light_mood_overrides, parse_lightmap_role, parse_mood_preset,
+    parse_solar_from_xr, parse_time_of_day_with_solar, read_glb, render_scene_rgba,
+    resolve_solar_event_time, solve_solar_events, solve_solar_events_with_options,
+    try_parse_lightmap_role, DaylightLampsMode, LightMapMood3D, LightMapRole, PolarState,
+    RenderOptions, RenderViewMode, SceneGraph, SolarOptions,
 };
 
 const GREEN_1X1_PNG_URI: &str =
@@ -527,5 +528,166 @@ fn glb_lightmap_role_roundtrip_and_render_brightness_parity() {
     assert!(
         elec_delta_night > 40.0 && elec_delta_noon.abs() < 2.0,
         "Electric lightmap should illuminate strongly at night ({elec_delta_night:.1}) and vanish at noon ({elec_delta_noon:.1})"
+    );
+}
+
+#[test]
+fn f3b_hemisphere_neutralization_and_directional_muting() {
+    // 1. Hemisphere light neutralization (default 0 unchanged; scene sky + mood override neutralized/lifted).
+    let base_scene = SceneGraph::default();
+    let (plain_out, plain_st) =
+        apply_daylight_to_scene(&base_scene, "12", 145.0, DaylightLampsMode::Auto).unwrap();
+    let plain_hemi = plain_out.lights.iter().find(|l| l.light_type == "hemisphere").unwrap();
+    for c in 0..3 {
+        approx(
+            plain_hemi.color[c] as f64,
+            plain_st.sky_zenith_color[c] as f64,
+            1e-5,
+            "default hemi sky",
+        );
+        approx(
+            plain_hemi.ground_color.unwrap()[c] as f64,
+            plain_st.ground_color[c] as f64,
+            1e-5,
+            "default hemi ground",
+        );
+    }
+
+    let mut neut_scene = SceneGraph {
+        sky: Some(SkyConfig {
+            mode: "atmospheric".into(),
+            clouds: None,
+            ibl_neutrality: Some(0.75),
+            ibl_ground_lift: Some(0.4),
+        }),
+        moods: Some(serde_json::json!({
+            "soft": { "timeOfDay": 12, "sky": { "iblNeutrality": 1.0, "iblGroundLift": 0.25 } },
+            "sun-ov": { "timeOfDay": 15, "roleOverrides": { "sun": { "intensity": 1.5 } } },
+            "per-ov": { "timeOfDay": 15 },
+            "no-lamps": { "timeOfDay": 22, "lampIntensityScale": 0.0, "lightDecay": 1.1 }
+        })),
+        ..Default::default()
+    };
+    neut_scene.lights = vec![
+        Light3D { light_type: "directional".into(), intensity: 2.5, ..Default::default() },
+        Light3D {
+            light_type: "directional".into(),
+            intensity: 3.0,
+            role: Some("sun".into()),
+            ..Default::default()
+        },
+        Light3D {
+            light_type: "directional".into(),
+            intensity: 1.8,
+            mood_overrides: parse_light_mood_overrides(&serde_json::json!({
+                "per-ov": { "intensity": 2.25 }
+            })),
+            ..Default::default()
+        },
+        Light3D {
+            light_type: "directional".into(),
+            intensity: 0.9,
+            role: Some("rim-light".into()),
+            ..Default::default()
+        },
+        Light3D {
+            light_type: "directional".into(),
+            intensity: 1.2,
+            role: Some("interior-lamp".into()),
+            ..Default::default()
+        },
+        Light3D {
+            light_type: "point".into(),
+            intensity: 2.0,
+            role: Some("sun".into()),
+            ..Default::default()
+        },
+    ];
+
+    let (neut_out, neut_st) =
+        apply_daylight_to_scene(&neut_scene, "22", 145.0, DaylightLampsMode::Auto).unwrap();
+    let hemi = neut_out.lights.iter().find(|l| l.light_type == "hemisphere").unwrap();
+    let exp_sky = neutralize_sky_rgb(
+        neut_st.sky_zenith_color[0] as f64,
+        neut_st.sky_zenith_color[1] as f64,
+        neut_st.sky_zenith_color[2] as f64,
+        0.75,
+        0.0,
+        false,
+        0.0,
+    );
+    let exp_gnd = neutralize_sky_rgb(
+        neut_st.ground_color[0] as f64,
+        neut_st.ground_color[1] as f64,
+        neut_st.ground_color[2] as f64,
+        0.75,
+        0.4,
+        true,
+        1.0,
+    );
+    for c in 0..3 {
+        approx(hemi.color[c] as f64, exp_sky[c], 1e-5, "scene-sky neutralized hemi sky");
+        approx(
+            hemi.ground_color.unwrap()[c] as f64,
+            exp_gnd[c],
+            1e-5,
+            "scene-sky lifted hemi ground",
+        );
+    }
+
+    // Mood sky override (neutrality=1.0 -> R == G == B)
+    let (soft_out, _) =
+        apply_daylight_to_scene(&neut_scene, "soft", 145.0, DaylightLampsMode::Auto).unwrap();
+    let soft_hemi = soft_out.lights.iter().find(|l| l.light_type == "hemisphere").unwrap();
+    approx(soft_hemi.color[0] as f64, soft_hemi.color[1] as f64, 1e-5, "mood neutrality=1 R==G");
+    approx(soft_hemi.color[1] as f64, soft_hemi.color[2] as f64, 1e-5, "mood neutrality=1 G==B");
+
+    // 2. Authored fallback directional sun muting & explicit override preservation
+    approx(neut_out.lights[0].intensity as f64, 0.0, 1e-6, "untagged directional muted");
+    approx(neut_out.lights[1].intensity as f64, 0.0, 1e-6, "role=sun directional muted");
+    approx(neut_out.lights[2].intensity as f64, 0.0, 1e-6, "other-mood override directional muted");
+    approx(
+        neut_out.lights[3].intensity as f64,
+        0.9,
+        1e-5,
+        "custom role=rim-light directional kept",
+    );
+    assert!(neut_out.lights[4].intensity > 0.5, "interior-lamp directional stays lit at night");
+    approx(neut_out.lights[5].intensity as f64, 2.0, 1e-5, "role=sun point light kept");
+
+    let (sun_ov_out, _) =
+        apply_daylight_to_scene(&neut_scene, "sun-ov", 145.0, DaylightLampsMode::Auto).unwrap();
+    approx(
+        sun_ov_out.lights[0].intensity as f64,
+        0.0,
+        1e-6,
+        "untagged dir still muted under sun-ov",
+    );
+    approx(sun_ov_out.lights[1].intensity as f64, 1.5, 1e-5, "roleOverrides.sun preserves dir sun");
+
+    let (per_ov_out, _) =
+        apply_daylight_to_scene(&neut_scene, "per-ov", 145.0, DaylightLampsMode::Auto).unwrap();
+    approx(
+        per_ov_out.lights[2].intensity as f64,
+        2.25,
+        1e-5,
+        "per-light mood override preserves dir",
+    );
+
+    // P2-3: untraited custom-role directional ("rim-light") skips lampIntensityScale & lightDecay.
+    let (no_lamps_out, _) =
+        apply_daylight_to_scene(&neut_scene, "no-lamps", 145.0, DaylightLampsMode::Auto).unwrap();
+    approx(
+        no_lamps_out.lights[3].intensity as f64,
+        0.9,
+        1e-5,
+        "P2-3 custom-role directional skips lampIntensityScale",
+    );
+    assert_eq!(no_lamps_out.lights[3].decay, None, "P2-3 custom-role directional skips lightDecay");
+    approx(
+        no_lamps_out.lights[4].intensity as f64,
+        0.0,
+        1e-6,
+        "P2-3 traited interior-lamp directional still honors lampIntensityScale",
     );
 }

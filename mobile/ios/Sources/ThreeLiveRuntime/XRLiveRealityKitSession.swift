@@ -771,8 +771,9 @@
           green: Self.srgbComponent(state.sunColor.y),
           blue: Self.srgbComponent(state.sunColor.z),
           alpha: 1.0)
-        if shadowMapsMode != .off {
-          let sceneRadius = self.sceneBoundingRadius()
+        let shadowsDisabled = shadowMapsMode == .off
+        let sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
+        if !shadowsDisabled {
           let span = max(5.0, max(1.0, sceneRadius) * 1.6)
           let mapSize = sceneRadius > 8.0 ? 2048 : 1024
           let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
@@ -786,13 +787,25 @@
         sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
         container.addChild(sun)
 
+        let skyOpts = daylightController.effectiveSkyOptions()
         if state.hemisphereIntensity > 0 {
           let hemiFill = DirectionalLight()
           hemiFill.light.intensity = 240 * (state.hemisphereIntensity / 0.9) * scale
+          let hemiRgb: SIMD3<Float>
+          if let rawNeut = skyOpts?.iblNeutrality, rawNeut.isFinite, rawNeut > 0 {
+            let nr = DaylightController.neutralizeSkyRGB(
+              r: Double(state.skyZenithColor.x),
+              g: Double(state.skyZenithColor.y),
+              b: Double(state.skyZenithColor.z),
+              neutrality: Double(rawNeut))
+            hemiRgb = SIMD3<Float>(Float(nr.x), Float(nr.y), Float(nr.z))
+          } else {
+            hemiRgb = state.skyZenithColor
+          }
           hemiFill.light.color = XRPlatformColor(
-            red: Self.srgbComponent(state.skyZenithColor.x),
-            green: Self.srgbComponent(state.skyZenithColor.y),
-            blue: Self.srgbComponent(state.skyZenithColor.z),
+            red: Self.srgbComponent(hemiRgb.x),
+            green: Self.srgbComponent(hemiRgb.y),
+            blue: Self.srgbComponent(hemiRgb.z),
             alpha: 1.0)
           hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
           container.addChild(hemiFill)
@@ -813,24 +826,44 @@
           )
         lastAppliedLocalShadowSet = activeDaylightShadowSet
         let punctualBudget = state.hemisphereIntensity > 0 ? 6 : 7
-        let indexedPunctuals = session.punctualLights.enumerated().filter {
-          $0.element.type == "point" || $0.element.type == "spot"
+        let indexedPunctuals = session.punctualLights.enumerated().filter { entry in
+          let ld = entry.element
+          if ld.type == "point" || ld.type == "spot" { return true }
+          if ld.type == "directional" {
+            let tr = ld.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
+            return !daylightController.shouldMuteAuthoredDirectional(
+              lightType: ld.type,
+              role: ld.role,
+              perLightMoods: ld.moodOverrides,
+              trait: tr)
+          }
+          return false
         }
         let orderedPunctuals = Array(
-          (indexedPunctuals.filter { activeDaylightShadowSet.contains($0.offset) }
-            + indexedPunctuals.filter { !activeDaylightShadowSet.contains($0.offset) })
-            .prefix(punctualBudget))
+          (indexedPunctuals.filter {
+            ($0.element.type == "directional" && $0.element.shadow?.cast == true)
+              || activeDaylightShadowSet.contains($0.offset)
+          }
+            + indexedPunctuals.filter {
+              !(($0.element.type == "directional" && $0.element.shadow?.cast == true)
+                || activeDaylightShadowSet.contains($0.offset))
+            }).prefix(punctualBudget))
+        var dirShadowBudget = shadowsDisabled ? 0 : 3
         for (lightIdx, lightDef) in orderedPunctuals {
           if let ni = lightDef.nodeIndex, !session.isEffectivelyVisible(ni) { continue }
           let baseline = snapshotLightBaseline(index: lightIdx, lightDef: lightDef)
           let trait = lightDef.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
-          let effRole = lightDef.role ?? trait?.role
+          let trimmedRole = lightDef.role?.trimmingCharacters(in: .whitespacesAndNewlines)
+          let effRole = (trimmedRole?.isEmpty == false) ? trimmedRole : trait?.role
+          let isLamp =
+            effRole != "sun"
+            && (lightDef.type == "point" || lightDef.type == "spot" || trait != nil)
           let resolved = daylightController.resolveLight(
             baseline: baseline,
             role: effRole,
             perLightMoods: lightDef.moodOverrides,
             trait: trait,
-            isLamp: effRole != "sun")
+            isLamp: isLamp)
           let effectiveIntensity = max(0, resolved.intensity.isFinite ? resolved.intensity : 0)
           if effectiveIntensity <= 1e-4 { continue }
           let livePos =
@@ -842,7 +875,40 @@
             blue: Self.srgbComponent(resolved.color.z),
             alpha: 1.0)
           let decayScale = Self.decayRadiusScale(resolved.decay)
-          if lightDef.type == "spot" {
+          if lightDef.type == "directional" {
+            let dirLight = DirectionalLight()
+            dirLight.light.intensity = effectiveIntensity * 800 * scale
+            dirLight.light.color = color
+            if dirShadowBudget > 0 && lightDef.shadow?.cast == true {
+              var shadow = DirectionalLightComponent.Shadow()
+              let halfExtent = max(0.25, sceneRadius) * 1.4
+              let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
+              let explicitBias = lightDef.shadow?.explicitNormalBias
+              let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+                frustumHalfExtent: halfExtent,
+                mapSize: mapSize,
+                explicitNormalBias: explicitBias)
+              shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+                normalBiasMeters: normalBias,
+                isExplicit: explicitBias != nil)
+              dirLight.shadow = shadow
+              dirShadowBudget -= 1
+            }
+            let fromPos =
+              simd_length_squared(livePos) > 1e-4
+              ? livePos : SIMD3<Float>(1.8, 4.5, 2.2)
+            let target =
+              simd_length_squared(lightDef.direction) > 1e-4
+              ? (fromPos - lightDef.direction) : SIMD3<Float>(0, 0, 0)
+            let rawFwd = target - fromPos
+            let fwd =
+              simd_length_squared(rawFwd) > 1e-6
+              ? simd_normalize(rawFwd) : SIMD3<Float>(0, -1, 0)
+            let up: SIMD3<Float> =
+              abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+            dirLight.look(at: target, from: fromPos, upVector: up, relativeTo: container)
+            container.addChild(dirLight)
+          } else if lightDef.type == "spot" {
             let spot = SpotLight()
             spot.light.intensity = effectiveIntensity * 600 * scale
             spot.light.color = color
@@ -875,9 +941,7 @@
           }
         }
 
-        if let skyDome = Self.makeDaylightSkyDomeEntity(
-          state: state, sky: daylightController.effectiveSkyOptions())
-        {
+        if let skyDome = Self.makeDaylightSkyDomeEntity(state: state, sky: skyOpts) {
           container.addChild(skyDome)
         }
 

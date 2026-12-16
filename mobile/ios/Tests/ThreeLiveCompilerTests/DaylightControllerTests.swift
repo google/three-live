@@ -796,5 +796,83 @@ final class DaylightControllerTests: XCTestCase {
       timeOfDay: 12.0)
     XCTAssertEqual(clampedLo.elevationDeg, edgeLo.elevationDeg, accuracy: 1e-6)
     XCTAssertEqual(clampedLo.azimuthDeg, edgeLo.azimuthDeg, accuracy: 1e-6)
+
+    // 10. F3b: authored directional fallback sun muting & sky-fill neutralization parity
+    let muteCtrl = DaylightController()
+    let perLightOv = DaylightController.parseLightMoodOverrides([
+      "per-ov": ["intensity": 2.25]
+    ])
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: nil))
+    muteCtrl.setSceneMoods(
+      DaylightController.parseMoodCatalog([
+        "sun-ov": ["timeOfDay": 15.0, "roleOverrides": ["sun": ["intensity": 1.5]]],
+        "per-ov": ["timeOfDay": 15.0],
+      ]))
+    muteCtrl.setTimeOfDay("12")
+    XCTAssertTrue(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: nil))
+    XCTAssertTrue(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: "sun", perLightMoods: nil))
+    XCTAssertTrue(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: perLightOv))
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: "interior-lamp", perLightMoods: nil))
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: "rim-light", perLightMoods: nil))
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "point", role: "sun", perLightMoods: nil))
+    muteCtrl.setMood("sun-ov")
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: "sun", perLightMoods: nil))
+    XCTAssertTrue(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: nil))
+    muteCtrl.setMood("per-ov")
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: perLightOv))
+    let sunTrait = XRLiveTraitParser.parseLightingFromXR(["role": "sun"])
+    XCTAssertEqual(
+      DaylightController.evaluateLampFactor(elevationDeg: 45, mode: .auto, trait: sunTrait),
+      1.0,
+      accuracy: 1e-6)
+    // P1-2: unknown mood must NOT leave stale activeMoodRaw that unmutes fallback directional or leaks into resolveLight.
+    let unknownOv = DaylightController.parseLightMoodOverrides([
+      "unknown-mood": ["intensity": 3.5]
+    ])
+    muteCtrl.setMood("unknown-mood")
+    muteCtrl.setTimeOfDay("12")
+    XCTAssertTrue(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: nil, perLightMoods: unknownOv))
+    let unknownResolved = muteCtrl.resolveLight(
+      baseline: XRLightBaseline(intensity: 1.0, color: SIMD3<Float>(1, 1, 1), decay: nil),
+      role: nil,
+      perLightMoods: unknownOv,
+      isLamp: false)
+    XCTAssertEqual(unknownResolved.intensity, 1.0, accuracy: 1e-5)
+    // P2-3: whitespace-only role falls back to trait.role (not treated as untagged sun).
+    let lampTrait = XRLiveTraitParser.parseLightingFromXR(["role": "interior-lamp"])
+    XCTAssertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType: "directional", role: "  ", perLightMoods: nil, trait: lampTrait))
+    muteCtrl.setSkyOptions(XRSkyOptions(mode: .atmospheric, iblNeutrality: 1.0))
+    let noonSky = DaylightController.evaluateDaylightState(hour: 12.0).skyZenithColor
+    let neutSky = DaylightController.neutralizeSkyRGB(
+      r: Double(noonSky.x),
+      g: Double(noonSky.y),
+      b: Double(noonSky.z),
+      neutrality: Double(muteCtrl.effectiveSkyOptions()?.iblNeutrality ?? 0))
+    XCTAssertEqual(neutSky.x, neutSky.y, accuracy: 1e-6)
+    XCTAssertEqual(neutSky.y, neutSky.z, accuracy: 1e-6)
   }
 }

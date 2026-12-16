@@ -46,14 +46,17 @@ import {
   evaluateLampFactor,
   evaluateSkyDomeColor,
   evaluateSolarElevationLighting,
+  hasExplicitLightMoodOverride,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
+  neutralizeSkyRgb,
   parseMoodPreset,
   parseSolarFromXR,
   parseTimeOfDay,
   renderEquirectangularSkyRGBA,
   resolveSolarEventTime,
+  shouldMuteAuthoredDirectionalLight,
   solveSolarEvents,
   type DaylightLampsMode,
   type SolarOptions,
@@ -76,6 +79,8 @@ import {
   installLightingRuntime,
 } from '../src/lighting-runtime';
 import {getSharedRegistry} from '../src/plugin';
+import {ThreeJsView} from '../src/three-js-view';
+import {ThreeLiveElement} from '../src/three-live-element';
 import {sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
 import {validateXRTraits} from '../src/xr-trait-schema';
@@ -1458,6 +1463,602 @@ class MockEl {
   assert(isoDateFromDayOfYear(1, 0) === '0001-01-01', 'P2-2 isoDateFromDayOfYear clamps year >= 1');
   assert(isoDateFromDayOfYear(1, 12345) === '9999-01-01', 'P2-2 isoDateFromDayOfYear clamps year <= 9999');
   assert(validateXRTraits({lightMapRole: 'sky--ambient'}).filter((d) => d.code === 'TL202').length === 0, 'P2-1 schema accepts collapsed hyphen');
+}
+
+// ---------------------------------------------------------------------------
+// 10. F3b Daylight & WebGPU Polish Regressions
+// ---------------------------------------------------------------------------
+{
+  installLightingRuntime();
+  const host = getSharedRegistry().lightingRuntimeHost!;
+
+  // 10a. Auto-mute authored fallback DirectionalLight suns (preserving evaluateLampFactor & explicit overrides)
+  assert(
+    evaluateLampFactor(45, 'auto', {role: 'sun', autoOnBelowDeg: 8, fullOnBelowDeg: -4, emissivePeak: 0, on: true, targetMesh: null}) === 1,
+    'F3b-1 evaluateLampFactor(role="sun") still returns 1',
+  );
+  const sunOvPreset = parseMoodPreset({
+    name: 'dramatic',
+    timeOfDay: 15,
+    roleOverrides: {sun: {intensity: 1.5}},
+  })!;
+  const noOvPreset = parseMoodPreset({name: 'plain', timeOfDay: 15})!;
+  assert(
+    shouldMuteAuthoredDirectionalLight(true, null, null, null, null) === true &&
+      shouldMuteAuthoredDirectionalLight(true, 'sun', null, 'plain', noOvPreset) === true &&
+      shouldMuteAuthoredDirectionalLight(true, 'Sun', null, 'plain', noOvPreset) === true &&
+      shouldMuteAuthoredDirectionalLight(true, 'sun', null, 'dramatic', sunOvPreset) === false &&
+      shouldMuteAuthoredDirectionalLight(true, null, {plain: {intensity: 2.2}}, 'plain', noOvPreset) === false &&
+      shouldMuteAuthoredDirectionalLight(true, 'interior-lamp', null, 'plain', noOvPreset) === false &&
+      shouldMuteAuthoredDirectionalLight(true, 'rim-light', null, 'plain', noOvPreset) === false &&
+      shouldMuteAuthoredDirectionalLight(false, 'sun', null, 'plain', noOvPreset) === false &&
+      hasExplicitLightMoodOverride('sun', null, 'dramatic', sunOvPreset) === true &&
+      hasExplicitLightMoodOverride(null, {plain: {intensity: 2.2}}, 'plain', noOvPreset) === true &&
+      hasExplicitLightMoodOverride('sun', null, 'plain', noOvPreset) === false,
+    'F3b-1 shouldMuteAuthoredDirectionalLight & hasExplicitLightMoodOverride match canonical contract',
+  );
+
+  const untaggedDir = new THREE.DirectionalLight(0xfff4e0, 2.5);
+  untaggedDir.castShadow = true;
+  const sunRoleDir = new THREE.DirectionalLight(0xffffff, 3.0);
+  sunRoleDir.castShadow = true;
+  sunRoleDir.userData.xr = {role: 'sun'};
+  const perLightOvDir = new THREE.DirectionalLight(0xffffff, 1.8);
+  perLightOvDir.castShadow = true;
+  perLightOvDir.userData.xr = {moods: {override: {intensity: 2.25}}};
+  const lampDir = new THREE.DirectionalLight(0xffddaa, 1.2);
+  lampDir.castShadow = true;
+  lampDir.userData.xr = {role: 'interior-lamp'};
+  const customRoleDir = new THREE.DirectionalLight(0xaaccff, 0.9);
+  customRoleDir.userData.xr = {role: 'rim-light'};
+  const sunPoint = new THREE.PointLight(0xffffff, 2.0, 10, 2.0);
+  sunPoint.userData.xr = {role: 'sun'};
+
+  const slEntries = [
+    {light: untaggedDir, originalIntensity: 2.5, originalDecay: null, trait: null},
+    {light: sunRoleDir, originalIntensity: 3.0, originalDecay: null, trait: null},
+    {light: perLightOvDir, originalIntensity: 1.8, originalDecay: null, trait: null},
+    {light: lampDir, originalIntensity: 1.2, originalDecay: null, trait: {role: 'interior-lamp', autoOnBelowDeg: 8, fullOnBelowDeg: -4, emissivePeak: 0, on: true, targetMesh: null}},
+    {light: customRoleDir, originalIntensity: 0.9, originalDecay: null, trait: null},
+    {light: sunPoint, originalIntensity: 2.0, originalDecay: 2.0, trait: null},
+  ];
+  const scene1 = new THREE.Scene();
+  const root1 = new THREE.Group();
+  for (const e of slEntries) root1.add(e.light);
+  scene1.add(root1);
+  let td1: number | null = 22; // night so interior-lamp factor = 1
+  let tr1: string | number | null = 22;
+  let am1: unknown = null;
+  const skyCfg1: Record<string, unknown> = {sky: 'atmospheric'};
+  const v1: Record<string, unknown> = {
+    scene: scene1,
+    bounds: {center: [0, 0, 0], radius: 5},
+    gltf: {
+      scene: 0,
+      scenes: [{
+        extras: {
+          xr: {
+            moods: {
+              'sun-ov': {timeOfDay: 15, roleOverrides: {sun: {intensity: 1.5}}},
+              override: {timeOfDay: 15},
+            },
+          },
+        },
+      }],
+    },
+    renderer: {shadowMap: {enabled: true, needsUpdate: false}},
+    shadowMaps: 'auto',
+    getShadowMapSize: () => 1024,
+    getLightingBridge: () => ({
+      d: () => false,
+      pg: () => null,
+      ce: () => false,
+      he: () => false,
+      cs: () => false,
+      gr: () => root1,
+      mo: () => [],
+      no: () => [],
+      sl: () => slEntries,
+      sf: () => [],
+      oe: () => new Map(),
+      td: () => td1,
+      setTd: (x: number | null) => { td1 = x; },
+      tr: () => tr1,
+      setTr: (x: string | number | null) => { tr1 = x; },
+      sa: () => 145,
+      setSa: () => {},
+      dl: () => 'auto' as DaylightLampsMode,
+      setDl: () => {},
+      am: () => am1,
+      setAm: (x: unknown) => { am1 = x; },
+      sc: () => skyCfg1,
+      es: () => 1,
+      em: () => null,
+      ac: () => null,
+      setExp: () => {},
+      setMoodExp: () => {},
+      setDlEnv: () => {},
+      setStudioVis: () => {},
+      applySms: () => {},
+      applyEnv: () => {},
+      applyExp: () => {},
+      reapply: () => {},
+    }),
+  };
+  const T1 = {
+    ...THREE,
+    resolveShadowFilterConfig: () => ({radius: 2, blurSamples: 8}),
+    computeDirectionalShadowNormalBias: () => 0.02,
+  };
+  host.onLoadModel(v1, root1, T1);
+  host.applyDaylight(v1, T1);
+  assert(
+    untaggedDir.intensity === 0 && untaggedDir.castShadow === false,
+    `F3b-1 untagged DirectionalLight muted (int=${untaggedDir.intensity}, cast=${untaggedDir.castShadow})`,
+  );
+  assert(
+    sunRoleDir.intensity === 0 && sunRoleDir.castShadow === false,
+    `F3b-1 role="sun" DirectionalLight muted without override (int=${sunRoleDir.intensity}, cast=${sunRoleDir.castShadow})`,
+  );
+  assert(
+    perLightOvDir.intensity === 0 && perLightOvDir.castShadow === false,
+    'F3b-1 DirectionalLight with override only for another mood is muted when plain time-of-day is active',
+  );
+  assert(
+    lampDir.intensity > 0 && lampDir.castShadow === true,
+    `F3b-1 role="interior-lamp" DirectionalLight is NOT auto-muted (int=${lampDir.intensity})`,
+  );
+  assertClose(customRoleDir.intensity, 0.9, 1e-4, 'F3b-1 custom non-sun role DirectionalLight is NOT auto-muted');
+  assertClose(sunPoint.intensity, 2.0, 1e-4, 'F3b-1 role="sun" PointLight is NOT auto-muted');
+
+  // Switch to mood with roleOverrides.sun -> sunRoleDir unmutes (and restores castShadow + dirties shadow!)
+  sunRoleDir.shadow.autoUpdate = false;
+  sunRoleDir.shadow.needsUpdate = false;
+  host.setMood(v1, 'sun-ov', T1);
+  host.applyDaylight(v1, T1);
+  assertClose(sunRoleDir.intensity, 1.5, 1e-4, 'F3b-1 roleOverrides.sun unmutes role="sun" DirectionalLight');
+  assert(
+    sunRoleDir.castShadow === true &&
+      sunRoleDir.shadow.autoUpdate === false &&
+      sunRoleDir.shadow.needsUpdate === true,
+    'F3b-1/P1-3 roleOverrides.sun restores castShadow and marks shadow.needsUpdate=true',
+  );
+  assert(untaggedDir.intensity === 0, 'F3b-1 untagged DirectionalLight remains muted under roleOverrides.sun');
+
+  // Switch to mood with per-light override -> perLightOvDir unmutes; sunRoleDir re-mutes
+  host.setMood(v1, 'override', T1);
+  host.applyDaylight(v1, T1);
+  assertClose(perLightOvDir.intensity, 2.25, 1e-4, 'F3b-1 per-light moods[active] unmutes DirectionalLight');
+  assert(perLightOvDir.castShadow === true, 'F3b-1 per-light moods[active] restores castShadow');
+  assert(sunRoleDir.intensity === 0 && sunRoleDir.castShadow === false, 'F3b-1 sunRoleDir re-mutes when leaving sun-ov');
+
+  // Deactivate daylight -> exact baselines restored and shadow maps dirtied!
+  untaggedDir.shadow.autoUpdate = false;
+  untaggedDir.shadow.needsUpdate = false;
+  host.deactivateDaylight(v1, T1);
+  assert(
+    Math.abs(untaggedDir.intensity - 2.5) < 1e-6 &&
+      untaggedDir.castShadow === true &&
+      untaggedDir.shadow.autoUpdate === false &&
+      untaggedDir.shadow.needsUpdate === true &&
+      Math.abs(sunRoleDir.intensity - 3.0) < 1e-6 &&
+      sunRoleDir.castShadow === true &&
+      Math.abs(perLightOvDir.intensity - 1.8) < 1e-6 &&
+      perLightOvDir.castShadow === true,
+    'F3b-1/P1-3 deactivateDaylight restores authored directional intensities, castShadow, and shadow.needsUpdate',
+  );
+
+  // 10b. iblNeutrality + iblGroundLift applied to daylightHemi (visible sky dome stays vivid!)
+  host.setMood(v1, 'off', T1);
+  host.setTimeOfDay(v1, 12, T1);
+  skyCfg1.iblNeutrality = 0;
+  skyCfg1.iblGroundLift = 0;
+  host.applyDaylight(v1, T1);
+  const hemi = v1.daylightHemi as THREE.HemisphereLight;
+  const noonState = evaluateDaylightState(12, 145);
+  assertClose(hemi.color.r, noonState.skyZenithColor[0], 1e-5, 'F3b-2 default hemi sky R unchanged');
+  assertClose(hemi.color.b, noonState.skyZenithColor[2], 1e-5, 'F3b-2 default hemi sky B unchanged');
+  assertClose(hemi.groundColor.r, noonState.groundColor[0], 1e-5, 'F3b-2 default hemi ground R unchanged');
+  const skyDomeMat = v1.daylightSkyMat as {map?: {image?: {data?: Uint8Array}}};
+  const vividSkyCopy = skyDomeMat?.map?.image?.data ? new Uint8Array(skyDomeMat.map.image.data) : null;
+
+  skyCfg1.iblNeutrality = 0.75;
+  skyCfg1.iblGroundLift = 0.4;
+  host.applyDaylight(v1, T1);
+  const expSky = neutralizeSkyRgb(
+    noonState.skyZenithColor[0],
+    noonState.skyZenithColor[1],
+    noonState.skyZenithColor[2],
+    0.75,
+    0,
+    false,
+    0,
+  );
+  const expGnd = neutralizeSkyRgb(
+    noonState.groundColor[0],
+    noonState.groundColor[1],
+    noonState.groundColor[2],
+    0.75,
+    0.4,
+    true,
+    1,
+  );
+  assertClose(hemi.color.r, expSky[0], 1e-5, 'F3b-2 hemi sky R neutralized');
+  assertClose(hemi.color.g, expSky[1], 1e-5, 'F3b-2 hemi sky G neutralized');
+  assertClose(hemi.color.b, expSky[2], 1e-5, 'F3b-2 hemi sky B neutralized');
+  assertClose(hemi.groundColor.r, expGnd[0], 1e-5, 'F3b-2 hemi ground R neutralized + lifted');
+  assertClose(hemi.groundColor.g, expGnd[1], 1e-5, 'F3b-2 hemi ground G neutralized + lifted');
+  assertClose(hemi.groundColor.b, expGnd[2], 1e-5, 'F3b-2 hemi ground B neutralized + lifted');
+  assert(
+    Math.abs(hemi.color.b - hemi.color.r) < Math.abs(noonState.skyZenithColor[2] - noonState.skyZenithColor[0]) * 0.35 &&
+      hemi.groundColor.g > noonState.groundColor[1] + 0.05,
+    'F3b-2 hemi sky desaturates and ground lifts measurably',
+  );
+  if (vividSkyCopy && skyDomeMat?.map?.image?.data) {
+    let same = vividSkyCopy.length === skyDomeMat.map.image.data.length;
+    for (let i = 0; same && i < vividSkyCopy.length; i++) {
+      if (vividSkyCopy[i] !== skyDomeMat.map.image.data[i]) same = false;
+    }
+    assert(same, 'F3b-2 visible sky dome pixels remain un-neutralized');
+  }
+
+  // 10c. <three-live solar-longitude & solar-tz> observation + dynamic sunset re-resolution
+  const obsSet = new Set(ThreeLiveElement.observedAttributes);
+  assert(
+    obsSet.has('solar-longitude') && obsSet.has('solar-tz'),
+    'F3b-3 ThreeLiveElement observes solar-longitude and solar-tz',
+  );
+  assert(
+    Boolean(Object.getOwnPropertyDescriptor(ThreeLiveElement.prototype, 'solarLongitude')?.get) &&
+      Boolean(Object.getOwnPropertyDescriptor(ThreeLiveElement.prototype, 'solarTz')?.get),
+    'F3b-3 ThreeLiveElement exposes solarLongitude and solarTz properties',
+  );
+  // Exercise real attributeChangedCallback forwarding to setSkyConfig -> applyDaylight -> sunset shift!
+  const skyPatches: Array<Record<string, unknown>> = [];
+  const fakeEl = {
+    viewer: {
+      setSkyConfig(p: Record<string, unknown>) {
+        skyPatches.push(p);
+        Object.assign(skyCfg1, p);
+        host.applyDaylight(v1, T1);
+      },
+      render() {},
+    },
+    _isConnected: true,
+  };
+  skyCfg1.solarLatitude = '37.7749';
+  skyCfg1.solarDate = '2026-06-21';
+  skyCfg1.solarLongitude = null;
+  skyCfg1.solarTz = null;
+  host.setTimeOfDay(v1, 'sunset', T1);
+  host.applyDaylight(v1, T1);
+  const sunsetMean = td1!;
+  assertClose(sunsetMean, 19.414717, 1e-4, 'F3b-3 SF Jun 21 sunset in local solar mean time');
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-longitude', null, '-122.4194');
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-tz', null, '-7');
+  const expSfPdtSunset = solveSolarEvents(37.7749, '2026-06-21', 0, -122.4194, -7).sunset!;
+  assertClose(td1!, expSfPdtSunset, 1e-4, `F3b-3 SF Jun 21 sunset shifts to PDT civil time (${expSfPdtSunset.toFixed(4)}h)`);
+  assert(td1! > 20.5 && td1! < 20.65, `F3b-3 SF PDT sunset ~20.58h (got ${td1!.toFixed(4)}h)`);
+  // Fractional signed +5.5 tz offset (e.g., IST) & clearing with null back to solar mean time
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-longitude', '-122.4194', '77.209');
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-tz', '-7', '+5.5');
+  const expIstSunset = solveSolarEvents(37.7749, '2026-06-21', 0, 77.209, 5.5).sunset!;
+  assertClose(td1!, expIstSunset, 1e-4, 'F3b-3 fractional signed solar-tz="+5.5" re-resolves sunset');
+  // Invalid/empty strings ignored, null clears back to solar mean time
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-longitude', '77.209', null);
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-tz', '+5.5', null);
+  assertClose(td1!, sunsetMean, 1e-4, 'F3b-3 clearing solar-longitude/solar-tz reverts to solar mean time');
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-longitude', null, 'not-a-num');
+  ThreeLiveElement.prototype.attributeChangedCallback.call(fakeEl, 'solar-tz', null, '   ');
+  assertClose(td1!, sunsetMean, 1e-4, 'F3b-3 non-numeric/empty solar-longitude & solar-tz are ignored');
+  assert(
+    skyPatches[0]?.solarLongitude === '-122.4194' && skyPatches[1]?.solarTz === '-7',
+    'F3b-3 attributeChangedCallback camelCases solar-longitude and solar-tz',
+  );
+  host.onDispose(v1);
+
+  // 10d. .tl-daylight-controls avoids overlapping [data-tl-walkthrough-bookmarks]
+  {
+    // tslint:disable-next-line:no-any
+    const makeCssEl = (tag: string, height = 0): any => {
+      const attrs = new Map<string, string>();
+      const vars = new Map<string, string>();
+      // tslint:disable-next-line:no-any
+      const children: any[] = [];
+      const style: Record<string, unknown> = {
+        cssText: '',
+        display: '',
+        setProperty(k: string, v: string) { vars.set(k, String(v)); },
+        getPropertyValue(k: string) { return vars.get(k) ?? ''; },
+        removeProperty(k: string) { vars.delete(k); },
+      };
+      // tslint:disable-next-line:no-any
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        style,
+        children,
+        parentNode: null,
+        isConnected: true,
+        hidden: false,
+        offsetHeight: height,
+        getBoundingClientRect: () => ({height}),
+        setAttribute(k: string, v: string) { attrs.set(k, String(v)); },
+        getAttribute(k: string) { return attrs.get(k) ?? null; },
+        querySelector(sel: string) {
+          const m = /^\[([^\]]+)\]$/.exec(sel);
+          if (!m) return null;
+          return children.find((c) => c.getAttribute(m[1]!) !== null) ?? null;
+        },
+        // tslint:disable-next-line:no-any
+        appendChild(c: any) { c.parentNode = el; c.isConnected = true; children.push(c); return c; },
+        // tslint:disable-next-line:no-any
+        removeChild(c: any) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentNode = null; c.isConnected = false; },
+        remove() { el.parentNode?.removeChild(el); },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      return el;
+    };
+    const moInstances: Array<{
+      cb: () => void;
+      disconnected: boolean;
+      // tslint:disable-next-line:no-any
+      observed: Array<{target: any; opts: Record<string, unknown>}>;
+    }> = [];
+    class FakeMutationObserver {
+      cb: () => void;
+      disconnected = false;
+      // tslint:disable-next-line:no-any
+      observed: Array<{target: any; opts: Record<string, unknown>}> = [];
+      constructor(cb: () => void) {
+        this.cb = cb;
+        moInstances.push(this);
+      }
+      // tslint:disable-next-line:no-any
+      observe(target: any, opts: Record<string, unknown> = {}) {
+        this.disconnected = false;
+        this.observed.push({target, opts});
+      }
+      disconnect() { this.disconnected = true; }
+    }
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const prevMo = (globalThis as Record<string, unknown>).MutationObserver;
+    (globalThis as Record<string, unknown>).document = {createElement: (t: string) => makeCssEl(t)};
+    (globalThis as Record<string, unknown>).MutationObserver = FakeMutationObserver;
+    try {
+      const noopCb = {onScrubStart() {}, onTimeInput() {}, onScrubEnd() {}, onDateChange() {}, onEventSelect() {}};
+      // Pre-existing bookmarks bar (wrapped 2-row height 72px -> 80px inset)
+      const mountA = makeCssEl('div');
+      const bmA = makeCssEl('div', 72);
+      bmA.setAttribute('data-tl-walkthrough-bookmarks', '');
+      mountA.appendChild(bmA);
+      const dcA = createDaylightControls(mountA, noopCb, 'full')!;
+      assert(
+        String(dcA.root.style.cssText).includes('bottom:var(--tl-daylight-bottom,calc(12px + var(--tl-bottom-inset,0px)))'),
+        'F3b-3 daylight-controls uses --tl-daylight-bottom / --tl-bottom-inset calc()',
+      );
+      assert(
+        dcA.root.style.getPropertyValue('--tl-bottom-inset') === '80px',
+        `F3b-3 pre-existing 72px bookmarks bar sets 80px inset (got ${dcA.root.style.getPropertyValue('--tl-bottom-inset')})`,
+      );
+      // Hiding bookmarks clears inset back to empty (CSS fallback 0px -> 12px)
+      bmA.style.display = 'none';
+      moInstances[moInstances.length - 1]!.cb();
+      assert(
+        dcA.root.style.getPropertyValue('--tl-bottom-inset') === '',
+        'F3b-3 hiding bookmarks bar clears inline --tl-bottom-inset',
+      );
+      dcA.dispose();
+      assert(moInstances[moInstances.length - 1]!.disconnected === true, 'F3b-3 dispose disconnects MutationObserver');
+
+      // Mounted AFTER daylight-controls (height 0 -> min 44 + 8 = 52px), then removed, then mount-provided inset yields cleanly
+      const mountB = makeCssEl('div');
+      const dcB = createDaylightControls(mountB, noopCb, 'full')!;
+      const moB = moInstances[moInstances.length - 1]!;
+      assert(dcB.root.style.getPropertyValue('--tl-bottom-inset') === '', 'F3b-3 no inset without bookmarks');
+      const bmB = makeCssEl('div', 0);
+      bmB.setAttribute('data-tl-walkthrough-bookmarks', '');
+      mountB.appendChild(bmB);
+      moB.cb();
+      assert(
+        dcB.root.style.getPropertyValue('--tl-bottom-inset') === '52px',
+        `F3b-3 dynamically mounted bookmarks bar sets 52px min inset (got ${dcB.root.style.getPropertyValue('--tl-bottom-inset')})`,
+      );
+      // P2-2: mount is observed for style attribute changes; later mount.style.setProperty clears inline root shadow without sync()!
+      const mountObs = moB.observed.find((o) => o.target === mountB);
+      assert(
+        Boolean(
+          mountObs?.opts?.childList === true &&
+            mountObs?.opts?.attributes === true &&
+            Array.isArray(mountObs?.opts?.attributeFilter) &&
+            (mountObs.opts.attributeFilter as string[]).includes('style'),
+        ),
+        'F3b-3/P2-2 MutationObserver watches mount style attribute alongside childList',
+      );
+      mountB.style.setProperty('--tl-bottom-inset', '96px');
+      moB.cb();
+      assert(
+        dcB.root.style.getPropertyValue('--tl-bottom-inset') === '',
+        'F3b-3/P2-2 later mount --tl-bottom-inset clears root inline fallback override via observer',
+      );
+      mountB.style.removeProperty('--tl-bottom-inset');
+      bmB.remove();
+      moB.cb();
+      assert(dcB.root.style.getPropertyValue('--tl-bottom-inset') === '', 'F3b-3 removing bookmarks clears inset');
+      dcB.dispose();
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = prevDoc;
+      if (prevMo === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+      else (globalThis as Record<string, unknown>).MutationObserver = prevMo;
+    }
+  }
+
+  // 10e. WebGPU back-to-back synchronous ThreeJsView.render() advances nodeFrame.frameId
+  {
+    const makeStubView = (backendType: 'webgpu' | 'webgl2', isWebGPURenderer: boolean, initFrameId: number, bumpOnFirstRender: boolean) => {
+      let updateCalls = 0;
+      let firstRenderDone = false;
+      const seenFrameIds: number[] = [];
+      const seenMirrorFrameIds: number[] = [];
+      const nodeFrame = {
+        frameId: initFrameId,
+        update() {
+          updateCalls++;
+          this.frameId++;
+        },
+      };
+      const fakeRenderer = {
+        domElement: {} as HTMLCanvasElement,
+        isWebGPURenderer,
+        shadowMap: {enabled: false, type: 0, autoUpdate: false, needsUpdate: false},
+        toneMapping: 0,
+        toneMappingExposure: 1,
+        outputColorSpace: 'srgb',
+        info: {frame: initFrameId, autoReset: true, reset() {}},
+        _nodes: {nodeFrame},
+        backend: isWebGPURenderer ? {isWebGPUBackend: backendType === 'webgpu'} : undefined,
+        setPixelRatio() {},
+        setSize() {},
+        setClearColor() {},
+        clear() {},
+        resetState() {},
+        render() {
+          if (bumpOnFirstRender && !firstRenderDone) {
+            firstRenderDone = true;
+            nodeFrame.frameId++; // simulates Three.js _animation.start() on first render
+          }
+          seenFrameIds.push(nodeFrame.frameId);
+        },
+        dispose() {},
+        getContext() { return null; },
+        getRenderTarget: () => null,
+        setRenderTarget() {},
+      };
+      const container = {clientWidth: 320, clientHeight: 240, addEventListener() {}, removeEventListener() {}} as unknown as HTMLElement;
+      const canvas = {width: 320, height: 240, clientWidth: 320, clientHeight: 240, style: {}, addEventListener() {}, removeEventListener() {}, getContext: () => null} as unknown as HTMLCanvasElement;
+      const view = new ThreeJsView(container, canvas, {
+        autoStart: false,
+        backendFactory: () => ({
+          renderer: fakeRenderer as unknown as THREE.WebGLRenderer,
+          backendType,
+          isAsync: false,
+          isWebGPURenderer,
+          ready: Promise.resolve(),
+          dispose() {},
+        }),
+      } as unknown as ConstructorParameters<typeof ThreeJsView>[2]);
+      // Stub planarMirrors to confirm nodeFrame advances BEFORE mirror passes
+      (view as unknown as Record<string, unknown>).planarMirrors = {
+        count: 1,
+        invalidate() {},
+        render() { seenMirrorFrameIds.push(nodeFrame.frameId); return 1; },
+        dispose() {},
+      };
+      return {view, nodeFrame, fakeRenderer, seenFrameIds, seenMirrorFrameIds, getUpdateCalls: () => updateCalls};
+    };
+
+    // Case 1: Animation already bumped frameId to 1 before first render -> render #1 does NOT double-update;
+    // same-tick render #2 DOES advance (before mirrors!) & syncs info.frame; rAF bump skips extra update; xrOverride skips.
+    const wg = makeStubView('webgpu', true, 1, false);
+    wg.view.render();
+    assert(wg.getUpdateCalls() === 0 && wg.seenFrameIds[0] === 1, 'F3b-4 WebGPU render #1 with frameId=1 skips redundant update');
+    wg.view.render();
+    assert(
+      wg.getUpdateCalls() === 1 &&
+        wg.seenMirrorFrameIds[1] === 2 &&
+        wg.seenFrameIds[1] === 2 &&
+        wg.fakeRenderer.info.frame === 2,
+      `F3b-4 WebGPU same-tick render #2 advances nodeFrame before mirrors & syncs info.frame (upd=${wg.getUpdateCalls()}, mirror=${wg.seenMirrorFrameIds[1]}, main=${wg.seenFrameIds[1]}, info=${wg.fakeRenderer.info.frame})`,
+    );
+    // Simulate rAF Animation tick bumping frameId 2 -> 3
+    wg.nodeFrame.frameId = 3;
+    wg.view.render();
+    assert(
+      wg.getUpdateCalls() === 1 && wg.seenFrameIds[2] === 3,
+      `F3b-4 WebGPU render after rAF bump does NOT double-advance (upd=${wg.getUpdateCalls()}, seen=${wg.seenFrameIds[2]})`,
+    );
+    // xrOverride does NOT advance nodeFrame
+    wg.view.render({
+      viewMatrix: new Float32Array(16),
+      projMatrix: new Float32Array(16),
+      eyePos: [0, 1, 3],
+    });
+    assert(wg.getUpdateCalls() === 1 && wg.nodeFrame.frameId === 3, 'F3b-4 WebGPU xrOverride does not advance nodeFrame');
+    wg.view.dispose();
+
+    // Case 2: Pre-rAF frameId=0 + first render simulates _animation.start() incrementing frameId during render ->
+    // same-tick render #2 still sees post-render frameId and advances!
+    const wg0 = makeStubView('webgpu', true, 0, true);
+    wg0.view.render();
+    assert(wg0.seenMirrorFrameIds[0] === 1 && wg0.seenFrameIds[0] === 2, 'F3b-4 WebGPU pre-rAF frameId=0 advances to >=1 before render');
+    wg0.view.render();
+    assert(
+      wg0.seenMirrorFrameIds[1] === 3 && wg0.seenFrameIds[1] === 3,
+      `F3b-4 WebGPU same-tick render #2 advances past _animation.start() frameId (mirror=${wg0.seenMirrorFrameIds[1]}, main=${wg0.seenFrameIds[1]})`,
+    );
+    wg0.view.dispose();
+
+    // Case 3: Classic WebGL2 never calls nodeFrame.update()
+    const gl = makeStubView('webgl2', false, 1, false);
+    gl.view.render();
+    gl.view.render();
+    assert(gl.getUpdateCalls() === 0 && gl.nodeFrame.frameId === 1, 'F3b-4 WebGL2 never touches nodeFrame');
+    // Also verify ThreeJsView.collectSceneLights collects authored DirectionalLights for daylight auto-muting
+    const authGrp = new THREE.Group();
+    const authSun = new THREE.DirectionalLight(0xffffff, 2.4);
+    authSun.castShadow = true;
+    authGrp.add(authSun);
+    (gl.view as unknown as {collectSceneLights: (r: THREE.Object3D) => void}).collectSceneLights(authGrp);
+    gl.view.setTimeOfDay(15);
+    assert(
+      authSun.intensity === 0 && authSun.castShadow === false,
+      `F3b-1 ThreeJsView.collectSceneLights + setTimeOfDay mutes authored DirectionalLight (int=${authSun.intensity}, cast=${authSun.castShadow})`,
+    );
+    gl.view.setTimeOfDay('off');
+    assert(
+      Math.abs(authSun.intensity - 2.4) < 1e-6 && authSun.castShadow === true,
+      `F3b-1 ThreeJsView.setTimeOfDay("off") restores authored DirectionalLight (int=${authSun.intensity}, cast=${authSun.castShadow})`,
+    );
+    // P1-1: setSkyConfig clears twin solar/sky aliases so newer patches & null resets are never shadowed!
+    gl.view.setSkyConfig({
+      solarDate: '2026-06-21',
+      solarLatitude: 37.77,
+      solarLongitude: -122.42,
+      solarTz: -7,
+      skyClouds: 0.6,
+    });
+    gl.view.setTimeOfDay('sunset');
+    gl.view.setSkyConfig({solarLat: 51.5, solarLon: 0, solarTzOffset: 0, clouds: 0.2});
+    const expLondonSunset = solveSolarEvents(51.5, '2026-06-21', 0, 0, 0).sunset!;
+    assertClose(
+      gl.view.getTimeOfDay()!,
+      expLondonSunset,
+      1e-4,
+      `F3b-3/P1-1 shorthand solarLat/solarLon/solarTzOffset overrides prior long-form twins (got ${gl.view.getTimeOfDay()})`,
+    );
+    const glSkyCfg = (gl.view as unknown as {skyCfg: Record<string, unknown>}).skyCfg;
+    assert(
+      glSkyCfg.solarLatitude === undefined &&
+        glSkyCfg.solarLongitude === undefined &&
+        glSkyCfg.solarTz === undefined &&
+        glSkyCfg.skyClouds === undefined,
+      'F3b-3/P1-1 long-form aliases cleared when shorthand twins are patched',
+    );
+    gl.view.setSkyConfig({solarLon: -74, solarTzOffset: -4});
+    const expNySunset = solveSolarEvents(51.5, '2026-06-21', 0, -74, -4).sunset!;
+    assertClose(gl.view.getTimeOfDay()!, expNySunset, 1e-4, 'F3b-3/P1-1 solarLon/solarTzOffset applies');
+    gl.view.setSkyConfig({solarLongitude: null, solarTz: null});
+    const expLondonMeanSunset = solveSolarEvents(51.5, '2026-06-21').sunset!;
+    assertClose(
+      gl.view.getTimeOfDay()!,
+      expLondonMeanSunset,
+      1e-4,
+      `F3b-3/P1-1 clearing solarLongitude/solarTz clears prior solarLon/solarTzOffset back to solar mean time (got ${gl.view.getTimeOfDay()})`,
+    );
+    gl.view.setTimeOfDay('off');
+    gl.view.dispose();
+  }
 }
 
 console.log(`F3 Continuous Solar tests: ${passed} passed, ${failed} failed`);

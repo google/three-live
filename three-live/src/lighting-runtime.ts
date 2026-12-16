@@ -37,6 +37,7 @@ import {
   evaluateDaylightState,
   evaluateLampFactor,
   evaluateSolarElevationLighting,
+  hasExplicitLightMoodOverride,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
@@ -66,6 +67,7 @@ import {
   resolveEffectiveLightForMood,
   resolveMoodBloom,
   resolveSolarEventTime,
+  shouldMuteAuthoredDirectionalLight,
   solveSolarEvents,
   tryParseLightMapRole,
   type DaylightState,
@@ -194,6 +196,8 @@ interface LightingViewerState {
   // tslint:disable-next-line:no-any
   lightBaselines: Map<any, LightBaseline>;
   // tslint:disable-next-line:no-any
+  lightCastShadows: Map<any, boolean>;
+  // tslint:disable-next-line:no-any
   lightMeta: Map<any, {role: string | null; moods: Record<string, MoodLightOverride> | null}>;
   // tslint:disable-next-line:no-any
   lmBaselines: Map<any, number>;
@@ -250,6 +254,7 @@ function getState(viewer: object): LightingViewerState {
       explicitFog: undefined,
       activeFog: null,
       lightBaselines: new Map(),
+      lightCastShadows: new Map(),
       lightMeta: new Map(),
       lmBaselines: new Map(),
       lmTouched: new Set(),
@@ -412,6 +417,11 @@ function restoreLightBaselines(st: LightingViewerState): void {
       lightObj.decay = base.decay;
     }
   }
+  for (const [lightObj, castShadow] of st.lightCastShadows) {
+    lightObj.castShadow = castShadow;
+    if (castShadow) lockLightShadow(lightObj, true);
+  }
+  st.lightCastShadows.clear();
 }
 
 // tslint:disable-next-line:no-any
@@ -1492,6 +1502,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.lastThree = _T;
     invalidateMeter(st);
     st.lightBaselines.clear();
+    st.lightCastShadows.clear();
     st.lightMeta.clear();
     st.lmBaselines.clear();
     st.lmTouched.clear();
@@ -1526,6 +1537,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.sceneSolar = null;
     st.sceneFog = null;
     st.lightBaselines.clear();
+    st.lightCastShadows.clear();
     st.lightMeta.clear();
     st.lmBaselines.clear();
     st.lmTouched.clear();
@@ -1579,6 +1591,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.lastSky = null;
     viewer.daylightSkyOptions = null;
     st.lightBaselines.clear();
+    st.lightCastShadows.clear();
     st.lightMeta.clear();
     st.lmBaselines.clear();
     st.lmTouched.clear();
@@ -1945,24 +1958,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     }
     invalidateMeter(st);
 
-    st.hemi.color.setRGB(
-      state.skyZenithColor[0],
-      state.skyZenithColor[1],
-      state.skyZenithColor[2],
-    );
-    st.hemi.groundColor.setRGB(
-      state.groundColor[0],
-      state.groundColor[1],
-      state.groundColor[2],
-    );
-    st.hemi.intensity = state.hemisphereIntensity;
-    viewer.scene.environmentIntensity = state.ambientIntensity;
-    if (!ctx.ce() && !ctx.he() && st.envTgt) {
-      viewer.scene.environment = st.envTgt.texture;
-      viewer.environmentTexture = viewer.scene.environment;
-    }
-
-    ensureDaylightSkyDome(viewer, st, T);
     const hasHostSky =
       explicitMode !== null ||
       numOpt(sc?.clouds, sc?.skyClouds) !== undefined ||
@@ -1982,6 +1977,41 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const clouds = effSky?.clouds ?? 0;
     const iblNeutrality = effSky?.iblNeutrality ?? 0;
     const iblGroundLift = effSky?.iblGroundLift ?? 0;
+
+    const hemiSky =
+      iblNeutrality > 0
+        ? neutralizeSkyRgb(
+            state.skyZenithColor[0],
+            state.skyZenithColor[1],
+            state.skyZenithColor[2],
+            iblNeutrality,
+            0,
+            false,
+            0,
+          )
+        : state.skyZenithColor;
+    const hemiGround =
+      iblNeutrality > 0 || iblGroundLift > 0
+        ? neutralizeSkyRgb(
+            state.groundColor[0],
+            state.groundColor[1],
+            state.groundColor[2],
+            iblNeutrality,
+            iblGroundLift,
+            true,
+            1,
+          )
+        : state.groundColor;
+    st.hemi.color.setRGB(hemiSky[0], hemiSky[1], hemiSky[2]);
+    st.hemi.groundColor.setRGB(hemiGround[0], hemiGround[1], hemiGround[2]);
+    st.hemi.intensity = state.hemisphereIntensity;
+    viewer.scene.environmentIntensity = state.ambientIntensity;
+    if (!ctx.ce() && !ctx.he() && st.envTgt) {
+      viewer.scene.environment = st.envTgt.texture;
+      viewer.environmentTexture = viewer.scene.environment;
+    }
+
+    ensureDaylightSkyDome(viewer, st, T);
     const baseSkyOpts: Omit<SkyRenderOptions, 'out'> = {
       width: SKY_TEX_W,
       height: SKY_TEX_H,
@@ -2081,6 +2111,30 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         entry.originalIntensity,
         entry.originalDecay,
       );
+      if (
+        shouldMuteAuthoredDirectionalLight(
+          Boolean(lightObj.isDirectionalLight),
+          role,
+          meta.moods,
+          activeMoodName,
+          st.preset,
+        )
+      ) {
+        lightObj.intensity = 0;
+        if (typeof lightObj.castShadow === 'boolean') {
+          if (!st.lightCastShadows.has(lightObj)) {
+            st.lightCastShadows.set(lightObj, lightObj.castShadow);
+          }
+          lightObj.castShadow = false;
+        }
+        continue;
+      }
+      if (st.lightCastShadows.has(lightObj)) {
+        const prevCast = st.lightCastShadows.get(lightObj)!;
+        lightObj.castShadow = prevCast;
+        if (prevCast) lockLightShadow(lightObj, true);
+        st.lightCastShadows.delete(lightObj);
+      }
       const resolved = resolveEffectiveLightForMood(
         baseline,
         role,
@@ -2280,6 +2334,7 @@ export {
   formatCompassDirection,
   formatHourHHMM,
   formatSolarSeason,
+  hasExplicitLightMoodOverride,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
@@ -2308,6 +2363,7 @@ export {
   resolveEffectiveLightForMood,
   resolveMoodBloom,
   resolveSolarEventTime,
+  shouldMuteAuthoredDirectionalLight,
   solveSolarEvents,
   tryParseLightMapRole,
   type DaylightControlsCallbacks,

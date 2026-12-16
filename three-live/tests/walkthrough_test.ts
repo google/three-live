@@ -1232,6 +1232,12 @@ check(
 
   let barEl: any = null;
   let barRemoved = false;
+  const hostCssVars = new Map<string, string>();
+  (host as any).style = {
+    setProperty: (k: string, v: string) => hostCssVars.set(k, v),
+    getPropertyValue: (k: string) => hostCssVars.get(k) ?? '',
+    removeProperty: (k: string) => hostCssVars.delete(k),
+  };
   (host as any).appendChild = (el: any) => {
     if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
     return el;
@@ -1275,6 +1281,10 @@ check(
       host.getBookmarks!().length === 3 && barEl !== null && barEl.children.length === 3,
       'bookmarks-ui renders clickable pills for all 3 discovered scene bookmarks',
     );
+    check(
+      hostCssVars.get('--tl-bottom-inset') === '52px',
+      `bookmarks-ui sets --tl-bottom-inset on mount root (got ${hostCssVars.get('--tl-bottom-inset')})`,
+    );
 
     // Jump instantaneously to Front Approach (yaw=350)
     check(
@@ -1305,6 +1315,10 @@ check(
 
     walkthroughPlugin.onElementDisconnected!(host);
     check(barRemoved, 'bookmarks-ui pill bar removes itself cleanly on disconnect');
+    check(
+      !hostCssVars.has('--tl-bottom-inset'),
+      'bookmarks-ui clears --tl-bottom-inset on disconnect',
+    );
   } finally {
     if (origDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = origDoc;
