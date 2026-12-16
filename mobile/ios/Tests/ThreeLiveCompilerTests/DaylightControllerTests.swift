@@ -652,12 +652,14 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(sfJun.solarNoonHours, 12.022141, accuracy: 1e-4)
     XCTAssertEqual(try XCTUnwrap(sfJun.sunrise), 4.629849, accuracy: 1e-4)
     XCTAssertEqual(try XCTUnwrap(sfJun.goldenHour), 18.761419, accuracy: 1e-4)
-    XCTAssertEqual(try XCTUnwrap(sfJun.sunset), 19.414717, accuracy: 1e-4)
+    let junSunset = try XCTUnwrap(sfJun.sunset)
+    let decSunset = try XCTUnwrap(sfDec.sunset)
+    XCTAssertEqual(junSunset, 19.414717, accuracy: 1e-4)
     XCTAssertEqual(try XCTUnwrap(sfJun.blueHour), 19.782453, accuracy: 1e-4)
     XCTAssertEqual(try XCTUnwrap(sfJun.dusk), 19.937376, accuracy: 1e-4)
     XCTAssertEqual(try XCTUnwrap(sfJun.night), 21.335282, accuracy: 1e-4)
-    XCTAssertEqual(try XCTUnwrap(sfDec.sunset), 16.738614, accuracy: 1e-4)
-    XCTAssertGreaterThan(try XCTUnwrap(sfJun.sunset) - try XCTUnwrap(sfDec.sunset), 2.5)
+    XCTAssertEqual(decSunset, 16.738614, accuracy: 1e-4)
+    XCTAssertGreaterThan(junSunset - decSunset, 2.5)
 
     let sfPdt = DaylightController.solveSolarEvents(
       latitudeDeg: 37.7749, date: "2026-06-21", northYawDeg: 0.0,
