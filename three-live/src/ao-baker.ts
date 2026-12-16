@@ -69,6 +69,53 @@ export interface AOBakeOptions {
   skyColor?: readonly [number, number, number];
   /** Multiplier applied to emissive surface bounce radiance (`0..4`, default `1.0`). */
   emissiveBoost?: number;
+  /**
+   * When `true`, welds baked vertex colors across coplanar same-normal vertices
+   * after baking (eliminating seams where adjacent wall/header/pier meshes meet
+   * while preserving 90° corners). Default `false`.
+   */
+  weldCoplanar?: boolean;
+  /**
+   * Number of symmetric per-mesh triangle-edge Laplacian smooth passes applied
+   * after baking (`0..16`, default `0`). When combined with `weldCoplanar: true`,
+   * coplanar seams are welded before and after smoothing.
+   */
+  smoothPasses?: number;
+  /** Self-retention weight per Laplacian smooth pass (`0..1`, default `0.55`). */
+  smoothSelfWeight?: number;
+  /** World-position quantization multiplier for coplanar weld (default `50` → 2 cm grid). */
+  weldPosScale?: number;
+  /** Unit-normal quantization multiplier for coplanar weld (default `4`). */
+  weldNormScale?: number;
+  /** Minimum mesh vertex count eligible for Laplacian smoothing (default `9`). */
+  smoothMinVerts?: number;
+  /** Maximum mesh vertex count eligible for Laplacian smoothing (`0` = uncapped, default `8000`). */
+  smoothMaxVerts?: number;
+}
+
+/** Options for `AOBaker.weldAndSmooth(meshesOrScene, options)`. */
+export interface AOWeldSmoothOptions {
+  /** Weld vertex colors across coplanar same-normal vertices (default `true`). */
+  weldCoplanar?: boolean;
+  /** Per-mesh symmetric triangle-edge Laplacian smooth passes (`0..16`, default `1`). */
+  smoothPasses?: number;
+  /** Self-retention weight per smooth pass (`0..1`, default `0.55`). */
+  smoothSelfWeight?: number;
+  /** World-position quantization multiplier (default `50` → 2 cm grid). */
+  weldPosScale?: number;
+  /** Unit-normal quantization multiplier (default `4`). */
+  weldNormScale?: number;
+  /** Minimum mesh vertex count eligible for smoothing (default `9`). */
+  smoothMinVerts?: number;
+  /** Maximum mesh vertex count eligible for smoothing (`0` = uncapped, default `8000`). */
+  smoothMaxVerts?: number;
+}
+
+/** Diagnostic receipt returned by `AOBaker.weldAndSmooth()`. */
+export interface AOWeldSmoothResult {
+  readonly meshCount: number;
+  readonly vertexCount: number;
+  readonly usedNativeKernel: boolean;
 }
 
 /** Diagnostic receipt returned by `AOBaker.bake(scene, options)`. */
@@ -1763,6 +1810,14 @@ export function installAOBakerExtension(
     scene.updateMatrixWorld?.(true);
 
     const samples = Math.round(clampNum(options.samples, 4, 128, 32));
+    const wantWeld = Boolean(options?.weldCoplanar);
+    const smoothPasses = Math.round(clampNum(options?.smoothPasses, 0, 16, 0));
+    const smoothSelfWeight = clampNum(options?.smoothSelfWeight, 0, 1, 0.55);
+    const weldPosScale = clampNum(options?.weldPosScale, 0.1, 10000, 50);
+    const weldNormScale = clampNum(options?.weldNormScale, 0.5, 1000, 4);
+    const smoothMinVerts = Math.max(0, Math.round(clampNum(options?.smoothMinVerts, 0, 1000000, 9)));
+    const smoothMaxVerts = Math.max(0, Math.round(clampNum(options?.smoothMaxVerts, 0, 1000000, 8000)));
+    const wantPostSmooth = wantWeld || smoothPasses > 0;
     const radius = clampNum(options.radius, 0.05, 10, 0.6);
     const intensity = clampNum(options.intensity, 0, 2, 1.0);
     const maxEdgeLength =
@@ -2042,6 +2097,17 @@ export function installAOBakerExtension(
             options.maxTriangles >= 1
               ? Math.min(maxAllowedTris, Math.floor(options.maxTriangles))
               : null,
+          ...(wantPostSmooth
+            ? {
+                weldCoplanar: wantWeld,
+                smoothPasses,
+                smoothSelfWeight,
+                weldPosScale,
+                weldNormScale,
+                smoothMinVerts,
+                smoothMaxVerts,
+              }
+            : {}),
         };
         return {
           meshCount: extracted.length,
@@ -2059,12 +2125,28 @@ export function installAOBakerExtension(
     const allPos = new Float32Array(flatVertCount * 3);
     const allNorm = new Float32Array(flatVertCount * 3);
     const allIdx = new Uint32Array(flatIdxCount);
+    const allLocalIdx = wantPostSmooth ? new Uint32Array(flatIdxCount) : null;
+    const postMeshCounts = wantPostSmooth ? new Uint32Array(extracted.length * 2) : null;
     let iOff = 0;
-    for (const e of extracted) {
-      allPos.set(e.wPos, e.vertOffset * 3);
-      allNorm.set(e.wNorm, e.vertOffset * 3);
-      for (let k = 0; k < e.idx.length; k++) {
-        allIdx[iOff++] = e.idx[k] + e.vertOffset;
+    for (let eiIdx = 0; eiIdx < extracted.length; eiIdx++) {
+      const e = extracted[eiIdx]!;
+      const vo = e.vertOffset;
+      const ei = e.idx;
+      const el = ei.length;
+      allPos.set(e.wPos, vo * 3);
+      allNorm.set(e.wNorm, vo * 3);
+      if (allLocalIdx && postMeshCounts) {
+        allLocalIdx.set(ei, iOff);
+        postMeshCounts[eiIdx * 2] = e.vCount;
+        postMeshCounts[eiIdx * 2 + 1] = el;
+      }
+      if (vo === 0) {
+        allIdx.set(ei, iOff);
+        iOff += el;
+      } else {
+        for (let k = 0; k < el; k++) {
+          allIdx[iOff++] = ei[k]! + vo;
+        }
       }
     }
 
@@ -2144,9 +2226,12 @@ export function installAOBakerExtension(
     let irrSumR = 0;
     let irrSumG = 0;
     let irrSumB = 0;
-    for (const e of extracted) {
+    const allBakedCol = wantPostSmooth ? new Float32Array(flatVertCount * 3) : null;
+    for (let eiIdx = 0; eiIdx < extracted.length; eiIdx++) {
+      const e = extracted[eiIdx]!;
       const geo = e.mesh.geometry;
       const vc = e.vCount;
+      const vo = e.vertOffset;
       const existingCol = geo.getAttribute?.('color');
       let baseCol: Float32Array | null;
       const existingColStride = existingCol?.itemSize === 4 ? 4 : 3;
@@ -2157,11 +2242,15 @@ export function installAOBakerExtension(
       if (geo._aoBaseColor !== undefined) {
         baseCol = geo._aoBaseColor;
       } else if (decodedExistingCol && decodedExistingCol.length >= vc * existingColStride) {
-        baseCol = new Float32Array(vc * 3);
-        for (let i = 0; i < vc; i++) {
-          baseCol[i * 3] = decodedExistingCol[i * existingColStride];
-          baseCol[i * 3 + 1] = decodedExistingCol[i * existingColStride + 1];
-          baseCol[i * 3 + 2] = decodedExistingCol[i * existingColStride + 2];
+        if (existingColStride === 3) {
+          baseCol = decodedExistingCol.slice(0, vc * 3);
+        } else {
+          baseCol = new Float32Array(vc * 3);
+          for (let i = 0, o = 0, s = 0; i < vc; i++, o += 3, s += 4) {
+            baseCol[o] = decodedExistingCol[s]!;
+            baseCol[o + 1] = decodedExistingCol[s + 1]!;
+            baseCol[o + 2] = decodedExistingCol[s + 2]!;
+          }
         }
         geo._aoBaseColor = baseCol;
       } else {
@@ -2169,49 +2258,74 @@ export function installAOBakerExtension(
         geo._aoBaseColor = null;
       }
 
-      const baked = new Float32Array(vc * 3);
-      for (let i = 0; i < vc; i++) {
-        const raw = ao[e.vertOffset + i];
-        const f = Math.max(0, Math.min(1, 1 - intensity * (1 - raw)));
-        aoSum += f;
-        if (irradiance) {
-          const ir = irradiance[(e.vertOffset + i) * 3];
-          const ig = irradiance[(e.vertOffset + i) * 3 + 1];
-          const ib = irradiance[(e.vertOffset + i) * 3 + 2];
+      const baked = allBakedCol
+        ? allBakedCol.subarray(vo * 3, (vo + vc) * 3)
+        : new Float32Array(vc * 3);
+      if (irradiance) {
+        for (let i = 0, o = 0, io = vo * 3; i < vc; i++, o += 3, io += 3) {
+          let f = 1 - intensity * (1 - ao[vo + i]!);
+          if (f < 0) f = 0;
+          else if (f > 1) f = 1;
+          aoSum += f;
+          const ir = irradiance[io]!;
+          const ig = irradiance[io + 1]!;
+          const ib = irradiance[io + 2]!;
           irrSumR += ir;
           irrSumG += ig;
           irrSumB += ib;
-          // Combine AO and 1-bounce indirect RGB cleanly into [0.04, 1.0] without
-          // darkening emissive-lit surfaces or clobbering author vertex colors.
-          const cr = Math.max(0.04, Math.min(1, f * 0.5 + ir));
-          const cg = Math.max(0.04, Math.min(1, f * 0.5 + ig));
-          const cb = Math.max(0.04, Math.min(1, f * 0.5 + ib));
+          const fh = f * 0.5;
+          let cr = fh + ir;
+          if (cr < 0.04) cr = 0.04;
+          else if (cr > 1) cr = 1;
+          let cg = fh + ig;
+          if (cg < 0.04) cg = 0.04;
+          else if (cg > 1) cg = 1;
+          let cb = fh + ib;
+          if (cb < 0.04) cb = 0.04;
+          else if (cb > 1) cb = 1;
           if (baseCol) {
-            baked[i * 3] = Math.min(1, baseCol[i * 3] * cr);
-            baked[i * 3 + 1] = Math.min(1, baseCol[i * 3 + 1] * cg);
-            baked[i * 3 + 2] = Math.min(1, baseCol[i * 3 + 2] * cb);
+            const br = baseCol[o]! * cr;
+            const bg = baseCol[o + 1]! * cg;
+            const bb = baseCol[o + 2]! * cb;
+            baked[o] = br > 1 ? 1 : br;
+            baked[o + 1] = bg > 1 ? 1 : bg;
+            baked[o + 2] = bb > 1 ? 1 : bb;
           } else {
-            baked[i * 3] = cr;
-            baked[i * 3 + 1] = cg;
-            baked[i * 3 + 2] = cb;
+            baked[o] = cr;
+            baked[o + 1] = cg;
+            baked[o + 2] = cb;
           }
-        } else if (baseCol) {
-          baked[i * 3] = baseCol[i * 3] * f;
-          baked[i * 3 + 1] = baseCol[i * 3 + 1] * f;
-          baked[i * 3 + 2] = baseCol[i * 3 + 2] * f;
-        } else {
-          baked[i * 3] = f;
-          baked[i * 3 + 1] = f;
-          baked[i * 3 + 2] = f;
+        }
+      } else if (baseCol) {
+        for (let i = 0, o = 0; i < vc; i++, o += 3) {
+          let f = 1 - intensity * (1 - ao[vo + i]!);
+          if (f < 0) f = 0;
+          else if (f > 1) f = 1;
+          aoSum += f;
+          baked[o] = baseCol[o]! * f;
+          baked[o + 1] = baseCol[o + 1]! * f;
+          baked[o + 2] = baseCol[o + 2]! * f;
+        }
+      } else {
+        for (let i = 0, o = 0; i < vc; i++, o += 3) {
+          let f = 1 - intensity * (1 - ao[vo + i]!);
+          if (f < 0) f = 0;
+          else if (f > 1) f = 1;
+          aoSum += f;
+          baked[o] = f;
+          baked[o + 1] = f;
+          baked[o + 2] = f;
         }
       }
-      const BA = resolveBACtor(geo);
-      geo.setAttribute(
-        'color',
-        typeof BA === 'function' && BA !== Object
-          ? new BA(baked, 3)
-          : {array: baked, itemSize: 3, count: vc},
-      );
+      if (!allBakedCol) {
+        const BA = resolveBACtor(geo);
+        geo.setAttribute(
+          'color',
+          typeof BA === 'function' && BA !== Object
+            ? new BA(baked, 3)
+            : {array: baked, itemSize: 3, count: vc},
+        );
+      }
 
       // Enable vertexColors on material(s) so `three-convert.ts` always emits
       // `COLOR_0` into GLB and USDZ across all renderers.
@@ -2222,6 +2336,37 @@ export function installAOBakerExtension(
         if (mat && typeof mat === 'object') {
           mat.vertexColors = true;
         }
+      }
+    }
+
+    if (allBakedCol && allLocalIdx && postMeshCounts) {
+      const wsRes = runWeldSmoothFlat(
+        allPos,
+        allNorm,
+        allBakedCol,
+        allLocalIdx,
+        postMeshCounts,
+        wantWeld,
+        smoothPasses,
+        smoothSelfWeight,
+        weldPosScale,
+        weldNormScale,
+        smoothMinVerts,
+        smoothMaxVerts,
+      );
+      const finalCol = wsRes.colors;
+      for (let eiIdx = 0; eiIdx < extracted.length; eiIdx++) {
+        const e = extracted[eiIdx]!;
+        const geo = e.mesh.geometry;
+        const vc = e.vCount;
+        const slice = finalCol.slice(e.vertOffset * 3, (e.vertOffset + vc) * 3);
+        const BA = resolveBACtor(geo);
+        geo.setAttribute(
+          'color',
+          typeof BA === 'function' && BA !== Object
+            ? new BA(slice, 3)
+            : {array: slice, itemSize: 3, count: vc},
+        );
       }
     }
 
@@ -2259,8 +2404,417 @@ export function installAOBakerExtension(
     };
   }
 
+  function runWeldSmoothFlat(
+    wPos: Float32Array,
+    wNorm: Float32Array,
+    colors: Float32Array,
+    localIdx: Uint32Array,
+    meshCounts: Uint32Array,
+    weldCoplanar: boolean,
+    smoothPasses: number,
+    selfWeight: number,
+    posScale: number,
+    normScale: number,
+    minVerts: number,
+    maxVerts: number,
+  ): {colors: Float32Array; usedNative: boolean} {
+    const totalVerts = Math.min(
+      (wPos.length / 3) | 0,
+      (wNorm.length / 3) | 0,
+      (colors.length / 3) | 0,
+    );
+    if (totalVerts === 0) return {colors: new Float32Array(0), usedNative: false};
+    const params = new Float32Array([
+      weldCoplanar ? 1 : 0,
+      smoothPasses,
+      selfWeight,
+      posScale,
+      normScale,
+      minVerts,
+      maxVerts,
+    ]);
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const nativeFn = (globalThis as Record<string, any>)[
+      '__three_live_native_ao_weld_smooth__'
+    ] as
+      | ((
+          p: Float32Array,
+          n: Float32Array,
+          c: Float32Array,
+          idx: Uint32Array,
+          mc: Uint32Array,
+          prm: Float32Array,
+        ) => Float32Array)
+      | undefined;
+    if (typeof nativeFn === 'function') {
+      const res = nativeFn(wPos, wNorm, colors, localIdx, meshCounts, params);
+      if (res && res.length >= totalVerts * 3) {
+        return {
+          colors:
+            res.length === totalVerts * 3
+              ? res
+              : res.subarray(0, totalVerts * 3),
+          usedNative: true,
+        };
+      }
+    }
+
+    // Pure-JS twin matching `ao_bake.rs::weld_and_smooth_ao_native` in f64 precision.
+    const out = colors.slice(0, totalVerts * 3);
+    const doWeld = params[0]! !== 0;
+    const passes = Math.max(0, Math.min(16, Math.round(params[1]!)));
+    const selfW = Math.max(0, Math.min(1, params[2]!));
+    const nbrW = 1 - selfW;
+    const ps = Math.max(0.1, Math.min(10000, params[3]!));
+    const ns = Math.max(0.5, Math.min(1000, params[4]!));
+    const minV = Math.max(0, Math.round(params[5]!));
+    const maxV = Math.max(0, Math.round(params[6]!));
+    if (!doWeld && passes === 0) return {colors: out, usedNative: false};
+
+    let slotOf: Uint32Array | null = null;
+    const sumR: number[] = [];
+    const sumG: number[] = [];
+    const sumB: number[] = [];
+    const slotCnt: number[] = [];
+    let anyWelded = false;
+    const qRound = (x: number) => (Number.isFinite(x) ? Math.round(x) : 0);
+
+    if (doWeld) {
+      const map = new Map<string, number>();
+      slotOf = new Uint32Array(totalVerts);
+      for (let v = 0, b = 0; v < totalVerts; v++, b += 3) {
+        const key = `${qRound(wPos[b]! * ps)},${qRound(wPos[b + 1]! * ps)},${qRound(wPos[b + 2]! * ps)},${qRound(wNorm[b]! * ns)},${qRound(wNorm[b + 1]! * ns)},${qRound(wNorm[b + 2]! * ns)}`;
+        let sid = map.get(key);
+        if (sid === undefined) {
+          sid = slotCnt.length;
+          map.set(key, sid);
+          sumR.push(out[b]!);
+          sumG.push(out[b + 1]!);
+          sumB.push(out[b + 2]!);
+          slotCnt.push(1);
+        } else {
+          sumR[sid] += out[b]!;
+          sumG[sid] += out[b + 1]!;
+          sumB[sid] += out[b + 2]!;
+          slotCnt[sid] += 1;
+          anyWelded = true;
+        }
+        slotOf[v] = sid;
+      }
+      if (anyWelded) {
+        for (let v = 0, b = 0; v < totalVerts; v++, b += 3) {
+          const sid = slotOf[v]!;
+          const c = slotCnt[sid]!;
+          if (c > 1) {
+            const inv = 1 / c;
+            out[b] = sumR[sid]! * inv;
+            out[b + 1] = sumG[sid]! * inv;
+            out[b + 2] = sumB[sid]! * inv;
+          }
+        }
+      }
+    }
+
+    if (passes > 0 && localIdx.length >= 3 && meshCounts.length >= 2) {
+      let sBuf = new Float64Array(0);
+      let cBuf = new Uint32Array(0);
+      const mPairs = (meshCounts.length / 2) | 0;
+      for (let pass = 0; pass < passes; pass++) {
+        let vOff = 0;
+        let iOff = 0;
+        for (let mi = 0; mi < mPairs; mi++) {
+          const vc = Math.min(meshCounts[mi * 2]!, totalVerts - vOff);
+          const ic = Math.min(meshCounts[mi * 2 + 1]!, localIdx.length - iOff);
+          if (ic >= 3 && vc >= minV && (maxV === 0 || vc <= maxV)) {
+            if (cBuf.length < vc) {
+              sBuf = new Float64Array(vc * 3);
+              cBuf = new Uint32Array(vc);
+            } else {
+              sBuf.fill(0, 0, vc * 3);
+              cBuf.fill(0, 0, vc);
+            }
+            const base3 = vOff * 3;
+            const iEnd = iOff + ic - (ic % 3);
+            for (let t = iOff; t < iEnd; t += 3) {
+              const a = localIdx[t]!;
+              const b = localIdx[t + 1]!;
+              const c = localIdx[t + 2]!;
+              if (a < vc && b < vc && c < vc) {
+                const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+                const oa0 = out[base3 + a3]!, oa1 = out[base3 + a3 + 1]!, oa2 = out[base3 + a3 + 2]!;
+                const ob0 = out[base3 + b3]!, ob1 = out[base3 + b3 + 1]!, ob2 = out[base3 + b3 + 2]!;
+                const oc0 = out[base3 + c3]!, oc1 = out[base3 + c3 + 1]!, oc2 = out[base3 + c3 + 2]!;
+                sBuf[a3] += ob0 + oc0; sBuf[a3 + 1] += ob1 + oc1; sBuf[a3 + 2] += ob2 + oc2; cBuf[a] += 2;
+                sBuf[b3] += oa0 + oc0; sBuf[b3 + 1] += oa1 + oc1; sBuf[b3 + 2] += oa2 + oc2; cBuf[b] += 2;
+                sBuf[c3] += oa0 + ob0; sBuf[c3 + 1] += oa1 + ob1; sBuf[c3 + 2] += oa2 + ob2; cBuf[c] += 2;
+              }
+            }
+            for (let v = 0, v3 = 0, bv = base3; v < vc; v++, v3 += 3, bv += 3) {
+              const c = cBuf[v]!;
+              if (c === 0) continue;
+              const inv = 1 / c;
+              out[bv] = selfW * out[bv]! + nbrW * (sBuf[v3]! * inv);
+              out[bv + 1] = selfW * out[bv + 1]! + nbrW * (sBuf[v3 + 1]! * inv);
+              out[bv + 2] = selfW * out[bv + 2]! + nbrW * (sBuf[v3 + 2]! * inv);
+            }
+          }
+          vOff += vc;
+          iOff += ic;
+        }
+      }
+      if (anyWelded && slotOf) {
+        for (let s = 0; s < slotCnt.length; s++) {
+          sumR[s] = 0;
+          sumG[s] = 0;
+          sumB[s] = 0;
+        }
+        for (let v = 0, b = 0; v < totalVerts; v++, b += 3) {
+          const sid = slotOf[v]!;
+          if (slotCnt[sid]! > 1) {
+            sumR[sid] += out[b]!;
+            sumG[sid] += out[b + 1]!;
+            sumB[sid] += out[b + 2]!;
+          }
+        }
+        for (let v = 0, b = 0; v < totalVerts; v++, b += 3) {
+          const sid = slotOf[v]!;
+          const c = slotCnt[sid]!;
+          if (c > 1) {
+            const inv = 1 / c;
+            out[b] = sumR[sid]! * inv;
+            out[b + 1] = sumG[sid]! * inv;
+            out[b + 2] = sumB[sid]! * inv;
+          }
+        }
+      }
+    }
+    return {colors: out, usedNative: false};
+  }
+
+  /**
+   * Welds baked vertex AO / RGB colors across coplanar same-normal vertices
+   * (preserving 90° corners) and runs symmetric per-mesh triangle-edge Laplacian
+   * smoothing (with post-smooth coplanar re-weld). Accepts an array of meshes
+   * or a `Scene`/`Object3D`.
+   */
+  // tslint:disable-next-line:no-any Dynamic Mesh array or Scene across realms.
+  function weldAndSmooth(
+    meshesOrScene: any,
+    options: AOWeldSmoothOptions = {},
+  ): AOWeldSmoothResult {
+    const weldCoplanar = options.weldCoplanar !== false;
+    const smoothPasses = Math.round(clampNum(options.smoothPasses, 0, 16, 1));
+    const selfWeight = clampNum(options.smoothSelfWeight, 0, 1, 0.55);
+    const posScale = clampNum(options.weldPosScale, 0.1, 10000, 50);
+    const normScale = clampNum(options.weldNormScale, 0.5, 1000, 4);
+    const minVerts = Math.max(0, Math.round(clampNum(options.smoothMinVerts, 0, 1000000, 9)));
+    const maxVerts = Math.max(0, Math.round(clampNum(options.smoothMaxVerts, 0, 1000000, 8000)));
+    // tslint:disable-next-line:no-any
+    const meshList: any[] = [];
+    if (Array.isArray(meshesOrScene)) {
+      for (let i = 0; i < meshesOrScene.length; i++) meshList.push(meshesOrScene[i]);
+    } else if (meshesOrScene && typeof meshesOrScene.traverse === 'function') {
+      meshesOrScene.updateMatrixWorld?.(true);
+      // tslint:disable-next-line:no-any
+      meshesOrScene.traverse((n: any) => {
+        if (n && n.geometry) meshList.push(n);
+      });
+    } else if (meshesOrScene && typeof meshesOrScene.length === 'number') {
+      for (let i = 0; i < meshesOrScene.length; i++) meshList.push(meshesOrScene[i]);
+    }
+    if (meshList.length === 0 || (!weldCoplanar && smoothPasses === 0)) {
+      return {meshCount: 0, vertexCount: 0, usedNativeKernel: false};
+    }
+
+    const ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    // tslint:disable-next-line:no-any
+    const nativeXform = (globalThis as Record<string, any>)[
+      '__three_live_native_transform_pos_norm__'
+    ] as
+      | ((pos: Float32Array, norm: Float32Array, mat: Float64Array) => Float32Array)
+      | undefined;
+
+    interface WsEntry {
+      // tslint:disable-next-line:no-any
+      colAttr: any;
+      colStride: number;
+      colArr: Float32Array | number[];
+      vCount: number;
+      wPos: Float32Array;
+      wNorm: Float32Array;
+      idxArr: ArrayLike<number> | null;
+    }
+    const entries: WsEntry[] = [];
+    let totalVerts = 0;
+    let totalIdx = 0;
+
+    for (let mi = 0; mi < meshList.length; mi++) {
+      const m = meshList[mi];
+      const geo = m?.geometry;
+      const posAttr = geo?.getAttribute?.('position');
+      const normAttr = geo?.getAttribute?.('normal');
+      const colAttr = geo?.getAttribute?.('color');
+      if (!posAttr?.array || !normAttr?.array || !colAttr?.array) continue;
+      const vc = (posAttr.count || Math.floor(posAttr.array.length / 3)) | 0;
+      const colStride = colAttr.itemSize === 4 ? 4 : 3;
+      if (vc <= 0 || colAttr.array.length < vc * colStride) continue;
+      const srcPos = decodeAttrToF32(posAttr, 3);
+      const srcNrm = decodeAttrToF32(normAttr, 3);
+      const n3 = vc * 3;
+      if (!srcPos || srcPos.length < n3 || !srcNrm || srcNrm.length < n3) continue;
+      const mat = m.matrixWorld?.elements ?? ident;
+      let wPos: Float32Array;
+      let wNorm: Float32Array;
+      const pView = srcPos.length === n3 ? srcPos : srcPos.subarray(0, n3);
+      const nView = srcNrm.length === n3 ? srcNrm : srcNrm.subarray(0, n3);
+      const xRes =
+        typeof nativeXform === 'function'
+          ? nativeXform(pView, nView, fillMat16(mat))
+          : null;
+      if (xRes && xRes.length >= n3 * 2) {
+        wPos = xRes.subarray(0, n3);
+        wNorm = xRes.subarray(n3, n3 * 2);
+      } else {
+        wPos = new Float32Array(n3);
+        wNorm = new Float32Array(n3);
+        const a00 = mat[0]!, a01 = mat[4]!, a02 = mat[8]!;
+        const a10 = mat[1]!, a11 = mat[5]!, a12 = mat[9]!;
+        const a20 = mat[2]!, a21 = mat[6]!, a22 = mat[10]!;
+        const tx = mat[12]!, ty = mat[13]!, tz = mat[14]!;
+        const b00 = a11 * a22 - a12 * a21;
+        const b01 = a12 * a20 - a10 * a22;
+        const b02 = a10 * a21 - a11 * a20;
+        const det = a00 * b00 + a01 * b01 + a02 * b02;
+        const useInv = Number.isFinite(det) && Math.abs(det) > 1e-10;
+        const invD = useInv ? 1 / det : 1;
+        const n00 = useInv ? b00 * invD : a00;
+        const n01 = useInv ? (a02 * a21 - a01 * a22) * invD : a01;
+        const n02 = useInv ? (a01 * a12 - a02 * a11) * invD : a02;
+        const n10 = useInv ? b01 * invD : a10;
+        const n11 = useInv ? (a00 * a22 - a02 * a20) * invD : a11;
+        const n12 = useInv ? (a02 * a10 - a00 * a12) * invD : a12;
+        const n20 = useInv ? b02 * invD : a20;
+        const n21 = useInv ? (a01 * a20 - a00 * a21) * invD : a21;
+        const n22 = useInv ? (a00 * a11 - a01 * a10) * invD : a22;
+        for (let v = 0, b = 0; v < vc; v++, b += 3) {
+          const lx = pView[b]!, ly = pView[b + 1]!, lz = pView[b + 2]!;
+          wPos[b] = a00 * lx + a01 * ly + a02 * lz + tx;
+          wPos[b + 1] = a10 * lx + a11 * ly + a12 * lz + ty;
+          wPos[b + 2] = a20 * lx + a21 * ly + a22 * lz + tz;
+          const nx = nView[b]!, ny = nView[b + 1]!, nz = nView[b + 2]!;
+          const wx = n00 * nx + n01 * ny + n02 * nz;
+          const wy = n10 * nx + n11 * ny + n12 * nz;
+          const wz = n20 * nx + n21 * ny + n22 * nz;
+          const nl = Math.hypot(wx, wy, wz) || 1;
+          wNorm[b] = wx / nl;
+          wNorm[b + 1] = wy / nl;
+          wNorm[b + 2] = wz / nl;
+        }
+      }
+      const idxAttr = geo.index ?? geo.getIndex?.();
+      const idxArr: ArrayLike<number> | null =
+        smoothPasses > 0 && idxAttr?.array && idxAttr.array.length >= 3
+          ? idxAttr.array
+          : null;
+      entries.push({
+        colAttr,
+        colStride,
+        colArr: colAttr.array,
+        vCount: vc,
+        wPos,
+        wNorm,
+        idxArr,
+      });
+      totalVerts += vc;
+      if (idxArr) totalIdx += idxArr.length;
+    }
+
+    if (entries.length === 0 || totalVerts === 0) {
+      return {meshCount: 0, vertexCount: 0, usedNativeKernel: false};
+    }
+
+    const allPos = new Float32Array(totalVerts * 3);
+    const allNorm = new Float32Array(totalVerts * 3);
+    const allCol = new Float32Array(totalVerts * 3);
+    const allIdx = new Uint32Array(totalIdx);
+    const meshCounts = new Uint32Array(entries.length * 2);
+    let vOff = 0;
+    let iOff = 0;
+    for (let ei = 0; ei < entries.length; ei++) {
+      const e = entries[ei]!;
+      const n3 = e.vCount * 3;
+      const o3 = vOff * 3;
+      allPos.set(e.wPos, o3);
+      allNorm.set(e.wNorm, o3);
+      if (e.colStride === 3 && e.colArr instanceof Float32Array) {
+        allCol.set(
+          e.colArr.length === n3 ? e.colArr : e.colArr.subarray(0, n3),
+          o3,
+        );
+      } else {
+        const ca = e.colArr;
+        const cs = e.colStride;
+        for (let v = 0, d = o3, s = 0; v < e.vCount; v++, d += 3, s += cs) {
+          allCol[d] = ca[s]!;
+          allCol[d + 1] = ca[s + 1]!;
+          allCol[d + 2] = ca[s + 2]!;
+        }
+      }
+      meshCounts[ei * 2] = e.vCount;
+      if (e.idxArr) {
+        allIdx.set(e.idxArr, iOff);
+        meshCounts[ei * 2 + 1] = e.idxArr.length;
+        iOff += e.idxArr.length;
+      } else {
+        meshCounts[ei * 2 + 1] = 0;
+      }
+      vOff += e.vCount;
+    }
+
+    const res = runWeldSmoothFlat(
+      allPos,
+      allNorm,
+      allCol,
+      allIdx,
+      meshCounts,
+      weldCoplanar,
+      smoothPasses,
+      selfWeight,
+      posScale,
+      normScale,
+      minVerts,
+      maxVerts,
+    );
+    const out = res.colors;
+    vOff = 0;
+    for (let ei = 0; ei < entries.length; ei++) {
+      const e = entries[ei]!;
+      const n3 = e.vCount * 3;
+      const o3 = vOff * 3;
+      if (e.colStride === 3 && e.colArr instanceof Float32Array) {
+        e.colArr.set(out.subarray(o3, o3 + n3), 0);
+      } else {
+        const ca = e.colArr;
+        const cs = e.colStride;
+        for (let v = 0, s = o3, d = 0; v < e.vCount; v++, s += 3, d += cs) {
+          ca[d] = out[s]!;
+          ca[d + 1] = out[s + 1]!;
+          ca[d + 2] = out[s + 2]!;
+        }
+      }
+      e.colAttr.needsUpdate = true;
+      vOff += e.vCount;
+    }
+    return {
+      meshCount: entries.length,
+      vertexCount: totalVerts,
+      usedNativeKernel: res.usedNative,
+    };
+  }
+
   const AOBaker = {
     bake: bakeSceneAO,
+    weldAndSmooth,
     computeVertexAO,
     computeVertexIrradiance,
     subdivideGeometryAdaptive,
@@ -2280,6 +2834,7 @@ export function installAOBakerExtension(
   return {
     AOBaker,
     bakeSceneAO,
+    weldAndSmooth,
     computeVertexAO,
     subdivideGeometryAdaptive,
     extractWorldMeshData,
@@ -2304,6 +2859,7 @@ const defaultExports = installAOBakerExtension(undefined, undefined, true);
 /** Public `AOBaker` helper (`AOBaker.bake(scene, options)`). */
 export const AOBaker = defaultExports.AOBaker;
 export const bakeSceneAO = defaultExports.bakeSceneAO;
+export const weldAndSmoothAO = defaultExports.weldAndSmooth;
 export const computeVertexAO = defaultExports.computeVertexAO;
 export const subdivideGeometryAdaptive =
   defaultExports.subdivideGeometryAdaptive;

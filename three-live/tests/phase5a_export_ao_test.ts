@@ -257,6 +257,86 @@ async function runTests() {
     );
   }
 
+  // 4. AOBaker.weldAndSmooth welds coplanar seams, preserves 90-deg corners, smooths interior,
+  //    preserves RGBA alpha, and forwards opt-in bake() flags into deferred native AO requests.
+  {
+    const mkMesh = (
+      pos: number[],
+      norm: number[],
+      col: number[],
+      idx?: number[],
+      tx = 0,
+      colStride = 3,
+    ) => {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.BufferAttribute(new Float32Array(pos), 3));
+      geo.setAttribute('normal', new T.BufferAttribute(new Float32Array(norm), 3));
+      geo.setAttribute('color', new T.BufferAttribute(new Float32Array(col), colStride));
+      if (idx) geo.setIndex(new T.BufferAttribute(new Uint16Array(idx), 1));
+      const mesh = new T.Mesh(geo, new T.MeshStandardMaterial({vertexColors: true}));
+      mesh.position.set(tx, 0, 0);
+      mesh.updateMatrixWorld(true);
+      return mesh;
+    };
+    const mA = mkMesh(
+      [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      [0, 0, 1, 0, 0, 1, 0, 0, 1],
+      [0.2, 0.2, 0.2, 0.4, 0.4, 0.4, 0.2, 0.2, 0.2],
+      [0, 1, 2],
+      0,
+    );
+    // Mesh B translated by +1 on X so local (0,0,0) meets mA's (1,0,0) with same +Z normal;
+    // v1 also sits at world (1,0,0) with orthogonal +X normal (must stay crisp at 0.1).
+    const mB = mkMesh(
+      [0, 0, 0, 0, 0, 0, 1, 0, 0],
+      [0, 0, 1, 1, 0, 0, 0, 0, 1],
+      [0.8, 0.8, 0.8, 0.75, 0.1, 0.1, 0.1, 0.5, 1.0, 1.0, 1.0, 0.25],
+      undefined,
+      1,
+      4,
+    );
+    const res = T.AOBaker.weldAndSmooth([mA, mB], {
+      weldCoplanar: true,
+      smoothPasses: 0,
+    });
+    assert.equal(res.meshCount, 2);
+    assert.equal(res.vertexCount, 6);
+    assert.ok(Math.abs(mA.geometry.attributes.color.array[3] - 0.6) < 1e-5);
+    assert.ok(Math.abs(mB.geometry.attributes.color.array[0] - 0.6) < 1e-5);
+    assert.ok(Math.abs(mB.geometry.attributes.color.array[4] - 0.1) < 1e-5, '90-deg corner stays crisp');
+    assert.ok(Math.abs(mB.geometry.attributes.color.array[3] - 0.75) < 1e-5, 'RGBA alpha preserved');
+
+    // Laplacian smooth with RGB channels + post-smooth re-weld
+    const mC = mkMesh(
+      [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      [0, 0, 1, 0, 0, 1, 0, 0, 1],
+      [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      [0, 1, 2],
+    );
+    T.AOBaker.weldAndSmooth([mC], {
+      weldCoplanar: false,
+      smoothPasses: 1,
+      smoothSelfWeight: 0.55,
+      smoothMinVerts: 3,
+    });
+    assert.ok(Math.abs(mC.geometry.attributes.color.array[0] - 0.55) < 1e-5);
+    assert.ok(Math.abs(mC.geometry.attributes.color.array[1] - 0.225) < 1e-5);
+
+    // Deferred native AO forwarding
+    setDeferredNativeAO(true);
+    try {
+      const s2 = new T.Scene();
+      s2.add(new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial()));
+      T.AOBaker.bake(s2, {samples: 8, maxEdgeLength: 0, weldCoplanar: true, smoothPasses: 2});
+      const req = takeDeferredNativeAO() as Record<string, unknown> | null;
+      assert.ok(req);
+      assert.equal(req['weldCoplanar'], true);
+      assert.equal(req['smoothPasses'], 2);
+    } finally {
+      setDeferredNativeAO(false);
+    }
+  }
+
   console.log('phase5a_export_ao_test: ALL PASSED');
 }
 
