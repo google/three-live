@@ -52,6 +52,13 @@ export type {
   QualityPresetConfig,
 };
 import {
+  clearSharedModelCache,
+  DEFAULT_MODEL_CACHE_SIZE,
+  fetchCachedModelBuffer,
+  setSharedModelCacheSize,
+} from './resource-lru-cache';
+import {clearEnvironmentPayloadCache} from './rgbe-env';
+import {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
   CAPABILITIES_VIEWER,
@@ -911,9 +918,7 @@ const fetchExtraSpecs = async (el: any, extraEls: ExtraModelElement[], signal: A
       if (!el.checkCapability('remote_content', 'extra-model', {url})) {
         throw new Error(`Capability 'remote_content' denied for "${sanitizeDiagnosticUrl(url)}".`);
       }
-      const res = await fetch(url, init);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
+      const buf = await fetchCachedModelBuffer(url, init.credentials ?? 'same-origin', signal);
       signal.throwIfAborted();
       const glb = isJsonGltfBuffer(buf)
         ? await resolveGltfJsonToGLBData(buf, rawSrc, init, (u) => el.checkCapability('remote_content', 'extra-model', {url: u}))
@@ -1462,15 +1467,26 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   /**
-   * `<model-viewer>` glTF cache size. Accepted for compatibility: each
-   * element parses its own model, so there is no shared cache to size.
+   * `<model-viewer>` page-wide LRU model byte cache capacity (default `5`,
+   * `0` disables & clears; also bounded at 128 MiB). Keyed by resolved URL +
+   * credentials with concurrent in-flight coalescing and detached-safe copies.
    */
   static get modelCacheSize(): number {
-    return getSharedRegistry().modelCacheSize ?? 5;
+    return getSharedRegistry().modelCacheSize ?? DEFAULT_MODEL_CACHE_SIZE;
   }
 
   static set modelCacheSize(value: number) {
-    getSharedRegistry().modelCacheSize = value;
+    setSharedModelCacheSize(value);
+  }
+
+  /** Clears the shared page-wide fetched model byte LRU cache. */
+  static clearModelCache(): void {
+    clearSharedModelCache();
+  }
+
+  /** Clears the shared decoded HDR/UltraHDR payload cache and live viewers' GPU PMREM/skybox caches. */
+  static clearEnvironmentCache(): void {
+    clearEnvironmentPayloadCache();
   }
 
   /**
@@ -3999,38 +4015,13 @@ export class ThreeLiveElement extends BaseElement {
           );
         }
         this.updateProgress(0);
-        const response = await fetch(url, fetchInit);
-        if (!response.ok) {
-          throw new Error(`Failed to load "${model}": HTTP ${response.status}`);
-        }
-        const totalHeader = Number(response.headers?.get?.('content-length') || 0);
-        if (
-          totalHeader > 0 &&
-          response.body &&
-          typeof response.body.getReader === 'function'
-        ) {
-          const reader = response.body.getReader();
-          const chunks: Uint8Array[] = [];
-          let loadedBytes = 0;
-          while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              loadedBytes += value.byteLength;
-              this.updateProgress(Math.min(0.95, loadedBytes / totalHeader));
-            }
-          }
-          const merged = new Uint8Array(loadedBytes);
-          let offset = 0;
-          for (const chunk of chunks) {
-            merged.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          resolvedModel = merged.buffer;
-        } else {
-          resolvedModel = await response.arrayBuffer();
-        }
+        resolvedModel = await fetchCachedModelBuffer(
+          url,
+          fetchInit.credentials ?? 'same-origin',
+          current.signal,
+          (f) => this.updateProgress(f),
+          (status) => `Failed to load "${model}": HTTP ${status}`,
+        );
       } else {
         resolvedModel = model;
       }

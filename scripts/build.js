@@ -1702,6 +1702,8 @@ async function buildThreeLive() {
         '  static lottieLoaderLocation: string;',
         '  static minimumRenderScale: number;',
         '  static modelCacheSize: number;',
+        '  static clearModelCache(): void;',
+        '  static clearEnvironmentCache(): void;',
         '  static mapURLs(callback: ((url: string) => string) | null): void;',
         '  static readonly Model: typeof Model;',
         '  static readonly Material: typeof Material;',
@@ -2977,12 +2979,12 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    // Ratcheted after Viewer Slim Tier 2 (+0.7 KB for solar-longitude/solar-tz,
-    // checkShaderErrors=false, and compileAsync pre-warming; still well under
-    // the <model-viewer> 284.3 KB gz ceiling). Raising it needs an explicit
-    // "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
+    // Ratcheted after Viewer Slim Tier 2 (+0.7 KB PR #374 solar/compileAsync;
+    // +2.3 KB PR B model byte LRU + two-layer PMREM/skybox LRU; still 1.7 KB
+    // under the <model-viewer> 284.3 KB gz ceiling). Raising it needs an
+    // explicit "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
     // shows per-module bytes.
-    {name: 'three-live-viewer.min.js', budgetKb: '281', noMangleBudgetKb: '284', noTerserBudgetKb: '291'},
+    {name: 'three-live-viewer.min.js', budgetKb: '283', noMangleBudgetKb: '286', noTerserBudgetKb: '293'},
     // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in

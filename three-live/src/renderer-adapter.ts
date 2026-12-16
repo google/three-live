@@ -209,6 +209,7 @@ export interface WebSceneRenderer {
   setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> | void;
+  clearEnvironmentCache?(): void;
   setSkyboxImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void>;
