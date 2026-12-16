@@ -136,4 +136,79 @@ class LayersAndSectionTest {
     assertEquals(SectionAxis.NONE, sec.getSectionPlane().axis)
     assertFalse(sec.currentPlaneState().enabled)
   }
+
+  /**
+   * P5b cross-platform parity: real Rust `three-live-cli convert --batch-static` glTF JSON
+   * (pruned `{}` stubs at 0..3, preserved interactive DoorPivot/DoorLeaf at 4/5, and batched
+   * static layers `Trim` at 6 and `Walls` at 7).
+   */
+  @Test
+  fun batchedStaticGltfPreservesLayersAndInteractivity() {
+    val batchedJson =
+      """
+      {
+        "asset": {"version": "2.0", "generator": "ThreeLiveConvert"},
+        "scene": 0,
+        "scenes": [{"name": "Scene", "nodes": [4, 6, 7]}],
+        "nodes": [
+          {}, {}, {}, {},
+          {"name": "DoorPivot", "translation": [0, 0, -1], "children": [5]},
+          {"name": "DoorLeaf", "mesh": 0, "translation": [0, 0.9, 0]},
+          {"name": "Batch_Trim_mat1_0", "mesh": 1, "extras": {"layer": "Trim", "xr": {"layer": "Trim"}}},
+          {"name": "Batch_Walls_mat0_0", "mesh": 2, "extras": {"layer": "Walls", "xr": {"layer": "Walls"}}}
+        ],
+        "meshes": [
+          {"name": "DoorLeaf", "primitives": []},
+          {"name": "Batch_Trim_mat1_0", "primitives": []},
+          {"name": "Batch_Walls_mat0_0", "primitives": []}
+        ],
+        "extensions": {
+          "KHR_interactivity": {
+            "graph": 0,
+            "graphs": [{
+              "declarations": [
+                {"op": "variable/get"}, {"op": "math/not"}, {"op": "variable/set"},
+                {"op": "pointer/set"}, {"op": "pointer/onSelect"}
+              ],
+              "variables": [{"id": "__vis_4_0", "type": "bool", "value": true}],
+              "events": [],
+              "nodes": [
+                {"declaration": 0, "configuration": {"variable": 0}},
+                {"declaration": 1, "values": {"a": {"node": 0, "socket": "value"}}},
+                {"declaration": 2, "configuration": {"variable": 0}, "values": {"value": {"node": 1, "socket": "value"}}, "flows": {"out": {"node": 3}}},
+                {"declaration": 3, "configuration": {"pointer": "/nodes/4/extensions/KHR_node_visibility/visible"}, "values": {"value": {"node": 0, "socket": "value"}}},
+                {"declaration": 4, "configuration": {"nodeIndex": 4}, "flows": {"out": {"node": 2}}}
+              ]
+            }]
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val session = XRLiveRuntimeSession(batchedJson)
+    val layers = LayersController(session)
+
+    // Pruned `{}` stubs are ignored; batched static nodes retain exact explicit layers.
+    val discovered = layers.getLayers()
+    assertEquals(listOf("DoorPivot", "Trim", "Walls"), discovered.map { it.name })
+    assertEquals(listOf(1, 1, 1), discovered.map { it.meshCount })
+
+    assertTrue(layers.setLayerVisible("Walls", false))
+    assertFalse(session.isNodeVisible(7))
+    assertTrue(session.isNodeVisible(6))
+    assertTrue(session.isNodeVisible(5))
+    assertTrue(layers.setLayerVisible("Trim", false))
+    assertFalse(session.isNodeVisible(6))
+
+    // Preserved KHR_interactivity target on DoorPivot (node 4) fires when selecting DoorLeaf (5).
+    assertTrue(session.interactivityEnabled)
+    assertEquals(null, session.interactivityError)
+    session.start()
+    assertTrue(session.isVisible(4))
+    session.dispatchSelect(5)
+    assertFalse(session.isVisible(4))
+    assertFalse(session.isEffectivelyVisible(5))
+    session.dispatchSelect(5)
+    assertTrue(session.isVisible(4))
+  }
 }

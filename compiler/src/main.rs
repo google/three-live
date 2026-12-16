@@ -137,6 +137,27 @@ impl From<CliGlbCompression> for three_live_compiler::GlbCompression {
     }
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum CliBatchStaticMode {
+    /// Disable static mesh batching (default).
+    Off,
+    /// Merge compatible static `TRIANGLES` primitives into world-space batches.
+    Merge,
+    /// Merge compatible static primitives while preserving nodes with explicit names or IDs.
+    #[value(name = "preserve-ids")]
+    PreserveIds,
+}
+
+impl From<CliBatchStaticMode> for three_live_compiler::BatchStaticMode {
+    fn from(m: CliBatchStaticMode) -> Self {
+        match m {
+            CliBatchStaticMode::Off => Self::Off,
+            CliBatchStaticMode::Merge => Self::Merge,
+            CliBatchStaticMode::PreserveIds => Self::PreserveIds,
+        }
+    }
+}
+
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum CliTextureFormat {
     /// Lossless adaptive-filtered PNG (opaque auto-stripped to RGB8/Gray8; default).
@@ -416,6 +437,17 @@ enum Commands {
         /// Scene payload mode for HTML export (`glb` or `script`; default: glb)
         #[arg(long, value_enum)]
         embed_source: Option<CliHtmlEmbedSource>,
+
+        /// Opt-in static mesh batching: `--batch-static` (or `=merge`) or `=preserve-ids`
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "merge",
+            value_name = "MODE"
+        )]
+        batch_static: Option<CliBatchStaticMode>,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1265,8 +1297,11 @@ fn run(command: Commands) {
             mood,
             navigation,
             embed_source,
+            batch_static,
         } => {
             let glb_compression: three_live_compiler::GlbCompression = compress.into();
+            let batch_static_mode: three_live_compiler::BatchStaticMode =
+                batch_static.map(Into::into).unwrap_or(three_live_compiler::BatchStaticMode::Off);
             let tex_opts = three_live_compiler::TextureCompressOptions {
                 format: texture_format.into(),
                 quality: texture_quality,
@@ -1491,13 +1526,38 @@ fn run(command: Commands) {
                 }
             };
 
+            let maybe_batch_static_glb = |glb: Vec<u8>| -> (Vec<u8>, usize) {
+                if batch_static_mode == three_live_compiler::BatchStaticMode::Off {
+                    return (glb, 0);
+                }
+                match three_live_compiler::batch_static_glb(&glb, batch_static_mode) {
+                    Ok((batched, stats)) => {
+                        eprintln!(
+                            "Static mesh batching: {} primitives -> {} batches ({} mesh nodes, {} excluded)",
+                            stats.merged_primitives,
+                            stats.output_batches,
+                            stats.input_mesh_nodes,
+                            stats.excluded_nodes
+                        );
+                        (batched, stats.output_batches)
+                    }
+                    Err(err) => {
+                        eprintln!("Static mesh batching error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            };
+
             let pack_compiled_glb = |bytes: Vec<u8>| -> Vec<u8> {
-                let pre_pooled = if glb_compression == three_live_compiler::GlbCompression::None {
+                let pre_pooled = if glb_compression == three_live_compiler::GlbCompression::None
+                    && batch_static_mode == three_live_compiler::BatchStaticMode::Off
+                {
                     three_live_compiler::pool_glb_buffer_views(&bytes).unwrap_or(bytes)
                 } else {
                     bytes
                 };
-                let resolved = maybe_reencode_textures(maybe_resolve_glb(pre_pooled));
+                let (batched, _) = maybe_batch_static_glb(maybe_resolve_glb(pre_pooled));
+                let resolved = maybe_reencode_textures(batched);
                 let packed = if glb_compression == three_live_compiler::GlbCompression::None {
                     Ok(three_live_compiler::pool_glb_buffer_views(&resolved).unwrap_or(resolved))
                 } else {
@@ -1513,11 +1573,12 @@ fn run(command: Commands) {
             };
 
             let (result_bytes, ext, extra_info) = if is_input_glb {
-                let resolved_input = maybe_resolve_glb(input_bytes);
+                let (batched_input, batches_emitted) =
+                    maybe_batch_static_glb(maybe_resolve_glb(input_bytes));
                 match target_format {
                     Format::Usdz => {
                         check_usdz_texture_format();
-                        let tex_encoded = maybe_reencode_textures(resolved_input);
+                        let tex_encoded = maybe_reencode_textures(batched_input);
                         match transcode_glb_to_usdz(&tex_encoded) {
                             Ok(bytes) => (bytes, "usdz", String::new()),
                             Err(err) => {
@@ -1527,7 +1588,7 @@ fn run(command: Commands) {
                         }
                     }
                     Format::Glb => {
-                        let tex_encoded = maybe_reencode_textures(resolved_input);
+                        let tex_encoded = maybe_reencode_textures(batched_input);
                         if glb_compression != three_live_compiler::GlbCompression::None {
                             match three_live_compiler::compress_glb(&tex_encoded, glb_compression) {
                                 Ok(bytes) => (bytes, "glb", String::new()),
@@ -1536,8 +1597,13 @@ fn run(command: Commands) {
                                     std::process::exit(1);
                                 }
                             }
+                        } else if batches_emitted > 0 {
+                            let pooled = three_live_compiler::pool_glb_buffer_views(&tex_encoded)
+                                .unwrap_or(tex_encoded);
+                            (pooled, "glb", String::new())
                         } else {
                             if asset_dir.is_none()
+                                && batch_static_mode == three_live_compiler::BatchStaticMode::Off
                                 && tex_opts.format == three_live_compiler::TextureFormat::Png
                             {
                                 println!("Input is already GLB; nothing to convert.");
@@ -1546,7 +1612,7 @@ fn run(command: Commands) {
                         }
                     }
                     Format::Html => {
-                        let tex_encoded = maybe_reencode_textures(resolved_input);
+                        let tex_encoded = maybe_reencode_textures(batched_input);
                         let final_glb = if glb_compression
                             != three_live_compiler::GlbCompression::None
                         {
@@ -1557,6 +1623,9 @@ fn run(command: Commands) {
                                     std::process::exit(1);
                                 }
                             }
+                        } else if batches_emitted > 0 {
+                            three_live_compiler::pool_glb_buffer_views(&tex_encoded)
+                                .unwrap_or(tex_encoded)
                         } else {
                             tex_encoded
                         };
@@ -1592,6 +1661,7 @@ fn run(command: Commands) {
                     Format::Usdz => {
                         check_usdz_texture_format();
                         if asset_dir.is_some()
+                            || batch_static_mode != three_live_compiler::BatchStaticMode::Off
                             || tex_opts.format == three_live_compiler::TextureFormat::Jpeg
                         {
                             match three_live_compiler::transcode_three_to_glb_with_options(
@@ -1599,7 +1669,9 @@ fn run(command: Commands) {
                                 !no_bake_animations,
                             ) {
                                 Ok(glb) => {
-                                    let resolved = maybe_reencode_textures(maybe_resolve_glb(glb));
+                                    let (batched, _) =
+                                        maybe_batch_static_glb(maybe_resolve_glb(glb));
+                                    let resolved = maybe_reencode_textures(batched);
                                     match transcode_glb_to_usdz(&resolved) {
                                         Ok(bytes) => (bytes, "usdz", String::new()),
                                         Err(err) => {

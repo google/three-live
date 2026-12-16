@@ -37,7 +37,7 @@ pub enum GlbCompression {
     Meshopt,
 }
 
-fn parse_glb_chunks(glb: &[u8]) -> Result<(Value, Vec<u8>), String> {
+pub(crate) fn parse_glb_chunks(glb: &[u8]) -> Result<(Value, Vec<u8>), String> {
     if glb.len() < 20 {
         return Err("GLB buffer too short (< 20 bytes)".to_string());
     }
@@ -85,7 +85,7 @@ fn parse_glb_chunks(glb: &[u8]) -> Result<(Value, Vec<u8>), String> {
     Ok((gltf, bin))
 }
 
-fn assemble_glb(gltf: &Value, bin: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn assemble_glb(gltf: &Value, bin: &[u8]) -> Result<Vec<u8>, String> {
     let mut json_bytes =
         serde_json::to_vec(gltf).map_err(|e| format!("Failed to serialize GLB JSON: {}", e))?;
     while !json_bytes.len().is_multiple_of(4) {
@@ -137,7 +137,7 @@ fn comp_byte_size(comp_type: u64) -> Option<usize> {
     }
 }
 
-fn read_accessor_f32(
+pub(crate) fn read_accessor_f32(
     acc: &Value,
     bvs: &[Value],
     bin: &[u8],
@@ -224,7 +224,6 @@ fn read_accessor_f32(
                         x
                     }
                 }
-                5125 => u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as f32,
                 5126 => f32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]),
                 _ => return None,
             };
@@ -234,8 +233,11 @@ fn read_accessor_f32(
     Some(out)
 }
 
-fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>> {
-    if acc.get("sparse").is_some() || acc.get("type").and_then(Value::as_str) != Some("SCALAR") {
+pub(crate) fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>> {
+    if acc.get("sparse").is_some()
+        || acc.get("type").and_then(Value::as_str) != Some("SCALAR")
+        || acc.get("normalized").and_then(Value::as_bool) == Some(true)
+    {
         return None;
     }
     let comp_type = acc.get("componentType")?.as_u64()?;
@@ -249,6 +251,7 @@ fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>>
     let bv_idx = usize::try_from(acc.get("bufferView")?.as_u64()?).ok()?;
     let bv = bvs.get(bv_idx)?;
     if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0
+        || bv.get("byteStride").is_some()
         || bv.get("extensions").and_then(Value::as_object).is_some_and(|m| !m.is_empty())
     {
         return None;
@@ -270,9 +273,27 @@ fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>>
     for i in 0..count {
         let o = start + i * csize;
         let v = match comp_type {
-            5121 => bin[o] as u32,
-            5123 => u16::from_le_bytes([bin[o], bin[o + 1]]) as u32,
-            5125 => u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]),
+            5121 => {
+                let raw = bin[o];
+                if raw == u8::MAX {
+                    return None;
+                }
+                raw as u32
+            }
+            5123 => {
+                let raw = u16::from_le_bytes([bin[o], bin[o + 1]]);
+                if raw == u16::MAX {
+                    return None;
+                }
+                raw as u32
+            }
+            5125 => {
+                let raw = u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]);
+                if raw == u32::MAX {
+                    return None;
+                }
+                raw
+            }
             _ => unreachable!(),
         };
         out.push(v);
@@ -280,7 +301,7 @@ fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>>
     Some(out)
 }
 
-fn push_aligned(buf: &mut Vec<u8>, data: &[u8]) -> usize {
+pub(crate) fn push_aligned(buf: &mut Vec<u8>, data: &[u8]) -> usize {
     while !buf.len().is_multiple_of(4) {
         buf.push(0);
     }
@@ -301,7 +322,7 @@ fn ensure_extension(gltf: &mut Value, list_key: &str, ext_name: &str) {
     }
 }
 
-fn remove_extension(gltf: &mut Value, list_key: &str, ext_name: &str) {
+pub(crate) fn remove_extension(gltf: &mut Value, list_key: &str, ext_name: &str) {
     let Some(obj) = gltf.as_object_mut() else {
         return;
     };
@@ -316,7 +337,7 @@ fn remove_extension(gltf: &mut Value, list_key: &str, ext_name: &str) {
     }
 }
 
-fn has_meshopt_buffer_views(gltf: &Value) -> bool {
+pub(crate) fn has_meshopt_buffer_views(gltf: &Value) -> bool {
     gltf.get("bufferViews").and_then(Value::as_array).is_some_and(|bvs| {
         bvs.iter().any(|bv| {
             bv.get("extensions").is_some_and(|e| {
@@ -681,9 +702,10 @@ fn collect_pointer_nodes(val: &Value, out: &mut HashSet<usize>, has_template: &m
     }
 }
 
-/// Recursively collects all `"bufferView": <u64>` references anywhere in `val` (excluding
-/// top-level `"accessors"` and `"bufferViews"` which are handled explicitly).
-fn collect_extra_buffer_views(val: &Value, out: &mut HashSet<usize>) {
+/// Recursively collects all `"bufferView": <u64>` and `"bufferViews": [<u64>, ...]` references
+/// anywhere in `val` (excluding top-level `"accessors"` and `"bufferViews"` which are handled
+/// explicitly).
+pub(crate) fn collect_extra_buffer_views(val: &Value, out: &mut HashSet<usize>) {
     match val {
         Value::Array(arr) => {
             for v in arr {
@@ -693,8 +715,18 @@ fn collect_extra_buffer_views(val: &Value, out: &mut HashSet<usize>) {
         Value::Object(map) => {
             for (k, v) in map {
                 if k == "bufferView" {
-                    if let Some(idx) = v.as_u64() {
-                        out.insert(idx as usize);
+                    if let Some(idx) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                        out.insert(idx);
+                    }
+                } else if k == "bufferViews" {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(idx) = item.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                                out.insert(idx);
+                            } else {
+                                collect_extra_buffer_views(item, out);
+                            }
+                        }
                     }
                 } else {
                     collect_extra_buffer_views(v, out);
@@ -705,8 +737,9 @@ fn collect_extra_buffer_views(val: &Value, out: &mut HashSet<usize>) {
     }
 }
 
-/// Recursively remaps all `"bufferView": <u64>` references in `val` according to `remap`.
-fn remap_extra_buffer_views(val: &mut Value, remap: &HashMap<usize, usize>) {
+/// Recursively remaps all `"bufferView": <u64>` and `"bufferViews": [<u64>, ...]` references in
+/// `val` according to `remap`.
+pub(crate) fn remap_extra_buffer_views(val: &mut Value, remap: &HashMap<usize, usize>) {
     match val {
         Value::Array(arr) => {
             for v in arr.iter_mut() {
@@ -716,9 +749,23 @@ fn remap_extra_buffer_views(val: &mut Value, remap: &HashMap<usize, usize>) {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 if k == "bufferView" {
-                    if let Some(old_bvi) = v.as_u64().map(|x| x as usize) {
+                    if let Some(old_bvi) = v.as_u64().and_then(|x| usize::try_from(x).ok()) {
                         if let Some(&ni) = remap.get(&old_bvi) {
                             *v = json!(ni);
+                        }
+                    }
+                } else if k == "bufferViews" {
+                    if let Some(arr) = v.as_array_mut() {
+                        for item in arr.iter_mut() {
+                            if let Some(old_bvi) =
+                                item.as_u64().and_then(|x| usize::try_from(x).ok())
+                            {
+                                if let Some(&ni) = remap.get(&old_bvi) {
+                                    *item = json!(ni);
+                                }
+                            } else {
+                                remap_extra_buffer_views(item, remap);
+                            }
                         }
                     }
                 } else {
@@ -732,7 +779,7 @@ fn remap_extra_buffer_views(val: &mut Value, remap: &HashMap<usize, usize>) {
 
 /// Recursively collects `"accessor": <u64>` and `"accessors": [<u64>, ...]` referenced inside
 /// any `"extensions"` object so custom extensions' accessors are never mutated or re-strided.
-fn collect_extension_accessors(val: &Value, in_ext: bool, out: &mut HashSet<usize>) {
+pub(crate) fn collect_extension_accessors(val: &Value, in_ext: bool, out: &mut HashSet<usize>) {
     match val {
         Value::Array(arr) => {
             for v in arr {

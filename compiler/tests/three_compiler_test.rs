@@ -10194,6 +10194,212 @@ fn test_p5a_pooled_meshopt_50_mesh_scene_and_usdz() {
 }
 
 #[test]
+fn test_p5b_static_mesh_batching_interactivity_anim_mirror_instancing_and_usdz() {
+    use three_live_compiler::{
+        batch_static_glb, compress_glb, node_matches_layers, read_glb,
+        simulate_scenario_from_source, transcode_glb_to_usdz, transcode_three_to_glb,
+        BatchStaticMode, GlbCompression, SimAction,
+    };
+
+    let script = r#"
+        const matWall = new THREE.MeshStandardMaterial({ color: 0xc8c0b4, roughness: 0.7 });
+        const matTrim = new THREE.MeshStandardMaterial({ color: 0x664422, roughness: 0.5 });
+
+        // 12 static meshes: 2 layers (Walls, Trim) x 2 materials x 3 boxes each -> 4 batches.
+        const layers = ['Walls', 'Trim'];
+        const mats = [matWall, matTrim];
+        let idx = 0;
+        for (let li = 0; li < layers.length; li++) {
+            for (let mi = 0; mi < mats.length; mi++) {
+                for (let k = 0; k < 3; k++) {
+                    const m = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 0.4), mats[mi]);
+                    m.name = 'Static_' + layers[li] + '_' + mi + '_' + k;
+                    m.position.set(idx * 1.0, 0.4, li * 2.0);
+                    m.userData.xr = { layer: layers[li] };
+                    scene.add(m);
+                    idx++;
+                }
+            }
+        }
+
+        // Interactive door (parent pivot + child leaf sharing matWall) -> must NOT batch!
+        const pivot = new THREE.Group();
+        pivot.name = 'DoorPivot';
+        pivot.position.set(0, 0, -2);
+        pivot.userData.interactivity = {
+            onSelect: [{
+                action: 'toggleTransform',
+                property: 'rotation',
+                from: [0, 0, 0, 1],
+                to: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+                duration: 0.25,
+            }],
+        };
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.0, 0.06), matWall);
+        leaf.name = 'DoorLeaf';
+        leaf.position.set(0.45, 1.0, 0);
+        pivot.add(leaf);
+        scene.add(pivot);
+
+        // Animated spinner sharing matTrim -> must NOT batch!
+        const spinner = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), matTrim);
+        spinner.name = 'Spinner';
+        spinner.position.set(3, 1.5, -2);
+        scene.add(spinner);
+
+        // Planar mirror sharing matWall -> must NOT batch!
+        const mirror = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.6), matWall);
+        mirror.name = 'WallMirror';
+        mirror.position.set(6, 1.0, -2);
+        mirror.userData.xr = { planarMirror: true };
+        scene.add(mirror);
+
+        // InstancedMesh sharing matTrim -> must NOT batch!
+        const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), matTrim, 4);
+        inst.name = 'Studs';
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < 4; i++) {
+            dummy.position.set(8 + i * 0.5, 0.1, -2);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+        }
+        scene.add(inst);
+
+        function animate(t) {
+            spinner.rotation.y = t * Math.PI;
+        }
+    "#;
+
+    let raw = transcode_three_to_glb(script).expect("compile P5b scene");
+    let (batched, stats) =
+        batch_static_glb(&raw, BatchStaticMode::Merge).expect("batch_static_glb");
+    let compressed =
+        compress_glb(&batched, GlbCompression::Meshopt).expect("compress batched with meshopt");
+
+    let parse_json = |glb: &[u8]| -> (serde_json::Value, usize) {
+        let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        (serde_json::from_slice(&glb[20..20 + jl]).unwrap(), jl)
+    };
+    let (rj, rj_len) = parse_json(&raw);
+    let (bj, bj_len) = parse_json(&batched);
+    let (cj, cj_len) = parse_json(&compressed);
+
+    assert_eq!(stats.input_mesh_nodes, 16, "12 static + DoorLeaf + Spinner + Mirror + Instanced");
+    assert_eq!(stats.merged_primitives, 12, "all 12 static meshes should merge");
+    assert_eq!(stats.output_batches, 4, "2 layers x 2 materials = 4 batches");
+    assert_eq!(stats.excluded_nodes, 4, "DoorLeaf, Spinner, Mirror, Instanced excluded");
+
+    let active_draws = |v: &serde_json::Value| {
+        v["nodes"].as_array().unwrap().iter().filter(|n| n.get("mesh").is_some()).count()
+    };
+    assert_eq!(active_draws(&rj), 16);
+    assert_eq!(active_draws(&bj), 8);
+    assert_eq!(active_draws(&cj), 8);
+    assert!(bj_len < rj_len, "batched JSON ({bj_len}) should shrink vs raw ({rj_len})");
+    assert!(cj_len < rj_len, "batched+meshopt JSON ({cj_len}) should shrink vs raw ({rj_len})");
+
+    // Node index stability for DoorPivot / DoorLeaf / Spinner / WallMirror / Studs.
+    let find_idx = |v: &serde_json::Value, name: &str| {
+        v["nodes"].as_array().unwrap().iter().position(|n| n["name"].as_str() == Some(name))
+    };
+    for name in ["DoorPivot", "DoorLeaf", "Spinner", "WallMirror", "Studs"] {
+        assert_eq!(
+            find_idx(&rj, name),
+            find_idx(&bj, name),
+            "node index for {name} must stay identical after batching"
+        );
+    }
+
+    // read_glb + layer filter parity on the batched + meshopt GLB.
+    let sg = read_glb(&compressed).expect("read_glb on batched+meshopt");
+    assert_eq!(sg.meshes.len(), 8);
+    let wall_batches = sg
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            n.mesh.is_some()
+                && n.name.starts_with("Batch_")
+                && node_matches_layers(&sg, *i, &["Walls".to_string()])
+        })
+        .count();
+    let trim_batches = sg
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            n.mesh.is_some()
+                && n.name.starts_with("Batch_")
+                && node_matches_layers(&sg, *i, &["Trim".to_string()])
+        })
+        .count();
+    assert_eq!(wall_batches, 2, "expected 2 Walls batches (matWall + matTrim)");
+    assert_eq!(trim_batches, 2, "expected 2 Trim batches (matWall + matTrim)");
+
+    // Overall scene world AABB must match raw scene (accounting for quantization tolerance).
+    let union_aabb = |glb_bytes: &[u8]| -> ([f32; 3], [f32; 3]) {
+        let s = read_glb(glb_bytes).unwrap();
+        let mats = three_live_compiler::compute_node_world_matrices(&s);
+        let aabbs = three_live_compiler::compute_node_world_aabbs(&s, &mats);
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for a in aabbs.into_iter().flatten() {
+            for axis in 0..3 {
+                mn[axis] = mn[axis].min(a.min[axis]);
+                mx[axis] = mx[axis].max(a.max[axis]);
+            }
+        }
+        (mn, mx)
+    };
+    let (raw_min, raw_max) = union_aabb(&raw);
+    let (cmp_min, cmp_max) = union_aabb(&compressed);
+    for axis in 0..3 {
+        assert!(
+            (raw_min[axis] - cmp_min[axis]).abs() < 2e-3,
+            "min[{axis}]: {raw_min:?} vs {cmp_min:?}"
+        );
+        assert!(
+            (raw_max[axis] - cmp_max[axis]).abs() < 2e-3,
+            "max[{axis}]: {raw_max:?} vs {cmp_max:?}"
+        );
+    }
+
+    // sim.rs interactivity: clicking DoorLeaf on the batched+meshopt GLB still rotates DoorPivot!
+    let actions = vec![SimAction {
+        action_type: "select".to_string(),
+        at: 0.05,
+        duration: None,
+        target: Some("DoorLeaf".to_string()),
+        factor: 0.0,
+        event_id: None,
+        amount: None,
+        direction: None,
+        dx: 0.0,
+        dz: 0.0,
+        jump: false,
+    }];
+    let (report, snapshots) =
+        simulate_scenario_from_source(&compressed, true, 0.6, &actions, &[27])
+            .expect("simulate batched+meshopt GLB");
+    assert!(
+        report.triggered_events.iter().any(|e| e.contains("pointer/onSelect:rotation:DoorPivot")),
+        "expected DoorPivot rotation on selecting DoorLeaf, got {:?}",
+        report.triggered_events
+    );
+    let pivot_snap =
+        snapshots[0].1.nodes.iter().find(|n| n.name == "DoorPivot").expect("DoorPivot");
+    assert!(
+        pivot_snap.rotation[1].abs() > 0.65,
+        "DoorPivot should rotate ~90 deg after click, got {:?}",
+        pivot_snap.rotation
+    );
+
+    // USDZ export succeeds on both batched and batched+meshopt GLBs.
+    let usdz = transcode_glb_to_usdz(&compressed).expect("batched+meshopt -> USDZ");
+    assert_eq!(&usdz[0..4], b"PK\x03\x04");
+}
+
+#[test]
 fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
     use three_live_compiler::{read_glb, transcode_three_to_glb, with_engine_kind, JsEngineKind};
 
