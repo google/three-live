@@ -2296,7 +2296,10 @@ pub fn apply_daylight_to_scene(
         let lt = light.node_index.and_then(&resolve_trait_for_node);
         let role = light
             .role
-            .clone()
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .or_else(|| light.node_index.and_then(&resolve_role_for_node))
             .or_else(|| lt.map(|t| t.role.clone()));
         let synth_lt = if lt.is_none() {
@@ -2316,14 +2319,17 @@ pub fn apply_daylight_to_scene(
             .is_some_and(|r| lookup_role_override(&preset.role_overrides, r).is_some())
             || lookup_mood_light_override(&merged_moods, &req_mood_key).is_some()
             || lookup_mood_light_override(&merged_moods, &preset_name_key).is_some();
-        if light.light_type == "directional"
-            && eff_lt.is_none_or(|t| t.role == "sun")
-            && !has_explicit_override
-        {
+        let norm_role = role.as_deref().map(normalize_role_key);
+        let is_sun_or_untagged = norm_role.as_deref().is_none_or(|r| {
+            r.is_empty() || r == "sun" || normalize_lighting_role(r) == Some("sun")
+        }) && eff_lt.is_none_or(|t| t.role == "sun");
+        if light.light_type == "directional" && is_sun_or_untagged && !has_explicit_override {
             light.intensity = 0.0;
             continue;
         }
-        let is_sun = role.as_deref() == Some("sun");
+        let is_sun = norm_role.as_deref() == Some("sun")
+            || norm_role.as_deref().and_then(normalize_lighting_role) == Some("sun");
+        let is_lamp = !is_sun && (light.light_type != "directional" || eff_lt.is_some());
         let factor = evaluate_lamp_factor(state.elevation_deg, effective_mode, eff_lt);
         let baseline =
             LightBaseline { intensity: light.intensity, color: light.color, decay: light.decay };
@@ -2333,8 +2339,8 @@ pub fn apply_daylight_to_scene(
             if merged_moods.is_empty() { None } else { Some(&merged_moods) },
             active_mood_name,
             Some(&preset),
-            if is_sun { factor } else { factor * state.lamp_intensity_scale },
-            if is_sun { None } else { state.light_decay },
+            if is_lamp { factor * state.lamp_intensity_scale } else { factor },
+            if is_lamp { state.light_decay } else { None },
         );
         light.intensity = resolved.intensity;
         light.color = resolved.color;
@@ -2369,10 +2375,40 @@ pub fn apply_daylight_to_scene(
     // Always push the hemisphere light (with intensity 0.0 when bounce_off) so
     // the software renderer uses the explicit daylight hemisphere branch instead
     // of falling back to its default bright studio ambient + camera headlight.
+    let ibl_neut = out.sky.as_ref().and_then(|s| s.ibl_neutrality).unwrap_or(0.0) as f64;
+    let ibl_gnd_lift = out.sky.as_ref().and_then(|s| s.ibl_ground_lift).unwrap_or(0.0) as f64;
+    let hemi_sky = if ibl_neut > 0.0 {
+        let nr = neutralize_sky_rgb(
+            state.sky_zenith_color[0] as f64,
+            state.sky_zenith_color[1] as f64,
+            state.sky_zenith_color[2] as f64,
+            ibl_neut,
+            0.0,
+            false,
+            0.0,
+        );
+        [nr[0] as f32, nr[1] as f32, nr[2] as f32]
+    } else {
+        state.sky_zenith_color
+    };
+    let hemi_ground = if ibl_neut > 0.0 || ibl_gnd_lift > 0.0 {
+        let nr = neutralize_sky_rgb(
+            state.ground_color[0] as f64,
+            state.ground_color[1] as f64,
+            state.ground_color[2] as f64,
+            ibl_neut,
+            ibl_gnd_lift,
+            true,
+            1.0,
+        );
+        [nr[0] as f32, nr[1] as f32, nr[2] as f32]
+    } else {
+        state.ground_color
+    };
     out.lights.push(Light3D {
         light_type: "hemisphere".to_string(),
-        color: state.sky_zenith_color,
-        ground_color: Some(state.ground_color),
+        color: hemi_sky,
+        ground_color: Some(hemi_ground),
         intensity: state.hemisphere_intensity,
         position: [0.0, 10.0, 0.0],
         ..Default::default()

@@ -1192,6 +1192,48 @@ function lookupMoodLightOverride(
 }
 
 /**
+ * Returns `true` when the active mood supplies an explicit override for this
+ * light via either `preset.roleOverrides[role]` or `perLightMoods[mood]`.
+ */
+export function hasExplicitLightMoodOverride(
+  role: string | null | undefined,
+  perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined,
+  moodName: string | null | undefined,
+  preset: MoodPreset | null | undefined,
+): boolean {
+  if (preset?.roleOverrides && role && lookupRoleOverride(preset.roleOverrides, role)) {
+    return true;
+  }
+  if (perLightMoods) {
+    const reqKey = moodName ? normalizeMoodKey(moodName) : '';
+    const presetKey = preset?.name ? normalizeMoodKey(preset.name) : '';
+    if (reqKey && lookupMoodLightOverride(perLightMoods, reqKey)) return true;
+    if (presetKey && presetKey !== reqKey && lookupMoodLightOverride(perLightMoods, presetKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when an authored directional light acts as a fallback sun that
+ * should be muted while physical `daylightSun` is active (untagged or
+ * `role: 'sun'` with no explicit mood override). Matches Rust, iOS, and Android.
+ */
+export function shouldMuteAuthoredDirectionalLight(
+  isDirectional: boolean,
+  role: string | null | undefined,
+  perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined,
+  moodName: string | null | undefined,
+  preset: MoodPreset | null | undefined,
+): boolean {
+  if (!isDirectional) return false;
+  const norm = role ? normalizeRoleKey(role) : '';
+  if (norm && norm !== 'sun' && normalizeRawLightingRole(norm) !== 'sun') return false;
+  return !hasExplicitLightMoodOverride(role, perLightMoods, moodName, preset);
+}
+
+/**
  * Resolves a single punctual light's effective `{intensity, color, decay}` from its
  * immutable baseline snapshot with strict deterministic precedence (highest wins):
  * 1. `baseline` (`intensity`, exact RGB `color`, `decay`)

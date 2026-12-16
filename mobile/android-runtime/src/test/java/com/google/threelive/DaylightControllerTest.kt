@@ -912,5 +912,80 @@ class DaylightControllerTest {
       )
     assertEquals(edgeLo.elevationDeg, clampedLo.elevationDeg, 1e-6)
     assertEquals(edgeLo.azimuthDeg, clampedLo.azimuthDeg, 1e-6)
+
+    // 10. F3b: authored directional fallback sun muting & sky-fill neutralization parity
+    val muteCtrl = DaylightController()
+    val perLightOv =
+      DaylightController.parseLightMoodOverrides(mapOf("per-ov" to mapOf("intensity" to 2.25)))
+    assertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType = "directional",
+        role = null,
+        perLightMoods = null,
+      )
+    )
+    muteCtrl.setSceneMoods(
+      DaylightController.parseMoodCatalog(
+        mapOf(
+          "sun-ov" to
+            mapOf("timeOfDay" to 15.0, "roleOverrides" to mapOf("sun" to mapOf("intensity" to 1.5))),
+          "per-ov" to mapOf("timeOfDay" to 15.0),
+        )
+      )
+    )
+    muteCtrl.setTimeOfDay("12")
+    assertTrue(muteCtrl.shouldMuteAuthoredDirectional("directional", null, null))
+    assertTrue(muteCtrl.shouldMuteAuthoredDirectional("directional", "sun", null))
+    assertTrue(muteCtrl.shouldMuteAuthoredDirectional("directional", null, perLightOv))
+    assertFalse(muteCtrl.shouldMuteAuthoredDirectional("directional", "interior-lamp", null))
+    assertFalse(muteCtrl.shouldMuteAuthoredDirectional("directional", "rim-light", null))
+    assertFalse(muteCtrl.shouldMuteAuthoredDirectional("point", "sun", null))
+    muteCtrl.setMood("sun-ov")
+    assertFalse(muteCtrl.shouldMuteAuthoredDirectional("directional", "sun", null))
+    assertTrue(muteCtrl.shouldMuteAuthoredDirectional("directional", null, null))
+    muteCtrl.setMood("per-ov")
+    assertFalse(muteCtrl.shouldMuteAuthoredDirectional("directional", null, perLightOv))
+    val sunResolved =
+      muteCtrl.resolveLight(
+        LightBaseline(intensity = 2.0f, color = floatArrayOf(1f, 1f, 1f), decay = 2.0f),
+        role = "sun",
+        perLightMoods = null,
+        isLamp = false,
+      )
+    assertEquals(2.0f, sunResolved.intensity, 1e-5f)
+    // P1-2: unknown mood must NOT leave stale activeMoodRaw that unmutes fallback directional or leaks into resolveLight.
+    val unknownOv =
+      DaylightController.parseLightMoodOverrides(mapOf("unknown-mood" to mapOf("intensity" to 3.5)))
+    muteCtrl.setMood("unknown-mood")
+    muteCtrl.setTimeOfDay("12")
+    assertTrue(muteCtrl.shouldMuteAuthoredDirectional("directional", null, unknownOv))
+    val unknownResolved =
+      muteCtrl.resolveLight(
+        LightBaseline(intensity = 1.0f, color = floatArrayOf(1f, 1f, 1f), decay = null),
+        role = null,
+        perLightMoods = unknownOv,
+        isLamp = false,
+      )
+    assertEquals(1.0f, unknownResolved.intensity, 1e-5f)
+    // P2-3: whitespace-only role falls back to trait.role (not treated as untagged sun).
+    assertFalse(
+      muteCtrl.shouldMuteAuthoredDirectional(
+        lightType = "directional",
+        role = "  ",
+        perLightMoods = null,
+        trait = XRLightingTrait(role = "interior-lamp"),
+      )
+    )
+    muteCtrl.setSkyOptions(SkyOptions(mode = SkyMode.ATMOSPHERIC, iblNeutrality = 1.0f))
+    val noonSky = DaylightController.evaluateDaylightState(12.0).skyZenithColor
+    val neutSky =
+      DaylightController.neutralizeSkyRgb(
+        noonSky[0].toDouble(),
+        noonSky[1].toDouble(),
+        noonSky[2].toDouble(),
+        muteCtrl.effectiveSkyOptions()?.iblNeutrality?.toDouble() ?: 0.0,
+      )
+    assertEquals(neutSky[0], neutSky[1], 1e-6)
+    assertEquals(neutSky[1], neutSky[2], 1e-6)
   }
 }

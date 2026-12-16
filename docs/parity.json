@@ -857,12 +857,12 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p3_sky_fog_solar_test.ts",
-          "notes": "Desaturates a dedicated linear-RGB sky copy via neutralizeSkyRgb (plus optional iblGroundLift) for PMREM IBL baking while keeping the visible sky dome vivid."
+          "notes": "Desaturates a dedicated linear-RGB sky copy via neutralizeSkyRgb (plus optional iblGroundLift) for PMREM IBL baking and daylightHemi sky/ground fill while keeping the visible sky dome vivid."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
-          "notes": "Parses iblNeutrality/iblGroundLift in XRSkyOptions and provides matching linear Rec. 709 DaylightController.neutralizeSkyRGB; RealityKit does not dynamically rebake runtime PMREM IBL probes from the sky dome."
+          "notes": "Parses iblNeutrality/iblGroundLift in XRSkyOptions, applies DaylightController.neutralizeSkyRGB to RealityKit's daylight hemiFill sky-fill light tint, and keeps the visible sky dome vivid (no dynamic runtime PMREM IBL probe rebake)."
         },
         "android": {
           "status": "supported",
@@ -900,7 +900,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p3_sky_fog_solar_test.ts",
-          "notes": "Geographic longitude in degrees (-180..180, East positive; reflected via solarLongitude) driving Spencer/NOAA equation-of-time & solar meridian offset and re-solving active symbolic solar events dynamically (see three-live/tests/solar_attrs_and_compile_async_test.ts)."
+          "notes": "Geographic longitude in degrees (-180..180, East positive; reflected via solarLongitude) driving Spencer/NOAA equation-of-time & solar meridian offset and re-solving active symbolic solar events dynamically (see three-live/tests/solar_attrs_and_compile_async_test.ts and three-live/tests/f3_continuous_solar_test.ts)."
         },
         "ios": {
           "status": "supported",
@@ -922,7 +922,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p3_sky_fog_solar_test.ts",
-          "notes": "Timezone UTC offset in hours (-14..14, e.g. -7 for PDT, -8 for PST; defaults to longitude/15 local mean solar time; reflected via solarTz) driving local civil clock solar position and symbolic event re-resolution (see three-live/tests/solar_attrs_and_compile_async_test.ts)."
+          "notes": "Timezone UTC offset in hours (-14..14, e.g. -7 for PDT, -8 for PST, +5.5 for IST; defaults to longitude/15 local mean solar time; reflected via solarTz) driving local civil clock solar position and symbolic event re-resolution (see three-live/tests/solar_attrs_and_compile_async_test.ts and three-live/tests/f3_continuous_solar_test.ts)."
         },
         "ios": {
           "status": "supported",

@@ -1895,6 +1895,8 @@ export class WalkthroughController {
   private customBookmarks = false;
   private activeBookmarkIndex = -1;
   private bookmarksEl: HTMLElement | null = null;
+  private bookmarksMount: HTMLElement | null = null;
+  private bookmarksInsetRaf: number | null = null;
   private bookmarkTransition: {
     fromPos: [number, number, number];
     toPos: [number, number, number];
@@ -3721,9 +3723,65 @@ export class WalkthroughController {
       });
       this.bookmarksEl.appendChild(btn);
     }
+    this.syncBookmarksBottomInset(mount);
+  }
+
+  private syncBookmarksBottomInset(mount: HTMLElement): void {
+    const el = this.bookmarksEl;
+    if (!el || this.disposed) return;
+    const measure = (node: HTMLElement) =>
+      node.offsetHeight ||
+      (typeof node.getBoundingClientRect === 'function'
+        ? node.getBoundingClientRect()?.height
+        : 0) ||
+      0;
+    if (this.bookmarksMount && this.bookmarksMount !== mount) {
+      this.bookmarksMount.style?.removeProperty?.('--tl-bottom-inset');
+    }
+    const rawH = measure(el);
+    mount.style?.setProperty?.(
+      '--tl-bottom-inset',
+      `${Math.max(44, Math.ceil(rawH || 44)) + 8}px`,
+    );
+    this.bookmarksMount = mount;
+    if (rawH > 0) {
+      if (
+        this.bookmarksInsetRaf !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(this.bookmarksInsetRaf);
+      }
+      this.bookmarksInsetRaf = null;
+    } else if (
+      this.bookmarksInsetRaf === null &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      this.bookmarksInsetRaf = requestAnimationFrame(() => {
+        this.bookmarksInsetRaf = null;
+        if (this.disposed || !this.bookmarksEl) return;
+        const h = measure(this.bookmarksEl) || 44;
+        mount.style?.setProperty?.(
+          '--tl-bottom-inset',
+          `${Math.max(44, Math.ceil(h)) + 8}px`,
+        );
+      });
+    }
   }
 
   private removeBookmarksUi(): void {
+    if (
+      this.bookmarksInsetRaf !== null &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      cancelAnimationFrame(this.bookmarksInsetRaf);
+    }
+    this.bookmarksInsetRaf = null;
+    const mount =
+      this.bookmarksMount ??
+      (this.bookmarksEl?.parentElement as HTMLElement | null) ??
+      null;
+    mount?.style?.removeProperty?.('--tl-bottom-inset');
+    this.bookmarksMount = null;
     this.bookmarksEl?.remove?.();
     this.bookmarksEl = null;
   }

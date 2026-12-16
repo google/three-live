@@ -705,12 +705,15 @@ public final class DaylightController {
     }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if trimmed.isEmpty || trimmed == "off" || trimmed == "none" || trimmed == "false" {
+      activeMoodRaw = nil
       activeMood = nil
       activeTimeOfDayEvent = nil
       timeOfDay = nil
       return
     }
     guard let preset = Self.parseMoodPreset(raw, catalog: sceneMoods) else {
+      // Retain activeMoodRaw for deferred replay when setSceneMoods() runs after setMood();
+      // resolvedActiveMoodName() gates on activeMood != nil so unresolved names never take effect.
       activeMood = nil
       activeTimeOfDayEvent = nil
       timeOfDay = nil
@@ -858,6 +861,22 @@ public final class DaylightController {
       baseline, hasOverride: mood.hasBloomOverride, override: mood.bloom)
   }
 
+  private func resolvedActiveMoodName() -> String? {
+    guard let mood = activeMood else { return nil }
+    if let r = activeMoodRaw {
+      let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !t.isEmpty && !t.hasPrefix("{") { return t }
+    }
+    return mood.name
+  }
+
+  private static func effectiveRole(_ role: String?, trait: XRLiveLighting?) -> String? {
+    if let r = role?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+      return r
+    }
+    return trait?.role
+  }
+
   /// Resolves a punctual light's effective `{intensity, color, decay}` from its immutable
   /// `baseline` snapshot for the currently active mood & daylight state.
   public func resolveLight(
@@ -872,28 +891,39 @@ public final class DaylightController {
         intensity: baseline.intensity, color: baseline.color, decay: baseline.decay)
     }
     let mode = activeMood?.daylightLamps ?? daylightLamps
-    let effRole = role ?? trait?.role
+    let effRole = Self.effectiveRole(role, trait: trait)
     let effTrait = trait ?? effRole.flatMap { XRLiveTraitParser.parseLightingFromXR(["role": $0]) }
     let factor = Self.evaluateLampFactor(
       elevationDeg: state.elevationDeg, mode: mode, trait: effTrait)
     let isSun = effRole.map(Self.normalizeRoleKey) == "sun"
     let globalFactor = (isLamp && !isSun) ? factor * state.lampIntensityScale : factor
     let globalDecay = isSun ? nil : state.lightDecay
-    let rawMoodName: String? = {
-      if let r = activeMoodRaw {
-        let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty && !t.hasPrefix("{") { return t }
-      }
-      return activeMood?.name
-    }()
     return Self.resolveLight(
       baseline: baseline,
       role: effRole,
       perLightMoods: perLightMoods,
-      moodName: rawMoodName,
+      moodName: resolvedActiveMoodName(),
       preset: activeMood,
       globalLampFactor: globalFactor,
       globalDecay: globalDecay)
+  }
+
+  /// Returns `true` when an authored directional light acts as a fallback sun that should be muted
+  /// while physical daylight is active (untagged or `role: "sun"` with no explicit mood override).
+  public func shouldMuteAuthoredDirectional(
+    lightType: String,
+    role: String?,
+    perLightMoods: [String: XRMoodLightOverride]?,
+    trait: XRLiveLighting? = nil
+  ) -> Bool {
+    guard isActive else { return false }
+    let effRole = Self.effectiveRole(role, trait: trait)
+    return Self.shouldMuteAuthoredDirectional(
+      lightType: lightType,
+      role: effRole,
+      perLightMoods: perLightMoods,
+      moodName: resolvedActiveMoodName(),
+      preset: activeMood)
   }
 
   /// Computes the lamp intensity multiplier (`0..10`) for a punctual light node.
@@ -1578,6 +1608,52 @@ public final class DaylightController {
       if normalizeMoodKey(k) == moodKey { return map[k] }
     }
     return nil
+  }
+
+  /// Returns `true` when the active mood supplies an explicit override for this light via
+  /// `preset.roleOverrides[role]` or `perLightMoods[mood]`.
+  public static func hasExplicitLightMoodOverride(
+    role: String?,
+    perLightMoods: [String: XRMoodLightOverride]?,
+    moodName: String?,
+    preset: MoodPreset?
+  ) -> Bool {
+    if let p = preset, !p.roleOverrides.isEmpty, let r = role,
+      lookupRoleOverride(p.roleOverrides, role: r) != nil
+    {
+      return true
+    }
+    if let plm = perLightMoods, !plm.isEmpty {
+      let reqKey = moodName.map(normalizeMoodKey) ?? ""
+      let presetKey = (preset?.name).map(normalizeMoodKey) ?? ""
+      if !reqKey.isEmpty && lookupMoodLightOverride(plm, moodKey: reqKey) != nil {
+        return true
+      }
+      if !presetKey.isEmpty && presetKey != reqKey
+        && lookupMoodLightOverride(plm, moodKey: presetKey) != nil
+      {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Returns `true` when an authored directional light acts as a fallback sun that should be muted
+  /// while physical daylight is active (matches Web `shouldMuteAuthoredDirectionalLight`, Rust, and Android).
+  public static func shouldMuteAuthoredDirectional(
+    lightType: String,
+    role: String?,
+    perLightMoods: [String: XRMoodLightOverride]?,
+    moodName: String?,
+    preset: MoodPreset?
+  ) -> Bool {
+    guard lightType == "directional" else { return false }
+    let norm = role.map(normalizeRoleKey) ?? ""
+    if !norm.isEmpty && norm != "sun" && normalizeLightingRoleAlias(norm) != "sun" {
+      return false
+    }
+    return !hasExplicitLightMoodOverride(
+      role: role, perLightMoods: perLightMoods, moodName: moodName, preset: preset)
   }
 
   /// Resolves a punctual light's effective `{intensity, color, decay}` from its immutable baseline
