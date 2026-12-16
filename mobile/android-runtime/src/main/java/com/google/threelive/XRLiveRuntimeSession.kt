@@ -4367,6 +4367,13 @@ class XRLiveRuntimeSession(gltfJson: String) {
         // Apply the pointer tracks of the clip the session autoplays (never another clip's).
         ptrPlayer.defaultAnimIndex = session.defaultAutoplayAnimationIndex ?: -1
         session.pointerAnimPlayer = ptrPlayer
+        for (w in ptrPlayer.warnings) {
+          try {
+            android.util.Log.w("XRLiveRuntimeSession", w)
+          } catch (_: Throwable) {
+            // Host JVM unit tests use stubbed android.util.Log.
+          }
+        }
         val pd = ptrPlayer.clipFor()?.duration ?: 0.0
         if (pd > session.animationDuration) {
           session.setAnimationDuration(pd)

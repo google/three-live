@@ -703,6 +703,9 @@ public final class XRLiveRuntimeSession {
       // Apply the pointer tracks of the clip the session autoplays (never another clip's).
       player.defaultAnimIndex = self.defaultAutoplayAnimationIndex ?? -1
       self.pointerAnimPlayer = player
+      for warning in player.warnings {
+        print("W/XRLiveRuntimeSession: \(warning)")
+      }
       let pd = player.clip()?.duration ?? 0
       if pd > self.animationDuration {
         self.setAnimationDuration(pd)

@@ -4180,7 +4180,7 @@
     {
       "id": "runtime:compiler-skinned-mesh",
       "category": "runtime",
-      "name": "SkinnedMesh & Skeleton glTF 2.0 skinning (skins[], JOINTS_0/1, WEIGHTS_0/1), OpenUSD UsdSkel export, and Rust/mobile skin playback",
+      "name": "SkinnedMesh & Skeleton glTF 2.0 skinning (skins[], JOINTS_0/WEIGHTS_0 export matching Three.js 4-influence skinning; JOINTS_1/WEIGHTS_1 read on playback), OpenUSD UsdSkel export, and Rust/mobile skin playback",
       "platforms": {
         "web": {
           "status": "supported",
@@ -4218,7 +4218,7 @@
     {
       "id": "compiler:orbit-controls-lowering",
       "category": "runtime",
-      "name": "Lossless OrbitControls lowering to scenes[0].extras.threeLive.cameraOptions, oriented glTF camera node, and USDZ root customData with TL115/TL111 diagnostics",
+      "name": "OrbitControls lowering to scenes[0].extras.threeLive.cameraOptions (exact target, orbit/distance limits with update() clamping, autoRotate, enabled/enablePan/enableZoom/enableRotate), oriented glTF camera node, and USDZ root customData with TL115/TL114 (damping, speeds, bindings)/TL111 (orthographic zoom limits) diagnostics",
       "platforms": {
         "web": {
           "status": "supported",
@@ -4237,7 +4237,7 @@
     {
       "id": "compiler:bloom-pass-lowering",
       "category": "runtime",
-      "name": "Lossless EffectComposer + RenderPass + UnrealBloomPass lowering to scenes[0].extras.xr.bloom across Web, Filament, and RealityKit",
+      "name": "Lossless EffectComposer + RenderPass + UnrealBloomPass lowering to scenes[0].extras.xr.bloom across Web, Filament, and RealityKit (TL111 on out-of-range bloom parameters or multiple enabled bloom passes)",
       "platforms": {
         "web": {
           "status": "supported",
@@ -4332,7 +4332,7 @@
     {
       "id": "compiler:animate-to-ontick",
       "category": "runtime",
-      "name": "Restricted JS AST lowering of continuous procedural animate(t)/animate(dt) loops to KHR_interactivity event/onTick (with cross-platform math/quatFromAxisAngle, math/quatMul, KHR_materials_emissive_strength pointers, dual-mode supersededByInteractivity portability, and USDZ .timeSamples)",
+      "name": "Restricted JS AST lowering of continuous procedural animate(t)/animate(dt) loops to KHR_interactivity event/onTick (with cross-platform math/quatFromAxisAngle, math/quatMul, KHR_materials_emissive_strength pointers, dual-mode supersededByInteractivity portability, and USDZ .timeSamples; probe-verified name bindings, live pointer/get reads, and bake fallback for unsafe div/sqrt/pow or graphs above the shared eval-cost/depth limits)",
       "platforms": {
         "web": {
           "status": "supported",

@@ -42,7 +42,6 @@ export const DEFAULT_TRACE_BUDGET_MS = 500;
 
 const EPS = 1e-4;
 const LERP_CLOSE_EPS = 1.5e-2;
-const DEFAULT_DURATION = 0.35;
 
 export interface CallbackTraceDiagnostic {
   readonly code: 'TL116';
@@ -125,6 +124,8 @@ interface DiffProp {
   index: number;
   pointer: string;
   values: unknown[];
+  /** baseColorFactor only: a traced state had `material.transparent === true`. */
+  blend?: boolean;
 }
 
 function fin(v: unknown, fb: number): number {
@@ -180,6 +181,7 @@ function snapshotInterState(
 function restoreInterState(
   inter: Record<string, unknown>,
   saved: ReadonlyArray<[string, unknown]>,
+  dropNewPrimitives = false,
 ): void {
   for (let i = 0; i < saved.length; i++) {
     const [k, v] = saved[i]!;
@@ -187,6 +189,40 @@ function restoreInterState(
       inter[k] = Array.isArray(v) ? v.slice() : v;
     } catch {}
   }
+  if (!dropNewPrimitives) return;
+  const keep = new Set(saved.map(([k]) => k));
+  for (const k of Object.keys(inter)) {
+    const v = inter[k];
+    if (!keep.has(k) && (v === null || typeof v !== 'object') && typeof v !== 'function') {
+      try {
+        delete inter[k];
+      } catch {}
+    }
+  }
+}
+
+type UserDataSnap = Array<[Record<string, unknown>, Array<[string, unknown]>]>;
+
+/**
+ * Snapshots primitive `userData` state of the traced node and the scene so
+ * handlers that keep counters there don't leak tracing side effects into the
+ * live scene (INTERACT-4). Closure-captured state cannot be observed or
+ * restored; the period confirmation pass guards against it instead.
+ */
+// tslint:disable-next-line:no-any
+function snapshotUserData(...objs: any[]): UserDataSnap {
+  const out: UserDataSnap = [];
+  for (const o of objs) {
+    const ud = o?.userData;
+    if (ud && typeof ud === 'object' && !out.some(([u]) => u === ud)) {
+      out.push([ud, snapshotInterState(ud)]);
+    }
+  }
+  return out;
+}
+
+function restoreUserData(snap: UserDataSnap): void {
+  for (const [ud, saved] of snap) restoreInterState(ud, saved, true);
 }
 
 // tslint:disable-next-line:no-any
@@ -544,11 +580,16 @@ function collectDiffProps(states: readonly SceneSnap[]): DiffProp[] {
   for (let m = 0; m < s0.mats.length; m++) {
     const m0 = s0.mats[m];
     if (!m0) continue;
+    // Three.js ignores opacity unless `transparent` is set: when no traced state
+    // is transparent, hold the rest alpha so no fade / BLEND is synthesized
+    // (INTERACT-6 / PARITY-6).
+    const anyTransparent = states.some((st) => st.mats[m]?.transparent === true);
+    const effOpacity = (ms: MatSnap): number => (anyTransparent ? ms.opacity : m0.opacity);
     const bcfChanged = states.some((st) => {
       const ms = st.mats[m]!;
       return (
         vec3Delta(m0.color, ms.color) > EPS ||
-        Math.abs(m0.opacity - ms.opacity) > EPS
+        Math.abs(m0.opacity - effOpacity(ms)) > EPS
       );
     });
     if (bcfChanged) {
@@ -556,13 +597,14 @@ function collectDiffProps(states: readonly SceneSnap[]): DiffProp[] {
         kind: 'baseColorFactor',
         index: m,
         pointer: `/materials/${m}/pbrMetallicRoughness/baseColorFactor`,
+        blend: anyTransparent,
         values: states.map((st) => {
           const ms = st.mats[m]!;
           return roundArr([
             clamp01(ms.color[0]),
             clamp01(ms.color[1]),
             clamp01(ms.color[2]),
-            clamp01(ms.opacity),
+            clamp01(effOpacity(ms)),
           ]);
         }),
       });
@@ -708,7 +750,7 @@ function markAlphaBlendIfNeeded(
   gltfMaterials: any[],
 ): void {
   for (const d of diffs) {
-    if (d.kind !== 'baseColorFactor') continue;
+    if (d.kind !== 'baseColorFactor' || d.blend !== true) continue;
     const mat = gltfMaterials[d.index];
     if (!mat) continue;
     for (const v of d.values) {
@@ -884,88 +926,107 @@ export const traceInteractivityCallbacks = Object.freeze(
           const mixerCallsPerClick: TrackedMixerCall[][] = [];
           let rejectReason: string | null = null;
           let period = 0;
-          let derivedDuration = DEFAULT_DURATION;
+          let derivedDuration = 0;
           let usedLerpSettle = false;
 
+          const savedUserData = snapshotUserData(nodeObj, scene);
+
+          /**
+           * Invokes the handler once (plus `inter.update()` lerp settling) and
+           * returns the resulting snapshot, or `null` with `rejectReason` set.
+           */
+          const invokeOnce = (
+            prevState: SceneSnap,
+          ): {snap: SceneSnap; calls: TrackedMixerCall[]} | null => {
+            if (getRealNowMs() - startMs > budgetMs) {
+              rejectReason = `callback tracing budget (${budgetMs}ms) exceeded`;
+              budgetExceeded = true;
+              return null;
+            }
+            resetCallbackRandomUsed();
+            takeCallbackMixerCalls();
+            try {
+              fn.call(inter, nodeObj);
+            } catch (err) {
+              rejectReason = `handler threw ${String((err as Error)?.message ?? err)}`;
+              return null;
+            }
+            if (wasCallbackRandomUsed()) {
+              rejectReason = 'handler called Math.random() (non-deterministic)';
+              return null;
+            }
+            const topoErr = checkTopologyIntact(scene, topo0);
+            if (topoErr) {
+              rejectReason = topoErr;
+              return null;
+            }
+            const mCalls = takeCallbackMixerCalls();
+
+            let sCur = takeSnapshot(nodeObjects, materialObjects);
+            if (updateFn && snapMaxDelta(prevState, sCur) <= EPS) {
+              let settlePrev = sCur;
+              let firstStepDelta = 0;
+              let lastStepDelta = 0;
+              let settledAt = 0;
+              for (let st = 1; st <= MAX_SETTLE_STEPS; st++) {
+                try {
+                  updateFn.call(inter, 0.1, st * 0.1);
+                } catch (err) {
+                  rejectReason = `inter.update() threw ${String((err as Error)?.message ?? err)}`;
+                  return null;
+                }
+                if (wasCallbackRandomUsed()) {
+                  rejectReason = 'inter.update() called Math.random()';
+                  return null;
+                }
+                const tErr = checkTopologyIntact(scene, topo0);
+                if (tErr) {
+                  rejectReason = tErr;
+                  return null;
+                }
+                const nextSnap = takeSnapshot(nodeObjects, materialObjects);
+                const stepDelta = snapMaxDelta(settlePrev, nextSnap);
+                if (st === 1) firstStepDelta = stepDelta;
+                lastStepDelta = stepDelta;
+                settlePrev = nextSnap;
+                if (st >= 2 && stepDelta < EPS) {
+                  settledAt = st;
+                  break;
+                }
+              }
+              if (firstStepDelta > EPS) {
+                const converged =
+                  settledAt > 0 ||
+                  (lastStepDelta < 1e-2 && lastStepDelta < firstStepDelta * 0.15);
+                if (!converged) {
+                  rejectReason =
+                    'inter.update() did not converge within 20 settle steps (continuous animation)';
+                  return null;
+                }
+                sCur = settlePrev;
+                usedLerpSettle = true;
+                const stepsUsed = settledAt > 0 ? settledAt : MAX_SETTLE_STEPS;
+                derivedDuration = Math.max(
+                  0.15,
+                  Math.min(1.5, Number((stepsUsed * 0.1).toFixed(2))),
+                );
+              }
+            }
+            return {snap: sCur, calls: mCalls};
+          };
+          const mixerSig = (calls: readonly TrackedMixerCall[] | undefined): string =>
+            (calls ?? []).map((c) => `${c.op}:${c.clipName}`).join('|');
+
+          let lastSnap = s0;
           try {
             for (let step = 1; step <= MAX_TRACE_CYCLES; step++) {
-              if (getRealNowMs() - startMs > budgetMs) {
-                rejectReason = `callback tracing budget (${budgetMs}ms) exceeded`;
-                budgetExceeded = true;
-                break;
-              }
-              resetCallbackRandomUsed();
-              takeCallbackMixerCalls();
-              try {
-                fn.call(inter, nodeObj);
-              } catch (err) {
-                rejectReason = `handler threw ${String((err as Error)?.message ?? err)}`;
-                break;
-              }
-              if (wasCallbackRandomUsed()) {
-                rejectReason = 'handler called Math.random() (non-deterministic)';
-                break;
-              }
-              const topoErr = checkTopologyIntact(scene, topo0);
-              if (topoErr) {
-                rejectReason = topoErr;
-                break;
-              }
-              const mCalls = takeCallbackMixerCalls();
-              mixerCallsPerClick.push(mCalls);
-
-              let sCur = takeSnapshot(nodeObjects, materialObjects);
               const prevState = states[states.length - 1]!;
-              if (updateFn && snapMaxDelta(prevState, sCur) <= EPS) {
-                let settlePrev = sCur;
-                let firstStepDelta = 0;
-                let lastStepDelta = 0;
-                let settledAt = 0;
-                for (let st = 1; st <= MAX_SETTLE_STEPS; st++) {
-                  try {
-                    updateFn.call(inter, 0.1, st * 0.1);
-                  } catch (err) {
-                    rejectReason = `inter.update() threw ${String((err as Error)?.message ?? err)}`;
-                    break;
-                  }
-                  if (wasCallbackRandomUsed()) {
-                    rejectReason = 'inter.update() called Math.random()';
-                    break;
-                  }
-                  const tErr = checkTopologyIntact(scene, topo0);
-                  if (tErr) {
-                    rejectReason = tErr;
-                    break;
-                  }
-                  const nextSnap = takeSnapshot(nodeObjects, materialObjects);
-                  const stepDelta = snapMaxDelta(settlePrev, nextSnap);
-                  if (st === 1) firstStepDelta = stepDelta;
-                  lastStepDelta = stepDelta;
-                  settlePrev = nextSnap;
-                  if (st >= 2 && stepDelta < EPS) {
-                    settledAt = st;
-                    break;
-                  }
-                }
-                if (rejectReason) break;
-                if (firstStepDelta > EPS) {
-                  const converged =
-                    settledAt > 0 ||
-                    (lastStepDelta < 1e-2 && lastStepDelta < firstStepDelta * 0.15);
-                  if (!converged) {
-                    rejectReason =
-                      'inter.update() did not converge within 20 settle steps (continuous animation)';
-                    break;
-                  }
-                  sCur = settlePrev;
-                  usedLerpSettle = true;
-                  const stepsUsed = settledAt > 0 ? settledAt : MAX_SETTLE_STEPS;
-                  derivedDuration = Math.max(
-                    0.15,
-                    Math.min(1.5, Number((stepsUsed * 0.1).toFixed(2))),
-                  );
-                }
-              }
+              const res = invokeOnce(prevState);
+              if (!res) break;
+              const mCalls = res.calls;
+              const sCur = res.snap;
+              lastSnap = sCur;
+              mixerCallsPerClick.push(mCalls);
 
               const closeEps = usedLerpSettle ? LERP_CLOSE_EPS : EPS;
               const deltaToZero = snapMaxDelta(s0, sCur);
@@ -1002,6 +1063,33 @@ export const traceInteractivityCallbacks = Object.freeze(
               }
             }
 
+            // INTERACT-4: confirm the detected period with a second full cycle
+            // (two extra calls for idempotent handlers). Hidden closure/userData
+            // state can make the first return to s0 coincidental (e.g. 0,1,0,2).
+            // Running exactly 2*period calls also leaves periodic hidden closure
+            // state back at phase 0 after a successful trace.
+            if (!rejectReason && period > 0) {
+              const reps = period === 1 ? 2 : period;
+              let prevSnap = lastSnap;
+              for (let k = 1; k <= reps; k++) {
+                const res = invokeOnce(prevSnap);
+                if (!res) break;
+                const expected = period === 1 ? states[1]! : states[k % period]!;
+                const expectedCalls =
+                  period === 1 ? mixerCallsPerClick[1] : mixerCallsPerClick[k - 1];
+                const closeEps = usedLerpSettle ? LERP_CLOSE_EPS : EPS;
+                if (
+                  snapMaxDelta(expected, res.snap) > closeEps ||
+                  mixerSig(res.calls) !== mixerSig(expectedCalls)
+                ) {
+                  rejectReason =
+                    'handler state sequence is not periodic (hidden closure or userData state)';
+                  break;
+                }
+                prevSnap = res.snap;
+              }
+            }
+
             if (!rejectReason) {
               const cycleStates =
                 period === 1 ? [s0, states[1]!] : states.slice(0, period);
@@ -1019,11 +1107,13 @@ export const traceInteractivityCallbacks = Object.freeze(
               } else {
                 markAlphaBlendIfNeeded(diffs, gltfMaterials);
                 const synthesized: Array<Record<string, unknown>> = [];
-                const dur = usedLerpSettle ? derivedDuration : DEFAULT_DURATION;
+                // INTERACT-5: handlers that mutate instantly must stay instant;
+                // only `inter.update()` lerp-settling justifies a tween.
+                const dur = usedLerpSettle ? derivedDuration : 0;
 
                 if (period === 1) {
                   for (const d of diffs) {
-                    if (d.kind === 'visible') {
+                    if (d.kind === 'visible' || dur <= 0) {
                       synthesized.push({
                         action: 'setProperty',
                         pointer: d.pointer,
@@ -1115,6 +1205,7 @@ export const traceInteractivityCallbacks = Object.freeze(
             restoreTopology(topo0);
             restoreSnapshot(s0, nodeObjects, materialObjects);
             restoreInterState(inter as Record<string, unknown>, savedInter);
+            restoreUserData(savedUserData);
           }
 
           if (rejectReason) {
@@ -1150,6 +1241,7 @@ export const traceInteractivityCallbacks = Object.freeze(
           const topo0 = captureTopology(scene, nodeObjects);
           const s0 = takeSnapshot(nodeObjects, materialObjects);
           const savedInter = snapshotInterState(inter as Record<string, unknown>);
+          const savedHoverUserData = snapshotUserData(nodeObj, scene);
           let rejectReason: string | null = null;
           let hoverInDiffs: DiffProp[] = [];
           let hoverOutDiffs: DiffProp[] = [];
@@ -1250,17 +1342,10 @@ export const traceInteractivityCallbacks = Object.freeze(
                 markAlphaBlendIfNeeded(hoverInDiffs, gltfMaterials);
                 markAlphaBlendIfNeeded(hoverOutDiffs, gltfMaterials);
                 const targetInter = ensureNodeInteractivity(gltfNodes[nodeIdx]);
+                // INTERACT-5: hover handlers mutate instantly in Three.js; emit
+                // instant `pointer/set` actions rather than synthetic tweens.
                 const toActions = (diffs: DiffProp[]) =>
-                  diffs.map((d) =>
-                    d.kind === 'visible'
-                      ? {action: 'setProperty', pointer: d.pointer, value: d.values[1]}
-                      : {
-                          action: 'interpolate',
-                          pointer: d.pointer,
-                          to: d.values[1],
-                          duration: 0.2,
-                        },
-                  );
+                  diffs.map((d) => ({action: 'setProperty', pointer: d.pointer, value: d.values[1]}));
                 const inActs = [...toActions(hoverInDiffs), ...inMixRes.actions];
                 const outActs = [...toActions(hoverOutDiffs), ...outMixRes.actions];
                 if (hasFnHoverIn && inActs.length > 0) {
@@ -1275,6 +1360,7 @@ export const traceInteractivityCallbacks = Object.freeze(
             restoreTopology(topo0);
             restoreSnapshot(s0, nodeObjects, materialObjects);
             restoreInterState(inter as Record<string, unknown>, savedInter);
+            restoreUserData(savedHoverUserData);
           }
 
           if (rejectReason) {

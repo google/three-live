@@ -367,6 +367,26 @@ fn repack_glb_images(gltf: &mut Value, bin: &[u8]) -> Option<Vec<u8>> {
     let mut payloads: Vec<(String, Vec<u8>)> = Vec::new();
     let mut assigned: Vec<(usize, usize)> = Vec::new();
     let mut uri_cache: HashMap<String, usize> = HashMap::new();
+    // Never mutate a bufferView that is also referenced by accessors, extensions, or non-PNG images.
+    let mut non_png_bvs: HashSet<usize> = HashSet::new();
+    if let Some(root_map) = gltf.as_object() {
+        for (k, v) in root_map {
+            if k != "images" && k != "bufferViews" {
+                collect_extra_buffer_views(v, &mut non_png_bvs);
+            }
+        }
+    }
+    for img in images.iter() {
+        if let Some(ext) = img.get("extensions") {
+            collect_extra_buffer_views(ext, &mut non_png_bvs);
+        }
+        if img.get("mimeType").and_then(Value::as_str) != Some("image/png") {
+            if let Some(bvi) = img.get("bufferView").and_then(Value::as_u64) {
+                non_png_bvs.insert(bvi as usize);
+            }
+        }
+    }
+    let mut seen_png_bvs: HashSet<usize> = HashSet::new();
     for (ii, img) in images.iter().enumerate() {
         if let Some(uri) = img.get("uri").and_then(Value::as_str) {
             let Some(rest) = uri.strip_prefix("data:") else { continue };
@@ -389,7 +409,9 @@ fn repack_glb_images(gltf: &mut Value, bin: &[u8]) -> Option<Vec<u8>> {
                 continue;
             };
             if mime == "image/png" {
-                if let Some(packed) = crate::kernels::recompress_stored_png(&bytes) {
+                if let Some(packed) =
+                    crate::kernels::optimize_png_level(&bytes, crate::kernels::TEXTURE_PNG_LEVEL)
+                {
                     bytes = packed;
                 }
             }
@@ -401,12 +423,15 @@ fn repack_glb_images(gltf: &mut Value, bin: &[u8]) -> Option<Vec<u8>> {
             else {
                 continue;
             };
-            if replaced.contains_key(&bvi) {
+            if non_png_bvs.contains(&bvi) || !seen_png_bvs.insert(bvi) {
                 continue;
             }
             let Some(v) = views.get(bvi) else { continue };
             let (off, len) = (off_of(v), len_of(v)?);
-            if let Some(packed) = crate::kernels::recompress_stored_png(&bin[off..off + len]) {
+            if let Some(packed) = crate::kernels::optimize_png_level(
+                &bin[off..off + len],
+                crate::kernels::TEXTURE_PNG_LEVEL,
+            ) {
                 replaced.insert(bvi, packed);
             }
         }
@@ -725,18 +750,40 @@ pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String>
     let (mut gltf, bin) = parse_glb_chunks(src_glb)?;
     let old_bvs = gltf.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
     let old_accs = gltf.get("accessors").and_then(Value::as_array).cloned().unwrap_or_default();
-    if old_accs.is_empty() || old_bvs.is_empty() {
+    fn png_data_uri_b64(uri: &str) -> Option<&str> {
+        let rest = uri.strip_prefix("data:")?;
+        let (mime, b64) = rest.split_once(";base64,")?;
+        mime.eq_ignore_ascii_case("image/png").then_some(b64)
+    }
+    let has_png_images = gltf.get("images").and_then(Value::as_array).is_some_and(|imgs| {
+        imgs.iter().any(|im| {
+            im.get("mimeType").and_then(Value::as_str) == Some("image/png")
+                || im
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| png_data_uri_b64(u).is_some())
+        })
+    });
+    if (old_accs.is_empty() || old_bvs.is_empty()) && !has_png_images {
         return Ok(src_glb.to_vec());
     }
 
-    // 1. Recompress any stored uncompressed PNG data URIs in `images[*].uri`.
+    // 1. Optimize PNG data URIs in `images[*].uri` at level 9 (RGB8/Gray8 + adaptive filter).
     if let Some(images) = gltf.get_mut("images").and_then(Value::as_array_mut) {
+        let max_bytes = crate::constants::active_limits().max_heap_bytes;
         for img in images.iter_mut() {
             if let Some(uri) = img.get("uri").and_then(Value::as_str) {
-                if uri.starts_with("data:image/png;base64,") {
-                    let packed = crate::kernels::compress_png_data_uri(uri);
-                    if packed.len() < uri.len() {
-                        img["uri"] = Value::String(packed.to_string());
+                if let Some(b64) = png_data_uri_b64(uri) {
+                    if let Some(packed) = crate::kernels::decode_base64_str(b64, max_bytes)
+                        .and_then(|raw| crate::kernels::optimize_png_level(&raw, 9))
+                    {
+                        let new_uri = format!(
+                            "data:image/png;base64,{}",
+                            crate::kernels::encode_base64(&packed)
+                        );
+                        if new_uri.len() < uri.len() {
+                            img["uri"] = Value::String(new_uri);
+                        }
                     }
                 }
             }
@@ -1418,21 +1465,39 @@ pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String>
             }
         }
     }
-    let mut image_png_bvs: HashSet<usize> = HashSet::new();
+    // Collect all non-PNG bufferViews (accessors, sparse, extensions, non-PNG images) first
+    // so a shared bufferView is never rewritten in place.
+    if let Some(root_map) = gltf.as_object() {
+        for (k, v) in root_map {
+            if k != "accessors" && k != "bufferViews" && k != "images" {
+                collect_extra_buffer_views(v, &mut kept_old_bvs);
+            }
+        }
+    }
     if let Some(images) = gltf.get("images").and_then(Value::as_array) {
-        for img in images {
-            if let Some(bvi) = img.get("bufferView").and_then(Value::as_u64) {
-                kept_old_bvs.insert(bvi as usize);
-                if img.get("mimeType").and_then(Value::as_str) == Some("image/png") {
-                    image_png_bvs.insert(bvi as usize);
+        for img in images.iter() {
+            if let Some(ext) = img.get("extensions") {
+                collect_extra_buffer_views(ext, &mut kept_old_bvs);
+            }
+            if img.get("mimeType").and_then(Value::as_str) != Some("image/png") {
+                if let Some(bvi) = img.get("bufferView").and_then(Value::as_u64) {
+                    kept_old_bvs.insert(bvi as usize);
                 }
             }
         }
     }
-    if let Some(root_map) = gltf.as_object() {
-        for (k, v) in root_map {
-            if k != "accessors" && k != "bufferViews" {
-                collect_extra_buffer_views(v, &mut kept_old_bvs);
+    let non_png_bvs = kept_old_bvs.clone();
+    let mut image_png_bvs: HashSet<usize> = HashSet::new();
+    if let Some(images) = gltf.get("images").and_then(Value::as_array) {
+        for img in images.iter() {
+            if img.get("mimeType").and_then(Value::as_str) == Some("image/png") {
+                if let Some(bvi) = img.get("bufferView").and_then(Value::as_u64) {
+                    let bvi = bvi as usize;
+                    kept_old_bvs.insert(bvi);
+                    if !non_png_bvs.contains(&bvi) {
+                        image_png_bvs.insert(bvi);
+                    }
+                }
             }
         }
     }
@@ -1460,7 +1525,7 @@ pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String>
         }
         let slice = &bin[off..off + len];
         let recompressed = if image_png_bvs.contains(&old_bvi) {
-            crate::kernels::recompress_stored_png(slice)
+            crate::kernels::optimize_png_level(slice, 9)
         } else {
             None
         };
@@ -1612,8 +1677,16 @@ pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String>
             }
             obj.insert("buffers".to_string(), Value::Array(buffers));
         }
-        obj.insert("bufferViews".to_string(), Value::Array(new_bvs));
-        obj.insert("accessors".to_string(), Value::Array(new_accs));
+        if new_bvs.is_empty() {
+            obj.remove("bufferViews");
+        } else {
+            obj.insert("bufferViews".to_string(), Value::Array(new_bvs));
+        }
+        if new_accs.is_empty() {
+            obj.remove("accessors");
+        } else {
+            obj.insert("accessors".to_string(), Value::Array(new_accs));
+        }
     }
     if used_quantization {
         ensure_extension(&mut gltf, "extensionsUsed", "KHR_mesh_quantization");
@@ -1724,5 +1797,135 @@ mod tests {
         let glb = assemble_glb(&overlap, &bin).unwrap();
         assert_eq!(recompress_glb_png_uris(glb.clone()), glb);
         assert_eq!(recompress_glb_png_uris(vec![1, 2, 3]), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn recompress_and_compress_strip_opaque_png_to_rgb8_and_gray8() {
+        let mut rgb = Vec::with_capacity(32 * 32 * 4);
+        let mut gray = Vec::with_capacity(32 * 32 * 4);
+        for i in 0..(32 * 32) {
+            let v = ((i * 29 + 11) & 255) as u8;
+            rgb.extend_from_slice(&[v, v.wrapping_mul(3), v.wrapping_add(77), 255]);
+            gray.extend_from_slice(&[v, v, v, 255]);
+        }
+        let mut alpha = rgb.clone();
+        alpha[3] = 64;
+        let p_rgb = crate::render::encode_png_rgba(32, 32, &rgb).unwrap();
+        let p_gray = crate::render::encode_png_rgba(32, 32, &gray).unwrap();
+        let p_alpha = crate::render::encode_png_rgba(32, 32, &alpha).unwrap();
+        // Also verify an already-DEFLATE-compressed opaque RGBA8 PNG gets stripped to RGB8.
+        let mut raw_rgba = Vec::with_capacity(32 * (1 + 32 * 4));
+        for y in 0..32 {
+            raw_rgba.push(0);
+            raw_rgba.extend_from_slice(&rgb[y * 128..(y + 1) * 128]);
+        }
+        let z_rgba = miniz_oxide::deflate::compress_to_vec_zlib(&raw_rgba, 6);
+        let mut p_comp_rgba = Vec::from(&p_rgb[..33]); // signature + IHDR (ct=6)
+        let mut idat = Vec::with_capacity(4 + z_rgba.len());
+        idat.extend_from_slice(b"IDAT");
+        idat.extend_from_slice(&z_rgba);
+        p_comp_rgba.extend_from_slice(&(z_rgba.len() as u32).to_be_bytes());
+        p_comp_rgba.extend_from_slice(&idat);
+        let mut crc = 0xffff_ffffu32;
+        for &b in &idat {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { 0xedb8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        p_comp_rgba.extend_from_slice(&(!crc).to_be_bytes());
+        p_comp_rgba.extend_from_slice(&p_rgb[p_rgb.len() - 12..]); // IEND
+        let mut bin = Vec::new();
+        let o0 = push_aligned(&mut bin, &p_rgb);
+        let o1 = push_aligned(&mut bin, &p_gray);
+        let o2 = push_aligned(&mut bin, &p_alpha);
+        let o3 = push_aligned(&mut bin, &p_comp_rgba);
+        let gltf = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": o0, "byteLength": p_rgb.len()},
+                {"buffer": 0, "byteOffset": o1, "byteLength": p_gray.len()},
+                {"buffer": 0, "byteOffset": o2, "byteLength": p_alpha.len()},
+                {"buffer": 0, "byteOffset": o3, "byteLength": p_comp_rgba.len()}
+            ],
+            "images": [
+                {"bufferView": 0, "mimeType": "image/png"},
+                {"bufferView": 1, "mimeType": "image/png"},
+                {"bufferView": 2, "mimeType": "image/png"},
+                {"bufferView": 3, "mimeType": "image/png"}
+            ]
+        });
+        let glb = assemble_glb(&gltf, &bin).unwrap();
+        for out in [
+            recompress_glb_png_uris(glb.clone()),
+            compress_glb(&glb, GlbCompression::Quantize).unwrap(),
+            compress_glb(&glb, GlbCompression::Meshopt).unwrap(),
+        ] {
+            let jl = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
+            let j: Value = serde_json::from_slice(&out[20..20 + jl]).unwrap();
+            let obin = &out[28 + jl..];
+            let declared = j["buffers"][0]["byteLength"].as_u64().unwrap() as usize;
+            assert!(
+                declared <= obin.len() && obin.len() - declared < 4 && obin.len().is_multiple_of(4),
+                "buffers[0].byteLength={declared} incompatible with padded BIN len {}",
+                obin.len()
+            );
+            let slice_of = |i: usize| {
+                let bv = &j["bufferViews"][j["images"][i]["bufferView"].as_u64().unwrap() as usize];
+                let o = bv["byteOffset"].as_u64().unwrap() as usize;
+                let l = bv["byteLength"].as_u64().unwrap() as usize;
+                assert_eq!(o % 4, 0, "bufferView byteOffset must be 4-byte aligned");
+                &obin[o..o + l]
+            };
+            assert_eq!(slice_of(0)[25], 2, "opaque RGB -> colorType 2");
+            assert_eq!(slice_of(1)[25], 0, "opaque gray -> colorType 0");
+            assert_eq!(slice_of(2)[25], 6, "transparent -> colorType 6");
+            assert_eq!(slice_of(3)[25], 2, "compressed opaque RGBA -> colorType 2");
+            assert!(slice_of(3).len() < p_comp_rgba.len());
+            assert_eq!(crate::kernels::decode_png_rgba(slice_of(0)).unwrap().2, rgb);
+            assert_eq!(crate::kernels::decode_png_rgba(slice_of(1)).unwrap().2, gray);
+            assert_eq!(crate::kernels::decode_png_rgba(slice_of(2)).unwrap().2, alpha);
+            assert_eq!(crate::kernels::decode_png_rgba(slice_of(3)).unwrap().2, rgb);
+            assert!(j.get("accessors").is_none(), "no empty accessors array");
+        }
+
+        // Shared bufferView referenced by an extension must never be rewritten in place.
+        let shared_gltf = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": p_rgb.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": p_rgb.len()}],
+            "images": [{"bufferView": 0, "mimeType": "image/png"}],
+            "extensions": {"EXT_custom_blob": {"bufferView": 0}}
+        });
+        let shared_glb = assemble_glb(&shared_gltf, &p_rgb).unwrap();
+        for out in [
+            recompress_glb_png_uris(shared_glb.clone()),
+            compress_glb(&shared_glb, GlbCompression::Quantize).unwrap(),
+        ] {
+            let jl = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
+            let j: Value = serde_json::from_slice(&out[20..20 + jl]).unwrap();
+            let obin = &out[28 + jl..];
+            assert_eq!(view_bytes(&j, obin, 0), p_rgb.as_slice(), "shared BV must stay untouched");
+        }
+
+        // URI-only PNG GLB with uppercase MIME optimizes at level 9 cleanly.
+        let uri_gltf = json!({
+            "asset": {"version": "2.0"},
+            "images": [{"uri": format!("data:image/PNG;base64,{}", crate::kernels::encode_base64(&p_comp_rgba))}]
+        });
+        let uri_glb = assemble_glb(&uri_gltf, &[]).unwrap();
+        let uri_out = compress_glb(&uri_glb, GlbCompression::Quantize).unwrap();
+        let ujl = u32::from_le_bytes(uri_out[12..16].try_into().unwrap()) as usize;
+        let uj: Value = serde_json::from_slice(&uri_out[20..20 + ujl]).unwrap();
+        let new_b64 = uj["images"][0]["uri"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        let new_png = crate::kernels::decode_base64_str(new_b64, 1 << 20).unwrap();
+        assert_eq!(new_png[25], 2);
+        assert_eq!(crate::kernels::decode_png_rgba(&new_png).unwrap().2, rgb);
+        assert!(uj.get("bufferViews").is_none() && uj.get("accessors").is_none());
     }
 }

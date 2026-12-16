@@ -109,6 +109,8 @@ console.log('=== Testing Phase C2: Morph Targets, KHR_animation_pointer, & Decim
     roughness: 0.2,
     metalness: 0.1,
     map: tex,
+    // Opacity only renders on transparent materials in Three.js (audit-2 INTERACT-6).
+    transparent: true,
   });
   const mesh = new Mesh(geo, mat);
   mesh.name = 'MorphHero';
@@ -272,7 +274,7 @@ console.log('=== Testing Phase C2: Morph Targets, KHR_animation_pointer, & Decim
   const usda = generateUSDA(scene);
   for (const needle of [
     'def SkelRoot "Root"',
-    'def Skeleton "MorphSkeleton"',
+    'rel skel:animationSource = <MorphAnim>',
     'SkelBindingAPI',
     'def BlendShape "Morph_0"',
     'uniform vector3f[] offsets',

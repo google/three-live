@@ -3187,6 +3187,218 @@ for (const [name, fn] of [
         sparseFrameMesh.material[4]?.color?.getHex() === 0xc8ccd0,
       'Architecture.materials and createDoorGroup preserve slot PBR defaults (transparent glass, metallic hw, null fallback, 3-digit hex, THREE.Color, split WindowGeometry, sparse arrays)',
     );
+
+    // P7a: Door (recessedTrack, grainDirection) & Window (cornerPostWidth, interiorFrame:'flush-return', recess)
+    const p7Pocket = new Arch.DoorGeometry({
+      operation: 'pocket',
+      width: 0.9,
+      height: 2.4,
+      trimless: true,
+      part: 'leaves',
+      leafIndex: 0,
+    });
+    const p7BypassRec = new Arch.DoorGeometry({
+      operation: 'bypass',
+      leaves: 2,
+      width: 1.8,
+      height: 2.4,
+      trimless: true,
+      recessedTrack: true,
+      part: 'leaves',
+      leafIndex: 0,
+    });
+    const p7BypassDef = new Arch.DoorGeometry({
+      operation: 'bypass',
+      leaves: 2,
+      width: 1.8,
+      height: 2.4,
+      trimless: true,
+      part: 'leaves',
+      leafIndex: 0,
+    });
+    const p7BypassAll = new Arch.DoorGeometry({
+      operation: 'bypass',
+      leaves: 2,
+      width: 1.8,
+      height: 2.4,
+      trimless: true,
+      recessedTrack: true,
+    });
+    const p7Bounds = (g: Json) => {
+      const a = g.getAttribute('position').array as Float32Array;
+      let minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < a.length; i += 3) {
+        if (a[i + 1] < minY) minY = a[i + 1];
+        if (a[i + 1] > maxY) maxY = a[i + 1];
+        if (a[i + 2] < minZ) minZ = a[i + 2];
+        if (a[i + 2] > maxZ) maxZ = a[i + 2];
+      }
+      return {minY, maxY, minZ, maxZ};
+    };
+    const pkB = p7Bounds(p7Pocket);
+    const byRecB = p7Bounds(p7BypassRec);
+    const byDefB = p7Bounds(p7BypassDef);
+    assert(
+      Math.abs(byRecB.maxY - pkB.maxY) < 1e-4 &&
+        Math.abs(byRecB.minY - pkB.minY) < 1e-4 &&
+        byRecB.maxY > byDefB.maxY + 0.03 &&
+        p7BypassRec.parameters.recessedTrack === true &&
+        p7BypassDef.parameters.recessedTrack === undefined &&
+        diagCodes(p7BypassAll).length === 0,
+      'DoorGeometry bypass recessedTrack aligns leaf top/bottom with pocket door at height - 0.004 m',
+    );
+    auditGeometry(p7BypassAll, 'DoorGeometry bypass recessedTrack', {expectWatertight: true});
+
+    const p7Horiz = new Arch.DoorGeometry({
+      style: 'flush',
+      width: 0.9,
+      height: 2.4,
+      part: 'leaves',
+      leafIndex: 0,
+      handle: 'none',
+    });
+    const p7Vert = new Arch.DoorGeometry({
+      style: 'flush',
+      width: 0.9,
+      height: 2.4,
+      part: 'leaves',
+      leafIndex: 0,
+      handle: 'none',
+      grainDirection: 'vertical',
+    });
+    const p7SecH = new Arch.DoorGeometry({operation: 'sectional', width: 2.6, height: 2.2, part: 'leaves', leafIndex: 0});
+    const p7SecV = new Arch.DoorGeometry({operation: 'sectional', width: 2.6, height: 2.2, part: 'leaves', leafIndex: 0, grainDirection: 'vertical'});
+    const isUvSwapped = (a: Json, b: Json) => {
+      const ua = a.getAttribute('uv').array as Float32Array;
+      const ub = b.getAttribute('uv').array as Float32Array;
+      if (ua.length !== ub.length || ua.length === 0) return false;
+      for (let i = 0; i < ua.length; i += 2) {
+        if (Math.abs(ua[i] - ub[i + 1]) > 1e-5 || Math.abs(ua[i + 1] - ub[i]) > 1e-5) return false;
+      }
+      return true;
+    };
+    const badGrain = new Arch.DoorGeometry({grainDirection: 'diagonal'} as Json);
+    assert(
+      isUvSwapped(p7Horiz, p7Vert) &&
+        isUvSwapped(p7SecH, p7SecV) &&
+        p7Vert.parameters.grainDirection === 'vertical' &&
+        diagCodes(p7Vert).length === 0 &&
+        diagCodes(badGrain).includes('TL211:DoorGeometry.grainDirection'),
+      'DoorGeometry grainDirection:vertical swaps U/V on standard and sectional leaves and validates enum',
+    );
+
+    const p7CornerButt = new Arch.WindowGeometry({style: 'corner-90', width: 1.5, returnWidth: 1.1, height: 1.8});
+    const p7CornerPost = new Arch.WindowGeometry({
+      style: 'corner-90',
+      width: 1.5,
+      returnWidth: 1.1,
+      height: 1.8,
+      frameDepth: 0.14,
+      cornerPostWidth: 0.1,
+      interiorFrame: 'flush-return',
+      splitFrame: true,
+    });
+    const p7CornerPostClamped = new Arch.WindowGeometry({
+      style: 'corner-90',
+      width: 1.5,
+      returnWidth: 1.1,
+      frameDepth: 0.12,
+      cornerPostWidth: 0.3,
+    });
+    assert(
+      p7CornerPost.getAttribute('position').count > p7CornerButt.getAttribute('position').count &&
+        p7CornerPost.parameters.cornerPostWidth === 0.1 &&
+        p7CornerPostClamped.parameters.cornerPostWidth === 0.12 &&
+        p7CornerButt.parameters.cornerPostWidth === undefined &&
+        diagCodes(p7CornerPost).length === 0,
+      'WindowGeometry corner-90 supports optional cornerPostWidth (capped at frameDepth), flush-return sill, splitFrame, and zero diagnostics',
+    );
+    auditGeometry(p7CornerPost, 'WindowGeometry corner-90 with cornerPostWidth', {expectWatertight: true});
+
+    const p7FullRet = new Arch.WindowGeometry({
+      style: 'fixed',
+      width: 1.2,
+      height: 1.5,
+      frameDepth: 0.1,
+      wallDepth: 0.3,
+      casing: true,
+      sill: true,
+    });
+    const p7FlushExt = new Arch.WindowGeometry({
+      style: 'fixed',
+      width: 1.2,
+      height: 1.5,
+      frameDepth: 0.1,
+      wallDepth: 0.3,
+      casing: true,
+      sill: true,
+      interiorFrame: 'flush-return',
+      recess: -0.06, // shifted outward toward +Z (zRec = +0.06 => frame z in [+0.01, +0.11])
+    });
+    const p7RecIn = new Arch.WindowGeometry({
+      style: 'fixed',
+      width: 1.2,
+      height: 1.5,
+      frameDepth: 0.1,
+      wallDepth: 0.3,
+      sill: false,
+      interiorFrame: 'flush-return',
+      recess: 0.08, // shifted inward toward -Z (zRec = -0.08 => frame z in [-0.13, -0.03])
+    });
+    const p7RecClamp = new Arch.WindowGeometry({
+      style: 'fixed',
+      width: 1.2,
+      height: 1.5,
+      frameDepth: 0.1,
+      wallDepth: 0.3,
+      recess: 5.0,
+    });
+    const fullB = p7Bounds(p7FullRet);
+    const flushExtB = p7Bounds(p7FlushExt);
+    const recInB = p7Bounds(p7RecIn);
+    const p7BadInt = new Arch.WindowGeometry({interiorFrame: 'none'} as Json);
+    const p7FlushHasGrp3 = p7FlushExt.groups.some((g: Json) => g.materialIndex === 3);
+    assert(
+      fullB.minZ < -0.15 &&
+        flushExtB.minZ >= 0.01 - 1e-4 &&
+        !p7FlushHasGrp3 &&
+        Math.abs(recInB.minZ - -0.13) < 1e-4 &&
+        Math.abs(p7RecClamp.parameters.recess - 0.1) < 1e-5 &&
+        p7FlushExt.parameters.interiorFrame === 'flush-return' &&
+        diagCodes(p7FlushExt).length === 0 &&
+        diagCodes(p7BadInt).includes('TL211:WindowGeometry.interiorFrame'),
+      'WindowGeometry interiorFrame:flush-return omits interior frame/liner/casing/sill overhang and recess offsets & clamps frame within wallDepth',
+    );
+    auditGeometry(p7FlushExt, 'WindowGeometry flush-return with outward recess', {expectWatertight: true});
+
+    const p7CaseRig = Arch.createWindowGroup(
+      {
+        name: 'P7a_FlushCasement',
+        style: 'casement',
+        width: 1.0,
+        height: 1.4,
+        frameDepth: 0.1,
+        wallDepth: 0.28,
+        casing: true,
+        sill: true,
+        interiorFrame: 'flush-return',
+        recess: -0.05, // zRec = +0.05 => frame z in [0.0, +0.10]
+      },
+      whiteDoor,
+    );
+    const p7CaseFrame = p7CaseRig.children.find((c: Json) => c.name === 'P7a_FlushCasement_frame');
+    const p7CaseSash = p7CaseRig.children.find((c: Json) => c.name === 'P7a_FlushCasement_sash0');
+    const p7CaseDef = Arch.createWindowGroup(
+      {name: 'P7a_DefCasement', style: 'casement', width: 1.0, height: 1.4, frameDepth: 0.1, wallDepth: 0.28},
+      whiteDoor,
+    );
+    const p7CaseDefSash = p7CaseDef.children.find((c: Json) => c.name === 'P7a_DefCasement_sash0');
+    assert(
+      p7Bounds(p7CaseFrame.geometry).minZ >= -1e-4 &&
+        Math.abs(p7CaseSash.position.z - p7CaseDefSash.position.z - 0.05) < 1e-4 &&
+        diagCodes(p7CaseRig).length === 0,
+      'createWindowGroup applies interiorFrame:flush-return and recess to frame and operable sash pivots',
+    );
   }
 }
 

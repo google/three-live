@@ -32,6 +32,7 @@ import {
   parseKhrAnimationPointerClips,
 } from '../src/khr-animation-pointer';
 import {InteractivityVM} from '../src/plugins/interactivity';
+import {compileAnimateToOnTick} from '../src/animate-to-interactivity';
 
 // tslint:disable-next-line:no-any
 function createInteractivityVM(gltf: any, viewer: any): InteractivityVM | null {
@@ -584,6 +585,320 @@ function extractUsdaFromUsdz(usdz: Uint8Array): string {
     usda2.includes('orient.timeSamples') || usda2.includes('rotateXYZ.timeSamples'),
     '8b: 2-param animate(t, dt) bakes rotation .timeSamples into USDZ',
   );
+}
+
+// ============================================================================
+// 9. Audit-2 compiler regressions (INTERACT-1/2/6/7/8/12/13/14/16/18, PARITY-6/17)
+// ============================================================================
+{
+  // tslint:disable-next-line:no-any
+  const onTickGraph = (gltf: any) => gltf?.extensions?.KHR_interactivity?.graphs?.[0];
+  // tslint:disable-next-line:no-any
+  const graphPointers = (gltf: any, op: string): string[] => {
+    const g = onTickGraph(gltf);
+    return (g?.nodes ?? [])
+      // tslint:disable-next-line:no-any
+      .filter((n: any) => g.declarations[n.declaration]?.op === op)
+      // tslint:disable-next-line:no-any
+      .map((n: any) => n.configuration?.pointer);
+  };
+  const boxScene = (name = 'box') => {
+    const scene = new THREE.Scene();
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({color: 0x999999}),
+    );
+    box.name = name;
+    scene.add(box);
+    return {scene, box};
+  };
+  // Builds `function (t) { <body> }` closing over `box` without bundler renames.
+  // tslint:disable-next-line:no-any
+  const fnOver = (names: string[], values: any[], body: string, params = 't') =>
+    new Function(...names, `return function (${params}) { ${body} };`)(...values) as (
+      t: number,
+    ) => void;
+
+  // 9a. INTERACT-1: closure `cube` is 'MyBox'; another node is named 'cube'.
+  {
+    const scene = new THREE.Scene();
+    const myBox = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    myBox.name = 'MyBox';
+    const decoy = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    decoy.name = 'cube';
+    decoy.position.x = 3;
+    scene.add(myBox, decoy);
+    const gltf = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['cube'], [myBox], 'cube.position.y = t;')}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(gltf), '9a: name-matched wrong node is rejected (no onTick)');
+    const myIdx = gltf.nodes.findIndex((n: any) => n.name === 'MyBox');
+    const decoyIdx = gltf.nodes.findIndex((n: any) => n.name === 'cube');
+    const targets = (gltf.animations?.[0]?.channels ?? []).map((c: any) => c.target?.node);
+    assert(targets.includes(myIdx), '9a: baked clip animates the real closure object');
+    assert(!targets.includes(decoyIdx), '9a: baked clip leaves the name-matching decoy alone');
+    assertClose(myBox.position.y, 0, 1e-9, '9a: probe restores scene state');
+  }
+
+  // 9b. INTERACT-12: getObjectByName is case-sensitive (Three returns undefined).
+  {
+    const {scene, box} = boxScene('Wheel');
+    void box;
+    const gltf = parseGLB(
+      sceneToGLB(scene, {
+        animateFn: fnOver(['scene'], [scene], "const w = scene.getObjectByName('wheel'); w.position.x = t;"),
+      }),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(gltf), "9b: getObjectByName('wheel') never binds node 'Wheel'");
+    const gltfOk = parseGLB(
+      sceneToGLB(scene, {
+        animateFn: fnOver(['scene'], [scene], "const w = scene.getObjectByName('Wheel'); w.position.x = t;"),
+      }),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(gltfOk), "9b: exact getObjectByName('Wheel') still compiles");
+  }
+
+  // 9c. INTERACT-13: legacy octal literal is rejected.
+  {
+    const {scene, box} = boxScene();
+    const gltf = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['box'], [box], 'box.position.x = 010 * t;')}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(gltf), '9c: legacy octal 010 falls back to the bake');
+  }
+
+  // 9d. INTERACT-14 / PARITY-17: divisors / sqrt args that may hit 0 / go negative.
+  {
+    const cases: Array<[string, boolean]> = [
+      ['box.position.x = 1 / (t - 0.1);', false],
+      ['box.position.x = t % (t - 1);', false],
+      ['box.position.x = Math.sqrt(t - 1);', false],
+      ['box.position.x = Math.sqrt(-1) + t;', false],
+      ['box.position.x = Math.pow(t - 1, 0.5);', false],
+      ['box.position.x = 1 / 0 + t;', false],
+      ['box.position.x = Math.sqrt(t) + t / 2;', true],
+      ['box.position.x = 1 / (1 + t) + t % 2;', true],
+      ['box.position.x = Math.pow(Math.sin(t), 2);', true],
+    ];
+    for (const [body, ok] of cases) {
+      const {scene, box} = boxScene();
+      const gltf = parseGLB(sceneToGLB(scene, {animateFn: fnOver(['box'], [box], body)})).gltf;
+      assert(
+        gltfHasOnTickInteractivity(gltf) === ok,
+        `9d: '${body}' ${ok ? 'compiles' : 'falls back to the bake'}`,
+      );
+    }
+  }
+
+  // 9e. INTERACT-2: diamond-shaped / very deep value graphs exceed shared eval limits.
+  {
+    const diamond =
+      'let a = Math.sin(t) * 0.5; ' +
+      'a = a * a * 0.5 + a * 0.5; '.repeat(9) +
+      'box.position.y = a;';
+    const deep = 'let a = Math.sin(t); ' + 'a = a + 0.01; '.repeat(60) + 'box.position.y = a;';
+    const shallow = 'let a = Math.sin(t); ' + 'a = a + 0.01; '.repeat(10) + 'box.position.y = a;';
+    for (const [label, body, ok] of [
+      ['diamond', diamond, false],
+      ['deep chain', deep, false],
+      ['shallow chain', shallow, true],
+    ] as Array<[string, string, boolean]>) {
+      const {scene, box} = boxScene();
+      const gltf = parseGLB(sceneToGLB(scene, {animateFn: fnOver(['box'], [box], body)})).gltf;
+      assert(gltfHasOnTickInteractivity(gltf) === ok, `9e: ${label} ${ok ? 'compiles' : 'falls back'}`);
+      if (ok) {
+        const vm = createInteractivityVM(gltf, {meshes: []})!;
+        for (let i = 0; i < 10; i++) vm.tick(0.1);
+        assertClose(gltf.nodes[0].translation[1], Math.sin(1.0) + 0.1, 1e-4, `9e: ${label} VM value`);
+      }
+    }
+  }
+
+  // 9f. INTERACT-16: rAF-style (isMs) callbacks never receive a numeric 2nd arg.
+  {
+    const {scene, box} = boxScene();
+    const res = compileAnimateToOnTick({
+      animateFn: fnOver(['box'], [box], 'box.position.x = t + frame;', 't, frame'),
+      takesDt: false,
+      isMs: true,
+      scene,
+      nodeObjects: [box],
+      gltfNodes: [{name: 'box'}],
+      materialObjects: [box.material],
+      gltfMaterials: [{}],
+    });
+    assert(res === null, '9f: isMs callback with a 2nd parameter is not compiled');
+  }
+
+  // 9g. INTERACT-18: read-only targets read live values (pointer/get), never a frozen snapshot.
+  {
+    const scene = new THREE.Scene();
+    const a = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    a.name = 'a';
+    const b = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    b.name = 'b';
+    b.position.x = 2;
+    scene.add(a, b);
+    scene.userData.animBindings = {a, b};
+    const gltf = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [a, b], 'a.position.y = b.position.x + t;')}),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(gltf), '9g: read of an identity-bound node compiles');
+    const bIdx = gltf.nodes.findIndex((n: any) => n.name === 'b');
+    const aIdx = gltf.nodes.findIndex((n: any) => n.name === 'a');
+    assert(
+      graphPointers(gltf, 'pointer/get').includes(`/nodes/${bIdx}/translation`),
+      '9g: read-only translation is a live pointer/get',
+    );
+    const vm = createInteractivityVM(gltf, {meshes: []})!;
+    gltf.nodes[bIdx].translation = [5, 0, 0]; // another graph/clip moved b
+    vm.tick(0.25);
+    vm.tick(0.25);
+    assertClose(gltf.nodes[aIdx].translation[1], 5.5, 1e-4, '9g: a.y follows live b.x');
+
+    // Same read via a name-inferred binding cannot be verified -> bake.
+    delete scene.userData.animBindings;
+    const gltf2 = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [a, b], 'a.position.y = b.position.x + t;')}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(gltf2), '9g: unverifiable name-inferred read-only binding falls back');
+
+    // Read-only Euler rotation has no exact pointer form -> bake.
+    scene.userData.animBindings = {a, b};
+    const gltf3 = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [a, b], 'a.position.y = b.rotation.y + t;')}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(gltf3), '9g: read-only rotation falls back');
+  }
+
+  // 9h. INTERACT-6 / PARITY-6: opacity on a non-transparent material never forces BLEND.
+  {
+    const {scene, box} = boxScene();
+    (box.material as any).transparent = false;
+    const gltf = parseGLB(
+      sceneToGLB(scene, {
+        animateFn: fnOver(['box'], [box], 'box.position.y = t; box.material.opacity = 0.5 + 0.5 * Math.sin(t);'),
+      }),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(gltf), '9h: position + opaque opacity compiles');
+    assert(gltf.materials[0].alphaMode !== 'BLEND', '9h: opaque material keeps its alphaMode');
+    assert(
+      !graphPointers(gltf, 'pointer/set').some((p) => p.includes('baseColorFactor')),
+      '9h: no alpha write for an opaque material',
+    );
+    const bakedAlpha = (gltf.animations?.[0]?.channels ?? []).some((c: any) =>
+      String(c.target?.extensions?.KHR_animation_pointer?.pointer ?? '').includes('baseColorFactor'),
+    );
+    assert(!bakedAlpha, '9h: fallback clip bakes no alpha track for an opaque material');
+
+    const {scene: s2, box: b2} = boxScene();
+    (b2.material as any).transparent = true;
+    const gltf2 = parseGLB(
+      sceneToGLB(s2, {animateFn: fnOver(['box'], [b2], 'box.material.opacity = 0.5 + 0.5 * Math.sin(t);')}),
+    ).gltf;
+    assert(gltf2.materials[0].alphaMode === 'BLEND', '9h: transparent material opacity still lowers to BLEND');
+  }
+
+  // 9i. INTERACT-7: explicit black emissive + emissiveMap must not start glowing.
+  {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    tex.needsUpdate = true;
+    const mat = new THREE.MeshStandardMaterial({emissive: 0x000000, emissiveMap: tex});
+    const em = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    em.name = 'em';
+    const scene = new THREE.Scene();
+    scene.add(em);
+    const gltf = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['em'], [em], 'em.material.emissiveIntensity = 1 + Math.sin(t);')}),
+    ).gltf;
+    const ef = gltf.materials[0].emissiveFactor;
+    assert(
+      !Array.isArray(ef) || (ef[0] === 0 && ef[1] === 0 && ef[2] === 0),
+      `9i: black emissive keeps a zero emissiveFactor (got ${JSON.stringify(ef)})`,
+    );
+  }
+
+  // 9j. INTERACT-8: three-live portability keeps the fallback clip when other
+  //     interactivity is merged later (the merge may overflow).
+  {
+    const {scene, box} = boxScene();
+    box.userData.interactivity = {
+      onSelect: {action: 'toggleTransform', property: 'translation', to: [0, 1, 0]},
+    };
+    const diags: LoweringDiagnostic[] = [];
+    const gltf = parseGLB(
+      sceneToGLB(scene, {
+        portability: 'three-live',
+        diagnosticsOut: diags,
+        animateFn: fnOver(['box'], [box], 'box.rotation.y = t;'),
+      }),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(gltf), '9j: onTick merged with onSelect graph');
+    assert(
+      gltf.animations?.length === 1 && gltf.animations[0].extras?.supersededByInteractivity === true,
+      '9j: superseded fallback clip retained in three-live mode with other interactivity',
+    );
+  }
+
+  // 9k. COMPILER-R-1: closures swapped by name touch the same write set, but the
+  //     headless graph run must reproduce the observed values.
+  {
+    const scene = new THREE.Scene();
+    const na = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    na.name = 'a';
+    const nb = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    nb.name = 'b';
+    scene.add(na, nb);
+    const body = 'a.position.x = t; b.position.x = 2 * t;';
+    const swapped = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [nb, na], body)}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(swapped), '9k: swapped name bindings are rejected');
+    assertClose(na.position.x, 0, 1e-12, '9k: probe restores a');
+    assertClose(nb.position.x, 0, 1e-12, '9k: probe restores b');
+    const straight = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [na, nb], body)}),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(straight), '9k: correct name bindings still compile');
+    // Rotation + state + opacity/emissive paths are value-verified without false rejections.
+    const {scene: s2, box} = boxScene();
+    (box.material as any).transparent = true;
+    const rich = parseGLB(
+      sceneToGLB(s2, {
+        animateFn: fnOver(
+          ['box'],
+          [box],
+          'box.rotation.x = t; box.rotation.y += 0.5 * t; box.scale.x = 1 + Math.sin(t) * 0.5; ' +
+            'box.material.opacity = 0.5 + 0.25 * Math.cos(t); box.material.emissiveIntensity = t; ' +
+            'box.visible = Math.sin(t) > 0;',
+        ),
+      }),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(rich), '9k: rotation/state/material/visibility graph passes value check');
+  }
+
+  // 9l. COMPILER-R-2 / R-3: overflow to Infinity and geometric state growth are
+  //     rejected; squares are known non-negative.
+  {
+    const cases: Array<[string, boolean]> = [
+      ['box.position.x = Math.min(Math.pow(2, t), 5);', false],
+      ['box.position.x = Math.pow(t, 2) * 0.01;', true],
+      ['box.scale.x *= 1.01;', false],
+      ['box.scale.x = box.scale.x * 2 + t;', false],
+      ['box.scale.x *= 0.99;', true],
+      ['box.position.x += 0.1;', true],
+      ['const s = Math.sin(t) - 0.5; box.position.x = Math.sqrt(s * s);', true],
+      ['box.position.x = Math.tan(t) * 0 + t;', true],
+    ];
+    for (const [body, ok] of cases) {
+      const {scene, box} = boxScene();
+      const gltf = parseGLB(sceneToGLB(scene, {animateFn: fnOver(['box'], [box], body)})).gltf;
+      assert(
+        gltfHasOnTickInteractivity(gltf) === ok,
+        `9l: '${body}' ${ok ? 'compiles' : 'falls back to the bake'}`,
+      );
+    }
+  }
 }
 
 console.log(`Animate-to-onTick tests: ${passed} passed, ${failed} failed`);

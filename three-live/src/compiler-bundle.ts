@@ -146,6 +146,71 @@ g['__three_live_take_deferred_ao__'] = () => {
   return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
 };
 
+const virtualDateCtors = new WeakSet<object>();
+/** The host `Date` constructor replaced by `installVirtualDateCtor()`. */
+let hostDateCtor: DateConstructor | null = null;
+
+/**
+ * Installs `now` on both the virtual `Date` wrapper and the host constructor
+ * it wraps (still reachable via `Object.getPrototypeOf(new Date())` paths),
+ * so no script-visible `Date.now` reads the wall clock while baking.
+ */
+function setVirtualDateNow(now: () => number): void {
+  try {
+    (g['Date'] as DateConstructor).now = now;
+  } catch {}
+  if (hostDateCtor && hostDateCtor !== g['Date']) {
+    try {
+      hostDateCtor.now = now;
+    } catch {}
+  }
+}
+
+/**
+ * Replaces the global `Date` constructor with a wrapper whose zero-argument
+ * construction (`new Date()`) and plain call (`Date()`) read the current
+ * `Date.now()` (the virtual sim clock while baking), so clock-driven scripts
+ * bake deterministically. Explicit-argument construction, `Date.parse`,
+ * `Date.UTC`, `instanceof Date`, and the shared prototype are unchanged.
+ */
+function installVirtualDateCtor(): void {
+  const cur = g['Date'] as DateConstructor | undefined;
+  if (typeof cur !== 'function' || virtualDateCtors.has(cur)) return;
+  const OrigDate = cur;
+  // tslint:disable-next-line:no-any Constructor shim mirroring DateConstructor.
+  const VirtualDate: any = function (this: unknown, ...args: unknown[]) {
+    if (new.target === undefined) {
+      return new OrigDate(VirtualDate.now()).toString();
+    }
+    const d =
+      args.length === 0
+        ? new OrigDate(VirtualDate.now())
+        : // tslint:disable-next-line:no-any Forward any Date constructor arity.
+          new (OrigDate as any)(...args);
+    if (new.target !== VirtualDate) Object.setPrototypeOf(d, new.target.prototype);
+    return d;
+  };
+  try {
+    Object.defineProperty(VirtualDate, 'prototype', {value: OrigDate.prototype});
+    Object.defineProperty(VirtualDate, 'name', {value: 'Date'});
+    Object.defineProperty(VirtualDate, 'length', {value: 7});
+    VirtualDate.now = OrigDate.now;
+    VirtualDate.parse = OrigDate.parse;
+    VirtualDate.UTC = OrigDate.UTC;
+    // `new Date().constructor` must be the wrapper (identity with `Date`,
+    // and no path back to the host constructor's real clock).
+    Object.defineProperty(OrigDate.prototype, 'constructor', {
+      value: VirtualDate,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    virtualDateCtors.add(VirtualDate);
+    hostDateCtor = OrigDate;
+    g['Date'] = VirtualDate;
+  } catch {}
+}
+
 function ensureHostedAuthorGlobals(): void {
   if (typeof g['THREE'] === 'undefined') {
     g['THREE'] = THREE;
@@ -214,9 +279,8 @@ function ensureHostedAuthorGlobals(): void {
     const simMs = getSimTimeMs();
     return simMs !== null ? Math.floor(VIRTUAL_EPOCH_MS + simMs) : origDateNow();
   });
-  try {
-    Date.now = virtualDateNow;
-  } catch {}
+  installVirtualDateCtor();
+  setVirtualDateNow(virtualDateNow);
   try {
     const origPerf = g['performance'] as {now?: () => number} | undefined;
     const origPerfNow =
@@ -1466,6 +1530,7 @@ export function installSandboxHardening(
     });
     Math.random = wrappedMathRandom;
   } catch {}
+  installVirtualDateCtor();
   try {
     const frozenDateNow = Object.freeze(() => {
       const simMs = getSimTimeMs();
@@ -1473,7 +1538,7 @@ export function installSandboxHardening(
         ? Math.floor(VIRTUAL_EPOCH_MS + simMs)
         : origDateNow();
     });
-    Date.now = frozenDateNow;
+    setVirtualDateNow(frozenDateNow);
   } catch {}
   try {
     const origPerf = g['performance'] as {now?: () => number} | undefined;
@@ -1504,6 +1569,8 @@ export function installSandboxHardening(
     Boolean,
     RegExp,
     Date,
+    // The host constructor wrapped by the virtual `Date` (shared prototype).
+    hostDateCtor ?? Date,
     Error,
     TypeError,
     RangeError,
@@ -1837,6 +1904,16 @@ export function installSandboxHardening(
     writable: false,
     configurable: false,
   });
+}
+
+// Work around boa_parser 0.21.1 rejecting contextual keywords `of` and `async`
+// as ClassExpression names (it only matches Yield | Await). Referencing them
+// as free globals prevents esbuild's minifier from assigning those identifiers
+// to top-level bindings/classes in the embedded compiler bundle.
+declare const of: unknown;
+declare const async: unknown;
+if (g['__three_live_reserve_boa_keywords__']) {
+  g['__three_live_reserve_boa_keywords__'] = [typeof of, typeof async];
 }
 
 export {compileGlbToUSDZ as glbToUSDZ};
