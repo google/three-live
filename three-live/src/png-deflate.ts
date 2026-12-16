@@ -142,6 +142,9 @@ export function makePngDeflater(
         }
       } else if (type === 0x49454e44) {
         break;
+      } else {
+        // Preserve PNGs carrying color-profile, HDR, transparency, or APNG chunks.
+        return null;
       }
       pos = de + 4;
     }

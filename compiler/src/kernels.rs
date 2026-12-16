@@ -528,20 +528,24 @@ pub fn encode_png_rgba_level(
     Ok(png)
 }
 
-/// Inspects PNG IHDR + chunks: returns `(color_type, is_stored_deflate, has_icc_profile)` for
-/// 8-bit non-interlaced PNGs (color types 0, 2, 6).
+/// Inspects PNG IHDR + chunks: returns `(color_type, is_stored_deflate, has_preserved_chunk)` for
+/// 8-bit non-interlaced PNGs (color types 0, 2, 6) with valid standard zlib header (no FDICT).
 fn inspect_png8(png: &[u8]) -> Option<(u8, bool, bool)> {
-    if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
+    if png.len() < 33
+        || &png[0..8] != b"\x89PNG\r\n\x1a\n"
+        || png[8..12] != 13u32.to_be_bytes()
+        || &png[12..16] != b"IHDR"
+    {
         return None;
     }
     let ct = png[25];
-    if png[24] != 8 || !matches!(ct, 0 | 2 | 6) || png[28] != 0 {
+    if png[24] != 8 || !matches!(ct, 0 | 2 | 6) || png[26] != 0 || png[27] != 0 || png[28] != 0 {
         return None;
     }
     let mut pos = 8usize;
     let mut z3 = [0u8; 3];
     let mut z3_len = 0usize;
-    let mut has_icc = false;
+    let mut has_preserved = false;
     while pos + 12 <= png.len() {
         let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
         let ctype = &png[pos + 4..pos + 8];
@@ -549,8 +553,11 @@ fn inspect_png8(png: &[u8]) -> Option<(u8, bool, bool)> {
         if next > png.len() {
             return None;
         }
-        if ctype == b"iCCP" || ctype == b"cHRM" || ctype == b"gAMA" {
-            has_icc = true;
+        if matches!(
+            ctype,
+            b"iCCP" | b"cHRM" | b"gAMA" | b"cICP" | b"mDCV" | b"cLLI" | b"acTL" | b"sBIT"
+        ) {
+            has_preserved = true;
         } else if ctype == b"IDAT" && z3_len < 3 && len > 0 {
             let take = (3 - z3_len).min(len);
             z3[z3_len..z3_len + take].copy_from_slice(&png[pos + 8..pos + 8 + take]);
@@ -560,18 +567,22 @@ fn inspect_png8(png: &[u8]) -> Option<(u8, bool, bool)> {
         }
         pos = next;
     }
-    if z3_len < 3 {
+    if z3_len < 3
+        || (z3[0] & 0x0f) != 8
+        || !u16::from_be_bytes([z3[0], z3[1]]).is_multiple_of(31)
+        || (z3[1] & 0x20) != 0
+    {
         return None;
     }
-    Some((ct, (z3[2] >> 1) & 3 == 0, has_icc))
+    Some((ct, (z3[2] >> 1) & 3 == 0, has_preserved))
 }
 
 /// Re-encodes an 8-bit RGBA PNG whose zlib stream starts with a stored (uncompressed) DEFLATE
 /// block with opaque RGB8/Gray8 stripping, adaptive filtering, and DEFLATE. Returns `None` when
-/// already compressed, not 8-bit RGBA, or when re-encoding would not shrink it.
+/// already compressed, not 8-bit RGBA, carries color-profile/HDR/APNG chunks, or would not shrink.
 pub fn recompress_stored_png(png: &[u8]) -> Option<Vec<u8>> {
-    let (ct, is_stored, has_icc) = inspect_png8(png)?;
-    if ct != 6 || !is_stored || has_icc {
+    let (ct, is_stored, has_preserved) = inspect_png8(png)?;
+    if ct != 6 || !is_stored || has_preserved {
         return None;
     }
     let (w, h, rgba) = decode_png_rgba(png).ok()?;
@@ -581,12 +592,12 @@ pub fn recompress_stored_png(png: &[u8]) -> Option<Vec<u8>> {
 
 /// Losslessly optimizes an 8-bit non-interlaced PNG for GLB/USDZ embedding: recompresses stored
 /// DEFLATE streams, strips opaque RGBA (`colorType = 6`) to RGB8 (`2`) or Gray8 (`0`), strips
-/// grayscale RGB8 (`2`) to Gray8 (`0`), and re-deflates at `level` (e.g. `9` under `--compress`).
-/// Preserves PNGs with explicit color-profile chunks (`iCCP`/`cHRM`/`gAMA`) and returns `None`
-/// unless the re-encoded PNG is strictly smaller.
+/// opaque grayscale RGB8 (`2`) to Gray8 (`0`), and re-deflates at `level` (e.g. `9` under
+/// `--compress`). Preserves PNGs with color-profile/HDR/APNG/sBIT chunks (`iCCP`/`cHRM`/`gAMA`/
+/// `cICP`/`mDCV`/`cLLI`/`acTL`/`sBIT`) and returns `None` unless the output is strictly smaller.
 pub fn optimize_png_level(png: &[u8], level: u8) -> Option<Vec<u8>> {
-    let (ct, is_stored, has_icc) = inspect_png8(png)?;
-    if has_icc {
+    let (ct, is_stored, has_preserved) = inspect_png8(png)?;
+    if has_preserved {
         return None;
     }
     let level = level.clamp(1, 9);
@@ -596,7 +607,7 @@ pub fn optimize_png_level(png: &[u8], level: u8) -> Option<Vec<u8>> {
     }
     let (w, h, rgba) = decode_png_rgba(png).ok()?;
     let can_strip = (ct == 6 && rgba.chunks_exact(4).all(|p| p[3] == 255))
-        || (ct == 2 && rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+        || (ct == 2 && rgba.chunks_exact(4).all(|p| p[3] == 255 && p[0] == p[1] && p[1] == p[2]));
     if !is_stored && !can_strip && level < 9 {
         return None;
     }
@@ -605,31 +616,35 @@ pub fn optimize_png_level(png: &[u8], level: u8) -> Option<Vec<u8>> {
 }
 
 thread_local! {
-    static PNG_URI_CACHE: RefCell<Vec<((u64, usize), Arc<str>)>> = const { RefCell::new(Vec::new()) };
+    static PNG_URI_CACHE: RefCell<Vec<((u64, usize), Arc<str>, Arc<str>)>> = const { RefCell::new(Vec::new()) };
 }
 const PNG_URI_CACHE_ENTRIES: usize = 24;
 
-/// [`recompress_stored_png`] for a `data:image/png;base64,...` URI (cached per thread).
+/// [`optimize_png_level`] (at [`TEXTURE_PNG_LEVEL`]) for a `data:image/png;base64,...` URI (cached per thread).
 pub fn compress_png_data_uri(uri: &str) -> Arc<str> {
     let Some(b64) = uri.strip_prefix("data:image/png;base64,") else {
         return Arc::from(uri);
     };
     let id = (fnv1a64(uri.as_bytes()), uri.len());
-    if let Some(hit) =
-        PNG_URI_CACHE.with(|c| c.borrow().iter().find(|(k, _)| *k == id).map(|(_, v)| v.clone()))
-    {
+    if let Some(hit) = PNG_URI_CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, orig, _)| *k == id && orig.as_ref() == uri)
+            .map(|(_, _, v)| v.clone())
+    }) {
         return hit;
     }
+    let key: Arc<str> = Arc::from(uri);
     let out: Arc<str> = decode_base64_str(b64, 17 * 1024 * 1024)
         .and_then(|png| optimize_png_level(&png, TEXTURE_PNG_LEVEL))
         .map(|png| Arc::from(format!("data:image/png;base64,{}", encode_base64(&png))))
-        .unwrap_or_else(|| Arc::from(uri));
+        .unwrap_or_else(|| key.clone());
     PNG_URI_CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() >= PNG_URI_CACHE_ENTRIES {
             c.remove(0);
         }
-        c.push((id, out.clone()));
+        c.push((id, key, out.clone()));
     });
     out
 }
@@ -2473,15 +2488,85 @@ mod tests {
             assert_eq!(decode_png_rgba(&p).unwrap().2, px);
         }
 
-        // 5. PNG with iCCP chunk is left untouched by optimize_png_level.
-        let mut with_icc = rgba6_png[..33].to_vec();
-        let icc_data = b"p\0\0\x78\x01\x03\x00\x00\x00\x00\x01";
-        with_icc.extend_from_slice(&(icc_data.len() as u32).to_be_bytes());
-        let s = with_icc.len();
-        with_icc.extend_from_slice(b"iCCP");
-        with_icc.extend_from_slice(icc_data);
-        with_icc.extend_from_slice(&calculate_crc32(&with_icc[s..]).to_be_bytes());
-        with_icc.extend_from_slice(&rgba6_png[33..]);
-        assert!(optimize_png_level(&with_icc, 9).is_none());
+        // 5. PNGs with color-profile / HDR / APNG / sBIT chunks are preserved verbatim.
+        let verify_crcs = |png: &[u8]| {
+            let mut p = 8usize;
+            while p + 12 <= png.len() {
+                let len = u32::from_be_bytes(png[p..p + 4].try_into().unwrap()) as usize;
+                let got = u32::from_be_bytes(png[p + 8 + len..p + 12 + len].try_into().unwrap());
+                assert_eq!(got, calculate_crc32(&png[p + 4..p + 8 + len]), "bad PNG chunk CRC32");
+                if &png[p + 4..p + 8] == b"IEND" {
+                    break;
+                }
+                p += 12 + len;
+            }
+        };
+        verify_crcs(&rgb_png);
+        verify_crcs(&opt);
+        verify_crcs(&gray_png);
+        verify_crcs(&alpha_png);
+        for tag in [b"iCCP", b"cHRM", b"gAMA", b"cICP", b"mDCV", b"cLLI", b"acTL", b"sBIT"] {
+            let mut with_chunk = rgba6_png[..33].to_vec();
+            let payload = b"p\0\0\x01";
+            with_chunk.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            let s = with_chunk.len();
+            with_chunk.extend_from_slice(tag);
+            with_chunk.extend_from_slice(payload);
+            with_chunk.extend_from_slice(&calculate_crc32(&with_chunk[s..]).to_be_bytes());
+            with_chunk.extend_from_slice(&rgba6_png[33..]);
+            assert!(optimize_png_level(&with_chunk, 9).is_none(), "must preserve {:?}", tag);
+        }
+
+        // 6. Compressed grayscale RGB8 (ct=2) strips to Gray8 (ct=0); split IDATs and FDICT handled.
+        let mut raw_g2 = Vec::with_capacity(32 * (1 + 32 * 3));
+        for y in 0..32 {
+            raw_g2.push(0);
+            for x in 0..32 {
+                let v = gray[(y * 32 + x) * 4];
+                raw_g2.extend_from_slice(&[v, v, v]);
+            }
+        }
+        let z_g2 = miniz_oxide::deflate::compress_to_vec_zlib(&raw_g2, 6);
+        let mut g2_png = Vec::from(&gray_png[..33]);
+        g2_png[25] = 2;
+        let ihdr_crc = calculate_crc32(&g2_png[12..29]);
+        g2_png[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
+        let push_chunk = |dst: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]| {
+            dst.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            let s = dst.len();
+            dst.extend_from_slice(tag);
+            dst.extend_from_slice(body);
+            dst.extend_from_slice(&calculate_crc32(&dst[s..]).to_be_bytes());
+        };
+        // Split zlib bytes across 0 + 1 + 1 + rest IDAT chunks to exercise inspect_png8.
+        for part in [&z_g2[..0], &z_g2[..1], &z_g2[1..2], &z_g2[2..]] {
+            push_chunk(&mut g2_png, b"IDAT", part);
+        }
+        push_chunk(&mut g2_png, b"IEND", &[]);
+        let g2_opt = optimize_png_level(&g2_png, 3).expect("grayscale ct=2 should strip to ct=0");
+        assert_eq!(g2_opt[25], 0);
+        verify_crcs(&g2_opt);
+        assert_eq!(decode_png_rgba(&g2_opt).unwrap().2, gray);
+
+        // FDICT zlib flag rejected cleanly by inspect_png8.
+        let mut fdict_png = Vec::from(&gray_png[..33]);
+        push_chunk(&mut fdict_png, b"IDAT", &[0x78, 0xbb, 0x00, 0x00, 0x00, 0x01]);
+        push_chunk(&mut fdict_png, b"IEND", &[]);
+        assert!(inspect_png8(&fdict_png).is_none());
+
+        // Trailing non-255 bytes beyond w*h*4 are ignored; 0x0 fails cleanly.
+        let mut padded = vec![50u8, 60, 70, 255, 0, 0, 0, 0];
+        let p1 = encode_png_rgba_level(1, 1, &padded, 6).unwrap();
+        assert_eq!(p1[25], 2);
+        padded.clear();
+        assert!(encode_png_rgba_level(0, 1, &padded, 6).is_err());
+
+        // 1-row image exercises row-0 Avg filter losslessly.
+        let row: Vec<u8> =
+            (0..64).flat_map(|x| [(x * 4) as u8, 255 - (x * 4) as u8, 80, 255]).collect();
+        let row_png = encode_png_rgba_level(64, 1, &row, 6).unwrap();
+        assert_eq!(row_png[25], 2);
+        verify_crcs(&row_png);
+        assert_eq!(decode_png_rgba(&row_png).unwrap().2, row);
     }
 }

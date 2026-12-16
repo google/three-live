@@ -543,10 +543,18 @@ function decodeRgbaPng(png: Uint8Array): {
   const w = b.readUInt32BE(16);
   const h = b.readUInt32BE(20);
   const ct = b[25];
+  if (ct !== 0 && ct !== 2 && ct !== 6) {
+    throw new Error(`unexpected PNG colorType ${ct}`);
+  }
   const bpp = ct === 0 ? 1 : ct === 2 ? 3 : 4;
   const idat: Buffer[] = [];
-  for (let p = 8; p + 8 <= b.length; ) {
+  for (let p = 8; p + 12 <= b.length; ) {
     const len = b.readUInt32BE(p);
+    const wantCrc = b.readUInt32BE(p + 8 + len);
+    const gotCrc = zlib.crc32(b.subarray(p + 4, p + 8 + len)) >>> 0;
+    if (wantCrc !== gotCrc) {
+      throw new Error(`bad PNG CRC32 at chunk ${b.toString('ascii', p + 4, p + 8)}`);
+    }
     if (b.toString('ascii', p + 4, p + 8) === 'IDAT') {
       idat.push(b.subarray(p + 8, p + 8 + len));
     }
@@ -617,6 +625,31 @@ async function deflaterTests(workerSrc: string): Promise<void> {
       back.h === n &&
       Buffer.compare(Buffer.from(back.rgba), Buffer.from(rgba)) === 0,
     'Stored opaque RGB PNGs strip to colorType=2 with filters + DEFLATE, pixel-exact',
+  );
+  // Ancillary chunk (e.g. iCCP) is preserved verbatim, and 64x1 row-0 strips losslessly.
+  const zlibMod = require('zlib') as typeof import('zlib');
+  const iccBody = Buffer.from('iCCPp\0\0\x01', 'binary');
+  const iccChunk = Buffer.alloc(12 + iccBody.length - 4);
+  iccChunk.writeUInt32BE(iccBody.length - 4, 0);
+  iccBody.copy(iccChunk, 4);
+  iccChunk.writeUInt32BE(zlibMod.crc32(iccBody) >>> 0, 4 + iccBody.length);
+  const withIcc = new Uint8Array(
+    Buffer.concat([Buffer.from(stored.subarray(0, 33)), iccChunk, Buffer.from(stored.subarray(33))]),
+  );
+  assert(
+    (await d.png(withIcc)) === withIcc,
+    'makePngDeflater leaves stored PNGs carrying ancillary color-profile chunks untouched',
+  );
+  const rowRgba = new Uint8Array(64 * 4);
+  for (let x = 0; x < 64; x++) rowRgba.set([x * 4, 255 - x * 4, 80, 255], x * 4);
+  const rowStored = new Uint8Array(
+    Buffer.from((reg.encodeRgbaPngDataUri(rowRgba, 64, 1) as string).split(',')[1], 'base64'),
+  );
+  const rowPacked = await d.png(rowStored);
+  const rowBack = decodeRgbaPng(rowPacked);
+  assert(
+    rowPacked[25] === 2 && Buffer.compare(Buffer.from(rowBack.rgba), Buffer.from(rowRgba)) === 0,
+    'makePngDeflater handles 64x1 single-row image with valid CRC32 and exact RGB8 decode',
   );
   // Grayscale opaque -> colorType=0; semi-transparent -> stays colorType=6.
   const grayRgba = new Uint8Array(32 * 32 * 4);
