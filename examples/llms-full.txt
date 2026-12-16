@@ -91,20 +91,20 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 
 ## Choose the Right Built-In First
 
-> **Dimension convention:** All `WallGeometry` / `WallNetworkGeometry` openings, `DoorGeometry` / `createDoorGroup`, and `WindowGeometry` / `createWindowGroup` use **finished-opening** dimensions (`width` × `height` clear between finished jambs/sill/head — not architectural rough openings).
+> **Dimension convention:** All `WallGeometry` / `WallNetworkGeometry` openings, `DoorGeometry` / `createDoorGroup`, and `WindowGeometry` / `createWindowGroup` take matching **finished-opening** `width` × `height` (no rough-opening padding): `WallGeometry` cuts exact `width × height`, `DoorGeometry` keeps `width × height` clear inside the door jambs/head (extending `frameWidth` outward), and `WindowGeometry` uses `width × height` as the outer frame perimeter (insetting `frameWidth` inward; `casing`/`sill` project outward).
 
 | Need | Prefer Built-In API | Notable Options |
 |---|---|---|
 | Connected mitered walls | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | Shared L/T/X hubs, openings, `[front, back, trim]` groups |
 | Operable / clad doors | `THREE.Architecture.createDoorGroup` / `DoorGeometry` | `swing`, `pocket` (`pocketRecess: 'flush'`), `bypass`, `sectional`, `slider`, `barn`, `bifold`, `trimless`, `splitFrame` / `{ extFrame, intFrame, track, reveal }` |
 | Operable / specialty windows | `THREE.Architecture.createWindowGroup` / `WindowGeometry` | `casement`, `single-hung`, `double-hung`, `slider`, `awning`, `hopper`, `round`, `corner-90`, `wallDepth`, `{ extFrame, intFrame }` |
-| Ceiling coves & linear lighting | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | `profile: 'slot' \| 'shelf' \| 'recessed-led'`, emits `userData.cutout` for `SlabGeometry` |
-| Kitchen/bath millwork & closets | `THREE.Interior.CabinetRunGeometry` / `ClosetSystemGeometry` / `ShowerEnclosureGeometry` / `FinishZoneGeometry` | Handleless `gola` reveal slot, multi-module runs, frameless glass enclosures, room finish overlays |
-| Trees & opaque fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, neutral `COLOR_0` AO, `detail` + `crown.density`, shiplap `backing` groove slot |
+| Ceiling coves & linear lighting | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | Cove `profile: 'slot' \| 'shelf' \| 'recessed-led'`; both emit `userData.cutout` for `SlabGeometry` |
+| Kitchen/bath millwork & closets | `THREE.Interior.CabinetRunGeometry` / `ClosetSystemGeometry` / `ShowerEnclosureGeometry` / `FinishZoneGeometry` | Handleless `doorStyle: 'gola'` reveal slot, multi-module runs, frameless glass enclosures, room finish overlays |
+| Trees & opaque fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, neutral `COLOR_0` AO, `detail` + `crown.density`, shiplap `backing` groove slot (horizontal & vertical) |
 | Furniture & dining sets | `THREE.Furniture` (`createDiningSet`, `SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, etc.) | Rigs + full under-table `tuck` |
-| Continuous decking / pavers / bark | `THREE.ProceduralTexture` (21 presets) | `shiplap({ buttJoints: 0, boardAspect })` for decking; `brick`/`stackedTile`/`subwayTile`/`herringbone`/`hexTile`/`terrazzo` for tile & pavers; `bark` with packed `orm.R` `aoMap` |
-| Contact AO / soft bounce | `THREE.AOBaker` / vertex irradiance | Headless native baking into `COLOR_0` (keep vertex AO on textured bark/walls) |
-| Real-time mirrors | `mesh.userData.xr = { planarMirror: true }` (`three-live/mirrors`) | Kooima off-axis projection on WebGPU + WebGL2 + iOS + Android, `maxBounces: 2`, PMREM fallback |
+| Continuous decking / pavers / bark | `THREE.ProceduralTexture` (21 presets) | `shiplap({ buttJoints: 0 })` for continuous decking (`boardAspect` when `buttJoints > 0`); `brick`/`stackedTile`/`subwayTile`/`herringbone`/`hexTile`/`terrazzo` for tile & pavers; `bark` with packed `orm.R` `aoMap` |
+| Contact AO / soft bounce | `THREE.AOBaker` / vertex irradiance | Bakes contact AO & 1-bounce irradiance into `COLOR_0` (Web via `three-live/lighting` and native CLI) |
+| Real-time mirrors | `userData.xr = { planarMirror: true \| { maxBounces: 2 } }` (`three-live/mirrors`) | Kooima off-axis projection on WebGPU + WebGL2 + iOS + Android, PMREM fallback |
 | Day / dusk / night lighting | `scene.userData.xr = { moods: { ... } }` + `mood="..."` | Declarative time-of-day, sun/sky/ground, `bounceOff`, `lightDecay`, `glassEnvAttenuation`, `exposure` |
 
 ## DO vs. DO NOT Cheat Sheet

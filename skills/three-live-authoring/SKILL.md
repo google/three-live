@@ -113,20 +113,20 @@ description: >-
 
 ## 2.5 Choose the Right Built-In First
 
-Before hand-building boxes or custom meshes, check the built-in kits, textures, and traits. **All door, window, and wall openings use finished-opening dimensions** (clear width × height between finished surfaces, not rough openings).
+Before hand-building boxes or custom meshes, check the built-in kits, textures, and traits. **Pass matching finished-opening `width × height` to wall openings, doors, and windows** (no rough-opening padding): `DoorGeometry` keeps `width × height` clear inside the jambs (extending `frameWidth` outward), while `WindowGeometry` uses `width × height` as the outer frame perimeter (insetting `frameWidth` inward).
 
 | Need | Built-In API | Key Options |
 |---|---|---|
 | Mitered multi-wall shells | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | L/T/X hubs, openings, `[front, back, trim]` material groups |
 | Doors (incl. interactive rigs) | `THREE.Architecture.createDoorGroup` / `DoorGeometry` | `swing`, `pocket` (`pocketRecess: 'flush'`), `bypass`, `sectional`, `slider`, `barn`, `bifold`, `trimless`, `splitFrame` / `{ extFrame, intFrame, track, reveal }` |
 | Windows (incl. clad & corner) | `THREE.Architecture.createWindowGroup` / `WindowGeometry` | `casement`, `single-hung`, `double-hung`, `slider`, `awning`, `hopper`, `round`, `corner-90`, `wallDepth`, `{ extFrame, intFrame }` |
-| Recessed coves & LED channels | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | `profile: 'slot' \| 'shelf' \| 'recessed-led'`, `userData.cutout` for `SlabGeometry` |
-| Interiors & millwork | `THREE.Interior.CabinetRunGeometry` / `ClosetSystemGeometry` / `ShowerEnclosureGeometry` / `FinishZoneGeometry` | `gola` shadow reveal slot, parametric cabinetry/closets/showers/finish zones |
-| Trees & fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, `COLOR_0` AO, `crown.density`, vertical shiplap `backing` slot |
+| Recessed coves & LED channels | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | Cove `profile: 'slot' \| 'shelf' \| 'recessed-led'`; both emit `userData.cutout` for `SlabGeometry` |
+| Interiors & millwork | `THREE.Interior.CabinetRunGeometry` / `ClosetSystemGeometry` / `ShowerEnclosureGeometry` / `FinishZoneGeometry` | `doorStyle: 'gola'` shadow reveal slot, parametric cabinetry/closets/showers/finish zones |
+| Trees & fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, `COLOR_0` AO, `crown.density`, shiplap `backing` groove slot (horizontal & vertical) |
 | Furniture & dining sets | `THREE.Furniture` (`createDiningSet`, `SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, …) | Pre-rigged assemblies + `tuck` |
-| Seamless PBR textures (21 presets) | `THREE.ProceduralTexture.<preset>` or `userData.xr.material` | `wood`, `marble`, `brick`, `concrete`, `brushedMetal`, `rust`, `leather`, `fabric`, `carbonFiber`, `checkerboard`, `grid`, `clapboard`, `shiplap` (`buttJoints: 0` for decking), `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo`, `bark` (packed `orm.R` `aoMap`) |
-| Baked vertex AO / irradiance | `THREE.AOBaker` | Bakes soft contact AO & 1-bounce irradiance into `COLOR_0` |
-| Planar mirrors | `userData.xr = { planarMirror: true }` (`three-live/mirrors`) | Kooima off-axis projection (WebGPU + WebGL2 + iOS + Android), `maxBounces: 2`, PMREM fallback |
+| Seamless PBR textures (21 presets) | `THREE.ProceduralTexture.<preset>` or `userData.xr.material` | `wood`, `marble`, `brick`, `concrete`, `brushedMetal`, `rust`, `leather`, `fabric`, `carbonFiber`, `checkerboard`, `grid`, `clapboard`, `shiplap` (`buttJoints: 0` for decking; `boardAspect` when `buttJoints > 0`), `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo`, `bark` (packed `orm.R` `aoMap`) |
+| Baked vertex AO / irradiance | `THREE.AOBaker` | Bakes soft contact AO & 1-bounce irradiance into `COLOR_0` (Web `three-live/lighting` + native CLI) |
+| Planar mirrors | `userData.xr = { planarMirror: true \| { maxBounces: 2 } }` (`three-live/mirrors`) | Kooima off-axis projection (WebGPU + WebGL2 + iOS + Android), PMREM fallback |
 | Declarative lighting moods | `scene.userData.xr = { moods }` + `<three-live mood="...">` | Time-of-day, sky/sun/ground overrides, `bounceOff`, `lightDecay`, `glassEnvAttenuation`, `exposure` |
 
 ---
