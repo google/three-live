@@ -550,4 +550,151 @@ final class PlanarMirrorControllerTests: XCTestCase {
     ] as [String: Any])
     XCTAssertEqual(usdFb?.planarMirror?.fallbackColor, "#c4beb5")
   }
+
+  func testAcceleratedOcclusionBvhDirtyCacheLastBlockerAndFallback() {
+    // Parse + Codable round-trip for occlusionCheck
+    let parsedOcc = XRLiveTraitParser.parsePlanarMirror(["occlusionCheck": true] as [String: Any])
+    XCTAssertEqual(parsedOcc?.occlusionCheck, true)
+    let parsedDefault = XRLiveTraitParser.parsePlanarMirror(["resolution": 256] as [String: Any])
+    XCTAssertEqual(parsedDefault?.occlusionCheck, false)
+    if let enc = parsedOcc.flatMap({ try? JSONEncoder().encode($0) }),
+      let dec = try? JSONDecoder().decode(XRLivePlanarMirror.self, from: enc)
+    {
+      XCTAssertEqual(dec.occlusionCheck, true)
+    } else {
+      XCTFail("Expected XRLivePlanarMirror Codable round-trip with occlusionCheck")
+    }
+
+    func makeTrans(_ x: Double, _ y: Double, _ z: Double) -> simd_double4x4 {
+      var m = matrix_identity_double4x4
+      m[3] = SIMD4<Double>(x, y, z, 1.0)
+      return m
+    }
+    func makeQuad(_ w: Float, _ h: Float, slots: [UInt16]? = nil) -> PlanarMirrorOcclusionBvh {
+      let hw = 0.5 * w, hh = 0.5 * h
+      return PlanarMirrorOcclusionBvh(
+        positions: [-hw, -hh, 0, hw, -hh, 0, hw, hh, 0, -hw, hh, 0],
+        indices: [0, 1, 2, 0, 2, 3],
+        materialSlots: slots
+      )
+    }
+    func makeGrid(_ nx: Int, _ ny: Int, _ w: Float, _ h: Float) -> PlanarMirrorOcclusionBvh {
+      var pos: [Float] = []
+      var idx: [UInt32] = []
+      for j in 0...ny {
+        let y = (Float(j) / Float(ny) - 0.5) * h
+        for i in 0...nx {
+          let x = (Float(i) / Float(nx) - 0.5) * w
+          pos.append(contentsOf: [x, y, 0])
+        }
+      }
+      for j in 0..<ny {
+        for i in 0..<nx {
+          let a = UInt32(j * (nx + 1) + i)
+          let b = a + 1
+          let c = a + UInt32(nx + 1)
+          let d = c + 1
+          idx.append(contentsOf: [a, b, d, a, d, c])
+        }
+      }
+      return PlanarMirrorOcclusionBvh(positions: pos, indices: idx)
+    }
+
+    var meshes: [PlanarMirrorOccluderMesh] = []
+    let small = makeQuad(0.5, 0.5)
+    for i in 0..<200 {
+      meshes.append(PlanarMirrorOccluderMesh(
+        id: "prop_\(i)", bvh: small,
+        worldMatrix: makeTrans(20.0 + Double(i % 20) * 2.0, 1.5, -10.0 + Double(i / 20) * 2.0)
+      ))
+    }
+    meshes.append(PlanarMirrorOccluderMesh(id: "bath", bvh: makeQuad(2, 2), worldMatrix: makeTrans(0, 1.5, 0)))
+    let denseWall = makeGrid(50, 50, 20, 8)
+    XCTAssertEqual(denseWall.triCount, 5000)
+    XCTAssertGreaterThan(denseWall.nodeCount, 100)
+    meshes.append(PlanarMirrorOccluderMesh(id: "Batch_Wall", bvh: denseWall, worldMatrix: makeTrans(0, 1.5, 2)))
+
+    let occ = PlanarMirrorOcclusionIndex()
+    occ.setOccluders(meshes)
+    let quad = PlanarMirrorQuad(
+      pa: SIMD3<Double>(-1, 0.5, 0),
+      pb: SIMD3<Double>(1, 0.5, 0),
+      pc: SIMD3<Double>(-1, 2.5, 0)
+    )
+    let ctrl = PlanarMirrorController()
+    ctrl.register(surfaces: [
+      PlanarMirrorSurface(
+        id: "bath",
+        options: XRLivePlanarMirror(resolution: 256, maxDistance: 12, dirtyThreshold: 0.005, occlusionCheck: true),
+        worldCenter: SIMD3<Double>(0, 1.5, 0),
+        worldNormal: SIMD3<Double>(0, 0, 1),
+        visible: true,
+        quad: quad
+      )
+    ])
+    let proj = matrix_identity_double4x4
+    let fwd = SIMD3<Double>(0, 0, -1)
+    let up = SIMD3<Double>(0, 1, 0)
+
+    // Cold frame: occluded with SAH BLAS + TLAS.
+    let p1 = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0, 1.5, 4), cameraForward: fwd, cameraUp: up,
+      projection: proj, occlusionIndex: occ
+    )
+    XCTAssertFalse(p1[0].gate.active)
+    XCTAssertEqual(p1[0].gate.fallbackReason, .occluded)
+    let s1 = occ.stats
+    XCTAssertEqual(s1.tlasBuilds, 1)
+    XCTAssertEqual(s1.raysCast, 5)
+    XCTAssertGreaterThanOrEqual(s1.blockerHits, 4)
+    XCTAssertLessThan(s1.triTests, 250)
+
+    // Sub-threshold eye move -> dirty cache hit, 0 rays cast.
+    _ = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0.002, 1.5, 4), cameraForward: fwd, cameraUp: up,
+      projection: proj, occlusionIndex: occ
+    )
+    let s2 = occ.stats
+    XCTAssertEqual(s2.cacheHits, 1)
+    XCTAssertEqual(s2.raysCast, s1.raysCast)
+
+    // Drag past dirtyThreshold -> all 5 rays hit cached per-ray blocker in 1 mesh test each.
+    let p3 = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0.3, 1.5, 4), cameraForward: fwd, cameraUp: up,
+      projection: proj, occlusionIndex: occ
+    )
+    XCTAssertEqual(p3[0].gate.fallbackReason, .occluded)
+    let s3 = occ.stats
+    XCTAssertEqual(s3.blockerHits - s2.blockerHits, 5)
+    XCTAssertEqual(s3.meshTests - s2.meshTests, 5)
+
+    // Hiding wall restores live mirror pass at identical eye position.
+    occ.setOccluderVisible("Batch_Wall", visible: false)
+    let p4 = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0.3, 1.5, 4), cameraForward: fwd, cameraUp: up,
+      projection: proj, occlusionIndex: occ
+    )
+    XCTAssertTrue(p4[0].gate.active)
+    XCTAssertNil(p4[0].gate.fallbackReason)
+
+    // Multi-material slot flip + last-open-ray early exit + cull modes.
+    let win = PlanarMirrorOccluderMesh(
+      id: "win",
+      bvh: makeQuad(6, 4, slots: [0, 1]),
+      worldMatrix: makeTrans(0, 1.5, 2),
+      materialSlots: [
+        PlanarMirrorOccluderSlot(opaque: false, cullMode: .front),
+        PlanarMirrorOccluderSlot(opaque: true, cullMode: .front),
+      ]
+    )
+    occ.setOccluders([win])
+    XCTAssertFalse(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
+    let rBefore = occ.stats.raysCast
+    XCTAssertFalse(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0.05, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
+    XCTAssertEqual(occ.stats.raysCast - rBefore, 1)
+    occ.setOccluderMaterialSlot("win", slotIndex: 0, slot: PlanarMirrorOccluderSlot(opaque: true, cullMode: .back))
+    XCTAssertFalse(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0.05, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
+    occ.setOccluderMaterialSlot("win", slotIndex: 0, slot: PlanarMirrorOccluderSlot(opaque: true, cullMode: .double))
+    XCTAssertTrue(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0.05, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
+  }
 }

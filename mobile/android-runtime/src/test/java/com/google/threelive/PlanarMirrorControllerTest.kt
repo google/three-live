@@ -636,4 +636,135 @@ class PlanarMirrorControllerTest {
     val parsedBad = XRLiveSceneCoreHelper.parsePlanarMirror(mapOf("fallbackColor" to "not-hex"))
     assertNull(parsedBad?.fallbackColor)
   }
+
+  @Test
+  fun acceleratedOcclusion_bvhDirtyCacheLastBlockerAndFallback() {
+    val parsedOcc = XRLiveSceneCoreHelper.parsePlanarMirror(mapOf("occlusionCheck" to true))
+    assertEquals(true, parsedOcc?.occlusionCheck)
+    val parsedDef = XRLiveSceneCoreHelper.parsePlanarMirror(mapOf("resolution" to 256))
+    assertEquals(false, parsedDef?.occlusionCheck)
+
+    fun makeTrans(x: Double, y: Double, z: Double) = doubleArrayOf(
+      1.0, 0.0, 0.0, 0.0,
+      0.0, 1.0, 0.0, 0.0,
+      0.0, 0.0, 1.0, 0.0,
+      x, y, z, 1.0,
+    )
+    fun makeQuad(w: Float, h: Float, slots: IntArray? = null): PlanarMirrorOcclusionBvh {
+      val hw = 0.5f * w; val hh = 0.5f * h
+      return PlanarMirrorOcclusionBvh(
+        floatArrayOf(-hw, -hh, 0f, hw, -hh, 0f, hw, hh, 0f, -hw, hh, 0f),
+        intArrayOf(0, 1, 2, 0, 2, 3),
+        slots,
+      )
+    }
+    fun makeGrid(nx: Int, ny: Int, w: Float, h: Float): PlanarMirrorOcclusionBvh {
+      val pos = FloatArray((nx + 1) * (ny + 1) * 3)
+      var pi = 0
+      for (j in 0..ny) {
+        val y = (j.toFloat() / ny - 0.5f) * h
+        for (i in 0..nx) {
+          pos[pi++] = (i.toFloat() / nx - 0.5f) * w
+          pos[pi++] = y
+          pos[pi++] = 0f
+        }
+      }
+      val idx = IntArray(nx * ny * 6)
+      var ii = 0
+      for (j in 0 until ny) {
+        for (i in 0 until nx) {
+          val a = j * (nx + 1) + i
+          val b = a + 1; val c = a + nx + 1; val d = c + 1
+          idx[ii++] = a; idx[ii++] = b; idx[ii++] = d
+          idx[ii++] = a; idx[ii++] = d; idx[ii++] = c
+        }
+      }
+      return PlanarMirrorOcclusionBvh(pos, idx)
+    }
+
+    val meshes = ArrayList<PlanarMirrorOccluderMesh>(202)
+    val small = makeQuad(0.5f, 0.5f)
+    for (i in 0 until 200) {
+      meshes.add(PlanarMirrorOccluderMesh("prop_$i", small, makeTrans(20.0 + (i % 20) * 2.0, 1.5, -10.0 + (i / 20) * 2.0)))
+    }
+    meshes.add(PlanarMirrorOccluderMesh("bath", makeQuad(2f, 2f), makeTrans(0.0, 1.5, 0.0)))
+    val denseWall = makeGrid(50, 50, 20f, 8f)
+    assertEquals(5000, denseWall.triCount)
+    assertTrue(denseWall.nodeCount > 100)
+    meshes.add(PlanarMirrorOccluderMesh("Batch_Wall", denseWall, makeTrans(0.0, 1.5, 2.0)))
+
+    val occ = PlanarMirrorOcclusionIndex()
+    occ.setOccluders(meshes)
+    val quad = PlanarMirrorQuad(
+      doubleArrayOf(-1.0, 0.5, 0.0),
+      doubleArrayOf(1.0, 0.5, 0.0),
+      doubleArrayOf(-1.0, 2.5, 0.0),
+    )
+    val ctrl = PlanarMirrorController()
+    ctrl.register(
+      listOf(
+        PlanarMirrorSurface(
+          id = "bath",
+          options = XRPlanarMirrorTrait(resolution = 256, maxDistance = 12.0, dirtyThreshold = 0.005, occlusionCheck = true),
+          worldCenter = doubleArrayOf(0.0, 1.5, 0.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          visible = true,
+          quad = quad,
+        ),
+      ),
+    )
+    val proj = makeTrans(0.0, 0.0, 0.0)
+    val fwd = doubleArrayOf(0.0, 0.0, -1.0)
+    val up = doubleArrayOf(0.0, 1.0, 0.0)
+
+    // Cold frame: occluded with SAH BLAS + TLAS.
+    val p1 = ctrl.evaluateFrame(doubleArrayOf(0.0, 1.5, 4.0), fwd, up, proj, occlusionIndex = occ)
+    assertFalse(p1[0].gate.active)
+    assertEquals(PlanarMirrorFallbackReason.OCCLUDED, p1[0].gate.fallbackReason)
+    val s1 = occ.stats
+    assertEquals(1, s1.tlasBuilds)
+    assertEquals(5, s1.raysCast)
+    assertTrue(s1.blockerHits >= 4)
+    assertTrue(s1.triTests < 250)
+
+    // Sub-threshold move -> dirty cache hit, 0 rays cast.
+    ctrl.evaluateFrame(doubleArrayOf(0.002, 1.5, 4.0), fwd, up, proj, occlusionIndex = occ)
+    val s2 = occ.stats
+    assertEquals(1, s2.cacheHits)
+    assertEquals(s1.raysCast, s2.raysCast)
+
+    // Drag past threshold -> all 5 rays hit cached per-ray blocker in 1 mesh test each.
+    val p3 = ctrl.evaluateFrame(doubleArrayOf(0.3, 1.5, 4.0), fwd, up, proj, occlusionIndex = occ)
+    assertEquals(PlanarMirrorFallbackReason.OCCLUDED, p3[0].gate.fallbackReason)
+    val s3 = occ.stats
+    assertEquals(5, s3.blockerHits - s2.blockerHits)
+    assertEquals(5, s3.meshTests - s2.meshTests)
+
+    // Hiding wall restores live mirror at identical eye position.
+    occ.setOccluderVisible("Batch_Wall", false)
+    val p4 = ctrl.evaluateFrame(doubleArrayOf(0.3, 1.5, 4.0), fwd, up, proj, occlusionIndex = occ)
+    assertTrue(p4[0].gate.active)
+    assertNull(p4[0].gate.fallbackReason)
+
+    // Multi-material slot flip + last-open-ray early exit + cull modes.
+    val win = PlanarMirrorOccluderMesh(
+      id = "win",
+      bvh = makeQuad(6f, 4f, intArrayOf(0, 1)),
+      worldMatrix = makeTrans(0.0, 1.5, 2.0),
+      materialSlots = listOf(
+        PlanarMirrorOccluderSlot(opaque = false, cullMode = PlanarMirrorOccluderCullMode.FRONT),
+        PlanarMirrorOccluderSlot(opaque = true, cullMode = PlanarMirrorOccluderCullMode.FRONT),
+      ),
+    )
+    occ.setOccluders(listOf(win))
+    val center = doubleArrayOf(0.0, 1.5, 0.0)
+    assertFalse(occ.isMirrorOccluded("bath", doubleArrayOf(0.0, 1.5, 4.0), center, quad))
+    val rBefore = occ.stats.raysCast
+    assertFalse(occ.isMirrorOccluded("bath", doubleArrayOf(0.05, 1.5, 4.0), center, quad))
+    assertEquals(1, occ.stats.raysCast - rBefore)
+    occ.setOccluderMaterialSlot("win", 0, PlanarMirrorOccluderSlot(opaque = true, cullMode = PlanarMirrorOccluderCullMode.BACK))
+    assertFalse(occ.isMirrorOccluded("bath", doubleArrayOf(0.05, 1.5, 4.0), center, quad))
+    occ.setOccluderMaterialSlot("win", 0, PlanarMirrorOccluderSlot(opaque = true, cullMode = PlanarMirrorOccluderCullMode.DOUBLE))
+    assertTrue(occ.isMirrorOccluded("bath", doubleArrayOf(0.05, 1.5, 4.0), center, quad))
+  }
 }

@@ -32,6 +32,7 @@ public enum PlanarMirrorFallbackReason: String, Codable, Equatable, Sendable {
   case outOfRange = "out-of-range"
   case degenerate
   case vramBudget = "vram-budget"
+  case occluded
 }
 
 /// How sibling mirrors should be rendered while capturing a planar mirror pass.
@@ -1082,7 +1083,9 @@ public final class PlanarMirrorController {
     farPlane: Double = 100.0,
     hasMipmaps: Bool = true,
     hasHalfFloat: Bool = true,
-    maxRenderbufferSize: Int = 2048
+    maxRenderbufferSize: Int = 2048,
+    occlusionIndex: PlanarMirrorOcclusionIndex? = nil,
+    occlusionCheck: Bool = false
   ) -> [PlanarMirrorPassState] {
     if surfaces.isEmpty {
       lastPassStates = []
@@ -1110,7 +1113,7 @@ public final class PlanarMirrorController {
     gatedIndices.reserveCapacity(surfaces.count)
     for i in 0..<surfaces.count {
       let surface = surfaces[i]
-      let gate = Self.evaluateGate(
+      var gate = Self.evaluateGate(
         cameraPosition: cameraPosition,
         mirrorCenter: surface.worldCenter,
         mirrorNormal: surface.worldNormal,
@@ -1118,6 +1121,24 @@ public final class PlanarMirrorController {
         visible: surface.visible,
         isStereoXR: isStereoXR
       )
+      if gate.active, (surface.options.occlusionCheck || occlusionCheck), let occ = occlusionIndex {
+        if occ.isMirrorOccluded(
+          mirrorId: surface.id,
+          eye: cameraPosition,
+          center: surface.worldCenter,
+          quad: surface.quad,
+          dirtyThreshold: surface.options.dirtyThreshold,
+          externalRevision: sceneRevision
+        ) {
+          gate = PlanarMirrorGateResult(
+            active: false,
+            distance: gate.distance,
+            signedDistance: gate.signedDistance,
+            reflectionWeight: 0.0,
+            fallbackReason: .occluded
+          )
+        }
+      }
       gates.append(gate)
       cache[i].activeThisFrame = gate.active
       if gate.active {
@@ -1356,5 +1377,904 @@ public final class PlanarMirrorController {
     lastEvictedIds = evicted
     lastPassStates = out
     return out
+  }
+}
+
+// MARK: - Accelerated 5-Ray Planar-Mirror Occlusion (SAH BLAS + TLAS, Last-Blocker & Dirty Cache)
+
+/// Face-culling mode matching Three.js `FrontSide` / `BackSide` / `DoubleSide`.
+public enum PlanarMirrorOccluderCullMode: Int, Codable, Equatable, Sendable {
+  case front = 0
+  case back = 1
+  case double = 2
+}
+
+/// Per-material-slot opacity and face-culling override for multi-material occluder meshes.
+public struct PlanarMirrorOccluderSlot: Equatable, Sendable {
+  public var opaque: Bool
+  public var cullMode: PlanarMirrorOccluderCullMode
+
+  public init(opaque: Bool, cullMode: PlanarMirrorOccluderCullMode = .front) {
+    self.opaque = opaque
+    self.cullMode = cullMode
+  }
+}
+
+/// Cumulative diagnostic counters for `PlanarMirrorOcclusionIndex`.
+public struct PlanarMirrorOcclusionStats: Equatable, Sendable {
+  public var queries: Int = 0
+  public var cacheHits: Int = 0
+  public var blockerHits: Int = 0
+  public var raysCast: Int = 0
+  public var meshTests: Int = 0
+  public var triTests: Int = 0
+  public var bvhBuilds: Int = 0
+  public var tlasBuilds: Int = 0
+
+  public init() {}
+}
+
+private enum MirrorOccConst {
+  static let quadOffsets: [(Double, Double)] = [
+    (0.0, 0.0), (-0.375, -0.375), (0.375, -0.375), (-0.375, 0.375), (0.375, 0.375),
+  ]
+  static let rayNear: Double = 0.01
+  static let rayMargin: Double = 0.02
+  static let minDist: Double = 0.03
+  static let bvhLeafTris: Int = 8
+  static let bvhMinTris: Int = 16
+  static let bvhMaxDepth: Int = 28
+  static let bvhBins: Int = 8
+  static let tlasMinMeshes: Int = 16
+  static let tlasLeafItems: Int = 4
+  static let aabbEps: Double = 1e-5
+
+  @inline(__always)
+  static func padMin(_ v: Double) -> Float {
+    Float(v - Swift.max(aabbEps, Swift.abs(v) * 2e-7))
+  }
+
+  @inline(__always)
+  static func padMax(_ v: Double) -> Float {
+    Float(v + Swift.max(aabbEps, Swift.abs(v) * 2e-7))
+  }
+
+  @inline(__always)
+  static func safeInv(_ d: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3<Double>(
+      Swift.abs(d.x) >= 1e-30 ? 1.0 / d.x : 0.0,
+      Swift.abs(d.y) >= 1e-30 ? 1.0 / d.y : 0.0,
+      Swift.abs(d.z) >= 1e-30 ? 1.0 / d.z : 0.0
+    )
+  }
+
+  @inline(__always)
+  static func rayAabbHitT(
+    minX: Double, minY: Double, minZ: Double,
+    maxX: Double, maxY: Double, maxZ: Double,
+    ro: SIMD3<Double>, inv: SIMD3<Double>, tMin: Double, tMax: Double
+  ) -> Double {
+    var lo = tMin
+    var hi = tMax
+    if inv.x != 0.0 {
+      let t1 = (minX - ro.x) * inv.x
+      let t2 = (maxX - ro.x) * inv.x
+      let xl = t1 < t2 ? t1 : t2
+      let xh = t1 > t2 ? t1 : t2
+      if xl > lo { lo = xl }
+      if xh < hi { hi = xh }
+      if lo > hi { return .infinity }
+    } else if ro.x < minX || ro.x > maxX {
+      return .infinity
+    }
+    if inv.y != 0.0 {
+      let t1 = (minY - ro.y) * inv.y
+      let t2 = (maxY - ro.y) * inv.y
+      let yl = t1 < t2 ? t1 : t2
+      let yh = t1 > t2 ? t1 : t2
+      if yl > lo { lo = yl }
+      if yh < hi { hi = yh }
+      if lo > hi { return .infinity }
+    } else if ro.y < minY || ro.y > maxY {
+      return .infinity
+    }
+    if inv.z != 0.0 {
+      let t1 = (minZ - ro.z) * inv.z
+      let t2 = (maxZ - ro.z) * inv.z
+      let zl = t1 < t2 ? t1 : t2
+      let zh = t1 > t2 ? t1 : t2
+      if zl > lo { lo = zl }
+      if zh < hi { hi = zh }
+      if lo > hi { return .infinity }
+    } else if ro.z < minZ || ro.z > maxZ {
+      return .infinity
+    }
+    return lo <= hi ? lo : .infinity
+  }
+
+  /// Builds a flat-array 8-bin SAH BVH over `count` finite AABBs (`boxes` = 6 doubles per item).
+  static func buildFlatSahBvh(
+    boxes: [Double], count: Int, leafMax: Int, maxDepth: Int
+  ) -> (bounds: [Float], meta: [Int], order: [Int]) {
+    var order = Array(0..<count)
+    if count == 0 { return ([], [], []) }
+    let maxNodes = Swift.max(1, count * 2)
+    var bounds: [Float] = [0, 0, 0, 0, 0, 0]
+    var meta: [Int] = [0, 0]
+    bounds.reserveCapacity(Swift.min(count, 256) * 12)
+    meta.reserveCapacity(Swift.min(count, 256) * 4)
+    var stack: [(Int, Int, Int, Int)] = [(0, 0, count, 0)]
+    stack.reserveCapacity(maxDepth * 2 + 4)
+
+    var binCnt = Array(repeating: 0, count: bvhBins)
+    var binMin = Array(repeating: 0.0, count: bvhBins * 3)
+    var binMax = Array(repeating: 0.0, count: bvhBins * 3)
+    var lCntArr = Array(repeating: 0, count: bvhBins - 1)
+    var lCostArr = Array(repeating: 0.0, count: bvhBins - 1)
+
+    while let (ni, start, len, depth) = stack.popLast() {
+      let end = start + len
+      var mnX = Double.infinity, mnY = Double.infinity, mnZ = Double.infinity
+      var mxX = -Double.infinity, mxY = -Double.infinity, mxZ = -Double.infinity
+      var cMnX = Double.infinity, cMnY = Double.infinity, cMnZ = Double.infinity
+      var cMxX = -Double.infinity, cMxY = -Double.infinity, cMxZ = -Double.infinity
+      for i in start..<end {
+        let bo = order[i] * 6
+        let x0 = boxes[bo], y0 = boxes[bo + 1], z0 = boxes[bo + 2]
+        let x1 = boxes[bo + 3], y1 = boxes[bo + 4], z1 = boxes[bo + 5]
+        if x0 < mnX { mnX = x0 }
+        if y0 < mnY { mnY = y0 }
+        if z0 < mnZ { mnZ = z0 }
+        if x1 > mxX { mxX = x1 }
+        if y1 > mxY { mxY = y1 }
+        if z1 > mxZ { mxZ = z1 }
+        let cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1), cz = 0.5 * (z0 + z1)
+        if cx < cMnX { cMnX = cx }
+        if cy < cMnY { cMnY = cy }
+        if cz < cMnZ { cMnZ = cz }
+        if cx > cMxX { cMxX = cx }
+        if cy > cMxY { cMxY = cy }
+        if cz > cMxZ { cMxZ = cz }
+      }
+      let nbo = ni * 6
+      bounds[nbo] = padMin(mnX)
+      bounds[nbo + 1] = padMin(mnY)
+      bounds[nbo + 2] = padMin(mnZ)
+      bounds[nbo + 3] = padMax(mxX)
+      bounds[nbo + 4] = padMax(mxY)
+      bounds[nbo + 5] = padMax(mxZ)
+
+      let nodeCount = meta.count / 2
+      if len <= leafMax || depth >= maxDepth || nodeCount + 2 > maxNodes {
+        meta[ni * 2] = start
+        meta[ni * 2 + 1] = len
+        continue
+      }
+
+      var bestAxis = -1
+      var bestSplit = 0
+      var bestCost = Double.infinity
+      var bestCMin = 0.0
+      var bestScale = 0.0
+
+      for axis in 0..<3 {
+        let cMin = axis == 0 ? cMnX : (axis == 1 ? cMnY : cMnZ)
+        let cMax = axis == 0 ? cMxX : (axis == 1 ? cMxY : cMxZ)
+        let ext = cMax - cMin
+        if !(ext > 1e-7) { continue }
+        let scale = Double(bvhBins) / ext
+        for b in 0..<bvhBins {
+          binCnt[b] = 0
+          let o = b * 3
+          binMin[o] = .infinity; binMin[o + 1] = .infinity; binMin[o + 2] = .infinity
+          binMax[o] = -.infinity; binMax[o + 1] = -.infinity; binMax[o + 2] = -.infinity
+        }
+        for i in start..<end {
+          let bo = order[i] * 6
+          let c = 0.5 * (boxes[bo + axis] + boxes[bo + axis + 3])
+          let bi = Swift.max(0, Swift.min(bvhBins - 1, Int((c - cMin) * scale)))
+          binCnt[bi] += 1
+          let o = bi * 3
+          if boxes[bo] < binMin[o] { binMin[o] = boxes[bo] }
+          if boxes[bo + 1] < binMin[o + 1] { binMin[o + 1] = boxes[bo + 1] }
+          if boxes[bo + 2] < binMin[o + 2] { binMin[o + 2] = boxes[bo + 2] }
+          if boxes[bo + 3] > binMax[o] { binMax[o] = boxes[bo + 3] }
+          if boxes[bo + 4] > binMax[o + 1] { binMax[o + 1] = boxes[bo + 4] }
+          if boxes[bo + 5] > binMax[o + 2] { binMax[o + 2] = boxes[bo + 5] }
+        }
+        var lCnt = 0
+        var lx0 = Double.infinity, ly0 = Double.infinity, lz0 = Double.infinity
+        var lx1 = -Double.infinity, ly1 = -Double.infinity, lz1 = -Double.infinity
+        for s in 0..<(bvhBins - 1) {
+          let c = binCnt[s]
+          if c > 0 {
+            lCnt += c
+            let o = s * 3
+            if binMin[o] < lx0 { lx0 = binMin[o] }
+            if binMin[o + 1] < ly0 { ly0 = binMin[o + 1] }
+            if binMin[o + 2] < lz0 { lz0 = binMin[o + 2] }
+            if binMax[o] > lx1 { lx1 = binMax[o] }
+            if binMax[o + 1] > ly1 { ly1 = binMax[o + 1] }
+            if binMax[o + 2] > lz1 { lz1 = binMax[o + 2] }
+          }
+          lCntArr[s] = lCnt
+          if lCnt > 0 {
+            let dx = lx1 - lx0, dy = ly1 - ly0, dz = lz1 - lz0
+            lCostArr[s] = (dx * dy + dy * dz + dz * dx) * Double(lCnt)
+          } else {
+            lCostArr[s] = 0.0
+          }
+        }
+        var rCnt = 0
+        var rx0 = Double.infinity, ry0 = Double.infinity, rz0 = Double.infinity
+        var rx1 = -Double.infinity, ry1 = -Double.infinity, rz1 = -Double.infinity
+        for s in stride(from: bvhBins - 1, through: 1, by: -1) {
+          let c = binCnt[s]
+          if c > 0 {
+            rCnt += c
+            let o = s * 3
+            if binMin[o] < rx0 { rx0 = binMin[o] }
+            if binMin[o + 1] < ry0 { ry0 = binMin[o + 1] }
+            if binMin[o + 2] < rz0 { rz0 = binMin[o + 2] }
+            if binMax[o] > rx1 { rx1 = binMax[o] }
+            if binMax[o + 1] > ry1 { ry1 = binMax[o + 1] }
+            if binMax[o + 2] > rz1 { rz1 = binMax[o + 2] }
+          }
+          let lc = lCntArr[s - 1]
+          if lc > 0 && rCnt > 0 {
+            let dx = rx1 - rx0, dy = ry1 - ry0, dz = rz1 - rz0
+            let cost = lCostArr[s - 1] + (dx * dy + dy * dz + dz * dx) * Double(rCnt)
+            if cost < bestCost {
+              bestCost = cost
+              bestAxis = axis
+              bestSplit = s - 1
+              bestCMin = cMin
+              bestScale = scale
+            }
+          }
+        }
+      }
+
+      var mid = start
+      if bestAxis >= 0 {
+        var i = start
+        var j = end
+        while i < j {
+          let bo = order[i] * 6
+          let c = 0.5 * (boxes[bo + bestAxis] + boxes[bo + bestAxis + 3])
+          let bi = Swift.max(0, Swift.min(bvhBins - 1, Int((c - bestCMin) * bestScale)))
+          if bi <= bestSplit {
+            i += 1
+          } else {
+            j -= 1
+            order.swapAt(i, j)
+          }
+        }
+        mid = i
+      }
+
+      if mid <= start || mid >= end {
+        meta[ni * 2] = start
+        meta[ni * 2 + 1] = len
+        continue
+      }
+      let left = nodeCount
+      bounds.append(contentsOf: repeatElement(Float(0), count: 12))
+      meta.append(contentsOf: [0, 0, 0, 0])
+      meta[ni * 2] = left
+      meta[ni * 2 + 1] = 0
+      stack.append((left + 1, mid, end - mid, depth + 1))
+      stack.append((left, start, mid - start, depth + 1))
+    }
+    return (bounds, meta, order)
+  }
+
+  static func invertAffine(_ m: simd_double4x4) -> [Double]? {
+    if m[0][3] != 0 || m[1][3] != 0 || m[2][3] != 0 || m[3][3] != 1 { return nil }
+    let a00 = m[0][0], a10 = m[0][1], a20 = m[0][2]
+    let a01 = m[1][0], a11 = m[1][1], a21 = m[1][2]
+    let a02 = m[2][0], a12 = m[2][1], a22 = m[2][2]
+    let tx = m[3][0], ty = m[3][1], tz = m[3][2]
+    let c00 = a11 * a22 - a12 * a21
+    let c01 = a12 * a20 - a10 * a22
+    let c02 = a10 * a21 - a11 * a20
+    let det = a00 * c00 + a01 * c01 + a02 * c02
+    if !det.isFinite || Swift.abs(det) <= 1e-24 { return nil }
+    let id = 1.0 / det
+    if !id.isFinite { return nil }
+    let r00 = c00 * id, r01 = (a02 * a21 - a01 * a22) * id, r02 = (a01 * a12 - a02 * a11) * id
+    let r10 = c01 * id, r11 = (a00 * a22 - a02 * a20) * id, r12 = (a02 * a10 - a00 * a12) * id
+    let r20 = c02 * id, r21 = (a01 * a20 - a00 * a21) * id, r22 = (a00 * a11 - a01 * a10) * id
+    return [
+      r00, r01, r02, -(r00 * tx + r01 * ty + r02 * tz),
+      r10, r11, r12, -(r10 * tx + r11 * ty + r12 * tz),
+      r20, r21, r22, -(r20 * tx + r21 * ty + r22 * tz),
+    ]
+  }
+
+  static func transformAabb(_ lb: (SIMD3<Double>, SIMD3<Double>), _ m: simd_double4x4) -> (min: SIMD3<Double>, max: SIMD3<Double>)? {
+    let c = 0.5 * (lb.0 + lb.1)
+    let h = 0.5 * (lb.1 - lb.0)
+    let wx = m[0][0] * c.x + m[1][0] * c.y + m[2][0] * c.z + m[3][0]
+    let wy = m[0][1] * c.x + m[1][1] * c.y + m[2][1] * c.z + m[3][1]
+    let wz = m[0][2] * c.x + m[1][2] * c.y + m[2][2] * c.z + m[3][2]
+    let ex = Swift.abs(m[0][0]) * h.x + Swift.abs(m[1][0]) * h.y + Swift.abs(m[2][0]) * h.z + aabbEps
+    let ey = Swift.abs(m[0][1]) * h.x + Swift.abs(m[1][1]) * h.y + Swift.abs(m[2][1]) * h.z + aabbEps
+    let ez = Swift.abs(m[0][2]) * h.x + Swift.abs(m[1][2]) * h.y + Swift.abs(m[2][2]) * h.z + aabbEps
+    let mn = SIMD3<Double>(wx - ex, wy - ey, wz - ez)
+    let mx = SIMD3<Double>(wx + ex, wy + ey, wz + ez)
+    guard mn.x.isFinite && mn.y.isFinite && mn.z.isFinite && mx.x.isFinite && mx.y.isFinite && mx.z.isFinite else {
+      return nil
+    }
+    return (min: mn, max: mx)
+  }
+}
+
+/// Local-space flat-array 8-bin SAH triangle BVH (BLAS) for planar-mirror occlusion probes.
+public final class PlanarMirrorOcclusionBvh: @unchecked Sendable {
+  private let tris: [Float] // 9 floats per tri: v0, e1, e2
+  private let matSlots: [UInt16]?
+  private let bounds: [Float]
+  private let meta: [Int]
+  public let triCount: Int
+  public let nodeCount: Int
+  public let localBounds: (min: SIMD3<Double>, max: SIMD3<Double>)?
+
+  public init(positions: [Float], indices: [UInt32]? = nil, materialSlots: [UInt16]? = nil) {
+    let vCount = positions.count / 3
+    let triCap = indices.map { $0.count / 3 } ?? (vCount / 3)
+    var rawTris: [Float] = []
+    rawTris.reserveCapacity(triCap * 9)
+    var rawSlots: [UInt16]? = materialSlots != nil ? [] : nil
+    rawSlots?.reserveCapacity(triCap)
+    var boxes: [Double] = []
+    if triCap >= MirrorOccConst.bvhMinTris { boxes.reserveCapacity(triCap * 6) }
+    var mn = SIMD3<Double>(repeating: .infinity)
+    var mx = SIMD3<Double>(repeating: -.infinity)
+    var tLen = 0
+
+    for t in 0..<triCap {
+      let ia: Int, ib: Int, ic: Int
+      if let ix = indices {
+        ia = Int(ix[t * 3]); ib = Int(ix[t * 3 + 1]); ic = Int(ix[t * 3 + 2])
+      } else {
+        ia = t * 3; ib = t * 3 + 1; ic = t * 3 + 2
+      }
+      if ia >= vCount || ib >= vCount || ic >= vCount { continue }
+      let ax = positions[ia * 3], ay = positions[ia * 3 + 1], az = positions[ia * 3 + 2]
+      let bx = positions[ib * 3], by = positions[ib * 3 + 1], bz = positions[ib * 3 + 2]
+      let cx = positions[ic * 3], cy = positions[ic * 3 + 1], cz = positions[ic * 3 + 2]
+      if !(ax + ay + az + bx + by + bz + cx + cy + cz).isFinite { continue }
+      rawTris.append(contentsOf: [ax, ay, az, bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az])
+      if let src = materialSlots {
+        rawSlots?.append(t < src.count ? src[t] : 0)
+      }
+      let x0 = Double(Swift.min(ax, Swift.min(bx, cx)))
+      let y0 = Double(Swift.min(ay, Swift.min(by, cy)))
+      let z0 = Double(Swift.min(az, Swift.min(bz, cz)))
+      let x1 = Double(Swift.max(ax, Swift.max(bx, cx)))
+      let y1 = Double(Swift.max(ay, Swift.max(by, cy)))
+      let z1 = Double(Swift.max(az, Swift.max(bz, cz)))
+      mn = SIMD3<Double>(Swift.min(mn.x, x0), Swift.min(mn.y, y0), Swift.min(mn.z, z0))
+      mx = SIMD3<Double>(Swift.max(mx.x, x1), Swift.max(mx.y, y1), Swift.max(mx.z, z1))
+      if triCap >= MirrorOccConst.bvhMinTris {
+        boxes.append(contentsOf: [x0, y0, z0, x1, y1, z1])
+      }
+      tLen += 1
+    }
+
+    self.triCount = tLen
+    if tLen == 0 {
+      self.tris = []
+      self.matSlots = nil
+      self.bounds = []
+      self.meta = []
+      self.nodeCount = 0
+      self.localBounds = nil
+      return
+    }
+    self.localBounds = (min: mn, max: mx)
+    if tLen >= MirrorOccConst.bvhMinTris && boxes.count == tLen * 6 {
+      let built = MirrorOccConst.buildFlatSahBvh(
+        boxes: boxes, count: tLen,
+        leafMax: MirrorOccConst.bvhLeafTris, maxDepth: MirrorOccConst.bvhMaxDepth
+      )
+      var ordTris = Array(repeating: Float(0), count: tLen * 9)
+      var ordSlots: [UInt16]? = rawSlots != nil ? Array(repeating: 0, count: tLen) : nil
+      for i in 0..<tLen {
+        let src = built.order[i]
+        let so = src * 9, doff = i * 9
+        for k in 0..<9 { ordTris[doff + k] = rawTris[so + k] }
+        if let rs = rawSlots { ordSlots?[i] = rs[src] }
+      }
+      self.tris = ordTris
+      self.matSlots = ordSlots
+      self.bounds = built.bounds
+      self.meta = built.meta
+      self.nodeCount = built.meta.count / 2
+    } else {
+      self.tris = rawTris
+      self.matSlots = rawSlots
+      self.bounds = []
+      self.meta = []
+      self.nodeCount = 0
+    }
+  }
+
+  private func anyHitRange(
+    start: Int, end: Int,
+    ro: SIMD3<Double>, rd: SIMD3<Double>, tMin: Double, tMax: Double,
+    defaultCull: PlanarMirrorOccluderCullMode,
+    slots: [PlanarMirrorOccluderSlot]?,
+    triTests: inout Int
+  ) -> Bool {
+    for ti in start..<end {
+      let cull: PlanarMirrorOccluderCullMode
+      if let sl = slots, let ms = matSlots {
+        let si = Int(ms[ti])
+        guard si < sl.count && sl[si].opaque else { continue }
+        cull = sl[si].cullMode
+      } else {
+        cull = defaultCull
+      }
+      triTests += 1
+      let o = ti * 9
+      let e1x = Double(tris[o + 3]), e1y = Double(tris[o + 4]), e1z = Double(tris[o + 5])
+      let e2x = Double(tris[o + 6]), e2y = Double(tris[o + 7]), e2z = Double(tris[o + 8])
+      let px = rd.y * e2z - rd.z * e2y
+      let py = rd.z * e2x - rd.x * e2z
+      let pz = rd.x * e2y - rd.y * e2x
+      let det = e1x * px + e1y * py + e1z * pz
+      let sign: Double
+      let absDet: Double
+      switch cull {
+      case .front:
+        if !(det > 0.0) { continue }
+        sign = 1.0; absDet = det
+      case .back:
+        if !(det < 0.0) { continue }
+        sign = -1.0; absDet = -det
+      case .double:
+        if det > 0.0 { sign = 1.0; absDet = det }
+        else if det < 0.0 { sign = -1.0; absDet = -det }
+        else { continue }
+      }
+      let bEps = 1e-7 * absDet
+      let dx = ro.x - Double(tris[o]), dy = ro.y - Double(tris[o + 1]), dz = ro.z - Double(tris[o + 2])
+      let u = sign * (dx * px + dy * py + dz * pz)
+      if !(u >= -bEps && u <= absDet + bEps) { continue }
+      let qx = dy * e1z - dz * e1y
+      let qy = dz * e1x - dx * e1z
+      let qz = dx * e1y - dy * e1x
+      let v = sign * (rd.x * qx + rd.y * qy + rd.z * qz)
+      if !(v >= -bEps && u + v <= absDet + bEps) { continue }
+      let t = sign * (e2x * qx + e2y * qy + e2z * qz)
+      if t >= tMin * absDet && t <= tMax * absDet { return true }
+    }
+    return false
+  }
+
+  func anyHitLocal(
+    ro: SIMD3<Double>, rd: SIMD3<Double>, tMin: Double, tMax: Double,
+    defaultCull: PlanarMirrorOccluderCullMode,
+    slots: [PlanarMirrorOccluderSlot]?,
+    stack: inout [Int],
+    triTests: inout Int
+  ) -> Bool {
+    if triCount == 0 { return false }
+    if bounds.isEmpty {
+      return anyHitRange(
+        start: 0, end: triCount, ro: ro, rd: rd, tMin: tMin, tMax: tMax,
+        defaultCull: defaultCull, slots: slots, triTests: &triTests
+      )
+    }
+    let inv = MirrorOccConst.safeInv(rd)
+    if !MirrorOccConst.rayAabbHitT(
+      minX: Double(bounds[0]), minY: Double(bounds[1]), minZ: Double(bounds[2]),
+      maxX: Double(bounds[3]), maxY: Double(bounds[4]), maxZ: Double(bounds[5]),
+      ro: ro, inv: inv, tMin: tMin, tMax: tMax
+    ).isFinite {
+      return false
+    }
+    stack.removeAll(keepingCapacity: true)
+    stack.append(0)
+    while let ni = stack.popLast() {
+      let first = meta[ni * 2]
+      let cnt = meta[ni * 2 + 1]
+      if cnt > 0 {
+        if anyHitRange(
+          start: first, end: first + cnt, ro: ro, rd: rd, tMin: tMin, tMax: tMax,
+          defaultCull: defaultCull, slots: slots, triTests: &triTests
+        ) {
+          return true
+        }
+        continue
+      }
+      let right = first + 1
+      let lo = first * 6, roff = right * 6
+      let tl = MirrorOccConst.rayAabbHitT(
+        minX: Double(bounds[lo]), minY: Double(bounds[lo + 1]), minZ: Double(bounds[lo + 2]),
+        maxX: Double(bounds[lo + 3]), maxY: Double(bounds[lo + 4]), maxZ: Double(bounds[lo + 5]),
+        ro: ro, inv: inv, tMin: tMin, tMax: tMax
+      )
+      let tr = MirrorOccConst.rayAabbHitT(
+        minX: Double(bounds[roff]), minY: Double(bounds[roff + 1]), minZ: Double(bounds[roff + 2]),
+        maxX: Double(bounds[roff + 3]), maxY: Double(bounds[roff + 4]), maxZ: Double(bounds[roff + 5]),
+        ro: ro, inv: inv, tMin: tMin, tMax: tMax
+      )
+      if tl < tr {
+        if tr.isFinite { stack.append(right) }
+        stack.append(first)
+      } else if tr.isFinite {
+        if tl.isFinite { stack.append(first) }
+        stack.append(right)
+      }
+    }
+    return false
+  }
+}
+
+/// World-placed opaque occluder mesh tracked by `PlanarMirrorOcclusionIndex`.
+public struct PlanarMirrorOccluderMesh: Sendable {
+  public let id: String
+  public let bvh: PlanarMirrorOcclusionBvh
+  public var visible: Bool
+  public var noOcclusion: Bool
+  public var opaque: Bool
+  public var cullMode: PlanarMirrorOccluderCullMode
+  public var materialSlots: [PlanarMirrorOccluderSlot]?
+  fileprivate var invWorld: [Double]?
+  public private(set) var worldBounds: (min: SIMD3<Double>, max: SIMD3<Double>)?
+
+  public init(
+    id: String,
+    bvh: PlanarMirrorOcclusionBvh,
+    worldMatrix: simd_double4x4 = matrix_identity_double4x4,
+    visible: Bool = true,
+    noOcclusion: Bool = false,
+    opaque: Bool = true,
+    cullMode: PlanarMirrorOccluderCullMode = .front,
+    materialSlots: [PlanarMirrorOccluderSlot]? = nil
+  ) {
+    self.id = id
+    self.bvh = bvh
+    self.visible = visible
+    self.noOcclusion = noOcclusion
+    self.opaque = opaque
+    self.cullMode = cullMode
+    self.materialSlots = materialSlots
+    self.invWorld = nil
+    self.worldBounds = nil
+    setWorldMatrix(worldMatrix)
+  }
+
+  public mutating func setWorldMatrix(_ m: simd_double4x4) {
+    self.invWorld = MirrorOccConst.invertAffine(m)
+    self.worldBounds = bvh.localBounds.flatMap { MirrorOccConst.transformAabb(($0.min, $0.max), m) }
+  }
+
+  fileprivate var isActive: Bool {
+    guard visible && !noOcclusion && invWorld != nil && worldBounds != nil else { return false }
+    if let sl = materialSlots { return sl.contains(where: { $0.opaque }) }
+    return opaque
+  }
+}
+
+/// Accelerated 5-ray planar-mirror occlusion index mirroring `planar-mirror-core.ts` and
+/// `compiler/src/planar_mirror.rs` (dirty cache + cached last blocker + last-open-ray + SAH TLAS/BLAS).
+public final class PlanarMirrorOcclusionIndex {
+  private struct CacheEntry {
+    var valid: Bool = false
+    var result: Bool = false
+    var eye: SIMD3<Double> = .zero
+    var center: SIMD3<Double> = .zero
+    var quad: PlanarMirrorQuad? = nil
+    var revision: Int = 0
+    var externalRevision: Int = 0
+    var lastOpenRay: Int = 0
+    var lastBlocker: Int? = nil
+    var rayBlockers: [Int?] = [nil, nil, nil, nil, nil]
+  }
+
+  private struct Tlas {
+    let bounds: [Float]
+    let meta: [Int]
+    let meshIndices: [Int]
+  }
+
+  private var occluders: [PlanarMirrorOccluderMesh] = []
+  private var idToIndex: [String: Int] = [:]
+  private var tlas: Tlas? = nil
+  private var tlasDirty: Bool = true
+  private var revision: Int = 1
+  private var caches: [String: CacheEntry] = [:]
+  private var blasStack: [Int] = []
+  private var tlasStack: [Int] = []
+  public private(set) var stats = PlanarMirrorOcclusionStats()
+
+  public init() {
+    blasStack.reserveCapacity(64)
+    tlasStack.reserveCapacity(64)
+  }
+
+  public func setOccluders(_ occluders: [PlanarMirrorOccluderMesh]) {
+    self.occluders = occluders
+    idToIndex.removeAll(keepingCapacity: true)
+    for (i, o) in occluders.enumerated() { idToIndex[o.id] = i }
+    stats.bvhBuilds += occluders.count
+    tlas = nil
+    tlasDirty = true
+    revision &+= 1
+    for key in caches.keys {
+      caches[key]?.valid = false
+      caches[key]?.lastBlocker = nil
+      caches[key]?.rayBlockers = [nil, nil, nil, nil, nil]
+    }
+  }
+
+  @discardableResult
+  public func setOccluderVisible(_ id: String, visible: Bool) -> Bool {
+    guard let i = idToIndex[id] else { return false }
+    if occluders[i].visible != visible {
+      occluders[i].visible = visible
+      tlasDirty = true
+      revision &+= 1
+    }
+    return true
+  }
+
+  @discardableResult
+  public func setOccluderOpaque(_ id: String, opaque: Bool) -> Bool {
+    guard let i = idToIndex[id] else { return false }
+    if occluders[i].opaque != opaque {
+      occluders[i].opaque = opaque
+      tlasDirty = true
+      revision &+= 1
+    }
+    return true
+  }
+
+  @discardableResult
+  public func setOccluderNoOcclusion(_ id: String, noOcclusion: Bool) -> Bool {
+    guard let i = idToIndex[id] else { return false }
+    if occluders[i].noOcclusion != noOcclusion {
+      occluders[i].noOcclusion = noOcclusion
+      tlasDirty = true
+      revision &+= 1
+    }
+    return true
+  }
+
+  @discardableResult
+  public func setOccluderTransform(_ id: String, worldMatrix: simd_double4x4) -> Bool {
+    guard let i = idToIndex[id] else { return false }
+    occluders[i].setWorldMatrix(worldMatrix)
+    tlasDirty = true
+    revision &+= 1
+    return true
+  }
+
+  @discardableResult
+  public func setOccluderMaterialSlot(
+    _ id: String, slotIndex: Int, slot: PlanarMirrorOccluderSlot
+  ) -> Bool {
+    guard let i = idToIndex[id], var slots = occluders[i].materialSlots,
+      slotIndex >= 0, slotIndex < slots.count
+    else { return false }
+    if slots[slotIndex] != slot {
+      slots[slotIndex] = slot
+      occluders[i].materialSlots = slots
+      tlasDirty = true
+      revision &+= 1
+    }
+    return true
+  }
+
+  public func invalidate() {
+    revision &+= 1
+  }
+
+  public func clear() {
+    occluders.removeAll()
+    idToIndex.removeAll()
+    caches.removeAll()
+    tlas = nil
+    tlasDirty = true
+    revision &+= 1
+    stats = PlanarMirrorOcclusionStats()
+  }
+
+  private func ensureTlas() {
+    guard tlasDirty else { return }
+    tlasDirty = false
+    var active: [Int] = []
+    var boxes: [Double] = []
+    for (i, o) in occluders.enumerated() where o.isActive {
+      if let wb = o.worldBounds {
+        active.append(i)
+        boxes.append(contentsOf: [wb.min.x, wb.min.y, wb.min.z, wb.max.x, wb.max.y, wb.max.z])
+      }
+    }
+    if active.count <= MirrorOccConst.tlasMinMeshes {
+      tlas = nil
+      return
+    }
+    let built = MirrorOccConst.buildFlatSahBvh(
+      boxes: boxes, count: active.count,
+      leafMax: MirrorOccConst.tlasLeafItems, maxDepth: MirrorOccConst.bvhMaxDepth
+    )
+    tlas = Tlas(
+      bounds: built.bounds, meta: built.meta,
+      meshIndices: built.order.map { active[$0] }
+    )
+    stats.tlasBuilds += 1
+  }
+
+  private func testMeshRay(
+    index: Int, eye: SIMD3<Double>, rd: SIMD3<Double>, invRay: SIMD3<Double>, far: Double
+  ) -> Bool {
+    let o = occluders[index]
+    guard o.isActive, let wb = o.worldBounds, let inv = o.invWorld else { return false }
+    if !MirrorOccConst.rayAabbHitT(
+      minX: wb.min.x, minY: wb.min.y, minZ: wb.min.z,
+      maxX: wb.max.x, maxY: wb.max.y, maxZ: wb.max.z,
+      ro: eye, inv: invRay, tMin: MirrorOccConst.rayNear, tMax: far
+    ).isFinite {
+      return false
+    }
+    stats.meshTests += 1
+    let roL = SIMD3<Double>(
+      inv[0] * eye.x + inv[1] * eye.y + inv[2] * eye.z + inv[3],
+      inv[4] * eye.x + inv[5] * eye.y + inv[6] * eye.z + inv[7],
+      inv[8] * eye.x + inv[9] * eye.y + inv[10] * eye.z + inv[11]
+    )
+    let rdL = SIMD3<Double>(
+      inv[0] * rd.x + inv[1] * rd.y + inv[2] * rd.z,
+      inv[4] * rd.x + inv[5] * rd.y + inv[6] * rd.z,
+      inv[8] * rd.x + inv[9] * rd.y + inv[10] * rd.z
+    )
+    return o.bvh.anyHitLocal(
+      ro: roL, rd: rdL, tMin: MirrorOccConst.rayNear, tMax: far,
+      defaultCull: o.cullMode, slots: o.materialSlots,
+      stack: &blasStack, triTests: &stats.triTests
+    )
+  }
+
+  private func findRayBlocker(
+    mirrorId: String, rayBlocker: Int?, lastBlocker: Int?,
+    eye: SIMD3<Double>, rd: SIMD3<Double>, far: Double
+  ) -> Int? {
+    let inv = MirrorOccConst.safeInv(rd)
+    let skipA: Int? = rayBlocker.flatMap { i in
+      (i >= 0 && i < occluders.count && occluders[i].id != mirrorId && occluders[i].isActive) ? i : nil
+    }
+    if let ia = skipA, testMeshRay(index: ia, eye: eye, rd: rd, invRay: inv, far: far) {
+      stats.blockerHits += 1
+      return ia
+    }
+    let skipB: Int? = lastBlocker.flatMap { i in
+      (i != skipA && i >= 0 && i < occluders.count && occluders[i].id != mirrorId && occluders[i].isActive) ? i : nil
+    }
+    if let ib = skipB, testMeshRay(index: ib, eye: eye, rd: rd, invRay: inv, far: far) {
+      stats.blockerHits += 1
+      return ib
+    }
+
+    ensureTlas()
+    if let t = tlas, !t.bounds.isEmpty {
+      if MirrorOccConst.rayAabbHitT(
+        minX: Double(t.bounds[0]), minY: Double(t.bounds[1]), minZ: Double(t.bounds[2]),
+        maxX: Double(t.bounds[3]), maxY: Double(t.bounds[4]), maxZ: Double(t.bounds[5]),
+        ro: eye, inv: inv, tMin: MirrorOccConst.rayNear, tMax: far
+      ).isFinite {
+        tlasStack.removeAll(keepingCapacity: true)
+        tlasStack.append(0)
+        while let ni = tlasStack.popLast() {
+          let first = t.meta[ni * 2]
+          let cnt = t.meta[ni * 2 + 1]
+          if cnt > 0 {
+            for k in first..<(first + cnt) {
+              let mi = t.meshIndices[k]
+              if mi == skipA || mi == skipB || occluders[mi].id == mirrorId { continue }
+              if testMeshRay(index: mi, eye: eye, rd: rd, invRay: inv, far: far) { return mi }
+            }
+            continue
+          }
+          let right = first + 1
+          let lo = first * 6, roff = right * 6
+          let tl = MirrorOccConst.rayAabbHitT(
+            minX: Double(t.bounds[lo]), minY: Double(t.bounds[lo + 1]), minZ: Double(t.bounds[lo + 2]),
+            maxX: Double(t.bounds[lo + 3]), maxY: Double(t.bounds[lo + 4]), maxZ: Double(t.bounds[lo + 5]),
+            ro: eye, inv: inv, tMin: MirrorOccConst.rayNear, tMax: far
+          )
+          let tr = MirrorOccConst.rayAabbHitT(
+            minX: Double(t.bounds[roff]), minY: Double(t.bounds[roff + 1]), minZ: Double(t.bounds[roff + 2]),
+            maxX: Double(t.bounds[roff + 3]), maxY: Double(t.bounds[roff + 4]), maxZ: Double(t.bounds[roff + 5]),
+            ro: eye, inv: inv, tMin: MirrorOccConst.rayNear, tMax: far
+          )
+          if tl < tr {
+            if tr.isFinite { tlasStack.append(right) }
+            tlasStack.append(first)
+          } else if tr.isFinite {
+            if tl.isFinite { tlasStack.append(first) }
+            tlasStack.append(right)
+          }
+        }
+      }
+    } else {
+      for mi in 0..<occluders.count {
+        if mi == skipA || mi == skipB || occluders[mi].id == mirrorId { continue }
+        if testMeshRay(index: mi, eye: eye, rd: rd, invRay: inv, far: far) { return mi }
+      }
+    }
+    return nil
+  }
+
+  public func isMirrorOccluded(
+    mirrorId: String,
+    eye: SIMD3<Double>,
+    center: SIMD3<Double>,
+    quad: PlanarMirrorQuad? = nil,
+    dirtyThreshold: Double = 0.002,
+    externalRevision: Int = 0
+  ) -> Bool {
+    stats.queries += 1
+    let thresh = (dirtyThreshold.isFinite && dirtyThreshold > 0.0) ? dirtyThreshold : 0.0
+    var entry = caches[mirrorId] ?? CacheEntry()
+    if entry.valid && entry.revision == revision && entry.externalRevision == externalRevision
+      && entry.center == center && entry.quad == quad
+    {
+      let diff = eye - entry.eye
+      let clean = thresh <= 0.0
+        ? (diff.x == 0.0 && diff.y == 0.0 && diff.z == 0.0)
+        : (simd_dot(diff, diff) <= thresh * thresh)
+      if clean {
+        stats.cacheHits += 1
+        return entry.result
+      }
+    }
+
+    var occluded = false
+    if !occluders.isEmpty {
+      let u = quad.map { $0.pb - $0.pa } ?? .zero
+      let v = quad.map { $0.pc - $0.pa } ?? .zero
+      let rayCount = quad != nil ? 5 : 1
+      let startRay = entry.lastOpenRay < rayCount ? entry.lastOpenRay : 0
+      occluded = true
+      for step in 0..<rayCount {
+        let ri = (startRay + step) % rayCount
+        let (su, sv) = MirrorOccConst.quadOffsets[ri]
+        let vec = center + u * su + v * sv - eye
+        let d = simd_length(vec)
+        if d <= MirrorOccConst.minDist {
+          entry.lastOpenRay = ri
+          occluded = false
+          break
+        }
+        stats.raysCast += 1
+        if let hit = findRayBlocker(
+          mirrorId: mirrorId, rayBlocker: entry.rayBlockers[ri], lastBlocker: entry.lastBlocker,
+          eye: eye, rd: vec / d, far: d - MirrorOccConst.rayMargin
+        ) {
+          entry.rayBlockers[ri] = hit
+          entry.lastBlocker = hit
+        } else {
+          entry.rayBlockers[ri] = nil
+          entry.lastOpenRay = ri
+          occluded = false
+          break
+        }
+      }
+    }
+
+    entry.valid = true
+    entry.result = occluded
+    entry.eye = eye
+    entry.center = center
+    entry.quad = quad
+    entry.revision = revision
+    entry.externalRevision = externalRevision
+    caches[mirrorId] = entry
+    return occluded
   }
 }

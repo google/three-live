@@ -31,6 +31,7 @@ enum class PlanarMirrorFallbackReason {
   OUT_OF_RANGE,
   DEGENERATE,
   VRAM_BUDGET,
+  OCCLUDED,
 }
 
 /**
@@ -587,6 +588,8 @@ constructor(
     hasMipmaps: Boolean = true,
     hasHalfFloat: Boolean = true,
     maxRenderbufferSize: Int = 2048,
+    occlusionIndex: PlanarMirrorOcclusionIndex? = null,
+    occlusionCheck: Boolean = false,
   ): List<PlanarMirrorPassState> {
     if (surfaces.isEmpty()) {
       lastPassStates = emptyList()
@@ -616,7 +619,7 @@ constructor(
     val gatedIndices = ArrayList<Int>(surfaces.size)
     for (i in surfaces.indices) {
       val surface = surfaces[i]
-      val gate =
+      var gate =
         evaluateGate(
           cameraPosition = cameraPosition,
           mirrorCenter = surface.worldCenter,
@@ -625,6 +628,27 @@ constructor(
           visible = surface.visible,
           isStereoXR = isStereoXR,
         )
+      if (gate.active && (surface.options.occlusionCheck || occlusionCheck) && occlusionIndex != null) {
+        if (
+          occlusionIndex.isMirrorOccluded(
+            mirrorId = surface.id,
+            eye = cameraPosition,
+            center = surface.worldCenter,
+            quad = surface.quad,
+            dirtyThreshold = surface.options.dirtyThreshold,
+            externalRevision = sceneRevision,
+          )
+        ) {
+          gate =
+            PlanarMirrorGateResult(
+              active = false,
+              distance = gate.distance,
+              signedDistance = gate.signedDistance,
+              reflectionWeight = 0.0,
+              fallbackReason = PlanarMirrorFallbackReason.OCCLUDED,
+            )
+        }
+      }
       gates.add(gate)
       cache[i].activeThisFrame = gate.active
       if (gate.active) {
@@ -1637,5 +1661,903 @@ constructor(
         fallbackReason = null,
       )
     }
+  }
+}
+
+// -----------------------------------------------------------------------------------------------
+// Accelerated 5-ray planar-mirror occlusion (SAH BLAS + TLAS, last-blocker & dirty cache)
+// -----------------------------------------------------------------------------------------------
+
+/** Face-culling mode matching Three.js `FrontSide` / `BackSide` / `DoubleSide`. */
+enum class PlanarMirrorOccluderCullMode {
+  FRONT,
+  BACK,
+  DOUBLE,
+}
+
+/** Per-material-slot opacity and face-culling override for multi-material occluder meshes. */
+data class PlanarMirrorOccluderSlot(
+  val opaque: Boolean,
+  val cullMode: PlanarMirrorOccluderCullMode = PlanarMirrorOccluderCullMode.FRONT,
+)
+
+/** Cumulative diagnostic counters for [PlanarMirrorOcclusionIndex]. */
+data class PlanarMirrorOcclusionStats(
+  var queries: Int = 0,
+  var cacheHits: Int = 0,
+  var blockerHits: Int = 0,
+  var raysCast: Int = 0,
+  var meshTests: Int = 0,
+  var triTests: Int = 0,
+  var bvhBuilds: Int = 0,
+  var tlasBuilds: Int = 0,
+)
+
+private object MirrorOccMath {
+  val QUAD_OFFSETS =
+    doubleArrayOf(0.0, 0.0, -0.375, -0.375, 0.375, -0.375, -0.375, 0.375, 0.375, 0.375)
+  const val RAY_NEAR = 0.01
+  const val RAY_MARGIN = 0.02
+  const val MIN_DIST = 0.03
+  const val BVH_LEAF_TRIS = 8
+  const val BVH_MIN_TRIS = 16
+  const val BVH_MAX_DEPTH = 28
+  const val BVH_BINS = 8
+  const val TLAS_MIN_MESHES = 16
+  const val TLAS_LEAF_ITEMS = 4
+  const val AABB_EPS = 1e-5
+
+  fun padMin(v: Double): Float = (v - max(AABB_EPS, abs(v) * 2e-7)).toFloat()
+
+  fun padMax(v: Double): Float = (v + max(AABB_EPS, abs(v) * 2e-7)).toFloat()
+
+  fun safeInv(v: Double): Double = if (abs(v) >= 1e-30) 1.0 / v else 0.0
+
+  fun rayAabbHitT(
+    minX: Double, minY: Double, minZ: Double,
+    maxX: Double, maxY: Double, maxZ: Double,
+    roX: Double, roY: Double, roZ: Double,
+    invX: Double, invY: Double, invZ: Double,
+    tMin: Double, tMax: Double,
+  ): Double {
+    var lo = tMin
+    var hi = tMax
+    if (invX != 0.0) {
+      val t1 = (minX - roX) * invX
+      val t2 = (maxX - roX) * invX
+      val xl = if (t1 < t2) t1 else t2
+      val xh = if (t1 > t2) t1 else t2
+      if (xl > lo) lo = xl
+      if (xh < hi) hi = xh
+      if (lo > hi) return Double.POSITIVE_INFINITY
+    } else if (roX < minX || roX > maxX) {
+      return Double.POSITIVE_INFINITY
+    }
+    if (invY != 0.0) {
+      val t1 = (minY - roY) * invY
+      val t2 = (maxY - roY) * invY
+      val yl = if (t1 < t2) t1 else t2
+      val yh = if (t1 > t2) t1 else t2
+      if (yl > lo) lo = yl
+      if (yh < hi) hi = yh
+      if (lo > hi) return Double.POSITIVE_INFINITY
+    } else if (roY < minY || roY > maxY) {
+      return Double.POSITIVE_INFINITY
+    }
+    if (invZ != 0.0) {
+      val t1 = (minZ - roZ) * invZ
+      val t2 = (maxZ - roZ) * invZ
+      val zl = if (t1 < t2) t1 else t2
+      val zh = if (t1 > t2) t1 else t2
+      if (zl > lo) lo = zl
+      if (zh < hi) hi = zh
+      if (lo > hi) return Double.POSITIVE_INFINITY
+    } else if (roZ < minZ || roZ > maxZ) {
+      return Double.POSITIVE_INFINITY
+    }
+    return if (lo <= hi) lo else Double.POSITIVE_INFINITY
+  }
+
+  class BuiltBvh(val bounds: FloatArray, val meta: IntArray, val order: IntArray)
+
+  fun buildFlatSahBvh(boxes: DoubleArray, count: Int, leafMax: Int, maxDepth: Int): BuiltBvh {
+    val order = IntArray(count) { it }
+    if (count == 0) return BuiltBvh(FloatArray(0), IntArray(0), order)
+    val maxNodes = max(1, count * 2)
+    val bounds = FloatArray(maxNodes * 6)
+    val meta = IntArray(maxNodes * 2)
+    var nodeCount = 1
+    val stack = IntArray(maxDepth * 8 + 32)
+    var sp = 0
+    stack[sp++] = 0
+    stack[sp++] = 0
+    stack[sp++] = count
+    stack[sp++] = 0
+
+    val binCnt = IntArray(BVH_BINS)
+    val binMin = DoubleArray(BVH_BINS * 3)
+    val binMax = DoubleArray(BVH_BINS * 3)
+    val lCntArr = IntArray(BVH_BINS - 1)
+    val lCostArr = DoubleArray(BVH_BINS - 1)
+
+    while (sp > 0) {
+      val depth = stack[--sp]
+      val len = stack[--sp]
+      val start = stack[--sp]
+      val ni = stack[--sp]
+      val end = start + len
+
+      var mnX = Double.POSITIVE_INFINITY
+      var mnY = Double.POSITIVE_INFINITY
+      var mnZ = Double.POSITIVE_INFINITY
+      var mxX = Double.NEGATIVE_INFINITY
+      var mxY = Double.NEGATIVE_INFINITY
+      var mxZ = Double.NEGATIVE_INFINITY
+      var cMnX = Double.POSITIVE_INFINITY
+      var cMnY = Double.POSITIVE_INFINITY
+      var cMnZ = Double.POSITIVE_INFINITY
+      var cMxX = Double.NEGATIVE_INFINITY
+      var cMxY = Double.NEGATIVE_INFINITY
+      var cMxZ = Double.NEGATIVE_INFINITY
+      for (i in start until end) {
+        val bo = order[i] * 6
+        val x0 = boxes[bo]; val y0 = boxes[bo + 1]; val z0 = boxes[bo + 2]
+        val x1 = boxes[bo + 3]; val y1 = boxes[bo + 4]; val z1 = boxes[bo + 5]
+        if (x0 < mnX) mnX = x0; if (y0 < mnY) mnY = y0; if (z0 < mnZ) mnZ = z0
+        if (x1 > mxX) mxX = x1; if (y1 > mxY) mxY = y1; if (z1 > mxZ) mxZ = z1
+        val cx = 0.5 * (x0 + x1); val cy = 0.5 * (y0 + y1); val cz = 0.5 * (z0 + z1)
+        if (cx < cMnX) cMnX = cx; if (cy < cMnY) cMnY = cy; if (cz < cMnZ) cMnZ = cz
+        if (cx > cMxX) cMxX = cx; if (cy > cMxY) cMxY = cy; if (cz > cMxZ) cMxZ = cz
+      }
+      val nbo = ni * 6
+      bounds[nbo] = padMin(mnX); bounds[nbo + 1] = padMin(mnY); bounds[nbo + 2] = padMin(mnZ)
+      bounds[nbo + 3] = padMax(mxX); bounds[nbo + 4] = padMax(mxY); bounds[nbo + 5] = padMax(mxZ)
+
+      if (len <= leafMax || depth >= maxDepth || nodeCount + 2 > maxNodes) {
+        meta[ni * 2] = start
+        meta[ni * 2 + 1] = len
+        continue
+      }
+
+      var bestAxis = -1
+      var bestSplit = 0
+      var bestCost = Double.POSITIVE_INFINITY
+      var bestCMin = 0.0
+      var bestScale = 0.0
+
+      for (axis in 0 until 3) {
+        val cMin = when (axis) { 0 -> cMnX; 1 -> cMnY; else -> cMnZ }
+        val cMax = when (axis) { 0 -> cMxX; 1 -> cMxY; else -> cMxZ }
+        val ext = cMax - cMin
+        if (!(ext > 1e-7)) continue
+        val scale = BVH_BINS.toDouble() / ext
+        for (b in 0 until BVH_BINS) {
+          binCnt[b] = 0
+          val o = b * 3
+          binMin[o] = Double.POSITIVE_INFINITY; binMin[o + 1] = Double.POSITIVE_INFINITY; binMin[o + 2] = Double.POSITIVE_INFINITY
+          binMax[o] = Double.NEGATIVE_INFINITY; binMax[o + 1] = Double.NEGATIVE_INFINITY; binMax[o + 2] = Double.NEGATIVE_INFINITY
+        }
+        for (i in start until end) {
+          val bo = order[i] * 6
+          val c = 0.5 * (boxes[bo + axis] + boxes[bo + axis + 3])
+          val bi = ((c - cMin) * scale).toInt().coerceIn(0, BVH_BINS - 1)
+          binCnt[bi]++
+          val o = bi * 3
+          if (boxes[bo] < binMin[o]) binMin[o] = boxes[bo]
+          if (boxes[bo + 1] < binMin[o + 1]) binMin[o + 1] = boxes[bo + 1]
+          if (boxes[bo + 2] < binMin[o + 2]) binMin[o + 2] = boxes[bo + 2]
+          if (boxes[bo + 3] > binMax[o]) binMax[o] = boxes[bo + 3]
+          if (boxes[bo + 4] > binMax[o + 1]) binMax[o + 1] = boxes[bo + 4]
+          if (boxes[bo + 5] > binMax[o + 2]) binMax[o + 2] = boxes[bo + 5]
+        }
+        var lCnt = 0
+        var lx0 = Double.POSITIVE_INFINITY; var ly0 = Double.POSITIVE_INFINITY; var lz0 = Double.POSITIVE_INFINITY
+        var lx1 = Double.NEGATIVE_INFINITY; var ly1 = Double.NEGATIVE_INFINITY; var lz1 = Double.NEGATIVE_INFINITY
+        for (s in 0 until BVH_BINS - 1) {
+          val c = binCnt[s]
+          if (c > 0) {
+            lCnt += c
+            val o = s * 3
+            if (binMin[o] < lx0) lx0 = binMin[o]
+            if (binMin[o + 1] < ly0) ly0 = binMin[o + 1]
+            if (binMin[o + 2] < lz0) lz0 = binMin[o + 2]
+            if (binMax[o] > lx1) lx1 = binMax[o]
+            if (binMax[o + 1] > ly1) ly1 = binMax[o + 1]
+            if (binMax[o + 2] > lz1) lz1 = binMax[o + 2]
+          }
+          lCntArr[s] = lCnt
+          lCostArr[s] = if (lCnt > 0) {
+            val dx = lx1 - lx0; val dy = ly1 - ly0; val dz = lz1 - lz0
+            (dx * dy + dy * dz + dz * dx) * lCnt
+          } else 0.0
+        }
+        var rCnt = 0
+        var rx0 = Double.POSITIVE_INFINITY; var ry0 = Double.POSITIVE_INFINITY; var rz0 = Double.POSITIVE_INFINITY
+        var rx1 = Double.NEGATIVE_INFINITY; var ry1 = Double.NEGATIVE_INFINITY; var rz1 = Double.NEGATIVE_INFINITY
+        for (s in BVH_BINS - 1 downTo 1) {
+          val c = binCnt[s]
+          if (c > 0) {
+            rCnt += c
+            val o = s * 3
+            if (binMin[o] < rx0) rx0 = binMin[o]
+            if (binMin[o + 1] < ry0) ry0 = binMin[o + 1]
+            if (binMin[o + 2] < rz0) rz0 = binMin[o + 2]
+            if (binMax[o] > rx1) rx1 = binMax[o]
+            if (binMax[o + 1] > ry1) ry1 = binMax[o + 1]
+            if (binMax[o + 2] > rz1) rz1 = binMax[o + 2]
+          }
+          val lc = lCntArr[s - 1]
+          if (lc > 0 && rCnt > 0) {
+            val dx = rx1 - rx0; val dy = ry1 - ry0; val dz = rz1 - rz0
+            val cost = lCostArr[s - 1] + (dx * dy + dy * dz + dz * dx) * rCnt
+            if (cost < bestCost) {
+              bestCost = cost; bestAxis = axis; bestSplit = s - 1
+              bestCMin = cMin; bestScale = scale
+            }
+          }
+        }
+      }
+
+      var mid = start
+      if (bestAxis >= 0) {
+        var i = start
+        var j = end
+        while (i < j) {
+          val id = order[i]
+          val bo = id * 6
+          val c = 0.5 * (boxes[bo + bestAxis] + boxes[bo + bestAxis + 3])
+          val bi = ((c - bestCMin) * bestScale).toInt().coerceIn(0, BVH_BINS - 1)
+          if (bi <= bestSplit) {
+            i++
+          } else {
+            j--
+            order[i] = order[j]
+            order[j] = id
+          }
+        }
+        mid = i
+      }
+
+      if (mid <= start || mid >= end) {
+        meta[ni * 2] = start
+        meta[ni * 2 + 1] = len
+        continue
+      }
+      val left = nodeCount
+      nodeCount += 2
+      meta[ni * 2] = left
+      meta[ni * 2 + 1] = 0
+      val nd = depth + 1
+      stack[sp++] = left + 1; stack[sp++] = mid; stack[sp++] = end - mid; stack[sp++] = nd
+      stack[sp++] = left; stack[sp++] = start; stack[sp++] = mid - start; stack[sp++] = nd
+    }
+
+    return BuiltBvh(bounds.copyOf(nodeCount * 6), meta.copyOf(nodeCount * 2), order)
+  }
+
+  fun invertAffineMat4(m: DoubleArray): DoubleArray? {
+    if (m.size < 16 || m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0) return null
+    val a00 = m[0]; val a10 = m[1]; val a20 = m[2]
+    val a01 = m[4]; val a11 = m[5]; val a21 = m[6]
+    val a02 = m[8]; val a12 = m[9]; val a22 = m[10]
+    val tx = m[12]; val ty = m[13]; val tz = m[14]
+    val c00 = a11 * a22 - a12 * a21
+    val c01 = a12 * a20 - a10 * a22
+    val c02 = a10 * a21 - a11 * a20
+    val det = a00 * c00 + a01 * c01 + a02 * c02
+    if (!det.isFinite() || abs(det) <= 1e-24) return null
+    val id = 1.0 / det
+    if (!id.isFinite()) return null
+    val r00 = c00 * id; val r01 = (a02 * a21 - a01 * a22) * id; val r02 = (a01 * a12 - a02 * a11) * id
+    val r10 = c01 * id; val r11 = (a00 * a22 - a02 * a20) * id; val r12 = (a02 * a10 - a00 * a12) * id
+    val r20 = c02 * id; val r21 = (a01 * a20 - a00 * a21) * id; val r22 = (a00 * a11 - a01 * a10) * id
+    return doubleArrayOf(
+      r00, r01, r02, -(r00 * tx + r01 * ty + r02 * tz),
+      r10, r11, r12, -(r10 * tx + r11 * ty + r12 * tz),
+      r20, r21, r22, -(r20 * tx + r21 * ty + r22 * tz),
+    )
+  }
+
+  fun transformAabb(lb: DoubleArray, m: DoubleArray): DoubleArray? {
+    val cx = 0.5 * (lb[0] + lb[3]); val cy = 0.5 * (lb[1] + lb[4]); val cz = 0.5 * (lb[2] + lb[5])
+    val hx = 0.5 * (lb[3] - lb[0]); val hy = 0.5 * (lb[4] - lb[1]); val hz = 0.5 * (lb[5] - lb[2])
+    val wx = m[0] * cx + m[4] * cy + m[8] * cz + m[12]
+    val wy = m[1] * cx + m[5] * cy + m[9] * cz + m[13]
+    val wz = m[2] * cx + m[6] * cy + m[10] * cz + m[14]
+    val ex = abs(m[0]) * hx + abs(m[4]) * hy + abs(m[8]) * hz + AABB_EPS
+    val ey = abs(m[1]) * hx + abs(m[5]) * hy + abs(m[9]) * hz + AABB_EPS
+    val ez = abs(m[2]) * hx + abs(m[6]) * hy + abs(m[10]) * hz + AABB_EPS
+    val wb = doubleArrayOf(wx - ex, wy - ey, wz - ez, wx + ex, wy + ey, wz + ez)
+    return if (wb.all { it.isFinite() }) wb else null
+  }
+}
+
+/** Local-space flat-array 8-bin SAH triangle BVH (BLAS) for planar-mirror occlusion probes. */
+class PlanarMirrorOcclusionBvh
+@JvmOverloads
+constructor(
+  positions: FloatArray,
+  indices: IntArray? = null,
+  materialSlots: IntArray? = null,
+) {
+  private val tris: FloatArray
+  private val matSlots: IntArray?
+  private val bounds: FloatArray?
+  private val meta: IntArray?
+  val triCount: Int
+  val nodeCount: Int
+  internal val localBounds: DoubleArray?
+
+  init {
+    val vCount = positions.size / 3
+    val triCap = if (indices != null) indices.size / 3 else vCount / 3
+    val rawTris = FloatArray(triCap * 9)
+    val rawSlots = if (materialSlots != null) IntArray(triCap) else null
+    val boxes = if (triCap >= MirrorOccMath.BVH_MIN_TRIS) DoubleArray(triCap * 6) else null
+    var mnX = Double.POSITIVE_INFINITY; var mnY = Double.POSITIVE_INFINITY; var mnZ = Double.POSITIVE_INFINITY
+    var mxX = Double.NEGATIVE_INFINITY; var mxY = Double.NEGATIVE_INFINITY; var mxZ = Double.NEGATIVE_INFINITY
+    var tLen = 0
+
+    for (t in 0 until triCap) {
+      val ia = if (indices != null) indices[t * 3] else t * 3
+      val ib = if (indices != null) indices[t * 3 + 1] else t * 3 + 1
+      val ic = if (indices != null) indices[t * 3 + 2] else t * 3 + 2
+      if (ia < 0 || ib < 0 || ic < 0 || ia >= vCount || ib >= vCount || ic >= vCount) continue
+      val ax = positions[ia * 3]; val ay = positions[ia * 3 + 1]; val az = positions[ia * 3 + 2]
+      val bx = positions[ib * 3]; val by = positions[ib * 3 + 1]; val bz = positions[ib * 3 + 2]
+      val cx = positions[ic * 3]; val cy = positions[ic * 3 + 1]; val cz = positions[ic * 3 + 2]
+      if (!(ax + ay + az + bx + by + bz + cx + cy + cz).isFinite()) continue
+      val o = tLen * 9
+      rawTris[o] = ax; rawTris[o + 1] = ay; rawTris[o + 2] = az
+      rawTris[o + 3] = bx - ax; rawTris[o + 4] = by - ay; rawTris[o + 5] = bz - az
+      rawTris[o + 6] = cx - ax; rawTris[o + 7] = cy - ay; rawTris[o + 8] = cz - az
+      if (rawSlots != null && materialSlots != null) {
+        rawSlots[tLen] = if (t < materialSlots.size) materialSlots[t] else 0
+      }
+      val x0 = min(ax, min(bx, cx)).toDouble()
+      val y0 = min(ay, min(by, cy)).toDouble()
+      val z0 = min(az, min(bz, cz)).toDouble()
+      val x1 = max(ax, max(bx, cx)).toDouble()
+      val y1 = max(ay, max(by, cy)).toDouble()
+      val z1 = max(az, max(bz, cz)).toDouble()
+      if (x0 < mnX) mnX = x0; if (y0 < mnY) mnY = y0; if (z0 < mnZ) mnZ = z0
+      if (x1 > mxX) mxX = x1; if (y1 > mxY) mxY = y1; if (z1 > mxZ) mxZ = z1
+      if (boxes != null) {
+        val bo = tLen * 6
+        boxes[bo] = x0; boxes[bo + 1] = y0; boxes[bo + 2] = z0
+        boxes[bo + 3] = x1; boxes[bo + 4] = y1; boxes[bo + 5] = z1
+      }
+      tLen++
+    }
+
+    triCount = tLen
+    if (tLen == 0) {
+      tris = FloatArray(0)
+      matSlots = null
+      bounds = null
+      meta = null
+      nodeCount = 0
+      localBounds = null
+    } else {
+      localBounds = doubleArrayOf(mnX, mnY, mnZ, mxX, mxY, mxZ)
+      if (tLen >= MirrorOccMath.BVH_MIN_TRIS && boxes != null) {
+        val built =
+          MirrorOccMath.buildFlatSahBvh(
+            boxes, tLen, MirrorOccMath.BVH_LEAF_TRIS, MirrorOccMath.BVH_MAX_DEPTH,
+          )
+        val ordTris = FloatArray(tLen * 9)
+        val ordSlots = if (rawSlots != null) IntArray(tLen) else null
+        for (i in 0 until tLen) {
+          val src = built.order[i]
+          rawTris.copyInto(ordTris, i * 9, src * 9, src * 9 + 9)
+          if (ordSlots != null && rawSlots != null) ordSlots[i] = rawSlots[src]
+        }
+        tris = ordTris
+        matSlots = ordSlots
+        bounds = built.bounds
+        meta = built.meta
+        nodeCount = built.meta.size / 2
+      } else {
+        tris = if (tLen == triCap) rawTris else rawTris.copyOf(tLen * 9)
+        matSlots = rawSlots?.let { if (tLen == triCap) it else it.copyOf(tLen) }
+        bounds = null
+        meta = null
+        nodeCount = 0
+      }
+    }
+  }
+
+  private fun anyHitRange(
+    start: Int, end: Int,
+    roX: Double, roY: Double, roZ: Double,
+    rdX: Double, rdY: Double, rdZ: Double,
+    tMin: Double, tMax: Double,
+    defaultCull: PlanarMirrorOccluderCullMode,
+    slots: List<PlanarMirrorOccluderSlot>?,
+    stats: PlanarMirrorOcclusionStats,
+  ): Boolean {
+    for (ti in start until end) {
+      val cull =
+        if (slots != null && matSlots != null) {
+          val si = matSlots[ti]
+          if (si < 0 || si >= slots.size || !slots[si].opaque) continue
+          slots[si].cullMode
+        } else {
+          defaultCull
+        }
+      stats.triTests++
+      val o = ti * 9
+      val e1x = tris[o + 3].toDouble(); val e1y = tris[o + 4].toDouble(); val e1z = tris[o + 5].toDouble()
+      val e2x = tris[o + 6].toDouble(); val e2y = tris[o + 7].toDouble(); val e2z = tris[o + 8].toDouble()
+      val px = rdY * e2z - rdZ * e2y
+      val py = rdZ * e2x - rdX * e2z
+      val pz = rdX * e2y - rdY * e2x
+      val det = e1x * px + e1y * py + e1z * pz
+      val sign: Double
+      val absDet: Double
+      when (cull) {
+        PlanarMirrorOccluderCullMode.FRONT -> {
+          if (!(det > 0.0)) continue
+          sign = 1.0; absDet = det
+        }
+        PlanarMirrorOccluderCullMode.BACK -> {
+          if (!(det < 0.0)) continue
+          sign = -1.0; absDet = -det
+        }
+        PlanarMirrorOccluderCullMode.DOUBLE -> {
+          if (det > 0.0) { sign = 1.0; absDet = det }
+          else if (det < 0.0) { sign = -1.0; absDet = -det }
+          else continue
+        }
+      }
+      val bEps = 1e-7 * absDet
+      val dx = roX - tris[o].toDouble()
+      val dy = roY - tris[o + 1].toDouble()
+      val dz = roZ - tris[o + 2].toDouble()
+      val u = sign * (dx * px + dy * py + dz * pz)
+      if (!(u >= -bEps && u <= absDet + bEps)) continue
+      val qx = dy * e1z - dz * e1y
+      val qy = dz * e1x - dx * e1z
+      val qz = dx * e1y - dy * e1x
+      val v = sign * (rdX * qx + rdY * qy + rdZ * qz)
+      if (!(v >= -bEps && u + v <= absDet + bEps)) continue
+      val t = sign * (e2x * qx + e2y * qy + e2z * qz)
+      if (t >= tMin * absDet && t <= tMax * absDet) return true
+    }
+    return false
+  }
+
+  internal fun anyHitLocal(
+    roX: Double, roY: Double, roZ: Double,
+    rdX: Double, rdY: Double, rdZ: Double,
+    tMin: Double, tMax: Double,
+    defaultCull: PlanarMirrorOccluderCullMode,
+    slots: List<PlanarMirrorOccluderSlot>?,
+    stack: IntArray,
+    stats: PlanarMirrorOcclusionStats,
+  ): Boolean {
+    if (triCount == 0) return false
+    val b = bounds
+    val m = meta
+    if (b == null || m == null) {
+      return anyHitRange(0, triCount, roX, roY, roZ, rdX, rdY, rdZ, tMin, tMax, defaultCull, slots, stats)
+    }
+    val invX = MirrorOccMath.safeInv(rdX)
+    val invY = MirrorOccMath.safeInv(rdY)
+    val invZ = MirrorOccMath.safeInv(rdZ)
+    if (!MirrorOccMath.rayAabbHitT(
+        b[0].toDouble(), b[1].toDouble(), b[2].toDouble(),
+        b[3].toDouble(), b[4].toDouble(), b[5].toDouble(),
+        roX, roY, roZ, invX, invY, invZ, tMin, tMax,
+      ).isFinite()
+    ) {
+      return false
+    }
+    var sp = 0
+    stack[sp++] = 0
+    while (sp > 0) {
+      val ni = stack[--sp]
+      val first = m[ni * 2]
+      val cnt = m[ni * 2 + 1]
+      if (cnt > 0) {
+        if (anyHitRange(first, first + cnt, roX, roY, roZ, rdX, rdY, rdZ, tMin, tMax, defaultCull, slots, stats)) {
+          return true
+        }
+        continue
+      }
+      val right = first + 1
+      val lo = first * 6; val roff = right * 6
+      val tl = MirrorOccMath.rayAabbHitT(
+        b[lo].toDouble(), b[lo + 1].toDouble(), b[lo + 2].toDouble(),
+        b[lo + 3].toDouble(), b[lo + 4].toDouble(), b[lo + 5].toDouble(),
+        roX, roY, roZ, invX, invY, invZ, tMin, tMax,
+      )
+      val tr = MirrorOccMath.rayAabbHitT(
+        b[roff].toDouble(), b[roff + 1].toDouble(), b[roff + 2].toDouble(),
+        b[roff + 3].toDouble(), b[roff + 4].toDouble(), b[roff + 5].toDouble(),
+        roX, roY, roZ, invX, invY, invZ, tMin, tMax,
+      )
+      if (tl < tr) {
+        if (tr.isFinite()) stack[sp++] = right
+        stack[sp++] = first
+      } else if (tr.isFinite()) {
+        if (tl.isFinite()) stack[sp++] = first
+        stack[sp++] = right
+      }
+    }
+    return false
+  }
+}
+
+/** World-placed opaque occluder mesh tracked by [PlanarMirrorOcclusionIndex]. */
+class PlanarMirrorOccluderMesh
+@JvmOverloads
+constructor(
+  val id: String,
+  val bvh: PlanarMirrorOcclusionBvh,
+  worldMatrix: DoubleArray = doubleArrayOf(
+    1.0, 0.0, 0.0, 0.0,
+    0.0, 1.0, 0.0, 0.0,
+    0.0, 0.0, 1.0, 0.0,
+    0.0, 0.0, 0.0, 1.0,
+  ),
+  var visible: Boolean = true,
+  var noOcclusion: Boolean = false,
+  var opaque: Boolean = true,
+  var cullMode: PlanarMirrorOccluderCullMode = PlanarMirrorOccluderCullMode.FRONT,
+  materialSlots: List<PlanarMirrorOccluderSlot>? = null,
+) {
+  internal var slots: MutableList<PlanarMirrorOccluderSlot>? = materialSlots?.toMutableList()
+  internal var invWorld: DoubleArray? = null
+  internal var worldBounds: DoubleArray? = null
+
+  init {
+    setWorldMatrix(worldMatrix)
+  }
+
+  fun setWorldMatrix(worldMatrix: DoubleArray) {
+    invWorld = MirrorOccMath.invertAffineMat4(worldMatrix)
+    worldBounds = bvh.localBounds?.let { MirrorOccMath.transformAabb(it, worldMatrix) }
+  }
+
+  internal fun isActive(): Boolean {
+    if (!visible || noOcclusion || invWorld == null || worldBounds == null) return false
+    val sl = slots
+    return if (sl != null) sl.any { it.opaque } else opaque
+  }
+}
+
+/**
+ * Accelerated 5-ray planar-mirror occlusion index mirroring `planar-mirror-core.ts`,
+ * `compiler/src/planar_mirror.rs`, and `PlanarMirrorController.swift`
+ * (dirty cache + cached last blocker + last-open-ray + flat 8-bin SAH TLAS/BLAS).
+ */
+class PlanarMirrorOcclusionIndex {
+  private class CacheEntry {
+    var valid = false
+    var result = false
+    var eyeX = 0.0; var eyeY = 0.0; var eyeZ = 0.0
+    var centerX = 0.0; var centerY = 0.0; var centerZ = 0.0
+    var quad: PlanarMirrorQuad? = null
+    var revision = 0
+    var externalRevision = 0
+    var lastOpenRay = 0
+    var lastBlocker = -1
+    val rayBlockers = IntArray(5) { -1 }
+  }
+
+  private class Tlas(val bounds: FloatArray, val meta: IntArray, val meshIndices: IntArray)
+
+  private var occluders: List<PlanarMirrorOccluderMesh> = emptyList()
+  private val idToIndex = HashMap<String, Int>()
+  private var tlas: Tlas? = null
+  private var tlasDirty = true
+  private var revision = 1
+  private val caches = HashMap<String, CacheEntry>()
+  private val blasStack = IntArray(MirrorOccMath.BVH_MAX_DEPTH * 2 + 8)
+  private val tlasStack = IntArray(MirrorOccMath.BVH_MAX_DEPTH * 2 + 8)
+  private val _stats = PlanarMirrorOcclusionStats()
+
+  val stats: PlanarMirrorOcclusionStats
+    get() = _stats.copy()
+
+  fun setOccluders(list: List<PlanarMirrorOccluderMesh>) {
+    occluders = list.toList()
+    idToIndex.clear()
+    for (i in occluders.indices) idToIndex[occluders[i].id] = i
+    _stats.bvhBuilds += occluders.size
+    tlas = null
+    tlasDirty = true
+    revision++
+    for (c in caches.values) {
+      c.valid = false
+      c.lastBlocker = -1
+      c.rayBlockers.fill(-1)
+    }
+  }
+
+  fun setOccluderVisible(id: String, visible: Boolean): Boolean {
+    val i = idToIndex[id] ?: return false
+    if (occluders[i].visible != visible) {
+      occluders[i].visible = visible
+      tlasDirty = true
+      revision++
+    }
+    return true
+  }
+
+  fun setOccluderOpaque(id: String, opaque: Boolean): Boolean {
+    val i = idToIndex[id] ?: return false
+    if (occluders[i].opaque != opaque) {
+      occluders[i].opaque = opaque
+      tlasDirty = true
+      revision++
+    }
+    return true
+  }
+
+  fun setOccluderNoOcclusion(id: String, noOcclusion: Boolean): Boolean {
+    val i = idToIndex[id] ?: return false
+    if (occluders[i].noOcclusion != noOcclusion) {
+      occluders[i].noOcclusion = noOcclusion
+      tlasDirty = true
+      revision++
+    }
+    return true
+  }
+
+  fun setOccluderTransform(id: String, worldMatrix: DoubleArray): Boolean {
+    val i = idToIndex[id] ?: return false
+    occluders[i].setWorldMatrix(worldMatrix)
+    tlasDirty = true
+    revision++
+    return true
+  }
+
+  fun setOccluderMaterialSlot(id: String, slotIndex: Int, slot: PlanarMirrorOccluderSlot): Boolean {
+    val i = idToIndex[id] ?: return false
+    val sl = occluders[i].slots ?: return false
+    if (slotIndex < 0 || slotIndex >= sl.size) return false
+    if (sl[slotIndex] != slot) {
+      sl[slotIndex] = slot
+      tlasDirty = true
+      revision++
+    }
+    return true
+  }
+
+  fun invalidate() {
+    revision++
+  }
+
+  fun clear() {
+    occluders = emptyList()
+    idToIndex.clear()
+    caches.clear()
+    tlas = null
+    tlasDirty = true
+    revision++
+    _stats.queries = 0; _stats.cacheHits = 0; _stats.blockerHits = 0; _stats.raysCast = 0
+    _stats.meshTests = 0; _stats.triTests = 0; _stats.bvhBuilds = 0; _stats.tlasBuilds = 0
+  }
+
+  private fun ensureTlas() {
+    if (!tlasDirty) return
+    tlasDirty = false
+    val active = ArrayList<Int>(occluders.size)
+    for (i in occluders.indices) {
+      if (occluders[i].isActive()) active.add(i)
+    }
+    if (active.size <= MirrorOccMath.TLAS_MIN_MESHES) {
+      tlas = null
+      return
+    }
+    val boxes = DoubleArray(active.size * 6)
+    for (k in active.indices) {
+      val wb = occluders[active[k]].worldBounds!!
+      wb.copyInto(boxes, k * 6, 0, 6)
+    }
+    val built =
+      MirrorOccMath.buildFlatSahBvh(
+        boxes, active.size, MirrorOccMath.TLAS_LEAF_ITEMS, MirrorOccMath.BVH_MAX_DEPTH,
+      )
+    val ordered = IntArray(active.size) { active[built.order[it]] }
+    tlas = Tlas(built.bounds, built.meta, ordered)
+    _stats.tlasBuilds++
+  }
+
+  private fun testMeshRay(
+    index: Int,
+    eyeX: Double, eyeY: Double, eyeZ: Double,
+    rdX: Double, rdY: Double, rdZ: Double,
+    invX: Double, invY: Double, invZ: Double,
+    far: Double,
+  ): Boolean {
+    val o = occluders[index]
+    if (!o.isActive()) return false
+    val wb = o.worldBounds ?: return false
+    val inv = o.invWorld ?: return false
+    if (!MirrorOccMath.rayAabbHitT(
+        wb[0], wb[1], wb[2], wb[3], wb[4], wb[5],
+        eyeX, eyeY, eyeZ, invX, invY, invZ, MirrorOccMath.RAY_NEAR, far,
+      ).isFinite()
+    ) {
+      return false
+    }
+    _stats.meshTests++
+    val roX = inv[0] * eyeX + inv[1] * eyeY + inv[2] * eyeZ + inv[3]
+    val roY = inv[4] * eyeX + inv[5] * eyeY + inv[6] * eyeZ + inv[7]
+    val roZ = inv[8] * eyeX + inv[9] * eyeY + inv[10] * eyeZ + inv[11]
+    val lRdX = inv[0] * rdX + inv[1] * rdY + inv[2] * rdZ
+    val lRdY = inv[4] * rdX + inv[5] * rdY + inv[6] * rdZ
+    val lRdZ = inv[8] * rdX + inv[9] * rdY + inv[10] * rdZ
+    return o.bvh.anyHitLocal(
+      roX, roY, roZ, lRdX, lRdY, lRdZ,
+      MirrorOccMath.RAY_NEAR, far, o.cullMode, o.slots, blasStack, _stats,
+    )
+  }
+
+  private fun findRayBlocker(
+    mirrorId: String,
+    rayBlocker: Int,
+    lastBlocker: Int,
+    eyeX: Double, eyeY: Double, eyeZ: Double,
+    rdX: Double, rdY: Double, rdZ: Double,
+    far: Double,
+  ): Int {
+    val invX = MirrorOccMath.safeInv(rdX)
+    val invY = MirrorOccMath.safeInv(rdY)
+    val invZ = MirrorOccMath.safeInv(rdZ)
+    val skipA =
+      if (rayBlocker in occluders.indices && occluders[rayBlocker].id != mirrorId && occluders[rayBlocker].isActive()) {
+        rayBlocker
+      } else -1
+    if (skipA >= 0 && testMeshRay(skipA, eyeX, eyeY, eyeZ, rdX, rdY, rdZ, invX, invY, invZ, far)) {
+      _stats.blockerHits++
+      return skipA
+    }
+    val skipB =
+      if (lastBlocker != skipA && lastBlocker in occluders.indices && occluders[lastBlocker].id != mirrorId && occluders[lastBlocker].isActive()) {
+        lastBlocker
+      } else -1
+    if (skipB >= 0 && testMeshRay(skipB, eyeX, eyeY, eyeZ, rdX, rdY, rdZ, invX, invY, invZ, far)) {
+      _stats.blockerHits++
+      return skipB
+    }
+
+    ensureTlas()
+    val t = tlas
+    if (t != null && t.bounds.isNotEmpty()) {
+      val tb = t.bounds; val tm = t.meta; val ti = t.meshIndices
+      if (MirrorOccMath.rayAabbHitT(
+          tb[0].toDouble(), tb[1].toDouble(), tb[2].toDouble(),
+          tb[3].toDouble(), tb[4].toDouble(), tb[5].toDouble(),
+          eyeX, eyeY, eyeZ, invX, invY, invZ, MirrorOccMath.RAY_NEAR, far,
+        ).isFinite()
+      ) {
+        var sp = 0
+        tlasStack[sp++] = 0
+        while (sp > 0) {
+          val ni = tlasStack[--sp]
+          val first = tm[ni * 2]
+          val cnt = tm[ni * 2 + 1]
+          if (cnt > 0) {
+            for (k in first until first + cnt) {
+              val mi = ti[k]
+              if (mi == skipA || mi == skipB || occluders[mi].id == mirrorId) continue
+              if (testMeshRay(mi, eyeX, eyeY, eyeZ, rdX, rdY, rdZ, invX, invY, invZ, far)) return mi
+            }
+            continue
+          }
+          val right = first + 1
+          val lo = first * 6; val roff = right * 6
+          val tl = MirrorOccMath.rayAabbHitT(
+            tb[lo].toDouble(), tb[lo + 1].toDouble(), tb[lo + 2].toDouble(),
+            tb[lo + 3].toDouble(), tb[lo + 4].toDouble(), tb[lo + 5].toDouble(),
+            eyeX, eyeY, eyeZ, invX, invY, invZ, MirrorOccMath.RAY_NEAR, far,
+          )
+          val tr = MirrorOccMath.rayAabbHitT(
+            tb[roff].toDouble(), tb[roff + 1].toDouble(), tb[roff + 2].toDouble(),
+            tb[roff + 3].toDouble(), tb[roff + 4].toDouble(), tb[roff + 5].toDouble(),
+            eyeX, eyeY, eyeZ, invX, invY, invZ, MirrorOccMath.RAY_NEAR, far,
+          )
+          if (tl < tr) {
+            if (tr.isFinite()) tlasStack[sp++] = right
+            tlasStack[sp++] = first
+          } else if (tr.isFinite()) {
+            if (tl.isFinite()) tlasStack[sp++] = first
+            tlasStack[sp++] = right
+          }
+        }
+      }
+    } else {
+      for (mi in occluders.indices) {
+        if (mi == skipA || mi == skipB || occluders[mi].id == mirrorId) continue
+        if (testMeshRay(mi, eyeX, eyeY, eyeZ, rdX, rdY, rdZ, invX, invY, invZ, far)) return mi
+      }
+    }
+    return -1
+  }
+
+  @JvmOverloads
+  fun isMirrorOccluded(
+    mirrorId: String,
+    eye: DoubleArray,
+    center: DoubleArray,
+    quad: PlanarMirrorQuad? = null,
+    dirtyThreshold: Double = 0.002,
+    externalRevision: Int = 0,
+  ): Boolean {
+    _stats.queries++
+    val ex = eye[0]; val ey = eye[1]; val ez = eye[2]
+    val cx = center[0]; val cy = center[1]; val cz = center[2]
+    val thresh = if (dirtyThreshold.isFinite() && dirtyThreshold > 0.0) dirtyThreshold else 0.0
+    val entry = caches.getOrPut(mirrorId) { CacheEntry() }
+    if (
+      entry.valid &&
+      entry.revision == revision &&
+      entry.externalRevision == externalRevision &&
+      entry.centerX == cx && entry.centerY == cy && entry.centerZ == cz &&
+      entry.quad == quad
+    ) {
+      val dx = ex - entry.eyeX; val dy = ey - entry.eyeY; val dz = ez - entry.eyeZ
+      val clean = if (thresh <= 0.0) (dx == 0.0 && dy == 0.0 && dz == 0.0)
+        else (dx * dx + dy * dy + dz * dz <= thresh * thresh)
+      if (clean) {
+        _stats.cacheHits++
+        return entry.result
+      }
+    }
+
+    var occluded = false
+    if (occluders.isNotEmpty()) {
+      val ux = if (quad != null) quad.pb[0] - quad.pa[0] else 0.0
+      val uy = if (quad != null) quad.pb[1] - quad.pa[1] else 0.0
+      val uz = if (quad != null) quad.pb[2] - quad.pa[2] else 0.0
+      val vx = if (quad != null) quad.pc[0] - quad.pa[0] else 0.0
+      val vy = if (quad != null) quad.pc[1] - quad.pa[1] else 0.0
+      val vz = if (quad != null) quad.pc[2] - quad.pa[2] else 0.0
+      val rayCount = if (quad != null) 5 else 1
+      val startRay = if (entry.lastOpenRay < rayCount) entry.lastOpenRay else 0
+      occluded = true
+      for (step in 0 until rayCount) {
+        val ri = (startRay + step) % rayCount
+        val su = MirrorOccMath.QUAD_OFFSETS[ri * 2]
+        val sv = MirrorOccMath.QUAD_OFFSETS[ri * 2 + 1]
+        val rx = cx + ux * su + vx * sv - ex
+        val ry = cy + uy * su + vy * sv - ey
+        val rz = cz + uz * su + vz * sv - ez
+        val d = sqrt(rx * rx + ry * ry + rz * rz)
+        if (d <= MirrorOccMath.MIN_DIST) {
+          entry.lastOpenRay = ri
+          occluded = false
+          break
+        }
+        val invD = 1.0 / d
+        _stats.raysCast++
+        val hit = findRayBlocker(
+          mirrorId, entry.rayBlockers[ri], entry.lastBlocker,
+          ex, ey, ez, rx * invD, ry * invD, rz * invD, d - MirrorOccMath.RAY_MARGIN,
+        )
+        if (hit >= 0) {
+          entry.rayBlockers[ri] = hit
+          entry.lastBlocker = hit
+        } else {
+          entry.rayBlockers[ri] = -1
+          entry.lastOpenRay = ri
+          occluded = false
+          break
+        }
+      }
+    }
+
+    entry.valid = true
+    entry.result = occluded
+    entry.eyeX = ex; entry.eyeY = ey; entry.eyeZ = ez
+    entry.centerX = cx; entry.centerY = cy; entry.centerZ = cz
+    entry.quad = quad?.let { PlanarMirrorQuad(it.pa.copyOf(3), it.pb.copyOf(3), it.pc.copyOf(3)) }
+    entry.revision = revision
+    entry.externalRevision = externalRevision
+    return occluded
   }
 }

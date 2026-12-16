@@ -1040,4 +1040,147 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
   check(true, 'M7/#11/#13: strict numeric attr parsing, preset-aware getters, auto(T3)->medium reset & initial transmissionScale');
 }
 
+// ---- 8. Accelerated mirror occlusion: dirty cache, last-blocker, last-open-ray, SAH TLAS/BLAS & edge cases ----
+{
+  const scene = new THREE.Scene();
+  const mirror = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshStandardMaterial({color: 0xffffff}),
+  );
+  mirror.position.set(0, 1.5, 0);
+  mirror.userData = {
+    xr: {planarMirror: {resolution: 256, samples: 0, maxDistance: 12, dirtyThreshold: 0.005, occlusionCheck: true}},
+  };
+  // Opaque decorative child of mirror (explicitly not a mirror itself) must not occlude its parent mirror.
+  const childFrame = new THREE.Mesh(
+    new THREE.PlaneGeometry(4, 4),
+    new THREE.MeshStandardMaterial({color: 0x222222}),
+  );
+  childFrame.userData = {xr: {planarMirror: false}};
+  childFrame.position.set(0, 0, 0.5);
+  mirror.add(childFrame);
+  scene.add(mirror);
+
+  // 200 opaque distractor props (> TLAS_MIN_MESHES) + 1 dense 5,000-tri Batch_*-style wall.
+  const propGeom = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+  const propMat = new THREE.MeshStandardMaterial({color: 0x777777});
+  for (let i = 0; i < 200; i++) {
+    const p = new THREE.Mesh(propGeom, propMat);
+    p.position.set(20 + (i % 20) * 2, 1.5, -10 + Math.floor(i / 20) * 2);
+    scene.add(p);
+  }
+  const denseWallGeom = new THREE.PlaneGeometry(20, 8, 50, 50); // 5,000 tris
+  const denseWallMat = new THREE.MeshStandardMaterial({color: 0x999999, side: THREE.FrontSide});
+  const denseWall = new THREE.Mesh(denseWallGeom, denseWallMat);
+  denseWall.position.set(0, 1.5, 2);
+  scene.add(denseWall);
+  scene.updateMatrixWorld(true);
+
+  const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 50);
+  cam.position.set(0, 1.5, 4);
+  cam.lookAt(0, 1.5, 0);
+  cam.updateMatrixWorld();
+
+  const ctrl = new PlanarMirrorController();
+  const renderer = makeMockWebGL2MirrorRenderer();
+  assert.strictEqual(ctrl.collectFromScene(scene), 1);
+
+  // Cold frame: occluded by denseWall; TLAS built once, BLAS only built for denseWall, tiny tri count.
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0);
+  const s1 = {...ctrl.occlusionStats};
+  assert.strictEqual(s1.tlasBuilds, 1, 'TLAS built once');
+  assert.strictEqual(s1.bvhBuilds, 1, 'BLAS built lazily only for AABB-hit wall');
+  assert.strictEqual(s1.raysCast, 5);
+  assert.ok(s1.blockerHits >= 4, `rays 1..4 should reuse mirror-wide blocker (got ${s1.blockerHits})`);
+  assert.ok(s1.triTests < 250, `SAH BLAS should test <1% of 25k ray-tris (got ${s1.triTests})`);
+
+  // Stationary / sub-threshold move / pure look-around -> dirty cache hit, 0 rays cast!
+  cam.position.set(0.002, 1.5, 4);
+  cam.lookAt(0.5, 1.6, 0);
+  cam.updateMatrixWorld();
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0);
+  const s2 = {...ctrl.occlusionStats};
+  assert.strictEqual(s2.cacheHits, 1, 'sub-threshold eye move hits dirty cache');
+  assert.strictEqual(s2.raysCast, s1.raysCast, 'dirty cache casts 0 rays');
+
+  // Drag past dirtyThreshold -> all 5 rays hit cached per-ray blocker in 1 meshTest each, 0 rebuilds!
+  cam.position.set(0.4, 1.5, 4);
+  cam.updateMatrixWorld();
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0);
+  const s3 = {...ctrl.occlusionStats};
+  assert.strictEqual(s3.blockerHits - s2.blockerHits, 5, 'all 5 rays hit cached blocker');
+  assert.strictEqual(s3.meshTests - s2.meshTests, 5, 'exactly 1 mesh test per ray');
+  assert.strictEqual(s3.tlasBuilds, 1, 'no TLAS rebuild on static scene');
+  assert.strictEqual(s3.bvhBuilds, 1, 'no BLAS rebuild on static scene');
+
+  // BackSide wall culled from +Z camera without moving camera or calling invalidate(); childFrame ignored!
+  denseWallMat.side = THREE.BackSide;
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1);
+
+  // DoubleSide wall blocks again without moving camera.
+  denseWallMat.side = THREE.DoubleSide;
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0);
+
+  // Quantized normalized INT16 POSITION + non-uniform scale (matches KHR_mesh_quantization output).
+  denseWall.visible = false;
+  const qGeom = new THREE.BufferGeometry();
+  const qPos = new Int16Array([
+    -32767, -32767, 0,
+     32767, -32767, 0,
+     32767,  32767, 0,
+    -32767,  32767, 0,
+  ]);
+  qGeom.setAttribute('position', new THREE.BufferAttribute(qPos, 3, true));
+  qGeom.setIndex([0, 1, 2, 0, 2, 3]);
+  const qWall = new THREE.Mesh(qGeom, new THREE.MeshStandardMaterial({color: 0x555555}));
+  qWall.position.set(0, 1.5, 2.2);
+  qWall.scale.set(4, 3, 1);
+  scene.add(qWall);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0, 'normalized INT16 wall occludes');
+
+  // Narrow pillar: second frame after eye move exits on lastOpenRay after 1 ray instead of 2!
+  qWall.scale.set(0.05, 3, 1); // blocks only center ray at x=0
+  cam.position.set(0, 1.5, 4);
+  scene.updateMatrixWorld(true);
+  cam.updateMatrixWorld();
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1);
+  const raysBeforeOpen = ctrl.occlusionStats.raysCast;
+  cam.position.set(0.01, 1.5, 4);
+  cam.updateMatrixWorld();
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1);
+  assert.strictEqual(
+    ctrl.occlusionStats.raysCast - raysBeforeOpen,
+    1,
+    'last-open-ray exits after 1 ray on partially blocked mirror',
+  );
+
+  // InstancedMesh fallback still occludes and observes instanceMatrix updates.
+  qWall.visible = false;
+  const inst = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(6, 4),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  const m4 = new THREE.Matrix4().makeTranslation(0, 1.5, 2.1);
+  inst.setMatrixAt(0, m4);
+  inst.instanceMatrix.needsUpdate = true;
+  scene.add(inst);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 0, 'InstancedMesh fallback occludes');
+  // Move instance aside -> unoccluded without calling invalidate().
+  inst.setMatrixAt(0, m4.makeTranslation(50, 1.5, 2.1));
+  inst.instanceMatrix.needsUpdate = true;
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1, 'moved InstancedMesh stops occluding');
+
+  // Explicit invalidate() forces re-query at identical eye position.
+  const qBeforeInv = ctrl.occlusionStats.raysCast;
+  ctrl.invalidate();
+  assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1);
+  assert.ok(ctrl.occlusionStats.raysCast > qBeforeInv, 'invalidate() busts occlusion dirty cache');
+
+  ctrl.dispose();
+  check(true, 'Accelerated mirror occlusion: dirty cache, last-blocker, last-open-ray, SAH TLAS/BLAS, INT16, cull sides, child prune & InstancedMesh fallback');
+}
+
 console.log(`=== F5d/F5e quality presets & light pool tests: ${passed} passed, 0 failed ===`);

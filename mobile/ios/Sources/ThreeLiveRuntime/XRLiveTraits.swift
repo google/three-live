@@ -815,6 +815,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
   public let anisotropy: Int
   /// Optional room-neutral hex color for depth-terminated sibling bounces & fade fallback (`nil` = PMREM).
   public let fallbackColor: String?
+  /// Opt-in 5-ray opaque-wall occlusion culling prior to rendering this mirror (`default false`).
+  public let occlusionCheck: Bool
 
   public init(
     resolution: Int = 512,
@@ -827,7 +829,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     maxBounces: Int = 1,
     dirtyThreshold: Double = 0.002,
     anisotropy: Int = 4,
-    fallbackColor: String? = nil
+    fallbackColor: String? = nil,
+    occlusionCheck: Bool = false
   ) {
     let nLen = simd_length(normal)
     self.resolution = Int(XRJSON.clampNum(Double(resolution), 64, 2048, 512).rounded())
@@ -842,11 +845,12 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     self.anisotropy = Int(XRJSON.clampNum(Double(anisotropy), 1, 16, 4).rounded())
     let fb = fallbackColor.map { XRJSON.safeHexColor($0, fallback: "") } ?? ""
     self.fallbackColor = fb.isEmpty ? nil : fb
+    self.occlusionCheck = occlusionCheck
   }
 
   private enum CodingKeys: String, CodingKey {
     case resolution, roughness, maxDistance, normal, tint, samples, clipBias
-    case maxBounces, dirtyThreshold, anisotropy, fallbackColor
+    case maxBounces, dirtyThreshold, anisotropy, fallbackColor, occlusionCheck
   }
 
   public init(from decoder: Decoder) throws {
@@ -862,7 +866,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
       maxBounces: try c.decodeIfPresent(Int.self, forKey: .maxBounces) ?? 1,
       dirtyThreshold: try c.decodeIfPresent(Double.self, forKey: .dirtyThreshold) ?? 0.002,
       anisotropy: try c.decodeIfPresent(Int.self, forKey: .anisotropy) ?? 4,
-      fallbackColor: try c.decodeIfPresent(String.self, forKey: .fallbackColor)
+      fallbackColor: try c.decodeIfPresent(String.self, forKey: .fallbackColor),
+      occlusionCheck: try c.decodeIfPresent(Bool.self, forKey: .occlusionCheck) ?? false
     )
   }
 }
@@ -1084,7 +1089,8 @@ public enum XRLiveTraitParser {
       fallbackColor: {
         let fb = XRJSON.safeHexColor(r["fallbackColor"], fallback: "")
         return fb.isEmpty ? nil : fb
-      }()
+      }(),
+      occlusionCheck: XRJSON.bool(r["occlusionCheck"]) == true
     )
   }
 

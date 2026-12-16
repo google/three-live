@@ -2968,8 +2968,8 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '295', noMangleBudgetKb: '298', noTerserBudgetKb: '305'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '439', noMangleBudgetKb: '442', noTerserBudgetKb: '453'},
-    {name: 'three-live.min.js', budgetKb: '484', noMangleBudgetKb: '488', noTerserBudgetKb: '500'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '445', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
+    {name: 'three-live.min.js', budgetKb: '489', noMangleBudgetKb: '493', noTerserBudgetKb: '505'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -2993,7 +2993,7 @@ function reportSizes() {
     {name: 'three-live-walkthrough.min.js', budgetKb: '24', noMangleBudgetKb: '25', noTerserBudgetKb: '25'},
     {name: 'three-live-lighting.min.js', budgetKb: '44', noTerserBudgetKb: '46'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
-    {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '18'},
+    {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
     {name: 'three-live-interactivity.min.js', budgetKb: '15', noMangleBudgetKb: '16', noTerserBudgetKb: '16'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
@@ -3001,7 +3001,7 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '629', noMangleBudgetKb: '632', noTerserBudgetKb: '652'},
+    {name: 'three-live-full.min.js', budgetKb: '634', noMangleBudgetKb: '637', noTerserBudgetKb: '657'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '400'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
