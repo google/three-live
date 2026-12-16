@@ -9914,6 +9914,160 @@ fn test_p8a_wall_network_core_usability() {
 }
 
 #[test]
+fn test_p8b_wall_network_hubs_and_profiles() {
+    let script = r#"
+        const stucco = new THREE.MeshStandardMaterial({ color: 0xd6cfc4, roughness: 0.85 });
+        const drywall = new THREE.MeshStandardMaterial({ color: 0xf5f5f4, roughness: 0.75 });
+        const stone = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.9 });
+        const wood = new THREE.MeshStandardMaterial({ color: 0x8c5a32, roughness: 0.55 });
+        const trim = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.5 });
+        const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+
+        const net = THREE.Architecture.buildWallNetwork(
+          {
+            defaultHeight: 2.8,
+            defaultThickness: 0.2,
+            walls: [
+              {
+                id: 'gable_n', start: [0, 0], end: [6, 0],
+                topYProfile: [[0, 2.8], [0.5, 4.4], [1, 2.8]],
+                frontMaterial: 'drywall', backMaterial: 'stucco', returnMaterial: 'wood',
+                openings: [{ id: 'apex_oculus', shape: 'circle', x: 0, y: 2.8, radius: 0.45 }],
+              },
+              {
+                id: 'side_w', start: [0, 0], end: [0, 4],
+                frontMaterial: 'stucco', backMaterial: 'drywall',
+              },
+              {
+                id: 'south', start: [0, 4], end: [6, 4],
+                frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+                openings: [{ id: 'cw_s', wrapCorner: 'end', width: 1.5, y: 0.9, height: 1.4 }],
+              },
+              {
+                id: 'east', start: [6, 4], end: [6, 0],
+                frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+                openings: [{ id: 'cw_e', wrapCorner: 'start', width: 1.1, y: 0.9, height: 1.4 }],
+              },
+              {
+                id: 'retain_w', start: [0, 4], end: [-4, 4], thickness: 0.24,
+                baseYProfile: [[0, 0], [1, -1.5]], height: 2.8,
+                materialKey: 'stone', returnMaterial: 'wood',
+                openings: [{ id: 'ret_win', x: 0, y: 0.9, width: 1.0, height: 1.1 }],
+              },
+            ],
+          },
+          { stucco, drywall, stone, wood, trim }
+        );
+        net.name = 'P8b_WallNetGroup';
+        net.children[0].name = 'P8b_WallNet';
+        scene.add(net);
+
+        const cws = net.userData.openings.cw_s;
+        const cwe = net.userData.openings.cw_e;
+        const c90W = cws.width + cws.thickness * 0.5;
+        const c90R = cwe.width + cwe.thickness * 0.5;
+        const cornerWin = THREE.Architecture.createWindowGroup(
+          { name: 'P8b_CornerWin', style: 'corner-90', width: c90W, returnWidth: c90R, height: cws.height, frameDepth: cws.thickness, sill: false },
+          { frame: trim, glass }
+        );
+        cornerWin.position.set(cws.cornerHub[0] - c90W * 0.5, cws.sill, cws.cornerHub[1]);
+        scene.add(cornerWin);
+
+        const oc = net.userData.openings.apex_oculus;
+        const ocWin = THREE.Architecture.createWindowGroup(
+          { name: 'P8b_GableOculus', style: 'round', width: oc.width, height: oc.height, frameDepth: oc.thickness },
+          { frame: trim, glass }
+        );
+        ocWin.position.set(oc.position[0], oc.position[1], oc.position[2]);
+        ocWin.rotation.y = oc.rotationY;
+        scene.add(ocWin);
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "p8b_wall_network_hubs.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| {
+            d.code == "TL210" || d.code == "TL211" || d.code == "TL308" || d.severity == "error"
+        })
+        .collect();
+    assert!(bad.is_empty(), "P8b options must emit zero TL210/TL211/TL308/error, got: {:?}", bad);
+
+    let glb = transcode_three_to_glb(script).expect("P8b GLB must compile");
+    let parsed_sg = three_live_compiler::read_glb(&glb).expect("read_glb must parse P8b GLB");
+    assert!(parsed_sg.nodes.len() >= 3, "expected WallNetwork + corner-90 + oculus nodes");
+
+    let usdz = three_live_compiler::transcode_three_to_usdz(script).expect("P8b USDZ must compile");
+    assert!(usdz.len() > 256 && verify_usdz_alignment(&usdz) >= 1, "expected valid USDZ archive");
+
+    let jl = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    let nodes = gltf["nodes"].as_array().unwrap();
+    let meshes = gltf["meshes"].as_array().unwrap();
+    let accs = gltf["accessors"].as_array().unwrap();
+    let node_of = |nm: &str| {
+        nodes
+            .iter()
+            .find(|n| n["name"].as_str() == Some(nm))
+            .unwrap_or_else(|| panic!("missing {nm}"))
+    };
+    let wn_mi = node_of("P8b_WallNet")["mesh"].as_u64().unwrap() as usize;
+    let wn_prims = meshes[wn_mi]["primitives"].as_array().unwrap();
+    assert_eq!(
+        wn_prims.len(),
+        5,
+        "expected 5 named material primitives (drywall/stucco/wood/stone/trim)"
+    );
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut total_verts = 0u64;
+    let mut seen_acc = std::collections::HashSet::new();
+    for pr in wn_prims {
+        let ai = pr["attributes"]["POSITION"].as_u64().unwrap() as usize;
+        let lo = accs[ai]["min"].as_array().unwrap();
+        let hi = accs[ai]["max"].as_array().unwrap();
+        min_x = min_x.min(lo[0].as_f64().unwrap());
+        min_y = min_y.min(lo[1].as_f64().unwrap());
+        min_z = min_z.min(lo[2].as_f64().unwrap());
+        max_x = max_x.max(hi[0].as_f64().unwrap());
+        max_y = max_y.max(hi[1].as_f64().unwrap());
+        max_z = max_z.max(hi[2].as_f64().unwrap());
+        if seen_acc.insert(ai) {
+            total_verts += accs[ai]["count"].as_u64().unwrap();
+        }
+    }
+    assert!((min_y - -1.5).abs() < 1e-4, "sloped baseYProfile min.y must be -1.5, got {min_y}");
+    assert!((max_y - 4.4).abs() < 1e-4, "gable topYProfile max.y must be 4.4, got {max_y}");
+    assert!(
+        (min_x - -4.0).abs() < 1e-4 && (max_x - 6.1).abs() < 1e-4,
+        "X bounds ({min_x},{max_x})"
+    );
+    assert!(
+        (min_z - -0.1).abs() < 1e-4 && (max_z - 4.12).abs() < 1e-4,
+        "Z bounds ({min_z},{max_z})"
+    );
+    assert!(
+        total_verts > 800,
+        "expected gable + oculus + wrapCorner + sloped retaining unique verts > 800, got {total_verts}"
+    );
+
+    let tr = |nm: &str| {
+        let t = node_of(nm)["translation"].as_array().unwrap();
+        (t[0].as_f64().unwrap(), t[1].as_f64().unwrap(), t[2].as_f64().unwrap())
+    };
+    let (cx, cy, cz) = tr("P8b_CornerWin");
+    assert!(
+        (cx - 5.2).abs() < 1e-4 && (cy - 0.9).abs() < 1e-4 && (cz - 4.0).abs() < 1e-4,
+        "corner-90 window pose mismatch: ({cx},{cy},{cz})"
+    );
+    let (ox, oy, oz) = tr("P8b_GableOculus");
+    assert!(
+        (ox - 3.0).abs() < 1e-4 && (oy - 2.8).abs() < 1e-4 && oz.abs() < 1e-4,
+        "gable oculus pose mismatch: ({ox},{oy},{oz})"
+    );
+}
+
+#[test]
 fn test_material_env_map_intensity_glb_round_trip() {
     let script = r#"
         scene.environmentIntensity = 0.20;
