@@ -2318,6 +2318,7 @@ mod html_lint {
             let script = r#"
             const bark = new THREE.MeshStandardMaterial({
               ...THREE.ProceduralTexture.wood({ color: 0x6b4a32, scale: 6, seed: 3, normalStrength: 0 }),
+              aoMap: null, // Exercise USDZ primvars:displayOcclusion fallback when no occlusionTexture is set
               roughness: 0.9,
             });
             const tree = THREE.Landscape.createTree(

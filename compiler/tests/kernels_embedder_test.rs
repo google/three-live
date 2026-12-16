@@ -663,10 +663,20 @@ fn native_kernels_match_pure_js_fallbacks() {
                 }
                 return h >>> 0;
             };
+            const aoSet = new Set([
+                'wood', 'concrete', 'brick', 'fabric', 'rust', 'clapboard', 'shiplap', 'stucco',
+                'shingle', 'subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'bark',
+                'asphalt', 'soil', 'turf',
+            ]);
             const presetHashes = [];
-            for (const name of ['checkerboard', 'grid', 'wood', 'marble', 'brushedMetal', 'carbonFiber', 'concrete', 'brick', 'fabric', 'leather', 'rust', 'bark']) {
+            if (THREE.ProceduralTexture.presets.length !== 24) {
+                throw new Error('expected 24 presets, got ' + THREE.ProceduralTexture.presets.length);
+            }
+            for (const name of THREE.ProceduralTexture.presets) {
                 const maps = THREE.ProceduralTexture[name]({ size: 16, seed: 7 });
-                if (name === 'bark' && maps.aoMap !== maps.roughnessMap) throw new Error('bark aoMap mismatch');
+                const hasAo = aoSet.has(name);
+                if (hasAo && maps.aoMap !== maps.roughnessMap) throw new Error(name + ' aoMap mismatch');
+                if (!hasAo && maps.aoMap !== undefined) throw new Error(name + ' unexpected aoMap');
                 presetHashes.push([
                     fnv(maps.map.image._data),
                     fnv(maps.normalMap.image._data),

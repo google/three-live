@@ -7219,12 +7219,15 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
         closet.position.set(0, 0, -2.5);
         scene.add(closet);
 
-        // Verify interior tile, terrazzo, and bark procedural presets run in Boa
-        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo', 'bark']) {
+        // Verify interior tile, terrazzo, bark, and outdoor (asphalt, soil, turf) presets run in Boa
+        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo', 'bark', 'asphalt', 'soil', 'turf']) {
             const set = THREE.ProceduralTexture[p]({ size: 32 });
             if (!set || !set.map) throw new Error('missing preset ' + p);
-            if (p === 'bark' && set.aoMap !== set.roughnessMap) {
-                throw new Error('bark must share orm as aoMap');
+            if (p !== 'terrazzo' && set.aoMap !== set.roughnessMap) {
+                throw new Error(p + ' must share orm as aoMap');
+            }
+            if (p === 'terrazzo' && set.aoMap !== undefined) {
+                throw new Error('terrazzo must not emit aoMap');
             }
         }
     "#;
@@ -7279,6 +7282,42 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
     let bark_usdz = three_live_compiler::transcode_three_to_usdz(bark_script)
         .expect("bark USDZ should succeed");
     assert!(bark_usdz.len() > 200 && &bark_usdz[0..2] == b"PK");
+
+    // Verify new outdoor presets (asphalt, soil, turf) + relief preset (brick) share ORM as
+    // occlusionTexture with zero extra PNGs and forward aoStrength -> occlusionTexture.strength.
+    let p1c_script = r#"
+        if (THREE.ProceduralTexture.presets.length !== 24) throw new Error('expected 24 presets');
+        const names = ['asphalt', 'soil', 'turf', 'brick'];
+        names.forEach((p, i) => {
+            const maps = THREE.ProceduralTexture[p]({ size: 32, seed: 2, repeat: [4, 4], aoStrength: 0.75 });
+            if (maps.aoMap !== maps.roughnessMap || maps.aoMap !== maps.metalnessMap) {
+                throw new Error(p + ' aoMap must alias ORM');
+            }
+            const mat = new THREE.MeshStandardMaterial(maps);
+            mat.name = 'P1c_' + p;
+            const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.1, 1), mat);
+            m.position.set(i * 1.5, 0, 0);
+            scene.add(m);
+        });
+    "#;
+    let p1c_glb =
+        transcode_three_to_glb(p1c_script).expect("P1c outdoor/relief GLB should succeed");
+    let p1c_jlen = u32::from_le_bytes(p1c_glb[12..16].try_into().unwrap()) as usize;
+    let p1c_gltf: serde_json::Value = serde_json::from_slice(&p1c_glb[20..20 + p1c_jlen]).unwrap();
+    assert_eq!(
+        p1c_gltf["images"].as_array().unwrap().len(),
+        12,
+        "4 AO presets = 12 images (no extra AO PNG)"
+    );
+    for p in ["asphalt", "soil", "turf", "brick"] {
+        let mname = format!("P1c_{p}");
+        let mat =
+            p1c_gltf["materials"].as_array().unwrap().iter().find(|m| m["name"] == mname).unwrap();
+        let occ = mat["occlusionTexture"]["index"].as_u64();
+        let mr = mat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"].as_u64();
+        assert!(occ.is_some() && occ == mr, "{mname} must share ORM as occlusionTexture");
+        assert!((mat["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) - 0.75).abs() < 1e-5);
+    }
 }
 
 #[test]

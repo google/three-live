@@ -1268,13 +1268,16 @@ function runProceduralTests(): void {
     'hexTile',
     'terrazzo',
     'bark',
+    'asphalt',
+    'soil',
+    'turf',
   ];
   assert(
     Boolean(PT) &&
       Object.isFrozen(PT) &&
       JSON.stringify(PT.presets) === JSON.stringify(PRESETS) &&
       PRESETS.every((p) => typeof PT[p] === 'function'),
-    'THREE.ProceduralTexture exposes 21 frozen preset factories',
+    'THREE.ProceduralTexture exposes 24 frozen preset factories',
   );
 
   // Byte-identical parity with the Rust kernels (compiler/src/material_preset.rs
@@ -1290,27 +1293,51 @@ function runProceduralTests(): void {
   const PARITY_HASHES = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [1668455545, 1884747166, 1856858318],
+    [1668455545, 1884747166, 1842924800],
     [3324647719, 2659050445, 2746743098],
     [2185805582, 4034745237, 2813262117],
     [1265016261, 4205602757, 4063555013],
-    [2375540222, 4017094934, 479134790],
-    [1449572113, 660517082, 1374078405],
-    [2095234875, 3455663557, 2500509125],
+    [2375540222, 4017094934, 3877711566],
+    [1449572113, 660517082, 2958541695],
+    [2095234875, 3455663557, 2799992261],
     [716167143, 2720860795, 1956285490],
-    [1433902205, 225922196, 1140331227],
-    [2879227610, 86556101, 3183034821],
-    [2228436477, 3962713919, 1688941221],
-    [2992030057, 328505037, 1497047177],
-    [99483332, 3581188677, 3709900229],
-    [1532368117, 3730242301, 133661125],
-    [2840381412, 608722092, 1357996229],
-    [1148535115, 1932108236, 2503758469],
-    [3795243846, 562294213, 26565061],
+    [1433902205, 225922196, 803529350],
+    [2879227610, 86556101, 1648758077],
+    [2228436477, 3962713919, 1636560142],
+    [2992030057, 328505037, 2286853497],
+    [99483332, 3581188677, 2789299853],
+    [1532368117, 3730242301, 1564978425],
+    [2840381412, 608722092, 3655873445],
+    [1148535115, 1932108236, 3768963407],
+    [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
     [867345037, 558541436, 3920655910],
+    [1763053396, 931131829, 2907987196],
+    [2309274443, 349451672, 221285783],
+    [1034014088, 2298920238, 2297757881],
   ];
-  const PARITY_SCALES = [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12];
+  const PARITY_SCALES = [
+    8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12, 32, 14, 20,
+  ];
+  const AO_PRESET_SET = new Set([
+    'wood',
+    'concrete',
+    'brick',
+    'fabric',
+    'rust',
+    'clapboard',
+    'shiplap',
+    'stucco',
+    'shingle',
+    'subwayTile',
+    'stackedTile',
+    'herringbone',
+    'hexTile',
+    'bark',
+    'asphalt',
+    'soil',
+    'turf',
+  ]);
   PRESETS.forEach((name, kind) => {
     const r = PT[name]({
       size: 64,
@@ -1328,13 +1355,15 @@ function runProceduralTests(): void {
     ];
     const orm = r.roughnessMap.image._data as Uint8Array;
     let aoOk = true;
-    if (kind < 20) {
+    if (!AO_PRESET_SET.has(name)) {
       for (let i = 0; i < orm.length; i += 4) if (orm[i] !== 255) { aoOk = false; break; }
       aoOk = aoOk && r.aoMap === undefined;
     } else {
       let lo = 255, hi = 0;
       for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
-      aoOk = r.aoMap === r.roughnessMap && lo < 140 && hi > 235;
+      const floorAo = name === 'bark' ? 68 : 96;
+      // fabric at size=64, scale=32 hits mid-thread sample qu/qv=±0.5 (constant 234).
+      aoOk = r.aoMap === r.roughnessMap && r.aoMap === r.metalnessMap && lo >= floorAo && lo < 236 && (name === 'fabric' || hi > 235);
     }
     assert(
       JSON.stringify(got) === JSON.stringify(PARITY_HASHES[kind]) &&
@@ -1400,31 +1429,136 @@ function runProceduralTests(): void {
         bfg.materials[0].occlusionTexture?.index === bfg.materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index,
       `ProceduralTexture.bark is neutral (diff=${maxChDiff}), safe normals (minNz=${minNz}), cavity AO (${aoMin}..${aoMax}), and shares orm/aoMap (images=${bg.images.length})`,
     );
-    // materializePreset: attaches aoMap for bark, clears owned aoMap when switching to wood,
-    // attaches on wood -> bark, preserves caller-owned aoMap, and splits shared material cleanly.
+    // materializePreset: attaches aoMap for AO presets (bark/wood/etc.), clears owned aoMap when
+    // switching to a flat preset (marble), attaches on marble -> bark, preserves caller-owned
+    // aoMap, splits shared material cleanly, and applies optional aoStrength -> occlusionTexture.strength.
     const ms = new Scene();
     const shared = new MeshStandardMaterial({color: 0xffffff});
     const mBark = new Mesh(new BoxGeometry(1, 1, 1), shared);
     mBark.userData.xr = {material: {preset: 'bark', size: 16, seed: 1}};
-    const mWood = new Mesh(new BoxGeometry(1, 1, 1), shared);
-    mWood.userData.xr = {material: {preset: 'wood', size: 16, seed: 1}};
+    const mFlat = new Mesh(new BoxGeometry(1, 1, 1), shared);
+    mFlat.userData.xr = {material: {preset: 'marble', size: 16, seed: 1}};
     const customAo = PT.grid({size: 16}).map;
     const keepAoMat = new MeshStandardMaterial({aoMap: customAo});
     const mKeep = new Mesh(new BoxGeometry(1, 1, 1), keepAoMat);
     mKeep.userData.xr = {material: {preset: 'bark', size: 16, seed: 1}};
-    ms.add(mBark, mWood, mKeep);
+    const mStrength = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+    mStrength.userData.xr = {material: {preset: 'brick', size: 16, seed: 1, aoStrength: 0.65}};
+    ms.add(mBark, mFlat, mKeep, mStrength);
     ms.updateMatrixWorld(true);
     const hadBarkAo = (mBark.material as any).aoMap === (mBark.material as any).roughnessMap && Boolean((mBark.material as any).aoMap);
-    const woodSplitClean = mWood.material !== mBark.material && !(mWood.material as any).aoMap;
+    const flatSplitClean = mFlat.material !== mBark.material && !(mFlat.material as any).aoMap;
     const keptCustomAo = keepAoMat.aoMap === customAo;
-    mBark.userData.xr = {material: {preset: 'wood', size: 16, seed: 2}};
-    mWood.userData.xr = {material: {preset: 'bark', size: 16, seed: 3}};
+    const brickStrengthOk = Math.abs(((mStrength.material as any).aoMapIntensity ?? 1) - 0.65) < 1e-6;
+    mBark.userData.xr = {material: {preset: 'marble', size: 16, seed: 2}};
+    mFlat.userData.xr = {material: {preset: 'asphalt', size: 16, seed: 3}};
     ms.updateMatrixWorld(true);
     const clearedOwnedAo = !(mBark.material as any).aoMap;
-    const attachedOnWoodToBark = (mWood.material as any).aoMap === (mWood.material as any).roughnessMap && Boolean((mWood.material as any).aoMap);
+    const attachedOnFlatToAo = (mFlat.material as any).aoMap === (mFlat.material as any).roughnessMap && Boolean((mFlat.material as any).aoMap);
     assert(
-      hadBarkAo && woodSplitClean && keptCustomAo && clearedOwnedAo && attachedOnWoodToBark,
-      'userData.xr.material manages bark aoMap ownership cleanly across split, switch, and explicit aoMap',
+      hadBarkAo && flatSplitClean && keptCustomAo && brickStrengthOk && clearedOwnedAo && attachedOnFlatToAo,
+      'userData.xr.material manages packed aoMap ownership & aoStrength cleanly across split, switch, and explicit aoMap',
+    );
+    // Outdoor presets (asphalt, soil, turf) + relief preset aoStrength export cleanly with zero extra images.
+    for (const op of ['asphalt', 'soil', 'turf'] as const) {
+      const gs = PT[op]({size: 128, seed: 1, color: 0x808080, color2: 0x404040});
+      const oAlb = gs.map.image._data as Uint8Array;
+      const oNrm = gs.normalMap.image._data as Uint8Array;
+      const oOrm = gs.roughnessMap.image._data as Uint8Array;
+      let diff = 0, nz = 255, lo = 255, hi = 0, met = 0;
+      const q = [0, 0, 0, 0];
+      for (let y = 0; y < 128; y++) {
+        for (let x = 0; x < 128; x++) {
+          const i = (y * 128 + x) * 4;
+          diff = Math.max(diff, Math.abs(oAlb[i] - oAlb[i + 1]), Math.abs(oAlb[i] - oAlb[i + 2]));
+          if (oNrm[i + 2] < nz) nz = oNrm[i + 2];
+          if (oOrm[i] < lo) lo = oOrm[i];
+          if (oOrm[i] > hi) hi = oOrm[i];
+          if (oOrm[i + 2] !== 0) met++;
+          q[(y >= 64 ? 2 : 0) + (x >= 64 ? 1 : 0)] += oAlb[i] / (255 * 64 * 64);
+        }
+      }
+      const qDelta = Math.max(...q) - Math.min(...q);
+      const os = new Scene();
+      const maps = PT[op]({size: 16, seed: 2, repeat: [4, 4], aoStrength: 0.75});
+      os.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial(maps)));
+      const og = sceneToCanvas3D(os).gltf;
+      const om = og.materials[0];
+      assert(
+        diff === 0 &&
+          nz > 140 &&
+          lo >= 97 &&
+          lo < 190 &&
+          hi > 245 &&
+          met === 0 &&
+          qDelta < 0.03 &&
+          maps.aoMap === maps.roughnessMap &&
+          og.images.length === 3 &&
+          om.occlusionTexture?.index === om.pbrMetallicRoughness.metallicRoughnessTexture.index &&
+          Math.abs((om.occlusionTexture?.strength ?? 1) - 0.75) < 1e-6,
+        `ProceduralTexture.${op} is neutral (diff=${diff}), flat (qDelta=${qDelta.toFixed(4)}), safe normals (minNz=${nz}), AO (${lo}..${hi}), shared ORM (images=${og.images.length})`,
+      );
+    }
+    // Memoized set stays unpolluted by aoStrength overrides, and ''/false/NaN do not coerce to 0.
+    const brDef = PT.brick({size: 16, seed: 9});
+    const brHalf = PT.brick({size: 16, seed: 9, aoStrength: 0.5});
+    const brZero = PT.brick({size: 16, seed: 9, aoStrength: 0});
+    const brStr = PT.brick({size: 16, seed: 9, aoStrength: '0.6'});
+    const brEmpty = PT.brick({size: 16, seed: 9, aoStrength: ''});
+    const brSpace = PT.brick({size: 16, seed: 9, aoStrength: '   '});
+    const brFalse = PT.brick({size: 16, seed: 9, aoStrength: false});
+    const brTrue = PT.brick({size: 16, seed: 9, aoStrength: true});
+    const brNaN = PT.brick({size: 16, seed: 9, aoStrength: NaN});
+    const brDef2 = PT.brick({size: 16, seed: 9});
+    assert(
+      brDef.aoMap === brDef.roughnessMap &&
+        brDef.aoMapIntensity === undefined &&
+        brHalf.aoMapIntensity === 0.5 &&
+        brZero.aoMapIntensity === 0 &&
+        brStr.aoMapIntensity === 0.6 &&
+        brEmpty.aoMapIntensity === undefined &&
+        brSpace.aoMapIntensity === undefined &&
+        brFalse.aoMapIntensity === undefined &&
+        brTrue.aoMapIntensity === undefined &&
+        brNaN.aoMapIntensity === undefined &&
+        brDef2.aoMapIntensity === undefined &&
+        brHalf.aoMap === brDef.aoMap,
+      'ProceduralTexture aoStrength honors finite numbers/numeric strings, ignores empty/boolean/NaN, and leaves cache untouched',
+    );
+    // Regression (P1-3): materializePreset snapshots/restores caller aoMapIntensity across
+    // shared-material splits (aoStrength: 0.25 vs omitted) and preset switches (0.25 -> omitted -> marble).
+    const aoScene = new Scene();
+    const sharedAoMat = new MeshStandardMaterial({color: 0xffffff, aoMapIntensity: 0.4});
+    const mSplitA = new Mesh(new BoxGeometry(1, 1, 1), sharedAoMat);
+    mSplitA.userData.xr = {material: {preset: 'brick', size: 16, seed: 1, aoStrength: 0.25}};
+    const mSplitB = new Mesh(new BoxGeometry(1, 1, 1), sharedAoMat);
+    mSplitB.userData.xr = {material: {preset: 'soil', size: 16, seed: 1}};
+    const customAoMat = new MeshStandardMaterial({aoMap: customAo, aoMapIntensity: 0.4});
+    const mCustomAo = new Mesh(new BoxGeometry(1, 1, 1), customAoMat);
+    mCustomAo.userData.xr = {material: {preset: 'brick', size: 16, seed: 1, aoStrength: 0.25}};
+    aoScene.add(mSplitA, mSplitB, mCustomAo);
+    aoScene.updateMatrixWorld(true);
+    const splitAOk = Math.abs((mSplitA.material as any).aoMapIntensity - 0.25) < 1e-6;
+    const splitBOk =
+      mSplitB.material !== mSplitA.material &&
+      Math.abs((mSplitB.material as any).aoMapIntensity - 0.4) < 1e-6;
+    const customAoIntOk =
+      customAoMat.aoMap === customAo && Math.abs(customAoMat.aoMapIntensity - 0.4) < 1e-6;
+    // Switch mSplitA: aoStrength: 0.25 -> omitted -> flat preset (marble)
+    mSplitA.userData.xr = {material: {preset: 'turf', size: 16, seed: 2}};
+    aoScene.updateMatrixWorld(true);
+    const switchOmittedOk = Math.abs((mSplitA.material as any).aoMapIntensity - 0.4) < 1e-6;
+    mSplitA.userData.xr = {material: {preset: 'asphalt', size: 16, seed: 2, aoStrength: 0.25}};
+    aoScene.updateMatrixWorld(true);
+    const switchBack025Ok = Math.abs((mSplitA.material as any).aoMapIntensity - 0.25) < 1e-6;
+    mSplitA.userData.xr = {material: {preset: 'marble', size: 16, seed: 2}};
+    aoScene.updateMatrixWorld(true);
+    const switchFlatOk =
+      !(mSplitA.material as any).aoMap &&
+      Math.abs((mSplitA.material as any).aoMapIntensity - 0.4) < 1e-6;
+    assert(
+      splitAOk && splitBOk && customAoIntOk && switchOmittedOk && switchBack025Ok && switchFlatOk,
+      'userData.xr.material restores caller aoMapIntensity across shared-material split and preset switches without leaking aoStrength',
     );
   }
 
