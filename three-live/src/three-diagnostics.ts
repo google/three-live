@@ -113,13 +113,21 @@ export function clearAuthorDiagnostics(): void {
   recordedKeys.clear();
 }
 
+let _edPrev = new Int32Array(64);
+let _edCurr = new Int32Array(64);
+
 /** Computes bounded Levenshtein edit distance for symbol typo suggestions. */
 function editDistance(a: string, b: string): number {
   const la = a.length;
   const lb = b.length;
   if (Math.abs(la - lb) > 4) return 5;
-  const prev = new Int32Array(lb + 1);
-  const curr = new Int32Array(lb + 1);
+  const need = lb + 1;
+  if (_edPrev.length < need) {
+    _edPrev = new Int32Array(need);
+    _edCurr = new Int32Array(need);
+  }
+  const prev = _edPrev;
+  const curr = _edCurr;
   for (let j = 0; j <= lb; j++) prev[j] = j;
   for (let i = 1; i <= la; i++) {
     curr[0] = i;
@@ -131,7 +139,7 @@ function editDistance(a: string, b: string): number {
       const sub = prev[j - 1] + cost;
       curr[j] = del < ins ? (del < sub ? del : sub) : ins < sub ? ins : sub;
     }
-    prev.set(curr);
+    for (let j = 0; j <= lb; j++) prev[j] = curr[j];
   }
   return prev[lb];
 }

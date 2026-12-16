@@ -23,9 +23,12 @@ use crate::constants::*;
 use boa_engine::{
     builtins::typed_array::TypedArrayKind,
     js_string,
-    object::builtins::{
-        AlignedVec, JsArray, JsArrayBuffer, JsFloat32Array, JsTypedArray, JsUint16Array,
-        JsUint32Array,
+    object::{
+        builtins::{
+            AlignedVec, JsArray, JsArrayBuffer, JsFloat32Array, JsTypedArray, JsUint16Array,
+            JsUint32Array,
+        },
+        IndexPropertyValues,
     },
     Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
 };
@@ -2128,8 +2131,328 @@ pub fn native_box(_this: &JsValue, args: &[JsValue], context: &mut Context) -> J
     geo.to_js_object(context).map(JsValue::from)
 }
 
+/// Returns the logical element length of a JS `Array` or `TypedArray`.
+#[cfg(feature = "boa")]
+#[inline]
+fn js_num_seq_len(obj: &JsObject, context: &mut Context) -> JsResult<usize> {
+    if let Ok(arr) = JsArray::from_object(obj.clone()) {
+        return Ok(arr.length(context)? as usize);
+    }
+    if let Ok(ta) = JsTypedArray::from_object(obj.clone()) {
+        return Ok(ta.length(context)?);
+    }
+    let len = obj.get(js_string!("length"), context)?.as_number().unwrap_or(0.0);
+    Ok(if len.is_finite() && len > 0.0 { len as usize } else { 0 })
+}
+
+/// Appends `target_len` little-endian `f32` values from a JS `Array` (fast-pathing Boa's dense
+/// `i32`/`f64`/`JsValue` backing slices without per-element `Array.prototype.at` dispatch) or
+/// `Float32Array`, zero-padding if `seq_len < target_len`.
+#[cfg(feature = "boa")]
+fn append_js_f32_bytes(
+    obj: &JsObject,
+    seq_len: usize,
+    target_len: usize,
+    out: &mut AlignedVec<u8>,
+    context: &mut Context,
+) -> JsResult<()> {
+    let take = seq_len.min(target_len);
+    let mut handled = false;
+    if obj.is_array() {
+        let borrowed = obj.borrow();
+        match borrowed.properties().index_property_values() {
+            IndexPropertyValues::DenseF64(iter) if iter.as_slice().len() == seq_len => {
+                for &v in &iter.as_slice()[..take] {
+                    out.extend_from_slice(&(v as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseI32(iter) if iter.as_slice().len() == seq_len => {
+                for &v in &iter.as_slice()[..take] {
+                    out.extend_from_slice(&(v as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseElement(iter) if iter.as_slice().len() == seq_len => {
+                for v in &iter.as_slice()[..take] {
+                    out.extend_from_slice(&(v.as_number().unwrap_or(0.0) as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            _ => {}
+        }
+    } else if let Some((buf, start, end, TypedArrayKind::Float32)) =
+        resolve_typed_array(&JsValue::from(obj.clone()), context)
+    {
+        if let Some(data) = buf.data() {
+            let need = take.saturating_mul(4);
+            if start.saturating_add(need) <= end && end <= data.len() {
+                out.extend_from_slice(&data[start..start + need]);
+                handled = true;
+            }
+        }
+    }
+    if !handled {
+        for i in 0..take {
+            let v = obj.get(i as u32, context)?.as_number().unwrap_or(0.0) as f32;
+            out.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+    if target_len > take {
+        out.resize(out.len() + (target_len - take) * 4, 0);
+    }
+    Ok(())
+}
+
+/// Scans the minimum `y` (`k = 1, 4, 7, ...`) in `f64` precision across a position JS array.
+#[cfg(feature = "boa")]
+fn scan_js_pos_min_y(
+    obj: &JsObject,
+    len: usize,
+    min_y: &mut f64,
+    context: &mut Context,
+) -> JsResult<()> {
+    let mut handled = false;
+    if obj.is_array() {
+        let borrowed = obj.borrow();
+        match borrowed.properties().index_property_values() {
+            IndexPropertyValues::DenseF64(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                let mut k = 1;
+                while k < len {
+                    let y = s[k];
+                    if y < *min_y {
+                        *min_y = y;
+                    }
+                    k += 3;
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseI32(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                let mut k = 1;
+                while k < len {
+                    let y = s[k] as f64;
+                    if y < *min_y {
+                        *min_y = y;
+                    }
+                    k += 3;
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseElement(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                let mut k = 1;
+                while k < len {
+                    let y = s[k].as_number().unwrap_or(f64::NAN);
+                    if y < *min_y {
+                        *min_y = y;
+                    }
+                    k += 3;
+                }
+                handled = true;
+            }
+            _ => {}
+        }
+    }
+    if !handled {
+        let mut k = 1;
+        while k < len {
+            let y = obj.get(k as u32, context)?.as_number().unwrap_or(f64::NAN);
+            if y < *min_y {
+                *min_y = y;
+            }
+            k += 3;
+        }
+    }
+    Ok(())
+}
+
+/// Appends `(x, y + y_shift, z)` as `f32` bytes while accumulating exact unshifted `f64`
+/// `[minX, minY, minZ, maxX, maxY, maxZ]` bounds.
+#[cfg(feature = "boa")]
+fn append_js_pos_with_bounds(
+    obj: &JsObject,
+    len: usize,
+    y_shift: f64,
+    bounds: &mut [f64; 6],
+    out: &mut AlignedVec<u8>,
+    context: &mut Context,
+) -> JsResult<()> {
+    #[inline]
+    fn push_tri(x: f64, y: f64, z: f64, y_shift: f64, b: &mut [f64; 6], out: &mut AlignedVec<u8>) {
+        if x < b[0] {
+            b[0] = x;
+        }
+        if y < b[1] {
+            b[1] = y;
+        }
+        if z < b[2] {
+            b[2] = z;
+        }
+        if x > b[3] {
+            b[3] = x;
+        }
+        if y > b[4] {
+            b[4] = y;
+        }
+        if z > b[5] {
+            b[5] = z;
+        }
+        out.extend_from_slice(&(x as f32).to_ne_bytes());
+        out.extend_from_slice(&((y + y_shift) as f32).to_ne_bytes());
+        out.extend_from_slice(&(z as f32).to_ne_bytes());
+    }
+    let tris = (len / 3) * 3;
+    let mut handled = false;
+    if obj.is_array() {
+        let borrowed = obj.borrow();
+        match borrowed.properties().index_property_values() {
+            IndexPropertyValues::DenseF64(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                for tri in s[..tris].as_chunks::<3>().0 {
+                    push_tri(tri[0], tri[1], tri[2], y_shift, bounds, out);
+                }
+                for &v in &s[tris..] {
+                    out.extend_from_slice(&(v as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseI32(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                for tri in s[..tris].as_chunks::<3>().0 {
+                    push_tri(tri[0] as f64, tri[1] as f64, tri[2] as f64, y_shift, bounds, out);
+                }
+                for &v in &s[tris..] {
+                    out.extend_from_slice(&(v as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseElement(iter) if iter.as_slice().len() == len => {
+                let s = iter.as_slice();
+                for tri in s[..tris].as_chunks::<3>().0 {
+                    push_tri(
+                        tri[0].as_number().unwrap_or(0.0),
+                        tri[1].as_number().unwrap_or(0.0),
+                        tri[2].as_number().unwrap_or(0.0),
+                        y_shift,
+                        bounds,
+                        out,
+                    );
+                }
+                for v in &s[tris..] {
+                    out.extend_from_slice(&(v.as_number().unwrap_or(0.0) as f32).to_ne_bytes());
+                }
+                handled = true;
+            }
+            _ => {}
+        }
+    }
+    if !handled {
+        let mut k = 0;
+        while k < tris {
+            let x = obj.get(k as u32, context)?.as_number().unwrap_or(0.0);
+            let y = obj.get((k + 1) as u32, context)?.as_number().unwrap_or(0.0);
+            let z = obj.get((k + 2) as u32, context)?.as_number().unwrap_or(0.0);
+            push_tri(x, y, z, y_shift, bounds, out);
+            k += 3;
+        }
+        for k in tris..len {
+            let v = obj.get(k as u32, context)?.as_number().unwrap_or(0.0) as f32;
+            out.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Appends vertex indices from a JS `Array` (dense slice fast path) or `Uint16`/`Uint32`
+/// `TypedArray`, adding `base` to each entry and updating `max_idx`.
+#[cfg(feature = "boa")]
+fn append_js_u32_offset(
+    obj: &JsObject,
+    len: usize,
+    base: u32,
+    out: &mut Vec<u32>,
+    max_idx: &mut u32,
+    context: &mut Context,
+) -> JsResult<()> {
+    let base_f = base as f64;
+    let mut handled = false;
+    if obj.is_array() {
+        let borrowed = obj.borrow();
+        match borrowed.properties().index_property_values() {
+            IndexPropertyValues::DenseI32(iter) if iter.as_slice().len() == len => {
+                for &raw in iter.as_slice() {
+                    let v = if raw >= 0 { (raw as u32).saturating_add(base) } else { 0 };
+                    if v > *max_idx {
+                        *max_idx = v;
+                    }
+                    out.push(v);
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseF64(iter) if iter.as_slice().len() == len => {
+                for &raw in iter.as_slice() {
+                    let v = (raw + base_f) as u32;
+                    if v > *max_idx {
+                        *max_idx = v;
+                    }
+                    out.push(v);
+                }
+                handled = true;
+            }
+            IndexPropertyValues::DenseElement(iter) if iter.as_slice().len() == len => {
+                for elem in iter.as_slice() {
+                    let v = (elem.as_number().unwrap_or(0.0) + base_f) as u32;
+                    if v > *max_idx {
+                        *max_idx = v;
+                    }
+                    out.push(v);
+                }
+                handled = true;
+            }
+            _ => {}
+        }
+    } else if let Some((buf, start, end, kind)) =
+        resolve_typed_array(&JsValue::from(obj.clone()), context)
+    {
+        if let Some(data) = buf.data() {
+            if kind == TypedArrayKind::Uint16 && start + len * 2 <= end && end <= data.len() {
+                for c in data[start..start + len * 2].as_chunks::<2>().0 {
+                    let v = (u16::from_ne_bytes(*c) as u32).saturating_add(base);
+                    if v > *max_idx {
+                        *max_idx = v;
+                    }
+                    out.push(v);
+                }
+                handled = true;
+            } else if kind == TypedArrayKind::Uint32 && start + len * 4 <= end && end <= data.len()
+            {
+                for c in data[start..start + len * 4].as_chunks::<4>().0 {
+                    let v = u32::from_ne_bytes(*c).saturating_add(base);
+                    if v > *max_idx {
+                        *max_idx = v;
+                    }
+                    out.push(v);
+                }
+                handled = true;
+            }
+        }
+    }
+    if !handled {
+        for i in 0..len {
+            let v = (obj.get(i as u32, context)?.as_number().unwrap_or(0.0) + base_f) as u32;
+            if v > *max_idx {
+                *max_idx = v;
+            }
+            out.push(v);
+        }
+    }
+    Ok(())
+}
+
 /// Converts a JS `Array` of numbers into a `Float32Array` in a single native pass without
-/// invoking Boa's per-element `@@iterator` object allocation loop.
+/// invoking Boa's per-element `@@iterator` or `Array.prototype.at` dispatch.
 #[cfg(feature = "boa")]
 pub fn native_f32_array(
     _this: &JsValue,
@@ -2146,10 +2469,7 @@ pub fn native_f32_array(
                     .into());
             }
             let mut aligned = AlignedVec::with_capacity(64, len * 4);
-            for i in 0..len {
-                let v = js_arr.at(i as i64, context)?.as_number().unwrap_or(0.0) as f32;
-                aligned.extend_from_slice(&v.to_ne_bytes());
-            }
+            append_js_f32_bytes(&obj, len, len, &mut aligned, context)?;
             let arr_buf = JsArrayBuffer::from_byte_block(aligned, context)?;
             let typed = JsFloat32Array::from_array_buffer(arr_buf, context)?;
             return Ok(JsValue::from(typed));
@@ -2160,7 +2480,7 @@ pub fn native_f32_array(
 }
 
 /// Converts a JS `Array` of vertex indices into a `Uint16Array` or `Uint32Array` in a single
-/// native pass without invoking Boa's per-element `@@iterator` object allocation loop.
+/// native pass reading Boa's dense indexed backing slices directly.
 #[cfg(feature = "boa")]
 pub fn native_index_array(
     _this: &JsValue,
@@ -2182,13 +2502,7 @@ pub fn native_index_array(
             }
             let mut vals = Vec::with_capacity(len);
             let mut max_idx = 0u32;
-            for i in 0..len {
-                let v = js_arr.at(i as i64, context)?.as_number().unwrap_or(0.0) as u32;
-                if v > max_idx {
-                    max_idx = v;
-                }
-                vals.push(v);
-            }
+            append_js_u32_offset(&obj, len, 0, &mut vals, &mut max_idx, context)?;
             if max_idx > 65535 {
                 let typed = js_uint32_array_from_slice(&vals, context)?;
                 return Ok(JsValue::from(typed));
@@ -2205,6 +2519,257 @@ pub fn native_index_array(
     }
     let empty = js_uint16_array_from_slice(&[], context)?;
     Ok(JsValue::from(empty))
+}
+
+/// Merges parallel arrays of domain-kit geometry part buffers `(posList, nrmList, uvList,
+/// idxList, colListOrNull, groundY, useU32)` directly into packed TypedArrays plus exact `f64`
+/// bounds `[minX, minY, minZ, maxX, maxY, maxZ]` in a single native pass — eliminating JS
+/// intermediate `new Array(total)` flatten copies, JS bounds scans, and per-index offset loops.
+///
+/// When `colListOrNull` is an array, `null`/`undefined` entries are filled with `1.0f32`.
+/// When `groundY` is truthy and `minY` is finite with `|minY| > 1e-6`, shifts all `y` coordinates
+/// by `-minY` in `f64` prior to `f32` conversion and adjusts `[minY, maxY]` identically.
+#[cfg(feature = "boa")]
+pub fn native_merge_parts(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let extract_obj_list = |arg_idx: usize, ctx: &mut Context| -> JsResult<Vec<JsObject>> {
+        let val = args.get(arg_idx).cloned().unwrap_or(JsValue::undefined());
+        let obj = val
+            .as_object()
+            .ok_or_else(|| JsNativeError::typ().with_message("Expected part array list"))?;
+        let arr = JsArray::from_object(obj.clone())?;
+        let n = arr.length(ctx)? as usize;
+        if n > active_limits().max_indices {
+            return Err(JsNativeError::range()
+                .with_message(format!("Part list length ({}) exceeds quota", n))
+                .into());
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let elem = obj.get(i as u32, ctx)?;
+            let e_obj = elem
+                .as_object()
+                .ok_or_else(|| JsNativeError::typ().with_message("Part buffer must be an object"))?
+                .clone();
+            out.push(e_obj);
+        }
+        Ok(out)
+    };
+
+    let pos_list = extract_obj_list(0, context)?;
+    let nrm_list = extract_obj_list(1, context)?;
+    let uv_list = extract_obj_list(2, context)?;
+    let idx_list = extract_obj_list(3, context)?;
+    let count = pos_list.len();
+    if nrm_list.len() != count || uv_list.len() != count || idx_list.len() != count {
+        return Err(JsNativeError::typ()
+            .with_message("native_merge_parts lists must have equal length")
+            .into());
+    }
+
+    let col_list: Option<Vec<Option<JsObject>>> = match args.get(4) {
+        Some(v) if !v.is_null_or_undefined() => {
+            let obj = v.as_object().ok_or_else(|| {
+                JsNativeError::typ().with_message("Color list must be an array or null")
+            })?;
+            let arr = JsArray::from_object(obj.clone())?;
+            let n = arr.length(context)? as usize;
+            if n != count {
+                return Err(JsNativeError::typ().with_message("Color list length mismatch").into());
+            }
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let elem = obj.get(i as u32, context)?;
+                if elem.is_null_or_undefined() {
+                    out.push(None);
+                } else {
+                    out.push(Some(
+                        elem.as_object()
+                            .ok_or_else(|| {
+                                JsNativeError::typ()
+                                    .with_message("Color buffer must be an object or null")
+                            })?
+                            .clone(),
+                    ));
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    };
+
+    let ground_y = args.get(5).is_some_and(JsValue::to_boolean);
+    let force_u32 = args.get(6).is_some_and(JsValue::to_boolean);
+
+    let lim = active_limits();
+    let max_f32 = lim.max_native_f32_len();
+    let max_indices = lim.max_indices;
+
+    let mut pos_lens = Vec::with_capacity(count);
+    let mut nrm_lens = Vec::with_capacity(count);
+    let mut uv_lens = Vec::with_capacity(count);
+    let mut idx_lens = Vec::with_capacity(count);
+    let mut col_lens = Vec::with_capacity(if col_list.is_some() { count } else { 0 });
+
+    let mut total_pos = 0usize;
+    let mut total_uv = 0usize;
+    let mut total_idx = 0usize;
+
+    for i in 0..count {
+        let pl = js_num_seq_len(&pos_list[i], context)?;
+        let nl = js_num_seq_len(&nrm_list[i], context)?;
+        let ul = js_num_seq_len(&uv_list[i], context)?;
+        let il = js_num_seq_len(&idx_list[i], context)?;
+        total_pos = total_pos.checked_add(pl).ok_or_else(|| {
+            JsNativeError::range().with_message("Merged position length overflow")
+        })?;
+        total_uv = total_uv
+            .checked_add(ul)
+            .ok_or_else(|| JsNativeError::range().with_message("Merged uv length overflow"))?;
+        total_idx = total_idx
+            .checked_add(il)
+            .ok_or_else(|| JsNativeError::range().with_message("Merged index length overflow"))?;
+        if total_pos > max_f32 || total_uv > max_f32 {
+            return Err(JsNativeError::range()
+                .with_message("Merged BufferAttribute array length exceeds quota")
+                .into());
+        }
+        if total_idx > max_indices {
+            return Err(JsNativeError::range()
+                .with_message(format!(
+                    "Merged index array length ({}) exceeds SECURITY_3D_MAX_INDICES ({})",
+                    total_idx, max_indices
+                ))
+                .into());
+        }
+        pos_lens.push(pl);
+        nrm_lens.push(nl);
+        uv_lens.push(ul);
+        idx_lens.push(il);
+        if let Some(ref cols) = col_list {
+            let cl = match &cols[i] {
+                Some(co) => js_num_seq_len(co, context)?,
+                None => 0,
+            };
+            col_lens.push(cl);
+        }
+    }
+
+    let y_shift = if ground_y && total_pos > 0 {
+        let mut min_y = f64::INFINITY;
+        for i in 0..count {
+            scan_js_pos_min_y(&pos_list[i], pos_lens[i], &mut min_y, context)?;
+        }
+        if min_y.is_finite() && min_y.abs() > 1e-6 {
+            -min_y
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    let mut pos_bytes = AlignedVec::with_capacity(64, total_pos * 4);
+    let mut nrm_bytes = AlignedVec::with_capacity(64, total_pos * 4);
+    let mut uv_bytes = AlignedVec::with_capacity(64, total_uv * 4);
+    let mut idx_vals = Vec::with_capacity(total_idx);
+    let mut col_bytes = col_list.as_ref().map(|_| AlignedVec::with_capacity(64, total_pos * 4));
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut max_idx = 0u32;
+    let mut p_off = 0usize;
+    let one_bytes = 1.0f32.to_ne_bytes();
+
+    for i in 0..count {
+        let pl = pos_lens[i];
+        let base = (p_off / 3) as u32;
+        append_js_pos_with_bounds(&pos_list[i], pl, y_shift, &mut bounds, &mut pos_bytes, context)?;
+        append_js_f32_bytes(&nrm_list[i], nrm_lens[i], pl, &mut nrm_bytes, context)?;
+        append_js_f32_bytes(&uv_list[i], uv_lens[i], uv_lens[i], &mut uv_bytes, context)?;
+        append_js_u32_offset(
+            &idx_list[i],
+            idx_lens[i],
+            base,
+            &mut idx_vals,
+            &mut max_idx,
+            context,
+        )?;
+        if let (Some(ref cols), Some(ref mut cb)) = (&col_list, &mut col_bytes) {
+            match &cols[i] {
+                Some(co) => append_js_f32_bytes(co, col_lens[i], pl, cb, context)?,
+                None => {
+                    for _ in 0..pl {
+                        cb.extend_from_slice(&one_bytes);
+                    }
+                }
+            }
+        }
+        p_off += pl;
+    }
+
+    if y_shift != 0.0 {
+        bounds[1] += y_shift;
+        bounds[4] += y_shift;
+    }
+
+    let pos_arr = JsFloat32Array::from_array_buffer(
+        JsArrayBuffer::from_byte_block(pos_bytes, context)?,
+        context,
+    )?;
+    let nrm_arr = JsFloat32Array::from_array_buffer(
+        JsArrayBuffer::from_byte_block(nrm_bytes, context)?,
+        context,
+    )?;
+    let uv_arr = JsFloat32Array::from_array_buffer(
+        JsArrayBuffer::from_byte_block(uv_bytes, context)?,
+        context,
+    )?;
+    let idx_val = if force_u32 || max_idx > 65535 {
+        JsValue::from(js_uint32_array_from_slice(&idx_vals, context)?)
+    } else {
+        let mut aligned = AlignedVec::with_capacity(64, idx_vals.len() * 2);
+        for &v in &idx_vals {
+            aligned.extend_from_slice(&(v as u16).to_ne_bytes());
+        }
+        JsValue::from(JsUint16Array::from_array_buffer(
+            JsArrayBuffer::from_byte_block(aligned, context)?,
+            context,
+        )?)
+    };
+    let col_val = match col_bytes {
+        Some(cb) => JsValue::from(JsFloat32Array::from_array_buffer(
+            JsArrayBuffer::from_byte_block(cb, context)?,
+            context,
+        )?),
+        None => JsValue::null(),
+    };
+    let bounds_arr = JsArray::from_iter(
+        [bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5], y_shift]
+            .into_iter()
+            .map(JsValue::new),
+        context,
+    );
+    let out = JsArray::from_iter(
+        [
+            JsValue::from(pos_arr),
+            JsValue::from(nrm_arr),
+            JsValue::from(uv_arr),
+            idx_val,
+            col_val,
+            JsValue::from(bounds_arr),
+        ],
+        context,
+    );
+    Ok(JsValue::from(out))
 }
 
 /// Native Rust accelerator for `THREE.BufferGeometry.prototype.computeVertexNormals()`.
@@ -2526,6 +3091,11 @@ pub fn register_native_geometry_callables(context: &mut Context) -> JsResult<()>
         NativeFunction::from_fn_ptr(native_index_array),
     )?;
     context.register_global_builtin_callable(
+        js_string!("__three_live_native_merge_parts__"),
+        7,
+        NativeFunction::from_fn_ptr(native_merge_parts),
+    )?;
+    context.register_global_builtin_callable(
         js_string!("__three_live_native_compute_vertex_normals__"),
         2,
         NativeFunction::from_fn_ptr(native_compute_vertex_normals),
@@ -2556,4 +3126,92 @@ pub fn register_native_geometry_callables(context: &mut Context) -> JsResult<()>
         NativeFunction::from_fn_ptr(native_max_edge_sq),
     )?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "boa"))]
+mod dense_merge_tests {
+    use super::*;
+    use boa_engine::Source;
+
+    #[test]
+    fn test_dense_f32_index_and_merge_parts() {
+        let mut ctx = Context::default();
+        register_native_geometry_callables(&mut ctx).unwrap();
+        let script = r#"
+            // Dense i32, dense f64, dense mixed, and sparse arrays
+            const aI32 = __three_live_native_f32_array__([1, -2, 3]);
+            const aF64 = __three_live_native_f32_array__([0.5, 1.25, -3.5]);
+            const aMix = __three_live_native_f32_array__([1, undefined, 2.5]);
+            const sp = new Array(3); sp[0] = 4; sp[2] = 6;
+            const aSp = __three_live_native_f32_array__(sp);
+            const i16 = __three_live_native_index_array__([0, 1, 2]);
+            const i32 = __three_live_native_index_array__([0, 70000, 2]);
+
+            // Merge 2 parts with groundY=true and partial vertex colors (null fills 1.0)
+            const [pos, nrm, uv, idx, col, bd] = __three_live_native_merge_parts__(
+                [[0, 2.0, 0,  1, 3.0, 0,  0, 2.0, 1], [2, 1.5, 0,  3, 4.5, 2,  2, 1.5, 2]],
+                [[0, 1, 0,    0, 1, 0,    0, 1, 0],   [0, 0, 1,    0, 0, 1,    0, 0, 1]],
+                [[0, 0, 1, 0, 0, 1],                  [0, 0, 1, 0, 1, 1]],
+                [[0, 1, 2],                           [0, 1, 2]],
+                [[0.5, 0.5, 0.5, 0.6, 0.6, 0.6, 0.7, 0.7, 0.7], null],
+                true,
+                false,
+            );
+            // Also verify force_u32 & null color list
+            const [, , , idxU32, colNull, bdEmpty] = __three_live_native_merge_parts__(
+                [], [], [], [], null, false, true,
+            );
+            JSON.stringify({
+                aI32: Array.from(aI32),
+                aF64: Array.from(aF64),
+                aMix: Array.from(aMix),
+                aSp: Array.from(aSp),
+                i16Type: i16 instanceof Uint16Array,
+                i32Type: i32 instanceof Uint32Array,
+                i32: Array.from(i32),
+                pos: Array.from(pos),
+                nrmLen: nrm.length,
+                uvLen: uv.length,
+                idx: Array.from(idx),
+                idxIsU16: idx instanceof Uint16Array,
+                colTail: Array.from(col.subarray(9, 12)),
+                colHead: Math.round(col[0] * 10),
+                bd,
+                idxU32Type: idxU32 instanceof Uint32Array,
+                colNull: colNull === null,
+                emptyInf: !Number.isFinite(bdEmpty[0]),
+            });
+        "#;
+        let v = ctx.eval(Source::from_bytes(script.as_bytes())).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&v.as_string().unwrap().to_std_string_escaped()).unwrap();
+        let f64s = |k: &str| -> Vec<f64> {
+            json[k].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
+        };
+        assert_eq!(f64s("aI32"), vec![1.0, -2.0, 3.0]);
+        assert_eq!(f64s("aF64"), vec![0.5, 1.25, -3.5]);
+        assert_eq!(f64s("aMix"), vec![1.0, 0.0, 2.5]);
+        assert_eq!(f64s("aSp"), vec![4.0, 0.0, 6.0]);
+        assert_eq!(json["i16Type"], true);
+        assert_eq!(json["i32Type"], true);
+        assert_eq!(json["i32"], serde_json::json!([0, 70000, 2]));
+        // minY was 1.5 -> shifted by -1.5
+        assert_eq!(
+            f64s("pos"),
+            vec![
+                0.0, 0.5, 0.0, 1.0, 1.5, 0.0, 0.0, 0.5, 1.0, 2.0, 0.0, 0.0, 3.0, 3.0, 2.0, 2.0,
+                0.0, 2.0
+            ]
+        );
+        assert_eq!(json["nrmLen"], 18);
+        assert_eq!(json["uvLen"], 12);
+        assert_eq!(json["idx"], serde_json::json!([0, 1, 2, 3, 4, 5]));
+        assert_eq!(json["idxIsU16"], true);
+        assert_eq!(f64s("colTail"), vec![1.0, 1.0, 1.0]);
+        assert_eq!(json["colHead"], 5);
+        assert_eq!(f64s("bd"), vec![0.0, 0.0, 0.0, 3.0, 3.0, 2.0, -1.5]);
+        assert_eq!(json["idxU32Type"], true);
+        assert_eq!(json["colNull"], true);
+        assert_eq!(json["emptyInf"], true);
+    }
 }

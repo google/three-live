@@ -404,11 +404,20 @@ fn active_lazy_kit_state_with_gen() -> (u64, bool, Vec<(String, String)>) {
 }
 
 /// Atomically snapshots `(generation, active_extension_scripts)` in load order.
+///
+/// Reuses [`EMBEDDED_LAZY_KITS`] rather than duplicating [`EMBEDDED_STANDARD_KITS_JS`] into
+/// binaries that only load default kits through Boa lazy registration and the Node.js worker.
 pub(crate) fn active_extension_scripts_with_gen() -> (u64, Vec<(String, Cow<'static, str>)>) {
     let state = extension_registry().read().unwrap_or_else(|p| p.into_inner());
-    let mut out = Vec::with_capacity(state.extensions.len() + 1);
-    if state.default_kits_enabled && !EMBEDDED_STANDARD_KITS_JS.is_empty() {
-        out.push(("standard-kits".to_string(), Cow::Borrowed(EMBEDDED_STANDARD_KITS_JS)));
+    let mut out = Vec::with_capacity(state.extensions.len() + EMBEDDED_LAZY_KITS.len());
+    if state.default_kits_enabled && !EMBEDDED_LAZY_KITS.is_empty() {
+        for spec in EMBEDDED_LAZY_KITS {
+            let script = format!(
+                "{}\nThreeEngine.registerExtension(__tl_kit.{}, '{}');",
+                spec.bundle_js, spec.installer_export, spec.plugin_name
+            );
+            out.push((spec.plugin_name.to_string(), Cow::Owned(script)));
+        }
     }
     for ext in &state.extensions {
         out.push((ext.name.clone(), Cow::Owned(ext.script.clone())));
