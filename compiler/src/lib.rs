@@ -41,6 +41,8 @@ pub mod glb;
 pub mod glb_compress;
 #[cfg(feature = "boa")]
 pub mod gym;
+#[cfg(feature = "boa")]
+pub mod html_export;
 pub mod kernels;
 pub mod material_preset;
 #[cfg(feature = "boa")]
@@ -475,6 +477,8 @@ mod html_lint {
             || lower_src.contains("<xr-live")
             || lower_src.contains("type=\"text/three\"")
             || lower_src.contains("type='text/three'")
+            || lower_src.contains("type=\"text/three-live\"")
+            || lower_src.contains("type='text/three-live'")
     }
 
     const XR_ONLY_ATTRS: &[&str] = &[
@@ -647,7 +651,11 @@ mod html_lint {
             let is_three = attrs.iter().any(|(k, v)| {
                 k == "type"
                     && v.as_deref()
-                        .map(|s| s.trim().eq_ignore_ascii_case("text/three"))
+                        .map(|s| {
+                            let t = s.trim();
+                            t.eq_ignore_ascii_case("text/three")
+                                || t.eq_ignore_ascii_case("text/three-live")
+                        })
                         .unwrap_or(false)
             });
             let content_start = tag_end + 1;

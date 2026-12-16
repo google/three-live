@@ -60,6 +60,61 @@ impl From<CliViewMode> for RenderViewMode {
 enum Format {
     Glb,
     Usdz,
+    Html,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliHtmlRenderer {
+    /// `three-live-webgpu.min.js` (WebGPURenderer with automatic WebGL2 fallback).
+    Webgpu,
+    /// `three-live-viewer.min.js` for GLB mode (`three-live.min.js` for script mode).
+    Webgl,
+}
+
+impl From<CliHtmlRenderer> for three_live_compiler::html_export::HtmlRenderer {
+    fn from(r: CliHtmlRenderer) -> Self {
+        match r {
+            CliHtmlRenderer::Webgpu => Self::WebGpu,
+            CliHtmlRenderer::Webgl => Self::WebGl,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliHtmlEmbedSource {
+    /// Gzip-9 compressed base64 GLB decoded offline via `DecompressionStream('gzip')`.
+    Glb,
+    /// Raw authoring JS inside `<script type="text/three-live">...</script>`.
+    Script,
+}
+
+impl From<CliHtmlEmbedSource> for three_live_compiler::html_export::HtmlEmbedSource {
+    fn from(m: CliHtmlEmbedSource) -> Self {
+        match m {
+            CliHtmlEmbedSource::Glb => Self::Glb,
+            CliHtmlEmbedSource::Script => Self::Script,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliHtmlNavigation {
+    /// Standard camera orbit navigation.
+    Orbit,
+    /// First-person walkthrough navigation (auto-inlines `three-live-walkthrough.min.js`).
+    Walkthrough,
+    /// Free-flight navigation (auto-inlines `three-live-walkthrough.min.js`).
+    Fly,
+}
+
+impl CliHtmlNavigation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Orbit => "orbit",
+            Self::Walkthrough => "walkthrough",
+            Self::Fly => "fly",
+        }
+    }
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
@@ -260,7 +315,7 @@ impl LimitsArgs {
 
 #[derive(Parser)]
 #[command(name = "three-live-cli")]
-#[command(about = "three-live toolkit: compile Three.js scripts and models to GLB or USDZ", long_about = None)]
+#[command(about = "three-live toolkit: compile Three.js scripts and models to GLB, USDZ, or standalone HTML", long_about = None)]
 struct Cli {
     /// JS execution engine: `boa` (default hardened sandbox for untrusted code) or `node`
     /// (warm local Node.js/V8 worker for faster trusted local authoring) [env: THREE_LIVE_ENGINE]
@@ -291,16 +346,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Convert a Three.js scene script, HTML file, or GLB into a binary container (GLB or USDZ)
+    /// Convert a Three.js scene script, HTML file, or GLB into GLB, USDZ, or standalone offline HTML
     Convert {
         /// Input file path (.js script, .html page, or .glb model)
         input: PathBuf,
 
-        /// Output file path (defaults to <input>.<format>)
+        /// Output file path (defaults to <input>.<format>; .html/.htm selects standalone HTML)
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Target output format (glb or usdz)
+        /// Target output format (glb, usdz, or html)
         #[arg(short, long, value_enum)]
         format: Option<Format>,
 
@@ -319,6 +374,48 @@ enum Commands {
         /// Lossy quality (1..=100) for color textures when --texture-format=jpeg|webp|ktx2
         #[arg(long, default_value_t = 85, value_parser = clap::value_parser!(u8).range(1..=100))]
         texture_quality: u8,
+
+        /// Inline runtime/plugins and scene payload into a self-contained offline HTML file
+        /// (enabled by default for `-o *.html`/`.htm` and `--format=html`; selects HTML format
+        /// when `-o`/`--format` are omitted)
+        #[arg(long)]
+        standalone: bool,
+
+        /// Web renderer bundle for HTML export (webgpu or webgl; default: webgpu)
+        #[arg(long, value_enum)]
+        renderer: Option<CliHtmlRenderer>,
+
+        /// Comma-separated sidecar plugin slugs to inline in HTML export
+        /// (e.g. `lighting,mirrors,walkthrough` -> `three-live-<name>.min.js`)
+        #[arg(long, value_delimiter = ',')]
+        plugins: Option<Vec<String>>,
+
+        /// Directory containing built `three-live*.min.js` bundles for HTML export
+        /// [env: THREE_LIVE_DIST_DIR]
+        #[arg(long, value_name = "DIR")]
+        dist_dir: Option<PathBuf>,
+
+        /// Custom HTML template using strict placeholder tokens (`<!--THREE_LIVE_SCRIPTS-->`,
+        /// `<!--THREE_LIVE_GLB_B64-->`, `<!--THREE_LIVE_BOOTSTRAP-->`, `<!--THREE_LIVE_SOURCE-->`,
+        /// `{{TITLE}}`, `{{VIEWER_ATTRS}}`)
+        #[arg(long, value_name = "FILE")]
+        template: Option<PathBuf>,
+
+        /// Document `<title>` for HTML export (defaults to input filename stem)
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Optional `<three-live mood="...">` attribute for HTML export
+        #[arg(long)]
+        mood: Option<String>,
+
+        /// Optional `<three-live navigation="...">` mode for HTML export
+        #[arg(long, value_enum)]
+        navigation: Option<CliHtmlNavigation>,
+
+        /// Scene payload mode for HTML export (`glb` or `script`; default: glb)
+        #[arg(long, value_enum)]
+        embed_source: Option<CliHtmlEmbedSource>,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1154,6 +1251,15 @@ fn run(command: Commands) {
             compress,
             texture_format,
             texture_quality,
+            standalone,
+            renderer,
+            plugins,
+            dist_dir,
+            template,
+            title,
+            mood,
+            navigation,
+            embed_source,
         } => {
             let glb_compression: three_live_compiler::GlbCompression = compress.into();
             let tex_opts = three_live_compiler::TextureCompressOptions {
@@ -1195,6 +1301,10 @@ fn run(command: Commands) {
             };
 
             let is_input_glb = input_bytes.len() >= 4 && &input_bytes[0..4] == b"glTF";
+            let is_glb_ext = input
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("glb"));
 
             // Determine target format
             let target_format = format.unwrap_or_else(|| {
@@ -1204,15 +1314,141 @@ fn run(command: Commands) {
                             return Format::Usdz;
                         } else if ext.eq_ignore_ascii_case("glb") {
                             return Format::Glb;
+                        } else if three_live_compiler::html_export::is_html_output_path(out) {
+                            return Format::Html;
                         }
                     }
                 }
-                if is_input_glb {
+                if standalone {
+                    Format::Html
+                } else if is_input_glb {
                     Format::Usdz
                 } else {
                     Format::Glb
                 }
             });
+
+            if target_format != Format::Html
+                && (standalone
+                    || renderer.is_some()
+                    || plugins.is_some()
+                    || dist_dir.is_some()
+                    || template.is_some()
+                    || title.is_some()
+                    || mood.is_some()
+                    || navigation.is_some()
+                    || embed_source.is_some())
+            {
+                eprintln!(
+                    "Error: HTML export flags (--standalone, --renderer, --plugins, --dist-dir, --template, --title, --mood, --navigation, --embed-source) can only be used with HTML output (-o *.html/.htm or --format=html)."
+                );
+                std::process::exit(2);
+            }
+
+            let html_prep = if target_format == Format::Html {
+                use three_live_compiler::html_export::{
+                    check_scripts_exist, default_title_from_path, resolve_dist_dir,
+                    resolve_runtime_filenames, resolve_script_filenames, validate_template,
+                    HtmlEmbedSource, HtmlExportOptions, HtmlRenderer,
+                };
+                let html_renderer: HtmlRenderer =
+                    renderer.unwrap_or(CliHtmlRenderer::Webgpu).into();
+                let embed_mode: HtmlEmbedSource =
+                    embed_source.unwrap_or(CliHtmlEmbedSource::Glb).into();
+                if (is_input_glb || is_glb_ext) && embed_mode == HtmlEmbedSource::Script {
+                    eprintln!(
+                        "Error: --embed-source=script cannot be used with a binary .glb input; use --embed-source=glb."
+                    );
+                    std::process::exit(1);
+                }
+                let plugin_list = match plugins {
+                    None => Vec::new(),
+                    Some(list) if list.is_empty() => {
+                        eprintln!(
+                            "HTML export plugin error: --plugins was provided with no valid plugin names (pass e.g. --plugins=lighting,walkthrough)."
+                        );
+                        std::process::exit(1);
+                    }
+                    Some(list) => list,
+                };
+                let custom_template = template.as_ref().map(|p| {
+                    fs::read_to_string(p).unwrap_or_else(|e| {
+                        eprintln!("Error reading --template {:?}: {}", p, e);
+                        std::process::exit(1);
+                    })
+                });
+                if let Some(ref tpl) = custom_template {
+                    if let Err(err) = validate_template(tpl, embed_mode) {
+                        eprintln!("HTML template error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+                let initial_scripts =
+                    resolve_script_filenames(html_renderer, embed_mode, &plugin_list)
+                        .unwrap_or_else(|err| {
+                            eprintln!("HTML export plugin error: {}", err);
+                            std::process::exit(1);
+                        });
+                let runtime_files = resolve_runtime_filenames(html_renderer, embed_mode);
+                let resolved_dist = resolve_dist_dir(dist_dir.as_deref(), &runtime_files)
+                    .unwrap_or_else(|err| {
+                        eprintln!("HTML export dist-dir error: {}", err);
+                        std::process::exit(1);
+                    });
+                // Fail fast on missing or symlink-escaping runtime / explicit plugin bundles
+                // before transcoding, resolving assets, or compressing GLBs.
+                if let Err(err) = check_scripts_exist(&resolved_dist, &initial_scripts) {
+                    eprintln!("HTML export error: {}", err);
+                    std::process::exit(1);
+                }
+                let html_opts = HtmlExportOptions {
+                    renderer: html_renderer,
+                    plugins: plugin_list,
+                    title: title.unwrap_or_else(|| default_title_from_path(&input)),
+                    mood,
+                    navigation: navigation.map(|n| n.as_str().to_string()),
+                    custom_template,
+                };
+                Some((embed_mode, resolved_dist, html_opts))
+            } else {
+                None
+            };
+
+            let finish_html = |payload: three_live_compiler::html_export::HtmlPayload<'_>| -> (Vec<u8>, &'static str, String) {
+                let (_, resolved_dist, html_opts) =
+                    html_prep.as_ref().expect("html_prep populated for Format::Html");
+                let res = three_live_compiler::html_export::export_standalone_html(
+                    payload,
+                    html_opts,
+                    resolved_dist,
+                )
+                .unwrap_or_else(|err| {
+                    eprintln!("HTML export error: {}", err);
+                    std::process::exit(1);
+                });
+                for (bundle, reason) in &res.auto_inlined {
+                    eprintln!("Note: auto-inlined {} ({}).", bundle, reason);
+                }
+                for warning in &res.warnings {
+                    eprintln!("Warning: {}", warning);
+                }
+                let detail = match res.gzip_payload_bytes {
+                    Some(gz) => format!(
+                        "; GLB {} B -> gzip-9 {} B, {} script(s): {}",
+                        res.raw_payload_bytes,
+                        gz,
+                        res.scripts_inlined.len(),
+                        res.scripts_inlined.join(", ")
+                    ),
+                    None => format!(
+                        "; embedded script {} B, {} script(s): {}",
+                        res.raw_payload_bytes,
+                        res.scripts_inlined.len(),
+                        res.scripts_inlined.join(", ")
+                    ),
+                };
+                (res.html.into_bytes(), "html", detail)
+            };
 
             let maybe_resolve_glb = |glb: Vec<u8>| -> Vec<u8> {
                 let Some(ref dir) = asset_dir else {
@@ -1250,14 +1486,35 @@ fn run(command: Commands) {
                 }
             };
 
-            let (result_bytes, ext) = if is_input_glb {
+            let pack_compiled_glb = |bytes: Vec<u8>| -> Vec<u8> {
+                let pre_pooled = if glb_compression == three_live_compiler::GlbCompression::None {
+                    three_live_compiler::pool_glb_buffer_views(&bytes).unwrap_or(bytes)
+                } else {
+                    bytes
+                };
+                let resolved = maybe_reencode_textures(maybe_resolve_glb(pre_pooled));
+                let packed = if glb_compression == three_live_compiler::GlbCompression::None {
+                    Ok(three_live_compiler::pool_glb_buffer_views(&resolved).unwrap_or(resolved))
+                } else {
+                    three_live_compiler::compress_glb(&resolved, glb_compression)
+                };
+                match packed {
+                    Ok(out) => out,
+                    Err(err) => {
+                        eprintln!("GLB compression error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            };
+
+            let (result_bytes, ext, extra_info) = if is_input_glb {
                 let resolved_input = maybe_resolve_glb(input_bytes);
                 match target_format {
                     Format::Usdz => {
                         check_usdz_texture_format();
                         let tex_encoded = maybe_reencode_textures(resolved_input);
                         match transcode_glb_to_usdz(&tex_encoded) {
-                            Ok(bytes) => (bytes, "usdz"),
+                            Ok(bytes) => (bytes, "usdz", String::new()),
                             Err(err) => {
                                 eprintln!("GLB to USDZ transcoding error: {}", err);
                                 std::process::exit(1);
@@ -1268,7 +1525,7 @@ fn run(command: Commands) {
                         let tex_encoded = maybe_reencode_textures(resolved_input);
                         if glb_compression != three_live_compiler::GlbCompression::None {
                             match three_live_compiler::compress_glb(&tex_encoded, glb_compression) {
-                                Ok(bytes) => (bytes, "glb"),
+                                Ok(bytes) => (bytes, "glb", String::new()),
                                 Err(err) => {
                                     eprintln!("GLB compression error: {}", err);
                                     std::process::exit(1);
@@ -1280,8 +1537,25 @@ fn run(command: Commands) {
                             {
                                 println!("Input is already GLB; nothing to convert.");
                             }
-                            (tex_encoded, "glb")
+                            (tex_encoded, "glb", String::new())
                         }
+                    }
+                    Format::Html => {
+                        let tex_encoded = maybe_reencode_textures(resolved_input);
+                        let final_glb = if glb_compression
+                            != three_live_compiler::GlbCompression::None
+                        {
+                            match three_live_compiler::compress_glb(&tex_encoded, glb_compression) {
+                                Ok(bytes) => bytes,
+                                Err(err) => {
+                                    eprintln!("GLB compression error: {}", err);
+                                    std::process::exit(1);
+                                }
+                            }
+                        } else {
+                            tex_encoded
+                        };
+                        finish_html(three_live_compiler::html_export::HtmlPayload::Glb(&final_glb))
                     }
                 }
             } else {
@@ -1304,30 +1578,7 @@ fn run(command: Commands) {
                         &script,
                         !no_bake_animations,
                     ) {
-                        Ok(bytes) => {
-                            let pre_pooled = if glb_compression
-                                == three_live_compiler::GlbCompression::None
-                            {
-                                three_live_compiler::pool_glb_buffer_views(&bytes).unwrap_or(bytes)
-                            } else {
-                                bytes
-                            };
-                            let resolved = maybe_reencode_textures(maybe_resolve_glb(pre_pooled));
-                            let packed =
-                                if glb_compression == three_live_compiler::GlbCompression::None {
-                                    Ok(three_live_compiler::pool_glb_buffer_views(&resolved)
-                                        .unwrap_or(resolved))
-                                } else {
-                                    three_live_compiler::compress_glb(&resolved, glb_compression)
-                                };
-                            match packed {
-                                Ok(compressed) => (compressed, "glb"),
-                                Err(err) => {
-                                    eprintln!("GLB compression error: {}", err);
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
+                        Ok(bytes) => (pack_compiled_glb(bytes), "glb", String::new()),
                         Err(err) => {
                             eprintln!("Transcoding error: {}", err);
                             std::process::exit(1);
@@ -1345,7 +1596,7 @@ fn run(command: Commands) {
                                 Ok(glb) => {
                                     let resolved = maybe_reencode_textures(maybe_resolve_glb(glb));
                                     match transcode_glb_to_usdz(&resolved) {
-                                        Ok(bytes) => (bytes, "usdz"),
+                                        Ok(bytes) => (bytes, "usdz", String::new()),
                                         Err(err) => {
                                             eprintln!("GLB to USDZ transcoding error: {}", err);
                                             std::process::exit(1);
@@ -1362,7 +1613,7 @@ fn run(command: Commands) {
                                 &script,
                                 !no_bake_animations,
                             ) {
-                                Ok(bytes) => (bytes, "usdz"),
+                                Ok(bytes) => (bytes, "usdz", String::new()),
                                 Err(err) => {
                                     eprintln!("Transcoding error: {}", err);
                                     std::process::exit(1);
@@ -1370,19 +1621,83 @@ fn run(command: Commands) {
                             }
                         }
                     }
+                    Format::Html => {
+                        let embed_mode = html_prep
+                            .as_ref()
+                            .map(|(m, _, _)| *m)
+                            .unwrap_or(three_live_compiler::html_export::HtmlEmbedSource::Glb);
+                        match embed_mode {
+                            three_live_compiler::html_export::HtmlEmbedSource::Script => {
+                                if script.trim().is_empty() {
+                                    eprintln!(
+                                        "Error: input {:?} contains no Three.js scene script to embed.",
+                                        input
+                                    );
+                                    std::process::exit(1);
+                                }
+                                if asset_dir.is_some() {
+                                    eprintln!(
+                                        "Warning: --asset-dir only resolves assets when exporting compiled GLB (--embed-source=glb)."
+                                    );
+                                }
+                                if glb_compression != three_live_compiler::GlbCompression::None {
+                                    eprintln!(
+                                        "Warning: --compress has no effect with --embed-source=script (only applies to --embed-source=glb)."
+                                    );
+                                }
+                                finish_html(three_live_compiler::html_export::HtmlPayload::Script(
+                                    &script,
+                                ))
+                            }
+                            three_live_compiler::html_export::HtmlEmbedSource::Glb => {
+                                match three_live_compiler::transcode_three_to_glb_with_options(
+                                    &script,
+                                    !no_bake_animations,
+                                ) {
+                                    Ok(bytes) => {
+                                        let packed = pack_compiled_glb(bytes);
+                                        finish_html(
+                                            three_live_compiler::html_export::HtmlPayload::Glb(
+                                                &packed,
+                                            ),
+                                        )
+                                    }
+                                    Err(err) => {
+                                        eprintln!("Transcoding error: {}", err);
+                                        std::process::exit(1);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             };
 
-            let out_path = output.unwrap_or_else(|| input.with_extension(ext));
+            let out_path = output.unwrap_or_else(|| {
+                if target_format == Format::Html
+                    && three_live_compiler::html_export::is_html_output_path(&input)
+                {
+                    let mut name = input
+                        .file_stem()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_os_string())
+                        .unwrap_or_else(|| std::ffi::OsString::from("scene"));
+                    name.push(".standalone.html");
+                    input.with_file_name(name)
+                } else {
+                    input.with_extension(ext)
+                }
+            });
             if let Err(e) = fs::write(&out_path, &result_bytes) {
                 eprintln!("Error writing output file {:?}: {}", out_path, e);
                 std::process::exit(1);
             }
             println!(
-                "Successfully compiled {:?} -> {:?} ({} bytes)",
+                "Successfully compiled {:?} -> {:?} ({} bytes{})",
                 input,
                 out_path,
-                result_bytes.len()
+                result_bytes.len(),
+                extra_info
             );
         }
 
