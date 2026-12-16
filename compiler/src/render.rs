@@ -702,24 +702,37 @@ pub(crate) fn decode_base64_str(s: &str, max_bytes: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Decodes an inline `data:image/png;base64,...` texture URI (stored-DEFLATE as emitted by
-/// `THREE.DataTexture` / `CanvasTexture`, or zlib-compressed) into raw RGBA8 texels for
-/// software rasterization.
+/// Decodes an inline `data:image/(png|jpeg|jpg);base64,...` texture URI into raw RGBA8 texels
+/// for software rasterization (supports PNG + P1b-ii `--texture-format=jpeg` textures).
 fn decode_png_data_uri(uri: &str) -> Option<DecodedTexture> {
-    let b64 = uri.trim().strip_prefix("data:image/png;base64,")?;
+    let trimmed = uri.trim();
+    let rest = trimmed.strip_prefix("data:")?;
+    let (mime, b64) = rest.split_once(";base64,")?;
+    let is_png = mime.eq_ignore_ascii_case("image/png");
+    let is_jpeg = mime.eq_ignore_ascii_case("image/jpeg") || mime.eq_ignore_ascii_case("image/jpg");
+    if !is_png && !is_jpeg {
+        return None;
+    }
     let lim = crate::constants::active_limits();
     let max_dim = lim.max_texture_dimension as usize;
     // Allow a stored uncompressed RGBA PNG up to max_dim² (plus framing) or max_heap_bytes.
-    let max_png_bytes = max_dim
+    let max_img_bytes = max_dim
         .saturating_mul(max_dim)
         .saturating_mul(4)
         .saturating_add(1024 * 1024)
         .max(lim.max_heap_bytes);
-    let png = decode_base64_str(b64, max_png_bytes)?;
-    if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
-    }
-    let img = crate::reference::decode_png(&png).ok()?;
+    let raw = decode_base64_str(b64, max_img_bytes)?;
+    let img = if is_png {
+        if raw.len() < 33 || &raw[0..8] != b"\x89PNG\r\n\x1a\n" {
+            return None;
+        }
+        crate::reference::decode_png(&raw).ok()?
+    } else {
+        if raw.len() < 3 || raw[0] != 0xFF || raw[1] != 0xD8 {
+            return None;
+        }
+        crate::reference::decode_jpeg(&raw).ok()?
+    };
     let (width, height) = (img.width as usize, img.height as usize);
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
         return None;

@@ -554,8 +554,15 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             .clone()
     };
     let mut resolve_tex_uri = |tex_info: &serde_json::Value| -> Option<String> {
-        let tex_idx = tex_info["index"].as_u64()? as usize;
-        let img_idx = gltf["textures"].get(tex_idx)?["source"].as_u64()? as usize;
+        let tex_idx = tex_info["index"].as_u64().and_then(|v| usize::try_from(v).ok())?;
+        let tex = gltf["textures"].get(tex_idx)?;
+        // Intentionally prefer core `source` (PNG/JPEG) when present because the CPU rasterizer
+        // and USDZ transcode do not decode WebP yet; resolve EXT_texture_webp when `source` is
+        // omitted so metadata & data-URI consumers still see the WebP image.
+        let img_idx = tex["source"]
+            .as_u64()
+            .or_else(|| tex["extensions"]["EXT_texture_webp"]["source"].as_u64())
+            .and_then(|v| usize::try_from(v).ok())?;
         resolve_image_uri(img_idx)
     };
     // Enforce SECURITY_3D_MAX_KTX2_TEXTURE_BYTES on any embedded `image/ktx2` bufferViews.

@@ -28,7 +28,7 @@ class NonPbrRectAreaKtx2Test {
       """
       {
         "asset": { "version": "2.0", "generator": "ThreeLiveConvert" },
-        "extensionsUsed": ["KHR_materials_unlit", "KHR_lights_punctual", "KHR_texture_basisu"],
+        "extensionsUsed": ["KHR_materials_unlit", "KHR_lights_punctual", "KHR_texture_basisu", "EXT_texture_webp"],
         "extensions": {
           "KHR_lights_punctual": {
             "lights": [
@@ -97,7 +97,8 @@ class NonPbrRectAreaKtx2Test {
           }
         ],
         "textures": [
-          { "sampler": 0, "source": 1, "extensions": { "KHR_texture_basisu": { "source": 0 } } }
+          { "sampler": 0, "source": 1, "extensions": { "KHR_texture_basisu": { "source": 0 } } },
+          { "sampler": 0, "extensions": { "EXT_texture_webp": { "source": 1 } } }
         ]
       }
       """.trimIndent()
@@ -113,5 +114,31 @@ class NonPbrRectAreaKtx2Test {
     assertEquals(4.0f, index.punctualLights[0].rectWidth)
     assertEquals(2.0f, index.punctualLights[0].rectHeight)
     assertEquals(1, index.ktx2TextureCount)
+    assertEquals(1, index.webpTextureCount)
+
+    // P1b-ii: verify SceneGraphState resolves extension-only EXT_texture_webp & KHR_texture_basisu sources
+    val extRoot =
+      mapOf(
+        "images" to
+          listOf(
+            mapOf("mimeType" to "image/webp", "bufferView" to 0),
+            mapOf("mimeType" to "image/ktx2", "bufferView" to 1),
+          ),
+        "textures" to
+          listOf(
+            mapOf("extensions" to mapOf("EXT_texture_webp" to mapOf("source" to 0))),
+            mapOf("extensions" to mapOf("KHR_texture_basisu" to mapOf("source" to 1))),
+          ),
+        "materials" to
+          listOf(
+            mapOf(
+              "pbrMetallicRoughness" to mapOf("baseColorTexture" to mapOf("index" to 0)),
+              "normalTexture" to mapOf("index" to 1),
+            )
+          ),
+      )
+    val slots = MaterialTextureSlots.parseFromGltf(extRoot)
+    assertEquals("image/webp", slots[0].texture(TextureSlot.BASE_COLOR)?.source?.mimeType)
+    assertEquals("image/ktx2", slots[0].texture(TextureSlot.NORMAL)?.source?.mimeType)
   }
 }

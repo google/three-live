@@ -8486,17 +8486,24 @@ export function extractMeshesFromGLB(
     const tDef = gltfTextures[tIdx];
     const imgIdx = tDef?.source;
     if (typeof imgIdx !== 'number' || !gltfImages[imgIdx]) {
-      if (
-        tDef?.extensions?.KHR_texture_basisu !== undefined &&
-        !warnedKtx2Fallback.has(tIdx)
-      ) {
+      const extSym =
+        tDef?.extensions?.KHR_texture_basisu !== undefined
+          ? 'KHR_texture_basisu'
+          : tDef?.extensions?.EXT_texture_webp !== undefined
+            ? 'EXT_texture_webp'
+            : null;
+      if (extSym !== null && !warnedKtx2Fallback.has(tIdx)) {
         warnedKtx2Fallback.add(tIdx);
+        const fmtLabel = extSym === 'KHR_texture_basisu' ? 'KTX2' : 'WebP';
         lastConversionDiagnostics.push({
           code: 'TL114',
           severity: 'warning',
-          symbol: 'KHR_texture_basisu',
-          message: `Texture ${tIdx} uses KHR_texture_basisu (KTX2) without a PNG/JPEG fallback source; USDZ / RealityKit will omit this texture.`,
-          hint: 'Attach tex.userData.fallbackRgba or tex.userData.fallbackDataUri to embed a portable PNG fallback alongside KTX2.',
+          symbol: extSym,
+          message: `Texture ${tIdx} uses ${extSym} (${fmtLabel}) without a PNG/JPEG fallback source; USDZ / RealityKit will omit this texture.`,
+          hint:
+            extSym === 'KHR_texture_basisu'
+              ? 'Attach tex.userData.fallbackRgba or tex.userData.fallbackDataUri to embed a portable PNG fallback alongside KTX2.'
+              : 'Use --texture-format=png or --texture-format=jpeg when targeting USDZ / RealityKit.',
         });
       }
       return undefined;

@@ -589,6 +589,7 @@ public final class XRLiveRuntimeSession {
   private var animationSupersededFlags: [Bool] = []
   private var skinJointCounts: [Int] = []
   private var parsedKtx2TextureCount = 0
+  private var parsedWebpTextureCount = 0
   private var nodeIndexByName: [String: Int] = [:]
 
   private var graph: [GraphNode] = []
@@ -1192,11 +1193,13 @@ public final class XRLiveRuntimeSession {
     }
 
     for raw in (XRJSON.array(root["textures"]) ?? []).prefix(Self.maxSceneElements) {
-      if let tObj = XRJSON.object(raw),
-        let tExts = XRJSON.object(tObj["extensions"]),
-        XRJSON.object(tExts["KHR_texture_basisu"]) != nil
-      {
-        parsedKtx2TextureCount += 1
+      if let tObj = XRJSON.object(raw), let tExts = XRJSON.object(tObj["extensions"]) {
+        if XRJSON.object(tExts["KHR_texture_basisu"]) != nil {
+          parsedKtx2TextureCount += 1
+        }
+        if XRJSON.object(tExts["EXT_texture_webp"]) != nil {
+          parsedWebpTextureCount += 1
+        }
       }
     }
 
@@ -1365,6 +1368,8 @@ public final class XRLiveRuntimeSession {
   public var skinCount: Int { skinJointCounts.count }
   /// Number of glTF textures declaring `KHR_texture_basisu` (KTX2).
   public var ktx2TextureCount: Int { parsedKtx2TextureCount }
+  /// Number of glTF textures declaring `EXT_texture_webp` (WebP).
+  public var webpTextureCount: Int { parsedWebpTextureCount }
   /// Total number of valid joints across all glTF skins.
   public var totalJointCount: Int { skinJointCounts.reduce(0, +) }
   /// Returns the skin index bound to `nodeIndex`, or `nil` when unskinned or out of range.

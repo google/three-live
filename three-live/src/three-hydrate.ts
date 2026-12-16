@@ -246,12 +246,19 @@ function createTextureFromGltfImage(
   // tslint:disable-next-line:no-any
 ): any {
   const texDef = gltf?.textures?.[textureIndex];
-  if (!texDef || typeof texDef.source !== 'number') return null;
-  const imgDef = gltf?.images?.[texDef.source];
+  const webpSrc = texDef?.extensions?.EXT_texture_webp?.source;
+  const srcIdx =
+    typeof webpSrc === 'number' &&
+    Number.isInteger(webpSrc) &&
+    gltf?.images?.[webpSrc]
+      ? webpSrc
+      : texDef?.source;
+  if (typeof srcIdx !== 'number') return null;
+  const imgDef = gltf?.images?.[srcIdx];
   if (!imgDef) return null;
 
   // Raw RGBA8 from a structured sandbox payload: upload synchronously.
-  const raw = rawImages?.[texDef.source];
+  const raw = rawImages?.[srcIdx];
   if (raw && typeof THREE.DataTexture === 'function') {
     const texture = new THREE.DataTexture(
       raw.data,
