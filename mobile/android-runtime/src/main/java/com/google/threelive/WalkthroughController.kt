@@ -152,7 +152,11 @@ constructor(
   val isDoor: Boolean = false,
   val interactive: Boolean = false,
   var visible: Boolean = true,
+  explicitWalkable: Boolean = false,
 ) {
+  val explicitWalkable: Boolean =
+    navigable != false && (explicitWalkable || navigable == true)
+
   @JvmOverloads
   constructor(
     name: String,
@@ -171,6 +175,7 @@ constructor(
     isDoor: Boolean = false,
     interactive: Boolean = false,
     visible: Boolean = true,
+    explicitWalkable: Boolean = false,
   ) : this(
     name = name,
     nodeIndex = nodeIndex,
@@ -182,6 +187,7 @@ constructor(
     isDoor = isDoor,
     interactive = interactive,
     visible = visible,
+    explicitWalkable = explicitWalkable,
   )
 }
 
@@ -913,8 +919,30 @@ constructor(
   }
 
   /** Registers a triangle-mesh collider accelerated by a flat-array 8-bin SAH BVH. */
-  fun addMeshCollider(collider: WalkthroughMeshCollider) {
-    meshColliders.add(collider)
+  @JvmOverloads
+  fun addMeshCollider(
+    collider: WalkthroughMeshCollider,
+    explicitWalkable: Boolean = false,
+  ) {
+    val c =
+      if (explicitWalkable && !collider.explicitWalkable && collider.navigable != false) {
+        WalkthroughMeshCollider(
+          name = collider.name,
+          nodeIndex = collider.nodeIndex,
+          bvh = collider.bvh,
+          worldMatrix = collider.worldMatrix,
+          navigable = collider.navigable,
+          colliderMode = collider.colliderMode,
+          isBatched = collider.isBatched,
+          isDoor = collider.isDoor,
+          interactive = collider.interactive,
+          visible = collider.visible,
+          explicitWalkable = true,
+        )
+      } else {
+        collider
+      }
+    meshColliders.add(c)
   }
 
   /** Number of registered box colliders. */
@@ -934,7 +962,9 @@ constructor(
   val hasExplicitWalkable: Boolean
     get() =
       colliders.any { !it.name.startsWith("__") && it.explicitWalkable } ||
-        meshColliders.any { !it.name.startsWith("__") && it.navigable == true }
+        meshColliders.any {
+          !it.name.startsWith("__") && (it.explicitWalkable || it.navigable == true)
+        }
 
   /**
    * Closest-hit raycast across registered SAH BVH mesh colliders (visited near-to-far by world
@@ -1014,11 +1044,12 @@ constructor(
       }
 
     val enforceExplicit = strictWalkable && hasExplicitWalkable
-    fun classifyWalkable(ny: Double, nav: Boolean?): Boolean =
-      when (nav) {
-        true -> ny > 0.25
-        false -> false
-        null -> if (enforceExplicit) false else ny > WALKABLE_NORMAL_Y
+    fun classifyWalkable(ny: Double, nav: Boolean?, explicit: Boolean): Boolean =
+      when {
+        nav == false -> false
+        nav == true || explicit -> ny > 0.25
+        enforceExplicit -> false
+        else -> ny > WALKABLE_NORMAL_Y
       }
     fun passesFilter(ny: Double, walkable: Boolean): Boolean =
       when (filter) {
@@ -1046,8 +1077,9 @@ constructor(
           }
         if (!isVisible && !isOnly) continue
         if (filter != WalkthroughRayFilter.ALL && (mode == "false" || mode == "none" || mode == "off")) continue
+        val mcExplicit = mc.explicitWalkable || mc.navigable == true
         if (filter == WalkthroughRayFilter.WALKABLE &&
-            (mc.navigable == false || (enforceExplicit && mc.navigable != true))) continue
+            (mc.navigable == false || (enforceExplicit && !mcExplicit))) continue
         if (mc.isDoor && mc.nodeIndex >= 0) {
           val tr = session?.nodeTransform(mc.nodeIndex)
           if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
@@ -1110,7 +1142,7 @@ constructor(
         if (useBox && lb != null) {
           val bh = intersectLocalBox(lox, loy, loz, ldx, ldy, ldz, lb, minDistance, bestT)
           if (bh != null && toWorldNormal(bh[1], bh[2], bh[3])) {
-            val wk = classifyWalkable(wn[1], mc.navigable)
+            val wk = classifyWalkable(wn[1], mc.navigable, mc.explicitWalkable)
             if (passesFilter(wn[1], wk)) {
               bestT = bh[0]
               best = WalkthroughRayHit(
@@ -1127,7 +1159,7 @@ constructor(
             lox, loy, loz, ldx, ldy, ldz, minDistance, bestT, PlanarMirrorOccluderCullMode.DOUBLE,
           ) { _, lnx, lny, lnz ->
             if (!toWorldNormal(lnx, lny, lnz)) return@raycastClosest false
-            val wk = classifyWalkable(wn[1], mc.navigable)
+            val wk = classifyWalkable(wn[1], mc.navigable, mc.explicitWalkable)
             if (!passesFilter(wn[1], wk)) return@raycastClosest false
             accNx = wn[0]; accNy = wn[1]; accNz = wn[2]; accWk = wk
             true
@@ -1234,6 +1266,7 @@ constructor(
       val isVisible = index.isNodeEffectivelyVisible(i)
       if (!isVisible && !colliderOnly) continue
       val colliderMode = index.colliderModeOfNode(i)?.trim()?.lowercase(Locale.ROOT)
+      val isExplicitWalkable = index.isNodeExplicitWalkable(i)
 
       if (colliderMode != "box" && colliderMode != "obb") {
         val bvh = index.collisionBvhForNode(i)
@@ -1252,7 +1285,9 @@ constructor(
               isDoor = index.isNodeDoor(i),
               interactive = index.isNodeInteractive(i),
               visible = isVisible,
-            )
+              explicitWalkable = isExplicitWalkable,
+            ),
+            explicitWalkable = isExplicitWalkable,
           )
           added++
           continue
@@ -1278,7 +1313,7 @@ constructor(
           walkable = index.isNodeWalkable(i),
           interactive = index.isNodeInteractive(i),
           isDoor = index.isNodeDoor(i),
-          explicitWalkable = index.isNodeExplicitWalkable(i),
+          explicitWalkable = isExplicitWalkable,
         )
       )
       added++

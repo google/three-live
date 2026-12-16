@@ -1473,4 +1473,84 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(floorUnderBlocked.meshName, "PlainFloor")
     XCTAssertTrue(floorUnderBlocked.walkable)
   }
+
+  func testSahBvhMeshCollidersExplicitWalkableStrictGlideAndPhysicsGrounding() throws {
+    let explicitFloorVerts: [Float] = [
+      -4, 0, 4, 4, 0, 4, 4, 0, -4,
+      -4, 0, 4, 4, 0, -4, -4, 0, -4,
+    ]
+    let deskVerts: [Float] = [
+      -1, 0.8, 1, 1, 0.8, 1, 1, 0.8, -1,
+      -1, 0.8, 1, 1, 0.8, -1, -1, 0.8, -1,
+    ]
+    let untaggedHallVerts: [Float] = [
+      -14, 0, 4, -6, 0, 4, -6, 0, -4,
+      -14, 0, 4, -6, 0, -4, -14, 0, -4,
+    ]
+    let inheritedChildVerts: [Float] = [
+      6, 0, 4, 14, 0, 4, 14, 0, -4,
+      6, 0, 4, 14, 0, -4, 6, 0, -4,
+    ]
+    let nodes: [[String: Any]] = [
+      ["name": "ExplicitFloor", "mesh": 0, "extras": ["walkable": true]],
+      ["name": "Desk", "mesh": 1],
+      ["name": "UntaggedHallFloor", "mesh": 2],
+      ["name": "WalkableGroup", "extras": ["xr": ["walkable": true]], "children": [4]],
+      ["name": "InheritedChildFloor", "mesh": 3],
+    ]
+    let glb = try buildGlbWithMeshes(
+      meshPositions: [explicitFloorVerts, deskVerts, untaggedHallVerts, inheritedChildVerts],
+      nodes: nodes
+    )
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    let wt = WalkthroughController(session: session)
+    XCTAssertEqual(wt.addColliders(from: session), 4)
+    XCTAssertEqual(wt.meshColliderCount, 4, "All 4 GLB meshes must wire through SAH BVH WalkthroughMeshCollider")
+    XCTAssertEqual(wt.boxColliderCount, 0)
+    XCTAssertTrue(wt.hasExplicitWalkable)
+
+    let deskStrict = try XCTUnwrap(
+      wt.raycast(
+        origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0),
+        maxDistance: 10, filter: .all, strictWalkable: true
+      )
+    )
+    XCTAssertEqual(deskStrict.meshName, "Desk")
+    XCTAssertFalse(deskStrict.walkable)
+
+    let floorUnderDesk = try XCTUnwrap(
+      wt.raycastGlideWalkable(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10)
+    )
+    XCTAssertEqual(floorUnderDesk.meshName, "ExplicitFloor")
+    XCTAssertTrue(floorUnderDesk.walkable)
+
+    let inheritedHit = try XCTUnwrap(
+      wt.raycastGlideWalkable(origin: SIMD3<Double>(10, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10)
+    )
+    XCTAssertEqual(inheritedHit.meshName, "InheritedChildFloor")
+    XCTAssertTrue(inheritedHit.walkable)
+
+    XCTAssertNil(
+      wt.raycastGlideWalkable(origin: SIMD3<Double>(-10, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10)
+    )
+
+    // Physics grounding on UntaggedHallFloor (SAH BVH mesh collider) must NOT fall through!
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: -10, y: 0.05, z: 0, yawDeg: 0)
+    for _ in 0..<20 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.pose.grounded, "Physics grounding must stay solid on untagged SAH BVH mesh floor")
+    XCTAssertEqual(wt.pose.position.y, 0.0, accuracy: 0.02)
+
+    // Explicit addMeshCollider(_:explicitWalkable:) overload updates hasExplicitWalkable cleanly.
+    wt.clearColliders()
+    XCTAssertFalse(wt.hasExplicitWalkable)
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "ManualFloor", positions: explicitFloorVerts), explicitWalkable: true)
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "ManualDesk", positions: deskVerts))
+    XCTAssertTrue(wt.hasExplicitWalkable)
+    let manualGlideHit = try XCTUnwrap(
+      wt.raycastGlideWalkable(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10)
+    )
+    XCTAssertEqual(manualGlideHit.meshName, "ManualFloor")
+    XCTAssertTrue(manualGlideHit.walkable)
+  }
 }

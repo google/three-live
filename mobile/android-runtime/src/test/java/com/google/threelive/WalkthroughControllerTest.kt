@@ -1330,4 +1330,71 @@ class WalkthroughControllerTest {
     assertEquals("PlainFloor", floorUnderBlocked.meshName)
     assertTrue(floorUnderBlocked.walkable)
   }
+
+  @Test
+  fun sahBvhMeshCollidersExplicitWalkableStrictGlideAndPhysicsGrounding() {
+    val explicitFloorVerts = floatArrayOf(
+      -4f, 0f, 4f, 4f, 0f, 4f, 4f, 0f, -4f,
+      -4f, 0f, 4f, 4f, 0f, -4f, -4f, 0f, -4f,
+    )
+    val deskVerts = floatArrayOf(
+      -1f, 0.8f, 1f, 1f, 0.8f, 1f, 1f, 0.8f, -1f,
+      -1f, 0.8f, 1f, 1f, 0.8f, -1f, -1f, 0.8f, -1f,
+    )
+    val untaggedHallVerts = floatArrayOf(
+      -14f, 0f, 4f, -6f, 0f, 4f, -6f, 0f, -4f,
+      -14f, 0f, 4f, -6f, 0f, -4f, -14f, 0f, -4f,
+    )
+    val inheritedChildVerts = floatArrayOf(
+      6f, 0f, 4f, 14f, 0f, 4f, 14f, 0f, -4f,
+      6f, 0f, 4f, 14f, 0f, -4f, 6f, 0f, -4f,
+    )
+    val nodesJson =
+      """[{"name":"ExplicitFloor","mesh":0,"extras":{"walkable":true}},{"name":"Desk","mesh":1},{"name":"UntaggedHallFloor","mesh":2},{"name":"WalkableGroup","extras":{"xr":{"walkable":true}},"children":[4]},{"name":"InheritedChildFloor","mesh":3}]"""
+    val glb =
+      buildGlbWithMeshes(
+        listOf(explicitFloorVerts, deskVerts, untaggedHallVerts, inheritedChildVerts),
+        nodesJson,
+        4,
+      )
+    val index = GltfSceneIndex.fromGlb(glb)!!
+    val session = XRLiveRuntimeSession.fromGlb(glb)
+    val wt = WalkthroughController(session = session)
+    assertEquals(4, wt.addCollidersFromSceneIndex(index))
+    assertEquals(4, wt.meshColliderCount)
+    assertEquals(0, wt.boxColliderCount)
+    assertTrue(wt.hasExplicitWalkable)
+
+    val deskStrict =
+      wt.raycast(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0, WalkthroughRayFilter.ALL, strictWalkable = true)!!
+    assertEquals("Desk", deskStrict.meshName)
+    assertFalse(deskStrict.walkable)
+
+    val floorUnderDesk = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("ExplicitFloor", floorUnderDesk.meshName)
+    assertTrue(floorUnderDesk.walkable)
+
+    val inheritedHit = wt.raycastGlideWalkable(10.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("InheritedChildFloor", inheritedHit.meshName)
+    assertTrue(inheritedHit.walkable)
+
+    assertNull(wt.raycastGlideWalkable(-10.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0))
+
+    // Physics grounding on UntaggedHallFloor (SAH BVH mesh collider) must NOT fall through!
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(-10.0, 0.05, 0.0, yawDeg = 0.0)
+    repeat(20) { wt.step(0.05) }
+    assertTrue("Physics grounding must stay solid on untagged SAH BVH mesh floor", wt.pose.grounded)
+    assertEquals(0.0, wt.pose.y, 0.02)
+
+    // Explicit addMeshCollider(collider, explicitWalkable = true) updates hasExplicitWalkable cleanly.
+    wt.clearColliders()
+    assertFalse(wt.hasExplicitWalkable)
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "ManualFloor", positions = explicitFloorVerts), explicitWalkable = true)
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "ManualDesk", positions = deskVerts))
+    assertTrue(wt.hasExplicitWalkable)
+    val manualGlideHit = wt.raycastGlideWalkable(0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 10.0)!!
+    assertEquals("ManualFloor", manualGlideHit.meshName)
+    assertTrue(manualGlideHit.walkable)
+  }
 }

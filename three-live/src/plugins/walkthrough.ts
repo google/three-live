@@ -1323,75 +1323,69 @@ function resolveCollisionMaxMeshTris(viewer?: any): {limit: number; explicit: bo
 
 type NavHint = boolean | 'walkable' | 'blocked';
 
-function own(obj: unknown, key: string): unknown {
-  return obj &&
-    typeof obj === 'object' &&
-    !Array.isArray(obj) &&
-    Object.prototype.hasOwnProperty.call(obj, key)
-    ? (obj as Record<string, unknown>)[key]
+const own = (o: unknown, k: string): unknown =>
+  o &&
+  typeof o === 'object' &&
+  !Array.isArray(o) &&
+  Object.prototype.hasOwnProperty.call(o, k)
+    ? (o as Record<string, unknown>)[k]
     : undefined;
-}
 
-function normalizeNavLeaf(raw: unknown): NavHint | undefined {
-  if (typeof raw === 'boolean') return raw;
-  if (typeof raw === 'string') {
-    const s = raw.trim().toLowerCase();
+const navLeaf = (v: unknown): NavHint | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
     if (s === 'walkable' || s === 'blocked') return s;
   }
   return undefined;
-}
+};
 
-function normalizeNavHint(raw: unknown): NavHint | undefined {
-  const direct = normalizeNavLeaf(raw);
-  return direct !== undefined ? direct : normalizeNavLeaf(own(raw, 'mode'));
-}
+const navVal = (v: unknown): NavHint | undefined =>
+  navLeaf(v) ?? navLeaf(own(v, 'mode'));
+
+const navPair = (o: unknown): NavHint | undefined =>
+  navVal(own(o, 'walkable')) ?? navVal(own(o, 'navigable'));
+
+const isWalkableNav = (h: NavHint | undefined): boolean =>
+  h === true || h === 'walkable';
 
 function extractNavHintFromMeta(meta: unknown): NavHint | undefined {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
   const xr = own(meta, 'xr');
-  const xrWt = own(xr, 'walkthrough');
-  const topWt = own(meta, 'walkthrough');
   return (
-    normalizeNavHint(own(meta, 'walkable')) ??
-    normalizeNavHint(own(xr, 'walkable')) ??
-    normalizeNavHint(own(xr, 'navigable')) ??
-    normalizeNavHint(own(meta, 'navigable')) ??
-    normalizeNavHint(own(xrWt, 'walkable')) ??
-    normalizeNavHint(own(xrWt, 'navigable')) ??
-    normalizeNavHint(own(topWt, 'walkable')) ??
-    normalizeNavHint(own(topWt, 'navigable'))
+    navVal(own(meta, 'walkable')) ??
+    navPair(xr) ??
+    navVal(own(meta, 'navigable')) ??
+    navPair(own(xr, 'walkthrough')) ??
+    navPair(own(meta, 'walkthrough'))
   );
 }
 
-function resolveNodeOwnNavHint(node: unknown, gltf?: any): NavHint | undefined {
-  if (!node || typeof node !== 'object' || Array.isArray(node)) return undefined;
-  const fromExtras = extractNavHintFromMeta(own(node, 'extras'));
-  if (fromExtras !== undefined) return fromExtras;
-  const sc = own(own(node, 'extensions'), 'ANDROID_xr_scenecore');
-  const fromSc =
-    normalizeNavHint(own(sc, 'navigable')) ??
-    normalizeNavHint(own(sc, 'walkable'));
-  if (fromSc !== undefined) return fromSc;
-  const meshIdx = own(node, 'mesh');
-  if (typeof meshIdx === 'number' && Array.isArray(gltf?.meshes)) {
-    return extractNavHintFromMeta(own(gltf.meshes[meshIdx], 'extras'));
-  }
-  return undefined;
-}
-
-function resolveNodeNavHintWithAncestors(
-  nodeIndex: number,
-  gltf?: any,
+function walkNodeNav(
+  start: number,
+  gltf: any,
+  leafMesh?: any,
 ): NavHint | undefined {
   const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
-  if (!nodes || nodeIndex < 0 || nodeIndex >= nodes.length) return undefined;
-  const parentMap = getInteractivityIndex(gltf).parentMap;
-  let cur = nodeIndex;
-  let guard = 0;
-  while (cur >= 0 && cur < nodes.length && guard++ < 64) {
-    const hint = resolveNodeOwnNavHint(nodes[cur], gltf);
-    if (hint !== undefined) return hint;
-    cur = cur < parentMap.length ? parentMap[cur] : -1;
+  if (!nodes || start < 0 || start >= nodes.length) return undefined;
+  const pm = getInteractivityIndex(gltf).parentMap;
+  for (let cur = start, g = 0; cur >= 0 && cur < nodes.length && g < 64; g++) {
+    const nd = nodes[cur];
+    const sc = own(own(nd, 'extensions'), 'ANDROID_xr_scenecore');
+    const mi = own(nd, 'mesh');
+    const h =
+      extractNavHintFromMeta(own(nd, 'extras')) ??
+      navVal(own(sc, 'navigable')) ??
+      navVal(own(sc, 'walkable')) ??
+      (typeof mi === 'number' && Array.isArray(gltf?.meshes)
+        ? extractNavHintFromMeta(own(gltf.meshes[mi], 'extras'))
+        : undefined) ??
+      (g === 0 && leafMesh
+        ? (extractNavHintFromMeta(leafMesh.extras) ??
+            extractNavHintFromMeta(leafMesh.userData))
+        : undefined);
+    if (h !== undefined) return h;
+    cur = cur < pm.length ? pm[cur] : -1;
   }
   return undefined;
 }
@@ -1406,101 +1400,56 @@ export function resolveMeshNavHint(
   gltf?: any,
   nodeIndex?: number,
 ): NavHint | undefined {
-  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
   const nIdx =
     typeof nodeIndex === 'number' && nodeIndex >= 0
       ? nodeIndex
       : typeof mesh?.nodeIndex === 'number'
         ? mesh.nodeIndex
         : -1;
-  if (nodes && nIdx >= 0 && nIdx < nodes.length) {
-    // Evaluate leaf node glTF extras & ANDROID_xr_scenecore BEFORE mesh.extras/userData
-    // so mesh-level userData cannot shadow a node-level ANDROID_xr_scenecore override.
-    const ownHint = resolveNodeOwnNavHint(nodes[nIdx], gltf);
-    if (ownHint !== undefined) return ownHint;
-    const fromMesh =
-      extractNavHintFromMeta(mesh?.extras) ??
-      extractNavHintFromMeta(mesh?.userData);
-    if (fromMesh !== undefined) return fromMesh;
-    const parentMap = getInteractivityIndex(gltf).parentMap;
-    let cur = nIdx < parentMap.length ? parentMap[nIdx] : -1;
-    let guard = 0;
-    while (cur >= 0 && cur < nodes.length && guard++ < 64) {
-      const ancHint = resolveNodeOwnNavHint(nodes[cur], gltf);
-      if (ancHint !== undefined) return ancHint;
-      cur = cur < parentMap.length ? parentMap[cur] : -1;
-    }
-    return undefined;
-  }
-  return (
-    extractNavHintFromMeta(mesh?.extras) ??
-    extractNavHintFromMeta(mesh?.userData)
-  );
+  return nIdx >= 0 && Array.isArray(gltf?.nodes) && nIdx < gltf.nodes.length
+    ? walkNodeNav(nIdx, gltf, mesh)
+    : (extractNavHintFromMeta(mesh?.extras) ??
+        extractNavHintFromMeta(mesh?.userData));
 }
 
 const explicitWalkableCache = new WeakMap<
   object,
-  {gltf: unknown; meshes: unknown; meshCount: number; nodeCount: number; value: boolean}
+  {g: unknown; m: unknown; mc: number; nc: number; v: boolean}
 >();
 
 /**
  * Returns `true` when any mesh or glTF node in the loaded scene explicitly opts
- * in with `walkable: true`, `navigable: 'walkable'`, or
- * `ANDROID_xr_scenecore.navigable.mode === 'walkable'` (including ancestor
- * inheritance). Weakly cached on `viewer` for O(1) per-frame hover checks.
+ * in as walkable (including ancestor inheritance). Weakly cached on `viewer`.
  */
 export function sceneHasExplicitWalkable(viewer: any): boolean {
   if (!viewer || typeof viewer !== 'object') return false;
-  const gltf = viewer.gltf;
-  const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : null;
-  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
-  const meshCount = meshes ? meshes.length : 0;
-  const nodeCount = nodes ? nodes.length : 0;
-  const cached = explicitWalkableCache.get(viewer);
-  if (
-    cached &&
-    cached.gltf === gltf &&
-    cached.meshes === meshes &&
-    cached.meshCount === meshCount &&
-    cached.nodeCount === nodeCount
-  ) {
-    return cached.value;
-  }
-  let found = false;
-  if (meshes) {
-    for (let i = 0; i < meshCount; i++) {
-      const m = meshes[i];
-      if (!m || m.isPluginMesh || String(m.name ?? '').startsWith('__')) continue;
-      const hint = resolveMeshNavHint(m, gltf);
-      if (hint === true || hint === 'walkable') {
-        found = true;
-        break;
-      }
+  const g = viewer.gltf;
+  const m = Array.isArray(viewer.meshes) ? viewer.meshes : null;
+  const nodes = Array.isArray(g?.nodes) ? g.nodes : null;
+  const mc = m ? m.length : 0;
+  const nc = nodes ? nodes.length : 0;
+  const c = explicitWalkableCache.get(viewer);
+  if (c && c.g === g && c.m === m && c.mc === mc && c.nc === nc) return c.v;
+  let v = false;
+  for (let i = 0; m && i < mc; i++) {
+    const it = m[i];
+    if (it && !it.isPluginMesh && !String(it.name ?? '').startsWith('__') && isWalkableNav(resolveMeshNavHint(it, g))) {
+      v = true;
+      break;
     }
   }
-  if (!found && nodes) {
-    for (let i = 0; i < nodeCount; i++) {
-      const nd = nodes[i];
-      if (!nd || String(nd.name ?? '').startsWith('__')) continue;
-      const hasMesh = typeof own(nd, 'mesh') === 'number';
-      const ch = own(nd, 'children');
-      const isLeaf = !Array.isArray(ch) || ch.length === 0;
-      if (!hasMesh && !isLeaf) continue;
-      const hint = resolveNodeNavHintWithAncestors(i, gltf);
-      if (hint === true || hint === 'walkable') {
-        found = true;
-        break;
-      }
+  for (let i = 0; !v && nodes && i < nc; i++) {
+    const nd = nodes[i];
+    if (!nd || String(nd.name ?? '').startsWith('__')) continue;
+    const ch = own(nd, 'children');
+    if (typeof own(nd, 'mesh') !== 'number' && Array.isArray(ch) && ch.length > 0) continue;
+    if (isWalkableNav(walkNodeNav(i, g))) {
+      v = true;
+      break;
     }
   }
-  explicitWalkableCache.set(viewer, {
-    gltf,
-    meshes,
-    meshCount,
-    nodeCount,
-    value: found,
-  });
-  return found;
+  explicitWalkableCache.set(viewer, {g, m, mc, nc, v});
+  return v;
 }
 
 /**
@@ -1514,32 +1463,24 @@ export function isWalkableSurfaceForGlide(
   meshObj: any,
   viewer: any,
 ): boolean {
-  if (!hit || !Array.isArray(hit.normal)) return false;
-  const ny = hit.normal[1];
+  const ny = Array.isArray(hit?.normal) ? hit.normal[1] : NaN;
   if (typeof ny !== 'number' || !Number.isFinite(ny)) return false;
-  const isExtraModel = typeof hit.modelIndex === 'number' && hit.modelIndex > 0;
-  let navHint: NavHint | undefined;
-  if (isExtraModel) {
-    const sameModelMesh =
-      meshObj?.userData?.__tlModelIndex === hit.modelIndex ? meshObj : undefined;
-    navHint =
-      extractNavHintFromMeta(hit.extras) ??
-      extractNavHintFromMeta(sameModelMesh?.extras) ??
-      extractNavHintFromMeta(sameModelMesh?.userData);
-  } else {
-    const nIdx =
-      typeof hit.nodeIndex === 'number'
-        ? hit.nodeIndex
-        : (meshObj?.nodeIndex ?? -1);
-    navHint =
-      resolveMeshNavHint(meshObj, viewer?.gltf, nIdx) ??
-      extractNavHintFromMeta(hit.extras);
-  }
-  if (navHint === false || navHint === 'blocked') return false;
-  if (sceneHasExplicitWalkable(viewer)) {
-    return (navHint === true || navHint === 'walkable') && ny > 0.25;
-  }
-  return ny > WALKABLE_NY;
+  const nav =
+    typeof hit.modelIndex === 'number' && hit.modelIndex > 0
+      ? (extractNavHintFromMeta(hit.extras) ??
+          (meshObj?.userData?.__tlModelIndex === hit.modelIndex
+            ? (extractNavHintFromMeta(meshObj.extras) ??
+                extractNavHintFromMeta(meshObj.userData))
+            : undefined))
+      : (resolveMeshNavHint(
+          meshObj,
+          viewer?.gltf,
+          typeof hit.nodeIndex === 'number' ? hit.nodeIndex : meshObj?.nodeIndex,
+        ) ?? extractNavHintFromMeta(hit.extras));
+  if (nav === false || nav === 'blocked') return false;
+  return sceneHasExplicitWalkable(viewer)
+    ? isWalkableNav(nav) && ny > 0.25
+    : ny > WALKABLE_NY;
 }
 
 /**
