@@ -340,30 +340,22 @@ export function mat4DecomposeTRS(
   r: [number, number, number, number];
   s: [number, number, number];
 } {
-  let fv = m[offset];
-  const m00 = typeof fv === 'number' && fv - fv === 0 ? fv : 1;
-  fv = m[offset + 1];
-  const m01 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 2];
-  const m02 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 4];
-  const m10 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 5];
-  const m11 = typeof fv === 'number' && fv - fv === 0 ? fv : 1;
-  fv = m[offset + 6];
-  const m12 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 8];
-  const m20 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 9];
-  const m21 = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 10];
-  const m22 = typeof fv === 'number' && fv - fv === 0 ? fv : 1;
-  fv = m[offset + 12];
-  const tx = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 13];
-  const ty = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
-  fv = m[offset + 14];
-  const tz = typeof fv === 'number' && fv - fv === 0 ? fv : 0;
+  const fin = (k: number, fb: number): number => {
+    const v = m[offset + k];
+    return typeof v === 'number' && Number.isFinite(v) ? v : fb;
+  };
+  const m00 = fin(0, 1);
+  const m01 = fin(1, 0);
+  const m02 = fin(2, 0);
+  const m10 = fin(4, 0);
+  const m11 = fin(5, 1);
+  const m12 = fin(6, 0);
+  const m20 = fin(8, 0);
+  const m21 = fin(9, 0);
+  const m22 = fin(10, 1);
+  const tx = fin(12, 0);
+  const ty = fin(13, 0);
+  const tz = fin(14, 0);
 
   let sx = Math.hypot(m00, m01, m02);
   const sy = Math.hypot(m10, m11, m12);
