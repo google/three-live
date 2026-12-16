@@ -198,6 +198,7 @@ data class WalkthroughBoxCollider(
   val walkable: Boolean = true,
   val interactive: Boolean = false,
   val isDoor: Boolean = false,
+  val explicitWalkable: Boolean = false,
 )
 
 /** Configuration for [WalkthroughController] (matches web defaults). */
@@ -929,10 +930,18 @@ constructor(
     meshColliders.clear()
   }
 
+  /** `true` when any non-internal box or mesh collider explicitly opts in as walkable. */
+  val hasExplicitWalkable: Boolean
+    get() =
+      colliders.any { !it.name.startsWith("__") && it.explicitWalkable } ||
+        meshColliders.any { !it.name.startsWith("__") && it.navigable == true }
+
   /**
    * Closest-hit raycast across registered SAH BVH mesh colliders (visited near-to-far by world
    * AABB, with filter-aware `bestT` pruning so closer walls never hide farther walkable floors)
    * and box colliders. Mirrors `raycastWalkthroughScene` in `walkthrough.ts`.
+   * Pass [strictWalkable] `= true` for tap-to-glide / hover picking so untagged furniture is
+   * rejected whenever the scene declares any explicit walkable surface.
    */
   @JvmOverloads
   fun raycast(
@@ -945,8 +954,29 @@ constructor(
     maxDistance: Double,
     filter: WalkthroughRayFilter = WalkthroughRayFilter.ALL,
     collisionMaxMeshTris: Int? = null,
+    strictWalkable: Boolean = false,
   ): WalkthroughRayHit? =
-    raycastInternal(ox, oy, oz, rawDx, rawDy, rawDz, 1e-5, maxDistance, filter, collisionMaxMeshTris, true)
+    raycastInternal(
+      ox, oy, oz, rawDx, rawDy, rawDz, 1e-5, maxDistance, filter, collisionMaxMeshTris, true,
+      strictWalkable,
+    )
+
+  /** Tap-to-glide walkable raycast applying explicit-walkable opt-in filtering when present. */
+  @JvmOverloads
+  fun raycastGlideWalkable(
+    ox: Double,
+    oy: Double,
+    oz: Double,
+    rawDx: Double,
+    rawDy: Double,
+    rawDz: Double,
+    maxDistance: Double,
+    collisionMaxMeshTris: Int? = null,
+  ): WalkthroughRayHit? =
+    raycast(
+      ox, oy, oz, rawDx, rawDy, rawDz, maxDistance, WalkthroughRayFilter.WALKABLE,
+      collisionMaxMeshTris, strictWalkable = true,
+    )
 
   private fun raycastInternal(
     ox: Double,
@@ -960,6 +990,7 @@ constructor(
     filter: WalkthroughRayFilter,
     collisionMaxMeshTris: Int? = null,
     includeBoxes: Boolean,
+    strictWalkable: Boolean = false,
   ): WalkthroughRayHit? {
     val dLen = sqrt(rawDx * rawDx + rawDy * rawDy + rawDz * rawDz)
     if (!(ox + oy + oz).isFinite() || !dLen.isFinite() || !(dLen >= 1e-9) ||
@@ -982,12 +1013,12 @@ constructor(
         else -> effectiveCapParam
       }
 
-    val hasExplicitWalkableMesh = meshColliders.any { it.navigable == true }
+    val enforceExplicit = strictWalkable && hasExplicitWalkable
     fun classifyWalkable(ny: Double, nav: Boolean?): Boolean =
       when (nav) {
         true -> ny > 0.25
         false -> false
-        null -> if (hasExplicitWalkableMesh) false else ny > WALKABLE_NORMAL_Y
+        null -> if (enforceExplicit) false else ny > WALKABLE_NORMAL_Y
       }
     fun passesFilter(ny: Double, walkable: Boolean): Boolean =
       when (filter) {
@@ -1016,7 +1047,7 @@ constructor(
         if (!isVisible && !isOnly) continue
         if (filter != WalkthroughRayFilter.ALL && (mode == "false" || mode == "none" || mode == "off")) continue
         if (filter == WalkthroughRayFilter.WALKABLE &&
-            (mc.navigable == false || (hasExplicitWalkableMesh && mc.navigable != true))) continue
+            (mc.navigable == false || (enforceExplicit && mc.navigable != true))) continue
         if (mc.isDoor && mc.nodeIndex >= 0) {
           val tr = session?.nodeTransform(mc.nodeIndex)
           if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
@@ -1113,7 +1144,8 @@ constructor(
 
     if (includeBoxes) {
       for (c in colliders) {
-        if (filter == WalkthroughRayFilter.WALKABLE && !c.walkable) continue
+        val boxWalkable = c.walkable && (!enforceExplicit || c.explicitWalkable)
+        if (filter == WalkthroughRayFilter.WALKABLE && !boxWalkable) continue
         if (c.isDoor && c.nodeIndex >= 0) {
           val tr = session?.nodeTransform(c.nodeIndex)
           if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
@@ -1122,7 +1154,7 @@ constructor(
         val bh = intersectLocalBox(ox, oy, oz, dx, dy, dz, b, minDistance, bestT) ?: continue
         var nx = bh[1]; var ny = bh[2]; var nz = bh[3]
         if (nx * dx + ny * dy + nz * dz > 0.0) { nx = -nx; ny = -ny; nz = -nz }
-        val wk = c.walkable && ny > WALKABLE_NORMAL_Y
+        val wk = boxWalkable && ny > WALKABLE_NORMAL_Y
         if (passesFilter(ny, wk)) {
           bestT = bh[0]
           best = WalkthroughRayHit(
@@ -1246,6 +1278,7 @@ constructor(
           walkable = index.isNodeWalkable(i),
           interactive = index.isNodeInteractive(i),
           isDoor = index.isNodeDoor(i),
+          explicitWalkable = index.isNodeExplicitWalkable(i),
         )
       )
       added++

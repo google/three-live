@@ -1893,10 +1893,10 @@ public enum XRLiveTraitParser {
     out.lod = parseLod(r["lod"])
     let wtObj = XRJSON.object(r["walkthrough"])
     out.navigable =
-      parseNavigable(r["navigable"])
-      ?? parseNavigable(r["walkable"])
-      ?? parseNavigable(wtObj?["navigable"])
+      parseNavigable(r["walkable"])
+      ?? parseNavigable(r["navigable"])
       ?? parseNavigable(wtObj?["walkable"])
+      ?? parseNavigable(wtObj?["navigable"])
     out.interact = parseInteract(r["interact"])
     out.sync = XRJSON.bool(r["sync"])
     out.pointerEventsNone = XRJSON.string(r["pointerEvents"]) == "none"

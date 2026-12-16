@@ -184,3 +184,96 @@ fn test_p1_walkable_navigable_blocked_and_untagged_batches_stay_separated() {
     assert!(untagged_batch["extras"].get("walkable").is_none());
     assert!(untagged_batch["extras"]["xr"].get("navigable").is_none());
 }
+
+#[test]
+fn test_p1_walkable_navigable_cross_key_conflict_and_parent_override() {
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let normals: [f32; 9] = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+    let mut bin = Vec::with_capacity(72);
+    for f in positions {
+        bin.extend_from_slice(&f.to_le_bytes());
+    }
+    for f in normals {
+        bin.extend_from_slice(&f.to_le_bytes());
+    }
+
+    let gltf = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 3] }],
+        "materials": [{ "name": "SharedMat", "alphaMode": "OPAQUE" }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962 }
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0.0, 0.0, 0.0],
+                "max": [1.0, 0.0, 1.0]
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3"
+            }
+        ],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1 },
+                "material": 0
+            }]
+        }],
+        "nodes": [
+            // Parent sets walkable: true, two children override with xr.navigable: "blocked" ->
+            // must clear stale inherited walkable: true and emit ONLY xr.navigable: "blocked"!
+            { "extras": { "walkable": true }, "children": [1, 2] },
+            { "mesh": 0, "translation": [0.0, 0.0, 0.0], "extras": { "xr": { "navigable": "blocked" } } },
+            { "mesh": 0, "translation": [2.0, 0.0, 0.0], "extras": { "xr": { "navigable": "blocked" } } },
+            // Same-node cross-key contradiction (walkable: false + xr.navigable: "walkable") -> EXCLUDED!
+            {
+                "name": "CrossKeyConflict",
+                "mesh": 0,
+                "translation": [4.0, 0.0, 0.0],
+                "extras": { "walkable": false, "xr": { "navigable": "walkable" } }
+            }
+        ]
+    });
+
+    let glb = build_glb(&gltf, &bin);
+    let (batched_glb, stats) =
+        batch_static_glb(&glb, BatchStaticMode::Merge).expect("batch_static_glb");
+
+    assert_eq!(stats.output_batches, 1);
+    assert_eq!(stats.merged_primitives, 2);
+    assert_eq!(stats.excluded_nodes, 1);
+
+    let out = parse_glb_json(&batched_glb);
+    let nodes = out["nodes"].as_array().expect("nodes array");
+    // Node 3 (same-node cross-key conflict) must remain unmerged.
+    assert!(
+        nodes[3].get("mesh").is_some(),
+        "same-node walkable/navigable conflict must be excluded"
+    );
+
+    let batch = nodes
+        .iter()
+        .find(|n| n.get("name").and_then(Value::as_str).is_some_and(|s| s.starts_with("Batch_")))
+        .expect("expected blocked child override batch");
+    assert_eq!(batch["extras"]["xr"]["navigable"], json!("blocked"));
+    assert!(
+        batch["extras"].get("walkable").is_none(),
+        "child xr.navigable='blocked' override must clear inherited extras.walkable=true, got {:?}",
+        batch["extras"]
+    );
+    assert!(
+        batch["extras"]["xr"].get("walkable").is_none(),
+        "child xr.navigable='blocked' override must clear inherited extras.xr.walkable=true, got {:?}",
+        batch["extras"]
+    );
+}

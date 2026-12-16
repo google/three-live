@@ -95,7 +95,46 @@ struct WalkthroughMeta {
     nested_walkthrough: Option<BTreeMap<String, Value>>,
 }
 
+fn nav_bool_of(k: &str, v: &Value) -> Option<bool> {
+    match k {
+        "walkable" => v.as_bool(),
+        "navigable" => match v.as_str() {
+            Some("walkable") => Some(true),
+            Some("blocked") => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn counterpart_nav_key(k: &str) -> Option<&'static str> {
+    match k {
+        "walkable" => Some("navigable"),
+        "navigable" => Some("walkable"),
+        _ => None,
+    }
+}
+
 impl WalkthroughMeta {
+    fn conflicts_cross_key(&self, k: &str, v: &Value) -> bool {
+        let (Some(other_k), Some(want)) = (counterpart_nav_key(k), nav_bool_of(k, v)) else {
+            return false;
+        };
+        if let Some(prev) = self.top_flags.get(other_k) {
+            if nav_bool_of(other_k, prev) == Some(!want) {
+                return true;
+            }
+        }
+        if let Some(ref nested) = self.nested_walkthrough {
+            if let Some(prev) = nested.get(other_k) {
+                if nav_bool_of(other_k, prev) == Some(!want) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn insert_top(&mut self, k: &str, v: Value) -> bool {
         if let Some(prev) = self.top_flags.get(k) {
             if prev != &v {
@@ -109,6 +148,9 @@ impl WalkthroughMeta {
                 }
             }
         }
+        if self.conflicts_cross_key(k, &v) {
+            return false;
+        }
         self.top_flags.insert(k.to_string(), v);
         true
     }
@@ -119,12 +161,17 @@ impl WalkthroughMeta {
                 return false;
             }
         }
-        let dst = self.nested_walkthrough.get_or_insert_with(BTreeMap::new);
-        if let Some(prev) = dst.get(k) {
-            if prev != &v {
-                return false;
+        if let Some(ref nested) = self.nested_walkthrough {
+            if let Some(prev) = nested.get(k) {
+                if prev != &v {
+                    return false;
+                }
             }
         }
+        if self.conflicts_cross_key(k, &v) {
+            return false;
+        }
+        let dst = self.nested_walkthrough.get_or_insert_with(BTreeMap::new);
         dst.insert(k.to_string(), v);
         true
     }
@@ -147,8 +194,22 @@ impl WalkthroughMeta {
         serde_json::to_string(&Value::Object(root)).unwrap_or_default()
     }
 
-    /// Applies child overrides onto `self` (child values win per key).
+    /// Applies child overrides onto `self` (child values win per key, clearing stale
+    /// counterpart `walkable` <-> `navigable` entries inherited from an ancestor).
     fn override_with(&mut self, child: &WalkthroughMeta) {
+        let child_keys =
+            child.top_flags.keys().chain(child.nested_walkthrough.iter().flat_map(|m| m.keys()));
+        for k in child_keys {
+            if let Some(other_k) = counterpart_nav_key(k) {
+                self.top_flags.remove(other_k);
+                if let Some(ref mut nested) = self.nested_walkthrough {
+                    nested.remove(other_k);
+                }
+            }
+        }
+        if self.nested_walkthrough.as_ref().is_some_and(BTreeMap::is_empty) {
+            self.nested_walkthrough = None;
+        }
         for (k, v) in &child.top_flags {
             self.top_flags.insert(k.clone(), v.clone());
             if let Some(ref mut nested) = self.nested_walkthrough {

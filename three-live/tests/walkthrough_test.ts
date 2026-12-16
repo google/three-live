@@ -2902,7 +2902,8 @@ check(
   );
   let barEl: any = null;
   let barRemoved = false;
-  const scrollIntoViewCalls: Array<{idx: number; opts: any}> = [];
+  let scrollIntoViewCalled = false;
+  const scrollToCalls: Array<any> = [];
   (host as any).appendChild = (el: any) => {
     if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
     return el;
@@ -2921,11 +2922,14 @@ check(
         scrollWidth: 1600,
         clientWidth: 420,
         scrollLeft: 0,
+        offsetLeft: 0,
+        offsetWidth: 90,
         _listeners: listeners,
         get firstChild() {
           return children[0] ?? null;
         },
         appendChild: (c: any) => {
+          c.offsetLeft = children.length * 96;
           children.push(c);
           return c;
         },
@@ -2943,11 +2947,11 @@ check(
         removeEventListener: (type: string, fn: Function) => {
           listeners.get(type)?.delete(fn);
         },
-        scrollIntoView: (opts: any) => {
-          scrollIntoViewCalls.push({
-            idx: Number(attrs.get('data-bookmark-index') ?? -1),
-            opts,
-          });
+        scrollTo: (opts: any) => {
+          scrollToCalls.push(opts);
+        },
+        scrollIntoView: () => {
+          scrollIntoViewCalled = true;
         },
         remove: () => {
           barRemoved = true;
@@ -2977,8 +2981,9 @@ check(
         barCss.includes('overflow-y:hidden') &&
         barCss.includes('scrollbar-width:none') &&
         barCss.includes('-webkit-overflow-scrolling:touch') &&
-        barCss.includes('scroll-behavior:smooth'),
-      'bookmarks-ui renders 17 rooms in a single-row horizontally scrollable strip',
+        barCss.includes('box-sizing:border-box') &&
+        !barCss.includes('scroll-behavior:smooth'),
+      'bookmarks-ui renders 17 rooms in a single-row horizontally scrollable strip with box-sizing:border-box and no scroll-behavior:smooth wheel stall',
     );
     const allPillsNoWrap = barEl.children.every((btn: any) => {
       const css = String(btn?.style?.cssText ?? '');
@@ -2989,12 +2994,13 @@ check(
       'Every bookmark pill button sets flex:0 0 auto and white-space:nowrap',
     );
 
-    // Wheel-to-horizontal-scroll translation on vertical wheel
+    // Wheel-to-horizontal-scroll translation on vertical wheel (pixel mode)
     const wheelListeners = Array.from(barEl._listeners.get('wheel') ?? []) as Function[];
     check(wheelListeners.length === 1, 'bookmarks-ui attaches exactly one wheel listener');
     let prevented = false;
     let stopped = false;
     wheelListeners[0]({
+      deltaMode: 0,
       deltaX: 0,
       deltaY: 120,
       preventDefault: () => {
@@ -3009,10 +3015,24 @@ check(
       `Vertical wheel deltaY scrolls bookmarks strip horizontally (scrollLeft=${barEl.scrollLeft}) and stops propagation`,
     );
 
+    // Firefox DOM_DELTA_LINE (deltaMode === 1) scales by 33px per line
+    wheelListeners[0]({
+      deltaMode: 1,
+      deltaX: 0,
+      deltaY: 3,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+    check(
+      barEl.scrollLeft === 219,
+      `Wheel deltaMode=1 (line) scales deltaY by 33px (scrollLeft=${barEl.scrollLeft})`,
+    );
+
     // Horizontal wheel stops propagation without hijacking native horizontal scroll
     let horizPrevented = false;
     let horizStopped = false;
     wheelListeners[0]({
+      deltaMode: 0,
       deltaX: 50,
       deltaY: 4,
       preventDefault: () => {
@@ -3023,20 +3043,31 @@ check(
       },
     });
     check(
-      barEl.scrollLeft === 120 && !horizPrevented && horizStopped,
+      barEl.scrollLeft === 219 && !horizPrevented && horizStopped,
       'Horizontal wheel stops propagation so orbit/walk wheel does not hijack horizontal scrolling',
     );
 
-    // Selecting bookmark 12 invokes scrollIntoView on the active pill
-    scrollIntoViewCalls.length = 0;
+    // Selecting bookmark 12 centers via barEl.scrollTo({left, behavior: 'smooth'}) without calling outer scrollIntoView
+    scrollToCalls.length = 0;
+    scrollIntoViewCalled = false;
     host.goToBookmark!(12, {instant: true});
+    const expectedLeft = 12 * 96 - (420 - 90) * 0.5;
     check(
-      scrollIntoViewCalls.length === 1 &&
-        scrollIntoViewCalls[0].idx === 12 &&
-        scrollIntoViewCalls[0].opts?.inline === 'nearest' &&
-        scrollIntoViewCalls[0].opts?.block === 'nearest' &&
-        scrollIntoViewCalls[0].opts?.behavior === 'smooth',
-      'Activating a bookmark calls scrollIntoView({block: nearest, inline: nearest, behavior: smooth}) on the active pill',
+      !scrollIntoViewCalled &&
+        scrollToCalls.length === 1 &&
+        scrollToCalls[0]?.left === expectedLeft &&
+        scrollToCalls[0]?.behavior === 'smooth',
+      `Activating bookmark 12 calls barEl.scrollTo({left: ${expectedLeft}, behavior: smooth}) without calling scrollIntoView`,
+    );
+
+    // Fallback when scrollTo is unavailable sets scrollLeft directly
+    delete barEl.scrollTo;
+    barEl.scrollLeft = 0;
+    host.goToBookmark!(5, {instant: true});
+    const expectedLeft5 = 5 * 96 - (420 - 90) * 0.5;
+    check(
+      !scrollIntoViewCalled && barEl.scrollLeft === expectedLeft5,
+      `Fallback without scrollTo sets barEl.scrollLeft directly (${barEl.scrollLeft})`,
     );
 
     // Re-rendering does not duplicate the wheel listener, and disconnect removes it cleanly
@@ -3053,6 +3084,118 @@ check(
     if (origDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = origDoc;
   }
+}
+
+// ── PR C audit regressions: P0-2 ancestor inheritance, P1-3 modelIndex>0, P1-4 cyclic/proto, P1-5 precedence ──
+{
+  // P0-2: Parent group with extras.xr.walkable=true inherited by untagged child floor mesh;
+  // child override navigable='blocked' wins over parent.
+  const childFloor: any = makeGpuMesh('ChildFloor', new THREE.BoxGeometry(6, 0.2, 6), {ty: -0.1});
+  childFloor.nodeIndex = 1;
+  const childBlocked: any = makeGpuMesh('ChildBlocked', new THREE.BoxGeometry(2, 0.2, 2), {tx: 4, ty: -0.1});
+  childBlocked.nodeIndex = 2;
+  const untaggedDesk: any = makeGpuMesh('UntaggedDesk', new THREE.BoxGeometry(1, 0.8, 1), {tx: -2, ty: 0.4});
+  untaggedDesk.nodeIndex = 3;
+  const ancViewer: any = {
+    meshes: [childFloor, childBlocked, untaggedDesk],
+    gltf: {
+      nodes: [
+        {name: 'FloorGroup', extras: {xr: {walkable: true}}, children: [1, 2]},
+        {name: 'ChildFloor', mesh: 0},
+        {name: 'ChildBlocked', mesh: 1, extras: {xr: {navigable: 'blocked'}}},
+        {name: 'UntaggedDesk', mesh: 2},
+      ],
+      meshes: [{name: 'M0'}, {name: 'M1'}, {name: 'M2'}],
+    },
+  };
+  check(
+    sceneHasExplicitWalkable(ancViewer) === true &&
+      resolveMeshNavHint(childFloor, ancViewer.gltf) === true &&
+      resolveMeshNavHint(childBlocked, ancViewer.gltf) === 'blocked' &&
+      resolveMeshNavHint(untaggedDesk, ancViewer.gltf) === undefined &&
+      isWalkableSurfaceForGlide({meshIndex: 0, nodeIndex: 1, normal: [0, 1, 0]}, childFloor, ancViewer) === true &&
+      isWalkableSurfaceForGlide({meshIndex: 1, nodeIndex: 2, normal: [0, 1, 0]}, childBlocked, ancViewer) === false &&
+      isWalkableSurfaceForGlide({meshIndex: 2, nodeIndex: 3, normal: [0, 1, 0]}, untaggedDesk, ancViewer) === false,
+    'P0-2: Child floor inherits parent group xr.walkable=true, child navigable=blocked wins, untagged desk rejected',
+  );
+
+  // P1-3: Multi-model (modelIndex > 0) hit must NOT index Model 0's gltf.nodes[0] or Model 0's meshObj!
+  const extraHitUntagged = {
+    modelIndex: 1,
+    meshIndex: 0,
+    nodeIndex: 0,
+    normal: [0, 1, 0],
+  };
+  const extraHitWalkable = {
+    modelIndex: 1,
+    meshIndex: 0,
+    nodeIndex: 0,
+    normal: [0, 1, 0],
+    extras: {walkable: true},
+  };
+  check(
+    isWalkableSurfaceForGlide(extraHitUntagged, childFloor, ancViewer) === false &&
+      isWalkableSurfaceForGlide(extraHitWalkable, childFloor, ancViewer) === true,
+    'P1-3: Extra-model hit (modelIndex > 0) resolves from hit.extras without reading Model 0 gltf.nodes[0]',
+  );
+
+  // P1-4: Cyclic {mode: self} never stack-overflows, and Object.prototype pollution is ignored.
+  const cyclic: any = {};
+  cyclic.mode = cyclic;
+  const cyclicMesh: any = {name: 'Cyclic', extras: {xr: {navigable: cyclic}}};
+  (Object.prototype as any).walkable = true;
+  (Object.prototype as any).mode = 'walkable';
+  try {
+    const cleanMesh: any = {name: 'Clean', extras: {}};
+    check(
+      resolveMeshNavHint(cyclicMesh) === undefined &&
+        resolveMeshNavHint(cleanMesh) === undefined &&
+        resolveMeshNavHint({name: 'Arr', extras: [true]}) === undefined,
+      'P1-4: Cyclic {mode: self}, prototype-inherited walkable/mode, and array extras are safely ignored',
+    );
+  } finally {
+    delete (Object.prototype as any).walkable;
+    delete (Object.prototype as any).mode;
+  }
+
+  // P1-5: Canonical precedence + independent xr.walkthrough / top walkthrough + node SceneCore beats mesh.userData.
+  const scBlockedMesh: any = {
+    name: 'ScBlocked',
+    nodeIndex: 0,
+    userData: {walkable: true}, // copied from gltf.meshes[0].extras
+  };
+  const precGltf = {
+    nodes: [
+      {
+        name: 'ScBlocked',
+        mesh: 0,
+        extensions: {ANDROID_xr_scenecore: {navigable: {mode: 'blocked'}}},
+      },
+      {
+        name: 'SplitWalkthrough',
+        mesh: 1,
+        extras: {
+          xr: {walkthrough: {noCollide: false}},
+          walkthrough: {walkable: true},
+        },
+      },
+      {
+        name: 'PrecedenceNode',
+        mesh: 0,
+        extras: {
+          walkable: false,
+          xr: {walkable: true, navigable: 'walkable'},
+        },
+      },
+    ],
+    meshes: [{extras: {walkable: true}}, {}],
+  };
+  check(
+    resolveMeshNavHint(scBlockedMesh, precGltf, 0) === 'blocked' &&
+      resolveMeshNavHint({name: 'SplitWalkthrough', nodeIndex: 1}, precGltf, 1) === true &&
+      resolveMeshNavHint({name: 'PrecedenceNode', nodeIndex: 2}, precGltf, 2) === false,
+    'P1-5: Node ANDROID_xr_scenecore beats mesh.userData, empty xr.walkthrough does not shadow top walkthrough, and node.extras.walkable has highest precedence',
+  );
 }
 
 // 6. Async check: asset-resolver.ts de-normalizes quantized POSITION accessor.min/max during fit.

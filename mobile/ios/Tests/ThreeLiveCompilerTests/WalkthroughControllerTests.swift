@@ -1216,7 +1216,9 @@ final class WalkthroughControllerTests: XCTestCase {
       "primitives": [["attributes": ["POSITION": 0]]],
     ]
 
-    // (a) Explicit-walkable scene: tagged floors walkable=true, untagged Desk & blocked surface walkable=false.
+    // (a) Explicit-walkable scene: tagged floors & inherited group children qualify for glide,
+    // untagged Desk & blocked surface rejected for glide, while physics grounding stays solid
+    // on untagged floors next to an explicit walkable rug/floor (P0-1 + P0-2)!
     let explicitGltf: [String: Any] = [
       "asset": ["version": "2.0"],
       "accessors": [unitBoxAccessor],
@@ -1256,8 +1258,32 @@ final class WalkthroughControllerTests: XCTestCase {
           "scale": [1.0, 0.05, 1.0],
           "extras": ["xr": ["navigable": "blocked"]],
         ],
+        [
+          "name": "UntaggedHallFloor",
+          "mesh": 0,
+          "translation": [-14.0, -0.1, 0.0],
+          "scale": [4.0, 0.1, 4.0],
+        ],
+        [
+          "name": "WalkableGroup",
+          "extras": ["xr": ["walkable": true]],
+          "children": [7, 8],
+        ],
+        [
+          "name": "InheritedChildFloor",
+          "mesh": 0,
+          "translation": [20.0, -0.1, 0.0],
+          "scale": [2.0, 0.1, 2.0],
+        ],
+        [
+          "name": "BlockedChildOverride",
+          "mesh": 0,
+          "translation": [20.0, 0.05, 0.0],
+          "scale": [1.0, 0.05, 1.0],
+          "extras": ["xr": ["navigable": "blocked"]],
+        ],
       ],
-      "scenes": [["nodes": [0, 1, 2, 3, 4]]],
+      "scenes": [["nodes": [0, 1, 2, 3, 4, 5, 6]]],
       "scene": 0,
     ]
     let explicitSession = XRLiveRuntimeSession(gltf: explicitGltf)
@@ -1266,66 +1292,89 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(explicitSession.traits(at: 2)?.navigable, "walkable")
     XCTAssertNil(explicitSession.traits(at: 3)?.navigable)
     XCTAssertEqual(explicitSession.traits(at: 4)?.navigable, "blocked")
+    // P0-2: child inherits parent group's walkable:true; blocked child overrides parent.
+    XCTAssertEqual(explicitSession.effectiveNavigable(at: 7), "walkable")
+    XCTAssertEqual(explicitSession.effectiveNavigable(at: 8), "blocked")
 
     let wt = WalkthroughController(session: explicitSession)
-    XCTAssertEqual(wt.addColliders(from: explicitSession), 5)
+    XCTAssertEqual(wt.addColliders(from: explicitSession), 8)
+    XCTAssertTrue(wt.hasExplicitWalkable)
+    XCTAssertTrue(wt.isNodeGlideWalkable(0, in: explicitSession))
+    XCTAssertTrue(wt.isNodeGlideWalkable(7, in: explicitSession))
+    XCTAssertFalse(wt.isNodeGlideWalkable(8, in: explicitSession))
+    XCTAssertFalse(wt.isNodeGlideWalkable(3, in: explicitSession))
+    XCTAssertFalse(wt.isNodeGlideWalkable(4, in: explicitSession))
 
-    let deskHit = try XCTUnwrap(
+    // Strict glide raycast rejects untagged Desk and hits tagged Floor underneath.
+    let deskStrictHit = try XCTUnwrap(
       wt.raycast(
         origin: SIMD3<Double>(0, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
         maxDistance: 10,
-        filter: .all
+        filter: .all,
+        strictWalkable: true
       )
     )
-    XCTAssertEqual(deskHit.meshName, "Desk")
-    XCTAssertFalse(deskHit.walkable)
+    XCTAssertEqual(deskStrictHit.meshName, "Desk")
+    XCTAssertFalse(deskStrictHit.walkable)
 
     let floorUnderDesk = try XCTUnwrap(
-      wt.raycast(
+      wt.raycastGlideWalkable(
         origin: SIMD3<Double>(0, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .walkable
+        maxDistance: 10
       )
     )
     XCTAssertEqual(floorUnderDesk.meshName, "Floor")
     XCTAssertTrue(floorUnderDesk.walkable)
 
     let rampHit = try XCTUnwrap(
-      wt.raycast(
+      wt.raycastGlideWalkable(
         origin: SIMD3<Double>(8, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .walkable
+        maxDistance: 10
       )
     )
     XCTAssertEqual(rampHit.meshName, "RampFloor")
     XCTAssertTrue(rampHit.walkable)
 
     let scHit = try XCTUnwrap(
-      wt.raycast(
+      wt.raycastGlideWalkable(
         origin: SIMD3<Double>(14, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .walkable
+        maxDistance: 10
       )
     )
     XCTAssertEqual(scHit.meshName, "SceneCoreFloor")
     XCTAssertTrue(scHit.walkable)
 
-    let blockedHit = try XCTUnwrap(
-      wt.raycast(
-        origin: SIMD3<Double>(-4, 3, 0),
+    // P0-2: InheritedChildFloor accepted for glide, BlockedChildOverride rejected.
+    let inheritedHit = try XCTUnwrap(
+      wt.raycastGlideWalkable(
+        origin: SIMD3<Double>(20, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .all
+        maxDistance: 10
       )
     )
-    XCTAssertEqual(blockedHit.meshName, "BlockedMat")
-    XCTAssertFalse(blockedHit.walkable)
+    XCTAssertEqual(inheritedHit.meshName, "InheritedChildFloor")
+    XCTAssertTrue(inheritedHit.walkable)
 
-    // MeshCollider opt-in parity: untagged desk mesh rejected when an explicit walkable floor mesh exists.
+    // P0-1: Physics walking/grounding on untagged floor next to walkable:true rug must NOT fall through!
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: -14, y: 0.05, z: 0, yawDeg: 0)
+    for _ in 0..<20 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.pose.grounded, "Walker must stay grounded on untagged floor even when another surface sets walkable:true")
+    XCTAssertEqual(wt.pose.position.y, 0.0, accuracy: 0.02)
+    // Meanwhile strict glide picking rejects UntaggedHallFloor.
+    XCTAssertNil(
+      wt.raycastGlideWalkable(
+        origin: SIMD3<Double>(-14, 3, 0),
+        direction: SIMD3<Double>(0, -1, 0),
+        maxDistance: 10
+      )
+    )
+
+    // MeshCollider opt-in parity + P2-2 (__-prefixed helper ignored):
     wt.clearColliders()
     let floorTris: [Float] = [
       -2, 0, -2, 2, 0, -2, 2, 0, 2,
@@ -1335,20 +1384,34 @@ final class WalkthroughControllerTests: XCTestCase {
       -1, 0.8, -1, 1, 0.8, -1, 1, 0.8, 1,
       -1, 0.8, -1, 1, 0.8, 1, -1, 0.8, 1,
     ]
-    wt.addMeshCollider(WalkthroughMeshCollider(name: "WalkableFloorMesh", positions: floorTris, navigable: true))
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "__internal_nav", positions: floorTris, navigable: true))
     wt.addMeshCollider(WalkthroughMeshCollider(name: "UntaggedDeskMesh", positions: deskTris))
+    XCTAssertFalse(wt.hasExplicitWalkable, "__-prefixed collider must not trigger hasExplicitWalkable")
+
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "WalkableFloorMesh", positions: floorTris, navigable: true))
+    XCTAssertTrue(wt.hasExplicitWalkable)
+    // Physics raycast (strictWalkable: false) still supports untagged mesh floor/desk
+    let physMeshHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10, filter: .walkable)
+    )
+    XCTAssertEqual(physMeshHit.meshName, "UntaggedDeskMesh")
+    // Strict glide raycast rejects untagged desk mesh and hits WalkableFloorMesh underneath
     let meshDeskHit = try XCTUnwrap(
-      wt.raycast(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10, filter: .all)
+      wt.raycast(
+        origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0),
+        maxDistance: 10, filter: .all, strictWalkable: true
+      )
     )
     XCTAssertEqual(meshDeskHit.meshName, "UntaggedDeskMesh")
     XCTAssertFalse(meshDeskHit.walkable)
     let meshFloorHit = try XCTUnwrap(
-      wt.raycast(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10, filter: .walkable)
+      wt.raycastGlideWalkable(origin: SIMD3<Double>(0, 3, 0), direction: SIMD3<Double>(0, -1, 0), maxDistance: 10)
     )
     XCTAssertEqual(meshFloorHit.meshName, "WalkableFloorMesh")
     XCTAssertTrue(meshFloorHit.walkable)
 
-    // (b) Untagged scene: untagged floor stays walkable=true and navigable="blocked" stays walkable=false.
+    // (b) Untagged scene: untagged floor stays walkable=true for both physics and glide,
+    // and navigable="blocked" stays walkable=false.
     let untaggedGltf: [String: Any] = [
       "asset": ["version": "2.0"],
       "accessors": [unitBoxAccessor],
@@ -1374,13 +1437,15 @@ final class WalkthroughControllerTests: XCTestCase {
     let untaggedSession = XRLiveRuntimeSession(gltf: untaggedGltf)
     let untaggedWt = WalkthroughController(session: untaggedSession)
     XCTAssertEqual(untaggedWt.addColliders(from: untaggedSession), 2)
+    XCTAssertFalse(untaggedWt.hasExplicitWalkable)
+    XCTAssertTrue(untaggedWt.isNodeGlideWalkable(0, in: untaggedSession))
+    XCTAssertFalse(untaggedWt.isNodeGlideWalkable(1, in: untaggedSession))
 
     let plainHit = try XCTUnwrap(
-      untaggedWt.raycast(
+      untaggedWt.raycastGlideWalkable(
         origin: SIMD3<Double>(-2, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .walkable
+        maxDistance: 10
       )
     )
     XCTAssertEqual(plainHit.meshName, "PlainFloor")
@@ -1391,18 +1456,18 @@ final class WalkthroughControllerTests: XCTestCase {
         origin: SIMD3<Double>(2, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
         maxDistance: 10,
-        filter: .all
+        filter: .all,
+        strictWalkable: true
       )
     )
     XCTAssertEqual(blockedPadHit.meshName, "BlockedPad")
     XCTAssertFalse(blockedPadHit.walkable)
 
     let floorUnderBlocked = try XCTUnwrap(
-      untaggedWt.raycast(
+      untaggedWt.raycastGlideWalkable(
         origin: SIMD3<Double>(2, 3, 0),
         direction: SIMD3<Double>(0, -1, 0),
-        maxDistance: 10,
-        filter: .walkable
+        maxDistance: 10
       )
     )
     XCTAssertEqual(floorUnderBlocked.meshName, "PlainFloor")

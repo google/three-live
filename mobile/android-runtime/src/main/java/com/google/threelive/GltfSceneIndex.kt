@@ -248,33 +248,6 @@ constructor(
         val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
         XRLiveSceneCoreHelper.parseCollider(xr?.get("collider") ?: sc?.get("collider") ?: extras?.get("collider"))
       }
-    nodeNavigableMode =
-      Array(n) { i ->
-        val node = MiniJson.asMap(nodes[i])
-        val extras = MiniJson.asMap(node?.get("extras"))
-        val xr = MiniJson.asMap(extras?.get("xr"))
-        val wt = MiniJson.asMap(xr?.get("walkthrough") ?: extras?.get("walkthrough"))
-        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
-        val mExtras = MiniJson.asMap(meshes.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") })
-        val mxr = MiniJson.asMap(mExtras?.get("xr"))
-        XRLiveSceneCoreHelper.parseNavigable(extras?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(xr?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(xr?.get("navigable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(extras?.get("navigable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(sc?.get("navigable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(sc?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(wt?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(wt?.get("navigable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(mExtras?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(mxr?.get("walkable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(mxr?.get("navigable"))
-          ?: XRLiveSceneCoreHelper.parseNavigable(mExtras?.get("navigable"))
-      }
-    hasExplicitWalkable =
-      (0 until n).any { i ->
-        val nm = nodeNames[i]
-        (nm == null || !nm.startsWith("__")) && nodeNavigableMode[i] == "walkable"
-      }
     nodeInteractKind =
       Array(n) { i ->
         val node = MiniJson.asMap(nodes[i])
@@ -327,6 +300,37 @@ constructor(
       }
     }
     children = kids.map { it.toIntArray() }
+    val ownNavigable =
+      Array(n) { i ->
+        val node = MiniJson.asMap(nodes[i])
+        val extras = MiniJson.asMap(node?.get("extras"))
+        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
+        val mExtras = MiniJson.asMap(meshes.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") })
+        XRLiveSceneCoreHelper.extractNodeNavigable(extras, sc, mExtras)
+      }
+    nodeNavigableMode =
+      Array(n) { i ->
+        var cur = i
+        var depth = 0
+        var resolved: String? = null
+        while (cur in 0 until n && depth < 64) {
+          val nav = ownNavigable[cur]
+          if (nav != null) {
+            resolved = nav
+            break
+          }
+          cur = parents[cur]
+          depth++
+        }
+        resolved
+      }
+    hasExplicitWalkable =
+      (0 until n).any { i ->
+        val nm = nodeNames[i]
+        (nm == null || !nm.startsWith("__")) &&
+          (nodeMesh[i] >= 0 || children[i].isEmpty()) &&
+          nodeNavigableMode[i] == "walkable"
+      }
     meshNames = meshes.map { MiniJson.asString(MiniJson.asMap(it)?.get("name")) }
     meshPrimitiveMaterials = meshes.map { m ->
       val prims = MiniJson.asList(MiniJson.asMap(m)?.get("primitives")) ?: emptyList()
@@ -908,12 +912,20 @@ constructor(
     return true
   }
 
+  /** Returns `true` when node [nodeIndex] is not marked `navigable: false | "blocked"` (physics rule). */
+  fun isNodeWalkable(nodeIndex: Int): Boolean =
+    nodeIndex in nodeNavigableMode.indices && nodeNavigableMode[nodeIndex] != "blocked"
+
+  /** Returns `true` when node [nodeIndex] resolves (own or inherited) to `"walkable"`. */
+  fun isNodeExplicitWalkable(nodeIndex: Int): Boolean =
+    nodeIndex in nodeNavigableMode.indices && nodeNavigableMode[nodeIndex] == "walkable"
+
   /**
-   * Returns `true` when [nodeIndex] is a walkable surface: if [hasExplicitWalkable] is `true`,
-   * only nodes explicitly tagged walkable (`walkable: true` / `navigable: "walkable"`) return
-   * `true`; otherwise all nodes not tagged blocked return `true`.
+   * Returns `true` when [nodeIndex] qualifies as a tap-to-glide / hover walkable surface:
+   * if [hasExplicitWalkable] is `true`, only nodes resolving to `"walkable"` (own or inherited)
+   * return `true`; otherwise all non-blocked nodes return `true`.
    */
-  fun isNodeWalkable(nodeIndex: Int): Boolean {
+  fun isNodeGlideWalkable(nodeIndex: Int): Boolean {
     if (nodeIndex !in nodeNavigableMode.indices) return false
     val nav = nodeNavigableMode[nodeIndex]
     if (nav == "blocked") return false

@@ -1323,70 +1323,119 @@ function resolveCollisionMaxMeshTris(viewer?: any): {limit: number; explicit: bo
 
 type NavHint = boolean | 'walkable' | 'blocked';
 
-function normalizeNavHint(raw: unknown): NavHint | undefined {
+function own(obj: unknown, key: string): unknown {
+  return obj &&
+    typeof obj === 'object' &&
+    !Array.isArray(obj) &&
+    Object.prototype.hasOwnProperty.call(obj, key)
+    ? (obj as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function normalizeNavLeaf(raw: unknown): NavHint | undefined {
   if (typeof raw === 'boolean') return raw;
   if (typeof raw === 'string') {
     const s = raw.trim().toLowerCase();
     if (s === 'walkable' || s === 'blocked') return s;
-    return undefined;
-  }
-  if (raw && typeof raw === 'object') {
-    return normalizeNavHint((raw as any).mode);
   }
   return undefined;
 }
 
-function extractNavHintFromMeta(meta: any): NavHint | undefined {
-  if (!meta || typeof meta !== 'object') return undefined;
-  const xr = meta.xr;
-  const wt = xr?.walkthrough ?? meta.walkthrough;
+function normalizeNavHint(raw: unknown): NavHint | undefined {
+  const direct = normalizeNavLeaf(raw);
+  return direct !== undefined ? direct : normalizeNavLeaf(own(raw, 'mode'));
+}
+
+function extractNavHintFromMeta(meta: unknown): NavHint | undefined {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+  const xr = own(meta, 'xr');
+  const xrWt = own(xr, 'walkthrough');
+  const topWt = own(meta, 'walkthrough');
   return (
-    normalizeNavHint(meta.walkable) ??
-    normalizeNavHint(xr?.walkable) ??
-    normalizeNavHint(xr?.navigable) ??
-    normalizeNavHint(meta.navigable) ??
-    normalizeNavHint(wt?.walkable) ??
-    normalizeNavHint(wt?.navigable)
+    normalizeNavHint(own(meta, 'walkable')) ??
+    normalizeNavHint(own(xr, 'walkable')) ??
+    normalizeNavHint(own(xr, 'navigable')) ??
+    normalizeNavHint(own(meta, 'navigable')) ??
+    normalizeNavHint(own(xrWt, 'walkable')) ??
+    normalizeNavHint(own(xrWt, 'navigable')) ??
+    normalizeNavHint(own(topWt, 'walkable')) ??
+    normalizeNavHint(own(topWt, 'navigable'))
   );
 }
 
-function resolveNodeNavHint(node: any, gltf?: any): NavHint | undefined {
-  if (!node || typeof node !== 'object') return undefined;
-  const sc = node.extensions?.ANDROID_xr_scenecore;
-  const mExtras =
-    typeof node.mesh === 'number' ? gltf?.meshes?.[node.mesh]?.extras : undefined;
-  return (
-    extractNavHintFromMeta(node.extras) ??
-    normalizeNavHint(sc?.navigable) ??
-    normalizeNavHint(sc?.walkable) ??
-    extractNavHintFromMeta(mExtras)
-  );
+function resolveNodeOwnNavHint(node: unknown, gltf?: any): NavHint | undefined {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return undefined;
+  const fromExtras = extractNavHintFromMeta(own(node, 'extras'));
+  if (fromExtras !== undefined) return fromExtras;
+  const sc = own(own(node, 'extensions'), 'ANDROID_xr_scenecore');
+  const fromSc =
+    normalizeNavHint(own(sc, 'navigable')) ??
+    normalizeNavHint(own(sc, 'walkable'));
+  if (fromSc !== undefined) return fromSc;
+  const meshIdx = own(node, 'mesh');
+  if (typeof meshIdx === 'number' && Array.isArray(gltf?.meshes)) {
+    return extractNavHintFromMeta(own(gltf.meshes[meshIdx], 'extras'));
+  }
+  return undefined;
+}
+
+function resolveNodeNavHintWithAncestors(
+  nodeIndex: number,
+  gltf?: any,
+): NavHint | undefined {
+  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
+  if (!nodes || nodeIndex < 0 || nodeIndex >= nodes.length) return undefined;
+  const parentMap = getInteractivityIndex(gltf).parentMap;
+  let cur = nodeIndex;
+  let guard = 0;
+  while (cur >= 0 && cur < nodes.length && guard++ < 64) {
+    const hint = resolveNodeOwnNavHint(nodes[cur], gltf);
+    if (hint !== undefined) return hint;
+    cur = cur < parentMap.length ? parentMap[cur] : -1;
+  }
+  return undefined;
 }
 
 /**
- * Resolves the canonical walkable/navigable hint for a mesh/node from
- * `mesh.extras`, `mesh.userData`, `gltf.nodes[nodeIndex].extras`,
- * `extensions.ANDROID_xr_scenecore.navigable`, or `gltf.meshes[].extras`.
+ * Resolves the canonical walkable/navigable hint for a mesh/node with exact
+ * precedence (`node.extras.*` > `ANDROID_xr_scenecore` > `mesh.extras.*`) and
+ * cycle-safe ancestor inheritance (child wins over parent, up to 64 hops).
  */
 export function resolveMeshNavHint(
   mesh: any,
   gltf?: any,
   nodeIndex?: number,
 ): NavHint | undefined {
-  const fromMesh =
-    extractNavHintFromMeta(mesh?.extras) ??
-    extractNavHintFromMeta(mesh?.userData);
-  if (fromMesh !== undefined) return fromMesh;
+  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
   const nIdx =
     typeof nodeIndex === 'number' && nodeIndex >= 0
       ? nodeIndex
       : typeof mesh?.nodeIndex === 'number'
         ? mesh.nodeIndex
         : -1;
-  if (nIdx >= 0 && Array.isArray(gltf?.nodes) && nIdx < gltf.nodes.length) {
-    return resolveNodeNavHint(gltf.nodes[nIdx], gltf);
+  if (nodes && nIdx >= 0 && nIdx < nodes.length) {
+    // Evaluate leaf node glTF extras & ANDROID_xr_scenecore BEFORE mesh.extras/userData
+    // so mesh-level userData cannot shadow a node-level ANDROID_xr_scenecore override.
+    const ownHint = resolveNodeOwnNavHint(nodes[nIdx], gltf);
+    if (ownHint !== undefined) return ownHint;
+    const fromMesh =
+      extractNavHintFromMeta(mesh?.extras) ??
+      extractNavHintFromMeta(mesh?.userData);
+    if (fromMesh !== undefined) return fromMesh;
+    const parentMap = getInteractivityIndex(gltf).parentMap;
+    let cur = nIdx < parentMap.length ? parentMap[nIdx] : -1;
+    let guard = 0;
+    while (cur >= 0 && cur < nodes.length && guard++ < 64) {
+      const ancHint = resolveNodeOwnNavHint(nodes[cur], gltf);
+      if (ancHint !== undefined) return ancHint;
+      cur = cur < parentMap.length ? parentMap[cur] : -1;
+    }
+    return undefined;
   }
-  return undefined;
+  return (
+    extractNavHintFromMeta(mesh?.extras) ??
+    extractNavHintFromMeta(mesh?.userData)
+  );
 }
 
 const explicitWalkableCache = new WeakMap<
@@ -1397,8 +1446,8 @@ const explicitWalkableCache = new WeakMap<
 /**
  * Returns `true` when any mesh or glTF node in the loaded scene explicitly opts
  * in with `walkable: true`, `navigable: 'walkable'`, or
- * `ANDROID_xr_scenecore.navigable.mode === 'walkable'`. Weakly cached for O(1)
- * per-frame hover checks.
+ * `ANDROID_xr_scenecore.navigable.mode === 'walkable'` (including ancestor
+ * inheritance). Weakly cached on `viewer` for O(1) per-frame hover checks.
  */
 export function sceneHasExplicitWalkable(viewer: any): boolean {
   if (!viewer || typeof viewer !== 'object') return false;
@@ -1407,8 +1456,7 @@ export function sceneHasExplicitWalkable(viewer: any): boolean {
   const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : null;
   const meshCount = meshes ? meshes.length : 0;
   const nodeCount = nodes ? nodes.length : 0;
-  const keyObj: object = gltf && typeof gltf === 'object' ? gltf : viewer;
-  const cached = explicitWalkableCache.get(keyObj);
+  const cached = explicitWalkableCache.get(viewer);
   if (
     cached &&
     cached.gltf === gltf &&
@@ -1434,14 +1482,18 @@ export function sceneHasExplicitWalkable(viewer: any): boolean {
     for (let i = 0; i < nodeCount; i++) {
       const nd = nodes[i];
       if (!nd || String(nd.name ?? '').startsWith('__')) continue;
-      const hint = resolveNodeNavHint(nd, gltf);
+      const hasMesh = typeof own(nd, 'mesh') === 'number';
+      const ch = own(nd, 'children');
+      const isLeaf = !Array.isArray(ch) || ch.length === 0;
+      if (!hasMesh && !isLeaf) continue;
+      const hint = resolveNodeNavHintWithAncestors(i, gltf);
       if (hint === true || hint === 'walkable') {
         found = true;
         break;
       }
     }
   }
-  explicitWalkableCache.set(keyObj, {
+  explicitWalkableCache.set(viewer, {
     gltf,
     meshes,
     meshCount,
@@ -1465,13 +1517,24 @@ export function isWalkableSurfaceForGlide(
   if (!hit || !Array.isArray(hit.normal)) return false;
   const ny = hit.normal[1];
   if (typeof ny !== 'number' || !Number.isFinite(ny)) return false;
-  const nIdx =
-    typeof hit.nodeIndex === 'number'
-      ? hit.nodeIndex
-      : (meshObj?.nodeIndex ?? -1);
-  const navHint =
-    resolveMeshNavHint(meshObj, viewer?.gltf, nIdx) ??
-    extractNavHintFromMeta(hit.extras);
+  const isExtraModel = typeof hit.modelIndex === 'number' && hit.modelIndex > 0;
+  let navHint: NavHint | undefined;
+  if (isExtraModel) {
+    const sameModelMesh =
+      meshObj?.userData?.__tlModelIndex === hit.modelIndex ? meshObj : undefined;
+    navHint =
+      extractNavHintFromMeta(hit.extras) ??
+      extractNavHintFromMeta(sameModelMesh?.extras) ??
+      extractNavHintFromMeta(sameModelMesh?.userData);
+  } else {
+    const nIdx =
+      typeof hit.nodeIndex === 'number'
+        ? hit.nodeIndex
+        : (meshObj?.nodeIndex ?? -1);
+    navHint =
+      resolveMeshNavHint(meshObj, viewer?.gltf, nIdx) ??
+      extractNavHintFromMeta(hit.extras);
+  }
   if (navHint === false || navHint === 'blocked') return false;
   if (sceneHasExplicitWalkable(viewer)) {
     return (navHint === true || navHint === 'walkable') && ny > 0.25;
@@ -2697,6 +2760,9 @@ export class WalkthroughController {
   /** Called when a scene finishes loading on `viewer`. */
   public onModelLoaded(viewer: any): void {
     if (this.disposed) return;
+    if (viewer && typeof viewer === 'object') {
+      explicitWalkableCache.delete(viewer);
+    }
     this.distanceCalibrated = false;
     this.standingMesh = null;
     this.standingLocalFoot = null;
@@ -3852,8 +3918,9 @@ export class WalkthroughController {
   private readonly onBookmarksWheel = (e: WheelEvent): void => {
     const el = this.bookmarksEl;
     if (!el || !(el.scrollWidth > el.clientWidth)) return;
-    const dx = e.deltaX || 0;
-    const dy = e.deltaY || 0;
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 300 : 1;
+    const dx = (e.deltaX || 0) * unit;
+    const dy = (e.deltaY || 0) * unit;
     if (Math.abs(dy) > Math.abs(dx)) {
       el.scrollLeft += dy;
       e.preventDefault?.();
@@ -3879,7 +3946,7 @@ export class WalkthroughController {
       this.bookmarksEl = this.mountOverlay(
         mount,
         'bookmarks',
-        'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;scroll-behavior:smooth;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
+        'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;box-sizing:border-box;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
       );
       this.bookmarksEl.addEventListener?.(
         'wheel',
@@ -3890,6 +3957,7 @@ export class WalkthroughController {
     while (this.bookmarksEl.firstChild) {
       this.bookmarksEl.removeChild(this.bookmarksEl.firstChild);
     }
+    let activeBtn: HTMLButtonElement | null = null;
     for (let i = 0; i < this.bookmarks.length; i++) {
       const bm = this.bookmarks[i];
       const btn = document.createElement('button');
@@ -3903,12 +3971,18 @@ export class WalkthroughController {
         this.goToBookmark(i);
       });
       this.bookmarksEl.appendChild(btn);
-      if (active) {
-        btn.scrollIntoView?.({
-          block: 'nearest',
-          inline: 'nearest',
-          behavior: 'smooth',
-        });
+      if (active) activeBtn = btn;
+    }
+    if (activeBtn) {
+      const left = Math.max(
+        0,
+        (activeBtn.offsetLeft || 0) -
+          ((this.bookmarksEl.clientWidth || 0) - (activeBtn.offsetWidth || 0)) * 0.5,
+      );
+      if (typeof this.bookmarksEl.scrollTo === 'function') {
+        this.bookmarksEl.scrollTo({left, behavior: 'smooth'});
+      } else {
+        this.bookmarksEl.scrollLeft = left;
       }
     }
     this.syncBookmarksBottomInset(mount);
