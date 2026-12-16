@@ -119,7 +119,10 @@ final class GlslToTslParityTests: XCTestCase {
       materialLabel: "WaveMat"
     ).get()
     XCTAssertTrue(validatedWave.usesVertexPosition)
-    XCTAssertTrue(validatedWave.usesTime)
+    // Nothing in the script animates `uTime`, so it stays a static uniform
+    // (conventional time names map to the TSL time builtin only when an
+    // animate loop exists).
+    XCTAssertFalse(validatedWave.usesTime)
 
     let buf = validatedWave.makeDefaultBuffer()
     let displaced = try XCTUnwrap(
@@ -129,6 +132,28 @@ final class GlslToTslParityTests: XCTestCase {
       )
     )
     XCTAssertEqual(displaced.y, 1.25, accuracy: 1e-3)
+
+    // The CPU reference refuses graphs it cannot evaluate exactly (world-space builtins).
+    let worldNodes: [[String: Any]] = [
+      ["op": "builtin", "type": "vec3", "name": "positionWorld"],
+      ["op": "const", "type": "vec3", "value": [0.0, 1.0, 0.0]],
+      ["op": "add", "type": "vec3", "args": [0, 1]],
+    ]
+    let worldRaw: [String: Any] = [
+      "version": 1,
+      "nodes": worldNodes,
+      "outputs": ["position": 2],
+    ]
+    let worldGraph = try XRTslMaterialValidator.validateDetailed(
+      worldRaw,
+      materialLabel: "WorldDisp"
+    ).get()
+    XCTAssertNil(
+      worldGraph.evaluateVertexPosition(
+        buf68: worldGraph.makeDefaultBuffer(),
+        positionLocal: SIMD3<Float>(1, 0, 0)
+      )
+    )
 
     let badMat = try XCTUnwrap(mats.first { ($0["name"] as? String) == "BadShader" })
     XCTAssertNil((badMat["extras"] as? [String: Any])?["tsl"])

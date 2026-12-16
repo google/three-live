@@ -98,6 +98,33 @@ class GlslToTslParityTest {
       )
     assertNotNull(pos)
     assertEquals(1.25f, pos!![1], 1e-3f)
+
+    // The CPU reference refuses graphs it cannot evaluate exactly (world-space builtins).
+    val worldJson =
+      """
+      {
+        "version": 1,
+        "nodes": [
+          { "op": "builtin", "type": "vec3", "name": "positionWorld" },
+          { "op": "const", "type": "vec3", "value": [0.0, 1.0, 0.0] },
+          { "op": "add", "type": "vec3", "args": [0, 1] }
+        ],
+        "outputs": { "position": 2 }
+      }
+      """
+        .trimIndent()
+    val (worldGraph, worldFailure) =
+      TslMaterialCompiler.validateDetailed(MiniJson.parse(worldJson), "WorldDisp")
+    assertNull("Expected valid TSL graph, got $worldFailure", worldFailure)
+    assertNull(
+      TslMaterialCompiler.evaluateVertexPosition(
+        worldGraph!!,
+        worldGraph.createDefaultBuffer(),
+        posX = 1f,
+        posY = 0f,
+        posZ = 0f,
+      )
+    )
   }
 
   @Test
@@ -141,5 +168,77 @@ class GlslToTslParityTest {
     assertNotNull(grazing.baseColor)
     assertTrue("facing R ~= 0.1, got ${facing.baseColor!![0]}", abs(facing.baseColor!![0] - 0.1f) < 0.02f)
     assertTrue("grazing R ~= 0.9, got ${grazing.baseColor!![0]}", abs(grazing.baseColor!![0] - 0.9f) < 0.02f)
+  }
+  @Test
+  fun fragmentPositionLocalAndNormalLocalAreObjectSpaceVaryings() {
+    // SHADE-R-4: fragment positionLocal / normalLocal must be interpolated
+    // object-space values, not getWorldPosition() / shading_normal.
+    val rawJson =
+      """
+      {
+        "version": 1,
+        "nodes": [
+          { "op": "builtin", "type": "vec3", "name": "positionLocal" },
+          { "op": "builtin", "type": "vec3", "name": "normalLocal" },
+          { "op": "add", "type": "vec3", "args": [0, 1] }
+        ],
+        "outputs": { "color": 2 }
+      }
+      """
+        .trimIndent()
+    val graph = TslMaterialCompiler.validate(MiniJson.parse(rawJson), "LocalMat")
+    assertNotNull(graph)
+    val matSrc = graph!!.compileToFilamentMat()
+    assertTrue(matSrc.contains("variables : [ tslPosLocal, tslNrmLocal ],"))
+    assertTrue(matSrc.contains("void materialVertex"))
+    assertTrue(matSrc.contains("material.tslPosLocal = vec4(getPosition().xyz, 0.0);"))
+    assertTrue(matSrc.contains("material.tslNrmLocal = vec4(_tslNL, 0.0);"))
+    assertTrue(matSrc.contains("vec3 _tslPL = variable_tslPosLocal.xyz;"))
+    assertTrue(
+      matSrc.contains(
+        "vec3 _tslNL = length(variable_tslNrmLocal.xyz) > 1e-5 ? normalize(variable_tslNrmLocal.xyz) : vec3(0.0, 1.0, 0.0);"
+      )
+    )
+    assertTrue(!matSrc.contains("vec3 _tslPL = _tslPW;"))
+
+    // With vertex displacement, fragment positionLocal receives the displaced position.
+    val dispJson =
+      """
+      {
+        "version": 1,
+        "nodes": [
+          { "op": "builtin", "type": "vec3", "name": "positionLocal" },
+          { "op": "const", "type": "vec3", "value": [0.0, 0.5, 0.0] },
+          { "op": "add", "type": "vec3", "args": [0, 1] }
+        ],
+        "outputs": { "position": 2, "color": 0 }
+      }
+      """
+        .trimIndent()
+    val dispGraph = TslMaterialCompiler.validate(MiniJson.parse(dispJson), "DispLocalMat")
+    assertNotNull(dispGraph)
+    val dispSrc = dispGraph!!.compileToFilamentMat()
+    assertTrue(dispSrc.contains("variables : [ tslPosLocal ],"))
+    assertTrue(dispSrc.contains("material.tslPosLocal = vec4(_t2, 0.0);"))
+
+    // A fragment graph that never reads them declares no variables.
+    val uvJson =
+      """
+      {
+        "version": 1,
+        "nodes": [
+          { "op": "builtin", "type": "vec2", "name": "uv" },
+          { "op": "const", "type": "float", "value": [0.5] },
+          { "op": "construct", "type": "vec3", "args": [0, 1] }
+        ],
+        "outputs": { "color": 2 }
+      }
+      """
+        .trimIndent()
+    val uvGraph = TslMaterialCompiler.validate(MiniJson.parse(uvJson), "UvMat")
+    assertNotNull(uvGraph)
+    val uvSrc = uvGraph!!.compileToFilamentMat()
+    assertTrue(!uvSrc.contains("variables :"))
+    assertTrue(!uvSrc.contains("void materialVertex"))
   }
 }

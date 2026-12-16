@@ -37,7 +37,7 @@ import java.nio.ByteBuffer
  * evaluation.
  */
 internal object TslFilamatBridge {
-  private const val CACHE_VERSION = "v1"
+  private const val CACHE_VERSION = "v2"
 
   @Volatile private var checkedClasspath = false
   @Volatile private var filamatAvailable = false

@@ -52,6 +52,7 @@ import {
   type TslUniformDef,
   type ValidatedTslGraph,
 } from './ir';
+import {tslSimplexNoise2D, tslSimplexNoise3D} from './cpu';
 
 export const MAX_GLSL_SOURCE_CHARS = 16_384;
 export const MAX_GLSL_AST_NODES = 512;
@@ -72,6 +73,32 @@ export interface GlslToTslInput {
   readonly materialLabel?: string;
   readonly maxSourceChars?: number;
   readonly maxUnroll?: number;
+  /**
+   * `material.defines` (Three.js prepends `#define NAME VALUE` for each entry
+   * whose value is not `false`). `GL_ES` and `__VERSION__` are always
+   * predefined: 300 for ShaderMaterial (Three.js prepends `#version 300 es`),
+   * and for RawShaderMaterial the stage's own `#version` / `glslVersion`
+   * (100 when neither is given, i.e. GLSL ES 1.00).
+   */
+  readonly defines?: Readonly<Record<string, unknown>>;
+  /**
+   * Uniform names known to be driven per frame with elapsed seconds (mapped to
+   * the `time` builtin). When omitted, the conventional names `uTime`,
+   * `u_time`, `iTime` and `u_t` are assumed to be elapsed seconds (a TL115
+   * note is emitted). Pass an empty list when nothing animates the material,
+   * so every uniform keeps its static value.
+   */
+  readonly timeUniformNames?: readonly string[];
+  /**
+   * Uniform names measured (by sampling the scene's animate loop) to hold
+   * elapsed seconds every frame. Mapped to the `time` builtin in addition to
+   * `timeUniformNames` / the conventional names, without the assumption note.
+   */
+  readonly measuredTimeUniformNames?: readonly string[];
+  /** RawShaderMaterial: no Three.js prefix, so `#version` decides `__VERSION__`. */
+  readonly rawShader?: boolean;
+  /** `material.glslVersion` (THREE.GLSL1 = '100', THREE.GLSL3 = '300 es'). */
+  readonly glslVersion?: string | null;
 }
 
 export interface GlslToTslSuccess {
@@ -82,7 +109,14 @@ export interface GlslToTslSuccess {
   readonly hasEmissive: boolean;
   readonly hasPosition: boolean;
   readonly usesTime: boolean;
+  /** Float uniform names that were mapped to the `time` builtin. */
+  readonly timeUniforms: readonly string[];
   readonly unlit: boolean;
+  /**
+   * Lossy-but-accepted lowering notes (surface as TL115): time-uniform
+   * assumptions, per-fragment evaluation of non-affine varyings, and so on.
+   */
+  readonly notes: readonly string[];
 }
 
 export interface GlslToTslFailure {
@@ -152,14 +186,9 @@ const UNSUPPORTED_CALLS = new Set([
   'EndPrimitive',
 ]);
 
-const TIME_UNIFORM_NAMES = new Set([
-  'uTime',
-  'u_time',
-  'time',
-  'iTime',
-  'u_t',
-  't',
-]);
+// Conventional elapsed-seconds uniform names. Generic names such as `t` or
+// `time` are deliberately excluded: they are just as often static parameters.
+const TIME_UNIFORM_NAMES = new Set(['uTime', 'u_time', 'iTime', 'u_t']);
 
 const BUILTIN_MATRIX_NAMES = new Set([
   'modelMatrix',
@@ -213,6 +242,7 @@ function preprocessGlsl(
   raw: string,
   stage: 'vertex' | 'fragment',
   maxSourceChars = MAX_GLSL_SOURCE_CHARS,
+  initialDefines?: ReadonlyMap<string, string>,
 ): PreprocessResult {
   const maxChars = Math.max(1, Math.min(MAX_GLSL_SOURCE_CHARS, maxSourceChars));
   if (raw.length > maxChars) {
@@ -227,7 +257,7 @@ function preprocessGlsl(
   let totalExpandedChars = 0;
   const noComments = stripCommentsPreserveLines(raw);
   const lines = noComments.split('\n');
-  const defines = new Map<string, string>();
+  const defines = new Map<string, string>(initialDefines ?? []);
   const outLines: string[] = [];
   // Conditional compilation stack: each entry tracks `{parentActive, branchTaken, active}`
   const condStack: Array<{
@@ -266,7 +296,8 @@ function preprocessGlsl(
       }
       if (dir === 'if') {
         const parent = isActive();
-        const take = evalSimpleIfCond(rest, defines);
+        // Groups nested in a skipped group are not evaluated (C semantics).
+        const take = parent && evalPreprocessorCond(rest, defines, stage, lineNo, '#if');
         condStack.push({
           parentActive: parent,
           branchTaken: take,
@@ -279,7 +310,9 @@ function preprocessGlsl(
         if (condStack.length > 0) {
           const top = condStack[condStack.length - 1];
           const take =
-            !top.branchTaken && evalSimpleIfCond(rest, defines);
+            top.parentActive &&
+            !top.branchTaken &&
+            evalPreprocessorCond(rest, defines, stage, lineNo, '#elif');
           top.active = top.parentActive && take;
           if (take) top.branchTaken = true;
         }
@@ -304,9 +337,17 @@ function preprocessGlsl(
         outLines.push('');
         continue;
       }
-      if (dir === 'version' || dir === 'extension' || dir === 'pragma') {
+      if (dir === 'version' || dir === 'extension' || dir === 'pragma' || dir === 'line') {
         outLines.push('');
         continue;
+      }
+      if (dir === 'error') {
+        throw new GlslCompileError(
+          stage,
+          lineNo,
+          '#error',
+          `GLSL #error directive at line ${lineNo}${rest ? `: ${rest}` : ''} (the shader fails to compile in Three.js).`,
+        );
       }
       if (dir === 'undef') {
         const name = rest.split(/\s+/)[0] || '';
@@ -327,7 +368,8 @@ function preprocessGlsl(
               `Function-like #define macro '${dm[1]}' at line ${lineNo} is unsupported.`,
             );
           }
-          const val = (dm[4] ?? '1').trim();
+          // `#define NAME` defines NAME with an empty replacement list.
+          const val = (dm[4] ?? '').trim();
           defines.set(dm[1], val);
         }
         outLines.push('');
@@ -359,7 +401,8 @@ function preprocessGlsl(
           const rep = defines.get(tok);
           if (rep !== undefined && rep !== tok) {
             changed = true;
-            const outTok = GLSL_TYPE_KEYWORDS.has(rep) ? rep : `(${rep})`;
+            const outTok =
+              rep === '' ? '' : GLSL_TYPE_KEYWORDS.has(rep) ? rep : `(${rep})`;
             nextLen += outTok.length;
             if (nextLen > maxExpandedChars) {
               throw new GlslCompileError(
@@ -399,19 +442,163 @@ function preprocessGlsl(
   return {code: outLines.join('\n'), defines};
 }
 
-function evalSimpleIfCond(expr: string, defines: Map<string, string>): boolean {
-  const s = expr.trim();
-  if (s === '0' || s === 'false') return false;
-  if (s === '1' || s === 'true') return true;
-  const dm = /^defined\s*\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)?$/.exec(s);
-  if (dm) return defines.has(dm[1]);
-  const ndm = /^!\s*defined\s*\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)?$/.exec(s);
-  if (ndm) return !defines.has(ndm[1]);
-  const val = defines.get(s);
-  if (val !== undefined) return val !== '0' && val !== 'false';
-  const num = Number(s);
-  if (Number.isFinite(num)) return num !== 0;
-  return false;
+/**
+ * Evaluates a GLSL ES `#if` / `#elif` integer constant expression
+ * (`defined`, macros, `! ~ * / % + - << >> < > <= >= == != & ^ | && ||`,
+ * parentheses). Anything else (undefined identifiers, float literals, unknown
+ * tokens) is a TL117 error rather than a silent `false`.
+ */
+function evalPreprocessorCond(
+  expr: string,
+  defines: ReadonlyMap<string, string>,
+  stage: 'vertex' | 'fragment',
+  line: number,
+  dir: '#if' | '#elif',
+): boolean {
+  const fail = (why: string): never => {
+    throw new GlslCompileError(
+      stage,
+      line,
+      dir,
+      `Unsupported ${dir} expression '${expr.trim()}' at line ${line}: ${why}.`,
+    );
+  };
+  type PTok = {k: 'num'; v: number} | {k: 'id'; v: string} | {k: 'op'; v: string};
+  const lex = (src: string): PTok[] => {
+    const out: PTok[] = [];
+    const re =
+      /\s*(?:(0[xX][0-9a-fA-F]+|\d+)([uU]?)(?![\w.])|([A-Za-z_]\w*)|(<<|>>|<=|>=|==|!=|&&|\|\||[()!~*/%+\-<>&^|])|(\S))/y;
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while (re.lastIndex < src.length && (m = re.exec(src)) !== null) {
+      if (m[0].trim() === '') break;
+      if (m[1] !== undefined) {
+        const t = m[1];
+        const v = /^0[xX]/.test(t)
+          ? parseInt(t.slice(2), 16)
+          : t.length > 1 && t[0] === '0'
+            ? parseInt(t, 8)
+            : parseInt(t, 10);
+        if (!Number.isFinite(v)) fail(`invalid integer literal '${t}'`);
+        out.push({k: 'num', v: v | 0});
+      } else if (m[3] !== undefined) {
+        out.push({k: 'id', v: m[3]});
+      } else if (m[4] !== undefined) {
+        out.push({k: 'op', v: m[4]});
+      } else {
+        fail(`unexpected token '${m[5]}'`);
+      }
+    }
+    return out;
+  };
+  let budget = 512;
+  const expand = (toks: PTok[], depth: number, active: ReadonlySet<string>): PTok[] => {
+    if (depth > 8) fail('macro expansion too deep');
+    const out: PTok[] = [];
+    for (let i = 0; i < toks.length; i++) {
+      if (--budget < 0) fail('expression too large');
+      const t = toks[i];
+      if (t.k === 'id' && t.v === 'defined') {
+        let j = i + 1;
+        const paren = toks[j]?.k === 'op' && toks[j].v === '(';
+        if (paren) j++;
+        const nameTok = toks[j];
+        if (!nameTok || nameTok.k !== 'id') fail("'defined' requires an identifier");
+        if (paren) {
+          j++;
+          if (!(toks[j]?.k === 'op' && toks[j].v === ')')) fail("missing ')' after defined(");
+        }
+        out.push({k: 'num', v: defines.has((nameTok as {v: string}).v) ? 1 : 0});
+        i = j;
+        continue;
+      }
+      if (t.k === 'id') {
+        const rep = defines.get(t.v);
+        if (rep === undefined || active.has(t.v)) {
+          fail(`identifier '${t.v}' is not a defined macro`);
+        }
+        const next = new Set(active);
+        next.add(t.v);
+        const sub = expand(lex(rep as string), depth + 1, next);
+        if (sub.length === 0) fail(`macro '${t.v}' expands to nothing`);
+        out.push({k: 'op', v: '('}, ...sub, {k: 'op', v: ')'});
+        continue;
+      }
+      out.push(t);
+    }
+    return out;
+  };
+  const toks = expand(lex(expr), 0, new Set());
+  if (toks.length === 0) fail('empty expression');
+  let pos = 0;
+  const BIN_PREC: Readonly<Record<string, number>> = {
+    '||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6,
+    '<': 7, '>': 7, '<=': 7, '>=': 7, '<<': 8, '>>': 8,
+    '+': 9, '-': 9, '*': 10, '/': 10, '%': 10,
+  };
+  const parseUnaryP = (): number => {
+    const t = toks[pos];
+    if (!t) return fail('unexpected end of expression');
+    if (t.k === 'num') {
+      pos++;
+      return t.v;
+    }
+    if (t.k === 'op' && t.v === '(') {
+      pos++;
+      const v = parseBin(0);
+      if (!(toks[pos]?.k === 'op' && toks[pos].v === ')')) fail("missing ')'");
+      pos++;
+      return v;
+    }
+    if (t.k === 'op' && (t.v === '!' || t.v === '~' || t.v === '-' || t.v === '+')) {
+      pos++;
+      const a = parseUnaryP();
+      return t.v === '!' ? (a === 0 ? 1 : 0) : t.v === '~' ? ~a : t.v === '-' ? -a | 0 : a;
+    }
+    return fail(`unexpected token '${t.v}'`);
+  };
+  const parseBin = (minPrec: number): number => {
+    let lhs = parseUnaryP();
+    while (pos < toks.length) {
+      const t = toks[pos];
+      if (t.k !== 'op') fail(`unexpected token '${t.v}'`);
+      const prec = BIN_PREC[t.v];
+      if (prec === undefined || prec <= minPrec) break;
+      pos++;
+      const rhs = parseBin(prec);
+      switch (t.v) {
+        case '||': lhs = lhs !== 0 || rhs !== 0 ? 1 : 0; break;
+        case '&&': lhs = lhs !== 0 && rhs !== 0 ? 1 : 0; break;
+        case '|': lhs = lhs | rhs; break;
+        case '^': lhs = lhs ^ rhs; break;
+        case '&': lhs = lhs & rhs; break;
+        case '==': lhs = lhs === rhs ? 1 : 0; break;
+        case '!=': lhs = lhs !== rhs ? 1 : 0; break;
+        case '<': lhs = lhs < rhs ? 1 : 0; break;
+        case '>': lhs = lhs > rhs ? 1 : 0; break;
+        case '<=': lhs = lhs <= rhs ? 1 : 0; break;
+        case '>=': lhs = lhs >= rhs ? 1 : 0; break;
+        case '<<': lhs = lhs << rhs; break;
+        case '>>': lhs = lhs >> rhs; break;
+        case '+': lhs = (lhs + rhs) | 0; break;
+        case '-': lhs = (lhs - rhs) | 0; break;
+        case '*': lhs = Math.imul(lhs, rhs); break;
+        case '/':
+          if (rhs === 0) fail('division by zero');
+          lhs = Math.trunc(lhs / rhs) | 0;
+          break;
+        case '%':
+          if (rhs === 0) fail('division by zero');
+          lhs = lhs % rhs | 0;
+          break;
+        default: break;
+      }
+    }
+    return lhs;
+  };
+  const result = parseBin(0);
+  if (pos !== toks.length) fail(`unexpected trailing token '${toks[pos].v}'`);
+  return result !== 0;
 }
 
 // ---- Lexer ----
@@ -600,7 +787,7 @@ type Expr =
   | {readonly kind: 'update'; readonly op: '++' | '--'; readonly prefix: boolean; readonly arg: Expr; readonly line: number};
 
 type Stmt =
-  | {readonly kind: 'var'; readonly type: GlslTypeName; readonly isConst: boolean; readonly decls: ReadonlyArray<{name: string; init?: Expr}>; readonly line: number}
+  | {readonly kind: 'var'; readonly type: GlslTypeName; readonly isInt: boolean; readonly isConst: boolean; readonly decls: ReadonlyArray<{name: string; init?: Expr}>; readonly line: number}
   | {readonly kind: 'expr'; readonly expr: Expr; readonly line: number}
   | {readonly kind: 'block'; readonly stmts: readonly Stmt[]; readonly line: number}
   | {readonly kind: 'if'; readonly cond: Expr; readonly thenStmt: Stmt; readonly elseStmt?: Stmt; readonly line: number}
@@ -609,12 +796,14 @@ type Stmt =
 
 interface FuncParam {
   readonly type: GlslTypeName;
+  readonly isInt: boolean;
   readonly name: string;
   readonly qualifier: string;
 }
 
 interface FuncDecl {
   readonly returnType: GlslTypeName;
+  readonly returnsInt: boolean;
   readonly name: string;
   readonly params: readonly FuncParam[];
   readonly body: readonly Stmt[];
@@ -624,6 +813,7 @@ interface FuncDecl {
 interface GlobalDecl {
   readonly qualifier: string;
   readonly type: GlslTypeName;
+  readonly isInt: boolean;
   readonly name: string;
   readonly init?: Expr;
   readonly line: number;
@@ -633,6 +823,11 @@ interface ParsedShader {
   readonly globals: GlobalDecl[];
   readonly functions: Map<string, FuncDecl[]>;
   readonly mainFn: FuncDecl | null;
+}
+
+/** `int`, `uint` and `ivecN` carry integer (truncating) semantics. */
+function isIntTypeName(raw: string): boolean {
+  return raw === 'int' || raw === 'uint' || raw === 'ivec2' || raw === 'ivec3' || raw === 'ivec4';
 }
 
 function normalizeGlslType(raw: string): GlslTypeName {
@@ -789,7 +984,9 @@ class GlslParser {
           `Unsupported GLSL declaration starting with '${typeTok.text}' at line ${typeTok.line}.`,
         );
       }
-      const glslType = normalizeGlslType(this.next().text);
+      const rawTypeText = this.next().text;
+      const glslType = normalizeGlslType(rawTypeText);
+      const typeIsInt = isIntTypeName(rawTypeText);
       const nameTok = this.next();
       if (nameTok.kind !== 'ident') {
         throw new GlslCompileError(
@@ -850,6 +1047,7 @@ class GlslParser {
             }
             params.push({
               type: normalizeGlslType(pt.text),
+              isInt: isIntTypeName(pt.text),
               name: pName,
               qualifier: pQual,
             });
@@ -862,6 +1060,7 @@ class GlslParser {
         const block = this.parseBlock();
         const fn: FuncDecl = {
           returnType: glslType,
+          returnsInt: typeIsInt,
           name: nameTok.text,
           params,
           body: block.stmts,
@@ -895,6 +1094,7 @@ class GlslParser {
         globals.push({
           qualifier,
           type: glslType,
+          isInt: typeIsInt,
           name: curName,
           init,
           line: curLine,
@@ -1051,6 +1251,7 @@ class GlslParser {
     }
     const typeTok = this.next();
     const glslType = normalizeGlslType(typeTok.text);
+    const isInt = isIntTypeName(typeTok.text);
     const decls: Array<{name: string; init?: Expr}> = [];
     while (true) {
       const nt = this.next();
@@ -1078,7 +1279,7 @@ class GlslParser {
       if (!this.match(',')) break;
     }
     this.expect(';');
-    return {kind: 'var', type: glslType, isConst, decls, line};
+    return {kind: 'var', type: glslType, isInt, isConst, decls, line};
   }
 
   private parseExpr(): Expr {
@@ -1312,6 +1513,8 @@ class GlslParser {
 interface SsaVal {
   readonly id: number;
   readonly type: TslType;
+  /** GLSL integer-typed value (`int`/`ivecN`): division truncates. */
+  readonly isInt?: boolean;
   /** Present when the SSA node is a known compile-time constant vector/scalar. */
   readonly constVal?: readonly number[];
   /** Present for symbolic Three.js matrices or `cameraPosition` marker. */
@@ -1343,10 +1546,29 @@ class TslSsaBuilder {
   readonly uniforms: Record<string, TslUniformDef> = Object.create(null);
   private readonly cse = new Map<string, SsaVal>();
 
+  /**
+   * @param maxNodes node budget (MAX_TSL_NODES for real graphs).
+   * @param foldAll when true, also constant-folds `op()` nodes (used only by
+   *     throwaway probe builders that evaluate helpers on constant inputs).
+   */
+  constructor(
+    private readonly maxNodes = MAX_TSL_NODES,
+    private readonly foldAll = false,
+  ) {}
+
   private addNode(node: TslIrNode, key: string, constVal?: readonly number[], line = 1, stage: 'vertex' | 'fragment' = 'fragment'): SsaVal {
     const existing = this.cse.get(key);
     if (existing) return existing;
-    if (this.nodes.length >= MAX_TSL_NODES) {
+    if (node.args?.some((a) => a < 0)) {
+      // Symbolic values (matrices, `cameraPosition`, ...) have no SSA node.
+      throw new GlslCompileError(
+        stage,
+        line,
+        node.op,
+        `Symbolic Three.js built-in (matrix / cameraPosition / gl_Position) used as an operand of '${node.op}' at line ${line} is unsupported.`,
+      );
+    }
+    if (this.nodes.length >= this.maxNodes) {
       throw new GlslCompileError(
         stage,
         line,
@@ -1412,6 +1634,12 @@ class TslSsaBuilder {
     return this.addNode({op: 'uniform', type, name}, `U:${name}:${type}`, undefined, line, stage);
   }
 
+  /** SSA handle for an existing node (constants keep their folded value). */
+  valueOf(id: number): SsaVal {
+    const n = this.nodes[id];
+    return {id, type: n.type, ...(n.op === 'const' && n.value ? {constVal: n.value} : {})};
+  }
+
   swizzle(src: SsaVal, rawMask: string, line: number, stage: 'vertex' | 'fragment'): SsaVal {
     const mask = normalizeSwizzleMask(rawMask, line, stage);
     const srcAr = tslTypeArity(src.type);
@@ -1437,6 +1665,29 @@ class TslSsaBuilder {
     // Scalar broadcast swizzle `.xxx` -> construct
     if (src.type === 'float') {
       return mask.length === 1 ? src : this.construct(dstTy, [src], line, stage);
+    }
+    // Algebraic simplification: swizzles that read a single argument of a
+    // `construct`, or a swizzle of a swizzle, re-target the underlying value
+    // (so e.g. `vec4(p, 1.0).xyz` is exactly `p`).
+    const srcNode = src.id >= 0 ? this.nodes[src.id] : undefined;
+    if (srcNode?.op === 'swizzle' && srcNode.args && srcNode.mask) {
+      const composed = Array.from(mask, (c) => srcNode.mask![('xyzw').indexOf(c)]).join('');
+      return this.swizzle(this.valueOf(srcNode.args[0]), composed, line, stage);
+    }
+    if (srcNode?.op === 'construct' && srcNode.args && srcNode.args.length > 1) {
+      const spans: Array<{id: number; off: number; ar: number}> = [];
+      let off = 0;
+      for (const a of srcNode.args) {
+        const ar = tslTypeArity(this.nodes[a].type);
+        spans.push({id: a, off, ar});
+        off += ar;
+      }
+      const idxs = Array.from(mask, (c) => 'xyzw'.indexOf(c));
+      const owner = spans.find((sp) => idxs[0] >= sp.off && idxs[0] < sp.off + sp.ar);
+      if (owner && idxs.every((i) => i >= owner.off && i < owner.off + owner.ar)) {
+        const sub = idxs.map((i) => 'xyzw'[i - owner.off]).join('');
+        return this.swizzle(this.valueOf(owner.id), sub, line, stage);
+      }
     }
     return this.addNode(
       {op: 'swizzle', type: dstTy, args: [src.id], mask},
@@ -1501,7 +1752,7 @@ class TslSsaBuilder {
 
   unary(op: TslOpName, a: SsaVal, line: number, stage: 'vertex' | 'fragment'): SsaVal {
     if (a.constVal) {
-      const f = foldUnary(op, a.constVal);
+      const f = foldUnary(op, a.constVal) ?? (this.foldAll ? foldOpAll(op, a.type, [a.constVal]) : null);
       if (f) return this.constVec(f, line, stage);
     }
     return this.addNode(
@@ -1517,7 +1768,9 @@ class TslSsaBuilder {
     const outTy = resolveBroadcastType(a.type, b.type, line, stage, op);
     // Constant fold
     if (a.constVal && b.constVal) {
-      const f = foldBinary(op, a.constVal, b.constVal, tslTypeArity(outTy));
+      const f =
+        foldBinary(op, a.constVal, b.constVal, tslTypeArity(outTy)) ??
+        (this.foldAll ? foldOpAll(op, outTy, [a.constVal, b.constVal]) : null);
       if (f) return this.constVec(f, line, stage);
     }
     // Simple algebraic simplifications
@@ -1537,6 +1790,10 @@ class TslSsaBuilder {
   }
 
   op(op: TslOpName, outTy: TslType, args: readonly SsaVal[], line: number, stage: 'vertex' | 'fragment'): SsaVal {
+    if (this.foldAll && args.every((a) => a.constVal !== undefined)) {
+      const f = foldOpAll(op, outTy, args.map((a) => a.constVal!));
+      if (f) return this.constVec(f, line, stage);
+    }
     const ids = args.map((a) => a.id);
     return this.addNode(
       {op, type: outTy, args: ids},
@@ -1545,6 +1802,12 @@ class TslSsaBuilder {
       line,
       stage,
     );
+  }
+
+  /** Re-creates `node` with new args (used when rewriting varying subgraphs). */
+  withArgs(node: TslIrNode, args: readonly number[], line: number, stage: 'vertex' | 'fragment'): SsaVal {
+    const key = `RW:${node.op}:${node.type}:${node.mask ?? ''}:${node.name ?? ''}:${args.join(',')}`;
+    return this.addNode({...node, args}, key, undefined, line, stage);
   }
 
   mix(a: SsaVal, b: SsaVal, t: SsaVal, line: number, stage: 'vertex' | 'fragment'): SsaVal {
@@ -1623,6 +1886,58 @@ function foldUnary(op: TslOpName, v: readonly number[]): number[] | null {
     case 'exp': return v.map((x) => Math.exp(Math.max(-80, Math.min(80, x))));
     case 'log': return v.map((x) => Math.log(Math.max(x, 1e-8)));
     default: return null;
+  }
+}
+
+/**
+ * Constant folding for the remaining ops, mirroring `cpu.ts` semantics. Only
+ * used by probe builders (`foldAll`), never for emitted graphs.
+ */
+function foldOpAll(
+  op: TslOpName,
+  outTy: TslType,
+  args: ReadonlyArray<readonly number[]>,
+): number[] | null {
+  const ar = tslTypeArity(outTy);
+  const comp = (v: readonly number[], i: number) => (v.length === 1 ? v[0] : v[i] ?? 0);
+  const each = (f: (i: number) => number) => Array.from({length: ar}, (_, i) => f(i));
+  const [a, b, c] = args;
+  switch (op) {
+    case 'dot': {
+      let s = 0;
+      for (let i = 0; i < a.length; i++) s += a[i] * comp(b, i);
+      return [s];
+    }
+    case 'length':
+      return [Math.hypot(...a)];
+    case 'distance':
+      return [Math.hypot(...a.map((x, i) => x - comp(b, i)))];
+    case 'normalize': {
+      const l = Math.hypot(...a);
+      return a.map((x) => (l > 1e-6 ? x / l : 0));
+    }
+    case 'mod':
+      return each((i) => {
+        const x = comp(a, i);
+        const y = comp(b, i);
+        return Math.abs(y) < 1e-6 ? 0 : x - y * Math.floor(x / y);
+      });
+    case 'clamp':
+      return each((i) => {
+        const lo = Math.min(comp(b, i), comp(c, i));
+        const hi = Math.max(comp(b, i), comp(c, i));
+        return Math.min(Math.max(comp(a, i), lo), hi);
+      });
+    case 'mix':
+      return each((i) => comp(a, i) + (comp(b, i) - comp(a, i)) * comp(c, i));
+    case 'cross':
+      return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+      ];
+    default:
+      return null;
   }
 }
 
@@ -1762,13 +2077,105 @@ function cloneEnv(env: LowerEnv): LowerEnv {
   };
 }
 
+/** Symbolic varyings that stay exact when interpolated and normalized per fragment. */
+const PASSABLE_VARYING_SYMS = new Set(['worldNormalDir', 'viewDirUnnorm', 'viewDirUnnormNeg']);
+
+const SNOISE_NAMES = new Set(['snoise', 'simplexNoise', 'simplexNoise2D', 'simplexNoise3D']);
+
+const SNOISE_PROBES_2D: ReadonlyArray<readonly number[]> = [
+  [0.3, 0.7], [1.7, -2.2], [12.5, 3.1], [-5.3, 8.9], [100.1, -50.7], [0.05, 0.02],
+];
+const SNOISE_PROBES_3D: ReadonlyArray<readonly number[]> = [
+  [0.3, 0.7, 0.1], [1.7, -2.2, 3.3], [12.5, 3.1, -7.4], [-5.3, 8.9, 0.6], [40.1, -20.7, 9.2], [0.05, 0.02, 0.4],
+];
+
+const MATRIX_CHAIN_BY_NAME: Readonly<Record<string, string>> = {
+  modelMatrix: 'M',
+  viewMatrix: 'V',
+  projectionMatrix: 'P',
+  modelViewMatrix: 'VM',
+  normalMatrix: 'N',
+};
+
+const CHAIN_LETTER_NAMES: Readonly<Record<string, string>> = {
+  P: 'projectionMatrix',
+  V: 'viewMatrix',
+  M: 'modelMatrix',
+  N: 'normalMatrix',
+  m: 'mat3(modelMatrix)',
+};
+
+function chainName(chain: string): string {
+  return Array.from(chain, (c) => CHAIN_LETTER_NAMES[c] ?? c).join(' * ');
+}
+
+function matChain(v: SsaVal): string | null {
+  return v.sym?.startsWith('mat:') ? v.sym.slice(4) : null;
+}
+
+function parseTransformedSym(
+  v: SsaVal,
+): {kind: 'pos' | 'dir'; chain: string; id: number} | null {
+  const m = v.sym ? /^(pos|dir):([A-Za-z]+):(\d+)$/.exec(v.sym) : null;
+  return m ? {kind: m[1] as 'pos' | 'dir', chain: m[2], id: Number(m[3])} : null;
+}
+
+function describeSym(sym: string, poison?: ReadonlyMap<string, string>): string {
+  if (sym.startsWith('poison:')) {
+    const n = sym.slice(7);
+    return `varying '${n}' (written in the vertex shader as ${poison?.get(n) ?? 'an unsupported built-in expression'})`;
+  }
+  if (sym.startsWith('mat:')) return `matrix '${chainName(sym.slice(4))}'`;
+  const t = /^(pos|dir):([A-Za-z]+):\d+$/.exec(sym);
+  if (t) {
+    return `${t[1] === 'pos' ? 'position' : 'direction'} transformed by '${chainName(t[2])}'`;
+  }
+  switch (sym) {
+    case 'cameraPosition':
+      return "'cameraPosition'";
+    case 'viewNormalDir':
+      return 'a view-space normal (normalMatrix * normal: not representable in extras.tsl, use normalize(mat3(modelMatrix) * normal) for a world-space normal)';
+    case 'worldNormalDir':
+      return 'an unnormalized world normal (mat3(modelMatrix) * normal: only normalize() of it is supported)';
+    case 'viewDirUnnorm':
+      return 'an unnormalized view vector (cameraPosition - worldPosition: only normalize() of it is supported)';
+    case 'viewDirUnnormNeg':
+      return 'an unnormalized camera-to-surface vector (worldPosition - cameraPosition: only normalize() of it is supported)';
+    case 'gl_Position':
+      return "'gl_Position'";
+    default:
+      return `'${sym}'`;
+  }
+}
+
+interface StageLowererOptions {
+  readonly incomingVaryings?: ReadonlyMap<string, SsaVal>;
+  /** Vertex varyings whose value is not representable (name -> description). */
+  readonly poisonedVaryings?: ReadonlyMap<string, string>;
+  readonly maxUnroll?: number;
+  readonly timeUniformNames: ReadonlySet<string>;
+  /** True when time uniforms were inferred from naming conventions (TL115 note). */
+  readonly timeAssumed: boolean;
+  /** Uniforms measured to hold elapsed seconds (mapped without a note). */
+  readonly measuredTimeUniformNames?: ReadonlySet<string>;
+  /** Collects the uniform names mapped to the `time` builtin. */
+  readonly timeUniformsOut?: Set<string>;
+  /** Probe mode: evaluate a helper on constant inputs (no builtin substitution). */
+  readonly probe?: boolean;
+}
+
 class StageLowerer {
   private readonly callStack = new Set<string>();
   private inlineDepth = 0;
   private lowerSteps = 0;
   private glPositionSourcePos: SsaVal | null = null;
+  private glPositionWritten = false;
   private readonly outVaryings = new Map<string, SsaVal>();
+  private readonly poisoned = new Map<string, string>();
+  private readonly worldPosSources = new Set<number>();
+  private readonly canonicalNoiseCache = new Map<FuncDecl, boolean>();
   private rootEnvRef: LowerEnv | null = null;
+  readonly notes: string[] = [];
 
   constructor(
     private readonly stage: 'vertex' | 'fragment',
@@ -1776,9 +2183,32 @@ class StageLowerer {
     private readonly ssa: TslSsaBuilder,
     // tslint:disable-next-line:no-any Three.js uniform map
     private readonly rawUniforms: Record<string, any> | undefined,
-    private readonly incomingVaryings?: ReadonlyMap<string, SsaVal>,
-    private readonly maxUnroll = MAX_GLSL_UNROLL,
+    private readonly opts: StageLowererOptions,
   ) {}
+
+  private get maxUnroll(): number {
+    return this.opts.maxUnroll ?? MAX_GLSL_UNROLL;
+  }
+
+  private fail(line: number, construct: string, reason: string): never {
+    throw new GlslCompileError(this.stage, line, construct, reason);
+  }
+
+  private note(msg: string): void {
+    if (!this.notes.includes(msg)) this.notes.push(msg);
+  }
+
+  /** SHADE-20: symbolic built-ins must never leak into ordinary arithmetic. */
+  private requireValue(v: SsaVal, line: number, construct: string): SsaVal {
+    if (v.sym || v.id < 0) {
+      this.fail(
+        line,
+        construct,
+        `${describeSym(v.sym ?? '?', this.opts.poisonedVaryings)} cannot be used in '${construct}' at line ${line}.`,
+      );
+    }
+    return v;
+  }
 
   private bumpStep(line: number, what: string): void {
     this.lowerSteps++;
@@ -1794,6 +2224,7 @@ class StageLowerer {
 
   lower(): {
     readonly varyings: Map<string, SsaVal>;
+    readonly poisonedVaryings: Map<string, string>;
     readonly displacedPosition: SsaVal | null;
     readonly fragColor: SsaVal | null;
   } {
@@ -1807,7 +2238,7 @@ class StageLowerer {
       sym,
     });
     for (const mName of BUILTIN_MATRIX_NAMES) {
-      rootEnv.vars.set(mName, symVal(mName, 'vec4'));
+      rootEnv.vars.set(mName, symVal(`mat:${MATRIX_CHAIN_BY_NAME[mName]}`, 'vec4'));
     }
     rootEnv.vars.set('cameraPosition', symVal('cameraPosition', 'vec3'));
 
@@ -1820,9 +2251,14 @@ class StageLowerer {
     } else {
       // Implicit fragment outputs & common Three.js varying aliases
       rootEnv.vars.set('gl_FragColor', this.ssa.constVec([0, 0, 0, 1], 1, 'fragment'));
-      if (this.incomingVaryings) {
-        for (const [k, v] of this.incomingVaryings) {
+      if (this.opts.incomingVaryings) {
+        for (const [k, v] of this.opts.incomingVaryings) {
           rootEnv.vars.set(k, v);
+        }
+      }
+      if (this.opts.poisonedVaryings) {
+        for (const k of this.opts.poisonedVaryings.keys()) {
+          rootEnv.vars.set(k, symVal(`poison:${k}`, 'vec3'));
         }
       }
     }
@@ -1835,7 +2271,7 @@ class StageLowerer {
     for (const g of this.parsed.globals) {
       if (g.type === 'mat2' || g.type === 'mat3' || g.type === 'mat4') {
         if (g.qualifier === 'uniform' && BUILTIN_MATRIX_NAMES.has(g.name)) {
-          rootEnv.vars.set(g.name, symVal(g.name, 'vec4'));
+          rootEnv.vars.set(g.name, symVal(`mat:${MATRIX_CHAIN_BY_NAME[g.name]}`, 'vec4'));
           continue;
         }
         throw new GlslCompileError(
@@ -1859,12 +2295,28 @@ class StageLowerer {
           rootEnv.vars.set(g.name, symVal('cameraPosition', 'vec3'));
           continue;
         }
-        if (tslTy === 'float' && TIME_UNIFORM_NAMES.has(g.name)) {
+        const measuredTime = this.opts.measuredTimeUniformNames?.has(g.name) === true;
+        if (
+          tslTy === 'float' &&
+          !g.isInt &&
+          (measuredTime || this.opts.timeUniformNames.has(g.name))
+        ) {
           rootEnv.vars.set(g.name, this.ssa.builtin('time', g.line, this.stage));
+          this.opts.timeUniformsOut?.add(g.name);
+          if (this.opts.timeAssumed && !measuredTime) {
+            this.note(
+              `uniform '${g.name}' is assumed to hold elapsed seconds and is mapped to the TSL time builtin; a different clock scale or offset animates differently.`,
+            );
+          }
           continue;
         }
-        const val = extractUniformValue(this.rawUniforms, g.name, tslTy);
-        rootEnv.vars.set(g.name, this.ssa.uniform(g.name, tslTy, val, g.line, this.stage));
+        let val = extractUniformValue(this.rawUniforms, g.name, tslTy);
+        if (g.isInt) {
+          // WebGL `uniform1i` truncates toward zero.
+          val = Array.isArray(val) ? val.map((x) => Math.trunc(x)) : Math.trunc(val as number);
+        }
+        const u = this.ssa.uniform(g.name, tslTy, val, g.line, this.stage);
+        rootEnv.vars.set(g.name, g.isInt ? {...u, isInt: true} : u);
         continue;
       }
       if (this.stage === 'vertex' && (g.qualifier === 'attribute' || g.qualifier === 'in')) {
@@ -1908,44 +2360,242 @@ class StageLowerer {
       const initVal = g.init
         ? this.coerceType(this.lowerExpr(g.init, rootEnv), tslTy, g.line)
         : this.ssa.constVec(new Array(tslTypeArity(tslTy)).fill(0), g.line, this.stage);
-      rootEnv.vars.set(g.name, initVal);
+      rootEnv.vars.set(g.name, {...initVal, isInt: g.isInt});
     }
 
     if (!this.parsed.mainFn) {
-      return {varyings: new Map(), displacedPosition: null, fragColor: null};
+      return {varyings: new Map(), poisonedVaryings: new Map(), displacedPosition: null, fragColor: null};
     }
 
     let wroteFragOut = false;
-    const execBlock = (stmts: readonly Stmt[], env: LowerEnv): SsaVal | undefined => {
-      for (const s of stmts) {
-        const ret = this.lowerStmt(s, env, fragOutName, () => {
-          wroteFragOut = true;
-        });
-        if (ret !== undefined) return ret;
-      }
-      return undefined;
-    };
-
-    execBlock(this.parsed.mainFn.body, rootEnv);
+    // SHADE-18: `main()` locals live in their own scope so helper functions
+    // (which only see globals) are never affected by them.
+    const mainEnv: LowerEnv = {vars: new Map(), parent: rootEnv};
+    for (const s of this.parsed.mainFn.body) {
+      const ret = this.lowerStmt(s, mainEnv, fragOutName, () => {
+        wroteFragOut = true;
+      });
+      if (ret !== undefined) break;
+    }
 
     if (this.stage === 'vertex') {
-      for (const vName of declaredVaryingOutputs) {
-        const v = rootEnv.vars.get(vName);
-        if (v && !v.sym) this.outVaryings.set(vName, v);
+      if (!this.glPositionWritten || !this.glPositionSourcePos) {
+        this.fail(
+          this.parsed.mainFn.line,
+          'gl_Position',
+          `Vertex shader never writes gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0).`,
+        );
       }
-      // Check if `gl_Position` used a displaced local position (not identical to raw `builtin:positionLocal`)
-      let displaced: SsaVal | null = null;
-      if (this.glPositionSourcePos && !this.glPositionSourcePos.sym) {
-        const rawPos = this.ssa.builtin('positionLocal', 1, 'vertex');
-        if (this.glPositionSourcePos.id !== rawPos.id) {
-          displaced = this.glPositionSourcePos;
+      const rawPos = this.ssa.builtin('positionLocal', 1, 'vertex');
+      const src = this.glPositionSourcePos!;
+      const displaced = src.id !== rawPos.id ? src : null;
+      // SHADE-4: `positionWorld` in extras.tsl is the world position of the
+      // vertex actually rendered; any other world position is inexpressible.
+      const expectedWorldSrc = displaced ? displaced.id : rawPos.id;
+      for (const id of this.worldPosSources) {
+        if (id !== expectedWorldSrc) {
+          this.fail(
+            this.parsed.mainFn.line,
+            'modelMatrix',
+            displaced
+              ? `World position of the undisplaced (or a differently displaced) vertex is used while gl_Position is displaced; extras.tsl positionWorld always refers to the rendered vertex.`
+              : `World position of a modified vertex position is used while gl_Position is not displaced; extras.tsl positionWorld always refers to the rendered vertex.`,
+          );
         }
       }
-      return {varyings: this.outVaryings, displacedPosition: displaced, fragColor: null};
+      for (const vName of declaredVaryingOutputs) {
+        const v = rootEnv.vars.get(vName);
+        if (!v) continue;
+        if (v.sym) {
+          if (PASSABLE_VARYING_SYMS.has(v.sym)) this.outVaryings.set(vName, v);
+          else this.poisoned.set(vName, describeSym(v.sym));
+          continue;
+        }
+        const rewritten = displaced
+          ? this.rewriteVaryingForFragment(vName, v, displaced, rawPos)
+          : v;
+        if (this.varyingDegree(rewritten.id, new Map()) > 1) {
+          this.note(
+            `varying '${vName}' is a non-affine function of vertex attributes; extras.tsl evaluates it per fragment instead of interpolating per-vertex values.`,
+          );
+        }
+        this.outVaryings.set(vName, rewritten);
+      }
+      return {
+        varyings: this.outVaryings,
+        poisonedVaryings: this.poisoned,
+        displacedPosition: displaced,
+        fragColor: null,
+      };
     }
 
     const fc = wroteFragOut ? (rootEnv.vars.get(fragOutName) ?? null) : null;
-    return {varyings: this.outVaryings, displacedPosition: null, fragColor: fc};
+    if (fc) this.requireValue(fc, this.parsed.mainFn.line, fragOutName);
+    return {varyings: this.outVaryings, poisonedVaryings: this.poisoned, displacedPosition: null, fragColor: fc};
+  }
+
+  /**
+   * Follows `construct` / `swizzle` chains to the node component that provides
+   * component `c` of `v` (`id === -2` with `value` for constants).
+   */
+  private componentSource(v: SsaVal, c: number): {id: number; comp: number; value?: number} {
+    if (v.constVal) {
+      return {id: -2, comp: c, value: v.constVal.length === 1 ? v.constVal[0] : v.constVal[c]};
+    }
+    let id = v.id;
+    let comp = c;
+    for (let guard = 0; guard < 64 && id >= 0; guard++) {
+      const n = this.ssa.nodes[id];
+      if (n.op === 'const') {
+        const vals = n.value ?? [0];
+        return {id: -2, comp, value: vals.length === 1 ? vals[0] : vals[comp]};
+      }
+      if (n.op === 'swizzle' && n.args && n.mask) {
+        const idx = 'xyzw'.indexOf(n.mask[comp] ?? 'x');
+        id = n.args[0];
+        comp = idx;
+        continue;
+      }
+      if (n.op === 'construct' && n.args) {
+        const args = n.args;
+        if (args.length === 1 && this.ssa.nodes[args[0]].type === 'float') {
+          id = args[0];
+          comp = 0;
+          continue;
+        }
+        let off = 0;
+        let found = false;
+        for (const a of args) {
+          const ar = tslTypeArity(this.ssa.nodes[a].type);
+          if (comp < off + ar) {
+            id = a;
+            comp -= off;
+            found = true;
+            break;
+          }
+          off += ar;
+        }
+        if (!found) break;
+        continue;
+      }
+      break;
+    }
+    return {id, comp};
+  }
+
+  /**
+   * SHADE-6: in the fragment stage `positionLocal` is the *displaced* position,
+   * so varyings are rewritten in terms of it. References to the undisplaced
+   * position that the displacement does not preserve are rejected.
+   */
+  private rewriteVaryingForFragment(
+    name: string,
+    v: SsaVal,
+    displaced: SsaVal,
+    rawPos: SsaVal,
+  ): SsaVal {
+    const memo = new Map<number, number>();
+    const line = this.parsed.mainFn?.line ?? 1;
+    const preserved = (comp: number): boolean => {
+      const s = this.componentSource(displaced, comp);
+      return s.id === rawPos.id && s.comp === comp;
+    };
+    // Nodes (or node components) that *are* components of the displaced
+    // position map to the fragment-stage (displaced) positionLocal component.
+    const compKey = new Map<string, number>();
+    for (let c = 0; c < 3; c++) {
+      const s = this.componentSource(displaced, c);
+      if (s.id >= 0) compKey.set(`${s.id}:${s.comp}`, c);
+    }
+    const visit = (id: number): number => {
+      if (id === displaced.id) return rawPos.id;
+      const hit = memo.get(id);
+      if (hit !== undefined) return hit;
+      const node = this.ssa.nodes[id];
+      let out = id;
+      const ar = tslTypeArity(node.type);
+      const comps: number[] = [];
+      for (let k = 0; k < ar; k++) {
+        const c = compKey.get(`${id}:${k}`);
+        if (c === undefined) break;
+        comps.push(c);
+      }
+      if (comps.length === ar && id !== rawPos.id) {
+        out = this.ssa.swizzle(
+          this.ssa.valueOf(rawPos.id),
+          comps.map((c) => 'xyzw'[c]).join(''),
+          line,
+          'vertex',
+        ).id;
+      } else if (id === rawPos.id) {
+        if (![0, 1, 2].every(preserved)) {
+          this.fail(
+            line,
+            name,
+            `Varying '${name}' depends on the undisplaced vertex position while gl_Position is displaced; extras.tsl only exposes the displaced position to the fragment stage.`,
+          );
+        }
+      } else if (node.op === 'swizzle' && node.args?.[0] === rawPos.id && node.mask) {
+        if (!Array.from(node.mask, (ch) => 'xyzw'.indexOf(ch)).every(preserved)) {
+          this.fail(
+            line,
+            name,
+            `Varying '${name}' depends on undisplaced position component(s) '.${node.mask}' while gl_Position displaces them; extras.tsl only exposes the displaced position to the fragment stage.`,
+          );
+        }
+      } else if (node.args && node.args.length > 0) {
+        const newArgs = node.args.map(visit);
+        if (newArgs.some((a, i) => a !== node.args![i])) {
+          out = this.ssa.withArgs(node, newArgs, line, 'vertex').id;
+        }
+      }
+      memo.set(id, out);
+      return out;
+    };
+    const id = visit(v.id);
+    if (id === v.id) return v;
+    return {id, type: v.type, ...(v.isInt ? {isInt: true} : {})};
+  }
+
+  /** Polynomial degree of a varying in the vertex attributes (capped at 2). */
+  private varyingDegree(id: number, memo: Map<number, number>): number {
+    const hit = memo.get(id);
+    if (hit !== undefined) return hit;
+    const n = this.ssa.nodes[id];
+    const args = n.args ?? [];
+    const deg = (i: number) => this.varyingDegree(args[i], memo);
+    let d: number;
+    switch (n.op) {
+      case 'const':
+      case 'uniform':
+        d = 0;
+        break;
+      case 'builtin':
+        d = n.name === 'time' || n.name === 'instanceIndex' ? 0 : 1;
+        break;
+      case 'neg':
+      case 'swizzle':
+      case 'construct':
+      case 'add':
+      case 'sub':
+        d = Math.max(0, ...args.map((_, i) => deg(i)));
+        break;
+      case 'mul':
+        d = deg(0) + deg(1);
+        break;
+      case 'div':
+        d = deg(1) === 0 ? deg(0) : 2;
+        break;
+      case 'mix':
+        d = Math.max(deg(0), deg(1)) + deg(2);
+        break;
+      default:
+        d = args.every((_, i) => deg(i) === 0) ? 0 : 2;
+        break;
+    }
+    d = Math.min(2, d);
+    memo.set(id, d);
+    return d;
   }
 
   private inferFragmentVaryingBuiltin(name: string, type: TslType, line: number): SsaVal {
@@ -1989,6 +2639,24 @@ class StageLowerer {
     );
   }
 
+  /** GLSL integer truncation toward zero: `sign(x) * floor(abs(x))`. */
+  private truncInt(v: SsaVal, line: number): SsaVal {
+    const s = this.ssa.unary('sign', v, line, this.stage);
+    const f = this.ssa.unary('floor', this.ssa.unary('abs', v, line, this.stage), line, this.stage);
+    return {...this.ssa.binary('mul', s, f, line, this.stage), isInt: true};
+  }
+
+  /** Arithmetic with GLSL integer semantics when both operands are integers. */
+  private arith(op: 'add' | 'sub' | 'mul' | 'div' | 'mod', a: SsaVal, b: SsaVal, line: number): SsaVal {
+    this.requireValue(a, line, op);
+    this.requireValue(b, line, op);
+    const r = this.ssa.binary(op, a, b, line, this.stage);
+    if (a.isInt && b.isInt) {
+      return op === 'div' ? this.truncInt(r, line) : {...r, isInt: true};
+    }
+    return r.isInt ? {...r, isInt: false} : r;
+  }
+
   private lowerStmt(
     stmt: Stmt,
     env: LowerEnv,
@@ -2011,7 +2679,7 @@ class StageLowerer {
           const val = d.init
             ? this.coerceType(this.lowerExpr(d.init, env, fragOutName, onFragWrite), tslTy, stmt.line)
             : this.ssa.constVec(new Array(tslTypeArity(tslTy)).fill(0), stmt.line, this.stage);
-          env.vars.set(d.name, val);
+          env.vars.set(d.name, {...val, isInt: stmt.isInt});
         }
         return undefined;
       }
@@ -2032,7 +2700,7 @@ class StageLowerer {
         return this.lowerExpr(stmt.expr, env, fragOutName, onFragWrite);
       }
       case 'if': {
-        const cond = this.lowerExpr(stmt.cond, env, fragOutName, onFragWrite);
+        const cond = this.requireValue(this.lowerExpr(stmt.cond, env, fragOutName, onFragWrite), stmt.line, 'if');
         if (cond.type !== 'float') {
           throw new GlslCompileError(
             this.stage,
@@ -2072,14 +2740,21 @@ class StageLowerer {
             })
           : undefined;
         const elseGlPos = this.glPositionSourcePos;
-        if (thenGlPos && elseGlPos && thenGlPos.id !== elseGlPos.id && !thenGlPos.sym && !elseGlPos.sym) {
+        if (thenGlPos && elseGlPos && thenGlPos.id !== elseGlPos.id) {
           this.glPositionSourcePos = this.ssa.mix(elseGlPos, thenGlPos, cond, stmt.line, this.stage);
         } else {
           this.glPositionSourcePos = thenGlPos ?? elseGlPos ?? beforeGlPos;
         }
         if (thenWrote || elseWrote) onFragWrite();
         if (thenRet !== undefined && elseRet !== undefined) {
-          return this.ssa.mix(elseRet, thenRet, cond, stmt.line, this.stage);
+          const merged = this.ssa.mix(
+            this.requireValue(elseRet, stmt.line, 'return'),
+            this.requireValue(thenRet, stmt.line, 'return'),
+            cond,
+            stmt.line,
+            this.stage,
+          );
+          return {...merged, isInt: Boolean(thenRet.isInt && elseRet.isInt)};
         }
         if (thenRet !== undefined || elseRet !== undefined) {
           throw new GlslCompileError(
@@ -2092,8 +2767,25 @@ class StageLowerer {
         for (const [name, origVal] of beforeSnap) {
           const tv = envGet(thenEnv, name) ?? origVal;
           const ev = envGet(elseEnv, name) ?? origVal;
-          if (tv.id !== ev.id && !tv.sym && !ev.sym) {
-            envSetExisting(env, name, this.ssa.mix(ev, tv, cond, stmt.line, this.stage));
+          if (tv.sym || ev.sym) {
+            if (tv.sym !== ev.sym || tv.id !== ev.id) {
+              this.fail(
+                stmt.line,
+                name,
+                `Conditional assignment of ${describeSym(tv.sym ?? ev.sym ?? '?', this.opts.poisonedVaryings)} to '${name}' at line ${stmt.line} is unsupported.`,
+              );
+            }
+            // SHADE-R-5: both branches assigned the same value.
+            if (tv !== origVal) envSetExisting(env, name, tv);
+            continue;
+          }
+          if (tv.id !== ev.id) {
+            const merged = this.ssa.mix(ev, tv, cond, stmt.line, this.stage);
+            envSetExisting(env, name, {...merged, isInt: Boolean(tv.isInt && ev.isInt)});
+          } else if (tv.id !== origVal.id || tv !== origVal) {
+            // SHADE-R-5: both branches assigned the same (CSE'd) value, which
+            // differs from the value before the `if`.
+            envSetExisting(env, name, {...tv, isInt: Boolean(tv.isInt && ev.isInt)});
           }
         }
         return undefined;
@@ -2133,7 +2825,7 @@ class StageLowerer {
           `Non-constant 'for' loop initializer at line ${stmt.line} is unsupported.`,
         );
       }
-      loopEnv.vars.set(iterName, initV);
+      loopEnv.vars.set(iterName, {...initV, isInt: stmt.init.isInt});
     } else if (
       stmt.init.kind === 'expr' &&
       stmt.init.expr.kind === 'assign' &&
@@ -2150,8 +2842,10 @@ class StageLowerer {
           `Non-constant 'for' loop initializer at line ${stmt.line} is unsupported.`,
         );
       }
-      if (!envSetExisting(loopEnv, iterName, initV)) {
-        loopEnv.vars.set(iterName, initV);
+      const prev = envGet(loopEnv, iterName);
+      const typed = {...initV, isInt: Boolean(prev?.isInt)};
+      if (!envSetExisting(loopEnv, iterName, typed)) {
+        loopEnv.vars.set(iterName, typed);
       }
     } else {
       throw new GlslCompileError(
@@ -2215,8 +2909,10 @@ class StageLowerer {
   ): SsaVal {
     this.bumpStep(expr.line, expr.kind);
     switch (expr.kind) {
-      case 'num':
-        return this.ssa.constScalar(expr.value, expr.line, this.stage);
+      case 'num': {
+        const c = this.ssa.constScalar(expr.value, expr.line, this.stage);
+        return expr.isInt ? {...c, isInt: true} : c;
+      }
       case 'bool':
         return this.ssa.constScalar(expr.value ? 1 : 0, expr.line, this.stage);
       case 'ident': {
@@ -2244,30 +2940,17 @@ class StageLowerer {
       }
       case 'swizzle': {
         const base = this.lowerExpr(expr.target, env, fragOutName, onFragWrite);
-        if (base.sym) {
-          // Handle `(modelMatrix * vec4(pos, 1.0)).xyz` / `.y` / `.xz` -> `positionWorld`,
-          // `(modelMatrix * vec4(normal, 0.0)).xyz` -> `normalWorld`
-          if (base.sym === 'worldPos4' || base.sym.startsWith('worldPos4:')) {
-            const wp = this.ssa.builtin('positionWorld', expr.line, this.stage);
-            return this.ssa.swizzle(wp, expr.mask, expr.line, this.stage);
-          }
-          if (base.sym === 'worldNorm4') {
-            const wn = this.ssa.builtin('normalWorld', expr.line, this.stage);
-            return this.ssa.swizzle(wn, expr.mask, expr.line, this.stage);
-          }
-          throw new GlslCompileError(
-            this.stage,
-            expr.line,
-            `.${expr.mask}`,
-            `Cannot swizzle symbolic value '${base.sym}' at line ${expr.line}.`,
-          );
-        }
-        return this.ssa.swizzle(base, expr.mask, expr.line, this.stage);
+        if (base.sym) return this.lowerSymSwizzle(base, expr.mask, expr.line);
+        const sw = this.ssa.swizzle(base, expr.mask, expr.line, this.stage);
+        return base.isInt ? {...sw, isInt: true} : sw;
       }
       case 'unary': {
-        const a = this.lowerExpr(expr.arg, env, fragOutName, onFragWrite);
+        const a = this.requireValue(this.lowerExpr(expr.arg, env, fragOutName, onFragWrite), expr.line, expr.op);
         if (expr.op === '+') return a;
-        if (expr.op === '-') return this.ssa.unary('neg', a, expr.line, this.stage);
+        if (expr.op === '-') {
+          const n = this.ssa.unary('neg', a, expr.line, this.stage);
+          return a.isInt ? {...n, isInt: true} : n;
+        }
         if (expr.op === '!') {
           const one = this.ssa.constScalar(1, expr.line, this.stage);
           return this.ssa.binary('sub', one, this.ssa.step(this.ssa.constScalar(0.5, expr.line, this.stage), a, expr.line, this.stage), expr.line, this.stage);
@@ -2279,11 +2962,11 @@ class StageLowerer {
           throw new GlslCompileError(this.stage, expr.line, expr.op, `Unsupported target for '${expr.op}' at line ${expr.line}.`);
         }
         const cur = envGet(env, expr.arg.name);
-        if (!cur || cur.type !== 'float') {
+        if (!cur || cur.sym || cur.type !== 'float') {
           throw new GlslCompileError(this.stage, expr.line, expr.op, `'${expr.op}' requires a scalar variable at line ${expr.line}.`);
         }
-        const delta = this.ssa.constScalar(1, expr.line, this.stage);
-        const next = this.ssa.binary(expr.op === '++' ? 'add' : 'sub', cur, delta, expr.line, this.stage);
+        const delta = {...this.ssa.constScalar(1, expr.line, this.stage), isInt: cur.isInt};
+        const next = this.arith(expr.op === '++' ? 'add' : 'sub', cur, delta, expr.line);
         envSetExisting(env, expr.arg.name, next);
         return expr.prefix ? next : cur;
       }
@@ -2291,10 +2974,11 @@ class StageLowerer {
         return this.lowerAssign(expr, env, fragOutName, onFragWrite);
       }
       case 'ternary': {
-        const c = this.lowerExpr(expr.cond, env, fragOutName, onFragWrite);
-        const tv = this.lowerExpr(expr.thenExpr, env, fragOutName, onFragWrite);
-        const ev = this.lowerExpr(expr.elseExpr, env, fragOutName, onFragWrite);
-        return this.ssa.mix(ev, tv, c, expr.line, this.stage);
+        const c = this.requireValue(this.lowerExpr(expr.cond, env, fragOutName, onFragWrite), expr.line, '?:');
+        const tv = this.requireValue(this.lowerExpr(expr.thenExpr, env, fragOutName, onFragWrite), expr.line, '?:');
+        const ev = this.requireValue(this.lowerExpr(expr.elseExpr, env, fragOutName, onFragWrite), expr.line, '?:');
+        const m = this.ssa.mix(ev, tv, c, expr.line, this.stage);
+        return {...m, isInt: Boolean(tv.isInt && ev.isInt)};
       }
       case 'binary': {
         return this.lowerBinary(expr, env, fragOutName, onFragWrite);
@@ -2303,6 +2987,34 @@ class StageLowerer {
         return this.lowerCall(expr, env, fragOutName, onFragWrite);
       }
     }
+  }
+
+  /** Swizzles of symbolic transform results (SHADE-2/4). */
+  private lowerSymSwizzle(base: SsaVal, mask: string, line: number): SsaVal {
+    const t = parseTransformedSym(base);
+    if (t && t.chain === 'M' && t.kind === 'pos') {
+      // `(modelMatrix * vec4(p, 1.0)).xyz` -> positionWorld (validated against
+      // the rendered vertex position once gl_Position is known).
+      this.worldPosSources.add(t.id);
+      const wp = this.ssa.builtin('positionWorld', line, this.stage);
+      return this.ssa.swizzle(wp, mask, line, this.stage);
+    }
+    if (t && t.chain === 'M' && t.kind === 'dir' && normalizeSwizzleMask(mask, line, this.stage) === 'xyz') {
+      const rawN = this.ssa.builtin('normalLocal', line, this.stage);
+      if (this.stage === 'vertex' && t.id === rawN.id) {
+        return {id: -1, type: 'vec3', sym: 'worldNormalDir'};
+      }
+      this.fail(
+        line,
+        `.${mask}`,
+        `'(modelMatrix * vec4(X, 0.0)).xyz' at line ${line} is only supported for the raw 'normal' attribute.`,
+      );
+    }
+    return this.fail(
+      line,
+      `.${mask}`,
+      `Cannot swizzle ${describeSym(base.sym!, this.opts.poisonedVaryings)} at line ${line}; only world-space positions (modelMatrix * vec4(position, 1.0)) are representable.`,
+    );
   }
 
   private lowerAssign(
@@ -2319,9 +3031,11 @@ class StageLowerer {
       expr.lhs.kind === 'ident' &&
       expr.lhs.name === 'gl_Position'
     ) {
-      const fromSym = this.extractSymPosId(rhs);
-      const extractedPos = fromSym ?? this.extractPositionFromGlPosition(expr.rhs, env);
-      if (extractedPos) this.glPositionSourcePos = extractedPos;
+      if (expr.op !== '=') {
+        this.fail(expr.line, 'gl_Position', `Compound assignment to gl_Position at line ${expr.line} is unsupported.`);
+      }
+      this.glPositionSourcePos = this.extractGlPositionSource(rhs, expr.line);
+      this.glPositionWritten = true;
       return rhs;
     }
 
@@ -2340,14 +3054,15 @@ class StageLowerer {
       if (expr.op === '=') {
         nextVal = this.coerceType(rhs, existing.type, expr.line);
       } else {
-        const binOp: TslOpName =
+        const binOp =
           expr.op === '+=' ? 'add' : expr.op === '-=' ? 'sub' : expr.op === '*=' ? 'mul' : 'div';
         nextVal = this.coerceType(
-          this.ssa.binary(binOp, existing, rhs, expr.line, this.stage),
+          this.arith(binOp, this.requireValue(existing, expr.line, expr.op), rhs, expr.line),
           existing.type,
           expr.line,
         );
       }
+      nextVal = {...nextVal, isInt: Boolean(existing.isInt)};
       envSetExisting(env, name, nextVal);
       if (this.stage === 'fragment' && name === fragOutName) onFragWrite();
       return nextVal;
@@ -2365,6 +3080,7 @@ class StageLowerer {
           `Invalid swizzle assignment target '${name}' at line ${expr.line}.`,
         );
       }
+      this.requireValue(rhs, expr.line, `${name}.${expr.lhs.mask}`);
       const mask = normalizeSwizzleMask(expr.lhs.mask, expr.line, this.stage);
       const ar = tslTypeArity(existing.type);
       const seenComps = new Set<string>();
@@ -2393,11 +3109,14 @@ class StageLowerer {
       if (expr.op === '=') {
         patchVal = this.coerceType(rhs, maskTy, expr.line);
       } else {
-        const curSlice = this.ssa.swizzle(existing, mask, expr.line, this.stage);
-        const binOp: TslOpName =
+        const curSlice = {
+          ...this.ssa.swizzle(existing, mask, expr.line, this.stage),
+          isInt: Boolean(existing.isInt),
+        };
+        const binOp =
           expr.op === '+=' ? 'add' : expr.op === '-=' ? 'sub' : expr.op === '*=' ? 'mul' : 'div';
         patchVal = this.coerceType(
-          this.ssa.binary(binOp, curSlice, rhs, expr.line, this.stage),
+          this.arith(binOp, curSlice, rhs, expr.line),
           maskTy,
           expr.line,
         );
@@ -2417,7 +3136,7 @@ class StageLowerer {
         }
       }
       const rebuilt = this.ssa.construct(existing.type, comps, expr.line, this.stage);
-      envSetExisting(env, name, rebuilt);
+      envSetExisting(env, name, {...rebuilt, isInt: Boolean(existing.isInt)});
       if (this.stage === 'fragment' && name === fragOutName) onFragWrite();
       return patchVal;
     }
@@ -2430,48 +3149,35 @@ class StageLowerer {
     );
   }
 
-  private extractSymPosId(v: SsaVal | undefined): SsaVal | null {
-    if (!v?.sym) return null;
-    const prefix = v.sym.startsWith('mvPos4:')
-      ? 'mvPos4:'
-      : v.sym.startsWith('worldPos4:')
-        ? 'worldPos4:'
-        : null;
-    if (!prefix) return null;
-    const srcId = Number(v.sym.slice(prefix.length));
-    if (Number.isInteger(srcId) && srcId >= 0 && srcId < this.ssa.nodes.length) {
-      return {id: srcId, type: 'vec3'};
+  /**
+   * SHADE-4/5: `gl_Position` must be the standard object-space chain
+   * `projectionMatrix * viewMatrix * modelMatrix * vec4(p, 1.0)` (in any
+   * grouping, incl. `modelViewMatrix`). Returns the local position `p`.
+   */
+  private extractGlPositionSource(rhs: SsaVal, line: number): SsaVal {
+    const t = parseTransformedSym(rhs);
+    if (t && t.kind === 'pos' && t.chain === 'PVM') {
+      return {id: t.id, type: 'vec3'};
     }
-    return null;
-  }
-
-  /** Recognizes `projectionMatrix * modelViewMatrix * vec4(pos, 1.0)`, `projectionMatrix * viewMatrix * worldPos`, or `projectionMatrix * mvPos`. */
-  private extractPositionFromGlPosition(rhs: Expr, env: LowerEnv): SsaVal | null {
-    if (rhs.kind === 'binary' && rhs.op === '*') {
-      const fromRight = this.extractPositionFromGlPosition(rhs.right, env);
-      if (fromRight) return fromRight;
-      return this.extractPositionFromGlPosition(rhs.left, env);
+    if (t && t.kind === 'pos' && t.chain === 'PV') {
+      const pw = this.ssa.builtin('positionWorld', line, 'vertex');
+      if (t.id === pw.id) return this.ssa.builtin('positionLocal', line, 'vertex');
+      return this.fail(
+        line,
+        'gl_Position',
+        `World-space vertex displacement (projectionMatrix * viewMatrix * vec4(worldPos, 1.0) with a modified world position) at line ${line} is unsupported; displace the local 'position' before applying modelMatrix.`,
+      );
     }
-    if (rhs.kind === 'call' && rhs.callee === 'vec4' && rhs.args.length >= 1) {
-      const first = this.lowerExpr(rhs.args[0], env);
-      if (!first.sym && first.type === 'vec3') return first;
-      if (rhs.args.length >= 3 && !first.sym && first.type === 'float') {
-        const y = this.lowerExpr(rhs.args[1], env);
-        const z = this.lowerExpr(rhs.args[2], env);
-        if (!y.sym && !z.sym && y.type === 'float' && z.type === 'float') {
-          return this.ssa.construct('vec3', [first, y, z], rhs.line, this.stage);
-        }
-      }
-    }
-    if (rhs.kind === 'ident') {
-      const v = envGet(env, rhs.name);
-      const fromSym = this.extractSymPosId(v);
-      if (fromSym) return fromSym;
-      if (v && !v.sym && v.type === 'vec4') {
-        return this.ssa.swizzle(v, 'xyz', rhs.line, this.stage);
-      }
-    }
-    return null;
+    const what = t
+      ? `${t.kind === 'pos' ? 'a position' : 'a direction'} transformed by '${chainName(t.chain)}'`
+      : rhs.sym
+        ? describeSym(rhs.sym, this.opts.poisonedVaryings)
+        : 'a value without the projection/model-view transform (clip-space quad, HUD or skybox)';
+    return this.fail(
+      line,
+      'gl_Position',
+      `gl_Position at line ${line} is ${what}; only projectionMatrix * modelViewMatrix * vec4(position, 1.0) (or projectionMatrix * viewMatrix * modelMatrix * ...) is supported.`,
+    );
   }
 
   private lowerBinary(
@@ -2484,71 +3190,14 @@ class StageLowerer {
     const r = this.lowerExpr(expr.right, env, fragOutName, onFragWrite);
 
     // Symbolic Three.js matrix / cameraPosition patterns
-    if (l.sym || r.sym) {
-      // `cameraPosition - worldPos` -> `viewDirection`
-      if (expr.op === '-' && l.sym === 'cameraPosition') {
-        return this.ssa.builtin('viewDirection', expr.line, this.stage);
-      }
-      // `normalMatrix * normal` / `mat3(modelMatrix) * normal` -> `normalWorld`
-      if (
-        expr.op === '*' &&
-        (l.sym === 'normalMatrix' || l.sym === 'mat3_modelMatrix') &&
-        !r.sym &&
-        r.type === 'vec3'
-      ) {
-        return this.ssa.builtin('normalWorld', expr.line, this.stage);
-      }
-      // `modelMatrix * vec4(pos, 1.0)` or `modelMatrix * vec4(normal, 0.0)`
-      if (expr.op === '*' && l.sym === 'modelMatrix') {
-        if (expr.right.kind === 'call' && expr.right.callee === 'vec4' && expr.right.args.length === 2) {
-          const wArg = this.lowerExpr(expr.right.args[1], env, fragOutName, onFragWrite);
-          if (wArg.constVal && wArg.constVal[0] === 0) {
-            return {id: -1, type: 'vec4', sym: 'worldNorm4'};
-          }
-        }
-        const extracted = !r.sym && r.type === 'vec4'
-          ? this.ssa.swizzle(r, 'xyz', expr.line, this.stage)
-          : this.extractSymPosId(r) ?? this.extractPositionFromGlPosition(expr.right, env);
-        return {
-          id: -1,
-          type: 'vec4',
-          sym: extracted ? `worldPos4:${extracted.id}` : 'worldPos4',
-        };
-      }
-      // `modelViewMatrix * vec4(pos, 1.0)` / `projectionMatrix * ...` / `viewMatrix * ...`
-      if (
-        expr.op === '*' &&
-        (l.sym === 'modelViewMatrix' ||
-          l.sym === 'projectionMatrix' ||
-          l.sym === 'viewMatrix' ||
-          l.sym === 'clipPos4' ||
-          r.sym === 'modelViewMatrix' ||
-          r.sym === 'worldPos4' ||
-          r.sym?.startsWith('worldPos4:') ||
-          r.sym?.startsWith('mvPos4:'))
-      ) {
-        const fromR = this.extractSymPosId(r);
-        if (fromR) return {id: -1, type: 'vec4', sym: `mvPos4:${fromR.id}`};
-        if (!r.sym && r.type === 'vec4') {
-          const xyz = this.ssa.swizzle(r, 'xyz', expr.line, this.stage);
-          return {id: -1, type: 'vec4', sym: `mvPos4:${xyz.id}`};
-        }
-        return {id: -1, type: 'vec4', sym: 'clipPos4'};
-      }
-      throw new GlslCompileError(
-        this.stage,
-        expr.line,
-        expr.op,
-        `Unsupported matrix/builtin expression '${l.sym ?? l.type} ${expr.op} ${r.sym ?? r.type}' at line ${expr.line}.`,
-      );
-    }
+    if (l.sym || r.sym) return this.lowerSymBinary(expr, l, r);
 
     switch (expr.op) {
-      case '+': return this.ssa.binary('add', l, r, expr.line, this.stage);
-      case '-': return this.ssa.binary('sub', l, r, expr.line, this.stage);
-      case '*': return this.ssa.binary('mul', l, r, expr.line, this.stage);
-      case '/': return this.ssa.binary('div', l, r, expr.line, this.stage);
-      case '%': return this.ssa.binary('mod', l, r, expr.line, this.stage);
+      case '+': return this.arith('add', l, r, expr.line);
+      case '-': return this.arith('sub', l, r, expr.line);
+      case '*': return this.arith('mul', l, r, expr.line);
+      case '/': return this.arith('div', l, r, expr.line);
+      case '%': return this.arith('mod', l, r, expr.line);
       case '>=': return this.ssa.step(r, l, expr.line, this.stage); // l >= r  <=> step(r, l)
       case '<=': return this.ssa.step(l, r, expr.line, this.stage); // l <= r  <=> step(l, r)
       case '<': {
@@ -2590,6 +3239,74 @@ class StageLowerer {
     }
   }
 
+  /**
+   * Symbolic matrix algebra. Matrices are tracked as transform chains
+   * (`mat:PVM`), transformed vectors as `pos:<chain>:<id>` / `dir:<chain>:<id>`
+   * (w = 1 / w = 0) so the space of every value is known exactly.
+   */
+  private lowerSymBinary(expr: Extract<Expr, {kind: 'binary'}>, l: SsaVal, r: SsaVal): SsaVal {
+    const line = expr.line;
+    const lc = matChain(l);
+    const rc = matChain(r);
+    if (expr.op === '*' && lc !== null) {
+      if (rc !== null) {
+        if (/[Nm]/.test(lc + rc)) {
+          this.fail(line, '*', `Products of normalMatrix / mat3(modelMatrix) with other matrices at line ${line} are unsupported.`);
+        }
+        return {id: -1, type: 'vec4', sym: `mat:${lc}${rc}`};
+      }
+      if (lc === 'N' || lc === 'm') {
+        const rawN = this.ssa.builtin('normalLocal', line, this.stage);
+        if (this.stage === 'vertex' && !r.sym && r.type === 'vec3' && r.id === rawN.id) {
+          return {id: -1, type: 'vec3', sym: lc === 'N' ? 'viewNormalDir' : 'worldNormalDir'};
+        }
+        this.fail(
+          line,
+          lc === 'N' ? 'normalMatrix' : 'mat3(modelMatrix)',
+          `'${chainName(lc)} * X' at line ${line} is only supported for the raw 'normal' attribute.`,
+        );
+      }
+      const rt = parseTransformedSym(r);
+      if (rt) return {id: -1, type: 'vec4', sym: `${rt.kind}:${lc}${rt.chain}:${rt.id}`};
+      if (!r.sym && r.type === 'vec4') {
+        const w = this.componentSource(r, 3).value;
+        const xyz = this.ssa.swizzle(r, 'xyz', line, this.stage);
+        if (w === 1) return {id: -1, type: 'vec4', sym: `pos:${lc}:${xyz.id}`};
+        if (w === 0) return {id: -1, type: 'vec4', sym: `dir:${lc}:${xyz.id}`};
+        this.fail(
+          line,
+          '*',
+          `'${chainName(lc)} * vec4(...)' at line ${line} requires a constant w of 1.0 (position) or 0.0 (direction).`,
+        );
+      }
+    }
+    if (expr.op === '-' && l.sym === 'cameraPosition') {
+      const pw = this.ssa.builtin('positionWorld', line, this.stage);
+      if (!r.sym && r.id === pw.id) return {id: -1, type: 'vec3', sym: 'viewDirUnnorm'};
+      this.fail(
+        line,
+        'cameraPosition',
+        `'cameraPosition - X' at line ${line} is only supported as normalize(cameraPosition - worldPosition) (there is no camera-position / distance builtin in extras.tsl).`,
+      );
+    }
+    // SHADE-R-10: normalize(worldPosition - cameraPosition) == -viewDirection.
+    if (expr.op === '-' && r.sym === 'cameraPosition') {
+      const pw = this.ssa.builtin('positionWorld', line, this.stage);
+      if (!l.sym && l.id === pw.id) return {id: -1, type: 'vec3', sym: 'viewDirUnnormNeg'};
+      this.fail(
+        line,
+        'cameraPosition',
+        `'X - cameraPosition' at line ${line} is only supported as normalize(worldPosition - cameraPosition) (there is no camera-position / distance builtin in extras.tsl).`,
+      );
+    }
+    const desc = (v: SsaVal) => (v.sym ? describeSym(v.sym, this.opts.poisonedVaryings) : v.type);
+    return this.fail(
+      line,
+      expr.op,
+      `Unsupported matrix/builtin expression '${desc(l)} ${expr.op} ${desc(r)}' at line ${line}.`,
+    );
+  }
+
   private lowerCall(
     expr: Extract<Expr, {kind: 'call'}>,
     env: LowerEnv,
@@ -2607,7 +3324,7 @@ class StageLowerer {
     }
     // `mat3(modelMatrix)` idiom in vertex shaders
     if (name === 'mat3' && expr.args.length === 1 && expr.args[0].kind === 'ident' && expr.args[0].name === 'modelMatrix') {
-      return {id: -1, type: 'vec4', sym: 'mat3_modelMatrix'};
+      return {id: -1, type: 'vec4', sym: 'mat:m'};
     }
     if (name === 'mat2' || name === 'mat3' || name === 'mat4') {
       throw new GlslCompileError(
@@ -2618,34 +3335,48 @@ class StageLowerer {
       );
     }
 
-    const args = expr.args.map((a) => this.lowerExpr(a, env, fragOutName, onFragWrite));
+    const rawArgs = expr.args.map((a) => this.lowerExpr(a, env, fragOutName, onFragWrite));
 
-    // Type constructors
-    if (name === 'float' || name === 'int' || name === 'uint' || name === 'bool') {
-      return this.ssa.construct('float', args, expr.line, this.stage);
+    // `normalize()` of the representable symbolic directions.
+    if (name === 'normalize' && rawArgs.length === 1 && rawArgs[0].sym) {
+      const s = rawArgs[0].sym;
+      if (s === 'worldNormalDir') return this.ssa.builtin('normalWorld', expr.line, this.stage);
+      if (s === 'viewDirUnnorm') return this.ssa.builtin('viewDirection', expr.line, this.stage);
+      if (s === 'viewDirUnnormNeg') {
+        return this.ssa.unary('neg', this.ssa.builtin('viewDirection', expr.line, this.stage), expr.line, this.stage);
+      }
+      if (s === 'viewNormalDir') return rawArgs[0];
     }
-    if (name === 'vec2' || name === 'ivec2' || name === 'bvec2') {
-      return this.ssa.construct('vec2', args, expr.line, this.stage);
+    const args = rawArgs.map((a) => this.requireValue(a, expr.line, `${name}()`));
+    const allInt = args.length > 0 && args.every((a) => a.isInt);
+
+    // Type constructors (SHADE-7: integer truncation and bool conversion)
+    if (name === 'int' || name === 'uint' || name === 'ivec2' || name === 'ivec3' || name === 'ivec4') {
+      const ty: TslType = name === 'ivec2' ? 'vec2' : name === 'ivec3' ? 'vec3' : name === 'ivec4' ? 'vec4' : 'float';
+      const c = this.ssa.construct(ty, args, expr.line, this.stage);
+      return allInt ? {...c, isInt: true} : this.truncInt(c, expr.line);
     }
-    if (name === 'vec3' || name === 'ivec3' || name === 'bvec3') {
-      return this.ssa.construct('vec3', args, expr.line, this.stage);
+    if (name === 'bool' || name === 'bvec2' || name === 'bvec3' || name === 'bvec4') {
+      const ty: TslType = name === 'bvec2' ? 'vec2' : name === 'bvec3' ? 'vec3' : name === 'bvec4' ? 'vec4' : 'float';
+      const c = this.ssa.construct(ty, args, expr.line, this.stage);
+      // bool(x) == (x != 0): 1 - step(abs(x), 0)
+      const one = this.ssa.constScalar(1, expr.line, this.stage);
+      const isZero = this.ssa.step(
+        this.ssa.unary('abs', c, expr.line, this.stage),
+        this.ssa.constScalar(0, expr.line, this.stage),
+        expr.line,
+        this.stage,
+      );
+      return this.ssa.binary('sub', one, isZero, expr.line, this.stage);
     }
-    if (name === 'vec4' || name === 'ivec4' || name === 'bvec4') {
-      return this.ssa.construct('vec4', args, expr.line, this.stage);
+    if (name === 'float' || name === 'vec2' || name === 'vec3' || name === 'vec4') {
+      const c = this.ssa.construct(name === 'float' ? 'float' : name, args, expr.line, this.stage);
+      return c.isInt ? {...c, isInt: false} : c;
     }
 
     // User-defined helper function (supports overloads by arity & param types)
     const userOverloads = this.parsed.functions.get(name);
     if (userOverloads && userOverloads.length > 0) {
-      // Canonical Ashima/simplex noise helper shortcut (avoids 128-node explosion)
-      if (
-        (name === 'snoise' || name === 'simplexNoise' || name === 'simplexNoise2D' || name === 'simplexNoise3D') &&
-        args.length === 1 &&
-        (args[0].type === 'vec2' || args[0].type === 'vec3')
-      ) {
-        const opName: TslOpName = args[0].type === 'vec2' ? 'simplexNoise2D' : 'simplexNoise3D';
-        return this.ssa.op(opName, 'float', [args[0]], expr.line, this.stage);
-      }
       const userFn =
         userOverloads.find(
           (f) =>
@@ -2654,14 +3385,39 @@ class StageLowerer {
         ) ??
         userOverloads.find((f) => f.params.length === args.length) ??
         userOverloads[0];
-      return this.inlineFunction(userFn, args, expr.line, fragOutName, onFragWrite);
+      // SHADE-11: only substitute the builtin simplex op when the user's
+      // helper is verified (by evaluation) to be the matching Ashima noise.
+      if (
+        !this.opts.probe &&
+        SNOISE_NAMES.has(name) &&
+        args.length === 1 &&
+        (args[0].type === 'vec2' || args[0].type === 'vec3') &&
+        this.isCanonicalSimplex(userFn, args[0].type)
+      ) {
+        const opName: TslOpName = args[0].type === 'vec2' ? 'simplexNoise2D' : 'simplexNoise3D';
+        const n01 = this.ssa.op(opName, 'float', [args[0]], expr.line, this.stage);
+        // extras.tsl noise is remapped to [0, 1]; Ashima snoise returns [-1, 1].
+        return this.ssa.binary(
+          'sub',
+          this.ssa.binary('mul', n01, this.ssa.constScalar(2, expr.line, this.stage), expr.line, this.stage),
+          this.ssa.constScalar(1, expr.line, this.stage),
+          expr.line,
+          this.stage,
+        );
+      }
+      return this.inlineFunction(userFn, args, expr.line, fragOutName, onFragWrite, env);
     }
+
+    const withInt = (v: SsaVal): SsaVal => (allInt ? {...v, isInt: true} : v);
 
     // Standard GLSL built-ins
     if (args.length === 1) {
       const a = args[0];
+      if (name === 'abs' || name === 'sign') {
+        return withInt(this.ssa.unary(name, a, expr.line, this.stage));
+      }
       if (
-        name === 'abs' || name === 'sign' || name === 'floor' || name === 'ceil' ||
+        name === 'floor' || name === 'ceil' ||
         name === 'fract' || name === 'sqrt' || name === 'exp' || name === 'log' ||
         name === 'sin' || name === 'cos' || name === 'normalize'
       ) {
@@ -2724,7 +3480,10 @@ class StageLowerer {
 
     if (args.length === 2) {
       const [a, b] = args;
-      if (name === 'mod' || name === 'pow' || name === 'min' || name === 'max') {
+      if (name === 'min' || name === 'max') {
+        return withInt(this.ssa.binary(name, a, b, expr.line, this.stage));
+      }
+      if (name === 'mod' || name === 'pow') {
         return this.ssa.binary(name, a, b, expr.line, this.stage);
       }
       if (name === 'atan' || name === 'atan2') {
@@ -2778,7 +3537,7 @@ class StageLowerer {
         if ((lo.type !== a.type && lo.type !== 'float') || lo.type !== hi.type) {
           throw new GlslCompileError(this.stage, expr.line, 'clamp', `Invalid 'clamp()' argument types at line ${expr.line}.`);
         }
-        return this.ssa.op('clamp', a.type, [a, lo, hi], expr.line, this.stage);
+        return withInt(this.ssa.op('clamp', a.type, [a, lo, hi], expr.line, this.stage));
       }
       if (name === 'smoothstep') {
         let e0 = a;
@@ -2803,12 +3562,59 @@ class StageLowerer {
     );
   }
 
+  /**
+   * Verifies by constant evaluation that a user `snoise` helper is the Ashima
+   * simplex noise implemented by the extras.tsl `simplexNoise2D/3D` ops
+   * (remapped to [-1, 1]); anything else is inlined verbatim.
+   */
+  private isCanonicalSimplex(fn: FuncDecl, argTy: 'vec2' | 'vec3'): boolean {
+    const cached = this.canonicalNoiseCache.get(fn);
+    if (cached !== undefined) return cached;
+    let ok =
+      fn.params.length === 1 &&
+      glslToTslType(fn.params[0].type) === argTy &&
+      glslToTslType(fn.returnType) === 'float';
+    const probes = argTy === 'vec2' ? SNOISE_PROBES_2D : SNOISE_PROBES_3D;
+    for (const p of probes) {
+      if (!ok) break;
+      const got = this.probeUserFunction(fn, [p]);
+      const ref =
+        argTy === 'vec2'
+          ? 2 * tslSimplexNoise2D(p[0], p[1]) - 1
+          : 2 * tslSimplexNoise3D(p[0], p[1], p[2]) - 1;
+      ok = got !== null && Math.abs(got - ref) <= 2e-3;
+    }
+    this.canonicalNoiseCache.set(fn, ok);
+    return ok;
+  }
+
+  /** Evaluates a helper on constant inputs in a throwaway builder (or null). */
+  private probeUserFunction(fn: FuncDecl, argVals: ReadonlyArray<readonly number[]>): number | null {
+    try {
+      const ssa = new TslSsaBuilder(4096, true);
+      const lw = new StageLowerer(this.stage, this.parsed, ssa, undefined, {
+        maxUnroll: this.maxUnroll,
+        timeUniformNames: new Set(),
+        timeAssumed: false,
+        probe: true,
+      });
+      const root: LowerEnv = {vars: new Map()};
+      lw.rootEnvRef = root;
+      const args = argVals.map((v) => ssa.constVec(v));
+      const r = lw.inlineFunction(fn, args, fn.line, 'gl_FragColor', () => {}, root);
+      return r.constVal && r.type === 'float' ? r.constVal[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
   private inlineFunction(
     fn: FuncDecl,
     args: readonly SsaVal[],
     callLine: number,
     fragOutName: string,
     onFragWrite: () => void,
+    callerEnv?: LowerEnv,
   ): SsaVal {
     if (this.callStack.has(fn.name)) {
       throw new GlslCompileError(
@@ -2835,17 +3641,22 @@ class StageLowerer {
       );
     }
 
-    // Build local scope inheriting root globals (uniforms, varyings, consts, cameraPosition) + bound params
+    // SHADE-18: helpers see only globals (the outermost scope of the caller's
+    // environment chain, which is a branch-local copy inside `if` merges) plus
+    // their bound parameters, never the caller's locals.
+    let globalsEnv: LowerEnv | undefined = callerEnv ?? this.rootEnvRef ?? undefined;
+    while (globalsEnv?.parent) globalsEnv = globalsEnv.parent;
     const fnEnv: LowerEnv = {
       vars: new Map(),
-      parent: this.rootEnvRef ?? undefined,
+      parent: globalsEnv,
     };
     for (let i = 0; i < fn.params.length; i++) {
       const pTy = glslToTslType(fn.params[i].type);
       if (!pTy) {
         throw new GlslCompileError(this.stage, callLine, fn.params[i].type, `Unsupported param type '${fn.params[i].type}'.`);
       }
-      fnEnv.vars.set(fn.params[i].name, this.coerceType(args[i], pTy, callLine));
+      const bound = this.coerceType(args[i], pTy, callLine);
+      fnEnv.vars.set(fn.params[i].name, {...bound, isInt: fn.params[i].isInt});
     }
 
     this.callStack.add(fn.name);
@@ -2868,7 +3679,8 @@ class StageLowerer {
           `Helper function '${fn.name}()' did not return a value.`,
         );
       }
-      return this.coerceType(ret, retTy, callLine);
+      const out = this.coerceType(ret, retTy, callLine);
+      return {...out, isInt: fn.returnsInt};
     } finally {
       this.inlineDepth--;
       this.callStack.delete(fn.name);
@@ -2908,35 +3720,96 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
   const rawFs = String(input.fragmentShader ?? '');
   const maxChars = input.maxSourceChars ?? MAX_GLSL_SOURCE_CHARS;
   const maxUnroll = input.maxUnroll ?? MAX_GLSL_UNROLL;
+  const notes: string[] = [];
+  const addNotes = (ns: readonly string[]) => {
+    for (const n of ns) if (!notes.includes(n)) notes.push(n);
+  };
+
+  // SHADE-9/19: predefined macros + `material.defines` (Three.js emits
+  // `#define NAME VALUE` for every entry whose value is not `false`).
+  const initialDefines = new Map<string, string>([
+    ['GL_ES', '1'],
+    ['__VERSION__', '300'],
+  ]);
+  if (input.defines && typeof input.defines === 'object') {
+    for (const [k, v] of Object.entries(input.defines)) {
+      if (v === false || v === undefined || v === null) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || FORBIDDEN_UNIFORM_KEYS.has(k)) continue;
+      const str = String(v);
+      if (str.length > 256 || /[\r\n]/.test(str)) continue;
+      initialDefines.set(k, str.trim());
+    }
+  }
+  // SHADE-10: explicit per-frame time uniforms, or naming conventions (noted).
+  const timeAssumed = input.timeUniformNames === undefined;
+  const timeUniformNames = new Set<string>(
+    timeAssumed ? TIME_UNIFORM_NAMES : input.timeUniformNames,
+  );
+  const measuredTimeUniformNames = new Set<string>(
+    (input.measuredTimeUniformNames ?? []).filter((n) => typeof n === 'string'),
+  );
+  const timeUniformsOut = new Set<string>();
+  // SHADE-R-6: __VERSION__ per stage (see GlslToTslInput.defines).
+  // Also honor an explicit `#version` on direct calls where `rawShader` is omitted;
+  // explicit `ShaderMaterial` (`rawShader: false`) always gets 300 (Three.js WebGL2).
+  const definesFor = (src: string): Map<string, string> => {
+    const gv = String(input.glslVersion ?? '').trim();
+    const m = /^[ \t]*#[ \t]*version[ \t]+(\d+)/m.exec(
+      stripCommentsPreserveLines(src),
+    );
+    if (!input.rawShader && !(input.rawShader === undefined && m)) {
+      return initialDefines;
+    }
+    const ver = gv ? (gv.startsWith('300') ? '300' : '100') : m ? (m[1] === '300' ? '300' : '100') : '100';
+    if (ver === '300') return initialDefines;
+    const d = new Map(initialDefines);
+    d.set('__VERSION__', ver);
+    return d;
+  };
 
   try {
-    const ssa = new TslSsaBuilder();
+    // Allow bounded dead pre-compaction nodes (e.g. unreferenced constants or
+    // inlined single-call legacy snoise); validateTslGraph enforces MAX_TSL_NODES
+    // strictly on the compacted live graph below.
+    const ssa = new TslSsaBuilder(MAX_TSL_NODES * 4);
     let varyings: Map<string, SsaVal> = new Map();
+    let poisonedVaryings: Map<string, string> = new Map();
     let displacedPosition: SsaVal | null = null;
 
     if (rawVs.trim().length > 0) {
-      const ppV = preprocessGlsl(rawVs, 'vertex', maxChars);
+      const ppV = preprocessGlsl(rawVs, 'vertex', maxChars, definesFor(rawVs));
       const toksV = tokenizeGlsl(ppV.code, 'vertex');
       const parsedV = new GlslParser(toksV, 'vertex').parse();
-      const loweredV = new StageLowerer('vertex', parsedV, ssa, input.uniforms, undefined, maxUnroll).lower();
+      const lowererV = new StageLowerer('vertex', parsedV, ssa, input.uniforms, {
+        maxUnroll,
+        timeUniformNames,
+        timeAssumed,
+        measuredTimeUniformNames,
+        timeUniformsOut,
+      });
+      const loweredV = lowererV.lower();
       varyings = loweredV.varyings;
+      poisonedVaryings = loweredV.poisonedVaryings;
       displacedPosition = loweredV.displacedPosition;
+      addNotes(lowererV.notes);
     }
 
     let fragColor: SsaVal | null = null;
     if (rawFs.trim().length > 0) {
-      const ppF = preprocessGlsl(rawFs, 'fragment', maxChars);
+      const ppF = preprocessGlsl(rawFs, 'fragment', maxChars, definesFor(rawFs));
       const toksF = tokenizeGlsl(ppF.code, 'fragment');
       const parsedF = new GlslParser(toksF, 'fragment').parse();
-      const loweredF = new StageLowerer(
-        'fragment',
-        parsedF,
-        ssa,
-        input.uniforms,
-        varyings,
+      const lowererF = new StageLowerer('fragment', parsedF, ssa, input.uniforms, {
+        incomingVaryings: varyings,
+        poisonedVaryings,
         maxUnroll,
-      ).lower();
-      fragColor = loweredF.fragColor;
+        timeUniformNames,
+        timeAssumed,
+        measuredTimeUniformNames,
+        timeUniformsOut,
+      });
+      fragColor = lowererF.lower().fragColor;
+      addNotes(lowererF.notes);
     }
 
     const outputs: Record<string, number> = {};
@@ -2945,12 +3818,17 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
     let hasPosition = false;
 
     if (fragColor) {
-      const rgb =
+      const rawRgb =
         fragColor.type === 'vec4'
           ? ssa.swizzle(fragColor, 'xyz', 1, 'fragment')
           : fragColor.type === 'vec3'
             ? fragColor
             : ssa.construct('vec3', [fragColor], 1, 'fragment');
+      // SHADE-1: ShaderMaterial / RawShaderMaterial output is written to the
+      // (sRGB) framebuffer unconverted (no `colorspace_fragment`; `#include`
+      // is rejected), so the displayed value is clamp(gl_FragColor.rgb, 0, 1)
+      // interpreted as sRGB. extras.tsl / glTF colors are linear, so decode.
+      const rgb = srgbDecodeClamped(ssa, rawRgb);
       outputs.color = rgb.id;
 
       if (input.additive) {
@@ -3030,7 +3908,9 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
       hasEmissive,
       hasPosition,
       usesTime: validated.graph.usesTime,
+      timeUniforms: [...timeUniformsOut],
       unlit: !input.additive && fragColor !== null,
+      notes,
     };
   } catch (err) {
     if (err instanceof GlslCompileError) {
@@ -3052,6 +3932,36 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
       reason: String((err as Error)?.message || err),
     };
   }
+}
+
+/**
+ * Exact sRGB EOTF on a clamped color, built from extras.tsl ops:
+ * `mix(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c))`.
+ */
+function srgbDecodeClamped(ssa: TslSsaBuilder, rgb: SsaVal): SsaVal {
+  const st = 'fragment' as const;
+  if (rgb.constVal) {
+    return ssa.constVec(
+      rgb.constVal.map((v) => {
+        const x = Math.min(1, Math.max(0, v));
+        return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+      }),
+      1,
+      st,
+    );
+  }
+  const c = ssa.op('clamp', rgb.type, [rgb, ssa.constScalar(0, 1, st), ssa.constScalar(1, 1, st)], 1, st);
+  const lo = ssa.binary('div', c, ssa.constScalar(12.92, 1, st), 1, st);
+  const hiBase = ssa.binary(
+    'div',
+    ssa.binary('add', c, ssa.constScalar(0.055, 1, st), 1, st),
+    ssa.constScalar(1.055, 1, st),
+    1,
+    st,
+  );
+  const hi = ssa.binary('pow', hiBase, ssa.constScalar(2.4, 1, st), 1, st);
+  const sel = ssa.step(ssa.constScalar(0.04045, 1, st), c, 1, st);
+  return ssa.mix(lo, hi, sel, 1, st);
 }
 
 function compactSsaGraph(

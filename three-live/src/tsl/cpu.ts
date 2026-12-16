@@ -216,10 +216,17 @@ export function tslSimplexNoise3D(vx: number, vy: number, vz: number): number {
     const j = pk - 49 * Math.floor(pk * ns * ns);
     const x_ = Math.floor(j * ns);
     const y_ = Math.floor(j - 7 * x_);
-    let gxK = x_ * (2 / 7) + 1 / 7 - 1;
-    let gyK = y_ * (2 / 7) + 1 / 7 - 1;
-    const gzK = 1 - Math.abs(gxK) - Math.abs(gyK);
-    const sz = gzK < 0 ? 1 : 0;
+    // webgl-noise: ns = (2/7, 1/14 - 1, 1/7); evaluate in f32 so the 7
+    // equatorial lattice points (exact h == 0) take the same fold branch as
+    // GLSL/WGSL/Rust f32 (and from-glsl's constant-folding probe).
+    let gxK = Math.fround(
+      Math.fround(x_ * Math.fround(2 / 7)) + Math.fround(1 / 14 - 1),
+    );
+    let gyK = Math.fround(
+      Math.fround(y_ * Math.fround(2 / 7)) + Math.fround(1 / 14 - 1),
+    );
+    const gzK = Math.fround(Math.fround(1 - Math.abs(gxK)) - Math.abs(gyK));
+    const sz = gzK <= 0 ? 1 : 0;
     gxK -= sz * (gxK >= 0 ? 1 : -1);
     gyK -= sz * (gyK >= 0 ? 1 : -1);
     const inv = taylorInvSqrtScalar(gxK * gxK + gyK * gyK + gzK * gzK);

@@ -4203,15 +4203,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/nonpbr_rectarea_ktx2_test.ts"
+          "test": "three-live/tests/nonpbr_rectarea_ktx2_test.ts",
+          "notes": "RectAreaLight renders as the flux-matched KHR_lights_punctual spot (intensity = L*w*h), the same approximation every glTF viewer shows (TL114); rectWidth/rectHeight (extras.rectAreaLight) are parsed as metadata only because the exported glTF has no rectangular area-light primitive. KTX2 images pass through as KHR_texture_basisu (extensionsRequired when no fallback); ktx2TextureCount is diagnostic and decoding relies on the glTF loader or the standard fallback source. MeshNormalMaterial / MeshToonMaterial presets are TL113 approximations (world-space normals; toon ramp modulating a lit material)."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NonPbrRectAreaKtx2Tests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NonPbrRectAreaKtx2Tests.swift",
+          "notes": "RectAreaLight renders as the flux-matched KHR_lights_punctual spot (intensity = L*w*h), the same approximation every glTF viewer shows (TL114); rectWidth/rectHeight (extras.rectAreaLight) are parsed as metadata only because RealityKit has no rectangular area-light primitive. KTX2 images pass through as KHR_texture_basisu (extensionsRequired when no fallback); ktx2TextureCount is diagnostic and decoding relies on the glTF loader or the standard fallback source. MeshNormalMaterial / MeshToonMaterial presets are TL113 approximations (world-space normals; toon ramp modulating a lit material)."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/NonPbrRectAreaKtx2Test.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/NonPbrRectAreaKtx2Test.kt",
+          "notes": "RectAreaLight renders as the flux-matched KHR_lights_punctual spot (intensity = L*w*h), the same approximation every glTF viewer shows (TL114); rectWidth/rectHeight (extras.rectAreaLight) are parsed as metadata only because Filament has no rectangular area-light primitive. KTX2 images pass through as KHR_texture_basisu (extensionsRequired when no fallback); ktx2TextureCount is diagnostic and decoding relies on the glTF loader or the standard fallback source. MeshNormalMaterial / MeshToonMaterial presets are TL113 approximations (world-space normals; toon ramp modulating a lit material)."
         }
       }
     },
@@ -4302,11 +4305,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GlslToTslParityTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GlslToTslParityTests.swift",
+          "notes": "Transpiled extras.tsl graphs validate and evaluate on device, but RealityKit does not render vertex displacement: outputs.position is carried only as UsdPreviewSurface displacement, which RealityKit ignores (TL115 at export). XRTslMaterialValidator.evaluateVertexPositionCpu is a test-only CPU reference that returns nil for graphs it cannot evaluate exactly (world-space builtins, 3D / cellular / triplanar noise)."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GlslToTslParityTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GlslToTslParityTest.kt",
+          "notes": "Transpiled extras.tsl graphs compile to Filament materials (materialVertex for outputs.position); TslMaterialCompiler.evaluateVertexPosition is a test-only CPU reference that returns null for graphs it cannot evaluate exactly (world-space builtins, 3D / cellular / triplanar noise)."
         }
       }
     },

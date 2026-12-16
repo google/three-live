@@ -1023,6 +1023,7 @@ export class SafeShaderMaterial extends SafeMeshStandardMaterial {
   public uniforms: Record<string, {value: unknown}>;
   public vertexShader: string;
   public fragmentShader: string;
+  public glslVersion: string | null = null;
 
   constructor(params: Record<string, any> = {}, raw = false) {
     const u = params.uniforms ?? {};
@@ -1047,6 +1048,12 @@ export class SafeShaderMaterial extends SafeMeshStandardMaterial {
     this.uniforms = u;
     this.vertexShader = String(params.vertexShader ?? '');
     this.fragmentShader = String(params.fragmentShader ?? '');
+    if (params.glslVersion !== undefined) {
+      this.glslVersion = params.glslVersion;
+    }
+    // Three.js ShaderMaterial defines (not MeshStandardMaterial's `STANDARD`).
+    this.defines =
+      params.defines && typeof params.defines === 'object' ? {...params.defines} : {};
     if (params.blending !== undefined) {
       this.blending = params.blending;
     }

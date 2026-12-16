@@ -2087,13 +2087,22 @@ mod html_lint {
                 rect.lookAt(0, 0, 0);
                 scene.add(rect);
 
-                // KTX2 CompressedTexture with PNG fallback
-                const ktx = new Uint8Array(96);
+                // KTX2 CompressedTexture (minimal valid ETC1S / BasisLZ header) with PNG fallback
+                const ktx = new Uint8Array(164);
                 const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
                 for (let i = 0; i < 12; i++) ktx[i] = magic[i];
                 const dv = new DataView(ktx.buffer);
                 dv.setUint32(20, 64, true);
                 dv.setUint32(24, 64, true);
+                dv.setUint32(36, 1, true);
+                dv.setUint32(40, 1, true);
+                dv.setUint32(44, 1, true);
+                dv.setUint32(48, 104, true);
+                dv.setUint32(52, 44, true);
+                dv.setUint32(80, 148, true);
+                dv.setUint32(88, 16, true);
+                dv.setUint32(104, 44, true);
+                ktx[116] = 163;
                 const ctex = new THREE.CompressedTexture([], 64, 64);
                 ctex.userData = {
                     ktx2Bytes: ktx,
@@ -2153,11 +2162,18 @@ mod html_lint {
                 .expect("RectAreaLight spot light parsed");
             assert_eq!(rect_light.rect_width, Some(4.0));
             assert_eq!(rect_light.rect_height, Some(2.0));
+            // Flux-matched spot intensity I = L * w * h (2 * 4 * 2 = 16).
+            assert!(
+                (rect_light.intensity - 16.0).abs() < 1e-3,
+                "expected RectAreaLight spot intensity 16.0, got {}",
+                rect_light.intensity
+            );
 
-            // USDZ emits native OpenUSD def RectLight
+            // USDZ emits native OpenUSD def RectLight with original luminance.
             let usdz = transcode_three_to_usdz(script).expect("C4 script compiles to USDZ");
             let usdz_text = String::from_utf8_lossy(&usdz);
             assert!(usdz_text.contains("def RectLight \"StudioSoftbox\""));
+            assert!(usdz_text.contains("float inputs:intensity = 2.0"));
             assert!(usdz_text.contains("float inputs:width = 4.0"));
             assert!(usdz_text.contains("float inputs:height = 2.0"));
         }
@@ -2440,7 +2456,8 @@ mod html_lint {
             let wave_validated =
                 crate::tsl::validate_tsl_graph(&glb_wave["extras"]["tsl"], "WaveMat")
                     .expect("Rust tsl.rs validates transpiled WaveMat");
-            assert!(wave_validated.uses_vertex_position && wave_validated.uses_time);
+            // Nothing animates `uTime` in this script, so it stays a static uniform.
+            assert!(wave_validated.uses_vertex_position && !wave_validated.uses_time);
             let ev = crate::tsl::evaluate_tsl_graph(
                 &wave_validated,
                 &crate::tsl::TslEvalContext {

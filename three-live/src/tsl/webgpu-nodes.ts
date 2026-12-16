@@ -212,10 +212,11 @@ function tslSimplexNoise3D(v: AnyNode): AnyNode {
     const j = pk.sub(TSL.floor(pk.mul(ns * ns)).mul(49.0));
     const x_ = TSL.floor(j.mul(ns));
     const y_ = TSL.floor(j.sub(x_.mul(7.0)));
-    const gx0 = x_.mul(2.0 / 7.0).add(1.0 / 7.0 - 1.0);
-    const gy0 = y_.mul(2.0 / 7.0).add(1.0 / 7.0 - 1.0);
+    // webgl-noise: ns = (2/7, 1/14 - 1, 1/7); sh = -step(h, 0) (h <= 0).
+    const gx0 = x_.mul(2.0 / 7.0).add(1.0 / 14.0 - 1.0);
+    const gy0 = y_.mul(2.0 / 7.0).add(1.0 / 14.0 - 1.0);
     const gz = TSL.float(1.0).sub(TSL.abs(gx0)).sub(TSL.abs(gy0));
-    const sz = TSL.select(gz.lessThan(0.0), TSL.float(1.0), TSL.float(0.0));
+    const sz = TSL.select(gz.lessThanEqual(0.0), TSL.float(1.0), TSL.float(0.0));
     const gx = gx0.sub(sz.mul(TSL.select(gx0.greaterThanEqual(0.0), TSL.float(1.0), TSL.float(-1.0))));
     const gy = gy0.sub(sz.mul(TSL.select(gy0.greaterThanEqual(0.0), TSL.float(1.0), TSL.float(-1.0))));
     const inv = TSL.float(1.7928429).sub(

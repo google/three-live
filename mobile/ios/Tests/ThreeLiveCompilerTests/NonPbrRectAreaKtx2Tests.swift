@@ -45,12 +45,22 @@ final class NonPbrRectAreaKtx2Tests: XCTestCase {
     rect.lookAt(0, 0, 0);
     scene.add(rect);
 
-    const ktx = new Uint8Array(96);
+    // Minimal valid KHR_texture_basisu container (ETC1S / BasisLZ, 1 level, 2D).
+    const ktx = new Uint8Array(164);
     const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
     for (let i = 0; i < 12; i++) ktx[i] = magic[i];
     const dv = new DataView(ktx.buffer);
     dv.setUint32(20, 64, true);
     dv.setUint32(24, 64, true);
+    dv.setUint32(36, 1, true);
+    dv.setUint32(40, 1, true);
+    dv.setUint32(44, 1, true);
+    dv.setUint32(48, 104, true);
+    dv.setUint32(52, 44, true);
+    dv.setUint32(80, 148, true);
+    dv.setUint32(88, 16, true);
+    dv.setUint32(104, 44, true);
+    ktx[116] = 163;
     const ctex = new THREE.CompressedTexture([], 64, 64);
     ctex.userData = {
       ktx2Bytes: ktx,
@@ -78,10 +88,13 @@ final class NonPbrRectAreaKtx2Tests: XCTestCase {
       session.punctualLights.first(where: { $0.type == "spot" && $0.rectWidth != nil }))
     XCTAssertEqual(rectLight.rectWidth ?? 0, 4.0, accuracy: 0.001)
     XCTAssertEqual(rectLight.rectHeight ?? 0, 2.0, accuracy: 0.001)
+    // Flux-matched spot intensity I = L * w * h (Three.js power parity).
+    XCTAssertEqual(rectLight.intensity, 2.0 * 4.0 * 2.0, accuracy: 0.001)
 
     let usdz = try await ThreeCompiler.compileUSDZ(Self.c4Script)
     let usdzText = String(decoding: usdz, as: UTF8.self)
     XCTAssertTrue(usdzText.contains("def RectLight \"StudioSoftbox\""))
+    XCTAssertTrue(usdzText.contains("float inputs:intensity = 2.0"))
     XCTAssertTrue(usdzText.contains("float inputs:width = 4.0"))
     XCTAssertTrue(usdzText.contains("float inputs:height = 2.0"))
   }
