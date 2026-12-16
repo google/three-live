@@ -564,7 +564,7 @@ export function isSolarEventName(raw: unknown): string | null {
   let k = raw
     .trim()
     .toLowerCase()
-    .replace(/[\s_]+/g, '-')
+    .replace(/[\s_-]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (k === 'goldenhour') k = 'golden-hour';
   else if (k === 'bluehour') k = 'blue-hour';
@@ -1847,7 +1847,7 @@ export function dayOfYearFromIsoDate(date?: string | number | null): number {
 
 /** Converts a 1-based day-of-year (`1..366`) into an ISO `'YYYY-MM-DD'` date string. */
 export function isoDateFromDayOfYear(dayOfYear: number, year = 2026): string {
-  const y = Number.isFinite(year) ? Math.round(year) : 2026;
+  const y = Number.isFinite(year) ? cl(Math.round(year), 1, 9999) : 2026;
   const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
   const maxDoy = leap ? 366 : 365;
   let rem = fin(dayOfYear) ? cl(Math.round(dayOfYear), 1, maxDoy) : 172;
@@ -1943,10 +1943,24 @@ export function solveSolarEvents(
       const haDeg = (Math.acos(cosHa) / rad) * (rising ? -1 : 1);
       return wrap24((720 + 4 * haDeg - 4 * lon - eq + 60 * tz) / 60);
     };
-    const h1 = at(sn.eq, sn.decl);
-    if (h1 === null) return null;
-    const s2 = spencerDeclEq(doy, h1);
-    return at(s2.eq, s2.decl) ?? h1;
+    let h = at(sn.eq, sn.decl);
+    if (h === null) return null;
+    for (let iter = 0; iter < 6; iter++) {
+      const si = spencerDeclEq(doy, h);
+      const next = at(si.eq, si.decl);
+      if (next === null) return null;
+      const rawDiff = Math.abs(next - h);
+      const diff = rawDiff > 12 ? 24 - rawDiff : rawDiff;
+      h = next;
+      if (diff <= 1e-5) break;
+    }
+    const sv = spencerDeclEq(doy, h);
+    const tst = (((h * 60 + sv.eq + 4 * lon - 60 * tz) % 1440) + 1440) % 1440;
+    const ha = (tst / 4 - 180) * rad;
+    const ev =
+      Math.asin(cl(sinLat * Math.sin(sv.decl) + cosLat * Math.cos(sv.decl) * Math.cos(ha), -1, 1)) /
+      rad;
+    return Math.abs(ev - targetDeg) <= 0.05 ? h : null;
   };
 
   return {

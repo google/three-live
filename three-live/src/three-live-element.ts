@@ -2201,6 +2201,7 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'time-of-day':
+        if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setTimeOfDay?.(newVal);
         v?.render();
         break;
@@ -2230,6 +2231,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'solar-latitude':
       case 'solar-date':
       case 'north-yaw':
+        if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setSkyConfig?.({[name.replace(/-./g, (m) => m[1]!.toUpperCase())]: newVal});
         v?.render();
         break;
@@ -4747,7 +4749,9 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    const target = e.target as HTMLElement | null;
+    const target =
+      ((typeof e.composedPath === 'function' ? e.composedPath()[0] : null) as HTMLElement | null) ??
+      (e.target as HTMLElement | null);
     if (target && target !== (this as unknown as HTMLElement)) {
       const tag = String((target as any).tagName || '').toUpperCase();
       if (

@@ -18,12 +18,20 @@
  */
 
 import {
+  dayOfYearFromIsoDate,
   isoDateFromDayOfYear,
   solveSolarEvents,
   type DaylightState,
   type SolarEvents,
   type SolarOptions,
 } from './daylight';
+
+function isValidIsoDate(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = +m[1]!;
+  return y >= 1 && y <= 9999 && isoDateFromDayOfYear(dayOfYearFromIsoDate(s), y) === s;
+}
 
 export type DaylightControlsMode = 'full' | 'compact';
 
@@ -89,7 +97,8 @@ export interface DaylightControlsSnapshot {
 export interface DaylightControlsCallbacks {
   onScrubStart(): void;
   onTimeInput(hour: number): void;
-  onScrubEnd(hour: number): void;
+  /** Fired at most once per drag/change; `hour` is `null` if the slider value never changed. */
+  onScrubEnd(hour: number | null): void;
   onDateChange(isoDate: string): void;
   onEventSelect(eventKey: string): void;
 }
@@ -160,12 +169,20 @@ export function createDaylightControls(
       'pointer-events:auto;display:flex;flex-direction:column;gap:6px;user-select:none',
   );
 
-  // Stop pointer/wheel events from reaching orbit controls underneath.
+  // Stop pointer/wheel/keyboard events from reaching orbit controls or host shortcuts underneath.
   // tslint:disable-next-line:no-any
   const stopProp = (e: any) => {
     if (typeof e?.stopPropagation === 'function') e.stopPropagation();
   };
-  for (const evName of ['pointerdown', 'pointermove', 'mousedown', 'touchstart', 'wheel']) {
+  for (const evName of [
+    'pointerdown',
+    'pointermove',
+    'mousedown',
+    'touchstart',
+    'wheel',
+    'keydown',
+    'keyup',
+  ]) {
     on(root, evName, stopProp);
   }
 
@@ -222,7 +239,7 @@ export function createDaylightControls(
   );
   on(dateInput, 'change', () => {
     const val = typeof dateInput.value === 'string' ? dateInput.value.trim() : '';
-    if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    if (isValidIsoDate(val)) {
       callbacks.onDateChange(val);
     }
   });
@@ -263,19 +280,57 @@ export function createDaylightControls(
   setStyle(slider, 'width:100%;margin:0;cursor:pointer;accent-color:#f59e0b;position:relative;z-index:1');
 
   let scrubbing = false;
+  let dirty = false;
+  let lastSliderVal = '12.00';
+  let detachGlobalRelease: (() => void) | null = null;
+  const clearGlobalRelease = () => {
+    if (detachGlobalRelease) {
+      detachGlobalRelease();
+      detachGlobalRelease = null;
+    }
+  };
+  cleanups.push(clearGlobalRelease);
+  const attachGlobalRelease = () => {
+    clearGlobalRelease();
+    // tslint:disable-next-line:no-any
+    const target: any =
+      typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+        ? window
+        : typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+          ? document
+          : null;
+    if (!target || target === slider) return;
+    const onGlobalEnd = () => endScrub(false);
+    const evs = ['pointerup', 'mouseup', 'pointercancel', 'touchend', 'touchcancel'];
+    for (const ev of evs) target.addEventListener(ev, onGlobalEnd);
+    detachGlobalRelease = () => {
+      if (typeof target.removeEventListener !== 'function') return;
+      for (const ev of evs) target.removeEventListener(ev, onGlobalEnd);
+    };
+  };
   const startScrub = () => {
     if (!scrubbing) {
       scrubbing = true;
+      attachGlobalRelease();
       callbacks.onScrubStart();
     }
   };
-  const endScrub = () => {
+  const endScrub = (fromChange: boolean) => {
     const h = Number(slider.value);
     const norm = Number.isFinite(h) ? (h >= 24 ? 23.99 : Math.max(0, h)) : 12;
-    if (scrubbing) {
-      scrubbing = false;
+    if (fromChange && !dirty) {
+      const prev = Number(lastSliderVal);
+      if (Number.isFinite(prev) && Math.abs(norm - prev) > 1e-4) {
+        dirty = true;
+      }
     }
-    callbacks.onScrubEnd(norm);
+    if (!scrubbing && !(fromChange && dirty)) return;
+    const commitHour = dirty ? norm : null;
+    if (dirty) lastSliderVal = slider.value;
+    scrubbing = false;
+    dirty = false;
+    clearGlobalRelease();
+    callbacks.onScrubEnd(commitHour);
   };
   for (const evName of ['pointerdown', 'mousedown', 'touchstart']) {
     on(slider, evName, startScrub);
@@ -283,12 +338,16 @@ export function createDaylightControls(
   on(slider, 'input', () => {
     const h = Number(slider.value);
     if (!Number.isFinite(h)) return;
+    const norm = h >= 24 ? 23.99 : Math.max(0, h);
+    dirty = true;
+    lastSliderVal = slider.value;
     startScrub();
-    callbacks.onTimeInput(h >= 24 ? 23.99 : Math.max(0, h));
+    callbacks.onTimeInput(norm);
   });
-  for (const evName of ['change', 'pointerup', 'mouseup', 'touchend']) {
-    on(slider, evName, endScrub);
+  for (const evName of ['pointerup', 'mouseup', 'touchend', 'pointercancel', 'touchcancel', 'blur']) {
+    on(slider, evName, () => endScrub(false));
   }
+  on(slider, 'change', () => endScrub(true));
 
   sliderWrap.appendChild(sunriseTick);
   sliderWrap.appendChild(sunsetTick);
@@ -318,6 +377,8 @@ export function createDaylightControls(
     setStyle(btn, chipStyle(false));
     on(btn, 'click', () => {
       scrubbing = false;
+      dirty = false;
+      clearGlobalRelease();
       callbacks.onEventSelect(key);
     });
     chipBtns.set(key, btn);
@@ -357,6 +418,7 @@ export function createDaylightControls(
       const hr = Number.isFinite(snap.state.hour) ? ((snap.state.hour % 24) + 24) % 24 : 12;
       const hrStr = (Math.round(hr * 20) / 20).toFixed(2);
       if (slider.value !== hrStr) slider.value = hrStr;
+      if (!dirty) lastSliderVal = hrStr;
       const hhmm = formatHourHHMM(hr);
       timeEl.textContent = hhmm;
       setAttr(slider, 'aria-valuetext', hhmm);
@@ -379,10 +441,8 @@ export function createDaylightControls(
         );
       }
       if (events) {
-        const iso =
-          typeof snap.solar?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(snap.solar.date.trim())
-            ? snap.solar.date.trim()
-            : isoDateFromDayOfYear(events.dayOfYear);
+        const rawDate = typeof snap.solar?.date === 'string' ? snap.solar.date.trim() : '';
+        const iso = isValidIsoDate(rawDate) ? rawDate : isoDateFromDayOfYear(events.dayOfYear);
         if (dateInput.value !== iso) dateInput.value = iso;
         seasonEl.textContent = formatSolarSeason(events.dayOfYear, snap.solar!.latitude);
         placeTick(sunriseTick, events.sunrise, 'Sunrise');

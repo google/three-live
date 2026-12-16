@@ -2947,7 +2947,7 @@ export function validateXRTraits(
   if (rawLmRole !== undefined) {
     const norm =
       typeof rawLmRole === 'string'
-        ? rawLmRole.trim().toLowerCase().replace(/[\s_]+/g, '-')
+        ? rawLmRole.trim().toLowerCase().replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '')
         : '';
     if (norm !== 'sky-ambient' && norm !== 'skyambient' && norm !== 'electric' && norm !== 'combined') {
       pushDiag(

@@ -548,7 +548,16 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
         parseLightMapRole(mat.userData?.xr?.lightMapRole ?? mat.userData?.xr?.light_map_role);
       let baseInt: number;
       if (rec) {
-        const binding = resolveRecBinding(rec, p.moodName, three);
+        let binding = resolveRecBinding(rec, p.moodName, three);
+        if (binding && mat.lightMap && binding.map && binding.map !== mat.lightMap) {
+          if (rec.base?.map === mat.lightMap) {
+            binding = rec.base;
+          } else if (rec.moods) {
+            // tslint:disable-next-line:no-any
+            const match = Object.values(rec.moods).find((b: any) => b?.map === mat.lightMap);
+            if (match) binding = match;
+          }
+        }
         baseInt =
           typeof binding?.intensity === 'number' && Number.isFinite(binding.intensity)
             ? binding.intensity
@@ -613,8 +622,10 @@ function readControlsMode(viewer: any, sc?: HostSkyConfig): DaylightControlsMode
 
 // tslint:disable-next-line:no-any
 function syncDaylightControlsUi(viewer: any, st: LightingViewerState): void {
+  if (st.syncingFromControls) return;
   const ctx = viewer.getLightingBridge();
   if (ctx.d?.()) {
+    st.scrubbing = false;
     st.controls?.dispose();
     st.controls = null;
     return;
@@ -625,6 +636,9 @@ function syncDaylightControlsUi(viewer: any, st: LightingViewerState): void {
     if (st.controls) {
       st.controls.dispose();
       st.controls = null;
+      if (st.scrubbing) {
+        lightingRuntimeHostImpl.setScrubbing?.(viewer, false, st.lastThree ?? undefined);
+      }
     }
     return;
   }
@@ -633,13 +647,30 @@ function syncDaylightControlsUi(viewer: any, st: LightingViewerState): void {
   if (st.controls && st.controls.mount !== mount) {
     st.controls.dispose();
     st.controls = null;
+    if (st.scrubbing) {
+      lightingRuntimeHostImpl.setScrubbing?.(viewer, false, st.lastThree ?? undefined);
+    }
   }
   if (!st.controls) {
     const reflectAttr = (name: string, val: string) => {
       if (hostEl && typeof hostEl.setAttribute === 'function') {
         if (typeof hostEl.getAttribute !== 'function' || hostEl.getAttribute(name) !== val) {
-          hostEl.setAttribute(name, val);
+          st.syncingFromControls = true;
+          try {
+            hostEl.setAttribute(name, val);
+          } finally {
+            st.syncingFromControls = false;
+          }
         }
+      }
+    };
+    const applyTimeValue = (val: string | number) => {
+      if (typeof viewer.setTimeOfDay === 'function') {
+        viewer.setTimeOfDay(val);
+      } else {
+        lightingRuntimeHostImpl.setTimeOfDay(viewer, val, st.lastThree ?? {});
+        if (st.lastThree) lightingRuntimeHostImpl.applyDaylight(viewer, st.lastThree);
+        viewer.requestRender?.();
       }
     };
     st.controls = createDaylightControls(
@@ -650,69 +681,41 @@ function syncDaylightControlsUi(viewer: any, st: LightingViewerState): void {
         },
         onTimeInput(hour: number) {
           st.scrubbing = true;
-          st.syncingFromControls = true;
-          try {
-            const val = Number(hour.toFixed(2));
-            if (typeof viewer.setTimeOfDay === 'function') {
-              viewer.setTimeOfDay(val);
-            } else {
-              lightingRuntimeHostImpl.setTimeOfDay(viewer, val, st.lastThree ?? {});
-              if (st.lastThree) lightingRuntimeHostImpl.applyDaylight(viewer, st.lastThree);
-              viewer.requestRender?.();
-            }
-            reflectAttr('time-of-day', val.toFixed(2));
-          } finally {
-            st.syncingFromControls = false;
-          }
+          const val = Number(hour.toFixed(2));
+          applyTimeValue(val);
+          reflectAttr('time-of-day', val.toFixed(2));
         },
-        onScrubEnd(hour: number) {
-          st.syncingFromControls = true;
-          try {
+        onScrubEnd(hour: number | null) {
+          if (hour !== null && Number.isFinite(hour)) {
             const val = Number(hour.toFixed(2));
             if (st.lastState === null || Math.abs(st.lastState.hour - val) > 1e-3) {
-              viewer.setTimeOfDay?.(val);
-              reflectAttr('time-of-day', val.toFixed(2));
+              applyTimeValue(val);
             }
-          } finally {
-            st.syncingFromControls = false;
+            reflectAttr('time-of-day', val.toFixed(2));
           }
           lightingRuntimeHostImpl.setScrubbing?.(viewer, false, st.lastThree ?? undefined);
         },
         onDateChange(isoDate: string) {
-          st.syncingFromControls = true;
-          try {
-            const curSolar = resolveSolarOptions(st, ctx.sc?.() as HostSkyConfig | undefined);
-            const patch: Record<string, unknown> = curSolar
-              ? {solarDate: isoDate}
-              : {solarLatitude: 37.7749, solarDate: isoDate};
-            if (typeof viewer.setSkyConfig === 'function') {
-              viewer.setSkyConfig(patch);
-            } else if (sc) {
-              Object.assign(sc, patch);
-              if (st.lastThree) lightingRuntimeHostImpl.applyDaylight(viewer, st.lastThree);
-            }
-            reflectAttr('solar-date', isoDate);
-            if (!curSolar) reflectAttr('solar-latitude', '37.7749');
-          } finally {
-            st.syncingFromControls = false;
+          const curSc = ctx.sc?.() as HostSkyConfig | undefined;
+          const curSolar = resolveSolarOptions(st, curSc);
+          const patch: Record<string, unknown> = curSolar
+            ? {solarDate: isoDate}
+            : {solarLatitude: 37.7749, solarDate: isoDate};
+          if (typeof viewer.setSkyConfig === 'function') {
+            viewer.setSkyConfig(patch);
+          } else if (curSc) {
+            Object.assign(curSc, patch);
+            if (st.lastThree) lightingRuntimeHostImpl.applyDaylight(viewer, st.lastThree);
+            viewer.requestRender?.();
           }
+          reflectAttr('solar-date', isoDate);
+          if (!curSolar) reflectAttr('solar-latitude', '37.7749');
         },
         onEventSelect(eventKey: string) {
           st.scrubbing = false;
-          st.syncingFromControls = true;
-          try {
-            if (typeof viewer.setTimeOfDay === 'function') {
-              viewer.setTimeOfDay(eventKey);
-            } else {
-              lightingRuntimeHostImpl.setTimeOfDay(viewer, eventKey, st.lastThree ?? {});
-              if (st.lastThree) lightingRuntimeHostImpl.applyDaylight(viewer, st.lastThree);
-              viewer.requestRender?.();
-            }
-            reflectAttr('time-of-day', eventKey);
-            lightingRuntimeHostImpl.flushIbl?.(viewer, st.lastThree ?? undefined);
-          } finally {
-            st.syncingFromControls = false;
-          }
+          applyTimeValue(eventKey);
+          reflectAttr('time-of-day', eventKey);
+          lightingRuntimeHostImpl.flushIbl?.(viewer, st.lastThree ?? undefined);
         },
       },
       mode,
@@ -720,7 +723,10 @@ function syncDaylightControlsUi(viewer: any, st: LightingViewerState): void {
   }
   if (!st.controls) return;
   const solar = resolveSolarOptions(st, sc);
-  const evName = st.activeEvent ?? st.preset?.timeOfDayEvent ?? null;
+  const evName =
+    st.activeEvent ??
+    st.preset?.timeOfDayEvent ??
+    (ctx.td() === null ? (st.sceneSolar?.timeOfDayEvent ?? null) : null);
   const curState =
     st.lastState ??
     evaluateDaylightState(
@@ -1041,7 +1047,12 @@ function setDaylightSkyDomeVisible(st: LightingViewerState, visible: boolean): v
 function isDaylightActive(viewer: any, st: LightingViewerState, ctx: any): boolean {
   if (ctx.td() !== null) return true;
   const sc = ctx.sc?.() as HostSkyConfig | undefined;
-  return Boolean(parseSkyMode(sc?.sky) || st.sceneSky || st.sceneSolar?.timeOfDay !== undefined);
+  return Boolean(
+    parseSkyMode(sc?.sky) ||
+      st.sceneSky ||
+      st.sceneSolar?.timeOfDay !== undefined ||
+      st.sceneSolar?.timeOfDayEvent !== undefined,
+  );
 }
 
 function nowTimestampMs(): number {
@@ -1132,7 +1143,10 @@ function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Reco
     if (elapsed >= DAYLIGHT_PMREM_SCRUB_INTERVAL_MS) {
       runDaylightPmremBake(viewer, st, T);
     } else if (st.pmremTimer === null) {
-      const wait = Math.max(1, Math.ceil(DAYLIGHT_PMREM_SCRUB_INTERVAL_MS - elapsed));
+      const wait = Math.max(
+        1,
+        Math.min(DAYLIGHT_PMREM_SCRUB_INTERVAL_MS, Math.ceil(DAYLIGHT_PMREM_SCRUB_INTERVAL_MS - elapsed)),
+      );
       st.pmremTimer = setTimeout(() => runDaylightPmremBake(viewer, st, T), wait);
     }
     return;
@@ -1491,6 +1505,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const st = viewerStates.get(viewer);
     if (!st) return;
     invalidateMeter(st);
+    if (st.pmremTimer !== null) {
+      clearTimeout(st.pmremTimer);
+      st.pmremTimer = null;
+    }
+    st.pmremPending = false;
+    st.scrubbing = false;
+    st.lastState = null;
     st.moods = {};
     st.preset = null;
     st.sceneSky = null;
@@ -1650,6 +1671,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setTimeOfDay(viewer, value, _T) {
     const st = getState(viewer);
+    if (st.syncingFromControls) return;
     st.lastThree = _T;
     invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
@@ -1784,6 +1806,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       st.pmremTimer = null;
     }
     st.pmremPending = false;
+    st.scrubbing = false;
     st.lastState = null;
     st.envTgt?.dispose?.();
     st.envTgt = null;
@@ -1835,6 +1858,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   applyDaylight(viewer, T) {
     const st = getState(viewer);
+    if (st.syncingFromControls) return;
     st.lastThree = T;
     const ctx = viewer.getLightingBridge();
     const sc = ctx.sc?.() as HostSkyConfig | undefined;
@@ -1908,7 +1932,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     shadowCam.far = dist + span * 2;
     shadowCam.updateProjectionMatrix();
     lockLightShadow(st.sun, true);
-    if (viewer.renderer?.shadowMap) viewer.renderer.shadowMap.needsUpdate = true;
+    if (viewer.renderer?.shadowMap && viewer.renderer.shadowMap.needsUpdate !== undefined) {
+      viewer.renderer.shadowMap.needsUpdate = true;
+    }
     invalidateMeter(st);
 
     st.hemi.color.setRGB(
@@ -2093,9 +2119,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       (mat as any).emissiveIntensity = targetEmissives.get(mat) ?? 0;
     }
 
-    const lmMoodName =
-      activeMoodName ??
-      (typeof ctx.tr() === 'string' && ctx.tr().trim() ? ctx.tr().trim() : null);
+    const rawTr = ctx.tr();
+    const trMood =
+      typeof rawTr === 'string' && rawTr.trim() && !Number.isFinite(+rawTr.trim())
+        ? rawTr.trim()
+        : null;
+    const lmMoodName = rawTr !== null && rawTr !== undefined ? trMood : activeMoodName;
     st.lastLmParams = {
       skyAmbientFactor: state.skyAmbientFactor,
       autoLampFactor: state.autoLampFactor,
@@ -2183,6 +2212,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     syncDaylightControlsUi(viewer, st);
   },
 
+  isSyncingControls(viewer) {
+    return Boolean(viewerStates.get(viewer)?.syncingFromControls);
+  },
+
   setScrubbing(viewer, active, T) {
     const st = getState(viewer);
     if (T) st.lastThree = T;
@@ -2201,9 +2234,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     }
   },
 
-  applyLightMapScale(viewer, T) {
+  applyLightMapScale(viewer, T, mood) {
     const st = viewerStates.get(viewer);
-    if (st?.lastLmParams) {
+    if (st?.lastLmParams && !st.syncingFromControls) {
+      if (mood !== undefined) {
+        st.lastLmParams = {...st.lastLmParams, moodName: mood};
+      }
       applyLightmapModulation(viewer, st, T);
     }
   },

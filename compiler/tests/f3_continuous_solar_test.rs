@@ -263,11 +263,10 @@ fn solar_events_seasonal_drift_polar_and_dynamic_resolution() {
     let sunset_pos = compute_solar_position(
         &SolarOptions {
             latitude: 37.7749,
-            longitude: None,
             date: Some("2026-06-21".into()),
             time_of_day: sf_jun.sunset,
-            tz_offset_hours: None,
             north_yaw_deg: Some(0.0),
+            ..Default::default()
         },
         sf_jun.sunset.unwrap(),
     );
@@ -278,9 +277,9 @@ fn solar_events_seasonal_drift_polar_and_dynamic_resolution() {
         latitude: 37.7749,
         longitude: Some(-122.4194),
         date: Some("2026-06-21".into()),
-        time_of_day: None,
         tz_offset_hours: Some(-7.0),
         north_yaw_deg: Some(0.0),
+        ..Default::default()
     });
     approx(sf_pdt.sunset.unwrap(), 20.576202, 1e-4, "SF Jun PDT sunset");
 
@@ -288,39 +287,18 @@ fn solar_events_seasonal_drift_polar_and_dynamic_resolution() {
         latitude: -33.8688,
         longitude: Some(151.2093),
         date: Some("2026-12-21".into()),
-        time_of_day: None,
         tz_offset_hours: Some(10.0),
         north_yaw_deg: Some(0.0),
+        ..Default::default()
     });
     approx(syd_dec.day_length_hours, 14.406318, 1e-4, "Sydney Dec day_len");
     approx(syd_dec.sunset.unwrap(), 19.088804, 1e-4, "Sydney Dec sunset");
 
     // Polar day, polar night, white nights — zero NaN across every alias.
     let regimes = [
-        SolarOptions {
-            latitude: 71.0,
-            longitude: None,
-            date: Some("2026-06-21".into()),
-            time_of_day: None,
-            tz_offset_hours: None,
-            north_yaw_deg: None,
-        },
-        SolarOptions {
-            latitude: 71.0,
-            longitude: None,
-            date: Some("2026-12-21".into()),
-            time_of_day: None,
-            tz_offset_hours: None,
-            north_yaw_deg: None,
-        },
-        SolarOptions {
-            latitude: 60.0,
-            longitude: None,
-            date: Some("2026-06-21".into()),
-            time_of_day: None,
-            tz_offset_hours: None,
-            north_yaw_deg: None,
-        },
+        SolarOptions { latitude: 71.0, date: Some("2026-06-21".into()), ..Default::default() },
+        SolarOptions { latitude: 71.0, date: Some("2026-12-21".into()), ..Default::default() },
+        SolarOptions { latitude: 60.0, date: Some("2026-06-21".into()), ..Default::default() },
     ];
     assert_eq!(solve_solar_events_with_options(&regimes[0]).polar_state, PolarState::PolarDay);
     assert_eq!(solve_solar_events_with_options(&regimes[1]).polar_state, PolarState::PolarNight);
@@ -349,25 +327,69 @@ fn solar_events_seasonal_drift_polar_and_dynamic_resolution() {
     }
 
     // parse_time_of_day_with_solar, parse_solar_from_xr, and dynamic apply_daylight_to_scene.
-    let jun_sol = SolarOptions {
-        latitude: 37.7749,
-        longitude: None,
-        date: Some("2026-06-21".into()),
-        time_of_day: None,
-        tz_offset_hours: None,
-        north_yaw_deg: None,
-    };
+    let jun_sol =
+        SolarOptions { latitude: 37.7749, date: Some("2026-06-21".into()), ..Default::default() };
     approx(
         parse_time_of_day_with_solar("sunset", Some(&jun_sol)).unwrap(),
         19.414717,
         1e-4,
         "parse_time_of_day_with_solar",
     );
-    let xr_sol = parse_solar_from_xr(&serde_json::json!({
+    let mut xr_sol = parse_solar_from_xr(&serde_json::json!({
         "solar": { "latitude": 37.7749, "date": "2026-06-21", "timeOfDay": "sunset" }
     }))
     .unwrap();
+    assert_eq!(xr_sol.time_of_day_event.as_deref(), Some("sunset"));
     approx(xr_sol.time_of_day.unwrap(), 19.414717, 1e-4, "parse_solar_from_xr resolves sunset");
+
+    // P1-6b: Changing solar.date re-resolves SolarConfig.time_of_day_event even when the mood omits timeOfDay.
+    let mut sg_ev = SceneGraph::default();
+    sg_ev.moods = Some(serde_json::json!({ "clean": { "exposure": 1.1 } }));
+    sg_ev.solar = Some(xr_sol.clone());
+    let (_, ev_jun) =
+        apply_daylight_to_scene(&sg_ev, "clean", 145.0, DaylightLampsMode::Auto).unwrap();
+    xr_sol.date = Some("2026-12-21".into());
+    sg_ev.solar = Some(xr_sol);
+    let (_, ev_dec) =
+        apply_daylight_to_scene(&sg_ev, "clean", 145.0, DaylightLampsMode::Auto).unwrap();
+    approx(ev_jun.hour, 19.414717, 1e-4, "P1-6b SolarConfig.time_of_day_event Jun");
+    approx(ev_dec.hour, 16.738614, 1e-4, "P1-6b SolarConfig.time_of_day_event Dec");
+    approx(ev_dec.solar_elevation_deg, -0.833, 0.01, "P1-6b Dec sunset elevation");
+
+    // P1-6a: Equinox / high-latitude grazing-tangent phantom crossings must return None & < 0.05 deg error.
+    assert!(solve_solar_events(72.4, Some("2026-03-20"), 0.0).night.is_none());
+    assert!(solve_solar_events(62.4, Some("2026-04-15"), 0.0).night.is_none());
+    assert!(solve_solar_events(84.4, Some("2026-03-20"), 0.0).dusk.is_none());
+    assert!(solve_solar_events(89.6, Some("2026-03-20"), 0.0).sunset.is_none());
+    let mut max_err = 0.0_f64;
+    for &date in &["2026-03-20", "2026-04-15", "2026-06-21", "2026-12-21"] {
+        for &lat in &[60.0, 62.4, 71.0, 72.4, 78.5, 84.4, 88.0, 89.4, 89.6, 89.9] {
+            let sol = SolarOptions { latitude: lat, date: Some(date.into()), ..Default::default() };
+            let ev = solve_solar_events_with_options(&sol);
+            for (opt_h, target) in [
+                (ev.dawn, -6.0),
+                (ev.blue_hour_morning, -4.5),
+                (ev.sunrise, -0.833),
+                (ev.golden_hour_morning, 6.0),
+                (ev.morning, 15.0),
+                (ev.afternoon, 25.0),
+                (ev.golden_hour, 6.0),
+                (ev.sunset, -0.833),
+                (ev.blue_hour, -4.5),
+                (ev.dusk, -6.0),
+                (ev.night, -18.0),
+            ] {
+                if let Some(h) = opt_h {
+                    let err = (compute_solar_position(&sol, h).elevation_deg - target).abs();
+                    if err > max_err {
+                        max_err = err;
+                    }
+                    assert!(err < 0.05, "lat={lat} date={date} target={target} h={h} err={err}");
+                }
+            }
+        }
+    }
+    assert!(max_err < 0.01, "high-lat max crossing residual too large: {max_err}");
 
     let mut sg = SceneGraph::default();
     sg.solar = Some(jun_sol.clone());

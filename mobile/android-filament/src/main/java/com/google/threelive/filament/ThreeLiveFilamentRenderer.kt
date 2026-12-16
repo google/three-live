@@ -68,6 +68,7 @@ import com.google.threelive.AppendAnimationOptions
 import com.google.threelive.CapturedFrame
 import com.google.threelive.DetachAnimationOptions
 import com.google.threelive.GltfSceneIndex
+import com.google.threelive.LightMapMoodEntry
 import com.google.threelive.MaterialPickResult
 import com.google.threelive.MaterialPicker
 import com.google.threelive.MiniJson
@@ -2957,6 +2958,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   fun setTimeOfDayEvent(event: String?) {
     daylightController.setTimeOfDayEvent(event)
     applyDaylight()
+  }
+
+  /**
+   * Resolves the active `MOZ_lightmap` entry modulated by [daylightController]'s continuous solar
+   * state (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+   * Parity with `XRLiveRealityKitSession.effectiveLightMap(forMaterial:mood:)`.
+   */
+  fun effectiveLightMap(materialIndex: Int, mood: String? = null): LightMapMoodEntry? {
+    val slot = sceneIndex?.materialTextureSlots?.getOrNull(materialIndex) ?: return null
+    val state = daylightController.evaluate()
+    val mode = daylightController.activeMood?.daylightLamps ?: daylightController.daylightLamps
+    return slot.effectiveLightMap(mood = mood, daylight = state, lampsMode = mode)
   }
 
   /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */

@@ -46,6 +46,7 @@ import {
   evaluateLampFactor,
   evaluateSkyDomeColor,
   evaluateSolarElevationLighting,
+  isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
   parseMoodPreset,
@@ -673,7 +674,7 @@ class MockEl {
       {
         onScrubStart: () => log.push('start'),
         onTimeInput: (h) => log.push(`input:${h.toFixed(2)}`),
-        onScrubEnd: (h) => log.push(`end:${h.toFixed(2)}`),
+        onScrubEnd: (h) => log.push(h === null ? 'end:null' : `end:${h.toFixed(2)}`),
         onDateChange: (d) => log.push(`date:${d}`),
         onEventSelect: (k) => log.push(`event:${k}`),
       },
@@ -712,12 +713,12 @@ class MockEl {
     assert(tickRise.style.display === 'block' && tickSet.style.display === 'block', 'sunrise/sunset ticks visible');
     assert(sunsetChip.getAttribute('aria-pressed') === 'true' && dawnChip.getAttribute('aria-pressed') === 'false', 'active event chip aria-pressed synced');
 
-    // Pointer/wheel events stop propagation so orbit controls don't move.
+    // Pointer/wheel/keyboard events stop propagation so orbit controls & host shortcuts stay isolated (P1-2).
     let stopped = 0;
-    for (const ev of ['pointerdown', 'pointermove', 'mousedown', 'touchstart', 'wheel']) {
+    for (const ev of ['pointerdown', 'pointermove', 'mousedown', 'touchstart', 'wheel', 'keydown', 'keyup']) {
       root.dispatch(ev, {stopPropagation: () => { stopped++; }});
     }
-    assert(stopped === 5, `root stops propagation on all 5 orbit-blocking events (got ${stopped})`);
+    assert(stopped === 7, `root stops propagation on all 7 orbit/key-blocking events (got ${stopped})`);
 
     // Slider drag -> input -> pointerup.
     slider.value = '15.50';
@@ -783,8 +784,8 @@ class MockEl {
   const lmCozy = new THREE.DataTexture(new Uint8Array([255, 180, 120, 255]), 1, 1);
   const matSky = new THREE.MeshStandardMaterial({lightMap: lmTex, lightMapIntensity: 1.5});
   setLightMapMoodRecord(matSky, {
-    base: {tex: lmTex, intensity: 1.5, texCoord: 1},
-    moods: {evening: {tex: lmCozy, intensity: 2.0, texCoord: 1}},
+    base: {map: lmTex, intensity: 1.5, texCoord: 1},
+    moods: {evening: {map: lmCozy, intensity: 2.0, texCoord: 1}},
     role: 'sky-ambient',
   });
   const matElec = new THREE.MeshStandardMaterial({lightMap: lmTex, lightMapIntensity: 1.2});
@@ -894,27 +895,37 @@ class MockEl {
   assert(junTd - decTd > 2.5, 'runtime sunset shifted > 2.5 h on solstice change');
 
   // (b) Live scrubbing throttles PMREM bakes while immediately updating sky buffer & shadows.
+  // Use a deterministic clock so heavy parallel CPU load cannot falsely exceed the 150 ms window.
   assert(DAYLIGHT_PMREM_SCRUB_INTERVAL_MS === 150, 'PMREM scrub interval is 150 ms');
-  const bakesBeforeScrub = pmremBakes;
-  host.setScrubbing!(viewer, true, T);
-  for (let i = 0; i < 20; i++) {
-    renderer.shadowMap.needsUpdate = false;
-    const sun = viewer.daylightSun as THREE.DirectionalLight;
-    sun.shadow.needsUpdate = false;
-    host.setTimeOfDay(viewer, 6 + i * 0.6, T);
-    host.applyDaylight(viewer, T);
-    assert(renderer.shadowMap.needsUpdate && sun.shadow.needsUpdate, `scrub frame ${i} invalidates sun shadow`);
-  }
-  assert(
-    pmremBakes === bakesBeforeScrub,
-    `20 rapid synchronous scrub frames trigger 0 extra PMREM bakes (before=${bakesBeforeScrub}, after=${pmremBakes})`,
-  );
-  const afterSkyData = ((viewer.daylightSkyMat as THREE.MeshBasicMaterial | undefined)?.map as THREE.DataTexture | undefined)?.image?.data;
-  assert(firstSkyData !== undefined && afterSkyData === firstSkyData, 'equirectangular skyBuf Uint8Array is reused across frames');
+  const origPerfNow = performance.now.bind(performance);
+  let fakeNow = origPerfNow() + 1000;
+  performance.now = () => fakeNow;
+  try {
+    host.flushIbl!(viewer, T);
+    const bakesBeforeScrub = pmremBakes;
+    host.setScrubbing!(viewer, true, T);
+    for (let i = 0; i < 20; i++) {
+      fakeNow += 5; // 20 * 5 ms = 100 ms < 150 ms throttle interval
+      renderer.shadowMap.needsUpdate = false;
+      const sun = viewer.daylightSun as THREE.DirectionalLight;
+      sun.shadow.needsUpdate = false;
+      host.setTimeOfDay(viewer, 6 + i * 0.6, T);
+      host.applyDaylight(viewer, T);
+      assert(renderer.shadowMap.needsUpdate && sun.shadow.needsUpdate, `scrub frame ${i} invalidates sun shadow`);
+    }
+    assert(
+      pmremBakes === bakesBeforeScrub,
+      `20 rapid scrub frames within 100 ms trigger 0 extra PMREM bakes (before=${bakesBeforeScrub}, after=${pmremBakes})`,
+    );
+    const afterSkyData = ((viewer.daylightSkyMat as THREE.MeshBasicMaterial | undefined)?.map as THREE.DataTexture | undefined)?.image?.data;
+    assert(firstSkyData !== undefined && afterSkyData === firstSkyData, 'equirectangular skyBuf Uint8Array is reused across frames');
 
-  // Releasing scrub triggers crisp final PMREM rebake immediately.
-  host.setScrubbing!(viewer, false, T);
-  assert(pmremBakes === bakesBeforeScrub + 1, `setScrubbing(false) flushes final PMREM bake (got ${pmremBakes})`);
+    // Releasing scrub triggers crisp final PMREM rebake immediately.
+    host.setScrubbing!(viewer, false, T);
+    assert(pmremBakes === bakesBeforeScrub + 1, `setScrubbing(false) flushes final PMREM bake (got ${pmremBakes})`);
+  } finally {
+    performance.now = origPerfNow;
+  }
 
   // (c) Decoupled MOZ_lightmap modulation across noon, night, lamps mode, moodScale & zero-drift restore.
   host.setTimeOfDay(viewer, 'midday', T);
@@ -932,15 +943,17 @@ class MockEl {
 
   // Mood with lightMapMoods + lightMapIntensityScale composes with zero drift across repeated calls.
   host.setMood(viewer, {name: 'evening', timeOfDay: 'golden-hour', lightMapIntensityScale: 0.5}, T);
+  matSky.lightMap = lmCozy;
   host.applyDaylight(viewer, T);
-  host.applyLightMapScale!(viewer, T);
-  host.applyLightMapScale!(viewer, T);
+  host.applyLightMapScale!(viewer, T, 'evening');
+  host.applyLightMapScale!(viewer, T, 'evening');
   const ghLighting = evaluateSolarElevationLighting(6.0);
   assertClose(matSky.lightMapIntensity, 2.0 * ghLighting.skyAmbientFactor * 0.5, 1e-3, 'lightMapMoods + sky-ambient + moodScale compose with zero drift');
   assertClose(matElec.lightMapIntensity, 1.2 * ghLighting.autoLampFactor * 0.5, 1e-3, 'electric + moodScale compose with zero drift');
   assertClose(matComb.lightMapIntensity, 0.9 * 0.5, 1e-4, 'combined respects moodScale with zero drift');
 
   // Deactivate daylight restores exact unscaled baseline intensities.
+  matSky.lightMap = lmTex;
   host.deactivateDaylight(viewer, T);
   assertClose(matSky.lightMapIntensity, 1.5, 1e-6, 'deactivateDaylight restores sky-ambient base intensity');
   assertClose(matElec.lightMapIntensity, 1.2, 1e-6, 'deactivateDaylight restores electric base intensity');
@@ -1059,6 +1072,392 @@ class MockEl {
       assert(lTxt.includes(tok), `dist/three-live-lighting.min.js exports/includes ${tok}`);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Audit regression tests: P1-1..P1-6 & P2-1..P2-4
+// ---------------------------------------------------------------------------
+{
+  const host = getSharedRegistry().lightingRuntimeHost!;
+
+  // P1-2: ThreeLiveElement.handleKeyDown uses composedPath() for Shadow DOM targets.
+  const repoRoot = fs.existsSync(path.join(process.cwd(), 'three-live/src/three-live-element.ts'))
+    ? process.cwd()
+    : path.resolve(__dirname, '../..');
+  const elSrc = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
+  assert(
+    /handleKeyDown[\s\S]{0,220}composedPath/.test(elSrc),
+    'P1-2: ThreeLiveElement.handleKeyDown checks composedPath()[0]',
+  );
+
+  // P1-1 + P1-4 + P1-5: Scrubber re-entrancy, tap preserves symbolic event, cancel/blur/window
+  // release flushes PMREM once, onClearScene/deactivateDaylight/mid-scrub disable cleanup.
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const mockWin = new MockEl('window');
+  (globalThis as Record<string, unknown>).document = {createElement: (tag: string) => new MockEl(tag)};
+  (globalThis as Record<string, unknown>).window = mockWin;
+  try {
+    // 9a. P1-4 standalone createDaylightControls: tap does NOT dirty, cancel/blur/window release
+    // fires onScrubEnd at most once, and P2-2 invalid calendar date rejected.
+    const mount = new MockEl('div');
+    const ends: Array<number | null> = [];
+    const dates: string[] = [];
+    const h = createDaylightControls(
+      mount,
+      {
+        onScrubStart: () => {},
+        onTimeInput: () => {},
+        onScrubEnd: (hr) => ends.push(hr),
+        onDateChange: (d) => dates.push(d),
+        onEventSelect: () => {},
+      },
+      'full',
+    )!;
+    const root = h.root as MockEl;
+    const slider = root.findByAttr('data-tl-dc', 'slider')!;
+    const dateInput = root.findByAttr('data-tl-dc', 'date')!;
+    const sfDec: SolarOptions = {latitude: 37.7749, date: '2026-12-21'};
+    // sunset is 16.7386 -> quantized to 16.75; plain tap must emit onScrubEnd(null) ONCE.
+    h.sync({
+      mode: 'full',
+      state: evaluateDaylightState(resolveSolarEventTime('sunset', sfDec)!, 145, undefined, sfDec),
+      solar: sfDec,
+      activeEvent: 'sunset',
+    });
+    assert(slider.value === '16.75', `P1-4 quantized sunset slider value (${slider.value})`);
+    slider.dispatch('pointerdown');
+    assert(mockWin.totalListenerCount() > 0, 'P1-4 attaches global release listeners on startScrub');
+    slider.dispatch('pointerup');
+    slider.dispatch('change');
+    slider.dispatch('mouseup');
+    slider.dispatch('blur');
+    assert(
+      ends.length === 1 && ends[0] === null,
+      `P1-4 plain slider tap emits onScrubEnd(null) exactly once (got ${JSON.stringify(ends)})`,
+    );
+    assert(mockWin.totalListenerCount() === 0, 'P1-4 detaches global release listeners on endScrub');
+
+    // Drag + pointercancel -> fires onScrubEnd(15.25) once; trailing blur/change ignored.
+    ends.length = 0;
+    slider.dispatch('pointerdown');
+    slider.value = '15.25';
+    slider.dispatch('input');
+    slider.dispatch('pointercancel');
+    slider.dispatch('blur');
+    slider.dispatch('change');
+    assert(
+      ends.length === 1 && ends[0] === 15.25,
+      `P1-4 pointercancel commits once (got ${JSON.stringify(ends)})`,
+    );
+
+    // Drag + window pointerup (released outside slider) -> fires once & cleans window listeners.
+    ends.length = 0;
+    slider.dispatch('pointerdown');
+    slider.value = '10.00';
+    slider.dispatch('input');
+    mockWin.dispatch('pointerup');
+    assert(ends.length === 1 && ends[0] === 10, `P1-4 window pointerup releases scrub (${JSON.stringify(ends)})`);
+    assert(mockWin.totalListenerCount() === 0, 'P1-4 window listeners cleared after release');
+
+    // Drag + blur -> fires once.
+    ends.length = 0;
+    slider.dispatch('pointerdown');
+    slider.value = '11.00';
+    slider.dispatch('input');
+    slider.dispatch('blur');
+    assert(ends.length === 1 && ends[0] === 11, `P1-4 blur ends scrub (${JSON.stringify(ends)})`);
+
+    // P2-2: Invalid calendar date is neither emitted on change nor echoed on sync.
+    dateInput.value = '2026-02-30';
+    dateInput.dispatch('change');
+    assert(dates.length === 0, 'P2-2 rejects invalid calendar date 2026-02-30 on change');
+    h.sync({
+      mode: 'full',
+      state: evaluateDaylightState(12, 145, undefined, {latitude: 37.7749, date: '2026-02-30'}),
+      solar: {latitude: 37.7749, date: '2026-02-30'},
+      activeEvent: null,
+    });
+    assert(dateInput.value === '2026-06-21', `P2-2 sync normalizes invalid date to DOY ISO (${dateInput.value})`);
+
+    // Dispose mid-scrub detaches global release listeners too.
+    slider.dispatch('pointerdown');
+    assert(mockWin.totalListenerCount() > 0, 'global listeners present mid-scrub');
+    h.dispose();
+    assert(mockWin.totalListenerCount() === 0, 'P1-4 dispose clears active global release listeners');
+
+    // 9b. P1-1 + P1-3 + P1-4 + P1-5 integrated host test with synchronous attributeChangedCallback.
+    const baseTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const duskTex = new THREE.DataTexture(new Uint8Array([255, 160, 100, 255]), 1, 1);
+    const mat = new THREE.MeshStandardMaterial({lightMap: baseTex, lightMapIntensity: 0.5});
+    setLightMapMoodRecord(mat, {
+      base: {map: baseTex, intensity: 0.5, texCoord: 1},
+      moods: {dusk: {map: duskTex, intensity: 2.0, texCoord: 1}},
+      role: 'sky-ambient',
+    });
+    const mArr = [new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat)];
+    let td: number | null = 12;
+    let tr: string | number | null = 12;
+    let sa = 145;
+    let dl: DaylightLampsMode = 'auto';
+    let am: unknown = null;
+    let dlEnv = 1;
+    let applyCount = 0;
+    let renderCount = 0;
+    let pmremBakes = 0;
+    let disposed = false;
+    const skyCfg: Record<string, unknown> = {sky: 'gradient', daylightControls: 'true'};
+    const uiRoot = new MockEl('div');
+    const hostEl = new MockEl('div');
+    (hostEl as unknown as {uiRoot: MockEl}).uiRoot = uiRoot;
+    const T = {
+      ...THREE,
+      getLightMapMoodRecord,
+      resolveActiveLightMapBinding,
+      resolveShadowFilterConfig: () => ({radius: 2, blurSamples: 8}),
+      computeDirectionalShadowNormalBias: () => 0.02,
+    };
+    const bridge = {
+      d: () => disposed,
+      pg: () => ({
+        fromEquirectangular: () => {
+          pmremBakes++;
+          return {texture: new THREE.Texture(), dispose: () => {}};
+        },
+      }),
+      ce: () => false,
+      he: () => false,
+      cs: () => false,
+      gr: () => null,
+      mo: () => mArr,
+      no: () => [],
+      sl: () => [],
+      sf: () => [],
+      oe: () => new Map(),
+      td: () => td,
+      setTd: (v: number | null) => { td = v; },
+      tr: () => tr,
+      setTr: (v: string | number | null) => { tr = v; },
+      sa: () => sa,
+      setSa: (v: number) => { sa = v; },
+      dl: () => dl,
+      setDl: (v: DaylightLampsMode) => { dl = v; },
+      sc: () => skyCfg,
+      am: () => am,
+      setAm: (v: unknown) => { am = v; },
+      es: () => dlEnv,
+      setDlEnv: (v: number) => { dlEnv = v; },
+      em: () => null,
+      ac: () => null,
+      setExp: () => {},
+      setMoodExp: () => {},
+      setStudioVis: () => {},
+      applyEnv: () => {},
+      applyExp: () => {},
+      applySms: () => {},
+      reapply: () => {},
+    };
+    const viewer: Record<string, unknown> = {
+      scene: new THREE.Scene(),
+      camera: new THREE.PerspectiveCamera(45, 1, 0.1, 100),
+      renderer: {shadowMap: {enabled: true, needsUpdate: false}},
+      container: hostEl,
+      bounds: {center: new THREE.Vector3(), radius: 5},
+      shadowMaps: 'auto',
+      getShadowMapSize: () => 1024,
+      getLightingBridge: () => bridge,
+      requestRender: () => {},
+      setTimeOfDay: (v: string | number | null) => {
+        if (host.isSyncingControls?.(viewer)) return;
+        tr = v;
+        host.setTimeOfDay(viewer, v, T);
+        applyCount++;
+        host.applyDaylight(viewer, T);
+        const lmMood = typeof v === 'string' && !Number.isFinite(+v) ? v : null;
+        mat.lightMap = lmMood === 'dusk' ? duskTex : baseTex;
+        host.applyLightMapScale!(viewer, T, lmMood);
+      },
+      setSkyConfig: (patch: Record<string, unknown>) => {
+        if (host.isSyncingControls?.(viewer)) return;
+        Object.assign(skyCfg, patch);
+        applyCount++;
+        host.applyDaylight(viewer, T);
+      },
+      render: () => { renderCount++; },
+    };
+    // Simulate synchronous ThreeLiveElement.attributeChangedCallback on every setAttribute!
+    const origSetAttr = hostEl.setAttribute.bind(hostEl);
+    let sawSyncingFlag = false;
+    hostEl.setAttribute = (k: string, v: string) => {
+      origSetAttr(k, v);
+      if (host.isSyncingControls?.(viewer)) {
+        sawSyncingFlag = true;
+        // Also prove direct re-entrant host.setTimeOfDay/applyDaylight are no-ops during sync!
+        const prevTd = td;
+        host.setTimeOfDay(viewer, 3.0, T);
+        host.applyDaylight(viewer, T);
+        assert(td === prevTd, 'P1-1 direct re-entrant host.setTimeOfDay is ignored during reflectAttr');
+        return;
+      }
+      if (k === 'time-of-day') {
+        (viewer.setTimeOfDay as (x: string) => void)(v);
+        (viewer.render as () => void)();
+      } else if (k === 'solar-date' || k === 'solar-latitude') {
+        (viewer.setSkyConfig as (p: Record<string, unknown>) => void)({
+          [k.replace(/-./g, (m) => m[1]!.toUpperCase())]: v,
+        });
+        (viewer.render as () => void)();
+      }
+    };
+
+    host.applyDaylight(viewer, T);
+    const pill = uiRoot.children[0]!;
+    const pSlider = pill.findByAttr('data-tl-dc', 'slider')!;
+    const pDate = pill.findByAttr('data-tl-dc', 'date')!;
+    const pSunset = pill.findByAttr('data-tl-dc-event', 'sunset')!;
+
+    // 1 slider input -> strictly 1 applyDaylight, 0 re-entrant renders.
+    applyCount = 0; renderCount = 0; sawSyncingFlag = false;
+    pSlider.value = '14.50';
+    pSlider.dispatch('input');
+    assert(applyCount === 1 && renderCount === 0 && sawSyncingFlag, `P1-1 slider input runs applyDaylight once (apply=${applyCount}, render=${renderCount})`);
+    pSlider.dispatch('pointerup');
+
+    // 1 first date change (reflects BOTH solar-date and solar-latitude) -> strictly 1 applyDaylight!
+    applyCount = 0; renderCount = 0;
+    pDate.value = '2026-12-21';
+    pDate.dispatch('change');
+    assert(applyCount === 1 && renderCount === 0, `P1-1 first date change runs applyDaylight once (apply=${applyCount}, render=${renderCount})`);
+
+    // 1 event chip click -> strictly 1 applyDaylight!
+    applyCount = 0; renderCount = 0;
+    pSunset.dispatch('click');
+    assert(applyCount === 1 && renderCount === 0, `P1-1 event chip click runs applyDaylight once (apply=${applyCount}, render=${renderCount})`);
+    assertClose(td!, 16.738614, 1e-4, 'P1-4 sunset resolved for Dec 21');
+
+    // P1-4 integrated: plain tap on slider does NOT clobber symbolic 'sunset' event!
+    pSlider.dispatch('pointerdown');
+    pSlider.dispatch('pointerup');
+    pSlider.dispatch('change');
+    (viewer.setSkyConfig as (p: Record<string, unknown>) => void)({solarDate: '2026-06-21'});
+    assertClose(td!, 19.414717, 1e-4, 'P1-4 tapping slider preserves symbolic sunset across date change');
+
+    // P1-5: mid-scrub disable flushes pending PMREM bake immediately!
+    const origPerfNow2 = performance.now.bind(performance);
+    let fakeNow2 = origPerfNow2() + 5000;
+    performance.now = () => fakeNow2;
+    try {
+      host.flushIbl!(viewer, T);
+      const bBeforeDisable = pmremBakes;
+      pSlider.dispatch('pointerdown');
+      pSlider.value = '9.00';
+      fakeNow2 += 10;
+      pSlider.dispatch('input');
+      assert(pmremBakes === bBeforeDisable, 'P1-5 PMREM pending during active scrub');
+      skyCfg.daylightControls = 'false';
+      host.syncControls!(viewer);
+      assert(pmremBakes === bBeforeDisable + 1, `P1-5 disabling controls mid-scrub flushes PMREM (got ${pmremBakes - bBeforeDisable})`);
+
+      // P1-5: onClearScene cancels pending PMREM timer & resets scrubbing; deactivateDaylight resets scrubbing.
+      const prevSet = globalThis.setTimeout;
+      const prevClear = globalThis.clearTimeout;
+      const activeIds = new Set<number>();
+      let nextId = 90001;
+      let clearedIds = 0;
+      (globalThis as unknown as {setTimeout: typeof setTimeout}).setTimeout = ((_fn: () => void, _ms?: number) => {
+        const id = nextId++;
+        activeIds.add(id);
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout;
+      (globalThis as unknown as {clearTimeout: typeof clearTimeout}).clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+        if (activeIds.delete(id as unknown as number)) clearedIds++;
+        else prevClear(id);
+      }) as typeof clearTimeout;
+      try {
+        host.setScrubbing!(viewer, true, T);
+        fakeNow2 += 10; // strictly < 150 ms so a trailing PMREM timer is scheduled
+        host.setTimeOfDay(viewer, 11.0, T);
+        host.applyDaylight(viewer, T);
+        assert(activeIds.size === 1, `P1-5 pending pmremTimer scheduled before clear (count=${activeIds.size})`);
+        const bBeforeClear = pmremBakes;
+        host.onClearScene(viewer);
+        assert(clearedIds === 1 && activeIds.size === 0, `P1-5 onClearScene cancels pending pmremTimer (cleared=${clearedIds}, left=${activeIds.size})`);
+        // Also confirm setScrubbing(false) after onClearScene has no stale pending bake.
+        host.setScrubbing!(viewer, false, T);
+        assert(pmremBakes === bBeforeClear, 'P1-5 onClearScene clears pmremPending');
+      } finally {
+        globalThis.setTimeout = prevSet;
+        globalThis.clearTimeout = prevClear;
+      }
+    } finally {
+      performance.now = origPerfNow2;
+    }
+
+    // P1-3: Active mood 'dusk' (intensity=2.0) then setTimeOfDay(12) -> base texture gets 0.5, NOT 2.0!
+    host.setMood(viewer, 'dusk', T);
+    mat.lightMap = duskTex;
+    host.applyDaylight(viewer, T);
+    host.applyLightMapScale!(viewer, T, 'dusk');
+    const duskSkyF = evaluateDaylightState(td!, sa, undefined, {latitude: 37.7749, date: '2026-06-21'}).skyAmbientFactor;
+    assertClose(mat.lightMapIntensity, 2.0 * duskSkyF, 1e-3, 'P1-3 dusk texture uses mood intensity 2.0');
+
+    (viewer.setTimeOfDay as (x: number) => void)(12);
+    assert(mat.lightMap === baseTex, 'P1-3 setTimeOfDay(12) swaps back to baseTex');
+    assertClose(mat.lightMapIntensity, 0.5, 1e-4, 'P1-3 baseTex uses base intensity 0.5 (not dusk 2.0)');
+
+    // Also test cross-check when applyLightMapScale is invoked with stale mood while mat.lightMap === baseTex.
+    host.applyLightMapScale!(viewer, T, 'dusk');
+    assertClose(mat.lightMapIntensity, 0.5, 1e-4, 'P1-3 map mismatch cross-check keeps base intensity 0.5');
+
+    // P1-5: deactivateDaylight clears scrubbing; post-dispose syncControls never bakes.
+    host.setScrubbing!(viewer, true, T);
+    host.deactivateDaylight(viewer, T);
+    disposed = true;
+    const bAfterDisp = pmremBakes;
+    host.syncControls!(viewer);
+    assert(pmremBakes === bAfterDisp, 'P1-5 syncControls never bakes after dispose');
+
+    host.onDispose(viewer);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+  }
+
+  // P1-6a: Equinox grazing-tangent phantom crossings return null & full high-lat sweep < 0.05°.
+  assert(solveSolarEvents(72.4, '2026-03-20').night === null, 'P1-6a (72.4, 2026-03-20) night is null (no phantom)');
+  assert(solveSolarEvents(62.4, '2026-04-15').night === null, 'P1-6a (62.4, 2026-04-15) night is null (no phantom)');
+  assert(solveSolarEvents(84.4, '2026-03-20').dusk === null, 'P1-6a (84.4, 2026-03-20) dusk is null (no phantom)');
+  assert(solveSolarEvents(89.6, '2026-03-20').sunset === null, 'P1-6a (89.6, 2026-03-20) sunset is null (no phantom)');
+  let maxHiLatErr = 0;
+  for (const date of ['2026-03-20', '2026-04-15', '2026-06-21', '2026-12-21']) {
+    const lats = [62.4, 72.4, 84.4, 89.4, 89.6, 89.9];
+    for (let l = 60; l <= 89.5; l += 0.5) lats.push(l);
+    for (const lat of lats) {
+      const ev = solveSolarEvents(lat, date);
+      const pairs: Array<[number | null, number]> = [
+        [ev.dawn, -6], [ev.blueHourMorning, -4.5], [ev.sunrise, -0.833],
+        [ev.goldenHourMorning, 6], [ev.morning, 15], [ev.afternoon, 25],
+        [ev.goldenHour, 6], [ev.sunset, -0.833], [ev.blueHour, -4.5],
+        [ev.dusk, -6], [ev.night, -18],
+      ];
+      for (const [hr, tgt] of pairs) {
+        if (hr === null) continue;
+        const pos = computeSolarPosition({latitude: lat, date, timeOfDay: hr});
+        maxHiLatErr = Math.max(maxHiLatErr, Math.abs(pos.elevationDeg - tgt));
+      }
+    }
+  }
+  assert(maxHiLatErr < 0.01, `P1-6a high-lat [60, 89.9] max crossing error < 0.01° (got ${maxHiLatErr.toFixed(6)}°)`);
+
+  // P2-1 & P2-2: Multi-hyphen collapsing & isoDateFromDayOfYear year clamping.
+  assert(tryParseLightMapRole('sky--ambient') === 'sky-ambient', 'P2-1 tryParseLightMapRole collapses repeated hyphens');
+  assert(tryParseLightMapRole('  --sky_-ambient-- ') === 'sky-ambient', 'P2-1 trims outer & collapses mixed separators');
+  assert(isSolarEventName('golden---hour') === 'golden-hour', 'P2-1 isSolarEventName collapses repeated hyphens');
+  assert(isoDateFromDayOfYear(1, 0) === '0001-01-01', 'P2-2 isoDateFromDayOfYear clamps year >= 1');
+  assert(isoDateFromDayOfYear(1, 12345) === '9999-01-01', 'P2-2 isoDateFromDayOfYear clamps year <= 9999');
+  assert(validateXRTraits({lightMapRole: 'sky--ambient'}).filter((d) => d.code === 'TL202').length === 0, 'P2-1 schema accepts collapsed hyphen');
 }
 
 console.log(`F3 Continuous Solar tests: ${passed} passed, ${failed} failed`);

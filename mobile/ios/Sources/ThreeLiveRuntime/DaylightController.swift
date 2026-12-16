@@ -1113,9 +1113,22 @@ public final class DaylightController {
         let haDeg = (acos(cosHa) / rad) * (rising ? -1.0 : 1.0)
         return wrap24((720.0 + 4.0 * haDeg - 4.0 * lon - eq + 60.0 * tz) / 60.0)
       }
-      guard let h1 = at(eq: sn.eq, decl: sn.decl) else { return nil }
-      let s2 = spencerDeclEq(doy: doy, hour: h1)
-      return at(eq: s2.eq, decl: s2.decl) ?? h1
+      guard var h = at(eq: sn.eq, decl: sn.decl) else { return nil }
+      for _ in 0..<6 {
+        let si = spencerDeclEq(doy: doy, hour: h)
+        guard let next = at(eq: si.eq, decl: si.decl) else { return nil }
+        let rawDiff = abs(next - h)
+        let diff = rawDiff > 12.0 ? 24.0 - rawDiff : rawDiff
+        h = next
+        if diff <= 1e-5 { break }
+      }
+      let sv = spencerDeclEq(doy: doy, hour: h)
+      let rawTst = (h * 60.0 + sv.eq + 4.0 * lon - 60.0 * tz).truncatingRemainder(dividingBy: 1440.0)
+      let tst = rawTst < 0.0 ? rawTst + 1440.0 : rawTst
+      let ha = (tst / 4.0 - 180.0) * rad
+      let ev =
+        asin(max(-1.0, min(1.0, sinLat * sin(sv.decl) + cosLat * cos(sv.decl) * cos(ha)))) / rad
+      return abs(ev - targetDeg) <= 0.05 ? h : nil
     }
 
     return XRSolarEvents(

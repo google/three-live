@@ -840,5 +840,20 @@ class DaylightControllerTest {
     val elecNight = mats[1].effectiveLightMap(null, nightState, DaylightLampsMode.AUTO)!!
     assertEquals(1.5 * 0.06, skyNight.intensity, 1e-4)
     assertEquals(1.2, elecNight.intensity, 1e-4)
+
+    // 8. P1-6a: Equinox grazing-tangent phantom crossings return null & converged rise is < 0.05 deg
+    assertNull(DaylightController.solveSolarEvents(72.4, "2026-03-20").night)
+    assertNull(DaylightController.solveSolarEvents(62.4, "2026-04-15").night)
+    assertNull(DaylightController.solveSolarEvents(84.4, "2026-03-20").dusk)
+    val poleEq = DaylightController.solveSolarEvents(89.6, "2026-03-20")
+    assertNull(poleEq.sunset)
+    poleEq.sunrise?.let { rise ->
+      val pos =
+        DaylightController.computeSolarPosition(
+          SolarOptions(latitude = 89.6, date = "2026-03-20"),
+          rise,
+        )
+      assertEquals(-0.833, pos.elevationDeg, 0.05)
+    }
   }
 }

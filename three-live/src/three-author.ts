@@ -2238,7 +2238,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             const xr = (m as unknown as {userData?: {xr?: {lightMapRole?: unknown; light_map_role?: unknown}}}).userData?.xr;
             const raw = xr?.lightMapRole ?? xr?.light_map_role;
             if (typeof raw !== 'string') return null;
-            const s = raw.trim().toLowerCase().replace(/[\s_]+/g, '-');
+            const s = raw.trim().toLowerCase().replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '');
             return s === 'sky-ambient' || s === 'skyambient'
               ? 'sky-ambient'
               : s === 'electric' || s === 'combined'

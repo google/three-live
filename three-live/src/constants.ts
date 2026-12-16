@@ -193,7 +193,7 @@ export type LightMapRole = 'sky-ambient' | 'electric' | 'combined';
 /** Strictly parses `extras.xr.lightMapRole` (`'sky-ambient' | 'electric' | 'combined'`), or `null`. */
 export function tryParseLightMapRole(raw: unknown): LightMapRole | null {
   if (typeof raw !== 'string') return null;
-  const s = raw.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  const s = raw.trim().toLowerCase().replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '');
   if (s === 'sky-ambient' || s === 'skyambient') return 'sky-ambient';
   if (s === 'electric') return 'electric';
   if (s === 'combined') return 'combined';

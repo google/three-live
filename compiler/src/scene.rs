@@ -92,7 +92,7 @@ pub struct MoodLightOverride {
 }
 
 /// Scene-level geographic solar ephemeris options (`scenes[0].extras.xr.solar`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SolarConfig {
     pub latitude: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +101,8 @@ pub struct SolarConfig {
     pub date: Option<String>,
     #[serde(default, rename = "timeOfDay", skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<f64>,
+    #[serde(default, rename = "timeOfDayEvent", skip_serializing_if = "Option::is_none")]
+    pub time_of_day_event: Option<String>,
     #[serde(default, rename = "tzOffsetHours", skip_serializing_if = "Option::is_none")]
     pub tz_offset_hours: Option<f64>,
     #[serde(default, rename = "northYawDeg", skip_serializing_if = "Option::is_none")]

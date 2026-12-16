@@ -752,5 +752,18 @@ final class DaylightControllerTests: XCTestCase {
     let elecNight = try XCTUnwrap(mats[1].effectiveLightMap(forMood: nil, daylight: nightState, lampsMode: .auto))
     XCTAssertEqual(skyNight.intensity, 1.5 * 0.06, accuracy: 1e-4)
     XCTAssertEqual(elecNight.intensity, 1.2, accuracy: 1e-4)
+
+    // 8. P1-6a: Equinox grazing-tangent phantom crossings return nil & converged rise is < 0.05 deg
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 72.4, date: "2026-03-20").night)
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 62.4, date: "2026-04-15").night)
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 84.4, date: "2026-03-20").dusk)
+    let poleEq = DaylightController.solveSolarEvents(latitudeDeg: 89.6, date: "2026-03-20")
+    XCTAssertNil(poleEq.sunset)
+    if let rise = poleEq.sunrise {
+      let pos = DaylightController.computeSolarPosition(
+        XRSolarOptions(latitude: 89.6, date: "2026-03-20"),
+        timeOfDay: rise)
+      XCTAssertEqual(pos.elevationDeg, -0.833, accuracy: 0.05)
+    }
   }
 }

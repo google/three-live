@@ -166,6 +166,7 @@ pub fn solve_solar_events(
         longitude: None,
         date: date.map(str::to_string),
         time_of_day: None,
+        time_of_day_event: None,
         tz_offset_hours: None,
         north_yaw_deg: Some(north_yaw_deg),
     };
@@ -236,9 +237,29 @@ pub fn solve_solar_events_with_options(opts: &SolarOptions) -> SolarEvents {
             let ha_deg = cos_ha.acos().to_degrees() * if rising { -1.0 } else { 1.0 };
             Some(((720.0 + 4.0 * ha_deg - 4.0 * lon_deg - eq + 60.0 * tz) / 60.0).rem_euclid(24.0))
         };
-        let h1 = at(eq_n, decl_n)?;
-        let (eq2, decl2) = spencer_decl_eq(doy, h1);
-        at(eq2, decl2).or(Some(h1))
+        let mut h = at(eq_n, decl_n)?;
+        for _ in 0..6 {
+            let (eq_i, decl_i) = spencer_decl_eq(doy, h);
+            let next = at(eq_i, decl_i)?;
+            let raw_diff = (next - h).abs();
+            let diff = if raw_diff > 12.0 { 24.0 - raw_diff } else { raw_diff };
+            h = next;
+            if diff <= 1e-5 {
+                break;
+            }
+        }
+        let (eq_v, decl_v) = spencer_decl_eq(doy, h);
+        let tst = (h * 60.0 + eq_v + 4.0 * lon_deg - 60.0 * tz).rem_euclid(1440.0);
+        let ha = (tst / 4.0 - 180.0).to_radians();
+        let ev = (sin_lat * decl_v.sin() + cos_lat * decl_v.cos() * ha.cos())
+            .clamp(-1.0, 1.0)
+            .asin()
+            .to_degrees();
+        if (ev - target_deg).abs() <= 0.05 {
+            Some(h)
+        } else {
+            None
+        }
     };
 
     SolarEvents {
@@ -651,18 +672,29 @@ pub fn parse_solar_from_xr(xr: &Value) -> Option<SolarOptions> {
         longitude: get_f(&["longitude"]).map(|v| v.clamp(-180.0, 180.0)),
         date,
         time_of_day: None,
+        time_of_day_event: obj
+            .get("timeOfDayEvent")
+            .or_else(|| obj.get("time_of_day_event"))
+            .and_then(Value::as_str)
+            .and_then(is_solar_event_name)
+            .map(str::to_string),
         tz_offset_hours: get_f(&["tzOffsetHours", "tz_offset_hours", "tzOffset"])
             .map(|v| v.clamp(-14.0, 14.0)),
         north_yaw_deg: get_f(&["northYawDeg", "north_yaw_deg", "northYaw"])
             .map(|v| v.rem_euclid(360.0)),
     };
-    base.time_of_day = obj.get("timeOfDay").or_else(|| obj.get("time_of_day")).and_then(|v| {
+    if let Some(v) = obj.get("timeOfDay").or_else(|| obj.get("time_of_day")) {
         if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
-            Some(n.rem_euclid(24.0))
-        } else {
-            v.as_str().and_then(|s| parse_time_of_day_with_solar(s, Some(&base)))
+            base.time_of_day = Some(n.rem_euclid(24.0));
+        } else if let Some(s) = v.as_str() {
+            if let Some(ev) = is_solar_event_name(s) {
+                base.time_of_day_event = Some(ev.to_string());
+            }
+            base.time_of_day = parse_time_of_day_with_solar(s, Some(&base));
         }
-    });
+    } else if let Some(ref ev) = base.time_of_day_event {
+        base.time_of_day = resolve_solar_event_time(ev, Some(&base));
+    }
     Some(base)
 }
 
@@ -2130,8 +2162,18 @@ pub fn apply_daylight_to_scene(
     let catalog = scene.moods.as_ref().map(parse_mood_catalog);
     let preset = parse_mood_preset(mood, catalog.as_ref())?;
     let base_hour = preset
-        .time_of_day
-        .or_else(|| scene.solar.as_ref().and_then(|s| s.time_of_day))
+        .time_of_day_event
+        .as_deref()
+        .and_then(|ev| scene.solar.as_ref().and_then(|s| resolve_solar_event_time(ev, Some(s))))
+        .or(preset.time_of_day)
+        .or_else(|| {
+            scene.solar.as_ref().and_then(|s| {
+                s.time_of_day_event
+                    .as_deref()
+                    .and_then(|ev| resolve_solar_event_time(ev, Some(s)))
+                    .or(s.time_of_day)
+            })
+        })
         .unwrap_or(12.0);
     let state = evaluate_daylight_state_with_solar(
         base_hour,
@@ -2471,6 +2513,7 @@ mod tests {
             longitude: Some(-122.4194),
             date: Some("2026-06-21".into()),
             time_of_day: Some(12.0),
+            time_of_day_event: None,
             tz_offset_hours: Some(-7.0),
             north_yaw_deg: Some(0.0),
         };
@@ -2499,6 +2542,7 @@ mod tests {
             longitude: Some(151.2093),
             date: Some("2026-12-21".into()),
             time_of_day: Some(12.0),
+            time_of_day_event: None,
             tz_offset_hours: Some(10.0),
             north_yaw_deg: Some(0.0),
         };
@@ -2673,6 +2717,7 @@ mod tests {
             longitude: Some(-122.4194),
             date: Some("2026-06-21".into()),
             time_of_day: Some(19.5),
+            time_of_day_event: None,
             tz_offset_hours: Some(-7.0),
             north_yaw_deg: Some(0.0),
         };
@@ -3170,14 +3215,8 @@ mod tests {
         assert!(tr_dec.sunrise.is_none());
         let oslo = solve_solar_events(60.0, Some("2026-06-21"), 0.0);
         assert!(oslo.night.is_none());
-        let oslo_opts = SolarOptions {
-            latitude: 60.0,
-            longitude: None,
-            date: Some("2026-06-21".into()),
-            time_of_day: None,
-            tz_offset_hours: None,
-            north_yaw_deg: None,
-        };
+        let oslo_opts =
+            SolarOptions { latitude: 60.0, date: Some("2026-06-21".into()), ..Default::default() };
         let resolved_night = resolve_solar_event_time("night", Some(&oslo_opts)).unwrap();
         assert!((resolved_night - oslo.solar_midnight_hours).abs() < 1e-4);
 

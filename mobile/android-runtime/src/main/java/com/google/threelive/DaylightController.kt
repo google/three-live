@@ -1021,9 +1021,21 @@ class DaylightController {
           val haDeg = (acos(cosHa) / rad) * if (rising) -1.0 else 1.0
           return wrap24((720.0 + 4.0 * haDeg - 4.0 * lon - eq + 60.0 * tz) / 60.0)
         }
-        val h1 = at(eqN, declN) ?: return null
-        val (eq2, decl2) = spencerDeclEq(doy, h1)
-        return at(eq2, decl2) ?: h1
+        var h = at(eqN, declN) ?: return null
+        for (iter in 0 until 6) {
+          val (eqI, declI) = spencerDeclEq(doy, h)
+          val next = at(eqI, declI) ?: return null
+          val rawDiff = abs(next - h)
+          val diff = if (rawDiff > 12.0) 24.0 - rawDiff else rawDiff
+          h = next
+          if (diff <= 1e-5) break
+        }
+        val (eqV, declV) = spencerDeclEq(doy, h)
+        val tst = (((h * 60.0 + eqV + 4.0 * lon - 60.0 * tz) % 1440.0) + 1440.0) % 1440.0
+        val ha = (tst / 4.0 - 180.0) * rad
+        val ev =
+          asin(max(-1.0, min(1.0, sinLat * sin(declV) + cosLat * cos(declV) * cos(ha)))) / rad
+        return if (abs(ev - targetDeg) <= 0.05) h else null
       }
 
       return SolarEvents(
