@@ -4096,6 +4096,7 @@ export class ThreeJsView implements WebSceneRenderer {
         // Advance WebGPURenderer's NodeFrame on back-to-back synchronous render()
         // calls so AnalyticLightNode (updateType = FRAME) and ShadowNode
         // (_cameraFrameId) refresh without waiting for the next rAF tick.
+        let wgAdvanced = false;
         if (!xrOverride && !prevInRender && (this.backendType === 'webgpu' || this.isWebGPURenderer)) {
           // tslint:disable-next-line:no-any
           const rAny = this.renderer as any;
@@ -4106,6 +4107,7 @@ export class ThreeJsView implements WebSceneRenderer {
             (wgNf.frameId === 0 || wgNf.frameId === this.lastWebGpuFrameId)
           ) {
             wgNf.update();
+            wgAdvanced = true;
             if (rInfo && typeof rInfo.frame === 'number') rInfo.frame = wgNf.frameId;
           }
         }
@@ -4137,7 +4139,8 @@ export class ThreeJsView implements WebSceneRenderer {
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
         this.localLightPool?.update(renderCam);
-        this.refreshWebGpuNodeFrame(this.localLightPool);
+        if (wgAdvanced) this.localLightPool?.consumeDirty?.();
+        else this.refreshWebGpuNodeFrame(this.localLightPool);
         const isStereoXR = Boolean(
           xrOverride ||
             this.xrSessionActive ||
