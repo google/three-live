@@ -83,7 +83,354 @@ export const MAX_PLANAR_MIRROR_VRAM_BYTES = 64 * 1024 * 1024;
 /** Default inactive-frame age after which an idle mirror/scratch RT is proactively released. */
 export const DEFAULT_MAX_INACTIVE_MIRROR_FRAMES = 180;
 const MIN_MIRROR_RT_DIM = 64;
-const OCC_QUAD_OFFSETS = [0, 0, -0.375, -0.375, 0.375, -0.375, -0.375, 0.375, 0.375, 0.375];
+/** Normalized `(u, v)` quad offsets for the 5-ray planar-mirror occlusion probe (center + 4 inset corners). */
+export const MIRROR_OCCLUSION_QUAD_OFFSETS: readonly number[] = [
+  0, 0, -0.375, -0.375, 0.375, -0.375, -0.375, 0.375, 0.375, 0.375,
+];
+const OCC_NEAR = 0.01;
+const OCC_BINS = 8;
+const OCC_MAX_DEPTH = 28;
+const OCC_EPS = 1e-5;
+
+/** Cumulative diagnostic counters for accelerated planar-mirror occlusion checks. */
+export interface PlanarMirrorOcclusionStats {
+  queries: number;
+  cacheHits: number;
+  blockerHits: number;
+  raysCast: number;
+  meshTests: number;
+  triTests: number;
+  bvhBuilds: number;
+  tlasBuilds: number;
+}
+
+interface OccTriBvh {
+  readonly t: Float32Array; // 9 floats/tri: v0, e1, e2 (leaf-ordered)
+  readonly n: number;
+  readonly s: Uint16Array | null; // per-tri materialIndex for array materials
+  readonly b: Float32Array | null; // SAH node bounds (6 floats/node)
+  readonly m: Int32Array | null; // SAH node meta [firstOrLeft, count]
+  readonly p: unknown;
+  readonly pv: number;
+  readonly i: unknown;
+  readonly iv: number;
+  readonly ds: number;
+  readonly dc: number;
+  readonly g: number[] | null;
+}
+
+interface OccMeshEntry {
+  // tslint:disable-next-line:no-any
+  readonly o: any;
+  st: number;
+  // tslint:disable-next-line:no-any
+  g: any;
+  p: unknown;
+  pv: number;
+  ix: unknown;
+  iv: number;
+  nv: number;
+  ds: number;
+  dc: number;
+  mm: boolean;
+  c0: number;
+  mc: number[];
+  gs: number[];
+  fb: boolean;
+  dy: boolean;
+  ok: boolean;
+  hl: boolean;
+  bd: boolean;
+  hm: boolean;
+  readonly mw: Float64Array; // 12 affine entries
+  readonly im: Float64Array; // 16 col-major inverse matrixWorld entries
+  readonly lb: Float64Array; // 6 local AABB
+  readonly wb: Float64Array; // 6 world AABB
+  bv: OccTriBvh | null;
+}
+
+interface OccTlas {
+  readonly b: Float32Array;
+  readonly m: Int32Array;
+  readonly e: OccMeshEntry[];
+}
+
+const OCC_BVH_CACHE = new WeakMap<object, {s?: OccTriBvh; m?: OccTriBvh}>();
+const OCC_BCNT = new Int32Array(OCC_BINS);
+const OCC_BBOX = new Float64Array(OCC_BINS * 6);
+const OCC_SCR = new Float64Array(12); // [0..5] sweep box, [6..11] node+centroid scratch
+const OCC_LCNT = new Int32Array(OCC_BINS - 1);
+const OCC_LCOST = new Float64Array(OCC_BINS - 1);
+const OCC_BSTK = new Int32Array(OCC_MAX_DEPTH * 8 + 32);
+const OCC_TSTK = new Int32Array(OCC_MAX_DEPTH * 2 + 8);
+const OCC_WSTK = new Int32Array(OCC_MAX_DEPTH * 2 + 8);
+const OCC_WRO = new Float64Array(3);
+const OCC_WINV = new Float64Array(3);
+const OCC_LRO = new Float64Array(3);
+const OCC_LRD = new Float64Array(3);
+const OCC_LINV = new Float64Array(3);
+
+function initBox(b: Float64Array, o: number): void {
+  b[o] = b[o + 1] = b[o + 2] = Infinity;
+  b[o + 3] = b[o + 4] = b[o + 5] = -Infinity;
+}
+
+function growBox(d: Float64Array, doff: number, s: Float64Array | Float32Array, soff: number): void {
+  for (let a = 0; a < 3; a++) {
+    const lo = s[soff + a]!, hi = s[soff + a + 3]!;
+    if (lo < d[doff + a]!) d[doff + a] = lo;
+    if (hi > d[doff + a + 3]!) d[doff + a + 3] = hi;
+  }
+}
+
+function halfArea(b: Float64Array, o: number): number {
+  const x = b[o + 3]! - b[o]!, y = b[o + 4]! - b[o + 1]!, z = b[o + 5]! - b[o + 2]!;
+  return x * y + y * z + z * x;
+}
+
+/** Builds a flat-array 8-bin SAH BVH over `n` finite AABBs (`boxes` = 6 floats/item). */
+function buildFlatSahBvh(
+  boxes: Float64Array | Float32Array, n: number, leafMax: number,
+): {b: Float32Array; m: Int32Array; ord: Uint32Array} {
+  const ord = new Uint32Array(n);
+  for (let i = 0; i < n; i++) ord[i] = i;
+  const maxN = Math.max(1, n * 2);
+  const b = new Float32Array(maxN * 6);
+  const m = new Int32Array(maxN * 2);
+  let nc = 1, sp = 0;
+  OCC_BSTK[sp++] = 0; OCC_BSTK[sp++] = 0; OCC_BSTK[sp++] = n; OCC_BSTK[sp++] = 0;
+
+  while (sp > 0) {
+    const dep = OCC_BSTK[--sp]!, len = OCC_BSTK[--sp]!, st = OCC_BSTK[--sp]!, ni = OCC_BSTK[--sp]!;
+    const end = st + len;
+    initBox(OCC_SCR, 0);
+    initBox(OCC_SCR, 6);
+    for (let i = st; i < end; i++) {
+      const o = ord[i]! * 6;
+      growBox(OCC_SCR, 0, boxes, o);
+      for (let a = 0; a < 3; a++) {
+        const c = 0.5 * (boxes[o + a]! + boxes[o + a + 3]!);
+        if (c < OCC_SCR[6 + a]!) OCC_SCR[6 + a] = c;
+        if (c > OCC_SCR[9 + a]!) OCC_SCR[9 + a] = c;
+      }
+    }
+    for (let a = 0; a < 3; a++) {
+      const lo = OCC_SCR[a]!, hi = OCC_SCR[a + 3]!;
+      b[ni * 6 + a] = lo - Math.max(OCC_EPS, Math.abs(lo) * 2e-7);
+      b[ni * 6 + a + 3] = hi + Math.max(OCC_EPS, Math.abs(hi) * 2e-7);
+    }
+    if (len <= leafMax || dep >= OCC_MAX_DEPTH || nc + 2 > maxN) {
+      m[ni * 2] = st; m[ni * 2 + 1] = len;
+      continue;
+    }
+
+    let bAxis = -1, bSplit = 0, bCost = Infinity, bMin = 0, bScale = 0;
+    for (let a = 0; a < 3; a++) {
+      const cMin = OCC_SCR[6 + a]!, ext = OCC_SCR[9 + a]! - cMin;
+      if (!(ext > 1e-7)) continue;
+      const sc = OCC_BINS / ext;
+      for (let k = 0; k < OCC_BINS; k++) { OCC_BCNT[k] = 0; initBox(OCC_BBOX, k * 6); }
+      for (let i = st; i < end; i++) {
+        const o = ord[i]! * 6;
+        const bi = Math.max(0, Math.min(OCC_BINS - 1, ((0.5 * (boxes[o + a]! + boxes[o + a + 3]!) - cMin) * sc) | 0));
+        OCC_BCNT[bi]!++;
+        growBox(OCC_BBOX, bi * 6, boxes, o);
+      }
+      initBox(OCC_SCR, 0);
+      let cnt = 0;
+      for (let s = 0; s < OCC_BINS - 1; s++) {
+        if (OCC_BCNT[s]! > 0) { cnt += OCC_BCNT[s]!; growBox(OCC_SCR, 0, OCC_BBOX, s * 6); }
+        OCC_LCNT[s] = cnt;
+        OCC_LCOST[s] = cnt > 0 ? halfArea(OCC_SCR, 0) * cnt : 0;
+      }
+      initBox(OCC_SCR, 0);
+      cnt = 0;
+      for (let s = OCC_BINS - 1; s >= 1; s--) {
+        if (OCC_BCNT[s]! > 0) { cnt += OCC_BCNT[s]!; growBox(OCC_SCR, 0, OCC_BBOX, s * 6); }
+        if (OCC_LCNT[s - 1]! > 0 && cnt > 0) {
+          const cost = OCC_LCOST[s - 1]! + halfArea(OCC_SCR, 0) * cnt;
+          if (cost < bCost) { bCost = cost; bAxis = a; bSplit = s - 1; bMin = cMin; bScale = sc; }
+        }
+      }
+    }
+
+    let mid = st;
+    if (bAxis >= 0) {
+      let i = st, j = end - 1;
+      while (i <= j) {
+        const id = ord[i]!, o = id * 6;
+        const bi = Math.max(0, Math.min(OCC_BINS - 1, ((0.5 * (boxes[o + bAxis]! + boxes[o + bAxis + 3]!) - bMin) * bScale) | 0));
+        if (bi <= bSplit) i++;
+        else { ord[i] = ord[j]!; ord[j--] = id; }
+      }
+      mid = i;
+    }
+    if (mid <= st || mid >= end) { m[ni * 2] = st; m[ni * 2 + 1] = len; continue; }
+    const l = nc; nc += 2;
+    m[ni * 2] = l; m[ni * 2 + 1] = 0;
+    OCC_BSTK[sp++] = l + 1; OCC_BSTK[sp++] = mid; OCC_BSTK[sp++] = end - mid; OCC_BSTK[sp++] = dep + 1;
+    OCC_BSTK[sp++] = l; OCC_BSTK[sp++] = st; OCC_BSTK[sp++] = mid - st; OCC_BSTK[sp++] = dep + 1;
+  }
+  return {b: b.slice(0, nc * 6), m: m.slice(0, nc * 2), ord};
+}
+
+function setInvDir(dst: Float64Array, x: number, y: number, z: number): void {
+  dst[0] = Math.abs(x) >= 1e-30 ? 1 / x : 0;
+  dst[1] = Math.abs(y) >= 1e-30 ? 1 / y : 0;
+  dst[2] = Math.abs(z) >= 1e-30 ? 1 / z : 0;
+}
+
+/** NaN-free ray-AABB slab test returning entry `t` in `[OCC_NEAR, far]` or `Infinity`. */
+function rayAabbT(
+  b: Float32Array | Float64Array, o: number, ro: Float64Array, inv: Float64Array, far: number,
+): number {
+  let lo = OCC_NEAR, hi = far;
+  for (let a = 0; a < 3; a++) {
+    const iv = inv[a]!, r = ro[a]!, mn = b[o + a]!, mx = b[o + a + 3]!;
+    if (iv !== 0) {
+      const t1 = (mn - r) * iv, t2 = (mx - r) * iv;
+      const sl = t1 < t2 ? t1 : t2, sh = t1 > t2 ? t1 : t2;
+      if (sl > lo) lo = sl;
+      if (sh < hi) hi = sh;
+      if (lo > hi) return Infinity;
+    } else if (r < mn || r > mx) {
+      return Infinity;
+    }
+  }
+  return lo <= hi ? lo : Infinity;
+}
+
+/** Shared near-child-first iterative any-hit traversal for both BLAS and TLAS. */
+function bvhAnyHit(
+  b: Float32Array, m: Int32Array, stk: Int32Array,
+  ro: Float64Array, inv: Float64Array, far: number,
+  onLeaf: (first: number, end: number) => boolean,
+): boolean {
+  if (rayAabbT(b, 0, ro, inv, far) === Infinity) return false;
+  let sp = 0;
+  stk[sp++] = 0;
+  while (sp > 0) {
+    const ni = stk[--sp]!, f = m[ni * 2]!, c = m[ni * 2 + 1]!;
+    if (c > 0) { if (onLeaf(f, f + c)) return true; continue; }
+    const r = f + 1;
+    const tl = rayAabbT(b, f * 6, ro, inv, far), tr = rayAabbT(b, r * 6, ro, inv, far);
+    if (tl < tr) { if (tr !== Infinity) stk[sp++] = r; stk[sp++] = f; }
+    else if (tr !== Infinity) { if (tl !== Infinity) stk[sp++] = f; stk[sp++] = r; }
+  }
+  return false;
+}
+
+function getOrBuildTriBvh(e: OccMeshEntry, stats: PlanarMirrorOcclusionStats): OccTriBvh {
+  let slot = OCC_BVH_CACHE.get(e.g);
+  const ex = e.mm ? slot?.m : slot?.s;
+  if (
+    ex && ex.p === e.p && ex.pv === e.pv && ex.i === e.ix && ex.iv === e.iv &&
+    ex.ds === e.ds && ex.dc === e.dc &&
+    (!e.mm || (ex.g !== null && ex.g.length === e.gs.length && ex.g.every((v, k) => v === e.gs[k])))
+  ) {
+    return ex;
+  }
+  // tslint:disable-next-line:no-any
+  const pos = e.p as any, idx = e.ix as any;
+  const vc: number = pos.count >>> 0, ec: number = idx ? (idx.count >>> 0) : vc;
+  const d0 = Math.max(0, e.ds), d1 = Math.min(ec, e.ds + e.dc);
+  const ranges = e.mm ? e.gs : [d0, Math.max(0, d1 - d0), 0];
+  let cap = 0;
+  for (let r = 0; r < ranges.length; r += 3) {
+    const s = Math.max(ranges[r]!, d0), en = Math.min(ec, ranges[r]! + ranges[r + 1]!, d1);
+    if (en > s) cap += ((en - s) / 3) | 0;
+  }
+  const raw = new Float32Array(cap * 9);
+  const rSl = e.mm ? new Uint16Array(cap) : null;
+  const boxes = cap >= 16 ? new Float32Array(cap * 6) : null;
+  let n = 0;
+  for (let r = 0; r < ranges.length; r += 3) {
+    const s = Math.max(ranges[r]!, d0), en = Math.min(ec, ranges[r]! + ranges[r + 1]!, d1);
+    const ms = ranges[r + 2]! & 0xffff;
+    for (let j = s; j + 2 < en; j += 3) {
+      const ia = idx ? idx.getX(j) : j, ib = idx ? idx.getX(j + 1) : j + 1, ic = idx ? idx.getX(j + 2) : j + 2;
+      if (ia >= vc || ib >= vc || ic >= vc) continue;
+      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+      if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz)) continue;
+      const o = n * 9;
+      raw[o] = ax; raw[o + 1] = ay; raw[o + 2] = az;
+      raw[o + 3] = bx - ax; raw[o + 4] = by - ay; raw[o + 5] = bz - az;
+      raw[o + 6] = cx - ax; raw[o + 7] = cy - ay; raw[o + 8] = cz - az;
+      if (rSl) rSl[n] = ms;
+      if (boxes) {
+        const bo = n * 6;
+        boxes[bo] = Math.min(ax, bx, cx); boxes[bo + 1] = Math.min(ay, by, cy); boxes[bo + 2] = Math.min(az, bz, cz);
+        boxes[bo + 3] = Math.max(ax, bx, cx); boxes[bo + 4] = Math.max(ay, by, cy); boxes[bo + 5] = Math.max(az, bz, cz);
+      }
+      n++;
+    }
+  }
+  let t: Float32Array, s: Uint16Array | null, b: Float32Array | null = null, m: Int32Array | null = null;
+  if (n >= 16 && boxes) {
+    const built = buildFlatSahBvh(boxes, n, 8);
+    b = built.b; m = built.m;
+    t = new Float32Array(n * 9);
+    s = rSl ? new Uint16Array(n) : null;
+    for (let i = 0; i < n; i++) {
+      const src = built.ord[i]!;
+      t.set(raw.subarray(src * 9, src * 9 + 9), i * 9);
+      if (s) s[i] = rSl![src]!;
+    }
+  } else {
+    t = n === cap ? raw : raw.slice(0, n * 9);
+    s = rSl ? (n === cap ? rSl : rSl.slice(0, n)) : null;
+  }
+  const out: OccTriBvh = {
+    t, n, s, b, m, p: e.p, pv: e.pv, i: e.ix, iv: e.iv, ds: e.ds, dc: e.dc, g: e.mm ? e.gs.slice() : null,
+  };
+  if (!slot) OCC_BVH_CACHE.set(e.g, (slot = {}));
+  if (e.mm) slot.m = out; else slot.s = out;
+  stats.bvhBuilds++;
+  return out;
+}
+
+/** Division-free, scale-invariant Möller–Trumbore any-hit in unnormalized local ray space. */
+function rayTriRange(
+  bv: OccTriBvh, e: OccMeshEntry, st: number, en: number, far: number, stats: PlanarMirrorOcclusionStats,
+): boolean {
+  const tris = bv.t, sl = bv.s, mm = e.mm, mc = e.mc, defSide = (e.c0 >>> 1) & 3;
+  const roX = OCC_LRO[0]!, roY = OCC_LRO[1]!, roZ = OCC_LRO[2]!;
+  const rdX = OCC_LRD[0]!, rdY = OCC_LRD[1]!, rdZ = OCC_LRD[2]!;
+  for (let ti = st; ti < en; ti++) {
+    let side = defSide;
+    if (mm && sl) {
+      const code = mc[sl[ti]!] ?? 0;
+      if ((code & 1) === 0) continue;
+      side = (code >>> 1) & 3;
+    }
+    stats.triTests++;
+    const o = ti * 9;
+    const e1x = tris[o + 3]!, e1y = tris[o + 4]!, e1z = tris[o + 5]!;
+    const e2x = tris[o + 6]!, e2y = tris[o + 7]!, e2z = tris[o + 8]!;
+    const px = rdY * e2z - rdZ * e2y, py = rdZ * e2x - rdX * e2z, pz = rdX * e2y - rdY * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (side === 0 ? !(det > 0) : side === 1 ? !(det < 0) : !(det !== 0)) continue;
+    const sgn = det > 0 ? 1 : -1, ad = det * sgn, be = 1e-7 * ad;
+    const dx = roX - tris[o]!, dy = roY - tris[o + 1]!, dz = roZ - tris[o + 2]!;
+    const u = sgn * (dx * px + dy * py + dz * pz);
+    if (!(u >= -be && u <= ad + be)) continue;
+    const qx = dy * e1z - dz * e1y, qy = dz * e1x - dx * e1z, qz = dx * e1y - dy * e1x;
+    const v = sgn * (rdX * qx + rdY * qy + rdZ * qz);
+    if (!(v >= -be && u + v <= ad + be)) continue;
+    const t = sgn * (e2x * qx + e2y * qy + e2z * qz);
+    if (t >= OCC_NEAR * ad && t <= far * ad) return true;
+  }
+  return false;
+}
+
+function isSameOrChild(obj: Object3D, anc: Object3D): boolean {
+  if (obj === anc) return true;
+  if (!anc.children?.length) return false;
+  for (let p = obj.parent; p; p = p.parent) if (p === anc) return true;
+  return false;
+}
 
 /** Optional runtime tuning for {@link PlanarMirrorControllerCore}. */
 export interface PlanarMirrorControllerConfig {
@@ -1201,6 +1548,16 @@ interface MirrorRecord {
   fWN: Vector3;
   fC: [number, number, number];
   fN: [number, number, number];
+  oV: boolean;
+  oR: boolean;
+  oX: number;
+  oY: number;
+  oZ: number;
+  oS: string;
+  oE: number;
+  oO: number;
+  oB: OccMeshEntry | null;
+  oRB: Array<OccMeshEntry | null>;
 }
 
 const BIAS_MATRIX_ARR = new Float32Array([
@@ -1315,9 +1672,23 @@ export class PlanarMirrorControllerCore {
   private readonly tmpEdgeV: Vector3;
   private readonly tmpCross: Vector3;
   private occRay: Raycaster | null = null;
+  private readonly occInv: Matrix4;
   private readonly occHits: Intersection[] = [];
-  private readonly occMeshes: Object3D[] = [];
   private readonly occStack: Object3D[] = [];
+  private readonly occMap = new WeakMap<object, OccMeshEntry>();
+  private readonly occEnt: OccMeshEntry[] = [];
+  private readonly occUnb: OccMeshEntry[] = [];
+  private occTlas: OccTlas | null = null;
+  private occTlasD = true;
+  private occEpoch = 0;
+  private occStamp = 0;
+  private occSFrame = -1;
+  private occSScene: Scene | null = null;
+  private occSRev = -1;
+  private readonly occSt: PlanarMirrorOcclusionStats = {
+    queries: 0, cacheHits: 0, blockerHits: 0, raysCast: 0,
+    meshTests: 0, triTests: 0, bvhBuilds: 0, tlasBuilds: 0,
+  };
 
   constructor(threeDeps: PlanarMirrorThreeDeps, config?: PlanarMirrorControllerConfig) {
     if (!threeDeps) {
@@ -1355,6 +1726,7 @@ export class PlanarMirrorControllerCore {
     this.tmpEdgeU = new threeDeps.Vector3();
     this.tmpEdgeV = new threeDeps.Vector3();
     this.tmpCross = new threeDeps.Vector3();
+    this.occInv = new threeDeps.Matrix4();
   }
 
   public get count(): number {
@@ -1388,6 +1760,11 @@ export class PlanarMirrorControllerCore {
   /** Cumulative number of inactive mirror / pooled scratch render targets evicted since init/dispose. */
   public get evictionCount(): number {
     return this._evictionCount;
+  }
+
+  /** Cumulative diagnostic counters for accelerated 5-ray mirror occlusion checks. */
+  public get occlusionStats(): Readonly<PlanarMirrorOcclusionStats> {
+    return this.occSt;
   }
 
   /**
@@ -1522,6 +1899,8 @@ export class PlanarMirrorControllerCore {
         fWN: new this.three.Vector3(0, 0, 1),
         fC: [0, 0, 0],
         fN: [0, 0, 1],
+        oV: false, oR: false, oX: NaN, oY: NaN, oZ: NaN, oS: '', oE: -1, oO: 0,
+        oB: null, oRB: [null, null, null, null, null],
       });
     });
     return this.mirrors.length;
@@ -2061,80 +2440,253 @@ export class PlanarMirrorControllerCore {
   }
 
   // tslint:disable-next-line:no-any
-  private static isOpaqueOccMat(m: any): boolean {
-    return Boolean(
-      m &&
-        m.visible !== false &&
-        m.colorWrite !== false &&
-        !(m.transparent && (m.opacity ?? 1) < 0.99) &&
-        !(m.transmission > 0.01),
-    );
+  private static encOccMat(m: any): number {
+    if (!m || m.visible === false || m.colorWrite === false ||
+        (m.transparent && (m.opacity ?? 1) < 0.99) || m.transmission > 0.01) return 0;
+    return 1 | ((m.side === 1 ? 1 : m.side === 2 ? 2 : 0) << 1) | (m.clippingPlanes?.length ? 8 : 0);
+  }
+
+  private syncOccScene(scene: Scene): void {
+    this.occSFrame = this.frameSeq;
+    const st = ++this.occStamp;
+    let chg = this.occSScene !== scene || this.occSRev !== this.sceneRevision;
+    this.occSScene = scene;
+    this.occSRev = this.sceneRevision;
+    const ent = this.occEnt, unb = this.occUnb, stk = this.occStack;
+    let n = 0, nu = 0, hasDyn = false;
+    stk.length = 0;
+    stk.push(scene);
+    const enc = PlanarMirrorControllerCore.encOccMat;
+
+    while (stk.length > 0) {
+      // tslint:disable-next-line:no-any
+      const o = stk.pop() as any;
+      if (!o || !o.visible || o.userData?.noOcclusion) continue;
+      if (o.isMesh && o.material) {
+        const mat = o.material, mm = Array.isArray(mat);
+        let c0 = 0, mask = 0;
+        if (mm) { for (let k = 0; k < mat.length; k++) mask |= enc(mat[k]); }
+        else mask = c0 = enc(mat);
+        if (mask & 1) {
+          let e = this.occMap.get(o);
+          if (!e) {
+            e = {
+              o, st: 0, g: null, p: null, pv: -1, ix: null, iv: -1, nv: -1, ds: 0, dc: Infinity,
+              mm: false, c0: 0, mc: [], gs: [], fb: false, dy: false, ok: false, hl: false,
+              bd: false, hm: false, mw: new Float64Array(12), im: new Float64Array(16),
+              lb: new Float64Array(6), wb: new Float64Array(6), bv: null,
+            };
+            this.occMap.set(o, e);
+            chg = true;
+          }
+          e.st = st;
+          if (e.mm !== mm) { e.mm = mm; e.bv = null; chg = true; }
+          if (mm) {
+            if (e.mc.length !== mat.length) { e.mc.length = mat.length; chg = true; }
+            for (let k = 0; k < mat.length; k++) {
+              const c = enc(mat[k]);
+              if (e.mc[k] !== c) { e.mc[k] = c; chg = true; }
+            }
+          } else if (e.c0 !== c0) { e.c0 = c0; chg = true; }
+
+          const g = o.geometry ?? null, p = g?.attributes?.position ?? null, ix = g?.index ?? null;
+          const pv: number = p?.version ?? 0, iv: number = ix?.version ?? 0;
+          const nv = o.isInstancedMesh ? (o.instanceMatrix?.version ?? 0) * 4294967296 + ((o.count ?? 0) >>> 0) : -1;
+          const ds: number = g?.drawRange?.start ?? 0, dc: number = g?.drawRange?.count ?? Infinity;
+          const me: ArrayLike<number> | undefined = o.matrixWorld?.elements;
+          const nonAff = !me || me[3] !== 0 || me[7] !== 0 || me[11] !== 0 || me[15] !== 1;
+          const dy = Boolean(o.isSkinnedMesh || o.morphTargetInfluences?.length);
+          const fb = Boolean(!p || !g || o.isInstancedMesh || dy || (mask & 8) || nonAff || Object.prototype.hasOwnProperty.call(o, 'raycast'));
+          if (dy) hasDyn = true;
+
+          let gChg = e.g !== g || e.p !== p || e.pv !== pv || e.ix !== ix || e.iv !== iv ||
+            e.nv !== nv || e.ds !== ds || e.dc !== dc || e.fb !== fb || e.dy !== dy;
+          const grps = mm && Array.isArray(g?.groups) ? g.groups : null;
+          const gl = grps ? grps.length * 3 : 0;
+          if (e.gs.length !== gl) { e.gs.length = gl; gChg = true; }
+          if (grps) {
+            for (let k = 0, gi = 0; gi < gl; k++, gi += 3) {
+              const gr = grps[k]!, s = gr.start | 0, c = gr.count, mi = gr.materialIndex ?? 0;
+              if (e.gs[gi] !== s || e.gs[gi + 1] !== c || e.gs[gi + 2] !== mi) {
+                e.gs[gi] = s; e.gs[gi + 1] = c; e.gs[gi + 2] = mi; gChg = true;
+              }
+            }
+          }
+          if (gChg) {
+            const pMut = e.g === g && e.p === p && e.pv !== pv;
+            e.g = g; e.p = p; e.pv = pv; e.ix = ix; e.iv = iv; e.nv = nv;
+            e.ds = ds; e.dc = dc; e.fb = fb; e.dy = dy; e.bv = null; chg = true;
+            e.hl = false;
+            if (!fb && g) {
+              if ((!g.boundingBox || pMut) && g.computeBoundingBox) g.computeBoundingBox();
+              const bb = g.boundingBox;
+              if (bb && Number.isFinite(bb.min.x + bb.min.y + bb.min.z + bb.max.x + bb.max.y + bb.max.z)) {
+                e.lb[0] = bb.min.x; e.lb[1] = bb.min.y; e.lb[2] = bb.min.z;
+                e.lb[3] = bb.max.x; e.lb[4] = bb.max.y; e.lb[5] = bb.max.z;
+                e.hl = true;
+              }
+            }
+          }
+
+          let mChg = !e.hm;
+          if (me && !nonAff) {
+            for (let k = 0; k < 12; k++) {
+              const v = me[k + ((k / 3) | 0)]!;
+              if (mChg || e.mw[k] !== v) { e.mw[k] = v; mChg = true; }
+            }
+            if (mChg) { e.hm = true; chg = true; }
+          } else {
+            if (e.hm) chg = true;
+            e.hm = e.ok = e.bd = false;
+          }
+          if ((gChg || mChg) && me && !nonAff) {
+            const det = !e.fb && o.matrixWorld.determinant ? o.matrixWorld.determinant() : 0;
+            e.ok = Number.isFinite(det) && Math.abs(det) > 1e-24;
+            if (e.ok) e.im.set(this.occInv.copy(o.matrixWorld).invert().elements);
+            if (e.hl) {
+              const lb = e.lb, wb = e.wb;
+              const cx = 0.5 * (lb[0]! + lb[3]!), cy = 0.5 * (lb[1]! + lb[4]!), cz = 0.5 * (lb[2]! + lb[5]!);
+              const hx = 0.5 * (lb[3]! - lb[0]!), hy = 0.5 * (lb[4]! - lb[1]!), hz = 0.5 * (lb[5]! - lb[2]!);
+              for (let a = 0; a < 3; a++) {
+                const w = me[a]! * cx + me[4 + a]! * cy + me[8 + a]! * cz + me[12 + a]!;
+                const ex = Math.abs(me[a]!) * hx + Math.abs(me[4 + a]!) * hy + Math.abs(me[8 + a]!) * hz + OCC_EPS;
+                wb[a] = w - ex; wb[a + 3] = w + ex;
+              }
+              e.bd = Number.isFinite(wb[0]! + wb[1]! + wb[2]! + wb[3]! + wb[4]! + wb[5]!);
+            } else e.bd = false;
+          }
+          if (e.bd) { if (ent[n] !== e) { ent[n] = e; chg = true; } n++; }
+          else { if (unb[nu] !== e) { unb[nu] = e; chg = true; } nu++; }
+        }
+      }
+      const ch = o.children;
+      if (ch) for (let j = 0; j < ch.length; j++) stk.push(ch[j]);
+    }
+    if (n !== ent.length) { ent.length = n; chg = true; }
+    if (nu !== unb.length) { unb.length = nu; chg = true; }
+    if (chg || hasDyn) { this.occEpoch++; if (chg) this.occTlasD = true; }
+  }
+
+  private testOccEntry(
+    e: OccMeshEntry, eye: Vector3, rdx: number, rdy: number, rdz: number, far: number, cam: PerspectiveCamera,
+  ): boolean {
+    if (e.bd && rayAabbT(e.wb, 0, OCC_WRO, OCC_WINV, far) === Infinity) return false;
+    this.occSt.meshTests++;
+    if (!e.fb) {
+      if (!e.ok) return false;
+      const bv = (e.bv ??= getOrBuildTriBvh(e, this.occSt));
+      if (!bv.n) return false;
+      const im = e.im;
+      for (let a = 0; a < 3; a++) {
+        OCC_LRO[a] = im[a]! * eye.x + im[4 + a]! * eye.y + im[8 + a]! * eye.z + im[12 + a]!;
+        OCC_LRD[a] = im[a]! * rdx + im[4 + a]! * rdy + im[8 + a]! * rdz;
+      }
+      if (!bv.b || !bv.m) return rayTriRange(bv, e, 0, bv.n, far, this.occSt);
+      setInvDir(OCC_LINV, OCC_LRD[0]!, OCC_LRD[1]!, OCC_LRD[2]!);
+      return bvhAnyHit(bv.b, bv.m, OCC_TSTK, OCC_LRO, OCC_LINV, far, (f, en) =>
+        rayTriRange(bv, e, f, en, far, this.occSt),
+      );
+    }
+    if (!this.three.Raycaster) return false;
+    const rc = (this.occRay ??= new this.three.Raycaster()), hits = this.occHits;
+    rc.camera = cam;
+    rc.set(eye, this.tmpEdgeU.set(rdx, rdy, rdz));
+    rc.near = OCC_NEAR;
+    rc.far = far;
+    hits.length = 0;
+    try {
+      rc.intersectObject(e.o, false, hits);
+      const mat = e.o.material, enc = PlanarMirrorControllerCore.encOccMat;
+      for (let i = 0; i < hits.length; i++) {
+        const mi = hits[i]!.face?.materialIndex;
+        if (Array.isArray(mat) ? (mi != null ? enc(mat[mi]) & 1 : mat.some((m) => enc(m) & 1)) : enc(mat) & 1) {
+          return true;
+        }
+      }
+      return false;
+    } finally { hits.length = 0; }
+  }
+
+  private findOccBlocker(
+    rec: MirrorRecord, ri: number, eye: Vector3, rdx: number, rdy: number, rdz: number, far: number, cam: PerspectiveCamera,
+  ): boolean {
+    setInvDir(OCC_WINV, rdx, rdy, rdz);
+    const st = this.occStamp, self = rec.mesh;
+    let sA = rec.oRB[ri] ?? null;
+    if (sA && (sA.st !== st || isSameOrChild(sA.o, self))) sA = rec.oRB[ri] = null;
+    if (sA && this.testOccEntry(sA, eye, rdx, rdy, rdz, far, cam)) {
+      this.occSt.blockerHits++; rec.oB = sA; return true;
+    }
+    let sB = rec.oB;
+    if (sB && (sB.st !== st || isSameOrChild(sB.o, self))) sB = rec.oB = null;
+    if (sB && sB !== sA && this.testOccEntry(sB, eye, rdx, rdy, rdz, far, cam)) {
+      this.occSt.blockerHits++; rec.oRB[ri] = sB; return true;
+    }
+    const scan = (list: OccMeshEntry[], f: number, en: number): boolean => {
+      for (let k = f; k < en; k++) {
+        const e = list[k]!;
+        if (e !== sA && e !== sB && !isSameOrChild(e.o, self) && this.testOccEntry(e, eye, rdx, rdy, rdz, far, cam)) {
+          rec.oRB[ri] = rec.oB = e;
+          return true;
+        }
+      }
+      return false;
+    };
+    const ent = this.occEnt;
+    if (this.occTlasD) {
+      this.occTlasD = false;
+      if (ent.length > 16) {
+        const bx = new Float64Array(ent.length * 6);
+        for (let i = 0; i < ent.length; i++) bx.set(ent[i]!.wb, i * 6);
+        const built = buildFlatSahBvh(bx, ent.length, 4);
+        this.occTlas = {b: built.b, m: built.m, e: Array.from(built.ord, (idx) => ent[idx]!)};
+        this.occSt.tlasBuilds++;
+      } else this.occTlas = null;
+    }
+    const tl = this.occTlas;
+    if (tl ? bvhAnyHit(tl.b, tl.m, OCC_WSTK, OCC_WRO, OCC_WINV, far, (f, en) => scan(tl.e, f, en)) : scan(ent, 0, ent.length)) {
+      return true;
+    }
+    if (scan(this.occUnb, 0, this.occUnb.length)) return true;
+    rec.oRB[ri] = null;
+    return false;
   }
 
   private isMirrorOccluded(
-    rec: MirrorRecord,
-    scene: Scene,
-    eye: Vector3,
-    camera: PerspectiveCamera,
+    rec: MirrorRecord, scene: Scene, eye: Vector3, camera: PerspectiveCamera,
   ): boolean {
-    if (!this.three.Raycaster) return false;
-    const rc = (this.occRay ??= new this.three.Raycaster());
-    rc.camera = camera;
-    const meshes = this.occMeshes;
-    const stack = this.occStack;
-    meshes.length = 0;
-    stack.length = 0;
-    stack.push(scene);
-    const isOp = PlanarMirrorControllerCore.isOpaqueOccMat;
-    while (stack.length > 0) {
-      // tslint:disable-next-line:no-any
-      const o = stack.pop() as any;
-      if (!o || !o.visible || o === rec.mesh || o.userData?.noOcclusion) continue;
-      if (o.isMesh && o.material) {
-        const ms = Array.isArray(o.material) ? o.material : [o.material];
-        if (ms.some(isOp)) meshes.push(o);
+    this.occSt.queries++;
+    if (this.occSFrame !== this.frameSeq || this.occSScene !== scene) this.syncOccScene(scene);
+    const th = rec.options.dirtyThreshold;
+    if (rec.oV && rec.oE === this.occEpoch && rec.oS === rec.fSig) {
+      const dx = eye.x - rec.oX, dy = eye.y - rec.oY, dz = eye.z - rec.oZ;
+      if (th <= 0 ? (dx === 0 && dy === 0 && dz === 0) : dx * dx + dy * dy + dz * dz <= th * th) {
+        this.occSt.cacheHits++;
+        return rec.oR;
       }
-      const ch = o.children;
-      if (ch) for (let j = 0; j < ch.length; j++) stack.push(ch[j]);
     }
-    if (!meshes.length) return false;
-    const [cx, cy, cz] = rec.fC, q = rec.fQ, hits = this.occHits;
-    const ux = q ? q.pb[0] - q.pa[0] : 0, uy = q ? q.pb[1] - q.pa[1] : 0, uz = q ? q.pb[2] - q.pa[2] : 0;
-    const vx = q ? q.pc[0] - q.pa[0] : 0, vy = q ? q.pc[1] - q.pa[1] : 0, vz = q ? q.pc[2] - q.pa[2] : 0;
-    try {
-      for (let i = 0; i < (q ? 10 : 2); i += 2) {
-        const su = OCC_QUAD_OFFSETS[i]!, sv = OCC_QUAD_OFFSETS[i + 1]!;
-        const d = this.tmpEdgeU
-          .set(cx + ux * su + vx * sv - eye.x, cy + uy * su + vy * sv - eye.y, cz + uz * su + vz * sv - eye.z)
-          .length();
-        if (d <= 0.03) return false;
-        rc.set(eye, this.tmpEdgeU.divideScalar(d));
-        rc.near = 0.01;
-        rc.far = d - 0.02;
-        let blocked = false;
-        for (let mi = 0; mi < meshes.length && !blocked; mi++) {
-          // tslint:disable-next-line:no-any
-          const mesh = meshes[mi] as any;
-          hits.length = 0;
-          rc.intersectObject(mesh, false, hits);
-          const mat = mesh.material;
-          for (let hi = 0; hi < hits.length; hi++) {
-            const miHit = hits[hi]!.face?.materialIndex;
-            const opaque = Array.isArray(mat)
-              ? miHit != null
-                ? isOp(mat[miHit])
-                : mat.some(isOp)
-              : isOp(mat);
-            if (opaque) { blocked = true; break; }
-          }
+    let occ = false;
+    if (this.occEnt.length || this.occUnb.length) {
+      OCC_WRO[0] = eye.x; OCC_WRO[1] = eye.y; OCC_WRO[2] = eye.z;
+      const [cx, cy, cz] = rec.fC, q = rec.fQ, rc = q ? 5 : 1, start = rec.oO < rc ? rec.oO : 0;
+      const ux = q ? q.pb[0] - q.pa[0] : 0, uy = q ? q.pb[1] - q.pa[1] : 0, uz = q ? q.pb[2] - q.pa[2] : 0;
+      const vx = q ? q.pc[0] - q.pa[0] : 0, vy = q ? q.pc[1] - q.pa[1] : 0, vz = q ? q.pc[2] - q.pa[2] : 0;
+      occ = true;
+      for (let step = 0; step < rc; step++) {
+        const ri = (start + step) % rc;
+        const su = MIRROR_OCCLUSION_QUAD_OFFSETS[ri * 2]!, sv = MIRROR_OCCLUSION_QUAD_OFFSETS[ri * 2 + 1]!;
+        const rx = cx + ux * su + vx * sv - eye.x, ry = cy + uy * su + vy * sv - eye.y, rz = cz + uz * su + vz * sv - eye.z;
+        const d = Math.hypot(rx, ry, rz);
+        if (d <= 0.03) { rec.oO = ri; occ = false; break; }
+        this.occSt.raysCast++;
+        if (!this.findOccBlocker(rec, ri, eye, rx / d, ry / d, rz / d, d - 0.02, camera)) {
+          rec.oO = ri; occ = false; break;
         }
-        if (!blocked) return false;
       }
-      return true;
-    } finally {
-      meshes.length = 0;
-      hits.length = 0;
     }
+    rec.oV = true; rec.oR = occ; rec.oX = eye.x; rec.oY = eye.y; rec.oZ = eye.z;
+    rec.oS = rec.fSig; rec.oE = this.occEpoch;
+    return occ;
   }
 
   private evictStaleTargets(includeMirrors = false): void {
@@ -2597,7 +3149,16 @@ export class PlanarMirrorControllerCore {
   public dispose(): void {
     this._lastActiveCount = this._lastRenderedCount = this._evictionCount = this.frameSeq = this.throttleCursor = 0;
     this.lastVisibilityMask = -1;
-    this.lastRenderer = null;
+    this.lastRenderer = this.occTlas = this.occSScene = null;
+    this.occEnt.length = this.occUnb.length = this.occStack.length = this.occHits.length = 0;
+    this.occTlasD = true;
+    this.occSFrame = this.occSRev = -1;
+    this.occEpoch++;
+    Object.assign(this.occSt, {
+      queries: 0, cacheHits: 0, blockerHits: 0, raysCast: 0,
+      meshTests: 0, triTests: 0, bvhBuilds: 0, tlasBuilds: 0,
+    });
+    for (const rec of this.mirrors) { rec.oB = null; rec.oRB.fill(null); rec.oV = false; }
     this.resetGpuResources();
     this.mirrors = [];
   }
