@@ -3044,6 +3044,49 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(Double(s.punctualLights[2].shadow?.lightSize ?? 0), 0.01, accuracy: 1e-6)
     XCTAssertEqual(Double(s.punctualLights[3].shadow?.lightSize ?? 0), 0.15, accuracy: 1e-6)
   }
+
+  func testGetPerfStatsReportsDefaultsFrameEmaAndLights() throws {
+    let gltfJSON = """
+      {
+        "asset": {"version": "2.0"},
+        "extensions": {
+          "KHR_lights_punctual": {
+            "lights": [
+              {"type": "directional", "intensity": 2.0, "extras": {"shadow": {"cast": true}}},
+              {"type": "point", "intensity": 1.0},
+              {"type": "point", "intensity": 0.0}
+            ]
+          }
+        },
+        "nodes": [
+          {"name": "Sun", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+          {"name": "Lamp", "extensions": {"KHR_lights_punctual": {"light": 1}}},
+          {"name": "Off", "extensions": {"KHR_lights_punctual": {"light": 2}}}
+        ]
+      }
+      """
+    let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))
+    let initial = s.getPerfStats()
+    XCTAssertEqual(initial.qualityTier, 0)
+    XCTAssertEqual(initial.qualityPreset, "auto")
+    XCTAssertEqual(initial.backend, "metal")
+    XCTAssertEqual(initial.dpr, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(initial.dynamicDprScale, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(initial.activeLights, 2)
+    XCTAssertEqual(initial.shadowCastingLights, 1)
+
+    s.step(dt: 0.02)
+    s.step(dt: 0.02)
+    s.updatePerfMetrics(dpr: 2.0, drawCalls: 42, triangles: 12000, shadowBakeCount: 1, shadowInvalidationCount: 1, activeMirrors: 2)
+    let after = s.getPerfStats()
+    XCTAssertEqual(after.frameMs, 20.0, accuracy: 1e-3)
+    XCTAssertEqual(after.fps, 50.0, accuracy: 1e-2)
+    XCTAssertEqual(after.dpr, 2.0, accuracy: 1e-6)
+    XCTAssertEqual(after.drawCalls, 42)
+    XCTAssertEqual(after.triangles, 12000)
+    XCTAssertEqual(after.shadowBakeCount, 1)
+    XCTAssertEqual(after.activeMirrors, 2)
+  }
 }
 
 /// `URLProtocol` stub serving canned responses (keyed by path) for `SplatParser.loadURL` tests.

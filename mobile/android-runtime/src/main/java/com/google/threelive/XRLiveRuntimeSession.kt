@@ -469,6 +469,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private var hasAnimatedTsl = false
   private var tslElapsedSec = 0f
 
+  private var perfFrameTimeEmaMs = 0.0
+  private var perfRenderSubmitMs = 0.0
+  private var perfDpr = 1.0
+  private var perfDynamicDprScale = 1.0
+  private var perfDrawCalls = 0
+  private var perfTriangles = 0
+  private var perfTextures = 0
+  private var perfGeometries = 0
+  private var perfActiveLights = 0
+  private var perfShadowCastingLights = 0
+  private var perfShadowBakeCount = 0
+  private var perfShadowInvalidationCount = 0
+  private var perfActiveMirrors = 0
+  private var perfQualityTier = 0
+  private var perfQualityPreset = "auto"
+  private var perfBackend = "filament"
+
   private val dirtyTransform: BooleanArray
   private val dirtyVisibility: BooleanArray
   private val dirtyMaterial: BooleanArray
@@ -1276,6 +1293,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
   @JvmOverloads
   fun step(dtSeconds: Double, headPose: XRPose, handPoses: Map<String, XRPose> = emptyMap()) {
     if (isLifecyclePaused) return
+    if (dtSeconds.isFinite() && dtSeconds > 0.0 && dtSeconds <= 0.25) {
+      val ms = dtSeconds * 1000.0
+      perfFrameTimeEmaMs = if (perfFrameTimeEmaMs == 0.0) ms else perfFrameTimeEmaMs * 0.8 + ms * 0.2
+    }
     if (dtSeconds.isFinite() && dtSeconds > 0.0 && animationDuration > 0.0) {
       val next = animationCurrentTime + Math.min(dtSeconds, 0.25) * animationTimeScale
       val wrapped = next % animationDuration
@@ -4392,6 +4413,73 @@ class XRLiveRuntimeSession(gltfJson: String) {
     if (s != null) for (k in 0 until 3) scale[i * 3 + k] = numOr(s.getOrNull(k), 1.0)
   }
 
+  /** Updates live host renderer telemetry reported by [getPerfStats]. */
+  fun updatePerfMetrics(
+    frameMs: Double? = null,
+    renderSubmitMs: Double? = null,
+    dpr: Double? = null,
+    dynamicDprScale: Double? = null,
+    drawCalls: Int? = null,
+    triangles: Int? = null,
+    textures: Int? = null,
+    geometries: Int? = null,
+    activeLights: Int? = null,
+    shadowCastingLights: Int? = null,
+    shadowBakeCount: Int? = null,
+    shadowInvalidationCount: Int? = null,
+    activeMirrors: Int? = null,
+    qualityTier: Int? = null,
+    qualityPreset: String? = null,
+    backend: String? = null,
+  ) {
+    if (frameMs != null && frameMs.isFinite() && frameMs >= 0.0) perfFrameTimeEmaMs = frameMs
+    if (renderSubmitMs != null && renderSubmitMs.isFinite() && renderSubmitMs >= 0.0) {
+      perfRenderSubmitMs = renderSubmitMs
+    }
+    if (dpr != null && dpr.isFinite() && dpr > 0.0) perfDpr = dpr
+    if (dynamicDprScale != null && dynamicDprScale.isFinite() && dynamicDprScale > 0.0) {
+      perfDynamicDprScale = dynamicDprScale
+    }
+    if (drawCalls != null) perfDrawCalls = Math.max(0, drawCalls)
+    if (triangles != null) perfTriangles = Math.max(0, triangles)
+    if (textures != null) perfTextures = Math.max(0, textures)
+    if (geometries != null) perfGeometries = Math.max(0, geometries)
+    if (activeLights != null) perfActiveLights = Math.max(0, activeLights)
+    if (shadowCastingLights != null) perfShadowCastingLights = Math.max(0, shadowCastingLights)
+    if (shadowBakeCount != null) perfShadowBakeCount = Math.max(0, shadowBakeCount)
+    if (shadowInvalidationCount != null) {
+      perfShadowInvalidationCount = Math.max(0, shadowInvalidationCount)
+    }
+    if (activeMirrors != null) perfActiveMirrors = Math.max(0, activeMirrors)
+    if (qualityTier != null) perfQualityTier = Math.max(0, qualityTier)
+    if (qualityPreset != null) perfQualityPreset = qualityPreset
+    if (backend != null) perfBackend = backend
+  }
+
+  /** Returns a lightweight snapshot of live performance metrics (Web `getPerfStats()` parity). */
+  fun getPerfStats(): PerfStats {
+    val fps = if (perfFrameTimeEmaMs > 0.0) 1000.0 / perfFrameTimeEmaMs else 0.0
+    return PerfStats(
+      fps = fps,
+      frameMs = perfFrameTimeEmaMs,
+      renderSubmitMs = perfRenderSubmitMs,
+      dpr = perfDpr,
+      dynamicDprScale = perfDynamicDprScale,
+      drawCalls = perfDrawCalls,
+      triangles = perfTriangles,
+      textures = perfTextures,
+      geometries = perfGeometries,
+      activeLights = perfActiveLights,
+      shadowCastingLights = perfShadowCastingLights,
+      shadowBakeCount = perfShadowBakeCount,
+      shadowInvalidationCount = perfShadowInvalidationCount,
+      activeMirrors = perfActiveMirrors,
+      qualityTier = perfQualityTier,
+      qualityPreset = perfQualityPreset,
+      backend = perfBackend,
+    )
+  }
+
   companion object {
     /** Maximum number of nodes permitted in a single behavior graph. */
     const val MAX_GRAPH_NODES = 1024
@@ -4678,6 +4766,27 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
   }
 }
+
+/** Lightweight snapshot of live rendering performance metrics (Web `PerfStats` parity). */
+data class PerfStats(
+  val fps: Double = 0.0,
+  val frameMs: Double = 0.0,
+  val renderSubmitMs: Double = 0.0,
+  val dpr: Double = 1.0,
+  val dynamicDprScale: Double = 1.0,
+  val drawCalls: Int = 0,
+  val triangles: Int = 0,
+  val textures: Int = 0,
+  val geometries: Int = 0,
+  val activeLights: Int = 0,
+  val shadowCastingLights: Int = 0,
+  val shadowBakeCount: Int = 0,
+  val shadowInvalidationCount: Int = 0,
+  val activeMirrors: Int = 0,
+  val qualityTier: Int = 0,
+  val qualityPreset: String = "auto",
+  val backend: String = "filament",
+)
 
 /** AR tracking state (`<model-viewer>` `ar-tracking` parity). */
 enum class ARTrackingStatus(val wireValue: String) {

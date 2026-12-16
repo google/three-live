@@ -182,6 +182,8 @@ constructor(
   private var sprintInput = false
   private var crouchToggle = false
   private var autoCrouched = false
+  private var lastTargetEyeHeight = config.eyeHeight
+  private var needsSettleStep = false
   private var velX = 0.0
   private var velZ = 0.0
 
@@ -490,6 +492,7 @@ constructor(
           pose.eyeHeight = min(pose.eyeHeight, max(0.45, headroom - 0.12))
         }
       }
+      lastTargetEyeHeight = pose.eyeHeight
     }
     if (normalized.containsKey("walk-speed")) {
       config.walkSpeed = parseSpeedMps(normalized["walk-speed"], 1.4)
@@ -573,6 +576,7 @@ constructor(
         if (!crouchToggle && !holdCrouch && hasStandingHeadroom()) {
           pose.crouching = false
           pose.eyeHeight = config.eyeHeight
+          lastTargetEyeHeight = pose.eyeHeight
         }
       }
     }
@@ -658,6 +662,8 @@ constructor(
     if (mode == WalkthroughNavigationMode.ORBIT) {
       keysDown.clear()
     }
+    lastTargetEyeHeight = if (pose.crouching) config.crouchHeight else config.eyeHeight
+    needsSettleStep = (mode != WalkthroughNavigationMode.ORBIT)
     if (wasOrbit && mode != WalkthroughNavigationMode.ORBIT) {
       onWalkFovChanged?.invoke(if (inheritsOrbitFov) null else config.walkFov)
     } else if (!wasOrbit && mode == WalkthroughNavigationMode.ORBIT) {
@@ -683,6 +689,8 @@ constructor(
     } else if (mode == WalkthroughNavigationMode.FLY) {
       mode = WalkthroughNavigationMode.WALKTHROUGH
     }
+    lastTargetEyeHeight = if (pose.crouching) config.crouchHeight else config.eyeHeight
+    if (mode != WalkthroughNavigationMode.ORBIT) needsSettleStep = true
   }
 
   fun setCrouching(enabled: Boolean) {
@@ -697,6 +705,47 @@ constructor(
       autoCrouched = true
       pose.crouching = true
     }
+    lastTargetEyeHeight = if (pose.crouching) config.crouchHeight else config.eyeHeight
+    if (mode != WalkthroughNavigationMode.ORBIT) needsSettleStep = true
+  }
+
+  private fun isContinuousKey(canon: String): Boolean =
+    CONTINUOUS_ACTIONS.any { isCodeBoundTo(canon, it) }
+
+  /**
+   * Returns `true` only while walk/fly mode has active input, velocity, glide, floor ring,
+   * airborne physics, crouch eye-height transition, settle tick, or animated platform carry so
+   * host render loops can sleep at idle (matches Web `WalkthroughController.needsContinuousFrame()`).
+   */
+  fun needsContinuousFrame(): Boolean {
+    if (mode == WalkthroughNavigationMode.ORBIT || xrActive) return false
+    if (needsSettleStep || glideActive || floorRing.active) return true
+    if (keysDown.any {
+        (it != "alt" && it != "altleft" && it != "altright") || isContinuousKey(it)
+      }) {
+      return true
+    }
+    if (abs(moveForward) > 1e-4 || abs(moveRight) > 1e-4 || abs(moveUp) > 1e-4 ||
+        abs(lookYawInput) > 1e-3 || abs(lookPitchInput) > 1e-3) {
+      return true
+    }
+    if (sqrt(velX * velX + velZ * velZ) > 1e-4 || abs(pose.vy) > 1e-4) return true
+    if (!pose.flying) {
+      if (config.collisionMode != WalkthroughCollisionMode.NONE &&
+          !pose.grounded &&
+          config.gravity > 0.0) {
+        return true
+      }
+      if (abs(pose.eyeHeight - lastTargetEyeHeight) > 1e-4) return true
+      val s = session
+      if (supportingNodeIndex >= 0 &&
+          s != null &&
+          !s.isLifecyclePaused &&
+          (s.animationDuration > 0.0 || s.clampedAnimations.values.any { it.running })) {
+        return true
+      }
+    }
+    return false
   }
 
   fun jump(): Boolean {
@@ -733,6 +782,7 @@ constructor(
     floorRing.active = false
     supportingNodeIndex = -1
     supportingNodePrevPos = null
+    if (mode != WalkthroughNavigationMode.ORBIT) needsSettleStep = true
   }
 
   /** Parses `"x y z"` or `"x,y,z"` (with optional 4th/5th yaw/pitch degrees). */
@@ -842,7 +892,9 @@ constructor(
     val k = canonicalKeyCode(key)
     if (k.isEmpty()) return
     if (!down) {
-      keysDown.remove(k)
+      if (keysDown.remove(k) && mode != WalkthroughNavigationMode.ORBIT) {
+        needsSettleStep = true
+      }
       return
     }
     if (xrActive || mode == WalkthroughNavigationMode.ORBIT) return
@@ -955,6 +1007,7 @@ constructor(
   @JvmOverloads
   fun step(dt: Double, yawInput: Double = 0.0, pitchInput: Double = 0.0) {
     if (xrActive || mode == WalkthroughNavigationMode.ORBIT || !dt.isFinite() || dt <= 0.0) return
+    needsSettleStep = false
     syncBindingsIfNeeded()
     val clampedDt = min(dt, 0.1)
     val altTurnMod = config.arrowKeys == WalkthroughArrowKeysMode.TURN && isAltHeld()
@@ -1002,8 +1055,12 @@ constructor(
       if (config.autoCrouch && headroom < standNeeded) {
         targetEye = min(targetEye, max(0.45, headroom - 0.12))
       }
+      lastTargetEyeHeight = targetEye
       val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
       pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+      if (abs(pose.eyeHeight - targetEye) <= 1e-4) {
+        pose.eyeHeight = targetEye
+      }
     }
 
     // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels bookmark transitions, preserves tap-to-glide).
@@ -1346,6 +1403,21 @@ constructor(
   }
 
   companion object {
+    private val CONTINUOUS_ACTIONS = listOf(
+      WalkthroughAction.FORWARD,
+      WalkthroughAction.BACKWARD,
+      WalkthroughAction.STRAFE_LEFT,
+      WalkthroughAction.STRAFE_RIGHT,
+      WalkthroughAction.TURN_LEFT,
+      WalkthroughAction.TURN_RIGHT,
+      WalkthroughAction.LOOK_UP,
+      WalkthroughAction.LOOK_DOWN,
+      WalkthroughAction.FLY_UP,
+      WalkthroughAction.FLY_DOWN,
+      WalkthroughAction.SPRINT,
+      WalkthroughAction.CROUCH_HOLD,
+    )
+
     private fun clampTurnSpeed(raw: Double): Double =
       if (raw.isFinite()) max(15.0, min(360.0, raw)) else 85.0
 

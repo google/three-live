@@ -53,9 +53,14 @@ export interface ThreeRendererBackendHandle {
   isWebGPURenderer?: boolean;
 }
 
+export interface ThreeRendererBackendOptions {
+  preserveDrawingBuffer?: boolean;
+}
+
 export type ThreeRendererBackendFactory = (
   canvas: HTMLCanvasElement,
   preferWebGPU?: boolean,
+  opts?: ThreeRendererBackendOptions,
 ) => ThreeRendererBackendHandle;
 
 export function createHeadlessFallbackRenderer(
@@ -140,6 +145,7 @@ export function createHeadlessFallbackRenderer(
 export function createThreeRendererBackend(
   canvas: HTMLCanvasElement,
   _preferWebGPU = false,
+  opts?: ThreeRendererBackendOptions,
 ): ThreeRendererBackendHandle {
   // In headless Node environments (no browser WebGL2RenderingContext), use the
   // lightweight fallback directly without creating a half-initialized renderer.
@@ -159,7 +165,7 @@ export function createThreeRendererBackend(
       canvas,
       antialias: true,
       alpha: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       powerPreference: 'high-performance',
     });
     return {

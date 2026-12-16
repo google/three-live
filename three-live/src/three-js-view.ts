@@ -250,6 +250,12 @@ import {
 } from './rgbe-env';
 import {resolveSectionPlane} from './section-plane';
 import {
+  lockLightShadow,
+  syncSceneStaticShadows,
+  type LightWithShadowLike,
+  type ShadowLike,
+} from './shadow-cache';
+import {
   createThreeRendererBackend,
   type ThreeRendererBackendFactory,
 } from './three-renderer-backend';
@@ -371,6 +377,37 @@ export function computeDirectionalShadowNormalBias(
     MIN_AUTO_SHADOW_NORMAL_BIAS,
     Math.min(MAX_AUTO_SHADOW_NORMAL_BIAS, texelSize * 0.85),
   );
+}
+
+/** Quality preset name reported by {@link PerfStats}. */
+export type QualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+
+/** Lightweight snapshot of live rendering performance returned by `getPerfStats()`. */
+export interface PerfStats {
+  fps: number;
+  frameMs: number;
+  renderSubmitMs: number;
+  dpr: number;
+  dynamicDprScale: number;
+  drawCalls: number;
+  triangles: number;
+  textures: number;
+  geometries: number;
+  activeLights: number;
+  shadowCastingLights: number;
+  shadowBakeCount: number;
+  shadowInvalidationCount: number;
+  activeMirrors: number;
+  qualityTier: number;
+  qualityPreset: QualityPreset;
+  backend: 'webgpu' | 'webgl2' | 'unknown';
+}
+
+function ensureInstancedBounds(mesh: THREE.Mesh): void {
+  const inst = mesh as unknown as THREE.InstancedMesh;
+  if (!inst.isInstancedMesh) return;
+  if (!inst.boundingBox) inst.computeBoundingBox?.();
+  if (!inst.boundingSphere) inst.computeBoundingSphere?.();
 }
 
 /** Options for supersampled `toBlob()` / `toDataURL()` canvas captures (WebGL2 & WebGPU). */
@@ -1264,6 +1301,14 @@ export class ThreeJsView implements WebSceneRenderer {
   private slowFrameStreak = 0;
   private fastFrameStreak = 0;
   private renderedAtReducedDpr = false;
+  private shBakes = 0;
+  private shInvs = 0;
+  private lastMirrors = 0;
+  private lastDc = 0;
+  private lastTris = 0;
+  private lastActiveRafMs: number | null = null;
+  private frameTimeEmaMs = 0;
+  private lastRenderSubmitMs = 0;
   private lastCssWidth = 300;
   private lastCssHeight = 150;
   private cameraReadyForCallbacks = false;
@@ -1471,10 +1516,13 @@ export class ThreeJsView implements WebSceneRenderer {
     // Initialize Three.js renderer via pluggable backend factory (WebGLRenderer
     // by default; WebGPURenderer with automatic WebGLBackend fallback in
     // `three-live/webgpu`).
-    const backendFactory: ThreeRendererBackendFactory =
+    const bf =
       (opts as ViewOptions & {backendFactory?: ThreeRendererBackendFactory})
         .backendFactory ?? createThreeRendererBackend;
-    const backendHandle = backendFactory(canvas, true);
+    const backendHandle =
+      opts.preserveDrawingBuffer !== undefined
+        ? bf(canvas, true, {preserveDrawingBuffer: opts.preserveDrawingBuffer})
+        : bf(canvas, true);
     this.renderer = backendHandle.renderer;
     this.backendType = backendHandle.backendType;
     this.isWebGPURenderer = Boolean(
@@ -1581,6 +1629,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioKeyLight.shadow.normalBias = 0.015;
     this.studioKeyLight.shadow.radius = initShadowFilter.radius;
     this.studioKeyLight.shadow.blurSamples = initShadowFilter.blurSamples;
+    lockLightShadow(this.studioKeyLight, true);
     this.studioFillLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
     this.studioFillLight.position.set(-5, 3, -4);
     this.studioLights.add(
@@ -1935,6 +1984,7 @@ export class ThreeJsView implements WebSceneRenderer {
           root.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
+              ensureInstancedBounds(m);
               m.castShadow = this.renderer.shadowMap.enabled && !isGlassMesh(m);
               m.receiveShadow = this.renderer.shadowMap.enabled;
               m.userData.__tlMeshIndex = meshIdx;
@@ -2397,6 +2447,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.selfTaggedFixtureEntries = [];
     this.clampedAnims?.clear();
     this.planarMirrors?.dispose();
+    this.lastMirrors = 0;
+    this.lastDc = 0;
+    this.lastTris = 0;
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
     this.contactShadow.invalidate();
@@ -2649,9 +2702,19 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!isXROverride) {
       const sw = this.turntableSwing(this.bounds.center[0], this.bounds.center[2]);
       const ls = this.lastShadowSwing;
-      if (sw.x !== ls.x || sw.z !== ls.z || sw.pad !== ls.pad) {
+      if (
+        (sw.x !== ls.x || sw.z !== ls.z || sw.pad !== ls.pad) &&
+        (this.turntableRotation !== 0 ||
+          this.isCameraOutsideRoomForAutoRotate?.() !== false)
+      ) {
         this.fitStudioKeyShadowBounds();
-        this.invalidateShadowMap();
+        if (
+          this.turntableRotation !== 0 ||
+          !this.studioKeyLight ||
+          this.studioKeyLight.castShadow
+        ) {
+          this.invalidateShadowMap();
+        }
       }
       const [px, , pz] = this.getTurntablePivot();
       if (
@@ -2964,6 +3027,9 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const prevInRender = this.inRender;
     this.inRender = true;
+    // tslint:disable-next-line:no-any
+    let rInfo: any;
+    let prevAutoReset: boolean | undefined;
     try {
     this.hydrateLateInteractivity?.();
     if (this.destroyed) return;
@@ -3031,7 +3097,11 @@ export class ThreeJsView implements WebSceneRenderer {
       (plugin as any).onBeforeDrawScene?.(this, gl, vp, eyePos, toneMode);
     }
 
+    const renderSubmitT0 =
+      typeof performance !== 'undefined' ? performance.now() : 0;
+    let submittedRender = false;
     if (this.renderer && this.scene && this.camera) {
+      submittedRender = true;
       const reg = getSharedRegistry();
       const xrHost = reg.xrViewHost;
       this.backdropRoot.visible = !xrOverride?.isAR;
@@ -3058,6 +3128,13 @@ export class ThreeJsView implements WebSceneRenderer {
         : null;
       if (xrState) renderCam = xrState.renderCam;
 
+      let pendingShadows: Array<[ShadowLike, boolean]> | null = null;
+      // tslint:disable-next-line:no-any
+      rInfo = (this.renderer as any).info;
+      if (rInfo) {
+        if ((prevAutoReset = rInfo.autoReset) !== undefined) rInfo.autoReset = false;
+        rInfo.reset?.();
+      }
       try {
         // Ensure Three.js GL state cache is clean in case any plugin (e.g.
         // spatial slot texture upload or dynamic GL buffer creation) touched
@@ -3065,25 +3142,49 @@ export class ThreeJsView implements WebSceneRenderer {
         this.renderer.resetState?.();
         const lightingHost = this.ensureLightingRuntimeSynced();
         lightingHost?.updateSkyDomePosition(this, renderCam.position);
+        const sm = this.renderer.shadowMap;
+        let hasCaster = false;
+        let anyNeeds = false;
+        this.scene.traverse?.((obj) => {
+          const l = obj as unknown as LightWithShadowLike;
+          if (l.isLight && l.shadow) {
+            lockLightShadow(l, false);
+            if (l.castShadow && isEffectivelyVisible(obj)) {
+              hasCaster = true;
+              const needs = Boolean(l.shadow.needsUpdate);
+              if (needs) anyNeeds = true;
+              if (needs || l.shadow.map == null) {
+                (pendingShadows ??= []).push([l.shadow, needs]);
+              }
+            }
+          }
+        });
+        if (!this.isWebGPURenderer && anyNeeds && sm?.enabled) sm.needsUpdate = true;
+        lockLightShadow(this.studioKeyLight, false);
+        // Snapshot `prevSmNeeds` BEFORE mirror passes: mirrors allow an
+        // already-pending bake to run once so reflections see fresh shadows,
+        // and the main pass reuses it.
+        const prevSmNeeds = Boolean(sm?.enabled && sm.needsUpdate);
         if (!this.planarMirrors && this.gltfRoot && reg.createPlanarMirrorController) {
           this.planarMirrors = reg.createPlanarMirrorController(HOST_THREE);
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
-        if (this.planarMirrors && this.planarMirrors.count > 0) {
-          if (this.activeVideoCount > 0) this.planarMirrors.invalidate();
-          this.planarMirrors.render(
-            this.renderer,
-            this.scene,
-            renderCam,
-            Boolean(
-              xrOverride ||
-                this.xrSessionActive ||
-                this.stereoSBS ||
-                this.renderer?.xr?.isPresenting,
-            ),
-            this.backendType === 'webgpu',
-          );
-        }
+        this.lastMirrors =
+          this.planarMirrors && this.planarMirrors.count > 0
+            ? (this.activeVideoCount > 0 && this.planarMirrors.invalidate(),
+              this.planarMirrors.render(
+                this.renderer,
+                this.scene,
+                renderCam,
+                Boolean(
+                  xrOverride ||
+                    this.xrSessionActive ||
+                    this.stereoSBS ||
+                    this.renderer?.xr?.isPresenting,
+                ),
+                this.backendType === 'webgpu',
+              ) || 0)
+            : 0;
         const useComposer = !xrOverride && !this.stereoSBS && Boolean(pr5.ec);
         if (useComposer) {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3096,6 +3197,18 @@ export class ThreeJsView implements WebSceneRenderer {
           if (!xrOverride) this.renderer.autoClear = true;
           this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
           this.renderer.render(this.scene, renderCam);
+        }
+        let baked = 0;
+        if (pendingShadows) {
+          for (const [s, wasNeeds] of pendingShadows) {
+            if (!s.needsUpdate && (wasNeeds || s.map != null)) baked++;
+          }
+        }
+        if (baked) {
+          this.shBakes += baked;
+          if (this.isWebGPURenderer && sm?.needsUpdate) sm.needsUpdate = false;
+        } else if (prevSmNeeds && !sm?.needsUpdate && hasCaster) {
+          this.shBakes++;
         }
         // On WebGPURenderer, Three.js switches `renderCam.coordinateSystem` to
         // WebGPUCoordinateSystem ([0, 1] NDC Z) inside `render()`, updating
@@ -3181,7 +3294,16 @@ export class ThreeJsView implements WebSceneRenderer {
         Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
       );
     }
+    if (submittedRender) {
+      const ri = rInfo?.render;
+      this.lastDc = ri?.drawCalls ?? ri?.calls ?? 0;
+      this.lastTris = ri?.triangles ?? 0;
+      if (typeof performance !== 'undefined') {
+        this.lastRenderSubmitMs = Math.max(0, performance.now() - renderSubmitT0);
+      }
+    }
     } finally {
+      if (prevAutoReset !== undefined) rInfo.autoReset = prevAutoReset;
       this.inRender = prevInRender;
     }
   }
@@ -3421,6 +3543,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.paused === next) return;
     this.paused = next;
     if (next) {
+      this.lastActiveRafMs = null;
       this.clearAutoRotateWakeTimer();
       if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(this.rafId);
@@ -3454,7 +3577,22 @@ export class ThreeJsView implements WebSceneRenderer {
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     const tick = (now: number) => {
       this.rafId = null;
-      if (this.destroyed || this.paused) return;
+      if (this.destroyed || this.paused) {
+        this.lastActiveRafMs = null;
+        return;
+      }
+      if (
+        this.lastActiveRafMs !== null &&
+        !(typeof document !== 'undefined' && document.hidden)
+      ) {
+        const frameDelta = now - this.lastActiveRafMs;
+        if (Number.isFinite(frameDelta) && frameDelta > 0 && frameDelta <= 2000) {
+          this.frameTimeEmaMs =
+            this.frameTimeEmaMs === 0
+              ? frameDelta
+              : this.frameTimeEmaMs * 0.8 + frameDelta * 0.2;
+        }
+      }
       const dt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
       this.inRafTick = true;
@@ -3470,8 +3608,12 @@ export class ThreeJsView implements WebSceneRenderer {
       } finally {
         this.inRafTick = false;
       }
-      if (this.destroyed || this.paused || !this.running) return;
+      if (this.destroyed || this.paused || !this.running) {
+        this.lastActiveRafMs = null;
+        return;
+      }
       if (this.shouldContinueLoop(now)) {
+        this.lastActiveRafMs = now;
         // Restore crisp full DPR for the final settle frame once motion stops.
         if (
           this.renderedAtReducedDpr &&
@@ -3489,6 +3631,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.rafId = requestAnimationFrame(tick);
         }
       } else {
+        this.lastActiveRafMs = null;
         // Snap remaining sub-pixel damping residual so idle state is exact.
         this.currTheta = this.targetTheta;
         this.currPhi = this.targetPhi;
@@ -3509,6 +3652,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public stop(): void {
     this.running = false;
+    this.lastActiveRafMs = null;
     this.clearAutoRotateWakeTimer();
     if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(this.rafId);
@@ -4916,7 +5060,7 @@ export class ThreeJsView implements WebSceneRenderer {
         : this.camera;
     this.raycaster.setFromCamera(_pickUv.set(ndcX, ndcY), pickCam);
     const visibleMeshes = this.meshObjects.filter(
-      (m) => isEffectivelyVisible(m) && !m.userData?.noHit,
+      (m) => isEffectivelyVisible(m) && !m.userData?.noHit && (ensureInstancedBounds(m), true),
     );
     const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
     const hits = clipActive
@@ -6545,6 +6689,7 @@ export class ThreeJsView implements WebSceneRenderer {
       root.traverse((obj) => {
         if (!(obj as THREE.Mesh).isMesh) return;
         const m = obj as THREE.Mesh;
+        ensureInstancedBounds(m);
         m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
         m.receiveShadow = this.renderer.shadowMap.enabled;
         m.userData.__tlMeshIndex = meshIdx++;
@@ -6717,11 +6862,54 @@ export class ThreeJsView implements WebSceneRenderer {
 
   /** Marks cached static shadow maps and studio contact shadows dirty so the next render refreshes them. */
   public invalidateShadowMap(): void {
+    this.shInvs++;
     this.planarMirrors?.invalidate();
-    if (this.renderer?.shadowMap) {
-      this.renderer.shadowMap.needsUpdate = true;
-    }
+    if (this.renderer?.shadowMap) this.renderer.shadowMap.needsUpdate = true;
+    syncSceneStaticShadows(this.scene, true, [this.studioKeyLight]);
     this.contactShadow.invalidate();
+  }
+
+  /** Number of times static shadow maps have been invalidated so far. */
+  public getShadowInvalidationCount(): number {
+    return this.shInvs;
+  }
+
+  /** Returns a lightweight snapshot of live rendering performance metrics. */
+  public getPerfStats(): PerfStats {
+    // tslint:disable-next-line:no-any
+    const r = this.renderer as any;
+    const mi = r?.info?.memory;
+    const smEnabled = Boolean(r?.shadowMap?.enabled);
+    let activeLights = 0;
+    let shadowCastingLights = 0;
+    this.scene?.traverse?.((obj) => {
+      const l = obj as unknown as LightWithShadowLike;
+      if (l.isLight && (l.intensity ?? 1) > 0 && isEffectivelyVisible(obj)) {
+        activeLights++;
+        if (smEnabled && l.castShadow && l.shadow) shadowCastingLights++;
+      }
+    });
+    const frameMs = this.frameTimeEmaMs;
+    const b = this.backendType;
+    return {
+      fps: frameMs > 0 ? 1e3 / frameMs : 0,
+      frameMs,
+      renderSubmitMs: this.lastRenderSubmitMs,
+      dpr: r?.getPixelRatio?.() || this.getEffectiveDpr(),
+      dynamicDprScale: this.dynamicDprScale,
+      drawCalls: this.lastDc,
+      triangles: this.lastTris,
+      textures: mi?.textures ?? 0,
+      geometries: mi?.geometries ?? 0,
+      activeLights,
+      shadowCastingLights,
+      shadowBakeCount: this.shBakes,
+      shadowInvalidationCount: this.shInvs,
+      activeMirrors: this.lastMirrors,
+      qualityTier: 0,
+      qualityPreset: 'auto',
+      backend: b === 'webgpu' || b === 'webgl2' ? b : 'unknown',
+    };
   }
 
   /** Number of baked studio contact shadow GPU passes performed so far. */
@@ -6811,6 +6999,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.applyShadowMapSize(light, size);
       },
       invMirrors: () => { this.planarMirrors?.invalidate(); },
+      si: () => this.shInvs,
       reapply: () => {
         this.applyDaylight();
         this.applyEffectiveExposure();
@@ -6866,6 +7055,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setAdaptiveExposureConfig(config: AdaptiveExposureConfig): void {
     this.adaptiveExposureCfg = {...this.adaptiveExposureCfg, ...config};
     this.ensureLightingRuntimeSynced()?.setAdaptiveExposureConfig(this, config);
+    this.requestRender();
   }
 
   public isAdaptiveExposureEnabled(): boolean {
@@ -7032,6 +7222,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // tslint:disable-next-line:no-any
       const l = obj as any;
       if (!l.isLight) return;
+      lockLightShadow(l as LightWithShadowLike, false);
       this.sceneLightEntries.push({
         light: l,
         originalIntensity: l.intensity,

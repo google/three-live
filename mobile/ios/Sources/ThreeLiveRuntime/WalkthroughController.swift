@@ -202,6 +202,8 @@ public final class WalkthroughController {
   private var sprintInput: Bool = false
   private var crouchToggle: Bool = false
   private var autoCrouched: Bool = false
+  private var lastTargetEyeHeight: Double = 1.68
+  private var needsSettleStep: Bool = false
   private var velocityXZ = SIMD2<Double>(0, 0)
 
   // Glide animation state
@@ -233,6 +235,7 @@ public final class WalkthroughController {
     sanitized.turnSpeedDegPerSec = Self.clampTurnSpeed(config.turnSpeedDegPerSec)
     self.config = sanitized
     self.cachedArrowKeysMode = sanitized.arrowKeys
+    self.lastTargetEyeHeight = sanitized.eyeHeight
     self.pose = WalkthroughPose(eyeHeight: sanitized.eyeHeight)
     if let s = session {
       self.bookmarks = s.cameraBookmarks
@@ -590,6 +593,7 @@ public final class WalkthroughController {
           pose.eyeHeight = min(pose.eyeHeight, max(0.45, headroom - 0.12))
         }
       }
+      lastTargetEyeHeight = pose.eyeHeight
     }
     if let rawSpeed = normalized["walk-speed"] {
       config.walkSpeed = Self.parseSpeedMps(rawSpeed, fallback: 1.4)
@@ -681,6 +685,7 @@ public final class WalkthroughController {
         if !crouchToggle && !holdCrouch && hasStandingHeadroom() {
           pose.crouching = false
           pose.eyeHeight = config.eyeHeight
+          lastTargetEyeHeight = pose.eyeHeight
         }
       }
     }
@@ -770,6 +775,8 @@ public final class WalkthroughController {
     if mode == .orbit {
       keysDown.removeAll()
     }
+    lastTargetEyeHeight = pose.crouching ? config.crouchHeight : config.eyeHeight
+    needsSettleStep = (mode != .orbit)
     if wasOrbit && mode != .orbit {
       onWalkFovChanged?(inheritsOrbitFov ? nil : config.walkFov)
     } else if !wasOrbit && mode == .orbit {
@@ -795,6 +802,8 @@ public final class WalkthroughController {
     } else if mode == .fly {
       mode = .walkthrough
     }
+    lastTargetEyeHeight = pose.crouching ? config.crouchHeight : config.eyeHeight
+    if mode != .orbit { needsSettleStep = true }
   }
 
   public func setCrouching(_ enabled: Bool) {
@@ -809,6 +818,51 @@ public final class WalkthroughController {
       autoCrouched = true
       pose.crouching = true
     }
+    lastTargetEyeHeight = pose.crouching ? config.crouchHeight : config.eyeHeight
+    if mode != .orbit { needsSettleStep = true }
+  }
+
+  private static let continuousActions: [WalkthroughAction] = [
+    .forward, .backward, .strafeLeft, .strafeRight,
+    .turnLeft, .turnRight, .lookUp, .lookDown,
+    .flyUp, .flyDown, .sprint, .crouchHold,
+  ]
+
+  private func isContinuousKey(_ canon: String) -> Bool {
+    Self.continuousActions.contains { isCodeBoundTo(canon, action: $0) }
+  }
+
+  /// Returns `true` only while walk/fly mode has active input, velocity, glide,
+  /// floor ring, airborne physics, crouch eye-height transition, settle tick,
+  /// or animated platform carry so host render loops can sleep at idle (matches Web).
+  public var needsContinuousFrame: Bool {
+    if mode == .orbit || xrActive { return false }
+    if needsSettleStep || glideActive || floorRing.active { return true }
+    if keysDown.contains(where: {
+      ($0 != "alt" && $0 != "altleft" && $0 != "altright") || isContinuousKey($0)
+    }) {
+      return true
+    }
+    if abs(moveForward) > 1e-4 || abs(moveRight) > 1e-4 || abs(moveUp) > 1e-4 ||
+      abs(lookYawInput) > 1e-3 || abs(lookPitchInput) > 1e-3 {
+      return true
+    }
+    if simd_length(velocityXZ) > 1e-4 || abs(pose.vy) > 1e-4 {
+      return true
+    }
+    if !pose.flying {
+      if config.collisionMode != .none && !pose.grounded && config.gravity > 0 {
+        return true
+      }
+      if abs(pose.eyeHeight - lastTargetEyeHeight) > 1e-4 {
+        return true
+      }
+      if supportingNodeIndex >= 0, let s = session, !s.isLifecyclePaused,
+        s.animationDuration > 0 || s.clampedAnimations.values.contains(where: { $0.running }) {
+        return true
+      }
+    }
+    return false
   }
 
   @discardableResult
@@ -836,6 +890,7 @@ public final class WalkthroughController {
     floorRing.active = false
     supportingNodeIndex = -1
     supportingNodePrevPos = nil
+    if mode != .orbit { needsSettleStep = true }
   }
 
   /// Parses `"x y z"` or `"x,y,z"` (with optional 4th/5th yaw/pitch degrees).
@@ -949,7 +1004,9 @@ public final class WalkthroughController {
     let k = Self.canonicalKeyCode(key)
     guard !k.isEmpty else { return }
     if !down {
-      keysDown.remove(k)
+      if keysDown.remove(k) != nil && mode != .orbit {
+        needsSettleStep = true
+      }
       return
     }
     guard !xrActive, mode != .orbit else { return }
@@ -1046,6 +1103,7 @@ public final class WalkthroughController {
   /// Advances walkthrough physics, turning/looking, damping, stairs, moving-platform riding, glide, and auto-open doors.
   public func step(dt: Double, yawInput: Double = 0, pitchInput: Double = 0) {
     guard !xrActive, mode != .orbit, dt.isFinite, dt > 0 else { return }
+    needsSettleStep = false
     syncBindingsIfNeeded()
     let clampedDt = min(dt, 0.1)
     let altTurnMod = (config.arrowKeys == .turn) && isAltHeld()
@@ -1087,8 +1145,12 @@ public final class WalkthroughController {
       if config.autoCrouch && headroom < standNeeded {
         targetEye = min(targetEye, max(0.45, headroom - 0.12))
       }
+      lastTargetEyeHeight = targetEye
       let eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
       pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+      if abs(pose.eyeHeight - targetEye) <= 1e-4 {
+        pose.eyeHeight = targetEye
+      }
     }
 
     // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels bookmark transitions, preserves tap-to-glide).

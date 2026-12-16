@@ -83,7 +83,11 @@ import {
   wakeLiveViewers,
   type LightingRuntimeHost,
 } from './plugin';
+import {lockLightShadow, suspendShadowUpdates} from './shadow-cache';
 import type {LightingTraitOptions} from './xr-trait-schema';
+
+/** Minimum interval (ms) between 16x16 adaptive-exposure metering re-renders. */
+export const ADAPTIVE_EXPOSURE_METER_INTERVAL_MS = 250;
 
 const SKY_TEX_W = 256;
 const SKY_TEX_H = 128;
@@ -114,6 +118,9 @@ interface LightingViewerState {
   fences: [WebGLSync | null, WebGLSync | null];
   pboIdx: number;
   lastMeterMs: number;
+  hasMetered: boolean;
+  lastMeterSig: string;
+  meterRev: number;
   // tslint:disable-next-line:no-any
   grp: any | null;
   // tslint:disable-next-line:no-any
@@ -164,7 +171,10 @@ function getState(viewer: object): LightingViewerState {
       pbos: null,
       fences: [null, null],
       pboIdx: 0,
-      lastMeterMs: 0,
+      lastMeterMs: -Infinity,
+      hasMetered: false,
+      lastMeterSig: '',
+      meterRev: 0,
       grp: null,
       sun: null,
       hemi: null,
@@ -511,6 +521,79 @@ function disposeMeterPbos(viewer: any, st: LightingViewerState): void {
   st.pbos = null;
 }
 
+function invalidateMeter(st: LightingViewerState): void {
+  st.meterRev++;
+  st.hasMetered = false;
+  st.lastMeterMs = -Infinity;
+}
+
+function hasPendingPbo(st: LightingViewerState): boolean {
+  return Boolean(st.fences[0] || st.fences[1]);
+}
+
+// tslint:disable-next-line:no-any
+function isViewerAnimActive(viewer: any): boolean {
+  return Boolean(
+    viewer?.playingAnimation ||
+      viewer?.hasRunningClampedAnim?.() ||
+      (typeof viewer?.isAnimationPaused === 'function' &&
+        !viewer.isAnimationPaused()),
+  );
+}
+
+function drainMeterPbo(
+  gl: WebGL2RenderingContext,
+  st: LightingViewerState,
+  drainAll: boolean,
+): void {
+  if (!st.pbos) return;
+  const slots = drainAll ? [st.pboIdx ^ 1, st.pboIdx] : [st.pboIdx ^ 1];
+  for (const slot of slots) {
+    const fence = st.fences[slot];
+    if (!fence) continue;
+    const status = gl.clientWaitSync(fence, 0, 0);
+    if (
+      status === gl.ALREADY_SIGNALED ||
+      status === gl.CONDITION_SATISFIED
+    ) {
+      gl.deleteSync(fence);
+      st.fences[slot] = null;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, st.pbos[slot]);
+      try {
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, st.mp);
+      } finally {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      }
+      st.ae.updateFromRgba(st.mp, false);
+    } else if (typeof gl.WAIT_FAILED === 'number' && status === gl.WAIT_FAILED) {
+      gl.deleteSync(fence);
+      st.fences[slot] = null;
+    }
+  }
+}
+
+// tslint:disable-next-line:no-any
+function computeMeterSignature(viewer: any, st: LightingViewerState): string {
+  const cam = viewer?.camera;
+  const els: ArrayLike<number> | undefined = cam?.matrixWorld?.elements;
+  let camSig = '';
+  if (els && els.length >= 16) {
+    // Quantize gently so sub-ulp jitter never defeats settled idle skipping.
+    const parts: string[] = [];
+    for (let i = 0; i < 16; i++) parts.push(Math.round((els[i] ?? 0) * 1e4).toString(36));
+    camSig = parts.join(',');
+  } else if (cam?.position) {
+    const p = cam.position;
+    const q = cam.quaternion;
+    camSig = `${Math.round((p.x ?? 0) * 1e4)},${Math.round((p.y ?? 0) * 1e4)},${Math.round((p.z ?? 0) * 1e4)},${Math.round((q?.x ?? 0) * 1e4)},${Math.round((q?.y ?? 0) * 1e4)},${Math.round((q?.z ?? 0) * 1e4)},${Math.round((q?.w ?? 1) * 1e4)}`;
+  }
+  const shadowRev = viewer?.getLightingBridge?.()?.si?.() ?? 0;
+  const env = viewer?.scene?.environment;
+  const envId = env ? (env.id ?? env.uuid ?? 1) : 0;
+  const envInt = viewer?.scene?.environmentIntensity ?? 1;
+  return `${camSig}|${shadowRev}|${st.meterRev}|${envId}|${Math.round(Number(envInt) * 1e4)}`;
+}
+
 // tslint:disable-next-line:no-any
 function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
   if (viewer.getLightingBridge().d() || !st.ae.enabled) return;
@@ -527,6 +610,7 @@ function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<
   const prevExposure = renderer.toneMappingExposure;
   const gl = viewer.gl;
   const usePbo = supportsWebGL2Pbo(gl);
+  let restoreShadows: (() => void) | null = null;
   try {
     if (!st.mt) {
       st.mt = new T.WebGLRenderTarget(16, 16, {
@@ -552,30 +636,16 @@ function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<
         }
       }
 
-      if (st.pbos) {
-        const readSlot = st.pboIdx ^ 1;
-        const pendingFence = st.fences[readSlot];
-        if (pendingFence) {
-          const status = gl.clientWaitSync(pendingFence, 0, 0);
-          if (
-            status === gl.ALREADY_SIGNALED ||
-            status === gl.CONDITION_SATISFIED
-          ) {
-            gl.deleteSync(pendingFence);
-            st.fences[readSlot] = null;
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, st.pbos[readSlot]);
-            gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, st.mp);
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-            st.ae.updateFromRgba(st.mp, false);
-          }
-        }
-      }
+      drainMeterPbo(gl, st, false);
     }
 
     renderer.toneMapping = T.NoToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.setRenderTarget(st.mt);
+    restoreShadows = suspendShadowUpdates(viewer.scene, renderer);
     renderer.render(viewer.scene, viewer.camera);
+    restoreShadows();
+    restoreShadows = null;
 
     if (usePbo && st.pbos) {
       const writeSlot = st.pboIdx;
@@ -593,6 +663,7 @@ function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<
   } catch {
     // Headless / minimal WebGL mock contexts safely skip GPU readback.
   } finally {
+    if (restoreShadows) restoreShadows();
     if (usePbo) {
       try {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
@@ -625,6 +696,7 @@ function ensureDaylightRig(viewer: any, st: LightingViewerState, T: Record<strin
   sun.shadow.normalBias = 0.015;
   sun.shadow.radius = initShadowFilter.radius;
   sun.shadow.blurSamples = initShadowFilter.blurSamples;
+  lockLightShadow(sun, true);
   group.add(hemi, sun, sun.target);
   viewer.scene?.add?.(group);
   st.grp = group;
@@ -746,6 +818,7 @@ function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Reco
       viewer.daylightEnvTarget = nextEnv;
       viewer.scene.environment = nextEnv.texture;
       viewer.environmentTexture = nextEnv.texture;
+      invalidateMeter(st);
       c.applyEnv(null, c.es());
       prevEnv?.dispose();
       c.invMirrors();
@@ -1045,6 +1118,7 @@ function resolvePendingMoodAndTime(viewer: any, st: LightingViewerState): void {
 const lightingRuntimeHostImpl: LightingRuntimeHost = {
   syncLateLoad(viewer, _T, deferApply = false) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     const cfg = ctx.ac() as AdaptiveExposureConfig | null;
     if (cfg) st.ae.configure(cfg);
@@ -1072,6 +1146,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   onLoadModel(viewer, root, _T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     st.lightBaselines.clear();
     st.lightMeta.clear();
     st.baselineBloomCaptured = false;
@@ -1089,6 +1164,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   onClearScene(viewer) {
     const st = viewerStates.get(viewer);
     if (!st) return;
+    invalidateMeter(st);
     st.moods = {};
     st.preset = null;
     st.sceneSky = null;
@@ -1160,6 +1236,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setExposure(viewer, exposure) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     ctx.setMoodExp(null);
     st.ae.setMode(parseExposureValue(exposure, 1.0));
@@ -1167,7 +1244,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   },
 
   setAdaptiveExposureConfig(viewer, config) {
-    getState(viewer).ae.configure(config);
+    const st = getState(viewer);
+    invalidateMeter(st);
+    st.ae.configure(config);
   },
 
   isAdaptiveExposureEnabled(viewer) {
@@ -1175,8 +1254,14 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   },
 
   needsAdaptiveExposureFrame(viewer) {
-    const ae = viewerStates.get(viewer)?.ae;
-    return Boolean(ae && ae.enabled && !ae.settled);
+    const st = viewerStates.get(viewer);
+    if (!st || !st.ae.enabled) return false;
+    return (
+      !st.ae.settled ||
+      !st.hasMetered ||
+      hasPendingPbo(st) ||
+      computeMeterSignature(viewer, st) !== st.lastMeterSig
+    );
   },
 
   stepAdaptiveExposure(viewer, dt, T) {
@@ -1184,9 +1269,33 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st || !st.ae.enabled) return;
     const nowMs =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (nowMs - st.lastMeterMs >= 100) {
+    const sig = computeMeterSignature(viewer, st);
+    const pendingPbo = hasPendingPbo(st);
+    const needsSample =
+      !st.hasMetered ||
+      !st.ae.settled ||
+      isViewerAnimActive(viewer) ||
+      sig !== st.lastMeterSig;
+    if (
+      !st.hasMetered ||
+      (needsSample && nowMs - st.lastMeterMs >= ADAPTIVE_EXPOSURE_METER_INTERVAL_MS)
+    ) {
       st.lastMeterMs = nowMs;
+      st.hasMetered = true;
+      st.lastMeterSig = sig;
       sampleAdaptiveExposure(viewer, st, T);
+    } else if (pendingPbo) {
+      // Drain in-flight WebGL2 PBO fences without enqueueing another 16x16 render.
+      const gl = viewer.gl;
+      if (supportsWebGL2Pbo(gl) && st.pbos) {
+        try {
+          drainMeterPbo(gl, st, true);
+        } catch {
+          disposeMeterPbos(viewer, st);
+        }
+      } else {
+        st.fences = [null, null];
+      }
     }
     if (!st.ae.settled) {
       const res = st.ae.step(dt);
@@ -1198,6 +1307,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setTimeOfDay(viewer, value, _T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     const parsed = parseTimeOfDay(value);
     if (parsed === null) {
@@ -1216,6 +1326,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setMood(viewer, value, _T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     const isOff = isOffValue(value);
     ctx.setAm(isOff ? null : value);
@@ -1275,6 +1386,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setSunAzimuth(viewer, deg, _T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     ctx.setSa(parseSunAzimuth(deg, 145));
     if (st.preset && st.preset.sunAzimuth !== undefined) {
@@ -1285,6 +1397,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setDaylightLamps(viewer, mode, _T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     ctx.setDl(parseDaylightLampsMode(mode));
     if (st.preset && st.preset.daylightLamps !== undefined) {
@@ -1295,6 +1408,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   deactivateDaylight(viewer, T) {
     const st = viewerStates.get(viewer);
+    if (st) invalidateMeter(st);
     const ctx = viewer.getLightingBridge();
     const wasDaylight = Boolean(st?.grp?.visible);
     ctx.setDlEnv(null, 1, null);
@@ -1324,6 +1438,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   setFog(viewer, value, T) {
     const st = getState(viewer);
+    invalidateMeter(st);
     st.explicitFog = resolveExplicitFog(value);
     applyFogState(viewer, st, T);
     if (st.activeFog?.autoMatchHorizon && isDaylightActive(viewer, st, viewer.getLightingBridge())) {
@@ -1407,6 +1522,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     shadowCam.near = 0.1;
     shadowCam.far = dist + span * 2;
     shadowCam.updateProjectionMatrix();
+    lockLightShadow(st.sun, true);
+    invalidateMeter(st);
 
     st.hemi.color.setRGB(
       state.skyZenithColor[0],
@@ -1592,8 +1709,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   onShadowMapSizeChanged(viewer, size, T) {
     const st = viewerStates.get(viewer);
     if (!st?.sun) return;
+    const ms = st.sun.shadow?.mapSize;
+    const pw = ms?.width;
+    const ph = ms?.height;
     const ctx = viewer.getLightingBridge();
     ctx.applySms(st.sun, size);
+    const changed = Boolean(ms && (ms.width !== pw || ms.height !== ph));
     if (isDaylightActive(viewer, st, ctx) && T?.computeDirectionalShadowNormalBias) {
       const sunSpan = Math.max(5, Math.max(viewer.bounds.radius, 1) * 1.6);
       st.sun.shadow.normalBias = T.computeDirectionalShadowNormalBias(
@@ -1601,6 +1722,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         size,
       );
     }
+    lockLightShadow(st.sun, changed);
   },
 
   syncShadowState(viewer, enabled, radius, blurSamples, shaderDirty) {
@@ -1613,6 +1735,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       sun.shadow.map.dispose();
       sun.shadow.map = null;
     }
+    lockLightShadow(sun, true);
   },
 
   updateSkyDomePosition(viewer, cameraPos) {
