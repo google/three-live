@@ -401,6 +401,91 @@ async function run(): Promise<void> {
       assert(Math.abs(el.getFieldOfView() - 45) < 1e-6, 'field-of-view 45deg allowed with max 60deg');
       el.setAttribute('max-field-of-view', '40deg');
       assert(Math.abs(el.getFieldOfView() - 40) < 1e-6, 'lowering max-field-of-view clamps the camera');
+      // JS property defaults & reflection for fieldOfView / minFieldOfView / maxFieldOfView
+      assert(el.fieldOfView === '45deg' && el.minFieldOfView === '10deg' && el.maxFieldOfView === '40deg', 'FOV JS getters read attributes');
+      el.minFieldOfView = '12deg';
+      el.maxFieldOfView = '50deg';
+      assert(
+        el.attrs.get('min-field-of-view') === '12deg' && el.attrs.get('max-field-of-view') === '50deg',
+        'minFieldOfView / maxFieldOfView setters reflect to attributes',
+      );
+      // Raising max-field-of-view does not discard current FOV (matches <model-viewer> applyOptions)
+      assert(Math.abs(el.getFieldOfView() - 40) < 1e-6, 'raising max-field-of-view keeps current FOV (40deg)');
+      el.fieldOfView = '30deg';
+      assert(el.attrs.get('field-of-view') === '30deg' && Math.abs(el.getFieldOfView() - 30) < 1e-6, 'fieldOfView setter updates camera');
+      el.removeAttribute('field-of-view');
+      el.removeAttribute('min-field-of-view');
+      el.removeAttribute('max-field-of-view');
+      assert(
+        el.fieldOfView === 'auto' && el.minFieldOfView === 'auto' && el.maxFieldOfView === 'auto',
+        'unset FOV JS properties default to auto',
+      );
+      el.disconnectedCallback();
+    }
+
+    // 3b. Narrow-viewport FOV parity: resize updates camera.fov & getters, min stays un-widened, no 120deg cap, framedFovDeg separation
+    {
+      const el = mount({src: '/box.glb', 'camera-controls': ''});
+      await el.whenReady(3000);
+      const v = el.viewer as any;
+      const canvas = v.canvas;
+      const host = v.container;
+      const setSize = (w: number, h: number) => {
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getBoundingClientRect = () => ({left: 0, top: 0, width: w, height: h});
+        if (host) host.getBoundingClientRect = () => ({left: 0, top: 0, width: w, height: h});
+        v.resize();
+      };
+      // Changing min/max preserves user zoom
+      el.zoom(5);
+      const zoomedFov = el.getFieldOfView();
+      assert(zoomedFov < 29 && zoomedFov > 12, `zoom(5) narrowed FOV (${zoomedFov})`);
+      const autoDistZoomed = v.computeDefaultAutoDistance();
+      el.maxFieldOfView = '60deg';
+      assert(Math.abs(el.getFieldOfView() - zoomedFov) < 1e-6, 'changing max-field-of-view preserves user zoom');
+      el.maxFieldOfView = '30deg';
+      el.fieldOfView = '30deg';
+      assert(
+        Math.abs(v.computeDefaultAutoDistance() - autoDistZoomed) < 1e-6,
+        '100% framing distance stays anchored to framedFovDeg while zoomed',
+      );
+      // Narrow viewport widens field-of-view and getMaximumFieldOfView(), not getMinimumFieldOfView()
+      const ideal = el.getIdealAspect();
+      assert(ideal > 0, `idealAspect positive (${ideal})`);
+      setSize(Math.round(480 * ideal * 0.5), 480);
+      const aspect = v.camera.aspect;
+      const expectedNarrow = (2 * Math.atan(Math.tan((15 * Math.PI) / 180) * (ideal / aspect)) * 180) / Math.PI;
+      assert(
+        Math.abs(v.camera.fov - expectedNarrow) < 1e-3 &&
+          Math.abs(el.getFieldOfView() - expectedNarrow) < 1e-3 &&
+          Math.abs(el.getMaximumFieldOfView() - expectedNarrow) < 1e-3,
+        `resize updates camera.fov & getters on narrow viewport (got ${el.getFieldOfView()}, expected ${expectedNarrow})`,
+      );
+      assert(Math.abs(el.getMinimumFieldOfView() - 12) < 1e-6, 'getMinimumFieldOfView stays un-widened (12deg)');
+      el.zoom(1000);
+      assert(Math.abs(el.getFieldOfView() - 12) < 1e-4, `zoom in on narrow viewport reaches 12deg (got ${el.getFieldOfView()})`);
+      el.zoom(-1000);
+      assert(Math.abs(el.getFieldOfView() - expectedNarrow) < 1e-3, `zoom out returns to adjusted max (${el.getFieldOfView()})`);
+      // Out-of-limits FOV (e.g. walkthrough walk-fov) is preserved on resize
+      v.setFieldOfView(70);
+      setSize(Math.round(480 * ideal * 0.4), 480);
+      assert(Math.abs(v.getFieldOfView() - 70) < 1e-6, 'resize preserves explicit out-of-limits FOV');
+      // Explicit >120deg FOV is not dropped to 120deg on narrow viewports (capped only at 179deg)
+      el.maxFieldOfView = '140deg';
+      el.fieldOfView = '140deg';
+      setSize(Math.round(480 * ideal * 0.8), 480);
+      assert(el.getFieldOfView() > 140 && el.getFieldOfView() <= 179, `140deg widens on narrow viewport without 120deg drop (${el.getFieldOfView()})`);
+      // Custom framedFovDeg is used by computeSceneFraming() for idealAspect
+      setSize(640, 480);
+      el.maxFieldOfView = '90deg';
+      el.fieldOfView = '90deg';
+      await el.updateFraming();
+      const ideal90 = el.getIdealAspect();
+      el.fieldOfView = '15deg';
+      await el.updateFraming();
+      const ideal15 = el.getIdealAspect();
+      assert(Math.abs(ideal90 - ideal15) > 1e-3, `idealAspect reflects framedFovDeg (90deg=${ideal90}, 15deg=${ideal15})`);
       el.disconnectedCallback();
     }
 

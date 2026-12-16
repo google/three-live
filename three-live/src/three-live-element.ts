@@ -704,7 +704,9 @@ export interface ThreeLiveElement {
   cameraTarget: string | null;
   minCameraOrbit: string | null;
   maxCameraOrbit: string | null;
-  fieldOfView: string | null;
+  fieldOfView: string;
+  minFieldOfView: string;
+  maxFieldOfView: string;
   iosSrc: string | null;
   scriptSrc: string | null;
   poster: string | null;
@@ -2003,13 +2005,23 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'field-of-view':
       case 'min-field-of-view':
-      case 'max-field-of-view':
+      case 'max-field-of-view': {
         v?.setFieldOfViewLimits?.(
           this.getMinimumFieldOfView(),
-          this.getMaximumFieldOfView(),
+          this.rawMaximumFieldOfView(),
         );
-        v?.setFieldOfView(this.clampedFieldOfView());
+        if (name === 'field-of-view') {
+          const vf = v as {setFramedFieldOfView?: (deg: number) => void} | null;
+          if (vf?.setFramedFieldOfView) {
+            vf.setFramedFieldOfView(this.rawFieldOfView());
+          } else {
+            v?.setFieldOfView(this.clampedFieldOfView());
+          }
+        } else if (v && !v.setFieldOfViewLimits) {
+          v.setFieldOfView(this.clampedFieldOfView());
+        }
         break;
+      }
 
       case 'zoom-sensitivity':
         v?.setZoomSensitivity?.(this.zoomSensitivity);
@@ -3369,9 +3381,21 @@ export class ThreeLiveElement extends BaseElement {
     return this.parseFieldOfView(this.getAttr('min-field-of-view')) ?? DEFAULT_MIN_FOV_DEG;
   }
 
-  /** `max-field-of-view` in degrees (default `auto`: the framed 30). */
-  public getMaximumFieldOfView(): number {
+  private rawFieldOfView(): number {
+    return this.parseFieldOfView(this.getAttr('field-of-view')) ?? DEFAULT_FOV_DEG;
+  }
+
+  private rawMaximumFieldOfView(): number {
     return this.parseFieldOfView(this.getAttr('max-field-of-view')) ?? DEFAULT_FOV_DEG;
+  }
+
+  /** `max-field-of-view` in degrees, aspect-adjusted on narrow viewports (default `auto`: 30). */
+  public getMaximumFieldOfView(): number {
+    const vm = this.viewer as {getMaximumFieldOfView?: () => number} | null;
+    if (vm?.getMaximumFieldOfView) {
+      return vm.getMaximumFieldOfView();
+    }
+    return Math.max(this.getMinimumFieldOfView(), this.rawMaximumFieldOfView());
   }
 
   private fovAttrsKey(): string {
@@ -3414,10 +3438,9 @@ export class ThreeLiveElement extends BaseElement {
 
   /** `field-of-view` (default 30) clamped to the min / max field of view. */
   private clampedFieldOfView(): number {
-    const fov = this.parseFieldOfView(this.getAttr('field-of-view')) ?? DEFAULT_FOV_DEG;
     return Math.max(
       this.getMinimumFieldOfView(),
-      Math.min(this.getMaximumFieldOfView(), fov),
+      Math.min(this.rawMaximumFieldOfView(), this.rawFieldOfView()),
     );
   }
 
@@ -5272,7 +5295,10 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer.setZoomSensitivity?.(this.zoomSensitivity);
     this.viewer.setFieldOfViewLimits?.(
       this.getMinimumFieldOfView(),
-      this.getMaximumFieldOfView(),
+      this.rawMaximumFieldOfView(),
+    );
+    (this.viewer as {setFramedFieldOfView?: (deg: number) => void}).setFramedFieldOfView?.(
+      this.rawFieldOfView(),
     );
     this.viewer.setPanSensitivity?.(this.panSensitivity);
     this.viewer.setInputSensitivity?.(this.inputSensitivity);
@@ -5953,7 +5979,7 @@ export class ThreeLiveElement extends BaseElement {
   ) => Object.defineProperty(ThreeLiveElement.prototype, prop, {get, set, configurable: true});
   const kebab = (s: string) =>
     s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit fieldOfView iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName sky solarLatitude solarDate fog'.split(
+  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName sky solarLatitude solarDate fog'.split(
     ' ',
   )) {
     const a = kebab(p);
@@ -6028,6 +6054,9 @@ export class ThreeLiveElement extends BaseElement {
     );
   }
   for (const [p, fb] of [
+    ['fieldOfView', 'auto'],
+    ['minFieldOfView', 'auto'],
+    ['maxFieldOfView', 'auto'],
     ['rotationPerSecond', 'auto'],
     ['arScale', 'auto'],
     ['arPlacement', 'floor'],

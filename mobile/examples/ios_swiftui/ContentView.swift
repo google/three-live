@@ -1238,7 +1238,8 @@
         if let session = runtimeSession?.session {
           let ideal = session.sceneIdealAspect(
             forTarget: coordinator.orbit.hasCustomTarget ? coordinator.orbit.turntablePivot : nil,
-            radius: coordinator.orbit.framingRadius)
+            radius: coordinator.orbit.framingRadius,
+            framedFovDeg: coordinator.orbit.framedFieldOfViewDeg)
           coordinator.orbit.setIdealAspect(ideal)
         }
       }

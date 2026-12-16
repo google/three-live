@@ -343,7 +343,12 @@ class OrbitCameraState {
   var maximumFieldOfViewDeg: Double = DEFAULT_FOV_DEG
     private set
 
-  private var requestedFieldOfViewDeg = DEFAULT_FOV_DEG
+  /**
+   * Configured, unadjusted framing FOV in degrees (`<model-viewer>` `ModelScene.framedFoVDeg`),
+   * used for [idealDistance] and `computeIdealAspect`.
+   */
+  var framedFieldOfViewDeg: Double = DEFAULT_FOV_DEG
+    private set
 
   /** `zoom-sensitivity` (default 1). */
   var zoomSensitivity: Double = 1.0
@@ -444,7 +449,8 @@ class OrbitCameraState {
     }
     autoRotateDelayMs = max(0L, options.autoRotateDelayMs)
     autoRotateSpeed = parseRotationPerSecond(options.rotationPerSecond)
-    parseFieldOfView(options.fieldOfView)?.let { requestedFieldOfViewDeg = it }
+    val parsedFov = parseFieldOfView(options.fieldOfView)
+    parsedFov?.let { framedFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
     options.zoomSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { zoomSensitivity = it }
     options.panSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { panSensitivity = it }
     disablePan = options.disablePan
@@ -458,7 +464,8 @@ class OrbitCameraState {
     parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
     parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
     maximumFieldOfViewDeg = maxOf(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
-    fieldOfViewDeg = requestedFieldOfViewDeg.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
+    val baseFov = if (parsedFov != null) framedFieldOfViewDeg else fieldOfViewDeg
+    fieldOfViewDeg = baseFov.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     distanceMode =
       options.distanceMode?.trim()?.lowercase()?.takeIf {
         it == "absolute" || it == "relative" || it == "auto"
@@ -482,7 +489,7 @@ class OrbitCameraState {
   val idealDistance: Double
     get() =
       if (distanceMode == "absolute") DEFAULT_DISTANCE
-      else framingRadius / max(0.1, sin(Math.toRadians(fieldOfViewDeg) / 2))
+      else framingRadius / max(0.1, sin(Math.toRadians(framedFieldOfViewDeg) / 2))
 
   /**
    * Radius of a sphere about the camera target that encloses the bounds (`<model-viewer>` measures
@@ -548,25 +555,26 @@ class OrbitCameraState {
   /**
    * Vertical field of view (degrees) widened for a viewport of [aspect] (width / height) so the
    * framed model is not clipped horizontally, matching `<model-viewer>` `ModelScene.adjustedFoV`
-   * and the web viewer (`computeEffectiveFovDeg`):
-   * `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped at `120°` (or
-   * [fieldOfViewDeg] when an explicit `max-field-of-view` exceeds `120°`).
+   * and the web viewer (`adjustFovDeg`):
+   * `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped only at `179°` to
+   * avoid singular projection matrices. [minimumFieldOfViewDeg] stays un-widened.
    */
   fun effectiveFieldOfViewDeg(aspect: Double): Double =
     adjustedFieldOfViewDeg(fieldOfViewDeg, aspect)
+      .coerceIn(minimumFieldOfViewDeg, effectiveMaximumFieldOfViewDeg(aspect))
 
   /** [maximumFieldOfViewDeg] widened for a narrow viewport of [aspect] (width / height). */
   fun effectiveMaximumFieldOfViewDeg(aspect: Double): Double =
-    adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect)
+    maxOf(minimumFieldOfViewDeg, adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect))
 
   private fun adjustedFieldOfViewDeg(fovDeg: Double, aspect: Double): Double {
     val a = if (aspect.isFinite() && aspect > 0.0) max(0.01, aspect) else 1.0
     val ideal = if (idealAspect.isFinite() && idealAspect > 0.0) idealAspect else 1.0
+    val clamped = fovDeg.coerceIn(1.0, 179.0)
     val scale = max(1.0, ideal / a)
-    if (scale <= 1.0) return fovDeg
-    val vertical = tan(Math.toRadians(fovDeg) / 2.0) * scale
-    val cap = min(179.0, max(120.0, fovDeg))
-    return min(cap, 2.0 * Math.toDegrees(atan(vertical)))
+    if (scale <= 1.0) return clamped
+    val vertical = tan(Math.toRadians(clamped) / 2.0) * scale
+    return min(179.0, 2.0 * Math.toDegrees(atan(vertical)))
   }
 
   /** Jumps the smoothed state to the targets (no easing). */

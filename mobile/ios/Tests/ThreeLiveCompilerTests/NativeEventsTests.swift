@@ -233,10 +233,16 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(cam.fieldOfViewDeg, 90, accuracy: 1e-9)
     cam.apply(XRCameraOptions(fieldOfView: "60deg", minFieldOfView: "10deg", maxFieldOfView: "30deg"))
     XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
+    XCTAssertEqual(cam.framedFieldOfViewDeg, 60, accuracy: 1e-9)
+    // Raising maxFieldOfView without fieldOfView preserves current clamped FOV (matches <model-viewer>).
+    cam.apply(XRCameraOptions(maxFieldOfView: "60deg"))
+    XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
+    cam.apply(XRCameraOptions(fieldOfView: "45deg"))
+    XCTAssertEqual(cam.fieldOfViewDeg, 45, accuracy: 1e-9)
   }
 
   /// Narrow viewports widen vertical FOV by `idealAspect / aspect` like `<model-viewer>`
-  /// (`ModelScene.adjustedFoV`) and the web viewer (`computeEffectiveFovDeg`), while landscape
+  /// (`ModelScene.adjustedFoV`) and the web viewer (`adjustFovDeg`), while landscape
   /// viewports keep the un-widened FOV.
   func testIdealAspectWidensVerticalFovOnNarrowViewports() {
     let halfRad = 15.0 * Double.pi / 180.0
@@ -271,8 +277,11 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertGreaterThan(cam.effectiveFieldOfViewDeg(aspect: 0.5), 50.0)
     // Landscape viewport (aspect 1.6 >= idealAspect) leaves vertical FOV unchanged.
     XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 1.6), 30.0, accuracy: 1e-9)
-    // Extreme narrow viewport caps at 120 deg (matches web computeEffectiveFovDeg).
-    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 0.05), 120.0, accuracy: 1e-9)
+    // Extreme narrow viewport widens past 120 deg like <model-viewer> adjustedFoV (capped only at 179 deg).
+    let expectedExtreme =
+      2.0 * atan(tan(halfRad) * (expectedWide / 0.05)) * 180.0 / Double.pi
+    XCTAssertGreaterThan(expectedExtreme, 120.0)
+    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 0.05), expectedExtreme, accuracy: 1e-9)
     // viewportRay uses the widened vertical FOV in portrait.
     cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 5m"))
     cam.snap()

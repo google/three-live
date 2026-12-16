@@ -376,6 +376,8 @@ function buildExpandedMochaHtml() {
       el.setAttribute('field-of-view', '45deg');
       assert(Math.abs(el.getFieldOfView() - 30) < 0.5, 'default max clamps 45 -> 30, got ' + el.getFieldOfView());
       el.setAttribute('max-field-of-view', '60deg');
+      assert(Math.abs(el.getFieldOfView() - 30) < 0.5, 'raising max alone keeps current FOV 30, got ' + el.getFieldOfView());
+      el.setAttribute('field-of-view', '45deg');
       assert(Math.abs(el.getFieldOfView() - 45) < 0.5, 'fov=45 with max 60, got ' + el.getFieldOfView());
     });
 

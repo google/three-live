@@ -792,15 +792,19 @@ async function runXRTests() {
     autoStart: false,
   });
   tv.resize();
-  const landscapeProjX = (tv as any).projMatrix[0];
+  const landscapeProjY = (tv as any).projMatrix[5];
+  const landscapeAspect = landscapeProjY / (tv as any).projMatrix[0];
   // Simulate mobile Sim XR expanding viewport from 390x350 landscape to 390x844 portrait
   rectW = 390;
   rectH = 844;
   tv.resize();
-  const portraitProjX = (tv as any).projMatrix[0];
+  const portraitProjY = (tv as any).projMatrix[5];
+  const portraitAspect = portraitProjY / (tv as any).projMatrix[0];
   assert(
-    portraitProjX > landscapeProjX * 2.0,
-    'ThreeJsView.resize() immediately updates projMatrix aspect ratio on portrait expansion (preventing egg-shaped spheres)',
+    Math.abs(landscapeAspect - 390 / 350) < 1e-3 &&
+      Math.abs(portraitAspect - 390 / 844) < 1e-3 &&
+      portraitProjY < landscapeProjY,
+    `ThreeJsView.resize() immediately updates projMatrix aspect ratio and widens vertical FOV on portrait expansion (preventing egg-shaped spheres; got ${landscapeAspect.toFixed(3)} -> ${portraitAspect.toFixed(3)})`,
   );
 
   viewportsCalled.length = 0;
