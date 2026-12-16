@@ -1991,6 +1991,7 @@ export function installSandboxHardening(
     '__three_live_native_transform_pos_norm__',
     '__three_live_native_max_edge_sq__',
     '__three_live_native_ao_bake__',
+    '__three_live_native_ao_weld_smooth__',
     '__three_live_native_irradiance_bake__',
     '__three_live_native_material_preset__',
     '__three_live_native_material_preset_ext__',

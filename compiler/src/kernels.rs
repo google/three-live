@@ -1726,6 +1726,76 @@ pub unsafe extern "C" fn three_live_kernel_ao_bake(
     })
 }
 
+/// Welds vertex colors across coplanar same-normal vertices and performs optional per-mesh
+/// symmetric triangle-edge Laplacian smoothing (with post-smooth coplanar re-weld).
+///
+/// # Safety
+/// All non-empty `ThreeLiveKernelSlice` arguments must point to valid memory.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_ao_weld_smooth(
+    w_pos_f32: ThreeLiveKernelSlice,
+    w_norm_f32: ThreeLiveKernelSlice,
+    colors_f32: ThreeLiveKernelSlice,
+    local_idx_u32: ThreeLiveKernelSlice,
+    mesh_counts_u32: ThreeLiveKernelSlice,
+    params_f32: ThreeLiveKernelSlice,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let wp_b = match w_pos_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let wn_b = match w_norm_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let col_b = match colors_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let idx_b = match local_idx_u32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let cnt_b = match mesh_counts_u32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let prm_b = match params_f32.as_bytes_capped(1024) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+
+        let w_pos = bytes_to_f32_vec(wp_b);
+        let w_norm = bytes_to_f32_vec(wn_b);
+        let colors = bytes_to_f32_vec(col_b);
+        let local_idx = bytes_to_u32_vec(idx_b);
+        let mesh_counts = bytes_to_u32_vec(cnt_b);
+        let params_raw = bytes_to_f32_vec(prm_b);
+
+        let total_verts = (w_pos.len() / 3).min(w_norm.len() / 3).min(colors.len() / 3);
+        if total_verts == 0 {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        if total_verts > SECURITY_3D_MAX_VERTICES
+            || local_idx.len() > SECURITY_3D_MAX_INDICES
+            || mesh_counts.len() > SECURITY_3D_MAX_VERTICES.saturating_mul(2)
+        {
+            return ThreeLiveKernelBuffer::err(THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
+        }
+        let params = crate::ao_bake::AoWeldSmoothParams::from_f32_slice(&params_raw);
+        let out = crate::ao_bake::weld_and_smooth_ao_native(
+            &w_pos,
+            &w_norm,
+            &colors,
+            &local_idx,
+            &mesh_counts,
+            &params,
+        );
+        f32_slice_to_kernel_buf(&out)
+    })
+}
+
 fn f32_slice_to_kernel_buf(vals: &[f32]) -> ThreeLiveKernelBuffer {
     let mut out = Vec::with_capacity(vals.len() * 4);
     for &v in vals {
@@ -2355,13 +2425,31 @@ unsafe extern "C" fn invoke_format_usda_floats(
     catch_kernel(|| three_live_kernel_format_usda_floats(slice_at_raw(slices, slice_count, 0)))
 }
 
+unsafe extern "C" fn invoke_ao_weld_smooth(
+    _scalars: *const f64,
+    _scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        three_live_kernel_ao_weld_smooth(
+            slice_at_raw(slices, slice_count, 0),
+            slice_at_raw(slices, slice_count, 1),
+            slice_at_raw(slices, slice_count, 2),
+            slice_at_raw(slices, slice_count, 3),
+            slice_at_raw(slices, slice_count, 4),
+            slice_at_raw(slices, slice_count, 5),
+        )
+    })
+}
+
 macro_rules! cstr {
     ($s:literal) => {
         concat!($s, "\0").as_ptr() as *const c_char
     };
 }
 
-static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 32] = [
+static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 33] = [
     ThreeLiveKernelDescriptor {
         kernel_id: 1,
         name: cstr!("box"),
@@ -2618,6 +2706,14 @@ static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 32] = [
         fn_ptr: three_live_kernel_format_usda_floats as *const c_void,
         invoke: invoke_format_usda_floats,
     },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 33,
+        name: cstr!("ao_weld_smooth"),
+        js_global_name: cstr!("__three_live_native_ao_weld_smooth__"),
+        signature: cstr!("(b,b,b,u32s,u32s,b)->f32"),
+        fn_ptr: three_live_kernel_ao_weld_smooth as *const c_void,
+        invoke: invoke_ao_weld_smooth,
+    },
 ];
 
 /// Returns a pointer to the static [`ThreeLiveKernelDescriptor`] table and writes its length to
@@ -2641,11 +2737,11 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn table_has_32_valid_descriptors_and_safe_deallocation() {
+    fn table_has_33_valid_descriptors_and_safe_deallocation() {
         assert_eq!(three_live_kernels_abi_version(), THREE_LIVE_KERNELS_ABI_VERSION);
         let mut count = 0usize;
         let ptr = unsafe { three_live_kernels_table(&mut count) };
-        assert_eq!(count, 32);
+        assert_eq!(count, 33);
         assert!(!ptr.is_null());
 
         let slice = unsafe { std::slice::from_raw_parts(ptr, count) };
@@ -3198,5 +3294,26 @@ mod tests {
         };
         unsafe { three_live_kernel_free(f_buf.data, f_buf.capacity) };
         assert_eq!(f_str, "0, 0.5, 1.0");
+
+        // 33: ao_weld_smooth (coplanar weld keeps orthogonal 90-deg corner crisp)
+        let ws_p = to_f32_bytes(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let ws_n = to_f32_bytes(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+        let ws_c = to_f32_bytes(&[0.4, 0.4, 0.4, 0.8, 0.8, 0.8, 0.2, 0.2, 0.2]);
+        let ws_cnt: Vec<u8> = [1u32, 0, 2, 0].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let ws_prm = to_f32_bytes(&[1.0, 0.0, 0.55, 50.0, 4.0, 9.0, 8000.0]);
+        let ws_out = read_f32_and_free(unsafe {
+            three_live_kernel_ao_weld_smooth(
+                ThreeLiveKernelSlice { data: ws_p.as_ptr(), len: ws_p.len() },
+                ThreeLiveKernelSlice { data: ws_n.as_ptr(), len: ws_n.len() },
+                ThreeLiveKernelSlice { data: ws_c.as_ptr(), len: ws_c.len() },
+                ThreeLiveKernelSlice { data: std::ptr::null(), len: 0 },
+                ThreeLiveKernelSlice { data: ws_cnt.as_ptr(), len: ws_cnt.len() },
+                ThreeLiveKernelSlice { data: ws_prm.as_ptr(), len: ws_prm.len() },
+            )
+        });
+        assert_eq!(ws_out.len(), 9);
+        assert!((ws_out[0] - 0.6).abs() < 1e-6);
+        assert!((ws_out[3] - 0.6).abs() < 1e-6);
+        assert!((ws_out[6] - 0.2).abs() < 1e-6);
     }
 }

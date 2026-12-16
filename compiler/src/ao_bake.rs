@@ -1385,14 +1385,283 @@ fn native_irradiance_bake(
     Ok(JsValue::from(typed))
 }
 
-/// Registers `__three_live_native_ao_bake__` and `__three_live_native_irradiance_bake__`
-/// on the Boa global object.
+/// Parameters for cross-mesh coplanar AO welding and per-mesh Laplacian smoothing.
+#[derive(Debug, Clone, Copy)]
+pub struct AoWeldSmoothParams {
+    /// Average RGB vertex colors across vertices sharing quantized world position + normal.
+    pub weld_coplanar: bool,
+    /// Number of symmetric triangle-edge Laplacian smooth passes (`0..=16`).
+    pub smooth_passes: u32,
+    /// Retention weight on each vertex's own color per smooth pass (`0..=1`, default `0.55`).
+    pub self_weight: f64,
+    /// World-position quantization multiplier (default `50.0` → 2 cm grid).
+    pub pos_scale: f64,
+    /// Unit-normal quantization multiplier (default `4.0` → keeps 90° corners crisp).
+    pub norm_scale: f64,
+    /// Minimum vertex count for a mesh to receive Laplacian smoothing (default `9`).
+    pub min_verts: usize,
+    /// Maximum vertex count for a mesh to receive Laplacian smoothing (`0` = uncapped, default `8000`).
+    pub max_verts: usize,
+}
+
+impl Default for AoWeldSmoothParams {
+    fn default() -> Self {
+        Self {
+            weld_coplanar: true,
+            smooth_passes: 1,
+            self_weight: 0.55,
+            pos_scale: 50.0,
+            norm_scale: 4.0,
+            min_verts: 9,
+            max_verts: 8000,
+        }
+    }
+}
+
+impl AoWeldSmoothParams {
+    /// Decodes `[weldCoplanar, smoothPasses, selfWeight, posScale, normScale, minVerts, maxVerts]`.
+    pub fn from_f32_slice(p: &[f32]) -> Self {
+        let def = Self::default();
+        let fin = |i: usize, fb: f64| -> f64 {
+            p.get(i).map(|&v| v as f64).filter(|v| v.is_finite()).unwrap_or(fb)
+        };
+        Self {
+            weld_coplanar: fin(0, if def.weld_coplanar { 1.0 } else { 0.0 }) != 0.0,
+            smooth_passes: fin(1, def.smooth_passes as f64).round().clamp(0.0, 16.0) as u32,
+            self_weight: fin(2, def.self_weight).clamp(0.0, 1.0),
+            pos_scale: fin(3, def.pos_scale).clamp(0.1, 10_000.0),
+            norm_scale: fin(4, def.norm_scale).clamp(0.5, 1000.0),
+            min_verts: fin(5, def.min_verts as f64).round().max(0.0) as usize,
+            max_verts: fin(6, def.max_verts as f64).round().max(0.0) as usize,
+        }
+    }
+}
+
+/// Matches JS `Math.round(x)` (`floor(x + 0.5)`), including negative half-integers.
+#[inline]
+fn js_round_i32(x: f64) -> i32 {
+    if !x.is_finite() {
+        return 0;
+    }
+    (x + 0.5).floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+/// Welds vertex colors across coplanar same-normal vertices (eliminating seams between adjacent
+/// wall/header/pier meshes while preserving 90° corners) and runs symmetric per-mesh triangle-edge
+/// Laplacian smoothing, followed by a post-smooth re-weld when both are enabled.
+///
+/// Works identically for grayscale vertex AO and 3-channel RGB indirect irradiance.
+/// `mesh_counts` holds interleaved `[vertCount, idxCount]` pairs referencing `local_idx`
+/// (mesh-local triangle indices; `idxCount == 0` skips smoothing for that mesh while still
+/// participating in coplanar welding).
+pub fn weld_and_smooth_ao_native(
+    w_pos: &[f32],
+    w_norm: &[f32],
+    colors: &[f32],
+    local_idx: &[u32],
+    mesh_counts: &[u32],
+    params: &AoWeldSmoothParams,
+) -> Vec<f32> {
+    let total_verts = (w_pos.len() / 3).min(w_norm.len() / 3).min(colors.len() / 3);
+    if total_verts == 0 {
+        return Vec::new();
+    }
+    let n3 = total_verts * 3;
+    let mut out = colors[..n3].to_vec();
+    if !params.weld_coplanar && params.smooth_passes == 0 {
+        return out;
+    }
+
+    // Build quantized (worldPos, worldNorm) weld equivalence classes once so the optional
+    // post-smooth weld pass is a linear array sweep with zero HashMap lookups.
+    let mut slot_of: Vec<u32> = Vec::new();
+    let mut slots: Vec<(f64, f64, f64, u32)> = Vec::new();
+    let mut any_welded = false;
+    if params.weld_coplanar {
+        let mut map: std::collections::HashMap<[i32; 6], u32> =
+            std::collections::HashMap::with_capacity(total_verts);
+        slot_of.resize(total_verts, 0);
+        let ps = params.pos_scale;
+        let ns = params.norm_scale;
+        for v in 0..total_verts {
+            let b = v * 3;
+            let key = [
+                js_round_i32(w_pos[b] as f64 * ps),
+                js_round_i32(w_pos[b + 1] as f64 * ps),
+                js_round_i32(w_pos[b + 2] as f64 * ps),
+                js_round_i32(w_norm[b] as f64 * ns),
+                js_round_i32(w_norm[b + 1] as f64 * ns),
+                js_round_i32(w_norm[b + 2] as f64 * ns),
+            ];
+            let sid = match map.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    let id = *e.get();
+                    let s = &mut slots[id as usize];
+                    s.0 += out[b] as f64;
+                    s.1 += out[b + 1] as f64;
+                    s.2 += out[b + 2] as f64;
+                    s.3 += 1;
+                    any_welded = true;
+                    id
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let id = slots.len() as u32;
+                    e.insert(id);
+                    slots.push((out[b] as f64, out[b + 1] as f64, out[b + 2] as f64, 1));
+                    id
+                }
+            };
+            slot_of[v] = sid;
+        }
+        if any_welded {
+            for v in 0..total_verts {
+                let s = slots[slot_of[v] as usize];
+                if s.3 > 1 {
+                    let inv = 1.0 / (s.3 as f64);
+                    let b = v * 3;
+                    out[b] = (s.0 * inv) as f32;
+                    out[b + 1] = (s.1 * inv) as f32;
+                    out[b + 2] = (s.2 * inv) as f32;
+                }
+            }
+        }
+    }
+
+    if params.smooth_passes > 0 && local_idx.len() >= 3 && mesh_counts.len() >= 2 {
+        let self_w = params.self_weight;
+        let nbr_w = 1.0 - self_w;
+        let mut sum: Vec<[f64; 3]> = Vec::new();
+        let mut cnt: Vec<u32> = Vec::new();
+        let pairs = mesh_counts.as_chunks::<2>().0;
+        for _pass in 0..params.smooth_passes {
+            let mut v_off = 0usize;
+            let mut i_off = 0usize;
+            for &[vc_u, ic_u] in pairs {
+                let vc = (vc_u as usize).min(total_verts.saturating_sub(v_off));
+                let ic = (ic_u as usize).min(local_idx.len().saturating_sub(i_off));
+                if ic >= 3
+                    && vc >= params.min_verts
+                    && (params.max_verts == 0 || vc <= params.max_verts)
+                {
+                    if sum.len() < vc {
+                        sum.resize(vc, [0.0; 3]);
+                        cnt.resize(vc, 0);
+                    }
+                    sum[..vc].fill([0.0; 3]);
+                    cnt[..vc].fill(0);
+                    let base3 = v_off * 3;
+                    let tris = local_idx[i_off..i_off + ic].as_chunks::<3>().0;
+                    let mut add_edge = |a: usize, b: usize| {
+                        let ba = base3 + a * 3;
+                        let bb = base3 + b * 3;
+                        sum[a][0] += out[bb] as f64;
+                        sum[a][1] += out[bb + 1] as f64;
+                        sum[a][2] += out[bb + 2] as f64;
+                        cnt[a] += 1;
+                        sum[b][0] += out[ba] as f64;
+                        sum[b][1] += out[ba + 1] as f64;
+                        sum[b][2] += out[ba + 2] as f64;
+                        cnt[b] += 1;
+                    };
+                    for &[a_u, b_u, c_u] in tris {
+                        let (a, b, c) = (a_u as usize, b_u as usize, c_u as usize);
+                        if a < vc && b < vc && c < vc {
+                            add_edge(a, b);
+                            add_edge(b, c);
+                            add_edge(c, a);
+                        }
+                    }
+                    for v in 0..vc {
+                        let c = cnt[v];
+                        if c == 0 {
+                            continue;
+                        }
+                        let inv = 1.0 / (c as f64);
+                        let bv = base3 + v * 3;
+                        out[bv] = (self_w * (out[bv] as f64) + nbr_w * (sum[v][0] * inv)) as f32;
+                        out[bv + 1] =
+                            (self_w * (out[bv + 1] as f64) + nbr_w * (sum[v][1] * inv)) as f32;
+                        out[bv + 2] =
+                            (self_w * (out[bv + 2] as f64) + nbr_w * (sum[v][2] * inv)) as f32;
+                    }
+                }
+                v_off += vc;
+                i_off += ic;
+            }
+        }
+
+        // Re-weld coplanar seams after smoothing.
+        if any_welded {
+            for s in &mut slots {
+                s.0 = 0.0;
+                s.1 = 0.0;
+                s.2 = 0.0;
+            }
+            for v in 0..total_verts {
+                let s = &mut slots[slot_of[v] as usize];
+                if s.3 > 1 {
+                    let b = v * 3;
+                    s.0 += out[b] as f64;
+                    s.1 += out[b + 1] as f64;
+                    s.2 += out[b + 2] as f64;
+                }
+            }
+            for v in 0..total_verts {
+                let s = slots[slot_of[v] as usize];
+                if s.3 > 1 {
+                    let inv = 1.0 / (s.3 as f64);
+                    let b = v * 3;
+                    out[b] = (s.0 * inv) as f32;
+                    out[b + 1] = (s.1 * inv) as f32;
+                    out[b + 2] = (s.2 * inv) as f32;
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(feature = "boa")]
+fn native_ao_weld_smooth(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let lim = active_limits();
+    let w_pos = args.first().and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let w_norm = args.get(1).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let colors = args.get(2).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let local_idx = args.get(3).and_then(|v| extract_u32_slice(v, context)).unwrap_or_default();
+    let mesh_counts = args.get(4).and_then(|v| extract_u32_slice(v, context)).unwrap_or_default();
+    let params_raw = args.get(5).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let total_verts = (w_pos.len() / 3).min(w_norm.len() / 3).min(colors.len() / 3);
+    if total_verts == 0
+        || total_verts > lim.max_vertices
+        || local_idx.len() > lim.max_indices
+        || mesh_counts.len() > lim.max_vertices.saturating_mul(2)
+    {
+        return js_float32_array_from_slice(&[], context).map(JsValue::from);
+    }
+    let params = AoWeldSmoothParams::from_f32_slice(&params_raw);
+    let out =
+        weld_and_smooth_ao_native(&w_pos, &w_norm, &colors, &local_idx, &mesh_counts, &params);
+    js_float32_array_from_slice(&out, context).map(JsValue::from)
+}
+
+/// Registers `__three_live_native_ao_bake__`, `__three_live_native_ao_weld_smooth__`, and
+/// `__three_live_native_irradiance_bake__` on the Boa global object.
 #[cfg(feature = "boa")]
 pub fn register_native_ao_callables(context: &mut Context) -> JsResult<()> {
     context.register_global_builtin_callable(
         js_string!("__three_live_native_ao_bake__"),
         7,
         NativeFunction::from_fn_ptr(native_ao_bake),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_ao_weld_smooth__"),
+        6,
+        NativeFunction::from_fn_ptr(native_ao_weld_smooth),
     )?;
     context.register_global_builtin_callable(
         js_string!("__three_live_native_irradiance_bake__"),
@@ -1422,6 +1691,7 @@ mod deferred_ao {
         pub sky_color: [f32; 3],
         pub emissive_boost: f32,
         pub max_triangles: Option<usize>,
+        pub weld_smooth: Option<AoWeldSmoothParams>,
     }
 
     impl DeferredNativeAoRequest {
@@ -1459,6 +1729,21 @@ mod deferred_ao {
                 .and_then(Value::as_u64)
                 .filter(|&n| n >= 1)
                 .map(|n| (n as usize).min(MAX_TRUSTED_BVH_TRIANGLES));
+            let weld_coplanar = obj.get("weldCoplanar").and_then(Value::as_bool).unwrap_or(false);
+            let smooth_passes = (num("smoothPasses", 0.0).round() as i64).clamp(0, 16) as u32;
+            let weld_smooth = if weld_coplanar || smooth_passes > 0 {
+                Some(AoWeldSmoothParams::from_f32_slice(&[
+                    if weld_coplanar { 1.0 } else { 0.0 },
+                    smooth_passes as f32,
+                    num("smoothSelfWeight", 0.55),
+                    num("weldPosScale", 50.0),
+                    num("weldNormScale", 4.0),
+                    num("smoothMinVerts", 9.0),
+                    num("smoothMaxVerts", 8000.0),
+                ]))
+            } else {
+                None
+            };
             Some(Self {
                 samples,
                 radius,
@@ -1471,6 +1756,7 @@ mod deferred_ao {
                 sky_color: vec3("skyColor", [0.45, 0.62, 0.85]),
                 emissive_boost,
                 max_triangles,
+                weld_smooth,
             })
         }
     }
@@ -1683,7 +1969,7 @@ mod deferred_ao {
                 max_verts,
                 deadline,
             )?;
-            for span in targets {
+            for span in &targets {
                 let mesh = &mut scene.meshes[span.mesh_idx];
                 let has_base = mesh.colors.len() >= span.vert_count;
                 let mut baked = Vec::with_capacity(span.vert_count);
@@ -1723,7 +2009,7 @@ mod deferred_ao {
                 max_verts,
                 deadline,
             )?;
-            for span in targets {
+            for span in &targets {
                 let mesh = &mut scene.meshes[span.mesh_idx];
                 let has_base = mesh.colors.len() >= span.vert_count;
                 let mut baked = Vec::with_capacity(span.vert_count);
@@ -1738,6 +2024,36 @@ mod deferred_ao {
                     }
                 }
                 mesh.colors = baked;
+            }
+        }
+        if let Some(ws_params) = &req.weld_smooth {
+            let mut flat_col = Vec::with_capacity(all_pos.len());
+            let mut local_indices = Vec::new();
+            let mut mesh_counts = Vec::with_capacity(targets.len() * 2);
+            for span in &targets {
+                let mesh = &scene.meshes[span.mesh_idx];
+                for c in &mesh.colors[..span.vert_count] {
+                    flat_col.extend_from_slice(c);
+                }
+                mesh_counts.push(span.vert_count as u32);
+                mesh_counts.push(mesh.indices.len() as u32);
+                local_indices.extend_from_slice(&mesh.indices);
+            }
+            let smoothed = weld_and_smooth_ao_native(
+                &all_pos,
+                &all_norm,
+                &flat_col,
+                &local_indices,
+                &mesh_counts,
+                ws_params,
+            );
+            for span in &targets {
+                let mesh = &mut scene.meshes[span.mesh_idx];
+                let b0 = span.vert_offset * 3;
+                for i in 0..span.vert_count {
+                    let b = b0 + i * 3;
+                    mesh.colors[i] = [smoothed[b], smoothed[b + 1], smoothed[b + 2]];
+                }
             }
         }
         Ok(())
@@ -2123,6 +2439,10 @@ mod deferred_ao {
         let mut all_idx: Vec<u32> = Vec::new();
         let mut tri_albedo: Vec<f32> = Vec::new();
         let mut tri_emissive: Vec<f32> = Vec::new();
+        // Per-span `(vert_count, local_indices)` collected only when post-bake weld/smooth is requested.
+        let mut ws_spans: Vec<(usize, Vec<u32>)> = Vec::new();
+        let mut ws_span_by_off: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
 
         for (ni, mi) in target_nodes {
             let Some(prims) = gltf
@@ -2240,6 +2560,10 @@ mod deferred_ao {
                         all_norm.extend_from_slice(&wn);
                     }
                     seen_vertex_bufs.insert((ni, pos_acc), off);
+                    if req.weld_smooth.is_some() {
+                        ws_span_by_off.insert(off, ws_spans.len());
+                        ws_spans.push((vc, Vec::new()));
+                    }
                     if let Some(ca) = col_acc {
                         patch_targets.push(ColorPatchTarget {
                             color_acc: ca,
@@ -2294,6 +2618,11 @@ mod deferred_ao {
                     ([0.8, 0.8, 0.8], [0.0, 0.0, 0.0])
                 };
 
+                if req.weld_smooth.is_some() {
+                    if let Some(&si) = ws_span_by_off.get(&vert_offset) {
+                        ws_spans[si].1.extend_from_slice(&local_idx);
+                    }
+                }
                 for tri in local_idx.chunks_exact(3) {
                     if all_idx.len() / 3 >= tri_cap {
                         break;
@@ -2353,6 +2682,9 @@ mod deferred_ao {
             }
 
             let mut patched_accs = std::collections::HashSet::new();
+            let mut ws_flat_col: Vec<f32> =
+                if req.weld_smooth.is_some() { vec![1.0; all_pos.len()] } else { Vec::new() };
+            let mut ws_writebacks: Vec<(u64, usize, usize, usize, usize)> = Vec::new();
             for tgt in patch_targets {
                 if !patched_accs.insert(tgt.color_acc) {
                     continue;
@@ -2404,6 +2736,9 @@ mod deferred_ao {
                 };
                 let count = (acc.get("count").and_then(Value::as_u64).unwrap_or(0) as usize)
                     .min(tgt.vert_count);
+                if req.weld_smooth.is_some() {
+                    ws_writebacks.push((comp, start, stride, count, tgt.vert_offset));
+                }
                 for i in 0..count {
                     let Some(off) = start.checked_add(i.saturating_mul(stride)) else {
                         break;
@@ -2445,26 +2780,88 @@ mod deferred_ao {
                         let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
                         (br * f, bg * f, bb * f)
                     };
-                    match comp {
-                        5126 => {
-                            bin[off..off + 4].copy_from_slice(&nr.to_le_bytes());
-                            bin[off + 4..off + 8].copy_from_slice(&ng.to_le_bytes());
-                            bin[off + 8..off + 12].copy_from_slice(&nb.to_le_bytes());
+                    if !ws_flat_col.is_empty() {
+                        ws_flat_col[q * 3] = nr;
+                        ws_flat_col[q * 3 + 1] = ng;
+                        ws_flat_col[q * 3 + 2] = nb;
+                    } else {
+                        match comp {
+                            5126 => {
+                                bin[off..off + 4].copy_from_slice(&nr.to_le_bytes());
+                                bin[off + 4..off + 8].copy_from_slice(&ng.to_le_bytes());
+                                bin[off + 8..off + 12].copy_from_slice(&nb.to_le_bytes());
+                            }
+                            5121 => {
+                                bin[off] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                bin[off + 1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                bin[off + 2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                            5123 => {
+                                let r16 = (nr.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                let g16 = (ng.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                let b16 = (nb.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                bin[off..off + 2].copy_from_slice(&r16.to_le_bytes());
+                                bin[off + 2..off + 4].copy_from_slice(&g16.to_le_bytes());
+                                bin[off + 4..off + 6].copy_from_slice(&b16.to_le_bytes());
+                            }
+                            _ => {}
                         }
-                        5121 => {
-                            bin[off] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            bin[off + 1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            bin[off + 2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+            }
+            if let Some(ws_params) = &req.weld_smooth {
+                let mut local_indices = Vec::new();
+                let mut mesh_counts = Vec::with_capacity(ws_spans.len() * 2);
+                for (vc, li) in &ws_spans {
+                    mesh_counts.push(*vc as u32);
+                    mesh_counts.push(li.len() as u32);
+                    local_indices.extend_from_slice(li);
+                }
+                let smoothed = weld_and_smooth_ao_native(
+                    &all_pos,
+                    &all_norm,
+                    &ws_flat_col,
+                    &local_indices,
+                    &mesh_counts,
+                    ws_params,
+                );
+                for (comp, start, stride, count, vert_offset) in ws_writebacks {
+                    let elem_bytes = match comp {
+                        5126 => 12usize,
+                        5121 => 3usize,
+                        5123 => 6usize,
+                        _ => continue,
+                    };
+                    for i in 0..count {
+                        let Some(off) = start.checked_add(i.saturating_mul(stride)) else {
+                            break;
+                        };
+                        if off + elem_bytes > bin.len() {
+                            break;
                         }
-                        5123 => {
-                            let r16 = (nr.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                            let g16 = (ng.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                            let b16 = (nb.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                            bin[off..off + 2].copy_from_slice(&r16.to_le_bytes());
-                            bin[off + 2..off + 4].copy_from_slice(&g16.to_le_bytes());
-                            bin[off + 4..off + 6].copy_from_slice(&b16.to_le_bytes());
+                        let q3 = (vert_offset + i) * 3;
+                        let (nr, ng, nb) = (smoothed[q3], smoothed[q3 + 1], smoothed[q3 + 2]);
+                        match comp {
+                            5126 => {
+                                bin[off..off + 4].copy_from_slice(&nr.to_le_bytes());
+                                bin[off + 4..off + 8].copy_from_slice(&ng.to_le_bytes());
+                                bin[off + 8..off + 12].copy_from_slice(&nb.to_le_bytes());
+                            }
+                            5121 => {
+                                bin[off] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                bin[off + 1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                bin[off + 2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                            5123 => {
+                                let r16 = (nr.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                let g16 = (ng.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                let b16 = (nb.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                                bin[off..off + 2].copy_from_slice(&r16.to_le_bytes());
+                                bin[off + 2..off + 4].copy_from_slice(&g16.to_le_bytes());
+                                bin[off + 4..off + 6].copy_from_slice(&b16.to_le_bytes());
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }
@@ -2661,5 +3058,80 @@ mod tests {
             1.0,
         );
         assert!(daylight[1] > daylight[2] * 3.0, "Sunlit red bounce should tint indirect fill red");
+    }
+
+    #[test]
+    fn weld_and_smooth_merges_coplanar_preserves_corners_and_smooths_interior() {
+        // Two coplanar +Z vertices at (1, 0, 0) (v0=0.4, v1=0.8 -> avg 0.6) plus an orthogonal
+        // +X vertex at the exact same position (v2=0.2 -> stays 0.2, crisp 90-deg corner).
+        let pos = [1.0, 0.0, 0.0, 1.005, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let norm = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+        let col = [0.4, 0.4, 0.4, 0.8, 0.8, 0.8, 0.2, 0.2, 0.2];
+        let welded = weld_and_smooth_ao_native(
+            &pos,
+            &norm,
+            &col,
+            &[],
+            &[1, 0, 2, 0],
+            &AoWeldSmoothParams {
+                weld_coplanar: true,
+                smooth_passes: 0,
+                ..AoWeldSmoothParams::default()
+            },
+        );
+        assert!((welded[0] - 0.6).abs() < 1e-6);
+        assert!((welded[3] - 0.6).abs() < 1e-6);
+        assert!((welded[6] - 0.2).abs() < 1e-6);
+
+        // Single triangle with min_verts=3, self_weight=0.55, RGB channels preserved:
+        // v0=(1,0,0), v1=(0,1,0), v2=(0,0,1) -> neighbors of v0 avg (0, 0.5, 0.5).
+        let tri_pos = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let tri_norm = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let tri_col = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let sm = weld_and_smooth_ao_native(
+            &tri_pos,
+            &tri_norm,
+            &tri_col,
+            &[0, 1, 2],
+            &[3, 3],
+            &AoWeldSmoothParams {
+                weld_coplanar: false,
+                smooth_passes: 1,
+                self_weight: 0.55,
+                min_verts: 3,
+                max_verts: 8000,
+                ..AoWeldSmoothParams::default()
+            },
+        );
+        assert!((sm[0] - 0.55).abs() < 1e-6);
+        assert!((sm[1] - 0.225).abs() < 1e-6);
+        assert!((sm[2] - 0.225).abs() < 1e-6);
+
+        // Post-smooth re-weld keeps two touching smoothed meshes identical at the seam.
+        let seam_pos = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, // mesh A: v1 at (1,0,0)
+            1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0, // mesh B: v0 at (1,0,0)
+        ];
+        let seam_norm = [0.0, 0.0, 1.0].repeat(6);
+        let seam_col = [
+            0.2, 0.2, 0.2, 0.5, 0.5, 0.5, 0.2, 0.2, 0.2, // mesh A dark
+            0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, // mesh B bright
+        ];
+        let both = weld_and_smooth_ao_native(
+            &seam_pos,
+            &seam_norm,
+            &seam_col,
+            &[0, 1, 2, 0, 1, 2],
+            &[3, 3, 3, 3],
+            &AoWeldSmoothParams {
+                weld_coplanar: true,
+                smooth_passes: 1,
+                self_weight: 0.55,
+                min_verts: 3,
+                max_verts: 8000,
+                ..AoWeldSmoothParams::default()
+            },
+        );
+        assert_eq!(both[3].to_bits(), both[9].to_bits(), "seam vertices must match after re-weld");
     }
 }

@@ -437,7 +437,7 @@ fn build_external_boa_host(bind_native_kernels: bool) -> Context {
 
     if bind_native_kernels {
         let bound = bind_all_kernels_from_c_abi_table(&mut ctx);
-        assert_eq!(bound, 32);
+        assert_eq!(bound, 33);
     }
 
     ctx.eval(Source::from_bytes(HOSTED_BUNDLE_JS.as_bytes()))
@@ -750,6 +750,41 @@ fn native_kernels_match_pure_js_fallbacks() {
             const instGlbHash = fnv(scene.toGLB());
             const u8Hex = (ta) => Array.from(new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength));
 
+            // C-ABI ao_weld_smooth kernel #32 parity (weld + Laplacian smooth + post-smooth re-weld)
+            const wsMk = (pos, nrm, col, idx, tx) => {
+                const g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+                g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
+                g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+                g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx), 1));
+                const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true }));
+                m.position.set(tx, 0, 0);
+                m.updateMatrixWorld(true);
+                return m;
+            };
+            const wsA = wsMk(
+                [0, 0, 0,  1, 0, 0,  0, 1, 0,  1, 1, 0],
+                [0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1],
+                [0.2, 0.3, 0.4,  0.5, 0.4, 0.3,  0.3, 0.5, 0.6,  0.6, 0.5, 0.4],
+                [0, 1, 2,  1, 3, 2],
+                0
+            );
+            const wsB = wsMk(
+                [0, 0, 0,  1, 0, 0,  0, 1, 0,  0, 0, 0],
+                [0, 0, 1,  0, 0, 1,  0, 0, 1,  1, 0, 0],
+                [0.9, 0.8, 0.7,  1.0, 0.9, 0.8,  0.8, 0.7, 0.9,  0.15, 0.15, 0.15],
+                [0, 1, 2],
+                1
+            );
+            const wsRes = THREE.AOBaker.weldAndSmooth([wsA, wsB], {
+                weldCoplanar: true,
+                smoothPasses: 2,
+                smoothSelfWeight: 0.55,
+                smoothMinVerts: 3,
+            });
+            const wsColors = Array.from(wsA.geometry.attributes.color.array)
+                .concat(Array.from(wsB.geometry.attributes.color.array));
+
             return JSON.stringify({
                 boxPos: Array.from(box.attributes.position.array),
                 boxIdx: Array.from(box.index.array),
@@ -780,6 +815,8 @@ fn native_kernels_match_pure_js_fallbacks() {
                 aoUsedNative: aoRes.usedNativeKernel,
                 aoAvg: aoRes.averageAO,
                 aoColors,
+                wsUsedNative: wsRes.usedNativeKernel,
+                wsColors,
                 usdzMagic: [usdz[0], usdz[1], usdz[2], usdz[3]],
                 usdzAligned: ((30 + (usdz[26] | (usdz[27] << 8)) + (usdz[28] | (usdz[29] << 8))) % 64) === 0
             });
@@ -960,6 +997,21 @@ fn native_kernels_match_pure_js_fallbacks() {
     );
     let ao_avg = nat["aoAvg"].as_f64().unwrap();
     assert!(ao_avg > 0.2 && ao_avg < 0.99, "expected visible corner AO, got avg={}", ao_avg);
+
+    // C-ABI ao_weld_smooth kernel must execute natively and match pure-JS fallback bit-closely
+    assert_eq!(nat["wsUsedNative"], serde_json::json!(true));
+    assert_eq!(fb["wsUsedNative"], serde_json::json!(false));
+    let ws_nat = nat["wsColors"].as_array().unwrap();
+    let ws_fb = fb["wsColors"].as_array().unwrap();
+    assert_eq!(ws_nat.len(), ws_fb.len());
+    assert_eq!(ws_nat.len(), 24);
+    for (i, (va, vb)) in ws_nat.iter().zip(ws_fb.iter()).enumerate() {
+        let d = (va.as_f64().unwrap() - vb.as_f64().unwrap()).abs();
+        assert!(d < 1e-6, "wsColors[{}] diverged: native={} vs fallback={}", i, va, vb);
+    }
+    // Seam vertex wsA.v1 (idx 3..6) matches wsB.v0 (idx 12..15); orthogonal wsB.v3 stays 0.15
+    assert_eq!(ws_nat[3].as_f64().unwrap(), ws_nat[12].as_f64().unwrap());
+    assert!((ws_nat[21].as_f64().unwrap() - 0.15).abs() < 1e-6);
 
     // TorusKnot uses Frenet framing in Rust vs shared `buildSweptTube` framing in JS:
     // verify identical vertex buffer length and matching 3D bounding box.

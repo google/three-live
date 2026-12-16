@@ -83,7 +83,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
 
   func testKernelsCAbiTableAndUniformBoxInvocation() throws {
     XCTAssertEqual(ThreeLiveKernels.abiVersion, UInt32(THREE_LIVE_KERNELS_ABI_VERSION))
-    XCTAssertEqual(ThreeLiveKernels.kernelCount, 32)
+    XCTAssertEqual(ThreeLiveKernels.kernelCount, 33)
 
     let boxDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "box"))
     let aoDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "ao_bake"))
@@ -102,6 +102,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
       (30, "transform_pos_norm", "__three_live_native_transform_pos_norm__", "(b,b,b)->f32"),
       (31, "max_edge_sq", "__three_live_native_max_edge_sq__", "(b,i,b)->f32"),
       (32, "format_usda_floats", "__three_live_native_format_usda_floats__", "(b)->str"),
+      (33, "ao_weld_smooth", "__three_live_native_ao_weld_smooth__", "(b,b,b,u32s,u32s,b)->f32"),
     ]
     for (expectedId, name, expectedGlobal, expectedSig) in tier1Expected {
       let desc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: name))

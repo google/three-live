@@ -216,6 +216,10 @@ ThreeLiveKernelBuffer three_live_kernel_max_edge_sq(
     uint32_t is_u16, ThreeLiveKernelSlice mat16_f64);
 ThreeLiveKernelBuffer three_live_kernel_format_usda_floats(
     ThreeLiveKernelSlice values_f32);
+ThreeLiveKernelBuffer three_live_kernel_ao_weld_smooth(
+    ThreeLiveKernelSlice w_pos_f32, ThreeLiveKernelSlice w_norm_f32,
+    ThreeLiveKernelSlice colors_f32, ThreeLiveKernelSlice local_idx_u32,
+    ThreeLiveKernelSlice mesh_counts_u32, ThreeLiveKernelSlice params_f32);
 
 #ifdef __cplusplus
 }
