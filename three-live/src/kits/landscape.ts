@@ -281,6 +281,8 @@ export interface FenceOptions {
   orientation?: FenceOrientation;
   /** Placement of posts & horizontal rails relative to boards (`'center'` default, `'back'`, or `'front'`). */
   postSide?: FencePostSide;
+  /** Good-neighbor mode: mount finished boards (plus shiplap groove backing and skirt/wedges) symmetrically on both sides of a single shared post/rail/cap frame (`'shiplap'` for 100% opaque privacy and `'board'` with aligned boards across both faces; default `false`). */
+  doubleSided?: boolean;
   /** Embedment depth in meters below path `y` for posts so sloped/stepped runs never float (default `0`). */
   postEmbedDepth?: number;
   /** Optional continuous bottom skirt board height in meters on its own `'skirt'` material slot (default `0`). */
@@ -379,7 +381,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const TERRAIN_KEYS = 'width depth segmentsX segmentsZ heights gradePoints elevationFn skirtDepth uvScale detail maxTriangles';
   const WALL_KEYS = 'path height thickness coping copingHeight copingOverhang footingDepth uvScale detail maxTriangles';
   const PATH_KEYS = 'path width thickness crown curb curbWidth curbHeight uvScale detail maxTriangles';
-  const FENCE_KEYS = 'path style orientation postSide postEmbedDepth skirtHeight gradeMode height postSpacing postSize boardWidth boardGap thickness topCap detail maxTriangles';
+  const FENCE_KEYS = 'path style orientation postSide doubleSided postEmbedDepth skirtHeight gradeMode height postSpacing postSize boardWidth boardGap thickness topCap detail maxTriangles';
 
   const num = (v: unknown, fb: number): number => {
     const n = v == null ? NaN : Number(v);
@@ -3294,6 +3296,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const orientation: FenceOrientation = opts.orientation === 'vertical' ? 'vertical' : 'horizontal';
     const postSide: FencePostSide =
       opts.postSide === 'back' || opts.postSide === 'front' ? opts.postSide : 'center';
+    const wantDoubleSided = opts.doubleSided === true;
+    const doubleSided = wantDoubleSided && (style === 'shiplap' || style === 'board');
     const postEmbedDepth = clamp(num(opts.postEmbedDepth, 0), 0, 1.5);
     const gradeMode: FenceGradeMode = opts.gradeMode === 'raked' ? 'raked' : 'stepped';
     const detail = detailVal(opts.detail);
@@ -3351,10 +3355,19 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     // - 'center': posts sit on centerline (lat=0), bays inset between posts
     // - 'back': continuous board face on centerline (lat=0), posts & rails strictly on -az
     // - 'front': continuous board face on centerline (lat=0), posts & rails strictly on +az
+    // - doubleSided ('shiplap' | 'board'): shared posts & rails centered at lat=0, symmetric
+    //   finished board/backing/skirt assemblies mounted on both +az and -az sides
     const postLatSign = postSide === 'front' ? 1 : postSide === 'back' ? -1 : 0;
     const boardMaxHalfT = Math.max(thickness * 0.5, hasSkirtSlot ? thickness * 0.56 : 0);
-    const postLatOff = postLatSign * (boardMaxHalfT + halfP + 0.002);
+    const postLatOff = doubleSided ? 0 : postLatSign * (boardMaxHalfT + halfP + 0.002);
     const cleanFaceSign = postSide === 'front' ? -1 : 1;
+    const centerCoreHalfT = clamp(
+      Math.min(0.016, halfP - 2 * boardMaxHalfT - 0.006),
+      Math.min(0.01, halfP * 0.5),
+      halfP * 0.65,
+    );
+    const dblFaceDist = (postSide === 'center' ? centerCoreHalfT : halfP) + boardMaxHalfT + 0.002;
+    const dblOuterFace = dblFaceDist + boardMaxHalfT;
     const isVertShiplap = style === 'shiplap' && orientation === 'vertical';
     let clampedByBudget = false;
     let totalMembers = 0;
@@ -3400,14 +3413,56 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       b.addQuad(matIdx, bf0, bb0, bb1, bf1, [0, 0], [halfT * 2, 0], [halfT * 2, bY1 - bY0], [0, bY1 - bY0]);
     };
 
-    // Determine whether individual boards fit in detail/budget
-    const postsCount = Math.min(postPoints.length, MAX_BOARDS);
+    // Helper: add a closed vertical prism over a 4-point XZ quad (auto-oriented CCW for +Y outward top)
+    const addQuadPrism = (
+      matIdx: number,
+      q0: readonly [number, number],
+      q1: readonly [number, number],
+      q2: readonly [number, number],
+      q3: readonly [number, number],
+      y0: number,
+      y1: number,
+    ) => {
+      const crossXZ = (q1[0] - q0[0]) * (q2[1] - q0[1]) - (q1[1] - q0[1]) * (q2[0] - q0[0]);
+      const ring = crossXZ > 0 ? [q0, q3, q2, q1] : [q0, q1, q2, q3];
+      const h = y1 - y0;
+      const bot: V3[] = ring.map((q) => [q[0], y0, q[1]]);
+      const top: V3[] = ring.map((q) => [q[0], y1, q[1]]);
+      const uLen = Math.hypot(ring[1][0] - ring[0][0], ring[1][1] - ring[0][1]);
+      const vLen = Math.hypot(ring[2][0] - ring[1][0], ring[2][1] - ring[1][1]);
+      b.addQuad(matIdx, top[0], top[1], top[2], top[3], [0, 0], [uLen, 0], [uLen, vLen], [0, vLen]);
+      b.addQuad(matIdx, bot[3], bot[2], bot[1], bot[0], [0, 0], [uLen, 0], [uLen, vLen], [0, vLen]);
+      for (let k = 0; k < 4; k++) {
+        const kn = (k + 1) & 3;
+        const eLen = Math.hypot(ring[kn][0] - ring[k][0], ring[kn][1] - ring[k][1]);
+        b.addQuad(matIdx, bot[k], bot[kn], top[kn], top[k], [0, 0], [eLen, 0], [eLen, h], [0, h]);
+      }
+    };
+
+    // Detect closed loops (avoid duplicate seam post) and non-collinear corners on doubleSided runs
+    const isClosedLoop =
+      doubleSided &&
+      bays.length >= 2 &&
+      pts.length >= 3 &&
+      Math.hypot(
+        postPoints[postPoints.length - 1][0] - postPoints[0][0],
+        postPoints[postPoints.length - 1][2] - postPoints[0][2],
+      ) < 1e-4;
+    const rawPostsCount = isClosedLoop ? postPoints.length - 1 : postPoints.length;
+
+    // Determine whether individual boards fit in detail/budget (account for capped segments where horizLen > postSpacing)
+    const postsCount = Math.min(rawPostsCount, MAX_BOARDS);
     const postTris = postsCount * 12;
-    const estBoardCountPerBay =
-      style === 'shiplap' && !isVertShiplap
-        ? Math.max(1, Math.floor((height - skirtHeight) / (boardWidth + boardGap)))
-        : Math.max(1, Math.floor(postSpacing / (boardWidth + boardGap)));
-    const estTotalBoards = estBoardCountPerBay * bays.length;
+    let estSingleBoards = 0;
+    if (style === 'shiplap' && !isVertShiplap) {
+      estSingleBoards = Math.max(1, Math.floor((height - skirtHeight) / (boardWidth + boardGap))) * bays.length;
+    } else {
+      const estPitch = boardWidth + boardGap;
+      for (let bi = 0; bi < bays.length; bi++) {
+        estSingleBoards += Math.max(1, Math.floor(Math.max(postSpacing, bays[bi].horizLen) / estPitch));
+      }
+    }
+    const estTotalBoards = estSingleBoards * (doubleSided ? 2 : 1);
     const simplifyBoards =
       detail === 'low' ||
       (maxTriangles !== null && postTris + estTotalBoards * 14 > maxTriangles) ||
@@ -3417,54 +3472,135 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
 
     // 1. Posts (group 1)
+    const capH = 0.04;
+    const capHalfTVal = doubleSided
+      ? (postSide === 'center' ? Math.max(halfP * 1.15, dblOuterFace + 0.008) : dblOuterFace + 0.008)
+      : postSide === 'center' ? halfP * 1.15 : (thickness + postSize) * 0.5 + 0.008;
+    const cornerHalf = Math.max(halfP, dblOuterFace);
+    const needsCornerClosure = doubleSided && dblOuterFace > halfP;
+    const cornerTans = new Float64Array(postsCount);
+    const cornerCapYs = new Float64Array(postsCount);
     const postTopPad = topCap && postSide !== 'center' ? -0.001 : 0.04;
+    const emitMiterCorner = (p: V3, prevB: Bay, nextB: Bay, sIn: number, tanH: number, halfW: number, y0: number, y1: number) => {
+      const d = halfW * tanH;
+      const u = prevB.ax;
+      const v = nextB.ax;
+      const azU = prevB.az;
+      const azV = nextB.az;
+      const qIn: [number, number] = [p[0] - d * u[0] + sIn * halfW * azU[0], p[2] - d * u[2] + sIn * halfW * azU[2]];
+      const qOut1: [number, number] = [p[0] - d * u[0] - sIn * halfW * azU[0], p[2] - d * u[2] - sIn * halfW * azU[2]];
+      const qMiter: [number, number] = [p[0] + d * u[0] - sIn * halfW * azU[0], p[2] + d * u[2] - sIn * halfW * azU[2]];
+      const qOut2: [number, number] = [p[0] + d * v[0] - sIn * halfW * azV[0], p[2] + d * v[2] - sIn * halfW * azV[2]];
+      addQuadPrism(1, qIn, qOut1, qMiter, qOut2, y0, y1);
+    };
     for (let i = 0; i < postsCount; i++) {
       const p = postPoints[i];
+      const prevBay = i > 0 ? bays[i - 1] : isClosedLoop ? bays[bays.length - 1] : null;
+      const nextBay = i < bays.length ? bays[i] : isClosedLoop ? bays[0] : null;
+      let isCorner = false;
+      let tanH = 0;
+      let sIn = 1;
+      if (needsCornerClosure && prevBay && nextBay) {
+        const dot = clamp(prevBay.ax[0] * nextBay.ax[0] + prevBay.ax[2] * nextBay.ax[2], -1, 1);
+        if (dot < 0.999 && dot > -0.999) {
+          isCorner = true;
+          const sinH = Math.sqrt((1 - dot) * 0.5);
+          const cosH = Math.sqrt((1 + dot) * 0.5);
+          tanH = Math.min(4, sinH / Math.max(0.2, cosH));
+          const crossY = prevBay.ax[0] * nextBay.ax[2] - prevBay.ax[2] * nextBay.ax[0];
+          sIn = crossY >= 0 ? 1 : -1;
+          cornerTans[i] = tanH;
+        }
+      }
+      const effTopPad = isCorner && topCap ? -0.001 : postTopPad;
       // For stepped fences, post top covers the taller adjacent bay and base extends to lower adjacent bay + postEmbedDepth
-      let topY = p[1] + height + postTopPad;
+      let topY = p[1] + height + effTopPad;
       let botY = p[1] - postEmbedDepth;
+      if (isClosedLoop && i === 0) {
+        const pEnd = postPoints[postPoints.length - 1];
+        topY = Math.max(topY, pEnd[1] + height + effTopPad);
+        botY = Math.min(botY, pEnd[1] - postEmbedDepth);
+      }
       if (gradeMode === 'stepped') {
-        if (i > 0) {
-          topY = Math.max(topY, Math.max(bays[i - 1].a[1], bays[i - 1].b[1]) + height + postTopPad);
-          botY = Math.min(botY, Math.min(bays[i - 1].a[1], bays[i - 1].b[1]) - postEmbedDepth);
+        if (prevBay) {
+          topY = Math.max(topY, Math.max(prevBay.a[1], prevBay.b[1]) + height + effTopPad);
+          botY = Math.min(botY, Math.min(prevBay.a[1], prevBay.b[1]) - postEmbedDepth);
         }
-        if (i < bays.length) {
-          topY = Math.max(topY, Math.max(bays[i].a[1], bays[i].b[1]) + height + postTopPad);
-          botY = Math.min(botY, Math.min(bays[i].a[1], bays[i].b[1]) - postEmbedDepth);
+        if (nextBay) {
+          topY = Math.max(topY, Math.max(nextBay.a[1], nextBay.b[1]) + height + effTopPad);
+          botY = Math.min(botY, Math.min(nextBay.a[1], nextBay.b[1]) - postEmbedDepth);
         }
       }
-      const bayRef = bays[Math.min(i, bays.length - 1)];
-      let postAz: V3 = bayRef.az;
-      let postDist = postLatOff;
-      if (postSide !== 'center' && i > 0 && i < bays.length) {
-        const avgAz = v3Norm(v3Add(bays[i - 1].az, bays[i].az), bayRef.az);
-        const dotAz = Math.max(0.45, avgAz[0] * bayRef.az[0] + avgAz[2] * bayRef.az[2]);
-        postAz = avgAz;
-        postDist = postLatOff / dotAz;
+      if (isCorner && prevBay && nextBay) {
+        const prevTop = (gradeMode === 'stepped' ? Math.max(prevBay.a[1], prevBay.b[1]) : prevBay.b[1]) + height;
+        const nextTop = (gradeMode === 'stepped' ? Math.max(nextBay.a[1], nextBay.b[1]) : nextBay.a[1]) + height;
+        const capBaseY = Math.max(prevTop, nextTop);
+        cornerCapYs[i] = capBaseY;
+        const postTop = topCap ? Math.max(botY + 0.05, capBaseY - 0.001) : Math.max(botY + 0.05, topY);
+        emitMiterCorner(p, prevBay, nextBay, sIn, tanH, cornerHalf, botY, postTop);
+        if (topCap) {
+          emitMiterCorner(p, prevBay, nextBay, sIn, tanH, capHalfTVal, capBaseY, capBaseY + capH);
+        }
+      } else {
+        const bayRef = bays[Math.min(i, bays.length - 1)];
+        let postAz: V3 = bayRef.az;
+        let postDist = postLatOff;
+        if (postLatOff !== 0 && i > 0 && i < bays.length) {
+          const avgAz = v3Norm(v3Add(bays[i - 1].az, bays[i].az), bayRef.az);
+          const dotAz = Math.max(0.45, avgAz[0] * bayRef.az[0] + avgAz[2] * bayRef.az[2]);
+          postAz = avgAz;
+          postDist = postLatOff / dotAz;
+        }
+        const hPost = Math.max(0.05, topY - botY);
+        b.addOrientedBox(
+          1,
+          [p[0] + postAz[0] * postDist, botY + hPost * 0.5, p[2] + postAz[2] * postDist],
+          bayRef.ax,
+          [0, 1, 0],
+          bayRef.az,
+          halfP,
+          hPost * 0.5,
+          halfP,
+          1,
+        );
       }
-      const hPost = Math.max(0.05, topY - botY);
-      b.addOrientedBox(
-        1,
-        [p[0] + postAz[0] * postDist, botY + hPost * 0.5, p[2] + postAz[2] * postDist],
-        bayRef.ax,
-        [0, 1, 0],
-        bayRef.az,
-        halfP,
-        hPost * 0.5,
-        halfP,
-        1,
-      );
       totalMembers++;
     }
+
+    // Uniform per-bay row cap for horizontal shiplap so long fences never strip trailing bays
+    const horizRowCap = Math.max(
+      1,
+      Math.floor((MAX_BOARDS * 2 - totalMembers) / Math.max(1, bays.length * (doubleSided ? 2 : 1))),
+    );
+    const scaleInsets = (wantA: number, wantB: number, hLen: number, minSpan: number): [number, number] => {
+      const sum = wantA + wantB;
+      const maxSum = Math.max(0, hLen - minSpan);
+      if (sum <= maxSum || sum <= 1e-8) return [wantA, wantB];
+      const sc = maxSum / sum;
+      return [wantA * sc, wantB * sc];
+    };
 
     // 2. Bays (boards/pickets & shiplap backing back/edges in group 0, rails/cap in group 1, skirt in skirtMatIdx, shiplap groove face in backingMatIdx)
     for (let bi = 0; bi < bays.length; bi++) {
       const bay = bays[bi];
       if (postSide === 'center' && bay.horizLen <= postSize + 0.01) continue;
-      const inset = postSide === 'center' ? Math.min(halfP, bay.horizLen * 0.45) : 0;
-      const clearLen = Math.max(0.01, bay.horizLen - 2 * inset);
-      const pA: V3 = [bay.a[0] + bay.ax[0] * inset, bay.a[1], bay.a[2] + bay.ax[2] * inset];
-      const pB: V3 = [bay.b[0] - bay.ax[0] * inset, bay.b[1], bay.b[2] - bay.ax[2] * inset];
+      const baseInset = postSide === 'center' ? Math.min(halfP, bay.horizLen * 0.45) : 0;
+      const cIdxA = bi;
+      const cIdxB = isClosedLoop && bi === bays.length - 1 ? 0 : bi + 1;
+      const cTanA = cIdxA < postsCount ? cornerTans[cIdxA] : 0;
+      const cTanB = cIdxB < postsCount ? cornerTans[cIdxB] : 0;
+      const [insetA, insetB] =
+        cTanA > 0 || cTanB > 0
+          ? scaleInsets(
+              cTanA > 0 ? Math.max(baseInset, cornerHalf * cTanA) : baseInset,
+              cTanB > 0 ? Math.max(baseInset, cornerHalf * cTanB) : baseInset,
+              bay.horizLen,
+              0.05,
+            )
+          : [baseInset, baseInset];
+      const clearLen = Math.max(0.01, bay.horizLen - insetA - insetB);
+      const pA: V3 = [bay.a[0] + bay.ax[0] * insetA, bay.a[1], bay.a[2] + bay.ax[2] * insetA];
+      const pB: V3 = [bay.b[0] - bay.ax[0] * insetB, bay.b[1], bay.b[2] - bay.ax[2] * insetB];
 
       const yLow = Math.min(bay.a[1], bay.b[1]);
       const yHigh = Math.max(bay.a[1], bay.b[1]);
@@ -3476,65 +3612,101 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const aTop = aBase + height;
       const bTop = bBase + height;
       const boardLat = postSide === 'center' ? thickness * 0.25 : 0;
+      const sideSpecs: ReadonlyArray<readonly [number, number]> = doubleSided
+        ? [[1, dblFaceDist], [-1, -dblFaceDist]]
+        : [[cleanFaceSign, boardLat]];
 
       // Stepped grade-closing base wedge (skirtMatIdx): clean closed triangular prism (zero degenerate faces)
       if (gradeMode === 'stepped' && yHigh - yLow > 0.02) {
-        const sHT = hasSkirtSlot ? thickness * 0.54 : thickness * 0.65;
-        const sLat = hasSkirtSlot ? boardLat : 0;
         const aIsLow = bay.a[1] < bay.b[1];
-        const lowP = aIsLow ? pA : pB;
-        const highP = aIsLow ? pB : pA;
-        const fOff = sLat + sHT;
-        const bOff = sLat - sHT;
-        const fL0: V3 = [lowP[0] + bay.az[0] * fOff, yLow, lowP[2] + bay.az[2] * fOff];
-        const fL1: V3 = [lowP[0] + bay.az[0] * fOff, yHigh, lowP[2] + bay.az[2] * fOff];
-        const fH: V3 = [highP[0] + bay.az[0] * fOff, yHigh, highP[2] + bay.az[2] * fOff];
-        const bL0: V3 = [lowP[0] + bay.az[0] * bOff, yLow, lowP[2] + bay.az[2] * bOff];
-        const bL1: V3 = [lowP[0] + bay.az[0] * bOff, yHigh, lowP[2] + bay.az[2] * bOff];
-        const bH: V3 = [highP[0] + bay.az[0] * bOff, yHigh, highP[2] + bay.az[2] * bOff];
-        if (aIsLow) {
-          b.addTri(skirtMatIdx, fL0, fH, fL1);
-          b.addTri(skirtMatIdx, bH, bL0, bL1);
-          b.addQuad(skirtMatIdx, fL1, fH, bH, bL1);
-          b.addQuad(skirtMatIdx, bL0, bH, fH, fL0);
-          b.addQuad(skirtMatIdx, bL0, fL0, fL1, bL1);
+        const emitWedge = (sLat: number, sHT: number, wA: V3 = pA, wB: V3 = pB) => {
+          const lowP = aIsLow ? wA : wB;
+          const highP = aIsLow ? wB : wA;
+          const fOff = sLat + sHT;
+          const bOff = sLat - sHT;
+          const fL0: V3 = [lowP[0] + bay.az[0] * fOff, yLow, lowP[2] + bay.az[2] * fOff];
+          const fL1: V3 = [lowP[0] + bay.az[0] * fOff, yHigh, lowP[2] + bay.az[2] * fOff];
+          const fH: V3 = [highP[0] + bay.az[0] * fOff, yHigh, highP[2] + bay.az[2] * fOff];
+          const bL0: V3 = [lowP[0] + bay.az[0] * bOff, yLow, lowP[2] + bay.az[2] * bOff];
+          const bL1: V3 = [lowP[0] + bay.az[0] * bOff, yHigh, lowP[2] + bay.az[2] * bOff];
+          const bH: V3 = [highP[0] + bay.az[0] * bOff, yHigh, highP[2] + bay.az[2] * bOff];
+          if (aIsLow) {
+            b.addTri(skirtMatIdx, fL0, fH, fL1);
+            b.addTri(skirtMatIdx, bH, bL0, bL1);
+            b.addQuad(skirtMatIdx, fL1, fH, bH, bL1);
+            b.addQuad(skirtMatIdx, bL0, bH, fH, fL0);
+            b.addQuad(skirtMatIdx, bL0, fL0, fL1, bL1);
+          } else {
+            b.addTri(skirtMatIdx, fH, fL0, fL1);
+            b.addTri(skirtMatIdx, bL0, bH, bL1);
+            b.addQuad(skirtMatIdx, fH, fL1, bL1, bH);
+            b.addQuad(skirtMatIdx, bH, bL0, fL0, fH);
+            b.addQuad(skirtMatIdx, fL0, bL0, bL1, fL1);
+          }
+        };
+        if (doubleSided && hasSkirtSlot) {
+          emitWedge(dblFaceDist, thickness * 0.54);
+          emitWedge(-dblFaceDist, thickness * 0.54);
+        } else if (doubleSided) {
+          const wHT = dblOuterFace + Math.min(thickness * 0.15, 0.004);
+          if (cTanA > 0 || cTanB > 0) {
+            const [wInA, wInB] = scaleInsets(
+              cTanA > 0 ? Math.max(insetA, wHT * cTanA) : insetA,
+              cTanB > 0 ? Math.max(insetB, wHT * cTanB) : insetB,
+              bay.horizLen,
+              0.02,
+            );
+            emitWedge(
+              0,
+              wHT,
+              [bay.a[0] + bay.ax[0] * wInA, bay.a[1], bay.a[2] + bay.ax[2] * wInA],
+              [bay.b[0] - bay.ax[0] * wInB, bay.b[1], bay.b[2] - bay.ax[2] * wInB],
+            );
+          } else {
+            emitWedge(0, wHT);
+          }
         } else {
-          b.addTri(skirtMatIdx, fH, fL0, fL1);
-          b.addTri(skirtMatIdx, bL0, bH, bL1);
-          b.addQuad(skirtMatIdx, fH, fL1, bL1, bH);
-          b.addQuad(skirtMatIdx, bH, bL0, fL0, fH);
-          b.addQuad(skirtMatIdx, fL0, bL0, bL1, fL1);
+          emitWedge(hasSkirtSlot ? boardLat : 0, hasSkirtSlot ? thickness * 0.54 : thickness * 0.65);
         }
       }
 
-      // Optional continuous bottom skirt board (group 2 = 'skirt', 2mm proud of boards to clear TL308)
+      // Optional continuous bottom skirt board (group 2 = 'skirt', proud of boards to clear TL308)
       if (hasSkirtSlot) {
-        addSlopedPanel(
-          skirtMatIdx,
-          pA,
-          pB,
-          bay.az,
-          aBase,
-          aBoardBase,
-          bBase,
-          bBoardBase,
-          thickness * 0.56,
-          boardLat,
-        );
+        for (let si = 0; si < sideSpecs.length; si++) {
+          addSlopedPanel(
+            skirtMatIdx,
+            pA,
+            pB,
+            bay.az,
+            aBase,
+            aBoardBase,
+            bBase,
+            bBoardBase,
+            thickness * 0.56,
+            sideSpecs[si][1],
+          );
+        }
       }
 
       // Horizontal framing rails (group 1)
       const railH = 0.065;
-      const railHalfT = Math.min(halfP * 0.65, 0.028);
-      const railLat =
-        postSide === 'center'
+      const railHalfT = doubleSided
+        ? (postSide === 'center' ? centerCoreHalfT : Math.max(0.004, halfP - 0.001))
+        : Math.min(halfP * 0.65, 0.028);
+      const railLat = doubleSided
+        ? 0
+        : postSide === 'center'
           ? -thickness * 0.55
           : postLatSign * (boardMaxHalfT + railHalfT + 0.003);
-      const rInset = postSide === 'center' ? 0 : Math.min(halfP, bay.horizLen * 0.45);
+      const baseRInset = postSide === 'center' ? 0 : Math.min(halfP, bay.horizLen * 0.45);
+      const [rInA, rInB] =
+        cTanA > 0 || cTanB > 0
+          ? scaleInsets(Math.max(baseRInset, insetA), Math.max(baseRInset, insetB), bay.horizLen, 0.01)
+          : [Math.max(baseRInset, insetA), Math.max(baseRInset, insetB)];
       const rA: V3 =
-        rInset > 0 ? [bay.a[0] + bay.ax[0] * rInset, bay.a[1], bay.a[2] + bay.ax[2] * rInset] : pA;
+        rInA > insetA ? [bay.a[0] + bay.ax[0] * rInA, bay.a[1], bay.a[2] + bay.ax[2] * rInA] : pA;
       const rB: V3 =
-        rInset > 0 ? [bay.b[0] - bay.ax[0] * rInset, bay.b[1], bay.b[2] - bay.ax[2] * rInset] : pB;
+        rInB > insetB ? [bay.b[0] - bay.ax[0] * rInB, bay.b[1], bay.b[2] - bay.ax[2] * rInB] : pB;
       if (style === 'picket' || style === 'board' || isVertShiplap) {
         const railFracs = style === 'picket' || isVertShiplap ? [0.24, 0.78] : [0.16, 0.5, 0.84];
         for (let r = 0; r < railFracs.length; r++) {
@@ -3556,19 +3728,32 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
       // Top cap rail (group 1)
       if (topCap) {
-        const capH = 0.04;
-        const capHalfT = postSide === 'center' ? halfP * 1.15 : (thickness + postSize) * 0.5 + 0.008;
-        const capLat = postSide === 'center' ? 0 : postLatSign * (postSize * 0.5);
+        const capLat = doubleSided || postSide === 'center' ? 0 : postLatSign * (postSize * 0.5);
+        let capPA = pA;
+        let capPB = pB;
+        if (cTanA > 0 || cTanB > 0) {
+          const wantCapA =
+            cTanA > 0 && Math.abs(aTop - cornerCapYs[cIdxA]) <= capH + 0.001
+              ? Math.max(insetA, capHalfTVal * cTanA)
+              : insetA;
+          const wantCapB =
+            cTanB > 0 && Math.abs(bTop - cornerCapYs[cIdxB]) <= capH + 0.001
+              ? Math.max(insetB, capHalfTVal * cTanB)
+              : insetB;
+          const [cInA, cInB] = scaleInsets(wantCapA, wantCapB, bay.horizLen, 0.02);
+          capPA = [bay.a[0] + bay.ax[0] * cInA, bay.a[1], bay.a[2] + bay.ax[2] * cInA];
+          capPB = [bay.b[0] - bay.ax[0] * cInB, bay.b[1], bay.b[2] - bay.ax[2] * cInB];
+        }
         addSlopedPanel(
           1,
-          pA,
-          pB,
+          capPA,
+          capPB,
           bay.az,
           aTop,
           aTop + capH,
           bTop,
           bTop + capH,
-          capHalfT,
+          capHalfTVal,
           capLat,
         );
       }
@@ -3576,125 +3761,149 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       // Boards / planks / pickets (group 0)
       if (style === 'shiplap' && !isVertShiplap) {
         // Horizontal shiplap: non-overlapping solid backing — only the board-facing groove face
-        // receives backingMatIdx so the neighbor-facing back side and edges stay in group 0 (boards).
-        const shLat = postSide === 'center' ? thickness * 0.2 : 0;
+        // receives backingMatIdx so the inner/back side and edges stay in group 0 (boards).
         const backHT = thickness * 0.22;
         const plankHT = thickness * 0.27;
-        const backLat = shLat - cleanFaceSign * (thickness * 0.28);
-        const plankLat = shLat + cleanFaceSign * (thickness * 0.23);
-        addSlopedPanel(
-          0,
-          pA,
-          pB,
-          bay.az,
-          aBoardBase,
-          aTop,
-          bBoardBase,
-          bTop,
-          backHT,
-          backLat,
-          cleanFaceSign > 0 ? backingMatIdx : 0,
-          cleanFaceSign < 0 ? backingMatIdx : 0,
-        );
-        const pitch = boardWidth + boardGap;
-        const rows = simplifyBoards
-          ? Math.max(2, Math.min(4, Math.floor(boardSpanH / pitch)))
-          : Math.max(1, Math.floor((boardSpanH + boardGap) / pitch));
-        const rowH = (boardSpanH - (rows - 1) * boardGap) / rows;
-        for (let r = 0; r < rows && totalMembers < MAX_BOARDS * 2; r++) {
-          const yOff = r * (rowH + boardGap);
+        const hSides: ReadonlyArray<readonly [number, number]> = doubleSided
+          ? sideSpecs
+          : [[cleanFaceSign, postSide === 'center' ? thickness * 0.2 : 0]];
+        for (let si = 0; si < hSides.length; si++) {
+          const [fSign, shLat] = hSides[si];
           addSlopedPanel(
             0,
             pA,
             pB,
             bay.az,
-            aBoardBase + yOff,
-            aBoardBase + yOff + rowH,
-            bBoardBase + yOff,
-            bBoardBase + yOff + rowH,
-            plankHT,
-            plankLat,
+            aBoardBase,
+            aTop,
+            bBoardBase,
+            bTop,
+            backHT,
+            shLat - fSign * (thickness * 0.28),
+            fSign > 0 ? backingMatIdx : 0,
+            fSign < 0 ? backingMatIdx : 0,
           );
-          totalMembers++;
+        }
+        const pitch = boardWidth + boardGap;
+        const minSimpRows = boardSpanH > boardGap + 0.02 ? 2 : 1;
+        const rawRows = simplifyBoards
+          ? Math.max(minSimpRows, Math.min(4, Math.floor(boardSpanH / pitch)))
+          : Math.max(1, Math.floor((boardSpanH + boardGap) / pitch));
+        const rows = doubleSided || simplifyBoards ? Math.max(1, Math.min(rawRows, horizRowCap)) : rawRows;
+        const rowH = (boardSpanH - (rows - 1) * boardGap) / rows;
+        for (let r = 0; r < rows; r++) {
+          if (r > 0 && totalMembers + hSides.length > MAX_BOARDS * 2) break;
+          const yOff = r * (rowH + boardGap);
+          for (let si = 0; si < hSides.length; si++) {
+            const [fSign, shLat] = hSides[si];
+            addSlopedPanel(
+              0,
+              pA,
+              pB,
+              bay.az,
+              aBoardBase + yOff,
+              aBoardBase + yOff + rowH,
+              bBoardBase + yOff,
+              bBoardBase + yOff + rowH,
+              plankHT,
+              shLat + fSign * (thickness * 0.23),
+            );
+            totalMembers++;
+          }
         }
       } else if (isVertShiplap) {
         // Vertical opaque shiplap: non-overlapping continuous solid backing behind proud vertical boards (group 0).
-        // Only the board-facing groove face uses backingMatIdx so the neighbor-facing back side and edges match group 0.
+        // Only the board-facing groove face uses backingMatIdx so the inner/back side and edges match group 0.
         // Zero overlap along az eliminates TL308 coplanar z-fighting while keeping the fence 100% opaque.
         const backHT = thickness * 0.22;
         const boardHT = thickness * 0.27;
-        const backLat = boardLat - cleanFaceSign * (thickness * 0.28);
-        const faceLat = boardLat + cleanFaceSign * (thickness * 0.23);
-        addSlopedPanel(
-          0,
-          pA,
-          pB,
-          bay.az,
-          aBoardBase,
-          aTop,
-          bBoardBase,
-          bTop,
-          backHT,
-          backLat,
-          cleanFaceSign > 0 ? backingMatIdx : 0,
-          cleanFaceSign < 0 ? backingMatIdx : 0,
-        );
-        if (simplifyBoards) {
-          addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, faceLat);
+        for (let si = 0; si < sideSpecs.length; si++) {
+          const [fSign, sLat] = sideSpecs[si];
+          addSlopedPanel(
+            0,
+            pA,
+            pB,
+            bay.az,
+            aBoardBase,
+            aTop,
+            bBoardBase,
+            bTop,
+            backHT,
+            sLat - fSign * (thickness * 0.28),
+            fSign > 0 ? backingMatIdx : 0,
+            fSign < 0 ? backingMatIdx : 0,
+          );
+        }
+        const grooveGap = Math.max(boardGap, 0.004);
+        const pitch = boardWidth + grooveGap;
+        const count = Math.max(1, Math.floor((clearLen + grooveGap) / pitch));
+        if (simplifyBoards || totalMembers + count * sideSpecs.length > MAX_BOARDS * 2) {
+          for (let si = 0; si < sideSpecs.length; si++) {
+            const [fSign, sLat] = sideSpecs[si];
+            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, sLat + fSign * (thickness * 0.23));
+            if (!simplifyBoards) totalMembers++;
+          }
         } else {
-          const grooveGap = Math.max(boardGap, 0.004);
-          const pitch = boardWidth + grooveGap;
-          const count = Math.max(1, Math.floor((clearLen + grooveGap) / pitch));
           const actualW = (clearLen - (count - 1) * grooveGap) / count;
-          for (let k = 0; k < count && totalMembers < MAX_BOARDS * 2; k++) {
+          for (let k = 0; k < count; k++) {
             const frac0 = (k * (actualW + grooveGap)) / clearLen;
             const frac1 = (k * (actualW + grooveGap) + actualW) / clearLen;
             const midFrac = (frac0 + frac1) * 0.5;
             const y0 = lerp(aBoardBase, bBoardBase, midFrac);
             const y1 = lerp(aTop, bTop, midFrac);
-            const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * faceLat;
-            const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * faceLat;
-            b.addOrientedBox(
-              0,
-              [cx, (y0 + y1) * 0.5, cz],
-              bay.ax,
-              [0, 1, 0],
-              bay.az,
-              actualW * 0.5,
-              (y1 - y0) * 0.5,
-              boardHT,
-              1,
-            );
-            totalMembers++;
+            const bx = lerp(pA[0], pB[0], midFrac);
+            const bz = lerp(pA[2], pB[2], midFrac);
+            for (let si = 0; si < sideSpecs.length; si++) {
+              const [fSign, sLat] = sideSpecs[si];
+              const faceLat = sLat + fSign * (thickness * 0.23);
+              b.addOrientedBox(
+                0,
+                [bx + bay.az[0] * faceLat, (y0 + y1) * 0.5, bz + bay.az[2] * faceLat],
+                bay.ax,
+                [0, 1, 0],
+                bay.az,
+                actualW * 0.5,
+                (y1 - y0) * 0.5,
+                boardHT,
+                1,
+              );
+              totalMembers++;
+            }
           }
         }
       } else if (style === 'board') {
-        if (simplifyBoards) {
-          addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, thickness * 0.5, boardLat);
+        const pitch = boardWidth + boardGap;
+        const count = Math.max(1, Math.floor((clearLen + boardGap) / pitch));
+        if (simplifyBoards || totalMembers + count * sideSpecs.length > MAX_BOARDS * 2) {
+          for (let si = 0; si < sideSpecs.length; si++) {
+            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, thickness * 0.5, sideSpecs[si][1]);
+            if (!simplifyBoards) totalMembers++;
+          }
         } else {
-          const pitch = boardWidth + boardGap;
-          const count = Math.max(1, Math.floor((clearLen + boardGap) / pitch));
           const actualW = (clearLen - (count - 1) * boardGap) / count;
-          for (let k = 0; k < count && totalMembers < MAX_BOARDS * 2; k++) {
+          for (let k = 0; k < count; k++) {
             const frac0 = (k * (actualW + boardGap)) / clearLen;
             const frac1 = (k * (actualW + boardGap) + actualW) / clearLen;
             const midFrac = (frac0 + frac1) * 0.5;
             const y0 = lerp(aBoardBase, bBoardBase, midFrac);
             const y1 = lerp(aTop, bTop, midFrac);
-            const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * boardLat;
-            const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * boardLat;
-            b.addOrientedBox(
-              0,
-              [cx, (y0 + y1) * 0.5, cz],
-              bay.ax,
-              [0, 1, 0],
-              bay.az,
-              actualW * 0.5,
-              (y1 - y0) * 0.5,
-              thickness * 0.5,
-              1,
-            );
-            totalMembers++;
+            const bx = lerp(pA[0], pB[0], midFrac);
+            const bz = lerp(pA[2], pB[2], midFrac);
+            for (let si = 0; si < sideSpecs.length; si++) {
+              const sLat = sideSpecs[si][1];
+              b.addOrientedBox(
+                0,
+                [bx + bay.az[0] * sLat, (y0 + y1) * 0.5, bz + bay.az[2] * sLat],
+                bay.ax,
+                [0, 1, 0],
+                bay.az,
+                actualW * 0.5,
+                (y1 - y0) * 0.5,
+                thickness * 0.5,
+                1,
+              );
+              totalMembers++;
+            }
           }
         }
       } else {
@@ -3755,6 +3964,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         top: {position: [pts[midIdx][0], pts[midIdx][1] + height, pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
       },
     };
+    if (wantDoubleSided && !doubleSided) {
+      kd(
+        this,
+        'THREE.Landscape.FenceGeometry',
+        `doubleSided is only supported for 'shiplap' and 'board' styles (ignored for '${style}').`,
+      );
+    }
     if (clampedByBudget) {
       kd(this, 'THREE.Landscape.FenceGeometry', 'Fence board detail was simplified to satisfy maxTriangles budget.');
     }

@@ -3964,15 +3964,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/kit_landscape_test.ts"
+          "test": "three-live/tests/kit_landscape_test.ts",
+          "notes": "Includes FenceGeometry doubleSided good-neighbor mode for shiplap (horizontal/vertical) and board fences (shared centered posts/rails/widened cap, symmetric boards, outward backing groove faces, skirt/stepped wedges on both sides; TL211 warning on picket)."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/LandscapeKitTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/LandscapeKitTests.swift",
+          "notes": "Includes FenceGeometry doubleSided good-neighbor mode compiled via Boa to GLB and USDZ."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/LandscapeKitTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/LandscapeKitTest.kt",
+          "notes": "Includes FenceGeometry doubleSided good-neighbor mode compiled via Boa to GLB."
         }
       }
     },

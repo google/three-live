@@ -100,7 +100,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 | Operable / specialty windows | `THREE.Architecture.createWindowGroup` / `WindowGeometry` | `casement`, `single-hung`, `double-hung`, `slider`, `awning`, `hopper`, `round`, `corner-90`, `wallDepth`, `{ extFrame, intFrame }` |
 | Ceiling coves & linear lighting | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | Cove `profile: 'slot' \| 'shelf' \| 'recessed-led'`; both emit `userData.cutout` for `SlabGeometry` |
 | Kitchen/bath millwork & closets | `THREE.Interior.CabinetRunGeometry` / `ClosetSystemGeometry` / `ShowerEnclosureGeometry` / `FinishZoneGeometry` | Handleless `doorStyle: 'gola'` reveal slot, multi-module runs, frameless glass enclosures, room finish overlays |
-| Trees & opaque fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, neutral `COLOR_0` AO, `detail` + `crown.density`, shiplap `backing` groove slot (horizontal & vertical) |
+| Trees & opaque fences | `THREE.Landscape.createTree` / `FenceGeometry` | `barkUvScale`, neutral `COLOR_0` AO, `detail` + `crown.density`, shiplap `backing` groove slot (horizontal & vertical), `doubleSided: true` good-neighbor `'shiplap'`/`'board'` fences |
 | Furniture & dining sets | `THREE.Furniture` (`createDiningSet`, `SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, etc.) | Rigs + full under-table `tuck` |
 | Decking / pavers / outdoor ground / bark | `THREE.ProceduralTexture` (24 presets) | `shiplap({ buttJoints: 0 })` for continuous decking (`boardAspect` when `buttJoints > 0`); `brick`/`stackedTile`/`subwayTile`/`herringbone`/`hexTile`/`terrazzo` for tile & pavers; `asphalt`/`soil`/`turf`/`bark` for outdoor surfaces; 17 relief & outdoor presets pack cavity AO into `orm.R` → `aoMap` (optional `aoStrength`); default `size: 256` keeps `--procedural-textures=defer` client hydration fast (omits preset PNGs, emits `material.extras.xr.material` with `deferred: true` + average linear PBR fallbacks; USDZ always embeds) |
 | Contact AO / soft bounce | `THREE.AOBaker` / vertex irradiance | Bakes contact AO & 1-bounce irradiance into `COLOR_0` (Web via `three-live/lighting` and native CLI) |
@@ -452,7 +452,11 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
 - **`RetainingWallGeometry`**, **`PathGeometry`** (walkable, optional `crown` &
   `curb`), and **`FenceGeometry`** (`style: 'board' | 'shiplap' | 'picket'`,
   `orientation: 'horizontal' | 'vertical'` on `'shiplap'`, `gradeMode: 'stepped' |
-  'raked'`, `postSide: 'center' | 'back' | 'front'`, `postEmbedDepth`,
+  'raked'`, `postSide: 'center' | 'back' | 'front'`, `doubleSided: true`
+  good-neighbor mode on `'shiplap'`/`'board'` sharing one centered post/rail/cap
+  frame with finished boards, outward `backing` grooves, and skirt/wedges on
+  both sides (`'board'` aligns boards across both faces; use `'shiplap'` for
+  100% opaque privacy), `postEmbedDepth`,
   `skirtHeight`), plus named-slot **`THREE.Landscape.materials(geo, spec)`**.
 
 ```js

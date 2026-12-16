@@ -16,6 +16,7 @@
 
 package com.google.threelive
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -192,5 +193,76 @@ class LandscapeKitTest {
       sessionSlots.texture(TextureSlot.METALLIC_ROUGHNESS)?.source,
       sessionSlots.texture(TextureSlot.OCCLUSION)?.source,
     )
+  }
+
+  @Test
+  fun compiledDoubleSidedFenceFixturePreservesFrameAndDoublesFaces() {
+    val stream =
+      requireNotNull(javaClass.classLoader?.getResourceAsStream("fence_double_sided_parity.gltf.json")) {
+        "Missing fence_double_sided_parity.gltf.json test resource"
+      }
+    val gltfJson = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+
+    for (name in listOf("SingleShiplapFence", "DoubleShiplapFence", "SingleBoardFence", "DoubleBoardFence")) {
+      assertTrue("Missing compiled fence node $name", session.nodeIndexOf(name) >= 0)
+    }
+
+    val gltf = parse(gltfJson)
+    val nodes = (MiniJson.asList(gltf["nodes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val meshes = (MiniJson.asList(gltf["meshes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val accessors = (MiniJson.asList(gltf["accessors"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+
+    fun primsOf(name: String): List<Map<String, Any?>> {
+      val node = requireNotNull(nodes.firstOrNull { it["name"] == name }) { "Missing node $name" }
+      val meshIdx = (node["mesh"] as? Number)?.toInt() ?: -1
+      assertTrue("$name should reference a valid mesh", meshIdx in meshes.indices)
+      return (MiniJson.asList(meshes[meshIdx]["primitives"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    }
+
+    fun indexCount(prim: Map<String, Any?>): Int {
+      val accIdx = (prim["indices"] as? Number)?.toInt() ?: -1
+      assertTrue("Valid indices accessor", accIdx in accessors.indices)
+      return (accessors[accIdx]["count"] as Number).toInt()
+    }
+
+    fun meshZBounds(prim: Map<String, Any?>): Pair<Double, Double> {
+      val attrs = requireNotNull(MiniJson.asMap(prim["attributes"]))
+      val posIdx = (attrs["POSITION"] as? Number)?.toInt() ?: -1
+      assertTrue("Valid POSITION accessor", posIdx in accessors.indices)
+      val mins = requireNotNull(MiniJson.asList(accessors[posIdx]["min"]))
+      val maxs = requireNotNull(MiniJson.asList(accessors[posIdx]["max"]))
+      assertEquals(3, mins.size)
+      assertEquals(3, maxs.size)
+      val minZ = (mins[2] as Number).toDouble()
+      val maxZ = (maxs[2] as Number).toDouble()
+      assertTrue("Fence Z bounds must be finite", minZ.isFinite() && maxZ.isFinite())
+      return minZ to maxZ
+    }
+
+    // Vertical shiplap with skirt: [0=boards, 1=posts/rails/cap, 2=skirt, 3=backing]
+    val sPrims = primsOf("SingleShiplapFence")
+    val dPrims = primsOf("DoubleShiplapFence")
+    assertEquals(4, sPrims.size)
+    assertEquals(4, dPrims.size)
+    assertEquals("Double-sided boards must double", indexCount(sPrims[0]) * 2, indexCount(dPrims[0]))
+    assertEquals("Double-sided posts/rails/cap must not duplicate", indexCount(sPrims[1]), indexCount(dPrims[1]))
+    assertEquals("Double-sided skirt must double", indexCount(sPrims[2]) * 2, indexCount(dPrims[2]))
+    assertEquals("Double-sided backing emits 8 tris (24 indices) for 2 bays", 24, indexCount(dPrims[3]))
+    val (sMinZ, sMaxZ) = meshZBounds(sPrims[0])
+    val (dMinZ, dMaxZ) = meshZBounds(dPrims[0])
+    assertTrue("Double-sided shiplap Z bounds must be symmetric", abs(dMinZ + dMaxZ) < 1e-4)
+    assertTrue("Double-sided shiplap depth must widen vs single-sided", (dMaxZ - dMinZ) > (sMaxZ - sMinZ))
+
+    // Board fence with centered posts & topCap: [0=boards, 1=posts/rails/cap]
+    val bsPrims = primsOf("SingleBoardFence")
+    val bdPrims = primsOf("DoubleBoardFence")
+    assertEquals(2, bsPrims.size)
+    assertEquals(2, bdPrims.size)
+    assertEquals("Double-sided board fence boards must double", indexCount(bsPrims[0]) * 2, indexCount(bdPrims[0]))
+    assertEquals("Double-sided board fence posts/rails/cap must not duplicate", indexCount(bsPrims[1]), indexCount(bdPrims[1]))
+    val (bdMinZ, bdMaxZ) = meshZBounds(bdPrims[0])
+    assertTrue("Double-sided board fence Z bounds must be symmetric", abs(bdMinZ + bdMaxZ) < 1e-4)
   }
 }
