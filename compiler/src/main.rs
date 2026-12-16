@@ -1219,10 +1219,18 @@ fn run(command: Commands) {
                         !no_bake_animations,
                     ) {
                         Ok(bytes) => {
-                            let resolved = maybe_resolve_glb(bytes);
+                            let pre_pooled = if glb_compression
+                                == three_live_compiler::GlbCompression::None
+                            {
+                                three_live_compiler::pool_glb_buffer_views(&bytes).unwrap_or(bytes)
+                            } else {
+                                bytes
+                            };
+                            let resolved = maybe_resolve_glb(pre_pooled);
                             let packed =
                                 if glb_compression == three_live_compiler::GlbCompression::None {
-                                    three_live_compiler::pool_glb_buffer_views(&resolved)
+                                    Ok(three_live_compiler::pool_glb_buffer_views(&resolved)
+                                        .unwrap_or(resolved))
                                 } else {
                                     three_live_compiler::compress_glb(&resolved, glb_compression)
                                 };

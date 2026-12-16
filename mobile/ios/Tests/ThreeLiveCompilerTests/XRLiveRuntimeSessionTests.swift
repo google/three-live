@@ -2216,7 +2216,7 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(pooledTriDec.count, 570)
     func u16Slice(_ d: Data, byteOffset: Int, count: Int) -> [UInt16] {
       (0..<count).map { i in
-        let o = byteOffset + i * 2
+        let o = d.startIndex + byteOffset + i * 2
         return UInt16(d[o]) | (UInt16(d[o + 1]) << 8)
       }
     }

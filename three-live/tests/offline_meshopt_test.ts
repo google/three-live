@@ -220,10 +220,20 @@ async function run(): Promise<void> {
       assert(
         bvs.length === 4 &&
           accs.length === 24 &&
-          bvs.every((bv: any) => Boolean(bv.extensions?.EXT_meshopt_compression)) &&
+          bvs.every((bv: any) => {
+            const ext = bv.extensions?.EXT_meshopt_compression;
+            if (!ext || bv.byteLength !== ext.count * ext.byteStride) return false;
+            return bv.target === 34963
+              ? bv.byteStride === undefined
+              : bv.byteStride === ext.byteStride && bv.byteStride >= 4 && bv.byteStride <= 252 && bv.byteStride % 4 === 0;
+          }) &&
           bvs.some((bv: any) => bv.extensions.EXT_meshopt_compression.filter === 'OCTAHEDRAL') &&
           accs.filter((a: any) => (a.byteOffset || 0) > 0).length === 20 &&
-          accs.every((a: any) => (a.byteOffset || 0) % 4 === 0),
+          accs.every((a: any) => {
+            const off = a.byteOffset || 0;
+            const stride = bvs[a.bufferView]?.byteStride;
+            return off % 4 === 0 && (stride === undefined || off % stride === 0);
+          }),
         `P5a pooled fixture has 24 accessors packed into 4 aligned meshopt BVs (bvs=${bvs.length}, accs=${accs.length})`,
       );
       const extracted = extractMeshesFromGLB(parsed);
@@ -235,11 +245,19 @@ async function run(): Promise<void> {
         CylA: [34, 96],
         CylB: [34, 96],
       };
+      const seenNames = new Set<string>();
       let allMatch = extracted.length === 6;
       let badNormal = false;
       for (const m of extracted) {
+        seenNames.add(m.name);
         const exp = expectedVerts[m.name];
-        if (!exp || m.positions.length !== exp[0] * 3 || m.indices.length !== exp[1]) {
+        if (
+          !exp ||
+          m.positions.length !== exp[0] * 3 ||
+          m.normals.length !== exp[0] * 3 ||
+          m.uvs.length !== exp[0] * 2 ||
+          m.indices.length !== exp[1]
+        ) {
           allMatch = false;
         }
         for (let i = 0; i < m.normals.length; i += 3) {
@@ -250,7 +268,15 @@ async function run(): Promise<void> {
           if (m.indices[i]! >= (exp?.[0] ?? 0)) allMatch = false;
         }
       }
-      assert(allMatch && !badNormal, 'extractMeshesFromGLB slices all 6 pooled meshopt meshes with valid indices & unit OCTAHEDRAL normals');
+      const oddConeB = extracted.find((m) => m.name === 'OddConeB');
+      assert(
+        allMatch &&
+          seenNames.size === 6 &&
+          !badNormal &&
+          oddConeB !== undefined &&
+          Array.from(oddConeB.indices).join(',') === '4,5,1,5,6,2,6,7,3',
+        'extractMeshesFromGLB slices all 6 unique pooled meshopt meshes with exact OddConeB post-pad indices & unit OCTAHEDRAL normals',
+      );
       const view = new ThreeJsView(makeLockedHost(), makeMockCanvas(), {autoStart: false} as any);
       await view.loadGLB(pooledBytes);
       const b = view.bounds;

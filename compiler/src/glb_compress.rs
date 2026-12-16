@@ -157,7 +157,9 @@ fn read_accessor_f32(
     let count = usize::try_from(acc.get("count")?.as_u64()?).ok()?;
     let bv_idx = usize::try_from(acc.get("bufferView")?.as_u64()?).ok()?;
     let bv = bvs.get(bv_idx)?;
-    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0 {
+    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0
+        || bv.get("extensions").and_then(Value::as_object).is_some_and(|m| !m.is_empty())
+    {
         return None;
     }
     let bv_off = usize::try_from(bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)).ok()?;
@@ -233,7 +235,7 @@ fn read_accessor_f32(
 }
 
 fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>> {
-    if acc.get("sparse").is_some() {
+    if acc.get("sparse").is_some() || acc.get("type").and_then(Value::as_str) != Some("SCALAR") {
         return None;
     }
     let comp_type = acc.get("componentType")?.as_u64()?;
@@ -246,7 +248,9 @@ fn read_accessor_u32(acc: &Value, bvs: &[Value], bin: &[u8]) -> Option<Vec<u32>>
     let count = usize::try_from(acc.get("count")?.as_u64()?).ok()?;
     let bv_idx = usize::try_from(acc.get("bufferView")?.as_u64()?).ok()?;
     let bv = bvs.get(bv_idx)?;
-    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0 {
+    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0
+        || bv.get("extensions").and_then(Value::as_object).is_some_and(|m| !m.is_empty())
+    {
         return None;
     }
     let bv_off = usize::try_from(bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)).ok()?;
@@ -726,15 +730,57 @@ fn remap_extra_buffer_views(val: &mut Value, remap: &HashMap<usize, usize>) {
     }
 }
 
+/// Recursively collects `"accessor": <u64>` and `"accessors": [<u64>, ...]` referenced inside
+/// any `"extensions"` object so custom extensions' accessors are never mutated or re-strided.
+fn collect_extension_accessors(val: &Value, in_ext: bool, out: &mut HashSet<usize>) {
+    match val {
+        Value::Array(arr) => {
+            for v in arr {
+                collect_extension_accessors(v, in_ext, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if in_ext && k == "accessor" {
+                    if let Some(idx) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                        out.insert(idx);
+                    }
+                } else if in_ext && k == "accessors" {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(idx) = item.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                                out.insert(idx);
+                            }
+                        }
+                    }
+                } else {
+                    collect_extension_accessors(v, in_ext || k == "extensions", out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Default decoded byte cap per pooled `bufferView` (keeps mobile scratch buffers bounded).
 const DEFAULT_MAX_POOLED_BV_BYTES: usize = 2 * 1024 * 1024;
 /// Minimum element count for a pooled stream to emit an `EXT_meshopt_compression` block.
 const TINY_MESHOPT_MIN_COUNT: usize = 16;
 /// Approximate JSON overhead (bytes) of one `EXT_meshopt_compression` bufferView entry.
 const MESHOPT_EXT_JSON_OVERHEAD: usize = 180;
+/// glTF 2.0 `bufferView.byteStride` maximum (must be a multiple of 4 in `4..=252`).
+const MAX_GLTF_BYTE_STRIDE: usize = 252;
+
+/// Computes a collision-free format tag for raw pooled vertex attributes (`bit 5` separates
+/// generic tags `0x20..=0x3f` / `0xa0..=0xbf` from canonical tags `0..=6`).
+fn raw_attr_format_tag(comp_type: u64, comps: usize, normalized: bool) -> u8 {
+    let ct_code = (comp_type.saturating_sub(5120) & 0x07) as u8;
+    let norm_bit = if normalized { 0x80 } else { 0 };
+    norm_bit | 0x20 | (ct_code << 2) | ((comps as u8 - 1) & 3)
+}
 
 /// Copies a non-sparse scalar/vector vertex attribute accessor into a tightly 4-byte-padded
-/// byte buffer (`stride` in `4..=256`, multiple of 4 and component byte size) for pooling.
+/// byte buffer (`stride` in `4..=252`, multiple of 4 and component byte size) for pooling.
 fn read_accessor_raw_padded(
     acc: &Value,
     bvs: &[Value],
@@ -759,7 +805,9 @@ fn read_accessor_raw_padded(
     }
     let bv_idx = usize::try_from(acc.get("bufferView")?.as_u64()?).ok()?;
     let bv = bvs.get(bv_idx)?;
-    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0 {
+    if bv.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0
+        || bv.get("extensions").and_then(Value::as_object).is_some_and(|m| !m.is_empty())
+    {
         return None;
     }
     let bv_off = usize::try_from(bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)).ok()?;
@@ -780,7 +828,7 @@ fn read_accessor_raw_padded(
         return None;
     }
     let dst_stride = (elem_bytes + 3) & !3;
-    if dst_stride == 0 || dst_stride > 256 || !dst_stride.is_multiple_of(csize) {
+    if dst_stride == 0 || dst_stride > MAX_GLTF_BYTE_STRIDE || !dst_stride.is_multiple_of(csize) {
         return None;
     }
     let start = bv_off.checked_add(acc_off)?;
@@ -794,11 +842,8 @@ fn read_accessor_raw_padded(
         let doff = i * dst_stride;
         raw[doff..doff + elem_bytes].copy_from_slice(&bin[so..so + elem_bytes]);
     }
-    let ct_code = (comp_type.saturating_sub(5120) & 0x07) as u8;
-    let norm_bit =
-        if acc.get("normalized").and_then(Value::as_bool) == Some(true) { 0x80 } else { 0 };
-    let tag = norm_bit | 0x10 | (ct_code << 2) | ((comps as u8 - 1) & 3);
-    Some((raw, dst_stride, tag))
+    let normalized = acc.get("normalized").and_then(Value::as_bool) == Some(true);
+    Some((raw, dst_stride, raw_attr_format_tag(comp_type, comps, normalized)))
 }
 
 struct PendingBv {
@@ -842,17 +887,27 @@ fn compress_glb_with_pool_limit(
     let do_quantize = mode != GlbCompression::None;
     let do_meshopt = mode == GlbCompression::Meshopt;
 
-    // If the input already has meshopt bufferViews, decode first so compression is idempotent.
-    let base_owned;
-    let src_glb =
-        if parse_glb_chunks(glb).map(|(g, _)| has_meshopt_buffer_views(&g)).unwrap_or(false) {
-            base_owned = decompress_meshopt_glb(glb)?;
-            &base_owned[..]
+    // Parse once. In pure uncompressed pooling mode (`!do_quantize`), leave GLBs containing
+    // existing meshopt streams, multiple buffers, or external buffer URIs untouched so we never
+    // silently decompress pre-compressed assets (e.g. from `--asset-dir`) or drop extra buffers.
+    let (mut gltf, bin) = {
+        let (g, b) = parse_glb_chunks(glb)?;
+        let has_mopt = has_meshopt_buffer_views(&g);
+        let multi_or_ext_buf = g.get("buffers").and_then(Value::as_array).is_some_and(|bufs| {
+            bufs.len() > 1 || bufs.first().is_some_and(|buf| buf.get("uri").is_some())
+        });
+        if !do_quantize {
+            if has_mopt || multi_or_ext_buf {
+                return Ok(glb.to_vec());
+            }
+            (g, b)
+        } else if has_mopt {
+            let decoded = decompress_meshopt_glb(glb)?;
+            parse_glb_chunks(&decoded)?
         } else {
-            glb
-        };
-
-    let (mut gltf, bin) = parse_glb_chunks(src_glb)?;
+            (g, b)
+        }
+    };
     let old_bvs = gltf.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
     let old_accs = gltf.get("accessors").and_then(Value::as_array).cloned().unwrap_or_default();
     fn png_data_uri_b64(uri: &str) -> Option<&str> {
@@ -870,7 +925,7 @@ fn compress_glb_with_pool_limit(
         })
     });
     if (old_accs.is_empty() || old_bvs.is_empty()) && (!do_quantize || !has_png_images) {
-        return Ok(src_glb.to_vec());
+        return Ok(glb.to_vec());
     }
 
     // 1. Optimize PNG data URIs in `images[*].uri` at level 9 (RGB8/Gray8 + adaptive filter).
@@ -989,8 +1044,26 @@ fn compress_glb_with_pool_limit(
             let is_tris = prim_mode == 4;
             let has_targets =
                 prim.get("targets").and_then(Value::as_array).is_some_and(|t| !t.is_empty());
-            if has_targets || !is_tris {
+            let has_draco =
+                prim.get("extensions").and_then(|e| e.get("KHR_draco_mesh_compression")).is_some();
+            if has_targets || !is_tris || has_draco {
                 unsafe_meshes.insert(mi);
+            }
+            if has_draco {
+                if let Some(attrs) = prim.get("attributes").and_then(Value::as_object) {
+                    for v in attrs.values() {
+                        if let Some(ai) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                            non_mesh_accessors.insert(ai);
+                        }
+                    }
+                }
+                if let Some(ii) = prim
+                    .get("indices")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                {
+                    non_mesh_accessors.insert(ii);
+                }
             }
             if let Some(targets) = prim.get("targets").and_then(Value::as_array) {
                 for tgt in targets {
@@ -1072,6 +1145,9 @@ fn compress_glb_with_pool_limit(
             }
         }
     }
+
+    // Protect any accessor referenced inside custom `"extensions"` blocks.
+    collect_extension_accessors(&gltf, false, &mut non_mesh_accessors);
 
     // If a POSITION accessor is shared by >1 mesh or also non-mesh, skip POSITION quantization
     // for all meshes referencing it.
@@ -1340,6 +1416,7 @@ fn compress_glb_with_pool_limit(
                 {
                     used_quantization = true;
                     let fmt = if comp_type == Some(5122)
+                        && acc.get("type").and_then(Value::as_str) == Some("VEC3")
                         && acc.get("normalized").and_then(Value::as_bool) == Some(true)
                         && dst_stride == 8
                     {
@@ -1511,7 +1588,36 @@ fn compress_glb_with_pool_limit(
 
         // Pool any remaining single-use mesh vertex attribute (e.g. already-quantized NORMAL/UV/
         // COLOR, TANGENT, JOINTS_0, WEIGHTS_0, TEXCOORD_2+) without altering its encoding.
+        // Note: pre-quantized SNORM8 NORMALs intentionally omit OCTAHEDRAL re-filtering so
+        // repeated compression passes remain bit-exact without double-quantization loss.
         if let Some((raw, dst_stride, tag)) = read_accessor_raw_padded(acc, &old_bvs, &bin) {
+            let ct = acc.get("componentType").and_then(Value::as_u64);
+            let ty = acc.get("type").and_then(Value::as_str);
+            let norm = acc.get("normalized").and_then(Value::as_bool) == Some(true);
+            let fmt = if sem.starts_with("TEXCOORD_")
+                && ty == Some("VEC2")
+                && ct == Some(5123)
+                && norm
+                && dst_stride == 4
+            {
+                4
+            } else if sem.starts_with("TEXCOORD_")
+                && ty == Some("VEC2")
+                && ct == Some(5126)
+                && !norm
+                && dst_stride == 8
+            {
+                5
+            } else if sem == "COLOR_0"
+                && matches!(ty, Some("VEC3") | Some("VEC4"))
+                && ct == Some(5121)
+                && norm
+                && dst_stride == 4
+            {
+                6
+            } else {
+                tag
+            };
             replaced_accessors.insert(
                 ai,
                 PendingBv {
@@ -1523,10 +1629,14 @@ fn compress_glb_with_pool_limit(
                     meshopt_mode: do_meshopt.then_some("ATTRIBUTES"),
                     meshopt_filter: None,
                     meshopt_stride: dst_stride,
-                    format_tag: tag,
+                    format_tag: fmt,
                 },
             );
         }
+    }
+
+    if !do_quantize && replaced_accessors.is_empty() {
+        return Ok(glb.to_vec());
     }
 
     // 5. Apply node dequantization transforms for every mesh whose POSITION was quantized.
@@ -1595,7 +1705,13 @@ fn compress_glb_with_pool_limit(
                 kept_old_bvs.insert(bvi as usize);
             }
         }
+        if let Some(ext) = acc.get("extensions") {
+            collect_extra_buffer_views(ext, &mut kept_old_bvs);
+        }
         if let Some(sp) = acc.get("sparse") {
+            if let Some(ext) = sp.get("extensions") {
+                collect_extra_buffer_views(ext, &mut kept_old_bvs);
+            }
             if let Some(bvi) =
                 sp.get("indices").and_then(|x| x.get("bufferView")).and_then(Value::as_u64)
             {
@@ -1606,6 +1722,19 @@ fn compress_glb_with_pool_limit(
             {
                 kept_old_bvs.insert(bvi as usize);
             }
+        }
+    }
+    // Transitively keep any bufferViews referenced inside kept bufferView.extensions.
+    loop {
+        let before = kept_old_bvs.len();
+        let snap: Vec<usize> = kept_old_bvs.iter().copied().collect();
+        for bvi in snap {
+            if let Some(ext) = old_bvs.get(bvi).and_then(|b| b.get("extensions")) {
+                collect_extra_buffer_views(ext, &mut kept_old_bvs);
+            }
+        }
+        if kept_old_bvs.len() == before {
+            break;
         }
     }
     // Collect all non-PNG bufferViews (accessors, sparse, extensions, non-PNG images) first
@@ -1661,8 +1790,10 @@ fn compress_glb_with_pool_limit(
                 buf_idx, old_bvi
             ));
         }
-        let off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let len = bv.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let off = usize::try_from(bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0))
+            .map_err(|_| format!("bufferView[{}] byteOffset overflow", old_bvi))?;
+        let len = usize::try_from(bv.get("byteLength").and_then(Value::as_u64).unwrap_or(0))
+            .map_err(|_| format!("bufferView[{}] byteLength overflow", old_bvi))?;
         if off.checked_add(len).is_none_or(|e| e > bin.len()) {
             return Err(format!("bufferView[{}] out of bounds", old_bvi));
         }
@@ -1695,7 +1826,13 @@ fn compress_glb_with_pool_limit(
                 }
             }
         }
+        if let Some(ext) = acc.get_mut("extensions") {
+            remap_extra_buffer_views(ext, &old_to_new_bv);
+        }
         if let Some(sp) = acc.get_mut("sparse").and_then(Value::as_object_mut) {
+            if let Some(ext) = sp.get_mut("extensions") {
+                remap_extra_buffer_views(ext, &old_to_new_bv);
+            }
             if let Some(old_bvi) =
                 sp.get("indices").and_then(|x| x.get("bufferView")).and_then(Value::as_u64)
             {
@@ -1712,6 +1849,11 @@ fn compress_glb_with_pool_limit(
             }
         }
     }
+    for nbv in new_bvs.iter_mut() {
+        if let Some(ext) = nbv.get_mut("extensions") {
+            remap_extra_buffer_views(ext, &old_to_new_bv);
+        }
+    }
     if let Some(root_map) = gltf.as_object_mut() {
         for (k, v) in root_map.iter_mut() {
             if k != "accessors" && k != "bufferViews" {
@@ -1722,7 +1864,7 @@ fn compress_glb_with_pool_limit(
 
     // 7. Pool compatible replaced accessors into shared bufferViews (with optional
     //    EXT_meshopt_compression per pooled stream, preserving OCTAHEDRAL normal filtering).
-    let mut fallback_offset = 0usize;
+    let mut fallback_offset = 0u64;
     let mut used_meshopt = false;
 
     let set_acc_slice = |acc: &mut Value, bv_idx: usize, byte_offset: usize| {
@@ -1774,15 +1916,17 @@ fn compress_glb_with_pool_limit(
         let mut chunk_raw: Vec<u8> = Vec::new();
         let mut chunk_pre: Vec<u8> = Vec::new();
         let mut chunk_count: usize = 0;
+        let mut chunk_uncomp_bytes: usize = 0;
 
         let flush_meshopt = |items: &mut Vec<(usize, usize)>,
                              raw: &mut Vec<u8>,
                              pre: &mut Vec<u8>,
                              count: &mut usize,
+                             uncomp_bytes: &mut usize,
                              new_bin: &mut Vec<u8>,
                              new_bvs: &mut Vec<Value>,
                              new_accs: &mut [Value],
-                             fallback_offset: &mut usize,
+                             fallback_offset: &mut u64,
                              used_meshopt: &mut bool,
                              uncomp_groups: &mut BTreeMap<
             (Option<u64>, Option<usize>),
@@ -1795,6 +1939,7 @@ fn compress_glb_with_pool_limit(
                 && raw.len() <= meshopt::MAX_MESHOPT_BUFFER_BYTES
                 && *count <= meshopt::MAX_MESHOPT_COUNT
                 && raw.len() == (*count).saturating_mul(m_stride)
+                && (m_filter.is_none() || pre.len() == raw.len())
             {
                 match m_mode {
                     "ATTRIBUTES" => {
@@ -1807,14 +1952,17 @@ fn compress_glb_with_pool_limit(
             } else {
                 None
             };
-            if let Some(enc) = encoded.filter(|e| e.len() + MESHOPT_EXT_JSON_OVERHEAD < raw.len()) {
+            let next_fb = (*fallback_offset)
+                .checked_add((4 - (*fallback_offset % 4)) % 4)
+                .and_then(|fb| fb.checked_add(raw.len() as u64).map(|end| (fb, end)));
+            if let (Some(enc), Some((fb_off, fb_end))) = (
+                encoded
+                    .filter(|e| e.len().saturating_add(MESHOPT_EXT_JSON_OVERHEAD) < *uncomp_bytes),
+                next_fb,
+            ) {
                 *used_meshopt = true;
                 let bin_off = push_aligned(new_bin, &enc);
-                while !(*fallback_offset).is_multiple_of(4) {
-                    *fallback_offset += 1;
-                }
-                let fb_off = *fallback_offset;
-                *fallback_offset += raw.len();
+                *fallback_offset = fb_end;
 
                 let mut ext_obj = Map::new();
                 ext_obj.insert("buffer".to_string(), json!(0));
@@ -1857,6 +2005,7 @@ fn compress_glb_with_pool_limit(
             raw.clear();
             pre.clear();
             *count = 0;
+            *uncomp_bytes = 0;
         };
 
         for ai in acc_list {
@@ -1877,6 +2026,7 @@ fn compress_glb_with_pool_limit(
                     &mut chunk_raw,
                     &mut chunk_pre,
                     &mut chunk_count,
+                    &mut chunk_uncomp_bytes,
                     &mut new_bin,
                     &mut new_bvs,
                     &mut new_accs,
@@ -1889,6 +2039,14 @@ fn compress_glb_with_pool_limit(
                 chunk_raw.extend_from_slice(&[0u8; 6]);
                 chunk_count += 3;
             }
+            if !chunk_items.is_empty() {
+                let u_align = byte_stride.unwrap_or(4).max(4);
+                let rem = chunk_uncomp_bytes % u_align;
+                if rem != 0 {
+                    chunk_uncomp_bytes = chunk_uncomp_bytes.saturating_add(u_align - rem);
+                }
+            }
+            chunk_uncomp_bytes = chunk_uncomp_bytes.saturating_add(pending.raw.len());
             let off = chunk_raw.len();
             chunk_raw.extend_from_slice(&pending.raw);
             if m_filter.is_some() {
@@ -1903,6 +2061,7 @@ fn compress_glb_with_pool_limit(
             &mut chunk_raw,
             &mut chunk_pre,
             &mut chunk_count,
+            &mut chunk_uncomp_bytes,
             &mut new_bin,
             &mut new_bvs,
             &mut new_accs,
@@ -2281,13 +2440,13 @@ mod tests {
             } else if target == Some(34962) {
                 let stride = bv.get("byteStride").and_then(Value::as_u64).unwrap_or(0) as usize;
                 assert!(
-                    (4..=256).contains(&stride) && stride.is_multiple_of(4),
+                    (4..=MAX_GLTF_BYTE_STRIDE).contains(&stride) && stride.is_multiple_of(4),
                     "ARRAY_BUFFER bv[{bvi}] invalid byteStride={stride}"
                 );
                 assert_eq!(acc_off % 4, 0, "vertex acc[{ai}] byteOffset not 4-byte aligned");
                 assert_eq!(acc_off % stride, 0, "vertex acc[{ai}] byteOffset not stride-aligned");
                 assert!(
-                    acc_off + (count - 1) * stride + elem_bytes <= bv_len,
+                    count == 0 || acc_off + (count - 1) * stride + elem_bytes <= bv_len,
                     "vertex acc[{ai}] out of bv[{bvi}] bounds"
                 );
             }
@@ -2591,5 +2750,113 @@ mod tests {
         let tiny_sg = crate::glb::read_glb(&tiny_out).unwrap();
         let tn0 = &tiny_sg.meshes[0].normals;
         assert!((tn0[0][2] - 1.0).abs() < 0.02, "fallback SNORM8 normal must be +Z, got {tn0:?}");
+
+        // 6. P5a audit regressions:
+        // (a) pool_glb_buffer_views preserves pre-existing meshopt & multi-buffer/URI GLBs verbatim.
+        assert_eq!(
+            pool_glb_buffer_views(&meshopt).unwrap(),
+            meshopt,
+            "pool_glb_buffer_views must never silently decompress meshopt assets"
+        );
+        let multi_buf = assemble_glb(
+            &json!({
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 12}, {"byteLength": 12, "uri": "ext.bin"}],
+                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 12}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}]
+            }),
+            &[0u8; 12],
+        )
+        .unwrap();
+        assert_eq!(pool_glb_buffer_views(&multi_buf).unwrap(), multi_buf);
+
+        // (b) format_tag uniqueness across all glTF component types x comps x normalized and
+        //     disjoint from canonical tags 0..=6.
+        let mut seen_tags: HashSet<u8> = (0u8..=6).collect();
+        for ct in [5120u64, 5121, 5122, 5123, 5125, 5126] {
+            for comps in 1usize..=4 {
+                for norm in [false, true] {
+                    let t = raw_attr_format_tag(ct, comps, norm);
+                    assert!(
+                        seen_tags.insert(t),
+                        "format_tag collision 0x{t:02x} for ct={ct} comps={comps} norm={norm}"
+                    );
+                }
+            }
+        }
+
+        // (c) Custom extension accessor refs, bufferView.extensions, and dual-mode Draco are protected.
+        let ext_gltf = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": tbin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": tp, "byteLength": tiny_pos.len(), "target": 34962, "extensions": {"EXT_custom_bv": {"flag": 1}}},
+                {"buffer": 0, "byteOffset": tn, "byteLength": tiny_nrm.len(), "target": 34962},
+                {"buffer": 0, "byteOffset": ti, "byteLength": tiny_idx.len(), "target": 34963}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0]},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}
+            ],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "extensions": {"KHR_draco_mesh_compression": {"bufferView": 2, "attributes": {"POSITION": 0}}}}]}],
+            "nodes": [{"mesh": 0}],
+            "extensions": {"EXT_custom_acc": {"accessor": 1}}
+        });
+        let ext_glb = assemble_glb(&ext_gltf, &tbin).unwrap();
+        let ext_out = compress_glb(&ext_glb, GlbCompression::Meshopt).unwrap();
+        let (ej, _) = parse_glb_chunks(&ext_out).unwrap();
+        assert_eq!(ej["accessors"][0]["componentType"], 5126, "Draco POSITION kept float32");
+        assert_eq!(ej["accessors"][1]["componentType"], 5126, "extension-ref NORMAL kept float32");
+        assert!(ej["nodes"][0].get("scale").is_none(), "Draco node TRS untouched");
+        assert!(ej["bufferViews"][0]["extensions"]["EXT_custom_bv"].is_object());
+
+        // (d) Solo accessor larger than max_pool_bytes still packs cleanly without truncation.
+        let tiny_cap = compress_glb_with_pool_limit(&raw, GlbCompression::Meshopt, 16).unwrap();
+        let _ = assert_valid_pooled_layout(&tiny_cap);
+        assert_eq!(crate::glb::read_glb(&tiny_cap).unwrap().meshes.len(), 50);
+
+        // (e) u8 and u32 index accessors preserve exact componentType and bytes in pool_glb_buffer_views.
+        let u8_idx = [0u8, 1, 2];
+        let u32_idx: Vec<u8> = [0u32, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut ibin = Vec::new();
+        let ip = push_aligned(&mut ibin, &tiny_pos);
+        let i8o = push_aligned(&mut ibin, &u8_idx);
+        let i32o = push_aligned(&mut ibin, &u32_idx);
+        let idx_glb = assemble_glb(
+            &json!({
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": ibin.len()}],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": ip, "byteLength": tiny_pos.len(), "target": 34962},
+                    {"buffer": 0, "byteOffset": i8o, "byteLength": u8_idx.len(), "target": 34963},
+                    {"buffer": 0, "byteOffset": i32o, "byteLength": u32_idx.len(), "target": 34963}
+                ],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                    {"bufferView": 1, "componentType": 5121, "count": 3, "type": "SCALAR"},
+                    {"bufferView": 2, "componentType": 5125, "count": 3, "type": "SCALAR"}
+                ],
+                "meshes": [
+                    {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]},
+                    {"primitives": [{"attributes": {"POSITION": 0}, "indices": 2}]}
+                ]
+            }),
+            &ibin,
+        )
+        .unwrap();
+        let idx_pooled = pool_glb_buffer_views(&idx_glb).unwrap();
+        let (ij, ijbin, _) = assert_valid_pooled_layout(&idx_pooled);
+        assert_eq!(ij["bufferViews"].as_array().unwrap().len(), 2);
+        assert_eq!(ij["accessors"][1]["componentType"], 5121);
+        assert_eq!(ij["accessors"][2]["componentType"], 5125);
+        assert_eq!(
+            read_accessor_u32(&ij["accessors"][1], ij["bufferViews"].as_array().unwrap(), &ijbin),
+            Some(vec![0, 1, 2])
+        );
+        assert_eq!(
+            read_accessor_u32(&ij["accessors"][2], ij["bufferViews"].as_array().unwrap(), &ijbin),
+            Some(vec![0, 1, 2])
+        );
     }
 }

@@ -973,7 +973,7 @@ pub fn encode_index_buffer(
 
         // At pooled primitive boundaries that restart at (0, 1, 2), emit the standard
         // `0xfe 0x00` reset (`next = 0`) so sequential vertex prediction stays hot.
-        if next >= 3
+        if next > 0
             && ((a == 0 && b == 1 && c == 2)
                 || (b == 0 && c == 1 && a == 2)
                 || (c == 0 && a == 1 && b == 2))
@@ -1441,6 +1441,29 @@ mod tests {
         assert_eq!(&dec_u16[12..15], &[0, 1, 2]);
         assert_eq!((18 * 2) % 4, 0);
         assert_eq!(&dec_u16[18..21], &[0, 1, 2]);
+
+        // Verify paired aux byte == 0x00, u32 stride (4 B), and `last` preservation across reset.
+        let idx_u32: Vec<u32> = vec![
+            0, 1, 2, 100, 101, 102, // advances next & sets last = 102
+            0, 1, 2, 3, 4, 5, // triggers 0xfe 0x00 reset (next -> 0 -> 3 -> 6)
+            103, 104, 105, // delta from preserved last = 102
+        ];
+        let raw32: Vec<u8> = idx_u32.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let enc32 = encode_index_buffer(&raw32, idx_u32.len(), 4).unwrap();
+        assert_eq!(enc32[1 + 2], 0xfe, "tri 2 must emit 0xfe reset opcode");
+        // Check aux byte immediately following tri 1's 4-byte delta payload is 0x00, and round-trip.
+        assert!(enc32[1 + 5..enc32.len() - 16].contains(&0x00), "expected 0x00 reset aux byte");
+        let dec32 = decode_buffer(&enc32, idx_u32.len(), 4, "TRIANGLES", "NONE").unwrap();
+        let got32: Vec<u32> =
+            dec32.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        for t in 0..(idx_u32.len() / 3) {
+            let a = (idx_u32[t * 3], idx_u32[t * 3 + 1], idx_u32[t * 3 + 2]);
+            let b = (got32[t * 3], got32[t * 3 + 1], got32[t * 3 + 2]);
+            assert!(
+                b == a || b == (a.1, a.2, a.0) || b == (a.2, a.0, a.1),
+                "u32 tri {t}: {a:?} vs {b:?}"
+            );
+        }
     }
 
     #[test]
