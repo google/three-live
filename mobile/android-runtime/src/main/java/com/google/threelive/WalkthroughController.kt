@@ -221,6 +221,8 @@ constructor(
   var autoCrouch: Boolean = true,
   var arrowKeys: WalkthroughArrowKeysMode = WalkthroughArrowKeysMode.TURN,
   var turnSpeedDegPerSec: Double = 85.0,
+  /** Optional explicit per-mesh triangle cap (`null` = 10,000 untagged / 250,000 `Batch_*`; `<= 0` = unlimited). */
+  var collisionMaxMeshTris: Int? = null,
 )
 
 private val CAMERA_START_UNIT_REGEX =
@@ -663,6 +665,19 @@ constructor(
       config.collisionMode =
         if (raw == "none") WalkthroughCollisionMode.NONE else WalkthroughCollisionMode.AUTO
     }
+    if (normalized.containsKey("collision-max-mesh-tris")) {
+      val s = normalized["collision-max-mesh-tris"]?.trim() ?: ""
+      if (s.isEmpty()) {
+        config.collisionMaxMeshTris = null
+      } else {
+        val n = s.toDoubleOrNull()
+        if (n != null && n.isFinite()) {
+          config.collisionMaxMeshTris =
+            if (n <= 0.0) 0 else if (n >= Int.MAX_VALUE.toDouble()) Int.MAX_VALUE else n.toInt()
+        }
+      }
+      if (mode != WalkthroughNavigationMode.ORBIT) needsSettleStep = true
+    }
     if (normalized.containsKey("camera-start")) {
       val rawStart = normalized["camera-start"]
       if (rawStart != null) applyCameraStart(rawStart)
@@ -902,6 +917,14 @@ constructor(
     meshColliders.add(collider)
   }
 
+  /** Number of registered box colliders. */
+  val boxColliderCount: Int
+    get() = colliders.size
+
+  /** Number of registered SAH BVH triangle-mesh colliders. */
+  val meshColliderCount: Int
+    get() = meshColliders.size
+
   fun clearColliders() {
     colliders.clear()
     meshColliders.clear()
@@ -951,12 +974,13 @@ constructor(
     val wInvZ = MirrorOccMath.safeInv(dz)
     var bestT = maxDistance
     var best: WalkthroughRayHit? = null
-    val explicitCap = collisionMaxMeshTris != null
+    val effectiveCapParam = collisionMaxMeshTris ?: config.collisionMaxMeshTris
+    val explicitCap = effectiveCapParam != null
     val baseCap =
       when {
-        collisionMaxMeshTris == null -> DEFAULT_COLLISION_MAX_MESH_TRIS
-        collisionMaxMeshTris <= 0 -> Int.MAX_VALUE
-        else -> collisionMaxMeshTris
+        effectiveCapParam == null -> DEFAULT_COLLISION_MAX_MESH_TRIS
+        effectiveCapParam <= 0 -> Int.MAX_VALUE
+        else -> effectiveCapParam
       }
 
     fun classifyWalkable(ny: Double, nav: Boolean?): Boolean =
@@ -976,13 +1000,20 @@ constructor(
       val candIdx = IntArray(meshColliders.size)
       val candT = DoubleArray(meshColliders.size)
       val candMode = arrayOfNulls<String>(meshColliders.size)
+      val candWm = arrayOfNulls<DoubleArray>(meshColliders.size)
       var nCands = 0
       for (i in meshColliders.indices) {
         val mc = meshColliders[i]
         if (mc.name.startsWith("__")) continue
         val mode = mc.colliderMode?.trim()?.lowercase(Locale.ROOT)
         val isOnly = mode == "only" || mode == "proxy" || mode == "invisible"
-        if (!mc.visible && !isOnly) continue
+        val isVisible =
+          if (mc.nodeIndex >= 0 && session != null && mc.nodeIndex < session.nodeCount) {
+            session.isEffectivelyVisible(mc.nodeIndex)
+          } else {
+            mc.visible
+          }
+        if (!isVisible && !isOnly) continue
         if (filter != WalkthroughRayFilter.ALL && (mode == "false" || mode == "none" || mode == "off")) continue
         if (filter == WalkthroughRayFilter.WALKABLE && mc.navigable == false) continue
         if (mc.isDoor && mc.nodeIndex >= 0) {
@@ -990,7 +1021,7 @@ constructor(
           if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
         }
         val lb = mc.bvh.localBounds ?: continue
-        val wm = mc.worldMatrix
+        val wm = liveWorldMatrix(mc)
         if (wm.size < 16) continue
         val wb = MirrorOccMath.transformAabb(lb, wm) ?: continue
         val tEntry =
@@ -1002,23 +1033,25 @@ constructor(
           candIdx[nCands] = i
           candT[nCands] = tEntry
           candMode[nCands] = mode
+          candWm[nCands] = wm
           nCands++
         }
       }
       // Insertion sort near-to-far (typically small candidate count).
       for (i in 1 until nCands) {
-        val ki = candIdx[i]; val kt = candT[i]; val km = candMode[i]
+        val ki = candIdx[i]; val kt = candT[i]; val km = candMode[i]; val kw = candWm[i]
         var j = i - 1
         while (j >= 0 && candT[j] > kt) {
-          candIdx[j + 1] = candIdx[j]; candT[j + 1] = candT[j]; candMode[j + 1] = candMode[j]; j--
+          candIdx[j + 1] = candIdx[j]; candT[j + 1] = candT[j]; candMode[j + 1] = candMode[j]; candWm[j + 1] = candWm[j]; j--
         }
-        candIdx[j + 1] = ki; candT[j + 1] = kt; candMode[j + 1] = km
+        candIdx[j + 1] = ki; candT[j + 1] = kt; candMode[j + 1] = km; candWm[j + 1] = kw
       }
       val wn = DoubleArray(3)
       for (ci in 0 until nCands) {
         if (candT[ci] > bestT) break
         val mc = meshColliders[candIdx[ci]]
-        val invM = MirrorOccMath.invertAffineMat4(mc.worldMatrix) ?: continue
+        val wm = candWm[ci] ?: continue
+        val invM = MirrorOccMath.invertAffineMat4(wm) ?: continue
         val lox = invM[0] * ox + invM[1] * oy + invM[2] * oz + invM[3]
         val loy = invM[4] * ox + invM[5] * oy + invM[6] * oz + invM[7]
         val loz = invM[8] * ox + invM[9] * oy + invM[10] * oz + invM[11]
@@ -1148,10 +1181,11 @@ constructor(
   }
 
   /**
-   * Populates world-scaled box colliders from every visible (or `collider: "only"`) mesh node in
-   * [index], using de-normalized glTF `POSITION` accessor bounds (`KHR_mesh_quantization` safe)
-   * transformed by each node's full ancestor matrix chain (hierarchy, rotation, scale, and
-   * dequantization center/scale). Nodes with `xr.collider == false` are skipped.
+   * Populates SAH BVH triangle-mesh colliders (falling back to world-scaled box colliders for
+   * explicit `collider: "box"`/`"obb"` overrides or JSON-only [GltfSceneIndex] instances without
+   * binary mesh buffers) from every visible (or `collider: "only"`) mesh node in [index],
+   * respecting de-normalized glTF `POSITION` accessors (`KHR_mesh_quantization` safe) and full
+   * ancestor transforms. Nodes with `xr.collider == false` are skipped.
    */
   @JvmOverloads
   fun addCollidersFromSceneIndex(
@@ -1164,6 +1198,32 @@ constructor(
       if (name.startsWith("__")) continue
       if (!index.isNodeColliderEnabled(i)) continue
       val colliderOnly = index.isNodeColliderOnly(i)
+      val colliderMode = index.colliderModeOfNode(i)?.trim()?.lowercase(Locale.ROOT)
+
+      if (colliderMode != "box" && colliderMode != "obb") {
+        val bvh = index.collisionBvhForNode(i)
+        val rawWm = if (bvh != null) index.computeNodeWorldMatrix(i, includeHidden = colliderOnly) else null
+        val worldMat = if (rawWm != null) sanitizeAffineMat4(rawWm) else null
+        if (bvh != null && worldMat != null) {
+          addMeshCollider(
+            WalkthroughMeshCollider(
+              name = name,
+              nodeIndex = if (bindToSession) i else -1,
+              bvh = bvh,
+              worldMatrix = worldMat,
+              navigable = index.navigableHintOfNode(i),
+              colliderMode = colliderMode,
+              isBatched = name.startsWith("Batch_"),
+              isDoor = index.isNodeDoor(i),
+              interactive = index.isNodeInteractive(i),
+              visible = index.isNodeEffectivelyVisible(i),
+            )
+          )
+          added++
+          continue
+        }
+      }
+
       val wb = index.computeNodeWorldBounds(i, includeHidden = colliderOnly) ?: continue
       if (wb.any { !it.isFinite() }) continue
       val tr0 = if (bindToSession) nodeWorldTranslation(i) else null
@@ -1319,6 +1379,23 @@ constructor(
       if (t != null && t >= 0.0 && t <= bestDist) {
         bestDist = t
         bestNode = c.nodeIndex
+      }
+    }
+    for (mc in meshColliders) {
+      if (!mc.interactive || mc.nodeIndex < 0) continue
+      val isVisible =
+        if (session != null && mc.nodeIndex < session.nodeCount) {
+          session.isEffectivelyVisible(mc.nodeIndex)
+        } else {
+          mc.visible
+        }
+      if (!isVisible) continue
+      val lb = mc.bvh.localBounds ?: continue
+      val wb = MirrorOccMath.transformAabb(lb, liveWorldMatrix(mc)) ?: continue
+      val t = rayAABB(origin, dir, wb)
+      if (t != null && t >= 0.0 && t <= bestDist) {
+        bestDist = t
+        bestNode = mc.nodeIndex
       }
     }
     if (bestNode != null) {
@@ -1553,6 +1630,34 @@ constructor(
     checkAutoOpenDoors()
   }
 
+  private fun sanitizeAffineMat4(m: DoubleArray): DoubleArray? {
+    if (m.size < 16) return null
+    for (i in 0 until 16) {
+      if (!m[i].isFinite()) return null
+    }
+    if (abs(m[3]) > 1e-5 || abs(m[7]) > 1e-5 || abs(m[11]) > 1e-5 || abs(m[15] - 1.0) > 1e-5) {
+      return null
+    }
+    val copy = m.copyOf(16)
+    copy[3] = 0.0
+    copy[7] = 0.0
+    copy[11] = 0.0
+    copy[15] = 1.0
+    return copy
+  }
+
+  private fun liveWorldMatrix(mc: WalkthroughMeshCollider): DoubleArray {
+    val s = session
+    if (mc.nodeIndex >= 0 && s != null && mc.nodeIndex < s.nodeCount) {
+      val live = DoubleArray(16)
+      if (s.nodeWorldMatrix(mc.nodeIndex, live)) {
+        val clean = sanitizeAffineMat4(live)
+        if (clean != null) return clean
+      }
+    }
+    return mc.worldMatrix
+  }
+
   private fun nodeWorldTranslation(nodeIndex: Int): DoubleArray? {
     val s = session ?: return null
     if (nodeIndex < 0) return null
@@ -1599,9 +1704,13 @@ constructor(
     if (meshColliders.isNotEmpty() && effHeadY > footClear) {
       val y0 = min(effHeadY - 0.02, footClear + 0.05)
       val y1 = max(y0, effHeadY - 0.1)
-      val countY = if (y1 > y0 + 0.05) 2 else 1
-      for (hi in 0 until countY) {
-        val py = if (hi == 0) y0 else y1
+      val heights =
+        when {
+          y1 > y0 + 0.35 -> doubleArrayOf(y0, 0.5 * (y0 + y1), y1)
+          y1 > y0 + 0.05 -> doubleArrayOf(y0, y1)
+          else -> doubleArrayOf(y0)
+        }
+      for (py in heights) {
         var di = 0
         while (di < HORIZ_PROBE_DIRS.size) {
           if (raycastInternal(
@@ -1750,6 +1859,19 @@ constructor(
       if (dx * dx + dz * dz <= r2) {
         openedDoors.add(c.nodeIndex)
         s.dispatchSelect(c.nodeIndex)
+      }
+    }
+    for (mc in meshColliders) {
+      if (!mc.isDoor || mc.nodeIndex < 0 || openedDoors.contains(mc.nodeIndex)) continue
+      val lb = mc.bvh.localBounds ?: continue
+      val wb = MirrorOccMath.transformAabb(lb, liveWorldMatrix(mc)) ?: continue
+      val cx = (wb[0] + wb[3]) * 0.5
+      val cz = (wb[2] + wb[5]) * 0.5
+      val dx = pose.x - cx
+      val dz = pose.z - cz
+      if (dx * dx + dz * dz <= r2) {
+        openedDoors.add(mc.nodeIndex)
+        s.dispatchSelect(mc.nodeIndex)
       }
     }
   }

@@ -37,6 +37,7 @@ import {
   DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS,
   DEFAULT_COLLISION_MAX_MESH_TRIS,
   raycastWalkthroughScene,
+  WalkthroughController,
 } from '../src/plugins/walkthrough';
 
 let passed = 0;
@@ -454,6 +455,180 @@ function bruteForceRay(
   const ivHit = raycastWalkthroughScene([infVertMesh], [0, 0, 0], [0, 0, -1], 20, 'all');
   check(ivHit !== null && approx(ivHit.distance, 1, 1e-3), '±Infinity vertex does not poison localBox or hide valid triangles');
   boxG.dispose();
+}
+
+// 5. collision-max-mesh-tris attribute override + 4-bowl 11,200-tri Batch_Furnishings_mat50_0 walkthrough.
+{
+  // Build 4 small 0.25 m ceramic bowls (2,800 tris each -> 11,200 tris total) scattered across
+  // rooms at (0, 1, 0), (4, 1, 0), (8, 1, 0), (12, 1, 2) in one merged Batch_Furnishings_mat50_0.
+  const bowlGeom = new THREE.SphereGeometry(0.125, 35, 41); // 35 * (41 - 1) * 2 = 2,800 tris!
+  const bPos = bowlGeom.getAttribute('position').array as Float32Array;
+  const bIdx = bowlGeom.getIndex()!.array as Uint16Array | Uint32Array;
+  const bTriCount = (bIdx.length / 3) | 0;
+  check(bTriCount === 2800, `each ceramic bowl has 2,800 tris (got ${bTriCount})`);
+
+  const centers: Array<[number, number, number]> = [
+    [0, 1, 0],
+    [4, 1, 0],
+    [8, 1, 0],
+    [12, 1, 2],
+  ];
+  const vertsPerBowl = (bPos.length / 3) | 0;
+  const mergedPos = new Float32Array(centers.length * bPos.length);
+  const mergedIdx = new Uint32Array(centers.length * bIdx.length);
+  for (let c = 0; c < centers.length; c++) {
+    const [cx, cy, cz] = centers[c]!;
+    const vOff = c * vertsPerBowl;
+    for (let v = 0; v < vertsPerBowl; v++) {
+      mergedPos[(vOff + v) * 3] = bPos[v * 3]! + cx;
+      mergedPos[(vOff + v) * 3 + 1] = bPos[v * 3 + 1]! + cy;
+      mergedPos[(vOff + v) * 3 + 2] = bPos[v * 3 + 2]! + cz;
+    }
+    const iOff = c * bIdx.length;
+    for (let k = 0; k < bIdx.length; k++) {
+      mergedIdx[iOff + k] = vOff + bIdx[k]!;
+    }
+  }
+  bowlGeom.dispose();
+
+  const bowlsBatch = {
+    name: 'Batch_Furnishings_mat50_0',
+    visible: true,
+    transform: IDENTITY,
+    extras: {xr: {layer: 'Furnishings'}},
+    primitives: [{positions: mergedPos, indices: mergedIdx}],
+  };
+  const floorPos = new Float32Array([
+    -5, 0, 8, 18, 0, 8, 18, 0, -8,
+    -5, 0, 8, 18, 0, -8, -5, 0, -8,
+  ]);
+  const floorMesh = {
+    name: 'Floor',
+    visible: true,
+    transform: IDENTITY,
+    extras: {xr: {navigable: 'walkable'}},
+    primitives: [{positions: floorPos}],
+  };
+
+  // Mock host with live getAttribute('collision-max-mesh-tris') + WalkthroughController.
+  const attrs = new Map<string, string>([
+    ['navigation', 'walkthrough'],
+    ['collision', 'auto'],
+    ['auto-crouch', 'true'],
+  ]);
+  const mockHost: any = {
+    getAttribute: (k: string) => attrs.get(k) ?? null,
+    hasAttribute: (k: string) => attrs.has(k),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const mockViewer: any = {
+    container: mockHost,
+    meshes: [floorMesh, bowlsBatch],
+    gltf: {nodes: []},
+    render: () => {},
+    setCameraPose: () => {},
+  };
+  mockHost.viewer = mockViewer;
+
+  const ctrl = new WalkthroughController(mockHost);
+  ctrl.setNavigationMode('walkthrough');
+
+  // Walk cleanly down empty hallway at x = 2 (between bowls at x = 0 and x = 4) and x = 6 (between x = 4 and x = 8):
+  // must NOT be blocked or auto-crouched by a giant 12 m union OBB!
+  for (const laneX of [2, 6]) {
+    ctrl.teleportTo(laneX, 0, 2.0, 0, 0);
+    check(
+      ctrl.measureHeadroom(mockViewer, laneX, 0, 0) === Infinity,
+      `4-bowl 11,200-tri Batch_Furnishings_mat50_0 keeps infinite headroom at x=${laneX}`,
+    );
+    for (let s = 0; s < 30; s++) ctrl.moveBy(mockViewer, 0, 0, -0.12, 1 / 60);
+    const pose = ctrl.getPose();
+    check(
+      pose.position[2] < -1.0 && !pose.crouching,
+      `walker passes cleanly between bowls at x=${laneX} (z=${pose.position[2].toFixed(2)}, crouch=${pose.crouching})`,
+    );
+  }
+
+  // Exact ray hits actual bowl at (4, 1, 0) from (4, 1, 3) at dist = 2.875 m!
+  const bowlHit = raycastWalkthroughScene([bowlsBatch], [4, 1, 3], [0, 0, -1], 10, 'wall', mockViewer);
+  check(
+    bowlHit !== null && approx(bowlHit.distance, 2.875, 2e-2),
+    `exact BVH hits actual ceramic bowl at (4,1,0) (got ${bowlHit?.distance}, want ~2.875)`,
+  );
+
+  // Empty gap at x = 2 misses completely under default Batch_* cap (250k).
+  const gapMiss = raycastWalkthroughScene([bowlsBatch], [2, 1, 3], [0, 0, -1], 10, 'wall', mockViewer);
+  check(gapMiss === null, 'default Batch_* cap lets ray pass cleanly between bowls at x=2');
+
+  // HTML attribute `collision-max-mesh-tris="1000"` overrides Batch_* cap -> falls back to giant OBB (hits z=2.125 -> dist=0.875)!
+  attrs.set('collision-max-mesh-tris', '1000');
+  const attrObbHit = raycastWalkthroughScene([bowlsBatch], [2, 1, 3], [0, 0, -1], 10, 'wall', mockViewer);
+  check(
+    attrObbHit !== null && approx(attrObbHit.distance, 0.875, 2e-2),
+    `collision-max-mesh-tris="1000" attribute forces OBB fallback on 11,200-tri Batch_* (got ${attrObbHit?.distance}, want ~0.875)`,
+  );
+
+  // HTML attribute `collision-max-mesh-tris="0"` forces unlimited exact BVH even on untagged >10k-tri prop!
+  const untaggedBowls = {...bowlsBatch, name: 'UntaggedBowls'};
+  attrs.delete('collision-max-mesh-tris');
+  const untaggedObb = raycastWalkthroughScene([untaggedBowls], [2, 1, 3], [0, 0, -1], 10, 'wall', mockViewer);
+  check(
+    untaggedObb !== null && approx(untaggedObb.distance, 0.875, 2e-2),
+    `untagged >10k-tri prop uses OBB by default (got ${untaggedObb?.distance})`,
+  );
+  attrs.set('collision-max-mesh-tris', '0');
+  const untaggedExact = raycastWalkthroughScene([untaggedBowls], [2, 1, 3], [0, 0, -1], 10, 'wall', mockViewer);
+  check(untaggedExact === null, 'collision-max-mesh-tris="0" enables exact BVH even on untagged >10k-tri mesh');
+
+  // Verify MutationObserver registers 'collision-max-mesh-tris' in its observed attributeFilter.
+  const prevNode = (globalThis as any).Node;
+  const prevMO = (globalThis as any).MutationObserver;
+  class FakeNode {}
+  let observedFilter: string[] | undefined;
+  let observedCb: ((records: Array<{attributeName?: string}>) => void) | undefined;
+  class FakeMO {
+    constructor(cb: (records: Array<{attributeName?: string}>) => void) {
+      observedCb = cb;
+    }
+    observe(_target: unknown, opts?: {attributeFilter?: string[]}) {
+      observedFilter = opts?.attributeFilter;
+    }
+    disconnect() {}
+  }
+  (globalThis as any).Node = FakeNode;
+  (globalThis as any).MutationObserver = FakeMO;
+  let wakeCount = 0;
+  try {
+    const obsHost: any = Object.assign(new FakeNode(), {
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      hasAttribute: (k: string) => attrs.has(k),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      viewer: {
+        ...mockViewer,
+        requestRender: () => { wakeCount++; },
+      },
+    });
+    const obsCtrl = new WalkthroughController(obsHost);
+    obsCtrl.setNavigationMode('walkthrough');
+    check(
+      Array.isArray(observedFilter) && observedFilter.includes('collision-max-mesh-tris'),
+      'WalkthroughController MutationObserver observes collision-max-mesh-tris',
+    );
+    attrs.set('collision-max-mesh-tris', '2000');
+    observedCb?.([{attributeName: 'collision-max-mesh-tris'}]);
+    check(
+      wakeCount > 0,
+      'Mutating collision-max-mesh-tris attribute wakes active walkthrough viewer',
+    );
+    obsCtrl.dispose();
+  } finally {
+    (globalThis as any).Node = prevNode;
+    (globalThis as any).MutationObserver = prevMO;
+  }
+
+  ctrl.dispose();
 }
 
 console.log(`Walkthrough SAH BVH tests: ${passed} passed, ${failed} failed`);

@@ -860,4 +860,183 @@ final class WalkthroughControllerTests: XCTestCase {
     wt.addMeshCollider(WalkthroughMeshCollider(name: "Batch_Stair", positions: stairTris))
     XCTAssertEqual(wt.measureHeadroom(x: 0, y: 0, z: 0), .infinity)
   }
+
+  private func buildGlbWithMeshes(
+    meshPositions: [[Float]],
+    nodes: [[String: Any]]
+  ) throws -> Data {
+    var bin = Data()
+    var bufferViews: [[String: Any]] = []
+    var accessors: [[String: Any]] = []
+    var meshes: [[String: Any]] = []
+
+    func appendU32(_ d: inout Data, _ v: UInt32) {
+      d.append(UInt8(truncatingIfNeeded: v))
+      d.append(UInt8(truncatingIfNeeded: v >> 8))
+      d.append(UInt8(truncatingIfNeeded: v >> 16))
+      d.append(UInt8(truncatingIfNeeded: v >> 24))
+    }
+
+    for positions in meshPositions {
+      while bin.count % 4 != 0 { bin.append(0) }
+      let byteOff = bin.count
+      var mn = [Float.infinity, Float.infinity, Float.infinity]
+      var mx = [-Float.infinity, -Float.infinity, -Float.infinity]
+      let vCount = positions.count / 3
+      for i in 0..<vCount {
+        for a in 0..<3 {
+          let f = positions[i * 3 + a]
+          if f < mn[a] { mn[a] = f }
+          if f > mx[a] { mx[a] = f }
+          appendU32(&bin, f.bitPattern)
+        }
+      }
+      let bvIdx = bufferViews.count
+      bufferViews.append([
+        "buffer": 0,
+        "byteOffset": byteOff,
+        "byteLength": vCount * 12,
+        "target": 34962,
+      ])
+      let accIdx = accessors.count
+      accessors.append([
+        "bufferView": bvIdx,
+        "componentType": 5126,
+        "count": vCount,
+        "type": "VEC3",
+        "min": mn.map { Double($0) },
+        "max": mx.map { Double($0) },
+      ])
+      meshes.append([
+        "primitives": [["attributes": ["POSITION": accIdx]]]
+      ])
+    }
+    while bin.count % 4 != 0 { bin.append(0) }
+
+    let rootIndices = Array(0..<nodes.count)
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": rootIndices]],
+      "nodes": nodes,
+      "meshes": meshes,
+      "accessors": accessors,
+      "bufferViews": bufferViews,
+      "buffers": [["byteLength": bin.count]],
+    ]
+    var jsonBytes = try JSONSerialization.data(withJSONObject: gltf, options: [])
+    while jsonBytes.count % 4 != 0 { jsonBytes.append(0x20) }
+
+    let totalLen = UInt32(12 + 8 + jsonBytes.count + 8 + bin.count)
+    var glb = Data()
+    glb.reserveCapacity(Int(totalLen))
+    appendU32(&glb, 0x4654_6C67) // glTF
+    appendU32(&glb, 2)
+    appendU32(&glb, totalLen)
+    appendU32(&glb, UInt32(jsonBytes.count))
+    appendU32(&glb, 0x4E4F_534A) // JSON
+    glb.append(jsonBytes)
+    appendU32(&glb, UInt32(bin.count))
+    appendU32(&glb, 0x004E_4942) // BIN\0
+    glb.append(bin)
+    return glb
+  }
+
+  func testLoadFromSessionWiresSahBvhForBatchedIslandsAndCollisionMaxMeshTris() throws {
+    // 1. Floor slab at y = 0 covering [-10, 10] x [-10, 10] (2 tris).
+    let floorVerts: [Float] = [
+      -10, 0, 10, 10, 0, 10, 10, 0, -10,
+      -10, 0, 10, 10, 0, -10, -10, 0, -10,
+    ]
+
+    // 2. Merged Batch_Furnishings_mat0_0 (>10k tris: 11,200 tris total) consisting of two
+    // dense islands at x = -4 and x = +4 (each 0.8m wide x 2.2m tall x 0.8m deep), leaving
+    // a wide open hallway through x = 0!
+    var batchVerts: [Float] = []
+    batchVerts.reserveCapacity(11_200 * 9)
+    func appendSubdividedBox(cx: Float, y0: Float, y1: Float, halfW: Float, halfD: Float, segsY: Int, segsX: Int) {
+      let x0 = cx - halfW
+      let x1 = cx + halfW
+      let z0 = -halfD
+      let z1 = halfD
+      func pushQuad(_ a: (Float, Float, Float), _ b: (Float, Float, Float), _ c: (Float, Float, Float), _ d: (Float, Float, Float)) {
+        batchVerts.append(contentsOf: [a.0, a.1, a.2, b.0, b.1, b.2, c.0, c.1, c.2])
+        batchVerts.append(contentsOf: [a.0, a.1, a.2, c.0, c.1, c.2, d.0, d.1, d.2])
+      }
+      for iy in 0..<segsY {
+        let fy0 = y0 + (y1 - y0) * Float(iy) / Float(segsY)
+        let fy1 = y0 + (y1 - y0) * Float(iy + 1) / Float(segsY)
+        for ix in 0..<segsX {
+          let fx0 = x0 + (x1 - x0) * Float(ix) / Float(segsX)
+          let fx1 = x0 + (x1 - x0) * Float(ix + 1) / Float(segsX)
+          let fz0 = z0 + (z1 - z0) * Float(ix) / Float(segsX)
+          let fz1 = z0 + (z1 - z0) * Float(ix + 1) / Float(segsX)
+          pushQuad((fx0, fy0, z1), (fx1, fy0, z1), (fx1, fy1, z1), (fx0, fy1, z1))
+          pushQuad((fx1, fy0, z0), (fx0, fy0, z0), (fx0, fy1, z0), (fx1, fy1, z0))
+          pushQuad((x1, fy0, fz1), (x1, fy0, fz0), (x1, fy1, fz0), (x1, fy1, fz1))
+          pushQuad((x0, fy0, fz0), (x0, fy0, fz1), (x0, fy1, fz1), (x0, fy1, fz0))
+        }
+      }
+    }
+    // 2 islands * 4 faces * 28 * 25 * 2 = 11,200 tris!
+    appendSubdividedBox(cx: -4.0, y0: 0.0, y1: 2.2, halfW: 0.4, halfD: 0.4, segsY: 28, segsX: 25)
+    appendSubdividedBox(cx: 4.0, y0: 0.0, y1: 2.2, halfW: 0.4, halfD: 0.4, segsY: 28, segsX: 25)
+    XCTAssertEqual(batchVerts.count / 9, 11_200)
+
+    // 3. Explicit box-mode collider at x = 8, z = 8 (must route to addBoxCollider).
+    let boxVerts: [Float] = [
+      7.5, 0, 7.5, 8.5, 0, 7.5, 8.5, 1, 8.5,
+    ]
+
+    let nodes: [[String: Any]] = [
+      ["name": "Floor", "mesh": 0, "extras": ["xr": ["navigable": "walkable"]]],
+      ["name": "Batch_Furnishings_mat0_0", "mesh": 1],
+      ["name": "BoxProp", "mesh": 2, "extras": ["xr": ["collider": "box"]]],
+    ]
+    let glb = try buildGlbWithMeshes(meshPositions: [floorVerts, batchVerts, boxVerts], nodes: nodes)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    let wt = WalkthroughController(session: session)
+    let added = wt.addColliders(from: session)
+    XCTAssertEqual(added, 3)
+    XCTAssertEqual(wt.meshColliderCount, 2, "Floor and Batch_Furnishings_mat0_0 use SAH BVH mesh colliders")
+    XCTAssertEqual(wt.boxColliderCount, 1, "Explicit collider:'box' routes to box collider")
+
+    // Walk cleanly down the empty center hallway at x = 0 (z = +2 -> z < -1.5) with full headroom.
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: 0.0, y: 0.0, z: 2.0, yawDeg: 0.0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<60 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertLessThan(wt.pose.position.z, -1.5, "Walker passes freely through empty hallway between Batch_* islands")
+    XCTAssertFalse(wt.pose.crouching, "Open hallway between distant islands must not trigger auto-crouch")
+    XCTAssertEqual(wt.measureHeadroom(x: 0.0, y: 0.0, z: 0.0), .infinity)
+
+    // Walking directly into the actual island at x = -4 (from z = +1.5 toward -Z) MUST collide at z ~ +0.4 + radius.
+    wt.teleportTo(x: -4.0, y: 0.0, z: 1.5, yawDeg: 0.0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<50 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, 0.4 + wt.config.capsuleRadius - 0.08, "Actual island at x=-4 blocks walker")
+
+    // Walking directly into the actual island at x = +4 also collides cleanly.
+    wt.teleportTo(x: 4.0, y: 0.0, z: 1.5, yawDeg: 0.0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<50 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, 0.4 + wt.config.capsuleRadius - 0.08, "Actual island at x=+4 blocks walker")
+
+    // collision-max-mesh-tris attribute parity: lowering cap to 1000 forces OBB on Batch_*; clearing restores BVH!
+    XCTAssertNil(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+    wt.applyAttributes(["collision-max-mesh-tris": "1000"])
+    let obbHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+    XCTAssertEqual(obbHit.distance, 2.6, accuracy: 1e-2, "Explicit collision-max-mesh-tris=1000 falls back to OBB at z=0.4")
+    wt.applyAttributes(["collision-max-mesh-tris": ""])
+    XCTAssertNil(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+  }
 }

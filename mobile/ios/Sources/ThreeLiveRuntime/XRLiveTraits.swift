@@ -2088,8 +2088,11 @@ public enum XRLiveTraitParser {
 public enum XRLiveGLB {
   /// JSON chunks larger than this are rejected before allocation.
   public static let maxJSONChunkBytes = 32 * 1024 * 1024
+  /// Binary (`BIN`) chunks larger than this are rejected before allocation.
+  public static let maxBinaryChunkBytes = 256 * 1024 * 1024
   private static let magicGLTF: UInt32 = 0x4654_6C67
   private static let chunkJSON: UInt32 = 0x4E4F_534A
+  private static let chunkBIN: UInt32 = 0x004E_4942
 
   /// Returns the raw JSON chunk bytes of a GLB v2 container, or `nil` when malformed.
   public static func jsonChunk(fromGLB glbData: Data) -> Data? {
@@ -2109,6 +2112,35 @@ public enum XRLiveGLB {
     else { return nil }
     let start = base + 20
     return glbData.subdata(in: start..<(start + chunkLen))
+  }
+
+  /// Returns the raw binary (`BIN`) chunk bytes of a GLB v2 container, or `nil` when absent or malformed.
+  public static func binaryChunk(fromGLB glbData: Data) -> Data? {
+    guard glbData.count >= 20 else { return nil }
+    let base = glbData.startIndex
+    func u32(_ offset: Int) -> UInt32 {
+      let s = base + offset
+      let b0 = UInt32(glbData[s])
+      let b1 = UInt32(glbData[s + 1]) << 8
+      let b2 = UInt32(glbData[s + 2]) << 16
+      let b3 = UInt32(glbData[s + 3]) << 24
+      return b0 | b1 | b2 | b3
+    }
+    guard u32(0) == magicGLTF, u32(4) == 2 else { return nil }
+    var offset = 12
+    while offset <= glbData.count - 8 {
+      guard let chunkLen = Int(exactly: u32(offset)), chunkLen >= 0 else { return nil }
+      let chunkType = u32(offset + 4)
+      offset += 8
+      guard chunkLen <= glbData.count - offset else { return nil }
+      if chunkType == chunkBIN {
+        guard chunkLen > 0, chunkLen <= maxBinaryChunkBytes else { return nil }
+        let start = base + offset
+        return glbData.subdata(in: start..<(start + chunkLen))
+      }
+      offset += chunkLen
+    }
+    return nil
   }
 
   /// Parses the GLB JSON chunk into a dictionary, or `nil` when malformed.

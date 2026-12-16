@@ -269,6 +269,8 @@ public struct WalkthroughConfig: Sendable, Equatable {
   public var stepHeight: Double = 0.42
   public var capsuleRadius: Double = 0.30
   public var collisionMode: WalkthroughCollisionMode = .auto
+  /// Optional explicit per-mesh triangle cap (`nil` = 10,000 untagged / 250,000 `Batch_*`; `<= 0` = unlimited).
+  public var collisionMaxMeshTris: Int? = nil
   public var autoCrouch: Bool = true
   public var autoOpenDoors: Bool = false
   public var doorOpenRadius: Double = 1.6
@@ -807,6 +809,15 @@ public final class WalkthroughController {
       let s = rawCollision?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       config.collisionMode = (s == "none") ? WalkthroughCollisionMode.none : WalkthroughCollisionMode.auto
     }
+    if let rawMaxMeshTris = normalized["collision-max-mesh-tris"] {
+      let s = rawMaxMeshTris?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if s.isEmpty {
+        config.collisionMaxMeshTris = nil
+      } else if let n = Double(s), n.isFinite {
+        config.collisionMaxMeshTris = n <= 0 ? 0 : (n >= Double(Int.max) ? Int.max : Int(n))
+      }
+      if mode != .orbit { needsSettleStep = true }
+    }
     if let rawStart = normalized["camera-start"], let startStr = rawStart {
       applyCameraStart(startStr)
     }
@@ -1046,6 +1057,12 @@ public final class WalkthroughController {
     meshColliders.append(collider)
   }
 
+  /// Number of registered box colliders.
+  public var boxColliderCount: Int { colliders.count }
+
+  /// Number of registered SAH BVH triangle-mesh colliders.
+  public var meshColliderCount: Int { meshColliders.count }
+
   public func clearColliders() {
     colliders.removeAll()
     meshColliders.removeAll()
@@ -1084,9 +1101,10 @@ public final class WalkthroughController {
     let wInv = MirrorOccConst.safeInv(dir)
     var bestT = maxDistance
     var best: WalkthroughRayHit? = nil
-    let explicitCap = collisionMaxMeshTris != nil
+    let effectiveCapParam = collisionMaxMeshTris ?? config.collisionMaxMeshTris
+    let explicitCap = effectiveCapParam != nil
     let baseCap: Int = {
-      guard let c = collisionMaxMeshTris else { return Self.defaultCollisionMaxMeshTris }
+      guard let c = effectiveCapParam else { return Self.defaultCollisionMaxMeshTris }
       return c <= 0 ? Int.max : c
     }()
 
@@ -1104,14 +1122,20 @@ public final class WalkthroughController {
     }
 
     if !meshColliders.isEmpty {
-      var cands: [(idx: Int, t: Double, mode: String?)] = []
+      var cands: [(idx: Int, t: Double, mode: String?, wm: simd_double4x4)] = []
       cands.reserveCapacity(Swift.min(meshColliders.count, 32))
       for i in 0..<meshColliders.count {
         let mc = meshColliders[i]
         if mc.name.hasPrefix("__") { continue }
         let mode = mc.colliderMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isOnly = mode == "only" || mode == "proxy" || mode == "invisible"
-        if !mc.visible && !isOnly { continue }
+        let isVisible: Bool
+        if mc.nodeIndex >= 0, let s = session, mc.nodeIndex < s.nodeCount {
+          isVisible = s.isEffectivelyVisible(mc.nodeIndex)
+        } else {
+          isVisible = mc.visible
+        }
+        if !isVisible && !isOnly { continue }
         if filter != .all && (mode == "false" || mode == "none" || mode == "off") { continue }
         if filter == .walkable && mc.navigable == false { continue }
         if mc.isDoor, mc.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: mc.nodeIndex),
@@ -1119,21 +1143,24 @@ public final class WalkthroughController {
         {
           continue
         }
+        let wm = liveWorldMatrix(of: mc)
         guard let lb = mc.bvh.localBounds,
-          let wb = MirrorOccConst.transformAabb((lb.min, lb.max), mc.worldMatrix)
+          let wb = MirrorOccConst.transformAabb((lb.min, lb.max), wm)
         else { continue }
         let tEntry = MirrorOccConst.rayAabbHitT(
           minX: wb.min.x, minY: wb.min.y, minZ: wb.min.z,
           maxX: wb.max.x, maxY: wb.max.y, maxZ: wb.max.z,
           ro: origin, inv: wInv, tMin: minDistance, tMax: bestT
         )
-        if tEntry < .infinity && tEntry <= bestT { cands.append((idx: i, t: tEntry, mode: mode)) }
+        if tEntry < .infinity && tEntry <= bestT {
+          cands.append((idx: i, t: tEntry, mode: mode, wm: wm))
+        }
       }
       if cands.count > 1 { cands.sort { $0.t < $1.t } }
       for cand in cands {
         if cand.t > bestT { break }
         let mc = meshColliders[cand.idx]
-        guard let invM = MirrorOccConst.invertAffine(mc.worldMatrix) else { continue }
+        guard let invM = MirrorOccConst.invertAffine(cand.wm) else { continue }
         let lo = SIMD3<Double>(
           invM[0] * origin.x + invM[1] * origin.y + invM[2] * origin.z + invM[3],
           invM[4] * origin.x + invM[5] * origin.y + invM[6] * origin.z + invM[7],
@@ -1259,10 +1286,11 @@ public final class WalkthroughController {
     return nil
   }
 
-  /// Populates world-scaled box colliders from every visible (or `collider: "only"`) mesh node in
-  /// `session`, using de-normalized glTF `POSITION` accessor bounds (`KHR_mesh_quantization` safe)
-  /// transformed by each node's full scene matrix (hierarchy, rotation, scale, and dequantization
-  /// center/scale). Nodes with `xr.collider == "false"` are skipped.
+  /// Populates SAH BVH triangle-mesh colliders (falling back to world-scaled box colliders for
+  /// explicit `collider: "box"`/`"obb"` overrides or bounds-only JSON sessions without binary mesh
+  /// buffers) from every visible (or `collider: "only"`) mesh node in `session`, respecting
+  /// de-normalized glTF `POSITION` accessors (`KHR_mesh_quantization` safe) and full ancestor
+  /// transforms. Nodes with `xr.collider == "false"` are skipped.
   @discardableResult
   public func addColliders(from session: XRLiveRuntimeSession) -> Int {
     var added = 0
@@ -1270,11 +1298,39 @@ public final class WalkthroughController {
       let name = session.nodeName(at: i) ?? "node_\(i)"
       if name.hasPrefix("__") { continue }
       let t = session.traits(at: i)
-      if t?.collider == "false" { continue }
-      guard (session.isEffectivelyVisible(i) || t?.collider == "only"),
-        let local = session.localBounds(forNode: i)
-      else { continue }
+      let colliderMode = t?.collider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if colliderMode == "false" || colliderMode == "none" || colliderMode == "off" { continue }
+      let isVisible = session.isEffectivelyVisible(i)
+      let isColliderOnly =
+        colliderMode == "only" || colliderMode == "proxy" || colliderMode == "invisible"
+      guard isVisible || isColliderOnly else { continue }
       let m = session.sceneMatrix(of: i)
+      let navHint: Bool? =
+        (t?.navigable == "walkable") ? true : (t?.navigable == "blocked") ? false : nil
+
+      if colliderMode != "box" && colliderMode != "obb",
+        let bvh = session.collisionBvh(forNode: i),
+        let worldMat = Self.toDoubleAffineMat4(m)
+      {
+        addMeshCollider(
+          WalkthroughMeshCollider(
+            name: name,
+            nodeIndex: (self.session === session) ? i : -1,
+            bvh: bvh,
+            worldMatrix: worldMat,
+            navigable: navHint,
+            colliderMode: colliderMode,
+            isBatched: name.hasPrefix("Batch_"),
+            isDoor: t?.interact == "door",
+            interactive: t?.interact != nil,
+            visible: isVisible
+          )
+        )
+        added += 1
+        continue
+      }
+
+      guard let local = session.localBounds(forNode: i) else { continue }
       var wMin = SIMD3<Double>(Double(m.columns.3.x), Double(m.columns.3.y), Double(m.columns.3.z))
       var wMax = wMin
       let lMin = [Double(local.min.x), Double(local.min.y), Double(local.min.z)]
@@ -1420,6 +1476,22 @@ public final class WalkthroughController {
       if let t = rayAABB(origin: origin, dir: dir, bmin: bmin, bmax: bmax), t >= 0, t <= bestDist {
         bestDist = t
         bestNode = c.nodeIndex
+      }
+    }
+    for mc in meshColliders where mc.interactive && mc.nodeIndex >= 0 {
+      let isVisible: Bool
+      if let s = session, mc.nodeIndex < s.nodeCount {
+        isVisible = s.isEffectivelyVisible(mc.nodeIndex)
+      } else {
+        isVisible = mc.visible
+      }
+      if !isVisible { continue }
+      guard let lb = mc.bvh.localBounds,
+        let wb = MirrorOccConst.transformAabb((lb.min, lb.max), liveWorldMatrix(of: mc))
+      else { continue }
+      if let t = rayAABB(origin: origin, dir: dir, bmin: wb.min, bmax: wb.max), t >= 0, t <= bestDist {
+        bestDist = t
+        bestNode = mc.nodeIndex
       }
     }
     if let hitNode = bestNode {
@@ -1645,6 +1717,35 @@ public final class WalkthroughController {
     checkAutoOpenDoors()
   }
 
+  private static func toDoubleAffineMat4(_ m: simd_float4x4) -> simd_double4x4? {
+    let c0 = m.columns.0
+    let c1 = m.columns.1
+    let c2 = m.columns.2
+    let c3 = m.columns.3
+    guard c0.x.isFinite && c0.y.isFinite && c0.z.isFinite && c0.w.isFinite
+      && c1.x.isFinite && c1.y.isFinite && c1.z.isFinite && c1.w.isFinite
+      && c2.x.isFinite && c2.y.isFinite && c2.z.isFinite && c2.w.isFinite
+      && c3.x.isFinite && c3.y.isFinite && c3.z.isFinite && c3.w.isFinite
+      && Swift.abs(Double(c0.w)) <= 1e-5 && Swift.abs(Double(c1.w)) <= 1e-5
+      && Swift.abs(Double(c2.w)) <= 1e-5 && Swift.abs(Double(c3.w) - 1.0) <= 1e-5
+    else { return nil }
+    return simd_double4x4(
+      SIMD4<Double>(Double(c0.x), Double(c0.y), Double(c0.z), 0.0),
+      SIMD4<Double>(Double(c1.x), Double(c1.y), Double(c1.z), 0.0),
+      SIMD4<Double>(Double(c2.x), Double(c2.y), Double(c2.z), 0.0),
+      SIMD4<Double>(Double(c3.x), Double(c3.y), Double(c3.z), 1.0)
+    )
+  }
+
+  private func liveWorldMatrix(of mc: WalkthroughMeshCollider) -> simd_double4x4 {
+    if mc.nodeIndex >= 0, let s = session, mc.nodeIndex < s.nodeCount,
+      let live = Self.toDoubleAffineMat4(s.sceneMatrix(of: mc.nodeIndex))
+    {
+      return live
+    }
+    return mc.worldMatrix
+  }
+
   private func nodeWorldTranslation(_ nodeIndex: Int) -> SIMD3<Double>? {
     guard let s = session, nodeIndex >= 0, nodeIndex < s.nodeCount else { return nil }
     let c3 = s.sceneMatrix(of: nodeIndex).columns.3
@@ -1680,7 +1781,14 @@ public final class WalkthroughController {
     if !meshColliders.isEmpty && effHeadY > footClear {
       let y0 = Swift.min(effHeadY - 0.02, footClear + 0.05)
       let y1 = Swift.max(y0, effHeadY - 0.1)
-      let heights = (y1 > y0 + 0.05) ? [y0, y1] : [y0]
+      let heights: [Double]
+      if y1 > y0 + 0.35 {
+        heights = [y0, 0.5 * (y0 + y1), y1]
+      } else if y1 > y0 + 0.05 {
+        heights = [y0, y1]
+      } else {
+        heights = [y0]
+      }
       for py in heights {
         let o = SIMD3<Double>(x, py, z)
         for d in Self.horizProbeDirs {
@@ -1833,6 +1941,19 @@ public final class WalkthroughController {
       if dx * dx + dz * dz <= r2 {
         openedDoors.insert(c.nodeIndex)
         s.dispatchSelect(nodeIndex: c.nodeIndex)
+      }
+    }
+    for mc in meshColliders where mc.isDoor && mc.nodeIndex >= 0 {
+      if openedDoors.contains(mc.nodeIndex) { continue }
+      guard let lb = mc.bvh.localBounds,
+        let wb = MirrorOccConst.transformAabb((lb.min, lb.max), liveWorldMatrix(of: mc))
+      else { continue }
+      let center = (wb.min + wb.max) * 0.5
+      let dx = pose.position.x - center.x
+      let dz = pose.position.z - center.z
+      if dx * dx + dz * dz <= r2 {
+        openedDoors.insert(mc.nodeIndex)
+        s.dispatchSelect(nodeIndex: mc.nodeIndex)
       }
     }
   }

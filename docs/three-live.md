@@ -589,7 +589,7 @@ and `KHR_interactivity` door/drawer/elevator interaction:
     `camera-start="x y z [yawDeg [pitchDeg]]"`, `eye-height`, `crouch-height`,
     `auto-crouch`, `walk-speed`, `walk-fov` (default `70deg`, max `100deg`, or
     `"inherit"`), `max-glide-distance`, `wheel-move`, `jump-speed`, `gravity`,
-    `collision="auto|none"`, `interact-distance`, `auto-open-doors`,
+    `collision="auto|none"`, `collision-max-mesh-tris` (default `10000` for untagged props, `250000` for merged `Batch_*` meshes; `0` = unlimited), `interact-distance`, `auto-open-doors`,
     `bookmarks-ui`, `drag-look="grab|fps"`, and `hover-ring`.
 -   **Keyboard Turning (`arrow-keys` & `turn-speed`):**
     -   `arrow-keys="turn"` (default): `ArrowUp`/`ArrowDown` move

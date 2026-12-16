@@ -42,6 +42,21 @@ const U16_VERTEX_LIMIT: usize = 65_535;
 /// Minimum absolute scale-normalized determinant of a node's upper 3x3 world matrix.
 const MIN_WORLD_DET: f64 = 1e-18;
 
+/// Base maximum surface-to-surface world-space AABB gap (meters) between two
+/// static primitives eligible to cluster into the same spatial batch.
+const SPATIAL_CLUSTER_BASE_GAP_M: f64 = 2.0;
+
+/// Scale-proportional gap factor applied to `min(diag_a, diag_b)` for large
+/// architectural primitives (e.g. adjoining walls/slabs across a wide archway).
+const SPATIAL_CLUSTER_DIAG_FACTOR: f64 = 0.5;
+
+/// Hard ceiling on the scale-proportional gap bonus (meters) so two detached
+/// structures (e.g. main house & ADU across a 5 m yard) stay separate batches.
+const SPATIAL_CLUSTER_MAX_GAP_M: f64 = 3.5;
+
+/// Floating-point tolerance on exact boundary distances (e.g. 2.0 m grid spacing).
+const SPATIAL_CLUSTER_GAP_EPS: f64 = 1e-6;
+
 /// Strict whitelist of world-space / vertex-local-independent `extras.tsl` builtin inputs.
 const SAFE_TSL_BUILTINS: &[&str] =
     &["positionWorld", "normalWorld", "viewDirection", "uv", "vertexColor", "time"];
@@ -202,6 +217,239 @@ struct DecodedPrim {
     indices: Vec<u32>,
     pos_min: [f32; 3],
     pos_max: [f32; 3],
+}
+
+/// World-space AABB used for deterministic spatial proximity clustering within a `BatchKey`.
+#[derive(Clone, Copy, Debug)]
+struct WorldAabb {
+    min: [f64; 3],
+    max: [f64; 3],
+    diag: f64,
+}
+
+impl WorldAabb {
+    fn from_min_max(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
+        if !min.iter().chain(max.iter()).all(|v| v.is_finite()) {
+            return None;
+        }
+        let dx = (max[0] - min[0]).max(0.0);
+        let dy = (max[1] - min[1]).max(0.0);
+        let dz = (max[2] - min[2]).max(0.0);
+        let diag = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !diag.is_finite() {
+            return None;
+        }
+        Some(Self { min, max, diag })
+    }
+
+    #[inline]
+    fn gap_to(&self, other: &Self) -> f64 {
+        let dx = (self.min[0] - other.max[0]).max(other.min[0] - self.max[0]).max(0.0);
+        let dy = (self.min[1] - other.max[1]).max(other.min[1] - self.max[1]).max(0.0);
+        let dz = (self.min[2] - other.max[2]).max(other.min[2] - self.max[2]).max(0.0);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+}
+
+#[inline]
+fn denormalize_accessor_scalar(v: f64, comp_type: u64, normalized: bool) -> f64 {
+    if !normalized {
+        return v;
+    }
+    match comp_type {
+        5120 => (v / 127.0).max(-1.0),
+        5121 => v / 255.0,
+        5122 => (v / 32767.0).max(-1.0),
+        5123 => v / 65535.0,
+        5125 => v / 4_294_967_295.0,
+        _ => v,
+    }
+}
+
+#[inline]
+fn spatial_merge_gap_limit(diag_a: f64, diag_b: f64) -> f64 {
+    let scale_bonus =
+        (SPATIAL_CLUSTER_DIAG_FACTOR * diag_a.min(diag_b)).min(SPATIAL_CLUSTER_MAX_GAP_M);
+    SPATIAL_CLUSTER_BASE_GAP_M.max(scale_bonus)
+}
+
+/// Computes a candidate primitive's world-space AABB from its glTF `POSITION` accessor's
+/// de-normalized `min`/`max` (transformed via Arvo's method), falling back to decoding the
+/// vertex buffer when `min`/`max` metadata is omitted.
+fn compute_candidate_world_aabb(
+    cand: &CandidatePrim,
+    accs: &[Value],
+    bvs: &[Value],
+    bin: &[u8],
+) -> Option<WorldAabb> {
+    let pos_ai =
+        cand.attr_accessors.iter().find(|(sem, _, _)| sem == "POSITION").map(|(_, ai, _)| *ai)?;
+    let acc = accs.get(pos_ai)?;
+    let comp_type = acc.get("componentType")?.as_u64()?;
+    let normalized = acc.get("normalized").and_then(Value::as_bool).unwrap_or(false);
+
+    if let (Some(mn_arr), Some(mx_arr)) =
+        (acc.get("min").and_then(Value::as_array), acc.get("max").and_then(Value::as_array))
+    {
+        if mn_arr.len() >= 3 && mx_arr.len() >= 3 {
+            let mut lmin = [0.0f64; 3];
+            let mut lmax = [0.0f64; 3];
+            let mut ok = true;
+            for axis in 0..3 {
+                match (mn_arr[axis].as_f64(), mx_arr[axis].as_f64()) {
+                    (Some(a), Some(b)) if a.is_finite() && b.is_finite() => {
+                        let da = denormalize_accessor_scalar(a, comp_type, normalized);
+                        let db = denormalize_accessor_scalar(b, comp_type, normalized);
+                        lmin[axis] = da.min(db);
+                        lmax[axis] = da.max(db);
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let m = &cand.world_mat;
+                let mut wmin = [m[12], m[13], m[14]];
+                let mut wmax = wmin;
+                for col in 0..3 {
+                    let lo = lmin[col];
+                    let hi = lmax[col];
+                    for row in 0..3 {
+                        let coeff = m[col * 4 + row];
+                        let a = coeff * lo;
+                        let b = coeff * hi;
+                        wmin[row] += a.min(b);
+                        wmax[row] += a.max(b);
+                    }
+                }
+                if let Some(aabb) = WorldAabb::from_min_max(wmin, wmax) {
+                    return Some(aabb);
+                }
+            }
+        }
+    }
+
+    let raw = read_accessor_f32(acc, bvs, bin, 3)?;
+    if raw.len() != cand.vert_count.checked_mul(3)? {
+        return None;
+    }
+    let mut wmin = [f64::INFINITY; 3];
+    let mut wmax = [f64::NEG_INFINITY; 3];
+    for ch in raw.chunks_exact(3) {
+        if !(ch[0].is_finite() && ch[1].is_finite() && ch[2].is_finite()) {
+            return None;
+        }
+        let m = &cand.world_mat;
+        let (px, py, pz) = (ch[0] as f64, ch[1] as f64, ch[2] as f64);
+        let wx = m[0] * px + m[4] * py + m[8] * pz + m[12];
+        let wy = m[1] * px + m[5] * py + m[9] * pz + m[13];
+        let wz = m[2] * px + m[6] * py + m[10] * pz + m[14];
+        if !(wx.is_finite() && wy.is_finite() && wz.is_finite()) {
+            return None;
+        }
+        wmin[0] = wmin[0].min(wx);
+        wmin[1] = wmin[1].min(wy);
+        wmin[2] = wmin[2].min(wz);
+        wmax[0] = wmax[0].max(wx);
+        wmax[1] = wmax[1].max(wy);
+        wmax[2] = wmax[2].max(wz);
+    }
+    WorldAabb::from_min_max(wmin, wmax)
+}
+
+/// Deterministic, order-independent spatial connected-component clustering over primitive world
+/// AABBs using sweep-and-prune + Union-Find. Returns clusters of original candidate indices
+/// sorted deterministically by each cluster's earliest candidate index (and preserving original
+/// candidate order inside each cluster).
+fn cluster_candidates_spatially(items: &[(usize, WorldAabb)]) -> Vec<Vec<usize>> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![vec![items[0].0]];
+    }
+
+    // Choose the sweep axis with the widest scene spread for near-O(N log N) sweep-and-prune.
+    let mut g_min = [f64::INFINITY; 3];
+    let mut g_max = [f64::NEG_INFINITY; 3];
+    for (_, b) in items {
+        for a in 0..3 {
+            g_min[a] = g_min[a].min(b.min[a]);
+            g_max[a] = g_max[a].max(b.max[a]);
+        }
+    }
+    let mut sweep_axis = 0usize;
+    let mut best_span = g_max[0] - g_min[0];
+    for a in 1..3 {
+        let span = g_max[a] - g_min[a];
+        if span > best_span {
+            best_span = span;
+            sweep_axis = a;
+        }
+    }
+
+    let mut ord: Vec<usize> = (0..n).collect();
+    ord.sort_by(|&i, &j| {
+        items[i].1.min[sweep_axis]
+            .total_cmp(&items[j].1.min[sweep_axis])
+            .then_with(|| items[i].1.max[sweep_axis].total_cmp(&items[j].1.max[sweep_axis]))
+            .then_with(|| items[i].0.cmp(&items[j].0))
+    });
+
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |parent: &mut [usize], mut x: usize| -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+
+    for pos_a in 0..n {
+        let ia = ord[pos_a];
+        let ba = &items[ia].1;
+        // Since min(diag_a, diag_b) <= diag_a, spatial_merge_gap_limit(diag_a, diag_a) is an
+        // exact upper bound on any valid merge gap involving `ia`.
+        let max_gap_a = spatial_merge_gap_limit(ba.diag, ba.diag);
+        let reach = ba.max[sweep_axis] + max_gap_a + SPATIAL_CLUSTER_GAP_EPS;
+        for &ib in &ord[(pos_a + 1)..] {
+            let bb = &items[ib].1;
+            if bb.min[sweep_axis] > reach {
+                break;
+            }
+            let ra = find(&mut parent, ia);
+            let rb = find(&mut parent, ib);
+            if ra == rb {
+                continue;
+            }
+            let limit = spatial_merge_gap_limit(ba.diag, bb.diag) + SPATIAL_CLUSTER_GAP_EPS;
+            if ba.gap_to(bb) <= limit {
+                if ra < rb {
+                    parent[rb] = ra;
+                } else {
+                    parent[ra] = rb;
+                }
+            }
+        }
+    }
+
+    let mut buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let root = find(&mut parent, i);
+        buckets.entry(root).or_default().push(items[i].0);
+    }
+    let mut clusters: Vec<Vec<usize>> = buckets
+        .into_values()
+        .map(|mut members| {
+            members.sort_unstable();
+            members
+        })
+        .collect();
+    clusters.sort_by_key(|c| c[0]);
+    clusters
 }
 
 /// Pending new bufferView/accessor/mesh/node records for an emitted batch.
@@ -2519,64 +2767,84 @@ pub fn batch_static_glb(
             stats.output_batches += 1;
         };
 
-        for cand in &cands {
-            let fits_current = chunk_verts
-                .checked_add(cand.vert_count)
-                .zip(chunk_indices.checked_add(cand.index_count))
-                .and_then(|(nv, ni)| {
-                    if nv > MAX_VERTS_PER_BATCH || ni > MAX_INDICES_PER_BATCH {
-                        return None;
-                    }
-                    let est_out = estimate_chunk_output_bytes(nv, ni, bytes_per_vert)?;
-                    // Bound peak output bytes across all batches against active heap limit.
-                    total_output_bytes.checked_add(est_out).filter(|&tot| tot <= byte_budget)
-                })
-                .is_some();
-
-            if !fits_current && !chunk.is_empty() {
-                flush_chunk(
-                    &mut chunk,
-                    &mut chunk_verts,
-                    &mut chunk_indices,
-                    &mut total_output_bytes,
-                    &mut emitted_batches,
-                    &mut merged_node_prims,
-                    &mut name_seq,
-                    &mut stats,
-                );
-            }
-
-            // Skip decoding if even this single candidate cannot fit in remaining budget.
-            let fits_fresh = estimate_chunk_output_bytes(
-                chunk_verts.saturating_add(cand.vert_count),
-                chunk_indices.saturating_add(cand.index_count),
-                bytes_per_vert,
-            )
-            .and_then(|est| total_output_bytes.checked_add(est))
-            .is_some_and(|tot| tot <= byte_budget);
-            if !fits_fresh {
-                break;
-            }
-
-            if let Some(dp) = decode_and_transform_prim(cand, &accs, &bvs, &bin) {
-                node_has_valid_candidate.insert(dp.node_idx);
-                chunk_verts += dp.vert_count;
-                chunk_indices += dp.indices.len();
-                chunk.push(dp);
+        let mut bounded: Vec<(usize, WorldAabb)> = Vec::with_capacity(cands.len());
+        for (ci, cand) in cands.iter().enumerate() {
+            if let Some(aabb) = compute_candidate_world_aabb(cand, &accs, &bvs, &bin) {
+                bounded.push((ci, aabb));
             } else {
                 node_had_decode_failure.insert(cand.node_idx);
             }
         }
-        flush_chunk(
-            &mut chunk,
-            &mut chunk_verts,
-            &mut chunk_indices,
-            &mut total_output_bytes,
-            &mut emitted_batches,
-            &mut merged_node_prims,
-            &mut name_seq,
-            &mut stats,
-        );
+        let clusters = cluster_candidates_spatially(&bounded);
+
+        for cluster in clusters {
+            if cluster.len() < 2 {
+                for &ci in &cluster {
+                    node_has_valid_candidate.insert(cands[ci].node_idx);
+                }
+                continue;
+            }
+
+            for &ci in &cluster {
+                let cand = &cands[ci];
+                let fits_current = chunk_verts
+                    .checked_add(cand.vert_count)
+                    .zip(chunk_indices.checked_add(cand.index_count))
+                    .and_then(|(nv, ni)| {
+                        if nv > MAX_VERTS_PER_BATCH || ni > MAX_INDICES_PER_BATCH {
+                            return None;
+                        }
+                        let est_out = estimate_chunk_output_bytes(nv, ni, bytes_per_vert)?;
+                        // Bound peak output bytes across all batches against active heap limit.
+                        total_output_bytes.checked_add(est_out).filter(|&tot| tot <= byte_budget)
+                    })
+                    .is_some();
+
+                if !fits_current && !chunk.is_empty() {
+                    flush_chunk(
+                        &mut chunk,
+                        &mut chunk_verts,
+                        &mut chunk_indices,
+                        &mut total_output_bytes,
+                        &mut emitted_batches,
+                        &mut merged_node_prims,
+                        &mut name_seq,
+                        &mut stats,
+                    );
+                }
+
+                // Skip decoding if even this single candidate cannot fit in remaining budget.
+                let fits_fresh = estimate_chunk_output_bytes(
+                    chunk_verts.saturating_add(cand.vert_count),
+                    chunk_indices.saturating_add(cand.index_count),
+                    bytes_per_vert,
+                )
+                .and_then(|est| total_output_bytes.checked_add(est))
+                .is_some_and(|tot| tot <= byte_budget);
+                if !fits_fresh {
+                    break;
+                }
+
+                if let Some(dp) = decode_and_transform_prim(cand, &accs, &bvs, &bin) {
+                    node_has_valid_candidate.insert(dp.node_idx);
+                    chunk_verts += dp.vert_count;
+                    chunk_indices += dp.indices.len();
+                    chunk.push(dp);
+                } else {
+                    node_had_decode_failure.insert(cand.node_idx);
+                }
+            }
+            flush_chunk(
+                &mut chunk,
+                &mut chunk_verts,
+                &mut chunk_indices,
+                &mut total_output_bytes,
+                &mut emitted_batches,
+                &mut merged_node_prims,
+                &mut name_seq,
+                &mut stats,
+            );
+        }
     }
 
     for ni in node_had_decode_failure {
@@ -3859,7 +4127,7 @@ mod tests {
         let m_idx = b.add_tri_mesh(Some(mat), true, false, false);
         let m_raw = b.add_tri_mesh(Some(mat), false, false, false);
         let n0 = b.add_node(json!({ "mesh": m_idx }));
-        let n1 = b.add_node(json!({ "mesh": m_raw, "translation": [3.0, 0.0, 0.0] }));
+        let n1 = b.add_node(json!({ "mesh": m_raw, "translation": [2.0, 0.0, 0.0] }));
         let (out, stats) =
             batch_static_glb(&b.build(vec![n0, n1]), BatchStaticMode::Merge).unwrap();
         assert_eq!(stats.output_batches, 1);
@@ -3953,7 +4221,7 @@ mod tests {
         let n0 =
             b.add_node(json!({ "name": "Mix0", "mesh": m_mix, "translation": [0.0, 0.0, 0.0] }));
         let n1 =
-            b.add_node(json!({ "name": "Mix1", "mesh": m_mix, "translation": [4.0, 0.0, 0.0] }));
+            b.add_node(json!({ "name": "Mix1", "mesh": m_mix, "translation": [2.0, 0.0, 0.0] }));
         let shared = b.add_node(json!({ "name": "SharedAcrossScenes", "mesh": m_op }));
         let scene1_only = b.add_node(json!({ "name": "Scene1Only", "mesh": m_op }));
         b.scenes =
@@ -4286,7 +4554,7 @@ mod tests {
         }));
         let n_mat = b.add_node(json!({
             "mesh": m0,
-            "matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 10.0, 0.0, 1.0]
+            "matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 1.0]
         }));
         let n_plain = b.add_node(json!({ "mesh": m0 }));
         let w0 = b.add_node(
