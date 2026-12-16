@@ -381,4 +381,136 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     XCTAssertEqual(maxX, 5.0, accuracy: 1e-4, "align:left east outer face sits at x=5")
     XCTAssertGreaterThan(totalVerts, 600, "64-segment circular opening with returnSplit barrel")
   }
+
+  func testP8bWallNetworkHubsAndProfilesParity() async throws {
+    let script = """
+      const stucco = new THREE.MeshStandardMaterial({ color: 0xd6cfc4, roughness: 0.85 });
+      const drywall = new THREE.MeshStandardMaterial({ color: 0xf5f5f4, roughness: 0.75 });
+      const stone = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.9 });
+      const wood = new THREE.MeshStandardMaterial({ color: 0x8c5a32, roughness: 0.55 });
+      const trim = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.5 });
+      const glass = new THREE.MeshStandardMaterial({ color: 0xb8d8e8, transparent: true, opacity: 0.35, roughness: 0.08 });
+
+      const net = THREE.Architecture.buildWallNetwork(
+        {
+          defaultHeight: 2.8,
+          defaultThickness: 0.2,
+          walls: [
+            {
+              id: 'gable_n', start: [0, 0], end: [6, 0],
+              topYProfile: [[0, 2.8], [0.5, 4.4], [1, 2.8]],
+              frontMaterial: 'drywall', backMaterial: 'stucco', returnMaterial: 'wood',
+              openings: [{ id: 'apex_oculus', shape: 'circle', x: 0, y: 2.8, radius: 0.45 }],
+            },
+            {
+              id: 'side_w', start: [0, 0], end: [0, 4],
+              frontMaterial: 'stucco', backMaterial: 'drywall',
+            },
+            {
+              id: 'south', start: [0, 4], end: [6, 4],
+              frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+              openings: [{ id: 'cw_s', wrapCorner: 'end', width: 1.5, y: 0.9, height: 1.4 }],
+            },
+            {
+              id: 'east', start: [6, 4], end: [6, 0],
+              frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+              openings: [{ id: 'cw_e', wrapCorner: 'start', width: 1.1, y: 0.9, height: 1.4 }],
+            },
+            {
+              id: 'retain_w', start: [0, 4], end: [-4, 4], thickness: 0.24,
+              baseYProfile: [[0, 0], [1, -1.5]], height: 2.8,
+              materialKey: 'stone', returnMaterial: 'wood',
+              openings: [{ id: 'ret_win', x: 0, y: 0.9, width: 1.0, height: 1.1 }],
+            },
+          ],
+        },
+        { stucco, drywall, stone, wood, trim }
+      );
+      net.name = 'P8b_WallNetGroup';
+      net.children[0].name = 'P8b_WallNet';
+      scene.add(net);
+
+      const cws = net.userData.openings.cw_s;
+      const cwe = net.userData.openings.cw_e;
+      const c90W = cws.width + cws.thickness * 0.5;
+      const c90R = cwe.width + cwe.thickness * 0.5;
+      const cornerWin = THREE.Architecture.createWindowGroup(
+        { name: 'P8b_CornerWin', style: 'corner-90', width: c90W, returnWidth: c90R, height: cws.height, frameDepth: cws.thickness, sill: false },
+        { frame: trim, glass }
+      );
+      cornerWin.position.set(cws.cornerHub[0] - c90W * 0.5, cws.sill, cws.cornerHub[1]);
+      scene.add(cornerWin);
+
+      const oc = net.userData.openings.apex_oculus;
+      const ocWin = THREE.Architecture.createWindowGroup(
+        { name: 'P8b_GableOculus', style: 'round', width: oc.width, height: oc.height, frameDepth: oc.thickness },
+        { frame: trim, glass }
+      );
+      ocWin.position.set(oc.position[0], oc.position[1], oc.position[2]);
+      ocWin.rotation.y = oc.rotationY;
+      scene.add(ocWin);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+
+    let cwIdx = try XCTUnwrap(session.nodeIndex(named: "P8b_CornerWin"))
+    let cwPos = try XCTUnwrap(session.nodeTransform(at: cwIdx)).translation
+    XCTAssertEqual(Double(cwPos.x), 5.2, accuracy: 1e-4)
+    XCTAssertEqual(Double(cwPos.y), 0.9, accuracy: 1e-4)
+    XCTAssertEqual(Double(cwPos.z), 4.0, accuracy: 1e-4, "corner-90 window aligned to wrapped L-hub")
+
+    let ocIdx = try XCTUnwrap(session.nodeIndex(named: "P8b_GableOculus"))
+    let ocPos = try XCTUnwrap(session.nodeTransform(at: ocIdx)).translation
+    XCTAssertEqual(Double(ocPos.x), 3.0, accuracy: 1e-4)
+    XCTAssertEqual(Double(ocPos.y), 2.8, accuracy: 1e-4)
+    XCTAssertEqual(Double(ocPos.z), 0.0, accuracy: 1e-4, "circular oculus centered under gable apex")
+
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any]
+    )
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
+    let wnNode = try XCTUnwrap(nodes.first(where: { ($0["name"] as? String) == "P8b_WallNet" }))
+    let wnMi = try XCTUnwrap(wnNode["mesh"] as? Int)
+    let wnPrims = try XCTUnwrap(meshes[wnMi]["primitives"] as? [[String: Any]])
+    XCTAssertEqual(wnPrims.count, 5, "named material map must produce 5 distinct primitives")
+
+    var minX = Double.infinity
+    var maxX = -Double.infinity
+    var minY = Double.infinity
+    var maxY = -Double.infinity
+    var minZ = Double.infinity
+    var maxZ = -Double.infinity
+    var totalVerts = 0
+    var seenAcc = Set<Int>()
+    for pr in wnPrims {
+      let attrs = try XCTUnwrap(pr["attributes"] as? [String: Any])
+      let ai = try XCTUnwrap(attrs["POSITION"] as? Int)
+      let acc = accs[ai]
+      if let lo = acc["min"] as? [NSNumber], lo.count >= 3 {
+        minX = min(minX, lo[0].doubleValue)
+        minY = min(minY, lo[1].doubleValue)
+        minZ = min(minZ, lo[2].doubleValue)
+      }
+      if let hi = acc["max"] as? [NSNumber], hi.count >= 3 {
+        maxX = max(maxX, hi[0].doubleValue)
+        maxY = max(maxY, hi[1].doubleValue)
+        maxZ = max(maxZ, hi[2].doubleValue)
+      }
+      if seenAcc.insert(ai).inserted {
+        totalVerts += (acc["count"] as? NSNumber)?.intValue ?? 0
+      }
+    }
+    XCTAssertEqual(minY, -1.5, accuracy: 1e-4, "sloped baseYProfile retaining leg reaches y=-1.5")
+    XCTAssertEqual(maxY, 4.4, accuracy: 1e-4, "gable topYProfile apex reaches y=4.4")
+    XCTAssertEqual(minX, -4.0, accuracy: 1e-4)
+    XCTAssertEqual(maxX, 6.1, accuracy: 1e-4)
+    XCTAssertEqual(minZ, -0.1, accuracy: 1e-4)
+    XCTAssertEqual(maxZ, 4.12, accuracy: 1e-4)
+    XCTAssertGreaterThan(totalVerts, 800, "gable oculus + wrapCorner + sloped retaining unique verts")
+  }
 }

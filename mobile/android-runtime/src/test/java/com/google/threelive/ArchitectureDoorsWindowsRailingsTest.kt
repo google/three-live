@@ -214,4 +214,65 @@ class ArchitectureDoorsWindowsRailingsTest {
     assertEquals("align:left east outer face sits at x=5", 5.0, maxX, 1e-4)
     assertTrue("64-segment circular opening with returnSplit barrel ($totalVerts > 600)", totalVerts > 600)
   }
+
+  @Test
+  fun p8bWallNetworkHubsAndProfilesParity() {
+    val gltfJson = loadResource("p8b_wall_network_hubs.gltf.json")
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+
+    val cwIdx = session.nodeIndexOf("P8b_CornerWin")
+    assertTrue("Missing P8b_CornerWin", cwIdx >= 0)
+    val cwPos = session.nodeTransform(cwIdx)!!.translation
+    assertEquals(5.2, cwPos[0].toDouble(), 1e-4)
+    assertEquals(0.9, cwPos[1].toDouble(), 1e-4)
+    assertEquals("corner-90 window aligned to wrapped L-hub", 4.0, cwPos[2].toDouble(), 1e-4)
+
+    val ocIdx = session.nodeIndexOf("P8b_GableOculus")
+    assertTrue("Missing P8b_GableOculus", ocIdx >= 0)
+    val ocPos = session.nodeTransform(ocIdx)!!.translation
+    assertEquals(3.0, ocPos[0].toDouble(), 1e-4)
+    assertEquals(2.8, ocPos[1].toDouble(), 1e-4)
+    assertEquals("circular oculus centered under gable apex", 0.0, ocPos[2].toDouble(), 1e-4)
+
+    val gltf = requireNotNull(MiniJson.parseObjectOrNull(gltfJson))
+    val nodes = (MiniJson.asList(gltf["nodes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val meshes = (MiniJson.asList(gltf["meshes"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val accs = (MiniJson.asList(gltf["accessors"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    val wnNode = requireNotNull(nodes.firstOrNull { it["name"] == "P8b_WallNet" }) { "Missing P8b_WallNet" }
+    val wnMi = (wnNode["mesh"] as Number).toInt()
+    val wnPrims = (MiniJson.asList(meshes[wnMi]["primitives"]) ?: emptyList()).mapNotNull { MiniJson.asMap(it) }
+    assertEquals("named material map must emit 5 distinct primitives", 5, wnPrims.size)
+
+    var minX = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    var minZ = Double.POSITIVE_INFINITY
+    var maxZ = Double.NEGATIVE_INFINITY
+    var totalVerts = 0
+    val seenAcc = mutableSetOf<Int>()
+    for (pr in wnPrims) {
+      val ai = (MiniJson.asMap(pr["attributes"])!!["POSITION"] as Number).toInt()
+      val acc = accs[ai]
+      val lo = MiniJson.asList(acc["min"])!!
+      val hi = MiniJson.asList(acc["max"])!!
+      minX = minOf(minX, (lo[0] as Number).toDouble())
+      minY = minOf(minY, (lo[1] as Number).toDouble())
+      minZ = minOf(minZ, (lo[2] as Number).toDouble())
+      maxX = maxOf(maxX, (hi[0] as Number).toDouble())
+      maxY = maxOf(maxY, (hi[1] as Number).toDouble())
+      maxZ = maxOf(maxZ, (hi[2] as Number).toDouble())
+      if (seenAcc.add(ai)) {
+        totalVerts += (acc["count"] as Number).toInt()
+      }
+    }
+    assertEquals("sloped baseYProfile retaining leg reaches y=-1.5", -1.5, minY, 1e-4)
+    assertEquals("gable topYProfile apex reaches y=4.4", 4.4, maxY, 1e-4)
+    assertEquals(-4.0, minX, 1e-4)
+    assertEquals(6.1, maxX, 1e-4)
+    assertEquals(-0.1, minZ, 1e-4)
+    assertEquals(4.12, maxZ, 1e-4)
+    assertTrue("gable oculus + wrapCorner + sloped retaining unique verts ($totalVerts > 800)", totalVerts > 800)
+  }
 }

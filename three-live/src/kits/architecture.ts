@@ -91,6 +91,13 @@ export interface WallOpeningSpec {
   segments?: number;
   /** Optional arched top (`true` / `'semicircular'`, `'segmental'`, `'pointed'`, or `'none'`). */
   arch?: boolean | 'semicircular' | 'segmental' | 'pointed' | 'none';
+  /**
+   * Wrap a rectangular opening cleanly through a shared degree-2 non-collinear L-junction hub
+   * (`'start'` = start hub, `'end'` = end hub; `WallNetworkGeometry` only). Both incident legs
+   * must declare a matching `wrapCorner` targeting that hub. Implies `allowFlushEdges: true`
+   * and defaults `anchor` to `'clear-start'` / `'clear-end'` with `x = 0`.
+   */
+  wrapCorner?: 'start' | 'end';
 }
 
 /** Resolved opening metadata exposed on `userData.openings[id]`. */
@@ -107,6 +114,10 @@ export interface WallOpeningMeta {
   thickness: number;
   shape: 'rect' | 'circle' | 'arch';
   radius?: number;
+  /** Set when this opening wraps through an opened degree-2 corner hub. */
+  wrapCorner?: 'start' | 'end';
+  /** World plan `[x, z]` of the opened degree-2 corner hub when `wrapCorner` is active. */
+  cornerHub?: [number, number];
 }
 
 /** One stairwell, elevator, or skylight shaft opening inside `SlabGeometry`. */
@@ -167,6 +178,20 @@ export interface WallSegmentSpec {
   thickness?: number;
   /** Wall height in meters (defaults to `WallNetworkOptions.defaultHeight ?? 2.8`). */
   height?: number;
+  /** Bottom elevation in meters (default `0`; absolute world Y when `levelY` is `0`, and reference datum for `opening.y`). */
+  baseY?: number;
+  /**
+   * Piecewise-linear bottom elevation profile `[[t, y], ...]` where `t ∈ [0, 1]` is normalized
+   * progress along authored `start → end` and `y` is elevation in meters (absolute world Y when
+   * `levelY` is `0`). Supports slopes and vertical steps (repeated `t`).
+   */
+  baseYProfile?: readonly (readonly [number, number])[];
+  /**
+   * Piecewise-linear top elevation profile `[[t, y], ...]` where `t ∈ [0, 1]` is normalized
+   * progress along authored `start → end` and `y` is elevation in meters (absolute world Y when
+   * `levelY` is `0`). Defaults to flat `baseY + height` when omitted.
+   */
+  topYProfile?: readonly (readonly [number, number])[];
   openings?: readonly WallOpeningSpec[];
   /**
    * Plan alignment of the wall relative to the directed line `start → end` with unit
@@ -705,9 +730,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments cornerPostWidth interiorFrame recess origin';
   const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4, pocketRecess: 'proud flush', grainDirection: 'horizontal vertical'};
   const _d1 = {style: _e5, hinge: 'left right', interiorFrame: 'full flush-return', origin: 'center sill'};
-  const _kOp = 'id x anchor allowFlushEdges y sillHeight width height shape radius segments arch';
-  const _dOp = {anchor: 'center start end clear-start clear-end fill-clear', shape: 'rect circle arch', arch: 'semicircular segmental pointed none'};
-  const _kWs = 'id start end thickness height openings align baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide materialKey frontMaterial backMaterial returnMaterial returnSplit';
+  const _kOp = 'id x anchor allowFlushEdges y sillHeight width height shape radius segments arch wrapCorner';
+  const _dOp = {anchor: 'center start end clear-start clear-end fill-clear', shape: 'rect circle arch', arch: 'semicircular segmental pointed none', wrapCorner: 'start end'};
+  const _kWs = 'id start end thickness height baseY baseYProfile topYProfile openings align baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide materialKey frontMaterial backMaterial returnMaterial returnSplit';
   const _dWs = {align: 'center left right', baseboardSide: 'both front back', corniceSide: 'both front back'};
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
@@ -1995,84 +2020,167 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   }
 
   type TagOp = [WallOpeningSpec, string, number];
+  type YSpan = [number, number, number, number, number, number];
   interface POp {
     id?: string; wid: string; oi: number;
     cx: number; cy: number; x0: number; x1: number; y0: number; y1: number; w: number; h: number;
     sh: 'rect' | 'circle' | 'arch'; ar?: WallOpeningSpec['arch']; r?: number; sg?: number; fl: boolean;
+    wc?: 'start' | 'end'; cHub?: Pt2;
   }
   type Splice = [number, number, number, Pt2[]];
   type HoleRec = [Pt2[], Pt2 | null];
   type WDecomp = {rc: Array<[number, number, number, number]>; sp: Splice[]; hl: HoleRec[]};
+  const mn = Math.min, mx = Math.max;
+  const lr = (a: number, b: number, t: number) => a + (b - a) * t;
+  const wcOf = (v: unknown): 'start' | 'end' | undefined => (v === 'start' || v === 'end' ? v : undefined);
+  const spY = (q: YSpan, x: number, top: boolean) => lr(q[top ? 4 : 2], q[top ? 5 : 3], clamp((x - q[0]) / (q[1] - q[0]), 0, 1));
+  const uqS = (raw: number[], eps: number, lo?: number, hi?: number) => {
+    const r: number[] = [];
+    for (const v of raw.sort((a, b) => a - b)) if (!r.length || v - r[r.length - 1] > eps) r.push(v);
+    if (lo !== undefined && r.length >= 2) { r[0] = lo; r[r.length - 1] = hi!; }
+    return r;
+  };
+  const subIv = (iv: Pt2[], y0: number, y1: number): Pt2[] =>
+    iv.flatMap(([a, b]): Pt2[] =>
+      y1 <= a + 1e-5 || y0 >= b - 1e-5 ? [[a, b]] : [...(y0 - a > 1e-4 ? [[a, y0] as Pt2] : []), ...(b - y1 > 1e-4 ? [[y1, b] as Pt2] : [])],
+    );
+
+  function wallSpans(w: WallSegmentSpec, wid: string, bY: number, h: number, warns: string[]): YSpan[] {
+    if (w.baseYProfile == null && w.topYProfile == null) return [[0, 1, bY, bY, bY + h, bY + h]];
+    const pp = (raw: unknown, lbl: string, def: number): Pt2[] => {
+      if (raw == null) return [[0, def], [1, def]];
+      const rows: Array<[number, number, number]> = [];
+      let bad = 0;
+      if (Array.isArray(raw)) raw.forEach((e, i) => (Array.isArray(e) && Number.isFinite(e[0]) && Number.isFinite(e[1]) ? rows.push([clamp(e[0], 0, 1), clamp(e[1], -100, 100), i]) : bad++));
+      if (!rows.length || bad) warns.push(`Wall "${wid}" ${lbl} ${bad ? 'non-finite' : 'invalid'}`);
+      if (!rows.length) return [[0, def], [1, def]];
+      rows.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
+      const pts: Pt2[] = [];
+      for (let i = 0, j = 0; i < rows.length; i = j + 1) {
+        for (j = i; j + 1 < rows.length && rows[j + 1][0] - rows[i][0] <= 1e-6;) j++;
+        const tv = rows[i][0], yF = rows[i][1], yL = rows[j][1];
+        if (tv <= 1e-6) pts.push([0, yL]);
+        else if (tv >= 1 - 1e-6) pts.push([1, yF]);
+        else { pts.push([tv, yF]); if (abs(yL - yF) > 1e-5) pts.push([tv, yL]); }
+      }
+      return [...(pts[0][0] > 1e-6 ? [[0, pts[0][1]] as Pt2] : []), ...pts, ...(pts[pts.length - 1][0] < 1 - 1e-6 ? [[1, pts[pts.length - 1][1]] as Pt2] : [])];
+    };
+    const bP = pp(w.baseYProfile, 'baseYProfile', bY), tP = pp(w.topYProfile, 'topYProfile', bY + h);
+    const ev = (p: Pt2[], t: number, rt: boolean): number => {
+      for (let i = rt ? p.length - 1 : 0; rt ? i >= 0 : i < p.length; i += rt ? -1 : 1) if (abs(p[i][0] - t) <= 1e-6) return p[i][1];
+      const i = p.findIndex((q, k) => k + 1 < p.length && t > q[0] && t < p[k + 1][0]);
+      return lr(p[i][1], p[i + 1][1], (t - p[i][0]) / (p[i + 1][0] - p[i][0]));
+    };
+    const ts = uqS([...bP, ...tP].map((q) => q[0]), 1e-6, 0, 1), sp: YSpan[] = [];
+    let inv = 0;
+    for (let k = 0; k < ts.length - 1; k++) {
+      const ta = ts[k], tb = ts[k + 1], ba = ev(bP, ta, true), bb = ev(bP, tb, false), ua = ev(tP, ta, true), ub = ev(tP, tb, false);
+      const da = ua - ba - 0.01, db = ub - bb - 0.01;
+      if (da < -1e-6 || db < -1e-6) inv = 1;
+      if ((da > 0) !== (db > 0)) {
+        const f = da / (da - db), tx = lr(ta, tb, f), bx = lr(ba, bb, f);
+        sp.push([ta, tx, ba, bx, mx(ua, ba + 0.01), bx + 0.01], [tx, tb, bx, bb, bx + 0.01, mx(ub, bb + 0.01)]);
+      } else sp.push([ta, tb, ba, bb, mx(ua, ba + 0.01), mx(ub, bb + 0.01)]);
+    }
+    if (inv) warns.push(`Wall "${wid}" topYProfile < baseYProfile; clamped`);
+    return sp.filter((q) => q[1] - q[0] > 1e-6);
+  }
+
+  function clipSpans(spT: readonly YSpan[], s0: number, s1: number, x0: number, x1: number): YSpan[] {
+    const rL = s1 - s0, f0 = spT[0], l0 = spT[spT.length - 1], out: YSpan[] = [];
+    for (const q of [[x0, s0, f0[2], f0[2], f0[4], f0[4]], ...spT.map((p) => [s0 + p[0] * rL, s0 + p[1] * rL, p[2], p[3], p[4], p[5]]), [s1, x1, l0[3], l0[3], l0[5], l0[5]]] as YSpan[]) {
+      const c0 = mx(x0, q[0]), c1 = mn(x1, q[1]);
+      if (c1 - c0 > 1e-6 && q[1] - q[0] > 1e-6) out.push([c0, c1, spY(q, c0, false), spY(q, c1, false), spY(q, c0, true), spY(q, c1, true)]);
+    }
+    if (!out.length) out.push([x0, x1, f0[2], f0[2], f0[4], f0[4]]);
+    out[0][0] = x0; out[out.length - 1][1] = x1;
+    for (let k = 0; k < out.length - 1; k++) out[k + 1][0] = out[k][1];
+    return out;
+  }
+
+  function spanBounds(sp: readonly YSpan[], xa: number, xb: number): Pt2 {
+    let lo = -1e9, hi = 1e9;
+    for (const q of sp) {
+      const c0 = mx(xa, q[0]), c1 = mn(xb, q[1]);
+      if (c1 > c0 + 1e-6) { lo = mx(lo, spY(q, c0, false), spY(q, c1, false)); hi = mn(hi, spY(q, c0, true), spY(q, c1, true)); }
+    }
+    return lo <= hi ? [lo, hi] : [sp[0][2], sp[0][4]];
+  }
 
   function resolveWallOps(
     items: readonly TagOp[], s0: number, s1: number, c0: number, c1: number,
     h: number, mg: number, strict: boolean, warns?: string[], widW?: string,
+    bY = 0, yBnd?: (a: number, b: number) => Pt2, isSl = false,
   ): POp[] {
-    const sp = c1 - c0;
-    const out: POp[] = [];
+    const sp = c1 - c0, out: POp[] = [];
     for (const [op, wid, oi] of items) {
       if (!op) continue;
-      const a = op.anchor ?? 'center';
-      const isFC = a === 'fill-clear';
-      const fl = op.allowFlushEdges ?? (isFC || a === 'clear-start' || a === 'clear-end');
+      let wc = wcOf(op.wrapCorner);
+      const a = op.anchor ?? (wc ? `clear-${wc}` : 'center'), isFC = a === 'fill-clear';
+      const fl = !!wc || (op.allowFlushEdges ?? (isFC || a === 'clear-start' || a === 'clear-end'));
       const hasA = hasArchSpec(op.arch);
       const sh: POp['sh'] = op.shape === 'circle' ? 'circle' : op.shape === 'arch' || hasA ? 'arch' : 'rect';
       const ar = sh === 'arch' ? (hasA ? op.arch : 'semicircular') : undefined;
-      const xv = num(op.x, 0);
-      const yr = Math.max(0, num(op.y ?? op.sillHeight, 0));
+      const xv = num(op.x, 0), yr = num(op.y ?? op.sillHeight, 0), sillR = bY + (yBnd ? yr : mx(0, yr));
       const aCx = (w: number) =>
         a === 'start' ? s0 + xv + w * 0.5 : a === 'end' ? s1 - xv - w * 0.5
           : a === 'clear-start' ? c0 + xv + w * 0.5 : a === 'clear-end' ? c1 - xv - w * 0.5
             : isFC ? (c0 + c1) * 0.5 : (s0 + s1) * 0.5 + xv;
-      const eps = fl ? Math.min(1e-3, sp * 0.01, h * 0.01) : mg;
-      const pad = fl ? 0 : mg;
       const minD = fl ? 0.02 : 0.08;
-      const skip = (why: string) => { warns?.push(`Wall "${widW}" opening at x=${r6(xv)} ${why}; skipped`); };
-      let x0: number, x1: number, y0: number, y1: number, r: number | undefined, sg: number | undefined;
+      const epsOf = (lh: number) => (fl ? mn(1e-3, sp * 0.01, mx(0.01, lh) * 0.01) : mn(mg, mx(0.002, lh * 0.05)));
+      const wrn = (msg: string) => warns?.push(`Wall "${widW}" opening at x=${r6(xv)} ${msg}`);
+      let x0: number, x1: number, y0: number, y1: number, eps = 0, r: number | undefined, sg: number | undefined;
       if (sh === 'circle') {
-        if (op.radius != null && num(op.radius, -1) <= 0) { skip('has invalid radius'); continue; }
-        const maxR = Math.min(sp, h) * 0.5 - eps;
-        if (maxR < 0.02) { skip('exceeds clear span'); continue; }
-        const wIn = isFC ? Math.max(0.04, sp - 2 * Math.max(0, xv)) : num(op.width ?? op.height, 0.9);
-        const hIn = num(op.height, wIn);
-        r = clamp(op.radius != null ? num(op.radius, 0.45) : Math.min(wIn, hIn) * 0.5, 0.02, maxR);
-        const cy = clamp(op.radius == null && op.height != null ? yr + hIn * 0.5 : yr + r, eps + r, h - eps - r);
-        y0 = cy - r; y1 = cy + r;
+        if (op.radius != null && num(op.radius, -1) <= 0) { wrn('invalid radius'); continue; }
+        const wIn = isFC ? mx(0.04, sp - 2 * mx(0, xv)) : num(op.width ?? op.height, 0.9), hIn = num(op.height, wIn);
+        const rReq = op.radius != null ? num(op.radius, 0.45) : mn(wIn, hIn) * 0.5;
+        const rE = clamp(rReq, 0.02, mx(0.02, sp * 0.5)), cxE = aCx(rE * 2);
+        const fitC = (a0: number, b0: number) => {
+          const [lo, hi] = yBnd ? yBnd(a0, b0) : [bY, bY + h];
+          eps = epsOf(hi - lo);
+          return [lo, hi, mn(sp, hi - lo) * 0.5 - eps];
+        };
+        let [loY, hiY, maxR] = fitC(clamp(cxE - rE, c0, c1), clamp(cxE + rE, c0, c1));
+        if (maxR < 0.02) { wrn('exceeds elevation profile'); continue; }
+        r = clamp(rReq, 0.02, maxR);
         const cxR = aCx(r * 2);
         if (cxR + r < c0 + 0.02 || cxR - r > c1 - 0.02 || (strict && !fl && (cxR - r < c0 + mg || cxR + r > c1 - mg))) {
-          skip('overlaps junction trim'); continue;
+          wrn('overlaps junction trim'); continue;
         }
         const cx = clamp(cxR, c0 + eps + r, c1 - eps - r);
-        x0 = cx - r; x1 = cx + r; sg = clampInt(op.segments, 8, MAX_SEGS, 64);
+        if (yBnd && isSl) { [loY, hiY, maxR] = fitC(cx - r, cx + r); if (maxR < 0.02) { wrn('exceeds elevation profile'); continue; } r = mn(r, maxR); }
+        const cyReq = op.radius == null && op.height != null ? sillR + hIn * 0.5 : sillR + r, cy = clamp(cyReq, loY + eps + r, hiY - eps - r);
+        if (isSl && (r < rReq - 1e-4 || abs(cy - cyReq) > 1e-4)) wrn('exceeds elevation profile; clipped');
+        y0 = cy - r; y1 = cy + r; x0 = cx - r; x1 = cx + r; sg = clampInt(op.segments, 8, MAX_SEGS, 64);
       } else {
-        const isD = yr <= 0.02;
-        const tg = sh === 'arch' ? eps : pad;
-        y0 = (fl ? yr <= 1e-4 : isD) ? 0 : clamp(yr, pad, Math.max(0, h - pad - tg - minD));
-        y1 = y0 + clamp(num(op.height, isD ? 2.1 : 1.2), minD, h - tg - y0);
-        if (fl && !tg && h - y1 <= 1e-4) y1 = h;
-        const w = isFC
-          ? (fl ? sp - 2 * Math.max(0, xv) : clamp(sp - 2 * Math.max(mg, xv), 0.08, sp - 2 * mg))
-          : (fl ? Math.max(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, Math.max(0.08, s1 - s0 - (strict ? 0 : 2 * mg))));
-        const cxR = aCx(w);
-        x0 = cxR - w * 0.5; x1 = cxR + w * 0.5;
-        if (strict && !fl && (x0 < c0 + mg || x1 > c1 - mg)) { skip('overlaps junction trim'); continue; }
+        const w = isFC ? (fl ? sp - 2 * mx(0, xv) : clamp(sp - 2 * mx(mg, xv), 0.08, sp - 2 * mg))
+          : (fl ? mx(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, mx(0.08, s1 - s0 - (strict ? 0 : 2 * mg))));
+        const cxR = aCx(w); x0 = cxR - w * 0.5; x1 = cxR + w * 0.5;
+        if (strict && !fl && (x0 < c0 + mg || x1 > c1 - mg)) { wrn('overlaps junction trim'); continue; }
         if (fl) {
           x0 = clamp(x0, c0, c1); x1 = clamp(x1, c0, c1);
-          if (x0 - c0 <= 1e-4) x0 = c0;
-          if (c1 - x1 <= 1e-4) x1 = c1;
-          if (x1 - x0 < 0.02) { skip('overlaps junction trim'); continue; }
-        } else if (!strict) {
-          const cx = clamp(cxR, c0 + mg + w * 0.5, c1 - mg - w * 0.5);
-          x0 = cx - w * 0.5; x1 = cx + w * 0.5;
-        }
+          if (x0 - c0 <= (wc === 'start' ? 1e-3 : 1e-4)) x0 = c0;
+          if (c1 - x1 <= (wc === 'end' ? 1e-3 : 1e-4)) x1 = c1;
+          if (x1 - x0 < 0.02) { wrn('overlaps junction trim'); continue; }
+        } else if (!strict) { const cx = clamp(cxR, c0 + mg + w * 0.5, c1 - mg - w * 0.5); x0 = cx - w * 0.5; x1 = cx + w * 0.5; }
+        const [loY, hiY] = yBnd ? yBnd(x0, x1) : [bY, bY + h];
+        eps = epsOf(hiY - loY);
+        const pad = fl ? 0 : eps, tg = sh === 'arch' ? eps : pad, reqH = num(op.height, yr <= 0.02 ? 2.1 : 1.2);
+        y0 = sillR <= loY + (fl ? 1e-4 : 0.02) ? loY : clamp(sillR, loY + pad, mx(loY, hiY - pad - tg - minD));
+        const av = hiY - tg - y0;
+        if (hiY - loY - pad - tg < minD || av < minD) { wrn('exceeds elevation profile'); continue; }
+        if (isSl && (sillR < loY - 1e-4 || sillR > hiY - pad - tg - minD + 1e-4 || y0 + reqH > hiY - tg + 1e-4)) wrn('exceeds elevation profile; clipped');
+        y1 = y0 + clamp(reqH, minD, av);
+        if (fl && !tg && hiY - y1 <= 1e-4) y1 = hiY;
+      }
+      if (wc && (sh !== 'rect' || (wc === 'start' ? x0 > c0 + 1e-3 : x1 < c1 - 1e-3))) {
+        wrn(`wrapCorner="${wc}" ${sh !== 'rect' ? 'requires rect' : 'does not reach hub'}`); wc = undefined;
       }
       if (out.some((p) => {
-        const gX = sh === 'circle' || p.sh === 'circle' ? Math.max(eps, 1e-3) : !fl && !p.fl ? mg * 0.5 : -1e-4;
-        const gTop = sh === 'arch' ? Math.max(gX, eps) : gX;
-        const gBot = p.sh === 'arch' ? Math.max(gX, eps) : gX;
-        return x0 < p.x1 + gX && x1 > p.x0 - gX && y0 < p.y1 + gBot && y1 > p.y0 - gTop;
-      })) { skip('overlaps another opening'); continue; }
-      out.push({id: op.id || undefined, wid, oi, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, x0, x1, y0, y1, w: x1 - x0, h: y1 - y0, sh, ar, r, sg, fl});
+        const gX = sh === 'circle' || p.sh === 'circle' ? mx(eps, 1e-3) : !fl && !p.fl ? mg * 0.5 : -1e-4;
+        return x0 < p.x1 + gX && x1 > p.x0 - gX && y0 < p.y1 + (p.sh === 'arch' ? mx(gX, eps) : gX) && y1 > p.y0 - (sh === 'arch' ? mx(gX, eps) : gX);
+      })) { wrn('overlaps another opening; skipped'); continue; }
+      out.push({id: op.id || undefined, wid, oi, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, x0, x1, y0, y1, w: x1 - x0, h: y1 - y0, sh, ar, r, sg, fl, wc});
     }
     return out.sort((a, b) => a.x0 - b.x0 || a.y0 - b.y0);
   }
@@ -2084,35 +2192,26 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (let i = 0; i < chain.length - 1; i++) {
         const a = chain[i], b = chain[i + 1], iA = a[1] >= yLo - 1e-7, iB = b[1] >= yLo - 1e-7;
         if (iA && !cl.length) cl.push([a[0], yLo]);
-        if (iA !== iB) {
-          const dy = b[1] - a[1];
-          const t = abs(dy) > 1e-12 ? clamp((yLo - a[1]) / dy, 0, 1) : 0;
-          cl.push([a[0] + t * (b[0] - a[0]), yLo]);
-        }
+        if (iA !== iB) cl.push([lr(a[0], b[0], abs(b[1] - a[1]) > 1e-12 ? clamp((yLo - a[1]) / (b[1] - a[1]), 0, 1) : 0), yLo]);
         if (iB) cl.push(b);
       }
       if (cl.length >= 3) sp.push([cl[0][0], cl[cl.length - 1][0], yLo, cl.slice(1, -1)]);
     };
     for (const o of placed) {
-      const rx0 = Math.max(xMin, o.x0), rx1 = Math.min(xMax, o.x1), ry0 = Math.max(yLo, o.y0), ry1 = Math.min(yHi, o.y1);
+      const rx0 = mx(xMin, o.x0), rx1 = mn(xMax, o.x1), ry0 = mx(yLo, o.y0), ry1 = mn(yHi, o.y1);
       if (rx1 - rx0 <= 1e-5 || ry1 - ry0 <= 1e-5) continue;
       if (o.sh === 'rect') { rc.push([rx0, rx1, ry0, ry1]); continue; }
       if (o.sh === 'circle') {
         const sg = o.sg ?? 64;
         const pts: Pt2[] = Array.from({length: sg}, (_, i) => [o.cx + o.r! * Math.cos((-i * TAU) / sg), o.cy + o.r! * Math.sin((-i * TAU) / sg)]);
-        if (o.x0 > xMin + 1e-4 && o.x1 < xMax - 1e-4 && o.y0 > yLo + 1e-4 && o.y1 < yHi - 1e-4) {
-          hl.push([pts, [o.cx, o.cy]]);
-        } else if (o.y1 < yHi - 1e-5) {
-          const q = Math.round(sg * 0.25) % sg;
-          clipLo([...pts.slice(q), ...pts.slice(0, q + 1)]);
-        } else rc.push([rx0, rx1, ry0, ry1]);
+        if (o.x0 > xMin + 1e-4 && o.x1 < xMax - 1e-4 && o.y0 > yLo + 1e-4 && o.y1 < yHi - 1e-4) hl.push([pts, [o.cx, o.cy]]);
+        else if (o.y1 < yHi - 1e-5) { const q = Math.round(sg * 0.25) % sg; clipLo([...pts.slice(q), ...pts.slice(0, q + 1)]); }
+        else rc.push([rx0, rx1, ry0, ry1]);
       } else {
-        // Route all arches (interior and edge-touching) through rectilinear grid + splice
-        // so arches flush-adjacent to other openings merge cleanly into a single manifold loop.
         const {sY, pts} = makeArchArcPts(o.cx, o.y0, o.w, o.h, o.ar);
-        if (sY > yLo + 1e-5) rc.push([rx0, rx1, ry0, Math.min(sY, yHi)]);
+        if (sY > yLo + 1e-5) rc.push([rx0, rx1, ry0, mn(sY, yHi)]);
         if (sY < yHi - 1e-5) {
-          if (yHi < o.y1 - 1e-5) rc.push([rx0, rx1, Math.max(yLo, sY), yHi]);
+          if (yHi < o.y1 - 1e-5) rc.push([rx0, rx1, mx(yLo, sY), yHi]);
           else if (yLo <= sY + 1e-5) sp.push([o.x0, o.x1, sY, pts]);
           else clipLo([[o.x0, sY], ...pts, [o.x1, sY]]);
         }
@@ -2121,81 +2220,96 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     return {rc, sp, hl};
   }
 
-  function solidIv(rc: WDecomp['rc'], ex: number, isA: boolean, h: number): Pt2[] {
-    let iv: Pt2[] = [[0, h]];
-    for (const [x0, x1, y0, y1] of rc) {
-      if (isA ? x0 > ex + 1e-4 : x1 < ex - 1e-4) continue;
-      iv = iv.flatMap(([a, b]): Pt2[] =>
-        y1 <= a + 1e-5 || y0 >= b - 1e-5 ? [[a, b]] : [...(y0 - a > 1e-4 ? [[a, y0] as Pt2] : []), ...(b - y1 > 1e-4 ? [[y1, b] as Pt2] : [])],
-      );
-    }
-    return iv;
-  }
+  const solidIv = (rc: WDecomp['rc'], ex: number, isA: boolean, yLo: number, yHi: number): Pt2[] =>
+    rc.reduce<Pt2[]>((iv, [x0, x1, y0, y1]) => ((isA ? x0 > ex + 1e-4 : x1 < ex - 1e-4) ? iv : subIv(iv, y0, y1)), [[yLo, yHi]]);
 
   function buildWallElev(
     xMin: number, xMax: number, yLo: number, yHi: number, z0: number, z1: number,
     dc: WDecomp, kL?: readonly number[], kR?: readonly number[], zSplit?: number,
+    spansIn?: readonly YSpan[],
   ): RawBufs {
-    const uq = (a: number[], lo: number, hi: number) => {
-      const r: number[] = [];
-      for (const v of a.sort((p, q) => p - q)) if (!r.length || v - r[r.length - 1] > 1e-5) r.push(v);
-      if (r.length >= 2) { r[0] = lo; r[r.length - 1] = hi; }
-      return r;
-    };
-    const xs = uq([xMin, xMax, ...dc.rc.flatMap((r) => [r[0], r[1]]), ...dc.sp.flatMap((s) => [s[0], s[1]])], xMin, xMax);
-    const ys = uq([yLo, yHi, ...dc.rc.flatMap((r) => [r[2], r[3]]), ...dc.sp.map((s) => s[2])], yLo, yHi);
-    const nx = xs.length - 1, ny = ys.length - 1, st = nx + 1;
-    if (nx < 1 || ny < 1) return {pos: [], nrm: [], uv: [], idx: []};
-    const sol = new Uint8Array(nx * ny);
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        const cx = (xs[i] + xs[i + 1]) * 0.5, cy = (ys[j] + ys[j + 1]) * 0.5;
-        sol[j * nx + i] = dc.rc.some((r) => cx > r[0] && cx < r[1] && cy > r[2] && cy < r[3]) ? 0 : 1;
-      }
-    }
-    const eMap = new Uint8Array(st * (ny + 1) * 4);
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        if (!sol[j * nx + i]) continue;
-        if (!j || !sol[(j - 1) * nx + i]) eMap[(j * st + i) * 4] = 1;
-        if (i === nx - 1 || !sol[j * nx + i + 1]) eMap[(j * st + i + 1) * 4 + 1] = 1;
-        if (j === ny - 1 || !sol[(j + 1) * nx + i]) eMap[((j + 1) * st + i + 1) * 4 + 2] = 1;
-        if (!i || !sol[j * nx + i - 1]) eMap[((j + 1) * st + i) * 4 + 3] = 1;
-      }
-    }
-    const near = (a: number[], v: number) => a.findIndex((e) => Math.abs(e - v) <= 1e-4);
-    const pin = new Set(dc.sp.flatMap(([a, b, y]) => { const iy = near(ys, y) * st; return [iy + near(xs, a), iy + near(xs, b)]; }));
-    const dX = [1, 0, -1, 0], dY = [0, 1, 0, -1];
-    const outers: Array<[Pt2[], number, Pt2[][], Array<Pt2 | null>]> = [];
-    const holes: HoleRec[] = [...dc.hl];
-    for (let ei = 0; ei < eMap.length; ei++) {
-      if (!eMap[ei]) continue;
-      const v0 = ei >> 2, d0 = ei & 3;
-      let x = (v0 % st) + dX[d0], y = ((v0 / st) | 0) + dY[d0], d = d0;
-      eMap[ei] = 0;
-      const simp: Pt2[] = [];
-      for (;;) {
-        const v = y * st + x;
-        let d2 = -1;
-        for (const c of [(d + 1) & 3, d, (d + 3) & 3]) {
-          if ((v === v0 && c === d0) || eMap[v * 4 + c]) { d2 = c; break; }
+    const spL: readonly YSpan[] = spansIn?.length ? spansIn : [[xMin, xMax, yLo, yLo, yHi, yHi]];
+    const xRaw = [xMin, xMax, ...spL.flatMap((q) => [q[0], q[1]]), ...dc.rc.flatMap((r) => [r[0], r[1]]), ...dc.sp.flatMap((s) => [s[0], s[1]])];
+    for (const q of spL) {
+      for (const y of [...dc.rc.flatMap((r) => [r[2], r[3]]), ...dc.sp.map((s) => s[2])]) {
+        for (const [ya, yb] of [[q[2], q[3]], [q[4], q[5]]]) {
+          if (abs(yb - ya) > 1e-6) { const f = (y - ya) / (yb - ya); if (f > 1e-6 && f < 1 - 1e-6) xRaw.push(lr(q[0], q[1], f)); }
         }
-        if (d2 !== d || pin.has(v)) simp.push([xs[x], ys[y]]);
-        if (d2 < 0 || (v === v0 && d2 === d0)) break;
-        eMap[v * 4 + d2] = 0;
-        x += dX[d2]; y += dY[d2]; d = d2;
       }
+    }
+    const xs = uqS(xRaw, 1e-5, xMin, xMax), nx = xs.length - 1;
+    if (nx < 1) return {pos: [], nrm: [], uv: [], idx: []};
+    type Q4 = [number, number, number, number];
+    const cols: Q4[][] = Array.from({length: nx}, (_, i) => {
+      const xa = xs[i], xb = xs[i + 1], xm = (xa + xb) * 0.5;
+      const q = spL.find((p) => xm >= p[0] - 1e-6 && xm <= p[1] + 1e-6) ?? spL[0];
+      let tr: Q4[] = [[spY(q, xa, false), spY(q, xb, false), spY(q, xa, true), spY(q, xb, true)]];
+      for (const [rx0, rx1, ry0, ry1] of dc.rc) {
+        if (xm <= rx0 || xm >= rx1) continue;
+        tr = tr.flatMap(([l0, l1, h0, h1]): Q4[] =>
+          ry1 <= (l0 + l1) * 0.5 + 1e-6 || ry0 >= (h0 + h1) * 0.5 - 1e-6
+            ? [[l0, l1, h0, h1]]
+            : [...(ry0 > (l0 + l1) * 0.5 + 1e-6 ? [[mn(l0, ry0), mn(l1, ry0), ry0, ry0] as Q4] : []),
+               ...(ry1 < (h0 + h1) * 0.5 - 1e-6 ? [[ry1, ry1, mx(h0, ry1), mx(h1, ry1)] as Q4] : [])],
+        );
+      }
+      return tr;
+    });
+    const yL: number[][] = [], vB: number[] = [], vP: Pt2[] = [];
+    const addY = (a: number[], v: number) => { if (!a.some((e) => abs(e - v) < 1e-5)) a.push(v); };
+    const snY = (a: number[], v: number) => a.reduce((b, e, k) => (abs(e - v) < abs(a[b] - v) ? k : b), 0);
+    for (let i = 0; i <= nx; i++) {
+      const a: number[] = [];
+      for (const v of [...(i === 0 && kL ? kL : []), ...(i === nx && kR ? kR : [])]) addY(a, v);
+      for (const s of dc.sp) if (abs(xs[i] - s[0]) < 1e-4 || abs(xs[i] - s[1]) < 1e-4) addY(a, s[2]);
+      if (i > 0) for (const t of cols[i - 1]) { addY(a, t[1]); addY(a, t[3]); }
+      if (i < nx) for (const t of cols[i]) { addY(a, t[0]); addY(a, t[2]); }
+      a.sort((p, q) => p - q); vB.push(vP.length); yL.push(a);
+      for (const y of a) vP.push([xs[i], y]);
+    }
+    const sC: Q4[][] = cols.map((tr, i) => tr.map(([l0, l1, h0, h1]): Q4 => {
+      const a0 = snY(yL[i], l0), a1 = snY(yL[i + 1], l1);
+      return [a0, a1, mx(a0, snY(yL[i], h0)), mx(a1, snY(yL[i + 1], h1))];
+    }).filter((t) => t[2] > t[0] || t[3] > t[1]));
+    const ed: Pt2[] = [], oE: number[][] = vP.map(() => []);
+    const addE = (u: number, v: number) => { oE[u].push(ed.length); ed.push([u, v]); };
+    sC.forEach((tr, i) => { for (const [a0, a1, b0, b1] of tr) { addE(vB[i] + a0, vB[i + 1] + a1); addE(vB[i + 1] + b1, vB[i] + b0); } });
+    for (let i = 0; i <= nx; i++) {
+      for (let j = 0; j < yL[i].length - 1; j++) {
+        const iL = i > 0 && sC[i - 1].some((t) => t[1] <= j && j < t[3]), iR = i < nx && sC[i].some((t) => t[0] <= j && j < t[2]);
+        if (iL !== iR) addE(vB[i] + j + (iL ? 0 : 1), vB[i] + j + (iL ? 1 : 0));
+      }
+    }
+    const pin = (p: Pt2) => (kL && abs(p[0] - xMin) < 1e-5) || (kR && abs(p[0] - xMax) < 1e-5) || dc.sp.some((q) => abs(p[1] - q[2]) < 1e-4 && (abs(p[0] - q[0]) < 1e-4 || abs(p[0] - q[1]) < 1e-4));
+    const used = new Uint8Array(ed.length), outers: Array<[Pt2[], number, Pt2[][], Array<Pt2 | null>]> = [], holes: HoleRec[] = [...dc.hl];
+    for (let e0 = 0; e0 < ed.length; e0++) {
+      if (used[e0]) continue;
+      used[e0] = 1;
+      const raw: Pt2[] = [];
+      for (let ce = e0, g = 0; g <= ed.length; g++) {
+        const pu = vP[ed[ce][0]], v = ed[ce][1], pv = vP[v], bA = Math.atan2(pu[1] - pv[1], pu[0] - pv[0]);
+        raw.push(pv);
+        let best = -1, bT = 99;
+        for (const c of oE[v]) {
+          if (c !== e0 && used[c]) continue;
+          const pw = vP[ed[c][1]];
+          let tr = (bA - Math.atan2(pw[1] - pv[1], pw[0] - pv[0])) % TAU;
+          if (tr <= 1e-9) tr += TAU;
+          if (tr < bT) { bT = tr; best = c; }
+        }
+        if (best < 0 || best === e0) break;
+        used[best] = 1; ce = best;
+      }
+      const n = raw.length, simp = raw.filter((b, k) => {
+        if (pin(b)) return true;
+        const a = raw[(k + n - 1) % n], c = raw[(k + 1) % n], ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1];
+        return abs(ux * vy - uy * vx) > 1e-7 * hyp(ux, uy) * hyp(vx, vy) || ux * vx + uy * vy <= 0;
+      });
       const loop: Pt2[] = [];
       simp.forEach((a, k) => {
-        const b = simp[(k + 1) % simp.length];
-        loop.push(a);
-        const s = dc.sp.find((q) => Math.abs(a[0] - q[0]) < 1e-4 && Math.abs(b[0] - q[1]) < 1e-4 && Math.abs(a[1] - q[2]) < 1e-4 && Math.abs(b[1] - q[2]) < 1e-4);
+        const b = simp[(k + 1) % simp.length]; loop.push(a);
+        const s = dc.sp.find((q) => abs(a[0] - q[0]) < 1e-4 && abs(b[0] - q[1]) < 1e-4 && abs(a[1] - q[2]) < 1e-4 && abs(b[1] - q[2]) < 1e-4);
         if (s) loop.push(...s[3]);
-        else if (kL && Math.abs(a[0] - xMin) < 1e-5 && Math.abs(b[0] - xMin) < 1e-5 && a[1] > b[1]) {
-          for (let i = kL.length - 1; i >= 0; i--) if (kL[i] > b[1] + 1e-4 && kL[i] < a[1] - 1e-4) loop.push([xMin, kL[i]]);
-        } else if (kR && Math.abs(a[0] - xMax) < 1e-5 && Math.abs(b[0] - xMax) < 1e-5 && b[1] > a[1]) {
-          for (const ym of kR) if (ym > a[1] + 1e-4 && ym < b[1] - 1e-4) loop.push([xMax, ym]);
-        }
       });
       const ar = signedArea2D(loop);
       if (ar > 1e-10) outers.push([loop, ar, [], []]);
@@ -2207,8 +2321,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (const o of outers) {
         if (o[1] <= hA + 1e-10 || (best && o[1] >= best[1])) continue;
         let ok = false;
-        const q = o[0];
-        for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
+        for (let q = o[0], i = 0, j = q.length - 1; i < q.length; j = i++) {
           if (q[i][1] > p[1] !== q[j][1] > p[1] && p[0] < ((q[j][0] - q[i][0]) * (p[1] - q[i][1])) / (q[j][1] - q[i][1]) + q[i][0]) ok = !ok;
         }
         if (ok) best = o;
@@ -2229,39 +2342,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const pS: [number, number, number] = [r6(wx), r6(wy0), r6(wz)];
     const pC: [number, number, number] = [r6(wx), r6(wy0 + o.h * 0.5), r6(wz)];
     const fn: [number, number, number] = [r6(nx), 0, r6(nz)];
-    const fS: StairFrame = {position: pS, normal: fn, up: [0, 1, 0]};
-    const fC: StairFrame = {position: pC, normal: fn, up: [0, 1, 0]};
-    frames[`${key}_sill`] = fS;
-    frames[`${key}_center`] = fC;
-    if (legIdx !== undefined && !frames[`opening_${legIdx}_sill`]) {
-      frames[`opening_${legIdx}_sill`] = fS;
-      frames[`opening_${legIdx}_center`] = fC;
-    }
+    const fS: StairFrame = {position: pS, normal: fn, up: [0, 1, 0]}, fC: StairFrame = {position: pC, normal: fn, up: [0, 1, 0]};
+    frames[`${key}_sill`] = fS; frames[`${key}_center`] = fC;
+    if (legIdx !== undefined && !frames[`opening_${legIdx}_sill`]) { frames[`opening_${legIdx}_sill`] = fS; frames[`opening_${legIdx}_center`] = fC; }
     meta[key] = {
       id: key, wallId: o.wid, position: pS, center: pC, rotationY: r6(rotY), frontNormal: fn,
       width: r6(o.w), height: r6(o.h), sill: r6(o.y0), thickness: r6(t), shape: o.sh,
       ...(o.sh === 'circle' ? {radius: r6(o.r!)} : {}),
+      ...(o.wc && o.cHub ? {wrapCorner: o.wc, cornerHub: o.cHub} : {}),
     };
   }
 
   function emitWallTrim(
     dst: RawBufs[], placed: readonly POp[], x0: number, x1: number, m0: number, m1: number,
     proj: number, pref: 'both' | 'front' | 'back', hT: number, cuts: (o: POp) => boolean,
-    onlyZ = 0, inset = 0, zEps = 1e-4, xf?: (b: RawBufs) => void, mat?: number,
+    onlyZ = 0, inset = 0, zEps = 1e-4, xf?: (b: RawBufs) => void, mat?: number, m0b = m0,
   ) {
-    if (m1 - m0 <= 1e-3) return;
+    const th = m1 - m0, dx = x1 - x0;
+    if (th <= 1e-3 || dx <= 1e-4) return;
     const sides = (pref === 'front' ? [1] : pref === 'back' ? [-1] : [-1, 1]).filter((s) => !onlyZ || s === onlyZ);
+    const sl = abs(m0b - m0) > 1e-5;
     const add = (a: number, b: number) => {
-      const rl = b - a - 2 * inset;
+      const a0 = a + inset, b0 = b - inset, rl = b0 - a0;
       if (rl <= 0.04) return;
+      const ya = lr(m0, m0b, (a0 - x0) / dx), yb = lr(m0, m0b, (b0 - x0) / dx);
       for (const s of sides) {
-        const bx = buildBox((a + b) * 0.5, (m0 + m1) * 0.5, s * (hT + proj * 0.5 + zEps), rl, m1 - m0, proj);
-        xf?.(bx);
-        dst.push(mat !== undefined ? tagRaw(bx, mat) : bx);
+        const zc = s * (hT + proj * 0.5 + zEps);
+        const bx = sl ? extrudeProfile([[a0, ya], [b0, yb], [b0, yb + th], [a0, ya + th]], [], zc - proj * 0.5, zc + proj * 0.5, 'z')
+          : buildBox((a0 + b0) * 0.5, m0 + th * 0.5, zc, rl, th, proj);
+        xf?.(bx); dst.push(mat !== undefined ? tagRaw(bx, mat) : bx);
       }
     };
     let rx = x0;
-    for (const o of placed) if (cuts(o)) { add(rx, o.x0 - 0.006); rx = Math.max(rx, o.x1 + 0.006); }
+    for (const o of placed) if (cuts(o)) { add(rx, mn(x1, o.x0 - 0.006)); rx = mx(rx, o.x1 + 0.006); }
     add(rx, x1);
   }
 
@@ -2372,6 +2485,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     // 2D CCW plan coords `(u, v) = (x, -z)` (+Y up).
     interface CW {
       id: string; r: [Pt2, Pt2]; p: [Pt2, Pt2]; du: number; dv: number; l: number; t: number; h: number;
+      bY: number; spT: YSpan[]; maxH: number;
       al: boolean; ops: TagOp[]; bH: number; bP: number; bS: 'both' | 'front' | 'back';
       cH: number; cP: number; cS: 'both' | 'front' | 'back';
       fk?: string; bk?: string; rk?: string; rs?: number;
@@ -2388,6 +2502,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       if (l < 0.02) return;
       const du = (rB[0] - rA[0]) / l, dv = (rB[1] - rA[1]) / l;
       const h = clamp(num(w.height, dH), 0.2, 30), t = clamp(num(w.thickness, dT), 0.02, 4);
+      const bY = clamp(num(w.baseY, 0), -100, 100);
       const sh = w.align === 'left' ? t * 0.5 : w.align === 'right' ? -t * 0.5 : 0;
       if (sh) hasAl = true;
       const mk = nk(w.materialKey), fk = nk(w.frontMaterial) ?? mk, bk = nk(w.backMaterial) ?? mk;
@@ -2396,6 +2511,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       if (fk || bk || rk) hasNM = true;
       if (rs !== undefined) hasRS = true;
       const id = w.id || `wall_${i}`;
+      const spT = wallSpans(w, id, bY, h, warns);
+      const dhs = spT.flatMap((q) => [q[4] - q[2], q[5] - q[3]]), minH = mn(...dhs), maxH = mx(...dhs);
       const ops: TagOp[] = [];
       if (Array.isArray(w.openings)) {
         w.openings.slice(0, MAX_OPENINGS).forEach((op, oi) => {
@@ -2404,9 +2521,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       }
       cw.push({
         id, r: [rA, rB], p: [[rA[0] + sh * dv, rA[1] - sh * du], [rB[0] + sh * dv, rB[1] - sh * du]],
-        du, dv, l, t, h, al: sh !== 0, ops,
-        bH: clamp(num(w.baseboardHeight, dBH), 0, h * 0.25), bP: clamp(num(w.baseboardProjection, dBP), 0.002, 0.2), bS: sideOf(w.baseboardSide ?? o?.baseboardSide),
-        cH: clamp(num(w.corniceHeight, dCH), 0, h * 0.25), cP: clamp(num(w.corniceProjection, dCP), 0.002, 0.3), cS: sideOf(w.corniceSide ?? o?.corniceSide),
+        du, dv, l, t, h, bY, spT, maxH, al: sh !== 0, ops,
+        bH: clamp(num(w.baseboardHeight, dBH), 0, minH * 0.25), bP: clamp(num(w.baseboardProjection, dBP), 0.002, 0.2), bS: sideOf(w.baseboardSide ?? o?.baseboardSide),
+        cH: clamp(num(w.corniceHeight, dCH), 0, minH * 0.25), cP: clamp(num(w.corniceProjection, dCP), 0.002, 0.3), cS: sideOf(w.corniceSide ?? o?.corniceSide),
         fk, bk, rk, rs,
       });
     });
@@ -2527,7 +2644,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       return k >= 0 ? k : (nodes.push(q), nodes.length - 1);
     };
     interface Seg {
-      id: string; nA: number; nB: number; du: number; dv: number; l: number; s0: number; s1: number; t: number; h: number;
+      id: string; nA: number; nB: number; du: number; dv: number; l: number; s0: number; s1: number; t: number;
+      bY: number; spT: YSpan[]; ys: YSpan[]; yMin: number; yMax: number;
       ops: TagOp[]; bH: number; bP: number; bS: 'both' | 'front' | 'back';
       cH: number; cP: number; cS: 'both' | 'front' | 'back';
       cA: number; cB: number; fm: number; bm: number; rm: number; rs?: number; hs: boolean;
@@ -2541,9 +2659,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const fm = hasNM ? slotOf(w.fk ?? 'front') : 0;
       const bm = hasNM ? slotOf(w.bk ?? 'back') : 1;
       const rm = w.rs !== undefined && w.rs * w.t <= 2e-5 ? bm : w.rs !== undefined && (1 - w.rs) * w.t <= 2e-5 ? fm : w.rk ? slotOf(w.rk) : -1;
-      const uq: number[] = [];
-      for (const tv of splits[i].sort((a, b) => a - b)) if (!uq.length || (tv - uq[uq.length - 1]) * w.l > tol) uq.push(tv);
-      uq[0] = 0; uq[uq.length - 1] = 1;
+      const uq = uqS(splits[i], tol / w.l, 0, 1);
       const sp = uq.length > 2;
       const emitted: Array<{seg: Seg; d0: number; d1: number}> = [];
       for (let k = 0; k < uq.length - 1; k++) {
@@ -2559,7 +2675,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const seg: Seg = {
           id: sp ? `${w.id}_${k}` : w.id, nA, nB, du, dv, l: sL,
           s0: proj(w.r[0], pA, du, dv), s1: proj(w.r[1], pA, du, dv),
-          t: w.t, h: w.h, ops: [], bH: w.bH, bP: w.bP, bS: w.bS, cH: w.cH, cP: w.cP, cS: w.cS,
+          t: w.t, bY: w.bY, spT: w.spT, ys: [], yMin: 0, yMax: 0,
+          ops: [], bH: w.bH, bP: w.bP, bS: w.bS, cH: w.cH, cP: w.cP, cS: w.cS,
           cA: 0, cB: 0, fm, bm, rm, rs: w.rs, hs: false, pl: [], dc: {rc: [], sp: [], hl: []}, sA: [], sB: [],
         };
         segs.push(seg);
@@ -2571,11 +2688,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     for (const s of segs) if (s.rm < 0) s.rm = tMat;
 
     // 3. Per-node CCW adjacency & corner miter/bevel solves.
-    interface HE { si: number; st: boolean; du: number; dv: number; ang: number; hT: number; h: number; l: number; cut: number; }
+    interface HE { si: number; st: boolean; du: number; dv: number; ang: number; hT: number; bY: number; tY: number; l: number; cut: number; }
     const adj: HE[][] = nodes.map(() => []);
     segs.forEach((s, si) => {
-      adj[s.nA].push({si, st: true, du: s.du, dv: s.dv, ang: Math.atan2(s.dv, s.du), hT: s.t * 0.5, h: s.h, l: s.l, cut: 0});
-      adj[s.nB].push({si, st: false, du: -s.du, dv: -s.dv, ang: Math.atan2(-s.dv, -s.du), hT: s.t * 0.5, h: s.h, l: s.l, cut: 0});
+      adj[s.nA].push({si, st: true, du: s.du, dv: s.dv, ang: Math.atan2(s.dv, s.du), hT: s.t * 0.5, bY: 0, tY: 0, l: s.l, cut: 0});
+      adj[s.nB].push({si, st: false, du: -s.du, dv: -s.dv, ang: Math.atan2(-s.dv, -s.du), hT: s.t * 0.5, bY: 0, tY: 0, l: s.l, cut: 0});
     });
     const nJoins: Array<Array<[Pt2[], number, number]> | null> = nodes.map(() => null);
     const nH: number[][] = nodes.map(() => []);
@@ -2610,8 +2727,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       nJoins[ni] = js;
     });
 
-    // 3b. Route authored openings across emitted sub-segments (using raw projected endpoints + solved cuts),
-    // then resolve openings, portal solid Y-intervals, and canonical frames/metadata.
+    // 3b. Route authored openings across emitted sub-segments, clip elevation profiles, resolve openings & portals.
     cw.forEach((w, i) => {
       const list = wSegs[i];
       if (!w.ops.length || !list.length) return;
@@ -2620,47 +2736,89 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const rawL = Math.max(0.02, r1 - r0), first = list[0], last = list[list.length - 1];
       const fCS = first.d0 + first.seg.cA, lCE = last.d1 - last.seg.cB;
       for (const it of w.ops) {
-        const [op, wid, oi] = it, a = op.anchor ?? 'center', xv = num(op.x, 0);
-        if (a === 'fill-clear') { for (const ws of list) ws.seg.ops.push(it); continue; }
+        const [op, wid, oi] = it, wc = wcOf(op.wrapCorner), a = op.anchor ?? (wc ? `clear-${wc}` : 'center'), xv = num(op.x, 0);
+        if (a === 'fill-clear') {
+          for (const ws of list) ws.seg.ops.push(wc && !((wc === 'start' && ws === first) || (wc === 'end' && ws === last)) ? [{...op, wrapCorner: undefined}, wid, oi] : it);
+          continue;
+        }
         if (op.shape === 'circle' && op.radius != null && num(op.radius, -1) <= 0) {
           warns.push(`Wall "${w.id}" opening at x=${r6(xv)} has invalid radius; skipped`); continue;
         }
-        const fl = op.allowFlushEdges ?? (a === 'clear-start' || a === 'clear-end');
-        let ow: number;
-        if (op.shape === 'circle') {
-          const wIn = num(op.width ?? op.height, 0.9), hIn = num(op.height, wIn);
-          ow = 2 * clamp(op.radius != null ? num(op.radius, 0.45) : Math.min(wIn, hIn) * 0.5, 0.02, Math.min(rawL, w.h) * 0.5);
-        } else {
-          ow = fl ? Math.max(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, rawL);
-        }
-        const oc = a === 'clear-start' ? fCS + xv + ow * 0.5
-          : a === 'clear-end' ? lCE - xv - ow * 0.5
-            : a === 'start' ? r0 + xv + ow * 0.5
-              : a === 'end' ? r1 - xv - ow * 0.5
-                : (r0 + r1) * 0.5 + xv;
+        const fl = !!wc || (op.allowFlushEdges ?? (a === 'clear-start' || a === 'clear-end'));
+        const wIn = num(op.width ?? op.height, 0.9);
+        const ow = op.shape === 'circle'
+          ? 2 * clamp(op.radius != null ? num(op.radius, 0.45) : mn(wIn, num(op.height, wIn)) * 0.5, 0.02, mn(rawL, w.maxH) * 0.5)
+          : fl ? mx(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, rawL);
+        const oc = a === 'clear-start' ? fCS + xv + ow * 0.5 : a === 'clear-end' ? lCE - xv - ow * 0.5
+          : a === 'start' ? r0 + xv + ow * 0.5 : a === 'end' ? r1 - xv - ow * 0.5 : (r0 + r1) * 0.5 + xv;
         let tgt = list.find((e, idx) => (idx ? oc >= e.d0 : oc >= e.d0 - 1e-4) && (idx === list.length - 1 ? oc <= e.d1 + 1e-4 : oc < e.d1));
         if (!tgt && fl && op.shape !== 'circle') {
-          let bestOv = 0.02;
-          for (const e of list) {
-            const ov = Math.min(oc + ow * 0.5, e.d1 - e.seg.cB) - Math.max(oc - ow * 0.5, e.d0 + e.seg.cA);
-            if (ov > bestOv) { bestOv = ov; tgt = e; }
-          }
+          let bOv = 0.02;
+          for (const e of list) { const ov = mn(oc + ow * 0.5, e.d1 - e.seg.cB) - mx(oc - ow * 0.5, e.d0 + e.seg.cA); if (ov > bOv) { bOv = ov; tgt = e; } }
         }
         if (!tgt) { warns.push(`Wall "${w.id}" opening at x=${r6(xv)} overlaps junction trim; skipped`); continue; }
-        const keep = (a !== 'clear-start' || tgt === first) && (a !== 'clear-end' || tgt === last);
-        tgt.seg.ops.push(keep ? it : [{...op, anchor: a === 'clear-end' ? 'end' : 'start', x: a === 'clear-end' ? r1 - lCE + xv : fCS + xv - r0, allowFlushEdges: fl}, wid, oi]);
+        const dropW = (wc === 'start' && tgt !== first) || (wc === 'end' && tgt !== last);
+        if (dropW) warns.push(`Wall "${w.id}" wrapCorner="${wc}" does not reach hub`);
+        const keep = (a !== 'clear-start' || tgt === first) && (a !== 'clear-end' || tgt === last) && !dropW;
+        tgt.seg.ops.push(keep ? it : [{...op, ...(dropW ? {wrapCorner: undefined} : {}), ...(a === 'clear-start' && tgt !== first ? {anchor: 'start' as const, x: fCS + xv - r0} : a === 'clear-end' && tgt !== last ? {anchor: 'end' as const, x: r1 - lCE + xv} : {}), allowFlushEdges: fl}, wid, oi]);
       }
+    });
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si], x0 = s.cA, x1 = s.l - s.cB, sp = x1 - x0;
+      const ys = s.ys = clipSpans(s.spT, s.s0, s.s1, sp > 1e-4 ? x0 : 0, sp > 1e-4 ? x1 : s.l);
+      const bA = ys[0][2], tA = ys[0][4], bB = ys[ys.length - 1][3], tB = ys[ys.length - 1][5];
+      s.yMin = mn(...ys.flatMap((q) => [q[2], q[3]])); s.yMax = mx(...ys.flatMap((q) => [q[4], q[5]]));
+      for (const he of adj[s.nA]) if (he.si === si && he.st) { he.bY = bA; he.tY = tA; }
+      for (const he of adj[s.nB]) if (he.si === si && !he.st) { he.bY = bB; he.tY = tB; }
+      if (sp <= 1e-4) { warns.push(`Wall "${s.id}" collapsed after junction trim`); continue; }
+      const dY = s.yMax - s.yMin, sl = ys.length > 1 || abs(bB - bA) > 1e-5 || abs(tB - tA) > 1e-5;
+      s.pl = resolveWallOps(s.ops, s.s0, s.s1, x0, x1, dY, mn(0.04, sp * 0.08, dY * 0.05), true, warns, s.id, s.bY, (a, b) => spanBounds(ys, a, b), sl);
+      s.hs = s.rs !== undefined && s.rs * s.t > 2e-5 && (1 - s.rs) * s.t > 2e-5 && s.pl.length > 0;
+      s.dc = decompOps(s.pl, x0, x1, s.yMin, s.yMax);
+      s.sA = solidIv(s.dc.rc, x0, true, bA, tA);
+      s.sB = solidIv(s.dc.rc, x1, false, bB, tB);
+      for (const op of s.pl) if ((op.wc === 'start' && adj[s.nA].length < 2) || (op.wc === 'end' && adj[s.nB].length < 2)) {
+        warns.push(`Wall "${s.id}" wrapCorner="${op.wc}" on degree-1 free end`); op.wc = undefined;
+      }
+    }
+
+    // 3c. Validate & intersect wrapCorner bands at degree-2 non-collinear L-hubs, then emit metadata.
+    const hubOpen: Pt2[][] = nodes.map(() => []);
+    nodes.forEach((J, ni) => {
+      const inc = adj[ni], deg = inc.length;
+      if (deg < 2) return;
+      const wr = inc.map((he) => segs[he.si].pl.filter((p) => p.wc === (he.st ? 'start' : 'end')));
+      if (!wr.some((a) => a.length)) return;
+      const cPt: Pt2 = [r6(J[0]), r6(-J[1])];
+      const hw = (m: string) => warns.push(`Hub (${cPt[0]},${cPt[1]}) wrapCorner ${m}`);
+      const fail = (m: string) => { hw(m); for (const a of wr) for (const p of a) p.wc = undefined; };
+      if (deg !== 2) return fail(`degree ${deg} != 2`);
+      if (abs(inc[0].du * inc[1].dv - inc[0].dv * inc[1].du) <= 1e-4) return fail('collinear junction');
+      if (!wr[0].length || !wr[1].length) return fail(`only one leg ("${segs[(wr[0].length ? inc[0] : inc[1]).si].id}")`);
+      const mSet = new Set<POp>(), rawB: Pt2[] = [];
+      for (const a of wr[0]) for (const b of wr[1]) {
+        const lo = mx(a.y0, b.y0), hi = mn(a.y1, b.y1);
+        if (hi - lo < 0.02 - 1e-5) continue;
+        if (abs(a.y0 - b.y0) > 1e-3 || abs(a.y1 - b.y1) > 1e-3) hw(`mismatch [${r6(a.y0)},${r6(a.y1)}] vs [${r6(b.y0)},${r6(b.y1)}] -> [${r6(lo)},${r6(hi)}]`);
+        rawB.push([lo, hi]); mSet.add(a); mSet.add(b); a.cHub = b.cHub = cPt;
+      }
+      for (const p of [...wr[0], ...wr[1]]) if (!mSet.has(p)) { hw(`no overlap >= 0.02m for [${r6(p.y0)},${r6(p.y1)}]`); p.wc = undefined; }
+      const mgB: Pt2[] = [];
+      for (const [lo, hi] of rawB.sort((a, b) => a[0] - b[0])) {
+        const lt = mgB[mgB.length - 1]; if (lt && lo <= lt[1] + 1e-4) lt[1] = mx(lt[1], hi); else mgB.push([lo, hi]);
+      }
+      hubOpen[ni] = mgB;
+      const bu = -(inc[0].du + inc[1].du), bv = -(inc[0].dv + inc[1].dv), bl = hyp(bu, bv) || 1;
+      const bn: [number, number, number] = [r6(bu / bl), 0, r6(-bv / bl)];
+      mgB.forEach(([lo, hi], bi) => {
+        const hk = bi ? `corner_${ni}_${bi}` : `corner_${ni}`;
+        frames[`${hk}_sill`] = {position: [cPt[0], r6(ly + lo), cPt[1]], normal: bn, up: [0, 1, 0]};
+        frames[`${hk}_center`] = {position: [cPt[0], r6(ly + (lo + hi) * 0.5), cPt[1]], normal: bn, up: [0, 1, 0]};
+      });
     });
     const usedK = new Set<string>();
     let oc = 0;
     for (const s of segs) {
-      const x0 = s.cA, x1 = s.l - s.cB, sp = x1 - x0;
-      if (sp <= 1e-4) { warns.push(`Wall "${s.id}" collapsed after junction trim`); continue; }
-      s.pl = resolveWallOps(s.ops, s.s0, s.s1, x0, x1, s.h, Math.min(0.04, sp * 0.08, s.h * 0.05), true, warns, s.id);
-      s.hs = s.rs !== undefined && s.rs * s.t > 2e-5 && (1 - s.rs) * s.t > 2e-5 && s.pl.length > 0;
-      s.dc = decompOps(s.pl, x0, x1, 0, s.h);
-      s.sA = solidIv(s.dc.rc, x0, true, s.h);
-      s.sB = solidIv(s.dc.rc, x1, false, s.h);
       const pA = nodes[s.nA], rY = Math.atan2(s.dv, s.du);
       for (const op of s.pl) {
         addOpMeta(frames, openings, usedK, op, pA[0] + op.cx * s.du, ly + op.y0, -(pA[1] + op.cx * s.dv), s.dv, s.du, rY, s.t, op.id ?? `${op.wid}_opening_${op.oi}`);
@@ -2675,107 +2833,123 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const du = b[0] - a[0], dv = b[1] - a[1], el = hyp(du, dv);
       if (el <= 1e-7 || y1 <= y0 + 1e-7) return {pos: [], nrm: [], uv: [], idx: []};
       const nx = dv / el, nz = du / el;
-      return tagRaw({pos: [a[0], y0, -a[1], b[0], y0, -b[1], b[0], y1, -b[1], a[0], y1, -a[1]], nrm: [nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz], uv: [u0, y0 - ly, u0 + el, y0 - ly, u0 + el, y1 - ly, u0, y1 - ly], idx: [0, 1, 2, 0, 2, 3]}, m);
+      return tagRaw({pos: [a[0], y0, -a[1], b[0], y0, -b[1], b[0], y1, -b[1], a[0], y1, -a[1]], nrm: [nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz], uv: [u0, y0, u0 + el, y0, u0 + el, y1, u0, y1], idx: [0, 1, 2, 0, 2, 3]}, m);
     };
 
-    // 4. Emit junction hubs (watertight across mixed heights, flush portals & returnSplit).
+    // 4a. Assemble junction hubs & wire oriented face chains for continuous world-meter UVs.
+    interface HE2 { a: Pt2; b: Pt2; el: number; pk?: number; m: number; u0: number; tm?: [number, number, number, number, number, number]; }
+    interface HRec { ni: number; poly: Pt2[]; hE: HE2[]; hs: number[]; solB: Pt2[]; minY: number; maxY: number; cMat: number; }
+    const hubs: HRec[] = [], nF = segs.length * 2;
+    const nextF = new Int32Array(nF).fill(-1), prevF = new Int32Array(nF).fill(-1), linkE: Array<HE2[] | undefined> = new Array(nF);
+    const onS = (sd: string, h: number, w: string) => h > 1e-4 && (sd === 'both' || sd === w);
     nodes.forEach((J, ni) => {
       const inc = adj[ni], js = nJoins[ni];
       if (!js || inc.length < 2) return;
-      const deg = inc.length;
-      const poly: Pt2[] = [];
-      const hE: Array<{a: Pt2; b: Pt2; pk?: number; m: number; u0?: number; bH: number; bP: number; cH: number; cP: number; cT: number}> = [];
+      const deg = inc.length, poly: Pt2[] = [], hE: HE2[] = [], secE: HE2[][] = [];
       const pv = (p: Pt2): Pt2 => (!poly.length || d2(p, poly[poly.length - 1]) > 1e-6 ? (poly.push([p[0], p[1]]), poly[poly.length - 1]) : poly[poly.length - 1]);
       const pR: Pt2[] = inc.map((he) => [J[0] + he.cut * he.du + he.hT * he.dv, J[1] + he.cut * he.dv - he.hT * he.du]);
       const pL: Pt2[] = inc.map((he) => [J[0] + he.cut * he.du - he.hT * he.dv, J[1] + he.cut * he.dv + he.hT * he.du]);
-      const onS = (sd: string, h: number, want: string) => h > 1e-4 && (sd === 'both' || sd === want);
       for (let k = 0; k < deg; k++) {
         const he = inc[k], nHe = inc[(k + 1) % deg], sg = segs[he.si], nSg = segs[nHe.si];
-        const Rk = pv(pR[k]);
-        const fr = sg.hs ? (he.st ? sg.rs! : 1 - sg.rs!) : 0;
-        const Mk = sg.hs ? pv([pR[k][0] + (pL[k][0] - pR[k][0]) * fr, pR[k][1] + (pL[k][1] - pR[k][1]) * fr]) : null;
-        const Lk = pv(pL[k]);
-        if (Mk) {
-          hE.push({a: Rk, b: Mk, pk: k, m: rMat(he), u0: 0, bH: 0, bP: 0, cH: 0, cP: 0, cT: he.h});
-          hE.push({a: Mk, b: Lk, pk: k, m: lMat(he), u0: sg.t * fr, bH: 0, bP: 0, cH: 0, cP: 0, cT: he.h});
-        } else hE.push({a: Rk, b: Lk, pk: k, m: sg.rm, bH: 0, bP: 0, cH: 0, cP: 0, cT: he.h});
+        const Rk = pv(pR[k]), fr = sg.hs ? (he.st ? sg.rs! : 1 - sg.rs!) : 0;
+        const Mk = sg.hs ? pv([lr(pR[k][0], pL[k][0], fr), lr(pR[k][1], pL[k][1], fr)]) : null, Lk = pv(pL[k]);
+        if (Mk) hE.push({a: Rk, b: Mk, el: 0, pk: k, m: rMat(he), u0: 0}, {a: Mk, b: Lk, el: 0, pk: k, m: lMat(he), u0: sg.t * fr});
+        else hE.push({a: Rk, b: Lk, el: 0, pk: k, m: sg.rm, u0: 0});
         const ch: Pt2[] = [Lk];
         for (const jp of js[k][0]) if (d2(jp, ch[ch.length - 1]) > 1e-5) ch.push(pv(jp));
         const Rn = pR[(k + 1) % deg];
         if (d2(Rn, ch[ch.length - 1]) > 1e-5) ch.push(Rn);
-        const wA = he.st ? 'back' : 'front', wB = nHe.st ? 'front' : 'back';
-        const bA = onS(sg.bS, sg.bH, wA), bB = onS(nSg.bS, nSg.bH, wB);
-        const cA = onS(sg.cS, sg.cH, wA), cB = onS(nSg.cS, nSg.cH, wB);
-        const mA = lMat(he), mB = rMat(nHe);
+        const wA = he.st ? 'back' : 'front', wB = nHe.st ? 'front' : 'back', mA = lMat(he), mB = rMat(nHe);
+        const bA = onS(sg.bS, sg.bH, wA), bB = onS(nSg.bS, nSg.bH, wB), cA = onS(sg.cS, sg.cH, wA), cB = onS(nSg.cS, nSg.cH, wB);
+        const sList: HE2[] = [];
         for (let ci = 0; ci < ch.length - 1; ci++) {
           const ca = ch[ci], cb = ch[ci + 1], el = d2(ca, cb);
           if (el <= 1e-6) continue;
-          let em = 0;
-          if (hasNM) {
-            if (mA === mB) em = mA;
-            else {
-              const eu = (cb[0] - ca[0]) / el, ev = (cb[1] - ca[1]) / el;
-              const dA = abs(eu * he.du + ev * he.dv), dB = abs(eu * nHe.du + ev * nHe.dv);
-              em = dA > 0.99 && dA >= dB ? mA : dB > 0.99 ? mB : tMat;
-            }
-          }
-          hE.push({a: ca, b: cb, m: em, bH: Math.max(bA ? sg.bH : 0, bB ? nSg.bH : 0), bP: bA ? sg.bP : nSg.bP, cH: Math.max(cA ? sg.cH : 0, cB ? nSg.cH : 0), cP: cA ? sg.cP : nSg.cP, cT: Math.max(sg.h, nSg.h)});
+          const eu = (cb[0] - ca[0]) / el, ev = (cb[1] - ca[1]) / el, dA = abs(eu * he.du + ev * he.dv), dB = abs(eu * nHe.du + ev * nHe.dv);
+          const em = !hasNM ? 0 : mA === mB ? mA : dA > 0.99 && dA >= dB ? mA : dB > 0.99 ? mB : tMat;
+          const mkT = (onA: boolean, hA: number, pA0: number, yA: number, onB: boolean, hB: number, pB0: number, yB: number): [number, number, number] => {
+            const u = onA && (!onB || dA >= dB);
+            return [abs(yA - yB) <= 1e-4 ? mx(onA ? hA : 0, onB ? hB : 0) : u ? hA : onB ? hB : 0, u ? pA0 : pB0, u ? yA : yB];
+          };
+          const ed: HE2 = {a: ca, b: cb, el, m: em, u0: 0, tm: [...mkT(bA, sg.bH, sg.bP, he.bY, bB, nSg.bH, nSg.bP, nHe.bY), ...mkT(cA, sg.cH, sg.cP, he.tY, cB, nSg.cH, nSg.cP, nHe.tY)]};
+          hE.push(ed); sList.push(ed);
         }
+        secE.push(sList);
       }
       if (poly.length > 1 && d2(poly[0], poly[poly.length - 1]) <= 1e-6) poly.pop();
       if (poly.length < 3 || signedArea2D(poly) <= 1e-8) return;
-      const hs = [0];
-      const pH = (v: number) => { if (!hs.some((e) => abs(e - v) < 1e-5)) hs.push(v); };
-      for (const he of inc) { pH(he.h); for (const [a, b] of he.st ? segs[he.si].sA : segs[he.si].sB) { pH(a); pH(b); } }
-      hs.sort((a, b) => a - b);
-      nH[ni] = hs;
-      const {verts: cV, tris: cT} = triangulatePolygonWithHoles(poly, []);
-      for (const up of [true, false]) {
-        const y = ly + (up ? hs[hs.length - 1] : 0), ny = up ? 1 : -1;
-        const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
-        for (const [u, v] of cV) { pos.push(u, y, -v); nrm.push(0, ny, 0); uv.push(u, v); }
-        for (let i = 0; i + 2 < cT.length; i += 3) idx.push(cT[i], cT[i + (up ? 1 : 2)], cT[i + (up ? 2 : 1)]);
-        body.push(tagRaw({pos, nrm, uv, idx}, tMat));
+      const minY = mn(...inc.map((e) => e.bY)), maxY = mx(...inc.map((e) => e.tY));
+      const hs = nH[ni] = uqS([minY, maxY, ...inc.flatMap((e) => [e.bY, e.tY, ...(e.st ? segs[e.si].sA : segs[e.si].sB).flat()]), ...hubOpen[ni].flat()], 1e-5, minY, maxY);
+      const solB = hubOpen[ni].reduce<Pt2[]>((iv, [lo, hi]) => subIv(iv, lo, hi), [[minY, maxY]]);
+      hubs.push({ni, poly, hE, hs, solB, minY, maxY, cMat: deg === 2 && segs[inc[0].si].rm === segs[inc[1].si].rm ? segs[inc[0].si].rm : tMat});
+      for (let k = 0; k < deg; k++) {
+        const he = inc[k], nHe = inc[(k + 1) % deg], fi = he.si * 2 + (he.st ? 1 : 0), fo = nHe.si * 2 + (nHe.st ? 0 : 1);
+        nextF[fi] = fo; prevF[fo] = fi; linkE[fi] = secE[k];
       }
-      for (const e of hE) {
-        for (let bi = 0; bi < hs.length - 1; bi++) {
-          const y0 = hs[bi], y1 = hs[bi + 1], ym = (y0 + y1) * 0.5;
+    });
+
+    // 4b. Walk oriented face chains for deterministic continuous world-meter UVs.
+    const faceU0 = new Float64Array(nF), fVis = new Uint8Array(nF);
+    const fOrd = Array.from({length: nF}, (_, i) => i).sort((a, b) => (a & 1 ? segs[a >> 1].nB : segs[a >> 1].nA) - (b & 1 ? segs[b >> 1].nB : segs[b >> 1].nA) || a - b);
+    const walkU = (st: number) => {
+      for (let cur = st, u = 0; cur >= 0 && !fVis[cur]; cur = nextF[cur]) {
+        fVis[cur] = 1; faceU0[cur] = u; const s = segs[cur >> 1]; u += mx(0, s.l - s.cA - s.cB);
+        for (const e of linkE[cur] ?? []) { e.u0 = u; u += e.el; }
+      }
+    };
+    for (const pass of [0, 1]) for (const fi of fOrd) if (!fVis[fi] && (pass || prevF[fi] < 0)) walkU(fi);
+
+    // 4c. Emit hub solid-band caps, vertical quads, and solid-backed trim.
+    for (const hb of hubs) {
+      if (!hb.solB.length) continue;
+      const inc = adj[hb.ni], deg = inc.length, {verts: cV, tris: cT} = triangulatePolygonWithHoles(hb.poly, []);
+      for (const [sb0, sb1] of hb.solB) {
+        if (sb1 <= sb0 + 1e-6) continue;
+        for (const up of [true, false]) {
+          const yL = up ? sb1 : sb0, capM = (up ? yL < hb.maxY - 1e-5 : yL > hb.minY + 1e-5) ? hb.cMat : tMat;
+          const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
+          for (const [u, v] of cV) { pos.push(u, ly + yL, -v); nrm.push(0, up ? 1 : -1, 0); uv.push(u, v); }
+          for (let i = 0; i + 2 < cT.length; i += 3) idx.push(cT[i], cT[i + (up ? 1 : 2)], cT[i + (up ? 2 : 1)]);
+          body.push(tagRaw({pos, nrm, uv, idx}, capM));
+        }
+      }
+      for (const e of hb.hE) {
+        for (let bi = 0; bi < hb.hs.length - 1; bi++) {
+          const y0 = hb.hs[bi], y1 = hb.hs[bi + 1], ym = (y0 + y1) * 0.5;
+          if (!hb.solB.some(([a, b]) => ym > a && ym < b)) continue;
           let qm = e.m;
           if (e.pk !== undefined) {
-            const he = inc[e.pk], iv = he.st ? segs[he.si].sA : segs[he.si].sB;
-            if (iv.some(([a, b]) => ym > a && ym < b)) continue;
-            if (y1 > he.h + 1e-5) {
-              if (!hasNM) qm = 0;
-              else {
-                const pHe = inc[(e.pk + deg - 1) % deg], nHe = inc[(e.pk + 1) % deg];
-                const pO = pHe.h >= y1 - 1e-5, nO = nHe.h >= y1 - 1e-5, pM = lMat(pHe), nM = rMat(nHe);
-                qm = pO && nO ? (pM === nM ? pM : tMat) : pO ? pM : nO ? nM : tMat;
-              }
+            const he = inc[e.pk];
+            if ((he.st ? segs[he.si].sA : segs[he.si].sB).some(([a, b]) => ym > a && ym < b)) continue;
+            if (y1 > he.tY + 1e-5 || y0 < he.bY - 1e-5) {
+              const pH = inc[(e.pk + deg - 1) % deg], nHe = inc[(e.pk + 1) % deg];
+              const pO = pH.tY >= y1 - 1e-5 && pH.bY <= y0 + 1e-5, nO = nHe.tY >= y1 - 1e-5 && nHe.bY <= y0 + 1e-5;
+              qm = !hasNM ? 0 : pO && nO ? (lMat(pH) === rMat(nHe) ? lMat(pH) : tMat) : pO ? lMat(pH) : nO ? rMat(nHe) : tMat;
             }
           }
           body.push(hubQ(e.a, e.b, ly + y0, ly + y1, qm, e.u0));
         }
-        const el = e.pk === undefined ? d2(e.a, e.b) : 0;
-        if (el > 0.01) {
-          const mx = (e.a[0] + e.b[0]) * 0.5, mz = -(e.a[1] + e.b[1]) * 0.5;
-          const aY = -Math.atan2(-(e.b[1] - e.a[1]), e.b[0] - e.a[0]);
-          const nx = (e.b[1] - e.a[1]) / el, nz = (e.b[0] - e.a[0]) / el;
-          const putT = (th: number, tp: number, yc: number) =>
-            th > 1e-4 && trim.push(tagRaw(xformRaw(buildBox(0, 0, 0, Math.max(0.004, el - 4e-4), th, tp), mx + nx * (tp * 0.5 + 2e-4), ly + yc, mz + nz * (tp * 0.5 + 2e-4), aY), tMat));
-          putT(e.bH, e.bP, e.bH * 0.5);
-          putT(e.cH, e.cP, e.cT - e.cH * 0.5);
+        if (e.tm && e.el > 0.01) {
+          const [bH, bP, bB, cH, cP, cT0] = e.tm, mx0 = (e.a[0] + e.b[0]) * 0.5, mz = -(e.a[1] + e.b[1]) * 0.5;
+          const aY = Math.atan2(e.b[1] - e.a[1], e.b[0] - e.a[0]), nx = (e.b[1] - e.a[1]) / e.el, nz = (e.b[0] - e.a[0]) / e.el;
+          for (const [th, tp, y0] of [[bH, bP, bB], [cH, cP, cT0 - cH]]) {
+            if (th > 1e-4 && hb.solB.some(([a, b]) => y0 >= a - 1e-4 && y0 + th <= b + 1e-4)) {
+              trim.push(tagRaw(xformRaw(buildBox(0, 0, 0, mx(0.004, e.el - 4e-4), th, tp), mx0 + nx * (tp * 0.5 + 2e-4), ly + y0 + th * 0.5, mz + nz * (tp * 0.5 + 2e-4), aY), tMat));
+            }
+          }
         }
       }
-    });
+    }
 
-    // 5. Emit trimmed wall segments & baseboards/cornices.
+    // 5. Emit trimmed wall segments (sloped profiles + continuous world-meter UVs) & flat/sloped trim.
     const eq3 = (a: number, b: number, c: number, v: number) => abs(a - v) < 1e-5 && abs(b - v) < 1e-5 && abs(c - v) < 1e-5;
-    for (const s of segs) {
-      const oA = adj[s.nA].length >= 2, oB = adj[s.nB].length >= 2, x0 = s.cA, x1 = s.l - s.cB;
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si], oA = nH[s.nA].length > 0, oB = nH[s.nB].length > 0, x0 = s.cA, x1 = s.l - s.cB;
       if (x1 - x0 <= 1e-4) continue;
       const hT = s.t * 0.5, zS = s.hs ? hT * (1 - 2 * s.rs!) : undefined;
-      const rw = buildWallElev(x0, x1, 0, s.h, -hT, hT, s.dc, oA ? nH[s.nA] : undefined, oB ? nH[s.nB] : undefined, zS);
-      const pA = nodes[s.nA], rp = rw.pos, byM = new Map<number, RawBufs>();
+      const rw = buildWallElev(x0, x1, s.yMin, s.yMax, -hT, hT, s.dc, oA ? nH[s.nA] : undefined, oB ? nH[s.nB] : undefined, zS, s.ys);
+      const pA = nodes[s.nA], rp = rw.pos, byM = new Map<number, RawBufs>(), uF = faceU0[si * 2], uB = faceU0[si * 2 + 1];
+      const onY = (lx: number, ly0: number, top: boolean) => s.ys.some((p) => lx >= p[0] - 1e-4 && lx <= p[1] + 1e-4 && abs(ly0 - spY(p, lx, top)) < 1e-4);
       const toW = (b: RawBufs) => {
         for (let i = 0; i < b.pos.length; i += 3) {
           const lx = b.pos[i], lz = b.pos[i + 2], nx = b.nrm[i], nz = b.nrm[i + 2];
@@ -2784,29 +2958,29 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
       };
       for (let ti = 0; ti + 2 < rw.idx.length; ti += 3) {
-        const i0 = rw.idx[ti], i1 = rw.idx[ti + 1], i2 = rw.idx[ti + 2];
+        const vs = [rw.idx[ti], rw.idx[ti + 1], rw.idx[ti + 2]], [i0, i1, i2] = vs;
         const aS = eq3(rp[i0 * 3], rp[i1 * 3], rp[i2 * 3], x0), aE = eq3(rp[i0 * 3], rp[i1 * 3], rp[i2 * 3], x1);
         if ((oA && aS) || (oB && aE)) continue;
-        const z0 = rp[i0 * 3 + 2], z1 = rp[i1 * 3 + 2], z2 = rp[i2 * 3 + 2];
-        const y0 = rp[i0 * 3 + 1], y1 = rp[i1 * 3 + 1], y2 = rp[i2 * 3 + 1];
-        const nz0 = rw.nrm[i0 * 3 + 2];
-        const m = nz0 > 0.99 && eq3(z0, z1, z2, hT) ? s.fm
-          : nz0 < -0.99 && eq3(z0, z1, z2, -hT) ? s.bm
-            : aS || aE || eq3(y0, y1, y2, 0) || eq3(y0, y1, y2, s.h) ? tMat
-              : zS !== undefined ? ((z0 + z1 + z2) / 3 > zS ? s.fm : s.bm) : s.rm;
-        let d = byM.get(m);
-        if (!d) { d = tagRaw({pos: [], nrm: [], uv: [], idx: []}, m); byM.set(m, d); }
+        const z0 = rp[i0 * 3 + 2], z1 = rp[i1 * 3 + 2], z2 = rp[i2 * 3 + 2], ny0 = rw.nrm[i0 * 3 + 1], nz0 = rw.nrm[i0 * 3 + 2];
+        const ym = (rp[i0 * 3 + 1] + rp[i1 * 3 + 1] + rp[i2 * 3 + 1]) / 3;
+        const isF = nz0 > 0.99 && eq3(z0, z1, z2, hT), isB = nz0 < -0.99 && eq3(z0, z1, z2, -hT);
+        const isStep = s.ys.length > 1 && abs(ny0) < 1e-4 && s.ys.some((p, k) => k + 1 < s.ys.length && eq3(rp[i0 * 3], rp[i1 * 3], rp[i2 * 3], p[1]) && ((ym > mn(p[5], s.ys[k + 1][4]) && ym < mx(p[5], s.ys[k + 1][4])) || (ym > mn(p[3], s.ys[k + 1][2]) && ym < mx(p[3], s.ys[k + 1][2]))));
+        const isCap = aS || aE || isStep || (abs(ny0) > 1e-4 && vs.every((v) => onY(rp[v * 3], rp[v * 3 + 1], ny0 > 0)));
+        const m = isF ? s.fm : isB ? s.bm : isCap ? tMat : zS !== undefined ? ((z0 + z1 + z2) / 3 > zS ? s.fm : s.bm) : s.rm;
+        let d = byM.get(m); if (!d) { d = tagRaw({pos: [], nrm: [], uv: [], idx: []}, m); byM.set(m, d); }
         const bs = (d.pos.length / 3) | 0;
-        for (const v of [i0, i1, i2]) {
+        for (const v of vs) {
           d.pos.push(rp[v * 3], rp[v * 3 + 1], rp[v * 3 + 2]);
           d.nrm.push(rw.nrm[v * 3], rw.nrm[v * 3 + 1], rw.nrm[v * 3 + 2]);
-          d.uv.push(rw.uv[v * 2], rw.uv[v * 2 + 1]);
+          d.uv.push(isF ? uF + (rp[v * 3] - x0) : isB ? uB + (x1 - rp[v * 3]) : rw.uv[v * 2], isF || isB ? ly + rp[v * 3 + 1] : rw.uv[v * 2 + 1]);
         }
         d.idx.push(bs, bs + 1, bs + 2);
       }
       for (const b of byM.values()) { toW(b); body.push(b); }
-      if (s.bH > 1e-4) emitWallTrim(trim, s.pl, x0, x1, 0, s.bH, s.bP, s.bS, hT, (q) => q.y0 <= Math.max(0.02, s.bH - 1e-4), 0, Math.max(0.001, s.bP * 0.05), 2e-4, toW, tMat);
-      if (s.cH > 1e-4) { const c0 = s.h - s.cH; emitWallTrim(trim, s.pl, x0, x1, c0, s.h, s.cP, s.cS, hT, (q) => q.y1 >= c0 - 0.006, 0, Math.max(0.001, s.cP * 0.05), 2e-4, toW, tMat); }
+      for (const p of s.ys) {
+        if (s.bH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[2], p[2] + s.bH, s.bP, s.bS, hT, (q) => q.x1 > p[0] && q.x0 < p[1] && q.y0 <= spanBounds([p], q.x0, q.x1)[0] + mx(0.02, s.bH - 1e-4), 0, mx(0.001, s.bP * 0.05), 2e-4, toW, tMat, p[3]);
+        if (s.cH > 1e-4) emitWallTrim(trim, s.pl, p[0], p[1], p[4] - s.cH, p[4], s.cP, s.cS, hT, (q) => q.x1 > p[0] && q.x0 < p[1] && q.y1 >= spanBounds([p], q.x0, q.x1)[1] - s.cH - 0.006, 0, mx(0.001, s.cP * 0.05), 2e-4, toW, tMat, p[5] - s.cH);
+      }
     }
 
     const {buf, groups} = mergeGrouped([...body, ...trim]);

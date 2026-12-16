@@ -4200,6 +4200,515 @@ for (const [name, fn] of [
         Math.abs(p8IdCollision.userData.frames.opening_1_1_sill.position[0] - 1.2) < 1e-4,
       'P8a P1-7/P1-8/P2-1/P2-2 handle PBR param obj, Color, short array padding, returnSplit slot precedence, and frame key collision cleanly',
     );
+
+    // P8b: WallNetworkGeometry Hub & Elevation Profile Extensions
+    // (wrapCorner corner-wrapping openings, baseY / baseYProfile / topYProfile, continuous arc-length world-meter UVs).
+    // Exact Sutherland-Hodgman triangle-vs-AABB intersection (nonzero clipped polygon area inside box).
+    const trisTouchingZone = (
+      g: Json,
+      x0: number, x1: number, y0: number, y1: number, z0: number, z1: number,
+    ): number => {
+      const p = g.getAttribute('position').array as Float32Array;
+      const ix = g.index.array as Uint16Array | Uint32Array;
+      const planes: Array<[number, number, number]> = [[0, 1, x0], [0, -1, -x1], [1, 1, y0], [1, -1, -y1], [2, 1, z0], [2, -1, -z1]];
+      let hits = 0;
+      for (let t = 0; t + 2 < ix.length; t += 3) {
+        const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
+        let poly: number[][] = [[p[a], p[a + 1], p[a + 2]], [p[b], p[b + 1], p[b + 2]], [p[c], p[c + 1], p[c + 2]]];
+        for (const [ax, sg, lim] of planes) {
+          const nxt: number[][] = [];
+          for (let i = 0; i < poly.length; i++) {
+            const u = poly[i], v = poly[(i + 1) % poly.length];
+            const du = sg * u[ax] - lim, dv = sg * v[ax] - lim;
+            if (du >= 0) nxt.push(u);
+            if ((du >= 0) !== (dv >= 0)) {
+              const f = du / (du - dv);
+              nxt.push([u[0] + f * (v[0] - u[0]), u[1] + f * (v[1] - u[1]), u[2] + f * (v[2] - u[2])]);
+            }
+          }
+          poly = nxt;
+          if (poly.length < 3) break;
+        }
+        if (poly.length >= 3) {
+          let ar2 = 0;
+          const q0 = poly[0];
+          for (let i = 1; i + 1 < poly.length; i++) {
+            const q1 = poly[i], q2 = poly[i + 1];
+            const ex = q1[0] - q0[0], ey = q1[1] - q0[1], ez = q1[2] - q0[2];
+            const fx = q2[0] - q0[0], fy = q2[1] - q0[1], fz = q2[2] - q0[2];
+            ar2 += Math.hypot(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx);
+          }
+          if (ar2 > 1e-8) hits++;
+        }
+      }
+      return hits;
+    };
+
+    // 1. Degree-2 90-deg L-hub with wrapCorner + WindowGeometry({style: 'corner-90'}) + returnMaterial + caps + metadata.
+    const p8bCorner = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'south', start: [0, 4], end: [4, 4],
+          frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+          openings: [{id: 'cw_s', wrapCorner: 'end', width: 1.5, y: 0.9, height: 1.4}],
+        },
+        {
+          id: 'east', start: [4, 4], end: [4, 0],
+          frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+          openings: [{id: 'cw_e', wrapCorner: 'start', width: 1.1, y: 0.9, height: 1.4}],
+        },
+      ],
+    });
+    auditGeometry(p8bCorner, 'P8b 90-deg L-hub wrapCorner opening', {expectWatertight: true});
+    const woodSlot = (p8bCorner.userData.materialSlots as string[]).indexOf('wood');
+    // Zero triangles anywhere inside the open corner glazing zone (x∈[3.89,4.11], y∈[0.901,2.299], z∈[3.89,4.11]) or legs!
+    const pillarHits = trisTouchingZone(p8bCorner, 3.89, 4.11, 0.901, 2.299, 3.89, 4.11);
+    const legSHits = trisTouchingZone(p8bCorner, 2.401, 4.11, 0.901, 2.299, 3.89, 4.11);
+    const legEHits = trisTouchingZone(p8bCorner, 3.89, 4.11, 0.901, 2.299, 2.801, 4.11);
+    // Verify outward +Y sill cap at y=0.9 and -Y head cap at y=2.3 tagged with returnMaterial ('wood').
+    const checkHubCap = (g: Json, targetY: number, wantNy: number, wantMat: number): number => {
+      const p = g.getAttribute('position').array as Float32Array;
+      const n = g.getAttribute('normal').array as Float32Array;
+      const ix = g.index.array as Uint16Array | Uint32Array;
+      let hits = 0;
+      for (const gr of g.groups) {
+        if (gr.materialIndex !== wantMat) continue;
+        for (let t = gr.start; t + 2 < gr.start + gr.count; t += 3) {
+          const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
+          const cx = (p[a] + p[b] + p[c]) / 3, cy = (p[a + 1] + p[b + 1] + p[c + 1]) / 3, cz = (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
+          if (cx > 3.9 && cx < 4.1 && cz > 3.9 && cz < 4.1 && Math.abs(cy - targetY) < 1e-4 && n[a + 1] * wantNy > 0.99) hits++;
+        }
+      }
+      return hits;
+    };
+    const sillCapTris = checkHubCap(p8bCorner, 0.9, 1, woodSlot);
+    const headCapTris = checkHubCap(p8bCorner, 2.3, -1, woodSlot);
+    // Fit butt-glazed corner-90 WindowGeometry directly into the unobstructed L-opening.
+    const cwsMeta = p8bCorner.userData.openings.cw_s;
+    const cweMeta = p8bCorner.userData.openings.cw_e;
+    const c90W = cwsMeta.width + cwsMeta.thickness * 0.5;
+    const c90R = cweMeta.width + cweMeta.thickness * 0.5;
+    const c90Geo = new Arch.WindowGeometry({style: 'corner-90', width: c90W, returnWidth: c90R, height: cwsMeta.height, frameDepth: 0.2, sill: false});
+    const c90Pos = c90Geo.getAttribute('position').array as Float32Array;
+    let c90Fits = true;
+    for (let i = 0; i < c90Pos.length; i += 3) {
+      const wx = cwsMeta.cornerHub[0] - c90W * 0.5 + c90Pos[i];
+      const wy = cwsMeta.sill + c90Pos[i + 1];
+      const wz = cwsMeta.cornerHub[1] + c90Pos[i + 2];
+      const inS = wx >= 2.4 - 1e-4 && wx <= 4.1 + 1e-4 && wz >= 3.9 - 1e-4 && wz <= 4.1 + 1e-4;
+      const inE = wx >= 3.9 - 1e-4 && wx <= 4.1 + 1e-4 && wz >= 2.8 - 1e-4 && wz <= 4.1 + 1e-4;
+      if ((!inS && !inE) || wy < 0.9 - 1e-4 || wy > 2.3 + 1e-4) c90Fits = false;
+    }
+    assert(
+      pillarHits === 0 && legSHits === 0 && legEHits === 0 &&
+        sillCapTris >= 2 && headCapTris >= 2 && c90Fits &&
+        !p8bCorner.userData.warnings &&
+        diagCodes(p8bCorner).length === 0 &&
+        cwsMeta.wrapCorner === 'end' && cweMeta.wrapCorner === 'start' &&
+        Math.abs(cwsMeta.cornerHub[0] - 4) < 1e-4 && Math.abs(cwsMeta.cornerHub[1] - 4) < 1e-4 &&
+        Object.keys(p8bCorner.userData.frames).some((k) => k.startsWith('corner_') && k.endsWith('_sill')),
+      `P8b 90-deg wrapCorner clears hub & fits corner-90 window (pillar=${pillarHits}, sillCaps=${sillCapTris}, headCaps=${headCapTris}, fits=${c90Fits})`,
+    );
+
+    // 2. wrapCorner edge cases: floor-flush, ceiling-flush, full-height, stacked, mismatched, single-leg, T-hub, deg-1, mitered 120, returnSplit, split wall, non-reaching x, differing baseY.
+    const p8bFloorFlush = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2, baseboardHeight: 0.12, corniceHeight: 0.12,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0, height: 2.1}]},
+        {id: 'b', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 0, height: 2.1}]},
+      ],
+    });
+    auditGeometry(p8bFloorFlush, 'P8b wrapCorner floor-flush + trim split', {expectWatertight: true});
+    const p8bCeilFlush = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2, baseboardHeight: 0.12, corniceHeight: 0.12,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 1.0, height: 1.8}]},
+        {id: 'b', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 1.0, height: 1.8}]},
+      ],
+    });
+    auditGeometry(p8bCeilFlush, 'P8b wrapCorner ceiling-flush + trim split', {expectWatertight: true});
+    const p8bFullH = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2, baseboardHeight: 0.12, corniceHeight: 0.12,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0, height: 2.8}]},
+        {id: 'b', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 0, height: 2.8}]},
+      ],
+    });
+    auditGeometry(p8bFullH, 'P8b wrapCorner full-height empty hub', {expectWatertight: true});
+    const p8bStacked = new Arch.WallNetworkGeometry({
+      defaultHeight: 3.2, defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.4, height: 0.8}, {wrapCorner: 'end', width: 1.0, y: 1.7, height: 0.9}]},
+        {id: 'b', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 0.4, height: 0.8}, {wrapCorner: 'start', width: 1.0, y: 1.7, height: 0.9}]},
+      ],
+    });
+    auditGeometry(p8bStacked, 'P8b wrapCorner stacked double openings', {expectWatertight: true});
+    const p8bMismatch = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.7, height: 1.5}]},
+        {id: 'b', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 1.0, height: 1.0}]},
+      ],
+    });
+    auditGeometry(p8bMismatch, 'P8b wrapCorner mismatched sill/head intersection', {expectWatertight: true});
+    const p8bSingleLeg = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], openings: [{id: 'only', wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'b', start: [3, 0], end: [3, 3]},
+      ],
+    });
+    auditGeometry(p8bSingleLeg, 'P8b wrapCorner single-leg fallback', {expectWatertight: true});
+    const p8bTHub = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 0], end: [6, 0], openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}, {wrapCorner: 'end', anchor: 'clear-end', x: 0.5, width: 0.8, y: 0.9, height: 1.2}]},
+        {id: 't', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}]},
+      ],
+    });
+    auditGeometry(p8bTHub, 'P8b wrapCorner deg-3 T-hub + deg-1 free end + non-reaching x fallbacks', {expectWatertight: true});
+    const p8bMiter120 = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.24,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], frontMaterial: 'stucco', backMaterial: 'drywall', returnSplit: 0.5, openings: [{wrapCorner: 'end', width: 1.1, y: 0.8, height: 1.4}]},
+        {id: 'b', start: [3, 0], end: [4.5, 2.598076], frontMaterial: 'stucco', backMaterial: 'drywall', returnSplit: 0.5, openings: [{wrapCorner: 'start', width: 1.1, y: 0.8, height: 1.4}]},
+      ],
+    });
+    auditGeometry(p8bMiter120, 'P8b wrapCorner mitered 120-deg L-hub + returnSplit', {expectWatertight: true});
+    const p8bDiffBaseWrap = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'a', start: [0, 0], end: [3, 0], baseY: 0, height: 2.8, openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.4}]},
+        {id: 'b', start: [3, 0], end: [3, 3], baseY: -1.0, height: 3.8, openings: [{wrapCorner: 'start', width: 1.0, y: 1.9, height: 1.4}]},
+      ],
+    });
+    auditGeometry(p8bDiffBaseWrap, 'P8b wrapCorner matching world (sill, head) across differing baseY', {expectWatertight: true});
+    const p8bSplitWrap = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'l_side', start: [0, 3], end: [0, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'main', start: [0, 0], end: [6, 0], openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'mid_t', start: [3, 0], end: [3, 3]},
+      ],
+    });
+    auditGeometry(p8bSplitWrap, 'P8b wrapCorner on T-split wall start hub', {expectWatertight: true});
+    const p8bCollinear = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'c1', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'c2', start: [3, 0], end: [6, 0], openings: [{wrapCorner: 'start', width: 1.0, y: 0.9, height: 1.2}]},
+      ],
+    });
+    auditGeometry(p8bCollinear, 'P8b wrapCorner collinear junction fallback', {expectWatertight: true});
+    const p8bDisjoint = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'd1', start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'end', width: 1.0, y: 0.2, height: 0.6}]},
+        {id: 'd2', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 1.0, y: 1.5, height: 0.8}]},
+      ],
+    });
+    auditGeometry(p8bDisjoint, 'P8b wrapCorner disjoint bands fallback', {expectWatertight: true});
+    const p8bCircWrap = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'k1', start: [0, 0], end: [3, 0], openings: [{shape: 'circle', wrapCorner: 'end', radius: 0.4, y: 0.9}]},
+        {id: 'k2', start: [3, 0], end: [3, 3], openings: [{wrapCorner: 'start', width: 0.8, y: 0.9, height: 0.8}]},
+      ],
+    });
+    auditGeometry(p8bCircWrap, 'P8b wrapCorner non-rect circle fallback', {expectWatertight: true});
+    assert(
+      trisTouchingZone(p8bFloorFlush, 2.88, 3.13, -0.01, 2.099, -0.13, 0.12) === 0 &&
+        trisTouchingZone(p8bCeilFlush, 2.88, 3.13, 1.001, 2.81, -0.13, 0.12) === 0 &&
+        trisTouchingZone(p8bFullH, 2.88, 3.13, -0.01, 2.81, -0.13, 0.12) === 0 &&
+        trisTouchingZone(p8bStacked, 2.89, 3.11, 0.401, 1.199, -0.11, 0.11) === 0 &&
+        trisTouchingZone(p8bStacked, 2.89, 3.11, 1.701, 2.599, -0.11, 0.11) === 0 &&
+        trisTouchingZone(p8bStacked, 2.89, 3.11, 1.25, 1.65, -0.11, 0.11) > 0 &&
+        trisTouchingZone(p8bMismatch, 2.89, 3.11, 1.001, 1.999, -0.11, 0.11) === 0 &&
+        trisTouchingZone(p8bMismatch, 2.89, 3.11, 0.75, 0.95, -0.11, 0.11) > 0 &&
+        (p8bMismatch.userData.warnings?.some((w: string) => w.includes('mismatch')) ?? false) &&
+        trisTouchingZone(p8bSingleLeg, 2.89, 3.11, 1.0, 2.0, -0.11, 0.11) > 0 &&
+        !p8bSingleLeg.userData.openings.only.wrapCorner &&
+        (p8bSingleLeg.userData.warnings?.some((w: string) => w.includes('only one leg')) ?? false) &&
+        (p8bTHub.userData.warnings?.some((w: string) => w.includes('degree 3')) ?? false) &&
+        (p8bTHub.userData.warnings?.some((w: string) => w.includes('degree-1')) ?? false) &&
+        (p8bTHub.userData.warnings?.some((w: string) => w.includes('does not reach')) ?? false) &&
+        (p8bCollinear.userData.warnings?.some((w: string) => w.includes('collinear')) ?? false) &&
+        (p8bDisjoint.userData.warnings?.some((w: string) => w.includes('no overlap')) ?? false) &&
+        (p8bCircWrap.userData.warnings?.some((w: string) => w.includes('requires rect')) ?? false) &&
+        trisTouchingZone(p8bMiter120, 2.88, 3.15, 0.801, 2.199, -0.15, 0.15) === 0 &&
+        !p8bDiffBaseWrap.userData.warnings &&
+        trisTouchingZone(p8bDiffBaseWrap, 2.89, 3.11, 0.901, 2.299, -0.11, 0.11) === 0 &&
+        trisTouchingZone(p8bSplitWrap, -0.11, 0.11, 0.901, 2.099, -0.11, 0.11) === 0,
+      'P8b wrapCorner handles floor/ceiling/full-height, trim suppression, stacked, mismatch, disjoint, collinear, circle, single-leg, T-hub, deg-1, non-reaching, 120-deg returnSplit, differing baseY, and split wall',
+    );
+
+    // 3. baseY step-down garage wall (-1.0m) meeting house wall (0m) at L + T hubs.
+    const p8bStepDown = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {id: 'house', start: [0, 0], end: [6, 0], baseY: 0, height: 2.8},
+        {id: 'garage', start: [3, 0], end: [3, 4], baseY: -1.0, height: 3.4, openings: [{id: 'g_door', anchor: 'clear-start', x: 0.5, y: 0, width: 1.0, height: 2.1}]},
+        {id: 'garage_e', start: [3, 4], end: [6, 4], baseY: -1.0, height: 3.4},
+      ],
+    });
+    auditGeometry(p8bStepDown, 'P8b baseY -1.0m step-down T+L hub', {expectWatertight: true});
+    const belowStepTris = triCentroidsIn(
+      p8bStepDown,
+      (cx, cy, cz) => Math.abs(Math.abs(cx - 3.0) - 0.1) < 1e-3 && cy > -1.0 && cy < 0.0 && Math.abs(cz) < 0.1,
+    );
+    assert(
+      Math.abs(p8bStepDown.boundingBox.min.y - -1.0) < 1e-4 &&
+        Math.abs(p8bStepDown.boundingBox.max.y - 2.8) < 1e-4 &&
+        Math.abs(p8bStepDown.userData.openings.g_door.position[1] - -1.0) < 1e-4 &&
+        belowStepTris >= 4,
+      `P8b baseY step-down spans [-1,2.8], anchors door at y=-1, closes below-wall portals (${belowStepTris} tris)`,
+    );
+
+    // 4. baseYProfile [[0,0],[1,-1.5]] sloped terrain wall meeting flat walls at both ends + openings + sloped baseboard + exact outward normal.
+    const p8bSlopeBase = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2, baseboardHeight: 0.1,
+      walls: [
+        {id: 'hi_end', start: [0, 3], end: [0, 0], baseY: 0, height: 2.8},
+        {
+          id: 'retaining', start: [0, 0], end: [4, 0],
+          baseYProfile: [[0, 0], [1, -1.5]], height: 2.8,
+          frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+          openings: [{id: 'terr_door', x: -0.6, y: 0.0, width: 0.9, height: 2.0}, {id: 'terr_win', x: 0.8, y: 0.9, width: 0.9, height: 1.1}],
+        },
+        {id: 'lo_end', start: [4, 0], end: [4, 3], baseY: 0, height: 2.8},
+      ],
+    });
+    auditGeometry(p8bSlopeBase, 'P8b baseYProfile [[0,0],[1,-1.5]] between two flat 0m walls + openings + sloped baseboard', {expectWatertight: true});
+    // Outward normal for bottom slope (dx=4, dy=-1.5) is (-1.5, -4) / hypot(4, 1.5).
+    const sBL = Math.hypot(4, 1.5), wBNx = -1.5 / sBL, wBNy = -4 / sBL;
+    const sbTrimSlot = (p8bSlopeBase.userData.materialSlots as string[]).indexOf('trim');
+    const sbPos = p8bSlopeBase.getAttribute('position').array as Float32Array;
+    const sbNrm = p8bSlopeBase.getAttribute('normal').array as Float32Array;
+    const sbIdx = p8bSlopeBase.index.array as Uint16Array | Uint32Array;
+    let slopedBotHits = 0;
+    for (const gr of p8bSlopeBase.groups) {
+      if (gr.materialIndex !== sbTrimSlot) continue;
+      for (let t = gr.start; t + 2 < gr.start + gr.count; t += 3) {
+        const a = sbIdx[t] * 3;
+        if (Math.abs(sbNrm[a] - wBNx) < 1e-3 && Math.abs(sbNrm[a + 1] - wBNy) < 1e-3 && Math.abs(sbPos[a + 2]) <= 0.1 + 1e-4) slopedBotHits++;
+      }
+    }
+    const expectPortalMinY = -1.5 * (3.9 / 4.0);
+    assert(
+      Math.abs(p8bSlopeBase.boundingBox.min.y - expectPortalMinY) < 1e-4 &&
+        Math.abs(p8bSlopeBase.boundingBox.max.y - 2.8) < 1e-4 &&
+        slopedBotHits >= 2 &&
+        !p8bSlopeBase.userData.warnings,
+      `P8b baseYProfile has exact portal minY=${p8bSlopeBase.boundingBox.min.y.toFixed(4)} (expect ${expectPortalMinY.toFixed(4)}) and outward sloped bottom trim normals (${slopedBotHits})`,
+    );
+
+    // 5. topYProfile shed (2.8->3.8) + gable (2.8->4.4->2.8) + stepped parapet + circular oculus straddling apex, arch, rect, flush, & clipped opening warning.
+    const p8bRoofs = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2, corniceHeight: 0.1,
+      walls: [
+        {
+          id: 'gable', start: [0, 0], end: [6, 0],
+          topYProfile: [[0, 2.8], [0.5, 4.4], [1, 2.8]],
+          frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+          openings: [
+            {id: 'apex_oculus', shape: 'circle', x: 0, y: 2.8, radius: 0.45},
+            {id: 'g_arch', shape: 'arch', x: -1.6, y: 0, width: 0.9, height: 2.2},
+            {id: 'g_flush', anchor: 'clear-end', x: 0, y: 0.9, width: 1.0, height: 1.8},
+          ],
+        },
+        {
+          id: 'shed', start: [6, 0], end: [6, 4],
+          topYProfile: [[0, 2.8], [1, 3.8]],
+          frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood',
+          openings: [{id: 's_win', x: 0, y: 1.0, width: 1.2, height: 1.5}],
+        },
+        {
+          id: 'stepped', start: [6, 4], end: [0, 4],
+          topYProfile: [[0, 3.8], [0.5, 3.8], [0.5, 2.8], [1, 2.8]],
+        },
+        {id: 'side_flat', start: [0, 4], end: [0, 0], height: 2.8},
+      ],
+    });
+    auditGeometry(p8bRoofs, 'P8b gable + shed + stepped topYProfile room with apex oculus/arch/flush + sloped cornice', {expectWatertight: true});
+    // Gable left slope (dx=3, dy=+1.6) outward top normal: (-1.6, +3) / hypot(3, 1.6); right: (+1.6, +3) / hypot.
+    const gL = Math.hypot(3, 1.6), gNx = 1.6 / gL, gNy = 3 / gL;
+    const rfTrim = (p8bRoofs.userData.materialSlots as string[]).indexOf('trim');
+    const rfPos = p8bRoofs.getAttribute('position').array as Float32Array;
+    const rfNrm = p8bRoofs.getAttribute('normal').array as Float32Array;
+    const rfIdx = p8bRoofs.index.array as Uint16Array | Uint32Array;
+    let gLeftN = 0, gRightN = 0;
+    for (const gr of p8bRoofs.groups) {
+      if (gr.materialIndex !== rfTrim) continue;
+      for (let t = gr.start; t + 2 < gr.start + gr.count; t += 3) {
+        const a = rfIdx[t] * 3;
+        if (Math.abs(rfPos[a + 2]) <= 0.1 + 1e-4 && Math.abs(rfNrm[a + 1] - gNy) < 1e-3) {
+          if (Math.abs(rfNrm[a] + gNx) < 1e-3) gLeftN++;
+          if (Math.abs(rfNrm[a] - gNx) < 1e-3) gRightN++;
+        }
+      }
+    }
+    // Opening exceeding raked roof warns & clips cleanly.
+    const p8bRakeClip = new Arch.WallNetworkGeometry({
+      walls: [{id: 'rk', start: [0, 0], end: [4, 0], topYProfile: [[0, 2.0], [1, 3.6]], openings: [{id: 'tall', anchor: 'start', x: 0.2, y: 0.8, width: 1.0, height: 2.2}]}],
+    });
+    auditGeometry(p8bRakeClip, 'P8b opening clipped under raked topYProfile', {expectWatertight: true});
+    assert(
+      Math.abs(p8bRoofs.boundingBox.max.y - 4.4) < 1e-4 &&
+        Math.abs(p8bRoofs.boundingBox.min.y - 0) < 1e-4 &&
+        gLeftN >= 2 && gRightN >= 2 &&
+        Boolean(p8bRoofs.userData.openings.apex_oculus) &&
+        !p8bRoofs.userData.warnings &&
+        (p8bRakeClip.userData.warnings?.some((w: string) => w.includes('elevation profile')) ?? false) &&
+        p8bRakeClip.userData.openings.tall.sill + p8bRakeClip.userData.openings.tall.height <= 2.08 + 1e-4,
+      `P8b gable/shed/stepped topYProfile reaches apex 4.4m with exact outward normals (L=${gLeftN}, R=${gRightN}) and clips raked openings`,
+    );
+
+    // 6. Combined baseYProfile + topYProfile + T-junction split wall + invalid/inverted/unsorted profiles.
+    const p8bSplitProf = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      walls: [
+        {
+          id: 'combo', start: [0, 0], end: [6, 0],
+          baseYProfile: [[1, -1.2], [0, 0]], // unsorted!
+          topYProfile: [[0, 2.6], [0.5, 4.0], [1, 3.2]],
+          openings: [{id: 'left_w', anchor: 'start', x: 0.8, y: 0.8, width: 0.8, height: 1.2}],
+        },
+        {id: 'stem', start: [3, 0], end: [3, 3], baseY: -0.6, height: 3.4},
+      ],
+    });
+    auditGeometry(p8bSplitProf, 'P8b combined baseYProfile + topYProfile split by T-junction', {expectWatertight: true});
+    const p8bInverted = new Arch.WallNetworkGeometry({
+      walls: [{
+        id: 'inv', start: [0, 0], end: [4, 0],
+        baseYProfile: [[0, 0], [1, 4.0], [Number.NaN, 1] as Json],
+        topYProfile: [[0, 3.0], [1, 1.5]],
+      }],
+    });
+    auditGeometry(p8bInverted, 'P8b inverted + non-finite profile clamped watertightly', {expectWatertight: true});
+    assert(
+      Math.abs(p8bSplitProf.boundingBox.min.y - -1.2) < 1e-4 &&
+        Math.abs(p8bSplitProf.boundingBox.max.y - (4.0 - (0.1 / 3) * 0.8)) < 1e-4 &&
+        p8bSplitProf.parameters.wallCount === 3 &&
+        !p8bSplitProf.userData.warnings &&
+        (p8bInverted.userData.warnings?.some((w: string) => w.includes('non-finite')) ?? false) &&
+        (p8bInverted.userData.warnings?.some((w: string) => w.includes('clamped')) ?? false) &&
+        Math.abs(p8bInverted.boundingBox.max.y - 4.01) < 1e-4,
+      'P8b combined sloped profiles split cleanly at T-junction and clamp inverted/non-finite profiles with warnings',
+    );
+
+    // 7. Continuous arc-length world-meter UVs across L-corner hub (outer + inner faces) & v === worldY across stepped baseY + levelY!
+    const p8bUvNet = new Arch.WallNetworkGeometry({
+      defaultThickness: 0.2,
+      levelY: 0.5,
+      walls: [
+        {id: 'u_a', start: [0, 4], end: [4, 4], baseY: 0, height: 2.8},
+        {id: 'u_b', start: [4, 4], end: [4, 0], baseY: -1.0, height: 3.8},
+      ],
+    });
+    auditGeometry(p8bUvNet, 'P8b continuous arc-length UVs + stepped baseY + levelY', {expectWatertight: true});
+    const uvAt = (g: Json, x: number, y: number, z: number, nx: number, nz: number, cxPred: (cx: number, cz: number) => boolean): [number, number] | null => {
+      const p = g.getAttribute('position').array as Float32Array;
+      const n = g.getAttribute('normal').array as Float32Array;
+      const uv = g.getAttribute('uv').array as Float32Array;
+      const ix = g.index.array as Uint16Array | Uint32Array;
+      for (let t = 0; t + 2 < ix.length; t += 3) {
+        const a = ix[t], b = ix[t + 1], c = ix[t + 2];
+        if (Math.abs(n[a * 3] - nx) > 0.05 || Math.abs(n[a * 3 + 2] - nz) > 0.05 || Math.abs(n[a * 3 + 1]) > 0.05) continue;
+        const cx = (p[a * 3] + p[b * 3] + p[c * 3]) / 3, cz = (p[a * 3 + 2] + p[b * 3 + 2] + p[c * 3 + 2]) / 3;
+        if (!cxPred(cx, cz)) continue;
+        for (const vi of [a, b, c]) {
+          if (Math.abs(p[vi * 3] - x) < 1e-4 && Math.abs(p[vi * 3 + 1] - y) < 1e-4 && Math.abs(p[vi * 3 + 2] - z) < 1e-4) {
+            return [uv[vi * 2], uv[vi * 2 + 1]];
+          }
+        }
+      }
+      return null;
+    };
+    // Outer front face: u_a (+Z, z=4.1) x:0->3.9 => u:0->3.9; hub edge 0 (+Z, z=4.1) x:3.9->4.1 => u:3.9->4.1;
+    // hub edge 1 (+X, x=4.1) z:4.1->3.9 => u:4.1->4.3; u_b (+X, x=4.1) z:3.9->0 => u:4.3->8.2; worldY=0.5+0=0.5, stepped base=0.5-1=-0.5!
+    const uAEnd = uvAt(p8bUvNet, 3.9, 0.5, 4.1, 0, 1, (cx) => cx < 3.9);
+    const uH0St = uvAt(p8bUvNet, 3.9, 0.5, 4.1, 0, 1, (cx) => cx > 3.9);
+    const uH0En = uvAt(p8bUvNet, 4.1, 0.5, 4.1, 0, 1, (cx) => cx > 3.9);
+    const uH1St = uvAt(p8bUvNet, 4.1, 0.5, 4.1, 1, 0, (_cx, cz) => cz > 3.9);
+    const uH1En = uvAt(p8bUvNet, 4.1, 0.5, 3.9, 1, 0, (_cx, cz) => cz > 3.9);
+    const uBSt = uvAt(p8bUvNet, 4.1, 0.5, 3.9, 1, 0, (_cx, cz) => cz < 3.9);
+    const uBEnd = uvAt(p8bUvNet, 4.1, -0.5, 0.0, 1, 0, (_cx, cz) => cz < 3.9);
+    const uInB = uvAt(p8bUvNet, 3.9, 3.3, 3.9, -1, 0, (_cx, cz) => cz < 3.9);
+    const uInA = uvAt(p8bUvNet, 3.9, 3.3, 3.9, 0, -1, (cx) => cx < 3.9);
+    // 8. Sloped wall UV 1:1 world-meter scale + v===worldY, closed room UV loop, explicit anchor:'end' + allowFlushEdges:false wrapCorner, and TL211 negative enum check.
+    const rfUv = p8bRoofs.getAttribute('uv').array as Float32Array;
+    let slopedUvOk = true;
+    for (let t = 0; t + 2 < rfIdx.length; t += 3) {
+      const a = rfIdx[t], b = rfIdx[t + 1], c = rfIdx[t + 2];
+      if (Math.abs(rfNrm[a * 3 + 2] - 1) > 0.05 || Math.abs(rfPos[a * 3 + 2] - 0.1) > 1e-4) continue;
+      for (const vi of [a, b, c]) if (Math.abs(rfUv[vi * 2 + 1] - rfPos[vi * 3 + 1]) > 1e-4) slopedUvOk = false;
+      const dx = rfPos[b * 3] - rfPos[a * 3], du = rfUv[b * 2] - rfUv[a * 2];
+      if (Math.abs(dx) > 1e-3 && Math.abs(du - dx) > 1e-4) slopedUvOk = false;
+    }
+    const p8bExpAnchor = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'ea', start: [0, 0], end: [4, 0], openings: [{wrapCorner: 'end', anchor: 'end', x: 0.1, allowFlushEdges: false, width: 1.0, y: 0.9, height: 1.2}]},
+        {id: 'eb', start: [4, 0], end: [4, 4], openings: [{wrapCorner: 'start', anchor: 'start', x: 0.1, allowFlushEdges: false, width: 1.0, y: 0.9, height: 1.2}]},
+      ],
+    });
+    auditGeometry(p8bExpAnchor, 'P8b wrapCorner explicit anchor:start/end + allowFlushEdges:false override', {expectWatertight: true});
+    const p8bSplitDrop = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'sd_m', start: [0, 0], end: [6, 0], openings: [{wrapCorner: 'start', anchor: 'clear-start', x: 3.5, width: 0.9, y: 0.9, height: 1.2}]},
+        {id: 'sd_t', start: [3, 0], end: [3, 3]},
+      ],
+    });
+    auditGeometry(p8bSplitDrop, 'P8b split-wall wrapCorner routed to far sub-segment warns cleanly', {expectWatertight: true});
+    const p8bBadWc = new Arch.WallNetworkGeometry({
+      walls: [{start: [0, 0], end: [3, 0], openings: [{wrapCorner: 'middle' as Json}]}],
+    });
+    const badWcDiags = diagCodes(p8bBadWc);
+    assert(
+      uAEnd !== null && uH0St !== null && uH0En !== null && uH1St !== null && uH1En !== null && uBSt !== null && uBEnd !== null && uInB !== null && uInA !== null &&
+        Math.abs(uAEnd[0] - 3.9) < 1e-4 &&
+        Math.abs(uAEnd[0] - uH0St[0]) < 1e-4 &&
+        Math.abs(uH0En[0] - 4.1) < 1e-4 &&
+        Math.abs(uH0En[0] - uH1St[0]) < 1e-4 &&
+        Math.abs(uH1En[0] - 4.3) < 1e-4 &&
+        Math.abs(uH1En[0] - uBSt[0]) < 1e-4 &&
+        Math.abs(uBEnd[0] - 8.2) < 1e-4 &&
+        Math.abs(uAEnd[1] - 0.5) < 1e-4 &&
+        Math.abs(uH0St[1] - 0.5) < 1e-4 &&
+        Math.abs(uBEnd[1] - -0.5) < 1e-4 &&
+        Math.abs(uInB[0] - uInA[0]) < 1e-4 &&
+        Math.abs(uInA[1] - 3.3) < 1e-4 &&
+        slopedUvOk &&
+        trisTouchingZone(p8bExpAnchor, 3.89, 4.11, 0.901, 2.099, -0.11, 0.11) === 0 &&
+        !p8bExpAnchor.userData.warnings &&
+        (p8bSplitDrop.userData.warnings?.some((w: string) => w.includes('does not reach')) ?? false) &&
+        badWcDiags.includes('TL211:WallOpening.wrapCorner'),
+      `P8b continuous arc-length UVs (A=${uAEnd?.[0].toFixed(3)}, H=${uH0St?.[0].toFixed(3)}..${uH1En?.[0].toFixed(3)}, B=${uBSt?.[0].toFixed(3)}..${uBEnd?.[0].toFixed(3)}, v=${uBEnd?.[1].toFixed(2)}, sloped=${slopedUvOk}) & TL211 wrapCorner check`,
+    );
+
+    // 9. Exact 4-platform parity scene (wrapCorner + gable apex oculus + sloped baseYProfile retaining leg + vertical side wall).
+    const p8bParityGeo = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8, defaultThickness: 0.2,
+      walls: [
+        {id: 'gable_n', start: [0, 0], end: [6, 0], topYProfile: [[0, 2.8], [0.5, 4.4], [1, 2.8]], frontMaterial: 'drywall', backMaterial: 'stucco', returnMaterial: 'wood', openings: [{id: 'apex_oculus', shape: 'circle', x: 0, y: 2.8, radius: 0.45}]},
+        {id: 'side_w', start: [0, 0], end: [0, 4], frontMaterial: 'stucco', backMaterial: 'drywall'},
+        {id: 'south', start: [0, 4], end: [6, 4], frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood', openings: [{id: 'cw_s', wrapCorner: 'end', width: 1.5, y: 0.9, height: 1.4}]},
+        {id: 'east', start: [6, 4], end: [6, 0], frontMaterial: 'stucco', backMaterial: 'drywall', returnMaterial: 'wood', openings: [{id: 'cw_e', wrapCorner: 'start', width: 1.1, y: 0.9, height: 1.4}]},
+        {id: 'retain_w', start: [0, 4], end: [-4, 4], thickness: 0.24, baseYProfile: [[0, 0], [1, -1.5]], height: 2.8, materialKey: 'stone', returnMaterial: 'wood', openings: [{id: 'ret_win', x: 0, y: 0.9, width: 1.0, height: 1.1}]},
+      ],
+    });
+    auditGeometry(p8bParityGeo, 'P8b full 4-platform parity scene (wrapCorner + gable oculus + sloped retaining)', {expectWatertight: true});
+    assert(
+      Math.abs(p8bParityGeo.boundingBox.min.y - -1.5) < 1e-4 &&
+        Math.abs(p8bParityGeo.boundingBox.max.y - 4.4) < 1e-4 &&
+        !p8bParityGeo.userData.warnings &&
+        diagCodes(p8bParityGeo).length === 0 &&
+        trisTouchingZone(p8bParityGeo, 5.89, 6.11, 0.901, 2.299, 3.89, 4.11) === 0,
+      'P8b parity scene spans y=[-1.5,4.4], zero warnings, unobstructed corner hub',
+    );
   }
 }
 
