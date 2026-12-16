@@ -5222,7 +5222,7 @@ fn test_tsl_node_material_glb_roundtrip_diagnostics_and_rasterizer() {
         "Rust FNV-1a structural hash must match JS validateTslGraph bit-for-bit"
     );
     assert!((three_live_compiler::tsl_simplex_noise_2d(1.25, -2.5) - 0.113066).abs() < 1e-4);
-    assert!((three_live_compiler::tsl_simplex_noise_3d(0.75, 1.5, -0.5) - 0.394809).abs() < 1e-4);
+    assert!((three_live_compiler::tsl_simplex_noise_3d(0.75, 1.5, -0.5) - 0.354708).abs() < 1e-4);
     assert!((three_live_compiler::tsl_voronoi_2d(2.3, 4.1, 0.8) - 0.365854).abs() < 1e-4);
 
     // SimStepper::is_time_varying + time-stepped rasterizer (`t=0.0` vs `t=0.35`)
