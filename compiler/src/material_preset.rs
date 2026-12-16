@@ -25,7 +25,7 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction};
 
 /// Preset names in kernel-index order (shared with the JS side).
-pub const MATERIAL_PRESETS: [&str; 21] = [
+pub const MATERIAL_PRESETS: [&str; 24] = [
     "checkerboard",
     "grid",
     "wood",
@@ -47,7 +47,22 @@ pub const MATERIAL_PRESETS: [&str; 21] = [
     "hexTile",
     "terrazzo",
     "bark",
+    "asphalt",
+    "soil",
+    "turf",
 ];
+
+/// Bitmask of preset `kind` indices that pack cavity AO into `orm.R` (shared with JS).
+/// Covers the 13 relief presets (`wood`, `concrete`, `brick`, `fabric`, `rust`, `clapboard`,
+/// `shiplap`, `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`),
+/// `bark`, and the 3 outdoor presets (`asphalt`, `soil`, `turf`).
+pub const AO_PRESET_MASK: u32 = 0x00f7_fdc4;
+
+/// Returns `true` when preset `kind` encodes cavity AO into `orm.R` (wired to `aoMap`).
+#[inline]
+pub const fn preset_has_ao(kind: u32) -> bool {
+    kind < 32 && ((AO_PRESET_MASK >> kind) & 1) != 0
+}
 
 /// Canonicalized kernel parameters (validated and clamped by the JS caller).
 #[derive(Debug, Clone, Copy)]
@@ -145,6 +160,42 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// Seamless periodic jittered Voronoi on a `p × p` integer lattice.
+/// Returns `(f1, f2, bx, by)` with Euclidean distances `f1 <= f2` and wrapped nearest cell.
+fn voronoi(u: f64, v: f64, p: i64, jitter: f64, seed: u32) -> (f64, f64, i64, i64) {
+    let pf = p as f64;
+    let gu = u * pf;
+    let gv = v * pf;
+    let cx = gu.floor() as i64;
+    let cy = gv.floor() as i64;
+    let off = (1.0 - jitter) * 0.5;
+    let s1 = seed.wrapping_add(1);
+    let mut f1 = 1e9f64;
+    let mut f2 = 1e9f64;
+    let mut bx = 0i64;
+    let mut by = 0i64;
+    for dy in -1..=1i64 {
+        for dx in -1..=1i64 {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            let wx = nx.rem_euclid(p);
+            let wy = ny.rem_euclid(p);
+            let px = nx as f64 + off + jitter * rnd(wx, wy, seed) - gu;
+            let py = ny as f64 + off + jitter * rnd(wx, wy, s1) - gv;
+            let d = px * px + py * py;
+            if d < f1 {
+                f2 = f1;
+                f1 = d;
+                bx = wx;
+                by = wy;
+            } else if d < f2 {
+                f2 = d;
+            }
+        }
+    }
+    (f1.sqrt(), f2.sqrt(), bx, by)
+}
+
 #[inline]
 fn to_byte(v: f64) -> u8 {
     if v <= 0.0 {
@@ -156,8 +207,8 @@ fn to_byte(v: f64) -> u8 {
     }
 }
 
-/// Evaluates one texel: returns `(r, g, b, height, roughness, metalness)`.
-fn shade(
+/// Evaluates one texel: returns `([r, g, b, height, roughness, metalness], ao)`.
+fn shade_with_ao(
     p: &PresetParams,
     u: f64,
     v: f64,
@@ -165,7 +216,7 @@ fn shade(
     yi: i64,
     butt_joints: i64,
     board_aspect: f64,
-) -> [f64; 6] {
+) -> ([f64; 6], f64) {
     let s = p.scale;
     let sf = s as f64;
     let c = p.color;
@@ -179,7 +230,7 @@ fn shade(
             let cx = (u * sf).floor() as i64;
             let cy = (v * sf).floor() as i64;
             let col = if (cx + cy).rem_euclid(2) == 1 { c2 } else { c };
-            [col[0], col[1], col[2], 0.5, rough, 0.0]
+            ([col[0], col[1], col[2], 0.5, rough, 0.0], 1.0)
         }
         // grid
         1 => {
@@ -188,14 +239,17 @@ fn shade(
             let d = fu.min(1.0 - fu).min(fv).min(1.0 - fv);
             let lw = 0.035f64.max(sf / p.size as f64);
             let line = 1.0 - smooth(lw * 0.5, lw, d);
-            [
-                mix(c[0], c2[0], line),
-                mix(c[1], c2[1], line),
-                mix(c[2], c2[2], line),
-                0.3 + 0.4 * line,
-                rough,
-                0.0,
-            ]
+            (
+                [
+                    mix(c[0], c2[0], line),
+                    mix(c[1], c2[1], line),
+                    mix(c[2], c2[2], line),
+                    0.3 + 0.4 * line,
+                    rough,
+                    0.0,
+                ],
+                1.0,
+            )
         }
         // wood
         2 => {
@@ -218,14 +272,18 @@ fn shade(
             let pore = smooth(0.7, 0.88, pore_n);
             let base = 1.03 + (broad - 0.5) * 0.12 + (fiber - 0.5) * 0.13;
             let dark = late * 0.15 + pore * 0.09;
-            [
-                c[0] * (base - dark * 0.82),
-                c[1] * (base - dark * 0.98),
-                c[2] * (base - dark * 1.18),
-                0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
-                rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
-                0.0,
-            ]
+            (
+                [
+                    c[0] * (base - dark * 0.82),
+                    c[1] * (base - dark * 0.98),
+                    c[2] * (base - dark * 1.18),
+                    0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
+                    rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
+                    0.0,
+                ],
+                (1.0 - 0.16 * pore - 0.05 * late - 0.03 * (1.0 - smooth(0.25, 0.72, fiber)))
+                    .clamp(0.38, 1.0),
+            )
         }
         // marble
         3 => {
@@ -237,14 +295,17 @@ fn shade(
             let vein = v4 * v4;
             let cloud = 0.92 + 0.08 * n;
             let a = vein * 0.85;
-            [
-                mix(c[0], c2[0], a) * cloud,
-                mix(c[1], c2[1], a) * cloud,
-                mix(c[2], c2[2], a) * cloud,
-                0.5 - vein * 0.2,
-                rough + vein * 0.1,
-                0.0,
-            ]
+            (
+                [
+                    mix(c[0], c2[0], a) * cloud,
+                    mix(c[1], c2[1], a) * cloud,
+                    mix(c[2], c2[2], a) * cloud,
+                    0.5 - vein * 0.2,
+                    rough + vein * 0.1,
+                    0.0,
+                ],
+                1.0,
+            )
         }
         // brushedMetal
         4 => {
@@ -252,7 +313,7 @@ fn shade(
             let fine = rnd(xi, yi, seed.wrapping_add(3));
             let m = 0.94 + 0.05 * n + 0.01 * fine;
             let col = k(m);
-            [col[0], col[1], col[2], 0.48 + n * 0.035, rough + (n - 0.5) * 0.05, 1.0]
+            ([col[0], col[1], col[2], 0.48 + n * 0.035, rough + (n - 0.5) * 0.05, 1.0], 1.0)
         }
         // carbonFiber
         5 => {
@@ -269,14 +330,17 @@ fn shade(
             let fibers = if horizontal { tri(fv * 8.0) } else { tri(fu * 8.0) };
             let m = 0.6 + 0.4 * bump;
             let sheen = 0.08 * fibers;
-            [
-                c[0] * m + sheen,
-                c[1] * m + sheen,
-                c[2] * m + sheen,
-                bump * 0.8,
-                rough + 0.1 * (1.0 - bump),
-                0.0,
-            ]
+            (
+                [
+                    c[0] * m + sheen,
+                    c[1] * m + sheen,
+                    c[2] * m + sheen,
+                    bump * 0.8,
+                    rough + 0.1 * (1.0 - bump),
+                    0.0,
+                ],
+                1.0,
+            )
         }
         // concrete
         6 => {
@@ -290,7 +354,10 @@ fn shade(
             );
             let m = (0.82 + 0.25 * n + 0.06 * (sp - 0.5)) * (1.0 - 0.35 * pit);
             let col = k(m);
-            [col[0], col[1], col[2], 0.5 + 0.25 * (n - 0.5) - 0.3 * pit, rough - 0.05 * n, 0.0]
+            (
+                [col[0], col[1], col[2], 0.5 + 0.25 * (n - 0.5) - 0.3 * pit, rough - 0.05 * n, 0.0],
+                ((0.93 + 0.07 * smooth(0.25, 0.75, n)) * (1.0 - 0.16 * pit)).clamp(0.38, 1.0),
+            )
         }
         // brick
         7 => {
@@ -314,14 +381,19 @@ fn shade(
             let n = fbm(u, v, s, s, 3, seed.wrapping_add(5));
             let bm = 0.8 + 0.25 * var + 0.15 * (n - 0.5);
             let mm = 0.9 + 0.1 * n;
-            [
-                mix(c[0] * bm * (1.0 + 0.08 * kt), c2[0] * mm, mortar),
-                mix(c[1] * bm * (1.0 + 0.02 * kt), c2[1] * mm, mortar),
-                mix(c[2] * bm * (1.0 - 0.06 * kt), c2[2] * mm, mortar),
-                (1.0 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
-                mix(rough, 0.95, mortar),
-                0.0,
-            ]
+            let face_ao =
+                0.93 + 0.07 * smooth(0.22, 0.8, n) - 0.05 * (1.0 - smooth(mw, mw * 2.6, d));
+            (
+                [
+                    mix(c[0] * bm * (1.0 + 0.08 * kt), c2[0] * mm, mortar),
+                    mix(c[1] * bm * (1.0 + 0.02 * kt), c2[1] * mm, mortar),
+                    mix(c[2] * bm * (1.0 - 0.06 * kt), c2[2] * mm, mortar),
+                    (1.0 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
+                    mix(rough, 0.95, mortar),
+                    0.0,
+                ],
+                mix(face_ao, 0.5 + 0.1 * n, mortar).clamp(0.38, 1.0),
+            )
         }
         // fabric
         8 => {
@@ -333,10 +405,14 @@ fn shade(
             let qv = (gv - gv.floor()) * 2.0 - 1.0;
             let over = (i + j).rem_euclid(2) == 0;
             let h = if over { 1.0 - qu * qu } else { 1.0 - qv * qv };
+            let cross = if over { 1.0 - qv * qv } else { 1.0 - qu * qu };
             let n = fbm(u, v, 4, 4, 2, seed);
             let m = (0.75 + 0.25 * h) * (0.95 + 0.1 * (n - 0.5));
             let col = k(m);
-            [col[0], col[1], col[2], h, rough, 0.0]
+            (
+                [col[0], col[1], col[2], h, rough, 0.0],
+                (0.72 + 0.28 * (h * (0.75 + 0.25 * cross))).clamp(0.38, 1.0),
+            )
         }
         // leather
         9 => {
@@ -367,14 +443,17 @@ fn shade(
             let n = fbm(u, v, 4, 4, 3, seed.wrapping_add(3));
             let m = (0.85 + 0.2 * (n - 0.5)) * (1.0 - 0.3 * crease);
             let col = k(m);
-            [
-                col[0],
-                col[1],
-                col[2],
-                0.6 - 0.4 * crease + 0.1 * (n - 0.5),
-                rough + 0.15 * crease,
-                0.0,
-            ]
+            (
+                [
+                    col[0],
+                    col[1],
+                    col[2],
+                    0.6 - 0.4 * crease + 0.1 * (n - 0.5),
+                    rough + 0.15 * crease,
+                    0.0,
+                ],
+                1.0,
+            )
         }
         // clapboard
         11 => {
@@ -386,7 +465,12 @@ fn shade(
             let tone = rnd(0, row.rem_euclid(s), seed.wrapping_add(11));
             let m = (0.78 + 0.22 * lap) * (0.94 + 0.12 * (grain - 0.5)) * (0.97 + 0.06 * tone);
             let col = k(m);
-            [col[0], col[1], col[2], 0.2 + 0.7 * fv, rough + 0.1 * (1.0 - lap), 0.0]
+            let ao =
+                (0.5 + 0.5 * smooth(0.03, 0.22, fv)) * (0.96 + 0.04 * smooth(0.25, 0.75, grain));
+            (
+                [col[0], col[1], col[2], 0.2 + 0.7 * fv, rough + 0.1 * (1.0 - lap), 0.0],
+                ao.clamp(0.38, 1.0),
+            )
         }
         // shiplap
         12 => {
@@ -416,14 +500,19 @@ fn shade(
             };
             let grain = fbm(u, v, 4, s * 24, 2, seed.wrapping_add(7));
             let bm = 0.8 + 0.25 * var + 0.12 * (grain - 0.5);
-            [
-                mix(c[0] * bm, c2[0], gap),
-                mix(c[1] * bm, c2[1], gap),
-                mix(c[2] * bm, c2[2], gap),
-                (1.0 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
-                mix(rough, 0.95, gap),
-                0.0,
-            ]
+            let face_ao = 0.96 + 0.04 * smooth(0.25, 0.75, grain)
+                - 0.06 * (1.0 - smooth(gw, gw * 2.4, fv.min(1.0 - fv)));
+            (
+                [
+                    mix(c[0] * bm, c2[0], gap),
+                    mix(c[1] * bm, c2[1], gap),
+                    mix(c[2] * bm, c2[2], gap),
+                    (1.0 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
+                    mix(rough, 0.95, gap),
+                    0.0,
+                ],
+                mix(face_ao, 0.44 + 0.08 * grain, gap).clamp(0.38, 1.0),
+            )
         }
         // stucco
         13 => {
@@ -431,14 +520,17 @@ fn shade(
             let sp = rnd(xi, yi, seed.wrapping_add(31));
             let trowel = fbm(u, v, s * 8, s * 8, 2, seed.wrapping_add(13));
             let col = k(0.9 + 0.14 * (n - 0.5) + 0.05 * (sp - 0.5));
-            [
-                col[0],
-                col[1],
-                col[2],
-                0.5 + 0.3 * (trowel - 0.5) + 0.12 * (sp - 0.5),
-                rough + 0.05 * (trowel - 0.5),
-                0.0,
-            ]
+            (
+                [
+                    col[0],
+                    col[1],
+                    col[2],
+                    0.5 + 0.3 * (trowel - 0.5) + 0.12 * (sp - 0.5),
+                    rough + 0.05 * (trowel - 0.5),
+                    0.0,
+                ],
+                (0.76 + 0.24 * smooth(0.16, 0.68, trowel * 0.78 + n * 0.22)).clamp(0.38, 1.0),
+            )
         }
         // shingle
         14 => {
@@ -454,14 +546,19 @@ fn shade(
             let var = rnd(bi.rem_euclid(half), row.rem_euclid(s), seed);
             let grit = fbm(u, v, s * 8, s * 8, 2, seed.wrapping_add(5));
             let bm = (0.8 + 0.3 * var + 0.1 * (grit - 0.5)) * (1.0 - 0.35 * smooth(0.85, 1.0, fv));
-            [
-                mix(c[0] * bm, c2[0], gap),
-                mix(c[1] * bm, c2[1], gap),
-                mix(c[2] * bm, c2[2], gap),
-                (1.0 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
-                mix(rough, 0.95, gap),
-                0.0,
-            ]
+            let ov = smooth(0.76, 1.0, fv);
+            let tab_ao = (0.95 + 0.05 * smooth(0.25, 0.75, grit)) * (1.0 - 0.48 * ov);
+            (
+                [
+                    mix(c[0] * bm, c2[0], gap),
+                    mix(c[1] * bm, c2[1], gap),
+                    mix(c[2] * bm, c2[2], gap),
+                    (1.0 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
+                    mix(rough, 0.95, gap),
+                    0.0,
+                ],
+                mix(tab_ao, 0.46 + 0.08 * grit, gap).clamp(0.38, 1.0),
+            )
         }
         // subwayTile
         15 => {
@@ -483,14 +580,17 @@ fn shade(
             let n = fbm(u, v, s, s, 2, seed.wrapping_add(7));
             let tm = 0.94 + 0.08 * var + 0.03 * (n - 0.5);
             let gm = 0.92 + 0.12 * n;
-            [
-                mix(c[0] * tm, c2[0] * gm, grout),
-                mix(c[1] * tm, c2[1] * gm, grout),
-                mix(c[2] * tm, c2[2] * gm, grout),
-                (1.0 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
-                mix(rough, 0.92, grout),
-                0.0,
-            ]
+            (
+                [
+                    mix(c[0] * tm, c2[0] * gm, grout),
+                    mix(c[1] * tm, c2[1] * gm, grout),
+                    mix(c[2] * tm, c2[2] * gm, grout),
+                    (1.0 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
+                    mix(rough, 0.92, grout),
+                    0.0,
+                ],
+                mix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout).clamp(0.38, 1.0),
+            )
         }
         // stackedTile
         16 => {
@@ -511,14 +611,17 @@ fn shade(
             let n = fbm(u, v, s, s, 3, seed.wrapping_add(11));
             let tm = 0.92 + 0.12 * var + 0.06 * (n - 0.5);
             let gm = 0.92 + 0.12 * n;
-            [
-                mix(c[0] * tm, c2[0] * gm, grout),
-                mix(c[1] * tm, c2[1] * gm, grout),
-                mix(c[2] * tm, c2[2] * gm, grout),
-                (1.0 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
-                mix(rough, 0.94, grout),
-                0.0,
-            ]
+            (
+                [
+                    mix(c[0] * tm, c2[0] * gm, grout),
+                    mix(c[1] * tm, c2[1] * gm, grout),
+                    mix(c[2] * tm, c2[2] * gm, grout),
+                    (1.0 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
+                    mix(rough, 0.94, grout),
+                    0.0,
+                ],
+                mix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout).clamp(0.38, 1.0),
+            )
         }
         // herringbone
         17 => {
@@ -547,14 +650,19 @@ fn shade(
                 fbm(u, v, s * 6, s, 2, seed.wrapping_add(9))
             };
             let bm = 0.84 + 0.22 * var + 0.14 * (grain - 0.5);
-            [
-                mix(c[0] * bm, c2[0], grout),
-                mix(c[1] * bm, c2[1], grout),
-                mix(c[2] * bm, c2[2], grout),
-                (1.0 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
-                mix(rough, 0.92, grout),
-                0.0,
-            ]
+            let face_ao =
+                (0.97 + 0.03 * smooth(0.25, 0.75, grain)) * (0.94 + 0.06 * smooth(gw, gw * 2.5, d));
+            (
+                [
+                    mix(c[0] * bm, c2[0], grout),
+                    mix(c[1] * bm, c2[1], grout),
+                    mix(c[2] * bm, c2[2], grout),
+                    (1.0 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+                    mix(rough, 0.92, grout),
+                    0.0,
+                ],
+                mix(face_ao, 0.58 + 0.08 * grain, grout).clamp(0.38, 1.0),
+            )
         }
         // hexTile
         18 => {
@@ -593,14 +701,18 @@ fn shade(
             let n = fbm(u, v, s, s, 2, seed.wrapping_add(13));
             let tm = 0.92 + 0.12 * var + 0.04 * (n - 0.5);
             let gm = 0.92 + 0.1 * n;
-            [
-                mix(c[0] * tm, c2[0] * gm, grout),
-                mix(c[1] * tm, c2[1] * gm, grout),
-                mix(c[2] * tm, c2[2] * gm, grout),
-                (1.0 - grout) * (0.76 + 0.08 * smooth(gw, gw * 2.5, d)) + grout * 0.14,
-                mix(rough, 0.94, grout),
-                0.0,
-            ]
+            let bevel = smooth(gw, gw * 2.5, d);
+            (
+                [
+                    mix(c[0] * tm, c2[0] * gm, grout),
+                    mix(c[1] * tm, c2[1] * gm, grout),
+                    mix(c[2] * tm, c2[2] * gm, grout),
+                    (1.0 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
+                    mix(rough, 0.94, grout),
+                    0.0,
+                ],
+                mix(0.94 + 0.06 * bevel, 0.58 + 0.08 * n, grout).clamp(0.38, 1.0),
+            )
         }
         // terrazzo
         19 => {
@@ -673,31 +785,41 @@ fn shade(
             let r0 = mix(c[0] * bm, c2[0] * tone2, fleck_mask * 0.85);
             let g0 = mix(c[1] * bm, c2[1] * tone2, fleck_mask * 0.85);
             let b0 = mix(c[2] * bm, c2[2] * tone2, fleck_mask * 0.85);
-            [
-                mix(r0, c2[0] * tone1, chip_mask),
-                mix(g0, c2[1] * tone1, chip_mask),
-                mix(b0, c2[2] * tone1, chip_mask),
-                0.55 + 0.08 * (n - 0.5) + 0.1 * chip_mask + 0.04 * fleck_mask,
-                mix(rough + 0.12, 0.08f64.max(rough - 0.1), chip_mask.max(fleck_mask)),
-                0.0,
-            ]
+            (
+                [
+                    mix(r0, c2[0] * tone1, chip_mask),
+                    mix(g0, c2[1] * tone1, chip_mask),
+                    mix(b0, c2[2] * tone1, chip_mask),
+                    0.55 + 0.08 * (n - 0.5) + 0.1 * chip_mask + 0.04 * fleck_mask,
+                    mix(rough + 0.12, 0.08f64.max(rough - 0.1), chip_mask.max(fleck_mask)),
+                    0.0,
+                ],
+                1.0,
+            )
         }
-        20 => shade_bark(p, u, v).0,
-        // rust
+        20 => shade_bark(p, u, v),
+        21 => shade_asphalt(p, u, v),
+        22 => shade_soil(p, u, v),
+        23 => shade_turf(p, u, v),
+        // rust (kind == 10)
         _ => {
             let n = fbm(u, v, s, s, 5, seed);
             let patch = smooth(0.45, 0.6, n);
             let detail = fbm(u, v, s * 8, s * 8, 3, seed.wrapping_add(9));
             let mm = 0.9 + 0.1 * detail;
             let rm = 0.7 + 0.5 * detail;
-            [
-                mix(c2[0] * mm, c[0] * rm, patch),
-                mix(c2[1] * mm, c[1] * rm, patch),
-                mix(c2[2] * mm, c[2] * rm, patch),
-                0.4 + 0.4 * patch * detail + 0.1 * patch,
-                mix(0.35, rough, patch),
-                1.0 - patch,
-            ]
+            let pit_ao = 1.0 - smooth(0.2, 0.72, detail);
+            (
+                [
+                    mix(c2[0] * mm, c[0] * rm, patch),
+                    mix(c2[1] * mm, c[1] * rm, patch),
+                    mix(c2[2] * mm, c[2] * rm, patch),
+                    0.4 + 0.4 * patch * detail + 0.1 * patch,
+                    mix(0.35, rough, patch),
+                    1.0 - patch,
+                ],
+                (1.0 - patch * (0.06 + 0.32 * pit_ao)).clamp(0.38, 1.0),
+            )
         }
     }
 }
@@ -759,7 +881,11 @@ fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
         + 0.03 * (p_tone - 0.5) * ridge
         + 0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge)
         + 0.02 * (grit - 0.5);
-    let ro = mix((rough + 0.06).min(0.99), (rough - 0.08).max(0.05), surf * (0.65 + 0.35 * fiber));
+    let ro = mix(
+        (rough + 0.06).clamp(0.05, 0.99),
+        (rough - 0.08).max(0.05),
+        surf * (0.65 + 0.35 * fiber),
+    );
     (
         [
             mix(c2[0] * f_lum, c[0] * p_lum, col_t),
@@ -773,21 +899,338 @@ fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
     )
 }
 
-#[inline]
-fn shade_with_ao(
-    p: &PresetParams,
-    u: f64,
-    v: f64,
-    xi: i64,
-    yi: i64,
-    butt_joints: i64,
-    board_aspect: f64,
-) -> ([f64; 6], f64) {
-    if p.kind == 20 {
-        shade_bark(p, u, v)
+/// Species/brand-neutral aged mineral asphalt pavement (`kind == 21`): dense rolled
+/// bitumen binder packed with two-scale fine fractured mineral aggregate, subtle pale
+/// quartz pinpoints, binder micro-pits, periodic-flattened macro wear, and cavity AO
+/// in `orm.R`. Derived strictly from `color` & `color2`.
+fn shade_asphalt(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
+    let sb = |o: u32| p.seed.wrapping_add(o);
+    let s = p.scale;
+    let sf = s as f64;
+    let s2 = s * 2;
+    let s3 = s * 3;
+    let s4 = s * 4;
+    let s6 = s * 6;
+    let pm = (s / 6).max(1);
+    let c = p.color;
+    let c2 = p.color2;
+    let rough = p.roughness;
+    let wx = (value_noise(u * s3 as f64, v * s3 as f64, s3, s3, sb(1)) - 0.5) * 0.36 / sf;
+    let wy = (value_noise(u * s3 as f64, v * s3 as f64, s3, s3, sb(2)) - 0.5) * 0.36 / sf;
+    // Medium crushed stone embedded in rolled bitumen (tight radii & restrained peak tint
+    // so no single bright pebble stamps a repeating spot across wide driveways).
+    let (d1, d2, bx1, by1) = voronoi(u + wx, v + wy, s, 0.86, sb(3));
+    let e1 = d2 - d1;
+    let r1 = 0.28 + 0.16 * rnd(bx1, by1, sb(5));
+    let stone1 = if rnd(bx1, by1, sb(7)) > 0.36 {
+        smooth(0.04, 0.19, e1) * (1.0 - smooth(r1 * 0.62, r1 * 1.18, d1))
     } else {
-        (shade(p, u, v, xi, yi, butt_joints, board_aspect), 1.0)
+        0.0
+    };
+    let crown1 = stone1 * (0.55 + 0.45 * smooth(0.04, 0.28, e1));
+    let t1 = rnd(bx1, by1, sb(9));
+    let am1 =
+        if t1 > 0.84 { 0.46 + 0.28 * ((t1 - 0.84) / 0.16) } else { 0.06 + 0.36 * (t1 / 0.84) };
+    let al1 = 0.84 + 0.26 * rnd(bx1, by1, sb(11));
+    // Dense fine mineral aggregate packing the matrix between medium stones.
+    let (f1, f2, bx2, by2) = voronoi(u + wx * 0.5, v + wy * 0.5, s2, 0.88, sb(15));
+    let e2 = f2 - f1;
+    let stone2 = if rnd(bx2, by2, sb(19)) > 0.22 {
+        smooth(0.05, 0.2, e2) * (1.0 - smooth(0.24, 0.5, f1))
+    } else {
+        0.0
+    };
+    let t2 = rnd(bx2, by2, sb(21));
+    let am2 = if t2 > 0.82 { 0.58 + 0.38 * ((t2 - 0.82) / 0.18) } else { 0.05 + 0.4 * (t2 / 0.82) };
+    let al2 = 0.8 + 0.32 * rnd(bx2, by2, sb(23));
+    // Fine sand-bitumen grain, crisp quartz pinpoints, and dark micro-pits.
+    let grit = value_noise(u * s4 as f64, v * s4 as f64, s4, s4, sb(27));
+    let fine = value_noise(u * s6 as f64, v * s6 as f64, s6, s6, sb(31));
+    let spark = smooth(0.77, 0.93, fine);
+    let gap = 1.0 - (stone1 * 0.92).max(stone2 * 0.78);
+    let v_big = smooth(0.18, 0.82, gap)
+        * smooth(0.48, 0.82, value_noise(u * s2 as f64, v * s2 as f64, s2, s2, sb(35)));
+    let v_sm = (1.0 - stone1 * 0.45)
+        * smooth(0.78, 0.93, value_noise(u * s4 as f64, v * s4 as f64, s4, s4, sb(39)));
+    let pit = v_big.max(v_sm);
+    let macro_v = fbm(u, v, pm, pm, 2, sb(43)) - 0.5;
+    let b_lum = (0.82 + 0.28 * grit + 0.12 * (fine - 0.5) + 0.05 * macro_v) * (1.0 - 0.3 * pit);
+    let g_mod = 0.9 + 0.2 * grit + 0.05 * macro_v;
+    let mut col = [0.0; 3];
+    for i in 0..3 {
+        let base = c[i] * b_lum;
+        let s2c = mix(c[i], c2[i], am2) * (al2 * g_mod);
+        let s1c = mix(c[i], c2[i], am1) * (al1 * g_mod);
+        let c_agg = mix(mix(base, s2c, stone2), s1c, stone1);
+        col[i] = mix(c_agg, c2[i] * 1.02, spark * 0.44);
     }
+    let h = 0.46 + 0.028 * (grit - 0.5) + 0.018 * (fine - 0.5) + 0.046 * stone2 + 0.06 * crown1
+        - 0.078 * pit;
+    let crown = (crown1 * 0.72 + stone2 * 0.36).min(1.0);
+    let ro = mix(
+        (rough + 0.06).clamp(0.05, 0.99),
+        (rough - 0.12).max(0.05),
+        (crown * (1.0 - pit) + 0.08 * macro_v).clamp(0.0, 1.0),
+    );
+    let ao = (1.0 - 0.16 * gap * (0.45 + 0.55 * (1.0 - grit)) - 0.2 * pit).clamp(0.68, 1.0);
+    ([col[0], col[1], col[2], h, ro, 0.0], ao)
+}
+
+/// Species/brand-neutral loose granular garden earth & organic mulch scatter (`kind == 22`):
+/// crumbly multi-scale fbm earth bed, rounded irregular soil clods & crumbs (avoiding
+/// cracked-mud polygon webs), pale mineral grit specks, scattered rotated organic chips/twigs,
+/// periodic-flattened macro tone, and porous crevice AO in `orm.R`.
+fn shade_soil(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
+    let sb = |o: u32| p.seed.wrapping_add(o);
+    let s = p.scale;
+    let sf = s as f64;
+    let s2 = s * 2;
+    let s3 = s * 3;
+    let s4 = s * 4;
+    let s8 = s * 8;
+    let pm = (s / 4).max(1);
+    let c = p.color;
+    let c2 = p.color2;
+    let rough = p.roughness;
+    // Multi-scale loose crumbly soil bed forms the organic porous base.
+    let bed = fbm(u, v, s, s, 3, sb(1));
+    let clump = fbm(u, v, s2, s2, 3, sb(5));
+    let grain = fbm(u, v, s4, s4, 2, sb(41));
+    let micro = value_noise(u * s8 as f64, v * s8 as f64, s8, s8, sb(45));
+    let wx = (clump - 0.5) * 0.56 / sf;
+    let wy = (grain - 0.5) * 0.42 / sf;
+    // Discrete rounded crumbly clods scattered loosely (radial domes, not cracked polygons).
+    let (d1, _d2, bx1, by1) = voronoi(u + wx, v + wy, s, 0.9, sb(9));
+    let cr1 = 0.22 + 0.24 * rnd(bx1, by1, sb(12));
+    let clod1 = if rnd(bx1, by1, sb(13)) > 0.34 {
+        let m = 1.0 - smooth(cr1 * 0.3, cr1, d1 + 0.14 * (grain - 0.5));
+        m * (0.55 + 0.45 * rnd(bx1, by1, sb(14)))
+    } else {
+        0.0
+    };
+    let ct1 = rnd(bx1, by1, sb(15));
+    // Fine loose earth granules + sparse light mineral sand/perlite-like grit.
+    let (e1, _e2, bx2, by2) = voronoi(u + wx * 0.35, v + wy * 0.35, s3, 0.92, sb(19));
+    let cr2 = 0.22 + 0.22 * rnd(bx2, by2, sb(22));
+    let crumb = (1.0 - smooth(cr2 * 0.25, cr2, e1 + 0.1 * (micro - 0.5)))
+        * (0.4 + 0.6 * rnd(bx2, by2, sb(23)));
+    let ct2 = rnd(bx2, by2, sb(25));
+    let pebble = if rnd(bx2, by2, sb(27)) > 0.87 { 1.0 - smooth(0.08, 0.22, e1) } else { 0.0 };
+    // Scattered small organic mulch chips and slender twig slivers (no trig).
+    let gu = u * s2 as f64;
+    let gv = v * s2 as f64;
+    let cx = gu.floor() as i64;
+    let cy = gv.floor() as i64;
+    let mut chip_m = 0.0f64;
+    let mut chip_t = 0.5f64;
+    let mut chip_rib = 0.0f64;
+    for dy in -1..=1i64 {
+        for dx in -1..=1i64 {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            let wx0 = nx.rem_euclid(s2);
+            let wy0 = ny.rem_euclid(s2);
+            if rnd(wx0, wy0, sb(31)) <= 0.56 {
+                continue;
+            }
+            let px = gu - (nx as f64 + 0.16 + 0.68 * rnd(wx0, wy0, sb(32)));
+            if px.abs() > 0.56 {
+                continue;
+            }
+            let py = gv - (ny as f64 + 0.16 + 0.68 * rnd(wx0, wy0, sb(33)));
+            if px * px + py * py > 0.34 {
+                continue;
+            }
+            let rx = rnd(wx0, wy0, sb(34)) * 2.0 - 1.0;
+            let ry = rnd(wx0, wy0, sb(35)) * 2.0 - 1.0;
+            let l2 = rx * rx + ry * ry;
+            let (ax, ay) = if l2 < 1e-4 {
+                (1.0, 0.0)
+            } else {
+                let inv = 1.0 / l2.sqrt();
+                (rx * inv, ry * inv)
+            };
+            let hl = 0.22 + 0.3 * rnd(wx0, wy0, sb(36));
+            let hw = 0.045 + 0.068 * rnd(wx0, wy0, sb(37));
+            let al = (px * ax + py * ay).abs();
+            let ac = (py * ax - px * ay).abs();
+            let m = (1.0 - smooth(hl * 0.66, hl, al)) * (1.0 - smooth(hw * 0.35, hw, ac));
+            if m > chip_m {
+                chip_m = m;
+                chip_t = rnd(wx0, wy0, sb(38));
+                chip_rib = 1.0 - (ac / hw).min(1.0);
+            }
+        }
+    }
+    let macro_v = fbm(u, v, pm, pm, 2, sb(49)) - 0.5;
+    // Soft porous earth elevation: noisy crumble pockets + rounded protruding clods + granules.
+    let base_e = (bed * 0.34 + clump * 0.34 + grain * 0.22 + micro * 0.1 - 0.16) * 1.45;
+    let soil_h = (base_e + 0.38 * clod1 + 0.24 * crumb - 0.16 * smooth(0.62, 0.88, 1.0 - clump))
+        .clamp(0.0, 1.0);
+    let surf = soil_h.max(chip_m * (0.68 + 0.28 * chip_rib)).clamp(0.0, 1.0);
+    let col_t = smooth(0.14, 0.78, soil_h);
+    let top_lum = 0.86
+        + 0.24 * (ct1 - 0.5) * clod1
+        + 0.22 * (ct2 - 0.5) * crumb
+        + 0.34 * (grain - 0.5)
+        + 0.22 * (micro - 0.5)
+        + 0.12 * clod1
+        + 0.06 * macro_v;
+    let crev_lum = 0.76 + 0.36 * grain + 0.14 * (micro - 0.5) + 0.05 * macro_v;
+    let chip_lum = (0.86 + 0.48 * chip_t) * (0.82 + 0.28 * chip_rib + 0.14 * (grain - 0.5));
+    let mut col = [0.0; 3];
+    for i in 0..3 {
+        let base = mix(c2[i] * crev_lum, c[i] * top_lum, col_t);
+        let gritty = mix(base, c[i] * (1.36 + 0.28 * ct2), pebble * 0.62);
+        let ch = mix(c2[i], c[i], 0.38 + 0.62 * chip_t) * chip_lum;
+        col[i] = mix(gritty, ch, chip_m * 0.84);
+    }
+    let h = 0.34
+        + 0.13 * soil_h
+        + 0.036 * clod1
+        + 0.032 * crumb
+        + 0.034 * (grain - 0.5)
+        + 0.024 * (micro - 0.5)
+        + 0.054 * chip_m * chip_rib
+        + 0.032 * pebble;
+    let ro = mix(
+        (rough + 0.04).clamp(0.05, 0.99),
+        (rough - 0.03).max(0.05),
+        (surf * 0.65 + pebble * 0.35).clamp(0.0, 1.0),
+    );
+    let ao = (0.52 + 0.48 * smooth(0.06, 0.78, surf)).clamp(0.52, 1.0);
+    ([col[0], col[1], col[2], h, ro, 0.0], ao)
+}
+
+/// Species/brand-neutral layered fine grass / meadow turf (`kind == 23`): four periodic
+/// overlapping layers of lush tapered curved blades over a fibrous shaded thatch under-mat,
+/// with low-contrast macro drift and thatch-to-tip cavity AO in `orm.R`.
+fn shade_turf(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
+    let sb = |o: u32| p.seed.wrapping_add(o);
+    let s = p.scale;
+    let pf = (s / 4).max(1);
+    let pm = (s / 5).max(1);
+    let c = p.color;
+    let c2 = p.color2;
+    let rough = p.roughness;
+    // Dense matted criss-cross under-grass & dry thatch base beneath overlapping blade layers.
+    let th1 = value_noise(u * (s * 4) as f64, v * (s * 2) as f64, s * 4, s * 2, sb(1));
+    let th2 = value_noise(u * (s * 2) as f64, v * (s * 4) as f64, s * 2, s * 4, sb(2));
+    let th3 = value_noise((u + v) * (s * 3) as f64, (u - v) * (s * 3) as f64, s * 3, s * 3, sb(3));
+    let thatch = (th1 + th2 + th3) * (1.0 / 3.0);
+    let flow_x = (value_noise(u * pf as f64, v * pf as f64, pf, pf, sb(9)) - 0.5) * 0.72;
+    let flow_y = (value_noise(u * pf as f64, v * pf as f64, pf, pf, sb(10)) - 0.5) * 0.72;
+    let macro_v = fbm(u, v, pm, pm, 2, sb(11)) - 0.5;
+    let mut best_h = 0.14 * thatch;
+    let mut acc_mix = 0.18 + 0.28 * thatch + 0.08 * macro_v;
+    let mut acc_lum = 0.58 + 0.36 * thatch + 0.07 * macro_v;
+    let mut acc_ao = 0.5 + 0.18 * smooth(0.18, 0.82, thatch);
+    for layer in 0..4i64 {
+        let pg = s + if layer == 0 { 0 } else { ((s * layer) / 5).max(layer) };
+        let pgf = pg as f64;
+        let ls = sb(16 + (layer as u32) * 16);
+        let lf = layer as f64 / 3.0;
+        let gu = u * pgf;
+        let gv = v * pgf;
+        let cx = gu.floor() as i64;
+        let cy = gv.floor() as i64;
+        let mut lh = -1.0f64;
+        let mut lcov = 0.0f64;
+        let mut lmix = 0.0f64;
+        let mut llum = 0.0f64;
+        let mut lao = 0.0f64;
+        for dy in -1..=1i64 {
+            for dx in -1..=1i64 {
+                let nx = cx + dx;
+                let ny = cy + dy;
+                let wx = nx.rem_euclid(pg);
+                let wy = ny.rem_euclid(pg);
+                let px = gu - (nx as f64 + 0.15 + 0.7 * rnd(wx, wy, ls));
+                if px.abs() > 0.78 {
+                    continue;
+                }
+                let py = gv - (ny as f64 + 0.15 + 0.7 * rnd(wx, wy, ls.wrapping_add(1)));
+                if px * px + py * py > 0.62 {
+                    continue;
+                }
+                let rx = rnd(wx, wy, ls.wrapping_add(2)) * 2.0 - 1.0 + flow_x;
+                let ry = rnd(wx, wy, ls.wrapping_add(3)) * 2.0 - 1.0 + flow_y;
+                let l2 = rx * rx + ry * ry;
+                let (ax, ay) = if l2 < 1e-4 {
+                    (1.0, 0.0)
+                } else {
+                    let inv = 1.0 / l2.sqrt();
+                    (rx * inv, ry * inv)
+                };
+                let hl = 0.48 + 0.2 * rnd(wx, wy, ls.wrapping_add(4));
+                let t = (px * ax + py * ay) / (2.0 * hl) + 0.5;
+                if t <= 0.0 || t >= 1.0 {
+                    continue;
+                }
+                let bend = (rnd(wx, wy, ls.wrapping_add(5)) - 0.5) * 0.3;
+                let ac = (py * ax - px * ay - bend * (t * (1.0 - t) * 4.0 - 0.5)).abs();
+                let hw = (0.21 + 0.09 * rnd(wx, wy, ls.wrapping_add(6)))
+                    * (1.0 - 0.72 * t * t)
+                    * smooth(0.0, 0.12, t);
+                if ac >= hw || hw <= 1e-4 {
+                    continue;
+                }
+                let cov = 1.0 - smooth(hw * 0.36, hw, ac);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let rib = 1.0 - ac / hw;
+                let tone = rnd(wx, wy, ls.wrapping_add(7));
+                let dry = if rnd(wx, wy, ls.wrapping_add(8)) < 0.13 { 0.62 } else { 0.0 };
+                let lift = smooth(0.0, 0.88, t);
+                let bh = 0.2 + 0.52 * lf + 0.24 * lift + 0.04 * rib;
+                let bmix = ((0.52 + 0.48 * t) * (1.0 - dry) + 0.06 * macro_v).clamp(0.0, 1.0);
+                let blum = (0.68 + 0.44 * lift + 0.12 * rib)
+                    * (0.86 + 0.28 * tone)
+                    * (0.82 + 0.18 * lf)
+                    * (1.0 + 0.22 * dry)
+                    + 0.05 * (thatch - 0.5)
+                    + 0.06 * macro_v;
+                let bao = 0.6 + 0.4 * (0.44 * lf + 0.56 * lift);
+                if bh > lh {
+                    let keep = lcov * (1.0 - cov);
+                    let ncov = cov + keep;
+                    let w = cov / ncov;
+                    lmix = mix(lmix, bmix, w);
+                    llum = mix(llum, blum, w);
+                    lao = mix(lao, bao, w);
+                    lh = mix(if lh < 0.0 { bh } else { lh }, bh, w);
+                    lcov = ncov;
+                } else if lcov < 0.999 {
+                    let add = (1.0 - lcov) * cov;
+                    let ncov = lcov + add;
+                    let w = add / ncov;
+                    lmix = mix(lmix, bmix, w);
+                    llum = mix(llum, blum, w);
+                    lao = mix(lao, bao, w);
+                    lh = mix(lh, bh, w);
+                    lcov = ncov;
+                }
+            }
+        }
+        if lcov > 0.0 {
+            let sh = 1.0 - 0.2 * lcov * (1.0 - lcov) * 4.0;
+            best_h = mix(best_h, lh, lcov);
+            acc_mix = mix(acc_mix, lmix, lcov);
+            acc_lum = mix(acc_lum * sh, llum, lcov);
+            acc_ao = mix(acc_ao * (0.88 + 0.12 * sh), lao, lcov);
+        }
+    }
+    let m = acc_mix.clamp(0.0, 1.0);
+    let col = [
+        mix(c2[0], c[0], m) * acc_lum,
+        mix(c2[1], c[1], m) * acc_lum,
+        mix(c2[2], c[2], m) * acc_lum,
+    ];
+    let h = 0.3 + 0.18 * best_h;
+    let ro =
+        mix((rough + 0.08).clamp(0.05, 0.99), (rough - 0.1).max(0.05), smooth(0.24, 0.94, best_h));
+    ([col[0], col[1], col[2], h, ro, 0.0], acc_ao.clamp(0.5, 1.0))
 }
 
 /// Generates the three RGBA8 maps for a canonicalized preset.
@@ -1010,19 +1453,29 @@ mod tests {
                 MATERIAL_PRESETS[kind as usize]
             );
             assert!(a.albedo.chunks_exact(4).all(|p| p[3] == 255));
-            if kind == 20 {
-                // bark packs genuine cavity AO into orm.R.
-                assert!(a.orm.chunks_exact(4).all(|p| p[3] == 255));
+            assert!(a.orm.chunks_exact(4).all(|p| p[3] == 255));
+            if preset_has_ao(kind) {
+                // Relief, bark, and outdoor presets pack genuine cavity AO into orm.R.
                 let min_ao = a.orm.chunks_exact(4).map(|p| p[0]).min().unwrap();
                 let max_ao = a.orm.chunks_exact(4).map(|p| p[0]).max().unwrap();
+                let floor_ao = if kind == 20 { 68 } else { 96 };
+                // At size=32, scale=8 (4 px/row) brick's feathered mortar fills the row;
+                // full 1.0 brick-face AO is verified in `relief_presets_pack_expected_cavity_ao_ranges`.
                 assert!(
-                    min_ao < 140 && max_ao > 235,
-                    "bark orm.R cavity range too narrow: {}..{}",
+                    min_ao >= floor_ao
+                        && min_ao < 235
+                        && (if kind == 7 { max_ao > min_ao } else { max_ao > 235 }),
+                    "{} orm.R cavity range unexpected: {}..{}",
+                    MATERIAL_PRESETS[kind as usize],
                     min_ao,
                     max_ao
                 );
             } else {
-                assert!(a.orm.chunks_exact(4).all(|p| p[0] == 255 && p[3] == 255));
+                assert!(
+                    a.orm.chunks_exact(4).all(|p| p[0] == 255),
+                    "{} flat preset must leave orm.R == 255",
+                    MATERIAL_PRESETS[kind as usize]
+                );
             }
             // Normals point outward (blue >= 128) everywhere.
             assert!(a.normal.chunks_exact(4).all(|p| p[2] >= 128));
@@ -1122,9 +1575,9 @@ mod tests {
         assert_ne!(fnv1a32(&def.albedo), fnv1a32(&one_butt.albedo));
         for &(bj, aspect) in &[(0i64, 1.0f64), (1, 4.0), (3, 0.5)] {
             for (u, v) in [(0.013, 0.37), (0.37, 0.81), (0.81, 0.013)] {
-                let base = shade(&p, u, v, 3, 5, bj, aspect);
-                let du = shade(&p, u + 1.0, v, 3, 5, bj, aspect);
-                let dv = shade(&p, u, v + 1.0, 3, 5, bj, aspect);
+                let (base, ao0) = shade_with_ao(&p, u, v, 3, 5, bj, aspect);
+                let (du, aou) = shade_with_ao(&p, u + 1.0, v, 3, 5, bj, aspect);
+                let (dv, aov) = shade_with_ao(&p, u, v + 1.0, 3, 5, bj, aspect);
                 for c in 0..6 {
                     assert!(
                         (base[c] - du[c]).abs() < 1e-6 && (base[c] - dv[c]).abs() < 1e-6,
@@ -1134,7 +1587,105 @@ mod tests {
                         c
                     );
                 }
+                assert!(
+                    (ao0 - aou).abs() < 1e-6 && (ao0 - aov).abs() < 1e-6,
+                    "shiplap(bj={}, aspect={}) AO not periodic",
+                    bj,
+                    aspect
+                );
             }
+        }
+    }
+
+    #[test]
+    fn outdoor_presets_are_neutral_flat_periodic_with_cavity_ao_and_safe_normals() {
+        // (kind, default_scale, default_rough, max_min_ao_byte, min_max_ao_byte)
+        for &(kind, sc, def_rough, max_lo, min_hi) in &[
+            (21u32, 32i64, 0.90f64, 185u8, 248u8),
+            (22, 14, 0.95, 148, 250),
+            (23, 20, 0.88, 142, 250),
+        ] {
+            let name = MATERIAL_PRESETS[kind as usize];
+            let mut gs = params(kind, 128, sc);
+            gs.color = [0.5, 0.5, 0.5];
+            gs.color2 = [0.25, 0.25, 0.25];
+            gs.roughness = def_rough;
+            gs.normal_strength = 1.0;
+            let gm = generate_material_preset(&gs);
+            assert!(
+                gm.albedo.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2]),
+                "{name} albedo must be strictly neutral for grayscale inputs"
+            );
+            assert!(gm.orm.chunks_exact(4).all(|px| px[2] == 0), "{name} must be non-metallic");
+            let ao_min = gm.orm.chunks_exact(4).map(|px| px[0]).min().unwrap();
+            let ao_max = gm.orm.chunks_exact(4).map(|px| px[0]).max().unwrap();
+            let nz_min = gm.normal.chunks_exact(4).map(|px| px[2]).min().unwrap();
+            assert!(
+                ao_min >= 97 && ao_min <= max_lo && ao_max >= min_hi,
+                "{name} cavity AO range unexpected: {ao_min}..{ao_max}"
+            );
+            assert!(nz_min > 140, "{name} normal.z must stay safely outward, got min {nz_min}");
+            // Periodic-flattened macro uniformity: quadrant mean luminance stays tightly clustered.
+            let mut q = [0.0f64; 4];
+            for y in 0..128usize {
+                for x in 0..128usize {
+                    let qi = if y >= 64 { 2 } else { 0 } + if x >= 64 { 1 } else { 0 };
+                    q[qi] += gm.albedo[(y * 128 + x) * 4] as f64 / (255.0 * 64.0 * 64.0);
+                }
+            }
+            let q_delta = q.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+                - q.iter().cloned().fold(f64::INFINITY, f64::min);
+            assert!(q_delta < 0.03, "{name} macro quadrant delta too high: {q_delta:.4}");
+            // Strictly periodic across all edge-case scales (1, odd 3/7, max 256), u32::MAX seed,
+            // and roughness endpoints [0, 1].
+            for &(esc, ro) in &[(1, 0.0), (3, def_rough), (7, 1.0), (256, 0.5)] {
+                let mut ep = params(kind, 16, esc);
+                ep.seed = u32::MAX;
+                ep.roughness = ro;
+                let (a, ao_a) = shade_with_ao(&ep, 0.17, 0.43, 0, 0, 2, 1.0);
+                let (b, ao_b) = shade_with_ao(&ep, 1.17, 1.43, 0, 0, 2, 1.0);
+                assert!((0.05..=0.99).contains(&a[4]), "{name} roughness out of range: {}", a[4]);
+                for c in 0..6 {
+                    assert!((a[c] - b[c]).abs() < 1e-6, "{name} scale {esc} ch {c} not periodic");
+                }
+                assert!((ao_a - ao_b).abs() < 1e-6, "{name} scale {esc} AO not periodic");
+            }
+        }
+    }
+
+    #[test]
+    fn relief_presets_pack_expected_cavity_ao_ranges() {
+        // Verify all 13 newly AO-bearing relief presets hit tasteful clamped cavity ranges.
+        assert_eq!(AO_PRESET_MASK.count_ones(), 17);
+        let cases: [(u32, i64, f64, f64); 13] = [
+            (2, 10, 0.74, 0.86), // wood
+            (6, 4, 0.76, 0.86),  // concrete
+            (7, 8, 0.47, 0.62),  // brick
+            (8, 16, 0.71, 0.82), // fabric
+            (10, 4, 0.60, 0.72), // rust
+            (11, 8, 0.47, 0.62), // clapboard
+            (12, 8, 0.42, 0.58), // shiplap
+            (13, 4, 0.74, 0.84), // stucco
+            (14, 8, 0.44, 0.60), // shingle
+            (15, 8, 0.57, 0.72), // subwayTile
+            (16, 8, 0.57, 0.72), // stackedTile
+            (17, 8, 0.54, 0.70), // herringbone
+            (18, 8, 0.55, 0.70), // hexTile
+        ];
+        for (kind, sc, lo_min, lo_max) in cases {
+            assert!(preset_has_ao(kind));
+            let m = generate_material_preset(&params(kind, 128, sc));
+            let min_ao = m.orm.chunks_exact(4).map(|p| p[0]).min().unwrap() as f64 / 255.0;
+            let max_ao = m.orm.chunks_exact(4).map(|p| p[0]).max().unwrap() as f64 / 255.0;
+            assert!(
+                min_ao >= lo_min && min_ao <= lo_max && max_ao >= 0.98,
+                "{} AO range {:.3}..{:.3} outside [{:.2}..{:.2}]..[0.98..1.00]",
+                MATERIAL_PRESETS[kind as usize],
+                min_ao,
+                max_ao,
+                lo_min,
+                lo_max
+            );
         }
     }
 }
@@ -1143,28 +1694,31 @@ mod tests {
 /// `three-live/tests/three_procedural_test.ts` assert the same constants, proving the Web
 /// worker and Boa outputs are byte-identical.
 #[cfg(test)]
-pub(crate) const PARITY_HASHES: [[u32; 3]; 21] = [
+pub(crate) const PARITY_HASHES: [[u32; 3]; 24] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [1668455545, 1884747166, 1856858318],
+    [1668455545, 1884747166, 1842924800],
     [3324647719, 2659050445, 2746743098],
     [2185805582, 4034745237, 2813262117],
     [1265016261, 4205602757, 4063555013],
-    [2375540222, 4017094934, 479134790],
-    [1449572113, 660517082, 1374078405],
-    [2095234875, 3455663557, 2500509125],
+    [2375540222, 4017094934, 3877711566],
+    [1449572113, 660517082, 2958541695],
+    [2095234875, 3455663557, 2799992261],
     [716167143, 2720860795, 1956285490],
-    [1433902205, 225922196, 1140331227],
-    [2879227610, 86556101, 3183034821],
-    [2228436477, 3962713919, 1688941221],
-    [2992030057, 328505037, 1497047177],
-    [99483332, 3581188677, 3709900229],
-    [1532368117, 3730242301, 133661125],
-    [2840381412, 608722092, 1357996229],
-    [1148535115, 1932108236, 2503758469],
-    [3795243846, 562294213, 26565061],
+    [1433902205, 225922196, 803529350],
+    [2879227610, 86556101, 1648758077],
+    [2228436477, 3962713919, 1636560142],
+    [2992030057, 328505037, 2286853497],
+    [99483332, 3581188677, 2789299853],
+    [1532368117, 3730242301, 1564978425],
+    [2840381412, 608722092, 3655873445],
+    [1148535115, 1932108236, 3768963407],
+    [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
     [867345037, 558541436, 3920655910],
+    [1763053396, 931131829, 2907987196],
+    [2309274443, 349451672, 221285783],
+    [1034014088, 2298920238, 2297757881],
 ];
 
 #[cfg(test)]
@@ -1187,7 +1741,8 @@ pub(crate) fn parity_params(kind: u32) -> PresetParams {
     PresetParams {
         kind,
         size: 64,
-        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12][kind as usize],
+        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12, 32, 14, 20]
+            [kind as usize],
         seed: 7,
         color: [153.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0],
         color2: [217.0 / 255.0, 217.0 / 255.0, 204.0 / 255.0],

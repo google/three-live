@@ -114,4 +114,83 @@ class LandscapeKitTest {
     )
     assertEquals(false, badRes["ok"])
   }
+
+  @Test
+  fun packedOrmCavityAoSharesMetallicRoughnessTextureSlot() {
+    // Mirrors P1c ProceduralTexture output for relief & outdoor presets (asphalt, soil, turf,
+    // brick, etc.): 3 images total (albedo, normal, shared ORM — zero extra AO image) with
+    // occlusionTexture.index == metallicRoughnessTexture.index, strength, and KHR_texture_transform.
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_texture_transform"],
+        "images": [
+          {"name": "turf_albedo", "bufferView": 0, "mimeType": "image/png"},
+          {"name": "turf_normal", "bufferView": 1, "mimeType": "image/png"},
+          {"name": "turf_orm", "bufferView": 2, "mimeType": "image/png"}
+        ],
+        "samplers": [
+          {"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}
+        ],
+        "textures": [
+          {"name": "turf_albedo", "sampler": 0, "source": 0},
+          {"name": "turf_normal", "sampler": 0, "source": 1},
+          {"name": "turf_orm", "sampler": 0, "source": 2}
+        ],
+        "materials": [
+          {
+            "name": "P1c_turf",
+            "pbrMetallicRoughness": {
+              "baseColorTexture": {"index": 0, "extensions": {"KHR_texture_transform": {"scale": [4, 4]}}},
+              "metallicRoughnessTexture": {"index": 2, "extensions": {"KHR_texture_transform": {"scale": [4, 4]}}},
+              "roughnessFactor": 1.0,
+              "metallicFactor": 1.0
+            },
+            "normalTexture": {"index": 1, "extensions": {"KHR_texture_transform": {"scale": [4, 4]}}},
+            "occlusionTexture": {
+              "index": 2,
+              "strength": 0.75,
+              "extensions": {"KHR_texture_transform": {"scale": [4, 4]}}
+            }
+          }
+        ],
+        "meshes": [{"primitives": [{"material": 0}]}],
+        "nodes": [{"name": "Lawn", "mesh": 0}]
+      }
+      """.trimIndent()
+
+    val root = parse(gltfJson)
+    val images = requireNotNull(MiniJson.asList(root["images"]))
+    assertEquals("Packed ORM AO must emit 3 images with zero extra AO PNG", 3, images.size)
+
+    val matJson = requireNotNull(MiniJson.asMap(MiniJson.asList(root["materials"])?.firstOrNull()))
+    val pbrJson = requireNotNull(MiniJson.asMap(matJson["pbrMetallicRoughness"]))
+    val mrInfo = requireNotNull(MiniJson.asMap(pbrJson["metallicRoughnessTexture"]))
+    val occInfo = requireNotNull(MiniJson.asMap(matJson["occlusionTexture"]))
+    assertEquals((mrInfo["index"] as Number).toInt(), (occInfo["index"] as Number).toInt())
+    assertEquals(0.75, (occInfo["strength"] as Number).toDouble(), 1e-6)
+
+    val parsed = MaterialTextureSlots.parseFromGltf(root)
+    assertEquals(1, parsed.size)
+    val mrSlot = requireNotNull(parsed[0].texture(TextureSlot.METALLIC_ROUGHNESS))
+    val occSlot = requireNotNull(parsed[0].texture(TextureSlot.OCCLUSION))
+    assertEquals("OCCLUSION must share exact ImageState with METALLIC_ROUGHNESS", mrSlot.source, occSlot.source)
+    assertEquals(2, occSlot.source.bufferView)
+    assertEquals(2, mrSlot.source.bufferView)
+    assertTrue(occSlot.sampler.hasTextureTransform)
+    assertEquals(4.0, occSlot.sampler.scaleU, 1e-9)
+    assertEquals(4.0, occSlot.sampler.scaleV, 1e-9)
+    assertEquals(10497, occSlot.sampler.wrapS)
+    assertEquals(10497, occSlot.sampler.wrapT)
+
+    // Verify XRLiveRuntimeSession exposes the identical shared OCCLUSION / METALLIC_ROUGHNESS slot.
+    val session = XRLiveRuntimeSession(gltfJson)
+    session.start()
+    val sessionSlots = requireNotNull(session.materialTextureSlots(0))
+    assertEquals(
+      sessionSlots.texture(TextureSlot.METALLIC_ROUGHNESS)?.source,
+      sessionSlots.texture(TextureSlot.OCCLUSION)?.source,
+    )
+  }
 }

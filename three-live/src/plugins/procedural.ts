@@ -4952,7 +4952,12 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     'hexTile',
     'terrazzo',
     'bark',
+    'asphalt',
+    'soil',
+    'turf',
   ];
+  // Bitmask of preset indices packing cavity AO into orm.R (wired to aoMap).
+  const AO_PRESET_MASK = 0xf7fdc4;
   // [scale, color, color2, roughness] per preset.
   const PRESET_DEFAULTS: number[][] = [
     [8, 0x334155, 0xe2e8f0, 0.6],
@@ -4976,6 +4981,9 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     [8, 0xf3f4f6, 0x9aa1ab, 0.28],
     [6, 0xeae5dc, 0x6b7280, 0.24],
     [12, 0x73695f, 0x2d2722, 0.92],
+    [32, 0x3b3e43, 0x909398, 0.9],
+    [14, 0x6b523e, 0x2e2218, 0.95],
+    [20, 0x648246, 0x525230, 0.88],
   ];
   const pHash = (ix: number, iy: number, seed: number): number => {
     let h =
@@ -5046,6 +5054,61 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     return t * t * (3 - 2 * t);
   };
   const pMix = (a: number, b: number, t: number): number => a + (b - a) * t;
+  const pCl = (x: number, lo: number, hi: number): number =>
+    x < lo ? lo : x > hi ? hi : x;
+  const pVor = (
+    u: number,
+    v: number,
+    p: number,
+    off: number,
+    jitter: number,
+    seed: number,
+    s1 = (seed + 1) >>> 0,
+  ): [number, number, number, number] => {
+    const gu = u * p;
+    const gv = v * p;
+    const cx = Math.floor(gu);
+    const cy = Math.floor(gv);
+    let f1 = 1e9;
+    let f2 = 1e9;
+    let bx = 0;
+    let by = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const wx = pMod(nx, p);
+        const wy = pMod(ny, p);
+        const px = nx + off + jitter * pRnd(wx, wy, seed) - gu;
+        const py = ny + off + jitter * pRnd(wx, wy, s1) - gv;
+        const d = px * px + py * py;
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+          bx = wx;
+          by = wy;
+        } else if (d < f2) {
+          f2 = d;
+        }
+      }
+    }
+    return [Math.sqrt(f1), Math.sqrt(f2), bx, by];
+  };
+  const pDir = (
+    wx: number,
+    wy: number,
+    s0: number,
+    s1: number,
+    fx: number,
+    fy: number,
+  ): [number, number] => {
+    const rx = pRnd(wx, wy, s0) * 2 - 1 + fx;
+    const ry = pRnd(wx, wy, s1) * 2 - 1 + fy;
+    const l2 = rx * rx + ry * ry;
+    if (l2 < 1e-4) return [1, 0];
+    const inv = 1 / Math.sqrt(l2);
+    return [rx * inv, ry * inv];
+  };
   const pByte = (v: number): number =>
     v <= 0 ? 0 : v >= 1 ? 255 : Math.floor(v * 255 + 0.5);
 
@@ -5066,6 +5129,17 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     boardAspect = 1,
   ): number[] => {
     const k = (m: number) => [c[0] * m, c[1] * m, c[2] * m];
+    const sb = (o: number) => (seed + o) >>> 0;
+    const f2 = (x: number, y: number, a: number, b: number, o: number) =>
+      pFbm(x, y, a, b, 2, sb(o));
+    const vSq = (p: number, o: number) => pVal(u * p, v * p, p, p, sb(o));
+    const pRo = (a: number, b: number, t: number) =>
+      pMix(pCl(rough + a, 0.05, 0.99), Math.max(0.05, rough - b), t);
+    const rgb3 = (fn: (a: number, b: number) => number) => [
+      fn(c[0], c2[0]),
+      fn(c[1], c2[1]),
+      fn(c[2], c2[2]),
+    ];
     const mixC = (a: number[], b: number[], t: number) => [
       pMix(a[0], b[0], t),
       pMix(a[1], b[1], t),
@@ -5109,6 +5183,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
         rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
         0,
+        1 - 0.16 * pore - 0.05 * late - 0.03 * (1 - pSmooth(0.25, 0.72, fiber)),
       ];
     }
     if (kind === 3) {
@@ -5172,6 +5247,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0.5 + 0.25 * (n - 0.5) - 0.3 * pit,
         rough - 0.05 * n,
         0,
+        (0.93 + 0.07 * pSmooth(0.25, 0.75, n)) * (1 - 0.16 * pit),
       ];
     }
     if (kind === 7) {
@@ -5188,10 +5264,14 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const bx = pMod(bi, half);
       const by = pMod(row, S);
       const vr = pRnd(bx, by, seed);
-      const kt = pRnd(bx, by, (seed + 19) >>> 0) - 0.5;
-      const n = pFbm(u, v, S, S, 3, (seed + 5) >>> 0);
+      const kt = pRnd(bx, by, sb(19)) - 0.5;
+      const n = pFbm(u, v, S, S, 3, sb(5));
       const bm = 0.8 + 0.25 * vr + 0.15 * (n - 0.5);
       const mm = 0.9 + 0.1 * n;
+      const faceAo =
+        0.93 +
+        0.07 * pSmooth(0.22, 0.8, n) -
+        0.05 * (1 - pSmooth(mw, mw * 2.6, d));
       return [
         pMix(c[0] * bm * (1 + 0.08 * kt), c2[0] * mm, mortar),
         pMix(c[1] * bm * (1 + 0.02 * kt), c2[1] * mm, mortar),
@@ -5199,6 +5279,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         (1 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
         pMix(rough, 0.95, mortar),
         0,
+        pMix(faceAo, 0.5 + 0.1 * n, mortar),
       ];
     }
     if (kind === 8) {
@@ -5206,39 +5287,22 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const gv = v * S;
       const qu = (gu - Math.floor(gu)) * 2 - 1;
       const qv = (gv - Math.floor(gv)) * 2 - 1;
-      const h =
-        pMod(Math.floor(gu) + Math.floor(gv), 2) === 0
-          ? 1 - qu * qu
-          : 1 - qv * qv;
-      const n = pFbm(u, v, 4, 4, 2, seed);
-      return [...k((0.75 + 0.25 * h) * (0.95 + 0.1 * (n - 0.5))), h, rough, 0];
+      const over = pMod(Math.floor(gu) + Math.floor(gv), 2) === 0;
+      const h = over ? 1 - qu * qu : 1 - qv * qv;
+      const cross = over ? 1 - qv * qv : 1 - qu * qu;
+      const n = f2(u, v, 4, 4, 0);
+      return [
+        ...k((0.75 + 0.25 * h) * (0.95 + 0.1 * (n - 0.5))),
+        h,
+        rough,
+        0,
+        0.72 + 0.28 * (h * (0.75 + 0.25 * cross)),
+      ];
     }
     if (kind === 9) {
-      const gu = u * S;
-      const gv = v * S;
-      const cx = Math.floor(gu);
-      const cy = Math.floor(gv);
-      let f1 = 1e9;
-      let f2 = 1e9;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          const wx = pMod(nx, S);
-          const wy = pMod(ny, S);
-          const fx = nx + pRnd(wx, wy, seed) - gu;
-          const fy = ny + pRnd(wx, wy, (seed + 1) >>> 0) - gv;
-          const d = fx * fx + fy * fy;
-          if (d < f1) {
-            f2 = f1;
-            f1 = d;
-          } else if (d < f2) {
-            f2 = d;
-          }
-        }
-      }
-      const crease = 1 - pSmooth(0, 0.12, Math.sqrt(f2) - Math.sqrt(f1));
-      const n = pFbm(u, v, 4, 4, 3, (seed + 3) >>> 0);
+      const [d1, d2] = pVor(u, v, S, 0, 1, seed);
+      const crease = 1 - pSmooth(0, 0.12, d2 - d1);
+      const n = pFbm(u, v, 4, 4, 3, sb(3));
       return [
         ...k((0.85 + 0.2 * (n - 0.5)) * (1 - 0.3 * crease)),
         0.6 - 0.4 * crease + 0.1 * (n - 0.5),
@@ -5258,7 +5322,16 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         (0.78 + 0.22 * lap) *
         (0.94 + 0.12 * (grain - 0.5)) *
         (0.97 + 0.06 * tone);
-      return [...k(m), 0.2 + 0.7 * fv, rough + 0.1 * (1 - lap), 0];
+      const ao =
+        (0.5 + 0.5 * pSmooth(0.03, 0.22, fv)) *
+        (0.96 + 0.04 * pSmooth(0.25, 0.75, grain));
+      return [
+        ...k(m),
+        0.2 + 0.7 * fv,
+        rough + 0.1 * (1 - lap),
+        0,
+        ao,
+      ];
     }
     if (kind === 12) {
       // shiplap / plank: staggered straight-grain boards with optional butt joints.
@@ -5272,7 +5345,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         gap = 1 - pSmooth(gw * 0.5, gw, Math.min(fv, 1 - fv));
         vr = pRnd(0, pMod(row, S), seed);
       } else {
-        const bu = u * buttJoints + pRnd(0, pMod(row, S), (seed + 11) >>> 0);
+        const bu = u * buttJoints + pRnd(0, pMod(row, S), sb(11));
         const bi = Math.floor(bu);
         const fu = bu - bi;
         if (buttJoints === 2 && boardAspect === 1) {
@@ -5290,27 +5363,31 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         }
         vr = pRnd(pMod(bi, buttJoints), pMod(row, S), seed);
       }
-      const grain = pFbm(u, v, 4, S * 24, 2, (seed + 7) >>> 0);
+      const grain = f2(u, v, 4, S * 24, 7);
       const bm = 0.8 + 0.25 * vr + 0.12 * (grain - 0.5);
+      const faceAo =
+        0.96 +
+        0.04 * pSmooth(0.25, 0.75, grain) -
+        0.06 * (1 - pSmooth(gw, gw * 2.4, Math.min(fv, 1 - fv)));
       return [
-        pMix(c[0] * bm, c2[0], gap),
-        pMix(c[1] * bm, c2[1], gap),
-        pMix(c[2] * bm, c2[2], gap),
+        ...rgb3((a, b) => pMix(a * bm, b, gap)),
         (1 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
         pMix(rough, 0.95, gap),
         0,
+        pMix(faceAo, 0.44 + 0.08 * grain, gap),
       ];
     }
     if (kind === 13) {
       // stucco: isotropic sand-float plaster.
       const n = pFbm(u, v, S, S, 5, seed);
-      const sp = pRnd(xi, yi, (seed + 31) >>> 0);
-      const trowel = pFbm(u, v, S * 8, S * 8, 2, (seed + 13) >>> 0);
+      const sp = pRnd(xi, yi, sb(31));
+      const trowel = f2(u, v, S * 8, S * 8, 13);
       return [
         ...k(0.9 + 0.14 * (n - 0.5) + 0.05 * (sp - 0.5)),
         0.5 + 0.3 * (trowel - 0.5) + 0.12 * (sp - 0.5),
         rough + 0.05 * (trowel - 0.5),
         0,
+        0.76 + 0.24 * pSmooth(0.16, 0.68, trowel * 0.78 + n * 0.22),
       ];
     }
     if (kind === 14) {
@@ -5324,17 +5401,19 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const fu = bu - bi;
       const gap = 1 - pSmooth(0.02, 0.05, Math.min(fu, 1 - fu));
       const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const grit = pFbm(u, v, S * 8, S * 8, 2, (seed + 5) >>> 0);
+      const grit = f2(u, v, S * 8, S * 8, 5);
       const bm =
         (0.8 + 0.3 * vr + 0.1 * (grit - 0.5)) *
         (1 - 0.35 * pSmooth(0.85, 1, fv));
+      const tabAo =
+        (0.95 + 0.05 * pSmooth(0.25, 0.75, grit)) *
+        (1 - 0.48 * pSmooth(0.76, 1, fv));
       return [
-        pMix(c[0] * bm, c2[0], gap),
-        pMix(c[1] * bm, c2[1], gap),
-        pMix(c[2] * bm, c2[2], gap),
+        ...rgb3((a, b) => pMix(a * bm, b, gap)),
         (1 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
         pMix(rough, 0.95, gap),
         0,
+        pMix(tabAo, 0.46 + 0.08 * grit, gap),
       ];
     }
     if (kind === 15) {
@@ -5346,23 +5425,20 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
       const bi = Math.floor(bu);
       const fu = bu - bi;
-      const dx = Math.min(fu, 1 - fu) * 2;
-      const dy = Math.min(fv, 1 - fv);
-      const d = Math.min(dx, dy);
+      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
       const gw = Math.max(0.035, (2.2 * S) / N);
       const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
       const bevel = pSmooth(gw * 0.8, gw * 3.0, d);
       const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const n = pFbm(u, v, S, S, 2, (seed + 7) >>> 0);
+      const n = f2(u, v, S, S, 7);
       const tm = 0.94 + 0.08 * vr + 0.03 * (n - 0.5);
       const gm = 0.92 + 0.12 * n;
       return [
-        pMix(c[0] * tm, c2[0] * gm, grout),
-        pMix(c[1] * tm, c2[1] * gm, grout),
-        pMix(c[2] * tm, c2[2] * gm, grout),
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
         (1 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
         pMix(rough, 0.92, grout),
         0,
+        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
       ];
     }
     if (kind === 16) {
@@ -5374,23 +5450,20 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const row = Math.floor(gv);
       const fu = gu - bi;
       const fv = gv - row;
-      const dx = Math.min(fu, 1 - fu) * 2;
-      const dy = Math.min(fv, 1 - fv);
-      const d = Math.min(dx, dy);
+      const d = Math.min(Math.min(fu, 1 - fu) * 2, Math.min(fv, 1 - fv));
       const gw = Math.max(0.032, (2.2 * S) / N);
       const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
       const bevel = pSmooth(gw * 0.8, gw * 2.6, d);
       const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
-      const n = pFbm(u, v, S, S, 3, (seed + 11) >>> 0);
+      const n = pFbm(u, v, S, S, 3, sb(11));
       const tm = 0.92 + 0.12 * vr + 0.06 * (n - 0.5);
       const gm = 0.92 + 0.12 * n;
       return [
-        pMix(c[0] * tm, c2[0] * gm, grout),
-        pMix(c[1] * tm, c2[1] * gm, grout),
-        pMix(c[2] * tm, c2[2] * gm, grout),
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
         (1 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
         pMix(rough, 0.94, grout),
         0,
+        pMix(0.94 + 0.06 * bevel, 0.6 + 0.08 * n, grout),
       ];
     }
     if (kind === 17) {
@@ -5405,32 +5478,29 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       let tx = ix;
       let ty = iy;
       let d = 0;
-      if (m === 0) {
-        d = Math.min(fx, Math.min(fy, 1 - fy));
-      } else if (m === 1) {
+      if (m === 0) d = Math.min(fx, Math.min(fy, 1 - fy));
+      else if (m === 1) {
         tx = ix - 1;
         d = Math.min(1 - fx, Math.min(fy, 1 - fy));
       } else if (m === 2) {
         ty = iy - 1;
         d = Math.min(1 - fy, Math.min(fx, 1 - fx));
-      } else {
-        d = Math.min(fy, Math.min(fx, 1 - fx));
-      }
+      } else d = Math.min(fy, Math.min(fx, 1 - fx));
       const gw = Math.max(0.03, (1.8 * S) / N);
       const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
       const vr = pRnd(pMod(tx, S), pMod(ty, S), seed);
       const grain =
-        m === 0 || m === 1
-          ? pFbm(u, v, S, S * 6, 2, (seed + 5) >>> 0)
-          : pFbm(u, v, S * 6, S, 2, (seed + 9) >>> 0);
+        m === 0 || m === 1 ? f2(u, v, S, S * 6, 5) : f2(u, v, S * 6, S, 9);
       const bm = 0.84 + 0.22 * vr + 0.14 * (grain - 0.5);
+      const faceAo =
+        (0.97 + 0.03 * pSmooth(0.25, 0.75, grain)) *
+        (0.94 + 0.06 * pSmooth(gw, gw * 2.5, d));
       return [
-        pMix(c[0] * bm, c2[0], grout),
-        pMix(c[1] * bm, c2[1], grout),
-        pMix(c[2] * bm, c2[2], grout),
+        ...rgb3((a, b) => pMix(a * bm, b, grout)),
         (1 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
         pMix(rough, 0.92, grout),
         0,
+        pMix(faceAo, 0.58 + 0.08 * grain, grout),
       ];
     }
     if (kind === 18) {
@@ -5439,7 +5509,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const gv = v * S;
       const cy0 = Math.floor(gv);
       let f1 = 1e9;
-      let f2 = 1e9;
+      let f2d = 1e9;
       let bx = 0;
       let by = 0;
       for (let dy = -1; dy <= 1; dy++) {
@@ -5454,106 +5524,51 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           const py = ny - gv;
           const dist2 = px * px + py * py;
           if (dist2 < f1) {
-            f2 = f1;
+            f2d = f1;
             f1 = dist2;
             bx = wx;
             by = wy;
-          } else if (dist2 < f2) {
-            f2 = dist2;
+          } else if (dist2 < f2d) {
+            f2d = dist2;
           }
         }
       }
-      const d = (Math.sqrt(f2) - Math.sqrt(f1)) * 0.5;
+      const d = (Math.sqrt(f2d) - Math.sqrt(f1)) * 0.5;
       const gw = Math.max(0.032, (2.0 * S) / N);
       const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
       const vr = pRnd(bx, by, seed);
-      const n = pFbm(u, v, S, S, 2, (seed + 13) >>> 0);
+      const n = f2(u, v, S, S, 13);
       const tm = 0.92 + 0.12 * vr + 0.04 * (n - 0.5);
       const gm = 0.92 + 0.1 * n;
+      const bevel = pSmooth(gw, gw * 2.5, d);
       return [
-        pMix(c[0] * tm, c2[0] * gm, grout),
-        pMix(c[1] * tm, c2[1] * gm, grout),
-        pMix(c[2] * tm, c2[2] * gm, grout),
-        (1 - grout) * (0.76 + 0.08 * pSmooth(gw, gw * 2.5, d)) + grout * 0.14,
+        ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
+        (1 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
         pMix(rough, 0.94, grout),
         0,
+        pMix(0.94 + 0.06 * bevel, 0.58 + 0.08 * n, grout),
       ];
     }
     if (kind === 19) {
       // terrazzo: honed mineral binder with two-scale angular aggregate chips.
-      const gu = u * S;
-      const gv = v * S;
-      const cx = Math.floor(gu);
-      const cy = Math.floor(gv);
-      let f1 = 1e9;
-      let f2 = 1e9;
-      let bx = 0;
-      let by = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          const wx = pMod(nx, S);
-          const wy = pMod(ny, S);
-          const px = nx + 0.15 + 0.7 * pRnd(wx, wy, seed) - gu;
-          const py = ny + 0.15 + 0.7 * pRnd(wx, wy, (seed + 1) >>> 0) - gv;
-          const dist2 = px * px + py * py;
-          if (dist2 < f1) {
-            f2 = f1;
-            f1 = dist2;
-            bx = wx;
-            by = wy;
-          } else if (dist2 < f2) {
-            f2 = dist2;
-          }
-        }
-      }
-      const chipPresent = pRnd(bx, by, (seed + 3) >>> 0);
-      const chipRad = 0.16 + 0.18 * pRnd(bx, by, (seed + 5) >>> 0);
-      const dEdge = Math.sqrt(f2) - Math.sqrt(f1);
+      const [d1, d2, bx, by] = pVor(u, v, S, 0.15, 0.7, seed);
+      const chipRad = 0.16 + 0.18 * pRnd(bx, by, sb(5));
       const chipMask =
-        chipPresent > 0.42
-          ? (1 - pSmooth(chipRad * 0.85, chipRad, Math.sqrt(f1))) *
-            pSmooth(0.02, 0.07, dEdge)
+        pRnd(bx, by, sb(3)) > 0.42
+          ? (1 - pSmooth(chipRad * 0.85, chipRad, d1)) *
+            pSmooth(0.02, 0.07, d2 - d1)
           : 0;
-      const S2 = S * 2;
-      const gu2 = u * S2;
-      const gv2 = v * S2;
-      const cx2 = Math.floor(gu2);
-      const cy2 = Math.floor(gv2);
-      let g1 = 1e9;
-      let bx2 = 0;
-      let by2 = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = cx2 + dx;
-          const ny = cy2 + dy;
-          const wx = pMod(nx, S2);
-          const wy = pMod(ny, S2);
-          const px = nx + 0.15 + 0.7 * pRnd(wx, wy, (seed + 17) >>> 0) - gu2;
-          const py = ny + 0.15 + 0.7 * pRnd(wx, wy, (seed + 19) >>> 0) - gv2;
-          const dist2 = px * px + py * py;
-          if (dist2 < g1) {
-            g1 = dist2;
-            bx2 = wx;
-            by2 = wy;
-          }
-        }
-      }
-      const fleckPresent = pRnd(bx2, by2, (seed + 23) >>> 0);
+      const [g1, , bx2, by2] = pVor(u, v, S * 2, 0.15, 0.7, sb(17), sb(19));
       const fleckMask =
-        fleckPresent > 0.58 ? 1 - pSmooth(0.16, 0.22, Math.sqrt(g1)) : 0;
-      const tone1 = 0.55 + 0.65 * pRnd(bx, by, (seed + 7) >>> 0);
-      const tone2 = 0.45 + 0.75 * pRnd(bx2, by2, (seed + 29) >>> 0);
-      const n = pFbm(u, v, S * 2, S * 2, 3, (seed + 11) >>> 0);
+        pRnd(bx2, by2, sb(23)) > 0.58 ? 1 - pSmooth(0.16, 0.22, g1) : 0;
+      const tone1 = 0.55 + 0.65 * pRnd(bx, by, sb(7));
+      const tone2 = 0.45 + 0.75 * pRnd(bx2, by2, sb(29));
+      const n = pFbm(u, v, S * 2, S * 2, 3, sb(11));
       const bm = 0.94 + 0.1 * (n - 0.5);
-      const r0 = pMix(c[0] * bm, c2[0] * tone2, fleckMask * 0.85);
-      const g0 = pMix(c[1] * bm, c2[1] * tone2, fleckMask * 0.85);
-      const b0 = pMix(c[2] * bm, c2[2] * tone2, fleckMask * 0.85);
       return [
-        pMix(r0, c2[0] * tone1, chipMask),
-        pMix(g0, c2[1] * tone1, chipMask),
-        pMix(b0, c2[2] * tone1, chipMask),
+        ...rgb3((a, b) =>
+          pMix(pMix(a * bm, b * tone2, fleckMask * 0.85), b * tone1, chipMask),
+        ),
         0.55 + 0.08 * (n - 0.5) + 0.1 * chipMask + 0.04 * fleckMask,
         pMix(
           rough + 0.12,
@@ -5566,9 +5581,6 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     if (kind === 20) {
       // bark: species-neutral braided vertical furrows, fibrous plates, subtle
       // cross-flakes, and packed cavity AO in orm.R (derived strictly from c & c2).
-      const sb = (o: number) => (seed + o) >>> 0;
-      const f2 = (x: number, y: number, a: number, b: number, o: number) =>
-        pFbm(x, y, a, b, 2, sb(o));
       const px = S;
       const py = Math.max(1, Math.floor((S + 3) / 4));
       const wSlow = f2(u, v, Math.max(1, Math.floor((px + 2) / 3)), py, 1) - 0.5;
@@ -5631,11 +5643,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0.03 * (pTone - 0.5) * ridge +
         0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
         0.02 * (grit - 0.5);
-      const ro = pMix(
-        Math.min(0.99, rough + 0.06),
-        Math.max(0.05, rough - 0.08),
-        surf * (0.65 + 0.35 * fiber),
-      );
+      const ro = pRo(0.06, 0.08, surf * (0.65 + 0.35 * fiber));
       return [
         pMix(c2[0] * fLum, c[0] * pLum, colT),
         pMix(c2[1] * fLum, c[1] * pLum, colT),
@@ -5646,18 +5654,258 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0.28 + 0.72 * pSmooth(0, 0.96, surf),
       ];
     }
+    if (kind === 21) {
+      // asphalt: dense rolled bitumen with fine fractured aggregate, grit, and micro-pits.
+      const s2 = S * 2;
+      const s3 = S * 3;
+      const s4 = S * 4;
+      const pm = Math.max(1, Math.floor(S / 6));
+      const wx = ((vSq(s3, 1) - 0.5) * 0.36) / S;
+      const wy = ((vSq(s3, 2) - 0.5) * 0.36) / S;
+      const [d1, d2, bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.86) * 0.5, 0.86, sb(3));
+      const e1 = d2 - d1;
+      const r1 = 0.28 + 0.16 * pRnd(bx1, by1, sb(5));
+      const stone1 =
+        pRnd(bx1, by1, sb(7)) > 0.36
+          ? pSmooth(0.04, 0.19, e1) * (1 - pSmooth(r1 * 0.62, r1 * 1.18, d1))
+          : 0;
+      const crown1 = stone1 * (0.55 + 0.45 * pSmooth(0.04, 0.28, e1));
+      const t1 = pRnd(bx1, by1, sb(9));
+      const am1 =
+        t1 > 0.84 ? 0.46 + 0.28 * ((t1 - 0.84) / 0.16) : 0.06 + 0.36 * (t1 / 0.84);
+      const al1 = 0.84 + 0.26 * pRnd(bx1, by1, sb(11));
+      const [f1, f2d, bx2, by2] = pVor(u + wx * 0.5, v + wy * 0.5, s2, (1 - 0.88) * 0.5, 0.88, sb(15));
+      const stone2 =
+        pRnd(bx2, by2, sb(19)) > 0.22
+          ? pSmooth(0.05, 0.2, f2d - f1) * (1 - pSmooth(0.24, 0.5, f1))
+          : 0;
+      const t2 = pRnd(bx2, by2, sb(21));
+      const am2 =
+        t2 > 0.82 ? 0.58 + 0.38 * ((t2 - 0.82) / 0.18) : 0.05 + 0.4 * (t2 / 0.82);
+      const al2 = 0.8 + 0.32 * pRnd(bx2, by2, sb(23));
+      const grit = vSq(s4, 27);
+      const fine = vSq(S * 6, 31);
+      const spark = pSmooth(0.77, 0.93, fine);
+      const gap = 1 - Math.max(stone1 * 0.92, stone2 * 0.78);
+      const pit = Math.max(
+        pSmooth(0.18, 0.82, gap) * pSmooth(0.48, 0.82, vSq(s2, 35)),
+        (1 - stone1 * 0.45) * pSmooth(0.78, 0.93, vSq(s4, 39)),
+      );
+      const mv = f2(u, v, pm, pm, 43) - 0.5;
+      const bLum = (0.82 + 0.28 * grit + 0.12 * (fine - 0.5) + 0.05 * mv) * (1 - 0.3 * pit);
+      const gMod = 0.9 + 0.2 * grit + 0.05 * mv;
+      return [
+        ...rgb3((a, b) =>
+          pMix(
+            pMix(
+              pMix(a * bLum, pMix(a, b, am2) * (al2 * gMod), stone2),
+              pMix(a, b, am1) * (al1 * gMod),
+              stone1,
+            ),
+            b * 1.02,
+            spark * 0.44,
+          ),
+        ),
+        0.46 + 0.028 * (grit - 0.5) + 0.018 * (fine - 0.5) + 0.046 * stone2 + 0.06 * crown1 - 0.078 * pit,
+        pRo(0.06, 0.12, pCl(Math.min(1, crown1 * 0.72 + stone2 * 0.36) * (1 - pit) + 0.08 * mv, 0, 1)),
+        0,
+        pCl(1 - 0.16 * gap * (0.45 + 0.55 * (1 - grit)) - 0.2 * pit, 0.68, 1),
+      ];
+    }
+    if (kind === 22) {
+      // soil: loose crumbly garden earth with rounded clods, granules, grit, and mulch chips.
+      const s2 = S * 2;
+      const pm = Math.max(1, Math.floor(S / 4));
+      const bed = pFbm(u, v, S, S, 3, sb(1));
+      const clump = pFbm(u, v, s2, s2, 3, sb(5));
+      const grain = f2(u, v, S * 4, S * 4, 41);
+      const micro = vSq(S * 8, 45);
+      const wx = ((clump - 0.5) * 0.56) / S;
+      const wy = ((grain - 0.5) * 0.42) / S;
+      const [d1, , bx1, by1] = pVor(u + wx, v + wy, S, (1 - 0.9) * 0.5, 0.9, sb(9));
+      const cr1 = 0.22 + 0.24 * pRnd(bx1, by1, sb(12));
+      const clod1 =
+        pRnd(bx1, by1, sb(13)) > 0.34
+          ? (1 - pSmooth(cr1 * 0.3, cr1, d1 + 0.14 * (grain - 0.5))) *
+            (0.55 + 0.45 * pRnd(bx1, by1, sb(14)))
+          : 0;
+      const ct1 = pRnd(bx1, by1, sb(15));
+      const [e1, , bx2, by2] = pVor(u + wx * 0.35, v + wy * 0.35, S * 3, (1 - 0.92) * 0.5, 0.92, sb(19));
+      const cr2 = 0.22 + 0.22 * pRnd(bx2, by2, sb(22));
+      const crumb =
+        (1 - pSmooth(cr2 * 0.25, cr2, e1 + 0.1 * (micro - 0.5))) *
+        (0.4 + 0.6 * pRnd(bx2, by2, sb(23)));
+      const ct2 = pRnd(bx2, by2, sb(25));
+      const pebble = pRnd(bx2, by2, sb(27)) > 0.87 ? 1 - pSmooth(0.08, 0.22, e1) : 0;
+      const gu = u * s2;
+      const gv = v * s2;
+      const cx = Math.floor(gu);
+      const cy = Math.floor(gv);
+      let chipM = 0;
+      let chipT = 0.5;
+      let chipRib = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const wx0 = pMod(nx, s2);
+          const wy0 = pMod(ny, s2);
+          const cr = (o: number) => pRnd(wx0, wy0, sb(o));
+          if (cr(31) <= 0.56) continue;
+          const px = gu - (nx + 0.16 + 0.68 * cr(32));
+          if (Math.abs(px) > 0.56) continue;
+          const py = gv - (ny + 0.16 + 0.68 * cr(33));
+          if (px * px + py * py > 0.34) continue;
+          const [ax, ay] = pDir(wx0, wy0, sb(34), sb(35), 0, 0);
+          const hl = 0.22 + 0.3 * cr(36);
+          const hw = 0.045 + 0.068 * cr(37);
+          const ac = Math.abs(py * ax - px * ay);
+          const m =
+            (1 - pSmooth(hl * 0.66, hl, Math.abs(px * ax + py * ay))) *
+            (1 - pSmooth(hw * 0.35, hw, ac));
+          if (m > chipM) {
+            chipM = m;
+            chipT = cr(38);
+            chipRib = 1 - Math.min(1, ac / hw);
+          }
+        }
+      }
+      const mv = f2(u, v, pm, pm, 49) - 0.5;
+      const soilH = pCl(
+        (bed * 0.34 + clump * 0.34 + grain * 0.22 + micro * 0.1 - 0.16) * 1.45 +
+          0.38 * clod1 +
+          0.24 * crumb -
+          0.16 * pSmooth(0.62, 0.88, 1 - clump),
+        0,
+        1,
+      );
+      const surf = pCl(Math.max(soilH, chipM * (0.68 + 0.28 * chipRib)), 0, 1);
+      const colT = pSmooth(0.14, 0.78, soilH);
+      const topLum =
+        0.86 + 0.24 * (ct1 - 0.5) * clod1 + 0.22 * (ct2 - 0.5) * crumb + 0.34 * (grain - 0.5) + 0.22 * (micro - 0.5) + 0.12 * clod1 + 0.06 * mv;
+      const crevLum = 0.76 + 0.36 * grain + 0.14 * (micro - 0.5) + 0.05 * mv;
+      const chipLum = (0.86 + 0.48 * chipT) * (0.82 + 0.28 * chipRib + 0.14 * (grain - 0.5));
+      return [
+        ...rgb3((a, b) =>
+          pMix(
+            pMix(pMix(b * crevLum, a * topLum, colT), a * (1.36 + 0.28 * ct2), pebble * 0.62),
+            pMix(b, a, 0.38 + 0.62 * chipT) * chipLum,
+            chipM * 0.84,
+          ),
+        ),
+        0.34 + 0.13 * soilH + 0.036 * clod1 + 0.032 * crumb + 0.034 * (grain - 0.5) + 0.024 * (micro - 0.5) + 0.054 * chipM * chipRib + 0.032 * pebble,
+        pRo(0.04, 0.03, pCl(surf * 0.65 + pebble * 0.35, 0, 1)),
+        0,
+        pCl(0.52 + 0.48 * pSmooth(0.06, 0.78, surf), 0.52, 1),
+      ];
+    }
+    if (kind === 23) {
+      // turf: four periodic overlapping layers of lush tapered curved blades over thatch.
+      const pf = Math.max(1, Math.floor(S / 4));
+      const pm = Math.max(1, Math.floor(S / 5));
+      const s2 = S * 2;
+      const s3 = S * 3;
+      const s4 = S * 4;
+      const thatch =
+        (pVal(u * s4, v * s2, s4, s2, sb(1)) +
+          pVal(u * s2, v * s4, s2, s4, sb(2)) +
+          pVal((u + v) * s3, (u - v) * s3, s3, s3, sb(3))) *
+        (1 / 3);
+      const flowX = (vSq(pf, 9) - 0.5) * 0.72;
+      const flowY = (vSq(pf, 10) - 0.5) * 0.72;
+      const mv = f2(u, v, pm, pm, 11) - 0.5;
+      let bestH = 0.14 * thatch;
+      let accMix = 0.18 + 0.28 * thatch + 0.08 * mv;
+      let accLum = 0.58 + 0.36 * thatch + 0.07 * mv;
+      let accAo = 0.5 + 0.18 * pSmooth(0.18, 0.82, thatch);
+      for (let layer = 0; layer < 4; layer++) {
+        const pg = S + (layer === 0 ? 0 : Math.max(layer, Math.floor((S * layer) / 5)));
+        const ls = sb(16 + layer * 16);
+        const lf = layer / 3;
+        const gu = u * pg;
+        const gv = v * pg;
+        const cx = Math.floor(gu);
+        const cy = Math.floor(gv);
+        let lh = -1;
+        let lcov = 0;
+        let lmix = 0;
+        let llum = 0;
+        let lao = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            const wx = pMod(nx, pg);
+            const wy = pMod(ny, pg);
+            const br = (o: number) => pRnd(wx, wy, (ls + o) >>> 0);
+            const px = gu - (nx + 0.15 + 0.7 * br(0));
+            if (Math.abs(px) > 0.78) continue;
+            const py = gv - (ny + 0.15 + 0.7 * br(1));
+            if (px * px + py * py > 0.62) continue;
+            const [ax, ay] = pDir(wx, wy, (ls + 2) >>> 0, (ls + 3) >>> 0, flowX, flowY);
+            const t = (px * ax + py * ay) / (2 * (0.48 + 0.2 * br(4))) + 0.5;
+            if (t <= 0 || t >= 1) continue;
+            const ac = Math.abs(
+              py * ax - px * ay - (br(5) - 0.5) * 0.3 * (t * (1 - t) * 4 - 0.5),
+            );
+            const hw =
+              (0.21 + 0.09 * br(6)) * (1 - 0.72 * t * t) * pSmooth(0, 0.12, t);
+            if (ac >= hw || hw <= 1e-4) continue;
+            const cov = 1 - pSmooth(hw * 0.36, hw, ac);
+            if (cov <= 0) continue;
+            const rib = 1 - ac / hw;
+            const tone = br(7);
+            const dry = br(8) < 0.13 ? 0.62 : 0;
+            const lift = pSmooth(0, 0.88, t);
+            const bh = 0.2 + 0.52 * lf + 0.24 * lift + 0.04 * rib;
+            const over = bh > lh;
+            if (!over && lcov >= 0.999) continue;
+            const ncov = over ? cov + lcov * (1 - cov) : lcov + (1 - lcov) * cov;
+            const w = (over ? cov : (1 - lcov) * cov) / ncov;
+            lmix = pMix(lmix, pCl((0.52 + 0.48 * t) * (1 - dry) + 0.06 * mv, 0, 1), w);
+            llum = pMix(
+              llum,
+              (0.68 + 0.44 * lift + 0.12 * rib) *
+                (0.86 + 0.28 * tone) *
+                (0.82 + 0.18 * lf) *
+                (1 + 0.22 * dry) +
+                0.05 * (thatch - 0.5) +
+                0.06 * mv,
+              w,
+            );
+            lao = pMix(lao, 0.6 + 0.4 * (0.44 * lf + 0.56 * lift), w);
+            lh = pMix(over && lh < 0 ? bh : lh, bh, w);
+            lcov = ncov;
+          }
+        }
+        if (lcov > 0) {
+          const sh = 1 - 0.2 * lcov * (1 - lcov) * 4;
+          bestH = pMix(bestH, lh, lcov);
+          accMix = pMix(accMix, lmix, lcov);
+          accLum = pMix(accLum * sh, llum, lcov);
+          accAo = pMix(accAo * (0.88 + 0.12 * sh), lao, lcov);
+        }
+      }
+      const m = pCl(accMix, 0, 1);
+      return [
+        ...rgb3((a, b) => pMix(b, a, m) * accLum),
+        0.3 + 0.18 * bestH,
+        pRo(0.08, 0.1, pSmooth(0.24, 0.94, bestH)),
+        0,
+        pCl(accAo, 0.5, 1),
+      ];
+    }
     const n = pFbm(u, v, S, S, 5, seed);
     const patch = pSmooth(0.45, 0.6, n);
-    const detail = pFbm(u, v, S * 8, S * 8, 3, (seed + 9) >>> 0);
+    const detail = pFbm(u, v, S * 8, S * 8, 3, sb(9));
     const mm = 0.9 + 0.1 * detail;
     const rm = 0.7 + 0.5 * detail;
     return [
-      pMix(c2[0] * mm, c[0] * rm, patch),
-      pMix(c2[1] * mm, c[1] * rm, patch),
-      pMix(c2[2] * mm, c[2] * rm, patch),
+      ...rgb3((a, b) => pMix(b * mm, a * rm, patch)),
       0.4 + 0.4 * patch * detail + 0.1 * patch,
       pMix(0.35, rough, patch),
       1 - patch,
+      1 - patch * (0.06 + 0.32 * (1 - pSmooth(0.2, 0.72, detail))),
     ];
   };
 
@@ -5725,7 +5973,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         albedo[o + 1] = pByte(t[1]);
         albedo[o + 2] = pByte(t[2]);
         albedo[o + 3] = 255;
-        orm[o] = t.length > 6 ? pByte(t[6]) : 255;
+        orm[o] =
+          t.length > 6 ? pByte(kind === 20 ? t[6] : pCl(t[6], 0.38, 1)) : 255;
         orm[o + 1] = pByte(t[4]);
         orm[o + 2] = pByte(t[5]);
         orm[o + 3] = 255;
@@ -5867,8 +6116,21 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         ? [buttJoints, boardAspect]
         : []),
     ].join(',');
+    const hasAo = ((AO_PRESET_MASK >>> kind) & 1) === 1;
+    const rawAo = o.aoStrength;
+    const aoNum =
+      hasAo &&
+      (typeof rawAo === 'number' ||
+        (typeof rawAo === 'string' && rawAo.trim() !== ''))
+        ? Number(rawAo)
+        : NaN;
+    const applyOut = (base: Record<string, unknown>) => {
+      const res = withRepeat({...base}, o.repeat);
+      if (Number.isFinite(aoNum)) res.aoMapIntensity = clamp01(aoNum);
+      return res;
+    };
     const hit = presetMemo.get(memoKey);
-    if (hit) return withRepeat({...hit}, o.repeat);
+    if (hit) return applyOut(hit);
     const [albedo, normal, orm] = presetPixels(
       kind,
       N,
@@ -5901,10 +6163,10 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     out.roughnessMap = ormTex;
     out.metalnessMap = ormTex;
     // Share the packed ORM texture as aoMap when the preset encodes cavity AO in R.
-    if (kind === 20) out.aoMap = ormTex;
+    if (hasAo) out.aoMap = ormTex;
     if (presetMemo.size >= 64) presetMemo.clear();
     presetMemo.set(memoKey, out);
-    return withRepeat({...out}, o.repeat);
+    return applyOut(out);
   };
 
   const ProceduralTexture: Record<string, unknown> = {
@@ -6242,6 +6504,9 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     if (mat._presetTint === undefined) {
       mat._presetTint = mat.color?.getHex?.() ?? 0xffffff;
     }
+    if (mat._presetAoInt === undefined) {
+      mat._presetAoInt = mat.aoMapIntensity ?? 1;
+    }
     let key = '';
     try {
       key = JSON.stringify([
@@ -6260,6 +6525,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         mat,
       );
       copy.color = new Color(mat._presetTint);
+      copy.aoMapIntensity = mat._presetAoInt;
       for (const f of ['_presetKey', '_presetMaps', '_presetOwner'])
         copy[f] = undefined;
       for (const slot of PRESET_SLOTS) {
@@ -6286,6 +6552,10 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     if (owned['map'] === mat.map) mat.color?.set?.(0xffffff);
     if (owned['roughnessMap'] === mat.roughnessMap) mat.roughness = 1;
     if (owned['metalnessMap'] === mat.metalnessMap) mat.metalness = 1;
+    if (owned['aoMap'] === mat.aoMap) {
+      mat.aoMapIntensity =
+        r.aoMapIntensity !== undefined ? r.aoMapIntensity : mat._presetAoInt;
+    }
     mat._presetMaps = owned;
     mat._presetKey = key;
     mat._presetOwner = node;

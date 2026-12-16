@@ -157,6 +157,7 @@ final class LandscapeKitTests: XCTestCase {
   private static let texturedBarkScript = """
     const bark = new THREE.MeshStandardMaterial({
       ...THREE.ProceduralTexture.wood({ color: 0x6b4a32, scale: 6, seed: 3, normalStrength: 0 }),
+      aoMap: null, // Exercise USDZ primvars:displayOcclusion fallback when no occlusionTexture is set
       roughness: 0.9,
     });
     const tree = THREE.Landscape.createTree(
@@ -200,6 +201,58 @@ final class LandscapeKitTests: XCTestCase {
     let usda = String(decoding: usdz, as: UTF8.self)
     XCTAssertTrue(usda.contains("primvars:displayOcclusion"), "USDZ must carry bark vertex AO")
     XCTAssertTrue(usda.contains("VertexOcclusionReader.outputs:result"), "USDZ must wire AO into occlusion")
+  }
+
+  /// All 24 procedural presets (incl. asphalt, soil, turf) and packed orm.R cavity AO share
+  /// occlusionTexture == metallicRoughnessTexture without extra images on iOS.
+  func testProceduralPresets24AndPackedCavityAO() async throws {
+    let script = """
+      const all = THREE.ProceduralTexture.presets;
+      if (all.length !== 24) throw new Error('expected 24 presets, got ' + all.length);
+      const aoNames = ['wood','concrete','brick','fabric','rust','clapboard','shiplap','stucco','shingle','subwayTile','stackedTile','herringbone','hexTile','bark','asphalt','soil','turf'];
+      if (aoNames.length !== 17) throw new Error('expected 17 AO presets');
+      for (const n of aoNames) {
+        const m = THREE.ProceduralTexture[n]({ size: 16, seed: 2, aoStrength: 0.8 });
+        if (m.aoMap !== m.roughnessMap || m.aoMap !== m.metalnessMap) {
+          throw new Error(n + ' missing shared ORM aoMap');
+        }
+        if (m.aoMapIntensity !== 0.8) throw new Error(n + ' missing aoMapIntensity');
+      }
+      for (const n of all) {
+        if (!aoNames.includes(n) && THREE.ProceduralTexture[n]({ size: 16 }).aoMap !== undefined) {
+          throw new Error(n + ' should not emit aoMap');
+        }
+      }
+      const make = (name, preset, x) => {
+        const mat = new THREE.MeshStandardMaterial(THREE.ProceduralTexture[preset]({ size: 16, seed: 3, repeat: [2, 2], aoStrength: 0.8 }));
+        mat.name = name;
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 0.1, 1), mat);
+        mesh.position.set(x, 0, 0);
+        scene.add(mesh);
+      };
+      make('AsphaltMat', 'asphalt', -2);
+      make('SoilMat', 'soil', 0);
+      make('TurfMat', 'turf', 2);
+      make('BrickMat', 'brick', 4);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any])
+    let materials = try XCTUnwrap(gltf["materials"] as? [[String: Any]])
+    let images = try XCTUnwrap(gltf["images"] as? [[String: Any]])
+    XCTAssertEqual(images.count, 12, "4 AO presets must emit 12 images total (zero extra AO PNGs)")
+    for name in ["AsphaltMat", "SoilMat", "TurfMat", "BrickMat"] {
+      let mat = try XCTUnwrap(materials.first { ($0["name"] as? String) == name })
+      let pbr = try XCTUnwrap(mat["pbrMetallicRoughness"] as? [String: Any])
+      let mrTex = try XCTUnwrap(pbr["metallicRoughnessTexture"] as? [String: Any])
+      let mrIdx = try XCTUnwrap(mrTex["index"] as? Int)
+      let occ = try XCTUnwrap(mat["occlusionTexture"] as? [String: Any])
+      let occIdx = try XCTUnwrap(occ["index"] as? Int)
+      let occStrength = try XCTUnwrap(occ["strength"] as? Double)
+      XCTAssertEqual(occIdx, mrIdx, "\(name) must share ORM as occlusionTexture")
+      XCTAssertEqual(occStrength, 0.8, accuracy: 1e-5)
+    }
   }
 
   func testLandscapeSemanticPackRegistersAndCompiles() async throws {
