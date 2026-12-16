@@ -910,6 +910,60 @@ struct PendingBv {
     format_tag: u8,
 }
 
+fn is_transform_invariant_xr_walkthrough_entry(key: &str, val: &Value) -> bool {
+    if val.is_null() {
+        return true;
+    }
+    match key {
+        "collidable" | "walkable" | "noCollide" => val.is_boolean(),
+        "navigable" => {
+            val.is_boolean()
+                || val.is_string()
+                || val.as_object().is_some_and(|m| {
+                    m.iter().all(|(nk, nv)| {
+                        nv.is_null() || (nk == "mode" && (nv.is_boolean() || nv.is_string()))
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` when `node.extras.xr` contains any entry that may depend on unquantized local
+/// node origin, pivot, or scale (and must therefore opt out of `KHR_mesh_quantization` `POSITION`
+/// TRS rewriting).
+///
+/// Static, transform-invariant metadata keys — including all keys promoted onto `Batch_*` nodes by
+/// `mesh_batch::build_batch_node_extras` (`layer`, `navigable`, `collidable`, `boundsIgnore`,
+/// `walkable`, `noCollide`, and nested `walkthrough`) — are safe to quantize because Web, Rust,
+/// iOS, and Android runtimes uniformly de-normalize quantized accessors and apply node TRS. Any
+/// unrecognized key or unexpected value shape fails closed (`true`).
+fn has_transform_sensitive_xr_extras(node: &Value) -> bool {
+    let Some(xr) = node.get("extras").and_then(|e| e.get("xr")) else {
+        return false;
+    };
+    if xr.is_null() {
+        return false;
+    }
+    let Some(map) = xr.as_object() else {
+        return true;
+    };
+    map.iter().any(|(k, v)| {
+        if v.is_null() {
+            return false;
+        }
+        match k.as_str() {
+            "layer" => !v.is_string(),
+            "boundsIgnore" => !v.is_boolean(),
+            "schemaVersion" => !v.is_number() && !v.is_string(),
+            "walkthrough" => !v.as_object().is_some_and(|sub| {
+                sub.iter().all(|(sk, sv)| is_transform_invariant_xr_walkthrough_entry(sk, sv))
+            }),
+            _ => !is_transform_invariant_xr_walkthrough_entry(k, v),
+        }
+    })
+}
+
 /// Applies built-in `KHR_mesh_quantization` and/or `EXT_meshopt_compression` (plus opaque PNG
 /// RGB8/Gray8 optimization and same-stride `bufferView` stream pooling) to a `.glb`.
 pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String> {
@@ -1057,7 +1111,7 @@ fn compress_glb_with_pool_limit(
         let has_camera = node.get("camera").is_some();
         let has_node_extensions =
             node.get("extensions").and_then(Value::as_object).is_some_and(|m| !m.is_empty());
-        let has_xr_extras = node.get("extras").and_then(|e| e.get("xr")).is_some();
+        let has_xr_extras = has_transform_sensitive_xr_extras(node);
         if has_template_node_pointer
             || unsafe_nodes.contains(&ni)
             || has_children
@@ -2905,5 +2959,334 @@ mod tests {
             read_accessor_u32(&ij["accessors"][2], ij["bufferViews"].as_array().unwrap(), &ijbin),
             Some(vec![0, 1, 2])
         );
+    }
+
+    fn decode_node_world_positions(gltf: &Value, bin: &[u8], node: &Value) -> Vec<[f32; 3]> {
+        let mi = node["mesh"].as_u64().unwrap() as usize;
+        let ai = gltf["meshes"][mi]["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap()
+            as usize;
+        let acc = &gltf["accessors"][ai];
+        let bvi = acc["bufferView"].as_u64().unwrap() as usize;
+        let bv = &gltf["bufferViews"][bvi];
+        let base = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize
+            + acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let count = acc["count"].as_u64().unwrap() as usize;
+        let ct = acc["componentType"].as_u64().unwrap();
+        let stride = bv
+            .get("byteStride")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(if ct == 5122 { 8 } else { 12 });
+        let t = node.get("translation").and_then(Value::as_array).map_or([0.0f32; 3], |a| {
+            [
+                a[0].as_f64().unwrap() as f32,
+                a[1].as_f64().unwrap() as f32,
+                a[2].as_f64().unwrap() as f32,
+            ]
+        });
+        let q =
+            node.get("rotation").and_then(Value::as_array).map_or([0.0f32, 0.0, 0.0, 1.0], |a| {
+                [
+                    a[0].as_f64().unwrap() as f32,
+                    a[1].as_f64().unwrap() as f32,
+                    a[2].as_f64().unwrap() as f32,
+                    a[3].as_f64().unwrap() as f32,
+                ]
+            });
+        let sc = node.get("scale").and_then(Value::as_array).map_or([1.0f32; 3], |a| {
+            [
+                a[0].as_f64().unwrap() as f32,
+                a[1].as_f64().unwrap() as f32,
+                a[2].as_f64().unwrap() as f32,
+            ]
+        });
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = base + i * stride;
+            let local = match ct {
+                5122 => {
+                    assert_eq!(acc["normalized"].as_bool(), Some(true));
+                    let read = |k: usize| {
+                        let v = i16::from_le_bytes([bin[off + k], bin[off + k + 1]]);
+                        (v as f32 / 32767.0).max(-1.0)
+                    };
+                    [read(0), read(2), read(4)]
+                }
+                5126 => {
+                    let read = |k: usize| {
+                        f32::from_le_bytes([
+                            bin[off + k],
+                            bin[off + k + 1],
+                            bin[off + k + 2],
+                            bin[off + k + 3],
+                        ])
+                    };
+                    [read(0), read(4), read(8)]
+                }
+                other => panic!("unexpected POSITION componentType {other}"),
+            };
+            let scaled = [local[0] * sc[0], local[1] * sc[1], local[2] * sc[2]];
+            let rot = rotate_vec3_by_quat(scaled, q);
+            out.push([t[0] + rot[0], t[1] + rot[1], t[2] + rot[2]]);
+        }
+        out
+    }
+
+    #[test]
+    fn quantizes_transform_invariant_xr_extras_and_blocks_sensitive_ones() {
+        let cases: Vec<(&str, Value, bool)> = vec![
+            ("layer_nav", json!({"layer": "Floor 1", "navigable": "walkable"}), true),
+            (
+                "all_four_keys",
+                json!({"layer": "Walls", "navigable": true, "collidable": true, "boundsIgnore": true}),
+                true,
+            ),
+            (
+                "walkthrough_top_flags",
+                json!({"collidable": false, "walkable": true, "noCollide": true, "schemaVersion": 1}),
+                true,
+            ),
+            (
+                "walkthrough_nested",
+                json!({"walkthrough": {"walkable": true, "noCollide": false, "collidable": false, "navigable": {"mode": "blocked"}}}),
+                true,
+            ),
+            ("null_sensitive_key", json!({"layer": "Trim", "grab": null}), true),
+            ("empty_xr", json!({}), true),
+            ("null_xr", Value::Null, true),
+            ("grab", json!({"grab": true}), false),
+            ("layer_plus_physics", json!({"layer": "Doors", "physics": "dynamic"}), false),
+            ("layer_plus_collider", json!({"layer": "Walls", "collider": "box"}), false),
+            ("planar_mirror", json!({"planarMirror": {"normal": [0, 0, 1]}}), false),
+            ("billboard", json!({"layer": "Props", "billboard": true}), false),
+            ("walkthrough_unknown", json!({"walkthrough": {"unknownFlag": true}}), false),
+            ("collidable_object", json!({"collidable": {"offset": [0, 1, 0]}}), false),
+            (
+                "navigable_extra_key",
+                json!({"navigable": {"mode": "walkable", "offset": [1, 0, 0]}}),
+                false,
+            ),
+            ("layer_non_string", json!({"layer": 123}), false),
+            ("non_object_xr", json!(true), false),
+        ];
+
+        let verts = [[1.0f32, 0.0, 2.0], [5.0, 0.0, 2.0], [3.0, 4.0, 6.0]];
+        let pos_bytes: Vec<u8> = verts.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let idx_bytes: Vec<u8> = [0u16, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let node_t = [10.0f32, 2.5, -4.0];
+
+        let mut bin = Vec::new();
+        let mut bvs = Vec::new();
+        let mut accs = Vec::new();
+        let mut meshes = Vec::new();
+        let mut nodes = Vec::new();
+        let mut scene_nodes = Vec::new();
+
+        for (i, (name, xr_val, _)) in cases.iter().enumerate() {
+            let po = push_aligned(&mut bin, &pos_bytes);
+            let pbv = bvs.len();
+            bvs.push(json!({"buffer": 0, "byteOffset": po, "byteLength": pos_bytes.len(), "target": 34962}));
+            let io = push_aligned(&mut bin, &idx_bytes);
+            let ibv = bvs.len();
+            bvs.push(json!({"buffer": 0, "byteOffset": io, "byteLength": idx_bytes.len(), "target": 34963}));
+            let pa = accs.len();
+            accs.push(json!({
+                "bufferView": pbv, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [1.0, 0.0, 2.0], "max": [5.0, 4.0, 6.0]
+            }));
+            let ia = accs.len();
+            accs.push(
+                json!({"bufferView": ibv, "componentType": 5123, "count": 3, "type": "SCALAR"}),
+            );
+            meshes.push(json!({"primitives": [{"attributes": {"POSITION": pa}, "indices": ia}]}));
+            nodes.push(json!({
+                "name": name,
+                "mesh": i,
+                "translation": [node_t[0], node_t[1], node_t[2]],
+                "extras": {"xr": xr_val}
+            }));
+            scene_nodes.push(i);
+        }
+
+        let raw = assemble_glb(
+            &json!({
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": scene_nodes}],
+                "nodes": nodes,
+                "meshes": meshes,
+                "accessors": accs,
+                "bufferViews": bvs,
+                "buffers": [{"byteLength": bin.len()}]
+            }),
+            &bin,
+        )
+        .unwrap();
+
+        for mode in [GlbCompression::Quantize, GlbCompression::Meshopt] {
+            let compressed = compress_glb(&raw, mode).unwrap();
+            let decoded = decompress_meshopt_glb(&compressed).unwrap();
+            let (gltf, dbin) = parse_glb_chunks(&decoded).unwrap();
+            for (i, (name, xr_val, expect_quantized)) in cases.iter().enumerate() {
+                let node = &gltf["nodes"][i];
+                let mi = node["mesh"].as_u64().unwrap() as usize;
+                let pa = gltf["meshes"][mi]["primitives"][0]["attributes"]["POSITION"]
+                    .as_u64()
+                    .unwrap() as usize;
+                let ct = gltf["accessors"][pa]["componentType"].as_u64().unwrap();
+                assert_eq!(
+                    &node["extras"]["xr"], xr_val,
+                    "{mode:?} case '{name}' altered extras.xr"
+                );
+                if *expect_quantized {
+                    assert_eq!(ct, 5122, "{mode:?} case '{name}' should quantize to INT16");
+                    assert_eq!(gltf["accessors"][pa]["normalized"].as_bool(), Some(true));
+                    let world = decode_node_world_positions(&gltf, &dbin, node);
+                    for (got, orig) in world.iter().zip(verts.iter()) {
+                        for a in 0..3 {
+                            let expected = orig[a] + node_t[a];
+                            assert!(
+                                (got[a] - expected).abs() < 1e-3,
+                                "{mode:?} case '{name}' axis {a}: got {} vs expected {}",
+                                got[a],
+                                expected
+                            );
+                        }
+                    }
+                } else {
+                    assert_eq!(ct, 5126, "{mode:?} case '{name}' must stay FLOAT32");
+                    assert!(
+                        node.get("scale").is_none(),
+                        "{mode:?} case '{name}' must not alter node scale"
+                    );
+                    let got_t = node["translation"].as_array().unwrap();
+                    for a in 0..3 {
+                        assert!((got_t[a].as_f64().unwrap() as f32 - node_t[a]).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batch_static_merge_promoted_xr_extras_quantize_to_int16() {
+        let pos: Vec<u8> = [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 1.5, 2.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let idx: Vec<u8> = [0u16, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut bin = Vec::new();
+        let po = push_aligned(&mut bin, &pos);
+        let io = push_aligned(&mut bin, &idx);
+        let raw = assemble_glb(
+            &json!({
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": [0, 3]}],
+                "materials": [{"name": "MatA", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}}],
+                "nodes": [
+                    {
+                        "name": "Floor1Group",
+                        "children": [1, 2],
+                        "extras": {
+                            "xr": {
+                                "layer": "Floor 1",
+                                "navigable": "walkable",
+                                "collidable": false,
+                                "boundsIgnore": true,
+                                "walkable": true,
+                                "noCollide": false
+                            }
+                        }
+                    },
+                    {"mesh": 0, "translation": [2.0, 0.0, 1.0]},
+                    {"mesh": 0, "translation": [12.0, 3.0, -5.0]},
+                    {
+                        "name": "BlockedGroup",
+                        "children": [4, 5],
+                        "extras": {
+                            "xr": {
+                                "layer": "Site",
+                                "walkthrough": {"navigable": "blocked", "noCollide": true}
+                            }
+                        }
+                    },
+                    {"mesh": 0, "translation": [-8.0, 0.0, 4.0]},
+                    {"mesh": 0, "translation": [-2.0, 2.0, 9.0]}
+                ],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [2, 1.5, 2.5]},
+                    {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+                ],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": po, "byteLength": pos.len(), "target": 34962},
+                    {"buffer": 0, "byteOffset": io, "byteLength": idx.len(), "target": 34963}
+                ],
+                "buffers": [{"byteLength": bin.len()}]
+            }),
+            &bin,
+        )
+        .unwrap();
+
+        let (batched, stats) =
+            crate::mesh_batch::batch_static_glb(&raw, crate::mesh_batch::BatchStaticMode::Merge)
+                .unwrap();
+        assert_eq!(stats.output_batches, 2, "expected 2 merged Batch_* nodes");
+        let (bj, bbin) = parse_glb_chunks(&batched).unwrap();
+        let ref_batches: HashMap<String, (Value, Vec<[f32; 3]>)> = bj["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["name"].as_str().is_some_and(|s| s.starts_with("Batch_")))
+            .map(|n| {
+                (
+                    n["name"].as_str().unwrap().to_string(),
+                    (n["extras"]["xr"].clone(), decode_node_world_positions(&bj, &bbin, n)),
+                )
+            })
+            .collect();
+        assert_eq!(ref_batches.len(), 2);
+
+        for mode in [GlbCompression::Quantize, GlbCompression::Meshopt] {
+            let compressed = compress_glb(&batched, mode).unwrap();
+            let decoded = decompress_meshopt_glb(&compressed).unwrap();
+            let (cj, cbin) = parse_glb_chunks(&decoded).unwrap();
+            let mut checked = 0usize;
+            for node in cj["nodes"].as_array().unwrap() {
+                let Some(name) = node["name"].as_str().filter(|s| s.starts_with("Batch_")) else {
+                    continue;
+                };
+                let (ref_xr, ref_pos) = ref_batches.get(name).expect("matching batch");
+                assert_eq!(&node["extras"]["xr"], ref_xr);
+                let mi = node["mesh"].as_u64().unwrap() as usize;
+                let pa = cj["meshes"][mi]["primitives"][0]["attributes"]["POSITION"]
+                    .as_u64()
+                    .unwrap() as usize;
+                assert_eq!(
+                    cj["accessors"][pa]["componentType"].as_u64(),
+                    Some(5122),
+                    "{mode:?} {name} POSITION should quantize to INT16"
+                );
+                assert_eq!(cj["accessors"][pa]["normalized"].as_bool(), Some(true));
+                let scale = node["scale"][0].as_f64().unwrap() as f32;
+                let tol = (scale / 32767.0) + 1e-5;
+                let got_pos = decode_node_world_positions(&cj, &cbin, node);
+                assert_eq!(got_pos.len(), ref_pos.len());
+                for (g, r) in got_pos.iter().zip(ref_pos.iter()) {
+                    for a in 0..3 {
+                        assert!(
+                            (g[a] - r[a]).abs() <= tol,
+                            "{mode:?} {name} axis {a}: got {} vs {} (tol {})",
+                            g[a],
+                            r[a],
+                            tol
+                        );
+                    }
+                }
+                checked += 1;
+            }
+            assert_eq!(checked, 2);
+        }
     }
 }
