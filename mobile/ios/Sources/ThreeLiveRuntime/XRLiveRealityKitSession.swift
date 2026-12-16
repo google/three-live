@@ -47,6 +47,7 @@
     var lights: [(Int, SIMD3<Float>?, Float?)] = []
     var morphWeights: [(Int, [Float])] = []
     var textureOffsets: [(Int, SIMD2<Float>)] = []
+    var variantDidChange = false
 
     func nodeTransformChanged(_ nodeIndex: Int, transform: XRNodeTransform) {
       transforms.append((nodeIndex, transform))
@@ -86,6 +87,10 @@
 
     func textureOffsetChanged(_ materialIndex: Int, offset: SIMD2<Float>) {
       textureOffsets.append((materialIndex, offset))
+    }
+
+    func variantChanged(_ variantName: String?) {
+      variantDidChange = true
     }
   }
 
@@ -1344,6 +1349,7 @@
       let lights = collector.lights
       let morphWeights = collector.morphWeights
       let textureOffsets = collector.textureOffsets
+      let variantChanged = collector.variantDidChange
       collector.transforms.removeAll()
       collector.visibility.removeAll()
       collector.materials.removeAll()
@@ -1352,6 +1358,7 @@
       collector.lights.removeAll()
       collector.morphWeights.removeAll()
       collector.textureOffsets.removeAll()
+      collector.variantDidChange = false
 
       var changedNodes = Set<Int>()
       for (index, t) in transforms {
@@ -1369,14 +1376,23 @@
       }
       for (index, visible) in visibility {
         entitiesByNode[index]?.isEnabled = visible
-        #if os(visionOS)
-          if #available(visionOS 2.0, *), let entity = entitiesByNode[index],
-            session.hasMesh(at: index)
-          {
-            syncGroundingShadow(forNode: index, entity: entity)
-          }
-        #endif
       }
+      #if os(visionOS)
+        if #available(visionOS 2.0, *) {
+          if variantChanged {
+            for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
+              syncGroundingShadow(forNode: nodeIndex, entity: entity)
+            }
+          } else if !visibility.isEmpty {
+            let visNodes = Set(visibility.map { $0.0 })
+            for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
+              if visNodes.contains(nodeIndex) || hasChangedAncestor(nodeIndex, in: visNodes) {
+                syncGroundingShadow(forNode: nodeIndex, entity: entity)
+              }
+            }
+          }
+        }
+      #endif
       for (materialIndex, state) in materials {
         applyMaterial(materialIndex, state)
       }

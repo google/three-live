@@ -109,6 +109,12 @@ interface ThreeLiveSceneRenderer {
   fun setNodeCastShadow(nodeIndex: Int, castShadow: Boolean) {}
 
   /**
+   * Updates the base shadow-casting flag for node [nodeIndex] when active material opacity/glass
+   * state changes (e.g. via `KHR_materials_variants`).
+   */
+  fun setNodeBaseCastShadow(nodeIndex: Int, baseCastShadow: Boolean) {}
+
+  /**
    * Updates a glTF material's PBR factors on every primitive that uses it. Colors are the factors
    * as stored in the compiled glTF (Three.js colors are sRGB `hex / 255`); renderers convert them
    * to their shading space.

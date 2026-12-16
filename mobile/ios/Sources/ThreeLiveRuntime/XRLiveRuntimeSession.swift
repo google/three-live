@@ -467,6 +467,7 @@ public final class XRLiveRuntimeSession {
     var instanceIds: [String]?
     var traits: XRLiveNodeTraits?
     var rawCastShadow: Bool?
+    var ancestorCastShadow: Bool?
     var rawReceiveShadow: Bool?
     var castShadow = true
     var receiveShadow = true
@@ -777,6 +778,7 @@ public final class XRLiveRuntimeSession {
   public private(set) var materializedProceduralMaps: [Int: XRDeferredProceduralMaps] = [:]
 
   private var nodes: [NodeState] = []
+  private var hasExplicitShadowCaster = false
   private var nodeInstanceCounts: [Int] = []
   private var parentOf: [Int: Int] = [:]
   private var materials: [MaterialData] = []
@@ -1476,24 +1478,28 @@ public final class XRLiveRuntimeSession {
       meshLocalBounds.append(bounds)
     }
 
-    let hasExplicitCaster = nodes.contains { $0.rawCastShadow == true }
     for i in 0..<nodes.count {
-      var authoredCast = nodes[i].rawCastShadow
-      if authoredCast == nil {
-        var cur = parentOf[i]
-        var depth = 0
-        while let p = cur, depth < 64 {
-          if let pc = nodes[p].rawCastShadow {
-            authoredCast = pc
-            break
-          }
-          cur = parentOf[p]
-          depth += 1
+      var ancCast: Bool? = nil
+      var cur = parentOf[i]
+      var depth = 0
+      while let p = cur, depth < 64 {
+        if let pc = nodes[p].rawCastShadow {
+          ancCast = pc
+          break
         }
+        cur = parentOf[p]
+        depth += 1
       }
-      nodes[i].castShadow = authoredCast ?? (!hasExplicitCaster && !isGlassNode(at: i))
+      nodes[i].ancestorCastShadow = ancCast
       nodes[i].receiveShadow = nodes[i].rawReceiveShadow ?? true
     }
+    hasExplicitShadowCaster = (0..<nodes.count).contains { i in
+      nodes[i].mesh != nil
+        && nodes[i].rawCastShadow == true
+        && !isGlassNode(at: i)
+        && nodes[i].ancestorCastShadow != false
+    }
+    refreshAllNodeCastShadows()
 
     for raw in (XRJSON.array(root["textures"]) ?? []).prefix(Self.maxSceneElements) {
       if let tObj = XRJSON.object(raw), let tExts = XRJSON.object(tObj["extensions"]) {
@@ -2190,6 +2196,22 @@ public final class XRLiveRuntimeSession {
     return mats.allSatisfy { isGlassMaterial($0) }
   }
 
+  private func refreshAllNodeCastShadows() {
+    for i in 0..<nodes.count {
+      if let ownCast = nodes[i].rawCastShadow {
+        nodes[i].castShadow = ownCast
+      } else if nodes[i].ancestorCastShadow == false {
+        nodes[i].castShadow = false
+      } else if isGlassNode(at: i) {
+        nodes[i].castShadow = false
+      } else if nodes[i].ancestorCastShadow == true {
+        nodes[i].castShadow = true
+      } else {
+        nodes[i].castShadow = !hasExplicitShadowCaster
+      }
+    }
+  }
+
   /// Base shadow-casting flag for node `index` (accounts for `extras.shadow.cast`,
   /// `extras.castShadow`, transparent/glass materials, and explicit vs auto-caster modes).
   public func baseCastShadow(forNode index: Int) -> Bool {
@@ -2291,11 +2313,20 @@ public final class XRLiveRuntimeSession {
     cutawayHidden.contains(index)
   }
 
-  /// Whether node `index` is cut away AND authored `cutaway.castShadow = false` so its shadow
-  /// should be suppressed while hidden.
+  /// Whether node `index` (or an ancestor) is cut away AND authored `cutaway.castShadow = false`
+  /// so its shadow should be suppressed while hidden.
   public func isCutAwayShadowSuppressed(_ index: Int) -> Bool {
     guard index >= 0, index < nodes.count else { return false }
-    return cutawayHidden.contains(index) && nodes[index].traits?.cutaway?.castShadow == false
+    var cur: Int? = index
+    var depth = 0
+    while let c = cur, depth < 64 {
+      if cutawayHidden.contains(c) && nodes[c].traits?.cutaway?.castShadow == false {
+        return true
+      }
+      cur = parentOf[c]
+      depth += 1
+    }
+    return false
   }
 
   /// Effective shadow casting for node `index`, respecting base shadow casting
@@ -2393,6 +2424,7 @@ public final class XRLiveRuntimeSession {
         meshMaterials[mi][pi] = target
       }
     }
+    refreshAllNodeCastShadows()
     delegate?.variantChanged(activeVariantName)
     return true
   }

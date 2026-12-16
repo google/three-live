@@ -570,7 +570,7 @@ fn parse_safe_meta_object(val: &Value, is_xr_scope: bool, out: &mut SafeMeta) ->
                     return false;
                 }
             }
-            "shadow" if !is_xr_scope => {
+            "shadow" => {
                 let Some(sh) = v.as_object() else {
                     return false;
                 };

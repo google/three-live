@@ -302,7 +302,11 @@ class XRCutawayAndCameraEngageTest {
           {"name": "InheritedChild", "mesh": 0},
           {"name": "OverrideChild", "mesh": 0, "extras": {"shadow": {"cast": true}}},
           {"name": "ExplicitGlass", "mesh": 1, "extras": {"shadow": {"cast": true}}},
-          {"name": "ImplicitGlass", "mesh": 1}
+          {"name": "ImplicitGlass", "mesh": 1},
+          {"name": "OpaqueWall", "mesh": 0},
+          {"name": "CastTrueParent", "children": [7, 8], "extras": {"shadow": {"cast": true}}},
+          {"name": "OpaqueUnderTrueParent", "mesh": 0},
+          {"name": "GlassUnderTrueParent", "mesh": 1}
         ]
       }"""
     val idx = GltfSceneIndex(json)
@@ -310,11 +314,75 @@ class XRCutawayAndCameraEngageTest {
     assertTrue("child explicit extras.shadow.cast=true overrides parent", idx.nodeCastShadow[2])
     assertTrue("explicit extras.shadow.cast=true opts glass in", idx.nodeCastShadow[3])
     assertFalse("unflagged glass stays non-casting", idx.nodeCastShadow[4])
+    assertTrue(
+      "unflagged OpaqueWall stays casting when only glass/child override sets cast:true",
+      idx.nodeCastShadow[5],
+    )
+    assertTrue("opaque child under cast:true parent casts shadows", idx.nodeCastShadow[7])
+    assertFalse(
+      "unflagged glass child under cast:true parent stays non-casting",
+      idx.nodeCastShadow[8],
+    )
 
     val s = XRLiveRuntimeSession(json)
     assertFalse(s.baseCastShadow(1))
     assertTrue(s.baseCastShadow(2))
     assertTrue(s.baseCastShadow(3))
     assertFalse(s.baseCastShadow(4))
+    assertTrue(s.baseCastShadow(5))
+    assertTrue(s.baseCastShadow(7))
+    assertFalse(s.baseCastShadow(8))
+  }
+
+  @Test
+  fun selectVariantRefreshesGlassShadowAndParentGroupCutawaySuppressesChildShadow() {
+    val json =
+      """{
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_variants"],
+        "extensions": {
+          "KHR_materials_variants": {
+            "variants": [{"name": "GlassLook"}, {"name": "SolidLook"}]
+          }
+        },
+        "materials": [
+          {"name": "Solid", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1.0]}},
+          {"name": "Glass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.9, 1.0, 0.3]}}
+        ],
+        "meshes": [
+          {"primitives": [{"material": 0, "extensions": {"KHR_materials_variants": {"mappings": [{"material": 1, "variants": [0]}, {"material": 0, "variants": [1]}]}}}]},
+          {"primitives": [{"material": 1, "extensions": {"KHR_materials_variants": {"mappings": [{"material": 1, "variants": [0]}, {"material": 0, "variants": [1]}]}}}]}
+        ],
+        "nodes": [
+          {"name": "AutoPane", "mesh": 0},
+          {"name": "ExplicitTruePane", "mesh": 1, "extras": {"shadow": {"cast": true}}},
+          {"name": "ExplicitFalsePane", "mesh": 0, "extras": {"shadow": {"cast": false}}},
+          {"name": "RoofGroup", "translation": [0, 3, 0], "children": [4], "extras": {"xr": {"cutaway": {"normal": [0, 1, 0], "castShadow": false}}}},
+          {"name": "RoofMeshChild", "mesh": 0}
+        ]
+      }"""
+    val s = XRLiveRuntimeSession(json)
+    assertTrue(s.baseCastShadow(0))
+    assertTrue(s.baseCastShadow(1))
+    assertFalse(s.baseCastShadow(2))
+
+    assertTrue(s.selectVariant("GlassLook"))
+    assertFalse("AutoPane flips to non-casting on GlassLook", s.baseCastShadow(0))
+    assertTrue("ExplicitTruePane keeps casting on GlassLook", s.baseCastShadow(1))
+    assertFalse("ExplicitFalsePane stays non-casting", s.baseCastShadow(2))
+
+    assertTrue(s.selectVariant("SolidLook"))
+    assertTrue("AutoPane restores casting on SolidLook", s.baseCastShadow(0))
+    assertFalse("ExplicitFalsePane stays non-casting on SolidLook", s.baseCastShadow(2))
+
+    // Parent-group cutaway with castShadow=false suppresses child mesh shadow
+    s.step(1.0 / 60, pose(0f, 8f, 5f))
+    assertTrue(s.isCutAway(3))
+    assertTrue("child inherits parent cutaway shadow suppression", s.isCutAwayShadowSuppressed(4))
+    assertFalse(s.effectiveCastShadow(4))
+
+    s.step(1.0 / 60, pose(0f, 1f, 5f))
+    assertFalse(s.isCutAwayShadowSuppressed(4))
+    assertTrue("child restores shadow when parent un-cut-away", s.effectiveCastShadow(4))
   }
 }

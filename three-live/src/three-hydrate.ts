@@ -690,6 +690,49 @@ export function hydrateGLBDataToThree(
   const cameras: any[] = [];
   const rawNodes = Array.isArray(gltf?.nodes) ? gltf.nodes : [];
   const rawMeshes = Array.isArray(gltf?.meshes) ? gltf.meshes : [];
+  const parentOf = new Int32Array(rawNodes.length).fill(-1);
+  for (let i = 0; i < rawNodes.length; i++) {
+    const children = rawNodes[i]?.children;
+    if (!Array.isArray(children)) continue;
+    for (const cIdx of children) {
+      if (
+        typeof cIdx === 'number' &&
+        cIdx >= 0 &&
+        cIdx < rawNodes.length &&
+        cIdx !== i &&
+        parentOf[cIdx] === -1
+      ) {
+        parentOf[cIdx] = i;
+      }
+    }
+  }
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const ownVal = (o: unknown, k: string): unknown =>
+    o && typeof o === 'object' && hasOwn.call(o, k)
+      ? (o as Record<string, unknown>)[k]
+      : undefined;
+  const ownBool = (o: unknown, k: string): boolean | undefined => {
+    const v = ownVal(o, k);
+    return typeof v === 'boolean' ? v : undefined;
+  };
+  const readCast = (o: unknown): boolean | undefined => {
+    const xr = ownVal(o, 'xr');
+    return (
+      ownBool(ownVal(o, 'shadow'), 'cast') ??
+      ownBool(o, 'castShadow') ??
+      ownBool(ownVal(xr, 'shadow'), 'cast') ??
+      ownBool(xr, 'castShadow')
+    );
+  };
+  const readReceive = (o: unknown): boolean | undefined => {
+    const xr = ownVal(o, 'xr');
+    return (
+      ownBool(ownVal(o, 'shadow'), 'receive') ??
+      ownBool(o, 'receiveShadow') ??
+      ownBool(ownVal(xr, 'shadow'), 'receive') ??
+      ownBool(xr, 'receiveShadow')
+    );
+  };
   let meshObjectCount = 0;
 
   for (let i = 0; i < rawNodes.length; i++) {
@@ -723,33 +766,26 @@ export function hydrateGLBDataToThree(
 
         // tslint:disable-next-line:no-any
         const applyMeshShadows = (meshObj: any) => {
-          // tslint:disable-next-line:no-any
-          const readCast = (o: any): boolean | undefined => {
-            if (!o || typeof o !== 'object') return undefined;
-            if (typeof o.shadow?.cast === 'boolean') return o.shadow.cast;
-            if (typeof o.castShadow === 'boolean') return o.castShadow;
-            if (typeof o.xr?.shadow?.cast === 'boolean') return o.xr.shadow.cast;
-            if (typeof o.xr?.castShadow === 'boolean') return o.xr.castShadow;
-            return undefined;
-          };
-          // tslint:disable-next-line:no-any
-          const readReceive = (o: any): boolean | undefined => {
-            if (!o || typeof o !== 'object') return undefined;
-            if (typeof o.shadow?.receive === 'boolean') return o.shadow.receive;
-            if (typeof o.receiveShadow === 'boolean') return o.receiveShadow;
-            return undefined;
-          };
           const isGlassMat = Boolean(
             mat &&
               (mat.transparent ||
-                (typeof mat.opacity === 'number' && mat.opacity < 0.99) ||
-                (typeof mat.transmission === 'number' && mat.transmission > 0.01)),
+                (mat.opacity ?? 1) < 0.99 ||
+                mat.transmission > 0.01),
           );
-          const authoredCast = readCast(gn.extras) ?? readCast(gMesh?.extras);
-          if (authoredCast !== undefined) {
-            meshObj.castShadow = authoredCast && !isGlassMat;
-          } else if (isGlassMat) {
+          const ownCast = readCast(gn.extras) ?? readCast(gMesh?.extras);
+          let ancCast: boolean | undefined;
+          if (ownCast === undefined) {
+            for (let cur = parentOf[i], d = 0; cur >= 0 && d++ < 64; cur = parentOf[cur]) {
+              ancCast = readCast(rawNodes[cur]?.extras);
+              if (ancCast !== undefined) break;
+            }
+          }
+          if (ownCast !== undefined) {
+            meshObj.castShadow = ownCast;
+          } else if (ancCast === false || isGlassMat) {
             meshObj.castShadow = false;
+          } else if (ancCast === true) {
+            meshObj.castShadow = true;
           }
           const authoredReceive =
             readReceive(gn.extras) ?? readReceive(gMesh?.extras);

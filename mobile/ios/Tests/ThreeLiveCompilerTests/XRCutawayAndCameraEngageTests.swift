@@ -429,6 +429,10 @@ final class XRCutawayAndCameraEngageTests: XCTestCase {
         ["name": "OverrideChild", "mesh": 0, "extras": ["shadow": ["cast": true]]],
         ["name": "ExplicitGlass", "mesh": 1, "extras": ["shadow": ["cast": true]]],
         ["name": "ImplicitGlass", "mesh": 1],
+        ["name": "OpaqueWall", "mesh": 0],
+        ["name": "CastTrueParent", "children": [7, 8], "extras": ["shadow": ["cast": true]]],
+        ["name": "OpaqueUnderTrueParent", "mesh": 0],
+        ["name": "GlassUnderTrueParent", "mesh": 1],
       ],
     ]
     let s = XRLiveRuntimeSession(gltf: gltf)
@@ -436,5 +440,99 @@ final class XRCutawayAndCameraEngageTests: XCTestCase {
     XCTAssertTrue(s.baseCastShadow(forNode: 2), "child explicit extras.shadow.cast == true overrides parent")
     XCTAssertTrue(s.baseCastShadow(forNode: 3), "explicit extras.shadow.cast == true opts glass in")
     XCTAssertFalse(s.baseCastShadow(forNode: 4), "unflagged glass stays non-casting")
+    XCTAssertTrue(
+      s.baseCastShadow(forNode: 5),
+      "unflagged OpaqueWall stays casting when only glass/child override sets cast:true")
+    XCTAssertTrue(s.baseCastShadow(forNode: 7), "opaque child under cast:true parent casts shadows")
+    XCTAssertFalse(
+      s.baseCastShadow(forNode: 8),
+      "unflagged glass child under cast:true parent stays non-casting")
+  }
+
+  func testSelectVariantRefreshesGlassShadowAndParentGroupCutawaySuppressesChildShadow() {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "extensionsUsed": ["KHR_materials_variants"],
+      "extensions": [
+        "KHR_materials_variants": [
+          "variants": [["name": "GlassLook"], ["name": "SolidLook"]]
+        ]
+      ],
+      "materials": [
+        ["name": "Solid", "pbrMetallicRoughness": ["baseColorFactor": [0.8, 0.8, 0.8, 1.0]]],
+        [
+          "name": "Glass",
+          "alphaMode": "BLEND",
+          "pbrMetallicRoughness": ["baseColorFactor": [0.7, 0.9, 1.0, 0.3]],
+        ],
+      ],
+      "meshes": [
+        [
+          "primitives": [
+            [
+              "material": 0,
+              "extensions": [
+                "KHR_materials_variants": [
+                  "mappings": [
+                    ["material": 1, "variants": [0]],
+                    ["material": 0, "variants": [1]],
+                  ]
+                ]
+              ],
+            ]
+          ]
+        ],
+        [
+          "primitives": [
+            [
+              "material": 1,
+              "extensions": [
+                "KHR_materials_variants": [
+                  "mappings": [
+                    ["material": 1, "variants": [0]],
+                    ["material": 0, "variants": [1]],
+                  ]
+                ]
+              ],
+            ]
+          ]
+        ],
+      ],
+      "nodes": [
+        ["name": "AutoPane", "mesh": 0],
+        ["name": "ExplicitTruePane", "mesh": 1, "extras": ["shadow": ["cast": true]]],
+        ["name": "ExplicitFalsePane", "mesh": 0, "extras": ["shadow": ["cast": false]]],
+        [
+          "name": "RoofGroup",
+          "translation": [0.0, 3.0, 0.0],
+          "children": [4],
+          "extras": ["xr": ["cutaway": ["normal": [0.0, 1.0, 0.0], "castShadow": false]]],
+        ],
+        ["name": "RoofMeshChild", "mesh": 0],
+      ],
+    ]
+    let s = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertTrue(s.baseCastShadow(forNode: 0))
+    XCTAssertTrue(s.baseCastShadow(forNode: 1))
+    XCTAssertFalse(s.baseCastShadow(forNode: 2))
+
+    XCTAssertTrue(s.selectVariant("GlassLook"))
+    XCTAssertFalse(s.baseCastShadow(forNode: 0), "AutoPane flips to non-casting on GlassLook")
+    XCTAssertTrue(s.baseCastShadow(forNode: 1), "ExplicitTruePane keeps casting on GlassLook")
+    XCTAssertFalse(s.baseCastShadow(forNode: 2), "ExplicitFalsePane stays non-casting")
+
+    XCTAssertTrue(s.selectVariant("SolidLook"))
+    XCTAssertTrue(s.baseCastShadow(forNode: 0), "AutoPane restores casting on SolidLook")
+    XCTAssertFalse(s.baseCastShadow(forNode: 2), "ExplicitFalsePane stays non-casting on SolidLook")
+
+    // Parent-group cutaway with castShadow:false suppresses child mesh shadow
+    s.step(dt: 1.0 / 60.0, headPose: pose(0, 8, 5))
+    XCTAssertTrue(s.isCutAway(3))
+    XCTAssertTrue(s.isCutAwayShadowSuppressed(4), "child inherits parent cutaway shadow suppression")
+    XCTAssertFalse(s.effectiveCastShadow(forNode: 4))
+
+    s.step(dt: 1.0 / 60.0, headPose: pose(0, 1, 5))
+    XCTAssertFalse(s.isCutAwayShadowSuppressed(4))
+    XCTAssertTrue(s.effectiveCastShadow(forNode: 4), "child restores shadow when parent un-cut-away")
   }
 }

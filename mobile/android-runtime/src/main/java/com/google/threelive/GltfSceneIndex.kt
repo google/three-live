@@ -543,33 +543,46 @@ class GltfSceneIndex(gltfJson: String) {
       rawCast[i] = readAuthoredCastShadow(extras) ?: readAuthoredCastShadow(meshExtras)
       rawReceive[i] = readAuthoredReceiveShadow(extras) ?: readAuthoredReceiveShadow(meshExtras)
     }
-    val hasExplicitCaster = (0 until n).any { rawCast[it] == true }
+    val isGlassNode =
+      BooleanArray(n) { i ->
+        val meshIdx = nodeMesh[i]
+        if (meshIdx in meshPrimitiveMaterials.indices) {
+          val primMats = meshPrimitiveMaterials[meshIdx]
+          primMats.isNotEmpty() && primMats.all { mi -> mi in matGlass.indices && matGlass[mi] }
+        } else {
+          false
+        }
+      }
+    val ancCast =
+      Array<Boolean?>(n) { i ->
+        var found: Boolean? = null
+        var cur = parents[i]
+        var depth = 0
+        while (cur >= 0 && depth < 64) {
+          val pc = rawCast[cur]
+          if (pc != null) {
+            found = pc
+            break
+          }
+          cur = parents[cur]
+          depth++
+        }
+        found
+      }
+    val hasExplicitCaster =
+      (0 until n).any {
+        nodeMesh[it] >= 0 && rawCast[it] == true && !isGlassNode[it] && ancCast[it] != false
+      }
     nodeHasExplicitShadow = BooleanArray(n) { rawCast[it] != null || rawReceive[it] != null }
     nodeCastShadow =
       BooleanArray(n) { i ->
-        var authored = rawCast[i]
-        if (authored == null) {
-          var cur = parents[i]
-          var depth = 0
-          while (cur >= 0 && depth < 64) {
-            val pc = rawCast[cur]
-            if (pc != null) {
-              authored = pc
-              break
-            }
-            cur = parents[cur]
-            depth++
-          }
+        when {
+          rawCast[i] != null -> rawCast[i] == true
+          ancCast[i] == false -> false
+          isGlassNode[i] -> false
+          ancCast[i] == true -> true
+          else -> !hasExplicitCaster
         }
-        val meshIdx = nodeMesh[i]
-        val isGlass =
-          if (meshIdx in meshPrimitiveMaterials.indices) {
-            val primMats = meshPrimitiveMaterials[meshIdx]
-            primMats.isNotEmpty() && primMats.all { mi -> mi in matGlass.indices && matGlass[mi] }
-          } else {
-            false
-          }
-        authored ?: (!hasExplicitCaster && !isGlass)
       }
     nodeReceiveShadow = BooleanArray(n) { rawReceive[it] ?: true }
 

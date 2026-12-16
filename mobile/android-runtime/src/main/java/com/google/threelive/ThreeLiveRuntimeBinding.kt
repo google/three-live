@@ -190,6 +190,12 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
         callbacks?.onInteractivityEvent(eventId, payloadJson)
       }
 
+      override fun onVariantChanged(variantName: String?) {
+        for (i in 0 until session.nodeCount) {
+          renderer.setNodeBaseCastShadow(i, session.baseCastShadow(i))
+        }
+      }
+
       override fun onAnimation(start: Boolean, animationIndex: Int, animationName: String?) {
         if (start) {
           renderer.playAnimation(animationIndex)
@@ -350,7 +356,7 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
       for (i in scene.subtree(root)) {
         if (done.add(i)) {
           renderer.setNodeVisible(i, session.isEffectivelyVisible(i))
-          renderer.setNodeCastShadow(i, session.effectiveCastShadow(i, scene.nodeCastShadow[i]))
+          renderer.setNodeCastShadow(i, session.effectiveCastShadow(i))
         }
       }
     }

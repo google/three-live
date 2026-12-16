@@ -440,6 +440,220 @@ async function run(): Promise<void> {
     hydrated.dispose();
   });
 
+  await test('P1-1 + P1-7: Explicit own cast:true on glass overrides glass default; parent cast:true enables opaque child but keeps unflagged glass child non-casting (ThreeJsView & hydrateGLBDataToThree)', async () => {
+    const glb = buildCustomGlb(
+      [
+        {name: 'ExplicitGlass', mesh: 1, extras: {shadow: {cast: true}}},
+        {
+          name: 'CastTrueParent',
+          children: [2, 3],
+          extras: {shadow: {cast: true}},
+        },
+        {name: 'OpaqueUnderTrueParent', mesh: 0, _isChild: true},
+        {name: 'GlassUnderTrueParent', mesh: 1, _isChild: true},
+        {
+          name: 'CastFalseParent',
+          children: [5, 6],
+          extras: {shadow: {cast: false}},
+        },
+        {name: 'OpaqueUnderFalseParent', mesh: 0, _isChild: true},
+        {
+          name: 'GlassOverrideUnderFalseParent',
+          mesh: 1,
+          extras: {shadow: {cast: true}, xr: {shadow: {receive: true}}},
+          _isChild: true,
+        },
+        {name: 'XrReceiveFlat', mesh: 0, extras: {xr: {receiveShadow: true}}},
+      ],
+      [
+        {name: 'OpaqueMat', pbrMetallicRoughness: {baseColorFactor: [0.8, 0.8, 0.8, 1]}},
+        {name: 'GlassMat', alphaMode: 'BLEND', pbrMetallicRoughness: {baseColorFactor: [0.7, 0.9, 1.0, 0.3]}},
+      ],
+    );
+
+    const parsed = parseGLB(glb);
+    const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false});
+    view.setShadow(0.8);
+    view.shadowMaps = 'pcf';
+    await view.loadGLBData(parsed);
+    view.render();
+
+    assert.strictEqual(findMeshByName(view, 'ExplicitGlass').castShadow, true, 'Web: own cast:true on glass casts shadows');
+    assert.strictEqual(findMeshByName(view, 'OpaqueUnderTrueParent').castShadow, true, 'Web: opaque under cast:true parent casts shadows');
+    assert.strictEqual(findMeshByName(view, 'GlassUnderTrueParent').castShadow, false, 'Web: unflagged glass under cast:true parent stays non-casting');
+    assert.strictEqual(findMeshByName(view, 'OpaqueUnderFalseParent').castShadow, false, 'Web: opaque under cast:false parent stays non-casting');
+    assert.strictEqual(findMeshByName(view, 'GlassOverrideUnderFalseParent').castShadow, true, 'Web: own cast:true on glass overrides cast:false parent');
+
+    view.shadowMaps = 'off';
+    view.shadowMaps = 'pcf';
+    assert.strictEqual(findMeshByName(view, 'ExplicitGlass').castShadow, true);
+    assert.strictEqual(findMeshByName(view, 'GlassUnderTrueParent').castShadow, false);
+    view.destroy?.();
+
+    const hydrated = hydrateGLBDataToThree(parsed, RawThree);
+    assert.strictEqual((hydrated.nodesByName.get('ExplicitGlass') as RawThree.Mesh).castShadow, true, 'hydrate: own cast:true on glass');
+    assert.strictEqual((hydrated.nodesByName.get('OpaqueUnderTrueParent') as RawThree.Mesh).castShadow, true, 'hydrate: parent cast:true -> opaque child true');
+    assert.strictEqual((hydrated.nodesByName.get('GlassUnderTrueParent') as RawThree.Mesh).castShadow, false, 'hydrate: parent cast:true -> unflagged glass child false');
+    assert.strictEqual((hydrated.nodesByName.get('OpaqueUnderFalseParent') as RawThree.Mesh).castShadow, false, 'hydrate: parent cast:false -> opaque child false');
+    assert.strictEqual((hydrated.nodesByName.get('GlassOverrideUnderFalseParent') as RawThree.Mesh).castShadow, true, 'hydrate: own cast:true overrides parent cast:false');
+    assert.strictEqual((hydrated.nodesByName.get('GlassOverrideUnderFalseParent') as RawThree.Mesh).receiveShadow, true, 'hydrate: extras.xr.shadow.receive preserved');
+    assert.strictEqual((hydrated.nodesByName.get('XrReceiveFlat') as RawThree.Mesh).receiveShadow, true, 'hydrate: extras.xr.receiveShadow preserved');
+    hydrated.dispose();
+  });
+
+  await test('P1-3: KHR_materials_variants selectVariant refreshes glass/opaque castShadow and respects explicit overrides', async () => {
+    const positions = new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0]);
+    const bin = new Uint8Array(positions.buffer.slice(0));
+    const gltf = {
+      asset: {version: '2.0'},
+      extensionsUsed: ['KHR_materials_variants'],
+      extensions: {
+        KHR_materials_variants: {
+          variants: [{name: 'GlassLook'}, {name: 'SolidLook'}],
+        },
+      },
+      scene: 0,
+      scenes: [{nodes: [0, 1, 2]}],
+      nodes: [
+        {name: 'AutoPane', mesh: 0},
+        {name: 'ExplicitTruePane', mesh: 0, extras: {shadow: {cast: true}}},
+        {name: 'ExplicitFalsePane', mesh: 0, extras: {shadow: {cast: false}}},
+      ],
+      meshes: [
+        {
+          name: 'PaneMesh',
+          primitives: [
+            {
+              attributes: {POSITION: 0},
+              material: 0,
+              extensions: {
+                KHR_materials_variants: {
+                  mappings: [
+                    {material: 1, variants: [0]},
+                    {material: 0, variants: [1]},
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      ],
+      materials: [
+        {name: 'SolidMat', pbrMetallicRoughness: {baseColorFactor: [0.8, 0.8, 0.8, 1]}},
+        {name: 'GlassMat', alphaMode: 'BLEND', pbrMetallicRoughness: {baseColorFactor: [0.7, 0.9, 1, 0.3]}},
+      ],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          count: 3,
+          type: 'VEC3',
+          min: [-0.5, -0.5, 0],
+          max: [0.5, 0.5, 0],
+        },
+      ],
+      bufferViews: [{buffer: 0, byteOffset: 0, byteLength: bin.byteLength}],
+      buffers: [{byteLength: bin.byteLength}],
+    };
+    const glb = new Uint8Array(packGLBDataToArrayBuffer({gltf, bin}));
+
+    const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false});
+    view.setShadow(0.8);
+    view.shadowMaps = 'pcf';
+    await view.loadGLBData(parseGLB(glb));
+
+    const autoPane = findMeshByName(view, 'AutoPane');
+    const truePane = findMeshByName(view, 'ExplicitTruePane');
+    const falsePane = findMeshByName(view, 'ExplicitFalsePane');
+
+    assert.strictEqual(autoPane.castShadow, true, 'AutoPane starts opaque -> castShadow=true');
+    assert.strictEqual(truePane.castShadow, true);
+    assert.strictEqual(falsePane.castShadow, false);
+
+    let invCount = 0;
+    // tslint:disable-next-line:no-any
+    const origInv = (view as any).invalidateShadowMap.bind(view);
+    // tslint:disable-next-line:no-any
+    (view as any).invalidateShadowMap = () => {
+      invCount++;
+      origInv();
+    };
+
+    assert.strictEqual(view.selectVariant('GlassLook'), true);
+    await view.whenVariantReady();
+    // Flush microtask continuation after whenVariantReady()
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(autoPane.castShadow, false, 'AutoPane switched to glass variant -> castShadow=false');
+    assert.strictEqual(truePane.castShadow, true, 'ExplicitTruePane keeps castShadow=true on glass variant');
+    assert.strictEqual(falsePane.castShadow, false, 'ExplicitFalsePane keeps castShadow=false');
+    assert.ok(invCount >= 1, 'selectVariant changing castShadow invalidates shadow map');
+
+    assert.strictEqual(view.selectVariant('SolidLook'), true);
+    await view.whenVariantReady();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(autoPane.castShadow, true, 'AutoPane switched back to solid variant -> castShadow=true');
+    assert.strictEqual(truePane.castShadow, true);
+    assert.strictEqual(falsePane.castShadow, false, 'ExplicitFalsePane stays castShadow=false on solid variant');
+
+    view.destroy?.();
+  });
+
+  await test('P1-6: Multi-primitive extra model honors node extras over mesh extras', async () => {
+    const positions = new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0]);
+    const bin = new Uint8Array(positions.buffer.slice(0));
+    const baseGlb = buildCustomGlb(
+      [{name: 'Base', mesh: 0}],
+      [{name: 'Opaque', pbrMetallicRoughness: {baseColorFactor: [0.8, 0.8, 0.8, 1]}}],
+    );
+    const multiPrimGltf = {
+      asset: {version: '2.0'},
+      scene: 0,
+      scenes: [{nodes: [0]}],
+      nodes: [{name: 'MultiPrimNoCast', mesh: 0, extras: {shadow: {cast: false}}}],
+      meshes: [
+        {
+          name: 'TwoPrimMesh',
+          extras: {shadow: {cast: true}},
+          primitives: [
+            {attributes: {POSITION: 0}, material: 0},
+            {attributes: {POSITION: 0}, material: 1},
+          ],
+        },
+      ],
+      materials: [
+        {name: 'MatA', pbrMetallicRoughness: {baseColorFactor: [0.8, 0.4, 0.4, 1]}},
+        {name: 'MatB', pbrMetallicRoughness: {baseColorFactor: [0.4, 0.8, 0.4, 1]}},
+      ],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          count: 3,
+          type: 'VEC3',
+          min: [-0.5, -0.5, 0],
+          max: [0.5, 0.5, 0],
+        },
+      ],
+      bufferViews: [{buffer: 0, byteOffset: 0, byteLength: bin.byteLength}],
+      buffers: [{byteLength: bin.byteLength}],
+    };
+    const multiGlb = new Uint8Array(packGLBDataToArrayBuffer({gltf: multiPrimGltf, bin}));
+
+    const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false});
+    view.setShadow(0.8);
+    view.shadowMaps = 'pcf';
+    await view.loadGLBData(parseGLB(baseGlb));
+    await view.loadExtraModels([{url: 'multi.glb', glb: parseGLB(multiGlb), background: false}]);
+
+    // tslint:disable-next-line:no-any
+    const extraMeshes = (view as any).meshObjects.filter((m: any) => m.userData.__tlModelIndex === 1) as RawThree.Mesh[];
+    assert.strictEqual(extraMeshes.length, 2, 'Expected 2 primitive meshes for multi-primitive extra model');
+    for (const pm of extraMeshes) {
+      assert.strictEqual(pm.castShadow, false, 'Node extras.shadow.cast=false overrides mesh extras cast=true on multi-primitive extra model');
+    }
+    view.destroy?.();
+  });
+
   console.log(`All ${passed} P0.1 cutaway / glass shadow preservation tests passed!`);
 }
 

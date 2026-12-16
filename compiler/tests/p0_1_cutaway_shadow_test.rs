@@ -1,3 +1,4 @@
+#![cfg(feature = "boa")]
 // Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -212,4 +213,104 @@ fn test_cast_shadow_aliases_and_cutaway_nodes_preserved_under_merge() {
         .expect("CutawayRoof must remain unbatched to preserve cutaway trait");
     assert_eq!(cutaway["extras"]["shadow"]["cast"], Value::Bool(false));
     assert_eq!(cutaway["extras"]["xr"]["cutaway"]["castShadow"], Value::Bool(false));
+}
+
+#[test]
+fn test_xr_shadow_object_and_parent_child_shadow_inheritance_under_merge() {
+    let bin = unit_triangle_bin();
+    let gltf = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 5, 6, 7, 8] }],
+        "nodes": [
+            {
+                "name": "NoCastParent",
+                "children": [1, 2, 3, 4],
+                "extras": { "xr": { "shadow": { "cast": false, "receive": true } } }
+            },
+            { "name": "InheritedChildA", "mesh": 0, "translation": [0.0, 0.0, 0.0] },
+            { "name": "InheritedChildB", "mesh": 0, "translation": [1.0, 0.0, 0.0] },
+            { "name": "OverrideChildA", "mesh": 0, "translation": [2.0, 0.0, 0.0], "extras": { "shadow": { "cast": true } } },
+            { "name": "OverrideChildB", "mesh": 0, "translation": [3.0, 0.0, 0.0], "extras": { "shadow": { "cast": true } } },
+            { "name": "XrShadowObjA", "mesh": 0, "translation": [4.0, 0.0, 0.0], "extras": { "xr": { "shadow": { "cast": false, "receive": true } } } },
+            { "name": "XrShadowObjB", "mesh": 0, "translation": [5.0, 0.0, 0.0], "extras": { "xr": { "shadow": { "cast": false, "receive": true } } } },
+            { "name": "UnsetA", "mesh": 0, "translation": [8.0, 0.0, 0.0] },
+            { "name": "UnsetB", "mesh": 0, "translation": [10.0, 0.0, 0.0] }
+        ],
+        "meshes": [
+            {
+                "name": "TriMesh",
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "NORMAL": 1 },
+                    "material": 0
+                }]
+            }
+        ],
+        "materials": [
+            { "name": "SharedMat", "pbrMetallicRoughness": { "baseColorFactor": [0.8, 0.8, 0.8, 1.0] } }
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0.0, 0.0, 0.0],
+                "max": [1.0, 1.0, 0.0]
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3"
+            }
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 36 }
+        ],
+        "buffers": [{ "byteLength": 72 }]
+    });
+    let raw = pack_glb(&gltf, &bin);
+    let (batched, stats) =
+        batch_static_glb(&raw, BatchStaticMode::Merge).expect("batch_static_glb");
+
+    assert_eq!(
+        stats.output_batches, 4,
+        "inherited-false, override-true, root xr.shadow.cast:false, and unset must emit 4 batches"
+    );
+    assert_eq!(stats.merged_primitives, 8, "all 8 mesh primitives must merge into their 4 batches");
+
+    let out = unpack_glb_json(&batched);
+    let nodes = out["nodes"].as_array().expect("nodes array");
+    let batch_nodes: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["name"].as_str().is_some_and(|s| s.starts_with("Batch_")))
+        .collect();
+    assert_eq!(batch_nodes.len(), 4);
+
+    let no_cast_batches: Vec<&&Value> = batch_nodes
+        .iter()
+        .filter(|n| n["extras"]["shadow"]["cast"] == Value::Bool(false))
+        .collect();
+    assert_eq!(
+        no_cast_batches.len(),
+        2,
+        "both inherited-false (NoCastParent layer) and root extras.xr.shadow.cast:false batches must preserve cast == false"
+    );
+    for b in &no_cast_batches {
+        assert_eq!(b["extras"]["shadow"]["receive"], Value::Bool(true));
+    }
+
+    let cast_true = batch_nodes
+        .iter()
+        .find(|n| n["extras"]["shadow"]["cast"] == Value::Bool(true))
+        .expect("Batch_* preserving child explicit cast == true override");
+    assert_eq!(cast_true["extras"]["shadow"]["receive"], Value::Bool(true));
+
+    let unset_count = batch_nodes
+        .iter()
+        .filter(|n| n.get("extras").and_then(|e| e.get("shadow")).is_none())
+        .count();
+    assert_eq!(unset_count, 1);
 }
