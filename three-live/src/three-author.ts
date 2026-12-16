@@ -64,6 +64,7 @@ import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
 import {installProceduralExtension} from './plugins/procedural';
+import {installProceduralView} from './procedural-view';
 import {installScriptHost} from './script-host';
 import {installMeshTransformsHost} from './view-xr-hosts';
 
@@ -1705,6 +1706,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   installIKExtension(THREE, getSharedRegistry());
   installLodExtension(THREE, getSharedRegistry());
   installProceduralExtension(THREE, getSharedRegistry());
+  installProceduralView();
   installTslExtension(THREE, getSharedRegistry());
   applyPendingCompilerExtensions();
   getSharedRegistry().tslUsdzSerializer = serializeTslToUsda;

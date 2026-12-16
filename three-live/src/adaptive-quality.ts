@@ -84,6 +84,9 @@ export function resolveQualityPresetConfig(
   };
 }
 
+/** Punctual lights at or below this intensity are culled without taking a pool slot. */
+export const LOCAL_LIGHT_MIN_INTENSITY = 1e-3;
+
 /** Clamps `max-active-local-lights` to `[0, 128]`; `null`, `Infinity`, or `< 0` → `null` (unlimited); `NaN` → `16`. */
 export function clampMaxActiveLocalLights(raw: number | null | undefined): number | null {
   if (raw === null || raw === Infinity || (typeof raw === 'number' && raw < 0)) return null;

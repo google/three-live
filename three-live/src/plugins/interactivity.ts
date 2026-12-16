@@ -28,6 +28,11 @@ import {
   type ThreeLivePlugin,
   wakeLiveViewers,
 } from '../plugin';
+import {
+  gltfHasOnTickInteractivity,
+  isAnimationSupersededByInteractivity,
+} from '../interactivity-supersede';
+import {installMeshHover} from '../mesh-hover';
 import {parseOrbit} from '../xr-trait-schema';
 function quatSlerp(
   out: [number, number, number, number] | Float32Array | number[],
@@ -1883,6 +1888,8 @@ function resolveClipNodeMasks(
 }
 
 const interactivityTrsSyncHostImpl: InteractivityTrsSyncHost = {
+  sup: isAnimationSupersededByInteractivity,
+  tick: gltfHasOnTickInteractivity,
   collectActiveClips(activeAction, threeClips, blended) {
     // tslint:disable-next-line:no-any
     const seen = new Set<any>();
@@ -1969,6 +1976,50 @@ const interactivityTrsSyncHostImpl: InteractivityTrsSyncHost = {
       if (mask & 4) gn.scale = [obj.scale.x, obj.scale.y, obj.scale.z];
     }
   },
+
+  posed(active, primary, clamped) {
+    if (!clamped?.size && (!primary || active?.includes(primary))) return active;
+    // tslint:disable-next-line:no-any
+    const set = new Set<any>(active ?? []);
+    if (primary) set.add(primary);
+    if (clamped) {
+      for (const st of clamped.values()) {
+        if (st.clip) set.add(st.clip);
+      }
+    }
+    return Array.from(set);
+  },
+
+  mat(prim0, material) {
+    prim0._matDirty = false;
+    for (const std of Array.isArray(material) ? material : [material]) {
+      if (!std) continue;
+      if (Array.isArray(prim0.baseColor) && prim0.baseColor.length >= 3) {
+        std.color?.setRGB?.(prim0.baseColor[0], prim0.baseColor[1], prim0.baseColor[2]);
+        if (typeof prim0.baseColor[3] === 'number') {
+          // glTF alphaMode (GLTFLoader `transparent` / `alphaTest`) decides
+          // blending; never toggle `transparent` from the factor alpha.
+          std.opacity = prim0.baseColor[3];
+        }
+      }
+      if (typeof prim0.metallic === 'number' && 'metalness' in std) {
+        std.metalness = prim0.metallic;
+      }
+      if (typeof prim0.roughness === 'number' && 'roughness' in std) {
+        std.roughness = prim0.roughness;
+      }
+      if (Array.isArray(prim0.emissiveFactor) && prim0.emissiveFactor.length >= 3) {
+        std.emissive?.setRGB?.(
+          prim0.emissiveFactor[0],
+          prim0.emissiveFactor[1],
+          prim0.emissiveFactor[2],
+        );
+      }
+      if (typeof prim0.emissiveIntensity === 'number' && 'emissiveIntensity' in std) {
+        std.emissiveIntensity = prim0.emissiveIntensity;
+      }
+    }
+  },
 };
 
 /**
@@ -1998,6 +2049,7 @@ export const interactivityPlugin: ThreeLivePlugin & {
 
   onRegister(): void {
     installInteractivityTrsSync();
+    installMeshHover();
   },
 
   // tslint:disable-next-line:no-any
@@ -2091,6 +2143,7 @@ export const interactivityPlugin: ThreeLivePlugin & {
  * and `three-live/full`), waking any idle live viewers.
  */
 export function installInteractivity(): void {
+  installMeshHover();
   const reg = getSharedRegistry();
   const installedTrs = !reg.interactivityTrsSync;
   if (installedTrs) installInteractivityTrsSync();

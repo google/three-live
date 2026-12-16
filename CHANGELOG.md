@@ -100,6 +100,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+-   **Viewer Slim Tier 2: light pool, hover, and deferred procedural glue leave the viewer core (`282.6 → 279.6 KB gz` standalone, `122.0 → 118.9 KB gz` bundler; budgets `< 280` / `< 120 KB gz`):**
+    -   `LocalLightPool` (`max-active-local-lights`) is now reached through `getSharedRegistry().localLightPool` (`installLocalLightPool`, exported by and bundled in `three-live/lighting`, and installed in `three-live`, `three-live-full`, `three-live-webgpu`, and `three-view.js`). The pool no longer imports `three` at runtime; it gets the host's constructors injected. Without the host, every authored light renders as authored. The `max-active-local-lights` attribute and property, the `quality` preset forwarding, and `getMaxActiveLocalLights()` are unchanged. A late lighting plugin pools lights on live viewers. The #364 behavior is preserved: fixed-identity proxies, mirror `onBeforeRenderCamera`, `getPerfStats().activeLights`, `__tlAuthoredCastShadow` / cookie-spot exclusion, and `dispose()` restore.
+    -   Hover raycasting for `onMeshHover` plugins (the ~30 Hz throttle with a trailing raycast) moved to `mesh-hover.ts` (`getSharedRegistry().meshHover`, `installMeshHover`). It is installed by `installInteractivity()` (`three-live/interactivity`, `three-live-webgpu`, `three-live-full`) and by `three-live` / `three-view.js`. Interactivity material-pointer mirroring (`_matDirty`), posed-clip TRS sync, and the `event/onTick` supersede checks now go through the `interactivityTrsSync` host.
+    -   The new `procedural-view.ts` (`getSharedRegistry().proceduralViewHost`) now holds deferred procedural hydration (`--procedural-textures=defer`): per-slot abort signals for the model, backdrop, and extra models, the anisotropy refresh, and texture tracking. It is installed by `proceduralPlugin` registration (`three-live/procedural`, `three-live-full`), `three-view.js`, and the compiler-only `three-author` path. `installProceduralExtension()` alone does not enable viewer deferred hydration. Without it, `deferredProceduralPromise` resolves to `0`.
+    -   `KHR_animation_pointer` player setup moved into its Tier 1 host. The lean nearest-N fallback keeps Tier 1 behavior: the first `cap` lit, visible lights cast; WebGL shadow maps are released; and the update is skipped while the camera is still.
+    -   Added `scripts/viewer-size-report.mjs`, which prints per-module bytes for the viewer with an optional `--baseline` diff. It also runs as an informational step in CI and writes to the job summary. Added `viewer_slim_tier2_test.ts`, covering:
+        -   an import-graph lint for the viewer, which must exclude all six opt-in host modules, with a `three-convert.ts` byte ceiling;
+        -   the full-entry and plugin graphs;
+        -   a dist host smoke test;
+        -   absent and late host cases for the pool, hover, and procedural hydration.
+    -   Bundle sizes (gz):
+        | Bundle | Size | Budget |
+        | --- | --- | --- |
+        | `three-live-viewer.min.js` | `282.6 → 279.6` | `284 → 280` |
+        | `three-live-viewer.bundler.mjs` | `122.0 → 118.9` | `123 → 120` |
+        | `three-live-lighting.min.js` | `40.9 → 43.0` | `< 44` |
+        | `three-live-interactivity.min.js` | `13.9 → 14.8` | `15 → 16` |
+        | `three-live-procedural.min.js` | `35.7 → 36.0` | `< 40` |
+        | `three-live-animation.min.js` | `15.7 → 16.1` | `< 17` |
+        | `three-live.min.js` | `479.3 → 479.3` | `< 484` |
+        | `three-live-webgpu.min.js` | `434.6 → 434.4` | `< 439` |
+        | `three-live-full.min.js` | `624.7 → 625.0` | `< 629` |
+
+        Only the viewer and interactivity budgets changed. Interactivity grows because hover, material mirroring, posed-clip sync, and `onTick` supersede checks moved into it from the viewer core.
+    -   **Upgrade note:** keep `three-live-lighting`, `three-live-interactivity`, and `three-live-procedural` on the same release as `three-live-viewer`. With older plugin bundles, the local light pool, hover, deferred procedural hydration, and `KHR_animation_pointer` playback stay inactive. Calls to host methods added in this release are optional, so an older bundle does not throw. A custom `onMeshHover` plugin on the bare viewer must call `installMeshHover()`, and `registerPlugin()` warns once if it doesn't. `interactivityPlugin.onRegister` installs the hover host itself. The Rust CLI's `--renderer=webgl` HTML export also auto-inlines `three-live-lighting.min.js` when a GLB instantiates more than 8 point/spot lights (the lowest `quality` pool cap).
+
 -   **Viewer Slim Tier 1 — lean `three-live-viewer` back under the `<model-viewer>` ceiling (`292.0 → 282.6 KB gz` standalone, `131.4 → 122.0 KB gz` bundler; budgets `< 284` / `< 123 KB gz`):**
     -   Split the shared USD writer into a static core (geometry, PBR `UsdPreviewSurface` materials + textures, hierarchy / transforms, anchoring, lights incl. `RectLight`, `MOZ_lightmap` metadata, node visibility / TRS and material `timeSamples` emission, AO-bake hook, ZIP packing) and an opt-in `usdz-anim-ext.ts` extension (`getSharedRegistry().usdzAnimExt`: UsdSkel skinning + `SkelAnimation`, BlendShapes / morph targets, and the node TRS / visibility / `KHR_animation_pointer` material `timeSamples` extraction). The bare viewer now exports static USDZ for AR Quick Look (like `<model-viewer>`); `three-live/animation`, `three-live`, `three-live-full`, `three-live-webgpu`, `three-author`, the compiler bundle, `three-xr`, and `three-live/convert` install the extension, and their output stays byte-identical (12-fixture goldens in `viewer_slim_tier1_test.ts`).
     -   Moved the `KHR_animation_pointer` player out of the `ThreeJsView` core behind `getSharedRegistry().animationPointer` (`installAnimationPointer`, bundled in `three-live/animation` and the full bundles). A late registration re-hydrates already-loaded viewers and dispatches `animations-change` (plus `play` when a pointer-only clip auto-starts).

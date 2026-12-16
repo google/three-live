@@ -1407,7 +1407,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/perf_f5de_quality_presets_test.ts",
-          "notes": "Zero-recompile fixed-identity LocalLightPool proxy pool (default 16 on auto/medium, 8 low, 24 high, unlimited ultra; clamped 0..128 or unlimited) preserving visible light.id sets for Three.js r187 LightsNode.customCacheKey while applying <= 1e-3 intensity culling, 6-plane frustum sphere culling, and 1.25x sticky hysteresis. Shared select_active_local_lights contract in Rust compiler."
+          "notes": "Zero-recompile fixed-identity LocalLightPool proxy pool (default 16 on auto/medium, 8 low, 24 high, unlimited ultra; clamped 0..128 or unlimited) preserving visible light.id sets for Three.js r187 LightsNode.customCacheKey while applying <= 1e-3 intensity culling, 6-plane frustum sphere culling, and 1.25x sticky hysteresis. Shared select_active_local_lights contract in Rust compiler. The pool ships in three-live, three-live-full, three-live-webgpu, three-view.js, and the opt-in three-live/lighting plugin (installLocalLightPool); the lean three-live-viewer keeps authored lights until it loads (late load pools live viewers; viewer_slim_tier2_test.ts)."
         },
         "ios": {
           "status": "supported",

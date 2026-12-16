@@ -15,20 +15,32 @@
  * slots use `intensity = 0` with `visible = true`).
  */
 
-import {
+import type {
+  Camera,
   Group,
+  Light,
   Matrix4,
+  Object3D,
   PointLight,
   SpotLight,
   Vector3,
-  type Camera,
-  type Light,
-  type Object3D,
 } from 'three';
-import {clampMaxActiveLocalLights} from './adaptive-quality';
+import {clampMaxActiveLocalLights, LOCAL_LIGHT_MIN_INTENSITY} from './adaptive-quality';
+import {getSharedRegistry, wakeLiveViewers} from './plugin';
 
-/** Punctual lights at or below this intensity are culled without taking a pool slot. */
-export const LOCAL_LIGHT_MIN_INTENSITY = 1e-3;
+export {LOCAL_LIGHT_MIN_INTENSITY};
+
+/**
+ * Host `THREE` constructors injected by `ThreeJsView` (`HOST_THREE`) so the
+ * `three-live/lighting` bundle never bundles its own copy of `three`.
+ */
+export interface LocalLightPoolThree {
+  readonly Group: new () => Group;
+  readonly Matrix4: new () => Matrix4;
+  readonly Vector3: new () => Vector3;
+  readonly PointLight: new (color?: number, intensity?: number) => PointLight;
+  readonly SpotLight: new (color?: number, intensity?: number) => SpotLight;
+}
 /** Score multiplier keeping currently active pooled lights sticky across midpoints. */
 export const LOCAL_LIGHT_HYSTERESIS_FACTOR = 1.25;
 
@@ -196,14 +208,20 @@ export class LocalLightPool {
   private on = false;
   private lit = 0;
   private cap: number | null = null;
-  private readonly v0 = new Vector3();
-  private readonly v1 = new Vector3();
-  private readonly m = new Matrix4();
+  private readonly v0: Vector3;
+  private readonly v1: Vector3;
+  private readonly m: Matrix4;
   private readonly pl = new Float64Array(24);
   private readonly pv = new Set<number>();
   private readonly sl = new Map<number, number>();
   private readonly sx: number[] = [];
   private readonly ti: number[] = [];
+
+  constructor(private readonly T: LocalLightPoolThree) {
+    this.v0 = new T.Vector3();
+    this.v1 = new T.Vector3();
+    this.m = new T.Matrix4();
+  }
 
   public get isActive(): boolean { return this.on; }
   public get activeCount(): number { return this.lit; }
@@ -289,12 +307,12 @@ export class LocalLightPool {
       return;
     }
     this.detach();
-    const g = new Group();
+    const g = new this.T.Group();
     g.name = '__tlLocalLightPool';
     g.userData.__tlPoolProxy = true;
     for (let t = 0; t < 2; t++) {
       for (let i = 0; i < counts[t]!; i++) {
-        const p = t ? new SpotLight(0xffffff, 0) : new PointLight(0xffffff, 0);
+        const p = t ? new this.T.SpotLight(0xffffff, 0) : new this.T.PointLight(0xffffff, 0);
         p.castShadow = false;
         p.userData.__tlPoolProxy = true;
         g.add(p);
@@ -431,4 +449,22 @@ export class LocalLightPool {
     this.src = [];
     this.sc = this.cap = null;
   }
+}
+
+/** Shared `LocalLightPool` factory host (see `SharedThreeLiveRegistry.localLightPool`). */
+export const localLightPoolHost = {
+  create: (T: LocalLightPoolThree): LocalLightPool => new LocalLightPool(T),
+};
+
+/**
+ * Installs the fixed-identity local light pool (`max-active-local-lights`) on
+ * the shared registry (`three-live/lighting`, `three-live`, `three-live-full`,
+ * `three-live-webgpu`, `three-view.js`), then wakes live viewers so loaded
+ * scenes configure it. Idempotent.
+ */
+export function installLocalLightPool(): void {
+  const reg = getSharedRegistry();
+  if (reg.localLightPool) return;
+  reg.localLightPool = localLightPoolHost;
+  wakeLiveViewers();
 }

@@ -17,7 +17,7 @@
  * Provides extensible hooks across lifecycle, glTF parsing, shaders, and rendering.
  */
 
-import {SHARED_REGISTRY_KEY} from './brand';
+import {LOG_PREFIX_LOWER, SHARED_REGISTRY_KEY} from './brand';
 import type {
   CapabilityDeniedDetail,
   checkHostCapability,
@@ -285,7 +285,9 @@ export interface SharedThreeLiveRegistry {
    * are ignored, like `<model-viewer>`); live viewers re-hydrate pointer clips
    * when it registers late.
    */
-  animationPointer?: typeof import('./khr-animation-pointer').animationPointerHost;
+  animationPointer?: Omit<typeof import('./khr-animation-pointer').animationPointerHost, 'setup'> &
+    // `setup` arrived after `parse` / `Player`; older plugin bundles lack it.
+    Partial<Pick<typeof import('./khr-animation-pointer').animationPointerHost, 'setup'>>;
   /**
    * Optional kit option validator (`three-diagnostics.ts`) shared with domain kit
    * installers so unknown option keys (`TL210`) and invalid enum values (`TL211`)
@@ -646,6 +648,20 @@ export interface SharedThreeLiveRegistry {
    */
   lightmapShadows?: typeof import('./lightmap-shadows').lightmapShadowHost;
   /**
+   * Optional fixed-identity local light pool factory (`local-light-pool.ts`,
+   * `max-active-local-lights`) installed by `three-live/lighting`,
+   * `three-live`, `three-live-full`, `three-live-webgpu`, and `three-view.js`.
+   * Absent in lean `three-live-viewer`: every authored local light stays as
+   * authored until it registers, after which live viewers configure the pool.
+   */
+  localLightPool?: typeof import('./local-light-pool').localLightPoolHost;
+  /**
+   * Optional throttled hover raycast host for `onMeshHover` plugins
+   * (`mesh-hover.ts`) installed by `three-live/interactivity` (and the
+   * bundles that ship it) and `three-live`. Absent in lean `three-live-viewer`.
+   */
+  meshHover?: typeof import('./mesh-hover').meshHoverHost;
+  /**
    * Optional post-processing controller factory (`bloom`, `outline`,
    * `outline-selected`) installed by `three-live/postprocessing` (and eagerly
    * bundled in `three-live`, `three-live-full`, and `three-live-webgpu`).
@@ -680,6 +696,14 @@ export interface SharedThreeLiveRegistry {
    * average linear PBR fallback factors cleanly until the plugin registers.
    */
   proceduralMaterialHost?: ProceduralMaterialHost;
+  /**
+   * Deferred procedural hydration glue for `ThreeJsView` (abort slots, anisotropy
+   * refresh, texture tracking), installed by `proceduralPlugin` registration
+   * (`three-live/procedural`, `three-live-full`), `three-view.js`, and the
+   * compiler-only `three-author` path (`ENABLE_SERVER_EXTRACT`). Absent in the
+   * lean viewer core.
+   */
+  proceduralViewHost?: typeof import('./procedural-view').proceduralViewHost;
   /**
    * Bound render-waker callbacks registered by live `ThreeJsView` instances so
    * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`,
@@ -778,6 +802,19 @@ export interface InteractivityTrsSyncHost {
     tmpMat4: any,
     three: Record<string, any>,
   ): void;
+  /**
+   * Every posed clip to mirror after a late `KHR_interactivity` load or a
+   * restore: active/blended mixer clips plus the primary and clamped clips.
+   */
+  // tslint:disable-next-line:no-any
+  posed?(active: any[] | null, primary: any, clamped?: ReadonlyMap<string, {clip?: any}> | null): any[] | null;
+  /** Mirrors `_matDirty` interactivity material-pointer writes onto live materials. */
+  // tslint:disable-next-line:no-any
+  mat?(prim: any, material: any): void;
+  /** `isAnimationSupersededByInteractivity` (glTF animation owned by `event/onTick`). */
+  sup?(gltf: unknown, animationIndex: number): boolean;
+  /** `gltfHasOnTickInteractivity`. */
+  tick?(gltf: unknown): boolean;
 }
 
 /** Shared cross-bundle host for procedural daylight, mood presets, and adaptive exposure. */
@@ -1362,6 +1399,12 @@ export function registerPlugin(plugin: ThreeLivePlugin): void {
     }
   }
   plugin.onRegister?.();
+  if (plugin.onMeshHover && !reg.meshHover) {
+    console.warn(
+      `${LOG_PREFIX_LOWER} plugin "${plugin.name}" defines onMeshHover but no hover host is installed; ` +
+        'load three-live/interactivity or call installMeshHover().',
+    );
+  }
 }
 
 export function getRegisteredPlugins(): readonly ThreeLivePlugin[] {
