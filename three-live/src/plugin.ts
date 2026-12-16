@@ -705,9 +705,11 @@ export interface LightingRuntimeHost {
   // tslint:disable-next-line:no-any
   getFog?(viewer: any): any | null;
   // tslint:disable-next-line:no-any
+  getEffectiveBloom?(viewer: any): any | null;
+  // tslint:disable-next-line:no-any
   applyDaylight(viewer: any, three: Record<string, any>): void;
   // tslint:disable-next-line:no-any
-  deactivateDaylight(viewer: any): boolean;
+  deactivateDaylight(viewer: any, three?: Record<string, any>): boolean;
   // tslint:disable-next-line:no-any
   onShadowMapSizeChanged(viewer: any, size: number, three?: Record<string, any>): void;
   // tslint:disable-next-line:no-any

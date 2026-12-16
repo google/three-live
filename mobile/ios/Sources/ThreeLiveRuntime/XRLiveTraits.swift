@@ -1038,7 +1038,10 @@ public enum XRLiveTraitParser {
     if let nested = parseLighting(r["lighting"]) {
       return nested
     }
-    guard let role = normalizeLightingRole(r["lightRole"]) ?? normalizeLightingRole(r["emissiveRole"])
+    guard
+      let role = normalizeLightingRole(r["lightRole"])
+        ?? normalizeLightingRole(r["emissiveRole"])
+        ?? normalizeLightingRole(r["role"])
     else { return nil }
     let (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(for: role)
     let duskThreshold = XRJSON.clampNum(r["duskThreshold"], -30.0, 45.0, defaultDusk)

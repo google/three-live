@@ -726,19 +726,22 @@
     {
       "id": "attr:mood",
       "category": "attribute",
-      "name": "<three-live mood> (declarative mood presets with custom color/decay/bounce-off/glass-attenuation overrides)",
+      "name": "<three-live mood> (declarative mood presets with color/decay/bounce-off/glass-attenuation, roleOverrides, per-light xr.moods, and layered bloom/sky/fog overrides with zero-drift baseline snapshots)",
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/declarative_mood_presets_test.ts"
+          "test": "three-live/tests/p7b_richer_moods_test.ts",
+          "note": "Web applies role/per-light overrides, sky, fog, and bloom live; Rust headless CPU renderer resolves SceneGraph.bloom (renders fog/decay/color/intensity) without a CPU bloom pass."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "note": "Role/per-light overrides, sky, bloom (iOS Core Image post-processor), and zero-drift baselines applied live; mood fog resolves via DaylightController.effectiveFogOptions() (RealityKit has no built-in scene fog pass)."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "note": "Role/per-light intensity/color/falloff, sky, Filament fog, and Filament bloom (enabled + strength) layered over zero-drift baseline snapshots."
         }
       }
     },

@@ -2031,6 +2031,36 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                     })
                                 });
 
+                            let decay = light_obj
+                                .get(js_string!("decay"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_number())
+                                .filter(|v| v.is_finite() && *v >= 0.0)
+                                .map(|v| v.min(4.0) as f32);
+
+                            let role = light_obj
+                                .get(js_string!("role"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()))
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && !matches!(
+                                            s.as_str(),
+                                            "__proto__" | "constructor" | "prototype"
+                                        )
+                                })
+                                .map(|s| s.chars().take(64).collect());
+
+                            let mood_overrides = read_json_field(
+                                &light_obj,
+                                "moods_json",
+                                MAX_INTERACTIVITY_JSON_BYTES,
+                                &mut self.context,
+                            )
+                            .map(|v| crate::daylight::parse_light_mood_overrides(&v))
+                            .unwrap_or_default();
+
                             rust_lights.push(Light3D {
                                 light_type,
                                 color,
@@ -2043,9 +2073,11 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 outer_cone_angle,
                                 node_index,
                                 shadow,
-                                decay: None,
+                                decay,
                                 rect_width: None,
                                 rect_height: None,
+                                role,
+                                mood_overrides,
                             });
                         }
                     }
@@ -2111,6 +2143,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         let fog = env_xr.as_ref().and_then(crate::daylight::parse_fog_from_xr);
         let sky = env_xr.as_ref().and_then(crate::daylight::parse_sky_from_xr);
         let solar = env_xr.as_ref().and_then(crate::daylight::parse_solar_from_xr);
+        let bloom = env_xr.as_ref().and_then(crate::daylight::parse_bloom_from_xr);
 
         let mut diagnostics: Vec<Diagnostic> = scene_obj
             .get(js_string!("diagnostics_json"), &mut self.context)
@@ -2151,6 +2184,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             fog,
             sky,
             solar,
+            bloom,
         })
     }
 

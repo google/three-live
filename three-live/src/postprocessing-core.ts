@@ -84,7 +84,18 @@ export interface PostProcessingViewerLike {
   // tslint:disable-next-line:no-any
   meshes?: Array<any>;
   // tslint:disable-next-line:no-any
-  gltf?: {scene?: number; scenes?: Array<{extras?: {xr?: {bloom?: unknown}}}>} | null;
+  gltf?: {
+    scene?: number;
+    asset?: {extras?: {xr?: {bloom?: unknown}}};
+    scenes?: Array<{extras?: {xr?: {bloom?: unknown}}}>;
+  } | null;
+  /** Optional per-mood bloom override set by `lighting-runtime.ts` (`null` = disable, `undefined` = inherit). */
+  moodBloomOverride?: {
+    readonly enabled?: boolean;
+    readonly strength?: number;
+    readonly threshold?: number;
+    readonly radius?: number;
+  } | null;
   getSelectedMesh?: () => string;
   getSelectedMeshes?: () => string[];
 }
@@ -177,10 +188,13 @@ export function computeOutlineClipOffset(
 export function resolveViewerBloom(
   viewer: PostProcessingViewerLike,
 ): BloomTraitOptions | null {
+  let bestTrait: BloomTraitOptions | null = null;
+  let hasHostBloom = false;
   const el = viewer.container;
   if (el && typeof el.getAttribute === 'function') {
     const rawBloom = el.getAttribute('bloom');
     if (rawBloom !== null) {
+      hasHostBloom = true;
       const trimmed = rawBloom.trim().toLowerCase();
       if (trimmed === 'false' || trimmed === '0' || trimmed === 'none') {
         return null;
@@ -190,7 +204,7 @@ export function resolveViewerBloom(
       if (!Number.isFinite(parsedVal) || parsedVal <= 0) {
         return null;
       }
-      const trait = parseBloomTrait({
+      bestTrait = parseBloomTrait({
         strength: parsedVal,
         threshold: parseNumericAttr(
           el.getAttribute('bloom-threshold'),
@@ -201,31 +215,67 @@ export function resolveViewerBloom(
           HOST_BLOOM_DEFAULT_RADIUS,
         ),
       });
-      if (trait) return trait;
     }
   }
-  let bestTrait: BloomTraitOptions | null = null;
-  const scenes = viewer.gltf?.scenes;
-  if (Array.isArray(scenes) && scenes.length > 0) {
+  if (!hasHostBloom) {
+    const scenes = viewer.gltf?.scenes;
     const rawIdx = viewer.gltf?.scene;
     const sIdx =
-      typeof rawIdx === 'number' && rawIdx >= 0 && rawIdx < scenes.length
+      Array.isArray(scenes) &&
+      typeof rawIdx === 'number' &&
+      Number.isInteger(rawIdx) &&
+      rawIdx >= 0 &&
+      rawIdx < scenes.length
         ? rawIdx
         : 0;
-    const sceneBloom = parseBloomTrait(scenes[sIdx]?.extras?.xr?.bloom);
+    const sxr = Array.isArray(scenes) ? scenes[sIdx]?.extras?.xr : undefined;
+    const hasSceneBloom =
+      Boolean(sxr) &&
+      typeof sxr === 'object' &&
+      Object.prototype.hasOwnProperty.call(sxr, 'bloom');
+    const rawSceneBloom = hasSceneBloom
+      ? sxr!.bloom
+      : viewer.gltf?.asset?.extras?.xr?.bloom;
+    const sceneBloom = parseBloomTrait(rawSceneBloom);
     if (sceneBloom) {
       bestTrait = sceneBloom;
     }
-  }
-  for (const mesh of viewer.meshes || []) {
-    if ((mesh as {visible?: boolean}).visible === false) continue;
-    const raw =
-      mesh?.extras?.xr?.bloom ??
-      (mesh as {userData?: {xr?: {bloom?: unknown}}})?.userData?.xr?.bloom;
-    const trait = parseBloomTrait(raw);
-    if (trait && (!bestTrait || trait.strength > bestTrait.strength)) {
-      bestTrait = trait;
+    for (const mesh of viewer.meshes || []) {
+      if ((mesh as {visible?: boolean}).visible === false) continue;
+      const raw =
+        mesh?.extras?.xr?.bloom ??
+        (mesh as {userData?: {xr?: {bloom?: unknown}}})?.userData?.xr?.bloom;
+      const trait = parseBloomTrait(raw);
+      if (trait && (!bestTrait || trait.strength > bestTrait.strength)) {
+        bestTrait = trait;
+      }
     }
+  }
+  const moodOv = viewer.moodBloomOverride;
+  if (moodOv !== undefined) {
+    if (moodOv === null || moodOv.enabled === false) return null;
+    const strength =
+      typeof moodOv.strength === 'number' &&
+      Number.isFinite(moodOv.strength) &&
+      moodOv.strength >= 0
+        ? moodOv.strength
+        : (bestTrait?.strength ?? 0.35);
+    if (strength <= 0) return null;
+    return parseBloomTrait({
+      strength,
+      threshold:
+        typeof moodOv.threshold === 'number' &&
+        Number.isFinite(moodOv.threshold) &&
+        moodOv.threshold >= 0
+          ? moodOv.threshold
+          : (bestTrait?.threshold ?? 0.8),
+      radius:
+        typeof moodOv.radius === 'number' &&
+        Number.isFinite(moodOv.radius) &&
+        moodOv.radius >= 0
+          ? moodOv.radius
+          : (bestTrait?.radius ?? 0.5),
+    });
   }
   return bestTrait;
 }

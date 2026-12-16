@@ -492,4 +492,186 @@ class DaylightControllerTest {
     assertEquals(belowH[1], aboveH[1], 0.05f)
     assertEquals(belowH[2], aboveH[2], 0.05f)
   }
+
+  @Test
+  fun p7bRicherMoodsGoldenParityAndZeroDrift() {
+    val gltfJson =
+      """{
+        "asset": {
+          "version": "2.0",
+          "extras": {
+            "xr": {
+              "moods": {
+                "day": { "timeOfDay": 12.0 },
+                "dusk": {
+                  "time_of_day": 18.4,
+                  "lamp_intensity_scale": 0.0,
+                  "light_decay": 1.6,
+                  "role_overrides": {
+                    "  Pendant ": { "intensity_scale": 2.0, "color": "#ffd0a0", "decay": 1.4 },
+                    "Sconce": { "intensity": 1.75, "intensity_scale": 9.0, "decay": 1.2 },
+                    "interior-lamp": { "intensityScale": 0.5 }
+                  },
+                  "bloom": { "strength": 0.9, "threshold": 0.6 },
+                  "sky": { "mode": "twilight", "clouds": 0.6, "ibl_neutrality": 0.4, "ibl_ground_lift": 0.15 },
+                  "fog": { "color": "#222038", "far": 1800.0 }
+                },
+                "clean": { "timeOfDay": 14.0, "bloom": null, "fog": null },
+                "fog_none": { "timeOfDay": 14.0, "bloom": false, "fog": { "type": "none" } }
+              }
+            }
+          }
+        },
+        "scene": 0,
+        "scenes": [{
+          "nodes": [0],
+          "extras": {
+            "xr": {
+              "bloom": { "strength": 0.4, "threshold": 0.85, "radius": 0.4 },
+              "sky": { "mode": "atmospheric", "clouds": 0.1, "iblNeutrality": 0.8, "iblGroundLift": 0.05 },
+              "fog": { "type": "linear", "color": "#dbe8f2", "near": 25.0, "far": 200.0, "autoMatchHorizon": true }
+            }
+          }
+        }],
+        "extensions": {
+          "KHR_lights_punctual": {
+            "lights": [{
+              "name": "PendantB",
+              "type": "point",
+              "color": [0.8, 0.85, 0.9],
+              "intensity": 1.5,
+              "extras": {
+                "decay": 2.0,
+                "xr": {
+                  "role": "pendant",
+                  "moods": {
+                    "DAY": { "intensity": 0.0 },
+                    "Dusk": { "intensity": 2.4, "color": "#ffca8a", "decay": 1.3 }
+                  }
+                }
+              }
+            }]
+          }
+        },
+        "nodes": [{
+          "name": "PendantB",
+          "extensions": { "KHR_lights_punctual": { "light": 0 } }
+        }]
+      }"""
+
+    val index = GltfSceneIndex(gltfJson)
+    assertEquals(1, index.punctualLights.size)
+    val pl = index.punctualLights[0]
+    assertEquals("pendant", pl.role)
+    assertEquals(2.0f, pl.decay!!, 1e-5f)
+    assertEquals(0.0f, pl.moodOverrides["day"]!!.intensity!!, 1e-5f)
+    assertEquals(2.4f, pl.moodOverrides["dusk"]!!.intensity!!, 1e-5f)
+
+    val ctrl = DaylightController()
+    ctrl.setSceneMoods(index.sceneMoods)
+    ctrl.setSkyOptions(index.sceneSky)
+    ctrl.setFogOptions(index.sceneFog)
+
+    val baseBloom = index.sceneBloom
+    val baseLight = LightBaseline(intensity = pl.intensity, color = pl.color.copyOf(), decay = pl.decay)
+    val warmRole = DaylightController.parseMoodColor("#ffd0a0")!!
+    val warmLight = DaylightController.parseMoodColor("#ffca8a")!!
+
+    // -> dusk: precedence (per-light > roleOverrides > global)
+    ctrl.setMood("dusk")
+    val rRole = ctrl.resolveLight(baseLight, "PENDANT", null)
+    assertEquals(3.0f, rRole.intensity, 1e-4f)
+    assertEquals(warmRole[0], rRole.color[0], 1e-4f)
+    assertEquals(1.4f, rRole.decay!!, 1e-4f)
+
+    val rAbs = ctrl.resolveLight(baseLight, "sconce", null)
+    assertEquals(1.75f, rAbs.intensity, 1e-4f)
+    assertEquals(1.2f, rAbs.decay!!, 1e-4f)
+
+    val rPer = ctrl.resolveLight(baseLight, pl.role, pl.moodOverrides)
+    assertEquals(2.4f, rPer.intensity, 1e-4f)
+    assertEquals(warmLight[0], rPer.color[0], 1e-4f)
+    assertEquals(1.3f, rPer.decay!!, 1e-4f)
+
+    val duskFog = ctrl.effectiveFogOptions()!!
+    assertEquals("#222038", duskFog.color)
+    assertEquals(25.0f, duskFog.near!!, 1e-4f)
+    assertEquals(1800.0f, duskFog.far!!, 1e-4f)
+    assertFalse(duskFog.autoMatchHorizon)
+    assertEquals(SkyMode.TWILIGHT, ctrl.effectiveSkyOptions()!!.mode)
+    assertEquals(0.6f, ctrl.effectiveSkyOptions()!!.clouds!!, 1e-4f)
+    val duskBloom = ctrl.effectiveBloomOptions(baseBloom)!!
+    assertEquals(0.9, duskBloom.strength, 1e-4)
+    assertEquals(0.6, duskBloom.threshold, 1e-4)
+    assertEquals(0.4, duskBloom.radius, 1e-4)
+
+    // -> clean / fog-none: explicit null suppression
+    ctrl.setMood("clean")
+    assertNull(ctrl.effectiveFogOptions())
+    assertNull(ctrl.effectiveBloomOptions(baseBloom))
+    ctrl.setMood("fog-none")
+    assertNull(ctrl.effectiveFogOptions())
+    assertNull(ctrl.effectiveBloomOptions(baseBloom))
+
+    // -> day -> null: exact zero-drift baseline restoration
+    ctrl.setMood("day")
+    val rDay = ctrl.resolveLight(baseLight, pl.role, pl.moodOverrides)
+    assertEquals(0.0f, rDay.intensity, 0f)
+    assertTrue(rDay.color.contentEquals(baseLight.color))
+    assertEquals(baseLight.decay, rDay.decay)
+    assertEquals(200.0f, ctrl.effectiveFogOptions()!!.far!!, 1e-4f)
+    assertEquals(SkyMode.ATMOSPHERIC, ctrl.effectiveSkyOptions()!!.mode)
+    assertEquals(0.4, ctrl.effectiveBloomOptions(baseBloom)!!.strength, 1e-4)
+
+    ctrl.setMood(null as String?)
+    val rOff = ctrl.resolveLight(baseLight, pl.role, pl.moodOverrides)
+    assertEquals(baseLight.intensity, rOff.intensity, 0f)
+    assertTrue(rOff.color.contentEquals(baseLight.color))
+    assertEquals(baseLight.decay, rOff.decay)
+    assertEquals(index.sceneFog, ctrl.effectiveFogOptions())
+    assertEquals(index.sceneSky, ctrl.effectiveSkyOptions())
+    assertEquals(0.4, ctrl.effectiveBloomOptions(baseBloom)!!.strength, 1e-4)
+
+    // Audit regressions: P1-2 catalog key vs custom display name, P1-5 role=sun, P2 disabled bloom & fog type:null
+    val namedCatalog =
+      DaylightController.parseMoodCatalog(
+        mapOf(
+          "dusk" to
+            mapOf(
+              "name" to "Warm Evening",
+              "timeOfDay" to 18.4,
+              "lampIntensityScale" to 0.0,
+              "lightDecay" to 1.1,
+            )
+        )
+      )
+    ctrl.setSceneMoods(namedCatalog)
+    ctrl.setMood("dusk")
+    val rCat =
+      ctrl.resolveLight(
+        baseLight,
+        null,
+        DaylightController.parseLightMoodOverrides(
+          mapOf("dusk" to mapOf("intensity" to 2.2), "warm-evening" to mapOf("intensity" to 4.4))
+        ),
+      )
+    assertEquals(2.2f, rCat.intensity, 1e-4f)
+    val rDisp =
+      ctrl.resolveLight(
+        baseLight,
+        null,
+        DaylightController.parseLightMoodOverrides(mapOf("warm-evening" to mapOf("intensity" to 3.3))),
+      )
+    assertEquals(3.3f, rDisp.intensity, 1e-4f)
+    val rSun = ctrl.resolveLight(baseLight, "sun", null)
+    assertEquals(2.0f, rSun.decay!!, 1e-4f)
+    val disBloom =
+      DaylightController.resolveMoodBloom(
+        XRBloomTrait(enabled = false, strength = 2.5, threshold = 0.2, radius = 1.5),
+        hasOverride = true,
+        override = MoodBloomOverride(enabled = true),
+      )!!
+    assertEquals(0.35, disBloom.strength, 1e-4)
+    assertFalse(DaylightController.parseMoodFogOverride(mapOf("type" to null, "far" to 100.0)).first)
+  }
 }

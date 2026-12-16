@@ -2354,6 +2354,11 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'lighting',
   'lightRole',
   'emissiveRole',
+  'role',
+  'moods',
+  'sky',
+  'fog',
+  'solar',
   'duskThreshold',
   'fadeWidth',
   'emissivePeak',
@@ -2797,6 +2802,124 @@ export function validateXRTraits(
       `userData.xr.emissiveRole on node '${nodeName}' has unsupported value ${JSON.stringify(r['emissiveRole'])}.`,
       "Supported emissiveRole values: 'interior', 'interior-lamp', 'exterior', 'exterior-night', 'exterior-lamp', 'task', 'accent', 'sun'.",
     );
+  }
+  if (r['role'] !== undefined && (typeof r['role'] !== 'string' || !r['role'].trim())) {
+    pushDiag(
+      'TL202',
+      `userData.xr.role on node '${nodeName}' must be a non-empty string.`,
+      "Provide a role name such as 'pendant', 'sconce', 'interior-lamp', or 'accent'.",
+    );
+  }
+  if (r['moods'] !== undefined) {
+    const moodsObj = asRecord(r['moods']);
+    if (!moodsObj) {
+      pushDiag(
+        'TL202',
+        `userData.xr.moods on node '${nodeName}' must be an object mapping mood names to override objects.`,
+        "Example: { dusk: { intensity: 2.4, color: '#ffca8a', decay: 1.3 } }.",
+      );
+    } else {
+      const checkLightOv = (ov: Record<string, unknown>, path: string) => {
+        for (const fk of ['intensity', 'intensityScale', 'intensity_scale', 'decay']) {
+          const fv = ov[fk];
+          if (fv === undefined) continue;
+          const hi = fk === 'decay' ? 4 : fk === 'intensity' ? 1e6 : 100;
+          if (typeof fv !== 'number' || !Number.isFinite(fv) || fv < 0 || fv > hi) {
+            pushDiag(
+              'TL202',
+              `${path}.${fk} on node '${nodeName}' must be a finite number in [0, ${hi}].`,
+              `Set ${fk} to a finite number between 0 and ${hi}.`,
+            );
+          }
+        }
+        if (ov['color'] !== undefined) {
+          const c = ov['color'];
+          const okStr = typeof c === 'string' && /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim());
+          const okArr =
+            Array.isArray(c) &&
+            c.length >= 3 &&
+            typeof c[0] === 'number' &&
+            typeof c[1] === 'number' &&
+            typeof c[2] === 'number' &&
+            Number.isFinite(c[0]) &&
+            Number.isFinite(c[1]) &&
+            Number.isFinite(c[2]);
+          if (!okStr && !okArr) {
+            pushDiag(
+              'TL202',
+              `${path}.color on node '${nodeName}' must be a '#rrggbb'/'#rgb' hex string or linear [r,g,b] tuple.`,
+              "Use a hex string like '#ffca8a' or linear [r, g, b] array.",
+            );
+          }
+        }
+      };
+      for (const [mk, mv] of Object.entries(moodsObj)) {
+        const mRec = asRecord(mv);
+        if (!mRec) {
+          pushDiag(
+            'TL202',
+            `userData.xr.moods.${mk} on node '${nodeName}' must be an object.`,
+            "Use an object of lighting/mood override fields.",
+          );
+          continue;
+        }
+        checkLightOv(mRec, `userData.xr.moods.${mk}`);
+        const ro = mRec['roleOverrides'] ?? mRec['role_overrides'];
+        if (ro !== undefined) {
+          const roRec = asRecord(ro);
+          if (!roRec) {
+            pushDiag(
+              'TL202',
+              `userData.xr.moods.${mk}.roleOverrides on node '${nodeName}' must be an object.`,
+              "Map role names to { intensity?, intensityScale?, color?, decay? }.",
+            );
+          } else {
+            for (const [rk, rv] of Object.entries(roRec)) {
+              const rRec = asRecord(rv);
+              if (!rRec) {
+                pushDiag(
+                  'TL202',
+                  `userData.xr.moods.${mk}.roleOverrides.${rk} on node '${nodeName}' must be an object.`,
+                  "Use { intensity?, intensityScale?, color?, decay? }.",
+                );
+              } else {
+                checkLightOv(rRec, `userData.xr.moods.${mk}.roleOverrides.${rk}`);
+              }
+            }
+          }
+        }
+        const mb = mRec['bloom'];
+        if (
+          mb !== undefined &&
+          mb !== null &&
+          typeof mb !== 'boolean' &&
+          !(typeof mb === 'number' && Number.isFinite(mb) && mb >= 0) &&
+          !asRecord(mb)
+        ) {
+          pushDiag(
+            'TL202',
+            `userData.xr.moods.${mk}.bloom on node '${nodeName}' must be null, a boolean, a non-negative number, or an object.`,
+            "Use null to disable bloom or { enabled?, strength?, threshold?, radius? }.",
+          );
+        }
+        const ms = mRec['sky'];
+        if (ms !== undefined && typeof ms !== 'string' && !asRecord(ms)) {
+          pushDiag(
+            'TL202',
+            `userData.xr.moods.${mk}.sky on node '${nodeName}' must be a sky mode string or partial sky options object.`,
+            "Use 'gradient' | 'atmospheric' | 'twilight' or { mode?, clouds?, iblNeutrality?, iblGroundLift? }.",
+          );
+        }
+        const mf = mRec['fog'];
+        if (mf !== undefined && mf !== null && mf !== false && typeof mf !== 'string' && !asRecord(mf)) {
+          pushDiag(
+            'TL202',
+            `userData.xr.moods.${mk}.fog on node '${nodeName}' must be null, false, a fog string, or a partial fog options object.`,
+            "Use null to suppress fog or { type?, color?, near?, far?, density?, autoMatchHorizon? }.",
+          );
+        }
+      }
+    }
   }
 
   if (r['interact'] !== undefined && parseInteract(r['interact']) === null) {

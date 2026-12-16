@@ -251,6 +251,9 @@ function packScenes(rawScenes) {
       inner_cone_angle: typeof l.inner_cone_angle === 'number' ? l.inner_cone_angle : null,
       outer_cone_angle: typeof l.outer_cone_angle === 'number' ? l.outer_cone_angle : null,
       node_index: typeof l.node_index === 'number' ? l.node_index : null,
+      decay: typeof l.decay === 'number' && Number.isFinite(l.decay) && l.decay >= 0 ? l.decay : null,
+      role: typeof l.role === 'string' ? l.role : null,
+      moods_json: typeof l.moods_json === 'string' ? l.moods_json : null,
       shadow: l.shadow && typeof l.shadow === 'object' ? {
         cast: Boolean(l.shadow.cast),
         map_size: typeof l.shadow.map_size === 'number' ? l.shadow.map_size : (typeof l.shadow.mapSize === 'number' ? l.shadow.mapSize : null),
@@ -1822,6 +1825,23 @@ fn decode_packed_scene_graph(
                     light_size,
                 })
             });
+            let decay = l
+                .get("decay")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.min(4.0) as f32);
+            let role = l
+                .get("role")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| {
+                    !s.is_empty()
+                        && !matches!(s.as_str(), "__proto__" | "constructor" | "prototype")
+                })
+                .map(|s| s.chars().take(64).collect());
+            let mood_overrides = parse_json_str(l, "moods_json", MAX_INTERACTIVITY_JSON_BYTES)
+                .map(|v| crate::daylight::parse_light_mood_overrides(&v))
+                .unwrap_or_default();
             rust_lights.push(Light3D {
                 light_type: l
                     .get("light_type")
@@ -1843,9 +1863,11 @@ fn decode_packed_scene_graph(
                     as f32,
                 node_index: read_opt_index(l, "node_index").ok().flatten(),
                 shadow,
-                decay: None,
+                decay,
                 rect_width: None,
                 rect_height: None,
+                role,
+                mood_overrides,
             });
         }
     }
@@ -1867,6 +1889,7 @@ fn decode_packed_scene_graph(
     let fog = env_xr.as_ref().and_then(crate::daylight::parse_fog_from_xr);
     let sky = env_xr.as_ref().and_then(crate::daylight::parse_sky_from_xr);
     let solar = env_xr.as_ref().and_then(crate::daylight::parse_solar_from_xr);
+    let bloom = env_xr.as_ref().and_then(crate::daylight::parse_bloom_from_xr);
     let mut diagnostics: Vec<Diagnostic> = raw
         .get("diagnostics_json")
         .and_then(Value::as_str)
@@ -1973,5 +1996,6 @@ fn decode_packed_scene_graph(
         fog,
         sky,
         solar,
+        bloom,
     })
 }

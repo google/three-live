@@ -745,8 +745,31 @@ class XRLiveRuntimeSession(gltfJson: String) {
         null
       }
     val assetXr = MiniJson.asMap(assetExtras?.get("xr"))
-    val rawMoods = MiniJson.asMap(assetXr?.get("moods"))
-    sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
+    val mergedMoods = LinkedHashMap<String, MoodPreset>()
+    MiniJson.asMap(assetXr?.get("moods"))?.let {
+      mergedMoods.putAll(DaylightController.parseMoodCatalog(it))
+    }
+    val allScenes = MiniJson.asList(root["scenes"])
+    if (!allScenes.isNullOrEmpty()) {
+      val rawSi = (root["scene"] as? Number)?.toDouble()
+      val si =
+        if (
+          rawSi != null &&
+            rawSi.isFinite() &&
+            rawSi == kotlin.math.floor(rawSi) &&
+            rawSi >= 0.0 &&
+            rawSi < allScenes.size.toDouble()
+        ) {
+          rawSi.toInt()
+        } else {
+          0
+        }
+      val sXr = MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(allScenes[si])?.get("extras"))?.get("xr"))
+      MiniJson.asMap(sXr?.get("moods"))?.let {
+        mergedMoods.putAll(DaylightController.parseMoodCatalog(it))
+      }
+    }
+    sceneMoods = mergedMoods
     val envState = SceneEnvironmentState.parseFromGltf(root)
     fog = envState.fog
     sceneSky = envState.sky

@@ -347,9 +347,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun clear() {
     if (disposed) return
     envBalancedMaterials.clear()
+    lightBaselines.clear()
+    baselineBloom = null
+    applyFilamentBloom(null)
     daylightController.setSkyOptions(null)
     daylightController.setSolarOptions(null)
-    setFogOptions(null)
+    daylightController.setFogOptions(null)
+    applyFilamentFog(null)
     if (!daylightController.isActive && (daylightSkybox != null || daylightSkyTexture != null)) {
       scene.skybox = null
       daylightSkybox?.let { engine.destroySkybox(it) }
@@ -455,25 +459,41 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     setClearColor(lastClearSrgb)
   }
 
-  /** Configures Filament's post-processing bloom pass. */
-  fun setBloomOptions(enabled: Boolean, strength: Float = 0.35f) {
+  private val lightBaselines = HashMap<Int, com.google.threelive.LightBaseline>()
+  private var baselineBloom: com.google.threelive.XRBloomTrait? = null
+  private var hostBloomDisabled: Boolean = false
+
+  private fun effectiveBloom(): com.google.threelive.XRBloomTrait? =
+    if (hostBloomDisabled) null else daylightController.effectiveBloomOptions(baselineBloom)
+
+  private fun applyFilamentBloom(bloom: com.google.threelive.XRBloomTrait?) {
     if (disposed) return
+    val rawStrength = bloom?.strength?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+    val isOn = bloom != null && bloom.enabled && rawStrength > 0f
     filamentView.bloomOptions =
       com.google.android.filament.View.BloomOptions().apply {
-        this.enabled = enabled && strength > 0f
-        this.strength = strength.coerceIn(0f, 1f)
+        this.enabled = isOn
+        this.strength = if (isOn) rawStrength.coerceIn(0f, 1f) else 0f
       }
   }
 
-  /**
-   * Configures Filament's view distance fog from cross-platform `FogOptions` (`null` disables).
-   * Filament's `View.FogOptions` implements exponential distance fog (`distance` + `density`),
-   * approximating both `linear` (`density ≈ 2.5 / (far - near)`) and `exp2` curves uniformly
-   * across height (`heightFalloff = 0f`) while cutting off before the skybox (`cutOffDistance`).
-   */
-  fun setFogOptions(fog: com.google.threelive.FogOptions?) {
+  /** Configures baseline Filament post-processing bloom (layered with active mood `bloom`). */
+  fun setBloomOptions(enabled: Boolean, strength: Float = 0.35f) {
     if (disposed) return
-    daylightController.setFogOptions(fog)
+    val s = if (strength.isFinite()) strength.coerceIn(0f, 5f) else 0f
+    val isExplicitDisable = !enabled || s <= 0f
+    hostBloomDisabled = isExplicitDisable
+    baselineBloom =
+      if (!isExplicitDisable) {
+        com.google.threelive.XRBloomTrait(enabled = true, strength = s.toDouble())
+      } else {
+        null
+      }
+    applyFilamentBloom(effectiveBloom())
+  }
+
+  private fun applyFilamentFog(fog: com.google.threelive.FogOptions?) {
+    if (disposed) return
     val opts = com.google.android.filament.View.FogOptions()
     if (fog == null) {
       opts.enabled = false
@@ -510,6 +530,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       opts.cutOffDistance = kotlin.math.max(1e5f, (farD * 100.0).coerceAtMost(1e7).toFloat())
     }
     filamentView.fogOptions = opts
+  }
+
+  /**
+   * Configures Filament's baseline distance fog from cross-platform `FogOptions` (`null` disables),
+   * layered with any active mood `fog` override.
+   */
+  fun setFogOptions(fog: com.google.threelive.FogOptions?) {
+    if (disposed) return
+    daylightController.setFogOptions(fog)
+    applyFilamentFog(daylightController.effectiveFogOptions())
   }
 
   /**
@@ -622,11 +652,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       (listOfNotNull(sceneIndex?.sceneBloom) + traits.mapNotNull { it.bloom })
         .filter { it.enabled && it.strength > 0.0 }
         .maxByOrNull { it.strength }
-    if (bloomTrait != null) {
-      setBloomOptions(true, bloomTrait.strength.toFloat())
-    } else {
-      setBloomOptions(false, 0f)
-    }
+    baselineBloom = bloomTrait
+    applyFilamentBloom(effectiveBloom())
     if (daylightController.isActive) {
       applyDaylight()
     }
@@ -1748,6 +1775,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
 
     envBalancedMaterials.clear()
+    lightBaselines.clear()
+    baselineBloom = index.sceneBloom
     daylightController.setSceneMoods(index.sceneMoods)
     daylightController.setSkyOptions(index.sceneSky)
     daylightController.setSolarOptions(index.sceneSolar)
@@ -1837,22 +1866,57 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     if (index == null) return
-    val daylightState = if (timeOfDayActive) daylightController.evaluate() else null
-    val decayScale =
-      daylightState?.lightDecay?.takeIf { it.isFinite() }?.let { dec ->
-        Math.pow(2.0, (2.0 - dec).toDouble()).toFloat().coerceIn(0.35f, 2.5f)
-      } ?: 1f
     for (pl in index.punctualLights) {
       val entity = nodeEntities.getOrElse(pl.nodeIndex) { 0 }
       if (entity == 0) continue
       val li = lm.getInstance(entity)
       if (li == 0) continue
+      val baseline =
+        lightBaselines.getOrPut(pl.nodeIndex) {
+          com.google.threelive.LightBaseline(
+            intensity = pl.intensity,
+            color =
+              if (pl.color.size >= 3) floatArrayOf(pl.color[0], pl.color[1], pl.color[2])
+              else floatArrayOf(1f, 1f, 1f),
+            decay = pl.decay,
+          )
+        }
       val trait = nodeLightingTraits[pl.nodeIndex]
-      val lampFactor = if (timeOfDayActive) daylightController.lampFactorFor(trait) else 1f
+      val resolved =
+        if (timeOfDayActive) {
+          val effRole = pl.role ?: trait?.role
+          val isSun = effRole == "sun"
+          val isLamp = !isSun && (pl.type == "point" || pl.type == "spot" || trait != null)
+          daylightController.resolveLight(
+            baseline = baseline,
+            role = effRole,
+            perLightMoods = pl.moodOverrides,
+            trait = trait,
+            isLamp = isLamp,
+          )
+        } else {
+          com.google.threelive.ResolvedLightState(
+            intensity = baseline.intensity,
+            color = baseline.color,
+            decay = baseline.decay,
+          )
+        }
+      val rCol = resolved.color
+      lm.setColor(
+        li,
+        if (rCol.size > 0 && rCol[0].isFinite()) rCol[0] else 1f,
+        if (rCol.size > 1 && rCol[1].isFinite()) rCol[1] else 1f,
+        if (rCol.size > 2 && rCol[2].isFinite()) rCol[2] else 1f,
+      )
       // Calibrate Three.js KHR_lights_punctual intensities against Filament's Sunny-16 exposure.
-      lm.setIntensity(li, filamentLightIntensity(pl.type, pl.intensity * lampFactor))
+      val effInt = if (resolved.intensity.isFinite()) resolved.intensity.coerceAtLeast(0f) else 0f
+      lm.setIntensity(li, filamentLightIntensity(pl.type, effInt))
       if (pl.range > 0f && (pl.type == "point" || pl.type == "spot")) {
-        lm.setFalloff(li, pl.range * decayScale)
+        val decScale =
+          resolved.decay?.takeIf { it.isFinite() }?.let { dec ->
+            Math.pow(2.0, (2.0 - dec.coerceIn(0f, 4f)).toDouble()).toFloat().coerceIn(0.35f, 2.5f)
+          } ?: 1f
+        lm.setFalloff(li, pl.range * decScale)
       }
       val sh = pl.shadow
       val isCaster =
@@ -2298,6 +2362,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     materialInstances = emptyArray()
     nodeLightingTraits = emptyMap()
     lightingFixtures = emptyList()
+    lightBaselines.clear()
+    baselineBloom = null
     daylightEmissiveMaterials.clear()
   }
 
@@ -2616,6 +2682,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
       applyMaterialEnvBalance(null)
       applyDaylightEmissives(false)
+      applyFilamentFog(daylightController.effectiveFogOptions())
+      applyFilamentBloom(effectiveBloom())
       applyShadowLightState()
       return
     }
@@ -2633,7 +2701,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         -state.lightDirection[2],
       )
     }
-    val skyOpts = daylightController.skyOptions
+    val skyOpts = daylightController.effectiveSkyOptions()
     if (fillInst != 0) {
       val neut = skyOpts?.iblNeutrality?.takeIf { it.isFinite() }?.toDouble() ?: 0.0
       if (neut > 0.0) {
@@ -2665,6 +2733,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     daylightSkyTexture = nextTex
     applyMaterialEnvBalance(state.ambientIntensity, state.glassEnvAttenuation)
     applyDaylightEmissives(true)
+    applyFilamentFog(daylightController.effectiveFogOptions())
+    applyFilamentBloom(effectiveBloom())
     applyShadowLightState()
   }
 

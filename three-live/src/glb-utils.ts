@@ -319,6 +319,8 @@ export interface LightGpu {
   nodeIndex?: number;
   shadow?: LightShadowGpu;
   rectAreaLight?: {width: number; height: number; luminance?: number};
+  decay?: number;
+  xr?: Record<string, unknown>;
   worldSpace?: boolean;
 }
 
@@ -566,6 +568,8 @@ export function extractKhrLights(
     nShadow?: LightShadowGpu,
     nName?: string,
     nodeIndex?: number,
+    // tslint:disable-next-line:no-any
+    nXr?: any,
   ) => {
     const t = rl.type;
     const type =
@@ -614,6 +618,21 @@ export function extractKhrLights(
           : {}),
       };
     }
+    const rawDec = rl.extras?.decay;
+    if (typeof rawDec === 'number' && Number.isFinite(rawDec) && rawDec >= 0) {
+      out.decay = Math.min(4, rawDec);
+    }
+    const lXr = rl.extras?.xr;
+    const isObj = (v: unknown) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    const hasNXr = isObj(nXr);
+    const hasLXr = isObj(lXr);
+    if (hasNXr || hasLXr) {
+      const xr = {...(hasNXr ? nXr : {}), ...(hasLXr ? lXr : {})};
+      if (hasNXr && hasLXr && isObj(nXr.moods) && isObj(lXr.moods)) {
+        xr.moods = {...nXr.moods, ...lXr.moods};
+      }
+      out.xr = xr;
+    }
     lights.push(out);
   };
   // tslint:disable-next-line:no-any
@@ -621,7 +640,7 @@ export function extractKhrLights(
     const li = nd?.extensions?.KHR_lights_punctual?.light;
     if (typeof li === 'number' && rawLights[li]) {
       seen.add(li);
-      pushKhr(rawLights[li], nodeWorldMatrices[ni], nd.extras?.shadow, nd.name, ni);
+      pushKhr(rawLights[li], nodeWorldMatrices[ni], nd.extras?.shadow, nd.name, ni, nd.extras?.xr);
     }
   });
   // tslint:disable-next-line:no-any

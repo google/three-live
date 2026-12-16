@@ -188,7 +188,8 @@ export function parseRawLightingFromXR(
   if (nested) return nested;
   const role =
     normalizeRawLightingRole(r['lightRole']) ??
-    normalizeRawLightingRole(r['emissiveRole']);
+    normalizeRawLightingRole(r['emissiveRole']) ??
+    normalizeRawLightingRole(r['role']);
   if (!role) return null;
   const defs = defaultRawLightingParams(role);
   const clamp = (v: unknown, lo: number, hi: number, fb: number): number => {
@@ -221,10 +222,75 @@ export const TIME_OF_DAY_PRESETS: Readonly<Record<string, number>> = {
   night: 22.5,
 };
 
+/** Per-role or per-light declarative mood override (`roleOverrides[role]` / `light.userData.xr.moods[mood]`). */
+export interface MoodLightOverride {
+  /** Absolute intensity override (`>= 0`, finite). Takes precedence over `intensityScale`. */
+  readonly intensity?: number;
+  /** Multiplier applied directly to the light's immutable baseline intensity (`>= 0`, finite). */
+  readonly intensityScale?: number;
+  /** Linear RGB color override (parsed from `#rgb`, `#rrggbb`, or linear `[r, g, b]`). */
+  readonly color?: readonly [number, number, number];
+  /** Punctual light distance decay override (`0..4`, finite). */
+  readonly decay?: number;
+}
+
+/** Input accepted for a per-role or per-light mood override (camelCase or snake_case). */
+export interface MoodLightOverrideInput {
+  intensity?: number;
+  intensityScale?: number;
+  intensity_scale?: number;
+  color?: readonly [number, number, number] | string;
+  decay?: number;
+}
+
+/** Per-mood post-processing bloom override (`mood.bloom`). `null` disables bloom for the mood. */
+export interface MoodBloomOverride {
+  readonly enabled?: boolean;
+  readonly strength?: number;
+  readonly threshold?: number;
+  readonly radius?: number;
+}
+
+/** Normalized active bloom options after resolving baseline + mood override. */
+export interface ResolvedBloomOptions {
+  readonly enabled: true;
+  readonly strength: number;
+  readonly threshold: number;
+  readonly radius: number;
+}
+
+/** Partial procedural sky override layered over baseline scene/host sky (`mood.sky`). */
+export type SkyOverride = Partial<SkyOptions>;
+
+/** Partial distance fog override layered over baseline fog (`mood.fog`). `null` suppresses fog. */
+export interface FogOverride {
+  readonly type?: FogType;
+  readonly color?: string;
+  readonly near?: number;
+  readonly far?: number;
+  readonly density?: number;
+  readonly autoMatchHorizon?: boolean;
+}
+
+/** Immutable baseline properties snapshotted once for a scene light before mood modulation. */
+export interface LightBaseline {
+  readonly intensity: number;
+  readonly color: readonly [number, number, number];
+  readonly decay: number | null;
+}
+
+/** Resolved effective punctual light properties for an active mood (zero-drift over baseline). */
+export interface ResolvedLightState {
+  readonly intensity: number;
+  readonly color: [number, number, number];
+  readonly decay: number | null;
+}
+
 /**
  * Declarative lighting mood preset overriding physical time-of-day defaults
  * (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
- * toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
+ * toggle, glass reflection attenuation, lamp/emissive scaling, exposure,
+ * per-role light overrides, and layered bloom/sky/fog overrides).
  *
  * Mirrored identically in Rust (`compiler/src/daylight.rs`), Swift
  * (`DaylightController.swift`), and Kotlin (`DaylightController.kt`).
@@ -268,6 +334,14 @@ export interface MoodPreset {
   readonly glassEnvAttenuation?: number;
   /** Optional tone-mapping exposure override (`0.1..4`). */
   readonly exposure?: number;
+  /** Per-role punctual light overrides (keys normalized lowercase; trimmed). */
+  readonly roleOverrides?: Readonly<Record<string, MoodLightOverride>>;
+  /** Per-mood bloom override (`null` = explicitly disable bloom; `undefined` = inherit baseline). */
+  readonly bloom?: MoodBloomOverride | null;
+  /** Partial sky override merged onto baseline sky without mutating it. */
+  readonly sky?: SkyOverride;
+  /** Partial fog override merged onto baseline fog (`null` = suppress fog; `undefined` = inherit baseline). */
+  readonly fog?: FogOverride | null;
 }
 
 /** Input accepted by `setMood(...)` / `scene.userData.xr.moods[name]`. */
@@ -291,6 +365,10 @@ export interface MoodPresetInput {
   emissiveScale?: number;
   glassEnvAttenuation?: number;
   exposure?: number;
+  roleOverrides?: Record<string, MoodLightOverrideInput>;
+  bloom?: MoodBloomOverride | boolean | number | null;
+  sky?: SkyOverride | SkyMode | string;
+  fog?: FogOverride | string | false | null;
 }
 
 /** Named scene-authored mood catalog (`scene.userData.xr.moods`). */
@@ -423,17 +501,484 @@ export function parseMoodColor(raw: unknown): [number, number, number] | undefin
   return undefined;
 }
 
+const hasOwn = (o: object, k: string): boolean =>
+  Object.prototype.hasOwnProperty.call(o, k);
+
+function isForbiddenKey(k: string): boolean {
+  return k === '__proto__' || k === 'constructor' || k === 'prototype';
+}
+
 function normalizeMoodKey(name: string): string {
-  return name
+  const norm = name
     .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return isForbiddenKey(norm) || isForbiddenKey(name.trim().toLowerCase()) ? '' : norm;
+}
+
+function normalizeRoleKey(name: string): string {
+  const norm = name.trim().toLowerCase().slice(0, 64);
+  return !norm || isForbiddenKey(norm) ? '' : norm;
 }
 
 function clampRange(raw: unknown, lo: number, hi: number): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   return raw < lo ? lo : raw > hi ? hi : raw;
+}
+
+function nonNegClamp(raw: unknown, hi: number): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+  return raw > hi ? hi : raw;
+}
+
+/** Parses a single `MoodLightOverride` (rejecting negative/non-finite numbers). */
+export function parseMoodLightOverride(raw: unknown): MoodLightOverride | undefined {
+  if (!isObj(raw)) return undefined;
+  const intensity = nonNegClamp(raw['intensity'], 1e6);
+  const intensityScale = nonNegClamp(
+    raw['intensityScale'] ?? raw['intensity_scale'],
+    100,
+  );
+  const color = parseMoodColor(raw['color']);
+  const decay = nonNegClamp(raw['decay'], 4);
+  if (
+    intensity === undefined &&
+    intensityScale === undefined &&
+    color === undefined &&
+    decay === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(intensity !== undefined ? {intensity} : {}),
+    ...(intensityScale !== undefined ? {intensityScale} : {}),
+    ...(color ? {color} : {}),
+    ...(decay !== undefined ? {decay} : {}),
+  };
+}
+
+/** Parses `mood.roleOverrides` / `role_overrides` (capped at 64 lowercase safe keys). */
+export function parseRoleOverrides(
+  raw: unknown,
+): Record<string, MoodLightOverride> | undefined {
+  if (!isObj(raw)) return undefined;
+  const out: Record<string, MoodLightOverride> = {};
+  let count = 0;
+  for (const k of Object.keys(raw)) {
+    if (isForbiddenKey(k)) continue;
+    const key = normalizeRoleKey(k);
+    if (!key) continue;
+    const ov = parseMoodLightOverride(raw[k]);
+    if (!ov) continue;
+    const isNew = !hasOwn(out, key);
+    if (isNew && count >= 64) break;
+    out[key] = ov;
+    if (isNew) count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+/** Parses per-light `userData.xr.moods` (capped at 32 normalized mood keys). */
+export function parseLightMoodOverrides(
+  raw: unknown,
+): Record<string, MoodLightOverride> {
+  const out: Record<string, MoodLightOverride> = {};
+  if (!isObj(raw)) return out;
+  let count = 0;
+  for (const k of Object.keys(raw)) {
+    if (isForbiddenKey(k)) continue;
+    const key = normalizeMoodKey(k);
+    if (!key || isOffStr(key)) continue;
+    const ov = parseMoodLightOverride(raw[k]);
+    if (!ov) continue;
+    const isNew = !hasOwn(out, key);
+    if (isNew && count >= 32) break;
+    out[key] = ov;
+    if (isNew) count++;
+  }
+  return out;
+}
+
+/** Extracts normalized per-light `moods` overrides from an `xr` object. */
+export function parseLightMoodOverridesFromXR(
+  xrRaw: unknown,
+): Record<string, MoodLightOverride> {
+  return isObj(xrRaw) ? parseLightMoodOverrides(xrRaw['moods']) : {};
+}
+
+/**
+ * Extracts a light's role string (supporting arbitrary custom roles such as
+ * `'pendant'` or `'sconce'` as well as canonical `lighting.role` / `lightRole`).
+ */
+export function parseLightRoleFromXR(xrRaw: unknown): string | null {
+  if (!isObj(xrRaw)) return null;
+  const lighting = isObj(xrRaw['lighting']) ? xrRaw['lighting'] : null;
+  for (const cand of [
+    xrRaw['role'],
+    lighting?.['role'],
+    xrRaw['lightRole'],
+    xrRaw['emissiveRole'],
+  ]) {
+    if (typeof cand === 'string') {
+      const k = normalizeRoleKey(cand);
+      if (k) return k;
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses `mood.bloom`. Returns `null` when explicitly disabled (`null` / `false`),
+ * `undefined` when absent/invalid (inherit baseline), or a normalized `MoodBloomOverride`.
+ */
+export function parseMoodBloomOverride(
+  raw: unknown,
+): MoodBloomOverride | null | undefined {
+  if (raw === null || raw === false) return null;
+  if (raw === true) return {enabled: true};
+  if (typeof raw === 'number') {
+    const s = nonNegClamp(raw, 5);
+    if (s === undefined) return undefined;
+    return s === 0 ? {enabled: false, strength: 0} : {enabled: true, strength: s};
+  }
+  if (!isObj(raw)) return undefined;
+  const enabled = typeof raw['enabled'] === 'boolean' ? raw['enabled'] : undefined;
+  const strength = nonNegClamp(raw['strength'] ?? raw['intensity'], 5);
+  const threshold = nonNegClamp(raw['threshold'], 4);
+  const radius = nonNegClamp(raw['radius'], 2);
+  if (
+    enabled === undefined &&
+    strength === undefined &&
+    threshold === undefined &&
+    radius === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(enabled !== undefined ? {enabled} : {}),
+    ...(strength !== undefined ? {strength} : {}),
+    ...(threshold !== undefined ? {threshold} : {}),
+    ...(radius !== undefined ? {radius} : {}),
+  };
+}
+
+/** Parses partial `mood.sky` override without injecting a default `mode`. */
+export function parseMoodSkyOverride(raw: unknown): SkyOverride | undefined {
+  if (typeof raw === 'string') {
+    const mode = parseSkyMode(raw);
+    return mode ? {mode} : undefined;
+  }
+  if (!isObj(raw)) return undefined;
+  const mode =
+    raw['mode'] !== undefined ? (parseSkyMode(raw['mode']) ?? undefined) : undefined;
+  const clouds = nonNegClamp(
+    raw['clouds'] ?? raw['skyClouds'] ?? raw['sky_clouds'],
+    1,
+  );
+  const iblNeutrality = nonNegClamp(
+    raw['iblNeutrality'] ?? raw['ibl_neutrality'],
+    1,
+  );
+  const iblGroundLift = nonNegClamp(
+    raw['iblGroundLift'] ?? raw['ibl_ground_lift'],
+    0.5,
+  );
+  if (
+    mode === undefined &&
+    clouds === undefined &&
+    iblNeutrality === undefined &&
+    iblGroundLift === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(mode !== undefined ? {mode} : {}),
+    ...(clouds !== undefined ? {clouds} : {}),
+    ...(iblNeutrality !== undefined ? {iblNeutrality} : {}),
+    ...(iblGroundLift !== undefined ? {iblGroundLift} : {}),
+  };
+}
+
+function parseMoodFogObj(r: Record<string, unknown>): FogOverride | null | undefined {
+  let type: FogType | undefined;
+  if (r['type'] !== undefined) {
+    if (typeof r['type'] !== 'string') return undefined;
+    const rt = r['type'].trim().toLowerCase();
+    if (isOffStr(rt)) return null;
+    if (rt === 'linear' || rt === 'exp2') type = rt;
+    else return undefined;
+  }
+  const autoCol =
+    typeof r['color'] === 'string' && r['color'].trim().toLowerCase() === 'auto';
+  const color = autoCol ? undefined : (normFogHex(r['color']) ?? undefined);
+  const rawAh = r['autoMatchHorizon'] ?? r['auto_match_horizon'];
+  const autoMatchHorizon = autoCol
+    ? true
+    : typeof rawAh === 'boolean'
+      ? rawAh
+      : undefined;
+  const near = nonNegClamp(r['near'], 1e6);
+  const far = nonNegClamp(r['far'], 1e6);
+  const density = nonNegClamp(r['density'], 10);
+  if (
+    type === undefined &&
+    color === undefined &&
+    autoMatchHorizon === undefined &&
+    near === undefined &&
+    far === undefined &&
+    density === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(type !== undefined ? {type} : {}),
+    ...(color !== undefined ? {color} : {}),
+    ...(near !== undefined ? {near} : {}),
+    ...(far !== undefined ? {far} : {}),
+    ...(density !== undefined ? {density} : {}),
+    ...(autoMatchHorizon !== undefined ? {autoMatchHorizon} : {}),
+  };
+}
+
+/**
+ * Parses partial `mood.fog` override. Returns `null` when explicitly suppressed
+ * (`null`, `false`, `'none'|'off'|'false'`, or `{type:'none'}`), `undefined` when
+ * absent/invalid (inherit baseline), or a partial `FogOverride`.
+ */
+export function parseMoodFogOverride(
+  raw: unknown,
+): FogOverride | null | undefined {
+  if (raw === null || raw === false) return null;
+  if (isObj(raw)) return parseMoodFogObj(raw);
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (isOffStr(s.toLowerCase())) return null;
+  if (s[0] === '{' && s[s.length - 1] === '}') {
+    try {
+      const j = JSON.parse(s);
+      return isObj(j) ? parseMoodFogObj(j) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const full = parseFogAttribute(s);
+  return full ? {...full} : undefined;
+}
+
+/** Layers a partial `mood.sky` override onto baseline sky options without mutating `base`. */
+export function mergeMoodSky(
+  base: SkyOptions | null | undefined,
+  override: SkyOverride | null | undefined,
+): SkyOptions | null {
+  if (!override) return base ? {...base} : null;
+  const mode: SkyMode = override.mode ?? base?.mode ?? 'atmospheric';
+  const clouds = override.clouds ?? base?.clouds;
+  const iblNeutrality = override.iblNeutrality ?? base?.iblNeutrality;
+  const iblGroundLift = override.iblGroundLift ?? base?.iblGroundLift;
+  return {
+    mode,
+    ...(clouds !== undefined ? {clouds} : {}),
+    ...(iblNeutrality !== undefined ? {iblNeutrality} : {}),
+    ...(iblGroundLift !== undefined ? {iblGroundLift} : {}),
+  };
+}
+
+/**
+ * Layers a partial `mood.fog` override onto baseline fog without mutating `base`.
+ * `override === undefined` inherits `base`; `override === null` suppresses fog (`null`).
+ */
+export function mergeMoodFog(
+  base: FogOptions | null | undefined,
+  override: FogOverride | null | undefined,
+): FogOptions | null {
+  if (override === undefined) return base ? {...base} : null;
+  if (override === null) return null;
+  const type: FogType =
+    override.type ??
+    (override.density !== undefined &&
+    override.near === undefined &&
+    override.far === undefined
+      ? 'exp2'
+      : (override.near !== undefined || override.far !== undefined) &&
+          override.density === undefined
+        ? 'linear'
+        : (base?.type ?? 'linear'));
+  const color = override.color ?? base?.color ?? '#dbe8f2';
+  const autoMatchHorizon =
+    override.autoMatchHorizon !== undefined
+      ? override.autoMatchHorizon
+      : override.color !== undefined
+        ? false
+        : Boolean(base?.autoMatchHorizon);
+  const extra = autoMatchHorizon ? {autoMatchHorizon: true as const} : {};
+  if (type === 'exp2') {
+    const rawD = override.density ?? base?.density;
+    const density = fin(rawD) ? cl(rawD, 0, 10) : 0.01;
+    return {type: 'exp2', color, density, ...extra};
+  }
+  const rawN = override.near ?? base?.near;
+  const near = fin(rawN) ? cl(rawN, 0, 1e6) : 10;
+  const rawF = override.far ?? base?.far;
+  const far = fin(rawF)
+    ? Math.max(near + 0.01, cl(rawF, 0, 1e6))
+    : Math.max(near + 1, 100);
+  return {type: 'linear', color, near, far, ...extra};
+}
+
+/**
+ * Resolves effective bloom from an immutable baseline and a mood bloom override.
+ * `override === undefined` inherits `baseline`; `override === null` or
+ * `{enabled: false}` or resolved `strength <= 0` returns `null` (disabled).
+ */
+export function resolveMoodBloom(
+  baseline: MoodBloomOverride | null | undefined,
+  override: MoodBloomOverride | null | undefined,
+): ResolvedBloomOptions | null {
+  const baseEnabled = Boolean(baseline && baseline.enabled !== false);
+  const baseStr =
+    baseEnabled && fin(baseline!.strength) && baseline!.strength > 0
+      ? cl(baseline!.strength, 0, 5)
+      : undefined;
+  const normBase: ResolvedBloomOptions | null =
+    baseStr !== undefined
+      ? {
+          enabled: true,
+          strength: baseStr,
+          threshold:
+            fin(baseline!.threshold) && baseline!.threshold >= 0
+              ? cl(baseline!.threshold, 0, 4)
+              : 0.8,
+          radius:
+            fin(baseline!.radius) && baseline!.radius >= 0
+              ? cl(baseline!.radius, 0, 2)
+              : 0.5,
+        }
+      : null;
+  if (override === undefined) return normBase;
+  if (override === null || override.enabled === false) return null;
+  const strength =
+    override.strength !== undefined && fin(override.strength) && override.strength >= 0
+      ? cl(override.strength, 0, 5)
+      : (normBase?.strength ?? 0.35);
+  if (strength <= 0) return null;
+  const threshold =
+    override.threshold !== undefined &&
+    fin(override.threshold) &&
+    override.threshold >= 0
+      ? cl(override.threshold, 0, 4)
+      : (normBase?.threshold ?? 0.8);
+  const radius =
+    override.radius !== undefined && fin(override.radius) && override.radius >= 0
+      ? cl(override.radius, 0, 2)
+      : (normBase?.radius ?? 0.5);
+  return {enabled: true, strength, threshold, radius};
+}
+
+function lookupRoleOverride(
+  map: Readonly<Record<string, MoodLightOverride>>,
+  role: string,
+): MoodLightOverride | undefined {
+  const key = normalizeRoleKey(role);
+  if (!key) return undefined;
+  if (hasOwn(map, key)) return map[key];
+  const keys = Object.keys(map);
+  for (const k of keys) {
+    if (!isForbiddenKey(k) && normalizeRoleKey(k) === key) return map[k];
+  }
+  const canon = normalizeRawLightingRole(key);
+  if (!canon) return undefined;
+  if (hasOwn(map, canon)) return map[canon];
+  for (const k of keys) {
+    if (!isForbiddenKey(k) && normalizeRawLightingRole(normalizeRoleKey(k)) === canon) {
+      return map[k];
+    }
+  }
+  return undefined;
+}
+
+function lookupMoodLightOverride(
+  map: Readonly<Record<string, MoodLightOverride>>,
+  moodKey: string,
+): MoodLightOverride | undefined {
+  if (!moodKey || isForbiddenKey(moodKey)) return undefined;
+  if (hasOwn(map, moodKey)) return map[moodKey];
+  for (const k of Object.keys(map)) {
+    if (isForbiddenKey(k)) continue;
+    if (normalizeMoodKey(k) === moodKey) return map[k];
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a single punctual light's effective `{intensity, color, decay}` from its
+ * immutable baseline snapshot with strict deterministic precedence (highest wins):
+ * 1. `baseline` (`intensity`, exact RGB `color`, `decay`)
+ * 2. Global mood modifiers (`baseline.intensity * globalLampFactor`, `globalDecay`)
+ * 3. `preset.roleOverrides[role]` (`intensity` replaces; else `intensityScale` multiplies `baseline.intensity` directly!)
+ * 4. `perLightMoods[activeMoodName]` (overrides both global and `roleOverrides`)
+ *
+ * Mirrored 1:1 in Rust (`resolve_light_for_mood`), Swift (`DaylightController.resolveLight`),
+ * and Kotlin (`DaylightController.resolveLight`).
+ */
+export function resolveEffectiveLightForMood(
+  baseline: LightBaseline,
+  role: string | null | undefined,
+  perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined,
+  moodName: string | null | undefined,
+  preset: MoodPreset | null | undefined,
+  globalLampFactor = 1,
+  globalDecay: number | null = null,
+): ResolvedLightState {
+  const baseInt = fin(baseline.intensity) && baseline.intensity >= 0 ? baseline.intensity : 0;
+  const gFactor = fin(globalLampFactor) && globalLampFactor >= 0 ? globalLampFactor : 1;
+  let intensity = baseInt * gFactor;
+  let color: [number, number, number] = [
+    baseline.color[0],
+    baseline.color[1],
+    baseline.color[2],
+  ];
+  let decay: number | null =
+    globalDecay !== null && fin(globalDecay) && globalDecay >= 0
+      ? cl(globalDecay, 0, 4)
+      : baseline.decay;
+
+  const applyOv = (ov: MoodLightOverride | undefined) => {
+    if (!ov) return;
+    if (ov.intensity !== undefined && fin(ov.intensity) && ov.intensity >= 0) {
+      intensity = cl(ov.intensity, 0, 1e6);
+    } else if (
+      ov.intensityScale !== undefined &&
+      fin(ov.intensityScale) &&
+      ov.intensityScale >= 0
+    ) {
+      intensity = baseInt * cl(ov.intensityScale, 0, 100);
+    }
+    if (ov.color && ov.color.length >= 3) {
+      color = [ov.color[0], ov.color[1], ov.color[2]];
+    }
+    if (ov.decay !== undefined && fin(ov.decay) && ov.decay >= 0) {
+      decay = cl(ov.decay, 0, 4);
+    }
+  };
+
+  if (preset?.roleOverrides && role) {
+    applyOv(lookupRoleOverride(preset.roleOverrides, role));
+  }
+  if (perLightMoods) {
+    const reqKey = moodName ? normalizeMoodKey(moodName) : '';
+    const presetKey = preset?.name ? normalizeMoodKey(preset.name) : '';
+    const ov =
+      (reqKey ? lookupMoodLightOverride(perLightMoods, reqKey) : undefined) ??
+      (presetKey && presetKey !== reqKey
+        ? lookupMoodLightOverride(perLightMoods, presetKey)
+        : undefined);
+    applyOv(ov);
+  }
+
+  return {intensity, color, decay};
 }
 
 function parseMoodObject(
@@ -451,7 +996,7 @@ function parseMoodObject(
     timeOfDay = parseTimeOfDay(obj['time_of_day']);
   } else if (rawName) {
     const norm = normalizeMoodKey(rawName);
-    if (Object.prototype.hasOwnProperty.call(TIME_OF_DAY_PRESETS, norm)) {
+    if (hasOwn(TIME_OF_DAY_PRESETS, norm)) {
       timeOfDay = TIME_OF_DAY_PRESETS[norm];
     }
   }
@@ -515,6 +1060,12 @@ function parseMoodObject(
     2,
   );
   const exposure = clampRange(obj['exposure'], 0.1, 4);
+  const roleOverrides = parseRoleOverrides(
+    obj['roleOverrides'] ?? obj['role_overrides'],
+  );
+  const bloom = hasOwn(obj, 'bloom') ? parseMoodBloomOverride(obj['bloom']) : undefined;
+  const sky = hasOwn(obj, 'sky') ? parseMoodSkyOverride(obj['sky']) : undefined;
+  const fog = hasOwn(obj, 'fog') ? parseMoodFogOverride(obj['fog']) : undefined;
 
   return {
     ...(rawName ? {name: rawName} : {}),
@@ -536,6 +1087,10 @@ function parseMoodObject(
     ...(emissiveScale !== undefined ? {emissiveScale} : {}),
     ...(glassEnvAttenuation !== undefined ? {glassEnvAttenuation} : {}),
     ...(exposure !== undefined ? {exposure} : {}),
+    ...(roleOverrides ? {roleOverrides} : {}),
+    ...(bloom !== undefined ? {bloom} : {}),
+    ...(sky !== undefined ? {sky} : {}),
+    ...(fog !== undefined ? {fog} : {}),
   };
 }
 
@@ -548,11 +1103,12 @@ export function parseMoodCatalog(raw: unknown): MoodCatalog {
   const out: Record<string, MoodPreset> = {};
   let uniqueCount = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (isForbiddenKey(k)) continue;
     const key = normalizeMoodKey(k);
     if (!key || key === 'off' || key === 'none' || key === 'false') continue;
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
-    const isNew = !Object.prototype.hasOwnProperty.call(out, key);
-    if (isNew && uniqueCount >= 32) break;
+    const isNew = !hasOwn(out, key);
+    if (isNew && uniqueCount >= 32) continue;
     out[key] = parseMoodObject(v as Record<string, unknown>, k.trim().slice(0, 64));
     if (isNew) uniqueCount++;
   }
@@ -893,12 +1449,10 @@ function normFogHex(raw: unknown): string | null {
     const h = m[1]!.toLowerCase();
     return '#' + (h.length === 3 ? h[0]! + h[0]! + h[1]! + h[1]! + h[2]! + h[2]! : h);
   }
-  if (Array.isArray(raw) && raw.length >= 3) {
-    const [a, b, c] = [+raw[0], +raw[1], +raw[2]];
-    if (fin(a) && fin(b) && fin(c)) {
-      const k = a > 1 || b > 1 || c > 1 ? 1 : 255;
-      return '#' + h2(a * k) + h2(b * k) + h2(c * k);
-    }
+  if (Array.isArray(raw) && raw.length >= 3 && fin(raw[0]) && fin(raw[1]) && fin(raw[2])) {
+    const [a, b, c] = [raw[0], raw[1], raw[2]];
+    const k = a > 1 || b > 1 || c > 1 ? 1 : 255;
+    return '#' + h2(a * k) + h2(b * k) + h2(c * k);
   }
   return null;
 }
