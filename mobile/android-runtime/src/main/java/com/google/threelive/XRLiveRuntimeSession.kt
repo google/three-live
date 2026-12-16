@@ -1644,12 +1644,22 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   /**
-   * Writes the node's scene-space matrix (column-major, through its parent chain) into [out].
-   * Returns `false` for an invalid index or a too-small [out].
+   * Writes the node's scene-space matrix (column-major, through its parent chain including
+   * [rootTransform]) into [out]. Returns `false` for an invalid index or a too-small [out].
    */
   fun nodeWorldMatrix(nodeIndex: Int, out: DoubleArray): Boolean {
     if (nodeIndex !in 0 until nodeCount || out.size < 16) return false
     worldMatrix(nodeIndex, out)
+    return true
+  }
+
+  /**
+   * Writes the node's glTF scene-local matrix (column-major, through its parent chain without
+   * [rootTransform]) into [out]. Returns `false` for an invalid index or a too-small [out].
+   */
+  fun nodeSceneMatrix(nodeIndex: Int, out: DoubleArray): Boolean {
+    if (nodeIndex !in 0 until nodeCount || out.size < 16) return false
+    sceneMatrix(nodeIndex, out)
     return true
   }
 

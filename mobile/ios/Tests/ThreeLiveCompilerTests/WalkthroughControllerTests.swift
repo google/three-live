@@ -1025,7 +1025,8 @@ final class WalkthroughControllerTests: XCTestCase {
     wt.setKeyDown("w", false)
     XCTAssertGreaterThan(wt.pose.position.z, 0.4 + wt.config.capsuleRadius - 0.08, "Actual island at x=+4 blocks walker")
 
-    // collision-max-mesh-tris attribute parity: lowering cap to 1000 forces OBB on Batch_*; clearing restores BVH!
+    // collision-max-mesh-tris attribute parity: lowering cap to 1000 or fractional 0.5 forces OBB
+    // on Batch_* (never truncating 0.5 to 0/unlimited); clearing or invalid strings reset to default!
     XCTAssertNil(
       wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
     )
@@ -1034,9 +1035,171 @@ final class WalkthroughControllerTests: XCTestCase {
       wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
     )
     XCTAssertEqual(obbHit.distance, 2.6, accuracy: 1e-2, "Explicit collision-max-mesh-tris=1000 falls back to OBB at z=0.4")
+
+    // Fractional positive cap "0.5" must force OBB (clamped to 1), NOT truncate to 0 (unlimited).
+    wt.applyAttributes(["collision-max-mesh-tris": "0.5"])
+    XCTAssertEqual(wt.config.collisionMaxMeshTris, 1)
+    let fracHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+    XCTAssertEqual(fracHit.distance, 2.6, accuracy: 1e-2)
+
+    // Invalid strings ("abc", "NaN") must reset prior explicit cap back to default (nil -> exact BVH).
+    wt.applyAttributes(["collision-max-mesh-tris": "1000"])
+    wt.applyAttributes(["collision-max-mesh-tris": "abc"])
+    XCTAssertNil(wt.config.collisionMaxMeshTris)
+    XCTAssertNil(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+    wt.applyAttributes(["collision-max-mesh-tris": "1000"])
+    wt.applyAttributes(["collision-max-mesh-tris": "NaN"])
+    XCTAssertNil(wt.config.collisionMaxMeshTris)
+    XCTAssertNil(
+      wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+
     wt.applyAttributes(["collision-max-mesh-tris": ""])
     XCTAssertNil(
       wt.raycast(origin: SIMD3<Double>(0, 1.0, 3.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0, filter: .wall)
+    )
+  }
+
+  func testMeshDecoderDeduplicatesSharedPositionsAndRejectsPartialMeshes() throws {
+    func appendU16(_ d: inout Data, _ v: UInt16) {
+      d.append(UInt8(truncatingIfNeeded: v))
+      d.append(UInt8(truncatingIfNeeded: v >> 8))
+    }
+    func appendU32(_ d: inout Data, _ v: UInt32) {
+      d.append(UInt8(truncatingIfNeeded: v))
+      d.append(UInt8(truncatingIfNeeded: v >> 8))
+      d.append(UInt8(truncatingIfNeeded: v >> 16))
+      d.append(UInt8(truncatingIfNeeded: v >> 24))
+    }
+    func packGlb(_ gltf: [String: Any], bin: Data) throws -> Data {
+      var jsonBytes = try JSONSerialization.data(withJSONObject: gltf, options: [])
+      while jsonBytes.count % 4 != 0 { jsonBytes.append(0x20) }
+      var paddedBin = bin
+      while paddedBin.count % 4 != 0 { paddedBin.append(0) }
+      let totalLen = UInt32(12 + 8 + jsonBytes.count + 8 + paddedBin.count)
+      var glb = Data()
+      glb.reserveCapacity(Int(totalLen))
+      appendU32(&glb, 0x4654_6C67)
+      appendU32(&glb, 2)
+      appendU32(&glb, totalLen)
+      appendU32(&glb, UInt32(jsonBytes.count))
+      appendU32(&glb, 0x4E4F_534A)
+      glb.append(jsonBytes)
+      appendU32(&glb, UInt32(paddedBin.count))
+      appendU32(&glb, 0x004E_4942)
+      glb.append(paddedBin)
+      return glb
+    }
+
+    // 6 shared vertices forming two separated triangles at x in [-2.5,-1.5] and x in [1.5,2.5].
+    let verts: [Float] = [
+      -2.5, 0.0, 0.0, -1.5, 0.0, 0.0, -1.5, 2.0, 0.0,
+       1.5, 0.0, 0.0,  2.5, 0.0, 0.0,  2.5, 2.0, 0.0,
+    ]
+    var bin = Data()
+    for f in verts { appendU32(&bin, f.bitPattern) }
+    let idx1Off = bin.count // 72
+    for idx: UInt16 in [0, 1, 2] { appendU16(&bin, idx) }
+    while bin.count % 4 != 0 { bin.append(0) }
+    let idx2Off = bin.count // 80
+    for idx: UInt16 in [3, 4, 5] { appendU16(&bin, idx) }
+    while bin.count % 4 != 0 { bin.append(0) }
+
+    let bufferViews: [[String: Any]] = [
+      ["buffer": 0, "byteOffset": 0, "byteLength": 72],
+      ["buffer": 0, "byteOffset": idx1Off, "byteLength": 6],
+      ["buffer": 0, "byteOffset": idx2Off, "byteLength": 6],
+    ]
+    let accessors: [[String: Any]] = [
+      [
+        "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
+        "min": [-2.5, 0.0, 0.0], "max": [2.5, 2.0, 0.0],
+      ],
+      ["bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"],
+      ["bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"],
+    ]
+    let meshes: [[String: Any]] = [
+      // Mesh 0 (P0-1): 3 primitives sharing POSITION accessor 0 -> must deduplicate to 6 verts (18 floats).
+      [
+        "primitives": [
+          ["attributes": ["POSITION": 0], "indices": 1],
+          ["attributes": ["POSITION": 0], "indices": 2],
+          ["attributes": ["POSITION": 0], "indices": 2],
+        ]
+      ],
+      // Mesh 1 (P1-1): 1 valid TRIANGLES + 1 unsupported TRIANGLE_STRIP (mode=5) -> box fallback, no partial BVH.
+      [
+        "primitives": [
+          ["attributes": ["POSITION": 0], "indices": 1],
+          ["attributes": ["POSITION": 0], "indices": 2, "mode": 5],
+        ]
+      ],
+      // Mesh 2 (P1-1): 1 valid TRIANGLES + 1 non-surface LINES (mode=1) -> still builds exact BVH.
+      [
+        "primitives": [
+          ["attributes": ["POSITION": 0], "indices": 1],
+          ["attributes": ["POSITION": 0], "indices": 2, "mode": 1],
+        ]
+      ],
+      // Mesh 3 (P1-5): malformed non-null indices="bad" -> rejects primitive, box fallback.
+      [
+        "primitives": [
+          ["attributes": ["POSITION": 0], "indices": "bad"],
+        ]
+      ],
+    ]
+    let gltfAll: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": [0, 1, 2, 3]]],
+      "nodes": [
+        ["name": "SharedVboMesh", "mesh": 0],
+        ["name": "PartialStripMesh", "mesh": 1],
+        ["name": "SolidPlusLinesMesh", "mesh": 2],
+        ["name": "MalformedIndicesMesh", "mesh": 3],
+      ],
+      "meshes": meshes,
+      "accessors": accessors,
+      "bufferViews": bufferViews,
+      "buffers": [["byteLength": bin.count]],
+    ]
+    let glbAll = try packGlb(gltfAll, bin: bin)
+    let sessionAll = try XCTUnwrap(XRLiveRuntimeSession(glbData: glbAll))
+    let sharedTris = try XCTUnwrap(sessionAll.meshTriangles(forNode: 0))
+    XCTAssertEqual(sharedTris.positions.count, 18, "Shared POSITION accessor must be deduplicated across primitives")
+    XCTAssertEqual(sharedTris.indices?.count, 9)
+    XCTAssertNil(sessionAll.meshTriangles(forNode: 1), "Unsupported TRIANGLE_STRIP sub-primitive must prevent partial BVH")
+    XCTAssertNotNil(sessionAll.meshTriangles(forNode: 2), "LINES sub-primitive must be skipped without blocking BVH")
+    XCTAssertNil(sessionAll.meshTriangles(forNode: 3), "Malformed non-null indices must fail instead of non-indexed fallback")
+
+    let wtAll = WalkthroughController(session: sessionAll)
+    XCTAssertEqual(wtAll.addColliders(from: sessionAll), 4)
+    XCTAssertEqual(wtAll.meshColliderCount, 2)
+    XCTAssertEqual(wtAll.boxColliderCount, 2)
+
+    // Verify SharedVboMesh raycasts hit both deduplicated primitives and miss the center gap.
+    var gltfShared = gltfAll
+    gltfShared["scenes"] = [["nodes": [0]]]
+    gltfShared["nodes"] = [["name": "SharedVboMesh", "mesh": 0]]
+    let glbShared = try packGlb(gltfShared, bin: bin)
+    let sessionShared = try XCTUnwrap(XRLiveRuntimeSession(glbData: glbShared))
+    let wtShared = WalkthroughController(session: sessionShared)
+    XCTAssertEqual(wtShared.addColliders(from: sessionShared), 1)
+    XCTAssertEqual(wtShared.meshColliderCount, 1)
+    let hitL = try XCTUnwrap(
+      wtShared.raycast(origin: SIMD3<Double>(-2.0, 0.5, 2.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0)
+    )
+    XCTAssertEqual(hitL.distance, 2.0, accuracy: 1e-3)
+    let hitR = try XCTUnwrap(
+      wtShared.raycast(origin: SIMD3<Double>(2.0, 0.5, 2.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0)
+    )
+    XCTAssertEqual(hitR.distance, 2.0, accuracy: 1e-3)
+    XCTAssertNil(
+      wtShared.raycast(origin: SIMD3<Double>(0.0, 0.5, 2.0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10.0)
     )
   }
 }

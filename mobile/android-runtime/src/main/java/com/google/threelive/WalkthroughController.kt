@@ -667,15 +667,14 @@ constructor(
     }
     if (normalized.containsKey("collision-max-mesh-tris")) {
       val s = normalized["collision-max-mesh-tris"]?.trim() ?: ""
-      if (s.isEmpty()) {
-        config.collisionMaxMeshTris = null
-      } else {
-        val n = s.toDoubleOrNull()
-        if (n != null && n.isFinite()) {
-          config.collisionMaxMeshTris =
-            if (n <= 0.0) 0 else if (n >= Int.MAX_VALUE.toDouble()) Int.MAX_VALUE else n.toInt()
+      val n = if (s.isEmpty()) null else s.toDoubleOrNull()
+      config.collisionMaxMeshTris =
+        when {
+          n == null || !n.isFinite() -> null
+          n <= 0.0 -> 0
+          n >= Int.MAX_VALUE.toDouble() -> Int.MAX_VALUE
+          else -> maxOf(1, n.toInt())
         }
-      }
       if (mode != WalkthroughNavigationMode.ORBIT) needsSettleStep = true
     }
     if (normalized.containsKey("camera-start")) {
@@ -1198,6 +1197,8 @@ constructor(
       if (name.startsWith("__")) continue
       if (!index.isNodeColliderEnabled(i)) continue
       val colliderOnly = index.isNodeColliderOnly(i)
+      val isVisible = index.isNodeEffectivelyVisible(i)
+      if (!isVisible && !colliderOnly) continue
       val colliderMode = index.colliderModeOfNode(i)?.trim()?.lowercase(Locale.ROOT)
 
       if (colliderMode != "box" && colliderMode != "obb") {
@@ -1216,7 +1217,7 @@ constructor(
               isBatched = name.startsWith("Batch_"),
               isDoor = index.isNodeDoor(i),
               interactive = index.isNodeInteractive(i),
-              visible = index.isNodeEffectivelyVisible(i),
+              visible = isVisible,
             )
           )
           added++
@@ -1650,7 +1651,7 @@ constructor(
     val s = session
     if (mc.nodeIndex >= 0 && s != null && mc.nodeIndex < s.nodeCount) {
       val live = DoubleArray(16)
-      if (s.nodeWorldMatrix(mc.nodeIndex, live)) {
+      if (s.nodeSceneMatrix(mc.nodeIndex, live)) {
         val clean = sanitizeAffineMat4(live)
         if (clean != null) return clean
       }

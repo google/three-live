@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg(feature = "boa")]
+
 //! P0.2 integration tests for deterministic spatial proximity clustering in
 //! `compiler/src/mesh_batch.rs`:
 //! 1. Distant tabletop ceramic bowls across rooms remain separate (never merged into
@@ -540,9 +542,10 @@ fn test_large_wall_does_not_absorb_distant_small_prop_and_quantized_input_cluste
     let big_wall = f.add_box_mesh(10.0, 3.0, 0.2, 2, mat);
     let tiny_bowl = f.add_box_mesh(0.25, 0.25, 0.25, 2, mat);
 
-    // Big wall at z = 0 (x in [-5, 5]), tiny bowl 2.6 m away at z = 2.825 -> min(diag) = 0.43 m,
-    // so merge gap limit stays 2.0 m and the bowl is NOT absorbed into the wall.
-    // Meanwhile, a second wall of a detached ADU 5.5 m away at z = -5.7 also stays separate.
+    // Big wall pair at z = 0 and z = 0.8 (x in [-5, 5], thickness 0.2 -> z max = 0.9); tiny bowl
+    // at z = 3.6 (0.25 cube -> z min = 3.475, 2.575 m gap > 2.0 m) has min(diag) = 0.43 m, so
+    // the merge gap limit stays 2.0 m and the bowl is NOT absorbed into the wall.
+    // Meanwhile, a detached ADU wall pair at z = -6.0 / -6.8 (5.8 m gap from MainWall) also stays separate.
     let w0 =
         f.add_node(json!({ "name": "MainWall", "mesh": big_wall, "translation": [0.0, 1.5, 0.0] }));
     let w1 = f.add_node(

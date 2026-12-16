@@ -1022,13 +1022,143 @@ class WalkthroughControllerTest {
     wt.setKeyDown("w", false)
     assertTrue("Actual island at x=+4 blocks walker (z=${wt.pose.z})", wt.pose.z > 0.4 + wt.config.capsuleRadius - 0.08)
 
-    // collision-max-mesh-tris attribute parity: lowering cap to 1000 forces OBB; clearing restores exact BVH!
+    // P1-2: non-identity session.rootTransform must keep WalkthroughMeshCollider in scene-local
+    // coordinates (aligned with box colliders & walker, NOT shifted by rootTransform).
+    session!!.rootTransform =
+      doubleArrayOf(
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        50.0, 0.0, -30.0, 1.0,
+      )
+    val localIslandHit = wt.raycast(-4.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL)
+    assertNotNull("Mesh collider stays in scene-local space under non-identity rootTransform", localIslandHit)
+    assertEquals(2.6, localIslandHit!!.distance, 1e-2)
+    assertNull(
+      "Mesh collider must not be shifted into rootTransform world space",
+      wt.raycast(46.0, 1.0, -27.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL),
+    )
+
+    // collision-max-mesh-tris attribute parity: lowering cap to 1000 or fractional 0.5 forces OBB
+    // on Batch_* (never truncating 0.5 to 0/unlimited); clearing or invalid strings reset to default!
     assertNull(wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL))
     wt.applyAttributes(mapOf("collision-max-mesh-tris" to "1000"))
     val obbHit = wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL)
     assertNotNull(obbHit)
     assertEquals(2.6, obbHit!!.distance, 1e-2)
+
+    // Fractional positive cap "0.5" must force OBB (clamped to 1), NOT truncate to 0 (unlimited).
+    wt.applyAttributes(mapOf("collision-max-mesh-tris" to "0.5"))
+    assertEquals(1, wt.config.collisionMaxMeshTris)
+    val fracHit = wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL)
+    assertNotNull(fracHit)
+    assertEquals(2.6, fracHit!!.distance, 1e-2)
+
+    // Invalid strings ("abc", "NaN") must reset prior explicit cap back to default (null -> exact BVH).
+    wt.applyAttributes(mapOf("collision-max-mesh-tris" to "1000"))
+    wt.applyAttributes(mapOf("collision-max-mesh-tris" to "abc"))
+    assertNull(wt.config.collisionMaxMeshTris)
+    assertNull(wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL))
+    wt.applyAttributes(mapOf("collision-max-mesh-tris" to "1000"))
+    wt.applyAttributes(mapOf("collision-max-mesh-tris" to "NaN"))
+    assertNull(wt.config.collisionMaxMeshTris)
+    assertNull(wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL))
+
     wt.applyAttributes(mapOf("collision-max-mesh-tris" to ""))
     assertNull(wt.raycast(0.0, 1.0, 3.0, 0.0, 0.0, -1.0, 10.0, WalkthroughRayFilter.WALL))
+  }
+
+  @Test
+  fun meshDecoderDeduplicatesSharedPositionsAndRejectsPartialMeshes() {
+    fun packGlb(jsonRaw: String, binBytes: ByteArray): ByteBuffer {
+      var jsonBytes = jsonRaw.toByteArray(StandardCharsets.UTF_8)
+      val jsonPad = (4 - (jsonBytes.size % 4)) % 4
+      if (jsonPad > 0) {
+        jsonBytes = ByteArray(jsonBytes.size + jsonPad) { i ->
+          if (i < jsonBytes.size) jsonBytes[i] else 0x20.toByte()
+        }
+      }
+      val binPad = (4 - (binBytes.size % 4)) % 4
+      val paddedBin =
+        if (binPad > 0) binBytes.copyOf(binBytes.size + binPad) else binBytes
+      val totalLen = 12 + 8 + jsonBytes.size + 8 + paddedBin.size
+      val glb = ByteBuffer.allocate(totalLen).order(ByteOrder.LITTLE_ENDIAN)
+      glb.putInt(0x46546C67)
+      glb.putInt(2)
+      glb.putInt(totalLen)
+      glb.putInt(jsonBytes.size)
+      glb.putInt(0x4E4F534A)
+      glb.put(jsonBytes)
+      glb.putInt(paddedBin.size)
+      glb.putInt(0x004E4942)
+      glb.put(paddedBin)
+      glb.flip()
+      return glb
+    }
+
+    // 6 shared vertices (72 bytes) + two UINT16 index buffers at offsets 72 and 80 (total 88 bytes).
+    val verts = floatArrayOf(
+      -2.5f, 0f, 0f, -1.5f, 0f, 0f, -1.5f, 2f, 0f,
+       1.5f, 0f, 0f,  2.5f, 0f, 0f,  2.5f, 2f, 0f,
+    )
+    val binBuf = ByteBuffer.allocate(88).order(ByteOrder.LITTLE_ENDIAN)
+    for (f in verts) binBuf.putFloat(f)
+    for (s in shortArrayOf(0, 1, 2, 0, 3, 4, 5, 0)) binBuf.putShort(s)
+    val binBytes = binBuf.array()
+
+    val commonTail =
+      """"meshes":[""" +
+        """{"primitives":[{"attributes":{"POSITION":0},"indices":1},{"attributes":{"POSITION":0},"indices":2},{"attributes":{"POSITION":0},"indices":2}]},""" +
+        """{"primitives":[{"attributes":{"POSITION":0},"indices":1},{"attributes":{"POSITION":0},"indices":2,"mode":5}]},""" +
+        """{"primitives":[{"attributes":{"POSITION":0},"indices":1},{"attributes":{"POSITION":0},"indices":2,"mode":1}]},""" +
+        """{"primitives":[{"attributes":{"POSITION":0},"indices":"bad"}]}""" +
+        """],"accessors":[""" +
+        """{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-2.5,0.0,0.0],"max":[2.5,2.0,0.0]},""" +
+        """{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"},""" +
+        """{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}""" +
+        """],"bufferViews":[""" +
+        """{"buffer":0,"byteOffset":0,"byteLength":72},""" +
+        """{"buffer":0,"byteOffset":72,"byteLength":6},""" +
+        """{"buffer":0,"byteOffset":80,"byteLength":6}""" +
+        """],"buffers":[{"byteLength":88}]}"""
+
+    val jsonAll =
+      """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2,3]}],"nodes":[""" +
+        """{"name":"SharedVboMesh","mesh":0},""" +
+        """{"name":"PartialStripMesh","mesh":1},""" +
+        """{"name":"SolidPlusLinesMesh","mesh":2},""" +
+        """{"name":"MalformedIndicesMesh","mesh":3}],""" +
+        commonTail
+    val glbAll = packGlb(jsonAll, binBytes)
+    val indexAll = GltfSceneIndex.fromGlb(glbAll)!!
+    val sharedTris = indexAll.meshTrianglesForNode(0)
+    assertNotNull(sharedTris)
+    assertEquals(18, sharedTris!!.first.size)
+    assertEquals(9, sharedTris.second!!.size)
+    assertNull("Unsupported TRIANGLE_STRIP sub-primitive must prevent partial BVH", indexAll.meshTrianglesForNode(1))
+    assertNotNull("LINES sub-primitive must be skipped without blocking BVH", indexAll.meshTrianglesForNode(2))
+    assertNull("Malformed non-null indices must fail instead of non-indexed fallback", indexAll.meshTrianglesForNode(3))
+
+    val wtAll = WalkthroughController(session = XRLiveRuntimeSession.fromGlb(glbAll))
+    assertEquals(4, wtAll.addCollidersFromSceneIndex(indexAll))
+    assertEquals(2, wtAll.meshColliderCount)
+    assertEquals(2, wtAll.boxColliderCount)
+
+    // Verify SharedVboMesh raycasts hit both deduplicated primitives and miss the center gap.
+    val jsonShared =
+      """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"SharedVboMesh","mesh":0}],""" +
+        commonTail
+    val glbShared = packGlb(jsonShared, binBytes)
+    val indexShared = GltfSceneIndex.fromGlb(glbShared)!!
+    val wtShared = WalkthroughController(session = XRLiveRuntimeSession.fromGlb(glbShared))
+    assertEquals(1, wtShared.addCollidersFromSceneIndex(indexShared))
+    assertEquals(1, wtShared.meshColliderCount)
+    val hitL = wtShared.raycast(-2.0, 0.5, 2.0, 0.0, 0.0, -1.0, 10.0)
+    assertNotNull(hitL)
+    assertEquals(2.0, hitL!!.distance, 1e-3)
+    val hitR = wtShared.raycast(2.0, 0.5, 2.0, 0.0, 0.0, -1.0, 10.0)
+    assertNotNull(hitR)
+    assertEquals(2.0, hitR!!.distance, 1e-3)
+    assertNull(wtShared.raycast(0.0, 0.5, 2.0, 0.0, 0.0, -1.0, 10.0))
   }
 }

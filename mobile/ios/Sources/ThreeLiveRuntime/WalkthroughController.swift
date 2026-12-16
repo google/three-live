@@ -814,7 +814,15 @@ public final class WalkthroughController {
       if s.isEmpty {
         config.collisionMaxMeshTris = nil
       } else if let n = Double(s), n.isFinite {
-        config.collisionMaxMeshTris = n <= 0 ? 0 : (n >= Double(Int.max) ? Int.max : Int(n))
+        if n <= 0 {
+          config.collisionMaxMeshTris = 0
+        } else if n >= Double(Int.max) {
+          config.collisionMaxMeshTris = Int.max
+        } else {
+          config.collisionMaxMeshTris = Swift.max(1, Int(n))
+        }
+      } else {
+        config.collisionMaxMeshTris = nil
       }
       if mode != .orbit { needsSettleStep = true }
     }

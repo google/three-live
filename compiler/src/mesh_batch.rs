@@ -252,21 +252,6 @@ impl WorldAabb {
 }
 
 #[inline]
-fn denormalize_accessor_scalar(v: f64, comp_type: u64, normalized: bool) -> f64 {
-    if !normalized {
-        return v;
-    }
-    match comp_type {
-        5120 => (v / 127.0).max(-1.0),
-        5121 => v / 255.0,
-        5122 => (v / 32767.0).max(-1.0),
-        5123 => v / 65535.0,
-        5125 => v / 4_294_967_295.0,
-        _ => v,
-    }
-}
-
-#[inline]
 fn spatial_merge_gap_limit(diag_a: f64, diag_b: f64) -> f64 {
     let scale_bonus =
         (SPATIAL_CLUSTER_DIAG_FACTOR * diag_a.min(diag_b)).min(SPATIAL_CLUSTER_MAX_GAP_M);
@@ -298,8 +283,8 @@ fn compute_candidate_world_aabb(
             for axis in 0..3 {
                 match (mn_arr[axis].as_f64(), mx_arr[axis].as_f64()) {
                     (Some(a), Some(b)) if a.is_finite() && b.is_finite() => {
-                        let da = denormalize_accessor_scalar(a, comp_type, normalized);
-                        let db = denormalize_accessor_scalar(b, comp_type, normalized);
+                        let da = crate::glb::denormalize_accessor_value(a, comp_type, normalized);
+                        let db = crate::glb::denormalize_accessor_value(b, comp_type, normalized);
                         lmin[axis] = da.min(db);
                         lmax[axis] = da.max(db);
                     }
