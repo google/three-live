@@ -116,14 +116,21 @@ class ThreeLiveCameraOptions private constructor(
     explicitDisableZoom = disableZoom,
   )
 
+  /**
+   * Returns a copy with the given fields replaced. Passing any of [cameraControls], [autoRotate],
+   * [disablePan] or [disableZoom] (even with the current value) marks that field as explicitly set
+   * by the host, so it overrides scene defaults in [ThreeLiveSceneCameraOptions.applyAsDefaults]
+   * — matching iOS `XRCameraOptions`, where any assignment marks the field explicit. Omitted (`null`)
+   * booleans keep both their value and explicit state.
+   */
   fun copy(
     cameraOrbit: String? = this.cameraOrbit,
     cameraTarget: String? = this.cameraTarget,
     minCameraOrbit: String? = this.minCameraOrbit,
     maxCameraOrbit: String? = this.maxCameraOrbit,
     fieldOfView: String? = this.fieldOfView,
-    cameraControls: Boolean = this.cameraControls,
-    autoRotate: Boolean = this.autoRotate,
+    cameraControls: Boolean? = null,
+    autoRotate: Boolean? = null,
     autoRotateDelayMs: Long = this.autoRotateDelayMs,
     rotationPerSecond: String? = this.rotationPerSecond,
     distanceMode: String? = this.distanceMode,
@@ -133,8 +140,8 @@ class ThreeLiveCameraOptions private constructor(
     orientation: String? = this.orientation,
     scale: String? = this.scale,
     panSensitivity: Double? = this.panSensitivity,
-    disablePan: Boolean = this.disablePan,
-    disableZoom: Boolean = this.disableZoom,
+    disablePan: Boolean? = null,
+    disableZoom: Boolean? = null,
     skyboxHeight: String? = this.skyboxHeight,
   ): ThreeLiveCameraOptions =
     ThreeLiveCameraOptions(
@@ -143,8 +150,8 @@ class ThreeLiveCameraOptions private constructor(
       minCameraOrbit = minCameraOrbit,
       maxCameraOrbit = maxCameraOrbit,
       fieldOfView = fieldOfView,
-      cameraControls = cameraControls,
-      autoRotate = autoRotate,
+      cameraControls = cameraControls ?: this.cameraControls,
+      autoRotate = autoRotate ?: this.autoRotate,
       autoRotateDelayMs = autoRotateDelayMs,
       rotationPerSecond = rotationPerSecond,
       distanceMode = distanceMode,
@@ -154,17 +161,13 @@ class ThreeLiveCameraOptions private constructor(
       orientation = orientation,
       scale = scale,
       panSensitivity = panSensitivity,
-      disablePan = disablePan,
-      disableZoom = disableZoom,
+      disablePan = disablePan ?: this.disablePan,
+      disableZoom = disableZoom ?: this.disableZoom,
       skyboxHeight = skyboxHeight,
-      explicitCameraControls =
-        if (cameraControls != this.cameraControls) cameraControls else this.explicitCameraControls,
-      explicitAutoRotate =
-        if (autoRotate != this.autoRotate) autoRotate else this.explicitAutoRotate,
-      explicitDisablePan =
-        if (disablePan != this.disablePan) disablePan else this.explicitDisablePan,
-      explicitDisableZoom =
-        if (disableZoom != this.disableZoom) disableZoom else this.explicitDisableZoom,
+      explicitCameraControls = cameraControls ?: this.explicitCameraControls,
+      explicitAutoRotate = autoRotate ?: this.explicitAutoRotate,
+      explicitDisablePan = disablePan ?: this.explicitDisablePan,
+      explicitDisableZoom = disableZoom ?: this.explicitDisableZoom,
     )
 
   override fun equals(other: Any?): Boolean {

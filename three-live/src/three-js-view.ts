@@ -1895,14 +1895,25 @@ export class ThreeJsView implements WebSceneRenderer {
                   }
                 }
               }
-              this.pointerAnimPlayer = new KhrAnimationPointerPlayer(ptrClips, {
-                nodes: this.nodeObjects,
-                materials: matList,
-                lights: lightList,
-              });
+              this.pointerAnimPlayer = new KhrAnimationPointerPlayer(
+                ptrClips,
+                {
+                  nodes: this.nodeObjects,
+                  materials: matList,
+                  lights: lightList,
+                },
+                this.defaultPointerAnimIndex(),
+              );
               // Populate duration if animation clip only contains pointer channels
               for (let ci = 0; ci < ptrClips.length; ci++) {
                 const pc = ptrClips[ci]!;
+                // GLTFLoader clips omit pointer tracks; stretch the mixer clip to the
+                // full glTF animation duration so pointer tracks don't loop early.
+                const tc =
+                  typeof pc.animIndex === 'number' ? this.threeClips[pc.animIndex] : undefined;
+                if (tc && Number.isFinite(pc.duration) && pc.duration > tc.duration) {
+                  tc.duration = pc.duration;
+                }
                 const existing = this.animations.find((a) => a.name === pc.name);
                 if (existing) {
                   if (pc.duration > existing.duration) existing.duration = pc.duration;
@@ -1916,7 +1927,7 @@ export class ThreeJsView implements WebSceneRenderer {
               }
               if (this.autoplay) {
                 this.playingAnimation = true;
-                this.pointerAnimPlayer.apply(0, this.animationName);
+                this.pointerAnimPlayer.apply(0, this.pointerAnimKey(), false);
               }
             }
           }
@@ -2595,13 +2606,9 @@ export class ThreeJsView implements WebSceneRenderer {
           if (Array.isArray(prim0.baseColor) && prim0.baseColor.length >= 3) {
             std.color?.setRGB?.(prim0.baseColor[0], prim0.baseColor[1], prim0.baseColor[2]);
             if (typeof prim0.baseColor[3] === 'number') {
-              const a = prim0.baseColor[3];
-              const nextTrans = a < 0.999;
-              if (Boolean(std.transparent) !== nextTrans) {
-                std.transparent = nextTrans;
-                std.needsUpdate = true;
-              }
-              std.opacity = a;
+              // glTF alphaMode (GLTFLoader `transparent` / `alphaTest`) decides
+              // blending; never toggle `transparent` from the factor alpha.
+              std.opacity = prim0.baseColor[3];
             }
           }
           if (typeof prim0.metallic === 'number' && 'metalness' in std) {
@@ -2666,6 +2673,26 @@ export class ThreeJsView implements WebSceneRenderer {
     return false;
   }
 
+  /** glTF animation index autoplayed when no clip is named (-1 when all are superseded). */
+  private defaultPointerAnimIndex(): number {
+    if (!this.hasActiveInteractivityPlugin()) return 0;
+    const n = Array.isArray(this.gltf?.animations) ? this.gltf.animations.length : 0;
+    for (let i = 0; i < n; i++) {
+      if (!isAnimationSupersededByInteractivity(this.gltf, i)) return i;
+    }
+    return -1;
+  }
+
+  /** Pointer-clip key for the active mixer clip: its glTF animation index, else a name. */
+  private pointerAnimKey(): string | number | null {
+    const clip = this.activeAction?.getClip?.();
+    if (clip) {
+      const i = this.threeClips.indexOf(clip);
+      return i >= 0 ? i : clip.name;
+    }
+    return this.animationName;
+  }
+
   private hydrateLateInteractivity(): void {
     if (this.destroyed || !this.gltf || !this.gltfRoot || !this.modelReady) return;
     for (const plugin of getRegisteredPlugins()) {
@@ -2686,6 +2713,8 @@ export class ThreeJsView implements WebSceneRenderer {
           );
           if (!hasUnsuperseded) {
             this.pointerAnimPlayer = null;
+          } else {
+            this.pointerAnimPlayer.setDefaultAnimIndex(this.defaultPointerAnimIndex());
           }
         }
       }
@@ -2993,9 +3022,8 @@ export class ThreeJsView implements WebSceneRenderer {
       else if (!this.mixer && !extraRunning && extras.some((e) => Boolean(e.ac))) this.playingAnimation = false;
       this.animationCurrentTimeSec = this.getCurrentTime();
       if (this.pointerAnimPlayer) {
-        const activeName =
-          this.activeAction?.getClip?.()?.name ?? this.animationName;
-        this.pointerAnimPlayer.apply(this.animationCurrentTimeSec, activeName);
+        // The mixer already loops/ping-pongs; clamp instead of wrapping again.
+        this.pointerAnimPlayer.apply(this.animationCurrentTimeSec, this.pointerAnimKey(), false);
       }
       this.syncWorldMatrices();
       this.invalidateShadowMap();
@@ -5885,9 +5913,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (this.pointerAnimPlayer) {
       this.pointerAnimTimeSec = clamped;
-      const activeName =
-        this.activeAction?.getClip?.()?.name ?? this.animationName;
-      if (this.pointerAnimPlayer.apply(clamped, activeName, false)) {
+      if (this.pointerAnimPlayer.apply(clamped, this.pointerAnimKey(), false)) {
         updated = true;
       }
     }
@@ -5930,9 +5956,7 @@ export class ThreeJsView implements WebSceneRenderer {
     check(this.activeAction?.getClip?.() ?? this.threeClips[0]);
     for (const em of vPr5(this).em) check(em.ac?.getClip?.() ?? em.cl[0]);
     if (this.pointerAnimPlayer) {
-      const pc = this.pointerAnimPlayer.getClip(
-        this.activeAction?.getClip?.()?.name ?? this.animationName,
-      );
+      const pc = this.pointerAnimPlayer.getClip(this.pointerAnimKey());
       if (pc && Number.isFinite(pc.duration) && pc.duration > maxDur) {
         maxDur = pc.duration;
       }

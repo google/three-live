@@ -184,6 +184,14 @@ interface ThreeLiveSceneRenderer {
   /** Stops animation playback. */
   fun stopAnimation() {}
 
+  /**
+   * Called by [ThreeLiveRuntimeBinding] with `true` while its session runs a live
+   * `KHR_interactivity` `event/onTick` graph. Only then may autoplay skip glTF clips marked
+   * `extras.supersededByInteractivity`; without a live graph (renderer used alone, graph rejected
+   * by session limits, binding disposed) those portable fallback clips must keep playing.
+   */
+  fun setFallbackClipsSuperseded(superseded: Boolean) {}
+
   /** Evaluates a specific animation clip at an explicit clamped [timeSec] pose (P1.2 `toggleAnimation`). */
   fun evaluateAnimation(animationIndex: Int, timeSec: Double) {}
 

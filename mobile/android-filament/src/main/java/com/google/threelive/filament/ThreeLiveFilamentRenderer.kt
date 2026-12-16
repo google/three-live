@@ -180,6 +180,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val flashed = HashMap<Int, Array<MaterialInstance>>()
 
   private var playingAnimation: Int? = null
+  /** Set by [setFallbackClipsSuperseded] while a live onTick graph supersedes fallback clips. */
+  private var fallbackClipsSuperseded = false
   private var boneMatricesDirty = false
   private var animationTime = 0.0
   /** `animation-crossfade-duration` in milliseconds (default 300). */
@@ -401,17 +403,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         AnimationClipDescriptor(clipName, dur)
       }
     animationBlend.setAvailableClips(clipDescriptors)
-    val firstAutoplayIdx =
-      (0 until animCount).firstOrNull { i ->
-        !index.animationSupersededByInteractivity.getOrElse(i) { false }
-      }
+    val firstAutoplayIdx = (0 until animCount).firstOrNull { i -> !isClipSuperseded(i) }
     animationBlend.setPrimaryAnimation(firstAutoplayIdx?.let { clipDescriptors.getOrNull(it)?.name })
-    playingAnimation =
-      if (firstAutoplayIdx != null) {
-        if (index.animationSupersededByInteractivity.any { it }) firstAutoplayIdx else -1
-      } else {
-        null
-      }
+    // Autoplay every clip; superseded fallback clips are skipped per frame in advanceAnimation()
+    // only while a live onTick graph runs (see setFallbackClipsSuperseded).
+    playingAnimation = if (animCount > 0) -1 else null
     animationTime = 0.0
     applyPostprocessingTraits(glb)
     if (arSurfacePreviewEnabled) {
@@ -607,6 +603,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val er = srgbToLinear(e0 / eScale) * eScale
     val eg = srgbToLinear(e1 / eScale) * eScale
     val eb = srgbToLinear(e2 / eScale) * eScale
+    // [emissiveFactor] is the effective (KHR_materials_emissive_strength-premultiplied) emission,
+    // so neutralize gltfio's separate `emissiveStrength` parameter to avoid applying it twice.
     val calMetallic = effectiveMetallic(metallicFactor)
     val calRoughness = roughnessFactor.coerceIn(0.04f, 1f)
     for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
@@ -616,6 +614,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
       if (m.hasParameter("emissiveFactor") && emissiveFactor.size >= 3) {
         mi.setParameter("emissiveFactor", er, eg, eb)
+        if (m.hasParameter("emissiveStrength")) mi.setParameter("emissiveStrength", 1f)
       }
       if (m.hasParameter("metallicFactor")) mi.setParameter("metallicFactor", calMetallic)
       if (m.hasParameter("roughnessFactor")) mi.setParameter("roughnessFactor", calRoughness)
@@ -720,8 +719,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         eval.baseColor?.get(2) ?: baseBc[2],
         eval.opacity ?: baseBc[3],
       )
-    val em =
-      eval.emissive ?: idx.materialEmissive.getOrElse(materialIndex) { floatArrayOf(0f, 0f, 0f) }
+    val em = eval.emissive ?: idx.materialEffectiveEmissive(materialIndex)
     val met = eval.metalness ?: idx.materialMetallic.getOrElse(materialIndex) { 1f }
     val rgh = eval.roughness ?: idx.materialRoughness.getOrElse(materialIndex) { 1f }
     setMaterialFactors(materialIndex, bc, em, met, rgh)
@@ -782,6 +780,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     animationBlend.setPrimaryAnimation(primaryName)
   }
+
+  override fun setFallbackClipsSuperseded(superseded: Boolean) {
+    fallbackClipsSuperseded = superseded
+  }
+
+  private fun isClipSuperseded(i: Int): Boolean =
+    fallbackClipsSuperseded &&
+      sceneIndex?.animationSupersededByInteractivity?.getOrElse(i) { false } == true
 
   override fun stopAnimation() {
     playingAnimation = null
@@ -1381,7 +1387,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       animationTime += dt
       if (index < 0) {
         for (i in 0 until count) {
-          if (i !in blendedIndices) {
+          if (i !in blendedIndices && !isClipSuperseded(i)) {
             applyLooped(animator, i)
             basePoseApplied = true
           }
@@ -1500,7 +1506,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           isTransparent = index.materialAlphaBlend.getOrElse(m) { false },
           doubleSided = index.materialDoubleSided.getOrElse(m) { false },
           baseColor = index.materialBaseColors.getOrElse(m) { floatArrayOf(1f, 1f, 1f, 1f) },
-          emissive = index.materialEmissive.getOrElse(m) { floatArrayOf(0f, 0f, 0f) },
+          emissive = index.materialEffectiveEmissive(m),
           roughness = index.materialRoughness.getOrElse(m) { 0.5f },
           metallic = index.materialMetallic.getOrElse(m) { 0f },
         )
@@ -1544,7 +1550,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         setMaterialFactors(
           materialIndex = m,
           baseColorFactor = index.materialBaseColors[m],
-          emissiveFactor = index.materialEmissive[m],
+          emissiveFactor = index.materialEffectiveEmissive(m),
           metallicFactor = index.materialMetallic[m],
           roughnessFactor = index.materialRoughness[m],
         )
@@ -2458,7 +2464,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         val name = index.nodeNames.getOrNull(node) ?: continue
         val boost = targets[name] ?: continue
         for (m in index.materialsOfNode(node)) {
-          val orig = index.materialEmissive.getOrNull(m) ?: continue
+          if (m !in index.materialEmissive.indices) continue
+          val orig = index.materialEffectiveEmissive(m)
           val er = (if (orig[0] > 1e-4f) orig[0] else 1f) * boost
           val eg = (if (orig[1] > 1e-4f) orig[1] else 0.9f) * boost
           val eb = (if (orig[2] > 1e-4f) orig[2] else 0.7f) * boost
@@ -2473,7 +2480,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     for (m in daylightEmissiveMaterials) {
       if (m in updatedMats) continue
-      val orig = index.materialEmissive.getOrNull(m) ?: continue
+      if (m !in index.materialEmissive.indices) continue
+      val orig = index.materialEffectiveEmissive(m)
       for (mi in materialInstances.getOrNull(m) ?: continue) {
         if (mi.material.hasParameter("emissiveFactor")) {
           mi.setParameter("emissiveFactor", orig[0], orig[1], orig[2])

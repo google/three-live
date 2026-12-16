@@ -287,6 +287,9 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
       if (!session.isVisible(i)) pendingVisibility.add(i)
     }
     session.start()
+    renderer.setFallbackClipsSuperseded(
+      session.interactivityEnabled && session.hasOnTickInteractivity
+    )
     applyPendingVisibility()
   }
 
@@ -330,6 +333,7 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
     if (disposed) return
     disposed = true
     session.listener = null
+    renderer.setFallbackClipsSuperseded(false)
     if (renderer.listener === rendererListener) renderer.listener = null
     pointerHandler = null
     frameHandler = null
