@@ -778,7 +778,7 @@ impl ThreeEngine {
                 let scope = self.context.realm().scope().clone();
                 parser
                     .parse_script(&scope, self.context.interner_mut())
-                    .map_err(|e| format!("Three.js script error: {}", e))?;
+                    .map_err(|e| format!("Three.js script error: SyntaxError: {}", e))?;
             }
             let anim_val = match extract_animate_source_rust(script) {
                 Some(s) => JsValue::from(js_string!(s)),
