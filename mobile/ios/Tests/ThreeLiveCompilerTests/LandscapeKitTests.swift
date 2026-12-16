@@ -292,4 +292,176 @@ final class LandscapeKitTests: XCTestCase {
     XCTAssertNotNil(session.nodeIndex(named: "oak"))
     XCTAssertNotNil(session.nodeIndex(named: "ferns"))
   }
+
+  /// Cross-platform parity for `FenceGeometry` `doubleSided: true` good-neighbor mode:
+  /// shared centered posts/rails/widened cap, doubled boards + skirt, and outward +Z/-Z
+  /// shiplap backing groove faces on both GLB and USDZ.
+  func testFenceGeometryDoubleSidedParity() async throws {
+    let script = """
+      const sOpts = {
+        path: [[0, 0, 0], [4, 0, 0]],
+        style: 'shiplap',
+        orientation: 'vertical',
+        postSide: 'back',
+        skirtHeight: 0.16,
+        height: 1.8,
+        postSize: 0.10,
+        thickness: 0.04,
+        postSpacing: 2.0,
+        detail: 'medium',
+      };
+      const vSingle = new THREE.Landscape.FenceGeometry(sOpts);
+      const vDouble = new THREE.Landscape.FenceGeometry({ ...sOpts, doubleSided: true });
+      if (vDouble.groups[1].count !== vSingle.groups[1].count) {
+        throw new Error('posts/rails/cap should not be duplicated');
+      }
+      if (vDouble.groups[0].count !== vSingle.groups[0].count * 2) {
+        throw new Error('boards should double');
+      }
+      if (vDouble.groups[2].count !== vSingle.groups[2].count * 2) {
+        throw new Error('skirt should double');
+      }
+      const bg = vDouble.groups[3];
+      const pos = vDouble.attributes.position.array;
+      const idx = vDouble.index.array;
+      let posZ = 0, negZ = 0;
+      for (let t = 0; t < bg.count; t += 3) {
+        const i0 = idx[bg.start + t] * 3, i1 = idx[bg.start + t + 1] * 3, i2 = idx[bg.start + t + 2] * 3;
+        const zAvg = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3;
+        const nz = (pos[i1] - pos[i0]) * (pos[i2 + 1] - pos[i0 + 1]) - (pos[i1 + 1] - pos[i0 + 1]) * (pos[i2] - pos[i0]);
+        if (nz > 0 && zAvg > 0.01) posZ++;
+        else if (nz < 0 && zAvg < -0.01) negZ++;
+      }
+      if (posZ !== 4 || negZ !== 4) {
+        throw new Error('expected 4 +Z and 4 -Z backing tris, got ' + posZ + '/' + negZ);
+      }
+      const groupZ = (geo, gi) => {
+        const g = geo.groups[gi];
+        const p = geo.attributes.position.array;
+        const ix = geo.index.array;
+        let lo = Infinity, hi = -Infinity;
+        for (let t = 0; t < g.count; t++) {
+          const z = p[ix[g.start + t] * 3 + 2];
+          if (z < lo) lo = z;
+          if (z > hi) hi = z;
+        }
+        return [lo, hi];
+      };
+      const [dbMin, dbMax] = groupZ(vDouble, 0);
+      const [dpMin, dpMax] = groupZ(vDouble, 1);
+      if (Math.abs(dbMin + dbMax) > 1e-4 || Math.abs(dpMin + dpMax) > 1e-4) {
+        throw new Error('doubleSided Z bounds not symmetric');
+      }
+      if (!(dpMin < dbMin - 0.005 && dpMax > dbMax + 0.005)) {
+        throw new Error('widened top cap must overhang both board faces');
+      }
+      const vSingleMesh = new THREE.Mesh(
+        vSingle,
+        THREE.Landscape.materials(vSingle, { boards: 0xc2b9ac, posts: 0x3b3834, skirt: 0x5c4835, backing: 0x1e1c1a })
+      );
+      vSingleMesh.name = 'SingleShiplapFence';
+      vSingleMesh.position.set(0, 0, -2);
+      scene.add(vSingleMesh);
+      const vMesh = new THREE.Mesh(
+        vDouble,
+        THREE.Landscape.materials(vDouble, { boards: 0xc2b9ac, posts: 0x3b3834, skirt: 0x5c4835, backing: 0x1e1c1a })
+      );
+      vMesh.name = 'DoubleShiplapFence';
+      scene.add(vMesh);
+
+      const bSingle = new THREE.Landscape.FenceGeometry({
+        path: [[0, 0, 0], [4, 0, 0]],
+        style: 'board',
+        postSide: 'center',
+        topCap: true,
+        thickness: 0.03,
+        postSpacing: 2.0,
+        detail: 'low',
+      });
+      const bDouble = new THREE.Landscape.FenceGeometry({
+        path: [[0, 0, 0], [4, 0, 0]],
+        style: 'board',
+        postSide: 'center',
+        topCap: true,
+        thickness: 0.03,
+        postSpacing: 2.0,
+        detail: 'low',
+        doubleSided: true,
+      });
+      if (bDouble.groups[1].count !== bSingle.groups[1].count || bDouble.groups[0].count !== bSingle.groups[0].count * 2) {
+        throw new Error('board doubleSided group counts mismatch');
+      }
+      const bSingleMesh = new THREE.Mesh(bSingle, THREE.Landscape.materials(bSingle, { boards: 0x8e6b48, posts: 0x3f3831 }));
+      bSingleMesh.name = 'SingleBoardFence';
+      bSingleMesh.position.set(0, 0, 2);
+      scene.add(bSingleMesh);
+      const bMesh = new THREE.Mesh(bDouble, THREE.Landscape.materials(bDouble, { boards: 0x8e6b48, posts: 0x3f3831 }));
+      bMesh.name = 'DoubleBoardFence';
+      bMesh.position.set(0, 0, 4);
+      scene.add(bMesh);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    XCTAssertNotNil(session.nodeIndex(named: "SingleShiplapFence"))
+    XCTAssertNotNil(session.nodeIndex(named: "DoubleShiplapFence"))
+    XCTAssertNotNil(session.nodeIndex(named: "SingleBoardFence"))
+    XCTAssertNotNil(session.nodeIndex(named: "DoubleBoardFence"))
+
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any])
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let accessors = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
+
+    func prims(named name: String) throws -> [[String: Any]] {
+      let node = try XCTUnwrap(nodes.first { ($0["name"] as? String) == name })
+      let meshIdx = try XCTUnwrap(node["mesh"] as? Int)
+      return try XCTUnwrap(meshes[meshIdx]["primitives"] as? [[String: Any]])
+    }
+
+    func indexCount(for prim: [String: Any]) throws -> Int {
+      let idxAcc = try XCTUnwrap(prim["indices"] as? Int)
+      return try XCTUnwrap(accessors[idxAcc]["count"] as? Int)
+    }
+
+    func meshZBounds(for prim: [String: Any]) throws -> (Double, Double) {
+      let attrs = try XCTUnwrap(prim["attributes"] as? [String: Any])
+      let posIdx = try XCTUnwrap(attrs["POSITION"] as? Int)
+      let mins = try XCTUnwrap((accessors[posIdx]["min"] as? [NSNumber])?.map { $0.doubleValue })
+      let maxs = try XCTUnwrap((accessors[posIdx]["max"] as? [NSNumber])?.map { $0.doubleValue })
+      XCTAssertEqual(mins.count, 3)
+      XCTAssertEqual(maxs.count, 3)
+      XCTAssertTrue(mins[2].isFinite && maxs[2].isFinite)
+      return (mins[2], maxs[2])
+    }
+
+    let sPrims = try prims(named: "SingleShiplapFence")
+    let dPrims = try prims(named: "DoubleShiplapFence")
+    XCTAssertEqual(sPrims.count, 4)
+    XCTAssertEqual(dPrims.count, 4, "Double-sided vertical shiplap with skirt should emit 4 primitives")
+    XCTAssertEqual(try indexCount(for: dPrims[0]), try indexCount(for: sPrims[0]) * 2, "boards indices double")
+    XCTAssertEqual(try indexCount(for: dPrims[1]), try indexCount(for: sPrims[1]), "posts/rails/cap indices match single-sided")
+    XCTAssertEqual(try indexCount(for: dPrims[2]), try indexCount(for: sPrims[2]) * 2, "skirt indices double")
+    XCTAssertEqual(try indexCount(for: dPrims[3]), 24, "backing emits 8 outward groove tris (24 indices) for 2 bays")
+    let (sMinZ, sMaxZ) = try meshZBounds(for: sPrims[0])
+    let (dMinZ, dMaxZ) = try meshZBounds(for: dPrims[0])
+    XCTAssertEqual(dMinZ + dMaxZ, 0.0, accuracy: 1e-4, "Double-sided shiplap fence must be symmetric in Z")
+    XCTAssertGreaterThan(dMaxZ - dMinZ, sMaxZ - sMinZ, "Double-sided shiplap cap/depth must widen vs single-sided")
+
+    let bsPrims = try prims(named: "SingleBoardFence")
+    let bdPrims = try prims(named: "DoubleBoardFence")
+    XCTAssertEqual(bdPrims.count, 2, "Double-sided board fence should emit 2 primitives")
+    XCTAssertEqual(try indexCount(for: bdPrims[0]), try indexCount(for: bsPrims[0]) * 2, "board fence boards double")
+    XCTAssertEqual(try indexCount(for: bdPrims[1]), try indexCount(for: bsPrims[1]), "board fence posts/rails/cap not duplicated")
+    let (bdMinZ, bdMaxZ) = try meshZBounds(for: bdPrims[0])
+    XCTAssertEqual(bdMinZ + bdMaxZ, 0.0, accuracy: 1e-4, "Double-sided board fence must be symmetric in Z")
+
+    let usdz = try await ThreeCompiler.compileUSDZ(script)
+    let usda = String(decoding: usdz, as: UTF8.self)
+    XCTAssertTrue(usda.contains("DoubleShiplapFence"))
+    XCTAssertTrue(usda.contains("DoubleBoardFence"))
+  }
 }
