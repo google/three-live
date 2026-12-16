@@ -17,7 +17,8 @@
 //! `DaylightController.swift`, and `DaylightController.kt`.
 
 pub use crate::scene::{
-    BloomConfig, FogConfig, MoodLightOverride, SkyConfig as SkyOptions, SolarConfig as SolarOptions,
+    parse_lightmap_role, try_parse_lightmap_role, BloomConfig, FogConfig, LightMapRole,
+    MoodLightOverride, SkyConfig as SkyOptions, SolarConfig as SolarOptions,
 };
 use crate::scene::{Light3D, SceneGraph};
 use serde_json::Value;
@@ -76,6 +77,217 @@ pub fn day_of_year_from_iso(date: Option<&str>) -> u32 {
     172
 }
 
+/// Polar day/night classification for a latitude and date (against `-0.833°` horizon).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolarState {
+    Normal,
+    PolarDay,
+    PolarNight,
+}
+
+impl PolarState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::PolarDay => "polar-day",
+            Self::PolarNight => "polar-night",
+        }
+    }
+}
+
+/// Analytically solved daily solar event times in `[0, 24)` (`None` when uncrossed).
+/// Mirrors `SolarEvents` in `daylight.ts`, `DaylightController.swift`, and `DaylightController.kt`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolarEvents {
+    pub polar_state: PolarState,
+    pub day_length_hours: f64,
+    pub min_elevation_deg: f64,
+    pub max_elevation_deg: f64,
+    pub solar_noon_hours: f64,
+    pub solar_midnight_hours: f64,
+    pub declination_deg: f64,
+    pub eq_time_minutes: f64,
+    pub day_of_year: u32,
+    pub north_yaw_deg: f64,
+    pub dawn: Option<f64>,
+    pub blue_hour_morning: Option<f64>,
+    pub sunrise: Option<f64>,
+    pub golden_hour_morning: Option<f64>,
+    pub morning: Option<f64>,
+    pub midday: f64,
+    pub afternoon: Option<f64>,
+    pub golden_hour: Option<f64>,
+    pub sunset: Option<f64>,
+    pub blue_hour: Option<f64>,
+    pub dusk: Option<f64>,
+    pub night: Option<f64>,
+}
+
+/// Continuous C1 elevation-driven physical solar lighting (all colors in linear RGB).
+/// Mirrors `SolarElevationLighting` in `daylight.ts`, `DaylightController.swift`, and `DaylightController.kt`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolarElevationLighting {
+    pub elevation_deg: f64,
+    pub sky_zenith: [f64; 3],
+    pub sky_horizon: [f64; 3],
+    pub ground_color: [f64; 3],
+    pub fog_horizon_color: [f64; 3],
+    pub sun_color_temp_k: f64,
+    pub sun_color: [f64; 3],
+    pub sun_intensity: f64,
+    pub sunset_glow: f64,
+    pub ambient_intensity: f64,
+    pub hemisphere_intensity: f64,
+    pub sky_ambient_factor: f64,
+    pub auto_lamp_factor: f64,
+}
+
+#[inline]
+fn spencer_decl_eq(doy: u32, hour: f64) -> (f64, f64) {
+    let gamma = (2.0 * std::f64::consts::PI / 365.0) * ((doy - 1) as f64 + (hour - 12.0) / 24.0);
+    let (sg, cg) = gamma.sin_cos();
+    let (s2, c2) = (2.0 * gamma).sin_cos();
+    let (s3, c3) = (3.0 * gamma).sin_cos();
+    let eq = 229.18 * (0.000075 + 0.001868 * cg - 0.032077 * sg - 0.014615 * c2 - 0.040849 * s2);
+    let decl = 0.006918 - 0.399912 * cg + 0.070257 * sg - 0.006758 * c2 + 0.000907 * s2
+        - 0.002697 * c3
+        + 0.00148 * s3;
+    (eq, decl)
+}
+
+/// Analytically solves daily solar event clock hours in `[0, 24)` for local solar time.
+pub fn solve_solar_events(
+    latitude_deg: f64,
+    date: Option<&str>,
+    north_yaw_deg: f64,
+) -> SolarEvents {
+    let opts = SolarOptions {
+        latitude: latitude_deg,
+        longitude: None,
+        date: date.map(str::to_string),
+        time_of_day: None,
+        time_of_day_event: None,
+        tz_offset_hours: None,
+        north_yaw_deg: Some(north_yaw_deg),
+    };
+    solve_solar_events_with_options(&opts)
+}
+
+/// Analytically solves daily solar event clock hours in `[0, 24)` using full [`SolarOptions`].
+pub fn solve_solar_events_with_options(opts: &SolarOptions) -> SolarEvents {
+    let lat_deg = if opts.latitude.is_finite() { opts.latitude.clamp(-90.0, 90.0) } else { 0.0 };
+    let lon_deg =
+        opts.longitude.filter(|v| v.is_finite()).map(|v| v.clamp(-180.0, 180.0)).unwrap_or(0.0);
+    let tz = opts
+        .tz_offset_hours
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(-14.0, 14.0))
+        .unwrap_or(lon_deg / 15.0);
+    let north_yaw =
+        opts.north_yaw_deg.filter(|v| v.is_finite()).map(|v| v.rem_euclid(360.0)).unwrap_or(0.0);
+    let doy = day_of_year_from_iso(opts.date.as_deref());
+    let (sin_lat, cos_lat) = lat_deg.to_radians().sin_cos();
+
+    let (eq0, _) = spencer_decl_eq(doy, 12.0);
+    let noon0 = ((720.0 - 4.0 * lon_deg - eq0 + 60.0 * tz) / 60.0).rem_euclid(24.0);
+    let (eq_n, decl_n) = spencer_decl_eq(doy, noon0);
+    let solar_noon_hours = ((720.0 - 4.0 * lon_deg - eq_n + 60.0 * tz) / 60.0).rem_euclid(24.0);
+    let solar_midnight_hours = (solar_noon_hours + 12.0).rem_euclid(24.0);
+    let (sin_d, cos_d) = decl_n.sin_cos();
+    let max_elevation_deg =
+        (sin_lat * sin_d + cos_lat * cos_d).clamp(-1.0, 1.0).asin().to_degrees();
+    let min_elevation_deg =
+        (sin_lat * sin_d - cos_lat * cos_d).clamp(-1.0, 1.0).asin().to_degrees();
+
+    let sin_rise = (-0.833_f64).to_radians().sin();
+    let denom = cos_lat * cos_d;
+    let cos_rise = if denom.abs() < 1e-12 {
+        if sin_lat * sin_d >= sin_rise {
+            -2.0
+        } else {
+            2.0
+        }
+    } else {
+        (sin_rise - sin_lat * sin_d) / denom
+    };
+    let polar_state = if cos_rise <= -1.0 {
+        PolarState::PolarDay
+    } else if cos_rise >= 1.0 {
+        PolarState::PolarNight
+    } else {
+        PolarState::Normal
+    };
+    let day_length_hours = match polar_state {
+        PolarState::PolarDay => 24.0,
+        PolarState::PolarNight => 0.0,
+        PolarState::Normal => (2.0 * cos_rise.acos().to_degrees()) / 15.0,
+    };
+
+    let solve_crossing = |target_deg: f64, rising: bool| -> Option<f64> {
+        let sin_t = target_deg.to_radians().sin();
+        let at = |eq: f64, decl: f64| -> Option<f64> {
+            let d = cos_lat * decl.cos();
+            if d.abs() < 1e-12 {
+                return None;
+            }
+            let cos_ha = (sin_t - sin_lat * decl.sin()) / d;
+            if !(-1.0..=1.0).contains(&cos_ha) {
+                return None;
+            }
+            let ha_deg = cos_ha.acos().to_degrees() * if rising { -1.0 } else { 1.0 };
+            Some(((720.0 + 4.0 * ha_deg - 4.0 * lon_deg - eq + 60.0 * tz) / 60.0).rem_euclid(24.0))
+        };
+        let mut h = at(eq_n, decl_n)?;
+        for _ in 0..6 {
+            let (eq_i, decl_i) = spencer_decl_eq(doy, h);
+            let next = at(eq_i, decl_i)?;
+            let raw_diff = (next - h).abs();
+            let diff = if raw_diff > 12.0 { 24.0 - raw_diff } else { raw_diff };
+            h = next;
+            if diff <= 1e-5 {
+                break;
+            }
+        }
+        let (eq_v, decl_v) = spencer_decl_eq(doy, h);
+        let tst = (h * 60.0 + eq_v + 4.0 * lon_deg - 60.0 * tz).rem_euclid(1440.0);
+        let ha = (tst / 4.0 - 180.0).to_radians();
+        let ev = (sin_lat * decl_v.sin() + cos_lat * decl_v.cos() * ha.cos())
+            .clamp(-1.0, 1.0)
+            .asin()
+            .to_degrees();
+        if (ev - target_deg).abs() <= 0.05 {
+            Some(h)
+        } else {
+            None
+        }
+    };
+
+    SolarEvents {
+        polar_state,
+        day_length_hours,
+        min_elevation_deg,
+        max_elevation_deg,
+        solar_noon_hours,
+        solar_midnight_hours,
+        declination_deg: decl_n.to_degrees(),
+        eq_time_minutes: eq_n,
+        day_of_year: doy,
+        north_yaw_deg: north_yaw,
+        dawn: solve_crossing(-6.0, true),
+        blue_hour_morning: solve_crossing(-4.5, true),
+        sunrise: solve_crossing(-0.833, true),
+        golden_hour_morning: solve_crossing(6.0, true),
+        morning: solve_crossing(15.0, true),
+        midday: solar_noon_hours,
+        afternoon: solve_crossing(25.0, false),
+        golden_hour: solve_crossing(6.0, false),
+        sunset: solve_crossing(-0.833, false),
+        blue_hour: solve_crossing(-4.5, false),
+        dusk: solve_crossing(-6.0, false),
+        night: solve_crossing(-18.0, false),
+    }
+}
+
 /// Computes geographic solar position via the Spencer (1971) / NOAA fractional-year ephemeris.
 /// Compass azimuth is clockwise from North (`0=N, 90=E, 180=S, 270=W`).
 /// World `unit_dir` is right-handed Y-up (`north_yaw_deg = 0` -> `-Z` North, `+X` East).
@@ -93,16 +305,7 @@ pub fn compute_solar_position(opts: &SolarOptions, time_of_day: f64) -> SolarPos
     let north_yaw =
         opts.north_yaw_deg.filter(|v| v.is_finite()).map(|v| v.rem_euclid(360.0)).unwrap_or(0.0);
 
-    let gamma = (2.0 * std::f64::consts::PI / 365.0) * ((doy - 1) as f64 + (hour - 12.0) / 24.0);
-    let (sg, cg) = gamma.sin_cos();
-    let (s2, c2) = (2.0 * gamma).sin_cos();
-    let (s3, c3) = (3.0 * gamma).sin_cos();
-
-    let eq_time_minutes =
-        229.18 * (0.000075 + 0.001868 * cg - 0.032077 * sg - 0.014615 * c2 - 0.040849 * s2);
-    let decl = 0.006918 - 0.399912 * cg + 0.070257 * sg - 0.006758 * c2 + 0.000907 * s2
-        - 0.002697 * c3
-        + 0.00148 * s3;
+    let (eq_time_minutes, decl) = spencer_decl_eq(doy, hour);
 
     let tst = hour * 60.0 + eq_time_minutes + 4.0 * lon_deg - 60.0 * tz;
     let ha = (tst / 4.0 - 180.0).to_radians();
@@ -464,23 +667,35 @@ pub fn parse_solar_from_xr(xr: &Value) -> Option<SolarOptions> {
                 .map(|n| format!("{}", n.round().clamp(1.0, 366.0) as u32))
         }
     });
-    let time_of_day = obj.get("timeOfDay").or_else(|| obj.get("time_of_day")).and_then(|v| {
-        if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
-            Some(n.rem_euclid(24.0))
-        } else {
-            v.as_str().and_then(parse_time_of_day)
-        }
-    });
-    Some(SolarOptions {
+    let mut base = SolarOptions {
         latitude: lat.clamp(-90.0, 90.0),
         longitude: get_f(&["longitude"]).map(|v| v.clamp(-180.0, 180.0)),
         date,
-        time_of_day,
+        time_of_day: None,
+        time_of_day_event: obj
+            .get("timeOfDayEvent")
+            .or_else(|| obj.get("time_of_day_event"))
+            .and_then(Value::as_str)
+            .and_then(is_solar_event_name)
+            .map(str::to_string),
         tz_offset_hours: get_f(&["tzOffsetHours", "tz_offset_hours", "tzOffset"])
             .map(|v| v.clamp(-14.0, 14.0)),
         north_yaw_deg: get_f(&["northYawDeg", "north_yaw_deg", "northYaw"])
             .map(|v| v.rem_euclid(360.0)),
-    })
+    };
+    if let Some(v) = obj.get("timeOfDay").or_else(|| obj.get("time_of_day")) {
+        if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
+            base.time_of_day = Some(n.rem_euclid(24.0));
+        } else if let Some(s) = v.as_str() {
+            if let Some(ev) = is_solar_event_name(s) {
+                base.time_of_day_event = Some(ev.to_string());
+            }
+            base.time_of_day = parse_time_of_day_with_solar(s, Some(&base));
+        }
+    } else if let Some(ref ev) = base.time_of_day_event {
+        base.time_of_day = resolve_solar_event_time(ev, Some(&base));
+    }
+    Some(base)
 }
 
 /// Host policy for automatic dusk/daylight lamp switching (`--daylight-lamps`).
@@ -568,6 +783,7 @@ pub struct ResolvedLightState {
 pub struct MoodPreset {
     pub name: Option<String>,
     pub time_of_day: Option<f64>,
+    pub time_of_day_event: Option<String>,
     pub sun_azimuth: Option<f64>,
     pub daylight_lamps: Option<DaylightLampsMode>,
     pub sun_color: Option<[f32; 3]>,
@@ -585,6 +801,8 @@ pub struct MoodPreset {
     pub emissive_scale: Option<f32>,
     pub glass_env_attenuation: Option<f32>,
     pub exposure: Option<f32>,
+    /// Optional per-mood `MOZ_lightmap` intensity scale (`0.0..=10.0`, default `1.0`).
+    pub lightmap_intensity_scale: Option<f32>,
     /// Per-role punctual light overrides (`roleOverrides` / `role_overrides`, lowercase keys).
     pub role_overrides: BTreeMap<String, MoodLightOverride>,
     /// `None` = inherit baseline; `Some(None)` = explicit `null` disable; `Some(Some(ov))` = merge.
@@ -616,6 +834,15 @@ pub struct DaylightState {
     pub emissive_scale: f32,
     pub glass_env_attenuation: f32,
     pub exposure: Option<f32>,
+    pub solar_elevation_deg: f64,
+    pub solar_azimuth_deg: f64,
+    pub sun_direction: [f32; 3],
+    pub sun_color_temp_k: f64,
+    pub sunset_glow: f32,
+    pub fog_horizon_color: [f32; 3],
+    pub auto_lamp_factor: f32,
+    pub sky_ambient_factor: f32,
+    pub lightmap_intensity_scale: f32,
 }
 
 #[inline]
@@ -717,23 +944,238 @@ pub fn parse_lighting_from_xr(xr: &Value) -> Option<LightingTraitOptions> {
     Some(parse_lighting_obj(obj, role, false))
 }
 
-/// Parses a mood preset (`dawn`, `morning`, `day`, `noon`, `golden-hour`, `dusk`, `night`) or
-/// numeric hour (`0..24`) into normalized hours in `[0, 24)`. Returns `None` for `"off"`.
-pub fn parse_time_of_day(raw: &str) -> Option<f64> {
+/// Continuous C1 Tanner/Planckian correlated color temperature (`1000..=40000 K`)
+/// to linear sRGB `[r, g, b]` in `[0, 1]`. Mirrors `daylight.ts::kelvinToLinearRgb`.
+pub fn kelvin_to_linear_rgb(kelvin: f64) -> [f64; 3] {
+    let k = if kelvin.is_finite() { kelvin.clamp(1000.0, 40000.0) } else { 5750.0 };
+    let t = k / 100.0;
+    let r_lo = 1.0;
+    let g_lo = clamp01((99.4708025861 * t.ln() - 161.1195681661) / 255.0);
+    let b_lo = if t <= 19.0 {
+        0.0
+    } else {
+        clamp01((138.5177312231 * (t - 10.0).ln() - 305.0447927307) / 255.0)
+            * smoothstep(19.0, 20.5, t)
+    };
+    let lin = |c: f64| -> f64 {
+        let x = clamp01(c);
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    if t <= 64.0 {
+        return [lin(r_lo), lin(g_lo), lin(b_lo)];
+    }
+    let r_hi = clamp01((329.698727446 * (t - 60.0).powf(-0.1332047592)) / 255.0);
+    let g_hi = clamp01((288.1221695283 * (t - 60.0).powf(-0.0755148492)) / 255.0);
+    let b_hi = 1.0;
+    let w = smoothstep(64.0, 68.0, t);
+    [lin(r_lo + (r_hi - r_lo) * w), lin(g_lo + (g_hi - g_lo) * w), lin(b_lo + (b_hi - b_lo) * w)]
+}
+
+// Physical solar-elevation knots (strictly ascending deg):
+// [elev, zR,zG,zB, hR,hG,hB, gR,gG,gB, sunCCT_K, sunIntensity, ambientIntensity]
+const SOLAR_ELEVATION_KNOTS: [[f64; 13]; 11] = [
+    [-18.0, 0.02, 0.03, 0.08, 0.04, 0.06, 0.12, 0.03, 0.03, 0.05, 1850.0, 0.00, 0.10],
+    [-12.0, 0.04, 0.07, 0.17, 0.09, 0.12, 0.24, 0.05, 0.05, 0.08, 1850.0, 0.00, 0.14],
+    [-6.0, 0.09, 0.16, 0.36, 0.34, 0.28, 0.42, 0.08, 0.08, 0.11, 1850.0, 0.00, 0.24],
+    [-2.0, 0.16, 0.25, 0.48, 0.78, 0.42, 0.28, 0.12, 0.11, 0.12, 1850.0, 0.00, 0.36],
+    [0.0, 0.20, 0.32, 0.56, 0.92, 0.49, 0.28, 0.15, 0.13, 0.13, 1850.0, 0.18, 0.45],
+    [3.0, 0.24, 0.41, 0.69, 0.94, 0.60, 0.36, 0.20, 0.18, 0.16, 2800.0, 0.78, 0.58],
+    [6.0, 0.27, 0.48, 0.78, 0.91, 0.70, 0.49, 0.24, 0.22, 0.20, 3600.0, 1.38, 0.70],
+    [15.0, 0.31, 0.56, 0.89, 0.81, 0.83, 0.88, 0.30, 0.28, 0.26, 4800.0, 2.25, 0.90],
+    [35.0, 0.32, 0.58, 0.92, 0.76, 0.86, 0.96, 0.32, 0.30, 0.28, 5650.0, 2.72, 0.99],
+    [65.0, 0.30, 0.57, 0.94, 0.74, 0.86, 0.97, 0.33, 0.31, 0.29, 6050.0, 2.80, 1.00],
+    [90.0, 0.28, 0.56, 0.95, 0.73, 0.86, 0.98, 0.33, 0.31, 0.29, 6200.0, 2.82, 1.00],
+];
+
+/// Evaluates pure, deterministic, C1-continuous physical solar & sky lighting solely from
+/// solar elevation (`elevation_deg` clamped to `[-90, 90]`).
+/// Mirrors `daylight.ts::evaluateSolarElevationLighting` 1:1.
+pub fn evaluate_solar_elevation_lighting(elevation_deg: f64) -> SolarElevationLighting {
+    let e = if elevation_deg.is_finite() { elevation_deg.clamp(-90.0, 90.0) } else { 45.0 };
+    let last = SOLAR_ELEVATION_KNOTS.len() - 1;
+    let mut i = 0usize;
+    if e >= SOLAR_ELEVATION_KNOTS[last][0] {
+        i = last - 1;
+    } else if e > SOLAR_ELEVATION_KNOTS[0][0] {
+        while i < last - 1 && e > SOLAR_ELEVATION_KNOTS[i + 1][0] {
+            i += 1;
+        }
+    }
+    let a = &SOLAR_ELEVATION_KNOTS[i];
+    let b = &SOLAR_ELEVATION_KNOTS[i + 1];
+    let u = smoothstep(a[0], b[0], e);
+    let mix_k = |k: usize| a[k] + (b[k] - a[k]) * u;
+    let sky_zenith = [mix_k(1), mix_k(2), mix_k(3)];
+    let sky_horizon = [mix_k(4), mix_k(5), mix_k(6)];
+    let ground_color = [mix_k(7), mix_k(8), mix_k(9)];
+    let sun_color_temp_k = mix_k(10);
+    let sun_color = kelvin_to_linear_rgb(sun_color_temp_k);
+    let sun_intensity = if e <= -1.5 {
+        0.0
+    } else if e < 0.0 {
+        0.18 * smoothstep(-1.5, 0.0, e)
+    } else {
+        mix_k(11)
+    };
+    let sunset_glow = smoothstep(-14.0, -1.0, e) * (1.0 - smoothstep(4.0, 22.0, e));
+    let ambient_intensity = mix_k(12);
+    let hemisphere_intensity = 0.9 * ambient_intensity;
+    let sky_ambient_factor = 0.06 + 0.94 * smoothstep(-12.0, 20.0, e);
+    let auto_lamp_factor = smoothstep(10.0, -4.0, e);
+    SolarElevationLighting {
+        elevation_deg: e,
+        sky_zenith,
+        sky_horizon,
+        ground_color,
+        fog_horizon_color: sky_horizon,
+        sun_color_temp_k,
+        sun_color,
+        sun_intensity,
+        sunset_glow,
+        ambient_intensity,
+        hemisphere_intensity,
+        sky_ambient_factor,
+        auto_lamp_factor,
+    }
+}
+
+/// Computes effective decoupled `MOZ_lightmap` intensity for continuous solar scrubbing.
+/// Mirrors `daylight.ts::computeEffectiveLightmapIntensity`.
+pub fn compute_effective_lightmap_intensity(
+    base_intensity: f32,
+    role: LightMapRole,
+    sky_ambient_factor: f32,
+    auto_lamp_factor: f32,
+    mode: DaylightLampsMode,
+    mood_scale: Option<f32>,
+) -> f32 {
+    let base =
+        if base_intensity.is_finite() && base_intensity > 0.0 { base_intensity } else { 0.0 };
+    let ms = mood_scale.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.min(10.0)).unwrap_or(1.0);
+    match role {
+        LightMapRole::SkyAmbient => {
+            let sf = if sky_ambient_factor.is_finite() {
+                sky_ambient_factor.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            base * sf * ms
+        }
+        LightMapRole::Electric => {
+            let af =
+                if auto_lamp_factor.is_finite() { auto_lamp_factor.clamp(0.0, 1.0) } else { 0.0 };
+            let ef = match mode {
+                DaylightLampsMode::Off => 0.0,
+                DaylightLampsMode::On => 1.0,
+                DaylightLampsMode::Auto | DaylightLampsMode::AllPunctual => af,
+            };
+            base * ef * ms
+        }
+        LightMapRole::Combined => base * ms,
+    }
+}
+
+/// Returns the canonical symbolic solar event key if `raw` names a known solar event.
+pub fn is_solar_event_name(raw: &str) -> Option<&'static str> {
+    let norm = normalize_mood_key(raw);
+    match norm.as_str() {
+        "dawn" => Some("dawn"),
+        "blue-hour-morning" | "bluehour-morning" => Some("blue-hour-morning"),
+        "sunrise" => Some("sunrise"),
+        "golden-hour-morning" | "goldenhour-morning" => Some("golden-hour-morning"),
+        "morning" => Some("morning"),
+        "day" => Some("day"),
+        "noon" => Some("noon"),
+        "midday" => Some("midday"),
+        "afternoon" => Some("afternoon"),
+        "golden-hour" | "goldenhour" => Some("golden-hour"),
+        "golden-hour-evening" | "goldenhour-evening" => Some("golden-hour-evening"),
+        "sunset" => Some("sunset"),
+        "blue-hour" | "bluehour" => Some("blue-hour"),
+        "blue-hour-evening" | "bluehour-evening" => Some("blue-hour-evening"),
+        "dusk" => Some("dusk"),
+        "twilight" => Some("twilight"),
+        "night" => Some("night"),
+        "midnight" => Some("midnight"),
+        _ => None,
+    }
+}
+
+fn fallback_solar_event_hour(canon: &str) -> Option<f64> {
+    match canon {
+        "dawn" => Some(6.0),
+        "blue-hour-morning" => Some(5.75),
+        "sunrise" => Some(6.0),
+        "golden-hour-morning" => Some(6.5),
+        "morning" => Some(9.0),
+        "day" | "noon" | "midday" => Some(12.0),
+        "afternoon" => Some(16.5),
+        "golden-hour" | "golden-hour-evening" => Some(17.5),
+        "sunset" => Some(18.0),
+        "blue-hour" | "blue-hour-evening" => Some(18.2),
+        "dusk" | "twilight" => Some(18.25),
+        "night" => Some(22.5),
+        "midnight" => Some(0.0),
+        _ => None,
+    }
+}
+
+/// Resolves a symbolic solar event name into a clock hour in `[0, 24)`.
+/// Dynamically solves against [`SolarOptions`] when provided (clamping uncrossed polar/white-night
+/// targets to solar midnight or solar noon — zero `NaN`).
+pub fn resolve_solar_event_time(name: &str, solar: Option<&SolarOptions>) -> Option<f64> {
+    let key = is_solar_event_name(name)?;
+    let Some(sol) = solar.filter(|s| s.latitude.is_finite()) else {
+        return fallback_solar_event_hour(key);
+    };
+    let ev = solve_solar_events_with_options(sol);
+    let pick = |val: Option<f64>, target_deg: f64| -> f64 {
+        val.unwrap_or(if ev.min_elevation_deg >= target_deg {
+            ev.solar_midnight_hours
+        } else {
+            ev.solar_noon_hours
+        })
+    };
+    Some(match key {
+        "dawn" => pick(ev.dawn, -6.0),
+        "blue-hour-morning" => pick(ev.blue_hour_morning, -4.5),
+        "sunrise" => pick(ev.sunrise, -0.833),
+        "golden-hour-morning" => pick(ev.golden_hour_morning, 6.0),
+        "morning" => pick(ev.morning, 15.0),
+        "midday" | "noon" | "day" => ev.midday,
+        "afternoon" => pick(ev.afternoon, 25.0),
+        "golden-hour" | "golden-hour-evening" => pick(ev.golden_hour, 6.0),
+        "sunset" => pick(ev.sunset, -0.833),
+        "blue-hour" | "blue-hour-evening" => pick(ev.blue_hour, -4.5),
+        "dusk" | "twilight" => pick(ev.dusk, -6.0),
+        "night" => pick(ev.night, -18.0),
+        "midnight" => ev.solar_midnight_hours,
+        _ => fallback_solar_event_hour(key)?,
+    })
+}
+
+/// Parses a solar event name or numeric hour (`0..24`) into normalized hours in `[0, 24)`.
+/// Resolves symbolic events dynamically against `solar` when provided.
+pub fn parse_time_of_day_with_solar(raw: &str, solar: Option<&SolarOptions>) -> Option<f64> {
     let s = raw.trim().to_ascii_lowercase();
     if s.is_empty() || matches!(s.as_str(), "off" | "none" | "false") {
         return None;
     }
-    let hour = match s.as_str() {
-        "dawn" => 6.0,
-        "morning" => 9.0,
-        "day" | "noon" => 12.0,
-        "golden-hour" | "golden_hour" | "goldenhour" => 17.5,
-        "dusk" => 18.25,
-        "night" => 22.5,
-        _ => s.parse::<f64>().ok().filter(|v| v.is_finite())?,
-    };
+    if let Some(h) = resolve_solar_event_time(&s, solar) {
+        return Some(h.rem_euclid(24.0));
+    }
+    let hour = s.parse::<f64>().ok().filter(|v| v.is_finite())?;
     Some(hour.rem_euclid(24.0))
+}
+
+/// Parses a mood preset / solar event name or numeric hour (`0..24`) into normalized hours in
+/// `[0, 24)`. Returns `None` for `"off"`.
+pub fn parse_time_of_day(raw: &str) -> Option<f64> {
+    parse_time_of_day_with_solar(raw, None)
 }
 
 #[inline]
@@ -1315,18 +1757,6 @@ pub fn resolve_light_for_mood(
     ResolvedLightState { intensity, color, decay }
 }
 
-fn parse_named_time_of_day(key: &str) -> Option<f64> {
-    match key {
-        "dawn" => Some(6.25),
-        "morning" => Some(9.0),
-        "noon" | "day" => Some(12.0),
-        "golden-hour" => Some(17.5),
-        "dusk" => Some(18.25),
-        "night" => Some(22.0),
-        _ => None,
-    }
-}
-
 fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&str>) -> MoodPreset {
     let name = obj
         .get("name")
@@ -1337,16 +1767,18 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
         .or_else(|| fallback_name.map(|s| s.trim().chars().take(64).collect()));
 
     let tod_val = obj.get("timeOfDay").or_else(|| obj.get("time_of_day"));
-    let time_of_day = if let Some(v) = tod_val {
+    let (time_of_day, time_of_day_event) = if let Some(v) = tod_val {
         if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
-            Some(n.rem_euclid(24.0))
+            (Some(n.rem_euclid(24.0)), None)
         } else if let Some(s) = v.as_str() {
-            parse_time_of_day(s)
+            (parse_time_of_day(s), is_solar_event_name(s).map(str::to_string))
         } else {
-            None
+            (None, None)
         }
+    } else if let Some(ev) = name.as_deref().and_then(is_solar_event_name) {
+        (fallback_solar_event_hour(ev), Some(ev.to_string()))
     } else {
-        name.as_deref().and_then(|n| parse_named_time_of_day(&normalize_mood_key(n)))
+        (None, None)
     };
 
     let get_f64 = |a: &str, b: &str| -> Option<f64> {
@@ -1362,6 +1794,7 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
     MoodPreset {
         name,
         time_of_day,
+        time_of_day_event,
         sun_azimuth: get_f64("sunAzimuth", "sun_azimuth").map(|v| v.rem_euclid(360.0)),
         daylight_lamps: non_null(obj, &["daylightLamps", "daylight_lamps"])
             .and_then(Value::as_str)
@@ -1396,6 +1829,10 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
             2.0,
         ),
         exposure: get_f32_clamped("exposure", "exposure", 0.1, 4.0),
+        lightmap_intensity_scale: non_neg_f32(
+            non_null(obj, &["lightMapIntensityScale", "light_map_intensity_scale"]),
+            10.0,
+        ),
         role_overrides: non_null(obj, &["roleOverrides", "role_overrides"])
             .map(parse_role_overrides)
             .unwrap_or_default(),
@@ -1506,7 +1943,13 @@ pub fn parse_mood_preset(
         }
     }
     let hour = parse_time_of_day(trimmed)?;
-    Some(MoodPreset { name: Some(key), time_of_day: Some(hour), ..Default::default() })
+    let time_of_day_event = is_solar_event_name(trimmed).map(str::to_string);
+    Some(MoodPreset {
+        name: Some(key),
+        time_of_day: Some(hour),
+        time_of_day_event,
+        ..Default::default()
+    })
 }
 
 /// Evaluates physical solar elevation, light direction, color temperature, sky colors,
@@ -1531,11 +1974,14 @@ pub fn evaluate_daylight_state_with_solar(
     preset: Option<&MoodPreset>,
     solar: Option<&SolarOptions>,
 ) -> DaylightState {
-    let effective_hour = preset.and_then(|p| p.time_of_day).unwrap_or(raw_hour);
+    let valid_solar = solar.filter(|s| s.latitude.is_finite());
+    let effective_hour = preset
+        .and_then(|p| p.time_of_day_event.as_deref())
+        .and_then(|ev| valid_solar.and_then(|sol| resolve_solar_event_time(ev, Some(sol))))
+        .or_else(|| preset.and_then(|p| p.time_of_day))
+        .unwrap_or(raw_hour);
     let hour = if effective_hour.is_finite() { effective_hour.rem_euclid(24.0) } else { 12.0 };
-    let (sun_azimuth_deg, elevation_deg, sx, sy, sz) = if let Some(sol) =
-        solar.filter(|s| s.latitude.is_finite())
-    {
+    let (sun_azimuth_deg, elevation_deg, sx, sy, sz) = if let Some(sol) = valid_solar {
         let pos = compute_solar_position(sol, hour);
         (pos.azimuth_deg, pos.elevation_deg, pos.unit_dir[0], pos.unit_dir[1], pos.unit_dir[2])
     } else {
@@ -1548,6 +1994,8 @@ pub fn evaluate_daylight_state_with_solar(
         (az_deg, el_deg, cos_el * az_rad.sin(), el_rad.sin(), cos_el * az_rad.cos())
     };
 
+    let s_len = (sx * sx + sy * sy + sz * sz).sqrt().max(1e-8);
+    let sun_direction = [(sx / s_len) as f32, (sy / s_len) as f32, (sz / s_len) as f32];
     let is_night = elevation_deg < -4.0;
     let light_direction = if is_night {
         let mx = -sx;
@@ -1556,44 +2004,19 @@ pub fn evaluate_daylight_state_with_solar(
         let len = (mx * mx + my * my + mz * mz).sqrt().max(1e-8);
         [(mx / len) as f32, (my / len) as f32, (mz / len) as f32]
     } else {
-        let len = (sx * sx + sy * sy + sz * sz).sqrt().max(1e-8);
-        [(sx / len) as f32, (sy / len) as f32, (sz / len) as f32]
+        sun_direction
     };
 
-    let day_t = smoothstep(-6.0, 15.0, elevation_deg);
-    let horizon_warmth = 1.0 - smoothstep(0.0, 32.0, elevation_deg.max(0.0));
-    let twilight_peak =
-        smoothstep(-12.0, 0.0, elevation_deg) * (1.0 - smoothstep(4.0, 24.0, elevation_deg));
-
-    let noon_sun = [1.0, 0.98, 0.94];
-    let golden_sun = [1.0, 0.62, 0.30];
+    let solar_l = evaluate_solar_elevation_lighting(elevation_deg);
     let moon_color = [0.55, 0.68, 0.92];
-    let day_sun_color = lerp_rgb(noon_sun, golden_sun, horizon_warmth);
-    let sun_color_64 = lerp_rgb(moon_color, day_sun_color, smoothstep(-6.0, -1.0, elevation_deg));
-    let base_sun_intensity = if day_t > 0.0 { 0.12 + 2.68 * day_t.powf(0.85) } else { 0.12 } as f32;
-
-    let night_zenith = [0.04, 0.06, 0.14];
-    let twilight_zenith = [0.22, 0.30, 0.52];
-    let day_zenith = [0.32, 0.58, 0.92];
-    let sky_zenith_64 = lerp_rgb(
-        lerp_rgb(night_zenith, day_zenith, smoothstep(-8.0, 22.0, elevation_deg)),
-        twilight_zenith,
-        twilight_peak * 0.6,
-    );
-
-    let night_horizon = [0.07, 0.09, 0.16];
-    let twilight_horizon = [0.92, 0.52, 0.32];
-    let day_horizon = [0.76, 0.86, 0.96];
-    let sky_horizon_64 = lerp_rgb(
-        lerp_rgb(night_horizon, day_horizon, smoothstep(-8.0, 22.0, elevation_deg)),
-        twilight_horizon,
-        twilight_peak * 0.85,
-    );
-
-    let night_ground = [0.05, 0.05, 0.07];
-    let day_ground = [0.32, 0.30, 0.28];
-    let ground_64 = lerp_rgb(night_ground, day_ground, smoothstep(-8.0, 20.0, elevation_deg));
-    let base_ambient = (0.12 + 0.88 * smoothstep(-10.0, 20.0, elevation_deg)) as f32;
+    let sun_color_64 =
+        lerp_rgb(moon_color, solar_l.sun_color, smoothstep(-6.0, -1.0, elevation_deg));
+    let moon_intensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevation_deg));
+    let base_sun_intensity = (solar_l.sun_intensity + moon_intensity) as f32;
+    let sky_zenith_64 = solar_l.sky_zenith;
+    let sky_horizon_64 = solar_l.sky_horizon;
+    let ground_64 = solar_l.ground_color;
+    let base_ambient = solar_l.ambient_intensity as f32;
 
     let bounce_off = preset.and_then(|p| p.bounce_off).unwrap_or(false);
     let sun_color = preset.and_then(|p| p.sun_color).unwrap_or([
@@ -1632,6 +2055,7 @@ pub fn evaluate_daylight_state_with_solar(
     let emissive_scale = preset.and_then(|p| p.emissive_scale).unwrap_or(1.0);
     let glass_env_attenuation = preset.and_then(|p| p.glass_env_attenuation).unwrap_or(1.0);
     let exposure = preset.and_then(|p| p.exposure);
+    let lightmap_intensity_scale = preset.and_then(|p| p.lightmap_intensity_scale).unwrap_or(1.0);
 
     DaylightState {
         hour,
@@ -1652,6 +2076,15 @@ pub fn evaluate_daylight_state_with_solar(
         emissive_scale,
         glass_env_attenuation,
         exposure,
+        solar_elevation_deg: elevation_deg,
+        solar_azimuth_deg: sun_azimuth_deg,
+        sun_direction,
+        sun_color_temp_k: solar_l.sun_color_temp_k,
+        sunset_glow: solar_l.sunset_glow as f32,
+        fog_horizon_color: sky_horizon_color,
+        auto_lamp_factor: solar_l.auto_lamp_factor as f32,
+        sky_ambient_factor: solar_l.sky_ambient_factor as f32,
+        lightmap_intensity_scale,
     }
 }
 
@@ -1708,16 +2141,14 @@ pub fn evaluate_lamp_factor(
     if mode == DaylightLampsMode::Off {
         return if trait_opt.is_some() { 0.0 } else { 1.0 };
     }
-    let (dusk_threshold, fade_width) = if let Some(t) = trait_opt {
-        (t.dusk_threshold, t.fade_width)
-    } else if mode == DaylightLampsMode::AllPunctual {
-        (10.0, 12.0)
-    } else {
-        return 1.0;
-    };
-    let half = (fade_width * 0.5).max(0.25);
-    let t = clamp01((dusk_threshold + half - elevation_deg) / (2.0 * half));
-    (t * t * (3.0 - 2.0 * t)) as f32
+    if let Some(t) = trait_opt {
+        let half = (t.fade_width * 0.5).max(0.25);
+        return smoothstep(t.dusk_threshold + half, t.dusk_threshold - half, elevation_deg) as f32;
+    }
+    if mode == DaylightLampsMode::AllPunctual {
+        return smoothstep(10.0, -4.0, elevation_deg) as f32;
+    }
+    1.0
 }
 
 /// Applies physical time-of-day solar/sky lighting and declarative `lightRole` / `emissiveRole`
@@ -1731,8 +2162,18 @@ pub fn apply_daylight_to_scene(
     let catalog = scene.moods.as_ref().map(parse_mood_catalog);
     let preset = parse_mood_preset(mood, catalog.as_ref())?;
     let base_hour = preset
-        .time_of_day
-        .or_else(|| scene.solar.as_ref().and_then(|s| s.time_of_day))
+        .time_of_day_event
+        .as_deref()
+        .and_then(|ev| scene.solar.as_ref().and_then(|s| resolve_solar_event_time(ev, Some(s))))
+        .or(preset.time_of_day)
+        .or_else(|| {
+            scene.solar.as_ref().and_then(|s| {
+                s.time_of_day_event
+                    .as_deref()
+                    .and_then(|ev| resolve_solar_event_time(ev, Some(s)))
+                    .or(s.time_of_day)
+            })
+        })
         .unwrap_or(12.0);
     let state = evaluate_daylight_state_with_solar(
         base_hour,
@@ -1939,6 +2380,7 @@ pub fn apply_daylight_to_scene(
     out.exposure = state.exposure;
 
     // Attenuate clearcoat glass / explicit envMapIntensity materials via glass_env_attenuation
+    // and modulate decoupled `MOZ_lightmap` roles (`sky-ambient` / `electric` / `combined`).
     for mat in out.materials.iter_mut() {
         let transparent = mat.alpha_blend || mat.base_color[3] < 0.99 || mat.transmission > 0.0;
         if let Some(target_env) = evaluate_material_env_intensity(
@@ -1953,6 +2395,26 @@ pub fn apply_daylight_to_scene(
             state.glass_env_attenuation,
         ) {
             mat.env_map_intensity = Some(target_env);
+        }
+        if mat.lightmap_texture.is_some() || !mat.lightmap_moods.is_empty() {
+            mat.lightmap_intensity = compute_effective_lightmap_intensity(
+                mat.lightmap_intensity,
+                mat.lightmap_role,
+                state.sky_ambient_factor,
+                state.auto_lamp_factor,
+                effective_mode,
+                Some(state.lightmap_intensity_scale),
+            );
+            for entry in mat.lightmap_moods.values_mut() {
+                entry.intensity = compute_effective_lightmap_intensity(
+                    entry.intensity,
+                    mat.lightmap_role,
+                    state.sky_ambient_factor,
+                    state.auto_lamp_factor,
+                    effective_mode,
+                    Some(state.lightmap_intensity_scale),
+                );
+            }
         }
     }
 
@@ -2051,6 +2513,7 @@ mod tests {
             longitude: Some(-122.4194),
             date: Some("2026-06-21".into()),
             time_of_day: Some(12.0),
+            time_of_day_event: None,
             tz_offset_hours: Some(-7.0),
             north_yaw_deg: Some(0.0),
         };
@@ -2079,6 +2542,7 @@ mod tests {
             longitude: Some(151.2093),
             date: Some("2026-12-21".into()),
             time_of_day: Some(12.0),
+            time_of_day_event: None,
             tz_offset_hours: Some(10.0),
             north_yaw_deg: Some(0.0),
         };
@@ -2253,6 +2717,7 @@ mod tests {
             longitude: Some(-122.4194),
             date: Some("2026-06-21".into()),
             time_of_day: Some(19.5),
+            time_of_day_event: None,
             tz_offset_hours: Some(-7.0),
             north_yaw_deg: Some(0.0),
         };
@@ -2701,5 +3166,120 @@ mod tests {
         assert!(parsed.bloom.is_none());
         let parsed_cat = parse_mood_catalog(parsed.moods.as_ref().unwrap());
         assert_eq!(parsed_cat["dusk"].time_of_day, Some(19.25));
+    }
+
+    #[test]
+    fn f3_solar_curves_events_and_lightmap_roles() {
+        // Golden Planckian CCT curve
+        let k1850 = kelvin_to_linear_rgb(1850.0);
+        assert!(
+            (k1850[0] - 1.0).abs() < 1e-4
+                && (k1850[1] - 0.219944).abs() < 1e-4
+                && k1850[2].abs() < 1e-4
+        );
+        let k5750 = kelvin_to_linear_rgb(5750.0);
+        assert!((k5750[1] - 0.887214).abs() < 1e-4 && (k5750[2] - 0.789235).abs() < 1e-4);
+        let k10000 = kelvin_to_linear_rgb(10000.0);
+        assert!(
+            (k10000[0] - 0.588681).abs() < 1e-4
+                && (k10000[1] - 0.701615).abs() < 1e-4
+                && (k10000[2] - 1.0).abs() < 1e-4
+        );
+
+        // Elevation curve golden points
+        let e0 = evaluate_solar_elevation_lighting(0.0);
+        assert!((e0.sun_intensity - 0.18).abs() < 1e-4);
+        assert!((e0.sunset_glow - 1.0).abs() < 1e-4);
+        assert!((e0.auto_lamp_factor - 0.801749).abs() < 1e-4);
+        assert!((e0.sky_ambient_factor - 0.357422).abs() < 1e-4);
+        let e3 = evaluate_solar_elevation_lighting(3.0);
+        assert!((e3.sun_color_temp_k - 2800.0).abs() < 1e-3);
+        assert!((e3.auto_lamp_factor - 0.5).abs() < 1e-4);
+        let e45 = evaluate_solar_elevation_lighting(45.0);
+        assert!((e45.sun_color_temp_k - 5753.703704).abs() < 1e-3);
+        assert!((e45.sun_intensity - 2.740741).abs() < 1e-4);
+
+        // Solar event solver + polar regimes
+        let sf_jun = solve_solar_events(37.7749, Some("2026-06-21"), 0.0);
+        let sf_dec = solve_solar_events(37.7749, Some("2026-12-21"), 0.0);
+        assert_eq!(sf_jun.polar_state, PolarState::Normal);
+        assert!((sf_jun.sunset.unwrap() - 19.414717).abs() < 1e-4);
+        assert!((sf_dec.sunset.unwrap() - 16.738614).abs() < 1e-4);
+        assert!(sf_jun.sunset.unwrap() - sf_dec.sunset.unwrap() > 2.5);
+
+        let tr_jun = solve_solar_events(71.0, Some("2026-06-21"), 0.0);
+        assert_eq!(tr_jun.polar_state, PolarState::PolarDay);
+        assert!(tr_jun.sunset.is_none());
+        let tr_dec = solve_solar_events(71.0, Some("2026-12-21"), 0.0);
+        assert_eq!(tr_dec.polar_state, PolarState::PolarNight);
+        assert!(tr_dec.sunrise.is_none());
+        let oslo = solve_solar_events(60.0, Some("2026-06-21"), 0.0);
+        assert!(oslo.night.is_none());
+        let oslo_opts =
+            SolarOptions { latitude: 60.0, date: Some("2026-06-21".into()), ..Default::default() };
+        let resolved_night = resolve_solar_event_time("night", Some(&oslo_opts)).unwrap();
+        assert!((resolved_night - oslo.solar_midnight_hours).abs() < 1e-4);
+
+        // Decoupled lightmap modulation
+        assert!(
+            (compute_effective_lightmap_intensity(
+                1.2,
+                LightMapRole::SkyAmbient,
+                0.5,
+                0.8,
+                DaylightLampsMode::Auto,
+                None
+            ) - 0.6)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (compute_effective_lightmap_intensity(
+                1.2,
+                LightMapRole::Electric,
+                0.5,
+                0.8,
+                DaylightLampsMode::Auto,
+                None
+            ) - 0.96)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (compute_effective_lightmap_intensity(
+                1.2,
+                LightMapRole::Electric,
+                0.5,
+                0.8,
+                DaylightLampsMode::Off,
+                None
+            ) - 0.0)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (compute_effective_lightmap_intensity(
+                1.2,
+                LightMapRole::Electric,
+                0.5,
+                0.8,
+                DaylightLampsMode::On,
+                None
+            ) - 1.2)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (compute_effective_lightmap_intensity(
+                1.2,
+                LightMapRole::Combined,
+                0.06,
+                1.0,
+                DaylightLampsMode::Auto,
+                Some(0.5)
+            ) - 0.6)
+                .abs()
+                < 1e-5
+        );
     }
 }

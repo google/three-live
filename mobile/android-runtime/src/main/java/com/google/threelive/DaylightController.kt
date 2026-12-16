@@ -19,12 +19,14 @@ package com.google.threelive
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -79,7 +81,99 @@ data class SolarOptions(
   val timeOfDay: Double? = null,
   val tzOffsetHours: Double? = null,
   val northYawDeg: Double? = null,
+  val timeOfDayEvent: String? = null,
 )
+
+/** Polar day/night classification for a latitude and date (against `-0.833°` horizon). */
+enum class PolarState(val wireName: String) {
+  NORMAL("normal"),
+  POLAR_DAY("polar-day"),
+  POLAR_NIGHT("polar-night"),
+}
+
+/**
+ * Analytically solved daily solar event times in `[0, 24)` (`null` when uncrossed).
+ * Mirrors `SolarEvents` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.swift`.
+ */
+data class SolarEvents(
+  val polarState: PolarState,
+  val dayLengthHours: Double,
+  val minElevationDeg: Double,
+  val maxElevationDeg: Double,
+  val solarNoonHours: Double,
+  val solarMidnightHours: Double,
+  val declinationDeg: Double,
+  val eqTimeMinutes: Double,
+  val dayOfYear: Int,
+  val northYawDeg: Double,
+  val dawn: Double?,
+  val blueHourMorning: Double?,
+  val sunrise: Double?,
+  val goldenHourMorning: Double?,
+  val morning: Double?,
+  val midday: Double,
+  val afternoon: Double?,
+  val goldenHour: Double?,
+  val sunset: Double?,
+  val blueHour: Double?,
+  val dusk: Double?,
+  val night: Double?,
+)
+
+/**
+ * Continuous C1 elevation-driven physical solar lighting (all colors in linear RGB).
+ * Mirrors `SolarElevationLighting` in `daylight.ts`, `compiler/src/daylight.rs`, and `DaylightController.swift`.
+ */
+data class SolarElevationLighting(
+  val elevationDeg: Double,
+  val skyZenith: DoubleArray,
+  val skyHorizon: DoubleArray,
+  val groundColor: DoubleArray,
+  val fogHorizonColor: DoubleArray,
+  val sunColorTempK: Double,
+  val sunColor: DoubleArray,
+  val sunIntensity: Double,
+  val sunsetGlow: Double,
+  val ambientIntensity: Double,
+  val hemisphereIntensity: Double,
+  val skyAmbientFactor: Double,
+  val autoLampFactor: Double,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is SolarElevationLighting) return false
+    return elevationDeg == other.elevationDeg &&
+      skyZenith.contentEquals(other.skyZenith) &&
+      skyHorizon.contentEquals(other.skyHorizon) &&
+      groundColor.contentEquals(other.groundColor) &&
+      fogHorizonColor.contentEquals(other.fogHorizonColor) &&
+      sunColorTempK == other.sunColorTempK &&
+      sunColor.contentEquals(other.sunColor) &&
+      sunIntensity == other.sunIntensity &&
+      sunsetGlow == other.sunsetGlow &&
+      ambientIntensity == other.ambientIntensity &&
+      hemisphereIntensity == other.hemisphereIntensity &&
+      skyAmbientFactor == other.skyAmbientFactor &&
+      autoLampFactor == other.autoLampFactor
+  }
+
+  override fun hashCode(): Int {
+    var result = elevationDeg.hashCode()
+    result = 31 * result + skyZenith.contentHashCode()
+    result = 31 * result + skyHorizon.contentHashCode()
+    result = 31 * result + groundColor.contentHashCode()
+    result = 31 * result + fogHorizonColor.contentHashCode()
+    result = 31 * result + sunColorTempK.hashCode()
+    result = 31 * result + sunColor.contentHashCode()
+    result = 31 * result + sunIntensity.hashCode()
+    result = 31 * result + sunsetGlow.hashCode()
+    result = 31 * result + ambientIntensity.hashCode()
+    result = 31 * result + hemisphereIntensity.hashCode()
+    result = 31 * result + skyAmbientFactor.hashCode()
+    result = 31 * result + autoLampFactor.hashCode()
+    return result
+  }
+}
 
 /**
  * Evaluated NOAA/Spencer (1971) geographic solar position.
@@ -242,6 +336,10 @@ data class MoodPreset(
   /** When `true` and `fog == null`, explicitly suppresses fog for this mood (`fog: null`). */
   val hasFogOverride: Boolean = false,
   val fog: FogOverride? = null,
+  /** Optional symbolic solar event name (e.g. `"sunset"`) dynamically re-solved against [SolarOptions]. */
+  val timeOfDayEvent: String? = null,
+  /** Optional per-mood `MOZ_lightmap` intensity scale (`0..10`, default `1`). */
+  val lightMapIntensityScale: Float? = null,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -272,7 +370,9 @@ data class MoodPreset(
       bloom == other.bloom &&
       sky == other.sky &&
       (hasFogOverride || fog != null) == (other.hasFogOverride || other.fog != null) &&
-      fog == other.fog
+      fog == other.fog &&
+      timeOfDayEvent == other.timeOfDayEvent &&
+      lightMapIntensityScale == other.lightMapIntensityScale
   }
 
   override fun hashCode(): Int {
@@ -301,6 +401,8 @@ data class MoodPreset(
     result = 31 * result + (sky?.hashCode() ?: 0)
     result = 31 * result + (hasFogOverride || fog != null).hashCode()
     result = 31 * result + (fog?.hashCode() ?: 0)
+    result = 31 * result + (timeOfDayEvent?.hashCode() ?: 0)
+    result = 31 * result + (lightMapIntensityScale?.hashCode() ?: 0)
     return result
   }
 }
@@ -325,6 +427,15 @@ data class DaylightState(
   val emissiveScale: Float = 1.0f,
   val glassEnvAttenuation: Float = 1.0f,
   val exposure: Float? = null,
+  val solarElevationDeg: Double = elevationDeg,
+  val solarAzimuthDeg: Double = sunAzimuthDeg,
+  val sunDirection: FloatArray = lightDirection,
+  val sunColorTempK: Double = 5750.0,
+  val sunsetGlow: Float = 0.0f,
+  val fogHorizonColor: FloatArray = skyHorizonColor,
+  val autoLampFactor: Float = 0.0f,
+  val skyAmbientFactor: Float = 1.0f,
+  val lightMapIntensityScale: Float = 1.0f,
 )
 
 /**
@@ -334,6 +445,9 @@ data class DaylightState(
  */
 class DaylightController {
   var timeOfDay: Double? = null
+    private set
+  /** Active symbolic solar event name (e.g. `"sunset"`), re-solved automatically on [setSolarOptions]. */
+  var activeTimeOfDayEvent: String? = null
     private set
   var sunAzimuthDeg: Double = 145.0
     private set
@@ -356,25 +470,41 @@ class DaylightController {
 
   /** True whenever daylight is active via `timeOfDay`, procedural `skyOptions`, or `solarOptions.timeOfDay`. */
   val isActive: Boolean
-    get() = timeOfDay != null || _skyOptions != null || _solarOptions?.timeOfDay != null
+    get() =
+      timeOfDay != null ||
+        _skyOptions != null ||
+        _solarOptions?.timeOfDay != null ||
+        _solarOptions?.timeOfDayEvent != null
 
   fun setTimeOfDay(value: String?) {
-    timeOfDay = parseTimeOfDay(value)
+    val evKey = isSolarEventName(value)
+    timeOfDay = parseTimeOfDay(value, _solarOptions)
     if (timeOfDay == null) {
+      activeTimeOfDayEvent = null
       activeMood = null
       activeMoodRaw = null
     } else {
-      activeMood = activeMood?.copy(timeOfDay = null)
+      activeTimeOfDayEvent = evKey
+      activeMood = activeMood?.copy(timeOfDay = null, timeOfDayEvent = null)
     }
   }
 
+  /**
+   * Sets a symbolic solar event shortcut (e.g. `"sunset"`, `"golden-hour"`, `"blue-hour"`),
+   * dynamically re-solved whenever [setSolarOptions] updates latitude or date.
+   */
+  fun setTimeOfDayEvent(event: String?) {
+    setTimeOfDay(event)
+  }
+
   fun setTimeOfDay(hour: Double?) {
-    timeOfDay = if (hour == null || !hour.isFinite()) null else ((hour % 24.0) + 24.0) % 24.0
+    activeTimeOfDayEvent = null
+    timeOfDay = if (hour == null || !hour.isFinite()) null else wrap24(hour)
     if (timeOfDay == null) {
       activeMood = null
       activeMoodRaw = null
     } else {
-      activeMood = activeMood?.copy(timeOfDay = null)
+      activeMood = activeMood?.copy(timeOfDay = null, timeOfDayEvent = null)
     }
   }
 
@@ -429,41 +559,70 @@ class DaylightController {
     activeMoodRaw = value
     if (value == null) {
       activeMood = null
+      activeTimeOfDayEvent = null
       timeOfDay = null
       return
     }
-    val lower = value.trim().lowercase()
+    val lower = value.trim().lowercase(Locale.ROOT)
     if (lower.isEmpty() || lower == "off" || lower == "none" || lower == "false") {
       activeMood = null
+      activeTimeOfDayEvent = null
       timeOfDay = null
       return
     }
     val preset = parseMoodPreset(value, sceneMoods)
     activeMood = preset
+    activeTimeOfDayEvent = preset?.timeOfDayEvent
     if (preset == null) {
       timeOfDay = null
-    } else if (preset.timeOfDay != null) {
-      timeOfDay = preset.timeOfDay
-    } else if (timeOfDay == null) {
-      timeOfDay = 12.0
+    } else {
+      val resolved =
+        preset.timeOfDayEvent?.let { resolveSolarEventTime(it, _solarOptions) } ?: preset.timeOfDay
+      if (resolved != null) {
+        timeOfDay = resolved
+      } else if (timeOfDay == null) {
+        timeOfDay = 12.0
+      }
     }
   }
 
   fun setMood(preset: MoodPreset?) {
     activeMoodRaw = null
     activeMood = preset
+    activeTimeOfDayEvent = preset?.timeOfDayEvent
     if (preset == null) {
       timeOfDay = null
-    } else if (preset.timeOfDay != null) {
-      timeOfDay = preset.timeOfDay
-    } else if (timeOfDay == null) {
-      timeOfDay = 12.0
+    } else {
+      val resolved =
+        preset.timeOfDayEvent?.let { resolveSolarEventTime(it, _solarOptions) } ?: preset.timeOfDay
+      if (resolved != null) {
+        timeOfDay = resolved
+      } else if (timeOfDay == null) {
+        timeOfDay = 12.0
+      }
     }
   }
 
   val availableMoods: List<String>
     get() {
-      val out = ArrayList<String>(listOf("dawn", "morning", "day", "noon", "golden-hour", "dusk", "night"))
+      val out =
+        ArrayList<String>(
+          listOf(
+            "dawn",
+            "sunrise",
+            "morning",
+            "day",
+            "noon",
+            "midday",
+            "afternoon",
+            "golden-hour",
+            "sunset",
+            "blue-hour",
+            "dusk",
+            "night",
+            "midnight",
+          ),
+        )
       for (k in sceneMoods.keys.sorted()) {
         if (!out.contains(k)) out.add(k)
       }
@@ -490,6 +649,10 @@ class DaylightController {
 
   fun setSolarOptions(opts: SolarOptions?) {
     _solarOptions = opts
+    val ev = activeTimeOfDayEvent ?: activeMood?.timeOfDayEvent
+    if (ev != null) {
+      resolveSolarEventTime(ev, opts)?.let { timeOfDay = it }
+    }
   }
 
   fun setFogOptions(opts: FogOptions?) {
@@ -500,16 +663,44 @@ class DaylightController {
     _fogOptions = parseFog(raw)
   }
 
-  /** Evaluates the current solar/sky state, or `null` when `timeOfDay` (and sky/solar) are off. */
+  /**
+   * Evaluates the current solar/sky state, or `null` when `timeOfDay` (and sky/solar) are off.
+   * Supports live scrubbing and automatically re-solves any active symbolic solar event.
+   */
   fun evaluate(): DaylightState? {
+    val eventHour = (activeTimeOfDayEvent ?: activeMood?.timeOfDayEvent)?.let {
+      resolveSolarEventTime(it, _solarOptions)
+    }
+    val sceneSolarHour =
+      _solarOptions?.timeOfDayEvent?.let { resolveSolarEventTime(it, _solarOptions) }
+        ?: _solarOptions?.timeOfDay
     val h =
-      timeOfDay
-        ?: if (_skyOptions != null || _solarOptions?.timeOfDay != null) {
-          _solarOptions?.timeOfDay ?: 12.0
+      eventHour
+        ?: timeOfDay
+        ?: if (_skyOptions != null || sceneSolarHour != null) {
+          sceneSolarHour ?: 12.0
         } else {
           return null
         }
     return evaluateDaylightState(h, sunAzimuthDeg, activeMood, _solarOptions)
+  }
+
+  /**
+   * Computes effective decoupled `MOZ_lightmap` intensity for the active daylight state
+   * (returns clamped unscaled [baseIntensity] when daylight is inactive).
+   */
+  fun effectiveLightmapIntensity(baseIntensity: Double, role: LightMapRole): Double {
+    val base = if (baseIntensity.isFinite() && baseIntensity > 0.0) baseIntensity else 0.0
+    val state = evaluate() ?: return base
+    val mode = activeMood?.daylightLamps ?: daylightLamps
+    return computeEffectiveLightmapIntensity(
+      baseIntensity = base,
+      role = role,
+      skyAmbientFactor = state.skyAmbientFactor.toDouble(),
+      autoLampFactor = state.autoLampFactor.toDouble(),
+      daylightLampsMode = mode,
+      moodScale = state.lightMapIntensityScale.toDouble(),
+    )
   }
 
   /** Returns effective sky options with active `mood.sky` merged onto baseline `skyOptions`. */
@@ -597,24 +788,361 @@ class DaylightController {
     val PRESETS: Map<String, Double> =
       mapOf(
         "dawn" to 6.0,
+        "blue-hour-morning" to 5.75,
+        "sunrise" to 6.0,
+        "golden-hour-morning" to 6.5,
         "morning" to 9.0,
         "day" to 12.0,
         "noon" to 12.0,
+        "midday" to 12.0,
+        "afternoon" to 16.5,
         "golden-hour" to 17.5,
         "golden_hour" to 17.5,
         "goldenhour" to 17.5,
+        "golden-hour-evening" to 17.5,
+        "sunset" to 18.0,
+        "blue-hour" to 18.2,
+        "blue_hour" to 18.2,
+        "bluehour" to 18.2,
+        "blue-hour-evening" to 18.2,
         "dusk" to 18.25,
+        "twilight" to 18.25,
         "night" to 22.5,
+        "midnight" to 0.0,
       )
 
-    fun parseTimeOfDay(raw: String?): Double? {
+    private fun wrap24(x: Double): Double = ((x % 24.0) + 24.0) % 24.0
+
+    /** Returns the canonical solar event key if [raw] matches a supported solar event name. */
+    fun isSolarEventName(raw: String?): String? {
       if (raw == null) return null
-      val s = raw.trim().lowercase()
+      val key =
+        when (val k = normalizeMoodKey(raw)) {
+          "goldenhour" -> "golden-hour"
+          "bluehour" -> "blue-hour"
+          "goldenhour-morning" -> "golden-hour-morning"
+          "goldenhour-evening" -> "golden-hour-evening"
+          "bluehour-morning" -> "blue-hour-morning"
+          "bluehour-evening" -> "blue-hour-evening"
+          else -> k
+        }
+      return if (PRESETS.containsKey(key)) key else null
+    }
+
+    /**
+     * Continuous C1 Tanner/Planckian correlated color temperature (`1000..40000 K`) to linear
+     * sRGB `DoubleArray(3)` in `[0, 1]`. Mirrors `daylight.ts::kelvinToLinearRgb`.
+     */
+    fun kelvinToLinearRgb(kelvin: Double): DoubleArray {
+      val k = if (kelvin.isFinite()) max(1000.0, min(40000.0, kelvin)) else 5750.0
+      val t = k / 100.0
+      val rLo = 1.0
+      val gLo = clamp01((99.4708025861 * ln(t) - 161.1195681661) / 255.0)
+      val bLo =
+        if (t <= 19.0) {
+          0.0
+        } else {
+          clamp01((138.5177312231 * ln(t - 10.0) - 305.0447927307) / 255.0) *
+            smoothstep(19.0, 20.5, t)
+        }
+      fun lin(c: Double): Double {
+        val x = clamp01(c)
+        return if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
+      }
+      if (t <= 64.0) {
+        return doubleArrayOf(lin(rLo), lin(gLo), lin(bLo))
+      }
+      val rHi = clamp01((329.698727446 * (t - 60.0).pow(-0.1332047592)) / 255.0)
+      val gHi = clamp01((288.1221695283 * (t - 60.0).pow(-0.0755148492)) / 255.0)
+      val bHi = 1.0
+      val w = smoothstep(64.0, 68.0, t)
+      return doubleArrayOf(
+        lin(rLo + (rHi - rLo) * w),
+        lin(gLo + (gHi - gLo) * w),
+        lin(bLo + (bHi - bLo) * w),
+      )
+    }
+
+    // Physical solar-elevation knots (strictly ascending deg):
+    // [elev, zR,zG,zB, hR,hG,hB, gR,gG,gB, sunCCT_K, sunIntensity, ambientIntensity]
+    private val SOLAR_ELEVATION_KNOTS: Array<DoubleArray> =
+      arrayOf(
+        doubleArrayOf(-18.0, 0.02, 0.03, 0.08, 0.04, 0.06, 0.12, 0.03, 0.03, 0.05, 1850.0, 0.00, 0.10),
+        doubleArrayOf(-12.0, 0.04, 0.07, 0.17, 0.09, 0.12, 0.24, 0.05, 0.05, 0.08, 1850.0, 0.00, 0.14),
+        doubleArrayOf(-6.0, 0.09, 0.16, 0.36, 0.34, 0.28, 0.42, 0.08, 0.08, 0.11, 1850.0, 0.00, 0.24),
+        doubleArrayOf(-2.0, 0.16, 0.25, 0.48, 0.78, 0.42, 0.28, 0.12, 0.11, 0.12, 1850.0, 0.00, 0.36),
+        doubleArrayOf(0.0, 0.20, 0.32, 0.56, 0.92, 0.49, 0.28, 0.15, 0.13, 0.13, 1850.0, 0.18, 0.45),
+        doubleArrayOf(3.0, 0.24, 0.41, 0.69, 0.94, 0.60, 0.36, 0.20, 0.18, 0.16, 2800.0, 0.78, 0.58),
+        doubleArrayOf(6.0, 0.27, 0.48, 0.78, 0.91, 0.70, 0.49, 0.24, 0.22, 0.20, 3600.0, 1.38, 0.70),
+        doubleArrayOf(15.0, 0.31, 0.56, 0.89, 0.81, 0.83, 0.88, 0.30, 0.28, 0.26, 4800.0, 2.25, 0.90),
+        doubleArrayOf(35.0, 0.32, 0.58, 0.92, 0.76, 0.86, 0.96, 0.32, 0.30, 0.28, 5650.0, 2.72, 0.99),
+        doubleArrayOf(65.0, 0.30, 0.57, 0.94, 0.74, 0.86, 0.97, 0.33, 0.31, 0.29, 6050.0, 2.80, 1.00),
+        doubleArrayOf(90.0, 0.28, 0.56, 0.95, 0.73, 0.86, 0.98, 0.33, 0.31, 0.29, 6200.0, 2.82, 1.00),
+      )
+
+    /**
+     * Evaluates pure, deterministic, C1-continuous physical solar & sky lighting solely from
+     * solar elevation ([elevationDeg] clamped to `[-90, 90]`).
+     * Mirrors `daylight.ts::evaluateSolarElevationLighting` 1:1.
+     */
+    fun evaluateSolarElevationLighting(elevationDeg: Double): SolarElevationLighting {
+      val e = if (elevationDeg.isFinite()) max(-90.0, min(90.0, elevationDeg)) else 45.0
+      val knots = SOLAR_ELEVATION_KNOTS
+      val last = knots.size - 1
+      var i = 0
+      if (e >= knots[last][0]) {
+        i = last - 1
+      } else if (e > knots[0][0]) {
+        while (i < last - 1 && e > knots[i + 1][0]) {
+          i++
+        }
+      }
+      val a = knots[i]
+      val b = knots[i + 1]
+      val u = smoothstep(a[0], b[0], e)
+      fun mixK(k: Int): Double = a[k] + (b[k] - a[k]) * u
+      val skyZenith = doubleArrayOf(mixK(1), mixK(2), mixK(3))
+      val skyHorizon = doubleArrayOf(mixK(4), mixK(5), mixK(6))
+      val groundColor = doubleArrayOf(mixK(7), mixK(8), mixK(9))
+      val sunColorTempK = mixK(10)
+      val sunColor = kelvinToLinearRgb(sunColorTempK)
+      val sunIntensity =
+        when {
+          e <= -1.5 -> 0.0
+          e < 0.0 -> 0.18 * smoothstep(-1.5, 0.0, e)
+          else -> mixK(11)
+        }
+      val sunsetGlow = smoothstep(-14.0, -1.0, e) * (1.0 - smoothstep(4.0, 22.0, e))
+      val ambientIntensity = mixK(12)
+      val hemisphereIntensity = 0.9 * ambientIntensity
+      val skyAmbientFactor = 0.06 + 0.94 * smoothstep(-12.0, 20.0, e)
+      val autoLampFactor = smoothstep(10.0, -4.0, e)
+      return SolarElevationLighting(
+        elevationDeg = e,
+        skyZenith = skyZenith,
+        skyHorizon = skyHorizon,
+        groundColor = groundColor,
+        fogHorizonColor = skyHorizon.copyOf(),
+        sunColorTempK = sunColorTempK,
+        sunColor = sunColor,
+        sunIntensity = sunIntensity,
+        sunsetGlow = sunsetGlow,
+        ambientIntensity = ambientIntensity,
+        hemisphereIntensity = hemisphereIntensity,
+        skyAmbientFactor = skyAmbientFactor,
+        autoLampFactor = autoLampFactor,
+      )
+    }
+
+    private fun spencerDeclEq(doy: Int, hour: Double): Pair<Double, Double> {
+      val g = (2.0 * PI / 365.0) * ((doy - 1).toDouble() + (hour - 12.0) / 24.0)
+      val eq =
+        229.18 *
+          (0.000075 +
+            0.001868 * cos(g) -
+            0.032077 * sin(g) -
+            0.014615 * cos(2.0 * g) -
+            0.040849 * sin(2.0 * g))
+      val decl =
+        0.006918 -
+          0.399912 * cos(g) +
+          0.070257 * sin(g) -
+          0.006758 * cos(2.0 * g) +
+          0.000907 * sin(2.0 * g) -
+          0.002697 * cos(3.0 * g) +
+          0.00148 * sin(3.0 * g)
+      return eq to decl
+    }
+
+    /**
+     * Analytically solves daily solar event clock hours in `[0, 24)` matching
+     * [computeSolarPosition] (Spencer/NOAA ephemeris) with 1-step refinement and
+     * polar-day/polar-night classification. Mirrors `daylight.ts::solveSolarEvents`.
+     */
+    fun solveSolarEvents(
+      latitudeDeg: Double,
+      date: String? = null,
+      northYawDeg: Double = 0.0,
+      longitudeDeg: Double = 0.0,
+      tzOffsetHours: Double? = null,
+    ): SolarEvents {
+      val rad = PI / 180.0
+      val lat = if (latitudeDeg.isFinite()) max(-90.0, min(90.0, latitudeDeg)) else 0.0
+      val lon = if (longitudeDeg.isFinite()) max(-180.0, min(180.0, longitudeDeg)) else 0.0
+      val tz =
+        if (tzOffsetHours != null && tzOffsetHours.isFinite()) {
+          max(-14.0, min(14.0, tzOffsetHours))
+        } else {
+          lon / 15.0
+        }
+      val ny = parseSunAzimuth(northYawDeg, 0.0)
+      val doy = dayOfYear(date)
+      val sinLat = sin(lat * rad)
+      val cosLat = cos(lat * rad)
+
+      val (eq0, _) = spencerDeclEq(doy, 12.0)
+      val noon0 = wrap24((720.0 - 4.0 * lon - eq0 + 60.0 * tz) / 60.0)
+      val (eqN, declN) = spencerDeclEq(doy, noon0)
+      val solarNoonHours = wrap24((720.0 - 4.0 * lon - eqN + 60.0 * tz) / 60.0)
+      val solarMidnightHours = wrap24(solarNoonHours + 12.0)
+      val sinD = sin(declN)
+      val cosD = cos(declN)
+      val maxElevationDeg = asin(max(-1.0, min(1.0, sinLat * sinD + cosLat * cosD))) / rad
+      val minElevationDeg = asin(max(-1.0, min(1.0, sinLat * sinD - cosLat * cosD))) / rad
+
+      val sinRise = sin(-0.833 * rad)
+      val denom = cosLat * cosD
+      val cosRise =
+        if (abs(denom) < 1e-12) {
+          if (sinLat * sinD >= sinRise) -2.0 else 2.0
+        } else {
+          (sinRise - sinLat * sinD) / denom
+        }
+      val polarState =
+        when {
+          cosRise <= -1.0 -> PolarState.POLAR_DAY
+          cosRise >= 1.0 -> PolarState.POLAR_NIGHT
+          else -> PolarState.NORMAL
+        }
+      val dayLengthHours =
+        when (polarState) {
+          PolarState.POLAR_DAY -> 24.0
+          PolarState.POLAR_NIGHT -> 0.0
+          PolarState.NORMAL -> (2.0 * acos(cosRise) / rad) / 15.0
+        }
+
+      fun solveCrossing(targetDeg: Double, rising: Boolean): Double? {
+        val sinT = sin(targetDeg * rad)
+        fun at(eq: Double, decl: Double): Double? {
+          val d = cosLat * cos(decl)
+          if (abs(d) < 1e-12) return null
+          val cosHa = (sinT - sinLat * sin(decl)) / d
+          if (cosHa > 1.0 || cosHa < -1.0) return null
+          val haDeg = (acos(cosHa) / rad) * if (rising) -1.0 else 1.0
+          return wrap24((720.0 + 4.0 * haDeg - 4.0 * lon - eq + 60.0 * tz) / 60.0)
+        }
+        var h = at(eqN, declN) ?: return null
+        for (iter in 0 until 6) {
+          val (eqI, declI) = spencerDeclEq(doy, h)
+          val next = at(eqI, declI) ?: return null
+          val rawDiff = abs(next - h)
+          val diff = if (rawDiff > 12.0) 24.0 - rawDiff else rawDiff
+          h = next
+          if (diff <= 1e-5) break
+        }
+        val (eqV, declV) = spencerDeclEq(doy, h)
+        val tst = (((h * 60.0 + eqV + 4.0 * lon - 60.0 * tz) % 1440.0) + 1440.0) % 1440.0
+        val ha = (tst / 4.0 - 180.0) * rad
+        val ev =
+          asin(max(-1.0, min(1.0, sinLat * sin(declV) + cosLat * cos(declV) * cos(ha)))) / rad
+        return if (abs(ev - targetDeg) <= 0.05) h else null
+      }
+
+      return SolarEvents(
+        polarState = polarState,
+        dayLengthHours = dayLengthHours,
+        minElevationDeg = minElevationDeg,
+        maxElevationDeg = maxElevationDeg,
+        solarNoonHours = solarNoonHours,
+        solarMidnightHours = solarMidnightHours,
+        declinationDeg = declN / rad,
+        eqTimeMinutes = eqN,
+        dayOfYear = doy,
+        northYawDeg = ny,
+        dawn = solveCrossing(-6.0, true),
+        blueHourMorning = solveCrossing(-4.5, true),
+        sunrise = solveCrossing(-0.833, true),
+        goldenHourMorning = solveCrossing(6.0, true),
+        morning = solveCrossing(15.0, true),
+        midday = solarNoonHours,
+        afternoon = solveCrossing(25.0, false),
+        goldenHour = solveCrossing(6.0, false),
+        sunset = solveCrossing(-0.833, false),
+        blueHour = solveCrossing(-4.5, false),
+        dusk = solveCrossing(-6.0, false),
+        night = solveCrossing(-18.0, false),
+      )
+    }
+
+    /**
+     * Resolves a symbolic solar event name into a clock hour in `[0, 24)`.
+     * Dynamically solves against [solar] when provided, clamping uncrossed polar/white-night
+     * targets to `solarMidnightHours` or `solarNoonHours` (never returns `NaN`).
+     */
+    fun resolveSolarEventTime(name: String, solar: SolarOptions? = null): Double? {
+      val key = isSolarEventName(name) ?: return null
+      if (solar == null || !solar.latitude.isFinite()) return PRESETS[key]
+      val ev =
+        solveSolarEvents(
+          latitudeDeg = solar.latitude,
+          date = solar.date,
+          northYawDeg = solar.northYawDeg ?: 0.0,
+          longitudeDeg = solar.longitude ?: 0.0,
+          tzOffsetHours = solar.tzOffsetHours,
+        )
+      fun pick(v: Double?, targetDeg: Double): Double =
+        v ?: if (ev.minElevationDeg >= targetDeg) ev.solarMidnightHours else ev.solarNoonHours
+      return when (key) {
+        "dawn" -> pick(ev.dawn, -6.0)
+        "blue-hour-morning" -> pick(ev.blueHourMorning, -4.5)
+        "sunrise" -> pick(ev.sunrise, -0.833)
+        "golden-hour-morning" -> pick(ev.goldenHourMorning, 6.0)
+        "morning" -> pick(ev.morning, 15.0)
+        "midday", "noon", "day" -> ev.midday
+        "afternoon" -> pick(ev.afternoon, 25.0)
+        "golden-hour", "golden-hour-evening" -> pick(ev.goldenHour, 6.0)
+        "sunset" -> pick(ev.sunset, -0.833)
+        "blue-hour", "blue-hour-evening" -> pick(ev.blueHour, -4.5)
+        "dusk", "twilight" -> pick(ev.dusk, -6.0)
+        "night" -> pick(ev.night, -18.0)
+        "midnight" -> ev.solarMidnightHours
+        else -> PRESETS[key]
+      }
+    }
+
+    /**
+     * Computes effective decoupled `MOZ_lightmap` intensity for continuous solar scrubbing.
+     * Mirrors `daylight.ts::computeEffectiveLightmapIntensity`.
+     */
+    fun computeEffectiveLightmapIntensity(
+      baseIntensity: Double,
+      role: LightMapRole,
+      skyAmbientFactor: Double,
+      autoLampFactor: Double,
+      daylightLampsMode: DaylightLampsMode = DaylightLampsMode.AUTO,
+      moodScale: Double? = null,
+    ): Double {
+      val base = if (baseIntensity.isFinite() && baseIntensity > 0.0) baseIntensity else 0.0
+      val ms =
+        if (moodScale != null && moodScale.isFinite() && moodScale >= 0.0) min(10.0, moodScale)
+        else 1.0
+      return when (role) {
+        LightMapRole.SKY_AMBIENT -> {
+          val sf = if (skyAmbientFactor.isFinite()) clamp01(skyAmbientFactor) else 1.0
+          base * sf * ms
+        }
+        LightMapRole.ELECTRIC -> {
+          val af = if (autoLampFactor.isFinite()) clamp01(autoLampFactor) else 0.0
+          val ef =
+            when (daylightLampsMode) {
+              DaylightLampsMode.OFF -> 0.0
+              DaylightLampsMode.ON -> 1.0
+              DaylightLampsMode.AUTO, DaylightLampsMode.ALL_PUNCTUAL -> af
+            }
+          base * ef * ms
+        }
+        LightMapRole.COMBINED -> base * ms
+      }
+    }
+
+    fun parseTimeOfDay(raw: String?, solar: SolarOptions? = null): Double? {
+      if (raw == null) return null
+      val s = raw.trim().lowercase(Locale.ROOT)
       if (s.isEmpty() || s == "off" || s == "none" || s == "false") return null
-      PRESETS[s]?.let { return it }
+      resolveSolarEventTime(s, solar)?.let { return wrap24(it) }
       val n = s.toDoubleOrNull() ?: return null
       if (!n.isFinite()) return null
-      return ((n % 24.0) + 24.0) % 24.0
+      return wrap24(n)
     }
 
     fun parseSunAzimuth(raw: Double, fallback: Double = 145.0): Double {
@@ -1136,17 +1664,17 @@ class DaylightController {
         (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
           ?: fallbackName?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
       val hasTodKey = map.containsKey("timeOfDay") || map.containsKey("time_of_day")
-      val todRaw = if (map.containsKey("timeOfDay")) map["timeOfDay"] else map["time_of_day"]
-      val timeOfDay: Double? =
+      val todRaw = map["timeOfDay"] ?: map["time_of_day"]
+      val (timeOfDay, timeOfDayEvent) =
         if (hasTodKey) {
           when (todRaw) {
-            is String -> parseTimeOfDay(todRaw)
-            is Number ->
-              todRaw.toDouble().takeIf { it.isFinite() }?.let { ((it % 24.0) + 24.0) % 24.0 }
-            else -> null
+            is String -> parseTimeOfDay(todRaw) to isSolarEventName(todRaw)
+            is Number -> (todRaw.toDouble().takeIf { it.isFinite() }?.let { wrap24(it) }) to null
+            else -> null to null
           }
         } else {
-          name?.let { PRESETS[normalizeMoodKey(it)] }
+          val ev = name?.let { isSolarEventName(normalizeMoodKey(it)) }
+          (ev?.let { PRESETS[it] }) to ev
         }
       val lamps =
         ((map["daylightLamps"] ?: map["daylight_lamps"]) as? String)?.let {
@@ -1185,6 +1713,9 @@ class DaylightController {
         sky = skyOv,
         hasFogOverride = hasFogOv,
         fog = fogOv,
+        timeOfDayEvent = timeOfDayEvent,
+        lightMapIntensityScale =
+          nonNegFloat(map["lightMapIntensityScale"] ?: map["light_map_intensity_scale"], 10.0),
       )
     }
 
@@ -1222,7 +1753,7 @@ class DaylightController {
       val key = normalizeMoodKey(trimmed)
       catalog?.get(key)?.let { return it }
       val hour = parseTimeOfDay(trimmed) ?: return null
-      return MoodPreset(name = key, timeOfDay = hour)
+      return MoodPreset(name = key, timeOfDay = hour, timeOfDayEvent = isSolarEventName(trimmed))
     }
 
     fun evaluateDaylightState(
@@ -1231,15 +1762,21 @@ class DaylightController {
       preset: MoodPreset? = null,
       solar: SolarOptions? = null,
     ): DaylightState {
-      val effectiveHour = preset?.timeOfDay ?: rawHour
-      val hour = if (effectiveHour.isFinite()) ((effectiveHour % 24.0) + 24.0) % 24.0 else 12.0
+      val validSolar = solar?.takeIf { it.latitude.isFinite() }
+      val effectiveHour =
+        (if (validSolar != null) {
+          preset?.timeOfDayEvent?.let { resolveSolarEventTime(it, validSolar) }
+        } else {
+          null
+        }) ?: preset?.timeOfDay ?: rawHour
+      val hour = if (effectiveHour.isFinite()) wrap24(effectiveHour) else 12.0
       val sunAzimuthDeg: Double
       val elevationDeg: Double
       val sx: Double
       val sy: Double
       val sz: Double
-      if (solar != null && solar.latitude.isFinite()) {
-        val pos = computeSolarPosition(solar, hour)
+      if (validSolar != null) {
+        val pos = computeSolarPosition(validSolar, hour)
         sunAzimuthDeg = pos.azimuthDeg
         elevationDeg = pos.elevationDeg
         sx = pos.unitDir[0]
@@ -1256,6 +1793,9 @@ class DaylightController {
         sz = cosEl * cos(azRad)
       }
 
+      val sLen = hypot(hypot(sx, sy), sz).let { if (it > 0.0) it else 1.0 }
+      val sunDirection =
+        floatArrayOf((sx / sLen).toFloat(), (sy / sLen).toFloat(), (sz / sLen).toFloat())
       val isNight = elevationDeg < -4.0
       val lightDirection =
         if (isNight) {
@@ -1265,46 +1805,39 @@ class DaylightController {
           val mLen = hypot(hypot(mx, my), mz).let { if (it > 0.0) it else 1.0 }
           floatArrayOf((mx / mLen).toFloat(), (my / mLen).toFloat(), (mz / mLen).toFloat())
         } else {
-          val sLen = hypot(hypot(sx, sy), sz).let { if (it > 0.0) it else 1.0 }
-          floatArrayOf((sx / sLen).toFloat(), (sy / sLen).toFloat(), (sz / sLen).toFloat())
+          sunDirection.copyOf()
         }
 
-      val dayT = smoothstep(-6.0, 15.0, elevationDeg)
-      val horizonWarmth = 1.0 - smoothstep(0.0, 32.0, max(0.0, elevationDeg))
-      val twilightPeak =
-        smoothstep(-12.0, 0.0, elevationDeg) * (1.0 - smoothstep(4.0, 24.0, elevationDeg))
-
-      val noonSun = floatArrayOf(1.0f, 0.98f, 0.94f)
-      val goldenSun = floatArrayOf(1.0f, 0.62f, 0.30f)
+      val solarL = evaluateSolarElevationLighting(elevationDeg)
       val moonColor = floatArrayOf(0.55f, 0.68f, 0.92f)
-      val daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth)
-      val baseSunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
-      val baseSunIntensity = (if (dayT > 0.0) 0.12 + 2.68 * dayT.pow(0.85) else 0.12).toFloat()
-
-      val nightZenith = floatArrayOf(0.04f, 0.06f, 0.14f)
-      val twilightZenith = floatArrayOf(0.22f, 0.30f, 0.52f)
-      val dayZenith = floatArrayOf(0.32f, 0.58f, 0.92f)
+      val solarSunCol =
+        floatArrayOf(
+          solarL.sunColor[0].toFloat(),
+          solarL.sunColor[1].toFloat(),
+          solarL.sunColor[2].toFloat(),
+        )
+      val baseSunColor = lerpRgb(moonColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
+      val moonIntensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevationDeg))
+      val baseSunIntensity = (solarL.sunIntensity + moonIntensity).toFloat()
       val baseSkyZenith =
-        lerpRgb(
-          lerpRgb(nightZenith, dayZenith, smoothstep(-8.0, 22.0, elevationDeg)),
-          twilightZenith,
-          twilightPeak * 0.6,
+        floatArrayOf(
+          solarL.skyZenith[0].toFloat(),
+          solarL.skyZenith[1].toFloat(),
+          solarL.skyZenith[2].toFloat(),
         )
-
-      val nightHorizon = floatArrayOf(0.07f, 0.09f, 0.16f)
-      val twilightHorizon = floatArrayOf(0.92f, 0.52f, 0.32f)
-      val dayHorizon = floatArrayOf(0.76f, 0.86f, 0.96f)
       val baseSkyHorizon =
-        lerpRgb(
-          lerpRgb(nightHorizon, dayHorizon, smoothstep(-8.0, 22.0, elevationDeg)),
-          twilightHorizon,
-          twilightPeak * 0.85,
+        floatArrayOf(
+          solarL.skyHorizon[0].toFloat(),
+          solarL.skyHorizon[1].toFloat(),
+          solarL.skyHorizon[2].toFloat(),
         )
-
-      val nightGround = floatArrayOf(0.05f, 0.05f, 0.07f)
-      val dayGround = floatArrayOf(0.32f, 0.30f, 0.28f)
-      val baseGround = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
-      val baseAmbient = (0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg)).toFloat()
+      val baseGround =
+        floatArrayOf(
+          solarL.groundColor[0].toFloat(),
+          solarL.groundColor[1].toFloat(),
+          solarL.groundColor[2].toFloat(),
+        )
+      val baseAmbient = solarL.ambientIntensity.toFloat()
 
       val bounceOff = preset?.bounceOff ?: false
       val sunColor = preset?.sunColor?.copyOf() ?: baseSunColor
@@ -1321,6 +1854,7 @@ class DaylightController {
       val emissiveScale = preset?.emissiveScale ?: 1.0f
       val glassEnvAttenuation = preset?.glassEnvAttenuation ?: 1.0f
       val exposure = preset?.exposure
+      val lightMapIntensityScale = preset?.lightMapIntensityScale ?: 1.0f
 
       return DaylightState(
         hour = hour,
@@ -1341,6 +1875,15 @@ class DaylightController {
         emissiveScale = emissiveScale,
         glassEnvAttenuation = glassEnvAttenuation,
         exposure = exposure,
+        solarElevationDeg = elevationDeg,
+        solarAzimuthDeg = sunAzimuthDeg,
+        sunDirection = sunDirection,
+        sunColorTempK = solarL.sunColorTempK,
+        sunsetGlow = solarL.sunsetGlow.toFloat(),
+        fogHorizonColor = skyHorizonColor.copyOf(),
+        autoLampFactor = solarL.autoLampFactor.toFloat(),
+        skyAmbientFactor = solarL.skyAmbientFactor.toFloat(),
+        lightMapIntensityScale = lightMapIntensityScale,
       )
     }
 
@@ -1353,21 +1896,15 @@ class DaylightController {
       if (mode == DaylightLampsMode.ON) return 1.0f
       if (mode == DaylightLampsMode.OFF) return if (trait != null) 0.0f else 1.0f
 
-      val duskThreshold: Double
-      val fadeWidth: Double
       if (trait != null) {
-        duskThreshold = trait.duskThreshold
-        fadeWidth = trait.fadeWidth
-      } else if (mode == DaylightLampsMode.ALL_PUNCTUAL) {
-        duskThreshold = 10.0
-        fadeWidth = 12.0
-      } else {
-        return 1.0f
+        val half = max(0.25, trait.fadeWidth * 0.5)
+        return smoothstep(trait.duskThreshold + half, trait.duskThreshold - half, elevationDeg)
+          .toFloat()
       }
-
-      val half = max(0.25, fadeWidth * 0.5)
-      val t = clamp01((duskThreshold + half - elevationDeg) / (2.0 * half))
-      return (t * t * (3.0 - 2.0 * t)).toFloat()
+      if (mode == DaylightLampsMode.ALL_PUNCTUAL) {
+        return smoothstep(10.0, -4.0, elevationDeg).toFloat()
+      }
+      return 1.0f
     }
 
     private fun skyHash3(ix: Int, iy: Int, iz: Int): Double {
@@ -1418,22 +1955,40 @@ class DaylightController {
 
       val mode = sky?.mode ?: SkyMode.GRADIENT
       val clouds = sky?.clouds?.takeIf { it.isFinite() }?.toDouble()?.coerceIn(0.0, 1.0) ?: 0.0
+      val elev = state.elevationDeg
+      val glow =
+        if (state.sunsetGlow.isFinite()) clamp01(state.sunsetGlow.toDouble())
+        else smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
+      val dayW = smoothstep(-6.0, -1.0, elev)
+      val dirVis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev))
+      val sDir = state.sunDirection
+      val sHLen = hypot(sDir[0].toDouble(), sDir[2].toDouble())
+      val hlx = if (sHLen > 1e-6) sDir[0].toDouble() / sHLen else 1.0
+      val hlz = if (sHLen > 1e-6) sDir[2].toDouble() / sHLen else 0.0
+      val nHLen = hypot(nx, nz)
+      val cpx = if (nHLen > 1e-6) nx / nHLen else 1.0
+      val spz = if (nHLen > 1e-6) nz / nHLen else 0.0
+      val azAlign = if (nHLen > 1e-6) max(0.0, cpx * hlx + spz * hlz) else 0.0
+
       if (sky == null || (mode == SkyMode.GRADIENT && clouds <= 0.0)) {
+        val ay = if (ny < 0.0) 0.0 else ny
+        var base =
+          if (ny < 0.0) state.skyHorizonColor.copyOf()
+          else lerpRgb(state.skyHorizonColor, state.skyZenithColor, clamp01(ny).pow(0.55))
+        if (glow > 1e-4) {
+          val gw = (1.0 - ay).pow(4.0) * glow * (0.15 + 0.85 * azAlign.pow(1.5)) * 0.45
+          base = lerpRgb(base, floatArrayOf(0.98f, 0.48f, 0.24f), gw)
+        }
         if (ny < 0.0) {
           val g = smoothstep(0.0, 0.25, -ny)
-          return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+          return lerpRgb(base, state.groundColor, g)
         }
-        val zenithT = clamp01(ny).pow(0.55)
-        val base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
         val ld = state.lightDirection
         val sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2]
         val clampedDot = max(0.0, sunDot)
-        val halo =
-          clampedDot.pow(if (state.isNight) 24.0 else 14.0) *
-            (if (state.isNight) 0.25 else 0.45)
-        val disc =
-          smoothstep(0.9992, 0.99985, sunDot) * (if (state.isNight) 1.2 else 4.5)
-        val boost = (halo + disc).toFloat()
+        val halo = clampedDot.pow(24.0 - 10.0 * dayW) * (0.25 + 0.20 * dayW)
+        val disc = smoothstep(0.9992, 0.99985, sunDot) * (1.2 + 3.3 * dayW)
+        val boost = ((halo + disc) * dirVis).toFloat()
         return floatArrayOf(
           base[0] + state.sunColor[0] * boost,
           base[1] + state.sunColor[1] * boost,
@@ -1450,21 +2005,14 @@ class DaylightController {
       val ldx = ld[0].toDouble() / lLen
       val ldy = ld[1].toDouble() / lLen
       val ldz = ld[2].toDouble() / lLen
-      val night = state.isNight
-      val warmH = 1.0 - smoothstep(0.0, 32.0, max(0.0, state.elevationDeg))
+      val warmH = 1.0 - smoothstep(0.0, 32.0, max(0.0, elev))
       val twi =
         when (mode) {
           SkyMode.TWILIGHT -> 1.0
-          SkyMode.ATMOSPHERIC -> warmH * (if (night) 0.15 else 0.7)
-          SkyMode.GRADIENT -> 0.0
+          SkyMode.ATMOSPHERIC -> glow * 0.78
+          SkyMode.GRADIENT -> glow
         }
-      val hLen = max(1e-6, hypot(ldx, ldz))
-      val hlx = ldx / hLen
-      val hlz = ldz / hLen
-      val nHLen = hypot(nx, nz)
-      val cpx = if (nHLen > 1e-6) nx / nHLen else 1.0
-      val spz = if (nHLen > 1e-6) nz / nHLen else 0.0
-      val gg = if (night) 0.78 else 0.72
+      val gg = 0.78 - 0.06 * dayW
 
       val gnd = ny < 0.0
       val ay = if (gnd) 0.0 else ny
@@ -1479,6 +2027,7 @@ class DaylightController {
       var b = if (gnd) hc[2].toDouble() else mix(hc[2].toDouble(), zc[2].toDouble(), zt)
       val sd = nx * ldx + ny * ldy + nz * ldz
       val cd = max(0.0, sd)
+      val belt = (1.0 - ay).pow(4.0) * twi
       if (mode != SkyMode.GRADIENT) {
         val mid = if (mode == SkyMode.TWILIGHT) exp(-((ay - 0.24) / 0.16).pow(2.0)) * 0.45 else 0.0
         if (mid > 0.0) {
@@ -1491,30 +2040,34 @@ class DaylightController {
           g = mix(g, hc[1].toDouble(), haze)
           b = mix(b, hc[2].toDouble(), haze)
         }
-        val belt = (1.0 - ay).pow(4.0) * twi
         if (belt > 1e-4) {
-          val bw = belt * (0.35 + 0.65 * max(0.0, cpx * hlx + spz * hlz).pow(1.5)) * 0.65
+          val bw = belt * (0.35 + 0.65 * azAlign.pow(1.5)) * 0.65
           r = mix(r, if (mode == SkyMode.TWILIGHT) 0.98 else 0.96, bw)
           g = mix(g, if (mode == SkyMode.TWILIGHT) 0.44 else 0.58, bw)
           b = mix(b, if (mode == SkyMode.TWILIGHT) 0.24 else 0.32, bw)
         }
+      } else if (belt > 1e-4) {
+        val bw = belt * (0.15 + 0.85 * azAlign.pow(1.5)) * 0.45
+        r = mix(r, 0.98, bw)
+        g = mix(g, 0.48, bw)
+        b = mix(b, 0.24, bw)
       }
       if (gnd) {
         r = mix(r, gc[0].toDouble(), gb)
         g = mix(g, gc[1].toDouble(), gb)
         b = mix(b, gc[2].toDouble(), gb)
       }
-      val boostFade = smoothstep(-0.08, 0.04, ny)
+      val boostFade = smoothstep(-0.08, 0.04, ny) * dirVis
       if (boostFade > 0.0) {
         val boost =
           if (mode == SkyMode.GRADIENT) {
-            cd.pow(if (night) 24.0 else 14.0) * (if (night) 0.25 else 0.45) +
-              smoothstep(0.9992, 0.99985, sd) * (if (night) 1.2 else 4.5)
+            cd.pow(24.0 - 10.0 * dayW) * (0.25 + 0.20 * dayW) +
+              smoothstep(0.9992, 0.99985, sd) * (1.2 + 3.3 * dayW)
           } else {
             val dn = max(1e-6, 1.0 + gg * gg - 2.0 * gg * sd)
-            ((1.0 - gg * gg) / (dn * sqrt(dn))) * (if (night) 0.025 else 0.055 + 0.05 * warmH) +
-              cd.pow(if (night) 48.0 else 32.0) * (if (night) 0.18 else 0.38) +
-              smoothstep(0.9985, 0.9996, sd) * (if (night) 1.4 else 4.5)
+            ((1.0 - gg * gg) / (dn * sqrt(dn))) * (0.025 + (0.03 + 0.05 * warmH) * dayW) +
+              cd.pow(48.0 - 16.0 * dayW) * (0.18 + 0.20 * dayW) +
+              smoothstep(0.9985, 0.9996, sd) * (1.4 + 3.1 * dayW)
           }
         r += sc[0].toDouble() * boost * boostFade
         g += sc[1].toDouble() * boost * boostFade
@@ -1534,8 +2087,8 @@ class DaylightController {
           val lo = 0.74 - clouds * 0.48
           val mk = smoothstep(lo, lo + 0.26, fv) * cf * min(1.0, clouds * 1.15)
           if (mk > 1e-4) {
-            val sv = cd.pow(6.0) * (if (night) 0.12 else 0.42)
-            val lb = if (night) 0.16 else 0.86
+            val sv = cd.pow(6.0) * (0.12 + 0.30 * dayW)
+            val lb = 0.16 + 0.70 * dayW
             r = mix(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk)
             g = mix(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk)
             b = mix(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk)
@@ -2053,14 +2606,6 @@ class DaylightController {
             }
           else -> null
         }
-      val todRaw = m["timeOfDay"] ?: m["time_of_day"]
-      val tod =
-        when (todRaw) {
-          is String -> parseTimeOfDay(todRaw)
-          is Number ->
-            todRaw.toDouble().takeIf { it.isFinite() }?.let { ((it % 24.0) + 24.0) % 24.0 }
-          else -> null
-        }
       val tz =
         ((m["tzOffsetHours"] ?: m["tz_offset_hours"] ?: m["tzOffset"]) as? Number)
           ?.toDouble()
@@ -2071,14 +2616,23 @@ class DaylightController {
           ?.toDouble()
           ?.takeIf { it.isFinite() }
           ?.let { parseSunAzimuth(it, 0.0) }
-      return SolarOptions(
-        latitude = max(-90.0, min(90.0, lat)),
-        longitude = lon,
-        date = date,
-        timeOfDay = tod,
-        tzOffsetHours = tz,
-        northYawDeg = ny,
-      )
+      val baseSolar =
+        SolarOptions(
+          latitude = max(-90.0, min(90.0, lat)),
+          longitude = lon,
+          date = date,
+          timeOfDay = null,
+          tzOffsetHours = tz,
+          northYawDeg = ny,
+        )
+      val todRaw = m["timeOfDay"] ?: m["time_of_day"]
+      val (tod, todEvent) =
+        when (todRaw) {
+          is String -> parseTimeOfDay(todRaw, baseSolar) to isSolarEventName(todRaw)
+          is Number -> (todRaw.toDouble().takeIf { it.isFinite() }?.let { wrap24(it) }) to null
+          else -> null to null
+        }
+      return baseSolar.copy(timeOfDay = tod, timeOfDayEvent = todEvent)
     }
 
     /** Computes analytic distance fog blend factor in `[0, 1]`. */

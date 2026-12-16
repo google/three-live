@@ -751,6 +751,11 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let lightmap_tex_coord = parse_tc(lm_ext);
             let lightmap_intensity =
                 crate::scene::sanitize_lightmap_intensity(lm_ext["intensity"].as_f64(), 1.0);
+            let lightmap_role = crate::scene::parse_lightmap_role(
+                m["extras"]["xr"]["lightMapRole"]
+                    .as_str()
+                    .or_else(|| m["extras"]["xr"]["light_map_role"].as_str()),
+            );
             let mut lightmap_moods = std::collections::BTreeMap::new();
             if let Some(mood_obj) = m["extras"]["xr"]["lightMapMoods"].as_object() {
                 for (m_name, m_val) in mood_obj {
@@ -904,6 +909,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 lightmap_texture,
                 lightmap_tex_coord,
                 lightmap_intensity,
+                lightmap_role,
                 lightmap_moods,
                 clearcoat,
                 clearcoat_roughness,

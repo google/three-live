@@ -1049,7 +1049,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps daylight-controls sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2201,6 +2201,7 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'time-of-day':
+        if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setTimeOfDay?.(newVal);
         v?.render();
         break;
@@ -2220,12 +2221,17 @@ export class ThreeLiveElement extends BaseElement {
         v?.render();
         break;
 
+      case 'daylight-controls':
+        v?.setDaylightControls?.(newVal);
+        break;
+
       case 'sky':
       case 'sky-clouds':
       case 'ibl-neutrality':
       case 'solar-latitude':
       case 'solar-date':
       case 'north-yaw':
+        if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setSkyConfig?.({[name.replace(/-./g, (m) => m[1]!.toUpperCase())]: newVal});
         v?.render();
         break;
@@ -2862,6 +2868,17 @@ export class ThreeLiveElement extends BaseElement {
   }
   set daylightLamps(val: DaylightLampsMode) {
     this.setAttr('daylight-lamps', val);
+  }
+
+  get daylightControls(): string | null {
+    return this.getAttr('daylight-controls');
+  }
+  set daylightControls(val: string | boolean | null) {
+    if (val === null || val === undefined || val === false) {
+      this.removeAttribute('daylight-controls');
+    } else {
+      this.setAttr('daylight-controls', val === true ? '' : String(val));
+    }
   }
 
   get availableAnimations(): string[] {
@@ -4732,7 +4749,9 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    const target = e.target as HTMLElement | null;
+    const target =
+      ((typeof e.composedPath === 'function' ? e.composedPath()[0] : null) as HTMLElement | null) ??
+      (e.target as HTMLElement | null);
     if (target && target !== (this as unknown as HTMLElement)) {
       const tag = String((target as any).tagName || '').toUpperCase();
       if (
@@ -5328,6 +5347,9 @@ export class ThreeLiveElement extends BaseElement {
       mood: this.hasAttribute('mood') ? this.mood : undefined,
       sunAzimuth: this.sunAzimuth,
       daylightLamps: this.daylightLamps,
+      daylightControls: this.hasAttribute('daylight-controls')
+        ? (this.getAttr('daylight-controls') ?? '')
+        : null,
       sky: this.sky,
       skyClouds: this.getAttr('sky-clouds'),
       iblNeutrality: this.getAttr('ibl-neutrality'),

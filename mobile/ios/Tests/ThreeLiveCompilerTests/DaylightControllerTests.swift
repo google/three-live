@@ -586,4 +586,186 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(disBloom?.strength ?? -1, 0.35, accuracy: 1e-4)
     XCTAssertFalse(DaylightController.parseMoodFogOverride(["type": NSNull(), "far": 100.0]).hasOverride)
   }
+
+  func testF3ContinuousSolarCurvesAndGoldenParity() throws {
+    // 1. Kelvin Planckian curve golden parity (< 1e-4 vs Web/Rust/Android)
+    let kelvinGoldens: [(Double, SIMD3<Double>)] = [
+      (1850.0, SIMD3(1.0, 0.219944, 0.0)),
+      (2800.0, SIMD3(1.0, 0.403749, 0.115251)),
+      (3600.0, SIMD3(1.0, 0.547832, 0.288560)),
+      (4800.0, SIMD3(1.0, 0.745043, 0.570002)),
+      (5750.0, SIMD3(1.0, 0.887214, 0.789235)),
+      (6200.0, SIMD3(1.0, 0.950853, 0.890193)),
+      (6600.0, SIMD3(1.0, 0.985168, 0.989052)),
+      (10000.0, SIMD3(0.588681, 0.701615, 1.0)),
+    ]
+    for (k, exp) in kelvinGoldens {
+      let c = DaylightController.kelvinToLinearRgb(k)
+      XCTAssertEqual(c.x, exp.x, accuracy: 1e-4, "K=\(k) R")
+      XCTAssertEqual(c.y, exp.y, accuracy: 1e-4, "K=\(k) G")
+      XCTAssertEqual(c.z, exp.z, accuracy: 1e-4, "K=\(k) B")
+    }
+
+    // 2. Solar elevation curve golden parity
+    let elevGoldens: [(Double, Double, Double, Double, Double, Double, Double)] = [
+      (-18.0, 1850.0, 0.0, 0.0, 0.10, 0.06, 1.0),
+      (-6.0, 1850.0, 0.0, 0.670005, 0.24, 0.146748, 1.0),
+      (-1.5, 1850.0, 0.0, 0.995676, 0.374062, 0.297202, 0.915725),
+      (0.0, 1850.0, 0.18, 1.0, 0.45, 0.357422, 0.801749),
+      (3.0, 2800.0, 0.78, 1.0, 0.58, 0.485995, 0.5),
+      (6.0, 3600.0, 1.38, 0.965706, 0.70, 0.617666, 0.198251),
+      (15.0, 4800.0, 2.25, 0.336077, 0.90, 0.938324, 0.0),
+      (45.0, 5753.703704, 2.740741, 0.0, 0.992593, 1.0, 0.0),
+      (90.0, 6200.0, 2.82, 0.0, 1.0, 1.0, 0.0),
+    ]
+    for (e, k, sun, glow, amb, skyF, lamp) in elevGoldens {
+      let s = DaylightController.evaluateSolarElevationLighting(e)
+      XCTAssertEqual(s.sunColorTempK, k, accuracy: 1e-3, "e=\(e) K")
+      XCTAssertEqual(s.sunIntensity, sun, accuracy: 1e-4, "e=\(e) sun")
+      XCTAssertEqual(s.sunsetGlow, glow, accuracy: 1e-4, "e=\(e) glow")
+      XCTAssertEqual(s.ambientIntensity, amb, accuracy: 1e-4, "e=\(e) amb")
+      XCTAssertEqual(s.skyAmbientFactor, skyF, accuracy: 1e-4, "e=\(e) skyF")
+      XCTAssertEqual(s.autoLampFactor, lamp, accuracy: 1e-4, "e=\(e) lamp")
+    }
+
+    // 3. Continuity sweep across [-90, +90] in 0.25 deg steps + non-finite guard
+    var prev = DaylightController.evaluateSolarElevationLighting(-90.0)
+    var step = 1
+    while step <= 720 {
+      let e = -90.0 + Double(step) * 0.25
+      let cur = DaylightController.evaluateSolarElevationLighting(e)
+      XCTAssertTrue(cur.sunIntensity.isFinite && cur.sunsetGlow.isFinite)
+      XCTAssertLessThan(abs(cur.sunIntensity - prev.sunIntensity), 0.08)
+      XCTAssertLessThan(abs(cur.sunsetGlow - prev.sunsetGlow), 0.05)
+      XCTAssertLessThan(abs(cur.autoLampFactor - prev.autoLampFactor), 0.03)
+      XCTAssertLessThan(abs(cur.skyAmbientFactor - prev.skyAmbientFactor), 0.02)
+      prev = cur
+      step += 1
+    }
+    XCTAssertEqual(DaylightController.evaluateSolarElevationLighting(.nan).elevationDeg, 45.0, accuracy: 1e-6)
+
+    // 4. Analytical solar event solver: seasonal drift, timezone, southern hemisphere, polar
+    let sfJun = DaylightController.solveSolarEvents(latitudeDeg: 37.7749, date: "2026-06-21")
+    let sfDec = DaylightController.solveSolarEvents(latitudeDeg: 37.7749, date: "2026-12-21")
+    XCTAssertEqual(sfJun.polarState, .normal)
+    XCTAssertEqual(sfJun.dayLengthHours, 14.782661, accuracy: 1e-4)
+    XCTAssertEqual(sfJun.solarNoonHours, 12.022141, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sfJun.sunrise), 4.629849, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sfJun.goldenHour), 18.761419, accuracy: 1e-4)
+    let junSunset = try XCTUnwrap(sfJun.sunset)
+    let decSunset = try XCTUnwrap(sfDec.sunset)
+    XCTAssertEqual(junSunset, 19.414717, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sfJun.blueHour), 19.782453, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sfJun.dusk), 19.937376, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sfJun.night), 21.335282, accuracy: 1e-4)
+    XCTAssertEqual(decSunset, 16.738614, accuracy: 1e-4)
+    XCTAssertGreaterThan(junSunset - decSunset, 2.5)
+
+    let sfPdt = DaylightController.solveSolarEvents(
+      latitudeDeg: 37.7749, date: "2026-06-21", northYawDeg: 0.0,
+      longitudeDeg: -122.4194, tzOffsetHours: -7.0)
+    XCTAssertEqual(try XCTUnwrap(sfPdt.sunset), 20.576202, accuracy: 1e-4)
+
+    let sydDec = DaylightController.solveSolarEvents(
+      latitudeDeg: -33.8688, date: "2026-12-21", northYawDeg: 0.0,
+      longitudeDeg: 151.2093, tzOffsetHours: 10.0)
+    XCTAssertEqual(sydDec.dayLengthHours, 14.406318, accuracy: 1e-4)
+    XCTAssertEqual(try XCTUnwrap(sydDec.sunset), 19.088804, accuracy: 1e-4)
+
+    let trJun = DaylightController.solveSolarEvents(latitudeDeg: 71.0, date: "2026-06-21")
+    XCTAssertEqual(trJun.polarState, .polarDay)
+    XCTAssertEqual(trJun.dayLengthHours, 24.0, accuracy: 1e-6)
+    XCTAssertNil(trJun.sunrise)
+    XCTAssertNil(trJun.sunset)
+
+    let trDec = DaylightController.solveSolarEvents(latitudeDeg: 71.0, date: "2026-12-21")
+    XCTAssertEqual(trDec.polarState, .polarNight)
+    XCTAssertEqual(trDec.dayLengthHours, 0.0, accuracy: 1e-6)
+    XCTAssertNil(trDec.sunrise)
+    XCTAssertEqual(try XCTUnwrap(trDec.blueHour), 12.332748, accuracy: 1e-4)
+
+    let osloOpts = XRSolarOptions(latitude: 60.0, date: "2026-06-21")
+    let oslo = DaylightController.solveSolarEvents(latitudeDeg: 60.0, date: "2026-06-21")
+    XCTAssertNil(oslo.night)
+    XCTAssertEqual(
+      try XCTUnwrap(DaylightController.resolveSolarEventTime("night", solar: osloOpts)),
+      oslo.solarMidnightHours, accuracy: 1e-4)
+
+    // 5. Symbolic event retention & dynamic re-resolution on setSolarOptions
+    let ctrl = DaylightController()
+    ctrl.setSolarOptions(XRSolarOptions(latitude: 37.7749, date: "2026-06-21"))
+    ctrl.setTimeOfDayEvent("sunset")
+    let junState = try XCTUnwrap(ctrl.evaluate())
+    XCTAssertEqual(junState.hour, 19.414717, accuracy: 1e-4)
+    ctrl.setSolarOptions(XRSolarOptions(latitude: 37.7749, date: "2026-12-21"))
+    let decState = try XCTUnwrap(ctrl.evaluate())
+    XCTAssertEqual(decState.hour, 16.738614, accuracy: 1e-4)
+
+    // 6. Azimuth-aligned twilight sunsetGlow at -4.5 deg (blue hour)
+    let sfSolar = XRSolarOptions(latitude: 37.7749, date: "2026-06-21")
+    let blueHr = try XCTUnwrap(DaylightController.resolveSolarEventTime("blue-hour", solar: sfSolar))
+    let blueState = DaylightController.evaluateDaylightState(hour: blueHr, solar: sfSolar)
+    let sd = blueState.sunDirection
+    let toward = DaylightController.evaluateSkyDomeColor(direction: SIMD3(sd.x, 0.05, sd.z), state: blueState)
+    let away = DaylightController.evaluateSkyDomeColor(direction: SIMD3(-sd.x, 0.05, -sd.z), state: blueState)
+    XCTAssertGreaterThan(toward.x, away.x + 0.05)
+
+    // 7. Decoupled MOZ_lightmap roles + computeEffectiveLightmapIntensity
+    XCTAssertEqual(
+      DaylightController.computeEffectiveLightmapIntensity(
+        baseIntensity: 1.2, role: .skyAmbient, skyAmbientFactor: 0.5,
+        autoLampFactor: 0.8, daylightLampsMode: .auto),
+      0.6, accuracy: 1e-6)
+    XCTAssertEqual(
+      DaylightController.computeEffectiveLightmapIntensity(
+        baseIntensity: 1.2, role: .electric, skyAmbientFactor: 0.5,
+        autoLampFactor: 0.8, daylightLampsMode: .auto),
+      0.96, accuracy: 1e-6)
+    XCTAssertEqual(
+      DaylightController.computeEffectiveLightmapIntensity(
+        baseIntensity: 1.2, role: .electric, skyAmbientFactor: 0.5,
+        autoLampFactor: 0.8, daylightLampsMode: .off),
+      0.0, accuracy: 1e-6)
+    XCTAssertEqual(
+      DaylightController.computeEffectiveLightmapIntensity(
+        baseIntensity: 1.2, role: .combined, skyAmbientFactor: 0.06,
+        autoLampFactor: 1.0, daylightLampsMode: .auto, moodScale: 0.5),
+      0.6, accuracy: 1e-6)
+
+    let gltf: [String: Any] = [
+      "images": [["uri": "data:image/png;base64,AA=="]],
+      "textures": [["source": 0]],
+      "materials": [
+        [
+          "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.5]],
+          "extras": ["xr": ["lightMapRole": "sky-ambient"]],
+        ],
+        [
+          "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.2]],
+          "extras": ["xr": ["light_map_role": "electric"]],
+        ],
+      ],
+    ]
+    let mats = XRMaterialTextureSlots.parseFromGLTF(gltf)
+    XCTAssertEqual(mats[0].lightMapRole, .skyAmbient)
+    XCTAssertEqual(mats[1].lightMapRole, .electric)
+    let nightState = DaylightController.evaluateDaylightState(hour: 22.5)
+    let skyNight = try XCTUnwrap(mats[0].effectiveLightMap(forMood: nil, daylight: nightState, lampsMode: .auto))
+    let elecNight = try XCTUnwrap(mats[1].effectiveLightMap(forMood: nil, daylight: nightState, lampsMode: .auto))
+    XCTAssertEqual(skyNight.intensity, 1.5 * 0.06, accuracy: 1e-4)
+    XCTAssertEqual(elecNight.intensity, 1.2, accuracy: 1e-4)
+
+    // 8. P1-6a: Equinox grazing-tangent phantom crossings return nil & converged rise is < 0.05 deg
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 72.4, date: "2026-03-20").night)
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 62.4, date: "2026-04-15").night)
+    XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 84.4, date: "2026-03-20").dusk)
+    let poleEq = DaylightController.solveSolarEvents(latitudeDeg: 89.6, date: "2026-03-20")
+    XCTAssertNil(poleEq.sunset)
+    if let rise = poleEq.sunrise {
+      let pos = DaylightController.computeSolarPosition(
+        XRSolarOptions(latitude: 89.6, date: "2026-03-20"),
+        timeOfDay: rise)
+      XCTAssertEqual(pos.elevationDeg, -0.833, accuracy: 0.05)
+    }
+  }
 }

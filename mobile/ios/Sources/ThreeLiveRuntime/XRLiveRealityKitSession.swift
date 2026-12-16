@@ -263,6 +263,17 @@
     ) -> XRLightMapBinding? {
       session.activeLightMap(forMaterial: materialIndex, mood: mood)
     }
+
+    /// Resolves the active `MOZ_lightmap` binding modulated by `daylightController`'s continuous solar state.
+    public func effectiveLightMap(
+      forMaterial materialIndex: Int,
+      mood: String? = nil
+    ) -> XRLightMapBinding? {
+      let state = daylightController.evaluate()
+      let mode = daylightController.activeMood?.daylightLamps ?? daylightController.daylightLamps
+      return session.effectiveLightMap(
+        forMaterial: materialIndex, mood: mood, daylight: state, lampsMode: mode)
+    }
     private var applyingQualityPreset: Bool = false
     /// Active declarative rendering quality preset (parity with `<three-live quality>`).
     public private(set) var qualityPreset: XRQualityPreset = RenderScalePolicy.defaultQualityPreset
@@ -681,6 +692,13 @@
     /// Updates geographic solar ephemeris options (`extras.xr.solar`) and refreshes RealityKit daylight.
     public func setSolarOptions(_ opts: XRSolarOptions?) {
       daylightController.setSolarOptions(opts)
+      applyDaylight()
+    }
+
+    /// Sets a symbolic solar event shortcut (e.g. `"sunset"`, `"golden-hour"`, `"blue-hour"`),
+    /// re-solved automatically on subsequent `setSolarOptions(_:)` calls, and refreshes RealityKit daylight.
+    public func setTimeOfDayEvent(_ event: String?) {
+      daylightController.setTimeOfDayEvent(event)
       applyDaylight()
     }
 

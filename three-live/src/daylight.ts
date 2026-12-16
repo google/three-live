@@ -26,10 +26,13 @@ import {
   evaluateMaterialEnvIntensity,
   isReflectiveClearcoatGlass,
   parseDaylightLampsMode,
+  parseLightMapRole,
   parseSunAzimuth,
+  tryParseLightMapRole,
   type DaylightLampsMode,
   type FogOptions,
   type FogType,
+  type LightMapRole,
   type SkyMode,
 } from './constants';
 import type {LightingRole, LightingTraitOptions} from './xr-trait-schema';
@@ -38,10 +41,13 @@ export {
   evaluateMaterialEnvIntensity,
   isReflectiveClearcoatGlass,
   parseDaylightLampsMode,
+  parseLightMapRole,
   parseSunAzimuth,
+  tryParseLightMapRole,
   type DaylightLampsMode,
   type FogOptions,
   type FogType,
+  type LightMapRole,
   type SkyMode,
 };
 
@@ -66,6 +72,8 @@ export interface SolarOptions {
   readonly date?: string | number;
   /** Local clock time in hours (`0..24`). */
   readonly timeOfDay?: number;
+  /** Optional symbolic solar event name (e.g. `'sunset'`, `'golden-hour'`) for dynamic date/latitude re-resolution. */
+  readonly timeOfDayEvent?: string;
   /** Timezone UTC offset in hours (`-14..+14`; defaults to `longitude / 15` = local solar time). */
   readonly tzOffsetHours?: number;
   /** Compass yaw rotation in degrees (`0`: `-Z` is North, `+X` East, `+Z` South, `-X` West). */
@@ -88,6 +96,69 @@ export interface SolarPosition {
   readonly unitDir: readonly [number, number, number];
 }
 
+/** Polar day/night classification for a given latitude and date (against `-0.833°` horizon). */
+export type PolarState = 'normal' | 'polar-day' | 'polar-night';
+
+/** Analytically solved daily solar event times in `[0, 24)` (`null` when elevation threshold is never crossed). */
+export interface SolarEvents {
+  readonly polarState: PolarState;
+  /** Hours above `-0.833°` in `[0, 24]`. */
+  readonly dayLengthHours: number;
+  readonly minElevationDeg: number;
+  readonly maxElevationDeg: number;
+  readonly solarNoonHours: number;
+  readonly solarMidnightHours: number;
+  readonly declinationDeg: number;
+  readonly eqTimeMinutes: number;
+  readonly dayOfYear: number;
+  readonly northYawDeg: number;
+  /** Civil dawn (rising `-6°`). */
+  readonly dawn: number | null;
+  /** Morning blue hour (rising `-4.5°`). */
+  readonly blueHourMorning: number | null;
+  /** Apparent sunrise (rising `-0.833°`). */
+  readonly sunrise: number | null;
+  /** Morning golden hour end (rising `+6°`). */
+  readonly goldenHourMorning: number | null;
+  /** Low morning daylight (rising `+15°`). */
+  readonly morning: number | null;
+  /** Solar noon (culmination). */
+  readonly midday: number;
+  /** Afternoon sun (setting `+25°`). */
+  readonly afternoon: number | null;
+  /** Evening golden hour start (setting `+6°`). */
+  readonly goldenHour: number | null;
+  /** Apparent sunset (setting `-0.833°`). */
+  readonly sunset: number | null;
+  /** Evening blue hour (setting `-4.5°`). */
+  readonly blueHour: number | null;
+  /** Civil dusk (setting `-6°`). */
+  readonly dusk: number | null;
+  /** Astronomical night onset (setting `-18°`). */
+  readonly night: number | null;
+}
+
+/** Continuous C1 elevation-driven physical solar lighting output (all colors in linear RGB). */
+export interface SolarElevationLighting {
+  readonly elevationDeg: number;
+  readonly skyZenith: readonly [number, number, number];
+  readonly skyHorizon: readonly [number, number, number];
+  readonly groundColor: readonly [number, number, number];
+  readonly fogHorizonColor: readonly [number, number, number];
+  readonly sunColorTempK: number;
+  readonly sunColor: readonly [number, number, number];
+  /** Pure solar directional intensity (`0` at/below `-1.5°`, smoothly rising through twilight to zenith). */
+  readonly sunIntensity: number;
+  /** Twilight horizon glow intensity in `[0, 1]` (peaks `-1°..+4°`, tapers to `0` beyond `-14°`/`+22°`). */
+  readonly sunsetGlow: number;
+  readonly ambientIntensity: number;
+  readonly hemisphereIntensity: number;
+  /** Sky-visibility baked lightmap multiplier in `[0.06, 1.0]` (`smoothstep(-12, 20, elevationDeg)`). */
+  readonly skyAmbientFactor: number;
+  /** Continuous electric-lamp / emissive auto-ramp in `[0, 1]` (`smoothstep(10, -4, elevationDeg)`). */
+  readonly autoLampFactor: number;
+}
+
 /** Options for CPU-rendered WebGPU-native equirectangular procedural sky generation. */
 export interface SkyRenderOptions {
   readonly width?: number;
@@ -98,6 +169,10 @@ export interface SkyRenderOptions {
   readonly groundColor: readonly [number, number, number];
   readonly sunColor: readonly [number, number, number];
   readonly sunDir: readonly [number, number, number];
+  /** True solar unit direction for azimuth-aligned twilight glow (even when `sunDir` flips to moon). */
+  readonly solarDir?: readonly [number, number, number];
+  /** Optional explicit twilight glow factor `[0, 1]`; defaults to continuous elevation curve. */
+  readonly sunsetGlow?: number;
   readonly elevationDeg?: number;
   readonly isNight?: boolean;
   readonly clouds?: number;
@@ -209,17 +284,30 @@ export function parseRawLightingFromXR(
   };
 }
 
-/** Named presets accepted by `time-of-day` and `mood` attributes. */
+/** Named presets / fallback equinox hours accepted by `time-of-day` and `mood` attributes. */
 export const TIME_OF_DAY_PRESETS: Readonly<Record<string, number>> = {
   dawn: 6.0,
+  'blue-hour-morning': 5.75,
+  sunrise: 6.0,
+  'golden-hour-morning': 6.5,
   morning: 9.0,
   day: 12.0,
   noon: 12.0,
+  midday: 12.0,
+  afternoon: 16.5,
   'golden-hour': 17.5,
   golden_hour: 17.5,
   goldenhour: 17.5,
+  'golden-hour-evening': 17.5,
+  sunset: 18.0,
+  'blue-hour': 18.2,
+  blue_hour: 18.2,
+  bluehour: 18.2,
+  'blue-hour-evening': 18.2,
   dusk: 18.25,
+  twilight: 18.25,
   night: 22.5,
+  midnight: 0.0,
 };
 
 /** Per-role or per-light declarative mood override (`roleOverrides[role]` / `light.userData.xr.moods[mood]`). */
@@ -300,6 +388,8 @@ export interface MoodPreset {
   readonly name?: string;
   /** Base time-of-day hour in `[0, 24)` (`null` means inherit active `timeOfDay`). */
   readonly timeOfDay?: number | null;
+  /** Optional symbolic solar event name (e.g. `'sunset'`, `'golden-hour'`) re-solved dynamically when `solar` is active. */
+  readonly timeOfDayEvent?: string;
   /** Optional compass sun azimuth override in `[0, 360)`. */
   readonly sunAzimuth?: number;
   /** Optional lamp-switching policy override (`auto | all-punctual | on | off`). */
@@ -334,6 +424,8 @@ export interface MoodPreset {
   readonly glassEnvAttenuation?: number;
   /** Optional tone-mapping exposure override (`0.1..4`). */
   readonly exposure?: number;
+  /** Optional multiplier applied to `MOZ_lightmap` intensity for this mood (`0..10`, default `1`). */
+  readonly lightMapIntensityScale?: number;
   /** Per-role punctual light overrides (keys normalized lowercase; trimmed). */
   readonly roleOverrides?: Readonly<Record<string, MoodLightOverride>>;
   /** Per-mood bloom override (`null` = explicitly disable bloom; `undefined` = inherit baseline). */
@@ -365,6 +457,8 @@ export interface MoodPresetInput {
   emissiveScale?: number;
   glassEnvAttenuation?: number;
   exposure?: number;
+  lightMapIntensityScale?: number;
+  light_map_intensity_scale?: number;
   roleOverrides?: Record<string, MoodLightOverrideInput>;
   bloom?: MoodBloomOverride | boolean | number | null;
   sky?: SkyOverride | SkyMode | string;
@@ -412,6 +506,24 @@ export interface DaylightState {
   readonly glassEnvAttenuation: number;
   /** Optional tone-mapping exposure override (`0.1..4`, or `null` to preserve host exposure). */
   readonly exposure: number | null;
+  /** Solar elevation in degrees (alias of `elevationDeg`, `-90..+90`). */
+  readonly solarElevationDeg: number;
+  /** Solar compass azimuth in degrees (alias of `sunAzimuthDeg`, `[0, 360)`). */
+  readonly solarAzimuthDeg: number;
+  /** True right-handed unit vector toward the sun (even when `isNight` flips `lightDirection` to moonlight). */
+  readonly sunDirection: readonly [number, number, number];
+  /** Continuous solar correlated color temperature in Kelvin (`1850..6200`). */
+  readonly sunColorTempK: number;
+  /** Continuous twilight horizon glow factor in `[0, 1]`. */
+  readonly sunsetGlow: number;
+  /** Continuous horizon fog color (linear RGB, tracking `skyHorizonColor`). */
+  readonly fogHorizonColor: readonly [number, number, number];
+  /** Continuous electric-lamp / emissive auto-ramp in `[0, 1]` (`smoothstep(10, -4, elevationDeg)`). */
+  readonly autoLampFactor: number;
+  /** Continuous sky-ambient `MOZ_lightmap` scale in `[0.06, 1.0]` (`smoothstep(-12, 20, elevationDeg)`). */
+  readonly skyAmbientFactor: number;
+  /** Per-mood `MOZ_lightmap` intensity multiplier (`0..10`, default `1`). */
+  readonly lightMapIntensityScale: number;
 }
 
 function clamp01(x: number): number {
@@ -438,25 +550,192 @@ function lerpRgb(
   ];
 }
 
+function wrap24(x: number): number {
+  return ((x % 24) + 24) % 24;
+}
+
 /**
- * Parses `time-of-day` attribute values (`0..24`, named presets, or `'off'`).
+ * Returns the canonical symbolic solar-event key (e.g. `'golden-hour'`, `'sunset'`,
+ * `'blue-hour'`, `'midday'`, `'dawn'`, `'sunrise'`, `'night'`) when `raw` is a
+ * recognized solar event name, or `null` otherwise.
+ */
+export function isSolarEventName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let k = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (k === 'goldenhour') k = 'golden-hour';
+  else if (k === 'bluehour') k = 'blue-hour';
+  else if (k === 'goldenhour-morning') k = 'golden-hour-morning';
+  else if (k === 'goldenhour-evening') k = 'golden-hour-evening';
+  else if (k === 'bluehour-morning') k = 'blue-hour-morning';
+  else if (k === 'bluehour-evening') k = 'blue-hour-evening';
+  return Object.prototype.hasOwnProperty.call(TIME_OF_DAY_PRESETS, k) ? k : null;
+}
+
+/**
+ * Continuous C1 Tanner/Planckian correlated color temperature (`1000..40000 K`)
+ * to linear sRGB `[r, g, b]` in `[0, 1]`. Mirrored identically across TS, Rust,
+ * Swift, and Kotlin.
+ */
+export function kelvinToLinearRgb(kelvin: number): [number, number, number] {
+  const k = Number.isFinite(kelvin) ? (kelvin < 1000 ? 1000 : kelvin > 40000 ? 40000 : kelvin) : 5750;
+  const t = k / 100;
+  const rLo = 1;
+  const gLo = clamp01((99.4708025861 * Math.log(t) - 161.1195681661) / 255);
+  const bLo =
+    t <= 19
+      ? 0
+      : clamp01((138.5177312231 * Math.log(t - 10) - 305.0447927307) / 255) *
+        smoothstep(19, 20.5, t);
+  if (t <= 64) {
+    return [srgbToLinear(rLo), srgbToLinear(gLo), srgbToLinear(bLo)];
+  }
+  const rHi = clamp01((329.698727446 * Math.pow(t - 60, -0.1332047592)) / 255);
+  const gHi = clamp01((288.1221695283 * Math.pow(t - 60, -0.0755148492)) / 255);
+  const bHi = 1;
+  const w = smoothstep(64, 68, t);
+  return [
+    srgbToLinear(rLo + (rHi - rLo) * w),
+    srgbToLinear(gLo + (gHi - gLo) * w),
+    srgbToLinear(bLo + (bHi - bLo) * w),
+  ];
+}
+
+// Physical solar-elevation knots (strictly ascending deg):
+// [elev, zR,zG,zB, hR,hG,hB, gR,gG,gB, sunCCT_K, sunIntensity, ambientIntensity]
+const SOLAR_ELEVATION_KNOTS: ReadonlyArray<readonly number[]> = [
+  [-18, 0.02, 0.03, 0.08, 0.04, 0.06, 0.12, 0.03, 0.03, 0.05, 1850, 0.0, 0.1],
+  [-12, 0.04, 0.07, 0.17, 0.09, 0.12, 0.24, 0.05, 0.05, 0.08, 1850, 0.0, 0.14],
+  [-6, 0.09, 0.16, 0.36, 0.34, 0.28, 0.42, 0.08, 0.08, 0.11, 1850, 0.0, 0.24],
+  [-2, 0.16, 0.25, 0.48, 0.78, 0.42, 0.28, 0.12, 0.11, 0.12, 1850, 0.0, 0.36],
+  [0, 0.2, 0.32, 0.56, 0.92, 0.49, 0.28, 0.15, 0.13, 0.13, 1850, 0.18, 0.45],
+  [3, 0.24, 0.41, 0.69, 0.94, 0.6, 0.36, 0.2, 0.18, 0.16, 2800, 0.78, 0.58],
+  [6, 0.27, 0.48, 0.78, 0.91, 0.7, 0.49, 0.24, 0.22, 0.2, 3600, 1.38, 0.7],
+  [15, 0.31, 0.56, 0.89, 0.81, 0.83, 0.88, 0.3, 0.28, 0.26, 4800, 2.25, 0.9],
+  [35, 0.32, 0.58, 0.92, 0.76, 0.86, 0.96, 0.32, 0.3, 0.28, 5650, 2.72, 0.99],
+  [65, 0.3, 0.57, 0.94, 0.74, 0.86, 0.97, 0.33, 0.31, 0.29, 6050, 2.8, 1.0],
+  [90, 0.28, 0.56, 0.95, 0.73, 0.86, 0.98, 0.33, 0.31, 0.29, 6200, 2.82, 1.0],
+];
+
+/**
+ * Evaluates pure, deterministic, C1-continuous physical solar & sky lighting solely
+ * from solar elevation angle (`elevationDeg` clamped to `[-90, 90]`).
+ * Mirrored identically in Rust, Swift, and Kotlin.
+ */
+export function evaluateSolarElevationLighting(
+  elevationDeg: number,
+): SolarElevationLighting {
+  const e = Number.isFinite(elevationDeg)
+    ? elevationDeg < -90
+      ? -90
+      : elevationDeg > 90
+        ? 90
+        : elevationDeg
+    : 45;
+  const last = SOLAR_ELEVATION_KNOTS.length - 1;
+  let i = 0;
+  if (e >= SOLAR_ELEVATION_KNOTS[last]![0]!) {
+    i = last - 1;
+  } else if (e > SOLAR_ELEVATION_KNOTS[0]![0]!) {
+    while (i < last - 1 && e > SOLAR_ELEVATION_KNOTS[i + 1]![0]!) i++;
+  }
+  const a = SOLAR_ELEVATION_KNOTS[i]!;
+  const b = SOLAR_ELEVATION_KNOTS[i + 1]!;
+  const u = smoothstep(a[0]!, b[0]!, e);
+  const mixK = (k: number) => a[k]! + (b[k]! - a[k]!) * u;
+  const skyZenith: [number, number, number] = [mixK(1), mixK(2), mixK(3)];
+  const skyHorizon: [number, number, number] = [mixK(4), mixK(5), mixK(6)];
+  const groundColor: [number, number, number] = [mixK(7), mixK(8), mixK(9)];
+  const fogHorizonColor: [number, number, number] = [
+    skyHorizon[0],
+    skyHorizon[1],
+    skyHorizon[2],
+  ];
+  const sunColorTempK = mixK(10);
+  const sunColor = kelvinToLinearRgb(sunColorTempK);
+  const sunIntensity =
+    e <= -1.5 ? 0 : e < 0 ? 0.18 * smoothstep(-1.5, 0, e) : mixK(11);
+  const sunsetGlow = smoothstep(-14, -1, e) * (1 - smoothstep(4, 22, e));
+  const ambientIntensity = mixK(12);
+  const hemisphereIntensity = 0.9 * ambientIntensity;
+  const skyAmbientFactor = 0.06 + 0.94 * smoothstep(-12, 20, e);
+  const autoLampFactor = smoothstep(10, -4, e);
+  return {
+    elevationDeg: e,
+    skyZenith,
+    skyHorizon,
+    groundColor,
+    fogHorizonColor,
+    sunColorTempK,
+    sunColor,
+    sunIntensity,
+    sunsetGlow,
+    ambientIntensity,
+    hemisphereIntensity,
+    skyAmbientFactor,
+    autoLampFactor,
+  };
+}
+
+/**
+ * Computes effective decoupled `MOZ_lightmap` intensity for continuous solar scrubbing.
+ * - `'sky-ambient'`: `base * skyAmbientFactor * (moodScale ?? 1)`
+ * - `'electric'`: `base * effectiveElectricFactor * (moodScale ?? 1)` (`off`->0, `on`->1, else `autoLampFactor`)
+ * - `'combined'` (default): `base * (moodScale ?? 1)`
+ */
+export function computeEffectiveLightmapIntensity(
+  baseIntensity: number,
+  role: LightMapRole | string | null | undefined,
+  skyAmbientFactor: number,
+  autoLampFactor: number,
+  daylightLampsMode: DaylightLampsMode = 'auto',
+  moodScale?: number | null,
+): number {
+  const base = Number.isFinite(baseIntensity) && baseIntensity > 0 ? baseIntensity : 0;
+  const ms =
+    typeof moodScale === 'number' && Number.isFinite(moodScale) && moodScale >= 0
+      ? Math.min(10, moodScale)
+      : 1;
+  const r = parseLightMapRole(role);
+  if (r === 'sky-ambient') {
+    const sf = Number.isFinite(skyAmbientFactor) ? clamp01(skyAmbientFactor) : 1;
+    return base * sf * ms;
+  }
+  if (r === 'electric') {
+    const af = Number.isFinite(autoLampFactor) ? clamp01(autoLampFactor) : 0;
+    const ef =
+      daylightLampsMode === 'off' ? 0 : daylightLampsMode === 'on' ? 1 : af;
+    return base * ef * ms;
+  }
+  return base * ms;
+}
+
+/**
+ * Parses `time-of-day` attribute values (`0..24`, named solar events, or `'off'`).
+ * When `solar` is provided, symbolic solar events resolve dynamically for that
+ * latitude and date via {@link resolveSolarEventTime}.
  * Returns `null` when time-of-day lighting is disabled (`'off'` / invalid).
  */
-export function parseTimeOfDay(raw: unknown): number | null {
+export function parseTimeOfDay(
+  raw: unknown,
+  solar?: SolarOptions | null,
+): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) return null;
-    return ((raw % 24) + 24) % 24;
+    return wrap24(raw);
   }
   if (typeof raw !== 'string') return null;
   const s = raw.trim().toLowerCase();
   if (!s || s === 'off' || s === 'none' || s === 'false') return null;
-  if (Object.prototype.hasOwnProperty.call(TIME_OF_DAY_PRESETS, s)) {
-    return TIME_OF_DAY_PRESETS[s];
-  }
+  const evHour = resolveSolarEventTime(s, solar);
+  if (evHour !== null) return evHour;
   const n = Number(s);
   if (!Number.isFinite(n)) return null;
-  return ((n % 24) + 24) % 24;
+  return wrap24(n);
 }
 
 function srgbToLinear(c: number): number {
@@ -990,14 +1269,18 @@ function parseMoodObject(
       ? obj['name'].trim().slice(0, 64)
       : fallbackName;
   let timeOfDay: number | null | undefined;
+  let timeOfDayEvent: string | undefined;
   if (obj['timeOfDay'] !== undefined) {
     timeOfDay = parseTimeOfDay(obj['timeOfDay']);
+    timeOfDayEvent = isSolarEventName(obj['timeOfDay']) ?? undefined;
   } else if (obj['time_of_day'] !== undefined) {
     timeOfDay = parseTimeOfDay(obj['time_of_day']);
+    timeOfDayEvent = isSolarEventName(obj['time_of_day']) ?? undefined;
   } else if (rawName) {
-    const norm = normalizeMoodKey(rawName);
-    if (hasOwn(TIME_OF_DAY_PRESETS, norm)) {
-      timeOfDay = TIME_OF_DAY_PRESETS[norm];
+    const evKey = isSolarEventName(normalizeMoodKey(rawName));
+    if (evKey) {
+      timeOfDay = TIME_OF_DAY_PRESETS[evKey];
+      timeOfDayEvent = evKey;
     }
   }
   const rawAz = obj['sunAzimuth'] ?? obj['sun_azimuth'];
@@ -1060,6 +1343,10 @@ function parseMoodObject(
     2,
   );
   const exposure = clampRange(obj['exposure'], 0.1, 4);
+  const lightMapIntensityScale = nonNegClamp(
+    obj['lightMapIntensityScale'] ?? obj['light_map_intensity_scale'],
+    10,
+  );
   const roleOverrides = parseRoleOverrides(
     obj['roleOverrides'] ?? obj['role_overrides'],
   );
@@ -1070,6 +1357,7 @@ function parseMoodObject(
   return {
     ...(rawName ? {name: rawName} : {}),
     ...(timeOfDay !== undefined ? {timeOfDay} : {}),
+    ...(timeOfDayEvent !== undefined ? {timeOfDayEvent} : {}),
     ...(sunAzimuth !== undefined ? {sunAzimuth} : {}),
     ...(daylightLamps !== undefined ? {daylightLamps} : {}),
     ...(sunColor ? {sunColor} : {}),
@@ -1087,6 +1375,7 @@ function parseMoodObject(
     ...(emissiveScale !== undefined ? {emissiveScale} : {}),
     ...(glassEnvAttenuation !== undefined ? {glassEnvAttenuation} : {}),
     ...(exposure !== undefined ? {exposure} : {}),
+    ...(lightMapIntensityScale !== undefined ? {lightMapIntensityScale} : {}),
     ...(roleOverrides ? {roleOverrides} : {}),
     ...(bloom !== undefined ? {bloom} : {}),
     ...(sky !== undefined ? {sky} : {}),
@@ -1169,12 +1458,15 @@ export function parseMoodPreset(
   }
   const hour = parseTimeOfDay(trimmed);
   if (hour === null) return null;
-  return {name: key, timeOfDay: hour};
+  const evKey = isSolarEventName(trimmed);
+  return {name: key, timeOfDay: hour, ...(evKey ? {timeOfDayEvent: evKey} : {})};
 }
 
 /**
  * Evaluates physical solar elevation, direction, color temperature, sky colors,
  * ambient IBL intensity, and optional declarative mood preset overrides.
+ * All base curves are strictly elevation-driven and C1-continuous via
+ * {@link evaluateSolarElevationLighting}.
  */
 export function evaluateDaylightState(
   rawHour: number,
@@ -1182,19 +1474,20 @@ export function evaluateDaylightState(
   preset?: MoodPreset | null,
   solar?: SolarOptions | null,
 ): DaylightState {
+  const hasSolar = Boolean(solar && Number.isFinite(solar.latitude));
   const effectiveHour =
-    preset?.timeOfDay !== undefined && preset.timeOfDay !== null
-      ? preset.timeOfDay
-      : rawHour;
-  const hour = Number.isFinite(effectiveHour)
-    ? ((effectiveHour % 24) + 24) % 24
-    : 12;
+    preset?.timeOfDayEvent && hasSolar
+      ? (resolveSolarEventTime(preset.timeOfDayEvent, solar) ?? preset.timeOfDay ?? rawHour)
+      : preset?.timeOfDay !== undefined && preset.timeOfDay !== null
+        ? preset.timeOfDay
+        : rawHour;
+  const hour = Number.isFinite(effectiveHour) ? wrap24(effectiveHour) : 12;
   let sunAzimuthDeg: number;
   let elevationDeg: number;
   let sx: number;
   let sy: number;
   let sz: number;
-  if (solar && Number.isFinite(solar.latitude)) {
+  if (hasSolar && solar) {
     const pos = computeSolarPosition({...solar, timeOfDay: hour});
     sunAzimuthDeg = pos.azimuthDeg;
     elevationDeg = pos.elevationDeg;
@@ -1214,6 +1507,8 @@ export function evaluateDaylightState(
     sz = cosEl * Math.cos(azRad);
   }
 
+  const sLen = Math.hypot(sx, sy, sz) || 1;
+  const sunDirection: [number, number, number] = [sx / sLen, sy / sLen, sz / sLen];
   const isNight = elevationDeg < -4;
   let lightDirection: [number, number, number];
   if (isNight) {
@@ -1224,54 +1519,35 @@ export function evaluateDaylightState(
     const mLen = Math.hypot(mx, my, mz) || 1;
     lightDirection = [mx / mLen, my / mLen, mz / mLen];
   } else {
-    const sLen = Math.hypot(sx, sy, sz) || 1;
-    lightDirection = [sx / sLen, sy / sLen, sz / sLen];
+    lightDirection = [sunDirection[0], sunDirection[1], sunDirection[2]];
   }
 
-  const dayT = smoothstep(-6, 15, elevationDeg);
-  const horizonWarmth = 1 - smoothstep(0, 32, Math.max(0, elevationDeg));
-  const twilightPeak =
-    smoothstep(-12, 0, elevationDeg) * (1 - smoothstep(4, 24, elevationDeg));
-
-  const noonSun: [number, number, number] = [1.0, 0.98, 0.94];
-  const goldenSun: [number, number, number] = [1.0, 0.62, 0.3];
+  const solarL = evaluateSolarElevationLighting(elevationDeg);
   const moonColor: [number, number, number] = [0.55, 0.68, 0.92];
-  const daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth);
   const baseSunColor = lerpRgb(
     moonColor,
-    daySunColor,
+    solarL.sunColor,
     smoothstep(-6, -1, elevationDeg),
   );
-  const baseSunIntensity =
-    dayT > 0 ? 0.12 + 2.68 * Math.pow(dayT, 0.85) : 0.12;
-
-  const nightZenith: [number, number, number] = [0.04, 0.06, 0.14];
-  const twilightZenith: [number, number, number] = [0.22, 0.3, 0.52];
-  const dayZenith: [number, number, number] = [0.32, 0.58, 0.92];
-  const baseSkyZenith = lerpRgb(
-    lerpRgb(nightZenith, dayZenith, smoothstep(-8, 22, elevationDeg)),
-    twilightZenith,
-    twilightPeak * 0.6,
-  );
-
-  const nightHorizon: [number, number, number] = [0.07, 0.09, 0.16];
-  const twilightHorizon: [number, number, number] = [0.92, 0.52, 0.32];
-  const dayHorizon: [number, number, number] = [0.76, 0.86, 0.96];
-  const baseSkyHorizon = lerpRgb(
-    lerpRgb(nightHorizon, dayHorizon, smoothstep(-8, 22, elevationDeg)),
-    twilightHorizon,
-    twilightPeak * 0.85,
-  );
-
-  const nightGround: [number, number, number] = [0.05, 0.05, 0.07];
-  const dayGround: [number, number, number] = [0.32, 0.3, 0.28];
-  const baseGround = lerpRgb(
-    nightGround,
-    dayGround,
-    smoothstep(-8, 20, elevationDeg),
-  );
-
-  const baseAmbient = 0.12 + 0.88 * smoothstep(-10, 20, elevationDeg);
+  // Smoothly extinguish moonlight before directional flip at -4° so directional irradiance never pops.
+  const moonIntensity = 0.12 * (1 - smoothstep(-8, -4, elevationDeg));
+  const baseSunIntensity = solarL.sunIntensity + moonIntensity;
+  const baseSkyZenith: [number, number, number] = [
+    solarL.skyZenith[0],
+    solarL.skyZenith[1],
+    solarL.skyZenith[2],
+  ];
+  const baseSkyHorizon: [number, number, number] = [
+    solarL.skyHorizon[0],
+    solarL.skyHorizon[1],
+    solarL.skyHorizon[2],
+  ];
+  const baseGround: [number, number, number] = [
+    solarL.groundColor[0],
+    solarL.groundColor[1],
+    solarL.groundColor[2],
+  ];
+  const baseAmbient = solarL.ambientIntensity;
 
   // Apply declarative mood preset overrides consistently across platforms.
   const bounceOff = Boolean(preset?.bounceOff);
@@ -1298,6 +1574,11 @@ export function evaluateDaylightState(
         preset.skyHorizonColor[2],
       ]
     : baseSkyHorizon;
+  const fogHorizonColor: [number, number, number] = [
+    skyHorizonColor[0],
+    skyHorizonColor[1],
+    skyHorizonColor[2],
+  ];
   const groundColor: [number, number, number] = preset?.groundColor
     ? [preset.groundColor[0], preset.groundColor[1], preset.groundColor[2]]
     : bounceOff
@@ -1324,6 +1605,8 @@ export function evaluateDaylightState(
   const glassEnvAttenuation =
     preset?.glassEnvAttenuation !== undefined ? preset.glassEnvAttenuation : 1;
   const exposure = preset?.exposure !== undefined ? preset.exposure : null;
+  const lightMapIntensityScale =
+    preset?.lightMapIntensityScale !== undefined ? preset.lightMapIntensityScale : 1;
 
   return {
     hour,
@@ -1344,6 +1627,15 @@ export function evaluateDaylightState(
     emissiveScale,
     glassEnvAttenuation,
     exposure,
+    solarElevationDeg: elevationDeg,
+    solarAzimuthDeg: sunAzimuthDeg,
+    sunDirection,
+    sunColorTempK: solarL.sunColorTempK,
+    sunsetGlow: solarL.sunsetGlow,
+    fogHorizonColor,
+    autoLampFactor: solarL.autoLampFactor,
+    skyAmbientFactor: solarL.skyAmbientFactor,
+    lightMapIntensityScale,
   };
 }
 
@@ -1353,11 +1645,10 @@ export function evaluateDaylightState(
  *
  * - `auto`: modulates only lights tagged with `userData.xr.lighting`
  *   (`interior-lamp`, `exterior-lamp`, `accent`); untagged lights stay at `1.0`.
- * - `all-punctual`: applies the default interior-lamp twilight ramp to untagged
- *   punctual lights as well (opt-in override for legacy/third-party `.glb`s).
+ * - `all-punctual`: applies the continuous C1 `autoLampFactor` (`smoothstep(10, -4, elevationDeg)`)
+ *   to untagged punctual lights as well.
  * - `on`: returns `1.0`.
- * - `off`: returns `0.0` for tagged lamps (and all punctual lights if tagged),
- *   leaving untagged lights at `1.0` unless explicitly tagged.
+ * - `off`: returns `0.0` for tagged lamps, leaving untagged lights at `1.0`.
  */
 export function evaluateLampFactor(
   elevationDeg: number,
@@ -1368,29 +1659,21 @@ export function evaluateLampFactor(
   if (mode === 'on') return 1;
   if (mode === 'off') return trait ? 0 : 1;
 
-  let duskThreshold: number;
-  let fadeWidth: number;
   if (trait) {
-    duskThreshold = trait.duskThreshold;
-    fadeWidth = trait.fadeWidth;
-  } else if (mode === 'all-punctual') {
-    duskThreshold = 10;
-    fadeWidth = 12;
-  } else {
-    // mode === 'auto' and untagged: preserve authored intensity untouched.
-    return 1;
+    const half = Math.max(0.25, trait.fadeWidth * 0.5);
+    return smoothstep(trait.duskThreshold + half, trait.duskThreshold - half, elevationDeg);
   }
-
-  const half = Math.max(0.25, fadeWidth * 0.5);
-  const t = clamp01((duskThreshold + half - elevationDeg) / (2 * half));
-  return t * t * (3 - 2 * t);
+  if (mode === 'all-punctual') {
+    return smoothstep(10, -4, elevationDeg);
+  }
+  // mode === 'auto' and untagged: preserve authored intensity untouched.
+  return 1;
 }
 
 /**
  * Evaluates linear RGB procedural sky dome radiance along ray direction
- * `(dx, dy, dz)` for a given `DaylightState`. Mirrored identically in the
- * WebGL sky-dome shader (`ThreeJsView`), Kotlin (`DaylightController.kt`),
- * and Swift (`DaylightController.swift`).
+ * `(dx, dy, dz)` for a given `DaylightState`, with continuous twilight horizon
+ * glow aligned to the true solar azimuth (`state.sunDirection`).
  */
 export function evaluateSkyDomeColor(
   dx: number,
@@ -1403,22 +1686,39 @@ export function evaluateSkyDomeColor(
   const ny = dy / len;
   const nz = dz / len;
 
+  const elev = state.elevationDeg;
+  const glow = Number.isFinite(state.sunsetGlow)
+    ? clamp01(state.sunsetGlow)
+    : smoothstep(-14, -1, elev) * (1 - smoothstep(4, 22, elev));
+  const sdVec = state.sunDirection ?? state.lightDirection;
+  const gLen = Math.hypot(sdVec[0], sdVec[2]);
+  const gx = gLen > 1e-6 ? sdVec[0] / gLen : 1;
+  const gz = gLen > 1e-6 ? sdVec[2] / gLen : 0;
+  const nHLen = Math.hypot(nx, nz);
+  const azAlign = nHLen > 1e-6 ? Math.max(0, (nx * gx + nz * gz) / nHLen) : 0;
+  const ay = ny < 0 ? 0 : ny;
+
+  let base: [number, number, number] =
+    ny < 0
+      ? [state.skyHorizonColor[0], state.skyHorizonColor[1], state.skyHorizonColor[2]]
+      : lerpRgb(state.skyHorizonColor, state.skyZenithColor, Math.pow(clamp01(ny), 0.55));
+  if (glow > 1e-4) {
+    const gw = Math.pow(1 - ay, 4) * glow * (0.15 + 0.85 * Math.pow(azAlign, 1.5)) * 0.45;
+    base = lerpRgb(base, [0.98, 0.48, 0.24], gw);
+  }
   if (ny < 0) {
     const g = smoothstep(0, 0.25, -ny);
-    return lerpRgb(state.skyHorizonColor, state.groundColor, g);
+    return lerpRgb(base, state.groundColor, g);
   }
 
-  const zenithT = Math.pow(clamp01(ny), 0.55);
-  const base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT);
   const ld = state.lightDirection;
   const sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2];
   const clampedDot = sunDot > 0 ? sunDot : 0;
-  const halo =
-    Math.pow(clampedDot, state.isNight ? 24 : 14) *
-    (state.isNight ? 0.25 : 0.45);
-  const disc =
-    smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5);
-  const boost = halo + disc;
+  const dayW = smoothstep(-6, -1, elev);
+  const dirVis = (1 - smoothstep(-8, -4, elev)) + smoothstep(-2, 0.5, elev);
+  const halo = Math.pow(clampedDot, 24 - 10 * dayW) * (0.25 + 0.2 * dayW);
+  const disc = smoothstep(0.9992, 0.99985, sunDot) * (1.2 + 3.3 * dayW);
+  const boost = (halo + disc) * clamp01(dirVis);
   return [
     base[0] + state.sunColor[0] * boost,
     base[1] + state.sunColor[1] * boost,
@@ -1545,6 +1845,219 @@ export function dayOfYearFromIsoDate(date?: string | number | null): number {
   return sum;
 }
 
+/** Converts a 1-based day-of-year (`1..366`) into an ISO `'YYYY-MM-DD'` date string. */
+export function isoDateFromDayOfYear(dayOfYear: number, year = 2026): string {
+  const y = Number.isFinite(year) ? cl(Math.round(year), 1, 9999) : 2026;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const maxDoy = leap ? 366 : 365;
+  let rem = fin(dayOfYear) ? cl(Math.round(dayOfYear), 1, maxDoy) : 172;
+  const lens = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let mo = 1;
+  for (let i = 0; i < 12; i++) {
+    if (rem <= lens[i]!) {
+      mo = i + 1;
+      break;
+    }
+    rem -= lens[i]!;
+  }
+  return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(rem).padStart(2, '0')}`;
+}
+
+function spencerDeclEq(doy: number, hr: number): {eq: number; decl: number} {
+  const g = ((2 * Math.PI) / 365) * (doy - 1 + (hr - 12) / 24);
+  const eq =
+    229.18 *
+    (7.5e-5 +
+      0.001868 * Math.cos(g) -
+      0.032077 * Math.sin(g) -
+      0.014615 * Math.cos(2 * g) -
+      0.040849 * Math.sin(2 * g));
+  const decl =
+    0.006918 -
+    0.399912 * Math.cos(g) +
+    0.070257 * Math.sin(g) -
+    0.006758 * Math.cos(2 * g) +
+    0.000907 * Math.sin(2 * g) -
+    0.002697 * Math.cos(3 * g) +
+    0.00148 * Math.sin(3 * g);
+  return {eq, decl};
+}
+
+/**
+ * Analytically solves daily solar event clock hours in `[0, 24)` matching the
+ * Spencer (1971) / NOAA ephemeris in {@link computeSolarPosition}, including
+ * polar-day / polar-night classification and 1-step declination refinement
+ * (`< 0.005°` crossing accuracy). Returns `null` for any threshold never crossed.
+ * Mirrored identically in Rust, Swift, and Kotlin.
+ */
+export function solveSolarEvents(
+  latitudeDeg: number,
+  date?: string | number | null,
+  northYawDeg = 0,
+  longitudeDeg = 0,
+  tzOffsetHours?: number,
+): SolarEvents {
+  const rad = Math.PI / 180;
+  const lat = fin(latitudeDeg) ? cl(latitudeDeg, -90, 90) : 0;
+  const lon = fin(longitudeDeg) ? cl(longitudeDeg, -180, 180) : 0;
+  const tz = fin(tzOffsetHours) ? cl(tzOffsetHours, -14, 14) : lon / 15;
+  const ny = fin(northYawDeg) ? ((northYawDeg % 360) + 360) % 360 : 0;
+  const doy = dayOfYearFromIsoDate(date);
+  const sinLat = Math.sin(lat * rad);
+  const cosLat = Math.cos(lat * rad);
+
+  const s0 = spencerDeclEq(doy, 12);
+  const noon0 = wrap24((720 - 4 * lon - s0.eq + 60 * tz) / 60);
+  const sn = spencerDeclEq(doy, noon0);
+  const solarNoonHours = wrap24((720 - 4 * lon - sn.eq + 60 * tz) / 60);
+  const solarMidnightHours = wrap24(solarNoonHours + 12);
+  const sinD = Math.sin(sn.decl);
+  const cosD = Math.cos(sn.decl);
+  const maxElevationDeg = Math.asin(cl(sinLat * sinD + cosLat * cosD, -1, 1)) / rad;
+  const minElevationDeg = Math.asin(cl(sinLat * sinD - cosLat * cosD, -1, 1)) / rad;
+
+  const sinRise = Math.sin(-0.833 * rad);
+  const denom = cosLat * cosD;
+  const cosRise =
+    Math.abs(denom) < 1e-12
+      ? sinLat * sinD >= sinRise
+        ? -2
+        : 2
+      : (sinRise - sinLat * sinD) / denom;
+  const polarState: PolarState =
+    cosRise <= -1 ? 'polar-day' : cosRise >= 1 ? 'polar-night' : 'normal';
+  const dayLengthHours =
+    polarState === 'polar-day'
+      ? 24
+      : polarState === 'polar-night'
+        ? 0
+        : ((2 * Math.acos(cosRise)) / rad) / 15;
+
+  const solveCrossing = (targetDeg: number, rising: boolean): number | null => {
+    const sinT = Math.sin(targetDeg * rad);
+    const at = (eq: number, decl: number): number | null => {
+      const d = cosLat * Math.cos(decl);
+      if (Math.abs(d) < 1e-12) return null;
+      const cosHa = (sinT - sinLat * Math.sin(decl)) / d;
+      if (cosHa > 1 || cosHa < -1) return null;
+      const haDeg = (Math.acos(cosHa) / rad) * (rising ? -1 : 1);
+      return wrap24((720 + 4 * haDeg - 4 * lon - eq + 60 * tz) / 60);
+    };
+    let h = at(sn.eq, sn.decl);
+    if (h === null) return null;
+    for (let iter = 0; iter < 6; iter++) {
+      const si = spencerDeclEq(doy, h);
+      const next = at(si.eq, si.decl);
+      if (next === null) return null;
+      const rawDiff = Math.abs(next - h);
+      const diff = rawDiff > 12 ? 24 - rawDiff : rawDiff;
+      h = next;
+      if (diff <= 1e-5) break;
+    }
+    const sv = spencerDeclEq(doy, h);
+    const tst = (((h * 60 + sv.eq + 4 * lon - 60 * tz) % 1440) + 1440) % 1440;
+    const ha = (tst / 4 - 180) * rad;
+    const ev =
+      Math.asin(cl(sinLat * Math.sin(sv.decl) + cosLat * Math.cos(sv.decl) * Math.cos(ha), -1, 1)) /
+      rad;
+    return Math.abs(ev - targetDeg) <= 0.05 ? h : null;
+  };
+
+  return {
+    polarState,
+    dayLengthHours,
+    minElevationDeg,
+    maxElevationDeg,
+    solarNoonHours,
+    solarMidnightHours,
+    declinationDeg: sn.decl / rad,
+    eqTimeMinutes: sn.eq,
+    dayOfYear: doy,
+    northYawDeg: ny,
+    dawn: solveCrossing(-6, true),
+    blueHourMorning: solveCrossing(-4.5, true),
+    sunrise: solveCrossing(-0.833, true),
+    goldenHourMorning: solveCrossing(6, true),
+    morning: solveCrossing(15, true),
+    midday: solarNoonHours,
+    afternoon: solveCrossing(25, false),
+    goldenHour: solveCrossing(6, false),
+    sunset: solveCrossing(-0.833, false),
+    blueHour: solveCrossing(-4.5, false),
+    dusk: solveCrossing(-6, false),
+    night: solveCrossing(-18, false),
+  };
+}
+
+/**
+ * Resolves a symbolic solar event name (`dawn`, `sunrise`, `morning`, `midday`/`noon`,
+ * `afternoon`, `golden-hour`, `sunset`, `blue-hour`, `dusk`/`twilight`, `night`, `midnight`,
+ * plus `-morning`/`-evening` variants) into a clock hour in `[0, 24)`.
+ *
+ * When `solar` is provided, solves dynamically for that latitude and date; on polar day,
+ * polar night, or high-latitude white nights where a threshold is uncrossed, clamps cleanly
+ * to `solarMidnightHours` (sun stays above target) or `solarNoonHours` (sun stays below).
+ * Without `solar`, falls back to {@link TIME_OF_DAY_PRESETS}. Never returns `NaN`.
+ */
+export function resolveSolarEventTime(
+  name: string,
+  solar?: SolarOptions | null,
+): number | null {
+  const key = isSolarEventName(name);
+  if (!key) return null;
+  if (!solar || !fin(solar.latitude)) {
+    return TIME_OF_DAY_PRESETS[key] ?? null;
+  }
+  const ev = solveSolarEvents(
+    solar.latitude,
+    solar.date,
+    solar.northYawDeg,
+    solar.longitude,
+    solar.tzOffsetHours,
+  );
+  const pick = (val: number | null, targetDeg: number): number =>
+    val !== null
+      ? val
+      : ev.minElevationDeg >= targetDeg
+        ? ev.solarMidnightHours
+        : ev.solarNoonHours;
+  switch (key) {
+    case 'dawn':
+      return pick(ev.dawn, -6);
+    case 'blue-hour-morning':
+      return pick(ev.blueHourMorning, -4.5);
+    case 'sunrise':
+      return pick(ev.sunrise, -0.833);
+    case 'golden-hour-morning':
+      return pick(ev.goldenHourMorning, 6);
+    case 'morning':
+      return pick(ev.morning, 15);
+    case 'midday':
+    case 'noon':
+    case 'day':
+      return ev.midday;
+    case 'afternoon':
+      return pick(ev.afternoon, 25);
+    case 'golden-hour':
+    case 'golden-hour-evening':
+      return pick(ev.goldenHour, 6);
+    case 'sunset':
+      return pick(ev.sunset, -0.833);
+    case 'blue-hour':
+    case 'blue-hour-evening':
+      return pick(ev.blueHour, -4.5);
+    case 'dusk':
+    case 'twilight':
+      return pick(ev.dusk, -6);
+    case 'night':
+      return pick(ev.night, -18);
+    case 'midnight':
+      return ev.solarMidnightHours;
+    default:
+      return TIME_OF_DAY_PRESETS[key] ?? null;
+  }
+}
+
 /** Spencer (1971) / NOAA geographic solar ephemeris (mirrors Rust/Swift/Kotlin to < 0.01°). */
 export function computeSolarPosition(
   opts: SolarOptions & {readonly timeOfDay: number},
@@ -1554,22 +2067,11 @@ export function computeSolarPosition(
   const latR = (fin(opts.latitude) ? cl(opts.latitude, -90, 90) : 0) * rad;
   const lon = fin(opts.longitude) ? cl(opts.longitude, -180, 180) : 0;
   const doy = dayOfYearFromIsoDate(opts.date);
-  const hr = fin(opts.timeOfDay) ? ((opts.timeOfDay % 24) + 24) % 24 : 12;
+  const hr = fin(opts.timeOfDay) ? wrap24(opts.timeOfDay) : 12;
   const tz = fin(opts.tzOffsetHours) ? cl(opts.tzOffsetHours, -14, 14) : lon / 15;
   const ny = fin(opts.northYawDeg) ? ((opts.northYawDeg % 360) + 360) % 360 : 0;
 
-  const g = ((2 * PI) / 365) * (doy - 1 + (hr - 12) / 24);
-  const eq =
-    229.18 *
-    (7.5e-5 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2 * g) - 0.040849 * sin(2 * g));
-  const decl =
-    0.006918 -
-    0.399912 * cos(g) +
-    0.070257 * sin(g) -
-    0.006758 * cos(2 * g) +
-    0.000907 * sin(2 * g) -
-    0.002697 * cos(3 * g) +
-    0.00148 * sin(3 * g);
+  const {eq, decl} = spencerDeclEq(doy, hr);
 
   const ha = ((hr * 60 + eq + 4 * lon - 60 * tz) / 4 - 180) * rad;
   const sinEl = cl(sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha), -1, 1);
@@ -1628,16 +2130,22 @@ export function parseSolarFromXR(xrRaw: unknown): SolarOptions | null {
         : drs !== '' && fin(+drs)
           ? cl(Math.round(+drs), 1, 366)
           : undefined;
-  const timeOfDay = parseTimeOfDay(r['timeOfDay'] ?? r['time_of_day']);
   const tzOffsetHours = clampRange(r['tzOffsetHours'] ?? r['tz_offset_hours'] ?? r['tzOffset'], -14, 14);
   const ny = r['northYawDeg'] ?? r['north_yaw_deg'] ?? r['northYaw'];
-  return {
+  const baseSolar: SolarOptions = {
     latitude,
     ...(longitude !== undefined ? {longitude} : {}),
     ...(date !== undefined ? {date} : {}),
-    ...(timeOfDay !== null ? {timeOfDay} : {}),
     ...(tzOffsetHours !== undefined ? {tzOffsetHours} : {}),
     ...(fin(ny) ? {northYawDeg: parseSunAzimuth(ny, 0)} : {}),
+  };
+  const rawTod = r['timeOfDay'] ?? r['time_of_day'];
+  const timeOfDayEvent = isSolarEventName(rawTod) ?? undefined;
+  const timeOfDay = parseTimeOfDay(rawTod, baseSolar);
+  return {
+    ...baseSolar,
+    ...(timeOfDay !== null ? {timeOfDay} : {}),
+    ...(timeOfDayEvent !== undefined ? {timeOfDayEvent} : {}),
   };
 }
 
@@ -1692,6 +2200,27 @@ function linToSrgbU8(v: number): number {
   return cl(Math.round(s * 255), 0, 255);
 }
 
+let cachedSkyTrigW = 0;
+let cachedSkyCp: Float64Array | null = null;
+let cachedSkySp: Float64Array | null = null;
+
+function getSkyLonTrig(w: number): {cp: Float64Array; sp: Float64Array} {
+  if (cachedSkyTrigW === w && cachedSkyCp && cachedSkySp) {
+    return {cp: cachedSkyCp, sp: cachedSkySp};
+  }
+  const cp = new Float64Array(w);
+  const sp = new Float64Array(w);
+  for (let x = 0; x < w; x++) {
+    const p = ((x + 0.5) / w - 0.5) * 2 * Math.PI;
+    cp[x] = Math.cos(p);
+    sp[x] = Math.sin(p);
+  }
+  cachedSkyTrigW = w;
+  cachedSkyCp = cp;
+  cachedSkySp = sp;
+  return {cp, sp};
+}
+
 /**
  * Renders a deterministic, WebGPU-native procedural equirectangular RGBA8 (sRGB)
  * sky texture matching Three.js `equirectUv(dir)` (`flipY = false`), using 3D unit
@@ -1706,23 +2235,28 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
   const {zenithColor: zc, horizonColor: hc, groundColor: gc, sunColor: sc} = opts;
   const sl = hypot(opts.sunDir[0], opts.sunDir[1], opts.sunDir[2]) || 1;
   const [ldx, ldy, ldz] = [opts.sunDir[0] / sl, opts.sunDir[1] / sl, opts.sunDir[2] / sl];
+  const solarSrc = opts.solarDir ?? opts.sunDir;
+  const glLen = hypot(solarSrc[0], solarSrc[2]);
+  const [hlx, hlz] = glLen > 1e-6 ? [solarSrc[0] / glLen, solarSrc[2] / glLen] : [1, 0];
   const night = Boolean(opts.isNight);
-  const elev = fin(opts.elevationDeg) ? opts.elevationDeg : (asin(cl(ldy, -1, 1)) * 180) / PI;
+  const elev = fin(opts.elevationDeg)
+    ? opts.elevationDeg
+    : night
+      ? -18
+      : (asin(cl(ldy, -1, 1)) * 180) / PI;
   const clouds = fin(opts.clouds) ? clamp01(opts.clouds) : 0;
   const neut = fin(opts.iblNeutrality) ? clamp01(opts.iblNeutrality) : 0;
   const gLift = fin(opts.iblGroundLift) ? cl(opts.iblGroundLift, 0, 0.5) : 0;
   const warmH = 1 - smoothstep(0, 32, max(0, elev));
-  const twi = mode === 'twilight' ? 1 : mode === 'atmospheric' ? warmH * (night ? 0.15 : 0.7) : 0;
-  const hl = hypot(ldx, ldz) || 1;
-  const [hlx, hlz] = [ldx / hl, ldz / hl];
-  const gg = night ? 0.78 : 0.72;
-  const cp = new Float64Array(w);
-  const sp = new Float64Array(w);
-  for (let x = 0; x < w; x++) {
-    const p = ((x + 0.5) / w - 0.5) * 2 * PI;
-    cp[x] = cos(p);
-    sp[x] = sin(p);
-  }
+  const glow = fin(opts.sunsetGlow)
+    ? clamp01(opts.sunsetGlow)
+    : smoothstep(-14, -1, elev) * (1 - smoothstep(4, 22, elev));
+  const dayW = smoothstep(-6, -1, elev);
+  const starFade = smoothstep(-5, -14, elev);
+  const dirVis = clamp01((1 - smoothstep(-8, -4, elev)) + smoothstep(-2, 0.5, elev));
+  const twi = mode === 'twilight' ? 1 : mode === 'atmospheric' ? glow * 0.78 : glow;
+  const gg = 0.78 - 0.06 * dayW;
+  const {cp, sp} = getSkyLonTrig(w);
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
   let off = 0;
   for (let y = 0; y < h; y++) {
@@ -1737,7 +2271,7 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
     const haze = gnd ? 0 : exp(-ny * 3.4) * 0.22;
     const belt = pow(1 - ay, 4) * twi;
     const mid = mode === 'twilight' ? exp(-pow((ay - 0.24) / 0.16, 2)) * 0.45 : 0;
-    const boostFade = smoothstep(-0.08, 0.04, ny);
+    const boostFade = smoothstep(-0.08, 0.04, ny) * dirVis;
     const cf = !gnd && clouds > 0 && ny > 0.01 ? smoothstep(0.03, 0.25, ny) : 0;
     const cProj = cf > 0 ? 1.85 / (ny + 0.28) : 0;
 
@@ -1765,6 +2299,11 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
           g = lerp(g, mode === 'twilight' ? 0.44 : 0.58, bw);
           b = lerp(b, mode === 'twilight' ? 0.24 : 0.32, bw);
         }
+      } else if (belt > 1e-4) {
+        const bw = belt * (0.15 + 0.85 * pow(max(0, cp[x]! * hlx + sp[x]! * hlz), 1.5)) * 0.45;
+        r = lerp(r, 0.98, bw);
+        g = lerp(g, 0.48, bw);
+        b = lerp(b, 0.24, bw);
       }
       if (gnd) {
         r = lerp(r, gc[0], gb);
@@ -1775,24 +2314,24 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
         let boost: number;
         if (mode === 'gradient') {
           boost =
-            pow(cd, night ? 24 : 14) * (night ? 0.25 : 0.45) +
-            smoothstep(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5);
+            pow(cd, 24 - 10 * dayW) * (0.25 + 0.2 * dayW) +
+            smoothstep(0.9992, 0.99985, sd) * (1.2 + 3.3 * dayW);
         } else {
           const dn = 1 + gg * gg - 2 * gg * sd;
           boost =
-            ((1 - gg * gg) / (dn * sqrt(dn))) * (night ? 0.025 : 0.055 + 0.05 * warmH) +
-            pow(cd, night ? 48 : 32) * (night ? 0.18 : 0.38) +
-            smoothstep(0.9985, 0.9996, sd) * (night ? 1.4 : 4.5);
+            ((1 - gg * gg) / (dn * sqrt(dn))) * (0.025 + (0.03 + 0.05 * warmH) * dayW) +
+            pow(cd, 48 - 16 * dayW) * (0.18 + 0.2 * dayW) +
+            smoothstep(0.9985, 0.9996, sd) * (1.4 + 3.1 * dayW);
         }
         boost *= boostFade;
         r += sc[0] * boost;
         g += sc[1] * boost;
         b += sc[2] * boost;
       }
-      if (!gnd && mode !== 'gradient' && night && ny > 0.08) {
+      if (!gnd && mode !== 'gradient' && starFade > 1e-3 && ny > 0.08) {
         const sh = hash3(floor(nx * 190 + 256), floor(ny * 190 + 256), floor(nz * 190 + 256));
         if (sh > 0.9972) {
-          const st = ((sh - 0.9972) / 0.0028) * smoothstep(0.08, 0.35, ny) * 0.65;
+          const st = ((sh - 0.9972) / 0.0028) * smoothstep(0.08, 0.35, ny) * 0.65 * starFade;
           r += st * 0.92;
           g += st * 0.95;
           b += st;
@@ -1809,8 +2348,8 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
         const lo = 0.74 - clouds * 0.48;
         const mk = smoothstep(lo, lo + 0.26, fv) * cf * Math.min(1, clouds * 1.15);
         if (mk > 1e-4) {
-          const sv = pow(cd, 6) * (night ? 0.12 : 0.42);
-          const lb = night ? 0.16 : 0.86;
+          const sv = pow(cd, 6) * (0.12 + 0.3 * dayW);
+          const lb = 0.16 + 0.7 * dayW;
           r = lerp(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk);
           g = lerp(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk);
           b = lerp(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk);

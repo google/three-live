@@ -711,15 +711,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/daylight_and_lamps_test.ts"
+          "test": "three-live/tests/daylight_and_lamps_test.ts",
+          "notes": "Elevation-driven C1 physical solar curves (evaluateSolarElevationLighting + kelvinToLinearRgb), continuous autoLampFactor (+10..-4 deg) and skyAmbientFactor (-12..+20 deg), dynamic solar-event shortcuts (dawn/sunrise/golden-hour/midday/sunset/blue-hour/dusk/night) re-solved against solar latitude/date with polar day/night handling, azimuth-aligned sunsetGlow, and live-scrub PMREM throttling (see three-live/tests/f3_continuous_solar_test.ts)."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Exact C1 physical solar curve parity (evaluateSolarElevationLighting + kelvinToLinearRgb < 1e-4 vs Web/Rust/Android), dynamic solveSolarEvents/resolveSolarEventTime with polar day/night handling, azimuth-aligned sunsetGlow, and symbolic event retention via DaylightController.setTimeOfDayEvent / XRLiveRealityKitSession.setTimeOfDayEvent."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Exact C1 physical solar curve parity (evaluateSolarElevationLighting + kelvinToLinearRgb < 1e-4 vs Web/Rust/iOS), dynamic solveSolarEvents/resolveSolarEventTime with polar day/night handling, azimuth-aligned sunsetGlow, and symbolic event retention via DaylightController.setTimeOfDayEvent / ThreeLiveFilamentRenderer.setTimeOfDayEvent."
         }
       }
     },
@@ -896,17 +899,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "ISO YYYY-MM-DD or day-of-year 1..366 driving Spencer/NOAA declination & equation of time; changing solar-date dynamically re-solves active symbolic solar events (e.g. sunset/golden-hour seasonal drift) and updates daylight-controls sunrise/sunset ticks and season badge (see three-live/tests/f3_continuous_solar_test.ts)."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
-          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive RealityKit solar declination and equation of time."
+          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive RealityKit solar declination, equation of time, solveSolarEvents seasonal drift, and automatic re-resolution of active symbolic solar events on setSolarOptions."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
-          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive Filament solar declination and equation of time."
+          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive Filament solar declination, equation of time, solveSolarEvents seasonal drift, and automatic re-resolution of active symbolic solar events on setSolarOptions."
         }
       }
     },
@@ -928,6 +932,28 @@
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
           "notes": "Rotates world-space solar azimuth clockwise around +Y (0 = -Z North) in DaylightController.computeSolarPosition and drives the Filament directional sun."
+        }
+      }
+    },
+    {
+      "id": "attr:daylight-controls",
+      "category": "attribute",
+      "name": "<three-live daylight-controls> (opt-in floating solar time-of-day/date/event scrubber UI inside three-live-lighting)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/f3_continuous_solar_test.ts",
+          "notes": "Opt-in floating translucent pill (\"\"/\"true\"/\"compact\", off by default) bundled strictly inside three-live-lighting.min.js (0 B in three-live-viewer). Provides 0..24 h range slider with HH:MM, elevation/compass readout, sunrise/sunset ticks, date/season input, solar-event shortcut chips, polar day/night badge, throttled PMREM IBL scrubbing with crisp release rebake, and safe DOM teardown."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Headless controller/model parity only — no built-in SwiftUI overlay widget (native apps bind SwiftUI controls directly to DaylightController.solveSolarEvents, resolveSolarEventTime, setTimeOfDay, setTimeOfDayEvent, setSolarOptions, and XRLiveRealityKitSession.setTimeOfDayEvent for live scrubbing)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Headless controller/model parity only — no built-in Jetpack Compose overlay widget (native apps bind Compose controls directly to DaylightController.solveSolarEvents, resolveSolarEventTime, setTimeOfDay, setTimeOfDayEvent, setSolarOptions, and ThreeLiveFilamentRenderer.setTimeOfDayEvent for live scrubbing)."
         }
       }
     },
@@ -4456,17 +4482,17 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p4lite_lightmap_shadows_test.ts",
-          "notes": "Full glTF export (MOZ_lightmap + TEXCOORD_1 + extras.xr.lightMapMoods + USDA st1 fallback) and hydration in both ThreeJsView GLTFLoader plugin (WebGL2/WebGPU) and three-hydrate.ts, plus Rust read_glb/compress_glb/pool_glb_buffer_views/render.rs diffuse indirect sampling."
+          "notes": "Full glTF export (MOZ_lightmap + TEXCOORD_1 + extras.xr.lightMapMoods + extras.xr.lightMapRole [sky-ambient|electric|combined] + per-mood lightMapIntensityScale + USDA st1 fallback) and hydration in both ThreeJsView GLTFLoader plugin (WebGL2/WebGPU) and three-hydrate.ts with decoupled live solar modulation (computeEffectiveLightmapIntensity) and zero-drift baseline restore, plus Rust read_glb/compress_glb/pool_glb_buffer_views/apply_daylight_to_scene/render.rs diffuse indirect sampling."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/LightmapLocalShadowsParityTests.swift",
-          "notes": "Parsing + mood resolution only (plus USDZ emissiveColor/st1 fallback when emissive is unused, or customData.xr preservation) — not native multiplicative TEXCOORD_1 diffuse shader sampling. Parses extensions.MOZ_lightmap (XRTextureSlot.lightMap, KHR_texture_transform.texCoord, intensity) and extras.xr.lightMapMoods via XRLiveRuntimeSession/XRLiveRealityKitSession.activeLightMap(forMaterial:mood:)."
+          "notes": "Parsing + mood & decoupled solar intensity resolution only (plus USDZ emissiveColor/st1 fallback when emissive is unused, or customData.xr preservation) — not native multiplicative TEXCOORD_1 diffuse shader sampling. Parses extensions.MOZ_lightmap (XRTextureSlot.lightMap, KHR_texture_transform.texCoord, intensity), extras.xr.lightMapMoods, and extras.xr.lightMapRole (XRLightMapRole) with computeEffectiveLightmapIntensity via XRLiveRuntimeSession/XRLiveRealityKitSession.effectiveLightMap(forMaterial:mood:)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/LightmapLocalShadowsParityTest.kt",
-          "notes": "Parsing + mood resolution only — not native multiplicative TEXCOORD_1 diffuse shader sampling (Filament 1.75.1 gltfio requires a custom compiled .filamat material). Parses extensions.MOZ_lightmap (TextureSlot.LIGHT_MAP, KHR_texture_transform.texCoord, intensity) and extras.xr.lightMapMoods via XRLiveRuntimeSession.activeLightMap(materialIndex, mood)."
+          "notes": "Parsing + mood & decoupled solar intensity resolution only — not native multiplicative TEXCOORD_1 diffuse shader sampling (Filament 1.75.1 gltfio requires a custom compiled .filamat material). Parses extensions.MOZ_lightmap (TextureSlot.LIGHT_MAP, KHR_texture_transform.texCoord, intensity), extras.xr.lightMapMoods, and extras.xr.lightMapRole (LightMapRole) with computeEffectiveLightmapIntensity via XRLiveRuntimeSession.effectiveLightMap(materialIndex, mood, daylight, lampsMode)."
         }
       }
     },

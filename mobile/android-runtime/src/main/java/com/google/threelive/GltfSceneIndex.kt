@@ -159,6 +159,8 @@ class GltfSceneIndex(gltfJson: String) {
   val sceneSky: SkyOptions?
   /** Scene-authored geographic solar ephemeris options (`scenes[scene].extras.xr.solar`). */
   val sceneSolar: SolarOptions?
+  /** Parsed material texture slots including `MOZ_lightmap`, `lightMapMoods`, and `lightMapRole`. */
+  val materialTextureSlots: List<MaterialTextureSlots>
 
   /** True when `asset.generator == "ThreeLiveConvert"` (retains balanced diffuse IBL). */
   val isAuthoredAsset: Boolean
@@ -466,6 +468,7 @@ class GltfSceneIndex(gltfJson: String) {
     sceneFog = envState.fog
     sceneSky = envState.sky
     sceneSolar = envState.solar
+    materialTextureSlots = MaterialTextureSlots.parseFromGltf(root, maxMaterials = materials.size)
     for (mIdx in materials.indices) {
       val m = MiniJson.asMap(materials[mIdx])
       val matName = MiniJson.asString(m?.get("name")) ?: ""

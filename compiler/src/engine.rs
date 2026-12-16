@@ -1840,6 +1840,18 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 1.0,
                             );
 
+                            let lightmap_role = crate::scene::parse_lightmap_role(
+                                mat_obj
+                                    .get(js_string!("lightmap_role"), &mut self.context)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.as_string()
+                                            .filter(|s| s.len() <= 64)
+                                            .map(|s| s.to_std_string_escaped())
+                                    })
+                                    .as_deref(),
+                            );
+
                             let lightmap_moods = mat_obj
                                 .get(js_string!("lightmap_moods_json"), &mut self.context)
                                 .ok()
@@ -1923,6 +1935,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 lightmap_texture,
                                 lightmap_tex_coord,
                                 lightmap_intensity,
+                                lightmap_role,
                                 lightmap_moods,
                                 clearcoat,
                                 clearcoat_roughness,

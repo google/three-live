@@ -2234,6 +2234,17 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           lightmap_texture: lmUri || null,
           lightmap_tex_coord: lmTexCoord,
           lightmap_intensity: lmIntensity,
+          lightmap_role: (() => {
+            const xr = (m as unknown as {userData?: {xr?: {lightMapRole?: unknown; light_map_role?: unknown}}}).userData?.xr;
+            const raw = xr?.lightMapRole ?? xr?.light_map_role;
+            if (typeof raw !== 'string') return null;
+            const s = raw.trim().toLowerCase().replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '');
+            return s === 'sky-ambient' || s === 'skyambient'
+              ? 'sky-ambient'
+              : s === 'electric' || s === 'combined'
+                ? s
+                : null;
+          })(),
           lightmap_moods_json: lmMoodsMap ? JSON.stringify(lmMoodsMap) : null,
           clearcoat: m.clearcoat || 0.0,
           clearcoat_roughness: m.clearcoatRoughness || 0.0,

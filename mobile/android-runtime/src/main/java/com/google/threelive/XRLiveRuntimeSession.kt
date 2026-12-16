@@ -2068,6 +2068,18 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialTextureSlots.getOrNull(materialIndex)?.activeLightMap(mood)
 
   /**
+   * Resolves the active `MOZ_lightmap` entry modulated by continuous solar [daylight] state
+   * (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+   */
+  fun effectiveLightMap(
+    materialIndex: Int,
+    mood: String? = null,
+    daylight: DaylightState? = null,
+    lampsMode: DaylightLampsMode = DaylightLampsMode.AUTO,
+  ): LightMapMoodEntry? =
+    materialTextureSlots.getOrNull(materialIndex)?.effectiveLightMap(mood, daylight, lampsMode)
+
+  /**
    * Selects up to [maxLocalShadowLights] authored local shadow lights (`point` / `spot`) nearest
    * to `(camX, camY, camZ)` with 1.25x hysteresis. Never counts directional or non-shadow lights.
    */

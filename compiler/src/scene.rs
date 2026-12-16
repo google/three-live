@@ -92,7 +92,7 @@ pub struct MoodLightOverride {
 }
 
 /// Scene-level geographic solar ephemeris options (`scenes[0].extras.xr.solar`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SolarConfig {
     pub latitude: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +101,8 @@ pub struct SolarConfig {
     pub date: Option<String>,
     #[serde(default, rename = "timeOfDay", skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<f64>,
+    #[serde(default, rename = "timeOfDayEvent", skip_serializing_if = "Option::is_none")]
+    pub time_of_day_event: Option<String>,
     #[serde(default, rename = "tzOffsetHours", skip_serializing_if = "Option::is_none")]
     pub tz_offset_hours: Option<f64>,
     #[serde(default, rename = "northYawDeg", skip_serializing_if = "Option::is_none")]
@@ -372,6 +374,63 @@ impl Mesh3D {
     }
 }
 
+/// Semantic role for a baked `MOZ_lightmap` during continuous solar scrubbing.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LightMapRole {
+    #[default]
+    #[serde(rename = "combined")]
+    Combined,
+    #[serde(rename = "sky-ambient")]
+    SkyAmbient,
+    #[serde(rename = "electric")]
+    Electric,
+}
+
+impl LightMapRole {
+    pub fn is_combined(&self) -> bool {
+        *self == Self::Combined
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::SkyAmbient => "sky-ambient",
+            Self::Electric => "electric",
+        }
+    }
+}
+
+/// Strictly parses `extras.xr.lightMapRole` (`"sky-ambient" | "electric" | "combined"`).
+pub fn try_parse_lightmap_role(raw: &str) -> Option<LightMapRole> {
+    let mut norm = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_whitespace() || ch == '_' || ch == '-' {
+            if !prev_dash && !norm.is_empty() {
+                norm.push('-');
+                prev_dash = true;
+            }
+        } else {
+            norm.push(ch);
+            prev_dash = false;
+        }
+    }
+    if norm.ends_with('-') {
+        norm.pop();
+    }
+    match norm.as_str() {
+        "sky-ambient" | "skyambient" => Some(LightMapRole::SkyAmbient),
+        "electric" => Some(LightMapRole::Electric),
+        "combined" => Some(LightMapRole::Combined),
+        _ => None,
+    }
+}
+
+/// Parses `extras.xr.lightMapRole`, defaulting to [`LightMapRole::Combined`].
+pub fn parse_lightmap_role(raw: Option<&str>) -> LightMapRole {
+    raw.and_then(try_parse_lightmap_role).unwrap_or(LightMapRole::Combined)
+}
+
 /// Per-mood baked lightmap override (`material.extras.xr.lightMapMoods[mood]`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LightMapMood3D {
@@ -448,6 +507,9 @@ pub struct Material3D {
     /// Linear multiplier for `MOZ_lightmap` diffuse indirect irradiance (`>= 0.0`, default `1.0`).
     #[serde(default = "default_one")]
     pub lightmap_intensity: f32,
+    /// Decoupled solar-scrubbing lightmap role (`extras.xr.lightMapRole`, default `combined`).
+    #[serde(default, skip_serializing_if = "LightMapRole::is_combined")]
+    pub lightmap_role: LightMapRole,
     /// Optional per-mood lightmap overrides (`extras.xr.lightMapMoods`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub lightmap_moods: std::collections::BTreeMap<String, LightMapMood3D>,
@@ -538,6 +600,7 @@ impl Default for Material3D {
             lightmap_texture: None,
             lightmap_tex_coord: default_one_u32(),
             lightmap_intensity: default_one(),
+            lightmap_role: LightMapRole::Combined,
             lightmap_moods: std::collections::BTreeMap::new(),
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,

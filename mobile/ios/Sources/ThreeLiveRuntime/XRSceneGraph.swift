@@ -37,16 +37,62 @@ public enum XRTextureSlot: String, Sendable, CaseIterable, Hashable {
   case lightMap
 }
 
+/// Semantic role for a baked `MOZ_lightmap` during continuous solar scrubbing.
+/// Mirrors `LightMapRole` in `constants.ts`, `compiler/src/scene.rs`, and `SceneGraphState.kt`.
+public enum XRLightMapRole: String, Sendable, Equatable {
+  case combined = "combined"
+  case skyAmbient = "sky-ambient"
+  case electric = "electric"
+
+  /// Strictly parses `extras.xr.lightMapRole` (`"sky-ambient" | "electric" | "combined"`).
+  public static func tryParse(_ raw: String?) -> XRLightMapRole? {
+    guard let raw = raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var norm = ""
+    var prevDash = false
+    for ch in trimmed {
+      if ch.isWhitespace || ch == "_" || ch == "-" {
+        if !prevDash && !norm.isEmpty {
+          norm.append("-")
+          prevDash = true
+        }
+      } else {
+        norm.append(ch)
+        prevDash = false
+      }
+    }
+    if norm.hasSuffix("-") { norm.removeLast() }
+    switch norm {
+    case "sky-ambient", "skyambient": return .skyAmbient
+    case "electric": return .electric
+    case "combined": return .combined
+    default: return nil
+    }
+  }
+
+  /// Parses `extras.xr.lightMapRole`, defaulting to `.combined`.
+  public static func parse(_ raw: String?) -> XRLightMapRole {
+    tryParse(raw) ?? .combined
+  }
+}
+
 /// Resolved `MOZ_lightmap` or `extras.xr.lightMapMoods[mood]` texture binding.
 public struct XRLightMapBinding: Sendable, Equatable {
   public var texture: XRTextureState
   public var texCoord: Int
   public var intensity: Double
+  public var role: XRLightMapRole
 
-  public init(texture: XRTextureState, texCoord: Int = 1, intensity: Double = 1.0) {
+  public init(
+    texture: XRTextureState,
+    texCoord: Int = 1,
+    intensity: Double = 1.0,
+    role: XRLightMapRole = .combined
+  ) {
     self.texture = texture
     self.texCoord = max(0, texCoord)
     self.intensity = intensity.isFinite ? max(0.0, intensity) : 1.0
+    self.role = role
   }
 }
 
@@ -217,6 +263,7 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
   public var slots: [XRTextureSlot: XRTextureState]
   public var lightMapIntensity: Double
   public var lightMapTexCoord: Int
+  public var lightMapRole: XRLightMapRole
   public var lightMapMoods: [String: XRTextureState]
   public var lightMapMoodBindings: [String: XRLightMapBinding]
   /// Validated deferred procedural preset recipe (`extras.xr.material` with `deferred: true`), if any.
@@ -228,11 +275,13 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     lightMapTexCoord: Int = 1,
     lightMapMoods: [String: XRTextureState] = [:],
     lightMapMoodBindings: [String: XRLightMapBinding] = [:],
-    deferredProceduralRecipe: XRDeferredProceduralRecipe? = nil
+    deferredProceduralRecipe: XRDeferredProceduralRecipe? = nil,
+    lightMapRole: XRLightMapRole = .combined
   ) {
     self.slots = slots
     self.lightMapIntensity = lightMapIntensity.isFinite ? max(0.0, lightMapIntensity) : 1.0
     self.lightMapTexCoord = max(0, lightMapTexCoord)
+    self.lightMapRole = lightMapRole
     self.lightMapMoods = lightMapMoods
     self.lightMapMoodBindings = lightMapMoodBindings
     self.deferredProceduralRecipe = deferredProceduralRecipe
@@ -241,17 +290,25 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
   /// Resolves the active lightmap binding for `mood`, falling back to base `MOZ_lightmap`
   /// when `mood` is `nil`, empty, `"off"`, `"none"`, `"false"`, or unlisted.
   public func activeLightMap(forMood mood: String?) -> XRLightMapBinding? {
+    func withRole(_ b: XRLightMapBinding) -> XRLightMapBinding {
+      XRLightMapBinding(
+        texture: b.texture,
+        texCoord: b.texCoord,
+        intensity: b.intensity,
+        role: b.role != .combined ? b.role : lightMapRole
+      )
+    }
     if let raw = mood {
       let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       let lower = key.lowercased()
       if !key.isEmpty && lower != "off" && lower != "none" && lower != "false" {
         if let exact = lightMapMoodBindings[key] {
-          return exact
+          return withRole(exact)
         }
         if let ciKey = lightMapMoodBindings.keys.sorted().first(where: { $0.lowercased() == lower }),
           let ci = lightMapMoodBindings[ciKey]
         {
-          return ci
+          return withRole(ci)
         }
         if let tex = lightMapMoods[key]
           ?? lightMapMoods.keys.sorted().first(where: { $0.lowercased() == lower }).flatMap({
@@ -261,7 +318,8 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
           return XRLightMapBinding(
             texture: tex,
             texCoord: lightMapTexCoord,
-            intensity: lightMapIntensity
+            intensity: lightMapIntensity,
+            role: lightMapRole
           )
         }
       }
@@ -270,8 +328,30 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     return XRLightMapBinding(
       texture: base,
       texCoord: lightMapTexCoord,
-      intensity: lightMapIntensity
+      intensity: lightMapIntensity,
+      role: lightMapRole
     )
+  }
+
+  /// Resolves the active lightmap binding modulated by a continuous `DaylightState`
+  /// (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+  /// Returns the unscaled active binding when `daylight` is `nil`.
+  public func effectiveLightMap(
+    forMood mood: String?,
+    daylight: DaylightState?,
+    lampsMode: DaylightLampsMode = .auto
+  ) -> XRLightMapBinding? {
+    guard var binding = activeLightMap(forMood: mood) else { return nil }
+    guard let state = daylight else { return binding }
+    binding.intensity = DaylightController.computeEffectiveLightmapIntensity(
+      baseIntensity: binding.intensity,
+      role: binding.role,
+      skyAmbientFactor: Double(state.skyAmbientFactor),
+      autoLampFactor: Double(state.autoLampFactor),
+      daylightLampsMode: lampsMode,
+      moodScale: Double(state.lightMapIntensityScale)
+    )
+    return binding
   }
 
   public func texture(for slot: XRTextureSlot) -> XRTextureState? {
@@ -476,45 +556,50 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
           }
         }
         if let extras = XRJSON.object(m["extras"]),
-          let xr = XRJSON.object(extras["xr"]),
-          let moodsObj = XRJSON.object(xr["lightMapMoods"])
+          let xr = XRJSON.object(extras["xr"])
         {
-          var count = 0
-          for moodName in moodsObj.keys.sorted() {
-            if count >= 16 || moodName.isEmpty || moodName == "__proto__"
-              || moodName == "constructor" || moodName == "prototype"
-            {
-              continue
+          matSlots.lightMapRole = XRLightMapRole.parse(
+            XRJSON.string(xr["lightMapRole"]) ?? XRJSON.string(xr["light_map_role"])
+          )
+          if let moodsObj = XRJSON.object(xr["lightMapMoods"]) {
+            var count = 0
+            for moodName in moodsObj.keys.sorted() {
+              if count >= 16 || moodName.isEmpty || moodName == "__proto__"
+                || moodName == "constructor" || moodName == "prototype"
+              {
+                continue
+              }
+              guard let mDef = XRJSON.object(moodsObj[moodName]),
+                let mTex = parseSlot(mDef)
+              else { continue }
+              let mXt = XRJSON.object(XRJSON.object(mDef["extensions"])?["KHR_texture_transform"])
+              let tc: Int
+              if let xtTc = XRJSON.number(mXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
+                xtTc >= 0
+              {
+                tc = xtTc
+              } else if let rawTc = XRJSON.number(mDef["texCoord"]).flatMap({ Int(exactly: $0) }),
+                rawTc >= 0
+              {
+                tc = rawTc
+              } else {
+                tc = defaultLmTc
+              }
+              let intensity: Double
+              if let rawInt = XRJSON.number(mDef["intensity"]), rawInt.isFinite {
+                intensity = max(0.0, rawInt)
+              } else {
+                intensity = matSlots.lightMapIntensity
+              }
+              matSlots.lightMapMoods[moodName] = mTex
+              matSlots.lightMapMoodBindings[moodName] = XRLightMapBinding(
+                texture: mTex,
+                texCoord: tc,
+                intensity: intensity,
+                role: matSlots.lightMapRole
+              )
+              count += 1
             }
-            guard let mDef = XRJSON.object(moodsObj[moodName]),
-              let mTex = parseSlot(mDef)
-            else { continue }
-            let mXt = XRJSON.object(XRJSON.object(mDef["extensions"])?["KHR_texture_transform"])
-            let tc: Int
-            if let xtTc = XRJSON.number(mXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
-              xtTc >= 0
-            {
-              tc = xtTc
-            } else if let rawTc = XRJSON.number(mDef["texCoord"]).flatMap({ Int(exactly: $0) }),
-              rawTc >= 0
-            {
-              tc = rawTc
-            } else {
-              tc = defaultLmTc
-            }
-            let intensity: Double
-            if let rawInt = XRJSON.number(mDef["intensity"]), rawInt.isFinite {
-              intensity = max(0.0, rawInt)
-            } else {
-              intensity = matSlots.lightMapIntensity
-            }
-            matSlots.lightMapMoods[moodName] = mTex
-            matSlots.lightMapMoodBindings[moodName] = XRLightMapBinding(
-              texture: mTex,
-              texCoord: tc,
-              intensity: intensity
-            )
-            count += 1
           }
         }
         matSlots.deferredProceduralRecipe = XRDeferredProceduralRecipe.parse(

@@ -237,6 +237,7 @@ function packScenes(rawScenes) {
       lightmap_texture: typeof m.lightmap_texture === 'string' ? m.lightmap_texture : null,
       lightmap_tex_coord: typeof m.lightmap_tex_coord === 'number' ? m.lightmap_tex_coord : null,
       lightmap_intensity: typeof m.lightmap_intensity === 'number' ? m.lightmap_intensity : null,
+      lightmap_role: typeof m.lightmap_role === 'string' ? m.lightmap_role : null,
       lightmap_moods_json: typeof m.lightmap_moods_json === 'string' ? m.lightmap_moods_json : null,
       clearcoat: typeof m.clearcoat === 'number' ? m.clearcoat : null,
       clearcoat_roughness: typeof m.clearcoat_roughness === 'number' ? m.clearcoat_roughness : null,
@@ -1783,6 +1784,9 @@ fn decode_packed_scene_graph(
                 lightmap_intensity: crate::scene::sanitize_lightmap_intensity(
                     m.get("lightmap_intensity").and_then(Value::as_f64),
                     1.0,
+                ),
+                lightmap_role: crate::scene::parse_lightmap_role(
+                    m.get("lightmap_role").and_then(Value::as_str),
                 ),
                 lightmap_moods: read_capped_string(m, "lightmap_moods_json", lim.max_heap_bytes)
                     .and_then(|s| serde_json::from_str(&s).ok())
