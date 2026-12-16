@@ -342,7 +342,7 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
 
     let ocIdx = try XCTUnwrap(session.nodeIndex(named: "P8a_OculusWin"))
     let ocPos = try XCTUnwrap(session.nodeTransform(at: ocIdx)).translation
-    XCTAssertEqual(Double(ocPos.x), 1.35, accuracy: 1e-4)
+    XCTAssertEqual(Double(ocPos.x), 1.4, accuracy: 1e-4)
     XCTAssertEqual(Double(ocPos.y), 1.0, accuracy: 1e-4)
     XCTAssertEqual(Double(ocPos.z), 0.15, accuracy: 1e-4)
 
@@ -366,13 +366,16 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     var minZ = Double.infinity
     var maxX = -Double.infinity
     var totalVerts = 0
+    var seenAcc = Set<Int>()
     for pr in wnPrims {
       let attrs = try XCTUnwrap(pr["attributes"] as? [String: Any])
       let ai = try XCTUnwrap(attrs["POSITION"] as? Int)
       let acc = accs[ai]
       if let lo = acc["min"] as? [NSNumber], lo.count >= 3 { minZ = min(minZ, lo[2].doubleValue) }
       if let hi = acc["max"] as? [NSNumber], hi.count >= 3 { maxX = max(maxX, hi[0].doubleValue) }
-      totalVerts += (acc["count"] as? NSNumber)?.intValue ?? 0
+      if seenAcc.insert(ai).inserted {
+        totalVerts += (acc["count"] as? NSNumber)?.intValue ?? 0
+      }
     }
     XCTAssertEqual(minZ, 0.0, accuracy: 1e-4, "align:left north outer face sits at z=0")
     XCTAssertEqual(maxX, 5.0, accuracy: 1e-4, "align:left east outer face sits at x=5")

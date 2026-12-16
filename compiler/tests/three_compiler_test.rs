@@ -9876,17 +9876,20 @@ fn test_p8a_wall_network_core_usability() {
     let mut min_z = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut total_verts = 0u64;
+    let mut seen_acc = std::collections::HashSet::new();
     for pr in wn_prims {
         let ai = pr["attributes"]["POSITION"].as_u64().unwrap() as usize;
         min_z = min_z.min(accs[ai]["min"][2].as_f64().unwrap());
         max_x = max_x.max(accs[ai]["max"][0].as_f64().unwrap());
-        total_verts += accs[ai]["count"].as_u64().unwrap();
+        if seen_acc.insert(ai) {
+            total_verts += accs[ai]["count"].as_u64().unwrap();
+        }
     }
     assert!(min_z.abs() < 1e-4, "align:left outer north face must be on z=0, got {min_z}");
     assert!((max_x - 5.0).abs() < 1e-4, "align:left outer east face must be on x=5, got {max_x}");
     assert!(
         total_verts > 600,
-        "expected 64-seg circular opening with split barrel, got {total_verts} verts"
+        "expected 64-seg circular opening with split barrel, got {total_verts} unique verts"
     );
 
     let tr = |nm: &str| {
@@ -9900,7 +9903,7 @@ fn test_p8a_wall_network_core_usability() {
     );
     let (ox, oy, oz) = tr("P8a_OculusWin");
     assert!(
-        (ox - 1.35).abs() < 1e-4 && (oy - 1.0).abs() < 1e-4 && (oz - 0.15).abs() < 1e-4,
+        (ox - 1.4).abs() < 1e-4 && (oy - 1.0).abs() < 1e-4 && (oz - 0.15).abs() < 1e-4,
         "oculus frame mismatch: ({ox},{oy},{oz})"
     );
     let (rx, ry, rz) = tr("P8a_RibbonWin");

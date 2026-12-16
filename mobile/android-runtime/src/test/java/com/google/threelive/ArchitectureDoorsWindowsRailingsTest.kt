@@ -176,7 +176,7 @@ class ArchitectureDoorsWindowsRailingsTest {
     val ocIdx = session.nodeIndexOf("P8a_OculusWin")
     assertTrue("Missing P8a_OculusWin", ocIdx >= 0)
     val ocPos = session.nodeTransform(ocIdx)!!.translation
-    assertEquals(1.35, ocPos[0].toDouble(), 1e-4)
+    assertEquals(1.4, ocPos[0].toDouble(), 1e-4)
     assertEquals(1.0, ocPos[1].toDouble(), 1e-4)
     assertEquals(0.15, ocPos[2].toDouble(), 1e-4)
 
@@ -198,6 +198,7 @@ class ArchitectureDoorsWindowsRailingsTest {
     var minZ = Double.POSITIVE_INFINITY
     var maxX = Double.NEGATIVE_INFINITY
     var totalVerts = 0
+    val seenAcc = mutableSetOf<Int>()
     for (pr in wnPrims) {
       val ai = (MiniJson.asMap(pr["attributes"])!!["POSITION"] as Number).toInt()
       val acc = accs[ai]
@@ -205,7 +206,9 @@ class ArchitectureDoorsWindowsRailingsTest {
       val hi = MiniJson.asList(acc["max"])!!
       minZ = minOf(minZ, (lo[2] as Number).toDouble())
       maxX = maxOf(maxX, (hi[0] as Number).toDouble())
-      totalVerts += (acc["count"] as Number).toInt()
+      if (seenAcc.add(ai)) {
+        totalVerts += (acc["count"] as Number).toInt()
+      }
     }
     assertEquals("align:left north outer face sits at z=0", 0.0, minZ, 1e-4)
     assertEquals("align:left east outer face sits at x=5", 5.0, maxX, 1e-4)

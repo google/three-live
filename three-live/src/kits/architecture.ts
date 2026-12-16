@@ -177,6 +177,9 @@ export interface WallSegmentSpec {
    *   (e.g. `z = +t/2` for a wall along `+X`, so a CW room's outer face tracks the boundary).
    * - `'right'`: right (front) face lies on `start → end`; centerline shifts by `(dz, -dx) * thickness / 2`
    *   (e.g. `z = -t/2` for a wall along `+X`, so a CCW room's outer face tracks the boundary).
+   * Shared raw endpoints whose incident walls form 2 distinct shifted lines (L/T/X junctions)
+   * auto-intersect their aligned centerlines within `miterLimit`; clusters with 3+ distinct
+   * non-collinear shifted lines are left un-intersected.
    */
   align?: 'center' | 'left' | 'right';
   baseboardHeight?: number;
@@ -191,12 +194,12 @@ export interface WallSegmentSpec {
   frontMaterial?: string;
   /** Named material slot for the back (`-Z` local / left-of-direction) face. */
   backMaterial?: string;
-  /** Named material slot for opening returns (jambs, sills, heads, circular barrels). */
+  /** Named material slot for opening returns (jambs, sills, heads, circular barrels); ignored when `returnSplit` is set. */
   returnMaterial?: string;
   /**
    * Optional depth split in `[0, 1]` measured from the front face: assigns the front
    * fraction of each opening reveal to `frontMaterial` (or slot 0) and the remainder
-   * to `backMaterial` (or slot 1).
+   * to `backMaterial` (or slot 1). Takes precedence over `returnMaterial` when both are set.
    */
   returnSplit?: number;
 }
@@ -2024,18 +2027,20 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const eps = fl ? Math.min(1e-3, sp * 0.01, h * 0.01) : mg;
       const pad = fl ? 0 : mg;
       const minD = fl ? 0.02 : 0.08;
+      const skip = (why: string) => { warns?.push(`Wall "${widW}" opening at x=${r6(xv)} ${why}; skipped`); };
       let x0: number, x1: number, y0: number, y1: number, r: number | undefined, sg: number | undefined;
       if (sh === 'circle') {
+        if (op.radius != null && num(op.radius, -1) <= 0) { skip('has invalid radius'); continue; }
         const maxR = Math.min(sp, h) * 0.5 - eps;
-        if (maxR < 0.02) continue;
+        if (maxR < 0.02) { skip('exceeds clear span'); continue; }
         const wIn = isFC ? Math.max(0.04, sp - 2 * Math.max(0, xv)) : num(op.width ?? op.height, 0.9);
         const hIn = num(op.height, wIn);
         r = clamp(op.radius != null ? num(op.radius, 0.45) : Math.min(wIn, hIn) * 0.5, 0.02, maxR);
         const cy = clamp(op.radius == null && op.height != null ? yr + hIn * 0.5 : yr + r, eps + r, h - eps - r);
         y0 = cy - r; y1 = cy + r;
         const cxR = aCx(r * 2);
-        if (strict && !fl && (cxR - r < c0 + mg || cxR + r > c1 - mg)) {
-          warns?.push(`Wall "${widW}" opening at x=${r6(xv)} overlaps junction trim; skipped`); continue;
+        if (cxR + r < c0 + 0.02 || cxR - r > c1 - 0.02 || (strict && !fl && (cxR - r < c0 + mg || cxR + r > c1 - mg))) {
+          skip('overlaps junction trim'); continue;
         }
         const cx = clamp(cxR, c0 + eps + r, c1 - eps - r);
         x0 = cx - r; x1 = cx + r; sg = clampInt(op.segments, 8, MAX_SEGS, 64);
@@ -2047,23 +2052,26 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         if (fl && !tg && h - y1 <= 1e-4) y1 = h;
         const w = isFC
           ? (fl ? sp - 2 * Math.max(0, xv) : clamp(sp - 2 * Math.max(mg, xv), 0.08, sp - 2 * mg))
-          : (fl ? Math.max(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, s1 - s0 - (strict ? 0 : 2 * mg)));
+          : (fl ? Math.max(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, Math.max(0.08, s1 - s0 - (strict ? 0 : 2 * mg))));
         const cxR = aCx(w);
         x0 = cxR - w * 0.5; x1 = cxR + w * 0.5;
-        if (strict && !fl && (x0 < c0 + mg || x1 > c1 - mg)) {
-          warns?.push(`Wall "${widW}" opening at x=${r6(xv)} overlaps junction trim; skipped`); continue;
-        }
+        if (strict && !fl && (x0 < c0 + mg || x1 > c1 - mg)) { skip('overlaps junction trim'); continue; }
         if (fl) {
           x0 = clamp(x0, c0, c1); x1 = clamp(x1, c0, c1);
           if (x0 - c0 <= 1e-4) x0 = c0;
           if (c1 - x1 <= 1e-4) x1 = c1;
-          if (x1 - x0 < 0.02) { warns?.push(`Wall "${widW}" opening at x=${r6(xv)} overlaps junction trim; skipped`); continue; }
+          if (x1 - x0 < 0.02) { skip('overlaps junction trim'); continue; }
         } else if (!strict) {
           const cx = clamp(cxR, c0 + mg + w * 0.5, c1 - mg - w * 0.5);
           x0 = cx - w * 0.5; x1 = cx + w * 0.5;
         }
       }
-      if (out.some((p) => { const g = !fl && !p.fl ? mg * 0.5 : -1e-4; return x0 < p.x1 + g && x1 > p.x0 - g && y0 < p.y1 + g && y1 > p.y0 - g; })) continue;
+      if (out.some((p) => {
+        const gX = sh === 'circle' || p.sh === 'circle' ? Math.max(eps, 1e-3) : !fl && !p.fl ? mg * 0.5 : -1e-4;
+        const gTop = sh === 'arch' ? Math.max(gX, eps) : gX;
+        const gBot = p.sh === 'arch' ? Math.max(gX, eps) : gX;
+        return x0 < p.x1 + gX && x1 > p.x0 - gX && y0 < p.y1 + gBot && y1 > p.y0 - gTop;
+      })) { skip('overlaps another opening'); continue; }
       out.push({id: op.id || undefined, wid, oi, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, x0, x1, y0, y1, w: x1 - x0, h: y1 - y0, sh, ar, r, sg, fl});
     }
     return out.sort((a, b) => a.x0 - b.x0 || a.y0 - b.y0);
@@ -2076,7 +2084,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (let i = 0; i < chain.length - 1; i++) {
         const a = chain[i], b = chain[i + 1], iA = a[1] >= yLo - 1e-7, iB = b[1] >= yLo - 1e-7;
         if (iA && !cl.length) cl.push([a[0], yLo]);
-        if (iA !== iB) cl.push([a[0] + ((yLo - a[1]) * (b[0] - a[0])) / (b[1] - a[1]), yLo]);
+        if (iA !== iB) {
+          const dy = b[1] - a[1];
+          const t = abs(dy) > 1e-12 ? clamp((yLo - a[1]) / dy, 0, 1) : 0;
+          cl.push([a[0] + t * (b[0] - a[0]), yLo]);
+        }
         if (iB) cl.push(b);
       }
       if (cl.length >= 3) sp.push([cl[0][0], cl[cl.length - 1][0], yLo, cl.slice(1, -1)]);
@@ -2085,16 +2097,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const rx0 = Math.max(xMin, o.x0), rx1 = Math.min(xMax, o.x1), ry0 = Math.max(yLo, o.y0), ry1 = Math.min(yHi, o.y1);
       if (rx1 - rx0 <= 1e-5 || ry1 - ry0 <= 1e-5) continue;
       if (o.sh === 'rect') { rc.push([rx0, rx1, ry0, ry1]); continue; }
-      const inside = o.x0 > xMin + 1e-4 && o.x1 < xMax - 1e-4 && o.y0 > yLo + 1e-4 && o.y1 < yHi - 1e-4;
       if (o.sh === 'circle') {
         const sg = o.sg ?? 64;
         const pts: Pt2[] = Array.from({length: sg}, (_, i) => [o.cx + o.r! * Math.cos((-i * TAU) / sg), o.cy + o.r! * Math.sin((-i * TAU) / sg)]);
-        if (inside) hl.push([pts, [o.cx, o.cy]]);
-        else if (o.y1 < yHi - 1e-5) { const q = sg >> 2; clipLo([...pts.slice(q), ...pts.slice(0, q + 1)]); }
-        else rc.push([rx0, rx1, ry0, ry1]);
-      } else if (inside) {
-        hl.push([makeOpeningHoleCW(o.cx, o.y0, o.w, o.h, o.ar), null]);
+        if (o.x0 > xMin + 1e-4 && o.x1 < xMax - 1e-4 && o.y0 > yLo + 1e-4 && o.y1 < yHi - 1e-4) {
+          hl.push([pts, [o.cx, o.cy]]);
+        } else if (o.y1 < yHi - 1e-5) {
+          const q = Math.round(sg * 0.25) % sg;
+          clipLo([...pts.slice(q), ...pts.slice(0, q + 1)]);
+        } else rc.push([rx0, rx1, ry0, ry1]);
       } else {
+        // Route all arches (interior and edge-touching) through rectilinear grid + splice
+        // so arches flush-adjacent to other openings merge cleanly into a single manifold loop.
         const {sY, pts} = makeArchArcPts(o.cx, o.y0, o.w, o.h, o.ar);
         if (sY > yLo + 1e-5) rc.push([rx0, rx1, ry0, Math.min(sY, yHi)]);
         if (sY < yHi - 1e-5) {
@@ -2122,9 +2136,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     xMin: number, xMax: number, yLo: number, yHi: number, z0: number, z1: number,
     dc: WDecomp, kL?: readonly number[], kR?: readonly number[], zSplit?: number,
   ): RawBufs {
-    const uq = (a: number[]) => a.sort((p, q) => p - q).filter((v, i, r) => !i || v - r[i - 1] > 1e-5);
-    const xs = uq([xMin, xMax, ...dc.rc.flatMap((r) => [r[0], r[1]]), ...dc.sp.flatMap((s) => [s[0], s[1]])]);
-    const ys = uq([yLo, yHi, ...dc.rc.flatMap((r) => [r[2], r[3]]), ...dc.sp.map((s) => s[2])]);
+    const uq = (a: number[], lo: number, hi: number) => {
+      const r: number[] = [];
+      for (const v of a.sort((p, q) => p - q)) if (!r.length || v - r[r.length - 1] > 1e-5) r.push(v);
+      if (r.length >= 2) { r[0] = lo; r[r.length - 1] = hi; }
+      return r;
+    };
+    const xs = uq([xMin, xMax, ...dc.rc.flatMap((r) => [r[0], r[1]]), ...dc.sp.flatMap((s) => [s[0], s[1]])], xMin, xMax);
+    const ys = uq([yLo, yHi, ...dc.rc.flatMap((r) => [r[2], r[3]]), ...dc.sp.map((s) => s[2])], yLo, yHi);
     const nx = xs.length - 1, ny = ys.length - 1, st = nx + 1;
     if (nx < 1 || ny < 1) return {pos: [], nrm: [], uv: [], idx: []};
     const sol = new Uint8Array(nx * ny);
@@ -2183,10 +2202,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       else if (ar < -1e-10) holes.push([loop, null]);
     }
     for (const [hp, hs] of holes) {
-      const p = hp[0];
+      const p = hp[0], hA = abs(signedArea2D(hp));
       let best: (typeof outers)[number] | undefined;
       for (const o of outers) {
-        if (best && o[1] >= best[1]) continue;
+        if (o[1] <= hA + 1e-10 || (best && o[1] >= best[1])) continue;
         let ok = false;
         const q = o[0];
         for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
@@ -2212,13 +2231,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const fn: [number, number, number] = [r6(nx), 0, r6(nz)];
     const fS: StairFrame = {position: pS, normal: fn, up: [0, 1, 0]};
     const fC: StairFrame = {position: pC, normal: fn, up: [0, 1, 0]};
-    if (legIdx !== undefined) {
+    frames[`${key}_sill`] = fS;
+    frames[`${key}_center`] = fC;
+    if (legIdx !== undefined && !frames[`opening_${legIdx}_sill`]) {
       frames[`opening_${legIdx}_sill`] = fS;
       frames[`opening_${legIdx}_center`] = fC;
-    }
-    if (legIdx === undefined || o.id) {
-      frames[`${key}_sill`] = fS;
-      frames[`${key}_center`] = fC;
     }
     meta[key] = {
       id: key, wallId: o.wid, position: pS, center: pC, rotationY: r6(rotY), frontNormal: fn,
@@ -2373,8 +2390,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const h = clamp(num(w.height, dH), 0.2, 30), t = clamp(num(w.thickness, dT), 0.02, 4);
       const sh = w.align === 'left' ? t * 0.5 : w.align === 'right' ? -t * 0.5 : 0;
       if (sh) hasAl = true;
-      const mk = nk(w.materialKey), fk = nk(w.frontMaterial) ?? mk, bk = nk(w.backMaterial) ?? mk, rk = nk(w.returnMaterial);
-      const rs = w.returnSplit !== undefined ? clamp(num(w.returnSplit, 0.5), 0, 1) : undefined;
+      const mk = nk(w.materialKey), fk = nk(w.frontMaterial) ?? mk, bk = nk(w.backMaterial) ?? mk;
+      const rs = w.returnSplit != null ? clamp(num(w.returnSplit, 0.5), 0, 1) : undefined;
+      const rk = rs !== undefined ? undefined : nk(w.returnMaterial);
       if (fk || bk || rk) hasNM = true;
       if (rs !== undefined) hasRS = true;
       const id = w.id || `wall_${i}`;
@@ -2455,24 +2473,26 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (const ei of [0, 1] as const) {
         if (!open[i][ei]) continue;
         const q = si.p[ei], sg = ei ? 1 : -1, eu = sg * si.du, ev = sg * si.dv;
-        let best: {j: number; s: number; sb: number; h: Pt2} | undefined;
+        let best: {j: number; s: number; sb: number; det: number; h: Pt2} | undefined;
         sn.forEach((sj, j) => {
           if (j === i) return;
           const pp = perpD(q[0], q[1], sj.p[0][0], sj.p[0][1], sj.du, sj.dv);
           if (pp <= tol || pp > sj.t * 0.5 + tol) return;
           const [det, s, sb] = lineX(q[0], q[1], eu, ev, sj.p[0][0], sj.p[0][1], sj.du, sj.dv);
-          const as = abs(s);
-          if (abs(det) <= 0.05 || (s <= 0 && (as > sj.t * 0.5 + tol || si.l + s < 0.05)) || s > mLim * sj.t * 0.5 + tol || sb < -tol || sb > sj.l + tol) return;
+          const as = abs(s), ad = abs(det);
+          if (ad <= 0.05 || as > mLim * sj.t * 0.5 + tol || (s <= 0 && si.l + s < 0.05) || sb < -tol || sb > sj.l + tol) return;
           if (!best || as < best.s) {
             const sc = clamp(sb, 0, sj.l);
-            best = {j, s: as, sb: sc, h: [sj.p[0][0] + sc * sj.du, sj.p[0][1] + sc * sj.dv]};
+            best = {j, s: as, sb: sc, det: ad, h: [sj.p[0][0] + sc * sj.du, sj.p[0][1] + sc * sj.dv]};
           }
         });
-        if (!best) continue;
+        if (!best || !okEnd(cw[i], ei, best.h)) continue;
         setEnd(cw[i], ei, best.h);
         const sj = sn[best.j];
-        if (best.sb > tol && abs(best.sb - si.t * 0.5) <= tol && open[best.j][0]) trims.push([best.j, 0, best.h]);
-        else if (sj.l - best.sb > tol && abs(sj.l - best.sb - si.t * 0.5) <= tol && open[best.j][1]) trims.push([best.j, 1, best.h]);
+        if (best.det > 0.99) {
+          if (best.sb > tol && abs(best.sb - si.t * 0.5) <= tol && open[best.j][0]) trims.push([best.j, 0, best.h]);
+          else if (sj.l - best.sb > tol && abs(sj.l - best.sb - si.t * 0.5) <= tol && open[best.j][1]) trims.push([best.j, 1, best.h]);
+        }
       }
     });
     for (const [j, ei, pt] of trims) if (okEnd(cw[j], ei, pt)) setEnd(cw[j], ei, pt);
@@ -2507,50 +2527,45 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       return k >= 0 ? k : (nodes.push(q), nodes.length - 1);
     };
     interface Seg {
-      id: string; nA: number; nB: number; du: number; dv: number; l: number; t: number; h: number;
+      id: string; nA: number; nB: number; du: number; dv: number; l: number; s0: number; s1: number; t: number; h: number;
       ops: TagOp[]; bH: number; bP: number; bS: 'both' | 'front' | 'back';
       cH: number; cP: number; cS: 'both' | 'front' | 'back';
       cA: number; cB: number; fm: number; bm: number; rm: number; rs?: number; hs: boolean;
       pl: POp[]; dc: WDecomp; sA: Pt2[]; sB: Pt2[];
     }
     const segs: Seg[] = [];
+    const wSegs: Array<Array<{seg: Seg; d0: number; d1: number}>> = [];
     const seen = new Set<string>();
+    const proj = (pt: Pt2, orig: Pt2, du: number, dv: number) => (pt[0] - orig[0]) * du + (pt[1] - orig[1]) * dv;
     cw.forEach((w, i) => {
       const fm = hasNM ? slotOf(w.fk ?? 'front') : 0;
       const bm = hasNM ? slotOf(w.bk ?? 'back') : 1;
-      const rm = w.rs !== undefined && w.rs <= 1e-4 ? bm : w.rs !== undefined && w.rs >= 1 - 1e-4 ? fm : w.rk ? slotOf(w.rk) : -1;
+      const rm = w.rs !== undefined && w.rs * w.t <= 2e-5 ? bm : w.rs !== undefined && (1 - w.rs) * w.t <= 2e-5 ? fm : w.rk ? slotOf(w.rk) : -1;
       const uq: number[] = [];
       for (const tv of splits[i].sort((a, b) => a - b)) if (!uq.length || (tv - uq[uq.length - 1]) * w.l > tol) uq.push(tv);
       uq[0] = 0; uq[uq.length - 1] = 1;
       const sp = uq.length > 2;
+      const emitted: Array<{seg: Seg; d0: number; d1: number}> = [];
       for (let k = 0; k < uq.length - 1; k++) {
-        const t0 = uq[k], t1 = uq[k + 1], last = k === uq.length - 2;
+        const t0 = uq[k], t1 = uq[k + 1];
         const nA = nodeOf([w.p[0][0] + t0 * (w.p[1][0] - w.p[0][0]), w.p[0][1] + t0 * (w.p[1][1] - w.p[0][1])]);
         const nB = nodeOf([w.p[0][0] + t1 * (w.p[1][0] - w.p[0][0]), w.p[0][1] + t1 * (w.p[1][1] - w.p[0][1])]);
         const ek = nA < nB ? `${nA}:${nB}` : `${nB}:${nA}`;
         if (nA === nB || seen.has(ek)) continue;
         seen.add(ek);
-        const sL = d2(nodes[nA], nodes[nB]);
+        const pA = nodes[nA], pB = nodes[nB], sL = d2(pA, pB);
         if (sL < 0.01) continue;
-        const d0 = t0 * w.l, d1 = t1 * w.l, sm = (d0 + d1) * 0.5;
-        const sOps: TagOp[] = [];
-        for (const it of w.ops) {
-          if (!sp) { sOps.push(it); continue; }
-          const op = it[0], a = op.anchor ?? 'center';
-          if (a === 'clear-start' || a === 'fill-clear') { if (!k) sOps.push(it); }
-          else if (a === 'clear-end') { if (last) sOps.push(it); }
-          else {
-            const ow = op.shape === 'circle' ? 2 * num(op.radius, num(op.width ?? op.height, 0.9) * 0.5) : num(op.width, 0.9);
-            const oc = a === 'start' ? num(op.x, 0) + ow * 0.5 : a === 'end' ? w.l - num(op.x, 0) - ow * 0.5 : num(op.x, 0) + w.l * 0.5;
-            if (oc >= d0 - (k ? 0 : 1e-4) && (last ? oc <= d1 + 1e-4 : oc < d1)) sOps.push([{...op, anchor: 'center', x: oc - sm}, it[1], it[2]]);
-          }
-        }
-        segs.push({
-          id: sp ? `${w.id}_${k}` : w.id, nA, nB, du: (nodes[nB][0] - nodes[nA][0]) / sL, dv: (nodes[nB][1] - nodes[nA][1]) / sL,
-          l: sL, t: w.t, h: w.h, ops: sOps, bH: w.bH, bP: w.bP, bS: w.bS, cH: w.cH, cP: w.cP, cS: w.cS,
+        const du = (pB[0] - pA[0]) / sL, dv = (pB[1] - pA[1]) / sL;
+        const seg: Seg = {
+          id: sp ? `${w.id}_${k}` : w.id, nA, nB, du, dv, l: sL,
+          s0: proj(w.r[0], pA, du, dv), s1: proj(w.r[1], pA, du, dv),
+          t: w.t, h: w.h, ops: [], bH: w.bH, bP: w.bP, bS: w.bS, cH: w.cH, cP: w.cP, cS: w.cS,
           cA: 0, cB: 0, fm, bm, rm, rs: w.rs, hs: false, pl: [], dc: {rc: [], sp: [], hl: []}, sA: [], sB: [],
-        });
+        };
+        segs.push(seg);
+        emitted.push({seg, d0: proj(pA, w.p[0], w.du, w.dv), d1: proj(pB, w.p[0], w.du, w.dv)});
       }
+      wSegs.push(emitted);
     });
     const tMat = hasNM ? slotOf('trim') : 2;
     for (const s of segs) if (s.rm < 0) s.rm = tMat;
@@ -2595,14 +2610,54 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       nJoins[ni] = js;
     });
 
-    // 3b. Resolve openings, portal solid Y-intervals, and canonical frames/metadata.
+    // 3b. Route authored openings across emitted sub-segments (using raw projected endpoints + solved cuts),
+    // then resolve openings, portal solid Y-intervals, and canonical frames/metadata.
+    cw.forEach((w, i) => {
+      const list = wSegs[i];
+      if (!w.ops.length || !list.length) return;
+      if (list.length === 1) { list[0].seg.ops.push(...w.ops); return; }
+      const r0 = proj(w.r[0], w.p[0], w.du, w.dv), r1 = proj(w.r[1], w.p[0], w.du, w.dv);
+      const rawL = Math.max(0.02, r1 - r0), first = list[0], last = list[list.length - 1];
+      const fCS = first.d0 + first.seg.cA, lCE = last.d1 - last.seg.cB;
+      for (const it of w.ops) {
+        const [op, wid, oi] = it, a = op.anchor ?? 'center', xv = num(op.x, 0);
+        if (a === 'fill-clear') { for (const ws of list) ws.seg.ops.push(it); continue; }
+        if (op.shape === 'circle' && op.radius != null && num(op.radius, -1) <= 0) {
+          warns.push(`Wall "${w.id}" opening at x=${r6(xv)} has invalid radius; skipped`); continue;
+        }
+        const fl = op.allowFlushEdges ?? (a === 'clear-start' || a === 'clear-end');
+        let ow: number;
+        if (op.shape === 'circle') {
+          const wIn = num(op.width ?? op.height, 0.9), hIn = num(op.height, wIn);
+          ow = 2 * clamp(op.radius != null ? num(op.radius, 0.45) : Math.min(wIn, hIn) * 0.5, 0.02, Math.min(rawL, w.h) * 0.5);
+        } else {
+          ow = fl ? Math.max(0.02, num(op.width, 0.9)) : clamp(num(op.width, 0.9), 0.08, rawL);
+        }
+        const oc = a === 'clear-start' ? fCS + xv + ow * 0.5
+          : a === 'clear-end' ? lCE - xv - ow * 0.5
+            : a === 'start' ? r0 + xv + ow * 0.5
+              : a === 'end' ? r1 - xv - ow * 0.5
+                : (r0 + r1) * 0.5 + xv;
+        let tgt = list.find((e, idx) => (idx ? oc >= e.d0 : oc >= e.d0 - 1e-4) && (idx === list.length - 1 ? oc <= e.d1 + 1e-4 : oc < e.d1));
+        if (!tgt && fl && op.shape !== 'circle') {
+          let bestOv = 0.02;
+          for (const e of list) {
+            const ov = Math.min(oc + ow * 0.5, e.d1 - e.seg.cB) - Math.max(oc - ow * 0.5, e.d0 + e.seg.cA);
+            if (ov > bestOv) { bestOv = ov; tgt = e; }
+          }
+        }
+        if (!tgt) { warns.push(`Wall "${w.id}" opening at x=${r6(xv)} overlaps junction trim; skipped`); continue; }
+        const keep = (a !== 'clear-start' || tgt === first) && (a !== 'clear-end' || tgt === last);
+        tgt.seg.ops.push(keep ? it : [{...op, anchor: a === 'clear-end' ? 'end' : 'start', x: a === 'clear-end' ? r1 - lCE + xv : fCS + xv - r0, allowFlushEdges: fl}, wid, oi]);
+      }
+    });
     const usedK = new Set<string>();
     let oc = 0;
     for (const s of segs) {
       const x0 = s.cA, x1 = s.l - s.cB, sp = x1 - x0;
       if (sp <= 1e-4) { warns.push(`Wall "${s.id}" collapsed after junction trim`); continue; }
-      s.pl = resolveWallOps(s.ops, 0, s.l, x0, x1, s.h, Math.min(0.04, sp * 0.08, s.h * 0.05), true, warns, s.id);
-      s.hs = s.rs !== undefined && s.rs > 1e-4 && s.rs < 1 - 1e-4 && s.pl.length > 0;
+      s.pl = resolveWallOps(s.ops, s.s0, s.s1, x0, x1, s.h, Math.min(0.04, sp * 0.08, s.h * 0.05), true, warns, s.id);
+      s.hs = s.rs !== undefined && s.rs * s.t > 2e-5 && (1 - s.rs) * s.t > 2e-5 && s.pl.length > 0;
       s.dc = decompOps(s.pl, x0, x1, 0, s.h);
       s.sA = solidIv(s.dc.rc, x0, true, s.h);
       s.sB = solidIv(s.dc.rc, x1, false, s.h);
@@ -2734,8 +2789,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         if ((oA && aS) || (oB && aE)) continue;
         const z0 = rp[i0 * 3 + 2], z1 = rp[i1 * 3 + 2], z2 = rp[i2 * 3 + 2];
         const y0 = rp[i0 * 3 + 1], y1 = rp[i1 * 3 + 1], y2 = rp[i2 * 3 + 1];
-        const m = eq3(z0, z1, z2, hT) ? s.fm
-          : eq3(z0, z1, z2, -hT) ? s.bm
+        const nz0 = rw.nrm[i0 * 3 + 2];
+        const m = nz0 > 0.99 && eq3(z0, z1, z2, hT) ? s.fm
+          : nz0 < -0.99 && eq3(z0, z1, z2, -hT) ? s.bm
             : aS || aE || eq3(y0, y1, y2, 0) || eq3(y0, y1, y2, s.h) ? tMat
               : zS !== undefined ? ((z0 + z1 + z2) / 3 > zS ? s.fm : s.bm) : s.rm;
         let d = byM.get(m);
@@ -2780,10 +2836,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const geom = new WallNetworkGeometry(options);
     let mat = materials;
     const sl: string[] = geom.userData.materialSlots ?? ['front', 'back', 'trim'];
-    if (mat && typeof mat === 'object' && !Array.isArray(mat) && mat.isMaterial !== true && (typeof mat.type !== 'string' || sl.includes('type'))) {
+    if (Array.isArray(mat)) {
+      if (mat.length > 0 && mat.length < sl.length) mat = sl.map((_, i) => mat[i] ?? mat[0]);
+    } else if (mat && typeof mat === 'object' && mat.isMaterial !== true && (typeof mat.type !== 'string' || sl.includes('type'))) {
       const toM = (v: unknown) => makeArchMat(v, 0xe7e5e4, 0.75, 0);
-      const fb = toM(mat.default ?? mat.front ?? Object.values(mat).find((v) => v != null));
-      mat = sl.map((s) => (Object.prototype.hasOwnProperty.call(mat, s) && mat[s] != null ? toM(mat[s]) : fb));
+      const has = (k: string) => Object.prototype.hasOwnProperty.call(mat, k);
+      const isMap = typeof mat.getHex !== 'function' && (sl.some(has) || has('default') || !Object.keys(mat).length);
+      if (isMap) {
+        const fb = toM(mat.default ?? mat.front ?? Object.values(mat).find((v) => v != null));
+        mat = sl.map((s) => (has(s) && mat[s] != null ? toM(mat[s]) : fb));
+      } else {
+        mat = toM(mat);
+      }
     }
     const mesh = threeNs.Mesh ? new threeNs.Mesh(geom, mat) : {geometry: geom};
     mesh.name = 'WallNetwork';
