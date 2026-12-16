@@ -125,6 +125,108 @@ public struct WalkthroughFloorRingState: Sendable, Equatable {
   }
 }
 
+/// Ray filter for `WalkthroughController.raycast`, mirroring `raycastWalkthroughScene`.
+public enum WalkthroughRayFilter: Sendable, Equatable {
+  case walkable
+  case wall
+  case solid
+  case all
+}
+
+/// Closest-hit result from `WalkthroughController.raycast`.
+public struct WalkthroughRayHit: Sendable, Equatable {
+  public let distance: Double
+  public let point: SIMD3<Double>
+  public let normal: SIMD3<Double>
+  public let meshName: String
+  public let nodeIndex: Int
+  public let walkable: Bool
+
+  public init(
+    distance: Double,
+    point: SIMD3<Double>,
+    normal: SIMD3<Double>,
+    meshName: String,
+    nodeIndex: Int,
+    walkable: Bool
+  ) {
+    self.distance = distance
+    self.point = point
+    self.normal = normal
+    self.meshName = meshName
+    self.nodeIndex = nodeIndex
+    self.walkable = walkable
+  }
+}
+
+/// Triangle-mesh collider accelerated by a local-space flat-array 8-bin SAH BVH
+/// (`PlanarMirrorOcclusionBvh`), avoiding house-spanning box proxies on merged `Batch_*` meshes.
+public struct WalkthroughMeshCollider: Sendable {
+  public var name: String
+  public var nodeIndex: Int
+  public var bvh: PlanarMirrorOcclusionBvh
+  public var worldMatrix: simd_double4x4
+  /// `true` = walkable ramp (`ny > 0.25`), `false` = blocked, `nil` = slope threshold (`ny > 0.65`).
+  public var navigable: Bool?
+  /// Optional explicit collider override (`"box"`, `"false"`, `"true"`, `"only"`).
+  public var colliderMode: String?
+  public var isBatched: Bool
+  public var isDoor: Bool
+  public var interactive: Bool
+  public var visible: Bool
+
+  public init(
+    name: String,
+    nodeIndex: Int = -1,
+    bvh: PlanarMirrorOcclusionBvh,
+    worldMatrix: simd_double4x4 = matrix_identity_double4x4,
+    navigable: Bool? = nil,
+    colliderMode: String? = nil,
+    isBatched: Bool = false,
+    isDoor: Bool = false,
+    interactive: Bool = false,
+    visible: Bool = true
+  ) {
+    self.name = name
+    self.nodeIndex = nodeIndex
+    self.bvh = bvh
+    self.worldMatrix = worldMatrix
+    self.navigable = navigable
+    self.colliderMode = colliderMode
+    self.isBatched = isBatched
+    self.isDoor = isDoor
+    self.interactive = interactive
+    self.visible = visible
+  }
+
+  public init(
+    name: String,
+    nodeIndex: Int = -1,
+    positions: [Float],
+    indices: [UInt32]? = nil,
+    worldMatrix: simd_double4x4 = matrix_identity_double4x4,
+    navigable: Bool? = nil,
+    colliderMode: String? = nil,
+    isBatched: Bool = false,
+    isDoor: Bool = false,
+    interactive: Bool = false,
+    visible: Bool = true
+  ) {
+    self.init(
+      name: name,
+      nodeIndex: nodeIndex,
+      bvh: PlanarMirrorOcclusionBvh(positions: positions, indices: indices),
+      worldMatrix: worldMatrix,
+      navigable: navigable,
+      colliderMode: colliderMode,
+      isBatched: isBatched,
+      isDoor: isDoor,
+      interactive: interactive,
+      visible: visible
+    )
+  }
+}
+
 /// Axis-aligned local-space box collider attached to an optional glTF node.
 public struct WalkthroughBoxCollider: Sendable, Equatable {
   public var name: String
@@ -189,6 +291,18 @@ public final class WalkthroughController {
 
   private weak var session: XRLiveRuntimeSession?
   private var colliders: [WalkthroughBoxCollider] = []
+  private var meshColliders: [WalkthroughMeshCollider] = []
+  /// Default per-mesh triangle limit for untagged non-batched props; `Batch_*` meshes stay exact via SAH BVH.
+  public static let defaultCollisionMaxMeshTris: Int = 10_000
+  public static let defaultBatchedCollisionMaxMeshTris: Int = 250_000
+  private static let walkableNormalY: Double = 0.65
+  private static let horizProbeDirs: [(x: Double, z: Double)] = {
+    let s = 0.7071067811865476
+    return [
+      (x: 1.0, z: 0.0), (x: -1.0, z: 0.0), (x: 0.0, z: 1.0), (x: 0.0, z: -1.0),
+      (x: s, z: s), (x: -s, z: s), (x: s, z: -s), (x: -s, z: -s),
+    ]
+  }()
   private var keysDown: Set<String> = []
   private var customKeyBindings: [WalkthroughAction: [String]] = [:]
   private var resolvedBindings: [WalkthroughAction: [String]] = [:]
@@ -927,8 +1041,222 @@ public final class WalkthroughController {
     colliders.append(collider)
   }
 
+  /// Registers a triangle-mesh collider backed by a flat-array 8-bin SAH BVH.
+  public func addMeshCollider(_ collider: WalkthroughMeshCollider) {
+    meshColliders.append(collider)
+  }
+
   public func clearColliders() {
     colliders.removeAll()
+    meshColliders.removeAll()
+  }
+
+  /// Closest-hit raycast across registered SAH BVH mesh colliders (visited near-to-far by world
+  /// AABB, with filter-aware `bestT` pruning so closer walls never hide farther walkable floors)
+  /// and box colliders. Mirrors `raycastWalkthroughScene` in `walkthrough.ts`.
+  public func raycast(
+    origin: SIMD3<Double>,
+    direction: SIMD3<Double>,
+    maxDistance: Double,
+    filter: WalkthroughRayFilter = .all,
+    collisionMaxMeshTris: Int? = nil
+  ) -> WalkthroughRayHit? {
+    return raycastInternal(
+      origin: origin, direction: direction, minDistance: 1e-5, maxDistance: maxDistance,
+      filter: filter, collisionMaxMeshTris: collisionMaxMeshTris, includeBoxes: true
+    )
+  }
+
+  private func raycastInternal(
+    origin: SIMD3<Double>,
+    direction: SIMD3<Double>,
+    minDistance: Double,
+    maxDistance: Double,
+    filter: WalkthroughRayFilter,
+    collisionMaxMeshTris: Int? = nil,
+    includeBoxes: Bool
+  ) -> WalkthroughRayHit? {
+    let dLen = (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).squareRoot()
+    guard (origin.x + origin.y + origin.z).isFinite, dLen.isFinite, dLen >= 1e-9,
+      minDistance.isFinite, maxDistance > minDistance
+    else { return nil }
+    let dir = SIMD3<Double>(direction.x / dLen, direction.y / dLen, direction.z / dLen)
+    let wInv = MirrorOccConst.safeInv(dir)
+    var bestT = maxDistance
+    var best: WalkthroughRayHit? = nil
+    let explicitCap = collisionMaxMeshTris != nil
+    let baseCap: Int = {
+      guard let c = collisionMaxMeshTris else { return Self.defaultCollisionMaxMeshTris }
+      return c <= 0 ? Int.max : c
+    }()
+
+    func classifyWalkable(_ ny: Double, _ nav: Bool?) -> Bool {
+      if nav == true { return ny > 0.25 }
+      if nav == false { return false }
+      return ny > Self.walkableNormalY
+    }
+    func passesFilter(_ ny: Double, _ walkable: Bool) -> Bool {
+      switch filter {
+      case .walkable: return walkable
+      case .wall: return Swift.abs(ny) <= Self.walkableNormalY
+      case .solid, .all: return true
+      }
+    }
+
+    if !meshColliders.isEmpty {
+      var cands: [(idx: Int, t: Double, mode: String?)] = []
+      cands.reserveCapacity(Swift.min(meshColliders.count, 32))
+      for i in 0..<meshColliders.count {
+        let mc = meshColliders[i]
+        if mc.name.hasPrefix("__") { continue }
+        let mode = mc.colliderMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isOnly = mode == "only" || mode == "proxy" || mode == "invisible"
+        if !mc.visible && !isOnly { continue }
+        if filter != .all && (mode == "false" || mode == "none" || mode == "off") { continue }
+        if filter == .walkable && mc.navigable == false { continue }
+        if mc.isDoor, mc.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: mc.nodeIndex),
+          Swift.abs(tr.rotation.imag.y) > 0.25
+        {
+          continue
+        }
+        guard let lb = mc.bvh.localBounds,
+          let wb = MirrorOccConst.transformAabb((lb.min, lb.max), mc.worldMatrix)
+        else { continue }
+        let tEntry = MirrorOccConst.rayAabbHitT(
+          minX: wb.min.x, minY: wb.min.y, minZ: wb.min.z,
+          maxX: wb.max.x, maxY: wb.max.y, maxZ: wb.max.z,
+          ro: origin, inv: wInv, tMin: minDistance, tMax: bestT
+        )
+        if tEntry < .infinity && tEntry <= bestT { cands.append((idx: i, t: tEntry, mode: mode)) }
+      }
+      if cands.count > 1 { cands.sort { $0.t < $1.t } }
+      for cand in cands {
+        if cand.t > bestT { break }
+        let mc = meshColliders[cand.idx]
+        guard let invM = MirrorOccConst.invertAffine(mc.worldMatrix) else { continue }
+        let lo = SIMD3<Double>(
+          invM[0] * origin.x + invM[1] * origin.y + invM[2] * origin.z + invM[3],
+          invM[4] * origin.x + invM[5] * origin.y + invM[6] * origin.z + invM[7],
+          invM[8] * origin.x + invM[9] * origin.y + invM[10] * origin.z + invM[11]
+        )
+        let ld = SIMD3<Double>(
+          invM[0] * dir.x + invM[1] * dir.y + invM[2] * dir.z,
+          invM[4] * dir.x + invM[5] * dir.y + invM[6] * dir.z,
+          invM[8] * dir.x + invM[9] * dir.y + invM[10] * dir.z
+        )
+        func toWorldNormal(_ ln: SIMD3<Double>) -> SIMD3<Double>? {
+          var nx = invM[0] * ln.x + invM[4] * ln.y + invM[8] * ln.z
+          var ny = invM[1] * ln.x + invM[5] * ln.y + invM[9] * ln.z
+          var nz = invM[2] * ln.x + invM[6] * ln.y + invM[10] * ln.z
+          let nl = (nx * nx + ny * ny + nz * nz).squareRoot()
+          guard nl > 0 && nl.isFinite else { return nil }
+          nx /= nl; ny /= nl; nz /= nl
+          if nx * dir.x + ny * dir.y + nz * dir.z > 0 { nx = -nx; ny = -ny; nz = -nz }
+          return SIMD3<Double>(nx, ny, nz)
+        }
+        let mode = cand.mode
+        let isExplicitExact = mode == "true" || mode == "mesh" || mode == "only" || mode == "proxy" || mode == "invisible"
+        let isBatch = mc.isBatched || mc.name.hasPrefix("Batch_")
+        let effCap = (!explicitCap && isBatch) ? Swift.max(baseCap, Self.defaultBatchedCollisionMaxMeshTris) : baseCap
+        let useBox = (mode == "box" || mode == "obb") || (!isExplicitExact && mc.bvh.triCount > effCap)
+        if useBox, let lb = mc.bvh.localBounds {
+          if let (bt, bln) = Self.intersectLocalBox(
+            origin: lo, dir: ld, bmin: lb.min, bmax: lb.max, minT: minDistance, maxT: bestT
+          ), let wn = toWorldNormal(bln) {
+            let wk = classifyWalkable(wn.y, mc.navigable)
+            if passesFilter(wn.y, wk) {
+              bestT = bt
+              best = WalkthroughRayHit(
+                distance: bt, point: origin + dir * bt, normal: wn,
+                meshName: mc.name, nodeIndex: mc.nodeIndex, walkable: wk
+              )
+            }
+          }
+          continue
+        }
+        var acceptedNormal = SIMD3<Double>(0, 1, 0)
+        var acceptedWalkable = false
+        if let hit = mc.bvh.raycastClosest(
+          origin: lo, direction: ld, tMin: minDistance, tMax: bestT, cull: .double,
+          where: { _, ln in
+            guard let wn = toWorldNormal(ln) else { return false }
+            let wk = classifyWalkable(wn.y, mc.navigable)
+            guard passesFilter(wn.y, wk) else { return false }
+            acceptedNormal = wn
+            acceptedWalkable = wk
+            return true
+          }
+        ) {
+          bestT = hit.distance
+          best = WalkthroughRayHit(
+            distance: hit.distance, point: origin + dir * hit.distance, normal: acceptedNormal,
+            meshName: mc.name, nodeIndex: mc.nodeIndex, walkable: acceptedWalkable
+          )
+        }
+      }
+    }
+
+    if includeBoxes {
+      for c in colliders {
+        if filter == .walkable && !c.walkable { continue }
+        if c.isDoor, c.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: c.nodeIndex),
+          Swift.abs(tr.rotation.imag.y) > 0.25
+        {
+          continue
+        }
+        let (bmin, bmax) = worldBounds(of: c)
+        if let (bt, bn) = Self.intersectLocalBox(
+          origin: origin, dir: dir, bmin: bmin, bmax: bmax, minT: minDistance, maxT: bestT
+        ) {
+          let wn = (bn.x * dir.x + bn.y * dir.y + bn.z * dir.z > 0) ? -bn : bn
+          let wk = c.walkable && wn.y > Self.walkableNormalY
+          if passesFilter(wn.y, wk) {
+            bestT = bt
+            best = WalkthroughRayHit(
+              distance: bt, point: origin + dir * bt, normal: wn,
+              meshName: c.name, nodeIndex: c.nodeIndex, walkable: wk
+            )
+          }
+        }
+      }
+    }
+    return best
+  }
+
+  private static func intersectLocalBox(
+    origin: SIMD3<Double>, dir: SIMD3<Double>, bmin: SIMD3<Double>, bmax: SIMD3<Double>,
+    minT: Double = 1e-5, maxT: Double
+  ) -> (t: Double, normal: SIMD3<Double>)? {
+    var tMin = -Double.infinity
+    var tMax = maxT
+    var enterAxis = 0
+    var enterSign = 1.0
+    var exitAxis = -1
+    var exitSign = 1.0
+    for a in 0..<3 {
+      let o = origin[a], d = dir[a], mn = bmin[a], mx = bmax[a]
+      if Swift.abs(d) < 1e-30 {
+        if o < mn || o > mx { return nil }
+        continue
+      }
+      let inv = 1.0 / d
+      var t0 = (mn - o) * inv, t1 = (mx - o) * inv
+      var s0 = -1.0, s1 = 1.0
+      if t0 > t1 { swap(&t0, &t1); s0 = 1.0; s1 = -1.0 }
+      if t0 > tMin { tMin = t0; enterAxis = a; enterSign = s0 }
+      if t1 < tMax { tMax = t1; exitAxis = a; exitSign = s1 }
+      if tMin > tMax { return nil }
+    }
+    var n = SIMD3<Double>(0, 0, 0)
+    if tMin > minT && tMin < maxT {
+      n[enterAxis] = enterSign
+      return (t: tMin, normal: n)
+    }
+    if exitAxis >= 0 && tMax > minT && tMax < maxT {
+      n[exitAxis] = exitSign
+      return (t: tMax, normal: n)
+    }
+    return nil
   }
 
   /// Populates world-scaled box colliders from every visible (or `collider: "only"`) mesh node in
@@ -1349,6 +1677,22 @@ public final class WalkthroughController {
         return true
       }
     }
+    if !meshColliders.isEmpty && effHeadY > footClear {
+      let y0 = Swift.min(effHeadY - 0.02, footClear + 0.05)
+      let y1 = Swift.max(y0, effHeadY - 0.1)
+      let heights = (y1 > y0 + 0.05) ? [y0, y1] : [y0]
+      for py in heights {
+        let o = SIMD3<Double>(x, py, z)
+        for d in Self.horizProbeDirs {
+          if raycastInternal(
+            origin: o, direction: SIMD3<Double>(d.x, 0, d.z),
+            minDistance: 1e-5, maxDistance: r, filter: .wall, includeBoxes: false
+          ) != nil {
+            return true
+          }
+        }
+      }
+    }
     return false
   }
 
@@ -1390,6 +1734,20 @@ public final class WalkthroughController {
         }
       }
     }
+    if !meshColliders.isEmpty {
+      let pad = 0.02
+      let o = SIMD3<Double>(x, maxStepY + pad, z)
+      if let hit = raycastInternal(
+        origin: o, direction: SIMD3<Double>(0, -1, 0),
+        minDistance: pad - 1e-6, maxDistance: config.stepHeight + pad,
+        filter: .walkable, includeBoxes: false
+      ) {
+        let hy = Swift.min(hit.point.y, maxStepY)
+        if hy > currentY && (bestY == nil || hy > bestY!) {
+          bestY = hy
+        }
+      }
+    }
     guard let stepY = bestY else { return nil }
     let stepHeadroom = measureHeadroom(x: x, y: stepY, z: z)
     return canMoveHorizontally(x: x, y: stepY, z: z, curHeadroom: stepHeadroom) ? stepY : nil
@@ -1402,6 +1760,20 @@ public final class WalkthroughController {
       if x >= bmin.x && x <= bmax.x && z >= bmin.z && z <= bmax.z && bmax.y <= maxY {
         if best == nil || bmax.y > best!.y {
           best = (bmax.y, c.nodeIndex)
+        }
+      }
+    }
+    if !meshColliders.isEmpty {
+      let pad = 0.02
+      let o = SIMD3<Double>(x, maxY + pad, z)
+      if let hit = raycastInternal(
+        origin: o, direction: SIMD3<Double>(0, -1, 0),
+        minDistance: pad - 1e-4, maxDistance: 100.0 + pad,
+        filter: .walkable, includeBoxes: false
+      ) {
+        let hy = Swift.min(hit.point.y, maxY)
+        if best == nil || hy > best!.y {
+          best = (hy, hit.nodeIndex)
         }
       }
     }
@@ -1428,6 +1800,17 @@ public final class WalkthroughController {
       if bmin.y < originY { continue }
       if x + r > bmin.x && x - r < bmax.x && z + r > bmin.z && z - r < bmax.z {
         let clearance = max(0.0, bmin.y - y)
+        if clearance < best { best = clearance }
+      }
+    }
+    if !meshColliders.isEmpty {
+      let meshOriginY = y + Swift.min(config.stepHeight + 0.02, config.eyeHeight * 0.45)
+      if let hit = raycastInternal(
+        origin: SIMD3<Double>(x, meshOriginY, z),
+        direction: SIMD3<Double>(0, 1, 0),
+        minDistance: 1e-5, maxDistance: 20.0, filter: .solid, includeBoxes: false
+      ) {
+        let clearance = Swift.max(0.0, hit.point.y - y)
         if clearance < best { best = clearance }
       }
     }

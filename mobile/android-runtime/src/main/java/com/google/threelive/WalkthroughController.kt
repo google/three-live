@@ -108,6 +108,83 @@ data class WalkthroughFloorRingState(
   var radius: Double = 0.28,
 )
 
+/** Ray filter for [WalkthroughController.raycast], mirroring `raycastWalkthroughScene`. */
+enum class WalkthroughRayFilter {
+  WALKABLE,
+  WALL,
+  SOLID,
+  ALL,
+}
+
+/** Closest-hit result from [WalkthroughController.raycast]. */
+data class WalkthroughRayHit(
+  val distance: Double,
+  val pointX: Double,
+  val pointY: Double,
+  val pointZ: Double,
+  val normalX: Double,
+  val normalY: Double,
+  val normalZ: Double,
+  val meshName: String,
+  val nodeIndex: Int,
+  val walkable: Boolean,
+)
+
+/**
+ * Triangle-mesh collider backed by a local-space flat-array 8-bin SAH BVH
+ * ([PlanarMirrorOcclusionBvh]), keeping merged `Batch_*` meshes exact and sub-ms.
+ */
+class WalkthroughMeshCollider
+@JvmOverloads
+constructor(
+  val name: String,
+  val nodeIndex: Int = -1,
+  val bvh: PlanarMirrorOcclusionBvh,
+  var worldMatrix: DoubleArray = doubleArrayOf(
+    1.0, 0.0, 0.0, 0.0,
+    0.0, 1.0, 0.0, 0.0,
+    0.0, 0.0, 1.0, 0.0,
+    0.0, 0.0, 0.0, 1.0,
+  ),
+  val navigable: Boolean? = null,
+  val colliderMode: String? = null,
+  val isBatched: Boolean = false,
+  val isDoor: Boolean = false,
+  val interactive: Boolean = false,
+  var visible: Boolean = true,
+) {
+  @JvmOverloads
+  constructor(
+    name: String,
+    positions: FloatArray,
+    indices: IntArray? = null,
+    nodeIndex: Int = -1,
+    worldMatrix: DoubleArray = doubleArrayOf(
+      1.0, 0.0, 0.0, 0.0,
+      0.0, 1.0, 0.0, 0.0,
+      0.0, 0.0, 1.0, 0.0,
+      0.0, 0.0, 0.0, 1.0,
+    ),
+    navigable: Boolean? = null,
+    colliderMode: String? = null,
+    isBatched: Boolean = false,
+    isDoor: Boolean = false,
+    interactive: Boolean = false,
+    visible: Boolean = true,
+  ) : this(
+    name = name,
+    nodeIndex = nodeIndex,
+    bvh = PlanarMirrorOcclusionBvh(positions, indices),
+    worldMatrix = worldMatrix,
+    navigable = navigable,
+    colliderMode = colliderMode,
+    isBatched = isBatched,
+    isDoor = isDoor,
+    interactive = interactive,
+    visible = visible,
+  )
+}
+
 /** Axis-aligned local-space box collider attached to an optional glTF node. */
 data class WalkthroughBoxCollider(
   val name: String,
@@ -169,6 +246,7 @@ constructor(
   var xrActive: Boolean = false
 
   private val colliders = ArrayList<WalkthroughBoxCollider>()
+  private val meshColliders = ArrayList<WalkthroughMeshCollider>()
   private val keysDown = HashSet<String>()
   private var customKeyBindings: Map<WalkthroughAction, List<String>> = emptyMap()
   private var resolvedBindings: Map<WalkthroughAction, List<String>> = emptyMap()
@@ -819,8 +897,254 @@ constructor(
     colliders.add(collider)
   }
 
+  /** Registers a triangle-mesh collider accelerated by a flat-array 8-bin SAH BVH. */
+  fun addMeshCollider(collider: WalkthroughMeshCollider) {
+    meshColliders.add(collider)
+  }
+
   fun clearColliders() {
     colliders.clear()
+    meshColliders.clear()
+  }
+
+  /**
+   * Closest-hit raycast across registered SAH BVH mesh colliders (visited near-to-far by world
+   * AABB, with filter-aware `bestT` pruning so closer walls never hide farther walkable floors)
+   * and box colliders. Mirrors `raycastWalkthroughScene` in `walkthrough.ts`.
+   */
+  @JvmOverloads
+  fun raycast(
+    ox: Double,
+    oy: Double,
+    oz: Double,
+    rawDx: Double,
+    rawDy: Double,
+    rawDz: Double,
+    maxDistance: Double,
+    filter: WalkthroughRayFilter = WalkthroughRayFilter.ALL,
+    collisionMaxMeshTris: Int? = null,
+  ): WalkthroughRayHit? =
+    raycastInternal(ox, oy, oz, rawDx, rawDy, rawDz, 1e-5, maxDistance, filter, collisionMaxMeshTris, true)
+
+  private fun raycastInternal(
+    ox: Double,
+    oy: Double,
+    oz: Double,
+    rawDx: Double,
+    rawDy: Double,
+    rawDz: Double,
+    minDistance: Double,
+    maxDistance: Double,
+    filter: WalkthroughRayFilter,
+    collisionMaxMeshTris: Int? = null,
+    includeBoxes: Boolean,
+  ): WalkthroughRayHit? {
+    val dLen = sqrt(rawDx * rawDx + rawDy * rawDy + rawDz * rawDz)
+    if (!(ox + oy + oz).isFinite() || !dLen.isFinite() || !(dLen >= 1e-9) ||
+      !minDistance.isFinite() || !(maxDistance > minDistance)
+    ) {
+      return null
+    }
+    val dx = rawDx / dLen; val dy = rawDy / dLen; val dz = rawDz / dLen
+    val wInvX = MirrorOccMath.safeInv(dx)
+    val wInvY = MirrorOccMath.safeInv(dy)
+    val wInvZ = MirrorOccMath.safeInv(dz)
+    var bestT = maxDistance
+    var best: WalkthroughRayHit? = null
+    val explicitCap = collisionMaxMeshTris != null
+    val baseCap =
+      when {
+        collisionMaxMeshTris == null -> DEFAULT_COLLISION_MAX_MESH_TRIS
+        collisionMaxMeshTris <= 0 -> Int.MAX_VALUE
+        else -> collisionMaxMeshTris
+      }
+
+    fun classifyWalkable(ny: Double, nav: Boolean?): Boolean =
+      when (nav) {
+        true -> ny > 0.25
+        false -> false
+        null -> ny > WALKABLE_NORMAL_Y
+      }
+    fun passesFilter(ny: Double, walkable: Boolean): Boolean =
+      when (filter) {
+        WalkthroughRayFilter.WALKABLE -> walkable
+        WalkthroughRayFilter.WALL -> abs(ny) <= WALKABLE_NORMAL_Y
+        WalkthroughRayFilter.SOLID, WalkthroughRayFilter.ALL -> true
+      }
+
+    if (meshColliders.isNotEmpty()) {
+      val candIdx = IntArray(meshColliders.size)
+      val candT = DoubleArray(meshColliders.size)
+      val candMode = arrayOfNulls<String>(meshColliders.size)
+      var nCands = 0
+      for (i in meshColliders.indices) {
+        val mc = meshColliders[i]
+        if (mc.name.startsWith("__")) continue
+        val mode = mc.colliderMode?.trim()?.lowercase(Locale.ROOT)
+        val isOnly = mode == "only" || mode == "proxy" || mode == "invisible"
+        if (!mc.visible && !isOnly) continue
+        if (filter != WalkthroughRayFilter.ALL && (mode == "false" || mode == "none" || mode == "off")) continue
+        if (filter == WalkthroughRayFilter.WALKABLE && mc.navigable == false) continue
+        if (mc.isDoor && mc.nodeIndex >= 0) {
+          val tr = session?.nodeTransform(mc.nodeIndex)
+          if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
+        }
+        val lb = mc.bvh.localBounds ?: continue
+        val wm = mc.worldMatrix
+        if (wm.size < 16) continue
+        val wb = MirrorOccMath.transformAabb(lb, wm) ?: continue
+        val tEntry =
+          MirrorOccMath.rayAabbHitT(
+            wb[0], wb[1], wb[2], wb[3], wb[4], wb[5],
+            ox, oy, oz, wInvX, wInvY, wInvZ, minDistance, bestT,
+          )
+        if (tEntry < Double.POSITIVE_INFINITY && tEntry <= bestT) {
+          candIdx[nCands] = i
+          candT[nCands] = tEntry
+          candMode[nCands] = mode
+          nCands++
+        }
+      }
+      // Insertion sort near-to-far (typically small candidate count).
+      for (i in 1 until nCands) {
+        val ki = candIdx[i]; val kt = candT[i]; val km = candMode[i]
+        var j = i - 1
+        while (j >= 0 && candT[j] > kt) {
+          candIdx[j + 1] = candIdx[j]; candT[j + 1] = candT[j]; candMode[j + 1] = candMode[j]; j--
+        }
+        candIdx[j + 1] = ki; candT[j + 1] = kt; candMode[j + 1] = km
+      }
+      val wn = DoubleArray(3)
+      for (ci in 0 until nCands) {
+        if (candT[ci] > bestT) break
+        val mc = meshColliders[candIdx[ci]]
+        val invM = MirrorOccMath.invertAffineMat4(mc.worldMatrix) ?: continue
+        val lox = invM[0] * ox + invM[1] * oy + invM[2] * oz + invM[3]
+        val loy = invM[4] * ox + invM[5] * oy + invM[6] * oz + invM[7]
+        val loz = invM[8] * ox + invM[9] * oy + invM[10] * oz + invM[11]
+        val ldx = invM[0] * dx + invM[1] * dy + invM[2] * dz
+        val ldy = invM[4] * dx + invM[5] * dy + invM[6] * dz
+        val ldz = invM[8] * dx + invM[9] * dy + invM[10] * dz
+        fun toWorldNormal(lnx: Double, lny: Double, lnz: Double): Boolean {
+          var nx = invM[0] * lnx + invM[4] * lny + invM[8] * lnz
+          var ny = invM[1] * lnx + invM[5] * lny + invM[9] * lnz
+          var nz = invM[2] * lnx + invM[6] * lny + invM[10] * lnz
+          val nl = sqrt(nx * nx + ny * ny + nz * nz)
+          if (!(nl > 0.0 && nl.isFinite())) return false
+          nx /= nl; ny /= nl; nz /= nl
+          if (nx * dx + ny * dy + nz * dz > 0.0) { nx = -nx; ny = -ny; nz = -nz }
+          wn[0] = nx; wn[1] = ny; wn[2] = nz
+          return true
+        }
+        val mode = candMode[ci]
+        val isExplicitExact = mode == "true" || mode == "mesh" || mode == "only" || mode == "proxy" || mode == "invisible"
+        val isBatch = mc.isBatched || mc.name.startsWith("Batch_")
+        val effCap = if (!explicitCap && isBatch) max(baseCap, DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS) else baseCap
+        val useBox = (mode == "box" || mode == "obb") || (!isExplicitExact && mc.bvh.triCount > effCap)
+        val lb = mc.bvh.localBounds
+        if (useBox && lb != null) {
+          val bh = intersectLocalBox(lox, loy, loz, ldx, ldy, ldz, lb, minDistance, bestT)
+          if (bh != null && toWorldNormal(bh[1], bh[2], bh[3])) {
+            val wk = classifyWalkable(wn[1], mc.navigable)
+            if (passesFilter(wn[1], wk)) {
+              bestT = bh[0]
+              best = WalkthroughRayHit(
+                bestT, ox + dx * bestT, oy + dy * bestT, oz + dz * bestT,
+                wn[0], wn[1], wn[2], mc.name, mc.nodeIndex, wk,
+              )
+            }
+          }
+          continue
+        }
+        var accNx = 0.0; var accNy = 1.0; var accNz = 0.0; var accWk = false
+        val hit =
+          mc.bvh.raycastClosest(
+            lox, loy, loz, ldx, ldy, ldz, minDistance, bestT, PlanarMirrorOccluderCullMode.DOUBLE,
+          ) { _, lnx, lny, lnz ->
+            if (!toWorldNormal(lnx, lny, lnz)) return@raycastClosest false
+            val wk = classifyWalkable(wn[1], mc.navigable)
+            if (!passesFilter(wn[1], wk)) return@raycastClosest false
+            accNx = wn[0]; accNy = wn[1]; accNz = wn[2]; accWk = wk
+            true
+          }
+        if (hit != null) {
+          bestT = hit.distance
+          best = WalkthroughRayHit(
+            bestT, ox + dx * bestT, oy + dy * bestT, oz + dz * bestT,
+            accNx, accNy, accNz, mc.name, mc.nodeIndex, accWk,
+          )
+        }
+      }
+    }
+
+    if (includeBoxes) {
+      for (c in colliders) {
+        if (filter == WalkthroughRayFilter.WALKABLE && !c.walkable) continue
+        if (c.isDoor && c.nodeIndex >= 0) {
+          val tr = session?.nodeTransform(c.nodeIndex)
+          if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
+        }
+        val b = worldBounds(c)
+        val bh = intersectLocalBox(ox, oy, oz, dx, dy, dz, b, minDistance, bestT) ?: continue
+        var nx = bh[1]; var ny = bh[2]; var nz = bh[3]
+        if (nx * dx + ny * dy + nz * dz > 0.0) { nx = -nx; ny = -ny; nz = -nz }
+        val wk = c.walkable && ny > WALKABLE_NORMAL_Y
+        if (passesFilter(ny, wk)) {
+          bestT = bh[0]
+          best = WalkthroughRayHit(
+            bestT, ox + dx * bestT, oy + dy * bestT, oz + dz * bestT,
+            nx, ny, nz, c.name, c.nodeIndex, wk,
+          )
+        }
+      }
+    }
+    return best
+  }
+
+  private fun intersectLocalBox(
+    ox: Double, oy: Double, oz: Double,
+    dx: Double, dy: Double, dz: Double,
+    b: DoubleArray, minT: Double, maxT: Double,
+  ): DoubleArray? {
+    var tMin = Double.NEGATIVE_INFINITY
+    var tMax = maxT
+    var enterAxis = 0
+    var enterSign = 1.0
+    var exitAxis = -1
+    var exitSign = 1.0
+    for (a in 0 until 3) {
+      val o = if (a == 0) ox else if (a == 1) oy else oz
+      val d = if (a == 0) dx else if (a == 1) dy else dz
+      val mn = b[a]; val mx = b[a + 3]
+      if (abs(d) < 1e-30) {
+        if (o < mn || o > mx) return null
+        continue
+      }
+      val inv = 1.0 / d
+      var t0 = (mn - o) * inv; var t1 = (mx - o) * inv
+      var s0 = -1.0; var s1 = 1.0
+      if (t0 > t1) { val tmp = t0; t0 = t1; t1 = tmp; s0 = 1.0; s1 = -1.0 }
+      if (t0 > tMin) { tMin = t0; enterAxis = a; enterSign = s0 }
+      if (t1 < tMax) { tMax = t1; exitAxis = a; exitSign = s1 }
+      if (tMin > tMax) return null
+    }
+    if (tMin > minT && tMin < maxT) {
+      return doubleArrayOf(
+        tMin,
+        if (enterAxis == 0) enterSign else 0.0,
+        if (enterAxis == 1) enterSign else 0.0,
+        if (enterAxis == 2) enterSign else 0.0,
+      )
+    }
+    if (exitAxis >= 0 && tMax > minT && tMax < maxT) {
+      return doubleArrayOf(
+        tMax,
+        if (exitAxis == 0) exitSign else 0.0,
+        if (exitAxis == 1) exitSign else 0.0,
+        if (exitAxis == 2) exitSign else 0.0,
+      )
+    }
+    return null
   }
 
   /**
@@ -1272,6 +1596,25 @@ constructor(
         return true
       }
     }
+    if (meshColliders.isNotEmpty() && effHeadY > footClear) {
+      val y0 = min(effHeadY - 0.02, footClear + 0.05)
+      val y1 = max(y0, effHeadY - 0.1)
+      val countY = if (y1 > y0 + 0.05) 2 else 1
+      for (hi in 0 until countY) {
+        val py = if (hi == 0) y0 else y1
+        var di = 0
+        while (di < HORIZ_PROBE_DIRS.size) {
+          if (raycastInternal(
+              x, py, z, HORIZ_PROBE_DIRS[di], 0.0, HORIZ_PROBE_DIRS[di + 1],
+              1e-5, r, WalkthroughRayFilter.WALL, includeBoxes = false,
+            ) != null
+          ) {
+            return true
+          }
+          di += 2
+        }
+      }
+    }
     return false
   }
 
@@ -1315,6 +1658,17 @@ constructor(
         if (bestY == null || b[4] > bestY) bestY = b[4]
       }
     }
+    if (meshColliders.isNotEmpty()) {
+      val pad = 0.02
+      val hit = raycastInternal(
+        x, maxStepY + pad, z, 0.0, -1.0, 0.0,
+        pad - 1e-6, config.stepHeight + pad, WalkthroughRayFilter.WALKABLE, includeBoxes = false,
+      )
+      if (hit != null) {
+        val hy = min(hit.pointY, maxStepY)
+        if (hy > currentY && (bestY == null || hy > bestY)) bestY = hy
+      }
+    }
     if (bestY == null) return null
     val stepHeadroom = measureHeadroom(x, bestY, z)
     return if (canMoveHorizontally(x, bestY, z, stepHeadroom)) bestY else null
@@ -1327,6 +1681,17 @@ constructor(
       val b = worldBounds(c)
       if (x >= b[0] && x <= b[3] && z >= b[2] && z <= b[5] && b[4] <= maxY) {
         if (best == null || b[4] > best.first) best = b[4] to c.nodeIndex
+      }
+    }
+    if (meshColliders.isNotEmpty()) {
+      val pad = 0.02
+      val hit = raycastInternal(
+        x, maxY + pad, z, 0.0, -1.0, 0.0,
+        pad - 1e-4, 100.0 + pad, WalkthroughRayFilter.WALKABLE, includeBoxes = false,
+      )
+      if (hit != null) {
+        val hy = min(hit.pointY, maxY)
+        if (best == null || hy > best.first) best = hy to hit.nodeIndex
       }
     }
     return best
@@ -1351,6 +1716,17 @@ constructor(
       if (b[1] < originY) continue
       if (x + r > b[0] && x - r < b[3] && z + r > b[2] && z - r < b[5]) {
         val clearance = max(0.0, b[1] - y)
+        if (clearance < best) best = clearance
+      }
+    }
+    if (meshColliders.isNotEmpty()) {
+      val meshOriginY = y + min(config.stepHeight + 0.02, config.eyeHeight * 0.45)
+      val hit = raycastInternal(
+        x, meshOriginY, z, 0.0, 1.0, 0.0,
+        1e-5, 20.0, WalkthroughRayFilter.SOLID, includeBoxes = false,
+      )
+      if (hit != null) {
+        val clearance = max(0.0, hit.pointY - y)
         if (clearance < best) best = clearance
       }
     }
@@ -1403,6 +1779,16 @@ constructor(
   }
 
   companion object {
+    const val DEFAULT_COLLISION_MAX_MESH_TRIS = 10_000
+    const val DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS = 250_000
+    private const val WALKABLE_NORMAL_Y = 0.65
+    private val HORIZ_PROBE_DIRS = doubleArrayOf(
+      1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0,
+      0.7071067811865476, 0.7071067811865476,
+      -0.7071067811865476, 0.7071067811865476,
+      0.7071067811865476, -0.7071067811865476,
+      -0.7071067811865476, -0.7071067811865476,
+    )
     private val CONTINUOUS_ACTIONS = listOf(
       WalkthroughAction.FORWARD,
       WalkthroughAction.BACKWARD,
