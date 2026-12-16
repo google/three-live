@@ -9491,28 +9491,19 @@ export function extractMeshesFromGLB(
     const mesh = meshes[meshIdx];
     if (!mesh) return out;
     const xrTraits = nodeXr || mesh.extras?.xr;
+    const checkLimit = (val: number, max: number, label: string) => {
+      if (val > max) {
+        throw new Error(`GLB exceeds maximum allowed ${label} (${val}/${max})`);
+      }
+    };
     const cached = extractedPrimCache.get(meshIdx);
     if (cached) {
       for (let ci = 0; ci < cached.length; ci++) {
         const entry = cached[ci]!;
-        if (++extractedMeshes > securityLimits.maxMeshes) {
-          throw new Error(
-            `GLB exceeds maximum allowed primitives (${extractedMeshes}/${securityLimits.maxMeshes})`,
-          );
-        }
-        extractedVertices += entry.vCount;
-        if (extractedVertices > securityLimits.maxVertices) {
-          throw new Error(
-            `GLB exceeds maximum allowed vertices (${extractedVertices}/${securityLimits.maxVertices})`,
-          );
-        }
+        checkLimit(++extractedMeshes, securityLimits.maxMeshes, 'primitives');
+        checkLimit((extractedVertices += entry.vCount), securityLimits.maxVertices, 'vertices');
         if (entry.iCount > 0) {
-          extractedIndices += entry.iCount;
-          if (extractedIndices > securityLimits.maxIndices) {
-            throw new Error(
-              `GLB exceeds maximum allowed indices (${extractedIndices}/${securityLimits.maxIndices})`,
-            );
-          }
+          checkLimit((extractedIndices += entry.iCount), securityLimits.maxIndices, 'indices');
         }
         out.push({
           ...entry.base,
@@ -9527,24 +9518,16 @@ export function extractMeshesFromGLB(
     const prims = mesh.primitives || [];
     for (let pIdx = 0; pIdx < prims.length; pIdx++) {
       const prim = prims[pIdx];
-      const posAccIdx = prim.attributes?.POSITION;
+      const attrs = prim.attributes;
+      const posAccIdx = attrs?.POSITION;
       if (posAccIdx === undefined) continue;
 
-      if (++extractedMeshes > securityLimits.maxMeshes) {
-        throw new Error(
-          `GLB exceeds maximum allowed primitives (${extractedMeshes}/${securityLimits.maxMeshes})`,
-        );
-      }
+      checkLimit(++extractedMeshes, securityLimits.maxMeshes, 'primitives');
       const {acc: posAcc, values: positions} = decodeFloatAccessor(posAccIdx, 3);
-      extractedVertices += posAcc.count;
-      if (extractedVertices > securityLimits.maxVertices) {
-        throw new Error(
-          `GLB exceeds maximum allowed vertices (${extractedVertices}/${securityLimits.maxVertices})`,
-        );
-      }
+      checkLimit((extractedVertices += posAcc.count), securityLimits.maxVertices, 'vertices');
 
       let normals: Float32Array | undefined;
-      const normAccIdx = prim.attributes?.NORMAL;
+      const normAccIdx = attrs?.NORMAL;
       if (normAccIdx !== undefined) {
         const {acc: normAcc, values: rawNormals} = decodeFloatAccessor(
           normAccIdx,
@@ -9572,36 +9555,32 @@ export function extractMeshesFromGLB(
         }
       }
 
-      let uvs: Float32Array | undefined;
-      const uvAccIdx = prim.attributes?.TEXCOORD_0;
-      if (uvAccIdx !== undefined) {
-        const {values: decodedUvs} = decodeFloatAccessor(uvAccIdx, 2);
-        uvs = decodedUvs;
-        // USD has one `st` primvar per mesh, so bake the material's
-        // `KHR_texture_transform` into it (same rule as `ThreeView`).
-        const uvXform = materialTextureTransform(materials[prim.material]);
-        if (uvXform) {
-          uvs = uvs.slice();
-          applyTextureTransform(uvs, uvXform);
+      const primMat = materials[prim.material];
+      const lmDefUv = primMat?.extensions?.MOZ_lightmap;
+      const rawLmXf = lmDefUv?.extensions?.KHR_texture_transform;
+      const validLmXform =
+        rawLmXf && typeof rawLmXf === 'object' && !Array.isArray(rawLmXf) ? rawLmXf : null;
+      const uv1AccIdx = attrs?.TEXCOORD_1;
+      const lmTcShared = lmDefUv ? resolveLightmapTexCoord(lmDefUv, uv1AccIdx !== undefined) : -1;
+      // USD has one `st` (and `st1`) primvar per mesh, so bake `KHR_texture_transform` (same rule as `glb.rs`).
+      // tslint:disable-next-line:no-any
+      const decodeUv = (accIdx: number | undefined, xf: any): Float32Array | undefined => {
+        if (accIdx === undefined) return undefined;
+        let outUv = decodeFloatAccessor(accIdx, 2).values;
+        if (xf) {
+          outUv = outUv.slice();
+          applyTextureTransform(outUv, xf);
         }
-      }
-
-      let uvs1: Float32Array | undefined;
-      const uv1AccIdx = prim.attributes?.TEXCOORD_1;
-      if (uv1AccIdx !== undefined) {
-        const {values: decodedUvs1} = decodeFloatAccessor(uv1AccIdx, 2);
-        uvs1 = decodedUvs1;
-        const lmXform =
-          materials[prim.material]?.extensions?.MOZ_lightmap?.extensions
-            ?.KHR_texture_transform;
-        if (lmXform && typeof lmXform === 'object') {
-          uvs1 = uvs1.slice();
-          applyTextureTransform(uvs1, lmXform);
-        }
-      }
+        return outUv;
+      };
+      const uvs = decodeUv(
+        attrs?.TEXCOORD_0,
+        materialTextureTransform(primMat) ?? (lmTcShared === 0 ? validLmXform : null),
+      );
+      const uvs1 = decodeUv(uv1AccIdx, lmTcShared === 1 ? validLmXform : null);
 
       let colors: Float32Array | undefined;
-      const colAccIdx = prim.attributes?.COLOR_0;
+      const colAccIdx = attrs?.COLOR_0;
       if (colAccIdx !== undefined) {
         const {acc: colAcc, buffer: colBuf, byteOffset: colOff} =
           getBufferSlice(colAccIdx);
@@ -9658,12 +9637,7 @@ export function extractMeshesFromGLB(
         const {acc: idxAcc, buffer: idxBuf, byteOffset: idxOff} =
           getBufferSlice(prim.indices);
         countedIdx = idxAcc.count;
-        extractedIndices += countedIdx;
-        if (extractedIndices > securityLimits.maxIndices) {
-          throw new Error(
-            `GLB exceeds maximum allowed indices (${extractedIndices}/${securityLimits.maxIndices})`,
-          );
-        }
+        checkLimit((extractedIndices += countedIdx), securityLimits.maxIndices, 'indices');
         indices =
           idxAcc.componentType === 5125
             ? new Uint32Array(idxBuf, idxOff, countedIdx)
@@ -9740,23 +9714,20 @@ export function extractMeshesFromGLB(
             color[2] * avgColor[2],
           ];
         }
-        if (typeof pbr.roughnessFactor === 'number')
-          roughness = pbr.roughnessFactor;
-        if (typeof pbr.metallicFactor === 'number')
-          metallic = pbr.metallicFactor;
-        const rf =
-          typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 1;
-        const mf =
-          typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 1;
+        const num = (v: unknown, d = 1): number => (typeof v === 'number' ? v : d);
+        roughness = num(pbr.roughnessFactor, roughness);
+        metallic = num(pbr.metallicFactor, metallic);
+        const rf = num(pbr.roughnessFactor);
+        const mf = num(pbr.metallicFactor);
         const mrt = resolveTex(
           pbr.metallicRoughnessTexture,
           rf !== 1 || mf !== 1 ? [1, rf, mf, 1] : undefined,
         );
         const rawEmissive = rgb3(mat.emissiveFactor, [0, 0, 0]);
-        const staticEmStr =
-          typeof mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength === 'number'
-            ? Math.max(0, mat.extensions.KHR_materials_emissive_strength.emissiveStrength)
-            : 1;
+        const staticEmStr = Math.max(
+          0,
+          num(mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength),
+        );
         emissiveColor = [
           rawEmissive[0] * staticEmStr,
           rawEmissive[1] * staticEmStr,
@@ -9765,46 +9736,32 @@ export function extractMeshesFromGLB(
         const hasEmissive =
           emissiveColor[0] > 0 || emissiveColor[1] > 0 || emissiveColor[2] > 0;
         const emScale: [number, number, number, number] | undefined =
-          hasEmissive &&
-          (emissiveColor[0] !== 1 ||
-            emissiveColor[1] !== 1 ||
-            emissiveColor[2] !== 1)
+          hasEmissive && emissiveColor.some((c) => c !== 1)
             ? [emissiveColor[0], emissiveColor[1], emissiveColor[2], 1]
             : undefined;
         const et = resolveTex(mat.emissiveTexture, emScale);
-        const ns =
-          typeof mat.normalTexture?.scale === 'number'
-            ? mat.normalTexture.scale
-            : 1;
+        const ns = num(mat.normalTexture?.scale);
         const nt = resolveTex(
           mat.normalTexture,
           [2 * ns, 2 * ns, 2, 1],
           [-ns, -ns, -1, 0],
         );
-        const os =
-          typeof mat.occlusionTexture?.strength === 'number'
-            ? mat.occlusionTexture.strength
-            : 1;
-        const ot =
-          os !== 1
-            ? resolveTex(
-                mat.occlusionTexture,
-                [os, os, os, 1],
-                [1 - os, 1 - os, 1 - os, 0],
-              )
-            : resolveTex(mat.occlusionTexture);
-        const lmDef = mat.extensions?.MOZ_lightmap;
+        const os = num(mat.occlusionTexture?.strength);
+        const ot = resolveTex(
+          mat.occlusionTexture,
+          os !== 1 ? [os, os, os, 1] : undefined,
+          os !== 1 ? [1 - os, 1 - os, 1 - os, 0] : undefined,
+        );
         const hasUv1Usd = Boolean(uvs1);
         let lt: USDAMeshTexture | undefined;
-        if (typeof lmDef?.index === 'number') {
-          const lmInt = resolveLightmapIntensity(lmDef);
-          const lmTc = resolveLightmapTexCoord(lmDef, hasUv1Usd);
+        if (typeof lmDefUv?.index === 'number') {
+          const lmInt = resolveLightmapIntensity(lmDefUv);
           const k = lmInt * Math.max(0, 1 - metallic);
           const sc: [number, number, number, number] = [k * color[0], k * color[1], k * color[2], 1];
-          lt = resolveTex(lmDef, sc[0] !== 1 || sc[1] !== 1 || sc[2] !== 1 ? sc : undefined);
+          lt = resolveTex(lmDefUv, sc.some((c) => c !== 1) ? sc : undefined);
           if (lt) {
-            lt.texCoord = lmTc;
-            lightMapMeta = {file: lt.file, intensity: lmInt, texCoord: lmTc};
+            lt.texCoord = lmTcShared;
+            lightMapMeta = {file: lt.file, intensity: lmInt, texCoord: lmTcShared};
           }
         }
         const extraMoodTex: USDAMeshTexture[] = [];

@@ -1403,7 +1403,8 @@ fn run(command: Commands) {
                     }
                 };
                 match three_live_compiler::materialize_deferred_glb_textures(&decoded) {
-                    Ok(pair) => pair,
+                    Ok((out, count)) if count > 0 => (out, count),
+                    Ok(_) => (glb, 0),
                     Err(err) => {
                         eprintln!("Procedural texture materialization error: {}", err);
                         std::process::exit(1);

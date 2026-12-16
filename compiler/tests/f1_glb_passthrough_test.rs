@@ -1690,3 +1690,356 @@ fn f1_three_author_raw_uvs1_remapped_on_world_metric_seam_split() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// 7. Adversarial audit P1/P2 regressions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn f1_audit_regressions_p1_1_through_p1_7_and_p2() {
+    let tmp = TempDir::new("audit_regs");
+    let dist = make_stub_dist_dir(tmp.path());
+
+    // P1-1 & P2-5: disabled/empty walkthrough extras do not trigger auto-inline; object-form
+    // navigation {mode:"walkthrough"|"fly"} does; explicit --navigation=orbit suppresses auto-inline;
+    // prototype-only/non-object lightMapMoods & null extension values stay false.
+    for false_extras in [
+        json!({"xr": {"walkthrough": {}}}),
+        json!({"xr": {"walkthrough": {"enabled": false}}}),
+        json!({"xr": {"walkthrough": {"active": false}}}),
+        json!({"xr": {"walkthrough": {"walkable": false}}}),
+        json!({"xr": {"walkthrough": {"mode": "orbit"}}}),
+        json!({"xr": {"walkthrough": "false"}}),
+        json!({"xr": {"walkthrough": "orbit"}}),
+        json!({"xr": {"walkthrough": "off"}}),
+        json!({"xr": {"walkthrough": "none"}}),
+        json!({"xr": {"walkthrough": "0"}}),
+        json!({"xr": {"walkthrough": "   "}}),
+        json!({"xr": {"walkthrough": 0}}),
+        json!({"xr": {"navigation": {"mode": "orbit"}}}),
+    ] {
+        let g = pack_glb(
+            &json!({"asset": {"version": "2.0"}, "scenes": [{"extras": false_extras}]}),
+            &[],
+        );
+        assert!(!inspect_glb_features(&g).uses_walkthrough, "false positive for {false_extras}");
+    }
+    for true_extras in [
+        json!({"xr": {"navigation": {"mode": "walkthrough"}}}),
+        json!({"xr": {"navigation": {"mode": "FLY"}}}),
+        json!({"xr": {"walkthrough": true}}),
+        json!({"xr": {"walkthrough": "enabled"}}),
+        json!({"xr": {"walkthrough": {"walkable": true}}}),
+    ] {
+        let g = pack_glb(
+            &json!({"asset": {"version": "2.0"}, "scenes": [{"extras": true_extras}]}),
+            &[],
+        );
+        assert!(
+            inspect_glb_features(&g).uses_walkthrough,
+            "expected walkthrough for {true_extras}"
+        );
+        // Explicit --navigation=orbit must override metadata auto-inlining.
+        let plan_orbit = plan_export_scripts(
+            HtmlPayload::Glb(&g),
+            &HtmlExportOptions {
+                renderer: HtmlRenderer::WebGpu,
+                navigation: Some("orbit".to_string()),
+                ..Default::default()
+            },
+            &dist,
+        )
+        .unwrap();
+        assert!(
+            !plan_orbit.filenames.iter().any(|f| f == PLUGIN_WALKTHROUGH_BUNDLE),
+            "--navigation=orbit must suppress walkthrough auto-inline"
+        );
+    }
+    let null_ext_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "extensions": {"KHR_interactivity": null},
+            "bufferViews": [{"buffer": 0, "byteLength": 0, "extensions": {"EXT_meshopt_compression": null}}],
+            "textures": [{"extensions": {"KHR_texture_basisu": null}}],
+            "meshes": [{"primitives": [{"attributes": {}, "extensions": {"KHR_draco_mesh_compression": null}}]}],
+            "materials": [{"extras": {"xr": {"lightMapMoods": {"__proto__": {"index": 0}, "dusk": "bad"}}}}]
+        }),
+        &[],
+    );
+    let nf = inspect_glb_features(&null_ext_glb);
+    assert!(
+        !nf.uses_interactivity
+            && !nf.uses_meshopt
+            && !nf.uses_basisu
+            && !nf.uses_draco
+            && !nf.uses_lighting
+    );
+
+    // P1-2 & P2 (RFC 2397): empty data: URI & non-final ;base64 parameter are NOT migrated to BV.
+    let bad_uri_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "images": [
+                {"uri": "data:image/png;base64,"},
+                {"uri": "data:image/png;base64;charset=utf-8,AAAA"}
+            ]
+        }),
+        &[],
+    );
+    let (bu_out, bu_st) = reencode_glb_textures(
+        &bad_uri_glb,
+        TextureCompressOptions { format: TextureFormat::Png, quality: 85 },
+    )
+    .unwrap();
+    assert_eq!(bu_out, bad_uri_glb, "empty/non-RFC2397 data URIs must stay untouched");
+    assert_eq!(bu_st.converted, 0);
+
+    // P1-3 & P2: no GLB bloat when 1-2B shrink is eaten by 4-byte padding; preserve omitted
+    // byteOffset:0; dual-slice buffer:0 + KHR_meshopt_compression + shared BV + target/byteStride
+    // protection + consistent PNG no-op stats.
+    let opt_rgba = make_solid_tinted_rgba(4, 4, [100, 150, 200]);
+    let opt_png = three_live_compiler::kernels::encode_png_rgba_level(4, 4, &opt_rgba, 9).unwrap();
+    let pad_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": opt_png.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": opt_png.len()}],
+            "images": [{"bufferView": 0, "mimeType": "image/png"}]
+        }),
+        &opt_png,
+    );
+    let (pad_out, pad_st) = reencode_glb_textures(
+        &pad_glb,
+        TextureCompressOptions { format: TextureFormat::Png, quality: 85 },
+    )
+    .unwrap();
+    assert_eq!(pad_out, pad_glb);
+    assert_eq!(pad_st.converted, 0);
+    assert_eq!(pad_st.kept_png, 1);
+    assert_eq!(pad_st.bytes_before, opt_png.len());
+    assert_eq!(pad_st.bytes_after, opt_png.len());
+
+    // Non-shrinking GLB scenario: opaque RGBA8 stored PNG shrinks slightly, while unaligned
+    // 1-byte bufferViews would add more 4-byte alignment padding than the PNG shrink -> must
+    // return original GLB untouched (no bloat)!
+    let raw_tiny_rgba = make_gradient_rgba(4, 4, 10, 20, 30, 255);
+    let mut sub_tiny = encode_png_rgba(4, 4, &raw_tiny_rgba).unwrap();
+    let opt_tiny = three_live_compiler::kernels::optimize_png_level(&sub_tiny, 9)
+        .expect("stored 4x4 opaque RGBA8 PNG must shrink under optimize_png_level(9)");
+    let shrink = sub_tiny.len() - opt_tiny.len();
+    assert!(shrink > 0);
+    let mut bloat_bin = Vec::new();
+    let mut bloat_bvs = Vec::new();
+    bloat_bvs.push(json!({"buffer": 0, "byteLength": sub_tiny.len()}));
+    bloat_bin.append(&mut sub_tiny);
+    for _ in 0..(shrink / 3 + 24) {
+        let o = bloat_bin.len();
+        bloat_bin.push(0x42);
+        bloat_bvs.push(json!({"buffer": 0, "byteOffset": o, "byteLength": 1}));
+    }
+    let bloat_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bloat_bin.len()}],
+            "bufferViews": bloat_bvs,
+            "images": [{"bufferView": 0, "mimeType": "image/png"}]
+        }),
+        &bloat_bin,
+    );
+    let (bloat_out, _) = reencode_glb_textures(
+        &bloat_glb,
+        TextureCompressOptions { format: TextureFormat::Png, quality: 85 },
+    )
+    .unwrap();
+    assert!(bloat_out.len() <= bloat_glb.len(), "PNG repack must never bloat GLB");
+    assert_eq!(bloat_out, bloat_glb);
+
+    // Dual-slice buffer:0 + KHR_meshopt_compression + omitted byteOffset:0 + shared BV + target-protected BV.
+    let big_png = encode_png_rgba(16, 16, &make_gradient_rgba(16, 16, 10, 50, 90, 255)).unwrap();
+    let raw_slice = b"RAW_DUAL_SLICE__";
+    let khr_slice = b"KHR_MOPT_SLICE__";
+    let mut dbin = Vec::new();
+    let o_img = push4(&mut dbin, &big_png);
+    assert_eq!(o_img, 0);
+    let o_tgt = push4(&mut dbin, &big_png);
+    let o_raw = push4(&mut dbin, raw_slice);
+    let o_khr = push4(&mut dbin, khr_slice);
+    let dual_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_meshopt_compression"],
+            "buffers": [{"byteLength": dbin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": big_png.len()}, // omitted byteOffset: 0
+                {"buffer": 0, "byteOffset": o_tgt, "byteLength": big_png.len(), "target": 34962},
+                {
+                    "buffer": 0,
+                    "byteOffset": o_raw,
+                    "byteLength": raw_slice.len(),
+                    "extensions": {
+                        "KHR_meshopt_compression": {
+                            "buffer": 0,
+                            "byteOffset": o_khr,
+                            "byteLength": khr_slice.len(),
+                            "byteStride": 4,
+                            "count": 4,
+                            "mode": "ATTRIBUTES"
+                        }
+                    }
+                }
+            ],
+            "images": [
+                {"bufferView": 0, "mimeType": "image/png"},
+                {"bufferView": 0, "mimeType": "image/png"}, // shared BV
+                {"bufferView": 1, "mimeType": "image/png"}  // protected by target
+            ]
+        }),
+        &dbin,
+    );
+    let (dual_out, dual_st) = reencode_glb_textures(
+        &dual_glb,
+        TextureCompressOptions { format: TextureFormat::Png, quality: 85 },
+    )
+    .unwrap();
+    assert_eq!(dual_st.converted, 2, "both images on shared BV counted as converted");
+    assert_eq!(dual_st.kept_png, 1, "target-tagged BV kept untouched");
+    assert!(dual_out.len() < dual_glb.len());
+    let (dj, djbin) = unpack_glb(&dual_out);
+    assert!(dj["bufferViews"][0].get("byteOffset").is_none(), "omitted byteOffset:0 preserved");
+    assert_eq!(image_bytes(&dj, &djbin, 2), big_png.as_slice(), "target-tagged BV unchanged");
+    let nr = dj["bufferViews"][2]["byteOffset"].as_u64().unwrap() as usize;
+    let nk = dj["bufferViews"][2]["extensions"]["KHR_meshopt_compression"]["byteOffset"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(&djbin[nr..nr + raw_slice.len()], raw_slice);
+    assert_eq!(&djbin[nk..nk + khr_slice.len()], khr_slice);
+
+    // P1-6: buffers[0] fallback guard (incl. EXT fallback:false + KHR fallback:true).
+    let fb0_glb = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "byteLength": 64,
+                "extensions": {
+                    "EXT_meshopt_compression": {"fallback": false},
+                    "KHR_meshopt_compression": {"fallback": true}
+                }
+            }],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+            "images": [{"uri": format!("data:image/png;base64,{}", encode_base64(&big_png))}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"mesh": 0}, {"mesh": 0}],
+            "scenes": [{"nodes": [0, 1]}],
+            "scene": 0
+        }),
+        &[0u8; 64],
+    );
+    assert_eq!(batch_static_glb(&fb0_glb, BatchStaticMode::Merge).unwrap().0, fb0_glb);
+    assert_eq!(pool_glb_buffer_views(&fb0_glb).unwrap(), fb0_glb);
+    assert_eq!(
+        reencode_glb_textures(
+            &fb0_glb,
+            TextureCompressOptions { format: TextureFormat::Png, quality: 85 }
+        )
+        .unwrap()
+        .0,
+        fb0_glb
+    );
+    assert_eq!(
+        reencode_glb_textures(
+            &fb0_glb,
+            TextureCompressOptions { format: TextureFormat::Jpeg, quality: 85 }
+        )
+        .unwrap()
+        .0,
+        fb0_glb
+    );
+
+    // P1-7: maybe_materialize_deferred zero-work (slots already populated) must preserve meshopt!
+    let (pos, nrm, uv0, _, idx) = make_quad_grid(12, 0.0, 0.0, 1.0);
+    let vc = pos.len() / 3;
+    let (mn, mx) = pos_minmax(&pos);
+    let mut mbin = Vec::new();
+    let op = push4(&mut mbin, &f32_bytes(&pos));
+    let on = push4(&mut mbin, &f32_bytes(&nrm));
+    let ou = push4(&mut mbin, &f32_bytes(&uv0));
+    let oi = push4(&mut mbin, &u16_bytes(&idx));
+    let oimg = push4(&mut mbin, &opt_png);
+    let filled_deferred_raw = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": mbin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": op, "byteLength": pos.len() * 4, "target": 34962},
+                {"buffer": 0, "byteOffset": on, "byteLength": nrm.len() * 4, "target": 34962},
+                {"buffer": 0, "byteOffset": ou, "byteLength": uv0.len() * 4, "target": 34962},
+                {"buffer": 0, "byteOffset": oi, "byteLength": idx.len() * 2, "target": 34963},
+                {"buffer": 0, "byteOffset": oimg, "byteLength": opt_png.len()}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": vc, "type": "VEC3", "min": mn, "max": mx},
+                {"bufferView": 1, "componentType": 5126, "count": vc, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": vc, "type": "VEC2"},
+                {"bufferView": 3, "componentType": 5123, "count": idx.len(), "type": "SCALAR"}
+            ],
+            "images": [{"bufferView": 4, "mimeType": "image/png"}],
+            "textures": [{"source": 0}],
+            "materials": [{
+                "name": "AlreadyPopulatedDeferred",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                "extras": {"xr": {"material": {"preset": "wood", "size": 16, "slots": ["map"], "deferred": true}}}
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}],
+            "nodes": [{"mesh": 0}],
+            "scenes": [{"nodes": [0]}],
+            "scene": 0
+        }),
+        &mbin,
+    );
+    let filled_mopt = compress_glb(&filled_deferred_raw, GlbCompression::Meshopt).unwrap();
+    let fm_in = tmp.path().join("filled_mopt.glb");
+    let fm_out = tmp.path().join("filled_mopt_out.glb");
+    fs::write(&fm_in, &filled_mopt).unwrap();
+    let fm_run = Command::new(cli_bin())
+        .args(["convert", fm_in.to_str().unwrap(), "-o", fm_out.to_str().unwrap()])
+        .output()
+        .expect("run zero-work deferred meshopt convert");
+    assert!(fm_run.status.success(), "stderr: {}", String::from_utf8_lossy(&fm_run.stderr));
+    assert_eq!(
+        fs::read(&fm_out).unwrap(),
+        filled_mopt,
+        "zero-work deferred materialization must preserve original meshopt GLB verbatim"
+    );
+
+    // P2 AssetResolver: null MOZ_lightmap NOT propagated; object EXT_lightmap shifted & propagated.
+    let adir = tmp.path().join("ext_lm_assets");
+    fs::create_dir_all(&adir).unwrap();
+    let ext_lm_asset = pack_glb(
+        &json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": opt_png.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": opt_png.len()}],
+            "images": [{"bufferView": 0, "mimeType": "image/png"}],
+            "textures": [{"source": 0}],
+            "materials": [{"extensions": {"MOZ_lightmap": null, "EXT_lightmap": {"index": 0, "intensity": 0.9}}}],
+            "nodes": [{"name": "N"}],
+            "scenes": [{"nodes": [0]}],
+            "scene": 0
+        }),
+        &opt_png,
+    );
+    fs::write(adir.join("ext_lm.glb"), &ext_lm_asset).unwrap();
+    let (res_ext, rep_ext) = resolve_assets_in_glb_from_dir(
+        &build_base_glb_with_placeholders("ext_lm", 1),
+        &adir,
+        &AssetResolverLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(rep_ext.resolved.len(), 1);
+    let (rej, _) = unpack_glb(&res_ext);
+    assert_eq!(rej["materials"][1]["extensions"]["EXT_lightmap"]["index"], 2);
+    let used = rej["extensionsUsed"].as_array().unwrap();
+    assert!(used.iter().any(|v| v == "EXT_lightmap"));
+    assert!(!used.iter().any(|v| v == "MOZ_lightmap"), "null MOZ_lightmap must not propagate");
+}

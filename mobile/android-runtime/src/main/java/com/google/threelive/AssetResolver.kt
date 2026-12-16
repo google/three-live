@@ -2101,11 +2101,15 @@ object AssetResolver {
         }
       }
     }
-    val hasMozLightmap =
-      assetMats?.any { asMutableMap(asMutableMap(it)?.get("extensions"))?.containsKey("MOZ_lightmap") == true } == true
-    if (hasMozLightmap) {
-      val dst = ensureMutableList(baseGltf, "extensionsUsed")
-      if (!dst.contains("MOZ_lightmap")) dst.add("MOZ_lightmap")
+    for (lmExt in listOf("MOZ_lightmap", "EXT_lightmap")) {
+      val hasLmExt =
+        assetMats?.any {
+          asMutableMap(asMutableMap(asMutableMap(it)?.get("extensions"))?.get(lmExt)) != null
+        } == true
+      if (hasLmExt) {
+        val dst = ensureMutableList(baseGltf, "extensionsUsed")
+        if (!dst.contains(lmExt)) dst.add(lmExt)
+      }
     }
 
     // asset.extras (shallow, non-clobbering, skip forbidden keys)

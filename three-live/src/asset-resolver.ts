@@ -1396,15 +1396,24 @@ function countGlbTriangles(model: GLBData): number {
 }
 
 // tslint:disable-next-line:no-any
+function ownObj(obj: any, key: string): Record<string, any> | null {
+  return isPlainObj(obj) && hasOwn(obj, key) && isPlainObj(obj[key]) ? obj[key] : null;
+}
+
+// tslint:disable-next-line:no-any
 function visitExtrasLightmapMoods(extras: any, fn: (entry: Record<string, any>) => boolean): boolean {
   if (!extras || typeof extras !== 'object' || Array.isArray(extras)) return true;
-  const maps = [extras.lightMapMoods, extras.xr?.lightMapMoods, extras.threeLive?.lightMapMoods];
+  const maps = [
+    ownObj(extras, 'lightMapMoods'),
+    ownObj(ownObj(extras, 'xr'), 'lightMapMoods'),
+    ownObj(ownObj(extras, 'threeLive'), 'lightMapMoods'),
+  ];
   for (const mm of maps) {
-    if (!mm || typeof mm !== 'object' || Array.isArray(mm)) continue;
+    if (!mm) continue;
     for (const mk of Object.keys(mm)) {
       if (FORBIDDEN_KEYS.has(mk)) continue;
-      const e = mm[mk];
-      if (e && typeof e === 'object' && !Array.isArray(e) && !fn(e)) return false;
+      const e = ownObj(mm, mk);
+      if (e && !fn(e)) return false;
     }
   }
   return true;
@@ -1721,7 +1730,7 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
 
 // tslint:disable-next-line:no-any
 function shiftIndex(obj: Record<string, any> | undefined, key: string, base: number): void {
-  if (!obj || base === 0) return;
+  if (!obj || base === 0 || !hasOwn(obj, key)) return;
   const v = obj[key];
   if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
     obj[key] = v + base;
@@ -1737,6 +1746,7 @@ function shiftMaterialTextures(val: any, texBase: number, depth = 0, forceTexInf
   }
   const keys = Object.keys(val);
   if (
+    hasOwn(val, 'index') &&
     typeof val.index === 'number' &&
     Number.isInteger(val.index) &&
     val.index >= 0 &&
@@ -2140,12 +2150,13 @@ function mergeAssetResources(
       }
     }
   }
-  if (
-    Array.isArray(assetGltf.materials) &&
-    assetGltf.materials.some((m: Record<string, any>) => m?.extensions?.MOZ_lightmap !== undefined)
-  ) {
-    const dst = ensureArray(baseGltf, 'extensionsUsed');
-    if (!dst.includes('MOZ_lightmap')) dst.push('MOZ_lightmap');
+  if (Array.isArray(assetGltf.materials)) {
+    for (const lmExt of EXPLICIT_TEX_INFO_KEYS) {
+      if (assetGltf.materials.some((m: Record<string, any>) => ownObj(ownObj(m, 'extensions'), lmExt) !== null)) {
+        const dst = ensureArray(baseGltf, 'extensionsUsed');
+        if (!dst.includes(lmExt)) dst.push(lmExt);
+      }
+    }
   }
 
   // Merge asset.extras shallowly (prototype keys already stripped by safeCloneJson)

@@ -3359,7 +3359,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           rm.raw_positions = oP;
           if (oN) rm.raw_normals = oN;
           if (oC) rm.raw_colors = oC;
-          if (oU1) rm.raw_uvs1 = oU1;
+          if (oU1) rm.raw_uvs1 = oU1; else if (rm.raw_uvs1) rm.raw_uvs1 = null;
           rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
           if (res.indices) rm.raw_indices = res.indices;
           rm.vertex_count = n;
@@ -3406,7 +3406,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           }
           const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi]) || gUv;
           for (let k = 0; k < n; k++) {
-            const ri = gRm ? gRm[k]! : k, ov = ri * 3;
+            const ri = gRm ? gRm[k]! : (sl ? k : s + k), ov = ri * 3;
             oP.push(pos[ov]!, pos[ov + 1]!, pos[ov + 2]!);
             if (norm) oN.push(norm[ov]!, norm[ov + 1]!, norm[ov + 2]!);
             if (col) oC.push(col[ov]!, col[ov + 1]!, col[ov + 2]!);
@@ -3425,7 +3425,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         if (norm) rm.raw_normals = new Float32Array(oN);
         if (col) rm.raw_colors = new Float32Array(oC);
         rm.raw_uvs = new Float32Array(oU);
-        if (uv1) rm.raw_uvs1 = new Float32Array(oU1);
+        if (uv1) rm.raw_uvs1 = new Float32Array(oU1); else if (rm.raw_uvs1) rm.raw_uvs1 = null;
         rm.raw_indices = tv > 65535 ? new Uint32Array(oI) : new Uint16Array(oI);
         rm.raw_groups = nRg;
         rm.vertex_count = tv;

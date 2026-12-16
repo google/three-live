@@ -2394,11 +2394,14 @@ public enum AssetResolver {
         baseGltf[extKey] = dst
       }
     }
-    if assetMats.contains(where: { XRJSON.object($0["extensions"])?["MOZ_lightmap"] != nil }) {
-      var dst = XRJSON.array(baseGltf["extensionsUsed"]) ?? []
-      if !dst.contains(where: { XRJSON.string($0) == "MOZ_lightmap" }) {
-        dst.append("MOZ_lightmap")
-        baseGltf["extensionsUsed"] = dst
+    for lmExt in ["MOZ_lightmap", "EXT_lightmap"] {
+      if assetMats.contains(where: { XRJSON.object(XRJSON.object($0["extensions"])?[lmExt]) != nil })
+      {
+        var dst = XRJSON.array(baseGltf["extensionsUsed"]) ?? []
+        if !dst.contains(where: { XRJSON.string($0) == lmExt }) {
+          dst.append(lmExt)
+          baseGltf["extensionsUsed"] = dst
+        }
       }
     }
 

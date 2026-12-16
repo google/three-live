@@ -712,14 +712,7 @@ fn is_safe_image_data_uri(uri: &str) -> bool {
 }
 
 fn is_meshopt_fallback_buffer(b: &Value) -> bool {
-    if b.get("uri").is_some() {
-        return false;
-    }
-    b.get("extensions").and_then(Value::as_object).is_some_and(|e| {
-        ["EXT_meshopt_compression", "KHR_meshopt_compression"].iter().any(|k| {
-            e.get(*k).and_then(|m| m.get("fallback")).and_then(Value::as_bool) == Some(true)
-        })
-    })
+    crate::glb_compress::is_meshopt_fallback_buffer(b)
 }
 
 fn check_opt_idx(val: Option<&Value>, len: usize) -> bool {
@@ -3479,8 +3472,17 @@ fn merge_asset_resources_into_base(
         }
     }
 
-    let has_moz_lightmap =
-        new_mats.iter().any(|m| m.get("extensions").and_then(|e| e.get("MOZ_lightmap")).is_some());
+    let used_lightmap_exts: Vec<&str> = ["MOZ_lightmap", "EXT_lightmap"]
+        .into_iter()
+        .filter(|ext_name| {
+            new_mats.iter().any(|m| {
+                m.get("extensions")
+                    .and_then(Value::as_object)
+                    .and_then(|e| e.get(*ext_name))
+                    .is_some_and(Value::is_object)
+            })
+        })
+        .collect();
 
     // Pre-validate every target table shape BEFORE mutating `base_obj` or `base_bin` (atomic commit).
     for (key, needed) in [
@@ -3495,7 +3497,7 @@ fn merge_asset_resources_into_base(
         ("cameras", !new_cams.is_empty()),
         (
             "extensionsUsed",
-            has_moz_lightmap
+            !used_lightmap_exts.is_empty()
                 || asset_gltf.get("extensionsUsed").and_then(Value::as_array).is_some(),
         ),
         (
@@ -3608,11 +3610,13 @@ fn merge_asset_resources_into_base(
             }
         }
     }
-    if has_moz_lightmap {
+    if !used_lightmap_exts.is_empty() {
         let dst = ensure_array_mut(base_obj, "extensionsUsed")?;
-        let tag = Value::String("MOZ_lightmap".to_string());
-        if !dst.contains(&tag) {
-            dst.push(tag);
+        for ext_name in used_lightmap_exts {
+            let tag = Value::String(ext_name.to_string());
+            if !dst.contains(&tag) {
+                dst.push(tag);
+            }
         }
     }
 

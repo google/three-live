@@ -1253,7 +1253,7 @@ pub fn plan_export_scripts(
         if features.uses_meshopt {
             auto_candidates.push((PLUGIN_MESHOPT_BUNDLE, "GLB uses EXT_meshopt_compression"));
         }
-        if features.uses_walkthrough && !matches!(nav, Some("walkthrough" | "fly")) {
+        if features.uses_walkthrough && nav.is_none() {
             auto_candidates.push((
                 PLUGIN_WALKTHROUGH_BUNDLE,
                 "GLB declares walkthrough/fly navigation metadata (not bundled in core runtimes)",
@@ -1431,23 +1431,59 @@ fn extras_has_lightmap_moods(extras: &serde_json::Value) -> bool {
     let Some(obj) = extras.as_object() else {
         return false;
     };
-    let non_empty_obj = |v: &serde_json::Value| v.as_object().is_some_and(|m| !m.is_empty());
-    if obj.get("lightMapMoods").is_some_and(non_empty_obj) {
+    let has_valid_mood = |v: &serde_json::Value| {
+        v.as_object().is_some_and(|m| {
+            m.iter().any(|(k, entry)| {
+                !matches!(k.as_str(), "__proto__" | "constructor" | "prototype")
+                    && entry.is_object()
+            })
+        })
+    };
+    if obj.get("lightMapMoods").is_some_and(has_valid_mood) {
         return true;
     }
     ["xr", "threeLive"]
         .iter()
-        .any(|sub| obj.get(*sub).and_then(|v| v.get("lightMapMoods")).is_some_and(non_empty_obj))
+        .any(|sub| obj.get(*sub).and_then(|v| v.get("lightMapMoods")).is_some_and(has_valid_mood))
+}
+
+fn is_enabled_walkthrough_extra(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            !t.is_empty()
+                && !["false", "off", "none", "orbit", "0"].iter().any(|x| t.eq_ignore_ascii_case(x))
+        }
+        serde_json::Value::Object(m) => {
+            !m.is_empty()
+                && !["enabled", "active", "walkable"]
+                    .iter()
+                    .any(|k| m.get(*k) == Some(&serde_json::Value::Bool(false)))
+                && m.get("mode").and_then(|mv| mv.as_str()).is_none_or(|s| {
+                    let t = s.trim();
+                    !["orbit", "off", "none", "false"].iter().any(|x| t.eq_ignore_ascii_case(x))
+                })
+        }
+        _ => false,
+    }
 }
 
 fn obj_has_walkthrough_keys(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
-    if obj.get("walkthrough").is_some_and(is_truthy_extra) {
+    if obj.get("walkthrough").is_some_and(is_enabled_walkthrough_extra) {
         return true;
     }
-    obj.get("navigation").and_then(|v| v.as_str()).is_some_and(|s| {
+    let is_wt_nav = |s: &str| {
         let t = s.trim();
         t.eq_ignore_ascii_case("walkthrough") || t.eq_ignore_ascii_case("fly")
-    })
+    };
+    match obj.get("navigation") {
+        Some(serde_json::Value::String(s)) => is_wt_nav(s),
+        Some(serde_json::Value::Object(m)) => {
+            m.get("mode").and_then(|v| v.as_str()).is_some_and(is_wt_nav)
+        }
+        _ => false,
+    }
 }
 
 fn extras_has_walkthrough(extras: &serde_json::Value) -> bool {
@@ -1500,7 +1536,10 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
         || has_ext("KHR_meshopt_compression")
         || crate::glb_compress::has_meshopt_buffer_views(&root);
     flags.uses_interactivity = has_ext("KHR_interactivity")
-        || root.get("extensions").and_then(|e| e.get("KHR_interactivity")).is_some();
+        || root
+            .get("extensions")
+            .and_then(|e| e.get("KHR_interactivity"))
+            .is_some_and(serde_json::Value::is_object);
     flags.uses_draco = has_ext("KHR_draco_mesh_compression")
         || root.get("meshes").and_then(|v| v.as_array()).is_some_and(|ms| {
             ms.iter().any(|m| {
@@ -1508,15 +1547,18 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
                     ps.iter().any(|p| {
                         p.get("extensions")
                             .and_then(|e| e.get("KHR_draco_mesh_compression"))
-                            .is_some()
+                            .is_some_and(serde_json::Value::is_object)
                     })
                 })
             })
         });
     flags.uses_basisu = has_ext("KHR_texture_basisu")
         || root.get("textures").and_then(|v| v.as_array()).is_some_and(|ts| {
-            ts.iter()
-                .any(|t| t.get("extensions").and_then(|e| e.get("KHR_texture_basisu")).is_some())
+            ts.iter().any(|t| {
+                t.get("extensions")
+                    .and_then(|e| e.get("KHR_texture_basisu"))
+                    .is_some_and(serde_json::Value::is_object)
+            })
         });
 
     for root_extras in

@@ -29,6 +29,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import * as THREE from 'three';
 import {resolveAssetsInGlb} from '../src/asset-resolver';
@@ -271,7 +272,32 @@ async function run(): Promise<void> {
   const badRes = await resolveAssetsInGlb(baseGlb, async () => badAssetGlb);
   assert.equal(badRes.resolved.length, 0);
   assert.equal(badRes.diagnostics[0]?.code, 'ASSET_INVALID_GLB');
-  console.log('   [PASS] resolveAssetsInGlb MOZ_lightmap + lightMapMoods remap & validation');
+
+  // P1-5 & P2: hasOwn prototype guard + null MOZ_lightmap ignored + EXT_lightmap shifted & propagated.
+  const extLmGltf = structuredClone(extGltf) as any;
+  extLmGltf.extensionsUsed = [];
+  extLmGltf.materials[0].extensions = {MOZ_lightmap: null, EXT_lightmap: {index: 1, intensity: 0.9}};
+  delete extLmGltf.materials[0].extras;
+  const protoKey = 'lightMapMoods';
+  Object.defineProperty(Object.prototype, protoKey, {
+    value: {evil: {index: 999}},
+    configurable: true,
+    writable: true,
+  });
+  let extLmSpliced;
+  try {
+    extLmSpliced = await resolveAssetsInGlb(
+      baseGlb,
+      async () => packGLBDataToArrayBuffer({gltf: extLmGltf, bin: bin.buffer}),
+    );
+  } finally {
+    delete (Object.prototype as any)[protoKey];
+  }
+  assert.equal(extLmSpliced.resolved.length, 1, 'inherited lightMapMoods must not fail validation');
+  assert.equal(extLmSpliced.model.gltf.materials[1].extensions.EXT_lightmap.index, 3);
+  assert(extLmSpliced.model.gltf.extensionsUsed.includes('EXT_lightmap'));
+  assert(!extLmSpliced.model.gltf.extensionsUsed.includes('MOZ_lightmap'), 'null MOZ_lightmap not propagated');
+  console.log('   [PASS] resolveAssetsInGlb MOZ_lightmap + lightMapMoods remap, hasOwn & validation');
 
   // 3. `glbToUSDZ` preserves primvars:st1, LightmapTexture, lightMapMoods & bakes KHR_texture_transform!
   const usdz = glbToUSDZ(glbBuf);
@@ -282,16 +308,42 @@ async function run(): Promise<void> {
   const st1Start = usda.indexOf('primvars:st1 = [');
   const st1End = usda.indexOf(']', st1Start);
   const st1 = usda.slice(st1Start, st1End);
-  assert(st1.includes('(0.4, '), `expected transformed u=0.4 in primvars:st1, got ${st1}`);
+  // uv1=(0.7, 0.2) -> u=0.4, v=0.2 -> USD flipped v=0.8; uv1=(0.1, 0.7) -> u=0.1, v=0.45 -> v=0.55.
+  assert(st1.includes('(0.4, 0.8)'), `expected transformed+V-flipped (0.4, 0.8) in primvars:st1, got ${st1}`);
+  assert(st1.includes('(0.1, 0.55)'), `expected transformed+V-flipped (0.1, 0.55) in primvars:st1, got ${st1}`);
   assert(!st1.includes('(0.7, '), `unexpected untransformed u=0.7 in primvars:st1: ${st1}`);
-  console.log('   [PASS] glbToUSDZ bakes MOZ_lightmap KHR_texture_transform into primvars:st1');
+
+  // P1-4: MOZ_lightmap targeting texCoord: 0 applies KHR_texture_transform to primvars:st (not st1).
+  const tc0Gltf = structuredClone(extGltf) as any;
+  tc0Gltf.materials[0].extensions.MOZ_lightmap.texCoord = 0;
+  tc0Gltf.materials[0].extensions.MOZ_lightmap.extensions.KHR_texture_transform = {
+    offset: [0.2, 0.1],
+    scale: [0.5, 0.5],
+  };
+  const usdaTc0 = extractUsdaFromUsdz(
+    new Uint8Array(glbToUSDZ(packGLBDataToArrayBuffer({gltf: tc0Gltf, bin: bin.buffer}))),
+  );
+  const st0S = usdaTc0.indexOf('primvars:st = [');
+  const st0 = usdaTc0.slice(st0S, usdaTc0.indexOf(']', st0S));
+  const st1S0 = usdaTc0.indexOf('primvars:st1 = [');
+  const st1Unchanged = usdaTc0.slice(st1S0, usdaTc0.indexOf(']', st1S0));
+  // uv0=(1, 0) -> u=0.7, v=0.1 -> USD flipped v=0.9; uv1=(0.7, 0.2) -> untouched (0.7, 0.8).
+  assert(st0.includes('(0.7, 0.9)'), `expected texCoord:0 transform in primvars:st, got ${st0}`);
+  assert(st1Unchanged.includes('(0.7, 0.8)'), `expected primvars:st1 untouched when lmTc=0, got ${st1Unchanged}`);
+  console.log('   [PASS] glbToUSDZ bakes MOZ_lightmap KHR_texture_transform per texCoord (st & st1)');
 
   // 4. `three-author.ts` ENABLE_SERVER_EXTRACT (`__three_live_extract_scene_raw__`) raw_uvs1 remap
   //    on seam-split `uvSpace: 'world-metric'` welded cube (both single-group and multi-group!).
-  const bundlePath = path.resolve(
-    process.cwd(),
-    'three-live/dist/three-live-compiler-bundle.min.js',
-  );
+  const thisDir = typeof import.meta.url === 'string'
+    ? path.dirname(fileURLToPath(import.meta.url))
+    : process.cwd();
+  const bundleCandidates = [
+    path.resolve(thisDir, '../dist/three-live-compiler-bundle.min.js'),
+    path.resolve(process.cwd(), 'three-live/dist/three-live-compiler-bundle.min.js'),
+    path.resolve(process.cwd(), 'dist/three-live-compiler-bundle.min.js'),
+  ];
+  const bundlePath = bundleCandidates.find((p) => fs.existsSync(p));
+  assert(bundlePath, `three-live-compiler-bundle.min.js not found in: ${bundleCandidates.join(', ')}`);
   const bundleSrc = fs.readFileSync(bundlePath, 'utf8');
   const realm = vm.createContext({
     console,
@@ -314,7 +366,7 @@ async function run(): Promise<void> {
     DataView,
   });
   vm.runInContext(bundleSrc, realm);
-  const extracted: Array<{name: string; vc: number; pos: number[]; uv1: number[]}> = vm.runInContext(
+  const extracted: Array<{name: string; vc: number; pos: number[]; uv1: number[] | null}> = vm.runInContext(
     `(() => {
       globalThis.__three_live_reset_scene__();
       function makeWeldedBox() {
@@ -339,20 +391,23 @@ async function run(): Promise<void> {
       const s = new THREE.Mesh(makeWeldedBox(), wm); s.name = 'Single'; scene.add(s);
       const mg = makeWeldedBox(); mg.clearGroups(); mg.addGroup(0, 24, 0); mg.addGroup(24, 12, 1);
       const m = new THREE.Mesh(mg, [wm, pl]); m.name = 'Multi'; m.position.x = 3; scene.add(m);
+      const trunc = makeWeldedBox();
+      trunc.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(4), 2)); // truncated < 8*2
+      const t = new THREE.Mesh(trunc, wm); t.name = 'TruncUv1'; t.position.x = 6; scene.add(t);
       const raw = globalThis.__three_live_extract_scene_raw__();
       return raw.meshes.map(rm => ({
         name: rm.name,
         vc: rm.vertex_count,
         pos: Array.from(rm.raw_positions),
-        uv1: rm.raw_uvs1 ? Array.from(rm.raw_uvs1) : [],
+        uv1: rm.raw_uvs1 ? Array.from(rm.raw_uvs1) : null,
       }));
     })()`,
     realm,
   );
-  assert.equal(extracted.length, 2);
-  for (const m of extracted) {
+  assert.equal(extracted.length, 3);
+  for (const m of extracted.slice(0, 2)) {
     assert(m.vc > 8, `${m.name}: expected seam split > 8 verts, got ${m.vc}`);
-    assert.equal(m.uv1.length, m.vc * 2, `${m.name}: raw_uvs1 length must match vertex_count * 2`);
+    assert(m.uv1 && m.uv1.length === m.vc * 2, `${m.name}: raw_uvs1 length must match vertex_count * 2`);
     for (let i = 0; i < m.vc; i++) {
       const x = m.pos[i * 3]!;
       const y = m.pos[i * 3 + 1]!;
@@ -361,6 +416,7 @@ async function run(): Promise<void> {
       assert(Math.abs(m.uv1[i * 2 + 1]! - ((z + 2 * x) * 0.25 + 0.15)) < 1e-5, `${m.name} v1[${i}]`);
     }
   }
+  assert.equal(extracted[2]!.uv1, null, 'truncated raw_uvs1 cleared to null after seam split');
   console.log('   [PASS] __three_live_extract_scene_raw__ remaps raw_uvs1 on single & multi-group seam splits');
   console.log('ALL f1_glb_passthrough_test CHECKS PASSED');
 }
