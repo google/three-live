@@ -53,6 +53,7 @@ import {
   type WebRendererFactory,
 } from './renderer-adapter';
 import {installLightmapShadows} from './lightmap-shadows';
+import {installLocalLightPool} from './local-light-pool';
 import {glbToUSDZ} from './three-convert';
 // Next to three-convert / three-js-view for gzip locality (optional).
 import {installUsdzAnimExt} from './usdz-anim-ext';
@@ -238,6 +239,7 @@ export function registerWebGPURenderer(): void {
   }
   installWebGPUScreenSpaceAO();
   installLightmapShadows();
+  installLocalLightPool();
   installLightingRuntime();
   installUsdzAnimExt();
   installAnimationPointer();

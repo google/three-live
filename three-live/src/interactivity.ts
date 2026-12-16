@@ -53,6 +53,7 @@ import {
   ThreeInteractivityRuntime,
   type ThreeSelectHitLike,
 } from './three-interactivity';
+import {installMeshHover} from './mesh-hover';
 
 installInteractivity();
 
@@ -61,6 +62,7 @@ export {
   getInteractivityVM,
   installInteractivity,
   installInteractivityTrsSync,
+  installMeshHover,
   interactivityPlugin,
   InteractivityVM,
   MAX_ACTIVE_DELAYS,

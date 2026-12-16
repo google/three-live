@@ -26,6 +26,7 @@ import {
   type ProceduralMaterialRecipe,
   type ThreeLivePlugin,
 } from '../plugin';
+import {installProceduralView} from '../procedural-view';
 
 export type {ProceduralMaterialRecipe};
 
@@ -7088,6 +7089,7 @@ export const proceduralPlugin: ThreeLivePlugin = {
   name: 'procedural',
   onRegister(): void {
     registerWorkerExtensionInstaller(installProceduralExtension);
+    installProceduralView();
     const reg = getSharedRegistry();
     const threeNs =
       reg.threeNamespace ??

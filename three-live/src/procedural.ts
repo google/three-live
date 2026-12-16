@@ -23,7 +23,9 @@ import {
   proceduralPlugin,
   type ProceduralMaterialRecipe,
 } from './plugins/procedural';
+import {installProceduralView} from './procedural-view';
 
 registerPlugin(proceduralPlugin);
 
+export {installProceduralView};
 export {installProceduralExtension, proceduralPlugin, type ProceduralMaterialRecipe};

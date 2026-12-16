@@ -95,6 +95,7 @@ import {
   type SolarPosition,
 } from './lighting-runtime';
 import {installLightmapShadows} from './lightmap-shadows';
+import {installLocalLightPool} from './local-light-pool';
 import {
   getSharedRegistry,
   registerWorkerExtensionInstaller,
@@ -103,6 +104,7 @@ import {
 const reg = getSharedRegistry();
 reg.bakeUsdzMeshesAO = bakeUsdzMeshesAO;
 installLightmapShadows();
+installLocalLightPool();
 installLightingRuntime();
 registerWorkerExtensionInstaller(installAOBakerExtension);
 const threeNs =
@@ -175,6 +177,7 @@ export {
   isSolarEventName,
   kelvinToLinearRgb,
   installLightmapShadows,
+  installLocalLightPool,
   mergeMoodFog,
   mergeMoodSky,
   neutralizeSkyRgb,

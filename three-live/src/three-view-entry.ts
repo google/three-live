@@ -14,18 +14,26 @@
 
 /**
  * @fileoverview Standalone `three-view.js` / `three-view.cjs` entrypoint:
- * `ThreeJsView` with the `KHR_animation_pointer` runtime and `MOZ_lightmap` /
- * nearest-N local shadow-light hosts installed, preserving the full renderer
- * behavior for direct `ThreeJsView` users. (The lean `three-live-viewer`
- * bundle leaves both to the opt-in `three-live/animation` and
- * `three-live/lighting` plugins.)
+ * `ThreeJsView` with the `KHR_animation_pointer` runtime, `MOZ_lightmap` /
+ * nearest-N local shadow-light hosts, the local light pool, `onMeshHover`
+ * dispatch, and deferred procedural hydration glue installed, preserving the
+ * full renderer behavior for direct `ThreeJsView` users. (The lean
+ * `three-live-viewer` bundle leaves these to the opt-in `three-live/animation`,
+ * `three-live/lighting`, `three-live/interactivity`, and
+ * `three-live/procedural` plugins.)
  */
 
 import {installAnimationPointer} from './khr-animation-pointer';
 import {installLightmapShadows} from './lightmap-shadows';
+import {installLocalLightPool} from './local-light-pool';
+import {installMeshHover} from './mesh-hover';
+import {installProceduralView} from './procedural-view';
 
 installAnimationPointer();
 installLightmapShadows();
+installLocalLightPool();
+installMeshHover();
+installProceduralView();
 
 export * from './three-js-view';
 export {

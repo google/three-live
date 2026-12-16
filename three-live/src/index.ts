@@ -27,6 +27,8 @@ import {installScriptHost} from './script-host';
 import {installFollowHost} from './view-xr-hosts';
 import {authorScriptRunner, THREE} from './three-author';
 import {installLightmapShadows} from './lightmap-shadows';
+import {installLocalLightPool} from './local-light-pool';
+import {installMeshHover} from './mesh-hover';
 import {sceneToGLB} from './three-convert';
 // Placed next to their consumers (three-author -> three-convert, and
 // three-js-view) for slightly better gzip locality; budgets don't rely on it.
@@ -50,6 +52,9 @@ installWebGLScreenSpaceAO();
 // Procedural daylight, declarative mood presets, adaptive exposure, and
 // MOZ_lightmap + nearest-N local shadow lights.
 installLightmapShadows();
+installLocalLightPool();
+// Hover raycast for `onMeshHover` plugins (e.g. a late `three-live/interactivity`).
+installMeshHover();
 installLightingRuntime();
 // Animated / skinned USDZ (UsdSkel, BlendShapes, timeSamples) for AR Quick Look.
 installUsdzAnimExt();

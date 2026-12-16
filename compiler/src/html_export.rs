@@ -95,6 +95,10 @@ pub const PLUGIN_MESHOPT_BUNDLE: &str = "three-live-meshopt.min.js";
 pub const PLUGIN_WALKTHROUGH_BUNDLE: &str = "three-live-walkthrough.min.js";
 /// Plugin bundle filename for declarative daylight / mood / sky / fog lighting.
 pub const PLUGIN_LIGHTING_BUNDLE: &str = "three-live-lighting.min.js";
+
+/// Lowest `quality` preset `max-active-local-lights` cap (`low` = 8); scenes with more
+/// point/spot light instances auto-inline the lighting plugin's `LocalLightPool`.
+pub const LOWEST_PRESET_MAX_ACTIVE_LOCAL_LIGHTS: usize = 8;
 /// Plugin bundle filename for `KHR_interactivity` runtime execution.
 pub const PLUGIN_INTERACTIVITY_BUNDLE: &str = "three-live-interactivity.min.js";
 /// Plugin bundle filename for off-axis planar reflection mirrors.
@@ -1600,6 +1604,37 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
     flags.uses_animation_ext =
         has_ext("KHR_animation_pointer") || pointer_channels || has_skins || has_morphs;
 
+    // `max-active-local-lights` pooling ships with `three-live/lighting`: inline it when
+    // the scene instantiates more point/spot lights than the lowest quality cap.
+    let punctual_kinds: Vec<bool> = root
+        .get("extensions")
+        .and_then(|e| e.get("KHR_lights_punctual"))
+        .and_then(|k| k.get("lights"))
+        .and_then(|l| l.as_array())
+        .map(|ls| {
+            ls.iter()
+                .map(|l| matches!(l.get("type").and_then(|t| t.as_str()), Some("point" | "spot")))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !punctual_kinds.is_empty() {
+        let local_instances = arr_of("nodes").map_or(0, |nodes| {
+            nodes
+                .iter()
+                .filter_map(|n| {
+                    n.get("extensions")
+                        .and_then(|e| e.get("KHR_lights_punctual"))
+                        .and_then(|k| k.get("light"))
+                        .and_then(serde_json::Value::as_u64)
+                })
+                .filter(|&i| punctual_kinds.get(i as usize).copied().unwrap_or(false))
+                .count()
+        });
+        if local_instances > LOWEST_PRESET_MAX_ACTIVE_LOCAL_LIGHTS {
+            flags.uses_lighting = true;
+        }
+    }
+
     if let Some(mats) = arr_of("materials") {
         if mats.iter().any(|m| {
             m.get("extensions")
@@ -2642,6 +2677,37 @@ mod tests {
             let f = inspect_glb_features(&make_minimal_glb(json));
             assert!(f.uses_animation_ext && !f.uses_lighting, "animation not detected: {json}");
         }
+        // > 8 point/spot light instances (lowest preset pool cap) -> lighting (LocalLightPool).
+        let lights_json = |n: usize, ty: &str| {
+            let nodes: Vec<String> = (0..n)
+                .map(|_| r#"{"extensions":{"KHR_lights_punctual":{"light":0}}}"#.to_string())
+                .collect();
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"extensions":{{"KHR_lights_punctual":{{"lights":[{{"type":"{ty}"}}]}}}},"nodes":[{}]}}"#,
+                nodes.join(",")
+            )
+        };
+        assert!(inspect_glb_features(&make_minimal_glb(&lights_json(9, "point"))).uses_lighting);
+        assert!(inspect_glb_features(&make_minimal_glb(&lights_json(9, "spot"))).uses_lighting);
+        assert!(!inspect_glb_features(&make_minimal_glb(&lights_json(8, "point"))).uses_lighting);
+        assert!(
+            !inspect_glb_features(&make_minimal_glb(&lights_json(12, "directional"))).uses_lighting
+        );
+        // Malformed light definitions / references never trigger lighting.
+        assert!(!inspect_glb_features(&make_minimal_glb(&lights_json(12, "bogus"))).uses_lighting);
+        let malformed = format!(
+            r#"{{"asset":{{"version":"2.0"}},"extensions":{{"KHR_lights_punctual":{{"lights":[1,"x",{{"type":"point"}}]}}}},"nodes":[{}]}}"#,
+            (0..12)
+                .map(|i| match i % 3 {
+                    0 => r#"{"extensions":{"KHR_lights_punctual":{"light":0}}}"#,
+                    1 => r#"{"extensions":{"KHR_lights_punctual":{"light":"2"}}}"#,
+                    _ => r#"{"extensions":{"KHR_lights_punctual":{"light":9}}}"#,
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(!inspect_glb_features(&make_minimal_glb(&malformed)).uses_lighting);
+
         let trs_only = make_minimal_glb(
             r#"{"asset":{"version":"2.0"},"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[]}],"skins":[]}"#,
         );

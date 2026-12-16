@@ -39,6 +39,7 @@ import {resolveScreenSpaceAOConfig} from '../src/ao-config';
 import {
   extractFrustumPlanes,
   LOCAL_LIGHT_HYSTERESIS_FACTOR,
+  installLocalLightPool,
   LOCAL_LIGHT_MIN_INTENSITY,
   LocalLightPool,
   selectActiveLocalLights,
@@ -49,6 +50,10 @@ import {resolveViewerBloom} from '../src/postprocessing-core';
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {createHeadlessFallbackRenderer} from '../src/three-renderer-backend';
+
+// `max-active-local-lights` pooling ships with `three-live/lighting` (and the
+// full bundles); the lean viewer core reaches it through the registry host.
+installLocalLightPool();
 
 let passed = 0;
 function check(cond: boolean, msg: string): void {
@@ -681,7 +686,7 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
     smallScene.add(l);
     return l;
   });
-  const smallPool = new LocalLightPool();
+  const smallPool = new LocalLightPool(THREE);
   smallPool.configure(smallScene, smallLights, 16);
   assert.strictEqual(smallPool.isActive, false);
   assert.strictEqual(smallScene.getObjectByName('__tlLocalLightPool'), undefined);
@@ -876,7 +881,7 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
   lC.position.set(0, 0, -30);
   hScene.add(lA, lB, lC);
   hScene.updateMatrixWorld(true);
-  const hPool = new LocalLightPool();
+  const hPool = new LocalLightPool(THREE);
   hPool.configure(hScene, [lA, lB, lC], 1);
   const mainCam = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
   mainCam.position.set(0, 0, 0);
@@ -936,7 +941,7 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
     sScene.add(l);
     return l;
   });
-  const sPool = new LocalLightPool();
+  const sPool = new LocalLightPool(THREE);
   sPool.configure(sScene, sLights, NaN);
   assert.strictEqual(sPool.isActive, true);
   assert.strictEqual(sPool.pointSlotCount, 16, 'NaN cap defaults to 16');

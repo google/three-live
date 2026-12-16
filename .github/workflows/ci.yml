@@ -192,6 +192,14 @@ jobs:
       - name: Build packages and bundles
         run: npm run build
 
+      # Informational only (no secrets, never fails the job): per-module bytes of
+      # the lean three-live-viewer bundle in the job summary. Hard size budgets
+      # live in scripts/build.js and three-live/tests/viewer_slim_*_test.ts.
+      - name: Viewer size report
+        if: matrix.node-version == '22.x'
+        continue-on-error: true
+        run: node scripts/viewer-size-report.mjs --top=30 --markdown
+
       - name: Run test suites
         run: npm test
 

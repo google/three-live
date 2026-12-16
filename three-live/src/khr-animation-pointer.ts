@@ -558,10 +558,82 @@ export class KhrAnimationPointerPlayer {
   }
 }
 
+/** Viewer animation listing entry (`ThreeJsView.animations`). */
+export interface PointerAnimListing {
+  name: string;
+  duration: number;
+  channels: unknown[];
+}
+
+/**
+ * Parses pointer clips for a loaded glTF and binds a player to its live
+ * Three.js nodes, materials (via `GLTFLoader` `parser.associations`), and
+ * punctual lights. Stretches mixer clips / viewer listings to each pointer
+ * clip's full duration. Returns `null` when the asset has no pointer clips.
+ */
+export function setupKhrAnimationPointer(
+  // tslint:disable-next-line:no-any glTF JSON.
+  gltf: any,
+  bin: ArrayBuffer | Uint8Array,
+  // tslint:disable-next-line:no-any GLTFLoader associations.
+  associations: Map<any, any> | null | undefined,
+  // tslint:disable-next-line:no-any Live Three.js nodes by glTF node index.
+  nodeObjects: ReadonlyArray<any>,
+  threeClips: ReadonlyArray<{duration: number}>,
+  animations: PointerAnimListing[],
+  skipSuperseded: boolean,
+  defaultAnimIndex: () => number,
+): KhrAnimationPointerPlayer | null {
+  const ptrClips = parseKhrAnimationPointerClips(gltf, bin, {skipSuperseded});
+  if (!ptrClips.length) return null;
+  // tslint:disable-next-line:no-any
+  const matList: any[][] = Array.from(
+    {length: Array.isArray(gltf.materials) ? gltf.materials.length : 0},
+    () => [],
+  );
+  // tslint:disable-next-line:no-any
+  associations?.forEach((assoc: any, key: any) => {
+    if (typeof assoc?.materials === 'number' && assoc.materials >= 0 && assoc.materials < matList.length && key) {
+      matList[assoc.materials]!.push(key);
+    }
+  });
+  // tslint:disable-next-line:no-any
+  const lightList: any[][] = [];
+  const rawNodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  for (let ni = 0; ni < rawNodes.length; ni++) {
+    const lIdx = rawNodes[ni]?.extensions?.KHR_lights_punctual?.light;
+    if (typeof lIdx === 'number' && lIdx >= 0) {
+      const obj = nodeObjects[ni];
+      // tslint:disable-next-line:no-any
+      const lightObj = obj && (obj.isLight ? obj : obj.children?.find((c: any) => c?.isLight));
+      if (lightObj) (lightList[lIdx] ??= []).push(lightObj);
+    }
+  }
+  const player = new KhrAnimationPointerPlayer(
+    ptrClips,
+    {nodes: nodeObjects, materials: matList, lights: lightList},
+    defaultAnimIndex(),
+  );
+  for (const pc of ptrClips) {
+    // GLTFLoader clips omit pointer tracks; stretch the mixer clip to the
+    // full glTF animation duration so pointer tracks don't loop early.
+    const tc = typeof pc.animIndex === 'number' ? threeClips[pc.animIndex] : undefined;
+    if (tc && Number.isFinite(pc.duration) && pc.duration > tc.duration) tc.duration = pc.duration;
+    const existing = animations.find((a) => a.name === pc.name);
+    if (existing) {
+      if (pc.duration > existing.duration) existing.duration = pc.duration;
+    } else {
+      animations.push({name: pc.name, duration: pc.duration, channels: []});
+    }
+  }
+  return player;
+}
+
 /** Shared `KHR_animation_pointer` runtime host (see `SharedThreeLiveRegistry.animationPointer`). */
 export const animationPointerHost = {
   parse: parseKhrAnimationPointerClips,
   Player: KhrAnimationPointerPlayer,
+  setup: setupKhrAnimationPointer,
 };
 
 /**

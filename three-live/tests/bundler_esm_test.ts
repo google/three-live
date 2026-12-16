@@ -106,13 +106,14 @@ async function main(): Promise<void> {
   } catch {
     hasPrivMangle = false;
   }
+  // Ratcheted with `three-live-viewer.min.js` after Viewer Slim Tier 2.
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 123
-      : 126
+      ? 120
+      : 123
     : hasPrivMangle
-      ? 127
-      : 130;
+      ? 124
+      : 127;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,

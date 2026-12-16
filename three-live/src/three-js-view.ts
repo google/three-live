@@ -22,11 +22,9 @@
  */
 
 import type * as THREE from 'three';
-import {
-  gltfHasOnTickInteractivity,
-  isAnimationSupersededByInteractivity,
-} from './interactivity-supersede';
 import type {KhrAnimationPointerPlayer} from './khr-animation-pointer';
+import type {MeshHoverBridge} from './mesh-hover';
+import type {ProceduralViewCtx} from './procedural-view';
 
 /**
  * Build-time flag (`scripts/build.js`): `true` for bundles that install the
@@ -80,6 +78,7 @@ import {
   PMREMGenerator as _T_PMREMGenerator,
   PerspectiveCamera as _T_PerspectiveCamera,
   PointLight as _T_PointLight,
+  SpotLight as _T_SpotLight,
   Plane as _T_Plane,
   PlaneGeometry as _T_PlaneGeometry,
   PropertyBinding as _T_PropertyBinding,
@@ -186,6 +185,7 @@ import {
   clampMaxActiveLocalLights,
   DEFAULT_QUALITY_PRESET,
   FULL_QUALITY_STATE,
+  LOCAL_LIGHT_MIN_INTENSITY,
   parseQualityPreset,
   resolveQualityPresetConfig,
   type AdaptiveAoMode,
@@ -199,7 +199,8 @@ import {
   type QualityPresetAoQuality,
   type QualityPresetConfig,
 } from './adaptive-quality';
-import {LOCAL_LIGHT_MIN_INTENSITY, LocalLightPool} from './local-light-pool';
+import type {LocalLightPool} from './local-light-pool';
+import type {LocalShadowLightCandidate} from './lightmap-shadows';
 import {
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
@@ -239,7 +240,6 @@ import {
   clampMaxLocalShadowLights,
   DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
 } from './lightmap-core';
-import type {LocalShadowLightCandidate} from './lightmap-shadows';
 
 export {clampMaxLocalShadowLights};
 import {
@@ -287,6 +287,8 @@ import type {
 // bundles never duplicate `three` or `glb-utils`.
 const HOST_THREE = {
   Group: _T_Group,
+  PointLight: _T_PointLight,
+  SpotLight: _T_SpotLight,
   Scene: _T_Scene,
   BufferGeometry: _T_BufferGeometry,
   BufferAttribute: _T_BufferAttribute,
@@ -342,39 +344,6 @@ const HOST_THREE = {
   computeDirectionalShadowNormalBias,
   resolveShadowFilterConfig,
 };
-
-function hydrateProcRoot(
-  // tslint:disable-next-line:no-any Live ThreeJsView instance.
-  view: any,
-  root: THREE.Object3D | null | undefined,
-  gltf: unknown,
-  signal: {aborted: boolean},
-  getAniso: () => number,
-  trackTex?: Set<THREE.Texture>,
-): Promise<number> {
-  const host = !view.destroyed && root ? getSharedRegistry().proceduralMaterialHost : undefined;
-  if (!host) return Promise.resolve(0);
-  const maxAnisotropy = applyTextureAnisotropyToRoot(null, getAniso(), view.renderer);
-  const sink: Set<THREE.Texture> | undefined = trackTex ?? view.createdTextures;
-  try {
-    return host
-      .hydrateMaterials(root, gltf, HOST_THREE, {
-        signal,
-        maxAnisotropy,
-        onBatch: () => {
-          if (!view.destroyed && !signal.aborted) {
-            applyTextureAnisotropyToRoot(root, getAniso(), view.renderer);
-            view.planarMirrors?.invalidate();
-            view.requestRender();
-          }
-        },
-        registerDisposable: (t) => sink?.add(t as THREE.Texture),
-      })
-      .catch(() => 0);
-  } catch {
-    return Promise.resolve(0);
-  }
-}
 
 function chainProc(
   // tslint:disable-next-line:no-any Live ThreeJsView instance.
@@ -1224,7 +1193,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private maxLocalShadowLights = DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
   private maxLocalShadowLightsOverride: number | null = null;
   private maxActiveLocalLightsOverride: number | null | undefined = undefined;
-  private localLightPool = new LocalLightPool();
+  /** Created from `registry.localLightPool` (`three-live/lighting`); `null` keeps authored lights. */
+  private localLightPool: LocalLightPool | null = null;
   private localShadowLights: THREE.Light[] = [];
   private lastLocalShadowCamPos: [number, number, number] | null = null;
   private readonly localShadowTmpPos = new THREE.Vector3();
@@ -1363,10 +1333,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private inputSensitivity = 1;
   private minFovDeg = 1;
   private gltfRoot: THREE.Object3D | null = null;
-  private procHydrateAbort: {aborted: boolean} | null = null;
-  private backdropProcAbort: {aborted: boolean} | null = null;
   private backdropProcTextures = new Set<THREE.Texture>();
-  private extraProcAbort: {aborted: boolean} | null = null;
   private procHydrateDone = false;
   public deferredProceduralPromise: Promise<number> = Promise.resolve(0);
   public extraUrls: string[] = [];
@@ -1497,14 +1464,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private onPointerCancelBound: (e: PointerEvent) => void;
   private onPointerLeaveBound: (e: PointerEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
-  /** glTF node under the hovering (mouse / pen) pointer, or -1. */
-  private hoverNodeIndex = -1;
-  // tslint:disable-next-line:no-any
-  private hoverGltf: any = null;
-  private lastHoverRaycastMs = -Infinity;
-  /** Trailing hover raycast (last throttled pointer position), if scheduled. */
-  private hoverTimer: ReturnType<typeof setTimeout> | null = null;
-  private hoverPendingXY: [number, number] | null = null;
+  private hoverBr: MeshHoverBridge | null = null;
 
   public get clearColor(): [number, number, number, number] {
     return this._clearColor;
@@ -1813,10 +1773,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerCancelBound = (e) => this.handlePointerUp(e);
-    this.onPointerLeaveBound = () => {
-      this.cancelHoverTimer();
-      this.setHoverNode(-1);
-    };
+    this.onPointerLeaveBound = () => getSharedRegistry().meshHover?.leave(this, this.hoverBridge());
     this.onWheelBound = (e) => this.handleWheel(e);
 
     if (typeof canvas.addEventListener === 'function') {
@@ -2401,26 +2358,13 @@ export class ThreeJsView implements WebSceneRenderer {
         this.backdropMeshes = collected;
         this.updateCameraTransform();
         this.render();
-        const bSig = (this.backdropProcAbort = {aborted: false});
-        chainProc(this, [
-          hydrateProcRoot(
-            this,
-            root,
-            glbData.gltf,
-            bSig,
-            () => this.textureAnisotropy,
-            this.backdropProcTextures,
-          ),
-        ]);
+        chainProc(this, [this.procHydrate('b', root, glbData.gltf, this.backdropProcTextures)]);
       })
       .catch(() => {});
   }
 
   private clearBackdrop(): void {
-    if (this.backdropProcAbort) {
-      this.backdropProcAbort.aborted = true;
-      this.backdropProcAbort = null;
-    }
+    this.procAbort('b');
     for (const t of this.backdropProcTextures) {
       try {
         t.dispose?.();
@@ -2475,14 +2419,8 @@ export class ThreeJsView implements WebSceneRenderer {
   public clearScene(): void {
     // Cancels any in-flight model parse so it can't land after the clear.
     this.glbLoadGeneration++;
-    if (this.procHydrateAbort) {
-      this.procHydrateAbort.aborted = true;
-      this.procHydrateAbort = null;
-    }
-    if (this.extraProcAbort) {
-      this.extraProcAbort.aborted = true;
-      this.extraProcAbort = null;
-    }
+    this.procAbort('m');
+    this.procAbort('e');
     this.procHydrateDone = false;
     this.deferredProceduralPromise = Promise.resolve(0);
     if (this.mixer) {
@@ -3024,7 +2962,9 @@ export class ThreeJsView implements WebSceneRenderer {
     const ls: THREE.Light[] = (this.sceneLightEntries ?? []).map((e) => e.light);
     // tslint:disable-next-line:no-any
     this.modelRoot?.traverse?.((o: any) => { if (o?.isLight) ls.push(o); });
-    const pool = (this.localLightPool ??= new LocalLightPool());
+    const host = getSharedRegistry().localLightPool;
+    if (!this.localLightPool && !host) return;
+    const pool = (this.localLightPool ??= host!.create(HOST_THREE));
     pool.configure(this.scene, ls, this.getMaxActiveLocalLights());
     if (pool.isActive && this.camera) pool.update(this.camera);
   }
@@ -3476,50 +3416,9 @@ export class ThreeJsView implements WebSceneRenderer {
         anyVisibilityChanged = true;
       }
 
-      // Mirror interactivity material pointer mutations back onto live Three.js materials.
-      const prim0 = entry.primitives?.[0] as
-        | {
-            _matDirty?: boolean;
-            baseColor?: number[];
-            metallic?: number;
-            roughness?: number;
-            emissiveFactor?: number[];
-            emissiveIntensity?: number;
-          }
-        | undefined;
-      if (prim0?._matDirty) {
-        prim0._matDirty = false;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const rawMat of mats) {
-          // tslint:disable-next-line:no-any
-          const std = rawMat as any;
-          if (!std) continue;
-          if (Array.isArray(prim0.baseColor) && prim0.baseColor.length >= 3) {
-            std.color?.setRGB?.(prim0.baseColor[0], prim0.baseColor[1], prim0.baseColor[2]);
-            if (typeof prim0.baseColor[3] === 'number') {
-              // glTF alphaMode (GLTFLoader `transparent` / `alphaTest`) decides
-              // blending; never toggle `transparent` from the factor alpha.
-              std.opacity = prim0.baseColor[3];
-            }
-          }
-          if (typeof prim0.metallic === 'number' && 'metalness' in std) {
-            std.metalness = prim0.metallic;
-          }
-          if (typeof prim0.roughness === 'number' && 'roughness' in std) {
-            std.roughness = prim0.roughness;
-          }
-          if (Array.isArray(prim0.emissiveFactor) && prim0.emissiveFactor.length >= 3) {
-            std.emissive?.setRGB?.(
-              prim0.emissiveFactor[0],
-              prim0.emissiveFactor[1],
-              prim0.emissiveFactor[2],
-            );
-          }
-          if (typeof prim0.emissiveIntensity === 'number' && 'emissiveIntensity' in std) {
-            std.emissiveIntensity = prim0.emissiveIntensity;
-          }
-        }
-      }
+      // Mirror interactivity material pointer writes (`three-live/interactivity`).
+      const prim0 = entry.primitives?.[0] as {_matDirty?: boolean} | undefined;
+      if (prim0?._matDirty) getSharedRegistry().interactivityTrsSync?.mat?.(prim0, obj.material);
     }
 
     if (synthHost?.prune(this, seenSynthetic)) {
@@ -3564,12 +3463,20 @@ export class ThreeJsView implements WebSceneRenderer {
     return false;
   }
 
+  /**
+   * Whether `KHR_interactivity` `event/onTick` owns glTF animation `i` (via the
+   * `three-live/interactivity` host; `false` when it is absent).
+   */
+  private superseded(i: number): boolean {
+    return Boolean(getSharedRegistry().interactivityTrsSync?.sup?.(this.gltf, i));
+  }
+
   /** glTF animation index autoplayed when no clip is named (-1 when all are superseded). */
   private defaultPointerAnimIndex(): number {
     if (!this.hasActiveInteractivityPlugin()) return 0;
     const n = Array.isArray(this.gltf?.animations) ? this.gltf.animations.length : 0;
     for (let i = 0; i < n; i++) {
-      if (!isAnimationSupersededByInteractivity(this.gltf, i)) return i;
+      if (!this.superseded(i)) return i;
     }
     return -1;
   }
@@ -3584,39 +3491,54 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.animationName;
   }
 
+  private procCtx?: ProceduralViewCtx;
+
+  /** Deferred procedural hydration of `root` via the optional view host (slot `m`/`b`/`e`). */
+  private procHydrate(
+    slot: string,
+    root: THREE.Object3D | null | undefined,
+    gltf: unknown,
+    sink?: Set<THREE.Texture>,
+  ): Promise<number> {
+    const c = (this.procCtx ??= {
+      d: () => this.destroyed,
+      r: () => this.renderer,
+      a: () => this.textureAnisotropy,
+      x: applyTextureAnisotropyToRoot,
+      s: this.createdTextures,
+      t: HOST_THREE,
+      u: () => {
+        this.planarMirrors?.invalidate();
+        this.requestRender();
+      },
+    });
+    return (
+      getSharedRegistry().proceduralViewHost?.hydrate(this, slot, root, gltf, c, sink) ??
+      Promise.resolve(0)
+    );
+  }
+
+  private procAbort(slot: string): void {
+    getSharedRegistry().proceduralViewHost?.abort(this, slot);
+  }
+
   private kickDeferredProcedural(force = false): Promise<number> {
-    const host =
-      !this.destroyed && (!this.procHydrateDone || force)
-        ? getSharedRegistry().proceduralMaterialHost
-        : undefined;
-    if (!host) return chainProc(this, []);
+    const reg = getSharedRegistry();
+    if (
+      this.destroyed ||
+      (this.procHydrateDone && !force) ||
+      !reg.proceduralMaterialHost ||
+      !reg.proceduralViewHost
+    ) {
+      return chainProc(this, []);
+    }
     const tasks: Array<Promise<number>> = [];
-    const getAniso = () => this.textureAnisotropy;
-    if (this.gltfRoot && this.gltf) {
-      const sig =
-        this.procHydrateAbort && !this.procHydrateAbort.aborted
-          ? this.procHydrateAbort
-          : (this.procHydrateAbort = {aborted: false});
-      tasks.push(hydrateProcRoot(this, this.gltfRoot, this.gltf, sig, getAniso));
-    }
+    if (this.gltfRoot && this.gltf) tasks.push(this.procHydrate('m', this.gltfRoot, this.gltf));
     if (this.backdropRoot?.children?.length) {
-      const bSig =
-        this.backdropProcAbort && !this.backdropProcAbort.aborted
-          ? this.backdropProcAbort
-          : (this.backdropProcAbort = {aborted: false});
-      tasks.push(
-        hydrateProcRoot(this, this.backdropRoot, null, bSig, getAniso, this.backdropProcTextures),
-      );
+      tasks.push(this.procHydrate('b', this.backdropRoot, null, this.backdropProcTextures));
     }
-    const extras = this.extraUrls?.length ? vPr5(this).em : [];
-    if (extras.length) {
-      const eSig =
-        this.extraProcAbort && !this.extraProcAbort.aborted
-          ? this.extraProcAbort
-          : (this.extraProcAbort = {aborted: false});
-      for (const em of extras) {
-        tasks.push(hydrateProcRoot(this, em.r, em.g, eSig, getAniso));
-      }
+    if (this.extraUrls?.length) {
+      for (const em of vPr5(this).em) tasks.push(this.procHydrate('e', em.r, em.g));
     }
     if (!tasks.length) return chainProc(this, []);
     this.procHydrateDone = true;
@@ -3634,79 +3556,21 @@ export class ThreeJsView implements WebSceneRenderer {
     const late = !(typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS) && lateLoad;
     const host = getSharedRegistry().animationPointer;
     const bin = this.pointerAnimBin;
-    if (!host || !bin || !this.gltf) return;
+    // `setup` is absent on pre-Tier-2 plugin bundles (version skew: inert).
+    if (!host?.setup || !bin || !this.gltf) return;
     this.pointerAnimBin = null;
-    const ptrClips = host.parse(
+    const player = host.setup(
       this.gltf,
       bin,
-      {skipSuperseded: this.hasActiveInteractivityPlugin()},
+      associations,
+      this.nodeObjects,
+      this.threeClips,
+      this.animations,
+      this.hasActiveInteractivityPlugin(),
+      () => this.defaultPointerAnimIndex(),
     );
-    if (ptrClips.length > 0) {
-      // tslint:disable-next-line:no-any
-      const matList: any[][] = Array.from(
-        {length: Array.isArray(this.gltf.materials) ? this.gltf.materials.length : 0},
-        () => [],
-      );
-      if (associations) {
-        associations.forEach((assoc: any, key: any) => {
-          if (
-            typeof assoc?.materials === 'number' &&
-            assoc.materials >= 0 &&
-            assoc.materials < matList.length &&
-            key
-          ) {
-            matList[assoc.materials]!.push(key);
-          }
-        });
-      }
-      // tslint:disable-next-line:no-any
-      const lightList: any[][] = [];
-      const rawNodes = Array.isArray(this.gltf.nodes) ? this.gltf.nodes : [];
-      for (let ni = 0; ni < rawNodes.length; ni++) {
-        const lIdx = rawNodes[ni]?.extensions?.KHR_lights_punctual?.light;
-        if (typeof lIdx === 'number' && lIdx >= 0) {
-          const obj = this.nodeObjects[ni];
-          if (obj) {
-            const lightObj = (obj as any).isLight
-              ? obj
-              : obj.children?.find((c: any) => c?.isLight);
-            if (lightObj) {
-              if (!lightList[lIdx]) lightList[lIdx] = [];
-              lightList[lIdx]!.push(lightObj);
-            }
-          }
-        }
-      }
-      this.pointerAnimPlayer = new host.Player(
-        ptrClips,
-        {
-          nodes: this.nodeObjects,
-          materials: matList,
-          lights: lightList,
-        },
-        this.defaultPointerAnimIndex(),
-      );
-      // Populate duration if animation clip only contains pointer channels
-      for (let ci = 0; ci < ptrClips.length; ci++) {
-        const pc = ptrClips[ci]!;
-        // GLTFLoader clips omit pointer tracks; stretch the mixer clip to the
-        // full glTF animation duration so pointer tracks don't loop early.
-        const tc =
-          typeof pc.animIndex === 'number' ? this.threeClips[pc.animIndex] : undefined;
-        if (tc && Number.isFinite(pc.duration) && pc.duration > tc.duration) {
-          tc.duration = pc.duration;
-        }
-        const existing = this.animations.find((a) => a.name === pc.name);
-        if (existing) {
-          if (pc.duration > existing.duration) existing.duration = pc.duration;
-        } else {
-          this.animations.push({
-            name: pc.name,
-            duration: pc.duration,
-            channels: [],
-          });
-        }
-      }
+    if (player) {
+      this.pointerAnimPlayer = player;
       // A late plugin syncs to the live mixer clock and only auto-starts
       // pointer-only assets (a paused mixer clip stays paused).
       const t = late ? this.animationCurrentTimeSec : 0;
@@ -3743,6 +3607,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.initPointerAnim(this.gltfParser?.associations, true);
         this.requestRender();
       }
+      if (!this.localLightPool && reg.localLightPool) this.syncLocalLightPool();
       const lm = reg.lightmapShadows;
       if (lm && this.lmHost !== lm) {
         // Late `three-live/lighting`: hydrate MOZ_lightmap moods from the
@@ -3759,18 +3624,18 @@ export class ThreeJsView implements WebSceneRenderer {
     for (const plugin of getRegisteredPlugins()) {
       if (plugin.name !== 'khr-interactivity' || this.loadedModelPlugins.has(plugin)) continue;
       this.loadedModelPlugins.add(plugin);
-      if (gltfHasOnTickInteractivity(this.gltf)) {
+      if (getSharedRegistry().interactivityTrsSync?.tick?.(this.gltf)) {
         // Stop any portable fallback clip superseded by late-loaded `event/onTick`.
         if (this.activeAction && !this.animationName) {
           const activeIdx = this.threeClips.indexOf(this.activeAction.getClip());
-          if (activeIdx >= 0 && isAnimationSupersededByInteractivity(this.gltf, activeIdx)) {
+          if (activeIdx >= 0 && this.superseded(activeIdx)) {
             this.activeAction.stop();
             this.activeAction = null;
           }
         }
         if (this.pointerAnimPlayer && !this.animationName) {
           const hasUnsuperseded = (this.gltf.animations ?? []).some(
-            (_: unknown, ci: number) => !isAnimationSupersededByInteractivity(this.gltf, ci),
+            (_: unknown, ci: number) => !this.superseded(ci),
           );
           if (!hasUnsuperseded) {
             this.pointerAnimPlayer = null;
@@ -4530,7 +4395,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
       this.canvas.removeEventListener('pointercancel', this.onPointerCancelBound);
       this.canvas.removeEventListener('pointerleave', this.onPointerLeaveBound);
-      this.cancelHoverTimer();
+      getSharedRegistry().meshHover?.cancel(this);
       this.canvas.removeEventListener('wheel', this.onWheelBound);
       this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
     }
@@ -6379,21 +6244,12 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private syncAllPosedClipsToGltf(): void {
-    const active = this.collectActiveMixerClips();
-    const primary = this.activeAction?.getClip?.() as THREE.AnimationClip | undefined;
-    const clamped = this.clampedAnims;
-    if (!clamped?.size && (!primary || active?.includes(primary))) {
-      this.syncClipsToGltf(active);
-      return;
+    const h = getSharedRegistry().interactivityTrsSync;
+    if (h?.posed) {
+      this.syncClipsToGltf(
+        h.posed(this.collectActiveMixerClips(), this.activeAction?.getClip?.(), this.clampedAnims),
+      );
     }
-    const set = new Set<THREE.AnimationClip>(active ?? []);
-    if (primary) set.add(primary);
-    if (clamped) {
-      for (const st of clamped.values()) {
-        if (st.clip) set.add(st.clip);
-      }
-    }
-    this.syncClipsToGltf(Array.from(set));
   }
 
   private stepClampedAnimations(dtSec: number): boolean {
@@ -6522,7 +6378,7 @@ export class ThreeJsView implements WebSceneRenderer {
       let clip: THREE.AnimationClip | undefined;
       if (isPrimary && !clipName && this.hasActiveInteractivityPlugin()) {
         const idx = clips.findIndex(
-          (_, ci) => !isAnimationSupersededByInteractivity(this.gltf, ci),
+          (_, ci) => !this.superseded(ci),
         );
         if (idx < 0) return prev;
         clip = clips[idx];
@@ -7560,10 +7416,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.clearScene();
       pr5.lg = gen;
     } else {
-      if (this.extraProcAbort) {
-        this.extraProcAbort.aborted = true;
-        this.extraProcAbort = null;
-      }
+      this.procAbort('e');
       clearExtraEntries(this, (o) => this.disposeObjectSubtree(o));
       this.meshObjects = [...pr5.pm];
     }
@@ -7656,10 +7509,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.syncLocalLightPool?.();
     this.updateFraming(true);
     if (loaded.length) {
-      const eSig = (this.extraProcAbort = {aborted: false});
       chainProc(
         this,
-        loaded.map((em) => hydrateProcRoot(this, em.r, em.g, eSig, () => this.textureAnisotropy)),
+        loaded.map((em) => this.procHydrate('e', em.r, em.g)),
       );
     }
     return this.getExtraModels();
@@ -7806,14 +7658,7 @@ export class ThreeJsView implements WebSceneRenderer {
             this.gltfRoot &&
             this.gltf
           ) {
-            const sig =
-              this.procHydrateAbort && !this.procHydrateAbort.aborted
-                ? this.procHydrateAbort
-                : (this.procHydrateAbort = {aborted: false});
-            return (
-              done +
-              (await hydrateProcRoot(this, this.gltfRoot, this.gltf, sig, () => this.textureAnisotropy))
-            );
+            return done + (await this.procHydrate('m', this.gltfRoot, this.gltf));
           }
           return done;
         })
@@ -8352,7 +8197,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastLocalShadowCamPos = cam;
     const active = new Set<number>();
     if (cap > 0) {
-      const tmp = this.localShadowTmpPos ?? (this.localShadowTmpPos = new _T_Vector3());
+      const tmp = this.localShadowTmpPos;
       const cands: LocalShadowLightCandidate[] = [];
       for (let i = 0; i < list.length; i++) {
         const l = list[i]!;
@@ -8399,6 +8244,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (changed) this.invalidateShadowMap();
   }
+
 
   private applyDaylight(): void {
     this.planarMirrors?.invalidate();
@@ -9606,80 +9452,19 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
-  /**
-   * Hover raycast for plugins implementing `onMeshHover` (KHR_interactivity
-   * `pointer/onHoverIn|Out`): mouse / pen only, never while a pointer is down,
-   * throttled to ~30 Hz with one trailing raycast at the last throttled
-   * position (so a final move off a node is never dropped).
-   */
-  private updateHover(e: PointerEvent): void {
-    const pType = e.pointerType || 'mouse';
-    if (pType === 'touch' || this.disableTap) return;
-    if (this.activePointers.size > 0 || this.dragging) return;
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const wait = 33 - (now - this.lastHoverRaycastMs);
-    if (wait > 0) {
-      this.hoverPendingXY = [e.clientX, e.clientY];
-      if (this.hoverTimer === null && typeof setTimeout === 'function') {
-        this.hoverTimer = setTimeout(() => {
-          this.hoverTimer = null;
-          const xy = this.hoverPendingXY;
-          this.hoverPendingXY = null;
-          if (!xy || this.destroyed || this.activePointers.size > 0 || this.dragging) return;
-          this.hoverRaycastAt(xy[0], xy[1]);
-        }, wait);
-      }
-      return;
-    }
-    // A fresh raycast supersedes any pending trailing one.
-    this.hoverPendingXY = null;
-    this.hoverRaycastAt(e.clientX, e.clientY);
-  }
-
-  private hoverRaycastAt(clientX: number, clientY: number): void {
-    this.lastHoverRaycastMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    this.hydrateLateInteractivity?.();
-    if (this.destroyed) return;
-    if (!this.hoverPlugins().length) {
-      this.setHoverNode(-1);
-      return;
-    }
-    const hit = this.raycastFromScreenPoint(clientX, clientY);
-    this.setHoverNode(hit && typeof hit.nodeIndex === 'number' ? hit.nodeIndex : -1);
-  }
-
-  private cancelHoverTimer(): void {
-    if (this.hoverTimer !== null) clearTimeout(this.hoverTimer);
-    this.hoverTimer = null;
-    this.hoverPendingXY = null;
-  }
-
-  private hoverPlugins(): ThreeLivePlugin[] {
-    return getRegisteredPlugins().filter(
-      (p) => typeof p.onMeshHover === 'function' && (p.wantsMeshHover?.(this) ?? true),
-    );
-  }
-
-  private setHoverNode(nodeIndex: number): void {
-    if (this.hoverGltf !== this.gltf) {
-      // New model: the previous hover target no longer exists.
-      this.hoverGltf = this.gltf;
-      this.hoverNodeIndex = -1;
-    }
-    const prev = this.hoverNodeIndex;
-    if (prev === nodeIndex) return;
-    this.hoverNodeIndex = nodeIndex;
-    const plugins = this.hoverPlugins();
-    for (const plugin of plugins) {
-      plugin.onMeshHover?.(this, nodeIndex);
-      if (this.destroyed) return;
-    }
-    if (plugins.length) this.requestRender();
+  /** Short-key bridge for the `meshHover` host (`three-live/interactivity`). */
+  private hoverBridge(): MeshHoverBridge {
+    return (this.hoverBr ??= {
+      d: () => this.destroyed,
+      b: () => this.destroyed || this.activePointers.size > 0 || this.dragging,
+      t: () => this.disableTap,
+      l: () => this.hydrateLateInteractivity?.(),
+    });
   }
 
   private handlePointerMove(e: PointerEvent): void {
     if (!this.interactive) return;
-    this.updateHover(e);
+    getSharedRegistry().meshHover?.move(this, e, this.hoverBridge());
     const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
     const pType = e.pointerType || 'mouse';
     const prev = this.activePointers.get(pid);

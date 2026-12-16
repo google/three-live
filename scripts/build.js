@@ -1843,7 +1843,9 @@ async function buildThreeLive() {
   for (const [, outBase] of kitTargets) {
     fs.writeFileSync(path.join(tlDist, `${outBase}.d.ts`), rootDts);
   }
-  fs.writeFileSync(path.join(tlDist, 'three-live-procedural.d.ts'), rootDts);
+  fs.writeFileSync(
+      path.join(tlDist, 'three-live-procedural.d.ts'),
+      rootDts + '\nexport declare function installProceduralView(): void;\n');
   fs.writeFileSync(path.join(tlDist, 'three-live-animation.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-ai.d.ts'), rootDts);
   fs.writeFileSync(
@@ -2350,6 +2352,7 @@ async function buildThreeLive() {
       '',
       'export declare function installLightingRuntime(): void;',
       'export declare function installLightmapShadows(): void;',
+      'export declare function installLocalLightPool(): void;',
       'export declare function installAOBakerExtension(threeNs?: any, registry?: any): void;',
       'export declare function bakeUsdzMeshesAO(meshes: any[], options?: {intensity?: number; radius?: number | \'auto\'}): void;',
       'export declare const DAYLIGHT_PMREM_SCRUB_INTERVAL_MS: number;',
@@ -2752,6 +2755,7 @@ async function buildThreeLive() {
         '}',
         'export declare function installInteractivity(): void;',
         'export declare function installInteractivityTrsSync(): void;',
+        'export declare function installMeshHover(): void;',
         'export declare function getInteractivityVM(viewerOrElement: any): InteractivityVM | undefined;',
         'export declare function sendInteractivityEvent(viewerOrElement: any, eventIdOrIndex: string | number, values?: Record<string, InteractivityValue>): boolean;',
         'export declare const interactivityPlugin: { readonly name: string; sendInteractivityEvent: typeof sendInteractivityEvent; getInteractivityVM: typeof getInteractivityVM; onRegister?(): void; onLoadModel?(viewer: any, gltf: any): void; captureViewerState?(viewer: any): unknown; restoreViewerState?(viewer: any, state: unknown): void; onClearScene?(viewer: any): void; onMeshSelect?(viewer: any, hit: any): void; onUpdate?(viewer: any, dt: number): void; needsContinuousFrame?(viewer: any): boolean; onDestroy?(gl: any, viewer: any): void; };',
@@ -2973,9 +2977,11 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    // <model-viewer> ceiling (284.3 KB gz). Raising it needs an explicit
-    // "viewer budget" note in the PR (see Viewer Slim Tier 1).
-    {name: 'three-live-viewer.min.js', budgetKb: '284', noMangleBudgetKb: '287', noTerserBudgetKb: '294'},
+    // Ratcheted to actual + ~1 KB after Viewer Slim Tier 2 (well under the
+    // <model-viewer> 284.3 KB gz ceiling). Raising it needs an explicit
+    // "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
+    // shows per-module bytes.
+    {name: 'three-live-viewer.min.js', budgetKb: '280', noMangleBudgetKb: '283', noTerserBudgetKb: '290'},
     // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in
@@ -3007,7 +3013,10 @@ function reportSizes() {
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
-    {name: 'three-live-interactivity.min.js', budgetKb: '15', noMangleBudgetKb: '16', noTerserBudgetKb: '16'},
+    // Viewer Slim Tier 2: hover raycasting (mesh-hover), _matDirty material
+    // mirroring, posed-clip sync, and onTick supersede checks moved here from the
+    // viewer core (+0.8 KB gz).
+    {name: 'three-live-interactivity.min.js', budgetKb: '16', noMangleBudgetKb: '17', noTerserBudgetKb: '17'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},

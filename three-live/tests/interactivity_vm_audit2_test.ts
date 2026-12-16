@@ -307,11 +307,21 @@ function chainGraph(len: number): {g: G; set: number; marker: number} {
     onMeshHover: (_v: unknown, n: number) => hoverLog.push(String(n)),
   } as AnyObj;
   reg.plugins.splice(0, reg.plugins.length, interactivityPlugin as AnyObj, spy);
+  // Hover raycasting ships with `three-live/interactivity`: registering the
+  // plugin installs the hover host (`onRegister` -> `installMeshHover`). A fake
+  // clock replaces resetting the old per-view throttle field.
+  assert(!getSharedRegistry().meshHover, '7: hover host absent before the plugin registers');
+  interactivityPlugin.onRegister?.();
+  assert(Boolean(getSharedRegistry().meshHover), '7: interactivityPlugin.onRegister installs the hover host');
+  const perf = globalThis.performance as AnyObj;
+  const origNow = perf.now;
+  let clock = 1000;
+  perf.now = () => clock;
   try {
     interactivityPlugin.onLoadModel?.(view, gltf);
     assert(getInteractivityVM(view)?.hasHoverTriggers === true, '7: VM reports hover triggers');
     const move = (x: number, pointerType = 'mouse') => {
-      view.lastHoverRaycastMs = -Infinity;
+      clock += 100;
       for (const fn of listeners['pointermove'] || []) {
         fn({clientX: x, clientY: 10, pointerId: 1, pointerType, buttons: 0});
       }
@@ -353,6 +363,7 @@ function chainGraph(len: number): {g: G; set: number; marker: number} {
       globalThis.setTimeout = origSetTimeout;
     }
   } finally {
+    perf.now = origNow;
     reg.plugins.splice(0, reg.plugins.length, ...savedPlugins);
     interactivityPlugin.onClearScene?.(view);
   }

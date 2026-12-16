@@ -2032,7 +2032,7 @@ bundles and entry points.
 | `rotation-per-second` | `string` | `three-live-viewer`+ | Turntable speed (e.g. `"30deg"`, `"0.5rad"`, `"10%"` of a turn). Default `"auto"` = `<model-viewer>`'s `π/32` rad/s (≈5.6deg/s). |
 | `renderer` | `"auto" \| "threejs" \| "webgpu" \| "webgl2"` | `three-live-viewer`+ | Renderer backend selection (backed by upstream Three.js `ThreeJsView` by default). |
 | `quality` | `"auto" \| "low" \| "medium" \| "high" \| "ultra"` | `three-live-viewer`+ | Declarative rendering quality preset coordinating adaptive quality, `max-dpr`, `shadow-map-size` cap, AO quality (`low` disables unless `ambient-occlusion-quality` is explicit), `bloom` (`low` suppresses scene/mood bloom unless `bloom` is explicit), planar mirror resolution scale / MSAA samples / max bounces, `texture-anisotropy`, `max-active-local-lights`, `max-local-shadow-lights`, and WebGL2 `transmissionResolutionScale`. Explicit attributes always override individual preset knobs, and removing an explicit attribute returns control to the active preset. Emits `quality-change` with `reason: "preset-change"`. |
-| `max-active-local-lights` | `number \| "auto" \| "unlimited"` | `three-live-viewer`+ | Caps simultaneous active non-shadow local punctual lights (`0`–`128`, or `"unlimited"`, default inherited from `quality`: `16` on `auto`/`medium`, `8` on `low`, `24` on `high`, unlimited on `ultra`). When eligible lights exceed the cap, `LocalLightPool` hides authored lights once at configure time and updates a fixed-identity set of proxy lights in-place with `<= 1e-3` intensity culling, frustum sphere culling, and `1.25×` sticky hysteresis (zero shader recompiles). |
+| `max-active-local-lights` | `number \| "auto" \| "unlimited"` | `three-live-viewer`+ | Caps simultaneous active non-shadow local punctual lights (`0`–`128`, or `"unlimited"`, default inherited from `quality`: `16` on `auto`/`medium`, `8` on `low`, `24` on `high`, unlimited on `ultra`). When eligible lights exceed the cap, `LocalLightPool` hides authored lights once at configure time and updates a fixed-identity set of proxy lights in-place with `<= 1e-3` intensity culling, frustum sphere culling, and `1.25×` sticky hysteresis (zero shader recompiles). The pool ships with `three-live/lighting` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`, and `three-view.js`); the lean `three-live-viewer` stores the cap and renders every authored light as authored until it loads, after which live viewers pool automatically. |
 | `max-local-shadow-lights` | `number \| "auto"` | `three-live-viewer`+ | Caps simultaneous shadow-casting local punctual lights (`0`–`16`, default `4` or active `quality` preset). Nearest-to-camera selection with hysteresis ships with `three-live/lighting` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`); the lean `three-live-viewer` keeps the first N authored shadow lights until it loads. |
 | `section-cap` | `"none" \| "solid"` | `three-live-studio` | `"solid"` fills the cut faces of closed meshes with flat poché caps (`section-cap-color`, default `#6b7280`) while `section-plane` is active; drawn in the WebGL2 pass. |
 
@@ -2308,7 +2308,24 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         (`max-local-shadow-lights`): the bare viewer renders lightmapped assets
         without lightmaps (and keeps the first N authored local shadow lights)
         until `three-live/lighting` loads, after which already-loaded models
-        re-hydrate automatically.
+        re-hydrate automatically. `LocalLightPool` (`max-active-local-lights`)
+        ships the same way: without the plugin every authored light renders as
+        authored.
+
+    -   **Hover & Deferred Procedural Textures (`three-live/interactivity`,
+        `three-live/procedural`):** pointer hover raycasting for `onMeshHover`
+        plugins (`KHR_interactivity` `pointer/onHoverIn` / `onHoverOut`) is
+        installed by `three-live/interactivity` (bundled in `three-live-full`
+        and `three-live-webgpu`; `three-live` installs only the hover host, so
+        `KHR_interactivity` graphs still need `three-live/interactivity`). A
+        custom `onMeshHover` plugin on the lean viewer calls
+        `installMeshHover()` from `three-live/interactivity`. Deferred
+        procedural preset hydration (`--procedural-textures=defer`) runs when
+        the `three-live/procedural` plugin registers (also in
+        `three-live-full`); until then `deferredProceduralPromise` resolves to
+        `0` and the average PBR fallback factors render. Calling
+        `installProceduralExtension()` alone (without registering the plugin)
+        installs the material presets but not viewer deferred hydration.
 
     -   **Post-Processing (`three-live/postprocessing`):** Dual-Kawase 3-mip
         `bloom` (`bloom`, `bloom-threshold`, `bloom-radius`, `userData.xr.bloom`)

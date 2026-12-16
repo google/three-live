@@ -654,7 +654,6 @@ async function main(): Promise<void> {
         modelReady: true,
         gltfRoot: root,
         gltf: {materials: [{extras: mat.userData}]},
-        procHydrateAbort: null,
         procHydrateDone: false,
         deferredProceduralPromise: Promise.resolve(0),
         createdTextures,
@@ -664,6 +663,7 @@ async function main(): Promise<void> {
           renders++;
         },
         kickDeferredProcedural: (ThreeJsView.prototype as any).kickDeferredProcedural,
+        procHydrate: (ThreeJsView.prototype as any).procHydrate,
         hydrateLateInteractivity: (ThreeJsView.prototype as any).hydrateLateInteractivity,
       };
       fakeViewer.kickDeferredProcedural();
@@ -991,7 +991,6 @@ async function main(): Promise<void> {
         sceneModel: fakeModel,
         gltfRoot: varRoot,
         gltf: {materials: []},
-        procHydrateAbort: null,
         procHydrateDone: true,
         deferredProceduralPromise: Promise.resolve(0),
         createdTextures: new Set(),
@@ -1004,6 +1003,7 @@ async function main(): Promise<void> {
         requestRender: () => {},
         getModel: () => fakeModel,
         kickDeferredProcedural: (ThreeJsView.prototype as any).kickDeferredProcedural,
+        procHydrate: (ThreeJsView.prototype as any).procHydrate,
         selectVariant: (ThreeJsView.prototype as any).selectVariant,
       };
       const switched = fakeViewer.selectVariant('Asphalt');
@@ -1310,13 +1310,13 @@ async function main(): Promise<void> {
         gltfRoot: aRoot,
         gltf: {materials: []},
         textureAnisotropy: 16,
-        procHydrateAbort: null,
         procHydrateDone: false,
         deferredProceduralPromise: Promise.resolve(0),
         createdTextures: new Set(),
         renderer: {getMaxAnisotropy: () => 16},
         requestRender: () => {},
         kickDeferredProcedural: (ThreeJsView.prototype as any).kickDeferredProcedural,
+        procHydrate: (ThreeJsView.prototype as any).procHydrate,
       };
       await aViewer.kickDeferredProcedural(true);
       assert(
