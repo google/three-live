@@ -1002,11 +1002,24 @@ fn transform_aabb_arvo(lbox: [f64; 6], m: &[f64; 16]) -> Option<[f64; 6]> {
     wb.iter().all(|v| v.is_finite()).then_some(wb)
 }
 
-/// Local-space flat-array 8-bin SAH triangle BVH (BLAS) for planar-mirror occlusion probes.
+/// Closest-hit result from [`PlanarMirrorOcclusionBvh::raycast_closest_filtered`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BvhRayHit {
+    /// Parametric distance along the local ray (equals world distance for affine transforms with unit world ray).
+    pub distance: f64,
+    /// Unit geometric triangle normal in local space (not flipped to face the ray).
+    pub local_normal: [f64; 3],
+    /// Original 0-based triangle index from `from_triangles`.
+    pub tri_index: u32,
+}
+
+/// Local-space flat-array 8-bin SAH triangle BVH (BLAS) shared by planar-mirror
+/// occlusion probes (`any_hit`) and walkthrough triangle collision (`raycast_closest`).
 #[derive(Clone, Debug)]
 pub struct PlanarMirrorOcclusionBvh {
     /// Leaf-ordered `[v0x, v0y, v0z, e1x, e1y, e1z, e2x, e2y, e2z]`.
     tris: Vec<[f32; 9]>,
+    orig_indices: Vec<u32>,
     mat_slots: Option<Vec<u16>>,
     bounds: Vec<[f32; 6]>,
     meta: Vec<(u32, u32)>,
@@ -1024,6 +1037,7 @@ impl PlanarMirrorOcclusionBvh {
         let v_count = positions.len() / 3;
         let tri_cap = indices.map_or(v_count / 3, |ix| ix.len() / 3);
         let mut raw_tris = Vec::with_capacity(tri_cap);
+        let mut raw_orig = Vec::with_capacity(tri_cap);
         let mut raw_slots = material_slots.map(|_| Vec::with_capacity(tri_cap));
         let mut boxes = Vec::with_capacity(if tri_cap >= OCC_BVH_MIN_TRIS { tri_cap } else { 0 });
         let mut lmn = [f64::INFINITY; 3];
@@ -1045,6 +1059,7 @@ impl PlanarMirrorOcclusionBvh {
                 continue;
             }
             raw_tris.push([ax, ay, az, bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az]);
+            raw_orig.push(t as u32);
             if let (Some(dst), Some(src)) = (raw_slots.as_mut(), material_slots) {
                 dst.push(src.get(t).copied().unwrap_or(0));
             }
@@ -1068,6 +1083,7 @@ impl PlanarMirrorOcclusionBvh {
         if raw_tris.is_empty() {
             return Self {
                 tris: Vec::new(),
+                orig_indices: Vec::new(),
                 mat_slots: None,
                 bounds: Vec::new(),
                 meta: Vec::new(),
@@ -1078,11 +1094,20 @@ impl PlanarMirrorOcclusionBvh {
         if raw_tris.len() >= OCC_BVH_MIN_TRIS && boxes.len() == raw_tris.len() {
             let built = build_flat_sah_bvh(&boxes, OCC_BVH_LEAF_TRIS, OCC_BVH_MAX_DEPTH);
             let tris = built.order.iter().map(|&i| raw_tris[i as usize]).collect();
+            let orig_indices = built.order.iter().map(|&i| raw_orig[i as usize]).collect();
             let mat_slots = raw_slots.map(|s| built.order.iter().map(|&i| s[i as usize]).collect());
-            Self { tris, mat_slots, bounds: built.bounds, meta: built.meta, local_bounds }
+            Self {
+                tris,
+                orig_indices,
+                mat_slots,
+                bounds: built.bounds,
+                meta: built.meta,
+                local_bounds,
+            }
         } else {
             Self {
                 tris: raw_tris,
+                orig_indices: raw_orig,
                 mat_slots: raw_slots,
                 bounds: Vec::new(),
                 meta: Vec::new(),
@@ -1250,6 +1275,177 @@ impl PlanarMirrorOcclusionBvh {
             }
         }
         false
+    }
+
+    /// Finds the closest hit in `(t_min, t_max)` using near-child-first SAH traversal.
+    pub fn raycast_closest(
+        &self,
+        ro: [f64; 3],
+        rd: [f64; 3],
+        t_min: f64,
+        t_max: f64,
+        cull: PlanarMirrorOccluderCullMode,
+    ) -> Option<BvhRayHit> {
+        self.raycast_closest_filtered(ro, rd, t_min, t_max, cull, |_| true, None)
+    }
+
+    /// Finds the closest hit in `(t_min, t_max)` accepted by `accept`.
+    /// `best_t` shrinks only when `accept` returns `true` so filtered queries
+    /// (e.g. walkthrough `'walkable'` floors behind closer vertical walls) never
+    /// prune valid farther hits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn raycast_closest_filtered<F>(
+        &self,
+        ro: [f64; 3],
+        rd: [f64; 3],
+        t_min: f64,
+        t_max: f64,
+        cull: PlanarMirrorOccluderCullMode,
+        mut accept: F,
+        mut tri_tests: Option<&mut u64>,
+    ) -> Option<BvhRayHit>
+    where
+        F: FnMut(BvhRayHit) -> bool,
+    {
+        if self.tris.is_empty()
+            || !(t_max > t_min)
+            || !(ro[0] + ro[1] + ro[2] + rd[0] + rd[1] + rd[2]).is_finite()
+        {
+            return None;
+        }
+        let mut best_t = t_max;
+        let mut best: Option<BvhRayHit> = None;
+        let mut test_range =
+            |start: usize, end: usize, best_t: &mut f64, best: &mut Option<BvhRayHit>| {
+                for ti in start..end {
+                    if let Some(cnt) = tri_tests.as_deref_mut() {
+                        *cnt += 1;
+                    }
+                    let tr = &self.tris[ti];
+                    let (e1x, e1y, e1z) = (tr[3] as f64, tr[4] as f64, tr[5] as f64);
+                    let (e2x, e2y, e2z) = (tr[6] as f64, tr[7] as f64, tr[8] as f64);
+                    let px = rd[1] * e2z - rd[2] * e2y;
+                    let py = rd[2] * e2x - rd[0] * e2z;
+                    let pz = rd[0] * e2y - rd[1] * e2x;
+                    let det = e1x * px + e1y * py + e1z * pz;
+                    let (sign, abs_det) = match cull {
+                        PlanarMirrorOccluderCullMode::Front => {
+                            if !(det > 0.0) {
+                                continue;
+                            }
+                            (1.0, det)
+                        }
+                        PlanarMirrorOccluderCullMode::Back => {
+                            if !(det < 0.0) {
+                                continue;
+                            }
+                            (-1.0, -det)
+                        }
+                        PlanarMirrorOccluderCullMode::Double => {
+                            if det > 0.0 {
+                                (1.0, det)
+                            } else if det < 0.0 {
+                                (-1.0, -det)
+                            } else {
+                                continue;
+                            }
+                        }
+                    };
+                    let b_eps = 1e-7 * abs_det;
+                    let (sx, sy, sz) =
+                        (ro[0] - tr[0] as f64, ro[1] - tr[1] as f64, ro[2] - tr[2] as f64);
+                    let u = sign * (sx * px + sy * py + sz * pz);
+                    if !(u >= -b_eps && u <= abs_det + b_eps) {
+                        continue;
+                    }
+                    let qx = sy * e1z - sz * e1y;
+                    let qy = sz * e1x - sx * e1z;
+                    let qz = sx * e1y - sy * e1x;
+                    let v = sign * (rd[0] * qx + rd[1] * qy + rd[2] * qz);
+                    if !(v >= -b_eps && u + v <= abs_det + b_eps) {
+                        continue;
+                    }
+                    let dist = (sign * (e2x * qx + e2y * qy + e2z * qz)) / abs_det;
+                    if !(dist > t_min && dist < *best_t) {
+                        continue;
+                    }
+                    let lnx = e1y * e2z - e1z * e2y;
+                    let lny = e1z * e2x - e1x * e2z;
+                    let lnz = e1x * e2y - e1y * e2x;
+                    let nl = (lnx * lnx + lny * lny + lnz * lnz).sqrt();
+                    if !(nl > 0.0 && nl.is_finite()) {
+                        continue;
+                    }
+                    let hit = BvhRayHit {
+                        distance: dist,
+                        local_normal: [lnx / nl, lny / nl, lnz / nl],
+                        tri_index: self.orig_indices[ti],
+                    };
+                    if accept(hit) {
+                        *best_t = dist;
+                        *best = Some(hit);
+                    }
+                }
+            };
+
+        if self.bounds.is_empty() {
+            test_range(0, self.tris.len(), &mut best_t, &mut best);
+            return best;
+        }
+        let inv = safe_inv_dir(rd);
+        let root_t = ray_aabb_hit_t(self.bounds[0].map(f64::from), ro, inv, t_min, best_t);
+        if !(root_t.is_finite() && root_t <= best_t) {
+            return None;
+        }
+        let mut stack: [(usize, f64); 64] = [(0, 0.0); 64];
+        let mut sp = 1usize;
+        stack[0] = (0, root_t);
+        while sp > 0 {
+            sp -= 1;
+            let (ni, nt) = stack[sp];
+            if !(nt.is_finite() && nt <= best_t) {
+                continue;
+            }
+            let (first, cnt) = self.meta[ni];
+            let first = first as usize;
+            if cnt > 0 {
+                test_range(first, first + cnt as usize, &mut best_t, &mut best);
+                continue;
+            }
+            let right = first + 1;
+            let tl = ray_aabb_hit_t(self.bounds[first].map(f64::from), ro, inv, t_min, best_t);
+            let tr = ray_aabb_hit_t(self.bounds[right].map(f64::from), ro, inv, t_min, best_t);
+            let hit_l = tl.is_finite() && tl <= best_t;
+            let hit_r = tr.is_finite() && tr <= best_t;
+            if hit_l && hit_r {
+                if tl < tr {
+                    if sp < 64 {
+                        stack[sp] = (right, tr);
+                        sp += 1;
+                    }
+                    if sp < 64 {
+                        stack[sp] = (first, tl);
+                        sp += 1;
+                    }
+                } else {
+                    if sp < 64 {
+                        stack[sp] = (first, tl);
+                        sp += 1;
+                    }
+                    if sp < 64 {
+                        stack[sp] = (right, tr);
+                        sp += 1;
+                    }
+                }
+            } else if hit_l && sp < 64 {
+                stack[sp] = (first, tl);
+                sp += 1;
+            } else if hit_r && sp < 64 {
+                stack[sp] = (right, tr);
+                sp += 1;
+            }
+        }
+        best
     }
 }
 
@@ -1989,5 +2185,162 @@ mod occlusion_tests {
             1
         ));
         assert_eq!(idx.stats().rays_cast - r0, 1);
+    }
+
+    #[test]
+    fn bvh_raycast_closest_parity_and_filtered_pruning() {
+        // Hollow batched multi-room grid (2,000 tris: vertical wall + floor + distant panels).
+        let mut pos: Vec<f32> = Vec::new();
+        let mut push_quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            pos.extend_from_slice(&a);
+            pos.extend_from_slice(&b);
+            pos.extend_from_slice(&c);
+            pos.extend_from_slice(&a);
+            pos.extend_from_slice(&c);
+            pos.extend_from_slice(&d);
+        };
+        // Subdivided vertical wall at y in [0, 3], z = -2 (10x10x2 = 200 tris)
+        for iy in 0..10 {
+            for ix in 0..10 {
+                let x0 = -5.0 + ix as f32;
+                let y0 = iy as f32 * 0.3;
+                push_quad(
+                    [x0, y0, -2.0],
+                    [x0 + 1.0, y0, -2.0],
+                    [x0 + 1.0, y0 + 0.3, -2.0],
+                    [x0, y0 + 0.3, -2.0],
+                );
+            }
+        }
+        // Subdivided horizontal floor at y = 0, z in [-10, 10] (20x20x2 = 800 tris)
+        for iz in 0..20 {
+            for ix in 0..20 {
+                let x0 = -10.0 + ix as f32;
+                let z0 = -10.0 + iz as f32;
+                push_quad(
+                    [x0, 0.0, z0 + 1.0],
+                    [x0 + 1.0, 0.0, z0 + 1.0],
+                    [x0 + 1.0, 0.0, z0],
+                    [x0, 0.0, z0],
+                );
+            }
+        }
+        // Extra distant wall panels across x in [20, 60] (1,000 tris) to verify pruning.
+        for k in 0..500 {
+            let x = 20.0 + k as f32 * 0.08;
+            push_quad([x, 0.0, -5.0], [x, 0.0, -4.5], [x, 2.0, -4.5], [x, 2.0, -5.0]);
+        }
+        let bvh = PlanarMirrorOcclusionBvh::from_triangles(&pos, None, None);
+        assert_eq!(bvh.tri_count(), 2000);
+        assert!(bvh.node_count() > 1);
+
+        // Angled ray hits the vertical wall first (z=-2, t~2.828) and floor behind it (y=0, t~4.243).
+        let ro = [0.25, 3.0, 0.0];
+        let inv_s2 = std::f64::consts::FRAC_1_SQRT_2;
+        let rd = [0.0, -inv_s2, -inv_s2];
+        let mut tests_all = 0u64;
+        let hit_all = bvh
+            .raycast_closest_filtered(
+                ro,
+                rd,
+                1e-5,
+                20.0,
+                PlanarMirrorOccluderCullMode::Double,
+                |_| true,
+                Some(&mut tests_all),
+            )
+            .expect("should hit wall");
+        assert!((hit_all.distance - 2.0 * std::f64::consts::SQRT_2).abs() < 1e-4);
+        assert!(hit_all.local_normal[2].abs() > 0.99);
+        assert!(tests_all < 150, "expected SAH pruning (got {tests_all} / 2000 tri tests)");
+
+        // Filtered walkable query rejects the closer vertical wall and MUST still find the floor!
+        let hit_floor = bvh
+            .raycast_closest_filtered(
+                ro,
+                rd,
+                1e-5,
+                20.0,
+                PlanarMirrorOccluderCullMode::Double,
+                |h| h.local_normal[1].abs() > 0.65,
+                None,
+            )
+            .expect("walkable filter must not be pruned by closer vertical wall");
+        assert!((hit_floor.distance - 3.0 * std::f64::consts::SQRT_2).abs() < 1e-4);
+        assert!(hit_floor.local_normal[1].abs() > 0.99);
+
+        // Shared quad diagonal hit & ray strictly parallel to floor/wall slab (NaN safety).
+        let diag = bvh
+            .raycast_closest(
+                [0.5, 2.0, 0.5],
+                [0.0, -1.0, 0.0],
+                1e-5,
+                10.0,
+                PlanarMirrorOccluderCullMode::Double,
+            )
+            .expect("watertight diagonal hit");
+        assert!((diag.distance - 2.0).abs() < 1e-4);
+        // Empty interior above wall & away from distant panels must miss (not hit bounding box).
+        assert!(bvh
+            .raycast_closest(
+                [0.0, 2.5, 5.0],
+                [1.0, 0.0, 0.0],
+                1e-5,
+                15.0,
+                PlanarMirrorOccluderCullMode::Double
+            )
+            .is_none());
+
+        // Audit regressions: t_max = INFINITY still prunes, NaN ray returns None,
+        // negative t_min matches linear semantics, Front/Back culling & orig tri_index.
+        let mut inf_tests = 0u64;
+        let inf_miss = bvh.raycast_closest_filtered(
+            [0.0, 2.5, 5.0],
+            [0.0, 0.0, 1.0],
+            1e-5,
+            f64::INFINITY,
+            PlanarMirrorOccluderCullMode::Double,
+            |_| true,
+            Some(&mut inf_tests),
+        );
+        assert!(inf_miss.is_none() && inf_tests < 50, "INFINITY miss must prune ({inf_tests})");
+        assert!(bvh
+            .raycast_closest(
+                [f64::NAN, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                1e-5,
+                10.0,
+                PlanarMirrorOccluderCullMode::Double
+            )
+            .is_none());
+        let neg_hit = bvh
+            .raycast_closest(
+                [0.5, 0.5, -3.0],
+                [0.0, 0.0, -1.0],
+                -2.0,
+                10.0,
+                PlanarMirrorOccluderCullMode::Double,
+            )
+            .expect("negative t_min finds wall behind origin at t=-1");
+        assert!((neg_hit.distance - (-1.0)).abs() < 1e-4 && neg_hit.tri_index < 200);
+        // Wall faces +Z: ray toward -Z hits Front, misses Back.
+        assert!(bvh
+            .raycast_closest(
+                [0.5, 1.0, 0.0],
+                [0.0, 0.0, -1.0],
+                1e-5,
+                10.0,
+                PlanarMirrorOccluderCullMode::Front
+            )
+            .is_some());
+        assert!(bvh
+            .raycast_closest(
+                [0.5, 1.0, 0.0],
+                [0.0, 0.0, -1.0],
+                1e-5,
+                10.0,
+                PlanarMirrorOccluderCullMode::Back
+            )
+            .is_none());
     }
 }

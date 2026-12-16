@@ -1693,7 +1693,7 @@ data class PlanarMirrorOcclusionStats(
   var tlasBuilds: Int = 0,
 )
 
-private object MirrorOccMath {
+internal object MirrorOccMath {
   val QUAD_OFFSETS =
     doubleArrayOf(0.0, 0.0, -0.375, -0.375, 0.375, -0.375, -0.375, 0.375, 0.375, 0.375)
   const val RAY_NEAR = 0.01
@@ -1972,7 +1972,15 @@ private object MirrorOccMath {
   }
 }
 
-/** Local-space flat-array 8-bin SAH triangle BVH (BLAS) for planar-mirror occlusion probes. */
+/** Closest-hit result from [PlanarMirrorOcclusionBvh.raycastClosest]. */
+data class BvhRayHit(
+  val distance: Double,
+  val localNormalX: Double,
+  val localNormalY: Double,
+  val localNormalZ: Double,
+)
+
+/** Local-space flat-array 8-bin SAH triangle BVH (BLAS) shared by mirrors and walkthrough collision. */
 class PlanarMirrorOcclusionBvh
 @JvmOverloads
 constructor(
@@ -2186,6 +2194,147 @@ constructor(
       }
     }
     return false
+  }
+
+  /**
+   * Finds the closest hit in `(tMin, tMax)` using near-child-first SAH traversal.
+   * `bestT` shrinks only when [accept] returns `true` so filtered walkthrough queries
+   * (e.g. walkable floors behind closer vertical walls) never prune valid hits.
+   */
+  @JvmOverloads
+  fun raycastClosest(
+    roX: Double,
+    roY: Double,
+    roZ: Double,
+    rdX: Double,
+    rdY: Double,
+    rdZ: Double,
+    tMin: Double = 1e-5,
+    tMax: Double,
+    cull: PlanarMirrorOccluderCullMode = PlanarMirrorOccluderCullMode.DOUBLE,
+    triTestsOut: IntArray? = null,
+    accept: ((Double, Double, Double, Double) -> Boolean)? = null,
+  ): BvhRayHit? {
+    if (triCount == 0 || !(tMax > tMin) || !(roX + roY + roZ + rdX + rdY + rdZ).isFinite()) return null
+    var bestT = tMax
+    var bestHit: BvhRayHit? = null
+    var tests = 0
+
+    fun testRange(start: Int, end: Int) {
+      for (ti in start until end) {
+        tests++
+        val o = ti * 9
+        val e1x = tris[o + 3].toDouble(); val e1y = tris[o + 4].toDouble(); val e1z = tris[o + 5].toDouble()
+        val e2x = tris[o + 6].toDouble(); val e2y = tris[o + 7].toDouble(); val e2z = tris[o + 8].toDouble()
+        val px = rdY * e2z - rdZ * e2y
+        val py = rdZ * e2x - rdX * e2z
+        val pz = rdX * e2y - rdY * e2x
+        val det = e1x * px + e1y * py + e1z * pz
+        val sign: Double
+        val absDet: Double
+        when (cull) {
+          PlanarMirrorOccluderCullMode.FRONT -> {
+            if (!(det > 0.0)) continue
+            sign = 1.0; absDet = det
+          }
+          PlanarMirrorOccluderCullMode.BACK -> {
+            if (!(det < 0.0)) continue
+            sign = -1.0; absDet = -det
+          }
+          PlanarMirrorOccluderCullMode.DOUBLE -> {
+            if (det > 0.0) { sign = 1.0; absDet = det }
+            else if (det < 0.0) { sign = -1.0; absDet = -det }
+            else continue
+          }
+        }
+        val bEps = 1e-7 * absDet
+        val sx = roX - tris[o].toDouble()
+        val sy = roY - tris[o + 1].toDouble()
+        val sz = roZ - tris[o + 2].toDouble()
+        val u = sign * (sx * px + sy * py + sz * pz)
+        if (!(u >= -bEps && u <= absDet + bEps)) continue
+        val qx = sy * e1z - sz * e1y
+        val qy = sz * e1x - sx * e1z
+        val qz = sx * e1y - sy * e1x
+        val v = sign * (rdX * qx + rdY * qy + rdZ * qz)
+        if (!(v >= -bEps && u + v <= absDet + bEps)) continue
+        val dist = (sign * (e2x * qx + e2y * qy + e2z * qz)) / absDet
+        if (!(dist > tMin && dist < bestT)) continue
+        val lnx = e1y * e2z - e1z * e2y
+        val lny = e1z * e2x - e1x * e2z
+        val lnz = e1x * e2y - e1y * e2x
+        val nl = sqrt(lnx * lnx + lny * lny + lnz * lnz)
+        if (!(nl > 0.0 && nl.isFinite())) continue
+        val nx = lnx / nl; val ny = lny / nl; val nz = lnz / nl
+        if (accept != null && !accept(dist, nx, ny, nz)) continue
+        bestT = dist
+        bestHit = BvhRayHit(dist, nx, ny, nz)
+      }
+    }
+
+    val b = bounds
+    val m = meta
+    if (b == null || m == null) {
+      testRange(0, triCount)
+      if (triTestsOut != null && triTestsOut.isNotEmpty()) triTestsOut[0] += tests
+      return bestHit
+    }
+    val invX = MirrorOccMath.safeInv(rdX)
+    val invY = MirrorOccMath.safeInv(rdY)
+    val invZ = MirrorOccMath.safeInv(rdZ)
+    val rootT =
+      MirrorOccMath.rayAabbHitT(
+        b[0].toDouble(), b[1].toDouble(), b[2].toDouble(),
+        b[3].toDouble(), b[4].toDouble(), b[5].toDouble(),
+        roX, roY, roZ, invX, invY, invZ, tMin, bestT,
+      )
+    if (!(rootT < Double.POSITIVE_INFINITY && rootT <= bestT)) return null
+    val nStk = IntArray(64)
+    val tStk = DoubleArray(64)
+    var sp = 0
+    nStk[sp] = 0; tStk[sp++] = rootT
+    while (sp > 0) {
+      val nt = tStk[--sp]
+      val ni = nStk[sp]
+      if (!(nt < Double.POSITIVE_INFINITY && nt <= bestT)) continue
+      val first = m[ni * 2]
+      val cnt = m[ni * 2 + 1]
+      if (cnt > 0) {
+        testRange(first, first + cnt)
+        continue
+      }
+      val right = first + 1
+      val lo = first * 6; val roff = right * 6
+      val tl =
+        MirrorOccMath.rayAabbHitT(
+          b[lo].toDouble(), b[lo + 1].toDouble(), b[lo + 2].toDouble(),
+          b[lo + 3].toDouble(), b[lo + 4].toDouble(), b[lo + 5].toDouble(),
+          roX, roY, roZ, invX, invY, invZ, tMin, bestT,
+        )
+      val tr =
+        MirrorOccMath.rayAabbHitT(
+          b[roff].toDouble(), b[roff + 1].toDouble(), b[roff + 2].toDouble(),
+          b[roff + 3].toDouble(), b[roff + 4].toDouble(), b[roff + 5].toDouble(),
+          roX, roY, roZ, invX, invY, invZ, tMin, bestT,
+        )
+      val hitL = tl < Double.POSITIVE_INFINITY && tl <= bestT
+      val hitR = tr < Double.POSITIVE_INFINITY && tr <= bestT
+      if (hitL && hitR) {
+        if (tl < tr) {
+          if (sp < 64) { nStk[sp] = right; tStk[sp++] = tr }
+          if (sp < 64) { nStk[sp] = first; tStk[sp++] = tl }
+        } else {
+          if (sp < 64) { nStk[sp] = first; tStk[sp++] = tl }
+          if (sp < 64) { nStk[sp] = right; tStk[sp++] = tr }
+        }
+      } else if (hitL && sp < 64) {
+        nStk[sp] = first; tStk[sp++] = tl
+      } else if (hitR && sp < 64) {
+        nStk[sp] = right; tStk[sp++] = tr
+      }
+    }
+    if (triTestsOut != null && triTestsOut.isNotEmpty()) triTestsOut[0] += tests
+    return bestHit
   }
 }
 

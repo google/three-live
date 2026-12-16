@@ -467,7 +467,309 @@ export function computeCameraPoseFromEye(
   };
 }
 
-const localBoxCache = new WeakMap<object, number[]>();
+interface LocalBoxEntry {
+  b: number[];
+  len: number;
+  ver: number | undefined;
+}
+const localBoxCache = new WeakMap<object, LocalBoxEntry>();
+
+// ---------------------------------------------------------------------------
+// Compact flat-array 8-bin SAH triangle BVH (closest-hit, stack-based query)
+// Mirrors `planar-mirror-core.ts` / Rust / iOS / Android `FlatSahBvh` so
+// indoor walkthrough collision over large static `Batch_*` meshes stays
+// exact and sub-millisecond instead of collapsing to house-wide OBB proxies.
+// ---------------------------------------------------------------------------
+const WT_BVH_BINS = 8;
+const WT_BVH_LEAF = 8;
+const WT_BVH_MIN_TRIS = 16;
+const WT_BVH_MAX_DEPTH = 28;
+const WT_BVH_EPS = 1e-4;
+/** Max triangles per merged static `Batch_*` primitive before default OBB fallback. */
+export const DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS = 250_000;
+
+interface WtPrimBvh {
+  /** Stride-6 padded local node AABBs (empty when linear `< WT_BVH_MIN_TRIS` or `n === 0`). */
+  b: Float32Array;
+  /** Stride-2 node metadata: `[firstOrLeft, count]` (`count > 0` = leaf; `0` = internal). */
+  m: Int32Array;
+  /** Stride-9 leaf-ordered triangles: `[ax,ay,az, e1x,e1y,e1z, e2x,e2y,e2z]`. */
+  t: Float32Array;
+  n: number;
+  pLen: number;
+  iLen: number;
+  pVer: number | undefined;
+  iVer: number | undefined;
+}
+
+const WT_EMPTY_F32 = new Float32Array(0);
+const WT_EMPTY_I32 = new Int32Array(0);
+const WT_BSTK = new Int32Array(256);
+const WT_SCR = new Float64Array(12);
+const WT_BBOX = new Float64Array(WT_BVH_BINS * 6);
+const WT_BCNT = new Int32Array(WT_BVH_BINS);
+const WT_LCNT = new Int32Array(WT_BVH_BINS - 1);
+const WT_LCOST = new Float64Array(WT_BVH_BINS - 1);
+const WT_NSTK = new Int32Array(64);
+const WT_TSTK = new Float64Array(64);
+const wtBvhNoIdxCache = new WeakMap<object, WtPrimBvh>();
+const wtBvhIdxCache = new WeakMap<object, WeakMap<object, WtPrimBvh>>();
+
+function wtInitBox(a: Float64Array, o: number): void {
+  a[o] = a[o + 1] = a[o + 2] = Infinity;
+  a[o + 3] = a[o + 4] = a[o + 5] = -Infinity;
+}
+function wtGrowBox(dst: Float64Array, d: number, src: Float32Array | Float64Array, s: number): void {
+  for (let k = 0; k < 3; k++) {
+    const lo = src[s + k]!, hi = src[s + k + 3]!;
+    if (lo < dst[d + k]!) dst[d + k] = lo;
+    if (hi > dst[d + k + 3]!) dst[d + k + 3] = hi;
+  }
+}
+function wtHalfArea(a: Float64Array, o: number): number {
+  const x = Math.max(0, a[o + 3]! - a[o]!);
+  const y = Math.max(0, a[o + 4]! - a[o + 1]!);
+  const z = Math.max(0, a[o + 5]! - a[o + 2]!);
+  return x * y + y * z + z * x;
+}
+
+function buildWtPrimBvh(
+  pos: ArrayLike<number>,
+  idx: ArrayLike<number> | null,
+  triCap: number,
+  pVer: number | undefined,
+  iVer: number | undefined,
+): WtPrimBvh {
+  const pLen = pos.length;
+  const iLen = idx ? idx.length : 0;
+  const raw = new Float32Array(triCap * 9);
+  const boxes = new Float32Array(triCap * 6);
+  let n = 0;
+  for (let k = 0; k < triCap; k++) {
+    const i0 = (idx ? idx[k * 3]! : k * 3) * 3;
+    const i1 = (idx ? idx[k * 3 + 1]! : k * 3 + 1) * 3;
+    const i2 = (idx ? idx[k * 3 + 2]! : k * 3 + 2) * 3;
+    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 + 2 >= pLen || i1 + 2 >= pLen || i2 + 2 >= pLen) continue;
+    const ax = pos[i0]!, ay = pos[i0 + 1]!, az = pos[i0 + 2]!;
+    const bx = pos[i1]!, by = pos[i1 + 1]!, bz = pos[i1 + 2]!;
+    const cx = pos[i2]!, cy = pos[i2 + 1]!, cz = pos[i2 + 2]!;
+    const to = n * 9;
+    raw[to] = ax; raw[to + 1] = ay; raw[to + 2] = az;
+    raw[to + 3] = bx - ax; raw[to + 4] = by - ay; raw[to + 5] = bz - az;
+    raw[to + 6] = cx - ax; raw[to + 7] = cy - ay; raw[to + 8] = cz - az;
+    // Validate finiteness after Float32 narrowing (guards Float64/JS-array >3.4e38)
+    // and bound reconstructed Float32 endpoints so edge rounding stays inside node AABBs.
+    const fax = raw[to]!, fay = raw[to + 1]!, faz = raw[to + 2]!;
+    const fbx = fax + raw[to + 3]!, fby = fay + raw[to + 4]!, fbz = faz + raw[to + 5]!;
+    const fcx = fax + raw[to + 6]!, fcy = fay + raw[to + 7]!, fcz = faz + raw[to + 8]!;
+    if (!Number.isFinite(fax + fay + faz + fbx + fby + fbz + fcx + fcy + fcz)) continue;
+    const bo = n * 6;
+    boxes[bo] = fax < fbx ? (fax < fcx ? fax : fcx) : (fbx < fcx ? fbx : fcx);
+    boxes[bo + 1] = fay < fby ? (fay < fcy ? fay : fcy) : (fby < fcy ? fby : fcy);
+    boxes[bo + 2] = faz < fbz ? (faz < fcz ? faz : fcz) : (fbz < fcz ? fbz : fcz);
+    boxes[bo + 3] = fax > fbx ? (fax > fcx ? fax : fcx) : (fbx > fcx ? fbx : fcx);
+    boxes[bo + 4] = fay > fby ? (fay > fcy ? fay : fcy) : (fby > fcy ? fby : fcy);
+    boxes[bo + 5] = faz > fbz ? (faz > fcz ? faz : fcz) : (fbz > fcz ? fbz : fcz);
+    n++;
+  }
+  if (n === 0) {
+    return {b: WT_EMPTY_F32, m: WT_EMPTY_I32, t: WT_EMPTY_F32, n: 0, pLen, iLen, pVer, iVer};
+  }
+  if (n < WT_BVH_MIN_TRIS) {
+    return {
+      b: WT_EMPTY_F32,
+      m: WT_EMPTY_I32,
+      t: n === triCap ? raw : raw.subarray(0, n * 9).slice(),
+      n,
+      pLen,
+      iLen,
+      pVer,
+      iVer,
+    };
+  }
+  const ord = new Uint32Array(n);
+  for (let i = 0; i < n; i++) ord[i] = i;
+  const maxN = n * 2;
+  const b = new Float32Array(maxN * 6);
+  const m = new Int32Array(maxN * 2);
+  let nc = 1, sp = 0;
+  WT_BSTK[sp++] = 0; WT_BSTK[sp++] = 0; WT_BSTK[sp++] = n; WT_BSTK[sp++] = 0;
+  while (sp > 0) {
+    const dep = WT_BSTK[--sp]!, len = WT_BSTK[--sp]!, st = WT_BSTK[--sp]!, ni = WT_BSTK[--sp]!;
+    const end = st + len;
+    wtInitBox(WT_SCR, 0);
+    wtInitBox(WT_SCR, 6);
+    for (let i = st; i < end; i++) {
+      const o = ord[i]! * 6;
+      wtGrowBox(WT_SCR, 0, boxes, o);
+      for (let a = 0; a < 3; a++) {
+        const c = 0.5 * (boxes[o + a]! + boxes[o + a + 3]!);
+        if (c < WT_SCR[6 + a]!) WT_SCR[6 + a] = c;
+        if (c > WT_SCR[9 + a]!) WT_SCR[9 + a] = c;
+      }
+    }
+    for (let a = 0; a < 3; a++) {
+      const lo = WT_SCR[a]!, hi = WT_SCR[a + 3]!;
+      const pad = Math.max(WT_BVH_EPS, Math.max(Math.abs(lo), Math.abs(hi)) * 2e-7);
+      b[ni * 6 + a] = lo - pad;
+      b[ni * 6 + a + 3] = hi + pad;
+    }
+    if (len <= WT_BVH_LEAF || dep >= WT_BVH_MAX_DEPTH || nc + 2 > maxN) {
+      m[ni * 2] = st; m[ni * 2 + 1] = len;
+      continue;
+    }
+    let bAxis = -1, bSplit = 0, bCost = Infinity, bMin = 0, bScale = 0;
+    for (let a = 0; a < 3; a++) {
+      const cMin = WT_SCR[6 + a]!, ext = WT_SCR[9 + a]! - cMin;
+      if (!(ext > 1e-7)) continue;
+      const sc = WT_BVH_BINS / ext;
+      for (let k = 0; k < WT_BVH_BINS; k++) { WT_BCNT[k] = 0; wtInitBox(WT_BBOX, k * 6); }
+      for (let i = st; i < end; i++) {
+        const o = ord[i]! * 6;
+        const bi = Math.max(0, Math.min(WT_BVH_BINS - 1, ((0.5 * (boxes[o + a]! + boxes[o + a + 3]!) - cMin) * sc) | 0));
+        WT_BCNT[bi]!++;
+        wtGrowBox(WT_BBOX, bi * 6, boxes, o);
+      }
+      wtInitBox(WT_SCR, 0);
+      let cnt = 0;
+      for (let s = 0; s < WT_BVH_BINS - 1; s++) {
+        if (WT_BCNT[s]! > 0) { cnt += WT_BCNT[s]!; wtGrowBox(WT_SCR, 0, WT_BBOX, s * 6); }
+        WT_LCNT[s] = cnt;
+        WT_LCOST[s] = cnt > 0 ? wtHalfArea(WT_SCR, 0) * cnt : 0;
+      }
+      wtInitBox(WT_SCR, 0);
+      cnt = 0;
+      for (let s = WT_BVH_BINS - 1; s >= 1; s--) {
+        if (WT_BCNT[s]! > 0) { cnt += WT_BCNT[s]!; wtGrowBox(WT_SCR, 0, WT_BBOX, s * 6); }
+        if (WT_LCNT[s - 1]! > 0 && cnt > 0) {
+          const cost = WT_LCOST[s - 1]! + wtHalfArea(WT_SCR, 0) * cnt;
+          if (cost < bCost) { bCost = cost; bAxis = a; bSplit = s - 1; bMin = cMin; bScale = sc; }
+        }
+      }
+    }
+    let mid = st;
+    if (bAxis >= 0) {
+      let i = st, j = end - 1;
+      while (i <= j) {
+        const id = ord[i]!, o = id * 6;
+        const bi = Math.max(0, Math.min(WT_BVH_BINS - 1, ((0.5 * (boxes[o + bAxis]! + boxes[o + bAxis + 3]!) - bMin) * bScale) | 0));
+        if (bi <= bSplit) i++;
+        else { ord[i] = ord[j]!; ord[j--] = id; }
+      }
+      mid = i;
+    }
+    if (mid <= st || mid >= end) { m[ni * 2] = st; m[ni * 2 + 1] = len; continue; }
+    const l = nc; nc += 2;
+    m[ni * 2] = l; m[ni * 2 + 1] = 0;
+    WT_BSTK[sp++] = l + 1; WT_BSTK[sp++] = mid; WT_BSTK[sp++] = end - mid; WT_BSTK[sp++] = dep + 1;
+    WT_BSTK[sp++] = l; WT_BSTK[sp++] = st; WT_BSTK[sp++] = mid - st; WT_BSTK[sp++] = dep + 1;
+  }
+  const t = new Float32Array(n * 9);
+  for (let i = 0; i < n; i++) {
+    const s = ord[i]! * 9, d = i * 9;
+    t[d] = raw[s]!; t[d + 1] = raw[s + 1]!; t[d + 2] = raw[s + 2]!;
+    t[d + 3] = raw[s + 3]!; t[d + 4] = raw[s + 4]!; t[d + 5] = raw[s + 5]!;
+    t[d + 6] = raw[s + 6]!; t[d + 7] = raw[s + 7]!; t[d + 8] = raw[s + 8]!;
+  }
+  return {b: b.slice(0, nc * 6), m: m.slice(0, nc * 2), t, n, pLen, iLen, pVer, iVer};
+}
+
+function getWalkthroughPrimBvh(
+  posKey: object,
+  idxKey: object | null,
+  pos: ArrayLike<number>,
+  idx: ArrayLike<number> | null,
+  triCap: number,
+  pVer: number | undefined,
+  iVer: number | undefined,
+): WtPrimBvh {
+  const iLen = idx ? idx.length : 0;
+  let cached: WtPrimBvh | undefined;
+  let sub: WeakMap<object, WtPrimBvh> | undefined;
+  if (idxKey) {
+    sub = wtBvhIdxCache.get(posKey);
+    cached = sub?.get(idxKey);
+  } else {
+    cached = wtBvhNoIdxCache.get(posKey);
+  }
+  if (
+    cached &&
+    cached.pLen === pos.length &&
+    cached.iLen === iLen &&
+    cached.pVer === pVer &&
+    cached.iVer === iVer
+  ) {
+    return cached;
+  }
+  const built = buildWtPrimBvh(pos, idx, triCap, pVer, iVer);
+  if (idxKey) {
+    if (!sub) {
+      sub = new WeakMap();
+      wtBvhIdxCache.set(posKey, sub);
+    }
+    sub.set(idxKey, built);
+  } else {
+    wtBvhNoIdxCache.set(posKey, built);
+  }
+  return built;
+}
+
+/** NaN-free ray-AABB slab test returning entry `t` in `[1e-5, far]` or `Infinity`. */
+function wtRayAabbT(
+  b: Float32Array,
+  o: number,
+  ox: number, oy: number, oz: number,
+  ix: number, iy: number, iz: number,
+  far: number,
+): number {
+  let lo = 1e-5, hi = far;
+  const mn0 = b[o]!, mx0 = b[o + 3]!;
+  if (ix !== 0) {
+    const a = (mn0 - ox) * ix, c = (mx0 - ox) * ix;
+    const sl = a < c ? a : c, sh = a > c ? a : c;
+    if (sl > lo) lo = sl;
+    if (sh < hi) hi = sh;
+    if (lo > hi) return Infinity;
+  } else if (ox < mn0 || ox > mx0) return Infinity;
+  const mn1 = b[o + 1]!, mx1 = b[o + 4]!;
+  if (iy !== 0) {
+    const a = (mn1 - oy) * iy, c = (mx1 - oy) * iy;
+    const sl = a < c ? a : c, sh = a > c ? a : c;
+    if (sl > lo) lo = sl;
+    if (sh < hi) hi = sh;
+    if (lo > hi) return Infinity;
+  } else if (oy < mn1 || oy > mx1) return Infinity;
+  const mn2 = b[o + 2]!, mx2 = b[o + 5]!;
+  if (iz !== 0) {
+    const a = (mn2 - oz) * iz, c = (mx2 - oz) * iz;
+    const sl = a < c ? a : c, sh = a > c ? a : c;
+    if (sl > lo) lo = sl;
+    if (sh < hi) hi = sh;
+    if (lo > hi) return Infinity;
+  } else if (oz < mn2 || oz > mx2) return Infinity;
+  return lo <= hi ? lo : Infinity;
+}
+
+interface WtRayCand {
+  t: number;
+  mesh: any;
+  mIdx: number;
+  name: string;
+  navHint: unknown;
+  pos: ArrayLike<number> & object;
+  idx: (ArrayLike<number> & object) | null;
+  posKey: object;
+  idxKey: object | null;
+  pVer: number | undefined;
+  iVer: number | undefined;
+  localBox: number[];
+  triCount: number;
+  mode: 0 | 1 | 2; // 0 = exact tri, 1 = box, 2 = capsule
+  instId: number | undefined;
+  wm: ArrayLike<number>;
+  wmOff: number; // >= 0 when stored in _wtInstWmPool
+}
+let _wtInstWmPool = new Float32Array(256);
 
 function resolvePrimitivePositions(mesh: any, prim: any): ArrayLike<number> | null {
   const pos = prim?.positions;
@@ -514,19 +816,45 @@ function resolvePrimitiveIndices(mesh: any, prim: any): ArrayLike<number> | null
 
 const emptyBox = (): number[] => [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
 
-function getLocalBox(pos: ArrayLike<number> & object): number[] {
-  let b = localBoxCache.get(pos);
-  if (!b) {
-    b = emptyBox();
-    for (let i = 0; i + 2 < pos.length; i += 3) {
-      for (let a = 0; a < 3; a++) {
-        const v = pos[i + a];
-        if (v < b[a]) b[a] = v;
-        if (v > b[a + 3]) b[a + 3] = v;
-      }
+function getAttrCacheMeta(
+  mesh: any,
+  prim: any,
+  kind: 'position' | 'index',
+  fallback: object,
+): {key: object; ver: number | undefined} {
+  const geom = mesh?.object3d?.geometry;
+  const attr = kind === 'position'
+    ? (geom?.getAttribute?.('position') ?? geom?.attributes?.position)
+    : (geom?.getIndex?.() ?? geom?.index);
+  if (!attr) return {key: fallback, ver: undefined};
+  const raw = attr.array ?? attr.data?.array;
+  const pArr = kind === 'position' ? prim?.positions : prim?.indices;
+  const isSingle = !Array.isArray(mesh?.primitives) || mesh.primitives.length === 1;
+  if (!(pArr ? pArr === raw : isSingle)) return {key: fallback, ver: undefined};
+  const ver =
+    typeof attr.version === 'number'
+      ? attr.version
+      : typeof attr.data?.version === 'number'
+        ? attr.data.version
+        : undefined;
+  // Key on the stable BufferAttribute / raw backing array so oversized attributes
+  // returning fresh `.subarray()` views still hit the WeakMap cache.
+  return {key: (raw && typeof raw === 'object' ? raw : attr) as object, ver};
+}
+
+function getLocalBox(pos: ArrayLike<number> & object, ver?: number, cacheKey: object = pos): number[] {
+  const cur = localBoxCache.get(cacheKey);
+  if (cur && cur.len === pos.length && cur.ver === ver) return cur.b;
+  const b = emptyBox();
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    for (let a = 0; a < 3; a++) {
+      const v = pos[i + a]!;
+      if (!Number.isFinite(v)) continue;
+      if (v < b[a]!) b[a] = v;
+      if (v > b[a + 3]!) b[a + 3] = v;
     }
-    localBoxCache.set(pos, b);
   }
+  localBoxCache.set(cacheKey, {b, len: pos.length, ver});
   return b;
 }
 
@@ -655,6 +983,7 @@ function invertAffineMat4Point(
   const tx = p[0] - m[12],
     ty = p[1] - m[13],
     tz = p[2] - m[14];
+  if (m[3] !== 0 || m[7] !== 0 || m[11] !== 0 || m[15] !== 1) return null;
   const a00 = m[0],
     a01 = m[4],
     a02 = m[8];
@@ -668,8 +997,9 @@ function invertAffineMat4Point(
   const c01 = a12 * a20 - a10 * a22;
   const c02 = a10 * a21 - a11 * a20;
   const det = a00 * c00 + a01 * c01 + a02 * c02;
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-24) return null;
   const inv = 1 / det;
+  if (!Number.isFinite(inv)) return null;
   const c10 = a02 * a21 - a01 * a22;
   const c11 = a00 * a22 - a02 * a20;
   const c12 = a01 * a20 - a00 * a21;
@@ -683,6 +1013,41 @@ function invertAffineMat4Point(
   ];
 }
 
+function rayWorldAabbT(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+  b: readonly number[],
+  m: ArrayLike<number>,
+): number {
+  const wb = _worldAabbScratch;
+  wb[0] = wb[1] = wb[2] = Infinity;
+  wb[3] = wb[4] = wb[5] = -Infinity;
+  expandAffineBox(wb, b, m, 0);
+  if (!(wb[0]! <= wb[3]! && wb[1]! <= wb[4]! && wb[2]! <= wb[5]!)) return Infinity;
+  let tMin = 0, tMax = maxDist;
+  for (let a = 0; a < 3; a++) {
+    const o = a === 0 ? ox : a === 1 ? oy : oz;
+    const d = a === 0 ? dx : a === 1 ? dy : dz;
+    const mn = wb[a]! - 1e-5, mx = wb[a + 3]! + 1e-5;
+    if (Math.abs(d) < 1e-30) {
+      if (o < mn || o > mx) return Infinity;
+      continue;
+    }
+    const inv = 1 / d;
+    let t0 = (mn - o) * inv, t1 = (mx - o) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tMin) tMin = t0;
+    if (t1 < tMax) tMax = t1;
+    if (tMin > tMax) return Infinity;
+  }
+  return tMin <= tMax ? tMin : Infinity;
+}
+
 function rayHitsWorldAabb(
   ox: number,
   oy: number,
@@ -694,25 +1059,7 @@ function rayHitsWorldAabb(
   b: readonly number[],
   m: ArrayLike<number>,
 ): boolean {
-  const wb = _worldAabbScratch;
-  wb[0] = wb[1] = wb[2] = Infinity;
-  wb[3] = wb[4] = wb[5] = -Infinity;
-  expandAffineBox(wb, b, m, 0);
-  let tMin = 0, tMax = maxDist;
-  for (let a = 0; a < 3; a++) {
-    const o = a === 0 ? ox : a === 1 ? oy : oz;
-    const d = a === 0 ? dx : a === 1 ? dy : dz;
-    if (Math.abs(d) < 1e-9) {
-      if (o < wb[a] - 1e-5 || o > wb[a + 3] + 1e-5) return false;
-      continue;
-    }
-    let t0 = (wb[a] - o) / d, t1 = (wb[a + 3] - o) / d;
-    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
-    if (t0 > tMin) tMin = t0;
-    if (t1 < tMax) tMax = t1;
-    if (tMin > tMax) return false;
-  }
-  return true;
+  return rayWorldAabbT(ox, oy, oz, dx, dy, dz, maxDist, b, m) !== Infinity;
 }
 
 /**
@@ -765,6 +1112,7 @@ function worldRayToLocal(
     number,
   ];
 } | null {
+  if (m[3] !== 0 || m[7] !== 0 || m[11] !== 0 || m[15] !== 1) return null;
   const a00 = m[0],
     a01 = m[4],
     a02 = m[8];
@@ -778,8 +1126,9 @@ function worldRayToLocal(
   const c01 = a12 * a20 - a10 * a22;
   const c02 = a10 * a21 - a11 * a20;
   const det = a00 * c00 + a01 * c01 + a02 * c02;
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-24) return null;
   const inv = 1 / det;
+  if (!Number.isFinite(inv)) return null;
   const c10 = a02 * a21 - a01 * a22;
   const c11 = a00 * a22 - a02 * a20;
   const c12 = a01 * a20 - a00 * a21;
@@ -955,10 +1304,10 @@ function intersectLocalCapsule(
   return bestN ? {t: bestT, normal: bestN} : null;
 }
 
-function resolveCollisionMaxMeshTris(viewer?: any): number {
+function resolveCollisionMaxMeshTris(viewer?: any): {limit: number; explicit: boolean} {
   const direct = viewer?.collisionMaxMeshTris;
   if (typeof direct === 'number' && Number.isFinite(direct)) {
-    return direct <= 0 ? Infinity : direct;
+    return {limit: direct <= 0 ? Infinity : direct, explicit: true};
   }
   const host = viewer
     ? (viewerToHost.get(viewer) ?? viewer.container)
@@ -966,16 +1315,18 @@ function resolveCollisionMaxMeshTris(viewer?: any): number {
   const rawAttr = host?.getAttribute?.('collision-max-mesh-tris');
   if (rawAttr != null && rawAttr.trim() !== '') {
     const n = Number(rawAttr);
-    if (Number.isFinite(n)) return n <= 0 ? Infinity : n;
+    if (Number.isFinite(n)) return {limit: n <= 0 ? Infinity : n, explicit: true};
   }
-  return DEFAULT_COLLISION_MAX_MESH_TRIS;
+  return {limit: DEFAULT_COLLISION_MAX_MESH_TRIS, explicit: false};
 }
 
 /**
  * Pure-math raycast against `ThreeView` `meshes` (respecting live animated
  * transforms, `visible`, `isPluginMesh`, `userData.xr.collider` proxy modes
  * (`false`, `'box'`, `'capsule'`, `'only'`, `true`), auto-OBB safeguard for
- * dense untagged meshes, and `userData.xr.navigable`).
+ * dense untagged props, lazy flat-array 8-bin SAH closest-hit triangle BVH
+ * with exact collision on merged static `Batch_*` meshes, and
+ * `userData.xr.navigable`).
  */
 export function raycastWalkthroughScene(
   meshes: ReadonlyArray<any>,
@@ -985,20 +1336,31 @@ export function raycastWalkthroughScene(
   filter?: 'walkable' | 'wall' | 'solid' | 'all',
   viewer?: any,
 ): WalkthroughRayHit | null {
-  const dLen = Math.hypot(dir[0], dir[1], dir[2]);
-  if (dLen < 1e-9 || !Array.isArray(meshes) || meshes.length === 0) return null;
   const ox = origin[0];
   const oy = origin[1];
   const oz = origin[2];
+  const dLen = Math.hypot(dir[0], dir[1], dir[2]);
+  if (
+    !Number.isFinite(ox + oy + oz) ||
+    !Number.isFinite(dLen) ||
+    !(dLen >= 1e-9) ||
+    !(maxDist > 1e-5) ||
+    !Array.isArray(meshes) ||
+    meshes.length === 0
+  ) {
+    return null;
+  }
   const dx = dir[0] / dLen;
   const dy = dir[1] / dLen;
   const dz = dir[2] / dLen;
-  const maxMeshTris = resolveCollisionMaxMeshTris(viewer);
+  const {limit: maxMeshTris, explicit: explicitMaxTris} = resolveCollisionMaxMeshTris(viewer);
 
   let best: WalkthroughRayHit | null = null;
   let bestT = maxDist;
   let curInstanceId: number | undefined;
   const instWmScratch = new Float32Array(16);
+  const cands: WtRayCand[] = [];
+  let instPoolUsed = 0;
 
   const considerHit = (
     dist: number,
@@ -1049,6 +1411,11 @@ export function raycastWalkthroughScene(
     if (filter === 'walkable' && (navHint === false || navHint === 'blocked')) {
       continue;
     }
+    const isMergedBatch = xr.batched === true || name.startsWith('Batch_');
+    const effMaxTris =
+      !explicitMaxTris && isMergedBatch
+        ? Math.max(maxMeshTris, DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS)
+        : maxMeshTris;
 
     const nodeWm = getMeshWorldMatrix(mesh, viewer);
     const prims = mesh.primitives;
@@ -1059,7 +1426,8 @@ export function raycastWalkthroughScene(
     for (const prim of prims) {
       const pos = resolvePrimitivePositions(mesh, prim);
       if (!pos || pos.length < 9) continue;
-      const localBox = getLocalBox(pos as ArrayLike<number> & object);
+      const pMeta = getAttrCacheMeta(mesh, prim, 'position', pos as object);
+      const localBox = getLocalBox(pos as ArrayLike<number> & object, pMeta.ver, pMeta.key);
       if (
         instMats &&
         instCount > 1 &&
@@ -1072,105 +1440,251 @@ export function raycastWalkthroughScene(
         continue;
       }
       const idx = resolvePrimitiveIndices(mesh, prim);
+      const iMeta = idx ? getAttrCacheMeta(mesh, prim, 'index', idx as object) : null;
       const triCount = idx ? (idx.length / 3) | 0 : (pos.length / 9) | 0;
-      const useBoxProxy =
-        collider === 'box' || (collider === undefined && triCount > maxMeshTris);
-      const useCapsuleProxy = collider === 'capsule';
+      const mode: 0 | 1 | 2 =
+        collider === 'capsule'
+          ? 2
+          : collider === 'box' || (collider === undefined && triCount > effMaxTris)
+            ? 1
+            : 0;
       for (let inst = 0; inst < instCount; inst++) {
-      const wm = instMats
-        ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
-        : nodeWm;
-      curInstanceId = instMats ? inst : undefined;
-      if (!rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, localBox, wm)) {
-        continue;
+        const wm = instMats
+          ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
+          : nodeWm;
+        const entryT = rayWorldAabbT(ox, oy, oz, dx, dy, dz, bestT, localBox, wm);
+        if (!(entryT < Infinity && entryT <= bestT)) continue;
+        let wmOff = -1;
+        if (instMats) {
+          if (instPoolUsed + 16 > _wtInstWmPool.length) {
+            const grown = new Float32Array(_wtInstWmPool.length * 2);
+            grown.set(_wtInstWmPool);
+            _wtInstWmPool = grown;
+          }
+          wmOff = instPoolUsed;
+          _wtInstWmPool.set(instWmScratch, wmOff);
+          instPoolUsed += 16;
+        }
+        cands.push({
+          t: entryT,
+          mesh,
+          mIdx,
+          name,
+          navHint,
+          pos: pos as ArrayLike<number> & object,
+          idx: (idx as (ArrayLike<number> & object) | null) ?? null,
+          posKey: pMeta.key,
+          idxKey: iMeta ? iMeta.key : null,
+          pVer: pMeta.ver,
+          iVer: iMeta?.ver,
+          localBox,
+          triCount,
+          mode,
+          instId: instMats ? inst : undefined,
+          wm: instMats ? IDENTITY_MAT : wm,
+          wmOff,
+        });
       }
+    }
+  }
 
-      if (useBoxProxy || useCapsuleProxy) {
-        const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
-        if (localRay) {
-          const hit = useCapsuleProxy
+  // Visit AABB-intersecting primitives near-to-far so closer walls/floors prune
+  // distant rooms before traversing their triangle BVHs.
+  const nCands = cands.length;
+  if (nCands > 1) {
+    if (nCands <= 32) {
+      for (let i = 1; i < nCands; i++) {
+        const key = cands[i]!;
+        let j = i - 1;
+        while (j >= 0 && cands[j]!.t > key.t) {
+          cands[j + 1] = cands[j]!;
+          j--;
+        }
+        cands[j + 1] = key;
+      }
+    } else {
+      cands.sort((a, b) => a.t - b.t);
+    }
+  }
+
+  for (let ci = 0; ci < nCands; ci++) {
+    const c = cands[ci]!;
+    if (c.t > bestT) break;
+    const wm = c.wmOff >= 0 ? _wtInstWmPool.subarray(c.wmOff, c.wmOff + 16) : c.wm;
+    curInstanceId = c.instId;
+    const {mesh, mIdx, name, navHint, pos, idx, triCount, mode, localBox} = c;
+
+    if (mode !== 0) {
+      const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
+      if (localRay) {
+        const hit =
+          mode === 2
             ? intersectLocalCapsule(localRay.lo, localRay.ld, localBox, bestT)
             : intersectLocalBox(localRay.lo, localRay.ld, localBox, bestT);
-          if (hit) {
-            const [nx, ny, nz] = localNormalToWorld(
-              localRay.cof,
-              hit.normal[0],
-              hit.normal[1],
-              hit.normal[2],
-              dx,
-              dy,
-              dz,
-            );
-            considerHit(hit.t, nx, ny, nz, navHint, name, mIdx, mesh);
+        if (hit) {
+          const [nx, ny, nz] = localNormalToWorld(
+            localRay.cof,
+            hit.normal[0],
+            hit.normal[1],
+            hit.normal[2],
+            dx,
+            dy,
+            dz,
+          );
+          considerHit(hit.t, nx, ny, nz, navHint, name, mIdx, mesh);
+        }
+      }
+      continue;
+    }
+
+    // Use local-space flat-array 8-bin SAH BVH for primitives >= WT_BVH_MIN_TRIS.
+    // `bestT` only shrinks inside `considerHit` after `filter` accepts a hit, so
+    // e.g. a closer vertical wall never prunes a farther walkable floor.
+    if (triCount >= WT_BVH_MIN_TRIS) {
+      const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
+      if (localRay) {
+        const bvh = getWalkthroughPrimBvh(c.posKey, c.idxKey, pos, idx, triCount, c.pVer, c.iVer);
+        if (bvh.n === 0) continue;
+        const lox = localRay.lo[0], loy = localRay.lo[1], loz = localRay.lo[2];
+        const ldx = localRay.ld[0], ldy = localRay.ld[1], ldz = localRay.ld[2];
+        if (!Number.isFinite(lox + loy + loz + ldx + ldy + ldz)) continue;
+        const cof = localRay.cof;
+        const tris = bvh.t;
+        const testLeaf = (start: number, end: number) => {
+          for (let ti = start; ti < end; ti++) {
+            const o = ti * 9;
+            const e1x = tris[o + 3]!, e1y = tris[o + 4]!, e1z = tris[o + 5]!;
+            const e2x = tris[o + 6]!, e2y = tris[o + 7]!, e2z = tris[o + 8]!;
+            const px = ldy * e2z - ldz * e2y;
+            const py = ldz * e2x - ldx * e2z;
+            const pz = ldx * e2y - ldy * e2x;
+            const det = e1x * px + e1y * py + e1z * pz;
+            const absDet = det < 0 ? -det : det;
+            if (!(absDet > 0)) continue;
+            const sign = det < 0 ? -1 : 1;
+            const bEps = 1e-7 * absDet;
+            const sx = lox - tris[o]!, sy = loy - tris[o + 1]!, sz = loz - tris[o + 2]!;
+            const u = sign * (sx * px + sy * py + sz * pz);
+            if (!(u >= -bEps && u <= absDet + bEps)) continue;
+            const qx = sy * e1z - sz * e1y;
+            const qy = sz * e1x - sx * e1z;
+            const qz = sx * e1y - sy * e1x;
+            const v = sign * (ldx * qx + ldy * qy + ldz * qz);
+            if (!(v >= -bEps && u + v <= absDet + bEps)) continue;
+            const dist = (sign * (e2x * qx + e2y * qy + e2z * qz)) / absDet;
+            if (!(dist > 1e-5 && dist < bestT)) continue;
+            const lnx = e1y * e2z - e1z * e2y;
+            const lny = e1z * e2x - e1x * e2z;
+            const lnz = e1x * e2y - e1y * e2x;
+            let nx = cof[0] * lnx + cof[1] * lny + cof[2] * lnz;
+            let ny = cof[3] * lnx + cof[4] * lny + cof[5] * lnz;
+            let nz = cof[6] * lnx + cof[7] * lny + cof[8] * lnz;
+            const nl = Math.hypot(nx, ny, nz);
+            if (!(nl > 0 && Number.isFinite(nl))) continue;
+            const inl = 1 / nl;
+            nx *= inl; ny *= inl; nz *= inl;
+            if (nx * dx + ny * dy + nz * dz > 0) {
+              nx = -nx; ny = -ny; nz = -nz;
+            }
+            considerHit(dist, nx, ny, nz, navHint, name, mIdx, mesh);
+          }
+        };
+        const bb = bvh.b;
+        const bm = bvh.m;
+        if (bb.length === 0) {
+          testLeaf(0, bvh.n);
+          continue;
+        }
+        const ix = Math.abs(ldx) >= 1e-30 ? 1 / ldx : 0;
+        const iy = Math.abs(ldy) >= 1e-30 ? 1 / ldy : 0;
+        const iz = Math.abs(ldz) >= 1e-30 ? 1 / ldz : 0;
+        const rootT = wtRayAabbT(bb, 0, lox, loy, loz, ix, iy, iz, bestT);
+        if (!(rootT < Infinity && rootT <= bestT)) continue;
+        let sp = 0;
+        WT_NSTK[sp] = 0;
+        WT_TSTK[sp++] = rootT;
+        while (sp > 0) {
+          const nt = WT_TSTK[--sp]!;
+          const ni = WT_NSTK[sp]!;
+          if (!(nt < Infinity && nt <= bestT)) continue;
+          const f = bm[ni * 2]!, cnt = bm[ni * 2 + 1]!;
+          if (cnt > 0) {
+            testLeaf(f, f + cnt);
+            continue;
+          }
+          const r = f + 1;
+          const tl = wtRayAabbT(bb, f * 6, lox, loy, loz, ix, iy, iz, bestT);
+          const tr = wtRayAabbT(bb, r * 6, lox, loy, loz, ix, iy, iz, bestT);
+          const hitL = tl < Infinity && tl <= bestT;
+          const hitR = tr < Infinity && tr <= bestT;
+          if (hitL && hitR) {
+            if (tl < tr) {
+              WT_NSTK[sp] = r; WT_TSTK[sp++] = tr;
+              WT_NSTK[sp] = f; WT_TSTK[sp++] = tl;
+            } else {
+              WT_NSTK[sp] = f; WT_TSTK[sp++] = tl;
+              WT_NSTK[sp] = r; WT_TSTK[sp++] = tr;
+            }
+          } else if (hitL) {
+            WT_NSTK[sp] = f; WT_TSTK[sp++] = tl;
+          } else if (hitR) {
+            WT_NSTK[sp] = r; WT_TSTK[sp++] = tr;
           }
         }
         continue;
       }
-
-      for (let t = 0; t < triCount; t++) {
-        const i0 = (idx ? idx[t * 3] : t * 3) * 3;
-        const i1 = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3;
-        const i2 = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
-        const a0 = pos[i0],
-          a1 = pos[i0 + 1],
-          a2 = pos[i0 + 2];
-        const b0 = pos[i1],
-          b1 = pos[i1 + 1],
-          b2 = pos[i1 + 2];
-        const c0 = pos[i2],
-          c1 = pos[i2 + 1],
-          c2 = pos[i2 + 2];
-
-        const ax = wm[0] * a0 + wm[4] * a1 + wm[8] * a2 + wm[12];
-        const ay = wm[1] * a0 + wm[5] * a1 + wm[9] * a2 + wm[13];
-        const az = wm[2] * a0 + wm[6] * a1 + wm[10] * a2 + wm[14];
-        const bx = wm[0] * b0 + wm[4] * b1 + wm[8] * b2 + wm[12];
-        const by = wm[1] * b0 + wm[5] * b1 + wm[9] * b2 + wm[13];
-        const bz = wm[2] * b0 + wm[6] * b1 + wm[10] * b2 + wm[14];
-        const cx = wm[0] * c0 + wm[4] * c1 + wm[8] * c2 + wm[12];
-        const cy = wm[1] * c0 + wm[5] * c1 + wm[9] * c2 + wm[13];
-        const cz = wm[2] * c0 + wm[6] * c1 + wm[10] * c2 + wm[14];
-
-        const e1x = bx - ax,
-          e1y = by - ay,
-          e1z = bz - az;
-        const e2x = cx - ax,
-          e2y = cy - ay,
-          e2z = cz - az;
-        const px = dy * e2z - dz * e2y;
-        const py = dz * e2x - dx * e2z;
-        const pz = dx * e2y - dy * e2x;
-        const det = e1x * px + e1y * py + e1z * pz;
-        if (Math.abs(det) < 1e-8) continue;
-        const invDet = 1 / det;
-        const sx = ox - ax,
-          sy = oy - ay,
-          sz = oz - az;
-        const u = (sx * px + sy * py + sz * pz) * invDet;
-        if (u < 0 || u > 1) continue;
-        const qx = sy * e1z - sz * e1y;
-        const qy = sz * e1x - sx * e1z;
-        const qz = sx * e1y - sy * e1x;
-        const v = (dx * qx + dy * qy + dz * qz) * invDet;
-        if (v < 0 || u + v > 1) continue;
-        const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-        if (dist <= 1e-5 || dist >= bestT) continue;
-
-        let nx = e1y * e2z - e1z * e2y;
-        let ny = e1z * e2x - e1x * e2z;
-        let nz = e1x * e2y - e1y * e2x;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        nx /= nl;
-        ny /= nl;
-        nz /= nl;
-        if (nx * dx + ny * dy + nz * dz > 0) {
-          nx = -nx;
-          ny = -ny;
-          nz = -nz;
-        }
-        considerHit(dist, nx, ny, nz, navHint, name, mIdx, mesh);
-      }
     }
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = (idx ? idx[t * 3]! : t * 3) * 3;
+      const i1 = (idx ? idx[t * 3 + 1]! : t * 3 + 1) * 3;
+      const i2 = (idx ? idx[t * 3 + 2]! : t * 3 + 2) * 3;
+      if (i0 < 0 || i1 < 0 || i2 < 0 || i0 + 2 >= pos.length || i1 + 2 >= pos.length || i2 + 2 >= pos.length) continue;
+      const a0 = pos[i0]!, a1 = pos[i0 + 1]!, a2 = pos[i0 + 2]!;
+      const b0 = pos[i1]!, b1 = pos[i1 + 1]!, b2 = pos[i1 + 2]!;
+      const c0 = pos[i2]!, c1 = pos[i2 + 1]!, c2 = pos[i2 + 2]!;
+
+      const ax = wm[0]! * a0 + wm[4]! * a1 + wm[8]! * a2 + wm[12]!;
+      const ay = wm[1]! * a0 + wm[5]! * a1 + wm[9]! * a2 + wm[13]!;
+      const az = wm[2]! * a0 + wm[6]! * a1 + wm[10]! * a2 + wm[14]!;
+      const bx = wm[0]! * b0 + wm[4]! * b1 + wm[8]! * b2 + wm[12]!;
+      const by = wm[1]! * b0 + wm[5]! * b1 + wm[9]! * b2 + wm[13]!;
+      const bz = wm[2]! * b0 + wm[6]! * b1 + wm[10]! * b2 + wm[14]!;
+      const cx = wm[0]! * c0 + wm[4]! * c1 + wm[8]! * c2 + wm[12]!;
+      const cy = wm[1]! * c0 + wm[5]! * c1 + wm[9]! * c2 + wm[13]!;
+      const cz = wm[2]! * c0 + wm[6]! * c1 + wm[10]! * c2 + wm[14]!;
+
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      const absDet = det < 0 ? -det : det;
+      if (!(absDet > 1e-12)) continue;
+      const sign = det < 0 ? -1 : 1;
+      const bEps = 1e-7 * absDet;
+      const sx = ox - ax, sy = oy - ay, sz = oz - az;
+      const u = sign * (sx * px + sy * py + sz * pz);
+      if (!(u >= -bEps && u <= absDet + bEps)) continue;
+      const qx = sy * e1z - sz * e1y;
+      const qy = sz * e1x - sx * e1z;
+      const qz = sx * e1y - sy * e1x;
+      const v = sign * (dx * qx + dy * qy + dz * qz);
+      if (!(v >= -bEps && u + v <= absDet + bEps)) continue;
+      const dist = (sign * (e2x * qx + e2y * qy + e2z * qz)) / absDet;
+      if (!(dist > 1e-5 && dist < bestT)) continue;
+
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz);
+      if (!(nl > 0 && Number.isFinite(nl))) continue;
+      nx /= nl; ny /= nl; nz /= nl;
+      if (nx * dx + ny * dy + nz * dz > 0) {
+        nx = -nx; ny = -ny; nz = -nz;
+      }
+      considerHit(dist, nx, ny, nz, navHint, name, mIdx, mesh);
     }
   }
 
@@ -2926,7 +3440,8 @@ export class WalkthroughController {
       const prims = mesh.primitives;
       const pos0 = Array.isArray(prims) && prims[0] ? resolvePrimitivePositions(mesh, prims[0]) : null;
       if (!pos0 || !pos0.length) continue;
-      const b = getLocalBox(pos0 as ArrayLike<number> & object);
+      const p0Meta = getAttrCacheMeta(mesh, prims[0], 'position', pos0 as object);
+      const b = getLocalBox(pos0 as ArrayLike<number> & object, p0Meta.ver, p0Meta.key);
       const cx = (b[0] + b[3]) * 0.5;
       const cy = (b[1] + b[4]) * 0.5;
       const cz = (b[2] + b[5]) * 0.5;

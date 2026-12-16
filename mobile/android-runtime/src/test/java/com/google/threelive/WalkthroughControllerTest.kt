@@ -755,4 +755,113 @@ class WalkthroughControllerTest {
     wt.setNavigationMode(WalkthroughNavigationMode.ORBIT)
     assertFalse(wt.needsContinuousFrame())
   }
+
+  @Test
+  fun sahBvhMeshColliderRaycastAndHollowBatchedRoom() {
+    val verts = ArrayList<Float>(2000 * 9)
+    fun pushQuad(
+      ax: Float, ay: Float, az: Float,
+      bx: Float, by: Float, bz: Float,
+      cx: Float, cy: Float, cz: Float,
+      dx: Float, dy: Float, dz: Float,
+    ) {
+      verts.add(ax); verts.add(ay); verts.add(az)
+      verts.add(bx); verts.add(by); verts.add(bz)
+      verts.add(cx); verts.add(cy); verts.add(cz)
+      verts.add(ax); verts.add(ay); verts.add(az)
+      verts.add(cx); verts.add(cy); verts.add(cz)
+      verts.add(dx); verts.add(dy); verts.add(dz)
+    }
+    for (iy in 0 until 10) {
+      for (ix in 0 until 10) {
+        val x0 = (-5 + ix).toFloat(); val y0 = iy * 0.3f
+        pushQuad(x0, y0, -2f, x0 + 1f, y0, -2f, x0 + 1f, y0 + 0.3f, -2f, x0, y0 + 0.3f, -2f)
+      }
+    }
+    for (iz in 0 until 20) {
+      for (ix in 0 until 20) {
+        val x0 = (-10 + ix).toFloat(); val z0 = (-10 + iz).toFloat()
+        pushQuad(x0, 0f, z0 + 1f, x0 + 1f, 0f, z0 + 1f, x0 + 1f, 0f, z0, x0, 0f, z0)
+      }
+    }
+    for (k in 0 until 500) {
+      val x = 20f + k * 0.08f
+      pushQuad(x, 0f, -5f, x, 0f, -4.5f, x, 2f, -4.5f, x, 2f, -5f)
+    }
+    val bvh = PlanarMirrorOcclusionBvh(verts.toFloatArray())
+    assertEquals(2000, bvh.triCount)
+    assertTrue(bvh.nodeCount > 1)
+
+    val invS2 = 1.0 / kotlin.math.sqrt(2.0)
+    val tests = IntArray(1)
+    val direct = bvh.raycastClosest(0.25, 3.0, 0.0, 0.0, -invS2, -invS2, 1e-5, 20.0, triTestsOut = tests)!!
+    assertEquals(2.0 * kotlin.math.sqrt(2.0), direct.distance, 1e-3)
+    assertTrue("Expected SAH pruning, got ${tests[0]}", tests[0] < 150)
+
+    val wt = WalkthroughController()
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "Batch_Room_mat0_0", bvh = bvh))
+    val wallHit = wt.raycast(0.25, 3.0, 0.0, 0.0, -invS2, -invS2, 20.0, WalkthroughRayFilter.ALL)!!
+    assertEquals(2.0 * kotlin.math.sqrt(2.0), wallHit.distance, 1e-3)
+    val floorHit = wt.raycast(0.25, 3.0, 0.0, 0.0, -invS2, -invS2, 20.0, WalkthroughRayFilter.WALKABLE)!!
+    assertEquals(3.0 * kotlin.math.sqrt(2.0), floorHit.distance, 1e-3)
+    assertTrue(floorHit.walkable)
+
+    // Hollow >10k-tri Batch_* mesh keeps exact doorway instead of collapsing to OBB.
+    val hall = ArrayList<Float>(12800 * 9)
+    fun pushHall(
+      ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float,
+      cx: Float, cy: Float, cz: Float, dx: Float, dy: Float, dz: Float,
+    ) {
+      hall.add(ax); hall.add(ay); hall.add(az); hall.add(bx); hall.add(by); hall.add(bz); hall.add(cx); hall.add(cy); hall.add(cz)
+      hall.add(ax); hall.add(ay); hall.add(az); hall.add(cx); hall.add(cy); hall.add(cz); hall.add(dx); hall.add(dy); hall.add(dz)
+    }
+    for (iy in 0 until 40) {
+      val y0 = iy * 0.075f; val y1 = (iy + 1) * 0.075f
+      for (ix in 0 until 40) {
+        val s0 = -10f + ix * 0.5f; val s1 = -10f + (ix + 1) * 0.5f
+        if (s1 <= -1f || s0 >= 1f) pushHall(s0, y0, -10f, s1, y0, -10f, s1, y1, -10f, s0, y1, -10f)
+        pushHall(s1, y0, 10f, s0, y0, 10f, s0, y1, 10f, s1, y1, 10f)
+        pushHall(10f, y0, s0, 10f, y0, s1, 10f, y1, s1, 10f, y1, s0)
+        pushHall(-10f, y0, s1, -10f, y0, s0, -10f, y1, s0, -10f, y1, s1)
+      }
+    }
+    val hallBvh = PlanarMirrorOcclusionBvh(hall.toFloatArray())
+    assertTrue(hallBvh.triCount > 10_000)
+    wt.clearColliders()
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "Batch_Walls_mat0_0", bvh = hallBvh))
+    val doorHit = wt.raycast(0.0, 1.5, -15.0, 0.0, 0.0, 1.0, 40.0, WalkthroughRayFilter.WALL)!!
+    assertEquals(25.0, doorHit.distance, 1e-3)
+
+    // Walking inside the hollow room works freely (not trapped by OBB) and stops at interior wall.
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.pose.x = 0.0; wt.pose.y = 0.0; wt.pose.z = 0.0; wt.pose.grounded = true
+    wt.addBoxCollider(WalkthroughBoxCollider("Floor", minX = -12.0, minY = -0.5, minZ = -12.0, maxX = 12.0, maxY = 0.0, maxZ = 12.0, walkable = true))
+    wt.setMoveInput(1.0, 0.0)
+    repeat(10) { wt.step(0.05) }
+    assertTrue("Walker moves freely inside hollow Batch_* room (z=${wt.pose.z})", wt.pose.z < -0.5)
+
+    // Explicit box override hits outer OBB at dist=5, and inside-box ray hits exit face at dist=10.
+    wt.clearColliders()
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "Batch_Walls_mat0_0", bvh = hallBvh, colliderMode = "box"))
+    val boxHit = wt.raycast(0.0, 1.5, -15.0, 0.0, 0.0, 1.0, 40.0, WalkthroughRayFilter.WALL)!!
+    assertEquals(5.0, boxHit.distance, 1e-3)
+    val insideHit = wt.raycast(0.0, 1.5, 0.0, 0.0, 0.0, 1.0, 40.0, WalkthroughRayFilter.WALL)!!
+    assertEquals(10.0, insideHit.distance, 1e-3)
+
+    // Audit regressions: tMax = POSITIVE_INFINITY prunes, NaN ray returns null, and low stair tread
+    // (y = 0.25 <= stepHeight) does not collapse measureHeadroom.
+    val infTests = IntArray(1)
+    assertTrue(
+      bvh.raycastClosest(0.0, 2.5, 5.0, 0.0, 0.0, 1.0, 1e-5, Double.POSITIVE_INFINITY, triTestsOut = infTests) == null,
+    )
+    assertTrue("Expected INFINITY miss pruning, got ${infTests[0]}", infTests[0] < 50)
+    assertTrue(wt.raycast(Double.NaN, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0) == null)
+    wt.clearColliders()
+    val stairTris = floatArrayOf(
+      -1f, 0.25f, -1f, 1f, 0.25f, -1f, 1f, 0.25f, 1f,
+      -1f, 0.25f, -1f, 1f, 0.25f, 1f, -1f, 0.25f, 1f,
+    )
+    wt.addMeshCollider(WalkthroughMeshCollider(name = "Batch_Stair", positions = stairTris))
+    assertEquals(Double.POSITIVE_INFINITY, wt.measureHeadroom(0.0, 0.0, 0.0), 0.0)
+  }
 }

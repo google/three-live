@@ -1414,7 +1414,7 @@ public struct PlanarMirrorOcclusionStats: Equatable, Sendable {
   public init() {}
 }
 
-private enum MirrorOccConst {
+internal enum MirrorOccConst {
   static let quadOffsets: [(Double, Double)] = [
     (0.0, 0.0), (-0.375, -0.375), (0.375, -0.375), (-0.375, 0.375), (0.375, 0.375),
   ]
@@ -1710,7 +1710,19 @@ private enum MirrorOccConst {
   }
 }
 
-/// Local-space flat-array 8-bin SAH triangle BVH (BLAS) for planar-mirror occlusion probes.
+/// Closest-hit result from `PlanarMirrorOcclusionBvh.raycastClosest`.
+public struct BvhRayHit: Sendable, Equatable {
+  public let distance: Double
+  public let localNormal: SIMD3<Double>
+
+  public init(distance: Double, localNormal: SIMD3<Double>) {
+    self.distance = distance
+    self.localNormal = localNormal
+  }
+}
+
+/// Local-space flat-array 8-bin SAH triangle BVH (BLAS) shared by planar-mirror
+/// occlusion probes (`anyHitLocal`) and walkthrough collision (`raycastClosest`).
 public final class PlanarMirrorOcclusionBvh: @unchecked Sendable {
   private let tris: [Float] // 9 floats per tri: v0, e1, e2
   private let matSlots: [UInt16]?
@@ -1911,6 +1923,143 @@ public final class PlanarMirrorOcclusionBvh: @unchecked Sendable {
       }
     }
     return false
+  }
+
+  /// Finds the closest hit in `(tMin, tMax)` using near-child-first SAH traversal.
+  /// `bestT` shrinks only when `accept` returns `true` so filtered walkthrough rays
+  /// (e.g. walkable floors behind closer vertical walls) never prune valid hits.
+  public func raycastClosest(
+    origin ro: SIMD3<Double>,
+    direction rd: SIMD3<Double>,
+    tMin: Double = 1e-5,
+    tMax: Double,
+    cull: PlanarMirrorOccluderCullMode = .double,
+    where accept: (Double, SIMD3<Double>) -> Bool = { _, _ in true }
+  ) -> BvhRayHit? {
+    var unused = 0
+    return raycastClosestCounting(
+      origin: ro, direction: rd, tMin: tMin, tMax: tMax, cull: cull,
+      triTests: &unused, where: accept
+    )
+  }
+
+  public func raycastClosestCounting(
+    origin ro: SIMD3<Double>,
+    direction rd: SIMD3<Double>,
+    tMin: Double = 1e-5,
+    tMax: Double,
+    cull: PlanarMirrorOccluderCullMode = .double,
+    triTests: inout Int,
+    where accept: (Double, SIMD3<Double>) -> Bool = { _, _ in true }
+  ) -> BvhRayHit? {
+    if triCount == 0 || !(tMax > tMin)
+      || !(ro.x + ro.y + ro.z + rd.x + rd.y + rd.z).isFinite
+    {
+      return nil
+    }
+    var bestT = tMax
+    var bestHit: BvhRayHit? = nil
+
+    func testRange(_ start: Int, _ end: Int) {
+      for ti in start..<end {
+        triTests += 1
+        let o = ti * 9
+        let e1x = Double(tris[o + 3]), e1y = Double(tris[o + 4]), e1z = Double(tris[o + 5])
+        let e2x = Double(tris[o + 6]), e2y = Double(tris[o + 7]), e2z = Double(tris[o + 8])
+        let px = rd.y * e2z - rd.z * e2y
+        let py = rd.z * e2x - rd.x * e2z
+        let pz = rd.x * e2y - rd.y * e2x
+        let det = e1x * px + e1y * py + e1z * pz
+        let sign: Double
+        let absDet: Double
+        switch cull {
+        case .front:
+          guard det > 0 else { continue }
+          sign = 1.0; absDet = det
+        case .back:
+          guard det < 0 else { continue }
+          sign = -1.0; absDet = -det
+        case .double:
+          if det > 0 { sign = 1.0; absDet = det }
+          else if det < 0 { sign = -1.0; absDet = -det }
+          else { continue }
+        }
+        let bEps = 1e-7 * absDet
+        let sx = ro.x - Double(tris[o])
+        let sy = ro.y - Double(tris[o + 1])
+        let sz = ro.z - Double(tris[o + 2])
+        let u = sign * (sx * px + sy * py + sz * pz)
+        guard u >= -bEps && u <= absDet + bEps else { continue }
+        let qx = sy * e1z - sz * e1y
+        let qy = sz * e1x - sx * e1z
+        let qz = sx * e1y - sy * e1x
+        let v = sign * (rd.x * qx + rd.y * qy + rd.z * qz)
+        guard v >= -bEps && u + v <= absDet + bEps else { continue }
+        let dist = (sign * (e2x * qx + e2y * qy + e2z * qz)) / absDet
+        guard dist > tMin && dist < bestT else { continue }
+        let lnx = e1y * e2z - e1z * e2y
+        let lny = e1z * e2x - e1x * e2z
+        let lnz = e1x * e2y - e1y * e2x
+        let nl = (lnx * lnx + lny * lny + lnz * lnz).squareRoot()
+        guard nl > 0 && nl.isFinite else { continue }
+        let nrm = SIMD3<Double>(lnx / nl, lny / nl, lnz / nl)
+        if !accept(dist, nrm) { continue }
+        bestT = dist
+        bestHit = BvhRayHit(distance: dist, localNormal: nrm)
+      }
+    }
+
+    if bounds.isEmpty {
+      testRange(0, triCount)
+      return bestHit
+    }
+    let inv = MirrorOccConst.safeInv(rd)
+    let rootT = MirrorOccConst.rayAabbHitT(
+      minX: Double(bounds[0]), minY: Double(bounds[1]), minZ: Double(bounds[2]),
+      maxX: Double(bounds[3]), maxY: Double(bounds[4]), maxZ: Double(bounds[5]),
+      ro: ro, inv: inv, tMin: tMin, tMax: bestT
+    )
+    if !(rootT < .infinity && rootT <= bestT) { return nil }
+    var stack: [(node: Int, t: Double)] = []
+    stack.reserveCapacity(32)
+    stack.append((node: 0, t: rootT))
+    while let item = stack.popLast() {
+      if !(item.t < .infinity && item.t <= bestT) { continue }
+      let first = meta[item.node * 2]
+      let cnt = meta[item.node * 2 + 1]
+      if cnt > 0 {
+        testRange(first, first + cnt)
+        continue
+      }
+      let right = first + 1
+      let lo = first * 6, roff = right * 6
+      let tl = MirrorOccConst.rayAabbHitT(
+        minX: Double(bounds[lo]), minY: Double(bounds[lo + 1]), minZ: Double(bounds[lo + 2]),
+        maxX: Double(bounds[lo + 3]), maxY: Double(bounds[lo + 4]), maxZ: Double(bounds[lo + 5]),
+        ro: ro, inv: inv, tMin: tMin, tMax: bestT
+      )
+      let tr = MirrorOccConst.rayAabbHitT(
+        minX: Double(bounds[roff]), minY: Double(bounds[roff + 1]), minZ: Double(bounds[roff + 2]),
+        maxX: Double(bounds[roff + 3]), maxY: Double(bounds[roff + 4]), maxZ: Double(bounds[roff + 5]),
+        ro: ro, inv: inv, tMin: tMin, tMax: bestT
+      )
+      let hitL = tl < .infinity && tl <= bestT
+      let hitR = tr < .infinity && tr <= bestT
+      if hitL && hitR {
+        if tl < tr {
+          stack.append((node: right, t: tr))
+          stack.append((node: first, t: tl))
+        } else {
+          stack.append((node: first, t: tl))
+          stack.append((node: right, t: tr))
+        }
+      } else if hitL {
+        stack.append((node: first, t: tl))
+      } else if hitR {
+        stack.append((node: right, t: tr))
+      }
+    }
+    return bestHit
   }
 }
 

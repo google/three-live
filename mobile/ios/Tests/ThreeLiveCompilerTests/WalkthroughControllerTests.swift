@@ -738,4 +738,126 @@ final class WalkthroughControllerTests: XCTestCase {
     wt.setNavigationMode(.orbit)
     XCTAssertFalse(wt.needsContinuousFrame)
   }
+
+  func testSahBvhMeshColliderRaycastAndHollowBatchedRoom() throws {
+    // Build a hollow room Batch_* mesh (>10k tris? use 2,000-tri wall+floor for filtered pruning
+    // and a 12,000-tri hollow Batch_Walls mesh with an open north doorway).
+    var verts: [Float] = []
+    func pushQuad(_ a: (Float, Float, Float), _ b: (Float, Float, Float), _ c: (Float, Float, Float), _ d: (Float, Float, Float)) {
+      verts.append(contentsOf: [a.0, a.1, a.2, b.0, b.1, b.2, c.0, c.1, c.2])
+      verts.append(contentsOf: [a.0, a.1, a.2, c.0, c.1, c.2, d.0, d.1, d.2])
+    }
+    // Vertical wall at z = -2 (200 tris) + floor at y = 0 (800 tris) + distant panels (1,000 tris)
+    for iy in 0..<10 {
+      for ix in 0..<10 {
+        let x0 = Float(-5 + ix), y0 = Float(iy) * 0.3
+        pushQuad((x0, y0, -2), (x0 + 1, y0, -2), (x0 + 1, y0 + 0.3, -2), (x0, y0 + 0.3, -2))
+      }
+    }
+    for iz in 0..<20 {
+      for ix in 0..<20 {
+        let x0 = Float(-10 + ix), z0 = Float(-10 + iz)
+        pushQuad((x0, 0, z0 + 1), (x0 + 1, 0, z0 + 1), (x0 + 1, 0, z0), (x0, 0, z0))
+      }
+    }
+    for k in 0..<500 {
+      let x = 20.0 + Float(k) * 0.08
+      pushQuad((x, 0, -5), (x, 0, -4.5), (x, 2, -4.5), (x, 2, -5))
+    }
+    let bvh = PlanarMirrorOcclusionBvh(positions: verts)
+    XCTAssertEqual(bvh.triCount, 2000)
+    XCTAssertGreaterThan(bvh.nodeCount, 1)
+
+    let invS2 = 1.0 / 2.0.squareRoot()
+    var triTests = 0
+    let directHit = try XCTUnwrap(
+      bvh.raycastClosestCounting(
+        origin: SIMD3<Double>(0.25, 3.0, 0.0),
+        direction: SIMD3<Double>(0.0, -invS2, -invS2),
+        tMax: 20.0,
+        triTests: &triTests
+      )
+    )
+    XCTAssertEqual(directHit.distance, 2.0 * 2.0.squareRoot(), accuracy: 1e-3)
+    XCTAssertLessThan(triTests, 150)
+
+    let wt = WalkthroughController()
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "Batch_Room_mat0_0", bvh: bvh))
+    let wallHit = try XCTUnwrap(
+      wt.raycast(
+        origin: SIMD3<Double>(0.25, 3.0, 0.0),
+        direction: SIMD3<Double>(0.0, -invS2, -invS2),
+        maxDistance: 20.0,
+        filter: .all
+      )
+    )
+    XCTAssertEqual(wallHit.distance, 2.0 * 2.0.squareRoot(), accuracy: 1e-3)
+    // Walkable filter must reject closer vertical wall and hit floor behind it.
+    let floorHit = try XCTUnwrap(
+      wt.raycast(
+        origin: SIMD3<Double>(0.25, 3.0, 0.0),
+        direction: SIMD3<Double>(0.0, -invS2, -invS2),
+        maxDistance: 20.0,
+        filter: .walkable
+      )
+    )
+    XCTAssertEqual(floorHit.distance, 3.0 * 2.0.squareRoot(), accuracy: 1e-3)
+    XCTAssertTrue(floorHit.walkable)
+
+    // Hollow >10k-tri Batch_* mesh keeps exact doorway instead of degrading to OBB.
+    var hall: [Float] = []
+    hall.reserveCapacity(12_800 * 9)
+    for iy in 0..<40 {
+      let y0 = Float(iy) * 0.075, y1 = Float(iy + 1) * 0.075
+      for ix in 0..<40 {
+        let s0 = -10.0 + Float(ix) * 0.5, s1 = -10.0 + Float(ix + 1) * 0.5
+        if s1 <= -1 || s0 >= 1 {
+          hall.append(contentsOf: [s0, y0, -10, s1, y0, -10, s1, y1, -10, s0, y0, -10, s1, y1, -10, s0, y1, -10])
+        }
+        hall.append(contentsOf: [s1, y0, 10, s0, y0, 10, s0, y1, 10, s1, y0, 10, s0, y1, 10, s1, y1, 10])
+        hall.append(contentsOf: [10, y0, s0, 10, y0, s1, 10, y1, s1, 10, y0, s0, 10, y1, s1, 10, y1, s0])
+        hall.append(contentsOf: [-10, y0, s1, -10, y0, s0, -10, y1, s0, -10, y0, s1, -10, y1, s0, -10, y1, s1])
+      }
+    }
+    let hallBvh = PlanarMirrorOcclusionBvh(positions: hall)
+    XCTAssertGreaterThan(hallBvh.triCount, 10_000)
+    wt.clearColliders()
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "Batch_Walls_mat0_0", bvh: hallBvh))
+    let doorHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 1.5, -15), direction: SIMD3<Double>(0, 0, 1), maxDistance: 40, filter: .wall)
+    )
+    XCTAssertEqual(doorHit.distance, 25.0, accuracy: 1e-3)
+    // Explicit box override hits outer OBB at dist=5, and inside-box ray hits exit face.
+    wt.clearColliders()
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "Batch_Walls_mat0_0", bvh: hallBvh, colliderMode: "box"))
+    let boxHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 1.5, -15), direction: SIMD3<Double>(0, 0, 1), maxDistance: 40, filter: .wall)
+    )
+    XCTAssertEqual(boxHit.distance, 5.0, accuracy: 1e-3)
+    let insideHit = try XCTUnwrap(
+      wt.raycast(origin: SIMD3<Double>(0, 1.5, 0), direction: SIMD3<Double>(0, 0, 1), maxDistance: 40, filter: .wall)
+    )
+    XCTAssertEqual(insideHit.distance, 10.0, accuracy: 1e-3)
+
+    // Audit regressions: maxDistance = .infinity prunes, NaN ray returns nil, and low stair tread
+    // (y = 0.25 <= stepHeight) does not collapse measureHeadroom.
+    var infTests = 0
+    XCTAssertNil(
+      bvh.raycastClosestCounting(
+        origin: SIMD3<Double>(0, 2.5, 5), direction: SIMD3<Double>(0, 0, 1),
+        tMax: .infinity, triTests: &infTests
+      )
+    )
+    XCTAssertLessThan(infTests, 50)
+    XCTAssertNil(
+      wt.raycast(origin: SIMD3<Double>(.nan, 0, 0), direction: SIMD3<Double>(0, 0, -1), maxDistance: 10)
+    )
+    wt.clearColliders()
+    let stairTris: [Float] = [
+      -1, 0.25, -1, 1, 0.25, -1, 1, 0.25, 1,
+      -1, 0.25, -1, 1, 0.25, 1, -1, 0.25, 1,
+    ]
+    wt.addMeshCollider(WalkthroughMeshCollider(name: "Batch_Stair", positions: stairTris))
+    XCTAssertEqual(wt.measureHeadroom(x: 0, y: 0, z: 0), .infinity)
+  }
 }
