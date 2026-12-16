@@ -4734,6 +4734,310 @@ fn test_a8_material_presets_use_native_kernels_and_export() {
 }
 
 #[test]
+fn p1a_deferred_procedural_textures_roundtrip_render_usdz_and_cli() {
+    use three_live_compiler::{
+        materialize_deferred_glb_textures, read_glb, render_scene_rgba, transcode_glb_to_usdz,
+        transcode_three_to_glb_with_procedural_mode, with_limits, CompilerLimits,
+        ProceduralTexturesMode, RenderOptions,
+    };
+
+    let script = r#"
+const scene = new THREE.Scene();
+const geo = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+const specs = [
+  ['bark', 'bark', { size: 32, seed: 3, aoStrength: 0.7 }, {}],
+  ['asphalt', 'asphalt', { size: 32, seed: 4 }, {}],
+  ['soil', 'soil', { size: 32, seed: 5 }, {}],
+  ['turf', 'turf', { size: 32, seed: 6, repeat: [2, 3] }, {}],
+  ['brick', 'brick', { size: 32, seed: 7 }, { aoMap: null, normalScale: 1.4 }],
+  ['shiplap0', 'shiplap', { size: 32, seed: 8, buttJoints: 0, boardAspect: 4 }, {}],
+  ['shiplap3', 'shiplap', { size: 32, seed: 9, buttJoints: 3, boardAspect: 4 }, {}],
+  ['marble', 'marble', { size: 32, seed: 10 }, {}],
+  ['wood', 'wood', { size: 32, seed: 11 }, { color: 0xff8844, roughness: 0.85, metalness: 0.0 }],
+  ['concrete', 'concrete', { size: 32, seed: 12 }, {}],
+  ['hexTile', 'hexTile', { size: 32, seed: 13, aoStrength: 0.55 }, { metalness: 1.0 }],
+];
+for (let i = 0; i < specs.length; i++) {
+  const [name, preset, opts, extra] = specs[i];
+  const mat = new THREE.MeshStandardMaterial({
+    name,
+    ...THREE.ProceduralTexture.create(preset, opts),
+    ...extra,
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set((i % 4 - 1.5) * 1.1, Math.floor(i / 4) * 1.1, 0);
+  scene.add(m);
+}
+const dl = new THREE.DirectionalLight(0xffffff, 1.5);
+dl.position.set(3, 5, 4);
+scene.add(dl);
+"#;
+
+    // Defer succeeds even under default strict max_textures=16 (emits 0 embedded PNGs).
+    let defer_glb =
+        transcode_three_to_glb_with_procedural_mode(script, true, ProceduralTexturesMode::Defer)
+            .expect("defer compile");
+    // Embed emits 33 PNGs (11 presets x 3 maps), requiring web profile (max_textures=64).
+    let embed_glb = with_limits(CompilerLimits::web(), || {
+        transcode_three_to_glb_with_procedural_mode(script, true, ProceduralTexturesMode::Embed)
+    })
+    .expect("embed compile");
+
+    let parse_json = |glb: &[u8]| -> serde_json::Value {
+        let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        serde_json::from_slice(&glb[20..20 + len]).expect("valid glTF JSON")
+    };
+    let emb_json = parse_json(&embed_glb);
+    let def_json = parse_json(&defer_glb);
+
+    assert_eq!(emb_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 33);
+    assert_eq!(def_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    assert_eq!(def_json["textures"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    assert!(
+        defer_glb.len() < embed_glb.len() / 2,
+        "defer GLB ({}) should be much smaller than embed ({})",
+        defer_glb.len(),
+        embed_glb.len()
+    );
+    for m in def_json["materials"].as_array().unwrap() {
+        assert_eq!(m["extras"]["xr"]["material"]["deferred"], serde_json::json!(true));
+        let bc = m["pbrMetallicRoughness"]["baseColorFactor"].as_array().unwrap();
+        assert_eq!(bc.len(), 4);
+        assert!(bc.iter().all(|v| v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)));
+    }
+
+    // read_glb materializes bit-identical RGBA and exact PBR factors
+    let decode_uri = |uri: &Option<String>| -> Option<Vec<u8>> {
+        let u = uri.as_deref()?;
+        let b64 = u.strip_prefix("data:image/png;base64,")?;
+        let png = three_live_compiler::kernels::decode_base64_str(b64, 4 * 1024 * 1024)?;
+        let (_w, _h, rgba) = three_live_compiler::kernels::decode_png_rgba(&png).ok()?;
+        Some(rgba)
+    };
+    let emb_sg = read_glb(&embed_glb).expect("read embed");
+    let def_sg = read_glb(&defer_glb).expect("read defer");
+    assert_eq!(emb_sg.materials.len(), def_sg.materials.len());
+    for (em, dm) in emb_sg.materials.iter().zip(def_sg.materials.iter()) {
+        assert_eq!(em.name, dm.name);
+        for c in 0..4 {
+            assert!((em.base_color[c] - dm.base_color[c]).abs() < 1e-5, "{} bc[{c}]", em.name);
+        }
+        assert!((em.roughness - dm.roughness).abs() < 1e-5, "{} rough", em.name);
+        assert!((em.metallic - dm.metallic).abs() < 1e-5, "{} metal", em.name);
+        assert!((em.normal_scale - dm.normal_scale).abs() < 1e-5, "{} normal_scale", em.name);
+        assert!(
+            (em.occlusion_strength - dm.occlusion_strength).abs() < 1e-5,
+            "{} occ_str",
+            em.name
+        );
+        assert_eq!(
+            decode_uri(&em.base_color_texture),
+            decode_uri(&dm.base_color_texture),
+            "{} albedo",
+            em.name
+        );
+        assert_eq!(
+            decode_uri(&em.normal_texture),
+            decode_uri(&dm.normal_texture),
+            "{} normal",
+            em.name
+        );
+        assert_eq!(
+            decode_uri(&em.metallic_roughness_texture),
+            decode_uri(&dm.metallic_roughness_texture),
+            "{} orm",
+            em.name
+        );
+        assert_eq!(
+            decode_uri(&em.occlusion_texture),
+            decode_uri(&dm.occlusion_texture),
+            "{} ao",
+            em.name
+        );
+    }
+
+    // CPU rasterizer renders bit-identical pixels for deferred vs embedded GLB!
+    let ropts = RenderOptions { width: 128, height: 96, ..RenderOptions::default() };
+    let (ew, eh, emb_px) = render_scene_rgba(&emb_sg, &ropts);
+    let (dw, dh, def_px) = render_scene_rgba(&def_sg, &ropts);
+    assert_eq!((ew, eh), (dw, dh));
+    assert_eq!(emb_px, def_px, "CPU render of deferred GLB must be pixel-identical to embed GLB");
+
+    // materialize_deferred_glb_textures produces embedded GLB with shared ORM + KHR_texture_transform
+    let (mat_glb, mat_count) = materialize_deferred_glb_textures(&defer_glb).expect("materialize");
+    assert_eq!(mat_count, 11);
+    let mat_json = parse_json(&mat_glb);
+    assert_eq!(mat_json["images"].as_array().unwrap().len(), 33);
+    let turf =
+        mat_json["materials"].as_array().unwrap().iter().find(|m| m["name"] == "turf").unwrap();
+    assert_eq!(
+        turf["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"],
+        turf["occlusionTexture"]["index"]
+    );
+    assert_eq!(
+        turf["pbrMetallicRoughness"]["baseColorTexture"]["extensions"]["KHR_texture_transform"]
+            ["scale"],
+        serde_json::json!([2.0, 3.0])
+    );
+
+    // USDZ export from deferred GLB auto-materializes real PNG textures!
+    let usdz = with_limits(CompilerLimits::web(), || transcode_glb_to_usdz(&defer_glb))
+        .expect("deferred glb -> usdz");
+    assert!(usdz.starts_with(b"PK\x03\x04"));
+    assert!(usdz.windows(4).any(|w| w == b"\x89PNG"), "USDZ from deferred GLB must embed PNGs");
+
+    // CLI end-to-end: `three-live-cli convert --procedural-textures=defer`
+    let bin = env!("CARGO_BIN_EXE_three-live-cli");
+    let tmp = std::env::temp_dir().join(format!("tl_p1a_cli_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let js_path = tmp.join("scene.js");
+    let glb_path = tmp.join("out_defer.glb");
+    let usdz_path = tmp.join("out.usdz");
+    std::fs::write(&js_path, script).expect("write script");
+
+    let out_glb = std::process::Command::new(bin)
+        .args([
+            "convert",
+            js_path.to_str().unwrap(),
+            "-o",
+            glb_path.to_str().unwrap(),
+            "--procedural-textures=defer",
+        ])
+        .output()
+        .expect("run cli glb");
+    assert!(
+        out_glb.status.success(),
+        "cli glb failed: {}",
+        String::from_utf8_lossy(&out_glb.stderr)
+    );
+    let cli_glb_bytes = std::fs::read(&glb_path).expect("read cli glb");
+    let cli_json = parse_json(&cli_glb_bytes);
+    assert_eq!(cli_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    assert_eq!(
+        cli_json["materials"][0]["extras"]["xr"]["material"]["deferred"],
+        serde_json::json!(true)
+    );
+
+    let out_usdz = std::process::Command::new(bin)
+        .args([
+            "--limits-profile=web",
+            "convert",
+            glb_path.to_str().unwrap(),
+            "-o",
+            usdz_path.to_str().unwrap(),
+            "--procedural-textures=defer",
+        ])
+        .output()
+        .expect("run cli usdz");
+    assert!(
+        out_usdz.status.success(),
+        "cli usdz failed: {}",
+        String::from_utf8_lossy(&out_usdz.stderr)
+    );
+    let cli_usdz_bytes = std::fs::read(&usdz_path).expect("read cli usdz");
+    assert!(cli_usdz_bytes.windows(4).any(|w| w == b"\x89PNG"), "cli usdz must contain real PNGs");
+    assert!(
+        String::from_utf8_lossy(&out_usdz.stderr).contains("Warning:"),
+        "cli usdz with --procedural-textures=defer should emit warning"
+    );
+
+    // P1-6: `three-live-cli convert deferred.glb -o out_reembed.glb --procedural-textures=embed`
+    let reembed_path = tmp.join("out_reembed.glb");
+    let out_reembed = std::process::Command::new(bin)
+        .args([
+            "--limits-profile=web",
+            "convert",
+            glb_path.to_str().unwrap(),
+            "-o",
+            reembed_path.to_str().unwrap(),
+            "--procedural-textures=embed",
+        ])
+        .output()
+        .expect("run cli reembed glb");
+    assert!(
+        out_reembed.status.success(),
+        "cli reembed glb failed: {}",
+        String::from_utf8_lossy(&out_reembed.stderr)
+    );
+    let reembed_stdout = String::from_utf8_lossy(&out_reembed.stdout);
+    assert!(
+        !reembed_stdout.to_lowercase().contains("nothing to convert"),
+        "cli reembed must not say nothing to convert: {reembed_stdout}"
+    );
+    let reembed_bytes = std::fs::read(&reembed_path).expect("read reembed glb");
+    let reembed_json = parse_json(&reembed_bytes);
+    assert_eq!(reembed_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 33);
+    for m in reembed_json["materials"].as_array().unwrap() {
+        assert_eq!(m["extras"]["xr"]["material"]["deferred"], serde_json::json!(false));
+    }
+
+    // P1-8: material_uv_transform canonical slot precedence — deferred baseColor (repeat [5,7])
+    // beats embedded emissiveTexture (scale [9,9]) and matches the materialized embedded GLB!
+    let uv_script = r#"
+const c = document.createElement('canvas'); c.width = 4; c.height = 4;
+const ctx = c.getContext('2d'); ctx.fillStyle = '#224466'; ctx.fillRect(0, 0, 4, 4);
+const emTex = new THREE.CanvasTexture(c); emTex.flipY = false; emTex.repeat.set(9, 9);
+const p = THREE.ProceduralTexture.brick({ size: 16, seed: 11, repeat: [5, 7] });
+const mat = new THREE.MeshStandardMaterial({ ...p, emissive: 0xffffff, emissiveMap: emTex });
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat));
+"#;
+    let uv_def =
+        transcode_three_to_glb_with_procedural_mode(uv_script, true, ProceduralTexturesMode::Defer)
+            .expect("uv defer compile");
+    let (uv_mat, uv_cnt) = materialize_deferred_glb_textures(&uv_def).expect("uv materialize");
+    assert_eq!(uv_cnt, 1);
+    let uv_def_sg = read_glb(&uv_def).expect("read uv defer");
+    let uv_mat_sg = read_glb(&uv_mat).expect("read uv materialized");
+    assert_eq!(
+        uv_def_sg.meshes[0].uvs, uv_mat_sg.meshes[0].uvs,
+        "P1-8: deferred UV transform precedence must match materialized embedded GLB"
+    );
+    let max_u = uv_def_sg.meshes[0].uvs.iter().map(|u| u[0]).fold(0.0f32, f32::max);
+    let max_v = uv_def_sg.meshes[0].uvs.iter().map(|u| u[1]).fold(0.0f32, f32::max);
+    assert!(
+        (max_u - 5.0).abs() < 1e-4 && (max_v - 7.0).abs() < 1e-4,
+        "P1-8: expected deferred baseColor repeat [5,7] to beat emissive [9,9], got [{max_u},{max_v}]"
+    );
+
+    // Boa 250k per-loop iteration ceiling regression: size=512 (262,144 px > 250,000) must pass
+    // cleanly in BOTH embed and defer modes without triggering RuntimeLimit!
+    let big_preset_script = r#"
+const p = THREE.ProceduralTexture.concrete({ size: 512, seed: 3 });
+scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(p)));
+"#;
+    let big_emb = transcode_three_to_glb_with_procedural_mode(
+        big_preset_script,
+        false,
+        ProceduralTexturesMode::Embed,
+    )
+    .expect("size=512 embed must stay under Boa loop limit");
+    assert_eq!(parse_json(&big_emb)["images"].as_array().map(|a| a.len()).unwrap_or(0), 3);
+    let big_def = transcode_three_to_glb_with_procedural_mode(
+        big_preset_script,
+        false,
+        ProceduralTexturesMode::Defer,
+    )
+    .expect("size=512 defer must stay under Boa loop limit");
+    let big_def_json = parse_json(&big_def);
+    assert_eq!(big_def_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    assert_eq!(
+        big_def_json["materials"][0]["extras"]["xr"]["material"]["size"],
+        serde_json::json!(512)
+    );
+    assert_eq!(
+        big_def_json["materials"][0]["extras"]["xr"]["material"]["deferred"],
+        serde_json::json!(true)
+    );
+    let big_bc =
+        big_def_json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"].as_array().unwrap();
+    assert!(
+        big_bc[0].as_f64().is_some_and(|v| v > 0.05 && v < 0.95),
+        "size=512 defer fallback albedo should be valid linear concrete mean: {big_bc:?}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn test_shiplap_ext_box_world_uvs_and_arch_kit_ergonomics_in_boa() {
     use three_live_compiler::material_preset::{
         generate_material_preset_with_options, PresetParams,

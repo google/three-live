@@ -1,0 +1,276 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import Foundation
+import ThreeLiveRuntime
+import XCTest
+import simd
+
+/// Cross-platform parity tests for P1a deferred procedural PBR preset hydration on iOS.
+final class DeferredProceduralParityTests: XCTestCase {
+
+  func testParseAll24PresetsShiplapAndClamping() throws {
+    XCTAssertEqual(XRDeferredProceduralRecipe.presetNames.count, 24)
+    for (idx, name) in XRDeferredProceduralRecipe.presetNames.enumerated() {
+      let extras: [String: Any] = [
+        "xr": [
+          "material": [
+            "preset": name,
+            "size": 32,
+            "deferred": true,
+          ]
+        ]
+      ]
+      let rec = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: extras))
+      XCTAssertEqual(rec.kind, UInt32(idx))
+      XCTAssertEqual(rec.size, 32)
+      XCTAssertEqual(rec.expectsOcclusionSlot, XRDeferredProceduralRecipe.presetHasAo(kind: UInt32(idx)))
+    }
+
+    // Shiplap with buttJoints / boardAspect + asphalt + clamping
+    let shiplapExtras: [String: Any] = [
+      "xr": [
+        "material": [
+          "preset": "shiplap",
+          "size": 256,
+          "scale": 8,
+          "buttJoints": 0,
+          "boardAspect": 4.0,
+          "aoStrength": 0.65,
+          "baseTint": [0.8, 0.5, 0.25],
+          "baseRoughness": 0.9,
+          "baseMetalness": 0.0,
+          "repeat": [3.0, 2.0],
+          "offset": [0.25, 0.5],
+          "rotation": 0.5,
+          "deferred": true,
+        ]
+      ]
+    ]
+    let shiplap = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: shiplapExtras))
+    XCTAssertEqual(shiplap.kind, 12)
+    XCTAssertEqual(shiplap.buttJoints, 0)
+    XCTAssertEqual(shiplap.boardAspect, 4.0, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.aoStrength, 0.65, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.baseTint.x, 0.8, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.baseTint.y, 0.5, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.baseTint.z, 0.25, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.baseRoughness, 0.9, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.baseMetalness, 0.0, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.repeatScale.x, 3.0, accuracy: 1e-9)
+    XCTAssertEqual(shiplap.repeatScale.y, 2.0, accuracy: 1e-9)
+    XCTAssertTrue(shiplap.expectsOcclusionSlot)
+
+    // Oversized size & negative scale clamped; malformed inputs rejected
+    let clamped = try XCTUnwrap(
+      XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+        "xr": [
+          "material": [
+            "preset": "brick",
+            "size": 99999,
+            "scale": -5,
+            "color": "#AA5500",
+            "deferred": true,
+          ]
+        ]
+      ])
+    )
+    XCTAssertEqual(clamped.size, 1024)
+    XCTAssertEqual(clamped.scale, 2)
+    XCTAssertEqual(clamped.color, "#aa5500")
+
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "unknown", "deferred": true]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "asphalt", "deferred": false]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "asphalt", "color": "#zzzzzz", "deferred": true]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "asphalt", "size": Double.nan, "deferred": true]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "shiplap", "boardAspect": 0.0, "deferred": true]]
+    ]))
+  }
+
+  func testSessionMemoDeduplicationSharedOrmAndFactorRestoration() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "materials": [
+        [
+          "name": "road_a",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [0.1, 0.1, 0.1, 0.75],
+            "roughnessFactor": 0.85,
+            "metallicFactor": 0.0,
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "asphalt",
+                "size": 16,
+                "scale": 32,
+                "seed": 7,
+                "color": "#3b3e43",
+                "color2": "#909398",
+                "roughness": 0.9,
+                "normalStrength": 1.0,
+                "aoStrength": 0.7,
+                "baseTint": [0.9, 0.8, 0.7],
+                "baseRoughness": 1.0,
+                "baseMetalness": 0.0,
+                "repeat": [4.0, 2.0],
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+        [
+          "name": "road_b_same_recipe",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [0.1, 0.1, 0.1, 1.0],
+            "roughnessFactor": 0.85,
+            "metallicFactor": 0.0,
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "asphalt",
+                "size": 16,
+                "scale": 32,
+                "seed": 7,
+                "color": "#3b3e43",
+                "color2": "#909398",
+                "roughness": 0.9,
+                "normalStrength": 1.0,
+                "includeAo": false,
+                "repeat": [1.0, 1.0],
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+      ],
+    ]
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    session.setTextureAnisotropy(16)
+    XCTAssertEqual(session.deferredProceduralRecipes.count, 2)
+    XCTAssertEqual(
+      session.deferredProceduralRecipes[0]?.memoKey,
+      session.deferredProceduralRecipes[1]?.memoKey
+    )
+
+    var synthCalls = 0
+    let hydrated = session.materializeDeferredProceduralTextures { recipe in
+      synthCalls += 1
+      let byteCount = recipe.size * recipe.size * 4
+      var orm = Data(repeating: 255, count: byteCount)
+      orm[0] = 140 // cavity AO in orm.R
+      return XRDeferredProceduralMaps(
+        size: recipe.size,
+        albedo: Data(repeating: 120, count: byteCount),
+        normal: Data(repeating: 128, count: byteCount),
+        orm: orm,
+        hasAo: recipe.hasAo
+      )
+    }
+    XCTAssertEqual(hydrated, 2)
+    XCTAssertEqual(synthCalls, 1, "Shared recipe across 2 materials must synthesize once")
+
+    // Verify restored pre-fallback PBR factors + preserved alpha
+    let m0 = try XCTUnwrap(session.material(at: 0))
+    XCTAssertEqual(m0.baseColorFactor.x, 0.9, accuracy: 1e-5)
+    XCTAssertEqual(m0.baseColorFactor.y, 0.8, accuracy: 1e-5)
+    XCTAssertEqual(m0.baseColorFactor.z, 0.7, accuracy: 1e-5)
+    XCTAssertEqual(m0.baseColorFactor.w, 0.75, accuracy: 1e-5)
+    XCTAssertEqual(m0.roughnessFactor, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(m0.metallicFactor, 0.0, accuracy: 1e-5)
+
+    // Verify shared ORM slot & UV transform on material 0, and includeAo: false on material 1
+    let slots0 = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    let mr0 = try XCTUnwrap(slots0.texture(for: .metallicRoughness))
+    let occ0 = try XCTUnwrap(slots0.texture(for: .occlusion))
+    XCTAssertEqual(mr0.source, occ0.source, "OCCLUSION must share packed ORM source")
+    XCTAssertEqual(mr0.sampler.scaleU, 4.0, accuracy: 1e-9)
+    XCTAssertEqual(mr0.sampler.scaleV, 2.0, accuracy: 1e-9)
+    XCTAssertEqual(mr0.sampler.wrapS, 10497)
+    XCTAssertEqual(mr0.sampler.maxAnisotropy, 16)
+
+    let slots1 = try XCTUnwrap(session.materialTextureSlots(for: 1))
+    XCTAssertNotNil(slots1.texture(for: .metallicRoughness))
+    XCTAssertNil(slots1.texture(for: .occlusion), "includeAo: false must skip occlusion slot")
+
+    // Second call is idempotent
+    XCTAssertEqual(session.materializeDeferredProceduralTextures { _ in nil }, 0)
+  }
+
+  func testAuditRegressionsSlotsAoNullByteCapAndPopulatedSlotSkip() throws {
+    XCTAssertEqual(XRDeferredProceduralRecipe.maxDeferredSynthBytes, 128 * 1024 * 1024)
+    // Non-null non-array slots rejected
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "brick", "slots": "bad", "deferred": true]]
+    ]))
+    // aoMapIntensity: NSNull() falls through to aoStrength
+    let aoRec = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": [
+        "material": [
+          "preset": "brick",
+          "aoMapIntensity": NSNull(),
+          "aoStrength": 0.42,
+          "deferred": true,
+        ]
+      ]
+    ]))
+    XCTAssertEqual(aoRec.aoStrength, 0.42, accuracy: 1e-9)
+
+    // Material whose recipe slot already has an embedded texture skips synthesizer completely
+    let populatedGltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "images": [["uri": "data:image/png;base64,iVBORw0KGgo="]],
+      "textures": [["source": 0]],
+      "materials": [
+        [
+          "name": "already_bound",
+          "pbrMetallicRoughness": [
+            "baseColorTexture": ["index": 0]
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "brick",
+                "size": 1024,
+                "slots": ["map"],
+                "deferred": true,
+              ]
+            ]
+          ],
+        ]
+      ],
+    ]
+    let populatedSession = XRLiveRuntimeSession(gltf: populatedGltf)
+    var calls = 0
+    let hydrated = populatedSession.materializeDeferredProceduralTextures { _ in
+      calls += 1
+      return nil
+    }
+    XCTAssertEqual(hydrated, 0)
+    XCTAssertEqual(calls, 0, "Already-populated deferred slot must not invoke synthesizer")
+  }
+}

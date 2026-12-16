@@ -167,25 +167,6 @@ fn decompose_mat4(m: &[f32]) -> ([f32; 3], [f32; 4], [f32; 3]) {
     ([tx, ty, tz], [qx, qy, qz, qw], [sx, sy, sz])
 }
 
-/// Returns a glTF material's `KHR_texture_transform` (base color first, then the other PBR
-/// textures) as `[offset_x, offset_y, rotation, scale_x, scale_y]`, mirroring
-/// `materialTextureTransform` in `three-live/src/accessor.ts`.
-fn material_uv_transform(mat: &serde_json::Value) -> Option<[f32; 5]> {
-    let pbr = &mat["pbrMetallicRoughness"];
-    let infos = [
-        &pbr["baseColorTexture"],
-        &pbr["metallicRoughnessTexture"],
-        &mat["normalTexture"],
-        &mat["occlusionTexture"],
-        &mat["emissiveTexture"],
-    ];
-    let t = infos
-        .iter()
-        .map(|info| &info["extensions"]["KHR_texture_transform"])
-        .find(|t| t.is_object())?;
-    uv_transform_from_ext(t)
-}
-
 fn uv_transform_from_ext(t: &serde_json::Value) -> Option<[f32; 5]> {
     if !t.is_object() {
         return None;
@@ -200,6 +181,44 @@ fn uv_transform_from_ext(t: &serde_json::Value) -> Option<[f32; 5]> {
         f(&t["scale"][0], 1.0),
         f(&t["scale"][1], 1.0),
     ])
+}
+
+/// Returns a glTF material's `KHR_texture_transform` (base color first, then the other PBR
+/// textures) as `[offset_x, offset_y, rotation, scale_x, scale_y]`, mirroring
+/// `materialTextureTransform` in `three-live/src/accessor.ts`.
+fn material_uv_transform(mat: &serde_json::Value) -> Option<[f32; 5]> {
+    let parse_khr = |info: &serde_json::Value| -> Option<[f32; 5]> {
+        uv_transform_from_ext(&info["extensions"]["KHR_texture_transform"])
+    };
+    let pbr = &mat["pbrMetallicRoughness"];
+    let recipe = crate::material_preset::parse_deferred_material_recipe(&mat["extras"]);
+    let rec_xf = recipe.as_ref().and_then(|r| r.uv_transform());
+    // Evaluate in canonical glTF slot precedence (baseColor, metallicRoughness, normal,
+    // occlusion, emissive), matching the materialized embedded GLB when slots are mixed (P1-8).
+    let slot_checks: [(&serde_json::Value, bool); 5] = [
+        (&pbr["baseColorTexture"], recipe.as_ref().is_some_and(|r| r.has_slot("map"))),
+        (
+            &pbr["metallicRoughnessTexture"],
+            recipe
+                .as_ref()
+                .is_some_and(|r| r.has_slot("roughnessMap") || r.has_slot("metalnessMap")),
+        ),
+        (&mat["normalTexture"], recipe.as_ref().is_some_and(|r| r.has_slot("normalMap"))),
+        (&mat["occlusionTexture"], recipe.as_ref().is_some_and(|r| r.expects_occlusion_slot())),
+        (&mat["emissiveTexture"], false),
+    ];
+    for (info, owned_by_recipe) in slot_checks {
+        if info.is_object() {
+            if let Some(xf) = parse_khr(info) {
+                return Some(xf);
+            }
+        } else if owned_by_recipe {
+            if let Some(xf) = rec_xf {
+                return Some(xf);
+            }
+        }
+    }
+    None
 }
 
 /// Bakes a `[offset_x, offset_y, rotation, scale_x, scale_y]` UV transform into one UV in the
@@ -625,6 +644,42 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    struct DeferredUriCache {
+        albedo_uri: Option<String>,
+        normal_uri: Option<String>,
+        orm_uri: Option<String>,
+    }
+    // Pre-aggregate required map roles per deferred recipe key so raw RGBA buffers drop
+    // immediately after PNG data-URI encoding, capped at 128 recipes and min(128 MiB, max_heap).
+    let mut deferred_key_roles: std::collections::HashMap<String, (bool, bool, bool)> =
+        std::collections::HashMap::new();
+    if let Some(mats) = gltf["materials"].as_array() {
+        for m in mats {
+            if let Some(recipe) =
+                crate::material_preset::parse_deferred_material_recipe(&m["extras"])
+            {
+                let pbr = &m["pbrMetallicRoughness"];
+                let need_a = recipe.has_slot("map") && !pbr["baseColorTexture"].is_object();
+                let need_n = recipe.has_slot("normalMap") && !m["normalTexture"].is_object();
+                let need_o = ((recipe.has_slot("roughnessMap") || recipe.has_slot("metalnessMap"))
+                    && !pbr["metallicRoughnessTexture"].is_object())
+                    || (recipe.expects_occlusion_slot() && !m["occlusionTexture"].is_object());
+                if need_a || need_n || need_o {
+                    let e = deferred_key_roles
+                        .entry(recipe.memo_key())
+                        .or_insert((false, false, false));
+                    e.0 |= need_a;
+                    e.1 |= need_n;
+                    e.2 |= need_o;
+                }
+            }
+        }
+    }
+    let mut deferred_cache: std::collections::HashMap<String, DeferredUriCache> =
+        std::collections::HashMap::new();
+    let max_deferred_synth_bytes = crate::material_preset::MAX_DEFERRED_SYNTH_BYTES
+        .min(crate::constants::active_limits().max_heap_bytes);
+    let mut deferred_synth_bytes = 0usize;
     let mut materials = Vec::new();
     if let Some(mats) = gltf["materials"].as_array() {
         for (i, m) in mats.iter().enumerate() {
@@ -633,7 +688,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("Material_{}", i));
             let pbr = &m["pbrMetallicRoughness"];
-            let bc = pbr["baseColorFactor"]
+            let mut bc = pbr["baseColorFactor"]
                 .as_array()
                 .map(|a| {
                     [
@@ -644,13 +699,13 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     ]
                 })
                 .unwrap_or([0.8, 0.8, 0.8, 1.0]);
-            let metallic = pbr["metallicFactor"].as_f64().unwrap_or(0.1) as f32;
-            let roughness = pbr["roughnessFactor"].as_f64().unwrap_or(0.5) as f32;
+            let mut metallic = pbr["metallicFactor"].as_f64().unwrap_or(0.1) as f32;
+            let mut roughness = pbr["roughnessFactor"].as_f64().unwrap_or(0.5) as f32;
             let double_sided = m["doubleSided"].as_bool().unwrap_or(true);
-            let base_color_texture = resolve_tex_uri(&pbr["baseColorTexture"]);
-            let metallic_roughness_texture = resolve_tex_uri(&pbr["metallicRoughnessTexture"]);
-            let normal_texture = resolve_tex_uri(&m["normalTexture"]);
-            let normal_scale = m["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
+            let mut base_color_texture = resolve_tex_uri(&pbr["baseColorTexture"]);
+            let mut metallic_roughness_texture = resolve_tex_uri(&pbr["metallicRoughnessTexture"]);
+            let mut normal_texture = resolve_tex_uri(&m["normalTexture"]);
+            let mut normal_scale = m["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
             let emissive_texture = resolve_tex_uri(&m["emissiveTexture"]);
             let raw_emissive_factor = m["emissiveFactor"]
                 .as_array()
@@ -673,8 +728,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 raw_emissive_factor[1] * emissive_strength,
                 raw_emissive_factor[2] * emissive_strength,
             ];
-            let occlusion_texture = resolve_tex_uri(&m["occlusionTexture"]);
-            let occlusion_strength =
+            let mut occlusion_texture = resolve_tex_uri(&m["occlusionTexture"]);
+            let mut occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
             let has_uv1 = mats_with_uv1.contains(&i);
             let default_lm_tc = if has_uv1 { 1u32 } else { 0u32 };
@@ -719,6 +774,89 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                                 intensity,
                             },
                         );
+                    }
+                }
+            }
+            // P1a: Materialize deferred procedural preset maps (memoized, <= 128 unique keys &
+            // <= min(128 MiB, max_heap_bytes), checking needed slots before synthesis) and restore
+            // pre-fallback PBR factors so CPU rasterization matches `embed`.
+            if let Some(recipe) =
+                crate::material_preset::parse_deferred_material_recipe(&m["extras"])
+            {
+                let want_a = recipe.has_slot("map") && base_color_texture.is_none();
+                let want_n = recipe.has_slot("normalMap") && normal_texture.is_none();
+                let want_mr = (recipe.has_slot("roughnessMap") || recipe.has_slot("metalnessMap"))
+                    && metallic_roughness_texture.is_none();
+                let want_occ = recipe.expects_occlusion_slot() && occlusion_texture.is_none();
+                if want_a || want_n || want_mr || want_occ {
+                    let key = recipe.memo_key();
+                    let need_bytes = recipe.size.saturating_mul(recipe.size).saturating_mul(12);
+                    if !deferred_cache.contains_key(&key)
+                        && deferred_cache.len()
+                            < crate::material_preset::MAX_DEFERRED_MATERIAL_RECIPES
+                        && deferred_synth_bytes.saturating_add(need_bytes)
+                            <= max_deferred_synth_bytes
+                    {
+                        let (agg_a, agg_n, agg_o) = deferred_key_roles
+                            .get(&key)
+                            .copied()
+                            .unwrap_or((want_a, want_n, want_mr || want_occ));
+                        let encode_uri = |size: u32, rgba: &[u8]| -> Option<String> {
+                            let png =
+                                crate::kernels::encode_png_rgba_level(size, size, rgba, 1).ok()?;
+                            Some(format!(
+                                "data:image/png;base64,{}",
+                                crate::kernels::encode_base64(&png)
+                            ))
+                        };
+                        let maps = recipe.synthesize();
+                        deferred_synth_bytes = deferred_synth_bytes.saturating_add(need_bytes);
+                        let dim = recipe.size as u32;
+                        deferred_cache.insert(
+                            key.clone(),
+                            DeferredUriCache {
+                                albedo_uri: if agg_a || want_a {
+                                    encode_uri(dim, &maps.albedo)
+                                } else {
+                                    None
+                                },
+                                normal_uri: if agg_n || want_n {
+                                    encode_uri(dim, &maps.normal)
+                                } else {
+                                    None
+                                },
+                                orm_uri: if agg_o || want_mr || want_occ {
+                                    encode_uri(dim, &maps.orm)
+                                } else {
+                                    None
+                                },
+                            },
+                        );
+                    }
+                    if let Some(entry) = deferred_cache.get(&key) {
+                        if want_a && entry.albedo_uri.is_some() {
+                            base_color_texture = entry.albedo_uri.clone();
+                            bc[0] = recipe.base_tint[0].clamp(0.0, 1.0) as f32;
+                            bc[1] = recipe.base_tint[1].clamp(0.0, 1.0) as f32;
+                            bc[2] = recipe.base_tint[2].clamp(0.0, 1.0) as f32;
+                        }
+                        if want_n && entry.normal_uri.is_some() {
+                            normal_texture = entry.normal_uri.clone();
+                            normal_scale = recipe.normal_scale as f32;
+                        }
+                        if want_mr && entry.orm_uri.is_some() {
+                            metallic_roughness_texture = entry.orm_uri.clone();
+                            if recipe.has_slot("roughnessMap") {
+                                roughness = recipe.base_roughness.clamp(0.0, 1.0) as f32;
+                            }
+                            if recipe.has_slot("metalnessMap") {
+                                metallic = recipe.base_metalness.clamp(0.0, 1.0) as f32;
+                            }
+                        }
+                        if want_occ && entry.orm_uri.is_some() {
+                            occlusion_texture = entry.orm_uri.clone();
+                            occlusion_strength = recipe.ao_strength.clamp(0.0, 1.0) as f32;
+                        }
                     }
                 }
             }

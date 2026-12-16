@@ -99,6 +99,8 @@ pub const PLUGIN_LIGHTING_BUNDLE: &str = "three-live-lighting.min.js";
 pub const PLUGIN_INTERACTIVITY_BUNDLE: &str = "three-live-interactivity.min.js";
 /// Plugin bundle filename for off-axis planar reflection mirrors.
 pub const PLUGIN_MIRRORS_BUNDLE: &str = "three-live-mirrors.min.js";
+/// Plugin bundle filename for deferred procedural PBR material preset hydration (P1a).
+pub const PLUGIN_PROCEDURAL_BUNDLE: &str = "three-live-procedural.min.js";
 
 /// Environment variable checked when `--dist-dir` is omitted.
 pub const ENV_DIST_DIR: &str = "THREE_LIVE_DIST_DIR";
@@ -185,6 +187,7 @@ pub struct GlbFeatureFlags {
     pub uses_interactivity: bool,
     pub uses_lighting: bool,
     pub uses_planar_mirror: bool,
+    pub uses_deferred_procedural: bool,
     pub uses_draco: bool,
     pub uses_basisu: bool,
 }
@@ -1249,6 +1252,13 @@ pub fn plan_export_scripts(
         if features.uses_meshopt {
             auto_candidates.push((PLUGIN_MESHOPT_BUNDLE, "GLB uses EXT_meshopt_compression"));
         }
+        // Neither `three-live-webgpu.min.js` nor `three-live-viewer.min.js` bundles procedural.ts.
+        if features.uses_deferred_procedural {
+            auto_candidates.push((
+                PLUGIN_PROCEDURAL_BUNDLE,
+                "GLB declares deferred procedural material presets",
+            ));
+        }
         // `three-live-viewer.min.js` (WebGL GLB mode) bundles no sidecar plugins.
         if options.renderer == HtmlRenderer::WebGl {
             if mood_enables_lighting(options.mood.as_deref()) || features.uses_lighting {
@@ -1479,6 +1489,14 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
                 }
             }
         }
+    }
+
+    if let Some(mats) = root.get("materials").and_then(|v| v.as_array()) {
+        flags.uses_deferred_procedural = mats.iter().any(|m| {
+            m.get("extras").is_some_and(|e| {
+                crate::material_preset::parse_deferred_material_recipe(e).is_some()
+            })
+        });
     }
 
     flags
@@ -2535,5 +2553,60 @@ mod tests {
         let decoded = verify_and_gunzip(&gz).unwrap();
         assert_eq!(decoded, glb);
         assert!(decoded.starts_with(b"glTF"));
+    }
+
+    #[test]
+    fn deferred_procedural_glb_auto_inlines_procedural_plugin_for_webgpu_and_webgl() {
+        let def_glb = crate::glb_compress::assemble_glb(
+            &serde_json::json!({
+                "asset": { "version": "2.0" },
+                "materials": [{
+                    "name": "deferred_brick",
+                    "pbrMetallicRoughness": {},
+                    "extras": { "xr": { "material": { "preset": "brick", "size": 32, "deferred": true } } }
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let emb_glb = crate::glb_compress::assemble_glb(
+            &serde_json::json!({
+                "asset": { "version": "2.0" },
+                "materials": [{
+                    "name": "embedded_brick",
+                    "pbrMetallicRoughness": {},
+                    "extras": { "xr": { "material": { "preset": "brick", "size": 32, "deferred": false } } }
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        assert!(inspect_glb_features(&def_glb).uses_deferred_procedural);
+        assert!(!inspect_glb_features(&emb_glb).uses_deferred_procedural);
+
+        let dir = make_temp_dist_dir(
+            "deferred_proc",
+            &[
+                (RUNTIME_WEBGPU_BUNDLE, "var W=1;"),
+                (RUNTIME_WEBGL_VIEWER_BUNDLE, "var V=1;"),
+                (PLUGIN_PROCEDURAL_BUNDLE, "var P=1;"),
+            ],
+        );
+        for renderer in [HtmlRenderer::WebGpu, HtmlRenderer::WebGl] {
+            let opts = HtmlExportOptions { renderer, ..Default::default() };
+            let plan_def = plan_export_scripts(HtmlPayload::Glb(&def_glb), &opts, &dir).unwrap();
+            assert!(
+                plan_def.filenames.iter().any(|f| f == PLUGIN_PROCEDURAL_BUNDLE),
+                "expected auto-inline of {PLUGIN_PROCEDURAL_BUNDLE} for {renderer:?}: {:?}",
+                plan_def.filenames
+            );
+            let plan_emb = plan_export_scripts(HtmlPayload::Glb(&emb_glb), &opts, &dir).unwrap();
+            assert!(
+                !plan_emb.filenames.iter().any(|f| f == PLUGIN_PROCEDURAL_BUNDLE),
+                "embedded GLB must not auto-inline {PLUGIN_PROCEDURAL_BUNDLE}: {:?}",
+                plan_emb.filenames
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

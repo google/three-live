@@ -638,11 +638,91 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   mergeInteractivityGraphs?: (existing: any, addition: any) => any;
   /**
+   * Optional deferred procedural PBR preset hydration host installed lazily by
+   * `plugins/procedural.ts` (`three-live-procedural`, `three-author`, `full`).
+   * Absent in lean `three-live-viewer` and `three-live-webgpu`, which render
+   * average linear PBR fallback factors cleanly until the plugin registers.
+   */
+  proceduralMaterialHost?: ProceduralMaterialHost;
+  /**
    * Bound render-waker callbacks registered by live `ThreeJsView` instances so
-   * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`) wake
-   * idle viewers immediately without waiting for user input.
+   * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`,
+   * `procedural`) wake idle viewers immediately without waiting for user input.
    */
   liveViewerWakers?: Set<() => void>;
+}
+
+/** Canonical glTF `material.extras.xr.material` recipe for procedural PBR presets. */
+export interface ProceduralMaterialRecipe {
+  preset: string;
+  size: number;
+  scale: number;
+  color: string;
+  color2: string;
+  roughness: number;
+  normalStrength: number;
+  seed: number;
+  repeat?: [number, number];
+  rotation?: number;
+  offset?: [number, number];
+  buttJoints?: number;
+  boardAspect?: number;
+  aoStrength?: number;
+  aoMapIntensity?: number;
+  includeAo?: boolean;
+  slots?: string[];
+  deferred?: boolean;
+  baseTint?: [number, number, number];
+  baseRoughness?: number;
+  baseMetalness?: number;
+  normalScale?: number;
+}
+
+/** Options controlling progressive deferred procedural texture hydration. */
+export interface HydrateProceduralMaterialsOptions {
+  onBatch?: () => void;
+  signal?: {aborted: boolean};
+  maxBatchMs?: number;
+  sync?: boolean;
+  registerDisposable?: (d: {dispose?: () => void}) => void;
+  maxAnisotropy?: number;
+  materials?: readonly unknown[];
+}
+
+/** Shared cross-bundle host synthesizing deferred `extras.xr.material` PBR presets. */
+export interface ProceduralMaterialHost {
+  hydrateMaterials(
+    root: unknown,
+    gltf: unknown,
+    THREE: unknown,
+    opts?: HydrateProceduralMaterialsOptions,
+  ): Promise<number>;
+  parseRecipe?(raw: unknown): (ProceduralMaterialRecipe & {
+    kind: number;
+    hasAo: boolean;
+    memoKey: string;
+    colorRgb: [number, number, number];
+    color2Rgb: [number, number, number];
+    repeat: [number, number];
+    offset: [number, number];
+    rotation: number;
+    buttJoints: number;
+    boardAspect: number;
+    aoStrength: number;
+    includeAo: boolean;
+    slots: string[];
+    baseTint: [number, number, number];
+    baseRoughness: number;
+    baseMetalness: number;
+    normalScale: number;
+  }) | null;
+  synthesize?(raw: unknown): {
+    size: number;
+    albedo: Uint8Array;
+    normal: Uint8Array;
+    orm: Uint8Array;
+    hasAo: boolean;
+  } | null;
 }
 
 /** Shared cross-bundle hook syncing animated glTF node TRS back into `gltf.nodes`. */

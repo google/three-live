@@ -1213,10 +1213,17 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
-        let glb_call = if bake_animations {
-            "ThreeEngine.serializeCurrentSceneToGLB();"
-        } else {
-            "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false });"
+        let defer_proc = crate::constants::active_procedural_textures_mode()
+            == crate::constants::ProceduralTexturesMode::Defer;
+        let glb_call = match (bake_animations, defer_proc) {
+            (true, false) => "ThreeEngine.serializeCurrentSceneToGLB();",
+            (false, false) => "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false });",
+            (true, true) => {
+                "ThreeEngine.serializeCurrentSceneToGLB({ proceduralTextures: 'defer' });"
+            }
+            (false, true) => {
+                "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false, proceduralTextures: 'defer' });"
+            }
         };
         let (eval_res, stashed_glb) = crate::usdz::with_direct_glb_capture(|| {
             self.eval_with_deadline(

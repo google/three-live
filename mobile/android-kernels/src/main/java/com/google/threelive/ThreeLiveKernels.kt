@@ -16,6 +16,9 @@
 
 package com.google.threelive
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
 /**
  * Loader and C-ABI table accessor for `libthree_live_kernels.so` (`com.google.threelive:kernels`).
  *
@@ -27,6 +30,56 @@ package com.google.threelive
 object ThreeLiveKernels {
 
   const val ABI_VERSION: Int = 1
+
+  /** Descriptor name in `three_live_kernels_table` for deferred procedural preset synthesis. */
+  const val MATERIAL_PRESET_KERNEL_NAME: String = "material_preset"
+
+  /** Unpacked RGBA8 maps returned by C-ABI v1 `three_live_kernel_material_preset`. */
+  data class MaterialPresetOutput(
+    val size: Int,
+    val albedo: ByteArray,
+    val normal: ByteArray,
+    val orm: ByteArray,
+  ) {
+    override fun equals(other: Any?): Boolean {
+      if (this === other) return true
+      if (other !is MaterialPresetOutput) return false
+      return size == other.size &&
+        albedo.contentEquals(other.albedo) &&
+        normal.contentEquals(other.normal) &&
+        orm.contentEquals(other.orm)
+    }
+
+    override fun hashCode(): Int {
+      var result = size
+      result = 31 * result + albedo.contentHashCode()
+      result = 31 * result + normal.contentHashCode()
+      result = 31 * result + orm.contentHashCode()
+      return result
+    }
+  }
+
+  /**
+   * Unpacks the binary buffer produced by C-ABI v1 `three_live_kernel_material_preset`:
+   * `[map_len: u32 (native endian), albedo[map_len], normal[map_len], orm[map_len]]`.
+   * Returns `null` when [size] is out of range or [packed] has an unexpected length.
+   */
+  @JvmStatic
+  fun unpackMaterialPresetBuffer(
+    packed: ByteArray,
+    size: Int,
+    byteOrder: ByteOrder = ByteOrder.nativeOrder(),
+  ): MaterialPresetOutput? {
+    if (size !in 4..1024 || packed.size < 4) return null
+    val mapLen = ByteBuffer.wrap(packed, 0, 4).order(byteOrder).int.toLong() and 0xFFFFFFFFL
+    val expected = size.toLong() * size.toLong() * 4L
+    if (mapLen != expected || packed.size.toLong() != 4L + expected * 3L) return null
+    val len = expected.toInt()
+    val albedo = packed.copyOfRange(4, 4 + len)
+    val normal = packed.copyOfRange(4 + len, 4 + len * 2)
+    val orm = packed.copyOfRange(4 + len * 2, 4 + len * 3)
+    return MaterialPresetOutput(size = size, albedo = albedo, normal = normal, orm = orm)
+  }
 
   @JvmStatic
   var isLoaded: Boolean = false

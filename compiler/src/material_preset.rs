@@ -1413,6 +1413,734 @@ pub fn register_native_material_callables(context: &mut Context) -> JsResult<()>
     )
 }
 
+/// Maximum unique deferred procedural material recipes materialized per GLB (DoS guard).
+pub const MAX_DEFERRED_MATERIAL_RECIPES: usize = 128;
+
+/// Maximum cumulative synthesized RGBA8 bytes across unique deferred recipes per GLB (128 MiB).
+/// Also capped by `active_limits().max_heap_bytes` in Rust materializers.
+pub const MAX_DEFERRED_SYNTH_BYTES: usize = 128 * 1024 * 1024;
+
+/// Minimum allowed deferred procedural texture side length (pixels).
+pub const MIN_DEFERRED_TEXTURE_SIZE: usize = 16;
+
+/// Maximum allowed deferred procedural texture side length (pixels).
+pub const MAX_DEFERRED_TEXTURE_SIZE: usize = 1024;
+
+/// Default `(scale, color_hex, color2_hex_or_0, roughness)` per preset in kernel-index order.
+/// Mirrors `PRESET_DEFAULTS` in `three-live/src/plugins/procedural.ts`.
+pub const PRESET_DEFAULTS: [(i64, u32, u32, f64); 24] = [
+    (8, 0x334155, 0xe2e8f0, 0.6),
+    (8, 0xf8fafc, 0x64748b, 0.7),
+    (10, 0x8b5a2b, 0, 0.6),
+    (3, 0xf1f5f9, 0x475569, 0.25),
+    (1, 0xb8bcc2, 0, 0.32),
+    (8, 0x1f2328, 0, 0.35),
+    (4, 0x9ca3af, 0, 0.9),
+    (8, 0x9a3b2e, 0xc8c2b8, 0.85),
+    (32, 0x3b5b8c, 0, 0.9),
+    (12, 0x5a3a28, 0, 0.6),
+    (4, 0x8b3a1a, 0x8a9099, 0.9),
+    (8, 0xe8e4da, 0, 0.7),
+    (8, 0xa47148, 0x3b2a1e, 0.6),
+    (4, 0xe9dcc4, 0, 0.92),
+    (8, 0x4b5563, 0x1f2937, 0.85),
+    (8, 0xf4f5f7, 0xb8bec6, 0.22),
+    (8, 0xf2f0eb, 0x9ca3af, 0.35),
+    (8, 0xc2a378, 0x7d654b, 0.52),
+    (8, 0xf3f4f6, 0x9aa1ab, 0.28),
+    (6, 0xeae5dc, 0x6b7280, 0.24),
+    (12, 0x73695f, 0x2d2722, 0.92),
+    (32, 0x3b3e43, 0x909398, 0.9),
+    (14, 0x6b523e, 0x2e2218, 0.95),
+    (20, 0x648246, 0x525230, 0.88),
+];
+
+/// Canonicalizes a preset's tiling scale to match `makePreset` (even counts for alternating
+/// layouts, multiples of 4 for `herringbone`).
+#[inline]
+pub fn canonical_preset_scale(kind: u32, raw: f64) -> i64 {
+    let mut s = raw.round().clamp(1.0, 256.0) as i64;
+    if matches!(kind, 0 | 7 | 8 | 14 | 15 | 18) && s % 2 == 1 {
+        s = (s + 1).min(256);
+    }
+    if kind == 17 {
+        s = (((s + 3) / 4) * 4).clamp(4, 256);
+    }
+    s
+}
+
+#[cfg(feature = "boa")]
+#[inline]
+fn hex_to_rgb_f64(hex: u32) -> [f64; 3] {
+    [
+        ((hex >> 16) & 255) as f64 / 255.0,
+        ((hex >> 8) & 255) as f64 / 255.0,
+        (hex & 255) as f64 / 255.0,
+    ]
+}
+
+/// Validated canonical deferred procedural PBR recipe parsed from `material.extras.xr.material`.
+#[cfg(feature = "boa")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeferredMaterialRecipe {
+    pub preset: String,
+    pub kind: u32,
+    pub size: usize,
+    pub scale: i64,
+    pub color_hex: String,
+    pub color2_hex: String,
+    pub color: [f64; 3],
+    pub color2: [f64; 3],
+    pub roughness: f64,
+    pub normal_strength: f64,
+    pub seed: u32,
+    pub butt_joints: i64,
+    pub board_aspect: f64,
+    pub repeat: [f64; 2],
+    pub offset: [f64; 2],
+    pub rotation: f64,
+    pub ao_strength: f64,
+    pub include_ao: bool,
+    pub slots: Vec<String>,
+    pub base_tint: [f64; 3],
+    pub base_roughness: f64,
+    pub base_metalness: f64,
+    pub normal_scale: f64,
+    pub deferred: bool,
+}
+
+#[cfg(feature = "boa")]
+impl DeferredMaterialRecipe {
+    /// Canonical memoization key covering all pixel-affecting parameters.
+    pub fn memo_key(&self) -> String {
+        let nz = |v: f64| if v == 0.0 { 0.0 } else { v };
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.preset,
+            self.size,
+            self.scale,
+            self.color_hex,
+            self.color2_hex,
+            nz(self.roughness),
+            nz(self.normal_strength),
+            self.seed,
+            self.butt_joints,
+            nz(self.board_aspect)
+        )
+    }
+
+    /// Returns `true` when `slot` (e.g. `"map"`, `"normalMap"`, `"aoMap"`) is owned by this recipe.
+    pub fn has_slot(&self, slot: &str) -> bool {
+        self.slots.iter().any(|s| s == slot)
+    }
+
+    /// Returns `true` when `orm.R` cavity AO should be wired to `occlusionTexture`.
+    pub fn expects_occlusion_slot(&self) -> bool {
+        preset_has_ao(self.kind) && self.include_ao && self.has_slot("aoMap")
+    }
+
+    /// Returns `[offset_x, offset_y, rotation, scale_x, scale_y]` when non-identity.
+    pub fn uv_transform(&self) -> Option<[f32; 5]> {
+        let is_id = self.offset[0] == 0.0
+            && self.offset[1] == 0.0
+            && self.rotation == 0.0
+            && self.repeat[0] == 1.0
+            && self.repeat[1] == 1.0;
+        if is_id {
+            None
+        } else {
+            Some([
+                self.offset[0] as f32,
+                self.offset[1] as f32,
+                self.rotation as f32,
+                self.repeat[0] as f32,
+                self.repeat[1] as f32,
+            ])
+        }
+    }
+
+    /// Returns a glTF `KHR_texture_transform` JSON object when non-identity.
+    pub fn khr_texture_transform(&self) -> Option<serde_json::Value> {
+        let mut obj = serde_json::Map::new();
+        if self.offset[0] != 0.0 || self.offset[1] != 0.0 {
+            obj.insert("offset".to_string(), serde_json::json!([self.offset[0], self.offset[1]]));
+        }
+        if self.rotation != 0.0 {
+            obj.insert("rotation".to_string(), serde_json::json!(self.rotation));
+        }
+        if self.repeat[0] != 1.0 || self.repeat[1] != 1.0 {
+            obj.insert("scale".to_string(), serde_json::json!([self.repeat[0], self.repeat[1]]));
+        }
+        if obj.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::Object(obj))
+        }
+    }
+
+    /// Synthesizes the canonical `[albedo, normal, orm]` RGBA8 textures for this recipe.
+    pub fn synthesize(&self) -> PresetMaps {
+        let p = PresetParams {
+            kind: self.kind,
+            size: self.size,
+            scale: self.scale,
+            seed: self.seed,
+            color: self.color,
+            color2: self.color2,
+            roughness: self.roughness,
+            normal_strength: self.normal_strength,
+        };
+        if self.kind == 12 && (self.butt_joints != 2 || self.board_aspect != 1.0) {
+            generate_material_preset_with_options(&p, self.butt_joints, self.board_aspect)
+        } else {
+            generate_material_preset(&p)
+        }
+    }
+}
+
+#[cfg(feature = "boa")]
+fn parse_opt_finite(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    def: f64,
+) -> Option<f64> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Some(def),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()),
+    }
+}
+
+#[cfg(feature = "boa")]
+fn parse_opt_hex(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    def: u32,
+) -> Option<(String, [f64; 3])> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => {
+            let h = def & 0x00ff_ffff;
+            Some((format!("#{:06x}", h), hex_to_rgb_f64(h)))
+        }
+        Some(serde_json::Value::String(s)) => {
+            let b = s.as_bytes();
+            if b.len() != 7 || b[0] != b'#' || !b[1..].iter().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let h = u32::from_str_radix(&s[1..], 16).ok()?;
+            Some((format!("#{:06x}", h), hex_to_rgb_f64(h)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "boa")]
+fn parse_opt_vec<const N: usize>(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    def: [f64; N],
+) -> Option<[f64; N]> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Some(def),
+        Some(serde_json::Value::Array(arr)) if arr.len() >= N => {
+            let mut out = def;
+            for i in 0..N {
+                out[i] = arr[i].as_f64().filter(|x| x.is_finite())?;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Parses and validates a deferred procedural PBR preset recipe from a glTF material's `extras`
+/// object (`extras.xr.material` with `deferred: true`). Returns `None` when absent, non-deferred,
+/// or malformed.
+#[cfg(feature = "boa")]
+pub fn parse_deferred_material_recipe(
+    extras: &serde_json::Value,
+) -> Option<DeferredMaterialRecipe> {
+    const VALID_SLOTS: [&str; 5] = ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap"];
+    let raw = extras.get("xr")?.get("material")?.as_object()?;
+    if raw.get("deferred").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let preset = raw.get("preset")?.as_str()?;
+    let kind_idx = MATERIAL_PRESETS.iter().position(|&n| n == preset)?;
+    let kind = kind_idx as u32;
+    let (def_scale, def_c1, def_c2, def_rough) = PRESET_DEFAULTS[kind_idx];
+    let raw_size = parse_opt_finite(raw, "size", 256.0)?;
+    let size =
+        raw_size.round().clamp(MIN_DEFERRED_TEXTURE_SIZE as f64, MAX_DEFERRED_TEXTURE_SIZE as f64)
+            as usize;
+    let raw_scale = parse_opt_finite(raw, "scale", def_scale as f64)?;
+    let scale = canonical_preset_scale(kind, raw_scale);
+    let (color_hex, color) = parse_opt_hex(raw, "color", def_c1)?;
+    let (color2_hex, color2) =
+        parse_opt_hex(raw, "color2", if def_c2 != 0 { def_c2 } else { def_c1 })?;
+    let roughness = parse_opt_finite(raw, "roughness", def_rough)?.clamp(0.0, 1.0);
+    let normal_strength = parse_opt_finite(raw, "normalStrength", 1.0)?.clamp(0.0, 8.0);
+    let raw_seed = parse_opt_finite(raw, "seed", 1.0)?.abs().round();
+    let seed = (raw_seed.rem_euclid(4294967296.0)) as u32;
+    let butt_joints = if kind == 12 {
+        parse_opt_finite(raw, "buttJoints", 2.0)?.round().clamp(0.0, 16.0) as i64
+    } else {
+        2
+    };
+    let board_aspect = if kind == 12 {
+        let ba = parse_opt_finite(raw, "boardAspect", 1.0)?;
+        if raw.get("boardAspect").is_some_and(|v| !v.is_null()) && ba <= 0.0 {
+            return None;
+        }
+        ba.clamp(0.125, 16.0)
+    } else {
+        1.0
+    };
+    let has_ao = preset_has_ao(kind);
+    let include_ao = raw.get("includeAo").and_then(|v| v.as_bool()) != Some(false);
+    let ao_strength = if raw.get("aoMapIntensity").is_some_and(|v| !v.is_null()) {
+        parse_opt_finite(raw, "aoMapIntensity", 1.0)?
+    } else {
+        parse_opt_finite(raw, "aoStrength", 1.0)?
+    }
+    .clamp(0.0, 1.0);
+    let normal_scale = parse_opt_finite(raw, "normalScale", 1.0)?.max(0.0);
+    let base_tint = parse_opt_vec(raw, "baseTint", [1.0, 1.0, 1.0])?;
+    if base_tint.iter().any(|&c| c < 0.0) {
+        return None;
+    }
+    let base_roughness = parse_opt_finite(raw, "baseRoughness", 1.0)?.clamp(0.0, 1.0);
+    let base_metalness = parse_opt_finite(raw, "baseMetalness", 1.0)?.clamp(0.0, 1.0);
+    let raw_repeat = parse_opt_vec(raw, "repeat", [1.0, 1.0])?;
+    let repeat = [raw_repeat[0].clamp(1e-3, 1e4), raw_repeat[1].clamp(1e-3, 1e4)];
+    let offset = parse_opt_vec(raw, "offset", [0.0, 0.0])?;
+    let rotation = parse_opt_finite(raw, "rotation", 0.0)?;
+    let slots: Vec<String> = match raw.get("slots") {
+        Some(serde_json::Value::Array(arr)) => {
+            let mut out = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if VALID_SLOTS.contains(&s)
+                        && (s != "aoMap" || (has_ao && include_ao))
+                        && !out.iter().any(|x| x == s)
+                    {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+            out
+        }
+        None | Some(serde_json::Value::Null) => {
+            let mut out = vec!["map".to_string()];
+            if normal_strength > 0.0 {
+                out.push("normalMap".to_string());
+            }
+            out.push("roughnessMap".to_string());
+            out.push("metalnessMap".to_string());
+            if has_ao && include_ao {
+                out.push("aoMap".to_string());
+            }
+            out
+        }
+        Some(_) => return None,
+    };
+    if slots.is_empty() {
+        return None;
+    }
+    Some(DeferredMaterialRecipe {
+        preset: preset.to_string(),
+        kind,
+        size,
+        scale,
+        color_hex,
+        color2_hex,
+        color,
+        color2,
+        roughness,
+        normal_strength,
+        seed,
+        butt_joints,
+        board_aspect,
+        repeat,
+        offset,
+        rotation,
+        ao_strength,
+        include_ao,
+        slots,
+        base_tint,
+        base_roughness,
+        base_metalness,
+        normal_scale,
+        deferred: true,
+    })
+}
+
+/// Returns `true` when `glb` contains at least one material with a valid deferred procedural
+/// preset recipe (`extras.xr.material.deferred == true`).
+#[cfg(feature = "boa")]
+pub fn glb_has_deferred_procedural_textures(glb: &[u8]) -> bool {
+    let Ok((gltf, _)) = crate::glb_compress::parse_glb_chunks(glb) else {
+        return false;
+    };
+    gltf["materials"].as_array().is_some_and(|mats| {
+        mats.iter().any(|m| parse_deferred_material_recipe(&m["extras"]).is_some())
+    })
+}
+
+/// Materializes all `extras.xr.material.deferred == true` materials in a GLB into embedded PNG
+/// bufferView textures (sharing the packed ORM texture across `metallicRoughnessTexture` and
+/// `occlusionTexture`, deduplicating identical recipes via canonical memo key up to
+/// [`MAX_DEFERRED_MATERIAL_RECIPES`] and [`MAX_DEFERRED_SYNTH_BYTES`] / `active_limits().max_heap_bytes`,
+/// restoring original PBR factors clamped to `[0, 1]`, applying `KHR_texture_transform`, and
+/// marking `deferred: false`).
+///
+/// Returns `(output_glb, materialized_material_count)`. When no deferred materials require new
+/// textures, returns the input bytes unchanged with count `0` (creating no empty top-level arrays).
+#[cfg(feature = "boa")]
+pub fn materialize_deferred_glb_textures(glb: &[u8]) -> Result<(Vec<u8>, usize), String> {
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+
+    let (mut gltf, mut bin) = crate::glb_compress::parse_glb_chunks(glb)?;
+    struct PendingMat {
+        mat_idx: usize,
+        key: String,
+        recipe: DeferredMaterialRecipe,
+        need_albedo: bool,
+        need_mr: bool,
+        need_norm: bool,
+        need_occ: bool,
+    }
+    let pending: Vec<PendingMat> = gltf["materials"]
+        .as_array()
+        .map(|mats| {
+            mats.iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let recipe = parse_deferred_material_recipe(&m["extras"])?;
+                    let has_base = m["pbrMetallicRoughness"]
+                        .get("baseColorTexture")
+                        .is_some_and(Value::is_object);
+                    let has_mr = m["pbrMetallicRoughness"]
+                        .get("metallicRoughnessTexture")
+                        .is_some_and(Value::is_object);
+                    let has_norm = m.get("normalTexture").is_some_and(Value::is_object);
+                    let has_occ = m.get("occlusionTexture").is_some_and(Value::is_object);
+                    let need_albedo = recipe.has_slot("map") && !has_base;
+                    let need_mr = (recipe.has_slot("roughnessMap")
+                        || recipe.has_slot("metalnessMap"))
+                        && !has_mr;
+                    let need_norm = recipe.has_slot("normalMap") && !has_norm;
+                    let need_occ = recipe.expects_occlusion_slot() && !has_occ;
+                    if !(need_albedo || need_mr || need_norm || need_occ) {
+                        return None;
+                    }
+                    Some(PendingMat {
+                        mat_idx: i,
+                        key: recipe.memo_key(),
+                        recipe,
+                        need_albedo,
+                        need_mr,
+                        need_norm,
+                        need_occ,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if pending.is_empty() {
+        return Ok((glb.to_vec(), 0));
+    }
+
+    // Guard against appending BIN bytes to an external URI buffer or meshopt fallback buffer.
+    if let Some(b0) = gltf["buffers"].get(0) {
+        if b0.get("uri").is_some_and(|v| !v.is_null()) {
+            return Err(
+                "Cannot materialize deferred procedural textures into a GLB with external buffers[0].uri"
+                    .to_string(),
+            );
+        }
+        if b0["extensions"]["EXT_meshopt_compression"]["fallback"].as_bool() == Some(true) {
+            return Err(
+                "Cannot materialize deferred procedural textures into a GLB with EXT_meshopt_compression fallback buffer; decompress meshopt first"
+                    .to_string(),
+            );
+        }
+    }
+
+    // Pre-aggregate required map roles per unique memo key so raw RGBA `PresetMaps` can be dropped
+    // immediately after PNG encoding instead of residing in memory for the whole pass.
+    let mut key_roles: HashMap<String, (bool, bool, bool)> = HashMap::new();
+    for p in &pending {
+        let e = key_roles.entry(p.key.clone()).or_insert((false, false, false));
+        e.0 |= p.need_albedo;
+        e.1 |= p.need_norm;
+        e.2 |= p.need_mr || p.need_occ;
+    }
+
+    let root = gltf.as_object_mut().ok_or("GLB root JSON must be an object")?;
+    let max_synth_bytes =
+        MAX_DEFERRED_SYNTH_BYTES.min(crate::constants::active_limits().max_heap_bytes);
+    let mut synth_bytes = 0usize;
+    let mut sampler_idx: Option<usize> = None;
+
+    // Lazily creates top-level arrays and the shared GL_REPEAT (10497) sampler on first PNG append.
+    let append_png_texture = |root: &mut serde_json::Map<String, Value>,
+                              bin: &mut Vec<u8>,
+                              sampler_slot: &mut Option<usize>,
+                              size: u32,
+                              rgba: &[u8]|
+     -> Result<usize, String> {
+        let png = crate::kernels::encode_png_rgba_level(
+            size,
+            size,
+            rgba,
+            crate::kernels::TEXTURE_PNG_LEVEL,
+        )?;
+        for arr_key in ["bufferViews", "images", "samplers", "textures"] {
+            if !root.get(arr_key).is_some_and(Value::is_array) {
+                root.insert(arr_key.to_string(), Value::Array(Vec::new()));
+            }
+        }
+        let s_idx = match *sampler_slot {
+            Some(i) => i,
+            None => {
+                let samplers = root.get_mut("samplers").and_then(Value::as_array_mut).unwrap();
+                let idx = samplers
+                    .iter()
+                    .position(|s| {
+                        s["magFilter"].as_u64() == Some(9729)
+                            && s["minFilter"].as_u64() == Some(9987)
+                            && s["wrapS"].as_u64() == Some(10497)
+                            && s["wrapT"].as_u64() == Some(10497)
+                    })
+                    .unwrap_or_else(|| {
+                        let i = samplers.len();
+                        samplers.push(json!({
+                            "magFilter": 9729,
+                            "minFilter": 9987,
+                            "wrapS": 10497,
+                            "wrapT": 10497
+                        }));
+                        i
+                    });
+                *sampler_slot = Some(idx);
+                idx
+            }
+        };
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let byte_offset = bin.len();
+        bin.extend_from_slice(&png);
+        let bv_idx = {
+            let bvs = root.get_mut("bufferViews").and_then(Value::as_array_mut).unwrap();
+            let idx = bvs.len();
+            bvs.push(json!({
+                "buffer": 0,
+                "byteOffset": byte_offset,
+                "byteLength": png.len()
+            }));
+            idx
+        };
+        let img_idx = {
+            let imgs = root.get_mut("images").and_then(Value::as_array_mut).unwrap();
+            let idx = imgs.len();
+            imgs.push(json!({
+                "bufferView": bv_idx,
+                "mimeType": "image/png"
+            }));
+            idx
+        };
+        let tex_idx = {
+            let texs = root.get_mut("textures").and_then(Value::as_array_mut).unwrap();
+            let idx = texs.len();
+            texs.push(json!({
+                "sampler": s_idx,
+                "source": img_idx
+            }));
+            idx
+        };
+        Ok(tex_idx)
+    };
+
+    #[derive(Clone, Copy)]
+    struct EncodedTexIndices {
+        albedo_tex: Option<usize>,
+        normal_tex: Option<usize>,
+        orm_tex: Option<usize>,
+    }
+    let mut memo: HashMap<String, EncodedTexIndices> = HashMap::new();
+    let mut used_khr_transform = false;
+    let mut materialized_count = 0usize;
+
+    for item in &pending {
+        let recipe = &item.recipe;
+        let indices = if let Some(&hit) = memo.get(&item.key) {
+            hit
+        } else {
+            let need_bytes = recipe.size.saturating_mul(recipe.size).saturating_mul(12);
+            if memo.len() >= MAX_DEFERRED_MATERIAL_RECIPES
+                || synth_bytes.saturating_add(need_bytes) > max_synth_bytes
+            {
+                continue;
+            }
+            let (want_a, want_n, want_o) = key_roles[&item.key];
+            let maps = recipe.synthesize();
+            synth_bytes = synth_bytes.saturating_add(need_bytes);
+            let dim = recipe.size as u32;
+            let albedo_tex = if want_a {
+                Some(append_png_texture(root, &mut bin, &mut sampler_idx, dim, &maps.albedo)?)
+            } else {
+                None
+            };
+            let normal_tex = if want_n {
+                Some(append_png_texture(root, &mut bin, &mut sampler_idx, dim, &maps.normal)?)
+            } else {
+                None
+            };
+            let orm_tex = if want_o {
+                Some(append_png_texture(root, &mut bin, &mut sampler_idx, dim, &maps.orm)?)
+            } else {
+                None
+            };
+            // `maps` drops here — zero raw RGBA buffers retained across recipes.
+            let enc = EncodedTexIndices { albedo_tex, normal_tex, orm_tex };
+            memo.insert(item.key.clone(), enc);
+            enc
+        };
+
+        let xform = recipe.khr_texture_transform();
+        let make_info = |tex_idx: usize, used_xf: &mut bool| -> Value {
+            let mut info = serde_json::Map::new();
+            info.insert("index".to_string(), json!(tex_idx));
+            if let Some(ref xf) = xform {
+                info.insert("extensions".to_string(), json!({ "KHR_texture_transform": xf }));
+                *used_xf = true;
+            }
+            Value::Object(info)
+        };
+
+        let mats = root.get_mut("materials").and_then(Value::as_array_mut).unwrap();
+        let mat_obj = mats[item.mat_idx].as_object_mut().ok_or("GLB material must be an object")?;
+        if !mat_obj.get("pbrMetallicRoughness").is_some_and(Value::is_object) {
+            mat_obj.insert("pbrMetallicRoughness".to_string(), json!({}));
+        }
+        {
+            let pbr =
+                mat_obj.get_mut("pbrMetallicRoughness").and_then(Value::as_object_mut).unwrap();
+            if item.need_albedo {
+                if let Some(ti) = indices.albedo_tex {
+                    pbr.insert(
+                        "baseColorTexture".to_string(),
+                        make_info(ti, &mut used_khr_transform),
+                    );
+                    let alpha = pbr
+                        .get("baseColorFactor")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.get(3))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(1.0)
+                        .clamp(0.0, 1.0);
+                    pbr.insert(
+                        "baseColorFactor".to_string(),
+                        json!([
+                            recipe.base_tint[0].clamp(0.0, 1.0),
+                            recipe.base_tint[1].clamp(0.0, 1.0),
+                            recipe.base_tint[2].clamp(0.0, 1.0),
+                            alpha
+                        ]),
+                    );
+                }
+            }
+            if item.need_mr {
+                if let Some(ti) = indices.orm_tex {
+                    pbr.insert(
+                        "metallicRoughnessTexture".to_string(),
+                        make_info(ti, &mut used_khr_transform),
+                    );
+                }
+                if recipe.has_slot("roughnessMap") {
+                    pbr.insert(
+                        "roughnessFactor".to_string(),
+                        json!(recipe.base_roughness.clamp(0.0, 1.0)),
+                    );
+                }
+                if recipe.has_slot("metalnessMap") {
+                    pbr.insert(
+                        "metallicFactor".to_string(),
+                        json!(recipe.base_metalness.clamp(0.0, 1.0)),
+                    );
+                }
+            }
+        }
+        if item.need_norm {
+            if let Some(ti) = indices.normal_tex {
+                let mut info = make_info(ti, &mut used_khr_transform);
+                if (recipe.normal_scale - 1.0).abs() > 1e-6 {
+                    info.as_object_mut()
+                        .unwrap()
+                        .insert("scale".to_string(), json!(recipe.normal_scale));
+                }
+                mat_obj.insert("normalTexture".to_string(), info);
+            }
+        }
+        if item.need_occ {
+            if let Some(ti) = indices.orm_tex {
+                let mut info = make_info(ti, &mut used_khr_transform);
+                if (recipe.ao_strength - 1.0).abs() > 1e-6 {
+                    info.as_object_mut()
+                        .unwrap()
+                        .insert("strength".to_string(), json!(recipe.ao_strength));
+                }
+                mat_obj.insert("occlusionTexture".to_string(), info);
+            }
+        }
+        if let Some(rec_obj) = mat_obj
+            .get_mut("extras")
+            .and_then(Value::as_object_mut)
+            .and_then(|e| e.get_mut("xr"))
+            .and_then(Value::as_object_mut)
+            .and_then(|x| x.get_mut("material"))
+            .and_then(Value::as_object_mut)
+        {
+            rec_obj.insert("deferred".to_string(), json!(false));
+        }
+        materialized_count += 1;
+    }
+
+    if materialized_count == 0 {
+        return Ok((glb.to_vec(), 0));
+    }
+
+    if used_khr_transform {
+        if !root.get("extensionsUsed").is_some_and(Value::is_array) {
+            root.insert("extensionsUsed".to_string(), Value::Array(Vec::new()));
+        }
+        let exts = root.get_mut("extensionsUsed").and_then(Value::as_array_mut).unwrap();
+        if !exts.iter().any(|v| v.as_str() == Some("KHR_texture_transform")) {
+            exts.push(json!("KHR_texture_transform"));
+        }
+    }
+    if !bin.is_empty() {
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        if !root.get("buffers").is_some_and(Value::is_array) {
+            root.insert("buffers".to_string(), json!([{ "byteLength": bin.len() }]));
+        } else {
+            let bufs = root.get_mut("buffers").and_then(Value::as_array_mut).unwrap();
+            if bufs.is_empty() {
+                bufs.push(json!({ "byteLength": bin.len() }));
+            } else if let Some(b0) = bufs[0].as_object_mut() {
+                b0.insert("byteLength".to_string(), json!(bin.len()));
+            }
+        }
+    }
+    let out = crate::glb_compress::assemble_glb(&gltf, &bin)?;
+    Ok((out, materialized_count))
+}
+
 /// FNV-1a 32-bit checksum used by the cross-language parity tests.
 pub fn fnv1a32(bytes: &[u8]) -> u32 {
     let mut h = 0x811c_9dc5u32;
@@ -1731,6 +2459,343 @@ mod parity {
             let got = [fnv1a32(&m.albedo), fnv1a32(&m.normal), fnv1a32(&m.orm)];
             assert_eq!(got, PARITY_HASHES[kind as usize], "{}", MATERIAL_PRESETS[kind as usize]);
         }
+    }
+
+    #[cfg(feature = "boa")]
+    #[test]
+    fn parse_deferred_recipe_validates_clamps_and_memo_keys() {
+        use serde_json::json;
+
+        // Rejects missing / false deferred, unknown preset, malformed hex, non-positive boardAspect
+        assert!(parse_deferred_material_recipe(&json!({})).is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "wood", "deferred": false } }
+        }))
+        .is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "unknown", "deferred": true } }
+        }))
+        .is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "wood", "color": "#12345", "deferred": true } }
+        }))
+        .is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "wood", "color2": "blue", "deferred": true } }
+        }))
+        .is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "shiplap", "boardAspect": 0.0, "deferred": true } }
+        }))
+        .is_none());
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "wood", "baseTint": [-1.0, 1.0, 1.0], "deferred": true } }
+        }))
+        .is_none());
+
+        // Clamps size & scale parity and lowercases hex
+        let r = parse_deferred_material_recipe(&json!({
+            "xr": { "material": {
+                "preset": "brick",
+                "size": 99999,
+                "scale": -5,
+                "color": "#AA5500",
+                "aoStrength": 0.65,
+                "baseTint": [0.5, 0.25, 0.125],
+                "baseRoughness": 0.9,
+                "baseMetalness": 0.0,
+                "normalScale": 1.4,
+                "repeat": [3, 2],
+                "offset": [0.1, 0.2],
+                "rotation": 0.5,
+                "deferred": true
+            }}
+        }))
+        .expect("valid deferred brick recipe");
+        assert_eq!(r.size, 1024);
+        assert_eq!(r.scale, 2);
+        assert_eq!(r.color_hex, "#aa5500");
+        assert!((r.ao_strength - 0.65).abs() < 1e-9);
+        assert!(r.expects_occlusion_slot());
+        assert_eq!(r.base_tint, [0.5, 0.25, 0.125]);
+        assert!((r.base_metalness - 0.0).abs() < 1e-9);
+
+        // Identical pixel params with different UV transform & tint share memo_key
+        let r2 = parse_deferred_material_recipe(&json!({
+            "xr": { "material": {
+                "preset": "brick",
+                "size": 1024,
+                "scale": 2,
+                "color": "#aa5500",
+                "repeat": [1, 1],
+                "includeAo": false,
+                "deferred": true
+            }}
+        }))
+        .expect("second brick recipe");
+        assert_eq!(r.memo_key(), r2.memo_key());
+        assert!(!r2.expects_occlusion_slot());
+
+        // Shiplap buttJoints / boardAspect + all 24 presets accepted
+        let ship = parse_deferred_material_recipe(&json!({
+            "xr": { "material": {
+                "preset": "shiplap",
+                "size": 32,
+                "buttJoints": 0,
+                "boardAspect": 4,
+                "deferred": true
+            }}
+        }))
+        .expect("shiplap recipe");
+        assert_eq!(ship.butt_joints, 0);
+        assert!((ship.board_aspect - 4.0).abs() < 1e-9);
+        for (idx, name) in MATERIAL_PRESETS.iter().enumerate() {
+            let parsed = parse_deferred_material_recipe(&json!({
+                "xr": { "material": { "preset": name, "size": 16, "deferred": true } }
+            }))
+            .expect(name);
+            assert_eq!(parsed.kind, idx as u32);
+            assert_eq!(parsed.expects_occlusion_slot(), preset_has_ao(idx as u32));
+        }
+    }
+
+    #[cfg(feature = "boa")]
+    #[test]
+    fn materialize_deferred_glb_dedups_shares_orm_and_caps_at_128() {
+        use serde_json::json;
+
+        // 1. Two materials sharing asphalt recipe (second with repeat) -> 3 images total, shared ORM
+        let gltf = json!({
+            "asset": { "version": "2.0" },
+            "materials": [
+                {
+                    "name": "road_a",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.1, 0.1, 0.1, 0.8],
+                        "roughnessFactor": 0.8,
+                        "metallicFactor": 0.0
+                    },
+                    "extras": { "xr": { "material": {
+                        "preset": "asphalt", "size": 16, "scale": 32, "seed": 5,
+                        "baseTint": [0.9, 0.8, 0.7], "baseRoughness": 1.0, "baseMetalness": 0.0,
+                        "aoStrength": 0.7, "normalScale": 1.3, "deferred": true
+                    }}}
+                },
+                {
+                    "name": "road_b",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.1, 0.1, 0.1, 1.0],
+                        "roughnessFactor": 0.8,
+                        "metallicFactor": 0.0
+                    },
+                    "extras": { "xr": { "material": {
+                        "preset": "asphalt", "size": 16, "scale": 32, "seed": 5,
+                        "repeat": [4, 2], "baseMetalness": 0.0, "deferred": true
+                    }}}
+                }
+            ]
+        });
+        let raw_glb = crate::glb_compress::assemble_glb(&gltf, &[]).expect("assemble");
+        let (mat_glb, count) = materialize_deferred_glb_textures(&raw_glb).expect("materialize");
+        assert_eq!(count, 2);
+        let (out_json, _out_bin) = crate::glb_compress::parse_glb_chunks(&mat_glb).expect("parse");
+        assert_eq!(out_json["images"].as_array().unwrap().len(), 3, "memo dedup across 2 mats");
+        assert_eq!(out_json["samplers"][0]["wrapS"].as_u64(), Some(10497));
+        let m0 = &out_json["materials"][0];
+        assert_eq!(
+            m0["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"],
+            m0["occlusionTexture"]["index"],
+            "shared ORM texture across MR & occlusion"
+        );
+        assert!((m0["occlusionTexture"]["strength"].as_f64().unwrap() - 0.7).abs() < 1e-6);
+        assert!((m0["normalTexture"]["scale"].as_f64().unwrap() - 1.3).abs() < 1e-6);
+        assert!(
+            (m0["pbrMetallicRoughness"]["baseColorFactor"][0].as_f64().unwrap() - 0.9).abs() < 1e-6
+        );
+        assert!(
+            (m0["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64().unwrap() - 0.8).abs() < 1e-6
+        );
+        assert_eq!(m0["extras"]["xr"]["material"]["deferred"], json!(false));
+        let m1 = &out_json["materials"][1];
+        assert_eq!(
+            m1["pbrMetallicRoughness"]["baseColorTexture"]["extensions"]["KHR_texture_transform"]
+                ["scale"],
+            json!([4.0, 2.0])
+        );
+        assert!(out_json["extensionsUsed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("KHR_texture_transform")));
+
+        // Calling again on already-materialized GLB is a no-op
+        let (noop_glb, noop_count) = materialize_deferred_glb_textures(&mat_glb).expect("noop");
+        assert_eq!(noop_count, 0);
+        assert_eq!(noop_glb, mat_glb);
+
+        // 2. Cap at MAX_DEFERRED_MATERIAL_RECIPES (128) unique keys
+        let mats: Vec<_> = (0..130u32)
+            .map(|seed| {
+                json!({
+                    "name": format!("m_{seed}"),
+                    "pbrMetallicRoughness": {},
+                    "extras": { "xr": { "material": {
+                        "preset": "checkerboard", "size": 16, "seed": seed,
+                        "slots": ["map"], "deferred": true
+                    }}}
+                })
+            })
+            .collect();
+        let big_glb = crate::glb_compress::assemble_glb(
+            &json!({ "asset": { "version": "2.0" }, "materials": mats }),
+            &[],
+        )
+        .expect("assemble big");
+        let (big_out, big_count) = materialize_deferred_glb_textures(&big_glb).expect("mat big");
+        assert_eq!(big_count, MAX_DEFERRED_MATERIAL_RECIPES);
+        let (big_json, _) = crate::glb_compress::parse_glb_chunks(&big_out).expect("parse big");
+        assert_eq!(big_json["images"].as_array().unwrap().len(), MAX_DEFERRED_MATERIAL_RECIPES);
+    }
+
+    #[cfg(feature = "boa")]
+    #[test]
+    fn deferred_audit_regressions_caps_buffers_clamping_and_parsing() {
+        use serde_json::json;
+
+        // P1-7: aoMapIntensity: null falls through to aoStrength
+        let ao_rec = parse_deferred_material_recipe(&json!({
+            "xr": { "material": {
+                "preset": "brick", "aoMapIntensity": null, "aoStrength": 0.42, "deferred": true
+            }}
+        }))
+        .expect("aoMapIntensity null falls through");
+        assert!((ao_rec.ao_strength - 0.42).abs() < 1e-9);
+
+        // P2: non-null non-array slots rejected
+        assert!(parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "brick", "slots": "bad", "deferred": true }}
+        }))
+        .is_none());
+
+        // P2: -0.0 normalizes to 0.0 in memo_key
+        let mut r_pos = parse_deferred_material_recipe(&json!({
+            "xr": { "material": { "preset": "shiplap", "roughness": 0.0, "normalStrength": 0.0, "deferred": true }}
+        }))
+        .unwrap();
+        let mut r_neg = r_pos.clone();
+        r_pos.roughness = 0.0;
+        r_neg.roughness = -0.0;
+        r_neg.normal_strength = -0.0;
+        assert_eq!(r_pos.memo_key(), r_neg.memo_key());
+
+        // P1-1 & P1-2: already-populated deferred material is a no-op with NO empty arrays created
+        let filled_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "materials": [{
+                    "name": "already_has_map",
+                    "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } },
+                    "extras": { "xr": { "material": {
+                        "preset": "wood", "size": 16, "slots": ["map"], "deferred": true
+                    }}}
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (filled_out, filled_cnt) =
+            materialize_deferred_glb_textures(&filled_glb).expect("already populated");
+        assert_eq!(filled_cnt, 0);
+        assert_eq!(filled_out, filled_glb);
+        let (filled_json, _) = crate::glb_compress::parse_glb_chunks(&filled_out).unwrap();
+        assert!(filled_json.get("bufferViews").is_none());
+        assert!(filled_json.get("images").is_none());
+        assert!(filled_json.get("samplers").is_none());
+        assert!(filled_json.get("textures").is_none());
+
+        // P1-1: cumulative byte ceiling bounded by max_heap_bytes (32x32x12 = 12288 B -> 25000 fits 2)
+        let mut lim = crate::constants::CompilerLimits::strict();
+        lim.max_heap_bytes = 25_000;
+        let cap_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "materials": [
+                    { "pbrMetallicRoughness": {}, "extras": { "xr": { "material": { "preset": "checkerboard", "size": 32, "seed": 1, "slots": ["map"], "deferred": true }}}},
+                    { "pbrMetallicRoughness": {}, "extras": { "xr": { "material": { "preset": "checkerboard", "size": 32, "seed": 2, "slots": ["map"], "deferred": true }}}},
+                    { "pbrMetallicRoughness": {}, "extras": { "xr": { "material": { "preset": "checkerboard", "size": 32, "seed": 3, "slots": ["map"], "deferred": true }}}},
+                    { "pbrMetallicRoughness": {}, "extras": { "xr": { "material": { "preset": "checkerboard", "size": 32, "seed": 1, "slots": ["map"], "deferred": true }}}}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (cap_out, cap_cnt) =
+            crate::constants::with_limits(lim, || materialize_deferred_glb_textures(&cap_glb))
+                .expect("byte cap materialize");
+        assert_eq!(cap_cnt, 3, "2 unique recipes (24576 B <= 25000 B) + 1 cached duplicate");
+        let (cap_json, _) = crate::glb_compress::parse_glb_chunks(&cap_out).unwrap();
+        assert_eq!(cap_json["images"].as_array().unwrap().len(), 2);
+        assert!(cap_json["materials"][2]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
+        assert_eq!(
+            cap_json["materials"][3]["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+            cap_json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+        );
+
+        // P1-2: external buffers[0].uri and meshopt fallback buffer rejected
+        let ext_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "buffers": [{ "byteLength": 16, "uri": "external.bin" }],
+                "materials": [{
+                    "pbrMetallicRoughness": {},
+                    "extras": { "xr": { "material": { "preset": "wood", "size": 16, "slots": ["map"], "deferred": true }}}
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        assert!(materialize_deferred_glb_textures(&ext_glb).is_err());
+
+        let fb_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "buffers": [{ "byteLength": 16, "extensions": { "EXT_meshopt_compression": { "fallback": true } } }],
+                "materials": [{
+                    "pbrMetallicRoughness": {},
+                    "extras": { "xr": { "material": { "preset": "wood", "size": 16, "slots": ["map"], "deferred": true }}}
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        assert!(materialize_deferred_glb_textures(&fb_glb).is_err());
+
+        // P1-3: baseTint and alpha clamped to [0, 1] on restore
+        let clamp_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "materials": [{
+                    "pbrMetallicRoughness": { "baseColorFactor": [0.1, 0.1, 0.1, 1.5] },
+                    "extras": { "xr": { "material": {
+                        "preset": "wood", "size": 16, "slots": ["map"],
+                        "baseTint": [2.0, 0.5, 0.25], "deferred": true
+                    }}}
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (clamp_out, clamp_cnt) = materialize_deferred_glb_textures(&clamp_glb).unwrap();
+        assert_eq!(clamp_cnt, 1);
+        let (clamp_json, _) = crate::glb_compress::parse_glb_chunks(&clamp_out).unwrap();
+        let bc = clamp_json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"]
+            .as_array()
+            .unwrap();
+        assert_eq!(bc[0].as_f64(), Some(1.0));
+        assert_eq!(bc[1].as_f64(), Some(0.5));
+        assert_eq!(bc[2].as_f64(), Some(0.25));
+        assert_eq!(bc[3].as_f64(), Some(1.0));
+        assert_eq!(MAX_DEFERRED_SYNTH_BYTES, 128 * 1024 * 1024);
     }
 }
 
