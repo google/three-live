@@ -893,6 +893,50 @@
       }
     },
     {
+      "id": "attr:solar-longitude",
+      "category": "attribute",
+      "name": "<three-live solar-longitude>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Geographic longitude in degrees (-180..180, East positive; reflected via solarLongitude) driving Spencer/NOAA equation-of-time & solar meridian offset and re-solving active symbolic solar events dynamically (see three-live/tests/solar_attrs_and_compile_async_test.ts)."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "XRSolarOptions.longitude (-180..180, clamped) drives DaylightController.computeSolarPosition and solveSolarEvents via XRLiveRealityKitSession.setSolarOptions with automatic symbolic solar-event re-resolution."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "SolarOptions.longitude (-180..180, clamped) drives DaylightController.computeSolarPosition and solveSolarEvents via ThreeLiveFilamentRenderer.setSolarOptions with automatic symbolic solar-event re-resolution."
+        }
+      }
+    },
+    {
+      "id": "attr:solar-tz",
+      "category": "attribute",
+      "name": "<three-live solar-tz>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Timezone UTC offset in hours (-14..14, e.g. -7 for PDT, -8 for PST; defaults to longitude/15 local mean solar time; reflected via solarTz) driving local civil clock solar position and symbolic event re-resolution (see three-live/tests/solar_attrs_and_compile_async_test.ts)."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "XRSolarOptions.tzOffsetHours (-14..14, clamped; defaults to longitude/15) drives DaylightController.computeSolarPosition and solveSolarEvents (e.g. PDT -7 vs PST -8 +1.0 h shift) via XRLiveRealityKitSession.setSolarOptions."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "SolarOptions.tzOffsetHours (-14..14, clamped; defaults to longitude/15) drives DaylightController.computeSolarPosition and solveSolarEvents (e.g. PDT -7 vs PST -8 +1.0 h shift) via ThreeLiveFilamentRenderer.setSolarOptions."
+        }
+      }
+    },
+    {
       "id": "attr:solar-date",
       "category": "attribute",
       "name": "<three-live solar-date>",

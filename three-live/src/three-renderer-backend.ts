@@ -55,6 +55,31 @@ export interface ThreeRendererBackendHandle {
 
 export interface ThreeRendererBackendOptions {
   preserveDrawingBuffer?: boolean;
+  /**
+   * Enable Three.js per-shader compile/link `getShaderParameter` error checks.
+   * Defaults to `false` to avoid synchronous GPU pipeline stalls during first render;
+   * pass `true` when debugging custom shaders.
+   */
+  checkShaderErrors?: boolean;
+}
+
+/**
+ * Applies `renderer.debug.checkShaderErrors` (default `false`) while tolerating
+ * headless mocks and frozen/read-only `debug` objects.
+ */
+export function applyShaderErrorChecking(
+  // tslint:disable-next-line:no-any Three.js WebGL/WebGPU renderer or mock.
+  renderer: any,
+  enabled = false,
+): void {
+  try {
+    const dbg = renderer?.debug;
+    if (dbg && typeof dbg === 'object') {
+      dbg.checkShaderErrors = enabled === true;
+    }
+  } catch {
+    // Ignore frozen or read-only debug properties on custom/mock renderers.
+  }
 }
 
 export type ThreeRendererBackendFactory = (
@@ -168,6 +193,7 @@ export function createThreeRendererBackend(
       preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       powerPreference: 'high-performance',
     });
+    applyShaderErrorChecking(renderer, opts?.checkShaderErrors);
     return {
       renderer,
       ready: Promise.resolve(),

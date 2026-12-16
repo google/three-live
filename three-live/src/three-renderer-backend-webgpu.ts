@@ -26,8 +26,10 @@
 import {LightProbe, WebGPURenderer} from 'three';
 import {getSharedRegistry} from './plugin';
 import {
+  applyShaderErrorChecking,
   createHeadlessFallbackRenderer,
   type ThreeRendererBackendHandle,
+  type ThreeRendererBackendOptions,
 } from './three-renderer-backend';
 import {installWebGPUPassContext} from './webgpu-pass-context';
 
@@ -39,6 +41,7 @@ if (typeof LightProbe === 'function') {
 export function createWebGPURendererBackend(
   canvas: HTMLCanvasElement,
   preferWebGPU = true,
+  opts?: ThreeRendererBackendOptions,
 ): ThreeRendererBackendHandle {
   const hasWebGPU =
     preferWebGPU &&
@@ -64,14 +67,18 @@ export function createWebGPURendererBackend(
   }
 
   // tslint:disable-next-line:no-any WebGPURenderer from three/webgpu
-  const makeRenderer = (forceWebGL: boolean): any =>
-    new WebGPURenderer({
+  const makeRenderer = (forceWebGL: boolean): any => {
+    const r = new WebGPURenderer({
       canvas,
       antialias: true,
       alpha: true,
+      preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       forceWebGL,
       powerPreference: 'high-performance',
     });
+    applyShaderErrorChecking(r, opts?.checkShaderErrors);
+    return r;
+  };
 
   let renderer = makeRenderer(!hasWebGPU);
   const handle: ThreeRendererBackendHandle = {
@@ -111,4 +118,8 @@ export function createWebGPURendererBackend(
   return handle;
 }
 
-export {createWebGPURendererBackend as createThreeRendererBackend};
+export {
+  applyShaderErrorChecking,
+  createWebGPURendererBackend as createThreeRendererBackend,
+  type ThreeRendererBackendOptions,
+};

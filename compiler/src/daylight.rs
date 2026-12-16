@@ -3282,4 +3282,62 @@ mod tests {
                 < 1e-5
         );
     }
+
+    #[test]
+    fn solar_longitude_and_tz_offset_parity() {
+        let oak_pdt = SolarOptions {
+            latitude: 37.8044,
+            longitude: Some(-122.2711),
+            date: Some("2026-06-21".into()),
+            tz_offset_hours: Some(-7.0),
+            ..Default::default()
+        };
+        let oak_pst = SolarOptions { tz_offset_hours: Some(-8.0), ..oak_pdt.clone() };
+        let oak_lmst = SolarOptions { tz_offset_hours: None, ..oak_pdt.clone() };
+        let pdt = solve_solar_events_with_options(&oak_pdt);
+        let pst = solve_solar_events_with_options(&oak_pst);
+        let lmst = solve_solar_events_with_options(&oak_lmst);
+        assert!((pdt.solar_noon_hours - 13.173723).abs() < 1e-4);
+        assert!((pst.solar_noon_hours - 12.173570).abs() < 1e-4);
+        assert!(((pdt.solar_noon_hours - pst.solar_noon_hours) - 1.0).abs() < 1e-3);
+        assert!((pdt.sunset.unwrap() - 20.567810).abs() < 1e-4);
+        assert!((pst.sunset.unwrap() - 19.567644).abs() < 1e-4);
+        assert!(lmst.solar_noon_hours > 11.9 && lmst.solar_noon_hours < 12.2);
+
+        // Zero longitude/tz (Prime Meridian / UTC) and clamping (-180..180, -14..14).
+        let utc0 = solve_solar_events_with_options(&SolarOptions {
+            latitude: 37.8044,
+            longitude: Some(0.0),
+            date: Some("2026-06-21".into()),
+            tz_offset_hours: Some(0.0),
+            ..Default::default()
+        });
+        assert!((utc0.solar_noon_hours - lmst.solar_noon_hours).abs() < 1e-4);
+        for (raw_lon, raw_tz, exp_lon, exp_tz) in
+            [(-250.0, -20.0, -180.0, -14.0), (250.0, 20.0, 180.0, 14.0)]
+        {
+            let clamped = compute_solar_position(
+                &SolarOptions {
+                    latitude: 37.8044,
+                    longitude: Some(raw_lon),
+                    date: Some("2026-06-21".into()),
+                    tz_offset_hours: Some(raw_tz),
+                    ..Default::default()
+                },
+                12.0,
+            );
+            let edge = compute_solar_position(
+                &SolarOptions {
+                    latitude: 37.8044,
+                    longitude: Some(exp_lon),
+                    date: Some("2026-06-21".into()),
+                    tz_offset_hours: Some(exp_tz),
+                    ..Default::default()
+                },
+                12.0,
+            );
+            assert!((clamped.elevation_deg - edge.elevation_deg).abs() < 1e-6);
+            assert!((clamped.azimuth_deg - edge.azimuth_deg).abs() < 1e-6);
+        }
+    }
 }

@@ -123,7 +123,9 @@ async function run(): Promise<void> {
       'sky-clouds',
       'ibl-neutrality',
       'solar-latitude',
+      'solar-longitude',
       'solar-date',
+      'solar-tz',
       'north-yaw',
       'fog',
     ]) {
