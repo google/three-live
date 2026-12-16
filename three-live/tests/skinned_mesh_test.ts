@@ -200,7 +200,8 @@ console.log('=== Testing Phase C3: SkinnedMesh & OpenUSD UsdSkel ===');
   );
 }
 
-// 2. 8-weight skinning (JOINTS_1/WEIGHTS_1), NaN/out-of-range sanitization, weight normalization
+// 2. skinIndex1/skinWeight1 (ignored by Three.js rendering) are not exported;
+//    NaN/out-of-range sanitization; unnormalized / zero weights emit TL114.
 {
   resetCompilerState();
   const scene = new Scene();
@@ -212,7 +213,7 @@ console.log('=== Testing Phase C3: SkinnedMesh & OpenUSD UsdSkel ===');
   const sw1 = new Float32Array(n * 4);
   for (let i = 0; i < n; i++) {
     // Vertex has: valid bone 0 (weight 2), out-of-range bone 99 (weight 5), NaN weight, negative weight,
-    // and bone 1 in set 1 (weight 2) -> after sanitization, bone 0 = 0.5 and bone 1 = 0.5!
+    // and bone 1 in set 1 (weight 2). Three.js ignores set 1, so only bone 0 survives (weight 1).
     si0[i * 4] = 0;
     sw0[i * 4] = 2.0;
     si0[i * 4 + 1] = 99;
@@ -224,6 +225,8 @@ console.log('=== Testing Phase C3: SkinnedMesh & OpenUSD UsdSkel ===');
     si1[i * 4] = 1;
     sw1[i * 4] = 2.0;
   }
+  // One vertex with zero total weight.
+  sw0[0] = 0;
   geo.setAttribute('skinIndex', new BufferAttribute(si0, 4));
   geo.setAttribute('skinWeight', new BufferAttribute(sw0, 4));
   geo.setAttribute('skinIndex1', new BufferAttribute(si1, 4));
@@ -233,24 +236,38 @@ console.log('=== Testing Phase C3: SkinnedMesh & OpenUSD UsdSkel ===');
   const b1 = new Bone();
   b0.add(b1);
   const mesh = new SkinnedMesh(geo, new MeshStandardMaterial());
+  mesh.name = 'EightWeights';
   mesh.add(b0);
   mesh.bind(new Skeleton([b0, b1]));
   scene.add(mesh);
 
-  const glb = sceneToGLB(scene);
+  const diags: any[] = [];
+  const glb = sceneToGLB(scene, {diagnosticsOut: diags});
   const {gltf, bin} = parseGLB(glb);
   const attrs = gltf.meshes[0].primitives[0].attributes;
-  assert(typeof attrs.JOINTS_1 === 'number', '8-weight mesh emits JOINTS_1');
-  assert(typeof attrs.WEIGHTS_1 === 'number', '8-weight mesh emits WEIGHTS_1');
+  assert(attrs.JOINTS_1 === undefined, 'skinIndex1 set (ignored by Three.js) is not exported as JOINTS_1');
+  assert(attrs.WEIGHTS_1 === undefined, 'skinWeight1 set (ignored by Three.js) is not exported as WEIGHTS_1');
 
   const j0 = readIntAccessor(gltf, bin, attrs.JOINTS_0);
   const w0 = readFloatAccessor(gltf, bin, attrs.WEIGHTS_0);
-  const w1 = readFloatAccessor(gltf, bin, attrs.WEIGHTS_1);
-  assert(j0[1] === 0 && w0[1] === 0, 'Out-of-range joint 99 clamped to joint 0 with weight 0');
-  assert(w0[2] === 0 && w0[3] === 0, 'NaN and negative weights sanitized to 0');
+  assert(j0[5] === 0 && w0[5] === 0, 'Out-of-range joint 99 clamped to joint 0 with weight 0');
+  assert(w0[6] === 0 && w0[7] === 0, 'NaN and negative weights sanitized to 0');
   assert(
-    Math.abs(w0[0]! - 0.5) < 1e-4 && Math.abs(w1[0]! - 0.5) < 1e-4,
-    `Weights across WEIGHTS_0 + WEIGHTS_1 normalize to sum 1.0 (${w0[0]} + ${w1[0]})`,
+    Math.abs(w0[4]! - 1) < 1e-4,
+    `Set-0 weights normalize on their own (not across set 1) (${w0[4]})`,
+  );
+  assert(
+    diags.some((d) => d.code === 'TL114' && d.symbol === 'SkinnedMesh.skinIndex1'),
+    'skinIndex1/skinWeight1 emit a TL114 note',
+  );
+  assert(
+    diags.some(
+      (d) =>
+        d.code === 'TL114' &&
+        d.symbol === 'SkinnedMesh.skinWeight' &&
+        new RegExp(`: 1 zero-weight and ${n - 1} unnormalized`).test(d.message),
+    ),
+    'Zero-weight and unnormalized vertices emit a TL114 count',
   );
 }
 

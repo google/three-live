@@ -4180,7 +4180,7 @@
     {
       "id": "runtime:compiler-skinned-mesh",
       "category": "runtime",
-      "name": "SkinnedMesh & Skeleton glTF 2.0 skinning (skins[], JOINTS_0/1, WEIGHTS_0/1), OpenUSD UsdSkel export, and Rust/mobile skin playback",
+      "name": "SkinnedMesh & Skeleton glTF 2.0 skinning (skins[], JOINTS_0/WEIGHTS_0 export matching Three.js 4-influence skinning; JOINTS_1/WEIGHTS_1 read on playback), OpenUSD UsdSkel export, and Rust/mobile skin playback",
       "platforms": {
         "web": {
           "status": "supported",

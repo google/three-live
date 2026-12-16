@@ -123,6 +123,7 @@ class KhrAnimationPointerPlayerTest {
     val glb = packGlb(gltfJson, binFloats)
     val session = XRLiveRuntimeSession.fromGlb(glb)
     assertNotNull(session.pointerAnimPlayer)
+    assertTrue(session.pointerAnimPlayer!!.warnings.isEmpty())
     assertEquals(2.0, session.animationDuration, 1e-6)
 
     var lastBaseColor: FloatArray? = null
@@ -197,5 +198,52 @@ class KhrAnimationPointerPlayerTest {
     assertTrue(out[0] >= 0.5f)
     KhrAnimationPointerPlayer.evaluateChannel(visCh, 2.0f, out)
     assertFalse(out[0] >= 0.5f)
+  }
+
+  @Test
+  fun warnsWhenMorphWeightsExceedSixteenTargets() {
+    val targetCount = 17
+    // BIN: times [0, 1], then 2 keys x 17 weights (key 1 ramps weight k to k / 16).
+    val weights = FloatArray(2 * targetCount) { i -> if (i < targetCount) 0f else (i - targetCount) / 16f }
+    val binFloats = floatArrayOf(0f, 1f) + weights
+    val targets = (0 until targetCount).joinToString(",") { "{\"POSITION\": 0}" }
+    val zeroWeights = (0 until targetCount).joinToString(",") { "0.0" }
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "ManyMorphs", "mesh": 0}],
+        "meshes": [{"name": "ManyMorphs", "weights": [$zeroWeights], "primitives": [{"attributes": {"POSITION": 0}, "targets": [$targets]}]}],
+        "buffers": [{"byteLength": ${binFloats.size * 4}}],
+        "bufferViews": [
+          {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+          {"buffer": 0, "byteOffset": 8, "byteLength": ${weights.size * 4}}
+        ],
+        "accessors": [
+          {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+          {"bufferView": 1, "componentType": 5126, "count": ${weights.size}, "type": "SCALAR"}
+        ],
+        "animations": [{
+          "name": "Morphs",
+          "samplers": [{"input": 0, "interpolation": "LINEAR", "output": 1}],
+          "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]
+        }]
+      }
+      """
+        .trimIndent()
+
+    val session = XRLiveRuntimeSession.fromGlb(packGlb(gltfJson, binFloats))
+    val player = session.pointerAnimPlayer
+    assertNotNull(player)
+    assertEquals(1, player!!.warnings.size)
+    assertTrue(player.warnings[0].startsWith("TL114"))
+    assertTrue(player.warnings[0].contains("17 morph targets"))
+    val ch = player.clips[0].channels[0]
+    assertEquals(KhrAnimationPointerPlayer.MAX_MORPH_WEIGHTS, ch.components)
+    val out = FloatArray(KhrAnimationPointerPlayer.MAX_MORPH_WEIGHTS)
+    KhrAnimationPointerPlayer.evaluateChannel(ch, 1f, out)
+    assertEquals(15f / 16f, out[15], 1e-5f)
   }
 }
