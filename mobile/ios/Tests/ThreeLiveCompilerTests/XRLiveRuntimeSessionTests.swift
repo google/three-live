@@ -2206,6 +2206,37 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
       rustTriExp
     )
 
+    // P5a cross-platform golden interop: pooled multi-mesh TRIANGLES (0xfe 0x00 reset + 6-byte
+    // odd-count alignment padding at 546..<552) and pooled OCTAHEDRAL normals sliced by byteOffset.
+    let pooledTriEnc = fromHex(
+      "e1f000f000f000f000f000f000fe00f000f000f000f000f000ff170e170e170e170e170e170e100e100e100e100e100e100e100e100e100e10ff1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1f0f1fffffffffffffff007f0002ff1f221f221f221f221f221f221f221f221f221f221f221f221f221f221f221f221f22ff390207ff080207ff080207ff0500009a0878027602007687566778a9866589689801690000"
+    )
+    let pooledTriDec = try MeshoptDecoder.decodeBuffer(
+      pooledTriEnc, count: 285, byteStride: 2, mode: "TRIANGLES")
+    XCTAssertEqual(pooledTriDec.count, 570)
+    func u16Slice(_ d: Data, byteOffset: Int, count: Int) -> [UInt16] {
+      (0..<count).map { i in
+        let o = byteOffset + i * 2
+        return UInt16(d[o]) | (UInt16(d[o + 1]) << 8)
+      }
+    }
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 0, count: 6), [0, 1, 2, 0, 2, 3])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 72, count: 6), [0, 1, 2, 0, 2, 3])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 144, count: 6), [0, 17, 1, 1, 17, 18])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 336, count: 6), [0, 17, 1, 1, 17, 18])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 528, count: 9), [4, 5, 1, 5, 6, 2, 6, 7, 3])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 546, count: 3), [0, 0, 0])
+    XCTAssertEqual(u16Slice(pooledTriDec, byteOffset: 552, count: 9), [4, 5, 1, 5, 6, 2, 6, 7, 3])
+
+    let pooledOctEnc = fromHex(
+      "a0d5550100c0c000fefdc0c0c0c0fe04fefec000c0c0fdfe04fecc68cc00cc68cc00c478c400c478c43fc0303f4a36344a044a3436cff00c0f4a4a36344a044a34f3ff9f6f364a42302e3a080744083afcffe7db2e304242302e3a08074408ff0000003a2e304255750100c000c0fe04c00000c0fefe00c0c00004fef333f333403c3b3c3b083a393a39c03fffc0474a36344a49333549000ffff04a36344a4933354900002308020107392d2f4142302e3a089ce7ffff070807392d2f4142302e3ae700000008070000000000000000000000000000000000000000000000000000000000000000000000007f00"
+    )
+    let pooledOctDec = try MeshoptDecoder.decodeBuffer(
+      pooledOctEnc, count: 132, byteStride: 4, mode: "ATTRIBUTES", filter: "OCTAHEDRAL")
+    XCTAssertEqual(pooledOctDec.count, 528)
+    XCTAssertEqual(Data(pooledOctDec[0..<16]), fromHex("00007f0000007f0000007f0000007f00"))
+    XCTAssertEqual(Data(pooledOctDec[392..<408]), fromHex("00eb7d0030ec740059ec590074ec3000"))
+
     var exp = Data([1, 0, 0, 0xFF])  // (-1 << 24) | 1 LE
     MeshoptDecoder.applyFilter(&exp, count: 1, byteStride: 4, filter: "EXPONENTIAL")
     let bits =

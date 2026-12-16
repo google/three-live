@@ -104,7 +104,9 @@ mod boa_api {
         MAX_COMPILER_EXTENSION_NAME_CHARS, MAX_TOTAL_COMPILER_EXTENSION_BYTES,
     };
     pub use crate::glb::read_glb;
-    pub use crate::glb_compress::{compress_glb, decompress_meshopt_glb, GlbCompression};
+    pub use crate::glb_compress::{
+        compress_glb, decompress_meshopt_glb, pool_glb_buffer_views, GlbCompression,
+    };
     pub use crate::mcp::*;
     pub use crate::reference::{
         compare_scene_to_reference, decode_reference_image, encode_rgba_png_data_url,

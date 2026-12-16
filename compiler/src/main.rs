@@ -1220,7 +1220,13 @@ fn run(command: Commands) {
                     ) {
                         Ok(bytes) => {
                             let resolved = maybe_resolve_glb(bytes);
-                            match three_live_compiler::compress_glb(&resolved, glb_compression) {
+                            let packed =
+                                if glb_compression == three_live_compiler::GlbCompression::None {
+                                    three_live_compiler::pool_glb_buffer_views(&resolved)
+                                } else {
+                                    three_live_compiler::compress_glb(&resolved, glb_compression)
+                                };
+                            match packed {
                                 Ok(compressed) => (compressed, "glb"),
                                 Err(err) => {
                                     eprintln!("GLB compression error: {}", err);

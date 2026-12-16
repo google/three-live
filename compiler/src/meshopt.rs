@@ -971,6 +971,34 @@ pub fn encode_index_buffer(
         let mut b = read_idx(t * 3 + 1);
         let mut c = read_idx(t * 3 + 2);
 
+        // At pooled primitive boundaries that restart at (0, 1, 2), emit the standard
+        // `0xfe 0x00` reset (`next = 0`) so sequential vertex prediction stays hot.
+        if next >= 3
+            && ((a == 0 && b == 1 && c == 2)
+                || (b == 0 && c == 1 && a == 2)
+                || (c == 0 && a == 1 && b == 2))
+        {
+            codes.push(0xfe);
+            data.push(0x00);
+            next = 3;
+            vf[vo] = 0;
+            vo = (vo + 1) & 15;
+            vf[vo] = 1;
+            vo = (vo + 1) & 15;
+            vf[vo] = 2;
+            vo = (vo + 1) & 15;
+            e0[eo] = 1;
+            e1[eo] = 0;
+            eo = (eo + 1) & 15;
+            e0[eo] = 2;
+            e1[eo] = 1;
+            eo = (eo + 1) & 15;
+            e0[eo] = 0;
+            e1[eo] = 2;
+            eo = (eo + 1) & 15;
+            continue;
+        }
+
         // Rotate triangle (preserving winding) to maximize edge-FIFO hit or `a == next`.
         let edge_match = if let Some(ed) = find_edge(&e0, &e1, eo, a, b) {
             Some((ed, a, b, c))
@@ -1371,6 +1399,48 @@ mod tests {
             to_hex(&tri_dec),
             "000003000100010003000400010004000200020004000500040003000600040006000700040007000500050007000800"
         );
+    }
+
+    #[test]
+    fn test_index_buffer_pooled_reset_and_padding() {
+        // Two independent quad meshes (restart at 0,1,2) plus an odd-count triangle mesh
+        // separated by a 3-index (6-byte) degenerate padding triangle for 4-byte WebGPU alignment.
+        let mut idx_u16: Vec<u16> = Vec::new();
+        // Mesh A: 3 tris = 9 indices (odd count -> 18 bytes)
+        idx_u16.extend_from_slice(&[0, 1, 2, 0, 2, 3, 0, 3, 4]);
+        // 6-byte alignment pad (3 dummy u16 indices)
+        idx_u16.extend_from_slice(&[0, 0, 0]);
+        // Mesh B: 2 tris = 6 indices, starts at (0, 1, 2) -> emits 0xfe 0x00 reset
+        idx_u16.extend_from_slice(&[0, 1, 2, 2, 1, 3]);
+        // Mesh C: 4 tris = 12 indices, starts at rotated (1, 2, 0) -> also emits 0xfe 0x00 reset
+        idx_u16.extend_from_slice(&[1, 2, 0, 0, 2, 3, 3, 2, 4, 4, 2, 5]);
+        let raw: Vec<u8> = idx_u16.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let enc = encode_index_buffer(&raw, idx_u16.len(), 2).unwrap();
+        let tri_count = idx_u16.len() / 3;
+        // Verify at least 2 `0xfe` reset opcodes appear in the code stream (for Mesh B and Mesh C).
+        let fe_count = enc[1..1 + tri_count].iter().filter(|&&b| b == 0xfe).count();
+        assert!(
+            fe_count >= 2,
+            "expected >=2 0xfe reset opcodes for pooled restarts, got {fe_count}"
+        );
+        let dec = decode_buffer(&enc, idx_u16.len(), 2, "TRIANGLES", "NONE").unwrap();
+        assert_eq!(dec.len(), raw.len());
+        let dec_u16: Vec<u16> =
+            dec.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        // Every triangle matches up to winding-preserving cyclic rotation.
+        for t in 0..tri_count {
+            let a = (idx_u16[t * 3], idx_u16[t * 3 + 1], idx_u16[t * 3 + 2]);
+            let b = (dec_u16[t * 3], dec_u16[t * 3 + 1], dec_u16[t * 3 + 2]);
+            assert!(
+                b == a || b == (a.1, a.2, a.0) || b == (a.2, a.0, a.1),
+                "tri {t} mismatch: expected {a:?}, got {b:?}"
+            );
+        }
+        // Also check Mesh B and Mesh C slices at their 4-byte-aligned accessor.byteOffsets.
+        assert_eq!((12 * 2) % 4, 0);
+        assert_eq!(&dec_u16[12..15], &[0, 1, 2]);
+        assert_eq!((18 * 2) % 4, 0);
+        assert_eq!(&dec_u16[18..21], &[0, 1, 2]);
     }
 
     #[test]
