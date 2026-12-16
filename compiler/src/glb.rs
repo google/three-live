@@ -1391,7 +1391,21 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 for c in children {
                     if let Some(c_idx) = c.as_u64().and_then(|v| usize::try_from(v).ok()) {
                         if c_idx < gltf_nodes.len() && c_idx != p_idx && parents[c_idx].is_none() {
-                            parents[c_idx] = Some(p_idx);
+                            // Allow valid glTF child_idx < parent_idx links while rejecting cycles.
+                            let mut creates_cycle = false;
+                            let mut anc = Some(p_idx);
+                            let mut steps = 0usize;
+                            while let Some(a) = anc {
+                                if a == c_idx || steps >= gltf_nodes.len() {
+                                    creates_cycle = true;
+                                    break;
+                                }
+                                anc = parents[a];
+                                steps += 1;
+                            }
+                            if !creates_cycle {
+                                parents[c_idx] = Some(p_idx);
+                            }
                         }
                     }
                 }
