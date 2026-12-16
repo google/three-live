@@ -1210,7 +1210,9 @@ pub fn decode_b64_image_data_uri(s: &str) -> Option<Vec<u8>> {
     if qlen != 0 || out.len() > max_heap {
         return None;
     }
-    if let Some(packed) = crate::kernels::recompress_stored_png(&out) {
+    if let Some(packed) =
+        crate::kernels::optimize_png_level(&out, crate::kernels::TEXTURE_PNG_LEVEL)
+    {
         out = packed;
     }
     Some(out)
