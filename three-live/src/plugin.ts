@@ -270,6 +270,23 @@ export interface SharedThreeLiveRegistry {
     options?: {intensity?: number; radius?: number | 'auto'},
   ) => void;
   /**
+   * Optional animated / skinned USD writer extension (`usdz-anim-ext.ts`)
+   * installed by `three-live/animation`, `three-live`, `three-live-full`,
+   * `three-live-webgpu`, `three-author`, and the compiler bundle. When absent
+   * (lean `three-live-viewer`), `glbToUSDZ` exports static USDZ (no UsdSkel,
+   * BlendShapes, or `timeSamples`), matching `<model-viewer>`.
+   */
+  usdzAnimExt?: import('./three-convert').UsdzAnimExt;
+  /**
+   * Optional `KHR_animation_pointer` runtime (`khr-animation-pointer.ts`:
+   * material, node-visibility, and punctual-light tracks) installed by
+   * `three-live/animation`, `three-live`, `three-live-full`, and
+   * `three-live-webgpu`. Absent in lean `three-live-viewer` (pointer channels
+   * are ignored, like `<model-viewer>`); live viewers re-hydrate pointer clips
+   * when it registers late.
+   */
+  animationPointer?: typeof import('./khr-animation-pointer').animationPointerHost;
+  /**
    * Optional kit option validator (`three-diagnostics.ts`) shared with domain kit
    * installers so unknown option keys (`TL210`) and invalid enum values (`TL211`)
    * emit structured diagnostics without bloating each kit bundle.
@@ -617,6 +634,17 @@ export interface SharedThreeLiveRegistry {
    * plugin loads later.
    */
   lightingRuntimeHost?: LightingRuntimeHost;
+  /**
+   * Optional `MOZ_lightmap` + `extras.xr.lightMapMoods` hydration and
+   * nearest-N local shadow-light selection host (`lightmap-shadows.ts`)
+   * installed with `lightingRuntimeHost` (`three-live/lighting`, `three-live`,
+   * `three-live-full`, `three-live-webgpu`). Absent in lean
+   * `three-live-viewer`: lightmaps are ignored and the first
+   * `max-local-shadow-lights` authored local shadow lights are kept (no
+   * nearest-to-camera selection) until it registers, after which loaded models
+   * re-hydrate.
+   */
+  lightmapShadows?: typeof import('./lightmap-shadows').lightmapShadowHost;
   /**
    * Optional post-processing controller factory (`bloom`, `outline`,
    * `outline-selected`) installed by `three-live/postprocessing` (and eagerly

@@ -94,6 +94,7 @@ import {
   type SolarOptions,
   type SolarPosition,
 } from './lighting-runtime';
+import {installLightmapShadows} from './lightmap-shadows';
 import {
   getSharedRegistry,
   registerWorkerExtensionInstaller,
@@ -101,6 +102,7 @@ import {
 
 const reg = getSharedRegistry();
 reg.bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+installLightmapShadows();
 installLightingRuntime();
 registerWorkerExtensionInstaller(installAOBakerExtension);
 const threeNs =
@@ -172,6 +174,7 @@ export {
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
+  installLightmapShadows,
   mergeMoodFog,
   mergeMoodSky,
   neutralizeSkyRgb,

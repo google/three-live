@@ -26,6 +26,7 @@ import {
   clampMaxLocalShadowLights,
   createMozLightmapGltfPlugin,
   getLightMapMoodRecord,
+  installLightmapShadows,
   lightmapMoodEntries,
   parseMaxLocalShadowLights,
   parseMoodName,
@@ -38,6 +39,10 @@ import {hydrateGLBDataToThree} from '../src/three-hydrate';
 import {applyTextureAnisotropyToRoot, ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {validateXRTraits} from '../src/xr-trait-schema';
+
+// `ThreeJsView` routes MOZ_lightmap + nearest-N local shadows through the
+// `three-live/lighting` host (absent in the lean viewer core).
+installLightmapShadows();
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);

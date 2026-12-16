@@ -26,7 +26,12 @@ import {getSharedRegistry} from './plugin';
 import {installScriptHost} from './script-host';
 import {installFollowHost} from './view-xr-hosts';
 import {authorScriptRunner, THREE} from './three-author';
+import {installLightmapShadows} from './lightmap-shadows';
 import {sceneToGLB} from './three-convert';
+// Placed next to their consumers (three-author -> three-convert, and
+// three-js-view) for slightly better gzip locality; budgets don't rely on it.
+import {installUsdzAnimExt} from './usdz-anim-ext';
+import {installAnimationPointer} from './khr-animation-pointer';
 import {ThreeJsView} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {
@@ -42,8 +47,14 @@ import {
 
 // Real-time GTAO for `ambient-occlusion="gtao" | "auto"` (WebGL GTAOPass).
 installWebGLScreenSpaceAO();
-// Procedural daylight, declarative mood presets, and adaptive exposure.
+// Procedural daylight, declarative mood presets, adaptive exposure, and
+// MOZ_lightmap + nearest-N local shadow lights.
+installLightmapShadows();
 installLightingRuntime();
+// Animated / skinned USDZ (UsdSkel, BlendShapes, timeSamples) for AR Quick Look.
+installUsdzAnimExt();
+// KHR_animation_pointer material / visibility / light track playback.
+installAnimationPointer();
 // Real-time off-axis planar reflection mirrors (`userData.xr.planarMirror`).
 installPlanarMirrors();
 // Dual-Kawase bloom and inverted-hull silhouette outlines (`bloom`, `outline`).

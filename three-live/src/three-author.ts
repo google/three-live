@@ -71,6 +71,9 @@ installScriptHost();
 installMeshTransformsHost();
 import {makePngDeflater} from './png-deflate';
 import {encodeRgbaToPngDataUri} from './png-encode';
+// Imported right after png-encode (which first pulls in three-convert) so the
+// animated USD writer lands next to the static writer (optional gzip locality).
+import {installUsdzAnimExt} from './usdz-anim-ext';
 import {
   auditSceneForLowering,
   detectAnimateTakesDt,
@@ -468,6 +471,8 @@ export const exportSceneToUSDZ = sceneToUSDZ;
 
 // Shared with host-side plugins (AI texture pack export) to avoid a second copy.
 getSharedRegistry().makePngDeflater = makePngDeflater;
+// Authoring / compiler / headless USDZ export keeps the full animated writer.
+installUsdzAnimExt();
 
 export {generateUSDZ, glbToUSDZ, sceneToCanvas3D, sceneToGLB, sceneToUSDZ};
 

@@ -25,9 +25,17 @@ import type * as THREE from 'three';
 import {
   gltfHasOnTickInteractivity,
   isAnimationSupersededByInteractivity,
-  KhrAnimationPointerPlayer,
-  parseKhrAnimationPointerClips,
-} from './khr-animation-pointer';
+} from './interactivity-supersede';
+import type {KhrAnimationPointerPlayer} from './khr-animation-pointer';
+
+/**
+ * Build-time flag (`scripts/build.js`): `true` for bundles that install the
+ * `KHR_animation_pointer` / `MOZ_lightmap` hosts before any viewer exists
+ * (`three-live`, `three-live-full`, `three-live-webgpu`, `three-view.js`), so
+ * the late plugin re-hydration paths compile out there. Undefined / `false`
+ * (lean `three-live-viewer`, tests) keeps them.
+ */
+declare const THREE_LIVE_BUNDLED_HOSTS: boolean;
 import {
   ACESFilmicToneMapping as _T_ACESFilmicToneMapping,
   AgXToneMapping as _T_AgXToneMapping,
@@ -95,6 +103,9 @@ import {
   WebGLRenderTarget as _T_WebGLRenderTarget,
   WebGLRenderer as _T_WebGLRenderer,
 } from 'three';
+/** `MOZ_lightmap` + local shadow-light host (`three-live/lighting`), if installed. */
+const lmShadows = () => getSharedRegistry().lightmapShadows;
+
 const THREE = {
   ACESFilmicToneMapping: _T_ACESFilmicToneMapping,
   AgXToneMapping: _T_AgXToneMapping,
@@ -225,29 +236,12 @@ import {
   type ViewOptions,
 } from './glb-utils';
 import {
-  applyLightMapMoodToMaterials,
-  attachLightMapMoodsToRoot,
   clampMaxLocalShadowLights,
-  createMozLightmapGltfPlugin,
   DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
-  eachLightMapTexture,
-  getLightMapMoodRecord,
-  parseMoodName,
-  resolveActiveLightMapBinding,
-  selectNearestShadowLights,
-  setLightMapMoodRecord,
-  type LocalShadowLightCandidate,
-} from './lightmap-shadows';
+} from './lightmap-core';
+import type {LocalShadowLightCandidate} from './lightmap-shadows';
 
-export {
-  applyLightMapMoodToMaterials,
-  clampMaxLocalShadowLights,
-  createMozLightmapGltfPlugin,
-  getLightMapMoodRecord,
-  selectNearestShadowLights,
-  setLightMapMoodRecord,
-  type LocalShadowLightCandidate,
-};
+export {clampMaxLocalShadowLights};
 import {
   mat3NormalFromMat4,
   mat4Create,
@@ -347,8 +341,6 @@ const HOST_THREE = {
   isMeshCutAway,
   computeDirectionalShadowNormalBias,
   resolveShadowFilterConfig,
-  getLightMapMoodRecord,
-  resolveActiveLightMapBinding,
 };
 
 function hydrateProcRoot(
@@ -620,6 +612,7 @@ export function applyTextureAnisotropyToRoot(root: any, requested: number, targe
       if (t.image !== null && t.image?.complete !== false) t.needsUpdate = true;
     }
   };
+  const lm = lmShadows();
   // tslint:disable-next-line:no-any
   root?.traverse?.((o: any) => {
     const m = o.material;
@@ -629,7 +622,7 @@ export function applyTextureAnisotropyToRoot(root: any, requested: number, targe
       for (const k of Object.keys(mat)) {
         if (k !== 'envMap') setAniso(mat[k]);
       }
-      eachLightMapTexture(mat, setAniso);
+      lm?.each(mat, setAniso);
     }
   });
   return eff;
@@ -1236,6 +1229,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private lastLocalShadowCamPos: [number, number, number] | null = null;
   private readonly localShadowTmpPos = new THREE.Vector3();
   private lightingHostBound: LightingRuntimeHost | null = null;
+  /** `lightmapShadows` host active when the current model was parsed (late-load detection). */
+  private lmHost: unknown = null;
   // tslint:disable-next-line:no-any
   private lightingBridge: any = null;
   private viewerWaker: (() => void) | null = null;
@@ -1280,6 +1275,13 @@ export class ThreeJsView implements WebSceneRenderer {
   private threeClips: THREE.AnimationClip[] = [];
   private pointerAnimPlayer: KhrAnimationPointerPlayer | null = null;
   private pointerAnimTimeSec = 0;
+  /**
+   * `GLBData.bin` of a `KHR_animation_pointer` asset awaiting a late
+   * `three-live/animation` (the same buffer the caller already holds, not a
+   * copy). `null` for assets without pointer channels, once hydrated, or after
+   * `clearScene`.
+   */
+  private pointerAnimBin: ArrayBuffer | Uint8Array | null = null;
   private activeAction: THREE.AnimationAction | null = null;
   private clampedAnims = new Map<
     string,
@@ -1787,9 +1789,16 @@ export class ThreeJsView implements WebSceneRenderer {
       this.setEnvironmentImage(opts.environmentImage).catch(() => {});
     }
 
-    this.maxLocalShadowLights = clampMaxLocalShadowLights(opts.maxLocalShadowLights);
+    // (`maxLocalShadowLights` was resolved above from the explicit override,
+    // the `quality` preset, then the default; don't clobber the preset here.)
     this.loader = new GLTFLoader();
-    this.loader.register(createMozLightmapGltfPlugin(THREE));
+    // `MOZ_lightmap` + `extras.xr.lightMapMoods` hydrate only when the
+    // `three-live/lighting` host is installed (bundled in full builds); a late
+    // host re-hydrates loaded models from `hydrateLateInteractivity`.
+    this.loader.register((parser: unknown) => {
+      const lm = lmShadows();
+      return lm ? lm.plugin(THREE)(parser) : {name: '__tlLm'};
+    });
 
     if (opts.camera) {
       this.setInitialCamera(
@@ -1950,6 +1959,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.clearScene();
     const generation = ++this.glbLoadGeneration;
     this.gltf = glbData.gltf ?? null;
+    if (typeof THREE_LIVE_BUNDLED_HOSTS === 'undefined' || !THREE_LIVE_BUNDLED_HOSTS) {
+      this.lmHost = lmShadows() ?? null;
+    }
 
     // Enforce HostSceneLimits (e.g. SANDBOX_HOST_SCENE_LIMITS) before GPU upload
     if (limits && this.gltf) {
@@ -2243,87 +2255,18 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
 
-          // KHR_animation_pointer runtime evaluator (material, visibility, light tracks)
+          // KHR_animation_pointer runtime evaluator (material, visibility, light
+          // tracks): opt-in via `three-live/animation` (bundled in full builds);
+          // the BIN is kept only for pointer assets so a late plugin can hydrate.
           this.pointerAnimPlayer = null;
           this.pointerAnimTimeSec = 0;
-          if (Array.isArray(this.gltf?.animations) && this.gltf.animations.length > 0) {
-            const ptrClips = parseKhrAnimationPointerClips(
-              this.gltf,
-              glbData.bin,
-              {skipSuperseded: this.hasActiveInteractivityPlugin()},
-            );
-            if (ptrClips.length > 0) {
-              // tslint:disable-next-line:no-any
-              const matList: any[][] = Array.from(
-                {length: Array.isArray(this.gltf.materials) ? this.gltf.materials.length : 0},
-                () => [],
-              );
-              if (associations) {
-                associations.forEach((assoc: any, key: any) => {
-                  if (
-                    typeof assoc?.materials === 'number' &&
-                    assoc.materials >= 0 &&
-                    assoc.materials < matList.length &&
-                    key
-                  ) {
-                    matList[assoc.materials]!.push(key);
-                  }
-                });
-              }
-              // tslint:disable-next-line:no-any
-              const lightList: any[][] = [];
-              const rawNodes = Array.isArray(this.gltf.nodes) ? this.gltf.nodes : [];
-              for (let ni = 0; ni < rawNodes.length; ni++) {
-                const lIdx = rawNodes[ni]?.extensions?.KHR_lights_punctual?.light;
-                if (typeof lIdx === 'number' && lIdx >= 0) {
-                  const obj = this.nodeObjects[ni];
-                  if (obj) {
-                    const lightObj = (obj as any).isLight
-                      ? obj
-                      : obj.children?.find((c: any) => c?.isLight);
-                    if (lightObj) {
-                      if (!lightList[lIdx]) lightList[lIdx] = [];
-                      lightList[lIdx]!.push(lightObj);
-                    }
-                  }
-                }
-              }
-              this.pointerAnimPlayer = new KhrAnimationPointerPlayer(
-                ptrClips,
-                {
-                  nodes: this.nodeObjects,
-                  materials: matList,
-                  lights: lightList,
-                },
-                this.defaultPointerAnimIndex(),
-              );
-              // Populate duration if animation clip only contains pointer channels
-              for (let ci = 0; ci < ptrClips.length; ci++) {
-                const pc = ptrClips[ci]!;
-                // GLTFLoader clips omit pointer tracks; stretch the mixer clip to the
-                // full glTF animation duration so pointer tracks don't loop early.
-                const tc =
-                  typeof pc.animIndex === 'number' ? this.threeClips[pc.animIndex] : undefined;
-                if (tc && Number.isFinite(pc.duration) && pc.duration > tc.duration) {
-                  tc.duration = pc.duration;
-                }
-                const existing = this.animations.find((a) => a.name === pc.name);
-                if (existing) {
-                  if (pc.duration > existing.duration) existing.duration = pc.duration;
-                } else {
-                  this.animations.push({
-                    name: pc.name,
-                    duration: pc.duration,
-                    channels: [],
-                  });
-                }
-              }
-              if (this.autoplay) {
-                this.playingAnimation = true;
-                this.pointerAnimPlayer.apply(0, this.pointerAnimKey(), false);
-              }
-            }
-          }
+          this.pointerAnimBin =
+            (typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS) ||
+            (this.gltf?.animations as Array<{channels?: Array<{target?: {path?: string}}>}> | undefined)
+              ?.some((an) => an?.channels?.some?.((c) => c?.target?.path === 'pointer'))
+              ? glbData.bin
+              : null;
+          this.initPointerAnim(associations);
 
           // Variants & scene-graph materials (keep unused variant materials lazy).
           // tslint:disable-next-line:no-any
@@ -2378,7 +2321,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
           this.applySectionPlaneFromElement();
           this.registerLightMapTextures(root);
-          this.applyLightMapMoods(this.resolveLightMapMoodName(this.activeMoodRaw ?? this.timeOfDayRaw));
+          this.applyLightMapMoods(this.activeMoodRaw ?? this.timeOfDayRaw);
           this.updateLocalShadowLights(true);
 
           this.modelReady = true;
@@ -2498,13 +2441,14 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   private disposeDiscardedRoot(root: THREE.Object3D): void {
     const textures = new Set<THREE.Texture>();
+    const lm = lmShadows();
     root.traverse((o) => {
       const mats = (o as THREE.Mesh).material;
       for (const m of Array.isArray(mats) ? mats : mats ? [mats] : []) {
         for (const v of Object.values(m as unknown as Record<string, unknown>)) {
           if ((v as THREE.Texture | null)?.isTexture) textures.add(v as THREE.Texture);
         }
-        eachLightMapTexture(m, (t) => textures.add(t));
+        lm?.each(m, (t) => textures.add(t));
       }
     });
     this.disposeObjectSubtree(root);
@@ -2602,6 +2546,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.nodeObjects = [];
     this.pointerAnimPlayer = null;
     this.pointerAnimTimeSec = 0;
+    this.pointerAnimBin = null;
     this.syncOrder = [];
     this.lastNodeWorldMatrices = [];
     this.meshes = [];
@@ -3678,10 +3623,139 @@ export class ThreeJsView implements WebSceneRenderer {
     return chainProc(this, tasks);
   }
 
+  /**
+   * Builds the `KHR_animation_pointer` player when `three-live/animation` (or a
+   * full bundle) has installed the runtime; no-op otherwise. Called at model
+   * load and again from `hydrateLateInteractivity` when the plugin loads late.
+   */
+  // tslint:disable-next-line:no-any
+  private initPointerAnim(associations?: Map<any, any> | null, lateLoad = false): void {
+    // Bundles with pre-installed hosts never hydrate late (folds to `false`).
+    const late = !(typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS) && lateLoad;
+    const host = getSharedRegistry().animationPointer;
+    const bin = this.pointerAnimBin;
+    if (!host || !bin || !this.gltf) return;
+    this.pointerAnimBin = null;
+    const ptrClips = host.parse(
+      this.gltf,
+      bin,
+      {skipSuperseded: this.hasActiveInteractivityPlugin()},
+    );
+    if (ptrClips.length > 0) {
+      // tslint:disable-next-line:no-any
+      const matList: any[][] = Array.from(
+        {length: Array.isArray(this.gltf.materials) ? this.gltf.materials.length : 0},
+        () => [],
+      );
+      if (associations) {
+        associations.forEach((assoc: any, key: any) => {
+          if (
+            typeof assoc?.materials === 'number' &&
+            assoc.materials >= 0 &&
+            assoc.materials < matList.length &&
+            key
+          ) {
+            matList[assoc.materials]!.push(key);
+          }
+        });
+      }
+      // tslint:disable-next-line:no-any
+      const lightList: any[][] = [];
+      const rawNodes = Array.isArray(this.gltf.nodes) ? this.gltf.nodes : [];
+      for (let ni = 0; ni < rawNodes.length; ni++) {
+        const lIdx = rawNodes[ni]?.extensions?.KHR_lights_punctual?.light;
+        if (typeof lIdx === 'number' && lIdx >= 0) {
+          const obj = this.nodeObjects[ni];
+          if (obj) {
+            const lightObj = (obj as any).isLight
+              ? obj
+              : obj.children?.find((c: any) => c?.isLight);
+            if (lightObj) {
+              if (!lightList[lIdx]) lightList[lIdx] = [];
+              lightList[lIdx]!.push(lightObj);
+            }
+          }
+        }
+      }
+      this.pointerAnimPlayer = new host.Player(
+        ptrClips,
+        {
+          nodes: this.nodeObjects,
+          materials: matList,
+          lights: lightList,
+        },
+        this.defaultPointerAnimIndex(),
+      );
+      // Populate duration if animation clip only contains pointer channels
+      for (let ci = 0; ci < ptrClips.length; ci++) {
+        const pc = ptrClips[ci]!;
+        // GLTFLoader clips omit pointer tracks; stretch the mixer clip to the
+        // full glTF animation duration so pointer tracks don't loop early.
+        const tc =
+          typeof pc.animIndex === 'number' ? this.threeClips[pc.animIndex] : undefined;
+        if (tc && Number.isFinite(pc.duration) && pc.duration > tc.duration) {
+          tc.duration = pc.duration;
+        }
+        const existing = this.animations.find((a) => a.name === pc.name);
+        if (existing) {
+          if (pc.duration > existing.duration) existing.duration = pc.duration;
+        } else {
+          this.animations.push({
+            name: pc.name,
+            duration: pc.duration,
+            channels: [],
+          });
+        }
+      }
+      // A late plugin syncs to the live mixer clock and only auto-starts
+      // pointer-only assets (a paused mixer clip stays paused).
+      const t = late ? this.animationCurrentTimeSec : 0;
+      const wasPlaying = this.playingAnimation;
+      if (this.autoplay && !(late && this.threeClips.length)) this.playingAnimation = true;
+      if (this.autoplay || late) {
+        this.pointerAnimTimeSec = t;
+        this.pointerAnimPlayer.apply(t, this.pointerAnimKey(), false);
+      }
+      if (late) {
+        // `availableAnimations` / durations changed after `load`; a pointer-only
+        // clip that just auto-started also reports `play` (like `<model-viewer>`).
+        const emit = (type: string) =>
+          this.container?.dispatchEvent?.(
+            new CustomEvent(type, {
+              bubbles: true,
+              composed: true,
+              detail: {availableAnimations: this.getAvailableAnimations()},
+            }),
+          );
+        emit('animations-change');
+        if (!wasPlaying && this.playingAnimation) emit('play');
+      }
+    }
+  }
+
   private hydrateLateInteractivity(): void {
     if (this.destroyed) return;
     if (!this.procHydrateDone) this.kickDeferredProcedural();
     if (!this.gltf || !this.gltfRoot || !this.modelReady) return;
+    if (typeof THREE_LIVE_BUNDLED_HOSTS === 'undefined' || !THREE_LIVE_BUNDLED_HOSTS) {
+      const reg = getSharedRegistry();
+      if (this.pointerAnimBin && reg.animationPointer) {
+        this.initPointerAnim(this.gltfParser?.associations, true);
+        this.requestRender();
+      }
+      const lm = reg.lightmapShadows;
+      if (lm && this.lmHost !== lm) {
+        // Late `three-live/lighting`: hydrate MOZ_lightmap moods from the
+        // retained parser and enable nearest-N local shadow lights.
+        this.lmHost = lm;
+        if (this.gltfParser) {
+          lm.plugin(THREE)(this.gltfParser);
+          this.syncLightMapsForRoot(this.gltfRoot, this.gltfParser);
+        }
+        this.updateLocalShadowLights(true);
+        this.requestRender();
+      }
+    }
     for (const plugin of getRegisteredPlugins()) {
       if (plugin.name !== 'khr-interactivity' || this.loadedModelPlugins.has(plugin)) continue;
       this.loadedModelPlugins.add(plugin);
@@ -7281,8 +7355,11 @@ export class ThreeJsView implements WebSceneRenderer {
           this.originalEmissiveIntensities.delete(m);
           this.originalEmissiveIntensities.set(phys, oi);
         }
-        const lmRec = getLightMapMoodRecord(m);
-        if (lmRec) setLightMapMoodRecord(phys, lmRec);
+        const lm = lmShadows();
+        const lmRec = lm?.get(m);
+        // (`SceneGraphModel` copies `parser.associations` onto `phys`, so a late
+        // `three-live/lighting` host still attaches lightmaps to it.)
+        if (lmRec) lm!.set(phys, lmRec);
         return phys;
       },
     });
@@ -7994,7 +8071,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.activeMoodExposure = null;
     }
     this.applyDaylight();
-    this.applyLightMapMoods(this.resolveLightMapMoodName(value));
+    this.applyLightMapMoods(value);
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -8025,7 +8102,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.activeMoodExposure = null;
     }
     this.applyDaylight();
-    this.applyLightMapMoods(this.resolveLightMapMoodName(value));
+    this.applyLightMapMoods(value);
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -8188,14 +8265,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.syncLocalLightPool?.();
   }
 
-  private resolveLightMapMoodName(v: string | number | MoodPresetInput | null): string | null {
-    return parseMoodName(v);
-  }
-
   private registerLightMapTextures(root: THREE.Object3D): void {
+    const lm = lmShadows();
+    if (!lm) return;
     root.traverse((o) => {
       for (const m of materialsOf(o as THREE.Mesh)) {
-        eachLightMapTexture(m, (t) => this.createdTextures.add(t));
+        lm.each(m, (t) => this.createdTextures.add(t));
       }
     });
   }
@@ -8203,19 +8278,22 @@ export class ThreeJsView implements WebSceneRenderer {
   // tslint:disable-next-line:no-any
   private syncLightMapsForRoot(root: THREE.Object3D | null | undefined, parser?: any): void {
     if (!root) return;
+    const lm = lmShadows();
     const finish = (rerender: boolean) => {
       if (this.destroyed) return;
-      this.registerLightMapTextures(root);
-      const mood = this.resolveLightMapMoodName(this.activeMoodRaw ?? this.timeOfDayRaw);
-      root.traverse((o) => { applyLightMapMoodToMaterials(materialsOf(o as THREE.Mesh), mood); });
-      getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, mood);
+      if (lm) {
+        this.registerLightMapTextures(root);
+        const mood = lm.mood(this.activeMoodRaw ?? this.timeOfDayRaw);
+        root.traverse((o) => { lm.apply(materialsOf(o as THREE.Mesh), mood); });
+        getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, mood);
+      }
       this.applyTextureAnisotropy(root);
       if (rerender) {
         this.render();
         this.requestRender();
       }
     };
-    const pending = attachLightMapMoodsToRoot(parser ?? this.gltfParser, root);
+    const pending = lm?.attach(parser ?? this.gltfParser, root);
     if (pending) {
       pending.then(() => finish(true), () => {});
     } else {
@@ -8223,10 +8301,13 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  private applyLightMapMoods(mood: string | null): void {
-    if (!this.gltfRoot || !this.meshObjects) return;
-    for (const mesh of this.meshObjects) applyLightMapMoodToMaterials(materialsOf(mesh), mood);
-    getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, mood);
+  // tslint:disable-next-line:no-any
+  private applyLightMapMoods(mood: any): void {
+    const lm = lmShadows();
+    if (!lm || !this.gltfRoot || !this.meshObjects) return;
+    const name = lm.mood(mood);
+    for (const mesh of this.meshObjects) lm.apply(materialsOf(mesh), name);
+    getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, name);
   }
 
   /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, or `null` to inherit preset). */
@@ -8287,7 +8368,12 @@ export class ThreeJsView implements WebSceneRenderer {
           isCurrentlyActive: Boolean(l.castShadow),
         });
       }
-      for (const id of selectNearestShadowLights(cands, cam, cap)) active.add(id);
+      // Nearest-N with hysteresis comes from `three-live/lighting`; the lean
+      // viewer keeps the first `cap` authored shadow lights (deterministic).
+      const select = lmShadows()?.select;
+      for (const id of select ? select(cands, cam, cap) : cands.slice(0, cap).map((c) => c.id)) {
+        active.add(id);
+      }
     }
     const canDisposeMap =
       !this.isWebGPURenderer &&

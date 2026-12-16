@@ -4462,7 +4462,8 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/khr_animation_pointer_test.ts"
+          "test": "three-live/tests/khr_animation_pointer_test.ts",
+          "notes": "Runtime playback ships in three-live, three-live-full, three-live-webgpu, and the opt-in three-live/animation plugin (installAnimationPointer); the lean three-live-viewer ignores pointer channels (like <model-viewer>) until three-live/animation loads, then re-hydrates already-loaded viewers (viewer_slim_tier1_test.ts)."
         },
         "ios": {
           "status": "supported",
@@ -4482,7 +4483,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p4lite_lightmap_shadows_test.ts",
-          "notes": "Full glTF export (MOZ_lightmap + TEXCOORD_1 + extras.xr.lightMapMoods + extras.xr.lightMapRole [sky-ambient|electric|combined] + per-mood lightMapIntensityScale + USDA st1 fallback) and hydration in both ThreeJsView GLTFLoader plugin (WebGL2/WebGPU) and three-hydrate.ts with decoupled live solar modulation (computeEffectiveLightmapIntensity) and zero-drift baseline restore, plus Rust read_glb/compress_glb/pool_glb_buffer_views/apply_daylight_to_scene/render.rs diffuse indirect sampling."
+          "notes": "Full glTF export (MOZ_lightmap + TEXCOORD_1 + extras.xr.lightMapMoods + extras.xr.lightMapRole [sky-ambient|electric|combined] + per-mood lightMapIntensityScale + USDA st1 fallback) and hydration in both ThreeJsView GLTFLoader plugin (WebGL2/WebGPU) and three-hydrate.ts with decoupled live solar modulation (computeEffectiveLightmapIntensity) and zero-drift baseline restore, plus Rust read_glb/compress_glb/pool_glb_buffer_views/apply_daylight_to_scene/render.rs diffuse indirect sampling. ThreeJsView hydration and nearest-N local shadow selection ship with three-live/lighting (installLightmapShadows; bundled in three-live, three-live-full, three-live-webgpu); the lean three-live-viewer ignores lightmaps (and keeps the first max-local-shadow-lights authored shadow lights) until it loads, then re-hydrates loaded models."
         },
         "ios": {
           "status": "supported",
@@ -4503,7 +4504,8 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/skinned_mesh_test.ts"
+          "test": "three-live/tests/skinned_mesh_test.ts",
+          "notes": "UsdSkel / BlendShape / timeSamples USDZ lowering lives in the usdz-anim-ext writer extension, installed by three-author, the compiler bundle, three-convert.js, three-live, three-live-full, three-live-webgpu, and three-live/animation; the lean three-live-viewer exports static USDZ for AR Quick Look (like <model-viewer>) unless three-live/animation is loaded (byte-identical goldens in viewer_slim_tier1_test.ts)."
         },
         "ios": {
           "status": "supported",
