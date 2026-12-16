@@ -5559,6 +5559,28 @@
       }
     },
     {
+      "id": "event:quality-change",
+      "category": "runtime",
+      "name": "quality-change event & GPU-paced adaptive quality ladder (tiers 0–4, debounced idle settle)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/perf_f5c_adaptive_quality_test.ts",
+          "notes": "ThreeJsView AdaptiveQualityController (0->1->2 zero-realloc cuts before 3->4 DPR resize), 250 ms debounced crisp idle settle, capture Tier 0 override, and quality-change / enriched render-scale events."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
+          "notes": "Provided via AdaptiveQualityController (RenderScalePolicy.swift) and XRLiveRuntimeSession.recordAdaptiveFrame / checkAdaptiveSettle / onQualityChange."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt",
+          "notes": "Provided via AdaptiveQualityController (RenderScalePolicy.kt), XRLiveRuntimeSession.recordAdaptiveFrame / checkAdaptiveSettle / onQualityChange, and ThreeLiveFilamentRenderer.applyAdaptiveQualityState."
+        }
+      }
+    },
+    {
       "id": "runtime:model-viewer-render-events",
       "category": "runtime",
       "name": "before-render and render-scale events, viewport-gated modelIsVisible, updateComplete",

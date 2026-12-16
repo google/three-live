@@ -1406,7 +1406,17 @@ export interface ExtraModelAttributes {
  * Drop-in `<model-viewer>` compatibility alias for `ThreeLiveElement`
  * (registered automatically by `three-live/viewer` or via `defineModelViewer()`).
  */
-export type {CaptureOptions, PerfStats, QualityPreset} from './three-live/src/three-js-view';
+export type {
+  AdaptiveAoMode,
+  AdaptiveEffectHints,
+  AdaptiveMirrorMode,
+  AdaptiveQualityState,
+  AdaptiveQualityTier,
+  CaptureOptions,
+  PerfStats,
+  QualityChangeDetail,
+  QualityPreset,
+} from './three-live/src/three-js-view';
 export type ModelViewerElement = ThreeLiveElement;
 
 /** Drop-in `<model-viewer>` JSX/HTML attribute alias for `ThreeLiveAttributes`. */

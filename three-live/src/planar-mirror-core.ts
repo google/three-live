@@ -64,10 +64,12 @@ export interface PlanarMirrorThreeDeps {
 }
 import {
   getSharedRegistry,
+  type PlanarMirrorRenderOptions,
   type WebGPUNodeShaderProvider,
   type WebGPUPlanarMirrorFallbackHandle,
   type WebGPUPlanarMirrorMaterialHandle,
 } from './plugin';
+export type {PlanarMirrorRenderOptions};
 import {suspendShadowUpdates} from './shadow-cache';
 import type {PlanarMirrorOptions} from './xr-trait-schema';
 
@@ -1289,6 +1291,7 @@ export class PlanarMirrorControllerCore {
   private frameSeq = 0;
   private sceneRevision = 1;
   private lastVisibilityMask = -1;
+  private throttleCursor = 0;
   private allocatedVramBytes = 0;
   private readonly virtualCamera: PerspectiveCamera;
   private readonly tmpWorldPos: Vector3;
@@ -2064,6 +2067,7 @@ export class PlanarMirrorControllerCore {
     camera: Camera,
     isStereoXR = false,
     depthZeroToOne = false,
+    opts?: PlanarMirrorRenderOptions,
   ): number {
     this._lastActiveCount = 0;
     this._lastRenderedCount = 0;
@@ -2244,19 +2248,34 @@ export class PlanarMirrorControllerCore {
       for (const idx of gatedIndices) if (ok[idx]) activeIndices.push(idx);
       if (activeIndices.length === 0) return 0;
 
-      // Phase 1: Render dirty active mirrors (with true depth-2 reflected-eye sibling sub-passes).
-      for (const idx of activeIndices) {
+      // Phase 1: Render dirty active mirrors (with optional zero-realloc throttling & depth-2 sub-passes).
+      const bounceCap = opts?.maxBouncesCap != null && opts.maxBouncesCap >= 1 ? opts.maxBouncesCap : 2;
+      const dirtyMin = opts?.dirtyThresholdMin != null && opts.dirtyThresholdMin > 0 ? opts.dirtyThresholdMin : 0;
+      const maxUpd = opts?.maxUpdatesPerFrame != null && opts.maxUpdatesPerFrame >= 0 ? opts.maxUpdatesPerFrame : Infinity;
+      const nAct = activeIndices.length;
+      const startOff = maxUpd < nAct ? this.throttleCursor % nAct : 0;
+      let updCount = 0;
+      let lastUpdOff = -1;
+      for (let step = 0; step < nAct; step++) {
+        if (updCount >= maxUpd) break;
+        const off = (startOff + step) % nAct;
+        const idx = activeIndices[off]!;
         const rec = this.mirrors[idx]!;
-        const plans = this.planDepth2Siblings(
-          idx,
-          rec,
-          effectiveVis,
-          camPosArr,
-          camFwdArr,
-          camUpArr,
-          perspCam.far,
-          effectiveDepth01,
-        );
+        const effBounces = Math.min(rec.options.maxBounces, bounceCap);
+        const effDirty = Math.max(rec.options.dirtyThreshold, dirtyMin);
+        const plans =
+          effBounces >= 2
+            ? this.planDepth2Siblings(
+                idx,
+                rec,
+                effectiveVis,
+                camPosArr,
+                camFwdArr,
+                camUpArr,
+                perspCam.far,
+                effectiveDepth01,
+              )
+            : [];
         const peerSig = plans.map((p) => `${p.idx}:${p.rec.fSig}`).join(';');
         const eyeDelta = rec.hasR
           ? Math.hypot(camPosArr[0] - rec.lEx, camPosArr[1] - rec.lEy, camPosArr[2] - rec.lEz)
@@ -2265,13 +2284,15 @@ export class PlanarMirrorControllerCore {
         const isDirty =
           !rec.hasR ||
           !rec.fK ||
-          rec.options.dirtyThreshold <= 0 ||
-          eyeDelta >= rec.options.dirtyThreshold ||
+          effDirty <= 0 ||
+          eyeDelta >= effDirty ||
           rec.lRev !== this.sceneRevision ||
           rec.lQS !== rec.fSig ||
           Math.abs(perspCam.far - rec.lFar) > 1e-3 ||
-          (rec.options.maxBounces >= 2 && (rec.lPS !== peerSig || retryDepth2));
+          (effBounces >= 2 && (rec.lPS !== peerSig || retryDepth2));
         if (!isDirty) continue;
+        updCount++;
+        lastUpdOff = off;
 
         if (!touchedRenderer) {
           touchedRenderer = true;
@@ -2381,10 +2402,18 @@ export class PlanarMirrorControllerCore {
         }
       }
 
+      if (lastUpdOff >= 0 && maxUpd < nAct) {
+        this.throttleCursor = (lastUpdOff + 1) % nAct;
+      }
+
       if (!touchedRenderer) {
         for (const idx of activeIndices) {
           const rec = this.mirrors[idx]!;
-          this.bindMirrorDisplayMaterial(rec, rec.renderTarget!, rec.tm, rec.fFade, wgProv);
+          if (rec.hasR && rec.renderTarget) {
+            this.bindMirrorDisplayMaterial(rec, rec.renderTarget, rec.tm, rec.fFade, wgProv);
+          } else {
+            this.restoreOriginal(rec);
+          }
         }
       }
       this._lastActiveCount = activeIndices.length;
@@ -2456,7 +2485,7 @@ export class PlanarMirrorControllerCore {
   }
 
   public dispose(): void {
-    this._lastActiveCount = this._lastRenderedCount = this._evictionCount = this.frameSeq = 0;
+    this._lastActiveCount = this._lastRenderedCount = this._evictionCount = this.frameSeq = this.throttleCursor = 0;
     this.lastVisibilityMask = -1;
     this.lastRenderer = null;
     this.resetGpuResources();

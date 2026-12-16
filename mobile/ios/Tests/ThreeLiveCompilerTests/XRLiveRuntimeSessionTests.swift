@@ -3087,6 +3087,153 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(after.shadowBakeCount, 1)
     XCTAssertEqual(after.activeMirrors, 2)
   }
+
+  func testAdaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() throws {
+    let gltfJSON = #"{"asset":{"version":"2.0"}}"#
+    let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))
+    var events: [AdaptiveQualityStepResult] = []
+    s.onQualityChange = { events.append($0) }
+
+    let heavy = AdaptiveEffectHints(hasThrottleable: true, hasSkippable: true)
+    var t = 1.0
+    // 4 slow frames -> Tier 1 (zero-realloc throttle, DPR unchanged).
+    for _ in 0..<4 {
+      s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
+      t += 0.035
+    }
+    let t1 = s.getAdaptiveQualityState()
+    XCTAssertEqual(t1.tier, 1)
+    XCTAssertEqual(t1.dprScale, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(t1.aoMode, .half)
+    XCTAssertEqual(t1.mirrorMode, .throttle)
+    XCTAssertFalse(t1.skipBloom)
+    XCTAssertTrue(t1.pauseExposureMeter)
+    XCTAssertEqual(t1.transmissionScale, 0.5, accuracy: 1e-6)
+    XCTAssertEqual(events.last?.dprChanged, false)
+
+    // 4 more slow frames -> Tier 2 (zero-realloc skip AO/mirrors/bloom, DPR unchanged).
+    for _ in 0..<4 {
+      s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
+      t += 0.035
+    }
+    let t2 = s.getAdaptiveQualityState()
+    XCTAssertEqual(t2.tier, 2)
+    XCTAssertEqual(t2.dprScale, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(t2.aoMode, .skip)
+    XCTAssertEqual(t2.mirrorMode, .skip)
+    XCTAssertTrue(t2.skipBloom)
+    XCTAssertEqual(events.last?.dprChanged, false)
+
+    // 4 more -> Tier 3 (DPR 0.75); 1 grace frame skipped; 4 more -> Tier 4 (DPR 0.5).
+    for _ in 0..<4 {
+      s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
+      t += 0.035
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 3)
+    XCTAssertEqual(s.getPerfStats().dynamicDprScale, 0.75, accuracy: 1e-6)
+    XCTAssertEqual(events.last?.dprChanged, true)
+
+    // 4 frames right after resize: 1st is post-resize grace, so still Tier 3 after 4, Tier 4 on 5th.
+    for _ in 0..<4 {
+      s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
+      t += 0.035
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 3)
+    let lastInteractive = t
+    s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
+    XCTAssertEqual(s.getPerfStats().qualityTier, 4)
+    XCTAssertEqual(s.getPerfStats().dynamicDprScale, 0.5, accuracy: 1e-6)
+
+    // Capture forces effective Tier 0 without resetting live tier.
+    let cap = s.getAdaptiveQualityState(capturing: true)
+    XCTAssertEqual(cap, AdaptiveQualityState.full)
+    XCTAssertEqual(s.getAdaptiveQualityState().tier, 4)
+
+    // Debounced idle settle: < 250 ms stays degraded; >= 250 ms restores Tier 0.
+    let early = s.checkAdaptiveSettle(nowSec: lastInteractive + 0.1)
+    XCTAssertFalse(early.changed)
+    XCTAssertEqual(s.getPerfStats().qualityTier, 4)
+    let settled = s.checkAdaptiveSettle(nowSec: lastInteractive + 0.25)
+    XCTAssertTrue(settled.changed)
+    XCTAssertTrue(settled.settled)
+    XCTAssertEqual(settled.reason, "idle-settle")
+    XCTAssertEqual(s.getPerfStats().qualityTier, 0)
+    XCTAssertEqual(s.getPerfStats().dynamicDprScale, 1.0, accuracy: 1e-6)
+
+    // Wake-from-idle spikes (> 2000 ms) and NaN are ignored.
+    for _ in 0..<6 {
+      s.recordAdaptiveFrame(frameMs: 5000.0, interactive: true, nowSec: 10.0, deviceDpr: 2.0, hints: heavy)
+      s.recordAdaptiveFrame(frameMs: .nan, interactive: true, nowSec: 10.1, deviceDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 0)
+
+    // Severe stall (> 55 ms) fast-tracks Tier 0 -> Tier 2 and resets EMA (C2: 6x 16.7 ms stays at Tier 2).
+    var ftRes = s.recordAdaptiveFrame(frameMs: 65.0, interactive: true, nowSec: 11.0, deviceDpr: 2.0, hints: heavy)
+    for i in 1..<4 {
+      ftRes = s.recordAdaptiveFrame(frameMs: 65.0, interactive: true, nowSec: 11.0 + Double(i) * 0.065, deviceDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 2)
+    XCTAssertEqual(ftRes.emaMs, 65.0, accuracy: 1e-6)
+    XCTAssertEqual(s.adaptiveQuality.emaMs, 0.0, accuracy: 1e-6)
+    for i in 0..<6 {
+      s.recordAdaptiveFrame(frameMs: 16.7, interactive: true, nowSec: 11.3 + Double(i) * 0.0167, deviceDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 2)
+    XCTAssertEqual(s.getPerfStats().dynamicDprScale, 1.0, accuracy: 1e-6)
+
+    // Disabling restores Tier 0 and blocks further degradation.
+    s.setAdaptiveQualityEnabled(false)
+    XCTAssertEqual(s.getPerfStats().qualityTier, 0)
+    for i in 0..<6 {
+      s.recordAdaptiveFrame(frameMs: 80.0, interactive: true, nowSec: 12.0 + Double(i) * 0.08, deviceDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(s.getPerfStats().qualityTier, 0)
+
+    // Standalone controller: empty-tier skipping, 3x Retina Tier 3 cap, 60 Hz step-up, bounce backoff & M8 edge cases.
+    var bare = AdaptiveQualityController()
+    for i in 0..<4 {
+      bare.recordFrame(sampleMs: 35.0, interactive: true, nowSec: Double(i) * 0.035, baseDpr: 3.0)
+    }
+    XCTAssertEqual(bare.tier, 3)
+    XCTAssertEqual(bare.dprScale, 0.5, accuracy: 1e-6)
+    for i in 0..<6 {
+      bare.recordFrame(sampleMs: 35.0, interactive: true, nowSec: 0.2 + Double(i) * 0.035, baseDpr: 3.0)
+    }
+    XCTAssertEqual(bare.tier, 3)
+
+    var osc = AdaptiveQualityController()
+    osc.setTier(2, baseDpr: 2.0, minRenderScale: 0.5)
+    for i in 0..<24 {
+      osc.recordFrame(sampleMs: 16.7, interactive: true, nowSec: 1.0 + Double(i) * 0.016, baseDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(osc.tier, 1)
+    for i in 0..<4 {
+      osc.recordFrame(sampleMs: 70.0, interactive: true, nowSec: 1.5 + Double(i) * 0.07, baseDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(osc.tier, 2)
+    XCTAssertEqual(osc.fastStreakThreshold, 48)
+
+    // M8: non-monotonic nowSec does not double backoff; disabled setTier stays 0; resetToFull clears lastInteractiveSec & emaMs=0.
+    var m8 = AdaptiveQualityController()
+    m8.setTier(2, baseDpr: 2.0, minRenderScale: 0.5)
+    for i in 0..<24 {
+      m8.recordFrame(sampleMs: 16.7, interactive: true, nowSec: 10.0 + Double(i) * 0.016, baseDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(m8.tier, 1)
+    for i in 0..<4 {
+      m8.recordFrame(sampleMs: 70.0, interactive: true, nowSec: 5.0 + Double(i) * 0.07, baseDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(m8.tier, 2)
+    XCTAssertEqual(m8.fastStreakThreshold, AdaptiveQualityController.fastStreakRequired)
+    m8.recordFrame(sampleMs: 35.0, interactive: true, nowSec: 100.0, baseDpr: 2.0, hints: heavy)
+    let rf = m8.resetToFull()
+    XCTAssertEqual(rf.emaMs, 0.0, accuracy: 1e-6)
+    m8.setTier(2, baseDpr: 2.0, minRenderScale: 0.5)
+    XCTAssertTrue(m8.settleIfDue(nowSec: 1.0).settled)
+    m8.setEnabled(false)
+    m8.setTier(3, baseDpr: 2.0, minRenderScale: 0.5)
+    XCTAssertEqual(m8.tier, 0)
+  }
 }
 
 /// `URLProtocol` stub serving canned responses (keyed by path) for `SplatParser.loadURL` tests.

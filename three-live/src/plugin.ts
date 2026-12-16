@@ -92,6 +92,12 @@ export interface ThreeLivePlugin {
    * and animations settle.
    */
   needsContinuousFrame?(viewer: any): boolean;
+  /**
+   * Optional hook returning `true` while the user is actively interacting via
+   * this plugin (e.g., walkthrough drag-look or held movement keys), informing
+   * the adaptive quality ladder even when motion is clamped against a wall.
+   */
+  isInteracting?(viewer: any): boolean;
   onBeforeDrawPrimitive?(
     gl: WebGL2RenderingContext,
     program: WebGLProgram,
@@ -184,6 +190,8 @@ export interface ScreenSpaceAOProvider {
     /** Drawing-buffer size in device pixels. */
     width: number;
     height: number;
+    /** Forces half-resolution AO without altering compiled sample counts (adaptive Tier 1). */
+    forceHalfRes?: boolean;
   }): boolean;
   /** Releases GPU resources owned for `viewer`. */
   dispose?(viewer: unknown): void;
@@ -792,6 +800,16 @@ export interface AssetElementHook {
   isResolved(model: object): boolean;
 }
 
+/** Optional zero-realloc throttling knobs for planar mirror rendering (adaptive Tier 1). */
+export interface PlanarMirrorRenderOptions {
+  /** Caps recursive reflection bounce count without reallocating targets. */
+  readonly maxBouncesCap?: number;
+  /** Limits how many dirty mirrors re-render per frame (round-robin across active mirrors). */
+  readonly maxUpdatesPerFrame?: number;
+  /** Raises the eye-translation dirty threshold (meters) for this frame. */
+  readonly dirtyThresholdMin?: number;
+}
+
 /** Minimal runtime interface for `PlanarMirrorController` across bundles. */
 export interface PlanarMirrorControllerLike {
   readonly count: number;
@@ -811,6 +829,7 @@ export interface PlanarMirrorControllerLike {
     camera: unknown,
     isStereoOrXR: boolean,
     depthZeroToOne: boolean,
+    opts?: PlanarMirrorRenderOptions,
   ): number;
   dispose(): void;
 }

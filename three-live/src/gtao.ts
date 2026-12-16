@@ -51,6 +51,11 @@ interface ViewerAOState {
 
 const states = new WeakMap<object, ViewerAOState>();
 
+/** Returns the active per-viewer WebGL AO state (exported for tests). */
+export function getWebGLAOState(viewer: object): ViewerAOState | undefined {
+  return states.get(viewer);
+}
+
 function excludeFromAO(object: THREE.Object3D): boolean {
   return isExcludedFromScreenSpaceAO(object as THREE.Object3D & {isPoints?: boolean});
 }
@@ -115,7 +120,7 @@ function disposeState(s: ViewerAOState): void {
 
 /** WebGL `GTAOPass` provider for {@link ScreenSpaceAOProvider}. */
 export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
-  render({viewer, renderer, scene, camera, width, height}) {
+  render({viewer, renderer, scene, camera, width, height, forceHalfRes}) {
     const r = renderer as THREE.WebGLRenderer & {isWebGPURenderer?: boolean};
     if (!r || r.isWebGPURenderer || !scene || !camera) return false;
     const cfg = resolveScreenSpaceAOConfig(
@@ -130,8 +135,9 @@ export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
       }
       return false;
     }
-    const w = Math.max(1, Math.round(cfg.halfRes ? width / 2 : width));
-    const h = Math.max(1, Math.round(cfg.halfRes ? height / 2 : height));
+    const halfRes = cfg.halfRes || Boolean(forceHalfRes);
+    const w = Math.max(1, Math.round(halfRes ? width / 2 : width));
+    const h = Math.max(1, Math.round(halfRes ? height / 2 : height));
     const cam = camera as THREE.Camera;
     const isPerspective = Boolean((cam as THREE.PerspectiveCamera).isPerspectiveCamera);
     if (s && (s.scene !== scene || s.camera !== cam || s.isPerspective !== isPerspective)) {

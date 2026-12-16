@@ -3908,6 +3908,9 @@ function controllerForViewer(viewer: any): WalkthroughController | null {
   return null;
 }
 
+const wtActive = (viewer: any): boolean =>
+  Boolean(controllerForViewer(viewer)?.needsContinuousFrame(viewer));
+
 /**
  * Optional `<three-live>` / `<xr-live>` walkthrough navigation plugin.
  */
@@ -3979,10 +3982,8 @@ export const walkthroughPlugin: ThreeLivePlugin = {
   onUpdate(viewer: any, dt: number): void {
     controllerForViewer(viewer)?.step(viewer, dt);
   },
-  needsContinuousFrame(viewer: any): boolean {
-    const ctrl = controllerForViewer(viewer);
-    return Boolean(ctrl?.needsContinuousFrame(viewer));
-  },
+  needsContinuousFrame: wtActive,
+  isInteracting: wtActive,
   onXRSessionEnd(viewer: unknown): void {
     controllerForViewer(viewer)?.onXRSessionEnd(viewer);
   },

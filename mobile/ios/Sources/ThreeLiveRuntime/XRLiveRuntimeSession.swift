@@ -1701,6 +1701,10 @@ public final class XRLiveRuntimeSession {
   public var onARTrackingChanged: ((XRARTrackingStatus) -> Void)?
   /// Callback invoked when `<extra-model>` entries are added, updated, or removed.
   public var onExtraModelChanged: ((Int, XRExtraModelSpec?) -> Void)?
+  /// GPU-paced adaptive quality ladder (tiers 0–4, parity with Web `AdaptiveQualityController`).
+  public private(set) var adaptiveQuality = AdaptiveQualityController()
+  /// Callback invoked when adaptive quality transitions tiers or settles (`quality-change` parity).
+  public var onQualityChange: ((AdaptiveQualityStepResult) -> Void)?
 
   /// Appends an `<extra-model>` spec and returns its 1-based model index (`0` = primary).
   @discardableResult
@@ -5083,6 +5087,63 @@ public final class XRLiveRuntimeSession {
       if let v = Value(json: raw) { out[k] = v }
     }
     return out
+  }
+
+  /// Feeds a GPU-paced frame duration (ms) into the adaptive quality ladder, updating
+  /// `getPerfStats()` (`qualityTier`, `dynamicDprScale`) and invoking `onQualityChange` on change.
+  @discardableResult
+  public func recordAdaptiveFrame(
+    frameMs: Double,
+    interactive: Bool,
+    nowSec: Double,
+    deviceDpr: Double = 2.0,
+    minRenderScale: Double = 0.5,
+    hints: AdaptiveEffectHints = AdaptiveEffectHints()
+  ) -> AdaptiveQualityStepResult {
+    let res = adaptiveQuality.recordFrame(
+      sampleMs: frameMs,
+      interactive: interactive,
+      nowSec: nowSec,
+      baseDpr: deviceDpr,
+      minRenderScale: minRenderScale,
+      hints: hints
+    )
+    perfQualityTier = res.state.tier
+    perfDynamicDprScale = res.state.dprScale
+    if res.changed || res.dprChanged {
+      onQualityChange?(res)
+    }
+    return res
+  }
+
+  /// Restores crisp Tier 0 once the 250 ms idle settle debounce has elapsed without interaction.
+  @discardableResult
+  public func checkAdaptiveSettle(
+    nowSec: Double,
+    interactive: Bool = false
+  ) -> AdaptiveQualityStepResult {
+    let res = adaptiveQuality.settleIfDue(nowSec: nowSec, interactive: interactive)
+    perfQualityTier = res.state.tier
+    perfDynamicDprScale = res.state.dprScale
+    if res.changed || res.dprChanged {
+      onQualityChange?(res)
+    }
+    return res
+  }
+
+  /// Enables or disables automatic adaptive quality degradation (disabling restores Tier 0).
+  public func setAdaptiveQualityEnabled(_ enabled: Bool) {
+    let res = adaptiveQuality.setEnabled(enabled)
+    perfQualityTier = res.state.tier
+    perfDynamicDprScale = res.state.dprScale
+    if res.changed || res.dprChanged {
+      onQualityChange?(res)
+    }
+  }
+
+  /// Returns the effective adaptive quality state (forced to Tier 0 while `capturing` is `true`).
+  public func getAdaptiveQualityState(capturing: Bool = false) -> AdaptiveQualityState {
+    adaptiveQuality.effectiveState(capturing: capturing)
   }
 
   /// Updates live host renderer telemetry reported by `getPerfStats()`.

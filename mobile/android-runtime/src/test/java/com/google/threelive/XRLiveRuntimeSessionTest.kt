@@ -2712,6 +2712,151 @@ class XRLiveRuntimeSessionTest {
     assertEquals(2, after.activeMirrors)
   }
 
+  @Test
+  fun adaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() {
+    val (s, _) = session()
+    val events = ArrayList<AdaptiveQualityStepResult>()
+    s.onQualityChange = { events.add(it) }
+
+    val heavy = AdaptiveEffectHints(hasThrottleable = true, hasSkippable = true)
+    var t = 1.0
+    // 4 slow frames -> Tier 1 (zero-realloc throttle, DPR unchanged).
+    repeat(4) {
+      s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
+      t += 0.035
+    }
+    val t1 = s.getAdaptiveQualityState()
+    assertEquals(1, t1.tier)
+    assertEquals(1.0, t1.dprScale, 1e-6)
+    assertEquals(AdaptiveAoMode.HALF, t1.aoMode)
+    assertEquals(AdaptiveMirrorMode.THROTTLE, t1.mirrorMode)
+    assertFalse(t1.skipBloom)
+    assertTrue(t1.pauseExposureMeter)
+    assertEquals(0.5, t1.transmissionScale, 1e-6)
+    assertFalse(events.last().dprChanged)
+
+    // 4 more -> Tier 2 (zero-realloc skip AO/mirrors/bloom, DPR unchanged).
+    repeat(4) {
+      s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
+      t += 0.035
+    }
+    val t2 = s.getAdaptiveQualityState()
+    assertEquals(2, t2.tier)
+    assertEquals(1.0, t2.dprScale, 1e-6)
+    assertEquals(AdaptiveAoMode.SKIP, t2.aoMode)
+    assertEquals(AdaptiveMirrorMode.SKIP, t2.mirrorMode)
+    assertTrue(t2.skipBloom)
+    assertFalse(events.last().dprChanged)
+
+    // 4 more -> Tier 3 (DPR 0.75); 1 grace frame skipped; 4 more -> Tier 4 (DPR 0.5).
+    repeat(4) {
+      s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
+      t += 0.035
+    }
+    assertEquals(3, s.getPerfStats().qualityTier)
+    assertEquals(0.75, s.getPerfStats().dynamicDprScale, 1e-6)
+    assertTrue(events.last().dprChanged)
+
+    repeat(4) {
+      s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
+      t += 0.035
+    }
+    assertEquals(3, s.getPerfStats().qualityTier)
+    val lastInteractive = t
+    s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
+    assertEquals(4, s.getPerfStats().qualityTier)
+    assertEquals(0.5, s.getPerfStats().dynamicDprScale, 1e-6)
+
+    // Capture forces effective Tier 0 without resetting live tier.
+    assertEquals(AdaptiveQualityState.FULL, s.getAdaptiveQualityState(capturing = true))
+    assertEquals(4, s.getAdaptiveQualityState().tier)
+
+    // Debounced idle settle: < 250 ms stays degraded; >= 250 ms restores Tier 0.
+    val early = s.checkAdaptiveSettle(nowSec = lastInteractive + 0.1)
+    assertFalse(early.changed)
+    assertEquals(4, s.getPerfStats().qualityTier)
+    val settled = s.checkAdaptiveSettle(nowSec = lastInteractive + 0.25)
+    assertTrue(settled.changed)
+    assertTrue(settled.settled)
+    assertEquals("idle-settle", settled.reason)
+    assertEquals(0, s.getPerfStats().qualityTier)
+    assertEquals(1.0, s.getPerfStats().dynamicDprScale, 1e-6)
+
+    // Wake-from-idle spikes (> 2000 ms) and NaN are ignored.
+    repeat(6) {
+      s.recordAdaptiveFrame(frameMs = 5000.0, interactive = true, nowSec = 10.0, deviceDpr = 2.0, hints = heavy)
+      s.recordAdaptiveFrame(frameMs = Double.NaN, interactive = true, nowSec = 10.1, deviceDpr = 2.0, hints = heavy)
+    }
+    assertEquals(0, s.getPerfStats().qualityTier)
+
+    // Severe stall (> 55 ms) fast-tracks Tier 0 -> Tier 2 and resets EMA (C2: 6x 16.7 ms stays at Tier 2).
+    var ftRes = s.recordAdaptiveFrame(frameMs = 65.0, interactive = true, nowSec = 11.0, deviceDpr = 2.0, hints = heavy)
+    for (i in 1 until 4) {
+      ftRes = s.recordAdaptiveFrame(frameMs = 65.0, interactive = true, nowSec = 11.0 + i * 0.065, deviceDpr = 2.0, hints = heavy)
+    }
+    assertEquals(2, s.getPerfStats().qualityTier)
+    assertEquals(65.0, ftRes.emaMs, 1e-6)
+    assertEquals(0.0, s.adaptiveQuality.emaMs, 1e-6)
+    repeat(6) { i ->
+      s.recordAdaptiveFrame(frameMs = 16.7, interactive = true, nowSec = 11.3 + i * 0.0167, deviceDpr = 2.0, hints = heavy)
+    }
+    assertEquals(2, s.getPerfStats().qualityTier)
+    assertEquals(1.0, s.getPerfStats().dynamicDprScale, 1e-6)
+
+    // Disabling restores Tier 0 and blocks further degradation.
+    s.setAdaptiveQualityEnabled(false)
+    assertEquals(0, s.getPerfStats().qualityTier)
+    repeat(6) { i ->
+      s.recordAdaptiveFrame(frameMs = 80.0, interactive = true, nowSec = 12.0 + i * 0.08, deviceDpr = 2.0, hints = heavy)
+    }
+    assertEquals(0, s.getPerfStats().qualityTier)
+
+    // Standalone controller: empty-tier skipping, 3x Retina Tier 3 cap, 60 Hz step-up, bounce backoff & M8 edge cases.
+    val bare = AdaptiveQualityController()
+    repeat(4) { i ->
+      bare.recordFrame(sampleMs = 35.0, interactive = true, nowSec = i * 0.035, baseDpr = 3.0)
+    }
+    assertEquals(3, bare.tier)
+    assertEquals(0.5, bare.dprScale, 1e-6)
+    repeat(6) { i ->
+      bare.recordFrame(sampleMs = 35.0, interactive = true, nowSec = 0.2 + i * 0.035, baseDpr = 3.0)
+    }
+    assertEquals(3, bare.tier)
+
+    val osc = AdaptiveQualityController()
+    osc.setTier(2, baseDpr = 2.0, minRenderScale = 0.5)
+    repeat(24) { i ->
+      osc.recordFrame(sampleMs = 16.7, interactive = true, nowSec = 1.0 + i * 0.016, baseDpr = 2.0, hints = heavy)
+    }
+    assertEquals(1, osc.tier)
+    repeat(4) { i ->
+      osc.recordFrame(sampleMs = 70.0, interactive = true, nowSec = 1.5 + i * 0.07, baseDpr = 2.0, hints = heavy)
+    }
+    assertEquals(2, osc.tier)
+    assertEquals(48, osc.fastStreakThreshold)
+
+    // M8: non-monotonic nowSec does not double backoff; disabled setTier stays 0; resetToFull clears lastInteractiveSec & emaMs=0.
+    val m8 = AdaptiveQualityController()
+    m8.setTier(2, baseDpr = 2.0, minRenderScale = 0.5)
+    repeat(24) { i ->
+      m8.recordFrame(sampleMs = 16.7, interactive = true, nowSec = 10.0 + i * 0.016, baseDpr = 2.0, hints = heavy)
+    }
+    assertEquals(1, m8.tier)
+    repeat(4) { i ->
+      m8.recordFrame(sampleMs = 70.0, interactive = true, nowSec = 5.0 + i * 0.07, baseDpr = 2.0, hints = heavy)
+    }
+    assertEquals(2, m8.tier)
+    assertEquals(AdaptiveQualityController.FAST_STREAK_REQUIRED, m8.fastStreakThreshold)
+    m8.recordFrame(sampleMs = 35.0, interactive = true, nowSec = 100.0, baseDpr = 2.0, hints = heavy)
+    val rf = m8.resetToFull()
+    assertEquals(0.0, rf.emaMs, 1e-6)
+    m8.setTier(2, baseDpr = 2.0, minRenderScale = 0.5)
+    assertTrue(m8.settleIfDue(nowSec = 1.0).settled)
+    m8.setEnabled(false)
+    m8.setTier(3, baseDpr = 2.0, minRenderScale = 0.5)
+    assertEquals(0, m8.tier)
+  }
+
   private fun assertThrows(block: () -> Unit) {
     try {
       block()

@@ -278,8 +278,10 @@ export interface ViewOptions {
   };
   onMeshClick?: (hit: HitDetail) => void;
   onCameraChange?: CameraChangeHandler;
-  /** `<model-viewer>` `render-scale` event detail whenever the drawn DPR changes. */
+  /** `<model-viewer>` `render-scale` event detail whenever the drawn DPR or quality tier changes. */
   onRenderScale?: (detail: RenderScaleDetail) => void;
+  /** Emitted when the adaptive quality ladder transitions tiers or settles to Tier 0. */
+  onQualityChange?: (detail: import('./adaptive-quality').QualityChangeDetail) => void;
   /** `<model-viewer>` pan reticle: `true` while a user pan gesture is active. */
   onPanChange?: (active: boolean) => void;
   /** Called after an animation mixer step (keeps surface-pinned hotspots in sync). */
@@ -296,6 +298,12 @@ export interface RenderScaleDetail {
   pixelWidth: number;
   pixelHeight: number;
   reason: string;
+  /** Active adaptive quality ladder tier (`0..4`). */
+  qualityTier?: number;
+  /** Smoothed GPU-paced frame duration (ms). */
+  frameMs?: number;
+  /** Smoothed frames per second (`1000 / frameMs`, or `0` before sampling). */
+  fps?: number;
 }
 
 /** Shadow map parameters parsed from `KHR_lights_punctual` or `sceneToCanvas3D` lights. */

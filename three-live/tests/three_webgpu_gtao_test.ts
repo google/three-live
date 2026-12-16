@@ -250,6 +250,40 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
     'high quality allocates full 1920x1080 backing dimensions',
   );
 
+  // F5c adaptive Tier 1: forceHalfRes drops high-quality AO to 0.5x without changing compiled samples (16).
+  webgpuScreenSpaceAO.render({
+    viewer: qViewer,
+    renderer: fakeRenderer,
+    scene,
+    camera,
+    width: 1920,
+    height: 1080,
+    forceHalfRes: true,
+  });
+  check(
+    stQ.scenePass.getResolutionScale() === 0.5 &&
+      stQ.aoNode.resolutionScale === 0.5 &&
+      stQ.denoisePass?.getResolutionScale() === 0.5 &&
+      stQ.aoNode.samples.value === 16,
+    'F5c: forceHalfRes scales high-quality WebGPU GTAO to 0.5x without altering samples (16)',
+  );
+  webgpuScreenSpaceAO.render({
+    viewer: qViewer,
+    renderer: fakeRenderer,
+    scene,
+    camera,
+    width: 1920,
+    height: 1080,
+    forceHalfRes: false,
+  });
+  check(
+    stQ.scenePass.getResolutionScale() === 1 &&
+      stQ.aoNode.resolutionScale === 1 &&
+      stQ.denoisePass?.getResolutionScale() === 1 &&
+      stQ.aoNode.samples.value === 16,
+    'F5c: clearing forceHalfRes restores 1.0x high-quality WebGPU GTAO with samples=16',
+  );
+
   webgpuScreenSpaceAO.dispose?.(qViewer);
   webgpuScreenSpaceAO.dispose?.(viewer);
 }
