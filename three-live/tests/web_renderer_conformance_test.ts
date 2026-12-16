@@ -40,7 +40,11 @@ import {
 } from '../src/renderer-adapter';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
-import {ThreeJsView} from '../src/three-js-view';
+import {hydrateGLBDataToThree} from '../src/three-hydrate';
+import {
+  applyTextureAnisotropyToRoot,
+  ThreeJsView,
+} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {installWebGPUPassContext} from '../src/webgpu-pass-context';
 
@@ -338,6 +342,228 @@ async function runAsyncConformance(): Promise<void> {
     'WebGLBackend fallback exposes backendType="webgl2" and null WebGPU scene pass context',
   );
   fallbackView.destroy();
+
+  // P2a: Default texture anisotropy (`<three-live texture-anisotropy="8">`, WebGPU/WebGL2 + hydrate)
+  {
+    assert(
+      ThreeLiveElement.observedAttributes.includes('texture-anisotropy'),
+      'ThreeLiveElement observes texture-anisotropy attribute',
+    );
+    assert(
+      applyTextureAnisotropyToRoot(null, 8, 16) === 8 &&
+        applyTextureAnisotropyToRoot(null, 1, 16) === 1 &&
+        applyTextureAnisotropyToRoot(null, 0.2, 16) === 1 &&
+        applyTextureAnisotropyToRoot(null, 64, 16) === 16 &&
+        applyTextureAnisotropyToRoot(null, 0, 16) === 8 &&
+        applyTextureAnisotropyToRoot(null, -2, 16) === 8 &&
+        applyTextureAnisotropyToRoot(null, Number.NaN, 16) === 8,
+      'applyTextureAnisotropyToRoot clamps finite positive values to [1, 16] and defaults to 8',
+    );
+    assert(
+      applyTextureAnisotropyToRoot(null, 16, {capabilities: {getMaxAnisotropy: () => 16}}) === 16 &&
+        applyTextureAnisotropyToRoot(null, 16, {getMaxAnisotropy: () => 8}) === 8 &&
+        applyTextureAnisotropyToRoot(null, 16, {backend: {capabilities: {getMaxAnisotropy: () => 4}}}) === 4 &&
+        applyTextureAnisotropyToRoot(null, 16, {backend: {isWebGPUBackend: true}}) === 16 &&
+        applyTextureAnisotropyToRoot(null, 16, {backend: {isWebGPUBackend: false}}) === 1 &&
+        applyTextureAnisotropyToRoot(null, 16, {}) === 1,
+      'applyTextureAnisotropyToRoot resolves max anisotropy across WebGL2, WebGPU, and fallback renderers',
+    );
+    const mkTex = (extra: Record<string, unknown> = {}) => ({
+      isTexture: true,
+      anisotropy: 1,
+      minFilter: 1008, // LinearMipmapLinearFilter
+      magFilter: 1006, // LinearFilter
+      generateMipmaps: true,
+      needsUpdate: false,
+      ...extra,
+    });
+    const map = mkTex();
+    const normalMap = mkTex();
+    const roughnessMap = mkTex();
+    const metalnessMap = mkTex();
+    const aoMap = mkTex();
+    const emissiveMap = mkTex();
+    const clearcoatMap = mkTex();
+    const clearcoatNormalMap = mkTex();
+    const sheenColorMap = mkTex();
+    const ktx2Mip = mkTex({generateMipmaps: false, mipmaps: [{}, {}]});
+    const nearest = mkTex({magFilter: 1003});
+    const linearNoMip = mkTex({minFilter: 1006});
+    const nearestMip = mkTex({minFilter: 1004});
+    const rtTex = mkTex({isRenderTargetTexture: true});
+    const cubeTex = mkTex({isCubeTexture: true});
+    const noMip = mkTex({generateMipmaps: false});
+    const envMap = mkTex();
+    const fakeRoot = {
+      traverse(fn: (o: unknown) => void) {
+        fn({
+          material: [
+            {
+              map,
+              normalMap,
+              roughnessMap,
+              metalnessMap,
+              aoMap,
+              emissiveMap,
+              clearcoatMap,
+              clearcoatNormalMap,
+              sheenColorMap,
+            },
+            {
+              map: nearest,
+              normalMap: rtTex,
+              roughnessMap: linearNoMip,
+              metalnessMap: nearestMip,
+              emissiveMap: cubeTex,
+              clearcoatMap: noMip,
+              envMap,
+              aoMap: ktx2Mip,
+            },
+          ],
+        });
+      },
+    };
+    const eff8 = applyTextureAnisotropyToRoot(fakeRoot, 8, 16);
+    assert(
+      eff8 === 8 &&
+        [map, normalMap, roughnessMap, metalnessMap, aoMap, emissiveMap, clearcoatMap, clearcoatNormalMap, sheenColorMap, ktx2Mip].every(
+          (t) => t.anisotropy === 8 && t.needsUpdate === true,
+        ) &&
+        [nearest, rtTex, linearNoMip, nearestMip, cubeTex, noMip, envMap].every(
+          (t) => t.anisotropy === 1 && t.needsUpdate === false,
+        ),
+      'applyTextureAnisotropyToRoot applies min(8, 16) to all 9 eligible PBR slots and skips nearest/non-mip/RT/cube',
+    );
+    // Opt-out to 1 and clamp to deviceMax = 4
+    assert(
+      applyTextureAnisotropyToRoot(fakeRoot, 8, 4) === 4 &&
+        map.anisotropy === 4 &&
+        applyTextureAnisotropyToRoot(fakeRoot, 1, 16) === 1 &&
+        map.anisotropy === 1,
+      'applyTextureAnisotropyToRoot respects deviceMax cap and opt-out to 1',
+    );
+    // ThreeJsView.setTextureAnisotropy + async WebGPU backendReadyPromise re-apply
+    let resolveAnisoReady!: () => void;
+    const readyP = new Promise<void>((r) => {
+      resolveAnisoReady = r;
+    });
+    const asyncView = new ThreeJsView(container, canvas, {
+      autoStart: false,
+      backendFactory: () => ({
+        renderer: {
+          ...fakeRenderer,
+          backend: {isWebGPUBackend: true, capabilities: {getMaxAnisotropy: () => 16}},
+        } as unknown as import('three').WebGLRenderer,
+        backendType: 'webgpu',
+        isAsync: true,
+        isWebGPURenderer: true,
+        ready: readyP,
+      }),
+    });
+    const liveTex = mkTex();
+    // Attach a minimal mesh onto modelRoot prior to async ready to verify re-apply.
+    // tslint:disable-next-line:no-any
+    (asyncView as any).modelRoot.add({
+      isObject3D: true,
+      parent: null,
+      children: [],
+      material: {map: liveTex, dispose() {}},
+      dispatchEvent() {},
+      removeFromParent() {},
+      traverse(fn: (o: unknown) => void) {
+        fn(this);
+      },
+    });
+    resolveAnisoReady();
+    await asyncView.backendReadyPromise;
+    assert(liveTex.anisotropy === 8, 'ThreeJsView applies default anisotropy=8 after async WebGPU backend ready');
+    asyncView.setTextureAnisotropy(1);
+    assert(liveTex.anisotropy === 1, 'ThreeJsView.setTextureAnisotropy(1) disables anisotropy live');
+    asyncView.setTextureAnisotropy(32);
+    assert(liveTex.anisotropy === 16, 'ThreeJsView.setTextureAnisotropy(32) clamps to 16');
+    asyncView.destroy();
+
+    // three-hydrate mirror: default 8, maxAnisotropy: 1 opt-out, nearest sampler excluded
+    const miniGlb = {
+      gltf: {
+        asset: {version: '2.0'},
+        images: [{uri: 'data:image/png;base64,iVBORw0KGgo='}],
+        samplers: [
+          {minFilter: 9987, magFilter: 9729, wrapS: 10497, wrapT: 10497},
+          {minFilter: 9728, magFilter: 9728, wrapS: 10497, wrapT: 10497},
+        ],
+        textures: [
+          {source: 0, sampler: 0},
+          {source: 0, sampler: 1},
+        ],
+        materials: [
+          {
+            name: 'm_lin',
+            pbrMetallicRoughness: {baseColorTexture: {index: 0}},
+          },
+          {
+            name: 'm_near',
+            pbrMetallicRoughness: {baseColorTexture: {index: 1}},
+          },
+        ],
+      },
+      bin: new ArrayBuffer(0),
+    };
+    const stubThree = {
+      RepeatWrapping: 1000,
+      ClampToEdgeWrapping: 1001,
+      MirroredRepeatWrapping: 1002,
+      NearestFilter: 1003,
+      NearestMipmapNearestFilter: 1004,
+      NearestMipmapLinearFilter: 1005,
+      LinearFilter: 1006,
+      LinearMipmapNearestFilter: 1007,
+      LinearMipmapLinearFilter: 1008,
+      FrontSide: 0,
+      DoubleSide: 2,
+      Group: class {
+        name = '';
+        children: unknown[] = [];
+        userData: Record<string, unknown> = {};
+        add(c: unknown) {
+          this.children.push(c);
+        }
+      },
+      Scene: class {
+        children: unknown[] = [];
+        userData: Record<string, unknown> = {};
+        add(c: unknown) {
+          this.children.push(c);
+        }
+      },
+      Texture: class {
+        anisotropy = 1;
+        flipY = true;
+        minFilter = 1008;
+        magFilter = 1006;
+        generateMipmaps = true;
+        dispose() {}
+      },
+      MeshStandardMaterial: class {
+        // tslint:disable-next-line:no-any
+        [k: string]: any;
+        constructor(p: Record<string, unknown>) {
+          Object.assign(this, p);
+        }
+        dispose() {}
+      },
+    };
+    const hDef = hydrateGLBDataToThree(miniGlb, stubThree);
+    const hOptOut = hydrateGLBDataToThree(miniGlb, stubThree, {maxAnisotropy: 1});
+    assert(
+      hDef.materials[0].map.anisotropy === 8 &&
+        hDef.materials[1].map.anisotropy === 1 &&
+        hOptOut.materials[0].map.anisotropy === 1,
+      'hydrateGLBDataToThree applies default maxAnisotropy=8 on mipmapped linear, skips nearest, and honors maxAnisotropy:1',
+    );
+    hDef.dispose();
+    hOptOut.dispose();
+  }
 }
 
 runAsyncConformance()

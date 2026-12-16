@@ -47,6 +47,7 @@ public struct XRSamplerState: Sendable, Equatable {
   public private(set) var magFilter: Int
   public private(set) var wrapS: Int
   public private(set) var wrapT: Int
+  public private(set) var maxAnisotropy: Int
   public private(set) var rotation: Double
   public private(set) var scaleU: Double
   public private(set) var scaleV: Double
@@ -59,6 +60,7 @@ public struct XRSamplerState: Sendable, Equatable {
     magFilter: Int = 9729,
     wrapS: Int = 10497,
     wrapT: Int = 10497,
+    maxAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy,
     rotation: Double = 0.0,
     scaleU: Double = 1.0,
     scaleV: Double = 1.0,
@@ -70,11 +72,26 @@ public struct XRSamplerState: Sendable, Equatable {
     self.magFilter = Self.validMagFilters.contains(magFilter) ? magFilter : 9729
     self.wrapS = Self.validWrapModes.contains(wrapS) ? wrapS : 10497
     self.wrapT = Self.validWrapModes.contains(wrapT) ? wrapT : 10497
+    self.maxAnisotropy = RenderScalePolicy.clampTextureAnisotropy(maxAnisotropy)
     self.rotation = rotation.isFinite ? rotation : 0.0
     self.scaleU = scaleU.isFinite ? scaleU : 1.0
     self.scaleV = scaleV.isFinite ? scaleV : 1.0
     self.offsetU = offsetU.isFinite ? offsetU : 0.0
     self.offsetV = offsetV.isFinite ? offsetV : 0.0
+  }
+
+  /// Effective sampler anisotropy (`1` for nearest / non-mipmapped filters, else clamped to `[1, deviceMax]`).
+  public func effectiveMaxAnisotropy(deviceMax: Int = RenderScalePolicy.maxTextureAnisotropy) -> Int {
+    guard RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: minFilter, magFilter: magFilter)
+    else { return 1 }
+    return RenderScalePolicy.effectiveTextureAnisotropy(requested: maxAnisotropy, deviceMax: deviceMax)
+  }
+
+  @discardableResult
+  public mutating func setMaxAnisotropy(_ value: Int) -> Bool {
+    guard value > 0 else { return false }
+    maxAnisotropy = RenderScalePolicy.clampTextureAnisotropy(value)
+    return true
   }
 
   /// True when any `KHR_texture_transform` field differs from glTF identity.

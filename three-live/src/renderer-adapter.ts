@@ -203,6 +203,7 @@ export interface WebSceneRenderer {
   ): Promise<void>;
   setClearColor(rgba: [number, number, number, number]): void;
   setMaxDpr(maxDpr: number): void;
+  setTextureAnisotropy?(anisotropy: number): void;
   resetTurntableRotation(): void;
 }
 

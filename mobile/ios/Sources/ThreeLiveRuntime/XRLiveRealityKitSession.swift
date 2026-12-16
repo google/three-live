@@ -190,6 +190,13 @@
         if clamped != maxDpr { maxDpr = clamped }
       }
     }
+    /// Maximum sampler anisotropy cap (parity with `<three-live texture-anisotropy>`, default `8`, clamped `[1, 16]`).
+    public var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy {
+      didSet {
+        let clamped = RenderScalePolicy.clampTextureAnisotropy(textureAnisotropy)
+        if clamped != textureAnisotropy { textureAnisotropy = clamped }
+      }
+    }
     /// Called whenever a sensitive operation on this session is refused by capability policy.
     public var onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)?
 

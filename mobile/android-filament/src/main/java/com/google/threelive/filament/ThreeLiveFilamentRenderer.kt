@@ -117,6 +117,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   var maxDpr: Float = RenderScalePolicy.DEFAULT_MAX_DPR.toFloat()
     private set
 
+  /** Maximum sampler anisotropy cap (parity with `<three-live texture-anisotropy>`, default `8`). */
+  var textureAnisotropy: Int = RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY
+    private set
+
   /** Last host clear color (sRGB), re-applied when the tone mapper changes. */
   private var lastClearSrgb: FloatArray? = null
 
@@ -493,6 +497,35 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     dyn.minScale = scale
     dyn.maxScale = scale
     filamentView.dynamicResolutionOptions = dyn
+  }
+
+  /**
+   * Configures the maximum anisotropic texture filtering cap (`[1, 16]`, default `8`, parity with
+   * `<three-live texture-anisotropy>`).
+   */
+  fun setTextureAnisotropy(value: Int) {
+    textureAnisotropy = RenderScalePolicy.clampTextureAnisotropy(value)
+  }
+
+  /** Builds a Filament [TextureSampler] with clamped anisotropy on mipmapped linear filters. */
+  internal fun createTextureSampler(
+    minFilter: TextureSampler.MinFilter,
+    magFilter: TextureSampler.MagFilter,
+    wrapMode: TextureSampler.WrapMode,
+  ): TextureSampler {
+    val sampler = TextureSampler(minFilter, magFilter, wrapMode)
+    val glMin =
+      when (minFilter) {
+        TextureSampler.MinFilter.NEAREST -> 9728
+        TextureSampler.MinFilter.LINEAR -> 9729
+        TextureSampler.MinFilter.NEAREST_MIPMAP_NEAREST -> 9984
+        TextureSampler.MinFilter.LINEAR_MIPMAP_NEAREST -> 9985
+        TextureSampler.MinFilter.NEAREST_MIPMAP_LINEAR -> 9986
+        TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR -> 9987
+      }
+    val glMag = if (magFilter == TextureSampler.MagFilter.LINEAR) 9729 else 9728
+    sampler.setAnisotropy(RenderScalePolicy.filamentAnisotropy(textureAnisotropy, glMin, glMag))
+    return sampler
   }
 
   private var nodeLightingTraits: Map<Int, com.google.threelive.XRLightingTrait> = emptyMap()

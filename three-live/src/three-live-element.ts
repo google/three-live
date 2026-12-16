@@ -710,6 +710,7 @@ export interface ThreeLiveElement {
   selectedMesh: string | null;
   exposure: number;
   maxDpr: number;
+  textureAnisotropy: number;
   autoRotate: boolean;
   autoRotateDelay: number;
   rotationPerSecond: string;
@@ -994,7 +995,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2116,6 +2117,10 @@ export class ThreeLiveElement extends BaseElement {
           v.setMaxDpr(this.maxDpr);
           v.render();
         }
+        break;
+
+      case 'texture-anisotropy':
+        v?.setTextureAnisotropy?.(this.textureAnisotropy);
         break;
 
       case 'shadow-intensity':
@@ -5094,6 +5099,7 @@ export class ThreeLiveElement extends BaseElement {
       exposureMax: this.exposureMax,
       exposureSpeed: this.exposureSpeed,
       maxDpr: this.maxDpr,
+      textureAnisotropy: this.textureAnisotropy,
       shadowIntensity: this.shadowIntensity,
       shadowSoftness: this.shadowSoftness,
       shadowMaps: this.hasAttribute('shadow-maps')
@@ -5910,6 +5916,7 @@ export class ThreeLiveElement extends BaseElement {
   for (const [p, fb] of [
     ['exposure', 1],
     ['maxDpr', 2],
+    ['textureAnisotropy', 8],
     ['autoRotateDelay', 3000],
     ['shadowIntensity', 0],
     ['shadowSoftness', 0.5],

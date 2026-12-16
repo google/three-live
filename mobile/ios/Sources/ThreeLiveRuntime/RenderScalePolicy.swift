@@ -79,4 +79,37 @@ public enum RenderScalePolicy {
     let upper: Float = isExplicit ? 10.0 : 1.5
     return max(0.05, min(upper, bias * 60.0))
   }
+
+  /// Default anisotropic texture filtering cap (parity with `<three-live texture-anisotropy="8">`).
+  public static let defaultTextureAnisotropy: Int = 8
+  /// Minimum anisotropic texture filtering cap (`1` disables anisotropic filtering).
+  public static let minTextureAnisotropy: Int = 1
+  /// Maximum anisotropic texture filtering cap across platforms.
+  public static let maxTextureAnisotropy: Int = 16
+
+  /// Clamps a requested `texture-anisotropy` value to `[1, 16]`, falling back to `8` for non-positive input.
+  public static func clampTextureAnisotropy(_ raw: Int) -> Int {
+    guard raw > 0 else { return defaultTextureAnisotropy }
+    return max(minTextureAnisotropy, min(maxTextureAnisotropy, raw))
+  }
+
+  /// Clamps a floating-point `texture-anisotropy` value to `[1, 16]`, defaulting to `8` for non-finite/non-positive input.
+  public static func clampTextureAnisotropy(_ raw: Double) -> Int {
+    guard raw.isFinite, raw > 0 else { return defaultTextureAnisotropy }
+    return Int(max(Double(minTextureAnisotropy), min(Double(maxTextureAnisotropy), raw)).rounded())
+  }
+
+  /// Effective sampler anisotropy capped by `deviceMax` (clamped to `[1, 16]`).
+  public static func effectiveTextureAnisotropy(
+    requested: Int = defaultTextureAnisotropy,
+    deviceMax: Int
+  ) -> Int {
+    let cap = max(minTextureAnisotropy, min(maxTextureAnisotropy, deviceMax))
+    return min(clampTextureAnisotropy(requested), cap)
+  }
+
+  /// True when glTF 2.0 sampler filters are mipmapped linear (safe for anisotropic filtering).
+  public static func isAnisotropyEligibleSampler(minFilter: Int, magFilter: Int) -> Bool {
+    return magFilter == 9729 && (minFilter == 9985 || minFilter == 9986 || minFilter == 9987)
+  }
 }

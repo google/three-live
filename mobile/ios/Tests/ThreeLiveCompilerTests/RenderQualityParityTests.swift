@@ -90,4 +90,73 @@ final class RenderQualityParityTests: XCTestCase {
     )
     XCTAssertGreaterThan(usdz.count, 500)
   }
+
+  func testTextureAnisotropyPolicyAndSessionSamplers() throws {
+    XCTAssertEqual(RenderScalePolicy.defaultTextureAnisotropy, 8)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(8), 8)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(1), 1)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(64), 16)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(0), 8)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(-3), 8)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(0.2), 1)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(1e20), 16)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(Double.nan), 8)
+    XCTAssertEqual(RenderScalePolicy.clampTextureAnisotropy(Double.infinity), 8)
+
+    XCTAssertEqual(RenderScalePolicy.effectiveTextureAnisotropy(requested: 8, deviceMax: 16), 8)
+    XCTAssertEqual(RenderScalePolicy.effectiveTextureAnisotropy(requested: 8, deviceMax: 4), 4)
+    XCTAssertEqual(RenderScalePolicy.effectiveTextureAnisotropy(requested: 1, deviceMax: 16), 1)
+    XCTAssertEqual(RenderScalePolicy.effectiveTextureAnisotropy(requested: 8, deviceMax: 0), 1)
+
+    XCTAssertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9987, magFilter: 9729))
+    XCTAssertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9985, magFilter: 9729))
+    XCTAssertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9986, magFilter: 9729))
+    XCTAssertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9728, magFilter: 9729))
+    XCTAssertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9729, magFilter: 9729))
+    XCTAssertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9984, magFilter: 9729))
+    XCTAssertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(minFilter: 9987, magFilter: 9728))
+
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "images": [["uri": "a.png", "mimeType": "image/png"]],
+      "samplers": [
+        ["minFilter": 9987, "magFilter": 9729],
+        ["minFilter": 9728, "magFilter": 9728],
+      ],
+      "textures": [
+        ["source": 0, "sampler": 0],
+        ["source": 0, "sampler": 1],
+      ],
+      "materials": [
+        ["pbrMetallicRoughness": ["baseColorTexture": ["index": 0]]],
+        ["pbrMetallicRoughness": ["baseColorTexture": ["index": 1]]],
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertEqual(session.textureAnisotropy, 8)
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 0)?.texture(for: .baseColor)?.sampler.effectiveMaxAnisotropy(deviceMax: 16),
+      8
+    )
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 0)?.texture(for: .baseColor)?.sampler.effectiveMaxAnisotropy(deviceMax: 4),
+      4
+    )
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 1)?.texture(for: .baseColor)?.sampler.effectiveMaxAnisotropy(deviceMax: 16),
+      1
+    )
+    session.setTextureAnisotropy(1)
+    XCTAssertEqual(session.textureAnisotropy, 1)
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 0)?.texture(for: .baseColor)?.sampler.effectiveMaxAnisotropy(deviceMax: 16),
+      1
+    )
+    session.setTextureAnisotropy(32)
+    XCTAssertEqual(session.textureAnisotropy, 16)
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 0)?.texture(for: .baseColor)?.sampler.effectiveMaxAnisotropy(deviceMax: 16),
+      16
+    )
+  }
 }

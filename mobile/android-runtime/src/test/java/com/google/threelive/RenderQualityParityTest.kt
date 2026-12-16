@@ -71,4 +71,62 @@ class RenderQualityParityTest {
     assertEquals(0.85f, RenderScalePolicy.computeFilamentTexelNormalBias(39.2f, 4096, null), 1e-4f)
     assertTrue(RenderScalePolicy.computeFilamentTexelNormalBias(0.28f, 1024, null) <= 1.0f)
   }
+
+  @Test
+  fun textureAnisotropyPolicyAndSessionSamplers() {
+    assertEquals(8, RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY)
+    assertEquals(8, RenderScalePolicy.clampTextureAnisotropy(8))
+    assertEquals(1, RenderScalePolicy.clampTextureAnisotropy(1))
+    assertEquals(16, RenderScalePolicy.clampTextureAnisotropy(64))
+    assertEquals(8, RenderScalePolicy.clampTextureAnisotropy(0))
+    assertEquals(8, RenderScalePolicy.clampTextureAnisotropy(-3))
+    assertEquals(1, RenderScalePolicy.clampTextureAnisotropy(0.2))
+    assertEquals(16, RenderScalePolicy.clampTextureAnisotropy(1e20))
+    assertEquals(8, RenderScalePolicy.clampTextureAnisotropy(Double.NaN))
+    assertEquals(8, RenderScalePolicy.clampTextureAnisotropy(Double.POSITIVE_INFINITY))
+
+    assertEquals(8, RenderScalePolicy.effectiveTextureAnisotropy(8, 16))
+    assertEquals(4, RenderScalePolicy.effectiveTextureAnisotropy(8, 4))
+    assertEquals(1, RenderScalePolicy.effectiveTextureAnisotropy(1, 16))
+    assertEquals(1, RenderScalePolicy.effectiveTextureAnisotropy(8, 0))
+
+    assertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(9987, 9729))
+    assertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(9985, 9729))
+    assertTrue(RenderScalePolicy.isAnisotropyEligibleSampler(9986, 9729))
+    assertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(9728, 9729))
+    assertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(9729, 9729))
+    assertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(9984, 9729))
+    assertFalse(RenderScalePolicy.isAnisotropyEligibleSampler(9987, 9728))
+    assertEquals(8f, RenderScalePolicy.filamentAnisotropy(8, 9987, 9729, 16), 1e-6f)
+    assertEquals(1f, RenderScalePolicy.filamentAnisotropy(8, 9728, 9728, 16), 1e-6f)
+
+    val gltfJson =
+      """{
+        "asset": {"version": "2.0"},
+        "images": [{"uri": "a.png", "mimeType": "image/png"}],
+        "samplers": [
+          {"minFilter": 9987, "magFilter": 9729},
+          {"minFilter": 9728, "magFilter": 9728}
+        ],
+        "textures": [
+          {"source": 0, "sampler": 0},
+          {"source": 0, "sampler": 1}
+        ],
+        "materials": [
+          {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+          {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}}
+        ]
+      }"""
+    val session = XRLiveRuntimeSession(gltfJson)
+    assertEquals(8, session.textureAnisotropy)
+    assertEquals(8, session.materialTextureSlots(0)?.texture(TextureSlot.BASE_COLOR)?.sampler?.effectiveAnisotropy(16))
+    assertEquals(4, session.materialTextureSlots(0)?.texture(TextureSlot.BASE_COLOR)?.sampler?.effectiveAnisotropy(4))
+    assertEquals(1, session.materialTextureSlots(1)?.texture(TextureSlot.BASE_COLOR)?.sampler?.effectiveAnisotropy(16))
+    session.setTextureAnisotropy(1)
+    assertEquals(1, session.textureAnisotropy)
+    assertEquals(1, session.materialTextureSlots(0)?.texture(TextureSlot.BASE_COLOR)?.sampler?.effectiveAnisotropy(16))
+    session.setTextureAnisotropy(32)
+    assertEquals(16, session.textureAnisotropy)
+    assertEquals(16, session.materialTextureSlots(0)?.texture(TextureSlot.BASE_COLOR)?.sampler?.effectiveAnisotropy(16))
+  }
 }
