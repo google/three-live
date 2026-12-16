@@ -47,6 +47,8 @@ pub mod kernels;
 pub mod material_preset;
 #[cfg(feature = "boa")]
 pub mod mcp;
+#[cfg(feature = "boa")]
+pub mod mesh_batch;
 pub mod meshopt;
 #[cfg(all(feature = "boa", not(target_arch = "wasm32")))]
 pub mod node_engine;
@@ -112,6 +114,7 @@ mod boa_api {
         compress_glb, decompress_meshopt_glb, pool_glb_buffer_views, GlbCompression,
     };
     pub use crate::mcp::*;
+    pub use crate::mesh_batch::{batch_static_glb, BatchStaticMode, BatchStaticStats};
     pub use crate::reference::{
         compare_scene_to_reference, decode_reference_image, encode_rgba_png_data_url,
         format_reference_metrics_note, load_reference_bytes, ReferenceComparison, ReferenceImage,

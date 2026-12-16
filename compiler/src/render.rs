@@ -214,8 +214,15 @@ pub fn node_matches_layers(scene: &SceneGraph, node_idx: usize, layers: &[String
         if matches_str(&node.name) {
             return true;
         }
+        fn non_empty_layer(v: &Option<serde_json::Value>) -> Option<&str> {
+            v.as_ref()
+                .and_then(|x| x.get("layer"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }
         if let Some(layer_val) =
-            node.xr_traits.as_ref().and_then(|v| v.get("layer")).and_then(serde_json::Value::as_str)
+            non_empty_layer(&node.xr_traits).or_else(|| non_empty_layer(&node.xr_normalized))
         {
             if matches_str(layer_val) {
                 return true;
