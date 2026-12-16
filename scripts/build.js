@@ -1773,8 +1773,8 @@ async function buildThreeLive() {
         '  positionAndNormalFromPoint(pixelX: number, pixelY: number): {position: {x: number; y: number; z: number; toString(): string}; normal: {x: number; y: number; z: number; toString(): string}; uv: {u: number; v: number; toString(): string} | null; modelIndex?: number} | null;',
         '  surfaceFromPoint(pixelX: number, pixelY: number): string | null;',
         '  materialFromPoint(pixelX: number, pixelY: number): Material | null;',
-        '  toDataURL(type?: string, encoderOptions?: number): string;',
-        '  toBlob(options?: {mimeType?: string; qualityArgument?: number; idealAspect?: boolean}): Promise<Blob>;',
+        '  toDataURL(type?: string | CaptureOptions, encoderOptions?: number): string;',
+        '  toBlob(options?: CaptureOptions): Promise<Blob>;',
         '  exportScene(options?: {binary?: boolean; trs?: boolean; onlyVisible?: boolean; maxTextureSize?: number}): Promise<Blob>;',
         '  prepareUSDZ(): Promise<string>;',
         '  registerEffectComposer(effectComposer: EffectComposerInterface): void;',
@@ -1783,6 +1783,8 @@ async function buildThreeLive() {
         '  unregisterRenderer(): void;',
         '  activateAR(): Promise<{mode: ARMode | \'fallback-download\' | null; success: boolean; error?: Error}>;',
         '}',
+        '',
+        'export interface CaptureOptions { scale?: number; width?: number; height?: number; maxDimension?: number; mimeType?: string; quality?: number; qualityArgument?: number; idealAspect?: boolean; }',
         '',
         'export declare function defineModelViewer(tagName?: string): boolean;',
         '',
@@ -2814,7 +2816,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '277', noMangleBudgetKb: '280', noTerserBudgetKb: '287'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '402', noMangleBudgetKb: '405', noTerserBudgetKb: '416'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '403', noMangleBudgetKb: '406', noTerserBudgetKb: '417'},
     {name: 'three-live.min.js', budgetKb: '442', noMangleBudgetKb: '446', noTerserBudgetKb: '458'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},

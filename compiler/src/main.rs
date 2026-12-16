@@ -1695,6 +1695,9 @@ fn run(command: Commands) {
                 if !slice_filter.layers.is_empty() {
                     apply_layer_filter(&mut ref_scene, &slice_filter.layers);
                 }
+                if scale.is_some() {
+                    eprintln!("Warning: --scale is ignored in --reference comparison mode; use --height instead.");
+                }
                 let cmp = three_live_compiler::compare_scene_to_reference(
                     &ref_scene,
                     &reference_img,

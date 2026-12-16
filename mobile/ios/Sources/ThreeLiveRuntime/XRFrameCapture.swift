@@ -130,6 +130,10 @@ public enum XRFrameCapture {
     let cap = max(2, (min(reqMax, min(devMax, maxPhotoDimension)) / 2) * 2)
     let bw = Double(baseWidth > 0 ? baseWidth : 300)
     let bh = Double(baseHeight > 0 ? baseHeight : 150)
+    let baseMax = max(bw, bh)
+    let rw = bw / baseMax
+    let rh = bh / baseMax
+    let capD = Double(cap)
     let ow = width.flatMap { $0 > 0 ? Double($0) : nil }
     let oh = height.flatMap { $0 > 0 ? Double($0) : nil }
     var w: Double
@@ -139,26 +143,35 @@ public enum XRFrameCapture {
       h = oh
     } else if let ow = ow {
       w = ow
-      h = ow * (bh / bw)
+      h = rw > 0 ? (ow / rw) * rh : capD
+      if !h.isFinite {
+        w = rw * capD
+        h = rh * capD
+      }
     } else if let oh = oh {
-      w = oh * (bw / bh)
       h = oh
+      w = rh > 0 ? (oh / rh) * rw : capD
+      if !w.isFinite {
+        w = rw * capD
+        h = rh * capD
+      }
     } else {
-      let s = scale.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
+      let rawS = scale.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
+      let s = min(rawS, capD / baseMax)
       w = bw * s
       h = bh * s
     }
     let longest = max(w, h)
-    if !longest.isFinite || longest <= 0 {
-      w = bw
-      h = bh
-    } else if longest > Double(cap) {
-      let k = Double(cap) / longest
+    if !longest.isFinite {
+      w = rw * capD
+      h = rh * capD
+    } else if longest > capD {
+      let k = capD / longest
       w *= k
       h *= k
     }
     func toEven(_ v: Double) -> Int {
-      let clamped = max(2.0, min(Double(cap), v))
+      let clamped = max(2.0, min(capD, v))
       return max(2, min(cap, Int((clamped / 2.0).rounded()) * 2))
     }
     return (toEven(w), toEven(h))
@@ -371,7 +384,7 @@ public final class XRFrameHistory: @unchecked Sendable {
 
     /// Captures a photo snapshot with full `XRCapturePhotoOptions`.
     public func capturePhoto(
-      options: XRCapturePhotoOptions = XRCapturePhotoOptions(),
+      options: XRCapturePhotoOptions,
       completion: @escaping (XRCapturedPhoto?) -> Void
     ) {
       guard !paused, !photoInFlight, let arView = arView else {
@@ -392,12 +405,15 @@ public final class XRFrameHistory: @unchecked Sendable {
         return
       }
       let bounds = arView.bounds.size
-      guard bounds.width > 0, bounds.height > 0 else {
+      guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
         completion(nil)
         return
       }
-      let baseW = max(1, Int(bounds.width.rounded()))
-      let baseH = max(1, Int(bounds.height.rounded()))
+      let limit = Double(XRFrameCapture.maxPhotoDimension)
+      let rawMax = max(Double(bounds.width), Double(bounds.height))
+      let baseScale = rawMax > limit ? limit / rawMax : 1.0
+      let baseW = max(1, Int((Double(bounds.width) * baseScale).rounded()))
+      let baseH = max(1, Int((Double(bounds.height) * baseScale).rounded()))
       let target = XRFrameCapture.resolvePhotoDimensions(
         baseWidth: baseW,
         baseHeight: baseH,
@@ -410,37 +426,41 @@ public final class XRFrameHistory: @unchecked Sendable {
       photoInFlight = true
       let prevScale = arView.contentScaleFactor
       let wantScale = max(Double(target.width) / Double(baseW), Double(target.height) / Double(baseH))
-      let changedScale = arView.cameraMode != .ar && wantScale > Double(prevScale)
+      let maxSafeScale = limit / Double(max(baseW, baseH))
+      let appliedScale = min(4.0, min(wantScale, maxSafeScale))
+      let changedScale = arView.cameraMode != .ar && appliedScale > Double(prevScale)
       if changedScale {
-        arView.contentScaleFactor = CGFloat(min(4.0, wantScale))
+        arView.contentScaleFactor = CGFloat(appliedScale)
       }
       let q = CGFloat(XRFrameCapture.clampQuality(options.quality))
       let fmt = options.format
       arView.snapshot(saveToHDR: false) { [weak self, weak arView] image in
-        if changedScale, let arView = arView {
-          arView.contentScaleFactor = prevScale
+        Task { @MainActor in
+          if changedScale, let arView = arView {
+            arView.contentScaleFactor = prevScale
+          }
+          self?.photoInFlight = false
+          guard self?.paused != true, let image = image else {
+            completion(nil)
+            return
+          }
+          let renderFmt = UIGraphicsImageRendererFormat.default()
+          renderFmt.scale = 1
+          let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: target.width, height: target.height), format: renderFmt)
+          let rect = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+          let data: Data
+          let mime: String
+          switch fmt {
+          case .jpeg:
+            data = renderer.jpegData(withCompressionQuality: q) { _ in image.draw(in: rect) }
+            mime = fmt.mimeType
+          case .png, .webp:
+            data = renderer.pngData { _ in image.draw(in: rect) }
+            mime = XRCapturePhotoFormat.png.mimeType
+          }
+          completion(XRCapturedPhoto(data: data, mimeType: mime, width: target.width, height: target.height))
         }
-        self?.photoInFlight = false
-        guard let image = image else {
-          completion(nil)
-          return
-        }
-        let renderFmt = UIGraphicsImageRendererFormat.default()
-        renderFmt.scale = 1
-        let renderer = UIGraphicsImageRenderer(
-          size: CGSize(width: target.width, height: target.height), format: renderFmt)
-        let rect = CGRect(x: 0, y: 0, width: target.width, height: target.height)
-        let data: Data
-        let mime: String
-        switch fmt {
-        case .jpeg:
-          data = renderer.jpegData(withCompressionQuality: q) { _ in image.draw(in: rect) }
-          mime = fmt.mimeType
-        case .png, .webp:
-          data = renderer.pngData { _ in image.draw(in: rect) }
-          mime = XRCapturePhotoFormat.png.mimeType
-        }
-        completion(XRCapturedPhoto(data: data, mimeType: mime, width: target.width, height: target.height))
       }
     }
   }

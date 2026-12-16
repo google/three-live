@@ -19,7 +19,9 @@ package com.google.threelive.filament
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -322,6 +324,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
           choreographer.removeFrameCallback(frameCallback)
+          pendingCapture?.second?.invoke(null)
+          pendingCapture = null
+          pendingPhotoCapture?.second?.invoke(null)
+          pendingPhotoCapture = null
           swapChain?.let {
             engine.destroySwapChain(it)
             // The surface is gone once this returns, so wait for Filament to release it.
@@ -1418,11 +1424,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   ) {
     val w = viewportWidth
     val h = viewportHeight
-    if (w <= 0 || h <= 0) {
+    val byteCount = w.toLong() * h.toLong() * 4L
+    if (w <= 0 || h <= 0 || byteCount <= 0L || byteCount > Int.MAX_VALUE.toLong()) {
       callback(null)
       return
     }
-    val pixels = ByteBuffer.allocateDirect(w * h * 4)
+    val pixels =
+      try {
+        ByteBuffer.allocateDirect(byteCount.toInt())
+      } catch (_: RuntimeException) {
+        callback(null)
+        return
+      } catch (_: OutOfMemoryError) {
+        callback(null)
+        return
+      }
     captureInFlight = true
     val descriptor =
       Texture.PixelBufferDescriptor(
@@ -1439,7 +1455,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         if (disposed || encoder.isShutdown) {
           callback(null)
         } else {
-          encoder.execute { callback(encodePhoto(pixels, w, h, options)) }
+          try {
+            encoder.execute { callback(encodePhoto(pixels, w, h, options)) }
+          } catch (_: java.util.concurrent.RejectedExecutionException) {
+            callback(null)
+          }
         }
       }
     try {
@@ -3345,10 +3365,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       h: Int,
       options: com.google.threelive.CapturePhotoOptions,
     ): com.google.threelive.CapturedPhoto? {
+      var src: Bitmap? = null
+      var upright: Bitmap? = null
       return try {
         pixels.rewind()
-        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        src.copyPixelsFromBuffer(pixels)
+        val srcBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        src = srcBmp
+        srcBmp.copyPixelsFromBuffer(pixels)
         val size =
           com.google.threelive.PhotoCaptureDimensions.resolve(
             baseWidth = w,
@@ -3359,9 +3382,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
             maxDimension = options.maxDimension,
             deviceMax = com.google.threelive.PhotoCaptureDimensions.MAX_DIMENSION,
           )
+        val outW = size[0]
+        val outH = size[1]
+        val dstBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        upright = dstBmp
         val m = Matrix()
-        m.postScale(size[0].toFloat() / w, -size[1].toFloat() / h)
-        val upright = Bitmap.createBitmap(src, 0, 0, w, h, m, true)
+        m.postScale(outW.toFloat() / w, -outH.toFloat() / h)
+        m.postTranslate(0f, outH.toFloat())
+        Canvas(dstBmp).drawBitmap(srcBmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
         val out = ByteArrayOutputStream()
         val q = com.google.threelive.PhotoCaptureDimensions.clampQuality(options.quality)
         val qPct = Math.round(q * 100.0).toInt().coerceIn(0, 100)
@@ -3376,15 +3404,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
                 @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
               }
           }
-        val ok = upright.compress(compressFmt, if (options.format == com.google.threelive.CapturePhotoFormat.PNG) 100 else qPct, out)
-        if (upright !== src) upright.recycle()
-        src.recycle()
+        val ok =
+          dstBmp.compress(
+            compressFmt,
+            if (options.format == com.google.threelive.CapturePhotoFormat.PNG) 100 else qPct,
+            out,
+          )
         if (!ok) null
-        else com.google.threelive.CapturedPhoto(out.toByteArray(), options.format.mimeType, size[0], size[1])
+        else com.google.threelive.CapturedPhoto(out.toByteArray(), options.format.mimeType, outW, outH)
       } catch (e: RuntimeException) {
         null
       } catch (e: OutOfMemoryError) {
         null
+      } finally {
+        if (upright != null && upright !== src) upright.recycle()
+        src?.recycle()
       }
     }
 

@@ -526,6 +526,10 @@ object PhotoCaptureDimensions {
     val cap = maxOf(2, (minOf(reqMax, devMax, MAX_DIMENSION) / 2) * 2)
     val bw = (if (baseWidth > 0) baseWidth else 300).toDouble()
     val bh = (if (baseHeight > 0) baseHeight else 150).toDouble()
+    val baseMax = maxOf(bw, bh)
+    val rw = bw / baseMax
+    val rh = bh / baseMax
+    val capD = cap.toDouble()
     val ow = if (width != null && width > 0) width.toDouble() else null
     val oh = if (height != null && height > 0) height.toDouble() else null
     var w: Double
@@ -537,29 +541,38 @@ object PhotoCaptureDimensions {
       }
       ow != null -> {
         w = ow
-        h = ow * (bh / bw)
+        h = if (rw > 0.0) (ow / rw) * rh else capD
+        if (!h.isFinite()) {
+          w = rw * capD
+          h = rh * capD
+        }
       }
       oh != null -> {
-        w = oh * (bw / bh)
         h = oh
+        w = if (rh > 0.0) (oh / rh) * rw else capD
+        if (!w.isFinite()) {
+          w = rw * capD
+          h = rh * capD
+        }
       }
       else -> {
-        val s = if (scale != null && scale.isFinite() && scale > 0.0) scale else 1.0
+        val rawS = if (scale != null && scale.isFinite() && scale > 0.0) scale else 1.0
+        val s = minOf(rawS, capD / baseMax)
         w = bw * s
         h = bh * s
       }
     }
     val longest = maxOf(w, h)
-    if (!longest.isFinite() || longest <= 0.0) {
-      w = bw
-      h = bh
-    } else if (longest > cap.toDouble()) {
-      val k = cap.toDouble() / longest
+    if (!longest.isFinite()) {
+      w = rw * capD
+      h = rh * capD
+    } else if (longest > capD) {
+      val k = capD / longest
       w *= k
       h *= k
     }
     fun toEven(v: Double): Int {
-      val clamped = v.coerceIn(2.0, cap.toDouble())
+      val clamped = v.coerceIn(2.0, capD)
       return (Math.round(clamped / 2.0).toInt() * 2).coerceIn(2, cap)
     }
     return intArrayOf(toEven(w), toEven(h))

@@ -92,6 +92,14 @@ class RendererFrameSourceTest {
       intArrayOf(1920, 1080),
       com.google.threelive.PhotoCaptureDimensions.resolve(960, 540, scale = 3.0, height = 1080),
     )
+    assertArrayEquals(
+      intArrayOf(4096, 2048),
+      com.google.threelive.PhotoCaptureDimensions.resolve(8000, 4000, scale = 1e308),
+    )
+    assertArrayEquals(
+      intArrayOf(2, 2),
+      com.google.threelive.PhotoCaptureDimensions.resolve(960, 540, scale = 1e-323),
+    )
     for (bad in listOf(0.0, -2.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
       assertArrayEquals(
         intArrayOf(960, 540),
@@ -102,11 +110,15 @@ class RendererFrameSourceTest {
     assertEquals("data:image/png;base64,aGk=", photo.toDataURL())
     assertEquals(1.0, com.google.threelive.PhotoCaptureDimensions.clampQuality(1.5), 1e-6)
     assertEquals(0.92, com.google.threelive.PhotoCaptureDimensions.clampQuality(Double.NaN), 1e-6)
-    // Default interface method returns null cleanly & paused skips renderer
+    // Default interface method returns null cleanly & paused skips capture
     val r = FakeRenderer()
     val src = RendererFrameSource(r)
     var got: com.google.threelive.CapturedPhoto? = photo
     src.capturePhoto(scale = 2.0, format = com.google.threelive.CapturePhotoFormat.PNG) { got = it }
+    assertNull(got)
+    src.paused = true
+    got = photo
+    src.capturePhoto(scale = 2.0) { got = it }
     assertNull(got)
   }
 

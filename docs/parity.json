@@ -2407,11 +2407,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Provided via ARViewFrameSource.capturePhoto(...).dataURL (os(iOS)); .webp falls back to PNG (image/png), AR mode resamples at view resolution, and non-AR contentScaleFactor caps at 4x / 4096px."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt",
+          "notes": "Provided via RendererFrameSource / ThreeLiveFilamentRenderer.capturePhoto(...).toDataURL() (PNG/JPEG/WebP); reads back active swapchain resolution and scales to clamped even dimensions <= 4096px."
         }
       }
     },
@@ -2426,11 +2428,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Provided via ARViewFrameSource.capturePhoto(...).data (os(iOS)); .webp falls back to PNG (image/png), AR mode resamples at view resolution, and non-AR contentScaleFactor caps at 4x / 4096px."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/gemini/RendererFrameSourceTest.kt",
+          "notes": "Provided via RendererFrameSource / ThreeLiveFilamentRenderer.capturePhoto(...).bytes (PNG/JPEG/WebP); reads back active swapchain resolution and scales to clamped even dimensions <= 4096px."
         }
       }
     },

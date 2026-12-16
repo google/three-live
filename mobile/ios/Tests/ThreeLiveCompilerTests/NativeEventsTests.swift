@@ -658,6 +658,12 @@ final class NativeEventsTests: XCTestCase {
     let dH = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 3, height: 1080)
     XCTAssertEqual(dH.width, 1920)
     XCTAssertEqual(dH.height, 1080)
+    let dHuge = XRFrameCapture.resolvePhotoDimensions(baseWidth: 8000, baseHeight: 4000, scale: 1e308)
+    XCTAssertEqual(dHuge.width, 4096)
+    XCTAssertEqual(dHuge.height, 2048)
+    let dTiny = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: 1e-323)
+    XCTAssertEqual(dTiny.width, 2)
+    XCTAssertEqual(dTiny.height, 2)
     for bad in [0.0, -2.0, Double.nan, Double.infinity, -Double.infinity] {
       let db = XRFrameCapture.resolvePhotoDimensions(baseWidth: 960, baseHeight: 540, scale: bad)
       XCTAssertEqual(db.width, 960)
