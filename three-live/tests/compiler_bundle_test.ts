@@ -1009,6 +1009,52 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
           'scrubGlobals fails closed (throws) when an untrusted script defines a non-configurable global',
         );
       }
+
+      // Lazy domain kit bootstrap hook: zero eager loads, cross-kit lookup, cache, freeze, lock.
+      const lazyRealm = vm.createContext({
+        __three_live_host__: {version: 1, now: () => 1},
+      });
+      vm.runInContext(bundleSource, lazyRealm);
+      const lazyOk: boolean = vm.runInContext(
+        `(() => {
+          const calls = [];
+          globalThis.__three_live_register_lazy_kit__('LazyB', 'kit-lazy-b', (name) => {
+            calls.push(name);
+            return (_T, reg) => {
+              const LazyB = { tag: 'from-b', nested: { v: 2 } };
+              reg.authorNamespace.LazyB = LazyB;
+              return { LazyB };
+            };
+          });
+          globalThis.__three_live_register_lazy_kit__('LazyA', 'kit-lazy-a', (name) => {
+            calls.push(name);
+            return (_T, reg) => {
+              const LazyA = { readB: () => reg.authorNamespace.LazyB.tag, nested: { v: 1 } };
+              reg.authorNamespace.LazyA = LazyA;
+              return { LazyA };
+            };
+          });
+          const exts = ThreeEngine.getRegisteredExtensions();
+          if (!exts.includes('kit-lazy-a') || !exts.includes('kit-lazy-b')) return false;
+          ThreeEngine.installSandboxHardening({ disableSyncCompile: true });
+          const desc = Object.getOwnPropertyDescriptor(globalThis, '__three_live_register_lazy_kit__');
+          if (!desc || desc.value !== undefined || desc.writable || desc.configurable) return false;
+          if (!('LazyA' in THREE) || !('LazyB' in THREE)) return false;
+          if (calls.length !== 0) return false;
+          const a1 = THREE.LazyA;
+          const a2 = THREE.LazyA;
+          if (a1 !== a2 || calls.join(',') !== 'LazyA') return false;
+          if (!Object.isFrozen(a1) || !Object.isFrozen(a1.nested)) return false;
+          if (a1.readB() !== 'from-b' || calls.join(',') !== 'LazyA,LazyB') return false;
+          if (!Object.isFrozen(THREE.LazyB) || !Object.isFrozen(THREE.LazyB.nested)) return false;
+          return true;
+        })()`,
+        lazyRealm,
+      );
+      assert(
+        lazyOk,
+        'Lazy kit registrar loads on demand, supports cross-kit reads, caches, freezes, and locks off globalThis',
+      );
     }
   }
 }

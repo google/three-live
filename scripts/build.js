@@ -1335,6 +1335,30 @@ async function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-kits.min.js'),
       path.join(compilerAssetsDir, 'three-live-kits.min.js'));
+  // Per-namespace pure-installer bundles (no top-level registerPlugin call) for
+  // on-demand Layer 4 kit loading inside the Rust Boa compiler after hardening.
+  for (const slug of [
+    'frames',
+    'mechanical',
+    'architecture',
+    'industrial',
+    'science',
+    'interior',
+    'landscape',
+    'furniture',
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, `src/kits/${slug}.ts`)],
+      bundle: true,
+      format: 'iife',
+      globalName: '__tl_kit',
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      postMinify: false,
+      outfile: path.join(compilerAssetsDir, `lazy-kit-${slug}.min.js`),
+    });
+  }
 
   // 11e. Opt-in XR, Spatial, Sensors, Sim & WebGPU Splat plugin bundles
   // attaching directly to <three-live> / <model-viewer> (breaking 2.0
