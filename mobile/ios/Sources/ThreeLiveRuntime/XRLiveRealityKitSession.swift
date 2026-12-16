@@ -1339,6 +1339,17 @@
         red: srgbComponent(c.x), green: srgbComponent(c.y), blue: srgbComponent(c.z), alpha: alpha)
     }
 
+    /// Splits an effective (possibly > 1) emissive RGB into a [0, 1] color and an intensity
+    /// multiplier (`1` when the emission already fits in [0, 1]).
+    static func emissiveColorAndIntensity(_ e: SIMD3<Float>) -> (SIMD3<Float>, Float) {
+      let r = e.x.isFinite ? max(0, e.x) : 0
+      let g = e.y.isFinite ? max(0, e.y) : 0
+      let b = e.z.isFinite ? max(0, e.z) : 0
+      let m = max(r, max(g, b))
+      if m > 1 { return (SIMD3<Float>(r / m, g / m, b / m), m) }
+      return (SIMD3<Float>(r, g, b), 1)
+    }
+
     private static func recolored(_ material: Material, _ state: XRMaterialState) -> Material {
       let base = platformColor(state.baseColorFactor)
       let calMetallic = effectiveMetallic(state.metallicFactor)
@@ -1349,9 +1360,13 @@
           tint: base, texture: pbr.baseColor.texture)
         pbr.metallic = PhysicallyBasedMaterial.Metallic(floatLiteral: calMetallic)
         pbr.roughness = PhysicallyBasedMaterial.Roughness(floatLiteral: calRoughness)
-        let e = state.emissiveFactor
+        // `emissiveFactor` is the effective emission (KHR_materials_emissive_strength
+        // premultiplied). Colors clamp to [0, 1], so carry the HDR scale in `emissiveIntensity`.
+        let (eColor, eIntensity) = Self.emissiveColorAndIntensity(state.emissiveFactor)
         pbr.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(
-          color: platformColor(SIMD4<Float>(e.x, e.y, e.z, 1)), texture: pbr.emissiveColor.texture)
+          color: platformColor(SIMD4<Float>(eColor.x, eColor.y, eColor.z, 1)),
+          texture: pbr.emissiveColor.texture)
+        pbr.emissiveIntensity = eIntensity
         // Only alpha-masked materials carry a threshold; leave blended / opaque ones alone.
         if pbr.opacityThreshold != nil {
           pbr.opacityThreshold = max(0, min(1, state.alphaCutoff))

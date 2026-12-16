@@ -1213,9 +1213,10 @@ final class NativeEventsTests: XCTestCase {
 
     let session = XRLiveRuntimeSession(gltf: gltf)
     let em = try XCTUnwrap(session.materialEmissiveFactor(0))
-    XCTAssertEqual(em.x, 0.2, accuracy: 1e-5)
-    XCTAssertEqual(em.y, 0.4, accuracy: 1e-5)
-    XCTAssertEqual(em.z, 0.6, accuracy: 1e-5)
+    // Effective emission: emissiveFactor x KHR_materials_emissive_strength (3.5).
+    XCTAssertEqual(em.x, 0.7, accuracy: 1e-5)
+    XCTAssertEqual(em.y, 1.4, accuracy: 1e-5)
+    XCTAssertEqual(em.z, 2.1, accuracy: 1e-5)
 
     let ext = try XCTUnwrap(session.materialExtensions(for: 0))
     XCTAssertEqual(ext.emissiveStrength, 3.5, accuracy: 1e-5)
@@ -1290,7 +1291,9 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(rec.count, countBeforeInvalid)
 
     let updated = try XCTUnwrap(rec.last)
-    XCTAssertEqual(updated.emissiveFactor.x, 1.0, accuracy: 1e-5)
+    // Raw factor 1.0 x host-set strength 5.0.
+    XCTAssertEqual(updated.emissiveFactor.x, 5.0, accuracy: 1e-5)
+    XCTAssertEqual(updated.emissiveFactor.y, 2.5, accuracy: 1e-5)
     XCTAssertEqual(updated.clearcoatFactor, 0.4, accuracy: 1e-5)
     XCTAssertEqual(updated.extensions.emissiveStrength, 5.0, accuracy: 1e-5)
     XCTAssertEqual(updated.extensions.clearcoatNormalScale, 1.5, accuracy: 1e-5)
@@ -1307,6 +1310,9 @@ final class NativeEventsTests: XCTestCase {
         variantName: "Alt"
       ))
     XCTAssertEqual(session.materialExtensions(for: clonedIdx), updated.extensions)
+    session.setMaterialEmissiveFactor(SIMD3<Float>(0.2, 0.3, 0.4), materialIndex: clonedIdx)
+    // Raw factor 0.2 x the clone's inherited strength 5.0.
+    XCTAssertEqual(session.materialEmissiveFactor(clonedIdx)?.x ?? -1, 1.0, accuracy: 1e-5)
   }
 
   // MARK: PR 5 — Extra models, AR extras & hotspot data-model-index

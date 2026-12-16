@@ -193,7 +193,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private class ClonedMaterial(
     var name: String,
     val baseColor: FloatArray,
+    /** Effective emission (`emissiveBase` x the clone's `emissiveStrength`). */
     val emissive: FloatArray,
+    /** Raw `emissiveFactor` (before `emissiveStrength`). */
+    val emissiveBase: FloatArray,
     val metallic: Float,
     val roughness: Float,
     val alphaCutoff: Float,
@@ -767,10 +770,11 @@ class XRLiveRuntimeSession(gltfJson: String) {
           emissiveBase[i * 3 + k] = ev
         }
       }
-      val emStrExt =
-        MiniJson.asMap(MiniJson.asMap(mat["extensions"])?.get("KHR_materials_emissive_strength"))
-      val rawEmStr = numOr(emStrExt?.get("emissiveStrength"), 1.0)
-      emissiveStrength[i] = Math.max(0.0, rawEmStr)
+      // Single strength store, parsed like `materialExtensions` (matches iOS `parseMaterial`).
+      emissiveStrength[i] = materialExtensions[i].emissiveStrength.toDouble()
+      // `emissive` always holds the effective (strength-premultiplied) emission, matching what
+      // the pointer / interactivity writes store, so listeners see one consistent meaning.
+      for (k in 0 until 3) emissive[i * 3 + k] = emissiveBase[i * 3 + k] * emissiveStrength[i]
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
       materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
       materialClearcoat[i] = materialExtensions[i].clearcoatFactor
@@ -983,7 +987,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val graphs = MiniJson.asList(ext?.get("graphs"))
     val graph =
       if (graphs != null) {
-        MiniJson.asMap(graphs.getOrNull(Math.max(0, intIndex(ext?.get("graph") ?: 0.0))))
+        // Absent `graph` selects 0; an invalid index (e.g. -1) selects no graph (Web/iOS parity).
+        MiniJson.asMap(graphs.getOrNull(intIndex(ext?.get("graph") ?: 0.0)))
       } else {
         ext
       }
@@ -1178,7 +1183,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
           }
         }
       }
-      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink)
+      // The session timeline already wraps at `animationDuration`; clamp (hold the last key) rather
+      // than wrapping pointer tracks a second time at their own duration.
+      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink, loop = false)
       flush()
     }
   }
@@ -1373,7 +1380,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
       else -> null
     }
 
-  /** Returns a copy of a material's `emissiveFactor` (RGB), or `null`. */
+  /**
+   * Returns a copy of a material's effective emissive RGB (`emissiveFactor` premultiplied by
+   * `KHR_materials_emissive_strength`), or `null`.
+   */
   fun materialEmissive(materialIndex: Int): FloatArray? =
     when {
       materialIndex in 0 until materialCount ->
@@ -1670,6 +1680,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
                     name = newMaterialName,
                     baseColor = FloatArray(4) { baseColor[originalMaterialIndex * 4 + it].toFloat() },
                     emissive = FloatArray(3) { emissive[originalMaterialIndex * 3 + it].toFloat() },
+                    emissiveBase =
+                      FloatArray(3) { emissiveBase[originalMaterialIndex * 3 + it].toFloat() },
                     metallic = metallic[originalMaterialIndex].toFloat(),
                     roughness = roughness[originalMaterialIndex].toFloat(),
                     alphaCutoff = alphaCutoff[originalMaterialIndex].toFloat(),
@@ -1681,6 +1693,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
                     name = newMaterialName,
                     baseColor = src.baseColor.copyOf(),
                     emissive = src.emissive.copyOf(),
+                    emissiveBase = src.emissiveBase.copyOf(),
                     metallic = src.metallic,
                     roughness = src.roughness,
                     alphaCutoff = src.alphaCutoff,
@@ -1759,7 +1772,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
     slots.setTexture(slot, current.copy(sampler = update(current.sampler)))
   }
 
-  /** Updates the RGB `emissiveFactor` of [materialIndex] and notifies [listener]. */
+  /**
+   * Updates the RGB `emissiveFactor` of [materialIndex] (the raw factor; the material's
+   * `emissiveStrength` still applies) and notifies [listener].
+   */
   fun setMaterialEmissiveFactor(materialIndex: Int, r: Float, g: Float, b: Float) {
     if (!r.isFinite() || !g.isFinite() || !b.isFinite()) return
     when {
@@ -1767,26 +1783,46 @@ class XRLiveRuntimeSession(gltfJson: String) {
         val rd = r.toDouble()
         val gd = g.toDouble()
         val bd = b.toDouble()
+        val s = emissiveStrength[materialIndex]
         if (
-          emissive[materialIndex * 3] == rd &&
-            emissive[materialIndex * 3 + 1] == gd &&
-            emissive[materialIndex * 3 + 2] == bd
+          emissiveBase[materialIndex * 3] == rd &&
+            emissiveBase[materialIndex * 3 + 1] == gd &&
+            emissiveBase[materialIndex * 3 + 2] == bd &&
+            emissive[materialIndex * 3] == rd * s &&
+            emissive[materialIndex * 3 + 1] == gd * s &&
+            emissive[materialIndex * 3 + 2] == bd * s
         ) {
           return
         }
-        emissive[materialIndex * 3] = rd
-        emissive[materialIndex * 3 + 1] = gd
-        emissive[materialIndex * 3 + 2] = bd
+        emissiveBase[materialIndex * 3] = rd
+        emissiveBase[materialIndex * 3 + 1] = gd
+        emissiveBase[materialIndex * 3 + 2] = bd
+        emissive[materialIndex * 3] = rd * s
+        emissive[materialIndex * 3 + 1] = gd * s
+        emissive[materialIndex * 3 + 2] = bd * s
         dirtyMaterial[materialIndex] = true
         anyDirty = true
         flush()
       }
       materialIndex in materialCount until totalMaterialCount -> {
         val c = clonedMaterials[materialIndex - materialCount]
-        if (c.emissive[0] == r && c.emissive[1] == g && c.emissive[2] == b) return
-        c.emissive[0] = r
-        c.emissive[1] = g
-        c.emissive[2] = b
+        val s = materialExtensions.getOrNull(materialIndex)?.emissiveStrength ?: 1f
+        if (
+          c.emissiveBase[0] == r &&
+            c.emissiveBase[1] == g &&
+            c.emissiveBase[2] == b &&
+            c.emissive[0] == r * s &&
+            c.emissive[1] == g * s &&
+            c.emissive[2] == b * s
+        ) {
+          return
+        }
+        c.emissiveBase[0] = r
+        c.emissiveBase[1] = g
+        c.emissiveBase[2] = b
+        c.emissive[0] = r * s
+        c.emissive[1] = g * s
+        c.emissive[2] = b * s
         listener?.onMaterialChanged(
           materialIndex,
           c.baseColor.copyOf(),
@@ -1811,8 +1847,17 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val next = update(cur)
     if (next == cur) return
     materialExtensions[materialIndex] = next
+    val strengthChanged = next.emissiveStrength != cur.emissiveStrength
     when {
       materialIndex in 0 until materialCount -> {
+        if (strengthChanged) {
+          // Single strength store: keep the effective emission = base x strength.
+          val s = next.emissiveStrength.toDouble()
+          emissiveStrength[materialIndex] = s
+          for (k in 0 until 3) {
+            emissive[materialIndex * 3 + k] = emissiveBase[materialIndex * 3 + k] * s
+          }
+        }
         materialClearcoat[materialIndex] = next.clearcoatFactor
         materialClearcoatRoughness[materialIndex] = next.clearcoatRoughnessFactor
         dirtyMaterial[materialIndex] = true
@@ -1821,6 +1866,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       }
       materialIndex in materialCount until totalMaterialCount -> {
         val c = clonedMaterials[materialIndex - materialCount]
+        if (strengthChanged) {
+          for (k in 0 until 3) c.emissive[k] = c.emissiveBase[k] * next.emissiveStrength
+        }
         listener?.onMaterialChanged(
           materialIndex,
           c.baseColor.copyOf(),
@@ -1993,6 +2041,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
         if (materialIndex !in 0 until materialCount) return
         val s = Math.max(0.0, strength.toDouble())
         emissiveStrength[materialIndex] = s
+        materialExtensions[materialIndex] =
+          materialExtensions[materialIndex].withEmissiveStrength(s.toFloat())
         val baseIdx = materialIndex * 3
         for (k in 0 until 3) emissive[baseIdx + k] = emissiveBase[baseIdx + k] * s
         markMaterial(materialIndex)
@@ -2527,6 +2577,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       K_EMIS_STR -> {
         val s = Math.max(0.0, num(value, 1.0))
         emissiveStrength[i] = s
+        materialExtensions[i] = materialExtensions[i].withEmissiveStrength(s.toFloat())
         for (k in 0 until 3) emissive[i * 3 + k] = emissiveBase[i * 3 + k] * s
         markMaterial(i)
         return true
@@ -4164,11 +4215,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
         XRLiveSceneCoreHelper.extractGlbJsonChunk(glb)
           ?: throw IllegalArgumentException("XRLiveRuntimeSession: not a valid .glb")
       val session = XRLiveRuntimeSession(json)
-      val ptrPlayer = KhrAnimationPointerPlayer.fromGlb(glb)
+      // Only drop superseded fallback clips when this session actually runs an onTick graph.
+      val ptrPlayer =
+        KhrAnimationPointerPlayer.fromGlb(glb, skipSuperseded = session.hasOnTickInteractivity)
       if (ptrPlayer != null) {
+        // Apply the pointer tracks of the clip the session autoplays (never another clip's).
+        ptrPlayer.defaultAnimIndex = session.defaultAutoplayAnimationIndex ?: -1
         session.pointerAnimPlayer = ptrPlayer
-        if (ptrPlayer.maxDuration > session.animationDuration) {
-          session.setAnimationDuration(ptrPlayer.maxDuration)
+        val pd = ptrPlayer.clipFor()?.duration ?: 0.0
+        if (pd > session.animationDuration) {
+          session.setAnimationDuration(pd)
         }
       }
       return session
