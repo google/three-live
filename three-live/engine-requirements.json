@@ -24,7 +24,7 @@
   "executionModel": {
     "executionCeilingMs": 250,
     "transcodeCeilingMs": 750,
-    "interruptCheckOpcodes": 10000,
+    "interruptCheckOpcodes": 100000,
     "requireBudgetedAsyncEvaluation": true,
     "boaBudgetEvaluator": "Script::evaluate_async_with_budget",
     "forbidDynamicCodeEvaluation": true,

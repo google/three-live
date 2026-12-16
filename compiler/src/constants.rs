@@ -71,8 +71,9 @@ pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 20_000;
 #[cfg(not(debug_assertions))]
 pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 2_000;
 
-/// Instruction check interval (opcodes executed) before re-checking wall-clock deadline in the interrupt hook.
-pub const SECURITY_3D_INTERRUPT_CHECK_OPCODES: u32 = 10_000;
+/// Instruction check interval (opcodes executed) before re-checking wall-clock deadline in the
+/// interrupt hook (~15-20 ms cadence in release builds vs. the 1,000 ms execution ceiling).
+pub const SECURITY_3D_INTERRUPT_CHECK_OPCODES: u32 = 100_000;
 
 /// Default Boa VM loop iteration cap per call frame in strict mode.
 pub const SECURITY_3D_LOOP_ITERATION_LIMIT: u64 = 250_000;
