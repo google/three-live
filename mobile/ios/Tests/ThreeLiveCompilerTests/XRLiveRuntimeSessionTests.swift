@@ -3088,6 +3088,109 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(after.activeMirrors, 2)
   }
 
+  func testQualityPresetsOverridesAndActiveLocalLightSelection() throws {
+    XCTAssertEqual(RenderScalePolicy.parseQualityPreset(" LOW "), .low)
+    XCTAssertEqual(RenderScalePolicy.parseQualityPreset("Medium"), .medium)
+    XCTAssertEqual(RenderScalePolicy.parseQualityPreset("HIGH"), .high)
+    XCTAssertEqual(RenderScalePolicy.parseQualityPreset("ultra"), .ultra)
+    XCTAssertEqual(RenderScalePolicy.parseQualityPreset("bogus"), .auto)
+
+    let lowCfg = RenderScalePolicy.resolveQualityPresetConfig(.low)
+    XCTAssertFalse(lowCfg.adaptive)
+    XCTAssertEqual(lowCfg.maxDpr, 1.0)
+    XCTAssertEqual(lowCfg.shadowMapSize, 1024)
+    XCTAssertEqual(lowCfg.aoQuality, .off)
+    XCTAssertEqual(lowCfg.bloom, false)
+    XCTAssertEqual(lowCfg.mirrorResolutionScale, 0.5)
+    XCTAssertEqual(lowCfg.mirrorMaxSamples, 0)
+    XCTAssertEqual(lowCfg.mirrorMaxBounces, 1)
+    XCTAssertEqual(lowCfg.textureAnisotropy, 2)
+    XCTAssertEqual(lowCfg.maxActiveLocalLights, 8)
+    XCTAssertEqual(lowCfg.maxLocalShadowLights, 1)
+    XCTAssertEqual(lowCfg.transmissionScale, 0.5)
+
+    let ultraCfg = RenderScalePolicy.resolveQualityPresetConfig(.ultra)
+    XCTAssertNil(ultraCfg.maxDpr)
+    XCTAssertEqual(ultraCfg.shadowMapSize, 4096)
+    XCTAssertEqual(ultraCfg.aoQuality, .high)
+    XCTAssertNil(ultraCfg.maxActiveLocalLights)
+    XCTAssertEqual(ultraCfg.maxLocalShadowLights, 8)
+
+    XCTAssertNil(RenderScalePolicy.clampMaxActiveLocalLights(nil))
+    XCTAssertNil(RenderScalePolicy.clampMaxActiveLocalLights(double: Double.infinity))
+    XCTAssertEqual(RenderScalePolicy.clampMaxActiveLocalLights(double: Double.nan), 16)
+    XCTAssertEqual(RenderScalePolicy.clampMaxActiveLocalLights(250), 128)
+    XCTAssertEqual(RenderScalePolicy.clampMaxActiveLocalLights(16), 16)
+
+    let gltfJSON = #"{"asset":{"version":"2.0"}}"#
+    let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))
+    var reasons: [String] = []
+    s.onQualityChange = { reasons.append($0.reason) }
+    s.setQualityPreset("low")
+    XCTAssertEqual(s.qualityPreset, .low)
+    XCTAssertEqual(s.getPerfStats().qualityPreset, "low")
+    XCTAssertFalse(s.adaptiveQuality.enabled)
+    XCTAssertEqual(s.maxDpr, 1.0)
+    XCTAssertEqual(s.textureAnisotropy, 2)
+    XCTAssertEqual(s.maxLocalShadowLights, 1)
+    XCTAssertEqual(s.maxActiveLocalLights, 8)
+    XCTAssertEqual(reasons.last, "preset-change")
+
+    // Explicit overrides persist across preset switches and fall back when cleared.
+    s.setMaxDpr(2.5)
+    s.setMaxActiveLocalLights(12)
+    s.setQualityPreset(.medium)
+    XCTAssertTrue(s.adaptiveQuality.enabled)
+    XCTAssertEqual(s.maxDpr, 2.5)
+    XCTAssertEqual(s.textureAnisotropy, 4)
+    XCTAssertEqual(s.maxLocalShadowLights, 2)
+    XCTAssertEqual(s.maxActiveLocalLights, 12)
+    s.clearMaxDprOverride()
+    s.clearMaxActiveLocalLightsOverride()
+    XCTAssertEqual(s.maxDpr, 1.5)
+    XCTAssertEqual(s.maxActiveLocalLights, 16)
+
+    // Switching between two adaptive presets (medium -> auto) resets degraded tier & EMA.
+    let heavy = AdaptiveEffectHints(hasThrottleable: true, hasSkippable: true)
+    for i in 0..<4 {
+      s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: 1.0 + Double(i) * 0.05, deviceDpr: 2.0, hints: heavy)
+    }
+    XCTAssertEqual(s.adaptiveQuality.tier, 1)
+    let countBeforeSame = reasons.count
+    s.setQualityPreset(.medium)
+    XCTAssertEqual(reasons.count, countBeforeSame)
+    s.setQualityPreset(.auto)
+    XCTAssertEqual(s.adaptiveQuality.tier, 0)
+    XCTAssertEqual(s.adaptiveQuality.emaMs, 0.0, accuracy: 1e-6)
+    XCTAssertEqual(reasons.last, "preset-change")
+
+    // selectActiveLocalLights: <= 1e-3 cull, frustum sphere cull, 1.25x hysteresis.
+    let planes: [SIMD4<Double>] = [
+      SIMD4(1, 0, 0, 10), SIMD4(-1, 0, 0, 10),
+      SIMD4(0, 1, 0, 10), SIMD4(0, -1, 0, 10),
+      SIMD4(0, 0, -1, 0), SIMD4(0, 0, 1, 50),
+    ]
+    let cands = [
+      XRLocalShadowLightCandidate(id: 1, position: SIMD3(0, 0, -2), intensity: 0.001, range: 5),
+      XRLocalShadowLightCandidate(id: 2, position: SIMD3(0, 0, 8), intensity: 100, range: 3),
+      XRLocalShadowLightCandidate(id: 3, position: SIMD3(0, 0, 8), intensity: 10, range: 0),
+      XRLocalShadowLightCandidate(id: 4, position: SIMD3(0, 0, -3), intensity: 10, range: 5, isCurrentlyActive: true),
+      XRLocalShadowLightCandidate(id: 5, position: SIMD3(0, 0, -3), intensity: 11, range: 5),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: cands, cameraPos: SIMD3(0, 0, 0), maxCount: 2, frustumPlanes: planes
+      ),
+      [4, 5]
+    )
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: cands, cameraPos: SIMD3(0, 0, 0), maxCount: 10, frustumPlanes: planes
+      ),
+      [4, 5, 3]
+    )
+  }
+
   func testAdaptiveQualityLadderEmptyTierSkipFastTrackAndDebouncedSettle() throws {
     let gltfJSON = #"{"asset":{"version":"2.0"}}"#
     let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))

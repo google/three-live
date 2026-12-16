@@ -1422,6 +1422,8 @@ export interface PlanarMirrorOptions {
   readonly anisotropy: number;
   /** Optional room-neutral hex color used for depth-terminated sibling bounces & fade fallback (defaults to PMREM). */
   readonly fallbackColor?: string;
+  /** Opt-in 5-ray opaque-wall occlusion culling from eye to mirror quad (default `false`). */
+  readonly occlusionCheck?: boolean;
 }
 
 /** Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`). */
@@ -1464,6 +1466,7 @@ export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
     dirtyThreshold: clampNum(r['dirtyThreshold'], 0, 0.5, 0.002),
     anisotropy: Math.round(clampNum(r['anisotropy'], 1, 16, 4)),
     ...(fallbackColor ? {fallbackColor} : {}),
+    ...(r['occlusionCheck'] === true ? {occlusionCheck: true} : {}),
   };
   return out;
 }

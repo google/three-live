@@ -530,13 +530,109 @@ public final class XRLiveRuntimeSession {
 
   /// Maximum simultaneous shadow-casting local punctual lights (`0...16`, default `4`).
   public private(set) var maxLocalShadowLights: Int = RenderScalePolicy.defaultMaxLocalShadowLights
+  /// Active declarative rendering quality preset (parity with `<three-live quality>`).
+  public private(set) var qualityPreset: XRQualityPreset = RenderScalePolicy.defaultQualityPreset
+  /// Effective maximum device pixel ratio cap (parity with `<three-live max-dpr>`).
+  public private(set) var maxDpr: Double = RenderScalePolicy.defaultMaxDpr
+  /// Effective maximum simultaneous active non-shadow local punctual lights (`nil` = unlimited).
+  public private(set) var maxActiveLocalLights: Int? = RenderScalePolicy.defaultMaxActiveLocalLights
+
+  private var maxDprOverride: Double? = nil
+  private var textureAnisotropyOverride: Int? = nil
+  private var maxLocalShadowLightsOverride: Int? = nil
+  private var hasMaxActiveLocalLightsOverride: Bool = false
+  private var maxActiveLocalLightsOverride: Int? = nil
 
   /// Currently active local shadow-casting light indices (used for 1.25x hysteresis).
   private var activeLocalShadowLightIds: Set<Int> = []
 
-  /// Updates `maxLocalShadowLights`, clamping into `0...16`.
+  /// Updates `maxLocalShadowLights`, clamping into `0...16` (persists as explicit override across presets).
   public func setMaxLocalShadowLights(_ count: Int) {
-    maxLocalShadowLights = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    let clamped = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    maxLocalShadowLightsOverride = clamped
+    maxLocalShadowLights = clamped
+  }
+
+  /// Clears any explicit `maxLocalShadowLights` override so the active `qualityPreset` controls it.
+  public func clearMaxLocalShadowLightsOverride() {
+    maxLocalShadowLightsOverride = nil
+    maxLocalShadowLights =
+      getQualityPresetConfig().maxLocalShadowLights ?? RenderScalePolicy.defaultMaxLocalShadowLights
+  }
+
+  /// Updates `maxDpr`, clamping into `[0.5, 4.0]` (persists as explicit override across presets).
+  public func setMaxDpr(_ value: Double) {
+    let clamped = RenderScalePolicy.clampMaxDpr(value)
+    maxDprOverride = clamped
+    maxDpr = clamped
+  }
+
+  /// Clears any explicit `maxDpr` override so the active `qualityPreset` controls it.
+  public func clearMaxDprOverride() {
+    maxDprOverride = nil
+    maxDpr = getQualityPresetConfig().maxDpr ?? RenderScalePolicy.defaultMaxDpr
+  }
+
+  /// Sets an explicit `maxActiveLocalLights` cap (`nil` or `< 0` = unlimited, else `0...128`).
+  public func setMaxActiveLocalLights(_ cap: Int?) {
+    let clamped = RenderScalePolicy.clampMaxActiveLocalLights(cap)
+    hasMaxActiveLocalLightsOverride = true
+    maxActiveLocalLightsOverride = clamped
+    maxActiveLocalLights = clamped
+  }
+
+  /// Clears any explicit `maxActiveLocalLights` override so the active `qualityPreset` controls it.
+  public func clearMaxActiveLocalLightsOverride() {
+    hasMaxActiveLocalLightsOverride = false
+    maxActiveLocalLightsOverride = nil
+    maxActiveLocalLights = getQualityPresetConfig().maxActiveLocalLights
+  }
+
+  /// Returns the resolved configuration table for the active `qualityPreset`.
+  public func getQualityPresetConfig() -> XRQualityPresetConfig {
+    RenderScalePolicy.resolveQualityPresetConfig(qualityPreset)
+  }
+
+  /// Parses and applies a declarative quality preset string (`auto|low|medium|high|ultra`).
+  public func setQualityPreset(_ raw: String) {
+    setQualityPreset(RenderScalePolicy.parseQualityPreset(raw))
+  }
+
+  /// Applies a declarative `XRQualityPreset`; explicit per-knob overrides continue to win.
+  public func setQualityPreset(_ preset: XRQualityPreset) {
+    guard preset != qualityPreset else { return }
+    qualityPreset = preset
+    perfQualityPreset = preset.rawValue
+    let cfg = RenderScalePolicy.resolveQualityPresetConfig(preset)
+    maxDpr = maxDprOverride ?? cfg.maxDpr ?? RenderScalePolicy.defaultMaxDpr
+    applyEffectiveTextureAnisotropy(
+      textureAnisotropyOverride ?? cfg.textureAnisotropy ?? RenderScalePolicy.defaultTextureAnisotropy
+    )
+    maxLocalShadowLights =
+      maxLocalShadowLightsOverride
+      ?? cfg.maxLocalShadowLights
+      ?? RenderScalePolicy.defaultMaxLocalShadowLights
+    maxActiveLocalLights =
+      hasMaxActiveLocalLightsOverride ? maxActiveLocalLightsOverride : cfg.maxActiveLocalLights
+    let res: AdaptiveQualityStepResult
+    if cfg.adaptive {
+      _ = adaptiveQuality.setEnabled(true)
+      res = adaptiveQuality.resetToFull(settled: false, reason: "preset-change")
+    } else {
+      let disabled = adaptiveQuality.setEnabled(false)
+      res = AdaptiveQualityStepResult(
+        changed: disabled.changed,
+        dprChanged: disabled.dprChanged,
+        previousTier: disabled.previousTier,
+        state: disabled.state,
+        emaMs: disabled.emaMs,
+        settled: false,
+        reason: "preset-change"
+      )
+    }
+    perfQualityTier = res.state.tier
+    perfDynamicDprScale = res.state.dprScale
+    onQualityChange?(res)
   }
 
   /// Selects up to `maxLocalShadowLights` local punctual lights (`point` / `spot`) whose authored
@@ -2522,8 +2618,23 @@ public final class XRLiveRuntimeSession {
   /// Active default anisotropic texture filtering cap (parity with `<three-live texture-anisotropy>`).
   public private(set) var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy
 
-  /// Updates the anisotropic texture filtering cap (`[1, 16]`) on all loaded material samplers.
+  /// Updates the anisotropic texture filtering cap (`[1, 16]`) on all loaded material samplers
+  /// (persists as an explicit override across `setQualityPreset` calls).
   public func setTextureAnisotropy(_ value: Int) {
+    let clamped = RenderScalePolicy.clampTextureAnisotropy(value)
+    textureAnisotropyOverride = clamped
+    applyEffectiveTextureAnisotropy(clamped)
+  }
+
+  /// Clears any explicit `textureAnisotropy` override so the active `qualityPreset` controls it.
+  public func clearTextureAnisotropyOverride() {
+    textureAnisotropyOverride = nil
+    applyEffectiveTextureAnisotropy(
+      getQualityPresetConfig().textureAnisotropy ?? RenderScalePolicy.defaultTextureAnisotropy
+    )
+  }
+
+  private func applyEffectiveTextureAnisotropy(_ value: Int) {
     let clamped = RenderScalePolicy.clampTextureAnisotropy(value)
     textureAnisotropy = clamped
     for i in materialSlots.indices {

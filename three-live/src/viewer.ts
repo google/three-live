@@ -135,6 +135,8 @@ export {
 export {
   ThreeJsView,
   ThreeJsView as ThreeView,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
   type AdaptiveAoMode,
   type AdaptiveEffectHints,
   type AdaptiveMirrorMode,
@@ -143,6 +145,8 @@ export {
   type PerfStats,
   type QualityChangeDetail,
   type QualityPreset,
+  type QualityPresetAoQuality,
+  type QualityPresetConfig,
 } from './three-js-view';
 export {
   activateViewerAR,

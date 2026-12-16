@@ -691,6 +691,249 @@ pub fn select_nearest_shadow_lights(
     scored.into_iter().take(cap).map(|(id, _, _)| id).collect()
 }
 
+/// Declarative rendering quality preset (parity with `<three-live quality="auto|low|medium|high|ultra">`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityPreset {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Ultra,
+}
+
+impl QualityPreset {
+    /// Returns the lowercase wire/attribute name for this preset.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+}
+
+/// Screen-space AO quality specified by [`QualityPresetConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityPresetAoQuality {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+/// Resolved declarative quality preset table shared verbatim across Web, Rust, iOS, and Android.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QualityPresetConfig {
+    pub preset: QualityPreset,
+    pub adaptive: bool,
+    pub max_dpr: Option<f64>,
+    pub shadow_map_size: Option<u32>,
+    pub ao_quality: Option<QualityPresetAoQuality>,
+    pub bloom: Option<bool>,
+    pub mirror_resolution_scale: f64,
+    pub mirror_max_samples: Option<u32>,
+    pub mirror_max_bounces: Option<u32>,
+    pub texture_anisotropy: Option<u32>,
+    pub max_active_local_lights: Option<u32>,
+    pub max_local_shadow_lights: Option<usize>,
+    pub transmission_scale: f64,
+}
+
+/// Default declarative quality preset.
+pub const DEFAULT_QUALITY_PRESET: QualityPreset = QualityPreset::Auto;
+/// Default cap on simultaneous active non-shadow local punctual lights (`auto` / `medium`).
+pub const DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS: u32 = 16;
+/// Hard upper cap for numeric `max-active-local-lights` overrides (`None` = unlimited).
+pub const MAX_ACTIVE_LOCAL_LIGHTS_LIMIT: u32 = 128;
+/// Punctual lights at or below this intensity are culled without consuming an active slot.
+pub const LOCAL_LIGHT_MIN_INTENSITY: f64 = 1e-3;
+/// Score multiplier keeping currently active local lights sticky across midpoints.
+pub const LOCAL_LIGHT_HYSTERESIS_FACTOR: f64 = 1.25;
+
+/// Parses a `quality` preset string (trimmed, ASCII case-insensitive; unknown -> [`QualityPreset::Auto`]).
+pub fn parse_quality_preset(raw: &str) -> QualityPreset {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => QualityPreset::Low,
+        "medium" => QualityPreset::Medium,
+        "high" => QualityPreset::High,
+        "ultra" => QualityPreset::Ultra,
+        _ => QualityPreset::Auto,
+    }
+}
+
+/// Resolves the canonical [`QualityPresetConfig`] for `preset`.
+pub fn resolve_quality_preset_config(preset: QualityPreset) -> QualityPresetConfig {
+    match preset {
+        QualityPreset::Auto => QualityPresetConfig {
+            preset,
+            adaptive: true,
+            max_dpr: None,
+            shadow_map_size: None,
+            ao_quality: None,
+            bloom: None,
+            mirror_resolution_scale: 1.0,
+            mirror_max_samples: None,
+            mirror_max_bounces: None,
+            texture_anisotropy: None,
+            max_active_local_lights: Some(16),
+            max_local_shadow_lights: None,
+            transmission_scale: 1.0,
+        },
+        QualityPreset::Low => QualityPresetConfig {
+            preset,
+            adaptive: false,
+            max_dpr: Some(1.0),
+            shadow_map_size: Some(1024),
+            ao_quality: Some(QualityPresetAoQuality::Off),
+            bloom: Some(false),
+            mirror_resolution_scale: 0.5,
+            mirror_max_samples: Some(0),
+            mirror_max_bounces: Some(1),
+            texture_anisotropy: Some(2),
+            max_active_local_lights: Some(8),
+            max_local_shadow_lights: Some(1),
+            transmission_scale: 0.5,
+        },
+        QualityPreset::Medium => QualityPresetConfig {
+            preset,
+            adaptive: true,
+            max_dpr: Some(1.5),
+            shadow_map_size: Some(2048),
+            ao_quality: Some(QualityPresetAoQuality::Low),
+            bloom: Some(true),
+            mirror_resolution_scale: 0.75,
+            mirror_max_samples: Some(2),
+            mirror_max_bounces: Some(1),
+            texture_anisotropy: Some(4),
+            max_active_local_lights: Some(16),
+            max_local_shadow_lights: Some(2),
+            transmission_scale: 0.75,
+        },
+        QualityPreset::High => QualityPresetConfig {
+            preset,
+            adaptive: false,
+            max_dpr: Some(2.0),
+            shadow_map_size: Some(2048),
+            ao_quality: Some(QualityPresetAoQuality::Medium),
+            bloom: Some(true),
+            mirror_resolution_scale: 1.0,
+            mirror_max_samples: Some(4),
+            mirror_max_bounces: Some(2),
+            texture_anisotropy: Some(8),
+            max_active_local_lights: Some(24),
+            max_local_shadow_lights: Some(4),
+            transmission_scale: 1.0,
+        },
+        QualityPreset::Ultra => QualityPresetConfig {
+            preset,
+            adaptive: false,
+            max_dpr: None,
+            shadow_map_size: Some(4096),
+            ao_quality: Some(QualityPresetAoQuality::High),
+            bloom: Some(true),
+            mirror_resolution_scale: 1.0,
+            mirror_max_samples: Some(4),
+            mirror_max_bounces: Some(2),
+            texture_anisotropy: Some(8),
+            max_active_local_lights: None,
+            max_local_shadow_lights: Some(8),
+            transmission_scale: 1.0,
+        },
+    }
+}
+
+/// Clamps a numeric `max-active-local-lights` value into `0..=128`.
+/// Negative or infinite values -> `None` (unlimited); `NaN` -> `Some(16)`.
+pub fn clamp_max_active_local_lights(raw: f64) -> Option<u32> {
+    if raw.is_nan() {
+        return Some(DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS);
+    }
+    if raw < 0.0 || !raw.is_finite() {
+        return None;
+    }
+    Some((raw.round() as u32).min(MAX_ACTIVE_LOCAL_LIGHTS_LIMIT))
+}
+
+/// Parses `<three-live max-active-local-lights>`:
+/// empty/`"auto"` -> `None` (inherit preset), `"unlimited"|"none"|"all"|"inf"|"infinity"` or any
+/// finite negative number -> `Some(None)` (unlimited), finite `>= 0` -> `Some(Some(clamped))`.
+pub fn parse_max_active_local_lights(raw: &str) -> Option<Option<u32>> {
+    let v = raw.trim().to_ascii_lowercase();
+    if v.is_empty() || v == "auto" {
+        return None;
+    }
+    if matches!(v.as_str(), "unlimited" | "none" | "all" | "inf" | "infinity") {
+        return Some(None);
+    }
+    let n: f64 = v.parse().ok()?;
+    if !n.is_finite() {
+        return None;
+    }
+    if n < 0.0 {
+        Some(None)
+    } else {
+        Some(Some((n.round() as u32).min(MAX_ACTIVE_LOCAL_LIGHTS_LIMIT)))
+    }
+}
+
+/// Selects up to `max_count` active local punctual lights by inverse-distance intensity
+/// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
+/// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
+/// (`1.25x` default), and deterministic ascending `id` tie-breaking.
+pub fn select_active_local_lights(
+    candidates: &[LocalShadowLightCandidate],
+    camera_pos: [f64; 3],
+    max_count: usize,
+    frustum_planes: Option<&[[f64; 4]; 6]>,
+    hysteresis: f64,
+) -> Vec<usize> {
+    if max_count == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
+    let hyst = if hysteresis.is_finite() && hysteresis >= 1.0 { hysteresis } else { 1.0 };
+    let cx = if camera_pos[0].is_finite() { camera_pos[0] } else { 0.0 };
+    let cy = if camera_pos[1].is_finite() { camera_pos[1] } else { 0.0 };
+    let cz = if camera_pos[2].is_finite() { camera_pos[2] } else { 0.0 };
+
+    let mut scored: Vec<(usize, f64)> = candidates
+        .iter()
+        .filter_map(|c| {
+            if !c.intensity.is_finite() || c.intensity <= LOCAL_LIGHT_MIN_INTENSITY {
+                return None;
+            }
+            let [px, py, pz] = c.position;
+            if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+                return None;
+            }
+            let range = if c.range.is_finite() && c.range > 0.0 { c.range } else { 0.0 };
+            if let (Some(planes), true) = (frustum_planes, range > 0.0) {
+                for p in planes {
+                    if p[0] * px + p[1] * py + p[2] * pz + p[3] < -range {
+                        return None;
+                    }
+                }
+            }
+            let dx = px - cx;
+            let dy = py - cy;
+            let dz = pz - cz;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.1);
+            let base = c.intensity / (dist * dist + 1.0);
+            let score = if c.is_currently_active { base * hyst } else { base };
+            Some((c.id, score))
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0))
+    });
+    scored.into_iter().take(max_count).map(|(id, _)| id).collect()
+}
+
 /// Punctual light shadow-map parameters (`extras.shadow`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LightShadowConfig {
@@ -824,4 +1067,150 @@ pub struct CameraConfig {
 
 fn unit_scale() -> [f32; 3] {
     [1.0, 1.0, 1.0]
+}
+
+#[cfg(test)]
+mod quality_preset_tests {
+    use super::*;
+
+    #[test]
+    fn quality_preset_table_matches_cross_platform_contract() {
+        assert_eq!(parse_quality_preset(" LOW "), QualityPreset::Low);
+        assert_eq!(parse_quality_preset("Medium"), QualityPreset::Medium);
+        assert_eq!(parse_quality_preset("HIGH"), QualityPreset::High);
+        assert_eq!(parse_quality_preset("ultra"), QualityPreset::Ultra);
+        assert_eq!(parse_quality_preset("unknown"), QualityPreset::Auto);
+
+        let auto = resolve_quality_preset_config(QualityPreset::Auto);
+        assert!(auto.adaptive);
+        assert_eq!(auto.max_active_local_lights, Some(16));
+        assert_eq!(auto.mirror_resolution_scale, 1.0);
+        assert_eq!(auto.transmission_scale, 1.0);
+
+        let low = resolve_quality_preset_config(QualityPreset::Low);
+        assert!(!low.adaptive);
+        assert_eq!(low.max_dpr, Some(1.0));
+        assert_eq!(low.shadow_map_size, Some(1024));
+        assert_eq!(low.ao_quality, Some(QualityPresetAoQuality::Off));
+        assert_eq!(low.bloom, Some(false));
+        assert_eq!(low.mirror_resolution_scale, 0.5);
+        assert_eq!(low.mirror_max_samples, Some(0));
+        assert_eq!(low.mirror_max_bounces, Some(1));
+        assert_eq!(low.texture_anisotropy, Some(2));
+        assert_eq!(low.max_active_local_lights, Some(8));
+        assert_eq!(low.max_local_shadow_lights, Some(1));
+        assert_eq!(low.transmission_scale, 0.5);
+
+        let med = resolve_quality_preset_config(QualityPreset::Medium);
+        assert!(med.adaptive);
+        assert_eq!(med.max_dpr, Some(1.5));
+        assert_eq!(med.shadow_map_size, Some(2048));
+        assert_eq!(med.ao_quality, Some(QualityPresetAoQuality::Low));
+        assert_eq!(med.mirror_resolution_scale, 0.75);
+        assert_eq!(med.mirror_max_samples, Some(2));
+        assert_eq!(med.mirror_max_bounces, Some(1));
+        assert_eq!(med.texture_anisotropy, Some(4));
+        assert_eq!(med.max_active_local_lights, Some(16));
+        assert_eq!(med.max_local_shadow_lights, Some(2));
+        assert_eq!(med.transmission_scale, 0.75);
+
+        let high = resolve_quality_preset_config(QualityPreset::High);
+        assert!(!high.adaptive);
+        assert_eq!(high.max_dpr, Some(2.0));
+        assert_eq!(high.ao_quality, Some(QualityPresetAoQuality::Medium));
+        assert_eq!(high.mirror_max_samples, Some(4));
+        assert_eq!(high.mirror_max_bounces, Some(2));
+        assert_eq!(high.max_active_local_lights, Some(24));
+        assert_eq!(high.max_local_shadow_lights, Some(4));
+
+        let ultra = resolve_quality_preset_config(QualityPreset::Ultra);
+        assert!(!ultra.adaptive);
+        assert_eq!(ultra.max_dpr, None);
+        assert_eq!(ultra.shadow_map_size, Some(4096));
+        assert_eq!(ultra.ao_quality, Some(QualityPresetAoQuality::High));
+        assert_eq!(ultra.max_active_local_lights, None);
+        assert_eq!(ultra.max_local_shadow_lights, Some(8));
+
+        assert_eq!(parse_max_active_local_lights("auto"), None);
+        assert_eq!(parse_max_active_local_lights("unlimited"), Some(None));
+        assert_eq!(parse_max_active_local_lights("-1"), Some(None));
+        assert_eq!(parse_max_active_local_lights("-5"), Some(None));
+        assert_eq!(parse_max_active_local_lights("250"), Some(Some(128)));
+        assert_eq!(parse_max_active_local_lights("0"), Some(Some(0)));
+        assert_eq!(clamp_max_active_local_lights(f64::NAN), Some(16));
+        assert_eq!(clamp_max_active_local_lights(f64::INFINITY), None);
+        assert_eq!(clamp_max_active_local_lights(-1.0), None);
+        // Ensure f32 daytime lamp floor (0.001_f32) is culled without f32->f64 widening drift.
+        assert!(0.001_f32 <= LOCAL_LIGHT_MIN_INTENSITY as f32);
+    }
+
+    #[test]
+    fn select_active_local_lights_culls_and_applies_hysteresis() {
+        let planes: [[f64; 4]; 6] = [
+            [1.0, 0.0, 0.0, 10.0],
+            [-1.0, 0.0, 0.0, 10.0],
+            [0.0, 1.0, 0.0, 10.0],
+            [0.0, -1.0, 0.0, 10.0],
+            [0.0, 0.0, -1.0, 0.0], // z <= 0 is in front of camera
+            [0.0, 0.0, 1.0, 50.0],
+        ];
+        let cands = vec![
+            LocalShadowLightCandidate {
+                id: 1,
+                position: [0.0, 0.0, -2.0],
+                intensity: 0.001, // culled (<= 1e-3)
+                range: 5.0,
+                is_currently_active: false,
+            },
+            LocalShadowLightCandidate {
+                id: 2,
+                position: [0.0, 0.0, 8.0], // strictly behind near plane beyond range
+                intensity: 100.0,
+                range: 3.0,
+                is_currently_active: false,
+            },
+            LocalShadowLightCandidate {
+                id: 3,
+                position: [0.0, 0.0, 8.0], // unbounded range -> kept
+                intensity: 10.0,
+                range: 0.0,
+                is_currently_active: false,
+            },
+            LocalShadowLightCandidate {
+                id: 4,
+                position: [0.0, 0.0, -3.0], // d=3, base=1.0, active -> 1.25
+                intensity: 10.0,
+                range: 5.0,
+                is_currently_active: true,
+            },
+            LocalShadowLightCandidate {
+                id: 5,
+                position: [0.0, 0.0, -3.0], // d=3, base=1.1 -> loses to sticky 4
+                intensity: 11.0,
+                range: 5.0,
+                is_currently_active: false,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights(
+                &cands,
+                [0.0, 0.0, 0.0],
+                2,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![4, 5]
+        );
+        assert_eq!(
+            select_active_local_lights(
+                &cands,
+                [0.0, 0.0, 0.0],
+                10,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![4, 5, 3]
+        );
+        assert!(select_active_local_lights(&cands, [0.0, 0.0, 0.0], 0, None, 1.25).is_empty());
+    }
 }

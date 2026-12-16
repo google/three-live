@@ -199,8 +199,13 @@ export interface WebSceneRenderer {
   setShadow(intensity: number, softness?: number): void;
   getShadowIntensity(): number;
   getShadowSoftness(): number;
-  setMaxLocalShadowLights?(maxCount: number): void;
+  setMaxLocalShadowLights?(maxCount: number | null): void;
   getMaxLocalShadowLights?(): number;
+  setQualityPreset?(preset: import('./adaptive-quality').QualityPreset | string | null | undefined): void;
+  getQualityPreset?(): import('./adaptive-quality').QualityPreset;
+  getQualityPresetConfig?(): import('./adaptive-quality').QualityPresetConfig;
+  setMaxActiveLocalLights?(cap: number | null | undefined): void;
+  getMaxActiveLocalLights?(): number | null;
   setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> | void;
@@ -208,8 +213,8 @@ export interface WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void>;
   setClearColor(rgba: [number, number, number, number]): void;
-  setMaxDpr(maxDpr: number): void;
-  setTextureAnisotropy?(anisotropy: number): void;
+  setMaxDpr(maxDpr: number | null): void;
+  setTextureAnisotropy?(anisotropy: number | null): void;
   resetTurntableRotation(): void;
 }
 

@@ -1352,6 +1352,50 @@
       }
     },
     {
+      "id": "attr:quality",
+      "category": "attribute",
+      "name": "<three-live quality=\"auto|low|medium|high|ultra\">",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/perf_f5de_quality_presets_test.ts",
+          "notes": "Declarative quality presets (auto/low/medium/high/ultra) coordinating adaptive quality, max-dpr, shadow-map-size cap, AO quality, bloom, planar mirror resolutionScale/maxSamples/maxBounces, texture-anisotropy, max-active-local-lights, max-local-shadow-lights, and WebGL2 transmissionScale with explicit attribute precedence and quality-change (reason='preset-change') events. Also exposed on Rust CLI via render --quality."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
+          "notes": "XRQualityPreset / XRQualityPresetConfig + RenderScalePolicy.parseQualityPreset / resolveQualityPresetConfig (exact cross-platform table) wired into XRLiveRuntimeSession.setQualityPreset and XRLiveRealityKitSession.setQualityPreset with explicit per-knob override precedence."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt",
+          "notes": "QualityPreset / QualityPresetConfig + RenderScalePolicy.parseQualityPreset / resolveQualityPresetConfig (exact cross-platform table) wired into XRLiveRuntimeSession.setQualityPreset and ThreeLiveFilamentRenderer.setQualityPreset with explicit per-knob override precedence."
+        }
+      }
+    },
+    {
+      "id": "attr:max-active-local-lights",
+      "category": "attribute",
+      "name": "<three-live max-active-local-lights>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/perf_f5de_quality_presets_test.ts",
+          "notes": "Zero-recompile fixed-identity LocalLightPool proxy pool (default 16 on auto/medium, 8 low, 24 high, unlimited ultra; clamped 0..128 or unlimited) preserving visible light.id sets for Three.js r187 LightsNode.customCacheKey while applying <= 1e-3 intensity culling, 6-plane frustum sphere culling, and 1.25x sticky hysteresis. Shared select_active_local_lights contract in Rust compiler."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
+          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere cull, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt",
+          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere cull, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
+        }
+      }
+    },
+    {
       "id": "attr:ambient-occlusion",
       "category": "attribute",
       "name": "<three-live ambient-occlusion>",

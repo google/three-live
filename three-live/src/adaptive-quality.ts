@@ -22,6 +22,88 @@
 /** Quality preset name reported by `PerfStats` and `quality-change` events. */
 export type QualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 
+/** Screen-space AO quality override specified by a {@link QualityPresetConfig} (`null` = inherit default). */
+export type QualityPresetAoQuality = 'off' | 'low' | 'medium' | 'high' | null;
+
+/** Resolved declarative quality preset table shared verbatim across Web, Rust, iOS, and Android. */
+export interface QualityPresetConfig {
+  readonly preset: QualityPreset;
+  readonly adaptive: boolean;
+  readonly maxDpr: number | null;
+  readonly shadowMapSize: number | null;
+  readonly aoQuality: QualityPresetAoQuality;
+  readonly bloom: boolean | null;
+  readonly mirrorResolutionScale: number;
+  readonly mirrorMaxSamples: number | null;
+  readonly mirrorMaxBounces: 1 | 2 | null;
+  readonly textureAnisotropy: number | null;
+  readonly maxActiveLocalLights: number | null;
+  readonly maxLocalShadowLights: number | null;
+  readonly transmissionScale: number;
+}
+
+/** Default `<three-live quality>` preset. */
+export const DEFAULT_QUALITY_PRESET: QualityPreset = 'auto';
+/** Default cap on simultaneous active non-shadow local punctual lights (`auto` / `medium`). */
+export const DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS = 16;
+/** Hard upper clamp for numeric `max-active-local-lights` overrides (`null` = unlimited). */
+export const MAX_ACTIVE_LOCAL_LIGHTS_LIMIT = 128;
+
+type PresetTuple = readonly [
+  boolean, number | null, number | null, QualityPresetAoQuality, boolean | null,
+  number, number | null, 1 | 2 | null, number | null, number | null, number | null, number,
+];
+
+const QUALITY_PRESETS: Readonly<Record<QualityPreset, PresetTuple>> = {
+  auto: [true, null, null, null, null, 1, null, null, null, 16, null, 1],
+  low: [false, 1, 1024, 'off', false, 0.5, 0, 1, 2, 8, 1, 0.5],
+  medium: [true, 1.5, 2048, 'low', true, 0.75, 2, 1, 4, 16, 2, 0.75],
+  high: [false, 2, 2048, 'medium', true, 1, 4, 2, 8, 24, 4, 1],
+  ultra: [false, null, 4096, 'high', true, 1, 4, 2, 8, null, 8, 1],
+};
+
+/** Parses `<three-live quality>` (unknown/empty → `'auto'`). */
+export function parseQualityPreset(raw: unknown): QualityPreset {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return v in QUALITY_PRESETS && Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, v)
+    ? (v as QualityPreset)
+    : DEFAULT_QUALITY_PRESET;
+}
+
+/** Returns the resolved {@link QualityPresetConfig} for `preset` (unknown → `'auto'`). */
+export function resolveQualityPresetConfig(
+  preset: QualityPreset | string | null | undefined,
+): QualityPresetConfig {
+  const p = parseQualityPreset(preset);
+  const t = QUALITY_PRESETS[p];
+  return {
+    preset: p, adaptive: t[0], maxDpr: t[1], shadowMapSize: t[2], aoQuality: t[3],
+    bloom: t[4], mirrorResolutionScale: t[5], mirrorMaxSamples: t[6], mirrorMaxBounces: t[7],
+    textureAnisotropy: t[8], maxActiveLocalLights: t[9], maxLocalShadowLights: t[10],
+    transmissionScale: t[11],
+  };
+}
+
+/** Clamps `max-active-local-lights` to `[0, 128]`; `null`, `Infinity`, or `< 0` → `null` (unlimited); `NaN` → `16`. */
+export function clampMaxActiveLocalLights(raw: number | null | undefined): number | null {
+  if (raw === null || raw === Infinity || (typeof raw === 'number' && raw < 0)) return null;
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(MAX_ACTIVE_LOCAL_LIGHTS_LIMIT, Math.round(raw))
+    : DEFAULT_MAX_ACTIVE_LOCAL_LIGHTS;
+}
+
+/** Parses `<three-live max-active-local-lights>` (`undefined` = inherit, `null` = unlimited, `0..128`). */
+export function parseMaxActiveLocalLights(
+  raw: string | null | undefined,
+): number | null | undefined {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v || v === 'auto') return undefined;
+  if (/^(unlimited|none|all|inf(inity)?)$/.test(v)) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return undefined;
+  return n < 0 ? null : Math.min(MAX_ACTIVE_LOCAL_LIGHTS_LIMIT, Math.round(n));
+}
+
 /** Adaptive quality degradation tier (`0` = full quality, `4` = lowest). */
 export type AdaptiveQualityTier = 0 | 1 | 2 | 3 | 4;
 

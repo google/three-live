@@ -119,9 +119,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var aoIntensity: Float = 1.0f
   private var aoRadius: Float = 0.3f
   private var aoQuality: String = "medium"
+  private var hasExplicitAoQuality: Boolean = false
+  private var hasExplicitBloom: Boolean = false
+  private var maxDprOverride: Float? = null
+  private var textureAnisotropyOverride: Int? = null
+  private var maxLocalShadowLightsOverride: Int? = null
   private var adaptiveQualityState: com.google.threelive.AdaptiveQualityState =
     com.google.threelive.AdaptiveQualityState.FULL
   private var lastDynResScale: Float = -1f
+
+  /** Active declarative rendering quality preset (parity with `<three-live quality>`). */
+  var qualityPreset: com.google.threelive.QualityPreset = RenderScalePolicy.DEFAULT_QUALITY_PRESET
+    private set
 
   /** Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`). */
   var maxDpr: Float = RenderScalePolicy.DEFAULT_MAX_DPR.toFloat()
@@ -260,6 +269,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   /** Sets the maximum simultaneous shadow-casting local lights (`0..16`, default `4`). */
   fun setMaxLocalShadowLights(count: Int) {
     val next = RenderScalePolicy.clampMaxLocalShadowLights(count)
+    maxLocalShadowLightsOverride = next
     if (next == _maxLocalShadowLights) return
     _maxLocalShadowLights = next
     lastLocalShadowCamPos = null
@@ -492,8 +502,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var baselineBloom: com.google.threelive.XRBloomTrait? = null
   private var hostBloomDisabled: Boolean = false
 
-  private fun effectiveBloom(): com.google.threelive.XRBloomTrait? =
-    if (hostBloomDisabled) null else daylightController.effectiveBloomOptions(baselineBloom)
+  private fun effectiveBloom(): com.google.threelive.XRBloomTrait? {
+    if (hostBloomDisabled) return null
+    if (!hasExplicitBloom && RenderScalePolicy.resolveQualityPresetConfig(qualityPreset).bloom == false) {
+      return null
+    }
+    return daylightController.effectiveBloomOptions(baselineBloom)
+  }
 
   private fun applyFilamentBloom(bloom: com.google.threelive.XRBloomTrait?) {
     if (disposed) return
@@ -511,6 +526,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed) return
     val s = if (strength.isFinite()) strength.coerceIn(0f, 5f) else 0f
     val isExplicitDisable = !enabled || s <= 0f
+    hasExplicitBloom = true
     hostBloomDisabled = isExplicitDisable
     baselineBloom =
       if (!isExplicitDisable) {
@@ -607,12 +623,36 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     ambientOcclusionMode = normalizeAmbientOcclusionMode(mode)
     aoIntensity = intensity
     aoRadius = radius
-    aoQuality = quality
+    val qNorm = quality.trim().lowercase(java.util.Locale.ROOT)
+    hasExplicitAoQuality = qNorm == "low" || qNorm == "medium" || qNorm == "high"
+    aoQuality = if (hasExplicitAoQuality) qNorm else "medium"
     applyAmbientOcclusionOptions()
   }
 
+  /** Clears any explicit AO quality override so the active [qualityPreset] controls it. */
+  fun clearAmbientOcclusionQualityOverride() {
+    hasExplicitAoQuality = false
+    aoQuality = "medium"
+    if (!disposed && ambientOcclusionMode != "off") {
+      applyAmbientOcclusionOptions()
+    }
+  }
+
   private fun applyAmbientOcclusionOptions() {
-    val opts = buildAmbientOcclusionOptions(ambientOcclusionMode, aoIntensity, aoRadius, aoQuality)
+    val presetAo = RenderScalePolicy.resolveQualityPresetConfig(qualityPreset).aoQuality
+    val effQuality =
+      if (hasExplicitAoQuality) {
+        aoQuality
+      } else if (presetAo != null && presetAo != com.google.threelive.QualityPresetAoQuality.OFF) {
+        presetAo.wireName
+      } else {
+        aoQuality
+      }
+    val opts = buildAmbientOcclusionOptions(ambientOcclusionMode, aoIntensity, aoRadius, effQuality)
+    if (!hasExplicitAoQuality && presetAo == com.google.threelive.QualityPresetAoQuality.OFF) {
+      opts.enabled = false
+      opts.bentNormals = false
+    }
     when (adaptiveQualityState.aoMode) {
       com.google.threelive.AdaptiveAoMode.SKIP -> {
         opts.enabled = false
@@ -651,8 +691,44 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
    */
   fun setMaxDpr(value: Float) {
     val clamped = RenderScalePolicy.clampMaxDpr(value.toDouble()).toFloat()
+    maxDprOverride = clamped
     maxDpr = clamped
     applyDynamicResolutionOptions(force = true)
+  }
+
+  /** Parses and applies a declarative `quality` preset string (`auto|low|medium|high|ultra`). */
+  fun setQualityPreset(raw: String) {
+    setQualityPreset(RenderScalePolicy.parseQualityPreset(raw))
+  }
+
+  /**
+   * Applies a declarative [com.google.threelive.QualityPreset] (parity with `<three-live quality>`),
+   * updating non-overridden `maxDpr`, `textureAnisotropy`, `maxLocalShadowLights`, AO, and bloom.
+   */
+  fun setQualityPreset(preset: com.google.threelive.QualityPreset) {
+    if (preset == qualityPreset) return
+    qualityPreset = preset
+    val cfg = RenderScalePolicy.resolveQualityPresetConfig(preset)
+    adaptiveQualityState = com.google.threelive.AdaptiveQualityState.FULL
+    maxDpr = maxDprOverride ?: (cfg.maxDpr?.toFloat() ?: RenderScalePolicy.DEFAULT_MAX_DPR.toFloat())
+    textureAnisotropy =
+      textureAnisotropyOverride
+        ?: (cfg.textureAnisotropy ?: RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY)
+    val nextShadows =
+      maxLocalShadowLightsOverride
+        ?: (cfg.maxLocalShadowLights ?: RenderScalePolicy.DEFAULT_MAX_LOCAL_SHADOW_LIGHTS)
+    val shadowsChanged = nextShadows != _maxLocalShadowLights
+    _maxLocalShadowLights = nextShadows
+    if (disposed) return
+    applyDynamicResolutionOptions()
+    if (ambientOcclusionMode != "off") {
+      applyAmbientOcclusionOptions()
+    }
+    applyFilamentBloom(effectiveBloom())
+    if (shadowsChanged) {
+      lastLocalShadowCamPos = null
+      applyShadowLightState()
+    }
   }
 
   /**
@@ -679,7 +755,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
    * `<three-live texture-anisotropy>`).
    */
   fun setTextureAnisotropy(value: Int) {
-    textureAnisotropy = RenderScalePolicy.clampTextureAnisotropy(value)
+    val clamped = RenderScalePolicy.clampTextureAnisotropy(value)
+    textureAnisotropyOverride = clamped
+    textureAnisotropy = clamped
   }
 
   /** Builds a Filament [TextureSampler] with clamped anisotropy on mipmapped linear filters. */

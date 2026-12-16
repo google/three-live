@@ -588,6 +588,10 @@ enum Commands {
         /// Multiplier (`0..10`) applied to exploded part travel distances
         #[arg(long, default_value_t = 1.5)]
         explode_scale: f32,
+
+        /// Declarative rendering quality preset (auto, low, medium, high, ultra)
+        #[arg(long, default_value = "auto")]
+        quality: String,
     },
 
     /// Simulate interactive KHR_interactivity, orbit/explode, and xr-live-sim scenarios at 60 Hz
@@ -2037,7 +2041,10 @@ fn run(command: Commands) {
             mood,
             sun_azimuth,
             daylight_lamps,
+            quality,
         } => {
+            let quality_preset = three_live_compiler::parse_quality_preset(&quality);
+            let quality_cfg = three_live_compiler::resolve_quality_preset_config(quality_preset);
             let lamps_mode = three_live_compiler::DaylightLampsMode::parse(&daylight_lamps);
             let asset_dir = three_live_compiler::active_asset_dir();
             let slice_filter = RenderSliceFilter {
@@ -2337,6 +2344,11 @@ fn run(command: Commands) {
                     } else {
                         format!("T={:.2}S", t_sec)
                     };
+                    three_live_compiler::apply_max_active_local_lights(
+                        &mut frame_scene,
+                        quality_cfg.max_active_local_lights,
+                        [center[0] as f64, center[1] as f64, center[2] as f64],
+                    );
                     let rgba = render_viewport_rgba_filtered(
                         &frame_scene,
                         w,
@@ -2389,6 +2401,14 @@ fn run(command: Commands) {
                     show_grid: grid,
                     show_annotations: annotations,
                     label_override: None,
+                    quality: quality_preset,
+                    max_active_local_lights: quality_cfg.max_active_local_lights,
+                    texture_anisotropy: quality_cfg
+                        .texture_anisotropy
+                        .unwrap_or(three_live_compiler::DEFAULT_TEXTURE_ANISOTROPY),
+                    max_local_shadow_lights: quality_cfg
+                        .max_local_shadow_lights
+                        .unwrap_or(three_live_compiler::DEFAULT_MAX_LOCAL_SHADOW_LIGHTS),
                     ..Default::default()
                 };
                 let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);

@@ -28,7 +28,16 @@ import type {
   PerfStats,
   QualityChangeDetail,
   QualityPreset,
+  QualityPresetAoQuality,
+  QualityPresetConfig,
 } from './three-js-view';
+import {
+  clampMaxActiveLocalLights,
+  parseMaxActiveLocalLights,
+  parseQualityPreset,
+  resolveQualityPresetConfig,
+} from './adaptive-quality';
+export {parseMaxActiveLocalLights, parseQualityPreset, resolveQualityPresetConfig};
 export type {
   AdaptiveAoMode,
   AdaptiveEffectHints,
@@ -39,6 +48,8 @@ export type {
   PerfStats,
   QualityChangeDetail,
   QualityPreset,
+  QualityPresetAoQuality,
+  QualityPresetConfig,
 };
 import {
   CAPABILITIES_ALL,
@@ -109,6 +120,7 @@ import {
 } from './glb-utils';
 import {
   clampMaxLocalShadowLights,
+  DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
   parseMaxLocalShadowLights,
 } from './lightmap-shadows';
 import {
@@ -735,8 +747,6 @@ export interface ThreeLiveElement {
   alt: string | null;
   selectedMesh: string | null;
   exposure: number;
-  maxDpr: number;
-  textureAnisotropy: number;
   autoRotate: boolean;
   autoRotateDelay: number;
   rotationPerSecond: string;
@@ -809,6 +819,13 @@ export function parseShadowMapSize(raw: string | null | undefined): number | nul
   if (!Number.isFinite(n) || n <= 0) return null;
   const clamped = Math.max(512, Math.min(4096, n));
   return 2 ** Math.round(Math.log2(clamped));
+}
+
+function parseOptNumAttr(raw: string | null | undefined, positiveOnly = false): number | null {
+  const v = raw?.trim().toLowerCase() ?? '';
+  if (!v || v === 'auto') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && (!positiveOnly || n > 0) ? n : null;
 }
 
 export {parseMaxLocalShadowLights};
@@ -1030,7 +1047,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2149,14 +2166,14 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'max-dpr':
         if (v) {
-          v.setMaxDpr(this.maxDpr);
+          v.setMaxDpr(parseOptNumAttr(newVal, true));
           v.render();
         }
         break;
 
       case 'texture-anisotropy':
         if (v) {
-          v.setTextureAnisotropy?.(this.textureAnisotropy);
+          v.setTextureAnisotropy?.(parseOptNumAttr(newVal, true));
           v.render();
         }
         break;
@@ -2283,8 +2300,18 @@ export class ThreeLiveElement extends BaseElement {
         )?.setShadowMapSize?.(parseShadowMapSize(newVal));
         break;
 
-      case 'max-local-shadow-lights':
-        v?.setMaxLocalShadowLights?.(parseMaxLocalShadowLights(newVal));
+      case 'max-local-shadow-lights': {
+        const n = parseOptNumAttr(newVal);
+        v?.setMaxLocalShadowLights?.(n !== null ? clampMaxLocalShadowLights(n) : null);
+        break;
+      }
+
+      case 'max-active-local-lights':
+        v?.setMaxActiveLocalLights?.(parseMaxActiveLocalLights(newVal));
+        break;
+
+      case 'quality':
+        v?.setQualityPreset?.(newVal);
         break;
 
       case 'autoplay':
@@ -2858,9 +2885,63 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('shadow-maps', val);
   }
 
-  /** Maximum simultaneous shadow-casting local punctual lights (`0`–`16`, default `4`). */
+  /** Declarative rendering quality preset (`'auto' | 'low' | 'medium' | 'high' | 'ultra'`). */
+  get quality(): QualityPreset {
+    return parseQualityPreset(this.getAttr('quality'));
+  }
+  set quality(val: QualityPreset | string | null) {
+    this.setAttr('quality', val === null || val === undefined ? null : parseQualityPreset(val));
+  }
+
+  /** Maximum simultaneous active non-shadow local punctual lights (`0`–`128`, or `null` for unlimited). */
+  get maxActiveLocalLights(): number | null {
+    const parsed = parseMaxActiveLocalLights(this.getAttr('max-active-local-lights'));
+    return parsed !== undefined
+      ? parsed
+      : resolveQualityPresetConfig(this.quality).maxActiveLocalLights;
+  }
+  set maxActiveLocalLights(val: number | null | undefined) {
+    this.setAttr(
+      'max-active-local-lights',
+      val === undefined
+        ? null
+        : val === null
+          ? 'unlimited'
+          : String(clampMaxActiveLocalLights(val) ?? 'unlimited'),
+    );
+  }
+
+  /** Effective maximum device pixel ratio cap (explicit `max-dpr` or active `quality` preset). */
+  get maxDpr(): number {
+    return (
+      parseOptNumAttr(this.getAttr('max-dpr'), true) ??
+      resolveQualityPresetConfig(this.quality).maxDpr ??
+      2
+    );
+  }
+  set maxDpr(val: number | null) {
+    this.setAttr('max-dpr', val);
+  }
+
+  /** Effective sampler anisotropy cap (explicit `texture-anisotropy` or active `quality` preset). */
+  get textureAnisotropy(): number {
+    return (
+      parseOptNumAttr(this.getAttr('texture-anisotropy'), true) ??
+      resolveQualityPresetConfig(this.quality).textureAnisotropy ??
+      8
+    );
+  }
+  set textureAnisotropy(val: number | null) {
+    this.setAttr('texture-anisotropy', val);
+  }
+
+  /** Maximum simultaneous shadow-casting local punctual lights (`0`–`16`, default `4` or preset). */
   get maxLocalShadowLights(): number {
-    return parseMaxLocalShadowLights(this.getAttr('max-local-shadow-lights'));
+    const n = parseOptNumAttr(this.getAttr('max-local-shadow-lights'));
+    return n !== null
+      ? clampMaxLocalShadowLights(n)
+      : (resolveQualityPresetConfig(this.quality).maxLocalShadowLights ??
+        DEFAULT_MAX_LOCAL_SHADOW_LIGHTS);
   }
   set maxLocalShadowLights(val: number | null) {
     this.setAttr(
@@ -5208,8 +5289,12 @@ export class ThreeLiveElement extends BaseElement {
       exposureMin: this.exposureMin,
       exposureMax: this.exposureMax,
       exposureSpeed: this.exposureSpeed,
-      maxDpr: this.maxDpr,
-      textureAnisotropy: this.textureAnisotropy,
+      quality: this.quality,
+      maxActiveLocalLights: parseMaxActiveLocalLights(
+        this.getAttr('max-active-local-lights'),
+      ),
+      maxDpr: parseOptNumAttr(this.getAttr('max-dpr'), true) ?? undefined,
+      textureAnisotropy: parseOptNumAttr(this.getAttr('texture-anisotropy'), true) ?? undefined,
       shadowIntensity: this.shadowIntensity,
       shadowSoftness: this.shadowSoftness,
       shadowMaps: this.hasAttribute('shadow-maps')
@@ -5317,7 +5402,10 @@ export class ThreeLiveElement extends BaseElement {
       setShadowMapSize?: (n: number | null) => void;
     };
     vExt.setShadowMapSize?.(parseShadowMapSize(this.getAttr('shadow-map-size')));
-    this.viewer.setMaxLocalShadowLights?.(this.maxLocalShadowLights);
+    const initMlsl = parseOptNumAttr(this.getAttr('max-local-shadow-lights'));
+    this.viewer.setMaxLocalShadowLights?.(
+      initMlsl !== null ? clampMaxLocalShadowLights(initMlsl) : null,
+    );
     vExt.setDisableZoom?.(this.getEffectiveDisableZoom());
     vExt.setDisablePan?.(this.getEffectiveDisablePan());
     vExt.setDisableTap?.(this.disableTap);
@@ -6036,8 +6124,6 @@ export class ThreeLiveElement extends BaseElement {
   }
   for (const [p, fb] of [
     ['exposure', 1],
-    ['maxDpr', 2],
-    ['textureAnisotropy', 8],
     ['autoRotateDelay', 3000],
     ['shadowIntensity', 0],
     ['shadowSoftness', 0.5],

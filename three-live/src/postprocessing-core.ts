@@ -98,6 +98,8 @@ export interface PostProcessingViewerLike {
   } | null;
   getSelectedMesh?: () => string;
   getSelectedMeshes?: () => string[];
+  /** Optional quality preset accessor (`bloom: false` disables scene/mood/mesh bloom unless host `bloom` attr is set). */
+  getQualityPresetConfig?: () => {readonly bloom: boolean | null};
 }
 
 /**
@@ -218,6 +220,9 @@ export function resolveViewerBloom(
     }
   }
   if (!hasHostBloom) {
+    if (viewer.getQualityPresetConfig?.()?.bloom === false) {
+      return null;
+    }
     const scenes = viewer.gltf?.scenes;
     const rawIdx = viewer.gltf?.scene;
     const sIdx =

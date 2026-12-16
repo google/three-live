@@ -880,7 +880,7 @@ export interface AssetElementHook {
   isResolved(model: object): boolean;
 }
 
-/** Optional zero-realloc throttling knobs for planar mirror rendering (adaptive Tier 1). */
+/** Optional preset scaling, occlusion, and zero-realloc throttling knobs for planar mirror rendering. */
 export interface PlanarMirrorRenderOptions {
   /** Caps recursive reflection bounce count without reallocating targets. */
   readonly maxBouncesCap?: number;
@@ -888,6 +888,14 @@ export interface PlanarMirrorRenderOptions {
   readonly maxUpdatesPerFrame?: number;
   /** Raises the eye-translation dirty threshold (meters) for this frame. */
   readonly dirtyThresholdMin?: number;
+  /** Resolution multiplier (`0.25..1.0`, preset-driven; reallocates only when changed). */
+  readonly resolutionScale?: number;
+  /** Maximum MSAA samples (`0..8`, preset-driven; `0` disables MSAA completely). */
+  readonly maxSamples?: number;
+  /** Enables 5-ray opaque-wall occlusion culling from eye to mirror quad (default `false`). */
+  readonly occlusionCheck?: boolean;
+  /** Optional callback run right before each virtual-camera mirror render pass (e.g. light-pool re-ranking). */
+  readonly onBeforeRenderCamera?: (camera: unknown) => void;
 }
 
 /** Minimal runtime interface for `PlanarMirrorController` across bundles. */

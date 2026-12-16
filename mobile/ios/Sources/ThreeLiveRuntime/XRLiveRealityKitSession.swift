@@ -263,22 +263,49 @@
     ) -> XRLightMapBinding? {
       session.activeLightMap(forMaterial: materialIndex, mood: mood)
     }
+    private var applyingQualityPreset: Bool = false
+    /// Active declarative rendering quality preset (parity with `<three-live quality>`).
+    public private(set) var qualityPreset: XRQualityPreset = RenderScalePolicy.defaultQualityPreset
+    /// Effective maximum active non-shadow local punctual lights (`nil` = unlimited).
+    public private(set) var maxActiveLocalLights: Int? = RenderScalePolicy.defaultMaxActiveLocalLights
+    /// Applies a declarative quality preset to the underlying runtime session and syncs effective caps.
+    public func setQualityPreset(_ preset: XRQualityPreset) {
+      let prevShadowCap = session.maxLocalShadowLights
+      session.setQualityPreset(preset)
+      applyingQualityPreset = true
+      defer { applyingQualityPreset = false }
+      qualityPreset = session.qualityPreset
+      maxDpr = session.maxDpr
+      textureAnisotropy = session.textureAnisotropy
+      maxActiveLocalLights = session.maxActiveLocalLights
+      if session.maxLocalShadowLights != prevShadowCap {
+        #if !os(visionOS)
+          if daylightController.isActive {
+            applyDaylight()
+          } else if let exposure = lastStudioExposure {
+            installStudioLights(exposure: exposure)
+          }
+        #endif
+      }
+    }
+    /// Parses and applies a declarative quality preset string (`auto|low|medium|high|ultra`).
+    public func setQualityPreset(_ raw: String) {
+      setQualityPreset(RenderScalePolicy.parseQualityPreset(raw))
+    }
     /// Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`, clamped `[0.5, 4.0]`).
     public var maxDpr: Double = RenderScalePolicy.defaultMaxDpr {
       didSet {
         let clamped = RenderScalePolicy.clampMaxDpr(maxDpr)
         if clamped != maxDpr { maxDpr = clamped }
+        if !applyingQualityPreset { session.setMaxDpr(clamped) }
       }
     }
     /// Maximum sampler anisotropy cap (parity with `<three-live texture-anisotropy>`, default `8`, clamped `[1, 16]`).
     public var textureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy {
       didSet {
         let clamped = RenderScalePolicy.clampTextureAnisotropy(textureAnisotropy)
-        if clamped != textureAnisotropy {
-          textureAnisotropy = clamped
-          return
-        }
-        session.setTextureAnisotropy(clamped)
+        if clamped != textureAnisotropy { textureAnisotropy = clamped }
+        if !applyingQualityPreset { session.setTextureAnisotropy(clamped) }
       }
     }
     /// Called whenever a sensitive operation on this session is refused by capability policy.
@@ -329,7 +356,10 @@
     public init(session: XRLiveRuntimeSession, root: Entity) {
       self.session = session
       self.root = root
+      self.qualityPreset = session.qualityPreset
+      self.maxDpr = session.maxDpr
       self.textureAnisotropy = session.textureAnisotropy
+      self.maxActiveLocalLights = session.maxActiveLocalLights
       self.daylightController.setSceneMoods(session.sceneMoods)
       self.daylightController.setSkyOptions(session.sceneSky)
       self.daylightController.setSolarOptions(session.sceneSolar)
