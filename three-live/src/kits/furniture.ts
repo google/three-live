@@ -1546,117 +1546,176 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     let minX = Infinity, maxX = -Infinity;
     let minY = Infinity, maxY = -Infinity;
     let minZ = Infinity, maxZ = -Infinity;
+    let yShift = 0;
     let totalVerts = 0;
     let totalIdx = 0;
 
-    for (const slot of slotOrder) {
-      for (const b of bySlot.get(slot)!) {
-        totalVerts += b.pos.length / 3;
-        totalIdx += b.idx.length;
-        for (let i = 0; i < b.pos.length; i += 3) {
-          const x = b.pos[i], y = b.pos[i + 1], z = b.pos[i + 2];
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
-        }
-      }
-    }
-
-    if (totalVerts === 0) {
-      minX = maxX = minY = maxY = minZ = maxZ = 0;
-    }
-
-    const yShift = !meta.keepFloating && Number.isFinite(minY) && Math.abs(minY) > 1e-6 ? -minY : 0;
-    if (yShift !== 0) {
-      minY += yShift;
-      maxY += yShift;
-    }
-
     const gObj = globalThis as Record<string, unknown>;
-    const nativeF32 = gObj['__three_live_native_f32_array__'] as
-      | ((src: number[]) => Float32Array)
+    const nativeMerge = gObj['__three_live_native_merge_parts__'] as
+      | ((
+          ps: number[][],
+          ns: number[][],
+          us: number[][],
+          is: number[][],
+          cs: Array<number[] | null> | null,
+          groundY: boolean,
+          useU32: boolean,
+        ) => [
+          Float32Array,
+          Float32Array,
+          Float32Array,
+          Uint16Array | Uint32Array,
+          Float32Array | null,
+          number[],
+        ])
       | undefined;
-    const nativeIdx = gObj['__three_live_native_index_array__'] as
-      | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
-      | undefined;
-    const useU32 = totalVerts > 65535;
     let pos: Float32Array;
     let norm: Float32Array;
     let uv: Float32Array;
     let idx: Uint16Array | Uint32Array;
 
     if (typeof geom.clearGroups === 'function') geom.clearGroups();
-    if (nativeF32 && nativeIdx) {
-      const fPos = new Array<number>(totalVerts * 3);
-      const fNorm = new Array<number>(totalVerts * 3);
-      const fUv = new Array<number>(totalVerts * 2);
-      const fIdx = new Array<number>(totalIdx);
-      let pOff = 0, uOff = 0, iOff = 0;
+    if (nativeMerge) {
+      const ps: number[][] = [];
+      const ns: number[][] = [];
+      const us: number[][] = [];
+      const is: number[][] = [];
       for (let si = 0; si < slotOrder.length; si++) {
-        const slot = slotOrder[si];
-        const groupStart = iOff;
-        const list = bySlot.get(slot)!;
+        const groupStart = totalIdx;
+        const list = bySlot.get(slotOrder[si])!;
         for (let li = 0; li < list.length; li++) {
           const b = list[li];
-          const base = pOff / 3;
-          const bp = b.pos, bn = b.norm, bu = b.uv, bi = b.idx;
-          for (let k = 0; k < bp.length; k += 3) {
-            fPos[pOff] = bp[k];
-            fPos[pOff + 1] = bp[k + 1] + yShift;
-            fPos[pOff + 2] = bp[k + 2];
-            fNorm[pOff] = bn[k];
-            fNorm[pOff + 1] = bn[k + 1];
-            fNorm[pOff + 2] = bn[k + 2];
-            pOff += 3;
-          }
-          for (let k = 0; k < bu.length; k++) fUv[uOff++] = bu[k];
-          for (let k = 0; k < bi.length; k++) fIdx[iOff++] = bi[k] + base;
+          ps.push(b.pos);
+          ns.push(b.norm);
+          us.push(b.uv);
+          is.push(b.idx);
+          totalVerts += b.pos.length / 3;
+          totalIdx += b.idx.length;
         }
         if (typeof geom.addGroup === 'function') {
-          geom.addGroup(groupStart, iOff - groupStart, si);
+          geom.addGroup(groupStart, totalIdx - groupStart, si);
         }
       }
-      pos = nativeF32(fPos);
-      norm = nativeF32(fNorm);
-      uv = nativeF32(fUv);
-      idx = nativeIdx(fIdx, useU32);
+      const mRes = nativeMerge(ps, ns, us, is, null, !meta.keepFloating, totalVerts > 65535);
+      pos = mRes[0];
+      norm = mRes[1];
+      uv = mRes[2];
+      idx = mRes[3];
+      if (totalVerts === 0) {
+        minX = maxX = minY = maxY = minZ = maxZ = 0;
+      } else {
+        const bd = mRes[5];
+        minX = bd[0];
+        minY = bd[1];
+        minZ = bd[2];
+        maxX = bd[3];
+        maxY = bd[4];
+        maxZ = bd[5];
+        yShift = bd[6];
+      }
     } else {
-      pos = new Float32Array(totalVerts * 3);
-      norm = new Float32Array(totalVerts * 3);
-      uv = new Float32Array(totalVerts * 2);
-      idx = useU32 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
-      let vOff = 0;
-      let iOff = 0;
-      for (let si = 0; si < slotOrder.length; si++) {
-        const slot = slotOrder[si];
-        const groupStart = iOff;
+      for (const slot of slotOrder) {
         for (const b of bySlot.get(slot)!) {
-          const nv = b.pos.length / 3;
-          const pStart = vOff * 3;
-          pos.set(b.pos, pStart);
-          if (yShift !== 0) {
-            const pEnd = pStart + b.pos.length;
-            for (let k = pStart + 1; k < pEnd; k += 3) pos[k] += yShift;
+          totalVerts += b.pos.length / 3;
+          totalIdx += b.idx.length;
+          for (let i = 0; i < b.pos.length; i += 3) {
+            const x = b.pos[i], y = b.pos[i + 1], z = b.pos[i + 2];
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
           }
-          norm.set(b.norm, pStart);
-          uv.set(b.uv, vOff * 2);
-          const bi = b.idx;
-          const biLen = bi.length;
-          if (vOff === 0) {
-            idx.set(bi, iOff);
-          } else {
-            for (let k = 0; k < biLen; k++) {
-              idx[iOff + k] = bi[k] + vOff;
-            }
-          }
-          vOff += nv;
-          iOff += biLen;
         }
-        if (typeof geom.addGroup === 'function') {
-          geom.addGroup(groupStart, iOff - groupStart, si);
+      }
+
+      if (totalVerts === 0) {
+        minX = maxX = minY = maxY = minZ = maxZ = 0;
+      }
+
+      yShift = !meta.keepFloating && Number.isFinite(minY) && Math.abs(minY) > 1e-6 ? -minY : 0;
+      if (yShift !== 0) {
+        minY += yShift;
+        maxY += yShift;
+      }
+
+      const nativeF32 = gObj['__three_live_native_f32_array__'] as
+        | ((src: number[]) => Float32Array)
+        | undefined;
+      const nativeIdx = gObj['__three_live_native_index_array__'] as
+        | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+        | undefined;
+      const useU32 = totalVerts > 65535;
+      if (nativeF32 && nativeIdx) {
+        const fPos = new Array<number>(totalVerts * 3);
+        const fNorm = new Array<number>(totalVerts * 3);
+        const fUv = new Array<number>(totalVerts * 2);
+        const fIdx = new Array<number>(totalIdx);
+        let pOff = 0, uOff = 0, iOff = 0;
+        for (let si = 0; si < slotOrder.length; si++) {
+          const slot = slotOrder[si];
+          const groupStart = iOff;
+          const list = bySlot.get(slot)!;
+          for (let li = 0; li < list.length; li++) {
+            const b = list[li];
+            const base = pOff / 3;
+            const bp = b.pos, bn = b.norm, bu = b.uv, bi = b.idx;
+            for (let k = 0; k < bp.length; k += 3) {
+              fPos[pOff] = bp[k];
+              fPos[pOff + 1] = bp[k + 1] + yShift;
+              fPos[pOff + 2] = bp[k + 2];
+              fNorm[pOff] = bn[k];
+              fNorm[pOff + 1] = bn[k + 1];
+              fNorm[pOff + 2] = bn[k + 2];
+              pOff += 3;
+            }
+            for (let k = 0; k < bu.length; k++) fUv[uOff++] = bu[k];
+            for (let k = 0; k < bi.length; k++) fIdx[iOff++] = bi[k] + base;
+          }
+          if (typeof geom.addGroup === 'function') {
+            geom.addGroup(groupStart, iOff - groupStart, si);
+          }
+        }
+        pos = nativeF32(fPos);
+        norm = nativeF32(fNorm);
+        uv = nativeF32(fUv);
+        idx = nativeIdx(fIdx, useU32);
+      } else {
+        pos = new Float32Array(totalVerts * 3);
+        norm = new Float32Array(totalVerts * 3);
+        uv = new Float32Array(totalVerts * 2);
+        idx = useU32 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+        let vOff = 0;
+        let iOff = 0;
+        for (let si = 0; si < slotOrder.length; si++) {
+          const slot = slotOrder[si];
+          const groupStart = iOff;
+          for (const b of bySlot.get(slot)!) {
+            const nv = b.pos.length / 3;
+            const pStart = vOff * 3;
+            pos.set(b.pos, pStart);
+            if (yShift !== 0) {
+              const pEnd = pStart + b.pos.length;
+              for (let k = pStart + 1; k < pEnd; k += 3) pos[k] += yShift;
+            }
+            norm.set(b.norm, pStart);
+            uv.set(b.uv, vOff * 2);
+            const bi = b.idx;
+            const biLen = bi.length;
+            if (vOff === 0) {
+              idx.set(bi, iOff);
+            } else {
+              for (let k = 0; k < biLen; k++) {
+                idx[iOff + k] = bi[k] + vOff;
+              }
+            }
+            vOff += nv;
+            iOff += biLen;
+          }
+          if (typeof geom.addGroup === 'function') {
+            geom.addGroup(groupStart, iOff - groupStart, si);
+          }
         }
       }
     }

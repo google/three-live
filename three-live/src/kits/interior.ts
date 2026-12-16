@@ -2272,6 +2272,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const vCount = totalPos / 3;
     const useU32 = vCount > 65535;
     const gObj = globalThis as Record<string, unknown>;
+    const nativeMerge = gObj['__three_live_native_merge_parts__'] as
+      | ((
+          ps: number[][],
+          ns: number[][],
+          us: number[][],
+          is: number[][],
+          cs: Array<number[] | null> | null,
+          groundY: boolean,
+          useU32: boolean,
+        ) => [
+          Float32Array,
+          Float32Array,
+          Float32Array,
+          Uint16Array | Uint32Array,
+          Float32Array | null,
+          number[],
+        ])
+      | undefined;
     const nativeF32 = gObj['__three_live_native_f32_array__'] as
       | ((src: number[]) => Float32Array)
       | undefined;
@@ -2289,7 +2307,39 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let maxX = -Infinity,
       maxY = -Infinity,
       maxZ = -Infinity;
-    if (nativeF32 && nativeIdx) {
+    if (nativeMerge) {
+      const ps: number[][] = [];
+      const ns: number[][] = [];
+      const us: number[][] = [];
+      const is: number[][] = [];
+      let iOff = 0;
+      for (let si = 0; si < slotOrder.length; si++) {
+        const list = bySlot.get(slotOrder[si])!;
+        const start = iOff;
+        for (let li = 0; li < list.length; li++) {
+          const b = list[li];
+          ps.push(b.pos);
+          ns.push(b.nrm);
+          us.push(b.uv);
+          is.push(b.idx);
+          iOff += b.idx.length;
+        }
+        const count = iOff - start;
+        if (count > 0) groups.push({start, count, mat: si});
+      }
+      const mRes = nativeMerge(ps, ns, us, is, null, false, useU32);
+      pos = mRes[0];
+      nrm = mRes[1];
+      uv = mRes[2];
+      idxArr = mRes[3];
+      const bd = mRes[5];
+      minX = bd[0];
+      minY = bd[1];
+      minZ = bd[2];
+      maxX = bd[3];
+      maxY = bd[4];
+      maxZ = bd[5];
+    } else if (nativeF32 && nativeIdx) {
       const flatPos = new Array<number>(totalPos);
       const flatNrm = new Array<number>(totalPos);
       const flatUv = new Array<number>(totalUv);

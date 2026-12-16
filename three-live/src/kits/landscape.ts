@@ -656,69 +656,108 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         if (bk.col) hasCol = true;
       }
       const gObj = globalThis as Record<string, unknown>;
-      const nativeF32 = gObj['__three_live_native_f32_array__'] as
-        | ((src: number[]) => Float32Array)
-        | undefined;
-      const nativeIdx = gObj['__three_live_native_index_array__'] as
-        | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+      const nativeMerge = gObj['__three_live_native_merge_parts__'] as
+        | ((
+            ps: number[][],
+            ns: number[][],
+            us: number[][],
+            is: number[][],
+            cs: Array<number[] | null> | null,
+            groundY: boolean,
+            useU32: boolean,
+          ) => [
+            Float32Array,
+            Float32Array,
+            Float32Array,
+            Uint16Array | Uint32Array,
+            Float32Array | null,
+            number[],
+          ])
         | undefined;
       const useU32 = totalVerts > 65535;
-      let fPos: number[], fNorm: number[], fUv: number[], fIdx: number[];
-      let fCol: number[] | null = null;
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      const scanBounds = (bp: number[]) => {
-        for (let i = 0; i < bp.length; i += 3) {
-          const x = bp[i], y = bp[i + 1], z = bp[i + 2];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-        }
-      };
+      let posA: Float32Array, normA: Float32Array, uvA: Float32Array;
+      let colA: Float32Array | null = null;
+      let idxA: Uint16Array | Uint32Array;
 
-      if (nonEmptyCount === 1) {
-        const bk = buckets[singleM];
-        scanBounds(bk.pos);
-        geom.addGroup(0, bk.idx.length, singleM);
-        fPos = bk.pos; fNorm = bk.norm; fUv = bk.uv; fIdx = bk.idx;
-        if (bk.col) fCol = bk.col;
-      } else {
-        fPos = new Array<number>(totalVerts * 3);
-        fNorm = new Array<number>(totalVerts * 3);
-        fUv = new Array<number>(totalVerts * 2);
-        fIdx = new Array<number>(totalIdx);
-        if (hasCol) fCol = new Array<number>(totalVerts * 3);
-        let pOff = 0, uOff = 0, iOff = 0;
+      if (nativeMerge) {
+        const ps: number[][] = [], ns: number[][] = [], us: number[][] = [], is: number[][] = [];
+        const cs: Array<number[] | null> | null = hasCol ? [] : null;
+        let iOff = 0;
         for (let m = 0; m < buckets.length; m++) {
           const bk = buckets[m];
           const biLen = bk.idx.length;
           if (biLen === 0) continue;
-          const vOff = pOff / 3;
-          const bp = bk.pos, bn = bk.norm, bu = bk.uv, bi = bk.idx, bc = bk.col;
-          scanBounds(bp);
-          for (let i = 0; i < bp.length; i++) {
-            fPos[pOff] = bp[i];
-            fNorm[pOff] = bn[i];
-            if (fCol) fCol[pOff] = bc ? bc[i] : 1;
-            pOff++;
-          }
-          for (let i = 0; i < bu.length; i++) fUv[uOff++] = bu[i];
-          for (let i = 0; i < biLen; i++) fIdx[iOff++] = bi[i] + vOff;
-          geom.addGroup(iOff - biLen, biLen, m);
+          ps.push(bk.pos); ns.push(bk.norm); us.push(bk.uv); is.push(bk.idx);
+          if (cs) cs.push(bk.col ?? null);
+          geom.addGroup(iOff, biLen, m);
+          iOff += biLen;
         }
+        const mRes = nativeMerge(ps, ns, us, is, cs, false, useU32);
+        posA = mRes[0]; normA = mRes[1]; uvA = mRes[2]; idxA = mRes[3]; colA = mRes[4];
+        const bd = mRes[5];
+        minX = bd[0]; minY = bd[1]; minZ = bd[2]; maxX = bd[3]; maxY = bd[4]; maxZ = bd[5];
+      } else {
+        const nativeF32 = gObj['__three_live_native_f32_array__'] as
+          | ((src: number[]) => Float32Array)
+          | undefined;
+        const nativeIdx = gObj['__three_live_native_index_array__'] as
+          | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+          | undefined;
+        let fPos: number[], fNorm: number[], fUv: number[], fIdx: number[];
+        let fCol: number[] | null = null;
+        const scanBounds = (bp: number[]) => {
+          for (let i = 0; i < bp.length; i += 3) {
+            const x = bp[i], y = bp[i + 1], z = bp[i + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+          }
+        };
+
+        if (nonEmptyCount === 1) {
+          const bk = buckets[singleM];
+          scanBounds(bk.pos);
+          geom.addGroup(0, bk.idx.length, singleM);
+          fPos = bk.pos; fNorm = bk.norm; fUv = bk.uv; fIdx = bk.idx;
+          if (bk.col) fCol = bk.col;
+        } else {
+          fPos = new Array<number>(totalVerts * 3);
+          fNorm = new Array<number>(totalVerts * 3);
+          fUv = new Array<number>(totalVerts * 2);
+          fIdx = new Array<number>(totalIdx);
+          if (hasCol) fCol = new Array<number>(totalVerts * 3);
+          let pOff = 0, uOff = 0, iOff = 0;
+          for (let m = 0; m < buckets.length; m++) {
+            const bk = buckets[m];
+            const biLen = bk.idx.length;
+            if (biLen === 0) continue;
+            const vOff = pOff / 3;
+            const bp = bk.pos, bn = bk.norm, bu = bk.uv, bi = bk.idx, bc = bk.col;
+            scanBounds(bp);
+            for (let i = 0; i < bp.length; i++) {
+              fPos[pOff] = bp[i];
+              fNorm[pOff] = bn[i];
+              if (fCol) fCol[pOff] = bc ? bc[i] : 1;
+              pOff++;
+            }
+            for (let i = 0; i < bu.length; i++) fUv[uOff++] = bu[i];
+            for (let i = 0; i < biLen; i++) fIdx[iOff++] = bi[i] + vOff;
+            geom.addGroup(iOff - biLen, biLen, m);
+          }
+        }
+        posA = nativeF32 ? nativeF32(fPos) : new Float32Array(fPos);
+        normA = nativeF32 ? nativeF32(fNorm) : new Float32Array(fNorm);
+        uvA = nativeF32 ? nativeF32(fUv) : new Float32Array(fUv);
+        if (fCol) colA = nativeF32 ? nativeF32(fCol) : new Float32Array(fCol);
+        idxA = nativeIdx ? nativeIdx(fIdx, useU32) : useU32 ? new Uint32Array(fIdx) : new Uint16Array(fIdx);
       }
-      const mkA = (a: number[], n: number) =>
-        new BufferAttribute(nativeF32 ? nativeF32(a) : new Float32Array(a), n);
-      geom.setAttribute('position', mkA(fPos, 3));
-      geom.setAttribute('normal', mkA(fNorm, 3));
-      geom.setAttribute('uv', mkA(fUv, 2));
-      if (fCol) geom.setAttribute('color', mkA(fCol, 3));
-      geom.setIndex(
-        new BufferAttribute(
-          nativeIdx ? nativeIdx(fIdx, useU32) : useU32 ? new Uint32Array(fIdx) : new Uint16Array(fIdx),
-          1,
-        ),
-      );
+      geom.setAttribute('position', new BufferAttribute(posA, 3));
+      geom.setAttribute('normal', new BufferAttribute(normA, 3));
+      geom.setAttribute('uv', new BufferAttribute(uvA, 2));
+      if (colA) geom.setAttribute('color', new BufferAttribute(colA, 3));
+      geom.setIndex(new BufferAttribute(idxA, 1));
       if (Number.isFinite(minX) && Vector3 && threeNs.Box3) {
         geom.boundingBox = new threeNs.Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
         if (threeNs.Sphere) {

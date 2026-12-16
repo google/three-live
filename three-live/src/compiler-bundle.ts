@@ -1984,6 +1984,7 @@ export function installSandboxHardening(
     '__three_live_native_csg_boolean__',
     '__three_live_native_f32_array__',
     '__three_live_native_index_array__',
+    '__three_live_native_merge_parts__',
     '__three_live_native_compute_vertex_normals__',
     '__three_live_native_sanitize_f32__',
     '__three_live_native_validate_indices__',
