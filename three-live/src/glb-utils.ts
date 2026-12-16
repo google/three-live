@@ -252,6 +252,7 @@ export interface ViewOptions {
   shadowIntensity?: number;
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;
+  maxLocalShadowLights?: number;
   ambientOcclusion?: AmbientOcclusionMode;
   ambientOcclusionIntensity?: number;
   ambientOcclusionRadius?: number | 'auto';

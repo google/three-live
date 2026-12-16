@@ -34,6 +34,20 @@ public enum XRTextureSlot: String, Sendable, CaseIterable, Hashable {
   case iridescence
   case iridescenceThickness
   case anisotropy
+  case lightMap
+}
+
+/// Resolved `MOZ_lightmap` or `extras.xr.lightMapMoods[mood]` texture binding.
+public struct XRLightMapBinding: Sendable, Equatable {
+  public var texture: XRTextureState
+  public var texCoord: Int
+  public var intensity: Double
+
+  public init(texture: XRTextureState, texCoord: Int = 1, intensity: Double = 1.0) {
+    self.texture = texture
+    self.texCoord = max(0, texCoord)
+    self.intensity = intensity.isFinite ? max(0.0, intensity) : 1.0
+  }
 }
 
 /// glTF 2.0 sampler + `KHR_texture_transform` state (`<model-viewer>` `Sampler` parity).
@@ -198,12 +212,62 @@ public struct XRTextureState: Sendable, Equatable {
   }
 }
 
-/// Per-material texture slot bindings (`TextureInfo` parity).
+/// Per-material texture slot bindings (`TextureInfo` + `MOZ_lightmap` parity).
 public struct XRMaterialTextureSlots: Sendable, Equatable {
   public var slots: [XRTextureSlot: XRTextureState]
+  public var lightMapIntensity: Double
+  public var lightMapTexCoord: Int
+  public var lightMapMoods: [String: XRTextureState]
+  public var lightMapMoodBindings: [String: XRLightMapBinding]
 
-  public init(slots: [XRTextureSlot: XRTextureState] = [:]) {
+  public init(
+    slots: [XRTextureSlot: XRTextureState] = [:],
+    lightMapIntensity: Double = 1.0,
+    lightMapTexCoord: Int = 1,
+    lightMapMoods: [String: XRTextureState] = [:],
+    lightMapMoodBindings: [String: XRLightMapBinding] = [:]
+  ) {
     self.slots = slots
+    self.lightMapIntensity = lightMapIntensity.isFinite ? max(0.0, lightMapIntensity) : 1.0
+    self.lightMapTexCoord = max(0, lightMapTexCoord)
+    self.lightMapMoods = lightMapMoods
+    self.lightMapMoodBindings = lightMapMoodBindings
+  }
+
+  /// Resolves the active lightmap binding for `mood`, falling back to base `MOZ_lightmap`
+  /// when `mood` is `nil`, empty, `"off"`, `"none"`, `"false"`, or unlisted.
+  public func activeLightMap(forMood mood: String?) -> XRLightMapBinding? {
+    if let raw = mood {
+      let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      let lower = key.lowercased()
+      if !key.isEmpty && lower != "off" && lower != "none" && lower != "false" {
+        if let exact = lightMapMoodBindings[key] {
+          return exact
+        }
+        if let ciKey = lightMapMoodBindings.keys.sorted().first(where: { $0.lowercased() == lower }),
+          let ci = lightMapMoodBindings[ciKey]
+        {
+          return ci
+        }
+        if let tex = lightMapMoods[key]
+          ?? lightMapMoods.keys.sorted().first(where: { $0.lowercased() == lower }).flatMap({
+            lightMapMoods[$0]
+          })
+        {
+          return XRLightMapBinding(
+            texture: tex,
+            texCoord: lightMapTexCoord,
+            intensity: lightMapIntensity
+          )
+        }
+      }
+    }
+    guard let base = slots[.lightMap] else { return nil }
+    return XRLightMapBinding(
+      texture: base,
+      texCoord: lightMapTexCoord,
+      intensity: lightMapIntensity
+    )
   }
 
   public func texture(for slot: XRTextureSlot) -> XRTextureState? {
@@ -300,11 +364,31 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
       )
     }
 
+    var matsWithTexCoord1: Set<Int> = []
+    if let rawMeshes = XRJSON.array(root["meshes"]) {
+      for rawMesh in rawMeshes {
+        guard let meshObj = XRJSON.object(rawMesh),
+          let prims = XRJSON.array(meshObj["primitives"])
+        else { continue }
+        for rawPrim in prims {
+          guard let primObj = XRJSON.object(rawPrim),
+            let attrs = XRJSON.object(primObj["attributes"]),
+            attrs["TEXCOORD_1"] != nil,
+            let mi = XRJSON.number(primObj["material"]).flatMap({ Int(exactly: $0) }),
+            mi >= 0
+          else { continue }
+          matsWithTexCoord1.insert(mi)
+        }
+      }
+    }
+
     let limit = max(0, min(rawMats.count, maxMaterials ?? rawMats.count))
     var result: [XRMaterialTextureSlots] = []
     result.reserveCapacity(limit)
-    for raw in rawMats.prefix(limit) {
+    for (matIdx, raw) in rawMats.prefix(limit).enumerated() {
       var matSlots = XRMaterialTextureSlots()
+      let defaultLmTc = matsWithTexCoord1.contains(matIdx) ? 1 : 0
+      matSlots.lightMapTexCoord = defaultLmTc
       if let m = XRJSON.object(raw) {
         if let pbr = XRJSON.object(m["pbrMetallicRoughness"]) {
           matSlots.setTexture(parseSlot(XRJSON.object(pbr["baseColorTexture"])), for: .baseColor)
@@ -363,6 +447,70 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
           }
           if let an = XRJSON.object(exts["KHR_materials_anisotropy"]) {
             matSlots.setTexture(parseSlot(XRJSON.object(an["anisotropyTexture"])), for: .anisotropy)
+          }
+          if let lm = XRJSON.object(exts["MOZ_lightmap"]) {
+            if let lmTex = parseSlot(lm) {
+              matSlots.setTexture(lmTex, for: .lightMap)
+              let lmXt = XRJSON.object(XRJSON.object(lm["extensions"])?["KHR_texture_transform"])
+              if let xtTc = XRJSON.number(lmXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
+                xtTc >= 0
+              {
+                matSlots.lightMapTexCoord = xtTc
+              } else if let tc = XRJSON.number(lm["texCoord"]).flatMap({ Int(exactly: $0) }),
+                tc >= 0
+              {
+                matSlots.lightMapTexCoord = tc
+              } else {
+                matSlots.lightMapTexCoord = defaultLmTc
+              }
+              if let intensity = XRJSON.number(lm["intensity"]), intensity.isFinite {
+                matSlots.lightMapIntensity = max(0.0, intensity)
+              } else {
+                matSlots.lightMapIntensity = 1.0
+              }
+            }
+          }
+        }
+        if let extras = XRJSON.object(m["extras"]),
+          let xr = XRJSON.object(extras["xr"]),
+          let moodsObj = XRJSON.object(xr["lightMapMoods"])
+        {
+          var count = 0
+          for moodName in moodsObj.keys.sorted() {
+            if count >= 16 || moodName.isEmpty || moodName == "__proto__"
+              || moodName == "constructor" || moodName == "prototype"
+            {
+              continue
+            }
+            guard let mDef = XRJSON.object(moodsObj[moodName]),
+              let mTex = parseSlot(mDef)
+            else { continue }
+            let mXt = XRJSON.object(XRJSON.object(mDef["extensions"])?["KHR_texture_transform"])
+            let tc: Int
+            if let xtTc = XRJSON.number(mXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
+              xtTc >= 0
+            {
+              tc = xtTc
+            } else if let rawTc = XRJSON.number(mDef["texCoord"]).flatMap({ Int(exactly: $0) }),
+              rawTc >= 0
+            {
+              tc = rawTc
+            } else {
+              tc = defaultLmTc
+            }
+            let intensity: Double
+            if let rawInt = XRJSON.number(mDef["intensity"]), rawInt.isFinite {
+              intensity = max(0.0, rawInt)
+            } else {
+              intensity = matSlots.lightMapIntensity
+            }
+            matSlots.lightMapMoods[moodName] = mTex
+            matSlots.lightMapMoodBindings[moodName] = XRLightMapBinding(
+              texture: mTex,
+              texCoord: tc,
+              intensity: intensity
+            )
+            count += 1
           }
         }
       }

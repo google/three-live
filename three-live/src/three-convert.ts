@@ -70,6 +70,11 @@ import {
   toGLBData,
 } from './glb-utils';
 import {
+  lightmapMoodEntries,
+  resolveLightmapIntensity,
+  resolveLightmapTexCoord,
+} from './lightmap-shadows';
+import {
   MAX_BONES_PER_SKIN,
   MAX_MORPH_TARGETS_PER_MESH,
   MAX_SKINS_PER_SCENE,
@@ -377,6 +382,14 @@ export interface USDAMeshTexture {
   wrapT?: 'repeat' | 'clamp' | 'mirror';
   scale?: [number, number, number, number];
   bias?: [number, number, number, number];
+  texCoord?: number;
+}
+
+export interface USDALightMapMeta {
+  file: string;
+  intensity: number;
+  texCoord: number;
+  moods?: Record<string, {file: string; intensity: number; texCoord: number}>;
 }
 
 export interface USDAMeshData {
@@ -385,6 +398,7 @@ export interface USDAMeshData {
   indices: Uint16Array | Uint32Array;
   normals?: Float32Array;
   uvs?: Float32Array;
+  uvs1?: Float32Array;
   colors?: Float32Array;
   materialName?: string;
   color?: [number, number, number];
@@ -396,6 +410,7 @@ export interface USDAMeshData {
   opacity?: number;
   emissiveColor?: [number, number, number];
   textures?: Array<USDAMeshTexture | undefined>;
+  lightMapMeta?: USDALightMapMeta;
   xrTraits?: XRMeshTraits;
   timeSamples?: USDAMeshTimeSamples;
   morphTargets?: USDAMorphTarget[];
@@ -1081,6 +1096,7 @@ const TEXTURE_SLOTS = [
   'metalnessMap',
   'emissiveMap',
   'aoMap',
+  'lightMap',
   'bumpMap',
 ];
 
@@ -2421,6 +2437,8 @@ function serializeScene(
     return defaultMatIdx;
   }
 
+  const autoLmTexCoords: Array<{matIdx: number; info: Record<string, unknown>}> = [];
+
   function serializeMaterial(rawMat: Material): number {
     let matIdx = matMap.get(rawMat);
     if (matIdx !== undefined) return matIdx;
@@ -3188,6 +3206,37 @@ function serializeScene(
     const aoTex: Record<string, unknown> | undefined = addTex((m as any).aoMap);
     const os = Math.max(0, Math.min(1, finUsd((m as any).aoMapIntensity, 1)));
     if (aoTex && os !== 1) aoTex.strength = os;
+    const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+    if (aoTex && posInt((m as any).aoMap?.channel)) aoTex.texCoord = (m as any).aoMap.channel;
+    const lmSrc = (m as any).lightMap;
+    const lmTex = addTex(lmSrc);
+    const lmInt = Math.max(0, finUsd((m as any).lightMapIntensity, 1));
+    const bindLmTc = (info: Record<string, unknown>, tex: any, explicit?: unknown) => {
+      if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit >= 0) {
+        info.texCoord = explicit;
+      } else if (posInt(tex?.channel)) {
+        info.texCoord = tex.channel;
+      } else {
+        info.texCoord = 1;
+      }
+      if (info.texCoord === 1) autoLmTexCoords.push({matIdx, info});
+    };
+    if (lmTex) {
+      bindLmTc(lmTex, lmSrc);
+      lmTex.intensity = lmInt;
+    }
+    const exportedMoods: Record<string, Record<string, unknown>> = Object.create(null);
+    for (const [mName, entry] of lightmapMoodEntries((m as any).userData?.xr?.lightMapMoods)) {
+      const moodMap = entry && typeof entry === 'object' && 'map' in entry ? entry.map : entry;
+      const mt = addTex(moodMap);
+      if (!mt) continue;
+      bindLmTc(mt, moodMap, entry?.texCoord);
+      mt.intensity = Math.max(0, finUsd(entry?.intensity, lmInt));
+      exportedMoods[mName] = mt;
+    }
+    if (Object.keys(exportedMoods).length) {
+      matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapMoods: exportedMoods};
+    }
     const tslGraph = (
       m as {_serializeTslGraph?: () => Record<string, unknown> | null}
     )._serializeTslGraph?.();
@@ -3470,6 +3519,11 @@ function serializeScene(
     if (mExt.unlit === true) {
       nodeExtensionsUsed.add('KHR_materials_unlit');
       ext.KHR_materials_unlit = {};
+    }
+    if (lmTex) {
+      // Optional extension: add to extensionsUsed ONLY (never extensionsRequired).
+      nodeExtensionsUsed.add('MOZ_lightmap');
+      ext.MOZ_lightmap = lmTex;
     }
     if (Object.keys(ext).length > 0) {
       matDef.extensions = ext;
@@ -4172,11 +4226,11 @@ function serializeScene(
             ),
           };
           const addFloatAttr = (
-            attr: {array?: unknown; count?: number} | undefined,
+            attr: {array?: unknown; count?: number; itemSize?: number} | undefined,
             name: string,
             comps: number,
           ) => {
-            if (attr?.array !== undefined) {
+            if (attr?.array !== undefined && (attr.itemSize === undefined || attr.itemSize === comps)) {
               const cnt = Math.min(
                 (attr.count ?? 0) | 0,
                 ((attr.array as ArrayLike<number>).length / comps) | 0,
@@ -4211,7 +4265,11 @@ function serializeScene(
                   nodeExtensionsRequired.add('KHR_mesh_quantization');
                   return;
                 }
-                if (quantizeGlb && name === 'TEXCOORD_0' && comps === 2) {
+                if (
+                  quantizeGlb &&
+                  (name === 'TEXCOORD_0' || name === 'TEXCOORD_1') &&
+                  comps === 2
+                ) {
                   let inUnit = true;
                   for (let i = 0; i < f32.length; i++) {
                     const v = f32[i]!;
@@ -4269,8 +4327,12 @@ function serializeScene(
           if (!allPrimsWm) {
             addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
           }
-          if (geo.attributes.uv1?.itemSize === 2) {
-            addFloatAttr(geo.attributes.uv1, 'TEXCOORD_1', 2);
+          const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
+          if (
+            uv1Attr &&
+            (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
+          ) {
+            addFloatAttr(uv1Attr, 'TEXCOORD_1', 2);
           }
           const tanAttr = geo.attributes.tangent;
           if (!allPrimsWm && tanAttr?.itemSize === 4 && tanAttr.array !== undefined) {
@@ -8683,6 +8745,25 @@ function serializeScene(
   };
   if (Object.keys(sxrOut).length > 0) sceneExtras.xr = sxrOut;
 
+  if (autoLmTexCoords.length > 0) {
+    const matsWithUv1 = new Set<number>();
+    for (const gm of meshes) {
+      for (const pr of gm?.primitives || []) {
+        if (pr?.attributes?.TEXCOORD_1 === undefined) continue;
+        if (typeof pr.material === 'number') matsWithUv1.add(pr.material);
+        const mappings = pr.extensions?.KHR_materials_variants?.mappings;
+        if (Array.isArray(mappings)) {
+          for (const mp of mappings) {
+            if (typeof mp?.material === 'number') matsWithUv1.add(mp.material);
+          }
+        }
+      }
+    }
+    for (const item of autoLmTexCoords) {
+      item.info.texCoord = matsWithUv1.has(item.matIdx) ? 1 : 0;
+    }
+  }
+
   const gltf: any = {
     asset: {
       version: '2.0',
@@ -9307,6 +9388,20 @@ export function extractMeshesFromGLB(
         }
       }
 
+      let uvs1: Float32Array | undefined;
+      const uv1AccIdx = prim.attributes?.TEXCOORD_1;
+      if (uv1AccIdx !== undefined) {
+        const {values: decodedUvs1} = decodeFloatAccessor(uv1AccIdx, 2);
+        uvs1 = decodedUvs1;
+        const lmXform = materialTextureTransform(
+          materials[prim.material]?.extensions?.MOZ_lightmap,
+        );
+        if (lmXform) {
+          uvs1 = uvs1.slice();
+          applyTextureTransform(uvs1, lmXform);
+        }
+      }
+
       let colors: Float32Array | undefined;
       const colAccIdx = prim.attributes?.COLOR_0;
       if (colAccIdx !== undefined) {
@@ -9412,6 +9507,7 @@ export function extractMeshesFromGLB(
       let opacity = 1.0;
       let emissiveColor: [number, number, number] = [0, 0, 0];
       let textures: Array<USDAMeshTexture | undefined> | undefined;
+      let lightMapMeta: USDALightMapMeta | undefined;
       // tslint:disable-next-line:no-any glTF material extensions object.
       let ext: Record<string, any> = {};
       let tslGraph: unknown;
@@ -9499,7 +9595,47 @@ export function extractMeshesFromGLB(
                 [1 - os, 1 - os, 1 - os, 0],
               )
             : resolveTex(mat.occlusionTexture);
-        if (dt || mrt || nt || et || ot) textures = [dt, mrt, nt, et, ot];
+        const lmDef = mat.extensions?.MOZ_lightmap;
+        const hasUv1Usd = Boolean(uvs1);
+        let lt: USDAMeshTexture | undefined;
+        if (typeof lmDef?.index === 'number') {
+          const lmInt = resolveLightmapIntensity(lmDef);
+          const lmTc = resolveLightmapTexCoord(lmDef, hasUv1Usd);
+          const k = lmInt * Math.max(0, 1 - metallic);
+          const sc: [number, number, number, number] = [k * color[0], k * color[1], k * color[2], 1];
+          lt = resolveTex(lmDef, sc[0] !== 1 || sc[1] !== 1 || sc[2] !== 1 ? sc : undefined);
+          if (lt) {
+            lt.texCoord = lmTc;
+            lightMapMeta = {file: lt.file, intensity: lmInt, texCoord: lmTc};
+          }
+        }
+        const extraMoodTex: USDAMeshTexture[] = [];
+        const moodsMeta: Record<string, {file: string; intensity: number; texCoord: number}> = Object.create(null);
+        for (const [mName, mDef] of lightmapMoodEntries(mat.extras?.xr?.lightMapMoods)) {
+          const mt = resolveTex(mDef);
+          if (!mt) continue;
+          moodsMeta[mName] = {
+            file: mt.file,
+            intensity: resolveLightmapIntensity(mDef, lightMapMeta?.intensity ?? 1),
+            texCoord: resolveLightmapTexCoord(mDef, hasUv1Usd),
+          };
+          extraMoodTex.push(mt);
+        }
+        if (extraMoodTex.length) {
+          if (lightMapMeta) {
+            lightMapMeta.moods = moodsMeta;
+          } else {
+            lightMapMeta = {
+              file: '',
+              intensity: 1,
+              texCoord: hasUv1Usd ? 1 : 0,
+              moods: moodsMeta,
+            };
+          }
+        }
+        if (dt || mrt || nt || et || ot || lt || extraMoodTex.length) {
+          textures = [dt, mrt, nt, et, ot, lt, ...extraMoodTex];
+        }
         ext = mat.extensions || {};
         if (ext.KHR_materials_clearcoat) {
           clearcoat = ext.KHR_materials_clearcoat.clearcoatFactor ?? 0;
@@ -9682,6 +9818,7 @@ export function extractMeshesFromGLB(
         indices,
         normals,
         uvs,
+        ...(uvs1 ? {uvs1} : {}),
         ...(colors ? {colors} : {}),
         materialName,
         color,
@@ -9693,6 +9830,7 @@ export function extractMeshesFromGLB(
         opacity,
         emissiveColor,
         ...(textures ? {textures} : {}),
+        ...(lightMapMeta ? {lightMapMeta} : {}),
         ...(tslGraph ? {tslGraph} : {}),
         ...(morphTargets ? {morphTargets, morphWeights} : {}),
         ...(jointIndices && jointWeights ? {jointIndices, jointWeights} : {}),
@@ -10936,6 +11074,8 @@ function generateUSDAChunksFromMeshes(
       opacity: number;
       emissiveColor: [number, number, number];
       textures?: Array<USDAMeshTexture | undefined>;
+      lightMapMeta?: USDALightMapMeta;
+      hasUvs1?: boolean;
       tslGraph?: unknown;
       useDisplayColor?: boolean;
       useVertexOcclusion?: boolean;
@@ -11053,6 +11193,8 @@ function generateUSDAChunksFromMeshes(
           opacity: m.opacity ?? 1.0,
           emissiveColor: m.emissiveColor || [0, 0, 0],
           textures: m.textures,
+          lightMapMeta: m.lightMapMeta,
+          hasUvs1: Boolean(m.uvs1 && m.uvs1.length > 0),
           tslGraph: m.tslGraph,
           useDisplayColor: hasVCol,
           materialAnim: m.materialAnim,
@@ -11060,6 +11202,10 @@ function generateUSDAChunksFromMeshes(
       } else {
         if (hasVCol) existingMat.useDisplayColor = true;
         if (hasVAO) existingMat.useVertexOcclusion = true;
+        if (m.uvs1 && m.uvs1.length > 0) existingMat.hasUvs1 = true;
+        if (m.lightMapMeta && !existingMat.lightMapMeta) {
+          existingMat.lightMapMeta = m.lightMapMeta;
+        }
         if (m.materialAnim && !existingMat.materialAnim) {
           existingMat.materialAnim = m.materialAnim;
         }
@@ -11304,7 +11450,7 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
     const [r, g, b] = matProps.color;
     const [er, eg, eb] = matProps.emissiveColor;
     const matPath = `/Root/Materials/${matName}`;
-    const [dt, mrt, nt, et, ot] = matProps.textures || [];
+    const [dt, mrt, nt, et, ot, lt] = matProps.textures || [];
     const conn = (n: string, o: string) =>
       `.connect = <${matPath}/${n}.outputs:${o}>`;
     const useVCol = Boolean(matProps.useDisplayColor && !dt);
@@ -11340,12 +11486,17 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
     } else if (matProps.opacity < 1.0) {
       extraInputs += `float inputs:opacity = ${formatNum(matProps.opacity)}\n`;
     }
+    const bindLightmapAsEmissive = Boolean(
+      lt && !et && !ma?.emissive && er <= 0 && eg <= 0 && eb <= 0,
+    );
     if (et) {
       extraInputs += `color3f inputs:emissiveColor${conn('EmissiveTexture', 'rgb')}\n`;
     } else if (ma?.emissive) {
       extraInputs += `color3f inputs:emissiveColor.timeSamples = { ${fmtColorTs(ma.emissive)} }\n`;
     } else if (er > 0 || eg > 0 || eb > 0) {
       extraInputs += `color3f inputs:emissiveColor = ${f3(er, eg, eb)}\n`;
+    } else if (bindLightmapAsEmissive) {
+      extraInputs += `color3f inputs:emissiveColor${conn('LightmapTexture', 'rgb')}\n`;
     }
     if (nt) {
       extraInputs += `normal3f inputs:normal${conn('NormalTexture', 'rgb')}\n`;
@@ -11357,13 +11508,21 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
       extraInputs += `float inputs:occlusion${conn('VertexOcclusionReader', 'result')}\n`;
     }
     let texShaders = '';
-    if (dt || mrt || nt || et || ot) {
-      texShaders += `def Shader "PrimvarReader"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "st"\nfloat2 outputs:result\n}\n`;
+    const lmUsesSt1 = Boolean(bindLightmapAsEmissive && lt?.texCoord === 1 && matProps.hasUvs1);
+    const needsSt0 = Boolean(dt || mrt || nt || et || ot || (bindLightmapAsEmissive && !lmUsesSt1));
+    if (needsSt0 || lmUsesSt1) {
+      if (needsSt0) {
+        texShaders += `def Shader "PrimvarReader"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "st"\nfloat2 outputs:result\n}\n`;
+      }
+      if (lmUsesSt1) {
+        texShaders += `def Shader "PrimvarReader1"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "st1"\nfloat2 outputs:result\n}\n`;
+      }
       const emitTex = (
         nodeName: string,
         tex: USDAMeshTexture | undefined,
         cs: 'sRGB' | 'raw',
         outs: string,
+        readerName = 'PrimvarReader',
       ) => {
         if (!tex) return;
         const sc = tex.scale
@@ -11372,7 +11531,7 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
         const bi = tex.bias
           ? `float4 inputs:bias = ${f4(tex.bias[0], tex.bias[1], tex.bias[2], tex.bias[3])}\n`
           : '';
-        texShaders += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn('PrimvarReader', 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${sc}${bi}${outs}}\n`;
+        texShaders += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn(readerName, 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${sc}${bi}${outs}}\n`;
       };
       emitTex('DiffuseTexture', dt, 'sRGB', 'float3 outputs:rgb\n');
       emitTex(
@@ -11384,6 +11543,15 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
       emitTex('NormalTexture', nt, 'raw', 'float3 outputs:rgb\n');
       emitTex('EmissiveTexture', et, 'sRGB', 'float3 outputs:rgb\n');
       emitTex('OcclusionTexture', ot, 'raw', 'float outputs:r\n');
+      if (bindLightmapAsEmissive) {
+        emitTex(
+          'LightmapTexture',
+          lt,
+          'sRGB',
+          'float3 outputs:rgb\n',
+          lmUsesSt1 ? 'PrimvarReader1' : 'PrimvarReader',
+        );
+      }
     }
     if (useVCol) {
       texShaders += `def Shader "DisplayColorReader"\n{\nuniform token info:id = "UsdPrimvarReader_float3"\nstring inputs:varname = "displayColor"\nfloat3 inputs:fallback = ${f3(r, g, b)}\nfloat3 outputs:result\n}\n`;
@@ -11403,7 +11571,17 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
       pbrInputs = tslUsd.surfaceInputsUsda || pbrInputs;
       texShaders += tslUsd.nodeGraphUsda;
     }
-    usda += `def Material "${matName}"
+    let matCustomMeta = '';
+    if (matProps.lightMapMeta && (!bindLightmapAsEmissive || matProps.lightMapMeta.moods)) {
+      const lm = matProps.lightMapMeta;
+      const safeTc = Number.isFinite(lm.texCoord) ? Math.max(0, Math.floor(lm.texCoord)) : 0;
+      const fileLine = lm.file ? `string lightMap = "${sanitizeUsdStringLiteral(lm.file)}"\n` : '';
+      const moodsLine = lm.moods
+        ? `\nstring lightMapMoods = "${sanitizeUsdStringLiteral(JSON.stringify(lm.moods))}"`
+        : '';
+      matCustomMeta = ` (\ncustomData = {\ndictionary xr = {\n${fileLine}double lightMapIntensity = ${formatNum(lm.intensity)}\nint lightMapTexCoord = ${safeTc}${moodsLine}\n}\n}\n)`;
+    }
+    usda += `def Material "${matName}"${matCustomMeta}
 {
 def Shader "PBRShader"
 {
@@ -11647,6 +11825,7 @@ def Scope "Meshes"
     indices: USDAMeshData['indices'];
     normals: USDAMeshData['normals'];
     uvs: USDAMeshData['uvs'];
+    uvs1: USDAMeshData['uvs1'];
     colors: USDAMeshData['colors'];
     geomBody: string;
   }
@@ -11661,6 +11840,7 @@ def Scope "Meshes"
       cached.indices === mesh.indices &&
       cached.normals === mesh.normals &&
       cached.uvs === mesh.uvs &&
+      cached.uvs1 === mesh.uvs1 &&
       cached.colors === mesh.colors
     ) {
       body = cached.geomBody;
@@ -11722,6 +11902,12 @@ interpolation = "vertex"
 )
 `;
       }
+      if (mesh.uvs1 && mesh.uvs1.length === posCount * 2) {
+        body += `texCoord2f[] primvars:st1 = [${formatUVsArray(mesh.uvs1, posCount)}] (
+interpolation = "vertex"
+)
+`;
+      }
       if (mesh.colors && mesh.colors.length === mesh.positions.length) {
         body += `color3f[] primvars:displayColor = [${formatPointsArray(mesh.colors)}] (
 interpolation = "vertex"
@@ -11732,6 +11918,7 @@ interpolation = "vertex"
         indices: mesh.indices,
         normals: mesh.normals,
         uvs: mesh.uvs,
+        uvs1: mesh.uvs1,
         colors: mesh.colors,
         geomBody: body,
       });

@@ -560,7 +560,17 @@ class GltfSceneIndex(gltfJson: String) {
             .coerceIn(0.01f, (Math.PI / 2.0).toFloat())
         val innerCone = finiteFloat(spot?.get("innerConeAngle"), 0f).coerceIn(0f, outerCone)
         val defExtras = MiniJson.asMap(def["extras"])
-        val shObj = MiniJson.asMap(defExtras?.get("shadow"))
+        val rawShObj = MiniJson.asMap(defExtras?.get("shadow"))
+        val castAlias =
+          defExtras?.get("castShadow") == true ||
+            MiniJson.asMap(defExtras?.get("xr"))?.get("castShadow") == true
+        val shObj =
+          when {
+            rawShObj != null && rawShObj["cast"] == null && castAlias -> rawShObj + ("cast" to true)
+            rawShObj != null -> rawShObj
+            castAlias -> mapOf("cast" to true)
+            else -> null
+          }
         val raObj = MiniJson.asMap(defExtras?.get("rectAreaLight"))
         val raW =
           MiniJson.asFiniteDouble(raObj?.get("width"))?.takeIf { it > 0.0 }?.toFloat()
@@ -613,7 +623,17 @@ class GltfSceneIndex(gltfJson: String) {
         val lType = MiniJson.asString(l["type"]) ?: continue
         if (lType != "directional" && lType != "spot" && lType != "point") continue
         val col = MiniJson.asList(l["color"])
-        val shObj = MiniJson.asMap(l["shadow"])
+        val rawShObj = MiniJson.asMap(l["shadow"])
+        val castAlias =
+          l["castShadow"] == true ||
+            MiniJson.asMap(l["xr"])?.get("castShadow") == true
+        val shObj =
+          when {
+            rawShObj != null && rawShObj["cast"] == null && castAlias -> rawShObj + ("cast" to true)
+            rawShObj != null -> rawShObj
+            castAlias -> mapOf("cast" to true)
+            else -> null
+          }
         val raObj = MiniJson.asMap(l["rectAreaLight"])
         val raW =
           MiniJson.asFiniteDouble(raObj?.get("width"))?.takeIf { it > 0.0 }?.toFloat()

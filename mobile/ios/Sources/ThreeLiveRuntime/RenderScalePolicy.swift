@@ -112,4 +112,95 @@ public enum RenderScalePolicy {
   public static func isAnisotropyEligibleSampler(minFilter: Int, magFilter: Int) -> Bool {
     return magFilter == 9729 && (minFilter == 9985 || minFilter == 9986 || minFilter == 9987)
   }
+
+  /// Default maximum simultaneous shadow-casting local punctual lights (`point` / `spot`).
+  public static let defaultMaxLocalShadowLights: Int = 4
+  /// Hard upper cap for `max-local-shadow-lights`.
+  public static let maxLocalShadowLightsLimit: Int = 16
+  /// Score multiplier keeping currently active local shadow lights sticky across midpoints.
+  public static let localShadowHysteresisFactor: Double = 1.25
+
+  /// Clamps an integer `max-local-shadow-lights` count into `0...16`.
+  public static func clampMaxLocalShadowLights(_ raw: Int) -> Int {
+    max(0, min(maxLocalShadowLightsLimit, raw))
+  }
+
+  /// Clamps a floating-point `max-local-shadow-lights` count into `0...16` (non-finite -> `4`).
+  public static func clampMaxLocalShadowLights(double raw: Double) -> Int {
+    guard raw.isFinite else { return defaultMaxLocalShadowLights }
+    if raw <= 0.0 { return 0 }
+    let capped = min(Double(maxLocalShadowLightsLimit), raw.rounded())
+    return max(0, min(maxLocalShadowLightsLimit, Int(capped)))
+  }
+
+  /// Selects up to `maxCount` local punctual lights (`point` / `spot`) to cast shadows using
+  /// inverse-distance intensity weighting with hysteresis (`1.25x` default) and deterministic
+  /// ascending `id` tie-breaking (parity with Web, Rust, and Android).
+  public static func selectNearestLocalShadowLights(
+    candidates: [XRLocalShadowLightCandidate],
+    cameraPosition: SIMD3<Double>,
+    maxCount: Int = defaultMaxLocalShadowLights,
+    hysteresis: Double = localShadowHysteresisFactor
+  ) -> [Int] {
+    let cap = clampMaxLocalShadowLights(maxCount)
+    if cap == 0 || candidates.isEmpty { return [] }
+    if candidates.count <= cap {
+      return candidates.map(\.id).sorted()
+    }
+    let hyst = (hysteresis.isFinite && hysteresis >= 1.0) ? hysteresis : 1.0
+    let cx = cameraPosition.x.isFinite ? cameraPosition.x : 0.0
+    let cy = cameraPosition.y.isFinite ? cameraPosition.y : 0.0
+    let cz = cameraPosition.z.isFinite ? cameraPosition.z : 0.0
+    let scored: [(id: Int, inRange: Bool, score: Double)] = candidates.map { c in
+      let px = c.position.x
+      let py = c.position.y
+      let pz = c.position.z
+      let validPos = px.isFinite && py.isFinite && pz.isFinite
+      let rawDist: Double
+      if validPos {
+        let dx = px - cx
+        let dy = py - cy
+        let dz = pz - cz
+        rawDist = (dx * dx + dy * dy + dz * dz).squareRoot()
+      } else {
+        rawDist = .infinity
+      }
+      let dist = max(0.1, rawDist)
+      let effRange = (c.range.isFinite && c.range > 0.0) ? c.range : 0.0
+      let inRange = validPos && !(effRange > 0.0 && rawDist > effRange * 2.5)
+      let effInt = max(1e-3, c.intensity.isFinite ? c.intensity : 0.0)
+      let base = validPos ? effInt / (dist * dist + 1.0) : 0.0
+      let score = c.isCurrentlyActive ? base * hyst : base
+      return (id: c.id, inRange: inRange, score: score)
+    }
+    let ordered = scored.sorted { a, b in
+      if a.inRange != b.inRange { return a.inRange }
+      if a.score != b.score { return a.score > b.score }
+      return a.id < b.id
+    }
+    return ordered.prefix(cap).map(\.id)
+  }
+}
+
+/// Input descriptor for deterministic nearest-N local shadow light selection.
+public struct XRLocalShadowLightCandidate: Sendable, Equatable {
+  public var id: Int
+  public var position: SIMD3<Double>
+  public var intensity: Double
+  public var range: Double
+  public var isCurrentlyActive: Bool
+
+  public init(
+    id: Int,
+    position: SIMD3<Double>,
+    intensity: Double,
+    range: Double = 0.0,
+    isCurrentlyActive: Bool = false
+  ) {
+    self.id = id
+    self.position = position
+    self.intensity = intensity
+    self.range = range
+    self.isCurrentlyActive = isCurrentlyActive
+  }
 }

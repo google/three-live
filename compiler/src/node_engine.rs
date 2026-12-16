@@ -205,6 +205,7 @@ function packScenes(rawScenes) {
       raw_positions: pushF32(m.raw_positions),
       raw_normals: pushF32(m.raw_normals),
       raw_uvs: pushF32(m.raw_uvs),
+      raw_uvs1: pushF32(m.raw_uvs1),
       raw_colors: pushF32(m.raw_colors),
       raw_indices: pushU32(m.raw_indices),
       raw_groups: pushU32(m.raw_groups),
@@ -230,6 +231,10 @@ function packScenes(rawScenes) {
       emissive_texture: typeof m.emissive_texture === 'string' ? m.emissive_texture : null,
       occlusion_texture: typeof m.occlusion_texture === 'string' ? m.occlusion_texture : null,
       occlusion_strength: typeof m.occlusion_strength === 'number' ? m.occlusion_strength : null,
+      lightmap_texture: typeof m.lightmap_texture === 'string' ? m.lightmap_texture : null,
+      lightmap_tex_coord: typeof m.lightmap_tex_coord === 'number' ? m.lightmap_tex_coord : null,
+      lightmap_intensity: typeof m.lightmap_intensity === 'number' ? m.lightmap_intensity : null,
+      lightmap_moods_json: typeof m.lightmap_moods_json === 'string' ? m.lightmap_moods_json : null,
       clearcoat: typeof m.clearcoat === 'number' ? m.clearcoat : null,
       clearcoat_roughness: typeof m.clearcoat_roughness === 'number' ? m.clearcoat_roughness : null,
       transmission: typeof m.transmission === 'number' ? m.transmission : null,
@@ -1660,6 +1665,8 @@ fn decode_packed_scene_graph(
         let normals: Vec<[f32; 3]> = raw_norm.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let raw_uv = unpack_f32(m, "raw_uvs", bin, max_attr_floats)?;
         let uvs: Vec<[f32; 2]> = raw_uv.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        let raw_uv1 = unpack_f32(m, "raw_uvs1", bin, max_attr_floats)?;
+        let uvs1: Vec<[f32; 2]> = raw_uv1.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
         let raw_col = unpack_f32(m, "raw_colors", bin, max_attr_floats)?;
         let colors: Vec<[f32; 3]> = raw_col.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
 
@@ -1697,6 +1704,7 @@ fn decode_packed_scene_graph(
             positions,
             normals,
             uvs,
+            uvs1,
             colors,
             indices,
             material_index,
@@ -1747,6 +1755,27 @@ fn decode_packed_scene_graph(
                     .filter(|v| v.is_finite())
                     .unwrap_or(1.0)
                     .clamp(0.0, 1.0) as f32,
+                lightmap_texture: read_capped_string(m, "lightmap_texture", lim.max_heap_bytes),
+                lightmap_tex_coord: m
+                    .get("lightmap_tex_coord")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round() as u32)
+                    .unwrap_or(1),
+                lightmap_intensity: crate::scene::sanitize_lightmap_intensity(
+                    m.get("lightmap_intensity").and_then(Value::as_f64),
+                    1.0,
+                ),
+                lightmap_moods: read_capped_string(m, "lightmap_moods_json", lim.max_heap_bytes)
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .map(|raw| {
+                        let base_i = crate::scene::sanitize_lightmap_intensity(
+                            m.get("lightmap_intensity").and_then(Value::as_f64),
+                            1.0,
+                        );
+                        crate::scene::sanitize_lightmap_moods(raw, base_i)
+                    })
+                    .unwrap_or_default(),
                 clearcoat: m.get("clearcoat").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 clearcoat_roughness: m
                     .get("clearcoat_roughness")

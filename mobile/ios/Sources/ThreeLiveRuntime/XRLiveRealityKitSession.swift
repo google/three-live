@@ -183,6 +183,86 @@
     }
     /// Active ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
     public var ambientOcclusionMode: XRAmbientOcclusionMode = .off
+
+    /// Last camera position used for nearest-N local shadow light selection.
+    private var lastLocalShadowCameraPosition: SIMD3<Float> = .zero
+
+    /// Last applied local shadow-caster light indices (avoids rebuilding RealityKit light rig on no-op moves).
+    private var lastAppliedLocalShadowSet: Set<Int> = []
+
+    /// Resolves effective daylight/mood intensities for shadow-casting spot lights from immutable
+    /// baselines (`per-light xr.moods > mood.roleOverrides > global lamp/decay > baseline`).
+    /// Clamps non-finite or sub-`1e-4` lamps to `0` so disabled lamps never consume spot shadows.
+    private func resolvedDaylightSpotIntensities() -> [Int: Float] {
+      var out: [Int: Float] = [:]
+      for (idx, lightDef) in session.punctualLights.enumerated() {
+        guard lightDef.type == "spot", lightDef.shadow?.cast == true else { continue }
+        let baseline = snapshotLightBaseline(index: idx, lightDef: lightDef)
+        let trait = lightDef.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
+        let effRole = lightDef.role ?? trait?.role
+        let resolved = daylightController.resolveLight(
+          baseline: baseline,
+          role: effRole,
+          perLightMoods: lightDef.moodOverrides,
+          trait: trait,
+          isLamp: effRole != "sun")
+        out[idx] = resolved.intensity.isFinite && resolved.intensity > 1e-4 ? resolved.intensity : 0
+      }
+      return out
+    }
+
+    /// Sets the maximum simultaneous shadow-casting local lights (`0...16`, default `4`).
+    public func setMaxLocalShadowLights(_ count: Int) {
+      session.setMaxLocalShadowLights(count)
+      #if !os(visionOS)
+        if daylightController.isActive {
+          applyDaylight()
+        } else if let exposure = lastStudioExposure {
+          installStudioLights(exposure: exposure)
+        }
+      #endif
+    }
+
+    /// Re-evaluates nearest-N local shadow lights for `cameraPosition` when camera moved `> 0.1 m`.
+    /// Only rebuilds the RealityKit light container when the selected shadow-caster set actually changes.
+    public func updateLocalShadowLights(cameraPosition: SIMD3<Float>) {
+      let dx = cameraPosition.x - lastLocalShadowCameraPosition.x
+      let dy = cameraPosition.y - lastLocalShadowCameraPosition.y
+      let dz = cameraPosition.z - lastLocalShadowCameraPosition.z
+      let distSq = dx * dx + dy * dy + dz * dz
+      guard distSq.isFinite, distSq > 0.01 else { return }
+      lastLocalShadowCameraPosition = cameraPosition
+      #if !os(visionOS)
+        guard shadowMapsMode != .off else { return }
+        let isDaylight = daylightController.isActive
+        guard isDaylight || lastStudioExposure != nil else { return }
+        let overrides = isDaylight ? resolvedDaylightSpotIntensities() : nil
+        let nextSet = Set(
+          session.activeLocalShadowLightIndices(
+            cameraPosition: cameraPosition,
+            allowedTypes: ["spot"],
+            intensityOverrides: overrides,
+            commitState: false
+          )
+        )
+        guard nextSet != lastAppliedLocalShadowSet else { return }
+        if isDaylight {
+          applyDaylight()
+        } else if let exposure = lastStudioExposure {
+          installStudioLights(exposure: exposure)
+        }
+      #endif
+    }
+
+    /// Resolves the active `MOZ_lightmap` binding for `materialIndex` under `mood`.
+    /// Note: RealityKit `PhysicallyBasedMaterial` lacks a separate multiplicative diffuse indirect
+    /// lightmap slot; USDZ export binds `MOZ_lightmap` (`st1`) to `emissiveColor` when unused.
+    public func activeLightMap(
+      forMaterial materialIndex: Int,
+      mood: String? = nil
+    ) -> XRLightMapBinding? {
+      session.activeLightMap(forMaterial: materialIndex, mood: mood)
+    }
     /// Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`, clamped `[0.5, 4.0]`).
     public var maxDpr: Double = RenderScalePolicy.defaultMaxDpr {
       didSet {
@@ -672,12 +752,28 @@
 
         // Instantiate authored punctual lamps resolved from their immutable baseline snapshot
         // (precedence: per-light xr.moods > mood.roleOverrides > global lamp/decay > baseline).
+        // Rank nearest-N spot shadows by resolved mood intensity (PointLight lacks shadow maps).
+        let activeDaylightShadowSet: Set<Int> =
+          shadowMapsMode == .off
+          ? []
+          : Set(
+            session.activeLocalShadowLightIndices(
+              cameraPosition: lastLocalShadowCameraPosition,
+              allowedTypes: ["spot"],
+              intensityOverrides: resolvedDaylightSpotIntensities()
+            )
+          )
+        lastAppliedLocalShadowSet = activeDaylightShadowSet
         let punctualBudget = state.hemisphereIntensity > 0 ? 6 : 7
+        let indexedPunctuals = session.punctualLights.enumerated().filter {
+          $0.element.type == "point" || $0.element.type == "spot"
+        }
         let orderedPunctuals = Array(
-          session.punctualLights.enumerated()
-            .filter { $0.element.type == "point" || $0.element.type == "spot" }
+          (indexedPunctuals.filter { activeDaylightShadowSet.contains($0.offset) }
+            + indexedPunctuals.filter { !activeDaylightShadowSet.contains($0.offset) })
             .prefix(punctualBudget))
         for (lightIdx, lightDef) in orderedPunctuals {
+          if let ni = lightDef.nodeIndex, !session.isEffectivelyVisible(ni) { continue }
           let baseline = snapshotLightBaseline(index: lightIdx, lightDef: lightDef)
           let trait = lightDef.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
           let effRole = lightDef.role ?? trait?.role
@@ -689,6 +785,9 @@
             isLamp: effRole != "sun")
           let effectiveIntensity = max(0, resolved.intensity.isFinite ? resolved.intensity : 0)
           if effectiveIntensity <= 1e-4 { continue }
+          let livePos =
+            lightDef.nodeIndex.map { XRSpatialMath.decompose(session.worldMatrix(of: $0)).translation }
+            ?? lightDef.position
           let color = XRPlatformColor(
             red: Self.srgbComponent(resolved.color.x),
             green: Self.srgbComponent(resolved.color.y),
@@ -704,14 +803,17 @@
             if lightDef.range > 0 {
               spot.light.attenuationRadius = lightDef.range * decayScale
             }
-            let target = lightDef.position + lightDef.direction
-            let rawFwd = target - lightDef.position
+            if activeDaylightShadowSet.contains(lightIdx) {
+              spot.shadow = SpotLightComponent.Shadow()
+            }
+            let target = livePos + lightDef.direction
+            let rawFwd = target - livePos
             let fwd =
               simd_length_squared(rawFwd) > 1e-6
               ? simd_normalize(rawFwd) : SIMD3<Float>(0, -1, 0)
             let up: SIMD3<Float> =
               abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
-            spot.look(at: target, from: lightDef.position, upVector: up, relativeTo: container)
+            spot.look(at: target, from: livePos, upVector: up, relativeTo: container)
             container.addChild(spot)
           } else {
             let pt = PointLight()
@@ -720,7 +822,7 @@
             if lightDef.range > 0 {
               pt.light.attenuationRadius = lightDef.range * decayScale
             }
-            pt.position = lightDef.position
+            pt.position = livePos
             container.addChild(pt)
           }
         }
@@ -870,14 +972,37 @@
         } else {
           // Scene defines authored KHR_lights_punctual lights: instantiate them directly
           // without stacking default studio key/fill lights (matches Web & Android).
-          // Prioritize shadow-casting lights before capping at 8.
+          // Directional shadows are budgeted independently from local (spot/point) lights,
+          // which use deterministic nearest-N selection with 1.25x hysteresis.
+          // Filter shadow candidates to `"spot"` so RealityKit PointLights (which cannot cast
+          // shadow maps) never starve SpotLight shadow slots.
+          let indexedLights = Array(session.punctualLights.enumerated())
+          let activeLocalShadowSet: Set<Int> =
+            shadowsDisabled
+            ? []
+            : Set(
+              session.activeLocalShadowLightIndices(
+                cameraPosition: lastLocalShadowCameraPosition,
+                allowedTypes: ["spot"]
+              ))
+          lastAppliedLocalShadowSet = activeLocalShadowSet
           let orderedLights = Array(
-            (session.punctualLights.filter { $0.shadow?.cast == true }
-              + session.punctualLights.filter { $0.shadow?.cast != true }).prefix(8))
-          var shadowBudget = shadowsDisabled ? 0 : 4
-          let sceneRadius = shadowBudget > 0 ? self.sceneBoundingRadius() : 1.0
-          for lightDef in orderedLights {
-            let wantsShadow = shadowBudget > 0 && lightDef.shadow?.cast == true
+            (indexedLights.filter {
+              ($0.element.type == "directional" && $0.element.shadow?.cast == true)
+                || activeLocalShadowSet.contains($0.offset)
+            }
+              + indexedLights.filter {
+                !(($0.element.type == "directional" && $0.element.shadow?.cast == true)
+                  || activeLocalShadowSet.contains($0.offset))
+              }).prefix(8))
+          var dirShadowBudget = shadowsDisabled ? 0 : 4
+          let sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
+          for (lightIdx, lightDef) in orderedLights {
+            let wantsDirShadow =
+              lightDef.type == "directional" && dirShadowBudget > 0 && lightDef.shadow?.cast == true
+            let wantsLocalShadow =
+              (lightDef.type == "spot" || lightDef.type == "point")
+              && activeLocalShadowSet.contains(lightIdx)
             let color = XRPlatformColor(
               red: Self.srgbComponent(lightDef.color.x),
               green: Self.srgbComponent(lightDef.color.y),
@@ -888,7 +1013,7 @@
               let dirLight = DirectionalLight()
               dirLight.light.intensity = max(0, lightDef.intensity * 800) * scale
               dirLight.light.color = color
-              if wantsShadow {
+              if wantsDirShadow {
                 var shadow = DirectionalLightComponent.Shadow()
                 let halfExtent = max(0.25, sceneRadius) * 1.4
                 let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
@@ -901,7 +1026,7 @@
                   normalBiasMeters: normalBias,
                   isExplicit: explicitBias != nil)
                 dirLight.shadow = shadow
-                shadowBudget -= 1
+                dirShadowBudget -= 1
               }
               let fromPos =
                 simd_length_squared(lightDef.position) > 1e-4
@@ -926,9 +1051,8 @@
               if lightDef.range > 0 {
                 spot.light.attenuationRadius = lightDef.range * Self.decayRadiusScale(lightDef.decay)
               }
-              if wantsShadow {
+              if wantsLocalShadow {
                 spot.shadow = SpotLightComponent.Shadow()
-                shadowBudget -= 1
               }
               let target = lightDef.position + lightDef.direction
               let rawFwd = target - lightDef.position

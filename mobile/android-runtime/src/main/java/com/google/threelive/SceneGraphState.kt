@@ -33,7 +33,15 @@ enum class TextureSlot {
   IRIDESCENCE,
   IRIDESCENCE_THICKNESS,
   ANISOTROPY,
+  LIGHT_MAP,
 }
+
+/** Resolved `MOZ_lightmap` or `extras.xr.lightMapMoods[mood]` texture binding. */
+data class LightMapMoodEntry(
+  val texture: TextureState,
+  val texCoord: Int = 1,
+  val intensity: Double = 1.0,
+)
 
 /** glTF 2.0 sampler + `KHR_texture_transform` state (`<model-viewer>` `Sampler` parity). */
 data class SamplerState(
@@ -118,9 +126,48 @@ data class TextureState(
   val source: ImageState = ImageState(),
 )
 
-/** Per-material texture slot bindings (`TextureInfo` parity). */
+/** Per-material texture slot bindings (`TextureInfo` + `MOZ_lightmap` parity). */
 class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap()) {
   private val slots = HashMap<TextureSlot, TextureState>(initial)
+  private val _lightMapMoods = LinkedHashMap<String, LightMapMoodEntry>()
+
+  var lightMapIntensity: Double = 1.0
+  var lightMapTexCoord: Int = 1
+  val lightMapMoods: Map<String, LightMapMoodEntry>
+    get() = LinkedHashMap(_lightMapMoods)
+
+  private fun isSafeMoodKey(key: String): Boolean =
+    key.isNotEmpty() && key != "__proto__" && key != "constructor" && key != "prototype"
+
+  private fun sanitizeMoodEntry(entry: LightMapMoodEntry): LightMapMoodEntry =
+    LightMapMoodEntry(
+      texture = entry.texture,
+      texCoord = maxOf(0, entry.texCoord),
+      intensity = if (entry.intensity.isFinite()) maxOf(0.0, entry.intensity) else 1.0,
+    )
+
+  fun putLightMapMood(mood: String, entry: LightMapMoodEntry) {
+    if (isSafeMoodKey(mood)) _lightMapMoods[mood] = sanitizeMoodEntry(entry)
+  }
+
+  /**
+   * Resolves the active lightmap entry for `mood`, falling back to base `MOZ_lightmap`
+   * when `mood` is null, empty, `"off"`, `"none"`, `"false"`, or unlisted.
+   */
+  fun activeLightMap(mood: String? = null): LightMapMoodEntry? {
+    val key = mood?.trim().orEmpty()
+    val lower = key.lowercase(java.util.Locale.ROOT)
+    if (isSafeMoodKey(key) && lower != "off" && lower != "none" && lower != "false") {
+      _lightMapMoods[key]?.let { return sanitizeMoodEntry(it) }
+      _lightMapMoods.keys
+        .sorted()
+        .firstOrNull { it.lowercase(java.util.Locale.ROOT) == lower }
+        ?.let { hit -> _lightMapMoods[hit]?.let { return sanitizeMoodEntry(it) } }
+    }
+    val base = slots[TextureSlot.LIGHT_MAP] ?: return null
+    val safeInt = if (lightMapIntensity.isFinite()) maxOf(0.0, lightMapIntensity) else 1.0
+    return LightMapMoodEntry(texture = base, texCoord = maxOf(0, lightMapTexCoord), intensity = safeInt)
+  }
 
   fun texture(slot: TextureSlot): TextureState? = slots[slot]
 
@@ -130,7 +177,13 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
 
   fun snapshot(): Map<TextureSlot, TextureState> = HashMap(slots)
 
-  fun copy(): MaterialTextureSlots = MaterialTextureSlots(slots)
+  fun copy(): MaterialTextureSlots {
+    val dup = MaterialTextureSlots(slots)
+    dup.lightMapIntensity = lightMapIntensity
+    dup.lightMapTexCoord = lightMapTexCoord
+    dup._lightMapMoods.putAll(_lightMapMoods)
+    return dup
+  }
 
   companion object {
     private fun intOrNull(v: Any?): Int? {
@@ -218,11 +271,26 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
         )
       }
 
+      val matsWithTexCoord1 = HashSet<Int>()
+      for (rawMesh in MiniJson.asList(root["meshes"]) ?: emptyList()) {
+        val meshObj = MiniJson.asMap(rawMesh) ?: continue
+        for (rawPrim in MiniJson.asList(meshObj["primitives"]) ?: emptyList()) {
+          val primObj = MiniJson.asMap(rawPrim) ?: continue
+          val attrs = MiniJson.asMap(primObj["attributes"]) ?: continue
+          if (attrs["TEXCOORD_1"] != null) {
+            val mi = intOrNull(primObj["material"])
+            if (mi != null && mi >= 0) matsWithTexCoord1.add(mi)
+          }
+        }
+      }
+
       val limit = maxOf(0, minOf(rawMats.size, maxMaterials))
       val out = ArrayList<MaterialTextureSlots>(limit)
       for (i in 0 until limit) {
         val raw = rawMats[i]
         val matSlots = MaterialTextureSlots()
+        val defaultLmTc = if (matsWithTexCoord1.contains(i)) 1 else 0
+        matSlots.lightMapTexCoord = defaultLmTc
         val m = MiniJson.asMap(raw)
         if (m != null) {
           val pbr = MiniJson.asMap(m["pbrMetallicRoughness"])
@@ -287,6 +355,61 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
                 TextureSlot.ANISOTROPY,
                 parseSlot(MiniJson.asMap(an["anisotropyTexture"])),
               )
+            }
+            MiniJson.asMap(exts["MOZ_lightmap"])?.let { lm ->
+              val lmTex = parseSlot(lm)
+              if (lmTex != null) {
+                matSlots.setTexture(TextureSlot.LIGHT_MAP, lmTex)
+                val lmXt = MiniJson.asMap(MiniJson.asMap(lm["extensions"])?.get("KHR_texture_transform"))
+                val xtTc = intOrNull(lmXt?.get("texCoord"))
+                val tc = intOrNull(lm["texCoord"])
+                matSlots.lightMapTexCoord =
+                  when {
+                    xtTc != null && xtTc >= 0 -> xtTc
+                    tc != null && tc >= 0 -> tc
+                    else -> defaultLmTc
+                  }
+                val rawInt = (lm["intensity"] as? Number)?.toDouble()
+                matSlots.lightMapIntensity =
+                  if (rawInt != null && rawInt.isFinite()) maxOf(0.0, rawInt) else 1.0
+              }
+            }
+          }
+          val extras = MiniJson.asMap(m["extras"])
+          val xr = MiniJson.asMap(extras?.get("xr"))
+          val moodsObj = MiniJson.asMap(xr?.get("lightMapMoods"))
+          if (moodsObj != null) {
+            var count = 0
+            for (moodName in moodsObj.keys.sorted()) {
+              if (
+                count >= 16 ||
+                  moodName.isEmpty() ||
+                  moodName == "__proto__" ||
+                  moodName == "constructor" ||
+                  moodName == "prototype"
+              ) {
+                continue
+              }
+              val mDef = MiniJson.asMap(moodsObj[moodName]) ?: continue
+              val mTex = parseSlot(mDef) ?: continue
+              val mXt = MiniJson.asMap(MiniJson.asMap(mDef["extensions"])?.get("KHR_texture_transform"))
+              val xtTc = intOrNull(mXt?.get("texCoord"))
+              val rawTc = intOrNull(mDef["texCoord"])
+              val tc =
+                when {
+                  xtTc != null && xtTc >= 0 -> xtTc
+                  rawTc != null && rawTc >= 0 -> rawTc
+                  else -> defaultLmTc
+                }
+              val rawInt = (mDef["intensity"] as? Number)?.toDouble()
+              val intensity =
+                if (rawInt != null && rawInt.isFinite()) maxOf(0.0, rawInt)
+                else matSlots.lightMapIntensity
+              matSlots.putLightMapMood(
+                moodName,
+                LightMapMoodEntry(texture = mTex, texCoord = tc, intensity = intensity),
+              )
+              count++
             }
           }
         }

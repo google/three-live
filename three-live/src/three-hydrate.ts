@@ -14,7 +14,21 @@
  */
 
 import {denormalizeAccessorValue, materialTextureTransform} from './accessor';
-import {extractKhrLights, type GLBData, toGLBData} from './glb-utils';
+import {
+  extractKhrLights,
+  type GLBData,
+  toGLBData,
+} from './glb-utils';
+import {
+  applyLightMapMoodToMaterials,
+  getLightMapMoodRecord,
+  type LightMapMoodBinding,
+  lightmapMoodEntries,
+  materialHasTexCoord1,
+  resolveLightmapIntensity,
+  resolveLightmapTexCoord,
+  setLightMapMoodRecord,
+} from './lightmap-shadows';
 import {
   createThreeInteractivityRuntime,
   type ThreeInteractivityRuntime,
@@ -78,6 +92,8 @@ export interface HydratedThreeScene {
   readonly glbData: GLBData;
   /** Summary statistics for observability and telemetry. */
   readonly stats: HydratedSceneStats;
+  /** Swaps `MOZ_lightmap` textures to `extras.xr.lightMapMoods[mood]` (or restores base when `null`/unlisted). */
+  applyLightMapMood(mood: string | null): boolean;
   /** Disposes every geometry, material, texture, instanced mesh, and VM created here. */
   dispose(): void;
 }
@@ -378,29 +394,52 @@ export function hydrateGLBDataToThree(
   // 1. Textures (cached by glTF texture index)
   // tslint:disable-next-line:no-any
   const textureCache = new Map<number, any>();
+  const gltfTexCount = Array.isArray(gltf?.textures) ? gltf.textures.length : 0;
+  // tslint:disable-next-line:no-any
+  const cloneTex = (t: any, texIdx: number) => {
+    if (typeof t?.clone !== 'function') return t;
+    const c = t.clone();
+    applySampler(gltf, gltf?.textures?.[texIdx], c, THREE, options?.maxAnisotropy);
+    ownedTextures.push(c);
+    return c;
+  };
   const getTexture = (texInfo: {index?: number} | undefined, isColor: boolean) => {
-    if (!texInfo || typeof texInfo.index !== 'number') return null;
-    let tex = textureCache.get(texInfo.index);
+    const idx = texInfo?.index;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= gltfTexCount) {
+      return null;
+    }
+    const cached = textureCache.get(idx);
+    let tex = cached;
     if (!tex) {
       tex = createTextureFromGltfImage(
         gltf,
         bin,
-        texInfo.index,
+        idx,
         THREE,
         options,
         glbData.rawImages,
       );
       if (tex) {
-        applySampler(gltf, gltf?.textures?.[texInfo.index], tex, THREE, options?.maxAnisotropy);
+        applySampler(gltf, gltf?.textures?.[idx], tex, THREE, options?.maxAnisotropy);
         if (isColor && THREE.SRGBColorSpace && 'colorSpace' in tex) {
           tex.colorSpace = THREE.SRGBColorSpace;
         }
-        textureCache.set(texInfo.index, tex);
+        textureCache.set(idx, tex);
         ownedTextures.push(tex);
       }
     }
     if (tex) {
+      const wantSrgb = Boolean(isColor && THREE.SRGBColorSpace && 'colorSpace' in tex && tex.colorSpace !== THREE.SRGBColorSpace);
+      const wantLinear = Boolean(!isColor && THREE.SRGBColorSpace && 'colorSpace' in tex && tex.colorSpace === THREE.SRGBColorSpace);
       const xform = materialTextureTransform(texInfo);
+      if (cached && (wantSrgb || wantLinear || xform)) {
+        tex = cloneTex(tex, idx);
+      } else if (!cached && xform) {
+        // Keep base entry untouched in cache in case another slot shares this texture without transform.
+        tex = cloneTex(tex, idx);
+      }
+      if (wantSrgb) tex.colorSpace = THREE.SRGBColorSpace;
+      else if (wantLinear) tex.colorSpace = THREE.NoColorSpace ?? '';
       if (xform) {
         tex.offset?.set?.(xform.offset[0], xform.offset[1]);
         tex.repeat?.set?.(xform.scale[0], xform.scale[1]);
@@ -485,6 +524,35 @@ export function hydrateGLBDataToThree(
     const emissiveMap = getTexture(gm.emissiveTexture, true);
     if (emissiveMap) params.emissiveMap = emissiveMap;
 
+    // tslint:disable-next-line:no-any
+    const getLmTex = (info: any, tc: number) => {
+      let t = getTexture(info, true);
+      if (!t) return null;
+      const curCh = typeof t.channel === 'number' ? t.channel : 0;
+      const needCh = curCh !== tc;
+      const needCs = Boolean(THREE.SRGBColorSpace && 'colorSpace' in t && t.colorSpace !== THREE.SRGBColorSpace);
+      if ((needCh || needCs) && t === textureCache.get(info.index)) {
+        t = cloneTex(t, info.index);
+      }
+      if (needCh || ('channel' in t && tc > 0)) t.channel = tc;
+      if (needCs) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+    const hasUv1 = materialHasTexCoord1(gltf, i);
+    const lmTc = resolveLightmapTexCoord(ext.MOZ_lightmap, hasUv1);
+    const lmIntensity = resolveLightmapIntensity(ext.MOZ_lightmap);
+    const lightMap = getLmTex(ext.MOZ_lightmap, lmTc);
+    if (lightMap) {
+      params.lightMap = lightMap;
+      params.lightMapIntensity = lmIntensity;
+    }
+    const resolvedLmMoods: Record<string, LightMapMoodBinding> = Object.create(null);
+    for (const [mName, mDef] of lightmapMoodEntries(gm.extras?.xr?.lightMapMoods)) {
+      const tc = resolveLightmapTexCoord(mDef, hasUv1);
+      const mt = getLmTex(mDef, tc);
+      if (mt) resolvedLmMoods[mName] = {map: mt, intensity: resolveLightmapIntensity(mDef, lmIntensity), texCoord: tc};
+    }
+
     if (usePhysical) {
       if (ext.KHR_materials_clearcoat) {
         params.clearcoat = ext.KHR_materials_clearcoat.clearcoatFactor ?? 0;
@@ -519,6 +587,13 @@ export function hydrateGLBDataToThree(
         mat.envMapIntensity = envInt;
         mat.userData.__tlExplicitEnvInt = envInt;
       }
+    }
+    const hasLmMoods = Object.keys(resolvedLmMoods).length > 0;
+    if (lightMap || hasLmMoods) {
+      setLightMapMoodRecord(mat, {
+        base: {map: lightMap ?? null, intensity: lmIntensity, texCoord: lmTc},
+        moods: resolvedLmMoods,
+      });
     }
     materials.push(mat);
     ownedMaterials.push(mat);
@@ -621,8 +696,11 @@ export function hydrateGLBDataToThree(
             ? materials[prim.material]
             : getDefaultMaterial();
         if (hasVertexColors && !mat.vertexColors) {
-          mat = mat.clone();
+          const origMat = mat;
+          mat = origMat.clone();
           mat.vertexColors = true;
+          const lmRec = getLightMapMoodRecord(origMat);
+          if (lmRec) setLightMapMoodRecord(mat, lmRec);
           ownedMaterials.push(mat);
         }
         const mode = prim.mode ?? 4;
@@ -1012,6 +1090,8 @@ export function hydrateGLBDataToThree(
       triangleCount: totalTriangles,
       hasInteractivity: interactivity !== null,
     },
+    applyLightMapMood: (mood: string | null) =>
+      applyLightMapMoodToMaterials(ownedMaterials, mood),
     dispose,
   };
 }

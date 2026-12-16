@@ -172,4 +172,102 @@ object RenderScalePolicy {
     } else {
       1f
     }
+
+  /** Default maximum simultaneous shadow-casting local punctual lights (`point` / `spot`). */
+  const val DEFAULT_MAX_LOCAL_SHADOW_LIGHTS: Int = 4
+
+  /** Hard upper cap for `max-local-shadow-lights`. */
+  const val MAX_LOCAL_SHADOW_LIGHTS_LIMIT: Int = 16
+
+  /** Score multiplier keeping currently active local shadow lights sticky across midpoints. */
+  const val LOCAL_SHADOW_HYSTERESIS_FACTOR: Double = 1.25
+
+  /** Clamps an integer `max-local-shadow-lights` count into `[0, 16]`. */
+  @JvmStatic
+  fun clampMaxLocalShadowLights(raw: Int): Int = raw.coerceIn(0, MAX_LOCAL_SHADOW_LIGHTS_LIMIT)
+
+  /** Clamps a floating-point `max-local-shadow-lights` count into `[0, 16]` (non-finite -> `4`). */
+  @JvmStatic
+  fun clampMaxLocalShadowLights(raw: Double): Int {
+    if (!raw.isFinite()) return DEFAULT_MAX_LOCAL_SHADOW_LIGHTS
+    if (raw <= 0.0) return 0
+    val clamped = raw.coerceIn(0.0, MAX_LOCAL_SHADOW_LIGHTS_LIMIT.toDouble())
+    return kotlin.math.floor(clamped + 0.5).toInt().coerceIn(0, MAX_LOCAL_SHADOW_LIGHTS_LIMIT)
+  }
+
+  /**
+   * Selects up to `maxCount` local punctual lights (`point` / `spot`) to cast dynamic shadows using
+   * inverse-distance intensity weighting with hysteresis (`1.25x` default) and deterministic
+   * ascending `id` tie-breaking (parity with Web, Rust, and iOS).
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun selectNearestLocalShadowLights(
+    candidates: List<LocalShadowLightCandidate>,
+    camX: Double,
+    camY: Double,
+    camZ: Double,
+    maxCount: Int = DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+    hysteresis: Double = LOCAL_SHADOW_HYSTERESIS_FACTOR,
+  ): List<Int> {
+    val cap = clampMaxLocalShadowLights(maxCount)
+    if (cap == 0 || candidates.isEmpty()) return emptyList()
+    if (candidates.size <= cap) {
+      return candidates.map { it.id }.sorted()
+    }
+    val hyst = if (hysteresis.isFinite() && hysteresis >= 1.0) hysteresis else 1.0
+    val cx = if (camX.isFinite()) camX else 0.0
+    val cy = if (camY.isFinite()) camY else 0.0
+    val cz = if (camZ.isFinite()) camZ else 0.0
+    val scored =
+      candidates.map { c ->
+        val validPos = c.x.isFinite() && c.y.isFinite() && c.z.isFinite()
+        val rawDist =
+          if (validPos) {
+            val dx = c.x - cx
+            val dy = c.y - cy
+            val dz = c.z - cz
+            kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+          } else {
+            Double.POSITIVE_INFINITY
+          }
+        val dist = maxOf(0.1, rawDist)
+        val effRange = if (c.range.isFinite() && c.range > 0.0) c.range else 0.0
+        val inRange = validPos && !(effRange > 0.0 && rawDist > effRange * 2.5)
+        val effInt = maxOf(1e-3, if (c.intensity.isFinite()) c.intensity else 0.0)
+        val base = if (validPos) effInt / (dist * dist + 1.0) else 0.0
+        val score = if (c.isCurrentlyActive) base * hyst else base
+        ScoredLocalShadowLight(c.id, inRange, score)
+      }
+    return scored
+      .sortedWith(
+        Comparator { a, b ->
+          if (a.inRange != b.inRange) {
+            if (a.inRange) -1 else 1
+          } else {
+            val cmp = java.lang.Double.compare(b.score, a.score)
+            if (cmp != 0) cmp else Integer.compare(a.id, b.id)
+          }
+        },
+      )
+      .take(cap)
+      .map { it.id }
+  }
 }
+
+private data class ScoredLocalShadowLight(
+  val id: Int,
+  val inRange: Boolean,
+  val score: Double,
+)
+
+/** Input descriptor for deterministic nearest-N local shadow light selection. */
+data class LocalShadowLightCandidate(
+  val id: Int,
+  val x: Double,
+  val y: Double,
+  val z: Double,
+  val intensity: Double,
+  val range: Double = 0.0,
+  val isCurrentlyActive: Boolean = false,
+)

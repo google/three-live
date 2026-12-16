@@ -203,6 +203,29 @@ import {
   type ViewOptions,
 } from './glb-utils';
 import {
+  applyLightMapMoodToMaterials,
+  attachLightMapMoodsToRoot,
+  clampMaxLocalShadowLights,
+  createMozLightmapGltfPlugin,
+  DEFAULT_MAX_LOCAL_SHADOW_LIGHTS,
+  eachLightMapTexture,
+  getLightMapMoodRecord,
+  parseMoodName,
+  selectNearestShadowLights,
+  setLightMapMoodRecord,
+  type LocalShadowLightCandidate,
+} from './lightmap-shadows';
+
+export {
+  applyLightMapMoodToMaterials,
+  clampMaxLocalShadowLights,
+  createMozLightmapGltfPlugin,
+  getLightMapMoodRecord,
+  selectNearestShadowLights,
+  setLightMapMoodRecord,
+  type LocalShadowLightCandidate,
+};
+import {
   mat3NormalFromMat4,
   mat4Create,
   mat4Multiply,
@@ -447,31 +470,34 @@ export function applyTextureAnisotropyToRoot(root: any, requested: number, targe
   const eff = Math.min(req, cap >= 1 ? (Number.isFinite(cap) ? Math.min(16, cap) | 0 : 16) : 1);
   // Three.js filter codes: 1006=Linear, 1005/1007/1008=mipmapped linear.
   // tslint:disable-next-line:no-any
+  const setAniso = (t: any) => {
+    if (!t?.isTexture) return;
+    const mn = t.minFilter ?? 1008;
+    if (
+      !t.isRenderTargetTexture &&
+      !t.isCubeTexture &&
+      !t.isData3DTexture &&
+      !t.isDataArrayTexture &&
+      !t.isDepthTexture &&
+      (t.generateMipmaps !== false || t.mipmaps?.length > 1) &&
+      (t.magFilter ?? 1006) === 1006 &&
+      (mn === 1008 || mn === 1007 || mn === 1005) &&
+      t.anisotropy !== eff
+    ) {
+      t.anisotropy = eff;
+      if (t.image !== null && t.image?.complete !== false) t.needsUpdate = true;
+    }
+  };
+  // tslint:disable-next-line:no-any
   root?.traverse?.((o: any) => {
     const m = o.material;
     if (!m) return;
     for (const mat of Array.isArray(m) ? m : [m]) {
       if (!mat || typeof mat !== 'object') continue;
       for (const k of Object.keys(mat)) {
-        if (k === 'envMap') continue;
-        const t = mat[k];
-        if (!t?.isTexture) continue;
-        const mn = t.minFilter ?? 1008;
-        if (
-          !t.isRenderTargetTexture &&
-          !t.isCubeTexture &&
-          !t.isData3DTexture &&
-          !t.isDataArrayTexture &&
-          !t.isDepthTexture &&
-          (t.generateMipmaps !== false || t.mipmaps?.length > 1) &&
-          (t.magFilter ?? 1006) === 1006 &&
-          (mn === 1008 || mn === 1007 || mn === 1005) &&
-          t.anisotropy !== eff
-        ) {
-          t.anisotropy = eff;
-          if (t.image !== null && t.image?.complete !== false) t.needsUpdate = true;
-        }
+        if (k !== 'envMap') setAniso(mat[k]);
       }
+      eachLightMapTexture(mat, setAniso);
     }
   });
   return eff;
@@ -1070,6 +1096,10 @@ export class ThreeJsView implements WebSceneRenderer {
   private studioKeyLight: THREE.DirectionalLight;
   private studioFillLight: THREE.DirectionalLight;
   private shadowMapsMode: ShadowMapsMode = 'auto';
+  private maxLocalShadowLights = DEFAULT_MAX_LOCAL_SHADOW_LIGHTS;
+  private localShadowLights: THREE.Light[] = [];
+  private lastLocalShadowCamPos: [number, number, number] | null = null;
+  private readonly localShadowTmpPos = new THREE.Vector3();
   private lightingHostBound: LightingRuntimeHost | null = null;
   // tslint:disable-next-line:no-any
   private lightingBridge: any = null;
@@ -1572,7 +1602,9 @@ export class ThreeJsView implements WebSceneRenderer {
       this.setEnvironmentImage(opts.environmentImage).catch(() => {});
     }
 
+    this.maxLocalShadowLights = clampMaxLocalShadowLights(opts.maxLocalShadowLights);
     this.loader = new GLTFLoader();
+    this.loader.register(createMozLightmapGltfPlugin(THREE));
 
     if (opts.camera) {
       this.setInitialCamera(
@@ -2155,6 +2187,9 @@ export class ThreeJsView implements WebSceneRenderer {
           }
 
           this.applySectionPlaneFromElement();
+          this.registerLightMapTextures(root);
+          this.applyLightMapMoods(this.resolveLightMapMoodName(this.activeMoodRaw ?? this.timeOfDayRaw));
+          this.updateLocalShadowLights(true);
 
           this.modelReady = true;
           for (const plugin of getRegisteredPlugins()) {
@@ -2257,6 +2292,7 @@ export class ThreeJsView implements WebSceneRenderer {
         for (const v of Object.values(m as unknown as Record<string, unknown>)) {
           if ((v as THREE.Texture | null)?.isTexture) textures.add(v as THREE.Texture);
         }
+        eachLightMapTexture(m, (t) => textures.add(t));
       }
     });
     this.disposeObjectSubtree(root);
@@ -2356,6 +2392,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.activeMoodExposure = null;
     this.moodBloomOverride = undefined;
     this.sceneLightEntries = [];
+    this.localShadowLights = [];
+    this.lastLocalShadowCamPos = null;
     this.selfTaggedFixtureEntries = [];
     this.clampedAnims?.clear();
     this.planarMirrors?.dispose();
@@ -2952,6 +2990,9 @@ export class ThreeJsView implements WebSceneRenderer {
 
     if (!xrOverride && this.camera) {
       this.updateCameraTransform();
+    }
+    if (this.localShadowLights?.length) {
+      this.updateLocalShadowLights(false, xrOverride?.eyePos);
     }
 
     const [vpX, vpY, vpW, vpH] = xrOverride?.viewport || [
@@ -6202,7 +6243,7 @@ export class ThreeJsView implements WebSceneRenderer {
       onUpdate: () => {
         if (this.destroyed) return;
         this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
-        this.applyTextureAnisotropy(this.modelRoot);
+        this.syncLightMapsForRoot(this.modelRoot, parser);
         this.planarMirrors?.invalidate();
         this.render();
         this.requestRender();
@@ -6245,6 +6286,8 @@ export class ThreeJsView implements WebSceneRenderer {
           this.originalEmissiveIntensities.delete(m);
           this.originalEmissiveIntensities.set(phys, oi);
         }
+        const lmRec = getLightMapMoodRecord(m);
+        if (lmRec) setLightMapMoodRecord(phys, lmRec);
         return phys;
       },
     });
@@ -6858,6 +6901,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.activeMoodExposure = null;
     }
     this.applyDaylight();
+    this.applyLightMapMoods(this.resolveLightMapMoodName(value));
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -6888,6 +6932,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.activeMoodExposure = null;
     }
     this.applyDaylight();
+    this.applyLightMapMoods(this.resolveLightMapMoodName(value));
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -6966,23 +7011,176 @@ export class ThreeJsView implements WebSceneRenderer {
 
   private collectSceneLights(root: THREE.Object3D): void {
     this.sceneLightEntries = [];
+    this.localShadowLights = [];
+    this.lastLocalShadowCamPos = null;
     this.selfTaggedFixtureEntries = [];
     this.originalEmissiveIntensities.clear();
+    // tslint:disable-next-line:no-any
+    const khrByLight = new Map<THREE.Object3D, any>();
+    const rawKhr = this.gltf?.extensions?.KHR_lights_punctual?.lights;
+    if (Array.isArray(rawKhr) && rawKhr.length) {
+      const rawNodes = this.gltf.nodes || [];
+      for (let ni = 0; ni < rawNodes.length; ni++) {
+        const def = rawKhr[rawNodes[ni]?.extensions?.KHR_lights_punctual?.light];
+        const obj = def && this.nodeObjects[ni];
+        // tslint:disable-next-line:no-any
+        const lo = obj && ((obj as any).isLight ? obj : obj.children?.find((c: any) => c?.isLight));
+        if (lo) khrByLight.set(lo, def.extras);
+      }
+    }
     root.traverse((obj) => {
-      const light = obj as THREE.Light;
-      if (light.isLight) {
-        const rawDecay = (light as unknown as {decay?: unknown}).decay;
-        this.sceneLightEntries.push({
-          light,
-          originalIntensity: light.intensity,
-          originalDecay:
-            typeof rawDecay === 'number' && Number.isFinite(rawDecay)
-              ? rawDecay
-              : null,
-          trait: null,
-        });
+      // tslint:disable-next-line:no-any
+      const l = obj as any;
+      if (!l.isLight) return;
+      this.sceneLightEntries.push({
+        light: l,
+        originalIntensity: l.intensity,
+        originalDecay: typeof l.decay === 'number' && Number.isFinite(l.decay) ? l.decay : null,
+        trait: null,
+      });
+      if (!l.isPointLight && !l.isSpotLight) return;
+      const ud = (l.userData = l.userData || {});
+      const ex = khrByLight.get(l);
+      const sh = ud.shadow ?? ex?.shadow;
+      if (typeof ud.__tlAuthoredCastShadow !== 'boolean') {
+        ud.__tlAuthoredCastShadow = Boolean(
+          l.castShadow || sh?.cast === true || ud.castShadow === true || ud.xr?.castShadow === true || ex?.castShadow === true || ex?.xr?.castShadow === true,
+        );
+      }
+      if (!ud.__tlAuthoredCastShadow) return;
+      if (l.shadow) {
+        const f = resolveShadowFilterConfig(this.shadowMapsMode);
+        const rawReq =
+          typeof sh?.mapSize === 'number' && Number.isFinite(sh.mapSize) && sh.mapSize > 0
+            ? sh.mapSize
+            : 512;
+        const pow2Req = 2 ** Math.round(Math.log2(Math.max(128, Math.min(4096, rawReq))));
+        this.applyShadowMapSize(l, Math.min(pow2Req, this.resolveShadowMapSize(pow2Req)));
+        l.shadow.bias = Number.isFinite(sh?.bias) ? sh.bias : -0.0005;
+        l.shadow.radius = f.radius;
+        l.shadow.blurSamples = f.blurSamples;
+      }
+      this.localShadowLights.push(l);
+    });
+  }
+
+  private resolveLightMapMoodName(v: string | number | MoodPresetInput | null): string | null {
+    return parseMoodName(v);
+  }
+
+  private registerLightMapTextures(root: THREE.Object3D): void {
+    root.traverse((o) => {
+      for (const m of materialsOf(o as THREE.Mesh)) {
+        eachLightMapTexture(m, (t) => this.createdTextures.add(t));
       }
     });
+  }
+
+  // tslint:disable-next-line:no-any
+  private syncLightMapsForRoot(root: THREE.Object3D | null | undefined, parser?: any): void {
+    if (!root) return;
+    const finish = (rerender: boolean) => {
+      if (this.destroyed) return;
+      this.registerLightMapTextures(root);
+      const mood = this.resolveLightMapMoodName(this.activeMoodRaw ?? this.timeOfDayRaw);
+      root.traverse((o) => { applyLightMapMoodToMaterials(materialsOf(o as THREE.Mesh), mood); });
+      this.applyTextureAnisotropy(root);
+      if (rerender) {
+        this.render();
+        this.requestRender();
+      }
+    };
+    const pending = attachLightMapMoodsToRoot(parser ?? this.gltfParser, root);
+    if (pending) {
+      pending.then(() => finish(true), () => {});
+    } else {
+      finish(false);
+    }
+  }
+
+  private applyLightMapMoods(mood: string | null): void {
+    if (!this.gltfRoot || !this.meshObjects) return;
+    for (const mesh of this.meshObjects) applyLightMapMoodToMaterials(materialsOf(mesh), mood);
+  }
+
+  /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, default `4`). */
+  public setMaxLocalShadowLights(count: number): void {
+    const next = clampMaxLocalShadowLights(count);
+    if (next === this.maxLocalShadowLights) return;
+    this.maxLocalShadowLights = next;
+    this.updateLocalShadowLights(true);
+    this.requestRender();
+  }
+
+  public getMaxLocalShadowLights(): number {
+    return this.maxLocalShadowLights;
+  }
+
+  private updateLocalShadowLights(force = false, eye?: readonly [number, number, number]): void {
+    const list = this.localShadowLights;
+    if (!list?.length) return;
+    const isVis = (obj: THREE.Object3D): boolean => {
+      for (let o: THREE.Object3D | null = obj; o; o = o.parent) {
+        if (o.visible === false) return false;
+      }
+      return true;
+    };
+    const cap = this.renderer?.shadowMap?.enabled ? this.maxLocalShadowLights : 0;
+    const cp = this.camera?.position;
+    const cam: [number, number, number] = eye ? [eye[0], eye[1], eye[2]] : [cp?.x ?? 0, cp?.y ?? 0, cp?.z ?? 0];
+    const prev = this.lastLocalShadowCamPos;
+    if (
+      !force &&
+      prev &&
+      (cam[0] - prev[0]) ** 2 + (cam[1] - prev[1]) ** 2 + (cam[2] - prev[2]) ** 2 <= 0.01 &&
+      list.every((l) => !l.castShadow || (l.intensity > 0 && isVis(l)))
+    ) {
+      return;
+    }
+    this.lastLocalShadowCamPos = cam;
+    const active = new Set<number>();
+    if (cap > 0) {
+      const tmp = this.localShadowTmpPos ?? (this.localShadowTmpPos = new _T_Vector3());
+      const cands: LocalShadowLightCandidate[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const l = list[i]!;
+        if (!(typeof l.intensity === 'number' && Number.isFinite(l.intensity) && l.intensity > 0) || !isVis(l)) {
+          continue;
+        }
+        const p = l.getWorldPosition(tmp);
+        cands.push({
+          id: i,
+          position: [p.x, p.y, p.z],
+          intensity: l.intensity,
+          range: Number((l as unknown as {distance?: number}).distance) || 0,
+          isCurrentlyActive: Boolean(l.castShadow),
+        });
+      }
+      for (const id of selectNearestShadowLights(cands, cam, cap)) active.add(id);
+    }
+    const canDisposeMap =
+      !this.isWebGPURenderer &&
+      !(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer;
+    let changed = false;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i]!;
+      const on = active.has(i);
+      if (l.castShadow === on) continue;
+      l.castShadow = on;
+      changed = true;
+      if (!on && canDisposeMap && l.shadow) {
+        if (l.shadow.map) {
+          l.shadow.map.dispose();
+          l.shadow.map = null;
+        }
+        const shAny = l.shadow as unknown as {mapPass?: {dispose?: () => void} | null};
+        if (shAny.mapPass) {
+          shAny.mapPass.dispose?.();
+          shAny.mapPass = null;
+        }
+      }
+    }
+    if (changed) this.invalidateShadowMap();
   }
 
   private applyDaylight(): void {
@@ -6990,6 +7188,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const host = this.ensureLightingRuntimeSynced(true);
     if (host && (this.timeOfDay !== null || host.wantsDaylight?.(this))) {
       host.applyDaylight(this, HOST_THREE);
+      this.updateLocalShadowLights(true);
       return;
     }
     const wasDaylight = host ? host.deactivateDaylight(this, HOST_THREE) : false;
@@ -7055,6 +7254,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // setShadowMapSize() or bounds changed while daylight was active.
       this.fitShadowCastingLight();
     }
+    this.updateLocalShadowLights(true);
   }
 
   /**
@@ -7462,9 +7662,16 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
+    for (const l of this.localShadowLights ?? []) {
+      if (l.shadow) {
+        l.shadow.radius = radius;
+        l.shadow.blurSamples = blurSamples;
+      }
+    }
     if (this.hasSceneLights) {
       this.fitShadowCastingLight();
     }
+    this.updateLocalShadowLights(true);
 
     const effectiveContactIntensity =
       this.shadowMapsMode === 'off'

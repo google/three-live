@@ -1330,6 +1330,28 @@
       }
     },
     {
+      "id": "attr:max-local-shadow-lights",
+      "category": "attribute",
+      "name": "<three-live max-local-shadow-lights>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p4lite_lightmap_shadows_test.ts",
+          "notes": "Deterministic nearest-N inverse-distance intensity selection with 1.25x hysteresis (default 4, clamped 0..16) across WebGL2 and WebGPU ThreeJsView; excludes DirectionalLight and non-shadow lights."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/LightmapLocalShadowsParityTests.swift",
+          "notes": "RenderScalePolicy.selectNearestLocalShadowLights + XRLiveRuntimeSession.setMaxLocalShadowLights / activeLocalShadowLightIndices wired into XRLiveRealityKitSession.installStudioLights (SpotLightComponent.Shadow; RealityKit PointLight does not expose dynamic shadow maps)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/LightmapLocalShadowsParityTest.kt",
+          "notes": "RenderScalePolicy.selectNearestLocalShadowLights + XRLiveRuntimeSession.setMaxLocalShadowLights / activeLocalShadowLightIndices wired into ThreeLiveFilamentRenderer.applyShadowLightState via LightManager.setShadowCaster."
+        }
+      }
+    },
+    {
       "id": "attr:ambient-occlusion",
       "category": "attribute",
       "name": "<three-live ambient-occlusion>",
@@ -4355,6 +4377,28 @@
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/KhrAnimationPointerPlayerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "ext:MOZ_lightmap",
+      "category": "gltf-extension",
+      "name": "MOZ_lightmap (TEXCOORD_1 baked indirect lightmaps, extensionsUsed-only) and optional extras.xr.lightMapMoods mood swapping",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/p4lite_lightmap_shadows_test.ts",
+          "notes": "Full glTF export (MOZ_lightmap + TEXCOORD_1 + extras.xr.lightMapMoods + USDA st1 fallback) and hydration in both ThreeJsView GLTFLoader plugin (WebGL2/WebGPU) and three-hydrate.ts, plus Rust read_glb/compress_glb/pool_glb_buffer_views/render.rs diffuse indirect sampling."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/LightmapLocalShadowsParityTests.swift",
+          "notes": "Parsing + mood resolution only (plus USDZ emissiveColor/st1 fallback when emissive is unused, or customData.xr preservation) — not native multiplicative TEXCOORD_1 diffuse shader sampling. Parses extensions.MOZ_lightmap (XRTextureSlot.lightMap, KHR_texture_transform.texCoord, intensity) and extras.xr.lightMapMoods via XRLiveRuntimeSession/XRLiveRealityKitSession.activeLightMap(forMaterial:mood:)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/LightmapLocalShadowsParityTest.kt",
+          "notes": "Parsing + mood resolution only — not native multiplicative TEXCOORD_1 diffuse shader sampling (Filament 1.75.1 gltfio requires a custom compiled .filamat material). Parses extensions.MOZ_lightmap (TextureSlot.LIGHT_MAP, KHR_texture_transform.texCoord, intensity) and extras.xr.lightMapMoods via XRLiveRuntimeSession.activeLightMap(materialIndex, mood)."
         }
       }
     },

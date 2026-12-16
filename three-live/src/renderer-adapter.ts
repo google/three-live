@@ -199,6 +199,8 @@ export interface WebSceneRenderer {
   setShadow(intensity: number, softness?: number): void;
   getShadowIntensity(): number;
   getShadowSoftness(): number;
+  setMaxLocalShadowLights?(maxCount: number): void;
+  getMaxLocalShadowLights?(): number;
   setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> | void;

@@ -88,6 +88,10 @@ import {
   type ToneMappingMode,
 } from './glb-utils';
 import {
+  clampMaxLocalShadowLights,
+  parseMaxLocalShadowLights,
+} from './lightmap-shadows';
+import {
   defaultLottieLoaderLocation,
   resolveDracoDecoderLocation,
   resolveKtx2TranscoderLocation,
@@ -787,6 +791,8 @@ export function parseShadowMapSize(raw: string | null | undefined): number | nul
   return 2 ** Math.round(Math.log2(clamped));
 }
 
+export {parseMaxLocalShadowLights};
+
 const pluginObservedAttrs = new Set<string>();
 const connectedThreeLiveElements = new Set<ThreeLiveElement>();
 
@@ -1004,7 +1010,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps sky sky-clouds ibl-neutrality solar-latitude solar-date north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2257,6 +2263,10 @@ export class ThreeLiveElement extends BaseElement {
         )?.setShadowMapSize?.(parseShadowMapSize(newVal));
         break;
 
+      case 'max-local-shadow-lights':
+        v?.setMaxLocalShadowLights?.(parseMaxLocalShadowLights(newVal));
+        break;
+
       case 'autoplay':
         v?.setAutoplay(newVal !== null && newVal !== 'false');
         break;
@@ -2826,6 +2836,17 @@ export class ThreeLiveElement extends BaseElement {
   }
   set shadowMaps(val: ShadowMapsMode | null) {
     this.setAttr('shadow-maps', val);
+  }
+
+  /** Maximum simultaneous shadow-casting local punctual lights (`0`–`16`, default `4`). */
+  get maxLocalShadowLights(): number {
+    return parseMaxLocalShadowLights(this.getAttr('max-local-shadow-lights'));
+  }
+  set maxLocalShadowLights(val: number | null) {
+    this.setAttr(
+      'max-local-shadow-lights',
+      val === null || val === undefined ? null : String(clampMaxLocalShadowLights(val)),
+    );
   }
 
   /**
@@ -5265,6 +5286,7 @@ export class ThreeLiveElement extends BaseElement {
       setShadowMapSize?: (n: number | null) => void;
     };
     vExt.setShadowMapSize?.(parseShadowMapSize(this.getAttr('shadow-map-size')));
+    this.viewer.setMaxLocalShadowLights?.(this.maxLocalShadowLights);
     vExt.setDisableZoom?.(this.getEffectiveDisableZoom());
     vExt.setDisablePan?.(this.getEffectiveDisablePan());
     vExt.setDisableTap?.(this.disableTap);

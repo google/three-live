@@ -183,6 +183,13 @@ fn material_uv_transform(mat: &serde_json::Value) -> Option<[f32; 5]> {
         .iter()
         .map(|info| &info["extensions"]["KHR_texture_transform"])
         .find(|t| t.is_object())?;
+    uv_transform_from_ext(t)
+}
+
+fn uv_transform_from_ext(t: &serde_json::Value) -> Option<[f32; 5]> {
+    if !t.is_object() {
+        return None;
+    }
     let f = |v: &serde_json::Value, d: f32| {
         v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).unwrap_or(d)
     };
@@ -590,6 +597,34 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    let mut mats_with_uv1 = std::collections::HashSet::<usize>::new();
+    if let Some(gltf_meshes) = gltf["meshes"].as_array() {
+        for gm in gltf_meshes {
+            if let Some(prims) = gm["primitives"].as_array() {
+                for p in prims {
+                    if p["attributes"]["TEXCOORD_1"].as_u64().is_some() {
+                        if let Some(mi) =
+                            p["material"].as_u64().and_then(|v| usize::try_from(v).ok())
+                        {
+                            mats_with_uv1.insert(mi);
+                        }
+                        if let Some(mappings) =
+                            p["extensions"]["KHR_materials_variants"]["mappings"].as_array()
+                        {
+                            for mp in mappings {
+                                if let Some(mi) =
+                                    mp["material"].as_u64().and_then(|v| usize::try_from(v).ok())
+                                {
+                                    mats_with_uv1.insert(mi);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut materials = Vec::new();
     if let Some(mats) = gltf["materials"].as_array() {
         for (i, m) in mats.iter().enumerate() {
@@ -641,6 +676,52 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let occlusion_texture = resolve_tex_uri(&m["occlusionTexture"]);
             let occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
+            let has_uv1 = mats_with_uv1.contains(&i);
+            let default_lm_tc = if has_uv1 { 1u32 } else { 0u32 };
+            let parse_tc_val = |v: &serde_json::Value| -> Option<u32> {
+                v.as_u64().map(|n| n.min(u32::MAX as u64) as u32).or_else(|| {
+                    v.as_f64()
+                        .filter(|x| x.is_finite() && *x >= 0.0 && x.fract() == 0.0)
+                        .map(|x| x.min(u32::MAX as f64) as u32)
+                })
+            };
+            // Prefer `KHR_texture_transform.texCoord` over `texCoord`, else `1` if uv1 exists.
+            let parse_tc = |tex_info: &serde_json::Value| -> u32 {
+                parse_tc_val(&tex_info["extensions"]["KHR_texture_transform"]["texCoord"])
+                    .or_else(|| parse_tc_val(&tex_info["texCoord"]))
+                    .unwrap_or(default_lm_tc)
+            };
+            let lm_ext = &m["extensions"]["MOZ_lightmap"];
+            let lightmap_texture = resolve_tex_uri(lm_ext);
+            let lightmap_tex_coord = parse_tc(lm_ext);
+            let lightmap_intensity =
+                crate::scene::sanitize_lightmap_intensity(lm_ext["intensity"].as_f64(), 1.0);
+            let mut lightmap_moods = std::collections::BTreeMap::new();
+            if let Some(mood_obj) = m["extras"]["xr"]["lightMapMoods"].as_object() {
+                for (m_name, m_val) in mood_obj {
+                    if lightmap_moods.len() >= 16
+                        || m_name.is_empty()
+                        || matches!(m_name.as_str(), "__proto__" | "constructor" | "prototype")
+                    {
+                        continue;
+                    }
+                    if let Some(tex_uri) = resolve_tex_uri(m_val) {
+                        let tc = parse_tc(m_val);
+                        let intensity = crate::scene::sanitize_lightmap_intensity(
+                            m_val["intensity"].as_f64(),
+                            lightmap_intensity,
+                        );
+                        lightmap_moods.insert(
+                            m_name.clone(),
+                            crate::scene::LightMapMood3D {
+                                texture: tex_uri,
+                                tex_coord: tc,
+                                intensity,
+                            },
+                        );
+                    }
+                }
+            }
             let alpha_blend = m["alphaMode"].as_str() == Some("BLEND");
             let clearcoat = m["extensions"]["KHR_materials_clearcoat"]["clearcoatFactor"]
                 .as_f64()
@@ -682,6 +763,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 emissive_texture,
                 occlusion_texture,
                 occlusion_strength,
+                lightmap_texture,
+                lightmap_tex_coord,
+                lightmap_intensity,
+                lightmap_moods,
                 clearcoat,
                 clearcoat_roughness,
                 transmission,
@@ -709,6 +794,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     positions: Vec::new(),
                     normals: Vec::new(),
                     uvs: Vec::new(),
+                    uvs1: Vec::new(),
                     colors: Vec::new(),
                     indices: Vec::new(),
                     material_index: None,
@@ -730,6 +816,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
 
             let any_norm = prims.iter().any(|p| p["attributes"]["NORMAL"].as_u64().is_some());
             let any_uv = prims.iter().any(|p| p["attributes"]["TEXCOORD_0"].as_u64().is_some());
+            let any_uv1 = prims.iter().any(|p| p["attributes"]["TEXCOORD_1"].as_u64().is_some());
             let any_col = prims.iter().any(|p| p["attributes"]["COLOR_0"].as_u64().is_some());
             let any_skin = prims.iter().any(|p| {
                 p["attributes"]["JOINTS_0"].as_u64().is_some()
@@ -739,6 +826,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let mut positions: Vec<[f32; 3]> = Vec::new();
             let mut normals: Vec<[f32; 3]> = Vec::new();
             let mut uvs: Vec<[f32; 2]> = Vec::new();
+            let mut uvs1: Vec<[f32; 2]> = Vec::new();
             let mut colors: Vec<[f32; 3]> = Vec::new();
             let mut joint_indices: Vec<[u16; 4]> = Vec::new();
             let mut joint_weights: Vec<[f32; 4]> = Vec::new();
@@ -747,15 +835,19 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let mut prim_ranges: Vec<(&serde_json::Value, usize, usize)> = Vec::new();
             #[allow(clippy::type_complexity)]
             let mut attr_cache: Vec<(
-                Option<u64>,
-                Option<u64>,
-                Option<u64>,
-                Option<u64>,
-                Option<[u32; 5]>,
-                Option<u64>,
-                Option<u64>,
-                Option<u64>,
-                Option<u64>,
+                (
+                    Option<u64>,
+                    Option<u64>,
+                    Option<u64>,
+                    Option<u64>,
+                    Option<u64>,
+                    Option<[u32; 5]>,
+                    Option<[u32; 5]>,
+                    Option<u64>,
+                    Option<u64>,
+                    Option<u64>,
+                    Option<u64>,
+                ),
                 usize,
                 usize,
             )> = Vec::new();
@@ -764,6 +856,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 let pos_acc = prim["attributes"]["POSITION"].as_u64();
                 let norm_acc = prim["attributes"]["NORMAL"].as_u64();
                 let uv_acc = prim["attributes"]["TEXCOORD_0"].as_u64();
+                let uv1_acc = prim["attributes"]["TEXCOORD_1"].as_u64();
                 let prim_col_acc = prim["attributes"]["COLOR_0"].as_u64();
                 let j0_acc = prim["attributes"]["JOINTS_0"].as_u64();
                 let w0_acc = prim["attributes"]["WEIGHTS_0"].as_u64();
@@ -787,22 +880,43 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     shared
                 });
                 // Primitives sharing vertex data but not the UV transform get their own copy.
-                let uv_xform = prim["material"]
-                    .as_u64()
-                    .and_then(|m| gltf["materials"].get(m as usize))
-                    .and_then(material_uv_transform);
+                let prim_mat_idx = prim["material"].as_u64().and_then(|m| usize::try_from(m).ok());
+                let prim_mat = prim_mat_idx.and_then(|mi| gltf["materials"].get(mi));
+                let prim_lm_tc = prim_mat_idx
+                    .and_then(|mi| materials.get(mi))
+                    .map(|m| m.lightmap_tex_coord)
+                    .unwrap_or(1);
+                let lm_xform = prim_mat.and_then(|m| {
+                    uv_transform_from_ext(
+                        &m["extensions"]["MOZ_lightmap"]["extensions"]["KHR_texture_transform"],
+                    )
+                });
+                // Apply `MOZ_lightmap` KHR_texture_transform to `uv0` when targeting TEXCOORD_0
+                // (or `uv1` when targeting TEXCOORD_1), matching `material_uv_transform` semantics.
+                let uv_xform = prim_mat.and_then(material_uv_transform).or_else(|| {
+                    if prim_lm_tc == 0 {
+                        lm_xform
+                    } else {
+                        None
+                    }
+                });
+                let uv1_xform = if prim_lm_tc == 1 { lm_xform } else { None };
                 let xform_key = uv_xform.map(|t| t.map(f32::to_bits));
-                let key =
-                    (pos_acc, norm_acc, uv_acc, col_acc, xform_key, j0_acc, w0_acc, j1_acc, w1_acc);
+                let xform1_key = uv1_xform.map(|t| t.map(f32::to_bits));
+                let key = (
+                    pos_acc, norm_acc, uv_acc, uv1_acc, col_acc, xform_key, xform1_key, j0_acc,
+                    w0_acc, j1_acc, w1_acc,
+                );
 
-                let (v_offset, v_count) = if let Some(&(_, _, _, _, _, _, _, _, _, off, cnt)) =
-                    attr_cache.iter().find(|&&(pa, na, ua, ca, xk, j0, w0, j1, w1, _, _)| {
-                        (pa, na, ua, ca, xk, j0, w0, j1, w1) == key
-                    }) {
+                let (v_offset, v_count) = if let Some(&(_, off, cnt)) =
+                    attr_cache.iter().find(|&&(k, _, _)| k == key)
+                {
                     (off, cnt)
                 } else {
-                    let pos_flat =
-                        pos_acc.map(|idx| read_acc_f32(idx as usize, 3)).unwrap_or_default();
+                    let pos_flat = pos_acc
+                        .and_then(|idx| usize::try_from(idx).ok())
+                        .map(|idx| read_acc_f32(idx, 3))
+                        .unwrap_or_default();
                     let cnt = pos_flat.len() / 3;
                     if cnt == 0
                         || positions.len().saturating_add(cnt)
@@ -816,8 +930,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     }
 
                     if any_norm {
-                        let norm_flat =
-                            norm_acc.map(|idx| read_acc_f32(idx as usize, 3)).unwrap_or_default();
+                        let norm_flat = norm_acc
+                            .and_then(|idx| usize::try_from(idx).ok())
+                            .map(|idx| read_acc_f32(idx, 3))
+                            .unwrap_or_default();
                         let mut added = 0usize;
                         for chunk in norm_flat.as_chunks::<3>().0.iter().take(cnt) {
                             normals.push([chunk[0], chunk[1], chunk[2]]);
@@ -827,8 +943,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     }
 
                     if any_uv {
-                        let uv_flat =
-                            uv_acc.map(|idx| read_acc_f32(idx as usize, 2)).unwrap_or_default();
+                        let uv_flat = uv_acc
+                            .and_then(|idx| usize::try_from(idx).ok())
+                            .map(|idx| read_acc_f32(idx, 2))
+                            .unwrap_or_default();
                         let mut added = 0usize;
                         for chunk in uv_flat.as_chunks::<2>().0.iter().take(cnt) {
                             let uv = [chunk[0], chunk[1]];
@@ -841,8 +959,25 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         uvs.resize(uvs.len() + cnt.saturating_sub(added), [0.0, 0.0]);
                     }
 
+                    if any_uv1 {
+                        let uv1_flat = uv1_acc
+                            .and_then(|idx| usize::try_from(idx).ok())
+                            .map(|idx| read_acc_f32(idx, 2))
+                            .unwrap_or_default();
+                        let mut added = 0usize;
+                        for chunk in uv1_flat.as_chunks::<2>().0.iter().take(cnt) {
+                            let uv = [chunk[0], chunk[1]];
+                            uvs1.push(match &uv1_xform {
+                                Some(t) => apply_uv_transform(uv, t),
+                                None => uv,
+                            });
+                            added += 1;
+                        }
+                        uvs1.resize(uvs1.len() + cnt.saturating_sub(added), [0.0, 0.0]);
+                    }
+
                     if any_col {
-                        let col_acc_usize = col_acc.map(|idx| idx as usize);
+                        let col_acc_usize = col_acc.and_then(|idx| usize::try_from(idx).ok());
                         let col_comps = col_acc_usize
                             .and_then(|idx| accessors.get(idx))
                             .and_then(|a| a["type"].as_str())
@@ -939,10 +1074,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         }
                     }
 
-                    attr_cache.push((
-                        pos_acc, norm_acc, uv_acc, col_acc, xform_key, j0_acc, w0_acc, j1_acc,
-                        w1_acc, off, cnt,
-                    ));
+                    attr_cache.push((key, off, cnt));
                     (off, cnt)
                 };
                 prim_ranges.push((prim, v_offset, v_count));
@@ -1057,6 +1189,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 positions,
                 normals,
                 uvs,
+                uvs1,
                 colors,
                 indices,
                 material_index,
