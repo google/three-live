@@ -82,6 +82,13 @@ import {
   withAITextureKey,
 } from './three-convert';
 import {
+  collectDynamicUvNodes,
+  projectWorldMetricPrimitive,
+  resolveWorldMetricUvSpec,
+  validateNodeMaterialUvs,
+  type WorldMetricUvSpec,
+} from './world-metric-uv';
+import {
   type AuthorDiagnostic,
   clearAuthorDiagnostics,
   DiagnosticRawShaderMaterial,
@@ -2200,6 +2207,13 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
      */
     const rawNodes: any[] = [];
     const rawNodeObjects: any[] = [];
+    const pendingRawWm: Array<{
+      nodeIdx: number;
+      meshIdx: number;
+      origUvs: ArrayLike<number> | null;
+      specs: Array<WorldMetricUvSpec | null>;
+      groupMats: Array<Material | null>;
+    }> = [];
     const variantNames: string[] = [];
     /** Per-node `userData.interactivity`, kept off `rawNodes` (read by Rust). */
     const nodeInteractivity: unknown[] = [];
@@ -2271,7 +2285,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
      * the matrix math entirely (it dominated extraction time for large
      * hierarchies).
      */
-    const worldOf = (idx: number): Matrix4 => {
+    const worldOf = (idx: number, includeScene = true): Matrix4 => {
       const chain: number[] = [];
       for (
         let i = idx;
@@ -2280,7 +2294,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       ) {
         chain.push(i);
       }
-      const world = sceneWorld.clone();
+      const world = includeScene ? sceneWorld.clone() : new Matrix4();
       for (let c = chain.length - 1; c >= 0; c--) {
         const n = rawNodes[chain[c]];
         world.multiply(
@@ -2471,16 +2485,16 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               }
             }
           }
+          const origRawUvs = geo.attributes.uv ? geo.attributes.uv.array : null;
+          const primaryMatRef =
+            primaryMatIdx === null ? null : (materialRefs[primaryMatIdx] ?? null);
           rawMeshes.push({
             name: node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
             raw_normals: geo.attributes.normal
               ? geo.attributes.normal.array
               : null,
-            raw_uvs: rawUvsWithTransform(
-              geo.attributes.uv ? geo.attributes.uv.array : null,
-              primaryMatIdx === null ? null : materialRefs[primaryMatIdx],
-            ),
+            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef),
             raw_colors: rawColors,
             raw_indices: geo.index ? geo.index.array : null,
             raw_groups: rawGroups,
@@ -2488,6 +2502,27 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             material_index: primaryMatIdx,
             variant_mappings_json: variantMappingsJson,
           });
+          const isTriMesh =
+            !(node as any).isPoints &&
+            !(node as any).isLine &&
+            !(node as any).isLineSegments &&
+            !(node as any).isLineLoop;
+          if (isTriMesh) {
+            const specs = activeMats.map((am) =>
+              resolveWorldMetricUvSpec(node, geo, am),
+            );
+            if (specs.some((s) => s !== null)) {
+              pendingRawWm.push({
+                nodeIdx: rawNodes.length,
+                meshIdx,
+                origUvs: origRawUvs,
+                specs,
+                groupMats: activeMats.map((am) =>
+                  am instanceof Material ? am : null,
+                ),
+              });
+            }
+          }
         }
       }
 
@@ -2849,6 +2884,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         );
       }
 
+      validateNodeMaterialUvs(
+        rawNodeObjects[i],
+        nodeLabel,
+        (code, msg, hint) => pushDiag(code, msg, hint, nodeLabel),
+        parsedXR === null,
+      );
       if (parsedXR !== null) {
         for (const d of validateXRTraits(parsedXR, nodeLabel)) {
           diagnostics.push(d);
@@ -3114,6 +3155,142 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         })),
         sceneInteractivity ?? undefined,
       );
+    }
+
+    if (pendingRawWm.length) {
+      const aNames = new Set<string>();
+      const trackRe =
+        /(?:^|[./:])([^./:[\]]+)(?:\[([^\]]+)\])?\.(position|quaternion|rotation|scale|morphTargetInfluences)(?:\[[^\]]*\])?$/;
+      for (const cl of (activeScene as any).animations || []) {
+        for (const tr of cl?.tracks || []) {
+          const m = typeof tr?.name === 'string' && trackRe.exec(tr.name);
+          if (m) {
+            aNames.add(m[1]!);
+            if (m[2]) aNames.add(m[2]);
+          }
+        }
+      }
+      const synthCh: Array<{target: {node: number; path: string}}> = [];
+      for (let i = 0; aNames.size && i < rawNodes.length; i++) {
+        if (aNames.has(rawNodes[i].name)) synthCh.push({target: {node: i, path: 'translation'}});
+      }
+      const dynRaw = collectDynamicUvNodes(
+        rawNodes,
+        rawNodeObjects,
+        synthCh.length ? [{channels: synthCh}] : undefined,
+        interactivityExt,
+      );
+      let cumV = 0, cumI = 0;
+      for (const m of rawMeshes) {
+        cumV += m.vertex_count || 0;
+        cumI += m.raw_indices?.length || 0;
+      }
+      for (const pw of pendingRawWm) {
+        const rm = rawMeshes[pw.meshIdx], vc0 = rm?.vertex_count;
+        if (!rm || vc0 > securityLimits.maxVertices || rm.raw_positions.length < vc0 * 3) continue;
+        const pos = rm.raw_positions instanceof Float32Array ? rm.raw_positions : new Float32Array(rm.raw_positions);
+        const norm = rm.raw_normals?.length >= vc0 * 3 ? rm.raw_normals : null;
+        const col: Float32Array | null = rm.raw_colors, si: ArrayLike<number> | null = rm.raw_indices;
+        if (si) {
+          let ok = true;
+          for (let k = 0; k < si.length; k++) {
+            const v = si[k]!;
+            if ((v | 0) !== v || v < 0 || v >= vc0) { ok = false; break; }
+          }
+          if (!ok) continue;
+        }
+        // Ignore scene root transform to match glTF `resolveNodeWorldMatrices`.
+        const wMat = worldOf(pw.nodeIdx, false).elements, isDyn = dynRaw[pw.nodeIdx] === 1;
+        const rg: Uint32Array | null = rm.raw_groups;
+        const vBudget = Math.max(0, securityLimits.maxVertices - (cumV - vc0));
+        const iBudget = Math.max(0, securityLimits.maxIndices - (cumI - (si ? si.length : 0)));
+        if (!rg) {
+          const res = projectWorldMetricPrimitive(pos, norm, si, 0, vc0, wMat, isDyn, pw.specs[0]!, 3, vBudget);
+          if (!res.remap) {
+            rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+            continue;
+          }
+          const n = res.vertexCount;
+          const oP = new Float32Array(n * 3), oN = norm ? new Float32Array(n * 3) : null, oC = col ? new Float32Array(n * 3) : null;
+          for (let k = 0; k < n; k++) {
+            const ov = res.remap[k]! * 3, db = k * 3;
+            oP[db] = pos[ov]!; oP[db + 1] = pos[ov + 1]!; oP[db + 2] = pos[ov + 2]!;
+            if (oN && norm) { oN[db] = norm[ov]!; oN[db + 1] = norm[ov + 1]!; oN[db + 2] = norm[ov + 2]!; }
+            if (oC && col) { oC[db] = col[ov]!; oC[db + 1] = col[ov + 1]!; oC[db + 2] = col[ov + 2]!; }
+          }
+          rm.raw_positions = oP;
+          if (oN) rm.raw_normals = oN;
+          if (oC) rm.raw_colors = oC;
+          rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+          if (res.indices) rm.raw_indices = res.indices;
+          rm.vertex_count = n;
+          cumV += n - vc0;
+          cumI += (res.indices?.length || 0) - (si ? si.length : 0);
+          continue;
+        }
+        const nRg = new Uint32Array(rg);
+        const oP: number[] = [], oN: number[] = [], oC: number[] = [], oU: number[] = [], oI: number[] = [];
+        for (let gi = 0; gi < rg.length >> 2; gi++) {
+          const s = rg[gi * 4]!, c = rg[gi * 4 + 1]!, sp = pw.specs[gi], vO = oP.length / 3;
+          const sl: ArrayLike<number> | null = si
+            ? (ArrayBuffer.isView(si) && 'subarray' in si
+                ? (si as Uint16Array | Uint32Array).subarray(s, s + c)
+                : Array.prototype.slice.call(si, s, s + c))
+            : null;
+          let gRm: ArrayLike<number> | null = null, gUv: Float32Array, gIdx: ArrayLike<number> | null = null, n: number;
+          if (sp) {
+            const res = projectWorldMetricPrimitive(pos, norm, sl, sl ? 0 : s, c, wMat, isDyn, sp, 3, Math.max(0, vBudget - vO));
+            gRm = res.remap; gUv = res.uvs; gIdx = res.indices ?? sl; n = res.vertexCount;
+          } else {
+            // Compact non-WM group vertices via remap table to preserve indexing.
+            const gMap = new Map<number, number>(), rmL: number[] = [], idxL = new Uint32Array(c);
+            for (let k = 0; k < c; k++) {
+              const ov = sl ? sl[k]! : s + k;
+              let nv = gMap.get(ov);
+              if (nv === undefined) {
+                if (vO + rmL.length + 1 > vBudget) {
+                  throw new Error(`Scene exceeds maximum allowed vertices (${vO + rmL.length + 1}/${vBudget})`);
+                }
+                nv = rmL.length; gMap.set(ov, nv); rmL.push(ov);
+              }
+              idxL[k] = nv;
+            }
+            n = rmL.length; gRm = rmL; gIdx = idxL;
+            gUv = new Float32Array(n * 2);
+            if (pw.origUvs) for (let k = 0; k < n; k++) {
+              const ov = rmL[k]! * 2;
+              gUv[k * 2] = pw.origUvs[ov] ?? 0; gUv[k * 2 + 1] = pw.origUvs[ov + 1] ?? 0;
+            }
+          }
+          if (vO + n > vBudget) {
+            throw new Error(`Scene exceeds maximum allowed vertices (${vO + n}/${vBudget})`);
+          }
+          const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi]) || gUv;
+          for (let k = 0; k < n; k++) {
+            const ov = (gRm ? gRm[k]! : k) * 3;
+            oP.push(pos[ov]!, pos[ov + 1]!, pos[ov + 2]!);
+            if (norm) oN.push(norm[ov]!, norm[ov + 1]!, norm[ov + 2]!);
+            if (col) oC.push(col[ov]!, col[ov + 1]!, col[ov + 2]!);
+            oU.push(xfUv[k * 2]!, xfUv[k * 2 + 1]!);
+          }
+          const ic = gIdx ? gIdx.length : n;
+          if (oI.length + ic > iBudget) {
+            throw new Error(`Scene exceeds maximum allowed indices (${oI.length + ic}/${iBudget})`);
+          }
+          nRg[gi * 4] = oI.length; nRg[gi * 4 + 1] = ic;
+          for (let k = 0; k < ic; k++) oI.push((gIdx ? gIdx[k]! : k) + vO);
+        }
+        const tv = oP.length / 3;
+        rm.raw_positions = new Float32Array(oP);
+        if (norm) rm.raw_normals = new Float32Array(oN);
+        if (col) rm.raw_colors = new Float32Array(oC);
+        rm.raw_uvs = new Float32Array(oU);
+        rm.raw_indices = tv > 65535 ? new Uint32Array(oI) : new Uint16Array(oI);
+        rm.raw_groups = nRg;
+        rm.vertex_count = tv;
+        cumV += tv - vc0;
+        cumI += oI.length - (si ? si.length : 0);
+      }
     }
 
     const activeControls = resolveOrbitControlsForScene(activeScene);

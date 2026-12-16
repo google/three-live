@@ -28,6 +28,13 @@
  */
 
 import {getSharedRegistry} from './plugin';
+import {
+  type MaterialUvOptions,
+  type MaterialUvSpace,
+  parseMaterialUv,
+  validateMaterialUvRecord,
+} from './world-metric-uv';
+export {type MaterialUvOptions, type MaterialUvSpace, parseMaterialUv};
 import type {
   AgentOptions,
   AudioCueOptions,
@@ -2919,6 +2926,8 @@ export function validateXRTraits(
       );
     }
   }
+  // Compile-time world-metric UV projection (P2b, TL202).
+  if (materialObj) validateMaterialUvRecord(materialObj, nodeName, pushDiag);
   const scaleObj = asRecord(r['scale']);
   if (scaleObj) {
     checkRange('scale.min', scaleObj['min'], 0.001, 1000);
