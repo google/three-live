@@ -1379,7 +1379,23 @@ export class ThreeJsView implements WebSceneRenderer {
     this.timeOfDayRaw = opts.timeOfDay ?? null;
     this.sunAzimuth = parseSunAzimuth(opts.sunAzimuth, 145);
     this.daylightLamps = parseDaylightLampsMode(opts.daylightLamps);
-    this.skyCfg = opts as unknown as Record<string, unknown>;
+    const rawOpts = opts as unknown as Record<string, unknown>;
+    this.skyCfg = {
+      sky: rawOpts['sky'],
+      clouds: rawOpts['clouds'],
+      skyClouds: rawOpts['skyClouds'],
+      iblNeutrality: rawOpts['iblNeutrality'],
+      iblGroundLift: rawOpts['iblGroundLift'],
+      solarLat: rawOpts['solarLat'],
+      solarLatitude: rawOpts['solarLatitude'],
+      solarLon: rawOpts['solarLon'],
+      solarLongitude: rawOpts['solarLongitude'],
+      solarDate: rawOpts['solarDate'],
+      solarTz: rawOpts['solarTz'],
+      solarTzOffset: rawOpts['solarTzOffset'],
+      northYaw: rawOpts['northYaw'],
+      fog: rawOpts['fog'],
+    };
     if (opts.mood !== undefined && opts.mood !== null) {
       this.activeMoodRaw = opts.mood as string | number | MoodPresetInput;
     }
@@ -6204,7 +6220,7 @@ export class ThreeJsView implements WebSceneRenderer {
           typeof std.emissiveIntensity === 'number'
         ) {
           this.originalEmissiveIntensities.set(m, std.emissiveIntensity);
-          if (this.timeOfDay !== null) this.applyDaylight();
+          if (this.isDaylightOn()) this.applyDaylight();
         }
       },
       upgradeMaterial: (m) => {
@@ -6364,7 +6380,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.originalEmissiveIntensities.set(mat, std.emissiveIntensity);
       }
     }
-    if (this.timeOfDay !== null) this.applyDaylight();
+    if (this.isDaylightOn()) this.applyDaylight();
     if (hadSelected) this.setSelectedMeshes([...this.selectedMeshNames]);
   }
 
@@ -6768,7 +6784,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.toneMappingMode === 'neutral' &&
       !this.hasCustomEnv &&
       (isBuiltInEnv || !this.skyboxTexture) &&
-      this.timeOfDay === null &&
+      !this.isDaylightOn() &&
       !adaptiveEnabled;
     const baseExposure =
       !adaptiveEnabled && this.activeMoodExposure !== null
@@ -6888,11 +6904,18 @@ export class ThreeJsView implements WebSceneRenderer {
     return ['dawn', 'morning', 'day', 'noon', 'golden-hour', 'dusk', 'night'];
   }
 
+  private isDaylightOn(): boolean {
+    return (
+      this.timeOfDay !== null ||
+      Boolean(getSharedRegistry().lightingRuntimeHost?.wantsDaylight?.(this))
+    );
+  }
+
   public setSunAzimuth(deg: number): void {
     this.sunAzimuth = parseSunAzimuth(deg, 145);
     const host = this.ensureLightingRuntimeSynced();
     host?.setSunAzimuth(this, deg, HOST_THREE);
-    if (this.timeOfDay !== null) {
+    if (this.isDaylightOn()) {
       this.applyDaylight();
       this.requestRender();
     }
@@ -6906,7 +6929,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightLamps = parseDaylightLampsMode(mode);
     const host = this.ensureLightingRuntimeSynced();
     host?.setDaylightLamps(this, mode, HOST_THREE);
-    if (this.timeOfDay !== null) {
+    if (this.isDaylightOn()) {
       this.applyDaylight();
       this.requestRender();
     }
@@ -6919,6 +6942,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setSkyConfig(patch: Record<string, unknown>): void {
     this.skyCfg = {...this.skyCfg, ...patch};
     this.applyDaylight();
+    this.applyEffectiveExposure();
     this.requestRender();
   }
 
@@ -7120,7 +7144,7 @@ export class ThreeJsView implements WebSceneRenderer {
         : 'auto';
     if (this.shadowMapsMode === next) return;
     this.shadowMapsMode = next;
-    if (this.timeOfDay === null) {
+    if (!this.isDaylightOn()) {
       this.applyDaylight();
     }
     this.syncShadowState();
@@ -7219,7 +7243,7 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   private fitShadowCastingLight(): void {
     const enabled = Boolean(this.renderer?.shadowMap?.enabled);
-    if (this.timeOfDay !== null) {
+    if (this.isDaylightOn()) {
       return;
     }
     if (!this.hasSceneLights) {
@@ -7560,12 +7584,13 @@ export class ThreeJsView implements WebSceneRenderer {
       pmrem = new THREE.PMREMGenerator(this.renderer);
       this.pmremGenerator = pmrem;
       this.defaultEnvTarget = this.bakeBuiltInEnv('neutral');
-      if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
+      const dlOn = this.isDaylightOn();
+      if (!this.customEnvTarget && !this.hasCustomEnv && !dlOn) {
         this.scene.environment = this.getActiveDefaultEnvTexture();
         if (this.meshObjects.length > 0 || vPr5(this).em.length > 0) {
           this.applyDaylight();
         }
-      } else if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay !== null) {
+      } else if (!this.customEnvTarget && !this.hasCustomEnv && dlOn) {
         this.ensureLightingRuntimeSynced()?.onPmremReady(this, HOST_THREE);
       }
       // Studio PMREM provides full IBL; dial down analytical studio fill lights
@@ -7584,7 +7609,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.defaultEnvTarget = null;
       this.legacyEnvTarget?.dispose();
       this.legacyEnvTarget = null;
-      if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
+      if (!this.customEnvTarget && !this.hasCustomEnv && !this.isDaylightOn()) {
         this.scene.environment = null;
         this.environmentTexture = null;
       }
@@ -7618,7 +7643,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = null;
     this.hasCustomEnv = false;
     const dlEnvTex =
-      this.timeOfDay !== null
+      this.isDaylightOn()
         ? getSharedRegistry().lightingRuntimeHost?.getDaylightEnvTexture(this) ?? null
         : null;
     this.scene.environment = dlEnvTex ?? this.getActiveDefaultEnvTexture();

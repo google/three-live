@@ -374,11 +374,36 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(env.solar?.northYawDeg ?? 0, 15.0, accuracy: 1e-4)
 
     let ctrl = DaylightController()
+    XCTAssertFalse(ctrl.isActive)
     ctrl.setSkyOptions(env.sky)
+    XCTAssertTrue(ctrl.isActive)
     ctrl.setSolarOptions(env.solar)
     ctrl.setFogOptions(env.fog)
     let eval = ctrl.evaluate()!
     XCTAssertEqual(eval.elevationDeg, 10.602515, accuracy: 1e-4)
     XCTAssertEqual(eval.sunAzimuthDeg, 291.544214, accuracy: 1e-4)
+    ctrl.setSkyOptions(nil)
+    XCTAssertTrue(ctrl.isActive)
+    ctrl.setSolarOptions(nil)
+    XCTAssertFalse(ctrl.isActive)
+
+    // Strict ASCII digit dayOfYear, finite fogFactor at large near, and seamless atmospheric/twilight sky
+    XCTAssertEqual(DaylightController.dayOfYear("+202-06-21"), 172)
+    XCTAssertEqual(DaylightController.dayOfYear("2026-+6-21"), 172)
+    let hugeFog = XRFogOptions(type: .linear, color: "#ffffff", near: 300_000, far: 300_000)
+    let ff = DaylightController.fogFactor(hugeFog, distance: 300_000)
+    XCTAssertTrue(ff.isFinite && ff >= 0 && ff <= 1)
+    let twiSky = XRSkyOptions(mode: .twilight, clouds: 0.6)
+    let belowH = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(1, -0.001, 0), state: eval, sky: twiSky)
+    let aboveH = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(1, 0.001, 0), state: eval, sky: twiSky)
+    XCTAssertEqual(belowH.x, aboveH.x, accuracy: 0.05)
+    XCTAssertEqual(belowH.y, aboveH.y, accuracy: 0.05)
+    XCTAssertEqual(belowH.z, aboveH.z, accuracy: 0.05)
+    let customPos = XRSolarPosition(
+      elevationDeg: 10, azimuthDeg: 180, declinationDeg: 0, eqTimeMinutes: 0,
+      dayOfYear: 80, unitDir: SIMD3<Double>(0, 0.17, 0.98))
+    XCTAssertEqual(customPos.dayOfYear, 80)
   }
 }

@@ -806,15 +806,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Procedural equirectangular RGBA8 sRGB DataTexture sky dome (gradient, atmospheric, twilight) with zero ShaderMaterial; identical on WebGL2 and WebGPU."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Parsed from extras.xr.sky (XRSkyOptions) and rendered on the RealityKit procedural sky dome via DaylightController.evaluateSkyDomeColor(direction:state:sky:) and XRLiveRealityKitSession.setSkyOptions."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Parsed from extras.xr.sky (SkyOptions) and rendered on the Filament RGBA16F sky cubemap via DaylightController.evaluateSkyDomeColor(..., sky) and ThreeLiveFilamentRenderer.setSkyOptions."
         }
       }
     },
@@ -825,15 +828,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Seamless 3D-direction fBM cloud layer (0..1) composited into the equirectangular sky DataTexture."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Evaluates the matching 3D value-noise fBM cloud layer in DaylightController.evaluateSkyDomeColor(direction:state:sky:) onto the RealityKit sky dome (128x64 when clouds > 0)."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Evaluates the matching 3D value-noise fBM cloud layer in DaylightController.evaluateSkyDomeColor(..., sky) into Filament's procedural sky cubemap."
         }
       }
     },
@@ -844,15 +850,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Desaturates a dedicated linear-RGB sky copy via neutralizeSkyRgb (plus optional iblGroundLift) for PMREM IBL baking while keeping the visible sky dome vivid."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Parses iblNeutrality/iblGroundLift in XRSkyOptions and provides matching linear Rec. 709 DaylightController.neutralizeSkyRGB; RealityKit does not dynamically rebake runtime PMREM IBL probes from the sky dome."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Parses iblNeutrality/iblGroundLift in SkyOptions, applies DaylightController.neutralizeSkyRgb to Filament's daylight sky-fill light tint, and keeps the studio IndirectLight probe static (no dynamic runtime PMREM cubemap rebake)."
         }
       }
     },
@@ -867,11 +876,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Full Spencer (1971)/NOAA ephemeris via DaylightController.computeSolarPosition (< 0.01 deg parity with Web/Rust/Android) driving RealityKit directional sun light via XRLiveRealityKitSession.setSolarOptions."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Full Spencer (1971)/NOAA ephemeris via DaylightController.computeSolarPosition (< 0.01 deg parity with Web/Rust/iOS) driving Filament directional sun light via ThreeLiveFilamentRenderer.setSolarOptions."
         }
       }
     },
@@ -886,11 +897,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive RealityKit solar declination and equation of time."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Parses ISO YYYY-MM-DD (strict ASCII digits) or day-of-year 1..366 (default 172) in DaylightController.dayOfYear to drive Filament solar declination and equation of time."
         }
       }
     },
@@ -905,11 +918,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "Rotates world-space solar azimuth clockwise around +Y (0 = -Z North) in DaylightController.computeSolarPosition and drives the RealityKit directional sun."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Rotates world-space solar azimuth clockwise around +Y (0 = -Z North) in DaylightController.computeSolarPosition and drives the Filament directional sun."
         }
       }
     },
@@ -920,15 +935,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/p3_sky_fog_solar_test.ts"
+          "test": "three-live/tests/p3_sky_fog_solar_test.ts",
+          "notes": "Hydrates THREE.Fog / THREE.FogExp2 with autoMatchHorizon sync and automatic camera.far expansion/shrinking; round-trips via extras.xr.fog."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift",
+          "notes": "RealityKit has no native built-in distance-fog API; extras.xr.fog and setFog(...) are parsed into XRFogOptions on XRLiveRuntimeSession/DaylightController alongside DaylightController.fogFactor(_:distance:) for host post-process integration."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt",
+          "notes": "Parsed into FogOptions and applied to Filament View.FogOptions (exponential distance approximation with heightFalloff=0, skybox-safe cutOffDistance, and fogColorFromIbl with white multiplier when autoMatchHorizon is true)."
         }
       }
     },

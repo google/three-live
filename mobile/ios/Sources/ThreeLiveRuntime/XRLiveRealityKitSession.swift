@@ -173,7 +173,7 @@
             }
           }
         #else
-          if daylightController.timeOfDay != nil {
+          if daylightController.isActive {
             applyDaylight()
           } else if let exposure = lastStudioExposure {
             installStudioLights(exposure: exposure)
@@ -251,6 +251,9 @@
       session.delegate = collector
       bindEntities()
       applyMaterialEnvBalance(daylightAmbientIntensity: nil)
+      if daylightController.isActive {
+        applyDaylight()
+      }
     }
 
     /// Creates a session from compiled `.glb` bytes and binds it to `root` (typically the
@@ -536,7 +539,7 @@
     /// Updates `sun-azimuth` (`0..360` degrees) and refreshes the RealityKit rig if active.
     public func setSunAzimuth(_ deg: Double) {
       daylightController.setSunAzimuth(deg)
-      if daylightController.timeOfDay != nil {
+      if daylightController.isActive {
         applyDaylight()
       }
     }
@@ -544,9 +547,31 @@
     /// Updates `daylight-lamps` (`"auto"`, `"all-punctual"`, `"on"`, `"off"`).
     public func setDaylightLamps(_ mode: String?) {
       daylightController.setDaylightLamps(mode)
-      if daylightController.timeOfDay != nil {
+      if daylightController.isActive {
         applyDaylight()
       }
+    }
+
+    /// Updates procedural sky / neutral IBL options (`extras.xr.sky`) and refreshes RealityKit daylight.
+    public func setSkyOptions(_ opts: XRSkyOptions?) {
+      daylightController.setSkyOptions(opts)
+      applyDaylight()
+    }
+
+    /// Updates geographic solar ephemeris options (`extras.xr.solar`) and refreshes RealityKit daylight.
+    public func setSolarOptions(_ opts: XRSolarOptions?) {
+      daylightController.setSolarOptions(opts)
+      applyDaylight()
+    }
+
+    /// Updates parsed distance fog options (`extras.xr.fog`) exposed for host post-process integration.
+    public func setFogOptions(_ opts: XRFogOptions?) {
+      daylightController.setFogOptions(opts)
+    }
+
+    /// Parses and updates `<three-live fog="...">` distance fog specification (`"none"` clears).
+    public func setFog(_ raw: String?) {
+      daylightController.setFog(raw)
     }
 
     /// Applies the current `DaylightController` state to RealityKit directional/punctual lights
@@ -651,7 +676,9 @@
           }
         }
 
-        if let skyDome = Self.makeDaylightSkyDomeEntity(state: state) {
+        if let skyDome = Self.makeDaylightSkyDomeEntity(
+          state: state, sky: daylightController.skyOptions)
+        {
           container.addChild(skyDome)
         }
 
@@ -695,10 +722,12 @@
       /// Builds an inverted procedural sky-dome `ModelEntity` sampled from
       /// `DaylightController.evaluateSkyDomeColor` for iOS/macOS RealityKit.
       private static func makeDaylightSkyDomeEntity(
-        state: DaylightState
+        state: DaylightState,
+        sky: XRSkyOptions? = nil
       ) -> ModelEntity? {
-        let width = 64
-        let height = 32
+        let hasClouds = (sky?.clouds ?? 0) > 0
+        let width = hasClouds ? 128 : 64
+        let height = hasClouds ? 64 : 32
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
           let v = (Double(y) + 0.5) / Double(height)
@@ -711,7 +740,7 @@
             let dx = Float(sinPhi * cos(theta))
             let dz = Float(sinPhi * sin(theta))
             let rgb = DaylightController.evaluateSkyDomeColor(
-              direction: SIMD3<Float>(dx, dy, dz), state: state)
+              direction: SIMD3<Float>(dx, dy, dz), state: state, sky: sky)
             let idx = (y * width + x) * 4
             rgba[idx] = UInt8(max(0, min(255, Int(Self.srgbComponent(rgb.x) * 255.0))))
             rgba[idx + 1] = UInt8(max(0, min(255, Int(Self.srgbComponent(rgb.y) * 255.0))))

@@ -16,12 +16,14 @@
 
 package com.google.threelive
 
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -237,6 +239,10 @@ class DaylightController {
   private var _fogOptions: FogOptions? = null
   val fogOptions: FogOptions?
     get() = _fogOptions
+
+  /** True whenever daylight is active via `timeOfDay`, procedural `skyOptions`, or `solarOptions.timeOfDay`. */
+  val isActive: Boolean
+    get() = timeOfDay != null || _skyOptions != null || _solarOptions?.timeOfDay != null
 
   fun setTimeOfDay(value: String?) {
     timeOfDay = parseTimeOfDay(value)
@@ -740,42 +746,179 @@ class DaylightController {
       return (t * t * (3.0 - 2.0 * t)).toFloat()
     }
 
+    private fun skyHash3(ix: Int, iy: Int, iz: Int): Double {
+      var h = (ix * 374761393) + (iy * 668265263) + (iz * 2147483647)
+      h = (h xor (h ushr 13)) * 1274126177
+      val u = (h xor (h ushr 16)).toLong() and 0xffffffffL
+      return u.toDouble() / 4294967295.0
+    }
+
+    private fun skyNoise3(x: Double, y: Double, z: Double): Double {
+      val cx = if (x.isFinite()) floor(x).coerceIn(-1e6, 1e6) else 0.0
+      val cy = if (y.isFinite()) floor(y).coerceIn(-1e6, 1e6) else 0.0
+      val cz = if (z.isFinite()) floor(z).coerceIn(-1e6, 1e6) else 0.0
+      val ix = cx.toInt()
+      val iy = cy.toInt()
+      val iz = cz.toInt()
+      val fx = if (x.isFinite()) x - cx else 0.0
+      val fy = if (y.isFinite()) y - cy else 0.0
+      val fz = if (z.isFinite()) z - cz else 0.0
+      val ux = fx * fx * (3.0 - 2.0 * fx)
+      val uy = fy * fy * (3.0 - 2.0 * fy)
+      val uz = fz * fz * (3.0 - 2.0 * fz)
+      fun lx(dy: Int, dz: Int): Double {
+        val a = skyHash3(ix, iy + dy, iz + dz)
+        return a + (skyHash3(ix + 1, iy + dy, iz + dz) - a) * ux
+      }
+      val n0 = lx(0, 0) + (lx(1, 0) - lx(0, 0)) * uy
+      val n1 = lx(0, 1) + (lx(1, 1) - lx(0, 1)) * uy
+      return n0 + (n1 - n0) * uz
+    }
+
     /**
-     * Evaluates linear RGB procedural sky dome radiance along `(dx, dy, dz)` for a
-     * given [DaylightState]. Mirrors `evaluateSkyDomeColor` in TS and Swift.
+     * Evaluates linear RGB procedural sky dome radiance along `(dx, dy, dz)` for a given
+     * [DaylightState] and optional [SkyOptions] (`GRADIENT`/`ATMOSPHERIC`/`TWILIGHT` plus
+     * seamless 3D fBM clouds). Mirrors `renderEquirectangularSkyRGBA` in `daylight.ts`.
      */
     fun evaluateSkyDomeColor(
       dx: Double,
       dy: Double,
       dz: Double,
       state: DaylightState,
+      sky: SkyOptions? = null,
     ): FloatArray {
       val len = hypot(hypot(dx, dy), dz).let { if (it > 0.0) it else 1.0 }
       val nx = dx / len
       val ny = dy / len
       val nz = dz / len
 
-      if (ny < 0.0) {
-        val g = smoothstep(0.0, 0.25, -ny)
-        return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+      val mode = sky?.mode ?: SkyMode.GRADIENT
+      val clouds = sky?.clouds?.takeIf { it.isFinite() }?.toDouble()?.coerceIn(0.0, 1.0) ?: 0.0
+      if (sky == null || (mode == SkyMode.GRADIENT && clouds <= 0.0)) {
+        if (ny < 0.0) {
+          val g = smoothstep(0.0, 0.25, -ny)
+          return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+        }
+        val zenithT = clamp01(ny).pow(0.55)
+        val base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+        val ld = state.lightDirection
+        val sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2]
+        val clampedDot = max(0.0, sunDot)
+        val halo =
+          clampedDot.pow(if (state.isNight) 24.0 else 14.0) *
+            (if (state.isNight) 0.25 else 0.45)
+        val disc =
+          smoothstep(0.9992, 0.99985, sunDot) * (if (state.isNight) 1.2 else 4.5)
+        val boost = (halo + disc).toFloat()
+        return floatArrayOf(
+          base[0] + state.sunColor[0] * boost,
+          base[1] + state.sunColor[1] * boost,
+          base[2] + state.sunColor[2] * boost,
+        )
       }
 
-      val zenithT = clamp01(ny).pow(0.55)
-      val base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+      fun mix(a: Double, b: Double, t: Double): Double = a + (b - a) * t
+
       val ld = state.lightDirection
-      val sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2]
-      val clampedDot = max(0.0, sunDot)
-      val halo =
-        clampedDot.pow(if (state.isNight) 24.0 else 14.0) *
-          (if (state.isNight) 0.25 else 0.45)
-      val disc =
-        smoothstep(0.9992, 0.99985, sunDot) * (if (state.isNight) 1.2 else 4.5)
-      val boost = (halo + disc).toFloat()
-      return floatArrayOf(
-        base[0] + state.sunColor[0] * boost,
-        base[1] + state.sunColor[1] * boost,
-        base[2] + state.sunColor[2] * boost,
-      )
+      val lLen = hypot(hypot(ld[0].toDouble(), ld[1].toDouble()), ld[2].toDouble()).let {
+        if (it > 0.0) it else 1.0
+      }
+      val ldx = ld[0].toDouble() / lLen
+      val ldy = ld[1].toDouble() / lLen
+      val ldz = ld[2].toDouble() / lLen
+      val night = state.isNight
+      val warmH = 1.0 - smoothstep(0.0, 32.0, max(0.0, state.elevationDeg))
+      val twi =
+        when (mode) {
+          SkyMode.TWILIGHT -> 1.0
+          SkyMode.ATMOSPHERIC -> warmH * (if (night) 0.15 else 0.7)
+          SkyMode.GRADIENT -> 0.0
+        }
+      val hLen = max(1e-6, hypot(ldx, ldz))
+      val hlx = ldx / hLen
+      val hlz = ldz / hLen
+      val nHLen = hypot(nx, nz)
+      val cpx = if (nHLen > 1e-6) nx / nHLen else 1.0
+      val spz = if (nHLen > 1e-6) nz / nHLen else 0.0
+      val gg = if (night) 0.78 else 0.72
+
+      val gnd = ny < 0.0
+      val ay = if (gnd) 0.0 else ny
+      val gb = if (gnd) smoothstep(0.0, 0.25, -ny) else 0.0
+      val zt = if (gnd) 0.0 else ay.pow(if (mode == SkyMode.GRADIENT) 0.55 else 0.48)
+      val hc = state.skyHorizonColor
+      val zc = state.skyZenithColor
+      val gc = state.groundColor
+      val sc = state.sunColor
+      var r = if (gnd) hc[0].toDouble() else mix(hc[0].toDouble(), zc[0].toDouble(), zt)
+      var g = if (gnd) hc[1].toDouble() else mix(hc[1].toDouble(), zc[1].toDouble(), zt)
+      var b = if (gnd) hc[2].toDouble() else mix(hc[2].toDouble(), zc[2].toDouble(), zt)
+      val sd = nx * ldx + ny * ldy + nz * ldz
+      val cd = max(0.0, sd)
+      if (mode != SkyMode.GRADIENT) {
+        val mid = if (mode == SkyMode.TWILIGHT) exp(-((ay - 0.24) / 0.16).pow(2.0)) * 0.45 else 0.0
+        if (mid > 0.0) {
+          r = mix(r, 0.36, mid)
+          g = mix(g, 0.22, mid)
+          b = mix(b, 0.48, mid)
+        } else if (!gnd) {
+          val haze = exp(-ny * 3.4) * 0.22
+          r = mix(r, hc[0].toDouble(), haze)
+          g = mix(g, hc[1].toDouble(), haze)
+          b = mix(b, hc[2].toDouble(), haze)
+        }
+        val belt = (1.0 - ay).pow(4.0) * twi
+        if (belt > 1e-4) {
+          val bw = belt * (0.35 + 0.65 * max(0.0, cpx * hlx + spz * hlz).pow(1.5)) * 0.65
+          r = mix(r, if (mode == SkyMode.TWILIGHT) 0.98 else 0.96, bw)
+          g = mix(g, if (mode == SkyMode.TWILIGHT) 0.44 else 0.58, bw)
+          b = mix(b, if (mode == SkyMode.TWILIGHT) 0.24 else 0.32, bw)
+        }
+      }
+      if (gnd) {
+        r = mix(r, gc[0].toDouble(), gb)
+        g = mix(g, gc[1].toDouble(), gb)
+        b = mix(b, gc[2].toDouble(), gb)
+      }
+      val boostFade = smoothstep(-0.08, 0.04, ny)
+      if (boostFade > 0.0) {
+        val boost =
+          if (mode == SkyMode.GRADIENT) {
+            cd.pow(if (night) 24.0 else 14.0) * (if (night) 0.25 else 0.45) +
+              smoothstep(0.9992, 0.99985, sd) * (if (night) 1.2 else 4.5)
+          } else {
+            val dn = max(1e-6, 1.0 + gg * gg - 2.0 * gg * sd)
+            ((1.0 - gg * gg) / (dn * sqrt(dn))) * (if (night) 0.025 else 0.055 + 0.05 * warmH) +
+              cd.pow(if (night) 48.0 else 32.0) * (if (night) 0.18 else 0.38) +
+              smoothstep(0.9985, 0.9996, sd) * (if (night) 1.4 else 4.5)
+          }
+        r += sc[0].toDouble() * boost * boostFade
+        g += sc[1].toDouble() * boost * boostFade
+        b += sc[2].toDouble() * boost * boostFade
+      }
+      if (!gnd && clouds > 0.0 && ny > 0.01) {
+        val cf = smoothstep(0.03, 0.25, ny)
+        if (cf > 0.0) {
+          val cProj = 1.85 / (ny + 0.28)
+          val px = nx * cProj + 4.2
+          val py = ny * 1.4 - 1.7
+          val pz = nz * cProj + 8.5
+          val fv =
+            0.57 * skyNoise3(px, py, pz) +
+              0.29 * skyNoise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1) +
+              0.14 * skyNoise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2)
+          val lo = 0.74 - clouds * 0.48
+          val mk = smoothstep(lo, lo + 0.26, fv) * cf * min(1.0, clouds * 1.15)
+          if (mk > 1e-4) {
+            val sv = cd.pow(6.0) * (if (night) 0.12 else 0.42)
+            val lb = if (night) 0.16 else 0.86
+            r = mix(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk)
+            g = mix(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk)
+            b = mix(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk)
+          }
+        }
+      }
+      return floatArrayOf(r.toFloat(), g.toFloat(), b.toFloat())
     }
 
     /**
@@ -971,7 +1114,13 @@ class DaylightController {
       val s = date?.trim() ?: return 172
       if (s.isEmpty()) return 172
       val parts = s.split('-')
-      if (parts.size == 3 && parts[0].length == 4 && parts[1].length == 2 && parts[2].length == 2) {
+      if (
+        parts.size == 3 &&
+          parts[0].length == 4 &&
+          parts[1].length == 2 &&
+          parts[2].length == 2 &&
+          parts.all { p -> p.all { it in '0'..'9' } }
+      ) {
         val y = parts[0].toIntOrNull() ?: return 172
         val m = parts[1].toIntOrNull() ?: return 172
         val d = parts[2].toIntOrNull() ?: return 172
@@ -1081,7 +1230,7 @@ class DaylightController {
 
     /** Parses a `<three-live sky="...">` mode string. */
     fun parseSkyMode(raw: String?): SkyMode? =
-      when (raw?.trim()?.lowercase()) {
+      when (raw?.trim()?.lowercase(Locale.ROOT)) {
         "gradient" -> SkyMode.GRADIENT
         "atmospheric" -> SkyMode.ATMOSPHERIC
         "twilight" -> SkyMode.TWILIGHT
@@ -1096,7 +1245,7 @@ class DaylightController {
 
     private fun normalizeFogHex(raw: Any?): String? {
       if (raw is String) {
-        val t = raw.trim().lowercase()
+        val t = raw.trim().lowercase(Locale.ROOT)
         val h =
           when {
             t.startsWith("#") -> t.substring(1)
@@ -1126,7 +1275,7 @@ class DaylightController {
     }
 
     private fun parseFogMap(map: Map<String, Any?>): FogOptions? {
-      val rawType = (map["type"] as? String)?.trim()?.lowercase() ?: ""
+      val rawType = (map["type"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: ""
       if (rawType == "none" || rawType == "off" || rawType == "false") return null
       val fogType =
         when (rawType) {
@@ -1140,7 +1289,7 @@ class DaylightController {
             }
           else -> return null
         }
-      val autoCol = (map["color"] as? String)?.trim()?.lowercase() == "auto"
+      val autoCol = (map["color"] as? String)?.trim()?.lowercase(Locale.ROOT) == "auto"
       val color = normalizeFogHex(map["color"]) ?: "#dbe8f2"
       val autoMatch =
         autoCol || (map["autoMatchHorizon"] ?: map["auto_match_horizon"]) == true
@@ -1179,7 +1328,7 @@ class DaylightController {
       if (asMap != null) return parseFogMap(asMap)
       val s = (raw as? String)?.trim() ?: return null
       if (s.isEmpty()) return null
-      val low = s.lowercase()
+      val low = s.lowercase(Locale.ROOT)
       if (low == "none" || low == "off" || low == "false") return null
       if (s.startsWith("{") && s.endsWith("}")) {
         val parsed =
@@ -1191,14 +1340,14 @@ class DaylightController {
         return parseFogMap(parsed)
       }
       val parts = s.split(Regex("\\s+"))
-      val kind = parts[0].lowercase()
+      val kind = parts[0].lowercase(Locale.ROOT)
       if (kind != "linear" && kind != "exp2") return null
       var color = "#dbe8f2"
       var autoMatch = false
       val nums = ArrayList<Double>()
       for (i in 1 until parts.size) {
         val tok = parts[i]
-        val tl = tok.lowercase()
+        val tl = tok.lowercase(Locale.ROOT)
         if (tl == "auto" || tl == "auto-horizon") {
           autoMatch = true
           continue
@@ -1312,13 +1461,15 @@ class DaylightController {
     fun fogFactor(fog: FogOptions, distance: Float): Float {
       if (!distance.isFinite() || distance <= 0f) return 0f
       if (fog.type == FogType.EXP2) {
-        val d = max(0.0, min(10.0, (fog.density ?: 0.01f).toDouble()))
+        val rawD = fog.density?.takeIf { it.isFinite() }?.toDouble() ?: 0.01
+        val d = max(0.0, min(10.0, rawD))
         val x = d * distance.toDouble()
         return clamp01(1.0 - exp(-(x * x))).toFloat()
       }
-      val near = max(0.0, (fog.near ?: 10f).toDouble())
-      val far = max(near + 0.01, (fog.far ?: 100f).toDouble())
-      return clamp01((distance.toDouble() - near) / (far - near)).toFloat()
+      val near = max(0.0, min(1e6, fog.near?.takeIf { it.isFinite() }?.toDouble() ?: 10.0))
+      val rawFar = fog.far?.takeIf { it.isFinite() }?.toDouble() ?: max(near + 1.0, 100.0)
+      val far = max(near + 0.01, min(1e6, rawFar))
+      return clamp01((distance.toDouble() - near) / max(0.01, far - near)).toFloat()
     }
   }
 }

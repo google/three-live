@@ -3194,6 +3194,10 @@ fn lint_solar_direction_mismatch(scene: &SceneGraph, diagnostics: &mut Vec<Diagn
     };
     let hour = solar.time_of_day.unwrap_or(12.0);
     let pos = crate::daylight::compute_solar_position(solar, hour);
+    // Skip nighttime hours (sun well below horizon) so elevated moonlight rigs do not false-positive.
+    if pos.elevation_deg < -4.0 {
+        return;
+    }
     let sd = pos.unit_dir;
     for light in &scene.lights {
         if light.light_type != "directional" || light.intensity <= 0.0 {

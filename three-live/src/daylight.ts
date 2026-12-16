@@ -921,14 +921,16 @@ function normFogObj(r: Record<string, unknown>): FogOptions | null {
     r['autoMatchHorizon'] === true ||
     r['auto_match_horizon'] === true;
   const extra = ah ? {autoMatchHorizon: true as const} : {};
+  const pn = (v: unknown): number | undefined =>
+    fin(v) ? v : typeof v === 'string' && v.trim() !== '' && fin(+v) ? +v : undefined;
   if (type === 'exp2') {
-    const d = Number(r['density']);
-    return {type, color, density: fin(d) ? cl(d, 0, 10) : 0.01, ...extra};
+    const d = pn(r['density']);
+    return {type, color, density: d !== undefined ? cl(d, 0, 10) : 0.01, ...extra};
   }
-  const n = Number(r['near']);
-  const f = Number(r['far']);
-  const near = fin(n) ? cl(n, 0, 1e6) : 10;
-  return {type, color, near, far: fin(f) ? cl(f, near + 0.01, 1e6) : Math.max(near + 1, 100), ...extra};
+  const n = pn(r['near']);
+  const f = pn(r['far']);
+  const near = n !== undefined ? cl(n, 0, 1e6) : 10;
+  return {type, color, near, far: f !== undefined ? Math.max(near + 0.01, cl(f, 0, 1e6)) : Math.max(near + 1, 100), ...extra};
 }
 
 /** Parses `<three-live fog="...">` (`linear`/`exp2`/`none`/JSON) or plain object. */
@@ -1063,12 +1065,15 @@ export function parseSolarFromXR(xrRaw: unknown): SolarOptions | null {
   if (latitude === undefined) return null;
   const longitude = clampRange(r['longitude'], -180, 180);
   const dr = r['date'];
+  const drs = typeof dr === 'string' ? dr.trim() : '';
   const date =
-    typeof dr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dr.trim())
-      ? dr.trim()
+    /^\d{4}-\d{2}-\d{2}$/.test(drs)
+      ? drs
       : fin(dr)
         ? cl(Math.round(dr), 1, 366)
-        : undefined;
+        : drs !== '' && fin(+drs)
+          ? cl(Math.round(+drs), 1, 366)
+          : undefined;
   const timeOfDay = parseTimeOfDay(r['timeOfDay'] ?? r['time_of_day']);
   const tzOffsetHours = clampRange(r['tzOffsetHours'] ?? r['tz_offset_hours'] ?? r['tzOffset'], -14, 14);
   const ny = r['northYawDeg'] ?? r['north_yaw_deg'] ?? r['northYaw'];
@@ -1097,7 +1102,7 @@ export function neutralizeSkyRgb(
   const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   let [or, og, ob] = [r + (l - r) * n, g + (l - g) * n, b + (l - b) * n];
   if (isGround && gl > 0) {
-    const a = gl * clamp01(groundFactor);
+    const a = gl * (fin(groundFactor) ? clamp01(groundFactor) : 0);
     const bl = Math.max(0.55, l);
     const w = 0.02 * (1 - n);
     or += (bl * (1 + w) - or) * a;
@@ -1140,8 +1145,8 @@ function linToSrgbU8(v: number): number {
  */
 export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array {
   const {PI, sin, cos, pow, exp, max, hypot, sqrt, floor, asin} = Math;
-  const w = cl(Math.round(opts.width ?? 256), 4, 2048);
-  const h = cl(Math.round(opts.height ?? 128), 2, 1024);
+  const w = cl(Math.round(fin(opts.width) ? opts.width : 256), 4, 2048);
+  const h = cl(Math.round(fin(opts.height) ? opts.height : 128), 2, 1024);
   const out = opts.out && opts.out.length >= w * h * 4 ? opts.out : new Uint8Array(w * h * 4);
   const mode: SkyMode = opts.mode ?? 'gradient';
   const {zenithColor: zc, horizonColor: hc, groundColor: gc, sunColor: sc} = opts;
@@ -1171,85 +1176,90 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
     const ny = sin(lat);
     const cLat = cos(lat);
     const gnd = ny < 0;
+    const ay = gnd ? 0 : ny;
     const gb = gnd ? smoothstep(0, 0.25, -ny) : 0;
     const glf = gnd ? smoothstep(0, 0.3, -ny) : 0;
     const zt = gnd ? 0 : pow(ny, mode === 'gradient' ? 0.55 : 0.48);
     const haze = gnd ? 0 : exp(-ny * 3.4) * 0.22;
-    const belt = gnd ? 0 : pow(1 - ny, 4) * twi;
-    const mid = !gnd && mode === 'twilight' ? exp(-pow((ny - 0.24) / 0.16, 2)) * 0.45 : 0;
+    const belt = pow(1 - ay, 4) * twi;
+    const mid = mode === 'twilight' ? exp(-pow((ay - 0.24) / 0.16, 2)) * 0.45 : 0;
+    const boostFade = smoothstep(-0.08, 0.04, ny);
     const cf = !gnd && clouds > 0 && ny > 0.01 ? smoothstep(0.03, 0.25, ny) : 0;
     const cProj = cf > 0 ? 1.85 / (ny + 0.28) : 0;
 
     for (let x = 0; x < w; x++) {
       const nx = cLat * cp[x]!;
       const nz = cLat * sp[x]!;
-      let r: number;
-      let g: number;
-      let b: number;
+      let r = gnd ? hc[0] : lerp(hc[0], zc[0], zt);
+      let g = gnd ? hc[1] : lerp(hc[1], zc[1], zt);
+      let b = gnd ? hc[2] : lerp(hc[2], zc[2], zt);
+      const sd = nx * ldx + ny * ldy + nz * ldz;
+      const cd = sd > 0 ? sd : 0;
+      if (mode !== 'gradient') {
+        if (mid) {
+          r = lerp(r, 0.36, mid);
+          g = lerp(g, 0.22, mid);
+          b = lerp(b, 0.48, mid);
+        } else if (!gnd) {
+          r = lerp(r, hc[0], haze);
+          g = lerp(g, hc[1], haze);
+          b = lerp(b, hc[2], haze);
+        }
+        if (belt > 1e-4) {
+          const bw = belt * (0.35 + 0.65 * pow(max(0, cp[x]! * hlx + sp[x]! * hlz), 1.5)) * 0.65;
+          r = lerp(r, mode === 'twilight' ? 0.98 : 0.96, bw);
+          g = lerp(g, mode === 'twilight' ? 0.44 : 0.58, bw);
+          b = lerp(b, mode === 'twilight' ? 0.24 : 0.32, bw);
+        }
+      }
       if (gnd) {
-        r = lerp(hc[0], gc[0], gb);
-        g = lerp(hc[1], gc[1], gb);
-        b = lerp(hc[2], gc[2], gb);
-      } else {
-        r = lerp(hc[0], zc[0], zt);
-        g = lerp(hc[1], zc[1], zt);
-        b = lerp(hc[2], zc[2], zt);
-        const sd = nx * ldx + ny * ldy + nz * ldz;
-        const cd = sd > 0 ? sd : 0;
+        r = lerp(r, gc[0], gb);
+        g = lerp(g, gc[1], gb);
+        b = lerp(b, gc[2], gb);
+      }
+      if (boostFade > 0) {
         let boost: number;
         if (mode === 'gradient') {
-          boost = pow(cd, night ? 24 : 14) * (night ? 0.25 : 0.45) + smoothstep(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5);
+          boost =
+            pow(cd, night ? 24 : 14) * (night ? 0.25 : 0.45) +
+            smoothstep(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5);
         } else {
-          if (mid) {
-            r = lerp(r, 0.36, mid);
-            g = lerp(g, 0.22, mid);
-            b = lerp(b, 0.48, mid);
-          } else {
-            r = lerp(r, hc[0], haze);
-            g = lerp(g, hc[1], haze);
-            b = lerp(b, hc[2], haze);
-          }
-          if (belt > 1e-4) {
-            const bw = belt * (0.35 + 0.65 * pow(max(0, cp[x]! * hlx + sp[x]! * hlz), 1.5)) * 0.65;
-            r = lerp(r, mode === 'twilight' ? 0.98 : 0.96, bw);
-            g = lerp(g, mode === 'twilight' ? 0.44 : 0.58, bw);
-            b = lerp(b, mode === 'twilight' ? 0.24 : 0.32, bw);
-          }
           const dn = 1 + gg * gg - 2 * gg * sd;
           boost =
             ((1 - gg * gg) / (dn * sqrt(dn))) * (night ? 0.025 : 0.055 + 0.05 * warmH) +
             pow(cd, night ? 48 : 32) * (night ? 0.18 : 0.38) +
             smoothstep(0.9985, 0.9996, sd) * (night ? 1.4 : 4.5);
-          if (night && ny > 0.08) {
-            const sh = hash3(floor(nx * 190 + 256), floor(ny * 190 + 256), floor(nz * 190 + 256));
-            if (sh > 0.9972) {
-              const st = ((sh - 0.9972) / 0.0028) * smoothstep(0.08, 0.35, ny) * 0.65;
-              r += st * 0.92;
-              g += st * 0.95;
-              b += st;
-            }
-          }
         }
+        boost *= boostFade;
         r += sc[0] * boost;
         g += sc[1] * boost;
         b += sc[2] * boost;
-        if (cf > 0) {
-          const px = nx * cProj + 4.2;
-          const py = ny * 1.4 - 1.7;
-          const pz = nz * cProj + 8.5;
-          const fv =
-            0.57 * noise3(px, py, pz) +
-            0.29 * noise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1) +
-            0.14 * noise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2);
-          const lo = 0.74 - clouds * 0.48;
-          const mk = smoothstep(lo, lo + 0.26, fv) * cf * Math.min(1, clouds * 1.15);
-          if (mk > 1e-4) {
-            const sv = pow(cd, 6) * (night ? 0.12 : 0.42);
-            const lb = night ? 0.16 : 0.86;
-            r = lerp(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk);
-            g = lerp(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk);
-            b = lerp(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk);
-          }
+      }
+      if (!gnd && mode !== 'gradient' && night && ny > 0.08) {
+        const sh = hash3(floor(nx * 190 + 256), floor(ny * 190 + 256), floor(nz * 190 + 256));
+        if (sh > 0.9972) {
+          const st = ((sh - 0.9972) / 0.0028) * smoothstep(0.08, 0.35, ny) * 0.65;
+          r += st * 0.92;
+          g += st * 0.95;
+          b += st;
+        }
+      }
+      if (cf > 0) {
+        const px = nx * cProj + 4.2;
+        const py = ny * 1.4 - 1.7;
+        const pz = nz * cProj + 8.5;
+        const fv =
+          0.57 * noise3(px, py, pz) +
+          0.29 * noise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1) +
+          0.14 * noise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2);
+        const lo = 0.74 - clouds * 0.48;
+        const mk = smoothstep(lo, lo + 0.26, fv) * cf * Math.min(1, clouds * 1.15);
+        if (mk > 1e-4) {
+          const sv = pow(cd, 6) * (night ? 0.12 : 0.42);
+          const lb = night ? 0.16 : 0.86;
+          r = lerp(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk);
+          g = lerp(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk);
+          b = lerp(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk);
         }
       }
       if (neut > 0 || gLift > 0) {

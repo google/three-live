@@ -930,11 +930,20 @@ export function hydrateGLBDataToThree(
 
   // 6b. Scene-level `extras.xr.fog` hydration
   const rf = gltf?.scenes?.[gltf.scene || 0]?.extras?.xr?.fog ?? gltf?.asset?.extras?.xr?.fog;
+  const rawFogCol = typeof rf?.color === 'string' ? rf.color.trim().toLowerCase() : '';
+  const fogCol = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(rawFogCol) ? rawFogCol : '#dbe8f2';
+  const clampFogN = (v: unknown, lo: number, hi: number, fb: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+  const fogNear = clampFogN(rf?.near, 0, 1e6, 10);
   const fog =
     rf?.type === 'linear' && THREE.Fog
-      ? new THREE.Fog(rf.color || '#dbe8f2', rf.near ?? 10, rf.far ?? 100)
+      ? new THREE.Fog(
+          fogCol,
+          fogNear,
+          Math.max(fogNear + 0.01, clampFogN(rf?.far, 0, 1e6, Math.max(fogNear + 1, 100))),
+        )
       : rf?.type === 'exp2' && THREE.FogExp2
-        ? new THREE.FogExp2(rf.color || '#dbe8f2', rf.density ?? 0.01)
+        ? new THREE.FogExp2(fogCol, clampFogN(rf?.density, 0, 10, 0.01))
         : null;
 
   // 7. Interactive behavior graph (`KHR_interactivity`)

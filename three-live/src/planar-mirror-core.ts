@@ -2291,7 +2291,22 @@ export class PlanarMirrorControllerCore {
         const renderPass = (rt: WebGLRenderTarget): void => {
           renderer.setRenderTarget(rt);
           if (!caps.isWebGPU) renderer.clear?.();
-          renderer.render(scene, this.virtualCamera);
+          // Re-center the procedural daylight sky dome on the reflected virtual camera so
+          // reflections never suffer parallax or clip outside the dome sphere beyond 25 m.
+          const skyDome = scene.getObjectByName?.('__three_live_daylight_sky__');
+          if (skyDome?.visible && skyDome.position) {
+            const {x, y, z} = skyDome.position;
+            skyDome.position.copy(this.virtualCamera.position);
+            skyDome.updateMatrixWorld?.(true);
+            try {
+              renderer.render(scene, this.virtualCamera);
+            } finally {
+              skyDome.position.set(x, y, z);
+              skyDome.updateMatrixWorld?.(true);
+            }
+          } else {
+            renderer.render(scene, this.virtualCamera);
+          }
           if (caps.needsPostResolveMipmaps && rt.samples > 0 && rt.texture?.generateMipmaps) {
             renderer.backend?.generateMipmaps?.(rt.texture);
           }

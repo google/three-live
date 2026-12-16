@@ -117,6 +117,22 @@ public struct XRSolarPosition: Equatable, Sendable {
   public let eqTimeMinutes: Double
   public let dayOfYear: Int
   public let unitDir: SIMD3<Double>
+
+  public init(
+    elevationDeg: Double,
+    azimuthDeg: Double,
+    declinationDeg: Double,
+    eqTimeMinutes: Double,
+    dayOfYear: Int,
+    unitDir: SIMD3<Double>
+  ) {
+    self.elevationDeg = elevationDeg
+    self.azimuthDeg = azimuthDeg
+    self.declinationDeg = declinationDeg
+    self.eqTimeMinutes = eqTimeMinutes
+    self.dayOfYear = dayOfYear
+    self.unitDir = unitDir
+  }
 }
 
 /// Declarative lighting mood preset overriding physical time-of-day defaults
@@ -221,6 +237,12 @@ public final class DaylightController {
   public private(set) var solarOptions: XRSolarOptions?
   public private(set) var fogOptions: XRFogOptions?
   private var activeMoodRaw: String?
+
+  /// True whenever daylight is activated via `timeOfDay`, procedural `skyOptions`, or
+  /// `solarOptions.timeOfDay`.
+  public var isActive: Bool {
+    timeOfDay != nil || skyOptions != nil || solarOptions?.timeOfDay != nil
+  }
 
   public static let presets: [String: Double] = [
     "dawn": 6.0,
@@ -745,11 +767,43 @@ public final class DaylightController {
     return Float(u * u * (3.0 - 2.0 * u))
   }
 
+  private static func skyHash3(_ ix: Int32, _ iy: Int32, _ iz: Int32) -> Double {
+    let raw = (ix &* 374_761_393) &+ (iy &* 668_265_263) &+ (iz &* 2_147_483_647)
+    var u = UInt32(bitPattern: raw)
+    u = (u ^ (u >> 13)) &* 1_274_126_177
+    u = u ^ (u >> 16)
+    return Double(u) / 4_294_967_295.0
+  }
+
+  private static func skyNoise3(_ x: Double, _ y: Double, _ z: Double) -> Double {
+    let cx = x.isFinite ? max(-1_000_000.0, min(1_000_000.0, floor(x))) : 0.0
+    let cy = y.isFinite ? max(-1_000_000.0, min(1_000_000.0, floor(y))) : 0.0
+    let cz = z.isFinite ? max(-1_000_000.0, min(1_000_000.0, floor(z))) : 0.0
+    let ix = Int32(cx)
+    let iy = Int32(cy)
+    let iz = Int32(cz)
+    let fx = x.isFinite ? x - cx : 0.0
+    let fy = y.isFinite ? y - cy : 0.0
+    let fz = z.isFinite ? z - cz : 0.0
+    let ux = fx * fx * (3.0 - 2.0 * fx)
+    let uy = fy * fy * (3.0 - 2.0 * fy)
+    let uz = fz * fz * (3.0 - 2.0 * fz)
+    func lx(_ dy: Int32, _ dz: Int32) -> Double {
+      let a = skyHash3(ix, iy &+ dy, iz &+ dz)
+      return a + (skyHash3(ix &+ 1, iy &+ dy, iz &+ dz) - a) * ux
+    }
+    let n0 = lx(0, 0) + (lx(1, 0) - lx(0, 0)) * uy
+    let n1 = lx(0, 1) + (lx(1, 1) - lx(0, 1)) * uy
+    return n0 + (n1 - n0) * uz
+  }
+
   /// Evaluates linear RGB procedural sky dome radiance along `direction` for a
-  /// given `DaylightState`. Mirrors `evaluateSkyDomeColor` in TS and Kotlin.
+  /// given `DaylightState` and optional `XRSkyOptions` (`gradient`/`atmospheric`/`twilight`
+  /// plus seamless 3D fBM `clouds`). Mirrors `renderEquirectangularSkyRGBA` in `daylight.ts`.
   public static func evaluateSkyDomeColor(
     direction: SIMD3<Float>,
-    state: DaylightState
+    state: DaylightState,
+    sky: XRSkyOptions? = nil
   ) -> SIMD3<Float> {
     let len = Double(simd_length(direction))
     let inv = len > 0.0 ? 1.0 / len : 1.0
@@ -757,20 +811,127 @@ public final class DaylightController {
     let ny = Double(direction.y) * inv
     let nz = Double(direction.z) * inv
 
-    if ny < 0.0 {
-      let g = smoothstep(0.0, 0.25, -ny)
-      return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+    let mode = sky?.mode ?? .gradient
+    let clouds = sky?.clouds.flatMap { $0.isFinite ? max(0.0, min(1.0, Double($0))) : nil } ?? 0.0
+    if sky == nil || (mode == .gradient && clouds <= 0.0) {
+      if ny < 0.0 {
+        let g = smoothstep(0.0, 0.25, -ny)
+        return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+      }
+      let zenithT = pow(clamp01(ny), 0.55)
+      let base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+      let ld = state.lightDirection
+      let sunDot = nx * Double(ld.x) + ny * Double(ld.y) + nz * Double(ld.z)
+      let clampedDot = max(0.0, sunDot)
+      let halo = pow(clampedDot, state.isNight ? 24.0 : 14.0) * (state.isNight ? 0.25 : 0.45)
+      let disc = smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5)
+      let boost = Float(halo + disc)
+      return base + state.sunColor * boost
     }
 
-    let zenithT = pow(clamp01(ny), 0.55)
-    let base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+    let ss: (Double, Double, Double) -> Double = { e0, e1, v in
+      let t = max(0.0, min(1.0, (v - e0) / (e1 - e0)))
+      return t * t * (3.0 - 2.0 * t)
+    }
+    let mix: (Double, Double, Double) -> Double = { a, b, t in a + (b - a) * t }
+
     let ld = state.lightDirection
-    let sunDot = nx * Double(ld.x) + ny * Double(ld.y) + nz * Double(ld.z)
-    let clampedDot = max(0.0, sunDot)
-    let halo = pow(clampedDot, state.isNight ? 24.0 : 14.0) * (state.isNight ? 0.25 : 0.45)
-    let disc = smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5)
-    let boost = Float(halo + disc)
-    return base + state.sunColor * boost
+    let lLen = sqrt(Double(ld.x) * Double(ld.x) + Double(ld.y) * Double(ld.y) + Double(ld.z) * Double(ld.z))
+    let lInv = lLen > 0.0 ? 1.0 / lLen : 1.0
+    let ldx = Double(ld.x) * lInv
+    let ldy = Double(ld.y) * lInv
+    let ldz = Double(ld.z) * lInv
+    let night = state.isNight
+    let warmH = 1.0 - ss(0.0, 32.0, max(0.0, state.elevationDeg))
+    let twi = mode == .twilight ? 1.0 : (mode == .atmospheric ? warmH * (night ? 0.15 : 0.7) : 0.0)
+    let hLen = max(1e-6, sqrt(ldx * ldx + ldz * ldz))
+    let hlx = ldx / hLen
+    let hlz = ldz / hLen
+    let nHLen = sqrt(nx * nx + nz * nz)
+    let cpx = nHLen > 1e-6 ? nx / nHLen : 1.0
+    let spz = nHLen > 1e-6 ? nz / nHLen : 0.0
+    let gg = night ? 0.78 : 0.72
+
+    let gnd = ny < 0.0
+    let ay = gnd ? 0.0 : ny
+    let gb = gnd ? ss(0.0, 0.25, -ny) : 0.0
+    let zt = gnd ? 0.0 : pow(ay, mode == .gradient ? 0.55 : 0.48)
+    let hc = state.skyHorizonColor
+    let zc = state.skyZenithColor
+    let gc = state.groundColor
+    let sc = state.sunColor
+    var r = gnd ? Double(hc.x) : mix(Double(hc.x), Double(zc.x), zt)
+    var g = gnd ? Double(hc.y) : mix(Double(hc.y), Double(zc.y), zt)
+    var b = gnd ? Double(hc.z) : mix(Double(hc.z), Double(zc.z), zt)
+    let sd = nx * ldx + ny * ldy + nz * ldz
+    let cd = max(0.0, sd)
+    if mode != .gradient {
+      let mid = mode == .twilight ? exp(-pow((ay - 0.24) / 0.16, 2.0)) * 0.45 : 0.0
+      if mid > 0.0 {
+        r = mix(r, 0.36, mid)
+        g = mix(g, 0.22, mid)
+        b = mix(b, 0.48, mid)
+      } else if !gnd {
+        let haze = exp(-ny * 3.4) * 0.22
+        r = mix(r, Double(hc.x), haze)
+        g = mix(g, Double(hc.y), haze)
+        b = mix(b, Double(hc.z), haze)
+      }
+      let belt = pow(1.0 - ay, 4.0) * twi
+      if belt > 1e-4 {
+        let azAlign = max(0.0, cpx * hlx + spz * hlz)
+        let bw = belt * (0.35 + 0.65 * pow(azAlign, 1.5)) * 0.65
+        r = mix(r, mode == .twilight ? 0.98 : 0.96, bw)
+        g = mix(g, mode == .twilight ? 0.44 : 0.58, bw)
+        b = mix(b, mode == .twilight ? 0.24 : 0.32, bw)
+      }
+    }
+    if gnd {
+      r = mix(r, Double(gc.x), gb)
+      g = mix(g, Double(gc.y), gb)
+      b = mix(b, Double(gc.z), gb)
+    }
+    let boostFade = ss(-0.08, 0.04, ny)
+    if boostFade > 0.0 {
+      let boost: Double
+      if mode == .gradient {
+        boost =
+          pow(cd, night ? 24.0 : 14.0) * (night ? 0.25 : 0.45)
+          + ss(0.9992, 0.99985, sd) * (night ? 1.2 : 4.5)
+      } else {
+        let dn = max(1e-6, 1.0 + gg * gg - 2.0 * gg * sd)
+        boost =
+          ((1.0 - gg * gg) / (dn * sqrt(dn))) * (night ? 0.025 : 0.055 + 0.05 * warmH)
+          + pow(cd, night ? 48.0 : 32.0) * (night ? 0.18 : 0.38)
+          + ss(0.9985, 0.9996, sd) * (night ? 1.4 : 4.5)
+      }
+      r += Double(sc.x) * boost * boostFade
+      g += Double(sc.y) * boost * boostFade
+      b += Double(sc.z) * boost * boostFade
+    }
+    if !gnd && clouds > 0.0 && ny > 0.01 {
+      let cf = ss(0.03, 0.25, ny)
+      if cf > 0.0 {
+        let cProj = 1.85 / (ny + 0.28)
+        let px = nx * cProj + 4.2
+        let py = ny * 1.4 - 1.7
+        let pz = nz * cProj + 8.5
+        let fv =
+          0.57 * skyNoise3(px, py, pz)
+          + 0.29 * skyNoise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1)
+          + 0.14 * skyNoise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2)
+        let lo = 0.74 - clouds * 0.48
+        let mk = ss(lo, lo + 0.26, fv) * cf * min(1.0, clouds * 1.15)
+        if mk > 1e-4 {
+          let sv = pow(cd, 6.0) * (night ? 0.12 : 0.42)
+          let lb = night ? 0.16 : 0.86
+          r = mix(r, lb * (0.45 * Double(hc.x) + 0.55 * Double(sc.x)) + Double(sc.x) * sv, mk)
+          g = mix(g, lb * (0.45 * Double(hc.y) + 0.55 * Double(sc.y)) + Double(sc.y) * sv, mk)
+          b = mix(b, lb * (0.45 * Double(hc.z) + 0.55 * Double(sc.z)) + Double(sc.z) * sv, mk)
+        }
+      }
+    }
+    return SIMD3<Float>(Float(r), Float(g), Float(b))
   }
 
   /// Returns true for glossy transparent architectural glazing (`transparent`,
@@ -990,7 +1151,8 @@ public final class DaylightController {
     if s.isEmpty { return 172 }
     let parts = s.split(separator: "-", omittingEmptySubsequences: false)
     if parts.count == 3 && parts[0].count == 4 && parts[1].count == 2 && parts[2].count == 2 {
-      guard let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+      guard parts.allSatisfy({ $0.allSatisfy({ $0.isASCII && $0.isWholeNumber }) }),
+        let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
         m >= 1 && m <= 12
       else { return 172 }
       let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
@@ -1130,7 +1292,7 @@ public final class DaylightController {
         h.removeFirst(2)
       }
       let chars = Array(h)
-      guard chars.allSatisfy({ $0.isHexDigit }) else { return nil }
+      guard chars.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
       if chars.count == 3 {
         return "#" + String([chars[0], chars[0], chars[1], chars[1], chars[2], chars[2]])
       }
@@ -1324,12 +1486,14 @@ public final class DaylightController {
   public static func fogFactor(_ fog: XRFogOptions, distance: Float) -> Float {
     guard distance.isFinite, distance > 0 else { return 0 }
     if fog.type == .exp2 {
-      let d = Double(max(0, min(10, fog.density ?? 0.01)))
+      let rawD = fog.density.flatMap { $0.isFinite ? Double($0) : nil } ?? 0.01
+      let d = max(0.0, min(10.0, rawD))
       let x = d * Double(distance)
       return Float(clamp01(1.0 - exp(-(x * x))))
     }
-    let near = Double(max(0, fog.near ?? 10))
-    let far = Double(max(near + 0.01, Double(fog.far ?? 100)))
-    return Float(clamp01((Double(distance) - near) / (far - near)))
+    let near = max(0.0, min(1e6, fog.near.flatMap { $0.isFinite ? Double($0) : nil } ?? 10.0))
+    let rawFar = fog.far.flatMap { $0.isFinite ? Double($0) : nil } ?? max(near + 1.0, 100.0)
+    let far = max(near + 0.01, min(1e6, rawFar))
+    return Float(clamp01((Double(distance) - near) / max(0.01, far - near)))
   }
 }

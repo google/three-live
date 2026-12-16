@@ -2365,12 +2365,25 @@ fn render_viewport_impl(
                                         let dist = (fx * fx + fy * fy + fz * fz).sqrt();
                                         let ff = crate::daylight::fog_factor(fog, dist);
                                         if ff > 1e-4 {
+                                            let srgb_to_lin = |s: f32| -> f32 {
+                                                if s <= 0.04045 {
+                                                    s / 12.92
+                                                } else {
+                                                    ((s + 0.055) / 1.055).powf(2.4)
+                                                }
+                                            };
+                                            let lin_to_srgb = |l: f32| -> f32 {
+                                                if l <= 0.0031308 {
+                                                    l * 12.92
+                                                } else {
+                                                    1.055 * l.powf(1.0 / 2.4) - 0.055
+                                                }
+                                            };
                                             for c in 0..3 {
-                                                let s0 = (rgba[c] as f32) / 255.0;
-                                                let s1 = (scene_fog_rgb[c] as f32) / 255.0;
-                                                let l0 = s0 * s0;
-                                                let l1 = s1 * s1;
-                                                let blended = (l0 + (l1 - l0) * ff).sqrt();
+                                                let l0 = srgb_to_lin((rgba[c] as f32) / 255.0);
+                                                let l1 =
+                                                    srgb_to_lin((scene_fog_rgb[c] as f32) / 255.0);
+                                                let blended = lin_to_srgb(l0 + (l1 - l0) * ff);
                                                 rgba[c] =
                                                     (blended * 255.0).round().clamp(0.0, 255.0)
                                                         as u8;

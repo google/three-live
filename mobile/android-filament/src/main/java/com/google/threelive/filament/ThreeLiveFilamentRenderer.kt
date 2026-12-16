@@ -347,6 +347,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun clear() {
     if (disposed) return
     envBalancedMaterials.clear()
+    daylightController.setSkyOptions(null)
+    daylightController.setSolarOptions(null)
+    setFogOptions(null)
+    if (!daylightController.isActive && (daylightSkybox != null || daylightSkyTexture != null)) {
+      scene.skybox = null
+      daylightSkybox?.let { engine.destroySkybox(it) }
+      daylightSkybox = null
+      daylightSkyTexture?.let { engine.destroyTexture(it) }
+      daylightSkyTexture = null
+    }
     destroyAsset()
     clearDynamicMeshes()
   }
@@ -455,7 +465,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
   }
 
-  /** Configures Filament's view distance fog from cross-platform `FogOptions` (`null` disables). */
+  /**
+   * Configures Filament's view distance fog from cross-platform `FogOptions` (`null` disables).
+   * Filament's `View.FogOptions` implements exponential distance fog (`distance` + `density`),
+   * approximating both `linear` (`density ≈ 2.5 / (far - near)`) and `exp2` curves uniformly
+   * across height (`heightFalloff = 0f`) while cutting off before the skybox (`cutOffDistance`).
+   */
   fun setFogOptions(fog: com.google.threelive.FogOptions?) {
     if (disposed) return
     daylightController.setFogOptions(fog)
@@ -464,20 +479,35 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       opts.enabled = false
     } else {
       opts.enabled = true
+      // Filament multiplies `color * IBL` when `fogColorFromIbl` is enabled; use white to avoid double-tinting.
       opts.color =
-        com.google.threelive.DaylightController.parseMoodColor(fog.color)
-          ?: floatArrayOf(0.71f, 0.81f, 0.89f)
+        if (fog.autoMatchHorizon) {
+          floatArrayOf(1f, 1f, 1f)
+        } else {
+          com.google.threelive.DaylightController.parseMoodColor(fog.color)
+            ?: floatArrayOf(0.71f, 0.81f, 0.89f)
+        }
       opts.maximumOpacity = 1.0f
+      opts.heightFalloff = 0f
       opts.fogColorFromIbl = fog.autoMatchHorizon
+      val farD: Double
       if (fog.type == com.google.threelive.FogType.EXP2) {
+        val densD = (fog.density?.takeIf { it.isFinite() }?.toDouble() ?: 0.01).coerceIn(0.0, 10.0)
         opts.distance = 0f
-        opts.density = (fog.density ?: 0.01f).coerceIn(0f, 10f)
+        opts.density = densD.toFloat()
+        farD = if (densD > 1e-6) (4.0 / densD).coerceAtMost(1e5) else 1e5
       } else {
-        val near = (fog.near ?: 10f).coerceAtLeast(0f)
-        val far = (fog.far ?: 100f).coerceAtLeast(near + 0.01f)
-        opts.distance = near
-        opts.density = (2.5f / (far - near)).coerceIn(0.0001f, 10f)
+        val nearD = (fog.near?.takeIf { it.isFinite() }?.toDouble() ?: 10.0).coerceIn(0.0, 1e6)
+        farD =
+          (fog.far?.takeIf { it.isFinite() }?.toDouble() ?: kotlin.math.max(nearD + 1.0, 100.0))
+            .coerceIn(0.0, 1e6)
+            .coerceAtLeast(nearD + 0.01)
+        val span = (farD - nearD).coerceAtLeast(0.01)
+        opts.distance = nearD.toFloat()
+        opts.density = (2.5 / span).coerceIn(0.0001, 10.0).toFloat()
       }
+      // Prevent Filament's default +Infinity cutoff from fogging the skybox.
+      opts.cutOffDistance = kotlin.math.max(1e5f, (farD * 100.0).coerceAtMost(1e7).toFloat())
     }
     filamentView.fogOptions = opts
   }
@@ -597,7 +627,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     } else {
       setBloomOptions(false, 0f)
     }
-    if (daylightController.timeOfDay != null) {
+    if (daylightController.isActive) {
       applyDaylight()
     }
   }
@@ -1756,7 +1786,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val shadowsDisabled = shadowMapsMode == "off"
     val index = sceneIndex
     val hasScenePunctualLights = index?.punctualLights?.any { it.intensity > 0f } == true
-    val timeOfDayActive = daylightController.timeOfDay != null
+    val timeOfDayActive = daylightController.isActive
     val useStudioLights = studioLightsEnabled(hasScenePunctualLights, timeOfDayActive)
     val shadowLights =
       if (shadowsDisabled || index == null) {
@@ -2247,7 +2277,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     tslGraphsByIndex = emptyArray()
     tslBuffersByIndex = emptyArray()
     tslUsesFilamat = BooleanArray(0)
-    val timeOfDayActive = daylightController.timeOfDay != null
+    val timeOfDayActive = daylightController.isActive
     val sunInstance = engine.lightManager.getInstance(sunEntity)
     if (sunInstance != 0) {
       if (!timeOfDayActive) {
@@ -2534,13 +2564,25 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   /** Sets `sun-azimuth` (`0..360` degrees) and refreshes Filament directional sun if active. */
   fun setSunAzimuth(deg: Double) {
     daylightController.setSunAzimuth(deg)
-    if (daylightController.timeOfDay != null) applyDaylight()
+    if (daylightController.isActive) applyDaylight()
   }
 
   /** Sets `daylight-lamps` (`"auto"`, `"all-punctual"`, `"on"`, `"off"`). */
   fun setDaylightLamps(mode: String?) {
     daylightController.setDaylightLamps(mode)
-    if (daylightController.timeOfDay != null) applyDaylight()
+    if (daylightController.isActive) applyDaylight()
+  }
+
+  /** Sets procedural sky / neutral IBL options (`extras.xr.sky`) and refreshes Filament daylight. */
+  fun setSkyOptions(opts: com.google.threelive.SkyOptions?) {
+    daylightController.setSkyOptions(opts)
+    applyDaylight()
+  }
+
+  /** Sets geographic solar ephemeris options (`extras.xr.solar`) and refreshes Filament daylight. */
+  fun setSolarOptions(opts: com.google.threelive.SolarOptions?) {
+    daylightController.setSolarOptions(opts)
+    applyDaylight()
   }
 
   /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */
@@ -2591,17 +2633,30 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         -state.lightDirection[2],
       )
     }
+    val skyOpts = daylightController.skyOptions
     if (fillInst != 0) {
-      lm.setColor(
-        fillInst,
-        state.skyZenithColor[0],
-        state.skyZenithColor[1],
-        state.skyZenithColor[2],
-      )
+      val neut = skyOpts?.iblNeutrality?.takeIf { it.isFinite() }?.toDouble() ?: 0.0
+      if (neut > 0.0) {
+        val nr =
+          com.google.threelive.DaylightController.neutralizeSkyRgb(
+            state.skyZenithColor[0].toDouble(),
+            state.skyZenithColor[1].toDouble(),
+            state.skyZenithColor[2].toDouble(),
+            neut,
+          )
+        lm.setColor(fillInst, nr[0].toFloat(), nr[1].toFloat(), nr[2].toFloat())
+      } else {
+        lm.setColor(
+          fillInst,
+          state.skyZenithColor[0],
+          state.skyZenithColor[1],
+          state.skyZenithColor[2],
+        )
+      }
       lm.setIntensity(fillInst, FILL_LUX * (state.hemisphereIntensity / 0.9f))
     }
     indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
-    val nextTex = createDaylightSkyCubemap(engine, state)
+    val nextTex = createDaylightSkyCubemap(engine, state, skyOpts)
     val nextSkybox = Skybox.Builder().environment(nextTex).build(engine)
     scene.skybox = nextSkybox
     daylightSkybox?.let { engine.destroySkybox(it) }
@@ -3287,6 +3342,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private fun createDaylightSkyCubemap(
       engine: Engine,
       state: com.google.threelive.DaylightState,
+      sky: com.google.threelive.SkyOptions? = null,
     ): Texture {
       val size = STUDIO_CUBEMAP_SIZE
       val texture =
@@ -3346,6 +3402,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
                 ry.toDouble(),
                 rz.toDouble(),
                 state,
+                sky,
               )
             shorts.put(floatToHalf(rgb[0]))
             shorts.put(floatToHalf(rgb[1]))

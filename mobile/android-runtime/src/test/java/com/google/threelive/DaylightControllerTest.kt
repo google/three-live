@@ -466,11 +466,30 @@ class DaylightControllerTest {
     assertEquals(15.0, env.solar!!.northYawDeg!!, 1e-4)
 
     val c = DaylightController()
+    assertFalse(c.isActive)
     c.setSkyOptions(env.sky)
+    assertTrue(c.isActive)
     c.setSolarOptions(env.solar)
     c.setFogOptions(env.fog)
     val eval = c.evaluate()!!
     assertEquals(10.602515, eval.elevationDeg, 1e-4)
     assertEquals(291.544214, eval.sunAzimuthDeg, 1e-4)
+    c.setSkyOptions(null)
+    assertTrue(c.isActive)
+    c.setSolarOptions(null)
+    assertFalse(c.isActive)
+
+    // Strict ASCII digit dayOfYear, finite fogFactor at large near, and seamless twilight sky + clouds
+    assertEquals(172, DaylightController.dayOfYear("+202-06-21"))
+    assertEquals(172, DaylightController.dayOfYear("2026-+6-21"))
+    val hugeFog = FogOptions(type = FogType.LINEAR, color = "#ffffff", near = 300_000f, far = 300_000f)
+    val ff = DaylightController.fogFactor(hugeFog, 300_000f)
+    assertTrue(ff.isFinite() && ff in 0f..1f)
+    val twiSky = SkyOptions(mode = SkyMode.TWILIGHT, clouds = 0.6f)
+    val belowH = DaylightController.evaluateSkyDomeColor(1.0, -0.001, 0.0, eval, twiSky)
+    val aboveH = DaylightController.evaluateSkyDomeColor(1.0, 0.001, 0.0, eval, twiSky)
+    assertEquals(belowH[0], aboveH[0], 0.05f)
+    assertEquals(belowH[1], aboveH[1], 0.05f)
+    assertEquals(belowH[2], aboveH[2], 0.05f)
   }
 }

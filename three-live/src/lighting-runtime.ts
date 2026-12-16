@@ -171,8 +171,44 @@ function readSceneSkyAndSolar(viewer: any, st: LightingViewerState): void {
 
 function resolveExplicitFog(raw: unknown): FogOptions | null | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
-  if (typeof raw === 'string' && isOffValue(raw)) return null;
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return undefined;
+    if (isOffValue(s)) return null;
+    if (s[0] === '{' && s[s.length - 1] === '}') {
+      try {
+        const j = JSON.parse(s) as Record<string, unknown> | null;
+        if (
+          j &&
+          typeof j === 'object' &&
+          !Array.isArray(j) &&
+          typeof j['type'] === 'string' &&
+          j['type'].trim() !== '' &&
+          isOffValue(j['type'])
+        ) {
+          return null;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const t = (raw as Record<string, unknown>)['type'];
+    if (typeof t === 'string' && t.trim() !== '' && isOffValue(t)) return null;
+  }
   return parseFogAttribute(raw) ?? undefined;
+}
+
+// tslint:disable-next-line:no-any
+function syncFogCameraFar(viewer: any, eff: FogOptions | null): void {
+  if (!viewer.camera) return;
+  const baseFar = Math.max(1000, (viewer.bounds?.radius ?? 1) * 100);
+  const targetFar =
+    eff?.type === 'linear' && eff.far ? Math.max(baseFar, eff.far * 1.25) : baseFar;
+  if (viewer.camera.far !== targetFar) {
+    viewer.camera.far = targetFar;
+    viewer.camera.updateProjectionMatrix?.();
+  }
 }
 
 // tslint:disable-next-line:no-any
@@ -182,19 +218,12 @@ function applyFogState(viewer: any, st: LightingViewerState, T: Record<string, a
   if (!viewer.scene) return;
   if (!eff) {
     viewer.scene.fog = null;
-    return;
-  }
-  if (eff.type === 'exp2') {
+  } else if (eff.type === 'exp2') {
     viewer.scene.fog = new T.FogExp2(eff.color, eff.density ?? 0.01);
-    return;
+  } else {
+    viewer.scene.fog = new T.Fog(eff.color, eff.near ?? 10, eff.far ?? 100);
   }
-  const far = eff.far ?? 100;
-  viewer.scene.fog = new T.Fog(eff.color, eff.near ?? 10, far);
-  const mf = far * 1.25;
-  if (viewer.camera && mf > viewer.camera.far) {
-    viewer.camera.far = mf;
-    viewer.camera.updateProjectionMatrix?.();
-  }
+  syncFogCameraFar(viewer, eff);
 }
 
 function numOpt(a: unknown, b?: unknown, fb?: number): number | undefined {
@@ -704,6 +733,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     resolvePendingMoodAndTime(viewer, st);
     if (!deferApply && (isDaylightActive(viewer, st, ctx) || st.ae.enabled)) {
       ctx.reapply();
+    } else if (!deferApply && st.activeFog) {
+      viewer.requestRender?.();
     }
   },
 
@@ -727,6 +758,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (st.explicitFog === undefined) {
       st.activeFog = null;
       if (viewer.scene) viewer.scene.fog = null;
+      syncFogCameraFar(viewer, null);
     }
   },
 
@@ -917,6 +949,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       clearTimeout(st.pmremTimer);
       st.pmremTimer = null;
     }
+    st.envTgt?.dispose?.();
+    st.envTgt = null;
+    viewer.daylightEnvTarget = null;
+    st.lastSky = null;
     return wasDaylight;
   },
 
@@ -930,7 +966,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.explicitFog = resolveExplicitFog(value);
     applyFogState(viewer, st, T);
     if (st.activeFog?.autoMatchHorizon && isDaylightActive(viewer, st, viewer.getLightingBridge())) {
-      this.applyDaylight(viewer, T);
+      const hc = st.lastSky?.horizonColor;
+      if (hc && viewer.scene?.fog?.color?.setRGB) {
+        viewer.scene.fog.color.setRGB(hc[0], hc[1], hc[2]);
+      } else {
+        this.applyDaylight(viewer, T);
+      }
     }
   },
 
@@ -1136,7 +1177,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st?.sun) return;
     const ctx = viewer.getLightingBridge();
     ctx.applySms(st.sun, size);
-    if (ctx.td() !== null && T?.computeDirectionalShadowNormalBias) {
+    if (isDaylightActive(viewer, st, ctx) && T?.computeDirectionalShadowNormalBias) {
       const sunSpan = Math.max(5, Math.max(viewer.bounds.radius, 1) * 1.6);
       st.sun.shadow.normalBias = T.computeDirectionalShadowNormalBias(
         sunSpan,

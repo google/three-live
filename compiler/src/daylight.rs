@@ -45,7 +45,12 @@ pub fn day_of_year_from_iso(date: Option<&str>) -> u32 {
         return 172;
     }
     let parts: Vec<&str> = s.split('-').collect();
-    if parts.len() == 3 && parts[0].len() == 4 && parts[1].len() == 2 && parts[2].len() == 2 {
+    if parts.len() == 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+    {
         if let (Ok(y), Ok(m), Ok(d)) =
             (parts[0].parse::<i32>(), parts[1].parse::<u32>(), parts[2].parse::<u32>())
         {
@@ -223,14 +228,22 @@ pub fn fog_factor(fog: &FogConfig, dist: f32) -> f32 {
     if !dist.is_finite() || dist <= 0.0 {
         return 0.0;
     }
+    let dist_d = f64::from(dist);
     if fog.fog_type == "exp2" {
-        let d = fog.density.unwrap_or(0.01).clamp(0.0, 10.0);
-        let x = d * dist;
-        (1.0 - (-(x * x)).exp()).clamp(0.0, 1.0)
+        let d =
+            fog.density.map(f64::from).filter(|v| v.is_finite()).unwrap_or(0.01).clamp(0.0, 10.0);
+        let x = d * dist_d;
+        (1.0 - (-(x * x)).exp()).clamp(0.0, 1.0) as f32
     } else {
-        let near = fog.near.unwrap_or(10.0).max(0.0);
-        let far = fog.far.unwrap_or(100.0).max(near + 0.01);
-        ((dist - near) / (far - near)).clamp(0.0, 1.0)
+        let near =
+            fog.near.map(f64::from).filter(|v| v.is_finite()).unwrap_or(10.0).clamp(0.0, 1e6);
+        let far = fog
+            .far
+            .map(f64::from)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1e6).max(near + 0.01))
+            .unwrap_or_else(|| (near + 1.0).max(100.0));
+        ((dist_d - near) / (far - near).max(0.01)).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -286,23 +299,23 @@ pub fn parse_fog_value(val: &Value) -> Option<FogConfig> {
             auto_match_horizon,
         })
     } else {
-        let near = obj
+        let near_d = obj
             .get("near")
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1e6) as f32)
+            .map(|v| v.clamp(0.0, 1e6))
             .unwrap_or(10.0);
-        let far = obj
+        let far_d = obj
             .get("far")
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite())
-            .map(|v| (v as f32).clamp(near + 0.01, 1e6))
-            .unwrap_or_else(|| (near + 1.0).max(100.0));
+            .map(|v| v.clamp(0.0, 1e6).max(near_d + 0.01))
+            .unwrap_or_else(|| (near_d + 1.0).max(100.0));
         Some(FogConfig {
             fog_type: "linear".into(),
             color,
-            near: Some(near),
-            far: Some(far),
+            near: Some(near_d as f32),
+            far: Some(far_d as f32),
             density: None,
             auto_match_horizon,
         })
@@ -365,17 +378,19 @@ pub fn parse_fog_spec(raw: &str) -> Option<FogConfig> {
             auto_match_horizon,
         })
     } else {
-        let near = nums.first().copied().unwrap_or(10.0).clamp(0.0, 1e6) as f32;
-        let far = nums
+        let near_d =
+            nums.first().copied().filter(|v| v.is_finite()).unwrap_or(10.0).clamp(0.0, 1e6);
+        let far_d = nums
             .get(1)
             .copied()
-            .map(|v| (v as f32).clamp(near + 0.01, 1e6))
-            .unwrap_or_else(|| (near + 1.0).max(100.0));
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1e6).max(near_d + 0.01))
+            .unwrap_or_else(|| (near_d + 1.0).max(100.0));
         Some(FogConfig {
             fog_type: "linear".into(),
             color,
-            near: Some(near),
-            far: Some(far),
+            near: Some(near_d as f32),
+            far: Some(far_d as f32),
             density: None,
             auto_match_horizon,
         })
@@ -1568,5 +1583,56 @@ mod tests {
             !rep_ok.diagnostics.iter().any(|d| d.code == "TL311"),
             "expected no TL311 when aligned"
         );
+
+        // Nighttime (elevation < -4 deg) -> elevated moonlight must NOT emit TL311
+        scene.solar.as_mut().unwrap().time_of_day = Some(23.0);
+        scene.lights[0].direction = Some([0.0, 1.0, 0.0]);
+        let rep_night =
+            crate::spatial_lint::build_validation_report("test", 0.0, Some(&scene), Vec::new());
+        assert!(
+            !rep_night.diagnostics.iter().any(|d| d.code == "TL311"),
+            "expected no TL311 at night (elevation < -4 deg)"
+        );
+    }
+
+    #[test]
+    fn test_fog_factor_large_near_and_strict_doy_ascii_digits() {
+        // P1-10: near >= 262_144 where f32 ulp > 0.01 must never produce NaN or panic.
+        let huge = FogConfig {
+            fog_type: "linear".into(),
+            color: "#ffffff".into(),
+            near: Some(300_000.0),
+            far: Some(300_000.0),
+            density: None,
+            auto_match_horizon: false,
+        };
+        let f0 = fog_factor(&huge, 300_000.0);
+        let f1 = fog_factor(&huge, 300_001.0);
+        assert!(f0.is_finite() && (0.0..=1.0).contains(&f0));
+        assert!(f1.is_finite() && (f1 - 1.0).abs() < 1e-6);
+
+        let nan_fog = FogConfig {
+            fog_type: "linear".into(),
+            color: "#ffffff".into(),
+            near: Some(f32::NAN),
+            far: Some(f32::INFINITY),
+            density: None,
+            auto_match_horizon: false,
+        };
+        assert!(fog_factor(&nan_fog, 55.0).is_finite());
+
+        let parsed_hi = parse_fog_spec("linear #fff 1000000 1000000").unwrap();
+        assert!(fog_factor(&parsed_hi, 1_000_000.0).is_finite());
+        let parsed_json_hi = parse_fog_value(
+            &serde_json::json!({"type": "linear", "near": 1_000_000.0, "far": 1_000_000.0}),
+        )
+        .unwrap();
+        assert!(fog_factor(&parsed_json_hi, 1_000_000.0).is_finite());
+
+        // P2: strict ASCII digit check rejects signed ISO date segments
+        assert_eq!(day_of_year_from_iso(Some("+202-06-21")), 172);
+        assert_eq!(day_of_year_from_iso(Some("2026-+6-21")), 172);
+        assert_eq!(day_of_year_from_iso(Some("2026-06-+1")), 172);
+        assert_eq!(day_of_year_from_iso(Some("2026-01-15")), 15);
     }
 }

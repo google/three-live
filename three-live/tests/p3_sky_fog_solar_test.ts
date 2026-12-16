@@ -521,6 +521,291 @@ async function run(): Promise<void> {
     );
   }
 
+  // 8. Audit regression tests (P0-1, P1-1, P1-6, P1-7, P1-8, P1-11, P1-12, P2-2, P2-5)
+  {
+    // P0-1 & P2-2: USDA customData escaping, key filtering, string sky normalization, asset+scene xr merge, clamp negative fog
+    const sNeg = new THREE.Scene();
+    sNeg.fog = new THREE.Fog(0xabcdef, -50, -10);
+    sNeg.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+    const negFog = parseGLB(sceneToGLB(sNeg)).gltf?.scenes?.[0]?.extras?.xr?.fog;
+    assert(negFog.near === 0 && negFog.far >= 0.01, 'sceneToGLB clamps negative linear fog near/far');
+    const sNegExp = new THREE.Scene();
+    sNegExp.fog = new THREE.FogExp2(0xabcdef, -0.5);
+    sNegExp.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+    assert(
+      parseGLB(sceneToGLB(sNegExp)).gltf?.scenes?.[0]?.extras?.xr?.fog?.density === 0,
+      'sceneToGLB clamps negative exp2 fog density',
+    );
+
+    const baseGlb = sceneToGLB(sNeg);
+    const parsed = parseGLB(baseGlb);
+    parsed.gltf.asset.extras = {
+      ...(parsed.gltf.asset.extras || {}),
+      xr: {
+        fog: {
+          type: 'linear',
+          color: '#dbe8f2"\n  def Xform "Injected" { string x = "\\bad',
+          near: 10,
+          far: 100,
+          'bad key"': 'nope',
+          '123num': 'nope',
+          nested: {evil: true},
+          nilVal: null,
+          arrVal: [1, 2, 3],
+        },
+      },
+    };
+    parsed.gltf.scenes[0].extras = {
+      xr: {
+        bloom: {enabled: true, strength: 0.4, threshold: 0.85, radius: 0.4},
+        sky: 'twilight',
+        solar: {latitude: 37.7, date: '2026-06-21\\test"'},
+      },
+    };
+    const jsonBuf = Buffer.from(JSON.stringify(parsed.gltf), 'utf8');
+    const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
+    const jsonChunk = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)]);
+    const binBytes = parsed.bin && parsed.bin.byteLength ? Buffer.from(parsed.bin) : Buffer.alloc(0);
+    const binPad = (4 - (binBytes.length % 4)) % 4;
+    const binChunk = binBytes.length ? Buffer.concat([binBytes, Buffer.alloc(binPad, 0)]) : Buffer.alloc(0);
+    const totalLen = 12 + 8 + jsonChunk.length + (binChunk.length ? 8 + binChunk.length : 0);
+    const patched = Buffer.alloc(totalLen);
+    patched.writeUInt32LE(0x46546c67, 0);
+    patched.writeUInt32LE(2, 4);
+    patched.writeUInt32LE(totalLen, 8);
+    patched.writeUInt32LE(jsonChunk.length, 12);
+    patched.writeUInt32LE(0x4e4f534a, 16);
+    jsonChunk.copy(patched, 20);
+    if (binChunk.length) {
+      const bo = 20 + jsonChunk.length;
+      patched.writeUInt32LE(binChunk.length, bo);
+      patched.writeUInt32LE(0x004e4942, bo + 4);
+      binChunk.copy(patched, bo + 8);
+    }
+    const safeUsda = Buffer.from(glbToUSDZ(patched)).toString('latin1');
+    assert(
+      safeUsda.includes('dictionary bloom') &&
+        safeUsda.includes('dictionary fog') &&
+        safeUsda.includes('dictionary sky') &&
+        safeUsda.includes('string mode = "twilight"'),
+      'P0-1/P2-2: USDA merges asset+scene extras.xr and normalizes string sky to dictionary',
+    );
+    assert(
+      !safeUsda.includes('\n  def Xform "Injected"') &&
+        safeUsda.includes('string color = "#dbe8f2\\"  def Xform \\"Injected\\" { string x = \\"\\\\bad"') &&
+        !safeUsda.includes('bad key') &&
+        !safeUsda.includes('123num') &&
+        !safeUsda.includes('nested') &&
+        !safeUsda.includes('nilVal') &&
+        !safeUsda.includes('arrVal') &&
+        !safeUsda.includes('[object Object]') &&
+        safeUsda.includes('string date = "2026-06-21\\\\test\\""'),
+      'P0-1: USDA escapes quotes/backslashes, strips newlines, and drops invalid keys/null/objects',
+    );
+
+    // P1-1, P1-7, P1-11 (opts alias), P2-5 (no redundant PMREM rebake + envTgt disposal on deactivate)
+    const callerOpts: Record<string, unknown> = {autoStart: false, sky: 'atmospheric'};
+    const vSky = new ThreeJsView(makeMockHost(), makeMockCanvas(), callerOpts as any);
+    assert((vSky as any).skyCfg !== callerOpts, 'P1-11: ThreeJsView copies skyCfg instead of aliasing opts');
+    assert(
+      Boolean((vSky as any).daylightEnvTarget) &&
+        (vSky as any).scene.environment === (vSky as any).daylightEnvTarget.texture,
+      'P1-1: initDefaultEnvironment triggers onPmremReady and preserves daylight IBL for sky-only constructor',
+    );
+    // Deactivate sky, install spy pmremGenerator, reactivate to verify synchronous bake + disposal
+    vSky.setSkyConfig({sky: null});
+    assert(
+      (vSky as any).daylightEnvTarget === null &&
+        approx((vSky as any).renderer.toneMappingExposure, 1.3, 1e-4),
+      'P1-1/P2-5: disabling sky clears daylightEnvTarget and restores 1.3x studio exposure',
+    );
+    let pmremCalls = 0;
+    let skyEnvDisposed = 0;
+    const dlTex = new THREE.Texture();
+    (vSky as any).pmremGenerator = {
+      dispose() {},
+      fromEquirectangular() {
+        pmremCalls++;
+        return {
+          texture: dlTex,
+          dispose() {
+            skyEnvDisposed++;
+          },
+        };
+      },
+    };
+    vSky.setSkyConfig({sky: 'atmospheric'});
+    assert(pmremCalls === 1 && (vSky as any).scene.environment === dlTex, 'P1-1: reactivating sky bakes fresh PMREM');
+    const sFog = new THREE.Scene();
+    sFog.fog = new THREE.Fog(0xdbe8f2, 50, 2400);
+    sFog.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+    await vSky.loadGLBData(parseGLB(sceneToGLB(sFog)));
+    assert(vSky.getTimeOfDay() === null, 'P1-1: timeOfDay remains null for sky-only daylight');
+    assert(
+      approx((vSky as any).renderer.toneMappingExposure, 1.0, 1e-4),
+      `P1-1: sky-only daylight skips 1.3x studio exposure boost (got ${(vSky as any).renderer.toneMappingExposure})`,
+    );
+    const sunBeforeX = (vSky as any).daylightSun.position.x;
+    vSky.setSunAzimuth(260);
+    assert(
+      Math.abs((vSky as any).daylightSun.position.x - sunBeforeX) > 1e-2,
+      'P1-1: setSunAzimuth refreshes daylightSun when sky-only daylight is active',
+    );
+    // restoreDefaultEnv keeps daylight env texture when sky-only daylight is active
+    (vSky as any).scene.environment = null;
+    (vSky as any).restoreDefaultEnv();
+    assert(
+      (vSky as any).scene.environment === dlTex,
+      'P1-1: restoreDefaultEnv preserves daylight IBL under sky-only daylight',
+    );
+    // fitShadowCastingLight returns early when sky-only daylight is active (no double studio shadow rig)
+    let fitStudioCalled = false;
+    const origFitStudio = (vSky as any).fitStudioKeyShadowBounds;
+    (vSky as any).fitStudioKeyShadowBounds = () => {
+      fitStudioCalled = true;
+    };
+    (vSky as any).fitShadowCastingLight();
+    (vSky as any).fitStudioKeyShadowBounds = origFitStudio;
+    assert(!fitStudioCalled, 'P1-1: fitShadowCastingLight skips studio shadow fit under sky-only daylight');
+    // P1-7: camera.far expands for far=2400 and shrinks back on {type:'none'} / '{"type":"off"}'
+    assert((vSky as any).camera.far >= 3000, 'P1-7: camera.far expands for GLB linear fog');
+    vSky.setFog({type: 'none'});
+    assert(
+      (vSky as any).scene.fog === null && (vSky as any).camera.far === 1000,
+      `P1-7: setFog({type:'none'}) disables GLB fog and shrinks camera.far back (got ${(vSky as any).camera.far})`,
+    );
+    vSky.setFog(null);
+    assert(
+      (vSky as any).scene.fog instanceof THREE.Fog && (vSky as any).camera.far >= 3000,
+      'P1-7: setFog(null) restores GLB fog and camera.far',
+    );
+    vSky.setFog('{"type":"off"}');
+    assert(
+      (vSky as any).scene.fog === null && (vSky as any).camera.far === 1000,
+      'P1-7: setFog(\'{"type":"off"}\') disables GLB fog and shrinks camera.far',
+    );
+    // P2-5: setFog with autoMatchHorizon updates fog color without forcing a full sky+PMREM rebake
+    const skyTexVerBefore = (vSky as any).daylightSkyMat.map.version;
+    vSky.setFog('linear #112233 20 80 auto');
+    const noonState = evaluateDaylightState(12, 260, null, null);
+    assert(
+      (vSky as any).daylightSkyMat.map.version === skyTexVerBefore &&
+        approx((vSky as any).scene.fog.color.r, noonState.skyHorizonColor[0], 1e-3),
+      'P2-5: setFog(auto) syncs fog color from lastSky.horizonColor without redundant sky rebake',
+    );
+    // P1-1 + P2-5: clearing sky restores 1.3x exposure and disposes daylightEnvTarget
+    vSky.setSkyConfig({sky: null});
+    assert(
+      approx((vSky as any).renderer.toneMappingExposure, 1.3, 1e-4),
+      `P1-1: setSkyConfig({sky:null}) restores 1.3x exposure (got ${(vSky as any).renderer.toneMappingExposure})`,
+    );
+    assert(
+      skyEnvDisposed > 0 && (vSky as any).daylightEnvTarget === null,
+      'P2-5: deactivateDaylight disposes envTgt to avoid stale IBL flash on reactivation',
+    );
+    vSky.dispose();
+
+    // P1-8: Horizon continuity across ny=0 in atmospheric and twilight modes at low sun
+    for (const mode of ['atmospheric', 'twilight'] as const) {
+      const el = (2 * Math.PI) / 180;
+      const sunDir: [number, number, number] = [Math.cos(el), Math.sin(el), 0];
+      const maxJump = (h: number) => {
+        const w = h * 2;
+        const px = renderEquirectangularSkyRGBA({
+          width: w,
+          height: h,
+          mode,
+          zenithColor: [0.08, 0.16, 0.42],
+          horizonColor: [0.55, 0.62, 0.72],
+          groundColor: [0.12, 0.1, 0.08],
+          sunColor: [1.0, 0.72, 0.42],
+          sunDir,
+          elevationDeg: 2,
+          isNight: false,
+        });
+        const yLo = h / 2 - 1;
+        const yHi = h / 2;
+        let mj = 0;
+        for (let x = 0; x < w; x++) {
+          // Sample away from the crisp 2-deg solar disc edge as well as globally (at h=512 even below sun is smooth)
+          const i0 = (yLo * w + x) * 4;
+          const i1 = (yHi * w + x) * 4;
+          for (let c = 0; c < 3; c++) mj = Math.max(mj, Math.abs(px[i0 + c]! - px[i1 + c]!));
+        }
+        return mj;
+      };
+      const j128 = maxJump(128);
+      const j512 = maxJump(512);
+      assert(
+        j512 < 18 && j512 < j128,
+        `P1-8: ${mode} horizon continuous across ny=0 (maxJump@128=${j128}, @512=${j512})`,
+      );
+    }
+
+    // P1-11: normFogObj rejects null/bool/empty-string numeric coercion; hydrateGLBDataToThree validates color/numbers
+    const fNull = parseFogAttribute({type: 'linear', color: '#abc', near: null, far: false});
+    assert(
+      fNull?.near === 10 && fNull?.far === 100,
+      `P1-11: normFogObj ignores null/false (got near=${fNull?.near}, far=${fNull?.far})`,
+    );
+    const fBool = parseFogAttribute({type: 'linear', near: true, far: '250'});
+    assert(fBool?.near === 10 && fBool?.far === 250, 'P1-11: normFogObj ignores boolean true and accepts numeric string');
+    const fEmpty = parseFogAttribute({type: 'exp2', density: ''});
+    assert(approx(fEmpty?.density ?? -1, 0.01, 1e-6), 'P1-11: normFogObj ignores empty string density');
+    const badHydrateGlb = parseGLB(sceneToGLB(sFog));
+    badHydrateGlb.gltf.scenes[0].extras = {
+      xr: {fog: {type: 'linear', color: 'auto', near: -20, far: -5}},
+    };
+    const hBad = hydrateGLBDataToThree(badHydrateGlb, THREE);
+    assert(
+      hBad.fog instanceof THREE.Fog &&
+        hBad.fog.color.getHexString() === 'dbe8f2' &&
+        hBad.fog.near === 0 &&
+        hBad.fog.far >= 0.01,
+      'P1-11: hydrateGLBDataToThree rejects color:"auto" and clamps negative near/far',
+    );
+    hBad.dispose();
+
+    // P1-12 & P2-5: NaN guards in neutralizeSkyRgb & renderEquirectangularSkyRGBA, numeric DOY string in parseSolarFromXR
+    const nrNan = neutralizeSkyRgb(0.2, 0.3, 0.5, 0.5, 0.4, true, Number.NaN);
+    assert(
+      nrNan.every((v) => Number.isFinite(v)),
+      'P1-12: neutralizeSkyRgb guards NaN groundFactor',
+    );
+    const pxNan = renderEquirectangularSkyRGBA({
+      width: Number.NaN,
+      height: Number.NaN,
+      mode: 'gradient',
+      zenithColor: [0.2, 0.4, 0.8],
+      horizonColor: [0.6, 0.7, 0.8],
+      groundColor: [0.2, 0.2, 0.2],
+      sunColor: [1, 1, 1],
+      sunDir: [0, 1, 0],
+    });
+    assert(pxNan.length === 256 * 128 * 4, 'P1-12: renderEquirectangularSkyRGBA guards NaN width/height');
+    assert(
+      parseSolarFromXR({solar: {latitude: 37, date: '200'}})?.date === 200,
+      'P2-5: parseSolarFromXR accepts numeric day-of-year string',
+    );
+
+    // P1-6 & P1-9 structural guards
+    const mirrorSrc = fs.readFileSync(
+      path.join(findRepoRoot(), 'three-live/src/planar-mirror-core.ts'),
+      'utf8',
+    );
+    assert(
+      mirrorSrc.includes('__three_live_daylight_sky__') &&
+        mirrorSrc.includes('skyDome.position.copy(this.virtualCamera.position)') &&
+        mirrorSrc.includes('finally'),
+      'P1-6: planar-mirror-core re-centers daylight sky dome on virtualCamera and restores in finally',
+    );
+    const authorSrc = fs.readFileSync(
+      path.join(findRepoRoot(), 'three-live/src/three-author.ts'),
+      'utf8',
+    );
+    assert(authorSrc.includes('env_xr_json'), 'P1-9: three-author serializes env_xr_json for direct Rust engine');
+  }
+
   console.log(`P3 Sky/IBL/Fog/Solar tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }
