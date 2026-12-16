@@ -55,7 +55,13 @@ import {
 import {glbToUSDZ} from './three-convert';
 import {
   ThreeJsView,
+  type AdaptiveAoMode,
+  type AdaptiveEffectHints,
+  type AdaptiveMirrorMode,
+  type AdaptiveQualityState,
+  type AdaptiveQualityTier,
   type PerfStats,
+  type QualityChangeDetail,
   type QualityPreset,
 } from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
@@ -284,7 +290,13 @@ export {
 export {
   ThreeJsView,
   ThreeJsView as ThreeView,
+  type AdaptiveAoMode,
+  type AdaptiveEffectHints,
+  type AdaptiveMirrorMode,
+  type AdaptiveQualityState,
+  type AdaptiveQualityTier,
   type PerfStats,
+  type QualityChangeDetail,
   type QualityPreset,
   createWebGPURendererBackend,
   createWebGPUNodeShaderProvider,

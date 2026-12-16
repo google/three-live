@@ -17,6 +17,7 @@
 package com.google.threelive
 
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -271,3 +272,416 @@ data class LocalShadowLightCandidate(
   val range: Double = 0.0,
   val isCurrentlyActive: Boolean = false,
 )
+
+/** Screen-space AO execution mode for the adaptive quality ladder (Web `AdaptiveAoMode` parity). */
+enum class AdaptiveAoMode {
+  FULL,
+  HALF,
+  SKIP,
+}
+
+/** Planar mirror execution mode for the adaptive quality ladder (Web `AdaptiveMirrorMode` parity). */
+enum class AdaptiveMirrorMode {
+  FULL,
+  THROTTLE,
+  SKIP,
+}
+
+/** Cheap per-frame hints indicating whether Tier 1 / Tier 2 have active work. */
+data class AdaptiveEffectHints(
+  val hasThrottleable: Boolean = false,
+  val hasSkippable: Boolean = false,
+)
+
+/** Resolved rendering knobs for a given adaptive quality tier (`0..4`). */
+data class AdaptiveQualityState(
+  val tier: Int,
+  val dprScale: Double,
+  val aoMode: AdaptiveAoMode,
+  val mirrorMode: AdaptiveMirrorMode,
+  val skipBloom: Boolean,
+  val pauseExposureMeter: Boolean,
+  val transmissionScale: Double,
+) {
+  companion object {
+    @JvmField
+    val FULL =
+      AdaptiveQualityState(
+        tier = 0,
+        dprScale = 1.0,
+        aoMode = AdaptiveAoMode.FULL,
+        mirrorMode = AdaptiveMirrorMode.FULL,
+        skipBloom = false,
+        pauseExposureMeter = false,
+        transmissionScale = 1.0,
+      )
+  }
+}
+
+/** Result returned from [AdaptiveQualityController] transitions (mirrors Web `quality-change`). */
+data class AdaptiveQualityStepResult(
+  val changed: Boolean,
+  val dprChanged: Boolean,
+  val previousTier: Int,
+  val state: AdaptiveQualityState,
+  val emaMs: Double,
+  val settled: Boolean,
+  val reason: String,
+)
+
+/**
+ * Deterministic GPU-paced adaptive quality ladder (tiers 0–4, parity with Web
+ * `AdaptiveQualityController` and iOS `AdaptiveQualityController`).
+ *
+ * Applies zero-realloc cuts (Tier 1 throttle, Tier 2 skip heavy post/mirrors) before scaling DPR
+ * (Tier 3 -> Tier 4), skips empty no-op tiers, fast-tracks severe stalls (`> 55 ms`) from 0 -> 2,
+ * grants a 1-frame grace period after DPR resize, and debounces crisp Tier 0 idle settle (`0.25 s`).
+ */
+class AdaptiveQualityController {
+  var tier: Int = 0
+    private set
+
+  var dprScale: Double = 1.0
+    private set
+
+  var enabled: Boolean = true
+    private set
+
+  var emaMs: Double = 0.0
+    private set
+
+  var fastStreakThreshold: Int = FAST_STREAK_REQUIRED
+    private set
+
+  private var slowStreak: Int = 0
+  private var fastStreak: Int = 0
+  private var lastStepUpSec: Double? = null
+  private var graceFrames: Int = 0
+  private var lastInteractiveSec: Double? = null
+  private var baseDpr: Double = 1.0
+  private var minRenderScale: Double = 0.5
+
+  val state: AdaptiveQualityState
+    get() = stateForTier(tier, baseDpr, minRenderScale)
+
+  /** Returns Tier 0 while [capturing] is `true`, otherwise the live adaptive state. */
+  fun effectiveState(capturing: Boolean): AdaptiveQualityState =
+    if (capturing) AdaptiveQualityState.FULL else state
+
+  fun setEnabled(enabled: Boolean): AdaptiveQualityStepResult {
+    this.enabled = enabled
+    if (!enabled) {
+      return resetToFull(settled = false, reason = "disabled")
+    }
+    return AdaptiveQualityStepResult(
+      changed = false,
+      dprChanged = false,
+      previousTier = tier,
+      state = state,
+      emaMs = emaMs,
+      settled = false,
+      reason = "",
+    )
+  }
+
+  fun setTier(
+    newTier: Int,
+    baseDpr: Double? = null,
+    minRenderScale: Double? = null,
+  ): AdaptiveQualityStepResult {
+    if (baseDpr != null) this.baseDpr = clampBaseDpr(baseDpr)
+    if (minRenderScale != null) this.minRenderScale = clampMinScale(minRenderScale)
+    if (!enabled) {
+      return resetToFull(settled = false, reason = "disabled")
+    }
+    val clamped = newTier.coerceIn(0, 4)
+    val prevTier = tier
+    val prevDpr = dprScale
+    val reportEma = emaMs
+    val next = stateForTier(clamped, this.baseDpr, this.minRenderScale)
+    val changed = clamped != prevTier
+    tier = clamped
+    dprScale = next.dprScale
+    slowStreak = 0
+    fastStreak = 0
+    if (changed) emaMs = 0.0
+    val dprChanged = abs(next.dprScale - prevDpr) > 1e-4
+    if (dprChanged) graceFrames = 1
+    val reason =
+      when {
+        changed -> if (clamped > prevTier) "gpu-throttling" else "gpu-recovery"
+        dprChanged -> if (next.dprScale < prevDpr) "gpu-throttling" else "gpu-recovery"
+        else -> ""
+      }
+    return AdaptiveQualityStepResult(
+      changed = changed,
+      dprChanged = dprChanged,
+      previousTier = prevTier,
+      state = next,
+      emaMs = reportEma,
+      settled = false,
+      reason = reason,
+    )
+  }
+
+  fun resetToFull(settled: Boolean = false, reason: String? = null): AdaptiveQualityStepResult {
+    val prevTier = tier
+    val prevDpr = dprScale
+    tier = 0
+    dprScale = 1.0
+    emaMs = 0.0
+    slowStreak = 0
+    fastStreak = 0
+    fastStreakThreshold = FAST_STREAK_REQUIRED
+    lastStepUpSec = null
+    lastInteractiveSec = null
+    graceFrames = 0
+    val changed = prevTier != 0
+    val dprChanged = abs(1.0 - prevDpr) > 1e-4
+    val isSettled = settled && changed
+    val resolvedReason = reason ?: if (isSettled) "idle-settle" else if (changed) "reset" else ""
+    return AdaptiveQualityStepResult(
+      changed = changed,
+      dprChanged = dprChanged,
+      previousTier = prevTier,
+      state = AdaptiveQualityState.FULL,
+      emaMs = 0.0,
+      settled = isSettled,
+      reason = resolvedReason,
+    )
+  }
+
+  fun recordFrame(
+    sampleMs: Double,
+    interactive: Boolean,
+    nowSec: Double,
+    baseDpr: Double = 2.0,
+    minRenderScale: Double = 0.5,
+    hints: AdaptiveEffectHints = AdaptiveEffectHints(),
+  ): AdaptiveQualityStepResult {
+    val b = clampBaseDpr(baseDpr)
+    val minS = clampMinScale(minRenderScale)
+    this.baseDpr = b
+    this.minRenderScale = minS
+    if (interactive && nowSec.isFinite()) {
+      lastInteractiveSec = nowSec
+    }
+    if (!enabled) {
+      return resetToFull(settled = false, reason = "disabled")
+    }
+    val prevTier = tier
+    val prevDpr = dprScale
+    if (!sampleMs.isFinite() || sampleMs < 0.0 || sampleMs > MAX_SAMPLE_MS) {
+      val cur = stateForTier(tier, b, minS)
+      dprScale = cur.dprScale
+      return AdaptiveQualityStepResult(
+        changed = false,
+        dprChanged = abs(cur.dprScale - prevDpr) > 1e-4,
+        previousTier = prevTier,
+        state = cur,
+        emaMs = emaMs,
+        settled = false,
+        reason = "",
+      )
+    }
+    if (graceFrames > 0) {
+      graceFrames -= 1
+      val cur = stateForTier(tier, b, minS)
+      dprScale = cur.dprScale
+      return AdaptiveQualityStepResult(
+        changed = false,
+        dprChanged = abs(cur.dprScale - prevDpr) > 1e-4,
+        previousTier = prevTier,
+        state = cur,
+        emaMs = emaMs,
+        settled = false,
+        reason = "",
+      )
+    }
+
+    emaMs = if (emaMs == 0.0) sampleMs else emaMs * (1.0 - EMA_ALPHA) + sampleMs * EMA_ALPHA
+    var nextTier = tier
+    if (interactive && emaMs > STEP_DOWN_MS) {
+      slowStreak += 1
+      fastStreak = 0
+      if (slowStreak >= SLOW_STREAK_REQUIRED) {
+        slowStreak = 0
+        val cand = nextDownTier(tier, b, minS, hints, emaMs > FAST_TRACK_MS)
+        if (cand != tier) {
+          val lastUp = lastStepUpSec
+          if (
+            lastUp != null &&
+              nowSec.isFinite() &&
+              nowSec >= lastUp &&
+              nowSec - lastUp <= OSCILLATION_WINDOW_SEC
+          ) {
+            fastStreakThreshold = min(MAX_FAST_STREAK_REQUIRED, fastStreakThreshold * 2)
+          }
+          nextTier = cand
+        }
+      }
+    } else if (emaMs < STEP_UP_MS && tier > 0) {
+      fastStreak += 1
+      slowStreak = 0
+      if (fastStreak >= fastStreakThreshold) {
+        fastStreak = 0
+        val cand = nextUpTier(tier, b, minS, hints)
+        if (cand != tier) {
+          if (nowSec.isFinite()) lastStepUpSec = nowSec
+          nextTier = cand
+        }
+      }
+    } else {
+      slowStreak = 0
+      fastStreak = 0
+    }
+
+    val nextState = stateForTier(nextTier, b, minS)
+    val changed = nextTier != prevTier
+    val dprChanged = abs(nextState.dprScale - prevDpr) > 1e-4
+    val reportEma = emaMs
+    tier = nextTier
+    dprScale = nextState.dprScale
+    if (changed) emaMs = 0.0
+    if (dprChanged) graceFrames = 1
+    val reason =
+      when {
+        changed -> if (nextTier > prevTier) "gpu-throttling" else "gpu-recovery"
+        dprChanged -> if (nextState.dprScale < prevDpr) "gpu-throttling" else "gpu-recovery"
+        else -> ""
+      }
+    return AdaptiveQualityStepResult(
+      changed = changed,
+      dprChanged = dprChanged,
+      previousTier = prevTier,
+      state = nextState,
+      emaMs = reportEma,
+      settled = false,
+      reason = reason,
+    )
+  }
+
+  fun settleIfDue(
+    nowSec: Double,
+    interactive: Boolean = false,
+    debounceSec: Double = SETTLE_DEBOUNCE_SEC,
+  ): AdaptiveQualityStepResult {
+    if (interactive) {
+      if (nowSec.isFinite()) lastInteractiveSec = nowSec
+    } else if (tier > 0 && nowSec.isFinite()) {
+      val last = lastInteractiveSec
+      if (last == null || nowSec - last >= debounceSec) {
+        return resetToFull(settled = true)
+      }
+    }
+    return AdaptiveQualityStepResult(
+      changed = false,
+      dprChanged = false,
+      previousTier = tier,
+      state = state,
+      emaMs = emaMs,
+      settled = false,
+      reason = "",
+    )
+  }
+
+  companion object {
+    const val STEP_DOWN_MS: Double = 28.0
+    const val FAST_TRACK_MS: Double = 55.0
+    const val STEP_UP_MS: Double = 18.0
+    const val SLOW_STREAK_REQUIRED: Int = 4
+    const val FAST_STREAK_REQUIRED: Int = 24
+    const val MAX_FAST_STREAK_REQUIRED: Int = 96
+    const val OSCILLATION_WINDOW_SEC: Double = 2.0
+    const val SETTLE_DEBOUNCE_SEC: Double = 0.25
+    const val MAX_SAMPLE_MS: Double = 2000.0
+    const val EMA_ALPHA: Double = 0.25
+
+    private fun clampMinScale(raw: Double): Double =
+      if (raw.isFinite()) max(0.5, min(1.0, raw)) else 0.5
+
+    private fun clampBaseDpr(raw: Double): Double =
+      if (raw.isFinite() && raw > 0.0) raw else 1.0
+
+    @JvmStatic
+    fun resolveTierDprScale(tier: Int, baseDpr: Double, minRenderScale: Double): Double {
+      if (tier <= 2) return 1.0
+      val minS = clampMinScale(minRenderScale)
+      if (tier == 3) {
+        val b = clampBaseDpr(baseDpr)
+        return max(minS, if (b > 1.5) min(0.75, 1.5 / b) else 0.75)
+      }
+      return max(minS, 0.5)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun stateForTier(
+      tier: Int,
+      baseDpr: Double = 1.0,
+      minRenderScale: Double = 0.5,
+    ): AdaptiveQualityState {
+      val clamped = tier.coerceIn(0, 4)
+      if (clamped == 0) return AdaptiveQualityState.FULL
+      if (clamped == 1) {
+        return AdaptiveQualityState(
+          tier = 1,
+          dprScale = 1.0,
+          aoMode = AdaptiveAoMode.HALF,
+          mirrorMode = AdaptiveMirrorMode.THROTTLE,
+          skipBloom = false,
+          pauseExposureMeter = true,
+          transmissionScale = 0.5,
+        )
+      }
+      return AdaptiveQualityState(
+        tier = clamped,
+        dprScale = resolveTierDprScale(clamped, baseDpr, minRenderScale),
+        aoMode = AdaptiveAoMode.SKIP,
+        mirrorMode = AdaptiveMirrorMode.SKIP,
+        skipBloom = true,
+        pauseExposureMeter = true,
+        transmissionScale = 0.5,
+      )
+    }
+
+    private fun nextDownTier(
+      cur: Int,
+      baseDpr: Double,
+      minS: Double,
+      hints: AdaptiveEffectHints,
+      fastTrack: Boolean,
+    ): Int {
+      if (cur == 0 && fastTrack && hints.hasSkippable) return 2
+      if (cur >= 4) return cur
+      val curDpr = resolveTierDprScale(cur, baseDpr, minS)
+      for (cand in (cur + 1)..4) {
+        if (cand == 1 && hints.hasThrottleable) return 1
+        if (cand == 2 && hints.hasSkippable) return 2
+        if (cand >= 3 && resolveTierDprScale(cand, baseDpr, minS) < curDpr - 1e-4) return cand
+      }
+      return cur
+    }
+
+    private fun nextUpTier(
+      cur: Int,
+      baseDpr: Double,
+      minS: Double,
+      hints: AdaptiveEffectHints,
+    ): Int {
+      if (cur <= 1) return 0
+      val curDpr = resolveTierDprScale(cur, baseDpr, minS)
+      for (cand in (cur - 1) downTo 1) {
+        if (cand == 3) {
+          val s3 = resolveTierDprScale(3, baseDpr, minS)
+          if (s3 > curDpr + 1e-4 && s3 < 1.0 - 1e-4) return 3
+        } else if (cand == 2 && hints.hasSkippable) {
+          return 2
+        } else if (cand == 1 && hints.hasThrottleable) {
+          return 1
+        }
+      }
+      return 0
+    }
+  }
+}

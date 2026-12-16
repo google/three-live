@@ -168,6 +168,21 @@ import {parseSurfaceString} from './hotspots';
 import {parseGLBDataWithLoader} from './gltf-structured';
 import type {AdaptiveExposureConfig} from './adaptive-exposure';
 import {
+  ADAPTIVE_MAX_SAMPLE_MS,
+  ADAPTIVE_SETTLE_DEBOUNCE_MS,
+  ADAPTIVE_STEP_DOWN_MS,
+  AdaptiveQualityController,
+  FULL_QUALITY_STATE,
+  type AdaptiveAoMode,
+  type AdaptiveEffectHints,
+  type AdaptiveMirrorMode,
+  type AdaptiveQualityState,
+  type AdaptiveQualityStepResult,
+  type AdaptiveQualityTier,
+  type QualityChangeDetail,
+  type QualityPreset,
+} from './adaptive-quality';
+import {
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
   parseExposureValue,
@@ -429,8 +444,22 @@ export function computeDirectionalShadowNormalBias(
   );
 }
 
-/** Quality preset name reported by {@link PerfStats}. */
-export type QualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+export {
+  AdaptiveQualityController,
+  type AdaptiveAoMode,
+  type AdaptiveEffectHints,
+  type AdaptiveMirrorMode,
+  type AdaptiveQualityState,
+  type AdaptiveQualityTier,
+  type QualityChangeDetail,
+  type QualityPreset,
+};
+
+const THROTTLED_MIRROR_OPTS = {
+  maxBouncesCap: 1,
+  maxUpdatesPerFrame: 1,
+  dirtyThresholdMin: 0.05,
+} as const;
 
 /** Lightweight snapshot of live rendering performance returned by `getPerfStats()`. */
 export interface PerfStats {
@@ -1352,10 +1381,22 @@ export class ThreeJsView implements WebSceneRenderer {
   /** Bumped per model load; a superseded in-flight parse must not add its root. */
   private glbLoadGeneration = 0;
   private frameErrorWarned = false;
+  private adaptiveQuality = new AdaptiveQualityController();
+  private adaptiveSettleDebounceMs = ADAPTIVE_SETTLE_DEBOUNCE_MS;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastInteractiveMs = -Infinity;
+  private currentRafDeltaMs = 0;
+  private prevCamMatrix = new Float32Array(16);
+  private hasPrevCam = false;
+  private autoRotatedThisFrame = false;
+  private hadAoEnabled = false;
+  private hadAoFullRes = false;
+  private hasObservedAoFull = false;
+  private hadVisibleMirrors = false;
+  private hadBloomRendered = false;
+  private hasTransmissiveMesh = false;
   private dynamicDprScale = 1.0;
   private renderTimeEmaMs = 0;
-  private slowFrameStreak = 0;
-  private fastFrameStreak = 0;
   private renderedAtReducedDpr = false;
   private shBakes = 0;
   private shInvs = 0;
@@ -2085,6 +2126,7 @@ export class ThreeJsView implements WebSceneRenderer {
                     ]?.material ?? 0);
 
               this.meshObjects.push(m);
+              this.trackTransmissive(m);
               this.meshes.push({
                 name: m.name || gltfNode?.name || `mesh_${meshIdx}`,
                 nodeIndex: gltfNodeIndex,
@@ -2538,6 +2580,27 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastMirrors = 0;
     this.lastDc = 0;
     this.lastTris = 0;
+    this.hasPrevCam = false;
+    this.autoRotatedThisFrame = false;
+    this.hasTransmissiveMesh = false;
+    this.currentRafDeltaMs = 0;
+    this.clearAdaptiveSettleTimer?.();
+    this.clearAdaptiveEffectLatches?.();
+    const prevAqDpr = this.dynamicDprScale ?? 1.0;
+    const prevAqMs = this.currentPacingFrameMs?.() ?? 0;
+    const aqReset = this.adaptiveQuality?.resetToFull(false);
+    this.dynamicDprScale = 1.0;
+    this.renderTimeEmaMs = 0;
+    this.renderedAtReducedDpr = false;
+    this.applyTransmissionScale?.(1.0);
+    if (!this.destroyed && aqReset) {
+      const dprChanged = aqReset.dprChanged || Math.abs(1.0 - prevAqDpr) > 1e-4;
+      if (dprChanged) this.syncPixelRatio();
+      else if (aqReset.changed) this.emitRenderScale();
+      if (aqReset.changed || dprChanged) {
+        this.emitQualityChange(aqReset, false, 'scene-clear', prevAqMs);
+      }
+    }
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
     this.contactShadow.invalidate();
@@ -2644,20 +2707,25 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
-  /** Effective device pixel ratio capped by `maxDpr` and adaptive DPR scaling. */
-  public getEffectiveDpr(): number {
-    const baseDpr = Math.min(
+  private getBaseDpr(): number {
+    return Math.min(
       typeof window !== 'undefined' && window.devicePixelRatio
         ? window.devicePixelRatio
         : 1,
-      this.maxDpr,
+      this.maxDpr ?? 2,
     );
-    return Math.max(0.5, Math.min(baseDpr, baseDpr * this.dynamicDprScale));
+  }
+
+  /** Effective device pixel ratio capped by `maxDpr` and adaptive DPR scaling. */
+  public getEffectiveDpr(): number {
+    const baseDpr = this.getBaseDpr();
+    const scale = this.inCapture ? 1.0 : (this.dynamicDprScale ?? 1.0);
+    return Math.max(0.5, Math.min(baseDpr, baseDpr * scale));
   }
 
   /**
    * Effective `<model-viewer>` `minimumRenderScale`: the adaptive controller
-   * steps 1 → 0.75 → 0.5, so values below 0.5 act as 0.5.
+   * steps DPR down to `0.5`, so values below `0.5` act as `0.5`.
    */
   private minRenderScale(): number {
     const v = getSharedRegistry().minimumRenderScale;
@@ -2666,9 +2734,368 @@ export class ThreeJsView implements WebSceneRenderer {
       : 0.5;
   }
 
+  private currentPacingFrameMs(fallback = 0): number {
+    return this.frameTimeEmaMs > 0
+      ? this.frameTimeEmaMs
+      : fallback > 0
+        ? fallback
+        : this.renderTimeEmaMs;
+  }
+
+  private aqCtrl(): AdaptiveQualityController {
+    return (this.adaptiveQuality ??= new AdaptiveQualityController());
+  }
+
+  private emitRenderScale(
+    w = this.lastCssWidth,
+    h = this.lastCssHeight,
+    dpr = this.getEffectiveDpr(),
+  ): void {
+    const tier = this.adaptiveQuality?.tier ?? 0;
+    const key = `${dpr}|${tier}`;
+    if (!this.opts?.onRenderScale || key === this.lastRenderScaleKey) return;
+    this.lastRenderScaleKey = key;
+    const reportedDpr =
+      typeof window !== 'undefined' && window.devicePixelRatio
+        ? window.devicePixelRatio
+        : 1;
+    const base = Math.min(reportedDpr, this.maxDpr);
+    const frameMs = this.currentPacingFrameMs();
+    this.opts.onRenderScale({
+      reportedDpr,
+      renderedDpr: dpr,
+      minimumDpr: Math.min(base, Math.max(0.5, base * this.minRenderScale())),
+      pixelWidth: Math.ceil(w * dpr),
+      pixelHeight: Math.ceil(h * dpr),
+      reason: this.dynamicDprScale < 1 || tier > 0 ? 'GPU throttling' : '',
+      qualityTier: tier,
+      frameMs,
+      fps: frameMs > 0 ? 1e3 / frameMs : 0,
+    });
+  }
+
+  private emitQualityChange(
+    res: AdaptiveQualityStepResult,
+    settled: boolean,
+    reasonOverride?: string,
+    frameMsOverride?: number,
+    prevDprScale = res.state.dprScale,
+  ): void {
+    if (!this.opts?.onQualityChange) return;
+    const frameMs = frameMsOverride ?? this.currentPacingFrameMs(res.emaMs);
+    const downgraded =
+      res.state.tier > res.previousTier ||
+      (!res.changed && res.dprChanged && res.state.dprScale < prevDprScale - 1e-4);
+    const reason =
+      reasonOverride ??
+      (settled
+        ? 'idle-settle'
+        : !this.aqCtrl().enabled
+          ? 'disabled'
+          : downgraded
+            ? 'gpu-throttling'
+            : 'gpu-recovery');
+    this.opts.onQualityChange({
+      ...res.state,
+      previousTier: res.previousTier,
+      frameMs,
+      fps: frameMs > 0 ? 1e3 / frameMs : 0,
+      settled,
+      preset: 'auto',
+      reason,
+    });
+  }
+
+  private applyTransmissionScale(scale: number): void {
+    if (this.isWebGPURenderer) return;
+    const r = this.renderer as {transmissionResolutionScale?: number} | null;
+    if (
+      r &&
+      typeof r.transmissionResolutionScale === 'number' &&
+      r.transmissionResolutionScale !== scale
+    ) {
+      r.transmissionResolutionScale = scale;
+    }
+  }
+
+  private trackTransmissive(m: THREE.Mesh): void {
+    if (this.hasTransmissiveMesh) return;
+    for (const mt of materialsOf(m)) {
+      const tx = (mt as {transmission?: number} | null)?.transmission;
+      if (typeof tx === 'number' && tx > 0.01) {
+        this.hasTransmissiveMesh = true;
+        return;
+      }
+    }
+  }
+
+  private clearAdaptiveEffectLatches(): void {
+    this.hadAoEnabled = false;
+    this.hadAoFullRes = false;
+    this.hasObservedAoFull = false;
+    this.hadVisibleMirrors = false;
+    this.hadBloomRendered = false;
+  }
+
+  private isAdaptiveDegraded(): boolean {
+    return (
+      Boolean(this.renderedAtReducedDpr) ||
+      (this.adaptiveQuality?.tier ?? 0) > 0 ||
+      (this.dynamicDprScale ?? 1) < 1
+    );
+  }
+
+  private clearAdaptiveSettleTimer(): void {
+    if (this.settleTimer != null) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+  }
+
+  private armAdaptiveSettleTimer(): void {
+    if (
+      this.settleTimer != null ||
+      this.destroyed ||
+      this.paused ||
+      typeof setTimeout === 'undefined'
+    ) {
+      return;
+    }
+    const delay = this.adaptiveSettleDebounceMs ?? ADAPTIVE_SETTLE_DEBOUNCE_MS;
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      if (this.destroyed || this.paused) return;
+      if (this.inCapture) {
+        this.armAdaptiveSettleTimer();
+        return;
+      }
+      if (this.isCurrentlyInteracting()) {
+        if (this.rafId === null) this.armAdaptiveSettleTimer();
+        return;
+      }
+      this.settleAdaptiveQuality();
+    }, Math.max(0, delay));
+  }
+
+  private settleAdaptiveQuality(): boolean {
+    this.clearAdaptiveSettleTimer();
+    const ctrl = this.aqCtrl();
+    const prevDpr = this.dynamicDprScale ?? 1.0;
+    if (!this.renderedAtReducedDpr && ctrl.tier === 0 && prevDpr >= 1) {
+      return false;
+    }
+    const prevMs = this.currentPacingFrameMs(ctrl.emaMs);
+    const res = ctrl.resetToFull(true);
+    this.dynamicDprScale = 1.0;
+    this.renderTimeEmaMs = 0;
+    this.renderedAtReducedDpr = false;
+    this.clearAdaptiveEffectLatches();
+    this.applyTransmissionScale(1.0);
+    if (res.previousTier > 0) this.planarMirrors?.invalidate?.();
+    const dprChanged = res.dprChanged || Math.abs(1.0 - prevDpr) > 1e-4;
+    if (dprChanged) {
+      this.syncPixelRatio();
+    } else if (res.changed) {
+      this.emitRenderScale();
+    }
+    if (res.changed || dprChanged) {
+      this.emitQualityChange(res, true, 'idle-settle', prevMs, prevDpr);
+    }
+    if (!this.destroyed && !this.paused) {
+      this.requestRender();
+    }
+    return true;
+  }
+
+  /**
+   * Flushes a pending crisp Tier 0 settle if idle (and, when `nowMs` is given,
+   * once `adaptiveSettleDebounceMs` has elapsed since the last interactive frame).
+   */
+  public flushAdaptiveSettle(nowMs?: number): boolean {
+    if (this.destroyed || this.paused || this.inCapture || this.isCurrentlyInteracting()) {
+      return false;
+    }
+    const debounce = this.adaptiveSettleDebounceMs ?? ADAPTIVE_SETTLE_DEBOUNCE_MS;
+    if (
+      nowMs !== undefined &&
+      Number.isFinite(this.lastInteractiveMs) &&
+      nowMs - this.lastInteractiveMs < debounce
+    ) {
+      return false;
+    }
+    return this.settleAdaptiveQuality();
+  }
+
+  /** Returns the effective adaptive quality state (forced to Tier 0 while capturing). */
+  public getAdaptiveQualityState(): AdaptiveQualityState {
+    return this.inCapture || !this.adaptiveQuality
+      ? {...FULL_QUALITY_STATE}
+      : this.adaptiveQuality.getState();
+  }
+
+  /** Enables or disables automatic adaptive quality degradation (disabling restores Tier 0). */
+  public setAdaptiveQualityEnabled(enabled: boolean): void {
+    const ctrl = this.aqCtrl();
+    const prevDpr = this.dynamicDprScale ?? 1.0;
+    const prevMs = this.currentPacingFrameMs(ctrl.emaMs);
+    const res = ctrl.setEnabled(enabled);
+    if (!ctrl.enabled) {
+      this.clearAdaptiveSettleTimer();
+      this.clearAdaptiveEffectLatches();
+      this.dynamicDprScale = 1.0;
+      this.renderTimeEmaMs = 0;
+      this.renderedAtReducedDpr = false;
+      this.applyTransmissionScale(1.0);
+      if (res.previousTier > 0) this.planarMirrors?.invalidate?.();
+      const dprChanged = res.dprChanged || Math.abs(1.0 - prevDpr) > 1e-4;
+      if (dprChanged) this.syncPixelRatio();
+      else if (res.changed) this.emitRenderScale();
+      if (res.changed || dprChanged) {
+        this.emitQualityChange(res, false, 'disabled', prevMs, prevDpr);
+        if (!this.destroyed && !this.paused) this.requestRender();
+      }
+    }
+  }
+
+  /** Returns `true` when the adaptive quality ladder is enabled. */
+  public isAdaptiveQualityEnabled(): boolean {
+    return this.adaptiveQuality?.enabled ?? true;
+  }
+
+  private isBloomLikelyActive(): boolean {
+    if (this.xrSessionActive || this.stereoSBS || Boolean(vPr5(this).ec)) return false;
+    if (
+      !this.hadBloomRendered &&
+      !this.postProcessing &&
+      !getSharedRegistry().createPostProcessingController
+    ) {
+      return false;
+    }
+    // Match resolveViewerBloom() precedence: explicit host disable > moodBloomOverride > active/host bloom.
+    const raw = this.container?.getAttribute?.('bloom');
+    let hostPositive = false;
+    if (raw != null) {
+      const t = raw.trim().toLowerCase();
+      if (t === 'false' || t === '0' || t === 'none') return false;
+      const v = t === '' || t === 'true' ? 0.35 : Number(t);
+      if (!Number.isFinite(v) || v <= 0) return false;
+      hostPositive = true;
+    }
+    const ov = this.moodBloomOverride;
+    if (ov !== undefined) {
+      return Boolean(ov && ov.enabled !== false && (ov.strength ?? 0.35) > 0);
+    }
+    return this.hadBloomRendered || Boolean(this.postProcessing?.activeBloom) || hostPositive;
+  }
+
+  private getAdaptiveEffectHints(): AdaptiveEffectHints {
+    const reg = getSharedRegistry();
+    const stereo = Boolean(this.xrSessionActive || this.stereoSBS);
+    let aoOn = false;
+    let aoFullRes = false;
+    if (!stereo) {
+      if (this.hasObservedAoFull) {
+        aoOn = this.hadAoEnabled;
+        aoFullRes = this.hadAoFullRes;
+      } else {
+        const aoRaw = this.container?.getAttribute?.('ambient-occlusion');
+        const aoMode = aoRaw != null ? aoRaw.trim().toLowerCase() : 'off';
+        const aoIntRaw = this.container?.getAttribute?.('ambient-occlusion-intensity');
+        const aoInt = aoIntRaw != null && aoIntRaw.trim() !== '' ? Number(aoIntRaw) : 1;
+        let autoOk = false;
+        if (aoMode === 'auto') {
+          try {
+            autoOk = !(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
+          } catch {
+            autoOk = true;
+          }
+        }
+        const aoAttrOn =
+          Boolean(reg.screenSpaceAO) &&
+          aoRaw != null &&
+          (aoMode === '' || aoMode === 'gtao' || autoOk) &&
+          (!Number.isFinite(aoInt) || aoInt > 0);
+        aoOn = this.hadAoEnabled || aoAttrOn;
+        aoFullRes =
+          this.hadAoFullRes ||
+          (aoOn &&
+            this.container?.getAttribute?.('ambient-occlusion-quality')?.trim().toLowerCase() ===
+              'high');
+      }
+    }
+    const hasMirrors =
+      !stereo &&
+      !this.renderer?.xr?.isPresenting &&
+      (this.lastMirrors > 0 || this.hadVisibleMirrors);
+    const hasBloom = this.isBloomLikelyActive();
+    const hasAe = Boolean(reg.lightingRuntimeHost?.isAdaptiveExposureEnabled(this));
+    const hasTx =
+      !this.isWebGPURenderer &&
+      this.hasTransmissiveMesh &&
+      typeof (this.renderer as {transmissionResolutionScale?: number} | null)
+        ?.transmissionResolutionScale === 'number';
+    return {
+      hasThrottleable: aoFullRes || hasMirrors || hasAe || hasTx,
+      hasSkippable: aoOn || hasMirrors || hasBloom,
+    };
+  }
+
+  private consumeCameraMoved(): boolean {
+    const cam =
+      this.cameraProjection === 'orthographic' && this.orthoCamera
+        ? this.orthoCamera
+        : this.camera;
+    cam?.updateMatrixWorld?.();
+    const els = cam?.matrixWorld?.elements;
+    if (!els || els.length < 16) return false;
+    const prev = (this.prevCamMatrix ??= new Float32Array(16));
+    if (!this.hasPrevCam) {
+      prev.set(els);
+      this.hasPrevCam = true;
+      return false;
+    }
+    let moved = false;
+    for (let i = 0; i < 16; i++) {
+      if (Math.abs(els[i] - prev[i]) > 1e-4) {
+        moved = true;
+        break;
+      }
+    }
+    prev.set(els);
+    return moved;
+  }
+
+  private isCurrentlyInteracting(cameraMoved = false): boolean {
+    if (
+      this.dragging ||
+      this.targetGoal ||
+      cameraMoved ||
+      (this.autoRotatedThisFrame && this.autoRotate)
+    ) {
+      return true;
+    }
+    if (
+      Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
+      Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
+      Math.abs(this.targetDistance - this.currDistance) > 1e-4
+    ) {
+      return true;
+    }
+    if (
+      (this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim())) ||
+      (this.pointerAnimPlayer && this.playingAnimation)
+    ) {
+      return true;
+    }
+    for (const p of getRegisteredPlugins()) {
+      if (p.isInteracting?.(this)) return true;
+    }
+    return false;
+  }
+
   /**
    * Applies the effective DPR and canvas size, then reports `render-scale`
-   * (on attach and whenever the rendered DPR changes, like `<model-viewer>`).
+   * (on attach and whenever the rendered DPR or quality tier changes).
    */
   private syncPixelRatio(w = this.lastCssWidth, h = this.lastCssHeight): void {
     if (this.inCapture) {
@@ -2682,68 +3109,66 @@ export class ThreeJsView implements WebSceneRenderer {
     const pr5 = vPr5(this);
     pr5.ec?.setSize?.(pxW, pxH, false);
     pr5.er?.resize?.(pxW, pxH);
-    const key = String(dpr);
-    if (!this.opts.onRenderScale || key === this.lastRenderScaleKey) return;
-    this.lastRenderScaleKey = key;
-    const reportedDpr =
-      typeof window !== 'undefined' && window.devicePixelRatio
-        ? window.devicePixelRatio
-        : 1;
-    const base = Math.min(reportedDpr, this.maxDpr);
-    this.opts.onRenderScale({
-      reportedDpr,
-      renderedDpr: dpr,
-      minimumDpr: Math.min(base, Math.max(0.5, base * this.minRenderScale())),
-      pixelWidth: Math.ceil(w * dpr),
-      pixelHeight: Math.ceil(h * dpr),
-      reason: this.dynamicDprScale < 1 ? 'GPU throttling' : '',
-    });
+    this.emitRenderScale(w, h, dpr);
   }
 
   /**
-   * Feeds a measured render duration (ms) into the adaptive DPR controller.
-   * Steps resolution down during heavy interactive frames (`> 24 ms` EMA for 6
-   * consecutive frames) and recovers automatically once frame times fall below
-   * `10 ms` or when settling into idle.
+   * Feeds a measured GPU-paced frame duration (ms) into the adaptive quality
+   * ladder (tiers 0–4: zero-realloc effect cuts first, DPR swapchain resize
+   * last). Only calls `syncPixelRatio()` when `dynamicDprScale` changes.
    */
   public recordRenderDurationForDpr(
     renderMs: number,
     interactive: boolean,
+    hints?: AdaptiveEffectHints,
+    nowMs?: number,
   ): void {
-    if (!Number.isFinite(renderMs) || renderMs < 0) return;
-    this.renderTimeEmaMs =
-      this.renderTimeEmaMs === 0
-        ? renderMs
-        : this.renderTimeEmaMs * 0.75 + renderMs * 0.25;
-
-    let nextScale = this.dynamicDprScale;
-    if (interactive && this.renderTimeEmaMs > 24) {
-      this.slowFrameStreak++;
-      this.fastFrameStreak = 0;
-      if (this.slowFrameStreak >= 6) {
-        this.slowFrameStreak = 0;
-        if (this.dynamicDprScale > 0.75) nextScale = 0.75;
-        else if (this.dynamicDprScale > 0.5) nextScale = 0.5;
-      }
-    } else if (this.renderTimeEmaMs < 10 && this.dynamicDprScale < 1.0) {
-      this.fastFrameStreak++;
-      this.slowFrameStreak = 0;
-      if (this.fastFrameStreak >= 12) {
-        this.fastFrameStreak = 0;
-        nextScale = this.dynamicDprScale < 0.75 ? 0.75 : 1.0;
-      }
-    } else {
-      this.slowFrameStreak = 0;
-      this.fastFrameStreak = 0;
+    if (this.inCapture) return;
+    const t =
+      nowMs !== undefined && Number.isFinite(nowMs)
+        ? nowMs
+        : typeof performance !== 'undefined'
+          ? performance.now()
+          : Date.now();
+    if (interactive) {
+      this.lastInteractiveMs = t;
+      this.clearAdaptiveSettleTimer();
     }
-
-    nextScale = Math.max(nextScale, this.minRenderScale());
-    if (nextScale !== this.dynamicDprScale) {
-      this.dynamicDprScale = nextScale;
+    const prevDpr = this.dynamicDprScale ?? 1.0;
+    const res = this.aqCtrl().recordFrame(
+      renderMs,
+      interactive,
+      this.getBaseDpr(),
+      this.minRenderScale(),
+      hints ?? this.getAdaptiveEffectHints(),
+      t,
+    );
+    this.renderTimeEmaMs = res.emaMs;
+    this.dynamicDprScale = res.state.dprScale;
+    this.applyTransmissionScale(res.state.transmissionScale);
+    const dprChanged = res.dprChanged || Math.abs(this.dynamicDprScale - prevDpr) > 1e-4;
+    if (dprChanged) {
       this.syncPixelRatio();
+    } else if (res.changed) {
+      this.emitRenderScale();
     }
-    if (this.dynamicDprScale < 1.0) {
+    if (res.changed || dprChanged) {
+      this.emitQualityChange(res, false, undefined, undefined, prevDpr);
+    }
+    if (res.state.tier > 0 || this.dynamicDprScale < 1.0) {
       this.renderedAtReducedDpr = true;
+    } else if (res.changed) {
+      this.renderedAtReducedDpr = false;
+      this.clearAdaptiveSettleTimer();
+      this.clearAdaptiveEffectLatches();
+      if (res.previousTier > 0) this.planarMirrors?.invalidate?.();
+    }
+    if (
+      (dprChanged || (res.changed && res.state.tier === 0)) &&
+      !this.destroyed &&
+      !this.paused
+    ) {
+      this.requestRender();
     }
   }
 
@@ -3231,9 +3656,11 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const renderSubmitT0 =
       typeof performance !== 'undefined' ? performance.now() : 0;
+    const aq = this.getAdaptiveQualityState?.() ?? FULL_QUALITY_STATE;
     let submittedRender = false;
     if (this.renderer && this.scene && this.camera) {
       submittedRender = true;
+      this.applyTransmissionScale?.(aq.transmissionScale);
       const reg = getSharedRegistry();
       const xrHost = reg.xrViewHost;
       this.backdropRoot.visible = !xrOverride?.isAR;
@@ -3301,22 +3728,33 @@ export class ThreeJsView implements WebSceneRenderer {
           this.planarMirrors = reg.createPlanarMirrorController(HOST_THREE);
           this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
-        this.lastMirrors =
-          this.planarMirrors && this.planarMirrors.count > 0
-            ? (this.activeVideoCount > 0 && this.planarMirrors.invalidate(),
-              this.planarMirrors.render(
-                this.renderer,
-                this.scene,
-                renderCam,
-                Boolean(
-                  xrOverride ||
-                    this.xrSessionActive ||
-                    this.stereoSBS ||
-                    this.renderer?.xr?.isPresenting,
-                ),
-                this.backendType === 'webgpu',
-              ) || 0)
-            : 0;
+        const isStereoXR = Boolean(
+          xrOverride ||
+            this.xrSessionActive ||
+            this.stereoSBS ||
+            this.renderer?.xr?.isPresenting,
+        );
+        if (aq.mirrorMode === 'skip' && !isStereoXR) {
+          this.lastMirrors = 0;
+        } else if (this.planarMirrors && this.planarMirrors.count > 0) {
+          if (this.activeVideoCount > 0) this.planarMirrors.invalidate();
+          this.lastMirrors =
+            this.planarMirrors.render(
+              this.renderer,
+              this.scene,
+              renderCam,
+              isStereoXR,
+              this.backendType === 'webgpu',
+              aq.mirrorMode === 'throttle' && !isStereoXR ? THROTTLED_MIRROR_OPTS : undefined,
+            ) || 0;
+          if (!this.inCapture) {
+            if (aq.mirrorMode === 'full') this.hadVisibleMirrors = this.lastMirrors > 0;
+            else if (this.lastMirrors > 0) this.hadVisibleMirrors = true;
+          }
+        } else {
+          this.lastMirrors = 0;
+          if (!this.inCapture && aq.mirrorMode === 'full') this.hadVisibleMirrors = false;
+        }
         const useComposer = !xrOverride && !this.stereoSBS && Boolean(pr5.ec);
         if (useComposer) {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3353,15 +3791,31 @@ export class ThreeJsView implements WebSceneRenderer {
         }
         // Screen-space AO (`ambient-occlusion`): multiplied into the scene
         // pass before contact shadows / outlines / bloom. Mono only.
-        if (!xrOverride && !this.stereoSBS && !this.xrSessionActive) {
-          reg.screenSpaceAO?.render({
-            viewer: this,
-            renderer: this.renderer,
-            scene: this.scene,
-            camera: renderCam,
-            width: dbW,
-            height: dbH,
-          });
+        if (!xrOverride && !this.stereoSBS && !this.xrSessionActive && aq.aoMode !== 'skip') {
+          const aoRan = Boolean(
+            reg.screenSpaceAO?.render({
+              viewer: this,
+              renderer: this.renderer,
+              scene: this.scene,
+              camera: renderCam,
+              width: dbW,
+              height: dbH,
+              ...(aq.aoMode === 'half' ? {forceHalfRes: true} : {}),
+            }),
+          );
+          if (!this.inCapture) {
+            const isHigh =
+              this.container?.getAttribute?.('ambient-occlusion-quality')?.trim().toLowerCase() ===
+              'high';
+            if (aq.aoMode === 'full') {
+              this.hasObservedAoFull = Boolean(reg.screenSpaceAO);
+              this.hadAoEnabled = aoRan;
+              this.hadAoFullRes = aoRan && isHigh;
+            } else if (aoRan) {
+              this.hadAoEnabled = true;
+              if (isHigh) this.hadAoFullRes = true;
+            }
+          }
         }
         this.contactShadow.render(
           this.renderer,
@@ -3415,16 +3869,20 @@ export class ThreeJsView implements WebSceneRenderer {
       );
     }
 
-    if (this.renderer && !( !xrOverride && !this.stereoSBS && pr5.ec )) {
+    if (this.renderer && !(!xrOverride && !this.stereoSBS && pr5.ec) && !aq.skipBloom) {
       // Restore clean Three.js state after raw WebGL2 plugins finish.
       this.renderer.resetState?.();
-      this.ensurePostProcessing()?.renderBloom(
+      const bloomRes = this.ensurePostProcessing()?.renderBloom(
         this,
         this.renderer,
         dbW,
         dbH,
         Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
       );
+      if (!this.inCapture) this.hadBloomRendered = Boolean(bloomRes);
+    }
+    if (!this.inCapture && (aq.tier > 0 || this.dynamicDprScale < 1)) {
+      this.renderedAtReducedDpr = true;
     }
     if (submittedRender) {
       const ri = rInfo?.render;
@@ -3469,6 +3927,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const now =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.autoRotatedThisFrame = false;
     if (
       dt > 0 &&
       this.autoRotate &&
@@ -3476,7 +3935,9 @@ export class ThreeJsView implements WebSceneRenderer {
       now - this.lastInteractTime >= this.autoRotateDelay
     ) {
       if (this.isCameraOutsideRoomForAutoRotate()) {
-        this.turntableRotation += this.autoRotateSpeed * dt;
+        const deltaRot = this.autoRotateSpeed * dt;
+        this.turntableRotation += deltaRot;
+        if (Math.abs(deltaRot) > 1e-6) this.autoRotatedThisFrame = true;
         this.updateTurntableMatrix();
       }
     }
@@ -3549,21 +4010,37 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderDirty = false;
     this.update(dtSec);
 
+    const rafDelta = this.currentRafDeltaMs;
+    this.currentRafDeltaMs = 0;
     const t0 =
       typeof performance !== 'undefined' ? performance.now() : 0;
     this.render();
-    if (
-      typeof performance !== 'undefined' &&
-      typeof WebGL2RenderingContext !== 'undefined'
-    ) {
-      const elapsedMs = performance.now() - t0;
-      const interactive =
-        this.dragging ||
-        Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
-        Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
-        Math.abs(this.targetDistance - this.currDistance) > 1e-4 ||
-        Boolean(this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim()));
-      this.recordRenderDurationForDpr(elapsedMs, interactive);
+    const cameraMoved = this.consumeCameraMoved?.() ?? false;
+    const interactive = this.isCurrentlyInteracting?.(cameraMoved) ?? false;
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    if (!this.inCapture && !hidden && typeof performance !== 'undefined') {
+      const elapsedMs = Math.max(0, performance.now() - t0);
+      // Skip cold wake-from-idle rAF ticks (no consecutive GPU-paced delta yet)
+      // unless CPU submit itself exceeded the slow threshold.
+      const skipColdWake =
+        this.inRafTick && rafDelta === 0 && elapsedMs <= ADAPTIVE_STEP_DOWN_MS;
+      if (!skipColdWake) {
+        const pacingMs = rafDelta > 0 ? Math.max(elapsedMs, rafDelta) : elapsedMs;
+        this.recordRenderDurationForDpr?.(pacingMs, interactive);
+      }
+    }
+    const degraded = this.isAdaptiveDegraded?.() ?? false;
+    if (interactive) {
+      this.lastInteractiveMs =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.clearAdaptiveSettleTimer?.();
+      if (degraded && !this.inRafTick && !this.isCurrentlyInteracting?.(false)) {
+        this.renderedAtReducedDpr = true;
+        this.armAdaptiveSettleTimer?.();
+      }
+    } else if (degraded) {
+      this.renderedAtReducedDpr = true;
+      this.armAdaptiveSettleTimer?.();
     }
   }
 
@@ -3626,7 +4103,6 @@ export class ThreeJsView implements WebSceneRenderer {
       return true;
     }
     if (this.postProcessing?.hasPulsingOutline) return true;
-    if (this.renderedAtReducedDpr) return true;
 
     for (const plugin of getRegisteredPlugins()) {
       if (plugin.needsContinuousFrame?.(this)) return true;
@@ -3676,13 +4152,24 @@ export class ThreeJsView implements WebSceneRenderer {
     this.paused = next;
     if (next) {
       this.lastActiveRafMs = null;
-      this.clearAutoRotateWakeTimer();
+      this.currentRafDeltaMs = 0;
+      this.clearAutoRotateWakeTimer?.();
+      this.clearAdaptiveSettleTimer?.();
       if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
-    } else if (this.running && !this.destroyed) {
-      this.requestRender();
+    } else if (!this.destroyed) {
+      if (
+        this.renderedAtReducedDpr ||
+        (this.adaptiveQuality?.tier ?? 0) > 0 ||
+        (this.dynamicDprScale ?? 1) < 1
+      ) {
+        this.armAdaptiveSettleTimer?.();
+      }
+      if (this.running) {
+        this.requestRender();
+      }
     }
   }
 
@@ -3713,16 +4200,22 @@ export class ThreeJsView implements WebSceneRenderer {
         this.lastActiveRafMs = null;
         return;
       }
+      this.currentRafDeltaMs = 0;
       if (
         this.lastActiveRafMs !== null &&
         !(typeof document !== 'undefined' && document.hidden)
       ) {
         const frameDelta = now - this.lastActiveRafMs;
-        if (Number.isFinite(frameDelta) && frameDelta > 0 && frameDelta <= 2000) {
+        if (
+          Number.isFinite(frameDelta) &&
+          frameDelta > 0 &&
+          frameDelta <= ADAPTIVE_MAX_SAMPLE_MS
+        ) {
           this.frameTimeEmaMs =
             this.frameTimeEmaMs === 0
               ? frameDelta
               : this.frameTimeEmaMs * 0.8 + frameDelta * 0.2;
+          this.currentRafDeltaMs = frameDelta;
         }
       }
       const dt = (now - this.lastFrameTime) / 1000;
@@ -3738,6 +4231,7 @@ export class ThreeJsView implements WebSceneRenderer {
           console.warn('[ThreeJsView] Render frame error:', err);
         }
       } finally {
+        this.currentRafDeltaMs = 0;
         this.inRafTick = false;
       }
       if (this.destroyed || this.paused || !this.running) {
@@ -3745,20 +4239,8 @@ export class ThreeJsView implements WebSceneRenderer {
         return;
       }
       if (this.shouldContinueLoop(now)) {
-        this.lastActiveRafMs = now;
-        // Restore crisp full DPR for the final settle frame once motion stops.
-        if (
-          this.renderedAtReducedDpr &&
-          !this.dragging &&
-          Math.abs(this.targetTheta - this.currTheta) <= 1e-4 &&
-          Math.abs(this.targetPhi - this.currPhi) <= 1e-4 &&
-          Math.abs(this.targetDistance - this.currDistance) <= 1e-4 &&
-          !(this.hasAnyMixer() && this.playingAnimation)
-        ) {
-          this.dynamicDprScale = 1.0;
-          this.renderedAtReducedDpr = false;
-          this.syncPixelRatio();
-        }
+        this.lastActiveRafMs =
+          typeof document !== 'undefined' && document.hidden ? null : now;
         if (this.rafId === null) {
           this.rafId = requestAnimationFrame(tick);
         }
@@ -3768,6 +4250,10 @@ export class ThreeJsView implements WebSceneRenderer {
         this.currTheta = this.targetTheta;
         this.currPhi = this.targetPhi;
         this.currDistance = this.targetDistance;
+        if (this.isAdaptiveDegraded?.()) {
+          this.renderedAtReducedDpr = true;
+          this.armAdaptiveSettleTimer?.();
+        }
       }
     };
     this.rafId = requestAnimationFrame(tick);
@@ -3785,7 +4271,9 @@ export class ThreeJsView implements WebSceneRenderer {
   public stop(): void {
     this.running = false;
     this.lastActiveRafMs = null;
-    this.clearAutoRotateWakeTimer();
+    this.currentRafDeltaMs = 0;
+    this.clearAutoRotateWakeTimer?.();
+    this.clearAdaptiveSettleTimer?.();
     if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -6835,6 +7323,7 @@ export class ThreeJsView implements WebSceneRenderer {
         m.userData.__tlGltfPrim = a?.primitives ?? 0;
         meshes.push(m);
         this.meshObjects.push(m);
+        this.trackTransmissive(m);
       });
 
       const clips = res.animations ?? [];
@@ -7078,7 +7567,7 @@ export class ThreeJsView implements WebSceneRenderer {
       shadowBakeCount: this.shBakes,
       shadowInvalidationCount: this.shInvs,
       activeMirrors: this.lastMirrors,
-      qualityTier: 0,
+      qualityTier: this.adaptiveQuality?.tier ?? 0,
       qualityPreset: 'auto',
       backend: b === 'webgpu' || b === 'webgl2' ? b : 'unknown',
     };
@@ -8361,7 +8850,10 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public beginCapture(opts?: CaptureOptions): (() => void) | null {
     if (this.destroyed || this.inCapture || this.inRender || this.backendReady === false) return null;
+    const preCaptureDpr = this.getEffectiveDpr?.() ?? 1;
+    const preCaptureTier = this.adaptiveQuality?.tier ?? 0;
     this.inCapture = true;
+    const fullDpr = this.getEffectiveDpr?.() ?? 1;
     const sized =
       opts != null &&
       (opts.scale !== undefined ||
@@ -8372,7 +8864,9 @@ export class ThreeJsView implements WebSceneRenderer {
     const r = this.renderer as any;
     const cam = this.camera;
     const canResize = sized && Boolean(r && cam);
-    const prevDpr = canResize ? (r.getPixelRatio?.() ?? this.getEffectiveDpr()) : 1;
+    const needsFullDpr = !canResize && Boolean(r) && fullDpr > preCaptureDpr + 1e-4;
+    const resizedForCapture = canResize || needsFullDpr;
+    const prevDpr = resizedForCapture ? (r.getPixelRatio?.() ?? preCaptureDpr) : 1;
     const safeDpr = prevDpr > 0 && Number.isFinite(prevDpr) ? prevDpr : 1;
     const prevW =
       this.lastCssWidth ||
@@ -8399,26 +8893,29 @@ export class ThreeJsView implements WebSceneRenderer {
           cam.fov = prevFov;
           cam.updateProjectionMatrix?.();
           if (prevProj) this.projMatrix?.set?.(prevProj);
-          if (!this.destroyed) {
-            try {
-              r.setPixelRatio?.(prevDpr);
-              r.setSize?.(prevW, prevH, false);
-              const [pxW, pxH] = viewPxSize(this, prevDpr, prevW, prevH);
-              pr5.ec?.setSize?.(pxW, pxH, false);
-              pr5.er?.resize?.(pxW, pxH);
-            } finally {
-              this.planarMirrors?.invalidate?.();
-            }
+        }
+        if (resizedForCapture && !this.destroyed) {
+          try {
+            r.setPixelRatio?.(prevDpr);
+            r.setSize?.(prevW, prevH, false);
+            const [pxW, pxH] = viewPxSize(this, prevDpr, prevW, prevH);
+            pr5.ec?.setSize?.(pxW, pxH, false);
+            pr5.er?.resize?.(pxW, pxH);
+          } finally {
+            this.planarMirrors?.invalidate?.();
           }
         }
       } finally {
         this.inCapture = false;
         if (!this.destroyed) {
+          this.applyTransmissionScale?.(
+            this.getAdaptiveQualityState?.().transmissionScale ?? 1.0,
+          );
           if (this.capturePendingResize) {
             this.capturePendingResize = false;
             this.resize();
           }
-          if (canResize) this.render();
+          if (resizedForCapture) this.render();
           else if (this.renderDirty) this.requestRender();
         }
       }
@@ -8445,6 +8942,15 @@ export class ThreeJsView implements WebSceneRenderer {
         cam.updateProjectionMatrix?.();
         if (cam.projectionMatrix?.elements) this.projMatrix?.set?.(cam.projectionMatrix.elements);
         this.planarMirrors?.invalidate?.();
+      } else if (needsFullDpr) {
+        r.setPixelRatio?.(fullDpr);
+        r.setSize?.(prevW, prevH, false);
+        const [pxW, pxH] = viewPxSize(this, fullDpr, prevW, prevH);
+        pr5.ec?.setSize?.(pxW, pxH, false);
+        pr5.er?.resize?.(pxW, pxH);
+        this.planarMirrors?.invalidate?.();
+      } else if (preCaptureTier > 0) {
+        this.planarMirrors?.invalidate?.();
       }
       this.render();
       this.captureHold = true;
@@ -8457,6 +8963,15 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setMaxDpr(maxDpr: number): void {
     this.maxDpr = Math.max(0.25, Math.min(4, maxDpr));
+    const ctrl = this.adaptiveQuality;
+    if (ctrl && ctrl.tier >= 3) {
+      const prevDpr = this.dynamicDprScale ?? 1.0;
+      const res = ctrl.setTier(ctrl.tier, this.getBaseDpr(), this.minRenderScale());
+      this.dynamicDprScale = res.state.dprScale;
+      if (res.dprChanged || Math.abs(this.dynamicDprScale - prevDpr) > 1e-4) {
+        this.emitQualityChange(res, false, undefined, undefined, prevDpr);
+      }
+    }
     this.resize();
   }
 

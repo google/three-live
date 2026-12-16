@@ -135,7 +135,13 @@ export {
 export {
   ThreeJsView,
   ThreeJsView as ThreeView,
+  type AdaptiveAoMode,
+  type AdaptiveEffectHints,
+  type AdaptiveMirrorMode,
+  type AdaptiveQualityState,
+  type AdaptiveQualityTier,
   type PerfStats,
+  type QualityChangeDetail,
   type QualityPreset,
 } from './three-js-view';
 export {

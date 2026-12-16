@@ -18,8 +18,28 @@
  * responsive layout, mesh inspection, and one-tap spatial/AR launch.
  */
 
-import type {CaptureOptions, PerfStats, QualityPreset} from './three-js-view';
-export type {CaptureOptions, PerfStats, QualityPreset};
+import type {
+  AdaptiveAoMode,
+  AdaptiveEffectHints,
+  AdaptiveMirrorMode,
+  AdaptiveQualityState,
+  AdaptiveQualityTier,
+  CaptureOptions,
+  PerfStats,
+  QualityChangeDetail,
+  QualityPreset,
+} from './three-js-view';
+export type {
+  AdaptiveAoMode,
+  AdaptiveEffectHints,
+  AdaptiveMirrorMode,
+  AdaptiveQualityState,
+  AdaptiveQualityTier,
+  CaptureOptions,
+  PerfStats,
+  QualityChangeDetail,
+  QualityPreset,
+};
 import {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
@@ -5234,6 +5254,9 @@ export class ThreeLiveElement extends BaseElement {
       },
       onRenderScale: (detail: RenderScaleDetail) => {
         this.fireEvent('render-scale', detail);
+      },
+      onQualityChange: (detail: QualityChangeDetail) => {
+        this.fireEvent('quality-change', detail);
       },
       onPanChange: (active: boolean) => {
         const st = this.panTargetEl?.style;

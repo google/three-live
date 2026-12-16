@@ -1256,11 +1256,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   needsAdaptiveExposureFrame(viewer) {
     const st = viewerStates.get(viewer);
     if (!st || !st.ae.enabled) return false;
+    const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
     return (
       !st.ae.settled ||
-      !st.hasMetered ||
       hasPendingPbo(st) ||
-      computeMeterSignature(viewer, st) !== st.lastMeterSig
+      (!pauseMeter && (!st.hasMetered || computeMeterSignature(viewer, st) !== st.lastMeterSig))
     );
   },
 
@@ -1269,6 +1269,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st || !st.ae.enabled) return;
     const nowMs =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
     const sig = computeMeterSignature(viewer, st);
     const pendingPbo = hasPendingPbo(st);
     const needsSample =
@@ -1277,8 +1278,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       isViewerAnimActive(viewer) ||
       sig !== st.lastMeterSig;
     if (
-      !st.hasMetered ||
-      (needsSample && nowMs - st.lastMeterMs >= ADAPTIVE_EXPOSURE_METER_INTERVAL_MS)
+      !pauseMeter &&
+      (!st.hasMetered ||
+        (needsSample && nowMs - st.lastMeterMs >= ADAPTIVE_EXPOSURE_METER_INTERVAL_MS))
     ) {
       st.lastMeterMs = nowMs;
       st.hasMetered = true;

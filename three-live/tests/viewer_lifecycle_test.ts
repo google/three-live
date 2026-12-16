@@ -267,12 +267,35 @@ async function run(): Promise<void> {
       }
       assert(approx(view.getEffectiveDpr(), 1.0), `steps DPR down to 1.0 (got ${view.getEffectiveDpr()})`);
 
-      // Starting loop while settled triggers final crisp full-DPR restore frame
-      view.start();
-      flushRaf(2000);
-      assert(approx(view.getEffectiveDpr(), 2.0), 'restores full crisp maxDpr when settling into idle');
-      flushRaf(2016);
-      assert(view.isIdle(), 'sleeps cleanly after full-DPR settle frame');
+      // Starting loop while settled debounces crisp full-DPR restore (250 ms) without spinning RAF
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      const pendingTimers = new Map<number, () => void>();
+      let nextTid = 1;
+      (globalThis as any).setTimeout = (fn: () => void) => {
+        const id = nextTid++;
+        pendingTimers.set(id, fn);
+        return id;
+      };
+      (globalThis as any).clearTimeout = (id: number) => {
+        pendingTimers.delete(id);
+      };
+      try {
+        view.start();
+        flushRaf(2000);
+        assert(
+          approx(view.getEffectiveDpr(), 1.0) && view.isIdle() && pendingTimers.size === 1,
+          'debounces full-DPR settle without spinning RAF while idle',
+        );
+        for (const fn of [...pendingTimers.values()]) fn();
+        pendingTimers.clear();
+        assert(approx(view.getEffectiveDpr(), 2.0), 'restores full crisp maxDpr when settling into idle');
+        flushRaf(2260);
+        assert(view.isIdle(), 'sleeps cleanly after full-DPR settle frame');
+      } finally {
+        globalThis.setTimeout = origSetTimeout;
+        globalThis.clearTimeout = origClearTimeout;
+      }
       view.dispose();
     }
 

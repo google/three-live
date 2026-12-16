@@ -116,6 +116,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   var ambientOcclusionMode: String = "off"
     private set
 
+  private var aoIntensity: Float = 1.0f
+  private var aoRadius: Float = 0.3f
+  private var aoQuality: String = "medium"
+  private var adaptiveQualityState: com.google.threelive.AdaptiveQualityState =
+    com.google.threelive.AdaptiveQualityState.FULL
+  private var lastDynResScale: Float = -1f
+
   /** Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`). */
   var maxDpr: Float = RenderScalePolicy.DEFAULT_MAX_DPR.toFloat()
     private set
@@ -368,6 +375,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     envBalancedMaterials.clear()
     lightBaselines.clear()
     baselineBloom = null
+    if (adaptiveQualityState != com.google.threelive.AdaptiveQualityState.FULL) {
+      applyAdaptiveQualityState(com.google.threelive.AdaptiveQualityState.FULL)
+    }
     applyFilamentBloom(null)
     daylightController.setSkyOptions(null)
     daylightController.setSolarOptions(null)
@@ -488,7 +498,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun applyFilamentBloom(bloom: com.google.threelive.XRBloomTrait?) {
     if (disposed) return
     val rawStrength = bloom?.strength?.takeIf { it.isFinite() }?.toFloat() ?: 0f
-    val isOn = bloom != null && bloom.enabled && rawStrength > 0f
+    val isOn = !adaptiveQualityState.skipBloom && bloom != null && bloom.enabled && rawStrength > 0f
     filamentView.bloomOptions =
       com.google.android.filament.View.BloomOptions().apply {
         this.enabled = isOn
@@ -595,8 +605,44 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   ) {
     if (disposed) return
     ambientOcclusionMode = normalizeAmbientOcclusionMode(mode)
-    val opts = buildAmbientOcclusionOptions(mode, intensity, radius, quality)
+    aoIntensity = intensity
+    aoRadius = radius
+    aoQuality = quality
+    applyAmbientOcclusionOptions()
+  }
+
+  private fun applyAmbientOcclusionOptions() {
+    val opts = buildAmbientOcclusionOptions(ambientOcclusionMode, aoIntensity, aoRadius, aoQuality)
+    when (adaptiveQualityState.aoMode) {
+      com.google.threelive.AdaptiveAoMode.SKIP -> {
+        opts.enabled = false
+        opts.bentNormals = false
+      }
+      com.google.threelive.AdaptiveAoMode.HALF -> {
+        opts.resolution = 0.5f
+      }
+      com.google.threelive.AdaptiveAoMode.FULL -> {}
+    }
     filamentView.ambientOcclusionOptions = opts
+  }
+
+  private fun applyDynamicResolutionOptions(force: Boolean = false) {
+    val density = appContext.resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
+    val baseScale = RenderScalePolicy.renderScaleFactor(density, maxDpr.toDouble())
+    val dprScale =
+      if (adaptiveQualityState.dprScale.isFinite() && adaptiveQualityState.dprScale > 0.0) {
+        adaptiveQualityState.dprScale
+      } else {
+        1.0
+      }
+    val scale = (baseScale * dprScale).coerceIn(0.25, 1.0).toFloat()
+    if (!force && kotlin.math.abs(scale - lastDynResScale) < 1e-4f) return
+    lastDynResScale = scale
+    val dyn = com.google.android.filament.View.DynamicResolutionOptions()
+    dyn.enabled = scale < 0.999f
+    dyn.minScale = scale
+    dyn.maxScale = scale
+    filamentView.dynamicResolutionOptions = dyn
   }
 
   /**
@@ -606,13 +652,26 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   fun setMaxDpr(value: Float) {
     val clamped = RenderScalePolicy.clampMaxDpr(value.toDouble()).toFloat()
     maxDpr = clamped
-    val density = appContext.resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
-    val scale = RenderScalePolicy.renderScaleFactor(density, clamped.toDouble()).toFloat()
-    val dyn = com.google.android.filament.View.DynamicResolutionOptions()
-    dyn.enabled = scale < 0.999f
-    dyn.minScale = scale
-    dyn.maxScale = scale
-    filamentView.dynamicResolutionOptions = dyn
+    applyDynamicResolutionOptions(force = true)
+  }
+
+  /**
+   * Applies an [com.google.threelive.AdaptiveQualityState] from the adaptive quality ladder:
+   * toggles AO resolution/enabled and bloom without touching dynamic resolution on Tiers 1–2.
+   */
+  fun applyAdaptiveQualityState(state: com.google.threelive.AdaptiveQualityState) {
+    if (disposed || state == adaptiveQualityState) return
+    val prev = adaptiveQualityState
+    adaptiveQualityState = state
+    if (kotlin.math.abs(state.dprScale - prev.dprScale) > 1e-4) {
+      applyDynamicResolutionOptions()
+    }
+    if (state.aoMode != prev.aoMode && ambientOcclusionMode != "off") {
+      applyAmbientOcclusionOptions()
+    }
+    if (state.skipBloom != prev.skipBloom) {
+      applyFilamentBloom(effectiveBloom())
+    }
   }
 
   /**

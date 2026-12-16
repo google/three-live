@@ -178,7 +178,7 @@ function hideExcluded(scene: unknown): Array<{visible: boolean}> {
 
 /** `three/tsl` GTAO provider for {@link ScreenSpaceAOProvider}. */
 export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
-  render({viewer, renderer, scene, camera, width, height}) {
+  render({viewer, renderer, scene, camera, width, height, forceHalfRes}) {
     // tslint:disable-next-line:no-any
     const r = renderer as any;
     if (!r?.isWebGPURenderer || !scene || !camera) return false;
@@ -214,7 +214,8 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     // `renderer.getDrawingBufferSize()`, so applying `scale` to all three runs
     // the full AO pipeline at exact 0.5x (never 0.25x double-scaled). Force 1x
     // on 1px dimensions so `Math.floor(dim * 0.5)` never allocates a 0px texture.
-    const scale = cfg.halfRes && dbW >= 2 && dbH >= 2 ? 0.5 : 1;
+    const halfRes = cfg.halfRes || Boolean(forceHalfRes);
+    const scale = halfRes && dbW >= 2 && dbH >= 2 ? 0.5 : 1;
     s.scenePass?.setResolutionScale?.(scale);
     s.aoNode.resolutionScale = scale;
     s.denoisePass?.setResolutionScale?.(scale);

@@ -204,3 +204,453 @@ public struct XRLocalShadowLightCandidate: Sendable, Equatable {
     self.isCurrentlyActive = isCurrentlyActive
   }
 }
+
+/// Screen-space AO execution mode for the adaptive quality ladder (Web `AdaptiveAoMode` parity).
+public enum AdaptiveAoMode: String, Sendable, Equatable {
+  case full
+  case half
+  case skip
+}
+
+/// Planar mirror execution mode for the adaptive quality ladder (Web `AdaptiveMirrorMode` parity).
+public enum AdaptiveMirrorMode: String, Sendable, Equatable {
+  case full
+  case throttle
+  case skip
+}
+
+/// Cheap per-frame hints indicating whether Tier 1 / Tier 2 have active work.
+public struct AdaptiveEffectHints: Sendable, Equatable {
+  public var hasThrottleable: Bool
+  public var hasSkippable: Bool
+
+  public init(hasThrottleable: Bool = false, hasSkippable: Bool = false) {
+    self.hasThrottleable = hasThrottleable
+    self.hasSkippable = hasSkippable
+  }
+}
+
+/// Resolved rendering knobs for a given adaptive quality tier (`0..4`).
+public struct AdaptiveQualityState: Sendable, Equatable {
+  public let tier: Int
+  public let dprScale: Double
+  public let aoMode: AdaptiveAoMode
+  public let mirrorMode: AdaptiveMirrorMode
+  public let skipBloom: Bool
+  public let pauseExposureMeter: Bool
+  public let transmissionScale: Double
+
+  public init(
+    tier: Int,
+    dprScale: Double,
+    aoMode: AdaptiveAoMode,
+    mirrorMode: AdaptiveMirrorMode,
+    skipBloom: Bool,
+    pauseExposureMeter: Bool,
+    transmissionScale: Double
+  ) {
+    self.tier = tier
+    self.dprScale = dprScale
+    self.aoMode = aoMode
+    self.mirrorMode = mirrorMode
+    self.skipBloom = skipBloom
+    self.pauseExposureMeter = pauseExposureMeter
+    self.transmissionScale = transmissionScale
+  }
+
+  public static let full = AdaptiveQualityState(
+    tier: 0,
+    dprScale: 1.0,
+    aoMode: .full,
+    mirrorMode: .full,
+    skipBloom: false,
+    pauseExposureMeter: false,
+    transmissionScale: 1.0
+  )
+}
+
+/// Result returned from `AdaptiveQualityController` transitions (mirrors Web `quality-change`).
+public struct AdaptiveQualityStepResult: Sendable, Equatable {
+  public let changed: Bool
+  public let dprChanged: Bool
+  public let previousTier: Int
+  public let state: AdaptiveQualityState
+  public let emaMs: Double
+  public let settled: Bool
+  public let reason: String
+
+  public init(
+    changed: Bool,
+    dprChanged: Bool,
+    previousTier: Int,
+    state: AdaptiveQualityState,
+    emaMs: Double,
+    settled: Bool,
+    reason: String
+  ) {
+    self.changed = changed
+    self.dprChanged = dprChanged
+    self.previousTier = previousTier
+    self.state = state
+    self.emaMs = emaMs
+    self.settled = settled
+    self.reason = reason
+  }
+}
+
+/// Deterministic GPU-paced adaptive quality ladder (tiers 0–4, parity with Web `AdaptiveQualityController`).
+/// Applies zero-realloc cuts (Tier 1 throttle, Tier 2 skip heavy post/mirrors) before scaling DPR
+/// (Tier 3 → Tier 4), skips empty no-op tiers, fast-tracks severe stalls (`> 55 ms`) from 0 → 2,
+/// grants a 1-frame grace period after DPR resize, and debounces crisp Tier 0 idle settle (`0.25 s`).
+public struct AdaptiveQualityController: Sendable, Equatable {
+  public static let stepDownMs: Double = 28.0
+  public static let fastTrackMs: Double = 55.0
+  public static let stepUpMs: Double = 18.0
+  public static let slowStreakRequired: Int = 4
+  public static let fastStreakRequired: Int = 24
+  public static let maxFastStreakRequired: Int = 96
+  public static let oscillationWindowSec: Double = 2.0
+  public static let settleDebounceSec: Double = 0.25
+  public static let maxSampleMs: Double = 2000.0
+  public static let emaAlpha: Double = 0.25
+
+  public private(set) var tier: Int = 0
+  public private(set) var dprScale: Double = 1.0
+  public private(set) var enabled: Bool = true
+  public private(set) var emaMs: Double = 0.0
+  public private(set) var fastStreakThreshold: Int = AdaptiveQualityController.fastStreakRequired
+
+  private var slowStreak: Int = 0
+  private var fastStreak: Int = 0
+  private var lastStepUpSec: Double? = nil
+  private var graceFrames: Int = 0
+  private var lastInteractiveSec: Double? = nil
+  private var baseDpr: Double = 1.0
+  private var minRenderScale: Double = 0.5
+
+  public init() {}
+
+  public var state: AdaptiveQualityState {
+    Self.stateForTier(tier, baseDpr: baseDpr, minRenderScale: minRenderScale)
+  }
+
+  /// Returns Tier 0 while `capturing` is `true`, otherwise the live adaptive state.
+  public func effectiveState(capturing: Bool) -> AdaptiveQualityState {
+    capturing ? .full : state
+  }
+
+  private static func clampMinScale(_ raw: Double) -> Double {
+    raw.isFinite ? Swift.max(0.5, Swift.min(1.0, raw)) : 0.5
+  }
+
+  private static func clampBaseDpr(_ raw: Double) -> Double {
+    (raw.isFinite && raw > 0.0) ? raw : 1.0
+  }
+
+  public static func resolveTierDprScale(
+    tier: Int,
+    baseDpr: Double,
+    minRenderScale: Double
+  ) -> Double {
+    if tier <= 2 { return 1.0 }
+    let minS = clampMinScale(minRenderScale)
+    if tier == 3 {
+      let b = clampBaseDpr(baseDpr)
+      return Swift.max(minS, b > 1.5 ? Swift.min(0.75, 1.5 / b) : 0.75)
+    }
+    return Swift.max(minS, 0.5)
+  }
+
+  public static func stateForTier(
+    _ tier: Int,
+    baseDpr: Double = 1.0,
+    minRenderScale: Double = 0.5
+  ) -> AdaptiveQualityState {
+    let clamped = Swift.max(0, Swift.min(4, tier))
+    if clamped == 0 { return .full }
+    if clamped == 1 {
+      return AdaptiveQualityState(
+        tier: 1,
+        dprScale: 1.0,
+        aoMode: .half,
+        mirrorMode: .throttle,
+        skipBloom: false,
+        pauseExposureMeter: true,
+        transmissionScale: 0.5
+      )
+    }
+    return AdaptiveQualityState(
+      tier: clamped,
+      dprScale: resolveTierDprScale(tier: clamped, baseDpr: baseDpr, minRenderScale: minRenderScale),
+      aoMode: .skip,
+      mirrorMode: .skip,
+      skipBloom: true,
+      pauseExposureMeter: true,
+      transmissionScale: 0.5
+    )
+  }
+
+  private static func nextDownTier(
+    cur: Int,
+    baseDpr: Double,
+    minS: Double,
+    hints: AdaptiveEffectHints,
+    fastTrack: Bool
+  ) -> Int {
+    if cur == 0 && fastTrack && hints.hasSkippable { return 2 }
+    guard cur < 4 else { return cur }
+    let curDpr = resolveTierDprScale(tier: cur, baseDpr: baseDpr, minRenderScale: minS)
+    for cand in (cur + 1)...4 {
+      if cand == 1 && hints.hasThrottleable { return 1 }
+      if cand == 2 && hints.hasSkippable { return 2 }
+      if cand >= 3 && resolveTierDprScale(tier: cand, baseDpr: baseDpr, minRenderScale: minS) < curDpr - 1e-4 {
+        return cand
+      }
+    }
+    return cur
+  }
+
+  private static func nextUpTier(
+    cur: Int,
+    baseDpr: Double,
+    minS: Double,
+    hints: AdaptiveEffectHints
+  ) -> Int {
+    guard cur > 1 else { return 0 }
+    let curDpr = resolveTierDprScale(tier: cur, baseDpr: baseDpr, minRenderScale: minS)
+    for cand in stride(from: cur - 1, through: 1, by: -1) {
+      if cand == 3 {
+        let s3 = resolveTierDprScale(tier: 3, baseDpr: baseDpr, minRenderScale: minS)
+        if s3 > curDpr + 1e-4 && s3 < 1.0 - 1e-4 { return 3 }
+      } else if cand == 2 && hints.hasSkippable {
+        return 2
+      } else if cand == 1 && hints.hasThrottleable {
+        return 1
+      }
+    }
+    return 0
+  }
+
+  @discardableResult
+  public mutating func setEnabled(_ enabled: Bool) -> AdaptiveQualityStepResult {
+    self.enabled = enabled
+    if !enabled {
+      return resetToFull(settled: false, reason: "disabled")
+    }
+    return AdaptiveQualityStepResult(
+      changed: false,
+      dprChanged: false,
+      previousTier: tier,
+      state: state,
+      emaMs: emaMs,
+      settled: false,
+      reason: ""
+    )
+  }
+
+  @discardableResult
+  public mutating func setTier(
+    _ newTier: Int,
+    baseDpr: Double? = nil,
+    minRenderScale: Double? = nil
+  ) -> AdaptiveQualityStepResult {
+    if let b = baseDpr { self.baseDpr = Self.clampBaseDpr(b) }
+    if let m = minRenderScale { self.minRenderScale = Self.clampMinScale(m) }
+    if !enabled {
+      return resetToFull(settled: false, reason: "disabled")
+    }
+    let clamped = Swift.max(0, Swift.min(4, newTier))
+    let prevTier = tier
+    let prevDpr = dprScale
+    let reportEma = emaMs
+    let next = Self.stateForTier(clamped, baseDpr: self.baseDpr, minRenderScale: self.minRenderScale)
+    let changed = clamped != prevTier
+    tier = clamped
+    dprScale = next.dprScale
+    slowStreak = 0
+    fastStreak = 0
+    if changed { emaMs = 0.0 }
+    let dprChanged = Swift.abs(next.dprScale - prevDpr) > 1e-4
+    if dprChanged { graceFrames = 1 }
+    let reason =
+      changed
+      ? (clamped > prevTier ? "gpu-throttling" : "gpu-recovery")
+      : (dprChanged ? (next.dprScale < prevDpr ? "gpu-throttling" : "gpu-recovery") : "")
+    return AdaptiveQualityStepResult(
+      changed: changed,
+      dprChanged: dprChanged,
+      previousTier: prevTier,
+      state: next,
+      emaMs: reportEma,
+      settled: false,
+      reason: reason
+    )
+  }
+
+  @discardableResult
+  public mutating func resetToFull(
+    settled: Bool = false,
+    reason: String? = nil
+  ) -> AdaptiveQualityStepResult {
+    let prevTier = tier
+    let prevDpr = dprScale
+    tier = 0
+    dprScale = 1.0
+    emaMs = 0.0
+    slowStreak = 0
+    fastStreak = 0
+    fastStreakThreshold = Self.fastStreakRequired
+    lastStepUpSec = nil
+    lastInteractiveSec = nil
+    graceFrames = 0
+    let changed = prevTier != 0
+    let dprChanged = Swift.abs(1.0 - prevDpr) > 1e-4
+    let isSettled = settled && changed
+    return AdaptiveQualityStepResult(
+      changed: changed,
+      dprChanged: dprChanged,
+      previousTier: prevTier,
+      state: .full,
+      emaMs: 0.0,
+      settled: isSettled,
+      reason: reason ?? (isSettled ? "idle-settle" : (changed ? "reset" : ""))
+    )
+  }
+
+  @discardableResult
+  public mutating func recordFrame(
+    sampleMs: Double,
+    interactive: Bool,
+    nowSec: Double,
+    baseDpr: Double = 2.0,
+    minRenderScale: Double = 0.5,
+    hints: AdaptiveEffectHints = AdaptiveEffectHints()
+  ) -> AdaptiveQualityStepResult {
+    let b = Self.clampBaseDpr(baseDpr)
+    let minS = Self.clampMinScale(minRenderScale)
+    self.baseDpr = b
+    self.minRenderScale = minS
+    if interactive && nowSec.isFinite {
+      lastInteractiveSec = nowSec
+    }
+    if !enabled {
+      return resetToFull(settled: false, reason: "disabled")
+    }
+    let prevTier = tier
+    let prevDpr = dprScale
+    if !sampleMs.isFinite || sampleMs < 0.0 || sampleMs > Self.maxSampleMs {
+      let cur = Self.stateForTier(tier, baseDpr: b, minRenderScale: minS)
+      dprScale = cur.dprScale
+      return AdaptiveQualityStepResult(
+        changed: false,
+        dprChanged: Swift.abs(cur.dprScale - prevDpr) > 1e-4,
+        previousTier: prevTier,
+        state: cur,
+        emaMs: emaMs,
+        settled: false,
+        reason: ""
+      )
+    }
+    if graceFrames > 0 {
+      graceFrames -= 1
+      let cur = Self.stateForTier(tier, baseDpr: b, minRenderScale: minS)
+      dprScale = cur.dprScale
+      return AdaptiveQualityStepResult(
+        changed: false,
+        dprChanged: Swift.abs(cur.dprScale - prevDpr) > 1e-4,
+        previousTier: prevTier,
+        state: cur,
+        emaMs: emaMs,
+        settled: false,
+        reason: ""
+      )
+    }
+
+    emaMs = emaMs == 0.0 ? sampleMs : (emaMs * (1.0 - Self.emaAlpha) + sampleMs * Self.emaAlpha)
+    var nextTier = tier
+    if interactive && emaMs > Self.stepDownMs {
+      slowStreak += 1
+      fastStreak = 0
+      if slowStreak >= Self.slowStreakRequired {
+        slowStreak = 0
+        let cand = Self.nextDownTier(
+          cur: tier,
+          baseDpr: b,
+          minS: minS,
+          hints: hints,
+          fastTrack: emaMs > Self.fastTrackMs
+        )
+        if cand != tier {
+          if let lastUp = lastStepUpSec, nowSec.isFinite, nowSec >= lastUp, nowSec - lastUp <= Self.oscillationWindowSec {
+            fastStreakThreshold = Swift.min(Self.maxFastStreakRequired, fastStreakThreshold * 2)
+          }
+          nextTier = cand
+        }
+      }
+    } else if emaMs < Self.stepUpMs && tier > 0 {
+      fastStreak += 1
+      slowStreak = 0
+      if fastStreak >= fastStreakThreshold {
+        fastStreak = 0
+        let cand = Self.nextUpTier(cur: tier, baseDpr: b, minS: minS, hints: hints)
+        if cand != tier {
+          if nowSec.isFinite { lastStepUpSec = nowSec }
+          nextTier = cand
+        }
+      }
+    } else {
+      slowStreak = 0
+      fastStreak = 0
+    }
+
+    let nextState = Self.stateForTier(nextTier, baseDpr: b, minRenderScale: minS)
+    let changed = nextTier != prevTier
+    let dprChanged = Swift.abs(nextState.dprScale - prevDpr) > 1e-4
+    let reportEma = emaMs
+    tier = nextTier
+    dprScale = nextState.dprScale
+    if changed { emaMs = 0.0 }
+    if dprChanged { graceFrames = 1 }
+    let reason =
+      changed
+      ? (nextTier > prevTier ? "gpu-throttling" : "gpu-recovery")
+      : (dprChanged ? (nextState.dprScale < prevDpr ? "gpu-throttling" : "gpu-recovery") : "")
+    return AdaptiveQualityStepResult(
+      changed: changed,
+      dprChanged: dprChanged,
+      previousTier: prevTier,
+      state: nextState,
+      emaMs: reportEma,
+      settled: false,
+      reason: reason
+    )
+  }
+
+  @discardableResult
+  public mutating func settleIfDue(
+    nowSec: Double,
+    interactive: Bool = false,
+    debounceSec: Double = AdaptiveQualityController.settleDebounceSec
+  ) -> AdaptiveQualityStepResult {
+    if interactive {
+      if nowSec.isFinite { lastInteractiveSec = nowSec }
+    } else if tier > 0 && nowSec.isFinite {
+      if let last = lastInteractiveSec {
+        if nowSec - last >= debounceSec {
+          return resetToFull(settled: true)
+        }
+      } else {
+        return resetToFull(settled: true)
+      }
+    }
+    return AdaptiveQualityStepResult(
+      changed: false,
+      dprChanged: false,
+      previousTier: tier,
+      state: state,
+      emaMs: emaMs,
+      settled: false,
+      reason: ""
+    )
+  }
+}
