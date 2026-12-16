@@ -82,6 +82,12 @@ import {
   withAITextureKey,
 } from './three-convert';
 import {
+  collectDynamicUvNodes,
+  projectWorldMetricPrimitive,
+  resolveWorldMetricUvSpec,
+  type WorldMetricUvSpec,
+} from './world-metric-uv';
+import {
   type AuthorDiagnostic,
   clearAuthorDiagnostics,
   DiagnosticRawShaderMaterial,
@@ -2200,6 +2206,13 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
      */
     const rawNodes: any[] = [];
     const rawNodeObjects: any[] = [];
+    const pendingRawWm: Array<{
+      nodeIdx: number;
+      meshIdx: number;
+      origUvs: ArrayLike<number> | null;
+      specs: Array<WorldMetricUvSpec | null>;
+      primaryMat: Material | null;
+    }> = [];
     const variantNames: string[] = [];
     /** Per-node `userData.interactivity`, kept off `rawNodes` (read by Rust). */
     const nodeInteractivity: unknown[] = [];
@@ -2471,16 +2484,16 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               }
             }
           }
+          const origRawUvs = geo.attributes.uv ? geo.attributes.uv.array : null;
+          const primaryMatRef =
+            primaryMatIdx === null ? null : (materialRefs[primaryMatIdx] ?? null);
           rawMeshes.push({
             name: node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
             raw_normals: geo.attributes.normal
               ? geo.attributes.normal.array
               : null,
-            raw_uvs: rawUvsWithTransform(
-              geo.attributes.uv ? geo.attributes.uv.array : null,
-              primaryMatIdx === null ? null : materialRefs[primaryMatIdx],
-            ),
+            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef),
             raw_colors: rawColors,
             raw_indices: geo.index ? geo.index.array : null,
             raw_groups: rawGroups,
@@ -2488,6 +2501,26 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             material_index: primaryMatIdx,
             variant_mappings_json: variantMappingsJson,
           });
+          const isTriMesh =
+            !(node as any).isPoints &&
+            !(node as any).isLine &&
+            !(node as any).isLineSegments &&
+            !(node as any).isLineLoop;
+          if (isTriMesh) {
+            const preferMat = Boolean(rawGroups);
+            const specs = activeMats.map((am) =>
+              resolveWorldMetricUvSpec(node, geo, am, preferMat),
+            );
+            if (specs.some((s) => s !== null)) {
+              pendingRawWm.push({
+                nodeIdx: rawNodes.length,
+                meshIdx,
+                origUvs: origRawUvs,
+                specs,
+                primaryMat: primaryMatRef,
+              });
+            }
+          }
         }
       }
 
@@ -3114,6 +3147,57 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         })),
         sceneInteractivity ?? undefined,
       );
+    }
+
+    if (pendingRawWm.length) {
+      const dynRaw = collectDynamicUvNodes(rawNodes, rawNodeObjects, undefined, interactivityExt);
+      const aNames = new Set<string>();
+      for (const cl of (activeScene as any).animations || []) {
+        for (const tr of cl?.tracks || []) {
+          const m = /^(.+)\.(position|quaternion|rotation|scale|morphTargetInfluences)$/.exec(tr?.name);
+          if (m) aNames.add(m[1]!);
+        }
+      }
+      for (let i = 0; aNames.size && i < rawNodes.length; i++) {
+        if (aNames.has(rawNodes[i].name) || dynRaw[rawNodes[i].parent]) dynRaw[i] = 1;
+      }
+      for (const pw of pendingRawWm) {
+        const rm = rawMeshes[pw.meshIdx], vc0 = rm?.vertex_count;
+        if (!rm || vc0 > securityLimits.maxVertices || rm.raw_positions.length < vc0 * 3) continue;
+        const pos = rm.raw_positions instanceof Float32Array ? rm.raw_positions : new Float32Array(rm.raw_positions);
+        const norm = rm.raw_normals?.length >= vc0 * 3 ? rm.raw_normals : null;
+        const col: Float32Array | null = rm.raw_colors, si: ArrayLike<number> | null = rm.raw_indices;
+        if (si && Array.prototype.some.call(si, (v: number) => (v | 0) !== v || v < 0 || v >= vc0)) continue;
+        const wMat = worldOf(pw.nodeIdx).elements, isDyn = dynRaw[pw.nodeIdx] === 1;
+        const rg: Uint32Array | null = rm.raw_groups;
+        const nRg = rg ? new Uint32Array(rg) : null;
+        const oP: number[] = [], oN: number[] = [], oC: number[] = [], oU: number[] = [], oI: number[] = [];
+        for (let gi = 0; gi < (rg ? rg.length >> 2 : 1); gi++) {
+          const s = rg ? rg[gi * 4]! : 0, c = rg ? rg[gi * 4 + 1]! : si ? si.length : vc0;
+          const sp = pw.specs[gi], vO = oP.length / 3;
+          const sl = si ? (rg ? Array.prototype.slice.call(si, s, s + c) : si) : null;
+          const res = sp ? projectWorldMetricPrimitive(pos, norm, sl, sl ? 0 : s, c, wMat, isDyn, sp) : null;
+          const n = res ? res.vertexCount : c;
+          for (let k = 0; k < n; k++) {
+            const ov = res ? (res.remap ? res.remap[k]! : k) : sl ? sl[k]! : s + k;
+            oP.push(pos[ov * 3]!, pos[ov * 3 + 1]!, pos[ov * 3 + 2]!);
+            if (norm) oN.push(norm[ov * 3]!, norm[ov * 3 + 1]!, norm[ov * 3 + 2]!);
+            if (col) oC.push(col[ov * 3]!, col[ov * 3 + 1]!, col[ov * 3 + 2]!);
+            oU.push(res ? res.uvs[k * 2]! : pw.origUvs?.[ov * 2] ?? 0, res ? res.uvs[k * 2 + 1]! : pw.origUvs?.[ov * 2 + 1] ?? 0);
+          }
+          const ic = res?.indices ? res.indices.length : n;
+          if (nRg) { nRg[gi * 4] = oI.length; nRg[gi * 4 + 1] = ic; }
+          if (nRg || res?.indices) for (let k = 0; k < ic; k++) oI.push((res?.indices ? res.indices[k]! : k) + vO);
+        }
+        const tv = oP.length / 3;
+        rm.raw_positions = new Float32Array(oP);
+        if (norm) rm.raw_normals = new Float32Array(oN);
+        if (col) rm.raw_colors = new Float32Array(oC);
+        rm.raw_uvs = rawUvsWithTransform(new Float32Array(oU), pw.primaryMat);
+        if (oI.length) rm.raw_indices = tv > 65535 ? new Uint32Array(oI) : new Uint16Array(oI);
+        if (nRg) rm.raw_groups = nRg;
+        rm.vertex_count = tv;
+      }
     }
 
     const activeControls = resolveOrbitControlsForScene(activeScene);

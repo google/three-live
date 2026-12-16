@@ -71,6 +71,13 @@ import {
   MAX_SKINS_PER_SCENE,
   securityLimits,
 } from './security-limits';
+import {
+  collectDynamicUvNodes,
+  type MaterialUvSpace,
+  projectWorldMetricPrimitive,
+  resolveWorldMetricUvSpec,
+  type WorldMetricUvSpec,
+} from './world-metric-uv';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
 
@@ -301,6 +308,19 @@ export interface XRMeshTraits {
         restLength?: number;
         motorSpeed?: number;
         motorMaxForce?: number;
+      };
+  /** Declarative procedural/AI PBR material preset and compile-time UV projection. */
+  material?:
+    | string
+    | {
+        preset?: string;
+        type?: string;
+        prompt?: string;
+        size?: 256 | 512 | 1024;
+        seed?: number;
+        uvSpace?: MaterialUvSpace;
+        tileSizeMeters?: number | [number, number];
+        [key: string]: any;
       };
   [key: string]: any;
 }
@@ -2419,6 +2439,9 @@ function serializeScene(
       roughnessFactor: finUsd(m.roughness, 0.5),
     };
     const matExtras: Record<string, unknown> = {};
+    const rawMatXr = (rawMat as {userData?: {xr?: unknown}}).userData?.xr;
+    const safeMatXr = rawMatXr && typeof rawMatXr === 'object' && !Array.isArray(rawMatXr) ? toSafeExtrasJson(rawMatXr) : undefined;
+    if (safeMatXr) matExtras.xr = safeMatXr;
     // `xf` supplies the sampler and UV transform when `t` is a derived URI
     // (packed metallic-roughness or bump-to-normal maps from `_packPbr`).
     const addTex = (
@@ -3639,6 +3662,7 @@ function serializeScene(
     obj: any;
     skeleton: any;
   }> = [];
+  const pendingWm: Array<[number, number, any, WorldMetricUvSpec]> = [];
   const seenObjs = new Set<Object3D>([scene]);
   const nodeStack: Array<{obj: Object3D; parentKids: number[]}> = [];
   if (Array.isArray(scene.children)) {
@@ -4189,7 +4213,7 @@ function serializeScene(
                 }
                 baseAttributes![name] = addAccessor(
                   f32,
-                  comps === 2 ? 'VEC2' : 'VEC3',
+                  comps === 2 ? 'VEC2' : comps === 4 ? 'VEC4' : 'VEC3',
                   34962,
                   5126,
                   vertexCount,
@@ -4199,6 +4223,10 @@ function serializeScene(
           };
           addFloatAttr(geo.attributes.normal, 'NORMAL', 3);
           addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
+          addFloatAttr(geo.attributes.uv1, 'TEXCOORD_1', 2);
+          if (geo.attributes.tangent?.itemSize === 4) {
+            addFloatAttr(geo.attributes.tangent, 'TANGENT', 4);
+          }
 
           // Core glTF 2.0 skinning attributes (`JOINTS_0`/`WEIGHTS_0`)
           const skinObj = obj as any;
@@ -4734,6 +4762,16 @@ function serializeScene(
               : {}),
           };
           primitives.push(prim);
+          if (
+            primMode === undefined &&
+            !(obj as any).isPoints &&
+            !(obj as any).isLine &&
+            !(obj as any).isLineSegments &&
+            !(obj as any).isLineLoop
+          ) {
+            const wmSpec = resolveWorldMetricUvSpec(obj, geo, m, useGroups);
+            if (wmSpec) pendingWm.push([nodes.length, meshes.length, prim, wmSpec]);
+          }
         };
 
         if (useGroups) {
@@ -8145,6 +8183,58 @@ function serializeScene(
     JSON.stringify(interactivityExt).includes('KHR_node_visibility')
   ) {
     nodeExtensionsUsed.add('KHR_node_visibility');
+  }
+
+  if (pendingWm.length) {
+    const wmWorlds = resolveNodeWorldMatrices({nodes, scenes: [{nodes: rootNodeIndices}], scene: 0});
+    const wmDyn = collectDynamicUvNodes(nodes, nodeObjects, gltfAnimations, interactivityExt, meshes);
+    const wmSet = new Set(pendingWm.map((x) => x[2]));
+    const credits = new Map<number, number>();
+    const view = <T>(ai: number, C: new (b: ArrayBuffer, o: number, l: number) => T, k: number) => {
+      const a = accessors[ai];
+      return new C(binBuf.buffer, bufferViews[a.bufferView].byteOffset + (a.byteOffset || 0), a.count * k);
+    };
+    const remapAcc = (ai: number, r: Uint32Array): number => {
+      const a = accessors[ai], bv = bufferViews[a.bufferView];
+      const st = bv.byteStride || (+a.type[3] || 1) * (a.componentType < 5122 ? 1 : a.componentType === 5123 ? 2 : 4);
+      const base = bv.byteOffset + (a.byteOffset || 0), dst = new Uint8Array(r.length * st);
+      for (let i = 0; i < r.length; i++) dst.set(binBuf.subarray(base + r[i]! * st, base + r[i]! * st + st), i * st);
+      let mn: number[] | undefined, mx: number[] | undefined;
+      if (a.min && st === 12 && r.length) {
+        const f = new Float32Array(dst.buffer);
+        mn = [Infinity, Infinity, Infinity]; mx = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < f.length; i++) { const k = i % 3, v = f[i]!; if (v < mn[k]!) mn[k] = v; if (v > mx[k]!) mx[k] = v; }
+      }
+      return addAccessor(dst, a.type, 34962, a.componentType, r.length, mn, mx, a.normalized, bv.byteStride);
+    };
+    const remapMap = (src: Record<string, number>, r: Uint32Array, skip?: string) => {
+      const o: Record<string, number> = {};
+      for (const k in src) if (k !== skip) o[k] = remapAcc(src[k]!, r);
+      return o;
+    };
+    for (const [nIdx, mIdx, prim, sp] of pendingWm) {
+      const pi = prim.attributes.POSITION, ni = prim.attributes.NORMAL, ii = prim.indices;
+      const nSt = ni !== undefined && accessors[ni].componentType === 5120 ? 4 : 3;
+      const res = projectWorldMetricPrimitive(
+        view(pi, Float32Array, 3),
+        ni !== undefined ? (nSt === 4 ? view(ni, Int8Array, 4) : view(ni, Float32Array, 3)) : null,
+        ii !== undefined ? (accessors[ii].componentType === 5125 ? view(ii, Uint32Array, 1) : view(ii, Uint16Array, 1)) : null,
+        0, accessors[pi].count, wmWorlds[nIdx]!, wmDyn[nIdx] === 1, sp, nSt,
+      );
+      const cr = credits.get(mIdx) ?? (meshes[mIdx].primitives.every((pr: unknown) => wmSet.has(pr)) ? accessors[pi].count : 0);
+      const used = Math.min(cr, res.vertexCount);
+      credits.set(mIdx, cr - used);
+      const extra = (res.vertexCount - used) * (1 + (prim.targets?.length || 0));
+      if (extra > 0 && (totalVertices += extra) > securityLimits.maxVertices) {
+        throw new Error(`Scene exceeds maximum allowed vertices (${totalVertices}/${securityLimits.maxVertices})`);
+      }
+      if (res.remap) {
+        prim.attributes = remapMap(prim.attributes, res.remap, 'TEXCOORD_0');
+        prim.indices = addAccessor(res.indices!, 'SCALAR', 34963, res.vertexCount > 65535 ? 5125 : 5123, res.indices!.length);
+        if (prim.targets) prim.targets = prim.targets.map((tg: Record<string, number>) => remapMap(tg, res.remap!));
+      }
+      prim.attributes.TEXCOORD_0 = addAccessor(res.uvs, 'VEC2', 34962, 5126, res.vertexCount);
+    }
   }
 
   const audioClips: Array<{uri: string}> = [];

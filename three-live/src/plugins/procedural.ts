@@ -6224,12 +6224,14 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const name = String(o?.preset ?? o?.type ?? '');
     const kind = PRESET_NAMES.indexOf(name);
     const hasPrompt = Boolean(o) && o.prompt !== undefined && o.prompt !== null;
+    const hasUvOpt =
+      Boolean(o) && (o.uvSpace !== undefined || o.tileSizeMeters !== undefined);
     // An AI texture (B5) needs the pack; the preset (if any) is the fallback.
     const ai = hasPrompt ? aiTextureMaps(o, kind) : null;
     if (!o || (kind < 0 && !ai)) {
-      // A prompt without a preset falls back to the plain material color
-      // (TL206 reports it); only unknown preset names warn here.
-      if (!(hasPrompt && name === '') && !presetWarned.has(name)) {
+      // A prompt or uvSpace/tileSizeMeters declaration without a preset falls
+      // back to the existing material; only unknown preset names warn here.
+      if (!((hasPrompt || hasUvOpt) && name === '') && !presetWarned.has(name)) {
         presetWarned.add(name);
         console.warn(
           `[three-live] userData.xr.material: unknown preset '${name}' (use ${PRESET_NAMES.join(', ')}).`,

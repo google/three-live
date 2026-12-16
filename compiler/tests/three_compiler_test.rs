@@ -12643,3 +12643,212 @@ fn test_tier1_single_parse_isolation_lockdown_and_native_primitives() {
         "nested-call CPU burn must still time out under single-parse budgeted eval"
     );
 }
+
+#[test]
+fn test_p2b_world_metric_uvs_glb_and_usdz() {
+    let script = r#"
+        function makeWeldedBox(w, h, d, withUv) {
+          const hw = w / 2, hh = h / 2, hd = d / 2;
+          const pos = new Float32Array([
+            -hw,-hh,-hd,  hw,-hh,-hd,  hw,hh,-hd, -hw,hh,-hd,
+            -hw,-hh, hd,  hw,-hh, hd,  hw,hh, hd, -hw,hh, hd,
+          ]);
+          const idx = new Uint16Array([
+            4,5,6, 4,6,7,  1,0,3, 1,3,2,
+            5,1,2, 5,2,6,  0,4,7, 0,7,3,
+            7,6,2, 7,2,3,  0,1,5, 0,5,4,
+          ]);
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+          g.setIndex(new THREE.BufferAttribute(idx, 1));
+          if (withUv) {
+            const u = new Float32Array(16);
+            for (let i = 0; i < 8; i++) { u[i * 2] = i * 0.1; u[i * 2 + 1] = 1 - i * 0.1; }
+            g.setAttribute('uv', new THREE.BufferAttribute(u, 2));
+          }
+          return g;
+        }
+        const mat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.7 });
+
+        // 1. Welded 8-vertex 4x2x1 box -> splits to 24 vertices with tileSizeMeters [2, 1]
+        const welded = new THREE.Mesh(makeWeldedBox(4, 2, 1, false), mat);
+        welded.name = 'Welded4x2';
+        welded.userData.xr = { material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1] } };
+        scene.add(welded);
+
+        // 2. 45-deg rotated 4x2x1 box -> exact isotropic metric density
+        const rot45 = new THREE.Mesh(makeWeldedBox(4, 2, 1, false), mat);
+        rot45.name = 'Rot45Box';
+        rot45.rotation.y = Math.PI / 4;
+        rot45.position.set(0, 1, -4);
+        rot45.userData.xr = { material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1] } };
+        scene.add(rot45);
+
+        // 3. InstancedMesh -> local scaled space (translation ignored, scale preserved)
+        const inst = new THREE.InstancedMesh(makeWeldedBox(1, 1, 1, false), mat, 2);
+        inst.name = 'InstBox';
+        inst.position.set(50, 20, 10);
+        inst.scale.set(3, 2, 1);
+        inst.setMatrixAt(0, new THREE.Matrix4());
+        inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(5, 0, 0));
+        inst.userData.xr = { material: { uvSpace: 'world-metric' } };
+        scene.add(inst);
+
+        // 4. Multi-material mesh: group 0 world-metric, group 1 default mesh UVs
+        const mg = makeWeldedBox(4, 2, 1, true);
+        mg.clearGroups();
+        mg.addGroup(0, 6, 0);
+        mg.addGroup(6, 6, 1);
+        const mWm = new THREE.MeshStandardMaterial({ color: 0xffffff });
+        mWm.userData.xr = { material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1] } };
+        const mMesh = new THREE.MeshStandardMaterial({ color: 0x888888 });
+        const multi = new THREE.Mesh(mg, [mWm, mMesh]);
+        multi.name = 'MultiMatBox';
+        multi.position.set(0, 0, 4);
+        scene.add(multi);
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "p2b_uv.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL201" || d.code == "TL202" || d.severity == "error")
+        .collect();
+    assert!(bad.is_empty(), "valid P2b scene must emit zero TL201/TL202/error, got: {:?}", bad);
+
+    let glb = transcode_three_to_glb(script).expect("P2b GLB must compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let bin_hdr = 20 + json_len;
+    let bin_len =
+        u32::from_le_bytes([glb[bin_hdr], glb[bin_hdr + 1], glb[bin_hdr + 2], glb[bin_hdr + 3]])
+            as usize;
+    let bin = &glb[bin_hdr + 8..bin_hdr + 8 + bin_len];
+
+    let nodes = gltf["nodes"].as_array().unwrap();
+    let meshes = gltf["meshes"].as_array().unwrap();
+    let accs = gltf["accessors"].as_array().unwrap();
+    let bvs = gltf["bufferViews"].as_array().unwrap();
+
+    let read_f32 = |ai: usize, comps: usize| -> Vec<f32> {
+        let acc = &accs[ai];
+        assert_eq!(acc["componentType"].as_u64(), Some(5126));
+        let bv = &bvs[acc["bufferView"].as_u64().unwrap() as usize];
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+            + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let n = acc["count"].as_u64().unwrap() as usize * comps;
+        (0..n)
+            .map(|k| f32::from_le_bytes(bin[off + k * 4..off + k * 4 + 4].try_into().unwrap()))
+            .collect()
+    };
+    let read_u16 = |ai: usize| -> Vec<usize> {
+        let acc = &accs[ai];
+        let bv = &bvs[acc["bufferView"].as_u64().unwrap() as usize];
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+            + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let n = acc["count"].as_u64().unwrap() as usize;
+        (0..n)
+            .map(|k| {
+                u16::from_le_bytes(bin[off + k * 2..off + k * 2 + 2].try_into().unwrap()) as usize
+            })
+            .collect()
+    };
+    let prim_of = |name: &str, pi: usize| {
+        let n = nodes.iter().find(|n| n["name"].as_str() == Some(name)).unwrap();
+        let mi = n["mesh"].as_u64().unwrap() as usize;
+        &meshes[mi]["primitives"][pi]
+    };
+
+    // Check welded 8-vert box split cleanly to 24 vertices with exact [2, 1] metric UV isometry.
+    for name in ["Welded4x2", "Rot45Box"] {
+        let prim = prim_of(name, 0);
+        let pos_ai = prim["attributes"]["POSITION"].as_u64().unwrap() as usize;
+        let uv_ai = prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize;
+        let idx_ai = prim["indices"].as_u64().unwrap() as usize;
+        assert_eq!(accs[pos_ai]["count"].as_u64(), Some(24), "{name} must split 8 -> 24 verts");
+        assert_eq!(accs[uv_ai]["count"].as_u64(), Some(24), "{name} TEXCOORD_0 count");
+        let pos = read_f32(pos_ai, 3);
+        let uv = read_f32(uv_ai, 2);
+        let idx = read_u16(idx_ai);
+        assert_eq!(idx.len(), 36);
+        for tri in idx.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0], tri[1], tri[2]);
+            let e1 = [
+                pos[i1 * 3] - pos[i0 * 3],
+                pos[i1 * 3 + 1] - pos[i0 * 3 + 1],
+                pos[i1 * 3 + 2] - pos[i0 * 3 + 2],
+            ];
+            let e2 = [
+                pos[i2 * 3] - pos[i0 * 3],
+                pos[i2 * 3 + 1] - pos[i0 * 3 + 1],
+                pos[i2 * 3 + 2] - pos[i0 * 3 + 2],
+            ];
+            let du1 = (uv[i1 * 2] - uv[i0 * 2]) * 2.0;
+            let dv1 = uv[i1 * 2 + 1] - uv[i0 * 2 + 1];
+            let du2 = (uv[i2 * 2] - uv[i0 * 2]) * 2.0;
+            let dv2 = uv[i2 * 2 + 1] - uv[i0 * 2 + 1];
+            let len1 = (e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]).sqrt();
+            let len2 = (e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]).sqrt();
+            assert!((du1.hypot(dv1) - len1).abs() < 1e-4, "{name}: edge1 metric mismatch");
+            assert!((du2.hypot(dv2) - len2).abs() < 1e-4, "{name}: edge2 metric mismatch");
+        }
+    }
+
+    // InstancedMesh uses local scaled space (centered at 0, u in [-1.5, 1.5], v in [-1, 1]).
+    let inst_prim = prim_of("InstBox", 0);
+    let inst_uv = read_f32(inst_prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize, 2);
+    let (mut min_u, mut max_u, mut min_v, mut max_v) =
+        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for c in inst_uv.chunks_exact(2) {
+        min_u = min_u.min(c[0]);
+        max_u = max_u.max(c[0]);
+        min_v = min_v.min(c[1]);
+        max_v = max_v.max(c[1]);
+    }
+    assert!(
+        (min_u + 1.5).abs() < 1e-4 && (max_u - 1.5).abs() < 1e-4,
+        "InstBox u=[{min_u},{max_u}]"
+    );
+    assert!(
+        (min_v + 1.0).abs() < 1e-4 && (max_v - 1.0).abs() < 1e-4,
+        "InstBox v=[{min_v},{max_v}]"
+    );
+
+    // Multi-material: prim 0 compacted/projected (4 verts), prim 1 keeps original 8 welded verts.
+    let mm0 = prim_of("MultiMatBox", 0);
+    let mm1 = prim_of("MultiMatBox", 1);
+    assert_eq!(
+        accs[mm0["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"].as_u64(),
+        Some(4)
+    );
+    assert_eq!(
+        accs[mm1["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"].as_u64(),
+        Some(8)
+    );
+
+    // Also confirm USDZ export succeeds cleanly (PK zip signature).
+    let usdz = three_live_compiler::transcode_three_to_usdz(script).expect("P2b USDZ must compile");
+    assert!(usdz.len() > 64 && &usdz[0..2] == b"PK", "expected valid USDZ zip archive");
+
+    // Also confirm extract_scene_raw path matches (24 seam-split vertices on Welded4x2).
+    let (raw_scene_opt, _) = three_live_compiler::validate_scene_source(script, "p2b_raw.js");
+    let raw_scene = raw_scene_opt.expect("expected SceneGraph from validate_scene_source");
+    let raw_welded =
+        raw_scene.meshes.iter().find(|m| m.name == "Welded4x2").expect("raw Welded4x2");
+    assert_eq!(
+        raw_welded.positions.len(),
+        24,
+        "extract_scene_raw must seam-split Welded4x2 to 24 verts"
+    );
+    assert_eq!(raw_welded.uvs.len(), 24);
+
+    // Invalid uvSpace / tileSizeMeters emit TL202 diagnostics without panicking.
+    let bad_script = r#"
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+        m.name = 'BadUv';
+        m.userData.xr = { material: { uvSpace: 'triplanar', tileSizeMeters: -2 } };
+        scene.add(m);
+    "#;
+    let (_, bad_diags) = three_live_compiler::validate_scene_source(bad_script, "p2b_bad.js");
+    assert!(bad_diags.iter().any(|d| d.code == "TL202" && d.message.contains("uvSpace")));
+    assert!(bad_diags.iter().any(|d| d.code == "TL202" && d.message.contains("tileSizeMeters")));
+}
