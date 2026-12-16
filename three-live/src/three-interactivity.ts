@@ -474,13 +474,9 @@ export class ThreeInteractivityRuntime {
             );
             if (pbr.baseColorFactor.length >= 4) {
               const a = pbr.baseColorFactor[3];
-              if (mat.opacity !== a) {
-                mat.opacity = a;
-                if (a < 1 && !mat.transparent) {
-                  mat.transparent = true;
-                  mat.needsUpdate = true;
-                }
-              }
+              // Only mirror opacity: glTF `alphaMode` (GLTFLoader `transparent`)
+              // decides blending, so OPAQUE materials never fade (PARITY-7).
+              if (mat.opacity !== a) mat.opacity = a;
             }
           }
           if (typeof pbr.metallicFactor === 'number' && 'metalness' in mat) {
