@@ -197,6 +197,23 @@ ThreeLiveKernelBuffer three_live_kernel_ao_bake(
     ThreeLiveKernelSlice occ_pos_f32, ThreeLiveKernelSlice occ_idx_u32,
     ThreeLiveKernelSlice query_pos_f32, ThreeLiveKernelSlice query_norm_f32,
     uint32_t samples, float radius, float bias);
+ThreeLiveKernelBuffer three_live_kernel_box_segmented(
+    float width, float height, float depth, uint32_t width_segments,
+    uint32_t height_segments, uint32_t depth_segments);
+ThreeLiveKernelBuffer three_live_kernel_sanitize_f32(
+    ThreeLiveKernelSlice data_f32, uint32_t count, uint32_t comps,
+    uint32_t mode);
+uint32_t three_live_kernel_validate_indices(ThreeLiveKernelSlice ints_bytes,
+                                            uint32_t is_u16, uint32_t count,
+                                            uint32_t vertex_count);
+ThreeLiveKernelBuffer three_live_kernel_decompose_mat4_batch(
+    ThreeLiveKernelSlice matrices_f32, uint32_t count);
+ThreeLiveKernelBuffer three_live_kernel_transform_pos_norm(
+    ThreeLiveKernelSlice pos_f32, ThreeLiveKernelSlice norm_f32,
+    ThreeLiveKernelSlice mat16_f64);
+ThreeLiveKernelBuffer three_live_kernel_max_edge_sq(
+    ThreeLiveKernelSlice pos_f32, ThreeLiveKernelSlice idx_bytes,
+    uint32_t is_u16, ThreeLiveKernelSlice mat16_f64);
 
 #ifdef __cplusplus
 }

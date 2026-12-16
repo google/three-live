@@ -83,7 +83,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
 
   func testKernelsCAbiTableAndUniformBoxInvocation() throws {
     XCTAssertEqual(ThreeLiveKernels.abiVersion, UInt32(THREE_LIVE_KERNELS_ABI_VERSION))
-    XCTAssertEqual(ThreeLiveKernels.kernelCount, 25)
+    XCTAssertEqual(ThreeLiveKernels.kernelCount, 31)
 
     let boxDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "box"))
     let aoDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "ao_bake"))
@@ -92,6 +92,62 @@ final class ThreeLiveKernelsTests: XCTestCase {
     let aoSig = try XCTUnwrap(aoDesc.signature)
     XCTAssertEqual(String(cString: aoGlobalName), "__three_live_native_ao_bake__")
     XCTAssertEqual(String(cString: aoSig), "(b,u32s,b,b,f,f,f)->f32")
+
+    // Verify Tier-1 fast-path kernels #26..#31 are present with matching signatures.
+    let tier1Expected: [(UInt32, String, String, String)] = [
+      (26, "box_segmented", "__three_live_native_box_segmented__", "(f,f,f,f,f,f)->geom"),
+      (27, "sanitize_f32", "__three_live_native_sanitize_f32__", "(b,f,f,f)->f32"),
+      (28, "validate_indices", "__three_live_native_validate_indices__", "(i,f,f)->u32"),
+      (29, "decompose_mat4_batch", "__three_live_native_decompose_mat4_batch__", "(b,f)->f32"),
+      (30, "transform_pos_norm", "__three_live_native_transform_pos_norm__", "(b,b,b)->f32"),
+      (31, "max_edge_sq", "__three_live_native_max_edge_sq__", "(b,i,b)->f32"),
+    ]
+    for (expectedId, name, expectedGlobal, expectedSig) in tier1Expected {
+      let desc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: name))
+      XCTAssertEqual(desc.kernel_id, expectedId)
+      XCTAssertEqual(String(cString: try XCTUnwrap(desc.js_global_name)), expectedGlobal)
+      XCTAssertEqual(String(cString: try XCTUnwrap(desc.signature)), expectedSig)
+    }
+
+    // Smoke-test sanitize_f32 (mode 1: POSITION + bounds, clean path -> 8-float header)
+    let sanitizeDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "sanitize_f32"))
+    let sanitizeInvoke = try XCTUnwrap(sanitizeDesc.invoke)
+    let samplePos: [Float] = [-1.0, 2.0, 0.5, 3.0, -4.0, 1.5]
+    let sanOut = samplePos.withUnsafeBytes { rawPos -> ThreeLiveKernelBuffer in
+      var slice = ThreeLiveKernelSlice(
+        data: rawPos.baseAddress?.assumingMemoryBound(to: UInt8.self),
+        len: rawPos.count
+      )
+      let sScalars: [Double] = [2.0, 3.0, 1.0]
+      return sScalars.withUnsafeBufferPointer { sb in
+        withUnsafePointer(to: &slice) { sp in
+          sanitizeInvoke(sb.baseAddress, sb.count, sp, 1)
+        }
+      }
+    }
+    defer { three_live_kernel_free(sanOut.data, sanOut.capacity) }
+    XCTAssertEqual(sanOut.status, UInt32(THREE_LIVE_KERNEL_OK))
+    XCTAssertEqual(sanOut.len, 8 * MemoryLayout<Float>.size)
+
+    // Smoke-test validate_indices (u16 clean + OOB sentinel)
+    let sampleIdx: [UInt16] = [0, 1, 2]
+    let maxOk = sampleIdx.withUnsafeBytes { rawIdx -> UInt32 in
+      let slice = ThreeLiveKernelSlice(
+        data: rawIdx.baseAddress?.assumingMemoryBound(to: UInt8.self),
+        len: rawIdx.count
+      )
+      return three_live_kernel_validate_indices(slice, 1, 3, 3)
+    }
+    XCTAssertEqual(maxOk, 2)
+    let maxOob = sampleIdx.withUnsafeBytes { rawIdx -> UInt32 in
+      let slice = ThreeLiveKernelSlice(
+        data: rawIdx.baseAddress?.assumingMemoryBound(to: UInt8.self),
+        len: rawIdx.count
+      )
+      return three_live_kernel_validate_indices(slice, 1, 3, 2)
+    }
+    XCTAssertEqual(maxOob, UInt32.max)
+
     let invokeFn = try XCTUnwrap(boxDesc.invoke)
 
     let scalars: [Double] = [2.0, 3.0, 4.0]

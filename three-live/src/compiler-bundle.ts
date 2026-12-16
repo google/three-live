@@ -128,6 +128,29 @@ g['__three_live_set_limits__'] = (overrides?: Partial<RuntimeSecurityLimits>) =>
   configureSecurityLimits(overrides);
 };
 
+// Bootstrap host-only isolated-script prep hook (captured & locked off globalThis before
+// hardening). Lets native Rust hosts validate delimiter balance, extract `animate` source,
+// and IIFE-wrap directly on UTF-8 bytes without copying large scripts into JS or double-parsing.
+g['__three_live_prepare_isolated__'] = (
+  byteLen: number,
+  animateSrc: string | null,
+): void => {
+  assertNotInUserScript('__three_live_prepare_isolated__');
+  if (
+    typeof byteLen !== 'number' ||
+    !Number.isFinite(byteLen) ||
+    byteLen < 0 ||
+    byteLen > securityLimits.maxScriptBytes
+  ) {
+    throw new Error(
+      `Script length (${byteLen} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES (${securityLimits.maxScriptBytes})`,
+    );
+  }
+  getHost()?.charge?.(byteLen);
+  setSimTimeMs(0);
+  setCapturedAnimateSource(typeof animateSrc === 'string' ? animateSrc : null);
+};
+
 function getHost(): ThreeLiveHostContractV1 | undefined {
   return capturedHost ?? getInternalHost();
 }
@@ -1226,6 +1249,7 @@ export function installSandboxHardening(
   } catch {}
   for (const bootstrapKey of [
     '__three_live_set_limits__',
+    '__three_live_prepare_isolated__',
     '__three_live_set_deferred_ao__',
     '__three_live_take_deferred_ao__',
   ]) {
@@ -1802,14 +1826,22 @@ export function installSandboxHardening(
     '__three_live_native_sphere__',
     '__three_live_native_cylinder__',
     '__three_live_native_box__',
+    '__three_live_native_box_segmented__',
     '__three_live_native_plane__',
     '__three_live_native_torus__',
     '__three_live_native_csg_boolean__',
     '__three_live_native_f32_array__',
     '__three_live_native_index_array__',
     '__three_live_native_compute_vertex_normals__',
+    '__three_live_native_sanitize_f32__',
+    '__three_live_native_validate_indices__',
+    '__three_live_native_decompose_mat4_batch__',
+    '__three_live_native_transform_pos_norm__',
+    '__three_live_native_max_edge_sq__',
     '__three_live_native_ao_bake__',
+    '__three_live_native_irradiance_bake__',
     '__three_live_native_material_preset__',
+    '__three_live_native_material_preset_ext__',
     '__three_live_native_derive_texture_maps__',
     '__three_live_native_seam_blend__',
     '__three_live_native_texture_pack__',

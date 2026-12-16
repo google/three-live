@@ -756,7 +756,14 @@ export function installAOBakerExtension(
             }
           }
         } else if (raw.length >= count) {
+          if (raw instanceof Uint32Array) {
+            return raw.length === count ? raw : raw.subarray(0, count);
+          }
           const out = new Uint32Array(count);
+          if (raw instanceof Uint16Array || raw instanceof Uint8Array) {
+            out.set(raw.length === count ? raw : raw.subarray(0, count));
+            return out;
+          }
           for (let i = 0; i < count; i++) out[i] = raw[i];
           return out;
         }
@@ -796,6 +803,21 @@ export function installAOBakerExtension(
     return null;
   }
 
+  const _aoMat16 = new Float64Array(16);
+  const _aoEmptyF32 = new Float32Array(0);
+  const _aoEmptyU32 = new Uint32Array(0);
+
+  function fillMat16(m: ArrayLike<number>): Float64Array {
+    for (let k = 0; k < 16; k++) _aoMat16[k] = m[k]!;
+    return _aoMat16;
+  }
+
+  function copyTypedToJsArray(src: ArrayLike<number>, len: number): number[] {
+    const out = new Array<number>(len);
+    for (let i = 0; i < len; i++) out[i] = src[i]!;
+    return out;
+  }
+
   /**
    * Adaptive watertight edge-midpoint subdivision on a `BufferGeometry` so
    * large low-poly faces (walls, floors, tabletops) have enough vertex density
@@ -813,11 +835,74 @@ export function installAOBakerExtension(
     const posAttr = geo?.getAttribute?.('position');
     if (!posAttr || posAttr.count < 3) return false;
     const vCount = posAttr.count as number;
+    if (vCount >= vertexBudget) return false;
     const decodedPos = decodeAttrToF32(posAttr, 3);
     if (!decodedPos || decodedPos.length < vCount * 3) return false;
 
     const maxEdgeSq = maxEdgeLength * maxEdgeLength;
     const m = worldElements;
+    const a00 = m[0]!, a10 = m[1]!, a20 = m[2]!;
+    const a01 = m[4]!, a11 = m[5]!, a21 = m[6]!;
+    const a02 = m[8]!, a12 = m[9]!, a22 = m[10]!;
+
+    const idxAttr = geo.index ?? geo.getIndex?.();
+    const rawIdxObj: unknown =
+      idxAttr && idxAttr.isInterleavedBufferAttribute !== true
+        ? (idxAttr.array ?? idxAttr.data?.array)
+        : undefined;
+    const rawIdxCount = idxAttr ? Number(idxAttr.count ?? (rawIdxObj as ArrayLike<number> | undefined)?.length ?? 0) : 0;
+    const typedRawIdx: Uint16Array | Uint32Array | null =
+      !idxAttr
+        ? _aoEmptyU32
+        : (rawIdxObj instanceof Uint16Array || rawIdxObj instanceof Uint32Array) &&
+            Number.isInteger(rawIdxCount) &&
+            rawIdxCount >= 0 &&
+            rawIdxObj.length >= rawIdxCount
+          ? rawIdxObj.length === rawIdxCount
+            ? rawIdxObj
+            : rawIdxObj.subarray(0, rawIdxCount)
+          : null;
+
+    // Fast pre-check BEFORE decoding auxiliary attributes or converting TypedArrays into JS arrays.
+    // Most pre-gridded / small meshes have all edges <= maxEdgeLength and exit here with zero allocs.
+    const posView = decodedPos.length === vCount * 3 ? decodedPos : decodedPos.subarray(0, vCount * 3);
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const g = globalThis as Record<string, any>;
+    const nativeMaxEdge = g['__three_live_native_max_edge_sq__'] as
+      | ((pos: Float32Array, idx: Uint16Array | Uint32Array, mat: Float64Array) => Float32Array)
+      | undefined;
+    let decodedIdx: Uint32Array | null = null;
+    let needsSplit = false;
+    if (typeof nativeMaxEdge === 'function' && typedRawIdx !== null) {
+      const res = nativeMaxEdge(posView, typedRawIdx, fillMat16(m));
+      if (res && res.length >= 1 && res[0]! <= maxEdgeSq) {
+        return false;
+      }
+      needsSplit = true;
+    } else {
+      const chkIdx: Uint16Array | Uint32Array =
+        typedRawIdx !== null
+          ? typedRawIdx
+          : (decodedIdx = decodeIndexToU32(idxAttr, vCount));
+      const useSeq = !idxAttr;
+      const lim = useSeq ? vCount : chkIdx.length;
+      for (let t = 0; t + 2 < lim; t += 3) {
+        const i0 = (useSeq ? t : chkIdx[t]!) * 3;
+        const i1 = (useSeq ? t + 1 : chkIdx[t + 1]!) * 3;
+        const i2 = (useSeq ? t + 2 : chkIdx[t + 2]!) * 3;
+        const l0x = posView[i1]! - posView[i0]!, l0y = posView[i1 + 1]! - posView[i0 + 1]!, l0z = posView[i1 + 2]! - posView[i0 + 2]!;
+        const d0x = a00 * l0x + a01 * l0y + a02 * l0z, d0y = a10 * l0x + a11 * l0y + a12 * l0z, d0z = a20 * l0x + a21 * l0y + a22 * l0z;
+        if (d0x * d0x + d0y * d0y + d0z * d0z > maxEdgeSq) { needsSplit = true; break; }
+        const l1x = posView[i2]! - posView[i1]!, l1y = posView[i2 + 1]! - posView[i1 + 1]!, l1z = posView[i2 + 2]! - posView[i1 + 2]!;
+        const d1x = a00 * l1x + a01 * l1y + a02 * l1z, d1y = a10 * l1x + a11 * l1y + a12 * l1z, d1z = a20 * l1x + a21 * l1y + a22 * l1z;
+        if (d1x * d1x + d1y * d1y + d1z * d1z > maxEdgeSq) { needsSplit = true; break; }
+        const l2x = posView[i0]! - posView[i2]!, l2y = posView[i0 + 1]! - posView[i2 + 1]!, l2z = posView[i0 + 2]! - posView[i2 + 2]!;
+        const d2x = a00 * l2x + a01 * l2y + a02 * l2z, d2y = a10 * l2x + a11 * l2y + a12 * l2z, d2z = a20 * l2x + a21 * l2y + a22 * l2z;
+        if (d2x * d2x + d2y * d2y + d2z * d2z > maxEdgeSq) { needsSplit = true; break; }
+      }
+      if (!needsSplit) return false;
+    }
+
     const normAttr = geo.getAttribute?.('normal');
     const uvAttr = geo.getAttribute?.('uv');
     const colAttr = geo.getAttribute?.('color');
@@ -837,54 +922,45 @@ export function installAOBakerExtension(
       (colAttr.itemSize === undefined || colAttr.itemSize === 3 || colAttr.itemSize === 4)
         ? decodeAttrToF32(colAttr, colItemSize)
         : null;
-    let pos = Array.from(decodedPos);
-    let norm = decodedNorm && decodedNorm.length >= vCount * 3 ? Array.from(decodedNorm) : null;
-    let uv = decodedUv && decodedUv.length >= vCount * 2 ? Array.from(decodedUv) : null;
-    let col = decodedCol && decodedCol.length >= vCount * colItemSize ? Array.from(decodedCol) : null;
-    const idxAttr = geo.index ?? geo.getIndex?.();
-    let idx: number[] = Array.from(decodeIndexToU32(idxAttr, vCount));
+    const pos = copyTypedToJsArray(posView, vCount * 3);
+    const norm =
+      decodedNorm && decodedNorm.length >= vCount * 3
+        ? copyTypedToJsArray(decodedNorm, vCount * 3)
+        : null;
+    const uv =
+      decodedUv && decodedUv.length >= vCount * 2
+        ? copyTypedToJsArray(decodedUv, vCount * 2)
+        : null;
+    const col =
+      decodedCol && decodedCol.length >= vCount * colItemSize
+        ? copyTypedToJsArray(decodedCol, vCount * colItemSize)
+        : null;
+    const idxSrc = decodedIdx ?? decodeIndexToU32(idxAttr, vCount);
+    let idx: number[] = copyTypedToJsArray(idxSrc, idxSrc.length);
 
     const hasGroups = Array.isArray(geo.groups) && geo.groups.length > 0;
     let groups: Array<{start: number; count: number; materialIndex: number}> =
       hasGroups
         ? geo.groups.map(
-            (g: {start: number; count: number; materialIndex?: number}) => ({
-              start: g.start,
-              count: g.count,
-              materialIndex: g.materialIndex ?? 0,
+            (gItem: {start: number; count: number; materialIndex?: number}) => ({
+              start: gItem.start,
+              count: gItem.count,
+              materialIndex: gItem.materialIndex ?? 0,
             }),
           )
         : [{start: 0, count: idx.length, materialIndex: 0}];
-
-    const worldDistSq = (ia: number, ib: number): number => {
-      const ax = pos[ia * 3];
-      const ay = pos[ia * 3 + 1];
-      const az = pos[ia * 3 + 2];
-      const bx = pos[ib * 3];
-      const by = pos[ib * 3 + 1];
-      const bz = pos[ib * 3 + 2];
-      const wax = m[0] * ax + m[4] * ay + m[8] * az + m[12];
-      const way = m[1] * ax + m[5] * ay + m[9] * az + m[13];
-      const waz = m[2] * ax + m[6] * ay + m[10] * az + m[14];
-      const wbx = m[0] * bx + m[4] * by + m[8] * bz + m[12];
-      const wby = m[1] * bx + m[5] * by + m[9] * bz + m[13];
-      const wbz = m[2] * bx + m[6] * by + m[10] * bz + m[14];
-      const dx = wbx - wax;
-      const dy = wby - way;
-      const dz = wbz - waz;
-      return dx * dx + dy * dy + dz * dz;
-    };
 
     let didSubdivide = false;
     for (let lvl = 0; lvl < maxLevels; lvl++) {
       let curVerts = Math.floor(pos.length / 3);
       if (curVerts >= vertexBudget) break;
 
-      const midCache = new Map<string, number>();
+      const midCache = new Map<number | string, number>();
       const getMid = (ia: number, ib: number): number => {
         const lo = ia < ib ? ia : ib;
         const hi = ia < ib ? ib : ia;
-        const key = lo + '_' + hi;
+        const key: number | string =
+          hi < 67108864 ? lo * 67108864 + hi : lo + '_' + hi;
         const hit = midCache.get(key);
         if (hit !== undefined) return hit;
         if (curVerts >= vertexBudget) return -1;
@@ -929,16 +1005,24 @@ export function installAOBakerExtension(
       }> = [];
       let splitAny = false;
 
-      for (const grp of groups) {
+      for (let gi = 0; gi < groups.length; gi++) {
+        const grp = groups[gi]!;
         const gStart = nextIdx.length;
         const end = Math.min(idx.length, grp.start + grp.count);
         for (let t = grp.start; t + 2 < end; t += 3) {
-          const i0 = idx[t];
-          const i1 = idx[t + 1];
-          const i2 = idx[t + 2];
-          const s01 = worldDistSq(i0, i1) > maxEdgeSq;
-          const s12 = worldDistSq(i1, i2) > maxEdgeSq;
-          const s20 = worldDistSq(i2, i0) > maxEdgeSq;
+          const i0 = idx[t]!;
+          const i1 = idx[t + 1]!;
+          const i2 = idx[t + 2]!;
+          const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
+          const l0x = pos[p1]! - pos[p0]!, l0y = pos[p1 + 1]! - pos[p0 + 1]!, l0z = pos[p1 + 2]! - pos[p0 + 2]!;
+          const d0x = a00 * l0x + a01 * l0y + a02 * l0z, d0y = a10 * l0x + a11 * l0y + a12 * l0z, d0z = a20 * l0x + a21 * l0y + a22 * l0z;
+          const s01 = d0x * d0x + d0y * d0y + d0z * d0z > maxEdgeSq;
+          const l1x = pos[p2]! - pos[p1]!, l1y = pos[p2 + 1]! - pos[p1 + 1]!, l1z = pos[p2 + 2]! - pos[p1 + 2]!;
+          const d1x = a00 * l1x + a01 * l1y + a02 * l1z, d1y = a10 * l1x + a11 * l1y + a12 * l1z, d1z = a20 * l1x + a21 * l1y + a22 * l1z;
+          const s12 = d1x * d1x + d1y * d1y + d1z * d1z > maxEdgeSq;
+          const l2x = pos[p0]! - pos[p2]!, l2y = pos[p0 + 1]! - pos[p2 + 1]!, l2z = pos[p0 + 2]! - pos[p2 + 2]!;
+          const d2x = a00 * l2x + a01 * l2y + a02 * l2z, d2y = a10 * l2x + a11 * l2y + a12 * l2z, d2z = a20 * l2x + a21 * l2y + a22 * l2z;
+          const s20 = d2x * d2x + d2y * d2y + d2z * d2z > maxEdgeSq;
           if (!s01 && !s12 && !s20) {
             nextIdx.push(i0, i1, i2);
             continue;
@@ -984,21 +1068,34 @@ export function installAOBakerExtension(
 
     if (!didSubdivide) return false;
 
+    const nativeF32 = g['__three_live_native_f32_array__'] as
+      | ((a: number[]) => Float32Array)
+      | undefined;
+    const nativeIdx = g['__three_live_native_index_array__'] as
+      | ((a: number[]) => Uint16Array | Uint32Array)
+      | undefined;
+    const toF32 = (arr: number[]): Float32Array =>
+      typeof nativeF32 === 'function' ? nativeF32(arr) : new Float32Array(arr);
     const BA = resolveBACtor(geo);
     const makeAttr = (arr: Float32Array, itemSize: number) =>
       typeof BA === 'function' && BA !== Object
         ? new BA(arr, itemSize)
         : {array: arr, itemSize, count: Math.floor(arr.length / itemSize)};
-    geo.setAttribute('position', makeAttr(new Float32Array(pos), 3));
-    if (norm) geo.setAttribute('normal', makeAttr(new Float32Array(norm), 3));
-    if (uv) geo.setAttribute('uv', makeAttr(new Float32Array(uv), 2));
+    geo.setAttribute('position', makeAttr(toF32(pos), 3));
+    if (norm) geo.setAttribute('normal', makeAttr(toF32(norm), 3));
+    if (uv) geo.setAttribute('uv', makeAttr(toF32(uv), 2));
     if (col) {
-      geo.setAttribute('color', makeAttr(new Float32Array(col), colItemSize));
+      geo.setAttribute('color', makeAttr(toF32(col), colItemSize));
       // Clear cached base color if subdivision resized the vertex buffer.
       delete geo._aoBaseColor;
     }
     const maxV = Math.floor(pos.length / 3);
-    const idxArr = maxV > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
+    const idxArr =
+      typeof nativeIdx === 'function'
+        ? nativeIdx(idx)
+        : maxV > 65535
+          ? new Uint32Array(idx)
+          : new Uint16Array(idx);
     if (typeof geo.setIndex === 'function') {
       geo.setIndex(typeof BA === 'function' && BA !== Object ? new BA(idxArr, 1) : idxArr);
     } else {
@@ -1026,23 +1123,62 @@ export function installAOBakerExtension(
     if (!srcPos || srcPos.length < vCount * 3) return null;
     const idxAttr = geo.index ?? geo.getIndex?.();
     const idx = decodeIndexToU32(idxAttr, vCount);
-
-    const wPos = new Float32Array(vCount * 3);
-    for (let i = 0; i < vCount; i++) {
-      const i3 = i * 3;
-      const x = srcPos[i3];
-      const y = srcPos[i3 + 1];
-      const z = srcPos[i3 + 2];
-      wPos[i3] = m[0] * x + m[4] * y + m[8] * z + m[12];
-      wPos[i3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-      wPos[i3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
-    }
-
-    const wNorm = new Float32Array(vCount * 3);
     const normAttr = geo.getAttribute?.('normal');
     const srcN =
       normAttr && normAttr.count >= vCount ? decodeAttrToF32(normAttr, 3) : null;
-    if (srcN && srcN.length >= vCount * 3) {
+    const hasSrcN = Boolean(srcN && srcN.length >= vCount * 3);
+
+    // Native Rust world-space position + inverse-transpose normal transform fast path.
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const nativeXform = (globalThis as Record<string, any>)[
+      '__three_live_native_transform_pos_norm__'
+    ] as
+      | ((pos: Float32Array, norm: Float32Array, mat: Float64Array) => Float32Array)
+      | undefined;
+    const n3 = vCount * 3;
+    let wPos: Float32Array;
+    let wNorm: Float32Array;
+    if (typeof nativeXform === 'function') {
+      const pView = srcPos.length === n3 ? srcPos : srcPos.subarray(0, n3);
+      const nView = hasSrcN
+        ? srcN!.length === n3
+          ? srcN!
+          : srcN!.subarray(0, n3)
+        : _aoEmptyF32;
+      const xRes = nativeXform(pView, nView, fillMat16(m));
+      if (hasSrcN && xRes && xRes.length >= n3 * 2) {
+        return {
+          wPos: xRes.subarray(0, n3),
+          wNorm: xRes.subarray(n3, n3 * 2),
+          idx,
+          vCount,
+        };
+      }
+      if (!hasSrcN && xRes && xRes.length >= n3) {
+        wPos = xRes.subarray(0, n3);
+      } else {
+        wPos = new Float32Array(n3);
+        for (let i = 0; i < vCount; i++) {
+          const i3 = i * 3;
+          const x = srcPos[i3]!, y = srcPos[i3 + 1]!, z = srcPos[i3 + 2]!;
+          wPos[i3] = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
+          wPos[i3 + 1] = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
+          wPos[i3 + 2] = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
+        }
+      }
+    } else {
+      wPos = new Float32Array(n3);
+      for (let i = 0; i < vCount; i++) {
+        const i3 = i * 3;
+        const x = srcPos[i3]!, y = srcPos[i3 + 1]!, z = srcPos[i3 + 2]!;
+        wPos[i3] = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
+        wPos[i3 + 1] = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
+        wPos[i3 + 2] = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
+      }
+    }
+
+    wNorm = new Float32Array(n3);
+    if (hasSrcN && srcN) {
       // Inverse-transpose upper 3x3 of m for non-uniform scale correctness.
       const a00 = m[0], a01 = m[4], a02 = m[8];
       const a10 = m[1], a11 = m[5], a12 = m[9];

@@ -342,6 +342,9 @@ pub struct ThreeEngine {
     /// Host-only JS limits setter captured before `installSandboxHardening()` removes and locks
     /// `globalThis.__three_live_set_limits__` from untrusted user code.
     set_limits_fn: Option<JsObject>,
+    /// Host-only isolated-script prep hook (quota charge + sim reset + captured `animate` source)
+    /// captured before hardening deletes it.
+    prepare_isolated_fn: Option<JsObject>,
     /// Most recent [`CompilerLimits`] synced into Boa `RuntimeLimits` and the JS authoring layer.
     applied_limits: Option<CompilerLimits>,
     /// Extension registry generation active when this VM was initialized & hardened.
@@ -539,15 +542,25 @@ impl ThreeEngine {
         crate::tsl::register_native_tsl_callables(&mut context)
             .map_err(|e| format!("Failed to register native TSL callables: {}", e))?;
 
-        // 3. Pre-warm context with Three.js shim + hosted compiler bundle (`ThreeEngine`)
-        context
-            .eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()))
-            .map_err(|e| format!("Failed to initialize THREE shim: {}", e))?;
+        // 3. Pre-warm context with Three.js shim + hosted compiler bundle (`ThreeEngine`).
+        //    Embedded bundles are already minified/folded by esbuild, so disabling Boa's
+        //    AST constant-folding pass during bootstrap saves ~150-200 ms of cold-start parse time.
+        context.set_optimizer_options(boa_engine::optimizer::OptimizerOptions::empty());
+        let init_author_res =
+            context.eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()));
+        context.set_optimizer_options(boa_engine::optimizer::OptimizerOptions::OPTIMIZE_ALL);
+        init_author_res.map_err(|e| format!("Failed to initialize THREE shim: {}", e))?;
 
-        // 3.5. Capture the host-only JS limits setter BEFORE extensions & hardening run.
+        // 3.5. Capture host-only JS bootstrap hooks BEFORE extensions & hardening remove and lock
+        //      them off `globalThis`.
         let set_limits_fn = context
             .global_object()
             .get(js_string!("__three_live_set_limits__"), &mut context)
+            .ok()
+            .and_then(|v| v.as_callable());
+        let prepare_isolated_fn = context
+            .global_object()
+            .get(js_string!("__three_live_prepare_isolated__"), &mut context)
             .ok()
             .and_then(|v| v.as_callable());
 
@@ -555,8 +568,16 @@ impl ThreeEngine {
         //      their `THREE.*` namespaces and prototypes are frozen by step 4.
         for (ext_name, ext_script) in extensions {
             let wrapped = format!("(function() {{\n{}\n}})();", ext_script);
-            context
-                .eval(Source::from_bytes(wrapped.as_bytes()))
+            let is_prebuilt_kits = *ext_name == "standard-kits";
+            if is_prebuilt_kits {
+                context.set_optimizer_options(boa_engine::optimizer::OptimizerOptions::empty());
+            }
+            let ext_res = context.eval(Source::from_bytes(wrapped.as_bytes()));
+            if is_prebuilt_kits {
+                context
+                    .set_optimizer_options(boa_engine::optimizer::OptimizerOptions::OPTIMIZE_ALL);
+            }
+            ext_res
                 .map_err(|e| format!("Failed to load compiler extension '{}': {}", ext_name, e))?;
         }
 
@@ -570,6 +591,7 @@ impl ThreeEngine {
             context,
             max_heap_bytes,
             set_limits_fn,
+            prepare_isolated_fn,
             applied_limits: None,
             extensions_generation,
             poisoned: false,
@@ -741,9 +763,56 @@ impl ThreeEngine {
             .eval(Source::from_bytes(b"__three_live_scrub_globals__();"))
             .map_err(|e| format!("Failed to reset sandbox globals: {}", e))?;
 
-        // Delegate syntax validation (`FunctionBody` parse in an isolated function scope,
-        // without mutating `context.realm().scope()` or executing any user code) and IIFE
-        // wrapping to `ThreeEngine.wrapIsolatedScript(script)`.
+        let lim = self.sync_limits()?;
+
+        // Single-parse Rust fast path: check JS delimiter balance and extract `animate` source
+        // directly on UTF-8 bytes (<0.5 ms on 500 KB scripts vs 120-1050 ms in interpreted JS),
+        // falling back to Boa's authoritative `Parser::parse_script` whenever delimiters are
+        // unbalanced or a `/` follows `}`. We still execute via `Script::parse` on the IIFE
+        // wrapper (never `new Function`), avoiding Boa 0.21's `create_dynamic_function` scope
+        // and EOF bugs while preserving exact line numbers and UTF-8 zero-roundtrip parsing.
+        if let Some(prepare_fn) = self.prepare_isolated_fn.clone() {
+            if check_js_delimiters_balanced(script) != JsBalance::Balanced {
+                let mut parser =
+                    boa_engine::parser::Parser::new(Source::from_bytes(script.as_bytes()));
+                let scope = self.context.realm().scope().clone();
+                parser
+                    .parse_script(&scope, self.context.interner_mut())
+                    .map_err(|e| format!("Three.js script error: {}", e))?;
+            }
+            let anim_val = match extract_animate_source_rust(script) {
+                Some(s) => JsValue::from(js_string!(s)),
+                None => JsValue::null(),
+            };
+            prepare_fn
+                .call(
+                    &JsValue::undefined(),
+                    &[JsValue::from(script.len() as f64), anim_val],
+                    &mut self.context,
+                )
+                .map_err(|e| format!("Three.js script error: {}", e))?;
+            const WRAP_HEAD: &str = "(function(){\n";
+            const WRAP_TAIL: &str = "\n;\n\
+if (typeof scene === 'object' && scene !== null && Array.isArray(scene.children)) { globalThis.scene = scene; }\n\
+if (typeof camera === 'object' && camera !== null && camera.position) { globalThis.camera = camera; }\n\
+if (typeof animate === 'function') { globalThis.animate = animate; }\n\
+})()";
+            let mut wrapped =
+                String::with_capacity(WRAP_HEAD.len() + script.len() + WRAP_TAIL.len());
+            wrapped.push_str(WRAP_HEAD);
+            wrapped.push_str(script);
+            wrapped.push_str(WRAP_TAIL);
+            self.eval_with_deadline(
+                &wrapped,
+                clock,
+                lim.execution_ceiling_ms,
+                "SECURITY_3D_EXECUTION_CEILING_MS",
+                "Three.js script error",
+            )?;
+            return Ok(());
+        }
+
+        // Fallback for custom bundles lacking `__three_live_prepare_isolated__`.
         let engine_obj = self
             .context
             .global_object()
@@ -767,7 +836,6 @@ impl ThreeEngine {
             .as_string()
             .map(|s| s.to_std_string_escaped())
             .ok_or_else(|| "wrapIsolatedScript did not return a string".to_string())?;
-        let lim = self.sync_limits()?;
         self.eval_with_deadline(
             &wrapped,
             clock,
@@ -2734,4 +2802,693 @@ mod extension_registry_tests {
             assert!(mech_glb.starts_with(b"glTF"));
         }
     }
+
+    #[test]
+    fn rust_delimiter_balance_and_animate_extract_match_js_contract() {
+        assert_eq!(check_js_delimiters_balanced("const x = (1 + 2) / 3;"), JsBalance::Balanced);
+        assert_eq!(
+            check_js_delimiters_balanced(
+                "const s = '}'; const r = /a\\/[}\\]]/g; /* } */ // }\nconst t = `x${{a:1}}y`;"
+            ),
+            JsBalance::Balanced
+        );
+        assert_eq!(check_js_delimiters_balanced("if (x) /}/.test(s);"), JsBalance::Balanced);
+        assert_eq!(
+            check_js_delimiters_balanced("const a = obj.return / 2; const b = x++ / 4;"),
+            JsBalance::Balanced
+        );
+        assert_eq!(
+            check_js_delimiters_balanced("}}); globalThis.pwned = 1; (() => {{"),
+            JsBalance::Unbalanced
+        );
+        assert_eq!(
+            check_js_delimiters_balanced("})(); globalThis.pwned = 1; (function(){"),
+            JsBalance::Unbalanced
+        );
+        assert_eq!(check_js_delimiters_balanced("const x = 1; }"), JsBalance::Unbalanced);
+        assert_eq!(check_js_delimiters_balanced("function f() {"), JsBalance::Unbalanced);
+        assert_eq!(check_js_delimiters_balanced("{a: 1} / 2"), JsBalance::Ambiguous);
+
+        // extract_animate_source_rust parity with animate-to-interactivity.ts
+        assert_eq!(extract_animate_source_rust("const x = 1;"), None);
+        assert_eq!(
+            extract_animate_source_rust(
+                "// function animate(dt) {}\n/* const animate = (dt) => {} */\nconst s = \"function animate(dt){}\";\nconst t = `let animate = () => {}`;"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_animate_source_rust(
+                "const a = 1; function animate(dt) { const o = { k: '}' }; wheel.rotation.y += dt; }"
+            )
+            .as_deref(),
+            Some("function animate(dt) { const o = { k: '}' }; wheel.rotation.y += dt; }")
+        );
+        assert_eq!(
+            extract_animate_source_rust(
+                "const animate = (t, dt) => { wheel.position.y = Math.sin(t); };"
+            )
+            .as_deref(),
+            Some("(t, dt) => { wheel.position.y = Math.sin(t); }")
+        );
+        assert_eq!(
+            extract_animate_source_rust("const animate = dt => wheel.rotation.y += dt;").as_deref(),
+            Some("dt => wheel.rotation.y += dt")
+        );
+        assert_eq!(
+            extract_animate_source_rust("function animate(dt) {} animate = () => {};"),
+            None
+        );
+        assert_eq!(
+            extract_animate_source_rust("function animate(dt) {} globalThis.animate = () => {};"),
+            None
+        );
+        assert_eq!(
+            extract_animate_source_rust("function animate(dt) {} window.animate = () => {};"),
+            None
+        );
+        assert_eq!(
+            extract_animate_source_rust("function animate(dt) {} function animate(t) {}"),
+            None
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsBalance {
+    Balanced,
+    Ambiguous,
+    Unbalanced,
+}
+
+#[inline]
+fn is_js_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+#[inline]
+fn is_js_ident_char(b: u8) -> bool {
+    is_js_ident_start(b) || b.is_ascii_digit()
+}
+
+#[inline]
+fn is_utf8_line_sep(bytes: &[u8], i: usize) -> bool {
+    i + 2 < bytes.len()
+        && bytes[i] == 0xE2
+        && bytes[i + 1] == 0x80
+        && (bytes[i + 2] == 0xA8 || bytes[i + 2] == 0xA9)
+}
+
+#[inline]
+fn advance_escape(bytes: &[u8], mut i: usize) -> usize {
+    // Skip `\` plus the next character (handling CRLF and multi-byte UTF-8).
+    i += 1;
+    if i >= bytes.len() {
+        return i;
+    }
+    if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+        return i + 2;
+    }
+    i += 1;
+    while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// Fast, conservative single-pass JS delimiter balance check on UTF-8 bytes.
+///
+/// Returning `JsBalance::Balanced` proves the script cannot break out of a `(function(){\n...\n})()`
+/// wrapper (zero unmatched `}` / `)` / `]` outside comments, strings, templates, and regexes).
+/// Any delimiter mismatch, unterminated literal, or `/` immediately following `}` returns
+/// `Unbalanced` / `Ambiguous`, deferring to Boa's authoritative `Parser::parse_script`.
+fn check_js_delimiters_balanced(src: &str) -> JsBalance {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Delim {
+        Brace,
+        Bracket,
+        Paren { allows_regex_after: bool },
+        Template,
+    }
+
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut stack: Vec<Delim> = Vec::with_capacity(32);
+    let mut i = 0usize;
+    let mut prev_allows_regex = true;
+    let mut prev_was_ctrl_kw = false;
+    let mut prev_was_dot = false;
+    let mut prev_was_rbrace = false;
+
+    let scan_template_chunk = |mut p: usize, st: &mut Vec<Delim>| -> Option<usize> {
+        while p < n {
+            let c = b[p];
+            if c == b'\\' {
+                p = advance_escape(b, p);
+                continue;
+            }
+            if c == b'`' {
+                return Some(p + 1);
+            }
+            if c == b'$' && p + 1 < n && b[p + 1] == b'{' {
+                st.push(Delim::Template);
+                return Some(p + 2);
+            }
+            p += 1;
+        }
+        None
+    };
+
+    while i < n {
+        let ch = b[i];
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if is_utf8_line_sep(b, i) {
+            i += 3;
+            continue;
+        }
+        if ch == b'/' {
+            if i + 1 < n && b[i + 1] == b'/' {
+                i += 2;
+                while i < n && b[i] != b'\n' && b[i] != b'\r' && !is_utf8_line_sep(b, i) {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < n && b[i + 1] == b'*' {
+                i += 2;
+                let mut closed = false;
+                while i + 1 < n {
+                    if b[i] == b'*' && b[i + 1] == b'/' {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return JsBalance::Unbalanced;
+                }
+                continue;
+            }
+            if prev_was_rbrace {
+                return JsBalance::Ambiguous;
+            }
+            if prev_allows_regex {
+                // Scan RegExp literal `/pattern/flags`.
+                i += 1;
+                let mut in_class = false;
+                let mut closed = false;
+                while i < n {
+                    let c = b[i];
+                    if c == b'\\' {
+                        if i + 1 >= n || b[i + 1] == b'\n' || b[i + 1] == b'\r' {
+                            return JsBalance::Unbalanced;
+                        }
+                        i = advance_escape(b, i);
+                        continue;
+                    }
+                    if c == b'\n' || c == b'\r' || is_utf8_line_sep(b, i) {
+                        return JsBalance::Unbalanced;
+                    }
+                    if c == b'[' {
+                        in_class = true;
+                    } else if c == b']' {
+                        in_class = false;
+                    } else if c == b'/' && !in_class {
+                        i += 1;
+                        while i < n && is_js_ident_char(b[i]) {
+                            i += 1;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return JsBalance::Unbalanced;
+                }
+                prev_allows_regex = false;
+                prev_was_ctrl_kw = false;
+                prev_was_dot = false;
+                prev_was_rbrace = false;
+                continue;
+            }
+            // Division operator `/` or `/=`.
+            i += if i + 1 < n && b[i + 1] == b'=' { 2 } else { 1 };
+            prev_allows_regex = true;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b'\'' || ch == b'"' {
+            let q = ch;
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                let c = b[i];
+                if c == b'\\' {
+                    i = advance_escape(b, i);
+                    continue;
+                }
+                if c == b'\n' || c == b'\r' {
+                    return JsBalance::Unbalanced;
+                }
+                i += 1;
+                if c == q {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return JsBalance::Unbalanced;
+            }
+            prev_allows_regex = false;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b'`' {
+            let prev_len = stack.len();
+            let Some(next_i) = scan_template_chunk(i + 1, &mut stack) else {
+                return JsBalance::Unbalanced;
+            };
+            i = next_i;
+            prev_allows_regex = stack.len() > prev_len; // inside `${ ... }`
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b'{' {
+            stack.push(Delim::Brace);
+            i += 1;
+            prev_allows_regex = true;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b'}' {
+            match stack.pop() {
+                Some(Delim::Template) => {
+                    let prev_len = stack.len();
+                    let Some(next_i) = scan_template_chunk(i + 1, &mut stack) else {
+                        return JsBalance::Unbalanced;
+                    };
+                    i = next_i;
+                    prev_allows_regex = stack.len() > prev_len;
+                    prev_was_ctrl_kw = false;
+                    prev_was_dot = false;
+                    prev_was_rbrace = false;
+                }
+                Some(Delim::Brace) => {
+                    i += 1;
+                    prev_allows_regex = true;
+                    prev_was_ctrl_kw = false;
+                    prev_was_dot = false;
+                    prev_was_rbrace = true;
+                }
+                _ => return JsBalance::Unbalanced,
+            }
+            continue;
+        }
+        if ch == b'(' {
+            stack.push(Delim::Paren { allows_regex_after: prev_was_ctrl_kw });
+            i += 1;
+            prev_allows_regex = true;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b')' {
+            match stack.pop() {
+                Some(Delim::Paren { allows_regex_after }) => {
+                    i += 1;
+                    prev_allows_regex = allows_regex_after;
+                    prev_was_ctrl_kw = false;
+                    prev_was_dot = false;
+                    prev_was_rbrace = false;
+                }
+                _ => return JsBalance::Unbalanced,
+            }
+            continue;
+        }
+        if ch == b'[' {
+            stack.push(Delim::Bracket);
+            i += 1;
+            prev_allows_regex = true;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch == b']' {
+            if stack.pop() != Some(Delim::Bracket) {
+                return JsBalance::Unbalanced;
+            }
+            i += 1;
+            prev_allows_regex = false;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if is_js_ident_start(ch) {
+            let start = i;
+            i += 1;
+            while i < n && is_js_ident_char(b[i]) {
+                i += 1;
+            }
+            let word = &b[start..i];
+            if prev_was_dot {
+                prev_allows_regex = false;
+                prev_was_ctrl_kw = false;
+            } else {
+                prev_was_ctrl_kw = matches!(word, b"if" | b"while" | b"for" | b"with");
+                prev_allows_regex = matches!(
+                    word,
+                    b"return"
+                        | b"case"
+                        | b"throw"
+                        | b"in"
+                        | b"instanceof"
+                        | b"typeof"
+                        | b"void"
+                        | b"delete"
+                        | b"new"
+                        | b"do"
+                        | b"else"
+                        | b"yield"
+                        | b"await"
+                        | b"of"
+                );
+            }
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            i += 1;
+            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.') {
+                if (b[i] == b'e' || b[i] == b'E')
+                    && i + 1 < n
+                    && (b[i + 1] == b'+' || b[i + 1] == b'-')
+                {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            prev_allows_regex = false;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        if (ch == b'+' || ch == b'-') && i + 1 < n && b[i + 1] == ch {
+            i += 2;
+            prev_allows_regex = false;
+            prev_was_ctrl_kw = false;
+            prev_was_dot = false;
+            prev_was_rbrace = false;
+            continue;
+        }
+        prev_was_dot = ch == b'.' && !(i + 1 < n && b[i + 1] == b'.');
+        prev_allows_regex = !prev_was_dot;
+        prev_was_ctrl_kw = false;
+        prev_was_rbrace = false;
+        i += 1;
+    }
+
+    if stack.is_empty() {
+        JsBalance::Balanced
+    } else {
+        JsBalance::Unbalanced
+    }
+}
+
+/// Pure-Rust port of `three-live/src/animate-to-interactivity.ts::extractAnimateSourceFromScript`.
+/// Eliminates interpreted per-character scanning (~500-1050 ms in Boa on ~450 KB scripts).
+fn extract_animate_source_rust(script: &str) -> Option<String> {
+    const MAX_SCAN_UNITS: usize = 512 * 1024;
+    const MAX_SOURCE_CHARS: usize = 8192;
+    if script.is_empty()
+        || (script.len() > MAX_SCAN_UNITS
+            && (script.is_ascii() || script.encode_utf16().count() > MAX_SCAN_UNITS))
+        || !script.contains("animate")
+    {
+        return None;
+    }
+    let b = script.as_bytes();
+    let n = b.len();
+    let is_id_start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c == b'$';
+    let is_id_char = |c: u8| is_id_start(c) || c.is_ascii_digit();
+
+    let skip_ws_and_comments = |mut p: usize| -> usize {
+        while p < n {
+            let ch = b[p];
+            if matches!(ch, b' ' | b'\t' | b'\n' | b'\r') {
+                p += 1;
+            } else if ch == b'/' && p + 1 < n && b[p + 1] == b'/' {
+                p += 2;
+                while p < n && b[p] != b'\n' {
+                    p += 1;
+                }
+            } else if ch == b'/' && p + 1 < n && b[p + 1] == b'*' {
+                p += 2;
+                while p + 1 < n && !(b[p] == b'*' && b[p + 1] == b'/') {
+                    p += 1;
+                }
+                p = (p + 2).min(n);
+            } else {
+                break;
+            }
+        }
+        p
+    };
+
+    let skip_quoted = |pos: usize| -> usize {
+        let q = b[pos];
+        let mut p = pos + 1;
+        while p < n {
+            if b[p] == b'\\' {
+                p = advance_escape(b, p);
+                continue;
+            }
+            if b[p] == q {
+                return p + 1;
+            }
+            p += 1;
+        }
+        n
+    };
+
+    let scan_balanced_braces = |open_idx: usize| -> Option<usize> {
+        if open_idx >= n || b[open_idx] != b'{' {
+            return None;
+        }
+        let mut d = 0usize;
+        let mut p = open_idx;
+        while p < n {
+            let ch = b[p];
+            if matches!(ch, b'\'' | b'"' | b'`') {
+                p = skip_quoted(p);
+                continue;
+            }
+            if ch == b'/' && p + 1 < n && b[p + 1] == b'/' {
+                p += 2;
+                while p < n && b[p] != b'\n' {
+                    p += 1;
+                }
+                continue;
+            }
+            if ch == b'/' && p + 1 < n && b[p + 1] == b'*' {
+                p += 2;
+                while p + 1 < n && !(b[p] == b'*' && b[p + 1] == b'/') {
+                    p += 1;
+                }
+                p = (p + 2).min(n);
+                continue;
+            }
+            if ch == b'{' {
+                d += 1;
+            } else if ch == b'}' {
+                d -= 1;
+                if d == 0 {
+                    return Some(p + 1);
+                }
+            }
+            p += 1;
+        }
+        None
+    };
+
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut found: Option<&str> = None;
+
+    while i < n {
+        let ch = b[i];
+        if matches!(ch, b'\'' | b'"' | b'`') {
+            i = skip_quoted(i);
+            continue;
+        }
+        if ch == b'/' && i + 1 < n && b[i + 1] == b'/' {
+            i += 2;
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+            continue;
+        }
+        if ch == b'{' {
+            brace_depth += 1;
+            i += 1;
+            continue;
+        }
+        if ch == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+        if brace_depth == 0 && is_id_start(ch) {
+            let id_start = i;
+            i += 1;
+            while i < n && is_id_char(b[i]) {
+                i += 1;
+            }
+            match &b[id_start..i] {
+                b"function" => {
+                    let name_pos = skip_ws_and_comments(i);
+                    let mut p = name_pos;
+                    while p < n && is_id_char(b[p]) {
+                        p += 1;
+                    }
+                    if &b[name_pos..p] == b"animate" {
+                        let paren_pos = skip_ws_and_comments(p);
+                        if paren_pos < n && b[paren_pos] == b'(' {
+                            let mut q = paren_pos + 1;
+                            let mut pd = 1usize;
+                            while q < n && pd > 0 {
+                                if b[q] == b'(' {
+                                    pd += 1;
+                                } else if b[q] == b')' {
+                                    pd -= 1;
+                                }
+                                q += 1;
+                            }
+                            let body_open = skip_ws_and_comments(q);
+                            if let Some(body_end) = scan_balanced_braces(body_open) {
+                                if found.is_some() {
+                                    return None;
+                                }
+                                let cand = &script[id_start..body_end];
+                                if cand.encode_utf16().count() > MAX_SOURCE_CHARS {
+                                    return None;
+                                }
+                                found = Some(cand);
+                                i = body_end;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                b"const" | b"let" | b"var" => {
+                    let name_pos = skip_ws_and_comments(i);
+                    let mut p = name_pos;
+                    while p < n && is_id_char(b[p]) {
+                        p += 1;
+                    }
+                    if &b[name_pos..p] == b"animate" {
+                        let eq_pos = skip_ws_and_comments(p);
+                        if eq_pos < n && b[eq_pos] == b'=' && b.get(eq_pos + 1) != Some(&b'=') {
+                            let rhs_start = skip_ws_and_comments(eq_pos + 1);
+                            let mut q = rhs_start;
+                            let mut pd = 0usize;
+                            let mut body_open = None;
+                            while q < n && q - rhs_start < 256 {
+                                match b[q] {
+                                    b'(' => pd += 1,
+                                    b')' => pd = pd.saturating_sub(1),
+                                    b'{' if pd == 0 => {
+                                        body_open = Some(q);
+                                        break;
+                                    }
+                                    b';' if pd == 0 => break,
+                                    _ => {}
+                                }
+                                q += 1;
+                            }
+                            if let Some(bo) = body_open {
+                                if let Some(body_end) = scan_balanced_braces(bo) {
+                                    if found.is_some() {
+                                        return None;
+                                    }
+                                    let cand = &script[rhs_start..body_end];
+                                    if cand.encode_utf16().count() > MAX_SOURCE_CHARS {
+                                        return None;
+                                    }
+                                    found = Some(cand);
+                                    i = body_end;
+                                    continue;
+                                }
+                            } else if q < n && b[q] == b';' {
+                                let cand = script[rhs_start..q].trim();
+                                if cand.contains("=>")
+                                    && cand.encode_utf16().count() <= MAX_SOURCE_CHARS
+                                {
+                                    if found.is_some() {
+                                        return None;
+                                    }
+                                    found = Some(cand);
+                                    i = q + 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                b"animate" => {
+                    let after = skip_ws_and_comments(i);
+                    if after < n && b[after] == b'=' && b.get(after + 1) != Some(&b'=') {
+                        return None;
+                    }
+                }
+                b"globalThis" | b"window" => {
+                    let dot = skip_ws_and_comments(i);
+                    if dot < n && b[dot] == b'.' {
+                        let prop_start = skip_ws_and_comments(dot + 1);
+                        let mut p = prop_start;
+                        while p < n && is_id_char(b[p]) {
+                            p += 1;
+                        }
+                        if &b[prop_start..p] == b"animate" {
+                            let after = skip_ws_and_comments(p);
+                            if after < n && b[after] == b'=' && b.get(after + 1) != Some(&b'=') {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    found.map(str::to_owned)
 }

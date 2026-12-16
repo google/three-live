@@ -32,7 +32,10 @@ import {
   parseKhrAnimationPointerClips,
 } from '../src/khr-animation-pointer';
 import {InteractivityVM} from '../src/plugins/interactivity';
-import {compileAnimateToOnTick} from '../src/animate-to-interactivity';
+import {
+  compileAnimateToOnTick,
+  extractAnimateSourceFromScript,
+} from '../src/animate-to-interactivity';
 
 // tslint:disable-next-line:no-any
 function createInteractivityVM(gltf: any, viewer: any): InteractivityVM | null {
@@ -584,6 +587,39 @@ function extractUsdaFromUsdz(usdz: Uint8Array): string {
   assert(
     usda2.includes('orient.timeSamples') || usda2.includes('rotateXYZ.timeSamples'),
     '8b: 2-param animate(t, dt) bakes rotation .timeSamples into USDZ',
+  );
+
+  // 8c. charCodeAt extractAnimateSourceFromScript scanner handles fast-path, comments, strings, templates, and declarations
+  assert(
+    extractAnimateSourceFromScript('const x = 1; // no loop here') === null,
+    '8c: short-circuits when script does not contain animate',
+  );
+  assert(
+    extractAnimateSourceFromScript(
+      '// function animate(dt) {}\n/* const animate = (dt) => {} */\nconst s = "function animate(dt) {}";\nconst t = `animate = (dt) => {}`;',
+    ) === null,
+    '8c: ignores animate inside comments, strings, and template literals',
+  );
+  const declSrc = extractAnimateSourceFromScript(
+    'const a = 1; function animate(dt) { const o = { k: "}" }; wheel.rotation.y += dt; }',
+  );
+  assert(
+    declSrc === 'function animate(dt) { const o = { k: "}" }; wheel.rotation.y += dt; }',
+    `8c: extracts function animate declaration (got ${declSrc})`,
+  );
+  const arrowSrc = extractAnimateSourceFromScript(
+    'const animate = (t, dt) => { if (t > 0) { wheel.position.y = Math.sin(t); } };',
+  );
+  assert(
+    arrowSrc === '(t, dt) => { if (t > 0) { wheel.position.y = Math.sin(t); } }',
+    `8c: extracts arrow animate expression (got ${arrowSrc})`,
+  );
+  const assignSrc = extractAnimateSourceFromScript(
+    'let animate = function(dt) { /* } */ wheel.rotation.x += dt; };',
+  );
+  assert(
+    assignSrc === 'function(dt) { /* } */ wheel.rotation.x += dt; }',
+    `8c: extracts let-assigned function expression (got ${assignSrc})`,
   );
 }
 

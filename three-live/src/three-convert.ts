@@ -2054,13 +2054,93 @@ function assertFloatAttr(raw: unknown): ArrayLike<number> {
   throw new Error('Geometry attribute must be a Float32Array or Float64Array');
 }
 
+// Native Rust TypedArray fast paths (tree-shaken out of Web viewer bundles).
+type NativeSanitizeF32Fn = (
+  arr: Float32Array,
+  count: number,
+  comps: number,
+  mode: number,
+) => Float32Array;
+type NativeValidateIndicesFn = (
+  arr: Uint16Array | Uint32Array,
+  count: number,
+  vertexCount: number,
+) => number;
+type NativeDecomposeMat4BatchFn = (
+  arr: Float32Array,
+  count: number,
+) => Float32Array;
+
+function callNativeSanitizeF32(
+  src: Float32Array,
+  count: number,
+  comps: number,
+  mode: number,
+): Float32Array | null {
+  if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const fn = (globalThis as Record<string, any>)[
+      '__three_live_native_sanitize_f32__'
+    ] as NativeSanitizeF32Fn | undefined;
+    if (typeof fn === 'function') {
+      const res = fn(src, count, comps, mode);
+      if (res && res.length >= 8) return res;
+    }
+  }
+  return null;
+}
+
+function callNativeValidateIndices(
+  src: Uint16Array | Uint32Array,
+  count: number,
+  vertexCount: number,
+): number {
+  if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const fn = (globalThis as Record<string, any>)[
+      '__three_live_native_validate_indices__'
+    ] as NativeValidateIndicesFn | undefined;
+    if (typeof fn === 'function') {
+      const res = fn(src, count, vertexCount);
+      if (typeof res === 'number' && res >= 0 && res < 0xffffffff) return res;
+    }
+  }
+  return 0xffffffff;
+}
+
+function callNativeDecomposeMat4Batch(
+  src: Float32Array,
+  count: number,
+): Float32Array | null {
+  if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
+    // tslint:disable-next-line:no-any Native hook injected on globalThis by host compiler.
+    const fn = (globalThis as Record<string, any>)[
+      '__three_live_native_decompose_mat4_batch__'
+    ] as NativeDecomposeMat4BatchFn | undefined;
+    if (typeof fn === 'function') {
+      const res = fn(src, count);
+      if (res && res.length >= count * 10) return res;
+    }
+  }
+  return null;
+}
+
 function sanitizeF32(raw: unknown, count: number, comps: number): Float32Array {
   const src = assertFloatAttr(raw);
   const n = count * comps;
   if (src instanceof Float32Array && src.length >= n) {
+    const nat = callNativeSanitizeF32(src, count, comps, 0);
+    if (nat) {
+      return nat[0] === 0
+        ? src.length === n
+          ? src
+          : src.subarray(0, n)
+        : nat.subarray(8, 8 + n);
+    }
     let ok = true;
     for (let i = 0; i < n; i++) {
-      if (!Number.isFinite(src[i])) {
+      const v = src[i]!;
+      if (v - v !== 0) {
         ok = false;
         break;
       }
@@ -2070,7 +2150,7 @@ function sanitizeF32(raw: unknown, count: number, comps: number): Float32Array {
   const out = new Float32Array(n);
   for (let i = 0, lim = Math.min(n, src.length); i < lim; i++) {
     const v = Number(src[i]);
-    out[i] = Number.isFinite(v) ? v : 0;
+    out[i] = v - v === 0 ? v : 0;
   }
   return out;
 }
@@ -3951,34 +4031,54 @@ function serializeScene(
           );
         }
 
-        const posArr = sanitizeF32(posAttr.array, vertexCount, 3);
-        let minX = Infinity;
-        let minY = Infinity;
-        let minZ = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        let maxZ = -Infinity;
-        for (let i = 0, len = vertexCount * 3; i < len; i += 3) {
-          const x = posArr[i]!;
-          const y = posArr[i + 1]!;
-          const z = posArr[i + 2]!;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
+        let posArr: Float32Array;
+        let min: number[];
+        let max: number[];
+        const rawPosArr = posAttr.array;
+        const posNat =
+          rawPosArr instanceof Float32Array && rawPosArr.length >= vertexCount * 3
+            ? callNativeSanitizeF32(rawPosArr, vertexCount, 3, 1)
+            : null;
+        if (posNat) {
+          const nPos = vertexCount * 3;
+          posArr =
+            posNat[0] === 0
+              ? rawPosArr.length === nPos
+                ? (rawPosArr as Float32Array)
+                : (rawPosArr as Float32Array).subarray(0, nPos)
+              : posNat.subarray(8, 8 + nPos);
+          min = [posNat[1]!, posNat[2]!, posNat[3]!];
+          max = [posNat[4]!, posNat[5]!, posNat[6]!];
+        } else {
+          posArr = sanitizeF32(rawPosArr, vertexCount, 3);
+          let minX = Infinity;
+          let minY = Infinity;
+          let minZ = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let maxZ = -Infinity;
+          for (let i = 0, len = vertexCount * 3; i < len; i += 3) {
+            const x = posArr[i]!;
+            const y = posArr[i + 1]!;
+            const z = posArr[i + 2]!;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+          }
+          min = [
+            minX - minX === 0 ? minX : 0,
+            minY - minY === 0 ? minY : 0,
+            minZ - minZ === 0 ? minZ : 0,
+          ];
+          max = [
+            maxX - maxX === 0 ? maxX : 0,
+            maxY - maxY === 0 ? maxY : 0,
+            maxZ - maxZ === 0 ? maxZ : 0,
+          ];
         }
-        const min = [
-          Number.isFinite(minX) ? minX : 0,
-          Number.isFinite(minY) ? minY : 0,
-          Number.isFinite(minZ) ? minZ : 0,
-        ];
-        const max = [
-          Number.isFinite(maxX) ? maxX : 0,
-          Number.isFinite(maxY) ? maxY : 0,
-          Number.isFinite(maxZ) ? maxZ : 0,
-        ];
 
         type GltfPrimitive = {
           attributes: Record<string, number>;
@@ -4188,37 +4288,54 @@ function serializeScene(
         if (hasIndices) {
           idxCount = Math.floor(geo.index!.count);
           const rawIdx = geo.index!.array as ArrayLike<number>;
+          const natMax =
+            (rawIdx instanceof Uint16Array || rawIdx instanceof Uint32Array) &&
+            rawIdx.length >= idxCount
+              ? callNativeValidateIndices(rawIdx, idxCount, vertexCount)
+              : 0xffffffff;
           let maxIdx = 0;
-          for (let i = 0; i < idxCount; i++) {
-            const idx = rawIdx[i];
-            if (
-              typeof idx !== 'number' ||
-              !Number.isFinite(idx) ||
-              idx < 0 ||
-              idx >= vertexCount
-            ) {
-              throw new Error(
-                `Vertex index out of bounds: index ${idx} >= vertex_count ${vertexCount}`,
-              );
+          if (natMax !== 0xffffffff) {
+            maxIdx = natMax;
+          } else {
+            for (let i = 0; i < idxCount; i++) {
+              const idx = rawIdx[i];
+              if (
+                typeof idx !== 'number' ||
+                idx - idx !== 0 ||
+                idx < 0 ||
+                idx >= vertexCount
+              ) {
+                throw new Error(
+                  `Vertex index out of bounds: index ${idx} >= vertex_count ${vertexCount}`,
+                );
+              }
+              if (idx > maxIdx) maxIdx = idx;
             }
-            if (idx > maxIdx) maxIdx = idx;
           }
           if (quantizeGlb && maxIdx <= 65534) {
-            if (rawIdx instanceof Uint16Array && rawIdx.length === idxCount) {
-              idxTyped = rawIdx;
+            if (rawIdx instanceof Uint16Array) {
+              idxTyped =
+                rawIdx.length === idxCount ? rawIdx : rawIdx.subarray(0, idxCount);
+            } else if (rawIdx instanceof Uint32Array && rawIdx.length >= idxCount) {
+              idxTyped = new Uint16Array(idxCount);
+              idxTyped.set(
+                rawIdx.length === idxCount ? rawIdx : rawIdx.subarray(0, idxCount),
+              );
             } else {
               idxTyped = new Uint16Array(idxCount);
               for (let i = 0; i < idxCount; i++) idxTyped[i] = rawIdx[i];
             }
             idxCompType = 5123;
-          } else if (rawIdx instanceof Uint32Array && rawIdx.length === idxCount) {
-            idxTyped = rawIdx;
+          } else if (rawIdx instanceof Uint32Array && rawIdx.length >= idxCount) {
+            idxTyped =
+              rawIdx.length === idxCount ? rawIdx : rawIdx.subarray(0, idxCount);
             idxCompType = 5125;
           } else if (
             rawIdx instanceof Uint16Array &&
-            rawIdx.length === idxCount
+            rawIdx.length >= idxCount
           ) {
-            idxTyped = rawIdx;
+            idxTyped =
+              rawIdx.length === idxCount ? rawIdx : rawIdx.subarray(0, idxCount);
             idxCompType = 5123;
           } else if (vertexCount > 65535 || rawIdx instanceof Uint32Array) {
             idxTyped = new Uint32Array(idxCount);
@@ -4289,26 +4406,39 @@ function serializeScene(
           const cSrc = colAttr!.array as ArrayLike<number>;
           const nCols = vertexCount * 3;
           let colorArr: Float32Array;
+          let knownInUnit: boolean | null = null;
           if (
             cSrc instanceof Float32Array &&
             cStep === 3 &&
             cSrc.length >= nCols
           ) {
-            let clean = true;
-            for (let i = 0; i < nCols; i++) {
-              const v = cSrc[i]!;
-              if (!Number.isFinite(v) || v < 0) {
-                clean = false;
-                break;
-              }
-            }
-            if (clean) {
-              colorArr = cSrc.length === nCols ? cSrc : cSrc.subarray(0, nCols);
+            const cNat = callNativeSanitizeF32(cSrc, vertexCount, 3, 2);
+            if (cNat) {
+              colorArr =
+                cNat[0] === 0
+                  ? cSrc.length === nCols
+                    ? cSrc
+                    : cSrc.subarray(0, nCols)
+                  : cNat.subarray(8, 8 + nCols);
+              knownInUnit = cNat[7] === 1;
             } else {
-              colorArr = new Float32Array(nCols);
+              let clean = true;
               for (let i = 0; i < nCols; i++) {
                 const v = cSrc[i]!;
-                colorArr[i] = Number.isFinite(v) ? Math.max(0, v) : 1;
+                if (v - v !== 0 || v < 0) {
+                  clean = false;
+                  break;
+                }
+              }
+              if (clean) {
+                colorArr =
+                  cSrc.length === nCols ? cSrc : cSrc.subarray(0, nCols);
+              } else {
+                colorArr = new Float32Array(nCols);
+                for (let i = 0; i < nCols; i++) {
+                  const v = cSrc[i]!;
+                  colorArr[i] = v - v === 0 ? (v > 0 ? v : 0) : 1;
+                }
               }
             }
           } else {
@@ -4322,16 +4452,18 @@ function serializeScene(
             for (let i = 0; i < vertexCount; i++) {
               for (let k = 0; k < 3; k++) {
                 const v = cSrc[i * cStep + k]! * cNorm;
-                colorArr[i * 3 + k] = Number.isFinite(v) ? Math.max(0, v) : 1;
+                colorArr[i * 3 + k] = v - v === 0 ? (v > 0 ? v : 0) : 1;
               }
             }
           }
           if (quantizeGlb) {
-            let inUnit = true;
-            for (let i = 0; i < colorArr.length; i++) {
-              if (colorArr[i]! > 1) {
-                inUnit = false;
-                break;
+            let inUnit = knownInUnit ?? true;
+            if (knownInUnit === null) {
+              for (let i = 0; i < colorArr.length; i++) {
+                if (colorArr[i]! > 1) {
+                  inUnit = false;
+                  break;
+                }
               }
             }
             if (inUnit) {
@@ -4674,21 +4806,34 @@ function serializeScene(
           }
           const instCount = Math.floor(maybeInst.count);
           const matArray = maybeInst.instanceMatrix.array as Float32Array;
-          const tArr = new Float32Array(instCount * 3);
-          const rArr = new Float32Array(instCount * 4);
-          const sArr = new Float32Array(instCount * 3);
-          for (let inst = 0; inst < instCount; inst++) {
-            const {t, r, s} = decomposeMat4ToTRS(matArray, inst * 16);
-            tArr[inst * 3] = t[0];
-            tArr[inst * 3 + 1] = t[1];
-            tArr[inst * 3 + 2] = t[2];
-            rArr[inst * 4] = r[0];
-            rArr[inst * 4 + 1] = r[1];
-            rArr[inst * 4 + 2] = r[2];
-            rArr[inst * 4 + 3] = r[3];
-            sArr[inst * 3] = s[0];
-            sArr[inst * 3 + 1] = s[1];
-            sArr[inst * 3 + 2] = s[2];
+          const packedTrs =
+            matArray instanceof Float32Array && matArray.length >= instCount * 16
+              ? callNativeDecomposeMat4Batch(matArray, instCount)
+              : null;
+          let tArr: Float32Array;
+          let rArr: Float32Array;
+          let sArr: Float32Array;
+          if (packedTrs) {
+            tArr = packedTrs.subarray(0, instCount * 3);
+            rArr = packedTrs.subarray(instCount * 3, instCount * 7);
+            sArr = packedTrs.subarray(instCount * 7, instCount * 10);
+          } else {
+            tArr = new Float32Array(instCount * 3);
+            rArr = new Float32Array(instCount * 4);
+            sArr = new Float32Array(instCount * 3);
+            for (let inst = 0; inst < instCount; inst++) {
+              const trs = decomposeMat4ToTRS(matArray, inst * 16);
+              tArr[inst * 3] = trs.t[0];
+              tArr[inst * 3 + 1] = trs.t[1];
+              tArr[inst * 3 + 2] = trs.t[2];
+              rArr[inst * 4] = trs.r[0];
+              rArr[inst * 4 + 1] = trs.r[1];
+              rArr[inst * 4 + 2] = trs.r[2];
+              rArr[inst * 4 + 3] = trs.r[3];
+              sArr[inst * 3] = trs.s[0];
+              sArr[inst * 3 + 1] = trs.s[1];
+              sArr[inst * 3 + 2] = trs.s[2];
+            }
           }
           const instAttrs: Record<string, number> = {
             TRANSLATION: addAccessor(tArr, 'VEC3', 0, 5126, instCount),
@@ -4700,10 +4845,25 @@ function serializeScene(
             maybeInst.instanceColor.array.length >= instCount * 3
           ) {
             const cSrc = maybeInst.instanceColor.array as ArrayLike<number>;
-            const cArr = new Float32Array(instCount * 3);
-            for (let i = 0; i < instCount * 3; i++) {
-              const v = Number(cSrc[i]);
-              cArr[i] = Number.isFinite(v) ? v : 1;
+            const nIc = instCount * 3;
+            const icNat =
+              cSrc instanceof Float32Array
+                ? callNativeSanitizeF32(cSrc, instCount, 3, 3)
+                : null;
+            let cArr: Float32Array;
+            if (icNat) {
+              cArr =
+                icNat[0] === 0
+                  ? (cSrc as Float32Array).length === nIc
+                    ? (cSrc as Float32Array)
+                    : (cSrc as Float32Array).subarray(0, nIc)
+                  : icNat.subarray(8, 8 + nIc);
+            } else {
+              cArr = new Float32Array(nIc);
+              for (let i = 0; i < nIc; i++) {
+                const v = Number(cSrc[i]);
+                cArr[i] = v - v === 0 ? v : 1;
+              }
             }
             instAttrs._COLOR_0 = addAccessor(cArr, 'VEC3', 0, 5126, instCount);
           }

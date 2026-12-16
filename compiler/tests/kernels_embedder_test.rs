@@ -437,7 +437,7 @@ fn build_external_boa_host(bind_native_kernels: bool) -> Context {
 
     if bind_native_kernels {
         let bound = bind_all_kernels_from_c_abi_table(&mut ctx);
-        assert_eq!(bound, 25);
+        assert_eq!(bound, 31);
     }
 
     ctx.eval(Source::from_bytes(HOSTED_BUNDLE_JS.as_bytes()))
@@ -643,6 +643,7 @@ fn native_kernels_match_pure_js_fallbacks() {
     let probe = r#"
         (() => {
             const box = new THREE.BoxGeometry(1.5, 2.0, 0.5);
+            const boxSeg = new THREE.BoxGeometry(2.0, 1.5, 1.0, 2, 3, 2);
             const plane = new THREE.PlaneGeometry(2.0, 3.0, 4, 3);
             const sphere = new THREE.SphereGeometry(1.2, 12, 8);
             const cyl = new THREE.CylinderGeometry(0.4, 0.6, 1.5, 12);
@@ -694,20 +695,63 @@ fn native_kernels_match_pure_js_fallbacks() {
                 new THREE.BoxGeometry(4, 0.2, 4, 2, 1, 2),
                 new THREE.MeshStandardMaterial({ color: 0xffffff })
             );
-            aoFloor.position.set(0, -0.1, 0);
+            aoFloor.position.set(5.5626, -0.1, -8.6868);
             const aoWall = new THREE.Mesh(
                 new THREE.BoxGeometry(4, 2, 0.2, 2, 1, 2),
                 new THREE.MeshStandardMaterial({ color: 0xffffff })
             );
-            aoWall.position.set(0, 1.0, -1.9);
+            aoWall.position.set(5.5626, 1.0, -10.5868);
             scene.add(aoFloor);
             scene.add(aoWall);
             const aoRes = THREE.AOBaker.bake(scene, { samples: 16, radius: 0.8, maxEdgeLength: 1.0 });
             const aoColors = Array.from(aoFloor.geometry.attributes.color.array);
 
+            // Verify Tier-1 sceneToGLB native kernels (sanitize_f32 modes 0/1/2/3,
+            // validate_indices, decompose_mat4_batch) produce byte-identical GLB with fallback.
+            // Normalize index view to Uint16Array (the generic `geom` C-ABI binder emits u32)
+            // and add a COLOR_0 attribute so all 4 sanitize_f32 modes are exercised.
+            ThreeEngine.resetScene();
+            const instGeo = new THREE.BufferGeometry();
+            instGeo.setAttribute('position', boxSeg.attributes.position);
+            instGeo.setAttribute('normal', boxSeg.attributes.normal);
+            instGeo.setAttribute('uv', boxSeg.attributes.uv);
+            const vc = boxSeg.attributes.position.count;
+            const colArr = new Float32Array(vc * 3);
+            for (let i = 0; i < vc * 3; i++) colArr[i] = (i % 7) / 6;
+            colArr[0] = -0.25; // exercises mode 2 dirty clamp
+            colArr[1] = NaN;   // exercises mode 2 non-finite -> 1
+            instGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+            instGeo.setIndex(new Uint16Array(boxSeg.index.array));
+            const inst = new THREE.InstancedMesh(
+                instGeo,
+                new THREE.MeshStandardMaterial({ color: 0xcccccc, vertexColors: true }),
+                3
+            );
+            const dummy = new THREE.Object3D();
+            for (let i = 0; i < 3; i++) {
+                dummy.position.set(i * 2.5, i * 0.5, -i);
+                dummy.rotation.set(0.1 * i, 0.5 * i, -0.2 * i);
+                dummy.scale.set(1 + 0.2 * i, 1, i === 2 ? -1 : 1);
+                dummy.updateMatrix();
+                inst.setMatrixAt(i, dummy.matrix);
+                inst.setColorAt(i, new THREE.Color(0.2 + 0.3 * i, 0.5, 0.8 - 0.2 * i));
+            }
+            scene.add(inst);
+            const instGlbHash = fnv(scene.toGLB());
+            const u8Hex = (ta) => Array.from(new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength));
+
             return JSON.stringify({
                 boxPos: Array.from(box.attributes.position.array),
                 boxIdx: Array.from(box.index.array),
+                boxSegPos: Array.from(boxSeg.attributes.position.array),
+                boxSegNorm: Array.from(boxSeg.attributes.normal.array),
+                boxSegUv: Array.from(boxSeg.attributes.uv.array),
+                boxSegIdx: Array.from(boxSeg.index.array),
+                boxSegGroups: boxSeg.groups,
+                boxSegPosB: u8Hex(boxSeg.attributes.position.array),
+                boxSegNormB: u8Hex(boxSeg.attributes.normal.array),
+                boxSegUvB: u8Hex(boxSeg.attributes.uv.array),
+                instGlbHash,
                 planePos: Array.from(plane.attributes.position.array),
                 planeIdx: Array.from(plane.index.array),
                 spherePos: Array.from(sphere.attributes.position.array),
@@ -754,10 +798,35 @@ fn native_kernels_match_pure_js_fallbacks() {
     let nat: serde_json::Value = serde_json::from_str(&res_nat_str).unwrap();
     let fb: serde_json::Value = serde_json::from_str(&res_fb_str).unwrap();
 
-    // Exact byte/integer parity for encoding, presets, CSG, and USDZ
-    for exact_key in ["csgVertCount", "presetHashes", "utf8", "decoded", "usdzMagic", "usdzAligned"]
-    {
+    // Exact byte/integer parity for encoding, presets, CSG, box_segmented, and USDZ
+    for exact_key in [
+        "csgVertCount",
+        "presetHashes",
+        "utf8",
+        "decoded",
+        "usdzMagic",
+        "usdzAligned",
+        "boxSegIdx",
+        "boxSegGroups",
+    ] {
         assert_eq!(nat[exact_key], fb[exact_key], "exact parity mismatch on {}", exact_key);
+    }
+    for float_key in ["boxSegPos", "boxSegNorm", "boxSegUv"] {
+        let a = nat[float_key].as_array().unwrap();
+        let b = fb[float_key].as_array().unwrap();
+        assert_eq!(a.len(), b.len(), "length mismatch on {}", float_key);
+        for (i, (va, vb)) in a.iter().zip(b.iter()).enumerate() {
+            let da = va.as_f64().unwrap();
+            let db = vb.as_f64().unwrap();
+            assert!((da - db).abs() < 1e-5, "{}[{}] diverged: {} vs {}", float_key, i, da, db);
+        }
+    }
+    for exact_key in ["boxSegPosB", "boxSegNormB", "boxSegUvB", "instGlbHash"] {
+        assert_eq!(
+            nat[exact_key], fb[exact_key],
+            "bit-for-bit parity mismatch on {} between native C-ABI kernels and JS fallback",
+            exact_key
+        );
     }
 
     // Exact geometric equivalence (AABB + surface area) between native Rust
