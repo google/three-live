@@ -3293,15 +3293,25 @@ for (const [name, fn] of [
       width: 1.5,
       returnWidth: 1.1,
       height: 1.8,
+      frameDepth: 0.14,
       cornerPostWidth: 0.1,
+      interiorFrame: 'flush-return',
       splitFrame: true,
+    });
+    const p7CornerPostClamped = new Arch.WindowGeometry({
+      style: 'corner-90',
+      width: 1.5,
+      returnWidth: 1.1,
+      frameDepth: 0.12,
+      cornerPostWidth: 0.3,
     });
     assert(
       p7CornerPost.getAttribute('position').count > p7CornerButt.getAttribute('position').count &&
         p7CornerPost.parameters.cornerPostWidth === 0.1 &&
+        p7CornerPostClamped.parameters.cornerPostWidth === 0.12 &&
         p7CornerButt.parameters.cornerPostWidth === undefined &&
         diagCodes(p7CornerPost).length === 0,
-      'WindowGeometry corner-90 supports optional cornerPostWidth with splitFrame and zero diagnostics',
+      'WindowGeometry corner-90 supports optional cornerPostWidth (capped at frameDepth), flush-return sill, splitFrame, and zero diagnostics',
     );
     auditGeometry(p7CornerPost, 'WindowGeometry corner-90 with cornerPostWidth', {expectWatertight: true});
 

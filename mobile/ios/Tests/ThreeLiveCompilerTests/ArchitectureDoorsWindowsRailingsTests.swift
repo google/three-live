@@ -211,6 +211,13 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
       );
       pocket.position.set(3, 0, 0);
       scene.add(pocket);
+      const cornerButt = new THREE.Mesh(
+        new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8 }),
+        [dark, glass]
+      );
+      cornerButt.name = 'P7a_CornerButt';
+      cornerButt.position.set(-2, 0, 0);
+      scene.add(cornerButt);
       const cornerPost = new THREE.Mesh(
         new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0, height: 1.8, cornerPostWidth: 0.1 }),
         [dark, glass]
@@ -254,7 +261,8 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     XCTAssertEqual(byMaxY, pkMaxY, accuracy: 1e-4, "recessedTrack bypass leaf aligns with pocket door")
     let flushMinZ = ((try posAcc("P7a_FlushCasement_frame")["min"] as? [NSNumber])?[2])?.doubleValue ?? -1
     XCTAssertGreaterThanOrEqual(flushMinZ, 0.01 - 1e-4, "flush-return omits interior frame/casing/sill overhang")
+    let buttCount = (try posAcc("P7a_CornerButt")["count"] as? NSNumber)?.intValue ?? 0
     let postCount = (try posAcc("P7a_CornerPost")["count"] as? NSNumber)?.intValue ?? 0
-    XCTAssertGreaterThan(postCount, 0)
+    XCTAssertGreaterThan(postCount, buttCount, "cornerPostWidth must add corner post geometry")
   }
 }

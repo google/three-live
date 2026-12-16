@@ -5867,7 +5867,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const isArched = style === 'arched';
       const retW = clamp(num(options.returnWidth, w), 0.3, 12);
       const cornerPostW = isCorner
-        ? clamp(num(options.cornerPostWidth, 0), 0, Math.max(0, Math.min(w - fw, retW - fw) * 0.4))
+        ? clamp(num(options.cornerPostWidth, 0), 0, Math.min(fd, Math.max(0, Math.min(w - fw, retW - fw) * 0.4)))
         : 0;
       const gt = Math.min(0.006, Math.max(0.002, fd * 0.35));
       const isOperableSash =
@@ -5958,19 +5958,20 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           );
         }
         if (hasGlazing) {
+          const halfGap = Math.max(cornerPostW, gt) * 0.5 + 2e-4;
           const x0 = -hW + fw + 2e-4;
-          const x1 = cornerPostW > 1e-4 ? hW - cornerPostW * 0.5 - 2e-4 : hW + gt * 0.5;
+          const x1 = cornerPostW > 1e-4 ? hW - halfGap : hW + gt * 0.5;
           const z0 = -retW + fw + 2e-4;
-          const z1 = cornerPostW > 1e-4 ? -cornerPostW * 0.5 - 2e-4 : -gt * 0.5 - 2e-4;
+          const z1 = cornerPostW > 1e-4 ? -halfGap : -gt * 0.5 - 2e-4;
           const gPanes: RawBufs[] = [];
-          if (x1 > x0) gPanes.push(buildBox((x0 + x1) * 0.5, (gy0 + gy1) * 0.5, 0, x1 - x0, gy1 - gy0 - 2e-4, gt));
-          if (z1 > z0) gPanes.push(buildBox(hW, (gy0 + gy1) * 0.5, (z0 + z1) * 0.5, gt, gy1 - gy0 - 2e-4, z1 - z0));
+          if (x1 - x0 > 1e-4) gPanes.push(buildBox((x0 + x1) * 0.5, (gy0 + gy1) * 0.5, 0, x1 - x0, gy1 - gy0 - 2e-4, gt));
+          if (z1 - z0 > 1e-4) gPanes.push(buildBox(hW, (gy0 + gy1) * 0.5, (z0 + z1) * 0.5, gt, gy1 - gy0 - 2e-4, z1 - z0));
           if (gPanes.length > 0) parts.push(tagRaw(mergeRaw(gPanes), 1));
         }
         if (hasSill) {
           const sD = clamp(num(options.sillDepth, fd + 0.07), fd + 0.02, 0.8);
           const sT = clamp(num(options.sillThickness, 0.04), 0.015, 0.2);
-          const b0 = (sD - fd) * 0.35 - sD * 0.5;
+          const b0 = (sD - fd) * (flushInt ? 0.5 : 0.35) - sD * 0.5;
           const b1 = b0 + sD;
           const xs = -hW - fw * 0.8;
           const zEnd = -retW - fw * 0.8;
@@ -6378,7 +6379,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           ...(isRound ? {segments: roundSegs} : {}),
           ...(isCorner ? {returnWidth: retW, ...(cornerPostW > 1e-4 ? {cornerPostWidth: cornerPostW} : {})} : {}),
           ...(flushInt ? {interiorFrame: 'flush-return'} : {}),
-          ...(Math.abs(zRec) > 1e-6 ? {recess: -zRec} : {}),
+          ...(Math.abs(zRec) > 1e-6 ? {recess: r6(-zRec)} : {}),
         },
         groups,
       );
