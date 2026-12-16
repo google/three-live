@@ -24,14 +24,23 @@ import XCTest
 /// iOS `ThreeCompiler` + `XRLiveRuntimeSession` stack.
 final class WorldMetricUvParityTests: XCTestCase {
   private func parseGlb(_ glb: Data) throws -> ([String: Any], Int) {
-    XCTAssertGreaterThanOrEqual(glb.count, 28)
+    guard glb.count >= 28 else {
+      XCTFail("GLB too short: \(glb.count) bytes")
+      throw NSError(domain: "WorldMetricUvParityTests", code: 1)
+    }
     let jsonLen = glb.withUnsafeBytes { raw in
       Int(raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self).littleEndian)
     }
+    let binStart = 20 + jsonLen + 8
+    guard binStart <= glb.count else {
+      XCTFail("GLB JSON chunk out of bounds: \(jsonLen) / \(glb.count)")
+      throw NSError(domain: "WorldMetricUvParityTests", code: 2)
+    }
+    let jsonRange = (glb.startIndex + 20)..<(glb.startIndex + 20 + jsonLen)
     let gltf = try XCTUnwrap(
-      JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any]
+      JSONSerialization.jsonObject(with: glb.subdata(in: jsonRange)) as? [String: Any]
     )
-    return (gltf, 20 + jsonLen + 8)
+    return (gltf, binStart)
   }
 
   private func readFloats(
@@ -57,6 +66,7 @@ final class WorldMetricUvParityTests: XCTestCase {
     let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
     let bvs = try XCTUnwrap(gltf["bufferViews"] as? [[String: Any]])
     let acc = accs[accIdx]
+    XCTAssertEqual(acc["componentType"] as? Int, 5123)
     let bv = bvs[try XCTUnwrap(acc["bufferView"] as? Int)]
     let off = binStart + ((bv["byteOffset"] as? Int) ?? 0) + ((acc["byteOffset"] as? Int) ?? 0)
     let n = try XCTUnwrap(acc["count"] as? Int)

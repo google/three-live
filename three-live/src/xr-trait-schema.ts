@@ -29,10 +29,10 @@
 
 import {getSharedRegistry} from './plugin';
 import {
-  isPositiveFiniteTile,
   type MaterialUvOptions,
   type MaterialUvSpace,
   parseMaterialUv,
+  validateMaterialUvRecord,
 } from './world-metric-uv';
 export {type MaterialUvOptions, type MaterialUvSpace, parseMaterialUv};
 import type {
@@ -2927,28 +2927,7 @@ export function validateXRTraits(
     }
   }
   // Compile-time world-metric UV projection (P2b, TL202).
-  if (materialObj) {
-    const uvs = materialObj['uvSpace'];
-    if (uvs != null && uvs !== 'mesh' && uvs !== 'world-metric') {
-      pushDiag(
-        'TL202',
-        `userData.xr.material.uvSpace on node '${nodeName}' must be 'mesh' or 'world-metric'.`,
-        "Use 'mesh' | 'world-metric'.",
-      );
-    }
-    const ts = materialObj['tileSizeMeters'];
-    if (
-      ts != null &&
-      !isPositiveFiniteTile(ts) &&
-      !(Array.isArray(ts) && ts.length === 2 && isPositiveFiniteTile(ts[0]) && isPositiveFiniteTile(ts[1]))
-    ) {
-      pushDiag(
-        'TL202',
-        `userData.xr.material.tileSizeMeters on node '${nodeName}' must be positive finite number or [u, v].`,
-        'Use e.g. 2 or [2, 0.5].',
-      );
-    }
-  }
+  if (materialObj) validateMaterialUvRecord(materialObj, nodeName, pushDiag);
   const scaleObj = asRecord(r['scale']);
   if (scaleObj) {
     checkRange('scale.min', scaleObj['min'], 0.001, 1000);

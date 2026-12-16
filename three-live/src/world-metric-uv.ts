@@ -15,8 +15,9 @@
 /**
  * @fileoverview Compile-time world-space metric `TEXCOORD_0` projection (P2b).
  * Opt-in via `userData.xr.material = { uvSpace: 'world-metric', tileSizeMeters }`
- * on a mesh, geometry, or material. Emits standard glTF 2.0 `TEXCOORD_0` with
- * zero viewer runtime overhead and seam-splits indexed vertices across axis seams.
+ * on a material, mesh, or geometry. Emits standard glTF 2.0 `TEXCOORD_0` with
+ * zero viewer runtime overhead, reuses buffers zero-copy when no vertex spans
+ * multiple projection axes, and splits indexed vertices across axis seams.
  */
 
 export type MaterialUvSpace = 'mesh' | 'world-metric';
@@ -39,11 +40,12 @@ export interface WorldMetricProjectionResult {
 }
 
 const DYN_XR =
-  /^(interactive|grabbable|grab|scalable|scale|billboard|follow|orbit|handles|explode|interact|joint|character|agent|ik)$/;
+  /^(interactive|grabbable|grab|scalable|scale|billboard|follow|orbit|handles|exploded|explode|interact|joint|character|agent|ik|snapTo|animate)$/;
 const DYN_PTR =
   /^\/nodes\/(?:(\d+)|\{([^}]+)\})\/(translation|rotation|scale|matrix|weights)\b/;
 const DYN_PATH = /^(translation|rotation|scale|weights)$/;
 const isFin = Number.isFinite;
+const f32 = Math.fround;
 const abs = Math.abs;
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -53,20 +55,25 @@ const rec = (v: unknown): Record<string, unknown> | null =>
 const hasUv = (r: Record<string, unknown> | null) =>
   r && (r.uvSpace !== undefined || r.tileSizeMeters !== undefined) ? r : null;
 
-/** Strictly positive finite tile size with a finite reciprocal. */
-export const isPositiveFiniteTile = (v: unknown): v is number =>
-  typeof v === 'number' && isFin(v) && v > 0 && isFin(1 / v);
+/** Strictly positive finite Float32 tile size with a finite Float32 reciprocal. */
+export const isPositiveFiniteTile = (v: unknown): v is number => {
+  if (typeof v !== 'number') return false;
+  const fv = f32(v);
+  return isFin(fv) && fv > 0 && isFin(f32(1 / v));
+};
 
-/** Normalizes `tileSizeMeters` to positive finite `[u, v]` (invalid entries -> `1`). */
+/**
+ * Normalizes `tileSizeMeters` (`number | [number, number]`) to positive finite
+ * Float32 `[u, v]`. Aligned with `validateMaterialUvRecord`: arrays must have
+ * length 2, and invalid entries default to `1`.
+ */
 export function parseTileSizeMeters(raw: unknown): [number, number] {
   const p = (v: unknown) => (isPositiveFiniteTile(v) ? v : 1);
   if (typeof raw === 'number') {
     const v = p(raw);
     return [v, v];
   }
-  return Array.isArray(raw) && raw.length
-    ? [p(raw[0]), p(raw.length === 1 ? raw[0] : raw[1])]
-    : [1, 1];
+  return Array.isArray(raw) && raw.length === 2 ? [p(raw[0]), p(raw[1])] : [1, 1];
 }
 
 /** Parses `uvSpace` / `tileSizeMeters` from a `userData.xr.material` record. */
@@ -80,7 +87,85 @@ export function parseMaterialUv(raw: unknown): MaterialUvOptions | null {
     : null;
 }
 
-/** Resolves effective world-metric UV spec (`null` when not `'world-metric'`). */
+/** Emits `TL202` diagnostics for invalid `uvSpace` / `tileSizeMeters` on a record. */
+export function validateMaterialUvRecord(
+  raw: unknown,
+  nodeName: string,
+  pushDiag: (code: string, message: string, hint: string) => void,
+): void {
+  const r = rec(raw);
+  if (!r) return;
+  const uvs = r.uvSpace;
+  if (uvs != null && uvs !== 'mesh' && uvs !== 'world-metric') {
+    pushDiag(
+      'TL202',
+      `userData.xr.material.uvSpace on node '${nodeName}' must be 'mesh' or 'world-metric'.`,
+      "Use 'mesh' | 'world-metric'.",
+    );
+  }
+  const ts = r.tileSizeMeters;
+  if (
+    ts != null &&
+    !isPositiveFiniteTile(ts) &&
+    !(Array.isArray(ts) && ts.length === 2 && isPositiveFiniteTile(ts[0]) && isPositiveFiniteTile(ts[1]))
+  ) {
+    pushDiag(
+      'TL202',
+      `userData.xr.material.tileSizeMeters on node '${nodeName}' must be positive finite number or [u, v].`,
+      'Use e.g. 2 or [2, 0.5].',
+    );
+  }
+}
+
+/**
+ * Validates `uvSpace`/`tileSizeMeters` on a node's geometry and material(s)
+ * (`userData.xr.material`, `userData.xr`, and direct `userData` keys), and
+ * optionally on `node.userData.xr.material` when the full XR validator is absent.
+ */
+export function validateNodeMaterialUvs(
+  // tslint:disable-next-line:no-any
+  node: any,
+  nodeName: string,
+  pushDiag: (code: string, message: string, hint: string) => void,
+  includeNodeXr = false,
+): void {
+  const seen = new Set<object>();
+  const chk = (v: unknown) => {
+    const r = rec(v);
+    if (r && !seen.has(r)) {
+      seen.add(r);
+      validateMaterialUvRecord(r, nodeName, pushDiag);
+    }
+  };
+  const nMat = rec(node?.userData?.xr?.material);
+  if (nMat) {
+    if (includeNodeXr) chk(nMat);
+    else seen.add(nMat);
+  }
+  chk(node?.geometry?.userData?.xr?.material);
+  const mats = Array.isArray(node?.material)
+    ? node.material
+    : node?.material
+      ? [node.material]
+      : [];
+  for (const m of mats) {
+    const mUd = rec(m?.userData), mXr = rec(mUd?.xr);
+    chk(mXr?.material);
+    chk(hasUv(mXr));
+    chk(hasUv(mUd));
+  }
+}
+
+/**
+ * Resolves the effective world-metric UV spec (`null` when not `'world-metric'`).
+ *
+ * Uniform precedence across single- and multi-material meshes:
+ * `material.userData.xr.material` > `material.userData.xr` > `material.userData`
+ * > `node.userData.xr.material` > `geometry.userData.xr.material`.
+ * `uvSpace` and `tileSizeMeters` merge independently down the chain without
+ * short-circuiting, so e.g. `material.userData.xr.material = { uvSpace: 'mesh' }`
+ * opts out cleanly on both single- and multi-material meshes.
+ */
 export function resolveWorldMetricUvSpec(
   // tslint:disable-next-line:no-any
   node: any,
@@ -88,13 +173,16 @@ export function resolveWorldMetricUvSpec(
   geo: any,
   // tslint:disable-next-line:no-any
   mat: any,
-  preferMat = false,
 ): WorldMetricUvSpec | null {
   const mUd = rec(mat?.userData), mXr = rec(mUd?.xr);
-  const mR = hasUv(rec(mXr?.material)) || hasUv(mXr) || hasUv(mUd);
-  const nR = rec(node?.userData?.xr?.material), gR = rec(geo?.userData?.xr?.material);
   let space: unknown, tile: unknown;
-  for (const r of preferMat ? [mR, nR, gR] : [nR, mR, gR]) {
+  for (const r of [
+    rec(mXr?.material),
+    mXr,
+    mUd,
+    rec(node?.userData?.xr?.material),
+    rec(geo?.userData?.xr?.material),
+  ]) {
     if (!r) continue;
     if (!space && (r.uvSpace === 'world-metric' || r.uvSpace === 'mesh')) space = r.uvSpace;
     if (tile === undefined && r.tileSizeMeters !== undefined) tile = r.tileSizeMeters;
@@ -104,7 +192,13 @@ export function resolveWorldMetricUvSpec(
   return {tileU, tileV};
 }
 
-/** Marks instanced, skinned, morphed, interactive, and animated nodes + descendants. */
+/**
+ * Marks instanced, skinned (incl. skin joints & skeletons), morphed,
+ * interactive, dynamic-physics/rigidBody, and animated nodes (incl.
+ * `KHR_animation_pointer` and `KHR_interactivity` node-transform pointers,
+ * conservatively marking all nodes dynamic for wired templated node sockets),
+ * and propagates to all descendants across both `children` and `parent` edges.
+ */
 export function collectDynamicUvNodes(
   // tslint:disable-next-line:no-any
   nodes: ReadonlyArray<any>,
@@ -116,32 +210,77 @@ export function collectDynamicUvNodes(
   interExt?: any,
   // tslint:disable-next-line:no-any
   meshes?: ReadonlyArray<any>,
+  // tslint:disable-next-line:no-any
+  skins?: ReadonlyArray<any>,
 ): Uint8Array {
   const n = nodes.length, dyn = new Uint8Array(n);
-  const mark = (i: unknown) => {
-    if (typeof i === 'number' && (i | 0) === i && i >= 0 && i < n) dyn[i] = 1;
+  const mark = (i: unknown): boolean => {
+    if (typeof i === 'number' && (i | 0) === i && i >= 0 && i < n) {
+      dyn[i] = 1;
+      return true;
+    }
+    return false;
   };
-  const markPtr = (p: unknown, vals?: Record<string, {value?: unknown}>) => {
+  const markPtr = (p: unknown, vals?: Record<string, {value?: unknown; node?: unknown}>) => {
     const m = typeof p === 'string' && DYN_PTR.exec(p);
     if (!m) return;
-    const v = m[1] ? +m[1] : vals?.[m[2]!]?.value;
-    mark(Array.isArray(v) ? v[0] : v);
+    if (m[1]) {
+      mark(+m[1]);
+    } else if (m[2]) {
+      const entry = vals?.[m[2]];
+      const v = entry?.value;
+      const lit = Array.isArray(v) ? v[0] : v;
+      // Dynamically wired template target socket: conservatively treat all nodes as dynamic.
+      if (entry?.node !== undefined || !mark(lit)) dyn.fill(1);
+    }
   };
+  const isDynBody = (v: unknown): boolean => {
+    if (!v || v === 'static' || v === 'none') return false;
+    const r = rec(v);
+    if (!r) return true;
+    if (r.enabled === false) return false;
+    const md = r.type ?? r.body ?? r.mode ?? r.motionType;
+    return md !== 'static' && md !== 'none';
+  };
+  const hasDynXr = (raw: unknown): boolean => {
+    const xr = rec(raw);
+    if (!xr) return false;
+    for (const k in xr) {
+      if (DYN_XR.test(k) && xr[k] && rec(xr[k])?.enabled !== false) return true;
+    }
+    if (isDynBody(xr.physics) || isDynBody(xr.rigidBody)) return true;
+    return Array.isArray(xr.traits) && xr.traits.some((t) => DYN_XR.test(String(t)));
+  };
+
+  const parentKids: Array<number[] | undefined> = new Array(n);
   for (let i = 0; i < n; i++) {
     const nd = nodes[i], o = nodeObjs[i], gm = meshes?.[nd?.mesh];
-    const xr = rec(o?.userData?.xr), inter = rec(o?.userData?.interactivity);
-    let d = Boolean(
-      o?.isInstancedMesh || o?.isSkinnedMesh || o?.type === 'InstancedMesh' || o?.type === 'SkinnedMesh' ||
-      o?.geometry?.morphAttributes?.position?.length || (inter && Object.keys(inter).length) ||
-      nd?.extensions?.EXT_mesh_gpu_instancing || nd?.skin >= 0 || gm?.weights?.length ||
-      gm?.primitives?.some((p: {targets?: unknown[]}) => p?.targets?.length),
-    );
-    if (!d && xr) {
-      for (const k in xr) if (DYN_XR.test(k) && xr[k]) d = true;
-      const ph = xr.physics, pm = rec(ph) ? (ph as any).type ?? (ph as any).body ?? (ph as any).mode : ph;
-      if ((ph && pm !== 'static' && pm !== 'none') || (Array.isArray(xr.traits) && xr.traits.some((t) => DYN_XR.test(t)))) d = true;
+    const p = nd?.parent;
+    if (typeof p === 'number' && (p | 0) === p && p >= 0 && p < n) {
+      (parentKids[p] || (parentKids[p] = [])).push(i);
     }
-    if (d) dyn[i] = 1;
+    const inter = rec(o?.userData?.interactivity);
+    if (
+      o?.isInstancedMesh ||
+      o?.isSkinnedMesh ||
+      o?.type === 'InstancedMesh' ||
+      o?.type === 'SkinnedMesh' ||
+      o?.geometry?.morphAttributes?.position?.length ||
+      (inter && Object.keys(inter).length) ||
+      nd?.extensions?.EXT_mesh_gpu_instancing ||
+      nd?.skin >= 0 ||
+      gm?.weights?.length ||
+      gm?.primitives?.some((pr: {targets?: unknown[]}) => pr?.targets?.length) ||
+      hasDynXr(o?.userData?.xr) ||
+      hasDynXr(o?.geometry?.userData?.xr) ||
+      hasDynXr(nd?.extras?.xr)
+    ) {
+      dyn[i] = 1;
+    }
+  }
+  for (const sk of skins || []) {
+    mark(sk?.skeleton);
+    for (const j of sk?.joints || []) mark(j);
   }
   for (const a of anims || []) {
     for (const ch of a?.channels || []) {
@@ -159,13 +298,20 @@ export function collectDynamicUvNodes(
       }
     }
   }
+
+  // Cycle-safe DFS over both glTF `children` and `parent`-derived child edges.
   const stk: number[] = [];
-  for (let i = 0; i < n; i++) {
-    if (dyn[i]) stk.push(i);
-    else if (dyn[nodes[i]?.parent]) dyn[i] = 1;
-  }
+  for (let i = 0; i < n; i++) if (dyn[i]) stk.push(i);
   while (stk.length) {
-    for (const c of nodes[stk.pop()!]?.children || []) if (c >= 0 && c < n && !dyn[c]) { dyn[c] = 1; stk.push(c); }
+    const cur = stk.pop()!;
+    for (const list of [nodes[cur]?.children, parentKids[cur]]) {
+      for (const c of list || []) {
+        if (c >= 0 && c < n && !dyn[c]) {
+          dyn[c] = 1;
+          stk.push(c);
+        }
+      }
+    }
   }
   return dyn;
 }
@@ -173,10 +319,18 @@ export function collectDynamicUvNodes(
 /**
  * Projects a TRIANGLES primitive into metric `TEXCOORD_0` and seam-splits
  * indexed vertices across dominant-normal axes (`+Y,-Y,+X,-X,+Z,-Z`).
- * Uses local scaled space for dynamic/zero-scale nodes, exact world space for
- * static axis-aligned (incl. 90°-rotated) or sheared nodes, and world coords
- * projected onto the node's orthonormal world axes for rotated orthogonal nodes
- * (e.g. 45° walls / pitched roofs) to guarantee exact isotropic metric density.
+ *
+ * - Dynamic or degenerate/overflowing-scale nodes: local scaled space.
+ * - Static axis-aligned (incl. 90° rotations) or sheared nodes: direct world space.
+ * - Static rotated orthogonal nodes (e.g. 45° walls, pitched roofs): world coords
+ *   projected onto a right-handed, `+Y`-oriented orthonormal basis of the node's
+ *   world axes so texel density is strictly isotropic without inverting `v`.
+ * - Negative-determinant (mirrored) transforms negate the cross-product normal
+ *   so face-axis orientation matches glTF's flipped winding and abutting
+ *   unmirrored walls share consistent `u` direction.
+ * - Returns `remap: null` (zero-copy) on indexed meshes when every vertex is
+ *   referenced and uses a single projection axis (e.g. `THREE.BoxGeometry`).
+ * - Throws early if output vertex count would exceed `maxVertices`.
  */
 export function projectWorldMetricPrimitive(
   pos: Float32Array,
@@ -188,12 +342,32 @@ export function projectWorldMetricPrimitive(
   isDynamic: boolean,
   sp: WorldMetricUvSpec,
   ns = 3,
+  maxVertices = Infinity,
 ): WorldMetricProjectionResult {
+  const origV = (pos.length / 3) | 0;
+  const safeNorm = norm && norm.length >= origV * ns ? norm : null;
+  const checkQuota = (need: number) => {
+    if (need > maxVertices) {
+      throw new Error(`Scene exceeds maximum allowed vertices (${need}/${maxVertices})`);
+    }
+  };
+  const checkIdx = (iv: number) => {
+    if ((iv | 0) !== iv || iv < 0 || iv >= origV) {
+      throw new RangeError(`Vertex index out of bounds: ${iv} >= ${origV}`);
+    }
+  };
+
+  // Build row-major 3×4 affine projection matrix `m`.
   const e: number[] = [], s: number[] = [], u: number[] = [], m = new Float64Array(12);
   for (let i = 0; i < 16; i++) e[i] = isFin(w[i]) ? w[i]! : i % 5 ? 0 : 1;
-  for (let c = 0; c < 3; c++) s[c] = Math.hypot(e[c * 4]!, e[c * 4 + 1]!, e[c * 4 + 2]!);
-  if (isDynamic || s[0]! <= 1e-8 || s[1]! <= 1e-8 || s[2]! <= 1e-8) {
-    for (let c = 0; c < 3; c++) m[c * 4] = s[c]! > 1e-8 ? s[c]! : 1;
+  let badScale = false;
+  for (let c = 0; c < 3; c++) {
+    const sc = Math.hypot(e[c * 4]!, e[c * 4 + 1]!, e[c * 4 + 2]!);
+    s[c] = sc;
+    if (!isFin(sc) || sc <= 1e-8) badScale = true;
+  }
+  if (isDynamic || badScale) {
+    for (let c = 0; c < 3; c++) m[c * 4] = isFin(s[c]) && s[c]! > 1e-8 ? s[c]! : 1;
   } else {
     let aa = true;
     for (let c = 0; c < 3; c++) {
@@ -207,8 +381,24 @@ export function projectWorldMetricPrimitive(
     }
     const dot = (a: number, b: number) => u[a]! * u[b]! + u[a + 1]! * u[b + 1]! + u[a + 2]! * u[b + 2]!;
     if (!aa && abs(dot(0, 3)) < 1e-4 && abs(dot(0, 6)) < 1e-4 && abs(dot(3, 6)) < 1e-4) {
+      const sgn = [1, 1, 1];
+      const flipCol = (c: number) => {
+        sgn[c] = -sgn[c]!;
+        u[c * 3] = -u[c * 3]!; u[c * 3 + 1] = -u[c * 3 + 1]!; u[c * 3 + 2] = -u[c * 3 + 2]!;
+      };
+      // Keep world-vertical axes (and local Y when pointing down) oriented toward +Y.
       for (let c = 0; c < 3; c++) {
-        m[c * 4] = s[c]!;
+        const uy = u[c * 3 + 1]!;
+        if ((abs(uy) >= 1 - 1e-5 || c === 1) && uy < -1e-5) flipCol(c);
+      }
+      // Keep orthonormal basis U right-handed so mirrored transforms preserve axis sign.
+      const detU =
+        u[0]! * (u[4]! * u[8]! - u[5]! * u[7]!) -
+        u[3]! * (u[1]! * u[8]! - u[2]! * u[7]!) +
+        u[6]! * (u[1]! * u[5]! - u[2]! * u[4]!);
+      if (detU < 0) flipCol(abs(u[1]!) >= 1 - 1e-5 ? 2 : 0);
+      for (let c = 0; c < 3; c++) {
+        m[c * 4] = sgn[c]! * s[c]!;
         m[9 + c] = e[12]! * u[c * 3]! + e[13]! * u[c * 3 + 1]! + e[14]! * u[c * 3 + 2]!;
       }
     } else {
@@ -218,20 +408,29 @@ export function projectWorldMetricPrimitive(
     }
   }
 
+  // Negative determinant flips glTF triangle winding; negate normal so outward
+  // face orientation (and thus U sign) matches adjacent unmirrored geometry.
+  const detM =
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!);
+  const nSign = detM < 0 ? -1 : 1;
+
   const invU = 1 / sp.tileU, invV = 1 / sp.tileV, p = new Float64Array(9);
   const xf = (iv: number, o: number) => {
     const b = iv * 3, x = pos[b]!, y = pos[b + 1]!, z = pos[b + 2]!;
     for (let r = 0; r < 3; r++) p[o + r] = m[r * 3]! * x + m[r * 3 + 1]! * y + m[r * 3 + 2]! * z + m[9 + r]!;
   };
   const pick = (x: number, y: number, z: number) => {
-    const ax = abs(x), ay = abs(y), az = abs(z), ep = Math.max(ax, ay, az) * 1e-5;
-    return ay + ep >= ax && ay + ep >= az ? (y >= 0 ? 0 : 1) : ax + ep >= az ? (x >= 0 ? 2 : 3) : z >= 0 ? 4 : 5;
+    const sx = x * nSign, sy = y * nSign, sz = z * nSign;
+    const ax = abs(sx), ay = abs(sy), az = abs(sz), ep = Math.max(ax, ay, az) * 1e-5;
+    return ay + ep >= ax && ay + ep >= az ? (sy >= 0 ? 0 : 1) : ax + ep >= az ? (sx >= 0 ? 2 : 3) : sz >= 0 ? 4 : 5;
   };
   const fb = (a: number, b: number, c: number) => {
-    if (!norm) return 4;
-    const n0 = norm[a * ns]! + norm[b * ns]! + norm[c * ns]!,
-      n1 = norm[a * ns + 1]! + norm[b * ns + 1]! + norm[c * ns + 1]!,
-      n2 = norm[a * ns + 2]! + norm[b * ns + 2]! + norm[c * ns + 2]!;
+    if (!safeNorm) return 4;
+    const n0 = safeNorm[a * ns]! + safeNorm[b * ns]! + safeNorm[c * ns]!,
+      n1 = safeNorm[a * ns + 1]! + safeNorm[b * ns + 1]! + safeNorm[c * ns + 1]!,
+      n2 = safeNorm[a * ns + 2]! + safeNorm[b * ns + 2]! + safeNorm[c * ns + 2]!;
     const cr = (r: number) => {
       const i = ((r + 1) % 3) * 3, j = ((r + 2) % 3) * 3;
       return (m[i + 1]! * m[j + 2]! - m[i + 2]! * m[j + 1]!) * n0 +
@@ -239,53 +438,122 @@ export function projectWorldMetricPrimitive(
         (m[i]! * m[j + 1]! - m[i + 1]! * m[j]!) * n2;
     };
     const rx = cr(0), ry = cr(1), rz = cr(2);
-    return rx * rx + ry * ry + rz * rz > 1e-20 ? pick(rx, ry, rz) : 4;
+    return rx * rx + ry * ry + rz * rz > 1e-30 ? pick(rx, ry, rz) : 4;
   };
-
-  const count = indices ? indices.length : rangeCount;
-  const vMap = indices ? new Map<number, number>() : null;
-  const rm: number[] = [], uvL: number[] = [];
-  const tmpI = indices ? new Uint32Array(count) : null;
-  const dUv = indices ? null : new Float32Array(count * 2);
-  const emit = (sl: number, iv: number, ax: number, o: number) => {
-    const px = p[o]!, py = p[o + 1]!, pz = p[o + 2]!;
-    const ru = (ax === 2 ? -pz : ax === 3 ? pz : ax === 5 ? -px : px) * invU;
-    const rv = (ax === 0 ? -pz : ax === 1 ? pz : py) * invV;
-    const uu = isFin(ru) && ru ? ru : 0, vv = isFin(rv) && rv ? rv : 0;
-    if (vMap) {
-      const k = iv * 6 + ax;
-      let nv = vMap.get(k);
-      if (nv === undefined) { nv = rm.length; vMap.set(k, nv); rm.push(iv); uvL.push(uu, vv); }
-      tmpI![sl] = nv;
-    } else {
-      dUv![sl * 2] = uu; dUv![sl * 2 + 1] = vv;
-    }
-  };
-  const at = (k: number) => (indices ? indices[k]! : rangeStart + k);
-  for (let t = 0; t < count; t += 3) {
-    const i0 = at(t);
-    if (t + 2 >= count) {
-      for (let k = t; k < count; k++) { const iv = at(k); xf(iv, 0); emit(k, iv, fb(iv, iv, iv), 0); }
-      break;
-    }
-    const i1 = at(t + 1), i2 = at(t + 2);
+  const triAx = (i0: number, i1: number, i2: number) => {
     xf(i0, 0); xf(i1, 3); xf(i2, 6);
     const fx = (p[4]! - p[1]!) * (p[8]! - p[2]!) - (p[5]! - p[2]!) * (p[7]! - p[1]!);
     const fy = (p[5]! - p[2]!) * (p[6]! - p[0]!) - (p[3]! - p[0]!) * (p[8]! - p[2]!);
     const fz = (p[3]! - p[0]!) * (p[7]! - p[1]!) - (p[4]! - p[1]!) * (p[6]! - p[0]!);
-    const ax = fx * fx + fy * fy + fz * fz > 1e-20 ? pick(fx, fy, fz) : fb(i0, i1, i2);
-    emit(t, i0, ax, 0); emit(t + 1, i1, ax, 3); emit(t + 2, i2, ax, 6);
-  }
+    return fx * fx + fy * fy + fz * fz > 1e-30 ? pick(fx, fy, fz) : fb(i0, i1, i2);
+  };
+  const uvPair = (ax: number, o: number): [number, number] => {
+    const px = p[o]!, py = p[o + 1]!, pz = p[o + 2]!;
+    const fu = f32((ax === 2 ? -pz : ax === 3 ? pz : ax === 5 ? -px : px) * invU);
+    const fv = f32((ax === 0 ? -pz : ax === 1 ? pz : py) * invV);
+    return [isFin(fu) && fu ? fu : 0, isFin(fv) && fv ? fv : 0];
+  };
+
   if (!indices) {
-    const r = rangeStart || count !== ((pos.length / 3) | 0) ? new Uint32Array(count) : null;
+    const count = rangeCount;
+    const full = !rangeStart && count === origV;
+    if (!full) checkQuota(count);
+    const dUv = new Float32Array(count * 2);
+    const triEnd = count - (count % 3);
+    for (let t = 0; t < triEnd; t += 3) {
+      const i0 = rangeStart + t, i1 = i0 + 1, i2 = i0 + 2;
+      checkIdx(i0); checkIdx(i1); checkIdx(i2);
+      const ax = triAx(i0, i1, i2);
+      for (let c = 0; c < 3; c++) {
+        const [uu, vv] = uvPair(ax, c * 3);
+        dUv[(t + c) * 2] = uu; dUv[(t + c) * 2 + 1] = vv;
+      }
+    }
+    for (let k = triEnd; k < count; k++) {
+      const iv = rangeStart + k;
+      checkIdx(iv); xf(iv, 0);
+      const [uu, vv] = uvPair(fb(iv, iv, iv), 0);
+      dUv[k * 2] = uu; dUv[k * 2 + 1] = vv;
+    }
+    const r = rangeStart || count !== origV ? new Uint32Array(count) : null;
     if (r) for (let k = 0; k < count; k++) r[k] = rangeStart + k;
-    return {remap: r, uvs: dUv!, indices: null, vertexCount: count};
+    return {remap: r, uvs: dUv, indices: null, vertexCount: count};
+  }
+
+  // Pass 1: classify each triangle/tail axis and detect whether any vertex splits.
+  const count = indices.length;
+  const triCount = (count / 3) | 0;
+  const triEnd = triCount * 3;
+  const triAxes = new Uint8Array(triCount);
+  const tailAxes: number[] = [];
+  const firstAx = new Int8Array(origV).fill(-1);
+  let needsSplit = false, uniqueUsed = 0;
+  const touch = (iv: number, ax: number) => {
+    const prev = firstAx[iv]!;
+    if (prev === -1) { firstAx[iv] = ax; uniqueUsed++; }
+    else if (prev !== ax) needsSplit = true;
+  };
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[t * 3]!, i1 = indices[t * 3 + 1]!, i2 = indices[t * 3 + 2]!;
+    checkIdx(i0); checkIdx(i1); checkIdx(i2);
+    const ax = triAx(i0, i1, i2);
+    triAxes[t] = ax;
+    touch(i0, ax); touch(i1, ax); touch(i2, ax);
+  }
+  for (let k = triEnd; k < count; k++) {
+    const iv = indices[k]!;
+    checkIdx(iv);
+    const ax = fb(iv, iv, iv);
+    tailAxes.push(ax);
+    touch(iv, ax);
+  }
+
+  // Zero-copy no-split fast path (no new vertex positions allocated).
+  if (!needsSplit && uniqueUsed === origV) {
+    const uvs = new Float32Array(origV * 2);
+    for (let iv = 0; iv < origV; iv++) {
+      xf(iv, 0);
+      const [uu, vv] = uvPair(firstAx[iv]!, 0);
+      uvs[iv * 2] = uu; uvs[iv * 2 + 1] = vv;
+    }
+    return {remap: null, uvs, indices: null, vertexCount: origV};
+  }
+
+  // Pass 2: seam-split (or compact subset group) using flat Int32Array lookup when dense.
+  const dense = origV <= 100_000 && count >= (origV >> 1);
+  const lut = dense ? new Int32Array(origV * 6).fill(-1) : null;
+  const vMap = dense ? null : new Map<number, number>();
+  const rm: number[] = [], uvL: number[] = [];
+  const tmpI = new Uint32Array(count);
+  const intern = (iv: number, ax: number): number => {
+    const key = iv * 6 + ax;
+    let nv = lut ? lut[key]! : (vMap!.get(key) ?? -1);
+    if (nv === -1) {
+      checkQuota(rm.length + 1);
+      nv = rm.length;
+      if (lut) lut[key] = nv;
+      else vMap!.set(key, nv);
+      rm.push(iv);
+      xf(iv, 0);
+      const [uu, vv] = uvPair(ax, 0);
+      uvL.push(uu, vv);
+    }
+    return nv;
+  };
+  for (let t = 0; t < triCount; t++) {
+    const ax = triAxes[t]!;
+    tmpI[t * 3] = intern(indices[t * 3]!, ax);
+    tmpI[t * 3 + 1] = intern(indices[t * 3 + 1]!, ax);
+    tmpI[t * 3 + 2] = intern(indices[t * 3 + 2]!, ax);
+  }
+  for (let k = triEnd; k < count; k++) {
+    tmpI[k] = intern(indices[k]!, tailAxes[k - triEnd]!);
   }
   const vc = rm.length;
   return {
     remap: new Uint32Array(rm),
     uvs: new Float32Array(uvL),
-    indices: vc > 65535 ? tmpI! : new Uint16Array(tmpI!),
+    indices: vc > 65535 ? tmpI : new Uint16Array(tmpI),
     vertexCount: vc,
   };
 }

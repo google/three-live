@@ -19,8 +19,18 @@
 
 import assert from 'node:assert/strict';
 import THREE_AUTHOR, {sceneToCanvas3D, sceneToGLB} from '../src/three-author';
+import {getSharedRegistry} from '../src/plugin';
+import {installProceduralExtension} from '../src/plugins/procedural';
+import {auditSceneForLowering} from '../src/three-convert';
 import type {GLBData} from '../src/glb-utils';
 import {resolveNodeWorldMatrices} from '../src/math';
+import {configureSecurityLimits} from '../src/security-limits';
+import {
+  collectDynamicUvNodes,
+  parseTileSizeMeters,
+  projectWorldMetricPrimitive,
+  resolveWorldMetricUvSpec,
+} from '../src/world-metric-uv';
 import {parseMaterialUv, validateXRTraits} from '../src/xr-trait-schema';
 
 // tslint:disable-next-line:no-any Dynamic headless Three.js namespace.
@@ -281,22 +291,25 @@ function makeWeldedBox(
   assert.equal(data.gltf.accessors[prim.attributes.NORMAL].count, 24);
   assert.equal(data.gltf.accessors[prim.attributes.COLOR_0].count, 24);
   assert.equal(data.gltf.accessors[prim.attributes.TEXCOORD_1].count, 24);
-  assert.equal(data.gltf.accessors[prim.attributes.TANGENT].count, 24);
+  // Stale pre-existing TANGENT is dropped on re-projected world-metric primitives (P1-2).
+  assert.equal(prim.attributes.TANGENT, undefined);
   assert.equal(data.gltf.accessors[prim.indices].count, 36);
   assert.equal(data.gltf.accessors[prim.indices].componentType, 5123);
   assertExactBoxMetricDensity(data, 'WeldedBox', 2, 1);
 
-  // Verify every split vertex matches its original corner's normal, color, uv1, and tangent!
+  // Zero dead accessors or bufferViews after seam-splitting compaction (P1-6).
+  assert.equal(data.gltf.accessors.length, 6); // POSITION, NORMAL, TEXCOORD_1, COLOR_0, indices, TEXCOORD_0
+  assert.equal(data.gltf.bufferViews.length, 6);
+
+  // Verify every split vertex matches its original corner's normal, color, and uv1!
   const origPos = geo.attributes.position.array as Float32Array;
   const origNorm = geo.attributes.normal.array as Float32Array;
   const origCol = geo.attributes.color.array as Float32Array;
   const origUv1 = geo.attributes.uv1.array as Float32Array;
-  const origTan = geo.attributes.tangent.array as Float32Array;
   const outPos = readAccessorF32(data, prim.attributes.POSITION);
   const outNorm = readAccessorF32(data, prim.attributes.NORMAL);
   const outCol = readAccessorF32(data, prim.attributes.COLOR_0);
   const outUv1 = readAccessorF32(data, prim.attributes.TEXCOORD_1);
-  const outTan = readAccessorF32(data, prim.attributes.TANGENT);
   for (let i = 0; i < 24; i++) {
     let origIdx = -1;
     for (let j = 0; j < 8; j++) {
@@ -316,9 +329,6 @@ function makeWeldedBox(
     }
     for (let k = 0; k < 2; k++) {
       assert.ok(Math.abs(outUv1[i * 2 + k]! - origUv1[origIdx * 2 + k]!) < 1e-6);
-    }
-    for (let k = 0; k < 4; k++) {
-      assert.ok(Math.abs(outTan[i * 4 + k]! - origTan[origIdx * 4 + k]!) < 1e-6);
     }
   }
   // Original BufferGeometry was not mutated.
@@ -925,4 +935,311 @@ function makeWeldedBox(
   });
 }
 
-console.log('PASS world_metric_uv_test (all 9 suites passed)');
+// 10. Audit regressions: Float32 overflow, TANGENT normalization & uv1 itemSize,
+//     65535 vs 65536 boundary, mirrored/upside-down/sheared transforms,
+//     extended dynamic detection, uniform precedence & non-short-circuit merge,
+//     material/geometry TL202, no-split fast path, maxVertices early abort,
+//     sub-mm face normal threshold, and procedural memoization key stability.
+{
+  const I4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+  // P0-1: Float32 finiteness on extreme tileSizeMeters (1e-40, 1e40) and huge coord/tile ratio
+  assert.deepEqual(parseTileSizeMeters(1e-40), [1, 1]);
+  assert.deepEqual(parseTileSizeMeters(1e40), [1, 1]);
+  assert.deepEqual(parseTileSizeMeters([2]), [1, 1]); // P1-5: strict length === 2
+  assert.deepEqual(parseTileSizeMeters([1, 2, 3]), [1, 1]);
+  assert.ok(validateXRTraits({material: {uvSpace: 'world-metric', tileSizeMeters: 1e-40}}, 'N').some((d) => d.code === 'TL202'));
+  assert.ok(validateXRTraits({material: {uvSpace: 'world-metric', tileSizeMeters: 1e40}}, 'N').some((d) => d.code === 'TL202'));
+  const hugePos = new Float32Array([1e30, 0, 0, 1e30, 1e30, 0, 2e30, 0, 0]);
+  const hugeRes = projectWorldMetricPrimitive(hugePos, null, null, 0, 3, I4, false, {tileU: 1e-15, tileV: 1e-15});
+  assert.ok(Array.from(hugeRes.uvs).every(Number.isFinite), 'huge coord/tile must clamp overflow to finite 0');
+  assert.ok(Array.from(hugeRes.uvs).every((v) => !Object.is(v, -0)), 'no -0 UVs');
+
+  // P0-2 + P2-6 + P1-2: non-WM TANGENT normalized (unit xyz, w in {-1,+1}, zero -> (1,0,0,1)),
+  // uv1 with itemSize !== 2 skipped, WM no-split drops TANGENT, caller buffer unmutated.
+  const tScene = new T.Scene();
+  const tGeo = new T.BoxGeometry(1, 1, 1);
+  const vc = tGeo.attributes.position.count;
+  const rawTan = new Float32Array(vc * 4);
+  for (let i = 0; i < vc; i++) {
+    if (i === 0) {
+      rawTan[0] = 0; rawTan[1] = 0; rawTan[2] = 0; rawTan[3] = 0;
+    } else if (i === 1) {
+      rawTan[4] = 3; rawTan[5] = 4; rawTan[6] = 0; rawTan[7] = -5.5;
+    } else {
+      rawTan[i * 4] = 0; rawTan[i * 4 + 1] = 0; rawTan[i * 4 + 2] = 7; rawTan[i * 4 + 3] = 2.5;
+    }
+  }
+  const rawTanSnap = rawTan.slice();
+  tGeo.setAttribute('tangent', new T.BufferAttribute(rawTan, 4));
+  tGeo.setAttribute('uv1', new T.BufferAttribute(new Float32Array(vc * 3), 3)); // itemSize 3 -> skip!
+  const tMat = new T.MeshStandardMaterial({color: 0xffffff});
+  const tMesh = new T.Mesh(tGeo, tMat);
+  tMesh.name = 'NonWmTangent';
+  tScene.add(tMesh);
+
+  // Mixed multi-material on BoxGeometry with tangent: group 0 WM drops TANGENT, group 1 keeps normalized TANGENT.
+  const mGeo = new T.BoxGeometry(1, 1, 1);
+  mGeo.setAttribute('tangent', new T.BufferAttribute(rawTan.slice(), 4));
+  const mWm = new T.MeshStandardMaterial({color: 0xffffff});
+  mWm.userData.xr = {material: {uvSpace: 'world-metric'}};
+  const mPlain = new T.MeshStandardMaterial({color: 0x888888});
+  const mMesh = new T.Mesh(mGeo, [mWm, mPlain, mPlain, mPlain, mPlain, mPlain]);
+  mMesh.name = 'MixedTanBox';
+  tScene.add(mMesh);
+
+  // Pure WM BoxGeometry: zero-copy no-split fast path (0 dead accessors, TANGENT omitted).
+  const noSplitScene = new T.Scene();
+  const nsBox = new T.Mesh(tGeo, tMat);
+  nsBox.name = 'NoSplitBox';
+  nsBox.userData.xr = {material: {uvSpace: 'world-metric'}};
+  noSplitScene.add(nsBox);
+
+  const tData = sceneToCanvas3D(tScene);
+  const {prim: tp} = getNodePrim(tData, 'NonWmTangent');
+  assert.equal(tp.attributes.TEXCOORD_1, undefined, 'uv1 with itemSize=3 must not export as TEXCOORD_1');
+  const outTan = readAccessorF32(tData, tp.attributes.TANGENT);
+  assert.deepEqual([outTan[0], outTan[1], outTan[2], outTan[3]], [1, 0, 0, 1]);
+  assert.ok(Math.abs(outTan[4]! - 0.6) < 1e-5 && Math.abs(outTan[5]! - 0.8) < 1e-5 && outTan[7] === -1);
+  assert.ok(Math.abs(outTan[10]! - 1) < 1e-5 && outTan[11] === 1);
+  assert.deepEqual(rawTan, rawTanSnap, 'caller tangent buffer must not be mutated');
+  assert.equal(getNodePrim(tData, 'MixedTanBox', 0).prim.attributes.TANGENT, undefined);
+  assert.notEqual(getNodePrim(tData, 'MixedTanBox', 1).prim.attributes.TANGENT, undefined);
+
+  const nsData = sceneToCanvas3D(noSplitScene);
+  const {prim: nsp} = getNodePrim(nsData, 'NoSplitBox');
+  assert.equal(nsp.attributes.TANGENT, undefined);
+  assert.equal(nsData.gltf.accessors.length, 4); // POSITION, NORMAL, indices, TEXCOORD_0 (0 dead!)
+  assert.equal(nsData.gltf.bufferViews.length, 4);
+  // Direct unit check of no-split fast path returning remap === null, indices === null.
+  const boxG = new T.BoxGeometry(2, 3, 1);
+  const nsRes = projectWorldMetricPrimitive(
+    boxG.attributes.position.array as Float32Array,
+    boxG.attributes.normal.array as Float32Array,
+    boxG.index.array,
+    0,
+    24,
+    I4,
+    false,
+    {tileU: 1, tileV: 1},
+  );
+  assert.equal(nsRes.remap, null, 'BoxGeometry must take zero-copy no-split fast path');
+  assert.equal(nsRes.indices, null);
+  assert.equal(nsRes.vertexCount, 24);
+
+  // Exact Uint16 vs Uint32 boundary: vc = 65535 -> Uint16Array, vc = 65536 -> Uint32Array!
+  const makeSplitCount = (targetVerts: number) => {
+    // 1 welded quad-hinge = 4 verts -> 6 verts (2 edge verts shared across +Z and +Y = +2),
+    // Wait: use 1 welded corner (+Z & +Y sharing v0, plus disjoint +Z triangles) to hit exact target!
+    // Base: 4 verts -> (+Z: 0,1,2) and (+Y: 0,3,1) shares 0,1 -> 6 split verts;
+    // Actually even simpler: 1 triangle on +Z (3 verts) + 1 triangle on +Y sharing v0 (2 new verts -> 6 split verts),
+    // then add (targetVerts - 6) single verts grouped into +Z triangles (reuse v0, v1 on +Z so each extra tri adds 1..2 verts!).
+    const origV = targetVerts - 1; // exactly 1 vertex (v0) splits across +Z and +Y -> origV + 1 === targetVerts!
+    const pos = new Float32Array(origV * 3);
+    // v0=(0,0,0), v1=(1,0,0), v2=(0,1,0) -> +Z; v3=(0,0,-1), v4=(1,0,-1) -> (0,4,3) is +Y (only v0 shared!)
+    pos[3] = 1; pos[7] = 1; pos[11] = -1; pos[12] = 1; pos[14] = -1;
+    const tris: number[] = [0, 1, 2, 0, 4, 3];
+    for (let v = 5; v < origV; v++) {
+      pos[v * 3] = 0; pos[v * 3 + 1] = 2 + v * 0.001; pos[v * 3 + 2] = 0;
+      tris.push(1, 2, v); // +Z face (all on axis 4, wait (1,0,0)->(0,1,0)->(0,2+,0) has nz < 0 -> swap to (2,1,v) -> nz > 0!)
+    }
+    // Ensure consistent +Z normal for extra triangles: e1=(1,-1,0), e2=(0,y-1,0) -> cross.z = y-1 > 0!
+    for (let t = 6; t < tris.length; t += 3) {
+      const a = tris[t]!; tris[t] = tris[t + 1]!; tris[t + 1] = a;
+    }
+    return projectWorldMetricPrimitive(pos, null, new Uint16Array(tris), 0, origV, I4, false, {tileU: 1, tileV: 1});
+  };
+  const r65535 = makeSplitCount(65535);
+  assert.equal(r65535.vertexCount, 65535);
+  assert.ok(r65535.indices instanceof Uint16Array, '65535 verts must stay Uint16Array (max index 65534)');
+  const r65536 = makeSplitCount(65536);
+  assert.equal(r65536.vertexCount, 65536);
+  assert.ok(r65536.indices instanceof Uint32Array, '65536 verts must upgrade to Uint32Array (index 65535)');
+
+  // P1-1: maxVertices early abort throws cleanly in both direct helper and sceneToCanvas3D
+  const wBox = makeWeldedBox(1, 1, 1);
+  assert.throws(
+    () =>
+      projectWorldMetricPrimitive(
+        wBox.attributes.position.array as Float32Array,
+        null,
+        wBox.index.array,
+        0,
+        8,
+        I4,
+        false,
+        {tileU: 1, tileV: 1},
+        3,
+        16, // welded box needs 24 > 16 -> early abort
+      ),
+    /maximum allowed vertices/,
+  );
+  try {
+    configureSecurityLimits({maxVertices: 20});
+    const limScene = new T.Scene();
+    const lm = new T.Mesh(makeWeldedBox(1, 1, 1), tMat);
+    lm.userData.xr = {material: {uvSpace: 'world-metric'}};
+    limScene.add(lm);
+    assert.throws(() => sceneToCanvas3D(limScene), /maximum allowed vertices/);
+  } finally {
+    configureSecurityLimits({});
+  }
+
+  // P1-8: Mirrored scale (unrotated & 45°-rotated), vertically mirrored/upside-down rotated, and sheared parent+child
+  const mScene = new T.Scene();
+  const baseWall = new T.Mesh(new T.BoxGeometry(1, 1, 1), tMat);
+  baseWall.name = 'UnmirroredWall';
+  baseWall.scale.set(2, 2, 0.2);
+  baseWall.position.set(0, 1, 0); // x in [-1, 1]
+  baseWall.userData.xr = {material: {uvSpace: 'world-metric'}};
+  mScene.add(baseWall);
+
+  const mirrorWall = new T.Mesh(new T.BoxGeometry(1, 1, 1), tMat);
+  mirrorWall.name = 'MirroredWall';
+  mirrorWall.scale.set(-2, 2, 0.2);
+  mirrorWall.position.set(2, 1, 0); // x in [1, 3], mirrored X!
+  mirrorWall.userData.xr = {material: {uvSpace: 'world-metric'}};
+  mScene.add(mirrorWall);
+
+  const flipY45 = new T.Mesh(new T.BoxGeometry(4, 2, 1), tMat);
+  flipY45.name = 'FlipY45';
+  flipY45.scale.set(1, -1, 1);
+  flipY45.rotation.y = Math.PI / 4;
+  flipY45.position.set(0, 3, 0);
+  flipY45.userData.xr = {material: {uvSpace: 'world-metric'}};
+  mScene.add(flipY45);
+
+  const upsideDown45 = new T.Mesh(new T.BoxGeometry(4, 2, 1), tMat);
+  upsideDown45.name = 'UpsideDown45';
+  upsideDown45.rotation.set(0, Math.PI / 4, Math.PI);
+  upsideDown45.position.set(0, 3, 0);
+  upsideDown45.userData.xr = {material: {uvSpace: 'world-metric'}};
+  mScene.add(upsideDown45);
+
+  const shearParent = new T.Group();
+  shearParent.scale.set(3, 1, 1);
+  const shearChild = new T.Mesh(makeWeldedBox(1, 1, 1), tMat);
+  shearChild.name = 'ShearedChild';
+  shearChild.rotation.y = Math.PI / 4;
+  shearChild.userData.xr = {material: {uvSpace: 'world-metric'}};
+  shearParent.add(shearChild);
+  mScene.add(shearParent);
+
+  const mData = sceneToCanvas3D(mScene);
+  assertExactBoxMetricDensity(mData, 'MirroredWall', 1, 1);
+  assertExactBoxMetricDensity(mData, 'FlipY45', 1, 1);
+  assertExactBoxMetricDensity(mData, 'UpsideDown45', 1, 1);
+  // Check MirroredWall +Z front face aligns seamlessly with UnmirroredWall at world x=1 (same +u sign!).
+  const getFrontUvsAtX = (nm: string, sx: number, tx: number) => {
+    const {prim} = getNodePrim(mData, nm);
+    const p = readAccessorF32(mData, prim.attributes.POSITION);
+    const nr = readAccessorF32(mData, prim.attributes.NORMAL);
+    const u = readAccessorF32(mData, prim.attributes.TEXCOORD_0);
+    const out: Array<[number, number]> = [];
+    for (let i = 0; i < p.length / 3; i++) {
+      if (nr[i * 3 + 2]! > 0.9 && Math.abs(p[i * 3]! * sx + tx - 1) < 1e-4) {
+        out.push([+u[i * 2]!.toFixed(4), +u[i * 2 + 1]!.toFixed(4)]);
+      }
+    }
+    return out.sort((a, b) => a[1] - b[1]);
+  };
+  assert.deepEqual(getFrontUvsAtX('MirroredWall', -2, 2), getFrontUvsAtX('UnmirroredWall', 2, 0));
+  // Check FlipY45 and UpsideDown45 keep v increasing with world +Y (upright!).
+  for (const nm of ['FlipY45', 'UpsideDown45']) {
+    const {nodeIdx, prim} = getNodePrim(mData, nm);
+    const wm = resolveNodeWorldMatrices(mData.gltf)[nodeIdx]!;
+    const p = readAccessorF32(mData, prim.attributes.POSITION);
+    const nr = readAccessorF32(mData, prim.attributes.NORMAL);
+    const u = readAccessorF32(mData, prim.attributes.TEXCOORD_0);
+    for (let i = 0; i < p.length / 3; i++) {
+      if (Math.abs(nr[i * 3 + 2]!) > 0.9) {
+        const wy = wm[1]! * p[i * 3]! + wm[5]! * p[i * 3 + 1]! + wm[9]! * p[i * 3 + 2]! + wm[13]!;
+        assert.ok(Math.abs(u[i * 2 + 1]! - wy) < 1e-4, `${nm}: v=${u[i * 2 + 1]} must equal worldY=${wy}`);
+      }
+    }
+  }
+  // ShearedChild produces finite UVs cleanly.
+  const shUv = readAccessorF32(mData, getNodePrim(mData, 'ShearedChild').prim.attributes.TEXCOORD_0);
+  assert.ok(shUv.length > 0 && Array.from(shUv).every(Number.isFinite));
+
+  // P1-3: rigidBody, enabled:false, snapTo/exploded/animate, geometry.userData.xr, skins joints,
+  // wired templated KHR_interactivity pointer, and non-topological parent > i!
+  const dynFlags = collectDynamicUvNodes(
+    [
+      {parent: 2},                                           // 0: child listed BEFORE dynamic parent 2!
+      {extras: {xr: {rigidBody: {type: 'static'}}}},         // 1: static rigidBody -> stays static
+      {extras: {xr: {rigidBody: {type: 'dynamic'}}}},        // 2: dynamic rigidBody
+      {extras: {xr: {physics: {type: 'dynamic', enabled: false}}}}, // 3: disabled -> static
+      {extras: {xr: {snapTo: true}}},                        // 4: snapTo -> dynamic
+      {},                                                    // 5: geometry.userData.xr.animate -> dynamic
+      {},                                                    // 6: skin joint -> dynamic
+      {children: []},                                        // 7: plain static
+    ],
+    [{}, {}, {}, {}, {}, {geometry: {userData: {xr: {animate: true}}}}, {}, {}],
+    undefined,
+    undefined,
+    undefined,
+    [{joints: [6], skeleton: 6}],
+  );
+  assert.deepEqual(Array.from(dynFlags), [1, 0, 1, 0, 1, 1, 1, 0]);
+  // Wired template pointer conservatively marks all nodes dynamic.
+  const wiredDyn = collectDynamicUvNodes(
+    [{}, {}],
+    [{}, {}],
+    undefined,
+    {
+      graphs: [{
+        declarations: [{op: 'pointer/set'}],
+        nodes: [{declaration: 0, configuration: {pointer: '/nodes/{id}/translation'}, values: {id: {node: 0, socket: 'out'}}}],
+      }],
+    },
+  );
+  assert.deepEqual(Array.from(wiredDyn), [1, 1]);
+
+  // P1-7 + P2-8: uniform precedence (material opts out on single-mat mesh too) & non-short-circuit merge
+  const optOutMat = {userData: {xr: {material: {uvSpace: 'mesh'}}}};
+  const wmNode = {userData: {xr: {material: {uvSpace: 'world-metric', tileSizeMeters: 4}}}};
+  assert.equal(resolveWorldMetricUvSpec(wmNode, null, optOutMat), null);
+  const splitMat = {
+    userData: {
+      tileSizeMeters: [3, 0.5],
+      xr: {material: {uvSpace: 'world-metric'}},
+    },
+  };
+  assert.deepEqual(resolveWorldMetricUvSpec(null, null, splitMat), {tileU: 3, tileV: 0.5});
+
+  // P1-5: validate material.userData.xr.material, material.userData, and geometry.userData.xr.material
+  const diagScene = new T.Scene();
+  const badGeo = new T.BoxGeometry(1, 1, 1);
+  badGeo.userData = {xr: {material: {uvSpace: 'triplanar'}}};
+  const badMat = new T.MeshStandardMaterial();
+  badMat.userData = {tileSizeMeters: -3};
+  const badNode = new T.Mesh(badGeo, badMat);
+  badNode.name = 'BadMatGeo';
+  diagScene.add(badNode);
+  const aDiags = auditSceneForLowering(diagScene);
+  assert.ok(aDiags.some((d) => d.code === 'TL202' && d.message.includes('uvSpace')));
+  assert.ok(aDiags.some((d) => d.code === 'TL202' && d.message.includes('tileSizeMeters')));
+
+  // P2: sub-mm triangle (0.0002 m, |fn|^2 ~ 1.6e-15 > 1e-30) uses true +Y face normal, not +Z fallback
+  // e1 = (s, 0, 0), e2 = (0, 0, -s) => e1 x e2 = (0, +s^2, 0) (+Y => u=x, v=-z).
+  const tinyPos = new Float32Array([0, 0, 0, 0.0002, 0, 0, 0, 0, -0.0002]);
+  const tinyRes = projectWorldMetricPrimitive(tinyPos, null, null, 0, 3, I4, false, {tileU: 1, tileV: 1});
+  assert.ok(Math.abs(tinyRes.uvs[5]! - 0.0002) < 1e-7, 'sub-mm +Y triangle must project (x, -z)');
+
+  // P2: procedural preset memoization ignores uvSpace/tileSizeMeters (no unnecessary material clone!)
+  installProceduralExtension(T, getSharedRegistry());
+  const pScene = new T.Scene();
+  const sharedPMat = new T.MeshStandardMaterial({color: 0xffffff});
+  const pm1 = new T.Mesh(new T.BoxGeometry(1, 1, 1), sharedPMat);
+  pm1.userData.xr = {material: {preset: 'brick', size: 16, uvSpace: 'world-metric', tileSizeMeters: 1}};
+  const pm2 = new T.Mesh(new T.BoxGeometry(2, 2, 1), sharedPMat);
+  pm2.userData.xr = {material: {preset: 'brick', size: 16, uvSpace: 'world-metric', tileSizeMeters: 2}};
+  pScene.add(pm1, pm2);
+  const pData = sceneToCanvas3D(pScene);
+  assert.ok(pm1.material._presetKey, 'procedural preset materializer must run');
+  assert.equal(pm1.material, pm2.material, 'shared material must not be cloned for differing tileSizeMeters');
+  assert.equal(pData.gltf.materials.length, 1, 'identical presets with different tileSizeMeters must share one material');
+}
+
+console.log('PASS world_metric_uv_test (all 10 suites passed)');

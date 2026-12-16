@@ -12825,11 +12825,36 @@ fn test_p2b_world_metric_uvs_glb_and_usdz() {
         Some(8)
     );
 
+    // Verify zero dead/unreferenced accessors or bufferViews after seam-splitting compaction.
+    let mut used_accs = std::collections::HashSet::<usize>::new();
+    for m in meshes {
+        for pr in m["primitives"].as_array().unwrap() {
+            for (_, v) in pr["attributes"].as_object().unwrap() {
+                used_accs.insert(v.as_u64().unwrap() as usize);
+            }
+            if let Some(ii) = pr["indices"].as_u64() {
+                used_accs.insert(ii as usize);
+            }
+        }
+    }
+    for n in nodes {
+        if let Some(ia) = n["extensions"]["EXT_mesh_gpu_instancing"]["attributes"].as_object() {
+            for (_, v) in ia {
+                used_accs.insert(v.as_u64().unwrap() as usize);
+            }
+        }
+    }
+    assert_eq!(used_accs.len(), accs.len(), "expected 0 dead accessors in P2b GLB");
+    let used_bvs: std::collections::HashSet<usize> =
+        accs.iter().map(|a| a["bufferView"].as_u64().unwrap() as usize).collect();
+    assert_eq!(used_bvs.len(), bvs.len(), "expected 0 dead bufferViews in P2b GLB");
+
     // Also confirm USDZ export succeeds cleanly (PK zip signature).
     let usdz = three_live_compiler::transcode_three_to_usdz(script).expect("P2b USDZ must compile");
     assert!(usdz.len() > 64 && &usdz[0..2] == b"PK", "expected valid USDZ zip archive");
 
-    // Also confirm extract_scene_raw path matches (24 seam-split vertices on Welded4x2).
+    // Also confirm extract_scene_raw path matches (24 seam-split vertices on Welded4x2,
+    // and multi-material non-WM group stays indexed/compacted to 4+4=8 verts instead of 10).
     let (raw_scene_opt, _) = three_live_compiler::validate_scene_source(script, "p2b_raw.js");
     let raw_scene = raw_scene_opt.expect("expected SceneGraph from validate_scene_source");
     let raw_welded =
@@ -12840,15 +12865,33 @@ fn test_p2b_world_metric_uvs_glb_and_usdz() {
         "extract_scene_raw must seam-split Welded4x2 to 24 verts"
     );
     assert_eq!(raw_welded.uvs.len(), 24);
+    let raw_multi =
+        raw_scene.meshes.iter().find(|m| m.name == "MultiMatBox").expect("raw MultiMatBox");
+    assert_eq!(raw_multi.positions.len(), 8, "non-WM group must stay compacted (4 + 4 verts)");
 
-    // Invalid uvSpace / tileSizeMeters emit TL202 diagnostics without panicking.
+    // Invalid uvSpace / tileSizeMeters emit TL202 on both node.userData.xr and material.userData.
     let bad_script = r#"
         const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
         m.name = 'BadUv';
         m.userData.xr = { material: { uvSpace: 'triplanar', tileSizeMeters: -2 } };
         scene.add(m);
+        const bm = new THREE.MeshStandardMaterial();
+        bm.userData = { uvSpace: 'planar', tileSizeMeters: 1e-40 };
+        const m2 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), bm);
+        m2.name = 'BadMatUv';
+        scene.add(m2);
     "#;
     let (_, bad_diags) = three_live_compiler::validate_scene_source(bad_script, "p2b_bad.js");
-    assert!(bad_diags.iter().any(|d| d.code == "TL202" && d.message.contains("uvSpace")));
-    assert!(bad_diags.iter().any(|d| d.code == "TL202" && d.message.contains("tileSizeMeters")));
+    assert!(bad_diags.iter().any(|d| d.code == "TL202"
+        && d.message.contains("BadUv")
+        && d.message.contains("uvSpace")));
+    assert!(bad_diags.iter().any(|d| d.code == "TL202"
+        && d.message.contains("BadUv")
+        && d.message.contains("tileSizeMeters")));
+    assert!(bad_diags.iter().any(|d| d.code == "TL202"
+        && d.message.contains("BadMatUv")
+        && d.message.contains("uvSpace")));
+    assert!(bad_diags.iter().any(|d| d.code == "TL202"
+        && d.message.contains("BadMatUv")
+        && d.message.contains("tileSizeMeters")));
 }

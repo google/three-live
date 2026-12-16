@@ -6225,7 +6225,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const kind = PRESET_NAMES.indexOf(name);
     const hasPrompt = Boolean(o) && o.prompt !== undefined && o.prompt !== null;
     const hasUvOpt =
-      Boolean(o) && (o.uvSpace !== undefined || o.tileSizeMeters !== undefined);
+      Boolean(o) && (o.uvSpace != null || o.tileSizeMeters != null);
     // An AI texture (B5) needs the pack; the preset (if any) is the fallback.
     const ai = hasPrompt ? aiTextureMaps(o, kind) : null;
     if (!o || (kind < 0 && !ai)) {
@@ -6244,7 +6244,10 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     }
     let key = '';
     try {
-      key = JSON.stringify([o, mat._presetTint]);
+      key = JSON.stringify([
+        hasUvOpt ? {...o, uvSpace: undefined, tileSizeMeters: undefined} : o,
+        mat._presetTint,
+      ]);
     } catch {
       key = name;
     }

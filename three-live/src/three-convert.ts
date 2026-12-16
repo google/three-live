@@ -76,6 +76,7 @@ import {
   type MaterialUvSpace,
   projectWorldMetricPrimitive,
   resolveWorldMetricUvSpec,
+  validateNodeMaterialUvs,
   type WorldMetricUvSpec,
 } from './world-metric-uv';
 
@@ -1882,11 +1883,12 @@ export function auditSceneForLowering(
     // Surface malformed `userData.xr` diagnostics (`TL202` array/tap shapes and,
     // when the full schema validator is registered, warning-level `TL201` keys).
     const rawXr = obj.userData?.xr;
+    const xrLabel = nodeName || 'node';
+    const validateXr = getSharedRegistry().validateXRTraits;
+    const hasFullXrValidator = typeof validateXr === 'function';
     if (rawXr && typeof rawXr === 'object') {
-      const label = nodeName || 'node';
-      const validateXr = getSharedRegistry().validateXRTraits;
-      if (typeof validateXr === 'function') {
-        for (const xd of validateXr(rawXr, label)) {
+      if (hasFullXrValidator) {
+        for (const xd of validateXr(rawXr, xrLabel)) {
           if (
             xd.severity !== 'info' &&
             (xd.code === 'TL201' || xd.code === 'TL202')
@@ -1907,7 +1909,7 @@ export function auditSceneForLowering(
             severity: 'warning',
             symbol: 'xr.tap',
             nodeName,
-            message: `userData.xr.tap on node '${label}' is not a supported trait.`,
+            message: `userData.xr.tap on node '${xrLabel}' is not a supported trait.`,
             hint: "Use node.userData.interactivity = { onSelect: [{ action: 'toggleTransform', ... }] } instead of userData.xr.tap.",
           });
         }
@@ -1917,7 +1919,7 @@ export function auditSceneForLowering(
             severity: 'warning',
             symbol: 'xr.explode',
             nodeName,
-            message: `userData.xr.explode on node '${label}' must be an object, not an array.`,
+            message: `userData.xr.explode on node '${xrLabel}' must be an object, not an array.`,
             hint: 'Use explode: { offset: [x, y, z] } or explode: { direction: [x, y, z], distance } instead of an array.',
           });
         }
@@ -1927,12 +1929,19 @@ export function auditSceneForLowering(
             severity: 'warning',
             symbol: 'xr.dimensions',
             nodeName,
-            message: `userData.xr.dimensions on node '${label}' must be an object, not an array.`,
+            message: `userData.xr.dimensions on node '${xrLabel}' must be an object, not an array.`,
             hint: "Use dimensions: { unit: 'mm', points: [{ from: [x, y, z], to: [x, y, z], label }] } instead of an array.",
           });
         }
       }
     }
+    validateNodeMaterialUvs(
+      obj,
+      xrLabel,
+      (code, message, hint) =>
+        push({code, severity: 'warning', nodeName, message, hint}),
+      !hasFullXrValidator,
+    );
 
     if (Array.isArray(obj.children)) {
       for (let i = obj.children.length - 1; i >= 0; i--) {
@@ -4221,11 +4230,56 @@ function serializeScene(
               }
             }
           };
+          const allowWmBase =
+            primMode === undefined &&
+            !(obj as any).isPoints &&
+            !(obj as any).isLine &&
+            !(obj as any).isLineSegments &&
+            !(obj as any).isLineLoop;
+          const baseOm = (obj as {material?: Material | Material[]}).material;
+          const baseOmList = Array.isArray(baseOm) ? baseOm : [baseOm];
+          const allPrimsWm =
+            allowWmBase &&
+            baseOmList.length > 0 &&
+            baseOmList.every(
+              (mm) =>
+                mm?.visible === false ||
+                resolveWorldMetricUvSpec(obj, geo, mm) !== null,
+            );
           addFloatAttr(geo.attributes.normal, 'NORMAL', 3);
-          addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
-          addFloatAttr(geo.attributes.uv1, 'TEXCOORD_1', 2);
-          if (geo.attributes.tangent?.itemSize === 4) {
-            addFloatAttr(geo.attributes.tangent, 'TANGENT', 4);
+          if (!allPrimsWm) {
+            addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
+          }
+          if (geo.attributes.uv1?.itemSize === 2) {
+            addFloatAttr(geo.attributes.uv1, 'TEXCOORD_1', 2);
+          }
+          const tanAttr = geo.attributes.tangent;
+          if (!allPrimsWm && tanAttr?.itemSize === 4 && tanAttr.array !== undefined) {
+            const tCnt = Math.min(
+              (tanAttr.count ?? 0) | 0,
+              ((tanAttr.array as ArrayLike<number>).length / 4) | 0,
+            );
+            if (tCnt >= vertexCount) {
+              const rawTan = sanitizeF32(tanAttr.array, vertexCount, 4);
+              const normTan = new Float32Array(vertexCount * 4);
+              // glTF 2.0 §3.7.2.1: unit xyz tangent vector and handedness w ∈ {-1, +1}.
+              for (let i = 0; i < vertexCount * 4; i += 4) {
+                const tx = rawTan[i]!, ty = rawTan[i + 1]!, tz = rawTan[i + 2]!;
+                const len = Math.hypot(tx, ty, tz);
+                const ok = Number.isFinite(len) && len > 1e-8;
+                normTan[i] = ok ? tx / len : 1;
+                normTan[i + 1] = ok ? ty / len : 0;
+                normTan[i + 2] = ok ? tz / len : 0;
+                normTan[i + 3] = rawTan[i + 3]! < 0 ? -1 : 1;
+              }
+              baseAttributes!.TANGENT = addAccessor(
+                normTan,
+                'VEC4',
+                34962,
+                5126,
+                vertexCount,
+              );
+            }
           }
 
           // Core glTF 2.0 skinning attributes (`JOINTS_0`/`WEIGHTS_0`)
@@ -4769,7 +4823,7 @@ function serializeScene(
             !(obj as any).isLineSegments &&
             !(obj as any).isLineLoop
           ) {
-            const wmSpec = resolveWorldMetricUvSpec(obj, geo, m, useGroups);
+            const wmSpec = resolveWorldMetricUvSpec(obj, geo, m);
             if (wmSpec) pendingWm.push([nodes.length, meshes.length, prim, wmSpec]);
           }
         };
@@ -8187,53 +8241,150 @@ function serializeScene(
 
   if (pendingWm.length) {
     const wmWorlds = resolveNodeWorldMatrices({nodes, scenes: [{nodes: rootNodeIndices}], scene: 0});
-    const wmDyn = collectDynamicUvNodes(nodes, nodeObjects, gltfAnimations, interactivityExt, meshes);
-    const wmSet = new Set(pendingWm.map((x) => x[2]));
+    const wmDyn = collectDynamicUvNodes(nodes, nodeObjects, gltfAnimations, interactivityExt, meshes, skins);
+    const wmSet = new Set<unknown>(pendingWm.map((x) => x[2]));
+    const meshRefs = new Map<number, number>();
+    for (const nd of nodes) if (nd?.mesh >= 0) meshRefs.set(nd.mesh, (meshRefs.get(nd.mesh) || 0) + 1);
+    const clonedMesh = new Map<number, number>();
     const credits = new Map<number, number>();
     const view = <T>(ai: number, C: new (b: ArrayBuffer, o: number, l: number) => T, k: number) => {
       const a = accessors[ai];
-      return new C(binBuf.buffer, bufferViews[a.bufferView].byteOffset + (a.byteOffset || 0), a.count * k);
+      return new C(binBuf.buffer, binBuf.byteOffset + bufferViews[a.bufferView].byteOffset + (a.byteOffset || 0), a.count * k);
     };
     const remapAcc = (ai: number, r: Uint32Array): number => {
       const a = accessors[ai], bv = bufferViews[a.bufferView];
-      const st = bv.byteStride || (+a.type[3] || 1) * (a.componentType < 5122 ? 1 : a.componentType === 5123 ? 2 : 4);
+      const bpc = a.componentType < 5122 ? 1 : a.componentType < 5124 ? 2 : 4;
+      const st = bv.byteStride || (+a.type[3] || 1) * bpc;
       const base = bv.byteOffset + (a.byteOffset || 0), dst = new Uint8Array(r.length * st);
-      for (let i = 0; i < r.length; i++) dst.set(binBuf.subarray(base + r[i]! * st, base + r[i]! * st + st), i * st);
-      let mn: number[] | undefined, mx: number[] | undefined;
-      if (a.min && st === 12 && r.length) {
-        const f = new Float32Array(dst.buffer);
-        mn = [Infinity, Infinity, Infinity]; mx = [-Infinity, -Infinity, -Infinity];
-        for (let i = 0; i < f.length; i++) { const k = i % 3, v = f[i]!; if (v < mn[k]!) mn[k] = v; if (v > mx[k]!) mx[k] = v; }
+      for (let i = 0; i < r.length; i++) {
+        const sb = base + r[i]! * st;
+        dst.set(binBuf.subarray(sb, sb + st), i * st);
       }
-      return addAccessor(dst, a.type, 34962, a.componentType, r.length, mn, mx, a.normalized, bv.byteStride);
+      let mn: number[] | undefined, mx: number[] | undefined;
+      if (a.min && a.componentType === 5126 && a.type === 'VEC3' && r.length) {
+        const dv = new DataView(dst.buffer, dst.byteOffset, dst.byteLength);
+        mn = [Infinity, Infinity, Infinity]; mx = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < r.length; i++) {
+          const ro = i * st;
+          for (let k = 0; k < 3; k++) {
+            const v = dv.getFloat32(ro + k * 4, true) || 0;
+            if (v < mn[k]!) mn[k] = v;
+            if (v > mx[k]!) mx[k] = v;
+          }
+        }
+      }
+      return addAccessor(dst, a.type, bv.target || 34962, a.componentType, r.length, mn, mx, a.normalized, bv.byteStride);
     };
-    const remapMap = (src: Record<string, number>, r: Uint32Array, skip?: string) => {
+    const remapMap = (src: Record<string, number>, r: Uint32Array, dropUvTan: boolean) => {
       const o: Record<string, number> = {};
-      for (const k in src) if (k !== skip) o[k] = remapAcc(src[k]!, r);
+      for (const k in src) {
+        if (dropUvTan && (k === 'TEXCOORD_0' || k === 'TANGENT')) continue;
+        o[k] = remapAcc(src[k]!, r);
+      }
       return o;
     };
-    for (const [nIdx, mIdx, prim, sp] of pendingWm) {
+    let replacedAny = false;
+    for (const [nIdx, mIdx0, prim0, sp] of pendingWm) {
+      let mIdx = mIdx0, prim = prim0;
+      let nm = clonedMesh.get(nIdx);
+      if (nm !== undefined || (meshRefs.get(mIdx0) || 0) > 1) {
+        const srcM = meshes[mIdx0], pi0 = srcM.primitives.indexOf(prim0);
+        if (nm === undefined) {
+          nm = meshes.length;
+          meshes.push({
+            ...srcM,
+            primitives: srcM.primitives.map((pr: any) => {
+              const cp = {...pr, attributes: {...pr.attributes}};
+              if (wmSet.has(pr)) wmSet.add(cp);
+              return cp;
+            }),
+          });
+          nodes[nIdx].mesh = nm;
+          clonedMesh.set(nIdx, nm);
+          meshRefs.set(mIdx0, meshRefs.get(mIdx0)! - 1);
+          credits.set(nm, 0);
+        }
+        mIdx = nm;
+        if (pi0 >= 0) prim = meshes[nm].primitives[pi0];
+      }
       const pi = prim.attributes.POSITION, ni = prim.attributes.NORMAL, ii = prim.indices;
+      const origV = accessors[pi].count;
+      const cr = credits.get(mIdx) ?? (meshes[mIdx].primitives.every((pr: unknown) => wmSet.has(pr)) ? origV : 0);
+      const mult = 1 + (prim.targets?.length || 0);
+      const maxAllowed = Math.floor(Math.max(0, securityLimits.maxVertices - totalVertices) / mult) + cr;
       const nSt = ni !== undefined && accessors[ni].componentType === 5120 ? 4 : 3;
+      const iCt = ii !== undefined ? accessors[ii].componentType : 0;
       const res = projectWorldMetricPrimitive(
         view(pi, Float32Array, 3),
         ni !== undefined ? (nSt === 4 ? view(ni, Int8Array, 4) : view(ni, Float32Array, 3)) : null,
-        ii !== undefined ? (accessors[ii].componentType === 5125 ? view(ii, Uint32Array, 1) : view(ii, Uint16Array, 1)) : null,
-        0, accessors[pi].count, wmWorlds[nIdx]!, wmDyn[nIdx] === 1, sp, nSt,
+        ii !== undefined ? (iCt === 5125 ? view(ii, Uint32Array, 1) : iCt === 5121 ? view(ii, Uint8Array, 1) : view(ii, Uint16Array, 1)) : null,
+        0, origV, wmWorlds[nIdx]!, wmDyn[nIdx] === 1, sp, nSt, maxAllowed,
       );
-      const cr = credits.get(mIdx) ?? (meshes[mIdx].primitives.every((pr: unknown) => wmSet.has(pr)) ? accessors[pi].count : 0);
-      const used = Math.min(cr, res.vertexCount);
-      credits.set(mIdx, cr - used);
-      const extra = (res.vertexCount - used) * (1 + (prim.targets?.length || 0));
-      if (extra > 0 && (totalVertices += extra) > securityLimits.maxVertices) {
-        throw new Error(`Scene exceeds maximum allowed vertices (${totalVertices}/${securityLimits.maxVertices})`);
-      }
       if (res.remap) {
-        prim.attributes = remapMap(prim.attributes, res.remap, 'TEXCOORD_0');
+        const used = Math.min(cr, res.vertexCount);
+        credits.set(mIdx, cr - used);
+        const extra = (res.vertexCount - used) * mult;
+        if (extra > 0 && (totalVertices += extra) > securityLimits.maxVertices) {
+          throw new Error(`Scene exceeds maximum allowed vertices (${totalVertices}/${securityLimits.maxVertices})`);
+        }
+        // Drop stale TANGENT on re-projected TEXCOORD_0 (glTF 2.0 clients derive MikkTSpace tangents).
+        prim.attributes = remapMap(prim.attributes, res.remap, true);
         prim.indices = addAccessor(res.indices!, 'SCALAR', 34963, res.vertexCount > 65535 ? 5125 : 5123, res.indices!.length);
-        if (prim.targets) prim.targets = prim.targets.map((tg: Record<string, number>) => remapMap(tg, res.remap!));
+        if (prim.targets) prim.targets = prim.targets.map((tg: Record<string, number>) => remapMap(tg, res.remap!, false));
+        replacedAny = true;
+      } else {
+        credits.set(mIdx, 0);
+        if (prim.attributes.TEXCOORD_0 !== undefined || prim.attributes.TANGENT !== undefined) {
+          delete prim.attributes.TANGENT;
+          replacedAny = true;
+        }
       }
       prim.attributes.TEXCOORD_0 = addAccessor(res.uvs, 'VEC2', 34962, 5126, res.vertexCount);
+    }
+    // Compact superseded accessors/bufferViews so seam splitting leaves 0 dead bytes.
+    if (replacedAny) {
+      const visitAcc = (fn: (ai: number) => number) => {
+        for (const gm of meshes) for (const pr of gm.primitives || []) {
+          for (const k in pr.attributes) pr.attributes[k] = fn(pr.attributes[k]);
+          if (pr.indices !== undefined) pr.indices = fn(pr.indices);
+          for (const tg of pr.targets || []) for (const k in tg) tg[k] = fn(tg[k]);
+        }
+        for (const nd of nodes) {
+          const ia = nd.extensions?.EXT_mesh_gpu_instancing?.attributes;
+          if (ia) for (const k in ia) ia[k] = fn(ia[k]);
+        }
+        for (const sk of skins) if (sk.inverseBindMatrices !== undefined) sk.inverseBindMatrices = fn(sk.inverseBindMatrices);
+        for (const an of gltfAnimations) for (const sm of an.samplers || []) { sm.input = fn(sm.input); sm.output = fn(sm.output); }
+      };
+      const usedA = new Uint8Array(accessors.length);
+      visitAcc((ai) => { usedA[ai] = 1; return ai; });
+      const aMap = new Int32Array(accessors.length).fill(-1);
+      const keptA: any[] = [];
+      for (let i = 0; i < accessors.length; i++) if (usedA[i]) { aMap[i] = keptA.length; keptA.push(accessors[i]); }
+      if (keptA.length < accessors.length) {
+        visitAcc((ai) => aMap[ai]!);
+        accessors.length = 0; accessors.push(...keptA);
+        const usedBv = new Uint8Array(bufferViews.length);
+        for (const a of accessors) usedBv[a.bufferView] = 1;
+        for (const im of images) if (typeof im.bufferView === 'number') usedBv[im.bufferView] = 1;
+        const bvMap = new Int32Array(bufferViews.length).fill(-1);
+        const keptBv: any[] = [];
+        let newOff = 0;
+        for (let i = 0; i < bufferViews.length; i++) if (usedBv[i]) {
+          bvMap[i] = keptBv.length;
+          keptBv.push({...bufferViews[i], byteOffset: newOff});
+          newOff += align4(bufferViews[i].byteLength);
+        }
+        const packed = new Uint8Array(newOff);
+        for (let i = 0; i < bufferViews.length; i++) if (bvMap[i]! >= 0) {
+          const ob = bufferViews[i];
+          packed.set(binBuf.subarray(ob.byteOffset, ob.byteOffset + ob.byteLength), keptBv[bvMap[i]!]!.byteOffset);
+        }
+        for (const a of accessors) a.bufferView = bvMap[a.bufferView]!;
+        for (const im of images) if (typeof im.bufferView === 'number') im.bufferView = bvMap[im.bufferView]!;
+        bufferViews.length = 0; bufferViews.push(...keptBv);
+        binBuf = packed; byteOffset = newOff;
+      }
     }
   }
 

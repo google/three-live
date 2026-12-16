@@ -48,13 +48,15 @@ class WorldMetricUvParityTest {
     assertTrue("Missing InstBox node", session.nodeIndexOf("InstBox") >= 0)
     assertTrue("Missing MultiMatBox node", session.nodeIndexOf("MultiMatBox") >= 0)
 
+    assertTrue("GLB too short", bytes.size >= 28)
     val le = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     val jsonLen = le.getInt(12)
+    val binStart = 20 + jsonLen + 8
+    assertTrue("GLB chunk bounds invalid", binStart <= bytes.size)
     val gltf =
       requireNotNull(
         MiniJson.parseObjectOrNull(String(bytes, 20, jsonLen, StandardCharsets.UTF_8))
       )
-    val binStart = 20 + jsonLen + 8
     val nodes = MiniJson.asList(gltf["nodes"])!!.mapNotNull { MiniJson.asMap(it) }
     val meshes = MiniJson.asList(gltf["meshes"])!!.mapNotNull { MiniJson.asMap(it) }
     val accs = MiniJson.asList(gltf["accessors"])!!.mapNotNull { MiniJson.asMap(it) }
@@ -77,8 +79,10 @@ class WorldMetricUvParityTest {
     }
 
     fun readU16(accIdx: Int): IntArray {
+      val acc = accs[accIdx]
+      assertEquals(5123, (acc["componentType"] as Number).toInt())
       val off = accOffset(accIdx)
-      val n = (accs[accIdx]["count"] as Number).toInt()
+      val n = (acc["count"] as Number).toInt()
       return IntArray(n) { le.getShort(off + it * 2).toInt() and 0xFFFF }
     }
 
