@@ -253,7 +253,18 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
       }
 
       var image = XRImageState()
-      if let imgIdx = XRJSON.number(texObj["source"]).flatMap({ Int(exactly: $0) }),
+      let texExts = XRJSON.object(texObj["extensions"])
+      let extImgIdx =
+        XRJSON.object(texExts?["EXT_texture_webp"])
+          .flatMap { XRJSON.number($0["source"]) }
+          .flatMap { Int(exactly: $0) }
+        ?? XRJSON.object(texExts?["KHR_texture_basisu"])
+          .flatMap { XRJSON.number($0["source"]) }
+          .flatMap { Int(exactly: $0) }
+      let resolvedImgIdx =
+        (extImgIdx.flatMap { ($0 >= 0 && $0 < rawImgs.count) ? $0 : nil })
+        ?? XRJSON.number(texObj["source"]).flatMap { Int(exactly: $0) }
+      if let imgIdx = resolvedImgIdx,
         imgIdx >= 0, imgIdx < rawImgs.count,
         let imgObj = XRJSON.object(rawImgs[imgIdx])
       {

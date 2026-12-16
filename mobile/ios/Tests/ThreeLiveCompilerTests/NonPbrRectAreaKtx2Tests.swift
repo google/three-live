@@ -83,6 +83,22 @@ final class NonPbrRectAreaKtx2Tests: XCTestCase {
     XCTAssertNotNil(session.tslMaterialGraph(at: 0))
     XCTAssertNotNil(session.tslMaterialGraph(at: 1))
     XCTAssertEqual(session.ktx2TextureCount, 1)
+    XCTAssertEqual(session.webpTextureCount, 0)
+
+    // P1b-ii: verify EXT_texture_webp detection and scene-graph image resolution parity
+    let webpRoot: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "images": [["mimeType": "image/webp", "uri": "data:image/webp;base64,UklGRg=="]],
+      "textures": [["extensions": ["EXT_texture_webp": ["source": 0]]]],
+      "materials": [["pbrMetallicRoughness": ["baseColorTexture": ["index": 0]]]],
+      "extensionsUsed": ["EXT_texture_webp"],
+      "extensionsRequired": ["EXT_texture_webp"],
+    ]
+    let webpSession = XRLiveRuntimeSession(gltf: webpRoot)
+    XCTAssertEqual(webpSession.webpTextureCount, 1)
+    XCTAssertEqual(webpSession.ktx2TextureCount, 0)
+    let webpSlots = XRMaterialTextureSlots.parseFromGLTF(webpRoot)
+    XCTAssertEqual(webpSlots.first?.texture(for: .baseColor)?.source.mimeType, "image/webp")
 
     let rectLight = try XCTUnwrap(
       session.punctualLights.first(where: { $0.type == "spot" && $0.rectWidth != nil }))

@@ -483,6 +483,59 @@ async function run() {
     assert.equal(externalTexScene.materials[0].map, null);
     assert.equal(externalTexScene.stats.textureCount, 0);
     externalTexScene.dispose();
+
+    // 5g. EXT_texture_webp source resolves when texture.source is omitted (and still blocks external URLs)
+    const webpTexScene = hydrateGLBDataToThree(
+      {
+        gltf: {
+          asset: {version: '2.0'},
+          extensionsUsed: ['EXT_texture_webp'],
+          extensionsRequired: ['EXT_texture_webp'],
+          images: [
+            {mimeType: 'image/webp', bufferView: 0},
+            {uri: 'https://evil.example/exfil.webp'},
+            {mimeType: 'image/png', bufferView: 1},
+          ],
+          textures: [
+            {extensions: {EXT_texture_webp: {source: 0}}},
+            {extensions: {EXT_texture_webp: {source: 1}}},
+            // When both source and EXT_texture_webp.source exist, WebP takes precedence per spec.
+            {source: 2, extensions: {EXT_texture_webp: {source: 0}}},
+          ],
+          materials: [
+            {
+              name: 'WebPMat',
+              pbrMetallicRoughness: {baseColorTexture: {index: 0}},
+            },
+            {
+              name: 'HostileWebPMat',
+              pbrMetallicRoughness: {baseColorTexture: {index: 1}},
+            },
+            {
+              name: 'WebPPrefMat',
+              pbrMetallicRoughness: {baseColorTexture: {index: 2}},
+            },
+          ],
+          nodes: [],
+        },
+        bin: new ArrayBuffer(0),
+        rawImages: [
+          {width: 2, height: 2, data: new Uint8Array(16).fill(200)},
+          undefined as any,
+          {width: 2, height: 2, data: new Uint8Array(16).fill(50)},
+        ],
+      },
+      THREE,
+    );
+    assert.ok(webpTexScene.materials[0].map !== null, 'EXT_texture_webp source should hydrate');
+    assert.equal(webpTexScene.materials[1].map, null, 'external EXT_texture_webp URI must be rejected');
+    assert.equal(
+      webpTexScene.materials[2].map?.image?.data?.[0],
+      200,
+      'EXT_texture_webp.source must take precedence over fallback texture.source',
+    );
+    assert.equal(webpTexScene.stats.textureCount, 2);
+    webpTexScene.dispose();
   }
 
   // -------------------------------------------------------------------------

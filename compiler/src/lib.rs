@@ -66,6 +66,8 @@ pub mod sim;
 #[cfg(feature = "boa")]
 pub mod spatial_lint;
 #[cfg(feature = "boa")]
+pub mod texture_compress;
+#[cfg(feature = "boa")]
 pub mod time;
 #[cfg(feature = "boa")]
 pub mod tsl;
@@ -121,6 +123,11 @@ mod boa_api {
     };
     pub use crate::sim::*;
     pub use crate::spatial_lint::*;
+    pub use crate::texture_compress::{
+        classify_gltf_image_roles, encode_jpeg_rgba_420, reencode_glb_textures,
+        reencode_glb_textures_with, TextureCompressOptions, TextureCompressStats, TextureFormat,
+        TextureRole,
+    };
     pub use crate::tsl::*;
 
     #[cfg(any(feature = "wasm", target_arch = "wasm32"))]

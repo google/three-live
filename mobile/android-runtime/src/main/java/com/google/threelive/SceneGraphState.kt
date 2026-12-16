@@ -179,7 +179,12 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
         }
 
         var image = ImageState()
-        val imgIdx = intOrNull(texObj["source"])
+        val texExts = MiniJson.asMap(texObj["extensions"])
+        val extImgIdx =
+          intOrNull(MiniJson.asMap(texExts?.get("EXT_texture_webp"))?.get("source"))
+            ?: intOrNull(MiniJson.asMap(texExts?.get("KHR_texture_basisu"))?.get("source"))
+        val imgIdx =
+          extImgIdx?.takeIf { it in rawImgs.indices } ?: intOrNull(texObj["source"])
         if (imgIdx != null && imgIdx in rawImgs.indices) {
           val imgObj = MiniJson.asMap(rawImgs[imgIdx])
           if (imgObj != null) {

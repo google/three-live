@@ -180,6 +180,8 @@ class GltfSceneIndex(gltfJson: String) {
 
   /** Number of textures declaring `KHR_texture_basisu` (KTX2). */
   val ktx2TextureCount: Int
+  /** Number of textures declaring `EXT_texture_webp` (WebP). */
+  val webpTextureCount: Int
 
   init {
     val root = MiniJson.parseObjectOrNull(gltfJson) ?: emptyMap()
@@ -606,6 +608,11 @@ class GltfSceneIndex(gltfJson: String) {
     ktx2TextureCount =
       rawTextures.count {
         MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(it)?.get("extensions"))?.get("KHR_texture_basisu")) !=
+          null
+      }
+    webpTextureCount =
+      rawTextures.count {
+        MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(it)?.get("extensions"))?.get("EXT_texture_webp")) !=
           null
       }
   }

@@ -83,6 +83,29 @@ impl From<CliGlbCompression> for three_live_compiler::GlbCompression {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliTextureFormat {
+    /// Lossless adaptive-filtered PNG (opaque auto-stripped to RGB8/Gray8; default).
+    Png,
+    /// Core glTF 2.0 JPEG for opaque baseColor/emissive only (alpha/normal/ORM stay PNG).
+    Jpeg,
+    /// EXT_texture_webp (lossy color, lossless normal/ORM via cwebp/ffmpeg/magick).
+    Webp,
+    /// KHR_texture_basisu KTX2 (ETC1S color, UASTC+Zstd linear normal/ORM via toktx).
+    Ktx2,
+}
+
+impl From<CliTextureFormat> for three_live_compiler::TextureFormat {
+    fn from(f: CliTextureFormat) -> Self {
+        match f {
+            CliTextureFormat::Png => Self::Png,
+            CliTextureFormat::Jpeg => Self::Jpeg,
+            CliTextureFormat::Webp => Self::Webp,
+            CliTextureFormat::Ktx2 => Self::Ktx2,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum DiagnosticFormat {
     Text,
     Json,
@@ -288,6 +311,14 @@ enum Commands {
         /// GLB geometry compression mode (none, quantize, or meshopt)
         #[arg(long, value_enum, default_value_t = CliGlbCompression::None)]
         compress: CliGlbCompression,
+
+        /// Embedded GLB texture encoding format (png, jpeg, webp, or ktx2)
+        #[arg(long, value_enum, default_value_t = CliTextureFormat::Png)]
+        texture_format: CliTextureFormat,
+
+        /// Lossy quality (1..=100) for color textures when --texture-format=jpeg|webp|ktx2
+        #[arg(long, default_value_t = 85, value_parser = clap::value_parser!(u8).range(1..=100))]
+        texture_quality: u8,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1115,8 +1146,45 @@ fn run_textures(command: TextureCommands) {
 fn run(command: Commands) {
     match command {
         Commands::Textures { command } => run_textures(command),
-        Commands::Convert { input, output, format, no_bake_animations, compress } => {
+        Commands::Convert {
+            input,
+            output,
+            format,
+            no_bake_animations,
+            compress,
+            texture_format,
+            texture_quality,
+        } => {
             let glb_compression: three_live_compiler::GlbCompression = compress.into();
+            let tex_opts = three_live_compiler::TextureCompressOptions {
+                format: texture_format.into(),
+                quality: texture_quality,
+            };
+            let maybe_reencode_textures = |glb: Vec<u8>| -> Vec<u8> {
+                if tex_opts.format == three_live_compiler::TextureFormat::Png {
+                    return glb;
+                }
+                match three_live_compiler::reencode_glb_textures(&glb, tex_opts) {
+                    Ok((out, stats)) => {
+                        if stats.converted > 0 {
+                            eprintln!(
+                                "Textures ({:?} q={}): converted {}, kept original {}, {} -> {} bytes",
+                                tex_opts.format,
+                                tex_opts.quality,
+                                stats.converted,
+                                stats.kept_png,
+                                stats.bytes_before,
+                                stats.bytes_after
+                            );
+                        }
+                        out
+                    }
+                    Err(err) => {
+                        eprintln!("GLB texture compression error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            };
             let asset_dir = three_live_compiler::active_asset_dir();
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
@@ -1168,22 +1236,38 @@ fn run(command: Commands) {
                 }
             };
 
+            let check_usdz_texture_format = || {
+                if matches!(
+                    tex_opts.format,
+                    three_live_compiler::TextureFormat::Webp
+                        | three_live_compiler::TextureFormat::Ktx2
+                ) {
+                    eprintln!(
+                        "Error: --texture-format={:?} is not supported for USDZ output (use png or jpeg).",
+                        tex_opts.format
+                    );
+                    std::process::exit(1);
+                }
+            };
+
             let (result_bytes, ext) = if is_input_glb {
                 let resolved_input = maybe_resolve_glb(input_bytes);
                 match target_format {
-                    Format::Usdz => match transcode_glb_to_usdz(&resolved_input) {
-                        Ok(bytes) => (bytes, "usdz"),
-                        Err(err) => {
-                            eprintln!("GLB to USDZ transcoding error: {}", err);
-                            std::process::exit(1);
+                    Format::Usdz => {
+                        check_usdz_texture_format();
+                        let tex_encoded = maybe_reencode_textures(resolved_input);
+                        match transcode_glb_to_usdz(&tex_encoded) {
+                            Ok(bytes) => (bytes, "usdz"),
+                            Err(err) => {
+                                eprintln!("GLB to USDZ transcoding error: {}", err);
+                                std::process::exit(1);
+                            }
                         }
-                    },
+                    }
                     Format::Glb => {
+                        let tex_encoded = maybe_reencode_textures(resolved_input);
                         if glb_compression != three_live_compiler::GlbCompression::None {
-                            match three_live_compiler::compress_glb(
-                                &resolved_input,
-                                glb_compression,
-                            ) {
+                            match three_live_compiler::compress_glb(&tex_encoded, glb_compression) {
                                 Ok(bytes) => (bytes, "glb"),
                                 Err(err) => {
                                     eprintln!("GLB compression error: {}", err);
@@ -1191,10 +1275,12 @@ fn run(command: Commands) {
                                 }
                             }
                         } else {
-                            if asset_dir.is_none() {
+                            if asset_dir.is_none()
+                                && tex_opts.format == three_live_compiler::TextureFormat::Png
+                            {
                                 println!("Input is already GLB; nothing to convert.");
                             }
-                            (resolved_input, "glb")
+                            (tex_encoded, "glb")
                         }
                     }
                 }
@@ -1226,7 +1312,7 @@ fn run(command: Commands) {
                             } else {
                                 bytes
                             };
-                            let resolved = maybe_resolve_glb(pre_pooled);
+                            let resolved = maybe_reencode_textures(maybe_resolve_glb(pre_pooled));
                             let packed =
                                 if glb_compression == three_live_compiler::GlbCompression::None {
                                     Ok(three_live_compiler::pool_glb_buffer_views(&resolved)
@@ -1248,13 +1334,16 @@ fn run(command: Commands) {
                         }
                     },
                     Format::Usdz => {
-                        if asset_dir.is_some() {
+                        check_usdz_texture_format();
+                        if asset_dir.is_some()
+                            || tex_opts.format == three_live_compiler::TextureFormat::Jpeg
+                        {
                             match three_live_compiler::transcode_three_to_glb_with_options(
                                 &script,
                                 !no_bake_animations,
                             ) {
                                 Ok(glb) => {
-                                    let resolved = maybe_resolve_glb(glb);
+                                    let resolved = maybe_reencode_textures(maybe_resolve_glb(glb));
                                     match transcode_glb_to_usdz(&resolved) {
                                         Ok(bytes) => (bytes, "usdz"),
                                         Err(err) => {
