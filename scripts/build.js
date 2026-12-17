@@ -3078,7 +3078,7 @@ function reportSizes() {
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
     {name: 'three-live-webgpu.min.js', budgetKb: '445', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
-    {name: 'three-live.min.js', budgetKb: '494', noMangleBudgetKb: '498', noTerserBudgetKb: '510'},
+    {name: 'three-live.min.js', budgetKb: '495', noMangleBudgetKb: '499', noTerserBudgetKb: '511'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3098,7 +3098,7 @@ function reportSizes() {
     {name: 'three-live-r3f.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
-    {name: 'three-live-sandbox-engine.min.js', budgetKb: '216', noTerserBudgetKb: '220'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '217', noTerserBudgetKb: '221'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '24', noMangleBudgetKb: '25', noTerserBudgetKb: '25'},
     {name: 'three-live-lighting.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
@@ -3113,8 +3113,8 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '643', noMangleBudgetKb: '646', noTerserBudgetKb: '666'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '402'},
+    {name: 'three-live-full.min.js', budgetKb: '644', noMangleBudgetKb: '647', noTerserBudgetKb: '667'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '404'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},

@@ -79,6 +79,15 @@ type AnyRec = Record<string, any>;
 /** Worker-global shim for a real V8 isolate (`worker_threads`), then the sandbox source. */
 const SHIM = `
 const {parentPort, workerData} = require('worker_threads');
+// Node 22.x loads undici's llhttp WASM via an async lazyllhttp() call that reads
+// globalThis.WebAssembly.instantiate after worker bootstrap; sandboxWorkerMain
+// revokes WebAssembly (matching a browser Web Worker where undici does not exist).
+const isNodeUndiciLlhttp = (e) => {
+  const s = String((e && e.stack) || '');
+  return s.includes('node:internal/deps/undici/undici') && s.includes('lazyllhttp');
+};
+process.on('unhandledRejection', (e) => { if (!isNodeUndiciLlhttp(e)) throw e; });
+process.on('uncaughtException', (e) => { if (!isNodeUndiciLlhttp(e)) throw e; });
 globalThis.self = globalThis;
 let handler = null;
 Object.defineProperty(globalThis, 'onmessage', {configurable: true, get() { return handler; }, set(f) { handler = f; }});
@@ -94,6 +103,8 @@ let liveFills = 0;
 let maxConcurrentFills = 0;
 const reports: AnyRec[] = [];
 const fillResults: AnyRec[] = [];
+const rawTypes: string[] = [];
+let lastWorkerErrStack: string | null = null;
 let onFillWorkerCreated: ((w: ThreadWorker) => void) | null = null;
 let onWorkerPostMessage: ((w: ThreadWorker, m: AnyRec, t?: unknown[]) => void) | null = null;
 
@@ -117,6 +128,9 @@ class ThreadWorker {
     this.w = new NodeWorker(SHIM, {eval: true, workerData: src});
     this.w.on('message', (d: AnyRec) => {
       if (this.terminated) return;
+      if (d && typeof d.type === 'string' && rawTypes.length < 50) {
+        rawTypes.push(`${this.isFill ? 'F:' : 'W:'}${d.type}`);
+      }
       if (d && d.type === 'PRESET_CACHE') reports.push(d);
       if (d && d.type === 'PRESET_FILL_RESULT') fillResults.push(d);
       if (this.holdIncoming) {
@@ -126,6 +140,7 @@ class ThreadWorker {
       this.onmessage?.({data: d});
     });
     this.w.on('error', (e) => {
+      lastWorkerErrStack = (e && (e as Error).stack) || String(e);
       if (!this.terminated) this.onerror?.({message: String(e)});
     });
     if (this.isFill && onFillWorkerCreated) onFillWorkerCreated(this);
@@ -824,8 +839,22 @@ async function workerTests(): Promise<void> {
     const beforeFill = fillSpawned;
     reports.length = 0;
     fillResults.length = 0;
+    rawTypes.length = 0;
+    lastWorkerErrStack = null;
     const r1 = await exec(script, {presetCache: cache});
     await cache.flush();
+    if (!r1.glb || cache.size !== 6) {
+      console.error('run 1 diag:', {
+        err: r1.error?.message ?? null,
+        workerStack: lastWorkerErrStack,
+        glbLen: r1.glb?.length ?? null,
+        size: cache.size,
+        reports: reports.length,
+        fills: fillSpawned - beforeFill,
+        fillResults: fillResults.length,
+        rawTypes: rawTypes.slice(0, 20),
+      });
+    }
     ok(
       r1.glb &&
         cache.size === 6 &&
