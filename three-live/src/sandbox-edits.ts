@@ -16,8 +16,10 @@
 import {type GLBData, toGLBData} from './glb-utils';
 import {materializeRawImages} from './raw-image';
 import {
+  autoCompactSceneDocument,
   editTargets,
   prepareSceneEdit,
+  type SceneAutoCompact,
   type SceneAppendEditOptions,
   type SceneEditConstraints,
   type SceneEditOp,
@@ -37,19 +39,29 @@ interface SandboxReplacementSource {
   readonly replacement?: SceneReplaceEditOptions['replacement'];
 }
 
+interface SandboxEditPolicy {
+  /**
+   * Compact append/remove results once detached content wastes enough BIN
+   * (default `true` = 4 MiB or 25% of the BIN; see `compactSceneDocument`).
+   */
+  readonly autoCompact?: SceneAutoCompact;
+}
+
 /**
  * A node edit: like `SceneEditOptions`, with the replacement as a script.
  * `op: 'append'` adds the compiled subtree under `parent` (optionally with a
  * `transform`); `op: 'remove'` needs neither `replacementScript` nor
  * `replacement`.
  */
-export type SandboxNodeEdit =
-  | (Omit<SceneReplaceEditOptions, 'replacement'> & SandboxReplacementSource)
-  | (Omit<SceneAppendEditOptions, 'replacement'> & SandboxReplacementSource)
-  | (Omit<SceneRemoveEditOptions, 'replacement'> & {
-      readonly replacementScript?: undefined;
-      readonly replacement?: undefined;
-    });
+export type SandboxNodeEdit = SandboxEditPolicy &
+  (
+    | (Omit<SceneReplaceEditOptions, 'replacement'> & SandboxReplacementSource)
+    | (Omit<SceneAppendEditOptions, 'replacement'> & SandboxReplacementSource)
+    | (Omit<SceneRemoveEditOptions, 'replacement'> & {
+        readonly replacementScript?: undefined;
+        readonly replacement?: undefined;
+      })
+  );
 
 export interface SandboxNodeEditResult {
   /**
@@ -122,17 +134,28 @@ export const editSandboxedNode: EditSandboxedNode = async (
   );
   const failed = prepared.constraints.filter((c) => !c.passed);
   const applied = failed.length === 0;
+  const op = edit.op ?? 'replace';
+  const warnings = [...(edit.warnings ?? []), ...prepared.warnings];
+  let reclaimed = 0;
+  if (applied && op !== 'replace') {
+    [prepared.model, reclaimed] = autoCompactSceneDocument(
+      prepared.model,
+      edit.autoCompact,
+      warnings,
+    );
+  }
   const receipt: SceneEditReceipt = {
     editId: nextEditId++,
     revision: 1,
     status: applied ? 'accepted' : 'rejected',
     applied,
-    op: edit.op ?? 'replace',
+    op,
     targets: editTargets(sceneEdit),
     constraints: prepared.constraints,
     errors: failed.map((c) => `Constraint failed: ${c.name}`),
-    warnings: [...(edit.warnings ?? []), ...prepared.warnings],
+    warnings,
     undoDepth: 0,
+    ...(reclaimed ? {reclaimedBytes: reclaimed} : {}),
   };
   return {
     scene: applied ? sandbox.hydrate(prepared.model, THREE, options) : null,

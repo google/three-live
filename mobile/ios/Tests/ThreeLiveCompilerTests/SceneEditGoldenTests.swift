@@ -79,7 +79,8 @@ final class SceneEditGoldenTests: XCTestCase {
 
   private func binOf(_ glb: Data) -> Data {
     let b = [UInt8](glb)
-    return Data(b[(28 + jsonLen(b))...])
+    let start = 28 + jsonLen(b)
+    return start <= b.count ? Data(b[start...]) : Data()
   }
 
   private func withJson(_ glb: Data, _ mutate: (inout [String: Any]) -> Void) throws -> Data {
@@ -280,8 +281,23 @@ final class SceneEditGoldenTests: XCTestCase {
       op: try XCTUnwrap(SceneEditOp(rawValue: (o["op"] as? String) ?? "")),
       parent: o["parent"] as? String,
       transform: transform,
-      copyMaterialFrom: o["copyMaterialFrom"] as? String
+      copyMaterialFrom: o["copyMaterialFrom"] as? String,
+      targets: (o["target"] as? [String]) ?? []
     )
+  }
+
+  /// Order-sensitive JSON equality with numbers compared as doubles.
+  private func jsonEqual(_ a: Any?, _ b: Any?) -> Bool {
+    if let x = num(a), let y = num(b) { return abs(x - y) <= 1e-9 * max(1, abs(y)) }
+    if let x = a as? String, let y = b as? String { return x == y }
+    if let x = XRJSON.bool(a), let y = XRJSON.bool(b) { return x == y }
+    if let x = a as? [Any], let y = b as? [Any] {
+      return x.count == y.count && zip(x, y).allSatisfy { jsonEqual($0, $1) }
+    }
+    if let x = a as? [String: Any], let y = b as? [String: Any] {
+      return Set(x.keys) == Set(y.keys) && x.keys.allSatisfy { jsonEqual(x[$0], y[$0]) }
+    }
+    return (a == nil || a is NSNull) && (b == nil || b is NSNull)
   }
 
   private func message(_ block: () throws -> Void) -> String? {
@@ -305,11 +321,14 @@ final class SceneEditGoldenTests: XCTestCase {
     let tol = num(golden["tolerance"]) ?? 1e-5
     assertSummary("base", try summarize(base), try XCTUnwrap(golden["base"] as? [String: Any]), tol)
     let cases = try XCTUnwrap(golden["cases"] as? [[String: Any]])
-    XCTAssertEqual(cases.count, 10)
+    XCTAssertEqual(cases.count, 13)
     for c in cases {
       let name = (c["name"] as? String) ?? "?"
       let opts = try options(from: try XCTUnwrap(c["options"] as? [String: Any]))
-      let replacement: Data? = opts.op == .remove ? nil : rep
+      let caseRep = try (c["replacement"] as? String).map {
+        try Data(contentsOf: dir.appendingPathComponent($0))
+      } ?? rep
+      let replacement: Data? = opts.op == .remove ? nil : caseRep
       let prepared = try SceneEditor.prepareSceneEditResult(
         baseGlb: base, replacementGlb: replacement, options: opts)
       XCTAssertEqual(prepared.warnings, (c["warnings"] as? [String]) ?? [], "\(name) warnings")
@@ -319,6 +338,17 @@ final class SceneEditGoldenTests: XCTestCase {
       XCTAssertEqual(prepared.constraints, expectedChecks, "\(name) constraints")
       let expected = try XCTUnwrap(c["expected"] as? [String: Any])
       assertSummary(name, try summarize(prepared.glb), expected, tol)
+      // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
+      let compactedExpected = try XCTUnwrap(c["compacted"] as? [String: Any])
+      let compaction = SceneEditor.compactSceneDocument(prepared.glb)
+      XCTAssertEqual(compaction.compacted, XRJSON.bool(compactedExpected["changed"]) == true, "\(name) changed")
+      XCTAssertEqual(compaction.warnings, [], "\(name) compaction warnings")
+      assertSummary("\(name) compacted", try summarize(compaction.glb), compactedExpected, tol)
+      XCTAssertEqual(
+        compaction.reclaimedBytes, Int(num(compactedExpected["reclaimedBytes"]) ?? -1), "\(name) reclaimed")
+      XCTAssertEqual(
+        binOf(compaction.glb).count, Int(num(compactedExpected["binByteLength"]) ?? -1), "\(name) compacted BIN")
+      let autoCompacted = XRJSON.bool(c["autoCompacted"]) == true
 
       // preview -> accept -> undo restores the base bytes exactly.
       let editor = SceneEditor(baseGlb: base)
@@ -327,6 +357,7 @@ final class SceneEditGoldenTests: XCTestCase {
       let pv = try editor.previewNodeEdit(replacementGlb: replacement, options: opts)
       XCTAssertEqual(pv.op, opts.op)
       XCTAssertEqual(pv.warnings, prepared.warnings)
+      XCTAssertEqual(pv.reclaimedBytes, autoCompacted ? compaction.reclaimedBytes : nil, "\(name) auto-compaction")
       if expectedChecks.contains(where: { !$0.passed }) {
         XCTAssertEqual(pv.status, .rejected, "\(name) rejected")
         XCTAssertEqual(pv.errors, ["Edit constraints failed"])
@@ -336,10 +367,209 @@ final class SceneEditGoldenTests: XCTestCase {
         continue
       }
       _ = try editor.acceptNodeEdit()
-      assertSummary("\(name) accepted", try summarize(editor.currentGlb), expected, tol)
+      assertSummary(
+        "\(name) accepted", try summarize(editor.currentGlb), autoCompacted ? compactedExpected : expected, tol)
       _ = try editor.undoNodeEdit()
       XCTAssertEqual(editor.currentGlb, base, "\(name) undo")
     }
+
+    // Reference remapping: the full compacted glTF matches Web.
+    let refsGolden = try XCTUnwrap(golden["compactionRefs"] as? [String: Any])
+    let refsGlb = try Data(contentsOf: dir.appendingPathComponent(try XCTUnwrap(refsGolden["file"] as? String)))
+    let refs = SceneEditor.compactSceneDocument(refsGlb)
+    XCTAssertEqual(refs.warnings, [])
+    XCTAssertEqual(refs.reclaimedBytes, Int(num(refsGolden["reclaimedBytes"]) ?? -1))
+    XCTAssertEqual(binOf(refs.glb).count, Int(num(refsGolden["binByteLength"]) ?? -1))
+    let refsJson = try unpackJson(refs.glb)
+    let refsText = String(
+      data: try JSONSerialization.data(withJSONObject: refsJson, options: [.sortedKeys]), encoding: .utf8) ?? ""
+    XCTAssertTrue(jsonEqual(refsJson, refsGolden["gltf"]), "compaction_refs glTF mismatch: \(refsText)")
+  }
+
+  func testMultiTargetCompactionAndBoundedGrowth() throws {
+    let dir = goldenDir()
+    let base = try Data(contentsOf: dir.appendingPathComponent("base.glb"))
+    let rep = try Data(contentsOf: dir.appendingPathComponent("replacement.glb"))
+    let refsGlb = try Data(contentsOf: dir.appendingPathComponent("compaction_refs.glb"))
+
+    // Multi-target replace/remove; receipts list every target.
+    let multi = try SceneEditor.prepareSceneEditResult(
+      baseGlb: base, replacementGlb: rep, options: SceneEditOptions(targets: ["Table", "Lamp"]))
+    XCTAssertEqual(try summarize(multi.glb).nodes.filter { $0.name == "HotPad" }.count, 2)
+    XCTAssertEqual(
+      message {
+        _ = try SceneEditor.prepareSceneEditResult(
+          baseGlb: base, replacementGlb: rep, options: SceneEditOptions(targets: ["Lamp", "LampShade"]))
+      }, "Overlapping edit targets")
+    XCTAssertEqual(
+      message {
+        _ = try SceneEditor.prepareSceneEditResult(
+          baseGlb: base, replacementGlb: rep, options: SceneEditOptions(op: .append, targets: ["Lamp", "Table"]))
+      }, "op 'append' takes a single `parent` (`target` is an alias)")
+    XCTAssertEqual(
+      SceneEditor.editTargets(SceneEditOptions(target: "Lamp", op: .remove, targets: ["Table"])), ["Lamp", "Table"])
+    let multiEditor = SceneEditor(baseGlb: base)
+    let mr = try multiEditor.previewNodeEdit(options: SceneEditOptions(op: .remove, targets: ["Lamp", "Table"]))
+    XCTAssertEqual(mr.targets, ["Lamp", "Table"])
+    XCTAssertEqual(try summarize(multiEditor.currentGlb).nodes.count, 6)
+    XCTAssertEqual(
+      message {
+        _ = try SceneEditor.prepareSceneEditResult(
+          baseGlb: base, replacementGlb: nil, options: SceneEditOptions(op: .compact))
+      }, "Unknown edit op \"compact\"")
+
+    // Fail closed: unprovable references leave the document untouched.
+    func mutateIx(_ glb: Data, _ f: @escaping (inout [[String: Any]]) -> Void) throws -> Data {
+      try withJson(glb) {
+        var ext = ($0["extensions"] as? [String: Any]) ?? [:]
+        var ix = (ext["KHR_interactivity"] as? [String: Any]) ?? [:]
+        var graphs = (ix["graphs"] as? [[String: Any]]) ?? []
+        var nodes = (graphs[0]["nodes"] as? [[String: Any]]) ?? []
+        f(&nodes)
+        graphs[0]["nodes"] = nodes
+        ix["graphs"] = graphs
+        ext["KHR_interactivity"] = ix
+        $0["extensions"] = ext
+      }
+    }
+    let dangling = try mutateIx(refsGlb) {
+      $0.append(["op": "pointer/get", "configuration": ["pointer": ["value": ["/nodes/4/translation"]]]])
+    }
+    let skipped = SceneEditor.compactSceneDocument(dangling)
+    XCTAssertFalse(skipped.compacted)
+    XCTAssertEqual(skipped.glb, dangling)
+    XCTAssertEqual(skipped.warnings, ["Compaction skipped: Edit detaches resource referenced by pointer"])
+    let dynamic = try mutateIx(refsGlb) { $0[1]["values"] = ["n": ["node": 0, "socket": "value"] as [String: Any]] as [String: Any] }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(dynamic).warnings,
+      ["Compaction skipped: Dynamic interactivity reference cannot be remapped"])
+    let sceneless = try withJson(base) {
+      $0.removeValue(forKey: "scenes")
+      $0.removeValue(forKey: "scene")
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(sceneless).warnings, ["Compaction skipped: Document has no scenes"])
+    let noop = SceneEditor.compactSceneDocument(base)
+    XCTAssertEqual(noop.reclaimedBytes, 0)
+    XCTAssertFalse(noop.compacted)
+    XCTAssertEqual(noop.glb, base)
+    XCTAssertEqual(noop.warnings, [])
+    var idleApplied = 0
+    let idle = SceneEditor(baseGlb: base)
+    idle.onApplyModel = { _ in idleApplied += 1 }
+    let idleRc = try idle.compact()
+    XCTAssertFalse(idleRc.applied)
+    XCTAssertEqual(idleApplied, 0)
+    XCTAssertEqual(idle.revision, 0)
+    // Material MSFT_lod ids must resolve; MOZ_hubs node links fail closed.
+    let badLod = try withJson(refsGlb) {
+      var mats = ($0["materials"] as? [[String: Any]]) ?? []
+      mats[1]["extensions"] = ["MSFT_lod": ["ids": [7]]]
+      $0["materials"] = mats
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(badLod).warnings, ["Compaction skipped: Detached MSFT_lod material"])
+    let hubs = try withJson(refsGlb) {
+      $0["extensionsUsed"] = (($0["extensionsUsed"] as? [String]) ?? []) + ["MOZ_hubs_components"]
+      var ns = ($0["nodes"] as? [[String: Any]]) ?? []
+      ns[2]["extensions"] = self.js(
+        #"{"MOZ_hubs_components":{"link":{"target":{"__mhc_link_type":"node","index":5}}}}"#)
+      $0["nodes"] = ns
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(hubs).warnings,
+      ["Compaction skipped: Unsupported MOZ_hubs_components node link"])
+    let sceneHubs = try withJson(refsGlb) {
+      $0["extensionsUsed"] = (($0["extensionsUsed"] as? [String]) ?? []) + ["MOZ_hubs_components"]
+      var sc = ($0["scenes"] as? [[String: Any]]) ?? []
+      sc[0]["extensions"] = self.js(#"{"MOZ_hubs_components":{"link":{"__mhc_link_type":"node","index":5}}}"#)
+      $0["scenes"] = sc
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(sceneHubs).warnings,
+      ["Compaction skipped: Unsupported MOZ_hubs_components node link"])
+    // Aliased bufferViews would be repacked twice: never grow the BIN.
+    let aliased = try withJson(base) {
+      var bvs = ($0["bufferViews"] as? [[String: Any]]) ?? []
+      bvs.append(["buffer": 0, "byteOffset": 0, "byteLength": 96])
+      $0["bufferViews"] = bvs
+      var accs = ($0["accessors"] as? [[String: Any]]) ?? []
+      var a2 = accs[0]
+      a2["bufferView"] = 2
+      accs.append(a2)
+      $0["accessors"] = accs
+      $0["meshes"] = self.js(
+        #"[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]},{"primitives":[{"attributes":{"POSITION":2},"indices":1,"material":1}]}]"#)
+    }
+    let grown = SceneEditor.compactSceneDocument(aliased)
+    XCTAssertFalse(grown.compacted)
+    XCTAssertEqual(grown.glb, aliased)
+    XCTAssertEqual(grown.warnings, ["Compaction skipped: Compaction would grow the BIN"])
+    // The cheap estimate skips the full measurement (and its warnings) when nothing is reclaimable.
+    let appendedDynamic = try SceneEditor.prepareSceneEditResult(
+      baseGlb: try mutateIx(refsGlb) { $0[1]["values"] = ["n": ["node": 0, "socket": "value"] as [String: Any]] as [String: Any] },
+      replacementGlb: rep, options: SceneEditOptions(op: .append, parent: "Room"))
+    var quiet: [String] = []
+    let estimateOnly = try SceneEditor.autoCompactSceneDocument(
+      appendedDynamic.glb, SceneEditAutoCompact(minWastedRatio: 0.9), &quiet)
+    XCTAssertEqual(estimateOnly.1, 0)
+    XCTAssertEqual(quiet, [])
+    XCTAssertThrowsError(
+      try SceneEditor.autoCompactSceneDocument(base, SceneEditAutoCompact(minWastedRatio: .infinity), &quiet))
+
+    // compact(): explicit, not an undo step, undo stays byte-exact.
+    let manual = SceneEditor(baseGlb: base, autoCompact: .disabled)
+    _ = try manual.previewNodeEdit(replacementGlb: rep, options: SceneEditOptions(op: .append, parent: "Counter"))
+    XCTAssertEqual(message { _ = try manual.compact() }, "Accept or reject the active preview before compacting")
+    _ = try manual.acceptNodeEdit()
+    let afterAppend = manual.currentGlb
+    let pv = try manual.previewNodeEdit(options: SceneEditOptions(target: "HotPad", op: .remove))
+    XCTAssertNil(pv.reclaimedBytes)
+    _ = try manual.acceptNodeEdit()
+    let detached = try summarize(manual.currentGlb)
+    XCTAssertEqual(detached.rawNodeCount, 8)
+    let cr = try manual.compact()
+    XCTAssertEqual(cr.status, .accepted)
+    XCTAssertEqual(cr.op, .compact)
+    XCTAssertTrue(cr.applied)
+    XCTAssertEqual(cr.reclaimedBytes, 176)
+    XCTAssertEqual(cr.undoDepth, 2)
+    let compacted = try summarize(manual.currentGlb)
+    XCTAssertEqual(compacted.rawNodeCount, 6)
+    XCTAssertEqual(compacted.nodes.map { $0.name }, detached.nodes.map { $0.name })
+    _ = try manual.undoNodeEdit()
+    XCTAssertEqual(manual.currentGlb, afterAppend)
+    _ = try manual.undoNodeEdit()
+    XCTAssertEqual(manual.currentGlb, base)
+    let invalid = SceneEditor(baseGlb: base, autoCompact: SceneEditAutoCompact(minWastedRatio: -1))
+    XCTAssertEqual(
+      message { _ = try invalid.previewNodeEdit(options: SceneEditOptions(target: "Lamp", op: .remove)) },
+      "Invalid autoCompact threshold")
+
+    // 50 append/remove/undo cycles stay bounded with the default auto-compaction.
+    func cycles(_ policy: SceneEditAutoCompact) throws -> (maxBin: Int, maxNodes: Int, last: Data) {
+      let editor = SceneEditor(baseGlb: base, autoCompact: policy)
+      var maxBin = 0
+      var maxNodes = 0
+      for _ in 0..<50 {
+        _ = try editor.previewNodeEdit(replacementGlb: rep, options: SceneEditOptions(op: .append, parent: "Counter"))
+        _ = try editor.acceptNodeEdit()
+        _ = try editor.previewNodeEdit(options: SceneEditOptions(target: "HotPad", op: .remove))
+        _ = try editor.acceptNodeEdit()
+        _ = try editor.undoNodeEdit()
+        _ = try editor.previewNodeEdit(options: SceneEditOptions(target: "HotPad", op: .remove))
+        _ = try editor.acceptNodeEdit()
+        maxBin = max(maxBin, binOf(editor.currentGlb).count)
+        maxNodes = max(maxNodes, try summarize(editor.currentGlb).rawNodeCount)
+      }
+      return (maxBin, maxNodes, editor.currentGlb)
+    }
+    let bounded = try cycles(SceneEditAutoCompact())
+    XCTAssertLessThanOrEqual(bounded.maxBin, 2 * (168 + 176))
+    XCTAssertLessThanOrEqual(bounded.maxNodes, 8)
+    XCTAssertEqual(try summarize(bounded.last).nodes.map { $0.name }, try summarize(base).nodes.map { $0.name })
+    let unbounded = try cycles(.disabled)
+    XCTAssertGreaterThanOrEqual(unbounded.maxBin, 168 + 50 * 176)
   }
 
   func testAppendRemoveSemanticsGuardsAndHardening() throws {

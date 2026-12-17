@@ -124,7 +124,7 @@ internal object SceneEditCore {
 
   private fun children(n: Map<String, Any?>?): List<Any?> = arr(n?.get("children")) ?: emptyList()
 
-  private fun meshoptExt(holder: Any?): MutableMap<String, Any?>? {
+  internal fun meshoptExt(holder: Any?): MutableMap<String, Any?>? {
     val ext = obj(obj(holder)?.get("extensions")) ?: return null
     return obj(ext["KHR_meshopt_compression"]) ?: obj(ext["EXT_meshopt_compression"])
   }
@@ -479,6 +479,14 @@ internal object SceneEditCore {
 
   // ---- Compaction ---------------------------------------------------------------------------
 
+  /** True when [v] (any JSON value) contains an object key [key] at any depth. */
+  fun hasKey(v: Any?, key: String): Boolean =
+    when (v) {
+      is Map<*, *> -> v.containsKey(key) || v.values.any { hasKey(it, key) }
+      is List<*> -> v.any { hasKey(it, key) }
+      else -> false
+    }
+
   private fun compactList(g: MutableMap<String, Any?>, key: String, live: Set<Int>): Map<Int, Int> {
     val remap = HashMap<Int, Int>()
     val src = arr(g[key]) ?: return remap
@@ -520,7 +528,11 @@ internal object SceneEditCore {
       }
     }
 
+    val nodeCount = arr(g["nodes"])?.size ?: 0
     val nodeMap = compactList(g, "nodes", liveNodes)
+    if (nodeMap.size != nodeCount && hasKey(g, "__mhc_link_type")) {
+      fail("Unsupported MOZ_hubs_components node link")
+    }
     for (s in arr(g["scenes"]) ?: emptyList()) {
       val sm = obj(s) ?: continue
       val sn = arr(sm["nodes"]) ?: continue
@@ -643,9 +655,25 @@ internal object SceneEditCore {
       }
     }
     visitMeshAndAnimRefs()
+    // Material-level MSFT_lod: lower LODs stay live with their highest LOD.
+    fun lodIds(mi: Int): List<Any?> =
+      arr(obj(obj(obj(arr(g["materials"])?.getOrNull(mi))?.get("extensions"))?.get("MSFT_lod"))?.get("ids")) ?: emptyList()
+    val matQueue = ArrayDeque(liveMats)
+    while (matQueue.isNotEmpty()) {
+      for (id in lodIds(matQueue.removeLast())) {
+        val i = int(id) ?: continue
+        if (liveMats.add(i)) matQueue.addLast(i)
+      }
+    }
     matMap = compactList(g, "materials", liveMats)
     accMap = compactList(g, "accessors", liveAccs)
     visitMeshAndAnimRefs()
+    for (m in arr(g["materials"]) ?: emptyList()) {
+      val lod = obj(obj(obj(m)?.get("extensions"))?.get("MSFT_lod")) ?: continue
+      val ids = arr(lod["ids"]) ?: continue
+      val mm = matMap!!
+      lod["ids"] = ids.map { mm[int(it) ?: -1] ?: fail("Detached MSFT_lod material") }.toMutableList<Any?>()
+    }
 
     val liveTexs = HashSet<Int>()
     for (m in arr(g["materials"]) ?: emptyList()) visitMatTextures(m) { t -> int(t["index"])?.let { liveTexs.add(it) } }

@@ -2063,17 +2063,39 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/scene_edits_test.ts",
-          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only), multi-target replace/remove (Web target[], native targets), appended-name collision + in-subtree duplicate warnings; native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SceneEditorTests.swift",
-          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only), multi-target replace/remove (Web target[], native targets), appended-name collision + in-subtree duplicate warnings; native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SceneEditorTest.kt",
-          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only), multi-target replace/remove (Web target[], native targets), appended-name collision + in-subtree duplicate warnings; native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
+        }
+      }
+    },
+    {
+      "id": "method:SceneEditor.compact",
+      "category": "method",
+      "name": "SceneEditor.compact() / compactSceneDocument() / autoCompact",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/scene_edits_ops_test.ts",
+          "notes": "compactSceneDocument + SceneEditor.compact() drop scene-unreachable nodes and unreferenced resources/BIN bytes through the replace compaction pass (every reference remapped, fail-closed with a 'Compaction skipped: …' warning); append/remove previews auto-compact at >= 4 MiB or >= 25% wasted BIN (autoCompact option). Locked by shared compacted-summary goldens and the full compacted glTF of compaction_refs.glb, plus a 50-cycle bounded-growth test."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SceneEditGoldenTests.swift",
+          "notes": "compactSceneDocument + SceneEditor.compact() drop scene-unreachable nodes and unreferenced resources/BIN bytes through the replace compaction pass (every reference remapped, fail-closed with a 'Compaction skipped: …' warning); append/remove previews auto-compact at >= 4 MiB or >= 25% wasted BIN (autoCompact option). Locked by shared compacted-summary goldens and the full compacted glTF of compaction_refs.glb, plus a 50-cycle bounded-growth test."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SceneEditorTest.kt",
+          "notes": "compactSceneDocument + SceneEditor.compact() drop scene-unreachable nodes and unreferenced resources/BIN bytes through the replace compaction pass (every reference remapped, fail-closed with a 'Compaction skipped: …' warning); append/remove previews auto-compact at >= 4 MiB or >= 25% wasted BIN (autoCompact option). Locked by shared compacted-summary goldens and the full compacted glTF of compaction_refs.glb, plus a 50-cycle bounded-growth test."
         }
       }
     },

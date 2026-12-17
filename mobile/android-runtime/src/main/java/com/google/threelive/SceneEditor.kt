@@ -38,14 +38,49 @@ enum class SceneEditStatus {
  * - [REPLACE]: the target keeps its name/transform, drops its mesh and old children, and parents
  *   the replacement's roots; the document is then compacted (Web parity).
  * - [APPEND]: add the replacement's roots under [SceneEditOptions.parent] (or the active scene
- *   root list) without reindexing anything that already exists.
- * - [REMOVE]: detach the named subtree (detach-only; node indices stay stable).
+ *   root list) without reindexing anything that already exists ([SceneEditor.prepareSceneEditResult]).
+ * - [REMOVE]: detach the named subtree(s) (detach-only; [SceneEditor.prepareSceneEditResult]
+ *   keeps node indices stable).
+ *
+ * [SceneEditor] previews of append/remove may auto-compact (renumbering indices; see
+ * [SceneEditAutoCompact]); use [SceneEditAutoCompact.DISABLED] to keep indices stable.
+ * - [COMPACT]: receipt-only op reported by [SceneEditor.compact]; passing it to
+ *   [SceneEditor.prepareSceneEditResult] throws `Unknown edit op "compact"` (Web parity).
  */
 enum class SceneEditOp {
   REPLACE,
   APPEND,
   REMOVE,
+  COMPACT,
 }
+
+/**
+ * Auto-compaction policy for append/remove previews (Web `autoCompact`). Compaction runs when the
+ * reclaimable BIN bytes reach [minWastedBytes] or [minWastedRatio] of the BIN (either one).
+ */
+data class SceneEditAutoCompact
+@JvmOverloads
+constructor(
+  val enabled: Boolean = true,
+  val minWastedBytes: Long = 4L * 1024 * 1024,
+  val minWastedRatio: Double = 0.25,
+) {
+  companion object {
+    /** Never compact automatically (append/remove keep every existing index stable). */
+    @JvmField val DISABLED = SceneEditAutoCompact(enabled = false)
+  }
+}
+
+/** Result of [SceneEditor.compactSceneDocument] (Web `SceneCompactionResult`). */
+class SceneCompactionResult(
+  /** Compacted GLB, or the untouched input when compaction was skipped. */
+  val glb: ByteArray,
+  val compacted: Boolean,
+  /** BIN bytes reclaimed (4-byte padded input BIN minus compacted BIN). */
+  val reclaimedBytes: Int,
+  /** `Compaction skipped: …` when a reference could not be proven safe. */
+  val warnings: List<String>,
+)
 
 /**
  * Local transform applied to each appended root, composed in the parent's space with the root's
@@ -79,8 +114,9 @@ constructor(
 )
 
 /**
- * Options for [SceneEditor.previewNodeEdit]. [target] is required for [SceneEditOp.REPLACE] and
- * [SceneEditOp.REMOVE] (empty = unset); for [SceneEditOp.APPEND] it is an alias for [parent].
+ * Options for [SceneEditor.previewNodeEdit]. A target is required for [SceneEditOp.REPLACE] and
+ * [SceneEditOp.REMOVE] ([target] and/or [targets]; empty [target] = unset); for
+ * [SceneEditOp.APPEND] it is an alias for [parent].
  */
 data class SceneEditOptions
 @JvmOverloads
@@ -97,7 +133,13 @@ constructor(
   val transform: SceneEditTransform? = null,
   /** Replace/append: assign a copy of this named node's first material to the new subtree. */
   val copyMaterialFrom: String? = null,
-)
+  /** Multi-target replace/remove (Web `target: string[]`); [target] is prepended when non-empty. */
+  val targets: List<String> = emptyList(),
+) {
+  /** Every requested target name: [target] (when non-empty) followed by [targets]. */
+  val allTargets: List<String>
+    get() = (if (target.isEmpty()) emptyList() else listOf(target)) + targets
+}
 
 /** Individual constraint check result. */
 data class SceneEditConstraintResult(
@@ -118,6 +160,8 @@ data class SceneEditReceipt(
   val warnings: List<String>,
   val undoDepth: Int,
   val op: SceneEditOp = SceneEditOp.REPLACE,
+  /** BIN bytes reclaimed by [SceneEditor.compact] or auto-compaction (when it ran). */
+  val reclaimedBytes: Int? = null,
 )
 
 /** Result of [SceneEditor.prepareSceneEditResult]. */
@@ -137,6 +181,8 @@ class SceneEditor
 constructor(
   baseGlb: ByteArray,
   maxUndoDepth: Int = DEFAULT_UNDO_DEPTH,
+  /** Auto-compaction policy for append/remove previews (default on: 4 MiB or 25% of the BIN). */
+  val autoCompact: SceneEditAutoCompact = SceneEditAutoCompact(),
 ) {
   private var current: ByteArray = baseGlb.copyOf()
 
@@ -195,9 +241,46 @@ constructor(
         errors = listOf("Edit constraints failed"),
       )
     }
-    pendingPreview = prepared.glb to receipt
-    onApplyModel?.invoke(prepared.glb.copyOf())
-    return receipt
+    var glb = prepared.glb
+    var rc = receipt
+    // `replace` already compacts; append/remove only detach.
+    if (options.op != SceneEditOp.REPLACE) {
+      val warnings = ArrayList(receipt.warnings)
+      val (out, reclaimed) = autoCompactSceneDocument(glb, autoCompact, warnings)
+      glb = out
+      rc = receipt.copy(warnings = warnings, reclaimedBytes = if (reclaimed > 0) reclaimed else null)
+    }
+    pendingPreview = glb to rc
+    onApplyModel?.invoke(glb.copyOf())
+    return rc
+  }
+
+  /**
+   * Compacts the accepted GLB now (see [compactSceneDocument]). Not an undo step: undo still
+   * restores the exact pre-edit GLB of the last accepted edit. Throws while a preview is pending.
+   */
+  fun compact(): SceneEditReceipt {
+    if (pendingPreview != null) fail("Accept or reject the active preview before compacting")
+    val c = compactSceneDocument(current)
+    editCounter += 1
+    if (c.compacted) {
+      current = c.glb
+      revision += 1
+      onApplyModel?.invoke(current.copyOf())
+    }
+    return SceneEditReceipt(
+      editId = editCounter,
+      revision = revision,
+      status = SceneEditStatus.ACCEPTED,
+      applied = c.compacted,
+      targets = emptyList(),
+      constraints = emptyList(),
+      errors = emptyList(),
+      warnings = c.warnings,
+      undoDepth = undoStack.size,
+      op = SceneEditOp.COMPACT,
+      reclaimedBytes = c.reclaimedBytes,
+    )
   }
 
   /** Stages a [SceneEditOp.REMOVE] preview (no replacement GLB). */
@@ -265,15 +348,139 @@ constructor(
     const val DEFAULT_UNDO_DEPTH = 8
     const val MAX_UNDO_DEPTH_LIMIT = 16
 
-    /** Receipt targets: replace/remove target, or `[parent]` for append. */
+    /** Receipt targets: replace/remove targets, or `[parent]` for append. */
     @JvmStatic
     fun editTargets(options: SceneEditOptions): List<String> {
-      val t = options.target.takeIf { it.isNotEmpty() }
-      return if (options.op == SceneEditOp.APPEND) {
-        listOfNotNull(options.parent?.takeIf { it.isNotEmpty() } ?: t)
-      } else {
-        listOfNotNull(t)
+      if (options.op == SceneEditOp.APPEND) {
+        options.parent?.takeIf { it.isNotEmpty() }?.let { return listOf(it) }
       }
+      return options.allTargets
+    }
+
+    /**
+     * Drops nodes unreachable from every scene plus the meshes, materials, textures, images,
+     * samplers, accessors, bufferViews, and BIN bytes only they used, remapping every reference
+     * with the `replace` compaction code (Web `compactSceneDocument`). Rendering is unchanged;
+     * indices are renumbered. Fails closed: on any unprovable reference the input is returned with
+     * a warning.
+     */
+    @JvmStatic
+    fun compactSceneDocument(glb: ByteArray): SceneCompactionResult = compactDocument(glb).first
+
+    /** [compactSceneDocument] plus the 4-byte padded input BIN size (0 when skipped). */
+    private fun compactDocument(glb: ByteArray): Pair<SceneCompactionResult, Int> =
+      try {
+        val doc = SceneEditCore.unpack(glb)
+        val before = (doc.bin.size + 3) and 3.inv()
+        if ((arr(doc.gltf["scenes"])?.size ?: 0) == 0) fail("Document has no scenes")
+        SceneEditCore.assertSupportedBaseExtensions(doc.gltf)
+        SceneEditCore.assertBufferViewRanges(doc)
+        val counts = listCounts(doc.gltf)
+        SceneEditCore.compactGltfDocument(doc)
+        val reclaimed = before - doc.bin.size
+        // Aliased bufferViews are repacked separately: never grow the BIN.
+        if (reclaimed < 0) fail("Compaction would grow the BIN")
+        // Already compact: keep the input (no renumbering, no host reload).
+        if (reclaimed <= 0 && counts == listCounts(doc.gltf)) {
+          SceneCompactionResult(glb, false, 0, emptyList()) to before
+        } else {
+          SceneCompactionResult(SceneEditCore.pack(doc), true, reclaimed, emptyList()) to before
+        }
+      } catch (e: Exception) {
+        SceneCompactionResult(glb, false, 0, listOf("Compaction skipped: ${e.message}")) to 0
+      }
+
+    /**
+     * Compacts [glb] when the reclaimable BIN bytes reach the [policy] thresholds (Web
+     * `autoCompactSceneDocument`). Returns the GLB to publish and the reclaimed bytes (0 = as is).
+     */
+    @JvmStatic
+    fun autoCompactSceneDocument(
+      glb: ByteArray,
+      policy: SceneEditAutoCompact,
+      warnings: MutableList<String>,
+    ): Pair<ByteArray, Int> {
+      if (!policy.enabled) return glb to 0
+      if (policy.minWastedBytes < 0 || !policy.minWastedRatio.isFinite() || policy.minWastedRatio < 0) {
+        fail("Invalid autoCompact threshold")
+      }
+      val pre = try {
+        SceneEditCore.unpack(glb)
+      } catch (e: Exception) {
+        null
+      }
+      val padded = ((pre?.bin?.size ?: 0) + 3) and 3.inv()
+      fun due(w: Int) = w > 0 && (w >= policy.minWastedBytes || w >= policy.minWastedRatio * padded)
+      // Cheap estimate first: skip the full compaction (and its warnings) when even the upper
+      // bound stays under the thresholds.
+      if (pre != null && !due(reclaimableUpperBound(pre))) return glb to 0
+      val (c, _) = compactDocument(glb)
+      warnings.addAll(c.warnings)
+      return if (c.compacted && due(c.reclaimedBytes)) c.glb to c.reclaimedBytes else glb to 0
+    }
+
+    private fun listCounts(g: Map<String, Any?>): List<Int> =
+      listOf(
+        "nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews",
+        "animations", "skins", "cameras",
+      ).map { arr(g[it])?.size ?: 0 }
+
+    /**
+     * Cheap upper bound of the BIN bytes compaction could reclaim (Web `reclaimableUpperBound`):
+     * padded BIN minus the bufferViews provably kept by scene-attached content.
+     */
+    internal fun reclaimableUpperBound(doc: Doc): Int {
+      val g = doc.gltf
+      val live = SceneEditCore.attachedNodes(g) ?: return 0
+      val bvs = HashSet<Int>()
+      fun at(key: String, i: Any?): MutableMap<String, Any?>? = obj(arr(g[key])?.getOrNull(int(i) ?: -1))
+      fun acc(i: Any?) {
+        val a = at("accessors", i) ?: return
+        val sp = obj(a["sparse"])
+        for (b in listOf(a["bufferView"], obj(sp?.get("indices"))?.get("bufferView"), obj(sp?.get("values"))?.get("bufferView"))) {
+          int(b)?.let { bvs.add(it) }
+        }
+      }
+      fun accs(o: Any?) {
+        obj(o)?.values?.forEach { acc(it) }
+      }
+      val nodes = arr(g["nodes"]) ?: emptyList<Any?>()
+      for (ni in live) {
+        val n = obj(nodes.getOrNull(ni)) ?: continue
+        for (pAny in arr(at("meshes", n["mesh"])?.get("primitives")) ?: emptyList()) {
+          val p = obj(pAny) ?: continue
+          accs(p["attributes"])
+          for (t in arr(p["targets"]) ?: emptyList()) accs(t)
+          acc(p["indices"])
+          SceneEditCore.visitMatTextures(at("materials", p["material"])) { t ->
+            int(at("images", at("textures", t["index"])?.get("source"))?.get("bufferView"))?.let { bvs.add(it) }
+          }
+        }
+        accs(obj(obj(n["extensions"])?.get("EXT_mesh_gpu_instancing"))?.get("attributes"))
+        acc(at("skins", n["skin"])?.get("inverseBindMatrices"))
+      }
+      for (aAny in arr(g["animations"]) ?: emptyList()) {
+        val a = obj(aAny) ?: continue
+        for (chAny in arr(a["channels"]) ?: emptyList()) {
+          val ch = obj(chAny)
+          val node = obj(ch?.get("target"))?.get("node")
+          if (node != null && int(node)?.let { it in live } != true) continue
+          val sm = obj(arr(a["samplers"])?.getOrNull(int(ch?.get("sampler")) ?: -1))
+          acc(sm?.get("input"))
+          acc(sm?.get("output"))
+        }
+      }
+      var kept = 0
+      for (b in bvs) {
+        val bv = at("bufferViews", b) ?: continue
+        val m = SceneEditCore.meshoptExt(bv)
+        if (m != null) {
+          kept += int(m["byteLength"]) ?: 0
+        } else if ((SceneEditCore.num(bv["buffer"]) ?: 0.0) == 0.0) {
+          kept += int(bv["byteLength"]) ?: 0
+        }
+      }
+      return ((doc.bin.size + 3) and 3.inv()) - kept
     }
 
     /** Back-compat wrapper returning `(glb, constraints)`; see [prepareSceneEditResult]. */
@@ -307,9 +514,10 @@ constructor(
           if (options.parent != null || options.transform != null) {
             fail("`parent` and `transform` are only valid for op 'append'")
           }
-          if (options.target.isEmpty()) fail("op 'replace' needs a target")
+          if (options.allTargets.isEmpty()) fail("op 'replace' needs a target")
           prepareReplace(baseGlb, rep, options)
         }
+        SceneEditOp.COMPACT -> fail("Unknown edit op \"compact\"")
       }
 
     private fun readTol(t: Double): Double {
@@ -364,8 +572,8 @@ constructor(
       SceneEditCore.assertSupportedBaseExtensions(g)
       val warnings = ArrayList<String>()
       if (replacementGlb != null) fail("op 'remove' does not take a replacement")
-      if (options.target.isEmpty()) fail("op 'remove' needs a target")
-      val selected = SceneEditCore.resolveTargets(g, listOf(options.target))
+      if (options.allTargets.isEmpty()) fail("op 'remove' needs a target")
+      val selected = SceneEditCore.resolveTargets(g, options.allTargets)
       val attached = SceneEditCore.attachedNodes(g)
       for (i in selected) {
         if (attached != null && i !in attached) {
@@ -416,11 +624,12 @@ constructor(
       val transform = SceneEditCore.validateTransform(options.transform)
 
       var parentName = options.parent
-      if (options.target.isNotEmpty()) {
-        if (parentName != null && parentName != options.target) {
+      val t = options.allTargets
+      if (t.isNotEmpty()) {
+        if (t.size != 1 || (parentName != null && parentName != t[0])) {
           fail("op 'append' takes a single `parent` (`target` is an alias)")
         }
-        parentName = options.target
+        parentName = t[0]
       }
       var parentIdx: Int? = null
       if (parentName != null) {
@@ -502,13 +711,20 @@ constructor(
         val name = obj(nodes[i])?.get("name") as? String ?: continue
         if (attached == null || i in attached) existing.add(name)
       }
+      // Collisions with existing nodes first, then duplicates inside the appended set.
       val collisions = LinkedHashSet<String>()
+      val dupes = LinkedHashSet<String>()
+      val seenNames = HashSet<String>()
       for (i in SceneEditCore.collectDescendants(g, newRoots).sorted()) {
         val name = obj(nodes[i])?.get("name") as? String ?: continue
-        if (name in existing) collisions.add(name)
+        if (name in existing) collisions.add(name) else if (name in seenNames) dupes.add(name)
+        seenNames.add(name)
       }
       for (name in collisions) {
         warnings.add("Appended node name \"$name\" duplicates an existing node; targeting \"$name\" by name is now ambiguous")
+      }
+      for (name in dupes) {
+        warnings.add("Appended node name \"$name\" is used by more than one appended node; targeting \"$name\" by name is now ambiguous")
       }
 
       val after = SceneEditCore.computeSubtreeBounds(base, newRoots)
@@ -529,7 +745,7 @@ constructor(
       val g = base.gltf
       val r = candidate.gltf
       SceneEditCore.assertSupportedBaseExtensions(g)
-      val targetNames = listOf(options.target)
+      val targetNames = options.allTargets
       val selected = SceneEditCore.resolveTargets(g, targetNames)
       val attached = SceneEditCore.attachedNodes(g)
       for (i in selected) {

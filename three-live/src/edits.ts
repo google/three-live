@@ -11,6 +11,8 @@
 
 import {registerPlugin} from './plugin';
 import {
+  autoCompactSceneDocument,
+  compactSceneDocument,
   computeSubtreeBounds,
   computeSubtreeBoundsSize,
   editTargets,
@@ -21,6 +23,9 @@ import {
 
 export type {
   PreparedSceneEdit,
+  SceneAutoCompact,
+  SceneAutoCompactOptions,
+  SceneCompactionResult,
   SceneAppendEditOptions,
   SceneEditableElement,
   SceneEditConstraints,
@@ -28,6 +33,7 @@ export type {
   SceneEditOp,
   SceneEditOptions,
   SceneEditOptionsBase,
+  SceneEditorOptions,
   SceneEditPayload,
   SceneEditReceipt,
   SceneEditTransform,
@@ -39,6 +45,8 @@ export type {
 registerPlugin(sceneEditsPlugin);
 
 export {
+  autoCompactSceneDocument,
+  compactSceneDocument,
   computeSubtreeBounds,
   computeSubtreeBoundsSize,
   editTargets,

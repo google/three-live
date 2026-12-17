@@ -28,12 +28,46 @@ public enum SceneEditStatus: String, Sendable, Equatable {
 /// - `replace`: the target keeps its name/transform, drops its mesh and old children, and parents
 ///   the replacement's roots; the document is then compacted (Web parity).
 /// - `append`: add the replacement's roots under `parent` (or the active scene root list)
-///   without reindexing anything that already exists.
-/// - `remove`: detach the named subtree (detach-only; node indices stay stable).
+///   without reindexing anything that already exists (`prepareSceneEditResult`).
+/// - `remove`: detach the named subtree(s) (detach-only; `prepareSceneEditResult` keeps node
+///   indices stable).
+/// `SceneEditor` previews of append/remove may auto-compact (renumbering indices; see
+/// `SceneEditAutoCompact`); use `SceneEditAutoCompact.disabled` to keep indices stable.
+/// - `compact`: receipt-only op reported by `SceneEditor.compact()`; passing it to
+///   `prepareSceneEditResult` throws `Unknown edit op "compact"` (Web parity).
 public enum SceneEditOp: String, Sendable, Equatable {
   case replace
   case append
   case remove
+  case compact
+}
+
+/// Auto-compaction policy for append/remove previews (Web `autoCompact`). Compaction runs when the
+/// reclaimable BIN bytes reach `minWastedBytes` or `minWastedRatio` of the BIN (either one).
+public struct SceneEditAutoCompact: Sendable, Equatable {
+  public var enabled: Bool
+  public var minWastedBytes: Int
+  public var minWastedRatio: Double
+
+  public init(enabled: Bool = true, minWastedBytes: Int = 4 * 1024 * 1024, minWastedRatio: Double = 0.25) {
+    self.enabled = enabled
+    self.minWastedBytes = minWastedBytes
+    self.minWastedRatio = minWastedRatio
+  }
+
+  /// Never compact automatically (append/remove keep every existing index stable).
+  public static let disabled = SceneEditAutoCompact(enabled: false)
+}
+
+/// Result of `SceneEditor.compactSceneDocument` (Web `SceneCompactionResult`).
+public struct SceneCompactionResult: Sendable, Equatable {
+  /// Compacted GLB, or the untouched input when compaction was skipped.
+  public var glb: Data
+  public var compacted: Bool
+  /// BIN bytes reclaimed (4-byte padded input BIN minus compacted BIN).
+  public var reclaimedBytes: Int
+  /// `Compaction skipped: …` when a reference could not be proven safe.
+  public var warnings: [String]
 }
 
 /// Local transform applied to each appended root, composed in the parent's space with the
@@ -80,10 +114,13 @@ public struct SceneEditConstraints: Sendable, Equatable {
   }
 }
 
-/// Options for `SceneEditor.previewNodeEdit`. `target` is required for `.replace` / `.remove`
-/// (empty = unset); for `.append` it is an alias for `parent`.
+/// Options for `SceneEditor.previewNodeEdit`. A target is required for `.replace` / `.remove`
+/// (`target` and/or `targets`; empty `target` = unset); for `.append` it is an alias for `parent`.
 public struct SceneEditOptions: Sendable, Equatable {
+  /// Single-target convenience; prepended to `targets` when non-empty.
   public var target: String
+  /// Multi-target replace/remove (Web `target: string[]`); append takes at most one.
+  public var targets: [String]
   public var replacementTarget: String?
   public var preserveTransform: Bool
   public var preserveTargetName: Bool
@@ -105,9 +142,11 @@ public struct SceneEditOptions: Sendable, Equatable {
     op: SceneEditOp = .replace,
     parent: String? = nil,
     transform: SceneEditTransform? = nil,
-    copyMaterialFrom: String? = nil
+    copyMaterialFrom: String? = nil,
+    targets: [String] = []
   ) {
     self.target = target
+    self.targets = targets
     self.replacementTarget = replacementTarget
     self.preserveTransform = preserveTransform
     self.preserveTargetName = preserveTargetName
@@ -117,6 +156,9 @@ public struct SceneEditOptions: Sendable, Equatable {
     self.transform = transform
     self.copyMaterialFrom = copyMaterialFrom
   }
+
+  /// Every requested target name: `target` (when non-empty) followed by `targets`.
+  public var allTargets: [String] { (target.isEmpty ? [] : [target]) + targets }
 }
 
 /// Individual constraint check result.
@@ -143,6 +185,8 @@ public struct SceneEditReceipt: Sendable, Equatable {
   public var warnings: [String]
   public var undoDepth: Int
   public var op: SceneEditOp = .replace
+  /// BIN bytes reclaimed by `compact()` or auto-compaction (when it ran).
+  public var reclaimedBytes: Int? = nil
 }
 
 /// Result of `SceneEditor.prepareSceneEditResult`.
@@ -186,6 +230,8 @@ public final class SceneEditor {
   public private(set) var currentGlb: Data
   public private(set) var revision: Int = 0
   public let maxUndoDepth: Int
+  /// Auto-compaction policy for append/remove previews (default on: 4 MiB or 25% of the BIN).
+  public let autoCompact: SceneEditAutoCompact
 
   private var editCounter: Int = 0
   private var undoStack: [Data] = []
@@ -194,22 +240,25 @@ public final class SceneEditor {
   /// Optional host callback invoked whenever the active GLB changes (preview, reject, undo).
   public var onApplyModel: ((Data) -> Void)?
 
-  public init(baseGlb: Data, maxUndoDepth: Int = SceneEditor.defaultUndoDepth) {
+  public init(
+    baseGlb: Data, maxUndoDepth: Int = SceneEditor.defaultUndoDepth,
+    autoCompact: SceneEditAutoCompact = SceneEditAutoCompact()
+  ) {
     self.currentGlb = baseGlb
     self.maxUndoDepth = max(1, min(Self.maxUndoDepthLimit, maxUndoDepth))
+    self.autoCompact = autoCompact
   }
 
   public var undoDepth: Int { undoStack.count }
   public var hasPendingPreview: Bool { pendingPreview != nil }
 
-  /// Receipt targets: replace/remove target, or `[parent]` for append.
+  /// Receipt targets: replace/remove targets, or `[parent]` for append.
   public static func editTargets(_ options: SceneEditOptions) -> [String] {
-    let t: String? = options.target.isEmpty ? nil : options.target
     if options.op == .append {
       let p: String? = (options.parent?.isEmpty ?? true) ? nil : options.parent
-      return [p ?? t].compactMap { $0 }
+      return p.map { [$0] } ?? options.allTargets
     }
-    return [t].compactMap { $0 }
+    return options.allTargets
   }
 
   /// Stages a scene edit preview without committing it to the undo stack yet.
@@ -244,9 +293,170 @@ public final class SceneEditor {
       receipt.errors = ["Edit constraints failed"]
       return receipt
     }
-    pendingPreview = (prepared.glb, receipt)
-    onApplyModel?(prepared.glb)
+    var glb = prepared.glb
+    // `replace` already compacts; append/remove only detach.
+    if options.op != .replace {
+      let (out, reclaimed) = try Self.autoCompactSceneDocument(glb, autoCompact, &receipt.warnings)
+      glb = out
+      if reclaimed > 0 { receipt.reclaimedBytes = reclaimed }
+    }
+    pendingPreview = (glb, receipt)
+    onApplyModel?(glb)
     return receipt
+  }
+
+  /// Compacts the accepted GLB now (see `compactSceneDocument`). Not an undo step: undo still
+  /// restores the exact pre-edit GLB of the last accepted edit. Throws while a preview is pending.
+  @discardableResult
+  public func compact() throws -> SceneEditReceipt {
+    guard pendingPreview == nil else {
+      throw SceneEditError.invalidEdit("Accept or reject the active preview before compacting")
+    }
+    let c = Self.compactSceneDocument(currentGlb)
+    editCounter += 1
+    if c.compacted {
+      currentGlb = c.glb
+      revision += 1
+      onApplyModel?(currentGlb)
+    }
+    return SceneEditReceipt(
+      editId: editCounter,
+      revision: revision,
+      status: .accepted,
+      applied: c.compacted,
+      targets: [],
+      constraints: [],
+      errors: [],
+      warnings: c.warnings,
+      undoDepth: undoStack.count,
+      op: .compact,
+      reclaimedBytes: c.reclaimedBytes
+    )
+  }
+
+  /// Drops nodes unreachable from every scene plus the meshes, materials, textures, images,
+  /// samplers, accessors, bufferViews, and BIN bytes only they used, remapping every reference with
+  /// the `replace` compaction code (Web `compactSceneDocument`). Rendering is unchanged; indices are
+  /// renumbered. Fails closed: on any unprovable reference the input is returned with a warning.
+  public static func compactSceneDocument(_ glb: Data) -> SceneCompactionResult {
+    compactDocument(glb).0
+  }
+
+  /// `compactSceneDocument` plus the 4-byte padded input BIN size (0 when skipped).
+  private static func compactDocument(_ glb: Data) -> (SceneCompactionResult, Int) {
+    do {
+      let doc = try C.unpack(glb)
+      let before = (doc.bin.count + 3) & ~3
+      if (C.arr(doc.gltf["scenes"])?.count ?? 0) == 0 { throw C.err("Document has no scenes") }
+      try C.assertSupportedBaseExtensions(doc.gltf)
+      try C.assertBufferViewRanges(doc)
+      let counts = listCounts(doc.gltf)
+      try C.compactGltfDocument(doc)
+      let reclaimed = before - doc.bin.count
+      // Aliased bufferViews are repacked separately: never grow the BIN.
+      if reclaimed < 0 { throw C.err("Compaction would grow the BIN") }
+      // Already compact: keep the input (no renumbering, no host reload).
+      if reclaimed <= 0 && counts == listCounts(doc.gltf) {
+        return (SceneCompactionResult(glb: glb, compacted: false, reclaimedBytes: 0, warnings: []), before)
+      }
+      let out = try C.pack(doc)
+      return (
+        SceneCompactionResult(glb: out, compacted: true, reclaimedBytes: reclaimed, warnings: []),
+        before
+      )
+    } catch {
+      let m = (error as? SceneEditError)?.errorDescription ?? String(describing: error)
+      return (
+        SceneCompactionResult(
+          glb: glb, compacted: false, reclaimedBytes: 0, warnings: ["Compaction skipped: \(m)"]),
+        0
+      )
+    }
+  }
+
+  /// Compacts `glb` when the reclaimable BIN bytes reach the policy thresholds (Web
+  /// `autoCompactSceneDocument`). Returns the GLB to publish and the reclaimed bytes (0 = as is).
+  public static func autoCompactSceneDocument(
+    _ glb: Data, _ policy: SceneEditAutoCompact, _ warnings: inout [String]
+  ) throws -> (Data, Int) {
+    if !policy.enabled { return (glb, 0) }
+    if policy.minWastedBytes < 0 || !policy.minWastedRatio.isFinite || policy.minWastedRatio < 0 {
+      throw C.err("Invalid autoCompact threshold")
+    }
+    let pre = try? C.unpack(glb)
+    let padded = ((pre?.bin.count ?? 0) + 3) & ~3
+    func due(_ w: Int) -> Bool {
+      w > 0 && (w >= policy.minWastedBytes || Double(w) >= policy.minWastedRatio * Double(padded))
+    }
+    // Cheap estimate first: skip the full compaction (and its warnings) when even the upper
+    // bound stays under the thresholds.
+    if let pre = pre, !due(reclaimableUpperBound(pre)) { return (glb, 0) }
+    let (c, _) = compactDocument(glb)
+    warnings.append(contentsOf: c.warnings)
+    return c.compacted && due(c.reclaimedBytes) ? (c.glb, c.reclaimedBytes) : (glb, 0)
+  }
+
+  private static func listCounts(_ g: SEObj) -> [Int] {
+    [
+      "nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews",
+      "animations", "skins", "cameras",
+    ].map { C.arr(g[$0])?.count ?? 0 }
+  }
+
+  /// Cheap upper bound of the BIN bytes compaction could reclaim (Web `reclaimableUpperBound`):
+  /// padded BIN minus the bufferViews provably kept by scene-attached content.
+  static func reclaimableUpperBound(_ doc: SceneEditCore.Doc) -> Int {
+    let g = doc.gltf
+    guard let live = C.attachedNodes(g) else { return 0 }
+    var bvs = Set<Int>()
+    func at(_ key: String, _ i: Any?) -> SEObj? { C.obj(C.arr(g[key])?.at(C.int(i) ?? -1)) }
+    func acc(_ i: Any?) {
+      guard let a = at("accessors", i) else { return }
+      let sp = C.obj(a["sparse"])
+      for b in [a["bufferView"], C.obj(sp?["indices"])?["bufferView"], C.obj(sp?["values"])?["bufferView"]] {
+        if let x = C.int(b) { bvs.insert(x) }
+      }
+    }
+    func accs(_ o: Any?) {
+      guard let d = C.obj(o)?.d else { return }
+      for v in d.values { acc(v) }
+    }
+    let nodes = C.nodesOf(g)
+    for ni in live {
+      guard let n = C.obj(nodes[ni]) else { continue }
+      for pAny in C.arr(at("meshes", n["mesh"])?["primitives"])?.a ?? [] {
+        guard let p = C.obj(pAny) else { continue }
+        accs(p["attributes"])
+        for t in C.arr(p["targets"])?.a ?? [] { accs(t) }
+        acc(p["indices"])
+        C.visitMatTextures(at("materials", p["material"])) { t in
+          if let b = C.int(at("images", at("textures", t["index"])?["source"])?["bufferView"]) { bvs.insert(b) }
+        }
+      }
+      accs(C.obj(C.obj(n["extensions"])?["EXT_mesh_gpu_instancing"])?["attributes"])
+      acc(at("skins", n["skin"])?["inverseBindMatrices"])
+    }
+    for aAny in C.arr(g["animations"])?.a ?? [] {
+      guard let a = C.obj(aAny) else { continue }
+      for chAny in C.arr(a["channels"])?.a ?? [] {
+        let ch = C.obj(chAny)
+        let node = C.obj(ch?["target"])?["node"]
+        guard node == nil || (C.int(node).map { live.contains($0) } ?? false) else { continue }
+        let sm = C.obj(C.arr(a["samplers"])?.at(C.int(ch?["sampler"]) ?? -1))
+        acc(sm?["input"])
+        acc(sm?["output"])
+      }
+    }
+    var kept = 0
+    for b in bvs {
+      guard let bv = at("bufferViews", b) else { continue }
+      if let m = C.meshoptExt(bv) {
+        kept += C.int(m["byteLength"]) ?? 0
+      } else if (C.num(bv["buffer"]) ?? 0) == 0 {
+        kept += C.int(bv["byteLength"]) ?? 0
+      }
+    }
+    return ((doc.bin.count + 3) & ~3) - kept
   }
 
   /// Commits the staged preview edit, pushing the prior GLB onto the bounded undo stack.
@@ -338,8 +548,10 @@ public final class SceneEditor {
       if options.parent != nil || options.transform != nil {
         throw C.err("`parent` and `transform` are only valid for op 'append'")
       }
-      if options.target.isEmpty { throw C.err("op 'replace' needs a target") }
+      if options.allTargets.isEmpty { throw C.err("op 'replace' needs a target") }
       return try prepareReplace(baseGlb, rep, options)
+    case .compact:
+      throw C.err("Unknown edit op \"compact\"")
     }
   }
 
@@ -405,8 +617,8 @@ public final class SceneEditor {
     try C.assertSupportedBaseExtensions(g)
     var warnings: [String] = []
     if replacementGlb != nil { throw C.err("op 'remove' does not take a replacement") }
-    if options.target.isEmpty { throw C.err("op 'remove' needs a target") }
-    let selected = try C.resolveTargets(g, [options.target])
+    if options.allTargets.isEmpty { throw C.err("op 'remove' needs a target") }
+    let selected = try C.resolveTargets(g, options.allTargets)
     let attached = C.attachedNodes(g)
     for i in selected where attached != nil && !attached!.contains(i) {
       let name = (try C.nodeAt(g, i)["name"] as? String) ?? ""
@@ -462,11 +674,12 @@ public final class SceneEditor {
     let transform = try C.validateTransform(options.transform)
 
     var parentName = options.parent
-    if !options.target.isEmpty {
-      if let p = parentName, p != options.target {
+    let t = options.allTargets
+    if !t.isEmpty {
+      if t.count != 1 || (parentName != nil && parentName != t[0]) {
         throw C.err("op 'append' takes a single `parent` (`target` is an alias)")
       }
-      parentName = options.target
+      parentName = t[0]
     }
     var parentIdx: Int? = nil
     if let parentName = parentName {
@@ -556,17 +769,28 @@ public final class SceneEditor {
         existing.insert(name)
       }
     }
+    // Collisions with existing nodes first, then duplicates inside the appended set.
     var collisions: [String] = []
+    var dupes: [String] = []
+    var reported = Set<String>()
+    var seenNames = Set<String>()
     for i in try C.collectDescendants(g, newRoots).sorted() {
-      if let name = try C.nodeAt(g, i)["name"] as? String, existing.contains(name),
-        !collisions.contains(name)
-      {
-        collisions.append(name)
+      guard let name = try C.nodeAt(g, i)["name"] as? String else { continue }
+      if existing.contains(name) {
+        if reported.insert(name).inserted { collisions.append(name) }
+      } else if seenNames.contains(name) {
+        if reported.insert(name).inserted { dupes.append(name) }
       }
+      seenNames.insert(name)
     }
     for name in collisions {
       warnings.append(
         "Appended node name \"\(name)\" duplicates an existing node; targeting \"\(name)\" by name is now ambiguous"
+      )
+    }
+    for name in dupes {
+      warnings.append(
+        "Appended node name \"\(name)\" is used by more than one appended node; targeting \"\(name)\" by name is now ambiguous"
       )
     }
 
@@ -596,7 +820,7 @@ public final class SceneEditor {
     let g = base.gltf
     let r = candidate.gltf
     try C.assertSupportedBaseExtensions(g)
-    let targetNames = [options.target]
+    let targetNames = options.allTargets
     let selected = try C.resolveTargets(g, targetNames)
     if let attached = C.attachedNodes(g) {
       for i in selected where !attached.contains(i) {
