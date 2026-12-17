@@ -252,4 +252,61 @@ final class Audit2MaterialTests: XCTestCase {
       session(nodeCount: XRLiveRuntimeSession.maxGraphNodes + 1).isAnimationSupersededByInteractivity(0),
       "a graph over maxGraphNodes never runs, so it supersedes nothing (PARITY-9)")
   }
+
+  func testTextureSlotTexCoordAndAlphaMaskParity() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [["name": "Card", "mesh": 0]],
+      "meshes": [
+        [
+          "primitives": [
+            ["attributes": ["POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2], "material": 0]
+          ]
+        ]
+      ],
+      "images": [["name": "img0", "uri": "data:image/png;base64,AAAA"]],
+      "textures": [["name": "tex0", "source": 0]],
+      "materials": [
+        [
+          "name": "MaskedMultiUv",
+          "alphaMode": "MASK",
+          "alphaCutoff": 0.35,
+          "pbrMetallicRoughness": [
+            "baseColorTexture": ["index": 0],
+            "metallicRoughnessTexture": ["index": 0, "texCoord": 1],
+          ],
+          "emissiveTexture": ["index": 0, "texCoord": 1],
+          "normalTexture": [
+            "index": 0,
+            "texCoord": 0,
+            "extensions": ["KHR_texture_transform": ["texCoord": 1, "scale": [2.0, 2.0]]],
+          ],
+          "occlusionTexture": ["index": 0, "texCoord": 1],
+        ],
+        [
+          "name": "OpaqueDefault",
+          "pbrMetallicRoughness": ["baseColorFactor": [1, 1, 1, 1]],
+        ],
+      ],
+    ]
+    let slots = XRMaterialTextureSlots.parseFromGLTF(gltf)
+    XCTAssertEqual(slots.count, 2)
+    XCTAssertEqual(slots[0].texture(for: .baseColor)?.texCoord, 0)
+    XCTAssertEqual(slots[0].texture(for: .emissive)?.texCoord, 1)
+    XCTAssertEqual(slots[0].texture(for: .metallicRoughness)?.texCoord, 1)
+    XCTAssertEqual(slots[0].texture(for: .occlusion)?.texCoord, 1)
+    XCTAssertEqual(
+      slots[0].texture(for: .normal)?.texCoord, 1,
+      "KHR_texture_transform.texCoord overrides TextureInfo.texCoord")
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let mat0 = try XCTUnwrap(session.material(at: 0))
+    XCTAssertTrue(mat0.alphaMask, "MASK material exposes alphaMask == true")
+    XCTAssertFalse(mat0.alphaBlend)
+    XCTAssertEqual(mat0.alphaCutoff, 0.35, accuracy: 1e-5)
+
+    let mat1 = try XCTUnwrap(session.material(at: 1))
+    XCTAssertFalse(mat1.alphaMask, "OPAQUE material exposes alphaMask == false")
+    XCTAssertEqual(mat1.alphaCutoff, 0.5, accuracy: 1e-5)
+  }
 }

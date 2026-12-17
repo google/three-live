@@ -2156,11 +2156,44 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 .and_then(|v| v.as_number())
                                 .unwrap_or(0.0) as f32;
 
+                            let read_tc = |key: &str, ctx: &mut boa_engine::Context| -> u32 {
+                                mat_obj
+                                    .get(boa_engine::JsString::from(key), ctx)
+                                    .ok()
+                                    .and_then(|v| v.as_number())
+                                    .filter(|v| v.is_finite() && *v >= 0.0)
+                                    .map(|v| v.round() as u32)
+                                    .unwrap_or(0)
+                            };
+                            let base_color_tex_coord =
+                                read_tc("base_color_tex_coord", &mut self.context);
+                            let metallic_roughness_tex_coord =
+                                read_tc("metallic_roughness_tex_coord", &mut self.context);
+                            let normal_tex_coord = read_tc("normal_tex_coord", &mut self.context);
+                            let emissive_tex_coord =
+                                read_tc("emissive_tex_coord", &mut self.context);
+                            let occlusion_tex_coord =
+                                read_tc("occlusion_tex_coord", &mut self.context);
+
                             let alpha_blend = mat_obj
                                 .get(js_string!("alpha_blend"), &mut self.context)
                                 .ok()
                                 .and_then(|v| v.as_boolean())
                                 .unwrap_or(false);
+
+                            let alpha_mask = mat_obj
+                                .get(js_string!("alpha_mask"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_boolean())
+                                .unwrap_or(false);
+
+                            let alpha_cutoff = mat_obj
+                                .get(js_string!("alpha_cutoff"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_number())
+                                .filter(|v| v.is_finite())
+                                .map(|v| (v as f32).clamp(0.0, 1.0))
+                                .unwrap_or(0.5);
 
                             let env_map_intensity = mat_obj
                                 .get(js_string!("env_map_intensity"), &mut self.context)
@@ -2183,12 +2216,17 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 roughness,
                                 double_sided,
                                 base_color_texture,
+                                base_color_tex_coord,
                                 metallic_roughness_texture,
+                                metallic_roughness_tex_coord,
                                 normal_texture,
+                                normal_tex_coord,
                                 normal_scale,
                                 emissive_factor,
                                 emissive_texture,
+                                emissive_tex_coord,
                                 occlusion_texture,
+                                occlusion_tex_coord,
                                 occlusion_strength,
                                 lightmap_texture,
                                 lightmap_tex_coord,
@@ -2201,6 +2239,8 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 ior,
                                 thickness,
                                 alpha_blend,
+                                alpha_mask,
+                                alpha_cutoff,
                                 env_map_intensity,
                                 tsl: raw_tsl,
                                 emissive_base_factor: None,

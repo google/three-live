@@ -183,16 +183,32 @@ fn uv_transform_from_ext(t: &serde_json::Value) -> Option<[f32; 5]> {
     ])
 }
 
-/// Returns a glTF material's `KHR_texture_transform` (base color first, then the other PBR
-/// textures) as `[offset_x, offset_y, rotation, scale_x, scale_y]`, mirroring
+fn slot_tex_coord(info: &serde_json::Value) -> u32 {
+    let parse_v = |v: &serde_json::Value| -> Option<u32> {
+        v.as_u64().map(|n| n.min(u32::MAX as u64) as u32).or_else(|| {
+            v.as_f64()
+                .filter(|x| x.is_finite() && *x >= 0.0 && x.fract() == 0.0)
+                .map(|x| x.min(u32::MAX as f64) as u32)
+        })
+    };
+    parse_v(&info["extensions"]["KHR_texture_transform"]["texCoord"])
+        .or_else(|| parse_v(&info["texCoord"]))
+        .unwrap_or(0)
+}
+
+/// Returns a glTF material's `KHR_texture_transform` targeting `target_tc` (base color first, then
+/// the other PBR textures) as `[offset_x, offset_y, rotation, scale_x, scale_y]`, mirroring
 /// `materialTextureTransform` in `three-live/src/accessor.ts`.
-fn material_uv_transform(mat: &serde_json::Value) -> Option<[f32; 5]> {
+fn material_uv_transform(mat: &serde_json::Value, target_tc: u32) -> Option<[f32; 5]> {
     let parse_khr = |info: &serde_json::Value| -> Option<[f32; 5]> {
+        if slot_tex_coord(info) != target_tc {
+            return None;
+        }
         uv_transform_from_ext(&info["extensions"]["KHR_texture_transform"])
     };
     let pbr = &mat["pbrMetallicRoughness"];
     let recipe = crate::material_preset::parse_deferred_material_recipe(&mat["extras"]);
-    let rec_xf = recipe.as_ref().and_then(|r| r.uv_transform());
+    let rec_xf = if target_tc == 0 { recipe.as_ref().and_then(|r| r.uv_transform()) } else { None };
     // Evaluate in canonical glTF slot precedence (baseColor, metallicRoughness, normal,
     // occlusion, emissive), matching the materialized embedded GLB when slots are mixed (P1-8).
     let slot_checks: [(&serde_json::Value, bool); 5] = [
@@ -703,10 +719,14 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let mut roughness = pbr["roughnessFactor"].as_f64().unwrap_or(0.5) as f32;
             let double_sided = m["doubleSided"].as_bool().unwrap_or(true);
             let mut base_color_texture = resolve_tex_uri(&pbr["baseColorTexture"]);
+            let base_color_tex_coord = slot_tex_coord(&pbr["baseColorTexture"]);
             let mut metallic_roughness_texture = resolve_tex_uri(&pbr["metallicRoughnessTexture"]);
+            let metallic_roughness_tex_coord = slot_tex_coord(&pbr["metallicRoughnessTexture"]);
             let mut normal_texture = resolve_tex_uri(&m["normalTexture"]);
+            let normal_tex_coord = slot_tex_coord(&m["normalTexture"]);
             let mut normal_scale = m["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
             let emissive_texture = resolve_tex_uri(&m["emissiveTexture"]);
+            let emissive_tex_coord = slot_tex_coord(&m["emissiveTexture"]);
             let raw_emissive_factor = m["emissiveFactor"]
                 .as_array()
                 .map(|a| {
@@ -729,6 +749,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 raw_emissive_factor[2] * emissive_strength,
             ];
             let mut occlusion_texture = resolve_tex_uri(&m["occlusionTexture"]);
+            let occlusion_tex_coord = slot_tex_coord(&m["occlusionTexture"]);
             let mut occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
             let has_uv1 = mats_with_uv1.contains(&i);
@@ -865,7 +886,14 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     }
                 }
             }
-            let alpha_blend = m["alphaMode"].as_str() == Some("BLEND");
+            let alpha_mode_str = m["alphaMode"].as_str();
+            let alpha_blend = alpha_mode_str == Some("BLEND");
+            let alpha_mask = alpha_mode_str == Some("MASK");
+            let alpha_cutoff = m["alphaCutoff"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.5);
             let clearcoat = m["extensions"]["KHR_materials_clearcoat"]["clearcoatFactor"]
                 .as_f64()
                 .filter(|v| v.is_finite())
@@ -897,14 +925,19 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 roughness,
                 double_sided,
                 base_color_texture,
+                base_color_tex_coord,
                 metallic_roughness_texture,
+                metallic_roughness_tex_coord,
                 normal_texture,
+                normal_tex_coord,
                 normal_scale,
                 emissive_factor,
                 emissive_base_factor: Some(raw_emissive_factor),
                 emissive_strength,
                 emissive_texture,
+                emissive_tex_coord,
                 occlusion_texture,
+                occlusion_tex_coord,
                 occlusion_strength,
                 lightmap_texture,
                 lightmap_tex_coord,
@@ -915,6 +948,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 clearcoat_roughness,
                 transmission,
                 alpha_blend,
+                alpha_mask,
+                alpha_cutoff,
                 env_map_intensity,
                 tsl,
                 ..Default::default()
@@ -1035,16 +1070,21 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         &m["extensions"]["MOZ_lightmap"]["extensions"]["KHR_texture_transform"],
                     )
                 });
-                // Apply `MOZ_lightmap` KHR_texture_transform to `uv0` when targeting TEXCOORD_0
-                // (or `uv1` when targeting TEXCOORD_1), matching `material_uv_transform` semantics.
-                let uv_xform = prim_mat.and_then(material_uv_transform).or_else(|| {
+                // Apply `KHR_texture_transform` matching each UV channel (`uv0` / `uv1`).
+                let uv_xform = prim_mat.and_then(|m| material_uv_transform(m, 0)).or_else(|| {
                     if prim_lm_tc == 0 {
                         lm_xform
                     } else {
                         None
                     }
                 });
-                let uv1_xform = if prim_lm_tc == 1 { lm_xform } else { None };
+                let uv1_xform = prim_mat.and_then(|m| material_uv_transform(m, 1)).or_else(|| {
+                    if prim_lm_tc == 1 {
+                        lm_xform
+                    } else {
+                        None
+                    }
+                });
                 let xform_key = uv_xform.map(|t| t.map(f32::to_bits));
                 let xform1_key = uv1_xform.map(|t| t.map(f32::to_bits));
                 let key = (

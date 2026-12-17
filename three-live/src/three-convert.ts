@@ -432,6 +432,7 @@ export interface USDAMeshData {
   clearcoatRoughness?: number;
   ior?: number;
   opacity?: number;
+  alphaCutoff?: number;
   emissiveColor?: [number, number, number];
   textures?: Array<USDAMeshTexture | undefined>;
   lightMapMeta?: USDALightMapMeta;
@@ -2693,8 +2694,73 @@ function serializeScene(
     const rawMatXr = (rawMat as {userData?: {xr?: unknown}}).userData?.xr;
     const safeMatXr = rawMatXr && typeof rawMatXr === 'object' && !Array.isArray(rawMatXr) ? toSafeExtrasJson(rawMatXr) : undefined;
     if (safeMatXr) matExtras.xr = safeMatXr;
-    // `xf` supplies the sampler and UV transform when `t` is a derived URI
-    // (packed metallic-roughness or bump-to-normal maps from `_packPbr`).
+    const posInt = (v: unknown): v is number =>
+      Number.isInteger(v) && (v as number) > 0;
+    const checkPngDim = (uri: string, maxDim: number, label: string): void => {
+      if (!/^data:image\/png;base64,/i.test(uri)) return;
+      const b64Head = uri
+        .slice(uri.indexOf(',') + 1, uri.indexOf(',') + 64)
+        .replace(/\s+/g, '');
+      if (b64Head.length < 32) return;
+      const b64Val = (c: number) =>
+        c >= 65 && c <= 90
+          ? c - 65
+          : c >= 97 && c <= 122
+            ? c - 71
+            : c >= 48 && c <= 57
+              ? c + 4
+              : c === 43
+                ? 62
+                : c === 47
+                  ? 63
+                  : 0;
+      const hdr = new Uint8Array(24);
+      let hp = 0;
+      for (let bi = 0; bi + 3 < 32 && hp < 24; bi += 4) {
+        const v =
+          (b64Val(b64Head.charCodeAt(bi)) << 18) |
+          (b64Val(b64Head.charCodeAt(bi + 1)) << 12) |
+          (b64Val(b64Head.charCodeAt(bi + 2)) << 6) |
+          b64Val(b64Head.charCodeAt(bi + 3));
+        if (hp < 24) hdr[hp++] = (v >>> 16) & 255;
+        if (hp < 24) hdr[hp++] = (v >>> 8) & 255;
+        if (hp < 24) hdr[hp++] = v & 255;
+      }
+      if (
+        hdr[12] === 0x49 &&
+        hdr[13] === 0x48 &&
+        hdr[14] === 0x44 &&
+        hdr[15] === 0x52
+      ) {
+        const pw = ((hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19]) >>> 0;
+        const ph = ((hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23]) >>> 0;
+        if (pw > maxDim || ph > maxDim) {
+          throw new Error(
+            `${label} (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
+          );
+        }
+      }
+    };
+    const finishTex = (
+      texIdx: number,
+      // tslint:disable-next-line:no-any
+      t: any,
+      xf: unknown,
+    ): Record<string, unknown> => {
+      const info: Record<string, unknown> = {index: texIdx};
+      const rawCh =
+        (xf as {channel?: unknown} | null)?.channel ??
+        (t as {channel?: unknown} | null)?.channel;
+      if (posInt(rawCh)) info.texCoord = rawCh;
+      const uvXform = textureTransformOf(xf);
+      if (uvXform) {
+        info.extensions = {KHR_texture_transform: uvXform};
+        nodeExtensionsUsed.add('KHR_texture_transform');
+      }
+      return info;
+    };
+    // `xf` supplies the sampler, UV channel, and UV transform when `t` is a
+    // derived URI (packed metallic-roughness or bump-to-normal maps from `_packPbr`).
     const addTex = (
       // tslint:disable-next-line:no-any Texture, URI string, or plain object.
       t: any,
@@ -2778,53 +2844,7 @@ function serializeScene(
           if (rawFbUri.includes('\0')) {
             throw new Error('Fallback texture URI contains null byte');
           }
-          if (/^data:image\/png;base64,/i.test(fbUri)) {
-            const b64Head = fbUri
-              .slice(fbUri.indexOf(',') + 1, fbUri.indexOf(',') + 64)
-              .replace(/\s+/g, '');
-            if (b64Head.length >= 32) {
-              const b64Val = (c: number) =>
-                c >= 65 && c <= 90
-                  ? c - 65
-                  : c >= 97 && c <= 122
-                    ? c - 71
-                    : c >= 48 && c <= 57
-                      ? c + 4
-                      : c === 43
-                        ? 62
-                        : c === 47
-                          ? 63
-                          : 0;
-              const hdr = new Uint8Array(24);
-              let hp = 0;
-              for (let bi = 0; bi + 3 < 32 && hp < 24; bi += 4) {
-                const v =
-                  (b64Val(b64Head.charCodeAt(bi)) << 18) |
-                  (b64Val(b64Head.charCodeAt(bi + 1)) << 12) |
-                  (b64Val(b64Head.charCodeAt(bi + 2)) << 6) |
-                  b64Val(b64Head.charCodeAt(bi + 3));
-                if (hp < 24) hdr[hp++] = (v >>> 16) & 255;
-                if (hp < 24) hdr[hp++] = (v >>> 8) & 255;
-                if (hp < 24) hdr[hp++] = v & 255;
-              }
-              if (
-                hdr[12] === 0x49 &&
-                hdr[13] === 0x48 &&
-                hdr[14] === 0x44 &&
-                hdr[15] === 0x52
-              ) {
-                const pw =
-                  ((hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19]) >>> 0;
-                const ph =
-                  ((hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23]) >>> 0;
-                if (pw > maxDim || ph > maxDim) {
-                  throw new Error(
-                    `PNG fallback texture dimensions (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
-                  );
-                }
-              }
-            }
-          }
+          checkPngDim(fbUri, maxDim, 'PNG fallback texture dimensions');
           let found = imageLookup.get(fbUri);
           if (found === undefined) {
             if (images.length >= securityLimits.maxTextures) {
@@ -2923,13 +2943,7 @@ function serializeScene(
           // MUST be listed in extensionsRequired (KHR_texture_basisu spec).
           if (fallbackImgIdx === undefined) nodeExtensionsRequired.add('KHR_texture_basisu');
         }
-        const info: Record<string, unknown> = {index: texIdx};
-        const uvXform = textureTransformOf(xf);
-        if (uvXform) {
-          info.extensions = {KHR_texture_transform: uvXform};
-          nodeExtensionsUsed.add('KHR_texture_transform');
-        }
-        return info;
+        return finishTex(texIdx, t, xf);
       }
       let rawImgIdx: number | undefined;
       const userSourceUri =
@@ -3265,61 +3279,7 @@ function serializeScene(
         if (!/^data:image\/(png|jpeg|jpg|webp|ktx2|avif)(;|,)/i.test(s)) {
           throw new Error('Data URI must be an image (data:image/*)');
         }
-        if (/^data:image\/png;base64,/i.test(s)) {
-          const b64Head = s
-            .slice(s.indexOf(',') + 1, s.indexOf(',') + 64)
-            .replace(/\s+/g, '');
-          if (b64Head.length >= 32) {
-            const b64Val = (c: number) =>
-              c >= 65 && c <= 90
-                ? c - 65
-                : c >= 97 && c <= 122
-                  ? c - 71
-                  : c >= 48 && c <= 57
-                    ? c + 4
-                    : c === 43
-                      ? 62
-                      : c === 47
-                        ? 63
-                        : 0;
-            const hdr = new Uint8Array(24);
-            let hp = 0;
-            for (let bi = 0; bi + 3 < 32 && hp < 24; bi += 4) {
-              const v =
-                (b64Val(b64Head.charCodeAt(bi)) << 18) |
-                (b64Val(b64Head.charCodeAt(bi + 1)) << 12) |
-                (b64Val(b64Head.charCodeAt(bi + 2)) << 6) |
-                b64Val(b64Head.charCodeAt(bi + 3));
-              if (hp < 24) hdr[hp++] = (v >>> 16) & 255;
-              if (hp < 24) hdr[hp++] = (v >>> 8) & 255;
-              if (hp < 24) hdr[hp++] = v & 255;
-            }
-            if (
-              hdr[12] === 0x49 &&
-              hdr[13] === 0x48 &&
-              hdr[14] === 0x44 &&
-              hdr[15] === 0x52
-            ) {
-              const pw =
-                ((hdr[16] << 24) |
-                  (hdr[17] << 16) |
-                  (hdr[18] << 8) |
-                  hdr[19]) >>>
-                0;
-              const ph =
-                ((hdr[20] << 24) |
-                  (hdr[21] << 16) |
-                  (hdr[22] << 8) |
-                  hdr[23]) >>>
-                0;
-              if (pw > maxDim || ph > maxDim) {
-                throw new Error(
-                  `PNG texture dimensions (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
-                );
-              }
-            }
-          }
-        }
+        checkPngDim(s, maxDim, 'PNG texture dimensions');
       } else if (
         /[\x01-\x1f\x7f\\%]|\.\./.test(raw) ||
         s.startsWith('//') ||
@@ -3379,13 +3339,7 @@ function serializeScene(
         textures.push({sampler: sampIdx, source: imgIdx});
         textureLookup.set(texKey, texIdx);
       }
-      const info: Record<string, unknown> = {index: texIdx};
-      const uvXform = textureTransformOf(xf);
-      if (uvXform) {
-        info.extensions = {KHR_texture_transform: uvXform};
-        nodeExtensionsUsed.add('KHR_texture_transform');
-      }
-      return info;
+      return finishTex(texIdx, t, xf);
     };
     const pk = (m as any)._packPbr?.() as
       | {mrUri?: string; normUri?: string; normScale?: number}
@@ -3697,8 +3651,6 @@ function serializeScene(
       ? undefined
       : addTex((m as any).aoMap);
     if (aoTex && os !== 1) aoTex.strength = os;
-    const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
-    if (aoTex && posInt((m as any).aoMap?.channel)) aoTex.texCoord = (m as any).aoMap.channel;
     const lmSrc = (m as any).lightMap;
     const lmTex = addTex(lmSrc);
     const lmInt = Math.max(0, finUsd((m as any).lightMapIntensity, 1));
@@ -3822,17 +3774,26 @@ function serializeScene(
       matExtras.envMapIntensity = Math.max(0, rawEnvInt);
     }
     const finalEmTex = emTex ?? bakedEmTex;
+    const isBlend = Boolean(
+      opacity < 1 ||
+        m.transparent ||
+        shaderHasOpacity ||
+        (m as any).opacityNode,
+    );
+    const rawAlphaTest =
+      typeof (m as any).alphaTest === 'number' && Number.isFinite((m as any).alphaTest)
+        ? (m as any).alphaTest
+        : 0;
     const matDef: Record<string, unknown> = {
       name: m.name || '',
       pbrMetallicRoughness: pbr,
       doubleSided:
         m.side !== undefined ? m.side === 2 : Boolean(m.doubleSided ?? true),
-      ...(opacity < 1 ||
-      m.transparent ||
-      shaderHasOpacity ||
-      Boolean((m as any).opacityNode)
+      ...(isBlend
         ? {alphaMode: 'BLEND'}
-        : {}),
+        : rawAlphaTest > 0
+          ? {alphaMode: 'MASK', alphaCutoff: Math.max(0, Math.min(1, rawAlphaTest))}
+          : {}),
       ...(normTex ? {normalTexture: normTex} : {}),
       ...(finalEmTex ? {emissiveTexture: finalEmTex} : {}),
       ...(aoTex ? {occlusionTexture: aoTex} : {}),
@@ -4713,7 +4674,7 @@ function serializeScene(
                 }
                 if (
                   quantizeGlb &&
-                  (name === 'TEXCOORD_0' || name === 'TEXCOORD_1') &&
+                  name.startsWith('TEXCOORD_') &&
                   comps === 2
                 ) {
                   let inUnit = true;
@@ -4774,11 +4735,14 @@ function serializeScene(
             addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
           }
           const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
-          if (
-            uv1Attr &&
-            (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
-          ) {
-            addFloatAttr(uv1Attr, 'TEXCOORD_1', 2);
+          for (const [attr, name] of [
+            [uv1Attr, 'TEXCOORD_1'],
+            [geo.attributes.uv1 && geo.attributes.uv2, 'TEXCOORD_2'],
+            [geo.attributes.uv3, 'TEXCOORD_3'],
+          ] as const) {
+            if (attr && (attr.itemSize === undefined || attr.itemSize === 2)) {
+              addFloatAttr(attr, name, 2);
+            }
           }
           const tanAttr = geo.attributes.tangent;
           if (!allPrimsWm && tanAttr?.itemSize === 4 && tanAttr.array !== undefined) {
@@ -7642,6 +7606,7 @@ function serializeScene(
         }
         if (minAlpha < 0.999 && materials[m] && (materialObjects[m] as any)?.transparent === true) {
           materials[m].alphaMode = 'BLEND';
+          delete materials[m].alphaCutoff;
         }
         pushPointerTrack(
           ct,
@@ -8594,7 +8559,10 @@ function serializeScene(
               valsArr[k * 4 + 2] = rgb[2]!;
               valsArr[k * 4 + 3] = a;
             }
-            if (minA < 0.999 && materials[mIdx]) materials[mIdx].alphaMode = 'BLEND';
+            if (minA < 0.999 && materials[mIdx]) {
+              materials[mIdx].alphaMode = 'BLEND';
+              delete materials[mIdx].alphaCutoff;
+            }
             const anySmooth = Boolean(rec.color?.isSmooth || rec.opacity?.isSmooth);
             const allStep =
               (!rec.color || rec.color.isStep) && (!rec.opacity || rec.opacity.isStep);
@@ -8768,6 +8736,7 @@ function serializeScene(
           // Opacity only renders on `transparent` Three.js materials (INTERACT-6).
           if (materials[mi] && materialObjects[mi]?.transparent === true) {
             materials[mi].alphaMode = 'BLEND';
+            delete materials[mi].alphaCutoff;
             if (!materials[mi].pbrMetallicRoughness) {
               materials[mi].pbrMetallicRoughness = {};
             }
@@ -9559,6 +9528,7 @@ export function extractMeshesFromGLB(
       typeof tDef.sampler === 'number' ? gltfSamplers[tDef.sampler] : undefined;
     const wrap = (w?: number): 'repeat' | 'clamp' | 'mirror' =>
       w === 33071 ? 'clamp' : w === 33648 ? 'mirror' : 'repeat';
+    const tc = info?.extensions?.KHR_texture_transform?.texCoord ?? info?.texCoord;
     return {
       file: cached.file,
       data: cached.data,
@@ -9566,6 +9536,7 @@ export function extractMeshesFromGLB(
       wrapT: wrap(samp?.wrapT),
       ...(scale ? {scale} : {}),
       ...(bias ? {bias} : {}),
+      ...(Number.isInteger(tc) && tc > 0 ? {texCoord: tc} : {}),
     };
   }
 
@@ -9587,25 +9558,8 @@ export function extractMeshesFromGLB(
     }
   }
 
-  function typeComps(typeName: string | undefined): number {
-    switch (typeName) {
-      case 'SCALAR':
-        return 1;
-      case 'VEC2':
-        return 2;
-      case 'VEC3':
-        return 3;
-      case 'VEC4':
-      case 'MAT2':
-        return 4;
-      case 'MAT3':
-        return 9;
-      case 'MAT4':
-        return 16;
-      default:
-        return 1;
-    }
-  }
+  const typeComps = (typeName: string | undefined): number =>
+    ({SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16}[typeName || ''] || 1);
 
   function getBufferSlice(accessorIndex: number): {
     acc: any;
@@ -9698,29 +9652,25 @@ export function extractMeshesFromGLB(
     }
     const norm = acc.normalized === true;
     const out = new Float32Array(total);
-    if (ct === 5120) {
-      const src = new Int8Array(buffer, byteOffset, total);
+    const spec: [new (b: ArrayBuffer, o: number, l: number) => ArrayLike<number>, number, boolean] | null =
+      ct === 5120
+        ? [Int8Array, 127, true]
+        : ct === 5121
+          ? [Uint8Array, 255, false]
+          : ct === 5122
+            ? [Int16Array, 32767, true]
+            : ct === 5123
+              ? [Uint16Array, 65535, false]
+              : ct === 5125
+                ? [Uint32Array, 1, false]
+                : null;
+    if (spec) {
+      const [Ctor, div, signed] = spec;
+      const src = new Ctor(buffer, byteOffset, total);
       for (let i = 0; i < total; i++) {
-        out[i] = norm ? Math.max(-1, src[i]! / 127) : src[i]!;
+        const v = src[i]!;
+        out[i] = norm && div > 1 ? (signed ? Math.max(-1, v / div) : v / div) : v;
       }
-    } else if (ct === 5121) {
-      const src = new Uint8Array(buffer, byteOffset, total);
-      for (let i = 0; i < total; i++) {
-        out[i] = norm ? src[i]! / 255 : src[i]!;
-      }
-    } else if (ct === 5122) {
-      const src = new Int16Array(buffer, byteOffset, total);
-      for (let i = 0; i < total; i++) {
-        out[i] = norm ? Math.max(-1, src[i]! / 32767) : src[i]!;
-      }
-    } else if (ct === 5123) {
-      const src = new Uint16Array(buffer, byteOffset, total);
-      for (let i = 0; i < total; i++) {
-        out[i] = norm ? src[i]! / 65535 : src[i]!;
-      }
-    } else if (ct === 5125) {
-      const src = new Uint32Array(buffer, byteOffset, total);
-      for (let i = 0; i < total; i++) out[i] = src[i]!;
     }
     return {acc, values: out};
   }
@@ -9827,9 +9777,12 @@ export function extractMeshesFromGLB(
       };
       const uvs = decodeUv(
         attrs?.TEXCOORD_0,
-        materialTextureTransform(primMat) ?? (lmTcShared === 0 ? validLmXform : null),
+        materialTextureTransform(primMat, 0) ?? (lmTcShared === 0 ? validLmXform : null),
       );
-      const uvs1 = decodeUv(uv1AccIdx, lmTcShared === 1 ? validLmXform : null);
+      const uvs1 = decodeUv(
+        uv1AccIdx,
+        materialTextureTransform(primMat, 1) ?? (lmTcShared === 1 ? validLmXform : null),
+      );
 
       let colors: Float32Array | undefined;
       const colAccIdx = attrs?.COLOR_0;
@@ -9840,43 +9793,33 @@ export function extractMeshesFromGLB(
         const vCount = Math.min(posAcc.count, Number(colAcc.count ?? 0));
         if (vCount > 0) {
           const ct = colAcc.componentType ?? 5126;
-          if (ct === 5121 || ct === 5123) {
-            const raw =
-              ct === 5121
-                ? new Uint8Array(colBuf, colOff, vCount * comps)
-                : new Uint16Array(colBuf, colOff, vCount * comps);
-            const s =
-              colAcc.normalized === false
-                ? 1
-                : ct === 5121
-                  ? 1 / 255
-                  : 1 / 65535;
+          const isInt = ct === 5121 || ct === 5123;
+          const raw =
+            ct === 5121
+              ? new Uint8Array(colBuf, colOff, vCount * comps)
+              : ct === 5123
+                ? new Uint16Array(colBuf, colOff, vCount * comps)
+                : new Float32Array(colBuf, colOff, vCount * comps);
+          const s = isInt
+            ? colAcc.normalized === false
+              ? 1
+              : ct === 5121
+                ? 1 / 255
+                : 1 / 65535
+            : 0;
+          const natCol =
+            !isInt && comps === 3
+              ? callNativeSanitizeF32(raw as Float32Array, vCount, 3, 3)
+              : null;
+          if (natCol) {
+            colors =
+              natCol[0] === 0 ? (raw as Float32Array) : natCol.subarray(8, 8 + vCount * 3);
+          } else {
             colors = new Float32Array(vCount * 3);
             for (let i = 0, o = 0, r = 0; i < vCount; i++, o += 3, r += comps) {
-              colors[o] = raw[r]! * s;
-              colors[o + 1] = raw[r + 1]! * s;
-              colors[o + 2] = raw[r + 2]! * s;
-            }
-          } else {
-            const raw = new Float32Array(colBuf, colOff, vCount * comps);
-            const natCol =
-              comps === 3 ? callNativeSanitizeF32(raw, vCount, 3, 3) : null;
-            if (natCol) {
-              colors =
-                natCol[0] === 0 ? raw : natCol.subarray(8, 8 + vCount * 3);
-            } else {
-              colors = new Float32Array(vCount * 3);
-              for (
-                let i = 0, o = 0, r = 0;
-                i < vCount;
-                i++, o += 3, r += comps
-              ) {
-                const c0 = raw[r]!;
-                const c1 = raw[r + 1]!;
-                const c2 = raw[r + 2]!;
-                colors[o] = c0 - c0 === 0 ? c0 : 1;
-                colors[o + 1] = c1 - c1 === 0 ? c1 : 1;
-                colors[o + 2] = c2 - c2 === 0 ? c2 : 1;
+              for (let k = 0; k < 3; k++) {
+                const c = raw[r + k]!;
+                colors[o + k] = isInt ? c * s : c - c === 0 ? c : 1;
               }
             }
           }
@@ -9929,6 +9872,7 @@ export function extractMeshesFromGLB(
       let clearcoatRoughness = 0.0;
       let ior = 1.5;
       let opacity = 1.0;
+      let alphaCutoff: number | undefined;
       let emissiveColor: [number, number, number] = [0, 0, 0];
       let textures: Array<USDAMeshTexture | undefined> | undefined;
       let lightMapMeta: USDALightMapMeta | undefined;
@@ -10055,6 +9999,9 @@ export function extractMeshesFromGLB(
         opacity =
           baseOp *
           (1 - (ext.KHR_materials_transmission?.transmissionFactor ?? 0));
+        if (mat.alphaMode === 'MASK') {
+          alphaCutoff = finUsd(mat.alphaCutoff, 0.5);
+        }
       }
 
       if (colors) {
@@ -10099,6 +10046,7 @@ export function extractMeshesFromGLB(
         clearcoatRoughness,
         ior,
         opacity,
+        ...(alphaCutoff !== undefined ? {alphaCutoff} : {}),
         emissiveColor,
         ...(textures ? {textures} : {}),
         ...(lightMapMeta ? {lightMapMeta} : {}),
@@ -10292,27 +10240,23 @@ export function extractMeshesFromGLB(
                   : 0,
           );
           if (instCount > 0) {
-            const slice3 = (
+            const sliceN = <T extends number[]>(
               arr: Float32Array | null,
               i: number,
-              def: [number, number, number],
-            ): [number, number, number] =>
-              arr && i * 3 + 2 < arr.length
-                ? [arr[i * 3]!, arr[i * 3 + 1]!, arr[i * 3 + 2]!]
-                : def;
-            const slice4 = (
-              arr: Float32Array | null,
-              i: number,
-              def: [number, number, number, number],
-            ): [number, number, number, number] =>
-              arr && i * 4 + 3 < arr.length
-                ? [arr[i * 4]!, arr[i * 4 + 1]!, arr[i * 4 + 2]!, arr[i * 4 + 3]!]
-                : def;
+              n: number,
+              def: T,
+            ): T => {
+              const o = i * n;
+              if (!arr || o + n > arr.length) return def;
+              return (n === 4
+                ? [arr[o]!, arr[o + 1]!, arr[o + 2]!, arr[o + 3]!]
+                : [arr[o]!, arr[o + 1]!, arr[o + 2]!]) as T;
+            };
             const children: USDAMeshData[] = [];
             for (let inst = 0; inst < instCount; inst++) {
-              const t = slice3(tData, inst, [0, 0, 0]);
-              const r = slice4(rData, inst, [0, 0, 0, 1]);
-              const s = slice3(sData, inst, [1, 1, 1]);
+              const t = sliceN(tData, inst, 3, [0, 0, 0]);
+              const r = sliceN(rData, inst, 4, [0, 0, 0, 1]);
+              const s = sliceN(sData, inst, 3, [1, 1, 1]);
               for (const pm of primMeshes) {
                 const baseCol = pm.color || [0.8, 0.8, 0.8];
                 const hasCol = cData && cData.length >= (inst + 1) * 3;
@@ -10440,21 +10384,16 @@ export function extractMeshesFromGLB(
       ? gltf.scene
       : 0;
   const activeSceneExtras = gltf?.scenes?.[activeSceneIdx]?.extras;
+  const isXrObj = (v: unknown): v is Record<string, unknown> =>
+    Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const rawUsdCamOpts = activeSceneExtras?.threeLive?.cameraOptions;
-  if (
-    rawUsdCamOpts &&
-    typeof rawUsdCamOpts === 'object' &&
-    !Array.isArray(rawUsdCamOpts) &&
-    Object.keys(rawUsdCamOpts).length > 0
-  ) {
+  if (isXrObj(rawUsdCamOpts) && Object.keys(rawUsdCamOpts).length > 0) {
     (result as {__usdaCameraOptions?: SceneCameraOptionsExtra}).__usdaCameraOptions =
       rawUsdCamOpts as SceneCameraOptionsExtra;
   }
   const rawUsdBloom = activeSceneExtras?.xr?.bloom;
   if (
-    rawUsdBloom &&
-    typeof rawUsdBloom === 'object' &&
-    !Array.isArray(rawUsdBloom) &&
+    isXrObj(rawUsdBloom) &&
     rawUsdBloom.enabled !== false &&
     Number(rawUsdBloom.strength) > 0
   ) {
@@ -10476,8 +10415,6 @@ export function extractMeshesFromGLB(
   }
   const axr = gltf?.asset?.extras?.xr;
   const sxr = activeSceneExtras?.xr;
-  const isXrObj = (v: unknown): v is Record<string, unknown> =>
-    Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   if (isXrObj(axr) || isXrObj(sxr)) {
     const ux: Record<string, unknown> = {...(isXrObj(axr) ? axr : {}), ...(isXrObj(sxr) ? sxr : {})};
     if (isXrObj(axr) && isXrObj(sxr) && isXrObj(axr['moods']) && isXrObj(sxr['moods'])) {
@@ -10542,6 +10479,8 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
 
   let currentOffset = 0;
   const chunks: Uint8Array[] = [];
+  const u16 = (v: DataView, o: number, n: number) => v.setUint16(o, n, true);
+  const u32 = (v: DataView, o: number, n: number) => v.setUint32(o, n, true);
 
   for (const entry of entries) {
     const filenameBytes = encodeUtf8(entry.filename);
@@ -10556,17 +10495,17 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
     const localHeader = new Uint8Array(localHeaderBase + extraPadding);
     const view = new DataView(localHeader.buffer);
 
-    view.setUint32(0, 0x04034b50, true); // PK\x03\x04
-    view.setUint16(4, 20, true);
-    view.setUint32(14, crc, true);
-    view.setUint32(18, uncompressedSize, true);
-    view.setUint32(22, uncompressedSize, true);
-    view.setUint16(26, filenameBytes.length, true);
-    view.setUint16(28, extraPadding, true);
+    u32(view, 0, 0x04034b50); // PK\x03\x04
+    u16(view, 4, 20);
+    u32(view, 14, crc);
+    u32(view, 18, uncompressedSize);
+    u32(view, 22, uncompressedSize);
+    u16(view, 26, filenameBytes.length);
+    u16(view, 28, extraPadding);
     localHeader.set(filenameBytes, 30);
     if (extraPadding >= 4) {
-      view.setUint16(localHeaderBase, 0x1986, true);
-      view.setUint16(localHeaderBase + 2, extraPadding - 4, true);
+      u16(view, localHeaderBase, 0x1986);
+      u16(view, localHeaderBase + 2, extraPadding - 4);
     }
 
     fileHeaders.push({
@@ -10587,14 +10526,14 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
     const cdRecord = new Uint8Array(46 + h.filenameBytes.length);
     const view = new DataView(cdRecord.buffer);
 
-    view.setUint32(0, 0x02014b50, true); // PK\x01\x02
-    view.setUint16(4, 20, true);
-    view.setUint16(6, 20, true);
-    view.setUint32(16, h.crc, true);
-    view.setUint32(20, h.size, true);
-    view.setUint32(24, h.size, true);
-    view.setUint16(28, h.filenameBytes.length, true);
-    view.setUint32(42, h.offset, true);
+    u32(view, 0, 0x02014b50); // PK\x01\x02
+    u16(view, 4, 20);
+    u16(view, 6, 20);
+    u32(view, 16, h.crc);
+    u32(view, 20, h.size);
+    u32(view, 24, h.size);
+    u16(view, 28, h.filenameBytes.length);
+    u32(view, 42, h.offset);
 
     cdRecord.set(h.filenameBytes, 46);
     chunks.push(cdRecord);
@@ -10606,11 +10545,11 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
   const eocd = new Uint8Array(22);
   const eocdView = new DataView(eocd.buffer);
 
-  eocdView.setUint32(0, 0x06054b50, true); // PK\x05\x06
-  eocdView.setUint16(8, fileHeaders.length, true);
-  eocdView.setUint16(10, fileHeaders.length, true);
-  eocdView.setUint32(12, centralDirSize, true);
-  eocdView.setUint32(16, centralDirStart, true);
+  u32(eocdView, 0, 0x06054b50); // PK\x05\x06
+  u16(eocdView, 8, fileHeaders.length);
+  u16(eocdView, 10, fileHeaders.length);
+  u32(eocdView, 12, centralDirSize);
+  u32(eocdView, 16, centralDirStart);
 
   chunks.push(eocd);
   currentOffset += 22;
@@ -10701,14 +10640,11 @@ function shouldAutoBakeUSDZ(options?: USDZOptions): boolean {
   return m === 'auto' || m === 'bake' || m === 'gtao';
 }
 
-/**
- * Directly compiles a Three.js Scene into Apple USDZ format with 64-byte alignment.
- */
-export function sceneToUSDZ(scene: Scene, options?: USDZOptions): Uint8Array {
-  const meshes = extractMeshesFromScene(scene, options);
-  const alreadyBaked = Boolean(
-    (scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked,
-  );
+function finalizeUSDZ(
+  meshes: USDAMeshData[],
+  alreadyBaked: boolean,
+  options?: USDZOptions,
+): Uint8Array {
   if (shouldAutoBakeUSDZ(options) && !alreadyBaked) {
     getSharedRegistry().bakeUsdzMeshesAO?.(meshes, {
       intensity: options?.ambientOcclusionIntensity,
@@ -10719,6 +10655,17 @@ export function sceneToUSDZ(scene: Scene, options?: USDZOptions): Uint8Array {
 }
 
 /**
+ * Directly compiles a Three.js Scene into Apple USDZ format with 64-byte alignment.
+ */
+export function sceneToUSDZ(scene: Scene, options?: USDZOptions): Uint8Array {
+  return finalizeUSDZ(
+    extractMeshesFromScene(scene, options),
+    Boolean((scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked),
+    options,
+  );
+}
+
+/**
  * Converts a pre-existing binary GLB buffer or GLBData into Apple USDZ format.
  */
 export function glbToUSDZ(
@@ -10726,15 +10673,11 @@ export function glbToUSDZ(
   options?: USDZOptions,
 ): Uint8Array {
   const glbData = toGLBData(glbOrBuffer, {skipRequiredDecoderCheck: true});
-  const meshes = extractMeshesFromGLB(glbData);
-  const alreadyBaked = Boolean(glbData.gltf?.asset?.extras?.threeLiveAOBaked);
-  if (shouldAutoBakeUSDZ(options) && !alreadyBaked) {
-    getSharedRegistry().bakeUsdzMeshesAO?.(meshes, {
-      intensity: options?.ambientOcclusionIntensity,
-      radius: options?.ambientOcclusionRadius,
-    });
-  }
-  return packMeshesToUSDZ(meshes, options);
+  return finalizeUSDZ(
+    extractMeshesFromGLB(glbData),
+    Boolean(glbData.gltf?.asset?.extras?.threeLiveAOBaked),
+    options,
+  );
 }
 
 /**
@@ -10799,6 +10742,7 @@ function generateUSDAChunksFromMeshes(
       clearcoatRoughness: number;
       ior: number;
       opacity: number;
+      alphaCutoff?: number;
       emissiveColor: [number, number, number];
       textures?: Array<USDAMeshTexture | undefined>;
       lightMapMeta?: USDALightMapMeta;
@@ -10880,6 +10824,7 @@ function generateUSDAChunksFromMeshes(
           clearcoatRoughness: m.clearcoatRoughness ?? 0.0,
           ior: m.ior ?? 1.5,
           opacity: m.opacity ?? 1.0,
+          alphaCutoff: m.alphaCutoff,
           emissiveColor: m.emissiveColor || [0, 0, 0],
           textures: m.textures,
           lightMapMeta: m.lightMapMeta,
@@ -10899,12 +10844,11 @@ function generateUSDAChunksFromMeshes(
           existingMat.materialAnim = m.materialAnim;
         }
       }
-      if (m.materialAnim) {
-        bumpTime(m.materialAnim.baseColor?.times);
-        bumpTime(m.materialAnim.opacity?.times);
-        bumpTime(m.materialAnim.emissive?.times);
-        bumpTime(m.materialAnim.roughness?.times);
-        bumpTime(m.materialAnim.metallic?.times);
+      const ma = m.materialAnim;
+      if (ma) {
+        for (const t of [ma.baseColor, ma.opacity, ma.emissive, ma.roughness, ma.metallic]) {
+          bumpTime(t?.times);
+        }
       }
     }
     if (m.timeSamples) {
@@ -10954,37 +10898,17 @@ function generateUSDAChunksFromMeshes(
     .__usdaCameraOptions;
   if (usdCamOpts && typeof usdCamOpts === 'object') {
     const camLines: string[] = [];
-    if (typeof usdCamOpts.cameraTarget === 'string' && usdCamOpts.cameraTarget.trim()) {
-      camLines.push(
-        `string cameraTarget = "${sanitizeUsdStringLiteral(usdCamOpts.cameraTarget)}"`,
-      );
-    }
-    if (typeof usdCamOpts.minCameraOrbit === 'string' && usdCamOpts.minCameraOrbit.trim()) {
-      camLines.push(
-        `string minCameraOrbit = "${sanitizeUsdStringLiteral(usdCamOpts.minCameraOrbit)}"`,
-      );
-    }
-    if (typeof usdCamOpts.maxCameraOrbit === 'string' && usdCamOpts.maxCameraOrbit.trim()) {
-      camLines.push(
-        `string maxCameraOrbit = "${sanitizeUsdStringLiteral(usdCamOpts.maxCameraOrbit)}"`,
-      );
-    }
-    if (typeof usdCamOpts.autoRotate === 'boolean') {
-      camLines.push(`bool autoRotate = ${usdCamOpts.autoRotate ? 1 : 0}`);
-    }
-    if (typeof usdCamOpts.rotationPerSecond === 'string' && usdCamOpts.rotationPerSecond.trim()) {
-      camLines.push(
-        `string rotationPerSecond = "${sanitizeUsdStringLiteral(usdCamOpts.rotationPerSecond)}"`,
-      );
-    }
-    if (typeof usdCamOpts.cameraControls === 'boolean') {
-      camLines.push(`bool cameraControls = ${usdCamOpts.cameraControls ? 1 : 0}`);
-    }
-    if (typeof usdCamOpts.disablePan === 'boolean') {
-      camLines.push(`bool disablePan = ${usdCamOpts.disablePan ? 1 : 0}`);
-    }
-    if (typeof usdCamOpts.disableZoom === 'boolean') {
-      camLines.push(`bool disableZoom = ${usdCamOpts.disableZoom ? 1 : 0}`);
+    for (const raw of 'cameraTarget minCameraOrbit maxCameraOrbit !autoRotate rotationPerSecond !cameraControls !disablePan !disableZoom'.split(' ')) {
+      const isBool = raw[0] === '!';
+      const k = isBool ? raw.slice(1) : raw;
+      const v = (usdCamOpts as Record<string, unknown>)[k];
+      if (isBool ? typeof v === 'boolean' : typeof v === 'string' && v.trim()) {
+        camLines.push(
+          isBool
+            ? `bool ${k} = ${v ? 1 : 0}`
+            : `string ${k} = "${sanitizeUsdStringLiteral(v)}"`,
+        );
+      }
     }
     if (camLines.length > 0) {
       rootCustomDataBlocks.push(
@@ -11060,14 +10984,12 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
       `.connect = <${matPath}/${n}.outputs:${o}>`;
     const useVCol = Boolean(matProps.useDisplayColor && !dt);
     const ma = matProps.materialAnim;
-    const fmtScalarTs = (tr: {times: number[]; values: number[]}) =>
-      tr.times
-        .map((t, k) => `${formatNum(t)}: ${formatNum(tr.values[k]!)}`)
-        .join(', ');
-    const fmtColorTs = (tr: {times: number[]; values: Array<[number, number, number]>}) =>
-      tr.times
-        .map((t, k) => `${formatNum(t)}: ${f3(tr.values[k]![0], tr.values[k]![1], tr.values[k]![2])}`)
-        .join(', ');
+      const fmtTs = <T>(tr: {times: number[]; values: T[]}, fn: (v: T) => string) =>
+        tr.times.map((t, k) => `${formatNum(t)}: ${fn(tr.values[k]!)}`).join(', ');
+      const fmtScalarTs = (tr: {times: number[]; values: number[]}) =>
+        fmtTs(tr, formatNum);
+      const fmtColorTs = (tr: {times: number[]; values: Array<[number, number, number]>}) =>
+        fmtTs(tr, (c) => f3(c[0], c[1], c[2]));
     const diffuseLine = dt
       ? `color3f inputs:diffuseColor${conn('DiffuseTexture', 'rgb')}`
       : useVCol
@@ -11086,10 +11008,16 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
     if (matProps.ior !== 1.5) {
       extraInputs += `float inputs:ior = ${formatNum(matProps.ior)}\n`;
     }
+    const isMask = matProps.alphaCutoff !== undefined;
     if (ma?.opacity) {
       extraInputs += `float inputs:opacity.timeSamples = { ${fmtScalarTs(ma.opacity)} }\n`;
+    } else if (isMask && dt) {
+      extraInputs += `float inputs:opacity${conn('DiffuseTexture', 'a')}\n`;
     } else if (matProps.opacity < 1.0) {
       extraInputs += `float inputs:opacity = ${formatNum(matProps.opacity)}\n`;
+    }
+    if (isMask) {
+      extraInputs += `float inputs:opacityThreshold = ${formatNum(Math.max(0.0001, Math.min(1, finUsd(matProps.alphaCutoff, 0.5))))}\n`;
     }
     const bindLightmapAsEmissive = Boolean(
       lt && !et && !ma?.emissive && er <= 0 && eg <= 0 && eb <= 0,
@@ -11112,52 +11040,40 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
     } else if (useVAO) {
       extraInputs += `float inputs:occlusion${conn('VertexOcclusionReader', 'result')}\n`;
     }
-    let texShaders = '';
-    const lmUsesSt1 = Boolean(bindLightmapAsEmissive && lt?.texCoord === 1 && matProps.hasUvs1);
-    const needsSt0 = Boolean(dt || mrt || nt || et || ot || (bindLightmapAsEmissive && !lmUsesSt1));
-    if (needsSt0 || lmUsesSt1) {
-      if (needsSt0) {
-        texShaders += `def Shader "PrimvarReader"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "st"\nfloat2 outputs:result\n}\n`;
-      }
-      if (lmUsesSt1) {
-        texShaders += `def Shader "PrimvarReader1"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "st1"\nfloat2 outputs:result\n}\n`;
-      }
-      const emitTex = (
-        nodeName: string,
-        tex: USDAMeshTexture | undefined,
-        cs: 'sRGB' | 'raw',
-        outs: string,
-        readerName = 'PrimvarReader',
-      ) => {
-        if (!tex) return;
-        const sc = tex.scale
-          ? `float4 inputs:scale = ${f4(tex.scale[0], tex.scale[1], tex.scale[2], tex.scale[3])}\n`
-          : '';
-        const bi = tex.bias
-          ? `float4 inputs:bias = ${f4(tex.bias[0], tex.bias[1], tex.bias[2], tex.bias[3])}\n`
-          : '';
-        texShaders += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn(readerName, 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${sc}${bi}${outs}}\n`;
-      };
-      emitTex('DiffuseTexture', dt, 'sRGB', 'float3 outputs:rgb\n');
-      emitTex(
-        'MetallicRoughnessTexture',
-        mrt,
-        'raw',
-        'float outputs:g\nfloat outputs:b\n',
-      );
-      emitTex('NormalTexture', nt, 'raw', 'float3 outputs:rgb\n');
-      emitTex('EmissiveTexture', et, 'sRGB', 'float3 outputs:rgb\n');
-      emitTex('OcclusionTexture', ot, 'raw', 'float outputs:r\n');
-      if (bindLightmapAsEmissive) {
-        emitTex(
-          'LightmapTexture',
-          lt,
-          'sRGB',
-          'float3 outputs:rgb\n',
-          lmUsesSt1 ? 'PrimvarReader1' : 'PrimvarReader',
-        );
-      }
-    }
+    let needsSt0 = false;
+    let needsSt1 = false;
+    let texBody = '';
+    const emitTex = (
+      nodeName: string,
+      tex: USDAMeshTexture | undefined,
+      cs: 'sRGB' | 'raw',
+      outs: string,
+    ) => {
+      if (!tex) return;
+      const st1 = tex.texCoord === 1 && matProps.hasUvs1;
+      if (st1) needsSt1 = true;
+      else needsSt0 = true;
+      const sc = tex.scale
+        ? `float4 inputs:scale = ${f4(tex.scale[0], tex.scale[1], tex.scale[2], tex.scale[3])}\n`
+        : '';
+      const bi = tex.bias
+        ? `float4 inputs:bias = ${f4(tex.bias[0], tex.bias[1], tex.bias[2], tex.bias[3])}\n`
+        : '';
+      texBody += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn(st1 ? 'PrimvarReader1' : 'PrimvarReader', 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${sc}${bi}${outs}}\n`;
+    };
+    const rgbOut = 'float3 outputs:rgb\n';
+    emitTex('DiffuseTexture', dt, 'sRGB', rgbOut + (isMask ? 'float outputs:a\n' : ''));
+    emitTex('MetallicRoughnessTexture', mrt, 'raw', 'float outputs:g\nfloat outputs:b\n');
+    emitTex('NormalTexture', nt, 'raw', rgbOut);
+    emitTex('EmissiveTexture', et, 'sRGB', rgbOut);
+    emitTex('OcclusionTexture', ot, 'raw', 'float outputs:r\n');
+    if (bindLightmapAsEmissive) emitTex('LightmapTexture', lt, 'sRGB', rgbOut);
+    const emitSt = (n: string, v: string) =>
+      `def Shader "${n}"\n{\nuniform token info:id = "UsdPrimvarReader_float2"\nstring inputs:varname = "${v}"\nfloat2 outputs:result\n}\n`;
+    let texShaders =
+      (needsSt0 ? emitSt('PrimvarReader', 'st') : '') +
+      (needsSt1 ? emitSt('PrimvarReader1', 'st1') : '') +
+      texBody;
     if (useVCol) {
       texShaders += `def Shader "DisplayColorReader"\n{\nuniform token info:id = "UsdPrimvarReader_float3"\nstring inputs:varname = "displayColor"\nfloat3 inputs:fallback = ${f3(r, g, b)}\nfloat3 outputs:result\n}\n`;
     }
@@ -11390,11 +11306,9 @@ def Scope "Meshes"
     }
     const ops: string[] = [];
     let out = '';
+    const ne = (a: number[], d: number) => a.some((v) => Math.abs(v - d) > 1e-7);
     const t = node.translation;
-    if (
-      t &&
-      (Math.abs(t[0]) > 1e-7 || Math.abs(t[1]) > 1e-7 || Math.abs(t[2]) > 1e-7)
-    ) {
+    if (t && ne(t, 0)) {
       out += `double3 xformOp:translate = ${f3(t[0], t[1], t[2])}\n`;
       ops.push('"xformOp:translate"');
     }
@@ -11411,12 +11325,7 @@ def Scope "Meshes"
       }
     }
     const s = node.scale;
-    if (
-      s &&
-      (Math.abs(s[0] - 1) > 1e-7 ||
-        Math.abs(s[1] - 1) > 1e-7 ||
-        Math.abs(s[2] - 1) > 1e-7)
-    ) {
+    if (s && ne(s, 1)) {
       out += `float3 xformOp:scale = ${f3(s[0], s[1], s[2])}\n`;
       ops.push('"xformOp:scale"');
     }
@@ -11437,6 +11346,8 @@ def Scope "Meshes"
   const meshGeomStrCache = new Map<USDAMeshData['positions'], CachedMeshGeomStr>();
   const vertexAOStrCache = new Map<Float32Array, string>();
 
+  const vAttr = (decl: string, vals: string) =>
+    `${decl} = [${vals}] (\ninterpolation = "vertex"\n)\n`;
   const formatMeshBody = (mesh: USDAMeshData): string => {
     const cached = meshGeomStrCache.get(mesh.positions);
     let body: string;
@@ -11451,36 +11362,22 @@ def Scope "Meshes"
       body = cached.geomBody;
     } else {
       const posCount = (mesh.positions.length / 3) | 0;
-      let minX = Infinity,
-        minY = Infinity,
-        minZ = Infinity;
-      let maxX = -Infinity,
-        maxY = -Infinity,
-        maxZ = -Infinity;
+      const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
       const natBounds =
         posCount > 0 ? callNativeSanitizeF32(mesh.positions, posCount, 3, 1) : null;
       if (natBounds && natBounds[0] === 0) {
-        minX = natBounds[1]!;
-        minY = natBounds[2]!;
-        minZ = natBounds[3]!;
-        maxX = natBounds[4]!;
-        maxY = natBounds[5]!;
-        maxZ = natBounds[6]!;
+        for (let k = 0; k < 6; k++) b[k] = natBounds[k + 1]!;
       } else {
         for (let i = 0; i < posCount; i++) {
-          const x = mesh.positions[i * 3];
-          const y = mesh.positions[i * 3 + 1];
-          const z = mesh.positions[i * 3 + 2];
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
+          for (let k = 0; k < 3; k++) {
+            const v = mesh.positions[i * 3 + k]!;
+            if (v < b[k]!) b[k] = v;
+            if (v > b[k + 3]!) b[k + 3] = v;
+          }
         }
-        if (!isFinite(minX)) {
-          minX = minY = minZ = -1;
-          maxX = maxY = maxZ = 1;
+        if (!isFinite(b[0]!)) {
+          b[0] = b[1] = b[2] = -1;
+          b[3] = b[4] = b[5] = 1;
         }
       }
       const triCount = Math.floor(mesh.indices.length / 3);
@@ -11490,34 +11387,22 @@ def Scope "Meshes"
             ? '3'
             : '3, '.repeat(triCount - 1) + '3'
           : '';
-      body = `float3[] extent = [${f3(minX, minY, minZ)}, ${f3(maxX, maxY, maxZ)}]
+      body = `float3[] extent = [${f3(b[0]!, b[1]!, b[2]!)}, ${f3(b[3]!, b[4]!, b[5]!)}]
 int[] faceVertexCounts = [${faceVertexCountsStr}]
 int[] faceVertexIndices = [${formatIndicesArray(mesh.indices)}]
 point3f[] points = [${formatPointsArray(mesh.positions)}]
 `;
       if (mesh.normals && mesh.normals.length === mesh.positions.length) {
-        body += `normal3f[] normals = [${formatPointsArray(mesh.normals)}] (
-interpolation = "vertex"
-)
-`;
+        body += vAttr('normal3f[] normals', formatPointsArray(mesh.normals));
       }
       if (mesh.uvs && mesh.uvs.length === posCount * 2) {
-        body += `texCoord2f[] primvars:st = [${formatUVsArray(mesh.uvs, posCount)}] (
-interpolation = "vertex"
-)
-`;
+        body += vAttr('texCoord2f[] primvars:st', formatUVsArray(mesh.uvs, posCount));
       }
       if (mesh.uvs1 && mesh.uvs1.length === posCount * 2) {
-        body += `texCoord2f[] primvars:st1 = [${formatUVsArray(mesh.uvs1, posCount)}] (
-interpolation = "vertex"
-)
-`;
+        body += vAttr('texCoord2f[] primvars:st1', formatUVsArray(mesh.uvs1, posCount));
       }
       if (mesh.colors && mesh.colors.length === mesh.positions.length) {
-        body += `color3f[] primvars:displayColor = [${formatPointsArray(mesh.colors)}] (
-interpolation = "vertex"
-)
-`;
+        body += vAttr('color3f[] primvars:displayColor', formatPointsArray(mesh.colors));
       }
       meshGeomStrCache.set(mesh.positions, {
         indices: mesh.indices,
@@ -11532,7 +11417,7 @@ interpolation = "vertex"
     if (vao) {
       let aoStr = vertexAOStrCache.get(vao);
       if (aoStr === undefined) {
-        aoStr = `float[] primvars:displayOcclusion = [${formatFloatsArray(vao)}] (\ninterpolation = "vertex"\n)\n`;
+        aoStr = vAttr('float[] primvars:displayOcclusion', formatFloatsArray(vao));
         vertexAOStrCache.set(vao, aoStr);
       }
       body += aoStr;
@@ -11553,6 +11438,7 @@ interpolation = "vertex"
     indices: USDAMeshData['indices'];
     normals: USDAMeshData['normals'];
     uvs: USDAMeshData['uvs'];
+    uvs1: USDAMeshData['uvs1'];
     colors: USDAMeshData['colors'];
     materialName: string | undefined;
     castShadow: boolean | undefined;
@@ -11578,6 +11464,7 @@ interpolation = "vertex"
           b.indices === n.indices &&
           b.normals === n.normals &&
           b.uvs === n.uvs &&
+          b.uvs1 === n.uvs1 &&
           b.colors === n.colors &&
           b.materialName === n.materialName &&
           b.castShadow === n.castShadow
@@ -11591,6 +11478,7 @@ interpolation = "vertex"
       indices: n.indices,
       normals: n.normals,
       uvs: n.uvs,
+      uvs1: n.uvs1,
       colors: n.colors,
       materialName: n.materialName,
       castShadow: n.castShadow,
@@ -11666,7 +11554,17 @@ interpolation = "vertex"
     primIdx++;
 
     const kids = node.children || [];
-    if (isXformOnly) {
+    const hasSkelBind = Boolean(
+      (node.morphTargets && node.morphTargets.length > 0) ||
+        node.skinIndex !== undefined,
+    );
+    const pushKids = (sib: Set<string>) => {
+      emitStack.push({close: true});
+      for (let i = kids.length - 1; i >= 0; i--) {
+        emitStack.push({node: kids[i], siblings: sib});
+      }
+    };
+    if (isXformOnly || kids.length > 0) {
       const meta = formatPrimMeta(
         node.xrTraits,
         false,
@@ -11677,37 +11575,17 @@ interpolation = "vertex"
       usdaChunks.push(
         `def Xform "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${meta.tail}`,
       );
-      emitStack.push({close: true});
-      const childSiblings = new Set<string>();
-      for (let i = kids.length - 1; i >= 0; i--) {
-        emitStack.push({node: kids[i], siblings: childSiblings});
-      }
-    } else if (kids.length > 0) {
-      // Avoid nested Gprims: wrap mesh + children inside a parent Xform.
-      const xformMeta = formatPrimMeta(
-        node.xrTraits,
-        false,
-        node.invisible,
-        false,
-        node.timeSamples,
-      );
-      const meshChildName = `${safeName}_mesh`;
-      const hasSkelBind = Boolean(
-        (node.morphTargets && node.morphTargets.length > 0) ||
-          node.skinIndex !== undefined,
-      );
-      const meshSchemas = hasSkelBind
-        ? '["MaterialBindingAPI", "SkelBindingAPI"]'
-        : '["MaterialBindingAPI"]';
-      const xformOpsStr = formatXformOps(node);
-      usdaChunks.push(
-        `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${xformOpsStr}${xformMeta.tail}`,
-        `def Mesh "${meshChildName}" (\nprepend apiSchemas = ${meshSchemas}\n)\n{\n${formatMeshBody(node)}}\n`,
-      );
-      emitStack.push({close: true});
-      const childSiblings = new Set<string>([meshChildName]);
-      for (let i = kids.length - 1; i >= 0; i--) {
-        emitStack.push({node: kids[i], siblings: childSiblings});
+      if (isXformOnly) {
+        pushKids(new Set<string>());
+      } else {
+        const meshChildName = `${safeName}_mesh`;
+        const meshSchemas = hasSkelBind
+          ? '["MaterialBindingAPI", "SkelBindingAPI"]'
+          : '["MaterialBindingAPI"]';
+        usdaChunks.push(
+          `def Mesh "${meshChildName}" (\nprepend apiSchemas = ${meshSchemas}\n)\n{\n${formatMeshBody(node)}}\n`,
+        );
+        pushKids(new Set<string>([meshChildName]));
       }
     } else {
       const pb = isInstEligible(node) ? findOrInsertProto(node, false) : undefined;
@@ -11717,10 +11595,6 @@ interpolation = "vertex"
           `def Xform "${safeName}" (\ninstanceable = true\nprepend references = </Root/_Prototypes/${pb.protoName}>\n)\n{\n${visLine}${formatXformOps(node)}}\n`,
         );
       } else {
-        const hasSkelBind = Boolean(
-          (node.morphTargets && node.morphTargets.length > 0) ||
-            node.skinIndex !== undefined,
-        );
         const meta = formatPrimMeta(
           node.xrTraits,
           true,

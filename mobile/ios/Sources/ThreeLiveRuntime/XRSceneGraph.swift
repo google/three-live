@@ -241,20 +241,23 @@ public struct XRImageState: Sendable, Equatable {
   }
 }
 
-/// Texture binding pairing a `XRSamplerState` and `XRImageState` (`<model-viewer>` `Texture` parity).
+/// Texture binding pairing a `XRSamplerState`, `XRImageState`, and glTF UV set (`texCoord`).
 public struct XRTextureState: Sendable, Equatable {
   public var name: String
   public var sampler: XRSamplerState
   public var source: XRImageState
+  public var texCoord: Int
 
   public init(
     name: String = "",
     sampler: XRSamplerState = XRSamplerState(),
-    source: XRImageState = XRImageState()
+    source: XRImageState = XRImageState(),
+    texCoord: Int = 0
   ) {
     self.name = name
     self.sampler = sampler
     self.source = source
+    self.texCoord = max(0, texCoord)
   }
 }
 
@@ -399,9 +402,16 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
         }
       }
 
+      var slotTexCoord = 0
+      if let rawTc = XRJSON.number(obj["texCoord"]).flatMap({ Int(exactly: $0) }), rawTc >= 0 {
+        slotTexCoord = rawTc
+      }
       if let exts = XRJSON.object(obj["extensions"]),
         let tf = XRJSON.object(exts["KHR_texture_transform"])
       {
+        if let xtTc = XRJSON.number(tf["texCoord"]).flatMap({ Int(exactly: $0) }), xtTc >= 0 {
+          slotTexCoord = xtTc
+        }
         if let rot = XRJSON.number(tf["rotation"]) {
           sampler.setRotation(rot)
         }
@@ -444,7 +454,8 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
       return XRTextureState(
         name: XRJSON.string(texObj["name"]) ?? "",
         sampler: sampler,
-        source: image
+        source: image,
+        texCoord: slotTexCoord
       )
     }
 

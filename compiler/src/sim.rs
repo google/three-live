@@ -3410,6 +3410,9 @@ fn apply_animation_clip_at(
                                     "pbrMetallicRoughness/metallicFactor" => {
                                         mat.metallic = eval_comp(0).clamp(0.0, 1.0);
                                     }
+                                    "alphaCutoff" => {
+                                        mat.alpha_cutoff = eval_comp(0).clamp(0.0, 1.0);
+                                    }
                                     "emissiveFactor" if comps >= 3 => {
                                         let base = [
                                             eval_comp(0).max(0.0),

@@ -13,7 +13,7 @@
  * deterministic GPU resource disposal.
  */
 
-import {denormalizeAccessorValue, materialTextureTransform} from './accessor';
+import {denormalizeAccessorValue} from './accessor';
 import {
   extractKhrLights,
   type GLBData,
@@ -415,7 +415,23 @@ export function hydrateGLBDataToThree(
     ownedTextures.push(c);
     return c;
   };
-  const getTexture = (texInfo: {index?: number} | undefined, isColor: boolean) => {
+  const getTexture = (
+    texInfo:
+      | {
+          index?: number;
+          texCoord?: number;
+          extensions?: {
+            KHR_texture_transform?: {
+              offset?: number[];
+              scale?: number[];
+              rotation?: number;
+              texCoord?: number;
+            };
+          };
+        }
+      | undefined,
+    isColor: boolean,
+  ) => {
     const idx = texInfo?.index;
     if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= gltfTexCount) {
       return null;
@@ -443,18 +459,28 @@ export function hydrateGLBDataToThree(
     if (tex) {
       const wantSrgb = Boolean(isColor && THREE.SRGBColorSpace && 'colorSpace' in tex && tex.colorSpace !== THREE.SRGBColorSpace);
       const wantLinear = Boolean(!isColor && THREE.SRGBColorSpace && 'colorSpace' in tex && tex.colorSpace === THREE.SRGBColorSpace);
-      const xform = materialTextureTransform(texInfo);
-      if (cached && (wantSrgb || wantLinear || xform)) {
+      const rawXf = texInfo?.extensions?.KHR_texture_transform;
+      const xform = rawXf && typeof rawXf === 'object' ? rawXf : null;
+      const rawTc = xform?.texCoord ?? texInfo?.texCoord;
+      const tc = typeof rawTc === 'number' && Number.isInteger(rawTc) && rawTc > 0 ? rawTc : 0;
+      const curCh = typeof tex.channel === 'number' ? tex.channel : 0;
+      const wantCh = curCh !== tc;
+      if (cached && (wantSrgb || wantLinear || xform || wantCh)) {
         tex = cloneTex(tex, idx);
-      } else if (!cached && xform) {
-        // Keep base entry untouched in cache in case another slot shares this texture without transform.
+      } else if (!cached && (xform || wantCh)) {
+        // Keep base entry untouched in cache in case another slot shares this texture without transform or channel.
         tex = cloneTex(tex, idx);
       }
       if (wantSrgb) tex.colorSpace = THREE.SRGBColorSpace;
       else if (wantLinear) tex.colorSpace = THREE.NoColorSpace ?? '';
+      if (wantCh || ('channel' in tex && tc > 0)) tex.channel = tc;
       if (xform) {
-        tex.offset?.set?.(xform.offset[0], xform.offset[1]);
-        tex.repeat?.set?.(xform.scale[0], xform.scale[1]);
+        if (Array.isArray(xform.offset) && xform.offset.length >= 2) {
+          tex.offset?.set?.(xform.offset[0], xform.offset[1]);
+        }
+        if (Array.isArray(xform.scale) && xform.scale.length >= 2) {
+          tex.repeat?.set?.(xform.scale[0], xform.scale[1]);
+        }
         if (typeof xform.rotation === 'number') tex.rotation = xform.rotation;
       }
     }
@@ -641,6 +667,8 @@ export function hydrateGLBDataToThree(
       ['NORMAL', 'normal'],
       ['TEXCOORD_0', 'uv'],
       ['TEXCOORD_1', 'uv1'],
+      ['TEXCOORD_2', 'uv2'],
+      ['TEXCOORD_3', 'uv3'],
       ['COLOR_0', 'color'],
       ['TANGENT', 'tangent'],
     ];

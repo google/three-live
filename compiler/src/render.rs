@@ -1724,9 +1724,9 @@ fn render_viewport_impl(
                 let has_tsl_frag =
                     tsl_opt.is_some_and(|tg| tg.fragment_reachable.iter().any(|&r| r));
                 let has_pbr_maps = has_tsl_frag
-                    || ((has_uvs || has_uvs1) && maps.lightmap.is_some())
-                    || (has_uvs
-                        && (maps.metallic_roughness.is_some()
+                    || ((has_uvs || has_uvs1)
+                        && (maps.lightmap.is_some()
+                            || maps.metallic_roughness.is_some()
                             || maps.normal.is_some()
                             || maps.emissive.is_some()
                             || maps.occlusion.is_some()));
@@ -2061,7 +2061,8 @@ fn render_viewport_impl(
                     }
 
                     // Per-triangle world tangent/bitangent frame when normal mapping is active
-                    let (tri_t, tri_b) = if maps.normal.is_some() && has_uvs {
+                    let norm_use_uv1 = mat.normal_tex_coord == 1 && has_uvs1;
+                    let (tri_t, tri_b) = if maps.normal.is_some() && (norm_use_uv1 || has_uvs) {
                         let dp1 = [
                             ctri[1].world_pos[0] - ctri[0].world_pos[0],
                             ctri[1].world_pos[1] - ctri[0].world_pos[1],
@@ -2072,10 +2073,15 @@ fn render_viewport_impl(
                             ctri[2].world_pos[1] - ctri[0].world_pos[1],
                             ctri[2].world_pos[2] - ctri[0].world_pos[2],
                         ];
-                        let du1 = ctri[1].uv[0] - ctri[0].uv[0];
-                        let dv1 = ctri[1].uv[1] - ctri[0].uv[1];
-                        let du2 = ctri[2].uv[0] - ctri[0].uv[0];
-                        let dv2 = ctri[2].uv[1] - ctri[0].uv[1];
+                        let (nu0, nu1, nu2) = if norm_use_uv1 {
+                            (ctri[0].uv1, ctri[1].uv1, ctri[2].uv1)
+                        } else {
+                            (ctri[0].uv, ctri[1].uv, ctri[2].uv)
+                        };
+                        let du1 = nu1[0] - nu0[0];
+                        let dv1 = nu1[1] - nu0[1];
+                        let du2 = nu2[0] - nu0[0];
+                        let dv2 = nu2[1] - nu0[1];
                         let uv_det = du1 * dv2 - dv1 * du2;
                         if uv_det.abs() > 1e-7 {
                             let inv = 1.0 / uv_det;
@@ -2164,7 +2170,48 @@ fn render_viewport_impl(
                                     let v = b0 * ctri[0].uv[1]
                                         + b1 * ctri[1].uv[1]
                                         + b2 * ctri[2].uv[1];
+                                    let (u1, v1) = if has_uvs1 {
+                                        (
+                                            b0 * ctri[0].uv1[0]
+                                                + b1 * ctri[1].uv1[0]
+                                                + b2 * ctri[2].uv1[0],
+                                            b0 * ctri[0].uv1[1]
+                                                + b1 * ctri[1].uv1[1]
+                                                + b2 * ctri[2].uv1[1],
+                                        )
+                                    } else {
+                                        (u, v)
+                                    };
+                                    let uv_for = |tc: u32| -> [f32; 2] {
+                                        if tc == 1 && has_uvs1 {
+                                            [u1, v1]
+                                        } else {
+                                            [u, v]
+                                        }
+                                    };
                                     let mut rgba = if has_pbr_maps {
+                                        let base_tex_lin = tex_opt.map(|tex| {
+                                            let ts = if mat.base_color_tex_coord == 1 && has_uvs1 {
+                                                tex.sample_srgb([u1, v1])
+                                            } else if has_uvs {
+                                                tex.sample_srgb([u, v])
+                                            } else {
+                                                tex.avg_srgb
+                                            };
+                                            [
+                                                (ts[0] as f32 / 255.0).powf(2.2),
+                                                (ts[1] as f32 / 255.0).powf(2.2),
+                                                (ts[2] as f32 / 255.0).powf(2.2),
+                                                ts[3] as f32 / 255.0,
+                                            ]
+                                        });
+                                        if mat.alpha_mask && !has_tsl_frag {
+                                            let eff_alpha = mat.base_color[3]
+                                                * base_tex_lin.map_or(1.0, |bt| bt[3]);
+                                            if eff_alpha < mat.alpha_cutoff {
+                                                continue;
+                                            }
+                                        }
                                         let wp = [
                                             b0 * ctri[0].world_pos[0]
                                                 + b1 * ctri[1].world_pos[0]
@@ -2189,7 +2236,8 @@ fn render_viewport_impl(
                                         ]);
                                         if let Some(ref norm_tex) = maps.normal {
                                             let ns = mat.normal_scale.max(0.0);
-                                            let tn = norm_tex.sample_srgb([u, v]);
+                                            let tn =
+                                                norm_tex.sample_srgb(uv_for(mat.normal_tex_coord));
                                             let tx = ((tn[0] as f32 / 255.0) * 2.0 - 1.0) * ns;
                                             let ty = ((tn[1] as f32 / 255.0) * 2.0 - 1.0) * ns;
                                             let tz = ((tn[2] as f32 / 255.0) * 2.0 - 1.0).max(0.05);
@@ -2201,13 +2249,16 @@ fn render_viewport_impl(
                                         }
                                         let (rough_scale, metal_scale) =
                                             if let Some(ref mr_tex) = maps.metallic_roughness {
-                                                let mr = mr_tex.sample_srgb([u, v]);
+                                                let mr = mr_tex.sample_srgb(uv_for(
+                                                    mat.metallic_roughness_tex_coord,
+                                                ));
                                                 (mr[1] as f32 / 255.0, mr[2] as f32 / 255.0)
                                             } else {
                                                 (1.0, 1.0)
                                             };
                                         let ao_factor = if let Some(ref occ_tex) = maps.occlusion {
-                                            let occ = occ_tex.sample_srgb([u, v]);
+                                            let occ = occ_tex
+                                                .sample_srgb(uv_for(mat.occlusion_tex_coord));
                                             let os = mat.occlusion_strength.clamp(0.0, 1.0);
                                             1.0 + os * ((occ[0] as f32 / 255.0) - 1.0)
                                         } else {
@@ -2215,7 +2266,8 @@ fn render_viewport_impl(
                                         };
                                         let mut emissive_add =
                                             if let Some(ref em_tex) = maps.emissive {
-                                                let em = em_tex.sample_srgb([u, v]);
+                                                let em = em_tex
+                                                    .sample_srgb(uv_for(mat.emissive_tex_coord));
                                                 [
                                                     mat.emissive_factor[0]
                                                         * ((em[0] as f32 / 255.0).powf(2.2)),
@@ -2227,15 +2279,6 @@ fn render_viewport_impl(
                                             } else {
                                                 mat.emissive_factor
                                             };
-                                        let base_tex_lin = tex_opt.map(|tex| {
-                                            let ts = tex.sample_srgb([u, v]);
-                                            [
-                                                (ts[0] as f32 / 255.0).powf(2.2),
-                                                (ts[1] as f32 / 255.0).powf(2.2),
-                                                (ts[2] as f32 / 255.0).powf(2.2),
-                                                ts[3] as f32 / 255.0,
-                                            ]
-                                        });
                                         let vc_interp = [
                                             b0 * ctri[0].color[0]
                                                 + b1 * ctri[1].color[0]
@@ -2327,22 +2370,17 @@ fn render_viewport_impl(
                                             (None, false)
                                         };
                                         let active_mat = active_mat_pair.0.unwrap_or(mat);
+                                        if mat.alpha_mask && has_tsl_frag {
+                                            let eff_alpha = active_mat.base_color[3]
+                                                * base_tex_lin.map_or(1.0, |bt| bt[3]);
+                                            if eff_alpha < mat.alpha_cutoff {
+                                                continue;
+                                            }
+                                        }
                                         let tsl_wrote_color = active_mat_pair.1;
                                         let lightmap_irradiance = maps.lightmap.as_ref().map(
                                             |(lm_tex, lm_tc, lm_int)| {
-                                                let lm_uv = if *lm_tc == 1 && has_uvs1 {
-                                                    [
-                                                        b0 * ctri[0].uv1[0]
-                                                            + b1 * ctri[1].uv1[0]
-                                                            + b2 * ctri[2].uv1[0],
-                                                        b0 * ctri[0].uv1[1]
-                                                            + b1 * ctri[1].uv1[1]
-                                                            + b2 * ctri[2].uv1[1],
-                                                    ]
-                                                } else {
-                                                    [u, v]
-                                                };
-                                                let s = lm_tex.sample_srgb(lm_uv);
+                                                let s = lm_tex.sample_srgb(uv_for(*lm_tc));
                                                 [
                                                     (s[0] as f32 / 255.0).powf(2.2) * *lm_int,
                                                     (s[1] as f32 / 255.0).powf(2.2) * *lm_int,
@@ -2350,7 +2388,7 @@ fn render_viewport_impl(
                                                 ]
                                             },
                                         );
-                                        shade_pbr_ext(
+                                        let mut shaded = shade_pbr_ext(
                                             wp,
                                             n,
                                             eye_pos,
@@ -2364,8 +2402,28 @@ fn render_viewport_impl(
                                             if tsl_wrote_color { None } else { Some(vc_interp) },
                                             &scene.lights,
                                             scene_exposure,
-                                        )
+                                        );
+                                        if mat.alpha_mask {
+                                            shaded[3] = 255;
+                                        }
+                                        shaded
                                     } else {
+                                        let texel_opt = tex_opt.map(|tex| {
+                                            if mat.base_color_tex_coord == 1 && has_uvs1 {
+                                                tex.sample_srgb([u1, v1])
+                                            } else if has_uvs {
+                                                tex.sample_srgb([u, v])
+                                            } else {
+                                                tex.avg_srgb
+                                            }
+                                        });
+                                        if mat.alpha_mask {
+                                            let eff_alpha = mat.base_color[3]
+                                                * texel_opt.map_or(1.0, |tx| tx[3] as f32 / 255.0);
+                                            if eff_alpha < mat.alpha_cutoff {
+                                                continue;
+                                            }
+                                        }
                                         let mut out = [
                                             (b0 * c0[0] as f32
                                                 + b1 * c1[0] as f32
@@ -2384,12 +2442,7 @@ fn render_viewport_impl(
                                                 as u8,
                                             c0[3],
                                         ];
-                                        if let Some(tex) = tex_opt {
-                                            let texel = if has_uvs {
-                                                tex.sample_srgb([u, v])
-                                            } else {
-                                                tex.avg_srgb
-                                            };
+                                        if let Some(texel) = texel_opt {
                                             out[0] = ((out[0] as u32 * texel[0] as u32 + 127) / 255)
                                                 as u8;
                                             out[1] = ((out[1] as u32 * texel[1] as u32 + 127) / 255)
@@ -2398,6 +2451,9 @@ fn render_viewport_impl(
                                                 as u8;
                                             out[3] = ((out[3] as u32 * texel[3] as u32 + 127) / 255)
                                                 as u8;
+                                        }
+                                        if mat.alpha_mask {
+                                            out[3] = 255;
                                         }
                                         out
                                     };

@@ -2262,6 +2262,14 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             }
           }
         }
+        const posCh = (t: unknown): number => {
+          const c = (t as {channel?: unknown} | null)?.channel;
+          return typeof c === 'number' && Number.isInteger(c) && c > 0 ? c : 0;
+        };
+        const rawAlphaTest =
+          typeof m.alphaTest === 'number' && Number.isFinite(m.alphaTest) ? m.alphaTest : 0;
+        const matAlphaMask = !matAlphaBlend && rawAlphaTest > 0;
+        const matAlphaCutoff = matAlphaMask ? Math.max(0, Math.min(1, rawAlphaTest)) : 0.5;
         materials.push({
           name: mat.name || `Material_${materials.length}`,
           base_color: matBaseColor,
@@ -2272,13 +2280,20 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               ? m.side === 2
               : Boolean(m.doubleSided ?? true),
           alpha_blend: matAlphaBlend,
+          alpha_mask: matAlphaMask,
+          alpha_cutoff: matAlphaCutoff,
           base_color_texture: matBaseTex,
+          base_color_tex_coord: posCh(m.map),
           metallic_roughness_texture: matMrTex,
+          metallic_roughness_tex_coord: posCh(m.roughnessMap || m.metalnessMap),
           normal_texture: normUri || null,
+          normal_tex_coord: posCh(m.normalMap || m.bumpMap),
           normal_scale: normScale,
           emissive_factor: matEmFactor,
           emissive_texture: matEmTex,
+          emissive_tex_coord: posCh(m.emissiveMap),
           occlusion_texture: aoUri || null,
+          occlusion_tex_coord: posCh(m.aoMap),
           occlusion_strength: aoStrength,
           lightmap_texture: lmUri || null,
           lightmap_tex_coord: lmTexCoord,
@@ -2329,10 +2344,11 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     const rawUvsWithTransform = (
       uvs: ArrayLike<number> | null,
       mat: Material | null | undefined,
+      targetCh = 0,
     ): ArrayLike<number> | null => {
       if (!uvs || !mat) return uvs;
       const m = mat as unknown as Record<string, unknown>;
-      // First non-identity transform, in `materialTextureTransform` order.
+      // First non-identity transform targeting `targetCh`, in `materialTextureTransform` order.
       let xf: ReturnType<typeof textureTransformOf> = null;
       for (const t of [
         m['map'],
@@ -2341,8 +2357,14 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         m['aoMap'],
         m['emissiveMap'],
       ]) {
+        const rawCh = (t as {channel?: unknown} | null)?.channel;
+        const ch = typeof rawCh === 'number' && Number.isInteger(rawCh) && rawCh > 0 ? rawCh : 0;
+        if (ch !== targetCh) continue;
         xf = textureTransformOf(t);
         if (xf) break;
+      }
+      if (!xf && targetCh === 1) {
+        xf = textureTransformOf(m['lightMap']);
       }
       if (!xf) return uvs;
       const out = Float32Array.from(uvs);
@@ -2646,21 +2668,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           const primaryMatRef =
             primaryMatIdx === null ? null : (materialRefs[primaryMatIdx] ?? null);
           const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
-          let rawUvs1: ArrayLike<number> | null =
+          const origRawUvs1: ArrayLike<number> | null =
             uv1Attr?.array &&
             (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
               ? uv1Attr.array
               : null;
-          if (rawUvs1 && primaryMatRef) {
-            const lmXf = textureTransformOf(
-              (primaryMatRef as unknown as {lightMap?: unknown})?.lightMap,
-            );
-            if (lmXf) {
-              const out1 = Float32Array.from(rawUvs1);
-              applyTextureTransform(out1, lmXf);
-              rawUvs1 = out1;
-            }
-          }
+          const rawUvs1 = rawUvsWithTransform(origRawUvs1, primaryMatRef, 1);
           rawMeshes.push({
             name: autoNames?.get(node) || node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,

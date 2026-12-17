@@ -478,10 +478,16 @@ pub struct Material3D {
     pub double_sided: bool,
     #[serde(default)]
     pub base_color_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub base_color_tex_coord: u32,
     #[serde(default)]
     pub metallic_roughness_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub metallic_roughness_tex_coord: u32,
     #[serde(default)]
     pub normal_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub normal_tex_coord: u32,
     #[serde(default = "default_one")]
     pub normal_scale: f32,
     #[serde(default)]
@@ -494,8 +500,12 @@ pub struct Material3D {
     pub emissive_strength: f32,
     #[serde(default)]
     pub emissive_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub emissive_tex_coord: u32,
     #[serde(default)]
     pub occlusion_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub occlusion_tex_coord: u32,
     #[serde(default = "default_one")]
     pub occlusion_strength: f32,
     /// Optional baked indirect lightmap data URI (`extensions.MOZ_lightmap`).
@@ -528,6 +538,12 @@ pub struct Material3D {
     /// Explicit alpha-blending flag (`THREE.Material.transparent = true`).
     #[serde(default)]
     pub alpha_blend: bool,
+    /// Alpha-tested cutout flag (`glTF alphaMode == "MASK"` / `THREE.Material.alphaTest > 0`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alpha_mask: bool,
+    /// Alpha-test cutoff threshold (`[0.0, 1.0]`, glTF default `0.5`).
+    #[serde(default = "default_half", skip_serializing_if = "is_default_half")]
+    pub alpha_cutoff: f32,
     /// Optional explicit per-material environment map intensity (`extras.envMapIntensity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_map_intensity: Option<f32>,
@@ -547,6 +563,22 @@ fn default_one() -> f32 {
 
 fn default_one_u32() -> u32 {
     1
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_default_half(v: &f32) -> bool {
+    (*v - 0.5).abs() < 1e-6
 }
 
 impl Material3D {
@@ -588,14 +620,19 @@ impl Default for Material3D {
             roughness: 0.5,
             double_sided: true,
             base_color_texture: None,
+            base_color_tex_coord: 0,
             metallic_roughness_texture: None,
+            metallic_roughness_tex_coord: 0,
             normal_texture: None,
+            normal_tex_coord: 0,
             normal_scale: default_one(),
             emissive_factor: [0.0, 0.0, 0.0],
             emissive_base_factor: None,
             emissive_strength: default_one(),
             emissive_texture: None,
+            emissive_tex_coord: 0,
             occlusion_texture: None,
+            occlusion_tex_coord: 0,
             occlusion_strength: default_one(),
             lightmap_texture: None,
             lightmap_tex_coord: default_one_u32(),
@@ -608,6 +645,8 @@ impl Default for Material3D {
             ior: default_ior(),
             thickness: 0.0,
             alpha_blend: false,
+            alpha_mask: false,
+            alpha_cutoff: default_half(),
             env_map_intensity: None,
             tsl: None,
         }

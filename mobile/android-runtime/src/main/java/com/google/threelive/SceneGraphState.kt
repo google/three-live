@@ -161,11 +161,12 @@ data class ImageState(
     get() = if (uri != null && bufferView == null) "external" else "embedded"
 }
 
-/** Texture binding pairing a [SamplerState] and [ImageState] (`<model-viewer>` `Texture` parity). */
+/** Texture binding pairing a [SamplerState], [ImageState], and glTF UV set (`texCoord`). */
 data class TextureState(
   val name: String = "",
   val sampler: SamplerState = SamplerState(),
   val source: ImageState = ImageState(),
+  val texCoord: Int = 0,
 )
 
 /** Per-material texture slot bindings (`TextureInfo` + `MOZ_lightmap` parity). */
@@ -302,6 +303,9 @@ class MaterialTextureSlots(
 
         val exts = MiniJson.asMap(obj["extensions"])
         val tf = MiniJson.asMap(exts?.get("KHR_texture_transform"))
+        val xtTc = intOrNull(tf?.get("texCoord"))?.takeIf { it >= 0 }
+        val baseTc = intOrNull(obj["texCoord"])?.takeIf { it >= 0 }
+        val slotTexCoord = xtTc ?: baseTc ?: 0
         if (tf != null) {
           (tf["rotation"] as? Number)?.toDouble()?.let { sampler = sampler.withRotation(it) }
           val sc = MiniJson.asList(tf["scale"])
@@ -346,6 +350,7 @@ class MaterialTextureSlots(
           name = (texObj["name"] as? String) ?: "",
           sampler = sampler,
           source = image,
+          texCoord = slotTexCoord,
         )
       }
 
