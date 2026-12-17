@@ -930,6 +930,7 @@ export interface ClosetSectionSpec {
 /** Column inside a `ClosetSystemGeometry`. */
 export interface ClosetColumnSpec {
   width?: number;
+  /** Stacked **top-to-bottom** inside the column (index `0` sits under the top cap; last sits above the toe-kick). */
   sections?: readonly ClosetSectionSpec[];
 }
 

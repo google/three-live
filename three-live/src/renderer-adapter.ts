@@ -77,6 +77,7 @@ export interface WebSceneRenderer {
   clearScene(): void;
   resize(): void;
   render(): void;
+  requestRender?(): void;
   stepFrame(dtSec?: number): void;
   start?(): void;
   stop?(): void;

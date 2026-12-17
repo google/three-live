@@ -1986,6 +1986,7 @@ export class ThreeLiveElement extends BaseElement {
   ): void {
     if (oldVal === newVal) return;
     const v = this.viewer;
+    let needsRender = false;
     if (SCROLL_ATTRS.includes(name)) {
       this.syncScrollListener();
       // `<model-viewer>`: camera attribute changes cancel `interact()`.
@@ -2162,8 +2163,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'selected-mesh':
         // Removing the attribute clears the highlight too.
         v?.setSelectedMesh?.(newVal ?? '');
-        v?.requestRender?.();
-        v?.render?.();
+        needsRender = true;
         break;
 
       case 'bloom':
@@ -2172,15 +2172,12 @@ export class ThreeLiveElement extends BaseElement {
       case 'outline':
       case 'outline-selected':
       case 'outline-color':
-        v?.requestRender?.();
-        v?.render?.();
+        needsRender = true;
         break;
 
       case 'exposure':
-        if (v) {
-          v.setExposure(parseExposureValue(newVal, 1.0));
-          v.render();
-        }
+        v?.setExposure(parseExposureValue(newVal, 1.0));
+        needsRender = true;
         break;
 
       case 'exposure-min':
@@ -2191,21 +2188,17 @@ export class ThreeLiveElement extends BaseElement {
           max: this.exposureMax,
           speed: this.exposureSpeed,
         });
-        v?.render();
+        needsRender = true;
         break;
 
       case 'max-dpr':
-        if (v) {
-          v.setMaxDpr(parseOptNumAttr(newVal, true));
-          v.render();
-        }
+        v?.setMaxDpr(parseOptNumAttr(newVal, true));
+        needsRender = true;
         break;
 
       case 'texture-anisotropy':
-        if (v) {
-          v.setTextureAnisotropy?.(parseOptNumAttr(newVal, true));
-          v.render();
-        }
+        v?.setTextureAnisotropy?.(parseOptNumAttr(newVal, true));
+        needsRender = true;
         break;
 
       case 'shadow-intensity':
@@ -2221,22 +2214,22 @@ export class ThreeLiveElement extends BaseElement {
       case 'time-of-day':
         if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setTimeOfDay?.(newVal);
-        v?.render();
+        needsRender = true;
         break;
 
       case 'mood':
         v?.setMood?.(newVal);
-        v?.render();
+        needsRender = true;
         break;
 
       case 'sun-azimuth':
         v?.setSunAzimuth?.(this.sunAzimuth);
-        v?.render();
+        needsRender = true;
         break;
 
       case 'daylight-lamps':
         v?.setDaylightLamps?.(this.daylightLamps);
-        v?.render();
+        needsRender = true;
         break;
 
       case 'daylight-controls':
@@ -2253,12 +2246,12 @@ export class ThreeLiveElement extends BaseElement {
       case 'north-yaw':
         if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setSkyConfig?.({[name.replace(/-./g, (m) => m[1]!.toUpperCase())]: newVal});
-        v?.render();
+        needsRender = true;
         break;
 
       case 'fog':
         v?.setFog?.(newVal);
-        v?.render();
+        needsRender = true;
         break;
 
       case 'environment-image':
@@ -2393,12 +2386,12 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'renderer':
-        v?.render();
+        needsRender = true;
         break;
 
       case 'shadow-maps':
         if (v) v.shadowMaps = newVal !== null ? this.shadowMaps : undefined;
-        v?.render();
+        needsRender = true;
         break;
 
       case 'section-plane':
@@ -2407,7 +2400,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'section-cap-color':
         // Color, WebGPU, and shadow passes read section attributes from the
         // host element each frame; just schedule a redraw.
-        v?.render();
+        needsRender = true;
         break;
 
       case 'cutaway':
@@ -2415,7 +2408,7 @@ export class ThreeLiveElement extends BaseElement {
         // without recompiling the scene; any other value (or none) enables it.
         if (v) {
           v.cutawayEnabled = this.cutawayEnabled;
-          v.render();
+          needsRender = true;
         }
         break;
 
@@ -2430,6 +2423,10 @@ export class ThreeLiveElement extends BaseElement {
       case 'allow-client-scripts':
         resetCapabilityDenials(this);
         break;
+    }
+
+    if (needsRender && v) {
+      (v.requestRender ?? v.render)?.call(v);
     }
 
     for (const plugin of getRegisteredPlugins()) {

@@ -6540,12 +6540,12 @@
     {
       "id": "feature:deferred-procedural-textures",
       "category": "feature",
-      "name": "Deferred procedural PBR preset hydration (--procedural-textures=embed|defer, default embed): omits preset PNGs, emits canonical material.extras.xr.material (deferred: true) + average linear PBR fallbacks, and lazily hydrates bit-identical 24-preset maps with shared ORM cavity AO and memo deduplication",
+      "name": "Deferred procedural PBR preset hydration (--procedural-textures=embed|defer; default embed for scripts/USDZ, preserves existing deferred materials on .glb inputs): omits preset PNGs, emits canonical material.extras.xr.material (deferred: true) + average linear PBR fallbacks, and lazily hydrates bit-identical 24-preset maps with shared ORM cavity AO and memo deduplication",
       "platforms": {
         "web": {
           "status": "supported",
           "test": "three-live/tests/p1a_deferred_procedural_test.ts",
-          "notes": "three-live-procedural stays strictly optional (never bundled in three-live-viewer or three-live-webgpu) and registers proceduralMaterialHost lazily on getSharedRegistry(); ThreeJsView & three-hydrate progressively hydrate in micro-batches with abort/dispose safety and restore exact pre-fallback PBR factors (deltaE = 0). Without the plugin, viewers render average linear PBR fallbacks cleanly. Rust CLI/read_glb/render.rs materialize natively and USDZ always embeds PNGs."
+          "notes": "three-live-procedural stays strictly optional (never bundled in three-live-viewer or three-live-webgpu) and registers proceduralMaterialHost lazily on getSharedRegistry(); ThreeJsView & three-hydrate progressively hydrate in micro-batches with abort/dispose safety and restore exact pre-fallback PBR factors (deltaE = 0). Without the plugin, viewers render average linear PBR fallbacks cleanly. Rust CLI preserves existing deferred procedural materials and compression on .glb inputs unless --procedural-textures=embed is explicitly passed or exporting USDZ (which always embeds PNGs), and read_glb/render.rs materialize natively."
         },
         "ios": {
           "status": "supported",
