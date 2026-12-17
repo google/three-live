@@ -66,13 +66,27 @@ final class WorldMetricUvParityTests: XCTestCase {
     let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
     let bvs = try XCTUnwrap(gltf["bufferViews"] as? [[String: Any]])
     let acc = accs[accIdx]
-    XCTAssertEqual(acc["componentType"] as? Int, 5123)
+    let ct = try XCTUnwrap(acc["componentType"] as? Int)
     let bv = bvs[try XCTUnwrap(acc["bufferView"] as? Int)]
     let off = binStart + ((bv["byteOffset"] as? Int) ?? 0) + ((acc["byteOffset"] as? Int) ?? 0)
     let n = try XCTUnwrap(acc["count"] as? Int)
     return glb.withUnsafeBytes { raw in
-      (0..<n).map { i in
-        Int(raw.loadUnaligned(fromByteOffset: off + i * 2, as: UInt16.self).littleEndian)
+      switch ct {
+      case 5121:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i, as: UInt8.self))
+        }
+      case 5123:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i * 2, as: UInt16.self).littleEndian)
+        }
+      case 5125:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i * 4, as: UInt32.self).littleEndian)
+        }
+      default:
+        XCTFail("Unexpected index componentType: \(ct)")
+        return []
       }
     }
   }
