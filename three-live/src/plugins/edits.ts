@@ -136,14 +136,27 @@ export interface SceneEditReceipt {
   revision: number;
   status: 'preview' | 'accepted' | 'rejected' | 'undone';
   applied: boolean;
-  /** Edit op (present on receipts produced by an edit). */
-  op?: SceneEditOp;
+  /** Edit op (present on receipts produced by an edit or `compact()`). */
+  op?: SceneEditOp | 'compact';
   /** Replace/remove: targets; append: `[parent]` or `[]` for the scene root. */
   targets: string[];
   constraints: Array<{name: string; passed: boolean}>;
   errors: string[];
   warnings: string[];
   undoDepth: number;
+  /** BIN bytes reclaimed by `compact()` or auto-compaction (when it ran). */
+  reclaimedBytes?: number;
+}
+
+/** `SceneEditor` session options. */
+export interface SceneEditorOptions {
+  /** Undo history depth (`0..16`, default `8`). */
+  maxUndoSteps?: number;
+  /**
+   * Compact append/remove previews once detached content wastes enough BIN
+   * (default `true` = 4 MiB or 25% of the BIN; `false` keeps indices stable).
+   */
+  autoCompact?: SceneAutoCompact;
 }
 
 export interface SceneEditableElement extends SceneEditHost {
@@ -152,6 +165,7 @@ export interface SceneEditableElement extends SceneEditHost {
   acceptNodeEdit?: () => SceneEditReceipt;
   rejectNodeEdit?: () => Promise<SceneEditReceipt>;
   undoNodeEdit?: () => Promise<SceneEditReceipt>;
+  compactScene?: () => Promise<SceneEditReceipt>;
   __tlEditsInstalled?: boolean;
 }
 
@@ -1798,16 +1812,25 @@ function prepareAppend(
       existingNames.add(name);
     }
   }
+  // Collisions with existing nodes first, then duplicates inside the appended set.
   const collisions = new Set<string>();
+  const dupes = new Set<string>();
+  const seenNames = new Set<string>();
   for (const i of [...collectDescendants(g, newRoots)].sort((a, b) => a - b)) {
     const name = g.nodes[i].name;
-    if (typeof name === 'string' && existingNames.has(name)) {
-      collisions.add(name);
-    }
+    if (typeof name !== 'string') continue;
+    if (existingNames.has(name)) collisions.add(name);
+    else if (seenNames.has(name)) dupes.add(name);
+    seenNames.add(name);
   }
   for (const name of collisions) {
     warnings.push(
       `Appended node name "${name}" duplicates an existing node; targeting "${name}" by name is now ambiguous`,
+    );
+  }
+  for (const name of dupes) {
+    warnings.push(
+      `Appended node name "${name}" is used by more than one appended node; targeting "${name}" by name is now ambiguous`,
     );
   }
 
@@ -1996,6 +2019,91 @@ export function editTargets(options: SceneEditOptions): string[] {
       : [o.target];
 }
 
+/** Result of `compactSceneDocument`. */
+export interface SceneCompactionResult {
+  /** Compacted copy, or the untouched input when compaction was skipped. */
+  model: GLBData;
+  compacted: boolean;
+  /** BIN bytes reclaimed (4-byte padded input BIN minus compacted BIN). */
+  reclaimedBytes: number;
+  /** `Compaction skipped: …` when a reference could not be proven safe. */
+  warnings: string[];
+}
+
+/**
+ * Drops nodes unreachable from every scene plus the meshes, materials,
+ * textures, images, samplers, accessors, bufferViews, and BIN bytes only they
+ * used, remapping every reference with the same code path as `replace`.
+ * Rendering is unchanged; node/resource indices are renumbered. Fails closed:
+ * on any unprovable reference the input is returned with a warning.
+ */
+export function compactSceneDocument(input: GLBData): SceneCompactionResult {
+  try {
+    const doc = snapshot(input);
+    const before = (doc.bin.byteLength + 3) & ~3;
+    if (!doc.gltf.scenes?.length) fail('Document has no scenes');
+    assertSupportedBaseExtensions(doc.gltf);
+    assertBufferViewRanges(doc);
+    compactGltfDocument(doc);
+    return {
+      model: assertWithinLimits(doc),
+      compacted: true,
+      reclaimedBytes: before - doc.bin.byteLength,
+      warnings: [],
+    };
+  } catch (err) {
+    return {
+      model: input,
+      compacted: false,
+      reclaimedBytes: 0,
+      warnings: [`Compaction skipped: ${(err as Error)?.message ?? err}`],
+    };
+  }
+}
+
+/**
+ * Thresholds that trigger `autoCompactSceneDocument` (either one is enough).
+ * Compaction itself drops scene-unreachable nodes plus resources and BIN bytes
+ * only they used; see `compactSceneDocument`.
+ */
+export interface SceneAutoCompactOptions {
+  /** Reclaimable BIN bytes that trigger compaction (default 4 MiB). */
+  minWastedBytes?: number;
+  /** Reclaimable fraction of the BIN that triggers compaction (default 0.25). */
+  minWastedRatio?: number;
+}
+
+export type SceneAutoCompact = boolean | SceneAutoCompactOptions;
+
+/** `[minWastedBytes, minWastedRatio]`, or `null` when auto-compaction is off. */
+function compactThresholds(policy: SceneAutoCompact | undefined): number[] | null {
+  if (policy === false) return null;
+  const p = typeof policy === 'object' && policy ? policy : {};
+  const t = [p.minWastedBytes ?? 4 * 1024 * 1024, p.minWastedRatio ?? 0.25];
+  if (!(t[0] >= 0) || !(t[1] >= 0)) fail('Invalid autoCompact threshold');
+  return t;
+}
+
+/**
+ * Compacts `model` when the reclaimable BIN bytes reach `minWastedBytes`
+ * (default 4 MiB) or `minWastedRatio` (default 25%) of the BIN. Returns the
+ * model to publish and the reclaimed bytes (0 when left as is).
+ */
+export function autoCompactSceneDocument(
+  model: GLBData,
+  policy: SceneAutoCompact | undefined,
+  warnings: string[],
+): [GLBData, number] {
+  const t = compactThresholds(policy);
+  if (!t) return [model, 0];
+  const c = compactSceneDocument(model);
+  warnings.push(...c.warnings);
+  const w = c.reclaimedBytes;
+  return w > 0 && (w >= t[0] || w >= t[1] * (w + c.model.bin.byteLength))
+    ? [c.model, w]
+    : [model, 0];
+}
+
 async function fetchBoundedBytes(
   url: string,
   signal: AbortSignal,
@@ -2043,9 +2151,18 @@ export class SceneEditor {
   acceptEdit!: () => SceneEditReceipt;
   rejectEdit!: () => Promise<SceneEditReceipt>;
   undoEdit!: () => Promise<SceneEditReceipt>;
+  /**
+   * Compacts the installed document now (see `compactSceneDocument`). Not an
+   * undo step: undo still restores the exact pre-edit document of the last
+   * accepted edit. Rejected while a preview is active.
+   */
+  compact!: () => Promise<SceneEditReceipt>;
   dispose!: (options?: {restorePreview?: boolean}) => Promise<void>;
 
-  constructor(host: SceneEditHost, maxUndoSteps = 8) {
+  constructor(host: SceneEditHost, options: number | SceneEditorOptions = 8) {
+    const {maxUndoSteps = 8, autoCompact} =
+      typeof options === 'number' ? {maxUndoSteps: options} : options;
+    compactThresholds(autoCompact);
     if (
       !Number.isInteger(maxUndoSteps) ||
       maxUndoSteps < 0 ||
@@ -2200,6 +2317,16 @@ export class SceneEditor {
         if (prepared.constraints.some((c) => !c.passed)) {
           return {...rc, status: 'rejected', errors: ['Edit constraints failed']};
         }
+        // `replace` already compacts; append/remove only detach.
+        if (op !== 'replace') {
+          const [m, w] = autoCompactSceneDocument(
+            prepared.model,
+            autoCompact,
+            rc.warnings,
+          );
+          prepared.model = m;
+          if (w) rc.reclaimedBytes = w;
+        }
         await apply(prepared.model);
         if (
           token !== gen ||
@@ -2267,6 +2394,38 @@ export class SceneEditor {
       });
     };
 
+    this.compact = async () => {
+      sync();
+      if (active) {
+        return receipt('rejected', [
+          'Accept or reject the active preview before compacting',
+        ]);
+      }
+      gen++;
+      abortInflight();
+      const startRev = curRev();
+      const c = compactSceneDocument(host.getLoadedModel() as GLBData);
+      const rc: SceneEditReceipt = {
+        ...receipt('accepted'),
+        op: 'compact',
+        warnings: c.warnings,
+        reclaimedBytes: c.reclaimedBytes,
+      };
+      if (!c.compacted) return rc;
+      try {
+        await apply(c.model);
+        if (startRev !== curRev() || host.getLoadedModel() !== c.model) {
+          fail('Edit was superseded');
+        }
+        installed = c.model;
+        rev = curRev();
+        return {...rc, revision: rev, applied: true};
+      } catch (err) {
+        if (host.getLoadedModel() === installed) rev = curRev();
+        return receipt('rejected', [String(err)]);
+      }
+    };
+
     this.dispose = async (options) => {
       abortInflight();
       try {
@@ -2329,6 +2488,7 @@ export const sceneEditsPlugin: ThreeLivePlugin = {
     el.acceptNodeEdit = () => ensureElementEditor(el).acceptEdit();
     el.rejectNodeEdit = () => ensureElementEditor(el).rejectEdit();
     el.undoNodeEdit = () => ensureElementEditor(el).undoEdit();
+    el.compactScene = () => ensureElementEditor(el).compact();
   },
   onElementDisconnected(host: unknown): void {
     if (!host || typeof host !== 'object') return;

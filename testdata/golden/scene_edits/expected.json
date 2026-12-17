@@ -214,7 +214,124 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 5,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.704904,
+                0.375,
+                -0.204904
+              ],
+              "max": [
+                -1.295096,
+                0.39,
+                0.204904
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 6,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.405587,
+                0.375,
+                -0.151471
+              ],
+              "max": [
+                -1.282644,
+                0.39,
+                -0.028529
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 8,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "append_parent",
@@ -355,7 +472,135 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "HotPad",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.15,
+                1,
+                -0.15
+              ],
+              "max": [
+                0.45,
+                1.02,
+                0.15
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.435,
+                1,
+                -0.045
+              ],
+              "max": [
+                0.525,
+                1.02,
+                0.045
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 5,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 8,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "append_root_transform",
@@ -507,7 +752,136 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room",
+          "HotPad"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          },
+          {
+            "name": "HotPad",
+            "parent": -1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.7,
+                0,
+                0.7
+              ],
+              "max": [
+                1.3,
+                0.04,
+                1.3
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 6,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.91,
+                0,
+                0.55
+              ],
+              "max": [
+                1.09,
+                0.04,
+                0.73
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 8,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "append_matrix_replacement_target",
@@ -645,7 +1019,118 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.55,
+                0.5,
+                -0.15
+              ],
+              "max": [
+                -0.25,
+                1.5,
+                0.15
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 7,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "remove",
@@ -711,7 +1196,67 @@
         "materialCount": 1,
         "textureCount": 0,
         "rawNodeCount": 6
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 1,
+        "materialCount": 1,
+        "textureCount": 0,
+        "rawNodeCount": 4,
+        "binByteLength": 168,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "remove_everything",
@@ -730,7 +1275,18 @@
         "materialCount": 0,
         "textureCount": 0,
         "rawNodeCount": 6
-      }
+      },
+      "compacted": {
+        "roots": [],
+        "nodes": [],
+        "meshCount": 0,
+        "materialCount": 0,
+        "textureCount": 0,
+        "rawNodeCount": 0,
+        "binByteLength": 0,
+        "reclaimedBytes": 168
+      },
+      "autoCompacted": true
     },
     {
       "name": "replace_with_children_constraints",
@@ -866,7 +1422,107 @@
         "materialCount": 2,
         "textureCount": 0,
         "rawNodeCount": 7
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.47,
+                0.25,
+                -0.03
+              ],
+              "max": [
+                1.53,
+                0.26,
+                0.03
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 4,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.527,
+                0.25,
+                -0.009
+              ],
+              "max": [
+                1.545,
+                0.26,
+                0.009
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 2,
+        "materialCount": 2,
+        "textureCount": 0,
+        "rawNodeCount": 7,
+        "binByteLength": 336,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "replace_rename_no_transform",
@@ -995,7 +1651,118 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": null,
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.15,
+                0,
+                -0.15
+              ],
+              "max": [
+                0.15,
+                0.02,
+                0.15
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 2,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.135,
+                0,
+                -0.045
+              ],
+              "max": [
+                0.225,
+                0.02,
+                0.045
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 4,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 7,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "append_root_without_transform",
@@ -1125,7 +1892,118 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7
-      }
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          },
+          {
+            "name": "Spare",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.25,
+                1.75,
+                -0.25
+              ],
+              "max": [
+                0.25,
+                2.25,
+                0.25
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 7,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
     },
     {
       "name": "append_constraint_rejected",
@@ -1279,7 +2157,1118 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "HotPad",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.15,
+                0,
+                -0.15
+              ],
+              "max": [
+                0.15,
+                0.02,
+                0.15
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.135,
+                0,
+                -0.045
+              ],
+              "max": [
+                0.225,
+                0.02,
+                0.045
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 5,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 8,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
+    },
+    {
+      "name": "replace_multi_target",
+      "options": {
+        "op": "replace",
+        "target": [
+          "Table",
+          "Lamp"
+        ]
+      },
+      "warnings": [],
+      "constraints": [],
+      "expected": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.47,
+                0.25,
+                -0.03
+              ],
+              "max": [
+                1.53,
+                0.26,
+                0.03
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 4,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.527,
+                0.25,
+                -0.009
+              ],
+              "max": [
+                1.545,
+                0.26,
+                0.009
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 6,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.704904,
+                0.375,
+                -0.204904
+              ],
+              "max": [
+                -1.295096,
+                0.39,
+                0.204904
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 7,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.405587,
+                0.375,
+                -0.151471
+              ],
+              "max": [
+                -1.282644,
+                0.39,
+                -0.028529
+              ]
+            }
+          }
+        ],
+        "meshCount": 2,
+        "materialCount": 2,
+        "textureCount": 1,
+        "rawNodeCount": 9
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.47,
+                0.25,
+                -0.03
+              ],
+              "max": [
+                1.53,
+                0.26,
+                0.03
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 4,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.527,
+                0.25,
+                -0.009
+              ],
+              "max": [
+                1.545,
+                0.26,
+                0.009
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "HotPad",
+            "parent": 6,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.704904,
+                0.375,
+                -0.204904
+              ],
+              "max": [
+                -1.295096,
+                0.39,
+                0.204904
+              ]
+            }
+          },
+          {
+            "name": "HotPadHandle",
+            "parent": 7,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1.405587,
+                0.375,
+                -0.151471
+              ],
+              "max": [
+                -1.282644,
+                0.39,
+                -0.028529
+              ]
+            }
+          }
+        ],
+        "meshCount": 2,
+        "materialCount": 2,
+        "textureCount": 1,
+        "rawNodeCount": 9,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
+    },
+    {
+      "name": "remove_multi_target",
+      "options": {
+        "op": "remove",
+        "target": [
+          "Lamp",
+          "Table"
+        ]
+      },
+      "warnings": [],
+      "constraints": [],
+      "expected": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          }
+        ],
+        "meshCount": 1,
+        "materialCount": 1,
+        "textureCount": 0,
+        "rawNodeCount": 6
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          }
+        ],
+        "meshCount": 1,
+        "materialCount": 1,
+        "textureCount": 0,
+        "rawNodeCount": 3,
+        "binByteLength": 168,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
+    },
+    {
+      "name": "append_duplicate_names",
+      "replacement": "replacement_dupes.glb",
+      "options": {
+        "op": "append",
+        "parent": "Counter"
+      },
+      "warnings": [
+        "Appended node name \"Lamp\" duplicates an existing node; targeting \"Lamp\" by name is now ambiguous",
+        "Appended node name \"Leg\" is used by more than one appended node; targeting \"Leg\" by name is now ambiguous"
+      ],
+      "constraints": [],
+      "expected": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Stool",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.2,
+                0.475,
+                -0.2
+              ],
+              "max": [
+                0.2,
+                0.525,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Leg",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.2,
+                0,
+                -0.04
+              ],
+              "max": [
+                -0.12,
+                0.5,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Leg",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.12,
+                0,
+                -0.04
+              ],
+              "max": [
+                0.2,
+                0.5,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.04,
+                0.625,
+                -0.04
+              ],
+              "max": [
+                0.04,
+                0.675,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 7,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 10
+      },
+      "compacted": {
+        "roots": [
+          "Room"
+        ],
+        "nodes": [
+          {
+            "name": "Room",
+            "parent": -1,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "Counter",
+            "parent": 0,
+            "mesh": false,
+            "bounds": null
+          },
+          {
+            "name": "CounterTop",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -1,
+                0,
+                -0.3
+              ],
+              "max": [
+                1,
+                1,
+                0.3
+              ]
+            }
+          },
+          {
+            "name": "Stool",
+            "parent": 1,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.2,
+                0.475,
+                -0.2
+              ],
+              "max": [
+                0.2,
+                0.525,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Leg",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.2,
+                0,
+                -0.04
+              ],
+              "max": [
+                -0.12,
+                0.5,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Leg",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                0.12,
+                0,
+                -0.04
+              ],
+              "max": [
+                0.2,
+                0.5,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 3,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -0.04,
+                0.625,
+                -0.04
+              ],
+              "max": [
+                0.04,
+                0.675,
+                0.04
+              ]
+            }
+          },
+          {
+            "name": "Lamp",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.4,
+                0,
+                -0.1
+              ],
+              "max": [
+                1.6,
+                0.5,
+                0.1
+              ]
+            }
+          },
+          {
+            "name": "LampShade",
+            "parent": 7,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                1.3,
+                0.45,
+                -0.2
+              ],
+              "max": [
+                1.7,
+                0.65,
+                0.2
+              ]
+            }
+          },
+          {
+            "name": "Table",
+            "parent": 0,
+            "mesh": true,
+            "bounds": {
+              "min": [
+                -2.183013,
+                0,
+                -0.683013
+              ],
+              "max": [
+                -0.816987,
+                0.75,
+                0.683013
+              ]
+            }
+          }
+        ],
+        "meshCount": 3,
+        "materialCount": 3,
+        "textureCount": 1,
+        "rawNodeCount": 10,
+        "binByteLength": 344,
+        "reclaimedBytes": 0
+      },
+      "autoCompacted": false
+    }
+  ],
+  "compactionRefs": {
+    "file": "compaction_refs.glb",
+    "reclaimedBytes": 168,
+    "binByteLength": 168,
+    "gltf": {
+      "asset": {
+        "version": "2.0",
+        "generator": "three-live scene_edits golden"
+      },
+      "scene": 0,
+      "scenes": [
+        {
+          "nodes": [
+            0
+          ]
+        }
+      ],
+      "nodes": [
+        {
+          "name": "Room",
+          "children": [
+            1,
+            3
+          ]
+        },
+        {
+          "name": "Counter",
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "children": [
+            2
+          ],
+          "extensions": {
+            "MSFT_lod": {
+              "ids": [
+                3
+              ]
+            }
+          }
+        },
+        {
+          "name": "CounterTop",
+          "mesh": 0,
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "scale": [
+            2,
+            1,
+            0.6
+          ],
+          "camera": 0
+        },
+        {
+          "name": "Table",
+          "mesh": 0,
+          "translation": [
+            -1.5,
+            0.375,
+            0
+          ],
+          "rotation": [
+            0,
+            0.25881904510252074,
+            0,
+            0.9659258262890683
+          ],
+          "scale": [
+            1,
+            0.75,
+            1
+          ],
+          "extensions": {
+            "KHR_lights_punctual": {
+              "light": 0
+            }
+          }
+        }
+      ],
+      "meshes": [
+        {
+          "name": "WoodCube",
+          "primitives": [
+            {
+              "attributes": {
+                "POSITION": 0
+              },
+              "indices": 1,
+              "material": 0
+            }
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Wood",
+          "pbrMetallicRoughness": {
+            "baseColorFactor": [
+              0.6,
+              0.4,
+              0.2,
+              1
+            ],
+            "metallicFactor": 0,
+            "roughnessFactor": 0.8
+          }
+        }
+      ],
+      "accessors": [
+        {
+          "bufferView": 0,
+          "componentType": 5126,
+          "count": 8,
+          "type": "VEC3",
+          "min": [
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          "max": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        },
+        {
+          "bufferView": 1,
+          "componentType": 5123,
+          "count": 36,
+          "type": "SCALAR"
+        }
+      ],
+      "bufferViews": [
+        {
+          "buffer": 0,
+          "byteOffset": 0,
+          "byteLength": 96,
+          "target": 34962
+        },
+        {
+          "buffer": 0,
+          "byteOffset": 96,
+          "byteLength": 72,
+          "target": 34963
+        }
+      ],
+      "buffers": [
+        {
+          "byteLength": 168
+        }
+      ],
+      "extensionsUsed": [
+        "KHR_animation_pointer",
+        "KHR_interactivity",
+        "KHR_lights_punctual",
+        "MSFT_lod"
+      ],
+      "cameras": [
+        {
+          "type": "perspective",
+          "perspective": {
+            "yfov": 0.8,
+            "znear": 0.1
+          }
+        }
+      ],
+      "animations": [
+        {
+          "name": "Slide",
+          "samplers": [
+            {
+              "input": 1,
+              "output": 0
+            }
+          ],
+          "channels": [
+            {
+              "sampler": 0,
+              "target": {
+                "node": 3,
+                "path": "translation"
+              }
+            },
+            {
+              "sampler": 0,
+              "target": {
+                "path": "pointer",
+                "extensions": {
+                  "KHR_animation_pointer": {
+                    "pointer": "/nodes/3/rotation"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "extensions": {
+        "KHR_lights_punctual": {
+          "lights": [
+            {
+              "type": "point",
+              "intensity": 2
+            }
+          ]
+        },
+        "KHR_interactivity": {
+          "graphs": [
+            {
+              "nodes": [
+                {
+                  "op": "pointer/set",
+                  "configuration": {
+                    "pointer": {
+                      "value": [
+                        "/nodes/3/translation"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "pointer/set",
+                  "configuration": {
+                    "pointer": {
+                      "value": [
+                        "/nodes/{n}/scale"
+                      ]
+                    }
+                  },
+                  "values": {
+                    "n": {
+                      "value": [
+                        3
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "event/onSelect",
+                  "configuration": {
+                    "nodeIndex": {
+                      "value": [
+                        3
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "animation/start",
+                  "configuration": {
+                    "animation": {
+                      "value": [
+                        0
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "pointer/get",
+                  "configuration": {
+                    "pointer": {
+                      "value": [
+                        "/materials/0/pbrMetallicRoughness/baseColorFactor"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "pointer/get",
+                  "configuration": {
+                    "pointer": {
+                      "value": [
+                        "/meshes/0/weights"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "pointer/get",
+                  "configuration": {
+                    "pointer": {
+                      "value": [
+                        "/extensions/KHR_lights_punctual/lights/0/intensity"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
       }
     }
-  ]
+  }
 }

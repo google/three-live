@@ -336,7 +336,21 @@ class SceneEditorTest {
       parent = o["parent"] as? String,
       transform = transform,
       copyMaterialFrom = o["copyMaterialFrom"] as? String,
+      targets = (o["target"] as? List<*>)?.map { it as String } ?: emptyList(),
     )
+  }
+
+  private fun binSize(glb: ByteArray): Int {
+    val start = 28 + ByteBuffer.wrap(glb).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+    return if (start <= glb.size) glb.size - start else 0
+  }
+
+  private fun withJsonOf(glb: ByteArray, mutate: (MutableMap<String, Any?>) -> Unit): ByteArray {
+    @Suppress("UNCHECKED_CAST")
+    val j = (MiniJson.parse(MiniJson.stringify(unpackJson(glb))) as Map<String, Any?>).toMutableMap()
+    mutate(j)
+    val jsonLen = ByteBuffer.wrap(glb).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+    return makeGlb(MiniJson.stringify(j), glb.copyOfRange(28 + jsonLen, glb.size))
   }
 
   @Test
@@ -348,12 +362,13 @@ class SceneEditorTest {
     val tol = (golden["tolerance"] as Number).toDouble()
     assertSummary("base", summarize(base), golden["base"] as Map<*, *>, tol)
     val cases = golden["cases"] as List<*>
-    assertEquals(10, cases.size)
+    assertEquals(13, cases.size)
     for (cAny in cases) {
       val c = cAny as Map<*, *>
       val name = c["name"] as String
       val opts = optionsFrom(c["options"] as Map<*, *>)
-      val replacement = if (opts.op == SceneEditOp.REMOVE) null else rep
+      val caseRep = (c["replacement"] as? String)?.let { File(dir, it).readBytes() } ?: rep
+      val replacement = if (opts.op == SceneEditOp.REMOVE) null else caseRep
       val prepared = SceneEditor.prepareSceneEditResult(base, replacement, opts)
       assertEquals("$name warnings", c["warnings"], prepared.warnings)
       val expectedChecks =
@@ -363,6 +378,15 @@ class SceneEditorTest {
         }
       assertEquals("$name constraints", expectedChecks, prepared.constraints)
       assertSummary(name, summarize(prepared.glb), c["expected"] as Map<*, *>, tol)
+      // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
+      val compactedExpected = c["compacted"] as Map<*, *>
+      val compaction = SceneEditor.compactSceneDocument(prepared.glb)
+      assertTrue("$name compacts", compaction.compacted)
+      assertEquals("$name compaction warnings", emptyList<String>(), compaction.warnings)
+      assertSummary("$name compacted", summarize(compaction.glb), compactedExpected, tol)
+      assertEquals("$name reclaimed", (compactedExpected["reclaimedBytes"] as Number).toInt(), compaction.reclaimedBytes)
+      assertEquals("$name compacted BIN", (compactedExpected["binByteLength"] as Number).toInt(), binSize(compaction.glb))
+      val autoCompacted = c["autoCompacted"] == true
 
       // preview -> accept -> undo restores the base bytes exactly.
       val editor = SceneEditor(base)
@@ -371,6 +395,7 @@ class SceneEditorTest {
       val pv = editor.previewNodeEdit(replacement, opts)
       assertEquals(opts.op, pv.op)
       assertEquals(prepared.warnings, pv.warnings)
+      assertEquals("$name auto-compaction", if (autoCompacted) compaction.reclaimedBytes else null, pv.reclaimedBytes)
       if (expectedChecks.any { !it.passed }) {
         assertEquals("$name rejected", SceneEditStatus.REJECTED, pv.status)
         assertEquals(listOf("Edit constraints failed"), pv.errors)
@@ -380,10 +405,151 @@ class SceneEditorTest {
         continue
       }
       editor.acceptNodeEdit()
-      assertSummary("$name accepted", summarize(editor.currentGlb), c["expected"] as Map<*, *>, tol)
+      assertSummary(
+        "$name accepted",
+        summarize(editor.currentGlb),
+        if (autoCompacted) compactedExpected else c["expected"] as Map<*, *>,
+        tol,
+      )
       editor.undoNodeEdit()
       assertArrayEquals("$name undo", base, editor.currentGlb)
     }
+
+    // Reference remapping: the full compacted glTF matches Web.
+    val refsGolden = golden["compactionRefs"] as Map<*, *>
+    val refs = SceneEditor.compactSceneDocument(File(dir, refsGolden["file"] as String).readBytes())
+    assertEquals(emptyList<String>(), refs.warnings)
+    assertEquals((refsGolden["reclaimedBytes"] as Number).toInt(), refs.reclaimedBytes)
+    assertEquals((refsGolden["binByteLength"] as Number).toInt(), binSize(refs.glb))
+    assertEquals(refsGolden["gltf"], unpackJson(refs.glb))
+  }
+
+  @Test
+  fun multiTargetCompactionAndBoundedGrowth() {
+    val dir = goldenDir()
+    val base = File(dir, "base.glb").readBytes()
+    val rep = File(dir, "replacement.glb").readBytes()
+    val refsGlb = File(dir, "compaction_refs.glb").readBytes()
+    fun msg(block: () -> Unit): String? =
+      try {
+        block()
+        null
+      } catch (e: IllegalArgumentException) {
+        e.message
+      }
+
+    // Multi-target replace/remove; receipts list every target.
+    val multi = SceneEditor.prepareSceneEditResult(base, rep, SceneEditOptions(targets = listOf("Table", "Lamp")))
+    assertEquals(2, summarize(multi.glb).nodes.count { it.name == "HotPad" })
+    assertEquals(
+      "Overlapping edit targets",
+      msg { SceneEditor.prepareSceneEditResult(base, rep, SceneEditOptions(targets = listOf("Lamp", "LampShade"))) },
+    )
+    assertEquals(
+      "op 'append' takes a single `parent` (`target` is an alias)",
+      msg {
+        SceneEditor.prepareSceneEditResult(base, rep, SceneEditOptions(op = SceneEditOp.APPEND, targets = listOf("Lamp", "Table")))
+      },
+    )
+    assertEquals(
+      listOf("Lamp", "Table"),
+      SceneEditor.editTargets(SceneEditOptions(target = "Lamp", op = SceneEditOp.REMOVE, targets = listOf("Table"))),
+    )
+    val multiEditor = SceneEditor(base)
+    val mr = multiEditor.previewNodeEdit(SceneEditOptions(op = SceneEditOp.REMOVE, targets = listOf("Lamp", "Table")))
+    assertEquals(listOf("Lamp", "Table"), mr.targets)
+    assertEquals(
+      "Unknown edit op \"compact\"",
+      msg { SceneEditor.prepareSceneEditResult(base, null, SceneEditOptions(op = SceneEditOp.COMPACT)) },
+    )
+
+    // Fail closed: unprovable references leave the document untouched.
+    @Suppress("UNCHECKED_CAST")
+    fun mutateIx(f: (MutableList<Any?>) -> Unit): ByteArray =
+      withJsonOf(refsGlb) { j ->
+        val ext = j["extensions"] as MutableMap<String, Any?>
+        val ix = ext["KHR_interactivity"] as MutableMap<String, Any?>
+        val graph = (ix["graphs"] as List<*>)[0] as MutableMap<String, Any?>
+        val nodes = (graph["nodes"] as List<Any?>).toMutableList()
+        f(nodes)
+        graph["nodes"] = nodes
+      }
+    val dangling = mutateIx {
+      it.add(mapOf("op" to "pointer/get", "configuration" to mapOf("pointer" to mapOf("value" to listOf("/nodes/4/translation")))))
+    }
+    val skipped = SceneEditor.compactSceneDocument(dangling)
+    assertFalse(skipped.compacted)
+    assertArrayEquals(dangling, skipped.glb)
+    assertEquals(listOf("Compaction skipped: Edit detaches resource referenced by pointer"), skipped.warnings)
+    val dynamic = mutateIx {
+      @Suppress("UNCHECKED_CAST")
+      (it[1] as MutableMap<String, Any?>)["values"] = mapOf("n" to mapOf("node" to 0, "socket" to "value"))
+    }
+    assertEquals(
+      listOf("Compaction skipped: Dynamic interactivity reference cannot be remapped"),
+      SceneEditor.compactSceneDocument(dynamic).warnings,
+    )
+    val sceneless = withJsonOf(base) {
+      it.remove("scenes")
+      it.remove("scene")
+    }
+    assertEquals(listOf("Compaction skipped: Document has no scenes"), SceneEditor.compactSceneDocument(sceneless).warnings)
+    assertEquals(0, SceneEditor.compactSceneDocument(base).reclaimedBytes)
+
+    // compact(): explicit, not an undo step, undo stays byte-exact.
+    val manual = SceneEditor(base, autoCompact = SceneEditAutoCompact.DISABLED)
+    manual.previewNodeEdit(rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Counter"))
+    assertEquals("Accept or reject the active preview before compacting", msg { manual.compact() })
+    manual.acceptNodeEdit()
+    val afterAppend = manual.currentGlb
+    val pv = manual.previewNodeEdit(SceneEditOptions(op = SceneEditOp.REMOVE, target = "HotPad"))
+    assertNull(pv.reclaimedBytes)
+    manual.acceptNodeEdit()
+    val detached = summarize(manual.currentGlb)
+    assertEquals(8, detached.rawNodeCount)
+    val cr = manual.compact()
+    assertEquals(SceneEditStatus.ACCEPTED, cr.status)
+    assertEquals(SceneEditOp.COMPACT, cr.op)
+    assertTrue(cr.applied)
+    assertEquals(176, cr.reclaimedBytes)
+    assertEquals(2, cr.undoDepth)
+    val compacted = summarize(manual.currentGlb)
+    assertEquals(6, compacted.rawNodeCount)
+    assertEquals(detached.nodes.map { it.name }, compacted.nodes.map { it.name })
+    manual.undoNodeEdit()
+    assertArrayEquals(afterAppend, manual.currentGlb)
+    manual.undoNodeEdit()
+    assertArrayEquals(base, manual.currentGlb)
+    val invalid = SceneEditor(base, autoCompact = SceneEditAutoCompact(minWastedRatio = -1.0))
+    assertEquals(
+      "Invalid autoCompact threshold",
+      msg { invalid.previewNodeEdit(SceneEditOptions(op = SceneEditOp.REMOVE, target = "Lamp")) },
+    )
+
+    // 50 append/remove/undo cycles stay bounded with the default auto-compaction.
+    fun cycles(policy: SceneEditAutoCompact): Triple<Int, Int, ByteArray> {
+      val editor = SceneEditor(base, autoCompact = policy)
+      var maxBin = 0
+      var maxNodes = 0
+      repeat(50) {
+        editor.previewNodeEdit(rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Counter"))
+        editor.acceptNodeEdit()
+        editor.previewNodeEdit(SceneEditOptions(op = SceneEditOp.REMOVE, target = "HotPad"))
+        editor.acceptNodeEdit()
+        editor.undoNodeEdit()
+        editor.previewNodeEdit(SceneEditOptions(op = SceneEditOp.REMOVE, target = "HotPad"))
+        editor.acceptNodeEdit()
+        maxBin = max(maxBin, binSize(editor.currentGlb))
+        maxNodes = max(maxNodes, summarize(editor.currentGlb).rawNodeCount)
+      }
+      return Triple(maxBin, maxNodes, editor.currentGlb)
+    }
+    val bounded = cycles(SceneEditAutoCompact())
+    assertTrue("bounded BIN ${bounded.first}", bounded.first <= 2 * (168 + 176))
+    assertTrue("bounded nodes ${bounded.second}", bounded.second <= 8)
+    assertEquals(summarize(base).nodes.map { it.name }, summarize(bounded.third).nodes.map { it.name })
+    val unbounded = cycles(SceneEditAutoCompact.DISABLED)
+    assertTrue("uncompacted grows ${unbounded.first}", unbounded.first >= 168 + 50 * 176)
   }
 
   @Test

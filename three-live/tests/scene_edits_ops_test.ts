@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  compactSceneDocument,
   prepareSceneEdit,
   SceneEditor,
   type SceneEditOptions,
@@ -184,6 +185,118 @@ function replacementFixture(): GLBData {
     })(),
     lights: [],
   };
+}
+
+/** Appended set with internal duplicates ("Leg" x2) and an existing name ("Lamp"). */
+function replacementDupesFixture(): GLBData {
+  const rep = replacementFixture();
+  rep.gltf.nodes = [
+    {name: 'Stool', mesh: 0, scale: [0.4, 0.05, 0.4], translation: [0, 0.5, 0], children: [1, 2, 3]},
+    {name: 'Leg', mesh: 0, translation: [-0.4, -5, 0], scale: [0.2, 10, 0.2]},
+    {name: 'Leg', mesh: 0, translation: [0.4, -5, 0], scale: [0.2, 10, 0.2]},
+    {name: 'Lamp', mesh: 0, translation: [0, 3, 0], scale: [0.2, 1, 0.2]},
+  ];
+  return rep;
+}
+
+/**
+ * Compaction remap fixture: the detached Lamp subtree owns mesh 0, material 0,
+ * accessors 0-1, bufferViews 0-1, BIN bytes 0-167, and animation 0, so every
+ * surviving index shifts. Surviving references cover scene roots, children,
+ * meshes, materials, accessors, cameras, lights, MSFT_lod, animation channels,
+ * KHR_animation_pointer, and KHR_interactivity (static + template pointers,
+ * hit nodes, animation indices).
+ */
+function compactionRefsFixture(): GLBData {
+  const base = baseFixture();
+  const g = base.gltf;
+  g.extensionsUsed = [
+    'KHR_animation_pointer',
+    'KHR_interactivity',
+    'KHR_lights_punctual',
+    'MSFT_lod',
+  ];
+  g.nodes[0].children = [1, 5];
+  g.nodes[1].extensions = {MSFT_lod: {ids: [5]}};
+  g.nodes[2].mesh = 1;
+  g.nodes[2].camera = 0;
+  g.nodes[3].mesh = 0;
+  g.nodes[4].mesh = 0;
+  g.nodes[5].mesh = 1;
+  g.nodes[5].extensions = {KHR_lights_punctual: {light: 0}};
+  g.meshes = [
+    {name: 'MetalCube', primitives: [cubePrim(0)]},
+    {
+      name: 'WoodCube',
+      primitives: [{attributes: {POSITION: 2}, indices: 3, material: 1}],
+    },
+  ];
+  g.materials = [g.materials[1], g.materials[0]];
+  g.accessors = [...CUBE_RESOURCES.accessors, ...CUBE_RESOURCES.accessors].map(
+    (a, i) => ({...structuredClone(a), bufferView: i}),
+  );
+  g.bufferViews = [
+    ...structuredClone(CUBE_RESOURCES.bufferViews),
+    {buffer: 0, byteOffset: 168, byteLength: 96, target: 34962},
+    {buffer: 0, byteOffset: 264, byteLength: 72, target: 34963},
+  ];
+  g.buffers = [{byteLength: 336}];
+  g.cameras = [{type: 'perspective', perspective: {yfov: 0.8, znear: 0.1}}];
+  g.animations = [
+    {
+      name: 'LampBob',
+      samplers: [{input: 3, output: 2}],
+      channels: [{sampler: 0, target: {node: 4, path: 'translation'}}],
+    },
+    {
+      name: 'Slide',
+      samplers: [{input: 3, output: 2}],
+      channels: [
+        {sampler: 0, target: {node: 5, path: 'translation'}},
+        {
+          sampler: 0,
+          target: {
+            path: 'pointer',
+            extensions: {KHR_animation_pointer: {pointer: '/nodes/5/rotation'}},
+          },
+        },
+      ],
+    },
+  ];
+  const ptr = (p: string) => ({pointer: {value: [p]}});
+  g.extensions = {
+    KHR_lights_punctual: {lights: [{type: 'point', intensity: 2}]},
+    KHR_interactivity: {
+      graphs: [
+        {
+          nodes: [
+            {op: 'pointer/set', configuration: ptr('/nodes/5/translation')},
+            {
+              op: 'pointer/set',
+              configuration: ptr('/nodes/{n}/scale'),
+              values: {n: {value: [5]}},
+            },
+            {op: 'event/onSelect', configuration: {nodeIndex: {value: [5]}}},
+            {op: 'animation/start', configuration: {animation: {value: [1]}}},
+            {
+              op: 'pointer/get',
+              configuration: ptr('/materials/1/pbrMetallicRoughness/baseColorFactor'),
+            },
+            {op: 'pointer/get', configuration: ptr('/meshes/1/weights')},
+            {
+              op: 'pointer/get',
+              configuration: ptr('/extensions/KHR_lights_punctual/lights/0/intensity'),
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const bin = new Uint8Array(336);
+  bin.set(new Uint8Array(cubeBin()), 0);
+  bin.set(new Uint8Array(cubeBin()), 168);
+  base.bin = bin.buffer;
+  return base;
 }
 
 function packGlb(doc: GLBData): Uint8Array {
@@ -352,7 +465,12 @@ function assertSummaryNear(
   });
 }
 
-const GOLDEN_CASES: Array<{name: string; options: Record<string, unknown>}> = [
+const GOLDEN_CASES: Array<{
+  name: string;
+  options: Record<string, unknown>;
+  /** Replacement GLB in the golden dir (default `replacement.glb`). */
+  replacement?: string;
+}> = [
   {name: 'replace', options: {op: 'replace', target: 'Table'}},
   {
     name: 'append_parent',
@@ -421,6 +539,13 @@ const GOLDEN_CASES: Array<{name: string; options: Record<string, unknown>}> = [
       constraints: {maxBounds: [1, 1, 1], matchMaterialOf: 'Table', preserveHeight: true},
     },
   },
+  {name: 'replace_multi_target', options: {op: 'replace', target: ['Table', 'Lamp']}},
+  {name: 'remove_multi_target', options: {op: 'remove', target: ['Lamp', 'Table']}},
+  {
+    name: 'append_duplicate_names',
+    replacement: 'replacement_dupes.glb',
+    options: {op: 'append', parent: 'Counter'},
+  },
 ];
 
 function findGoldenDir(): string {
@@ -444,6 +569,14 @@ async function runGoldenParity() {
     fs.mkdirSync(dir, {recursive: true});
     fs.writeFileSync(path.join(dir, 'base.glb'), baseBytes);
     fs.writeFileSync(path.join(dir, 'replacement.glb'), repBytes);
+    fs.writeFileSync(
+      path.join(dir, 'replacement_dupes.glb'),
+      packGlb(replacementDupesFixture()),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'compaction_refs.glb'),
+      packGlb(compactionRefsFixture()),
+    );
   }
   // The committed GLBs are the source of truth for every platform.
   const base = toDoc(fs.readFileSync(path.join(dir, 'base.glb')));
@@ -457,20 +590,47 @@ async function runGoldenParity() {
   const results: any[] = [];
   for (const c of GOLDEN_CASES) {
     const opts = c.options as unknown as SceneEditOptions;
+    const caseRep = c.replacement
+      ? toDoc(fs.readFileSync(path.join(dir, c.replacement)))
+      : rep;
     const prepared = prepareSceneEdit(
       base,
-      c.options['op'] === 'remove' ? null : rep,
+      c.options['op'] === 'remove' ? null : caseRep,
       opts,
     );
     const summary = summarize(prepared.model);
     const expectedSummary: any = {...summary};
     const rejected = prepared.constraints.some((k) => !k.passed);
+    // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
+    const compaction = compactSceneDocument(prepared.model);
+    assert.ok(compaction.compacted, `${c.name}: compacts`);
+    assert.deepEqual(compaction.warnings, []);
+    const compactedSummary = summarize(compaction.model);
+    assertSummaryNear(`${c.name} compacted`, compactedSummary, {
+      ...summary,
+      rawNodeCount: undefined,
+    });
+    assertHydratedEquivalent(c.name, prepared.model, compaction.model);
+    // Default SceneEditor auto-compaction (4 MiB or 25% of the BIN; append/remove only).
+    const padded = (prepared.model.bin.byteLength + 3) & ~3;
+    const autoCompacted =
+      !rejected &&
+      c.options['op'] !== 'replace' &&
+      compaction.reclaimedBytes > 0 &&
+      compaction.reclaimedBytes >= 0.25 * padded;
     results.push({
       name: c.name,
+      ...(c.replacement ? {replacement: c.replacement} : {}),
       options: c.options,
       warnings: prepared.warnings,
       constraints: prepared.constraints,
       expected: expectedSummary,
+      compacted: {
+        ...compactedSummary,
+        binByteLength: compaction.model.bin.byteLength,
+        reclaimedBytes: compaction.reclaimedBytes,
+      },
+      autoCompacted,
     });
 
     // preview -> accept -> undo restores the base exactly.
@@ -484,7 +644,7 @@ async function runGoldenParity() {
     const editor = new SceneEditor(host);
     const pv = await editor.previewEdit({
       ...(c.options as any),
-      ...(c.options['op'] === 'remove' ? {} : {replacement: rep}),
+      ...(c.options['op'] === 'remove' ? {} : {replacement: caseRep}),
     });
     assert.deepEqual(pv.constraints, prepared.constraints, `${c.name}: constraints`);
     if (rejected) {
@@ -497,7 +657,16 @@ async function runGoldenParity() {
     assert.deepEqual(pv.errors, [], `${c.name}: preview errors`);
     assert.equal(pv.op, c.options['op']);
     assert.deepEqual(pv.warnings, prepared.warnings, `${c.name}: preview warnings`);
-    assertSummaryNear(`${c.name} preview`, summarize(current), expectedSummary);
+    assert.equal(
+      pv.reclaimedBytes,
+      autoCompacted ? compaction.reclaimedBytes : undefined,
+      `${c.name}: auto-compaction`,
+    );
+    assertSummaryNear(
+      `${c.name} preview`,
+      summarize(current),
+      autoCompacted ? compactedSummary : expectedSummary,
+    );
     const acc = editor.acceptEdit();
     assert.equal(acc.status, 'accepted');
     const undone = await editor.undoEdit();
@@ -511,12 +680,54 @@ async function runGoldenParity() {
     await editor.dispose();
   }
 
+  // Reference remapping: the full compacted glTF must match on every platform.
+  const refsDoc = toDoc(fs.readFileSync(path.join(dir, 'compaction_refs.glb')));
+  const refs = compactSceneDocument(refsDoc);
+  assert.deepEqual(refs.warnings, [], 'compaction_refs compacts');
+  const rg = refs.model.gltf;
+  assert.deepEqual(rg.scenes[0].nodes, [0]);
+  assert.deepEqual(rg.nodes[0].children, [1, 3]);
+  assert.deepEqual(rg.nodes[1].extensions.MSFT_lod.ids, [3]);
+  assert.equal(rg.nodes[2].mesh, 0);
+  assert.equal(rg.nodes[2].camera, 0);
+  assert.equal(rg.nodes[3].extensions.KHR_lights_punctual.light, 0);
+  assert.equal(rg.meshes.length, 1);
+  assert.deepEqual(rg.meshes[0].primitives[0], {attributes: {POSITION: 0}, indices: 1, material: 0});
+  assert.equal(rg.materials[0].name, 'Wood');
+  assert.deepEqual(rg.accessors.map((a: any) => a.bufferView), [0, 1]);
+  assert.deepEqual(rg.bufferViews.map((b: any) => b.byteOffset), [0, 96]);
+  assert.deepEqual(rg.animations.map((a: any) => a.name), ['Slide']);
+  assert.deepEqual(rg.animations[0].samplers, [{input: 1, output: 0}]);
+  assert.equal(rg.animations[0].channels[0].target.node, 3);
+  assert.equal(
+    rg.animations[0].channels[1].target.extensions.KHR_animation_pointer.pointer,
+    '/nodes/3/rotation',
+  );
+  const ixNodes = rg.extensions.KHR_interactivity.graphs[0].nodes;
+  assert.deepEqual(ixNodes[0].configuration.pointer.value, ['/nodes/3/translation']);
+  assert.deepEqual(ixNodes[1].values.n.value, [3]);
+  assert.deepEqual(ixNodes[2].configuration.nodeIndex.value, [3]);
+  assert.deepEqual(ixNodes[3].configuration.animation.value, [0]);
+  assert.deepEqual(ixNodes[4].configuration.pointer.value, [
+    '/materials/0/pbrMetallicRoughness/baseColorFactor',
+  ]);
+  assert.deepEqual(ixNodes[5].configuration.pointer.value, ['/meshes/0/weights']);
+  assert.equal(refs.reclaimedBytes, 168);
+  assert.deepEqual(new Uint8Array(refs.model.bin), new Uint8Array(cubeBin()));
+  assertHydratedEquivalent('compaction_refs', refsDoc, refs.model);
+
   const golden = {
     description:
       'Shared Web/iOS/Android scene edit parity goldens. Regenerate with UPDATE_GOLDEN=1 npm test (three-live/tests/scene_edits_ops_test.ts).',
     tolerance: 1e-5,
     base: summarize(base),
     cases: results,
+    compactionRefs: {
+      file: 'compaction_refs.glb',
+      reclaimedBytes: refs.reclaimedBytes,
+      binByteLength: refs.model.bin.byteLength,
+      gltf: rg,
+    },
   };
   const expectedPath = path.join(dir, 'expected.json');
   if (update) {
@@ -525,6 +736,11 @@ async function runGoldenParity() {
   const expected = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
   assertSummaryNear('base', golden.base, expected.base, expected.tolerance);
   assert.equal(expected.cases.length, results.length, 'golden case count');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(golden.compactionRefs)),
+    expected.compactionRefs,
+    'compaction_refs golden',
+  );
   // Hydrating after remove must not resurrect detached nodes.
   for (const [i, c] of GOLDEN_CASES.entries()) {
     if (c.options['op'] !== 'remove') continue;
@@ -550,7 +766,33 @@ async function runGoldenParity() {
     assert.deepEqual(r.warnings, e.warnings, `${r.name}: warnings`);
     assert.deepEqual(r.constraints, e.constraints, `${r.name}: constraints`);
     assertSummaryNear(r.name, r.expected, e.expected, expected.tolerance);
+    assertSummaryNear(`${r.name} compacted`, r.compacted, e.compacted, expected.tolerance);
+    assert.equal(r.compacted.binByteLength, e.compacted.binByteLength, `${r.name}: compacted BIN`);
+    assert.equal(r.compacted.reclaimedBytes, e.compacted.reclaimedBytes, `${r.name}: reclaimed`);
+    assert.equal(r.autoCompacted, e.autoCompacted, `${r.name}: autoCompacted`);
+    assert.equal(r.replacement, e.replacement, `${r.name}: replacement`);
   }
+}
+
+/** Hydrated three.js graphs match: names, parents, world bounds, materials, textures. */
+function assertHydratedEquivalent(label: string, a: GLBData, b: GLBData) {
+  const describe = (doc: GLBData) => {
+    const out: string[] = [];
+    const scene = hydrateGLBDataToThree(doc, THREE).scene;
+    scene.updateMatrixWorld(true);
+    scene.traverse((o: any) => {
+      let line = `${o.name}<${o.parent?.name ?? ''}`;
+      if (o.isMesh) {
+        const box = new THREE.Box3().setFromObject(o);
+        const m = o.material;
+        line += ` ${[...box.min.toArray(), ...box.max.toArray()].map((v) => v.toFixed(5))}`;
+        line += ` ${m?.name}:${m?.color?.getHexString()}:${m?.metalness}:${m?.roughness}:${Boolean(m?.map)}`;
+      }
+      out.push(line);
+    });
+    return out;
+  };
+  assert.deepEqual(describe(b), describe(a), `${label}: hydrated graph unchanged by compaction`);
 }
 
 function toDoc(buf: Uint8Array): GLBData {
@@ -922,8 +1164,163 @@ async function runSemantics() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Multi-target edits, compaction (explicit + automatic), and bounded growth.
+
+async function runCompaction() {
+  const base = baseFixture();
+  const rep = replacementFixture();
+
+  // Multi-target replace/remove (receipts list every target).
+  const multi = prepareSceneEdit(base, rep, {target: ['Table', 'Lamp'], replacement: rep});
+  const ms = summarize(multi.model);
+  assert.deepEqual(
+    ms.nodes.filter((n) => n.name === 'HotPad').length,
+    2,
+    'each target gets its own copy',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {target: ['Lamp', 'LampShade'], replacement: rep}),
+    /^Error: Overlapping edit targets$/,
+    'overlapping replace targets',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'append', target: ['Lamp', 'Table']} as any),
+    /single `parent`/,
+    'append takes one parent',
+  );
+
+  // Fail closed: unprovable references leave the document untouched.
+  const refs = compactionRefsFixture();
+  const dangling = structuredClone(refs);
+  dangling.gltf.extensions.KHR_interactivity.graphs[0].nodes.push({
+    op: 'pointer/get',
+    configuration: {pointer: {value: ['/nodes/4/translation']}},
+  });
+  const skipped = compactSceneDocument(dangling);
+  assert.equal(skipped.compacted, false);
+  assert.equal(skipped.model, dangling, 'input returned as is');
+  assert.deepEqual(skipped.warnings, [
+    'Compaction skipped: Edit detaches resource referenced by pointer',
+  ]);
+  const dynamic = structuredClone(refs);
+  dynamic.gltf.extensions.KHR_interactivity.graphs[0].nodes[1].values.n = {
+    node: 0,
+    socket: 'value',
+  };
+  assert.deepEqual(compactSceneDocument(dynamic).warnings, [
+    'Compaction skipped: Dynamic interactivity reference cannot be remapped',
+  ]);
+  const sceneless = structuredClone(base);
+  delete sceneless.gltf.scenes;
+  delete sceneless.gltf.scene;
+  assert.deepEqual(compactSceneDocument(sceneless).warnings, [
+    'Compaction skipped: Document has no scenes',
+  ]);
+  const noop = compactSceneDocument(base);
+  assert.equal(noop.reclaimedBytes, 0);
+  assert.deepEqual(summarize(noop.model), summarize(base), 'compacting a compact doc is a no-op');
+
+  // SceneEditor.compact(): explicit, not an undo step, undo stays byte-exact.
+  let current: GLBData = base;
+  const host = {
+    getLoadedModel: () => current,
+    async loadModel(m: GLBData) {
+      current = m;
+    },
+  };
+  const manual = new SceneEditor(host, {autoCompact: false});
+  await manual.previewEdit({op: 'append', parent: 'Counter', replacement: rep});
+  const busy = await manual.compact();
+  assert.equal(busy.status, 'rejected');
+  assert.deepEqual(busy.errors, ['Accept or reject the active preview before compacting']);
+  manual.acceptEdit();
+  const pv = await manual.previewEdit({op: 'remove', target: 'HotPad'});
+  assert.equal(pv.reclaimedBytes, undefined, 'autoCompact: false never compacts');
+  manual.acceptEdit();
+  const beforeRemove = summarize(current);
+  assert.equal(beforeRemove.rawNodeCount, 8, 'detached HotPad kept');
+  const cr = await manual.compact();
+  assert.equal(cr.status, 'accepted');
+  assert.equal(cr.op, 'compact');
+  assert.equal(cr.applied, true);
+  assert.equal(cr.reclaimedBytes, 176);
+  assert.equal(cr.undoDepth, 2, 'compaction does not push an undo step');
+  assert.equal(summarize(current).rawNodeCount, 6);
+  assertSummaryNear('compact()', summarize(current), {...beforeRemove, rawNodeCount: undefined});
+  await manual.undoEdit();
+  assert.equal(summarize(current).nodes.filter((n) => n.name === 'HotPad').length, 1);
+  await manual.undoEdit();
+  assert.deepEqual(current.gltf, base.gltf, 'undo restores the base JSON exactly');
+  assert.deepEqual(new Uint8Array(current.bin), new Uint8Array(base.bin));
+  await manual.dispose();
+  assert.throws(
+    () => new SceneEditor(host, {autoCompact: {minWastedRatio: -1}}),
+    /Invalid autoCompact threshold/,
+  );
+
+  // 50 append/remove/undo cycles stay bounded with the default auto-compaction.
+  const runCycles = async (autoCompact: boolean) => {
+    current = base;
+    const editor = new SceneEditor(host, {autoCompact});
+    let maxBin = 0;
+    let maxNodes = 0;
+    for (let k = 0; k < 50; k++) {
+      await editor.previewEdit({op: 'append', parent: 'Counter', replacement: rep});
+      editor.acceptEdit();
+      await editor.previewEdit({op: 'remove', target: 'HotPad'});
+      editor.acceptEdit();
+      await editor.undoEdit();
+      const r = await editor.previewEdit({op: 'remove', target: 'HotPad'});
+      assert.deepEqual(r.errors, []);
+      editor.acceptEdit();
+      maxBin = Math.max(maxBin, current.bin.byteLength);
+      maxNodes = Math.max(maxNodes, current.gltf.nodes.length);
+    }
+    assertSummaryNear(`cycles autoCompact=${autoCompact}`, summarize(current), {
+      ...summarize(base),
+      rawNodeCount: undefined,
+    });
+    await editor.dispose();
+    return {maxBin, maxNodes};
+  };
+  const bounded = await runCycles(true);
+  assert.ok(bounded.maxBin <= 2 * (168 + 176), `bounded BIN ${bounded.maxBin}`);
+  assert.ok(bounded.maxNodes <= 6 + 2, `bounded nodes ${bounded.maxNodes}`);
+  const unbounded = await runCycles(false);
+  assert.ok(unbounded.maxBin >= 168 + 50 * 176, `uncompacted grows ${unbounded.maxBin}`);
+
+  // Sandbox edits auto-compact too (opt out with autoCompact: false).
+  const fakeSandbox = {
+    async compile() {
+      return {glbData: rep};
+    },
+    hydrate(model: GLBData) {
+      return {glbData: model};
+    },
+  };
+  const appended = prepareSceneEdit(base, rep, {op: 'append', parent: 'Counter'}).model;
+  const sRemove = await editSandboxedNode(
+    fakeSandbox as any,
+    {glbData: appended} as any,
+    {op: 'remove', target: 'HotPad'},
+    {},
+  );
+  assert.equal(sRemove.receipt.reclaimedBytes, 176);
+  assert.equal((sRemove.scene as any).glbData.gltf.nodes.length, 6);
+  const sKeep = await editSandboxedNode(
+    fakeSandbox as any,
+    {glbData: appended} as any,
+    {op: 'remove', target: 'HotPad', autoCompact: false},
+    {},
+  );
+  assert.equal(sKeep.receipt.reclaimedBytes, undefined);
+  assert.equal((sKeep.scene as any).glbData.gltf.nodes.length, 8);
+}
+
 async function main() {
   await runSemantics();
+  await runCompaction();
   await runGoldenParity();
   console.log('scene_edits_ops_test: all tests passed');
 }

@@ -753,8 +753,14 @@ editor.acceptEdit(); // or rejectEdit() / undoEdit()
     `replacement`, optional `parent` (default: scene root list) and
     `transform` (TRS or `matrix`); existing node indices never change.
     `remove` takes `target` only and detaches without reindexing.
+    `target` may be an array for `replace` / `remove`.
+-   Detached content is compacted automatically once it wastes >= 4 MiB or
+    25% of the BIN (indices renumber; names are kept), or on demand with
+    `await editor.compact()`; `new SceneEditor(el, {autoCompact: false})`
+    keeps raw indices stable.
 -   Name the nodes you want to edit later (`mesh.name = 'Counter'`); names must
-    be unique. Appending a duplicate name is allowed but warns.
+    be unique. Appending a duplicate name (or two appended nodes sharing one)
+    is allowed but warns.
 -   Skinned, instanced, LOD, animated, or `KHR_interactivity`-referenced
     subtrees fail closed. Same API on iOS/Android `SceneEditor`, and in
     `three-live/sandbox/edits` (`editSandboxedNode`). Details:
