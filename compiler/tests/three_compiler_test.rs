@@ -181,6 +181,81 @@ fn test_thread_local_engine_isolation_and_reusability() {
 }
 
 #[test]
+fn test_boa_defer_mode_skips_eager_preset_canvases() {
+    use three_live_compiler::{
+        transcode_three_to_glb_with_procedural_mode, ProceduralTexturesMode,
+    };
+    // `--procedural-textures defer` reaches the JS layer through the host-only
+    // `__three_live_set_procedural_textures__` hook: preset canvases stay lazy (an accessor
+    // `_data`) while the script runs; `embed` keeps eager canvases. The hook is reset after
+    // every script and is not reachable from user code.
+    let probe = r#"
+        if (typeof globalThis.__three_live_set_procedural_textures__ !== 'undefined') {
+            throw new Error('procedural textures hook leaked to user script');
+        }
+        const set = THREE.ProceduralTexture.wood({ size: 64, seed: 4 });
+        const d = Object.getOwnPropertyDescriptor(set.map.image, '_data');
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(set));
+        m.name = d && typeof d.get === 'function' ? 'LAZY_PRESET' : 'EAGER_PRESET';
+        scene.add(m);
+    "#;
+    let has = |glb: &[u8], s: &str| String::from_utf8_lossy(glb).contains(s);
+    let defer =
+        transcode_three_to_glb_with_procedural_mode(probe, true, ProceduralTexturesMode::Defer)
+            .expect("defer compile");
+    assert!(has(&defer, "LAZY_PRESET"), "defer mode must not rasterize presets eagerly");
+    let embed =
+        transcode_three_to_glb_with_procedural_mode(probe, true, ProceduralTexturesMode::Embed)
+            .expect("embed compile");
+    assert!(has(&embed, "EAGER_PRESET"), "embed mode keeps eager preset canvases");
+    // Mode is reset after the defer compile: a following embed compile stays eager.
+    let defer2 =
+        transcode_three_to_glb_with_procedural_mode(probe, true, ProceduralTexturesMode::Defer)
+            .expect("defer compile 2");
+    let embed2 =
+        transcode_three_to_glb_with_procedural_mode(probe, true, ProceduralTexturesMode::Embed)
+            .expect("embed compile 2");
+    assert!(has(&defer2, "LAZY_PRESET") && has(&embed2, "EAGER_PRESET"));
+}
+
+#[test]
+fn test_warm_engine_never_shares_procedural_textures_across_compiles() {
+    use three_live_compiler::{clear_thread_local_engine, set_thread_local_cache_enabled};
+
+    // Warm engines keep the private preset pixel memo, but each compile starts a new
+    // procedural run epoch: a previous script's (mutated) Texture objects never leak.
+    let probe = r#"
+        const set = THREE.ProceduralTexture.brick({ size: 16, seed: 9 });
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(set));
+        m.name = Array.from(set.map.image._data.slice(0, 8)).join(',');
+        scene.add(m);
+    "#;
+    set_thread_local_cache_enabled(false);
+    clear_thread_local_engine();
+    let fresh = validate_three_script(probe).expect("fresh probe compiles");
+    let expected = fresh.nodes[0].name.clone();
+
+    set_thread_local_cache_enabled(true);
+    clear_thread_local_engine();
+    let tamper = r#"
+        const set = THREE.ProceduralTexture.brick({ size: 16, seed: 9 });
+        set.map.image._data.fill(7);
+        set.map.repeat.set(5, 5);
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(set)));
+    "#;
+    validate_three_script(tamper).expect("tampering script compiles");
+    let warm = validate_three_script(probe).expect("warm probe compiles");
+    assert_eq!(
+        warm.nodes[0].name, expected,
+        "warm compile must not see the previous script's texture mutations"
+    );
+    assert_ne!(expected, "7,7,7,7,7,7,7,7");
+
+    clear_thread_local_engine();
+    set_thread_local_cache_enabled(false);
+}
+
+#[test]
 fn test_warm_engine_blanks_top_level_var_and_function_declarations() {
     use three_live_compiler::{clear_thread_local_engine, set_thread_local_cache_enabled};
 

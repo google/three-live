@@ -1363,6 +1363,26 @@ export interface SplatGPUAccelerator {
   disposeViewer?(viewer: object): void;
 }
 
+/** Mutable per-run procedural state (survives the hardened, frozen registry). */
+export interface ProceduralRunState {
+  proceduralRunEpoch: number;
+  proceduralTexturesMode: 'embed' | 'defer';
+  /** Warm realms keep preset pixels in the private memo across compiles. */
+  retainPixels?: boolean;
+}
+
+/**
+ * Returns the shared `reg.proceduralRun` holder (`proceduralTexturesMode` +
+ * `proceduralRunEpoch`), creating it while the registry is still extensible.
+ */
+export function getProceduralRunState(): ProceduralRunState | null {
+  const reg = getSharedRegistry() as {proceduralRun?: ProceduralRunState};
+  if (!reg.proceduralRun && Object.isExtensible(reg)) {
+    reg.proceduralRun = {proceduralRunEpoch: 0, proceduralTexturesMode: 'embed'};
+  }
+  return reg.proceduralRun ?? null;
+}
+
 export function getSharedRegistry(): SharedThreeLiveRegistry {
   const g = (typeof globalThis !== 'undefined' ? globalThis : {}) as Record<
     string,

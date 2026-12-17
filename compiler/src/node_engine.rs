@@ -100,6 +100,7 @@ let InnerU8 = null;
 let setLimitsFn = null;
 let setDeferredAoFn = null;
 let takeDeferredAoFn = null;
+let setProcTexFn = null;
 let wrapIsolatedScript = null;
 let scrubGlobals = null;
 let extractRawScript = null;
@@ -432,6 +433,7 @@ function handleRequest(req, bin) {
     setLimitsFn = typeof ctxGlobal.__three_live_set_limits__ === 'function' ? ctxGlobal.__three_live_set_limits__ : null;
     setDeferredAoFn = typeof ctxGlobal.__three_live_set_deferred_ao__ === 'function' ? ctxGlobal.__three_live_set_deferred_ao__ : null;
     takeDeferredAoFn = typeof ctxGlobal.__three_live_take_deferred_ao__ === 'function' ? ctxGlobal.__three_live_take_deferred_ao__ : null;
+    setProcTexFn = typeof ctxGlobal.__three_live_set_procedural_textures__ === 'function' ? ctxGlobal.__three_live_set_procedural_textures__ : null;
     const te = ctxGlobal.ThreeEngine;
     if (!te || typeof te.installSandboxHardening !== 'function') {
       throw new Error('ThreeEngine is missing from embedded compiler bundle');
@@ -589,16 +591,19 @@ function handleRequest(req, bin) {
 
     if (op === 'compile_glb') {
       let deferredAo = null;
+      const deferProc = req.proceduralTextures === 'defer';
       if (setDeferredAoFn) setDeferredAoFn(true);
+      // Zero-rasterize deferred presets: skip full-res ProceduralTexture synthesis.
+      if (setProcTexFn) setProcTexFn(deferProc ? 'defer' : 'embed');
       try {
         evalIsolated(req.script, t0, execMs);
         deferredAo = takeDeferredAoFn ? takeDeferredAoFn() : null;
       } finally {
         if (setDeferredAoFn) setDeferredAoFn(false);
+        if (setProcTexFn) setProcTexFn('embed');
       }
       let glbVal;
       const bakeAnim = req.bakeAnimations !== false;
-      const deferProc = req.proceduralTextures === 'defer';
       const serScript = bakeAnim
         ? (deferProc ? serializeGlbDeferScript : serializeGlbScript)
         : (deferProc ? serializeGlbNoBakeDeferScript : serializeGlbNoBakeScript);

@@ -6568,8 +6568,90 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
   };
 
-  // tslint:disable-next-line:no-any Cached preset texture sets.
+  // tslint:disable-next-line:no-any Cached preset texture sets (per run epoch).
   const presetMemo = new Map<string, any>();
+  let presetMemoEpoch = 0;
+  type PresetAvg = Readonly<{albedo: readonly [number, number, number]; roughness: number; metalness: number}>;
+  // `b`: bytes counted in `pixelMemoBytes` (0 once evicted from the map).
+  type PixelEnt = {px: Uint8Array[] | null; avg: PresetAvg | null; b: number};
+  // Private RGBA8 + fallback-average memo (Map order = LRU). Pixels are only
+  // retained across runs in warm realms (`proceduralRun.retainPixels`), under a
+  // byte budget; one-shot runs drop them as soon as every canvas copied out.
+  const pixelMemo = new Map<string, PixelEnt>();
+  const PIXEL_MEMO_BUDGET =
+    reg && typeof reg === 'object' && reg.__tlProceduralMemoBudget > 0
+      ? reg.__tlProceduralMemoBudget // test-only override
+      : 64 * 1024 * 1024;
+  let pixelMemoBytes = 0;
+  const pxBytes = (px: Uint8Array[] | null): number =>
+    px ? px[0].length + px[1].length + px[2].length : 0;
+  const dropPx = (e: PixelEnt) => {
+    pixelMemoBytes -= e.b;
+    e.b = 0;
+    e.px = null;
+  };
+  const trimPixelMemo = (keep: PixelEnt) => {
+    for (const [k, e] of pixelMemo) {
+      if (pixelMemoBytes <= PIXEL_MEMO_BUDGET && pixelMemo.size <= 256) break;
+      if (e === keep) continue;
+      dropPx(e);
+      pixelMemo.delete(k);
+    }
+  };
+  let presetRasterCount = 0;
+  let presetSampleCount = 0;
+  // Mutable per-run state shared by every installer (`proceduralTexturesMode`
+  // from the host/worker, `proceduralRunEpoch` bumped between runs). Created
+  // now, before hardened hosts freeze the registry.
+  // tslint:disable-next-line:no-any
+  const procRun = (): any =>
+    reg && typeof reg === 'object'
+      ? (reg.proceduralRun ??= Object.isExtensible(reg)
+          ? {proceduralRunEpoch: 0, proceduralTexturesMode: 'embed'}
+          : undefined)
+      : undefined;
+  procRun();
+  // Test/profiling-only counters, never exposed on production registries
+  // (they would leak which presets earlier runs used).
+  if (reg && typeof reg === 'object' && reg.__tlProceduralStats === true) {
+    try {
+      // Diagnostics for perf tests / profiling (full-res preset rasters vs coarse avg samples).
+      Object.defineProperty(reg, 'proceduralPresetStats', {
+        configurable: true,
+        enumerable: false,
+        get: () =>
+          Object.freeze({
+            rasters: presetRasterCount,
+            samples: presetSampleCount,
+            memo: pixelMemo.size,
+            memoBytes: pixelMemoBytes,
+          }),
+      });
+    } catch {}
+  }
+  const nativePresetAvailable = (
+    kind: number,
+    buttJoints: number,
+    boardAspect: number,
+    grain: number,
+    waviness: number,
+    groutWidth: number,
+    bevelAmt: number,
+    variation: number,
+    weave: number,
+  ): boolean => {
+    const g = globalThis as Record<string, unknown>;
+    const isDefExt =
+      buttJoints === 2 &&
+      boardAspect === 1 &&
+      grain === 0 &&
+      waviness === 0.45 &&
+      groutWidth === defPresetGw(kind) &&
+      bevelAmt === 0.5 &&
+      variation === 0.5 &&
+      weave === 0;
+    return typeof g[isDefExt ? '__three_live_native_material_preset__' : '__three_live_native_material_preset_ext__'] === 'function';
+  };
   /**
    * `repeat: n | [x, y]` swaps every map of a preset set for a clone with that
    * `Texture.repeat`, so albedo, normal, and ORM tile together (clones share
@@ -6714,26 +6796,74 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       if (Object.keys(wm).length) res.userData = {xr: {material: wm}};
       return res;
     };
+    // Per-run texture-set memo: a new run epoch (warm reusable sandbox worker)
+    // never hands a previous run's (possibly script-mutated) Texture objects out.
+    const run = procRun();
+    const epoch = run && typeof run.proceduralRunEpoch === 'number' ? run.proceduralRunEpoch : 0;
+    if (epoch !== presetMemoEpoch) {
+      presetMemo.clear();
+      presetMemoEpoch = epoch;
+    }
     const hit = presetMemo.get(memoKey);
     if (hit) return applyOut(hit);
-    const [albedo, normal, orm] = presetPixels(
-      kind,
-      N,
-      S,
-      seed,
-      c,
-      c2,
-      rough,
-      ns,
-      buttJoints,
-      boardAspect,
-      grainIdx,
-      waviness,
-      groutWidth,
-      bevel,
-      variation,
-      weaveIdx,
-    );
+    // Cross-run private RGBA8 + fallback-average memo. Its buffers never reach
+    // scripts: every texture copies out of it into its own canvas backing.
+    let ent = pixelMemo.get(memoKey);
+    if (ent) pixelMemo.delete(memoKey);
+    else ent = {px: null, avg: null, b: 0};
+    pixelMemo.set(memoKey, ent);
+    const memoEnt = ent;
+    const retain = run?.retainPixels === true;
+    const raster = (): Uint8Array[] => {
+      if (!memoEnt.px) {
+        presetRasterCount++;
+        const px = presetPixels(
+          kind,
+          N,
+          S,
+          seed,
+          c,
+          c2,
+          rough,
+          ns,
+          buttJoints,
+          boardAspect,
+          grainIdx,
+          waviness,
+          groutWidth,
+          bevel,
+          variation,
+          weaveIdx,
+        );
+        memoEnt.px = px;
+        // Only account (and LRU-trim) while the memo still owns this entry; a
+        // re-raster of an evicted entry lives only as long as its textures.
+        if (pixelMemo.get(memoKey) === memoEnt) {
+          pixelMemo.delete(memoKey);
+          pixelMemo.set(memoKey, memoEnt);
+          memoEnt.b = pxBytes(px);
+          pixelMemoBytes += memoEnt.b;
+          trimPixelMemo(memoEnt);
+        }
+        return px;
+      }
+      return memoEnt.px;
+    };
+    // One-shot realms: once every canvas copied out, keep only the (frozen)
+    // averages so pixels are not held twice (canvas + memo).
+    const release = () => {
+      if (retain || !memoEnt.px) return;
+      getAvg();
+      dropPx(memoEnt);
+    };
+    let pendingCopies = ns > 0 ? 3 : 2;
+    // Zero-rasterize deferred mode (`deferred: true`, or the worker/compile-level
+    // `proceduralTextures: 'defer'`): full-res synthesis runs lazily on the first
+    // real pixel read (canvas `_data`, embed export, image export, ...).
+    const lazy =
+      o.deferred === true ||
+      (o.deferred !== false && run?.proceduralTexturesMode === 'defer');
+    if (!lazy) raster();
     const recipe: ProceduralMaterialRecipe = {
       preset: name,
       size: N,
@@ -6758,17 +6888,16 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     // LUT so Boa's 250,000 cumulative call-frame loop limit is never exceeded (even with many
     // 512x512 presets) and power-of-2 periodic tiles never alias. Hydration restores exact
     // baseTint/baseRoughness/baseMetalness so hydrated output stays bit-identical (ΔE = 0).
-    let avgCache: {
-      albedo: [number, number, number];
-      roughness: number;
-      metalness: number;
-    } | null = null;
-    let avgAlb: Uint8Array | null = albedo;
-    let avgOrm: Uint8Array | null = orm;
+    //
+    // Deferred (lazy) presets never rasterize for the averages: the identical
+    // stride lattice is shaded point-wise with `pShade` (the very per-texel
+    // function `presetPixels` runs), quantized with the same `pByte` and summed
+    // in the same order, so averages are bit-identical (tolerance 0) to the
+    // full-res path at ~1-4% of the cost (2,704 of 65,536 texels at 256 px).
+    // When a native preset kernel is installed (Boa/Rust), the native raster is
+    // already cheap and stays the source of truth.
     const getAvg = () => {
-      if (avgCache) return avgCache;
-      const a = avgAlb!;
-      const om = avgOrm!;
+      if (memoEnt.avg) return memoEnt.avg;
       const lut = getSrgbLinLut();
       const step = N <= 64 ? 1 : (Math.ceil(N / 74) | 1);
       let sumR = 0;
@@ -6777,35 +6906,103 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       let sumRo = 0;
       let sumMe = 0;
       let samples = 0;
-      const rowBytes = N * 4;
-      for (let y = 0; y < N; y += step) {
-        const row = y * rowBytes;
-        for (let x = 0; x < N; x += step) {
-          const i = row + (x << 2);
-          sumR += lut[a[i]];
-          sumG += lut[a[i + 1]];
-          sumB += lut[a[i + 2]];
-          sumRo += om[i + 1];
-          sumMe += om[i + 2];
-          samples++;
+      if (memoEnt.px || nativePresetAvailable(kind, buttJoints, boardAspect, grainIdx, waviness, groutWidth, bevel, variation, weaveIdx)) {
+        const [a, , om] = raster();
+        const rowBytes = N * 4;
+        for (let y = 0; y < N; y += step) {
+          const row = y * rowBytes;
+          for (let x = 0; x < N; x += step) {
+            const i = row + (x << 2);
+            sumR += lut[a[i]];
+            sumG += lut[a[i + 1]];
+            sumB += lut[a[i + 2]];
+            sumRo += om[i + 1];
+            sumMe += om[i + 2];
+            samples++;
+          }
+        }
+      } else {
+        presetSampleCount++;
+        for (let y = 0; y < N; y += step) {
+          const v = (y + 0.5) / N;
+          for (let x = 0; x < N; x += step) {
+            const t = pShade(
+              kind,
+              N,
+              S,
+              seed,
+              c,
+              c2,
+              rough,
+              (x + 0.5) / N,
+              v,
+              x,
+              y,
+              buttJoints,
+              boardAspect,
+              grainIdx,
+              waviness,
+              groutWidth,
+              bevel,
+              variation,
+              weaveIdx,
+            );
+            sumR += lut[pByte(t[0])];
+            sumG += lut[pByte(t[1])];
+            sumB += lut[pByte(t[2])];
+            sumRo += pByte(t[4]);
+            sumMe += pByte(t[5]);
+            samples++;
+          }
         }
       }
-      avgAlb = null;
-      avgOrm = null;
-      return (avgCache = {
-        albedo: [sumR / samples, sumG / samples, sumB / samples],
+      // Frozen: shared across runs via the private memo, so scripts cannot
+      // tamper with a later export's fallback factors.
+      return (memoEnt.avg = Object.freeze({
+        albedo: Object.freeze([sumR / samples, sumG / samples, sumB / samples]) as unknown as [number, number, number],
         roughness: sumRo / (samples * 255),
         metalness: sumMe / (samples * 255),
+      }));
+    };
+    const mkCanvas = (idx: number) => {
+      if (!lazy) {
+        const vc = new VirtualCanvas(N, N);
+        vc._data.set(raster()[idx]);
+        vc._ver++;
+        return vc;
+      }
+      // Same logical/backing geometry and `_ver` as the eager canvas, but the
+      // RGBA8 backing is synthesized (and copied out of the memo) on first read.
+      const vc = new VirtualCanvas(1, 1);
+      vc._w = vc._h = vc._bw = vc._bh = N;
+      vc._sx = vc._sy = 1;
+      vc._ver++;
+      const settle = (d: Uint8ClampedArray) =>
+        Object.defineProperty(vc, '_data', {value: d, writable: true, enumerable: true, configurable: true});
+      Object.defineProperty(vc, '_data', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          const d = new Uint8ClampedArray(N * N * 4);
+          d.set(raster()[idx]);
+          settle(d);
+          if (--pendingCopies === 0) release();
+          return d;
+        },
+        set(d: Uint8ClampedArray) {
+          settle(d);
+          // Replaced before first read: this canvas no longer needs memo pixels.
+          if (--pendingCopies === 0) release();
+        },
       });
+      return vc;
     };
     const tex = (
-      bytes: Uint8Array,
+      idx: number,
       cs: string,
       role: 'albedo' | 'normal' | 'orm',
     ) => {
-      const vc = new VirtualCanvas(N, N);
-      vc._data.set(bytes);
-      vc._ver++;
+      const vc = mkCanvas(idx);
       const t = new CanvasTexture(vc);
       // Seamless tiles: repeat outside [0, 1] (e.g. world-meter wall UVs).
       t.wrapS = t.wrapT = 1000;
@@ -6831,15 +7028,16 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       (t as any)._procImg = vc;
       return t;
     };
-    const ormTex = tex(orm, 'srgb-linear', 'orm');
+    const ormTex = tex(2, 'srgb-linear', 'orm');
     // tslint:disable-next-line:no-any Spreadable MeshStandardMaterial params.
-    const out: any = {map: tex(albedo, 'srgb', 'albedo')};
+    const out: any = {map: tex(0, 'srgb', 'albedo')};
     // normalStrength: 0 skips the normal map (one texture fewer per preset).
-    if (ns > 0) out.normalMap = tex(normal, 'srgb-linear', 'normal');
+    if (ns > 0) out.normalMap = tex(1, 'srgb-linear', 'normal');
     out.roughnessMap = ormTex;
     out.metalnessMap = ormTex;
     // Share the packed ORM texture as aoMap when the preset encodes cavity AO in R.
     if (hasAo) out.aoMap = ormTex;
+    if (!lazy) release();
     if (presetMemo.size >= 64) presetMemo.clear();
     presetMemo.set(memoKey, out);
     return applyOut(out);

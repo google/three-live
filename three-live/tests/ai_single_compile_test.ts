@@ -666,6 +666,40 @@ async function run(): Promise<void> {
     }
   }
 
+  // 11. Kits + strict limits + procedural-textures all reach the dry run intact,
+  //     and the precompiled model is reused only while all three still match.
+  {
+    calls.length = 0;
+    const {el, loads} = hostElement();
+    el.scriptKits = ['architecture'];
+    el.sandboxLimits = {profile: 'strict', timeoutMs: 1234};
+    el.getAttribute = (n: string) => (n === 'procedural-textures' ? 'defer' : null);
+    const dry = await dryRunCompile(el, WITH_LAMP);
+    const o = calls[0]?.options ?? {};
+    assert(
+      JSON.stringify(o.kits) === '["architecture"]' &&
+        o.limits?.timeoutMs === 1234 &&
+        o.limits?.profile === 'strict' &&
+        o.proceduralTextures === 'defer',
+      'dry run receives kits, strict limits (timeoutMs) and procedural-textures',
+    );
+    await executeCompiled(el, WITH_LAMP, dry.compiled);
+    assert(
+      calls.length === 1 && loads.at(-1)?.__from === WITH_LAMP,
+      'matching kits/limits/procedural mode reuse the precompiled model',
+    );
+    calls.length = 0;
+    const dry2 = await dryRunCompile(el, WITH_LAMP);
+    el.getAttribute = () => null;
+    await executeCompiled(el, WITH_LAMP, dry2.compiled);
+    assert(calls.length === 2, 'a changed procedural-textures mode invalidates the model');
+    calls.length = 0;
+    const dry3 = await dryRunCompile(el, WITH_LAMP);
+    el.sandboxLimits = {profile: 'strict', timeoutMs: 999};
+    await executeCompiled(el, WITH_LAMP, dry3.compiled);
+    assert(calls.length === 2, 'changed limits (with kits set) invalidate the model');
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }

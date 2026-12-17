@@ -6610,6 +6610,28 @@
       }
     },
     {
+      "id": "feature:zero-rasterize-deferred-presets",
+      "category": "feature",
+      "name": "Zero-rasterize deferred ProceduralTexture presets (proceduralTextures: 'defer' compile/worker option, --procedural-textures defer on the Boa and Node compilers, <three-live procedural-textures=\"defer\">, ThreeLiveSandbox/ScriptRunner proceduralTextures, per-preset deferred: true): lazy full-res synthesis on first pixel access, bit-identical coarse-lattice fallback averages, byte-identical deferred GLBs",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/perf_deferred_presets_test.ts",
+          "notes": "makePreset() skips presetPixels() in defer mode and returns CanvasTextures whose VirtualCanvas backing synthesizes lazily (canvas reads, embed export, image export). __tlProceduralAvg shades only the identical stride lattice with pShade (tolerance 0; tested at 16/64/100/128/256/512 px). Deferred and embedded GLBs match golden hashes generated from pre-PR main. One-shot realms drop memo pixels after copy-out; warm realms keep them under a 64 MiB LRU byte budget. 31 presets x 256 px cold build + deferred export: ~2.6-5.6 s -> ~0.2-0.43 s in V8; Node CLI defer 2.5 s -> 0.41 s."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "compiler/tests/three_compiler_test.rs",
+          "notes": "iOS compiles through the Rust ThreeEngine (Boa) via FFI. ProceduralTexturesMode::Defer now reaches JS through the host-only __three_live_set_procedural_textures__ hook (captured before hardening, reset to embed after every script; test_boa_defer_mode_skips_eager_preset_canvases fails on the old eager path), so preset canvases stay lazy. Averages still come from the native material_preset(_ext) C-ABI kernels, which are cheap, so output is byte-identical to the previous path (md5 verified). 31-preset Boa CLI defer: 2.27 s -> 1.89 s. Runtime hydration via XRDeferredProceduralRecipe is unchanged."
+        },
+        "android": {
+          "status": "supported",
+          "test": "compiler/tests/three_compiler_test.rs",
+          "notes": "Android compiles through the Rust ThreeEngine (Boa) via FFI. ProceduralTexturesMode::Defer now reaches JS through the host-only __three_live_set_procedural_textures__ hook (captured before hardening, reset to embed after every script; test_boa_defer_mode_skips_eager_preset_canvases fails on the old eager path), so preset canvases stay lazy. Averages still come from the native material_preset(_ext) C-ABI kernels, which are cheap, so output is byte-identical to the previous path (md5 verified). 31-preset Boa CLI defer: 2.27 s -> 1.89 s. Runtime hydration via DeferredProceduralRecipe is unchanged."
+        }
+      }
+    },
+    {
       "id": "attr:collision-max-mesh-tris",
       "category": "attribute",
       "name": "<three-live collision-max-mesh-tris> (three-live-walkthrough plugin)",
