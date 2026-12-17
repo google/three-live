@@ -161,6 +161,20 @@ if (next) {
 If any constraint fails, `scene` is `null`, `receipt.status` is `'rejected'`,
 and the current scene is left as it was.
 
+`editSandboxedNode` also takes `op: 'append'` (with `parent` and `transform`)
+and `op: 'remove'` (no `replacementScript` needed); see
+[`docs/scene-edits.md`](scene-edits.md#edit-ops-replace-append-remove):
+
+```ts
+await editSandboxedNode(sandbox, generated, {
+  op: 'append',
+  parent: 'Counter',
+  transform: {translation: [0.3, 0.91, 0]},
+  replacementScript: hotPadCode,
+}, THREE);
+await editSandboxedNode(sandbox, generated, {op: 'remove', target: 'Lamp'}, THREE);
+```
+
 ## Editing with an LLM
 
 `three-live/sandbox/ai` brings `<three-live>`'s `editScene` to your own app.

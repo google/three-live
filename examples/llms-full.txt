@@ -725,6 +725,33 @@ scene.add(sofa);
 -   **Native mobile hosts (iOS `AssetResolver.swift` & Android `AssetResolver.kt`):** Full cross-platform parity with Web and Rust — `AssetResolver.resolve(...)` supports `fit` / `anchor` (with ancestor world-scale compensation and FLOAT VEC3 BIN fallback), `KHR_materials_variants` baking, PBR `materialOverrides` (including HDR emissive strength & variant mapping remap), 1× resource deduplication + per-`(variant, overrides)` mesh/material caching, `AssetResolver.parseCatalog(...)` (`catalog.json` strict allowlist), `AssetResolverCache` (bounded thread-safe LRU), and full glTF 2.0 cross-table + DFS cycle safety validation.
 -   **Security & diagnostics:** Resolvers are strictly host/operator-only (never HTML attributes or MCP args), enforce symlink-safe `canonicalize()` containment (Rust) or origin+path prefix containment with `redirect: 'error'` and streaming byte cancellation (JS), validate all glTF cross-table indices and acyclic single-parent node graphs, block external URIs inside asset GLBs, strip embedded `extras.asset` on spliced nodes to prevent multi-pass recursion, and default to `16 MiB` / asset, `128 MiB` total, `250,000` tris / asset, `64` refs. Unresolved placeholders stay intact with structured codes: `ASSET_MISSING`, `ASSET_INVALID_ID`, `ASSET_LIMIT_EXCEEDED`, `ASSET_INVALID_GLB`, `ASSET_SPLICE_FAILED`, `ASSET_VARIANT_NOT_FOUND`.
 
+### Incremental Scene Edits (`three-live/edits`: replace / append / remove)
+
+For interactive staging ("add a hot pad on the counter", "remove this lamp"),
+compile only a small delta script and splice it into the existing GLB instead
+of recompiling the whole scene (splicing a 1,497-node house is ~37 ms and keeps
+baked AO and `--batch-static=preserve-ids` indices):
+
+```ts
+import {SceneEditor} from 'three-live/edits';
+const editor = new SceneEditor(el);
+await editor.previewEdit({op: 'append', parent: 'Counter', replacement: deltaGlb,
+                          transform: {translation: [0.3, 0.91, 0]}});
+await editor.previewEdit({op: 'remove', target: 'Lamp'});   // detach-only
+editor.acceptEdit(); // or rejectEdit() / undoEdit()
+```
+
+-   `op` defaults to `'replace'` (`target` + `replacement`). `append` takes
+    `replacement`, optional `parent` (default: scene root list) and
+    `transform` (TRS or `matrix`); existing node indices never change.
+    `remove` takes `target` only and detaches without reindexing.
+-   Name the nodes you want to edit later (`mesh.name = 'Counter'`); names must
+    be unique. Appending a duplicate name is allowed but warns.
+-   Skinned, instanced, LOD, animated, or `KHR_interactivity`-referenced
+    subtrees fail closed. Same API on iOS/Android `SceneEditor`, and in
+    `three-live/sandbox/edits` (`editSandboxedNode`). Details:
+    [`docs/scene-edits.md`](scene-edits.md).
+
 ### AI Textures (`three_live_bake_textures`)
 
 `mesh.userData.xr = { material: { preset: 'brick', prompt: '…' } }` asks for an
@@ -2055,7 +2082,7 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attribu
 | `three-live/animation` | `three-live-animation.min.js` | — | `KHR_animation_pointer` playback, GPU skinning/morphs, and animated/skinned USDZ export (opt-in for `three-live-viewer`). |
 | `three-live/ai` | `three-live-ai.min.js` | `texture-pack` | AI authoring helpers and `texture-pack` loader (`three-live/ai`). |
 | `three-live/assets` | `three-live-assets.min.js` | — | Host-side GLB asset resolver (`userData.asset = { id, fit, anchor, variant, materialOverrides }`). |
-| `three-live/edits` | `three-live-edits.min.js` | — | Host-side non-destructive scene edit stack (`three-live/edits`). |
+| `three-live/edits` | `three-live-edits.min.js` | — | Host-side non-destructive scene edit stack (`three-live/edits`): `replace` / index-preserving `append` (`parent` + `transform`) / detach-only `remove` ops with preview/accept/reject/undo. |
 | `three-live/walkthrough` | `three-live-walkthrough.min.js` | `navigation`, `eye-height`, `crouch-height`, `auto-crouch`, `camera-start`, `walk-speed`, `walk-fov`, `arrow-keys`, `turn-speed`, `key-bindings`, `max-glide-distance`, `jump-speed`, `gravity`, `collision`, `collision-max-mesh-tris`, `interact-distance`, `auto-open-doors`, `bookmarks-ui` | First-person walkthrough, free-flight, click-to-glide, collision, bookmarks, and remappable keyboard turning. |
 | `three-live/lighting` | `three-live-lighting.min.js` | — | Procedural daylight, moods, sky/solar ephemeris, fog, adaptive exposure, `MOZ_lightmap`, and `LocalLightPool` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`; opt-in for `three-live-viewer`). |
 | `three-live/meshopt` | `three-live-meshopt.min.js` | — | Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`). |

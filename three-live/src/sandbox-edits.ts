@@ -16,21 +16,40 @@
 import {type GLBData, toGLBData} from './glb-utils';
 import {materializeRawImages} from './raw-image';
 import {
+  editTargets,
   prepareSceneEdit,
+  type SceneAppendEditOptions,
   type SceneEditConstraints,
+  type SceneEditOp,
   type SceneEditOptions,
   type SceneEditReceipt,
+  type SceneEditTransform,
+  type SceneRemoveEditOptions,
+  type SceneReplaceEditOptions,
 } from './plugins/edits';
 import type {SandboxOptions, ThreeLiveSandbox} from './sandbox';
 import type {HydratedThreeScene, HydrateOptions} from './three-hydrate';
 
-/** A node edit: like `SceneEditOptions`, with the replacement as a script. */
-export type SandboxNodeEdit = Omit<SceneEditOptions, 'replacement'> & {
+interface SandboxReplacementSource {
   /** Untrusted script for the replacement subtree, compiled in the sandbox. */
   readonly replacementScript?: string;
   /** Or an already-validated replacement (`GLBData` / `.glb` bytes). */
-  readonly replacement?: SceneEditOptions['replacement'];
-};
+  readonly replacement?: SceneReplaceEditOptions['replacement'];
+}
+
+/**
+ * A node edit: like `SceneEditOptions`, with the replacement as a script.
+ * `op: 'append'` adds the compiled subtree under `parent` (optionally with a
+ * `transform`); `op: 'remove'` needs neither `replacementScript` nor
+ * `replacement`.
+ */
+export type SandboxNodeEdit =
+  | (Omit<SceneReplaceEditOptions, 'replacement'> & SandboxReplacementSource)
+  | (Omit<SceneAppendEditOptions, 'replacement'> & SandboxReplacementSource)
+  | (Omit<SceneRemoveEditOptions, 'replacement'> & {
+      readonly replacementScript?: undefined;
+      readonly replacement?: undefined;
+    });
 
 export interface SandboxNodeEditResult {
   /**
@@ -66,27 +85,40 @@ export const editSandboxedNode: EditSandboxedNode = async (
   THREE,
   options,
 ) => {
-  let replacement = edit.replacement;
-  if (typeof edit.replacementScript === 'string') {
-    replacement = (await sandbox.compile(edit.replacementScript, options))
-      .glbData;
-  }
-  if (!replacement) {
-    throw new Error(
-      'editSandboxedNode requires either `replacementScript` or `replacement`.',
+  const isRemove = edit.op === 'remove';
+  let strictReplacement: GLBData | null = null;
+  if (isRemove) {
+    if (edit.replacementScript !== undefined || edit.replacement !== undefined) {
+      throw new Error(
+        "editSandboxedNode op 'remove' does not take `replacementScript` or `replacement`.",
+      );
+    }
+  } else {
+    let replacement = edit.replacement;
+    if (typeof edit.replacementScript === 'string') {
+      replacement = (await sandbox.compile(edit.replacementScript, options))
+        .glbData;
+    }
+    if (!replacement) {
+      throw new Error(
+        'editSandboxedNode requires either `replacementScript` or `replacement`.',
+      );
+    }
+    // Structural splice only (never decodes payloads): skip the decoder gate.
+    const resolved = toGLBData(
+      (await replacement) as GLBData | ArrayBuffer | ArrayBufferView,
+      {skipRequiredDecoderCheck: true},
     );
+    // The splicer needs strict glTF: re-encode any raw RGBA images first.
+    strictReplacement = materializeRawImages(resolved);
   }
-  // Structural splice only (never decodes payloads): skip the decoder gate.
-  const resolved = toGLBData(
-    (await replacement) as GLBData | ArrayBuffer | ArrayBufferView,
-    {skipRequiredDecoderCheck: true},
-  );
-  // The splicer needs strict glTF: re-encode any raw RGBA images first.
-  const strictReplacement = materializeRawImages(resolved);
+  const sceneEdit = (
+    isRemove ? edit : {...edit, replacement: strictReplacement}
+  ) as SceneEditOptions;
   const prepared = prepareSceneEdit(
     materializeRawImages(current.glbData),
     strictReplacement,
-    {...edit, replacement: strictReplacement},
+    sceneEdit,
   );
   const failed = prepared.constraints.filter((c) => !c.passed);
   const applied = failed.length === 0;
@@ -95,10 +127,11 @@ export const editSandboxedNode: EditSandboxedNode = async (
     revision: 1,
     status: applied ? 'accepted' : 'rejected',
     applied,
-    targets: Array.isArray(edit.target) ? [...edit.target] : [edit.target],
+    op: edit.op ?? 'replace',
+    targets: editTargets(sceneEdit),
     constraints: prepared.constraints,
     errors: failed.map((c) => `Constraint failed: ${c.name}`),
-    warnings: [...(edit.warnings ?? [])],
+    warnings: [...(edit.warnings ?? []), ...prepared.warnings],
     undoDepth: 0,
   };
   return {
@@ -107,4 +140,10 @@ export const editSandboxedNode: EditSandboxedNode = async (
   };
 };
 
-export type {SceneEditConstraints, SceneEditOptions, SceneEditReceipt};
+export type {
+  SceneEditConstraints,
+  SceneEditOp,
+  SceneEditOptions,
+  SceneEditReceipt,
+  SceneEditTransform,
+};

@@ -42,15 +42,87 @@ export interface SceneEditConstraints {
   matchMaterialOf?: string;
 }
 
-export interface SceneEditOptions {
+/** Scene edit operation: splice over named targets, add new content, or detach. */
+export type SceneEditOp = 'replace' | 'append' | 'remove';
+
+/**
+ * Local transform applied to each appended root (`op: 'append'`), composed
+ * in the parent's space with the root's own transform. Use TRS or a
+ * column-major 4x4 `matrix`, never both.
+ */
+export type SceneEditTransform =
+  | {
+      translation?: [number, number, number];
+      rotation?: [number, number, number, number];
+      scale?: [number, number, number];
+      matrix?: undefined;
+    }
+  | {
+      matrix: number[];
+      translation?: undefined;
+      rotation?: undefined;
+      scale?: undefined;
+    };
+
+interface SceneEditCommonOptions {
+  replacementTarget?: string | string[];
+  copyMaterialFrom?: string;
+  constraints?: SceneEditConstraints;
+  warnings?: string[];
+}
+
+/** Default op: replace each named target's payload with the replacement. */
+export interface SceneReplaceEditOptions extends SceneEditCommonOptions {
+  op?: 'replace';
   target: string | string[];
   replacement: SceneEditPayload | Promise<SceneEditPayload>;
+  preserveTransform?: boolean;
+  preserveTargetName?: boolean;
+  parent?: undefined;
+  transform?: undefined;
+}
+
+/**
+ * Adds the replacement's roots under `parent` (or the active scene root list)
+ * without reindexing existing nodes. `target`, when given, is an alias for
+ * `parent`.
+ */
+export interface SceneAppendEditOptions extends SceneEditCommonOptions {
+  op: 'append';
+  replacement: SceneEditPayload | Promise<SceneEditPayload>;
+  parent?: string;
+  target?: string;
+  transform?: SceneEditTransform;
+  preserveTransform?: undefined;
+  preserveTargetName?: undefined;
+}
+
+/** Detaches named subtrees from the scene graph (detach-only, no reindexing). */
+export interface SceneRemoveEditOptions {
+  op: 'remove';
+  target: string | string[];
+  replacement?: undefined;
+  warnings?: string[];
+}
+
+export type SceneEditOptions =
+  | SceneReplaceEditOptions
+  | SceneAppendEditOptions
+  | SceneRemoveEditOptions;
+
+/** Loose internal view of any `SceneEditOptions` variant. */
+interface AnySceneEditOptions {
+  op?: SceneEditOp;
+  target?: string | string[];
+  replacement?: SceneEditPayload | Promise<SceneEditPayload>;
   replacementTarget?: string | string[];
   preserveTransform?: boolean;
   preserveTargetName?: boolean;
   copyMaterialFrom?: string;
   constraints?: SceneEditConstraints;
   warnings?: string[];
+  parent?: string;
+  transform?: SceneEditTransform;
 }
 
 export interface SceneEditReceipt {
@@ -58,6 +130,9 @@ export interface SceneEditReceipt {
   revision: number;
   status: 'preview' | 'accepted' | 'rejected' | 'undone';
   applied: boolean;
+  /** Edit op (present on receipts produced by an edit). */
+  op?: SceneEditOp;
+  /** Replace/remove: targets; append: `[parent]` or `[]` for the scene root. */
   targets: string[];
   constraints: Array<{name: string; passed: boolean}>;
   errors: string[];
@@ -253,6 +328,24 @@ function snapshot(input: unknown): GLBData {
   };
 }
 
+/** Nodes reachable from any scene, or `null` when the document has no scenes. */
+function attachedNodes(gltf: any): Set<number> | null {
+  if (!Array.isArray(gltf.scenes) || !gltf.scenes.length) return null;
+  const out = new Set<number>();
+  const pending: unknown[] = gltf.scenes.flatMap((s: any) => s?.nodes || []);
+  while (pending.length) {
+    const i = pending.pop();
+    if (typeof i !== 'number' || out.has(i) || !gltf.nodes?.[i]) continue;
+    out.add(i);
+    pending.push(...(gltf.nodes[i].children || []));
+  }
+  return out;
+}
+
+/**
+ * Resolves unique node names. Nodes attached to a scene win over detached
+ * (removed) nodes with the same name, so remove-then-append keeps working.
+ */
 function resolveTargets(gltf: any, names: string | string[]): number[] {
   const requested = Array.isArray(names) ? names : [names];
   if (
@@ -261,12 +354,17 @@ function resolveTargets(gltf: any, names: string | string[]): number[] {
   ) {
     fail('An edit needs named targets');
   }
+  const attached = attachedNodes(gltf);
   return [
     ...new Set(
       requested.map((name) => {
-        const found = (gltf.nodes || [])
+        let found = (gltf.nodes || [])
           .map((node: any, i: number) => (node.name === name ? i : -1))
           .filter((i: number) => i >= 0);
+        const live = attached
+          ? found.filter((i: number) => attached.has(i))
+          : found;
+        if (live.length) found = live;
         if (found.length !== 1) {
           fail(`Target "${name}" is absent or ambiguous`);
         }
@@ -967,21 +1065,25 @@ function sameMaterialProps(a: any, b: any): boolean {
   return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
 }
 
-/** Merge replacement subtree at the glTF document level and grade constraints. */
-export function prepareSceneEdit(
-  input: GLBData,
-  replacement: GLBData,
-  options: SceneEditOptions,
-): {model: GLBData; constraints: SceneEditReceipt['constraints']} {
-  const base = snapshot(input);
-  const candidate = snapshot(replacement);
-  const g = base.gltf;
-  const r = candidate.gltf;
-  assertSupportedBaseExtensions(g);
-  const selected = resolveTargets(g, options.target);
-  const selectedSet = new Set(selected);
-  const affected = collectDescendants(g, selected);
+/** Result of `prepareSceneEdit`. */
+export interface PreparedSceneEdit {
+  model: GLBData;
+  constraints: SceneEditReceipt['constraints'];
+  /** Non-fatal notes (name collisions, ignored constraints, empty scene). */
+  warnings: string[];
+}
 
+const NOT_APPLICABLE_ON_APPEND = [
+  'preserveHeight',
+  'preserveBounds',
+  'preserveFootprint',
+] as const;
+
+function assertSafeEditSubtree(
+  g: any,
+  affected: Set<number>,
+  allowAnimatedRoots: Set<number>,
+): void {
   if (
     [...affected].some(
       (i) =>
@@ -999,14 +1101,18 @@ export function prepareSceneEdit(
     (g.animations || []).some((a: any) =>
       (a.channels || []).some(
         (ch: any) =>
-          (affected.has(ch.target?.node) && !selectedSet.has(ch.target.node)) ||
-          (selectedSet.has(ch.target?.node) && ch.target?.path === 'weights'),
+          (affected.has(ch.target?.node) &&
+            !allowAnimatedRoots.has(ch.target.node)) ||
+          (allowAnimatedRoots.has(ch.target?.node) &&
+            ch.target?.path === 'weights'),
       ),
     )
   ) {
     fail('Skinned, instanced, LOD, or animated targets unsupported');
   }
+}
 
+function assertNoOverlap(g: any, selected: number[]): void {
   for (const i of selected) {
     if (
       selected.some((j) => j !== i && collectDescendants(g, [j]).has(i))
@@ -1014,7 +1120,9 @@ export function prepareSceneEdit(
       fail('Overlapping edit targets');
     }
   }
+}
 
+function assertReplacementSupported(g: any, r: any): void {
   const hasDisallowedNodeExt = (r.nodes || []).some((n: any) => {
     if (n.skin !== undefined) return true;
     if (!n.extensions) return false;
@@ -1032,7 +1140,6 @@ export function prepareSceneEdit(
   ) {
     fail('Unsupported replacement features');
   }
-
   const badBufs = (bufs: any[] | undefined) =>
     (bufs || []).some(
       (b, i) => b?.uri || (i > 0 && !meshoptExt(b)?.fallback),
@@ -1040,17 +1147,19 @@ export function prepareSceneEdit(
   if (badBufs(g.buffers) || badBufs(r.buffers)) {
     fail('Edits require a single embedded binary buffer');
   }
+}
 
-  const copiedMaterial = options.copyMaterialFrom
-    ? structuredClone(
-        firstMaterial(g, resolveTargets(g, options.copyMaterialFrom)),
-      )
-    : null;
-  const roots: number[] = options.replacementTarget
-    ? resolveTargets(r, options.replacementTarget)
-    : r.scenes?.[r.scene ?? 0]?.nodes || [];
-  if (!roots.length) fail('Replacement has no scene roots');
-
+/**
+ * Appends every replacement bufferView/accessor/image/sampler/texture/
+ * material/mesh/node after the base's (existing indices never move), packs
+ * the replacement BIN after the base BIN, and returns the per-list offsets.
+ */
+function mergeReplacementResources(
+  base: GLBData,
+  candidate: GLBData,
+): Record<string, number> {
+  const g = base.gltf;
+  const r = candidate.gltf;
   const fields = [
     'bufferViews',
     'accessors',
@@ -1151,6 +1260,522 @@ export function prepareSceneEdit(
   bytes.set(new Uint8Array(candidate.bin), byteOffset);
   base.bin = bytes.buffer;
   g.buffers = [{byteLength: bytes.length}];
+  return offset;
+}
+
+function readConstraintTol(
+  val: boolean | {tolerance?: number},
+  fallback: number,
+): number {
+  const t = typeof val === 'object' ? (val.tolerance ?? fallback) : fallback;
+  if (!Number.isFinite(t) || t < 0) {
+    fail('Invalid constraint tolerance');
+  }
+  return t;
+}
+
+/** `maxBounds` / `matchMaterialOf` grading shared by replace and append. */
+function gradeSubtreeConstraints(
+  c: SceneEditConstraints,
+  input: GLBData,
+  g: any,
+  after: SubtreeBounds,
+  afterTargets: number[],
+  checks: SceneEditReceipt['constraints'],
+): void {
+  if (c.maxBounds) {
+    if (
+      c.maxBounds.length !== 3 ||
+      c.maxBounds.some((v) => !Number.isFinite(v) || v < 0)
+    ) {
+      fail('Invalid maxBounds constraint');
+    }
+    checks.push({
+      name: 'maxBounds',
+      passed: [0, 1, 2].every((ax) => after.size[ax] <= c.maxBounds![ax]),
+    });
+  }
+  if (c.matchMaterialOf) {
+    const refMat = firstMaterial(
+      input.gltf,
+      resolveTargets(input.gltf, c.matchMaterialOf),
+    );
+    let allMatch = true;
+    for (const i of collectDescendants(g, afterTargets)) {
+      for (const p of g.meshes?.[g.nodes[i].mesh]?.primitives || []) {
+        if (!sameMaterialProps(g.materials?.[p.material] || {}, refMat)) {
+          allMatch = false;
+        }
+      }
+    }
+    checks.push({name: 'matchMaterialOf', passed: allMatch});
+  }
+}
+
+type Mat4 = number[];
+
+const finiteVec = (v: unknown, n: number): v is number[] =>
+  Array.isArray(v) &&
+  v.length === n &&
+  v.every((x) => typeof x === 'number' && Number.isFinite(x));
+
+function trsMatrix(t?: number[], q?: number[], s?: number[]): Mat4 {
+  const [x, y, z, w] = q ?? [0, 0, 0, 1];
+  const [sx, sy, sz] = s ?? [1, 1, 1];
+  return [
+    (1 - 2 * (y * y + z * z)) * sx,
+    2 * (x * y + z * w) * sx,
+    2 * (x * z - y * w) * sx,
+    0,
+    2 * (x * y - z * w) * sy,
+    (1 - 2 * (x * x + z * z)) * sy,
+    2 * (y * z + x * w) * sy,
+    0,
+    2 * (x * z + y * w) * sz,
+    2 * (y * z - x * w) * sz,
+    (1 - 2 * (x * x + y * y)) * sz,
+    0,
+    t?.[0] ?? 0,
+    t?.[1] ?? 0,
+    t?.[2] ?? 0,
+    1,
+  ];
+}
+
+function mulMat4(a: Mat4, b: Mat4): Mat4 {
+  const out = new Array(16).fill(0);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += a[k * 4 + row] * b[col * 4 + k];
+      out[col * 4 + row] = v;
+    }
+  }
+  return out;
+}
+
+/** Validates an append transform; returns `null` for an empty transform. */
+function validateAppendTransform(t: unknown): SceneEditTransform | null {
+  if (t === undefined || t === null) return null;
+  if (typeof t !== 'object' || Array.isArray(t)) {
+    fail('transform must be an object');
+  }
+  const tr = t as Record<string, unknown>;
+  for (const k of Object.keys(tr)) {
+    if (
+      tr[k] !== undefined &&
+      !['translation', 'rotation', 'scale', 'matrix'].includes(k)
+    ) {
+      fail(`Unknown transform field "${k}"`);
+    }
+  }
+  if (tr.matrix !== undefined) {
+    if (
+      tr.translation !== undefined ||
+      tr.rotation !== undefined ||
+      tr.scale !== undefined
+    ) {
+      fail('transform.matrix cannot be combined with translation/rotation/scale');
+    }
+    if (!finiteVec(tr.matrix, 16)) {
+      fail('transform.matrix must be 16 finite numbers');
+    }
+    return {matrix: [...(tr.matrix as number[])]};
+  }
+  const out: Record<string, number[]> = {};
+  if (tr.translation !== undefined) {
+    if (!finiteVec(tr.translation, 3)) {
+      fail('transform.translation must be 3 finite numbers');
+    }
+    out.translation = [...(tr.translation as number[])];
+  }
+  if (tr.rotation !== undefined) {
+    if (!finiteVec(tr.rotation, 4)) {
+      fail('transform.rotation must be 4 finite numbers');
+    }
+    const q = tr.rotation as number[];
+    if (Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) > 1e-3) {
+      fail('transform.rotation must be a unit quaternion');
+    }
+    out.rotation = [...q];
+  }
+  if (tr.scale !== undefined) {
+    if (!finiteVec(tr.scale, 3)) {
+      fail('transform.scale must be 3 finite numbers');
+    }
+    out.scale = [...(tr.scale as number[])];
+  }
+  return Object.keys(out).length ? (out as SceneEditTransform) : null;
+}
+
+/**
+ * Composes `t` (parent space) with an appended root's own transform:
+ * 1. root has no transform: `t` is copied verbatim (TRS or matrix);
+ * 2. `t` is translation-only and the root uses TRS: translations add;
+ * 3. otherwise the root gets `matrix = M(t) * M(root)` (TRS removed).
+ */
+function applyAppendTransform(node: any, t: SceneEditTransform): void {
+  const hasOwn = ['matrix', 'translation', 'rotation', 'scale'].some(
+    (k) => node[k] !== undefined,
+  );
+  if (!hasOwn) {
+    for (const k of ['matrix', 'translation', 'rotation', 'scale'] as const) {
+      if (t[k] !== undefined) node[k] = [...t[k]!];
+    }
+    return;
+  }
+  if (
+    t.matrix === undefined &&
+    t.rotation === undefined &&
+    t.scale === undefined &&
+    t.translation &&
+    node.matrix === undefined
+  ) {
+    const own = node.translation ?? [0, 0, 0];
+    node.translation = [0, 1, 2].map((i) => t.translation![i] + own[i]);
+    return;
+  }
+  const tm = t.matrix ?? trsMatrix(t.translation, t.rotation, t.scale);
+  const nm = finiteVec(node.matrix, 16)
+    ? node.matrix
+    : trsMatrix(node.translation, node.rotation, node.scale);
+  const m = mulMat4(tm, nm);
+  if (m.some((v) => !Number.isFinite(v))) {
+    fail('Appended transform is not representable');
+  }
+  node.matrix = m;
+  delete node.translation;
+  delete node.rotation;
+  delete node.scale;
+}
+
+function activeSceneHasMesh(g: any): boolean {
+  const scene = g.scenes?.[g.scene ?? 0];
+  const seen = new Set<number>();
+  const pending: unknown[] = [...(scene?.nodes || [])];
+  while (pending.length) {
+    const i = pending.pop();
+    if (typeof i !== 'number' || seen.has(i) || !g.nodes?.[i]) continue;
+    seen.add(i);
+    if (g.nodes[i].mesh !== undefined) return true;
+    pending.push(...(g.nodes[i].children || []));
+  }
+  return false;
+}
+
+/** Fail-closed scan: no interactivity/animation pointer may reach `nodes`. */
+function assertNodesUnreferenced(g: any, nodes: Set<number>): void {
+  const ptrNode = (p: unknown): number | 'dynamic' | null => {
+    if (typeof p !== 'string') return null;
+    const m = /^\/nodes\/([^/]+)/.exec(p);
+    if (!m) return null;
+    return /^\d+$/.test(m[1]) ? Number(m[1]) : 'dynamic';
+  };
+  for (const a of g.animations || []) {
+    for (const ch of a?.channels || []) {
+      const n = ptrNode(ch?.target?.extensions?.KHR_animation_pointer?.pointer);
+      if (n === 'dynamic' || (typeof n === 'number' && nodes.has(n))) {
+        fail('Edit detaches node referenced by KHR_animation_pointer');
+      }
+    }
+  }
+  const ext = g.extensions?.KHR_interactivity;
+  if (ext === undefined) return;
+  const graphs = Array.isArray(ext?.graphs)
+    ? ext.graphs
+    : Array.isArray(ext?.nodes)
+      ? [ext]
+      : null;
+  if (!graphs) fail('Invalid KHR_interactivity extension');
+  const slotValue = (bag: any, key: string): unknown => {
+    const raw = bag?.[key];
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      if ('node' in raw && raw.node !== undefined) return 'dynamic';
+      const v = raw.value;
+      return Array.isArray(v) && v.length === 1 ? v[0] : v;
+    }
+    return Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+  };
+  for (const gr of graphs) {
+    if (!Array.isArray(gr?.nodes)) fail('Invalid KHR_interactivity graph');
+    for (const gn of gr.nodes) {
+      for (const bag of [gn?.configuration, gn?.values]) {
+        if (!bag || typeof bag !== 'object') continue;
+        for (const key of Object.keys(bag)) {
+          const v = slotValue(bag, key);
+          if ((key === 'nodeIndex' || key === 'node') && typeof v === 'number') {
+            if (nodes.has(v)) {
+              fail('Edit detaches node referenced by KHR_interactivity');
+            }
+            continue;
+          }
+          const n = ptrNode(v);
+          if (n === null) continue;
+          if (typeof n === 'number') {
+            if (nodes.has(n)) {
+              fail('Edit detaches node referenced by KHR_interactivity');
+            }
+            continue;
+          }
+          const tpl = /^\/nodes\/\{([a-zA-Z0-9_]+)\}/.exec(v as string);
+          const bound = tpl
+            ? [slotValue(gn.values, tpl[1]), slotValue(gn.configuration, tpl[1])]
+            : ['dynamic'];
+          const known = bound.filter((b) => b !== undefined);
+          if (
+            !known.length ||
+            known.some(
+              (b) => typeof b !== 'number' || nodes.has(b as number),
+            )
+          ) {
+            fail(
+              'Edit may detach node referenced by a dynamic KHR_interactivity pointer',
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+function prepareRemove(
+  input: GLBData,
+  options: AnySceneEditOptions,
+): PreparedSceneEdit {
+  const base = snapshot(input);
+  const g = base.gltf;
+  assertSupportedBaseExtensions(g);
+  const warnings: string[] = [];
+  if (options.replacement !== undefined) {
+    fail("op 'remove' does not take a replacement");
+  }
+  if (options.target === undefined) fail("op 'remove' needs a target");
+  const selected = resolveTargets(g, options.target!);
+  const attached = attachedNodes(g);
+  for (const i of selected) {
+    if (attached && !attached.has(i)) {
+      fail(`Target "${g.nodes[i].name}" is not attached to a scene`);
+    }
+  }
+  assertNoOverlap(g, selected);
+  const affected = collectDescendants(g, selected);
+  assertSafeEditSubtree(g, affected, new Set());
+  for (const sk of g.skins || []) {
+    if (
+      (sk.joints || []).some((j: number) => affected.has(j)) ||
+      affected.has(sk.skeleton)
+    ) {
+      fail('Edit detaches skin joints');
+    }
+  }
+  assertNodesUnreferenced(g, affected);
+  for (const k of ['constraints', 'copyMaterialFrom', 'parent', 'transform']) {
+    if ((options as Record<string, unknown>)[k] !== undefined) {
+      warnings.push(`"${k}" is ignored for op 'remove'`);
+    }
+  }
+  const removed = new Set(selected);
+  for (const n of g.nodes || []) {
+    if (Array.isArray(n?.children)) {
+      n.children = n.children.filter((c: number) => !removed.has(c));
+      if (!n.children.length) delete n.children;
+    }
+  }
+  for (const s of g.scenes || []) {
+    if (Array.isArray(s?.nodes)) {
+      s.nodes = s.nodes.filter((c: number) => !removed.has(c));
+    }
+  }
+  if (!activeSceneHasMesh(g)) {
+    warnings.push('Removal leaves the active scene without meshes');
+  }
+  return {model: base, constraints: [], warnings};
+}
+
+function prepareAppend(
+  input: GLBData,
+  replacement: GLBData,
+  options: AnySceneEditOptions,
+): PreparedSceneEdit {
+  const base = snapshot(input);
+  const candidate = snapshot(replacement);
+  const g = base.gltf;
+  const warnings: string[] = [];
+  assertSupportedBaseExtensions(g);
+  const transform = validateAppendTransform(options.transform);
+
+  let parentName = options.parent;
+  if (options.target !== undefined) {
+    const t = Array.isArray(options.target) ? options.target : [options.target];
+    if (t.length !== 1 || (parentName !== undefined && parentName !== t[0])) {
+      fail("op 'append' takes a single `parent` (`target` is an alias)");
+    }
+    parentName = t[0];
+  }
+  let parentIdx: number | undefined;
+  if (parentName !== undefined) {
+    parentIdx = resolveTargets(g, parentName)[0];
+    const attached = attachedNodes(g);
+    if (attached && !attached.has(parentIdx)) {
+      fail(`Parent "${parentName}" is not attached to a scene`);
+    }
+    // TRS animation on the parent is fine: appended content follows it.
+    assertSafeEditSubtree(g, new Set([parentIdx]), new Set([parentIdx]));
+  }
+  for (const k of ['preserveTransform', 'preserveTargetName'] as const) {
+    if (options[k] !== undefined) {
+      warnings.push(`"${k}" is ignored for op 'append'`);
+    }
+  }
+
+  assertReplacementSupported(g, candidate.gltf);
+  const copiedMaterial = options.copyMaterialFrom
+    ? structuredClone(
+        firstMaterial(g, resolveTargets(g, options.copyMaterialFrom)),
+      )
+    : null;
+
+  // Prune the replacement to the chosen roots (reindexes the replacement only).
+  {
+    const r = candidate.gltf;
+    const roots: number[] = options.replacementTarget
+      ? resolveTargets(r, options.replacementTarget)
+      : r.scenes?.[r.scene ?? 0]?.nodes || [];
+    if (!roots.length) fail('Replacement has no scene roots');
+    assertNoOverlap(r, roots);
+    r.scenes = [{nodes: [...roots]}];
+    r.scene = 0;
+    compactGltfDocument(candidate);
+  }
+  const r = candidate.gltf;
+  const roots: number[] = r.scenes[0].nodes;
+  const repFallback = r.buffers?.[1];
+  const baseFallback = g.buffers?.[1];
+
+  const offset = mergeReplacementResources(base, candidate);
+  const newRoots = roots.map((j) => j + offset.nodes);
+
+  // Re-attach meshopt fallback buffers (bytes live in neither GLB chunk).
+  if (baseFallback || repFallback) {
+    const baseLen = baseFallback
+      ? (Number(baseFallback.byteLength || 0) + 3) & ~3
+      : 0;
+    let repLen = 0;
+    for (const bv of g.bufferViews.slice(offset.bufferViews)) {
+      if (meshoptExt(bv) && bv.buffer === 1) {
+        bv.byteOffset = (bv.byteOffset || 0) + baseLen;
+        repLen = Math.max(repLen, bv.byteOffset + (bv.byteLength || 0));
+      }
+    }
+    const fb = structuredClone(baseFallback ?? repFallback);
+    fb.byteLength = Math.max(baseLen, repLen);
+    g.buffers.push(fb);
+  }
+
+  for (const i of newRoots) {
+    if (transform) applyAppendTransform(g.nodes[i], transform);
+  }
+  if (parentIdx !== undefined) {
+    const parent = g.nodes[parentIdx];
+    parent.children = [...(parent.children || []), ...newRoots];
+  } else {
+    g.scenes ||= [];
+    const si = g.scene ?? 0;
+    g.scenes[si] ||= {};
+    g.scenes[si].nodes = [...(g.scenes[si].nodes || []), ...newRoots];
+    if (g.scene === undefined) g.scene = si;
+  }
+
+  if (copiedMaterial) {
+    const matIndex = g.materials.push(copiedMaterial) - 1;
+    for (const i of collectDescendants(g, newRoots)) {
+      for (const p of g.meshes?.[g.nodes[i].mesh]?.primitives || []) {
+        p.material = matIndex;
+      }
+    }
+  }
+
+  const existingNames = new Set<string>();
+  const attached = attachedNodes(g);
+  for (let i = 0; i < offset.nodes; i++) {
+    const name = g.nodes[i]?.name;
+    if (typeof name === 'string' && (!attached || attached.has(i))) {
+      existingNames.add(name);
+    }
+  }
+  const collisions = new Set<string>();
+  for (const i of [...collectDescendants(g, newRoots)].sort((a, b) => a - b)) {
+    const name = g.nodes[i].name;
+    if (typeof name === 'string' && existingNames.has(name)) {
+      collisions.add(name);
+    }
+  }
+  for (const name of collisions) {
+    warnings.push(
+      `Appended node name "${name}" duplicates an existing node; targeting "${name}" by name is now ambiguous`,
+    );
+  }
+
+  const after = computeSubtreeBounds(base, newRoots);
+  const checks: SceneEditReceipt['constraints'] = [];
+  const c = options.constraints;
+  if (c) {
+    for (const k of NOT_APPLICABLE_ON_APPEND) {
+      if (c[k]) warnings.push(`Constraint "${k}" is ignored for op 'append'`);
+    }
+    gradeSubtreeConstraints(c, input, g, after, newRoots, checks);
+  }
+  return {model: base, constraints: checks, warnings};
+}
+
+/**
+ * Applies a scene edit at the glTF document level and grades constraints:
+ * `replace` (default) splices the replacement over named targets, `append`
+ * adds it under `parent` (or the scene root list) without reindexing existing
+ * nodes, and `remove` detaches named subtrees (detach-only; `replacement`
+ * must be omitted, pass `null`).
+ */
+export function prepareSceneEdit(
+  input: GLBData,
+  replacement: GLBData | null | undefined,
+  options: SceneEditOptions,
+): PreparedSceneEdit {
+  const o = options as AnySceneEditOptions;
+  const op = o.op ?? 'replace';
+  if (op === 'remove') return prepareRemove(input, o);
+  if (op !== 'replace' && op !== 'append') {
+    fail(`Unknown edit op "${String(op)}"`);
+  }
+  if (!replacement) fail(`op '${op}' needs a replacement`);
+  if (op === 'append') return prepareAppend(input, replacement!, o);
+  if (o.parent !== undefined || o.transform !== undefined) {
+    fail("`parent` and `transform` are only valid for op 'append'");
+  }
+  if (o.target === undefined) fail("op 'replace' needs a target");
+  const base = snapshot(input);
+  const candidate = snapshot(replacement);
+  const g = base.gltf;
+  const r = candidate.gltf;
+  assertSupportedBaseExtensions(g);
+  const target = o.target!;
+  const selected = resolveTargets(g, target);
+  const selectedSet = new Set(selected);
+  const affected = collectDescendants(g, selected);
+  assertSafeEditSubtree(g, affected, selectedSet);
+  assertNoOverlap(g, selected);
+  assertReplacementSupported(g, r);
+
+  const copiedMaterial = o.copyMaterialFrom
+    ? structuredClone(
+        firstMaterial(g, resolveTargets(g, o.copyMaterialFrom)),
+      )
+    : null;
+  const roots: number[] = o.replacementTarget
+    ? resolveTargets(r, o.replacementTarget)
+    : r.scenes?.[r.scene ?? 0]?.nodes || [];
+  if (!roots.length) fail('Replacement has no scene roots');
+
+  const offset = mergeReplacementResources(base, candidate);
 
   const insertedRootLists: number[][] = [];
   for (const i of selected) {
@@ -1171,18 +1796,18 @@ export function prepareSceneEdit(
     }
     node.children = roots.map((j: number) => j + nodeOffset);
     insertedRootLists.push(node.children);
-    if (options.preserveTargetName !== false) {
+    if (o.preserveTargetName !== false) {
       for (const root of node.children) {
         if (g.nodes[root].name === node.name) delete g.nodes[root].name;
       }
     }
-    if (options.preserveTransform === false) {
+    if (o.preserveTransform === false) {
       delete node.matrix;
       delete node.translation;
       delete node.rotation;
       delete node.scale;
     }
-    if (options.preserveTargetName === false && roots.length === 1) {
+    if (o.preserveTargetName === false && roots.length === 1) {
       const nextName = r.nodes[roots[0]].name;
       if (nextName === undefined) delete node.name;
       else node.name = nextName;
@@ -1206,22 +1831,12 @@ export function prepareSceneEdit(
 
   const after = computeSubtreeBounds(base, afterTargets);
   const checks: SceneEditReceipt['constraints'] = [];
-  const c = options.constraints;
+  const c = o.constraints;
   if (c) {
     const before = computeSubtreeBounds(
       input,
-      resolveTargets(input.gltf, options.target),
+      resolveTargets(input.gltf, target),
     );
-    const readTol = (
-      val: boolean | {tolerance?: number},
-      fallback: number,
-    ): number => {
-      const t = typeof val === 'object' ? (val.tolerance ?? fallback) : fallback;
-      if (!Number.isFinite(t) || t < 0) {
-        fail('Invalid constraint tolerance');
-      }
-      return t;
-    };
     const matchAxisPlacement = (ax: number, tol: number): boolean => {
       const scale = Math.max(before.size[ax], 1e-6);
       return (
@@ -1230,7 +1845,7 @@ export function prepareSceneEdit(
       );
     };
     if (c.preserveHeight) {
-      const tol = readTol(c.preserveHeight, 0.05);
+      const tol = readConstraintTol(c.preserveHeight, 0.05);
       checks.push({
         name: 'preserveHeight',
         passed:
@@ -1239,14 +1854,14 @@ export function prepareSceneEdit(
       });
     }
     if (c.preserveBounds) {
-      const tol = readTol(c.preserveBounds, 0.1);
+      const tol = readConstraintTol(c.preserveBounds, 0.1);
       checks.push({
         name: 'preserveBounds',
         passed: [0, 1, 2].every((ax) => matchAxisPlacement(ax, tol)),
       });
     }
     if (c.preserveFootprint) {
-      const tol = readTol(c.preserveFootprint, 0.1);
+      const tol = readConstraintTol(c.preserveFootprint, 0.1);
       checks.push({
         name: 'preserveFootprint',
         passed:
@@ -1255,35 +1870,27 @@ export function prepareSceneEdit(
             tol * Math.max(before.size[1], 1e-6),
       });
     }
-    if (c.maxBounds) {
-      if (
-        c.maxBounds.length !== 3 ||
-        c.maxBounds.some((v) => !Number.isFinite(v) || v < 0)
-      ) {
-        fail('Invalid maxBounds constraint');
-      }
-      checks.push({
-        name: 'maxBounds',
-        passed: [0, 1, 2].every((ax) => after.size[ax] <= c.maxBounds![ax]),
-      });
-    }
-    if (c.matchMaterialOf) {
-      const refMat = firstMaterial(
-        input.gltf,
-        resolveTargets(input.gltf, c.matchMaterialOf),
-      );
-      let allMatch = true;
-      for (const i of collectDescendants(g, afterTargets)) {
-        for (const p of g.meshes?.[g.nodes[i].mesh]?.primitives || []) {
-          if (!sameMaterialProps(g.materials?.[p.material] || {}, refMat)) {
-            allMatch = false;
-          }
-        }
-      }
-      checks.push({name: 'matchMaterialOf', passed: allMatch});
-    }
+    gradeSubtreeConstraints(c, input, g, after, afterTargets, checks);
   }
-  return {model: base, constraints: checks};
+  return {model: base, constraints: checks, warnings: []};
+}
+
+/** Receipt `targets`: replace/remove targets, or `[parent]` for append. */
+export function editTargets(options: SceneEditOptions): string[] {
+  const o = options as AnySceneEditOptions;
+  if (o.op === 'append') {
+    const parent = o.parent ?? o.target;
+    return parent === undefined
+      ? []
+      : Array.isArray(parent)
+        ? [...parent]
+        : [parent];
+  }
+  return o.target === undefined
+    ? []
+    : Array.isArray(o.target)
+      ? [...o.target]
+      : [o.target];
 }
 
 async function fetchBoundedBytes(
@@ -1444,8 +2051,10 @@ export class SceneEditor {
       const source = host.getLoadedModel();
       let fetchAc: AbortController | null = null;
       try {
-        const input = await options.replacement;
-        let rep: GLBData;
+        const opts = options as AnySceneEditOptions;
+        const op = opts.op ?? 'replace';
+        const input = op === 'remove' ? undefined : await opts.replacement;
+        let rep: GLBData | null = null;
         if (typeof input === 'string') {
           if (
             !checkPluginCapability(host, 'remote_content', 'previewEdit', {
@@ -1466,7 +2075,7 @@ export class SceneEditor {
           fetchAc = new AbortController();
           inflightAbort = fetchAc;
           rep = snapshot(await fetchBoundedBytes(input, fetchAc.signal));
-        } else {
+        } else if (op !== 'remove') {
           rep = snapshot(input);
         }
         const before = snapshot(source);
@@ -1480,11 +2089,10 @@ export class SceneEditor {
         const prepared = prepareSceneEdit(before, rep, options);
         const rc: SceneEditReceipt = {
           ...receipt('preview'),
-          targets: Array.isArray(options.target)
-            ? [...options.target]
-            : [options.target],
+          op,
+          targets: editTargets(options),
           constraints: prepared.constraints,
-          warnings: [...(options.warnings || [])],
+          warnings: [...(options.warnings || []), ...prepared.warnings],
         };
         if (prepared.constraints.some((c) => !c.passed)) {
           return {...rc, status: 'rejected', errors: ['Edit constraints failed']};

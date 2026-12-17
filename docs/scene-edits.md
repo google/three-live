@@ -51,6 +51,77 @@ if (receipt.status === 'preview') {
 }
 ```
 
+## Edit Ops: `replace`, `append`, `remove`
+
+`SceneEditOptions` is a discriminated union on `op` (default `'replace'`, so
+existing callers are unchanged). The same ops exist on iOS
+(`SceneEditOptions(op: .append, …)`) and Android
+(`SceneEditOptions(op = SceneEditOp.APPEND, …)`), locked by the shared goldens
+in `testdata/golden/scene_edits/`.
+
+```js
+// Add a hot pad on the counter (compile a ~10-line delta, splice in ~ms).
+await editor.previewEdit({
+  op: 'append',
+  parent: 'Counter',            // omit to append to the active scene root list
+  replacement: hotPadGlb,
+  transform: {translation: [0.3, 0.91, 0]},   // or {matrix: [...16]}
+  constraints: {maxBounds: [0.4, 0.05, 0.4]},
+});
+editor.acceptEdit();
+
+// Remove the lamp (detach-only).
+await editor.previewEdit({op: 'remove', target: 'Lamp'});
+editor.acceptEdit();
+await editor.undoEdit(); // restores the lamp exactly
+```
+
+- **`replace`** *(default)*: requires `target` and `replacement`. The target
+  keeps its name and transform, drops its mesh, and parents the replacement's
+  roots. `parent` / `transform` are rejected.
+- **`append`**: requires `replacement`; `target` is optional and is an alias
+  for `parent`. The replacement is pruned to the subtree(s) of its roots (or
+  `replacementTarget`) and appended after every existing node, mesh, material,
+  texture, accessor, and `bufferView` — **existing indices never change**, so
+  `--batch-static=preserve-ids` GLBs keep their `KHR_interactivity`,
+  animation, light, and `MSFT_lod` references (and baked AO) intact.
+  - `parent` must name exactly one scene-attached node and passes the same
+    skin / instancing / LOD guards as a replace target (TRS animation on the
+    parent is allowed: appended content follows it).
+  - `transform` (`translation` / unit-quaternion `rotation` / `scale`, or a
+    column-major `matrix`, all finite) composes with each appended root's own
+    transform: a root without a transform takes it verbatim; a
+    translation-only `transform` on a TRS root adds translations; otherwise
+    the root gets `matrix = M(transform) · M(root)`.
+  - **Name collisions:** appended names are kept and a warning is reported
+    (`Appended node name "X" duplicates an existing node; …`) because name
+    targeting of `X` becomes ambiguous.
+  - **Constraints:** `maxBounds` (world-space size of the appended subtree)
+    and `matchMaterialOf` are graded; `preserveHeight` / `preserveBounds` /
+    `preserveFootprint` have no "before" shape and are ignored with a warning.
+    `copyMaterialFrom` applies to the appended subtree.
+- **`remove`**: requires `target` (string or array, scene-attached, no
+  overlaps); `replacement` must be omitted. Removed roots are detached from
+  their parent's `children` / scene `nodes` **without reindexing**; their node
+  entries stay in the document (a later `replace`, which compacts, or an
+  exporter may reclaim them). Fails closed when the subtree is skinned,
+  instanced, LOD-referenced, animated, a skin joint, or referenced by
+  `KHR_animation_pointer` / `KHR_interactivity` (including dynamic node
+  pointers). Removing the last mesh is allowed with a warning
+  (`Removal leaves the active scene without meshes`).
+- **Name resolution:** scene-attached nodes win over detached ones, so
+  remove-then-append with the same name keeps working.
+- **Receipts:** `receipt.op` echoes the op; `receipt.targets` is the target
+  list for replace/remove and `[parent]` (or `[]`) for append; non-fatal notes
+  are appended to `receipt.warnings`. Preview / accept / reject / undo work for
+  every op (undo of an append removes it; undo of a remove restores it
+  exactly).
+- **Native parity notes:** iOS/Android grade append `maxBounds` from
+  `POSITION` accessor min/max corners (Web uses drawn vertices), and native
+  `replace` detaches the old target children instead of compacting the
+  document; the shared goldens compare the live (scene-reachable) graph,
+  world-space bounds within `1e-5`, and raw node counts for append/remove.
+
 ## Constraints & Asset Compaction
 
 - **`preserveBounds`:** Enforces world-space axis-aligned bounding-box placement

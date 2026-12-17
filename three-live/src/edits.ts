@@ -13,18 +13,25 @@ import {registerPlugin} from './plugin';
 import {
   computeSubtreeBounds,
   computeSubtreeBoundsSize,
+  editTargets,
   prepareSceneEdit,
   SceneEditor,
   sceneEditsPlugin,
 } from './plugins/edits';
 
 export type {
+  PreparedSceneEdit,
+  SceneAppendEditOptions,
   SceneEditableElement,
   SceneEditConstraints,
   SceneEditHost,
+  SceneEditOp,
   SceneEditOptions,
   SceneEditPayload,
   SceneEditReceipt,
+  SceneEditTransform,
+  SceneRemoveEditOptions,
+  SceneReplaceEditOptions,
   SubtreeBounds,
 } from './plugins/edits';
 
@@ -33,6 +40,7 @@ registerPlugin(sceneEditsPlugin);
 export {
   computeSubtreeBounds,
   computeSubtreeBoundsSize,
+  editTargets,
   prepareSceneEdit,
   SceneEditor,
   sceneEditsPlugin,
