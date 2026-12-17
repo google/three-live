@@ -15,6 +15,7 @@
 import {
   architectureKitPlugin,
   installArchitectureKit,
+  MAX_ARCH_OPENINGS,
   resolveDoorOrientation,
 } from '../src/kit-architecture';
 import {getSharedRegistry} from '../src/plugin';
@@ -23,7 +24,7 @@ import {
   Scene,
   THREE,
 } from '../src/three-author';
-import {sceneToGLB} from '../src/three-convert';
+import {getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
 
 // tslint:disable-next-line:no-any
@@ -253,7 +254,7 @@ console.log('\n--- 1. Full-Lite Glazed Doors ---');
     'full-lite splitFrame:true routes exterior(0), glass(1), interior(3) with identical tri count',
   );
 
-  // createDoorGroup with { frame } or { extFrame, intFrame } auto-assigns transparent glass on slot 1
+  // [P0-1] createDoorGroup full-lite preserves transparent glass slot 1 for ALL material input forms
   const wood = new MeshStandardMaterial({color: 0x8b6b4a});
   const darkExt = new MeshStandardMaterial({color: 0x222222});
   const whiteInt = new MeshStandardMaterial({color: 0xf4f4f2});
@@ -273,6 +274,124 @@ console.log('\n--- 1. Full-Lite Glazed Doors ---');
       cladLeafMesh.material[3] === whiteInt &&
       cladLeafMesh.material[1]?.transparent === true,
     'createDoorGroup full-lite preserves transparent glass slot 1 for {frame} and {extFrame, intFrame}',
+  );
+
+  for (const [label, matArg] of [
+    ['scalar MeshStandardMaterial', wood],
+    ['hex 0x8b6b4a', 0x8b6b4a],
+    ['CSS #8b6b4a', '#8b6b4a'],
+    ['[wood]', [wood]],
+    ['[wood, null]', [wood, null]],
+    ['omitted materials', undefined],
+  ] as Array<[string, unknown]>) {
+    const rig = Arch.createDoorGroup({style: 'full-lite', name: 'FLMat'}, matArg);
+    const leafMesh = rig.children.find((c: Any) => c.name === 'FLMat_leaf0')?.children?.[0];
+    assert(
+      Array.isArray(leafMesh?.material) &&
+        leafMesh.material.length >= 2 &&
+        leafMesh.material[1]?.transparent === true &&
+        leafMesh.material[0] !== leafMesh.material[1],
+      `[P0-1] createDoorGroup full-lite preserves transparent slot-1 glass with ${label}`,
+      `matLen=${Array.isArray(leafMesh?.material) ? leafMesh.material.length : 'scalar'} slot1Trans=${leafMesh?.material?.[1]?.transparent}`,
+    );
+  }
+
+  // [P1-1] push-bar brackets anchor on stiles (not glass) & ultra-thin stileWidth clamps hardware
+  const pushBarDoor = new Arch.DoorGeometry({
+    style: 'full-lite',
+    operation: 'swing',
+    handle: 'push-bar',
+    width: 1.0,
+    stileWidth: 0.09,
+    part: 'leaves',
+    leafIndex: 0,
+  });
+  auditWatertight(pushBarDoor, '[P1-1] full-lite push-bar');
+  const pbGlass = groupBounds(pushBarDoor, 1);
+  const pbHw = groupBounds(pushBarDoor, 2);
+  // Check bracket bases near the leaf surface (|z| < leafHalfT + 0.025) sit strictly on the stiles, outside glass X span
+  const pbPos = pushBarDoor.getAttribute('position').array as Float32Array;
+  const pbIdx = pushBarDoor.index.array as Uint16Array | Uint32Array;
+  let pbBracketOverGlass = 0;
+  let pbBracketOnStile = 0;
+  for (const gr of pushBarDoor.groups || []) {
+    if (gr.materialIndex !== 2) continue;
+    for (let t = gr.start; t < gr.start + gr.count; t++) {
+      const vi = pbIdx[t] * 3;
+      const vx = pbPos[vi];
+      const vz = Math.abs(pbPos[vi + 2]);
+      if (vz < 0.045) {
+        if (vx > pbGlass.min[0] + 0.002 && vx < pbGlass.max[0] - 0.002) pbBracketOverGlass++;
+        else pbBracketOnStile++;
+      }
+    }
+  }
+  assert(
+    pbHw.tris > 0 &&
+      pbHw.min[0] < pbGlass.min[0] &&
+      pbHw.max[0] > pbGlass.max[0] &&
+      pbBracketOnStile > 0 &&
+      pbBracketOverGlass === 0,
+    '[P1-1] full-lite push-bar brackets mount strictly on stiles (never floating on glass)',
+    `onStile=${pbBracketOnStile} overGlass=${pbBracketOverGlass} hwX=[${pbHw.min[0].toFixed(3)},${pbHw.max[0].toFixed(3)}] glassX=[${pbGlass.min[0].toFixed(3)},${pbGlass.max[0].toFixed(3)}]`,
+  );
+
+  for (const handle of ['lever', 'knob', 'pull', 'recessed-pull', 'edge-pull'] as const) {
+    const thin = new Arch.DoorGeometry({
+      style: 'full-lite',
+      operation: handle === 'recessed-pull' || handle === 'edge-pull' ? 'pocket' : 'swing',
+      handle,
+      stileWidth: 0.03,
+      part: 'leaves',
+      leafIndex: 0,
+    });
+    auditWatertight(thin, `[P1-1] full-lite thin stileWidth=0.03 (${handle})`);
+    const thGlass = groupBounds(thin, 1);
+    const thHw = groupBounds(thin, 2);
+    // Check the mounting base/escutcheon touching the door face (|z| < 0.032) sits strictly on the stile
+    // (a lever grip naturally projects horizontally inward in front of the glass, while its rosette stays on the stile).
+    const thPos = thin.getAttribute('position').array as Float32Array;
+    const thIdx = thin.index.array as Uint16Array | Uint32Array;
+    let baseMinX = Infinity;
+    let baseMaxX = -Infinity;
+    for (const gr of thin.groups || []) {
+      if (gr.materialIndex !== 2) continue;
+      for (let t = gr.start; t < gr.start + gr.count; t++) {
+        const vi = thIdx[t] * 3;
+        if (Math.abs(thPos[vi + 2]) < 0.032) {
+          if (thPos[vi] < baseMinX) baseMinX = thPos[vi];
+          if (thPos[vi] > baseMaxX) baseMaxX = thPos[vi];
+        }
+      }
+    }
+    const onRightStile = baseMinX >= thGlass.max[0] - 0.003 && baseMaxX > thGlass.max[0];
+    const onLeftStile = baseMaxX <= thGlass.min[0] + 0.003 && baseMinX < thGlass.min[0];
+    assert(
+      thHw.tris > 0 && (onRightStile || onLeftStile),
+      `[P1-1] full-lite stileWidth=0.03 keeps ${handle} anchored on latch stile`,
+      `baseX=[${baseMinX.toFixed(3)},${baseMaxX.toFixed(3)}] hwX=[${thHw.min[0].toFixed(3)},${thHw.max[0].toFixed(3)}] glassX=[${thGlass.min[0].toFixed(3)},${thGlass.max[0].toFixed(3)}]`,
+    );
+  }
+
+  // [P2-2] sectional + full-lite respects stileWidth / railWidth / bottomRailHeight
+  const secDef = new Arch.DoorGeometry({style: 'full-lite', operation: 'sectional', part: 'leaves'});
+  const secWide = new Arch.DoorGeometry({
+    style: 'full-lite',
+    operation: 'sectional',
+    part: 'leaves',
+    stileWidth: 0.16,
+    railWidth: 0.14,
+    bottomRailHeight: 0.24,
+  });
+  auditWatertight(secWide, '[P2-2] sectional full-lite custom stiles/rails');
+  const secDefG = groupBounds(secDef, 1);
+  const secWideG = groupBounds(secWide, 1);
+  assert(
+    secWideG.tris > 0 &&
+      secWideG.max[0] - secWideG.min[0] < secDefG.max[0] - secDefG.min[0] - 0.1 &&
+      secWideG.min[1] > secDefG.min[1] + 0.05,
+    '[P2-2] sectional full-lite respects custom stileWidth/railWidth/bottomRailHeight',
+    `defW=${(secDefG.max[0] - secDefG.min[0]).toFixed(3)} wideW=${(secWideG.max[0] - secWideG.min[0]).toFixed(3)} defMinY=${secDefG.min[1].toFixed(3)} wideMinY=${secWideG.min[1].toFixed(3)}`,
   );
 }
 
@@ -387,6 +506,131 @@ console.log('\n--- 2. Multi-Panel Door Sliders (OX, XO, OXO, OXXO) ---');
       graphStr.includes(`/nodes/${oxxoL2Idx}/translation`),
     'createDoorGroup emits KHR_interactivity translation graphs on all X panels (OXO + linked OXXO)',
   );
+
+  // [P0-2] 3D AABB non-overlap across ALL pairs of slider leaves (including hardware!) at openFraction=0 and 1
+  const worldBoundsOf = (geom: Any) => {
+    const pos = geom.getAttribute('position').array as Float32Array;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i += 3) {
+      if (pos[i] < min[0]) min[0] = pos[i];
+      if (pos[i] > max[0]) max[0] = pos[i];
+      if (pos[i + 1] < min[1]) min[1] = pos[i + 1];
+      if (pos[i + 1] > max[1]) max[1] = pos[i + 1];
+      if (pos[i + 2] < min[2]) min[2] = pos[i + 2];
+      if (pos[i + 2] > max[2]) max[2] = pos[i + 2];
+    }
+    return {min, max};
+  };
+  const aabbOverlap = (
+    a: {min: [number, number, number]; max: [number, number, number]},
+    b: {min: [number, number, number]; max: [number, number, number]},
+  ) =>
+    Math.min(a.max[0], b.max[0]) - Math.max(a.min[0], b.min[0]) > 1e-4 &&
+    Math.min(a.max[1], b.max[1]) - Math.max(a.min[1], b.min[1]) > 1e-4 &&
+    Math.min(a.max[2], b.max[2]) - Math.max(a.min[2], b.min[2]) > 1e-4;
+
+  for (const cfg of [
+    {label: 'XOX', trackPattern: 'XOX', slideSide: 'left'},
+    {label: 'OXO (left)', trackPattern: 'OXO', slideSide: 'left'},
+    {label: 'OXO (right)', trackPattern: 'OXO', slideSide: 'right'},
+    {label: 'OXXO', trackPattern: 'OXXO', slideSide: 'left'},
+    {label: 'OXX', trackPattern: 'OXX', slideSide: 'left'},
+    {label: 'XXO', trackPattern: 'XXO', slideSide: 'left'},
+    {label: 'OX', trackPattern: 'OX', slideSide: 'left'},
+    {label: 'XO', trackPattern: 'XO', slideSide: 'left'},
+  ]) {
+    for (const openFraction of [0, 1]) {
+      const full = new Arch.DoorGeometry({
+        operation: 'slider',
+        style: 'full-lite',
+        trackPattern: cfg.trackPattern,
+        slideSide: cfg.slideSide,
+        openFraction,
+      });
+      const nLeaves = full.userData.leaves.length;
+      const boxes: Array<{min: [number, number, number]; max: [number, number, number]}> = [];
+      for (let li = 0; li < nLeaves; li++) {
+        const lg = new Arch.DoorGeometry({
+          operation: 'slider',
+          style: 'full-lite',
+          trackPattern: cfg.trackPattern,
+          slideSide: cfg.slideSide,
+          openFraction,
+          part: 'leaves',
+          leafIndex: li,
+        });
+        boxes.push(worldBoundsOf(lg));
+      }
+      let collisions = 0;
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          if (aabbOverlap(boxes[i], boxes[j])) collisions++;
+        }
+      }
+      assert(
+        collisions === 0,
+        `[P0-2] slider ${cfg.label} at openFraction=${openFraction} has 0 leaf+hardware 3D AABB overlaps`,
+        `collisions=${collisions} boxes=${JSON.stringify(boxes)}`,
+      );
+    }
+  }
+
+  // [P0-2] Verify XOX uses 3 distinct tracks ([1, 0, 2]) so both X panels never share a track
+  const xoxFull = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', trackPattern: 'XOX'});
+  const xoxZ = xoxFull.userData.leaves.map((lf: Any) => lf.pivot[2]);
+  assert(
+    Math.abs(xoxZ[0] - xoxZ[1]) > 0.02 &&
+      Math.abs(xoxZ[2] - xoxZ[1]) > 0.02 &&
+      Math.abs(xoxZ[0] - xoxZ[2]) > 0.02,
+    '[P0-2] XOX assigns 3 distinct Z tracks ([1, 0, 2]) so left/right X panels never collide',
+    `zPivots=${JSON.stringify(xoxZ)}`,
+  );
+
+  // [P0-2] Verify OXXO places pulls on the center meeting stiles (leaf1 right stile, leaf2 left stile)
+  const oxxoL1 = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', trackPattern: 'OXXO', part: 'leaves', leafIndex: 1});
+  const oxxoL2 = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', trackPattern: 'OXXO', part: 'leaves', leafIndex: 2});
+  const oxxoL1Box = worldBoundsOf(oxxoL1);
+  const oxxoL2Box = worldBoundsOf(oxxoL2);
+  const oxxoL1Hw = groupBounds(oxxoL1, 2);
+  const oxxoL2Hw = groupBounds(oxxoL2, 2);
+  const l1MidX = (oxxoL1Box.min[0] + oxxoL1Box.max[0]) * 0.5;
+  const l2MidX = (oxxoL2Box.min[0] + oxxoL2Box.max[0]) * 0.5;
+  assert(
+    oxxoL1Hw.tris > 0 &&
+      oxxoL2Hw.tris > 0 &&
+      (oxxoL1Hw.min[0] + oxxoL1Hw.max[0]) * 0.5 > l1MidX &&
+      (oxxoL2Hw.min[0] + oxxoL2Hw.max[0]) * 0.5 < l2MidX,
+    '[P0-2] OXXO mounts pulls on the center meeting stiles (leaf1 right, leaf2 left)',
+    `l1HwMid=${((oxxoL1Hw.min[0] + oxxoL1Hw.max[0]) * 0.5).toFixed(3)} l1Mid=${l1MidX.toFixed(3)} l2HwMid=${((oxxoL2Hw.min[0] + oxxoL2Hw.max[0]) * 0.5).toFixed(3)} l2Mid=${l2MidX.toFixed(3)}`,
+  );
+
+  // [P2-1] Invalid trackPattern falls back to leaves-derived defaultPat (not hardcoded XO) & frameDepth fits all tracks
+  const badPat3 = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', leaves: 3, trackPattern: 'ZZZZ' as Any});
+  const badPat4 = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', leaves: 4, trackPattern: 'O' as Any});
+  const narrowXoxFrame = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', trackPattern: 'XOX', frameDepth: 0.06, part: 'frame'});
+  const narrowXoxLeaves = new Arch.DoorGeometry({operation: 'slider', style: 'full-lite', trackPattern: 'XOX', frameDepth: 0.06, part: 'leaves'});
+  const nfB = worldBoundsOf(narrowXoxFrame);
+  const nlStiles = groupBounds(narrowXoxLeaves, 0);
+  assert(
+    badPat3.parameters.trackPattern === 'OXO' &&
+      badPat3.parameters.leaves === 3 &&
+      badPat4.parameters.trackPattern === 'OXXO' &&
+      badPat4.parameters.leaves === 4,
+    '[P2-1] invalid trackPattern falls back to leaves-derived default (3->OXO, 4->OXXO)',
+    `bad3=${badPat3.parameters.trackPattern} bad4=${badPat4.parameters.trackPattern}`,
+  );
+  // Check leaf panel stile/glass Z fits strictly inside widened frame depth (frame widens beyond 0.06m to contain all 3 tracks)
+  const nlGlass = groupBounds(narrowXoxLeaves, 1);
+  assert(
+    nlStiles.min[2] >= nfB.min[2] - 1e-4 &&
+      nlStiles.max[2] <= nfB.max[2] + 1e-4 &&
+      nlGlass.min[2] >= nfB.min[2] &&
+      nlGlass.max[2] <= nfB.max[2] &&
+      nfB.max[2] - nfB.min[2] > 0.08,
+    '[P2-1] narrow frameDepth widens cleanly so multi-track XOX panels stay inside frame Z',
+    `frameZ=[${nfB.min[2].toFixed(3)},${nfB.max[2].toFixed(3)}] stilesZ=[${nlStiles.min[2].toFixed(3)},${nlStiles.max[2].toFixed(3)}] glassZ=[${nlGlass.min[2].toFixed(3)},${nlGlass.max[2].toFixed(3)}]`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +706,55 @@ console.log('\n--- 3. resolveDoorOrientation ---');
     !(spreadDoor.__tlKitDiags?.length > 0) &&
       Object.keys(orient).sort().join(',') === 'hinge,slideSide,swingDirection',
     'resolveDoorOrientation result spreads into DoorGeometry with zero TL210/TL211 warnings',
+  );
+
+  // [P1-2] Zero & orthogonal vectors preserve exact defaults (hinge:'left', swingDirection:'out', slideSide:'right')
+  for (const [label, intent] of [
+    ['zero vectors', {hingeToward: [0, 0] as const, swingToward: [0, 0] as const, slideToward: [0, 0] as const}],
+    ['orthogonal vectors', {hingeToward: [0, 5] as const, swingToward: [5, 0] as const, slideToward: [0, -5] as const}],
+  ] as const) {
+    const rm = resolveDoorOrientation([0, 0], [4, 0], intent);
+    const rk = Arch.resolveDoorOrientation([0, 0], [4, 0], intent);
+    assert(
+      rm.hinge === 'left' &&
+        rm.swingDirection === 'out' &&
+        rm.slideSide === 'right' &&
+        rk.hinge === 'left' &&
+        rk.swingDirection === 'out' &&
+        rk.slideSide === 'right',
+      `[P1-2] resolveDoorOrientation preserves defaults on ${label}`,
+      `mod=${JSON.stringify(rm)} kit=${JSON.stringify(rk)}`,
+    );
+  }
+
+  // [P1-2] World-space points (hingePoint / swingPoint / slidePoint) resolve relative to wall midpoint on shifted walls
+  const ptFwdMod = resolveDoorOrientation([10, 20], [14, 20], {
+    hingePoint: [10.2, 20],
+    swingPoint: [12, 18],
+    slidePoint: [10.5, 20],
+  });
+  const ptFwdKit = Arch.resolveDoorOrientation([10, 20], [14, 20], {
+    hingePoint: [10.2, 20],
+    swingPoint: [12, 18],
+    slidePoint: [10.5, 20],
+  });
+  const ptRevKit = Arch.resolveDoorOrientation([14, 20], [10, 20], {
+    hingePoint: [10.2, 20],
+    swingPoint: [12, 18],
+    slidePoint: [10.5, 20],
+  });
+  assert(
+    ptFwdMod.hinge === 'left' &&
+      ptFwdMod.swingDirection === 'in' &&
+      ptFwdMod.slideSide === 'left' &&
+      ptFwdKit.hinge === 'left' &&
+      ptFwdKit.swingDirection === 'in' &&
+      ptFwdKit.slideSide === 'left' &&
+      ptRevKit.hinge === 'right' &&
+      ptRevKit.swingDirection === 'out' &&
+      ptRevKit.slideSide === 'right',
+    '[P1-2] resolveDoorOrientation resolves hingePoint/swingPoint/slidePoint relative to shifted wall midpoint',
+    `fwd=${JSON.stringify(ptFwdKit)} rev=${JSON.stringify(ptRevKit)}`,
   );
 
   // Error handling
@@ -574,6 +867,45 @@ console.log('\n--- 4. Polygonal SlabGeometry & holePolygons ---');
         holePolygons: [[[2, 2], [5, 2], [5, 5], [2, 5]]],
       }),
     'SlabGeometry throws when holePolygon extends outside footprint',
+  );
+  // [P2-3] Pinched figure-8, T-junction pinched edge, and 180-deg backtrack all rejected cleanly
+  assertThrows(
+    () =>
+      new Arch.SlabGeometry({
+        polygon: [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0], [0, -2], [-2, -2], [-2, 0]],
+      }),
+    '[P2-3] SlabGeometry rejects pinched figure-8 polygon (non-adjacent duplicate vertex)',
+    /self-intersect/i,
+  );
+  assertThrows(
+    () =>
+      new Arch.SlabGeometry({
+        polygon: [[0, 0], [4, 0], [4, 4], [2, 4], [2, 0], [0, 4]],
+      }),
+    '[P2-3] SlabGeometry rejects T-junction pinched-edge polygon',
+    /self-intersect/i,
+  );
+  assertThrows(
+    () =>
+      new Arch.SlabGeometry({
+        polygon: [[0, 0], [4, 0], [2, 0], [2, 4], [0, 4]],
+      }),
+    '[P2-3] SlabGeometry rejects 180-degree collinear backtrack polygon',
+    /self-intersect/i,
+  );
+  // [P2-4] Exceeding MAX_ARCH_OPENINGS with holePolygons throws RangeError
+  assertThrows(
+    () =>
+      new Arch.SlabGeometry({
+        width: (MAX_ARCH_OPENINGS + 2) * 2 + 4,
+        depth: 4,
+        holePolygons: Array.from({length: MAX_ARCH_OPENINGS + 1}, (_, i) => {
+          const x0 = -(MAX_ARCH_OPENINGS + 1) + i * 2;
+          return [[x0, -0.5], [x0 + 1, -0.5], [x0 + 1, 0.5], [x0, 0.5]] as Array<[number, number]>;
+        }),
+      }),
+    '[P2-4] SlabGeometry throws when holePolygons exceed MAX_ARCH_OPENINGS',
+    /MAX_ARCH_OPENINGS|exceeds/i,
   );
 }
 
@@ -742,6 +1074,107 @@ console.log('\n--- 5. Integrated Upward-Recessed Ceiling Coves & createCeilingGr
         coves: [{x: 1.5, z: 0, width: 2.0, depth: 1.0, recessDepth: 0.15}],
       }),
     'createCeilingGroup throws when cove footprint extends outside ceiling slab',
+  );
+
+  // [P1-3] lighting: false omits userData.xr.lighting in JS AND exported GLB
+  const noLightClg = Arch.createCeilingGroup({
+    name: 'NoLightClg',
+    width: 6,
+    depth: 6,
+    ceilingY: 2.8,
+    coves: [{x: 0, z: 0, width: 2.0, depth: 1.6, recessDepth: 0.16, style: 'shelf', lighting: false}],
+  });
+  const noLightLed = noLightClg.children.find((c: Any) => c.name === 'NoLightClg_cove0_led');
+  const noLightScene = new Scene();
+  noLightScene.add(noLightClg);
+  const noLightGltf = parseGLB(sceneToGLB(noLightScene)).gltf;
+  const noLightLedNode = noLightGltf.nodes.find((n: Any) => n.name === 'NoLightClg_cove0_led');
+  assert(
+    noLightLed != null &&
+      noLightLed.userData?.xr?.lighting === undefined &&
+      noLightLedNode?.extras?.xr?.lighting === undefined,
+    '[P1-3] createCeilingGroup with lighting:false omits userData.xr.lighting and GLB extras.xr.lighting',
+  );
+
+  // [P1-3] Shallow shelf validation: recessDepth: 0.02 throws, recessDepth: 0.04 builds watertight with >= 6mm clearances
+  assertThrows(
+    () =>
+      Arch.createCeilingGroup({
+        width: 6,
+        depth: 6,
+        coves: [{x: 0, z: 0, width: 2.0, depth: 1.6, recessDepth: 0.02, style: 'shelf'}],
+      }),
+    '[P1-3] createCeilingGroup throws on ultra-shallow shelf cove (recessDepth=0.02)',
+    /too shallow/i,
+  );
+  const shallowClg = Arch.createCeilingGroup({
+    name: 'ShallowShelf',
+    width: 6,
+    depth: 6,
+    ceilingY: 2.8,
+    coves: [{x: 0, z: 0, width: 2.0, depth: 1.6, recessDepth: 0.04, style: 'shelf'}],
+  });
+  const shHouse = shallowClg.children.find((c: Any) => c.name === 'ShallowShelf_cove0');
+  const shLed = shallowClg.children.find((c: Any) => c.name === 'ShallowShelf_cove0_led');
+  const shHA = auditWatertight(shHouse.geometry, '[P1-3] shallow shelf (recessDepth=0.04) housing');
+  const shLA = auditWatertight(shLed.geometry, '[P1-3] shallow shelf (recessDepth=0.04) LED');
+  assert(
+    shHA.min[1] >= 0.0055 &&
+      Math.abs(shHA.max[1] - 0.04) < 1e-5 &&
+      shLA.min[1] > shHA.min[1] + 0.0055 &&
+      shLA.max[1] < 0.03 - 0.0055,
+    '[P1-3] shallow shelf cove (recessDepth=0.04) fits lid, shelf & LED with >= 6mm clearance',
+    `houseY=[${shHA.min[1].toFixed(4)},${shHA.max[1].toFixed(4)}] ledY=[${shLA.min[1].toFixed(4)},${shLA.max[1].toFixed(4)}]`,
+  );
+
+  // [P1-3] Cove TL210/TL211 diagnostics propagate to root.__tlKitDiags and surface during GLB lowering
+  const diagScene = new Scene();
+  const badCoveClg = Arch.createCeilingGroup({
+    name: 'BadCoveClg',
+    width: 6,
+    depth: 6,
+    coves: [{x: 0, z: 0, width: 2.0, depth: 1.0, recessDepth: 0.14, style: 'bogusStyle' as Any, bogusCoveKey: 123} as Any],
+  });
+  diagScene.add(badCoveClg);
+  sceneToGLB(diagScene);
+  const coveConvDiags = getLastConversionDiagnostics();
+  assert(
+    coveConvDiags.some((d) => d.code === 'TL210' && d.symbol === 'CeilingCove.bogusCoveKey') &&
+      coveConvDiags.some((d) => d.code === 'TL211' && d.symbol === 'CeilingCove.style'),
+    '[P1-3] createCeilingGroup propagates CeilingCove TL210/TL211 diagnostics to conversion audit',
+    `diags=${JSON.stringify(coveConvDiags.map((d) => `${d.code}:${d.symbol}`))}`,
+  );
+
+  // [P2-4] shelfLift: 0 perimeter wall drops to y=0 (no 6mm gap underneath outer perimeter wall)
+  const flushShelfPos = lCove0.geometry.getAttribute('position').array as Float32Array;
+  let outerWallReachesZero = false;
+  for (let i = 0; i < flushShelfPos.length; i += 3) {
+    if (Math.abs(Math.abs(flushShelfPos[i]) - 1.1) < 1e-3 && Math.abs(flushShelfPos[i + 1]) < 1e-4) {
+      outerWallReachesZero = true;
+      break;
+    }
+  }
+  assert(
+    outerWallReachesZero,
+    '[P2-4] shelfLift=0 cove outer perimeter wall reaches y=0 with no 6mm bottom gap',
+  );
+
+  // [P2-4] createCeilingGroup throws when total coves + openings exceed MAX_ARCH_OPENINGS (no silent truncation)
+  assertThrows(
+    () =>
+      Arch.createCeilingGroup({
+        width: (MAX_ARCH_OPENINGS + 2) * 2 + 4,
+        depth: 4,
+        coves: Array.from({length: MAX_ARCH_OPENINGS + 1}, (_, i) => ({
+          x: -(MAX_ARCH_OPENINGS + 1) + i * 2,
+          z: 0,
+          width: 1.0,
+          depth: 1.0,
+          recessDepth: 0.12,
+        })),
+      }),
+    '[P2-4] createCeilingGroup throws when coves exceed MAX_ARCH_OPENINGS (no silent truncation)',
+    /MAX_ARCH_OPENINGS|exceeds/i,
   );
 }
 

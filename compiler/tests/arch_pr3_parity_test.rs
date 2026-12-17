@@ -48,7 +48,39 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
         oxoDoor.position.set(3.0, 0, 0);
         scene.add(oxoDoor);
 
-        // 2. Full-lite pocket door using resolved world orientation
+        // 2. Full-lite XOX 3-track slider with scalar hex material + push-bar swing full-lite door
+        const xoxDoor = THREE.Architecture.createDoorGroup(
+            {
+                name: 'PatioXOX',
+                style: 'full-lite',
+                operation: 'slider',
+                trackPattern: 'XOX',
+                frameDepth: 0.12,
+            },
+            0x8b6b4a
+        );
+        xoxDoor.position.set(1.5, 0, 8.0);
+        scene.add(xoxDoor);
+
+        const pushDoor = THREE.Architecture.createDoorGroup(
+            {
+                name: 'EntryPushBar',
+                style: 'full-lite',
+                operation: 'swing',
+                handle: 'push-bar',
+                ...THREE.Architecture.resolveDoorOrientation(
+                    [8, 0],
+                    [8, 4],
+                    { hingePoint: [8, 0.5], swingPoint: [10, 2] }
+                ),
+            },
+            { frame: 0x26292d }
+        );
+        pushDoor.position.set(8.0, 0, 2.0);
+        pushDoor.rotation.y = -Math.PI / 2;
+        scene.add(pushDoor);
+
+        // 2b. Full-lite pocket door using resolved world orientation
         const pocketOrient = THREE.Architecture.resolveDoorOrientation(
             [0, 0],
             [0, 6],
@@ -122,6 +154,15 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
                         depth: 0.08,
                         recessDepth: 0.05,
                         style: 'recessed-led',
+                        lighting: false,
+                    },
+                    {
+                        x: 2.0,
+                        z: 2.0,
+                        width: 1.6,
+                        depth: 1.2,
+                        recessDepth: 0.04,
+                        style: 'shelf',
                     },
                 ],
             },
@@ -141,11 +182,18 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
         "PatioOXO_leaf0",
         "PatioOXO_leaf1",
         "PatioOXO_leaf2",
+        "PatioXOX_leaf0",
+        "PatioXOX_leaf1",
+        "PatioXOX_leaf2",
+        "EntryPushBar_leaf0",
         "BathPocket_leaf0",
         "LFloorSlab",
         "LCeiling_slab",
         "LCeiling_cove0",
         "LCeiling_cove0_led",
+        "LCeiling_cove2_led",
+        "LCeiling_cove3",
+        "LCeiling_cove3_led",
     ] {
         assert!(sg.nodes.iter().any(|n| n.name == expected), "missing compiled node {expected}");
     }
@@ -184,6 +232,14 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
         led_node["extras"]["xr"]["lighting"]["emissivePeak"].as_f64(),
         Some(3.0),
         "expected extras.xr.lighting emissivePeak=3.0 on cove LED strip"
+    );
+    let no_light_led = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("LCeiling_cove2_led"))
+        .expect("LCeiling_cove2_led node");
+    assert!(
+        no_light_led["extras"]["xr"]["lighting"].is_null(),
+        "lighting: false must omit extras.xr.lighting on LCeiling_cove2_led"
     );
 
     // Verify validate_glb_bytes returns 0 errors, 0 TL210, 0 TL211

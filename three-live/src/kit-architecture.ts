@@ -55,6 +55,7 @@ import {
   type WindowOptions,
   type WindowSashInfo,
   type WindowStyle,
+  type WorldXZDirection,
   type WorldXZPointOrVec,
 } from './kits/architecture';
 
@@ -105,5 +106,6 @@ export {
   type WindowOptions,
   type WindowSashInfo,
   type WindowStyle,
+  type WorldXZDirection,
   type WorldXZPointOrVec,
 };

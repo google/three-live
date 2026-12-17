@@ -143,6 +143,7 @@ export {
   type WindowOptions,
   type WindowSashInfo,
   type WindowStyle,
+  type WorldXZDirection,
   type WorldXZPointOrVec,
 } from './three-live/src/kits/architecture';
 export {
