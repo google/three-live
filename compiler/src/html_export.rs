@@ -108,6 +108,9 @@ pub const PLUGIN_PROCEDURAL_BUNDLE: &str = "three-live-procedural.min.js";
 /// Plugin bundle filename for `KHR_animation_pointer` playback and the animated / skinned
 /// USDZ writer (UsdSkel, BlendShapes, `timeSamples`), omitted by the lean WebGL viewer.
 pub const PLUGIN_ANIMATION_BUNDLE: &str = "three-live-animation.min.js";
+/// Plugin bundle filename for named layer discovery, visibility toggling, soloing,
+/// and the optional `layers-ui` panel (not bundled in core runtimes).
+pub const PLUGIN_LAYERS_BUNDLE: &str = "three-live-layers.min.js";
 
 /// Environment variable checked when `--dist-dir` is omitted.
 pub const ENV_DIST_DIR: &str = "THREE_LIVE_DIST_DIR";
@@ -174,6 +177,9 @@ pub struct HtmlExportOptions {
     pub mood: Option<String>,
     /// Optional `<three-live navigation="...">` attribute (`orbit`, `walkthrough`, or `fly`).
     pub navigation: Option<String>,
+    /// Optional `<three-live layers-ui="...">` attribute (`Some("")` emits bare `layers-ui`;
+    /// `Some("top-right collapsed")` emits `layers-ui="top-right collapsed"`).
+    pub layers_ui: Option<String>,
     /// Optional custom HTML template using strict placeholder tokens.
     pub custom_template: Option<String>,
 }
@@ -196,6 +202,7 @@ pub struct GlbFeatureFlags {
     pub uses_planar_mirror: bool,
     pub uses_deferred_procedural: bool,
     pub uses_walkthrough: bool,
+    pub uses_layers: bool,
     pub uses_draco: bool,
     pub uses_basisu: bool,
     /// `KHR_animation_pointer` channels, skins, or morph targets (pointer playback and
@@ -1100,6 +1107,123 @@ pub fn mood_enables_lighting(mood: Option<&str>) -> bool {
         && !trimmed.eq_ignore_ascii_case("false")
 }
 
+/// Returns `true` when `layers_ui` enables the `layers-ui` panel (any value other than `"false"`).
+pub fn layers_ui_enables_layers(raw: Option<&str>) -> bool {
+    raw.is_some_and(|s| !s.trim().eq_ignore_ascii_case("false"))
+}
+
+/// Scans `<three-live ...>` / `<xr-live ...>` start tags in a custom HTML template
+/// (skipping HTML comments) and returns `true` when `layers-ui` (not `"false"`),
+/// `hidden-layers`, or `solo-layer` is present.
+fn template_requests_layers(template: &str) -> bool {
+    let bytes = template.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"<!--") {
+            if let Some(end) = template[i + 4..].find("-->") {
+                i += 4 + end + 3;
+                continue;
+            }
+            break;
+        }
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &template[i + 1..];
+        let tag_len = if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("three-live") {
+            10
+        } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("xr-live") {
+            7
+        } else {
+            i += 1;
+            continue;
+        };
+        let after_tag = i + 1 + tag_len;
+        if after_tag < bytes.len()
+            && !matches!(bytes[after_tag], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
+        {
+            i += 1;
+            continue;
+        }
+        // Parse attributes up to the matching unquoted `>`.
+        let mut j = after_tag;
+        while j < bytes.len() {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() || bytes[j] == b'>' {
+                if j < bytes.len() {
+                    j += 1;
+                }
+                break;
+            }
+            if bytes[j] == b'/' {
+                j += 1;
+                continue;
+            }
+            // Skip template tokens like `{{VIEWER_ATTRS}}`.
+            if bytes[j..].starts_with(b"{{") {
+                if let Some(close) = template[j + 2..].find("}}") {
+                    j += 2 + close + 2;
+                    continue;
+                }
+            }
+            let name_start = j;
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && !matches!(bytes[j], b'=' | b'>' | b'/')
+            {
+                j += 1;
+            }
+            let attr_name = &template[name_start..j];
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let attr_val = if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+                    let quote = bytes[j];
+                    j += 1;
+                    let val_start = j;
+                    while j < bytes.len() && bytes[j] != quote {
+                        j += 1;
+                    }
+                    let val = &template[val_start..j];
+                    if j < bytes.len() {
+                        j += 1;
+                    }
+                    Some(val)
+                } else {
+                    let val_start = j;
+                    while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
+                        j += 1;
+                    }
+                    Some(&template[val_start..j])
+                }
+            } else {
+                None
+            };
+            if attr_name.eq_ignore_ascii_case("layers-ui") {
+                if layers_ui_enables_layers(Some(attr_val.unwrap_or(""))) {
+                    return true;
+                }
+            } else if attr_name.eq_ignore_ascii_case("hidden-layers")
+                || attr_name.eq_ignore_ascii_case("solo-layer")
+            {
+                if attr_val.is_some_and(|v| !v.trim().is_empty()) {
+                    return true;
+                }
+            }
+        }
+        i = j;
+    }
+    false
+}
+
 /// Validates and normalizes a single sidecar plugin slug (e.g. `"lighting"`, `"kit-architecture"`).
 ///
 /// Rejects path separators, dots, traversal sequences, whitespace, leading/trailing/double
@@ -1257,6 +1381,14 @@ pub fn plan_export_scripts(
             "--navigation=walkthrough|fly (not bundled in core runtimes)",
         ));
     }
+    if layers_ui_enables_layers(options.layers_ui.as_deref())
+        || options.custom_template.as_deref().is_some_and(template_requests_layers)
+    {
+        auto_candidates.push((
+            PLUGIN_LAYERS_BUNDLE,
+            "layers-ui attribute requested (not bundled in core runtimes)",
+        ));
+    }
 
     if let HtmlPayload::Glb(glb) = payload {
         let features = inspect_glb_features(glb);
@@ -1267,6 +1399,13 @@ pub fn plan_export_scripts(
             auto_candidates.push((
                 PLUGIN_WALKTHROUGH_BUNDLE,
                 "GLB declares walkthrough/fly navigation metadata (not bundled in core runtimes)",
+            ));
+        }
+        // Neither `three-live-webgpu.min.js` nor `three-live-viewer.min.js` bundles layers.ts.
+        if features.uses_layers {
+            auto_candidates.push((
+                PLUGIN_LAYERS_BUNDLE,
+                "GLB declares layer metadata (not bundled in core runtimes)",
             ));
         }
         // Neither `three-live-webgpu.min.js` nor `three-live-viewer.min.js` bundles procedural.ts.
@@ -1371,6 +1510,14 @@ pub fn build_viewer_attrs(
     if let Some(ref nav) = options.navigation {
         let normalized = validate_navigation(nav)?;
         attrs.push(format!("navigation=\"{}\"", normalized));
+    }
+    if let Some(ref layers_ui) = options.layers_ui {
+        let trimmed = layers_ui.trim();
+        if trimmed.is_empty() {
+            attrs.push("layers-ui".to_string());
+        } else {
+            attrs.push(format!("layers-ui=\"{}\"", escape_html_attr(trimmed)));
+        }
     }
     Ok(attrs.join(" "))
 }
@@ -1516,6 +1663,39 @@ fn extras_has_walkthrough(extras: &serde_json::Value) -> bool {
         .any(|sub| obj.get(*sub).and_then(|v| v.as_object()).is_some_and(obj_has_walkthrough_keys))
 }
 
+fn is_enabled_layers_extra(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Array(arr) => !arr.is_empty(),
+        serde_json::Value::Object(m) => !m.is_empty(),
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            !t.is_empty()
+                && !["false", "off", "none", "0"].iter().any(|x| t.eq_ignore_ascii_case(x))
+        }
+        _ => false,
+    }
+}
+
+fn obj_has_layers_keys(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    if obj.get("layers").is_some_and(is_enabled_layers_extra) {
+        return true;
+    }
+    obj.get("layer").and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty())
+}
+
+fn extras_has_layers(extras: &serde_json::Value) -> bool {
+    let Some(obj) = extras.as_object() else {
+        return false;
+    };
+    if obj_has_layers_keys(obj) {
+        return true;
+    }
+    ["xr", "threeLive"]
+        .iter()
+        .any(|sub| obj.get(*sub).and_then(|v| v.as_object()).is_some_and(obj_has_layers_keys))
+}
+
 /// Inspects the JSON chunk of a glTF 2.0 binary GLB (`version == 2`) for extensions and extras
 /// that require optional offline plugins or export-time decoder warnings.
 pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
@@ -1655,6 +1835,9 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
         if extras_has_walkthrough(root_extras) {
             flags.uses_walkthrough = true;
         }
+        if extras_has_layers(root_extras) {
+            flags.uses_layers = true;
+        }
     }
     for array_key in ["scenes", "nodes"] {
         if let Some(arr) = root.get(array_key).and_then(|v| v.as_array()) {
@@ -1669,7 +1852,17 @@ pub fn inspect_glb_features(glb: &[u8]) -> GlbFeatureFlags {
                     if !flags.uses_walkthrough && extras_has_walkthrough(extras) {
                         flags.uses_walkthrough = true;
                     }
+                    if !flags.uses_layers && extras_has_layers(extras) {
+                        flags.uses_layers = true;
+                    }
                 }
+            }
+        }
+    }
+    if !flags.uses_layers {
+        if let Some(meshes) = root.get("meshes").and_then(|v| v.as_array()) {
+            if meshes.iter().filter_map(|item| item.get("extras")).any(extras_has_layers) {
+                flags.uses_layers = true;
             }
         }
     }
@@ -2230,6 +2423,7 @@ mod tests {
             title: "My <script>alert(\"x\")</script> & 'Room'\0".to_string(),
             mood: Some("golden\" onclick=\"alert(1)\0\n".to_string()),
             navigation: Some("Fly".to_string()),
+            layers_ui: None,
             custom_template: None,
         };
         let scripts = vec![InlinedScript {
@@ -2279,6 +2473,7 @@ mod tests {
             title: "Villa Demo".to_string(),
             mood: Some("dusk".to_string()),
             navigation: Some("walkthrough".to_string()),
+            layers_ui: None,
             custom_template: None,
         };
         let res = export_standalone_html(HtmlPayload::Glb(&glb), &opts, &dir).unwrap();
@@ -2911,5 +3106,163 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layers_plugin_auto_inlines_for_glb_extras_layers_ui_option_and_custom_template() {
+        let plain_glb = make_minimal_glb(r#"{"asset":{"version":"2.0"}}"#);
+        let scene_layers_glb = make_minimal_glb(
+            r#"{
+              "asset": { "version": "2.0" },
+              "scenes": [{ "extras": { "xr": { "layers": ["Floor 1", "Roof"] } } }]
+            }"#,
+        );
+        let node_layers_glb = make_minimal_glb(
+            r#"{
+              "asset": { "version": "2.0" },
+              "nodes": [{ "name": "RoofGroup", "extras": { "xr": { "layers": { "Roof": {} } } } }]
+            }"#,
+        );
+        let node_layer_tag_glb = make_minimal_glb(
+            r#"{
+              "asset": { "version": "2.0" },
+              "nodes": [{ "name": "Wall_1", "extras": { "xr": { "layer": "Walls" } } }]
+            }"#,
+        );
+        let empty_layers_glb = make_minimal_glb(
+            r#"{
+              "asset": { "version": "2.0" },
+              "scenes": [{ "extras": { "xr": { "layers": [] } } }],
+              "nodes": [{ "name": "Empty", "extras": { "xr": { "layer": "   " } } }]
+            }"#,
+        );
+
+        assert!(!inspect_glb_features(&plain_glb).uses_layers);
+        assert!(!inspect_glb_features(&empty_layers_glb).uses_layers);
+        assert!(inspect_glb_features(&scene_layers_glb).uses_layers);
+        assert!(inspect_glb_features(&node_layers_glb).uses_layers);
+        assert!(inspect_glb_features(&node_layer_tag_glb).uses_layers);
+
+        let dir = make_temp_dist_dir(
+            "layers_auto",
+            &[
+                (RUNTIME_WEBGPU_BUNDLE, "var W=1;"),
+                (RUNTIME_WEBGL_VIEWER_BUNDLE, "var V=1;"),
+                (RUNTIME_SCRIPT_BUNDLE, "var S=1;"),
+                (PLUGIN_LAYERS_BUNDLE, "var LY=1;"),
+            ],
+        );
+
+        for renderer in [HtmlRenderer::WebGpu, HtmlRenderer::WebGl] {
+            // 1. Plain GLB without layers-ui must NOT auto-inline layers.
+            let plain_plan = plan_export_scripts(
+                HtmlPayload::Glb(&plain_glb),
+                &HtmlExportOptions { renderer, ..Default::default() },
+                &dir,
+            )
+            .unwrap();
+            assert!(
+                !plain_plan.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE),
+                "plain GLB must not auto-inline layers for {renderer:?}: {:?}",
+                plain_plan.filenames
+            );
+
+            // 2. GLB declaring extras.xr.layers (scene or node) auto-inlines layers on both renderers.
+            for glb in [&scene_layers_glb, &node_layers_glb, &node_layer_tag_glb] {
+                let plan = plan_export_scripts(
+                    HtmlPayload::Glb(glb),
+                    &HtmlExportOptions { renderer, ..Default::default() },
+                    &dir,
+                )
+                .unwrap();
+                assert!(
+                    plan.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE),
+                    "expected auto-inline of {PLUGIN_LAYERS_BUNDLE} for {renderer:?}: {:?}",
+                    plan.filenames
+                );
+            }
+
+            // 3. Explicit layers_ui option auto-inlines layers and emits the viewer attribute.
+            let opts_bare = HtmlExportOptions {
+                renderer,
+                layers_ui: Some(String::new()),
+                title: "Layers Bare".to_string(),
+                ..Default::default()
+            };
+            let res_bare =
+                export_standalone_html(HtmlPayload::Glb(&plain_glb), &opts_bare, &dir).unwrap();
+            assert!(res_bare.scripts_inlined.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE));
+            assert!(res_bare.html.contains(" capabilities=\"none\" layers-ui>"));
+
+            let opts_pos = HtmlExportOptions {
+                renderer,
+                layers_ui: Some("top-right collapsed".to_string()),
+                title: "Layers Pos".to_string(),
+                ..Default::default()
+            };
+            let res_pos =
+                export_standalone_html(HtmlPayload::Glb(&scene_layers_glb), &opts_pos, &dir)
+                    .unwrap();
+            // Deduplicated even when both layers_ui and extras.xr.layers are present.
+            assert_eq!(
+                res_pos
+                    .scripts_inlined
+                    .iter()
+                    .filter(|f| f.as_str() == PLUGIN_LAYERS_BUNDLE)
+                    .count(),
+                1
+            );
+            assert!(res_pos.html.contains("layers-ui=\"top-right collapsed\""));
+
+            // 4. layers_ui="false" must NOT auto-inline layers on a plain GLB.
+            let opts_off = HtmlExportOptions {
+                renderer,
+                layers_ui: Some("false".to_string()),
+                ..Default::default()
+            };
+            let plan_off =
+                plan_export_scripts(HtmlPayload::Glb(&plain_glb), &opts_off, &dir).unwrap();
+            assert!(!plan_off.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE));
+        }
+
+        // 5. Custom template with <three-live ... layers-ui> auto-inlines layers; commented/false/data-layers-ui do not.
+        let tpl_with = "<html><body><!--THREE_LIVE_SCRIPTS--><three-live {{VIEWER_ATTRS}} layers-ui=\"bottom-left\"></three-live><script><!--THREE_LIVE_GLB_B64--></script></body></html>";
+        let tpl_false = "<html><body><!--THREE_LIVE_SCRIPTS--><!-- <three-live layers-ui> --><three-live {{VIEWER_ATTRS}} data-layers-ui=\"true\" layers-ui=\"false\"></three-live><script><!--THREE_LIVE_GLB_B64--></script></body></html>";
+        let plan_tpl_with = plan_export_scripts(
+            HtmlPayload::Glb(&plain_glb),
+            &HtmlExportOptions {
+                renderer: HtmlRenderer::WebGpu,
+                custom_template: Some(tpl_with.to_string()),
+                ..Default::default()
+            },
+            &dir,
+        )
+        .unwrap();
+        assert!(plan_tpl_with.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE));
+
+        let plan_tpl_false = plan_export_scripts(
+            HtmlPayload::Glb(&plain_glb),
+            &HtmlExportOptions {
+                renderer: HtmlRenderer::WebGpu,
+                custom_template: Some(tpl_false.to_string()),
+                ..Default::default()
+            },
+            &dir,
+        )
+        .unwrap();
+        assert!(!plan_tpl_false.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE));
+
+        // 6. Missing layers bundle emits a clear warning.
+        let dir_min = make_temp_dist_dir("layers_missing", &[(RUNTIME_WEBGPU_BUNDLE, "var W=1;")]);
+        let plan_warn = plan_export_scripts(
+            HtmlPayload::Glb(&scene_layers_glb),
+            &HtmlExportOptions { renderer: HtmlRenderer::WebGpu, ..Default::default() },
+            &dir_min,
+        )
+        .unwrap();
+        assert!(plan_warn.warnings.iter().any(|w| w.contains(PLUGIN_LAYERS_BUNDLE)));
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_min);
     }
 }

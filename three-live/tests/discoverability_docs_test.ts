@@ -1,0 +1,137 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Zero-drift verification for auto-generated kit primitive & attribute
+ * discoverability documentation (`docs/three-live.md`, `llms.txt`,
+ * `examples/llms.txt`, `llms-full.txt`, and `examples/llms-full.txt`).
+ */
+
+import * as fs from 'fs';
+import {createRequire} from 'module';
+import * as path from 'path';
+
+function findRepoRoot(): string {
+  const roots = [path.dirname(process.argv[1] || ''), __dirname, process.cwd()];
+  for (const start of roots) {
+    let dir = start;
+    for (let depth = 0; depth < 6; depth++) {
+      if (
+        fs.existsSync(path.join(dir, 'docs', 'three-live.md')) &&
+        fs.existsSync(path.join(dir, 'scripts', 'sync_discoverability_docs.js'))
+      ) {
+        return dir;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  throw new Error('Could not locate repository root containing scripts/sync_discoverability_docs.js');
+}
+
+function assert(cond: unknown, msg: string): void {
+  if (!cond) {
+    throw new Error(`Discoverability docs check failed: ${msg}`);
+  }
+}
+
+console.log('=== Starting Kit & Attribute Discoverability Docs Tests ===');
+
+const root = findRepoRoot();
+// Load CommonJS build scripts dynamically so esbuild does not bundle typescript.
+const nodeRequire = createRequire(__filename);
+const syncModPath = path.join(root, 'scripts', 'sync_discoverability_docs.js');
+const llmsModPath = path.join(root, 'scripts', 'build_llms_txt.js');
+// tslint:disable-next-line:no-any
+const syncMod = nodeRequire(syncModPath) as any;
+// tslint:disable-next-line:no-any
+const llmsMod = nodeRequire(llmsModPath) as any;
+
+// 1. Verify docs/three-live.md markers and zero drift against generator
+const {updated, existing, kitCatalog, attrCatalog} = syncMod.renderUpdatedThreeLiveDoc(root);
+assert(existing.includes(syncMod.KITS_BEGIN) && existing.includes(syncMod.KITS_END), 'docs/three-live.md contains AUTO-GEN-KITS markers');
+assert(existing.includes(syncMod.ATTRS_BEGIN) && existing.includes(syncMod.ATTRS_END), 'docs/three-live.md contains AUTO-GEN-ATTRS markers');
+assert(
+  existing === updated,
+  'docs/three-live.md is out of sync with scripts/sync_discoverability_docs.js (run `npm run build` or `node scripts/build_llms_txt.js`)',
+);
+
+// 2. Verify llms.txt, examples/llms.txt, llms-full.txt, examples/llms-full.txt are in sync & byte-identical
+const expectedLlms = llmsMod.buildLlmsIndex(root);
+const expectedLlmsFull = llmsMod.buildLlmsFull(root);
+const actualLlms = fs.readFileSync(path.join(root, 'llms.txt'), 'utf8');
+const actualExLlms = fs.readFileSync(path.join(root, 'examples', 'llms.txt'), 'utf8');
+const actualLlmsFull = fs.readFileSync(path.join(root, 'llms-full.txt'), 'utf8');
+const actualExLlmsFull = fs.readFileSync(path.join(root, 'examples', 'llms-full.txt'), 'utf8');
+
+assert(actualLlms === expectedLlms, 'llms.txt is out of sync with scripts/build_llms_txt.js');
+assert(actualExLlms === actualLlms, 'examples/llms.txt differs from llms.txt');
+assert(actualLlmsFull === expectedLlmsFull, 'llms-full.txt is out of sync with scripts/build_llms_txt.js');
+assert(actualExLlmsFull === actualLlmsFull, 'examples/llms-full.txt differs from llms-full.txt');
+console.log('   [PASS] docs/three-live.md, llms.txt, llms-full.txt, and examples/ copies have zero drift');
+
+// 3. Every exported *Geometry and create* helper across all 7 kits appears in docs/three-live.md, llms.txt, and llms-full.txt
+assert(kitCatalog.length === 7, `Expected 7 domain kits, got ${kitCatalog.length}`);
+let totalGeos = 0;
+let totalCreators = 0;
+for (const kit of kitCatalog) {
+  totalGeos += kit.geometries.length;
+  totalCreators += kit.creators.length;
+  for (const sym of [...kit.geometries, ...kit.creators]) {
+    const needle = `\`${sym}\``;
+    assert(existing.includes(needle), `Kit symbol ${kit.namespace}.${sym} missing from docs/three-live.md`);
+    assert(actualLlms.includes(needle), `Kit symbol ${kit.namespace}.${sym} missing from llms.txt`);
+    assert(actualLlmsFull.includes(needle), `Kit symbol ${kit.namespace}.${sym} missing from llms-full.txt`);
+  }
+}
+assert(totalGeos >= 82, `Expected >=82 kit geometries, got ${totalGeos}`);
+assert(totalCreators >= 22, `Expected >=22 kit create* helpers, got ${totalCreators}`);
+
+// 4. Explicitly verify high-value previously-undocumented primitives & conventions
+for (const requiredToken of [
+  'RecessedCoveGeometry',
+  'createRecessedCove',
+  'RecessedLinearChannelGeometry',
+  'createRecessedLinearChannel',
+  'ShowerEnclosureGeometry',
+  'ShowerFixtureOptions',
+  'ShowerFixtureGeometry',
+  'LightFixtureGeometry',
+  'createLightFixtureGroup',
+  'BathAccessoryGeometry',
+  'ClosetSystemGeometry',
+  'top-to-bottom',
+]) {
+  assert(existing.includes(requiredToken), `Required discoverability token "${requiredToken}" missing from docs/three-live.md`);
+  assert(actualLlms.includes(requiredToken), `Required discoverability token "${requiredToken}" missing from llms.txt`);
+  assert(actualLlmsFull.includes(requiredToken), `Required discoverability token "${requiredToken}" missing from llms-full.txt`);
+}
+console.log(`   [PASS] All ${totalGeos} kit geometries, ${totalCreators} create* helpers, and key conventions verified`);
+
+// 5. Verify every core observedAttribute & key opt-in plugin attributes appear in docs/three-live.md & llms-full.txt
+assert(attrCatalog.coreAttributes.length >= 90, `Expected >=90 core observedAttributes, got ${attrCatalog.coreAttributes.length}`);
+for (const attr of attrCatalog.coreAttributes) {
+  const needle = `\`${attr}\``;
+  assert(existing.includes(needle), `Core observedAttribute "${attr}" missing from docs/three-live.md`);
+  assert(actualLlmsFull.includes(needle), `Core observedAttribute "${attr}" missing from llms-full.txt`);
+}
+for (const pluginAttr of [
+  'layers-ui',
+  'hidden-layers',
+  'solo-layer',
+  'navigation',
+  'ambient-occlusion',
+  'section-axis',
+  'explode',
+  'spatial-measure',
+  'texture-pack',
+]) {
+  const needle = `\`${pluginAttr}\``;
+  assert(existing.includes(needle), `Plugin attribute "${pluginAttr}" missing from docs/three-live.md`);
+  assert(actualLlmsFull.includes(needle), `Plugin attribute "${pluginAttr}" missing from llms-full.txt`);
+}
+console.log(`   [PASS] All ${attrCatalog.coreAttributes.length} core attributes and plugin attributes verified`);

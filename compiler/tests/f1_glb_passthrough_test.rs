@@ -45,7 +45,7 @@ use three_live_compiler::glb_compress::{
 };
 use three_live_compiler::html_export::{
     inspect_glb_features, plan_export_scripts, HtmlExportOptions, HtmlPayload, HtmlRenderer,
-    PLUGIN_LIGHTING_BUNDLE, PLUGIN_MESHOPT_BUNDLE, PLUGIN_PROCEDURAL_BUNDLE,
+    PLUGIN_LAYERS_BUNDLE, PLUGIN_LIGHTING_BUNDLE, PLUGIN_MESHOPT_BUNDLE, PLUGIN_PROCEDURAL_BUNDLE,
     PLUGIN_WALKTHROUGH_BUNDLE, RUNTIME_WEBGL_VIEWER_BUNDLE, RUNTIME_WEBGPU_BUNDLE,
 };
 use three_live_compiler::kernels::{decode_base64_str, decode_png_rgba, encode_base64};
@@ -360,6 +360,7 @@ fn make_stub_dist_dir(parent: &Path) -> PathBuf {
         PLUGIN_PROCEDURAL_BUNDLE,
         PLUGIN_LIGHTING_BUNDLE,
         PLUGIN_WALKTHROUGH_BUNDLE,
+        PLUGIN_LAYERS_BUNDLE,
         "three-live-interactivity.min.js",
         "three-live-mirrors.min.js",
     ] {
@@ -1602,6 +1603,124 @@ fn f1_cli_raw_glb_standalone_html_optimizes_auto_inlines_and_script_warnings() {
         warn_err.contains("--procedural-textures=defer has no effect"),
         "missing proc warning: {warn_err}"
     );
+}
+
+#[test]
+fn cli_convert_html_preserves_glb_meshopt_deferred_procedural_and_auto_inlines_layers() {
+    let tmp = TempDir::new("html_preserve_meshopt_defer_layers");
+    let dist = make_stub_dist_dir(tmp.path());
+
+    // Step 1: Compile a real JS scene with procedural material + extras.xr.layers using
+    // `--compress=meshopt --procedural-textures=defer` into `compiled.glb`.
+    let js_path = tmp.path().join("house.js");
+    let glb_path = tmp.path().join("compiled.glb");
+    fs::write(
+        &js_path,
+        r#"
+        scene.userData.xr = { layers: ['Walls', 'Roof'] };
+        const mat = THREE.ProceduralTexture.brick({ size: 32, seed: 7 });
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.2), mat);
+        wall.name = 'NorthWall';
+        wall.userData.xr = { layer: 'Walls' };
+        scene.add(wall);
+        "#,
+    )
+    .unwrap();
+
+    let r_compile = Command::new(cli_bin())
+        .args([
+            "convert",
+            js_path.to_str().unwrap(),
+            "-o",
+            glb_path.to_str().unwrap(),
+            "--compress=meshopt",
+            "--procedural-textures=defer",
+        ])
+        .output()
+        .expect("compile deferred meshopt glb");
+    assert!(
+        r_compile.status.success(),
+        "compile stderr: {}",
+        String::from_utf8_lossy(&r_compile.stderr)
+    );
+    let compiled_bytes = fs::read(&glb_path).unwrap();
+    let (compiled_json, _) = unpack_glb(&compiled_bytes);
+    let has_ext = |j: &Value, name: &str| {
+        j.get("extensionsUsed")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name)))
+    };
+    assert!(has_ext(&compiled_json, "EXT_meshopt_compression"), "input GLB must use meshopt");
+    assert!(
+        has_ext(&compiled_json, "KHR_mesh_quantization"),
+        "input GLB must use KHR_mesh_quantization"
+    );
+    assert_eq!(compiled_json["images"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(compiled_json["materials"][0]["extras"]["xr"]["material"]["deferred"], json!(true));
+
+    // Step 2: Run `three-live-cli convert -f html compiled.glb -o out.html` with NO
+    // `--compress` and NO `--procedural-textures=defer`. Must preserve meshopt,
+    // quantization, and deferred procedural material verbatim AND auto-inline
+    // meshopt + procedural + layers bundles!
+    let out_html = tmp.path().join("out.html");
+    let r_html = Command::new(cli_bin())
+        .args([
+            "convert",
+            "-f",
+            "html",
+            glb_path.to_str().unwrap(),
+            "-o",
+            out_html.to_str().unwrap(),
+            "--dist-dir",
+            dist.to_str().unwrap(),
+        ])
+        .output()
+        .expect("convert glb to html");
+    assert!(r_html.status.success(), "html stderr: {}", String::from_utf8_lossy(&r_html.stderr));
+    let html = fs::read_to_string(&out_html).unwrap();
+    assert!(html.contains(RUNTIME_WEBGPU_BUNDLE), "missing runtime bundle");
+    assert!(html.contains(PLUGIN_MESHOPT_BUNDLE), "missing auto-inlined meshopt bundle");
+    assert!(html.contains(PLUGIN_PROCEDURAL_BUNDLE), "missing auto-inlined procedural bundle");
+    assert!(html.contains(PLUGIN_LAYERS_BUNDLE), "missing auto-inlined layers bundle");
+
+    let embedded_glb = extract_html_glb(&html);
+    assert_eq!(
+        embedded_glb, compiled_bytes,
+        "convert -f html in.glb must preserve pre-compressed deferred GLB verbatim"
+    );
+    let (emb_json, _) = unpack_glb(&embedded_glb);
+    assert!(has_ext(&emb_json, "EXT_meshopt_compression"));
+    assert!(has_ext(&emb_json, "KHR_mesh_quantization"));
+    assert_eq!(emb_json["images"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(emb_json["materials"][0]["extras"]["xr"]["material"]["deferred"], json!(true));
+
+    // Step 3: Explicit `--layers-ui` on a plain GLB emits attribute & auto-inlines layers bundle.
+    let plain_glb = pack_glb(&json!({"asset": {"version": "2.0"}}), &[]);
+    let plain_path = tmp.path().join("plain.glb");
+    let layers_html = tmp.path().join("plain_layers.html");
+    fs::write(&plain_path, &plain_glb).unwrap();
+    let r_layers = Command::new(cli_bin())
+        .args([
+            "convert",
+            "-f",
+            "html",
+            "--layers-ui=top-right collapsed",
+            plain_path.to_str().unwrap(),
+            "-o",
+            layers_html.to_str().unwrap(),
+            "--dist-dir",
+            dist.to_str().unwrap(),
+        ])
+        .output()
+        .expect("convert plain glb with --layers-ui");
+    assert!(
+        r_layers.status.success(),
+        "layers-ui stderr: {}",
+        String::from_utf8_lossy(&r_layers.stderr)
+    );
+    let lhtml = fs::read_to_string(&layers_html).unwrap();
+    assert!(lhtml.contains(PLUGIN_LAYERS_BUNDLE), "--layers-ui must auto-inline layers bundle");
+    assert!(lhtml.contains("layers-ui=\"top-right collapsed\""));
 }
 
 // ---------------------------------------------------------------------------

@@ -21,6 +21,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const {
+  extractAttributeAndPluginCatalog,
+  extractKitCatalog,
+  renderLlmsDiscoverabilitySummary,
+  syncDiscoverabilityDocs,
+} = require('./sync_discoverability_docs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -32,7 +38,12 @@ function stripLeadingLicenseComment(markdown) {
     .trim();
 }
 
-function buildLlmsIndex() {
+function buildLlmsIndex(rootDir = ROOT_DIR) {
+  const kitCatalog = extractKitCatalog(rootDir);
+  const attrCatalog = extractAttributeAndPluginCatalog(rootDir);
+  const totalGeos = kitCatalog.reduce((n, k) => n + k.geometries.length, 0);
+  const discoverability = renderLlmsDiscoverabilitySummary(kitCatalog, attrCatalog);
+
   return [
     '# Three-Live & XR-Live (`<three-live>` / `<xr-live>`)',
     '',
@@ -55,9 +66,11 @@ function buildLlmsIndex() {
     '- [LLM & Agent Authoring Guide (`docs/llm-guide.md`)](https://github.com/google/three-live/blob/main/docs/llm-guide.md): Copy-paste system prompt snippet, allowed `THREE.*` constructors, CLI/MCP `--limits-profile` & `--engine node` options, and diagnostic codes (`TL100`–`TL606`).',
     '- [Standalone Sandbox & R3F Guide (`docs/sandbox.md`)](https://github.com/google/three-live/blob/main/docs/sandbox.md): Renderer-independent `three-live/sandbox` and `three-live/r3f` APIs, fail-closed `limits` presets (`strict`/`web`/`studio`), and `' + "'structured'" + '` vs `' + "'glb'" + '` transfer.',
     '- [`<three-live>` Reference (`docs/three-live.md`)](https://github.com/google/three-live/blob/main/docs/three-live.md): Attributes, `<model-viewer>` drop-in API, `KHR_interactivity` authoring, PBR Next, HDRI, multi-light `shadow-maps`, animations, opt-in `three-live-tsl` loop-free `THREE.TSL` node materials, and Worker/iframe sandboxing.',
-    '- [Domain Kits Visual Catalog (`docs/kits-gallery.md`)](https://github.com/google/three-live/blob/main/docs/kits-gallery.md): Rendered catalog of all 82 parametric constructors across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, `THREE.Interior`, `THREE.Landscape`, and `THREE.Furniture` (live 3D inspector at `https://google.github.io/three-live/kits/`).',
+    `- [Domain Kits Visual Catalog (\`docs/kits-gallery.md\`)](https://github.com/google/three-live/blob/main/docs/kits-gallery.md): Rendered catalog of all ${totalGeos} parametric constructors across \`THREE.Mechanical\`, \`THREE.Architecture\`, \`THREE.Industrial\`, \`THREE.Science\`, \`THREE.Interior\`, \`THREE.Landscape\`, and \`THREE.Furniture\` (live 3D inspector at \`https://google.github.io/three-live/kits/\`).`,
     '- [`<xr-live>` Spatial Computing & Plugins Guide (`docs/xr-live.md`)](https://github.com/google/three-live/blob/main/docs/xr-live.md): Canonical `userData.xr` traits, all 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), the 6 `xr-live-sim` simulation plugins, the opt-in `xr-live-webgpu` Gaussian Splatting compute & render accelerator, `<div slot="spatial">` cards, depth/physics, 25-joint hands, and native mobile bridges.',
     '- [Developer Cookbook (`docs/cookbook.md`)](https://github.com/google/three-live/blob/main/docs/cookbook.md): Copy-pasteable end-to-end recipes.',
+    '',
+    discoverability,
     '',
     '## Agent Skills & Repository Rules',
     '',
@@ -68,7 +81,7 @@ function buildLlmsIndex() {
   ].join('\n');
 }
 
-function buildLlmsFull() {
+function buildLlmsFull(rootDir = ROOT_DIR) {
   const sources = [
     'docs/llm-guide.md',
     'skills/three-live-authoring/references/xr-traits-and-plugins.md',
@@ -85,7 +98,7 @@ function buildLlmsFull() {
   ];
 
   for (const relPath of sources) {
-    const absPath = path.join(ROOT_DIR, relPath);
+    const absPath = path.join(rootDir, relPath);
     if (!fs.existsSync(absPath)) {
       throw new Error(`Missing source doc for llms-full.txt: ${relPath}`);
     }
@@ -104,6 +117,7 @@ function buildLlmsFull() {
 }
 
 function generateLlmsFiles() {
+  syncDiscoverabilityDocs();
   const llmsTxt = buildLlmsIndex();
   const llmsFullTxt = buildLlmsFull();
 
@@ -127,4 +141,4 @@ if (require.main === module) {
   generateLlmsFiles();
 }
 
-module.exports = { generateLlmsFiles };
+module.exports = { buildLlmsFull, buildLlmsIndex, generateLlmsFiles };

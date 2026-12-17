@@ -72,7 +72,7 @@ bundles and entry points.
 | `orientation` | `string` | `three-live-viewer`+ | Model rotation `"roll pitch yaw"` (radians unless `deg`, e.g. `"0deg 0deg 90deg"`), a YXZ Euler applied after `scale`. |
 | `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit `"theta phi radius"`, matching `<model-viewer>`: `theta` is the azimuth around +Y, `phi` is the **polar angle from +Y** (`0deg` = top-down, `90deg` = level with the target), e.g. `"45deg 70deg 3m"`. JSON form takes degrees too: `{"theta": 45, "phi": 70, "distance": 3}`. Default `"0deg 75deg 105%"` (`<model-viewer>`'s default); a `%` radius is relative to the ideal framing distance `boundingSphereRadius / sin(fov / 2)`; `auto` means the default (`0deg`, `75deg`, and the default distance: `105%`, or `3m` in absolute distance mode). |
 | `camera-target` | `string` | `three-live-viewer`+ | Orbit center coordinate `"x y z"` (e.g. `"0m 1.5m 0m"`). `"auto"` or removing the attribute returns the pivot to the model bounding center (the default). Like `<model-viewer>`, `auto-rotate` spins the model about this target, and the framing sphere (default distance) is measured about the target at load. |
-| `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `interior`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
+| `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `interior`, `landscape`, `furniture`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
 | `min-camera-orbit` | `string` | `three-live-viewer`+ | Lower bounds for camera orbit `"theta phi radius"` (e.g. `"-45deg 0deg 1m"` or `"auto 0deg auto"`). |
 | `max-camera-orbit` | `string` | `three-live-viewer`+ | Upper bounds for camera orbit (e.g. `"auto 90deg auto"` prevents orbiting beneath the ground plane). |
 | `field-of-view` | `string` | `three-live-viewer`+ | Vertical field of view angle (default `"30deg"`), clamped to `min-field-of-view` / `max-field-of-view` like `<model-viewer>`. `camera-orbit`, `camera-target`, `field-of-view` and their limits accept `calc()` and `env(window-scroll-y)` (0 at the top of the page, 1 at the bottom; re-evaluated on scroll), e.g. `camera-orbit="calc(env(window-scroll-y) * 180deg) 75deg 3m"`. |
@@ -120,6 +120,189 @@ bundles and entry points.
 | `max-local-shadow-lights` | `number \| "auto"` | `three-live-viewer`+ | Caps simultaneous shadow-casting local punctual lights (`0`–`16`, default `4` or active `quality` preset). Nearest-to-camera selection with hysteresis ships with `three-live/lighting` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`); the lean `three-live-viewer` keeps the first N authored shadow lights until it loads. |
 | `section-cap` | `"none" \| "solid"` | `three-live-studio` | `"solid"` fills the cut faces of closed meshes with flat poché caps (`section-cap-color`, default `#6b7280`) while `section-plane` is active; drawn in the WebGL2 pass. |
 <!-- mdformat on -->
+
+<!-- BEGIN:AUTO-GEN-ATTRS -->
+<!-- Auto-generated from three-live/src/three-live-element.ts, plugin sources, package.json, and docs/parity.json by scripts/sync_discoverability_docs.js. Do not edit by hand. -->
+
+### Complete `<three-live>` Attribute & Opt-In Plugin Index
+
+Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attributes**), plugin attribute observers (**46 plugin attributes**), and [`docs/parity.json`](parity.json).
+
+#### Opt-In Plugins & Sidecar Bundles
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Import Subpath | Bundle (`dist/`) | Observed Attributes | Purpose |
+| :--- | :--- | :--- | :--- |
+| `three-live/studio` | `three-live-studio.min.js` | — | Studio visual add-ons bundle (hotspots, PBR Next, HDRI, shadows, bloom, outlines, variants, LOD). |
+| `three-live/cad` | `three-live-cad.min.js` | — | Parametric CAD primitives (`SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, `CSG`). |
+| `three-live/kits` | `three-live-kits.min.js` | — | All 7 parametric domain kits combined (`Architecture`, `Interior`, `Furniture`, `Landscape`, `Mechanical`, `Industrial`, `Science`). |
+| `three-live/procedural` | `three-live-procedural.min.js` | — | `THREE.ProceduralTexture` PBR presets and viewer-side deferred procedural hydration (`--procedural-textures=defer`). |
+| `three-live/animation` | `three-live-animation.min.js` | — | `KHR_animation_pointer` playback, GPU skinning/morphs, and animated/skinned USDZ export (opt-in for `three-live-viewer`). |
+| `three-live/ai` | `three-live-ai.min.js` | `texture-pack` | AI authoring helpers and `texture-pack` loader (`three-live/ai`). |
+| `three-live/assets` | `three-live-assets.min.js` | — | Host-side GLB asset resolver (`userData.asset = { id, fit, anchor, variant, materialOverrides }`). |
+| `three-live/edits` | `three-live-edits.min.js` | — | Host-side non-destructive scene edit stack (`three-live/edits`). |
+| `three-live/walkthrough` | `three-live-walkthrough.min.js` | `navigation`, `eye-height`, `crouch-height`, `auto-crouch`, `camera-start`, `walk-speed`, `walk-fov`, `arrow-keys`, `turn-speed`, `key-bindings`, `max-glide-distance`, `jump-speed`, `gravity`, `collision`, `collision-max-mesh-tris`, `interact-distance`, `auto-open-doors`, `bookmarks-ui` | First-person walkthrough, free-flight, click-to-glide, collision, bookmarks, and remappable keyboard turning. |
+| `three-live/lighting` | `three-live-lighting.min.js` | — | Procedural daylight, moods, sky/solar ephemeris, fog, adaptive exposure, `MOZ_lightmap`, and `LocalLightPool` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`; opt-in for `three-live-viewer`). |
+| `three-live/meshopt` | `three-live-meshopt.min.js` | — | Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`). |
+| `three-live/mirrors` | `three-live-mirrors.min.js` | — | Off-axis real-time planar reflections (`userData.xr.planarMirror`; opt-in for `three-live-viewer`). |
+| `three-live/postprocessing` | `three-live-postprocessing.min.js` | — | Dual-Kawase HDR bloom and inverted-hull silhouette outlines (opt-in for `three-live-viewer`). |
+| `three-live/interactivity` | `three-live-interactivity.min.js` | — | Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`). |
+| `three-live/layers` | `three-live-layers.min.js` | `layers-ui`, `hidden-layers`, `solo-layer` | Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel. |
+| `three-live/section` | `three-live-section.min.js` | `section-axis`, `section-offset`, `section-ui`, `section-plane` | Axis-aligned section-plane controller and optional interactive `section-ui` slider. |
+| `three-live/explode` | `three-live-explode.min.js` | `explode`, `explode-mode`, `explode-scale` | Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`). |
+| `three-live/measure` | `three-live-measure.min.js` | `spatial-measure`, `measure-unit`, `measure-scale` | Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`). |
+| `three-live/tsl` | `three-live-tsl.min.js` | — | Loop-free `THREE.TSL` / `MeshStandardNodeMaterial` procedural shaders (`extras.tsl`). |
+<!-- mdformat on -->
+
+#### Full Observed Attribute Parity Matrix
+
+Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json) attribute parity; untracked web-only plugin DOM attributes show `—` for iOS/Android (native runtime equivalents are tracked under `runtime`/`bundle` entries in `docs/parity.json`).
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Attribute | Owner / Bundle | Web | iOS | Android |
+| :--- | :--- | :---: | :---: | :---: |
+| `src` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `ios-src` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `script-src` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `sandbox` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `capabilities` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `allow-client-scripts` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `poster` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `reveal` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `loading` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `touch-action` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `alt` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `interaction-prompt` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `interaction-prompt-style` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `bounds` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `camera-controls` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `disable-zoom` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `disable-pan` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `disable-tap` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `orbit-sensitivity` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `interpolation-decay` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `camera-target` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `camera-projection` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `min-camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `max-camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `camera-fit-fill` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `selected-mesh` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `ar` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `ar-modes` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `ar-scale` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `ar-placement` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `ar-usdz-max-texture-size` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `exposure` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `exposure-min` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `exposure-max` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `exposure-speed` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `max-dpr` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `texture-anisotropy` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `shadow-intensity` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `shadow-softness` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `tone-mapping` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `time-of-day` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `mood` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `sun-azimuth` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `daylight-lamps` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `daylight-controls` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `sky` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `sky-clouds` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `ibl-neutrality` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `solar-latitude` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `solar-longitude` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `solar-date` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `solar-tz` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `north-yaw` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `fog` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `bloom` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `bloom-threshold` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `bloom-radius` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `outline` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `outline-selected` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `outline-color` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `environment-image` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `skybox-image` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `autoplay` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `animation-name` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `variant-name` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `auto-rotate` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `auto-rotate-delay` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `rotation-per-second` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `renderer` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `shadow-maps` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `shadow-map-size` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `max-local-shadow-lights` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `max-active-local-lights` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `quality` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `section-plane` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `section-gizmo` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `section-cap` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `section-cap-color` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `cutaway` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `min-field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `max-field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `pan-sensitivity` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `zoom-sensitivity` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `with-credentials` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `interaction-prompt-threshold` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `a11y` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `animation-crossfade-duration` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `generate-schema` | `ThreeLiveElement` (core) | ✓ | — | — |
+| `orientation` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `scale` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `skybox-height` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `ambient-occlusion` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `ambient-occlusion-intensity` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `ambient-occlusion-radius` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `ambient-occlusion-quality` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `navigation` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `eye-height` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `crouch-height` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `auto-crouch` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `camera-start` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `walk-speed` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `walk-fov` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `arrow-keys` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `turn-speed` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `key-bindings` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `max-glide-distance` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `jump-speed` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `gravity` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `collision` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `collision-max-mesh-tris` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | ✓ | ✓ |
+| `interact-distance` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `auto-open-doors` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `bookmarks-ui` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `layers-ui` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
+| `hidden-layers` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
+| `solo-layer` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
+| `section-axis` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |
+| `section-offset` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |
+| `section-ui` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |
+| `explode` | `three-live/explode` (`three-live-explode.min.js`) | ✓ | ✓ | ✓ |
+| `explode-mode` | `three-live/explode` (`three-live-explode.min.js`) | ✓ | ✓ | ✓ |
+| `explode-scale` | `three-live/explode` (`three-live-explode.min.js`) | ✓ | ✓ | ✓ |
+| `spatial-measure` | `three-live/measure` (`three-live-measure.min.js`) | ✓ | ✓ | ✓ |
+| `measure-unit` | `three-live/measure` (`three-live-measure.min.js`) | ✓ | ✓ | ✓ |
+| `measure-scale` | `three-live/measure` (`three-live-measure.min.js`) | ✓ | ✓ | ✓ |
+| `texture-pack` | `three-live/ai` (`three-live-ai.min.js`) | ✓ | — | — |
+| `xr-mode` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `xr-depth` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `xr-hands` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `xr-simulator` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `xr-profile` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `xr-environment` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | ✓ | ✓ |
+| `sound-feedback` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `shared-room-voice` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `webmcp` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `webmcp-allow-depth` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+| `webmcp-omit-pose` | `three-live/xr-engine` (`three-live-xr.min.js`) | ✓ | — | — |
+<!-- mdformat on -->
+
+<!-- END:AUTO-GEN-ATTRS -->
 
 --------------------------------------------------------------------------------
 
@@ -834,3 +1017,355 @@ assets to be located.
     execution watchdog. Trusted hosts can adjust these with
     `ThreeLiveElement.sandboxLimits` (`'strict' | 'web' | 'studio'` or partial
     overrides) on Web, or `--limits-profile` / `--max-*` in `three-live-cli`.
+
+--------------------------------------------------------------------------------
+
+<!-- BEGIN:AUTO-GEN-KITS -->
+<!-- Auto-generated from three-live/src/kits/*.ts by scripts/sync_discoverability_docs.js. Do not edit by hand. -->
+
+## Domain Kits Primitive, Helper & Option Enum Reference
+
+All **7 parametric domain kits** (**82 `*Geometry` constructors** and **22 `create*` helpers**) are opt-in via `<three-live kits="architecture,interior,...">` (or `kits="all"`) and a-la-carte imports (`three-live/kits/<name>` or `three-live/kits`).
+
+### `THREE.Architecture` (`kits="architecture"` / `three-live/kits/architecture` / `three-live-kit-architecture.min.js`)
+
+Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, elevators, and recessed ceiling coves/channels.
+
+- `createRecessedCove(options?: RecessedCoveOptions)` returns a geometry named `RecessedCoveGeometry` (`profile: 'slot' | 'shelf' | 'recessed-led'`) recessed upward above the ceiling plane (`y >= 0`) with `geometry.userData.cutout` matching `SlabGeometry` openings.
+- `createRecessedLinearChannel(options?: RecessedLinearChannelOptions)` returns a geometry named `RecessedLinearChannelGeometry` (plaster-in channel + mud flanges + diffuser lens) with `geometry.userData.cutout` for `SlabGeometry`.
+- Use `THREE.Architecture.materials(geometry, spec)` to map named slots (e.g. `frame`, `glass`, `hardware`, `extFrame`, `intFrame`, `track`, `reveal`) cleanly onto multi-group kit geometries.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `WallGeometry` | Geometry | `WallOptions` | `baseboardSide`: 'both' \| 'front' \| 'back'; `corniceSide`: 'both' \| 'front' \| 'back'; `cutaway`: 'front' \| 'back'; `origin`: 'floor' \| 'center' |
+| `WallNetworkGeometry` | Geometry | `WallNetworkOptions` | `baseboardSide`: 'both' \| 'front' \| 'back'; `corniceSide`: 'both' \| 'front' \| 'back' |
+| `SlabGeometry` | Geometry | `SlabOptions` | `origin`: 'top' \| 'bottom' \| 'center' |
+| `StaircaseGeometry` | Geometry | `StaircaseOptions` | `mode`: 'straight' \| 'l-shape' \| 'u-shape' \| 'spiral' \| 'multi-flight' \| 'winder-l' \| 'winder-u'; `turn`: 'left' \| 'right'; `origin`: 'floor' \| 'center' |
+| `RoofGeometry` | Geometry | `RoofOptions` | `style`: `RoofStyle`; `origin`: 'eave' \| 'center' |
+| `DoorGeometry` | Geometry | `DoorOptions` | `style`: `DoorStyle`; `operation`: `DoorOperation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `slideSide`: 'left' \| 'right' \| 'bi-parting'; `handle`: `DoorHandleStyle`; `origin`: 'floor' \| 'center'; `part`: 'all' \| 'frame' \| 'leaves'; `pocketRecess`: 'proud' \| 'flush'; `grainDirection`: 'horizontal' \| 'vertical' |
+| `WindowGeometry` | Geometry | `WindowOptions` | `style`: `WindowStyle`; `hinge`: 'left' \| 'right'; `interiorFrame`: 'full' \| 'flush-return'; `origin`: 'center' \| 'sill' |
+| `RailingGeometry` | Geometry | `RailingOptions` | `style`: 'baluster' \| 'horizontal-bar' \| 'panel' \| 'cable'; `origin`: 'floor' \| 'center' |
+| `ColumnGeometry` | Geometry | `ColumnOptions` | `style`: 'tuscan' \| 'doric' \| 'fluted' \| 'square-pilaster' \| 'h-column'; `origin`: 'floor' \| 'center' |
+| `ArchwayGeometry` | Geometry | `ArchwayOptions` | `profile`: 'semicircular' \| 'segmental' \| 'pointed'; `origin`: 'floor' \| 'center' |
+| `createDoorGroup` | Helper | `DoorGroupOptions` | `style`: `DoorStyle`; `operation`: `DoorOperation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `slideSide`: 'left' \| 'right' \| 'bi-parting'; `handle`: `DoorHandleStyle`; `origin`: 'floor' \| 'center'; `part`: 'all' \| 'frame' \| 'leaves'; `pocketRecess`: 'proud' \| 'flush'; `grainDirection`: 'horizontal' \| 'vertical' |
+| `createWindowGroup` | Helper | `WindowGroupOptions` | `style`: `WindowStyle`; `hinge`: 'left' \| 'right'; `interiorFrame`: 'full' \| 'flush-return'; `origin`: 'center' \| 'sill' |
+| `createElevatorGroup` | Helper | `ElevatorGroupOptions` | `doorType`: 'bi-parting' \| 'single-slide' \| 'none' |
+| `createRecessedCove` | Helper | `RecessedCoveOptions` | `profile`: 'slot' \| 'shelf' \| 'recessed-led' |
+| `createRecessedLinearChannel` | Helper | `RecessedLinearChannelOptions` | keys: `length`, `width`, `depth`, `flange`, `lensInset` |
+<!-- mdformat on -->
+
+- **Utilities:** `codeStairSpec`, `materials`, `buildWallNetwork`
+
+<details><summary><strong>Exported Option Union Types (5)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `RoofStyle` | `'gable'` \| `'hip'` \| `'shed'` \| `'mansard'` \| `'gambrel'` \| `'flat-parapet'` |
+| `DoorStyle` | `'flush'` \| `'panel-1'` \| `'panel-2'` \| `'panel-4'` \| `'panel-6'` \| `'vision-lite'` \| `'half-lite'` \| `'french'` \| `'louvered'` \| `'arched'` |
+| `DoorOperation` | `'swing'` \| `'slider'` \| `'barn'` \| `'pocket'` \| `'bifold'` \| `'bypass'` \| `'sectional'` |
+| `DoorHandleStyle` | `'lever'` \| `'knob'` \| `'push-bar'` \| `'pull'` \| `'edge-pull'` \| `'recessed-pull'` \| `'none'` |
+| `WindowStyle` | `'fixed'` \| `'picture'` \| `'single-hung'` \| `'double-hung'` \| `'slider'` \| `'casement'` \| `'awning'` \| `'hopper'` \| `'mullion-grid'` \| `'arched'` \| `'round'` \| `'corner-90'` |
+<!-- mdformat on -->
+
+</details>
+
+### `THREE.Interior` (`kits="interior"` / `three-live/kits/interior` / `three-live-kit-interior.min.js`)
+
+Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, faucets, bath accessories, finish zones, appliances, light fixtures, fireplaces, and closet systems.
+
+- `ClosetSystemGeometry` stacks each column's `columns[].sections[]` **top-to-bottom** (index `0` sits directly under the top cap; the last entry sits at the bottom above the toe-kick).
+- `ShowerEnclosureGeometry` and `createShowerGroup` include integrated shower plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`); there is no standalone `ShowerFixtureGeometry` class.
+- `LightFixtureGeometry` and `createLightFixtureGroup` cover recessed cans, linear pendants, pendants, vanity bars, sconces, under-cabinet strips, track lights, and flush mounts (`LightFixtureType`).
+- `BathAccessoryGeometry` covers towel bars, heated towel rails, towel rings, toilet-paper holders, robe hooks, grab bars, and `'floating-shelf'` (`BathAccessoryType`).
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `CabinetGeometry` | Geometry | `CabinetOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `blindSide`: 'left' \| 'right'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `backPanelStyle`: 'plain' \| 'shaker' \| 'fluted' \| 'beadboard' |
+| `CabinetRunGeometry` | Geometry | `CabinetRunOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `align`: 'center' \| 'left' |
+| `CountertopGeometry` | Geometry | `CountertopGeometryOptions` | `sideSplash`: 'none' \| 'left' \| 'right' \| 'both'; `edgeProfile`: `CountertopEdgeProfile`; `waterfall`: 'none' \| 'left' \| 'right' \| 'both' |
+| `VanityGeometry` | Geometry | `VanityOptions` | `mounting`: 'floor' \| 'floating' \| 'legs' \| 'console'; `basinStyle`: 'undermount' \| 'vessel' \| 'drop-in' \| 'integrated-trough'; `basinShape`: 'rect' \| 'oval' \| 'round' \| 'trough'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `endPanels`: 'none' \| 'left' \| 'right' \| 'both' |
+| `ShowerEnclosureGeometry` | Geometry | `ShowerEnclosureOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`showerhead`: 'wall-round' \| 'wall-square' \| 'ceiling-rain-round' \| 'ceiling-rain-square' \| 'none'; `valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
+| `TubGeometry` | Geometry | `TubOptions` | `style`: `TubStyle`; `drainEnd`: 'left' \| 'right' \| 'center'; `apronStyle`: 'flat' \| 'fluted'; `filler`: 'floor-mount' \| 'deck-mount' \| 'wall-mount' |
+| `ToiletGeometry` | Geometry | `ToiletOptions` | `mount`: `ToiletMount`; `tank`: `ToiletTank`; `style`: `ToiletStyle`; `bowlShape`: `ToiletBowlShape`; `flush`: `ToiletFlush` |
+| `BathAccessoryGeometry` | Geometry | `BathAccessoryOptions` | `type`: `BathAccessoryType`; `profile`: 'round' \| 'square'; `shelfSlot`: 'glass' \| 'wood' \| 'metal' |
+| `SinkGeometry` | Geometry | `SinkOptions` | `category`: `SinkCategory`; `style`: `SinkStyle`; `shape`: `SinkShape`; `dividerHeight`: 'full' \| 'low'; `apronStyle`: 'flat' \| 'curved' \| 'fluted'; `drainboard`: 'left' \| 'right'; `drainPosition`: 'center' \| 'rear' \| 'rear-left' \| 'rear-right' |
+| `FaucetGeometry` | Geometry | `FaucetOptions` | `category`: `FaucetCategory`; `style`: `FaucetStyle`; `spoutProfile`: `FaucetSpoutProfile`; `sprayHead`: 'none' \| 'pull-down'; `handleStyle`: `FaucetHandleStyle`; `handlePosition`: 'right' \| 'left' \| 'top' \| 'front'; `escutcheon`: 'none' \| 'single-plate' \| 'rosettes' |
+| `FinishZoneGeometry` | Geometry | `FinishZoneOptions` | `plane`: 'wall' \| 'floor'; `pattern`: `FinishZonePattern` |
+| `ApplianceGeometry` | Geometry | `ApplianceOptions` | `type`: `ApplianceType`; `fuel`: 'induction' \| 'gas' \| 'radiant'; `controls`: 'top-hidden' \| 'front'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle` |
+| `LightFixtureGeometry` | Geometry | `LightFixtureOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
+| `FireplaceGeometry` | Geometry | `FireplaceOptions` | `style`: `FireplaceStyle` |
+| `ClosetSystemGeometry` | Geometry | `ClosetSystemOptions` | `columns[].sections[]` (top-to-bottom): `ClosetSectionSpec` ('hanging-single' \| 'hanging-double' \| 'shelves' \| 'drawers' \| 'shoe-rack'); `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `carcassInterior`: `InteriorMaterialSlot`; `carcassExterior`: `InteriorMaterialSlot` |
+| `createMaterial` | Helper | — | — |
+| `createCabinetGroup` | Helper | `CabinetGroupOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `blindSide`: 'left' \| 'right'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `backPanelStyle`: 'plain' \| 'shaker' \| 'fluted' \| 'beadboard'; `hinge`: 'left' \| 'right' |
+| `createCabinetRunGroup` | Helper | `CabinetRunOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `align`: 'center' \| 'left' |
+| `createToiletGroup` | Helper | `ToiletGroupOptions` | `mount`: `ToiletMount`; `tank`: `ToiletTank`; `style`: `ToiletStyle`; `bowlShape`: `ToiletBowlShape`; `flush`: `ToiletFlush` |
+| `createVanityGroup` | Helper | `VanityGroupOptions` | `mounting`: 'floor' \| 'floating' \| 'legs' \| 'console'; `basinStyle`: 'undermount' \| 'vessel' \| 'drop-in' \| 'integrated-trough'; `basinShape`: 'rect' \| 'oval' \| 'round' \| 'trough'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `endPanels`: 'none' \| 'left' \| 'right' \| 'both' |
+| `createShowerGroup` | Helper | `ShowerGroupOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`showerhead`: 'wall-round' \| 'wall-square' \| 'ceiling-rain-round' \| 'ceiling-rain-square' \| 'none'; `valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
+| `createLightFixtureGroup` | Helper | `LightFixtureGroupOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
+<!-- mdformat on -->
+
+- **Utilities:** `materials`, `standardClearances`
+
+<details><summary><strong>Exported Option Union Types (29)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `InteriorMaterialSlot` | `'cabinet_box'` \| `'cabinet_interior'` \| `'toe_kick'` \| `'cabinet_front'` \| `'countertop'` \| `'backsplash'` \| `'hardware'` \| `'reveal'` \| `'glass'` \| `'mirror_frame'` \| `'mirror_glass'` \| `'ceramic'` \| `'basin'` \| `'toilet_seat'` \| `'tile'` \| `'shower_pan'` \| `'shower_niche'` \| `'metal'` \| `'wood'` \| `'appliance_body'` \| `'appliance_trim'` \| `'emissive'` |
+| `InteriorFinishPreset` | `'polished-chrome'` \| `'brushed-nickel'` \| `'matte-black'` \| `'brushed-brass'` \| `'satin-brass'` \| `'champagne-bronze'` \| `'oil-rubbed-bronze'` \| `'brushed-stainless'` \| `'gunmetal'` \| `'porcelain-white'` \| `'porcelain-matte-white'` \| `'porcelain-matte-black'` \| `'stainless-steel'` \| `'fireclay-white'` \| `'cast-iron-enameled'` \| `'composite-matte-black'` \| `'composite-stone'` \| `'hammered-copper'` \| `'acrylic-white'` \| `'solid-surface-matte'` \| `'white-oak'` \| `'walnut'` \| `'maple-interior'` \| `'matte-white'` \| `'satin-white'` \| `'warm-gray'` \| `'shadow-reveal'` \| `'charcoal'` \| `'sage-green'` \| `'navy'` \| `'honed-marble'` \| `'polished-marble'` \| `'white-quartz'` \| `'soapstone'` \| `'concrete'` \| `'butcher-block'` \| `'terrazzo'` \| `'clear-glass'` \| `'frosted-glass'` \| `'reeded-glass'` \| `'smoked-glass'` \| `'mirror'` \| `'white-ceramic-tile'` \| `'matte-porcelain-tile'` \| `'hex-mosaic-tile'` \| `'herringbone-tile'` \| `'plaster-white'` \| `'warm-led'` |
+| `InteriorClearanceStandard` | `'nkba'` \| `'ada'` \| `'metric-eu'` |
+| `CabinetType` | `'base'` \| `'upper'` \| `'tall'` \| `'island'` \| `'bridge'` \| `'sink-base'` \| `'appliance-tall'` \| `'corner-blind'` \| `'corner-diagonal'` \| `'corner-l'` \| `'floating'` \| `'open-shelf'` |
+| `CabinetDoorStyle` | `'slab'` \| `'shaker'` \| `'slim-shaker'` \| `'recessed'` \| `'raised-panel'` \| `'beveled'` \| `'beadboard'` \| `'fluted'` \| `'louvered'` \| `'glass'` \| `'j-pull'` \| `'gola'` |
+| `CabinetHardwareStyle` | `'none'` \| `'push-to-open'` \| `'integrated-j'` \| `'gola-channel'` \| `'knob'` \| `'bar'` \| `'edge'` \| `'cup'` \| `'recessed'` \| `'ring'` |
+| `CabinetConstruction` | `'frameless'` \| `'face-frame'` |
+| `CabinetOverlay` | `'full'` \| `'partial'` \| `'inset'` \| `'beaded-inset'` |
+| `CabinetBaseStyle` | `'toe-kick'` \| `'none'` \| `'plinth'` \| `'legs'` \| `'tapered-legs'` |
+| `CountertopEdgeProfile` | `'square'` \| `'eased'` \| `'beveled'` \| `'bullnose'` \| `'half-bullnose'` \| `'ogee'` \| `'mitered-apron'` |
+| `VanityMirrorShape` | `'rect'` \| `'rounded-rect'` \| `'pill'` \| `'round'` \| `'arch'` |
+| `TubStyle` | `'freestanding'` \| `'freestanding-oval'` \| `'freestanding-rect'` \| `'freestanding-slipper'` \| `'alcove'` \| `'drop-in'` \| `'undermount'` \| `'corner'` \| `'clawfoot'` \| `'japanese-soaking'` |
+| `ToiletMount` | `'floor'` \| `'wall-hung'` |
+| `ToiletTank` | `'two-piece'` \| `'one-piece'` \| `'tankless'` \| `'concealed'` \| `'flushometer'` |
+| `ToiletStyle` | `'skirted'` \| `'standard'` \| `'square-modern'` |
+| `ToiletBowlShape` | `'elongated'` \| `'round'` \| `'d-shape'` |
+| `ToiletFlush` | `'lever-left'` \| `'lever-right'` \| `'top-dual-button'` \| `'wall-plate-rect'` \| `'wall-plate-round'` \| `'sensor'` \| `'none'` |
+| `BathAccessoryType` | `'towel-bar'` \| `'heated-towel-rail'` \| `'towel-ring'` \| `'tp-holder'` \| `'robe-hook'` \| `'grab-bar'` \| `'floating-shelf'` |
+| `SinkCategory` | `'kitchen'` \| `'bathroom'` \| `'utility'` |
+| `SinkStyle` | `'undermount'` \| `'drop-in'` \| `'apron-front'` \| `'vessel'` \| `'pedestal'` \| `'wall-hung'` |
+| `SinkShape` | `'rect'` \| `'oval'` \| `'round'` \| `'d-shape'` \| `'trough'` |
+| `FaucetCategory` | `'kitchen'` \| `'bathroom'` \| `'tub'` |
+| `FaucetStyle` | `'gooseneck'` \| `'low-arc'` \| `'wall-mount'` \| `'floor-tub-filler'` \| `'vessel-tall'` \| `'commercial-spring'` |
+| `FaucetSpoutProfile` | `'round'` \| `'square'` \| `'flat-waterfall'` |
+| `FaucetHandleStyle` | `'lever'` \| `'pin-lever'` \| `'cross'` \| `'knob'` |
+| `FinishZonePattern` | `'flat'` \| `'slat-wall'` \| `'board-and-batten'` \| `'wainscoting'` \| `'picture-frame'` \| `'beadboard'` |
+| `ApplianceType` | `'refrigerator'` \| `'wine-cooler'` \| `'range'` \| `'cooktop'` \| `'wall-oven'` \| `'microwave'` \| `'range-hood'` \| `'dishwasher'` \| `'washer'` \| `'dryer'` |
+| `LightFixtureType` | `'recessed'` \| `'linear-pendant'` \| `'pendant'` \| `'vanity-bar'` \| `'sconce'` \| `'under-cabinet-strip'` \| `'track'` \| `'flush-mount'` |
+| `FireplaceStyle` | `'linear-recessed'` \| `'corner-2sided'` \| `'peninsula-3sided'` \| `'traditional-mantel'` |
+<!-- mdformat on -->
+
+</details>
+
+### `THREE.Furniture` (`kits="furniture"` / `three-live/kits/furniture` / `three-live-kit-furniture.min.js`)
+
+Sofas, lounge chairs, beds, nightstands, tables, dining sets, chairs, desks, stools, credenzas, rugs, lamps, and planters.
+
+- Pass `THREE.Furniture.materials(geometry, spec)` (or `createMaterial(preset, overrides)`) to resolve semantic slots (`wood`, `upholstery`, `metal`, `glass`, `stone`, `emissive`, `shade`, etc.) from built-in `FINISH_PRESETS`.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `SofaGeometry` | Geometry | `SofaOptions` | `detail`: `FurnitureDetail`; `shape`: `SofaShape`; `arms`: `SofaArmStyle`; `back`: `SofaBackStyle`; `legs`: `SofaLegStyle` |
+| `LoungeChairGeometry` | Geometry | `LoungeChairOptions` | `detail`: `FurnitureDetail`; `type`: `LoungeChairType`; `arms`: `LoungeChairArmStyle`; `legs`: `LoungeChairLegStyle` |
+| `BedGeometry` | Geometry | `BedOptions` | `detail`: `FurnitureDetail`; `size`: `BedSize`; `frame`: `BedFrameStyle`; `headboard`: `BedHeadboardStyle`; `legs`: `BedLegStyle` |
+| `NightstandGeometry` | Geometry | `NightstandOptions` | `detail`: `FurnitureDetail`; `storage`: `NightstandStorageStyle`; `base`: `CaseBaseStyle`; `frontStyle`: `CaseFrontStyle`; `hardware`: `CaseHardwareStyle`; `topEdge`: `TopEdgeStyle` |
+| `TableGeometry` | Geometry | `TableOptions` | `detail`: `FurnitureDetail`; `topShape`: `TableTopShape`; `topEdge`: `TopEdgeStyle`; `base`: `TableBaseStyle` |
+| `ChairGeometry` | Geometry | `ChairOptions` | `detail`: `FurnitureDetail`; `base`: `ChairBaseStyle`; `back`: `ChairBackStyle`; `arms`: `ChairArmStyle`; `seat`: `ChairSeatStyle` |
+| `DeskGeometry` | Geometry | `DeskOptions` | `detail`: `FurnitureDetail`; `base`: `DeskBaseStyle`; `topEdge`: `TopEdgeStyle`; `returnSide`: 'none' \| 'left' \| 'right' |
+| `StoolGeometry` | Geometry | `StoolOptions` | `detail`: `FurnitureDetail`; `base`: `StoolBaseStyle`; `seatShape`: `StoolSeatShape`; `back`: `StoolBackStyle`; `footrest`: `StoolFootrestStyle` |
+| `CredenzaGeometry` | Geometry | `CredenzaOptions` | `detail`: `FurnitureDetail`; `layout`: `CredenzaLayout`; `base`: `CaseBaseStyle`; `frontStyle`: `CaseFrontStyle`; `hardware`: `CaseHardwareStyle`; `topEdge`: `TopEdgeStyle` |
+| `RugGeometry` | Geometry | `RugOptions` | `detail`: `FurnitureDetail`; `shape`: `RugShape` |
+| `LampGeometry` | Geometry | `LampOptions` | `detail`: `FurnitureDetail`; `mount`: `LampMount`; `shade`: `LampShadeStyle`; `base`: `LampBaseStyle` |
+| `PlanterGeometry` | Geometry | `PlanterOptions` | `detail`: `FurnitureDetail`; `shape`: `PlanterShape`; `stand`: `PlanterStandStyle` |
+| `createMaterial` | Helper | — | — |
+| `createDiningSet` | Helper | `DiningSetOptions` | `detail`: `FurnitureDetail` |
+| `createPlanter` | Helper | `PlanterGroupOptions` | `detail`: `FurnitureDetail`; `shape`: `PlanterShape`; `stand`: `PlanterStandStyle` |
+| `createLampGroup` | Helper | `LampGroupOptions` | `detail`: `FurnitureDetail`; `mount`: `LampMount`; `shade`: `LampShadeStyle`; `base`: `LampBaseStyle` |
+| `createCredenzaGroup` | Helper | `CredenzaGroupOptions` | `detail`: `FurnitureDetail`; `layout`: `CredenzaLayout`; `base`: `CaseBaseStyle`; `frontStyle`: `CaseFrontStyle`; `hardware`: `CaseHardwareStyle`; `topEdge`: `TopEdgeStyle` |
+| `createNightstandGroup` | Helper | `NightstandGroupOptions` | `detail`: `FurnitureDetail`; `storage`: `NightstandStorageStyle`; `base`: `CaseBaseStyle`; `frontStyle`: `CaseFrontStyle`; `hardware`: `CaseHardwareStyle`; `topEdge`: `TopEdgeStyle` |
+<!-- mdformat on -->
+
+- **Utilities:** `materials`
+
+<details><summary><strong>Exported Option Union Types (37)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `FurnitureDetail` | `'low'` \| `'medium'` \| `'high'` |
+| `FurnitureMaterialSlot` | `'wood'` \| `'top'` \| `'metal'` \| `'hardware'` \| `'ceramic'` \| `'glass'` \| `'stone'` \| `'emissive'` \| `'upholstery'` \| `'accent_fabric'` \| `'bedding'` \| `'rug'` \| `'rug_border'` \| `'shade'` \| `'soil'` |
+| `FurnitureFinishPreset` | `'white-oak'` \| `'walnut'` \| `'maple-interior'` \| `'teak'` \| `'matte-white'` \| `'satin-white'` \| `'matte-black'` \| `'warm-gray'` \| `'charcoal'` \| `'sage-green'` \| `'navy'` \| `'brushed-brass'` \| `'satin-brass'` \| `'brushed-nickel'` \| `'polished-chrome'` \| `'oil-rubbed-bronze'` \| `'gunmetal'` \| `'honed-marble'` \| `'white-quartz'` \| `'terrazzo'` \| `'concrete'` \| `'porcelain-white'` \| `'porcelain-matte-white'` \| `'terracotta'` \| `'clear-glass'` \| `'frosted-glass'` \| `'reeded-glass'` \| `'smoked-glass'` \| `'warm-white-led'` \| `'linen-oat'` \| `'linen-white'` \| `'boucle-cream'` \| `'wool-taupe'` \| `'wool-charcoal'` \| `'velvet-sage'` \| `'velvet-navy'` \| `'velvet-terracotta'` \| `'canvas-sand'` \| `'saddle-leather'` \| `'cognac-leather'` \| `'espresso-leather'` \| `'black-leather'` \| `'woven-rattan'` \| `'washi-paper'` \| `'potting-soil'` |
+| `SofaShape` | `'straight'` \| `'l-left'` \| `'l-right'` \| `'daybed'` |
+| `SofaArmStyle` | `'track'` \| `'rolled'` \| `'sloped'` \| `'none'` |
+| `SofaBackStyle` | `'cushioned'` \| `'tight'` \| `'tufted'` \| `'low'` |
+| `SofaLegStyle` | `'tapered'` \| `'straight'` \| `'sled'` \| `'plinth'` |
+| `LoungeChairType` | `'armchair'` \| `'accent'` \| `'chaise'` |
+| `LoungeChairArmStyle` | `'track'` \| `'wood-open'` \| `'sloped'` \| `'none'` |
+| `LoungeChairLegStyle` | `'tapered'` \| `'straight'` \| `'sled'` \| `'swivel'` |
+| `BedSize` | `'twin'` \| `'full'` \| `'queen'` \| `'king'` \| `'cal-king'` |
+| `BedFrameStyle` | `'platform'` \| `'panel'` \| `'upholstered'` \| `'canopy'` |
+| `BedHeadboardStyle` | `'panel'` \| `'upholstered'` \| `'slatted'` \| `'tufted'` \| `'wingback'` \| `'none'` |
+| `BedLegStyle` | `'recessed'` \| `'tapered'` \| `'straight'` \| `'plinth'` |
+| `CaseBaseStyle` | `'legs'` \| `'tapered-legs'` \| `'sled'` \| `'plinth'` \| `'floating'` |
+| `CaseFrontStyle` | `'slab'` \| `'shaker'` \| `'fluted'` \| `'slatted'` \| `'glass'` \| `'recessed-pull'` |
+| `CaseHardwareStyle` | `'none'` \| `'knob'` \| `'bar'` \| `'edge'` \| `'recessed'` |
+| `TopEdgeStyle` | `'square'` \| `'beveled'` \| `'bullnose'` \| `'chamfered'` |
+| `NightstandStorageStyle` | `'drawer'` \| `'two-drawer'` \| `'drawer-shelf'` \| `'open-shelf'` \| `'door'` |
+| `TableTopShape` | `'rectangle'` \| `'round'` \| `'oval'` \| `'racetrack'` |
+| `TableBaseStyle` | `'four-leg'` \| `'tapered-leg'` \| `'pedestal'` \| `'double-pedestal'` \| `'trestle'` \| `'sled'` \| `'drum'` |
+| `ChairBaseStyle` | `'four-leg'` \| `'tapered-leg'` \| `'cantilever'` \| `'sled'` \| `'swivel'` \| `'caster-5star'` |
+| `ChairBackStyle` | `'crest'` \| `'spindle'` \| `'slat'` \| `'solid'` \| `'wishbone'` \| `'mesh'` |
+| `ChairArmStyle` | `'none'` \| `'open'` \| `'closed'` \| `'t-arm'` |
+| `ChairSeatStyle` | `'upholstered'` \| `'wood'` \| `'molded'` |
+| `DeskBaseStyle` | `'four-leg'` \| `'panel'` \| `'trestle'` \| `'sled'` \| `'pedestal-left'` \| `'pedestal-right'` \| `'pedestal-both'` \| `'standing'` |
+| `StoolBaseStyle` | `'pedestal'` \| `'four-leg'` \| `'tapered-leg'` \| `'sled'` |
+| `StoolSeatShape` | `'round'` \| `'saddle'` \| `'square'` |
+| `StoolBackStyle` | `'none'` \| `'low'` \| `'mid'` |
+| `StoolFootrestStyle` | `'ring'` \| `'rail'` \| `'none'` |
+| `CredenzaLayout` | `'doors'` \| `'drawers'` \| `'doors-center-drawers'` \| `'doors-open-shelf'` |
+| `RugShape` | `'rectangle'` \| `'round'` \| `'oval'` \| `'runner'` |
+| `LampMount` | `'table'` \| `'floor'` \| `'arc'` \| `'desk'` |
+| `LampShadeStyle` | `'drum'` \| `'empire'` \| `'dome'` \| `'globe'` \| `'lantern'` \| `'cone'` \| `'cylinder'` |
+| `LampBaseStyle` | `'ceramic-vase'` \| `'column'` \| `'tripod'` \| `'weighted-disc'` \| `'block'` |
+| `PlanterShape` | `'cylinder'` \| `'tapered'` \| `'bowl'` \| `'cube'` \| `'trough'` \| `'fluted'` |
+| `PlanterStandStyle` | `'none'` \| `'wood-cross'` \| `'metal-ring'` \| `'legs'` |
+<!-- mdformat on -->
+
+</details>
+
+### `THREE.Landscape` (`kits="landscape"` / `three-live/kits/landscape` / `three-live-kit-landscape.min.js`)
+
+Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain, retaining walls, pathways, and board/shiplap/picket fences.
+
+- Use `createTree(options, materials)` and `createPlantPatch(options, materials)` for ready-to-add multi-material / instanced vegetation groups, or `TreeGeometry` / `PlantGeometry` for raw geometries.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `TreeGeometry` | Geometry | `TreeOptions` | `habit`: `TreeHabit`; `detail`: `LandscapeDetail` |
+| `PlantGeometry` | Geometry | `PlantOptions` | `kind`: `PlantKind`; `detail`: `LandscapeDetail` |
+| `TerrainGeometry` | Geometry | `TerrainOptions` | `detail`: `LandscapeDetail` |
+| `RetainingWallGeometry` | Geometry | `RetainingWallOptions` | `detail`: `LandscapeDetail` |
+| `PathGeometry` | Geometry | `PathOptions` | `detail`: `LandscapeDetail` |
+| `FenceGeometry` | Geometry | `FenceOptions` | `style`: `FenceStyle`; `orientation`: `FenceOrientation`; `postSide`: `FencePostSide`; `gradeMode`: `FenceGradeMode`; `detail`: `LandscapeDetail` |
+| `createTree` | Helper | `TreeOptions` | `habit`: `TreeHabit`; `detail`: `LandscapeDetail` |
+| `createPlantPatch` | Helper | `PlantPatchOptions` | `kind`: `PlantKind`; `detail`: `LandscapeDetail` |
+<!-- mdformat on -->
+
+- **Utilities:** `materials`
+
+<details><summary><strong>Exported Option Union Types (7)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `LandscapeDetail` | `'low'` \| `'medium'` \| `'high'` |
+| `TreeHabit` | `'spreading'` \| `'oval'` \| `'columnar'` \| `'conifer'` \| `'multi-stem'` \| `'palm'` |
+| `PlantKind` | `'shrub'` \| `'grass'` \| `'fern'` \| `'groundcover'` |
+| `FenceStyle` | `'board'` \| `'shiplap'` \| `'picket'` |
+| `FenceOrientation` | `'horizontal'` \| `'vertical'` |
+| `FencePostSide` | `'center'` \| `'back'` \| `'front'` |
+| `FenceGradeMode` | `'stepped'` \| `'raked'` |
+<!-- mdformat on -->
+
+</details>
+
+### `THREE.Mechanical` (`kits="mechanical"` / `three-live/kits/mechanical` / `three-live-kit-mechanical.min.js`)
+
+Involute spur/bevel/ring gears, racks, pulleys, ISO metric bolts/nuts/washers, stepped shafts, couplers, bearings, pillow blocks, helical springs, flanges, and structural extrusions.
+
+- Use `metricFastener(size)` for ISO thread specs, `gearMeshDistance(z1, z2, module)` for exact center distances, and `motion` helpers for `KHR_interactivity` gear trains, crank-sliders, racks, hinges, and linear slides.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `SpurGearGeometry` | Geometry | `SpurGearOptions` | keys: `module`, `teeth`, `pressureAngleDeg`, `thickness`, `bore`, `boreRadius`, `keywayWidth`, … |
+| `BevelGearGeometry` | Geometry | `BevelGearOptions` | keys: `module`, `teeth`, `mateTeeth`, `coneAngleDeg`, `pressureAngleDeg`, `faceWidth`, `thickness`, … |
+| `InternalRingGearGeometry` | Geometry | `InternalRingGearOptions` | keys: `module`, `teeth`, `outerRadius`, `pressureAngleDeg`, `thickness`, `boltCount`, `boltHoles`, … |
+| `RackGeometry` | Geometry | `RackOptions` | keys: `module`, `teeth`, `pressureAngleDeg`, `thickness`, `width`, `backHeight` |
+| `PulleyGeometry` | Geometry | `PulleyOptions` | `profile`: `PulleyProfileKind` |
+| `BoltGeometry` | Geometry | `BoltOptions` | `headType`: 'hex' \| 'socket' \| 'countersunk' \| 'button'; `origin`: 'bearing' \| 'center' |
+| `NutGeometry` | Geometry | `NutOptions` | `nutType`: 'hex' \| 'flange' \| 'nyloc' |
+| `WasherGeometry` | Geometry | `WasherOptions` | keys: `preset`, `scale`, `innerDiameter`, `outerDiameter`, `thickness`, `chamfer`, `radialSegments` |
+| `ShaftGeometry` | Geometry | `ShaftOptions` | keys: `segments`, `steps`, `diameter`, `radius`, `length`, `chamfer`, `bore`, … |
+| `ShaftCouplerGeometry` | Geometry | `ShaftCouplerOptions` | `style`: `ShaftCouplerStyle` |
+| `BearingGeometry` | Geometry | `BearingOptions` | keys: `innerDiameter`, `innerRadius`, `outerDiameter`, `outerRadius`, `width`, `balls`, `shielded`, … |
+| `PillowBlockGeometry` | Geometry | `PillowBlockOptions` | keys: `bore`, `shaftDiameter`, `boreRadius`, `centerHeight`, `baseLength`, `baseWidth`, `baseThickness`, … |
+| `HelicalSpringGeometry` | Geometry | `HelicalSpringOptions` | keys: `meanRadius`, `wireRadius`, `coils`, `length`, `flatEnds`, `tubularSegments`, `radialSegments` |
+| `FlangePlateGeometry` | Geometry | `FlangePlateOptions` | keys: `outerRadius`, `thickness`, `bore`, `boreRadius`, `boltCount`, `boltHoles`, `boltCircleRadius`, … |
+| `ProfileExtrusionGeometry` | Geometry | `ProfileExtrusionOptions` | `profile`: `StructuralProfileKind` |
+<!-- mdformat on -->
+
+- **Utilities:** `metricFastener`, `gearMeshDistance`, `motion`
+
+<details><summary><strong>Exported Option Union Types (3)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `PulleyProfileKind` | `'v-belt'` \| `'flat'` \| `'timing'` |
+| `ShaftCouplerStyle` | `'jaw-spider'` \| `'rigid-clamp'` |
+| `StructuralProfileKind` | `'t-slot'` \| `'i-beam'` \| `'c-channel'` \| `'l-angle'` \| `'rect-tube'` \| `'round-tube'` \| `'hex-bar'` |
+<!-- mdformat on -->
+
+</details>
+
+### `THREE.Industrial` (`kits="industrial"` / `three-live/kits/industrial` / `three-live-kit-industrial.min.js`)
+
+Pipe runs and fittings, valves, centrifugal pumps, pallet racks, conveyors, catwalk platforms, ladders, safety barriers, and storage tanks.
+
+- Use `nominalPipeSpec(nps)` for ASME pipe OD/wall lookups, `createValveGroup` for interactive valves, and `flowArrowsAlongRun` for animated/visualized flow indicators.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `PipeRunGeometry` | Geometry | `PipeRunOptions` | keys: `size`, `waypoints`, `outerDiameter`, `radius`, `bendRadius`, `flangedEnds`, `flangeDiameter`, … |
+| `PipeFittingGeometry` | Geometry | `PipeFittingOptions` | `kind`: 'elbow-90' \| 'elbow-45' \| 'tee' \| 'cross' \| 'reducer' \| 'eccentric-reducer' \| 'cap' |
+| `ValveGeometry` | Geometry | `ValveOptions` | `kind`: 'gate-handwheel' \| 'ball-lever' \| 'butterfly' \| 'pneumatic-control' \| 'check' |
+| `CentrifugalPumpGeometry` | Geometry | `CentrifugalPumpOptions` | `origin`: 'floor' \| 'center' |
+| `PalletRackGeometry` | Geometry | `PalletRackOptions` | `origin`: 'floor' \| 'center' |
+| `ConveyorGeometry` | Geometry | `ConveyorOptions` | `kind`: 'roller' \| 'belt'; `origin`: 'floor' \| 'center' |
+| `CatwalkPlatformGeometry` | Geometry | `CatwalkPlatformOptions` | `guardrail`: 'both' \| 'front' \| 'none'; `origin`: 'floor' \| 'center' |
+| `IndustrialLadderGeometry` | Geometry | `IndustrialLadderOptions` | `origin`: 'floor' \| 'center' |
+| `SafetyBarrierGeometry` | Geometry | `SafetyBarrierOptions` | `kind`: 'bollard' \| 'guardrail-single' \| 'guardrail-double' \| 'handrail'; `origin`: 'floor' \| 'center' |
+| `StorageTankGeometry` | Geometry | `StorageTankOptions` | `kind`: 'vertical-dished' \| 'horizontal-saddle' \| 'cone-hopper' \| 'flat-api650'; `origin`: 'floor' \| 'center' |
+| `createValveGroup` | Helper | `ValveGroupOptions` | `kind`: 'gate-handwheel' \| 'ball-lever' \| 'butterfly' \| 'pneumatic-control' \| 'check'; `initialState`: 'open' \| 'closed' |
+<!-- mdformat on -->
+
+- **Utilities:** `nominalPipeSpec`, `flowArrowsAlongRun`
+
+### `THREE.Science` (`kits="science"` / `three-live/kits/science` / `three-live-kit-science.min.js`)
+
+Molecules, crystal lattices, atomic orbitals, optical elements, surface/parametric plots, vector fields, 3D axes, double helices, protein ribbons, isosurfaces, streamlines, dashed lines, and angle arcs.
+
+- Use `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, and `elementSpec` for scientific color scales (`viridis`, `plasma`, `turbo`, `coolwarm`, `plddt`, `spectrum`) and CPK element styling.
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Export | Kind | Options Type | Key Option Enums / Fields |
+| :--- | :--- | :--- | :--- |
+| `MoleculeGeometry` | Geometry | `MoleculeOptions` | `preset`: 'water' \| 'methane' \| 'ammonia' \| 'co2' \| 'ethene' \| 'benzene' \| 'ethanol' \| 'cyclohexane' \| 'caffeine'; `style`: 'ball-and-stick' \| 'space-filling' \| 'licorice' |
+| `CrystalLatticeGeometry` | Geometry | `CrystalLatticeOptions` | `lattice`: 'sc' \| 'bcc' \| 'fcc' \| 'hcp' \| 'diamond' \| 'nacl' \| 'graphene' \| 'perovskite'; `origin`: 'center' \| 'corner' |
+| `AtomicOrbitalGeometry` | Geometry | `AtomicOrbitalOptions` | `orbital`: `AtomicOrbitalKind` |
+| `OpticalElementGeometry` | Geometry | `OpticalElementOptions` | `kind`: `OpticalElementKind` |
+| `SurfacePlotGeometry` | Geometry | `SurfacePlotOptions` | `preset`: 'sinc' \| 'saddle' \| 'gaussian' \| 'ripple' \| 'monkey-saddle'; `colormap`: `ScienceColormapName` |
+| `ParametricSurfaceGeometry` | Geometry | `ParametricSurfaceOptions` | `kind`: 'torus-knot' \| 'dupin-cyclide' \| 'spherical-harmonic' \| 'twisted-torus' |
+| `VectorFieldGeometry` | Geometry | `VectorFieldOptions` | `preset`: 'dipole' \| 'vortex' \| 'saddle' \| 'radial' \| 'helical'; `colormap`: `ScienceColormapName` |
+| `Axes3DGeometry` | Geometry | `Axes3DOptions` | keys: `length`, `shaftRadius`, `headRadius`, `headLength`, `symmetric`, `ticks` |
+| `DoubleHelixGeometry` | Geometry | `DoubleHelixOptions` | `origin`: 'center' \| 'floor' |
+| `RibbonGeometry` | Geometry | `RibbonOptions` | `kinds`: `RibbonSecondaryKind`; `colorScheme`: 'spectrum' \| 'secondary' \| 'plddt'; `colormap`: `ScienceColormapName` |
+| `IsoSurfaceGeometry` | Geometry | `IsoSurfaceOptions` | `preset`: `IsoSurfacePreset`; `colormap`: `ScienceColormapName` |
+| `StreamlineGeometry` | Geometry | `StreamlineOptions` | `preset`: `StreamlinePreset`; `colormap`: `ScienceColormapName` |
+| `DashedLineGeometry` | Geometry | `DashedLineOptions` | `capStyle`: 'flat' \| 'capsule' |
+| `AngleArcGeometry` | Geometry | `AngleArcOptions` | keys: `vertex`, `center`, `armA`, `armB`, `from`, `to`, `vectorsAsPositions`, … |
+| `createMoleculeGroup` | Helper | `CreateMoleculeGroupOptions` | `preset`: 'water' \| 'methane' \| 'ammonia' \| 'co2' \| 'ethene' \| 'benzene' \| 'ethanol' \| 'cyclohexane' \| 'caffeine'; `style`: 'ball-and-stick' \| 'space-filling' \| 'licorice'; `colormap`: `ScienceColormapName` |
+<!-- mdformat on -->
+
+- **Utilities:** `elementSpec`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`
+
+<details><summary><strong>Exported Option Union Types (6)</strong></summary>
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Type | Allowed Values |
+| :--- | :--- |
+| `ScienceColormapName` | `'viridis'` \| `'plasma'` \| `'turbo'` \| `'coolwarm'` \| `'plddt'` \| `'spectrum'` |
+| `AtomicOrbitalKind` | `'1s'` \| `'2px'` \| `'2py'` \| `'2pz'` \| `'3dz2'` \| `'3dx2-y2'` \| `'3dxz'` |
+| `OpticalElementKind` | `'biconvex'` \| `'planoconvex'` \| `'biconcave'` \| `'planoconcave'` \| `'meniscus'` \| `'prism-equilateral'` \| `'prism-right-angle'` |
+| `RibbonSecondaryKind` | `'coil'` \| `'helix'` \| `'sheet'` |
+| `IsoSurfacePreset` | `'gyroid'` \| `'schwarz-p'` \| `'schwarz-d'` \| `'pi-orbital'` \| `'sp3-hybrid'` \| `'dipole-potential'` |
+| `StreamlinePreset` | `'dipole'` \| `'helmholtz'` \| `'vortex'` \| `'lorenz'` \| `'rossler'` |
+<!-- mdformat on -->
+
+</details>
+
+<!-- END:AUTO-GEN-KITS -->

@@ -452,6 +452,17 @@ enum Commands {
         #[arg(long, value_enum)]
         navigation: Option<CliHtmlNavigation>,
 
+        /// Optional `<three-live layers-ui="...">` panel for HTML export
+        /// (`--layers-ui` or `--layers-ui="top-right collapsed"`)
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            value_name = "OPTIONS"
+        )]
+        layers_ui: Option<String>,
+
         /// Scene payload mode for HTML export (`glb` or `script`; default: glb)
         #[arg(long, value_enum)]
         embed_source: Option<CliHtmlEmbedSource>,
@@ -467,9 +478,10 @@ enum Commands {
         )]
         batch_static: Option<CliBatchStaticMode>,
 
-        /// Procedural preset texture mode for GLB/HTML output (embed or defer; USDZ always embeds)
-        #[arg(long, value_enum, default_value_t = CliProceduralTextures::Embed)]
-        procedural_textures: CliProceduralTextures,
+        /// Procedural preset texture mode for GLB/HTML output (`embed` or `defer`; defaults to
+        /// `embed` for scripts/USDZ and preserves existing deferred materials on `.glb` inputs)
+        #[arg(long, value_enum)]
+        procedural_textures: Option<CliProceduralTextures>,
     },
 
     /// Validate a Three.js script (.js), HTML document (.html), or binary glTF (.glb) and report
@@ -1366,12 +1378,16 @@ fn run(command: Commands) {
             title,
             mood,
             navigation,
+            layers_ui,
             embed_source,
             batch_static,
             procedural_textures,
         } => {
             let glb_compression: three_live_compiler::GlbCompression = compress.into();
-            let proc_mode: three_live_compiler::ProceduralTexturesMode = procedural_textures.into();
+            let explicit_proc_mode: Option<three_live_compiler::ProceduralTexturesMode> =
+                procedural_textures.map(Into::into);
+            let proc_mode =
+                explicit_proc_mode.unwrap_or(three_live_compiler::ProceduralTexturesMode::Embed);
             let batch_static_mode: three_live_compiler::BatchStaticMode =
                 batch_static.map(Into::into).unwrap_or(three_live_compiler::BatchStaticMode::Off);
             let tex_opts = three_live_compiler::TextureCompressOptions {
@@ -1431,30 +1447,31 @@ fn run(command: Commands) {
                 }
                 (cur, changed)
             };
-            let maybe_materialize_deferred = |glb: Vec<u8>,
-                                              force_embed: bool|
-             -> (Vec<u8>, usize) {
-                if !(force_embed || proc_mode == three_live_compiler::ProceduralTexturesMode::Embed)
-                    || !three_live_compiler::glb_has_deferred_procedural_textures(&glb)
-                {
-                    return (glb, 0);
-                }
-                let decoded = match three_live_compiler::decompress_meshopt_glb(&glb) {
-                    Ok(b) => b,
-                    Err(err) => {
-                        eprintln!("GLB meshopt decompression error: {}", err);
-                        std::process::exit(1);
+            let maybe_materialize_deferred =
+                |glb: Vec<u8>, force_embed: bool| -> (Vec<u8>, usize) {
+                    if !(force_embed
+                        || explicit_proc_mode
+                            == Some(three_live_compiler::ProceduralTexturesMode::Embed))
+                        || !three_live_compiler::glb_has_deferred_procedural_textures(&glb)
+                    {
+                        return (glb, 0);
+                    }
+                    let decoded = match three_live_compiler::decompress_meshopt_glb(&glb) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            eprintln!("GLB meshopt decompression error: {}", err);
+                            std::process::exit(1);
+                        }
+                    };
+                    match three_live_compiler::materialize_deferred_glb_textures(&decoded) {
+                        Ok((out, count)) if count > 0 => (out, count),
+                        Ok(_) => (glb, 0),
+                        Err(err) => {
+                            eprintln!("Procedural texture materialization error: {}", err);
+                            std::process::exit(1);
+                        }
                     }
                 };
-                match three_live_compiler::materialize_deferred_glb_textures(&decoded) {
-                    Ok((out, count)) if count > 0 => (out, count),
-                    Ok(_) => (glb, 0),
-                    Err(err) => {
-                        eprintln!("Procedural texture materialization error: {}", err);
-                        std::process::exit(1);
-                    }
-                }
-            };
             let asset_dir = three_live_compiler::active_asset_dir();
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
@@ -1501,10 +1518,11 @@ fn run(command: Commands) {
                     || title.is_some()
                     || mood.is_some()
                     || navigation.is_some()
+                    || layers_ui.is_some()
                     || embed_source.is_some())
             {
                 eprintln!(
-                    "Error: HTML export flags (--standalone, --renderer, --plugins, --dist-dir, --template, --title, --mood, --navigation, --embed-source) can only be used with HTML output (-o *.html/.htm or --format=html)."
+                    "Error: HTML export flags (--standalone, --renderer, --plugins, --dist-dir, --template, --title, --mood, --navigation, --layers-ui, --embed-source) can only be used with HTML output (-o *.html/.htm or --format=html)."
                 );
                 std::process::exit(2);
             }
@@ -1571,6 +1589,7 @@ fn run(command: Commands) {
                     title: title.unwrap_or_else(|| default_title_from_path(&input)),
                     mood,
                     navigation: navigation.map(|n| n.as_str().to_string()),
+                    layers_ui,
                     custom_template,
                 };
                 Some((embed_mode, resolved_dist, html_opts))

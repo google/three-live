@@ -164,13 +164,17 @@ async function run(): Promise<void> {
       attrs.delete(k);
     };
     const patches: Array<Record<string, unknown>> = [];
-    let renders = 0;
+    let syncRenders = 0;
+    let renderRequests = 0;
     el.viewer = {
       setSkyConfig(p: Record<string, unknown>) {
         patches.push(p);
       },
       render() {
-        renders++;
+        syncRenders++;
+      },
+      requestRender() {
+        renderRequests++;
       },
     };
 
@@ -187,7 +191,10 @@ async function run(): Promise<void> {
         patches[1].solarTz === '-7',
       'attributeChangedCallback routes solar-longitude and solar-tz to setSkyConfig',
     );
-    check(renders === 2, 'attributeChangedCallback triggers render() on solar-longitude and solar-tz');
+    check(
+      syncRenders === 0 && renderRequests === 2,
+      'attributeChangedCallback schedules coalesced requestRender() instead of synchronous render() on solar-longitude and solar-tz',
+    );
 
     el.solarLongitude = '0';
     el.solarTz = '0';

@@ -416,12 +416,16 @@ async function runElementTests() {
       ThreeLiveElement.observedAttributes.includes('section-plane'),
       'observedAttributes contains section-plane',
     );
-    let renders = 0;
+    let renderRequests = 0;
+    let syncRenders = 0;
     const withViewer = instance as unknown as {viewer: unknown};
     const prevViewer = withViewer.viewer;
     withViewer.viewer = {
+      requestRender: () => {
+        renderRequests++;
+      },
       render: () => {
-        renders++;
+        syncRenders++;
       },
     };
     assert(
@@ -430,18 +434,18 @@ async function runElementTests() {
     );
     instance.setAttribute('section-plane', 'y:0.0');
     assert(
-      renders === 1 && instance.sectionPlane === 'y:0.0',
-      'setAttribute("section-plane", "y:0.0") re-renders the viewer',
+      renderRequests === 1 && syncRenders === 0 && instance.sectionPlane === 'y:0.0',
+      'setAttribute("section-plane", "y:0.0") schedules a coalesced render',
     );
     instance.sectionPlane = 'none';
     assert(
-      renders === 2 && attributes.get('section-plane') === 'none',
-      'sectionPlane setter updates attribute and re-renders',
+      renderRequests === 2 && syncRenders === 0 && attributes.get('section-plane') === 'none',
+      'sectionPlane setter updates attribute and schedules a coalesced render',
     );
     instance.sectionPlane = null;
     assert(
-      renders === 3 && !attributes.has('section-plane'),
-      'sectionPlane = null removes the attribute and re-renders',
+      renderRequests === 3 && syncRenders === 0 && !attributes.has('section-plane'),
+      'sectionPlane = null removes the attribute and schedules a coalesced render',
     );
     withViewer.viewer = prevViewer;
   }
@@ -1386,9 +1390,11 @@ async function runElementTests() {
 
   // `cutaway="off"` toggles dollhouse culling on the viewer without a reload.
   {
-    let renders = 0;
+    let renderRequests = 0;
+    let syncRenders = 0;
     (instance as any).viewer.cutawayEnabled = true;
-    (instance as any).viewer.render = () => renders++;
+    (instance as any).viewer.requestRender = () => renderRequests++;
+    (instance as any).viewer.render = () => syncRenders++;
     instance.setAttribute('cutaway', 'off');
     const off = (instance as any).viewer.cutawayEnabled;
     instance.setAttribute('cutaway', 'auto');
@@ -1398,7 +1404,8 @@ async function runElementTests() {
       off === false &&
         on === true &&
         (instance as any).viewer.cutawayEnabled === true &&
-        renders >= 3 &&
+        renderRequests >= 3 &&
+        syncRenders === 0 &&
         ThreeLiveElement.observedAttributes.includes('cutaway'),
       'cutaway="off" disables and "auto"/removal re-enables viewer.cutawayEnabled',
     );

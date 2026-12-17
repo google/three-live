@@ -2163,7 +2163,6 @@ export class ThreeLiveElement extends BaseElement {
         // Removing the attribute clears the highlight too.
         v?.setSelectedMesh?.(newVal ?? '');
         v?.requestRender?.();
-        v?.render?.();
         break;
 
       case 'bloom':
@@ -2173,13 +2172,12 @@ export class ThreeLiveElement extends BaseElement {
       case 'outline-selected':
       case 'outline-color':
         v?.requestRender?.();
-        v?.render?.();
         break;
 
       case 'exposure':
         if (v) {
           v.setExposure(parseExposureValue(newVal, 1.0));
-          v.render();
+          v.requestRender?.();
         }
         break;
 
@@ -2191,20 +2189,20 @@ export class ThreeLiveElement extends BaseElement {
           max: this.exposureMax,
           speed: this.exposureSpeed,
         });
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'max-dpr':
         if (v) {
           v.setMaxDpr(parseOptNumAttr(newVal, true));
-          v.render();
+          v.requestRender?.();
         }
         break;
 
       case 'texture-anisotropy':
         if (v) {
           v.setTextureAnisotropy?.(parseOptNumAttr(newVal, true));
-          v.render();
+          v.requestRender?.();
         }
         break;
 
@@ -2221,22 +2219,22 @@ export class ThreeLiveElement extends BaseElement {
       case 'time-of-day':
         if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setTimeOfDay?.(newVal);
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'mood':
         v?.setMood?.(newVal);
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'sun-azimuth':
         v?.setSunAzimuth?.(this.sunAzimuth);
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'daylight-lamps':
         v?.setDaylightLamps?.(this.daylightLamps);
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'daylight-controls':
@@ -2253,12 +2251,12 @@ export class ThreeLiveElement extends BaseElement {
       case 'north-yaw':
         if (v && getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(v)) break;
         v?.setSkyConfig?.({[name.replace(/-./g, (m) => m[1]!.toUpperCase())]: newVal});
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'fog':
         v?.setFog?.(newVal);
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'environment-image':
@@ -2393,12 +2391,12 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'renderer':
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'shadow-maps':
         if (v) v.shadowMaps = newVal !== null ? this.shadowMaps : undefined;
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'section-plane':
@@ -2407,7 +2405,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'section-cap-color':
         // Color, WebGPU, and shadow passes read section attributes from the
         // host element each frame; just schedule a redraw.
-        v?.render();
+        v?.requestRender?.();
         break;
 
       case 'cutaway':
@@ -2415,7 +2413,7 @@ export class ThreeLiveElement extends BaseElement {
         // without recompiling the scene; any other value (or none) enables it.
         if (v) {
           v.cutawayEnabled = this.cutawayEnabled;
-          v.render();
+          v.requestRender?.();
         }
         break;
 

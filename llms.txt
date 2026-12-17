@@ -23,6 +23,48 @@
 - [`<xr-live>` Spatial Computing & Plugins Guide (`docs/xr-live.md`)](https://github.com/google/three-live/blob/main/docs/xr-live.md): Canonical `userData.xr` traits, all 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), the 6 `xr-live-sim` simulation plugins, the opt-in `xr-live-webgpu` Gaussian Splatting compute & render accelerator, `<div slot="spatial">` cards, depth/physics, 25-joint hands, and native mobile bridges.
 - [Developer Cookbook (`docs/cookbook.md`)](https://github.com/google/three-live/blob/main/docs/cookbook.md): Copy-pasteable end-to-end recipes.
 
+## Domain Kits Quick Reference (7 Kits, 82 Geometries, 22 Helpers)
+
+Opt in via `<three-live kits="architecture,interior,...">` (or `kits="all"`), or import `three-live/kits/<name>`:
+
+- **`THREE.Architecture`** (`kits="architecture"`): `WallGeometry`, `WallNetworkGeometry`, `SlabGeometry`, `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `WindowGeometry`, `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`, `createDoorGroup`, `createWindowGroup`, `createElevatorGroup`, `createRecessedCove`, `createRecessedLinearChannel`
+- **`THREE.Interior`** (`kits="interior"`): `CabinetGeometry`, `CabinetRunGeometry`, `CountertopGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `BathAccessoryGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`, `ApplianceGeometry`, `LightFixtureGeometry`, `FireplaceGeometry`, `ClosetSystemGeometry`, `createMaterial`, `createCabinetGroup`, `createCabinetRunGroup`, `createToiletGroup`, `createVanityGroup`, `createShowerGroup`, `createLightFixtureGroup`
+- **`THREE.Furniture`** (`kits="furniture"`): `SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, `NightstandGeometry`, `TableGeometry`, `ChairGeometry`, `DeskGeometry`, `StoolGeometry`, `CredenzaGeometry`, `RugGeometry`, `LampGeometry`, `PlanterGeometry`, `createMaterial`, `createDiningSet`, `createPlanter`, `createLampGroup`, `createCredenzaGroup`, `createNightstandGroup`
+- **`THREE.Landscape`** (`kits="landscape"`): `TreeGeometry`, `PlantGeometry`, `TerrainGeometry`, `RetainingWallGeometry`, `PathGeometry`, `FenceGeometry`, `createTree`, `createPlantPatch`
+- **`THREE.Mechanical`** (`kits="mechanical"`): `SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`
+- **`THREE.Industrial`** (`kits="industrial"`): `PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `CatwalkPlatformGeometry`, `IndustrialLadderGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `createValveGroup`
+- **`THREE.Science`** (`kits="science"`): `MoleculeGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `RibbonGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `createMoleculeGroup`
+
+Key kit conventions (auto-synced from source):
+- `THREE.Architecture.createRecessedCove` (returns `RecessedCoveGeometry`, `profile: 'slot' | 'shelf' | 'recessed-led'`) and `createRecessedLinearChannel` (returns `RecessedLinearChannelGeometry`) emit `geometry.userData.cutout` for `SlabGeometry`.
+- `THREE.Interior.ClosetSystemGeometry` stacks `columns[].sections[]` **top-to-bottom** (index `0` at the top under the cap; last at the bottom above the toe-kick).
+- `THREE.Interior.ShowerEnclosureGeometry` / `createShowerGroup` configure plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`; no standalone `ShowerFixtureGeometry`).
+- `THREE.Interior.LightFixtureGeometry` / `createLightFixtureGroup` and `BathAccessoryGeometry` (incl. `'floating-shelf'`) cover built-in lighting and bath hardware.
+
+## `<three-live>` Attributes & Opt-In Plugins (93 Core + 46 Plugin Attributes)
+
+- `three-live/studio` (`three-live-studio.min.js`)
+- `three-live/cad` (`three-live-cad.min.js`)
+- `three-live/kits` (`three-live-kits.min.js`)
+- `three-live/procedural` (`three-live-procedural.min.js`)
+- `three-live/animation` (`three-live-animation.min.js`)
+- `three-live/ai` (`three-live-ai.min.js`) — attrs: `texture-pack`
+- `three-live/assets` (`three-live-assets.min.js`)
+- `three-live/edits` (`three-live-edits.min.js`)
+- `three-live/walkthrough` (`three-live-walkthrough.min.js`) — attrs: `navigation`, `eye-height`, `crouch-height`, `auto-crouch`, `camera-start`, `walk-speed`, `walk-fov`, `arrow-keys`, `turn-speed`, `key-bindings`, `max-glide-distance`, `jump-speed`, `gravity`, `collision`, `collision-max-mesh-tris`, `interact-distance`, `auto-open-doors`, `bookmarks-ui`
+- `three-live/lighting` (`three-live-lighting.min.js`)
+- `three-live/meshopt` (`three-live-meshopt.min.js`)
+- `three-live/mirrors` (`three-live-mirrors.min.js`)
+- `three-live/postprocessing` (`three-live-postprocessing.min.js`)
+- `three-live/interactivity` (`three-live-interactivity.min.js`)
+- `three-live/layers` (`three-live-layers.min.js`) — attrs: `layers-ui`, `hidden-layers`, `solo-layer`
+- `three-live/section` (`three-live-section.min.js`) — attrs: `section-axis`, `section-offset`, `section-ui`, `section-plane`
+- `three-live/explode` (`three-live-explode.min.js`) — attrs: `explode`, `explode-mode`, `explode-scale`
+- `three-live/measure` (`three-live-measure.min.js`) — attrs: `spatial-measure`, `measure-unit`, `measure-scale`
+- `three-live/tsl` (`three-live-tsl.min.js`)
+
+Full attribute table and kit option enums are auto-generated in [`docs/three-live.md`](https://github.com/google/three-live/blob/main/docs/three-live.md) and embedded in [`llms-full.txt`](https://google.github.io/three-live/llms-full.txt).
+
 ## Agent Skills & Repository Rules
 
 - [Repository Agent Instructions (`AGENTS.md`)](https://github.com/google/three-live/blob/main/AGENTS.md): Architectural invariants, 3-target parity contract, and build/test commands.
