@@ -62,6 +62,7 @@ Key kit conventions (auto-synced from source):
 - `three-live/explode` (`three-live-explode.min.js`) — attrs: `explode`, `explode-mode`, `explode-scale`
 - `three-live/measure` (`three-live-measure.min.js`) — attrs: `spatial-measure`, `measure-unit`, `measure-scale`
 - `three-live/tsl` (`three-live-tsl.min.js`)
+- `three-live/xr-engine` (`three-live-xr.min.js`) — attrs: `xr-mode`, `xr-depth`, `xr-hands`, `xr-simulator`, `xr-profile`, `xr-environment`, `sound-feedback`, `shared-room-voice`, `webmcp`, `webmcp-allow-depth`, `webmcp-omit-pose`
 
 Full attribute table and kit option enums are auto-generated in [`docs/three-live.md`](https://github.com/google/three-live/blob/main/docs/three-live.md) and embedded in [`llms-full.txt`](https://google.github.io/three-live/llms-full.txt).
 

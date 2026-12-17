@@ -88,6 +88,10 @@ jobs:
               docs/parity.json|docs/parity.md|scripts/sync_parity_doc.mjs)
                 JS=true
                 ;;
+              # Auto-generated discoverability docs & llms feeds are enforced by discoverability_docs_test.ts.
+              docs/three-live.md|llms*.txt|examples/llms*.txt|scripts/sync_discoverability_docs.js|scripts/build_llms_txt.js)
+                JS=true
+                ;;
               # Pure documentation / repo metadata: no build suites needed.
               *.md|docs/*|LICENSE|.gitignore|.gitattributes|.github/*)
                 ;;
@@ -189,8 +193,18 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Check parity & discoverability docs before build
+        run: |
+          node scripts/sync_parity_doc.mjs --check
+          node scripts/sync_discoverability_docs.js --check
+          diff -q llms.txt examples/llms.txt
+          diff -q llms-full.txt examples/llms-full.txt
+
       - name: Build packages and bundles
         run: npm run build
+
+      - name: Verify build produced no discoverability or llms doc drift
+        run: git diff --exit-code docs/three-live.md llms.txt examples/llms.txt llms-full.txt examples/llms-full.txt
 
       # Informational only (no secrets, never fails the job): per-module bytes of
       # the lean three-live-viewer bundle in the job summary. Hard size budgets

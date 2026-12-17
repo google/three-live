@@ -1112,15 +1112,66 @@ pub fn layers_ui_enables_layers(raw: Option<&str>) -> bool {
     raw.is_some_and(|s| !s.trim().eq_ignore_ascii_case("false"))
 }
 
+fn trim_ascii_bytes(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Scans HTML raw-text content (`<script>` / `<style>`) from `start` for the
+/// matching ASCII case-insensitive closing tag `</tag...>` and returns the byte
+/// index immediately following `>`.
+fn find_raw_text_end_tag(bytes: &[u8], start: usize, tag: &[u8]) -> Option<usize> {
+    let mut k = start;
+    while k + 2 + tag.len() < bytes.len() {
+        if bytes[k] == b'<'
+            && bytes[k + 1] == b'/'
+            && bytes[k + 2..k + 2 + tag.len()].eq_ignore_ascii_case(tag)
+        {
+            let after = k + 2 + tag.len();
+            if matches!(bytes[after], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+                let mut end = after;
+                while end < bytes.len() && bytes[end] != b'>' {
+                    end += 1;
+                }
+                return Some((end + 1).min(bytes.len()));
+            }
+        }
+        k += 1;
+    }
+    None
+}
+
 /// Scans `<three-live ...>` / `<xr-live ...>` start tags in a custom HTML template
-/// (skipping HTML comments) and returns `true` when `layers-ui` (not `"false"`),
-/// `hidden-layers`, or `solo-layer` is present.
+/// (operating strictly on byte slices so multi-byte UTF-8 never panics; skipping HTML
+/// comments, `<script>`/`<style>` raw-text blocks, and quoted attribute values on all
+/// start tags) and returns `true` when `layers-ui` (not `"false"`), `hidden-layers`,
+/// or `solo-layer` is present.
 fn template_requests_layers(template: &str) -> bool {
     let bytes = template.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i..].starts_with(b"<!--") {
-            if let Some(end) = template[i + 4..].find("-->") {
+            if let Some(end) = find_bytes(&bytes[i + 4..], b"-->") {
                 i += 4 + end + 3;
                 continue;
             }
@@ -1130,24 +1181,26 @@ fn template_requests_layers(template: &str) -> bool {
             i += 1;
             continue;
         }
-        let rest = &template[i + 1..];
-        let tag_len = if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("three-live") {
-            10
-        } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("xr-live") {
-            7
-        } else {
-            i += 1;
-            continue;
-        };
-        let after_tag = i + 1 + tag_len;
-        if after_tag < bytes.len()
-            && !matches!(bytes[after_tag], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
-        {
+        let tag_start = i + 1;
+        if tag_start >= bytes.len() || !bytes[tag_start].is_ascii_alphabetic() {
             i += 1;
             continue;
         }
-        // Parse attributes up to the matching unquoted `>`.
-        let mut j = after_tag;
+        let mut tag_end = tag_start;
+        while tag_end < bytes.len()
+            && !bytes[tag_end].is_ascii_whitespace()
+            && !matches!(bytes[tag_end], b'/' | b'>')
+        {
+            tag_end += 1;
+        }
+        let tag = &bytes[tag_start..tag_end];
+        let is_viewer =
+            tag.eq_ignore_ascii_case(b"three-live") || tag.eq_ignore_ascii_case(b"xr-live");
+        let is_raw_text = tag.eq_ignore_ascii_case(b"script") || tag.eq_ignore_ascii_case(b"style");
+
+        // Parse attributes up to the matching unquoted `>` for every start tag so
+        // quoted values like `<div data-tpl="<three-live layers-ui>">` are skipped cleanly.
+        let mut j = tag_end;
         while j < bytes.len() {
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
@@ -1164,7 +1217,7 @@ fn template_requests_layers(template: &str) -> bool {
             }
             // Skip template tokens like `{{VIEWER_ATTRS}}`.
             if bytes[j..].starts_with(b"{{") {
-                if let Some(close) = template[j + 2..].find("}}") {
+                if let Some(close) = find_bytes(&bytes[j + 2..], b"}}") {
                     j += 2 + close + 2;
                     continue;
                 }
@@ -1176,7 +1229,7 @@ fn template_requests_layers(template: &str) -> bool {
             {
                 j += 1;
             }
-            let attr_name = &template[name_start..j];
+            let attr_name = &bytes[name_start..j];
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
@@ -1192,7 +1245,7 @@ fn template_requests_layers(template: &str) -> bool {
                     while j < bytes.len() && bytes[j] != quote {
                         j += 1;
                     }
-                    let val = &template[val_start..j];
+                    let val = &bytes[val_start..j];
                     if j < bytes.len() {
                         j += 1;
                     }
@@ -1202,24 +1255,34 @@ fn template_requests_layers(template: &str) -> bool {
                     while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
                         j += 1;
                     }
-                    Some(&template[val_start..j])
+                    Some(&bytes[val_start..j])
                 }
             } else {
                 None
             };
-            if attr_name.eq_ignore_ascii_case("layers-ui") {
-                if layers_ui_enables_layers(Some(attr_val.unwrap_or(""))) {
-                    return true;
-                }
-            } else if attr_name.eq_ignore_ascii_case("hidden-layers")
-                || attr_name.eq_ignore_ascii_case("solo-layer")
-            {
-                if attr_val.is_some_and(|v| !v.trim().is_empty()) {
-                    return true;
+            if is_viewer {
+                if attr_name.eq_ignore_ascii_case(b"layers-ui") {
+                    if !attr_val.is_some_and(|v| trim_ascii_bytes(v).eq_ignore_ascii_case(b"false"))
+                    {
+                        return true;
+                    }
+                } else if attr_name.eq_ignore_ascii_case(b"hidden-layers")
+                    || attr_name.eq_ignore_ascii_case(b"solo-layer")
+                {
+                    if attr_val.is_some_and(|v| !trim_ascii_bytes(v).is_empty()) {
+                        return true;
+                    }
                 }
             }
         }
-        i = j;
+        if is_raw_text {
+            match find_raw_text_end_tag(bytes, j, tag) {
+                Some(after_end) => i = after_end,
+                None => break,
+            }
+        } else {
+            i = j;
+        }
     }
     false
 }
@@ -1386,7 +1449,7 @@ pub fn plan_export_scripts(
     {
         auto_candidates.push((
             PLUGIN_LAYERS_BUNDLE,
-            "layers-ui attribute requested (not bundled in core runtimes)",
+            "layers-ui / hidden-layers / solo-layer attribute requested (not bundled in core runtimes)",
         ));
     }
 
@@ -1666,8 +1729,22 @@ fn extras_has_walkthrough(extras: &serde_json::Value) -> bool {
 fn is_enabled_layers_extra(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::Bool(b) => *b,
-        serde_json::Value::Array(arr) => !arr.is_empty(),
-        serde_json::Value::Object(m) => !m.is_empty(),
+        serde_json::Value::Array(arr) => arr.iter().any(|item| match item {
+            serde_json::Value::String(s) => !s.trim().is_empty(),
+            serde_json::Value::Object(m) => {
+                !m.is_empty()
+                    && !["enabled", "active"]
+                        .iter()
+                        .any(|k| m.get(*k) == Some(&serde_json::Value::Bool(false)))
+            }
+            _ => false,
+        }),
+        serde_json::Value::Object(m) => {
+            !m.is_empty()
+                && !["enabled", "active"]
+                    .iter()
+                    .any(|k| m.get(*k) == Some(&serde_json::Value::Bool(false)))
+        }
         serde_json::Value::String(s) => {
             let t = s.trim();
             !t.is_empty()
@@ -3133,7 +3210,11 @@ mod tests {
             r#"{
               "asset": { "version": "2.0" },
               "scenes": [{ "extras": { "xr": { "layers": [] } } }],
-              "nodes": [{ "name": "Empty", "extras": { "xr": { "layer": "   " } } }]
+              "nodes": [
+                { "name": "Empty", "extras": { "xr": { "layer": "   " } } },
+                { "name": "DisabledObj", "extras": { "xr": { "layers": { "enabled": false } } } },
+                { "name": "NullArr", "extras": { "xr": { "layers": [null, "", "  "] } } }
+              ]
             }"#,
         );
 
@@ -3252,7 +3333,34 @@ mod tests {
         .unwrap();
         assert!(!plan_tpl_false.filenames.iter().any(|f| f == PLUGIN_LAYERS_BUNDLE));
 
-        // 6. Missing layers bundle emits a clear warning.
+        // 6. Multi-byte UTF-8, raw-text <script>/<style>, and quoted non-viewer attributes
+        //    must never panic or misclassify layers-ui.
+        assert!(!template_requests_layers(
+            "<html><head><title>Café</title></head><body><div>🏠</div><p>Hello — world</p><three-live {{VIEWER_ATTRS}}></three-live></body></html>"
+        ));
+        assert!(template_requests_layers(
+            "<html><head><title>Café</title></head><body><div>🏠</div><p>Hello — world</p><three-live {{VIEWER_ATTRS}} layers-ui></three-live></body></html>"
+        ));
+        assert!(
+            !template_requests_layers(
+                "<html><body><script>const tpl = '<three-live layers-ui>';</script><style>/* <three-live layers-ui> */</style><div title=\"<three-live layers-ui>\"></div><three-live {{VIEWER_ATTRS}}></three-live></body></html>"
+            ),
+            "script/style raw text and quoted non-viewer attributes must not false-positive"
+        );
+        assert!(
+            template_requests_layers(
+                "<html><body><script>const s = \"<!--\";</script><three-live {{VIEWER_ATTRS}} layers-ui></three-live></body></html>"
+            ),
+            "comment-like string inside <script> must not swallow following <three-live layers-ui>"
+        );
+        assert!(template_requests_layers(
+            "<html><body><three-live hidden-layers=\"Roof\"></three-live></body></html>"
+        ));
+        assert!(template_requests_layers(
+            "<html><body><xr-live solo-layer=\"Floor 1\"></xr-live></body></html>"
+        ));
+
+        // 7. Missing layers bundle emits a clear warning.
         let dir_min = make_temp_dist_dir("layers_missing", &[(RUNTIME_WEBGPU_BUNDLE, "var W=1;")]);
         let plan_warn = plan_export_scripts(
             HtmlPayload::Glb(&scene_layers_glb),
@@ -3261,6 +3369,20 @@ mod tests {
         )
         .unwrap();
         assert!(plan_warn.warnings.iter().any(|w| w.contains(PLUGIN_LAYERS_BUNDLE)));
+        let plan_attr_warn = plan_export_scripts(
+            HtmlPayload::Glb(&plain_glb),
+            &HtmlExportOptions {
+                renderer: HtmlRenderer::WebGpu,
+                layers_ui: Some(String::new()),
+                ..Default::default()
+            },
+            &dir_min,
+        )
+        .unwrap();
+        assert!(plan_attr_warn
+            .warnings
+            .iter()
+            .any(|w| w.contains("layers-ui / hidden-layers / solo-layer")));
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir_min);

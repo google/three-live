@@ -209,6 +209,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-cad.min.js': 'Parametric CAD primitives (`SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, `CSG`).',
   'three-live-studio.min.js': 'Studio visual add-ons bundle (hotspots, PBR Next, HDRI, shadows, bloom, outlines, variants, LOD).',
   'three-live-kits.min.js': 'All 7 parametric domain kits combined (`Architecture`, `Interior`, `Furniture`, `Landscape`, `Mechanical`, `Industrial`, `Science`).',
+  'three-live-xr.min.js': 'Opt-in WebXR 6DoF engine plugin (`xr-mode`, `xr-depth`, `xr-hands`, `xr-simulator`, `xr-profile`, `xr-environment`, WebMCP).',
 };
 
 function hasExportModifier(node) {
@@ -452,7 +453,6 @@ function parseKitFile(rootDir, spec) {
 
   const geometries = nsMembers.filter((m) => m.endsWith('Geometry'));
   const creators = nsMembers.filter((m) => m.startsWith('create'));
-  const constants = nsMembers.filter((m) => /^[A-Z0-9_]+$/.test(m));
   const helpers = nsMembers.filter(
     (m) => !m.endsWith('Geometry') && !m.startsWith('create') && !/^[A-Z0-9_]+$/.test(m),
   );
@@ -485,7 +485,6 @@ function parseKitFile(rootDir, spec) {
     geometries,
     creators,
     helpers,
-    constants,
     primarySymbols,
     enums,
   };

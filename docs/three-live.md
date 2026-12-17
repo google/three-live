@@ -152,6 +152,7 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attribu
 | `three-live/explode` | `three-live-explode.min.js` | `explode`, `explode-mode`, `explode-scale` | Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`). |
 | `three-live/measure` | `three-live-measure.min.js` | `spatial-measure`, `measure-unit`, `measure-scale` | Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`). |
 | `three-live/tsl` | `three-live-tsl.min.js` | — | Loop-free `THREE.TSL` / `MeshStandardNodeMaterial` procedural shaders (`extras.tsl`). |
+| `three-live/xr-engine` | `three-live-xr.min.js` | `xr-mode`, `xr-depth`, `xr-hands`, `xr-simulator`, `xr-profile`, `xr-environment`, `sound-feedback`, `shared-room-voice`, `webmcp`, `webmcp-allow-depth`, `webmcp-omit-pose` | Opt-in WebXR 6DoF engine plugin (`xr-mode`, `xr-depth`, `xr-hands`, `xr-simulator`, `xr-profile`, `xr-environment`, WebMCP). |
 <!-- mdformat on -->
 
 #### Full Observed Attribute Parity Matrix

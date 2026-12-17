@@ -263,4 +263,36 @@ console.log('=== Starting Attribute Render Coalescing Tests ===');
   }
 }
 
-console.log('   [PASS] Attribute render coalescing verified (mock + real ThreeJsView RAF)');
+// 3. Custom WebSceneRenderer omitting optional requestRender() falls back cleanly to render().
+{
+  const el = makeMockElement();
+  let fallbackRenders = 0;
+  let lastExposure: unknown = null;
+  let lastCutaway = true;
+  el.viewer = {
+    setExposure(val: number | 'auto') {
+      lastExposure = val;
+    },
+    get cutawayEnabled() {
+      return lastCutaway;
+    },
+    set cutawayEnabled(v: boolean) {
+      lastCutaway = v;
+    },
+    render() {
+      fallbackRenders++;
+    },
+  };
+
+  el.setAttribute('exposure', '1.4');
+  el.setAttribute('section-plane', 'y 1.0');
+  el.setAttribute('cutaway', 'off');
+  assert(
+    lastExposure === 1.4 && lastCutaway === false && fallbackRenders === 3,
+    `custom WebSceneRenderer without requestRender should fall back to render() (got ${fallbackRenders})`,
+  );
+}
+
+console.log(
+  '   [PASS] Attribute render coalescing verified (mock + real ThreeJsView RAF + custom renderer fallback)',
+);
