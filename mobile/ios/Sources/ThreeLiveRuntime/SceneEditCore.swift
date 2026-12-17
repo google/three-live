@@ -631,7 +631,7 @@ enum SceneEditCore {
 
     let nodeCount = arr(g["nodes"])?.count ?? 0
     let nodeMap = compactList(g, "nodes", liveNodes)
-    if nodeMap.count != nodeCount && (arr(g["nodes"])?.a ?? []).contains(where: { hasKey($0, "__mhc_link_type") }) {
+    if nodeMap.count != nodeCount && hasKey(g, "__mhc_link_type") {
       throw err("Unsupported MOZ_hubs_components node link")
     }
     for s in arr(g["scenes"])?.a ?? [] {

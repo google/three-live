@@ -479,6 +479,32 @@ final class SceneEditGoldenTests: XCTestCase {
     XCTAssertEqual(
       SceneEditor.compactSceneDocument(hubs).warnings,
       ["Compaction skipped: Unsupported MOZ_hubs_components node link"])
+    let sceneHubs = try withJson(refsGlb) {
+      $0["extensionsUsed"] = (($0["extensionsUsed"] as? [String]) ?? []) + ["MOZ_hubs_components"]
+      var sc = ($0["scenes"] as? [[String: Any]]) ?? []
+      sc[0]["extensions"] = self.js(#"{"MOZ_hubs_components":{"link":{"__mhc_link_type":"node","index":5}}}"#)
+      $0["scenes"] = sc
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(sceneHubs).warnings,
+      ["Compaction skipped: Unsupported MOZ_hubs_components node link"])
+    // Aliased bufferViews would be repacked twice: never grow the BIN.
+    let aliased = try withJson(base) {
+      var bvs = ($0["bufferViews"] as? [[String: Any]]) ?? []
+      bvs.append(["buffer": 0, "byteOffset": 0, "byteLength": 96])
+      $0["bufferViews"] = bvs
+      var accs = ($0["accessors"] as? [[String: Any]]) ?? []
+      var a2 = accs[0]
+      a2["bufferView"] = 2
+      accs.append(a2)
+      $0["accessors"] = accs
+      $0["meshes"] = self.js(
+        #"[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]},{"primitives":[{"attributes":{"POSITION":2},"indices":1,"material":1}]}]"#)
+    }
+    let grown = SceneEditor.compactSceneDocument(aliased)
+    XCTAssertFalse(grown.compacted)
+    XCTAssertEqual(grown.glb, aliased)
+    XCTAssertEqual(grown.warnings, ["Compaction skipped: Compaction would grow the BIN"])
     // The cheap estimate skips the full measurement (and its warnings) when nothing is reclaimable.
     let appendedDynamic = try SceneEditor.prepareSceneEditResult(
       baseGlb: try mutateIx(refsGlb) { $0[1]["values"] = ["n": ["node": 0, "socket": "value"] as [String: Any]] as [String: Any] },

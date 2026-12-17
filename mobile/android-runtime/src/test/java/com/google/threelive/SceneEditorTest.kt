@@ -522,6 +522,29 @@ class SceneEditorTest {
       listOf("Compaction skipped: Unsupported MOZ_hubs_components node link"),
       SceneEditor.compactSceneDocument(hubs).warnings,
     )
+    @Suppress("UNCHECKED_CAST")
+    val sceneHubs = withJsonOf(refsGlb) {
+      it["extensionsUsed"] = (it["extensionsUsed"] as List<*>) + "MOZ_hubs_components"
+      ((it["scenes"] as List<*>)[0] as MutableMap<String, Any?>)["extensions"] =
+        mapOf("MOZ_hubs_components" to mapOf("link" to mapOf("__mhc_link_type" to "node", "index" to 5)))
+    }
+    assertEquals(
+      listOf("Compaction skipped: Unsupported MOZ_hubs_components node link"),
+      SceneEditor.compactSceneDocument(sceneHubs).warnings,
+    )
+    // Aliased bufferViews would be repacked twice: never grow the BIN.
+    @Suppress("UNCHECKED_CAST")
+    val aliased = withJsonOf(base) {
+      it["bufferViews"] = (it["bufferViews"] as List<*>) + mapOf("buffer" to 0, "byteOffset" to 0, "byteLength" to 96)
+      val accs = it["accessors"] as List<*>
+      it["accessors"] = accs + (accs[0] as Map<String, Any?>).plus("bufferView" to 2)
+      val mesh1 = (it["meshes"] as List<*>)[1] as MutableMap<String, Any?>
+      ((((mesh1["primitives"] as List<*>)[0] as MutableMap<String, Any?>)["attributes"]) as MutableMap<String, Any?>)["POSITION"] = 2
+    }
+    val grown = SceneEditor.compactSceneDocument(aliased)
+    assertFalse(grown.compacted)
+    assertArrayEquals(aliased, grown.glb)
+    assertEquals(listOf("Compaction skipped: Compaction would grow the BIN"), grown.warnings)
     // The cheap estimate skips the full measurement (and its warnings) when nothing is reclaimable.
     val appendedDynamic =
       SceneEditor.prepareSceneEditResult(dynamic, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Room"))

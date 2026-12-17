@@ -530,7 +530,7 @@ internal object SceneEditCore {
 
     val nodeCount = arr(g["nodes"])?.size ?: 0
     val nodeMap = compactList(g, "nodes", liveNodes)
-    if (nodeMap.size != nodeCount && (arr(g["nodes"]) ?: emptyList<Any?>()).any { hasKey(it, "__mhc_link_type") }) {
+    if (nodeMap.size != nodeCount && hasKey(g, "__mhc_link_type")) {
       fail("Unsupported MOZ_hubs_components node link")
     }
     for (s in arr(g["scenes"]) ?: emptyList()) {

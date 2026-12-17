@@ -353,6 +353,8 @@ public final class SceneEditor {
       let counts = listCounts(doc.gltf)
       try C.compactGltfDocument(doc)
       let reclaimed = before - doc.bin.count
+      // Aliased bufferViews are repacked separately: never grow the BIN.
+      if reclaimed < 0 { throw C.err("Compaction would grow the BIN") }
       // Already compact: keep the input (no renumbering, no host reload).
       if reclaimed <= 0 && counts == listCounts(doc.gltf) {
         return (SceneCompactionResult(glb: glb, compacted: false, reclaimedBytes: 0, warnings: []), before)

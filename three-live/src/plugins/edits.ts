@@ -590,7 +590,7 @@ function compactGltfDocument(
   const nodeMap = compactList(g, 'nodes', liveNodes);
   if (
     nodeMap.size !== nodeCount &&
-    JSON.stringify(g.nodes || []).includes('"__mhc_link_type"')
+    JSON.stringify(g).includes('"__mhc_link_type"')
   ) {
     fail('Unsupported MOZ_hubs_components node link');
   }
@@ -2089,6 +2089,8 @@ export function compactSceneDocument(input: GLBData): SceneCompactionResult {
     const counts = listCounts(doc.gltf);
     compactGltfDocument(doc);
     const reclaimedBytes = before - doc.bin.byteLength;
+    // Aliased bufferViews are repacked separately: never grow the BIN.
+    if (reclaimedBytes < 0) fail('Compaction would grow the BIN');
     // Already compact: keep the input (no renumbering, no host reload).
     if (reclaimedBytes <= 0 && counts === listCounts(doc.gltf)) {
       return {...unchanged, warnings: []};

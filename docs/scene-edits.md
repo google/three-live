@@ -189,8 +189,10 @@ const {model, compacted, reclaimedBytes, warnings} = compactSceneDocument(glb);
 - **Fail closed:** when any reference cannot be proven safe (a pointer into a
   detached node, a dynamic interactivity node socket, an unsupported
   extension, a document without `scenes`, a material `MSFT_lod` id that does
-  not resolve, `MOZ_hubs_components` node links (`__mhc_link_type`) when nodes
-  would be renumbered, …) the document is left untouched
+  not resolve, `MOZ_hubs_components` node links (`__mhc_link_type`, anywhere in
+  the document) when nodes would be renumbered, aliased `bufferView` ranges that
+  would make the repacked BIN larger (`Compaction would grow the BIN`), …) the
+  document is left untouched
   and a `Compaction skipped: <reason>` warning is returned (on the receipt for
   `compact()` and auto-compaction).
 - **Rendering is unchanged:** the hydrated scene graph (reachable node names,

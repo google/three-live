@@ -378,6 +378,8 @@ constructor(
         val counts = listCounts(doc.gltf)
         SceneEditCore.compactGltfDocument(doc)
         val reclaimed = before - doc.bin.size
+        // Aliased bufferViews are repacked separately: never grow the BIN.
+        if (reclaimed < 0) fail("Compaction would grow the BIN")
         // Already compact: keep the input (no renumbering, no host reload).
         if (reclaimed <= 0 && counts == listCounts(doc.gltf)) {
           SceneCompactionResult(glb, false, 0, emptyList()) to before

@@ -1307,6 +1307,24 @@ async function runCompaction() {
   assert.deepEqual(compactSceneDocument(hubs).warnings, [
     'Compaction skipped: Unsupported MOZ_hubs_components node link',
   ]);
+  const sceneHubs = compactionRefsFixture();
+  sceneHubs.gltf.extensionsUsed.push('MOZ_hubs_components');
+  sceneHubs.gltf.scenes[0].extensions = {
+    MOZ_hubs_components: {link: {__mhc_link_type: 'node', index: 5}},
+  };
+  assert.deepEqual(compactSceneDocument(sceneHubs).warnings, [
+    'Compaction skipped: Unsupported MOZ_hubs_components node link',
+  ]);
+  // Aliased bufferViews would be repacked twice: never grow the BIN.
+  const aliased = structuredClone(base);
+  aliased.bin = base.bin;
+  aliased.gltf.bufferViews.push({buffer: 0, byteOffset: 0, byteLength: 96});
+  aliased.gltf.accessors.push({...aliased.gltf.accessors[0], bufferView: 2});
+  aliased.gltf.meshes[1].primitives[0].attributes.POSITION = 2;
+  const grown = compactSceneDocument(aliased);
+  assert.equal(grown.compacted, false);
+  assert.equal(grown.model, aliased);
+  assert.deepEqual(grown.warnings, ['Compaction skipped: Compaction would grow the BIN']);
   const lodMat = structuredClone(compactionRefsFixture());
   lodMat.bin = compactionRefsFixture().bin;
   lodMat.gltf.materials[1].extensions.MSFT_lod.ids = [7];
