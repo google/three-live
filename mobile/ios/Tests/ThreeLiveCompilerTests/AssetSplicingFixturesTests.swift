@@ -33,20 +33,24 @@ final class AssetSplicingFixturesTests: XCTestCase {
       .deletingLastPathComponent() // repo root
   }
 
-  private func loadFixture(_ filename: String) throws -> String {
-    let url = Self.repoRoot
-      .appendingPathComponent("evals")
-      .appendingPathComponent("fixtures")
+  private func resolveRepoResource(_ subpath: String, _ filename: String) -> URL {
+    let spmURL = Self.repoRoot
+      .appendingPathComponent(subpath)
       .appendingPathComponent(filename)
-    return try String(contentsOf: url, encoding: .utf8)
+    var candidates: [URL] = [spmURL]
+    if let resourceURL = Bundle(for: Self.self).resourceURL {
+      candidates.append(resourceURL.appendingPathComponent(subpath).appendingPathComponent(filename))
+      candidates.append(resourceURL.appendingPathComponent(filename))
+    }
+    return candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? spmURL
+  }
+
+  private func loadFixture(_ filename: String) throws -> String {
+    return try String(contentsOf: resolveRepoResource("evals/fixtures", filename), encoding: .utf8)
   }
 
   private func loadAsset(_ filename: String) throws -> Data {
-    let url = Self.repoRoot
-      .appendingPathComponent("evals")
-      .appendingPathComponent("assets")
-      .appendingPathComponent(filename)
-    return try Data(contentsOf: url)
+    return try Data(contentsOf: resolveRepoResource("evals/assets", filename))
   }
 
   func testRobotArmGlbSplicedIntoFixtureI2() async throws {

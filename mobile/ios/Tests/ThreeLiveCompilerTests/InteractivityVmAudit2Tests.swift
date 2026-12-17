@@ -151,14 +151,32 @@ final class InteractivityVmAudit2Tests: XCTestCase {
   }
 
   func testCompilerGoldenRunsPastTheBakeWindow() throws {
-    let goldenDir = URL(fileURLWithPath: #filePath)
+    let spmGoldenDir = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .appendingPathComponent("testdata/golden")
-    let url = goldenDir.appendingPathComponent("c8b_ontick.glb")
+    var candidates: [URL] = [spmGoldenDir]
+    if let envDir = ProcessInfo.processInfo.environment["THREE_LIVE_GOLDEN_DIR"] {
+      if let srcDir = ProcessInfo.processInfo.environment["TEST_SRCDIR"] {
+        candidates.append(URL(fileURLWithPath: srcDir).appendingPathComponent(envDir))
+        candidates.append(
+          URL(fileURLWithPath: srcDir).appendingPathComponent("_main").appendingPathComponent(envDir)
+        )
+      }
+      candidates.append(URL(fileURLWithPath: envDir))
+    }
+    if let resourceURL = Bundle(for: Self.self).resourceURL {
+      candidates.append(resourceURL.appendingPathComponent("testdata/golden"))
+      candidates.append(resourceURL)
+    }
+    let url =
+      candidates
+      .map { $0.appendingPathComponent("c8b_ontick.glb") }
+      .first { FileManager.default.fileExists(atPath: $0.path) }
+      ?? spmGoldenDir.appendingPathComponent("c8b_ontick.glb")
     guard FileManager.default.fileExists(atPath: url.path) else {
       throw XCTSkip("testdata/golden/c8b_ontick.glb not available in this test environment")
     }

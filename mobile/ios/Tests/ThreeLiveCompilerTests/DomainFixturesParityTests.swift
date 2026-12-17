@@ -26,7 +26,8 @@ import simd
 final class DomainFixturesParityTests: XCTestCase {
 
   private func loadFixture(_ filename: String) throws -> String {
-    // Resolve `<repo>/evals/fixtures/<filename>` relative to this test file.
+    // Resolve `<repo>/evals/fixtures/<filename>` relative to this test file,
+    // falling back to the test bundle's resources (iOS Simulator / Blaze `.xctest`).
     let thisFile = URL(fileURLWithPath: #filePath)
     let repoRoot = thisFile
       .deletingLastPathComponent() // ThreeLiveCompilerTests
@@ -34,10 +35,16 @@ final class DomainFixturesParityTests: XCTestCase {
       .deletingLastPathComponent() // ios
       .deletingLastPathComponent() // mobile
       .deletingLastPathComponent() // repo root
-    let fixtureURL = repoRoot
+    let spmURL = repoRoot
       .appendingPathComponent("evals")
       .appendingPathComponent("fixtures")
       .appendingPathComponent(filename)
+    var candidates: [URL] = [spmURL]
+    if let resourceURL = Bundle(for: Self.self).resourceURL {
+      candidates.append(resourceURL.appendingPathComponent("evals/fixtures").appendingPathComponent(filename))
+      candidates.append(resourceURL.appendingPathComponent(filename))
+    }
+    let fixtureURL = candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? spmURL
     return try String(contentsOf: fixtureURL, encoding: .utf8)
   }
 
