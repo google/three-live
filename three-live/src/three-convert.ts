@@ -344,6 +344,16 @@ export interface XRMeshTraits {
         seed?: number;
         uvSpace?: MaterialUvSpace;
         tileSizeMeters?: number | [number, number];
+        uvOffsetMeters?: number | [number, number];
+        uvRotationDeg?: number;
+        grain?: 'cathedral' | 'straight';
+        waviness?: number;
+        groutWidth?: number;
+        bevel?: number;
+        variation?: number;
+        weave?: 'plain' | 'twill' | 'linen';
+        groutColor?: number | string;
+        mortarColor?: number | string;
         [key: string]: any;
       };
   [key: string]: any;
@@ -3397,7 +3407,8 @@ function serializeScene(
       }
       const sig = JSON.stringify([
         rec.preset, rec.size, rec.scale, rec.color, rec.color2,
-        rec.roughness, rec.normalStrength, rec.seed, rec.buttJoints ?? 2, rec.boardAspect ?? 1, xf,
+        rec.roughness, rec.normalStrength, rec.seed, rec.buttJoints ?? 2, rec.boardAspect ?? 1,
+        rec.grain, rec.waviness, rec.groutWidth, rec.bevel, rec.variation, rec.weave, xf,
       ]);
       if (!pProc) {
         pProc = {
@@ -3431,8 +3442,19 @@ function serializeScene(
     const deferAo = deferAllowed && ownedProc.has('aoMap');
     if (pProc && ownedProc.size) {
       const {rec: pr, xf} = pProc;
+      const nm = pr.preset;
+      const isTile = nm === 'subwayTile' || nm === 'stackedTile';
+      const defGw = nm === 'stackedTile' ? 0.022 : 0.024;
+      const prGrain = pr.grain === 'straight' ? 'straight' : 'cathedral';
+      const defWav = prGrain === 'straight' ? 0.12 : 0.45;
+      const prWav = pr.waviness ?? defWav;
+      const prGw = pr.groutWidth ?? defGw;
+      const prBev = pr.bevel ?? 0.5;
+      const prVar = pr.variation ?? 0.5;
+      const prWeave = pr.weave === 'twill' || pr.weave === 'linen' ? pr.weave : 'plain';
+      const emitAo = os !== 1 || nm === 'stucco' || nm === 'concrete';
       const outRec: Record<string, unknown> = {
-        preset: pr.preset,
+        preset: nm,
         size: pr.size,
         scale: pr.scale,
         color: pr.color,
@@ -3442,11 +3464,17 @@ function serializeScene(
         seed: pr.seed,
         ...(pr.buttJoints != null && pr.buttJoints !== 2 ? {buttJoints: pr.buttJoints} : {}),
         ...(pr.boardAspect != null && pr.boardAspect !== 1 ? {boardAspect: pr.boardAspect} : {}),
+        ...(nm === 'wood' && prGrain !== 'cathedral' ? {grain: prGrain} : {}),
+        ...(nm === 'wood' && prWav !== defWav ? {waviness: prWav} : {}),
+        ...(isTile && prGw !== defGw ? {groutWidth: prGw} : {}),
+        ...(isTile && prBev !== 0.5 ? {bevel: prBev} : {}),
+        ...((isTile || nm === 'fabric' || nm === 'asphalt') && prVar !== 0.5 ? {variation: prVar} : {}),
+        ...(nm === 'fabric' && prWeave !== 'plain' ? {weave: prWeave} : {}),
         ...(xf?.scale ? {repeat: xf.scale.slice(0, 2)} : {}),
         ...(xf?.rotation ? {rotation: xf.rotation} : {}),
         ...(xf?.offset ? {offset: xf.offset.slice(0, 2)} : {}),
         ...(pProc.hasAo && !mMaps['aoMap'] ? {includeAo: false} : {}),
-        ...(ownedProc.has('aoMap') && os !== 1 ? {aoStrength: os} : {}),
+        ...(ownedProc.has('aoMap') && emitAo ? {aoStrength: os} : {}),
         slots: procSlots.map(([s]) => s).filter((s) => ownedProc.has(s)),
       };
       if (deferAllowed) {
@@ -3476,11 +3504,20 @@ function serializeScene(
           pbr.metallicFactor = clampUsd(om * pa.metalness, 0, 1, om);
         }
         if (deferNorm && ns !== 1) outRec.normalScale = ns;
-        if (deferAo && os !== 1) outRec.aoMapIntensity = os;
-        const mk = [
-          pr.preset, pr.size, pr.scale, pr.color, pr.color2,
-          pr.roughness, pr.normalStrength, pr.seed, pr.buttJoints ?? 2, pr.boardAspect ?? 1,
-        ].join('|');
+        if (deferAo && emitAo) outRec.aoMapIntensity = os;
+        const mkTail =
+          nm === 'wood' && (prGrain !== 'cathedral' || prWav !== 0.45)
+            ? `|g=${prGrain}|w=${prWav}`
+            : isTile && (prGw !== defGw || prBev !== 0.5 || prVar !== 0.5)
+              ? `|gw=${prGw}|bv=${prBev}|vr=${prVar}`
+              : nm === 'fabric' && (prWeave !== 'plain' || prVar !== 0.5)
+                ? `|wv=${prWeave}|vr=${prVar}`
+                : nm === 'asphalt' && prVar !== 0.5
+                  ? `|vr=${prVar}`
+                  : '';
+        const mk =
+          [nm, pr.size, pr.scale, pr.color, pr.color2, pr.roughness, pr.normalStrength, pr.seed, pr.buttJoints ?? 2, pr.boardAspect ?? 1].join('|') +
+          mkTail;
         deferredRecipeKeys.add(mk);
         if (deferredRecipeKeys.size > 128 && !warnedDeferredCap) {
           warnedDeferredCap = true;

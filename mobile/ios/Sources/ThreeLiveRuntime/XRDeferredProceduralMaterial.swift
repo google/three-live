@@ -91,6 +91,17 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
   public static let minTextureSize: Int = 16
   public static let maxTextureSize: Int = 1024
 
+  /// Default sampler anisotropy for deferred procedural and loaded PBR textures (parity with Web & Android).
+  public static let defaultTextureAnisotropy: Int = RenderScalePolicy.defaultTextureAnisotropy
+
+  /// Effective sampler anisotropy capped by device support (`[1, 16]`, default `8`).
+  public static func effectiveTextureAnisotropy(
+    requested: Int = defaultTextureAnisotropy,
+    deviceMax: Int = RenderScalePolicy.maxTextureAnisotropy
+  ) -> Int {
+    RenderScalePolicy.effectiveTextureAnisotropy(requested: requested, deviceMax: deviceMax)
+  }
+
   /// Default `(scale, colorHex, color2HexOr0, roughness)` per preset in kernel-index order.
   private static let presetDefaults: [(Int, UInt32, UInt32, Double)] = [
     (8, 0x334155, 0xE2E8F0, 0.6),
@@ -108,16 +119,44 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
     (8, 0xA47148, 0x3B2A1E, 0.6),
     (4, 0xE9DCC4, 0, 0.92),
     (8, 0x4B5563, 0x1F2937, 0.85),
-    (8, 0xF4F5F7, 0xB8BEC6, 0.22),
-    (8, 0xF2F0EB, 0x9CA3AF, 0.35),
+    (8, 0xF4F5F7, 0xD2D6DC, 0.22),
+    (8, 0xF2F0EB, 0xC9C6BE, 0.35),
     (8, 0xC2A378, 0x7D654B, 0.52),
     (8, 0xF3F4F6, 0x9AA1AB, 0.28),
     (6, 0xEAE5DC, 0x6B7280, 0.24),
     (12, 0x73695F, 0x2D2722, 0.92),
-    (32, 0x3B3E43, 0x909398, 0.9),
+    (32, 0x3B3E43, 0x767A80, 0.9),
     (14, 0x6B523E, 0x2E2218, 0.95),
     (20, 0x648246, 0x525230, 0.88),
   ]
+
+  /// Default normal-map strength per preset (`concrete`: `0.5`, `stucco`: `0.45`, others: `1.0`).
+  public static func defaultNormalStrength(kind: UInt32) -> Double {
+    switch kind {
+    case 6: return 0.5
+    case 13: return 0.45
+    default: return 1.0
+    }
+  }
+
+  /// Default cavity AO intensity per preset (`concrete`: `0.6`, `stucco`: `0.55`, others: `1.0`).
+  public static func defaultAoStrength(kind: UInt32) -> Double {
+    switch kind {
+    case 6: return 0.6
+    case 13: return 0.55
+    default: return 1.0
+    }
+  }
+
+  /// Default grout width per tile preset (`stackedTile`: `0.022`, others: `0.024`).
+  public static func defaultGroutWidth(kind: UInt32) -> Double {
+    kind == 16 ? 0.022 : 0.024
+  }
+
+  /// Default wood grain waviness (`"straight"`: `0.12`, `"cathedral"`: `0.45`).
+  public static func defaultWoodWaviness(grain: String) -> Double {
+    grain == "straight" ? 0.12 : 0.45
+  }
 
   private static let validSlots: Set<String> = [
     "map", "normalMap", "roughnessMap", "metalnessMap", "aoMap",
@@ -147,6 +186,12 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
   public let rotation: Double
   public let buttJoints: Int
   public let boardAspect: Double
+  public let grain: String
+  public let waviness: Double
+  public let groutWidth: Double
+  public let bevel: Double
+  public let variation: Double
+  public let weave: String
   public let aoStrength: Double
   public let includeAo: Bool
   public let slots: [String]
@@ -198,11 +243,11 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
   }
 
   private static func parseOptHex(_ obj: [String: Any], _ key: String, _ fallback: UInt32) -> (
-    String, SIMD3<Double>
+    String, UInt32, SIMD3<Double>
   )? {
     guard let raw = obj[key], !(raw is NSNull) else {
       let h = fallback & 0x00FF_FFFF
-      return (String(format: "#%06x", locale: posixLocale, h), hexToRgb(h))
+      return (String(format: "#%06x", locale: posixLocale, h), h, hexToRgb(h))
     }
     guard let s = XRJSON.string(raw) else { return nil }
     let bytes = Array(s.utf8)
@@ -212,7 +257,7 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
       if !isHex { return nil }
     }
     guard let h = UInt32(s.dropFirst(), radix: 16) else { return nil }
-    return (String(format: "#%06x", locale: posixLocale, h), hexToRgb(h))
+    return (String(format: "#%06x", locale: posixLocale, h), h, hexToRgb(h))
   }
 
   private static func parseOptFinite(_ obj: [String: Any], _ key: String, _ fallback: Double) -> Double? {
@@ -262,19 +307,59 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
     else { return nil }
 
     let defs = presetDefaults[Int(kind)]
+    let isWood = kind == 2
+    let isTile = kind == 15 || kind == 16
+    let isFab = kind == 8
+    let hasVar = isTile || isFab || kind == 21
+    var grain = "cathedral"
+    if isWood, let rawGrain = raw["grain"], !(rawGrain is NSNull) {
+      guard let gStr = XRJSON.string(rawGrain), gStr == "cathedral" || gStr == "straight" else {
+        return nil
+      }
+      grain = gStr
+    }
+    var weave = "plain"
+    if isFab, let rawWeave = raw["weave"], !(rawWeave is NSNull) {
+      guard let wStr = XRJSON.string(rawWeave),
+        wStr == "plain" || wStr == "twill" || wStr == "linen"
+      else {
+        return nil
+      }
+      weave = wStr
+    }
+    let defNs = defaultNormalStrength(kind: kind)
+    let defAo = defaultAoStrength(kind: kind)
+    let defGw = defaultGroutWidth(kind: kind)
+    let defWav = defaultWoodWaviness(grain: grain)
+    let rawC2Key: String
+    if raw["color2"] != nil && !(raw["color2"] is NSNull) {
+      rawC2Key = "color2"
+    } else if raw["groutColor"] != nil && !(raw["groutColor"] is NSNull) {
+      rawC2Key = "groutColor"
+    } else {
+      rawC2Key = "mortarColor"
+    }
     guard let rawSize = parseOptFinite(raw, "size", 256.0),
       let rawScale = parseOptFinite(raw, "scale", Double(defs.0)),
       let scale = canonicalScale(kind: kind, raw: rawScale),
-      let (color, colorRgb) = parseOptHex(raw, "color", defs.1),
-      let (color2, color2Rgb) = parseOptHex(raw, "color2", defs.2 != 0 ? defs.2 : defs.1),
+      let (color, colorHex, colorRgb) = parseOptHex(raw, "color", defs.1),
+      let (color2, _, color2Rgb) = parseOptHex(
+        raw,
+        rawC2Key,
+        defs.2 != 0 ? defs.2 : colorHex
+      ),
       let rawRough = parseOptFinite(raw, "roughness", defs.3),
-      let rawNs = parseOptFinite(raw, "normalStrength", 1.0),
+      let rawNs = parseOptFinite(raw, "normalStrength", defNs),
       let rawSeed = parseOptFinite(raw, "seed", 1.0),
       let rawBj = kind == 12 ? parseOptFinite(raw, "buttJoints", 2.0) : 2.0,
       let rawBa = kind == 12 ? parseOptFinite(raw, "boardAspect", 1.0) : 1.0,
+      let rawWav = isWood ? parseOptFinite(raw, "waviness", defWav) : 0.45,
+      let rawGw = isTile ? parseOptFinite(raw, "groutWidth", defGw) : defGw,
+      let rawBevel = isTile ? parseOptFinite(raw, "bevel", 0.5) : 0.5,
+      let rawVar = hasVar ? parseOptFinite(raw, "variation", 0.5) : 0.5,
       let rawAo = (raw["aoMapIntensity"] != nil && !(raw["aoMapIntensity"] is NSNull))
-        ? parseOptFinite(raw, "aoMapIntensity", 1.0)
-        : parseOptFinite(raw, "aoStrength", 1.0),
+        ? parseOptFinite(raw, "aoMapIntensity", defAo)
+        : parseOptFinite(raw, "aoStrength", defAo),
       let rawNormalScale = parseOptFinite(raw, "normalScale", 1.0),
       let rawBaseRough = parseOptFinite(raw, "baseRoughness", 1.0),
       let rawBaseMetal = parseOptFinite(raw, "baseMetalness", 1.0),
@@ -285,6 +370,9 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
     else { return nil }
 
     if kind == 12, let baRaw = raw["boardAspect"], !(baRaw is NSNull), rawBa <= 0.0 {
+      return nil
+    }
+    if isTile, let gwRaw = raw["groutWidth"], !(gwRaw is NSNull), rawGw <= 0.0 {
       return nil
     }
     if rawTint[0] < 0.0 || rawTint[1] < 0.0 || rawTint[2] < 0.0 {
@@ -305,6 +393,10 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
     guard bjClamped.isFinite else { return nil }
     let buttJoints = kind == 12 ? Int(bjClamped) : 2
     let boardAspect = kind == 12 ? min(16.0, max(0.125, rawBa)) : 1.0
+    let waviness = isWood ? min(1.0, max(0.0, rawWav)) : 0.45
+    let groutWidth = isTile ? min(0.25, max(0.005, rawGw)) : defGw
+    let bevel = isTile ? min(1.0, max(0.0, rawBevel)) : 0.5
+    let variation = hasVar ? min(1.0, max(0.0, rawVar)) : 0.5
 
     let roughness = min(1.0, max(0.0, rawRough))
     let normalStrength = min(8.0, max(0.0, rawNs))
@@ -342,18 +434,32 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
     }
     guard !slots.isEmpty else { return nil }
 
-    let memoKey = [
-      preset,
-      String(size),
-      String(scale),
-      color,
-      color2,
-      formatNumber(roughness),
-      formatNumber(normalStrength),
-      String(seed),
-      String(buttJoints),
-      formatNumber(boardAspect),
-    ].joined(separator: "|")
+    let memoTail: String
+    if isWood && (grain != "cathedral" || waviness != 0.45) {
+      memoTail = "|g=\(grain)|w=\(formatNumber(waviness))"
+    } else if isTile && (groutWidth != defGw || bevel != 0.5 || variation != 0.5) {
+      memoTail =
+        "|gw=\(formatNumber(groutWidth))|bv=\(formatNumber(bevel))|vr=\(formatNumber(variation))"
+    } else if isFab && (weave != "plain" || variation != 0.5) {
+      memoTail = "|wv=\(weave)|vr=\(formatNumber(variation))"
+    } else if kind == 21 && variation != 0.5 {
+      memoTail = "|vr=\(formatNumber(variation))"
+    } else {
+      memoTail = ""
+    }
+    let memoKey =
+      [
+        preset,
+        String(size),
+        String(scale),
+        color,
+        color2,
+        formatNumber(roughness),
+        formatNumber(normalStrength),
+        String(seed),
+        String(buttJoints),
+        formatNumber(boardAspect),
+      ].joined(separator: "|") + memoTail
 
     return XRDeferredProceduralRecipe(
       preset: preset,
@@ -372,6 +478,12 @@ public struct XRDeferredProceduralRecipe: Equatable, Sendable {
       rotation: rawRot,
       buttJoints: buttJoints,
       boardAspect: boardAspect,
+      grain: grain,
+      waviness: waviness,
+      groutWidth: groutWidth,
+      bevel: bevel,
+      variation: variation,
+      weave: weave,
       aoStrength: aoStrength,
       includeAo: includeAo,
       slots: slots,

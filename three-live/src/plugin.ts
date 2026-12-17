@@ -733,6 +733,12 @@ export interface ProceduralMaterialRecipe {
   offset?: [number, number];
   buttJoints?: number;
   boardAspect?: number;
+  grain?: 'cathedral' | 'straight';
+  waviness?: number;
+  groutWidth?: number;
+  bevel?: number;
+  variation?: number;
+  weave?: 'plain' | 'twill' | 'linen';
   aoStrength?: number;
   aoMapIntensity?: number;
   includeAo?: boolean;
@@ -774,6 +780,12 @@ export interface ProceduralMaterialHost {
     rotation: number;
     buttJoints: number;
     boardAspect: number;
+    grain: 'cathedral' | 'straight';
+    waviness: number;
+    groutWidth: number;
+    bevel: number;
+    variation: number;
+    weave: 'plain' | 'twill' | 'linen';
     aoStrength: number;
     includeAo: boolean;
     slots: string[];

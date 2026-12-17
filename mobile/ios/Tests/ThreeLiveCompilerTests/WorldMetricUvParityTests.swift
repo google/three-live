@@ -66,13 +66,27 @@ final class WorldMetricUvParityTests: XCTestCase {
     let accs = try XCTUnwrap(gltf["accessors"] as? [[String: Any]])
     let bvs = try XCTUnwrap(gltf["bufferViews"] as? [[String: Any]])
     let acc = accs[accIdx]
-    XCTAssertEqual(acc["componentType"] as? Int, 5123)
+    let ct = try XCTUnwrap(acc["componentType"] as? Int)
     let bv = bvs[try XCTUnwrap(acc["bufferView"] as? Int)]
     let off = binStart + ((bv["byteOffset"] as? Int) ?? 0) + ((acc["byteOffset"] as? Int) ?? 0)
     let n = try XCTUnwrap(acc["count"] as? Int)
     return glb.withUnsafeBytes { raw in
-      (0..<n).map { i in
-        Int(raw.loadUnaligned(fromByteOffset: off + i * 2, as: UInt16.self).littleEndian)
+      switch ct {
+      case 5121:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i, as: UInt8.self))
+        }
+      case 5123:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i * 2, as: UInt16.self).littleEndian)
+        }
+      case 5125:
+        return (0..<n).map { i in
+          Int(raw.loadUnaligned(fromByteOffset: off + i * 4, as: UInt32.self).littleEndian)
+        }
+      default:
+        XCTFail("Unexpected index componentType: \(ct)")
+        return []
       }
     }
   }
@@ -185,5 +199,95 @@ final class WorldMetricUvParityTests: XCTestCase {
     let mm1Attrs = try XCTUnwrap((try primOf("MultiMatBox", 1))["attributes"] as? [String: Any])
     XCTAssertEqual(accs[try XCTUnwrap(mm0Attrs["POSITION"] as? Int)]["count"] as? Int, 4)
     XCTAssertEqual(accs[try XCTUnwrap(mm1Attrs["POSITION"] as? Int)]["count"] as? Int, 8)
+  }
+
+  func testWorldMetricUvOffsetMetersAndRotationDegZeroShear() async throws {
+    let script = """
+      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+      base.name = 'BaseBox';
+      base.userData.xr = { material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1] } };
+      scene.add(base);
+
+      const shifted = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+      shifted.name = 'ShiftBox';
+      shifted.userData.xr = {
+        material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvOffsetMeters: [1.0, -0.5] }
+      };
+      scene.add(shifted);
+
+      const rot90 = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+      rot90.name = 'Rot90Box';
+      rot90.userData.xr = {
+        material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvRotationDeg: 90 }
+      };
+      scene.add(rot90);
+
+      const rot45 = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+      rot45.name = 'Rot45TileBox';
+      rot45.userData.xr = {
+        material: {
+          uvSpace: 'world-metric',
+          tileSizeMeters: [2, 1],
+          uvOffsetMeters: [0.5, 0.25],
+          uvRotationDeg: 45
+        }
+      };
+      scene.add(rot45);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    XCTAssertNotNil(session.nodeIndex(named: "Rot45TileBox"))
+
+    let (gltf, binStart) = try parseGlb(glb)
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    func primOf(_ name: String) throws -> [String: Any] {
+      let n = try XCTUnwrap(nodes.first(where: { ($0["name"] as? String) == name }))
+      let mi = try XCTUnwrap(n["mesh"] as? Int)
+      let prims = try XCTUnwrap(meshes[mi]["primitives"] as? [[String: Any]])
+      return prims[0]
+    }
+    func uvsOf(_ name: String) throws -> [Float] {
+      let prim = try primOf(name)
+      let attrs = try XCTUnwrap(prim["attributes"] as? [String: Any])
+      let uvAi = try XCTUnwrap(attrs["TEXCOORD_0"] as? Int)
+      return try readFloats(gltf, glb, binStart: binStart, accessor: uvAi, comps: 2)
+    }
+
+    let baseUv = try uvsOf("BaseBox")
+    let shiftUv = try uvsOf("ShiftBox")
+    let rot90Uv = try uvsOf("Rot90Box")
+    XCTAssertEqual(baseUv.count, shiftUv.count)
+    for i in stride(from: 0, to: baseUv.count, by: 2) {
+      // Metric offset [1.0, -0.5] divided by tileSizeMeters [2, 1] -> UV shift [+0.5, -0.5]
+      XCTAssertEqual(shiftUv[i] - baseUv[i], 0.5, accuracy: 1e-4)
+      XCTAssertEqual(shiftUv[i + 1] - baseUv[i + 1], -0.5, accuracy: 1e-4)
+      // 90 deg CCW rotation in meters BEFORE tile divide: (u_m, v_m) -> (-v_m, u_m)
+      // Base: u_m = baseU * 2, v_m = baseV * 1 -> rot90: u' = -v_m / 2, v' = u_m / 1
+      XCTAssertEqual(rot90Uv[i], -baseUv[i + 1] / 2.0, accuracy: 1e-4)
+      XCTAssertEqual(rot90Uv[i + 1], baseUv[i] * 2.0, accuracy: 1e-4)
+    }
+
+    // 45 deg rotation on non-square tileSizeMeters [2, 1] must remain a rigid metric isometry (zero shear)
+    let r45Prim = try primOf("Rot45TileBox")
+    let r45Attrs = try XCTUnwrap(r45Prim["attributes"] as? [String: Any])
+    let r45PosAi = try XCTUnwrap(r45Attrs["POSITION"] as? Int)
+    let r45UvAi = try XCTUnwrap(r45Attrs["TEXCOORD_0"] as? Int)
+    let r45IdxAi = try XCTUnwrap(r45Prim["indices"] as? Int)
+    let pos = try readFloats(gltf, glb, binStart: binStart, accessor: r45PosAi, comps: 3)
+    let uv = try readFloats(gltf, glb, binStart: binStart, accessor: r45UvAi, comps: 2)
+    let idx = try readU16(gltf, glb, binStart: binStart, accessor: r45IdxAi)
+    for t in stride(from: 0, to: idx.count, by: 3) {
+      let (i0, i1, i2) = (idx[t], idx[t + 1], idx[t + 2])
+      let len1 = hypot(hypot(pos[i1 * 3] - pos[i0 * 3], pos[i1 * 3 + 1] - pos[i0 * 3 + 1]), pos[i1 * 3 + 2] - pos[i0 * 3 + 2])
+      let len2 = hypot(hypot(pos[i2 * 3] - pos[i0 * 3], pos[i2 * 3 + 1] - pos[i0 * 3 + 1]), pos[i2 * 3 + 2] - pos[i0 * 3 + 2])
+      let uv1 = hypot((uv[i1 * 2] - uv[i0 * 2]) * 2.0, uv[i1 * 2 + 1] - uv[i0 * 2 + 1])
+      let uv2 = hypot((uv[i2 * 2] - uv[i0 * 2]) * 2.0, uv[i2 * 2 + 1] - uv[i0 * 2 + 1])
+      XCTAssertEqual(uv1, len1, accuracy: 1e-4, "Rot45TileBox edge1 must stay shear-free")
+      XCTAssertEqual(uv2, len2, accuracy: 1e-4, "Rot45TileBox edge2 must stay shear-free")
+    }
   }
 }

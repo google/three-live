@@ -1497,6 +1497,13 @@ assert(
       'VanityGeometry, ClosetSystemGeometry, createCabinetGroup, and gola+bar all route shadow channels to reveal cleanly',
     );
     auditGeometry(golaWithBar, 'CabinetGeometry gola + bar hardware');
+
+    // M3: warm-led finish preset bumped to emissiveIntensity 3.0 for crisp mirror task lighting
+    const warmLedMat = Interior.createMaterial('warm-led');
+    assert(
+      warmLedMat?.emissiveIntensity === 3.0 && warmLedMat?.emissive?.getHex?.() === 0xffe4b5,
+      `Interior.createMaterial('warm-led') uses calibrated emissiveIntensity=3.0 (got ${warmLedMat?.emissiveIntensity})`,
+    );
   }
 }
 

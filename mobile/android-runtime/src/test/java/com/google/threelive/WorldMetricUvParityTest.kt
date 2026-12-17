@@ -146,4 +146,107 @@ class WorldMetricUvParityTest {
     assertEquals(4, (accs[mm0Pos]["count"] as Number).toInt())
     assertEquals(8, (accs[mm1Pos]["count"] as Number).toInt())
   }
+
+  @Test
+  fun worldMetricUvOffsetMetersAndRotationDegZeroShear() {
+    val bytes =
+      requireNotNull(
+          javaClass.classLoader?.getResourceAsStream("m1_world_metric_offset_rot.glb")
+        ) {
+          "Missing test resource m1_world_metric_offset_rot.glb"
+        }
+        .use { it.readBytes() }
+
+    val session =
+      XRLiveRuntimeSession.fromGlb(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN))
+    session.start()
+    assertTrue("Missing BaseBox node", session.nodeIndexOf("BaseBox") >= 0)
+    assertTrue("Missing ShiftBox node", session.nodeIndexOf("ShiftBox") >= 0)
+    assertTrue("Missing Rot90Box node", session.nodeIndexOf("Rot90Box") >= 0)
+    assertTrue("Missing Rot45TileBox node", session.nodeIndexOf("Rot45TileBox") >= 0)
+
+    val le = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    val jsonLen = le.getInt(12)
+    val binStart = 20 + jsonLen + 8
+    val gltf =
+      requireNotNull(
+        MiniJson.parseObjectOrNull(String(bytes, 20, jsonLen, StandardCharsets.UTF_8))
+      )
+    val nodes = MiniJson.asList(gltf["nodes"])!!.mapNotNull { MiniJson.asMap(it) }
+    val meshes = MiniJson.asList(gltf["meshes"])!!.mapNotNull { MiniJson.asMap(it) }
+    val accs = MiniJson.asList(gltf["accessors"])!!.mapNotNull { MiniJson.asMap(it) }
+    val bvs = MiniJson.asList(gltf["bufferViews"])!!.mapNotNull { MiniJson.asMap(it) }
+
+    fun accOffset(accIdx: Int): Int {
+      val acc = accs[accIdx]
+      val bv = bvs[(acc["bufferView"] as Number).toInt()]
+      return binStart +
+        ((bv["byteOffset"] as? Number) ?: 0).toInt() +
+        ((acc["byteOffset"] as? Number) ?: 0).toInt()
+    }
+
+    fun readFloats(accIdx: Int, comps: Int): FloatArray {
+      val acc = accs[accIdx]
+      assertEquals(5126, (acc["componentType"] as Number).toInt())
+      val off = accOffset(accIdx)
+      val n = (acc["count"] as Number).toInt() * comps
+      return FloatArray(n) { le.getFloat(off + it * 4) }
+    }
+
+    fun readU16(accIdx: Int): IntArray {
+      val acc = accs[accIdx]
+      assertEquals(5123, (acc["componentType"] as Number).toInt())
+      val off = accOffset(accIdx)
+      val n = (acc["count"] as Number).toInt()
+      return IntArray(n) { le.getShort(off + it * 2).toInt() and 0xFFFF }
+    }
+
+    fun primOf(name: String): Map<String, Any?> {
+      val node = requireNotNull(nodes.firstOrNull { it["name"] == name }) { "Missing $name" }
+      val mi = (node["mesh"] as Number).toInt()
+      return MiniJson.asMap(MiniJson.asList(meshes[mi]["primitives"])!![0])!!
+    }
+
+    fun uvsOf(name: String): FloatArray {
+      val attrs = MiniJson.asMap(primOf(name)["attributes"])!!
+      return readFloats((attrs["TEXCOORD_0"] as Number).toInt(), 2)
+    }
+
+    val baseUv = uvsOf("BaseBox")
+    val shiftUv = uvsOf("ShiftBox")
+    val rot90Uv = uvsOf("Rot90Box")
+    assertEquals(baseUv.size, shiftUv.size)
+    for (i in baseUv.indices step 2) {
+      assertEquals(0.5f, shiftUv[i] - baseUv[i], 1e-4f)
+      assertEquals(-0.5f, shiftUv[i + 1] - baseUv[i + 1], 1e-4f)
+      assertEquals(-baseUv[i + 1] / 2.0f, rot90Uv[i], 1e-4f)
+      assertEquals(baseUv[i] * 2.0f, rot90Uv[i + 1], 1e-4f)
+    }
+
+    // 45 deg rotation on non-square tileSizeMeters [2, 1] stays a rigid metric isometry (zero shear)
+    val r45Prim = primOf("Rot45TileBox")
+    val r45Attrs = MiniJson.asMap(r45Prim["attributes"])!!
+    val pos = readFloats((r45Attrs["POSITION"] as Number).toInt(), 3)
+    val uv = readFloats((r45Attrs["TEXCOORD_0"] as Number).toInt(), 2)
+    val idx = readU16((r45Prim["indices"] as Number).toInt())
+    for (t in idx.indices step 3) {
+      val i0 = idx[t]
+      val i1 = idx[t + 1]
+      val i2 = idx[t + 2]
+      val len1 =
+        Math.hypot(
+          Math.hypot((pos[i1 * 3] - pos[i0 * 3]).toDouble(), (pos[i1 * 3 + 1] - pos[i0 * 3 + 1]).toDouble()),
+          (pos[i1 * 3 + 2] - pos[i0 * 3 + 2]).toDouble(),
+        )
+      val len2 =
+        Math.hypot(
+          Math.hypot((pos[i2 * 3] - pos[i0 * 3]).toDouble(), (pos[i2 * 3 + 1] - pos[i0 * 3 + 1]).toDouble()),
+          (pos[i2 * 3 + 2] - pos[i0 * 3 + 2]).toDouble(),
+        )
+      val uv1 = Math.hypot((uv[i1 * 2] - uv[i0 * 2]) * 2.0, (uv[i1 * 2 + 1] - uv[i0 * 2 + 1]).toDouble())
+      val uv2 = Math.hypot((uv[i2 * 2] - uv[i0 * 2]) * 2.0, (uv[i2 * 2 + 1] - uv[i0 * 2 + 1]).toDouble())
+      assertEquals("Rot45TileBox edge1 must stay shear-free", len1, uv1, 1e-4)
+      assertEquals("Rot45TileBox edge2 must stay shear-free", len2, uv2, 1e-4)
+    }
+  }
 }

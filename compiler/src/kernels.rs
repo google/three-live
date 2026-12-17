@@ -36,7 +36,8 @@ use crate::geometry::{
     NativeGeometry,
 };
 use crate::material_preset::{
-    generate_material_preset, height_to_normal, unit_to_byte, PresetParams, MATERIAL_PRESETS,
+    generate_material_preset, generate_material_preset_with_preset_options, height_to_normal,
+    unit_to_byte, PresetOptions, PresetParams, MATERIAL_PRESETS,
 };
 use crate::usdz::{
     calculate_crc32, decode_b64_image_data_uri, encode_rgba_png_data_uri_impl,
@@ -1334,6 +1335,93 @@ pub extern "C" fn three_live_kernel_material_preset(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub extern "C" fn three_live_kernel_material_preset_ext(
+    kind: u32,
+    size: u32,
+    scale: i64,
+    seed: u32,
+    r: f64,
+    g: f64,
+    b: f64,
+    r2: f64,
+    g2: f64,
+    b2: f64,
+    roughness: f64,
+    normal_strength: f64,
+    butt_joints: i64,
+    board_aspect: f64,
+    grain: u32,
+    waviness: f64,
+    grout_width: f64,
+    bevel: f64,
+    variation: f64,
+    weave: u32,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        if kind as usize >= MATERIAL_PRESETS.len()
+            || !(4..=512).contains(&size)
+            || !(1..=256).contains(&scale)
+            || !(0..=16).contains(&butt_joints)
+            || grain > 1
+            || weave > 2
+            || [
+                r,
+                g,
+                b,
+                r2,
+                g2,
+                b2,
+                roughness,
+                normal_strength,
+                board_aspect,
+                waviness,
+                grout_width,
+                bevel,
+                variation,
+            ]
+            .iter()
+            .any(|v| !v.is_finite())
+            || !(0.125..=16.0).contains(&board_aspect)
+            || !(0.0..=1.0).contains(&waviness)
+            || !(0.005..=0.25).contains(&grout_width)
+            || !(0.0..=1.0).contains(&bevel)
+            || !(0.0..=1.0).contains(&variation)
+        {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        let p = PresetParams {
+            kind,
+            size: size as usize,
+            scale,
+            seed,
+            color: [r, g, b],
+            color2: [r2, g2, b2],
+            roughness,
+            normal_strength,
+        };
+        let opts = PresetOptions {
+            butt_joints,
+            board_aspect,
+            grain: grain as u8,
+            waviness,
+            grout_width,
+            bevel,
+            variation,
+            weave: weave as u8,
+        };
+        let maps = generate_material_preset_with_preset_options(&p, &opts);
+        let map_len = maps.albedo.len();
+        let mut out = Vec::with_capacity(4 + map_len * 3);
+        out.extend_from_slice(&(map_len as u32).to_ne_bytes());
+        out.extend_from_slice(&maps.albedo);
+        out.extend_from_slice(&maps.normal);
+        out.extend_from_slice(&maps.orm);
+        ThreeLiveKernelBuffer::from_vec(out)
+    })
+}
+
 /// # Safety
 /// `albedo_rgba` must reference valid RGBA8 bytes when non-empty.
 #[cfg_attr(not(feature = "boa"), no_mangle)]
@@ -2141,6 +2229,103 @@ unsafe extern "C" fn invoke_material_preset(
     })
 }
 
+unsafe extern "C" fn invoke_material_preset_ext(
+    scalars: *const f64,
+    scalar_count: usize,
+    _slices: *const ThreeLiveKernelSlice,
+    _slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        if scalars.is_null() || scalar_count < 14 {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        let mut a = [0.0f64; 14];
+        for (i, slot) in a.iter_mut().enumerate() {
+            *slot = scalars.add(i).read_unaligned();
+        }
+        if a.iter().any(|v| !v.is_finite())
+            || a[0] < 0.0
+            || a[0] >= MATERIAL_PRESETS.len() as f64
+            || !(4.0..=512.0).contains(&a[1])
+            || !(1.0..=256.0).contains(&a[2])
+            || a[0].fract() != 0.0
+            || a[1].fract() != 0.0
+            || a[2].fract() != 0.0
+            || a[3] < 0.0
+            || a[3] > u32::MAX as f64
+            || a[3].fract() != 0.0
+            || a[12].fract() != 0.0
+            || !(0.0..=16.0).contains(&a[12])
+            || !(0.125..=16.0).contains(&a[13])
+        {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        let kind = a[0] as u32;
+        let def = PresetOptions::default_for_kind(kind);
+        let (grain, waviness, grout_width, bevel, variation, weave) = if scalar_count >= 20 {
+            let mut ext = [0.0f64; 6];
+            for (i, slot) in ext.iter_mut().enumerate() {
+                *slot = scalars.add(14 + i).read_unaligned();
+            }
+            if ext.iter().all(|v| v.is_nan()) {
+                (
+                    def.grain as u32,
+                    def.waviness,
+                    def.grout_width,
+                    def.bevel,
+                    def.variation,
+                    def.weave as u32,
+                )
+            } else {
+                if ext.iter().any(|v| !v.is_finite())
+                    || ext[0].fract() != 0.0
+                    || !(0.0..=1.0).contains(&ext[0])
+                    || !(0.0..=1.0).contains(&ext[1])
+                    || !(0.005..=0.25).contains(&ext[2])
+                    || !(0.0..=1.0).contains(&ext[3])
+                    || !(0.0..=1.0).contains(&ext[4])
+                    || ext[5].fract() != 0.0
+                    || !(0.0..=2.0).contains(&ext[5])
+                {
+                    return ThreeLiveKernelBuffer::empty_ok();
+                }
+                (ext[0] as u32, ext[1], ext[2], ext[3], ext[4], ext[5] as u32)
+            }
+        } else {
+            (
+                def.grain as u32,
+                def.waviness,
+                def.grout_width,
+                def.bevel,
+                def.variation,
+                def.weave as u32,
+            )
+        };
+        three_live_kernel_material_preset_ext(
+            kind,
+            a[1] as u32,
+            a[2] as i64,
+            a[3] as u32,
+            a[4],
+            a[5],
+            a[6],
+            a[7],
+            a[8],
+            a[9],
+            a[10],
+            a[11],
+            a[12] as i64,
+            a[13],
+            grain,
+            waviness,
+            grout_width,
+            bevel,
+            variation,
+            weave,
+        )
+    })
+}
+
 unsafe extern "C" fn invoke_derive_texture_maps(
     scalars: *const f64,
     scalar_count: usize,
@@ -2449,7 +2634,7 @@ macro_rules! cstr {
     };
 }
 
-static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 33] = [
+static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 34] = [
     ThreeLiveKernelDescriptor {
         kernel_id: 1,
         name: cstr!("box"),
@@ -2714,6 +2899,14 @@ static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 33] = [
         fn_ptr: three_live_kernel_ao_weld_smooth as *const c_void,
         invoke: invoke_ao_weld_smooth,
     },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 34,
+        name: cstr!("material_preset_ext"),
+        js_global_name: cstr!("__three_live_native_material_preset_ext__"),
+        signature: cstr!("(f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f)->maps3?"),
+        fn_ptr: three_live_kernel_material_preset_ext as *const c_void,
+        invoke: invoke_material_preset_ext,
+    },
 ];
 
 /// Returns a pointer to the static [`ThreeLiveKernelDescriptor`] table and writes its length to
@@ -2737,11 +2930,11 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn table_has_33_valid_descriptors_and_safe_deallocation() {
+    fn table_has_34_valid_descriptors_and_safe_deallocation() {
         assert_eq!(three_live_kernels_abi_version(), THREE_LIVE_KERNELS_ABI_VERSION);
         let mut count = 0usize;
         let ptr = unsafe { three_live_kernels_table(&mut count) };
-        assert_eq!(count, 33);
+        assert_eq!(count, 34);
         assert!(!ptr.is_null());
 
         let slice = unsafe { std::slice::from_raw_parts(ptr, count) };
@@ -3315,5 +3508,26 @@ mod tests {
         assert!((ws_out[0] - 0.6).abs() < 1e-6);
         assert!((ws_out[3] - 0.6).abs() < 1e-6);
         assert!((ws_out[6] - 0.2).abs() < 1e-6);
+
+        // 34: material_preset_ext (wood straight vs cathedral, fabric twill vs plain)
+        let wood_cat = three_live_kernel_material_preset_ext(
+            2, 16, 10, 1, 0.55, 0.35, 0.17, 0.55, 0.35, 0.17, 0.6, 1.0, 2, 1.0, 0, 0.45, 0.024,
+            0.5, 0.5, 0,
+        );
+        let wood_str = three_live_kernel_material_preset_ext(
+            2, 16, 10, 1, 0.55, 0.35, 0.17, 0.55, 0.35, 0.17, 0.6, 1.0, 2, 1.0, 1, 0.12, 0.024,
+            0.5, 0.5, 0,
+        );
+        assert_eq!(wood_cat.status, THREE_LIVE_KERNEL_OK);
+        assert_eq!(wood_str.status, THREE_LIVE_KERNEL_OK);
+        assert_eq!(wood_cat.len, 4 + 16 * 16 * 4 * 3);
+        assert_eq!(wood_str.len, 4 + 16 * 16 * 4 * 3);
+        let cat_bytes = unsafe { std::slice::from_raw_parts(wood_cat.data, wood_cat.len).to_vec() };
+        let str_bytes = unsafe { std::slice::from_raw_parts(wood_str.data, wood_str.len).to_vec() };
+        unsafe {
+            three_live_kernel_free(wood_cat.data, wood_cat.capacity);
+            three_live_kernel_free(wood_str.data, wood_str.capacity);
+        }
+        assert_ne!(cat_bytes, str_bytes, "straight wood grain must differ from cathedral grain");
     }
 }

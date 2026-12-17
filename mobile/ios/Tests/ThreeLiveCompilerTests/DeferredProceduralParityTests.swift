@@ -273,4 +273,103 @@ final class DeferredProceduralParityTests: XCTestCase {
     XCTAssertEqual(hydrated, 0)
     XCTAssertEqual(calls, 0, "Already-populated deferred slot must not invoke synthesizer")
   }
+
+  func testM1AnisotropyDefaultsAndM2RecipeKnobsAndAliases() throws {
+    XCTAssertEqual(XRDeferredProceduralRecipe.defaultTextureAnisotropy, 8)
+    XCTAssertEqual(XRDeferredProceduralRecipe.effectiveTextureAnisotropy(), 8)
+    XCTAssertEqual(XRDeferredProceduralRecipe.effectiveTextureAnisotropy(requested: 8, deviceMax: 4), 4)
+
+    // Calmed stucco & concrete defaults
+    let stucco = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "stucco", "deferred": true]]
+    ]))
+    XCTAssertEqual(stucco.normalStrength, 0.45, accuracy: 1e-9)
+    XCTAssertEqual(stucco.aoStrength, 0.55, accuracy: 1e-9)
+
+    let concrete = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "concrete", "deferred": true]]
+    ]))
+    XCTAssertEqual(concrete.normalStrength, 0.5, accuracy: 1e-9)
+    XCTAssertEqual(concrete.aoStrength, 0.6, accuracy: 1e-9)
+
+    // Wood grain & waviness
+    let woodStr = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "wood", "grain": "straight", "deferred": true]]
+    ]))
+    XCTAssertEqual(woodStr.grain, "straight")
+    XCTAssertEqual(woodStr.waviness, 0.12, accuracy: 1e-9)
+    XCTAssertTrue(woodStr.memoKey.hasSuffix("|g=straight|w=0.12"))
+
+    // Tile groutColor alias, groutWidth, bevel, variation
+    let tile = try XCTUnwrap(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": [
+        "material": [
+          "preset": "stackedTile",
+          "groutColor": "#AAB0B8",
+          "groutWidth": 0.05,
+          "bevel": 0.8,
+          "variation": 0.9,
+          "deferred": true,
+        ]
+      ]
+    ]))
+    XCTAssertEqual(tile.color2, "#aab0b8")
+    XCTAssertEqual(tile.groutWidth, 0.05, accuracy: 1e-9)
+    XCTAssertEqual(tile.bevel, 0.8, accuracy: 1e-9)
+    XCTAssertEqual(tile.variation, 0.9, accuracy: 1e-9)
+    XCTAssertTrue(tile.memoKey.hasSuffix("|gw=0.05|bv=0.8|vr=0.9"))
+
+    // Fabric monochrome color2 fallback + weave + default 8x anisotropy on deferred session sampler
+    let fabGltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "materials": [
+        [
+          "name": "sofa_twill",
+          "pbrMetallicRoughness": ["baseColorFactor": [1.0, 1.0, 1.0, 1.0]],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "fabric",
+                "size": 16,
+                "color": "#556677",
+                "weave": "twill",
+                "variation": 0.7,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ]
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: fabGltf)
+    let fabRec = try XCTUnwrap(session.deferredProceduralRecipes[0])
+    XCTAssertEqual(fabRec.color2, "#556677")
+    XCTAssertEqual(fabRec.weave, "twill")
+    XCTAssertTrue(fabRec.memoKey.hasSuffix("|wv=twill|vr=0.7"))
+    let count = session.materializeDeferredProceduralTextures { rec in
+      let n = rec.size * rec.size * 4
+      return XRDeferredProceduralMaps(
+        size: rec.size,
+        albedo: Data(repeating: 128, count: n),
+        normal: Data(repeating: 128, count: n),
+        orm: Data(repeating: 220, count: n),
+        hasAo: rec.hasAo
+      )
+    }
+    XCTAssertEqual(count, 1)
+    let slots = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    let baseTex = try XCTUnwrap(slots.texture(for: .baseColor))
+    XCTAssertEqual(baseTex.sampler.maxAnisotropy, 8)
+
+    // Invalid M2 knobs rejected cleanly
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "wood", "grain": "curly", "deferred": true]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "fabric", "weave": "basket", "deferred": true]]
+    ]))
+    XCTAssertNil(XRDeferredProceduralRecipe.parse(fromMaterialExtras: [
+      "xr": ["material": ["preset": "subwayTile", "groutWidth": 0.0, "deferred": true]]
+    ]))
+  }
 }

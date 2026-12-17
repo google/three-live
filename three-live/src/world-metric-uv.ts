@@ -13,10 +13,20 @@
 // limitations under the License.
 
 /**
- * @fileoverview Compile-time world-space metric `TEXCOORD_0` projection (P2b).
- * Opt-in via `userData.xr.material = { uvSpace: 'world-metric', tileSizeMeters }`
- * on a material, mesh, or geometry. Emits standard glTF 2.0 `TEXCOORD_0` with
- * zero viewer runtime overhead, reuses buffers zero-copy when no vertex spans
+ * @fileoverview Compile-time world-space metric `TEXCOORD_0` projection (P2b/M1).
+ * Opt-in via `userData.xr.material = { uvSpace: 'world-metric', tileSizeMeters,
+ * uvOffsetMeters, uvRotationDeg }` on a material, mesh, or geometry.
+ *
+ * Projection order on each dominant-normal face plane `(u_m, v_m)` in meters:
+ * 1. Translate in physical meters: `(u_t, v_t) = (u_m + offsetU, v_m + offsetV)`
+ * 2. Rotate CCW in meters by `uvRotationDeg`: `(u_r, v_r) = R(θ) · (u_t, v_t)`
+ * 3. Divide by `tileSizeMeters`: `(u, v) = (u_r / tileU, v_r / tileV)`
+ *
+ * Translating and rotating in physical meters BEFORE tile division keeps
+ * `uvOffsetMeters` in true meters along the wall/floor plane and ensures
+ * `uvRotationDeg` rotates square or rectangular tiles/planks without skewing
+ * non-square `tileSizeMeters`. Emits standard glTF 2.0 `TEXCOORD_0` with zero
+ * viewer runtime overhead, reuses buffers zero-copy when no vertex spans
  * multiple projection axes, and splits indexed vertices across axis seams.
  */
 
@@ -25,11 +35,16 @@ export type MaterialUvSpace = 'mesh' | 'world-metric';
 export interface MaterialUvOptions {
   readonly uvSpace: MaterialUvSpace;
   readonly tileSizeMeters: [number, number];
+  readonly uvOffsetMeters?: [number, number];
+  readonly uvRotationDeg?: number;
 }
 
 export interface WorldMetricUvSpec {
   readonly tileU: number;
   readonly tileV: number;
+  readonly offsetU?: number;
+  readonly offsetV?: number;
+  readonly rotationDeg?: number;
 }
 
 export interface WorldMetricProjectionResult {
@@ -53,7 +68,17 @@ const rec = (v: unknown): Record<string, unknown> | null =>
     ? (v as Record<string, unknown>)
     : null;
 const hasUv = (r: Record<string, unknown> | null) =>
-  r && (r.uvSpace !== undefined || r.tileSizeMeters !== undefined) ? r : null;
+  r &&
+  (r.uvSpace !== undefined ||
+    r.tileSizeMeters !== undefined ||
+    r.uvOffsetMeters !== undefined ||
+    r.uvRotationDeg !== undefined)
+    ? r
+    : null;
+
+/** Finite Float32 scalar (rejects NaN, ±Infinity, and values overflowing f32). */
+export const isFiniteF32 = (v: unknown): v is number =>
+  typeof v === 'number' && isFin(f32(v));
 
 /** Strictly positive finite Float32 tile size with a finite Float32 reciprocal. */
 export const isPositiveFiniteTile = (v: unknown): v is number => {
@@ -62,32 +87,50 @@ export const isPositiveFiniteTile = (v: unknown): v is number => {
   return isFin(fv) && fv > 0 && isFin(f32(1 / v));
 };
 
+const parsePair = (
+  raw: unknown,
+  ok: (v: unknown) => v is number,
+  def: number,
+): [number, number] => {
+  const p = (v: unknown) => (ok(v) ? v : def);
+  if (typeof raw === 'number') {
+    const v = p(raw);
+    return [v, v];
+  }
+  return Array.isArray(raw) && raw.length === 2 ? [p(raw[0]), p(raw[1])] : [def, def];
+};
+
 /**
  * Normalizes `tileSizeMeters` (`number | [number, number]`) to positive finite
  * Float32 `[u, v]`. Aligned with `validateMaterialUvRecord`: arrays must have
  * length 2, and invalid entries default to `1`.
  */
-export function parseTileSizeMeters(raw: unknown): [number, number] {
-  const p = (v: unknown) => (isPositiveFiniteTile(v) ? v : 1);
-  if (typeof raw === 'number') {
-    const v = p(raw);
-    return [v, v];
-  }
-  return Array.isArray(raw) && raw.length === 2 ? [p(raw[0]), p(raw[1])] : [1, 1];
-}
+export const parseTileSizeMeters = (raw: unknown): [number, number] =>
+  parsePair(raw, isPositiveFiniteTile, 1);
 
-/** Parses `uvSpace` / `tileSizeMeters` from a `userData.xr.material` record. */
+/**
+ * Normalizes `uvOffsetMeters` (`number | [number, number]`) to finite Float32
+ * `[u, v]` in meters (defaults to `[0, 0]`).
+ */
+export const parseUvOffsetMeters = (raw: unknown): [number, number] =>
+  parsePair(raw, isFiniteF32, 0);
+
+/** Normalizes `uvRotationDeg` to a finite Float32 angle in degrees (default `0`). */
+export const parseUvRotationDeg = (raw: unknown): number => (isFiniteF32(raw) ? raw : 0);
+
+/** Parses `uvSpace` / `tileSizeMeters` / `uvOffsetMeters` / `uvRotationDeg` from a `userData.xr.material` record. */
 export function parseMaterialUv(raw: unknown): MaterialUvOptions | null {
   const r = hasUv(rec(raw));
-  return r
-    ? {
-        uvSpace: r.uvSpace === 'world-metric' ? 'world-metric' : 'mesh',
-        tileSizeMeters: parseTileSizeMeters(r.tileSizeMeters),
-      }
-    : null;
+  if (!r) return null;
+  return {
+    uvSpace: r.uvSpace === 'world-metric' ? 'world-metric' : 'mesh',
+    tileSizeMeters: parseTileSizeMeters(r.tileSizeMeters),
+    ...(r.uvOffsetMeters != null ? {uvOffsetMeters: parseUvOffsetMeters(r.uvOffsetMeters)} : {}),
+    ...(r.uvRotationDeg != null ? {uvRotationDeg: parseUvRotationDeg(r.uvRotationDeg)} : {}),
+  };
 }
 
-/** Emits `TL202` diagnostics for invalid `uvSpace` / `tileSizeMeters` on a record. */
+/** Emits `TL202` diagnostics for invalid UV options and procedural material knobs. */
 export function validateMaterialUvRecord(
   raw: unknown,
   nodeName: string,
@@ -95,25 +138,41 @@ export function validateMaterialUvRecord(
 ): void {
   const r = rec(raw);
   if (!r) return;
-  const uvs = r.uvSpace;
-  if (uvs != null && uvs !== 'mesh' && uvs !== 'world-metric') {
-    pushDiag(
-      'TL202',
-      `userData.xr.material.uvSpace on node '${nodeName}' must be 'mesh' or 'world-metric'.`,
-      "Use 'mesh' | 'world-metric'.",
-    );
+  const bad = (k: string, msg: string, hint: string) =>
+    pushDiag('TL202', `userData.xr.material.${k} on node '${nodeName}' ${msg}.`, hint);
+  const isPair = (v: unknown, ok: (x: unknown) => x is number) =>
+    ok(v) || (Array.isArray(v) && v.length === 2 && ok(v[0]) && ok(v[1]));
+  if (r.uvSpace != null && r.uvSpace !== 'mesh' && r.uvSpace !== 'world-metric') {
+    bad('uvSpace', "must be 'mesh' or 'world-metric'", "Use 'mesh' | 'world-metric'.");
   }
-  const ts = r.tileSizeMeters;
-  if (
-    ts != null &&
-    !isPositiveFiniteTile(ts) &&
-    !(Array.isArray(ts) && ts.length === 2 && isPositiveFiniteTile(ts[0]) && isPositiveFiniteTile(ts[1]))
-  ) {
-    pushDiag(
-      'TL202',
-      `userData.xr.material.tileSizeMeters on node '${nodeName}' must be positive finite number or [u, v].`,
-      'Use e.g. 2 or [2, 0.5].',
-    );
+  if (r.tileSizeMeters != null && !isPair(r.tileSizeMeters, isPositiveFiniteTile)) {
+    bad('tileSizeMeters', 'must be positive finite number or [u, v]', 'Use e.g. 2 or [2, 0.5].');
+  }
+  if (r.uvOffsetMeters != null && !isPair(r.uvOffsetMeters, isFiniteF32)) {
+    bad('uvOffsetMeters', 'must be finite number or [u, v]', 'Use e.g. 0.5 or [0.5, 0.25].');
+  }
+  if (r.uvRotationDeg != null && !isFiniteF32(r.uvRotationDeg)) {
+    bad('uvRotationDeg', 'must be a finite angle in degrees', 'Use e.g. 90 or 45.');
+  }
+  for (const [k, vals] of [
+    ['grain', ['cathedral', 'straight']],
+    ['weave', ['plain', 'twill', 'linen']],
+  ] as const) {
+    const v = r[k];
+    if (v != null && !(vals as readonly unknown[]).includes(v)) {
+      bad(k, `must be ${vals.join('|')}`, `Use ${vals.join(' | ')}.`);
+    }
+  }
+  for (const [k, hi, pos] of [
+    ['waviness', 1, 0],
+    ['groutWidth', 0.25, 1],
+    ['bevel', 1, 0],
+    ['variation', 1, 0],
+  ] as const) {
+    const v = r[k];
+    if (v != null && (typeof v !== 'number' || !isFin(v) || (pos ? v <= 0 : v < 0) || v > hi)) {
+      bad(k, `must be in ${pos ? `(0,${hi}]` : `[0,${hi}]`}`, `Keep '${k}' in range.`);
+    }
   }
 }
 
@@ -175,7 +234,7 @@ export function resolveWorldMetricUvSpec(
   mat: any,
 ): WorldMetricUvSpec | null {
   const mUd = rec(mat?.userData), mXr = rec(mUd?.xr);
-  let space: unknown, tile: unknown;
+  let space: unknown, tile: unknown, off: unknown, rot: unknown;
   for (const r of [
     rec(mXr?.material),
     mXr,
@@ -186,10 +245,16 @@ export function resolveWorldMetricUvSpec(
     if (!r) continue;
     if (!space && (r.uvSpace === 'world-metric' || r.uvSpace === 'mesh')) space = r.uvSpace;
     if (tile === undefined && r.tileSizeMeters !== undefined) tile = r.tileSizeMeters;
+    if (off === undefined && r.uvOffsetMeters !== undefined) off = r.uvOffsetMeters;
+    if (rot === undefined && r.uvRotationDeg !== undefined) rot = r.uvRotationDeg;
   }
   if (space !== 'world-metric') return null;
   const [tileU, tileV] = parseTileSizeMeters(tile);
-  return {tileU, tileV};
+  const [offsetU, offsetV] = parseUvOffsetMeters(off);
+  const rotationDeg = parseUvRotationDeg(rot);
+  return offsetU || offsetV || rotationDeg
+    ? {tileU, tileV, offsetU, offsetV, rotationDeg}
+    : {tileU, tileV};
 }
 
 /**
@@ -417,6 +482,13 @@ export function projectWorldMetricPrimitive(
   const nSign = detM < 0 ? -1 : 1;
 
   const invU = 1 / sp.tileU, invV = 1 / sp.tileV, p = new Float64Array(9);
+  const offU = isFiniteF32(sp.offsetU) ? sp.offsetU : 0;
+  const offV = isFiniteF32(sp.offsetV) ? sp.offsetV : 0;
+  const rMod = ((isFiniteF32(sp.rotationDeg) ? sp.rotationDeg : 0) % 360 + 360) % 360;
+  const rad = (rMod * Math.PI) / 180;
+  const cosR = rMod === 90 || rMod === 270 ? 0 : rMod === 180 ? -1 : rMod ? Math.cos(rad) : 1;
+  const sinR = rMod === 90 ? 1 : rMod === 270 ? -1 : rMod === 180 || !rMod ? 0 : Math.sin(rad);
+  const hasRot = cosR !== 1 || sinR !== 0;
   const xf = (iv: number, o: number) => {
     const b = iv * 3, x = pos[b]!, y = pos[b + 1]!, z = pos[b + 2]!;
     for (let r = 0; r < 3; r++) p[o + r] = m[r * 3]! * x + m[r * 3 + 1]! * y + m[r * 3 + 2]! * z + m[9 + r]!;
@@ -449,8 +521,12 @@ export function projectWorldMetricPrimitive(
   };
   const uvPair = (ax: number, o: number): [number, number] => {
     const px = p[o]!, py = p[o + 1]!, pz = p[o + 2]!;
-    const fu = f32((ax === 2 ? -pz : ax === 3 ? pz : ax === 5 ? -px : px) * invU);
-    const fv = f32((ax === 0 ? -pz : ax === 1 ? pz : py) * invV);
+    const tu = (ax === 2 ? -pz : ax === 3 ? pz : ax === 5 ? -px : px) + offU;
+    const tv = (ax === 0 ? -pz : ax === 1 ? pz : py) + offV;
+    const ru = hasRot ? tu * cosR - tv * sinR : tu;
+    const rv = hasRot ? tu * sinR + tv * cosR : tv;
+    const fu = f32(ru * invU);
+    const fv = f32(rv * invV);
     return [isFin(fu) && fu ? fu : 0, isFin(fv) && fv ? fv : 0];
   };
 

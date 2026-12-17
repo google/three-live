@@ -101,6 +101,12 @@ data class DeferredProceduralRecipe(
   val normalScale: Double,
   val deferred: Boolean,
   val memoKey: String,
+  val grain: String = "cathedral",
+  val waviness: Double = 0.45,
+  val groutWidth: Double = 0.024,
+  val bevel: Double = 0.5,
+  val variation: Double = 0.5,
+  val weave: String = "plain",
 ) {
   /** True when this preset packs cavity AO into `orm.R`. */
   val hasAo: Boolean
@@ -155,6 +161,17 @@ data class DeferredProceduralRecipe(
     /** Maximum allowed deferred procedural texture side length (pixels). */
     const val MAX_TEXTURE_SIZE: Int = 1024
 
+    /** Default sampler anisotropy for procedural and loaded PBR textures (parity with Web & iOS). */
+    const val DEFAULT_TEXTURE_ANISOTROPY: Int = RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY
+
+    /** Effective sampler anisotropy capped by device support (`[1, 16]`, default `8`). */
+    @JvmStatic
+    @JvmOverloads
+    fun effectiveTextureAnisotropy(
+      requested: Int = DEFAULT_TEXTURE_ANISOTROPY,
+      deviceMax: Int = RenderScalePolicy.MAX_TEXTURE_ANISOTROPY,
+    ): Int = RenderScalePolicy.effectiveTextureAnisotropy(requested, deviceMax)
+
     private class PresetDefault(
       val scale: Int,
       val color: Int,
@@ -179,16 +196,38 @@ data class DeferredProceduralRecipe(
         PresetDefault(8, 0xA47148, 0x3B2A1E, 0.6),
         PresetDefault(4, 0xE9DCC4, 0, 0.92),
         PresetDefault(8, 0x4B5563, 0x1F2937, 0.85),
-        PresetDefault(8, 0xF4F5F7, 0xB8BEC6, 0.22),
-        PresetDefault(8, 0xF2F0EB, 0x9CA3AF, 0.35),
+        PresetDefault(8, 0xF4F5F7, 0xD2D6DC, 0.22),
+        PresetDefault(8, 0xF2F0EB, 0xC9C6BE, 0.35),
         PresetDefault(8, 0xC2A378, 0x7D654B, 0.52),
         PresetDefault(8, 0xF3F4F6, 0x9AA1AB, 0.28),
         PresetDefault(6, 0xEAE5DC, 0x6B7280, 0.24),
         PresetDefault(12, 0x73695F, 0x2D2722, 0.92),
-        PresetDefault(32, 0x3B3E43, 0x909398, 0.9),
+        PresetDefault(32, 0x3B3E43, 0x767A80, 0.9),
         PresetDefault(14, 0x6B523E, 0x2E2218, 0.95),
         PresetDefault(20, 0x648246, 0x525230, 0.88),
       )
+
+    /** Default normal-map strength per preset (`concrete`: `0.5`, `stucco`: `0.45`, others: `1.0`). */
+    fun defaultNormalStrength(kind: Int): Double =
+      when (kind) {
+        6 -> 0.5
+        13 -> 0.45
+        else -> 1.0
+      }
+
+    /** Default cavity AO intensity per preset (`concrete`: `0.6`, `stucco`: `0.55`, others: `1.0`). */
+    fun defaultAoStrength(kind: Int): Double =
+      when (kind) {
+        6 -> 0.6
+        13 -> 0.55
+        else -> 1.0
+      }
+
+    /** Default grout width per tile preset (`stackedTile`: `0.022`, others: `0.024`). */
+    fun defaultGroutWidth(kind: Int): Double = if (kind == 16) 0.022 else 0.024
+
+    /** Default wood grain waviness (`"straight"`: `0.12`, `"cathedral"`: `0.45`). */
+    fun defaultWoodWaviness(grain: String): Double = if (grain == "straight") 0.12 else 0.45
 
     private val VALID_SLOTS: Set<String> =
       setOf("map", "normalMap", "roughnessMap", "metalnessMap", "aoMap")
@@ -226,11 +265,11 @@ data class DeferredProceduralRecipe(
       map: Map<String, Any?>,
       key: String,
       fallback: Int,
-    ): Pair<String, List<Double>>? {
+    ): Triple<String, Int, List<Double>>? {
       val raw = map[key]
       if (raw == null) {
         val h = fallback and 0x00FFFFFF
-        return String.format(Locale.ROOT, "#%06x", h) to hexToRgb(h)
+        return Triple(String.format(Locale.ROOT, "#%06x", h), h, hexToRgb(h))
       }
       val s = raw as? String ?: return null
       if (s.length != 7 || s[0] != '#') return null
@@ -241,7 +280,7 @@ data class DeferredProceduralRecipe(
       }
       val lower = s.substring(1).lowercase(Locale.ROOT)
       val h = lower.toIntOrNull(16) ?: return null
-      return "#$lower" to hexToRgb(h)
+      return Triple("#$lower", h, hexToRgb(h))
     }
 
     private fun parseOptFinite(map: Map<String, Any?>, key: String, fallback: Double): Double? {
@@ -293,24 +332,59 @@ data class DeferredProceduralRecipe(
       val preset = raw["preset"] as? String ?: return null
       val kind = presetKind(preset) ?: return null
       val defs = PRESET_DEFAULTS[kind]
+      val isWood = kind == 2
+      val isTile = kind == 15 || kind == 16
+      val isFab = kind == 8
+      val hasVar = isTile || isFab || kind == 21
+      val grain =
+        if (isWood && raw["grain"] != null) {
+          val g = raw["grain"] as? String ?: return null
+          if (g != "cathedral" && g != "straight") return null
+          g
+        } else {
+          "cathedral"
+        }
+      val weave =
+        if (isFab && raw["weave"] != null) {
+          val w = raw["weave"] as? String ?: return null
+          if (w != "plain" && w != "twill" && w != "linen") return null
+          w
+        } else {
+          "plain"
+        }
+      val defNs = defaultNormalStrength(kind)
+      val defAo = defaultAoStrength(kind)
+      val defGw = defaultGroutWidth(kind)
+      val defWav = defaultWoodWaviness(grain)
 
       val rawSize = parseOptFinite(raw, "size", 256.0) ?: return null
       val rawScale = parseOptFinite(raw, "scale", defs.scale.toDouble()) ?: return null
       val scale = canonicalScale(kind, rawScale) ?: return null
-      val (color, colorRgb) = parseOptHex(raw, "color", defs.color) ?: return null
-      val (color2, color2Rgb) =
-        parseOptHex(raw, "color2", if (defs.color2 != 0) defs.color2 else defs.color) ?: return null
+      val (color, colorHex, colorRgb) = parseOptHex(raw, "color", defs.color) ?: return null
+      val rawC2Key =
+        when {
+          raw["color2"] != null -> "color2"
+          raw["groutColor"] != null -> "groutColor"
+          else -> "mortarColor"
+        }
+      val (color2, _, color2Rgb) =
+        parseOptHex(raw, rawC2Key, if (defs.color2 != 0) defs.color2 else colorHex) ?: return null
       val rawRough = parseOptFinite(raw, "roughness", defs.roughness) ?: return null
-      val rawNs = parseOptFinite(raw, "normalStrength", 1.0) ?: return null
+      val rawNs = parseOptFinite(raw, "normalStrength", defNs) ?: return null
       val rawSeed = parseOptFinite(raw, "seed", 1.0) ?: return null
       val rawBj = if (kind == 12) (parseOptFinite(raw, "buttJoints", 2.0) ?: return null) else 2.0
       val rawBa = if (kind == 12) (parseOptFinite(raw, "boardAspect", 1.0) ?: return null) else 1.0
       if (kind == 12 && raw["boardAspect"] != null && rawBa <= 0.0) return null
+      val rawWav = if (isWood) (parseOptFinite(raw, "waviness", defWav) ?: return null) else 0.45
+      val rawGw = if (isTile) (parseOptFinite(raw, "groutWidth", defGw) ?: return null) else defGw
+      if (isTile && raw["groutWidth"] != null && rawGw <= 0.0) return null
+      val rawBevel = if (isTile) (parseOptFinite(raw, "bevel", 0.5) ?: return null) else 0.5
+      val rawVar = if (hasVar) (parseOptFinite(raw, "variation", 0.5) ?: return null) else 0.5
       val rawAo =
         if (raw["aoMapIntensity"] != null) {
-          parseOptFinite(raw, "aoMapIntensity", 1.0) ?: return null
+          parseOptFinite(raw, "aoMapIntensity", defAo) ?: return null
         } else {
-          parseOptFinite(raw, "aoStrength", 1.0) ?: return null
+          parseOptFinite(raw, "aoStrength", defAo) ?: return null
         }
       val rawNormalScale = parseOptFinite(raw, "normalScale", 1.0) ?: return null
       val rawBaseRough = parseOptFinite(raw, "baseRoughness", 1.0) ?: return null
@@ -332,6 +406,10 @@ data class DeferredProceduralRecipe(
       val seed = seedMod.roundToLong() and 0xFFFFFFFFL
       val buttJoints = if (kind == 12) rawBj.coerceIn(0.0, 16.0).roundToInt().coerceIn(0, 16) else 2
       val boardAspect = if (kind == 12) rawBa.coerceIn(0.125, 16.0) else 1.0
+      val waviness = if (isWood) rawWav.coerceIn(0.0, 1.0) else 0.45
+      val groutWidth = if (isTile) rawGw.coerceIn(0.005, 0.25) else defGw
+      val bevel = if (isTile) rawBevel.coerceIn(0.0, 1.0) else 0.5
+      val variation = if (hasVar) rawVar.coerceIn(0.0, 1.0) else 0.5
       val roughness = rawRough.coerceIn(0.0, 1.0)
       val normalStrength = rawNs.coerceIn(0.0, 8.0)
       val hasAo = presetHasAo(kind)
@@ -363,6 +441,17 @@ data class DeferredProceduralRecipe(
       }
       if (slots.isEmpty()) return null
 
+      val memoTail =
+        when {
+          isWood && (grain != "cathedral" || waviness != 0.45) ->
+            "|g=$grain|w=${formatNumber(waviness)}"
+          isTile && (groutWidth != defGw || bevel != 0.5 || variation != 0.5) ->
+            "|gw=${formatNumber(groutWidth)}|bv=${formatNumber(bevel)}|vr=${formatNumber(variation)}"
+          isFab && (weave != "plain" || variation != 0.5) ->
+            "|wv=$weave|vr=${formatNumber(variation)}"
+          kind == 21 && variation != 0.5 -> "|vr=${formatNumber(variation)}"
+          else -> ""
+        }
       val memoKey =
         listOf(
             preset,
@@ -376,7 +465,7 @@ data class DeferredProceduralRecipe(
             buttJoints.toString(),
             formatNumber(boardAspect),
           )
-          .joinToString("|")
+          .joinToString("|") + memoTail
 
       return DeferredProceduralRecipe(
         preset = preset,
@@ -404,6 +493,12 @@ data class DeferredProceduralRecipe(
         normalScale = normalScale,
         deferred = true,
         memoKey = memoKey,
+        grain = grain,
+        waviness = waviness,
+        groutWidth = groutWidth,
+        bevel = bevel,
+        variation = variation,
+        weave = weave,
       )
     }
 

@@ -3170,6 +3170,9 @@ for (const [name, fn] of [
     assert(
       hexMats[0]?.color?.getHex() === 0xffffff &&
         hexMats[1]?.transparent === true &&
+        hexMats[1]?.opacity === 0.22 &&
+        hexMats[1]?.clearcoat === 0.35 &&
+        hexMats[1]?.clearcoatRoughness === 0.08 &&
         hexMats[2]?.color?.getHex() === 0x18181b &&
         hexMats[2]?.metalness >= 0.5 &&
         hexMats[4]?.color?.getHex() === 0xc8ccd0 &&
@@ -3178,14 +3181,16 @@ for (const [name, fn] of [
         splitWinMats[0]?.color?.getHex() === 0x222222 &&
         splitWinMats[3]?.color?.getHex() === 0xeeeeee &&
         splitWinMats[1]?.transparent === true &&
+        splitWinMats[1]?.clearcoat === 0.35 &&
         Array.isArray(frenchLeafMesh?.material) &&
         frenchLeafMesh.material[1]?.transparent === true &&
+        frenchLeafMesh.material[1]?.clearcoat === 0.35 &&
         Array.isArray(emptyArrRig.children.find((c: Json) => c.name === 'EmptyArr_frame')?.material) &&
         emptyArrRig.children.find((c: Json) => c.name === 'EmptyArr_frame').material.length === 0 &&
         Array.isArray(sparseFrameMesh?.material) &&
         sparseFrameMesh.material[1] === whiteDoor &&
         sparseFrameMesh.material[4]?.color?.getHex() === 0xc8ccd0,
-      'Architecture.materials and createDoorGroup preserve slot PBR defaults (transparent glass, metallic hw, null fallback, 3-digit hex, THREE.Color, split WindowGeometry, sparse arrays)',
+      'Architecture.materials and createDoorGroup preserve slot PBR defaults (low-E clearcoat transparent glass, metallic hw, null fallback, 3-digit hex, THREE.Color, split WindowGeometry, sparse arrays)',
     );
 
     // P7a: Door (recessedTrack, grainDirection) & Window (cornerPostWidth, interiorFrame:'flush-return', recess)

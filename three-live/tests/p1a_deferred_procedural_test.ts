@@ -1324,6 +1324,62 @@ async function main(): Promise<void> {
         `P2a: ThreeJsView honors textureAnisotropy=16 beyond old cap of 8 (got ${aMat.map?.anisotropy})`,
       );
     }
+
+    // M1 + M2: default 8x anisotropy in hydrateMaterials & bit-identical deferred roundtrip for M2 knobs
+    {
+      const host = getSharedRegistry().proceduralMaterialHost;
+      assert(Boolean(host), 'proceduralMaterialHost registered for M1/M2 check');
+      const defMat = new RealThree.MeshStandardMaterial();
+      defMat.userData = {xr: {material: {preset: 'wood', size: 16, seed: 901, deferred: true}}};
+      const defRoot = new RealThree.Group();
+      defRoot.add(new RealThree.Mesh(new RealThree.BoxGeometry(), defMat));
+      await host!.hydrateMaterials(defRoot, null, RealThree, {sync: true});
+      assert(
+        defMat.map?.anisotropy === 8,
+        `M1: proceduralMaterialHost.hydrateMaterials defaults to 8x anisotropy (got ${defMat.map?.anisotropy})`,
+      );
+
+      // tslint:disable-next-line:no-any
+      const PT = (THREE as any).ProceduralTexture;
+      const m2Scene = new Scene();
+      const geo = new BoxGeometry(1, 1, 1);
+      const m2Specs: Array<[string, string, Record<string, unknown>]> = [
+        ['wood_straight', 'wood', {size: 16, seed: 31, grain: 'straight', waviness: 0.1}],
+        ['tile_custom', 'stackedTile', {size: 16, seed: 32, groutColor: 0x80848a, groutWidth: 0.06, bevel: 0.9, variation: 0.8}],
+        ['fabric_twill', 'fabric', {size: 16, scale: 22, seed: 33, color: 0x3b5b8c, color2: 0xd8d2c5, weave: 'twill', variation: 0.75}],
+        ['stucco_calm', 'stucco', {size: 16, seed: 34, color: 0xe6e2da}],
+        ['stucco_full_ao', 'stucco', {size: 16, seed: 35, color: 0xe6e2da, aoStrength: 1.0}],
+        ['asphalt_var', 'asphalt', {size: 16, seed: 36, variation: 0.9, color2: 0x999ea6}],
+      ];
+      for (const [nm, pr, opts] of m2Specs) {
+        const maps = PT.create(pr, opts);
+        m2Scene.add(new Mesh(geo, new MeshStandardMaterial({name: nm, ...maps})));
+      }
+      const m2Defer = parseGLB(toArrayBuffer(sceneToGLB(m2Scene, {proceduralTextures: 'defer'})));
+      configureSecurityLimits({maxTextures: 64});
+      let m2Embed: ReturnType<typeof parseGLB>;
+      try {
+        m2Embed = parseGLB(toArrayBuffer(sceneToGLB(m2Scene)));
+      } finally {
+        configureSecurityLimits({});
+      }
+      const m2Hyd = hydrateGLBDataToThree(m2Defer, RealThree, {syncProcedural: true});
+      await m2Hyd.proceduralReady;
+      let allExact = true;
+      for (let i = 0; i < m2Specs.length; i++) {
+        const embAlb = glbTextureRgba(m2Embed, m2Embed.gltf.materials[i]?.pbrMetallicRoughness?.baseColorTexture);
+        const hydAlb = (m2Hyd.materials[i]?.map?.image as {data?: Uint8Array} | undefined)?.data ?? null;
+        if (!bytesEqual(embAlb, hydAlb)) allExact = false;
+      }
+      assert(
+        allExact &&
+          approx(m2Hyd.materials[3]?.aoMapIntensity ?? -1, 0.55, 1e-3) &&
+          approx(m2Hyd.materials[4]?.aoMapIntensity ?? -1, 1.0, 1e-3) &&
+          m2Hyd.materials[0]?.map?.anisotropy === 8,
+        'M2: deferred procedural roundtrip preserves wood/tile/fabric/stucco/asphalt knobs & stucco explicit aoStrength=1.0 bit-identically with 8x anisotropy',
+      );
+      m2Hyd.dispose();
+    }
   }
 
   console.log(`\n📊 P1a Results: ${passed} passed, ${failed} failed\n`);

@@ -692,15 +692,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts",
+          "notes": "Defaults to 8x anisotropic filtering (clamped to [1, min(16, deviceMax)]) across loaded glTF PBR textures, ProceduralTexture CanvasTextures, and deferred procedural hydration (hydrateMaterials), honoring explicit texture-anisotropy and quality-preset overrides."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift",
+          "notes": "Defaults to 8x anisotropy via RenderScalePolicy.defaultTextureAnisotropy and XRDeferredProceduralRecipe.defaultTextureAnisotropy across loaded glTF PBR textures and deferred procedural samplers."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RenderQualityParityTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RenderQualityParityTest.kt",
+          "notes": "Defaults to 8x anisotropy via RenderScalePolicy.DEFAULT_TEXTURE_ANISOTROPY, DeferredProceduralRecipe.DEFAULT_TEXTURE_ANISOTROPY, and ThreeLiveFilamentRenderer.createTextureSampler across procedural and loaded PBR textures."
         }
       }
     },
@@ -6540,22 +6543,22 @@
     {
       "id": "feature:deferred-procedural-textures",
       "category": "feature",
-      "name": "Deferred procedural PBR preset hydration (--procedural-textures=embed|defer; default embed for scripts/USDZ, preserves existing deferred materials on .glb inputs): omits preset PNGs, emits canonical material.extras.xr.material (deferred: true) + average linear PBR fallbacks, and lazily hydrates bit-identical 24-preset maps with shared ORM cavity AO and memo deduplication",
+      "name": "Deferred procedural PBR preset hydration (--procedural-textures=embed|defer; default embed for scripts/USDZ, preserves existing deferred materials on .glb inputs): omits preset PNGs, emits canonical material.extras.xr.material (deferred: true) + average linear PBR fallbacks, and lazily hydrates bit-identical 24-preset maps (with optional wood/tile/fabric/asphalt knobs, calmer stucco/concrete/turf/soil defaults, and world-metric uvOffsetMeters/uvRotationDeg) with shared ORM cavity AO and memo deduplication",
       "platforms": {
         "web": {
           "status": "supported",
           "test": "three-live/tests/p1a_deferred_procedural_test.ts",
-          "notes": "three-live-procedural stays strictly optional (never bundled in three-live-viewer or three-live-webgpu) and registers proceduralMaterialHost lazily on getSharedRegistry(); ThreeJsView & three-hydrate progressively hydrate in micro-batches with abort/dispose safety and restore exact pre-fallback PBR factors (deltaE = 0). Without the plugin, viewers render average linear PBR fallbacks cleanly. Rust CLI preserves existing deferred procedural materials and compression on .glb inputs unless --procedural-textures=embed is explicitly passed or exporting USDZ (which always embeds PNGs), and read_glb/render.rs materialize natively."
+          "notes": "three-live-procedural stays strictly optional (never bundled in three-live-viewer or three-live-webgpu) and registers proceduralMaterialHost lazily on getSharedRegistry(); ThreeJsView & three-hydrate progressively hydrate in micro-batches with 8x default anisotropy, abort/dispose safety, and exact pre-fallback PBR factor restoration (deltaE = 0), including optional M2 knobs (grain, waviness, groutWidth, bevel, variation, weave, color2/groutColor/mortarColor). Without the plugin, viewers render average linear PBR fallbacks cleanly. Rust CLI preserves existing deferred procedural materials and compression on .glb inputs unless --procedural-textures=embed is explicitly passed or exporting USDZ (which always embeds PNGs), and read_glb/render.rs materialize natively."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DeferredProceduralParityTests.swift",
-          "notes": "XRDeferredProceduralRecipe parses & validates all 24 presets on XRMaterialTextureSlots / XRLiveRuntimeSession.deferredProceduralRecipes; materializeDeferredProceduralTextures(using:) deduplicates by memoKey (128-recipe & 128 MiB RGBA caps), pre-checks missing slots, restores pre-fallback PBR factors, and shares the packed ORM occlusion slot. ThreeLiveKernels.generateMaterialPreset invokes existing C-ABI v1 three_live_kernel_material_preset (verified in ThreeLiveKernelsTests; 512 px C-ABI kernel cap and default shiplap buttJoints/boardAspect; non-default shiplap requires an extended synthesizer). Host RealityKit renderer layer handles GPU TextureResource upload and normalScale/aoStrength scalar binding."
+          "notes": "XRDeferredProceduralRecipe parses & validates all 24 presets (including calmed concrete/stucco defaults, wood grain/waviness, tile groutWidth/bevel/variation/groutColor/mortarColor, fabric weave/variation/color2, asphalt variation) on XRMaterialTextureSlots / XRLiveRuntimeSession.deferredProceduralRecipes; materializeDeferredProceduralTextures(using:) deduplicates by memoKey (128-recipe & 128 MiB RGBA caps), defaults samplers to 8x anisotropy, restores pre-fallback PBR factors, and shares the packed ORM occlusion slot. ThreeLiveKernels.generateMaterialPreset and ThreeLiveKernels.generateMaterialPresetExt invoke C-ABI v1 three_live_kernel_material_preset (#11) and three_live_kernel_material_preset_ext (#34, verified in ThreeLiveKernelsTests). Host RealityKit renderer layer handles GPU TextureResource upload and normalScale/aoStrength scalar binding."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DeferredProceduralParityTest.kt",
-          "notes": "DeferredProceduralRecipe parses & validates all 24 presets on MaterialTextureSlots / XRLiveRuntimeSession.deferredProceduralRecipes(); materializeDeferredProceduralTextures(synthesizer) deduplicates by memoKey (128-recipe & 128 MiB RGBA caps), pre-checks missing slots, restores pre-fallback PBR factors, and shares the packed ORM occlusion slot. ThreeLiveKernels.unpackMaterialPresetBuffer decodes C-ABI v1 three_live_kernel_material_preset payloads (512 px C-ABI kernel cap and default shiplap buttJoints/boardAspect; non-default shiplap requires an extended synthesizer; hosts invoke the C-ABI kernel via tableAddress()/JNI). Host Filament renderer layer handles GPU Texture upload and normalScale/aoStrength scalar binding."
+          "notes": "DeferredProceduralRecipe parses & validates all 24 presets (including calmed concrete/stucco defaults, wood grain/waviness, tile groutWidth/bevel/variation/groutColor/mortarColor, fabric weave/variation/color2, asphalt variation) on MaterialTextureSlots / XRLiveRuntimeSession.deferredProceduralRecipes(); materializeDeferredProceduralTextures(synthesizer) deduplicates by memoKey (128-recipe & 128 MiB RGBA caps), defaults samplers to 8x anisotropy, restores pre-fallback PBR factors, and shares the packed ORM occlusion slot. ThreeLiveKernels exposes both MATERIAL_PRESET_KERNEL_NAME ('material_preset') and MATERIAL_PRESET_EXT_KERNEL_NAME ('material_preset_ext') with unpackMaterialPresetBuffer decoding C-ABI v1 payloads. Host Filament renderer layer handles GPU Texture upload and normalScale/aoStrength scalar binding."
         }
       }
     },

@@ -34,6 +34,9 @@ object ThreeLiveKernels {
   /** Descriptor name in `three_live_kernels_table` for deferred procedural preset synthesis. */
   const val MATERIAL_PRESET_KERNEL_NAME: String = "material_preset"
 
+  /** Extended descriptor name in `three_live_kernels_table` supporting optional preset knobs. */
+  const val MATERIAL_PRESET_EXT_KERNEL_NAME: String = "material_preset_ext"
+
   /** Unpacked RGBA8 maps returned by C-ABI v1 `three_live_kernel_material_preset`. */
   data class MaterialPresetOutput(
     val size: Int,

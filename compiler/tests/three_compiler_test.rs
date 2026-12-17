@@ -13914,3 +13914,143 @@ fn test_p2b_world_metric_uvs_glb_and_usdz() {
         && d.message.contains("BadMatUv")
         && d.message.contains("tileSizeMeters")));
 }
+
+#[test]
+fn test_m1_m2_world_metric_offset_rot_and_procedural_knobs_parity() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+        const base = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+        base.name = 'BaseBox';
+        base.userData.xr = { material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1] } };
+        scene.add(base);
+
+        const shift = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+        shift.name = 'ShiftBox';
+        shift.userData.xr = {
+            material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvOffsetMeters: [1.0, -0.5] }
+        };
+        scene.add(shift);
+
+        const rot90 = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1), mat);
+        rot90.name = 'Rot90Box';
+        rot90.userData.xr = {
+            material: { uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvRotationDeg: 90 }
+        };
+        scene.add(rot90);
+
+        const woodMaps = THREE.ProceduralTexture.wood({
+            size: 16, seed: 31, grain: 'straight', waviness: 0.1,
+            uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvOffsetMeters: [0.5, 0.25], uvRotationDeg: 45
+        });
+        const woodMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 2, 1),
+            new THREE.MeshStandardMaterial({ name: 'WoodStraight', ...woodMaps })
+        );
+        woodMesh.name = 'WoodMesh';
+        scene.add(woodMesh);
+
+        const tileMaps = THREE.ProceduralTexture.stackedTile({
+            size: 16, seed: 32, groutColor: 0x80848a, groutWidth: 0.06, bevel: 0.9, variation: 0.8
+        });
+        scene.add(new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ name: 'TileCustom', ...tileMaps })
+        ));
+
+        const fabMaps = THREE.ProceduralTexture.fabric({
+            size: 16, scale: 22, seed: 33, color: 0x3b5b8c, color2: 0xd8d2c5, weave: 'twill', variation: 0.75
+        });
+        scene.add(new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ name: 'FabricTwill', ...fabMaps })
+        ));
+
+        const stuccoMaps = THREE.ProceduralTexture.stucco({ size: 16, seed: 34, color: 0xe6e2da });
+        scene.add(new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ name: 'StuccoCalm', ...stuccoMaps })
+        ));
+    "#;
+
+    let glb_embed =
+        three_live_compiler::transcode_three_to_glb(script).expect("M1/M2 embed compile");
+    let glb_defer = three_live_compiler::transcode_three_to_glb_with_procedural_mode(
+        script,
+        true,
+        three_live_compiler::ProceduralTexturesMode::Defer,
+    )
+    .expect("M1/M2 defer compile");
+
+    let (_, embed_diags) = three_live_compiler::glb_validate::validate_glb_bytes(&glb_embed);
+    assert!(
+        !embed_diags.iter().any(|d| d.code == "TL201" || d.code == "TL202"),
+        "expected 0 TL201/TL202 on embed GLB, got {:?}",
+        embed_diags
+    );
+    let (_, defer_diags) = three_live_compiler::glb_validate::validate_glb_bytes(&glb_defer);
+    assert!(
+        !defer_diags.iter().any(|d| d.code == "TL201" || d.code == "TL202"),
+        "expected 0 TL201/TL202 on defer GLB, got {:?}",
+        defer_diags
+    );
+
+    let parse_chunks = |glb: &[u8]| -> (serde_json::Value, Vec<u8>) {
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let bin_hdr = 20 + json_len;
+        let bin_len = u32::from_le_bytes([
+            glb[bin_hdr],
+            glb[bin_hdr + 1],
+            glb[bin_hdr + 2],
+            glb[bin_hdr + 3],
+        ]) as usize;
+        (gltf, glb[bin_hdr + 8..bin_hdr + 8 + bin_len].to_vec())
+    };
+    let (gltf, bin) = parse_chunks(&glb_embed);
+    let nodes = gltf["nodes"].as_array().unwrap();
+    let meshes = gltf["meshes"].as_array().unwrap();
+    let accs = gltf["accessors"].as_array().unwrap();
+    let bvs = gltf["bufferViews"].as_array().unwrap();
+    let uvs_of = |name: &str| -> Vec<f32> {
+        let n = nodes.iter().find(|n| n["name"].as_str() == Some(name)).unwrap();
+        let mi = n["mesh"].as_u64().unwrap() as usize;
+        let prim = &meshes[mi]["primitives"][0];
+        let uv_ai = prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize;
+        let acc = &accs[uv_ai];
+        let bv = &bvs[acc["bufferView"].as_u64().unwrap() as usize];
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+            + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let cnt = acc["count"].as_u64().unwrap() as usize * 2;
+        (0..cnt)
+            .map(|k| f32::from_le_bytes(bin[off + k * 4..off + k * 4 + 4].try_into().unwrap()))
+            .collect()
+    };
+    let base_uv = uvs_of("BaseBox");
+    let shift_uv = uvs_of("ShiftBox");
+    let rot90_uv = uvs_of("Rot90Box");
+    assert_eq!(base_uv.len(), shift_uv.len());
+    for i in (0..base_uv.len()).step_by(2) {
+        assert!((shift_uv[i] - base_uv[i] - 0.5).abs() < 1e-4);
+        assert!((shift_uv[i + 1] - base_uv[i + 1] + 0.5).abs() < 1e-4);
+        assert!((rot90_uv[i] + base_uv[i + 1] / 2.0).abs() < 1e-4);
+        assert!((rot90_uv[i + 1] - base_uv[i] * 2.0).abs() < 1e-4);
+    }
+
+    // Materialize deferred GLB natively in Rust and verify all 4 M2 preset recipes materialize cleanly
+    let (mat_glb, mat_count) =
+        three_live_compiler::material_preset::materialize_deferred_glb_textures(&glb_defer)
+            .expect("materialize M2 deferred GLB");
+    assert_eq!(mat_count, 4, "expected 4 deferred M2 procedural materials");
+    let (mat_gltf, _) = parse_chunks(&mat_glb);
+    let stucco_mat = mat_gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"].as_str() == Some("StuccoCalm"))
+        .unwrap();
+    let occ_strength = stucco_mat["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0);
+    assert!(
+        (occ_strength - 0.55).abs() < 1e-4,
+        "expected stucco default aoStrength 0.55 on materialized GLB, got {occ_strength}"
+    );
+}

@@ -32,9 +32,17 @@ import {
   type MaterialUvOptions,
   type MaterialUvSpace,
   parseMaterialUv,
+  parseUvOffsetMeters,
+  parseUvRotationDeg,
   validateMaterialUvRecord,
 } from './world-metric-uv';
-export {type MaterialUvOptions, type MaterialUvSpace, parseMaterialUv};
+export {
+  type MaterialUvOptions,
+  type MaterialUvSpace,
+  parseMaterialUv,
+  parseUvOffsetMeters,
+  parseUvRotationDeg,
+};
 import type {
   AgentOptions,
   AudioCueOptions,
@@ -3079,7 +3087,7 @@ export function validateXRTraits(
       );
     }
   }
-  // Compile-time world-metric UV projection (P2b, TL202).
+  // Compile-time world-metric UV projection (P2b/M1, TL202) & procedural knobs (M2, TL202).
   if (materialObj) validateMaterialUvRecord(materialObj, nodeName, pushDiag);
   const scaleObj = asRecord(r['scale']);
   if (scaleObj) {
