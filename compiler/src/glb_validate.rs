@@ -139,6 +139,7 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "name",
     "navigable",
     "noCollide",
+    "noOcclusion",
     "objective",
     "orbit",
     "outline",

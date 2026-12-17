@@ -2446,6 +2446,25 @@ export class PlanarMirrorControllerCore {
     return 1 | ((m.side === 1 ? 1 : m.side === 2 ? 2 : 0) << 1) | (m.clippingPlanes?.length ? 8 : 0);
   }
 
+  // tslint:disable-next-line:no-any
+  private static isNoOcc(o: any): boolean {
+    const ho = Object.prototype.hasOwnProperty;
+    for (let c = o, d = 0; c && d < 64; d++, c = c.parent) {
+      const u = c.userData;
+      if (u && typeof u === 'object') {
+        if (ho.call(u, 'noOcclusion') && typeof u.noOcclusion === 'boolean') return u.noOcclusion;
+        const x = ho.call(u, 'xr') ? u.xr : null;
+        if (x && typeof x === 'object' && ho.call(x, 'noOcclusion') && typeof x.noOcclusion === 'boolean') return x.noOcclusion;
+      }
+    }
+    return false;
+  }
+
+  // tslint:disable-next-line:no-any
+  private static isFolMat(m: any): boolean {
+    return Boolean(!m || m.transparent || m.alphaTest > 0 || m.alphaMap || m.transmission > 0.01);
+  }
+
   private syncOccScene(scene: Scene): void {
     this.occSFrame = this.frameSeq;
     const st = ++this.occStamp;
@@ -2457,16 +2476,24 @@ export class PlanarMirrorControllerCore {
     stk.length = 0;
     stk.push(scene);
     const enc = PlanarMirrorControllerCore.encOccMat;
+    const isFol = PlanarMirrorControllerCore.isFolMat;
 
     while (stk.length > 0) {
       // tslint:disable-next-line:no-any
       const o = stk.pop() as any;
-      if (!o || !o.visible || o.userData?.noOcclusion) continue;
-      if (o.isMesh && o.material) {
+      if (!o || !o.visible) continue;
+      if (o.isMesh && o.material && !PlanarMirrorControllerCore.isNoOcc(o)) {
         const mat = o.material, mm = Array.isArray(mat);
+        // Cross-platform 64-instance cap (Web/Rust/iOS/Android): denser scatters & foliage materials skip occlusion.
+        const skipInst = o.isInstancedMesh && (
+          !(o.count > 0 && o.count <= 64) ||
+          (mm ? (!mat.length || mat.some(isFol)) : isFol(mat))
+        );
         let c0 = 0, mask = 0;
-        if (mm) { for (let k = 0; k < mat.length; k++) mask |= enc(mat[k]); }
-        else mask = c0 = enc(mat);
+        if (!skipInst) {
+          if (mm) { for (let k = 0; k < mat.length; k++) mask |= enc(mat[k]); }
+          else mask = c0 = enc(mat);
+        }
         if (mask & 1) {
           let e = this.occMap.get(o);
           if (!e) {
@@ -2496,7 +2523,8 @@ export class PlanarMirrorControllerCore {
           const me: ArrayLike<number> | undefined = o.matrixWorld?.elements;
           const nonAff = !me || me[3] !== 0 || me[7] !== 0 || me[11] !== 0 || me[15] !== 1;
           const dy = Boolean(o.isSkinnedMesh || o.morphTargetInfluences?.length);
-          const fb = Boolean(!p || !g || o.isInstancedMesh || dy || (mask & 8) || nonAff || Object.prototype.hasOwnProperty.call(o, 'raycast'));
+          const hasCustomRc = Object.prototype.hasOwnProperty.call(o, 'raycast');
+          const fb = Boolean(!p || !g || o.isInstancedMesh || dy || (mask & 8) || nonAff || hasCustomRc);
           if (dy) hasDyn = true;
 
           let gChg = e.g !== g || e.p !== p || e.pv !== pv || e.ix !== ix || e.iv !== iv ||
@@ -2513,13 +2541,16 @@ export class PlanarMirrorControllerCore {
             }
           }
           if (gChg) {
-            const pMut = e.g === g && e.p === p && e.pv !== pv;
+            const pMut = e.g === g && (e.p !== p || e.pv !== pv);
+            const iMut = o.isInstancedMesh && (e.nv !== nv || e.g !== g || e.p !== p);
             e.g = g; e.p = p; e.pv = pv; e.ix = ix; e.iv = iv; e.nv = nv;
             e.ds = ds; e.dc = dc; e.fb = fb; e.dy = dy; e.bv = null; chg = true;
             e.hl = false;
-            if (!fb && g) {
-              if ((!g.boundingBox || pMut) && g.computeBoundingBox) g.computeBoundingBox();
-              const bb = g.boundingBox;
+            if (g && (!fb || (o.isInstancedMesh && !dy && !hasCustomRc))) {
+              const tgt = o.isInstancedMesh ? o : g;
+              if (o.isInstancedMesh && pMut && g.computeBoundingBox) g.computeBoundingBox();
+              if ((!tgt.boundingBox || pMut || iMut) && tgt.computeBoundingBox) tgt.computeBoundingBox();
+              const bb = tgt.boundingBox;
               if (bb && Number.isFinite(bb.min.x + bb.min.y + bb.min.z + bb.max.x + bb.max.y + bb.max.z)) {
                 e.lb[0] = bb.min.x; e.lb[1] = bb.min.y; e.lb[2] = bb.min.z;
                 e.lb[3] = bb.max.x; e.lb[4] = bb.max.y; e.lb[5] = bb.max.z;

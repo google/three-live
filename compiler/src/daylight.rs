@@ -527,6 +527,61 @@ pub fn parse_fog_value(val: &Value) -> Option<FogConfig> {
     }
 }
 
+fn parse_fog_spec_override(s: &str) -> Option<FogOverride> {
+    let mut parts = s.split_whitespace();
+    let kind = parts.next()?.to_ascii_lowercase();
+    if kind != "linear" && kind != "exp2" {
+        return None;
+    }
+    let mut color: Option<String> = None;
+    let mut auto_match_horizon: Option<bool> = None;
+    let mut nums: Vec<f64> = Vec::new();
+    for tok in parts {
+        let tl = tok.to_ascii_lowercase();
+        if tl == "auto" || tl == "auto-horizon" {
+            auto_match_horizon = Some(true);
+            continue;
+        }
+        if tok.starts_with('#') || tl.starts_with("0x") {
+            if let Some(h) = normalize_fog_hex_str(tok) {
+                color = Some(h);
+                continue;
+            }
+        }
+        if let Ok(n) = tok.parse::<f64>() {
+            if n.is_finite() {
+                nums.push(n);
+                continue;
+            }
+        }
+        if let Some(h) = normalize_fog_hex_str(tok) {
+            color = Some(h);
+        }
+    }
+    if kind == "exp2" {
+        let density = nums.first().copied().map(|v| v.clamp(0.0, 10.0) as f32);
+        Some(FogOverride {
+            fog_type: Some("exp2".into()),
+            color,
+            near: None,
+            far: None,
+            density,
+            auto_match_horizon,
+        })
+    } else {
+        let near = nums.first().copied().map(|v| v.clamp(0.0, 1e6) as f32);
+        let far = nums.get(1).copied().map(|v| v.clamp(0.0, 1e6) as f32);
+        Some(FogOverride {
+            fog_type: Some("linear".into()),
+            color,
+            near,
+            far,
+            density: None,
+            auto_match_horizon,
+        })
+    }
+}
+
 /// Parses a `<three-live fog="...">` attribute string (`"linear #dbe8f2 65 240"`,
 /// `"exp2 #dbe8f2 0.008"`, `"none"`, or JSON object).
 pub fn parse_fog_spec(raw: &str) -> Option<FogConfig> {
@@ -542,64 +597,8 @@ pub fn parse_fog_spec(raw: &str) -> Option<FogConfig> {
         let v: Value = serde_json::from_str(s).ok()?;
         return parse_fog_value(&v);
     }
-    let mut parts = s.split_whitespace();
-    let kind = parts.next()?.to_ascii_lowercase();
-    if kind != "linear" && kind != "exp2" {
-        return None;
-    }
-    let mut color = "#dbe8f2".to_string();
-    let mut auto_match_horizon = false;
-    let mut nums: Vec<f64> = Vec::new();
-    for tok in parts {
-        let tl = tok.to_ascii_lowercase();
-        if tl == "auto" || tl == "auto-horizon" {
-            auto_match_horizon = true;
-            continue;
-        }
-        if tok.starts_with('#') || tl.starts_with("0x") {
-            if let Some(h) = normalize_fog_hex_str(tok) {
-                color = h;
-                continue;
-            }
-        }
-        if let Ok(n) = tok.parse::<f64>() {
-            if n.is_finite() {
-                nums.push(n);
-                continue;
-            }
-        }
-        if let Some(h) = normalize_fog_hex_str(tok) {
-            color = h;
-        }
-    }
-    if kind == "exp2" {
-        let density = nums.first().copied().unwrap_or(0.01).clamp(0.0, 10.0) as f32;
-        Some(FogConfig {
-            fog_type: "exp2".into(),
-            color,
-            near: None,
-            far: None,
-            density: Some(density),
-            auto_match_horizon,
-        })
-    } else {
-        let near_d =
-            nums.first().copied().filter(|v| v.is_finite()).unwrap_or(10.0).clamp(0.0, 1e6);
-        let far_d = nums
-            .get(1)
-            .copied()
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1e6).max(near_d + 0.01))
-            .unwrap_or_else(|| (near_d + 1.0).max(100.0));
-        Some(FogConfig {
-            fog_type: "linear".into(),
-            color,
-            near: Some(near_d as f32),
-            far: Some(far_d as f32),
-            density: None,
-            auto_match_horizon,
-        })
-    }
+    let ov = parse_fog_spec_override(s)?;
+    resolve_mood_fog(None, Some(&Some(ov)))
 }
 
 /// Parses scene-level `extras.xr.fog`.
@@ -864,6 +863,233 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 fn lerp_rgb(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     let u = clamp01(t);
     [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]
+}
+
+#[inline]
+fn sky_hash3(ix: i32, iy: i32, iz: i32) -> f64 {
+    let mut h = ix
+        .wrapping_mul(374_761_393)
+        .wrapping_add(iy.wrapping_mul(668_265_263))
+        .wrapping_add(iz.wrapping_mul(2_147_483_647));
+    h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
+    let u = ((h as u32) ^ ((h as u32) >> 16)) as f64;
+    u / 4_294_967_295.0
+}
+
+fn sky_noise3(x: f64, y: f64, z: f64) -> f64 {
+    let cx = if x.is_finite() { x.floor().clamp(-1e9, 1e9) } else { 0.0 };
+    let cy = if y.is_finite() { y.floor().clamp(-1e9, 1e9) } else { 0.0 };
+    let cz = if z.is_finite() { z.floor().clamp(-1e9, 1e9) } else { 0.0 };
+    let (ix, iy, iz) = (cx as i32, cy as i32, cz as i32);
+    let fx = if x.is_finite() { x - cx } else { 0.0 };
+    let fy = if y.is_finite() { y - cy } else { 0.0 };
+    let fz = if z.is_finite() { z - cz } else { 0.0 };
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let lx = |dy: i32, dz: i32| {
+        let a = sky_hash3(ix, iy.wrapping_add(dy), iz.wrapping_add(dz));
+        a + (sky_hash3(ix.wrapping_add(1), iy.wrapping_add(dy), iz.wrapping_add(dz)) - a) * ux
+    };
+    let n0 = lx(0, 0) + (lx(1, 0) - lx(0, 0)) * uy;
+    let n1 = lx(0, 1) + (lx(1, 1) - lx(0, 1)) * uy;
+    n0 + (n1 - n0) * uz
+}
+
+/// Evaluates linear RGB procedural sky dome radiance along `direction` for a given
+/// [`DaylightState`] and optional [`SkyOptions`] (`gradient`/`atmospheric`/`twilight` plus
+/// seamless 3D fBM clouds). Mirrors `renderEquirectangularSkyRGBA` in `daylight.ts`,
+/// `DaylightController.evaluateSkyDomeColor` on iOS, and `DaylightController.evaluateSkyDomeColor`
+/// on Android, smoothly tapering `twilight` glow/mid-sky bands to `0` at/below `-12°` elevation.
+pub fn evaluate_sky_dome_color(
+    direction: [f32; 3],
+    state: &DaylightState,
+    sky: Option<&SkyOptions>,
+) -> [f32; 3] {
+    let dx = f64::from(direction[0]);
+    let dy = f64::from(direction[1]);
+    let dz = f64::from(direction[2]);
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    let inv = if len > 0.0 { 1.0 / len } else { 1.0 };
+    let (nx, ny, nz) = (dx * inv, dy * inv, dz * inv);
+
+    let mode = sky.map(|s| s.mode.as_str()).unwrap_or("gradient");
+    let clouds = sky
+        .and_then(|s| s.clouds)
+        .map(f64::from)
+        .filter(|v| v.is_finite())
+        .map(clamp01)
+        .unwrap_or(0.0);
+    let elev = state.elevation_deg;
+    let glow = if state.sunset_glow.is_finite() {
+        clamp01(f64::from(state.sunset_glow))
+    } else {
+        smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
+    };
+    let day_w = smoothstep(-6.0, -1.0, elev);
+    let dir_vis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev));
+    let s_dir = state.sun_direction;
+    let s_hlen = (f64::from(s_dir[0]).powi(2) + f64::from(s_dir[2]).powi(2)).sqrt();
+    let (hlx, hlz) = if s_hlen > 1e-6 {
+        (f64::from(s_dir[0]) / s_hlen, f64::from(s_dir[2]) / s_hlen)
+    } else {
+        (1.0, 0.0)
+    };
+    let n_hlen = (nx * nx + nz * nz).sqrt();
+    let (cpx, spz) = if n_hlen > 1e-6 { (nx / n_hlen, nz / n_hlen) } else { (1.0, 0.0) };
+    let az_align = if n_hlen > 1e-6 { (cpx * hlx + spz * hlz).max(0.0) } else { 0.0 };
+
+    let hc = [
+        f64::from(state.sky_horizon_color[0]),
+        f64::from(state.sky_horizon_color[1]),
+        f64::from(state.sky_horizon_color[2]),
+    ];
+    let zc = [
+        f64::from(state.sky_zenith_color[0]),
+        f64::from(state.sky_zenith_color[1]),
+        f64::from(state.sky_zenith_color[2]),
+    ];
+    let gc = [
+        f64::from(state.ground_color[0]),
+        f64::from(state.ground_color[1]),
+        f64::from(state.ground_color[2]),
+    ];
+    let sc = [
+        f64::from(state.sun_color[0]),
+        f64::from(state.sun_color[1]),
+        f64::from(state.sun_color[2]),
+    ];
+
+    if sky.is_none() || (mode == "gradient" && clouds <= 0.0) {
+        let ay = if ny < 0.0 { 0.0 } else { ny };
+        let mut base = if ny < 0.0 { hc } else { lerp_rgb(hc, zc, clamp01(ny).powf(0.55)) };
+        if glow > 1e-4 {
+            let gw = (1.0 - ay).powi(4) * glow * (0.15 + 0.85 * az_align.powf(1.5)) * 0.45;
+            base = lerp_rgb(base, [0.98, 0.48, 0.24], gw);
+        }
+        if ny < 0.0 {
+            let g = smoothstep(0.0, 0.25, -ny);
+            let out = lerp_rgb(base, gc, g);
+            return [out[0] as f32, out[1] as f32, out[2] as f32];
+        }
+        let ld = state.light_direction;
+        let sun_dot = nx * f64::from(ld[0]) + ny * f64::from(ld[1]) + nz * f64::from(ld[2]);
+        let clamped_dot = sun_dot.max(0.0);
+        let halo = clamped_dot.powf(24.0 - 10.0 * day_w) * (0.25 + 0.20 * day_w);
+        let disc = smoothstep(0.9992, 0.99985, sun_dot) * (1.2 + 3.3 * day_w);
+        let boost = (halo + disc) * dir_vis;
+        return [
+            (base[0] + sc[0] * boost) as f32,
+            (base[1] + sc[1] * boost) as f32,
+            (base[2] + sc[2] * boost) as f32,
+        ];
+    }
+
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let ld = state.light_direction;
+    let l_len =
+        (f64::from(ld[0]).powi(2) + f64::from(ld[1]).powi(2) + f64::from(ld[2]).powi(2)).sqrt();
+    let l_inv = if l_len > 0.0 { 1.0 / l_len } else { 1.0 };
+    let (ldx, ldy, ldz) =
+        (f64::from(ld[0]) * l_inv, f64::from(ld[1]) * l_inv, f64::from(ld[2]) * l_inv);
+    let warm_h = 1.0 - smoothstep(0.0, 32.0, elev.max(0.0));
+    let twilight_fade = if elev.is_finite() {
+        smoothstep(-12.0, -6.0, elev)
+    } else if state.is_night {
+        0.0
+    } else {
+        1.0
+    };
+    let twi = match mode {
+        "twilight" => twilight_fade,
+        "atmospheric" => glow * 0.78,
+        _ => glow,
+    };
+    let gg = 0.78 - 0.06 * day_w;
+
+    let gnd = ny < 0.0;
+    let ay = if gnd { 0.0 } else { ny };
+    let gb = if gnd { smoothstep(0.0, 0.25, -ny) } else { 0.0 };
+    let zt = if gnd { 0.0 } else { ay.powf(if mode == "gradient" { 0.55 } else { 0.48 }) };
+    let mut r = if gnd { hc[0] } else { mix(hc[0], zc[0], zt) };
+    let mut g = if gnd { hc[1] } else { mix(hc[1], zc[1], zt) };
+    let mut b = if gnd { hc[2] } else { mix(hc[2], zc[2], zt) };
+    let sd = nx * ldx + ny * ldy + nz * ldz;
+    let cd = sd.max(0.0);
+    let belt = (1.0 - ay).powi(4) * twi;
+    if mode != "gradient" {
+        let mid = if mode == "twilight" {
+            (-((ay - 0.24) / 0.16).powi(2)).exp() * 0.45 * twilight_fade
+        } else {
+            0.0
+        };
+        if mid > 0.0 {
+            r = mix(r, 0.36, mid);
+            g = mix(g, 0.22, mid);
+            b = mix(b, 0.48, mid);
+        }
+        if !gnd && (mode != "twilight" || twilight_fade < 1.0) {
+            let haze = (-ny * 3.4).exp()
+                * 0.22
+                * if mode == "twilight" { 1.0 - twilight_fade } else { 1.0 };
+            r = mix(r, hc[0], haze);
+            g = mix(g, hc[1], haze);
+            b = mix(b, hc[2], haze);
+        }
+        if belt > 1e-4 {
+            let bw = belt * (0.35 + 0.65 * az_align.powf(1.5)) * 0.65;
+            r = mix(r, if mode == "twilight" { 0.98 } else { 0.96 }, bw);
+            g = mix(g, if mode == "twilight" { 0.44 } else { 0.58 }, bw);
+            b = mix(b, if mode == "twilight" { 0.24 } else { 0.32 }, bw);
+        }
+    } else if belt > 1e-4 {
+        let bw = belt * (0.15 + 0.85 * az_align.powf(1.5)) * 0.45;
+        r = mix(r, 0.98, bw);
+        g = mix(g, 0.48, bw);
+        b = mix(b, 0.24, bw);
+    }
+    if gnd {
+        r = mix(r, gc[0], gb);
+        g = mix(g, gc[1], gb);
+        b = mix(b, gc[2], gb);
+    }
+    let boost_fade = smoothstep(-0.08, 0.04, ny) * dir_vis;
+    if boost_fade > 0.0 {
+        let boost = if mode == "gradient" {
+            cd.powf(24.0 - 10.0 * day_w) * (0.25 + 0.20 * day_w)
+                + smoothstep(0.9992, 0.99985, sd) * (1.2 + 3.3 * day_w)
+        } else {
+            let dn = (1.0 + gg * gg - 2.0 * gg * sd).max(1e-6);
+            ((1.0 - gg * gg) / (dn * dn.sqrt())) * (0.025 + (0.03 + 0.05 * warm_h) * day_w)
+                + cd.powf(48.0 - 16.0 * day_w) * (0.18 + 0.20 * day_w)
+                + smoothstep(0.9985, 0.9996, sd) * (1.4 + 3.1 * day_w)
+        };
+        r += sc[0] * boost * boost_fade;
+        g += sc[1] * boost * boost_fade;
+        b += sc[2] * boost * boost_fade;
+    }
+    if !gnd && clouds > 0.0 && ny > 0.01 {
+        let cf = smoothstep(0.03, 0.25, ny);
+        if cf > 0.0 {
+            let c_proj = 1.85 / (ny + 0.28);
+            let px = nx * c_proj + 4.2;
+            let py = ny * 1.4 - 1.7;
+            let pz = nz * c_proj + 8.5;
+            let fv = 0.57 * sky_noise3(px, py, pz)
+                + 0.29 * sky_noise3(px * 2.03 + 11.3, py * 2.03 - 5.7, pz * 2.03 + 3.1)
+                + 0.14 * sky_noise3(px * 4.07 - 7.9, py * 4.07 + 13.4, pz * 4.07 - 9.2);
+            let lo = 0.74 - clouds * 0.48;
+            let mk = smoothstep(lo, lo + 0.26, fv) * cf * (clouds * 1.15).min(1.0);
+            if mk > 1e-4 {
+                let sv = cd.powi(6) * (0.12 + 0.30 * day_w);
+                let lb = 0.16 + 0.70 * day_w;
+                r = mix(r, lb * (0.45 * hc[0] + 0.55 * sc[0]) + sc[0] * sv, mk);
+                g = mix(g, lb * (0.45 * hc[1] + 0.55 * sc[1]) + sc[1] * sv, mk);
+                b = mix(b, lb * (0.45 * hc[2] + 0.55 * sc[2]) + sc[2] * sv, mk);
+            }
+        }
+    }
+    [r as f32, g as f32, b as f32]
 }
 
 /// Normalizes canonical or shorthand lighting role names.
@@ -1482,15 +1708,7 @@ pub fn parse_mood_fog_override(val: &Value) -> Option<Option<FogOverride>> {
         let j: Value = serde_json::from_str(s).ok()?;
         return parse_mood_fog_obj(j.as_object()?);
     }
-    let full = parse_fog_spec(s)?;
-    Some(Some(FogOverride {
-        fog_type: Some(full.fog_type),
-        color: Some(full.color),
-        near: full.near,
-        far: full.far,
-        density: full.density,
-        auto_match_horizon: Some(full.auto_match_horizon),
-    }))
+    Some(Some(parse_fog_spec_override(s)?))
 }
 
 /// Layers a partial `mood.sky` override onto baseline sky options without mutating `base`.
@@ -3375,5 +3593,116 @@ mod tests {
             assert!((clamped.elevation_deg - edge.elevation_deg).abs() < 1e-6);
             assert!((clamped.azimuth_deg - edge.azimuth_deg).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn twilight_sky_fades_below_minus_12_and_stays_vivid_at_dusk() {
+        let twi_sky = SkyOptions {
+            mode: "twilight".into(),
+            clouds: Some(0.0),
+            ibl_neutrality: None,
+            ibl_ground_lift: None,
+        };
+        let atm_sky = SkyOptions {
+            mode: "atmospheric".into(),
+            clouds: Some(0.0),
+            ibl_neutrality: None,
+            ibl_ground_lift: None,
+        };
+        // Midnight (timeOfDay = 0 -> solar elevation well below -12°): twilight matches dark night sky.
+        let midnight = evaluate_daylight_state(0.0, 145.0);
+        assert!(
+            midnight.elevation_deg <= -12.0,
+            "expected midnight elev <= -12, got {}",
+            midnight.elevation_deg
+        );
+        let dir_horizon = [midnight.sun_direction[0], 0.05, midnight.sun_direction[2]];
+        let dir_mid = [midnight.sun_direction[0], 0.24, midnight.sun_direction[2]];
+        let mid_twi_h = evaluate_sky_dome_color(dir_horizon, &midnight, Some(&twi_sky));
+        let mid_atm_h = evaluate_sky_dome_color(dir_horizon, &midnight, Some(&atm_sky));
+        let mid_twi_m = evaluate_sky_dome_color(dir_mid, &midnight, Some(&twi_sky));
+        let mid_atm_m = evaluate_sky_dome_color(dir_mid, &midnight, Some(&atm_sky));
+        for c in 0..3 {
+            assert!(
+                (mid_twi_h[c] - mid_atm_h[c]).abs() < 1e-5,
+                "midnight twilight horizon must equal atmospheric night sky: twi={mid_twi_h:?} atm={mid_atm_h:?}"
+            );
+            assert!(
+                (mid_twi_m[c] - mid_atm_m[c]).abs() < 1e-5,
+                "midnight twilight mid-sky must equal atmospheric night sky: twi={mid_twi_m:?} atm={mid_atm_m:?}"
+            );
+        }
+        assert!(
+            mid_twi_h[0] < 0.12 && mid_twi_m[0] < 0.12,
+            "midnight sky must stay dark: {mid_twi_h:?} {mid_twi_m:?}"
+        );
+
+        // Real dusk (18.25h -> civil twilight around -4.25°): vivid warm orange sunset horizon belt remains intact.
+        let real_dusk = evaluate_daylight_state(18.25, 145.0);
+        assert!(
+            real_dusk.elevation_deg > -6.0 && real_dusk.elevation_deg < 0.0,
+            "expected real dusk elev in (-6, 0), got {}",
+            real_dusk.elevation_deg
+        );
+        let real_dusk_dir = [real_dusk.sun_direction[0], 0.05, real_dusk.sun_direction[2]];
+        let real_dusk_h = evaluate_sky_dome_color(real_dusk_dir, &real_dusk, Some(&twi_sky));
+        assert!(
+            real_dusk_h[0] > 0.5 && real_dusk_h[0] - real_dusk_h[2] > 0.25,
+            "real dusk twilight must retain warm sunset horizon belt: {real_dusk_h:?}"
+        );
+
+        // Synthetic elevation sweep (-4° civil twilight vs -9° nautical twilight vs midnight):
+        // isolates twilightFade = smoothstep(-12, -6, elev) with identical base palette.
+        let mut dusk = midnight.clone();
+        dusk.elevation_deg = -4.0;
+        dusk.solar_elevation_deg = -4.0;
+        dusk.is_night = false;
+        let dusk_h = evaluate_sky_dome_color(dir_horizon, &dusk, Some(&twi_sky));
+        assert!(
+            dusk_h[0] > 0.35
+                && dusk_h[0] - dusk_h[2] > 0.10
+                && dusk_h[0] > mid_twi_h[0] + 0.25,
+            "dusk (-4°) twilight must retain warm sunset horizon belt: {dusk_h:?} vs mid={mid_twi_h:?}"
+        );
+
+        let mut naut = midnight.clone();
+        naut.elevation_deg = -9.0;
+        naut.solar_elevation_deg = -9.0;
+        let naut_h = evaluate_sky_dome_color(dir_horizon, &naut, Some(&twi_sky));
+        assert!(
+            naut_h[0] > mid_twi_h[0] + 0.08 && naut_h[0] < dusk_h[0] - 0.08,
+            "nautical (-9°) twilight should taper smoothly between midnight and dusk: mid={mid_twi_h:?} naut={naut_h:?} dusk={dusk_h:?}"
+        );
+    }
+
+    #[test]
+    fn fog_string_override_inherits_scene_density_and_color() {
+        let scene_fog = FogConfig {
+            fog_type: "exp2".into(),
+            color: "#1a2b3c".into(),
+            near: None,
+            far: None,
+            density: Some(0.0025),
+            auto_match_horizon: true,
+        };
+        let ov_mode_only = parse_mood_fog_override(&serde_json::json!("exp2")).unwrap();
+        let merged = resolve_mood_fog(Some(&scene_fog), Some(&ov_mode_only)).unwrap();
+        assert_eq!(merged.fog_type, "exp2");
+        assert_eq!(merged.color, "#1a2b3c");
+        assert!((merged.density.unwrap() - 0.0025).abs() < 1e-6);
+        assert!(merged.auto_match_horizon);
+
+        let ov_density = parse_mood_fog_override(&serde_json::json!("exp2 0.008")).unwrap();
+        let merged_d = resolve_mood_fog(Some(&scene_fog), Some(&ov_density)).unwrap();
+        assert!((merged_d.density.unwrap() - 0.008).abs() < 1e-6);
+        assert_eq!(merged_d.color, "#1a2b3c");
+        assert!(merged_d.auto_match_horizon);
+
+        let ov_off = parse_mood_fog_override(&serde_json::json!("off")).unwrap();
+        assert!(resolve_mood_fog(Some(&scene_fog), Some(&ov_off)).is_none());
+
+        let ov_json = parse_mood_fog_override(&serde_json::json!("{\"type\":\"exp2\"}")).unwrap();
+        let merged_j = resolve_mood_fog(Some(&scene_fog), Some(&ov_json)).unwrap();
+        assert!((merged_j.density.unwrap() - 0.0025).abs() < 1e-6);
     }
 }

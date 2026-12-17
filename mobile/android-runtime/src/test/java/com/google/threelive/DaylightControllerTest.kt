@@ -988,4 +988,99 @@ class DaylightControllerTest {
     assertEquals(neutSky[0], neutSky[1], 1e-6)
     assertEquals(neutSky[1], neutSky[2], 1e-6)
   }
+
+  @Test
+  fun midnightTwilightSkyFadeAndFogDensityInheritance() {
+    val twiSky = SkyOptions(mode = SkyMode.TWILIGHT, clouds = 0.0f)
+    val atmSky = SkyOptions(mode = SkyMode.ATMOSPHERIC, clouds = 0.0f)
+
+    // Midnight (timeOfDay = 0 -> elev <= -12 deg): twilight fades cleanly to dark atmospheric night sky.
+    val midnight = DaylightController.evaluateDaylightState(0.0, 145.0)
+    assertTrue(midnight.elevationDeg <= -12.0)
+    val sx = midnight.sunDirection[0].toDouble()
+    val sz = midnight.sunDirection[2].toDouble()
+    val midTwiH = DaylightController.evaluateSkyDomeColor(sx, 0.05, sz, midnight, twiSky)
+    val midAtmH = DaylightController.evaluateSkyDomeColor(sx, 0.05, sz, midnight, atmSky)
+    val midTwiM = DaylightController.evaluateSkyDomeColor(sx, 0.24, sz, midnight, twiSky)
+    val midAtmM = DaylightController.evaluateSkyDomeColor(sx, 0.24, sz, midnight, atmSky)
+    for (c in 0..2) {
+      assertEquals(midAtmH[c], midTwiH[c], 1e-5f)
+      assertEquals(midAtmM[c], midTwiM[c], 1e-5f)
+    }
+    assertTrue(midTwiH[0] < 0.12f && midTwiM[0] < 0.12f)
+
+    // Real dusk (18.25h -> civil twilight around -4.25 deg): warm sunset horizon belt remains vivid.
+    val realDusk = DaylightController.evaluateDaylightState(18.25, 145.0)
+    assertTrue(realDusk.elevationDeg > -6.0 && realDusk.elevationDeg < 0.0)
+    val realDuskH =
+      DaylightController.evaluateSkyDomeColor(
+        realDusk.sunDirection[0].toDouble(),
+        0.05,
+        realDusk.sunDirection[2].toDouble(),
+        realDusk,
+        twiSky,
+      )
+    assertTrue(realDuskH[0] > 0.5f && realDuskH[0] - realDuskH[2] > 0.25f)
+
+    // Synthetic -4 deg and -9 deg elevation sweep isolating twilightFade = smoothstep(-12, -6, elev).
+    val dusk = midnight.copy(elevationDeg = -4.0, solarElevationDeg = -4.0, isNight = false)
+    val duskH = DaylightController.evaluateSkyDomeColor(sx, 0.05, sz, dusk, twiSky)
+    assertTrue(duskH[0] > 0.35f && duskH[0] - duskH[2] > 0.10f && duskH[0] > midTwiH[0] + 0.25f)
+
+    val naut = midnight.copy(elevationDeg = -9.0, solarElevationDeg = -9.0, isNight = true)
+    val nautH = DaylightController.evaluateSkyDomeColor(sx, 0.05, sz, naut, twiSky)
+    assertTrue(nautH[0] > midTwiH[0] + 0.08f && nautH[0] < duskH[0] - 0.08f)
+
+    // Fog density inheritance when <three-live fog="exp2"> omits numeric params.
+    val ctrl = DaylightController()
+    val sceneFog =
+      FogOptions(type = FogType.EXP2, color = "#1a2b3c", density = 0.0025f, autoMatchHorizon = true)
+    ctrl.setFogOptions(sceneFog)
+    ctrl.setFog("exp2")
+    val fMode = ctrl.effectiveFogOptions()!!
+    assertEquals(FogType.EXP2, fMode.type)
+    assertEquals("#1a2b3c", fMode.color)
+    assertEquals(0.0025f, fMode.density!!, 1e-6f)
+    assertTrue(fMode.autoMatchHorizon)
+
+    ctrl.setFog("""{"type":"exp2"}""")
+    assertEquals(0.0025f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+    assertEquals("#1a2b3c", ctrl.effectiveFogOptions()!!.color)
+
+    ctrl.setFog("exp2 0.008")
+    assertEquals(0.008f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+    assertEquals("#1a2b3c", ctrl.effectiveFogOptions()!!.color)
+
+    ctrl.setFog("off")
+    assertNull(ctrl.effectiveFogOptions())
+
+    ctrl.setFog(null)
+    assertEquals(0.0025f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+
+    ctrl.setFog("linear")
+    val fLin = ctrl.effectiveFogOptions()!!
+    assertEquals(FogType.LINEAR, fLin.type)
+    assertEquals(10.0f, fLin.near!!, 1e-4f)
+    assertEquals(100.0f, fLin.far!!, 1e-4f)
+    assertEquals("#1a2b3c", fLin.color)
+
+    // P2-2: JSON numeric strings and negative clamping in explicit fog override.
+    ctrl.setFog("""{"type":"exp2","density":"0.005"}""")
+    assertEquals(0.005f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+    ctrl.setFog("""{"type":"exp2","density":-0.5}""")
+    assertEquals(0.0f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+
+    // P2-1: Explicit setFog("exp2") and setFog("off") persist across subsequent setFogOptions(sceneFog).
+    val preLoad = DaylightController()
+    preLoad.setFog("exp2")
+    preLoad.setFogOptions(sceneFog)
+    assertEquals(FogType.EXP2, preLoad.effectiveFogOptions()!!.type)
+    assertEquals(0.0025f, preLoad.effectiveFogOptions()!!.density!!, 1e-6f)
+    assertEquals("#1a2b3c", preLoad.effectiveFogOptions()!!.color)
+
+    val preOff = DaylightController()
+    preOff.setFog("off")
+    preOff.setFogOptions(sceneFog)
+    assertNull(preOff.effectiveFogOptions())
+  }
 }

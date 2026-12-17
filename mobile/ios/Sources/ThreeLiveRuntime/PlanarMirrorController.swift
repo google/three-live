@@ -2161,6 +2161,69 @@ public final class PlanarMirrorOcclusionIndex {
     }
   }
 
+  /// Populates this occlusion index from mesh nodes in `session`, honoring 64-hop ancestor
+  /// `noOcclusion` inheritance (with explicit child `false` override) and skipping
+  /// `EXT_mesh_gpu_instancing` foliage/cutout/translucent/dense-scatter nodes (matching Web/Rust).
+  @discardableResult
+  public func loadOccluders(from session: XRLiveRuntimeSession) -> Int {
+    var list: [PlanarMirrorOccluderMesh] = []
+    var usedIds: Set<String> = []
+    for i in 0..<session.nodeCount {
+      let rawName = session.nodeName(at: i) ?? "node_\(i)"
+      if rawName.hasPrefix("__") { continue }
+      if session.isInstancedFoliageNode(i) { continue }
+      guard let bvh = session.collisionBvh(forNode: i) else { continue }
+      let m = session.sceneMatrix(of: i)
+      let world = simd_double4x4(
+        SIMD4<Double>(Double(m.columns.0.x), Double(m.columns.0.y), Double(m.columns.0.z), Double(m.columns.0.w)),
+        SIMD4<Double>(Double(m.columns.1.x), Double(m.columns.1.y), Double(m.columns.1.z), Double(m.columns.1.w)),
+        SIMD4<Double>(Double(m.columns.2.x), Double(m.columns.2.y), Double(m.columns.2.z), Double(m.columns.2.w)),
+        SIMD4<Double>(Double(m.columns.3.x), Double(m.columns.3.y), Double(m.columns.3.z), Double(m.columns.3.w))
+      )
+      let id = usedIds.contains(rawName) ? "\(rawName)#\(i)" : rawName
+      let noOcc = session.isNodeNoOcclusion(i)
+      let isVis = session.isEffectivelyVisible(i)
+      let isOpaque = session.isNodeMirrorOccluderOpaque(i)
+      let cull: PlanarMirrorOccluderCullMode = session.isNodeDoubleSided(i) ? .double : .front
+      if session.isGpuInstancedNode(i) {
+        guard let instMats = session.gpuInstanceMatrices(forNode: i), !instMats.isEmpty else {
+          continue
+        }
+        for (instIdx, instLocal) in instMats.enumerated() {
+          let baseId = "\(rawName)#inst\(instIdx)"
+          let instId = usedIds.contains(baseId) ? "\(rawName)#\(i)_inst\(instIdx)" : baseId
+          usedIds.insert(instId)
+          list.append(
+            PlanarMirrorOccluderMesh(
+              id: instId,
+              bvh: bvh,
+              worldMatrix: world * instLocal,
+              visible: isVis,
+              noOcclusion: noOcc,
+              opaque: isOpaque,
+              cullMode: cull
+            )
+          )
+        }
+        continue
+      }
+      usedIds.insert(id)
+      list.append(
+        PlanarMirrorOccluderMesh(
+          id: id,
+          bvh: bvh,
+          worldMatrix: world,
+          visible: isVis,
+          noOcclusion: noOcc,
+          opaque: isOpaque,
+          cullMode: cull
+        )
+      )
+    }
+    setOccluders(list)
+    return list.count
+  }
+
   @discardableResult
   public func setOccluderVisible(_ id: String, visible: Bool) -> Bool {
     guard let i = idToIndex[id] else { return false }

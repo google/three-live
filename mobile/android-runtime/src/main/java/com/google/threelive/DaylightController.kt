@@ -465,6 +465,9 @@ class DaylightController {
   val solarOptions: SolarOptions?
     get() = _solarOptions
   private var _fogOptions: FogOptions? = null
+  private var _sceneFogOptions: FogOptions? = null
+  private var _hasExplicitFogOverride: Boolean = false
+  private var _explicitFogOverride: FogOverride? = null
   val fogOptions: FogOptions?
     get() = _fogOptions
 
@@ -659,11 +662,33 @@ class DaylightController {
   }
 
   fun setFogOptions(opts: FogOptions?) {
-    _fogOptions = opts
+    _sceneFogOptions = opts
+    _fogOptions =
+      if (_hasExplicitFogOverride) {
+        mergeMoodFog(_sceneFogOptions, true, _explicitFogOverride)
+      } else {
+        opts
+      }
   }
 
   fun setFog(raw: String?) {
-    _fogOptions = parseFog(raw)
+    val s = raw?.trim()
+    if (s.isNullOrEmpty()) {
+      _hasExplicitFogOverride = false
+      _explicitFogOverride = null
+      _fogOptions = _sceneFogOptions
+      return
+    }
+    val parsed = parseMoodFogOverride(s, lenient = true)
+    if (parsed.first) {
+      _hasExplicitFogOverride = true
+      _explicitFogOverride = parsed.second
+      _fogOptions = mergeMoodFog(_sceneFogOptions, true, parsed.second)
+    } else {
+      _hasExplicitFogOverride = false
+      _explicitFogOverride = null
+      _fogOptions = _sceneFogOptions
+    }
   }
 
   /**
@@ -1359,7 +1384,22 @@ class DaylightController {
       )
     }
 
-    private fun parseMoodFogMap(map: Map<String, Any?>): Pair<Boolean, FogOverride?> {
+    private fun parseFogNumber(raw: Any?, hi: Double, lenient: Boolean): Float? {
+      if (!lenient) return nonNegFloat(raw, hi)
+      val d =
+        when (raw) {
+          is Number -> raw.toDouble()
+          is String -> raw.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+          else -> null
+        } ?: return null
+      if (!d.isFinite()) return null
+      return max(0.0, min(hi, d)).toFloat()
+    }
+
+    private fun parseMoodFogMap(
+      map: Map<String, Any?>,
+      lenient: Boolean = false,
+    ): Pair<Boolean, FogOverride?> {
       var fogType: FogType? = null
       if (map.containsKey("type")) {
         val s = (map["type"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: return false to null
@@ -1375,9 +1415,9 @@ class DaylightController {
       val color = if (autoCol) null else normalizeFogHex(map["color"])
       val rawAh = map["autoMatchHorizon"] ?: map["auto_match_horizon"]
       val autoMatch: Boolean? = if (autoCol) true else rawAh as? Boolean
-      val near = nonNegFloat(map["near"], 1e6)
-      val far = nonNegFloat(map["far"], 1e6)
-      val density = nonNegFloat(map["density"], 10.0)
+      val near = parseFogNumber(map["near"], 1e6, lenient)
+      val far = parseFogNumber(map["far"], 1e6, lenient)
+      val density = parseFogNumber(map["density"], 10.0, lenient)
       if (
         fogType == null &&
           color == null &&
@@ -1399,15 +1439,71 @@ class DaylightController {
         )
     }
 
+    private fun parseFogStringOverride(s: String): FogOverride? {
+      val parts = s.split(Regex("\\s+"))
+      val kind = parts[0].lowercase(Locale.ROOT)
+      if (kind != "linear" && kind != "exp2") return null
+      var color: String? = null
+      var autoMatch: Boolean? = null
+      val nums = ArrayList<Double>()
+      for (i in 1 until parts.size) {
+        val tok = parts[i]
+        val tl = tok.lowercase(Locale.ROOT)
+        if (tl == "auto" || tl == "auto-horizon") {
+          autoMatch = true
+          continue
+        }
+        if (tok.startsWith("#") || tl.startsWith("0x")) {
+          val h = normalizeFogHex(tok)
+          if (h != null) {
+            color = h
+            continue
+          }
+        }
+        val n = tok.toDoubleOrNull()
+        if (n != null && n.isFinite()) {
+          nums.add(n)
+        } else {
+          val h = normalizeFogHex(tok)
+          if (h != null) color = h
+        }
+      }
+      if (kind == "exp2") {
+        val d = nums.firstOrNull()?.let { max(0.0, min(10.0, it)).toFloat() }
+        return FogOverride(
+          type = FogType.EXP2,
+          color = color,
+          near = null,
+          far = null,
+          density = d,
+          autoMatchHorizon = autoMatch,
+        )
+      }
+      val near = nums.firstOrNull()?.let { max(0.0, min(1e6, it)).toFloat() }
+      val far = if (nums.size > 1) max(0.0, min(1e6, nums[1])).toFloat() else null
+      return FogOverride(
+        type = FogType.LINEAR,
+        color = color,
+        near = near,
+        far = far,
+        density = null,
+        autoMatchHorizon = autoMatch,
+      )
+    }
+
     /**
      * Parses partial `mood.fog`, distinguishing invalid `(false to null)` from explicit suppress
      * `(true to null)`.
      */
-    fun parseMoodFogOverride(raw: Any?): Pair<Boolean, FogOverride?> {
+    @JvmOverloads
+    fun parseMoodFogOverride(
+      raw: Any?,
+      lenient: Boolean = false,
+    ): Pair<Boolean, FogOverride?> {
       if (raw == null || raw == false) return true to null
       if (raw is Boolean) return false to null
       val asMap = MiniJson.asMap(raw)
-      if (asMap != null) return parseMoodFogMap(asMap)
+      if (asMap != null) return parseMoodFogMap(asMap, lenient)
       val s = (raw as? String)?.trim() ?: return false to null
       if (s.isEmpty()) return false to null
       val low = s.lowercase(Locale.ROOT)
@@ -1419,18 +1515,22 @@ class DaylightController {
           } catch (_: Throwable) {
             null
           } ?: return false to null
-        return parseMoodFogMap(parsed)
+        return parseMoodFogMap(parsed, lenient)
       }
-      val full = parseFog(s) ?: return false to null
-      return true to
-        FogOverride(
-          type = full.type,
-          color = full.color,
-          near = full.near,
-          far = full.far,
-          density = full.density,
-          autoMatchHorizon = full.autoMatchHorizon,
-        )
+      val ov = parseFogStringOverride(s) ?: return false to null
+      return true to ov
+    }
+
+    /**
+     * Resolves an explicit `<three-live fog="...">` override against baseline [base] fog,
+     * preserving omitted numeric/color fields from [base] while honoring explicit overrides and `"off"`.
+     */
+    fun resolveFogOverride(raw: Any?, base: FogOptions?): FogOptions? {
+      if (raw == null) return base?.copy()
+      if (raw is String && raw.trim().isEmpty()) return base?.copy()
+      val parsed = parseMoodFogOverride(raw, lenient = true)
+      if (!parsed.first) return base?.copy()
+      return mergeMoodFog(base, true, parsed.second)
     }
 
     /** Layers partial `mood.sky` override onto baseline sky options without mutating [base]. */
@@ -2081,9 +2181,11 @@ class DaylightController {
       val ldy = ld[1].toDouble() / lLen
       val ldz = ld[2].toDouble() / lLen
       val warmH = 1.0 - smoothstep(0.0, 32.0, max(0.0, elev))
+      val twilightFade =
+        if (elev.isFinite()) smoothstep(-12.0, -6.0, elev) else if (state.isNight) 0.0 else 1.0
       val twi =
         when (mode) {
-          SkyMode.TWILIGHT -> 1.0
+          SkyMode.TWILIGHT -> twilightFade
           SkyMode.ATMOSPHERIC -> glow * 0.78
           SkyMode.GRADIENT -> glow
         }
@@ -2104,13 +2206,20 @@ class DaylightController {
       val cd = max(0.0, sd)
       val belt = (1.0 - ay).pow(4.0) * twi
       if (mode != SkyMode.GRADIENT) {
-        val mid = if (mode == SkyMode.TWILIGHT) exp(-((ay - 0.24) / 0.16).pow(2.0)) * 0.45 else 0.0
+        val mid =
+          if (mode == SkyMode.TWILIGHT) {
+            exp(-((ay - 0.24) / 0.16).pow(2.0)) * 0.45 * twilightFade
+          } else {
+            0.0
+          }
         if (mid > 0.0) {
           r = mix(r, 0.36, mid)
           g = mix(g, 0.22, mid)
           b = mix(b, 0.48, mid)
-        } else if (!gnd) {
-          val haze = exp(-ny * 3.4) * 0.22
+        }
+        if (!gnd && (mode != SkyMode.TWILIGHT || twilightFade < 1.0)) {
+          val haze =
+            exp(-ny * 3.4) * 0.22 * (if (mode == SkyMode.TWILIGHT) 1.0 - twilightFade else 1.0)
           r = mix(r, hc[0].toDouble(), haze)
           g = mix(g, hc[1].toDouble(), haze)
           b = mix(b, hc[2].toDouble(), haze)

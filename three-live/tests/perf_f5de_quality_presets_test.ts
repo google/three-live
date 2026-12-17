@@ -1184,8 +1184,194 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
   assert.strictEqual(ctrl.render(renderer, scene, cam, false, false), 1);
   assert.ok(ctrl.occlusionStats.raysCast > qBeforeInv, 'invalidate() busts occlusion dirty cache');
 
+  // R1: ancestor `userData.xr.noOcclusion = true`, explicit child `noOcclusion = false` override,
+  // and InstancedMesh foliage/cutout/translucent/alphaMap/high-count guards.
+  scene.remove(inst);
+  const xrTreeGrp = new THREE.Group();
+  xrTreeGrp.userData = {xr: {noOcclusion: true}};
+  const xrTreeSub = new THREE.Group();
+  const inheritedWall = new THREE.Mesh(
+    new THREE.BoxGeometry(6, 4, 0.2),
+    new THREE.MeshStandardMaterial({color: 0x336633}),
+  );
+  inheritedWall.position.set(0, 1.5, 2.0);
+  xrTreeSub.add(inheritedWall);
+  xrTreeGrp.add(xrTreeSub);
+  scene.add(xrTreeGrp);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'ancestor userData.xr.noOcclusion=true excludes nested descendant mesh',
+  );
+  // Explicit child noOcclusion=false overrides ancestor noOcclusion=true -> occludes!
+  inheritedWall.userData.noOcclusion = false;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'explicit child userData.noOcclusion=false overrides ancestor true',
+  );
+  inheritedWall.userData = {xr: {noOcclusion: true}};
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'direct userData.xr.noOcclusion=true excludes mesh',
+  );
+  scene.remove(xrTreeGrp);
+
+  // InstancedMesh cutout foliage (alphaTest > 0) does NOT occlude mirror.
+  const instCutout = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(6, 4),
+    new THREE.MeshStandardMaterial({color: 0x2f6b2f, alphaTest: 0.5}),
+    2,
+  );
+  instCutout.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, 2.0));
+  instCutout.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0.1, 1.5, 2.05));
+  instCutout.instanceMatrix.needsUpdate = true;
+  scene.add(instCutout);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'InstancedMesh with alphaTest > 0 foliage material does not occlude mirror',
+  );
+
+  // InstancedMesh with transparent=true (even opacity=1) or alphaMap or array material containing foliage does NOT occlude.
+  instCutout.material = new THREE.MeshStandardMaterial({color: 0x2f6b2f, transparent: true, opacity: 1.0});
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'InstancedMesh with transparent material does not occlude mirror',
+  );
+  instCutout.material = new THREE.MeshStandardMaterial({color: 0x2f6b2f, alphaMap: new THREE.Texture()});
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'InstancedMesh with alphaMap does not occlude mirror',
+  );
+  instCutout.material = [
+    new THREE.MeshStandardMaterial({color: 0x555555}),
+    new THREE.MeshStandardMaterial({color: 0x2f6b2f, alphaTest: 0.4}),
+  ];
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'InstancedMesh with array material containing alphaTest foliage does not occlude mirror',
+  );
+  scene.remove(instCutout);
+
+  // Dense opaque InstancedMesh scatter (> 64 instances, e.g. landscape tree leaf sprigs) is guarded.
+  const denseLeaves = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(6, 4),
+    new THREE.MeshStandardMaterial({color: 0x3b6e3b}),
+    120,
+  );
+  for (let i = 0; i < 120; i++) {
+    denseLeaves.setMatrixAt(i, new THREE.Matrix4().makeTranslation(0, 1.5, 2.0));
+  }
+  denseLeaves.instanceMatrix.needsUpdate = true;
+  scene.add(denseLeaves);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'dense opaque InstancedMesh (> 64 instances) skips per-instance triangle blowup',
+  );
+  scene.remove(denseLeaves);
+
+  // Ancestor noOcclusion=true on parent group of solid opaque InstancedMesh excludes it cleanly.
+  const instParent = new THREE.Group();
+  instParent.userData.noOcclusion = true;
+  const solidInst = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(6, 4),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  solidInst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, 2.0));
+  solidInst.instanceMatrix.needsUpdate = true;
+  instParent.add(solidInst);
+  scene.add(instParent);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'ancestor noOcclusion=true excludes solid InstancedMesh',
+  );
+  instParent.userData.noOcclusion = false;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'clearing ancestor noOcclusion restores solid InstancedMesh occlusion',
+  );
+  scene.remove(instParent);
+
+  // P1-1 regressions: InstancedMesh geometry swap (0.1m -> 6m), in-place position mutation, and custom raycast.
+  const swapInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.1, 0.1, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  swapInst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, 2.0));
+  swapInst.instanceMatrix.needsUpdate = true;
+  scene.add(swapInst);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'tiny 0.1m InstancedMesh does not occlude full mirror quad',
+  );
+  // Swap geometry in-place to 6m wall without changing instanceMatrix version.
+  swapInst.geometry = new THREE.BoxGeometry(6, 4, 0.2);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh geometry swap (0.1m -> 6m) recomputes bounding box and occludes',
+  );
+  // Swap back to 0.1m geometry, render (caches tight 0.1m AABB), then mutate position buffer in-place to 6m.
+  const mutGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+  swapInst.geometry = mutGeo;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'swapping back to 0.1m InstancedMesh unoccludes mirror',
+  );
+  const posAttr = mutGeo.attributes.position as THREE.BufferAttribute;
+  for (let vi = 0; vi < posAttr.count; vi++) {
+    posAttr.setXYZ(vi, posAttr.getX(vi) * 60, posAttr.getY(vi) * 40, posAttr.getZ(vi) * 2);
+  }
+  posAttr.needsUpdate = true;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh in-place position buffer mutation refreshes geometry & instance AABB and occludes',
+  );
+  // Custom own-property raycast on InstancedMesh falls into unbounded fallback (not pruned by stale AABB).
+  const tinyCustom = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.1, 0.1, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  tinyCustom.setMatrixAt(0, new THREE.Matrix4().makeTranslation(50, 1.5, 2.0));
+  tinyCustom.instanceMatrix.needsUpdate = true;
+  let customRcCalls = 0;
+  // tslint:disable-next-line:no-any
+  (tinyCustom as any).raycast = (_rc: any, hits: any[]) => {
+    customRcCalls++;
+    hits.push({distance: 2.0, object: tinyCustom});
+  };
+  scene.remove(swapInst);
+  scene.add(tinyCustom);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh with custom own-property raycast routes through unbounded fallback and occludes',
+  );
+  assert.ok(customRcCalls > 0, 'P1-1: custom InstancedMesh raycast was invoked');
+  scene.remove(tinyCustom);
+
   ctrl.dispose();
-  check(true, 'Accelerated mirror occlusion: dirty cache, last-blocker, last-open-ray, SAH TLAS/BLAS, INT16, cull sides, child prune & InstancedMesh fallback');
+  check(true, 'Accelerated mirror occlusion: dirty cache, last-blocker, last-open-ray, SAH TLAS/BLAS, INT16, cull sides, child prune, ancestor noOcclusion & InstancedMesh foliage guard');
 }
 
 console.log(`=== F5d/F5e quality presets & light pool tests: ${passed} passed, 0 failed ===`);

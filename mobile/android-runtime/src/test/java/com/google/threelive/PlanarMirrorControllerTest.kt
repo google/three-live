@@ -16,6 +16,8 @@
 
 package com.google.threelive
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.tan
@@ -766,5 +768,195 @@ class PlanarMirrorControllerTest {
     assertFalse(occ.isMirrorOccluded("bath", doubleArrayOf(0.05, 1.5, 4.0), center, quad))
     occ.setOccluderMaterialSlot("win", 0, PlanarMirrorOccluderSlot(opaque = true, cullMode = PlanarMirrorOccluderCullMode.DOUBLE))
     assertTrue(occ.isMirrorOccluded("bath", doubleArrayOf(0.05, 1.5, 4.0), center, quad))
+  }
+
+  @Test
+  fun ancestorNoOcclusionAndInstancedFoliageGuard() {
+    val floats =
+      floatArrayOf(
+        -3f, -2f, 0f,
+        3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, 2f, 0f,
+      )
+    val bb = ByteBuffer.allocate(floats.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    for (f in floats) bb.putFloat(f)
+    val bin = bb.array()
+    val byteLen = bin.size
+    val gltfJson =
+      """{
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 4, 5, 6] }],
+        "buffers": [{ "byteLength": $byteLen }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": $byteLen }],
+        "accessors": [
+          { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-3, -2, 0], "max": [3, 2, 0] },
+          { "componentType": 5126, "count": 4, "type": "VEC3" },
+          { "componentType": 5126, "count": 120, "type": "VEC3" }
+        ],
+        "materials": [
+          { "name": "OpaqueWall", "alphaMode": "OPAQUE" },
+          { "name": "LeafMask", "alphaMode": "MASK", "alphaCutoff": 0.5 },
+          { "name": "LeafBlend", "alphaMode": "BLEND" }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] },
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 1 }] },
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 2 }] }
+        ],
+        "nodes": [
+          { "name": "TreeGroup", "extras": { "xr": { "noOcclusion": true } }, "children": [1, 3] },
+          { "name": "SubGroup", "children": [2] },
+          { "name": "InheritedCanopy", "mesh": 0, "translation": [0, 1.5, 2] },
+          { "name": "SolidOverrideWall", "mesh": 0, "translation": [0, 1.5, 2], "extras": { "noOcclusion": false } },
+          { "name": "InstancedMaskLeaves", "mesh": 1, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } } },
+          { "name": "InstancedBlendLeaves", "mesh": 2, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } } },
+          { "name": "DenseInstancedSprigs", "mesh": 0, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 2 } } } }
+        ]
+      }"""
+
+    val index = GltfSceneIndex(gltfJson, bin)
+    val session = XRLiveRuntimeSession(gltfJson)
+
+    // Ancestor noOcclusion inheritance & child explicit false override on both GltfSceneIndex & Session.
+    assertTrue(index.isNodeNoOcclusion(0))
+    assertTrue(index.isNodeNoOcclusion(2))
+    assertFalse(index.isNodeNoOcclusion(3))
+    assertTrue(session.isNodeNoOcclusion(0))
+    assertTrue(session.isNodeNoOcclusion(2))
+    assertFalse(session.isNodeNoOcclusion(3))
+
+    // Instanced foliage guards (MASK, BLEND, and dense > 64).
+    assertFalse(index.isNodeInstancedFoliage(2))
+    assertTrue(index.isNodeInstancedFoliage(4))
+    assertTrue(index.isNodeInstancedFoliage(5))
+    assertTrue(index.isNodeInstancedFoliage(6))
+    assertFalse(session.isNodeInstancedFoliage(2))
+    assertTrue(session.isNodeInstancedFoliage(4))
+    assertTrue(session.isNodeInstancedFoliage(5))
+    assertTrue(session.isNodeInstancedFoliage(6))
+
+    val quad =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(-1.0, 0.5, 0.0),
+        pb = doubleArrayOf(1.0, 0.5, 0.0),
+        pc = doubleArrayOf(-1.0, 2.5, 0.0),
+      )
+    val eye = doubleArrayOf(0.0, 1.5, 4.0)
+    val center = doubleArrayOf(0.0, 1.5, 0.0)
+
+    val occ = PlanarMirrorOcclusionIndex()
+    val loadedCount = occ.loadOccludersFromSceneIndex(index)
+    assertEquals(2, loadedCount)
+    // SolidOverrideWall overrides ancestor noOcclusion=true -> mirror IS occluded.
+    assertTrue(occ.isMirrorOccluded("bath", eye, center, quad))
+    // Hide SolidOverrideWall -> InheritedCanopy has noOcclusion=true, so mirror is NOT occluded.
+    assertTrue(occ.setOccluderVisible("SolidOverrideWall", false))
+    assertFalse(occ.isMirrorOccluded("bath", eye, center, quad))
+  }
+
+  @Test
+  fun opaqueGpuInstancedOccluderTransformsAndNoOriginPhantom() {
+    // Minimal 6x4 +Z quad at local origin (0,0,0) + 2-instance TRANSLATION = [[0,0,2], [5,0,2]].
+    val posFloats =
+      floatArrayOf(
+        -3f, -2f, 0f,
+        3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, 2f, 0f,
+      )
+    val instTransFloats =
+      floatArrayOf(
+        0f, 0f, 2f,
+        5f, 0f, 2f,
+      )
+    val posBytes = posFloats.size * 4
+    val transBytes = instTransFloats.size * 4
+    val totalBytes = posBytes + transBytes
+    val bb = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
+    for (f in posFloats) bb.putFloat(f)
+    for (f in instTransFloats) bb.putFloat(f)
+    val bin = bb.array()
+
+    val gltfJson =
+      """{
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "buffers": [{ "byteLength": $totalBytes }],
+        "bufferViews": [
+          { "buffer": 0, "byteOffset": 0, "byteLength": $posBytes },
+          { "buffer": 0, "byteOffset": $posBytes, "byteLength": $transBytes }
+        ],
+        "accessors": [
+          { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-3, -2, 0], "max": [3, 2, 0] },
+          { "bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3" }
+        ],
+        "materials": [
+          {
+            "name": "OpaqueWithLowAlphaFactor",
+            "alphaMode": "OPAQUE",
+            "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.5, 0.5, 0.4] }
+          }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] }
+        ],
+        "nodes": [
+          {
+            "name": "InstancedWall",
+            "mesh": 0,
+            "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } }
+          }
+        ]
+      }"""
+
+    val index = GltfSceneIndex(gltfJson, bin)
+    val session = XRLiveRuntimeSession(gltfJson)
+    // OPAQUE ignores baseColorFactor[3] per glTF 2.0 -> not flagged as foliage.
+    assertFalse(index.isNodeInstancedFoliage(0))
+    assertFalse(session.isNodeInstancedFoliage(0))
+    assertEquals(2, index.gpuInstanceMatricesForNode(0)?.size)
+
+    val occ = PlanarMirrorOcclusionIndex()
+    assertEquals(2, occ.loadOccludersFromSceneIndex(index))
+
+    // Mirror at z=0 viewed from z=4 is occluded by instance 0 at (0, 0, 2).
+    val qOrigin =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(-1.0, -1.0, 0.0),
+        pb = doubleArrayOf(1.0, -1.0, 0.0),
+        pc = doubleArrayOf(-1.0, 1.0, 0.0),
+      )
+    assertTrue(
+      occ.isMirrorOccluded("m_z0", doubleArrayOf(0.0, 0.0, 4.0), doubleArrayOf(0.0, 0.0, 0.0), qOrigin)
+    )
+
+    // Mirror at z=-2 viewed from z=1 (ray crosses z=0) must NOT be occluded — no phantom at origin!
+    val qBack =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(-1.0, -1.0, -2.0),
+        pb = doubleArrayOf(1.0, -1.0, -2.0),
+        pc = doubleArrayOf(-1.0, 1.0, -2.0),
+      )
+    assertFalse(
+      occ.isMirrorOccluded("m_back", doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, -2.0), qBack)
+    )
+
+    // Mirror at x=5, z=0 viewed from (5, 0, 4) is occluded by instance 1 at (5, 0, 2).
+    val qRight =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(4.0, -1.0, 0.0),
+        pb = doubleArrayOf(6.0, -1.0, 0.0),
+        pc = doubleArrayOf(4.0, 1.0, 0.0),
+      )
+    assertTrue(
+      occ.isMirrorOccluded("m_right", doubleArrayOf(5.0, 0.0, 4.0), doubleArrayOf(5.0, 0.0, 0.0), qRight)
+    )
   }
 }
