@@ -351,6 +351,8 @@ export interface StairSideRailingConfig {
   profile?: 'round' | 'square';
   /** `'wall-handrail'` rail diameter/width in meters (default `0.038`). */
   diameter?: number;
+  /** Alias for `diameter` (`'wall-handrail'` rail width in meters, default `0.038`). */
+  width?: number;
   /** `'wall-handrail'` clear gap from host wall face in meters (default `0.05`). */
   wallClearance?: number;
   /** `'wall-handrail'` mounting bracket spacing in meters (default `1.2`). */
@@ -1037,7 +1039,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const _eGlassM = 'channel spigot standoff';
   const _kRail = 'style length height postSpacing balusterSpacing balusterProfile postSize railWidth railHeight horizontalBars wallThickness capStyle capThickness capOverhang glassThickness mountStyle topRail path origin';
   const _dRail = {style: _eRail, balusterProfile: _eBalP, capStyle: _eCap, mountStyle: _eGlassM, origin: 'floor center'};
-  const _kSideRail = 'style flights height wallThickness capStyle capThickness capOverhang glassThickness mountStyle topRail balusterProfile postSpacing balusterSpacing horizontalBars profile diameter wallClearance bracketSpacing returns ledStrip';
+  const _kSideRail = 'style flights height wallThickness capStyle capThickness capOverhang glassThickness mountStyle topRail balusterProfile postSpacing balusterSpacing horizontalBars profile diameter width wallClearance bracketSpacing returns ledStrip';
   const _dSideRail = {style: `none wall-handrail ${_eRail}`, capStyle: _eCap, mountStyle: _eGlassM, balusterProfile: _eBalP, profile: 'round square'};
   const _kWh = 'path wallNormal profile diameter width wallClearance bracketSpacing returns ledStrip';
   const _dWh = {profile: 'round square'};
@@ -1189,7 +1191,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const base = spec[0] != null ? makeArchSlotMat(slots[0], spec[0]) : undefined;
       return slots.map((s, i) => {
         if (spec[i] != null) return makeArchSlotMat(s, spec[i]);
-        if (s === 'track' || s === 'reveal') return defaultArchSlotMat(s);
+        if (s === 'glass' || s === 'emissive' || s === 'track' || s === 'reveal') {
+          return defaultArchSlotMat(s);
+        }
         return base ?? defaultArchSlotMat(s);
       });
     }
@@ -1199,8 +1203,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const hasAnyKey = (k: string) => Object.prototype.hasOwnProperty.call(rec, k);
       const mapKeys = [
         'frame', 'leaf', 'extFrame', 'intFrame', 'glass', 'panel', 'hardware',
-        'track', 'reveal', 'wall', 'cap', 'soffit', 'stair', 'treads', 'rail',
-        'emissive', 'led',
+        'track', 'reveal', 'wall', 'cap', 'soffit', 'stair', 'treads', 'tread',
+        'riser', 'stringer', 'rail', 'emissive', 'led',
       ];
       const isMap = mapKeys.some(hasAnyKey) || slots.some(hasAnyKey);
       if (!isMap) {
@@ -1231,7 +1235,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         } else if (s === 'rail') {
           raw = hasOwn('frame') ? rec.frame : undefined;
         } else if (s === 'stair') {
-          raw = hasOwn('treads') ? rec.treads : hasOwn('frame') ? rec.frame : undefined;
+          raw = hasOwn('treads') ? rec.treads
+            : hasOwn('tread') ? rec.tread
+            : hasOwn('riser') ? rec.riser
+            : hasOwn('stringer') ? rec.stringer
+            : hasOwn('frame') ? rec.frame
+            : undefined;
         } else if (s === 'emissive') {
           raw = hasOwn('led') ? rec.led : undefined;
         }
@@ -3783,40 +3792,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     v0: number,
     v1: number,
   ): void {
-    const ux1 = b[0] - a[0], uy1 = b[1] - a[1], uz1 = b[2] - a[2];
-    const vx1 = c[0] - a[0], vy1 = c[1] - a[1], vz1 = c[2] - a[2];
-    let n1x = uy1 * vz1 - uz1 * vy1;
-    let n1y = uz1 * vx1 - ux1 * vz1;
-    let n1z = ux1 * vy1 - uy1 * vx1;
-    const l1 = Math.hypot(n1x, n1y, n1z);
-    const ux2 = c[0] - a[0], uy2 = c[1] - a[1], uz2 = c[2] - a[2];
-    const vx2 = d[0] - a[0], vy2 = d[1] - a[1], vz2 = d[2] - a[2];
-    let n2x = uy2 * vz2 - uz2 * vy2;
-    let n2y = uz2 * vx2 - ux2 * vz2;
-    let n2z = ux2 * vy2 - uy2 * vx2;
-    const l2 = Math.hypot(n2x, n2y, n2z);
+    const triN = (p: Vec3, q: Vec3, r: Vec3): [number, number, number, number] => {
+      const ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2];
+      const vx = r[0] - p[0], vy = r[1] - p[1], vz = r[2] - p[2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
+      return l > 1e-12 ? [nx / l, ny / l, nz / l, l] : [0, 0, 0, 0];
+    };
+    const [n1x, n1y, n1z, l1] = triN(a, b, c);
+    const [n2x, n2y, n2z, l2] = triN(a, c, d);
     if (l1 <= 1e-12 && l2 <= 1e-12) return;
-    if (l1 > 1e-12) { n1x /= l1; n1y /= l1; n1z /= l1; }
-    if (l2 > 1e-12) { n2x /= l2; n2y /= l2; n2z /= l2; }
+    const pushV = (p: Vec3, nx: number, ny: number, nz: number, u: number, v: number) => {
+      pos.push(p[0], p[1], p[2]); nrm.push(nx, ny, nz); uv.push(u, v);
+    };
     if (l1 > 1e-12 && l2 > 1e-12 && n1x * n2x + n1y * n2y + n1z * n2z > 0.998) {
       const base = (pos.length / 3) | 0;
-      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
-      for (let k = 0; k < 4; k++) nrm.push(n1x, n1y, n1z);
-      uv.push(u0, v0, u1, v0, u1, v1, u0, v1);
+      pushV(a, n1x, n1y, n1z, u0, v0);
+      pushV(b, n1x, n1y, n1z, u1, v0);
+      pushV(c, n1x, n1y, n1z, u1, v1);
+      pushV(d, n1x, n1y, n1z, u0, v1);
       idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     } else {
       if (l1 > 1e-12) {
         const base = (pos.length / 3) | 0;
-        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-        for (let k = 0; k < 3; k++) nrm.push(n1x, n1y, n1z);
-        uv.push(u0, v0, u1, v0, u1, v1);
+        pushV(a, n1x, n1y, n1z, u0, v0);
+        pushV(b, n1x, n1y, n1z, u1, v0);
+        pushV(c, n1x, n1y, n1z, u1, v1);
         idx.push(base, base + 1, base + 2);
       }
       if (l2 > 1e-12) {
         const base = (pos.length / 3) | 0;
-        pos.push(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
-        for (let k = 0; k < 3; k++) nrm.push(n2x, n2y, n2z);
-        uv.push(u0, v0, u1, v1, u0, v1);
+        pushV(a, n2x, n2y, n2z, u0, v0);
+        pushV(c, n2x, n2y, n2z, u1, v1);
+        pushV(d, n2x, n2y, n2z, u0, v1);
         idx.push(base, base + 1, base + 2);
       }
     }
@@ -3826,7 +3834,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
    * Builds a closed, watertight, mitered-corner 3D polyline ribbon/wall along
    * level or sloped `path` vertices with horizontal half-width `halfW`, bottom
    * elevation `yBotFn(y, i)`, top elevation `yTopFn(y, i)`, and optional end
-   * extension `extendEnds` along start/end tangents.
+   * extension `extendEnds` along start/end tangents. Automatically miters
+   * closed loops seamlessly (without buried interior caps) and splits cleanly
+   * at acute hairpin reversals (`dot < -0.7`) so cap normals never invert.
    */
   function buildMiteredPolylineWall(
     path: ReadonlyArray<Vec3>,
@@ -3838,6 +3848,54 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   ): RawBufs {
     const n = path.length;
     if (n < 2 || halfW <= 1e-6) return {pos: [], nrm: [], uv: [], idx: [], mat};
+    const isClosed =
+      n >= 4 &&
+      Math.hypot(path[n - 1][0] - path[0][0], path[n - 1][2] - path[0][2]) < 1e-4 &&
+      Math.abs(path[n - 1][1] - path[0][1]) < 1e-4;
+
+    // Split open polylines at hairpin reversals (dot(T_prev, T_next) < -0.7) so
+    // left/right rails never twist across a 180° fold.
+    if (!isClosed && n >= 3) {
+      const runs: Array<{pts: Vec3[]; i0: number}> = [];
+      let curStart = 0;
+      for (let i = 1; i + 1 < n; i++) {
+        const dx0 = path[i][0] - path[i - 1][0], dz0 = path[i][2] - path[i - 1][2];
+        const dx1 = path[i + 1][0] - path[i][0], dz1 = path[i + 1][2] - path[i][2];
+        const l0 = Math.max(1e-6, Math.hypot(dx0, dz0));
+        const l1 = Math.max(1e-6, Math.hypot(dx1, dz1));
+        if ((dx0 * dx1 + dz0 * dz1) / (l0 * l1) < -0.7) {
+          runs.push({pts: path.slice(curStart, i + 1) as Vec3[], i0: curStart});
+          curStart = i;
+        }
+      }
+      if (runs.length > 0) {
+        runs.push({pts: path.slice(curStart) as Vec3[], i0: curStart});
+        const splitBufs: RawBufs[] = [];
+        for (let ri = 0; ri < runs.length; ri++) {
+          const rPts = runs[ri].pts.map((p): Vec3 => [p[0], p[1], p[2]]);
+          // Pull outgoing hairpin start slightly forward so two capped ends never overlap coplanarly
+          if (ri > 0 && rPts.length >= 2) {
+            const dx = rPts[1][0] - rPts[0][0], dy = rPts[1][1] - rPts[0][1], dz = rPts[1][2] - rPts[0][2];
+            const lh = Math.max(1e-6, Math.hypot(dx, dz));
+            const f = Math.min(0.25, 0.002 / lh);
+            rPts[0] = [rPts[0][0] + dx * f, rPts[0][1] + dy * f, rPts[0][2] + dz * f];
+          }
+          const off = runs[ri].i0;
+          splitBufs.push(
+            buildMiteredPolylineWall(
+              rPts,
+              halfW,
+              (y, idx) => yBotFn(y, off + idx),
+              (y, idx) => yTopFn(y, off + idx),
+              mat,
+              0,
+            ),
+          );
+        }
+        return tagRaw(mergeRaw(splitBufs), mat);
+      }
+    }
+
     const segT: Pt2[] = [];
     const segR: Pt2[] = [];
     const segL: number[] = [];
@@ -3854,6 +3912,38 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       segL.push(lh);
       segSlope.push(dy / lh);
     }
+
+    const miterLR = (kPrev: number, kNext: number): [Pt2, Pt2] => {
+      const r0 = segR[kPrev];
+      const r1 = segR[kNext];
+      let bx = r0[0] + r1[0];
+      let bz = r0[1] + r1[1];
+      const bl = Math.hypot(bx, bz);
+      if (bl < 1e-4) {
+        const v: Pt2 = [r0[0] * halfW, r0[1] * halfW];
+        return [v, v];
+      }
+      bx /= bl;
+      bz /= bl;
+      const denom = Math.max(0.4, bx * r0[0] + bz * r0[1]);
+      const scale = Math.min(2.5, 1 / denom);
+      const mx = bx * halfW * scale;
+      const mz = bz * halfW * scale;
+      const dotPrev = mx * segT[kPrev][0] + mz * segT[kPrev][1];
+      const p0 = Math.abs(dotPrev);
+      const p1 = Math.abs(mx * segT[kNext][0] + mz * segT[kNext][1]);
+      const maxP = 0.45 * Math.min(segL[kPrev], segL[kNext]);
+      const mp = Math.max(p0, p1);
+      const full: Pt2 = [mx, mz];
+      if (mp <= maxP || mp <= 1e-9) return [full, full];
+      const kCl = maxP / mp;
+      const clamped: Pt2 = [mx * kCl, mz * kCl];
+      // Clamp only the inner side (which shortens the adjacent segments) while keeping
+      // the outer corner full-width; guarantees strictly positive top/bottom quad areas.
+      return dotPrev >= 0 ? [clamped, full] : [full, clamped];
+    };
+
+    const effExt = isClosed ? 0 : extendEnds;
     const leftXZ: Pt2[] = new Array(n);
     const rightXZ: Pt2[] = new Array(n);
     const yBots = new Array<number>(n);
@@ -3862,54 +3952,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       let cx = path[i][0];
       let cy = path[i][1];
       let cz = path[i][2];
-      if (i === 0 && extendEnds > 0) {
-        cx -= segT[0][0] * extendEnds;
-        cz -= segT[0][1] * extendEnds;
-        cy -= segSlope[0] * extendEnds;
-      } else if (i === n - 1 && extendEnds > 0) {
-        cx += segT[n - 2][0] * extendEnds;
-        cz += segT[n - 2][1] * extendEnds;
-        cy += segSlope[n - 2] * extendEnds;
+      if (i === 0 && effExt > 0) {
+        cx -= segT[0][0] * effExt;
+        cz -= segT[0][1] * effExt;
+        cy -= segSlope[0] * effExt;
+      } else if (i === n - 1 && effExt > 0) {
+        cx += segT[n - 2][0] * effExt;
+        cz += segT[n - 2][1] * effExt;
+        cy += segSlope[n - 2] * effExt;
       }
       yBots[i] = yBotFn(cy, i);
       yTops[i] = Math.max(yBots[i] + 1e-4, yTopFn(cy, i));
-      let mx: number;
-      let mz: number;
-      if (i === 0) {
-        mx = segR[0][0] * halfW;
-        mz = segR[0][1] * halfW;
+      let mL: Pt2;
+      let mR: Pt2;
+      if (isClosed && (i === 0 || i === n - 1)) {
+        [mL, mR] = miterLR(n - 2, 0);
+      } else if (i === 0) {
+        mL = mR = [segR[0][0] * halfW, segR[0][1] * halfW];
       } else if (i === n - 1) {
-        mx = segR[n - 2][0] * halfW;
-        mz = segR[n - 2][1] * halfW;
+        mL = mR = [segR[n - 2][0] * halfW, segR[n - 2][1] * halfW];
       } else {
-        const r0 = segR[i - 1];
-        const r1 = segR[i];
-        let bx = r0[0] + r1[0];
-        let bz = r0[1] + r1[1];
-        const bl = Math.hypot(bx, bz);
-        if (bl < 1e-4) {
-          mx = r0[0] * halfW;
-          mz = r0[1] * halfW;
-        } else {
-          bx /= bl;
-          bz /= bl;
-          const denom = Math.max(0.4, bx * r0[0] + bz * r0[1]);
-          const scale = Math.min(2.5, 1 / denom);
-          mx = bx * halfW * scale;
-          mz = bz * halfW * scale;
-          const p0 = Math.abs(mx * segT[i - 1][0] + mz * segT[i - 1][1]);
-          const p1 = Math.abs(mx * segT[i][0] + mz * segT[i][1]);
-          const maxP = 0.42 * Math.min(segL[i - 1], segL[i]);
-          const mp = Math.max(p0, p1);
-          if (mp > maxP && mp > 1e-9) {
-            const kCl = maxP / mp;
-            mx *= kCl;
-            mz *= kCl;
-          }
-        }
+        [mL, mR] = miterLR(i - 1, i);
       }
-      leftXZ[i] = [cx - mx, cz - mz];
-      rightXZ[i] = [cx + mx, cz + mz];
+      leftXZ[i] = [cx - mL[0], cz - mL[1]];
+      rightXZ[i] = [cx + mR[0], cz + mR[1]];
+    }
+    if (isClosed) {
+      leftXZ[n - 1] = leftXZ[0];
+      rightXZ[n - 1] = rightXZ[0];
+      yBots[n - 1] = yBots[0];
+      yTops[n - 1] = yTops[0];
     }
 
     const pos: number[] = [];
@@ -3932,28 +4004,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       // Right side (+R), Left side (-R), Top (+Y/slope), Bottom (-Y/slope)
       emitFlatQuad(pos, nrm, uv, idx, rb0, rb1, rt1, rt0, uAcc, uNext, 0, hAvg);
       emitFlatQuad(pos, nrm, uv, idx, lb1, lb0, lt0, lt1, uAcc, uNext, 0, hAvg);
-      emitFlatQuad(pos, nrm, uv, idx, lt0, rt0, rt1, lt1, 0, wFull, uAcc, uNext);
-      emitFlatQuad(pos, nrm, uv, idx, rb0, lb0, lb1, rb1, 0, wFull, uAcc, uNext);
+      const triNy = (a: Vec3, b: Vec3, c: Vec3) => (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+      if (triNy(lt0, rt0, rt1) <= 0 || triNy(lt0, rt1, lt1) <= 0) {
+        emitFlatQuad(pos, nrm, uv, idx, rt0, rt1, lt1, lt0, wFull, 0, uAcc, uNext);
+      } else {
+        emitFlatQuad(pos, nrm, uv, idx, lt0, rt0, rt1, lt1, 0, wFull, uAcc, uNext);
+      }
+      if (triNy(rb0, lb0, lb1) >= 0 || triNy(rb0, lb1, rb1) >= 0) {
+        emitFlatQuad(pos, nrm, uv, idx, lb0, lb1, rb1, rb0, 0, wFull, uAcc, uNext);
+      } else {
+        emitFlatQuad(pos, nrm, uv, idx, rb0, lb0, lb1, rb1, 0, wFull, uAcc, uNext);
+      }
       uAcc = uNext;
     }
-    // Start cap (-T0) and End cap (+T_last)
-    emitFlatQuad(
-      pos, nrm, uv, idx,
-      [leftXZ[0][0], yBots[0], leftXZ[0][1]],
-      [rightXZ[0][0], yBots[0], rightXZ[0][1]],
-      [rightXZ[0][0], yTops[0], rightXZ[0][1]],
-      [leftXZ[0][0], yTops[0], leftXZ[0][1]],
-      0, wFull, 0, yTops[0] - yBots[0],
-    );
-    const e = n - 1;
-    emitFlatQuad(
-      pos, nrm, uv, idx,
-      [rightXZ[e][0], yBots[e], rightXZ[e][1]],
-      [leftXZ[e][0], yBots[e], leftXZ[e][1]],
-      [leftXZ[e][0], yTops[e], leftXZ[e][1]],
-      [rightXZ[e][0], yTops[e], rightXZ[e][1]],
-      0, wFull, 0, yTops[e] - yBots[e],
-    );
+    if (!isClosed) {
+      // Start cap (-T0) and End cap (+T_last)
+      emitFlatQuad(
+        pos, nrm, uv, idx,
+        [leftXZ[0][0], yBots[0], leftXZ[0][1]],
+        [rightXZ[0][0], yBots[0], rightXZ[0][1]],
+        [rightXZ[0][0], yTops[0], rightXZ[0][1]],
+        [leftXZ[0][0], yTops[0], leftXZ[0][1]],
+        0, wFull, 0, yTops[0] - yBots[0],
+      );
+      const e = n - 1;
+      emitFlatQuad(
+        pos, nrm, uv, idx,
+        [rightXZ[e][0], yBots[e], rightXZ[e][1]],
+        [leftXZ[e][0], yBots[e], leftXZ[e][1]],
+        [leftXZ[e][0], yTops[e], leftXZ[e][1]],
+        [rightXZ[e][0], yTops[e], rightXZ[e][1]],
+        0, wFull, 0, yTops[e] - yBots[e],
+      );
+    }
     return {pos, nrm, uv, idx, mat};
   }
 
@@ -4211,7 +4294,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   }
 
   // tslint:disable-next-line:no-any
-  function buildRailingParts(options: RailingOptions, diagTarget?: any): RailingBuildResult {
+  function buildRailingParts(
+    options: RailingOptions,
+    diagTarget?: any,
+    standoffSide: 1 | -1 = -1,
+  ): RailingBuildResult {
     const style: RailingStyle = options.style ?? 'baluster';
     const isCable = style === 'cable';
     const isPony = style === 'pony-wall';
@@ -4291,9 +4378,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const collapsed = hasPath && path.length < 2;
     if (collapsed) kd(diagTarget, 'RailingGeometry.path', 'path collapsed to < 2 points; using length');
     const usePath = path.length >= 2 || isCable || isPony || isGlass;
-    if (usePath && path.length < 2) {
+    const isStraightLegacy = !usePath;
+    if (path.length < 2) {
       path.length = 0;
-      path.push([-hL, 0, 0], [hL, 0, 0]);
+      const xSpan = isStraightLegacy ? Math.max(0.05, hL - postSz * 0.5) : hL;
+      path.push([-xSpan, 0, 0], [xSpan, 0, 0]);
     }
     let bays = 0;
     let cornerPosts = 0;
@@ -4329,12 +4418,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
       if (capStyle !== 'none') {
         const capHalfW = wallT * 0.5 + capOv;
-        const capGap = 4e-4;
         parts.push(
           buildMiteredPolylineWall(
             path,
             capHalfW,
-            (y) => y + wallH + capGap,
+            (y) => y + wallH + 4e-4,
             (y) => y + h,
             1,
             capOv,
@@ -4365,7 +4453,6 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const panelH = Math.max(0.06, yTopOff - yBotOff);
       slotNames = ['frame', 'glass', 'hardware'];
 
-      // Detect corners along polyline so panels miter cleanly without colliding
       const segDirH: Pt2[] = [];
       const segL: number[] = [];
       for (let k = 0; k + 1 < path.length; k++) {
@@ -4375,24 +4462,28 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         segDirH.push([dx / lh, dz / lh]);
         segL.push(lh);
       }
+      const isClosedG =
+        path.length >= 4 &&
+        Math.hypot(path[path.length - 1][0] - path[0][0], path[path.length - 1][2] - path[0][2]) < 1e-4 &&
+        Math.abs(path[path.length - 1][1] - path[0][1]) < 1e-4;
       const isCornerV: boolean[] = new Array(path.length).fill(false);
       for (let vi = 1; vi + 1 < path.length; vi++) {
-        const dotH = segDirH[vi - 1][0] * segDirH[vi][0] + segDirH[vi - 1][1] * segDirH[vi][1];
-        if (dotH < 0.94) {
+        if (segDirH[vi - 1][0] * segDirH[vi][0] + segDirH[vi - 1][1] * segDirH[vi][1] < 0.94) {
           isCornerV[vi] = true;
           cornerPosts++;
         }
       }
+      if (isClosedG && segDirH[segDirH.length - 1][0] * segDirH[0][0] + segDirH[segDirH.length - 1][1] * segDirH[0][1] < 0.94) {
+        isCornerV[0] = true;
+        isCornerV[path.length - 1] = true;
+        cornerPosts++;
+      }
 
       if (mountStyle === 'channel') {
-        parts.push(
-          buildMiteredPolylineWall(path, shoeW * 0.5, (y) => y, (y) => y + shoeH, 2, 0),
-        );
+        parts.push(buildMiteredPolylineWall(path, shoeW * 0.5, (y) => y, (y) => y + shoeH, 2, 0));
       }
       if (hasTopRail) {
-        parts.push(
-          buildMiteredPolylineWall(path, topRailW * 0.5, (y) => y + h - topRailH, (y) => y + h, 0, 0),
-        );
+        parts.push(buildMiteredPolylineWall(path, topRailW * 0.5, (y) => y + h - topRailH, (y) => y + h, 0, 0));
       }
       const btnRing = mountStyle === 'standoff' ? makeCircleRing2D(0.022, 10) : null;
       for (let k = 0; k + 1 < path.length; k++) {
@@ -4425,38 +4516,32 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           if (mountStyle === 'spigot') {
             const jawH = Math.min(0.085, panelH * 0.35);
             const neckH = Math.max(0.008, yBotOff - 0.0125 - 5e-4);
+            const neckMid = 0.0125 + neckH * 0.5;
+            const jawMid = yBotOff + jawH * 0.5;
+            const jawZ = glassT * 0.5 + 0.007 + 5e-4;
             for (const mx of mXs) {
-              const yBase = gy(mx);
-              // Compact 64 mm base flange fits cleanly on 40 mm inset stair treads without overhang
-              seg.push(tagRaw(buildBox(mx, yBase + 0.006, 0, 0.064, 0.012, 0.064), 2));
-              seg.push(tagRaw(buildBox(mx, yBase + 0.0125 + neckH * 0.5, 0, 0.036, neckH, 0.036), 2));
-              const jawZ = glassT * 0.5 + 0.007 + 5e-4;
-              seg.push(tagRaw(buildBox(mx, yBase + yBotOff + jawH * 0.5, jawZ, 0.042, jawH, 0.014), 2));
-              seg.push(tagRaw(buildBox(mx, yBase + yBotOff + jawH * 0.5, -jawZ, 0.042, jawH, 0.014), 2));
+              // Sloped-parallel spigot base, neck & jaws via sBar -> zero glass penetration on any stair slope
+              seg.push(
+                tagRaw(sBar(mx - 0.032, mx + 0.032, gy(mx - 0.032) + 0.006, gy(mx + 0.032) + 0.006, 0.012, 0.064), 2),
+                tagRaw(sBar(mx - 0.018, mx + 0.018, gy(mx - 0.018) + neckMid, gy(mx + 0.018) + neckMid, neckH, 0.036), 2),
+                tagRaw(xformRaw(sBar(mx - 0.021, mx + 0.021, gy(mx - 0.021) + jawMid, gy(mx + 0.021) + jawMid, jawH, 0.014), 0, 0, jawZ), 2),
+                tagRaw(xformRaw(sBar(mx - 0.021, mx + 0.021, gy(mx - 0.021) + jawMid, gy(mx + 0.021) + jawMid, jawH, 0.014), 0, 0, -jawZ), 2),
+              );
             }
           } else if (mountStyle === 'standoff' && btnRing) {
             const rows = panelH >= 0.45 ? [yBotOff + 0.075, yBotOff + 0.195] : [yBotOff + Math.min(0.075, panelH * 0.45)];
-            const zFront0 = glassT * 0.5 + 5e-4;
-            const zBack0 = -glassT * 0.5 - 5e-4;
+            const s = standoffSide;
+            const zBar0 = s * (glassT * 0.5 + 5e-4);
+            const zBar1 = s * (glassT * 0.5 + 0.0405);
+            const zCap0 = -s * (glassT * 0.5 + 5e-4);
+            const zCap1 = -s * (glassT * 0.5 + 0.0105);
             for (const mx of mXs) {
               const yBase = gy(mx);
               for (const ry of rows) {
-                // Front stainless cap button (+Z) & rear standoff barrel (-Z)
+                // Exterior cap button (-s*Z) & mounting barrel (+s*Z, oriented inward toward stair cheek)
                 seg.push(
-                  buildSweptMiteredTube(
-                    [[mx, yBase + ry, zFront0], [mx, yBase + ry, zFront0 + 0.01]],
-                    btnRing,
-                    true,
-                    2,
-                  ),
-                );
-                seg.push(
-                  buildSweptMiteredTube(
-                    [[mx, yBase + ry, zBack0 - 0.04], [mx, yBase + ry, zBack0]],
-                    btnRing,
-                    true,
-                    2,
-                  ),
+                  buildSweptMiteredTube([[mx, yBase + ry, zCap0], [mx, yBase + ry, zCap1]], btnRing, true, 2),
+                  buildSweptMiteredTube([[mx, yBase + ry, zBar0], [mx, yBase + ry, zBar1]], btnRing, true, 2),
                 );
               }
             }
@@ -4466,7 +4551,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         for (const b of seg) xformRaw(b, ax, 0, az, th, 0, 0);
         parts.push(...seg);
       }
-    } else if (usePath) {
+    } else {
       if (style === 'panel') slotNames = ['frame', 'glass'];
       const segDirH: Pt2[] = [];
       const segSlope: number[] = [];
@@ -4483,8 +4568,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       for (let vi = 1; vi + 1 < path.length; vi++) {
         const d0 = segDirH[vi - 1];
         const d1 = segDirH[vi];
-        const dotH = d0[0] * d1[0] + d0[1] * d1[1];
-        if (dotH < 0.94) {
+        if (d0[0] * d1[0] + d0[1] * d1[1] < 0.94) {
           isCornerVert[vi] = true;
           cornerPosts++;
         }
@@ -4512,7 +4596,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         segL.push(Math.hypot(path[k + 1][0] - path[k][0], path[k + 1][2] - path[k][2]));
       }
       let ps = postSp;
-      const planBays = () => segL.map((L) => clamp(Math.ceil(L / ps), 1, Math.max(1, Math.floor(L / (postSz * 1.4)))));
+      const maxSegBays = isStraightLegacy ? 64 : MAX_PICKETS;
+      const planBays = () =>
+        segL.map((L) =>
+          clamp(
+            Math.ceil((isStraightLegacy ? len : L) / ps),
+            1,
+            Math.min(maxSegBays, Math.max(1, Math.floor(L / (postSz * 1.4)))),
+          ),
+        );
       let nbs = planBays();
       const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
       while (sum(nbs) + 1 > MAX_PICKETS && ps < 1e3) {
@@ -4525,7 +4617,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const fixedVerts = (B + 1 + capCount + segL.length + (isCable ? 0 : B)) * 24;
       const vPerInfill = isBalusterLike
         ? balProf === 'turned'
-          ? 180
+          ? 198
           : balProf === 'round'
             ? 54
             : 24
@@ -4566,9 +4658,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
         }
         const e = postSz * 0.5;
+        const railExt = isStraightLegacy ? postSz * 0.7 : e;
         const eStart = isCornerVert[k] ? postSz * 0.575 : e;
         const eEnd = isCornerVert[k + 1] ? postSz * 0.575 : e;
-        seg.push(sBar(-e, L + e, gy(-e) + h - railH * 0.5, gy(L + e) + h - railH * 0.5, railH, railW));
+        seg.push(sBar(-railExt, L + railExt, gy(-railExt) + h - railH * 0.5, gy(L + railExt) + h - railH * 0.5, railH, railW));
         for (let j = 0; j < nb; j++) {
           const xa = xs[j] + (j === 0 ? eStart : e) + 2e-4;
           const xb = xs[j + 1] - (j === nb - 1 ? eEnd : e) - 2e-4;
@@ -4598,62 +4691,6 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const th = Math.atan2(-(bz - az), bx - ax);
         for (const b of seg) xformRaw(b, ax, 0, az, th, 0, 0);
         parts.push(...seg);
-      }
-    } else {
-      if (style === 'panel') slotNames = ['frame', 'glass'];
-      const maxBays = Math.max(1, Math.floor((len - postSz) / (postSz * 1.4)));
-      bays = clamp(Math.ceil(len / postSp), 1, Math.min(64, maxBays));
-      const bayLen = (len - postSz) / bays;
-      const yTopRailBot = h - railH;
-      parts.push(buildBox(0, h - railH * 0.5, 0, len + postSz * 0.4, railH, railW));
-      const postH = Math.max(0.05, yTopRailBot - 2e-4);
-      for (let b = 0; b <= bays; b++) {
-        const px = -hL + postSz * 0.5 + b * bayLen;
-        parts.push(buildBox(px, postH * 0.5, 0, postSz, postH, postSz));
-      }
-      const botClear = Math.min(0.09, h * 0.12);
-      const botRailH = railH * 0.75;
-      const yInfill0 = botClear + botRailH + 2e-4;
-      const yInfill1 = yTopRailBot - 2e-4;
-      const infillH = Math.max(0.04, yInfill1 - yInfill0);
-      const vPerBal = balProf === 'turned' ? 180 : balProf === 'round' ? 54 : 24;
-      let balSpEff = balSp;
-      if (isBalusterLike) {
-        const est = bays * Math.max(1, Math.floor((bayLen - postSz) / balSp)) * vPerBal;
-        const fixedV = (bays * 2 + 2) * 24;
-        if (fixedV + est > 40000) {
-          balSpEff = balSp / Math.max(1e-3, (40000 - fixedV) / est);
-        }
-      }
-      for (let b = 0; b < bays; b++) {
-        const xA = -hL + postSz + b * bayLen + 2e-4;
-        const xB = -hL + b * bayLen + bayLen - 2e-4;
-        const clearSpan = xB - xA;
-        if (clearSpan <= 0.02) continue;
-        const xMid = (xA + xB) * 0.5;
-        parts.push(buildBox(xMid, botClear + botRailH * 0.5, 0, clearSpan, botRailH, postSz * 0.7));
-        if (style === 'panel') {
-          parts.push(
-            tagRaw(
-              buildBox(xMid, (yInfill0 + yInfill1) * 0.5, 0, Math.max(0.02, clearSpan - 0.03), Math.max(0.02, infillH - 0.03), 0.014),
-              1,
-            ),
-          );
-        } else if (style === 'horizontal-bar') {
-          const nBars = clampInt(options.horizontalBars, 2, 16, 5);
-          const barD = Math.min(0.016, infillH / (nBars * 2.5));
-          for (let k = 1; k <= nBars; k++) {
-            const by = yInfill0 + (infillH * k) / (nBars + 1);
-            parts.push(buildBox(xMid, by, 0, clearSpan, barD, barD));
-          }
-        } else {
-          const nBal = clamp(Math.floor(clearSpan / balSpEff), 1, MAX_PICKETS);
-          const pSz = Math.min(0.018, postSz * 0.4);
-          for (let k = 1; k <= nBal; k++) {
-            const bx = xA + (clearSpan * k) / (nBal + 1);
-            parts.push(buildBalusterMember(bx, (yInfill0 + yInfill1) * 0.5, infillH, pSz, balProf));
-          }
-        }
       }
     }
 
@@ -4820,38 +4857,29 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const rosT = Math.min(0.006, wallClearance * 0.25);
     const rosR = Math.max(r + 0.008, 0.025);
     const rosRing = isRound ? makeCircleRing2D(rosR, 12) : makeSquareRing2D(rosR);
+    const offPt = (p: Vec3, nx: number, nz: number, d: number, y = p[1]): Vec3 => [
+      p[0] + nx * d,
+      y,
+      p[2] + nz * d,
+    ];
+    const hwTube = (a: Vec3, b: Vec3, ring: Pt2[]) =>
+      railParts.push(buildSweptMiteredTube([a, b], ring, isRound, 1));
 
     // Swept handrail body (with optional ADA 90° mitered returns + flush wall rosettes)
     const sweepPts: Vec3[] = [];
     if (hasReturns) {
-      const n0 = segN[0];
-      const nE = segN[n - 2];
-      // Start & end wall flange rosettes flush at wall plane (offset ∈ [0, rosT])
-      railParts.push(
-        buildSweptMiteredTube(
-          [pts[0], [pts[0][0] + n0[0] * rosT, pts[0][1], pts[0][2] + n0[1] * rosT]],
-          rosRing,
-          isRound,
-          1,
-        ),
-        buildSweptMiteredTube(
-          [pts[n - 1], [pts[n - 1][0] + nE[0] * rosT, pts[n - 1][1], pts[n - 1][2] + nE[1] * rosT]],
-          rosRing,
-          isRound,
-          1,
-        ),
-      );
+      const n0 = segN[0], nE = segN[n - 2];
       const retOff = rosT + 5e-4;
-      sweepPts.push([pts[0][0] + n0[0] * retOff, pts[0][1], pts[0][2] + n0[1] * retOff]);
-      for (const q of Q) sweepPts.push(q);
-      sweepPts.push([pts[n - 1][0] + nE[0] * retOff, pts[n - 1][1], pts[n - 1][2] + nE[1] * retOff]);
+      hwTube(pts[0], offPt(pts[0], n0[0], n0[1], rosT), rosRing);
+      hwTube(pts[n - 1], offPt(pts[n - 1], nE[0], nE[1], rosT), rosRing);
+      sweepPts.push(offPt(pts[0], n0[0], n0[1], retOff), ...Q, offPt(pts[n - 1], nE[0], nE[1], retOff));
     } else {
-      for (const q of Q) sweepPts.push(q);
+      sweepPts.push(...Q);
     }
     railParts.push(buildSweptMiteredTube(sweepPts, railRing, isRound, 0));
 
     // Recessed underside LED emissive strip along Q[0..n-1] (inset cleanly from return elbows)
-    const ledW = clamp(diameter * 0.32, 0.006, 0.016);
+    const ledW = clamp(diameter * 0.3, 0.006, 0.014);
     const ledH = 0.004;
     if (hasLed) {
       const ledPts: Vec3[] = Q.map((q) => [q[0], q[1], q[2]]);
@@ -4864,21 +4892,27 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const insetEnd = Math.max(0.015, r * 1.1);
       ledPts[0] = trimEnd(Q[0], Q[1], insetEnd);
       ledPts[n - 1] = trimEnd(Q[n - 1], Q[n - 2], insetEnd);
-      const ledRing: Pt2[] = [
-        [ledW * 0.5, -r - 5e-4 - ledH],
-        [ledW * 0.5, -r - 5e-4],
-        [-ledW * 0.5, -r - 5e-4],
-        [-ledW * 0.5, -r - 5e-4 - ledH],
-      ];
-      ledParts.push(buildSweptMiteredTube(ledPts, ledRing, false, 2));
+      const yL1 = -r - 5e-4;
+      ledParts.push(
+        buildSweptMiteredTube(
+          ledPts,
+          [[ledW * 0.5, yL1 - ledH], [ledW * 0.5, yL1], [-ledW * 0.5, yL1], [-ledW * 0.5, yL1 - ledH]],
+          false,
+          2,
+        ),
+      );
     }
 
-    // Mounting brackets: wall rosette + horizontal standoff arm + vertical rise saddle
-    const stemD = Math.min(0.012, diameter * 0.34);
+    // Mounting brackets: wall rosette + horizontal standoff arm + vertical rise saddle.
+    // Slim stem when ledStrip is enabled and clamp stemShift <= r - stemR - 1mm so stem
+    // stays strictly inside the rail wall and never pierces a round cylinder.
+    const stemD = hasLed ? Math.min(0.008, diameter * 0.24) : Math.min(0.012, diameter * 0.34);
     const stemR = stemD * 0.5;
     const brkRing = isRound ? makeCircleRing2D(stemR, 8) : makeSquareRing2D(stemR);
-    const dropY = r + 0.045;
-    const stemShift = hasLed ? Math.min(r * 0.72, ledW * 0.5 + stemR + 0.002) : 0;
+    const dropY = r * 1.5 + 0.048;
+    const maxShift = Math.max(0, r - stemR - 0.001);
+    const stemShift = hasLed ? Math.min(maxShift, ledW * 0.5 + stemR + 0.0015) : 0;
+    const uClosest = Math.max(0, stemShift - stemR);
     const armTargetOff = railOff - stemShift;
     let brackets = 0;
     let totalLen = 0;
@@ -4896,62 +4930,32 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
       }
       const [nx, nz] = segN[k];
-      const invCos = Math.hypot(1, segSlope[k]);
-      const underChord = isRound ? Math.sqrt(Math.max(0, r * r - stemShift * stemShift)) : r;
-      const rVert = underChord * invCos;
+      const slopeAbs = Math.abs(segSlope[k]);
+      const invCos = Math.hypot(1, slopeAbs);
+      const underChord = isRound ? Math.sqrt(Math.max(0, r * r - uClosest * uClosest)) : r;
+      const rVert = underChord * invCos + slopeAbs * stemR;
       for (const t of ts) {
         brackets++;
-        const ax = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t;
-        const ay = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t;
-        const az = pts[k][2] + (pts[k + 1][2] - pts[k][2]) * t;
-        const yArm = ay - dropY;
+        const anchor: Vec3 = [
+          pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t,
+          pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t,
+          pts[k][2] + (pts[k + 1][2] - pts[k][2]) * t,
+        ];
+        const yArm = anchor[1] - dropY;
         const yStemBot = yArm + stemR + 4e-4;
-        const yStemTop = ay - rVert - 5e-4;
-        // 1. Flush wall rosette (offset ∈ [0, 0.008])
-        railParts.push(
-          buildSweptMiteredTube(
-            [[ax, yArm, az], [ax + nx * 0.008, yArm, az + nz * 0.008]],
-            rosRing,
-            isRound,
-            1,
-          ),
-        );
-        // 2. Horizontal standoff arm (offset ∈ [0.0085, armTargetOff + stemR])
-        railParts.push(
-          buildSweptMiteredTube(
-            [
-              [ax + nx * 0.0085, yArm, az + nz * 0.0085],
-              [ax + nx * (armTargetOff + stemR), yArm, az + nz * (armTargetOff + stemR)],
-            ],
-            brkRing,
-            isRound,
-            1,
-          ),
-        );
-        // 3. Vertical stem rising to rail underside
+        const yStemTop = anchor[1] - rVert - 5e-4;
+        hwTube(offPt(anchor, nx, nz, 0, yArm), offPt(anchor, nx, nz, 0.008, yArm), rosRing);
+        hwTube(offPt(anchor, nx, nz, 0.0085, yArm), offPt(anchor, nx, nz, armTargetOff + stemR, yArm), brkRing);
         if (yStemTop > yStemBot + 0.002) {
-          const sx = ax + nx * armTargetOff;
-          const sz = az + nz * armTargetOff;
-          if (isRound) {
-            railParts.push(
-              tagRaw(
-                xformRaw(
-                  revolveClosedProfile([[0, yStemBot], [stemR, yStemBot], [stemR, yStemTop], [0, yStemTop]], 8),
-                  sx,
-                  0,
-                  sz,
-                ),
-                1,
-              ),
-            );
-          } else {
-            railParts.push(
-              tagRaw(
-                buildBox(sx, (yStemBot + yStemTop) * 0.5, sz, stemD, yStemTop - yStemBot, stemD),
-                1,
-              ),
-            );
-          }
+          const stP = offPt(anchor, nx, nz, armTargetOff, 0);
+          railParts.push(
+            tagRaw(
+              isRound
+                ? xformRaw(revolveClosedProfile([[0, yStemBot], [stemR, yStemBot], [stemR, yStemTop], [0, yStemTop]], 8), stP[0], 0, stP[2])
+                : buildBox(stP[0], (yStemBot + yStemTop) * 0.5, stP[2], stemD, yStemTop - yStemBot, stemD),
+              1,
+            ),
+          );
         }
       }
     }
@@ -5112,43 +5116,35 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       poly.push(pOut1, pIn1);
       const yTop = y0 + (i + 1) * riserH;
       if (isSloped) {
-        // Sloped prism whose bottom varies smoothly along angle `a` to create a continuous winder soffit
-        const loop = sanitizeLoop(poly, true);
-        if (loop.length >= 3) {
-          const botYAt = (pt: Pt2): number => {
-            const ang = clamp(Math.atan2(-pt[1], (px - pt[0]) * turnDir), 0, Math.PI * 0.5);
-            return Math.min(yTop - 0.02, Math.max(0, y0 + (ang / (Math.PI * 0.5)) * totalWRise - waist));
-          };
-          const {verts, tris} = triangulatePolygonWithHoles(loop, []);
-          const pos: number[] = [];
-          const nrm: number[] = [];
-          const uv: number[] = [];
-          const idx: number[] = [];
-          const sofPos: number[] = [];
-          const sofNrm: number[] = [];
-          const sofUv: number[] = [];
-          const sofIdx: number[] = [];
-          // Top cap (+Y)
-          const tBase = 0;
-          for (const pt of verts) {
-            pos.push(pt[0], yTop, -pt[1]);
-            nrm.push(0, 1, 0);
-            uv.push(pt[0], pt[1]);
-          }
-          for (let ti = 0; ti < tris.length; ti += 3) {
-            idx.push(tBase + tris[ti], tBase + tris[ti + 1], tBase + tris[ti + 2]);
-          }
-          // Sloped bottom soffit cap (reversed winding -> outward downward normal)
-          for (let ti = 0; ti < tris.length; ti += 3) {
-            const pa = verts[tris[ti]], pb = verts[tris[ti + 2]], pc = verts[tris[ti + 1]];
-            const A: Vec3 = [pa[0], botYAt(pa), -pa[1]];
-            const B: Vec3 = [pb[0], botYAt(pb), -pb[1]];
-            const C: Vec3 = [pc[0], botYAt(pc), -pc[1]];
-            const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
-            const vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
-            let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-            const nl = Math.hypot(nx, ny, nz);
-            if (nl <= 1e-12) continue;
+        // Canonical mirror-symmetric convex kite fan from poly[0] so turn:left & turn:right
+        // pick identical diagonals across the sloped bottom soffit (abs(volL - volR) < 1e-9).
+        const m = poly.length;
+        const flip = turnDir < 0;
+        const botYAt = (pt: Pt2): number => {
+          const ang = clamp(Math.atan2(-pt[1], (px - pt[0]) * turnDir), 0, Math.PI * 0.5);
+          return Math.min(yTop - 0.02, Math.max(0, y0 + (ang / (Math.PI * 0.5)) * totalWRise - waist));
+        };
+        const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
+        const sofPos: number[] = [], sofNrm: number[] = [], sofUv: number[] = [], sofIdx: number[] = [];
+        for (const pt of poly) {
+          pos.push(pt[0], yTop, -pt[1]);
+          nrm.push(0, 1, 0);
+          uv.push(pt[0], pt[1]);
+        }
+        for (let ti = 1; ti + 1 < m; ti++) {
+          const i1 = flip ? ti + 1 : ti;
+          const i2 = flip ? ti : ti + 1;
+          idx.push(0, i1, i2);
+          // Reversed winding for downward outward soffit normal
+          const pa = poly[0], pb = poly[i2], pc = poly[i1];
+          const A: Vec3 = [pa[0], botYAt(pa), -pa[1]];
+          const B: Vec3 = [pb[0], botYAt(pb), -pb[1]];
+          const C: Vec3 = [pc[0], botYAt(pc), -pc[1]];
+          const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
+          const vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const nl = Math.hypot(nx, ny, nz);
+          if (nl > 1e-12) {
             nx /= nl; ny /= nl; nz /= nl;
             const sBase = (sofPos.length / 3) | 0;
             sofPos.push(A[0], A[1], A[2], B[0], B[1], B[2], C[0], C[1], C[2]);
@@ -5156,24 +5152,25 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             sofUv.push(pa[0], pa[1], pb[0], pb[1], pc[0], pc[1]);
             sofIdx.push(sBase, sBase + 1, sBase + 2);
           }
-          // Side walls connecting bottom loop to top loop
-          let perim = 0;
-          for (let ei = 0; ei < loop.length; ei++) {
-            const ea = loop[ei];
-            const eb = loop[(ei + 1) % loop.length];
-            const el = Math.hypot(eb[0] - ea[0], eb[1] - ea[1]);
-            if (el <= 1e-8) continue;
-            const aB: Vec3 = [ea[0], botYAt(ea), -ea[1]];
-            const bB: Vec3 = [eb[0], botYAt(eb), -eb[1]];
-            const bT: Vec3 = [eb[0], yTop, -eb[1]];
-            const aT: Vec3 = [ea[0], yTop, -ea[1]];
-            emitFlatQuad(pos, nrm, uv, idx, aB, bB, bT, aT, perim, perim + el, 0, yTop - Math.min(aB[1], bB[1]));
-            perim += el;
-          }
-          parts.push({pos, nrm, uv, idx, mat: 0});
-          if (sofIdx.length > 0) {
-            parts.push({pos: sofPos, nrm: sofNrm, uv: sofUv, idx: sofIdx, mat: soffitMat});
-          }
+        }
+        let perim = 0;
+        for (let ei = 0; ei < m; ei++) {
+          const ea = poly[ei];
+          const eb = poly[(ei + 1) % m];
+          const el = Math.hypot(eb[0] - ea[0], eb[1] - ea[1]);
+          if (el <= 1e-8) continue;
+          const aB: Vec3 = [ea[0], botYAt(ea), -ea[1]];
+          const bB: Vec3 = [eb[0], botYAt(eb), -eb[1]];
+          const bT: Vec3 = [eb[0], yTop, -eb[1]];
+          const aT: Vec3 = [ea[0], yTop, -ea[1]];
+          const vh = yTop - Math.min(aB[1], bB[1]);
+          if (flip) emitFlatQuad(pos, nrm, uv, idx, bB, aB, aT, bT, perim, perim + el, 0, vh);
+          else emitFlatQuad(pos, nrm, uv, idx, aB, bB, bT, aT, perim, perim + el, 0, vh);
+          perim += el;
+        }
+        parts.push({pos, nrm, uv, idx, mat: 0});
+        if (sofIdx.length > 0) {
+          parts.push({pos: sofPos, nrm: sofNrm, uv: sofUv, idx: sofIdx, mat: soffitMat});
         }
       } else {
         const yBot = Math.min(yTop - 0.01, Math.max(0, yTop - waist));
@@ -5199,6 +5196,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const sub = 3;
     const N = Math.max(12, steps * sub);
     const riserH = rise / steps;
+    const minFloorTop = Math.min(0.025, Math.max(0.006, riserH - treadT - 0.002));
+    const minThick = Math.min(0.015, minFloorTop * 0.6);
     const ib: Vec3[] = new Array(N + 1);
     const ob: Vec3[] = new Array(N + 1);
     const ot: Vec3[] = new Array(N + 1);
@@ -5207,42 +5206,33 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const t = k / N;
       const a = turnDir * t * totalAng;
       const ca = Math.cos(a), sa = Math.sin(a);
-      const yTop = Math.max(0.025, (t - 0.08 / steps) * rise - treadT - 0.001);
-      const yBot = Math.min(yTop - 0.015, Math.max(0, t * rise - vWaist));
+      const yTop = Math.max(minFloorTop, (t - 0.08 / steps) * rise - treadT - 0.001);
+      const yBot = Math.min(yTop - minThick, Math.max(0, t * rise - vWaist));
       ib[k] = [r0 * ca, yBot, -r0 * sa];
       ob[k] = [r1 * ca, yBot, -r1 * sa];
       ot[k] = [r1 * ca, yTop, -r1 * sa];
       it[k] = [r0 * ca, yTop, -r0 * sa];
     }
-    const bodyPos: number[] = [], bodyNrm: number[] = [], bodyUv: number[] = [], bodyIdx: number[] = [];
-    const sofPos: number[] = [], sofNrm: number[] = [], sofUv: number[] = [], sofIdx: number[] = [];
+    const body: RawBufs = {pos: [], nrm: [], uv: [], idx: [], mat: 0};
+    const sof: RawBufs = {pos: [], nrm: [], uv: [], idx: [], mat: soffitMat};
     const flip = turnDir < 0;
-    const qBody = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, u0: number, u1: number, v0: number, v1: number) =>
-      flip
-        ? emitFlatQuad(bodyPos, bodyNrm, bodyUv, bodyIdx, a, d, c, b, u0, u1, v0, v1)
-        : emitFlatQuad(bodyPos, bodyNrm, bodyUv, bodyIdx, a, b, c, d, u0, u1, v0, v1);
-    const qSof = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, u0: number, u1: number, v0: number, v1: number) =>
-      flip
-        ? emitFlatQuad(sofPos, sofNrm, sofUv, sofIdx, a, d, c, b, u0, u1, v0, v1)
-        : emitFlatQuad(sofPos, sofNrm, sofUv, sofIdx, a, b, c, d, u0, u1, v0, v1);
+    const emitQ = (t: RawBufs, a: Vec3, b: Vec3, c: Vec3, d: Vec3, u0: number, u1: number, v0: number, v1: number) =>
+      emitFlatQuad(t.pos, t.nrm, t.uv, t.idx, a, flip ? d : b, c, flip ? b : d, u0, u1, v0, v1);
     const wRad = r1 - r0;
     let sAcc = 0;
     const rMid = (r0 + r1) * 0.5;
     for (let k = 0; k < N; k++) {
       const sNext = sAcc + Math.hypot((totalAng / N) * rMid, riserH / sub);
       const hAvg = ((ot[k][1] - ob[k][1]) + (ot[k + 1][1] - ob[k + 1][1])) * 0.5;
-      qBody(ob[k], ob[k + 1], ot[k + 1], ot[k], sAcc, sNext, 0, hAvg);
-      qBody(ib[k + 1], ib[k], it[k], it[k + 1], sAcc, sNext, 0, hAvg);
-      qBody(it[k], ot[k], ot[k + 1], it[k + 1], 0, wRad, sAcc, sNext);
-      qSof(ob[k], ib[k], ib[k + 1], ob[k + 1], 0, wRad, sAcc, sNext);
+      emitQ(body, ob[k], ob[k + 1], ot[k + 1], ot[k], sAcc, sNext, 0, hAvg);
+      emitQ(body, ib[k + 1], ib[k], it[k], it[k + 1], sAcc, sNext, 0, hAvg);
+      emitQ(body, it[k], ot[k], ot[k + 1], it[k + 1], 0, wRad, sAcc, sNext);
+      emitQ(sof, ob[k], ib[k], ib[k + 1], ob[k + 1], 0, wRad, sAcc, sNext);
       sAcc = sNext;
     }
-    qBody(ib[0], ob[0], ot[0], it[0], 0, wRad, 0, ot[0][1] - ob[0][1]);
-    qBody(ob[N], ib[N], it[N], ot[N], 0, wRad, 0, ot[N][1] - ob[N][1]);
-    const out: RawBufs[] = [];
-    if (bodyIdx.length > 0) out.push({pos: bodyPos, nrm: bodyNrm, uv: bodyUv, idx: bodyIdx, mat: 0});
-    if (sofIdx.length > 0) out.push({pos: sofPos, nrm: sofNrm, uv: sofUv, idx: sofIdx, mat: soffitMat});
-    return out;
+    emitQ(body, ib[0], ob[0], ot[0], it[0], 0, wRad, 0, ot[0][1] - ob[0][1]);
+    emitQ(body, ob[N], ib[N], it[N], ot[N], 0, wRad, 0, ot[N][1] - ob[N][1]);
+    return [body, sof].filter((b) => b.idx.length > 0);
   }
 
   // Helper: build watertight guardrail posts + sloped/level top handrail between two 3D points
@@ -5320,9 +5310,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         this,
       );
-      const validSideStyles = new Set([
-        'none', 'wall-handrail', 'baluster', 'spindle', 'horizontal-bar', 'panel', 'glass', 'cable', 'pony-wall',
-      ]);
+      const validSideStyles = new Set(_dSideRail.style.split(' '));
       const defaultRailStyle: RailingStyle =
         options.railingStyle && validSideStyles.has(options.railingStyle) && options.railingStyle !== 'none' && options.railingStyle !== 'wall-handrail'
           ? options.railingStyle
@@ -5389,8 +5377,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         options.leftRailing !== undefined ||
         options.rightRailing !== undefined;
       const useLegacyRail = addRailings && !hasCustomRail;
-      const leftSpec = useLegacyRail ? null : resolveSideSpec(options.leftRailing, 'leftRailing');
-      const rightSpec = useLegacyRail ? null : resolveSideSpec(options.rightRailing, 'rightRailing');
+      const leftSpec = useLegacyRail ? {style: 'baluster' as StairSideRailingStyle} : resolveSideSpec(options.leftRailing, 'leftRailing');
+      const rightSpec = useLegacyRail ? {style: 'baluster' as StairSideRailingStyle} : resolveSideSpec(options.rightRailing, 'rightRailing');
       const railH = clamp(num(options.railingHeight, 0.95), 0.4, 1.5);
       const topLandD =
         options.topLanding === true
@@ -5412,6 +5400,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const soffitMat = isSloped ? getSlotIdx('soffit') : 0;
       const needGroups = isSloped || hasCustomRail;
 
+      const lThick = (y: number, vW: number, tT = treadT): number =>
+        isSloped ? Math.min(y, vW) : Math.min(y, Math.max(tT * 3, 0.16));
+
       const addLandingBox = (
         cx: number,
         cy: number,
@@ -5425,34 +5416,90 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         rotY = 0,
       ): void => {
         const box = buildBox(cx, cy, cz, sx, sy, sz);
-        if (isSloped && soffitMat > 0) {
-          for (const sp of splitRawByPred(box, (_nx, ny) => ny < -0.9, 0, soffitMat)) {
-            out.push(rotY !== 0 || tx !== 0 || tz !== 0 ? xformRaw(sp, tx, 0, tz, rotY) : sp);
-          }
-        } else {
-          out.push(rotY !== 0 || tx !== 0 || tz !== 0 ? xformRaw(box, tx, 0, tz, rotY) : box);
-        }
+        const list = isSloped && soffitMat > 0 ? splitRawByPred(box, (_nx, ny) => ny < -0.9, 0, soffitMat) : [box];
+        for (const sp of list) out.push(rotY !== 0 || tx !== 0 || tz !== 0 ? xformRaw(sp, tx, 0, tz, rotY) : sp);
       };
 
       const appliesToFlight = (sp: StairSideRailingConfig | null, fi: number): boolean =>
         Boolean(sp) && (!Array.isArray(sp!.flights) || sp!.flights.includes(fi));
 
-      const sideOffsetFor = (sp: StairSideRailingConfig): number => {
+      const isGlassBase = (sp: StairSideRailingConfig): boolean =>
+        sp.style === 'glass' && sp.mountStyle !== 'standoff';
+
+      const glassCurbW = (sp: StairSideRailingConfig): number => {
+        const gt = clamp(num(sp.glassThickness, 0.012), 0.006, 0.03);
+        return sp.mountStyle === 'channel' ? Math.max(0.055, gt + 0.04) + 0.008 : 0.072;
+      };
+
+      const sideOffsetFor = (sp: StairSideRailingConfig, maxOut?: number): number => {
         if (sp.style === 'wall-handrail') return width * 0.5;
         if (sp.style === 'pony-wall') {
           const wt = clamp(num(sp.wallThickness, 0.12), 0.04, Math.min(0.45, width * 0.28));
           return Math.max(0.05, width * 0.5 - wt * 0.5 - 0.008);
         }
+        if (sp.style === 'glass') {
+          if (sp.mountStyle === 'standoff') {
+            const gt = clamp(num(sp.glassThickness, 0.012), 0.006, 0.03);
+            const out = 0.041 + gt * 0.5;
+            return width * 0.5 + (maxOut !== undefined ? Math.min(out, maxOut) : out);
+          }
+          return Math.max(0.05, width * 0.5 - glassCurbW(sp) * 0.5 - 0.008);
+        }
         return railOff;
       };
 
-      const edgeInsetFor = (sp: StairSideRailingConfig): number => {
-        if (sp.style === 'wall-handrail') return 0;
-        if (sp.style === 'pony-wall') {
-          const wt = clamp(num(sp.wallThickness, 0.12), 0.04, Math.min(0.45, width * 0.28));
-          return wt * 0.5 + 0.008;
+      const edgeInsetFor = (sp: StairSideRailingConfig): number => width * 0.5 - sideOffsetFor(sp);
+
+      const flightRailPts = (
+        sp: StairSideRailingConfig,
+        fSteps: number,
+        fRiserH: number,
+        fTreadD: number,
+        fRun: number,
+        side: number,
+        xOff: number,
+        poseFn: (lx: number, ly: number, lz: number) => Vec3,
+        out: RawBufs[],
+        continuesToWinder: boolean,
+        startExposed: boolean,
+      ): Vec3[] => {
+        const fRise = fSteps * fRiserH;
+        if (isGlassBase(sp)) {
+          const z0 = 0.008;
+          const yOff = 0.001;
+          if (fSteps <= 1) {
+            return [poseFn(side * xOff, fRise + yOff, z0), poseFn(side * xOff, fRise + yOff, fRun)];
+          }
+          const slope = fRiserH / Math.max(1e-4, fTreadD);
+          const zN = continuesToWinder ? fRun : (fSteps - 1) * fTreadD;
+          const y0 = fRiserH + slope * z0;
+          const yN = continuesToWinder ? fRise + fRiserH : fRise;
+          // Closed stringer curb filling step notches beneath sloped channel/spigot mounts
+          out.push(
+            buildMiteredPolylineWall(
+              [poseFn(side * xOff, y0, z0), poseFn(side * xOff, yN, zN)],
+              glassCurbW(sp) * 0.5,
+              (y) => y - fRiserH,
+              (y) => y,
+              0,
+              0,
+            ),
+          );
+          const pts: Vec3[] = [
+            poseFn(side * xOff, y0 + yOff, z0),
+            poseFn(side * xOff, yN + yOff, zN),
+          ];
+          if (!continuesToWinder && fRun - zN > 0.005) {
+            pts.push(poseFn(side * xOff, yN + yOff, fRun));
+          }
+          return pts;
         }
-        return 0.04;
+        if ((sp.style === 'pony-wall' || sp.style === 'glass') && startExposed) {
+          const z0 = 0.008;
+          const y0 = (fRiserH / Math.max(1e-4, fTreadD)) * z0;
+          return [poseFn(side * xOff, y0, z0), poseFn(side * xOff, fRise, fRun)];
+        }
+        return [poseFn(side * xOff, 0, 0), poseFn(side * xOff, fRise, fRun)];
       };
 
       const emitSideRailing = (
@@ -5463,19 +5510,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         maxCapOverhang?: number,
       ): void => {
         if (pathPts.length < 2) return;
+        if (useLegacyRail) {
+          for (let i = 0; i + 1 < pathPts.length; i++) buildRailingRun(pathPts[i], pathPts[i + 1], railH, out);
+          return;
+        }
         if (sp.style === 'wall-handrail') {
           const whH = clamp(num(sp.height ?? options.railingHeight, 0.9), 0.4, 1.5);
-          const whPath: Vec3[] = pathPts.map((p) => [p[0], p[1] + whH, p[2]]);
           const res = buildWallHandrailParts(
             {
-              path: whPath,
+              ...sp,
+              path: pathPts.map((p) => [p[0], p[1] + whH, p[2]] as Vec3),
               wallNormal: wallNormalHint,
-              profile: sp.profile,
-              diameter: sp.diameter,
-              wallClearance: sp.wallClearance,
-              bracketSpacing: sp.bracketSpacing,
-              returns: sp.returns,
-              ledStrip: sp.ledStrip,
+              diameter: sp.diameter ?? sp.width,
             },
             this,
           );
@@ -5487,43 +5533,41 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
           if (res.ledParts.length > 0) {
             const mLed = getSlotIdx('emissive');
-            for (const lp of res.ledParts) {
-              lp.mat = mLed;
-              out.push(lp);
-            }
+            for (const lp of res.ledParts) { lp.mat = mLed; out.push(lp); }
           }
           return;
         }
-        const wt =
-          sp.style === 'pony-wall'
-            ? clamp(num(sp.wallThickness, 0.12), 0.04, Math.min(0.45, width * 0.28))
-            : sp.wallThickness;
-        const capOv =
-          sp.style === 'pony-wall' && maxCapOverhang !== undefined
-            ? Math.min(num(sp.capOverhang, 0.02), maxCapOverhang)
-            : sp.capOverhang;
+        const wt = sp.style === 'pony-wall'
+          ? clamp(num(sp.wallThickness, 0.12), 0.04, Math.min(0.45, width * 0.28))
+          : sp.wallThickness;
+        const capOv = sp.style === 'pony-wall' && maxCapOverhang !== undefined
+          ? Math.min(num(sp.capOverhang, 0.02), maxCapOverhang)
+          : sp.capOverhang;
+        let sSide: 1 | -1 = -1;
+        if (sp.style === 'glass' && sp.mountStyle === 'standoff') {
+          for (let k = 0; k + 1 < pathPts.length; k++) {
+            const dx = pathPts[k + 1][0] - pathPts[k][0], dz = pathPts[k + 1][2] - pathPts[k][2];
+            const lh = Math.hypot(dx, dz);
+            if (lh > 1e-4) {
+              const dp = wallNormalHint[0] * (-dz / lh) + wallNormalHint[2] * (dx / lh);
+              if (Math.abs(dp) > 1e-4) { sSide = dp >= 0 ? 1 : -1; break; }
+            }
+          }
+        }
         const res = buildRailingParts(
           {
+            ...sp,
             style: sp.style as RailingStyle,
             path: pathPts,
             height: sp.height ?? railH,
             wallThickness: wt,
-            capStyle: sp.capStyle,
-            capThickness: sp.capThickness,
             capOverhang: capOv,
-            glassThickness: sp.glassThickness,
-            mountStyle: sp.mountStyle,
-            topRail: sp.topRail,
-            balusterProfile: sp.balusterProfile,
-            postSpacing: sp.postSpacing,
-            balusterSpacing: sp.balusterSpacing,
-            horizontalBars: sp.horizontalBars,
           },
           this,
+          sSide,
         );
         for (const rp of res.parts) {
-          const sName = res.slotNames[rp.mat ?? 0] ?? 'frame';
-          rp.mat = getSlotIdx(sName);
+          rp.mat = getSlotIdx(res.slotNames[rp.mat ?? 0] ?? 'frame');
           out.push(rp);
         }
       };
@@ -5573,11 +5617,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const turns = clamp(num(options.turns, 0.75), 0.25, 4);
         const totalAng = turns * TAU;
         const stepAng = totalAng / spec.steps;
-        const outerSpec = useLegacyRail
-          ? null
-          : turnDir > 0
-            ? (rightSpec ?? (options.rightRailing === undefined ? leftSpec : null))
-            : (leftSpec ?? (options.leftRailing === undefined ? rightSpec : null));
+        const outerSpec = turnDir > 0
+          ? (rightSpec ?? (options.rightRailing === undefined ? leftSpec : null))
+          : (leftSpec ?? (options.leftRailing === undefined ? rightSpec : null));
         parts.push(
           revolveClosedProfile(
             [
@@ -5593,7 +5635,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const sweep = stepAng * 1.08;
         const arcSegs = 6;
         const railPts: Vec3[] = [];
-        const rRail = outerSpec ? rOut - edgeInsetFor(outerSpec) : rOut - 0.04;
+        const rRail = outerSpec
+          ? outerSpec.style === 'wall-handrail'
+            ? rOut - 0.012
+            : rOut - edgeInsetFor(outerSpec)
+          : rOut - 0.04;
         for (let i = 0; i < spec.steps; i++) {
           const a0 = turnDir > 0 ? i * stepAng : -(i * stepAng + sweep);
           const a1 = a0 + sweep;
@@ -5608,13 +5654,27 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
           const yTop = (i + 1) * spec.riserHeight;
           parts.push(extrudeProfile(sector, [], yTop - treadT, yTop, 'y'));
-          if (useLegacyRail || (outerSpec && appliesToFlight(outerSpec, 0))) {
-            const aMid = turnDir > 0 ? (i + 0.5) * stepAng : -(i + 0.5) * stepAng;
-            railPts.push([
-              rRail * Math.cos(aMid),
-              yTop,
-              -rRail * Math.sin(aMid),
-            ]);
+        }
+        const aEnd = turnDir > 0 ? spec.steps * stepAng : -spec.steps * stepAng;
+        const urX = Math.cos(aEnd);
+        const urV = Math.sin(aEnd);
+        const utX = -turnDir * urV;
+        const utV = turnDir * urX;
+        const hasOuter = Boolean(outerSpec && appliesToFlight(outerSpec, 0));
+        if (hasOuter && outerSpec) {
+          const yOff = isGlassBase(outerSpec) ? 0.001 : 0;
+          const nArc = clamp(
+            Math.max(spec.steps, Math.ceil(totalAng / (Math.PI / 9))),
+            2,
+            topLandD > 0 ? 54 : 58,
+          );
+          const aStart = turnDir * (stepAng * 0.25);
+          const aStop = topLandD > 0 ? aEnd : turnDir * (totalAng - stepAng * 0.25);
+          for (let k = 0; k <= nArc; k++) {
+            const t = k / nArc;
+            const a = aStart + (aStop - aStart) * t;
+            const y = spec.riserHeight + (rise - spec.riserHeight) * t + yOff;
+            railPts.push([rRail * Math.cos(a), y, -rRail * Math.sin(a)]);
           }
         }
         const rMid = rIn + width * 0.5;
@@ -5636,11 +5696,6 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           );
         }
         frames.bottom = mkFrame(rMid, 0, 0, 0, -turnDir);
-        const aEnd = turnDir > 0 ? spec.steps * stepAng : -spec.steps * stepAng;
-        const urX = Math.cos(aEnd);
-        const urV = Math.sin(aEnd);
-        const utX = -turnDir * urV;
-        const utV = turnDir * urX;
         if (topLandD > 0) {
           const landT = isSloped
             ? Math.min(rise, Math.max(waistThickness, treadT * 2))
@@ -5649,51 +5704,24 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const poly: Pt2[] = [
             [rStepIn * urX + off * utX, rStepIn * urV + off * utV],
             [rOut * urX + off * utX, rOut * urV + off * utV],
-            [
-              rOut * urX + (off + topLandD) * utX,
-              rOut * urV + (off + topLandD) * utV,
-            ],
-            [
-              rStepIn * urX + (off + topLandD) * utX,
-              rStepIn * urV + (off + topLandD) * utV,
-            ],
+            [rOut * urX + (off + topLandD) * utX, rOut * urV + (off + topLandD) * utV],
+            [rStepIn * urX + (off + topLandD) * utX, rStepIn * urV + (off + topLandD) * utV],
           ];
           const landBuf = extrudeProfile(poly, [], rise - landT, rise, 'y');
-          if (isSloped && soffitMat > 0) {
-            parts.push(...splitRawByPred(landBuf, (_nx, ny) => ny < -0.9, 0, soffitMat));
-          } else {
-            parts.push(landBuf);
-          }
+          parts.push(...(isSloped && soffitMat > 0 ? splitRawByPred(landBuf, (_nx, ny) => ny < -0.9, 0, soffitMat) : [landBuf]));
           const topU = rMid * urX + (off + topLandD * 0.5) * utX;
           const topV = rMid * urV + (off + topLandD * 0.5) * utV;
           frames.top = mkFrame(topU, rise, -topV, utX, -utV);
-          if (useLegacyRail || (outerSpec && appliesToFlight(outerSpec, 0))) {
-            railPts.push([
-              rRail * urX + off * utX,
-              rise,
-              -(rRail * urV + off * utV),
-            ]);
-            railPts.push([
-              rRail * urX + (off + topLandD) * utX,
-              rise,
-              -(rRail * urV + (off + topLandD) * utV),
-            ]);
+          if (hasOuter && outerSpec) {
+            const yOff = isGlassBase(outerSpec) ? 0.001 : 0;
+            railPts.push([rRail * urX + (off + topLandD) * utX, rise + yOff, -(rRail * urV + (off + topLandD) * utV)]);
           }
         } else {
-          frames.top = mkFrame(
-            rMid * urX,
-            rise,
-            -rMid * urV,
-            utX,
-            -utV,
-          );
+          frames.top = mkFrame(rMid * urX, rise, -rMid * urV, utX, -utV);
         }
-        if (useLegacyRail) {
-          for (let i = 0; i + 1 < railPts.length; i++) {
-            buildRailingRun(railPts[i], railPts[i + 1], railH, parts);
-          }
-        } else if (outerSpec && railPts.length >= 2) {
-          emitSideRailing(outerSpec, railPts, [-1, 0, 0], parts);
+        if (hasOuter && outerSpec && railPts.length >= 2) {
+          const rn0 = Math.hypot(railPts[0][0], railPts[0][2]) || 1;
+          emitSideRailing(outerSpec, railPts, [-railPts[0][0] / rn0, 0, -railPts[0][2] / rn0], parts);
         }
       } else if (
         mode === 'multi-flight' ||
@@ -5784,6 +5812,29 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         let prevDrop = 0;
         frames.bottom = mkFrame(0, 0, 0, 0, 1);
 
+        type SideRun = {pts: Vec3[]; nHint: Vec3};
+        const sideRuns: [SideRun[], SideRun[]] = [[], []];
+        const contSide: [boolean, boolean] = [false, false];
+        const pushSideRun = (side: number, segPts: Vec3[], nHint: Vec3, forceBreak = false): void => {
+          const list = sideRuns[side < 0 ? 0 : 1];
+          const last = !forceBreak && list.length > 0 ? list[list.length - 1] : null;
+          if (last) {
+            const tail = last.pts[last.pts.length - 1];
+            const head = segPts[0];
+            if (Math.hypot(tail[0] - head[0], tail[2] - head[2]) <= 0.08 && Math.abs(tail[1] - head[1]) <= 0.05) {
+              for (let i = 1; i < segPts.length; i++) {
+                const prev = last.pts[last.pts.length - 1];
+                const cur = segPts[i];
+                if (Math.hypot(cur[0] - prev[0], cur[2] - prev[2]) > 0.004 || Math.abs(cur[1] - prev[1]) > 0.004) {
+                  last.pts.push(cur);
+                }
+              }
+              return;
+            }
+          }
+          list.push({pts: segPts.slice(), nHint});
+        };
+
         const emitWinderOuter = (
           fi: number,
           wtd: number,
@@ -5794,28 +5845,22 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           wh: number,
         ): void => {
           const oSide = -wtd;
-          if (useLegacyRail) {
-            const c0 = posePt(wx, wy, wz, wh, oSide * railOff, 0, 0);
-            const cMid = posePt(wx, wy, wz, wh, oSide * railOff, wRise * 0.5, width - 0.04);
-            const c1 = posePt(wx, wy, wz, wh, wtd * railOff, wRise, width - 0.04);
-            buildRailingRun(c0, cMid, railH, parts);
-            buildRailingRun(cMid, c1, railH, parts);
-          } else {
-            const oSpec = oSide < 0 ? leftSpec : rightSpec;
-            if (oSpec && appliesToFlight(oSpec, fi) && appliesToFlight(oSpec, fi + 1)) {
-              const xOff = sideOffsetFor(oSpec);
-              const eIn = edgeInsetFor(oSpec);
-              emitSideRailing(
-                oSpec,
-                [
-                  posePt(wx, wy, wz, wh, oSide * xOff, 0, 0),
-                  posePt(wx, wy, wz, wh, oSide * xOff, wRise * 0.5, width - eIn),
-                  posePt(wx, wy, wz, wh, wtd * xOff, wRise, width - eIn),
-                ],
-                poseDir(wh, -oSide, 0),
-                parts,
-              );
-            }
+          const oSpec = oSide < 0 ? leftSpec : rightSpec;
+          if (oSpec && appliesToFlight(oSpec, fi) && appliesToFlight(oSpec, fi + 1)) {
+            const xOff = sideOffsetFor(oSpec);
+            const eIn = edgeInsetFor(oSpec);
+            const yBase = isGlassBase(oSpec) ? riserHeight + 0.001 : 0;
+            pushSideRun(
+              oSide,
+              [
+                posePt(wx, wy, wz, wh, oSide * xOff, yBase, 0),
+                posePt(wx, wy, wz, wh, oSide * xOff, yBase + wRise * 0.5, width - eIn),
+                posePt(wx, wy, wz, wh, wtd * (width * 0.5 + 0.002), yBase + wRise, width - eIn),
+              ],
+              poseDir(wh, -oSide, 0),
+              false,
+            );
+            contSide[oSide < 0 ? 0 : 1] = true;
           }
         };
 
@@ -5824,51 +5869,45 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const fSteps = fl.steps;
           const run = fSteps * spec.treadDepth;
           const fRise = fSteps * riserHeight;
-          const flightBufs = buildFlight(
-            fSteps,
-            riserHeight,
-            spec.treadDepth,
-            width,
-            effTreadT,
-            nosing,
-            underside,
-            waistThickness,
-            isSloped ? prevDrop : 0,
-            soffitMat,
-          );
+          const nextCorner = fi + 1 < plan.length ? (fl.corner ?? 'landing') : null;
+          const nextTurn = fl.turn ?? (turnDir < 0 ? 'left' : 'right');
+          const nextTd = nextTurn === 'left' ? -1 : nextTurn === 'straight' ? 0 : 1;
+          const nextWinderTd =
+            nextCorner === 'winder' && nextTd !== 0
+              ? nextTd
+              : nextCorner === 'winder-180'
+                ? nextTd === 0
+                  ? turnDir
+                  : nextTd
+                : 0;
+
+          const flightBufs = buildFlight(fSteps, riserHeight, spec.treadDepth, width, effTreadT, nosing, underside, waistThickness, isSloped ? prevDrop : 0, soffitMat);
           for (const fb of flightBufs) parts.push(xformRaw(fb, cx, cy, cz, h));
-          if (useLegacyRail) {
-            for (const side of [-1, 1]) {
-              const p0 = posePt(cx, cy, cz, h, side * railOff, 0, 0);
-              const p1 = posePt(cx, cy, cz, h, side * railOff, fRise, run);
-              buildRailingRun(p0, p1, railH, parts);
-            }
-          } else {
-            for (const side of [-1, 1]) {
-              const sp = side < 0 ? leftSpec : rightSpec;
-              if (sp && appliesToFlight(sp, fi)) {
-                const xOff = sideOffsetFor(sp);
-                emitSideRailing(
-                  sp,
-                  [
-                    posePt(cx, cy, cz, h, side * xOff, 0, 0),
-                    posePt(cx, cy, cz, h, side * xOff, fRise, run),
-                  ],
-                  poseDir(h, -side, 0),
-                  parts,
-                );
-              }
+          const pf = (lx: number, ly: number, lz: number) => posePt(cx, cy, cz, h, lx, ly, lz);
+          for (const side of [-1, 1]) {
+            const sIdx = side < 0 ? 0 : 1;
+            const isCont = contSide[sIdx];
+            contSide[sIdx] = false;
+            const sp = side < 0 ? leftSpec : rightSpec;
+            if (sp && appliesToFlight(sp, fi)) {
+              const xOff = sideOffsetFor(sp);
+              const wCont = nextWinderTd !== 0 && side === -nextWinderTd;
+              pushSideRun(
+                side,
+                flightRailPts(sp, fSteps, riserHeight, spec.treadDepth, run, side, xOff, pf, parts, wCont, !isCont),
+                poseDir(h, -side, 0),
+                !isCont,
+              );
             }
           }
-          const endPt = posePt(cx, cy, cz, h, 0, fRise, run);
+          const endPt = pf(0, fRise, run);
           cx = endPt[0];
           cy = endPt[1];
           cz = endPt[2];
 
           if (fi + 1 < plan.length) {
             const corner = fl.corner ?? 'landing';
-            const fTurn = fl.turn ?? (turnDir < 0 ? 'left' : 'right');
-            const td = fTurn === 'left' ? -1 : fTurn === 'straight' ? 0 : 1;
+            const td = nextTd;
 
             if (corner === 'winder' && td !== 0) {
               const k = clamp(
@@ -5960,78 +5999,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               prevDrop = isSloped ? Math.min(cy, vWaistMF) : 0;
             } else {
               // Flat rectangular landing
-              const landD = Math.max(
-                width,
-                num(fl.landingDepth ?? options.landingDepth, width),
-              );
-              const landT = isSloped
-                ? Math.min(cy, vWaistMF)
-                : Math.min(cy, Math.max(effTreadT * 3, 0.16));
+              const landD = Math.max(width, num(fl.landingDepth ?? options.landingDepth, width));
+              const landT = lThick(cy, vWaistMF, effTreadT);
               addLandingBox(0, cy - landT * 0.5, 0.001 + landD * 0.5, width, landT, landD, parts, cx, cz, h);
               const lMid = posePt(cx, cy, cz, h, 0, 0, 0.001 + landD * 0.5);
-              if (useLegacyRail) {
-                const z0 = 0.001;
-                const z1 = 0.001 + landD - 0.04;
-                if (td === 0) {
-                  for (const side of [-1, 1]) {
-                    buildRailingRun(
-                      posePt(cx, cy, cz, h, side * railOff, 0, z0),
-                      posePt(cx, cy, cz, h, side * railOff, 0, z1),
-                      railH,
-                      parts,
-                    );
+              if (td === 0) {
+                for (const side of [-1, 1]) {
+                  const sp = side < 0 ? leftSpec : rightSpec;
+                  if (sp && appliesToFlight(sp, fi) && appliesToFlight(sp, fi + 1)) {
+                    const xOff = sideOffsetFor(sp);
+                    const gBase = isGlassBase(sp);
+                    const yOff = gBase ? 0.001 : 0;
+                    const zEnd = gBase ? 0.001 + landD - 0.006 : 0.002 + landD;
+                    pushSideRun(side, [posePt(cx, cy, cz, h, side * xOff, yOff, 0), posePt(cx, cy, cz, h, side * xOff, yOff, zEnd)], poseDir(h, -side, 0), false);
+                    contSide[side < 0 ? 0 : 1] = !gBase;
                   }
-                } else {
-                  const oSide = -td;
-                  buildRailingRun(
-                    posePt(cx, cy, cz, h, oSide * railOff, 0, z0),
-                    posePt(cx, cy, cz, h, oSide * railOff, 0, z1),
-                    railH,
-                    parts,
-                  );
-                  buildRailingRun(
-                    posePt(cx, cy, cz, h, oSide * railOff, 0, z1),
-                    posePt(cx, cy, cz, h, td * railOff, 0, z1),
-                    railH,
-                    parts,
-                  );
                 }
               } else {
-                const z0 = 0.001;
-                if (td === 0) {
-                  for (const side of [-1, 1]) {
-                    const sp = side < 0 ? leftSpec : rightSpec;
-                    if (sp && appliesToFlight(sp, fi) && appliesToFlight(sp, fi + 1)) {
-                      const xOff = sideOffsetFor(sp);
-                      const z1 = 0.001 + landD - edgeInsetFor(sp);
-                      emitSideRailing(
-                        sp,
-                        [
-                          posePt(cx, cy, cz, h, side * xOff, 0, z0),
-                          posePt(cx, cy, cz, h, side * xOff, 0, z1),
-                        ],
-                        poseDir(h, -side, 0),
-                        parts,
-                      );
-                    }
-                  }
-                } else {
-                  const oSide = -td;
-                  const oSpec = oSide < 0 ? leftSpec : rightSpec;
-                  if (oSpec && appliesToFlight(oSpec, fi) && appliesToFlight(oSpec, fi + 1)) {
-                    const xOff = sideOffsetFor(oSpec);
-                    const z1 = 0.001 + landD - edgeInsetFor(oSpec);
-                    emitSideRailing(
-                      oSpec,
-                      [
-                        posePt(cx, cy, cz, h, oSide * xOff, 0, z0),
-                        posePt(cx, cy, cz, h, oSide * xOff, 0, z1),
-                        posePt(cx, cy, cz, h, td * xOff, 0, z1),
-                      ],
-                      poseDir(h, -oSide, 0),
-                      parts,
-                    );
-                  }
+                const oSide = -td;
+                const oSpec = oSide < 0 ? leftSpec : rightSpec;
+                if (oSpec && appliesToFlight(oSpec, fi) && appliesToFlight(oSpec, fi + 1)) {
+                  const xOff = sideOffsetFor(oSpec);
+                  const eIn = edgeInsetFor(oSpec);
+                  const gBase = isGlassBase(oSpec);
+                  const yOff = gBase ? 0.001 : 0;
+                  const zBack = 0.001 + landD - eIn;
+                  const zF2 = 0.001 + landD * 0.5 + xOff;
+                  const nonSq = Math.abs(zBack - zF2) > 0.02;
+                  const xTurn = td * (width * 0.5 - eIn);
+                  const lPts: Vec3[] = [posePt(cx, cy, cz, h, oSide * xOff, yOff, 0), posePt(cx, cy, cz, h, oSide * xOff, yOff, zBack)];
+                  if (nonSq) lPts.push(posePt(cx, cy, cz, h, xTurn, yOff, zBack), posePt(cx, cy, cz, h, xTurn, yOff, zF2));
+                  if (!nonSq || eIn >= 0) lPts.push(posePt(cx, cy, cz, h, gBase ? td * (width * 0.5 - 0.006) : td * (width * 0.5 + 0.002), yOff, zF2));
+                  pushSideRun(oSide, lPts, poseDir(h, -oSide, 0), false);
+                  contSide[oSide < 0 ? 0 : 1] = !gBase;
                 }
               }
               if (td === 0) {
@@ -6075,35 +6075,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
 
         if (topLandD > 0) {
-          const landT = isSloped
-            ? Math.min(cy, vWaistMF)
-            : Math.min(cy, Math.max(effTreadT * 3, 0.16));
+          const landT = lThick(cy, vWaistMF, effTreadT);
           addLandingBox(0, cy - landT * 0.5, 0.001 + topLandD * 0.5, width, landT, topLandD, parts, cx, cz, h);
-          if (useLegacyRail) {
-            for (const side of [-1, 1]) {
-              buildRailingRun(
-                posePt(cx, cy, cz, h, side * railOff, 0, 0.001),
-                posePt(cx, cy, cz, h, side * railOff, 0, 0.001 + topLandD - 0.04),
-                railH,
-                parts,
-              );
-            }
-          } else {
-            const lastFi = plan.length - 1;
-            for (const side of [-1, 1]) {
-              const sp = side < 0 ? leftSpec : rightSpec;
-              if (sp && appliesToFlight(sp, lastFi)) {
-                const xOff = sideOffsetFor(sp);
-                emitSideRailing(
-                  sp,
-                  [
-                    posePt(cx, cy, cz, h, side * xOff, 0, 0.001),
-                    posePt(cx, cy, cz, h, side * xOff, 0, 0.001 + topLandD - edgeInsetFor(sp)),
-                  ],
-                  poseDir(h, -side, 0),
-                  parts,
-                );
-              }
+          const lastFi = plan.length - 1;
+          for (const side of [-1, 1]) {
+            const sp = side < 0 ? leftSpec : rightSpec;
+            if (sp && appliesToFlight(sp, lastFi)) {
+              const xOff = sideOffsetFor(sp);
+              const yOff = isGlassBase(sp) ? 0.001 : 0;
+              pushSideRun(side, [posePt(cx, cy, cz, h, side * xOff, yOff, 0), posePt(cx, cy, cz, h, side * xOff, yOff, 0.001 + topLandD - edgeInsetFor(sp))], poseDir(h, -side, 0), false);
             }
           }
           const tMid = posePt(cx, cy, cz, h, 0, 0, 0.001 + topLandD * 0.5);
@@ -6111,44 +6091,69 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         } else {
           frames.top = mkFrame(cx, cy, cz, Math.sin(h), Math.cos(h));
         }
+        if (leftSpec) for (const r of sideRuns[0]) emitSideRailing(leftSpec, r.pts, r.nHint, parts);
+        if (rightSpec) for (const r of sideRuns[1]) emitSideRailing(rightSpec, r.pts, r.nHint, parts);
       } else if (mode === 'l-shape' || mode === 'u-shape') {
         const s1 = Math.max(1, Math.floor(spec.steps / 2));
         const s2 = Math.max(1, spec.steps - s1);
         const landD = Math.max(width, num(options.landingDepth, width));
         const landY = s1 * spec.riserHeight;
         const vWaist = waistThickness * (Math.hypot(spec.riserHeight, spec.treadDepth) / spec.treadDepth);
-        const landT = isSloped
-          ? Math.min(landY, vWaist)
-          : Math.min(landY, Math.max(treadT * 3, 0.16));
-        const topLandT = isSloped
-          ? Math.min(rise, vWaist)
-          : Math.min(rise, Math.max(treadT * 3, 0.16));
+        const landT = lThick(landY, vWaist);
+        const topLandT = lThick(rise, vWaist);
         const run1 = s1 * spec.treadDepth;
         const run2 = s2 * spec.treadDepth;
-        const f1Parts = buildFlight(
-          s1,
-          spec.riserHeight,
-          spec.treadDepth,
-          width,
-          treadT,
-          nosing,
-          underside,
-          waistThickness,
-          0,
-          soffitMat,
-        );
-        const f2Parts = buildFlight(
-          s2,
-          spec.riserHeight,
-          spec.treadDepth,
-          width,
-          treadT,
-          nosing,
-          underside,
-          waistThickness,
-          isSloped ? landT : 0,
-          soffitMat,
-        );
+        const f1Parts = buildFlight(s1, spec.riserHeight, spec.treadDepth, width, treadT, nosing, underside, waistThickness, 0, soffitMat);
+        const f2Parts = buildFlight(s2, spec.riserHeight, spec.treadDepth, width, treadT, nosing, underside, waistThickness, isSloped ? landT : 0, soffitMat);
+        const oSide = -turnDir;
+        const iSide = turnDir;
+        const oSpec = oSide < 0 ? leftSpec : rightSpec;
+        const iSpec = iSide < 0 ? leftSpec : rightSpec;
+        const emitTwoFlight = (
+          sp: StairSideRailingConfig | null,
+          side: number,
+          r1: number,
+          r2: number,
+          p1: (lx: number, ly: number, lz: number) => Vec3,
+          p2: (lx: number, ly: number, lz: number) => Vec3,
+          topEndFn: (xOff: number, eIn: number, yOff: number) => Vec3,
+          n0: Vec3,
+          n1: Vec3,
+          connectOuter?: (xOff: number, eIn: number, yOff: number, gBase: boolean) => {land: Vec3[]; resume?: Vec3},
+          maxOut?: number,
+          maxOv?: number,
+        ): void => {
+          if (!sp) return;
+          const xOff = sideOffsetFor(sp, maxOut);
+          const eIn = width * 0.5 - xOff;
+          const gBase = isGlassBase(sp);
+          const yOff = gBase ? 0.001 : 0;
+          const has0 = appliesToFlight(sp, 0);
+          const has1 = appliesToFlight(sp, 1);
+          const mkF1 = () => flightRailPts(sp, s1, spec.riserHeight, spec.treadDepth, r1, side, xOff, p1, parts, false, true);
+          const mkF2 = () => {
+            const pts = flightRailPts(sp, s2, spec.riserHeight, spec.treadDepth, r2, side, xOff, p2, parts, false, true);
+            if (topLandD > 0) pts.push(topEndFn(xOff, eIn, yOff));
+            return pts;
+          };
+          if (connectOuter && has0 && has1) {
+            const poly = mkF1();
+            const conn = connectOuter(xOff, eIn, yOff, gBase);
+            poly.push(...conn.land);
+            if (gBase) {
+              emitSideRailing(sp, poly, n0, parts, maxOv);
+              emitSideRailing(sp, mkF2(), n1, parts, maxOv);
+            } else {
+              if (conn.resume) poly.push(conn.resume);
+              poly.push(p2(side * xOff, rise - landY, r2));
+              if (topLandD > 0) poly.push(topEndFn(xOff, eIn, 0));
+              emitSideRailing(sp, poly, n0, parts, maxOv);
+            }
+          } else {
+            if (has0) emitSideRailing(sp, mkF1(), n0, parts, maxOv);
+            if (has1) emitSideRailing(sp, mkF2(), n1, parts, maxOv);
+          }
+        };
         if (mode === 'l-shape') {
           const f2X = turnDir * (width * 0.5 + 0.002);
           const f2Z = run1 + 0.001 + landD * 0.5;
@@ -6161,101 +6166,34 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const topX = f2X + turnDir * run2;
           if (topLandD > 0) {
             addLandingBox(0, rise - topLandT * 0.5, 0.001 + topLandD * 0.5, width, topLandT, topLandD, parts, topX, f2Z, h2);
-            frames.top = mkFrame(
-              topX + turnDir * (0.001 + topLandD * 0.5),
-              rise,
-              f2Z,
-              turnDir,
-              0,
-            );
+            frames.top = mkFrame(topX + turnDir * (0.001 + topLandD * 0.5), rise, f2Z, turnDir, 0);
           } else {
             frames.top = mkFrame(topX, rise, f2Z, turnDir, 0);
           }
-          if (useLegacyRail) {
-            for (const side of [-1, 1]) {
-              buildRailingRun([side * railOff, 0, 0], [side * railOff, landY, run1], railH, parts);
-              buildRailingRun(
-                posePt(f2X, landY, f2Z, h2, side * railOff, 0, 0),
-                posePt(f2X, landY, f2Z, h2, side * railOff, rise - landY, run2),
-                railH,
-                parts,
-              );
-            }
-            const oSide = -turnDir;
-            buildRailingRun(
-              [oSide * railOff, landY, run1 + 0.001],
-              [oSide * railOff, landY, run1 + landD - 0.04],
-              railH,
-              parts,
-            );
-            buildRailingRun(
-              [oSide * railOff, landY, run1 + landD - 0.04],
-              [turnDir * railOff, landY, run1 + landD - 0.04],
-              railH,
-              parts,
-            );
-          } else {
-            const oSide = -turnDir;
-            const iSide = turnDir;
-            const oSpec = oSide < 0 ? leftSpec : rightSpec;
-            const iSpec = iSide < 0 ? leftSpec : rightSpec;
-            if (oSpec) {
-              const xOff = sideOffsetFor(oSpec);
-              const eIn = edgeInsetFor(oSpec);
-              const has0 = appliesToFlight(oSpec, 0);
-              const has1 = appliesToFlight(oSpec, 1);
-              if (has0 && has1) {
-                const zBack = run1 + 0.001 + landD - eIn;
-                const f2Start = posePt(f2X, landY, f2Z, h2, oSide * xOff, 0, 0);
-                const poly: Vec3[] = [
-                  [oSide * xOff, 0, 0],
-                  [oSide * xOff, landY, run1],
-                  [oSide * xOff, landY, zBack],
-                ];
-                if (Math.abs(zBack - f2Start[2]) > 0.02) {
-                  poly.push([f2X, landY, zBack], f2Start);
-                }
-                poly.push(posePt(f2X, landY, f2Z, h2, oSide * xOff, rise - landY, run2));
-                if (topLandD > 0) {
-                  poly.push(posePt(topX, rise, f2Z, h2, oSide * xOff, 0, 0.001 + topLandD - eIn));
-                }
-                emitSideRailing(oSpec, poly, [-oSide, 0, 0], parts);
-              } else if (has0) {
-                emitSideRailing(oSpec, [[oSide * xOff, 0, 0], [oSide * xOff, landY, run1]], [-oSide, 0, 0], parts);
-              } else if (has1) {
-                const poly: Vec3[] = [
-                  posePt(f2X, landY, f2Z, h2, oSide * xOff, 0, 0),
-                  posePt(f2X, landY, f2Z, h2, oSide * xOff, rise - landY, run2),
-                ];
-                if (topLandD > 0) {
-                  poly.push(posePt(topX, rise, f2Z, h2, oSide * xOff, 0, 0.001 + topLandD - eIn));
-                }
-                emitSideRailing(oSpec, poly, poseDir(h2, -oSide, 0), parts);
-              }
-            }
-            if (iSpec) {
-              const xOff = sideOffsetFor(iSpec);
-              const eIn = edgeInsetFor(iSpec);
-              if (appliesToFlight(iSpec, 0)) {
-                emitSideRailing(
-                  iSpec,
-                  [[iSide * xOff, 0, 0], [iSide * xOff, landY, run1 - 0.002]],
-                  [-iSide, 0, 0],
-                  parts,
-                );
-              }
-              if (appliesToFlight(iSpec, 1)) {
-                const poly: Vec3[] = [
-                  posePt(f2X, landY, f2Z, h2, iSide * xOff, 0, 0.002),
-                  posePt(f2X, landY, f2Z, h2, iSide * xOff, rise - landY, run2),
-                ];
-                if (topLandD > 0) {
-                  poly.push(posePt(topX, rise, f2Z, h2, iSide * xOff, 0, 0.001 + topLandD - eIn));
-                }
-                emitSideRailing(iSpec, poly, poseDir(h2, -iSide, 0), parts);
-              }
-            }
-          }
+          const f1Pose = (lx: number, ly: number, lz: number): Vec3 => [lx, ly, lz];
+          const f2Pose = (lx: number, ly: number, lz: number): Vec3 => posePt(f2X, landY, f2Z, h2, lx, ly, lz);
+          emitTwoFlight(
+            oSpec, oSide, run1, run2, f1Pose, f2Pose,
+            (xOff, eIn, yOff) => posePt(topX, rise, f2Z, h2, oSide * xOff, yOff, 0.001 + topLandD - eIn),
+            [-oSide, 0, 0], poseDir(h2, -oSide, 0),
+            (xOff, eIn, yOff, gBase) => {
+              const zBack = run1 + 0.001 + landD - eIn;
+              const f2Start = f2Pose(oSide * xOff, yOff, 0);
+              const nonSq = Math.abs(zBack - f2Start[2]) > 0.02;
+              const xTurn = turnDir * (width * 0.5 - eIn);
+              const land: Vec3[] = [[oSide * xOff, landY + yOff, zBack]];
+              if (nonSq) land.push([xTurn, landY + yOff, zBack], [xTurn, landY + yOff, f2Start[2]]);
+              if (gBase && (!nonSq || eIn >= 0)) land.push([turnDir * (width * 0.5 - 0.006), landY + yOff, f2Start[2]]);
+              const resume = !gBase && (!nonSq || (eIn >= 0 && Math.abs(xTurn - f2Start[0]) > 0.005)) ? f2Start : undefined;
+              return {land, resume};
+            },
+          );
+          emitTwoFlight(
+            iSpec, iSide, run1 - 0.002, run2 - 0.002, f1Pose,
+            (lx, ly, lz) => posePt(f2X, landY, f2Z, h2, lx, ly, lz + 0.002),
+            (xOff, eIn, yOff) => posePt(topX, rise, f2Z, h2, iSide * xOff, yOff, 0.001 + topLandD - eIn),
+            [-iSide, 0, 0], poseDir(h2, -iSide, 0),
+          );
         } else {
           const gap = clamp(num(options.flightGap, 0.12), 0.02, 2);
           const spanX = width * 2 + gap;
@@ -6273,148 +6211,50 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           } else {
             frames.top = mkFrame(x2, rise, topZ, 0, -1);
           }
-          if (useLegacyRail) {
-            for (const side of [-1, 1]) {
-              buildRailingRun([x1 + side * railOff, 0, 0], [x1 + side * railOff, landY, run1], railH, parts);
-              buildRailingRun([x2 + side * railOff, landY, run1], [x2 + side * railOff, rise, topZ], railH, parts);
-            }
-            const oX = spanX * 0.5 - 0.04;
-            const lZ1 = run1 + landD - 0.04;
-            buildRailingRun([-oX, landY, run1 + 0.001], [-oX, landY, lZ1], railH, parts);
-            buildRailingRun([-oX, landY, lZ1], [oX, landY, lZ1], railH, parts);
-            buildRailingRun([oX, landY, lZ1], [oX, landY, run1 + 0.001], railH, parts);
-          } else {
-            const oSide = -turnDir;
-            const iSide = turnDir;
-            const oSpec = oSide < 0 ? leftSpec : rightSpec;
-            const iSpec = iSide < 0 ? leftSpec : rightSpec;
-            if (oSpec) {
-              const xOff = sideOffsetFor(oSpec);
-              const eIn = edgeInsetFor(oSpec);
-              const xOut1 = x1 + oSide * xOff;
-              const xOut2 = x2 - oSide * xOff;
+          const f1Pose = (lx: number, ly: number, lz: number): Vec3 => [x1 + lx, ly, lz];
+          const f2Pose = (lx: number, ly: number, lz: number): Vec3 => posePt(x2, landY, run1, Math.PI, lx, ly, lz);
+          emitTwoFlight(
+            oSpec, oSide, run1, run2, f1Pose, f2Pose,
+            (xOff, eIn, yOff) => [x2 - oSide * xOff, rise + yOff, topZ - 0.001 - topLandD + eIn],
+            [-oSide, 0, 0], [oSide, 0, 0],
+            (xOff, eIn, yOff, gBase) => {
+              const xOut1 = x1 + oSide * xOff, xOut2 = x2 - oSide * xOff;
               const lZ = run1 + 0.001 + landD - eIn;
-              const has0 = appliesToFlight(oSpec, 0);
-              const has1 = appliesToFlight(oSpec, 1);
-              if (has0 && has1) {
-                const poly: Vec3[] = [
-                  [xOut1, 0, 0],
-                  [xOut1, landY, run1],
-                  [xOut1, landY, lZ],
-                  [xOut2, landY, lZ],
-                  [xOut2, landY, run1],
-                  [xOut2, rise, topZ],
-                ];
-                if (topLandD > 0) {
-                  poly.push([xOut2, rise, topZ - 0.001 - topLandD + eIn]);
-                }
-                emitSideRailing(oSpec, poly, [-oSide, 0, 0], parts);
-              } else if (has0) {
-                emitSideRailing(oSpec, [[xOut1, 0, 0], [xOut1, landY, run1]], [-oSide, 0, 0], parts);
-              } else if (has1) {
-                const poly: Vec3[] = [
-                  [xOut2, landY, run1],
-                  [xOut2, rise, topZ],
-                ];
-                if (topLandD > 0) {
-                  poly.push([xOut2, rise, topZ - 0.001 - topLandD + eIn]);
-                }
-                emitSideRailing(oSpec, poly, [oSide, 0, 0], parts);
-              }
-            }
-            if (iSpec) {
-              const xOff = sideOffsetFor(iSpec);
-              const eIn = edgeInsetFor(iSpec);
-              const xIn1 = x1 + iSide * xOff;
-              const xIn2 = x2 - iSide * xOff;
-              const maxInnerOv = 0.008 + gap * 0.4;
-              if (appliesToFlight(iSpec, 0)) {
-                emitSideRailing(
-                  iSpec,
-                  [[xIn1, 0, 0], [xIn1, landY, run1 - 0.002]],
-                  [-iSide, 0, 0],
-                  parts,
-                  maxInnerOv,
-                );
-              }
-              if (appliesToFlight(iSpec, 1)) {
-                const poly: Vec3[] = [
-                  [xIn2, landY, run1 - 0.002],
-                  [xIn2, rise, topZ],
-                ];
-                if (topLandD > 0) {
-                  poly.push([xIn2, rise, topZ - 0.001 - topLandD + eIn]);
-                }
-                emitSideRailing(iSpec, poly, [iSide, 0, 0], parts, maxInnerOv);
-              }
-            }
-          }
+              const land: Vec3[] = [[xOut1, landY + yOff, lZ], [xOut2, landY + yOff, lZ]];
+              if (gBase) land.push([xOut2, landY + yOff, run1 + 0.006]);
+              return {land, resume: gBase ? undefined : [xOut2, landY, run1]};
+            },
+          );
+          const gtI = iSpec ? clamp(num(iSpec.glassThickness, 0.012), 0.006, 0.03) : 0.012;
+          emitTwoFlight(
+            iSpec, iSide, run1 - 0.002, run2 - 0.002, f1Pose,
+            (lx, ly, lz) => posePt(x2, landY, run1 - 0.002, Math.PI, lx, ly, lz),
+            (xOff, eIn, yOff) => [x2 - iSide * xOff, rise + yOff, topZ - 0.001 - topLandD + eIn],
+            [-iSide, 0, 0], [iSide, 0, 0], undefined, gap * 0.5 - gtI * 0.5 - 0.012, 0.008 + gap * 0.4,
+          );
         }
       } else {
         const vWaist = waistThickness * (Math.hypot(spec.riserHeight, spec.treadDepth) / spec.treadDepth);
-        parts.push(
-          ...buildFlight(
-            spec.steps,
-            spec.riserHeight,
-            spec.treadDepth,
-            width,
-            treadT,
-            nosing,
-            underside,
-            waistThickness,
-            0,
-            soffitMat,
-          ),
-        );
+        parts.push(...buildFlight(spec.steps, spec.riserHeight, spec.treadDepth, width, treadT, nosing, underside, waistThickness, 0, soffitMat));
         const totalRun = spec.steps * spec.treadDepth;
         frames.bottom = mkFrame(0, 0, 0, 0, 1);
         if (topLandD > 0) {
-          const landT = isSloped
-            ? Math.min(rise, vWaist)
-            : Math.min(rise, Math.max(treadT * 3, 0.16));
+          const landT = lThick(rise, vWaist);
           addLandingBox(0, rise - landT * 0.5, totalRun + 0.001 + topLandD * 0.5, width, landT, topLandD, parts);
-          frames.top = mkFrame(
-            0,
-            rise,
-            totalRun + 0.001 + topLandD * 0.5,
-            0,
-            1,
-          );
+          frames.top = mkFrame(0, rise, totalRun + 0.001 + topLandD * 0.5, 0, 1);
         } else {
           frames.top = mkFrame(0, rise, totalRun, 0, 1);
         }
-        if (useLegacyRail) {
-          for (const side of [-1, 1]) {
-            buildRailingRun(
-              [side * railOff, 0, 0],
-              [side * railOff, rise, totalRun],
-              railH,
-              parts,
-            );
-            if (topLandD > 0) {
-              buildRailingRun(
-                [side * railOff, rise, totalRun + 0.001],
-                [side * railOff, rise, totalRun + topLandD - 0.04],
-                railH,
-                parts,
-              );
-            }
-          }
-        } else {
-          for (const side of [-1, 1]) {
-            const sp = side < 0 ? leftSpec : rightSpec;
-            if (sp && appliesToFlight(sp, 0)) {
-              const xOff = sideOffsetFor(sp);
-              const eIn = edgeInsetFor(sp);
-              const poly: Vec3[] = [
-                [side * xOff, 0, 0],
-                [side * xOff, rise, totalRun],
-              ];
-              if (topLandD > 0) {
-                poly.push([side * xOff, rise, totalRun + 0.001 + topLandD - eIn]);
-              }
-              emitSideRailing(sp, poly, [-side, 0, 0], parts);
-            }
+        const fPose = (lx: number, ly: number, lz: number): Vec3 => [lx, ly, lz];
+        for (const side of [-1, 1]) {
+          const sp = side < 0 ? leftSpec : rightSpec;
+          if (sp && appliesToFlight(sp, 0)) {
+            const xOff = sideOffsetFor(sp);
+            const eIn = edgeInsetFor(sp);
+            const yOff = isGlassBase(sp) ? 0.001 : 0;
+            const poly = flightRailPts(sp, spec.steps, spec.riserHeight, spec.treadDepth, totalRun, side, xOff, fPose, parts, false, true);
+            if (topLandD > 0) poly.push([side * xOff, rise + yOff, totalRun + 0.001 + topLandD - eIn]);
+            emitSideRailing(sp, poly, [-side, 0, 0], parts);
           }
         }
       }

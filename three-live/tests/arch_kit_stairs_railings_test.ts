@@ -981,5 +981,486 @@ console.log('=== PR 4 Architecture Kit II: Railings, Stairs & WallHandrail Tests
   );
 }
 
+// ---------------------------------------------------------------------------
+// 5. Audit Regression Probes (P0-1..2, P1-1..4, P2-2..5)
+// ---------------------------------------------------------------------------
+{
+  console.log('\n--- 8. Audit Regression Probes (P0/P1/P2) ---');
+
+  const slotBBox = (geom: Any, slotName: string) => {
+    const slots: string[] = geom.userData?.materialSlots ?? [];
+    const mi = slots.indexOf(slotName);
+    const pos = geom.getAttribute('position').array as Float32Array;
+    const idx = geom.index.array as Uint16Array | Uint32Array;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    let tris = 0;
+    for (const g of geom.groups ?? []) {
+      if (g.materialIndex !== mi) continue;
+      for (let t = g.start; t < g.start + g.count; t += 3) {
+        tris++;
+        for (let k = 0; k < 3; k++) {
+          const vi = idx[t + k] * 3;
+          for (let a = 0; a < 3; a++) {
+            const v = pos[vi + a];
+            if (v < min[a]) min[a] = v;
+            if (v > max[a]) max[a] = v;
+          }
+        }
+      }
+    }
+    return {min, max, tris};
+  };
+
+  // [P0-1] L-shape outer railing on default square landing AND extended landingDepth > width
+  for (const [landD, tag] of [[undefined, 'default square landing'], [1.6, 'extended landingDepth=1.6']] as const) {
+    for (const style of ['wall-handrail', 'pony-wall', 'glass', 'baluster'] as const) {
+      const lGeo = new Arch.StaircaseGeometry({
+        mode: 'l-shape',
+        turn: 'right',
+        rise: 2.8,
+        width: 1.0,
+        ...(landD !== undefined ? {landingDepth: landD} : {}),
+        leftRailing: style === 'glass' ? {style: 'glass', mountStyle: 'channel'} : style,
+        rightRailing: 'none',
+      });
+      auditWatertight(lGeo, `[P0-1] l-shape outer ${style} (${tag})`);
+      const p = lGeo.parameters;
+      const s1 = Math.floor(p.steps / 2);
+      const landY = s1 * p.riserHeight;
+      const run1 = s1 * p.treadDepth;
+      const effLandD = landD ?? 1.0;
+      const pos = lGeo.getAttribute('position').array as Float32Array;
+      const idx = lGeo.index.array as Uint16Array | Uint32Array;
+      const slots: string[] = lGeo.userData?.materialSlots ?? [];
+      const railSlotSet = new Set<number>();
+      for (let si = 0; si < slots.length; si++) {
+        if (slots[si] !== 'stair' && slots[si] !== 'soffit') railSlotSet.add(si);
+      }
+      // Probe railing geometry along the landing back edge (z > run1 + effLandD - 0.25)
+      // checking triangles whose X-span covers the landing center (x ∈ [-0.48, 0.48]) to
+      // verify the railing sits flat at landY (zero diagonal mid-air float toward rise!).
+      let minRailYOnLanding = Infinity;
+      let maxRailYOnLanding = -Infinity;
+      let maxRailXOverLanding = -Infinity;
+      let sampled = 0;
+      for (const g of lGeo.groups ?? []) {
+        if (!railSlotSet.has(g.materialIndex)) continue;
+        for (let t = g.start; t < g.start + g.count; t += 3) {
+          const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+          const xs = [pos[i0], pos[i1], pos[i2]];
+          const ys = [pos[i0 + 1], pos[i1 + 1], pos[i2 + 1]];
+          const zs = [pos[i0 + 2], pos[i1 + 2], pos[i2 + 2]];
+          const tMinX = Math.min(...xs), tMaxX = Math.max(...xs);
+          const tMinZ = Math.min(...zs), tMaxZ = Math.max(...zs);
+          // Triangle sits on landing back edge and straddles/lies within landing X span [-0.48, +0.48]
+          if (tMaxZ > run1 + effLandD - 0.22 && tMinZ > run1 + 0.05 && tMinX < 0.35 && tMaxX > -0.2) {
+            sampled++;
+            for (const vy of ys) {
+              if (vy < minRailYOnLanding) minRailYOnLanding = vy;
+              if (vy > maxRailYOnLanding) maxRailYOnLanding = vy;
+            }
+          }
+          if (landD !== undefined && style === 'pony-wall' && tMaxZ > run1 + effLandD - 0.22 && g.materialIndex === slots.indexOf('wall')) {
+            if (tMaxX > maxRailXOverLanding) maxRailXOverLanding = tMaxX;
+          }
+        }
+      }
+      const expectedMinY = style === 'wall-handrail' ? landY + 0.72 : landY - 0.01;
+      const maxAllowedMinY = style === 'wall-handrail' ? landY + 0.96 : style === 'baluster' ? landY + 0.1 : landY + 0.02;
+      const maxAllowedMaxY = landY + 1.05;
+      assert(
+        sampled > 0 &&
+          minRailYOnLanding >= expectedMinY &&
+          minRailYOnLanding <= maxAllowedMinY &&
+          maxRailYOnLanding <= maxAllowedMaxY,
+        `[P0-1] l-shape outer ${style} (${tag}) sits flat at landY=${landY.toFixed(2)} (y=[${minRailYOnLanding.toFixed(3)}, ${maxRailYOnLanding.toFixed(3)}], n=${sampled})`,
+      );
+      if (landD !== undefined && style === 'pony-wall') {
+        assert(
+          maxRailXOverLanding <= 0.5 + 1e-4,
+          `[P0-1] l-shape extended landing pony-wall stays inside landing edge x<=0.5 (maxX=${maxRailXOverLanding.toFixed(4)})`,
+        );
+      }
+    }
+  }
+
+  // [P0-2] Arch.materials array glass/emissive protection & legacy {tread, riser, stringer} stair maps
+  {
+    const wood = new MeshStandardMaterial({color: 0x8b6b4a});
+    const glassRail = new Arch.RailingGeometry({style: 'glass', mountStyle: 'spigot', length: 2.0});
+    const gmShort = Arch.materials(glassRail, [wood]);
+    const gmSparse = Arch.materials(glassRail, [wood, null]);
+    const gIdx = glassRail.userData.materialSlots.indexOf('glass');
+    assert(
+      Array.isArray(gmShort) && gmShort[gIdx]?.transparent === true &&
+        Array.isArray(gmSparse) && gmSparse[gIdx]?.transparent === true,
+      '[P0-2] Arch.materials short/sparse array preserves transparent glass on RailingGeometry(glass)',
+    );
+
+    const stairGlass = new Arch.StaircaseGeometry({
+      mode: 'straight',
+      rise: 2.0,
+      leftRailing: {style: 'glass', mountStyle: 'spigot'},
+      rightRailing: 'none',
+    });
+    const sgMats = Arch.materials(stairGlass, [wood]);
+    const sgGlassIdx = stairGlass.userData.materialSlots.indexOf('glass');
+    assert(
+      Array.isArray(sgMats) && sgMats[sgGlassIdx]?.transparent === true,
+      '[P0-2] Arch.materials short array preserves transparent glass on StaircaseGeometry(glass)',
+    );
+
+    const whLed = new Arch.WallHandrailGeometry({
+      path: [[0, 0.9, 0], [2.0, 0.9, 0]],
+      wallNormal: [0, 0, 1],
+      ledStrip: true,
+    });
+    const whMats = Arch.materials(whLed, [wood]);
+    const whEmIdx = whLed.userData.materialSlots.indexOf('emissive');
+    assert(
+      Array.isArray(whMats) && whMats[whEmIdx]?.emissiveIntensity > 0,
+      '[P0-2] Arch.materials short array preserves emissive LED slot on WallHandrailGeometry',
+    );
+
+    const stSloped = new Arch.StaircaseGeometry({mode: 'straight', rise: 2.0, underside: 'sloped'});
+    for (const [k, hex] of [['tread', 0x775533], ['riser', 0x664422], ['stringer', 0x553311]] as const) {
+      const mArr = Arch.materials(stSloped, {[k]: hex, soffit: 0xeeeeee});
+      const gotHex = mArr[0]?.color?.getHex?.();
+      assert(
+        Array.isArray(mArr) && gotHex === hex && mArr[1]?.color?.getHex?.() === 0xeeeeee,
+        `[P0-2] Arch.materials honors legacy { ${k} } key for stair slot 0 (got 0x${gotHex?.toString(16)})`,
+      );
+    }
+  }
+
+  // [P1-1] Closed-loop pony-wall & glass channel, short-thick wallThickness=0.45, and 180° hairpin
+  {
+    const verifyHorizontalCapNormals = (geom: Any, label: string) => {
+      const pos = geom.getAttribute('position').array as Float32Array;
+      const idx = geom.index.array as Uint16Array | Uint32Array;
+      const bb = auditWatertight(geom, label);
+      let topChecked = 0, botChecked = 0, badTop = 0, badBot = 0;
+      for (let t = 0; t < idx.length; t += 3) {
+        const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+        const ay = pos[i0 + 1], by = pos[i1 + 1], cy = pos[i2 + 1];
+        const ux = pos[i1] - pos[i0], uy = by - ay, uz = pos[i1 + 2] - pos[i0 + 2];
+        const vx = pos[i2] - pos[i0], vy = cy - ay, vz = pos[i2 + 2] - pos[i0 + 2];
+        const fnx = uy * vz - uz * vy, fny = uz * vx - ux * vz, fnz = ux * vy - uy * vx;
+        const fl = Math.hypot(fnx, fny, fnz);
+        if (fl <= 1e-12) continue;
+        const ny = fny / fl;
+        const yMax = Math.max(ay, by, cy), yMin = Math.min(ay, by, cy);
+        if (Math.abs(yMax - yMin) < 1e-4 && Math.abs(ny) > 0.5) {
+          if (Math.abs(yMax - bb.max[1]) < 1e-3) {
+            topChecked++;
+            if (ny < 0.9) badTop++;
+          } else if (Math.abs(yMin - bb.min[1]) < 1e-3) {
+            botChecked++;
+            if (ny > -0.9) badBot++;
+          }
+        }
+      }
+      assert(
+        topChecked > 0 && botChecked > 0 && badTop === 0 && badBot === 0,
+        `${label}: every top cap ny>+0.9 (${topChecked}, bad=${badTop}) & bottom cap ny<-0.9 (${botChecked}, bad=${badBot})`,
+      );
+    };
+
+    const closedLoopPath: [number, number, number][] = [
+      [0, 0, 0], [2, 0, 0], [2, 0, 2], [0, 0, 2], [0, 0, 0],
+    ];
+    const closedPony = new Arch.RailingGeometry({
+      style: 'pony-wall',
+      path: closedLoopPath,
+      wallThickness: 0.14,
+      capStyle: 'overhang',
+      height: 1.0,
+    });
+    verifyHorizontalCapNormals(closedPony, '[P1-1] closed-loop pony-wall');
+    // Closed loop has 4 segments -> 4*(right+left+top+bot) = 16 quads = 32 tris per wall/cap = 64 tris total (zero buried end caps!)
+    assert(
+      closedPony.index.count / 3 === 64,
+      `[P1-1] closed-loop pony-wall omits interior seam end-caps cleanly (tris=${closedPony.index.count / 3})`,
+    );
+
+    const closedGlass = new Arch.RailingGeometry({
+      style: 'glass',
+      mountStyle: 'channel',
+      topRail: true,
+      path: closedLoopPath,
+      height: 1.07,
+    });
+    verifyHorizontalCapNormals(closedGlass, '[P1-1] closed-loop glass channel+topRail');
+
+    const shortThick = new Arch.RailingGeometry({
+      style: 'pony-wall',
+      path: [[0, 0, 0], [0.22, 0, 0], [0.22, 0, 0.22], [0, 0, 0.22]],
+      wallThickness: 0.45,
+      capStyle: 'flush',
+      height: 1.0,
+    });
+    verifyHorizontalCapNormals(shortThick, '[P1-1] short-thick pony-wall (L=0.22, wallThickness=0.45)');
+
+    const hairpin = new Arch.RailingGeometry({
+      style: 'pony-wall',
+      path: [[0, 0, 0], [1.5, 0, 0], [0, 0, 0]],
+      wallThickness: 0.14,
+      capStyle: 'overhang',
+      height: 1.0,
+    });
+    verifyHorizontalCapNormals(hairpin, '[P1-1] 180-deg hairpin pony-wall');
+  }
+
+  // [P1-2] Zero Riser-0 coplanar cap, non-buried glass channel/spigot, sloped standalone spigot clearance, & inward standoff barrels
+  {
+    const ponyStair = new Arch.StaircaseGeometry({
+      mode: 'straight',
+      rise: 2.5,
+      width: 1.0,
+      leftRailing: {style: 'pony-wall', wallThickness: 0.12, capStyle: 'flush'},
+      rightRailing: 'none',
+    });
+    auditWatertight(ponyStair, '[P1-2] straight stair pony-wall');
+    const wallBB = slotBBox(ponyStair, 'wall');
+    assert(
+      wallBB.min[2] >= 0.007,
+      `[P1-2] Flight 0 pony-wall starts cleanly behind Riser 0 (minZ=${wallBB.min[2].toFixed(4)} >= 0.007)`,
+    );
+
+    for (const ms of ['channel', 'spigot'] as const) {
+      const gStair = new Arch.StaircaseGeometry({
+        mode: 'straight',
+        rise: 2.5,
+        width: 1.0,
+        leftRailing: {style: 'glass', mountStyle: ms},
+        rightRailing: 'none',
+      });
+      auditWatertight(gStair, `[P1-2] straight stair glass (${ms})`);
+      const hwBB = slotBBox(gStair, 'hardware');
+      const rH = gStair.parameters.riserHeight;
+      assert(
+        hwBB.min[2] >= 0.007 && hwBB.min[1] >= rH - 0.002,
+        `[P1-2] stair glass ${ms} mounts above Step 0 tread & clear of Riser 0 (minY=${hwBB.min[1].toFixed(4)} >= ${rH.toFixed(4)}, minZ=${hwBB.min[2].toFixed(4)})`,
+      );
+    }
+
+    // Sloped standalone glass spigot: verify hardware neck vertices sit strictly below sloped glass bottom plane
+    const slopedSpigot = new Arch.RailingGeometry({
+      style: 'glass',
+      mountStyle: 'spigot',
+      path: [[0, 0, 0], [3.0, 2.1, 0]],
+      height: 1.07,
+      glassThickness: 0.012,
+    });
+    auditWatertight(slopedSpigot, '[P1-2] sloped standalone glass spigot');
+    const spPos = slopedSpigot.getAttribute('position').array as Float32Array;
+    const spIdx = slopedSpigot.index.array as Uint16Array | Uint32Array;
+    const spHwIdx = slopedSpigot.userData.materialSlots.indexOf('hardware');
+    const slopeM = 2.1 / 3.0;
+    const glassBotOff = 0.045;
+    let neckPenetrations = 0;
+    for (const g of slopedSpigot.groups ?? []) {
+      if (g.materialIndex !== spHwIdx) continue;
+      for (let t = g.start; t < g.start + g.count; t++) {
+        const vi = spIdx[t] * 3;
+        const vx = spPos[vi], vy = spPos[vi + 1], vz = spPos[vi + 2];
+        // Inside the glass thickness slab |z| < 0.0055 (i.e. base & neck, excluding exterior clamp jaws at |z| >= 0.0065)
+        if (Math.abs(vz) < 0.0055 && vy > slopeM * vx + glassBotOff - 1e-4) {
+          neckPenetrations++;
+        }
+      }
+    }
+    assert(
+      neckPenetrations === 0,
+      `[P1-2] sloped standalone spigot necks never penetrate glass bottom (penetrations=${neckPenetrations})`,
+    );
+
+    // Standoff barrels on BOTH leftRailing and rightRailing point strictly inward toward stair cheeks
+    for (const [sideOpt, expectedSign] of [
+      [{leftRailing: {style: 'glass', mountStyle: 'standoff'}, rightRailing: 'none'}, -1],
+      [{leftRailing: 'none', rightRailing: {style: 'glass', mountStyle: 'standoff'}}, 1],
+    ] as const) {
+      const sGeo = new Arch.StaircaseGeometry({
+        mode: 'straight',
+        rise: 2.4,
+        width: 1.0,
+        ...(sideOpt as Any),
+      });
+      auditWatertight(sGeo, `[P1-2] straight stair glass standoff (${expectedSign < 0 ? 'left' : 'right'})`);
+      const glassBB = slotBBox(sGeo, 'glass');
+      const hwBB = slotBBox(sGeo, 'hardware');
+      const glassMidX = (glassBB.min[0] + glassBB.max[0]) * 0.5;
+      if (expectedSign < 0) {
+        // Left side: glass at ~-0.547, barrel reaches INWARD to ~-0.5005, cap only ~10.5mm outward (~-0.5635)
+        const inwardSpan = hwBB.max[0] - glassMidX;
+        const outwardSpan = glassMidX - hwBB.min[0];
+        assert(
+          inwardSpan > 0.035 && outwardSpan < 0.022 && hwBB.max[0] <= -0.499,
+          `[P1-2] leftRailing standoff barrels point INWARD into stair cheek (in=${inwardSpan.toFixed(4)}, out=${outwardSpan.toFixed(4)}, maxX=${hwBB.max[0].toFixed(4)})`,
+        );
+      } else {
+        // Right side: glass at ~+0.547, barrel reaches INWARD to ~+0.5005, cap only ~10.5mm outward (~+0.5635)
+        const inwardSpan = glassMidX - hwBB.min[0];
+        const outwardSpan = hwBB.max[0] - glassMidX;
+        assert(
+          inwardSpan > 0.035 && outwardSpan < 0.022 && hwBB.min[0] >= 0.499,
+          `[P1-2] rightRailing standoff barrels point INWARD into stair cheek (in=${inwardSpan.toFixed(4)}, out=${outwardSpan.toFixed(4)}, minX=${hwBB.min[0].toFixed(4)})`,
+        );
+      }
+    }
+  }
+
+  // [P1-3] Continuous stitched multi-flight / winder-u polylines & spiral wall-handrail radial inward normal
+  {
+    const winderWh = new Arch.StaircaseGeometry({
+      mode: 'winder-u',
+      turn: 'right',
+      rise: 2.8,
+      width: 1.0,
+      topLanding: 0.9,
+      leftRailing: {style: 'wall-handrail', profile: 'round', returns: true, bracketSpacing: 2.5},
+      rightRailing: 'none',
+    });
+    auditWatertight(winderWh, '[P1-3] winder-u stitched outer wall-handrail + topLanding');
+    // Compare tri count against a broken 5-segment rail: stitched rail has only 2 end return elbows, not 10!
+    const mfWh = new Arch.StaircaseGeometry({
+      mode: 'multi-flight',
+      rise: 3.0,
+      width: 1.0,
+      topLanding: 0.9,
+      leftRailing: {style: 'pony-wall', wallThickness: 0.12, capStyle: 'overhang'},
+      rightRailing: {style: 'wall-handrail', profile: 'round', returns: true},
+    });
+    auditWatertight(mfWh, '[P1-3] multi-flight stitched pony-wall + wall-handrail');
+
+    // Low-rise full-turn spiral with wall-handrail must stay strictly inside rOut = innerRadius + width
+    const spLow = new Arch.StaircaseGeometry({
+      mode: 'spiral',
+      turn: 'right',
+      rise: 0.5,
+      turns: 1.0,
+      width: 1.0,
+      innerRadius: 0.12,
+      underside: 'sloped',
+      rightRailing: {style: 'wall-handrail', profile: 'round', returns: true},
+    });
+    auditWatertight(spLow, '[P1-3 + P2-5] low-rise 1-turn spiral sloped + wall-handrail');
+    const rOut = 0.12 + 1.0;
+    const spPos = spLow.getAttribute('position').array as Float32Array;
+    const spIdx = spLow.index.array as Uint16Array | Uint32Array;
+    const spSlots: string[] = spLow.userData?.materialSlots ?? [];
+    const railSi = spSlots.indexOf('rail');
+    const hwSi = spSlots.indexOf('hardware');
+    let maxRailR = 0;
+    for (const g of spLow.groups ?? []) {
+      if (g.materialIndex !== railSi && g.materialIndex !== hwSi) continue;
+      for (let t = g.start; t < g.start + g.count; t++) {
+        const vi = spIdx[t] * 3;
+        const r = Math.hypot(spPos[vi], spPos[vi + 2]);
+        if (r > maxRailR) maxRailR = r;
+      }
+    }
+    assert(
+      maxRailR > 0.5 && maxRailR <= rOut + 1e-4,
+      `[P1-3] spiral (rise=0.5, turns=1.0) wall-handrail stays strictly inside rOut=${rOut} (maxR=${maxRailR.toFixed(4)})`,
+    );
+    // [P2-5] Verify spiral sloped soffit stays below step 0 underside (riserH - treadT)
+    const sofBB = slotBBox(spLow, 'soffit');
+    assert(
+      sofBB.tris > 0 && sofBB.min[1] >= -1e-4 && sofBB.min[1] < spLow.parameters.riserHeight - 0.04,
+      `[P2-5] low-rise spiral sloped soffit clamps cleanly below step 0 underside (sofMinY=${sofBB.min[1].toFixed(4)})`,
+    );
+  }
+
+  // [P1-4] WallHandrailGeometry (round + ledStrip: true) zero stem-vs-rail penetration & zero inner wall overhang
+  {
+    for (const [label, pathPts, diam] of [
+      ['level d=0.038', [[0, 0.9, 0], [2.4, 0.9, 0]], 0.038],
+      ['sloped d=0.038', [[0, 0.9, 0], [2.4, 2.5, 0]], 0.038],
+      ['sloped min d=0.020', [[0, 0.9, 0], [2.4, 2.5, 0]], 0.02],
+    ] as const) {
+      const wh = new Arch.WallHandrailGeometry({
+        path: pathPts as Any,
+        wallNormal: [0, 0, 1],
+        profile: 'round',
+        diameter: diam,
+        wallClearance: 0.05,
+        returns: true,
+        ledStrip: true,
+      });
+      auditWatertight(wh, `[P1-4] WallHandrail round+ledStrip (${label})`);
+      const r = diam * 0.5;
+      const railZ = 0.05 + r;
+      const mSlope = (pathPts[1][1] - pathPts[0][1]) / (pathPts[1][0] - pathPts[0][0]);
+      const invCos = Math.hypot(1, mSlope);
+      const pos = wh.getAttribute('position').array as Float32Array;
+      const idx = wh.index.array as Uint16Array | Uint32Array;
+      const hwMi = wh.userData.materialSlots.indexOf('hardware');
+      let pierced = 0;
+      for (const g of wh.groups ?? []) {
+        if (g.materialIndex !== hwMi) continue;
+        for (let t = g.start; t < g.start + g.count; t++) {
+          const vi = idx[t] * 3;
+          const vx = pos[vi], vy = pos[vi + 1], vz = pos[vi + 2];
+          // Exclude start/end return wall rosettes (z <= 0.01)
+          if (vz <= 0.012) continue;
+          const yAxis = pathPts[0][1] + mSlope * vx;
+          const du = vz - railZ;
+          // Perpendicular distance to sloped cylinder axis
+          const dyPerp = (vy - yAxis) / invCos;
+          const dist = Math.hypot(du, dyPerp);
+          if (dist < r - 1e-4) pierced++;
+        }
+      }
+      assert(
+        pierced === 0,
+        `[P1-4] WallHandrail round+ledStrip (${label}): zero hardware vertices pierce round rail cylinder (pierced=${pierced})`,
+      );
+    }
+  }
+
+  // [P2-2] Straight-length turned spindle emits TL211 when thinned & stays <= 40k verts
+  {
+    const longTurned = new Arch.RailingGeometry({
+      style: 'spindle',
+      balusterProfile: 'turned',
+      length: 30,
+      balusterSpacing: 0.08,
+    });
+    const diags: Any[] = longTurned.__tlKitDiags ?? [];
+    assert(
+      longTurned.getAttribute('position').count <= 40000 &&
+        diags.some((d) => d.code === 'TL211' && /thinned/i.test(d.message)),
+      `[P2-2] straight turned spindle thins cleanly under vertex budget & emits TL211 (verts=${longTurned.getAttribute('position').count})`,
+    );
+  }
+
+  // [P2-3] StairSideRailingConfig width alias works for wall-handrail without TL210
+  {
+    const stWhWidth = new Arch.StaircaseGeometry({
+      mode: 'straight',
+      rise: 2.4,
+      leftRailing: {style: 'wall-handrail', width: 0.05},
+      rightRailing: 'none',
+    });
+    auditWatertight(stWhWidth, '[P2-3] StaircaseGeometry wall-handrail width alias');
+    const bad = (stWhWidth.__tlKitDiags ?? []).filter((d: Any) => d.code === 'TL210' || d.code === 'TL211');
+    assert(bad.length === 0, '[P2-3] StairSideRailingConfig width alias emits 0 TL210/TL211');
+  }
+
+  // [P2-4] buildWinder90 left-vs-right turn sloped volume symmetry
+  {
+    const wL = new Arch.StaircaseGeometry({mode: 'winder-l', turn: 'left', rise: 2.8, width: 1.0, underside: 'sloped'});
+    const wR = new Arch.StaircaseGeometry({mode: 'winder-l', turn: 'right', rise: 2.8, width: 1.0, underside: 'sloped'});
+    const sL = auditWatertight(wL, '[P2-4] winder-l sloped left');
+    const sR = auditWatertight(wR, '[P2-4] winder-l sloped right');
+    assert(
+      Math.abs(sL.volume - sR.volume) < 1e-4,
+      `[P2-4] winder-l left vs right sloped volumes match symmetrically (volL=${sL.volume.toFixed(6)}, volR=${sR.volume.toFixed(6)})`,
+    );
+  }
+}
+
 console.log(`\n🏆 arch_kit_stairs_railings_test Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);

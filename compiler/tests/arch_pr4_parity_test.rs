@@ -147,6 +147,73 @@ fn test_arch_pr4_stairs_railings_and_wall_handrail_boa_parity() {
             { rail: 0x26292d, hardware: 0x94a3b8 }
         );
         scene.add(noLightRail);
+
+        // 8. Audit regression fixtures: L-stair outer wall-handrail on default square landing,
+        //    straight stair with standoff glass on BOTH sides, closed-loop pony-wall, & winder-u stitched rail
+        const lOuterWhGeo = new THREE.Architecture.StaircaseGeometry({
+            mode: 'l-shape',
+            turn: 'right',
+            rise: 2.8,
+            width: 1.0,
+            underside: 'sloped',
+            leftRailing: { style: 'wall-handrail', profile: 'round', returns: true },
+            rightRailing: { style: 'pony-wall', wallThickness: 0.12, capStyle: 'overhang' },
+        });
+        const lOuterWhMesh = new THREE.Mesh(
+            lOuterWhGeo,
+            THREE.Architecture.materials(lOuterWhGeo, { tread: 0xb6956c, soffit: 0xf4f2ee, wall: 0xedeae4, cap: 0x8b6b4a })
+        );
+        lOuterWhMesh.name = 'LStairOuterHandrail';
+        lOuterWhMesh.position.set(11.0, 0, 0);
+        scene.add(lOuterWhMesh);
+
+        const standoffStairGeo = new THREE.Architecture.StaircaseGeometry({
+            mode: 'straight',
+            rise: 2.4,
+            width: 1.0,
+            underside: 'sloped',
+            leftRailing: { style: 'glass', mountStyle: 'standoff', topRail: false },
+            rightRailing: { style: 'glass', mountStyle: 'standoff', topRail: false },
+        });
+        const standoffStairMesh = new THREE.Mesh(
+            standoffStairGeo,
+            THREE.Architecture.materials(standoffStairGeo, [0xb6956c])
+        );
+        standoffStairMesh.name = 'StandoffGlassStair';
+        standoffStairMesh.position.set(11.0, 0, 6.0);
+        scene.add(standoffStairMesh);
+
+        const closedPonyGeo = new THREE.Architecture.RailingGeometry({
+            style: 'pony-wall',
+            capStyle: 'overhang',
+            wallThickness: 0.14,
+            height: 1.0,
+            path: [[-8.0, 0, 0], [-6.0, 0, 0], [-6.0, 0, 2.0], [-8.0, 0, 2.0], [-8.0, 0, 0]],
+        });
+        const closedPonyMesh = new THREE.Mesh(
+            closedPonyGeo,
+            THREE.Architecture.materials(closedPonyGeo, { wall: 0xf0ede6, cap: 0x8b6b4a })
+        );
+        closedPonyMesh.name = 'ClosedLoopPonyWall';
+        scene.add(closedPonyMesh);
+
+        const winderUGeo = new THREE.Architecture.StaircaseGeometry({
+            mode: 'winder-u',
+            turn: 'right',
+            rise: 2.8,
+            width: 1.0,
+            underside: 'sloped',
+            topLanding: 0.9,
+            leftRailing: { style: 'wall-handrail', profile: 'round', returns: true, width: 0.042 },
+            rightRailing: 'none',
+        });
+        const winderUMesh = new THREE.Mesh(
+            winderUGeo,
+            THREE.Architecture.materials(winderUGeo, { stair: 0xc0a078, soffit: 0xf2f0ec })
+        );
+        winderUMesh.name = 'WinderUStitchedRail';
+        winderUMesh.position.set(-8.0, 0, 5.0);
+        scene.add(winderUMesh);
     "#;
 
     // 1. Compile raw GLB via Boa
@@ -164,6 +231,10 @@ fn test_arch_pr4_stairs_railings_and_wall_handrail_boa_parity() {
         "CorridorLedRail_led",
         "NoLightSquareRail_rail",
         "NoLightSquareRail_led",
+        "LStairOuterHandrail",
+        "StandoffGlassStair",
+        "ClosedLoopPonyWall",
+        "WinderUStitchedRail",
     ] {
         assert!(sg.nodes.iter().any(|n| n.name == expected), "missing compiled node {expected}");
     }
