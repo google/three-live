@@ -284,4 +284,88 @@ class Audit2MaterialTest {
     assertFalse(mergedPartial.cameraControls)
     assertTrue(mergedPartial.disablePan)
   }
+
+  @Test
+  fun textureSlotTexCoordAndAlphaMaskParity() {
+    val json =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": "Card", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2}, "material": 0}]}],
+        "images": [{"name": "img0", "uri": "data:image/png;base64,AAAA"}],
+        "textures": [{"name": "tex0", "source": 0}],
+        "materials": [
+          {
+            "name": "MaskedMultiUv",
+            "alphaMode": "MASK",
+            "alphaCutoff": 0.35,
+            "pbrMetallicRoughness": {
+              "baseColorTexture": {"index": 0},
+              "metallicRoughnessTexture": {"index": 0, "texCoord": 1}
+            },
+            "emissiveTexture": {"index": 0, "texCoord": 1},
+            "normalTexture": {
+              "index": 0,
+              "texCoord": 0,
+              "extensions": {"KHR_texture_transform": {"texCoord": 1, "scale": [2.0, 2.0]}}
+            },
+            "occlusionTexture": {"index": 0, "texCoord": 1},
+            "extensions": {
+              "MOZ_lightmap": {"index": 0, "intensity": 1.25}
+            },
+            "extras": {
+              "xr": {
+                "lightMapMoods": {
+                  "night": {"index": 0, "intensity": 0.5}
+                }
+              }
+            }
+          },
+          {
+            "name": "OpaqueDefault",
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]},
+            "extensions": {
+              "MOZ_lightmap": {"index": 0}
+            }
+          }
+        ]
+      }
+      """
+        .trimIndent()
+    val root = MiniJson.asMap(MiniJson.parse(json))!!
+    val slots = MaterialTextureSlots.parseFromGltf(root)
+    assertEquals(2, slots.size)
+    assertEquals(0, slots[0].texture(TextureSlot.BASE_COLOR)?.texCoord)
+    assertEquals(1, slots[0].texture(TextureSlot.EMISSIVE)?.texCoord)
+    assertEquals(1, slots[0].texture(TextureSlot.METALLIC_ROUGHNESS)?.texCoord)
+    assertEquals(1, slots[0].texture(TextureSlot.OCCLUSION)?.texCoord)
+    assertEquals(
+      "KHR_texture_transform.texCoord overrides TextureInfo.texCoord",
+      1,
+      slots[0].texture(TextureSlot.NORMAL)?.texCoord,
+    )
+    assertEquals(
+      "MOZ_lightmap without explicit texCoord inherits defaultLmTc (1 with TEXCOORD_1)",
+      1,
+      slots[0].texture(TextureSlot.LIGHT_MAP)?.texCoord,
+    )
+    assertEquals(1, slots[0].lightMapTexCoord)
+    assertEquals(1, slots[0].lightMapMoods["night"]?.texture?.texCoord)
+    assertEquals(
+      "MOZ_lightmap without TEXCOORD_1 inherits defaultLmTc (0)",
+      0,
+      slots[1].texture(TextureSlot.LIGHT_MAP)?.texCoord,
+    )
+    assertEquals(0, slots[1].lightMapTexCoord)
+
+    val index = GltfSceneIndex(json)
+    assertTrue(index.materialAlphaMask[0])
+    assertFalse(index.materialAlphaBlend[0])
+    assertFalse(index.materialAlphaMask[1])
+
+    val session = XRLiveRuntimeSession(json)
+    assertEquals(0.35f, session.materialAlphaCutoff(0), 1e-5f)
+    assertEquals(0.5f, session.materialAlphaCutoff(1), 1e-5f)
+  }
 }

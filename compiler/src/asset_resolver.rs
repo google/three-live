@@ -2119,6 +2119,7 @@ fn apply_override_to_material3d(mat: &mut Material3D, ov: &AssetMaterialOverride
         mat.base_color[3] = a as f32;
         if a < 1.0 {
             mat.alpha_blend = true;
+            mat.alpha_mask = false;
         } else if ov.explicit_opacity || mat.base_color_texture.is_none() {
             mat.alpha_blend = false;
         }

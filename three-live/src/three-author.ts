@@ -2133,7 +2133,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         ];
         let matMetallic = m.metalness !== undefined ? m.metalness : 0.0;
         let matRoughness = m.roughness !== undefined ? m.roughness : 0.5;
-        let matAlphaBlend = Boolean(m.transparent || (m.opacity ?? 1) < 1);
+        let matAlphaBlend = Boolean(
+          m.transparent || (m.opacity ?? 1) < 1 || (m as any).opacityNode,
+        );
         let matBaseTex: string | null = mapUrl || null;
         let matMrTex: string | null = mrUri || null;
         let matEmFactor: [number, number, number] = emFactor;
@@ -2262,6 +2264,14 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             }
           }
         }
+        const posCh = (t: unknown): number => {
+          const c = (t as {channel?: unknown} | null)?.channel;
+          return typeof c === 'number' && Number.isInteger(c) && c > 0 ? c : 0;
+        };
+        const rawAlphaTest =
+          typeof m.alphaTest === 'number' && Number.isFinite(m.alphaTest) ? m.alphaTest : 0;
+        const matAlphaMask = !matAlphaBlend && rawAlphaTest > 0;
+        const matAlphaCutoff = matAlphaMask ? Math.max(0, Math.min(1, rawAlphaTest)) : 0.5;
         materials.push({
           name: mat.name || `Material_${materials.length}`,
           base_color: matBaseColor,
@@ -2272,13 +2282,20 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               ? m.side === 2
               : Boolean(m.doubleSided ?? true),
           alpha_blend: matAlphaBlend,
+          alpha_mask: matAlphaMask,
+          alpha_cutoff: matAlphaCutoff,
           base_color_texture: matBaseTex,
+          base_color_tex_coord: posCh(m.map),
           metallic_roughness_texture: matMrTex,
+          metallic_roughness_tex_coord: posCh(m.roughnessMap || m.metalnessMap),
           normal_texture: normUri || null,
+          normal_tex_coord: posCh(m.normalMap || m.bumpMap),
           normal_scale: normScale,
           emissive_factor: matEmFactor,
           emissive_texture: matEmTex,
+          emissive_tex_coord: posCh(m.emissiveMap),
           occlusion_texture: aoUri || null,
+          occlusion_tex_coord: posCh(m.aoMap),
           occlusion_strength: aoStrength,
           lightmap_texture: lmUri || null,
           lightmap_tex_coord: lmTexCoord,
@@ -2329,10 +2346,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     const rawUvsWithTransform = (
       uvs: ArrayLike<number> | null,
       mat: Material | null | undefined,
+      targetCh = 0,
+      hasUv1 = false,
     ): ArrayLike<number> | null => {
       if (!uvs || !mat) return uvs;
       const m = mat as unknown as Record<string, unknown>;
-      // First non-identity transform, in `materialTextureTransform` order.
+      // First non-identity transform targeting `targetCh`, in `materialTextureTransform` order.
       let xf: ReturnType<typeof textureTransformOf> = null;
       for (const t of [
         m['map'],
@@ -2341,8 +2360,23 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         m['aoMap'],
         m['emissiveMap'],
       ]) {
+        const rawCh = (t as {channel?: unknown} | null)?.channel;
+        const ch = typeof rawCh === 'number' && Number.isInteger(rawCh) && rawCh > 0 ? rawCh : 0;
+        if (ch !== targetCh) continue;
         xf = textureTransformOf(t);
         if (xf) break;
+      }
+      if (!xf && m['lightMap']) {
+        const rawLmCh = (m['lightMap'] as {channel?: unknown}).channel;
+        const lmCh =
+          typeof rawLmCh === 'number' && Number.isInteger(rawLmCh) && rawLmCh > 0
+            ? rawLmCh
+            : hasUv1
+              ? 1
+              : 0;
+        if (lmCh === targetCh) {
+          xf = textureTransformOf(m['lightMap']);
+        }
       }
       if (!xf) return uvs;
       const out = Float32Array.from(uvs);
@@ -2646,28 +2680,20 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           const primaryMatRef =
             primaryMatIdx === null ? null : (materialRefs[primaryMatIdx] ?? null);
           const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
-          let rawUvs1: ArrayLike<number> | null =
+          const origRawUvs1: ArrayLike<number> | null =
             uv1Attr?.array &&
             (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
               ? uv1Attr.array
               : null;
-          if (rawUvs1 && primaryMatRef) {
-            const lmXf = textureTransformOf(
-              (primaryMatRef as unknown as {lightMap?: unknown})?.lightMap,
-            );
-            if (lmXf) {
-              const out1 = Float32Array.from(rawUvs1);
-              applyTextureTransform(out1, lmXf);
-              rawUvs1 = out1;
-            }
-          }
+          const hasUv1 = Boolean(origRawUvs1);
+          const rawUvs1 = rawUvsWithTransform(origRawUvs1, primaryMatRef, 1, hasUv1);
           rawMeshes.push({
             name: autoNames?.get(node) || node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
             raw_normals: geo.attributes.normal
               ? geo.attributes.normal.array
               : null,
-            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef),
+            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef, 0, hasUv1),
             raw_uvs1: rawUvs1,
             raw_colors: rawColors,
             raw_indices: geo.index ? geo.index.array : null,
@@ -3420,7 +3446,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         if (!rg) {
           const res = projectWorldMetricPrimitive(pos, norm, si, 0, vc0, wMat, isDyn, pw.specs[0]!, 3, vBudget);
           if (!res.remap) {
-            rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+            rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0], 0, Boolean(uv1));
             continue;
           }
           const n = res.vertexCount;
@@ -3436,7 +3462,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           if (oN) rm.raw_normals = oN;
           if (oC) rm.raw_colors = oC;
           if (oU1) rm.raw_uvs1 = oU1; else if (rm.raw_uvs1) rm.raw_uvs1 = null;
-          rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+          rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0], 0, Boolean(rm.raw_uvs1));
           if (res.indices) rm.raw_indices = res.indices;
           rm.vertex_count = n;
           cumV += n - vc0;
@@ -3480,7 +3506,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           if (vO + n > vBudget) {
             throw new Error(`Scene exceeds maximum allowed vertices (${vO + n}/${vBudget})`);
           }
-          const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi]) || gUv;
+          const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi], 0, Boolean(uv1)) || gUv;
           for (let k = 0; k < n; k++) {
             const ri = gRm ? gRm[k]! : (sl ? k : s + k), ov = ri * 3;
             oP.push(pos[ov]!, pos[ov + 1]!, pos[ov + 2]!);

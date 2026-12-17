@@ -1694,7 +1694,10 @@ fn supported_attr_comps(semantic: &str, ty: &str) -> Option<usize> {
     match (semantic, ty) {
         ("POSITION", "VEC3") | ("NORMAL", "VEC3") | ("COLOR_0", "VEC3") => Some(3),
         ("TANGENT", "VEC4") | ("COLOR_0", "VEC4") => Some(4),
-        ("TEXCOORD_0", "VEC2") | ("TEXCOORD_1", "VEC2") | ("TEXCOORD_2", "VEC2") => Some(2),
+        ("TEXCOORD_0", "VEC2")
+        | ("TEXCOORD_1", "VEC2")
+        | ("TEXCOORD_2", "VEC2")
+        | ("TEXCOORD_3", "VEC2") => Some(2),
         _ => None,
     }
 }
@@ -4946,5 +4949,29 @@ mod tests {
             })
             .unwrap();
         assert_eq!(b2_node["extras"]["noOcclusion"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn texcoord_3_meshes_batch_statically() {
+        assert_eq!(supported_attr_comps("TEXCOORD_3", "VEC2"), Some(2));
+        let mut b = TestGlbBuilder::new();
+        let mat = b.add_material("OPAQUE");
+        let uv3_acc = b.push_f32_acc(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "VEC2", false);
+        let m0 = b.add_tri_mesh(Some(mat), true, false, false);
+        let m1 = b.add_tri_mesh(Some(mat), true, false, false);
+        b.meshes[m0]["primitives"][0]["attributes"]["TEXCOORD_3"] = json!(uv3_acc);
+        b.meshes[m1]["primitives"][0]["attributes"]["TEXCOORD_3"] = json!(uv3_acc);
+        let n0 = b.add_node(json!({ "mesh": m0, "translation": [0.0, 0.0, 0.0] }));
+        let n1 = b.add_node(json!({ "mesh": m1, "translation": [2.0, 0.0, 0.0] }));
+        let raw = b.build(vec![n0, n1]);
+        let (out, stats) = batch_static_glb(&raw, BatchStaticMode::Merge).unwrap();
+        assert_eq!(
+            stats.output_batches, 1,
+            "TEXCOORD_3 meshes should merge into 1 batch: {stats:?}"
+        );
+        assert_eq!(stats.merged_primitives, 2);
+        let (gj, _) = parse_glb_chunks(&out).unwrap();
+        let batch_prim = &gj["meshes"][0]["primitives"][0];
+        assert!(batch_prim["attributes"].get("TEXCOORD_3").is_some());
     }
 }

@@ -756,7 +756,9 @@ function markAlphaBlendIfNeeded(
     for (const v of d.values) {
       if (Array.isArray(v) && typeof v[3] === 'number' && v[3] < 0.999) {
         mat.alphaMode = 'BLEND';
+        delete mat.alphaCutoff;
         if ('alpha_blend' in mat) mat.alpha_blend = true;
+        if ('alpha_mask' in mat) mat.alpha_mask = false;
         break;
       }
     }

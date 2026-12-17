@@ -103,6 +103,8 @@ public struct XRMaterialState: Sendable, Equatable {
   public var alphaCutoff: Float
   /// True when the glTF material declares `alphaMode == "BLEND"`.
   public var alphaBlend: Bool
+  /// True when the glTF material declares `alphaMode == "MASK"`.
+  public var alphaMask: Bool
   /// `KHR_materials_clearcoat` clearcoat factor (`0..1`).
   public var clearcoatFactor: Float
   /// `KHR_materials_clearcoat` clearcoat roughness factor (`0..1`).
@@ -120,6 +122,7 @@ public struct XRMaterialState: Sendable, Equatable {
     emissiveFactor: SIMD3<Float>,
     alphaCutoff: Float,
     alphaBlend: Bool = false,
+    alphaMask: Bool = false,
     clearcoatFactor: Float = 0,
     clearcoatRoughnessFactor: Float = 0,
     envMapIntensity: Float? = nil,
@@ -131,6 +134,7 @@ public struct XRMaterialState: Sendable, Equatable {
     self.emissiveFactor = emissiveFactor
     self.alphaCutoff = alphaCutoff
     self.alphaBlend = alphaBlend
+    self.alphaMask = alphaMask
     self.clearcoatFactor = clearcoatFactor
     self.clearcoatRoughnessFactor = clearcoatRoughnessFactor
     self.envMapIntensity = envMapIntensity
@@ -6258,6 +6262,7 @@ public final class XRLiveRuntimeSession {
       emissiveFactor: SIMD3<Float>(Float(m.emissive.x), Float(m.emissive.y), Float(m.emissive.z)),
       alphaCutoff: Float(m.alphaCutoff),
       alphaBlend: m.alphaBlend,
+      alphaMask: m.alphaMask,
       clearcoatFactor: Float(m.clearcoat),
       clearcoatRoughnessFactor: Float(m.clearcoatRoughness),
       envMapIntensity: m.envMapIntensity.map { Float($0) },

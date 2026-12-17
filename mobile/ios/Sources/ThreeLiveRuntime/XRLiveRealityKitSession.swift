@@ -1737,7 +1737,7 @@
           texture: pbr.emissiveColor.texture)
         pbr.emissiveIntensity = eIntensity
         // Only alpha-masked materials carry a threshold; leave blended / opaque ones alone.
-        if pbr.opacityThreshold != nil {
+        if pbr.opacityThreshold != nil || state.alphaMask {
           pbr.opacityThreshold = max(0, min(1, state.alphaCutoff))
         }
         return pbr

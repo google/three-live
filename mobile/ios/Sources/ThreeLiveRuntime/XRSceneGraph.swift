@@ -241,20 +241,23 @@ public struct XRImageState: Sendable, Equatable {
   }
 }
 
-/// Texture binding pairing a `XRSamplerState` and `XRImageState` (`<model-viewer>` `Texture` parity).
+/// Texture binding pairing a `XRSamplerState`, `XRImageState`, and glTF UV set (`texCoord`).
 public struct XRTextureState: Sendable, Equatable {
   public var name: String
   public var sampler: XRSamplerState
   public var source: XRImageState
+  public var texCoord: Int
 
   public init(
     name: String = "",
     sampler: XRSamplerState = XRSamplerState(),
-    source: XRImageState = XRImageState()
+    source: XRImageState = XRImageState(),
+    texCoord: Int = 0
   ) {
     self.name = name
     self.sampler = sampler
     self.source = source
+    self.texCoord = max(0, texCoord)
   }
 }
 
@@ -372,7 +375,7 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     let rawSmps = XRJSON.array(root["samplers"]) ?? []
     let rawImgs = XRJSON.array(root["images"]) ?? []
 
-    func parseSlot(_ obj: [String: Any]?) -> XRTextureState? {
+    func parseSlot(_ obj: [String: Any]?, defaultTexCoord: Int = 0) -> XRTextureState? {
       guard let obj = obj,
         let texIdx = XRJSON.number(obj["index"]).flatMap({ Int(exactly: $0) }),
         texIdx >= 0, texIdx < rawTexs.count,
@@ -399,9 +402,16 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
         }
       }
 
+      var slotTexCoord = defaultTexCoord
+      if let rawTc = XRJSON.number(obj["texCoord"]).flatMap({ Int(exactly: $0) }), rawTc >= 0 {
+        slotTexCoord = rawTc
+      }
       if let exts = XRJSON.object(obj["extensions"]),
         let tf = XRJSON.object(exts["KHR_texture_transform"])
       {
+        if let xtTc = XRJSON.number(tf["texCoord"]).flatMap({ Int(exactly: $0) }), xtTc >= 0 {
+          slotTexCoord = xtTc
+        }
         if let rot = XRJSON.number(tf["rotation"]) {
           sampler.setRotation(rot)
         }
@@ -444,7 +454,8 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
       return XRTextureState(
         name: XRJSON.string(texObj["name"]) ?? "",
         sampler: sampler,
-        source: image
+        source: image,
+        texCoord: slotTexCoord
       )
     }
 
@@ -533,20 +544,9 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
             matSlots.setTexture(parseSlot(XRJSON.object(an["anisotropyTexture"])), for: .anisotropy)
           }
           if let lm = XRJSON.object(exts["MOZ_lightmap"]) {
-            if let lmTex = parseSlot(lm) {
+            if let lmTex = parseSlot(lm, defaultTexCoord: defaultLmTc) {
               matSlots.setTexture(lmTex, for: .lightMap)
-              let lmXt = XRJSON.object(XRJSON.object(lm["extensions"])?["KHR_texture_transform"])
-              if let xtTc = XRJSON.number(lmXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
-                xtTc >= 0
-              {
-                matSlots.lightMapTexCoord = xtTc
-              } else if let tc = XRJSON.number(lm["texCoord"]).flatMap({ Int(exactly: $0) }),
-                tc >= 0
-              {
-                matSlots.lightMapTexCoord = tc
-              } else {
-                matSlots.lightMapTexCoord = defaultLmTc
-              }
+              matSlots.lightMapTexCoord = lmTex.texCoord
               if let intensity = XRJSON.number(lm["intensity"]), intensity.isFinite {
                 matSlots.lightMapIntensity = max(0.0, intensity)
               } else {
@@ -570,21 +570,9 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
                 continue
               }
               guard let mDef = XRJSON.object(moodsObj[moodName]),
-                let mTex = parseSlot(mDef)
+                let mTex = parseSlot(mDef, defaultTexCoord: defaultLmTc)
               else { continue }
-              let mXt = XRJSON.object(XRJSON.object(mDef["extensions"])?["KHR_texture_transform"])
-              let tc: Int
-              if let xtTc = XRJSON.number(mXt?["texCoord"]).flatMap({ Int(exactly: $0) }),
-                xtTc >= 0
-              {
-                tc = xtTc
-              } else if let rawTc = XRJSON.number(mDef["texCoord"]).flatMap({ Int(exactly: $0) }),
-                rawTc >= 0
-              {
-                tc = rawTc
-              } else {
-                tc = defaultLmTc
-              }
+              let tc = mTex.texCoord
               let intensity: Double
               if let rawInt = XRJSON.number(mDef["intensity"]), rawInt.isFinite {
                 intensity = max(0.0, rawInt)

@@ -350,6 +350,7 @@ export interface TextureTransformLike {
   offset?: number[];
   rotation?: number;
   scale?: number[];
+  texCoord?: number;
 }
 
 /**
@@ -438,18 +439,24 @@ export function textureTransformOf(tex: unknown): TextureTransformLike | null {
 export function materialTextureTransform(
   // tslint:disable-next-line:no-any glTF material JSON.
   mat: any,
+  texCoord?: number,
 ): TextureTransformLike | null {
   if (!mat || typeof mat !== 'object') return null;
-  const infos = [
+  for (const info of [
     mat.pbrMetallicRoughness?.baseColorTexture,
     mat.pbrMetallicRoughness?.metallicRoughnessTexture,
     mat.normalTexture,
     mat.occlusionTexture,
     mat.emissiveTexture,
-  ];
-  for (const info of infos) {
+  ]) {
     const t = info?.extensions?.KHR_texture_transform;
-    if (t && typeof t === 'object') return t as TextureTransformLike;
+    if (
+      t &&
+      typeof t === 'object' &&
+      (texCoord === undefined || (t.texCoord ?? info.texCoord ?? 0) === texCoord)
+    ) {
+      return t as TextureTransformLike;
+    }
   }
   return null;
 }

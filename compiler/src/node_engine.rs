@@ -228,12 +228,17 @@ function packScenes(rawScenes) {
       roughness: typeof m.roughness === 'number' ? m.roughness : null,
       double_sided: typeof m.double_sided === 'boolean' ? m.double_sided : null,
       base_color_texture: typeof m.base_color_texture === 'string' ? m.base_color_texture : null,
+      base_color_tex_coord: typeof m.base_color_tex_coord === 'number' ? m.base_color_tex_coord : null,
       metallic_roughness_texture: typeof m.metallic_roughness_texture === 'string' ? m.metallic_roughness_texture : null,
+      metallic_roughness_tex_coord: typeof m.metallic_roughness_tex_coord === 'number' ? m.metallic_roughness_tex_coord : null,
       normal_texture: typeof m.normal_texture === 'string' ? m.normal_texture : null,
+      normal_tex_coord: typeof m.normal_tex_coord === 'number' ? m.normal_tex_coord : null,
       normal_scale: typeof m.normal_scale === 'number' ? m.normal_scale : null,
       emissive_factor: numArr(m.emissive_factor),
       emissive_texture: typeof m.emissive_texture === 'string' ? m.emissive_texture : null,
+      emissive_tex_coord: typeof m.emissive_tex_coord === 'number' ? m.emissive_tex_coord : null,
       occlusion_texture: typeof m.occlusion_texture === 'string' ? m.occlusion_texture : null,
+      occlusion_tex_coord: typeof m.occlusion_tex_coord === 'number' ? m.occlusion_tex_coord : null,
       occlusion_strength: typeof m.occlusion_strength === 'number' ? m.occlusion_strength : null,
       lightmap_texture: typeof m.lightmap_texture === 'string' ? m.lightmap_texture : null,
       lightmap_tex_coord: typeof m.lightmap_tex_coord === 'number' ? m.lightmap_tex_coord : null,
@@ -246,6 +251,8 @@ function packScenes(rawScenes) {
       ior: typeof m.ior === 'number' ? m.ior : null,
       thickness: typeof m.thickness === 'number' ? m.thickness : null,
       alpha_blend: typeof m.alpha_blend === 'boolean' ? m.alpha_blend : null,
+      alpha_mask: typeof m.alpha_mask === 'boolean' ? m.alpha_mask : null,
+      alpha_cutoff: typeof m.alpha_cutoff === 'number' ? m.alpha_cutoff : null,
       env_map_intensity: typeof m.env_map_intensity === 'number' && Number.isFinite(m.env_map_intensity) ? m.env_map_intensity : null,
       tsl_json: typeof m.tsl_json === 'string' ? m.tsl_json : null,
     })) : [];
@@ -1749,6 +1756,13 @@ fn decode_packed_scene_graph(
 
     // 2. Materials
     let mut rust_materials = Vec::new();
+    let read_tc = |m: &Value, key: &str| -> u32 {
+        m.get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u32)
+            .unwrap_or(0)
+    };
     if let Some(mats_arr) = raw.get("materials").and_then(Value::as_array) {
         for (i, m) in mats_arr.iter().take(lim.max_meshes).enumerate() {
             rust_materials.push(Material3D {
@@ -1759,12 +1773,15 @@ fn decode_packed_scene_graph(
                 roughness: m.get("roughness").and_then(Value::as_f64).unwrap_or(0.5) as f32,
                 double_sided: m.get("double_sided").and_then(Value::as_bool).unwrap_or(true),
                 base_color_texture: read_capped_string(m, "base_color_texture", lim.max_heap_bytes),
+                base_color_tex_coord: read_tc(m, "base_color_tex_coord"),
                 metallic_roughness_texture: read_capped_string(
                     m,
                     "metallic_roughness_texture",
                     lim.max_heap_bytes,
                 ),
+                metallic_roughness_tex_coord: read_tc(m, "metallic_roughness_tex_coord"),
                 normal_texture: read_capped_string(m, "normal_texture", lim.max_heap_bytes),
+                normal_tex_coord: read_tc(m, "normal_tex_coord"),
                 normal_scale: m
                     .get("normal_scale")
                     .and_then(Value::as_f64)
@@ -1772,7 +1789,9 @@ fn decode_packed_scene_graph(
                     .unwrap_or(1.0) as f32,
                 emissive_factor: json_f32_arr(m, "emissive_factor", [0.0, 0.0, 0.0]),
                 emissive_texture: read_capped_string(m, "emissive_texture", lim.max_heap_bytes),
+                emissive_tex_coord: read_tc(m, "emissive_tex_coord"),
                 occlusion_texture: read_capped_string(m, "occlusion_texture", lim.max_heap_bytes),
+                occlusion_tex_coord: read_tc(m, "occlusion_tex_coord"),
                 occlusion_strength: m
                     .get("occlusion_strength")
                     .and_then(Value::as_f64)
@@ -1812,6 +1831,13 @@ fn decode_packed_scene_graph(
                 ior: m.get("ior").and_then(Value::as_f64).unwrap_or(1.5) as f32,
                 thickness: m.get("thickness").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 alpha_blend: m.get("alpha_blend").and_then(Value::as_bool).unwrap_or(false),
+                alpha_mask: m.get("alpha_mask").and_then(Value::as_bool).unwrap_or(false),
+                alpha_cutoff: m
+                    .get("alpha_cutoff")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| (v as f32).clamp(0.0, 1.0))
+                    .unwrap_or(0.5),
                 env_map_intensity: m
                     .get("env_map_intensity")
                     .and_then(Value::as_f64)
