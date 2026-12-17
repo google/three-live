@@ -345,7 +345,7 @@ public final class WalkthroughController {
   // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
   private var bookmarks: [CameraBookmark] = []
   public private(set) var activeBookmarkIndex: Int?
-  private var hasCameraStartPose = false
+  private var hasInitializedPose = false
 
   // Moving-platform riding state
   private var supportingNodeIndex: Int = -1
@@ -414,6 +414,7 @@ public final class WalkthroughController {
       glideIsBookmark = true
       floorRing.active = false
     }
+    hasInitializedPose = true
     return true
   }
 
@@ -917,6 +918,7 @@ public final class WalkthroughController {
     } else {
       pose.pitchDeg = 0
     }
+    hasInitializedPose = true
   }
 
   public func setNavigationMode(_ newMode: WalkthroughNavigationMode) {
@@ -924,7 +926,7 @@ public final class WalkthroughController {
   }
 
   /// Switches navigation mode, optionally seeding heading (and pitch for `.fly`) from the active
-  /// orbit camera when entering Walk/Fly without an explicit `camera-start` pose.
+  /// orbit camera when entering Walk/Fly before a pose has been initialized.
   public func setNavigationMode(
     _ newMode: WalkthroughNavigationMode,
     fromOrbit orbit: XROrbitCameraState?
@@ -932,7 +934,7 @@ public final class WalkthroughController {
     let wasOrbit = (mode == .orbit)
     mode = newMode
     pose.flying = (newMode == .fly)
-    if wasOrbit && mode != .orbit, let orbit = orbit, !hasCameraStartPose {
+    if mode != .orbit, let orbit = orbit, !hasInitializedPose {
       seedFromOrbit(orbit, includePitch: mode == .fly)
     }
     if pose.flying {
@@ -1060,6 +1062,7 @@ public final class WalkthroughController {
     floorRing.active = false
     supportingNodeIndex = -1
     supportingNodePrevPos = nil
+    hasInitializedPose = true
     if mode != .orbit { needsSettleStep = true }
   }
 
@@ -1079,7 +1082,7 @@ public final class WalkthroughController {
       yawDeg: tokens.count >= 4 ? tokens[3] : nil,
       pitchDeg: tokens.count >= 5 ? tokens[4] : nil
     )
-    hasCameraStartPose = true
+    hasInitializedPose = true
     return true
   }
 
@@ -1088,6 +1091,7 @@ public final class WalkthroughController {
     guard !xrActive else { return }
     if (dxDeg.isFinite && abs(dxDeg) > 1e-6) || (dyDeg.isFinite && abs(dyDeg) > 1e-6) {
       cancelBookmarkTransition()
+      hasInitializedPose = true
     }
     if dxDeg.isFinite { pose.yawDeg += dxDeg }
     if dyDeg.isFinite { pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + dyDeg)) }
@@ -1611,6 +1615,7 @@ public final class WalkthroughController {
   /// Advances walkthrough physics, turning/looking, damping, stairs, moving-platform riding, glide, and auto-open doors.
   public func step(dt: Double, yawInput: Double = 0, pitchInput: Double = 0) {
     guard !xrActive, mode != .orbit, dt.isFinite, dt > 0 else { return }
+    hasInitializedPose = true
     needsSettleStep = false
     syncBindingsIfNeeded()
     let clampedDt = min(dt, 0.1)

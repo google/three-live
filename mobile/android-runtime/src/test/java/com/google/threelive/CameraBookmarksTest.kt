@@ -204,21 +204,59 @@ class CameraBookmarksTest {
     orbit.step(0.25, 1500L)
     orbit.step(0.25, 1750L)
 
-    val wtWalk = WalkthroughController()
-    wtWalk.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
-    assertEquals(90.0, wtWalk.pose.yawDeg, 0.5)
-    assertEquals(0.0, wtWalk.pose.pitchDeg, 1e-5)
+    // 1. Explicit ORBIT -> WALKTHROUGH and ORBIT -> FLY seeding.
+    val wtOrbitToWalk = WalkthroughController()
+    wtOrbitToWalk.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtOrbitToWalk.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(90.0, wtOrbitToWalk.pose.yawDeg, 0.5)
+    assertEquals(0.0, wtOrbitToWalk.pose.pitchDeg, 1e-5)
 
-    val wtFly = WalkthroughController()
-    wtFly.setNavigationMode(WalkthroughNavigationMode.FLY, fromOrbit = orbit)
-    assertEquals(90.0, wtFly.pose.yawDeg, 0.5)
-    assertEquals(-30.0, wtFly.pose.pitchDeg, 1e-3)
+    val wtOrbitToFly = WalkthroughController()
+    wtOrbitToFly.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtOrbitToFly.setNavigationMode(WalkthroughNavigationMode.FLY, fromOrbit = orbit)
+    assertEquals(90.0, wtOrbitToFly.pose.yawDeg, 0.5)
+    assertEquals(-30.0, wtOrbitToFly.pose.pitchDeg, 1e-3)
 
-    // Explicit camera-start takes precedence over Orbit seeding.
+    // 2. Fresh controller (default WALKTHROUGH, uninitialized pose) seeds cleanly once.
+    val wtFresh = WalkthroughController()
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(90.0, wtFresh.pose.yawDeg, 0.5)
+    assertEquals(0.0, wtFresh.pose.pitchDeg, 1e-5)
+
+    // 3. WALKTHROUGH -> ORBIT -> WALKTHROUGH preserves walked/turned pose (no clobber).
+    wtFresh.applyLookDelta(25.0, 5.0)
+    val savedYaw = wtFresh.pose.yawDeg
+    val savedPitch = wtFresh.pose.pitchDeg
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    val otherOrbit = OrbitCameraState()
+    otherOrbit.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "210deg 75deg 5m"))
+    otherOrbit.snap()
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = otherOrbit)
+    assertEquals(savedYaw, wtFresh.pose.yawDeg, 1e-5)
+    assertEquals(savedPitch, wtFresh.pose.pitchDeg, 1e-5)
+
+    // 4. applyCameraStart, teleportTo, and goToBookmark are never overwritten by Orbit seeding.
     val wtStart = WalkthroughController()
     assertTrue(wtStart.applyCameraStart("1 0 2 180 -10"))
     wtStart.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
     assertEquals(180.0, wtStart.pose.yawDeg, 1e-5)
     assertEquals(-10.0, wtStart.pose.pitchDeg, 1e-5)
+
+    val wtTeleport = WalkthroughController()
+    wtTeleport.teleportTo(2.0, 0.0, 3.0, -45.0, 12.0)
+    wtTeleport.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtTeleport.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(-45.0, wtTeleport.pose.yawDeg, 1e-5)
+    assertEquals(12.0, wtTeleport.pose.pitchDeg, 1e-5)
+
+    val wtBookmark = WalkthroughController()
+    wtBookmark.setBookmarks(
+      listOf(XRLiveRuntimeSession.CameraBookmark("Spot", 0.0, 0.0, 5.0, 135.0, -8.0))
+    )
+    assertTrue(wtBookmark.goToBookmark("Spot", instant = true))
+    wtBookmark.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtBookmark.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(135.0, wtBookmark.pose.yawDeg, 1e-5)
+    assertEquals(-8.0, wtBookmark.pose.pitchDeg, 1e-5)
   }
 }

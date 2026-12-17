@@ -3296,6 +3296,27 @@ check(
       Math.abs((progBm.pitchDeg ?? NaN) - 0) < 1e-6,
     `setBookmarks() accepts WalkthroughBookmarkInput eyePosition + target with custom eye-height (footY=${progBm.position[1]})`,
   );
+  // Dynamic eye-height update re-normalizes programmatic setBookmarks() inputs cleanly
+  const dynHost = makeMockHost({navigation: 'walkthrough'}, [floorMesh], 10);
+  walkthroughPlugin.onElementConnected!(dynHost.host);
+  walkthroughPlugin.onLoadModel!(dynHost.viewer);
+  dynHost.host.setBookmarks!([
+    {name: 'Desk', eyePosition: [0, 2.65, 3], target: [0, 2.65, 0]},
+  ]);
+  dynHost.host.goToBookmark!('Desk', {instant: true});
+  check(
+    Math.abs(dynHost.host.getBookmarks!()[0].position[1] - 1.0) < 1e-6,
+    'setBookmarks() uses default 1.65m eye-height initially (footY=1.0)',
+  );
+  dynHost.host.setAttribute!('eye-height', '1.8m');
+  (dynHost.host.walkthroughController as any).syncFromAttributes(true, new Set(['eye-height']));
+  const dynAfter = dynHost.host.getBookmarks!()[0];
+  check(
+    Math.abs(dynAfter.position[1] - 0.85) < 1e-6 &&
+      (dynHost.host.walkthroughController as any).activeBookmarkIndex === 0,
+    `Dynamic eye-height="1.8m" re-normalizes programmatic setBookmarks() (footY=${dynAfter.position[1]}) while preserving activeBookmarkIndex`,
+  );
+  walkthroughPlugin.onElementDisconnected!(dynHost.host);
   walkthroughPlugin.onElementDisconnected!(ehHost.host);
 
   // 2. Compile-time normalization in sceneToGLB() & auditSceneForLowering() TL201/TL202 diagnostics
@@ -3340,29 +3361,37 @@ check(
     `sceneToGLB normalizes target, eyePosition->position, and node bookmark target cleanly (${JSON.stringify(exportedBms)}, node=${JSON.stringify(exportedNodeBm)})`,
   );
 
-  // Invalid bookmarks emit TL201 (lookAt/pos) and TL202 (missing look, both pos+eyePosition, malformed vectors)
+  // Invalid bookmarks emit TL201 (lookAt/coords/unknown) and TL202 (missing look, both pos+eyePosition, malformed vectors/angles)
   const badScene = new THREE.Scene();
   badScene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
   (badScene.userData as any).bookmarks = [
-    {name: 'WrongKey', position: [0, 0, 5], lookAt: [0, 1, 0]},
+    {name: 'WrongKey', position: [0, 0, 5], lookAt: [0, 1, 0], coords: [0, 0, 0], extraFoo: 1},
     {name: 'BothPos', position: [0, 0, 5], eyePosition: [0, 1.65, 5], yawDeg: 0},
     {name: 'NoLook', position: [0, 0, 5]},
     {name: 'BadVec', position: [1, NaN, 0], target: [1]},
+    {name: 'NullPos', position: null, eyePosition: [0, 1.65, 5], yawDeg: 0},
+    {name: 'BadYawWithTarget', position: [0, 0, 5], yawDeg: '90deg', target: [0, 1.65, 0]},
   ];
   const badDiags = auditSceneForLowering(badScene);
   check(
     badDiags.some((d) => d.code === 'TL201' && d.message.includes('lookAt') && d.hint?.includes('target')) &&
+      badDiags.some((d) => d.code === 'TL201' && d.message.includes('coords') && d.hint?.includes('eyePosition')) &&
+      badDiags.some((d) => d.code === 'TL201' && d.message.includes('extraFoo') && d.hint?.includes('Allowed bookmark keys')) &&
       badDiags.some((d) => d.code === 'TL202' && d.message.includes("both 'position' and 'eyePosition'")) &&
       badDiags.some((d) => d.code === 'TL202' && d.message.includes("omits 'yawDeg', 'yaw', and 'target'")) &&
       badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'position'")) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'target'")),
-    `auditSceneForLowering emits TL201/TL202 bookmark diagnostics (${JSON.stringify(badDiags.map((d) => [d.code, d.message]))})`,
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'target'") && d.hint?.includes('target')) &&
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'yawDeg'")),
+    `auditSceneForLowering emits TL201/TL202 bookmark diagnostics with accurate hints (${JSON.stringify(badDiags.map((d) => [d.code, d.message, d.hint]))})`,
   );
-  // Preserves unknown key `lookAt` on exported GLB so Rust glb_validate still detects TL201!
+  // Preserves unknown keys (lookAt) and malformed position:null / yawDeg:'90deg' so glb_validate.rs still flags them!
   const badExported = parseGLB(sceneToGLB(badScene)).gltf.scenes?.[0]?.extras?.bookmarks ?? [];
   check(
-    Array.isArray(badExported[0]?.lookAt),
-    'sceneToGLB preserves unknown bookmark keys (e.g. lookAt) so glb_validate.rs still flags TL201',
+    Array.isArray(badExported[0]?.lookAt) &&
+      badExported[4]?.position === null &&
+      Array.isArray(badExported[4]?.eyePosition) &&
+      badExported[5]?.yawDeg === '90deg',
+    `sceneToGLB preserves unknown keys and malformed position:null/yawDeg:'90deg' without silent masking (${JSON.stringify([badExported[4], badExported[5]])})`,
   );
 
   // 3. Bare Orbit -> Walk / Fly handoff (with non-zero orbit.theta AND non-zero turntableRotation)

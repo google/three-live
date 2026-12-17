@@ -153,3 +153,39 @@ fn boa_bookmarks_warn_on_look_at_and_missing_look_keys() {
         glb_diags
     );
 }
+
+#[test]
+fn boa_bookmarks_do_not_mask_null_position_or_malformed_yaw() {
+    let script = r#"
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(2, 1, 2),
+        new THREE.MeshStandardMaterial({ color: 0x6080a0 })
+      );
+      box.position.set(0, 0.5, 0);
+      scene.add(box);
+
+      scene.userData.bookmarks = [
+        { name: 'NullPos', position: null, eyePosition: [0, 1.65, 5], yawDeg: 0 },
+        { name: 'BadYaw', position: [0, 0, 5], yawDeg: '90deg', target: [0, 1.65, 0] }
+      ];
+    "#;
+
+    let report = validate_and_lint_scene(script, "malformed_bookmarks.js", 1.0);
+    for needle in ["both 'position' and 'eyePosition'", "invalid 'position'", "invalid 'yawDeg'"] {
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "TL202" && d.message.contains(needle)),
+            "validate_and_lint_scene should emit TL202 containing '{needle}': {:?}",
+            report.diagnostics
+        );
+    }
+
+    let glb = transcode_three_to_glb(script).expect("compile malformed bookmark warnings");
+    let (_, glb_diags) = validate_glb_bytes(&glb);
+    for needle in ["both 'position' and 'eyePosition'", "invalid 'position'", "invalid 'yawDeg'"] {
+        assert!(
+            glb_diags.iter().any(|d| d.code == "TL202" && d.message.contains(needle)),
+            "validate_glb_bytes should emit TL202 containing '{needle}': {:?}",
+            glb_diags
+        );
+    }
+}

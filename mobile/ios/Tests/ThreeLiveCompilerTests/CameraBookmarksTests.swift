@@ -178,21 +178,61 @@ final class CameraBookmarksTests: XCTestCase {
     _ = orbit.step(dt: 0.25, now: 1.5)
     _ = orbit.step(dt: 0.25, now: 1.75)
 
-    let wtWalk = WalkthroughController()
-    wtWalk.setNavigationMode(.walkthrough, fromOrbit: orbit)
-    XCTAssertEqual(wtWalk.pose.yawDeg, 90.0, accuracy: 0.5)
-    XCTAssertEqual(wtWalk.pose.pitchDeg, 0.0, accuracy: 1e-5)
+    // 1. Explicit .orbit -> .walkthrough and .orbit -> .fly seeding.
+    let wtOrbitToWalk = WalkthroughController()
+    wtOrbitToWalk.setNavigationMode(.orbit)
+    wtOrbitToWalk.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtOrbitToWalk.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtOrbitToWalk.pose.pitchDeg, 0.0, accuracy: 1e-5)
 
-    let wtFly = WalkthroughController()
-    wtFly.setNavigationMode(.fly, fromOrbit: orbit)
-    XCTAssertEqual(wtFly.pose.yawDeg, 90.0, accuracy: 0.5)
-    XCTAssertEqual(wtFly.pose.pitchDeg, -30.0, accuracy: 1e-3)
+    let wtOrbitToFly = WalkthroughController()
+    wtOrbitToFly.setNavigationMode(.orbit)
+    wtOrbitToFly.setNavigationMode(.fly, fromOrbit: orbit)
+    XCTAssertEqual(wtOrbitToFly.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtOrbitToFly.pose.pitchDeg, -30.0, accuracy: 1e-3)
 
-    // Explicit camera-start takes precedence over Orbit seeding.
+    // 2. Fresh controller (default .walkthrough, uninitialized pose) seeds cleanly once.
+    let wtFresh = WalkthroughController()
+    wtFresh.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtFresh.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtFresh.pose.pitchDeg, 0.0, accuracy: 1e-5)
+
+    // 3. Walk -> Orbit -> Walk preserves walked/turned pose (never clobbered by a new orbit).
+    wtFresh.applyLookDelta(dxDeg: 25.0, dyDeg: 5.0)
+    let savedYaw = wtFresh.pose.yawDeg
+    let savedPitch = wtFresh.pose.pitchDeg
+    wtFresh.setNavigationMode(.orbit)
+    var otherOrbit = XROrbitCameraState()
+    var otherOpts = XRCameraOptions()
+    otherOpts.cameraOrbit = "210deg 75deg 5m"
+    otherOrbit.apply(otherOpts)
+    otherOrbit.snap()
+    wtFresh.setNavigationMode(.walkthrough, fromOrbit: otherOrbit)
+    XCTAssertEqual(wtFresh.pose.yawDeg, savedYaw, accuracy: 1e-5)
+    XCTAssertEqual(wtFresh.pose.pitchDeg, savedPitch, accuracy: 1e-5)
+
+    // 4. applyCameraStart, teleportTo, and goToBookmark are never overwritten by Orbit seeding.
     let wtStart = WalkthroughController()
     XCTAssertTrue(wtStart.applyCameraStart("1 0 2 180 -10"))
     wtStart.setNavigationMode(.walkthrough, fromOrbit: orbit)
     XCTAssertEqual(wtStart.pose.yawDeg, 180.0, accuracy: 1e-5)
     XCTAssertEqual(wtStart.pose.pitchDeg, -10.0, accuracy: 1e-5)
+
+    let wtTeleport = WalkthroughController()
+    wtTeleport.teleportTo(x: 2, y: 0, z: 3, yawDeg: -45, pitchDeg: 12)
+    wtTeleport.setNavigationMode(.orbit)
+    wtTeleport.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtTeleport.pose.yawDeg, -45.0, accuracy: 1e-5)
+    XCTAssertEqual(wtTeleport.pose.pitchDeg, 12.0, accuracy: 1e-5)
+
+    let wtBookmark = WalkthroughController()
+    wtBookmark.setBookmarks([
+      CameraBookmark(name: "Spot", position: SIMD3<Double>(0, 0, 5), yawDeg: 135, pitchDeg: -8)
+    ])
+    XCTAssertTrue(wtBookmark.goToBookmark(named: "Spot", instant: true))
+    wtBookmark.setNavigationMode(.orbit)
+    wtBookmark.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtBookmark.pose.yawDeg, 135.0, accuracy: 1e-5)
+    XCTAssertEqual(wtBookmark.pose.pitchDeg, -8.0, accuracy: 1e-5)
   }
 }

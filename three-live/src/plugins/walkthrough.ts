@@ -2083,6 +2083,8 @@ export function findInteractiveTarget(
 /**
  * Per-element walkthrough state machine & input controller.
  */
+const customBookmarkInputs = new WeakMap<WalkthroughController, WalkthroughBookmarkInput[]>();
+
 export class WalkthroughController {
   private mode: WalkthroughNavigationMode = 'orbit';
   private collision: WalkthroughCollisionMode = 'auto';
@@ -2649,8 +2651,25 @@ export class WalkthroughController {
 
   public setBookmarks(bookmarks: readonly WalkthroughBookmarkInput[]): void {
     this.customBookmarks = true;
+    const saved = (bookmarks ?? []).map((b) =>
+      b && typeof b === 'object'
+        ? {
+            ...b,
+            ...(Array.isArray(b.position)
+              ? {position: [b.position[0], b.position[1], b.position[2]] as [number, number, number]}
+              : {}),
+            ...(Array.isArray(b.eyePosition)
+              ? {eyePosition: [b.eyePosition[0], b.eyePosition[1], b.eyePosition[2]] as [number, number, number]}
+              : {}),
+            ...(Array.isArray(b.target)
+              ? {target: [b.target[0], b.target[1], b.target[2]] as [number, number, number]}
+              : {}),
+          }
+        : b,
+    );
+    customBookmarkInputs.set(this, saved);
     this.bookmarks = [];
-    for (const b of bookmarks ?? []) {
+    for (const b of saved) {
       const nb = normalizeBookmark(b, undefined, undefined, this.standEyeHeight);
       if (nb) this.bookmarks.push(nb);
     }
@@ -2800,6 +2819,7 @@ export class WalkthroughController {
     this.doorOpen.clear();
     this.hrKey = this.hudKey = '';
     if (!this.customBookmarks) {
+      customBookmarkInputs.delete(this);
       this.bookmarks = extractWalkthroughBookmarks(
         viewer?.gltf,
         viewer?.worldMatrices,
@@ -4109,29 +4129,36 @@ export class WalkthroughController {
       const prevStandEye = this.standEyeHeight;
       const prevEye = this.currentEyeHeight;
       const prevCrouch = this.crouchEyeHeight;
-      this.standEyeHeight = parseLengthMeters(getA('eye-height'), DEFAULT_EYE_HEIGHT, 0.4, 4.0);
+      const nextStandEye = parseLengthMeters(getA('eye-height'), DEFAULT_EYE_HEIGHT, 0.4, 4.0);
+      this.standEyeHeight = nextStandEye;
       this.crouchEyeHeight = parseLengthMeters(
         getA('crouch-height'),
-        Math.min(1.05, Math.max(0.4, this.standEyeHeight * 0.64)),
+        Math.min(1.05, Math.max(0.4, nextStandEye * 0.64)),
         0.35,
-        Math.max(0.4, this.standEyeHeight - 0.1),
+        Math.max(0.4, nextStandEye - 0.1),
       );
       if (!this.crouching) {
-        this.currentEyeHeight = this.standEyeHeight;
+        this.currentEyeHeight = nextStandEye;
       } else if (this.crouchEyeHeight !== prevCrouch) {
         this.currentEyeHeight = this.crouchEyeHeight;
       }
-      if (
-        this.standEyeHeight !== prevStandEye &&
-        !this.customBookmarks &&
-        this.host.viewer?.gltf
-      ) {
-        this.bookmarks = extractWalkthroughBookmarks(
-          this.host.viewer.gltf,
-          this.host.viewer.worldMatrices,
-          this.standEyeHeight,
-        );
-        bookmarksDirty = true;
+      if (nextStandEye !== prevStandEye) {
+        const saved = customBookmarkInputs.get(this);
+        if (saved) {
+          this.bookmarks = [];
+          for (const b of saved) {
+            const nb = normalizeBookmark(b, undefined, undefined, nextStandEye);
+            if (nb) this.bookmarks.push(nb);
+          }
+          bookmarksDirty = true;
+        } else if (this.host.viewer?.gltf) {
+          this.bookmarks = extractWalkthroughBookmarks(
+            this.host.viewer.gltf,
+            this.host.viewer.worldMatrices,
+            nextStandEye,
+          );
+          bookmarksDirty = true;
+        }
       }
       if (
         !this.flying &&
