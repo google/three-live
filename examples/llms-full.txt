@@ -2936,7 +2936,7 @@ assets to be located.
 
 ## Domain Kits Primitive, Helper & Option Enum Reference
 
-All **7 parametric domain kits** (**85 `*Geometry` constructors** and **27 `create*` helpers**) are opt-in via `<three-live kits="architecture,interior,...">` (or `kits="all"`) and a-la-carte imports (`three-live/kits/<name>` or `three-live/kits`).
+All **7 parametric domain kits** (**86 `*Geometry` constructors** and **28 `create*` helpers**) are opt-in via `<three-live kits="architecture,interior,...">` (or `kits="all"`) and a-la-carte imports (`three-live/kits/<name>` or `three-live/kits`).
 
 ### `THREE.Architecture` (`kits="architecture"` / `three-live/kits/architecture` / `three-live-kit-architecture.min.js`)
 
@@ -2951,26 +2951,34 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 | `WallGeometry` | Geometry | `WallOptions` | `baseboardSide`: 'both' \| 'front' \| 'back'; `corniceSide`: 'both' \| 'front' \| 'back'; `cutaway`: 'front' \| 'back'; `origin`: 'floor' \| 'center' |
 | `WallNetworkGeometry` | Geometry | `WallNetworkOptions` | `baseboardSide`: 'both' \| 'front' \| 'back'; `corniceSide`: 'both' \| 'front' \| 'back' |
 | `SlabGeometry` | Geometry | `SlabOptions` | `origin`: 'top' \| 'bottom' \| 'center' |
-| `StaircaseGeometry` | Geometry | `StaircaseOptions` | `mode`: 'straight' \| 'l-shape' \| 'u-shape' \| 'spiral' \| 'multi-flight' \| 'winder-l' \| 'winder-u'; `turn`: 'left' \| 'right'; `origin`: 'floor' \| 'center' |
+| `StaircaseGeometry` | Geometry | `StaircaseOptions` | `mode`: 'straight' \| 'l-shape' \| 'u-shape' \| 'spiral' \| 'multi-flight' \| 'winder-l' \| 'winder-u'; `turn`: 'left' \| 'right'; `underside`: `StairUndersideStyle`; `railingStyle`: `RailingStyle`; `origin`: 'floor' \| 'center' |
 | `RoofGeometry` | Geometry | `RoofOptions` | `style`: `RoofStyle`; `origin`: 'eave' \| 'center' |
 | `DoorGeometry` | Geometry | `DoorOptions` | `style`: `DoorStyle`; `operation`: `DoorOperation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `trackPattern`: `DoorTrackPattern`; `slideSide`: 'left' \| 'right' \| 'bi-parting'; `handle`: `DoorHandleStyle`; `origin`: 'floor' \| 'center'; `part`: 'all' \| 'frame' \| 'leaves'; `pocketRecess`: 'proud' \| 'flush'; `grainDirection`: 'horizontal' \| 'vertical' |
 | `WindowGeometry` | Geometry | `WindowOptions` | `style`: `WindowStyle`; `hinge`: 'left' \| 'right'; `interiorFrame`: 'full' \| 'flush-return'; `origin`: 'center' \| 'sill' |
-| `RailingGeometry` | Geometry | `RailingOptions` | `style`: 'baluster' \| 'horizontal-bar' \| 'panel' \| 'cable'; `origin`: 'floor' \| 'center' |
+| `RailingGeometry` | Geometry | `RailingOptions` | `style`: `RailingStyle`; `balusterProfile`: `RailingBalusterProfile`; `capStyle`: `RailingPonyCapStyle`; `mountStyle`: `RailingGlassMountStyle`; `origin`: 'floor' \| 'center' |
+| `WallHandrailGeometry` | Geometry | `WallHandrailOptions` | `profile`: 'round' \| 'square' |
 | `ColumnGeometry` | Geometry | `ColumnOptions` | `style`: 'tuscan' \| 'doric' \| 'fluted' \| 'square-pilaster' \| 'h-column'; `origin`: 'floor' \| 'center' |
 | `ArchwayGeometry` | Geometry | `ArchwayOptions` | `profile`: 'semicircular' \| 'segmental' \| 'pointed'; `origin`: 'floor' \| 'center' |
 | `createDoorGroup` | Helper | `DoorGroupOptions` | `style`: `DoorStyle`; `operation`: `DoorOperation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `trackPattern`: `DoorTrackPattern`; `slideSide`: 'left' \| 'right' \| 'bi-parting'; `handle`: `DoorHandleStyle`; `origin`: 'floor' \| 'center'; `part`: 'all' \| 'frame' \| 'leaves'; `pocketRecess`: 'proud' \| 'flush'; `grainDirection`: 'horizontal' \| 'vertical' |
 | `createWindowGroup` | Helper | `WindowGroupOptions` | `style`: `WindowStyle`; `hinge`: 'left' \| 'right'; `interiorFrame`: 'full' \| 'flush-return'; `origin`: 'center' \| 'sill' |
 | `createElevatorGroup` | Helper | `ElevatorGroupOptions` | `doorType`: 'bi-parting' \| 'single-slide' \| 'none' |
 | `createCeilingGroup` | Helper | `CeilingGroupOptions` | `origin`: 'top' \| 'bottom' \| 'center' |
+| `createWallHandrailGroup` | Helper | `WallHandrailGroupOptions` | `profile`: 'round' \| 'square' |
 | `createRecessedCove` | Helper | `RecessedCoveOptions` | `profile`: 'slot' \| 'shelf' \| 'recessed-led' |
 | `createRecessedLinearChannel` | Helper | `RecessedLinearChannelOptions` | keys: `length`, `width`, `depth`, `flange`, `lensInset` |
 
 - **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `materials`, `buildWallNetwork`
 
-<details><summary><strong>Exported Option Union Types (7)</strong></summary>
+<details><summary><strong>Exported Option Union Types (13)</strong></summary>
 
 | Type | Allowed Values |
 | :--- | :--- |
+| `StairUndersideStyle` | `'solid'` \| `'sloped'` \| `'stepped'` |
+| `RailingStyle` | `'baluster'` \| `'spindle'` \| `'horizontal-bar'` \| `'panel'` \| `'glass'` \| `'cable'` \| `'pony-wall'` |
+| `RailingBalusterProfile` | `'square'` \| `'round'` \| `'turned'` |
+| `RailingPonyCapStyle` | `'flush'` \| `'overhang'` \| `'none'` |
+| `RailingGlassMountStyle` | `'channel'` \| `'spigot'` \| `'standoff'` |
+| `StairSideRailingStyle` | `'none'` \| `'wall-handrail'` \| `'baluster'` \| `'spindle'` \| `'horizontal-bar'` \| `'panel'` \| `'glass'` \| `'cable'` \| `'pony-wall'` |
 | `RoofStyle` | `'gable'` \| `'hip'` \| `'shed'` \| `'mansard'` \| `'gambrel'` \| `'flat-parapet'` |
 | `DoorStyle` | `'flush'` \| `'panel-1'` \| `'panel-2'` \| `'panel-4'` \| `'panel-6'` \| `'vision-lite'` \| `'half-lite'` \| `'full-lite'` \| `'french'` \| `'louvered'` \| `'arched'` |
 | `DoorTrackPattern` | `'OX'` \| `'XO'` \| `'OXO'` \| `'OXXO'` |
