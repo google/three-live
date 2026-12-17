@@ -1759,16 +1759,16 @@ class PresetPixelCache implements PresetCacheInternal {
 /** Active background trusted-fill cancel hooks, used to preempt fills when at worker capacity. */
 const activeFillCancels = /* @__PURE__ */ new Set<(preempted?: boolean) => void>();
 /** Queued background fills waiting for a global slot (`<= MAX_CONCURRENT_PRESET_FILLS`). */
-const waitingFills = /* @__PURE__ */ new Set<() => void>();
-function drainWaitingFills(): void {
+const waitingFills = /* @__PURE__ */ new Set<(cancelOnly?: boolean) => void>();
+function drainWaitingFills(cancelOnly = false): void {
   while (
-    activeFillCancels.size < MAX_CONCURRENT_PRESET_FILLS &&
+    (cancelOnly || activeFillCancels.size < MAX_CONCURRENT_PRESET_FILLS) &&
     waitingFills.size > 0
   ) {
     const start = waitingFills.values().next().value;
     if (!start) break;
     waitingFills.delete(start);
-    start();
+    start(cancelOnly);
   }
 }
 
@@ -1922,7 +1922,7 @@ function runPresetFillWorker(
   }
   let settled = false;
   let activeCancel: ((preempted?: boolean) => void) | null = null;
-  let startQueued: (() => void) | null = null;
+  let startQueued: ((cancelOnly?: boolean) => void) | null = null;
   const finish = (preempted: boolean): void => {
     if (settled) return;
     settled = true;
@@ -2005,7 +2005,7 @@ function runPresetFillWorker(
       finish(false);
       return () => {};
     }
-    startQueued = startNow;
+    startQueued = (cancelOnly) => (cancelOnly ? finish(true) : startNow());
     waitingFills.add(startQueued);
   } else {
     startNow();
@@ -2665,14 +2665,17 @@ function runSandboxedJob(
   }
 
   if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+    let preempted = false;
     while (
       liveSandboxWorkers >= job.limits.maxConcurrentTasks &&
       activeFillCancels.size > 0
     ) {
       const cancel = activeFillCancels.values().next().value;
-      if (cancel) cancel(true);
-      else break;
+      if (!cancel) break;
+      preempted = true;
+      cancel(true);
     }
+    if (preempted && activeFillCancels.size === 0) drainWaitingFills(true);
   }
   if (liveSandboxWorkers >= job.limits.maxConcurrentTasks) {
     return reject(

@@ -1447,6 +1447,39 @@ async function workerTests(): Promise<void> {
       }
     }
 
+    // Re-audit P1 (waitingFills): preempting all 4 active fills does not strand queued caches.
+    {
+      const caches = Array.from({length: 5}, () => createProceduralPresetCache());
+      const held: ThreadWorker[] = [];
+      onFillWorkerCreated = (fw) => {
+        fw.holdIncoming = true;
+        held.push(fw);
+      };
+      try {
+        await Promise.all(caches.map((c, i) => exec(presetScript(1, 16, 800 + i), {presetCache: c})));
+        ok(held.length === 4, `waitingFills preemption: 4 active fills held (got ${held.length})`);
+        onFillWorkerCreated = null;
+        // A real compile with maxConcurrentTasks: 1 preempts all 4 active fills.
+        const r = await exec(
+          `scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));`,
+          {limits: {maxConcurrentTasks: 1}},
+        );
+        ok(!!r.glb && !r.error, 'waitingFills preemption: real compile succeeds after preempting active fills');
+        const allFlushed = await Promise.race([
+          Promise.all(caches.map((c) => c.flush())).then(() => 'ok'),
+          new Promise<string>((r2) => setTimeout(() => r2('timeout'), 1000)),
+        ]);
+        ok(allFlushed === 'ok', `waitingFills preemption: queued 5th cache flush() resolves (${allFlushed})`);
+        // Confirm the queued cache is not stuck with fillRunning = true.
+        const r2 = await exec(presetScript(1, 16, 804), {presetCache: caches[4]});
+        await caches[4].flush();
+        ok(!!r2.glb && caches[4].size === 1, 'waitingFills preemption: subsequent compile on 5th cache still fills');
+      } finally {
+        onFillWorkerCreated = null;
+        for (const fw of held.splice(0)) fw.releaseHeld();
+      }
+    }
+
     // Re-audit P2 #4: Promise.prototype.then override does not duplicate post() queue under CompressionStream.
     {
       const c = createProceduralPresetCache();
