@@ -129,6 +129,129 @@ final class AIEditorTests: XCTestCase {
     XCTAssertFalse(again)
   }
 
+  /// Records every core request so tests can count sandbox evaluations.
+  private final class CountingCore: AICore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _requests: [[String: Any]] = []
+    var requests: [[String: Any]] {
+      lock.lock()
+      defer { lock.unlock() }
+      return _requests
+    }
+    func call(_ request: [String: Any]) async throws -> [String: Any] {
+      lock.lock()
+      _requests.append(request)
+      lock.unlock()
+      return try await NativeAICore.shared.call(request)
+    }
+    func ops(_ op: String) -> [[String: Any]] { requests.filter { ($0["op"] as? String) == op } }
+  }
+
+  private final class Compiled: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [(String, Data)] = []
+    func add(_ code: String, _ glb: Data) {
+      lock.lock()
+      items.append((code, glb))
+      lock.unlock()
+    }
+    var all: [(String, Data)] {
+      lock.lock()
+      defer { lock.unlock() }
+      return items
+    }
+  }
+
+  func testAcceptedEditIsCompiledOnceViaApplyCompiledScene() async throws {
+    let applied = Applied()
+    let compiled = Compiled()
+    let core = CountingCore()
+    let editor = AIEditor(
+      source: base, provider: Scripted([fenced("scene.add(new THREE.Mesh("), fenced(red)]),
+      core: core
+    ) { applied.add($0) }
+    editor.applyCompiledScene = { code, glb in compiled.add(code, glb) }
+    let result = await editor.editScene("make it red", selection: ["Roof"])
+    XCTAssertTrue(result.applied, result.error ?? "")
+    XCTAssertEqual(result.repairs, 1)
+    // One sandbox evaluation per candidate; none extra to load the accepted one.
+    let validates = core.ops("validate")
+    XCTAssertEqual(validates.count, 2)
+    XCTAssertTrue(validates.allSatisfy { ($0["compile"] as? Bool) == true })
+    XCTAssertEqual(applied.all, [], "applyScene must not recompile the accepted edit")
+    XCTAssertEqual(compiled.all.count, 1)
+    XCTAssertEqual(compiled.all[0].0, red)
+    let expected = try await ThreeCompiler.compile(red)
+    XCTAssertEqual(compiled.all[0].1, expected, "precompiled GLB equals ThreeCompiler.compile")
+    XCTAssertEqual(editor.source, red)
+    // Undo still goes through applyScene (no cached GLB for the restored source).
+    let undone = try await editor.undo()
+    XCTAssertTrue(undone)
+    XCTAssertEqual(applied.all, [base])
+  }
+
+  func testPrecompiledPathFallsBackAndRollsBack() async throws {
+    // No applyCompiledScene: validate never asks for a GLB and applyScene compiles as before.
+    let core = CountingCore()
+    let applied = Applied()
+    let plain = AIEditor(source: base, provider: Scripted([fenced(red)]), core: core) {
+      applied.add($0)
+    }
+    let r1 = await plain.editScene("make it red", selection: ["Roof"])
+    XCTAssertTrue(r1.applied)
+    XCTAssertNil(core.ops("validate")[0]["compile"])
+    XCTAssertEqual(applied.all, [red])
+
+    // dryRun: no GLB requested, nothing applied.
+    let compiled = Compiled()
+    let dry = AIEditor(source: base, provider: Scripted([fenced(red)]), core: core) {
+      applied.add($0)
+    }
+    dry.applyCompiledScene = { compiled.add($0, $1) }
+    let r2 = await dry.editScene("make it red", selection: ["Roof"], dryRun: true)
+    XCTAssertTrue(r2.applied)
+    XCTAssertNil(core.ops("validate").last?["compile"])
+    XCTAssertTrue(compiled.all.isEmpty)
+
+    // Load failure in applyCompiledScene rolls back through applyScene(base).
+    let rollback = Applied()
+    let failing = AIEditor(source: base, provider: Scripted([fenced(red)]), core: core) {
+      rollback.add($0)
+    }
+    failing.applyCompiledScene = { _, _ in throw AIEditError("viewer limits exceeded") }
+    let r3 = await failing.editScene("make it red", selection: ["Roof"])
+    XCTAssertFalse(r3.applied)
+    XCTAssertTrue(r3.error?.contains("compiled but failed to load") == true)
+    XCTAssertEqual(rollback.all, [base])
+    XCTAssertEqual(failing.source, base)
+
+    // A GLB compiled with other options is never handed over (stale options -> applyScene).
+    XCTAssertNil(
+      AIEditor.compiledScene(
+        ["ok": true, "glb": "Z2xURg==", "bakeAnimations": false], code: red, bake: true))
+    XCTAssertNotNil(
+      AIEditor.compiledScene(
+        ["ok": true, "glb": "Z2xURg==", "bakeAnimations": true], code: red, bake: true))
+  }
+
+  func testCompileFromImageIsCompiledOnceViaApplyCompiledScene() async throws {
+    let core = CountingCore()
+    let applied = Applied()
+    let compiled = Compiled()
+    let editor = AIEditor(provider: Scripted([fenced(cleanDeskScene)]), core: core) {
+      applied.add($0)
+    }
+    editor.applyCompiledScene = { compiled.add($0, $1) }
+    let res = await editor.compileFromImage("data:image/png;base64,AAAA")
+    XCTAssertTrue(res.applied, res.error ?? "")
+    XCTAssertEqual(core.ops("image_validate").count, 1)
+    XCTAssertEqual(core.ops("image_validate")[0]["compile"] as? Bool, true)
+    XCTAssertEqual(applied.all, [])
+    XCTAssertEqual(compiled.all.map { $0.0 }, [cleanDeskScene])
+    let expected = try await ThreeCompiler.compile(cleanDeskScene)
+    XCTAssertEqual(compiled.all[0].1, expected)
+  }
+
   func testBrokenReplyIsRepairedOnceThenRejected() async throws {
     let provider = Scripted([fenced("scene.add(new THREE.Mesh("), fenced(red)])
     let editor = AIEditor(source: base, provider: provider) { _ in }

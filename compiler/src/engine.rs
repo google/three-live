@@ -1190,6 +1190,28 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         script: &str,
         bake_animations: bool,
     ) -> Result<Vec<u8>, String> {
+        self.compile_glb_impl(script, bake_animations, false).map(|(_, glb)| glb)
+    }
+
+    /// Evaluates `script` **once** and returns both the extracted [`SceneGraph`] (what
+    /// [`ThreeEngine::execute`] returns, for validation) and the binary GLB (byte-identical to
+    /// [`ThreeEngine::compile_glb_with_options`]), so AI edit validation does not have to run
+    /// the script a second time to produce the scene it just accepted.
+    pub fn execute_and_compile_glb(
+        &mut self,
+        script: &str,
+        bake_animations: bool,
+    ) -> Result<(SceneGraph, Vec<u8>), String> {
+        let (scene, glb) = self.compile_glb_impl(script, bake_animations, true)?;
+        scene.map(|s| (s, glb)).ok_or_else(|| "scene graph extraction failed".to_string())
+    }
+
+    fn compile_glb_impl(
+        &mut self,
+        script: &str,
+        bake_animations: bool,
+        extract_scene: bool,
+    ) -> Result<(Option<SceneGraph>, Vec<u8>), String> {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
@@ -1210,6 +1232,31 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             let _ = self.reset_scene();
             return Err(e);
         }
+
+        // 1b. Optionally extract the scene graph (read-only) from the same evaluation, under
+        //     the same execution ceiling `execute()` enforces.
+        let scene_graph = if extract_scene {
+            let graph = self.extract_scene_raw(&clock).map_err(|e| {
+                let _ = self.reset_scene();
+                match e {
+                    RawExtractionError::Quota(q_err) => q_err,
+                    RawExtractionError::Format(fmt_err) => {
+                        format!("Direct scene graph extraction failed: {}", fmt_err)
+                    }
+                }
+            })?;
+            let elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
+            if elapsed_ms > lim.execution_ceiling_ms as f64 {
+                let _ = self.reset_scene();
+                return Err(format!(
+                    "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
+                    elapsed_ms, lim.execution_ceiling_ms
+                ));
+            }
+            Some(graph)
+        } else {
+            None
+        };
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
@@ -1260,7 +1307,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         }
 
         let _ = self.reset_scene();
-        Ok(glb_bytes)
+        Ok((scene_graph, glb_bytes))
     }
 
     /// Directly compiles a Three.js scene script into an Apple 64-byte aligned USDZ archive.

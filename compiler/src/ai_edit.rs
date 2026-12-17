@@ -165,12 +165,69 @@ pub struct EditValidation {
 /// rules: the script must compile, contain at least one mesh, and keep every selected mesh
 /// (unless the instruction removes or renames something).
 pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> EditValidation {
-    let fail = |error: String| EditValidation {
-        ok: false,
-        error: Some(error),
-        warnings: Vec::new(),
-        mesh_names: Vec::new(),
-        mesh_count: 0,
+    validate_edit_inner(code, selection, instruction, None).0
+}
+
+/// Like [`validate_edit`], but evaluates the script **once** and also returns the compiled GLB
+/// (byte-identical to `transcode_three_to_glb_with_options(code, bake_animations)`, i.e.
+/// `ThreeCompiler.compile(code)` for `bake_animations = true`) when the edit is accepted, so the
+/// caller can load it instead of compiling the accepted script again.
+pub fn validate_edit_compiled(
+    code: &str,
+    selection: &[String],
+    instruction: &str,
+    bake_animations: bool,
+) -> (EditValidation, Option<Vec<u8>>) {
+    validate_edit_inner(code, selection, instruction, Some(bake_animations))
+}
+
+/// Runs `code` once: just the scene graph, or (`compile = Some(bake)`) the scene graph plus GLB.
+pub(crate) fn run_scene(
+    code: &str,
+    compile: Option<bool>,
+) -> Result<(crate::SceneGraph, Option<Vec<u8>>), String> {
+    match compile {
+        None => crate::validate_three_script(code).map(|s| (s, None)),
+        Some(bake) => crate::validate_three_script_with_glb(code, bake).map(|(s, g)| (s, Some(g))),
+    }
+}
+
+/// `compile` / `bakeAnimations` request fields shared by `validate` and `image_validate`.
+pub(crate) fn compile_arg(req: &Value) -> Option<bool> {
+    if req.get("compile").and_then(Value::as_bool) == Some(true) {
+        Some(req.get("bakeAnimations").and_then(Value::as_bool).unwrap_or(true))
+    } else {
+        None
+    }
+}
+
+/// Adds the accepted GLB to a `validate` / `image_validate` response as `glb` (base64) plus
+/// `glbBytes`, echoing the `bakeAnimations` option it was compiled with.
+pub(crate) fn attach_glb(out: &mut Value, glb: Option<Vec<u8>>, bake: Option<bool>) {
+    if let (Some(glb), Some(bake)) = (glb, bake) {
+        out["glbBytes"] = json!(glb.len());
+        out["glb"] = json!(crate::kernels::encode_base64(&glb));
+        out["bakeAnimations"] = json!(bake);
+    }
+}
+
+fn validate_edit_inner(
+    code: &str,
+    selection: &[String],
+    instruction: &str,
+    compile: Option<bool>,
+) -> (EditValidation, Option<Vec<u8>>) {
+    let fail = |error: String| {
+        (
+            EditValidation {
+                ok: false,
+                error: Some(error),
+                warnings: Vec::new(),
+                mesh_names: Vec::new(),
+                mesh_count: 0,
+            },
+            None,
+        )
     };
     if code.trim().is_empty() {
         return fail("The model reply did not contain a scene script.".to_string());
@@ -178,7 +235,7 @@ pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> Edi
     if code.len() > MAX_SCRIPT_BYTES {
         return fail("The generated script exceeds the 1 MB script limit.".to_string());
     }
-    let scene = match crate::validate_three_script(code) {
+    let (scene, glb) = match run_scene(code, compile) {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
@@ -217,7 +274,8 @@ pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> Edi
     } else {
         None
     };
-    EditValidation { ok: error.is_none(), error, warnings, mesh_names: names, mesh_count }
+    let glb = if error.is_none() { glb } else { None };
+    (EditValidation { ok: error.is_none(), error, warnings, mesh_names: names, mesh_count }, glb)
 }
 
 /// Short spoken summary of an edit result (matches `describeEditResult` on the web).
@@ -247,6 +305,10 @@ fn selection_arg(req: &Value) -> Vec<String> {
 
 /// One JSON request → one JSON response; the single entry point mobile apps call.
 ///
+/// `validate` / `image_validate` accept `"compile": true` (plus optional `"bakeAnimations"`,
+/// default `true`): an accepted script then also returns `glb` (base64) and `glbBytes`, compiled
+/// from the same evaluation, so hosts can load it instead of compiling the script again.
+///
 /// Ops: `messages`, `repair`, `extract`, `validate`, `describe`, the image ops (`image_*`), the AI
 /// texture ops (`texture_key`, `texture_derive`, `texture_pack_validate`, `texture_pack_add`,
 /// `texture_image_request`, `texture_image_parse`, `texture_pack_set`, `texture_requests`), plus
@@ -270,10 +332,12 @@ pub fn ai_call(request: &str) -> String {
         "repair" => json!({"message": repair_message(str_arg(&req, "error").unwrap_or(""))}),
         "extract" => json!({"code": extract_script(str_arg(&req, "reply").unwrap_or(""))}),
         "validate" => {
-            let v = validate_edit(
+            let compile = compile_arg(&req);
+            let (v, glb) = validate_edit_inner(
                 str_arg(&req, "code").unwrap_or(""),
                 &selection_arg(&req),
                 str_arg(&req, "instruction").unwrap_or(""),
+                compile,
             );
             let mut out = json!({
                 "ok": v.ok,
@@ -284,6 +348,7 @@ pub fn ai_call(request: &str) -> String {
             if let Some(e) = v.error {
                 out["error"] = json!(e);
             }
+            attach_glb(&mut out, glb, compile);
             out
         }
         "describe" => json!({
@@ -431,6 +496,94 @@ mod tests {
         let long = describe_result(false, Some(&"bad\n".repeat(200)));
         assert!(long.starts_with("Sorry, I couldn't apply that: bad bad"));
         assert!(long.chars().count() < 200);
+    }
+
+    const ANIMATED: &str = "const roof = new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), new THREE.MeshStandardMaterial());\nroof.name = 'Roof';\nscene.add(roof);\nfunction animate(t) { roof.rotation.y = t; }";
+
+    fn glb_of(r: &Value) -> Vec<u8> {
+        crate::kernels::decode_base64_str(r["glb"].as_str().expect("glb"), 64 << 20).unwrap()
+    }
+
+    #[test]
+    fn validate_compile_returns_the_glb_compile_would_produce() {
+        for code in [BASE, ANIMATED] {
+            let r: Value = serde_json::from_str(&ai_call(
+                &json!({"op": "validate", "code": code, "selection": "Roof", "instruction": "x",
+                        "compile": true})
+                .to_string(),
+            ))
+            .unwrap();
+            assert_eq!(r["ok"], true, "{r}");
+            let glb = glb_of(&r);
+            assert_eq!(r["glbBytes"], json!(glb.len()));
+            assert_eq!(r["bakeAnimations"], true);
+            assert_eq!(&glb[0..4], b"glTF");
+            let compiled = crate::transcode_three_to_glb(code).unwrap();
+            assert_eq!(glb, compiled, "validate+compile GLB must equal ThreeCompiler.compile");
+        }
+        // bakeAnimations: false matches the unbaked compile.
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": ANIMATED, "instruction": "x", "compile": true,
+                    "bakeAnimations": false})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["bakeAnimations"], false);
+        assert_eq!(
+            glb_of(&r),
+            crate::transcode_three_to_glb_with_options(ANIMATED, false).unwrap()
+        );
+    }
+
+    #[test]
+    fn validate_compile_is_backward_compatible_and_skips_rejected_edits() {
+        // No `compile`: same response as before (no GLB).
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": BASE, "instruction": "x"}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        assert!(r.get("glb").is_none() && r.get("glbBytes").is_none());
+        // Rejected (lost selection / compile error): never a GLB.
+        let lost: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": BASE, "selection": "Lamp", "instruction": "red",
+                    "compile": true})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(lost["ok"], false);
+        assert!(lost.get("glb").is_none());
+        let broken: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": "scene.add(new THREE.Nope());", "instruction": "x",
+                    "compile": true})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(broken["ok"], false);
+        assert!(broken.get("glb").is_none());
+        // The Rust API agrees with the JSON op.
+        let (v, glb) = validate_edit_compiled(BASE, &["Roof".to_string()], "x", true);
+        assert!(v.ok);
+        assert_eq!(v, validate_edit(BASE, &["Roof".to_string()], "x"));
+        assert_eq!(glb.unwrap(), crate::transcode_three_to_glb(BASE).unwrap());
+    }
+
+    #[test]
+    fn image_validate_compile_returns_the_compiled_glb() {
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "image_validate", "code": BASE, "compile": true}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(glb_of(&r), crate::transcode_three_to_glb(BASE).unwrap());
+        let plain: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "image_validate", "code": BASE}).to_string(),
+        ))
+        .unwrap();
+        assert!(plain.get("glb").is_none());
+        let (v, glb) = crate::ai_image::validate_image_scene_compiled(BASE, true);
+        assert_eq!(v, crate::ai_image::validate_image_scene(BASE));
+        assert!(glb.is_some());
     }
 
     #[test]

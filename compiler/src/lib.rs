@@ -418,6 +418,28 @@ pub fn validate_three_script(script: &str) -> Result<SceneGraph, String> {
     with_three_engine(|engine| engine.execute(script))
 }
 
+/// Validates a Three.js script and compiles it to GLB from the **same** evaluation: returns the
+/// [`SceneGraph`] [`validate_three_script`] would return plus the GLB bytes
+/// [`transcode_three_to_glb_with_options`] would return (with the same `bake_animations`). Used
+/// by AI edit validation so an accepted edit is not compiled a second time.
+#[cfg(feature = "boa")]
+pub fn validate_three_script_with_glb(
+    script: &str,
+    bake_animations: bool,
+) -> Result<(SceneGraph, Vec<u8>), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        let scene = crate::node_engine::execute(script)?;
+        let glb = crate::node_engine::compile_glb_with_options(script, bake_animations)?;
+        return Ok((scene, glb));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
+    with_three_engine(|engine| engine.execute_and_compile_glb(script, bake_animations))
+}
+
 /// Evaluates a Three.js script at each timestamp in `sample_times_sec` via the active JS engine.
 #[cfg(feature = "boa")]
 pub fn execute_three_script_time_series(

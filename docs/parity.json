@@ -6340,6 +6340,28 @@
       }
     },
     {
+      "id": "runtime:ai-edit-single-compile",
+      "category": "runtime",
+      "name": "editScene() / compileFromImage() compile each accepted edit once (validated model is hot-swapped, no second compile)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_ai_test.ts",
+          "notes": "dryRunCompile() uses transferMode 'structured' and executeCompiled() loads the validated dry-run model through el.executeScript() (one-shot __tlPrecompiledScript stash; exact code/sandbox/kits/limits/texture-pack match), keeping the live worker for animated scripts. Dedicated runner-count coverage: three-live/tests/ai_single_compile_test.ts (google/three-live#390)."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AIEditorTests.swift",
+          "notes": "AIEditor.applyCompiledScene(code, glb) (optional): validate / image_validate run with compile: true and the GLB from the same evaluation (byte-identical to ThreeCompiler.compile) is handed over instead of applyScene(code). nil keeps the previous applyScene path; GLB is used only for the exact accepted code and compiledSceneBakesAnimations option."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ai/ThreeLiveAIEditorTest.kt",
+          "notes": "ThreeLiveAIEditor.applyCompiledScene (optional suspend (code, glb)): same contract as iOS; byte-identical to ThreeCompiler.compileToBytes. Shared core: ai_call validate/image_validate {compile: true, bakeAnimations} -> glb (base64), glbBytes (compiler/src/ai_edit.rs, ThreeEngine::execute_and_compile_glb)."
+        }
+      }
+    },
+    {
       "id": "method:registerEffectComposer",
       "category": "method",
       "name": "registerEffectComposer(effectComposer)",

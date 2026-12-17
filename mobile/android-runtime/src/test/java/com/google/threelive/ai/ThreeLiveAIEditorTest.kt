@@ -20,6 +20,7 @@ import com.google.threelive.MiniJson
 import com.google.threelive.ThreeLiveCapabilities
 import com.google.threelive.WorldUnderstanding
 import com.google.threelive.gemini.GeminiLiveTransport
+import com.google.threelive.gemini.LiveBase64
 import com.google.threelive.gemini.PcmAudioSink
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -68,10 +69,30 @@ class ThreeLiveAIEditorTest {
   /** Minimal stand-in for the Rust core. Scripts containing `BROKEN` fail validation. */
   private class FakeCore : AICore {
     val ops = CopyOnWriteArrayList<String>()
+    val requests = CopyOnWriteArrayList<Map<String, Any?>>()
 
     override suspend fun call(request: Map<String, Any?>): Map<String, Any?> {
       val op = request["op"] as String
       ops += op
+      requests += request
+      val out = respond(op, request)
+      // `compile: true` on an accepted validate returns the GLB from the same evaluation.
+      return if (
+        (op == "validate" || op == "image_validate") &&
+          request["compile"] == true &&
+          out["ok"] == true
+      ) {
+        out +
+          mapOf(
+            "glb" to LiveBase64.encode(fakeGlb(request["code"] as String)),
+            "bakeAnimations" to (request["bakeAnimations"] ?: true),
+          )
+      } else {
+        out
+      }
+    }
+
+    private fun respond(op: String, request: Map<String, Any?>): Map<String, Any?> {
       return when (op) {
         "messages" ->
           mapOf(
@@ -277,6 +298,8 @@ class ThreeLiveAIEditorTest {
 
   companion object {
     val SCENE = listOf("Chair_Left", "Chair_Middle", "Chair_Right", "Sofa")
+
+    fun fakeGlb(code: String) = "glTF:$code".toByteArray()
   }
 
   private class Scripted(vararg replies: String) : AIProvider {
@@ -348,6 +371,105 @@ class ThreeLiveAIEditorTest {
     assertEquals(base, editor.source)
     assertEquals(base, applied.last())
     assertFalse(editor.undo())
+  }
+
+  @Test
+  fun acceptedEditIsCompiledOnceViaApplyCompiledScene() = runBlocking {
+    val applied = CopyOnWriteArrayList<String>()
+    val compiled = CopyOnWriteArrayList<Pair<String, String>>()
+    val core = FakeCore()
+    val editor =
+      ThreeLiveAIEditor(base, Scripted(fenced("BROKEN"), fenced(red)), { applied += it }, core)
+    editor.applyCompiledScene = { code, glb -> compiled += code to String(glb) }
+    val result = editor.editScene("make it red", listOf("Roof"))
+    assertTrue(result.error, result.applied)
+    assertEquals(1, result.repairs)
+    val validates = core.requests.filter { it["op"] == "validate" }
+    // One sandbox evaluation per candidate; none extra to load the accepted one.
+    assertEquals(2, validates.size)
+    assertTrue(validates.all { it["compile"] == true && it["bakeAnimations"] == true })
+    assertEquals(emptyList<String>(), applied.toList())
+    assertEquals(listOf(red to "glTF:$red"), compiled.toList())
+    assertEquals(red, editor.source)
+    // Undo still recompiles through applyScene (no cached GLB for the restored source).
+    assertTrue(editor.undo())
+    assertEquals(listOf(base), applied.toList())
+  }
+
+  @Test
+  fun precompiledPathFallsBackAndRollsBack() = runBlocking {
+    // No applyCompiledScene: no GLB requested; applyScene compiles as before.
+    val core = FakeCore()
+    val applied = CopyOnWriteArrayList<String>()
+    val plain = ThreeLiveAIEditor(base, Scripted(fenced(red)), { applied += it }, core)
+    assertTrue(plain.editScene("make it red").applied)
+    assertNull(core.requests.last { it["op"] == "validate" }["compile"])
+    assertEquals(listOf(red), applied.toList())
+
+    // dryRun: no GLB requested, nothing applied.
+    val compiled = CopyOnWriteArrayList<String>()
+    val dry = ThreeLiveAIEditor(base, Scripted(fenced(red)), { applied += it }, core)
+    dry.applyCompiledScene = { code, _ -> compiled += code }
+    assertTrue(dry.editScene("make it red", dryRun = true).applied)
+    assertNull(core.requests.last { it["op"] == "validate" }["compile"])
+    assertTrue(compiled.isEmpty())
+
+    // bakeAnimations is forwarded, and a GLB with other options is never handed over.
+    val unbaked = ThreeLiveAIEditor(base, Scripted(fenced(red)), { applied += it }, core)
+    unbaked.compiledSceneBakesAnimations = false
+    unbaked.applyCompiledScene = { code, _ -> compiled += code }
+    assertTrue(unbaked.editScene("make it red").applied)
+    assertEquals(false, core.requests.last { it["op"] == "validate" }["bakeAnimations"])
+    assertEquals(listOf(red), compiled.toList())
+    assertNull(
+      ThreeLiveAIEditor.compiledScene(
+        mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to false),
+        red,
+        true,
+      )
+    )
+    assertNotNull(
+      ThreeLiveAIEditor.compiledScene(
+        mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to true),
+        red,
+        true,
+      )
+    )
+
+    // Load failure in applyCompiledScene rolls back through applyScene(base).
+    val rollback = CopyOnWriteArrayList<String>()
+    val failing = ThreeLiveAIEditor(base, Scripted(fenced(red)), { rollback += it }, core)
+    failing.applyCompiledScene = { _, _ -> throw IllegalStateException("viewer limits exceeded") }
+    val r = failing.editScene("make it red")
+    assertFalse(r.applied)
+    assertTrue(r.error!!.contains("compiled but failed to load"))
+    assertEquals(listOf(base), rollback.toList())
+    assertEquals(base, failing.source)
+  }
+
+  @Test
+  fun compileFromImageIsCompiledOnceViaApplyCompiledScene() = runBlocking {
+    val core = FakeCore()
+    val applied = CopyOnWriteArrayList<String>()
+    val compiled = CopyOnWriteArrayList<Pair<String, String>>()
+    val desk = "const desk = new THREE.Mesh(); desk.name = 'Desk'; scene.add(desk);"
+    // Turn 0 compiles with a warning (best candidate), turn 1 is broken -> falls back to turn 0.
+    val editor =
+      ThreeLiveAIEditor(
+        "",
+        Scripted(fenced("WARN_SCENE $desk"), fenced("BROKEN")),
+        { applied += it },
+        core,
+      )
+    editor.applyCompiledScene = { code, glb -> compiled += code to String(glb) }
+    val res = editor.compileFromImage("data:image/png;base64,AAAA")
+    assertTrue(res.error, res.applied)
+    assertEquals("WARN_SCENE $desk", res.code)
+    val validates = core.requests.filter { it["op"] == "image_validate" }
+    assertEquals(2, validates.size)
+    assertTrue(validates.all { it["compile"] == true })
+    assertEquals(emptyList<String>(), applied.toList())
+    assertEquals(listOf(res.code to "glTF:${res.code}"), compiled.toList())
   }
 
   @Test

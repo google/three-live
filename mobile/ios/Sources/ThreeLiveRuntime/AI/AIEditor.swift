@@ -501,6 +501,24 @@ public final class AIEditor: @unchecked Sendable {
 
   public var provider: AIProvider
   private let applyScene: (String) async throws -> Void
+  private var _applyCompiledScene: ((String, Data) async throws -> Void)?
+  private var _compiledSceneBakesAnimations = true
+  /// Optional precompiled hot-swap path. When set, `editScene` / `compileFromImage` ask the core
+  /// to return the GLB from the same evaluation that validates the accepted script and call this
+  /// with `(code, glb)` instead of `applyScene(code)`, so the accepted edit is compiled only once.
+  /// The GLB is byte-identical to `ThreeCompiler.compile(code)` (with `animate(t)` baked unless
+  /// `compiledSceneBakesAnimations` is `false`). Leave `nil` (the default) to keep compiling in
+  /// `applyScene`; undo, rollback, and texture re-applies always use `applyScene`.
+  public var applyCompiledScene: ((String, Data) async throws -> Void)? {
+    get { locked { _applyCompiledScene } }
+    set { locked { _applyCompiledScene = newValue } }
+  }
+  /// Whether the GLB handed to `applyCompiledScene` bakes `animate(t)` (default `true`, matching
+  /// `ThreeCompiler.compile`). A GLB compiled with other options is never handed over.
+  public var compiledSceneBakesAnimations: Bool {
+    get { locked { _compiledSceneBakesAnimations } }
+    set { locked { _compiledSceneBakesAnimations = newValue } }
+  }
   private let core: AICore
   private let lock = NSLock()
   private var _source: String
@@ -877,6 +895,8 @@ public final class AIEditor: @unchecked Sendable {
     var error: String?
     var warnings: [String] = []
     var repairs = 0
+    let precompileBake = dryRun ? nil : precompileOption()
+    var compiled: CompiledScene?
     do {
       var req: [String: Any] = ["op": "messages", "source": base, "instruction": text]
       if let sel = sel { req["selection"] = sel }
@@ -894,6 +914,7 @@ public final class AIEditor: @unchecked Sendable {
         code = try await core.call(["op": "extract", "reply": reply])["code"] as? String ?? ""
         var vreq: [String: Any] = ["op": "validate", "code": code, "instruction": text]
         if let sel = sel { vreq["selection"] = sel }
+        if let bake = precompileBake { vreq["compile"] = true; vreq["bakeAnimations"] = bake }
         let v = try await core.call(vreq)
         if isSuperseded() {
           return finish(
@@ -905,6 +926,7 @@ public final class AIEditor: @unchecked Sendable {
         warnings = v["warnings"] as? [String] ?? []
         error =
           (v["ok"] as? Bool) == true ? nil : (v["error"] as? String ?? "The edit was rejected.")
+        compiled = error == nil ? Self.compiledScene(v, code: code, bake: precompileBake) : nil
         if error == nil { break }
         if turn < allowed {
           repairs += 1
@@ -923,7 +945,7 @@ public final class AIEditor: @unchecked Sendable {
     }
     if error == nil && !dryRun {
       do {
-        try await applyScene(code)
+        try await applyAccepted(code, compiled)
         locked {
           history.append(base)
           if history.count > Self.maxHistory { history.removeFirst() }
@@ -986,7 +1008,9 @@ public final class AIEditor: @unchecked Sendable {
     var error: String?
     var warnings: [String] = []
     var repairs = 0
-    var bestCandidate: (code: String, warnings: [String])?
+    var bestCandidate: (code: String, warnings: [String], compiled: CompiledScene?)?
+    let precompileBake = dryRun ? nil : precompileOption()
+    var compiled: CompiledScene?
     do {
       var req: [String: Any] = [
         "op": "image_messages",
@@ -1009,7 +1033,9 @@ public final class AIEditor: @unchecked Sendable {
               error: Self.imageSuperseded))
         }
         code = try await core.call(["op": "extract", "reply": reply])["code"] as? String ?? ""
-        let v = try await core.call(["op": "image_validate", "code": code])
+        var vreq: [String: Any] = ["op": "image_validate", "code": code]
+        if let bake = precompileBake { vreq["compile"] = true; vreq["bakeAnimations"] = bake }
+        let v = try await core.call(vreq)
         if isSuperseded() {
           return finishImage(
             cleanPrompt,
@@ -1021,8 +1047,9 @@ public final class AIEditor: @unchecked Sendable {
         error =
           (v["ok"] as? Bool) == true
           ? nil : (v["error"] as? String ?? "The generated scene was rejected.")
+        compiled = error == nil ? Self.compiledScene(v, code: code, bake: precompileBake) : nil
         if error == nil {
-          bestCandidate = (code: code, warnings: warnings)
+          bestCandidate = (code: code, warnings: warnings, compiled: compiled)
         }
         if error == nil && warnings.isEmpty { break }
         if turn < allowed {
@@ -1042,12 +1069,13 @@ public final class AIEditor: @unchecked Sendable {
     if error != nil, let best = bestCandidate {
       code = best.code
       warnings = best.warnings
+      compiled = best.compiled
       error = nil
     }
 
     if error == nil && !dryRun {
       do {
-        try await applyScene(code)
+        try await applyAccepted(code, compiled)
         locked {
           if !base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             history.append(base)
@@ -1179,6 +1207,38 @@ public final class AIEditor: @unchecked Sendable {
     locked { _source = prev }
     texturesLoaded(prev)
     return true
+  }
+
+  /// GLB the core compiled while validating `code` (one evaluation for validate + load).
+  struct CompiledScene {
+    let code: String
+    let glb: Data
+    let bakeAnimations: Bool
+  }
+
+  /// `bakeAnimations` for a precompiled validate, or `nil` when no `applyCompiledScene` is set.
+  private func precompileOption() -> Bool? {
+    locked { _applyCompiledScene == nil ? nil : _compiledSceneBakesAnimations }
+  }
+
+  /// The GLB in an accepted `validate` / `image_validate` response for exactly `code`, compiled
+  /// with the requested options.
+  static func compiledScene(_ v: [String: Any], code: String, bake: Bool?) -> CompiledScene? {
+    guard let bake, (v["bakeAnimations"] as? Bool) == bake, let b64 = v["glb"] as? String,
+      let glb = Data(base64Encoded: b64), !glb.isEmpty
+    else { return nil }
+    return CompiledScene(code: code, glb: glb, bakeAnimations: bake)
+  }
+
+  /// Loads an accepted script: the precompiled GLB via `applyCompiledScene` when it is still valid
+  /// (same code and options), otherwise `applyScene(code)`.
+  private func applyAccepted(_ code: String, _ compiled: CompiledScene?) async throws {
+    let (fn, bake) = locked { (_applyCompiledScene, _compiledSceneBakesAnimations) }
+    if let fn, let compiled, compiled.code == code, compiled.bakeAnimations == bake {
+      try await fn(code, compiled.glb)
+    } else {
+      try await applyScene(code)
+    }
   }
 
   /// Starts background texture generation for `code`; re-applies it if it is still current.
