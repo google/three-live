@@ -1850,7 +1850,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
    * functions, non-finite numbers, cycles, and prototype keys. Never recurses
    * deeper than 32 levels, so hostile nesting cannot exhaust the native stack.
    */
-  const toSafeJson = function (value: unknown): any {
+  const toSafeJsonRaw = function (
+    value: unknown,
+    names?: Map<object, string>,
+  ): any {
     // Fast path: most nodes carry no `userData.xr` / `interactivity`.
     if (value === undefined || value === null) return null;
     let budget = 20000;
@@ -1862,8 +1865,14 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         return v;
       if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
       if (v instanceof Object3D) {
-        if (!v.name) v.name = `Node_ref_${++autoNodeId}`;
-        return v.name;
+        if (v.name) return v.name;
+        let n = names?.get(v);
+        if (!n) {
+          n = `Node_ref_${++autoNodeId}`;
+          if (names) names.set(v, n);
+          else v.name = n;
+        }
+        return n;
       }
       if (v instanceof Vector3) {
         return [
@@ -1929,7 +1938,13 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     };
   };
 
-  const extractSceneRawFn = function () {
+  // `{trace: false}` skips interactivity callback tracing (which invokes user
+  // handlers) and avoids mutating unnamed `Object3D.name` or rasterizing lazy
+  // deferred procedural textures, so the scene stays pristine for GLB export.
+  const extractSceneRawFn = function (opts?: {trace?: boolean}) {
+    const autoNames =
+      opts?.trace === false ? new Map<object, string>() : undefined;
+    const toSafeJson = (v: unknown) => toSafeJsonRaw(v, autoNames);
     const rawMeshes: any[] = [];
     const materials: any[] = [];
     const lights: any[] = [];
@@ -1983,11 +1998,22 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           if (typeof r.userData?.sourceUri === 'string' && r.userData.sourceUri) {
             return r.userData.sourceUri;
           }
+          const img = r.image;
+          if (
+            autoNames &&
+            img &&
+            typeof img === 'object' &&
+            Object.getOwnPropertyDescriptor(img, '_data')?.get
+          ) {
+            let k = autoNames.get(img);
+            if (!k) autoNames.set(img, (k = `tl:${autoNames.size}`));
+            return k;
+          }
           if (typeof r.source === 'string' && r.source) return r.source;
-          if (typeof r.image === 'string' && r.image) return r.image;
-          if (r.image && typeof r.image.toDataURL === 'function') {
+          if (typeof img === 'string' && img) return img;
+          if (img && typeof img.toDataURL === 'function') {
             try {
-              const d = r.image.toDataURL('image/png');
+              const d = img.toDataURL('image/png');
               if (typeof d === 'string' && d.startsWith('data:')) return d;
             } catch {}
           }
@@ -2636,7 +2662,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             }
           }
           rawMeshes.push({
-            name: node.name || `Mesh_${rawMeshes.length}`,
+            name: autoNames?.get(node) || node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
             raw_normals: geo.attributes.normal
               ? geo.attributes.normal.array
@@ -2699,7 +2725,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         }
       }
       rawNodes.push({
-        name: typeof node.name === 'string' ? node.name.slice(0, 1024) : '',
+        name: (
+          autoNames?.get(node) ||
+          (typeof node.name === 'string' ? node.name : '')
+        ).slice(0, 1024),
         parent: parentIdx,
         translation,
         rotation,
@@ -2824,10 +2853,15 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               chain.push(cur);
             }
             const m = new Matrix4();
+            const local = new Matrix4();
             for (let ci = chain.length - 1; ci >= 0; ci--) {
               const cObj = chain[ci]!;
-              cObj.updateMatrix();
-              m.multiply(cObj.matrix);
+              // Read-only: honor hand-set matrices (matrixAutoUpdate = false).
+              m.multiply(
+                cObj.matrixAutoUpdate === false
+                  ? cObj.matrix
+                  : local.compose(cObj.position, cObj.quaternion, cObj.scale),
+              );
             }
             tx = fin(m.elements[12], tx);
             ty = fin(m.elements[13], ty);
@@ -3021,6 +3055,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       }
     }
 
+    let hasFnCb = false;
     for (let i = 0; i < rawNodes.length; i++) {
       const rn = rawNodes[i];
       const explicitName =
@@ -3202,9 +3237,11 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           liveInter &&
             typeof liveInter === 'object' &&
             !Array.isArray(liveInter) &&
-            Array.from(CALLBACK_TRIGGERS).some(
-              (ck) => typeof liveInter[ck] === 'function',
-            ),
+            Array.from(CALLBACK_TRIGGERS).some((ck) => {
+              const fn = typeof liveInter[ck] === 'function';
+              if (fn && ck !== 'update') hasFnCb = true;
+              return fn;
+            }),
         );
         for (const key of Object.keys(interObj)) {
           if (!VALID_TRIGGERS.has(key)) {
@@ -3268,6 +3305,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     // Without any authored interactivity the compiler emits nothing; skip
     // building per-node stubs (a measurable cost for large hierarchies).
     let interactivityExt: Record<string, unknown> | null = null;
+    let traceSkipped = false;
     if (anyNodeInteractivity || hasSceneGraph) {
       const nodeStubs = rawNodes.map((n, i) => ({
         name: n.name,
@@ -3288,28 +3326,32 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       }));
       const cbTracer = getSharedRegistry().traceInteractivityCallbacks;
       if (typeof cbTracer === 'function') {
-        cbTracer({
-          scene: activeScene,
-          nodeObjects: rawNodeObjects,
-          gltfNodes: nodeStubs,
-          materialObjects: materialRefs,
-          gltfMaterials: materials,
-          gltfAnimations: Array.isArray(activeScene.animations)
-            ? activeScene.animations
-            : [],
-          budgetMs: Math.min(
-            500,
-            Math.max(50, Math.floor(securityLimits.maxExecTimeMs / 4)),
-          ),
-          recordDiagnostic: (d: {
-            code: string;
-            message: string;
-            hint?: string;
-            nodeName?: string;
-          }) => {
-            pushDiag(d.code, d.message, d.hint || '', d.nodeName);
-          },
-        });
+        if (autoNames) {
+          traceSkipped = hasFnCb;
+        } else {
+          cbTracer({
+            scene: activeScene,
+            nodeObjects: rawNodeObjects,
+            gltfNodes: nodeStubs,
+            materialObjects: materialRefs,
+            gltfMaterials: materials,
+            gltfAnimations: Array.isArray(activeScene.animations)
+              ? activeScene.animations
+              : [],
+            budgetMs: Math.min(
+              500,
+              Math.max(50, Math.floor(securityLimits.maxExecTimeMs / 4)),
+            ),
+            recordDiagnostic: (d: {
+              code: string;
+              message: string;
+              hint?: string;
+              nodeName?: string;
+            }) => {
+              pushDiag(d.code, d.message, d.hint || '', d.nodeName);
+            },
+          });
+        }
       }
       interactivityExt = compileInteractivityGraph(
         nodeStubs,
@@ -3575,6 +3617,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       env_xr_json: Object.keys(envXr).length > 0 ? JSON.stringify(envXr) : null,
       diagnostics_json:
         diagnostics.length > 0 ? JSON.stringify(diagnostics) : null,
+      ...(traceSkipped ? {trace_skipped: true} : {}),
       camera: {
         fov: activeCam.fov || 45,
         position: activeCam.position

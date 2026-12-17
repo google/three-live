@@ -235,6 +235,223 @@ pub(crate) fn attach_glb(
     }
 }
 
+fn is_line_col_atom(s: &[u8]) -> bool {
+    s == b"?" || (!s.is_empty() && s.iter().all(u8::is_ascii_digit))
+}
+
+/// Returns the byte index of the first `:` when `bytes` ends with `:<line>:<col>` (each component
+/// non-empty ASCII digits or `?`, matching Boa's `:?:?`), scanning strictly backward across only
+/// the trailing location suffix.
+fn line_col_suffix_start(bytes: &[u8]) -> Option<usize> {
+    let mut i = bytes.len();
+    while i > 0 && bytes[i - 1] != b':' {
+        if !bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b'?' {
+            return None;
+        }
+        i -= 1;
+    }
+    if i == 0 || !is_line_col_atom(&bytes[i..]) {
+        return None;
+    }
+    let col_colon = i - 1;
+    i = col_colon;
+    while i > 0 && bytes[i - 1] != b':' {
+        if !bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b'?' {
+            return None;
+        }
+        i -= 1;
+    }
+    if i == 0 || !is_line_col_atom(&bytes[i..col_colon]) {
+        return None;
+    }
+    Some(i - 1)
+}
+
+#[derive(Clone, Copy)]
+struct CloseInfo {
+    close_idx: usize,
+    loc_colon_start: Option<usize>,
+    /// Rightmost byte index `< loc_colon_start` that is not an ASCII digit.
+    last_non_digit: Option<usize>,
+}
+
+/// Per-line stack-frame matcher with a monotonically advancing `')'` cache so scanning all
+/// `" at "` occurrences on a line is strictly `O(N)` even on adversarial inputs.
+struct LineScan<'a> {
+    line: &'a str,
+    cached_close: Option<CloseInfo>,
+    no_more_close: bool,
+}
+
+impl<'a> LineScan<'a> {
+    fn new(line: &'a str) -> Self {
+        Self { line, cached_close: None, no_more_close: false }
+    }
+
+    fn next_close(&mut self, from: usize) -> Option<CloseInfo> {
+        if let Some(info) = self.cached_close {
+            if info.close_idx >= from {
+                return Some(info);
+            }
+        }
+        if self.no_more_close {
+            return None;
+        }
+        let bytes = self.line.as_bytes();
+        let Some(rel) = bytes[from..].iter().position(|&b| b == b')') else {
+            self.no_more_close = true;
+            return None;
+        };
+        let close_idx = from + rel;
+        let loc_colon_start = line_col_suffix_start(&bytes[..close_idx]);
+        let last_non_digit =
+            loc_colon_start.and_then(|c| bytes[..c].iter().rposition(|b| !b.is_ascii_digit()));
+        let info = CloseInfo { close_idx, loc_colon_start, last_non_digit };
+        self.cached_close = Some(info);
+        Some(info)
+    }
+
+    fn is_stack_frame(&mut self, start: usize, allow_bare_tag: bool) -> bool {
+        let bytes = self.line.as_bytes();
+        let mut p = start;
+        // Collect at most 4 whitespace-separated tokens before `(` (e.g. `new Foo [as Bar]`).
+        let mut toks = [""; 4];
+        let mut ntok = 0usize;
+        let mut first_end = start;
+        let mut open = None;
+        while p < bytes.len() {
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p >= bytes.len() {
+                break;
+            }
+            if bytes[p] == b'(' {
+                open = Some(p);
+                break;
+            }
+            let t_start = p;
+            while p < bytes.len() && !bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if ntok == 0 {
+                first_end = p;
+            }
+            if ntok == 4 {
+                break;
+            }
+            toks[ntok] = &self.line[t_start..p];
+            ntok += 1;
+        }
+
+        if ntok > 0 {
+            let first = toks[0];
+            // Bare location frame: `at file.js:10:5`, `at <anonymous>:1:1`, `at :?:?`.
+            // Reject non-empty all-digit prefixes so timestamps like `12:30:45` stay intact.
+            if let Some(c) = line_col_suffix_start(first.as_bytes()) {
+                if c == 0 || !first.as_bytes()[..c].iter().all(u8::is_ascii_digit) {
+                    return true;
+                }
+            }
+            if allow_bare_tag {
+                if matches!(first, "native" | "<main>" | "<anonymous>") {
+                    let after = self.line[first_end..].trim_start();
+                    if after.is_empty() || after.starts_with("at ") || after.starts_with('(') {
+                        return true;
+                    }
+                }
+                if first.starts_with('/') {
+                    let tail = self.line[start..].trim_end();
+                    if line_col_suffix_start(tail.as_bytes()).is_some() {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Parenthesized frame (named or anonymous), e.g. `at (unknown at :30:227194)`,
+        // `at Ow (unknown at :30:227194)`, `at Object.foo [as bar] (a.js:1:2)`, `at fn (native)`.
+        let Some(open) = open else {
+            return false;
+        };
+        if ntok >= 2
+            && toks[ntok - 2] == "[as"
+            && toks[ntok - 1].len() > 1
+            && toks[ntok - 1].ends_with(']')
+        {
+            ntok -= 2;
+        }
+        let prefix_ok = match &toks[..ntok] {
+            [] => true,
+            [a] => !matches!(*a, "at" | "in" | "of") && !a.contains(',') && !a.contains(';'),
+            [kw, b] => {
+                matches!(*kw, "new" | "async" | "get" | "set")
+                    && !b.contains(',')
+                    && !b.contains(';')
+            }
+            _ => false,
+        };
+        if !prefix_ok {
+            return false;
+        }
+        let inner_start = open + 1;
+        let Some(info) = self.next_close(inner_start) else {
+            return false;
+        };
+        if info.close_idx - inner_start == "native".len()
+            && &self.line[inner_start..info.close_idx] == "native"
+        {
+            return true;
+        }
+        if let Some(colon_idx) = info.loc_colon_start {
+            if colon_idx >= inner_start
+                && (colon_idx == inner_start
+                    || info.last_non_digit.is_some_and(|idx| idx >= inner_start))
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The part of a script error worth showing the code model: the message, without the
+/// (minified, engine-internal) JS stack frames. Runs in `O(N)` time on untrusted input.
+pub(crate) fn model_error(e: String) -> String {
+    let mut out = String::new();
+    for line in e.lines() {
+        let trimmed = line.trim_start();
+        let lead = line.len() - trimmed.len();
+        let mut scan = LineScan::new(line);
+        if trimmed.starts_with("at ") && scan.is_stack_frame(lead + 3, true) {
+            break;
+        }
+        // Frames appended on the same line (`... at f (unknown at :30:227194) at g ...`).
+        let mut kept = line;
+        let mut truncated = false;
+        for (i, _) in line.match_indices(" at ") {
+            if scan.is_stack_frame(i + 4, false) {
+                kept = &line[..i];
+                truncated = true;
+                break;
+            }
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(kept);
+        if truncated {
+            break;
+        }
+    }
+    let out = out.trim_end().to_string();
+    if out.is_empty() {
+        e
+    } else {
+        out
+    }
+}
+
 fn validate_edit_inner(
     code: &str,
     selection: &[String],
@@ -261,7 +478,7 @@ fn validate_edit_inner(
     }
     let (scene, glb) = match run_scene(code, compile) {
         Ok(s) => s,
-        Err(e) => return fail(e),
+        Err(e) => return fail(model_error(e)),
     };
     let warnings: Vec<String> = scene
         .diagnostics
@@ -537,6 +754,7 @@ mod tests {
 
     #[test]
     fn validate_compile_returns_the_glb_compile_would_produce() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         for code in [BASE, ANIMATED] {
             let r: Value = serde_json::from_str(&ai_call(
                 &json!({"op": "validate", "code": code, "selection": "Roof", "instruction": "x",
@@ -568,6 +786,7 @@ mod tests {
 
     #[test]
     fn validate_compile_is_backward_compatible_and_skips_rejected_edits() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         // No `compile`: same response as before (no GLB).
         let r: Value = serde_json::from_str(&ai_call(
             &json!({"op": "validate", "code": BASE, "instruction": "x"}).to_string(),
@@ -620,10 +839,15 @@ mod tests {
         ("vanilla/anim_12", include_str!("../../evals/scripts/vanilla/anim_12.js")),
         ("manual-matrix", MANUAL_MATRIX),
         ("animated", ANIMATED),
+        // Multi-plane TL308 overlaps (used to flip between faces via HashMap order in
+        // `spatial_lint.rs`, plus `xr_03` exercises a light/material toggle callback).
+        ("fixtures/n1_kitchen", include_str!("../../evals/fixtures/n1_kitchen.js")),
+        ("vanilla/xr_03", include_str!("../../evals/scripts/vanilla/xr_03.js")),
     ];
 
     #[test]
     fn validate_glb_is_byte_identical_for_interactive_and_manual_matrix_scripts() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
         for (name, code) in BYTE_IDENTITY_SCRIPTS {
             for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
@@ -640,7 +864,7 @@ mod tests {
                             glb.len(),
                             separate.len()
                         );
-                        // The validation scene graph is unaffected by serializing first.
+                        // Pre-serialization extraction matches plain validation without mutating the scene.
                         let plain = crate::validate_three_script(code).unwrap();
                         let names = |s: &crate::SceneGraph| {
                             (
@@ -650,20 +874,159 @@ mod tests {
                             )
                         };
                         assert_eq!(names(&scene), names(&plain), "{name}: scene graph changed");
+                        if *name == "manual-matrix" {
+                            assert_eq!(
+                                scene.lights[0].direction, plain.lights[0].direction,
+                                "manual-matrix SpotLight direction changed"
+                            );
+                        }
+                        // The accept/reject decision and warnings match the plain validators in
+                        // both Embed and Defer modes.
+                        assert_eq!(
+                            validate_edit_compiled(code, &[], "x", bake).0,
+                            validate_edit(code, &[], "x"),
+                            "{name} ({mode:?}, bake={bake}): edit validation changed"
+                        );
+                        assert_eq!(
+                            crate::ai_image::validate_image_scene_compiled(code, bake).0,
+                            crate::ai_image::validate_image_scene(code),
+                            "{name} ({mode:?}, bake={bake}): image validation changed"
+                        );
                     });
                 }
             }
-            // The accept/reject decision and warnings match the plain validators.
-            assert_eq!(
-                validate_edit_compiled(code, &[], "x", true).0,
-                validate_edit(code, &[], "x")
-            );
-            assert_eq!(
-                crate::ai_image::validate_image_scene_compiled(code, true).0,
-                crate::ai_image::validate_image_scene(code),
-                "{name}: image validation changed"
-            );
         }
+    }
+
+    #[test]
+    fn validate_glb_unnamed_object_refs_stay_byte_identical() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        let cases: &[(&str, &str)] = &[
+            (
+                "unnamed-target-before-btn",
+                "const t = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 b.name = 'Btn'; b.position.x = 2;\n\
+                 b.userData.interactivity = { onSelect: { action: 'toggleVisibility', target: t } };\n\
+                 scene.add(t, b);",
+            ),
+            (
+                "same-node-xr-and-asset-refs",
+                "const h = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 h.name = 'Holder';\n\
+                 const x = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const y = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 x.position.x = 2; y.position.x = 4;\n\
+                 h.userData.xr = { ref: x }; h.userData.asset = { ref: y };\n\
+                 scene.add(h, x, y);",
+            ),
+            (
+                "unnamed-sprite-ref",
+                "const h = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 h.name = 'Holder';\n\
+                 const s = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xffffff }));\n\
+                 s.position.y = 2; h.userData.xr = { ref: s };\n\
+                 scene.add(h, s);",
+            ),
+            (
+                "unnamed-mesh-in-scene-fog",
+                "const m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 scene.userData.xr = { fog: { ref: m } };\n\
+                 scene.add(m);",
+            ),
+            (
+                "animate-branches-on-unnamed-target",
+                "const t = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 b.name = 'Btn'; b.position.x = 2;\n\
+                 b.userData.interactivity = { onSelect: { action: 'toggleVisibility', target: t } };\n\
+                 scene.add(t, b);\n\
+                 function animate(time) { t.position.y = t.name ? Math.sin(time) : 0; }",
+            ),
+        ];
+        for (name, code) in cases {
+            for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
+                for bake in [true, false] {
+                    with_procedural_textures_mode(mode, || {
+                        // `Sprite`'s pre-existing `spriteAutoId` counter is not reset on warm VMs,
+                        // so use fresh engines for the sprite case to compare deterministic output.
+                        let (separate, scene, glb, plain) = if *name == "unnamed-sprite-ref" {
+                            let mut e1 = crate::ThreeEngine::new_core().unwrap();
+                            let sep = e1.compile_glb_with_options(code, bake).unwrap();
+                            let mut e2 = crate::ThreeEngine::new_core().unwrap();
+                            let (sc, g) = e2.execute_and_compile_glb(code, bake).unwrap();
+                            let mut e3 = crate::ThreeEngine::new_core().unwrap();
+                            let pl = e3.execute(code).unwrap();
+                            (sep, sc, g, pl)
+                        } else {
+                            let sep = crate::transcode_three_to_glb_with_options(code, bake)
+                                .unwrap_or_else(|e| panic!("{name}: compile failed: {e}"));
+                            let (sc, g) = crate::validate_three_script_with_glb(code, bake)
+                                .unwrap_or_else(|e| panic!("{name}: validate+compile failed: {e}"));
+                            let pl = crate::validate_three_script(code).unwrap();
+                            (sep, sc, g, pl)
+                        };
+                        assert!(
+                            glb == separate,
+                            "{name} ({mode:?}, bake={bake}): GLB mismatch ({} vs {} bytes)",
+                            glb.len(),
+                            separate.len()
+                        );
+                        assert_eq!(
+                            scene.nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
+                            plain.nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
+                            "{name}: node names diverged from validate_three_script"
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn validate_compile_stateful_callback_and_deferred_procedural_presets() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        // Stateful callback: step 2 traces it once (no second trace on mutated closure state).
+        let stateful = "\
+            const m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+            m.name = 'Btn';\n\
+            let calls = 0;\n\
+            m.userData.interactivity = { onSelect: () => { calls++; m.position.x = calls; if (calls > 10) throw new Error('exhausted'); } };\n\
+            scene.add(m);";
+        let plain = validate_edit(stateful, &[], "x");
+        let (compiled, glb) = validate_edit_compiled(stateful, &[], "x", true);
+        assert!(glb.is_some());
+        assert_eq!(compiled, plain, "stateful callback TL116 must match plain validate");
+        assert!(
+            !compiled.warnings.iter().any(|w| w.contains("exhausted")),
+            "callback was traced twice: {:?}",
+            compiled.warnings
+        );
+
+        // Deferred procedural preset: step 1b uses a lightweight lazy key instead of PNG-encoding,
+        // and repeat clones share the same key for texture quota parity.
+        let proc_script = "\
+            const p1 = THREE.ProceduralTexture.wood({ size: 64, seed: 7 });\n\
+            const p2 = THREE.ProceduralTexture.wood({ size: 64, seed: 7, repeat: 2 });\n\
+            const a = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial(p1));\n\
+            const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial(p2));\n\
+            a.name = 'A'; b.name = 'B'; b.position.x = 3;\n\
+            scene.add(a, b);";
+        with_procedural_textures_mode(ProceduralTexturesMode::Defer, || {
+            let separate = crate::transcode_three_to_glb_with_options(proc_script, false).unwrap();
+            let (scene, glb) = crate::validate_three_script_with_glb(proc_script, false).unwrap();
+            assert_eq!(glb, separate, "deferred procedural GLB mismatch");
+            let u0 = scene.materials[0].base_color_texture.as_deref().unwrap_or("");
+            let u1 = scene.materials[1].base_color_texture.as_deref().unwrap_or("");
+            assert!(u0.starts_with("tl:"), "expected lazy key instead of PNG URI, got: {u0:.32}");
+            assert_eq!(u0, u1, "repeat clone must share the same lazy texture key");
+            assert_eq!(
+                crate::ai_image::validate_image_scene_compiled(proc_script, false).0,
+                crate::ai_image::validate_image_scene(proc_script)
+            );
+        });
     }
 
     /// Corpus check (slow; `cargo test --release --lib -- --ignored validate_glb_corpus`): for
@@ -672,10 +1035,11 @@ mod tests {
     #[test]
     #[ignore]
     fn validate_glb_corpus_byte_identity() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/scripts");
+        let evals = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals");
         let mut files = Vec::new();
-        let mut dirs = vec![root];
+        let mut dirs = vec![evals.join("scripts"), evals.join("fixtures")];
         while let Some(d) = dirs.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
@@ -688,8 +1052,35 @@ mod tests {
         }
         files.sort();
         let (mut same, mut nondet, mut both_err, mut bad) = (0, 0, 0, Vec::new());
+        let (mut v_same, mut v_nondet, mut v_ser_err, mut v_bad) = (0, 0, 0, Vec::new());
         for f in &files {
             let code = std::fs::read_to_string(f).unwrap();
+            // Validation results (warnings included) match the plain validators.
+            let plain =
+                (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
+            let again =
+                (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
+            for bake in [true, false] {
+                let compiled = (
+                    validate_edit_compiled(&code, &[], "x", bake).0,
+                    crate::ai_image::validate_image_scene_compiled(&code, bake).0,
+                );
+                if plain != again {
+                    v_nondet += 1;
+                } else if plain == compiled {
+                    v_same += 1;
+                } else if crate::transcode_three_to_glb_with_options(&code, bake).is_err() {
+                    // Validates but cannot serialize: now rejected at validate time.
+                    assert!(
+                        !compiled.0.ok && !compiled.1.ok,
+                        "{} bake={bake}: serialize failure must reject both validators",
+                        f.display()
+                    );
+                    v_ser_err += 1;
+                } else {
+                    v_bad.push(format!("{} bake={bake}", f.display()));
+                }
+            }
             for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
                 for bake in [true, false] {
                     with_procedural_textures_mode(mode, || {
@@ -732,11 +1123,92 @@ mod tests {
             files.len(),
             bad.len()
         );
+        eprintln!(
+            "validation: {v_same} identical, {v_nondet} nondeterministic, {v_ser_err} \
+             serialize-error, {} differing",
+            v_bad.len()
+        );
         assert!(bad.is_empty(), "validate GLB differs from compile GLB: {bad:#?}");
+        assert!(v_bad.is_empty(), "validation differs from plain validate: {v_bad:#?}");
+    }
+
+    #[test]
+    fn serialization_failures_reject_with_a_trimmed_error() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
+        // Validates as a scene but exceeds a loop limit while serializing to GLB.
+        let code = include_str!("../../evals/scripts/guided/anim_15.js");
+        let (v, glb) = validate_edit_compiled(code, &[], "x", true);
+        assert!(!v.ok && glb.is_none());
+        let err = v.error.unwrap();
+        assert!(!err.contains('\n') && !err.contains("unknown at"), "untrimmed: {err}");
+        assert_eq!(
+            model_error("TypeError: x is not a function\n    at f (unknown at :30:227194)".into()),
+            "TypeError: x is not a function"
+        );
+        assert_eq!(
+            model_error(
+                "sceneToGLB() failed: loop limit at Ow (unknown at :30:227194) at x".into()
+            ),
+            "sceneToGLB() failed: loop limit"
+        );
+        assert_eq!(
+            model_error("sceneToGLB() failed at (unknown at :30:227194)".into()),
+            "sceneToGLB() failed"
+        );
+        assert_eq!(
+            model_error("Error at line 3 at (unknown at :30:227194)".into()),
+            "Error at line 3"
+        );
+        assert_eq!(model_error("Error at x at (unknown at :30:227194)".into()), "Error at x");
+        assert_eq!(model_error("Error at new Foo (a.js:1:2)".into()), "Error");
+        assert_eq!(model_error("Error\n    at native".into()), "Error");
+        assert_eq!(model_error("Error\n    at <anonymous>:1:1".into()), "Error");
+        assert_eq!(model_error("Look at the door".into()), "Look at the door");
+        assert_eq!(
+            model_error("Unexpected token at foo (note: bar)".into()),
+            "Unexpected token at foo (note: bar)"
+        );
+        assert_eq!(model_error("Failed at noon (12:00)".into()), "Failed at noon (12:00)");
+        assert_eq!(
+            model_error("SyntaxError: expected ';' at line 3, col 10".into()),
+            "SyntaxError: expected ';' at line 3, col 10"
+        );
+        assert_eq!(
+            model_error("Error at line 1\nat least one mesh".into()),
+            "Error at line 1\nat least one mesh"
+        );
+        assert_eq!(model_error("Error at 12:30:45 UTC".into()), "Error at 12:30:45 UTC");
+        assert_eq!(
+            model_error("Error: failed at foo (12:30:45)".into()),
+            "Error: failed at foo (12:30:45)"
+        );
+        assert_eq!(
+            model_error("Error: failed at pos (1:2:3)".into()),
+            "Error: failed at pos (1:2:3)"
+        );
+        assert_eq!(model_error("Error at (unknown at :?:?)".into()), "Error");
+        assert_eq!(model_error("Error at :?:?".into()), "Error");
+        assert_eq!(model_error("Error\n    at Object.foo [as bar] (a.js:1:2)".into()), "Error");
+        assert_eq!(model_error("Error\n    at /path with spaces/a.js:1:2".into()), "Error");
+        assert_eq!(model_error("Error café 🚀 at (unknown at :30:227194)".into()), "Error café 🚀");
+        // Strictly O(N) on adversarial repeated `" at "` / unclosed-paren lines.
+        let t0 = std::time::Instant::now();
+        for pat in [
+            format!("x{}", " at ".repeat(80_000)),
+            format!("x{}", " at f(".repeat(80_000)),
+            format!("x{}", " at f (".repeat(80_000)),
+            format!("x{})", " at f (".repeat(80_000)),
+            format!("x{}:1:2)", " at f (".repeat(80_000)),
+            format!("x{}", " at f (12:30:45)".repeat(40_000)),
+        ] {
+            let _ = model_error(pat);
+        }
+        assert!(t0.elapsed().as_millis() < 500, "model_error was too slow: {:?}", t0.elapsed());
     }
 
     #[test]
     fn validate_compile_reports_the_texture_pack_token_and_size_cap() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         let r: Value = serde_json::from_str(&ai_call(
             &json!({"op": "validate", "code": BASE, "instruction": "x", "compile": true})
                 .to_string(),
@@ -766,6 +1238,7 @@ mod tests {
 
     #[test]
     fn image_validate_compile_returns_the_compiled_glb() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
         let r: Value = serde_json::from_str(&ai_call(
             &json!({"op": "image_validate", "code": BASE, "compile": true}).to_string(),
         ))

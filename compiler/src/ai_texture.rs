@@ -331,6 +331,14 @@ static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// compile outside `with_texture_pack` uses it).
 static DEFAULT_PACK: Mutex<Option<(Arc<TexturePack>, u64)>> = Mutex::new(None);
 
+/// Serializes tests that change the process-wide default pack with tests whose results depend
+/// on it staying put (e.g. `compile: true` validates, which drop the GLB on a pack change).
+#[cfg(test)]
+pub(crate) fn lock_default_pack_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Sets (or clears) the process-wide default texture pack.
 pub fn set_default_texture_pack(pack: Option<TexturePack>) {
     let next =
@@ -1141,6 +1149,7 @@ mod tests {
 
     #[test]
     fn default_pack_applies_outside_scopes_and_requests_report_hits() {
+        let _pack = lock_default_pack_for_test();
         let code = "const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());\nm.name = 'Wall';\nm.userData.xr = { material: { preset: 'brick', prompt: 'moss default pack', size: 256 } };\nscene.add(m);";
         let spec = TextureSpec::new("moss default pack", Some(256.0), None).unwrap();
         let png = crate::render::encode_png_rgba_compressed(8, 8, &synthetic_albedo(1, 8)).unwrap();

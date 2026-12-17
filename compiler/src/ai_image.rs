@@ -501,7 +501,7 @@ fn validate_image_scene_inner(
     }
     let (mut scene, glb) = match crate::ai_edit::run_scene(code, compile) {
         Ok(s) => s,
-        Err(e) => return fail(e),
+        Err(e) => return fail(crate::ai_edit::model_error(e)),
     };
     crate::push_texture_quota_diagnostic(&mut scene);
     let names: Vec<String> = if scene.nodes.is_empty() {
