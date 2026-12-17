@@ -433,10 +433,13 @@ constructor(
   /**
    * Optional precompiled hot-swap path. When set, [editScene] / [compileFromImage] ask the core to
    * return the GLB from the same evaluation that validates the accepted script and call this with
-   * `(code, glb)` instead of [applyScene], so the accepted edit is compiled only once. The GLB is
-   * byte-identical to `ThreeCompiler.compileToBytes(code)` (with `animate(t)` baked unless
-   * [compiledSceneBakesAnimations] is `false`). Leave `null` (the default) to keep compiling in
-   * [applyScene]; undo, rollback, and texture re-applies always use [applyScene].
+   * `(code, glb)` instead of [applyScene], so the accepted edit is compiled only once. For
+   * deterministic scripts the GLB is byte-identical to `ThreeCompiler.compileToBytes(code)` with
+   * the built-in native backend and strict limits (with `animate(t)` baked unless
+   * [compiledSceneBakesAnimations] is `false`); it is only used for the exact accepted code,
+   * options, and AI texture pack. Leave `null` (the default) to keep compiling in [applyScene], and
+   * whenever [applyScene] uses a custom backend, trusted limits, USDZ, or other options; undo,
+   * rollback, and texture re-applies always use [applyScene].
    */
   @Volatile var applyCompiledScene: (suspend (code: String, glb: ByteArray) -> Unit)? = null
 
@@ -783,7 +786,13 @@ constructor(
   }
 
   /** GLB the core compiled while validating [code] (one evaluation for validate + load). */
-  internal class CompiledScene(val code: String, val glb: ByteArray, val bakeAnimations: Boolean)
+  internal class CompiledScene(
+    val code: String,
+    val glb: ByteArray,
+    val bakeAnimations: Boolean,
+    /** Texture-pack token the GLB was compiled with (`texture_pack_token`). */
+    val texturePackToken: Long,
+  )
 
   /** `bakeAnimations` for a precompiled validate, or `null` when no [applyCompiledScene] is set. */
   private fun precompileOption(): Boolean? =
@@ -791,7 +800,7 @@ constructor(
 
   /**
    * Loads an accepted script: the precompiled GLB via [applyCompiledScene] when it is still valid
-   * (same code and options), otherwise [applyScene].
+   * (same code, options, and texture pack), otherwise [applyScene].
    */
   private suspend fun applyAccepted(code: String, compiled: CompiledScene?) {
     val fn = applyCompiledScene
@@ -799,13 +808,24 @@ constructor(
       fn != null &&
         compiled != null &&
         compiled.code == code &&
-        compiled.bakeAnimations == compiledSceneBakesAnimations
+        compiled.bakeAnimations == compiledSceneBakesAnimations &&
+        currentTexturePackToken() == compiled.texturePackToken
     ) {
       fn(code, compiled.glb)
     } else {
       applyScene(code)
     }
   }
+
+  /** The core's current texture-pack token (`null` if the core cannot report it). */
+  private suspend fun currentTexturePackToken(): Long? =
+    try {
+      (core.call(mapOf("op" to "texture_pack_token"))["texturePackToken"] as? Number)?.toLong()
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      null
+    }
 
   /**
    * Edits the scene. A newer call supersedes an in-flight one (which then returns `applied =
@@ -1167,8 +1187,9 @@ constructor(
      */
     internal fun compiledScene(v: Map<String, Any?>, code: String, bake: Boolean?): CompiledScene? {
       if (bake == null || v["bakeAnimations"] != bake) return null
+      val token = (v["texturePackToken"] as? Number)?.toLong() ?: return null
       val glb = (v["glb"] as? String)?.let { LiveBase64.decodeOrNull(it) } ?: return null
-      return if (glb.isEmpty()) null else CompiledScene(code, glb, bake)
+      return if (glb.isEmpty()) null else CompiledScene(code, glb, bake, token)
     }
 
     /** Detects `image/png`, `image/jpeg`, or `image/webp` magic bytes, or returns `null`. */

@@ -574,9 +574,10 @@ pub fn image_messages_call(req: &Value) -> Value {
 pub fn image_validate_call(req: &Value) -> Value {
     let code = req.get("code").and_then(Value::as_str).unwrap_or("");
     let compile = crate::ai_edit::compile_arg(req);
+    let pack_token = crate::ai_edit::texture_pack_token();
     let (v, glb) = validate_image_scene_inner(code, compile);
     let mut out = serde_json::to_value(v).unwrap_or_else(|e| json!({"error": e.to_string()}));
-    crate::ai_edit::attach_glb(&mut out, glb, compile);
+    crate::ai_edit::attach_glb(&mut out, glb, compile, pack_token);
     out
 }
 

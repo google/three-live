@@ -6352,12 +6352,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AIEditorTests.swift",
-          "notes": "AIEditor.applyCompiledScene(code, glb) (optional): validate / image_validate run with compile: true and the GLB from the same evaluation (byte-identical to ThreeCompiler.compile) is handed over instead of applyScene(code). nil keeps the previous applyScene path; GLB is used only for the exact accepted code and compiledSceneBakesAnimations option."
+          "notes": "AIEditor.applyCompiledScene(code, glb) (optional): validate / image_validate run with compile: true and the GLB from the same evaluation (serialized before scene-graph extraction; byte-identical to ThreeCompiler.compile for deterministic scripts with the built-in backend) is handed over instead of applyScene(code). Used only for the exact accepted code, compiledSceneBakesAnimations option, and texture-pack token (texture_pack_token); nil keeps the previous applyScene path."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ai/ThreeLiveAIEditorTest.kt",
-          "notes": "ThreeLiveAIEditor.applyCompiledScene (optional suspend (code, glb)): same contract as iOS; byte-identical to ThreeCompiler.compileToBytes. Shared core: ai_call validate/image_validate {compile: true, bakeAnimations} -> glb (base64), glbBytes (compiler/src/ai_edit.rs, ThreeEngine::execute_and_compile_glb)."
+          "notes": "ThreeLiveAIEditor.applyCompiledScene (optional suspend (code, glb)): same contract as iOS (exact code, bakeAnimations, texture-pack token); byte-identical to ThreeCompiler.compileToBytes for deterministic scripts. Shared core: ai_call validate/image_validate {compile: true, bakeAnimations} -> glb (base64, <= 8 MiB inline), glbBytes, texturePackToken (compiler/src/ai_edit.rs, ThreeEngine::execute_and_compile_glb)."
         }
       }
     },

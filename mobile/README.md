@@ -168,13 +168,17 @@ editor.applyCompiledScene = { code, glb -> renderer.loadGlb(glb) }
 editor.applyCompiledScene = { code, glb in try await reload(glb) }
 ```
 
-- The GLB is byte-for-byte what `ThreeCompiler.compileToBytes(code)` / `ThreeCompiler.compile(code)`
-  returns. `animate(t)` is baked in unless you set `compiledSceneBakesAnimations = false`.
-- The editor only passes a GLB that was compiled from exactly the accepted code with the current
-  options.
+- For deterministic scripts (no `Math.random()` or similar), the GLB is byte-for-byte what
+  `ThreeCompiler.compileToBytes(code)` / `ThreeCompiler.compile(code)` returns with the built-in
+  native compiler and strict limits. `animate(t)` is baked in unless you set
+  `compiledSceneBakesAnimations = false`.
+- The editor only passes a GLB that was compiled from exactly the accepted code, with the current
+  options and the current AI texture pack. If the pack changed in between, or the GLB is over the
+  inline size cap (8 MB), it calls `applyScene(code)` instead.
 - `dryRun`, undo, rollback after a failed load, and texture re-applies still call `applyScene`.
-- If your renderer loads something other than a GLB with those options (for example USDZ or
-  custom compile options), leave `applyCompiledScene` unset.
+- Leave `applyCompiledScene` unset if `applyScene` builds anything else. That covers USDZ, AO,
+  compression, `compileTrusted(limits: .web / .studio)`, other compile options, and a custom
+  `ThreeCompiler` backend (`setBackend`).
 
 ## Room Scans as Image-to-Scene Priors
 

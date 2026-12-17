@@ -133,16 +133,28 @@ final class AIEditorTests: XCTestCase {
   private final class CountingCore: AICore, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [[String: Any]] = []
-    var requests: [[String: Any]] {
+    private var _packTokenOffset: Int64 = 0
+    /// Added to the real `texture_pack_token` to simulate a pack change after validation.
+    var packTokenOffset: Int64 {
+      get { withLock { _packTokenOffset } }
+      set { withLock { _packTokenOffset = newValue } }
+    }
+    var requests: [[String: Any]] { withLock { _requests } }
+    /// Synchronous lock helper (never lock an `NSLock` across an `await`).
+    private func withLock<T>(_ body: () -> T) -> T {
       lock.lock()
       defer { lock.unlock() }
-      return _requests
+      return body()
     }
     func call(_ request: [String: Any]) async throws -> [String: Any] {
-      lock.lock()
-      _requests.append(request)
-      lock.unlock()
-      return try await NativeAICore.shared.call(request)
+      withLock { _requests.append(request) }
+      var reply = try await NativeAICore.shared.call(request)
+      if (request["op"] as? String) == "texture_pack_token",
+        let token = (reply["texturePackToken"] as? NSNumber)?.int64Value
+      {
+        reply["texturePackToken"] = NSNumber(value: token + packTokenOffset)
+      }
+      return reply
     }
     func ops(_ op: String) -> [[String: Any]] { requests.filter { ($0["op"] as? String) == op } }
   }
@@ -228,10 +240,29 @@ final class AIEditorTests: XCTestCase {
     // A GLB compiled with other options is never handed over (stale options -> applyScene).
     XCTAssertNil(
       AIEditor.compiledScene(
-        ["ok": true, "glb": "Z2xURg==", "bakeAnimations": false], code: red, bake: true))
-    XCTAssertNotNil(
+        ["ok": true, "glb": "Z2xURg==", "bakeAnimations": false, "texturePackToken": 1],
+        code: red, bake: true))
+    XCTAssertNil(
       AIEditor.compiledScene(
         ["ok": true, "glb": "Z2xURg==", "bakeAnimations": true], code: red, bake: true))
+    XCTAssertNotNil(
+      AIEditor.compiledScene(
+        ["ok": true, "glb": "Z2xURg==", "bakeAnimations": true, "texturePackToken": 1],
+        code: red, bake: true))
+
+    // A texture pack change between validate and apply falls back to applyScene.
+    let packCore = CountingCore()
+    packCore.packTokenOffset = 1
+    let packApplied = Applied()
+    let packCompiled = Compiled()
+    let packEditor = AIEditor(source: base, provider: Scripted([fenced(red)]), core: packCore) {
+      packApplied.add($0)
+    }
+    packEditor.applyCompiledScene = { packCompiled.add($0, $1) }
+    let r4 = await packEditor.editScene("make it red", selection: ["Roof"])
+    XCTAssertTrue(r4.applied, r4.error ?? "")
+    XCTAssertEqual(packApplied.all, [red])
+    XCTAssertTrue(packCompiled.all.isEmpty)
   }
 
   func testCompileFromImageIsCompiledOnceViaApplyCompiledScene() async throws {

@@ -1233,30 +1233,8 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             return Err(e);
         }
 
-        // 1b. Optionally extract the scene graph (read-only) from the same evaluation, under
-        //     the same execution ceiling `execute()` enforces.
-        let scene_graph = if extract_scene {
-            let graph = self.extract_scene_raw(&clock).map_err(|e| {
-                let _ = self.reset_scene();
-                match e {
-                    RawExtractionError::Quota(q_err) => q_err,
-                    RawExtractionError::Format(fmt_err) => {
-                        format!("Direct scene graph extraction failed: {}", fmt_err)
-                    }
-                }
-            })?;
-            let elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
-            if elapsed_ms > lim.execution_ceiling_ms as f64 {
-                let _ = self.reset_scene();
-                return Err(format!(
-                    "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
-                    elapsed_ms, lim.execution_ceiling_ms
-                ));
-            }
-            Some(graph)
-        } else {
-            None
-        };
+        // Script evaluation time (the share of `execute()`'s ceiling already used).
+        let eval_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
@@ -1305,6 +1283,37 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                 total_elapsed_ms, lim.transcode_ceiling_ms
             ));
         }
+
+        // 3. Optionally extract the scene graph from the same evaluation, *after* serializing:
+        //    extraction traces interactivity callbacks (invoking user handlers that may mutate
+        //    closure state) and touches matrices, so running it first could change what
+        //    `animate(t)` bakes. The GLB is thus identical to the compile-only path by
+        //    construction. Extraction gets `execute()`'s budget: eval + extract time must stay
+        //    within the execution ceiling (serialization is covered by the transcode ceiling).
+        let scene_graph = if extract_scene {
+            let xclock = Stopwatch::start();
+            let x_lazy_start_ms = lazy_kit_bootstrap_ms();
+            let graph = self.extract_scene_raw(&xclock).map_err(|e| {
+                let _ = self.reset_scene();
+                match e {
+                    RawExtractionError::Quota(q_err) => q_err,
+                    RawExtractionError::Format(fmt_err) => {
+                        format!("Direct scene graph extraction failed: {}", fmt_err)
+                    }
+                }
+            })?;
+            let elapsed_ms = eval_ms + elapsed_excluding_lazy_kits(&xclock, x_lazy_start_ms);
+            if elapsed_ms > lim.execution_ceiling_ms as f64 {
+                let _ = self.reset_scene();
+                return Err(format!(
+                    "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
+                    elapsed_ms, lim.execution_ceiling_ms
+                ));
+            }
+            Some(graph)
+        } else {
+            None
+        };
 
         let _ = self.reset_scene();
         Ok((scene_graph, glb_bytes))

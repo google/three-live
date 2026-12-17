@@ -70,11 +70,15 @@ class ThreeLiveAIEditorTest {
   private class FakeCore : AICore {
     val ops = CopyOnWriteArrayList<String>()
     val requests = CopyOnWriteArrayList<Map<String, Any?>>()
+    /** Texture-pack token (`texture_pack_token`); [bumpPackOnValidate] simulates a pack change. */
+    @Volatile var packToken = 7.0
+    @Volatile var bumpPackOnValidate = false
 
     override suspend fun call(request: Map<String, Any?>): Map<String, Any?> {
       val op = request["op"] as String
       ops += op
       requests += request
+      if (op == "texture_pack_token") return mapOf("texturePackToken" to packToken)
       val out = respond(op, request)
       // `compile: true` on an accepted validate returns the GLB from the same evaluation.
       return if (
@@ -82,11 +86,13 @@ class ThreeLiveAIEditorTest {
           request["compile"] == true &&
           out["ok"] == true
       ) {
-        out +
-          mapOf(
-            "glb" to LiveBase64.encode(fakeGlb(request["code"] as String)),
-            "bakeAnimations" to (request["bakeAnimations"] ?: true),
-          )
+        (out +
+            mapOf(
+              "glb" to LiveBase64.encode(fakeGlb(request["code"] as String)),
+              "bakeAnimations" to (request["bakeAnimations"] ?: true),
+              "texturePackToken" to packToken,
+            ))
+          .also { if (bumpPackOnValidate) packToken += 1 }
       } else {
         out
       }
@@ -423,12 +429,30 @@ class ThreeLiveAIEditorTest {
     assertEquals(listOf(red), compiled.toList())
     assertNull(
       ThreeLiveAIEditor.compiledScene(
-        mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to false),
+        mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to false, "texturePackToken" to 1),
         red,
         true,
       )
     )
     assertNotNull(
+      ThreeLiveAIEditor.compiledScene(
+        mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to true, "texturePackToken" to 1),
+        red,
+        true,
+      )
+    )
+
+    // A texture pack change between validate and apply falls back to applyScene.
+    val packCore = FakeCore().apply { bumpPackOnValidate = true }
+    val packApplied = CopyOnWriteArrayList<String>()
+    val packCompiled = CopyOnWriteArrayList<String>()
+    val packEditor =
+      ThreeLiveAIEditor(base, Scripted(fenced(red)), { packApplied += it }, packCore)
+    packEditor.applyCompiledScene = { code, _ -> packCompiled += code }
+    assertTrue(packEditor.editScene("make it red").applied)
+    assertEquals(listOf(red), packApplied.toList())
+    assertTrue(packCompiled.isEmpty())
+    assertNull(
       ThreeLiveAIEditor.compiledScene(
         mapOf("ok" to true, "glb" to "Z2xURg==", "bakeAnimations" to true),
         red,
@@ -445,6 +469,16 @@ class ThreeLiveAIEditorTest {
     assertTrue(r.error!!.contains("compiled but failed to load"))
     assertEquals(listOf(base), rollback.toList())
     assertEquals(base, failing.source)
+  }
+
+  @Test
+  fun base64GlbRoundTripsAtRealisticSize() {
+    // The GLB travels base64-encoded inside the core's JSON reply.
+    val glb = ByteArray(3 * 1024 * 1024 + 7) { (it * 31 + 7).toByte() }
+    val json = MiniJson.stringify(mapOf("glb" to LiveBase64.encode(glb), "bakeAnimations" to true))
+    val parsed = MiniJson.parseObjectOrNull(json)!!
+    val decoded = LiveBase64.decodeOrNull(parsed["glb"] as String)
+    assertTrue(decoded!!.contentEquals(glb))
   }
 
   @Test

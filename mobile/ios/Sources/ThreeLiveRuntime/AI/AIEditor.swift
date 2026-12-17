@@ -506,9 +506,12 @@ public final class AIEditor: @unchecked Sendable {
   /// Optional precompiled hot-swap path. When set, `editScene` / `compileFromImage` ask the core
   /// to return the GLB from the same evaluation that validates the accepted script and call this
   /// with `(code, glb)` instead of `applyScene(code)`, so the accepted edit is compiled only once.
-  /// The GLB is byte-identical to `ThreeCompiler.compile(code)` (with `animate(t)` baked unless
-  /// `compiledSceneBakesAnimations` is `false`). Leave `nil` (the default) to keep compiling in
-  /// `applyScene`; undo, rollback, and texture re-applies always use `applyScene`.
+  /// For deterministic scripts the GLB is byte-identical to `ThreeCompiler.compile(code)` with the
+  /// built-in native backend and strict limits (with `animate(t)` baked unless
+  /// `compiledSceneBakesAnimations` is `false`); it is only used for the exact accepted code,
+  /// options, and AI texture pack. Leave `nil` (the default) to keep compiling in `applyScene`,
+  /// and whenever `applyScene` uses a custom backend, `compileTrusted`, USDZ, or other options;
+  /// undo, rollback, and texture re-applies always use `applyScene`.
   public var applyCompiledScene: ((String, Data) async throws -> Void)? {
     get { locked { _applyCompiledScene } }
     set { locked { _applyCompiledScene = newValue } }
@@ -1214,6 +1217,8 @@ public final class AIEditor: @unchecked Sendable {
     let code: String
     let glb: Data
     let bakeAnimations: Bool
+    /// Texture-pack token the GLB was compiled with (`texture_pack_token`).
+    let texturePackToken: Int64
   }
 
   /// `bakeAnimations` for a precompiled validate, or `nil` when no `applyCompiledScene` is set.
@@ -1225,20 +1230,29 @@ public final class AIEditor: @unchecked Sendable {
   /// with the requested options.
   static func compiledScene(_ v: [String: Any], code: String, bake: Bool?) -> CompiledScene? {
     guard let bake, (v["bakeAnimations"] as? Bool) == bake, let b64 = v["glb"] as? String,
+      let token = (v["texturePackToken"] as? NSNumber)?.int64Value,
       let glb = Data(base64Encoded: b64), !glb.isEmpty
     else { return nil }
-    return CompiledScene(code: code, glb: glb, bakeAnimations: bake)
+    return CompiledScene(code: code, glb: glb, bakeAnimations: bake, texturePackToken: token)
   }
 
   /// Loads an accepted script: the precompiled GLB via `applyCompiledScene` when it is still valid
-  /// (same code and options), otherwise `applyScene(code)`.
+  /// (same code, options, and texture pack), otherwise `applyScene(code)`.
   private func applyAccepted(_ code: String, _ compiled: CompiledScene?) async throws {
     let (fn, bake) = locked { (_applyCompiledScene, _compiledSceneBakesAnimations) }
-    if let fn, let compiled, compiled.code == code, compiled.bakeAnimations == bake {
+    if let fn, let compiled, compiled.code == code, compiled.bakeAnimations == bake,
+      await currentTexturePackToken() == compiled.texturePackToken
+    {
       try await fn(code, compiled.glb)
     } else {
       try await applyScene(code)
     }
+  }
+
+  /// The core's current texture-pack token (`nil` if the core cannot report it).
+  private func currentTexturePackToken() async -> Int64? {
+    let r = try? await core.call(["op": "texture_pack_token"])
+    return (r?["texturePackToken"] as? NSNumber)?.int64Value
   }
 
   /// Starts background texture generation for `code`; re-applies it if it is still current.
