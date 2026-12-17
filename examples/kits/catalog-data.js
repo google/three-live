@@ -1470,7 +1470,7 @@ const
             domain: 'architecture',
             ctor: 'RailingGeometry',
             summary:
-                'IBC code-spaced baluster, horizontal-bar, infill-panel & cable guardrails along sloped / curved polyline paths.',
+                'IBC code-spaced baluster, turned spindle, horizontal-bar, panel, frameless glass, cable & mitered pony-wall guardrails along sloped / curved polyline paths.',
             tags: ['railing', 'balustrade', 'guardrail', 'handrail', 'balcony'],
             orbit: {theta: 28, phi: 20, zoom: 1.22},
             variants: [
@@ -1538,6 +1538,52 @@ const
                   '}',
                   'const rail = new THREE.Mesh(new THREE.Architecture.RailingGeometry({ style: \"cable\", path, origin: \"center\" }), mat);',
                   'scene.add(rail);',
+                ]),
+              },
+              {
+                label: 'Frameless Spigot Glass Balustrade',
+                code: wrapScene([
+                  'const geo = new THREE.Architecture.RailingGeometry({ style: "glass", mountStyle: "spigot", length: 2.8, height: 1.07, origin: "center" });',
+                  'const rail = new THREE.Mesh(geo, THREE.Architecture.materials(geo, { hardware: 0xc0c4c8 }));',
+                  'scene.add(rail);',
+                ]),
+              },
+              {
+                label: 'Mitered Pony-Wall Guardrail',
+                code: wrapScene([
+                  'const geo = new THREE.Architecture.RailingGeometry({ style: "pony-wall", capStyle: "overhang", path: [[-1.5, 0, 0], [0.5, 0, 0], [0.5, 0, 1.5]], height: 1.07, origin: "center" });',
+                  'const rail = new THREE.Mesh(geo, THREE.Architecture.materials(geo, { wall: 0xf0ede6, cap: 0x8b6b4a }));',
+                  'scene.add(rail);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'architecture-wall-handrail',
+            domain: 'architecture',
+            ctor: 'WallHandrailGeometry',
+            summary:
+                'Wall-mounted round/square stair & corridor handrails with mounting brackets, ADA 90° mitered returns & optional underside LED strip.',
+            tags: ['handrail', 'wall-handrail', 'ada', 'stair', 'railing', 'led'],
+            orbit: {theta: 28, phi: 18, zoom: 1.25},
+            variants: [
+              {
+                label: 'Sloped Stair Wall Handrail + LED',
+                code: wrapScene([
+                  'const hr = THREE.Architecture.createWallHandrailGroup(',
+                  '  { path: [[-1.4, -0.7, 0], [1.4, 0.9, 0]], wallNormal: [0, 0, 1], profile: "round", returns: true, ledStrip: true },',
+                  '  { rail: 0x8b6b4a, hardware: 0x26292d, led: 0xfff4df }',
+                  ');',
+                  'scene.add(hr);',
+                ]),
+              },
+              {
+                label: 'Square Corridor Wall Handrail',
+                code: wrapScene([
+                  'const geo = new THREE.Architecture.WallHandrailGeometry({',
+                  '  path: [[-1.4, 0, 0], [1.4, 0, 0]], wallNormal: [0, 0, 1], profile: "square", diameter: 0.04, returns: true',
+                  '});',
+                  'scene.add(new THREE.Mesh(geo, THREE.Architecture.materials(geo, { rail: 0x26292d, hardware: 0x94a3b8 })));',
                 ]),
               },
             ],
