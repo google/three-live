@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  autoCompactSceneDocument,
   compactSceneDocument,
   prepareSceneEdit,
   SceneEditor,
@@ -214,8 +215,10 @@ function compactionRefsFixture(): GLBData {
     'KHR_animation_pointer',
     'KHR_interactivity',
     'KHR_lights_punctual',
+    'KHR_materials_variants',
     'MSFT_lod',
   ];
+  g.asset.extras = {lights: [{type: 'point', nodeIndex: 5}, {type: 'spot', nodeIndex: 4}]};
   g.nodes[0].children = [1, 5];
   g.nodes[1].extensions = {MSFT_lod: {ids: [5]}};
   g.nodes[2].mesh = 1;
@@ -228,10 +231,21 @@ function compactionRefsFixture(): GLBData {
     {name: 'MetalCube', primitives: [cubePrim(0)]},
     {
       name: 'WoodCube',
-      primitives: [{attributes: {POSITION: 2}, indices: 3, material: 1}],
+      primitives: [
+        {
+          attributes: {POSITION: 2},
+          indices: 3,
+          material: 1,
+          extensions: {KHR_materials_variants: {mappings: [{material: 2, variants: [0]}]}},
+        },
+      ],
     },
   ];
-  g.materials = [g.materials[1], g.materials[0]];
+  g.materials = [
+    g.materials[1],
+    {...g.materials[0], extensions: {MSFT_lod: {ids: [2]}}},
+    {name: 'WoodLo', pbrMetallicRoughness: {baseColorFactor: [0.5, 0.3, 0.1, 1]}},
+  ];
   g.accessors = [...CUBE_RESOURCES.accessors, ...CUBE_RESOURCES.accessors].map(
     (a, i) => ({...structuredClone(a), bufferView: i}),
   );
@@ -265,6 +279,7 @@ function compactionRefsFixture(): GLBData {
   ];
   const ptr = (p: string) => ({pointer: {value: [p]}});
   g.extensions = {
+    KHR_materials_variants: {variants: [{name: 'Lo'}]},
     KHR_lights_punctual: {lights: [{type: 'point', intensity: 2}]},
     KHR_interactivity: {
       graphs: [
@@ -603,8 +618,8 @@ async function runGoldenParity() {
     const rejected = prepared.constraints.some((k) => !k.passed);
     // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
     const compaction = compactSceneDocument(prepared.model);
-    assert.ok(compaction.compacted, `${c.name}: compacts`);
     assert.deepEqual(compaction.warnings, []);
+    assert.equal(compaction.compacted, compaction.model !== prepared.model);
     const compactedSummary = summarize(compaction.model);
     assertSummaryNear(`${c.name} compacted`, compactedSummary, {
       ...summary,
@@ -627,7 +642,8 @@ async function runGoldenParity() {
       expected: expectedSummary,
       compacted: {
         ...compactedSummary,
-        binByteLength: compaction.model.bin.byteLength,
+        changed: compaction.compacted,
+        binByteLength: (compaction.model.bin.byteLength + 3) & ~3,
         reclaimedBytes: compaction.reclaimedBytes,
       },
       autoCompacted,
@@ -692,8 +708,17 @@ async function runGoldenParity() {
   assert.equal(rg.nodes[2].camera, 0);
   assert.equal(rg.nodes[3].extensions.KHR_lights_punctual.light, 0);
   assert.equal(rg.meshes.length, 1);
-  assert.deepEqual(rg.meshes[0].primitives[0], {attributes: {POSITION: 0}, indices: 1, material: 0});
-  assert.equal(rg.materials[0].name, 'Wood');
+  assert.deepEqual(
+    {...rg.meshes[0].primitives[0], extensions: undefined},
+    {attributes: {POSITION: 0}, indices: 1, material: 0, extensions: undefined},
+  );
+  assert.deepEqual(rg.materials.map((m: any) => m.name), ['Wood', 'WoodLo']);
+  assert.deepEqual(rg.materials[0].extensions.MSFT_lod.ids, [1], 'material LOD remapped');
+  assert.deepEqual(
+    rg.meshes[0].primitives[0].extensions.KHR_materials_variants.mappings[0].material,
+    1,
+  );
+  assert.deepEqual(rg.asset.extras.lights, [{type: 'point', nodeIndex: 3}]);
   assert.deepEqual(rg.accessors.map((a: any) => a.bufferView), [0, 1]);
   assert.deepEqual(rg.bufferViews.map((b: any) => b.byteOffset), [0, 96]);
   assert.deepEqual(rg.animations.map((a: any) => a.name), ['Slide']);
@@ -768,6 +793,7 @@ async function runGoldenParity() {
     assertSummaryNear(r.name, r.expected, e.expected, expected.tolerance);
     assertSummaryNear(`${r.name} compacted`, r.compacted, e.compacted, expected.tolerance);
     assert.equal(r.compacted.binByteLength, e.compacted.binByteLength, `${r.name}: compacted BIN`);
+    assert.equal(r.compacted.changed, e.compacted.changed, `${r.name}: compacted changed`);
     assert.equal(r.compacted.reclaimedBytes, e.compacted.reclaimedBytes, `${r.name}: reclaimed`);
     assert.equal(r.autoCompacted, e.autoCompacted, `${r.name}: autoCompacted`);
     assert.equal(r.replacement, e.replacement, `${r.name}: replacement`);
@@ -1219,7 +1245,88 @@ async function runCompaction() {
   ]);
   const noop = compactSceneDocument(base);
   assert.equal(noop.reclaimedBytes, 0);
-  assert.deepEqual(summarize(noop.model), summarize(base), 'compacting a compact doc is a no-op');
+  assert.equal(noop.compacted, false, 'already compact');
+  assert.equal(noop.model, base, 'already compact: input returned');
+  assert.deepEqual(noop.warnings, []);
+
+  // GLBData side channels (lights, raw images) are never mutated in place.
+  const withLights = (): GLBData => {
+    const d = compactionRefsFixture();
+    d.lights = [{nodeIndex: 5} as any];
+    d.rawImages = [null, {width: 1, height: 1, data: new Uint8Array(4)} as any];
+    d.gltf.images = [{uri: 'a.png'}, {mimeType: 'image/png'}];
+    return d;
+  };
+  const lit = withLights();
+  const litOut = compactSceneDocument(lit);
+  assert.equal(litOut.compacted, true);
+  assert.deepEqual(lit.lights, [{nodeIndex: 5}], 'input lights untouched on success');
+  assert.deepEqual(litOut.model.lights, [{nodeIndex: 3}]);
+  assert.equal(litOut.model.rawImages!.length, 0, 'unreferenced raw images dropped');
+  assert.equal(lit.rawImages!.length, 2, 'input raw images untouched');
+  const litSkip = withLights();
+  litSkip.gltf.extensions.KHR_interactivity.graphs[0].nodes.push({
+    op: 'pointer/get',
+    configuration: {pointer: {value: ['/nodes/4/translation']}},
+  });
+  assert.equal(compactSceneDocument(litSkip).compacted, false);
+  assert.deepEqual(litSkip.lights, [{nodeIndex: 5}], 'input lights untouched on skip');
+  const litBelow = withLights();
+  const below = autoCompactSceneDocument(litBelow, {minWastedRatio: 0.99}, []);
+  assert.equal(below[0], litBelow, 'below threshold: input kept');
+  assert.deepEqual(litBelow.lights, [{nodeIndex: 5}], 'input lights untouched below threshold');
+  {
+    let shown: GLBData = withLights();
+    const installed = shown;
+    const ed = new SceneEditor({
+      getLoadedModel: () => shown,
+      async loadModel(m: GLBData) {
+        shown = m;
+      },
+    });
+    const pr = await ed.previewEdit({op: 'remove', target: 'CounterTop'});
+    assert.deepEqual(pr.errors, []);
+    assert.ok(pr.reclaimedBytes, 'remove preview auto-compacts the refs fixture');
+    await ed.rejectEdit();
+    assert.deepEqual(shown.lights, [{nodeIndex: 5}], 'restored model lights exact');
+    assert.deepEqual(shown.gltf, installed.gltf);
+    assert.deepEqual(installed.lights, [{nodeIndex: 5}], 'preview -> reject keeps lights exact');
+    await ed.dispose();
+  }
+  assert.throws(
+    () => autoCompactSceneDocument(base, {minWastedBytes: Infinity}, []),
+    /Invalid autoCompact threshold/,
+  );
+
+  // Material MSFT_lod and MOZ_hubs node links.
+  const hubs = compactionRefsFixture();
+  hubs.gltf.extensionsUsed.push('MOZ_hubs_components');
+  hubs.gltf.nodes[2].extensions = {
+    MOZ_hubs_components: {link: {target: {__mhc_link_type: 'node', index: 5}}},
+  };
+  assert.deepEqual(compactSceneDocument(hubs).warnings, [
+    'Compaction skipped: Unsupported MOZ_hubs_components node link',
+  ]);
+  const lodMat = structuredClone(compactionRefsFixture());
+  lodMat.bin = compactionRefsFixture().bin;
+  lodMat.gltf.materials[1].extensions.MSFT_lod.ids = [7];
+  assert.deepEqual(compactSceneDocument(lodMat).warnings, [
+    'Compaction skipped: Detached MSFT_lod material',
+  ]);
+
+  // The cheap estimate skips the full measurement (and its warnings).
+  const noisy = structuredClone(base);
+  noisy.bin = base.bin;
+  noisy.gltf.extensionsUsed = ['KHR_interactivity'];
+  noisy.gltf.extensions = {
+    KHR_interactivity: {
+      graphs: [{nodes: [{op: 'pointer/set', configuration: {pointer: {value: ['/nodes/{n}/scale']}}, values: {n: {node: 0, socket: 'value'}}}]}],
+    },
+  };
+  const noisyWarn: string[] = [];
+  const appendedNoisy = prepareSceneEdit(noisy, rep, {op: 'append', parent: 'Counter'}).model;
+  assert.equal(autoCompactSceneDocument(appendedNoisy, true, noisyWarn)[0], appendedNoisy);
+  assert.deepEqual(noisyWarn, [], 'no "Compaction skipped" noise when nothing is reclaimable');
 
   // SceneEditor.compact(): explicit, not an undo step, undo stays byte-exact.
   let current: GLBData = base;
@@ -1240,6 +1347,23 @@ async function runCompaction() {
   manual.acceptEdit();
   const beforeRemove = summarize(current);
   assert.equal(beforeRemove.rawNodeCount, 8, 'detached HotPad kept');
+  let loads = 0;
+  const countingHost = {
+    getLoadedModel: () => current,
+    async loadModel(m: GLBData) {
+      loads++;
+      current = m;
+    },
+  };
+  const idle = new SceneEditor(countingHost);
+  const saved = current;
+  current = base;
+  const idleRc = await idle.compact();
+  assert.equal(idleRc.applied, false, 'compact() on a compact doc is a no-op');
+  assert.equal(idleRc.reclaimedBytes, 0);
+  assert.equal(loads, 0, 'no host reload');
+  await idle.dispose();
+  current = saved;
   const cr = await manual.compact();
   assert.equal(cr.status, 'accepted');
   assert.equal(cr.op, 'compact');

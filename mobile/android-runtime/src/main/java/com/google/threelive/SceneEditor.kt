@@ -38,8 +38,12 @@ enum class SceneEditStatus {
  * - [REPLACE]: the target keeps its name/transform, drops its mesh and old children, and parents
  *   the replacement's roots; the document is then compacted (Web parity).
  * - [APPEND]: add the replacement's roots under [SceneEditOptions.parent] (or the active scene
- *   root list) without reindexing anything that already exists.
- * - [REMOVE]: detach the named subtree(s) (detach-only; node indices stay stable).
+ *   root list) without reindexing anything that already exists ([SceneEditor.prepareSceneEditResult]).
+ * - [REMOVE]: detach the named subtree(s) (detach-only; [SceneEditor.prepareSceneEditResult]
+ *   keeps node indices stable).
+ *
+ * [SceneEditor] previews of append/remove may auto-compact (renumbering indices; see
+ * [SceneEditAutoCompact]); use [SceneEditAutoCompact.DISABLED] to keep indices stable.
  * - [COMPACT]: receipt-only op reported by [SceneEditor.compact]; passing it to
  *   [SceneEditor.prepareSceneEditResult] throws `Unknown edit op "compact"` (Web parity).
  */
@@ -371,9 +375,15 @@ constructor(
         if ((arr(doc.gltf["scenes"])?.size ?: 0) == 0) fail("Document has no scenes")
         SceneEditCore.assertSupportedBaseExtensions(doc.gltf)
         SceneEditCore.assertBufferViewRanges(doc)
+        val counts = listCounts(doc.gltf)
         SceneEditCore.compactGltfDocument(doc)
-        val out = SceneEditCore.pack(doc)
-        SceneCompactionResult(out, true, before - doc.bin.size, emptyList()) to before
+        val reclaimed = before - doc.bin.size
+        // Already compact: keep the input (no renumbering, no host reload).
+        if (reclaimed <= 0 && counts == listCounts(doc.gltf)) {
+          SceneCompactionResult(glb, false, 0, emptyList()) to before
+        } else {
+          SceneCompactionResult(SceneEditCore.pack(doc), true, reclaimed, emptyList()) to before
+        }
       } catch (e: Exception) {
         SceneCompactionResult(glb, false, 0, listOf("Compaction skipped: ${e.message}")) to 0
       }
@@ -389,17 +399,86 @@ constructor(
       warnings: MutableList<String>,
     ): Pair<ByteArray, Int> {
       if (!policy.enabled) return glb to 0
-      if (policy.minWastedBytes < 0 || !(policy.minWastedRatio >= 0)) {
+      if (policy.minWastedBytes < 0 || !policy.minWastedRatio.isFinite() || policy.minWastedRatio < 0) {
         fail("Invalid autoCompact threshold")
       }
-      val (c, bin) = compactDocument(glb)
-      warnings.addAll(c.warnings)
-      val w = c.reclaimedBytes
-      return if (w > 0 && (w >= policy.minWastedBytes || w >= policy.minWastedRatio * bin)) {
-        c.glb to w
-      } else {
-        glb to 0
+      val pre = try {
+        SceneEditCore.unpack(glb)
+      } catch (e: Exception) {
+        null
       }
+      val padded = ((pre?.bin?.size ?: 0) + 3) and 3.inv()
+      fun due(w: Int) = w > 0 && (w >= policy.minWastedBytes || w >= policy.minWastedRatio * padded)
+      // Cheap estimate first: skip the full compaction (and its warnings) when even the upper
+      // bound stays under the thresholds.
+      if (pre != null && !due(reclaimableUpperBound(pre))) return glb to 0
+      val (c, _) = compactDocument(glb)
+      warnings.addAll(c.warnings)
+      return if (c.compacted && due(c.reclaimedBytes)) c.glb to c.reclaimedBytes else glb to 0
+    }
+
+    private fun listCounts(g: Map<String, Any?>): List<Int> =
+      listOf(
+        "nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews",
+        "animations", "skins", "cameras",
+      ).map { arr(g[it])?.size ?: 0 }
+
+    /**
+     * Cheap upper bound of the BIN bytes compaction could reclaim (Web `reclaimableUpperBound`):
+     * padded BIN minus the bufferViews provably kept by scene-attached content.
+     */
+    internal fun reclaimableUpperBound(doc: Doc): Int {
+      val g = doc.gltf
+      val live = SceneEditCore.attachedNodes(g) ?: return 0
+      val bvs = HashSet<Int>()
+      fun at(key: String, i: Any?): MutableMap<String, Any?>? = obj(arr(g[key])?.getOrNull(int(i) ?: -1))
+      fun acc(i: Any?) {
+        val a = at("accessors", i) ?: return
+        val sp = obj(a["sparse"])
+        for (b in listOf(a["bufferView"], obj(sp?.get("indices"))?.get("bufferView"), obj(sp?.get("values"))?.get("bufferView"))) {
+          int(b)?.let { bvs.add(it) }
+        }
+      }
+      fun accs(o: Any?) {
+        obj(o)?.values?.forEach { acc(it) }
+      }
+      val nodes = arr(g["nodes"]) ?: emptyList<Any?>()
+      for (ni in live) {
+        val n = obj(nodes.getOrNull(ni)) ?: continue
+        for (pAny in arr(at("meshes", n["mesh"])?.get("primitives")) ?: emptyList()) {
+          val p = obj(pAny) ?: continue
+          accs(p["attributes"])
+          for (t in arr(p["targets"]) ?: emptyList()) accs(t)
+          acc(p["indices"])
+          SceneEditCore.visitMatTextures(at("materials", p["material"])) { t ->
+            int(at("images", at("textures", t["index"])?.get("source"))?.get("bufferView"))?.let { bvs.add(it) }
+          }
+        }
+        accs(obj(obj(n["extensions"])?.get("EXT_mesh_gpu_instancing"))?.get("attributes"))
+        acc(at("skins", n["skin"])?.get("inverseBindMatrices"))
+      }
+      for (aAny in arr(g["animations"]) ?: emptyList()) {
+        val a = obj(aAny) ?: continue
+        for (chAny in arr(a["channels"]) ?: emptyList()) {
+          val ch = obj(chAny)
+          val node = obj(ch?.get("target"))?.get("node")
+          if (node != null && int(node)?.let { it in live } != true) continue
+          val sm = obj(arr(a["samplers"])?.getOrNull(int(ch?.get("sampler")) ?: -1))
+          acc(sm?.get("input"))
+          acc(sm?.get("output"))
+        }
+      }
+      var kept = 0
+      for (b in bvs) {
+        val bv = at("bufferViews", b) ?: continue
+        val m = SceneEditCore.meshoptExt(bv)
+        if (m != null) {
+          kept += int(m["byteLength"]) ?: 0
+        } else if ((SceneEditCore.num(bv["buffer"]) ?: 0.0) == 0.0) {
+          kept += int(bv["byteLength"]) ?: 0
+        }
+      }
+      return ((doc.bin.size + 3) and 3.inv()) - kept
     }
 
     /** Back-compat wrapper returning `(glb, constraints)`; see [prepareSceneEditResult]. */

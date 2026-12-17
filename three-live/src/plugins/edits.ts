@@ -345,6 +345,9 @@ function snapshot(input: unknown): GLBData {
     gltf: JSON.parse(json),
     bin: data.bin.slice(0),
     animations: undefined,
+    // Compaction rewrites light `nodeIndex` / raw image slots: never share them.
+    lights: data.lights?.map((l) => ({...l})),
+    rawImages: data.rawImages?.slice(),
   };
 }
 
@@ -583,7 +586,14 @@ function compactGltfDocument(
     }
   }
 
+  const nodeCount = g.nodes?.length || 0;
   const nodeMap = compactList(g, 'nodes', liveNodes);
+  if (
+    nodeMap.size !== nodeCount &&
+    JSON.stringify(g.nodes || []).includes('"__mhc_link_type"')
+  ) {
+    fail('Unsupported MOZ_hubs_components node link');
+  }
   for (const s of g.scenes || []) {
     if (s?.nodes) {
       s.nodes = s.nodes
@@ -705,9 +715,33 @@ function compactGltfDocument(
     }
   };
   visitMeshAndAnimRefs();
+  // Material-level MSFT_lod: lower LODs stay live with their highest LOD.
+  const lodIds = (mi: unknown): unknown[] => {
+    const ids = g.materials?.[mi as number]?.extensions?.MSFT_lod?.ids;
+    return Array.isArray(ids) ? ids : [];
+  };
+  const matQueue = [...liveMats];
+  while (matQueue.length) {
+    for (const id of lodIds(matQueue.pop())) {
+      if (typeof id === 'number' && !liveMats.has(id)) {
+        liveMats.add(id);
+        matQueue.push(id);
+      }
+    }
+  }
   matMap = compactList(g, 'materials', liveMats);
   accMap = compactList(g, 'accessors', liveAccs);
   visitMeshAndAnimRefs();
+  for (const m of g.materials || []) {
+    const lod = m?.extensions?.MSFT_lod;
+    if (Array.isArray(lod?.ids)) {
+      lod.ids = lod.ids.map((i: number) => {
+        const next = matMap!.get(i);
+        if (next === undefined) fail('Detached MSFT_lod material');
+        return next;
+      });
+    }
+  }
 
   const liveTexs = new Set<number>();
   for (const m of g.materials || []) {
@@ -728,6 +762,13 @@ function compactGltfDocument(
   }
   const sampMap = compactList(g, 'samplers', liveSamps);
   const imgMap = compactList(g, 'images', liveImgs);
+  if (doc.rawImages) {
+    const raw: any[] = [];
+    doc.rawImages.forEach((r, i) => {
+      if (imgMap.has(i)) raw[imgMap.get(i)!] = r;
+    });
+    doc.rawImages = raw;
+  }
   for (const t of g.textures || []) {
     if (t.sampler !== undefined) t.sampler = sampMap.get(t.sampler);
     if (t.source !== undefined) t.source = imgMap.get(t.source);
@@ -2038,27 +2079,85 @@ export interface SceneCompactionResult {
  * on any unprovable reference the input is returned with a warning.
  */
 export function compactSceneDocument(input: GLBData): SceneCompactionResult {
+  const unchanged = {model: input, compacted: false, reclaimedBytes: 0};
   try {
     const doc = snapshot(input);
     const before = (doc.bin.byteLength + 3) & ~3;
     if (!doc.gltf.scenes?.length) fail('Document has no scenes');
     assertSupportedBaseExtensions(doc.gltf);
     assertBufferViewRanges(doc);
+    const counts = listCounts(doc.gltf);
     compactGltfDocument(doc);
+    const reclaimedBytes = before - doc.bin.byteLength;
+    // Already compact: keep the input (no renumbering, no host reload).
+    if (reclaimedBytes <= 0 && counts === listCounts(doc.gltf)) {
+      return {...unchanged, warnings: []};
+    }
     return {
       model: assertWithinLimits(doc),
       compacted: true,
-      reclaimedBytes: before - doc.bin.byteLength,
+      reclaimedBytes,
       warnings: [],
     };
   } catch (err) {
     return {
-      model: input,
-      compacted: false,
-      reclaimedBytes: 0,
+      ...unchanged,
       warnings: [`Compaction skipped: ${(err as Error)?.message ?? err}`],
     };
   }
+}
+
+const listCounts = (g: any): string =>
+  'nodes meshes materials textures images samplers accessors bufferViews animations skins cameras'
+    .split(' ')
+    .map((k) => g[k]?.length ?? 0)
+    .join();
+
+/**
+ * Cheap upper bound of the BIN bytes compaction could reclaim (no copies):
+ * padded BIN minus the bufferViews provably kept by scene-attached content.
+ */
+function reclaimableUpperBound(doc: GLBData): number {
+  const g = doc.gltf;
+  const live = attachedNodes(g);
+  if (!live) return 0;
+  const bvs = new Set<unknown>();
+  const acc = (i: unknown) => {
+    const a = g.accessors?.[i as number];
+    bvs.add(a?.bufferView).add(a?.sparse?.indices?.bufferView);
+    bvs.add(a?.sparse?.values?.bufferView);
+  };
+  const accs = (o: any) => {
+    for (const k in o || {}) acc(o[k]);
+  };
+  for (const ni of live) {
+    const n = g.nodes[ni];
+    for (const p of g.meshes?.[n.mesh]?.primitives || []) {
+      [p.attributes, ...(p.targets || [])].forEach(accs);
+      acc(p.indices);
+      visitMatTextures(g.materials?.[p.material], (t) =>
+        bvs.add(g.images?.[g.textures?.[t.index]?.source]?.bufferView),
+      );
+    }
+    accs(n.extensions?.EXT_mesh_gpu_instancing?.attributes);
+    acc(g.skins?.[n.skin]?.inverseBindMatrices);
+  }
+  for (const a of g.animations || []) {
+    for (const ch of a?.channels || []) {
+      if (ch?.target?.node === undefined || live.has(ch.target.node)) {
+        const sm = a.samplers?.[ch.sampler];
+        acc(sm?.input);
+        acc(sm?.output);
+      }
+    }
+  }
+  let kept = 0;
+  for (const b of bvs) {
+    const bv = typeof b === 'number' ? g.bufferViews?.[b] : null;
+    const m = meshoptExt(bv);
+    kept += Number((m ? m : bv?.buffer ? 0 : bv)?.byteLength) || 0;
+  }
+  return ((doc.bin.byteLength + 3) & ~3) - kept;
 }
 
 /**
@@ -2080,7 +2179,9 @@ function compactThresholds(policy: SceneAutoCompact | undefined): number[] | nul
   if (policy === false) return null;
   const p = typeof policy === 'object' && policy ? policy : {};
   const t = [p.minWastedBytes ?? 4 * 1024 * 1024, p.minWastedRatio ?? 0.25];
-  if (!(t[0] >= 0) || !(t[1] >= 0)) fail('Invalid autoCompact threshold');
+  if (t.some((v) => !Number.isFinite(v) || v < 0)) {
+    fail('Invalid autoCompact threshold');
+  }
   return t;
 }
 
@@ -2095,12 +2196,15 @@ export function autoCompactSceneDocument(
   warnings: string[],
 ): [GLBData, number] {
   const t = compactThresholds(policy);
-  if (!t) return [model, 0];
+  const padded = (model.bin.byteLength + 3) & ~3;
+  const due = (w: number) => w > 0 && (w >= t![0] || w >= t![1] * padded);
+  // Cheap estimate first: skip the full compaction (and its warnings) when
+  // even the upper bound stays under the thresholds.
+  if (!t || !due(reclaimableUpperBound(model))) return [model, 0];
   const c = compactSceneDocument(model);
   warnings.push(...c.warnings);
-  const w = c.reclaimedBytes;
-  return w > 0 && (w >= t[0] || w >= t[1] * (w + c.model.bin.byteLength))
-    ? [c.model, w]
+  return c.compacted && due(c.reclaimedBytes)
+    ? [c.model, c.reclaimedBytes]
     : [model, 0];
 }
 

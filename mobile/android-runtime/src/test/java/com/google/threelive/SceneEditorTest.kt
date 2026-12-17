@@ -381,7 +381,7 @@ class SceneEditorTest {
       // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
       val compactedExpected = c["compacted"] as Map<*, *>
       val compaction = SceneEditor.compactSceneDocument(prepared.glb)
-      assertTrue("$name compacts", compaction.compacted)
+      assertEquals("$name changed", compactedExpected["changed"] == true, compaction.compacted)
       assertEquals("$name compaction warnings", emptyList<String>(), compaction.warnings)
       assertSummary("$name compacted", summarize(compaction.glb), compactedExpected, tol)
       assertEquals("$name reclaimed", (compactedExpected["reclaimedBytes"] as Number).toInt(), compaction.reclaimedBytes)
@@ -494,7 +494,45 @@ class SceneEditorTest {
       it.remove("scene")
     }
     assertEquals(listOf("Compaction skipped: Document has no scenes"), SceneEditor.compactSceneDocument(sceneless).warnings)
-    assertEquals(0, SceneEditor.compactSceneDocument(base).reclaimedBytes)
+    val noop = SceneEditor.compactSceneDocument(base)
+    assertEquals(0, noop.reclaimedBytes)
+    assertFalse(noop.compacted)
+    assertArrayEquals(base, noop.glb)
+    assertEquals(emptyList<String>(), noop.warnings)
+    var idleApplied = 0
+    val idle = SceneEditor(base)
+    idle.onApplyModel = { idleApplied++ }
+    val idleRc = idle.compact()
+    assertFalse(idleRc.applied)
+    assertEquals(0, idleApplied)
+    assertEquals(0, idle.revision)
+    // Material MSFT_lod ids must resolve; MOZ_hubs node links fail closed.
+    @Suppress("UNCHECKED_CAST")
+    val badLod = withJsonOf(refsGlb) {
+      ((it["materials"] as List<*>)[1] as MutableMap<String, Any?>)["extensions"] = mapOf("MSFT_lod" to mapOf("ids" to listOf(7)))
+    }
+    assertEquals(listOf("Compaction skipped: Detached MSFT_lod material"), SceneEditor.compactSceneDocument(badLod).warnings)
+    @Suppress("UNCHECKED_CAST")
+    val hubs = withJsonOf(refsGlb) {
+      it["extensionsUsed"] = (it["extensionsUsed"] as List<*>) + "MOZ_hubs_components"
+      ((it["nodes"] as List<*>)[2] as MutableMap<String, Any?>)["extensions"] =
+        mapOf("MOZ_hubs_components" to mapOf("link" to mapOf("target" to mapOf("__mhc_link_type" to "node", "index" to 5))))
+    }
+    assertEquals(
+      listOf("Compaction skipped: Unsupported MOZ_hubs_components node link"),
+      SceneEditor.compactSceneDocument(hubs).warnings,
+    )
+    // The cheap estimate skips the full measurement (and its warnings) when nothing is reclaimable.
+    val appendedDynamic =
+      SceneEditor.prepareSceneEditResult(dynamic, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Room"))
+    val quiet = ArrayList<String>()
+    val estimateOnly = SceneEditor.autoCompactSceneDocument(appendedDynamic.glb, SceneEditAutoCompact(minWastedRatio = 0.9), quiet)
+    assertEquals(0, estimateOnly.second)
+    assertEquals(emptyList<String>(), quiet)
+    assertEquals(
+      "Invalid autoCompact threshold",
+      msg { SceneEditor.autoCompactSceneDocument(base, SceneEditAutoCompact(minWastedRatio = Double.POSITIVE_INFINITY), quiet) },
+    )
 
     // compact(): explicit, not an undo step, undo stays byte-exact.
     val manual = SceneEditor(base, autoCompact = SceneEditAutoCompact.DISABLED)

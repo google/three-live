@@ -28,8 +28,11 @@ public enum SceneEditStatus: String, Sendable, Equatable {
 /// - `replace`: the target keeps its name/transform, drops its mesh and old children, and parents
 ///   the replacement's roots; the document is then compacted (Web parity).
 /// - `append`: add the replacement's roots under `parent` (or the active scene root list)
-///   without reindexing anything that already exists.
-/// - `remove`: detach the named subtree(s) (detach-only; node indices stay stable).
+///   without reindexing anything that already exists (`prepareSceneEditResult`).
+/// - `remove`: detach the named subtree(s) (detach-only; `prepareSceneEditResult` keeps node
+///   indices stable).
+/// `SceneEditor` previews of append/remove may auto-compact (renumbering indices; see
+/// `SceneEditAutoCompact`); use `SceneEditAutoCompact.disabled` to keep indices stable.
 /// - `compact`: receipt-only op reported by `SceneEditor.compact()`; passing it to
 ///   `prepareSceneEditResult` throws `Unknown edit op "compact"` (Web parity).
 public enum SceneEditOp: String, Sendable, Equatable {
@@ -347,11 +350,16 @@ public final class SceneEditor {
       if (C.arr(doc.gltf["scenes"])?.count ?? 0) == 0 { throw C.err("Document has no scenes") }
       try C.assertSupportedBaseExtensions(doc.gltf)
       try C.assertBufferViewRanges(doc)
+      let counts = listCounts(doc.gltf)
       try C.compactGltfDocument(doc)
+      let reclaimed = before - doc.bin.count
+      // Already compact: keep the input (no renumbering, no host reload).
+      if reclaimed <= 0 && counts == listCounts(doc.gltf) {
+        return (SceneCompactionResult(glb: glb, compacted: false, reclaimedBytes: 0, warnings: []), before)
+      }
       let out = try C.pack(doc)
       return (
-        SceneCompactionResult(
-          glb: out, compacted: true, reclaimedBytes: before - doc.bin.count, warnings: []),
+        SceneCompactionResult(glb: out, compacted: true, reclaimedBytes: reclaimed, warnings: []),
         before
       )
     } catch {
@@ -370,16 +378,83 @@ public final class SceneEditor {
     _ glb: Data, _ policy: SceneEditAutoCompact, _ warnings: inout [String]
   ) throws -> (Data, Int) {
     if !policy.enabled { return (glb, 0) }
-    if policy.minWastedBytes < 0 || !(policy.minWastedRatio >= 0) {
+    if policy.minWastedBytes < 0 || !policy.minWastedRatio.isFinite || policy.minWastedRatio < 0 {
       throw C.err("Invalid autoCompact threshold")
     }
-    let (c, bin) = compactDocument(glb)
-    warnings.append(contentsOf: c.warnings)
-    let w = c.reclaimedBytes
-    if w > 0 && (w >= policy.minWastedBytes || Double(w) >= policy.minWastedRatio * Double(bin)) {
-      return (c.glb, w)
+    let pre = try? C.unpack(glb)
+    let padded = ((pre?.bin.count ?? 0) + 3) & ~3
+    func due(_ w: Int) -> Bool {
+      w > 0 && (w >= policy.minWastedBytes || Double(w) >= policy.minWastedRatio * Double(padded))
     }
-    return (glb, 0)
+    // Cheap estimate first: skip the full compaction (and its warnings) when even the upper
+    // bound stays under the thresholds.
+    if let pre = pre, !due(reclaimableUpperBound(pre)) { return (glb, 0) }
+    let (c, _) = compactDocument(glb)
+    warnings.append(contentsOf: c.warnings)
+    return c.compacted && due(c.reclaimedBytes) ? (c.glb, c.reclaimedBytes) : (glb, 0)
+  }
+
+  private static func listCounts(_ g: SEObj) -> [Int] {
+    [
+      "nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews",
+      "animations", "skins", "cameras",
+    ].map { C.arr(g[$0])?.count ?? 0 }
+  }
+
+  /// Cheap upper bound of the BIN bytes compaction could reclaim (Web `reclaimableUpperBound`):
+  /// padded BIN minus the bufferViews provably kept by scene-attached content.
+  static func reclaimableUpperBound(_ doc: SceneEditCore.Doc) -> Int {
+    let g = doc.gltf
+    guard let live = C.attachedNodes(g) else { return 0 }
+    var bvs = Set<Int>()
+    func at(_ key: String, _ i: Any?) -> SEObj? { C.obj(C.arr(g[key])?.at(C.int(i) ?? -1)) }
+    func acc(_ i: Any?) {
+      guard let a = at("accessors", i) else { return }
+      let sp = C.obj(a["sparse"])
+      for b in [a["bufferView"], C.obj(sp?["indices"])?["bufferView"], C.obj(sp?["values"])?["bufferView"]] {
+        if let x = C.int(b) { bvs.insert(x) }
+      }
+    }
+    func accs(_ o: Any?) {
+      guard let d = C.obj(o)?.d else { return }
+      for v in d.values { acc(v) }
+    }
+    let nodes = C.nodesOf(g)
+    for ni in live {
+      guard let n = C.obj(nodes[ni]) else { continue }
+      for pAny in C.arr(at("meshes", n["mesh"])?["primitives"])?.a ?? [] {
+        guard let p = C.obj(pAny) else { continue }
+        accs(p["attributes"])
+        for t in C.arr(p["targets"])?.a ?? [] { accs(t) }
+        acc(p["indices"])
+        C.visitMatTextures(at("materials", p["material"])) { t in
+          if let b = C.int(at("images", at("textures", t["index"])?["source"])?["bufferView"]) { bvs.insert(b) }
+        }
+      }
+      accs(C.obj(C.obj(n["extensions"])?["EXT_mesh_gpu_instancing"])?["attributes"])
+      acc(at("skins", n["skin"])?["inverseBindMatrices"])
+    }
+    for aAny in C.arr(g["animations"])?.a ?? [] {
+      guard let a = C.obj(aAny) else { continue }
+      for chAny in C.arr(a["channels"])?.a ?? [] {
+        let ch = C.obj(chAny)
+        let node = C.obj(ch?["target"])?["node"]
+        guard node == nil || (C.int(node).map { live.contains($0) } ?? false) else { continue }
+        let sm = C.obj(C.arr(a["samplers"])?.at(C.int(ch?["sampler"]) ?? -1))
+        acc(sm?["input"])
+        acc(sm?["output"])
+      }
+    }
+    var kept = 0
+    for b in bvs {
+      guard let bv = at("bufferViews", b) else { continue }
+      if let m = C.meshoptExt(bv) {
+        kept += C.int(m["byteLength"]) ?? 0
+      } else if (C.num(bv["buffer"]) ?? 0) == 0 {
+        kept += C.int(bv["byteLength"]) ?? 0
+      }
+    }
+    return ((doc.bin.count + 3) & ~3) - kept
   }
 
   /// Commits the staged preview edit, pushing the prior GLB onto the bounded undo stack.
@@ -695,13 +770,14 @@ public final class SceneEditor {
     // Collisions with existing nodes first, then duplicates inside the appended set.
     var collisions: [String] = []
     var dupes: [String] = []
+    var reported = Set<String>()
     var seenNames = Set<String>()
     for i in try C.collectDescendants(g, newRoots).sorted() {
       guard let name = try C.nodeAt(g, i)["name"] as? String else { continue }
       if existing.contains(name) {
-        if !collisions.contains(name) { collisions.append(name) }
+        if reported.insert(name).inserted { collisions.append(name) }
       } else if seenNames.contains(name) {
-        if !dupes.contains(name) { dupes.append(name) }
+        if reported.insert(name).inserted { dupes.append(name) }
       }
       seenNames.insert(name)
     }

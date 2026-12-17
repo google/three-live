@@ -179,12 +179,18 @@ const {model, compacted, reclaimedBytes, warnings} = compactSceneDocument(glb);
   `KHR_interactivity` JSON pointers (including template pointers bound through
   `values` / `configuration`), interactivity hit-node and animation indices,
   `KHR_lights_punctual` pointers, `KHR_materials_variants` mappings,
-  `MSFT_lod` ids, `EXT_mesh_gpu_instancing` accessors, and
+  node and material `MSFT_lod` ids (lower material LODs stay live with their
+  highest LOD), `EXT_mesh_gpu_instancing` accessors,
   `EXT_meshopt_compression` / `KHR_meshopt_compression` byte ranges and
-  fallback buffers.
+  fallback buffers, `asset.extras.lights` / `GLBData.lights` `nodeIndex`, and
+  (Web) `GLBData.rawImages` slots. Animations whose channels all targeted
+  dropped nodes are dropped too, so animation indices can shift. Inputs are
+  never mutated (`GLBData.lights` / `rawImages` are copied).
 - **Fail closed:** when any reference cannot be proven safe (a pointer into a
   detached node, a dynamic interactivity node socket, an unsupported
-  extension, a document without `scenes`, …) the document is left untouched
+  extension, a document without `scenes`, a material `MSFT_lod` id that does
+  not resolve, `MOZ_hubs_components` node links (`__mhc_link_type`) when nodes
+  would be renumbered, …) the document is left untouched
   and a `Compaction skipped: <reason>` warning is returned (on the receipt for
   `compact()` and auto-compaction).
 - **Rendering is unchanged:** the hydrated scene graph (reachable node names,
@@ -205,13 +211,21 @@ const {model, compacted, reclaimedBytes, warnings} = compactSceneDocument(glb);
   commits; no extra reload is needed on accept. It triggers when the
   reclaimable BIN reaches `minWastedBytes` (default `4 MiB`) **or**
   `minWastedRatio` of the 4-byte-padded BIN (default `0.25`); thresholds must
-  be finite and `>= 0` (`Invalid autoCompact threshold`). The receipt reports
-  `reclaimedBytes` when it ran. `editSandboxedNode` accepts the same
-  `autoCompact` field per edit.
+  be finite and `>= 0` (`Invalid autoCompact threshold`). A cheap upper bound
+  (padded BIN minus the bufferViews provably kept by scene-attached content;
+  no copies, ~1 ms for a 1,497-node / 60 MiB scene) runs first, and the full
+  compaction only runs when that bound reaches a threshold, so previews that
+  have nothing to reclaim pay almost nothing and never carry `Compaction
+  skipped` warnings. The receipt reports `reclaimedBytes` when it ran.
+  `editSandboxedNode` accepts the same `autoCompact` field per edit (an
+  invalid value rejects the returned promise).
 - **Undo-safe:** undo snapshots are the exact pre-edit documents, so undo is
   still byte-exact. `compact()` is not an undo step (it changes no rendered
   content); it is rejected while a preview is active (`Accept or reject the
-  active preview before compacting`).
+  active preview before compacting`: a `rejected` receipt on Web, a thrown
+  `invalidEdit` / `SceneEditException` on iOS / Android, like other native
+  misuse). An already-compact document is a no-op: `compacted: false`, the
+  input returned as is, and no host reload (`applied: false`).
 - **Native:** `SceneEditor.compactSceneDocument(_:)` / `compact()` and
   `SceneEditor(baseGlb:autoCompact: SceneEditAutoCompact(…))` on iOS;
   `SceneEditor.compactSceneDocument(glb)` / `compact()` and

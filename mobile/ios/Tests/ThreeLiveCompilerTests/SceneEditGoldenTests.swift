@@ -341,7 +341,7 @@ final class SceneEditGoldenTests: XCTestCase {
       // Explicit compaction: same live graph, fewer raw entries / BIN bytes.
       let compactedExpected = try XCTUnwrap(c["compacted"] as? [String: Any])
       let compaction = SceneEditor.compactSceneDocument(prepared.glb)
-      XCTAssertTrue(compaction.compacted, "\(name) compacts")
+      XCTAssertEqual(compaction.compacted, XRJSON.bool(compactedExpected["changed"]) == true, "\(name) changed")
       XCTAssertEqual(compaction.warnings, [], "\(name) compaction warnings")
       assertSummary("\(name) compacted", try summarize(compaction.glb), compactedExpected, tol)
       XCTAssertEqual(
@@ -449,7 +449,47 @@ final class SceneEditGoldenTests: XCTestCase {
     }
     XCTAssertEqual(
       SceneEditor.compactSceneDocument(sceneless).warnings, ["Compaction skipped: Document has no scenes"])
-    XCTAssertEqual(SceneEditor.compactSceneDocument(base).reclaimedBytes, 0)
+    let noop = SceneEditor.compactSceneDocument(base)
+    XCTAssertEqual(noop.reclaimedBytes, 0)
+    XCTAssertFalse(noop.compacted)
+    XCTAssertEqual(noop.glb, base)
+    XCTAssertEqual(noop.warnings, [])
+    var idleApplied = 0
+    let idle = SceneEditor(baseGlb: base)
+    idle.onApplyModel = { _ in idleApplied += 1 }
+    let idleRc = try idle.compact()
+    XCTAssertFalse(idleRc.applied)
+    XCTAssertEqual(idleApplied, 0)
+    XCTAssertEqual(idle.revision, 0)
+    // Material MSFT_lod ids must resolve; MOZ_hubs node links fail closed.
+    let badLod = try withJson(refsGlb) {
+      var mats = ($0["materials"] as? [[String: Any]]) ?? []
+      mats[1]["extensions"] = ["MSFT_lod": ["ids": [7]]]
+      $0["materials"] = mats
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(badLod).warnings, ["Compaction skipped: Detached MSFT_lod material"])
+    let hubs = try withJson(refsGlb) {
+      $0["extensionsUsed"] = (($0["extensionsUsed"] as? [String]) ?? []) + ["MOZ_hubs_components"]
+      var ns = ($0["nodes"] as? [[String: Any]]) ?? []
+      ns[2]["extensions"] = self.js(
+        #"{"MOZ_hubs_components":{"link":{"target":{"__mhc_link_type":"node","index":5}}}}"#)
+      $0["nodes"] = ns
+    }
+    XCTAssertEqual(
+      SceneEditor.compactSceneDocument(hubs).warnings,
+      ["Compaction skipped: Unsupported MOZ_hubs_components node link"])
+    // The cheap estimate skips the full measurement (and its warnings) when nothing is reclaimable.
+    let appendedDynamic = try SceneEditor.prepareSceneEditResult(
+      baseGlb: try mutateIx(refsGlb) { $0[1]["values"] = ["n": ["node": 0, "socket": "value"] as [String: Any]] as [String: Any] },
+      replacementGlb: rep, options: SceneEditOptions(op: .append, parent: "Room"))
+    var quiet: [String] = []
+    let estimateOnly = try SceneEditor.autoCompactSceneDocument(
+      appendedDynamic.glb, SceneEditAutoCompact(minWastedRatio: 0.9), &quiet)
+    XCTAssertEqual(estimateOnly.1, 0)
+    XCTAssertEqual(quiet, [])
+    XCTAssertThrowsError(
+      try SceneEditor.autoCompactSceneDocument(base, SceneEditAutoCompact(minWastedRatio: .infinity), &quiet))
 
     // compact(): explicit, not an undo step, undo stays byte-exact.
     let manual = SceneEditor(baseGlb: base, autoCompact: .disabled)

@@ -328,6 +328,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -597,6 +598,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -878,6 +880,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -1127,6 +1130,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -1253,6 +1257,7 @@
         "materialCount": 1,
         "textureCount": 0,
         "rawNodeCount": 4,
+        "changed": true,
         "binByteLength": 168,
         "reclaimedBytes": 0
       },
@@ -1283,6 +1288,7 @@
         "materialCount": 0,
         "textureCount": 0,
         "rawNodeCount": 0,
+        "changed": true,
         "binByteLength": 0,
         "reclaimedBytes": 168
       },
@@ -1519,6 +1525,7 @@
         "materialCount": 2,
         "textureCount": 0,
         "rawNodeCount": 7,
+        "changed": false,
         "binByteLength": 336,
         "reclaimedBytes": 0
       },
@@ -1759,6 +1766,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -2000,6 +2008,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 7,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -2282,6 +2291,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 8,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -2537,6 +2547,7 @@
         "materialCount": 2,
         "textureCount": 1,
         "rawNodeCount": 9,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -2632,6 +2643,7 @@
         "materialCount": 1,
         "textureCount": 0,
         "rawNodeCount": 3,
+        "changed": true,
         "binByteLength": 168,
         "reclaimedBytes": 0
       },
@@ -2966,6 +2978,7 @@
         "materialCount": 3,
         "textureCount": 1,
         "rawNodeCount": 10,
+        "changed": false,
         "binByteLength": 344,
         "reclaimedBytes": 0
       },
@@ -2979,7 +2992,15 @@
     "gltf": {
       "asset": {
         "version": "2.0",
-        "generator": "three-live scene_edits golden"
+        "generator": "three-live scene_edits golden",
+        "extras": {
+          "lights": [
+            {
+              "type": "point",
+              "nodeIndex": 3
+            }
+          ]
+        }
       },
       "scene": 0,
       "scenes": [
@@ -3065,7 +3086,19 @@
                 "POSITION": 0
               },
               "indices": 1,
-              "material": 0
+              "material": 0,
+              "extensions": {
+                "KHR_materials_variants": {
+                  "mappings": [
+                    {
+                      "material": 1,
+                      "variants": [
+                        0
+                      ]
+                    }
+                  ]
+                }
+              }
             }
           ]
         }
@@ -3082,6 +3115,24 @@
             ],
             "metallicFactor": 0,
             "roughnessFactor": 0.8
+          },
+          "extensions": {
+            "MSFT_lod": {
+              "ids": [
+                1
+              ]
+            }
+          }
+        },
+        {
+          "name": "WoodLo",
+          "pbrMetallicRoughness": {
+            "baseColorFactor": [
+              0.5,
+              0.3,
+              0.1,
+              1
+            ]
           }
         }
       ],
@@ -3132,6 +3183,7 @@
         "KHR_animation_pointer",
         "KHR_interactivity",
         "KHR_lights_punctual",
+        "KHR_materials_variants",
         "MSFT_lod"
       ],
       "cameras": [
@@ -3175,6 +3227,13 @@
         }
       ],
       "extensions": {
+        "KHR_materials_variants": {
+          "variants": [
+            {
+              "name": "Lo"
+            }
+          ]
+        },
         "KHR_lights_punctual": {
           "lights": [
             {

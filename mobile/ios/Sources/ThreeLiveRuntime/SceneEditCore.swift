@@ -591,6 +591,13 @@ enum SceneEditCore {
   private struct DynamicRef {}
   private struct Undefined {}
 
+  /// True when `v` (any JSON value) contains an object key `key` at any depth.
+  static func hasKey(_ v: Any?, _ key: String) -> Bool {
+    if let o = obj(v) { return o.has(key) || o.d.values.contains { hasKey($0, key) } }
+    if let a = arr(v) { return a.a.contains { hasKey($0, key) } }
+    return false
+  }
+
   /// Port of Web `compactGltfDocument`. Returns the node remap.
   @discardableResult
   static func compactGltfDocument(_ doc: Doc, replacedTargets: Set<Int> = []) throws -> [Int: Int] {
@@ -622,7 +629,11 @@ enum SceneEditCore {
       }
     }
 
+    let nodeCount = arr(g["nodes"])?.count ?? 0
     let nodeMap = compactList(g, "nodes", liveNodes)
+    if nodeMap.count != nodeCount && (arr(g["nodes"])?.a ?? []).contains(where: { hasKey($0, "__mhc_link_type") }) {
+      throw err("Unsupported MOZ_hubs_components node link")
+    }
     for s in arr(g["scenes"])?.a ?? [] {
       guard let sm = obj(s), let sn = arr(sm["nodes"]) else { continue }
       sm["nodes"] = ints(sn.a.compactMap { int($0).flatMap { nodeMap[$0] } })
@@ -747,9 +758,30 @@ enum SceneEditCore {
       }
     }
     visitMeshAndAnimRefs()
+    // Material-level MSFT_lod: lower LODs stay live with their highest LOD.
+    func lodIds(_ mi: Int) -> [Any] {
+      arr(obj(obj(obj(arr(g["materials"])?.at(mi))?["extensions"])?["MSFT_lod"])?["ids"])?.a ?? []
+    }
+    var matQueue = Array(liveMats)
+    while let mi = matQueue.popLast() {
+      for id in lodIds(mi) {
+        if let i = int(id), !liveMats.contains(i) {
+          liveMats.insert(i)
+          matQueue.append(i)
+        }
+      }
+    }
     matMap = compactList(g, "materials", liveMats)
     accMap = compactList(g, "accessors", liveAccs)
     visitMeshAndAnimRefs()
+    for m in arr(g["materials"])?.a ?? [] {
+      guard let lod = obj(obj(obj(m)?["extensions"])?["MSFT_lod"]), let ids = arr(lod["ids"]) else { continue }
+      lod["ids"] = ints(
+        try ids.a.map { c -> Int in
+          guard let v = matMap?[int(c) ?? -1] else { throw err("Detached MSFT_lod material") }
+          return v
+        })
+    }
 
     var liveTexs = Set<Int>()
     for m in arr(g["materials"])?.a ?? [] {
