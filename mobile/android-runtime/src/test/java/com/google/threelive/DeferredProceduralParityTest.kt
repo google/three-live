@@ -326,4 +326,145 @@ class DeferredProceduralParityTest {
     assertEquals(0, hydrated)
     assertEquals("Already-populated deferred slot must not invoke synthesizer", 0, calls)
   }
+
+  @Test
+  fun m1AnisotropyDefaultsAndM2RecipeKnobsAndAliases() {
+    assertEquals(8, DeferredProceduralRecipe.DEFAULT_TEXTURE_ANISOTROPY)
+    assertEquals(8, DeferredProceduralRecipe.effectiveTextureAnisotropy())
+    assertEquals(4, DeferredProceduralRecipe.effectiveTextureAnisotropy(requested = 8, deviceMax = 4))
+
+    // Calmed stucco & concrete defaults
+    val stucco =
+      requireNotNull(
+        DeferredProceduralRecipe.parse(
+          mapOf("xr" to mapOf("material" to mapOf("preset" to "stucco", "deferred" to true)))
+        )
+      )
+    assertEquals(0.45, stucco.normalStrength, 1e-9)
+    assertEquals(0.55, stucco.aoStrength, 1e-9)
+
+    val concrete =
+      requireNotNull(
+        DeferredProceduralRecipe.parse(
+          mapOf("xr" to mapOf("material" to mapOf("preset" to "concrete", "deferred" to true)))
+        )
+      )
+    assertEquals(0.5, concrete.normalStrength, 1e-9)
+    assertEquals(0.6, concrete.aoStrength, 1e-9)
+
+    // Wood grain & waviness
+    val woodStr =
+      requireNotNull(
+        DeferredProceduralRecipe.parse(
+          mapOf(
+            "xr" to
+              mapOf("material" to mapOf("preset" to "wood", "grain" to "straight", "deferred" to true))
+          )
+        )
+      )
+    assertEquals("straight", woodStr.grain)
+    assertEquals(0.12, woodStr.waviness, 1e-9)
+    assertTrue(woodStr.memoKey.endsWith("|g=straight|w=0.12"))
+
+    // Tile groutColor alias, groutWidth, bevel, variation
+    val tile =
+      requireNotNull(
+        DeferredProceduralRecipe.parse(
+          mapOf(
+            "xr" to
+              mapOf(
+                "material" to
+                  mapOf(
+                    "preset" to "stackedTile",
+                    "groutColor" to "#AAB0B8",
+                    "groutWidth" to 0.05,
+                    "bevel" to 0.8,
+                    "variation" to 0.9,
+                    "deferred" to true,
+                  )
+              )
+          )
+        )
+      )
+    assertEquals("#aab0b8", tile.color2)
+    assertEquals(0.05, tile.groutWidth, 1e-9)
+    assertEquals(0.8, tile.bevel, 1e-9)
+    assertEquals(0.9, tile.variation, 1e-9)
+    assertTrue(tile.memoKey.endsWith("|gw=0.05|bv=0.8|vr=0.9"))
+
+    // Fabric monochrome color2 fallback + weave + default 8x anisotropy on deferred session sampler
+    val fabJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "materials": [
+          {
+            "name": "sofa_twill",
+            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]},
+            "extras": {
+              "xr": {
+                "material": {
+                  "preset": "fabric",
+                  "size": 16,
+                  "color": "#556677",
+                  "weave": "twill",
+                  "variation": 0.7,
+                  "deferred": true
+                }
+              }
+            }
+          }
+        ]
+      }
+      """
+        .trimIndent()
+    val session = XRLiveRuntimeSession(fabJson)
+    val fabRec = requireNotNull(session.deferredProceduralRecipes()[0])
+    assertEquals("#556677", fabRec.color2)
+    assertEquals("twill", fabRec.weave)
+    assertTrue(fabRec.memoKey.endsWith("|wv=twill|vr=0.7"))
+    val count =
+      session.materializeDeferredProceduralTextures { rec ->
+        val n = rec.size * rec.size * 4
+        DeferredProceduralMaps(
+          size = rec.size,
+          albedo = ByteArray(n) { 128.toByte() },
+          normal = ByteArray(n) { 128.toByte() },
+          orm = ByteArray(n) { 220.toByte() },
+          hasAo = rec.hasAo,
+        )
+      }
+    assertEquals(1, count)
+    val slots = requireNotNull(session.materialTextureSlots(0))
+    val baseTex = requireNotNull(slots.texture(TextureSlot.BASE_COLOR))
+    assertEquals(8, baseTex.sampler.maxAnisotropy)
+
+    // Invalid M2 knobs rejected cleanly
+    assertNull(
+      DeferredProceduralRecipe.parse(
+        mapOf(
+          "xr" to
+            mapOf("material" to mapOf("preset" to "wood", "grain" to "curly", "deferred" to true))
+        )
+      )
+    )
+    assertNull(
+      DeferredProceduralRecipe.parse(
+        mapOf(
+          "xr" to
+            mapOf("material" to mapOf("preset" to "fabric", "weave" to "basket", "deferred" to true))
+        )
+      )
+    )
+    assertNull(
+      DeferredProceduralRecipe.parse(
+        mapOf(
+          "xr" to
+            mapOf(
+              "material" to mapOf("preset" to "subwayTile", "groutWidth" to 0.0, "deferred" to true)
+            )
+        )
+      )
+    )
+  }
 }

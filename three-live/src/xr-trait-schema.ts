@@ -32,9 +32,17 @@ import {
   type MaterialUvOptions,
   type MaterialUvSpace,
   parseMaterialUv,
+  parseUvOffsetMeters,
+  parseUvRotationDeg,
   validateMaterialUvRecord,
 } from './world-metric-uv';
-export {type MaterialUvOptions, type MaterialUvSpace, parseMaterialUv};
+export {
+  type MaterialUvOptions,
+  type MaterialUvSpace,
+  parseMaterialUv,
+  parseUvOffsetMeters,
+  parseUvRotationDeg,
+};
 import type {
   AgentOptions,
   AudioCueOptions,
@@ -3079,8 +3087,30 @@ export function validateXRTraits(
       );
     }
   }
-  // Compile-time world-metric UV projection (P2b, TL202).
-  if (materialObj) validateMaterialUvRecord(materialObj, nodeName, pushDiag);
+  // Compile-time world-metric UV projection (P2b/M1, TL202) & procedural knobs (M2, TL202).
+  if (materialObj) {
+    validateMaterialUvRecord(materialObj, nodeName, pushDiag);
+    for (const [k, vals] of [
+      ['grain', ['cathedral', 'straight']],
+      ['weave', ['plain', 'twill', 'linen']],
+    ] as const) {
+      const v = materialObj[k];
+      if (v != null && !(vals as readonly unknown[]).includes(v)) {
+        pushDiag('TL202', `userData.xr.material.${k} on node '${nodeName}' must be ${vals.join('|')}.`, `Use ${vals.join(' | ')}.`);
+      }
+    }
+    for (const [k, hi, pos] of [
+      ['waviness', 1, 0],
+      ['groutWidth', 0.25, 1],
+      ['bevel', 1, 0],
+      ['variation', 1, 0],
+    ] as const) {
+      const v = materialObj[k];
+      if (v != null && (typeof v !== 'number' || !Number.isFinite(v) || (pos ? v <= 0 : v < 0) || v > hi)) {
+        pushDiag('TL202', `userData.xr.material.${k} on node '${nodeName}' must be in ${pos ? `(0,${hi}]` : `[0,${hi}]`}.`, `Keep '${k}' in range.`);
+      }
+    }
+  }
   const scaleObj = asRecord(r['scale']);
   if (scaleObj) {
     checkRange('scale.min', scaleObj['min'], 0.001, 1000);

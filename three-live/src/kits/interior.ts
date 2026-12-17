@@ -7728,7 +7728,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       color: 0xe6e2da, metalness: 0.0, roughness: 0.85,
       proc: Object.freeze({preset: 'stucco', color: 0xe6e2da, scale: 5, normalStrength: 0.35, seed: 9, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
     }),
-    'warm-led': Object.freeze({color: 0xfff3dc, metalness: 0.0, roughness: 0.2, emissive: 0xffe4b5, emissiveIntensity: 1.8}),
+    'warm-led': Object.freeze({color: 0xfff3dc, metalness: 0.0, roughness: 0.2, emissive: 0xffe4b5, emissiveIntensity: 3.0}),
   });
 
   const SLOT_FALLBACKS: Record<string, readonly string[]> = {

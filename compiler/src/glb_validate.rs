@@ -1151,6 +1151,180 @@ fn validate_material_prompt(
     }
 }
 
+fn is_finite_f32_json(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| {
+        let f = n as f32;
+        f.is_finite()
+    })
+}
+
+fn is_positive_finite_tile_json(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| {
+        let f = n as f32;
+        f.is_finite() && f > 0.0 && ((1.0 / n) as f32).is_finite()
+    })
+}
+
+fn validate_material_uv_and_knobs(
+    mat_obj: &serde_json::Map<String, Value>,
+    label: &str,
+    diags: &mut Vec<Diagnostic>,
+    count: &mut usize,
+) {
+    if let Some(uvs) = mat_obj.get("uvSpace").filter(|v| !v.is_null()) {
+        if !matches!(uvs.as_str(), Some("mesh" | "world-metric")) {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.uvSpace on '{}' must be 'mesh' or 'world-metric'.",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use 'mesh' | 'world-metric'."),
+                ),
+            );
+        }
+    }
+    if let Some(ts) = mat_obj.get("tileSizeMeters").filter(|v| !v.is_null()) {
+        let ok = is_positive_finite_tile_json(ts)
+            || ts
+                .as_array()
+                .is_some_and(|a| a.len() == 2 && a.iter().all(is_positive_finite_tile_json));
+        if !ok {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.tileSizeMeters on '{}' must be a positive finite number or [u, v].",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use e.g. 2 or [2, 0.5]."),
+                ),
+            );
+        }
+    }
+    if let Some(off) = mat_obj.get("uvOffsetMeters").filter(|v| !v.is_null()) {
+        let ok = is_finite_f32_json(off)
+            || off.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(is_finite_f32_json));
+        if !ok {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.uvOffsetMeters on '{}' must be a finite number or [u, v] in meters.",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use e.g. 0.5 or [0.5, 0.25]."),
+                ),
+            );
+        }
+    }
+    if let Some(rot) = mat_obj.get("uvRotationDeg").filter(|v| !v.is_null()) {
+        if !is_finite_f32_json(rot) {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.uvRotationDeg on '{}' must be a finite angle in degrees.",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use e.g. 90 or 45."),
+                ),
+            );
+        }
+    }
+    if let Some(grain) = mat_obj.get("grain").filter(|v| !v.is_null()) {
+        if !matches!(grain.as_str(), Some("cathedral" | "straight")) {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.grain on '{}' must be 'cathedral' or 'straight'.",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use 'cathedral' | 'straight'."),
+                ),
+            );
+        }
+    }
+    if let Some(weave) = mat_obj.get("weave").filter(|v| !v.is_null()) {
+        if !matches!(weave.as_str(), Some("plain" | "twill" | "linen")) {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.weave on '{}' must be 'plain', 'twill', or 'linen'.",
+                        label
+                    ),
+                    Some(label.to_string()),
+                    Some("Use 'plain' | 'twill' | 'linen'."),
+                ),
+            );
+        }
+    }
+    let check_num = |key: &str,
+                     lo: f64,
+                     hi: f64,
+                     strict_pos: bool,
+                     diags: &mut Vec<Diagnostic>,
+                     count: &mut usize| {
+        let Some(v) = mat_obj.get(key).filter(|v| !v.is_null()) else { return };
+        let ok = v.as_f64().is_some_and(|n| {
+            n.is_finite() && if strict_pos { n > 0.0 && n <= hi } else { n >= lo && n <= hi }
+        });
+        if !ok {
+            let range = if strict_pos { format!("(0, {hi}]") } else { format!("[{lo}, {hi}]") };
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.material.{key} on '{label}' must be a finite number in {range}."
+                    ),
+                    Some(label.to_string()),
+                    Some(format!("Keep '{key}' within {range}.")),
+                ),
+            );
+        }
+    };
+    check_num("waviness", 0.0, 1.0, false, diags, count);
+    check_num("groutWidth", 0.005, 0.25, true, diags, count);
+    check_num("bevel", 0.0, 1.0, false, diags, count);
+    check_num("variation", 0.0, 1.0, false, diags, count);
+}
+
 fn validate_node_xr(
     xr_val: &Value,
     node_label: &str,
@@ -1334,6 +1508,7 @@ fn validate_node_xr(
     if let Some(mat_val) = obj.get("material") {
         if let Some(mat_obj) = mat_val.as_object() {
             validate_material_prompt(mat_obj, node_label, diags, count);
+            validate_material_uv_and_knobs(mat_obj, node_label, diags, count);
         } else {
             push_capped(
                 diags,
@@ -1662,6 +1837,7 @@ fn validate_material_xr(
             );
         }
         validate_material_prompt(mobj, mat_label, diags, count);
+        validate_material_uv_and_knobs(mobj, mat_label, diags, count);
     }
     if let Some(lmm) = obj.get("lightMapMoods") {
         let Some(lmm_obj) = lmm.as_object() else {
@@ -3615,4 +3791,121 @@ pub fn validate_and_lint_glb(
 ) -> ValidationReport {
     let (scene_opt, base_diags) = validate_glb_bytes(glb);
     build_validation_report(filename, execution_time_ms, scene_opt.as_ref(), base_diags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_world_metric_uv_and_procedural_knobs_tl202() {
+        let valid_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "nodes": [{
+                    "name": "Wall",
+                    "extras": {
+                        "xr": {
+                            "material": {
+                                "uvSpace": "world-metric",
+                                "tileSizeMeters": [2.0, 1.0],
+                                "uvOffsetMeters": [0.5, -0.25],
+                                "uvRotationDeg": 45.0,
+                                "grain": "straight",
+                                "waviness": 0.2,
+                                "groutWidth": 0.04,
+                                "bevel": 0.8,
+                                "variation": 0.6,
+                                "weave": "twill"
+                            }
+                        }
+                    }
+                }],
+                "materials": [{
+                    "name": "Tile",
+                    "extras": {
+                        "xr": {
+                            "material": {
+                                "uvSpace": "world-metric",
+                                "uvOffsetMeters": 0.25,
+                                "uvRotationDeg": 90.0,
+                                "grain": "cathedral",
+                                "weave": "linen"
+                            }
+                        }
+                    }
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (_, valid_diags) = validate_glb_bytes(&valid_glb);
+        assert!(
+            !valid_diags.iter().any(|d| d.code == "TL202"),
+            "expected zero TL202 diagnostics for valid M1/M2 material fields, got: {:?}",
+            valid_diags
+        );
+
+        let invalid_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "nodes": [{
+                    "name": "BadNode",
+                    "extras": {
+                        "xr": {
+                            "material": {
+                                "uvSpace": "world-metric",
+                                "uvOffsetMeters": [0.5],
+                                "uvRotationDeg": "90deg",
+                                "grain": "curly",
+                                "waviness": 1.5,
+                                "groutWidth": 0.0,
+                                "bevel": -0.1,
+                                "variation": 2.0,
+                                "weave": "basket"
+                            }
+                        }
+                    }
+                }],
+                "materials": [{
+                    "name": "BadMat",
+                    "extras": {
+                        "xr": {
+                            "material": {
+                                "uvOffsetMeters": "bad",
+                                "uvRotationDeg": 1e39
+                            }
+                        }
+                    }
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (_, bad_diags) = validate_glb_bytes(&invalid_glb);
+        let tl202_msgs: Vec<&str> =
+            bad_diags.iter().filter(|d| d.code == "TL202").map(|d| d.message.as_str()).collect();
+        for needle in [
+            "uvOffsetMeters",
+            "uvRotationDeg",
+            "grain",
+            "waviness",
+            "groutWidth",
+            "bevel",
+            "variation",
+            "weave",
+        ] {
+            assert!(
+                tl202_msgs.iter().any(|m| m.contains(needle)),
+                "expected TL202 mentioning '{needle}', got: {:?}",
+                tl202_msgs
+            );
+        }
+        assert!(
+            tl202_msgs.iter().filter(|m| m.contains("uvOffsetMeters")).count() >= 2,
+            "both node and material invalid uvOffsetMeters must emit TL202: {:?}",
+            tl202_msgs
+        );
+    }
 }

@@ -83,7 +83,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
 
   func testKernelsCAbiTableAndUniformBoxInvocation() throws {
     XCTAssertEqual(ThreeLiveKernels.abiVersion, UInt32(THREE_LIVE_KERNELS_ABI_VERSION))
-    XCTAssertEqual(ThreeLiveKernels.kernelCount, 33)
+    XCTAssertEqual(ThreeLiveKernels.kernelCount, 34)
 
     let boxDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "box"))
     let aoDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "ao_bake"))
@@ -93,7 +93,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
     XCTAssertEqual(String(cString: aoGlobalName), "__three_live_native_ao_bake__")
     XCTAssertEqual(String(cString: aoSig), "(b,u32s,b,b,f,f,f)->f32")
 
-    // Verify Tier-1 fast-path kernels #26..#31 are present with matching signatures.
+    // Verify Tier-1 fast-path kernels #26..#34 are present with matching signatures.
     let tier1Expected: [(UInt32, String, String, String)] = [
       (26, "box_segmented", "__three_live_native_box_segmented__", "(f,f,f,f,f,f)->geom"),
       (27, "sanitize_f32", "__three_live_native_sanitize_f32__", "(b,f,f,f)->f32"),
@@ -103,6 +103,12 @@ final class ThreeLiveKernelsTests: XCTestCase {
       (31, "max_edge_sq", "__three_live_native_max_edge_sq__", "(b,i,b)->f32"),
       (32, "format_usda_floats", "__three_live_native_format_usda_floats__", "(b)->str"),
       (33, "ao_weld_smooth", "__three_live_native_ao_weld_smooth__", "(b,b,b,u32s,u32s,b)->f32"),
+      (
+        34,
+        "material_preset_ext",
+        "__three_live_native_material_preset_ext__",
+        "(f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f)->maps3?"
+      ),
     ]
     for (expectedId, name, expectedGlobal, expectedSig) in tier1Expected {
       let desc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: name))
@@ -240,5 +246,67 @@ final class ThreeLiveKernelsTests: XCTestCase {
       slots.texture(for: .metallicRoughness)?.source,
       slots.texture(for: .occlusion)?.source
     )
+
+    // Verify extended C-ABI v1 kernel #34 (material_preset_ext) produces distinct valid maps
+    // for wood grain (cathedral vs straight) and fabric weave (plain vs twill).
+    let woodCat = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 2,
+        size: 16,
+        scale: 10,
+        seed: 1,
+        color: (0.55, 0.35, 0.17),
+        color2: (0.55, 0.35, 0.17),
+        roughness: 0.6,
+        normalStrength: 1.0,
+        grain: 0,
+        waviness: 0.45
+      )
+    )
+    let woodStr = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 2,
+        size: 16,
+        scale: 10,
+        seed: 1,
+        color: (0.55, 0.35, 0.17),
+        color2: (0.55, 0.35, 0.17),
+        roughness: 0.6,
+        normalStrength: 1.0,
+        grain: 1,
+        waviness: 0.12
+      )
+    )
+    XCTAssertEqual(woodCat.albedo.count, 16 * 16 * 4)
+    XCTAssertEqual(woodStr.albedo.count, 16 * 16 * 4)
+    XCTAssertNotEqual(woodCat.albedo, woodStr.albedo)
+
+    let fabPlain = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 8,
+        size: 16,
+        scale: 22,
+        seed: 3,
+        color: (0.25, 0.38, 0.56),
+        color2: (0.78, 0.75, 0.68),
+        roughness: 0.9,
+        normalStrength: 1.0,
+        weave: 0
+      )
+    )
+    let fabTwill = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 8,
+        size: 16,
+        scale: 22,
+        seed: 3,
+        color: (0.25, 0.38, 0.56),
+        color2: (0.78, 0.75, 0.68),
+        roughness: 0.9,
+        normalStrength: 1.0,
+        weave: 1
+      )
+    )
+    XCTAssertNotEqual(fabPlain.albedo, fabTwill.albedo)
   }
 }

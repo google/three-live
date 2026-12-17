@@ -768,9 +768,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   /** Builds a Filament [TextureSampler] with clamped anisotropy on mipmapped linear filters. */
   internal fun createTextureSampler(
-    minFilter: TextureSampler.MinFilter,
-    magFilter: TextureSampler.MagFilter,
-    wrapMode: TextureSampler.WrapMode,
+    minFilter: TextureSampler.MinFilter = TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+    magFilter: TextureSampler.MagFilter = TextureSampler.MagFilter.LINEAR,
+    wrapMode: TextureSampler.WrapMode = TextureSampler.WrapMode.REPEAT,
+    deviceMaxAnisotropy: Int = RenderScalePolicy.MAX_TEXTURE_ANISOTROPY,
   ): TextureSampler {
     val sampler = TextureSampler(minFilter, magFilter, wrapMode)
     val glMin =
@@ -783,7 +784,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR -> 9987
       }
     val glMag = if (magFilter == TextureSampler.MagFilter.LINEAR) 9729 else 9728
-    sampler.setAnisotropy(RenderScalePolicy.filamentAnisotropy(textureAnisotropy, glMin, glMag))
+    sampler.setAnisotropy(
+      RenderScalePolicy.filamentAnisotropy(textureAnisotropy, glMin, glMag, deviceMaxAnisotropy)
+    )
     return sampler
   }
 

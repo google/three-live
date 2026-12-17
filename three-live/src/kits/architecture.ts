@@ -793,18 +793,28 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   // tslint:disable-next-line:no-any
   const makeArchMat = (spec: unknown, defColor: number, defRough = 0.65, defMetal = 0.0, defExtra?: Record<string, unknown>): any => {
     if (isArchMatInstance(spec)) return spec;
-    const MatCtor = threeNs.MeshStandardMaterial;
-    if (typeof MatCtor !== 'function') return spec;
+    const StdCtor = threeNs.MeshStandardMaterial;
+    const PhysCtor = threeNs.MeshPhysicalMaterial;
+    if (typeof StdCtor !== 'function' && typeof PhysCtor !== 'function') return spec;
+    let params: Record<string, unknown>;
     if (typeof spec === 'number' || typeof spec === 'string' || (spec && typeof spec === 'object' && typeof (spec as {getHex?: unknown}).getHex === 'function')) {
-      return new MatCtor({color: parseArchHex(spec, defColor), roughness: defRough, metalness: defMetal, ...defExtra});
-    }
-    if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+      params = {color: parseArchHex(spec, defColor), roughness: defRough, metalness: defMetal, ...defExtra};
+    } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
       const s = spec as Record<string, unknown>;
-      const params: Record<string, unknown> = {roughness: defRough, metalness: defMetal, ...defExtra, ...s};
+      params = {roughness: defRough, metalness: defMetal, ...defExtra, ...s};
       params.color = s.color != null ? parseArchHex(s.color, defColor) : defColor;
-      return new MatCtor(params);
+    } else {
+      params = {color: defColor, roughness: defRough, metalness: defMetal, ...defExtra};
     }
-    return new MatCtor({color: defColor, roughness: defRough, metalness: defMetal, ...defExtra});
+    const usePhysical = params.clearcoat !== undefined || params.transmission !== undefined;
+    const MatCtor = usePhysical && typeof PhysCtor === 'function' ? PhysCtor : StdCtor;
+    if (typeof MatCtor !== 'function') return spec;
+    if (MatCtor !== PhysCtor) {
+      delete params.clearcoat;
+      delete params.clearcoatRoughness;
+      delete params.transmission;
+    }
+    return new MatCtor(params);
   };
   // Slot-aware material builder preserving PBR defaults (transparent glass,
   // metallic hardware, satin clear-aluminum track, soft bounce-lit reveal).
@@ -813,7 +823,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     if (slot === 'track') return makeArchMat(spec, 0xc8ccd0, 0.42, 0.25);
     if (slot === 'reveal') return makeArchMat(spec, 0x76726c, 0.82, 0.0);
     if (slot === 'glass') {
-      return makeArchMat(spec, 0x9bd0e8, 0.08, 0.05, {transparent: true, opacity: 0.22});
+      return makeArchMat(spec, 0x9bd0e8, 0.08, 0.05, {
+        transparent: true,
+        opacity: 0.22,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.08,
+      });
     }
     if (slot === 'hardware') return makeArchMat(spec, 0x383c42, 0.35, 0.65);
     return makeArchMat(spec, 0xe7e5e4, 0.6, 0.0);

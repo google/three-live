@@ -220,6 +220,12 @@ ThreeLiveKernelBuffer three_live_kernel_ao_weld_smooth(
     ThreeLiveKernelSlice w_pos_f32, ThreeLiveKernelSlice w_norm_f32,
     ThreeLiveKernelSlice colors_f32, ThreeLiveKernelSlice local_idx_u32,
     ThreeLiveKernelSlice mesh_counts_u32, ThreeLiveKernelSlice params_f32);
+ThreeLiveKernelBuffer three_live_kernel_material_preset_ext(
+    uint32_t kind, uint32_t size, int64_t scale, uint32_t seed, double r,
+    double g, double b, double r2, double g2, double b2, double roughness,
+    double normal_strength, int64_t butt_joints, double board_aspect,
+    uint32_t grain, double waviness, double grout_width, double bevel,
+    double variation, uint32_t weave);
 
 #ifdef __cplusplus
 }

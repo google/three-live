@@ -29,6 +29,7 @@ class ThreeLiveKernelsTest {
   fun hostJvmWithoutJniReturnsCleanZeroFallbacks() {
     assertEquals(1, ThreeLiveKernels.ABI_VERSION)
     assertEquals("material_preset", ThreeLiveKernels.MATERIAL_PRESET_KERNEL_NAME)
+    assertEquals("material_preset_ext", ThreeLiveKernels.MATERIAL_PRESET_EXT_KERNEL_NAME)
     assertFalse(ThreeLiveKernels.ensureLoaded())
     assertEquals(0, ThreeLiveKernels.abiVersion())
     assertEquals(0, ThreeLiveKernels.kernelCount())

@@ -1242,4 +1242,134 @@ function makeWeldedBox(
   assert.equal(pData.gltf.materials.length, 1, 'identical presets with different tileSizeMeters must share one material');
 }
 
-console.log('PASS world_metric_uv_test (all 10 suites passed)');
+// 11. M1: uvOffsetMeters, uvRotationDeg (zero-shear metric translate -> rotate -> tile divide),
+//     ProceduralTexture propagation, and TL202 validation for M1/M2 material fields
+{
+  const scene = new T.Scene();
+  const mat = new T.MeshStandardMaterial({color: 0xffffff});
+
+  const base = new T.Mesh(new T.BoxGeometry(4, 2, 1), mat);
+  base.name = 'M1Base';
+  base.userData.xr = {material: {uvSpace: 'world-metric', tileSizeMeters: [2, 1]}};
+  scene.add(base);
+
+  const shift = new T.Mesh(new T.BoxGeometry(4, 2, 1), mat);
+  shift.name = 'M1Shift';
+  shift.userData.xr = {
+    material: {uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvOffsetMeters: [1.0, -0.5]},
+  };
+  scene.add(shift);
+
+  const scalarShift = new T.Mesh(new T.BoxGeometry(4, 2, 1), mat);
+  scalarShift.name = 'M1ScalarShift';
+  scalarShift.userData.xr = {
+    material: {uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvOffsetMeters: 0.5},
+  };
+  scene.add(scalarShift);
+
+  const rot90 = new T.Mesh(new T.BoxGeometry(4, 2, 1), mat);
+  rot90.name = 'M1Rot90';
+  rot90.userData.xr = {
+    material: {uvSpace: 'world-metric', tileSizeMeters: [2, 1], uvRotationDeg: 90},
+  };
+  scene.add(rot90);
+
+  const rot45 = new T.Mesh(new T.BoxGeometry(4, 2, 1), mat);
+  rot45.name = 'M1Rot45';
+  rot45.userData.xr = {
+    material: {
+      uvSpace: 'world-metric',
+      tileSizeMeters: [2, 1],
+      uvOffsetMeters: [0.5, 0.25],
+      uvRotationDeg: 45,
+    },
+  };
+  scene.add(rot45);
+
+  // Propagate uvSpace / tileSizeMeters / uvOffsetMeters / uvRotationDeg directly from ProceduralTexture
+  const ptMaps = T.ProceduralTexture.stackedTile({
+    size: 16,
+    uvSpace: 'world-metric',
+    tileSizeMeters: [2, 1],
+    uvOffsetMeters: [0.5, -0.25],
+    uvRotationDeg: -90,
+  });
+  const ptMat = new T.MeshStandardMaterial(ptMaps);
+  const ptMesh = new T.Mesh(new T.BoxGeometry(4, 2, 1), ptMat);
+  ptMesh.name = 'M1ProcProp';
+  scene.add(ptMesh);
+
+  const data = sceneToCanvas3D(scene);
+  assertExactBoxMetricDensity(data, 'M1Base', 2, 1);
+  assertExactBoxMetricDensity(data, 'M1Shift', 2, 1);
+  assertExactBoxMetricDensity(data, 'M1ScalarShift', 2, 1);
+  assertExactBoxMetricDensity(data, 'M1Rot90', 2, 1);
+  assertExactBoxMetricDensity(data, 'M1Rot45', 2, 1);
+  assertExactBoxMetricDensity(data, 'M1ProcProp', 2, 1);
+
+  const baseUv = readAccessorF32(data, getNodePrim(data, 'M1Base').prim.attributes.TEXCOORD_0);
+  const shiftUv = readAccessorF32(data, getNodePrim(data, 'M1Shift').prim.attributes.TEXCOORD_0);
+  const scalarUv = readAccessorF32(data, getNodePrim(data, 'M1ScalarShift').prim.attributes.TEXCOORD_0);
+  const rot90Uv = readAccessorF32(data, getNodePrim(data, 'M1Rot90').prim.attributes.TEXCOORD_0);
+  for (let i = 0; i < baseUv.length; i += 2) {
+    assert.ok(Math.abs(shiftUv[i]! - baseUv[i]! - 0.5) < 1e-5, 'offsetU=1m / tileU=2m => +0.5');
+    assert.ok(Math.abs(shiftUv[i + 1]! - baseUv[i + 1]! + 0.5) < 1e-5, 'offsetV=-0.5m / tileV=1m => -0.5');
+    assert.ok(Math.abs(scalarUv[i]! - baseUv[i]! - 0.25) < 1e-5, 'scalar offset 0.5m / tileU=2m => +0.25');
+    assert.ok(Math.abs(scalarUv[i + 1]! - baseUv[i + 1]! - 0.5) < 1e-5, 'scalar offset 0.5m / tileV=1m => +0.5');
+    // 90 deg CCW in meters before dividing by [2, 1]: (u_m, v_m) -> (-v_m, u_m)
+    assert.ok(Math.abs(rot90Uv[i]! - -baseUv[i + 1]! / 2) < 1e-5, 'rot90 u_m -> -v_m / 2');
+    assert.ok(Math.abs(rot90Uv[i + 1]! - baseUv[i]! * 2) < 1e-5, 'rot90 v_m -> u_m / 1');
+  }
+
+  // Precedence merge preserves offset/rotation from node when material overrides tileSizeMeters
+  const merged = resolveWorldMetricUvSpec(
+    {userData: {xr: {material: {uvSpace: 'world-metric', uvOffsetMeters: [0.5, 0.25], uvRotationDeg: 30}}}},
+    null,
+    {userData: {xr: {material: {tileSizeMeters: [2, 1]}}}},
+  );
+  assert.deepEqual(merged, {tileU: 2, tileV: 1, offsetU: 0.5, offsetV: 0.25, rotationDeg: 30});
+
+  // TL202 validation on invalid uvOffsetMeters, uvRotationDeg, and M2 procedural knobs
+  const badDiags = validateXRTraits(
+    {
+      material: {
+        uvSpace: 'world-metric',
+        uvOffsetMeters: [0.5],
+        uvRotationDeg: Number.NaN,
+        grain: 'curly',
+        weave: 'basket',
+        waviness: 1.5,
+        groutWidth: 0,
+        bevel: -0.2,
+        variation: 2,
+      },
+    },
+    'BadM1M2',
+  );
+  for (const field of ['uvOffsetMeters', 'uvRotationDeg', 'grain', 'weave', 'waviness', 'groutWidth', 'bevel', 'variation']) {
+    assert.ok(
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes(field)),
+      `expected TL202 for invalid ${field}`,
+    );
+  }
+  const cleanDiags = validateXRTraits(
+    {
+      material: {
+        uvSpace: 'world-metric',
+        tileSizeMeters: [2, 1],
+        uvOffsetMeters: [0.5, -0.25],
+        uvRotationDeg: 45,
+        grain: 'straight',
+        weave: 'linen',
+        waviness: 0.15,
+        groutWidth: 0.03,
+        bevel: 0.7,
+        variation: 0.4,
+      },
+    },
+    'GoodM1M2',
+  );
+  assert.equal(cleanDiags.filter((d) => d.code === 'TL202').length, 0);
+}
+
+console.log('PASS world_metric_uv_test (all 11 suites passed)');

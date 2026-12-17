@@ -1293,28 +1293,28 @@ function runProceduralTests(): void {
   const PARITY_HASHES = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [1668455545, 1884747166, 1842924800],
+    [4044141681, 1888396149, 1996273503],
     [3324647719, 2659050445, 2746743098],
     [2185805582, 4034745237, 2813262117],
     [1265016261, 4205602757, 4063555013],
-    [2375540222, 4017094934, 3877711566],
+    [3162927241, 1787102600, 733364073],
     [1449572113, 660517082, 2958541695],
-    [2095234875, 3455663557, 2799992261],
+    [148628132, 112790460, 3261103557],
     [716167143, 2720860795, 1956285490],
     [1433902205, 225922196, 803529350],
     [2879227610, 86556101, 1648758077],
     [2228436477, 3962713919, 1636560142],
-    [2992030057, 328505037, 2286853497],
+    [486358594, 2899204669, 2772834251],
     [99483332, 3581188677, 2789299853],
-    [1532368117, 3730242301, 1564978425],
-    [2840381412, 608722092, 3655873445],
+    [3157221970, 2731370120, 247588143],
+    [1586920228, 899042724, 3835967949],
     [1148535115, 1932108236, 3768963407],
     [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
     [867345037, 558541436, 3920655910],
-    [1763053396, 931131829, 2907987196],
-    [2309274443, 349451672, 221285783],
-    [1034014088, 2298920238, 2297757881],
+    [1286709244, 2488387656, 3988018614],
+    [1321795160, 2105693139, 2751839398],
+    [802945014, 604212647, 156378155],
   ];
   const PARITY_SCALES = [
     8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12, 32, 14, 20,
@@ -1362,8 +1362,13 @@ function runProceduralTests(): void {
       let lo = 255, hi = 0;
       for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
       const floorAo = name === 'bark' ? 68 : 96;
-      // fabric at size=64, scale=32 hits mid-thread sample qu/qv=±0.5 (constant 234).
-      aoOk = r.aoMap === r.roughnessMap && r.aoMap === r.metalnessMap && lo >= floorAo && lo < 236 && (name === 'fabric' || hi > 235);
+      // fabric at size=64, scale=32 hits mid-thread sample qu/qv=±0.5 (constant 238).
+      aoOk =
+        r.aoMap === r.roughnessMap &&
+        r.aoMap === r.metalnessMap &&
+        lo >= floorAo &&
+        lo < (name === 'fabric' ? 242 : 236) &&
+        (name === 'fabric' || hi > 235);
     }
     assert(
       JSON.stringify(got) === JSON.stringify(PARITY_HASHES[kind]) &&
@@ -2100,6 +2105,68 @@ function runProceduralTests(): void {
     wideBuf.readUInt32BE(16) === 512 && wideBuf.readUInt32BE(20) === 512,
     'CanvasTexture exports at its 512 px backing size',
   );
+  assert(
+    wideTex.anisotropy === 8 && wideTex.clone().anisotropy === 8,
+    'CanvasTexture defaults to 8x anisotropy and preserves it on clone()',
+  );
+
+  // M2: Calmer zero-knob defaults (stucco/concrete centered luminance & default ns/ao),
+  // seamless macro variation (turf/soil), and optional knobs across wood/tile/fabric/asphalt.
+  {
+    const stucco = PT.stucco({size: 64, color: 0xb3b3b3});
+    const concrete = PT.concrete({size: 64, color: 0xb3b3b3});
+    const meanLum = (u8: Uint8Array) => {
+      let s = 0;
+      for (let i = 0; i < u8.length; i += 4) s += u8[i] / 255;
+      return s / (u8.length / 4);
+    };
+    const sMean = meanLum(stucco.map.image._data);
+    const cMean = meanLum(concrete.map.image._data);
+    assert(
+      Math.abs(sMean - 0xb3 / 255) < 0.025 &&
+        Math.abs(cMean - 0xb3 / 255) < 0.025 &&
+        stucco.aoMapIntensity === 0.55 &&
+        concrete.aoMapIntensity === 0.6 &&
+        stucco.map.userData.__tlProceduralRecipe?.normalStrength === 0.45 &&
+        concrete.map.userData.__tlProceduralRecipe?.normalStrength === 0.5,
+      `stucco/concrete defaults have centered luminance (s=${sMean.toFixed(3)}, c=${cMean.toFixed(3)}) and calmed normalStrength/aoMapIntensity`,
+    );
+
+    const wCat = PT.wood({size: 32, seed: 5});
+    const wStr = PT.wood({size: 32, seed: 5, grain: 'straight'});
+    const wWavy = PT.wood({size: 32, seed: 5, waviness: 0.95});
+    assert(
+      fnv1a(wCat.map.image._data) !== fnv1a(wStr.map.image._data) &&
+        fnv1a(wCat.map.image._data) !== fnv1a(wWavy.map.image._data) &&
+        wStr.map.userData.__tlProceduralRecipe?.grain === 'straight',
+      'wood supports grain (cathedral|straight) and waviness knobs',
+    );
+
+    const tDef = PT.stackedTile({size: 128, scale: 4, seed: 3});
+    const tWide = PT.stackedTile({size: 128, scale: 4, seed: 3, groutWidth: 0.14, groutColor: 0x334455});
+    const tBev = PT.stackedTile({size: 128, scale: 4, seed: 3, bevel: 1.0, variation: 1.0});
+    const sMort = PT.subwayTile({size: 64, scale: 4, seed: 3, mortarColor: 0x556677});
+    assert(
+      fnv1a(tDef.map.image._data) !== fnv1a(tWide.map.image._data) &&
+        fnv1a(tDef.normalMap.image._data) !== fnv1a(tBev.normalMap.image._data) &&
+        tWide.map.userData.__tlProceduralRecipe?.color2 === '#334455' &&
+        sMort.map.userData.__tlProceduralRecipe?.color2 === '#556677',
+      'stackedTile/subwayTile support groutWidth, bevel, variation, and groutColor/mortarColor aliases',
+    );
+
+    const fMono = PT.fabric({size: 32, scale: 22, seed: 4, color: 0x556677});
+    const fTwill = PT.fabric({size: 32, scale: 22, seed: 4, color: 0x556677, color2: 0xd8d2c5, weave: 'twill'});
+    const fLinen = PT.fabric({size: 32, scale: 22, seed: 4, color: 0x556677, weave: 'linen', variation: 0.9});
+    const aLo = PT.asphalt({size: 32, seed: 2, variation: 0.1});
+    const aHi = PT.asphalt({size: 32, seed: 2, variation: 1.0, color2: 0x999ea6});
+    assert(
+      fMono.map.userData.__tlProceduralRecipe?.color2 === '#556677' &&
+        fnv1a(fMono.map.image._data) !== fnv1a(fTwill.map.image._data) &&
+        fnv1a(fMono.map.image._data) !== fnv1a(fLinen.map.image._data) &&
+        fnv1a(aLo.map.image._data) !== fnv1a(aHi.map.image._data),
+      'fabric (monochrome fallback, plain|twill|linen, variation, color2) and asphalt (variation, color2) produce distinct maps',
+    );
+  }
 
   const tl206 = (xr: unknown) =>
     validateXRTraits(xr, 'Wall').filter(
