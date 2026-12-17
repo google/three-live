@@ -326,12 +326,13 @@ eager pixels).
 
 - `makePreset()` returns textures that carry the canonical recipe and
   synthesize their RGBA8 pixels lazily on first real access (canvas reads,
-  `'embed'` export, image export). No full-res rasterization happens for a
-  deferred export.
+  `'embed'` export, image export). In web workers and the Node compiler no
+  full-res rasterization happens for a deferred export.
 - Fallback PBR averages shade only the stride lattice the full-res average
-  already samples, so they are **bit-identical** (tolerance 0). With a native
-  preset kernel (Rust/Boa compiler, iOS, Android) the native raster stays the
-  source of truth.
+  already samples, so they are **bit-identical** (tolerance 0). The Boa/native
+  compiler (Rust CLI, iOS, Android) still rasterizes each preset once with its
+  native `material_preset` kernel to compute the averages (cheap natively); it
+  only skips the JS canvas copies.
 - Deferred GLBs (`material.extras.xr.material` with `deferred: true`) are
   byte-identical to an eager deferred export, and viewers with the
   `three-live/procedural` plugin hydrate bit-identical maps (ΔE = 0). Without

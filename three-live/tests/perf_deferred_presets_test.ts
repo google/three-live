@@ -255,6 +255,40 @@ async function main(): Promise<void> {
       `warm realm: pixel memo bounded by the 64 MiB byte budget (${(st.memoBytes / 1048576).toFixed(1)} MiB)`);
   }
 
+  // 11b. LRU accounting stays exact when evicted entries are re-rasterized by
+  //      their still-live textures (warm realm, repeated compiles).
+  {
+    const reg: AnyRec = {__tlProceduralStats: true, __tlProceduralMemoBudget: 4 * 3 * 64 * 64 * 4};
+    installProceduralExtension(THREE, reg);
+    reg.proceduralRun.retainPixels = true;
+    reg.proceduralRun.proceduralTexturesMode = 'defer';
+    const PT = reg.authorNamespace.ProceduralTexture;
+    let okBudget = true;
+    for (let run = 0; run < 3; run++) {
+      reg.proceduralRun.proceduralRunEpoch = run + 1;
+      const sets = Array.from({length: 10}, (_, i) => PT.concrete({size: 64, seed: i + 1}));
+      for (const s of sets) void s.map.image._data;
+      // Re-read every set: early ones were evicted from the memo meanwhile.
+      for (const s of sets) {
+        void s.normalMap.image._data;
+        void s.roughnessMap.image._data;
+      }
+      const st = reg.proceduralPresetStats;
+      if (st.memoBytes !== 4 * 3 * 64 * 64 * 4 || st.memo !== 4) okBudget = false;
+    }
+    assert(okBudget, 'warm LRU byte accounting stays within budget across re-rasters of evicted entries');
+  }
+
+  // 11c. A canvas replaced via the `_data` setter before its first read releases its claim.
+  {
+    const one = freshInstall('defer');
+    const set = one.PT.brick({size: 64});
+    set.map.image._data = new Uint8ClampedArray(64 * 64 * 4);
+    void set.normalMap.image._data;
+    void set.roughnessMap.image._data;
+    assert(one.reg.proceduralPresetStats.memoBytes === 0, 'setter-replaced lazy canvas still lets one-shot pixels drop');
+  }
+
   // 12. Stats are test-only: production registries never expose them.
   {
     const reg: AnyRec = {};

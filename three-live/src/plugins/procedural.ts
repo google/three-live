@@ -6572,17 +6572,22 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   const presetMemo = new Map<string, any>();
   let presetMemoEpoch = 0;
   type PresetAvg = Readonly<{albedo: readonly [number, number, number]; roughness: number; metalness: number}>;
-  type PixelEnt = {px: Uint8Array[] | null; avg: PresetAvg | null};
+  // `b`: bytes counted in `pixelMemoBytes` (0 once evicted from the map).
+  type PixelEnt = {px: Uint8Array[] | null; avg: PresetAvg | null; b: number};
   // Private RGBA8 + fallback-average memo (Map order = LRU). Pixels are only
   // retained across runs in warm realms (`proceduralRun.retainPixels`), under a
   // byte budget; one-shot runs drop them as soon as every canvas copied out.
   const pixelMemo = new Map<string, PixelEnt>();
-  const PIXEL_MEMO_BUDGET = 64 * 1024 * 1024;
+  const PIXEL_MEMO_BUDGET =
+    reg && typeof reg === 'object' && reg.__tlProceduralMemoBudget > 0
+      ? reg.__tlProceduralMemoBudget // test-only override
+      : 64 * 1024 * 1024;
   let pixelMemoBytes = 0;
   const pxBytes = (px: Uint8Array[] | null): number =>
     px ? px[0].length + px[1].length + px[2].length : 0;
   const dropPx = (e: PixelEnt) => {
-    pixelMemoBytes -= pxBytes(e.px);
+    pixelMemoBytes -= e.b;
+    e.b = 0;
     e.px = null;
   };
   const trimPixelMemo = (keep: PixelEnt) => {
@@ -6805,7 +6810,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     // scripts: every texture copies out of it into its own canvas backing.
     let ent = pixelMemo.get(memoKey);
     if (ent) pixelMemo.delete(memoKey);
-    else ent = {px: null, avg: null};
+    else ent = {px: null, avg: null, b: 0};
     pixelMemo.set(memoKey, ent);
     const memoEnt = ent;
     const retain = run?.retainPixels === true;
@@ -6831,8 +6836,15 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           weaveIdx,
         );
         memoEnt.px = px;
-        pixelMemoBytes += pxBytes(px);
-        trimPixelMemo(memoEnt);
+        // Only account (and LRU-trim) while the memo still owns this entry; a
+        // re-raster of an evicted entry lives only as long as its textures.
+        if (pixelMemo.get(memoKey) === memoEnt) {
+          pixelMemo.delete(memoKey);
+          pixelMemo.set(memoKey, memoEnt);
+          memoEnt.b = pxBytes(px);
+          pixelMemoBytes += memoEnt.b;
+          trimPixelMemo(memoEnt);
+        }
         return px;
       }
       return memoEnt.px;
@@ -6979,6 +6991,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         },
         set(d: Uint8ClampedArray) {
           settle(d);
+          // Replaced before first read: this canvas no longer needs memo pixels.
+          if (--pendingCopies === 0) release();
         },
       });
       return vc;

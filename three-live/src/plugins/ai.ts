@@ -749,10 +749,11 @@ function proceduralTexturesOf(el: AIEditableElement): 'defer' | undefined {
 function compileInputs(el: AIEditableElement): unknown[] {
   return [
     el.sandbox ?? 'worker',
-    proceduralTexturesOf(el) ?? 'embed',
     (el.scriptKits ?? []).join(),
     el.sandboxLimits ?? getSharedRegistry().sandboxLimits ?? null,
     ...texturePackToken(el as unknown as AITextureElement),
+    // Appended last: dryRunCompile() reads inputs[0] (sandbox) and inputs[2] (limits).
+    proceduralTexturesOf(el) ?? 'embed',
   ];
 }
 
