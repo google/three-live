@@ -6346,8 +6346,8 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/three_ai_test.ts",
-          "notes": "dryRunCompile() uses transferMode 'structured' and executeCompiled() loads the validated dry-run model through el.executeScript() (one-shot __tlPrecompiledScript stash; exact code/sandbox/kits/limits/texture-pack match), keeping the live worker for animated scripts. Dedicated runner-count coverage: three-live/tests/ai_single_compile_test.ts (google/three-live#390)."
+          "test": "three-live/tests/ai_single_compile_test.ts",
+          "notes": "dryRunCompile() uses transferMode 'structured' and waits for the sandbox DONE (onDone / reportsDone) so late errors still reject; executeCompiled() loads the validated dry-run model through el.executeScript() (one-shot __tlPrecompiledScript stash; exact code/sandbox/kits/limits/texture-pack match)."
         },
         "ios": {
           "status": "supported",
