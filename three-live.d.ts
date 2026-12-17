@@ -933,6 +933,10 @@ export interface ThreeLiveAttributes {
    * Security Policy.
    */
   sandbox?: 'worker' | 'iframe';
+  /** `'defer'` zero-rasterizes `THREE.ProceduralTexture` presets and emits deferred recipes (bit-identical hydration). */
+  'procedural-textures'?: 'embed' | 'defer';
+  /** `'off'` disables the element-scoped procedural preset pixel cache (default on). */
+  'procedural-cache'?: 'off';
   /**
    * Capability policy granting opt-in permissions (`scripts`, `network`,
    * `remote_content`, `camera`, `microphone`, `sensors`, `storage`, `ai`,
@@ -1491,5 +1495,12 @@ declare global {
     'model-viewer': ModelViewerElement;
     'extra-model': ExtraModelElement;
     'xr-anchor': XRAnchorElement;
+  }
+}
+
+declare module './three-live/src/three-live-element' {
+  interface ThreeLiveElement {
+    /** Drops this element's procedural preset pixel cache (installed with script support). */
+    clearProceduralCache?(): void;
   }
 }

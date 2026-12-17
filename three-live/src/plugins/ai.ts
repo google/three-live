@@ -868,6 +868,10 @@ export function dryRunCompile(
             transferMode: 'structured',
             // Same preset mode as executeScript() so the reused model matches.
             ...(proceduralTexturesOf(el) ? {proceduralTextures: 'defer' as const} : {}),
+            // Element-scoped preset pixel cache shared with live compiles.
+            presetCache:
+              (getSharedRegistry() as {elementPresetCache?: (e: unknown) => unknown})
+                .elementPresetCache?.(el) ?? null,
           },
         ),
       ),

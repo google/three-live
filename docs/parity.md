@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (350 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (352 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 350 | 0 | 0 |
-| iOS / visionOS | 278 | 0 | 72 |
-| Android | 278 | 0 | 72 |
+| Web | 352 | 0 | 0 |
+| iOS / visionOS | 278 | 0 | 74 |
+| Android | 278 | 0 | 74 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -98,6 +98,10 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-xr-sensors.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `bundle:three-live-xr.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `bundle:three-live-xr.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `feature:procedural-preset-pixel-cache.android` | Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels. |
+| `feature:procedural-preset-pixel-cache.ios` | Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels. |
+| `method:clearProceduralCache.android` | Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels. |
+| `method:clearProceduralCache.ios` | Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels. |
 | `method:createCanvasTexture.android` | DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into Android Canvas / Bitmap textures directly. |
 | `method:createCanvasTexture.ios` | DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into CGContext / Metal textures directly. |
 | `method:createLottieTexture.android` | DOM-only dynamic import of Three.js LottieLoader backed by HTMLCanvasElement; native apps use native Lottie renderers. |

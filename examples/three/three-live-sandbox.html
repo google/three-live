@@ -58,6 +58,10 @@
         : null;
     var proceduralTextures =
       data.proceduralTextures === 'defer' ? 'defer' : 'embed';
+    var presetCache =
+      data.presetCache && typeof data.presetCache === 'object'
+        ? data.presetCache
+        : null;
     var lockedDown = false;
     function ensureLockedDown() {
       if (lockedDown) return;
@@ -117,6 +121,25 @@
       if (!msg || msg.nonce !== nonce) return;
       if (msg.type === 'READY') {
         window.parent.postMessage(msg, '*');
+        var inTransfer = [];
+        if (presetCache && Array.isArray(presetCache.entries)) {
+          var seenBuf = typeof Set === 'function' ? new Set() : null;
+          for (var pi = 0; pi < presetCache.entries.length; pi++) {
+            var pe = presetCache.entries[pi];
+            if (!pe || typeof pe !== 'object') continue;
+            var maps = [pe.albedo, pe.normal, pe.orm];
+            for (var mi = 0; mi < 3; mi++) {
+              var buf = maps[mi] && maps[mi].buffer;
+              if (
+                buf instanceof ArrayBuffer &&
+                (seenBuf ? !seenBuf.has(buf) : inTransfer.indexOf(buf) < 0)
+              ) {
+                if (seenBuf) seenBuf.add(buf);
+                inTransfer.push(buf);
+              }
+            }
+          }
+        }
         if (scriptUrl !== null) {
           worker.postMessage({
             type: 'EXECUTE_URL',
@@ -124,7 +147,9 @@
             scriptUrl: scriptUrl,
             texturePack: texturePack,
             proceduralTextures: proceduralTextures,
-          });
+            presetCache: presetCache,
+          }, inTransfer);
+          presetCache = null;
         } else {
           ensureLockedDown();
           worker.postMessage({
@@ -133,11 +158,15 @@
             script: script,
             texturePack: texturePack,
             proceduralTextures: proceduralTextures,
-          });
+            presetCache: presetCache,
+          }, inTransfer);
+          presetCache = null;
         }
         return;
       }
       ensureLockedDown();
+      if (msg.type === 'PRESET_FILL_RESULT') return;
+      if (msg.type === 'PRESET_CACHE' && msg.presets !== undefined) return;
       var transfer = [];
       if (msg.glbBuffer instanceof ArrayBuffer) transfer.push(msg.glbBuffer);
       if (msg.bin instanceof ArrayBuffer) transfer.push(msg.bin);

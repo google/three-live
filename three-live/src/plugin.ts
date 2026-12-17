@@ -446,6 +446,11 @@ export interface SharedThreeLiveRegistry {
    * authoring extensions (`cadPlugin`, `ikPlugin`).
    */
   workerExtensionInstallers?: Array<(threeNs: unknown, reg: unknown) => void>;
+  /**
+   * Procedural extension installer alone, used by trusted `PRESET_FILL` workers
+   * so they never serialize or execute unrelated domain kits.
+   */
+  proceduralExtensionInstaller?: (threeNs: unknown, reg: unknown) => void;
   /** Listeners installed by `ThreeLiveElement` bundles to wire plugin-owned attributes & prototype properties. */
   pluginRegisteredListeners?: Array<(plugin: ThreeLivePlugin) => void>;
   /**

@@ -6632,6 +6632,42 @@
       }
     },
     {
+      "id": "feature:procedural-preset-pixel-cache",
+      "category": "feature",
+      "name": "Session/element-scoped procedural preset pixel cache for fresh sandbox workers (default on; ThreeLiveSandbox proceduralCache / clearProceduralCache(), ScriptRunner presetCache + createProceduralPresetCache(), <three-live procedural-cache=\"off\">, AI edit dry runs)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/procedural_preset_cache_test.ts",
+          "notes": "Every compile still runs in a brand-new worker. Untrusted workers report only build-versioned recipe keys (never pixel buffers): up to 128 missed keys and 256 hit keys (for real LRU recency). After DONE, a fresh trusted PRESET_FILL worker (no user script, no domain kits, canonical key re-encoding) synthesizes missing entries off the critical path (<= 128 keys / min(maxBytes, 64 MiB), max 1 fill in flight, generation-guarded) into a host LRU cache (64 MiB default, clamped <= 256 MiB; 32 MiB MRU-first injected per compile). Later fresh workers receive structured-cloned disposable copies in closure-private state (never on __THREE_LIVE_REGISTRY__; private Uint8ClampedArray per canvas). Outputs are byte-identical with or without the cache (embed and defer). Iframe sandboxes relay injection and key-only reports; host runs trusted fills when Worker is available. Cleared on dispose(), clearProceduralCache(), and deferred microtask disconnect (preserving DOM reparenting)."
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:clearProceduralCache",
+      "category": "method",
+      "name": "<three-live>.clearProceduralCache()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/procedural_preset_cache_test.ts",
+          "notes": "Drops the element-scoped procedural preset pixel cache and cancels any in-flight trusted fill (also cleared via microtask on disconnect so DOM reparenting preserves it)."
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "attr:collision-max-mesh-tris",
       "category": "attribute",
       "name": "<three-live collision-max-mesh-tris> (three-live-walkthrough plugin)",
@@ -7230,6 +7266,22 @@
     "method:unregisterRenderer.android": {
       "kind": "permanent",
       "reason": "Browser custom WebGL/Canvas external renderer teardown hook; native Android manages Filament/Vulkan renderers directly."
+    },
+    "feature:procedural-preset-pixel-cache.ios": {
+      "kind": "permanent",
+      "reason": "Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels."
+    },
+    "feature:procedural-preset-pixel-cache.android": {
+      "kind": "permanent",
+      "reason": "Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels."
+    },
+    "method:clearProceduralCache.ios": {
+      "kind": "permanent",
+      "reason": "Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels."
+    },
+    "method:clearProceduralCache.android": {
+      "kind": "permanent",
+      "reason": "Native runtimes compile in-process through the Rust ThreeEngine (Boa via FFI): there is no fresh worker per run to inject pixels into. The warm realm's private preset pixel memo (64 MiB LRU, retained across compiles, dropped with the engine via clear_thread_local_engine) plays the same role, and presets are synthesized by native material_preset(_ext) kernels."
     }
   }
 }
