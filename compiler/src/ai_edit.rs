@@ -235,85 +235,214 @@ pub(crate) fn attach_glb(
     }
 }
 
-fn has_line_col_suffix(s: &str) -> bool {
-    let Some((head, col)) = s.rsplit_once(':') else {
-        return false;
-    };
-    let Some((_, line)) = head.rsplit_once(':') else {
-        return false;
-    };
-    !col.is_empty()
-        && col.bytes().all(|b| b.is_ascii_digit())
-        && !line.is_empty()
-        && line.bytes().all(|b| b.is_ascii_digit())
+fn is_line_col_atom(s: &[u8]) -> bool {
+    s == b"?" || (!s.is_empty() && s.iter().all(u8::is_ascii_digit))
 }
 
-fn is_stack_frame(rest: &str, allow_bare_tag: bool) -> bool {
-    let line = rest.trim_start().lines().next().unwrap_or("");
-    let Some(first) = line.split_whitespace().next() else {
-        return false;
-    };
-    // Bare location frame: `at file.js:10:5`, `at <anonymous>:1:1`.
-    if !first.starts_with('(') && has_line_col_suffix(first) {
-        return true;
-    }
-    if allow_bare_tag && matches!(first, "native" | "<main>" | "<anonymous>") {
-        let after = line[first.len()..].trim_start();
-        if after.is_empty() || after.starts_with("at ") || after.starts_with('(') {
-            return true;
+/// Returns the byte index of the first `:` when `bytes` ends with `:<line>:<col>` (each component
+/// non-empty ASCII digits or `?`, matching Boa's `:?:?`), scanning strictly backward across only
+/// the trailing location suffix.
+fn line_col_suffix_start(bytes: &[u8]) -> Option<usize> {
+    let mut i = bytes.len();
+    while i > 0 && bytes[i - 1] != b':' {
+        if !bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b'?' {
+            return None;
         }
+        i -= 1;
     }
-    // Parenthesized frame (named or anonymous), e.g. `at (unknown at :30:227194)`,
-    // `at Ow (unknown at :30:227194)`, `at new Foo (a.js:1:2)`, `at fn (native)`.
-    if let Some(open) = line.find('(') {
-        let prefix = line[..open].trim();
-        let mut parts = prefix.split_whitespace();
-        let prefix_ok = match (parts.next(), parts.next(), parts.next()) {
-            (None, _, _) => true,
-            (Some(a), None, _) => {
-                !matches!(a, "at" | "in" | "of") && !a.contains(',') && !a.contains(';')
+    if i == 0 || !is_line_col_atom(&bytes[i..]) {
+        return None;
+    }
+    let col_colon = i - 1;
+    i = col_colon;
+    while i > 0 && bytes[i - 1] != b':' {
+        if !bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b'?' {
+            return None;
+        }
+        i -= 1;
+    }
+    if i == 0 || !is_line_col_atom(&bytes[i..col_colon]) {
+        return None;
+    }
+    Some(i - 1)
+}
+
+#[derive(Clone, Copy)]
+struct CloseInfo {
+    close_idx: usize,
+    loc_colon_start: Option<usize>,
+    /// Rightmost byte index `< loc_colon_start` that is not an ASCII digit.
+    last_non_digit: Option<usize>,
+}
+
+/// Per-line stack-frame matcher with a monotonically advancing `')'` cache so scanning all
+/// `" at "` occurrences on a line is strictly `O(N)` even on adversarial inputs.
+struct LineScan<'a> {
+    line: &'a str,
+    cached_close: Option<CloseInfo>,
+    no_more_close: bool,
+}
+
+impl<'a> LineScan<'a> {
+    fn new(line: &'a str) -> Self {
+        Self { line, cached_close: None, no_more_close: false }
+    }
+
+    fn next_close(&mut self, from: usize) -> Option<CloseInfo> {
+        if let Some(info) = self.cached_close {
+            if info.close_idx >= from {
+                return Some(info);
             }
-            (Some(kw), Some(b), None) => {
-                matches!(kw, "new" | "async" | "get" | "set")
+        }
+        if self.no_more_close {
+            return None;
+        }
+        let bytes = self.line.as_bytes();
+        let Some(rel) = bytes[from..].iter().position(|&b| b == b')') else {
+            self.no_more_close = true;
+            return None;
+        };
+        let close_idx = from + rel;
+        let loc_colon_start = line_col_suffix_start(&bytes[..close_idx]);
+        let last_non_digit =
+            loc_colon_start.and_then(|c| bytes[..c].iter().rposition(|b| !b.is_ascii_digit()));
+        let info = CloseInfo { close_idx, loc_colon_start, last_non_digit };
+        self.cached_close = Some(info);
+        Some(info)
+    }
+
+    fn is_stack_frame(&mut self, start: usize, allow_bare_tag: bool) -> bool {
+        let bytes = self.line.as_bytes();
+        let mut p = start;
+        // Collect at most 4 whitespace-separated tokens before `(` (e.g. `new Foo [as Bar]`).
+        let mut toks = [""; 4];
+        let mut ntok = 0usize;
+        let mut first_end = start;
+        let mut open = None;
+        while p < bytes.len() {
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p >= bytes.len() {
+                break;
+            }
+            if bytes[p] == b'(' {
+                open = Some(p);
+                break;
+            }
+            let t_start = p;
+            while p < bytes.len() && !bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if ntok == 0 {
+                first_end = p;
+            }
+            if ntok == 4 {
+                break;
+            }
+            toks[ntok] = &self.line[t_start..p];
+            ntok += 1;
+        }
+
+        if ntok > 0 {
+            let first = toks[0];
+            // Bare location frame: `at file.js:10:5`, `at <anonymous>:1:1`, `at :?:?`.
+            // Reject non-empty all-digit prefixes so timestamps like `12:30:45` stay intact.
+            if let Some(c) = line_col_suffix_start(first.as_bytes()) {
+                if c == 0 || !first.as_bytes()[..c].iter().all(u8::is_ascii_digit) {
+                    return true;
+                }
+            }
+            if allow_bare_tag {
+                if matches!(first, "native" | "<main>" | "<anonymous>") {
+                    let after = self.line[first_end..].trim_start();
+                    if after.is_empty() || after.starts_with("at ") || after.starts_with('(') {
+                        return true;
+                    }
+                }
+                if first.starts_with('/') {
+                    let tail = self.line[start..].trim_end();
+                    if line_col_suffix_start(tail.as_bytes()).is_some() {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Parenthesized frame (named or anonymous), e.g. `at (unknown at :30:227194)`,
+        // `at Ow (unknown at :30:227194)`, `at Object.foo [as bar] (a.js:1:2)`, `at fn (native)`.
+        let Some(open) = open else {
+            return false;
+        };
+        if ntok >= 2
+            && toks[ntok - 2] == "[as"
+            && toks[ntok - 1].len() > 1
+            && toks[ntok - 1].ends_with(']')
+        {
+            ntok -= 2;
+        }
+        let prefix_ok = match &toks[..ntok] {
+            [] => true,
+            [a] => !matches!(*a, "at" | "in" | "of") && !a.contains(',') && !a.contains(';'),
+            [kw, b] => {
+                matches!(*kw, "new" | "async" | "get" | "set")
                     && !b.contains(',')
                     && !b.contains(';')
             }
             _ => false,
         };
-        if prefix_ok {
-            if let Some(close) = line[open + 1..].find(')') {
-                let inside = &line[open + 1..open + 1 + close];
-                if inside == "native" || has_line_col_suffix(inside) {
-                    return true;
-                }
+        if !prefix_ok {
+            return false;
+        }
+        let inner_start = open + 1;
+        let Some(info) = self.next_close(inner_start) else {
+            return false;
+        };
+        if info.close_idx - inner_start == "native".len()
+            && &self.line[inner_start..info.close_idx] == "native"
+        {
+            return true;
+        }
+        if let Some(colon_idx) = info.loc_colon_start {
+            if colon_idx >= inner_start
+                && (colon_idx == inner_start
+                    || info.last_non_digit.is_some_and(|idx| idx >= inner_start))
+            {
+                return true;
             }
         }
+        false
     }
-    false
 }
 
 /// The part of a script error worth showing the code model: the message, without the
-/// (minified, engine-internal) JS stack frames.
+/// (minified, engine-internal) JS stack frames. Runs in `O(N)` time on untrusted input.
 pub(crate) fn model_error(e: String) -> String {
     let mut out = String::new();
     for line in e.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("at ") {
-            if is_stack_frame(rest, true) {
+        let lead = line.len() - trimmed.len();
+        let mut scan = LineScan::new(line);
+        if trimmed.starts_with("at ") && scan.is_stack_frame(lead + 3, true) {
+            break;
+        }
+        // Frames appended on the same line (`... at f (unknown at :30:227194) at g ...`).
+        let mut kept = line;
+        let mut truncated = false;
+        for (i, _) in line.match_indices(" at ") {
+            if scan.is_stack_frame(i + 4, false) {
+                kept = &line[..i];
+                truncated = true;
                 break;
             }
         }
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(line);
-    }
-    // Frames appended on the same line (`... at f (unknown at :30:227194) at g ...`).
-    if let Some(i) = out
-        .match_indices(" at ")
-        .find_map(|(i, _)| is_stack_frame(&out[i + 4..], false).then_some(i))
-    {
-        out.truncate(i);
+        out.push_str(kept);
+        if truncated {
+            break;
+        }
     }
     let out = out.trim_end().to_string();
     if out.is_empty() {
@@ -735,7 +864,7 @@ mod tests {
                             glb.len(),
                             separate.len()
                         );
-                        // The validation scene graph is unaffected by serializing first.
+                        // Pre-serialization extraction matches plain validation without mutating the scene.
                         let plain = crate::validate_three_script(code).unwrap();
                         let names = |s: &crate::SceneGraph| {
                             (
@@ -745,23 +874,159 @@ mod tests {
                             )
                         };
                         assert_eq!(names(&scene), names(&plain), "{name}: scene graph changed");
+                        if *name == "manual-matrix" {
+                            assert_eq!(
+                                scene.lights[0].direction, plain.lights[0].direction,
+                                "manual-matrix SpotLight direction changed"
+                            );
+                        }
+                        // The accept/reject decision and warnings match the plain validators in
+                        // both Embed and Defer modes.
+                        assert_eq!(
+                            validate_edit_compiled(code, &[], "x", bake).0,
+                            validate_edit(code, &[], "x"),
+                            "{name} ({mode:?}, bake={bake}): edit validation changed"
+                        );
+                        assert_eq!(
+                            crate::ai_image::validate_image_scene_compiled(code, bake).0,
+                            crate::ai_image::validate_image_scene(code),
+                            "{name} ({mode:?}, bake={bake}): image validation changed"
+                        );
                     });
                 }
             }
-            // The accept/reject decision and warnings match the plain validators.
-            for bake in [true, false] {
-                assert_eq!(
-                    validate_edit_compiled(code, &[], "x", bake).0,
-                    validate_edit(code, &[], "x"),
-                    "{name} (bake={bake}): edit validation changed"
-                );
-                assert_eq!(
-                    crate::ai_image::validate_image_scene_compiled(code, bake).0,
-                    crate::ai_image::validate_image_scene(code),
-                    "{name} (bake={bake}): image validation changed"
-                );
+        }
+    }
+
+    #[test]
+    fn validate_glb_unnamed_object_refs_stay_byte_identical() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        let cases: &[(&str, &str)] = &[
+            (
+                "unnamed-target-before-btn",
+                "const t = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 b.name = 'Btn'; b.position.x = 2;\n\
+                 b.userData.interactivity = { onSelect: { action: 'toggleVisibility', target: t } };\n\
+                 scene.add(t, b);",
+            ),
+            (
+                "same-node-xr-and-asset-refs",
+                "const h = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 h.name = 'Holder';\n\
+                 const x = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const y = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 x.position.x = 2; y.position.x = 4;\n\
+                 h.userData.xr = { ref: x }; h.userData.asset = { ref: y };\n\
+                 scene.add(h, x, y);",
+            ),
+            (
+                "unnamed-sprite-ref",
+                "const h = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 h.name = 'Holder';\n\
+                 const s = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xffffff }));\n\
+                 s.position.y = 2; h.userData.xr = { ref: s };\n\
+                 scene.add(h, s);",
+            ),
+            (
+                "unnamed-mesh-in-scene-fog",
+                "const m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 scene.userData.xr = { fog: { ref: m } };\n\
+                 scene.add(m);",
+            ),
+            (
+                "animate-branches-on-unnamed-target",
+                "const t = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+                 b.name = 'Btn'; b.position.x = 2;\n\
+                 b.userData.interactivity = { onSelect: { action: 'toggleVisibility', target: t } };\n\
+                 scene.add(t, b);\n\
+                 function animate(time) { t.position.y = t.name ? Math.sin(time) : 0; }",
+            ),
+        ];
+        for (name, code) in cases {
+            for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
+                for bake in [true, false] {
+                    with_procedural_textures_mode(mode, || {
+                        // `Sprite`'s pre-existing `spriteAutoId` counter is not reset on warm VMs,
+                        // so use fresh engines for the sprite case to compare deterministic output.
+                        let (separate, scene, glb, plain) = if *name == "unnamed-sprite-ref" {
+                            let mut e1 = crate::ThreeEngine::new_core().unwrap();
+                            let sep = e1.compile_glb_with_options(code, bake).unwrap();
+                            let mut e2 = crate::ThreeEngine::new_core().unwrap();
+                            let (sc, g) = e2.execute_and_compile_glb(code, bake).unwrap();
+                            let mut e3 = crate::ThreeEngine::new_core().unwrap();
+                            let pl = e3.execute(code).unwrap();
+                            (sep, sc, g, pl)
+                        } else {
+                            let sep = crate::transcode_three_to_glb_with_options(code, bake)
+                                .unwrap_or_else(|e| panic!("{name}: compile failed: {e}"));
+                            let (sc, g) = crate::validate_three_script_with_glb(code, bake)
+                                .unwrap_or_else(|e| panic!("{name}: validate+compile failed: {e}"));
+                            let pl = crate::validate_three_script(code).unwrap();
+                            (sep, sc, g, pl)
+                        };
+                        assert!(
+                            glb == separate,
+                            "{name} ({mode:?}, bake={bake}): GLB mismatch ({} vs {} bytes)",
+                            glb.len(),
+                            separate.len()
+                        );
+                        assert_eq!(
+                            scene.nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
+                            plain.nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
+                            "{name}: node names diverged from validate_three_script"
+                        );
+                    });
+                }
             }
         }
+    }
+
+    #[test]
+    fn validate_compile_stateful_callback_and_deferred_procedural_presets() {
+        let _pack = crate::ai_texture::lock_default_pack_for_test();
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        // Stateful callback: step 2 traces it once (no second trace on mutated closure state).
+        let stateful = "\
+            const m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());\n\
+            m.name = 'Btn';\n\
+            let calls = 0;\n\
+            m.userData.interactivity = { onSelect: () => { calls++; m.position.x = calls; if (calls > 10) throw new Error('exhausted'); } };\n\
+            scene.add(m);";
+        let plain = validate_edit(stateful, &[], "x");
+        let (compiled, glb) = validate_edit_compiled(stateful, &[], "x", true);
+        assert!(glb.is_some());
+        assert_eq!(compiled, plain, "stateful callback TL116 must match plain validate");
+        assert!(
+            !compiled.warnings.iter().any(|w| w.contains("exhausted")),
+            "callback was traced twice: {:?}",
+            compiled.warnings
+        );
+
+        // Deferred procedural preset: step 1b uses a lightweight lazy key instead of PNG-encoding,
+        // and repeat clones share the same key for texture quota parity.
+        let proc_script = "\
+            const p1 = THREE.ProceduralTexture.wood({ size: 64, seed: 7 });\n\
+            const p2 = THREE.ProceduralTexture.wood({ size: 64, seed: 7, repeat: 2 });\n\
+            const a = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial(p1));\n\
+            const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial(p2));\n\
+            a.name = 'A'; b.name = 'B'; b.position.x = 3;\n\
+            scene.add(a, b);";
+        with_procedural_textures_mode(ProceduralTexturesMode::Defer, || {
+            let separate = crate::transcode_three_to_glb_with_options(proc_script, false).unwrap();
+            let (scene, glb) = crate::validate_three_script_with_glb(proc_script, false).unwrap();
+            assert_eq!(glb, separate, "deferred procedural GLB mismatch");
+            let u0 = scene.materials[0].base_color_texture.as_deref().unwrap_or("");
+            let u1 = scene.materials[1].base_color_texture.as_deref().unwrap_or("");
+            assert!(u0.starts_with("tl:"), "expected lazy key instead of PNG URI, got: {u0:.32}");
+            assert_eq!(u0, u1, "repeat clone must share the same lazy texture key");
+            assert_eq!(
+                crate::ai_image::validate_image_scene_compiled(proc_script, false).0,
+                crate::ai_image::validate_image_scene(proc_script)
+            );
+        });
     }
 
     /// Corpus check (slow; `cargo test --release --lib -- --ignored validate_glb_corpus`): for
@@ -791,11 +1056,11 @@ mod tests {
         for f in &files {
             let code = std::fs::read_to_string(f).unwrap();
             // Validation results (warnings included) match the plain validators.
+            let plain =
+                (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
+            let again =
+                (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
             for bake in [true, false] {
-                let plain =
-                    (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
-                let again =
-                    (validate_edit(&code, &[], "x"), crate::ai_image::validate_image_scene(&code));
                 let compiled = (
                     validate_edit_compiled(&code, &[], "x", bake).0,
                     crate::ai_image::validate_image_scene_compiled(&code, bake).0,
@@ -806,6 +1071,11 @@ mod tests {
                     v_same += 1;
                 } else if crate::transcode_three_to_glb_with_options(&code, bake).is_err() {
                     // Validates but cannot serialize: now rejected at validate time.
+                    assert!(
+                        !compiled.0.ok && !compiled.1.ok,
+                        "{} bake={bake}: serialize failure must reject both validators",
+                        f.display()
+                    );
                     v_ser_err += 1;
                 } else {
                     v_bad.push(format!("{} bake={bake}", f.display()));
@@ -907,6 +1177,33 @@ mod tests {
             model_error("Error at line 1\nat least one mesh".into()),
             "Error at line 1\nat least one mesh"
         );
+        assert_eq!(model_error("Error at 12:30:45 UTC".into()), "Error at 12:30:45 UTC");
+        assert_eq!(
+            model_error("Error: failed at foo (12:30:45)".into()),
+            "Error: failed at foo (12:30:45)"
+        );
+        assert_eq!(
+            model_error("Error: failed at pos (1:2:3)".into()),
+            "Error: failed at pos (1:2:3)"
+        );
+        assert_eq!(model_error("Error at (unknown at :?:?)".into()), "Error");
+        assert_eq!(model_error("Error at :?:?".into()), "Error");
+        assert_eq!(model_error("Error\n    at Object.foo [as bar] (a.js:1:2)".into()), "Error");
+        assert_eq!(model_error("Error\n    at /path with spaces/a.js:1:2".into()), "Error");
+        assert_eq!(model_error("Error café 🚀 at (unknown at :30:227194)".into()), "Error café 🚀");
+        // Strictly O(N) on adversarial repeated `" at "` / unclosed-paren lines.
+        let t0 = std::time::Instant::now();
+        for pat in [
+            format!("x{}", " at ".repeat(80_000)),
+            format!("x{}", " at f(".repeat(80_000)),
+            format!("x{}", " at f (".repeat(80_000)),
+            format!("x{})", " at f (".repeat(80_000)),
+            format!("x{}:1:2)", " at f (".repeat(80_000)),
+            format!("x{}", " at f (12:30:45)".repeat(40_000)),
+        ] {
+            let _ = model_error(pat);
+        }
+        assert!(t0.elapsed().as_millis() < 500, "model_error was too slow: {:?}", t0.elapsed());
     }
 
     #[test]

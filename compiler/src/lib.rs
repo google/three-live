@@ -419,9 +419,11 @@ pub fn validate_three_script(script: &str) -> Result<SceneGraph, String> {
 }
 
 /// Validates a Three.js script and compiles it to GLB from the **same** evaluation: returns the
-/// [`SceneGraph`] [`validate_three_script`] would return plus the GLB bytes
-/// [`transcode_three_to_glb_with_options`] would return (with the same `bake_animations`). Used
-/// by AI edit validation so an accepted edit is not compiled a second time.
+/// [`SceneGraph`] (matching [`validate_three_script`] for validation; see
+/// `ThreeEngine::execute_and_compile_glb` regarding traced-callback `KHR_interactivity`, which is
+/// embedded in the GLB while `TL116` diagnostics are merged into `SceneGraph.diagnostics`) plus
+/// the GLB bytes [`transcode_three_to_glb_with_options`] would return (with the same
+/// `bake_animations`). Used by AI edit validation so an accepted edit is not compiled a second time.
 #[cfg(feature = "boa")]
 pub fn validate_three_script_with_glb(
     script: &str,
