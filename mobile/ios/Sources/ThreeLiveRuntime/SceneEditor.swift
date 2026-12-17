@@ -409,7 +409,8 @@ public final class SceneEditor {
     let selected = try C.resolveTargets(g, [options.target])
     let attached = C.attachedNodes(g)
     for i in selected where attached != nil && !attached!.contains(i) {
-      throw C.err("Target \"\((try C.nodeAt(g, i)["name"] as? String) ?? "")\" is not attached to a scene")
+      let name = (try C.nodeAt(g, i)["name"] as? String) ?? ""
+      throw C.err("Target \"\(name)\" is not attached to a scene")
     }
     try C.assertNoOverlap(g, selected)
     let affected = Set(try C.collectDescendants(g, selected))
@@ -533,13 +534,17 @@ public final class SceneEditor {
     }
     if let p = parentIdx {
       let parent = try C.nodeAt(g, p)
-      parent["children"] = SEArr((C.arr(parent["children"])?.a ?? []) + newRoots.map { Double($0) })
+      var kids: [Any] = C.arr(parent["children"])?.a ?? []
+      for r in newRoots { kids.append(Double(r)) }
+      parent["children"] = SEArr(kids)
     } else {
       let scenes = C.list(g, "scenes")
       let si = g.has("scene") ? (C.int(g["scene"]) ?? -1) : 0
       if scenes.count == 0 && si == 0 { scenes.a.append(SEObj()) }
       guard let scene = C.obj(scenes.at(si)) else { throw C.err("Invalid active scene") }
-      scene["nodes"] = SEArr((C.arr(scene["nodes"])?.a ?? []) + newRoots.map { Double($0) })
+      var sceneNodes: [Any] = C.arr(scene["nodes"])?.a ?? []
+      for r in newRoots { sceneNodes.append(Double(r)) }
+      scene["nodes"] = SEArr(sceneNodes)
       if !g.has("scene") { g["scene"] = Double(si) }
     }
     try assignMaterial(g, copied, newRoots)
@@ -595,7 +600,8 @@ public final class SceneEditor {
     let selected = try C.resolveTargets(g, targetNames)
     if let attached = C.attachedNodes(g) {
       for i in selected where !attached.contains(i) {
-        throw C.err("Target \"\((try C.nodeAt(g, i)["name"] as? String) ?? "")\" is not attached to a scene")
+        let name = (try C.nodeAt(g, i)["name"] as? String) ?? ""
+        throw C.err("Target \"\(name)\" is not attached to a scene")
       }
     }
     let selectedSet = Set(selected)
@@ -615,6 +621,8 @@ public final class SceneEditor {
       roots = try sceneRoots(r)
     }
     if roots.isEmpty { throw C.err("Replacement has no scene roots") }
+    // Every root must be a real replacement node (no aliasing base nodes / cycles).
+    _ = try C.collectDescendants(r, roots)
 
     let offset = try C.mergeReplacementResources(base, candidate)
     let nodes = C.list(g, "nodes")

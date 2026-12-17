@@ -67,7 +67,9 @@ sealed class SceneEditTransform {
  * Constraints graded on the edited subtree in world space (Web parity): tolerances are relative
  * (`tol * max(beforeSize, 1e-6)`), `maxBounds` is an absolute world size.
  */
-data class SceneEditConstraints(
+data class SceneEditConstraints
+@JvmOverloads
+constructor(
   val preserveHeightTolerance: Double? = null,
   val preserveBoundsTolerance: Double? = null,
   val preserveFootprintTolerance: Double? = null,
@@ -80,7 +82,9 @@ data class SceneEditConstraints(
  * Options for [SceneEditor.previewNodeEdit]. [target] is required for [SceneEditOp.REPLACE] and
  * [SceneEditOp.REMOVE] (empty = unset); for [SceneEditOp.APPEND] it is an alias for [parent].
  */
-data class SceneEditOptions(
+data class SceneEditOptions
+@JvmOverloads
+constructor(
   val target: String = "",
   val replacementTarget: String? = null,
   val preserveTransform: Boolean = true,
@@ -550,11 +554,13 @@ constructor(
           (arr(scene?.get("nodes")) ?: emptyList()).map { int(it) ?: fail("Invalid node reference") }
         }
       if (roots.isEmpty()) fail("Replacement has no scene roots")
+      // Every root must be a real replacement node (no aliasing base nodes / cycles).
+      SceneEditCore.collectDescendants(r, roots)
 
       val offset = SceneEditCore.mergeReplacementResources(base, candidate)
       val nodes = arr(g["nodes"])!!
       val repNodeCount = arr(r["nodes"])!!.size
-      val repNodes = nodes.subList(offset["nodes"]!!, offset["nodes"]!! + repNodeCount).map { SceneEditCore.clone(obj(it)!!) }
+      val repNodes = nodes.subList(offset["nodes"]!!, offset["nodes"]!! + repNodeCount).map { SceneEditCore.clone(obj(it) ?: fail("Invalid node reference")) }
       val inserted = ArrayList<List<Int>>()
       for (i in selected) {
         val node = obj(nodes[i])!!
@@ -601,7 +607,7 @@ constructor(
       }
 
       val nodeRemap = SceneEditCore.compactGltfDocument(base, selectedSet)
-      val afterTargets = selected.map { nodeRemap[it]!! }
+      val afterTargets = selected.map { nodeRemap[it] ?: fail("Invalid node reference") }
       val after = SceneEditCore.computeSubtreeBounds(base, afterTargets)
       val checks = ArrayList<SceneEditConstraintResult>()
       val c = options.constraints

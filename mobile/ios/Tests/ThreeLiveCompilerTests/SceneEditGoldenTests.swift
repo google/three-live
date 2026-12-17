@@ -508,11 +508,30 @@ final class SceneEditGoldenTests: XCTestCase {
       ns[2]["rotation"] = [0, 0]
       $0["nodes"] = ns
     }
-    XCTAssertEqual(
+    // Malformed TRS outside the edited subtree does not block an edit (Web parity).
+    XCTAssertNil(
       message {
         _ = try SceneEditor.prepareSceneEditResult(
           baseGlb: shortTrs, replacementGlb: rep, options: SceneEditOptions(op: .append, parent: "Counter"))
-      }, "Invalid node transform")
+      })
+    // Replace on a scene-less base and bad replacement roots fail cleanly.
+    let sceneless = try withJson(base) {
+      $0.removeValue(forKey: "scenes")
+      $0.removeValue(forKey: "scene")
+    }
+    XCTAssertEqual(
+      message {
+        _ = try SceneEditor.prepareSceneEditResult(
+          baseGlb: sceneless, replacementGlb: rep, options: SceneEditOptions(target: "Table"))
+      }, "Invalid node reference")
+    for badRoot in [-6, 99] {
+      let badRep = try withJson(rep) { $0["scenes"] = self.js("[{\"nodes\":[\(badRoot)]}]") }
+      XCTAssertEqual(
+        message {
+          _ = try SceneEditor.prepareSceneEditResult(
+            baseGlb: base, replacementGlb: badRep, options: SceneEditOptions(target: "Table"))
+        }, "Invalid node reference")
+    }
     let hugeIndex = try withJson(base) {
       $0["extensionsUsed"] = ["KHR_interactivity"]
       $0["extensions"] = self.js(

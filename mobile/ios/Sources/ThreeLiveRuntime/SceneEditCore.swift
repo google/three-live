@@ -355,7 +355,13 @@ enum SceneEditCore {
     UInt32(b[o]) | UInt32(b[o + 1]) << 8 | UInt32(b[o + 2]) << 16 | UInt32(b[o + 3]) << 24
   }
 
-  private static func readPositions(_ g: SEObj, _ bin: [UInt8], _ accAny: Any?) throws -> [Double]? {
+  /// Random-access POSITION reader (no full-array allocation).
+  private struct PosReader {
+    let count: Int
+    let get: (Int, Int) -> Double
+  }
+
+  private static func readPositions(_ g: SEObj, _ bin: [UInt8], _ accAny: Any?) throws -> PosReader? {
     guard let acc = obj(accAny), let bvIdx = int(acc["bufferView"]),
       let bv = obj(arr(g["bufferViews"])?.at(bvIdx))
     else { return nil }
@@ -368,41 +374,35 @@ enum SceneEditCore {
     let bs = int(bv["byteStride"]) ?? 0
     let stride = bs > 0 ? bs : elem
     let baseD = (num(bv["byteOffset"]) ?? 0) + (num(acc["byteOffset"]) ?? 0)
-    if baseD != baseD.rounded() || baseD < 0 || stride < elem
-      || baseD + Double(count - 1) * Double(stride) + Double(elem) > Double(bin.count)
-    {
+    let lastD: Double = baseD + Double(count - 1) * Double(stride) + Double(elem)
+    if baseD != baseD.rounded() || baseD < 0 || stride < elem || lastD > Double(bin.count) {
       throw err("glTF accessor reads past the end of the binary buffer (\(bin.count) bytes)")
     }
     let base = Int(baseD)
     let norm = (acc["normalized"] as? Bool) == true
-    var out = [Double](repeating: 0, count: count * 3)
-    for i in 0..<count {
-      let row = base + i * stride
-      for c in 0..<3 {
-        let o = row + c * size
-        var v: Double
-        switch ct {
-        case 5126: v = Double(Float(bitPattern: le32(bin, o)))
-        case 5120:
-          v = Double(Int8(bitPattern: bin[o]))
-          if norm { v = Swift.max(v / 127, -1) }
-        case 5121:
-          v = Double(bin[o])
-          if norm { v /= 255 }
-        case 5122:
-          v = Double(Int16(bitPattern: le16(bin, o)))
-          if norm { v = Swift.max(v / 32767, -1) }
-        case 5123:
-          v = Double(le16(bin, o))
-          if norm { v /= 65535 }
-        default:
-          v = Double(le32(bin, o))
-          if norm { v /= 4_294_967_295 }
-        }
-        out[i * 3 + c] = v
+    return PosReader(count: count) { i, c in
+      let o = base + i * stride + c * size
+      var v: Double
+      switch ct {
+      case 5126: v = Double(Float(bitPattern: le32(bin, o)))
+      case 5120:
+        v = Double(Int8(bitPattern: bin[o]))
+        if norm { v = Swift.max(v / 127, -1) }
+      case 5121:
+        v = Double(bin[o])
+        if norm { v /= 255 }
+      case 5122:
+        v = Double(Int16(bitPattern: le16(bin, o)))
+        if norm { v = Swift.max(v / 32767, -1) }
+      case 5123:
+        v = Double(le16(bin, o))
+        if norm { v /= 65535 }
+      default:
+        v = Double(le32(bin, o))
+        if norm { v /= 4_294_967_295 }
       }
+      return v
     }
-    return out
   }
 
   private static func readPrimitiveIndices(
@@ -436,13 +436,11 @@ enum SceneEditCore {
     return out
   }
 
-  private static func vec(_ n: SEObj, _ key: String, _ len: Int) throws -> [Double]? {
+  /// JS-like TRS read: absent -> default, malformed components -> NaN (Web parity).
+  private static func vec(_ n: SEObj, _ key: String, _ len: Int) -> [Double]? {
     guard let v = n[key], !(v is NSNull) else { return nil }
-    guard let l = arr(v), l.count == len else { throw err("Invalid node transform") }
-    return try l.a.map {
-      guard let d = num($0) else { throw err("Invalid node transform") }
-      return d
-    }
+    let l = arr(v)
+    return (0..<len).map { num(l?.at($0)) ?? .nan }
   }
 
   static func trsMatrix(_ t: [Double]?, _ q: [Double]?, _ s: [Double]?) -> [Double] {
@@ -477,14 +475,9 @@ enum SceneEditCore {
     return out
   }
 
-  static func localMatrix(_ n: SEObj) throws -> [Double] {
-    if let m = arr(n["matrix"]), m.count == 16 {
-      return try m.a.map {
-        guard let d = num($0) else { throw err("Invalid node transform") }
-        return d
-      }
-    }
-    return trsMatrix(try vec(n, "translation", 3), try vec(n, "rotation", 4), try vec(n, "scale", 3))
+  static func localMatrix(_ n: SEObj) -> [Double] {
+    if let m = arr(n["matrix"]), m.count == 16 { return m.a.map { num($0) ?? .nan } }
+    return trsMatrix(vec(n, "translation", 3), vec(n, "rotation", 4), vec(n, "scale", 3))
   }
 
   /// Port of Web `resolveNodeWorldMatrices` (active scene roots, then orphans; depth <= 128).
@@ -504,7 +497,7 @@ enum SceneEditCore {
         if depth > 128 || i < 0 || i >= count || visited.contains(i) { continue }
         visited.insert(i)
         guard let n = obj(nodes[i]) else { continue }
-        let local = try localMatrix(n)
+        let local = localMatrix(n)
         out[i] = parent.map { mulMat4($0, local) } ?? local
         for c in children(n).reversed() {
           if let ci = int(c) { stack.append((ci, out[i], depth + 1)) }
@@ -547,9 +540,11 @@ enum SceneEditCore {
         guard let positions = try readPositions(g, bin, accessor) else {
           throw err("Target has no readable positions")
         }
-        let vertCount = positions.count / 3
-        let indices: [Int]? =
-          p.has("indices") ? try readPrimitiveIndices(g, bin, int(p["indices"]) ?? -1, vertCount) : nil
+        let vertCount = positions.count
+        var indices: [Int]? = nil
+        if p.has("indices") {
+          indices = try readPrimitiveIndices(g, bin, int(p["indices"]) ?? -1, vertCount)
+        }
         var seen: [Bool]? = indices != nil ? [Bool](repeating: false, count: vertCount) : nil
         let drawCount = indices?.count ?? vertCount
         let m = matrices[i]
@@ -559,11 +554,14 @@ enum SceneEditCore {
             if seen![vi] { continue }
             seen![vi] = true
           }
-          let pi = vi * 3
+          let px = positions.get(vi, 0)
+          let py = positions.get(vi, 1)
+          let pz = positions.get(vi, 2)
           for axis in 0..<3 {
-            let v =
-              m[axis] * positions[pi] + m[4 + axis] * positions[pi + 1] + m[8 + axis]
-              * positions[pi + 2] + m[12 + axis]
+            var v: Double = m[12 + axis]
+            v += m[axis] * px
+            v += m[4 + axis] * py
+            v += m[8 + axis] * pz
             if !v.isFinite || !Float(v).isFinite { throw err("Target transform is not representable") }
             mn[axis] = Swift.min(mn[axis], v)
             mx[axis] = Swift.max(mx[axis], v)
@@ -924,10 +922,12 @@ enum SceneEditCore {
               }
             }
           }
+          // JS: `gn.op || (typeof gn.declaration === 'number' ? decls[gn.declaration]?.op : '')`.
           var op = (gn["op"] as? String) ?? ""
           if op.isEmpty, num(gn["declaration"]) != nil {
             let di = int(gn["declaration"]) ?? -1
-            op = (obj(di >= 0 && di < decls.count ? decls[di] : nil)?["op"] as? String) ?? ""
+            let decl: Any? = di >= 0 && di < decls.count ? decls[di] : nil
+            op = (obj(decl)?["op"] as? String) ?? "undefined"
           }
           if op == "pointer/get" || op == "pointer/set" || op == "pointer/interpolate" {
             let cOk = try remapSlot(obj(gn["configuration"]), "pointer") { try remapPointer($0, gn) }
@@ -1020,7 +1020,7 @@ enum SceneEditCore {
         slices.append((Int(off), Int(bl), len))
         len += Int(bl)
       }
-      if len > maxBytes || fbLen > maxBytes { throw err("Merged edit exceeds storage limit") }
+      if len > maxBytes || fbLen > maxBytes { throw err("Edit document exceeds storage limit") }
     }
     let total = (len + 3) & ~3
     var packed = [UInt8](repeating: 0, count: total)
@@ -1445,7 +1445,7 @@ enum SceneEditCore {
       return
     }
     if case .trs(let tr?, nil, nil) = t, !node.has("matrix") {
-      let own = try vec(node, "translation", 3) ?? [0, 0, 0]
+      let own = vec(node, "translation", 3) ?? [0, 0, 0]
       let sum = (0..<3).map { tr[$0] + own[$0] }
       if !sum.allSatisfy({ $0.isFinite }) { throw err("Appended transform is not representable") }
       node["translation"] = json(sum)
@@ -1456,7 +1456,7 @@ enum SceneEditCore {
     case .matrix(let m): tm = m
     case .trs(let tr, let rot, let sc): tm = trsMatrix(tr, rot, sc)
     }
-    let m = mulMat4(tm, try localMatrix(node))
+    let m = mulMat4(tm, localMatrix(node))
     if !m.allSatisfy({ $0.isFinite }) { throw err("Appended transform is not representable") }
     if !isDecomposable(m) {
       throw err("Appended transform would shear the appended root (non-uniform scale on a rotated root)")

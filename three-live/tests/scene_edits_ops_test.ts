@@ -819,6 +819,29 @@ async function runSemantics() {
     /Invalid bufferView byte range/,
     'negative replacement bufferView offset',
   );
+  // Replace on a scene-less base and bad replacement roots fail cleanly.
+  const sceneless = structuredClone(base);
+  delete sceneless.gltf.scenes;
+  delete sceneless.gltf.scene;
+  throwsMsg(
+    () => prepareSceneEdit(sceneless, rep, {target: 'Table', replacement: rep}),
+    /^Error: Invalid node reference$/,
+    'replace on a scene-less base',
+  );
+  for (const badRoot of [-6, 99]) {
+    const badRep = replacementFixture();
+    badRep.gltf.scenes[0].nodes = [badRoot];
+    throwsMsg(
+      () => prepareSceneEdit(base, badRep, {target: 'Table', replacement: badRep}),
+      /^Error: Invalid node reference$/,
+      `replacement root ${badRoot}`,
+    );
+  }
+  // Malformed TRS outside the edited subtree does not block an edit (NaN only there).
+  const shortTrs = structuredClone(base);
+  shortTrs.gltf.nodes[2].rotation = [0, 0];
+  assert.doesNotThrow(() => prepareSceneEdit(shortTrs, rep, {op: 'append', parent: 'Counter'}));
+
   // Repeated replace stays bounded (compaction reclaims the old subtree).
   let cycled: GLBData = base;
   const sizes: number[] = [];

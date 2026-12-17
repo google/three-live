@@ -1500,7 +1500,11 @@ function applyAppendTransform(node: any, t: SceneEditTransform): void {
     node.matrix === undefined
   ) {
     const own = node.translation ?? [0, 0, 0];
-    node.translation = [0, 1, 2].map((i) => t.translation![i] + own[i]);
+    const sum = [0, 1, 2].map((i) => t.translation![i] + Number(own[i]));
+    if (sum.some((v) => !Number.isFinite(v))) {
+      fail('Appended transform is not representable');
+    }
+    node.translation = sum;
     return;
   }
   const tm = t.matrix ?? trsMatrix(t.translation, t.rotation, t.scale);
@@ -1871,6 +1875,8 @@ export function prepareSceneEdit(
     ? resolveTargets(r, o.replacementTarget)
     : r.scenes?.[r.scene ?? 0]?.nodes || [];
   if (!roots.length) fail('Replacement has no scene roots');
+  // Every root must be a real replacement node (no aliasing base nodes / cycles).
+  collectDescendants(r, roots);
 
   const offset = mergeReplacementResources(base, candidate);
 

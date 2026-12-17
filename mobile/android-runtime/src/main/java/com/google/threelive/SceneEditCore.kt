@@ -284,7 +284,10 @@ internal object SceneEditCore {
 
   private val COMPONENT_SIZE = mapOf(5120 to 1, 5121 to 1, 5122 to 2, 5123 to 2, 5125 to 4, 5126 to 4)
 
-  private fun readPositions(g: Map<String, Any?>, bin: ByteArray, accAny: Any?): DoubleArray? {
+  /** Random-access POSITION reader (no full-array allocation). */
+  private class PosReader(val count: Int, val get: (Int, Int) -> Double)
+
+  private fun readPositions(g: Map<String, Any?>, bin: ByteArray, accAny: Any?): PosReader? {
     val acc = obj(accAny) ?: return null
     val bvIdx = int(acc["bufferView"]) ?: return null
     val bv = obj(arr(g["bufferViews"])?.getOrNull(bvIdx)) ?: return null
@@ -303,23 +306,17 @@ internal object SceneEditCore {
     val base = baseD.toInt()
     val bb = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
     val norm = acc["normalized"] == true
-    val out = DoubleArray(count * 3)
-    for (i in 0 until count) {
-      val row = base + i * stride
-      for (c in 0 until 3) {
-        val o = row + c * size
-        out[i * 3 + c] =
-          when (ct) {
-            5126 -> bb.getFloat(o).toDouble()
-            5120 -> bb.get(o).toDouble().let { if (norm) max(it / 127, -1.0) else it }
-            5121 -> (bb.get(o).toInt() and 0xff).toDouble().let { if (norm) it / 255 else it }
-            5122 -> bb.getShort(o).toDouble().let { if (norm) max(it / 32767, -1.0) else it }
-            5123 -> (bb.getShort(o).toInt() and 0xffff).toDouble().let { if (norm) it / 65535 else it }
-            else -> (bb.getInt(o).toLong() and 0xffffffffL).toDouble().let { if (norm) it / 4294967295.0 else it }
-          }
+    return PosReader(count) { i, c ->
+      val o = base + i * stride + c * size
+      when (ct) {
+        5126 -> bb.getFloat(o).toDouble()
+        5120 -> bb.get(o).toDouble().let { if (norm) max(it / 127, -1.0) else it }
+        5121 -> (bb.get(o).toInt() and 0xff).toDouble().let { if (norm) it / 255 else it }
+        5122 -> bb.getShort(o).toDouble().let { if (norm) max(it / 32767, -1.0) else it }
+        5123 -> (bb.getShort(o).toInt() and 0xffff).toDouble().let { if (norm) it / 65535 else it }
+        else -> (bb.getInt(o).toLong() and 0xffffffffL).toDouble().let { if (norm) it / 4294967295.0 else it }
       }
     }
-    return out
   }
 
   private fun readPrimitiveIndices(g: Map<String, Any?>, bin: ByteArray, idxIndex: Int, vertexCount: Int): IntArray {
@@ -355,12 +352,12 @@ internal object SceneEditCore {
     return out
   }
 
+  /** JS-like TRS read: absent -> default, malformed components -> NaN (Web parity). */
   private fun trsArrays(n: Map<String, Any?>): Triple<DoubleArray?, DoubleArray?, DoubleArray?> {
     fun vec(key: String, len: Int): DoubleArray? {
       val v = n[key] ?: return null
-      val l = v as? List<*> ?: fail("Invalid node transform")
-      if (l.size != len) fail("Invalid node transform")
-      return DoubleArray(len) { num(l[it]) ?: fail("Invalid node transform") }
+      val l = v as? List<*>
+      return DoubleArray(len) { i -> num(l?.getOrNull(i)) ?: Double.NaN }
     }
     return Triple(vec("translation", 3), vec("rotation", 4), vec("scale", 3))
   }
@@ -393,7 +390,7 @@ internal object SceneEditCore {
 
   fun localMatrix(n: Map<String, Any?>): DoubleArray {
     val m = n["matrix"] as? List<*>
-    if (m != null && m.size == 16) return DoubleArray(16) { num(m[it]) ?: fail("Invalid node transform") }
+    if (m != null && m.size == 16) return DoubleArray(16) { num(m[it]) ?: Double.NaN }
     val (t, r, s) = trsArrays(n)
     return trsMatrix(t, r, s)
   }
@@ -448,7 +445,7 @@ internal object SceneEditCore {
           fail("Compressed or sparse bounds need decoded bufferViews")
         }
         val positions = readPositions(g, doc.bin, accessor) ?: fail("Target has no readable positions")
-        val vertCount = positions.size / 3
+        val vertCount = positions.count
         val indices =
           if (p.containsKey("indices")) {
             readPrimitiveIndices(g, doc.bin, int(p["indices"]) ?: -1, vertCount)
@@ -464,9 +461,11 @@ internal object SceneEditCore {
             if (seen[vi]) continue
             seen[vi] = true
           }
-          val pi = vi * 3
+          val px = positions.get(vi, 0)
+          val py = positions.get(vi, 1)
+          val pz = positions.get(vi, 2)
           for (axis in 0 until 3) {
-            val v = m[axis] * positions[pi] + m[4 + axis] * positions[pi + 1] + m[8 + axis] * positions[pi + 2] + m[12 + axis]
+            val v = m[axis] * px + m[4 + axis] * py + m[8 + axis] * pz + m[12 + axis]
             if (!v.isFinite() || !v.toFloat().isFinite()) fail("Target transform is not representable")
             mn[axis] = min(mn[axis], v)
             mx[axis] = max(mx[axis], v)
@@ -789,9 +788,13 @@ internal object SceneEditCore {
             }
           }
           val opRaw = gn["op"]
+          // JS: `gn.op || (typeof gn.declaration === 'number' ? decls[gn.declaration]?.op : '')`.
           val op: String = (opRaw as? String)?.takeIf { it.isNotEmpty() }
-            ?: (if (num(gn["declaration"]) != null) obj(decls.getOrNull(int(gn["declaration"]) ?: -1))?.get("op") as? String else null)
-            ?: ""
+            ?: if (num(gn["declaration"]) != null) {
+              (obj(decls.getOrNull(int(gn["declaration"]) ?: -1))?.get("op") as? String) ?: "undefined"
+            } else {
+              ""
+            }
           if (op == "pointer/get" || op == "pointer/set" || op == "pointer/interpolate") {
             val cOk = remapSlot(obj(gn["configuration"]), "pointer") { remapPointer(it, gn) }
             val vOk = remapSlot(obj(gn["values"]), "pointer") { remapPointer(it, gn) }
@@ -880,7 +883,7 @@ internal object SceneEditCore {
         slices.add(Triple(off.toInt(), bl.toInt(), len))
         len += bl.toInt()
       }
-      if (len > MAX_BYTES) fail("Merged edit exceeds storage limit")
+      if (len > MAX_BYTES) fail("Edit document exceeds storage limit")
     }
     val total = (len + 3) and -4
     val packed = ByteArray(total)

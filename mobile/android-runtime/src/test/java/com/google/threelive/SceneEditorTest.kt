@@ -557,10 +557,24 @@ class SceneEditorTest {
       @Suppress("UNCHECKED_CAST")
       ((it["nodes"] as List<*>)[2] as MutableMap<String, Any?>)["rotation"] = listOf(0, 0)
     }
-    assertEquals(
-      "Invalid node transform",
-      msg { SceneEditor.prepareSceneEditResult(shortTrs, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Counter")) },
-    )
+    // Malformed TRS outside the edited subtree does not block an edit (Web parity).
+    assertNull(msg { SceneEditor.prepareSceneEditResult(shortTrs, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Counter")) })
+    // Replace on a scene-less base and bad replacement roots fail cleanly.
+    val sceneless = withJson {
+      it.remove("scenes")
+      it.remove("scene")
+    }
+    assertEquals("Invalid node reference", msg { SceneEditor.prepareSceneEditResult(sceneless, rep, SceneEditOptions(target = "Table")) })
+    for (badRoot in listOf(-6, 99)) {
+      val badRep = run {
+        @Suppress("UNCHECKED_CAST")
+        val j = (MiniJson.parse(MiniJson.stringify(unpackJson(rep))) as Map<String, Any?>).toMutableMap()
+        j["scenes"] = listOf(mapOf("nodes" to listOf(badRoot)))
+        val bb = ByteBuffer.wrap(rep).order(ByteOrder.LITTLE_ENDIAN)
+        makeGlb(MiniJson.stringify(j), rep.copyOfRange(28 + bb.getInt(12), rep.size))
+      }
+      assertEquals("Invalid node reference", msg { SceneEditor.prepareSceneEditResult(base, badRep, SceneEditOptions(target = "Table")) })
+    }
     val truncated = base.copyOf(base.size - 8)
     ByteBuffer.wrap(truncated).order(ByteOrder.LITTLE_ENDIAN).putInt(8, truncated.size)
     assertEquals("Truncated GLB BIN", msg { SceneEditor.prepareSceneEditResult(truncated, null, SceneEditOptions(op = SceneEditOp.REMOVE, target = "Lamp")) })
