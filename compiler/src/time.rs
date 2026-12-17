@@ -27,17 +27,32 @@ mod imp {
 
     /// Native monotonic clock.
     #[derive(Debug, Clone, Copy)]
-    pub struct Stopwatch(Instant);
+    pub struct Stopwatch {
+        start: Instant,
+        offset_ms: f64,
+    }
 
     impl Stopwatch {
         #[inline]
         pub fn start() -> Self {
-            Self(Instant::now())
+            Self { start: Instant::now(), offset_ms: 0.0 }
+        }
+
+        /// A clock that already reads `ms` elapsed (to charge time spent earlier against
+        /// the same ceiling).
+        ///
+        /// Stored as an additive offset rather than subtracting from `Instant::now()`, so
+        /// large offsets cannot panic or underflow to zero on freshly booted systems.
+        /// `NaN` and negative values clamp to `0.0`; `+inf` stays `+inf` (fails closed).
+        #[inline]
+        pub fn started_ms_ago(ms: f64) -> Self {
+            let offset_ms = if ms.is_nan() || ms <= 0.0 { 0.0 } else { ms };
+            Self { start: Instant::now(), offset_ms }
         }
 
         #[inline]
         pub fn elapsed_ms(&self) -> f64 {
-            self.0.elapsed().as_secs_f64() * 1000.0
+            self.offset_ms + self.start.elapsed().as_secs_f64() * 1000.0
         }
     }
 }
@@ -63,17 +78,29 @@ mod imp {
     /// contexts). `elapsed_ms` clamps at zero so a backwards jump can never present as
     /// a negative duration.
     #[derive(Debug, Clone, Copy)]
-    pub struct Stopwatch(f64);
+    pub struct Stopwatch {
+        start_ms: f64,
+        offset_ms: f64,
+    }
 
     impl Stopwatch {
         #[inline]
         pub fn start() -> Self {
-            Self(date_now())
+            Self { start_ms: date_now(), offset_ms: 0.0 }
+        }
+
+        /// A clock that already reads `ms` elapsed.
+        ///
+        /// `NaN` and negative values clamp to `0.0`; `+inf` stays `+inf` (fails closed).
+        #[inline]
+        pub fn started_ms_ago(ms: f64) -> Self {
+            let offset_ms = if ms.is_nan() || ms <= 0.0 { 0.0 } else { ms };
+            Self { start_ms: date_now(), offset_ms }
         }
 
         #[inline]
         pub fn elapsed_ms(&self) -> f64 {
-            (date_now() - self.0).max(0.0)
+            self.offset_ms + (date_now() - self.start_ms).max(0.0)
         }
     }
 }
@@ -99,5 +126,16 @@ mod tests {
 
         let second = sw.elapsed_ms();
         assert!(second >= first, "elapsed must be non-decreasing: {} then {}", first, second);
+    }
+
+    #[test]
+    fn started_ms_ago_handles_edge_values_without_panicking_or_resetting() {
+        assert!(Stopwatch::started_ms_ago(250.0).elapsed_ms() >= 250.0);
+        assert!(Stopwatch::started_ms_ago(1e15).elapsed_ms() >= 1e15);
+        assert!(Stopwatch::started_ms_ago(f64::INFINITY).elapsed_ms().is_infinite());
+        for non_pos in [0.0, -0.0, -50.0, f64::NEG_INFINITY, f64::NAN] {
+            let e = Stopwatch::started_ms_ago(non_pos).elapsed_ms();
+            assert!(e.is_finite() && e >= 0.0 && e < 10_000.0, "ms={non_pos} -> {e}");
+        }
     }
 }

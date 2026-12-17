@@ -139,6 +139,44 @@ fn lazy_kit_bootstrap_ms() -> f64 {
 }
 
 #[inline]
+fn raw_extraction_message(e: RawExtractionError) -> String {
+    match e {
+        RawExtractionError::Quota(q_err) => q_err,
+        RawExtractionError::Format(fmt_err) => {
+            format!("Direct scene graph extraction failed: {}", fmt_err)
+        }
+    }
+}
+
+fn execution_ceiling_message(elapsed_ms: f64, ceiling_ms: u64) -> String {
+    format!(
+        "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
+        elapsed_ms, ceiling_ms
+    )
+}
+
+/// Merges the callback-tracer results of a traced extraction (`TL116` diagnostics and the
+/// compiled scene `KHR_interactivity` graph) into an untraced one.
+fn merge_traced_scene(graph: &mut SceneGraph, traced: SceneGraph) {
+    let untraced: Vec<&Diagnostic> =
+        traced.diagnostics.iter().filter(|d| d.code != "TL116").collect();
+    if untraced.len() == graph.diagnostics.len()
+        && untraced.iter().zip(&graph.diagnostics).all(|(a, b)| *a == b)
+    {
+        // Same diagnostics otherwise: keep the traced list (and `execute()`'s ordering).
+        graph.diagnostics = traced.diagnostics;
+    } else {
+        for d in traced.diagnostics {
+            if d.code == "TL116" && !graph.diagnostics.contains(&d) {
+                graph.diagnostics.push(d);
+            }
+        }
+    }
+    if traced.interactivity.is_some() {
+        graph.interactivity = traced.interactivity;
+    }
+}
+
 fn elapsed_excluding_lazy_kits(clock: &Stopwatch, lazy_start_ms: f64) -> f64 {
     let delta = (lazy_kit_bootstrap_ms() - lazy_start_ms).max(0.0);
     (clock.elapsed_ms() - delta).max(0.0)
@@ -902,6 +940,16 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
+        // Reject immediately when the caller's clock has already spent the entire ceiling
+        // (e.g. a carried-over budget from an earlier phase) so we neither parse/poll a full
+        // opcode batch nor poison the VM.
+        let already_ms = clock.elapsed_ms();
+        if already_ms >= ceiling_ms as f64 {
+            return Err(format!(
+                "3D execution time ({:.1} ms) exceeded {} ({} ms)",
+                already_ms, ceiling_name, ceiling_ms
+            ));
+        }
         let parsed = boa_engine::Script::parse(
             Source::from_bytes(source.as_bytes()),
             None,
@@ -1075,7 +1123,12 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         }
 
         // 2. Zero Fallbacks: Direct ArrayBuffer extraction only
-        let scene_graph = self.extract_scene_raw(&clock).map_err(|e| {
+        let extract_clock = if lazy_kit_bootstrap_ms() != lazy_start_ms {
+            Stopwatch::started_ms_ago(elapsed_excluding_lazy_kits(&clock, lazy_start_ms))
+        } else {
+            clock
+        };
+        let scene_graph = self.extract_scene_raw(&extract_clock).map_err(|e| {
             let _ = self.reset_scene();
             match e {
                 RawExtractionError::Quota(q_err) => q_err,
@@ -1257,12 +1310,44 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             let _ = self.reset_scene();
             return Err(e);
         }
-
-        // Script evaluation time (the share of `execute()`'s ceiling already used).
         let eval_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
+
+        // 1b. Optionally extract the validation scene graph *before* serializing, so it describes
+        //     the same scene `execute()` sees (serializing bakes `animate(t)` and traces callbacks,
+        //     which can leave state behind). Callback tracing is skipped here because it invokes
+        //     user handlers (mutating closure state that `animate(t)` may read), which would change
+        //     the GLB; the extractor is otherwise read-only. Same execution ceiling as `execute()`.
+        let mut trace_skipped = false;
+        let mut used_ms = eval_ms;
+        let mut scene_graph = if extract_scene {
+            let xclock = Stopwatch::started_ms_ago(eval_ms);
+            let x_lazy_start_ms = lazy_kit_bootstrap_ms();
+            let (graph, skipped) = self.extract_scene_raw_with(&xclock, false).map_err(|e| {
+                let _ = self.reset_scene();
+                raw_extraction_message(e)
+            })?;
+            trace_skipped = skipped;
+            let elapsed_ms = elapsed_excluding_lazy_kits(&xclock, x_lazy_start_ms);
+            if elapsed_ms > lim.execution_ceiling_ms as f64 {
+                let _ = self.reset_scene();
+                return Err(execution_ceiling_message(elapsed_ms, lim.execution_ceiling_ms));
+            }
+            used_ms = elapsed_ms;
+            Some(graph)
+        } else {
+            None
+        };
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
+        //    Charge only eval + serialize (not step 1b's extraction or step 1's lazy-kit load)
+        //    against the transcode ceiling so `extract_scene = true` matches `compile_glb_with_options`.
+        let (ser_clock, ser_lazy_start_ms) =
+            if extract_scene || lazy_kit_bootstrap_ms() != lazy_start_ms {
+                (Stopwatch::started_ms_ago(eval_ms), lazy_kit_bootstrap_ms())
+            } else {
+                (clock, lazy_start_ms)
+            };
         let glb_call = match (bake_animations, defer_proc) {
             (true, false) => "ThreeEngine.serializeCurrentSceneToGLB();",
             (false, false) => "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false });",
@@ -1276,7 +1361,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         let (eval_res, stashed_glb) = crate::usdz::with_direct_glb_capture(|| {
             self.eval_with_deadline(
                 glb_call,
-                &clock,
+                &ser_clock,
                 lim.transcode_ceiling_ms,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",
                 "sceneToGLB() evaluation failed",
@@ -1298,7 +1383,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             })?,
         };
 
-        let total_elapsed_ms = elapsed_excluding_lazy_kits(&clock, lazy_start_ms);
+        let total_elapsed_ms = elapsed_excluding_lazy_kits(&ser_clock, ser_lazy_start_ms);
         if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
@@ -1307,36 +1392,25 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
             ));
         }
 
-        // 3. Optionally extract the scene graph from the same evaluation, *after* serializing:
-        //    extraction traces interactivity callbacks (invoking user handlers that may mutate
-        //    closure state) and touches matrices, so running it first could change what
-        //    `animate(t)` bakes. The GLB is thus identical to the compile-only path by
-        //    construction. Extraction gets `execute()`'s budget: eval + extract time must stay
-        //    within the execution ceiling (serialization is covered by the transcode ceiling).
-        let scene_graph = if extract_scene {
-            let xclock = Stopwatch::start();
-            let x_lazy_start_ms = lazy_kit_bootstrap_ms();
-            let graph = self.extract_scene_raw(&xclock).map_err(|e| {
-                let _ = self.reset_scene();
-                match e {
-                    RawExtractionError::Quota(q_err) => q_err,
-                    RawExtractionError::Format(fmt_err) => {
-                        format!("Direct scene graph extraction failed: {}", fmt_err)
-                    }
+        // 3. Callback tracing (TL116 diagnostics) only matters for scenes with interactivity; run
+        //    it after serializing so it can never affect the GLB, within the execution budget
+        //    left after eval + the first extraction, and merge its tracer-only results.
+        if let Some(graph) = scene_graph.as_mut() {
+            if trace_skipped {
+                let xclock = Stopwatch::started_ms_ago(used_ms);
+                let x_lazy_start_ms = lazy_kit_bootstrap_ms();
+                let (traced, _) = self.extract_scene_raw_with(&xclock, true).map_err(|e| {
+                    let _ = self.reset_scene();
+                    raw_extraction_message(e)
+                })?;
+                let elapsed_ms = elapsed_excluding_lazy_kits(&xclock, x_lazy_start_ms);
+                if elapsed_ms > lim.execution_ceiling_ms as f64 {
+                    let _ = self.reset_scene();
+                    return Err(execution_ceiling_message(elapsed_ms, lim.execution_ceiling_ms));
                 }
-            })?;
-            let elapsed_ms = eval_ms + elapsed_excluding_lazy_kits(&xclock, x_lazy_start_ms);
-            if elapsed_ms > lim.execution_ceiling_ms as f64 {
-                let _ = self.reset_scene();
-                return Err(format!(
-                    "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
-                    elapsed_ms, lim.execution_ceiling_ms
-                ));
+                merge_traced_scene(graph, traced);
             }
-            Some(graph)
-        } else {
-            None
-        };
+        }
 
         let _ = self.reset_scene();
         Ok((scene_graph, glb_bytes))
@@ -1518,8 +1592,23 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
 
     /// High-performance zero-copy scene graph extraction directly from Boa VM objects.
     fn extract_scene_raw(&mut self, clock: &Stopwatch) -> Result<SceneGraph, RawExtractionError> {
+        self.extract_scene_raw_with(clock, true).map(|(graph, _)| graph)
+    }
+
+    /// [`Self::extract_scene_raw`]; `trace = false` skips interactivity callback tracing, which
+    /// invokes user handlers, so the scene can be inspected without side effects. Also returns
+    /// whether tracing was skipped for a scene that has interactivity callbacks to trace.
+    fn extract_scene_raw_with(
+        &mut self,
+        clock: &Stopwatch,
+        trace: bool,
+    ) -> Result<(SceneGraph, bool), RawExtractionError> {
         let lim = active_limits();
-        let extract_call = "__three_live_extract_scene_raw__()";
+        let extract_call = if trace {
+            "__three_live_extract_scene_raw__()"
+        } else {
+            "__three_live_extract_scene_raw__({ trace: false })"
+        };
         let raw_val = self
             .eval_with_deadline(
                 extract_call,
@@ -1539,6 +1628,10 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         let scene_obj = raw_val.as_object().ok_or_else(|| {
             RawExtractionError::Format("Raw extraction result is not an object".to_string())
         })?;
+        let trace_skipped = scene_obj
+            .get(js_string!("trace_skipped"), &mut self.context)
+            .map(|v| v.to_boolean())
+            .unwrap_or(false);
 
         // 1. Meshes
         let meshes_val = scene_obj
@@ -2331,24 +2424,27 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         // 5. Scene hierarchy (absent on legacy engine assets -> flat layout).
         let nodes = self.extract_nodes(&scene_obj, rust_meshes.len())?;
 
-        Ok(SceneGraph {
-            meshes: rust_meshes,
-            materials: rust_materials,
-            lights: rust_lights,
-            camera: camera_config,
-            interactivity,
-            variants,
-            nodes,
-            diagnostics,
-            animations: Vec::new(),
-            skins: Vec::new(),
-            moods,
-            exposure: None,
-            fog,
-            sky,
-            solar,
-            bloom,
-        })
+        Ok((
+            SceneGraph {
+                meshes: rust_meshes,
+                materials: rust_materials,
+                lights: rust_lights,
+                camera: camera_config,
+                interactivity,
+                variants,
+                nodes,
+                diagnostics,
+                animations: Vec::new(),
+                skins: Vec::new(),
+                moods,
+                exposure: None,
+                fog,
+                sky,
+                solar,
+                bloom,
+            },
+            trace_skipped,
+        ))
     }
 
     /// Reads and validates `raw_nodes` (the `nodes` array of the extraction
@@ -3087,6 +3183,81 @@ mod vm_tuning_tests {
         assert!(glb.starts_with(b"glTF"));
         assert!(BOA_GC_PRIMED_THRESHOLD.with(|c| c.get()) >= target_boa_gc_threshold(web_bytes));
         assert_eq!(SECURITY_3D_INTERRUPT_CHECK_OPCODES, 100_000);
+    }
+
+    #[test]
+    fn test_eval_with_deadline_rejects_exhausted_clock_without_poisoning() {
+        let mut engine = ThreeEngine::new_core().expect("new_core");
+        let exhausted = Stopwatch::started_ms_ago(100.0);
+        let err = engine
+            .eval_with_deadline(
+                "globalThis.__should_not_run__ = 1; 42",
+                &exhausted,
+                100,
+                "SECURITY_3D_EXECUTION_CEILING_MS",
+                "test",
+            )
+            .unwrap_err();
+        assert!(err.contains("SECURITY_3D_EXECUTION_CEILING_MS"), "unexpected: {err}");
+        assert!(!engine.poisoned, "upfront deadline rejection must not poison the VM");
+        let fresh = Stopwatch::start();
+        let ran = engine
+            .eval_with_deadline("typeof globalThis.__should_not_run__", &fresh, 1_000, "C", "test")
+            .expect("engine remains usable")
+            .as_string()
+            .unwrap()
+            .to_std_string_escaped();
+        assert_eq!(ran, "undefined");
+    }
+
+    #[test]
+    fn test_merge_traced_scene_preserves_diagnostics_and_interactivity() {
+        let diag = |code: &str, msg: &str| Diagnostic {
+            code: code.to_string(),
+            severity: "warning".to_string(),
+            message: msg.to_string(),
+            ..Default::default()
+        };
+        // Matching non-TL116 diagnostics keep traced ordering (interleaved TL116).
+        let mut g = SceneGraph {
+            diagnostics: vec![diag("TL100", "a"), diag("TL200", "b")],
+            interactivity: Some(serde_json::json!({"decl": true})),
+            ..Default::default()
+        };
+        let traced = SceneGraph {
+            diagnostics: vec![diag("TL100", "a"), diag("TL116", "cb"), diag("TL200", "b")],
+            interactivity: Some(serde_json::json!({"decl": true, "traced": true})),
+            ..Default::default()
+        };
+        merge_traced_scene(&mut g, traced);
+        assert_eq!(
+            g.diagnostics,
+            vec![diag("TL100", "a"), diag("TL116", "cb"), diag("TL200", "b")]
+        );
+        assert_eq!(g.interactivity, Some(serde_json::json!({"decl": true, "traced": true})));
+
+        // Divergent non-TL116 diagnostics keep pre-serialization diagnostics + unique TL116 only,
+        // and `None` traced interactivity does not clobber existing interactivity.
+        let mut g2 = SceneGraph {
+            diagnostics: vec![diag("TL308", "before"), diag("TL116", "dup")],
+            interactivity: Some(serde_json::json!({"keep": 1})),
+            ..Default::default()
+        };
+        let traced2 = SceneGraph {
+            diagnostics: vec![
+                diag("TL308", "shifted-after-serialize"),
+                diag("TL116", "dup"),
+                diag("TL116", "new"),
+            ],
+            interactivity: None,
+            ..Default::default()
+        };
+        merge_traced_scene(&mut g2, traced2);
+        assert_eq!(
+            g2.diagnostics,
+            vec![diag("TL308", "before"), diag("TL116", "dup"), diag("TL116", "new")]
+        );
+        assert_eq!(g2.interactivity, Some(serde_json::json!({"keep": 1})));
     }
 }
 

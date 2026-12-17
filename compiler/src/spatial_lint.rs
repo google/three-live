@@ -1859,7 +1859,7 @@ fn lint_coplanar_face_overlap(
     effective_vis: &[bool],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     let is_opaque = |mat: Option<usize>| {
         mat.and_then(|m| scene.materials.get(m))
@@ -1903,10 +1903,12 @@ fn lint_coplanar_face_overlap(
             }
             budget -= tri_count;
             // (axis, positive, plane_mm) -> (rect, area_sum, plane_sum, n, tris)
-            let mut groups: HashMap<
+            // BTreeMap keeps face order deterministic across runs so `reported` picks the
+            // same representative face when a mesh pair overlaps on more than one plane.
+            let mut groups: BTreeMap<
                 (usize, bool, i64),
                 ([f32; 4], f32, f32, u32, Vec<[[f32; 2]; 3]>),
-            > = HashMap::new();
+            > = BTreeMap::new();
             for t in 0..tri_count {
                 let idx = |k: usize| -> Option<[f32; 3]> {
                     let vi = if mesh.indices.is_empty() {

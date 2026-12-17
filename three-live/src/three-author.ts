@@ -1929,7 +1929,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     };
   };
 
-  const extractSceneRawFn = function () {
+  // `{trace: false}` skips interactivity callback tracing (which invokes user
+  // handlers), so the scene can be inspected without side effects.
+  const extractSceneRawFn = function (opts?: {trace?: boolean}) {
     const rawMeshes: any[] = [];
     const materials: any[] = [];
     const lights: any[] = [];
@@ -2824,10 +2826,15 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               chain.push(cur);
             }
             const m = new Matrix4();
+            const local = new Matrix4();
             for (let ci = chain.length - 1; ci >= 0; ci--) {
               const cObj = chain[ci]!;
-              cObj.updateMatrix();
-              m.multiply(cObj.matrix);
+              // Read-only: honor hand-set matrices (matrixAutoUpdate = false).
+              m.multiply(
+                cObj.matrixAutoUpdate === false
+                  ? cObj.matrix
+                  : local.compose(cObj.position, cObj.quaternion, cObj.scale),
+              );
             }
             tx = fin(m.elements[12], tx);
             ty = fin(m.elements[13], ty);
@@ -3268,6 +3275,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     // Without any authored interactivity the compiler emits nothing; skip
     // building per-node stubs (a measurable cost for large hierarchies).
     let interactivityExt: Record<string, unknown> | null = null;
+    let traceSkipped = false;
     if (anyNodeInteractivity || hasSceneGraph) {
       const nodeStubs = rawNodes.map((n, i) => ({
         name: n.name,
@@ -3287,7 +3295,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           : undefined,
       }));
       const cbTracer = getSharedRegistry().traceInteractivityCallbacks;
-      if (typeof cbTracer === 'function') {
+      if (typeof cbTracer === 'function' && opts?.trace === false) {
+        traceSkipped = true;
+      } else if (typeof cbTracer === 'function') {
         cbTracer({
           scene: activeScene,
           nodeObjects: rawNodeObjects,
@@ -3575,6 +3585,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       env_xr_json: Object.keys(envXr).length > 0 ? JSON.stringify(envXr) : null,
       diagnostics_json:
         diagnostics.length > 0 ? JSON.stringify(diagnostics) : null,
+      ...(traceSkipped ? {trace_skipped: true} : {}),
       camera: {
         fov: activeCam.fov || 45,
         position: activeCam.position
