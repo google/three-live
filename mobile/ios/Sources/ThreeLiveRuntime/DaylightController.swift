@@ -582,6 +582,7 @@ public final class DaylightController {
   public private(set) var skyOptions: XRSkyOptions?
   public private(set) var solarOptions: XRSolarOptions?
   public private(set) var fogOptions: XRFogOptions?
+  private var sceneFogOptions: XRFogOptions?
   private var activeMoodRaw: String?
 
   /// True whenever daylight is activated via `timeOfDay`, procedural `skyOptions`, or
@@ -796,11 +797,22 @@ public final class DaylightController {
   }
 
   public func setFogOptions(_ opts: XRFogOptions?) {
+    sceneFogOptions = opts
     fogOptions = opts
   }
 
   public func setFog(_ raw: String?) {
-    fogOptions = Self.parseFog(raw)
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+      fogOptions = sceneFogOptions
+      return
+    }
+    let parsed = Self.parseMoodFogOverride(s)
+    if parsed.hasOverride {
+      fogOptions = Self.mergeMoodFog(
+        sceneFogOptions, hasOverride: true, override: parsed.value)
+    } else {
+      fogOptions = sceneFogOptions
+    }
   }
 
   /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` (and sky/solar) are off.
@@ -1484,6 +1496,43 @@ public final class DaylightController {
     )
   }
 
+  private static func parseFogStringOverride(_ s: String) -> XRFogOverride? {
+    let parts = s.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard let first = parts.first?.lowercased(), first == "linear" || first == "exp2" else {
+      return nil
+    }
+    var color: String? = nil
+    var autoMatch: Bool? = nil
+    var nums: [Double] = []
+    for tok in parts.dropFirst() {
+      let tl = tok.lowercased()
+      if tl == "auto" || tl == "auto-horizon" {
+        autoMatch = true
+        continue
+      }
+      if tok.hasPrefix("#") || tl.hasPrefix("0x"), let h = normalizeFogHex(tok) {
+        color = h
+        continue
+      }
+      if let n = Double(tok), n.isFinite {
+        nums.append(n)
+      } else if let h = normalizeFogHex(tok) {
+        color = h
+      }
+    }
+    if first == "exp2" {
+      let d = nums.first.map { Float(max(0.0, min(10.0, $0))) }
+      return XRFogOverride(
+        type: .exp2, color: color, near: nil, far: nil, density: d,
+        autoMatchHorizon: autoMatch)
+    }
+    let near = nums.first.map { Float(max(0.0, min(1e6, $0))) }
+    let far = nums.count > 1 ? Float(max(0.0, min(1e6, nums[1]))) : nil
+    return XRFogOverride(
+      type: .linear, color: color, near: near, far: far, density: nil,
+      autoMatchHorizon: autoMatch)
+  }
+
   /// Parses partial `mood.fog`, distinguishing absent/invalid `(false, nil)` from explicit suppress `(true, nil)`.
   public static func parseMoodFogOverride(_ raw: Any?) -> (hasOverride: Bool, value: XRFogOverride?) {
     guard let r = raw, !(r is NSNull) else { return (true, nil) }
@@ -1501,13 +1550,20 @@ public final class DaylightController {
       else { return (false, nil) }
       return parseMoodFogDict(obj)
     }
-    guard let full = parseFog(s) else { return (false, nil) }
-    return (
-      true,
-      XRFogOverride(
-        type: full.type, color: full.color, near: full.near, far: full.far,
-        density: full.density, autoMatchHorizon: full.autoMatchHorizon)
-    )
+    guard let ov = parseFogStringOverride(s) else { return (false, nil) }
+    return (true, ov)
+  }
+
+  /// Resolves an explicit `<three-live fog="...">` override against baseline `base` fog,
+  /// preserving omitted numeric/color fields from `base` while honoring explicit overrides and `"off"`.
+  public static func resolveFogOverride(_ raw: Any?, base: XRFogOptions?) -> XRFogOptions? {
+    guard let r = raw, !(r is NSNull) else { return base }
+    if let s = r as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return base
+    }
+    let parsed = parseMoodFogOverride(r)
+    if !parsed.hasOverride { return base }
+    return mergeMoodFog(base, hasOverride: true, override: parsed.value)
   }
 
   /// Layers partial `mood.sky` override onto baseline sky options without mutating `base`.
@@ -2086,7 +2142,8 @@ public final class DaylightController {
     let ldy = Double(ld.y) * lInv
     let ldz = Double(ld.z) * lInv
     let warmH = 1.0 - ss(0.0, 32.0, max(0.0, elev))
-    let twi = mode == .twilight ? 1.0 : (mode == .atmospheric ? glow * 0.78 : glow)
+    let twilightFade = elev.isFinite ? ss(-12.0, -6.0, elev) : (state.isNight ? 0.0 : 1.0)
+    let twi = mode == .twilight ? twilightFade : (mode == .atmospheric ? glow * 0.78 : glow)
     let gg = 0.78 - 0.06 * dayW
 
     let gnd = ny < 0.0
@@ -2104,13 +2161,14 @@ public final class DaylightController {
     let cd = max(0.0, sd)
     let belt = pow(1.0 - ay, 4.0) * twi
     if mode != .gradient {
-      let mid = mode == .twilight ? exp(-pow((ay - 0.24) / 0.16, 2.0)) * 0.45 : 0.0
+      let mid = mode == .twilight ? exp(-pow((ay - 0.24) / 0.16, 2.0)) * 0.45 * twilightFade : 0.0
       if mid > 0.0 {
         r = mix(r, 0.36, mid)
         g = mix(g, 0.22, mid)
         b = mix(b, 0.48, mid)
-      } else if !gnd {
-        let haze = exp(-ny * 3.4) * 0.22
+      }
+      if !gnd && (mode != .twilight || twilightFade < 1.0) {
+        let haze = exp(-ny * 3.4) * 0.22 * (mode == .twilight ? (1.0 - twilightFade) : 1.0)
         r = mix(r, Double(hc.x), haze)
         g = mix(g, Double(hc.y), haze)
         b = mix(b, Double(hc.z), haze)

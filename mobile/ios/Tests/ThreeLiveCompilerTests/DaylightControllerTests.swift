@@ -875,4 +875,132 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(neutSky.x, neutSky.y, accuracy: 1e-6)
     XCTAssertEqual(neutSky.y, neutSky.z, accuracy: 1e-6)
   }
+
+  func testMidnightTwilightSkyFadeAndFogDensityInheritance() {
+    let twiSky = XRSkyOptions(mode: .twilight, clouds: 0.0)
+    let atmSky = XRSkyOptions(mode: .atmospheric, clouds: 0.0)
+
+    // Midnight (timeOfDay = 0 -> elev <= -12°): twilight fades cleanly to dark atmospheric night sky.
+    let midnight = DaylightController.evaluateDaylightState(hour: 0.0, sunAzimuthDeg: 145.0)
+    XCTAssertLessThanOrEqual(midnight.elevationDeg, -12.0)
+    let dirH = SIMD3<Float>(midnight.sunDirection.x, 0.05, midnight.sunDirection.z)
+    let dirM = SIMD3<Float>(midnight.sunDirection.x, 0.24, midnight.sunDirection.z)
+    let midTwiH = DaylightController.evaluateSkyDomeColor(direction: dirH, state: midnight, sky: twiSky)
+    let midAtmH = DaylightController.evaluateSkyDomeColor(direction: dirH, state: midnight, sky: atmSky)
+    let midTwiM = DaylightController.evaluateSkyDomeColor(direction: dirM, state: midnight, sky: twiSky)
+    let midAtmM = DaylightController.evaluateSkyDomeColor(direction: dirM, state: midnight, sky: atmSky)
+    XCTAssertEqual(midTwiH.x, midAtmH.x, accuracy: 1e-5)
+    XCTAssertEqual(midTwiH.y, midAtmH.y, accuracy: 1e-5)
+    XCTAssertEqual(midTwiH.z, midAtmH.z, accuracy: 1e-5)
+    XCTAssertEqual(midTwiM.x, midAtmM.x, accuracy: 1e-5)
+    XCTAssertEqual(midTwiM.y, midAtmM.y, accuracy: 1e-5)
+    XCTAssertEqual(midTwiM.z, midAtmM.z, accuracy: 1e-5)
+    XCTAssertLessThan(midTwiH.x, 0.12)
+    XCTAssertLessThan(midTwiM.x, 0.12)
+
+    // Real dusk (18.25h -> civil twilight around -4.25°): warm sunset horizon belt remains vivid.
+    let realDusk = DaylightController.evaluateDaylightState(hour: 18.25, sunAzimuthDeg: 145.0)
+    XCTAssertGreaterThan(realDusk.elevationDeg, -6.0)
+    XCTAssertLessThan(realDusk.elevationDeg, 0.0)
+    let realDuskDir = SIMD3<Float>(realDusk.sunDirection.x, 0.05, realDusk.sunDirection.z)
+    let realDuskH = DaylightController.evaluateSkyDomeColor(
+      direction: realDuskDir, state: realDusk, sky: twiSky)
+    XCTAssertGreaterThan(realDuskH.x, 0.5)
+    XCTAssertGreaterThan(realDuskH.x - realDuskH.z, 0.25)
+
+    // Synthetic -4° and -9° elevation sweep isolating twilightFade = smoothstep(-12, -6, elev).
+    let dusk = DaylightState(
+      hour: 18.25,
+      sunAzimuthDeg: midnight.sunAzimuthDeg,
+      elevationDeg: -4.0,
+      lightDirection: midnight.lightDirection,
+      isNight: false,
+      sunColor: midnight.sunColor,
+      sunIntensity: midnight.sunIntensity,
+      skyZenithColor: midnight.skyZenithColor,
+      skyHorizonColor: midnight.skyHorizonColor,
+      groundColor: midnight.groundColor,
+      ambientIntensity: midnight.ambientIntensity,
+      hemisphereIntensity: midnight.hemisphereIntensity,
+      bounceOff: midnight.bounceOff,
+      lightDecay: midnight.lightDecay,
+      lampIntensityScale: midnight.lampIntensityScale,
+      emissiveScale: midnight.emissiveScale,
+      glassEnvAttenuation: midnight.glassEnvAttenuation,
+      exposure: midnight.exposure,
+      solarElevationDeg: -4.0,
+      solarAzimuthDeg: midnight.solarAzimuthDeg,
+      sunDirection: midnight.sunDirection,
+      sunColorTempK: midnight.sunColorTempK,
+      sunsetGlow: midnight.sunsetGlow,
+      fogHorizonColor: midnight.fogHorizonColor
+    )
+    let duskH = DaylightController.evaluateSkyDomeColor(direction: dirH, state: dusk, sky: twiSky)
+    XCTAssertGreaterThan(duskH.x, 0.35)
+    XCTAssertGreaterThan(duskH.x - duskH.z, 0.10)
+    XCTAssertGreaterThan(duskH.x, midTwiH.x + 0.25)
+
+    let naut = DaylightState(
+      hour: 18.75,
+      sunAzimuthDeg: midnight.sunAzimuthDeg,
+      elevationDeg: -9.0,
+      lightDirection: midnight.lightDirection,
+      isNight: true,
+      sunColor: midnight.sunColor,
+      sunIntensity: midnight.sunIntensity,
+      skyZenithColor: midnight.skyZenithColor,
+      skyHorizonColor: midnight.skyHorizonColor,
+      groundColor: midnight.groundColor,
+      ambientIntensity: midnight.ambientIntensity,
+      hemisphereIntensity: midnight.hemisphereIntensity,
+      bounceOff: midnight.bounceOff,
+      lightDecay: midnight.lightDecay,
+      lampIntensityScale: midnight.lampIntensityScale,
+      emissiveScale: midnight.emissiveScale,
+      glassEnvAttenuation: midnight.glassEnvAttenuation,
+      exposure: midnight.exposure,
+      solarElevationDeg: -9.0,
+      solarAzimuthDeg: midnight.solarAzimuthDeg,
+      sunDirection: midnight.sunDirection,
+      sunColorTempK: midnight.sunColorTempK,
+      sunsetGlow: midnight.sunsetGlow,
+      fogHorizonColor: midnight.fogHorizonColor
+    )
+    let nautH = DaylightController.evaluateSkyDomeColor(direction: dirH, state: naut, sky: twiSky)
+    XCTAssertGreaterThan(nautH.x, midTwiH.x + 0.08)
+    XCTAssertLessThan(nautH.x, duskH.x - 0.08)
+
+    // Fog density inheritance when <three-live fog="exp2"> omits numeric params.
+    let ctrl = DaylightController()
+    let sceneFog = XRFogOptions(
+      type: .exp2, color: "#1a2b3c", density: 0.0025, autoMatchHorizon: true)
+    ctrl.setFogOptions(sceneFog)
+    ctrl.setFog("exp2")
+    let fMode = ctrl.effectiveFogOptions()
+    XCTAssertEqual(fMode?.type, .exp2)
+    XCTAssertEqual(fMode?.color, "#1a2b3c")
+    XCTAssertEqual(fMode?.density ?? -1, 0.0025, accuracy: 1e-6)
+    XCTAssertEqual(fMode?.autoMatchHorizon, true)
+
+    ctrl.setFog("{\"type\":\"exp2\"}")
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.density ?? -1, 0.0025, accuracy: 1e-6)
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.color, "#1a2b3c")
+
+    ctrl.setFog("exp2 0.008")
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.density ?? -1, 0.008, accuracy: 1e-6)
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.color, "#1a2b3c")
+
+    ctrl.setFog("off")
+    XCTAssertNil(ctrl.effectiveFogOptions())
+
+    ctrl.setFog(nil)
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.density ?? -1, 0.0025, accuracy: 1e-6)
+
+    ctrl.setFog("linear")
+    let fLin = ctrl.effectiveFogOptions()
+    XCTAssertEqual(fLin?.type, .linear)
+    XCTAssertEqual(fLin?.near ?? -1, 10.0, accuracy: 1e-4)
+    XCTAssertEqual(fLin?.far ?? -1, 100.0, accuracy: 1e-4)
+    XCTAssertEqual(fLin?.color, "#1a2b3c")
+  }
 }

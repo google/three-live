@@ -2341,6 +2341,7 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'explode',
   'cutaway',
   'boundsIgnore',
+  'noOcclusion',
   'collider',
   'navigable',
   'interact',

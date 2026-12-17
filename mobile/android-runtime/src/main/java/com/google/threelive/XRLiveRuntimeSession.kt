@@ -322,6 +322,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   private val nodeInstanceCounts: IntArray
+  private val nodeHasGpuInstancing: BooleanArray
+  private val nodeGpuInstanceCounts: IntArray
   private val meshDefaultMaterials: Array<IntArray>
   private val meshActiveMaterials: Array<IntArray>
   private val meshVariantMappings: Array<Array<MutableList<VariantMapping>>>
@@ -558,6 +560,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val roughness: DoubleArray
   private val alphaCutoff: DoubleArray
   private val materialAlphaBlend: BooleanArray
+  private val materialAlphaMask: BooleanArray
   private val materialClearcoat: FloatArray
   private val materialClearcoatRoughness: FloatArray
   private val materialEnvMapIntensity: Array<Float?>
@@ -642,6 +645,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val cutawayHidden: BooleanArray
   private val nodeRawCastShadow: Array<Boolean?>
   private val nodeAncestorCastShadow: Array<Boolean?>
+  private val nodeRawNoOcclusion: Array<Boolean?>
   private val hasExplicitShadowCaster: Boolean
   private val nodeCastShadow: BooleanArray
   private val lodChildren = HashMap<Int, IntArray>()
@@ -705,6 +709,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     nodeSanitizedExtrasJson = arrayOfNulls(n)
     nodeInstanceIds = arrayOfNulls(n)
     nodeInstanceCounts = IntArray(n) { 1 }
+    nodeHasGpuInstancing = BooleanArray(n)
+    nodeGpuInstanceCounts = IntArray(n) { -1 }
     grabbed = BooleanArray(n)
     dirtyTransform = BooleanArray(n)
     dirtyVisibility = BooleanArray(n)
@@ -757,14 +763,21 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val vis = MiniJson.asMap(ext?.get("KHR_node_visibility"))?.get("visible") ?: node["visible"]
       if (vis is Boolean) visible[i] = vis
       val instExt = MiniJson.asMap(ext?.get("EXT_mesh_gpu_instancing"))
-      val instAttrs = MiniJson.asMap(instExt?.get("attributes"))
-      if (instAttrs != null) {
-        val accIdx =
-          intIndex(instAttrs["TRANSLATION"] ?: instAttrs["ROTATION"] ?: instAttrs["SCALE"])
-        val accObj = MiniJson.asMap(rawAccessorsForInstancing.getOrNull(accIdx))
-        val cnt = intIndex(accObj?.get("count"))
-        if (cnt > 0) {
-          nodeInstanceCounts[i] = cnt.coerceAtMost(10000)
+      if (instExt != null) {
+        nodeHasGpuInstancing[i] = true
+        val instAttrs = MiniJson.asMap(instExt["attributes"])
+        if (instAttrs != null) {
+          val accIdx =
+            intIndex(instAttrs["TRANSLATION"] ?: instAttrs["ROTATION"] ?: instAttrs["SCALE"])
+          val accObj = MiniJson.asMap(rawAccessorsForInstancing.getOrNull(accIdx))
+          val cnt = intIndex(accObj?.get("count"))
+          if (cnt >= 0) {
+            val clamped = cnt.coerceAtMost(10000)
+            nodeGpuInstanceCounts[i] = clamped
+            if (clamped > 0) {
+              nodeInstanceCounts[i] = clamped
+            }
+          }
         }
       }
       for (c in MiniJson.asList(node["children"]) ?: emptyList()) {
@@ -921,6 +934,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     roughness = DoubleArray(m) { 1.0 }
     alphaCutoff = DoubleArray(m) { 0.5 }
     materialAlphaBlend = BooleanArray(m)
+    materialAlphaMask = BooleanArray(m)
     materialClearcoat = FloatArray(m)
     materialClearcoatRoughness = FloatArray(m)
     materialEnvMapIntensity = arrayOfNulls(m)
@@ -1000,7 +1014,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       // the pointer / interactivity writes store, so listeners see one consistent meaning.
       for (k in 0 until 3) emissive[i * 3 + k] = emissiveBase[i * 3 + k] * emissiveStrength[i]
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
-      materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
+      val alphaModeStr = MiniJson.asString(mat["alphaMode"])
+      materialAlphaBlend[i] = alphaModeStr == "BLEND"
+      materialAlphaMask[i] = alphaModeStr == "MASK"
       materialClearcoat[i] = materialExtensions[i].clearcoatFactor
       materialClearcoatRoughness[i] = materialExtensions[i].clearcoatRoughnessFactor
       val mExtras = MiniJson.asMap(mat["extras"])
@@ -1020,8 +1036,11 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
 
     val rawCast = arrayOfNulls<Boolean>(n)
+    val rawNoOcc = arrayOfNulls<Boolean>(n)
     for (i in 0 until n) {
-      val nodeExtras = MiniJson.asMap(MiniJson.asMap(nodes[i])?.get("extras"))
+      val nodeObj = MiniJson.asMap(nodes[i])
+      val nodeExtras = MiniJson.asMap(nodeObj?.get("extras"))
+      val scExt = MiniJson.asMap(MiniJson.asMap(nodeObj?.get("extensions"))?.get("ANDROID_xr_scenecore"))
       val meshExtras =
         MiniJson.asMap(
           rawMeshesList.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") }
@@ -1029,8 +1048,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
       rawCast[i] =
         GltfSceneIndex.readAuthoredCastShadow(nodeExtras)
           ?: GltfSceneIndex.readAuthoredCastShadow(meshExtras)
+      rawNoOcc[i] = GltfSceneIndex.readAuthoredNoOcclusion(nodeExtras, scExt, meshExtras)
     }
     nodeRawCastShadow = rawCast
+    nodeRawNoOcclusion = rawNoOcc
     nodeAncestorCastShadow =
       Array(n) { i ->
         var found: Boolean? = null
@@ -1817,6 +1838,48 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Returns `true` while [nodeIndex] is hidden from the camera by its `cutaway` trait. */
   fun isCutAway(nodeIndex: Int): Boolean =
     nodeIndex in 0 until nodeCount && cutawayHidden[nodeIndex]
+
+  /**
+   * Resolves `extras.noOcclusion` / `extras.xr.noOcclusion` on [nodeIndex] walking up to 64
+   * ancestors (an explicit child `false` overrides an ancestor `true`, matching Web/Rust/iOS).
+   */
+  fun isNodeNoOcclusion(nodeIndex: Int): Boolean {
+    var cur = nodeIndex
+    var depth = 0
+    while (cur in 0 until nodeCount && depth < 64) {
+      val explicit = nodeRawNoOcclusion[cur]
+      if (explicit != null) return explicit
+      cur = parent[cur]
+      depth++
+    }
+    return false
+  }
+
+  /**
+   * Returns `true` when [nodeIndex] uses `EXT_mesh_gpu_instancing` and represents foliage,
+   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
+   * transmission > 0.01, or instance count == 0 / > 64), matching Web/Rust/iOS.
+   */
+  fun isNodeInstancedFoliage(nodeIndex: Int): Boolean {
+    if (nodeIndex !in 0 until nodeCount || !nodeHasGpuInstancing[nodeIndex]) return false
+    val cnt = nodeGpuInstanceCounts[nodeIndex]
+    if (cnt == 0 || cnt > 64) return true
+    val mi = nodeMesh[nodeIndex]
+    if (mi !in meshActiveMaterials.indices) return false
+    val matCount = materialAlphaBlend.size
+    for (matIdx in meshActiveMaterials[mi]) {
+      if (matIdx !in 0 until matCount) continue
+      if (
+        materialAlphaMask[matIdx] ||
+          materialAlphaBlend[matIdx] ||
+          baseColor[matIdx * 4 + 3] < 0.99 ||
+          materialExtensions[matIdx].transmissionFactor > 0.01f
+      ) {
+        return true
+      }
+    }
+    return false
+  }
 
   private fun isGlassNodeActive(nodeIndex: Int): Boolean {
     if (nodeIndex !in 0 until nodeCount) return false

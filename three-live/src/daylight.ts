@@ -1021,6 +1021,39 @@ function parseMoodFogObj(r: Record<string, unknown>): FogOverride | null | undef
   };
 }
 
+function parseFogStringOverride(s: string): FogOverride | undefined {
+  const parts = s.split(/\s+/);
+  const kind = parts[0]!.toLowerCase();
+  if (kind !== 'linear' && kind !== 'exp2') return undefined;
+  let color: string | undefined;
+  let autoMatchHorizon: boolean | undefined;
+  const nums: number[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    const tok = parts[i]!;
+    const tl = tok.toLowerCase();
+    const hx = normFogHex(tok);
+    if (tl === 'auto' || tl === 'auto-horizon') autoMatchHorizon = true;
+    else if (hx && (tok[0] === '#' || tl.startsWith('0x'))) color = hx;
+    else if (fin(+tok)) nums.push(+tok);
+    else if (hx) color = hx;
+  }
+  const base: FogOverride = {
+    type: kind,
+    ...(color !== undefined ? {color} : {}),
+    ...(autoMatchHorizon !== undefined ? {autoMatchHorizon} : {}),
+  };
+  if (kind === 'exp2') {
+    return nums.length > 0 ? {...base, density: cl(nums[0]!, 0, 10)} : base;
+  }
+  const near = nums.length > 0 ? cl(nums[0]!, 0, 1e6) : undefined;
+  const far = nums.length > 1 ? cl(nums[1]!, 0, 1e6) : undefined;
+  return {
+    ...base,
+    ...(near !== undefined ? {near} : {}),
+    ...(far !== undefined ? {far} : {}),
+  };
+}
+
 /**
  * Parses partial `mood.fog` override. Returns `null` when explicitly suppressed
  * (`null`, `false`, `'none'|'off'|'false'`, or `{type:'none'}`), `undefined` when
@@ -1043,8 +1076,7 @@ export function parseMoodFogOverride(
       return undefined;
     }
   }
-  const full = parseFogAttribute(s);
-  return full ? {...full} : undefined;
+  return parseFogStringOverride(s);
 }
 
 /** Layers a partial `mood.sky` override onto baseline sky options without mutating `base`. */
@@ -1843,26 +1875,8 @@ export function parseFogAttribute(raw: unknown): FogOptions | null {
       return null;
     }
   }
-  const parts = s.split(/\s+/);
-  const kind = parts[0]!.toLowerCase();
-  if (kind !== 'linear' && kind !== 'exp2') return null;
-  let color = '#dbe8f2';
-  let autoMatchHorizon = false;
-  const nums: number[] = [];
-  for (let i = 1; i < parts.length; i++) {
-    const tok = parts[i]!;
-    const tl = tok.toLowerCase();
-    const hx = normFogHex(tok);
-    if (tl === 'auto' || tl === 'auto-horizon') autoMatchHorizon = true;
-    else if (hx && (tok[0] === '#' || tl.startsWith('0x'))) color = hx;
-    else if (fin(+tok)) nums.push(+tok);
-    else if (hx) color = hx;
-  }
-  return normFogObj(
-    kind === 'exp2'
-      ? {type: kind, color, density: nums[0], autoMatchHorizon}
-      : {type: kind, color, near: nums[0], far: nums[1], autoMatchHorizon},
-  );
+  const ov = parseFogStringOverride(s);
+  return ov ? mergeMoodFog(null, ov) : null;
 }
 
 /** Parses scene-level `extras.xr.fog`. */
@@ -2296,7 +2310,12 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
   const dayW = smoothstep(-6, -1, elev);
   const starFade = smoothstep(-5, -14, elev);
   const dirVis = clamp01((1 - smoothstep(-8, -4, elev)) + smoothstep(-2, 0.5, elev));
-  const twi = mode === 'twilight' ? 1 : mode === 'atmospheric' ? glow * 0.78 : glow;
+  const twilightFade = fin(opts.elevationDeg)
+    ? smoothstep(-12, -6, opts.elevationDeg)
+    : night
+      ? 0
+      : 1;
+  const twi = mode === 'twilight' ? twilightFade : mode === 'atmospheric' ? glow * 0.78 : glow;
   const gg = 0.78 - 0.06 * dayW;
   const {cp, sp} = getSkyLonTrig(w);
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -2312,7 +2331,7 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
     const zt = gnd ? 0 : pow(ny, mode === 'gradient' ? 0.55 : 0.48);
     const haze = gnd ? 0 : exp(-ny * 3.4) * 0.22;
     const belt = pow(1 - ay, 4) * twi;
-    const mid = mode === 'twilight' ? exp(-pow((ay - 0.24) / 0.16, 2)) * 0.45 : 0;
+    const mid = mode === 'twilight' ? exp(-pow((ay - 0.24) / 0.16, 2)) * 0.45 * twilightFade : 0;
     const boostFade = smoothstep(-0.08, 0.04, ny) * dirVis;
     const cf = !gnd && clouds > 0 && ny > 0.01 ? smoothstep(0.03, 0.25, ny) : 0;
     const cProj = cf > 0 ? 1.85 / (ny + 0.28) : 0;
@@ -2326,14 +2345,16 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
       const sd = nx * ldx + ny * ldy + nz * ldz;
       const cd = sd > 0 ? sd : 0;
       if (mode !== 'gradient') {
-        if (mid) {
+        if (mid > 0) {
           r = lerp(r, 0.36, mid);
           g = lerp(g, 0.22, mid);
           b = lerp(b, 0.48, mid);
-        } else if (!gnd) {
-          r = lerp(r, hc[0], haze);
-          g = lerp(g, hc[1], haze);
-          b = lerp(b, hc[2], haze);
+        }
+        if (!gnd && (mode !== 'twilight' || twilightFade < 1)) {
+          const hz = mode === 'twilight' ? haze * (1 - twilightFade) : haze;
+          r = lerp(r, hc[0], hz);
+          g = lerp(g, hc[1], hz);
+          b = lerp(b, hc[2], hz);
         }
         if (belt > 1e-4) {
           const bw = belt * (0.35 + 0.65 * pow(max(0, cp[x]! * hlx + sp[x]! * hlz), 1.5)) * 0.65;

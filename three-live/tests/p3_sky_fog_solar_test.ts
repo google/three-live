@@ -808,6 +808,164 @@ async function run(): Promise<void> {
     assert(authorSrc.includes('env_xr_json'), 'P1-9: three-author serializes env_xr_json for direct Rust engine');
   }
 
+  // 9. Residual R2: Midnight twilight sky fade below -12 deg & fog="exp2" density inheritance
+  {
+    const midnightState = evaluateDaylightState(0, 145, null, null);
+    assert(
+      midnightState.elevationDeg <= -12,
+      `R2: midnight solar elevation <= -12 deg (got ${midnightState.elevationDeg})`,
+    );
+    const W = 64;
+    const H = 32;
+    const midCommon = {
+      width: W,
+      height: H,
+      zenithColor: midnightState.skyZenithColor,
+      horizonColor: midnightState.skyHorizonColor,
+      groundColor: midnightState.groundColor,
+      sunColor: midnightState.sunColor,
+      sunDir: midnightState.lightDirection,
+      solarDir: midnightState.sunDirection,
+      sunsetGlow: midnightState.sunsetGlow,
+      isNight: midnightState.isNight,
+      elevationDeg: -20,
+      clouds: 0,
+    };
+    const midTwi = renderEquirectangularSkyRGBA({...midCommon, mode: 'twilight'});
+    const midAtm = renderEquirectangularSkyRGBA({...midCommon, mode: 'atmospheric'});
+    let maxDiff = 0;
+    let sumMidSkyR = 0;
+    let midSkySamples = 0;
+    for (let y = Math.floor(H * 0.5); y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        for (let c = 0; c < 3; c++) maxDiff = Math.max(maxDiff, Math.abs(midTwi[i + c]! - midAtm[i + c]!));
+        if (y < Math.floor(H * 0.85)) {
+          sumMidSkyR += midTwi[i]!;
+          midSkySamples++;
+        }
+      }
+    }
+    const avgMidSkyR = sumMidSkyR / Math.max(1, midSkySamples);
+    assert(
+      maxDiff === 0 && avgMidSkyR < 65,
+      `R2: midnight (elev=-20) twilight sky equals dark atmospheric night sky (maxDiff=${maxDiff}, avgR=${avgMidSkyR.toFixed(1)})`,
+    );
+    // Dusk (elev=-4) retains vivid warm orange twilight horizon belt.
+    const duskTwi = renderEquirectangularSkyRGBA({...midCommon, mode: 'twilight', elevationDeg: -4, isNight: false});
+    const horRow = Math.floor(H * 0.54);
+    let duskWarm = 0;
+    let midWarm = 0;
+    for (let x = 0; x < W; x++) {
+      const i = (horRow * W + x) * 4;
+      duskWarm += duskTwi[i]! - duskTwi[i + 2]!;
+      midWarm += midTwi[i]! - midTwi[i + 2]!;
+    }
+    assert(
+      duskWarm > midWarm + 1500,
+      `R2: dusk (elev=-4) twilight retains warm horizon glow vs midnight (duskWarm=${duskWarm}, midWarm=${midWarm})`,
+    );
+    // Omitted elevationDeg + isNight=true also fades twilight to dark night sky.
+    const noElevNight = renderEquirectangularSkyRGBA({
+      width: W,
+      height: H,
+      mode: 'twilight',
+      zenithColor: midnightState.skyZenithColor,
+      horizonColor: midnightState.skyHorizonColor,
+      groundColor: midnightState.groundColor,
+      sunColor: midnightState.sunColor,
+      sunDir: midnightState.lightDirection,
+      isNight: true,
+      clouds: 0,
+    });
+    let noElevNightSumR = 0;
+    let noElevSamples = 0;
+    for (let y = Math.floor(H * 0.5); y < Math.floor(H * 0.85); y++) {
+      for (let x = 0; x < W; x++) {
+        noElevNightSumR += noElevNight[(y * W + x) * 4]!;
+        noElevSamples++;
+      }
+    }
+    const noElevAvgR = noElevNightSumR / Math.max(1, noElevSamples);
+    assert(
+      noElevAvgR < 65,
+      `R2: twilight with omitted elevationDeg + isNight=true stays dark (avgR=${noElevAvgR.toFixed(1)})`,
+    );
+
+    // Fog density inheritance when <three-live fog="exp2"> omits numeric params.
+    const expScene = new THREE.Scene();
+    expScene.fog = new THREE.FogExp2(0x1a2b3c, 0.0025);
+    expScene.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial()));
+    const expGlb = parseGLB(sceneToGLB(expScene));
+    const vFog = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);
+    await vFog.loadGLBData(expGlb);
+    const fScene = (vFog as any).scene;
+    assert(
+      fScene.fog instanceof THREE.FogExp2 && approx(fScene.fog.density, 0.0025, 1e-6),
+      'R2: baseline scene.extras.xr.fog loads exp2 density 0.0025',
+    );
+    // Mode-only fog="exp2" preserves sceneFog density & color.
+    vFog.setFog('exp2');
+    assert(
+      fScene.fog instanceof THREE.FogExp2 &&
+        approx(fScene.fog.density, 0.0025, 1e-6) &&
+        fScene.fog.color.getHexString() === '1a2b3c',
+      `R2: setFog("exp2") inherits sceneFog density=0.0025 & color=#1a2b3c (got d=${fScene.fog?.density}, c=${fScene.fog?.color?.getHexString?.()})`,
+    );
+    // JSON mode-only '{"type":"exp2"}' also preserves sceneFog density & color.
+    vFog.setFog('{"type":"exp2"}');
+    assert(
+      fScene.fog instanceof THREE.FogExp2 &&
+        approx(fScene.fog.density, 0.0025, 1e-6) &&
+        fScene.fog.color.getHexString() === '1a2b3c',
+      'R2: setFog(\'{"type":"exp2"}\') inherits sceneFog density & color',
+    );
+    // Explicit density overrides sceneFog density while preserving sceneFog color.
+    vFog.setFog('exp2 0.008');
+    assert(
+      fScene.fog instanceof THREE.FogExp2 &&
+        approx(fScene.fog.density, 0.008, 1e-6) &&
+        fScene.fog.color.getHexString() === '1a2b3c',
+      'R2: setFog("exp2 0.008") overrides density to 0.008 and keeps scene color',
+    );
+    // Mode switch to "linear" preserves color and falls back to 10/100 when sceneFog had no near/far.
+    vFog.setFog('linear');
+    assert(
+      fScene.fog instanceof THREE.Fog &&
+        fScene.fog.near === 10 &&
+        fScene.fog.far === 100 &&
+        fScene.fog.color.getHexString() === '1a2b3c',
+      'R2: setFog("linear") switches mode, preserves color, and falls back to near=10/far=100',
+    );
+    // "off" still disables fog completely.
+    vFog.setFog('off');
+    assert(fScene.fog === null, 'R2: setFog("off") disables fog completely');
+    // null clears explicit override and restores sceneFog.
+    vFog.setFog(null);
+    assert(
+      fScene.fog instanceof THREE.FogExp2 && approx(fScene.fog.density, 0.0025, 1e-6),
+      'R2: setFog(null) restores sceneFog exp2 density=0.0025',
+    );
+    vFog.dispose();
+
+    // Linear scene fog + setFog("linear") preserves scene near/far/color.
+    const linScene = new THREE.Scene();
+    linScene.fog = new THREE.Fog(0x223344, 35, 420);
+    linScene.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial()));
+    const vLin = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);
+    await vLin.loadGLBData(parseGLB(sceneToGLB(linScene)));
+    vLin.setFog('linear');
+    const lFog = (vLin as any).scene.fog;
+    assert(
+      lFog instanceof THREE.Fog &&
+        lFog.near === 35 &&
+        lFog.far === 420 &&
+        lFog.color.getHexString() === '223344',
+      `R2: setFog("linear") inherits sceneFog near=35, far=420, color=#223344`,
+    );
+    vLin.dispose();
+  }
+
   console.log(`P3 Sky/IBL/Fog/Solar tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }

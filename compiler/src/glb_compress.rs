@@ -1136,7 +1136,7 @@ fn has_transform_sensitive_xr_extras(node: &Value) -> bool {
         }
         match k.as_str() {
             "layer" => !v.is_string(),
-            "boundsIgnore" => !v.is_boolean(),
+            "boundsIgnore" | "noOcclusion" => !v.is_boolean(),
             "schemaVersion" => !v.is_number() && !v.is_string(),
             "walkthrough" => !v.as_object().is_some_and(|sub| {
                 sub.iter().all(|(sk, sv)| is_transform_invariant_xr_walkthrough_entry(sk, sv))

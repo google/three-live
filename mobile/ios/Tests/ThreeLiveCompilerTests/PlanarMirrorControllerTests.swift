@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import Foundation
 import XCTest
 import simd
 @testable import ThreeLiveRuntime
@@ -696,5 +697,103 @@ final class PlanarMirrorControllerTests: XCTestCase {
     XCTAssertFalse(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0.05, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
     occ.setOccluderMaterialSlot("win", slotIndex: 0, slot: PlanarMirrorOccluderSlot(opaque: true, cullMode: .double))
     XCTAssertTrue(occ.isMirrorOccluded(mirrorId: "bath", eye: SIMD3<Double>(0.05, 1.5, 4), center: SIMD3<Double>(0, 1.5, 0), quad: quad))
+  }
+
+  func testAncestorNoOcclusionAndInstancedFoliageGuard() throws {
+    // Build a minimal binary GLB containing a 6x4 +Z quad mesh at z=2 blocking mirror at z=0.
+    let floats: [Float] = [
+      -3.0, -2.0, 0.0,
+      3.0, -2.0, 0.0,
+      3.0, 2.0, 0.0,
+      -3.0, -2.0, 0.0,
+      3.0, 2.0, 0.0,
+      -3.0, 2.0, 0.0,
+    ]
+    var bin = Data(capacity: floats.count * 4)
+    for f in floats {
+      var bits = f.bitPattern.littleEndian
+      withUnsafeBytes(of: &bits) { bin.append(contentsOf: $0) }
+    }
+    let byteLen = bin.count
+    let gltfJson = """
+      {
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 4, 5, 6] }],
+        "buffers": [{ "byteLength": \(byteLen) }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": \(byteLen) }],
+        "accessors": [
+          { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-3, -2, 0], "max": [3, 2, 0] },
+          { "componentType": 5126, "count": 4, "type": "VEC3" },
+          { "componentType": 5126, "count": 120, "type": "VEC3" }
+        ],
+        "materials": [
+          { "name": "OpaqueWall", "alphaMode": "OPAQUE" },
+          { "name": "LeafMask", "alphaMode": "MASK", "alphaCutoff": 0.5 },
+          { "name": "LeafBlend", "alphaMode": "BLEND" }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] },
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 1 }] },
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 2 }] }
+        ],
+        "nodes": [
+          { "name": "TreeGroup", "extras": { "xr": { "noOcclusion": true } }, "children": [1, 3] },
+          { "name": "SubGroup", "children": [2] },
+          { "name": "InheritedCanopy", "mesh": 0, "translation": [0, 1.5, 2] },
+          { "name": "SolidOverrideWall", "mesh": 0, "translation": [0, 1.5, 2], "extras": { "noOcclusion": false } },
+          { "name": "InstancedMaskLeaves", "mesh": 1, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } } },
+          { "name": "InstancedBlendLeaves", "mesh": 2, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } } },
+          { "name": "DenseInstancedSprigs", "mesh": 0, "translation": [0, 1.5, 2], "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 2 } } } }
+        ]
+      }
+      """
+    var payload = Array(gltfJson.utf8)
+    while payload.count % 4 != 0 { payload.append(0x20) }
+    var binBytes = [UInt8](bin)
+    while binBytes.count % 4 != 0 { binBytes.append(0) }
+    var glb = Data()
+    func appendU32(_ v: UInt32) {
+      glb.append(contentsOf: [
+        UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8),
+        UInt8(truncatingIfNeeded: v >> 16), UInt8(truncatingIfNeeded: v >> 24),
+      ])
+    }
+    appendU32(0x4654_6C67)
+    appendU32(2)
+    appendU32(UInt32(12 + 8 + payload.count + 8 + binBytes.count))
+    appendU32(UInt32(payload.count))
+    appendU32(0x4E4F_534A)
+    glb.append(contentsOf: payload)
+    appendU32(UInt32(binBytes.count))
+    appendU32(0x004E_4942)
+    glb.append(contentsOf: binBytes)
+
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    // Ancestor noOcclusion inheritance & child explicit false override.
+    XCTAssertTrue(session.isNodeNoOcclusion(0))
+    XCTAssertTrue(session.isNodeNoOcclusion(2))
+    XCTAssertFalse(session.isNodeNoOcclusion(3))
+    // Instanced foliage guards (MASK, BLEND, and dense > 64).
+    XCTAssertFalse(session.isInstancedFoliageNode(2))
+    XCTAssertTrue(session.isInstancedFoliageNode(4))
+    XCTAssertTrue(session.isInstancedFoliageNode(5))
+    XCTAssertTrue(session.isInstancedFoliageNode(6))
+
+    let quad = PlanarMirrorQuad(
+      pa: SIMD3<Double>(-1, 0.5, 0), pb: SIMD3<Double>(1, 0.5, 0), pc: SIMD3<Double>(-1, 2.5, 0))
+    let eye = SIMD3<Double>(0, 1.5, 4)
+    let center = SIMD3<Double>(0, 1.5, 0)
+
+    let occ = PlanarMirrorOcclusionIndex()
+    let loadedCount = occ.loadOccluders(from: session)
+    // Only InheritedCanopy (noOcclusion=true) and SolidOverrideWall (noOcclusion=false) registered;
+    // the 3 instanced foliage/scatter nodes are skipped.
+    XCTAssertEqual(loadedCount, 2)
+    // SolidOverrideWall overrides ancestor noOcclusion=true -> mirror IS occluded.
+    XCTAssertTrue(occ.isMirrorOccluded(mirrorId: "bath", eye: eye, center: center, quad: quad))
+    // Hide SolidOverrideWall -> InheritedCanopy has noOcclusion=true, so mirror is NOT occluded!
+    XCTAssertTrue(occ.setOccluderVisible("SolidOverrideWall", visible: false))
+    XCTAssertFalse(occ.isMirrorOccluded(mirrorId: "bath", eye: eye, center: center, quad: quad))
   }
 }

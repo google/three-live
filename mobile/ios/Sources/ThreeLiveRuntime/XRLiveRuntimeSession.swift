@@ -469,6 +469,9 @@ public final class XRLiveRuntimeSession {
     var rawCastShadow: Bool?
     var ancestorCastShadow: Bool?
     var rawReceiveShadow: Bool?
+    var rawNoOcclusion: Bool?
+    var hasGpuInstancing = false
+    var gpuInstanceCount: Int?
     var castShadow = true
     var receiveShadow = true
   }
@@ -481,6 +484,8 @@ public final class XRLiveRuntimeSession {
     var emissive = SIMD3<Double>(0, 0, 0)
     var alphaCutoff = 0.5
     var alphaBlend = false
+    var alphaMask = false
+    var doubleSided = false
     var clearcoat = 0.0
     var clearcoatRoughness = 0.0
     var extensions = XRMaterialExtensionsState()
@@ -975,17 +980,22 @@ public final class XRLiveRuntimeSession {
       let ext = XRJSON.object(n["extensions"])
       let vis = XRJSON.object(ext?["KHR_node_visibility"])
       state.visible = XRJSON.bool(vis?["visible"]) ?? XRJSON.bool(n["visible"]) ?? true
-      if let instExt = XRJSON.object(ext?["EXT_mesh_gpu_instancing"]),
-        let instAttrs = XRJSON.object(instExt["attributes"])
-      {
-        let accNum = instAttrs["TRANSLATION"] ?? instAttrs["ROTATION"] ?? instAttrs["SCALE"]
-        if let accIdx = XRJSON.number(accNum).flatMap({ Int(exactly: $0) }),
-          accIdx >= 0, accIdx < rawAccessors.count,
-          let accObj = XRJSON.object(rawAccessors[accIdx]),
-          let cnt = XRJSON.number(accObj["count"]).flatMap({ Int(exactly: $0) }),
-          cnt > 0
-        {
-          nodeInstanceCounts[i] = min(cnt, 10000)
+      if let instExt = XRJSON.object(ext?["EXT_mesh_gpu_instancing"]) {
+        state.hasGpuInstancing = true
+        if let instAttrs = XRJSON.object(instExt["attributes"]) {
+          let accNum = instAttrs["TRANSLATION"] ?? instAttrs["ROTATION"] ?? instAttrs["SCALE"]
+          if let accIdx = XRJSON.number(accNum).flatMap({ Int(exactly: $0) }),
+            accIdx >= 0, accIdx < rawAccessors.count,
+            let accObj = XRJSON.object(rawAccessors[accIdx]),
+            let cnt = XRJSON.number(accObj["count"]).flatMap({ Int(exactly: $0) }),
+            cnt >= 0
+          {
+            let clampedCnt = min(cnt, 10000)
+            state.gpuInstanceCount = clampedCnt
+            if clampedCnt > 0 {
+              nodeInstanceCounts[i] = clampedCnt
+            }
+          }
         }
       }
       if let mesh = XRJSON.number(n["mesh"]), let mi = Int(exactly: mesh), mi >= 0 {
@@ -1020,6 +1030,9 @@ public final class XRLiveRuntimeSession {
         Self.parseNodeCastShadow(nodeExtras) ?? Self.parseNodeCastShadow(meshExtras)
       state.rawReceiveShadow =
         Self.parseNodeReceiveShadow(nodeExtras) ?? Self.parseNodeReceiveShadow(meshExtras)
+      state.rawNoOcclusion = Self.parseNodeNoOcclusion(
+        nodeExtras: nodeExtras, ext: ext, meshExtras: meshExtras
+      )
       state.traits = XRLiveTraitParser.normalize(nodeExtras?["xr"])
       if XRJSON.bool(nodeExtras?["boundsIgnore"]) == true
         || XRJSON.bool(XRJSON.object(ext?["ANDROID_xr_scenecore"])?["boundsIgnore"]) == true
@@ -1387,7 +1400,10 @@ public final class XRLiveRuntimeSession {
         let e = Self.doubles(m["emissiveFactor"], defaults: [0, 0, 0])
         mat.emissive = SIMD3<Double>(e[0], e[1], e[2])
         mat.alphaCutoff = XRJSON.number(m["alphaCutoff"]).flatMap { $0.isFinite ? $0 : nil } ?? 0.5
-        mat.alphaBlend = XRJSON.string(m["alphaMode"]) == "BLEND"
+        let alphaModeStr = XRJSON.string(m["alphaMode"])
+        mat.alphaBlend = alphaModeStr == "BLEND"
+        mat.alphaMask = alphaModeStr == "MASK"
+        mat.doubleSided = XRJSON.bool(m["doubleSided"]) == true
         let parsedExts = XRMaterialExtensionsState.parseMaterial(m)
         mat.extensions = parsedExts
         // `emissive` always holds the effective (strength-premultiplied) emission, matching what
@@ -2241,6 +2257,65 @@ public final class XRLiveRuntimeSession {
       }
     }
     return nil
+  }
+
+  private static func parseNodeNoOcclusion(
+    nodeExtras: [String: Any]?,
+    ext: [String: Any]?,
+    meshExtras: [String: Any]?
+  ) -> Bool? {
+    if let b = XRJSON.bool(nodeExtras?["noOcclusion"]) { return b }
+    if let b = XRJSON.bool(XRJSON.object(nodeExtras?["xr"])?["noOcclusion"]) { return b }
+    if let b = XRJSON.bool(XRJSON.object(ext?["ANDROID_xr_scenecore"])?["noOcclusion"]) { return b }
+    if let b = XRJSON.bool(meshExtras?["noOcclusion"]) { return b }
+    if let b = XRJSON.bool(XRJSON.object(meshExtras?["xr"])?["noOcclusion"]) { return b }
+    return nil
+  }
+
+  /// Resolves `extras.noOcclusion` / `extras.xr.noOcclusion` for node `index` walking up to 64
+  /// ancestors (an explicit child `false` overrides an ancestor `true`, matching Web/Rust).
+  public func isNodeNoOcclusion(_ index: Int) -> Bool {
+    var cur: Int? = index
+    var depth = 0
+    while let i = cur, i >= 0, i < nodes.count, depth < 64 {
+      if let explicit = nodes[i].rawNoOcclusion { return explicit }
+      cur = parentOf[i]
+      depth += 1
+    }
+    return false
+  }
+
+  /// Returns `true` when node `index` uses `EXT_mesh_gpu_instancing` and represents foliage,
+  /// cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
+  /// transmission > 0.01, or instance count == 0 / > 64), matching Web `planar-mirror-core.ts`.
+  public func isInstancedFoliageNode(_ index: Int) -> Bool {
+    guard index >= 0, index < nodes.count, nodes[index].hasGpuInstancing else { return false }
+    if let cnt = nodes[index].gpuInstanceCount, cnt <= 0 || cnt > 64 { return true }
+    guard let mi = nodes[index].mesh, mi < meshMaterials.count else { return false }
+    for matIdx in meshMaterials[mi] {
+      guard matIdx >= 0, matIdx < materials.count else { continue }
+      let m = materials[matIdx]
+      if m.alphaMask || m.alphaBlend || m.baseColor.w < 0.99 || m.extensions.transmissionFactor > 0.01 {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Returns `true` when node `index` has at least one opaque primitive material for mirror occlusion.
+  public func isNodeMirrorOccluderOpaque(_ index: Int) -> Bool {
+    guard index >= 0, index < nodes.count, let mi = nodes[index].mesh, mi < meshMaterials.count
+    else { return true }
+    let mats = meshMaterials[mi]
+    if mats.isEmpty { return true }
+    return mats.contains { !isGlassMaterial($0) }
+  }
+
+  /// Returns `true` when any primitive material of node `index` declares `doubleSided: true`.
+  public func isNodeDoubleSided(_ index: Int) -> Bool {
+    guard index >= 0, index < nodes.count, let mi = nodes[index].mesh, mi < meshMaterials.count
+    else { return false }
+    return meshMaterials[mi].contains { $0 >= 0 && $0 < materials.count && materials[$0].doubleSided }
   }
 
   private func isGlassMaterial(_ materialIndex: Int) -> Bool {

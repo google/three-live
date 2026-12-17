@@ -139,6 +139,9 @@ constructor(
   /** Whether material `i` uses `alphaMode == "BLEND"`. */
   val materialAlphaBlend: BooleanArray
 
+  /** Whether material `i` uses `alphaMode == "MASK"`. */
+  val materialAlphaMask: BooleanArray
+
   /** Whether material `i` sets `doubleSided == true`. */
   val materialDoubleSided: BooleanArray
 
@@ -186,6 +189,10 @@ constructor(
   /** Whether node `i` opts out of auto-framing / explode bounds (`boundsIgnore: true`). */
   val nodeBoundsIgnore: BooleanArray
 
+  private val nodeRawNoOcclusion: Array<Boolean?>
+  private val nodeHasGpuInstancing: BooleanArray
+  private val nodeGpuInstanceCounts: IntArray
+  private val materialGlass: BooleanArray
   private val nodeOwnVisible: BooleanArray
   private val nodeLocalMatrices: List<DoubleArray>
   private val nodeColliderMode: Array<String?>
@@ -234,6 +241,33 @@ constructor(
           mExtras?.get("boundsIgnore") == true ||
           MiniJson.asMap(mExtras?.get("xr"))?.get("boundsIgnore") == true
       }
+    nodeRawNoOcclusion =
+      Array(n) { i ->
+        val node = MiniJson.asMap(nodes[i])
+        val extras = MiniJson.asMap(node?.get("extras"))
+        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
+        val mExtras = MiniJson.asMap(meshes.getOrNull(nodeMesh[i])?.let { MiniJson.asMap(it)?.get("extras") })
+        readAuthoredNoOcclusion(extras, sc, mExtras)
+      }
+    val rawAccessorsInit = MiniJson.asList(root["accessors"]) ?: emptyList()
+    nodeHasGpuInstancing = BooleanArray(n)
+    nodeGpuInstanceCounts = IntArray(n) { -1 }
+    for (i in 0 until n) {
+      val node = MiniJson.asMap(nodes[i])
+      val instExt = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("EXT_mesh_gpu_instancing"))
+      if (instExt != null) {
+        nodeHasGpuInstancing[i] = true
+        val instAttrs = MiniJson.asMap(instExt["attributes"])
+        val accIdx = index(instAttrs?.get("TRANSLATION") ?: instAttrs?.get("ROTATION") ?: instAttrs?.get("SCALE"), rawAccessorsInit.size)
+        if (accIdx >= 0) {
+          val accObj = MiniJson.asMap(rawAccessorsInit[accIdx])
+          val rawCnt = (accObj?.get("count") as? Number)?.toDouble()
+          if (rawCnt != null && rawCnt.isFinite() && rawCnt >= 0.0 && rawCnt == Math.floor(rawCnt)) {
+            nodeGpuInstanceCounts[i] = rawCnt.toInt().coerceAtMost(10000)
+          }
+        }
+      }
+    }
     nodeOwnVisible =
       BooleanArray(n) { i ->
         val node = MiniJson.asMap(nodes[i])
@@ -473,6 +507,7 @@ constructor(
     val roughnesses = FloatArray(materials.size) { 1f }
     val matNames = ArrayList<String>(materials.size)
     val matBlend = BooleanArray(materials.size)
+    val matMask = BooleanArray(materials.size)
     val matGlass = BooleanArray(materials.size)
     val matDoubleSided = BooleanArray(materials.size)
     val matClearcoat = FloatArray(materials.size)
@@ -507,7 +542,9 @@ constructor(
       val m = MiniJson.asMap(materials[mIdx])
       val matName = MiniJson.asString(m?.get("name")) ?: ""
       matNames.add(matName)
-      matBlend[mIdx] = MiniJson.asString(m?.get("alphaMode")) == "BLEND"
+      val alphaModeStr = MiniJson.asString(m?.get("alphaMode"))
+      matBlend[mIdx] = alphaModeStr == "BLEND"
+      matMask[mIdx] = alphaModeStr == "MASK"
       matDoubleSided[mIdx] = (m?.get("doubleSided") as? Boolean) == true
       val pbr = MiniJson.asMap(m?.get("pbrMetallicRoughness"))
       val bc = MiniJson.asList(pbr?.get("baseColorFactor"))
@@ -561,6 +598,8 @@ constructor(
     materialRoughness = roughnesses
     materialNames = matNames
     materialAlphaBlend = matBlend
+    materialAlphaMask = matMask
+    materialGlass = matGlass
     materialDoubleSided = matDoubleSided
     materialClearcoat = matClearcoat
     materialClearcoatRoughness = matClearcoatRoughness
@@ -878,6 +917,60 @@ constructor(
       depth++
     }
     return false
+  }
+
+  /**
+   * Resolves `extras.noOcclusion` / `extras.xr.noOcclusion` on [nodeIndex] walking up to 64
+   * ancestors (an explicit child `false` overrides an ancestor `true`, matching Web/Rust/iOS).
+   */
+  fun isNodeNoOcclusion(nodeIndex: Int): Boolean {
+    var cur = nodeIndex
+    var depth = 0
+    while (cur in 0 until nodeCount && depth < 64) {
+      val explicit = nodeRawNoOcclusion[cur]
+      if (explicit != null) return explicit
+      cur = parents[cur]
+      depth++
+    }
+    return false
+  }
+
+  /**
+   * Returns `true` when [nodeIndex] uses `EXT_mesh_gpu_instancing` and represents foliage,
+   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
+   * transmission > 0.01, or instance count == 0 / > 64), matching Web/Rust/iOS.
+   */
+  fun isNodeInstancedFoliage(nodeIndex: Int): Boolean {
+    if (nodeIndex !in 0 until nodeCount || !nodeHasGpuInstancing[nodeIndex]) return false
+    val cnt = nodeGpuInstanceCounts[nodeIndex]
+    if (cnt == 0 || cnt > 64) return true
+    val mi = nodeMesh[nodeIndex]
+    if (mi !in meshPrimitiveMaterials.indices) return false
+    for (matIdx in meshPrimitiveMaterials[mi]) {
+      if (matIdx !in materialAlphaMask.indices) continue
+      if (materialAlphaMask[matIdx] || materialGlass[matIdx]) return true
+    }
+    return false
+  }
+
+  /** Returns `true` when [nodeIndex] has at least one opaque primitive material for mirror occlusion. */
+  fun isNodeMirrorOccluderOpaque(nodeIndex: Int): Boolean {
+    if (nodeIndex !in 0 until nodeCount) return true
+    val mi = nodeMesh[nodeIndex]
+    if (mi !in meshPrimitiveMaterials.indices) return true
+    val mats = meshPrimitiveMaterials[mi]
+    if (mats.isEmpty()) return true
+    return mats.any { matIdx -> matIdx !in materialGlass.indices || !materialGlass[matIdx] }
+  }
+
+  /** Returns `true` when any primitive material of [nodeIndex] sets `doubleSided: true`. */
+  fun isNodeDoubleSided(nodeIndex: Int): Boolean {
+    if (nodeIndex !in 0 until nodeCount) return false
+    val mi = nodeMesh[nodeIndex]
+    if (mi !in meshPrimitiveMaterials.indices) return false
+    return meshPrimitiveMaterials[mi].any { matIdx ->
+      matIdx in materialDoubleSided.indices && materialDoubleSided[matIdx]
+    }
   }
 
   /** Returns `true` when node [nodeIndex] has not opted out of collision (`xr.collider != "false"`). */
@@ -1637,6 +1730,19 @@ constructor(
     private fun finiteFloat(v: Any?, fallback: Float): Float {
       val d = v as? Double ?: return fallback
       return if (d.isFinite()) d.toFloat() else fallback
+    }
+
+    internal fun readAuthoredNoOcclusion(
+      nodeExtras: Map<String, Any?>?,
+      scExt: Map<String, Any?>?,
+      meshExtras: Map<String, Any?>?,
+    ): Boolean? {
+      (nodeExtras?.get("noOcclusion") as? Boolean)?.let { return it }
+      (MiniJson.asMap(nodeExtras?.get("xr"))?.get("noOcclusion") as? Boolean)?.let { return it }
+      (scExt?.get("noOcclusion") as? Boolean)?.let { return it }
+      (meshExtras?.get("noOcclusion") as? Boolean)?.let { return it }
+      (MiniJson.asMap(meshExtras?.get("xr"))?.get("noOcclusion") as? Boolean)?.let { return it }
+      return null
     }
 
     internal fun readAuthoredCastShadow(extras: Map<String, Any?>?): Boolean? {

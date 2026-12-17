@@ -237,6 +237,7 @@ struct SafeMeta {
     cast_shadow: Option<bool>,
     receive_shadow: Option<bool>,
     bounds_ignore: Option<bool>,
+    no_occlusion: Option<bool>,
     section_cap: Option<bool>,
     walkthrough: WalkthroughMeta,
     has_explicit_id: bool,
@@ -253,6 +254,7 @@ struct BatchKey {
     cast_shadow: Option<bool>,
     receive_shadow: Option<bool>,
     bounds_ignore: bool,
+    no_occlusion: bool,
     section_cap: Option<bool>,
     safe_walkthrough_key: String,
 }
@@ -920,6 +922,14 @@ fn parse_safe_meta_object(val: &Value, is_xr_scope: bool, out: &mut SafeMeta) ->
                     return false;
                 };
                 if !merge_opt_eq(&mut out.bounds_ignore, b) {
+                    return false;
+                }
+            }
+            "noOcclusion" => {
+                let Some(b) = v.as_bool() else {
+                    return false;
+                };
+                if !merge_opt_eq(&mut out.no_occlusion, b) {
                     return false;
                 }
             }
@@ -1878,6 +1888,10 @@ fn build_batch_node_extras(key: &BatchKey, wt: &WalkthroughMeta) -> Option<Value
         extras.insert("boundsIgnore".to_string(), Value::Bool(true));
         xr.insert("boundsIgnore".to_string(), Value::Bool(true));
     }
+    if key.no_occlusion {
+        extras.insert("noOcclusion".to_string(), Value::Bool(true));
+        xr.insert("noOcclusion".to_string(), Value::Bool(true));
+    }
     if let Some(sc) = key.section_cap {
         extras.insert("sectionCap".to_string(), Value::Bool(sc));
     }
@@ -2299,6 +2313,7 @@ pub fn batch_static_glb(
         cast_shadow: Option<bool>,
         receive_shadow: Option<bool>,
         bounds_ignore: bool,
+        no_occlusion: bool,
         section_cap: Option<bool>,
         walkthrough: WalkthroughMeta,
         ancestor_explicit_id: bool,
@@ -2318,6 +2333,7 @@ pub fn batch_static_glb(
         cast_shadow: None,
         receive_shadow: None,
         bounds_ignore: false,
+        no_occlusion: false,
         section_cap: None,
         walkthrough: WalkthroughMeta::default(),
         ancestor_explicit_id: false,
@@ -2411,6 +2427,7 @@ pub fn batch_static_glb(
         let effective_recv = safe_meta.receive_shadow.or(inh.receive_shadow);
         let effective_bounds_ignore = safe_meta.bounds_ignore.unwrap_or(inh.bounds_ignore)
             || (inh.bounds_ignore && safe_meta.bounds_ignore != Some(false));
+        let effective_no_occlusion = safe_meta.no_occlusion.unwrap_or(inh.no_occlusion);
         let effective_section_cap = safe_meta.section_cap.or(inh.section_cap);
         let mut effective_wt = inh.walkthrough.clone();
         effective_wt.override_with(&safe_meta.walkthrough);
@@ -2465,6 +2482,10 @@ pub fn batch_static_glb(
                         .bounds_ignore
                         .or(mesh_meta.bounds_ignore)
                         .unwrap_or(inh.bounds_ignore);
+                    let final_no_occlusion = safe_meta
+                        .no_occlusion
+                        .or(mesh_meta.no_occlusion)
+                        .unwrap_or(inh.no_occlusion);
                     let final_section_cap =
                         safe_meta.section_cap.or(mesh_meta.section_cap).or(inh.section_cap);
                     let mut final_wt = inh.walkthrough.clone();
@@ -2636,6 +2657,7 @@ pub fn batch_static_glb(
                             cast_shadow: final_cast,
                             receive_shadow: final_recv,
                             bounds_ignore: final_bounds_ignore,
+                            no_occlusion: final_no_occlusion,
                             section_cap: final_section_cap,
                             safe_walkthrough_key: wt_key.clone(),
                         };
@@ -2670,6 +2692,7 @@ pub fn batch_static_glb(
                 cast_shadow: effective_cast,
                 receive_shadow: effective_recv,
                 bounds_ignore: effective_bounds_ignore,
+                no_occlusion: effective_no_occlusion,
                 section_cap: effective_section_cap,
                 walkthrough: effective_wt,
                 ancestor_explicit_id: effective_explicit_id,
@@ -4780,5 +4803,117 @@ mod tests {
         .unwrap();
         assert_eq!(tans[3], 1.0);
         assert_eq!(tans[15], -1.0);
+    }
+
+    #[test]
+    fn test_no_occlusion_batch_isolation_inheritance_and_override() {
+        let mut b = TestGlbBuilder::new();
+        let mat = b.add_material("OPAQUE");
+        let m0 = b.add_tri_mesh(Some(mat), true, false, false);
+
+        // Two plain occluding meshes (default noOcclusion = false).
+        let occ0 = b.add_node(json!({ "mesh": m0, "translation": [0.0, 0.0, 0.0] }));
+        let occ1 = b.add_node(json!({ "mesh": m0, "translation": [0.5, 0.0, 0.0] }));
+
+        // Direct `extras.noOcclusion: true` + `extras.xr.noOcclusion: true` merge together,
+        // separate from occluding meshes, and emit `noOcclusion: true`.
+        let no0 = b.add_node(json!({
+            "mesh": m0,
+            "translation": [0.2, 0.0, 0.0],
+            "extras": { "noOcclusion": true }
+        }));
+        let no1 = b.add_node(json!({
+            "mesh": m0,
+            "translation": [0.3, 0.0, 0.0],
+            "extras": { "xr": { "noOcclusion": true } }
+        }));
+
+        // Parent group with `extras.noOcclusion: true` propagates to descendants;
+        // explicit child `extras.noOcclusion: false` overrides ancestor `true`.
+        let tree_leaf_a = b.add_node(json!({ "mesh": m0, "translation": [0.1, 0.0, 0.0] }));
+        let tree_sub_leaf = b.add_node(json!({ "mesh": m0, "translation": [0.2, 0.0, 0.0] }));
+        let tree_sub = b.add_node(json!({ "children": [tree_sub_leaf] }));
+        let solid_child_a = b.add_node(json!({
+            "mesh": m0,
+            "translation": [0.4, 0.0, 0.0],
+            "extras": { "noOcclusion": false }
+        }));
+        let solid_child_b = b.add_node(json!({
+            "mesh": m0,
+            "translation": [0.6, 0.0, 0.0],
+            "extras": { "xr": { "noOcclusion": false } }
+        }));
+        let tree_grp = b.add_node(json!({
+            "name": "Trees",
+            "extras": { "noOcclusion": true },
+            "children": [tree_leaf_a, tree_sub, solid_child_a, solid_child_b]
+        }));
+
+        // Conflicting / malformed `noOcclusion` must fail closed (excluded from batching).
+        let conflict = b.add_node(json!({
+            "name": "ConflictOcc",
+            "mesh": m0,
+            "extras": { "noOcclusion": true, "xr": { "noOcclusion": false } }
+        }));
+        let bad_type = b.add_node(json!({
+            "name": "BadTypeOcc",
+            "mesh": m0,
+            "extras": { "noOcclusion": "yes" }
+        }));
+
+        let raw = b.build(vec![occ0, occ1, no0, no1, tree_grp, conflict, bad_type]);
+        let (out, stats) = batch_static_glb(&raw, BatchStaticMode::Merge).unwrap();
+
+        // Expected 4 batches:
+        // 1. default layer occluding (occ0 + occ1)
+        // 2. default layer noOcclusion:true (no0 + no1)
+        // 3. Trees layer inherited noOcclusion:true (tree_leaf_a + tree_sub_leaf)
+        // 4. Trees layer child override noOcclusion:false (solid_child_a + solid_child_b)
+        assert_eq!(stats.output_batches, 4, "stats={stats:?}");
+        assert_eq!(stats.merged_primitives, 8, "stats={stats:?}");
+        assert_eq!(stats.excluded_nodes, 2, "conflict & bad_type stay unbatched: {stats:?}");
+
+        let (gj, _) = parse_glb_chunks(&out).unwrap();
+        let gnodes = gj["nodes"].as_array().unwrap();
+        assert!(gnodes[conflict].get("mesh").is_some(), "conflicting node must stay unbatched");
+        assert!(gnodes[bad_type].get("mesh").is_some(), "non-boolean node must stay unbatched");
+
+        let batches: Vec<&Value> = gnodes
+            .iter()
+            .filter(|n| {
+                n.get("name").and_then(Value::as_str).is_some_and(|s| s.starts_with("Batch_"))
+            })
+            .collect();
+        assert_eq!(batches.len(), 4);
+
+        let no_occ_batches: Vec<&&Value> = batches
+            .iter()
+            .filter(|n| {
+                n["extras"]["noOcclusion"].as_bool() == Some(true)
+                    && n["extras"]["xr"]["noOcclusion"].as_bool() == Some(true)
+            })
+            .collect();
+        let occ_batches: Vec<&&Value> = batches
+            .iter()
+            .filter(|n| {
+                n["extras"]["noOcclusion"].is_null() && n["extras"]["xr"]["noOcclusion"].is_null()
+            })
+            .collect();
+        assert_eq!(no_occ_batches.len(), 2, "default + Trees noOcclusion batches");
+        assert_eq!(occ_batches.len(), 2, "default + Trees explicit-false batches");
+
+        // Trees noOcclusion batch preserves both layer="Trees" and noOcclusion=true.
+        assert!(no_occ_batches.iter().any(|n| n["extras"]["layer"] == "Trees"));
+        assert!(occ_batches.iter().any(|n| n["extras"]["layer"] == "Trees"));
+
+        // Verify quantization + validation pass cleanly with zero TL201 warnings on `noOcclusion`.
+        let compressed =
+            crate::glb_compress::compress_glb(&out, crate::glb_compress::GlbCompression::Quantize)
+                .unwrap();
+        let (_sg, diags) = crate::glb_validate::validate_glb_bytes(&compressed);
+        assert!(
+            !diags.iter().any(|d| d.code == "TL201"),
+            "unexpected TL201 warning on noOcclusion batch: {diags:?}"
+        );
     }
 }

@@ -1967,6 +1967,176 @@ impl PlanarMirrorOcclusionIndex {
     }
 }
 
+/// Maximum parent hops walked when resolving inherited `noOcclusion` flags on glTF nodes.
+pub const MAX_NO_OCCLUSION_ANCESTOR_DEPTH: usize = 64;
+
+/// Maximum instance count for a solid opaque GPU-instanced mesh to participate in planar-mirror
+/// occlusion; denser scatters (foliage sprigs, grass blades, crowds) are treated as non-occluding.
+pub const MAX_OCCLUDER_INSTANCES: usize = 64;
+
+/// Reads an explicit boolean `noOcclusion` flag from a glTF node's `extras`, `extras.xr`,
+/// `extensions.ANDROID_xr_scenecore`, or referenced mesh's `extras` / `extras.xr`.
+#[cfg(feature = "boa")]
+pub fn read_gltf_node_own_no_occlusion(
+    node: &serde_json::Value,
+    meshes: &[serde_json::Value],
+) -> Option<bool> {
+    let check_obj = |obj: Option<&serde_json::Map<String, serde_json::Value>>| -> Option<bool> {
+        let m = obj?;
+        if let Some(b) = m.get("noOcclusion").and_then(serde_json::Value::as_bool) {
+            return Some(b);
+        }
+        m.get("xr")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|xr| xr.get("noOcclusion"))
+            .and_then(serde_json::Value::as_bool)
+    };
+    if let Some(b) = check_obj(node.get("extras").and_then(serde_json::Value::as_object)) {
+        return Some(b);
+    }
+    if let Some(b) = node
+        .get("extensions")
+        .and_then(|e| e.get("ANDROID_xr_scenecore"))
+        .and_then(|sc| sc.get("noOcclusion"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        return Some(b);
+    }
+    let mi =
+        node.get("mesh").and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok());
+    if let Some(mesh) = mi.and_then(|i| meshes.get(i)) {
+        if let Some(b) = check_obj(mesh.get("extras").and_then(serde_json::Value::as_object)) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+/// Resolves `noOcclusion` on `node_idx` by walking up to [`MAX_NO_OCCLUSION_ANCESTOR_DEPTH`]
+/// ancestors via `parents`. An explicit child `false` overrides an ancestor `true`.
+#[cfg(feature = "boa")]
+pub fn resolve_gltf_node_no_occlusion(
+    nodes: &[serde_json::Value],
+    meshes: &[serde_json::Value],
+    parents: &[Option<usize>],
+    node_idx: usize,
+) -> bool {
+    let mut cur = Some(node_idx);
+    let mut depth = 0usize;
+    while let Some(i) = cur {
+        if i >= nodes.len() || depth >= MAX_NO_OCCLUSION_ANCESTOR_DEPTH {
+            break;
+        }
+        if let Some(explicit) = read_gltf_node_own_no_occlusion(&nodes[i], meshes) {
+            return explicit;
+        }
+        cur = parents.get(i).copied().flatten();
+        depth += 1;
+    }
+    false
+}
+
+/// Returns `true` when `node` uses `EXT_mesh_gpu_instancing` and represents foliage, cutout,
+/// translucent, or high-count scatter geometry (`MASK`/`BLEND`, `baseColorFactor[3] < 0.99`,
+/// `KHR_materials_transmission > 0.01`, or instance count `> MAX_OCCLUDER_INSTANCES` / `== 0`).
+#[cfg(feature = "boa")]
+pub fn is_gltf_instanced_foliage_node(
+    node: &serde_json::Value,
+    meshes: &[serde_json::Value],
+    materials: &[serde_json::Value],
+    accessors: &[serde_json::Value],
+) -> bool {
+    let Some(inst_ext) = node
+        .get("extensions")
+        .and_then(|e| e.get("EXT_mesh_gpu_instancing"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    if let Some(attrs) = inst_ext.get("attributes").and_then(serde_json::Value::as_object) {
+        let acc_idx = attrs
+            .get("TRANSLATION")
+            .or_else(|| attrs.get("ROTATION"))
+            .or_else(|| attrs.get("SCALE"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok());
+        if let Some(cnt) = acc_idx
+            .and_then(|ai| accessors.get(ai))
+            .and_then(|a| a.get("count"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+        {
+            if cnt == 0 || cnt > MAX_OCCLUDER_INSTANCES {
+                return true;
+            }
+        }
+    }
+    let Some(mesh) = node
+        .get("mesh")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .and_then(|mi| meshes.get(mi))
+    else {
+        return false;
+    };
+    let Some(prims) = mesh.get("primitives").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    for prim in prims {
+        let Some(mat) = prim
+            .get("material")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .and_then(|mi| materials.get(mi))
+        else {
+            continue;
+        };
+        let alpha_mode = mat.get("alphaMode").and_then(serde_json::Value::as_str);
+        if matches!(alpha_mode, Some("MASK" | "BLEND")) {
+            return true;
+        }
+        let alpha_factor = mat
+            .get("pbrMetallicRoughness")
+            .and_then(|p| p.get("baseColorFactor"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|a| a.get(3))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0);
+        if alpha_factor < 0.99 {
+            return true;
+        }
+        let tx = mat
+            .get("extensions")
+            .and_then(|e| e.get("KHR_materials_transmission"))
+            .and_then(|t| t.get("transmissionFactor"))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        if tx > 0.01 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `node_idx` should be excluded from planar-mirror occlusion via either
+/// inherited `noOcclusion` or the `EXT_mesh_gpu_instancing` foliage/scatter guard.
+#[cfg(feature = "boa")]
+pub fn is_gltf_node_mirror_non_occluding(
+    nodes: &[serde_json::Value],
+    meshes: &[serde_json::Value],
+    materials: &[serde_json::Value],
+    accessors: &[serde_json::Value],
+    parents: &[Option<usize>],
+    node_idx: usize,
+) -> bool {
+    if resolve_gltf_node_no_occlusion(nodes, meshes, parents, node_idx) {
+        return true;
+    }
+    nodes
+        .get(node_idx)
+        .is_some_and(|n| is_gltf_instanced_foliage_node(n, meshes, materials, accessors))
+}
+
 #[cfg(test)]
 mod occlusion_tests {
     use super::*;
@@ -2342,5 +2512,75 @@ mod occlusion_tests {
                 PlanarMirrorOccluderCullMode::Back
             )
             .is_none());
+    }
+
+    #[cfg(feature = "boa")]
+    #[test]
+    fn gltf_ancestor_no_occlusion_and_instanced_foliage_guard() {
+        use serde_json::json;
+        let materials = vec![
+            json!({ "name": "OpaqueWall", "alphaMode": "OPAQUE" }),
+            json!({ "name": "LeafCutout", "alphaMode": "MASK", "alphaCutoff": 0.5 }),
+            json!({ "name": "TranslucentLeaf", "alphaMode": "BLEND" }),
+        ];
+        let meshes = vec![
+            json!({ "primitives": [{ "material": 0 }] }),
+            json!({ "primitives": [{ "material": 1 }] }),
+            json!({ "primitives": [{ "material": 2 }] }),
+        ];
+        let accessors = vec![json!({ "count": 4 }), json!({ "count": 250 })];
+        let nodes = vec![
+            // 0: ancestor group with extras.xr.noOcclusion = true
+            json!({ "name": "TreeGroup", "extras": { "xr": { "noOcclusion": true } }, "children": [1, 2] }),
+            // 1: child inheriting noOcclusion = true
+            json!({ "name": "Canopy", "mesh": 0 }),
+            // 2: child explicitly overriding noOcclusion = false
+            json!({ "name": "SolidTrunkOverride", "mesh": 0, "extras": { "noOcclusion": false } }),
+            // 3: instanced MASK foliage (4 instances) -> non-occluding
+            json!({
+                "name": "InstancedMaskLeaves",
+                "mesh": 1,
+                "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 0 } } }
+            }),
+            // 4: instanced BLEND foliage (4 instances) -> non-occluding
+            json!({
+                "name": "InstancedBlendLeaves",
+                "mesh": 2,
+                "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 0 } } }
+            }),
+            // 5: solid opaque instanced wall (4 instances) -> occluding
+            json!({
+                "name": "InstancedSolidPanels",
+                "mesh": 0,
+                "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 0 } } }
+            }),
+            // 6: dense opaque instanced leaf scatter (250 instances > 64) -> non-occluding
+            json!({
+                "name": "InstancedOpaqueSprigs",
+                "mesh": 0,
+                "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } }
+            }),
+        ];
+        let parents = vec![None, Some(0), Some(0), None, None, None, None];
+        assert!(resolve_gltf_node_no_occlusion(&nodes, &meshes, &parents, 1));
+        assert!(!resolve_gltf_node_no_occlusion(&nodes, &meshes, &parents, 2));
+        assert!(is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 1
+        ));
+        assert!(!is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 2
+        ));
+        assert!(is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 3
+        ));
+        assert!(is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 4
+        ));
+        assert!(!is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 5
+        ));
+        assert!(is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 6
+        ));
     }
 }

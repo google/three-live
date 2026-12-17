@@ -191,7 +191,7 @@ interface LightingViewerState {
   sceneSky: SkyOptions | null;
   sceneSolar: SolarOptions | null;
   sceneFog: FogOptions | null;
-  explicitFog: FogOptions | null | undefined;
+  explicitFog: FogOverride | null | undefined;
   activeFog: FogOptions | null;
   // tslint:disable-next-line:no-any
   lightBaselines: Map<any, LightBaseline>;
@@ -435,34 +435,10 @@ function readSceneSkyAndSolar(viewer: any, st: LightingViewerState): void {
   st.sceneFog = parseFogFromXR(sxr) ?? parseFogFromXR(axr);
 }
 
-function resolveExplicitFog(raw: unknown): FogOptions | null | undefined {
+function resolveExplicitFog(raw: unknown): FogOverride | null | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
-  if (typeof raw === 'string') {
-    const s = raw.trim();
-    if (!s) return undefined;
-    if (isOffValue(s)) return null;
-    if (s[0] === '{' && s[s.length - 1] === '}') {
-      try {
-        const j = JSON.parse(s) as Record<string, unknown> | null;
-        if (
-          j &&
-          typeof j === 'object' &&
-          !Array.isArray(j) &&
-          typeof j['type'] === 'string' &&
-          j['type'].trim() !== '' &&
-          isOffValue(j['type'])
-        ) {
-          return null;
-        }
-      } catch {
-        return undefined;
-      }
-    }
-  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
-    const t = (raw as Record<string, unknown>)['type'];
-    if (typeof t === 'string' && t.trim() !== '' && isOffValue(t)) return null;
-  }
-  return parseFogAttribute(raw) ?? undefined;
+  if (typeof raw === 'string' && !raw.trim()) return undefined;
+  return parseMoodFogOverride(raw);
 }
 
 // tslint:disable-next-line:no-any
@@ -481,7 +457,7 @@ function syncFogCameraFar(viewer: any, eff: FogOptions | null): void {
 function applyFogState(viewer: any, st: LightingViewerState, T?: Record<string, any> | null): void {
   if (T) st.lastThree = T;
   const three = T ?? st.lastThree;
-  const baseFog = st.explicitFog !== undefined ? st.explicitFog : st.sceneFog;
+  const baseFog = mergeMoodFog(st.sceneFog, st.explicitFog);
   const eff = st.preset ? mergeMoodFog(baseFog, st.preset.fog) : baseFog;
   st.activeFog = eff;
   if (!viewer.scene) return;

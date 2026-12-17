@@ -2425,6 +2425,43 @@ class PlanarMirrorOcclusionIndex {
     }
   }
 
+  /**
+   * Populates this occlusion index from mesh nodes in [index], honoring 64-hop ancestor
+   * `noOcclusion` inheritance (with explicit child `false` override) and skipping
+   * `EXT_mesh_gpu_instancing` foliage/cutout/translucent/dense-scatter nodes (matching Web/Rust/iOS).
+   */
+  fun loadOccludersFromSceneIndex(index: GltfSceneIndex): Int {
+    val list = ArrayList<PlanarMirrorOccluderMesh>()
+    val usedIds = HashSet<String>()
+    for (i in 0 until index.nodeCount) {
+      val rawName = index.nodeNames.getOrNull(i) ?: "node_$i"
+      if (rawName.startsWith("__")) continue
+      if (index.isNodeInstancedFoliage(i)) continue
+      val bvh = index.collisionBvhForNode(i) ?: continue
+      val wm = index.computeNodeWorldMatrix(i, includeHidden = true) ?: continue
+      val id = if (usedIds.add(rawName)) rawName else "$rawName#$i"
+      val noOcc = index.isNodeNoOcclusion(i)
+      val vis = index.isNodeEffectivelyVisible(i)
+      val opaque = index.isNodeMirrorOccluderOpaque(i)
+      val cull =
+        if (index.isNodeDoubleSided(i)) PlanarMirrorOccluderCullMode.DOUBLE
+        else PlanarMirrorOccluderCullMode.FRONT
+      list.add(
+        PlanarMirrorOccluderMesh(
+          id = id,
+          bvh = bvh,
+          worldMatrix = wm,
+          visible = vis,
+          noOcclusion = noOcc,
+          opaque = opaque,
+          cullMode = cull,
+        )
+      )
+    }
+    setOccluders(list)
+    return list.size
+  }
+
   fun setOccluderVisible(id: String, visible: Boolean): Boolean {
     val i = idToIndex[id] ?: return false
     if (occluders[i].visible != visible) {
