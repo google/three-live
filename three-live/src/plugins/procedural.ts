@@ -6600,6 +6600,19 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   };
   let presetRasterCount = 0;
   let presetSampleCount = 0;
+  let presetCacheHits = 0;
+  // Host preset-cache keys are versioned by a hash of the synthesis code, so a
+  // cache filled by a different engine build never matches.
+  let algoTag = '';
+  const presetCacheKey = (memoKey: string): string => {
+    if (!algoTag) {
+      let h = 0x811c9dc5;
+      const src = String(pShade) + String(presetPixels) + String(heightToNormal);
+      for (let i = 0; i < src.length; i++) h = Math.imul(h ^ src.charCodeAt(i), 0x01000193);
+      algoTag = (h >>> 0).toString(16).padStart(8, '0');
+    }
+    return algoTag + ':' + memoKey;
+  };
   // Mutable per-run state shared by every installer (`proceduralTexturesMode`
   // from the host/worker, `proceduralRunEpoch` bumped between runs). Created
   // now, before hardened hosts freeze the registry.
@@ -6623,6 +6636,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           Object.freeze({
             rasters: presetRasterCount,
             samples: presetSampleCount,
+            cacheHits: presetCacheHits,
             memo: pixelMemo.size,
             memoBytes: pixelMemoBytes,
           }),
@@ -6814,8 +6828,37 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     pixelMemo.set(memoKey, ent);
     const memoEnt = ent;
     const retain = run?.retainPixels === true;
+    // Host-provided preset pixel cache (fresh sandbox workers): exact-size RGBA8
+    // keyed by the algorithm-versioned memo key. Pixels are plain data; canvases
+    // copy out of them, and averages are recomputed from them exactly.
+    const cacheKey = presetCacheKey(memoKey);
+    const fromCache = (): boolean => {
+      const inj = run?.presetCacheIn?.get?.(cacheKey);
+      const len = N * N * 4;
+      if (
+        memoEnt.px ||
+        !inj ||
+        inj.size !== N ||
+        !(inj.albedo instanceof Uint8Array && inj.albedo.length === len) ||
+        !(inj.normal instanceof Uint8Array && inj.normal.length === len) ||
+        !(inj.orm instanceof Uint8Array && inj.orm.length === len)
+      ) {
+        return false;
+      }
+      presetCacheHits++;
+      const px = [inj.albedo, inj.normal, inj.orm];
+      memoEnt.px = px;
+      if (pixelMemo.get(memoKey) === memoEnt) {
+        pixelMemo.delete(memoKey);
+        pixelMemo.set(memoKey, memoEnt);
+        memoEnt.b = pxBytes(px);
+        pixelMemoBytes += memoEnt.b;
+        trimPixelMemo(memoEnt);
+      }
+      return true;
+    };
     const raster = (): Uint8Array[] => {
-      if (!memoEnt.px) {
+      if (!memoEnt.px && !fromCache()) {
         presetRasterCount++;
         const px = presetPixels(
           kind,
@@ -6845,9 +6888,14 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           pixelMemoBytes += memoEnt.b;
           trimPixelMemo(memoEnt);
         }
+        // Report newly synthesized presets back to the host cache (bounded).
+        const out = run?.presetCacheOut;
+        if (Array.isArray(out) && out.length < 128) {
+          out.push({key: cacheKey, size: N, albedo: px[0], normal: px[1], orm: px[2]});
+        }
         return px;
       }
-      return memoEnt.px;
+      return memoEnt.px!;
     };
     // One-shot realms: once every canvas copied out, keep only the (frozen)
     // averages so pixels are not held twice (canvas + memo).
@@ -6898,6 +6946,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     // already cheap and stays the source of truth.
     const getAvg = () => {
       if (memoEnt.avg) return memoEnt.avg;
+      fromCache();
       const lut = getSrgbLinLut();
       const step = N <= 64 ? 1 : (Math.ceil(N / 74) | 1);
       let sumR = 0;

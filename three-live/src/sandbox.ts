@@ -28,6 +28,7 @@ import {getSharedRegistry} from './plugin';
 import {
   authorScriptRunner,
   buildSandboxWorkerSource,
+  createProceduralPresetCache,
   getAllowClientScripts,
   getDefaultSandboxLimits,
   getSandboxEngineSource,
@@ -45,6 +46,7 @@ import {
   type SandboxLimitsProfile,
   type SandboxMode,
   type SandboxTexturePack,
+  type ProceduralPresetCache,
   type SandboxTransferMode,
   type ScriptExecutionCallbacks,
   type ScriptExecutionHandle,
@@ -121,6 +123,13 @@ export interface SandboxOptions {
    * hydration); `'embed'` (default) bakes preset PNG maps.
    */
   readonly proceduralTextures?: 'embed' | 'defer';
+  /**
+   * Session-scoped procedural preset pixel cache (default `true`): presets
+   * synthesized by one compile are injected read-only into later fresh
+   * workers of this sandbox. Outputs are byte-identical either way; `false`
+   * opts out. Cleared by `clearProceduralCache()` and `dispose()`.
+   */
+  readonly proceduralCache?: boolean;
 }
 
 export interface SandboxCompileResult {
@@ -154,9 +163,15 @@ export class ThreeLiveSandbox {
   private readonly activeHandles = new Set<ScriptExecutionHandle>();
   private readonly activeAborts = new Set<AbortController>();
   private disposed = false;
+  private readonly presetCache: ProceduralPresetCache = createProceduralPresetCache();
 
   constructor(options: SandboxOptions = {}) {
     this.defaults = options;
+  }
+
+  /** Drops this sandbox's cached procedural preset pixels. */
+  public clearProceduralCache(): void {
+    this.presetCache.clear();
   }
 
   /**
@@ -222,6 +237,7 @@ export class ThreeLiveSandbox {
       }
     }
     this.activeHandles.clear();
+    this.presetCache.clear();
   }
 
   private runJob(
@@ -408,6 +424,7 @@ export class ThreeLiveSandbox {
         iframeSrc: opts.iframeSrc,
         limits: opts.limits,
         proceduralTextures: opts.proceduralTextures,
+        presetCache: opts.proceduralCache === false ? null : this.presetCache,
       };
 
       const promise =
@@ -474,6 +491,7 @@ export async function compileToThree(
 export {
   authorScriptRunner,
   buildSandboxWorkerSource,
+  createProceduralPresetCache,
   createThreeInteractivityRuntime,
   getAllowClientScripts,
   getDefaultSandboxLimits,
@@ -511,6 +529,7 @@ export type {
   SandboxLimitsProfile,
   SandboxMode,
   SandboxTexturePack,
+  ProceduralPresetCache,
   SandboxTransferMode,
   ScriptExecutionCallbacks,
   ScriptExecutionHandle,

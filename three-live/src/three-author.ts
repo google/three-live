@@ -1663,6 +1663,20 @@ if (
       const st = getProceduralRunState();
       if (st) st.proceduralTexturesMode = mode === 'defer' ? 'defer' : 'embed';
     },
+    // Host preset pixel cache: validated read-only entries in, newly
+    // synthesized presets out (reported back to the host after the run).
+    setPresetCache: (entries: unknown, report: boolean) => {
+      const st = getProceduralRunState();
+      if (!st) return;
+      st.presetCacheIn = entries instanceof Map ? entries : undefined;
+      st.presetCacheOut = report ? [] : undefined;
+    },
+    takePresetCacheOut: (): unknown[] => {
+      const st = getProceduralRunState();
+      const out = st?.presetCacheOut ?? [];
+      if (st) st.presetCacheOut = undefined;
+      return out;
+    },
   });
 }
 if (

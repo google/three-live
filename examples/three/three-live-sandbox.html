@@ -58,6 +58,10 @@
         : null;
     var proceduralTextures =
       data.proceduralTextures === 'defer' ? 'defer' : 'embed';
+    var presetCache =
+      data.presetCache && typeof data.presetCache === 'object'
+        ? data.presetCache
+        : null;
     var lockedDown = false;
     function ensureLockedDown() {
       if (lockedDown) return;
@@ -124,6 +128,7 @@
             scriptUrl: scriptUrl,
             texturePack: texturePack,
             proceduralTextures: proceduralTextures,
+            presetCache: presetCache,
           });
         } else {
           ensureLockedDown();
@@ -133,6 +138,7 @@
             script: script,
             texturePack: texturePack,
             proceduralTextures: proceduralTextures,
+            presetCache: presetCache,
           });
         }
         return;
@@ -141,6 +147,16 @@
       var transfer = [];
       if (msg.glbBuffer instanceof ArrayBuffer) transfer.push(msg.glbBuffer);
       if (msg.bin instanceof ArrayBuffer) transfer.push(msg.bin);
+      if (Array.isArray(msg.presets)) {
+        for (var pi = 0; pi < msg.presets.length; pi++) {
+          var pe = msg.presets[pi] || {};
+          [pe.albedo, pe.normal, pe.orm].forEach(function (a) {
+            if (a && a.buffer instanceof ArrayBuffer && transfer.indexOf(a.buffer) < 0) {
+              transfer.push(a.buffer);
+            }
+          });
+        }
+      }
       if (Array.isArray(msg.rawImages)) {
         for (var ri = 0; ri < msg.rawImages.length; ri++) {
           var px = msg.rawImages[ri] && msg.rawImages[ri].data;

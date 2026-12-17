@@ -133,6 +133,14 @@ export interface ScriptExecutionOptions extends SandboxEngineOverrides {
    * deferred recipes that three-live runtimes hydrate bit-identically.
    */
   readonly proceduralTextures?: 'embed' | 'defer';
+  /**
+   * Host-side procedural preset pixel cache (from
+   * `createProceduralPresetCache()`), scoped to one sandbox session or
+   * element. Matching presets are injected read-only into each fresh worker
+   * and newly synthesized ones are reported back; outputs are byte-identical
+   * with or without it. `null` / omitted disables it.
+   */
+  readonly presetCache?: ProceduralPresetCache | null;
 }
 
 export interface ScriptRunner {
@@ -973,6 +981,42 @@ function sandboxWorkerMain(
     }
     // `proceduralTextures: 'defer'`: zero-rasterize presets + deferred export.
     const DEFER = data.proceduralTextures === 'defer';
+    // Host preset pixel cache: keep only exact-size, bounded entries (plain
+    // data, structured-cloned per worker so the host copy stays untouched).
+    const pc = data.presetCache;
+    const REPORT_PRESETS =
+      !!pc &&
+      typeof pc === 'object' &&
+      !!workerHooks &&
+      typeof workerHooks.setPresetCache === 'function';
+    if (REPORT_PRESETS) {
+      const inj = new Map();
+      const list = Array.isArray(pc.entries) ? pc.entries : [];
+      let injBytes = 0;
+      for (let i = 0; i < list.length && inj.size < 256; i++) {
+        const e = list[i];
+        const sz = e && e.size;
+        const len = sz * sz * 4;
+        if (
+          e &&
+          typeof e.key === 'string' &&
+          e.key.length <= 256 &&
+          sz === (sz | 0) &&
+          sz >= 16 &&
+          sz <= 512 &&
+          e.albedo instanceof Uint8Array &&
+          e.albedo.length === len &&
+          e.normal instanceof Uint8Array &&
+          e.normal.length === len &&
+          e.orm instanceof Uint8Array &&
+          e.orm.length === len &&
+          (injBytes += 3 * len) <= 256 * 1024 * 1024
+        ) {
+          inj.set(e.key, Object.freeze({size: sz, albedo: e.albedo, normal: e.normal, orm: e.orm}));
+        }
+      }
+      workerHooks.setPresetCache(inj, true);
+    }
 
     try {
       if (workerHooks && typeof workerHooks.setSimTimeMs === 'function') {
@@ -1192,6 +1236,27 @@ function sandboxWorkerMain(
           );
         }
       }
+      if (REPORT_PRESETS && typeof workerHooks.takePresetCacheOut === 'function') {
+        const out = workerHooks.takePresetCacheOut();
+        const presets: unknown[] = [];
+        const xfer: ArrayBuffer[] = [];
+        let outBytes = 0;
+        for (let i = 0; i < out.length && presets.length < 128; i++) {
+          const e = out[i];
+          const len = e.size * e.size * 4;
+          if ((outBytes += 3 * len) > 64 * 1024 * 1024) break;
+          const own = (a: Uint8Array) => {
+            const b =
+              a.byteOffset === 0 && a.byteLength === a.buffer.byteLength && xfer.indexOf(a.buffer as ArrayBuffer) < 0
+                ? a
+                : new Uint8Array(a);
+            xfer.push(b.buffer as ArrayBuffer);
+            return b;
+          };
+          presets.push({key: e.key, size: e.size, albedo: own(e.albedo), normal: own(e.normal), orm: own(e.orm)});
+        }
+        if (presets.length) post({type: 'PRESET_CACHE', nonce: NONCE, presets}, xfer);
+      }
       post({type: 'DONE', nonce: NONCE});
     } catch (err) {
       // tslint:disable-next-line:no-any
@@ -1298,6 +1363,7 @@ function scriptByteLength(script: string): number {
 export type ValidatedSandboxWorkerMessage =
   | {type: 'READY'}
   | {type: 'DONE'}
+  | {type: 'PRESET_CACHE'; presets: PresetCacheEntry[]}
   | {type: 'ERROR'; message: string}
   | {
       type: '3D_UPDATE_TRANSFORMS';
@@ -1308,6 +1374,129 @@ export type ValidatedSandboxWorkerMessage =
   | {type: '3D_MODEL_READY'; payload: ArrayBuffer | GLBData};
 
 const MAX_WORKER_ERROR_LENGTH = 1024;
+
+// -------------------------------------------------------------------------
+// Host-side procedural preset pixel cache (fresh workers only)
+// -------------------------------------------------------------------------
+
+/** One cached preset: exact-size RGBA8 maps keyed by the versioned memo key. */
+interface PresetCacheEntry {
+  readonly key: string;
+  readonly size: number;
+  readonly albedo: Uint8Array;
+  readonly normal: Uint8Array;
+  readonly orm: Uint8Array;
+}
+
+/** Most presets / bytes accepted from one worker report. */
+const MAX_PRESET_REPORT_COUNT = 128;
+const MAX_PRESET_REPORT_BYTES = 64 * 1024 * 1024;
+/** `<algo hash>:<kind>,<size>,<scale>,...` (see procedural.ts `presetCacheKey`). */
+const PRESET_KEY_RE = /^[0-9a-f]{8}:\d{1,2},\d{2,3},[0-9a-z.,\-]{1,220}$/;
+
+/**
+ * Session-scoped LRU cache of synthesized procedural preset pixels. Entries
+ * are plain data (never code) reported by fresh sandbox workers after a
+ * validated run and injected read-only into later workers of the same
+ * session/element, so `THREE.ProceduralTexture` presets are not re-rasterized
+ * on every compile. Outputs are byte-identical with or without the cache.
+ */
+export interface ProceduralPresetCache {
+  /** Cached presets. */
+  readonly size: number;
+  /** Cached RGBA8 bytes. */
+  readonly byteLength: number;
+  /** Drops every cached preset. */
+  clear(): void;
+}
+
+class PresetPixelCache implements ProceduralPresetCache {
+  private readonly map = new Map<string, PresetCacheEntry>();
+  private bytes = 0;
+  constructor(private readonly budget: number) {}
+  get size(): number {
+    return this.map.size;
+  }
+  get byteLength(): number {
+    return this.bytes;
+  }
+  put(e: PresetCacheEntry): void {
+    const b = 3 * e.size * e.size * 4;
+    if (b > this.budget) return;
+    const prev = this.map.get(e.key);
+    if (prev) {
+      this.map.delete(e.key);
+      this.bytes -= 3 * prev.size * prev.size * 4;
+    }
+    this.map.set(e.key, Object.freeze({...e}));
+    this.bytes += b;
+    for (const [k, v] of this.map) {
+      if (this.bytes <= this.budget) break;
+      this.map.delete(k);
+      this.bytes -= 3 * v.size * v.size * 4;
+    }
+  }
+  entries(): PresetCacheEntry[] {
+    return Array.from(this.map.values());
+  }
+  clear(): void {
+    this.map.clear();
+    this.bytes = 0;
+  }
+}
+
+/**
+ * Creates a procedural preset pixel cache for one sandbox session or element
+ * (default budget 64 MiB of RGBA8, LRU eviction).
+ */
+export function createProceduralPresetCache(options?: {
+  readonly maxBytes?: number;
+}): ProceduralPresetCache {
+  const mb = options?.maxBytes;
+  return new PresetPixelCache(
+    typeof mb === 'number' && mb > 0 && Number.isFinite(mb) ? mb : 64 * 1024 * 1024,
+  );
+}
+(getSharedRegistry() as {createProceduralPresetCache?: unknown}).createProceduralPresetCache =
+  createProceduralPresetCache;
+
+function toPresetCache(v: unknown): PresetPixelCache | null {
+  return v instanceof PresetPixelCache ? v : null;
+}
+
+function validatePresetReport(raw: unknown): PresetCacheEntry[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_PRESET_REPORT_COUNT) return null;
+  const out: PresetCacheEntry[] = [];
+  let bytes = 0;
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') return null;
+    const r = p as Record<string, unknown>;
+    const key = r['key'];
+    const size = r['size'];
+    if (
+      typeof key !== 'string' ||
+      !PRESET_KEY_RE.test(key) ||
+      !Number.isInteger(size) ||
+      (size as number) < 16 ||
+      (size as number) > 512 ||
+      key.split(',')[1] !== String(size)
+    ) {
+      return null;
+    }
+    const len = (size as number) * (size as number) * 4;
+    const maps: Uint8Array[] = [];
+    for (const k of ['albedo', 'normal', 'orm']) {
+      const a = r[k];
+      const u = a instanceof Uint8Array ? a : a instanceof ArrayBuffer ? new Uint8Array(a) : null;
+      if (!u || u.length !== len) return null;
+      maps.push(u);
+    }
+    bytes += 3 * len;
+    if (bytes > MAX_PRESET_REPORT_BYTES) return null;
+    out.push({key, size: size as number, albedo: maps[0], normal: maps[1], orm: maps[2]});
+  }
+  return out;
+}
 const MAX_TRANSFORM_KEY_LENGTH = 256;
 const MAX_STRUCTURED_JSON_DEPTH = 32;
 const MAX_STRUCTURED_JSON_NODES = 1_000_000;
@@ -1397,6 +1586,10 @@ export function validateSandboxWorkerMessage(
       return {type: 'READY'};
     case 'DONE':
       return {type: 'DONE'};
+    case 'PRESET_CACHE': {
+      const presets = validatePresetReport(record['presets']);
+      return presets ? {type: 'PRESET_CACHE', presets} : null;
+    }
     case 'ERROR': {
       const rawMessage =
         typeof record['message'] === 'string'
@@ -1593,6 +1786,7 @@ function assertScriptWithinBudget(
 
 interface SandboxDispatchState {
   modelDispatched: boolean;
+  presetCache?: PresetPixelCache | null;
 }
 
 function dispatchValidatedSandboxMessage(
@@ -1611,6 +1805,9 @@ function dispatchValidatedSandboxMessage(
       if (state.modelDispatched) return;
       state.modelDispatched = true;
       callbacks.onModelReady(validated.payload);
+      return;
+    case 'PRESET_CACHE':
+      for (const e of validated.presets) state.presetCache?.put(e);
       return;
     case 'DONE':
       // The script has finished and flushed every frame it is going to
@@ -1641,6 +1838,7 @@ type SandboxExecutionJob = (
   readonly engine?: SandboxEngineOverrides;
   readonly limits: Readonly<SandboxLimits>;
   readonly proceduralTextures?: 'embed' | 'defer';
+  readonly presetCache?: PresetPixelCache | null;
 };
 
 /**
@@ -1723,7 +1921,10 @@ function executeInSandboxIframe(
   liveSandboxWorkers++;
   let settled = false;
   let runMessageSent = false;
-  const dispatchState: SandboxDispatchState = {modelDispatched: false};
+  const dispatchState: SandboxDispatchState = {
+    modelDispatched: false,
+    presetCache: job.presetCache,
+  };
   let watchdog: ReturnType<typeof setTimeout> | undefined;
 
   const sendRunPayload = (): void => {
@@ -1742,6 +1943,7 @@ function executeInSandboxIframe(
             scriptUrl: job.scriptUrl,
             texturePack: job.texturePack ?? null,
             proceduralTextures: job.proceduralTextures ?? 'embed',
+            presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
           }
         : {
             type: 'SANDBOX_RUN',
@@ -1750,6 +1952,7 @@ function executeInSandboxIframe(
             script: job.script,
             texturePack: job.texturePack ?? null,
             proceduralTextures: job.proceduralTextures ?? 'embed',
+            presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
           },
       '*',
     );
@@ -1976,7 +2179,10 @@ function runSandboxedJob(
     liveSandboxWorkers++;
     let settled = false;
     let readyReceived = false;
-    const dispatchState: SandboxDispatchState = {modelDispatched: false};
+    const dispatchState: SandboxDispatchState = {
+    modelDispatched: false,
+    presetCache: job.presetCache,
+  };
     let watchdog: ReturnType<typeof setTimeout> | undefined;
 
     const shutdown = (): void => {
@@ -2058,6 +2264,7 @@ function runSandboxedJob(
         nonce,
         texturePack: job.texturePack ?? null,
         proceduralTextures: job.proceduralTextures ?? 'embed',
+        presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
       });
     } else {
       worker.postMessage({
@@ -2066,6 +2273,7 @@ function runSandboxedJob(
         nonce,
         texturePack: job.texturePack ?? null,
         proceduralTextures: job.proceduralTextures ?? 'embed',
+        presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
       });
     }
     return {ok: true};
@@ -2163,6 +2371,7 @@ export const authorScriptRunner: ScriptRunner = {
         engine: pickEngineOverrides(options),
         limits,
         proceduralTextures: options?.proceduralTextures,
+        presetCache: toPresetCache(options?.presetCache),
       },
       sandbox,
       callbacks,
@@ -2207,6 +2416,7 @@ export const authorScriptRunner: ScriptRunner = {
         engine: pickEngineOverrides(options),
         limits,
         proceduralTextures: options?.proceduralTextures,
+        presetCache: toPresetCache(options?.presetCache),
       },
       sandbox,
       callbacks,

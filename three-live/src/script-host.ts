@@ -19,6 +19,7 @@ import {
 } from './messages';
 import {
   getSharedRegistry,
+  registerPlugin,
   type PrecompiledScript,
   type ScriptElementHost,
 } from './plugin';
@@ -237,10 +238,17 @@ const scriptHostImpl: ScriptElementHost = {
  * `procedural-textures="defer"`: zero-rasterize presets in the sandbox; the
  * viewer's procedural host hydrates them bit-identically.
  */
-function proceduralTexturesOption(el: any): {proceduralTextures?: 'defer'} {
-  return el.getAttribute?.('procedural-textures') === 'defer'
-    ? {proceduralTextures: 'defer'}
-    : {};
+function proceduralTexturesOption(el: any): {
+  proceduralTextures?: 'defer';
+  presetCache?: any;
+} {
+  return {
+    ...(el.getAttribute?.('procedural-textures') === 'defer'
+      ? {proceduralTextures: 'defer' as const}
+      : {}),
+    // Element-scoped preset pixel cache (fresh worker per run; data only).
+    presetCache: getElementPresetCache(el),
+  };
 }
 
 /**
@@ -259,8 +267,35 @@ function takePrecompiled(el: any, script: string): PrecompiledScript | null {
     : null;
 }
 
+/**
+ * Returns the element-scoped procedural preset pixel cache (default on;
+ * `procedural-cache="off"` opts out), created by the sandbox runner bundle.
+ */
+export function getElementPresetCache(el: any): unknown {
+  if (!el || el.getAttribute?.('procedural-cache') === 'off') return null;
+  const make = (getSharedRegistry() as {createProceduralPresetCache?: () => unknown})
+    .createProceduralPresetCache;
+  if (!el.__tlPresetCache && typeof make === 'function') el.__tlPresetCache = make();
+  return el.__tlPresetCache ?? null;
+}
+
+/** `<three-live>.clearProceduralCache()` (installed with the script host). */
+function clearProceduralCache(this: any): void {
+  this.__tlPresetCache?.clear();
+}
+
 export function installScriptHost(): void {
   const reg = getSharedRegistry();
+  (reg as {elementPresetCache?: unknown}).elementPresetCache = getElementPresetCache;
+  // Element-scoped preset caches: public clear method + drop on disconnect,
+  // kept out of the lean viewer bundle.
+  registerPlugin({
+    name: 'procedural-preset-cache',
+    elementProperties: {
+      clearProceduralCache: {value: clearProceduralCache, configurable: true, writable: true},
+    },
+    onElementDisconnected: (el: any) => el.__tlPresetCache?.clear(),
+  });
   if (!reg.scriptHost) {
     reg.scriptHost = scriptHostImpl;
   }

@@ -338,6 +338,27 @@ eager pixels).
   `three-live/procedural` plugin hydrate bit-identical maps (ΔE = 0). Without
   the plugin, viewers render the averages.
 
+### Preset pixel cache across compiles
+
+Each `ThreeLiveSandbox` (and each `<three-live>` element) keeps a private,
+64 MiB LRU cache of synthesized preset pixels. **Every compile still runs in a
+brand-new worker** — nothing executes across runs. After a run, the worker
+reports newly synthesized presets; the host validates them (algorithm-versioned
+key that must match the exact size, exact RGBA8 lengths, at most 128 presets /
+64 MiB per report) and injects matching entries read-only (structured-cloned)
+into later workers before user code runs, so repeated compiles of the same
+scene skip preset synthesis. Outputs are byte-identical with or without the
+cache, in both `embed` and `defer` modes; AI edit dry runs share the element's
+cache, and the iframe sandbox relays it.
+
+The cache holds plain pixel data only and is scoped to one session/element,
+so a script can at most affect later compiles of its own session (exactly
+what it could already render). Opt out with `proceduralCache: false`
+(`<three-live procedural-cache="off">`), and drop it with
+`clearProceduralCache()`; `dispose()` and element disconnect clear it too.
+Custom runners can pass their own `presetCache` from
+`createProceduralPresetCache({maxBytes})`.
+
 ## Security model
 
 The boundary doesn't depend on the renderer:
