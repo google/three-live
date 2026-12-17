@@ -969,12 +969,14 @@ export function hydrateGLBDataToThree(
   const root = new THREE.Group();
   root.name = gltf?.scenes?.[gltf?.scene ?? 0]?.name || 'SandboxedScene';
 
-  const sceneRoots: number[] = Array.isArray(
-    gltf?.scenes?.[gltf?.scene ?? 0]?.nodes,
-  )
-    ? gltf.scenes[gltf.scene ?? 0].nodes
+  const activeSceneNodes = gltf?.scenes?.[gltf?.scene ?? 0]?.nodes;
+  const sceneRoots: number[] = Array.isArray(activeSceneNodes)
+    ? activeSceneNodes
     : [];
-  if (sceneRoots.length > 0) {
+  // An explicit (possibly empty) scene root list is authoritative: nodes
+  // detached by a scene edit (`op: 'remove'`) must not resurface. Fall back to
+  // parentless nodes only when the document declares no active scene list.
+  if (Array.isArray(activeSceneNodes)) {
     for (const rIdx of sceneRoots) {
       if (typeof rIdx === 'number' && nodes[rIdx]) {
         root.add(nodes[rIdx]);

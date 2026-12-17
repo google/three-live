@@ -207,7 +207,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-measure.min.js': 'Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`).',
   'three-live-tsl.min.js': 'Loop-free `THREE.TSL` / `MeshStandardNodeMaterial` procedural shaders (`extras.tsl`).',
   'three-live-assets.min.js': 'Host-side GLB asset resolver (`userData.asset = { id, fit, anchor, variant, materialOverrides }`).',
-  'three-live-edits.min.js': 'Host-side non-destructive scene edit stack (`three-live/edits`).',
+  'three-live-edits.min.js': 'Host-side non-destructive scene edit stack (`three-live/edits`): `replace` / index-preserving `append` (`parent` + `transform`) / detach-only `remove` ops with preview/accept/reject/undo.',
   'three-live-ai.min.js': 'AI authoring helpers and `texture-pack` loader (`three-live/ai`).',
   'three-live-cad.min.js': 'Parametric CAD primitives (`SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, `CSG`).',
   'three-live-studio.min.js': 'Studio visual add-ons bundle (hotspots, PBR Next, HDRI, shadows, bloom, outlines, variants, LOD).',

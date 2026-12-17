@@ -2062,15 +2062,18 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/scene_edits_test.ts"
+          "test": "three-live/tests/scene_edits_test.ts",
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SceneEditorTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SceneEditorTests.swift",
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SceneEditorTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SceneEditorTest.kt",
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         }
       }
     },
@@ -6804,11 +6807,11 @@
     },
     "bundle:three-live-sandbox-edits.min.js.ios": {
       "kind": "permanent",
-      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing)."
+      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing with replace / append / remove ops)."
     },
     "bundle:three-live-sandbox-edits.min.js.android": {
       "kind": "permanent",
-      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing)."
+      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing with replace / append / remove ops)."
     },
     "bundle:three-live-sandbox-ai.min.js.ios": {
       "kind": "permanent",

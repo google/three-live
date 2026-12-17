@@ -573,7 +573,26 @@ export function buildSimWorld(world: SimWorld): void {
       }
     }
   });
-  const nodeTraits = nodes.map((n) => simTraitsOf(n?.extras?.xr));
+  // Only nodes reachable from the active scene get bodies: nodes detached by a
+  // scene edit (`op: 'remove'`) stay in `gltf.nodes` but are not in the scene.
+  // tslint:disable-next-line:no-any glTF scene JSON.
+  const activeRoots: any = gltf?.scenes?.[gltf?.scene ?? 0]?.nodes;
+  let reachable: Set<number> | null = null;
+  if (Array.isArray(activeRoots)) {
+    reachable = new Set<number>();
+    const stack: unknown[] = [...activeRoots];
+    while (stack.length) {
+      const i = stack.pop();
+      if (!Number.isInteger(i) || reachable.has(i as number)) continue;
+      const n = nodes[i as number];
+      if (!n) continue;
+      reachable.add(i as number);
+      if (Array.isArray(n.children)) stack.push(...n.children);
+    }
+  }
+  const nodeTraits = nodes.map((n, i) =>
+    reachable && !reachable.has(i) ? null : simTraitsOf(n?.extras?.xr),
+  );
   let worldMats: Float32Array[] = [];
   if (nodeTraits.some((t) => t)) {
     try {

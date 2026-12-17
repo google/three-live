@@ -80,8 +80,8 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-sandbox-ai.min.js.android` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
 | `bundle:three-live-sandbox-ai.min.js.ios` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
-| `bundle:three-live-sandbox-edits.min.js.android` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing). |
-| `bundle:three-live-sandbox-edits.min.js.ios` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing). |
+| `bundle:three-live-sandbox-edits.min.js.android` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing with replace / append / remove ops). |
+| `bundle:three-live-sandbox-edits.min.js.ios` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing with replace / append / remove ops). |
 | `bundle:three-live-sandbox-engine.min.js.android` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |
 | `bundle:three-live-sandbox-engine.min.js.ios` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |
 | `bundle:three-live-sandbox.min.js.android` | Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler). |

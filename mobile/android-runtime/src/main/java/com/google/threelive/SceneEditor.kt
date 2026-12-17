@@ -16,8 +16,11 @@
 
 package com.google.threelive
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.google.threelive.SceneEditCore.Doc
+import com.google.threelive.SceneEditCore.arr
+import com.google.threelive.SceneEditCore.fail
+import com.google.threelive.SceneEditCore.int
+import com.google.threelive.SceneEditCore.obj
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -30,21 +33,70 @@ enum class SceneEditStatus {
   UNDONE,
 }
 
-/** Geometric constraints graded when splicing a replacement subtree. */
-data class SceneEditConstraints(
+/**
+ * Scene edit operation (mirrors Web `op: 'replace' | 'append' | 'remove'`).
+ * - [REPLACE]: the target keeps its name/transform, drops its mesh and old children, and parents
+ *   the replacement's roots; the document is then compacted (Web parity).
+ * - [APPEND]: add the replacement's roots under [SceneEditOptions.parent] (or the active scene
+ *   root list) without reindexing anything that already exists.
+ * - [REMOVE]: detach the named subtree (detach-only; node indices stay stable).
+ */
+enum class SceneEditOp {
+  REPLACE,
+  APPEND,
+  REMOVE,
+}
+
+/**
+ * Local transform applied to each appended root, composed in the parent's space with the root's
+ * own transform. Must be TRS-decomposable (no shear / projection).
+ */
+sealed class SceneEditTransform {
+  /** Translation (3), unit-quaternion rotation `[x, y, z, w]` (4), and scale (3). */
+  data class Trs(
+    val translation: DoubleArray? = null,
+    val rotation: DoubleArray? = null,
+    val scale: DoubleArray? = null,
+  ) : SceneEditTransform()
+
+  /** Column-major 4x4 affine matrix (16 values). */
+  data class Matrix(val values: DoubleArray) : SceneEditTransform()
+}
+
+/**
+ * Constraints graded on the edited subtree in world space (Web parity): tolerances are relative
+ * (`tol * max(beforeSize, 1e-6)`), `maxBounds` is an absolute world size.
+ */
+data class SceneEditConstraints
+@JvmOverloads
+constructor(
   val preserveHeightTolerance: Double? = null,
   val preserveBoundsTolerance: Double? = null,
   val preserveFootprintTolerance: Double? = null,
   val maxBounds: DoubleArray? = null,
+  /** Every edited primitive must match the first material of this named node. */
+  val matchMaterialOf: String? = null,
 )
 
-/** Options for [SceneEditor.previewNodeEdit]. */
-data class SceneEditOptions(
-  val target: String,
+/**
+ * Options for [SceneEditor.previewNodeEdit]. [target] is required for [SceneEditOp.REPLACE] and
+ * [SceneEditOp.REMOVE] (empty = unset); for [SceneEditOp.APPEND] it is an alias for [parent].
+ */
+data class SceneEditOptions
+@JvmOverloads
+constructor(
+  val target: String = "",
   val replacementTarget: String? = null,
   val preserveTransform: Boolean = true,
   val preserveTargetName: Boolean = true,
   val constraints: SceneEditConstraints? = null,
+  val op: SceneEditOp = SceneEditOp.REPLACE,
+  /** Append only: named node to attach under (default: active scene root list). */
+  val parent: String? = null,
+  /** Append only: transform composed onto each appended root. */
+  val transform: SceneEditTransform? = null,
+  /** Replace/append: assign a copy of this named node's first material to the new subtree. */
+  val copyMaterialFrom: String? = null,
 )
 
 /** Individual constraint check result. */
@@ -59,11 +111,21 @@ data class SceneEditReceipt(
   val revision: Int,
   val status: SceneEditStatus,
   val applied: Boolean,
+  /** Replace/remove: the target; append: `[parent]`, or empty for the scene root. */
   val targets: List<String>,
   val constraints: List<SceneEditConstraintResult>,
   val errors: List<String>,
   val warnings: List<String>,
   val undoDepth: Int,
+  val op: SceneEditOp = SceneEditOp.REPLACE,
+)
+
+/** Result of [SceneEditor.prepareSceneEditResult]. */
+class PreparedSceneEdit(
+  val glb: ByteArray,
+  val constraints: List<SceneEditConstraintResult>,
+  /** Non-fatal notes (name collisions, ignored options, empty scene). */
+  val warnings: List<String>,
 )
 
 /**
@@ -76,8 +138,11 @@ constructor(
   baseGlb: ByteArray,
   maxUndoDepth: Int = DEFAULT_UNDO_DEPTH,
 ) {
-  var currentGlb: ByteArray = baseGlb.copyOf()
-    private set
+  private var current: ByteArray = baseGlb.copyOf()
+
+  /** The active (accepted) GLB. Returns a defensive copy. */
+  val currentGlb: ByteArray
+    get() = current.copyOf()
 
   var revision: Int = 0
     private set
@@ -97,12 +162,18 @@ constructor(
   val hasPendingPreview: Boolean
     get() = pendingPreview != null
 
-  /** Stages a subtree replacement preview without committing it to the undo stack yet. */
-  fun previewNodeEdit(replacementGlb: ByteArray, options: SceneEditOptions): SceneEditReceipt {
+  /**
+   * Stages a scene edit preview without committing it to the undo stack yet. [replacementGlb] is
+   * required for [SceneEditOp.REPLACE] / [SceneEditOp.APPEND] and must be null for
+   * [SceneEditOp.REMOVE]. When a constraint fails nothing is published and a `REJECTED` receipt
+   * (`errors = ["Edit constraints failed"]`) is returned. Invalid edits throw
+   * [SceneEditException].
+   */
+  fun previewNodeEdit(replacementGlb: ByteArray?, options: SceneEditOptions): SceneEditReceipt {
     check(pendingPreview == null) {
       "A preview edit is already pending; accept or reject it first."
     }
-    val (merged, constraints) = prepareSceneEdit(currentGlb, replacementGlb, options)
+    val prepared = prepareSceneEditResult(current, replacementGlb, options)
     editCounter += 1
     val receipt =
       SceneEditReceipt(
@@ -110,37 +181,44 @@ constructor(
         revision = revision,
         status = SceneEditStatus.PREVIEW,
         applied = true,
-        targets = listOf(options.target),
-        constraints = constraints,
+        targets = editTargets(options),
+        constraints = prepared.constraints,
         errors = emptyList(),
-        warnings = emptyList(),
+        warnings = prepared.warnings,
         undoDepth = undoStack.size,
+        op = options.op,
       )
-    pendingPreview = merged to receipt
-    onApplyModel?.invoke(merged)
+    if (prepared.constraints.any { !it.passed }) {
+      return receipt.copy(
+        status = SceneEditStatus.REJECTED,
+        applied = false,
+        errors = listOf("Edit constraints failed"),
+      )
+    }
+    pendingPreview = prepared.glb to receipt
+    onApplyModel?.invoke(prepared.glb.copyOf())
     return receipt
   }
+
+  /** Stages a [SceneEditOp.REMOVE] preview (no replacement GLB). */
+  fun previewNodeEdit(options: SceneEditOptions): SceneEditReceipt = previewNodeEdit(null, options)
 
   /** Commits the staged preview edit, pushing the prior GLB onto the bounded undo stack. */
   fun acceptNodeEdit(): SceneEditReceipt {
     val (glb, prevReceipt) =
       checkNotNull(pendingPreview) { "No pending preview edit." }
-    undoStack.addLast(currentGlb)
+    undoStack.addLast(current)
     while (undoStack.size > maxUndoDepth) {
       undoStack.removeFirst()
     }
-    currentGlb = glb
+    current = glb
     revision += 1
     pendingPreview = null
-    return SceneEditReceipt(
-      editId = prevReceipt.editId,
+    return prevReceipt.copy(
       revision = revision,
       status = SceneEditStatus.ACCEPTED,
       applied = true,
-      targets = prevReceipt.targets,
-      constraints = prevReceipt.constraints,
       errors = emptyList(),
-      warnings = emptyList(),
       undoDepth = undoStack.size,
     )
   }
@@ -150,16 +228,12 @@ constructor(
     val (_, prevReceipt) =
       checkNotNull(pendingPreview) { "No pending preview edit." }
     pendingPreview = null
-    onApplyModel?.invoke(currentGlb)
-    return SceneEditReceipt(
-      editId = prevReceipt.editId,
+    onApplyModel?.invoke(current.copyOf())
+    return prevReceipt.copy(
       revision = revision,
       status = SceneEditStatus.REJECTED,
       applied = false,
-      targets = prevReceipt.targets,
-      constraints = prevReceipt.constraints,
       errors = emptyList(),
-      warnings = emptyList(),
       undoDepth = undoStack.size,
     )
   }
@@ -168,10 +242,10 @@ constructor(
   fun undoNodeEdit(): SceneEditReceipt {
     pendingPreview = null
     check(undoStack.isNotEmpty()) { "Undo stack is empty." }
-    currentGlb = undoStack.removeLast()
+    current = undoStack.removeLast()
     revision += 1
     editCounter += 1
-    onApplyModel?.invoke(currentGlb)
+    onApplyModel?.invoke(current.copyOf())
     return SceneEditReceipt(
       editId = editCounter,
       revision = revision,
@@ -191,277 +265,374 @@ constructor(
     const val DEFAULT_UNDO_DEPTH = 8
     const val MAX_UNDO_DEPTH_LIMIT = 16
 
-    @Suppress("UNCHECKED_CAST")
-    private fun mutableMap(v: Any?): MutableMap<String, Any?> =
-      when (v) {
-        is Map<*, *> -> {
-          val out = LinkedHashMap<String, Any?>()
-          for ((k, vv) in v) if (k is String) out[k] = deepMutable(vv)
-          out
-        }
-        else -> LinkedHashMap()
+    /** Receipt targets: replace/remove target, or `[parent]` for append. */
+    @JvmStatic
+    fun editTargets(options: SceneEditOptions): List<String> {
+      val t = options.target.takeIf { it.isNotEmpty() }
+      return if (options.op == SceneEditOp.APPEND) {
+        listOfNotNull(options.parent?.takeIf { it.isNotEmpty() } ?: t)
+      } else {
+        listOfNotNull(t)
       }
+    }
 
-    private fun mutableList(v: Any?): MutableList<Any?> =
-      when (v) {
-        is List<*> -> v.mapTo(ArrayList(v.size)) { deepMutable(it) }
-        else -> ArrayList()
-      }
-
-    private fun deepMutable(v: Any?): Any? =
-      when (v) {
-        is Map<*, *> -> mutableMap(v)
-        is List<*> -> mutableList(v)
-        else -> v
-      }
-
-    private fun asInt(v: Any?): Int? = (v as? Number)?.toInt()
-
+    /** Back-compat wrapper returning `(glb, constraints)`; see [prepareSceneEditResult]. */
     @JvmStatic
     fun prepareSceneEdit(
       baseGlb: ByteArray,
-      replacementGlb: ByteArray,
+      replacementGlb: ByteArray?,
       options: SceneEditOptions,
     ): Pair<ByteArray, List<SceneEditConstraintResult>> {
-      val (baseJsonRaw, baseBinRaw) = unpackGlb(baseGlb)
-      val (repJsonRaw, repBin) = unpackGlb(replacementGlb)
-      val baseJson = mutableMap(baseJsonRaw)
-      val repJson = mutableMap(repJsonRaw)
+      val r = prepareSceneEditResult(baseGlb, replacementGlb, options)
+      return r.glb to r.constraints
+    }
 
-      val baseNodes = mutableList(baseJson["nodes"])
-      val repNodes = mutableList(repJson["nodes"])
-
-      val matches = ArrayList<Int>()
-      for (i in baseNodes.indices) {
-        val node = baseNodes[i] as? Map<*, *> ?: continue
-        if (node["name"] == options.target) matches.add(i)
+    /**
+     * Applies a scene edit at the glTF document level and grades constraints (line-by-line Web
+     * `prepareSceneEdit` parity, including error strings). Existing indices never move for
+     * append/remove; replace compacts like Web.
+     */
+    @JvmStatic
+    fun prepareSceneEditResult(
+      baseGlb: ByteArray,
+      replacementGlb: ByteArray?,
+      options: SceneEditOptions,
+    ): PreparedSceneEdit =
+      when (options.op) {
+        SceneEditOp.REMOVE -> prepareRemove(baseGlb, replacementGlb, options)
+        SceneEditOp.APPEND ->
+          prepareAppend(baseGlb, replacementGlb ?: fail("op 'append' needs a replacement"), options)
+        SceneEditOp.REPLACE -> {
+          val rep = replacementGlb ?: fail("op 'replace' needs a replacement")
+          if (options.parent != null || options.transform != null) {
+            fail("`parent` and `transform` are only valid for op 'append'")
+          }
+          if (options.target.isEmpty()) fail("op 'replace' needs a target")
+          prepareReplace(baseGlb, rep, options)
+        }
       }
-      require(matches.isNotEmpty()) { "Target node not found: ${options.target}" }
-      require(matches.size == 1) { "Target node name is ambiguous: ${options.target}" }
-      val targetIdx = matches[0]
 
-      val repRootIdx =
+    private fun readTol(t: Double): Double {
+      if (!t.isFinite() || t < 0) fail("Invalid constraint tolerance")
+      return t
+    }
+
+    private fun gradeSubtree(
+      c: SceneEditConstraints,
+      input: Doc,
+      g: MutableMap<String, Any?>,
+      after: SceneEditCore.Bounds,
+      afterTargets: List<Int>,
+      checks: MutableList<SceneEditConstraintResult>,
+    ) {
+      c.maxBounds?.let { mb ->
+        if (mb.size != 3 || mb.any { !it.isFinite() || it < 0 }) fail("Invalid maxBounds constraint")
+        checks.add(SceneEditConstraintResult("maxBounds", (0 until 3).all { after.size[it] <= mb[it] }))
+      }
+      c.matchMaterialOf?.takeIf { it.isNotEmpty() }?.let { name ->
+        val refMat =
+          SceneEditCore.firstMaterial(input.gltf, SceneEditCore.resolveTargets(input.gltf, listOf(name)))
+        var all = true
+        val meshes = arr(g["meshes"])
+        for (i in SceneEditCore.collectDescendants(g, afterTargets)) {
+          val n = obj(arr(g["nodes"])!![i])!!
+          val mesh = obj(meshes?.getOrNull(int(n["mesh"]) ?: -1)) ?: continue
+          for (p in arr(mesh["primitives"]) ?: emptyList()) {
+            val mat = obj(arr(g["materials"])?.getOrNull(int(obj(p)?.get("material")) ?: -1)) ?: LinkedHashMap()
+            if (!SceneEditCore.sameMaterialProps(mat, refMat)) all = false
+          }
+        }
+        checks.add(SceneEditConstraintResult("matchMaterialOf", all))
+      }
+    }
+
+    private fun assignMaterial(g: MutableMap<String, Any?>, copied: MutableMap<String, Any?>?, roots: List<Int>) {
+      if (copied == null) return
+      val mats = arr(g["materials"]) ?: ArrayList<Any?>().also { g["materials"] = it }
+      mats.add(copied)
+      val matIndex = mats.size - 1
+      for (i in SceneEditCore.collectDescendants(g, roots)) {
+        val n = obj(arr(g["nodes"])!![i])!!
+        val mesh = obj(arr(g["meshes"])?.getOrNull(int(n["mesh"]) ?: -1)) ?: continue
+        for (p in arr(mesh["primitives"]) ?: emptyList()) obj(p)?.set("material", matIndex)
+      }
+    }
+
+    private fun prepareRemove(baseGlb: ByteArray, replacementGlb: ByteArray?, options: SceneEditOptions): PreparedSceneEdit {
+      val base = SceneEditCore.unpack(baseGlb)
+      val g = base.gltf
+      SceneEditCore.assertSupportedBaseExtensions(g)
+      val warnings = ArrayList<String>()
+      if (replacementGlb != null) fail("op 'remove' does not take a replacement")
+      if (options.target.isEmpty()) fail("op 'remove' needs a target")
+      val selected = SceneEditCore.resolveTargets(g, listOf(options.target))
+      val attached = SceneEditCore.attachedNodes(g)
+      for (i in selected) {
+        if (attached != null && i !in attached) {
+          fail("Target \"${obj(arr(g["nodes"])!![i])!!["name"]}\" is not attached to a scene")
+        }
+      }
+      SceneEditCore.assertNoOverlap(g, selected)
+      val affected = SceneEditCore.collectDescendants(g, selected)
+      SceneEditCore.assertSafeEditSubtree(g, affected, emptySet())
+      for (sk in arr(g["skins"]) ?: emptyList()) {
+        val skin = obj(sk) ?: continue
+        if ((arr(skin["joints"]) ?: emptyList()).any { int(it)?.let { j -> j in affected } == true } ||
+          int(skin["skeleton"])?.let { it in affected } == true) {
+          fail("Edit detaches skin joints")
+        }
+      }
+      SceneEditCore.assertNodesUnreferenced(g, affected)
+      if (options.constraints != null) warnings.add("\"constraints\" is ignored for op 'remove'")
+      if (!options.copyMaterialFrom.isNullOrEmpty()) warnings.add("\"copyMaterialFrom\" is ignored for op 'remove'")
+      if (options.parent != null) warnings.add("\"parent\" is ignored for op 'remove'")
+      if (options.transform != null) warnings.add("\"transform\" is ignored for op 'remove'")
+      if (!options.replacementTarget.isNullOrEmpty()) warnings.add("\"replacementTarget\" is ignored for op 'remove'")
+      if (!options.preserveTransform) warnings.add("\"preserveTransform\" is ignored for op 'remove'")
+      if (!options.preserveTargetName) warnings.add("\"preserveTargetName\" is ignored for op 'remove'")
+      val removed = selected.toSet()
+      for (nAny in arr(g["nodes"]) ?: emptyList()) {
+        val n = obj(nAny) ?: continue
+        val ch = arr(n["children"]) ?: continue
+        val kept = ch.filter { int(it)?.let { c -> c in removed } != true }
+        if (kept.isEmpty()) n.remove("children") else n["children"] = kept.toMutableList()
+      }
+      for (sAny in arr(g["scenes"]) ?: emptyList()) {
+        val s = obj(sAny) ?: continue
+        val sn = arr(s["nodes"]) ?: continue
+        s["nodes"] = sn.filter { int(it)?.let { c -> c in removed } != true }.toMutableList()
+      }
+      if (!SceneEditCore.activeSceneHasMesh(g)) warnings.add("Removal leaves the active scene without meshes")
+      return PreparedSceneEdit(SceneEditCore.pack(base), emptyList(), warnings)
+    }
+
+    private fun prepareAppend(baseGlb: ByteArray, replacementGlb: ByteArray, options: SceneEditOptions): PreparedSceneEdit {
+      val input = SceneEditCore.unpack(baseGlb)
+      val base = SceneEditCore.unpack(baseGlb)
+      val candidate = SceneEditCore.unpack(replacementGlb)
+      val g = base.gltf
+      val warnings = ArrayList<String>()
+      SceneEditCore.assertSupportedBaseExtensions(g)
+      val transform = SceneEditCore.validateTransform(options.transform)
+
+      var parentName = options.parent
+      if (options.target.isNotEmpty()) {
+        if (parentName != null && parentName != options.target) {
+          fail("op 'append' takes a single `parent` (`target` is an alias)")
+        }
+        parentName = options.target
+      }
+      var parentIdx: Int? = null
+      if (parentName != null) {
+        val p = SceneEditCore.resolveTargets(g, listOf(parentName))[0]
+        val attached = SceneEditCore.attachedNodes(g)
+        if (attached != null && p !in attached) fail("Parent \"$parentName\" is not attached to a scene")
+        // TRS animation on the parent is fine: appended content follows it.
+        SceneEditCore.assertSafeEditSubtree(g, setOf(p), setOf(p))
+        parentIdx = p
+      }
+      if (!options.preserveTransform) warnings.add("\"preserveTransform\" is ignored for op 'append'")
+      if (!options.preserveTargetName) warnings.add("\"preserveTargetName\" is ignored for op 'append'")
+
+      SceneEditCore.assertReplacementSupported(g, candidate.gltf)
+      SceneEditCore.assertBufferViewRanges(base)
+      val copied = options.copyMaterialFrom?.takeIf { it.isNotEmpty() }?.let {
+        SceneEditCore.clone(SceneEditCore.firstMaterial(g, SceneEditCore.resolveTargets(g, listOf(it))))
+      }
+
+      // Prune the replacement to the chosen roots (reindexes the replacement only).
+      val r = candidate.gltf
+      val pruneRoots: List<Int> =
         if (!options.replacementTarget.isNullOrEmpty()) {
-          val idx =
-            repNodes.indexOfFirst { (it as? Map<*, *>)?.get("name") == options.replacementTarget }
-          require(idx >= 0) { "Target node not found: ${options.replacementTarget}" }
-          idx
+          SceneEditCore.resolveTargets(r, listOf(options.replacementTarget))
         } else {
-          val meshNode = repNodes.indexOfFirst { (it as? Map<*, *>)?.get("mesh") != null }
-          when {
-            meshNode >= 0 -> meshNode
-            repNodes.isNotEmpty() -> 0
-            else -> throw IllegalArgumentException("Replacement GLB contains no nodes")
-          }
+          val scene = obj(arr(r["scenes"])?.getOrNull(int(r["scene"] ?: 0.0) ?: -1))
+          (arr(scene?.get("nodes")) ?: emptyList()).map { int(it) ?: fail("Invalid node reference") }
         }
+      if (pruneRoots.isEmpty()) fail("Replacement has no scene roots")
+      SceneEditCore.assertNoOverlap(r, pruneRoots)
+      r["scenes"] = mutableListOf<Any?>(linkedMapOf<String, Any?>("nodes" to pruneRoots.toMutableList<Any?>()))
+      r["scene"] = 0
+      SceneEditCore.compactGltfDocument(candidate)
+      val roots = (arr(obj(arr(r["scenes"])!![0])!!["nodes"]) ?: emptyList()).map { int(it)!! }
+      val repFallback = obj(arr(r["buffers"])?.getOrNull(1))
+      val baseFallback = obj(arr(g["buffers"])?.getOrNull(1))
 
-      // Grade geometric constraints before splicing.
-      val baseExtent = nodeMeshExtent(baseJson, targetIdx)
-      val repExtent = nodeMeshExtent(repJson, repRootIdx)
-      val constraintResults = ArrayList<SceneEditConstraintResult>()
-      val c = options.constraints
-      if (c != null && repExtent != null) {
-        c.preserveHeightTolerance?.let { tol ->
-          if (baseExtent != null) {
-            constraintResults.add(
-              SceneEditConstraintResult("preserveHeight", abs(repExtent[1] - baseExtent[1]) <= tol)
-            )
+      val offset = SceneEditCore.mergeReplacementResources(base, candidate)
+      val nodeOffset = offset["nodes"]!!
+      val newRoots = roots.map { it + nodeOffset }
+
+      if (baseFallback != null || repFallback != null) {
+        val baseLen = if (baseFallback != null) ((SceneEditCore.num(baseFallback["byteLength"]) ?: 0.0).toInt() + 3) and -4 else 0
+        var repLen = 0
+        val bvs = arr(g["bufferViews"])!!
+        for (k in offset["bufferViews"]!! until bvs.size) {
+          val bv = obj(bvs[k]) ?: continue
+          val ext = obj(bv["extensions"])
+          val isMeshopt = ext?.containsKey("KHR_meshopt_compression") == true || ext?.containsKey("EXT_meshopt_compression") == true
+          if (isMeshopt && (SceneEditCore.num(bv["buffer"]) ?: 0.0) == 1.0) {
+            val off = (int(bv["byteOffset"] ?: 0.0) ?: 0) + baseLen
+            bv["byteOffset"] = off
+            repLen = max(repLen, off + (int(bv["byteLength"] ?: 0.0) ?: 0))
           }
         }
-        c.preserveBoundsTolerance?.let { tol ->
-          if (baseExtent != null) {
-            val ok =
-              abs(repExtent[0] - baseExtent[0]) <= tol &&
-                abs(repExtent[1] - baseExtent[1]) <= tol &&
-                abs(repExtent[2] - baseExtent[2]) <= tol
-            constraintResults.add(SceneEditConstraintResult("preserveBounds", ok))
-          }
-        }
-        c.preserveFootprintTolerance?.let { tol ->
-          if (baseExtent != null) {
-            val ok =
-              abs(repExtent[0] - baseExtent[0]) <= tol &&
-                abs(repExtent[2] - baseExtent[2]) <= tol
-            constraintResults.add(SceneEditConstraintResult("preserveFootprint", ok))
-          }
-        }
-        c.maxBounds?.let { mb ->
-          if (mb.size >= 3) {
-            val ok = repExtent[0] <= mb[0] && repExtent[1] <= mb[1] && repExtent[2] <= mb[2]
-            constraintResults.add(SceneEditConstraintResult("maxBounds", ok))
-          }
-        }
+        val fb = SceneEditCore.clone(baseFallback ?: repFallback!!)
+        fb["byteLength"] = max(baseLen, repLen)
+        arr(g["buffers"])!!.add(fb)
       }
 
-      // Pad base BIN to 4 bytes and append replacement BIN.
-      val paddedBaseLen = (baseBinRaw.size + 3) and -4
-      val paddedRepLen = (repBin.size + 3) and -4
-      val mergedBin = ByteArray(paddedBaseLen + paddedRepLen)
-      System.arraycopy(baseBinRaw, 0, mergedBin, 0, baseBinRaw.size)
-      System.arraycopy(repBin, 0, mergedBin, paddedBaseLen, repBin.size)
-      val binByteOffset = paddedBaseLen
-
-      val baseBvs = mutableList(baseJson["bufferViews"])
-      val bvBase = baseBvs.size
-      for (rawBv in mutableList(repJson["bufferViews"])) {
-        val bv = mutableMap(rawBv)
-        val oldOff = asInt(bv["byteOffset"]) ?: 0
-        bv["buffer"] = 0
-        bv["byteOffset"] = oldOff + binByteOffset
-        baseBvs.add(bv)
-      }
-      baseJson["bufferViews"] = baseBvs
-      baseJson["buffers"] = listOf(mapOf("byteLength" to mergedBin.size))
-
-      val baseAccs = mutableList(baseJson["accessors"])
-      val accBase = baseAccs.size
-      for (rawAcc in mutableList(repJson["accessors"])) {
-        val acc = mutableMap(rawAcc)
-        asInt(acc["bufferView"])?.let { acc["bufferView"] = it + bvBase }
-        baseAccs.add(acc)
-      }
-      baseJson["accessors"] = baseAccs
-
-      val baseMats = mutableList(baseJson["materials"])
-      val matBase = baseMats.size
-      for (rawMat in mutableList(repJson["materials"])) {
-        baseMats.add(mutableMap(rawMat))
-      }
-      if (baseMats.isNotEmpty()) baseJson["materials"] = baseMats
-
-      val baseMeshes = mutableList(baseJson["meshes"])
-      val meshBase = baseMeshes.size
-      for (rawMesh in mutableList(repJson["meshes"])) {
-        val mesh = mutableMap(rawMesh)
-        val prims = mutableList(mesh["primitives"])
-        val newPrims = ArrayList<Any?>(prims.size)
-        for (rawPrim in prims) {
-          val p = mutableMap(rawPrim)
-          val attrs = mutableMap(p["attributes"])
-          val newAttrs = LinkedHashMap<String, Any?>()
-          for ((k, v) in attrs) {
-            asInt(v)?.let { newAttrs[k] = it + accBase }
-          }
-          p["attributes"] = newAttrs
-          asInt(p["indices"])?.let { p["indices"] = it + accBase }
-          asInt(p["material"])?.let { p["material"] = it + matBase }
-          newPrims.add(p)
-        }
-        mesh["primitives"] = newPrims
-        baseMeshes.add(mesh)
-      }
-      baseJson["meshes"] = baseMeshes
-
-      val mergedTarget = mutableMap(baseNodes[targetIdx])
-      val repNode = mutableMap(repNodes[repRootIdx])
-      val repMeshIdx = asInt(repNode["mesh"])
-      if (repMeshIdx != null) {
-        mergedTarget["mesh"] = repMeshIdx + meshBase
+      val nodes = arr(g["nodes"])!!
+      if (transform != null) for (i in newRoots) SceneEditCore.applyAppendTransform(obj(nodes[i])!!, transform)
+      if (parentIdx != null) {
+        val parent = obj(nodes[parentIdx])!!
+        parent["children"] = ((arr(parent["children"]) ?: emptyList()) + newRoots).toMutableList()
       } else {
-        mergedTarget.remove("mesh")
+        val scenes = arr(g["scenes"]) ?: ArrayList<Any?>().also { g["scenes"] = it }
+        val si = if (g.containsKey("scene")) int(g["scene"]) ?: -1 else 0
+        if (scenes.isEmpty() && si == 0) scenes.add(LinkedHashMap<String, Any?>())
+        val scene = obj(scenes.getOrNull(si)) ?: fail("Invalid active scene")
+        scene["nodes"] = ((arr(scene["nodes"]) ?: emptyList()) + newRoots).toMutableList()
+        if (!g.containsKey("scene")) g["scene"] = si
       }
-      if (!options.preserveTransform) {
-        for (k in listOf("translation", "rotation", "scale", "matrix")) {
-          if (repNode.containsKey(k)) mergedTarget[k] = repNode[k] else mergedTarget.remove(k)
+      assignMaterial(g, copied, newRoots)
+
+      val existing = HashSet<String>()
+      val attached = SceneEditCore.attachedNodes(g)
+      for (i in 0 until nodeOffset) {
+        val name = obj(nodes[i])?.get("name") as? String ?: continue
+        if (attached == null || i in attached) existing.add(name)
+      }
+      val collisions = LinkedHashSet<String>()
+      for (i in SceneEditCore.collectDescendants(g, newRoots).sorted()) {
+        val name = obj(nodes[i])?.get("name") as? String ?: continue
+        if (name in existing) collisions.add(name)
+      }
+      for (name in collisions) {
+        warnings.add("Appended node name \"$name\" duplicates an existing node; targeting \"$name\" by name is now ambiguous")
+      }
+
+      val after = SceneEditCore.computeSubtreeBounds(base, newRoots)
+      val checks = ArrayList<SceneEditConstraintResult>()
+      options.constraints?.let { c ->
+        if (c.preserveHeightTolerance != null) warnings.add("Constraint \"preserveHeight\" is ignored for op 'append'")
+        if (c.preserveBoundsTolerance != null) warnings.add("Constraint \"preserveBounds\" is ignored for op 'append'")
+        if (c.preserveFootprintTolerance != null) warnings.add("Constraint \"preserveFootprint\" is ignored for op 'append'")
+        gradeSubtree(c, input, g, after, newRoots, checks)
+      }
+      return PreparedSceneEdit(SceneEditCore.pack(base), checks, warnings)
+    }
+
+    private fun prepareReplace(baseGlb: ByteArray, replacementGlb: ByteArray, options: SceneEditOptions): PreparedSceneEdit {
+      val input = SceneEditCore.unpack(baseGlb)
+      val base = SceneEditCore.unpack(baseGlb)
+      val candidate = SceneEditCore.unpack(replacementGlb)
+      val g = base.gltf
+      val r = candidate.gltf
+      SceneEditCore.assertSupportedBaseExtensions(g)
+      val targetNames = listOf(options.target)
+      val selected = SceneEditCore.resolveTargets(g, targetNames)
+      val attached = SceneEditCore.attachedNodes(g)
+      for (i in selected) {
+        if (attached != null && i !in attached) {
+          fail("Target \"${obj(arr(g["nodes"])!![i])!!["name"]}\" is not attached to a scene")
         }
       }
-      if (!options.preserveTargetName) {
-        (repNode["name"] as? String)?.let { mergedTarget["name"] = it }
+      val selectedSet = selected.toSet()
+      val affected = SceneEditCore.collectDescendants(g, selected)
+      SceneEditCore.assertSafeEditSubtree(g, affected, selectedSet)
+      SceneEditCore.assertNoOverlap(g, selected)
+      SceneEditCore.assertReplacementSupported(g, r)
+
+      val copied = options.copyMaterialFrom?.takeIf { it.isNotEmpty() }?.let {
+        SceneEditCore.clone(SceneEditCore.firstMaterial(g, SceneEditCore.resolveTargets(g, listOf(it))))
       }
-      baseNodes[targetIdx] = mergedTarget
-      baseJson["nodes"] = baseNodes
+      val roots: List<Int> =
+        if (!options.replacementTarget.isNullOrEmpty()) {
+          SceneEditCore.resolveTargets(r, listOf(options.replacementTarget))
+        } else {
+          val scene = obj(arr(r["scenes"])?.getOrNull(int(r["scene"] ?: 0.0) ?: -1))
+          (arr(scene?.get("nodes")) ?: emptyList()).map { int(it) ?: fail("Invalid node reference") }
+        }
+      if (roots.isEmpty()) fail("Replacement has no scene roots")
+      // Every root must be a real replacement node (no aliasing base nodes / cycles).
+      SceneEditCore.collectDescendants(r, roots)
 
-      return packGlb(baseJson, mergedBin) to constraintResults
-    }
-
-    private fun nodeMeshExtent(gltf: Map<String, Any?>, nodeIndex: Int): DoubleArray? {
-      val nodes = gltf["nodes"] as? List<*> ?: return null
-      val node = nodes.getOrNull(nodeIndex) as? Map<*, *> ?: return null
-      val meshIdx = asInt(node["mesh"]) ?: return null
-      val meshes = gltf["meshes"] as? List<*> ?: return null
-      val mesh = meshes.getOrNull(meshIdx) as? Map<*, *> ?: return null
-      val prims = mesh["primitives"] as? List<*> ?: return null
-      val accessors = gltf["accessors"] as? List<*> ?: return null
-
-      var minX = Double.POSITIVE_INFINITY
-      var minY = Double.POSITIVE_INFINITY
-      var minZ = Double.POSITIVE_INFINITY
-      var maxX = Double.NEGATIVE_INFINITY
-      var maxY = Double.NEGATIVE_INFINITY
-      var maxZ = Double.NEGATIVE_INFINITY
-      var found = false
-      for (p in prims) {
-        val attrs = (p as? Map<*, *>)?.get("attributes") as? Map<*, *> ?: continue
-        val posIdx = asInt(attrs["POSITION"]) ?: continue
-        val acc = accessors.getOrNull(posIdx) as? Map<*, *> ?: continue
-        val mn = acc["min"] as? List<*> ?: continue
-        val mx = acc["max"] as? List<*> ?: continue
-        if (mn.size < 3 || mx.size < 3) continue
-        val compType = asInt(acc["componentType"]) ?: 5126
-        val isNorm = acc["normalized"] == true
-        val x0 = GltfSceneIndex.denormalizeAccessorValue((mn[0] as Number).toDouble(), compType, isNorm)
-        val y0 = GltfSceneIndex.denormalizeAccessorValue((mn[1] as Number).toDouble(), compType, isNorm)
-        val z0 = GltfSceneIndex.denormalizeAccessorValue((mn[2] as Number).toDouble(), compType, isNorm)
-        val x1 = GltfSceneIndex.denormalizeAccessorValue((mx[0] as Number).toDouble(), compType, isNorm)
-        val y1 = GltfSceneIndex.denormalizeAccessorValue((mx[1] as Number).toDouble(), compType, isNorm)
-        val z1 = GltfSceneIndex.denormalizeAccessorValue((mx[2] as Number).toDouble(), compType, isNorm)
-        minX = min(minX, min(x0, x1))
-        minY = min(minY, min(y0, y1))
-        minZ = min(minZ, min(z0, z1))
-        maxX = max(maxX, max(x0, x1))
-        maxY = max(maxY, max(y0, y1))
-        maxZ = max(maxZ, max(z0, z1))
-        found = true
-      }
-      return if (found) doubleArrayOf(maxX - minX, maxY - minY, maxZ - minZ) else null
-    }
-
-    private fun unpackGlb(bytes: ByteArray): Pair<Map<String, Any?>, ByteArray> {
-      require(bytes.size in 20..MAX_GLB_BYTES) { "GLB size out of bounds" }
-      val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-      require(bb.getInt(0) == 0x46546C67 && bb.getInt(4) == 2) { "Bad GLB v2 header" }
-      val jsonLen = bb.getInt(12)
-      val jsonType = bb.getInt(16)
-      require(jsonType == 0x4E4F534A && jsonLen in 1..MAX_JSON_BYTES && 20 + jsonLen <= bytes.size) {
-        "Invalid JSON chunk"
-      }
-      val jsonStr = String(bytes, 20, jsonLen, Charsets.UTF_8)
-      val root =
-        requireNotNull(MiniJson.asMap(MiniJson.parse(jsonStr))) { "JSON root is not an object" }
-      val binHeaderOffset = 20 + jsonLen
-      var bin = ByteArray(0)
-      if (binHeaderOffset + 8 <= bytes.size) {
-        val binLen = bb.getInt(binHeaderOffset)
-        val binType = bb.getInt(binHeaderOffset + 4)
-        if (binType == 0x004E4942 && binHeaderOffset + 8 + binLen <= bytes.size) {
-          bin = bytes.copyOfRange(binHeaderOffset + 8, binHeaderOffset + 8 + binLen)
+      val offset = SceneEditCore.mergeReplacementResources(base, candidate)
+      val nodes = arr(g["nodes"])!!
+      val repNodeCount = arr(r["nodes"])!!.size
+      val repNodes = nodes.subList(offset["nodes"]!!, offset["nodes"]!! + repNodeCount).map { SceneEditCore.clone(obj(it) ?: fail("Invalid node reference")) }
+      val inserted = ArrayList<List<Int>>()
+      for (i in selected) {
+        val node = obj(nodes[i])!!
+        node.remove("mesh")
+        var nodeOffset = offset["nodes"]!!
+        if (i != selected[0]) {
+          nodeOffset = nodes.size
+          for (cl in repNodes) {
+            val clone = SceneEditCore.clone(cl)
+            arr(clone["children"])?.let { ch ->
+              clone["children"] = ch.map { int(it)!! - offset["nodes"]!! + nodeOffset }.toMutableList<Any?>()
+            }
+            nodes.add(clone)
+          }
+        }
+        val kids = roots.map { it + nodeOffset }
+        node["children"] = kids.toMutableList<Any?>()
+        inserted.add(kids)
+        if (options.preserveTargetName) {
+          for (root in kids) {
+            val rn = obj(nodes[root])!!
+            if (rn["name"] == node["name"]) rn.remove("name")
+          }
+        }
+        if (!options.preserveTransform) {
+          for (k in listOf("matrix", "translation", "rotation", "scale")) node.remove(k)
+        }
+        if (!options.preserveTargetName && roots.size == 1) {
+          val nextName = obj(arr(r["nodes"])!![roots[0]])!!["name"]
+          if (nextName == null) node.remove("name") else node["name"] = nextName
+          obj(nodes[kids[0]])!!.remove("name")
         }
       }
-      return root to bin
-    }
-
-    private fun packGlb(json: Map<String, Any?>, bin: ByteArray): ByteArray {
-      val rawJson = MiniJson.stringify(json).toByteArray(Charsets.UTF_8)
-      val paddedJsonLen = (rawJson.size + 3) and -4
-      val paddedBinLen = (bin.size + 3) and -4
-      val hasBin = paddedBinLen > 0
-      val totalLen = 12 + 8 + paddedJsonLen + (if (hasBin) 8 + paddedBinLen else 0)
-      val out = ByteArray(totalLen)
-      val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-      bb.putInt(0, 0x46546C67)
-      bb.putInt(4, 2)
-      bb.putInt(8, totalLen)
-      bb.putInt(12, paddedJsonLen)
-      bb.putInt(16, 0x4E4F534A)
-      System.arraycopy(rawJson, 0, out, 20, rawJson.size)
-      for (i in rawJson.size until paddedJsonLen) out[20 + i] = 0x20
-      if (hasBin) {
-        val binOff = 20 + paddedJsonLen
-        bb.putInt(binOff, paddedBinLen)
-        bb.putInt(binOff + 4, 0x004E4942)
-        System.arraycopy(bin, 0, out, binOff + 8, bin.size)
+      if (copied != null) {
+        val mats = arr(g["materials"]) ?: ArrayList<Any?>().also { g["materials"] = it }
+        mats.add(copied)
+        val matIndex = mats.size - 1
+        for (list in inserted) {
+          for (i in SceneEditCore.collectDescendants(g, list)) {
+            val mesh = obj(arr(g["meshes"])?.getOrNull(int(obj(nodes[i])!!["mesh"]) ?: -1)) ?: continue
+            for (p in arr(mesh["primitives"]) ?: emptyList()) obj(p)?.set("material", matIndex)
+          }
+        }
       }
-      return out
+
+      val nodeRemap = SceneEditCore.compactGltfDocument(base, selectedSet)
+      val afterTargets = selected.map { nodeRemap[it] ?: fail("Invalid node reference") }
+      val after = SceneEditCore.computeSubtreeBounds(base, afterTargets)
+      val checks = ArrayList<SceneEditConstraintResult>()
+      val c = options.constraints
+      if (c != null) {
+        val before = SceneEditCore.computeSubtreeBounds(input, SceneEditCore.resolveTargets(input.gltf, targetNames))
+        fun placement(ax: Int, tol: Double): Boolean {
+          val scale = max(before.size[ax], 1e-6)
+          return abs(after.min[ax] - before.min[ax]) <= tol * scale && abs(after.max[ax] - before.max[ax]) <= tol * scale
+        }
+        c.preserveHeightTolerance?.let {
+          val tol = readTol(it)
+          checks.add(SceneEditConstraintResult("preserveHeight", abs(after.size[1] - before.size[1]) <= tol * max(before.size[1], 1e-6)))
+        }
+        c.preserveBoundsTolerance?.let {
+          val tol = readTol(it)
+          checks.add(SceneEditConstraintResult("preserveBounds", (0 until 3).all { ax -> placement(ax, tol) }))
+        }
+        c.preserveFootprintTolerance?.let {
+          val tol = readTol(it)
+          checks.add(SceneEditConstraintResult("preserveFootprint",
+            listOf(0, 2).all { ax -> placement(ax, tol) } && abs(after.min[1] - before.min[1]) <= tol * max(before.size[1], 1e-6)))
+        }
+        gradeSubtree(c, input, g, after, afterTargets, checks)
+      }
+      return PreparedSceneEdit(SceneEditCore.pack(base), checks, emptyList())
     }
   }
 }

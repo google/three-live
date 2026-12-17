@@ -24,23 +24,49 @@ public enum SceneEditStatus: String, Sendable, Equatable {
   case undone
 }
 
-/// Geometric constraints graded when splicing a replacement subtree.
+/// Scene edit operation (mirrors Web `op: 'replace' | 'append' | 'remove'`).
+/// - `replace`: the target keeps its name/transform, drops its mesh and old children, and parents
+///   the replacement's roots; the document is then compacted (Web parity).
+/// - `append`: add the replacement's roots under `parent` (or the active scene root list)
+///   without reindexing anything that already exists.
+/// - `remove`: detach the named subtree (detach-only; node indices stay stable).
+public enum SceneEditOp: String, Sendable, Equatable {
+  case replace
+  case append
+  case remove
+}
+
+/// Local transform applied to each appended root, composed in the parent's space with the
+/// root's own transform. Must be TRS-decomposable (no shear / projection).
+public enum SceneEditTransform: Sendable, Equatable {
+  /// Translation (3), unit-quaternion rotation `[x, y, z, w]` (4), and scale (3).
+  case trs(translation: [Double]? = nil, rotation: [Double]? = nil, scale: [Double]? = nil)
+  /// Column-major 4x4 affine matrix (16 values).
+  case matrix([Double])
+}
+
+/// Constraints graded on the edited subtree in world space (Web parity): tolerances are relative
+/// (`tol * max(beforeSize, 1e-6)`), `maxBounds` is an absolute world size.
 public struct SceneEditConstraints: Sendable, Equatable {
   public var preserveHeightTolerance: Double?
   public var preserveBoundsTolerance: Double?
   public var preserveFootprintTolerance: Double?
   public var maxBounds: (Double, Double, Double)?
+  /// Every edited primitive must match the first material of this named node.
+  public var matchMaterialOf: String?
 
   public init(
     preserveHeightTolerance: Double? = nil,
     preserveBoundsTolerance: Double? = nil,
     preserveFootprintTolerance: Double? = nil,
-    maxBounds: (Double, Double, Double)? = nil
+    maxBounds: (Double, Double, Double)? = nil,
+    matchMaterialOf: String? = nil
   ) {
     self.preserveHeightTolerance = preserveHeightTolerance
     self.preserveBoundsTolerance = preserveBoundsTolerance
     self.preserveFootprintTolerance = preserveFootprintTolerance
     self.maxBounds = maxBounds
+    self.matchMaterialOf = matchMaterialOf
   }
 
   public static func == (lhs: SceneEditConstraints, rhs: SceneEditConstraints) -> Bool {
@@ -50,29 +76,46 @@ public struct SceneEditConstraints: Sendable, Equatable {
       && lhs.maxBounds?.0 == rhs.maxBounds?.0
       && lhs.maxBounds?.1 == rhs.maxBounds?.1
       && lhs.maxBounds?.2 == rhs.maxBounds?.2
+      && lhs.matchMaterialOf == rhs.matchMaterialOf
   }
 }
 
-/// Options for `SceneEditor.previewNodeEdit`.
+/// Options for `SceneEditor.previewNodeEdit`. `target` is required for `.replace` / `.remove`
+/// (empty = unset); for `.append` it is an alias for `parent`.
 public struct SceneEditOptions: Sendable, Equatable {
   public var target: String
   public var replacementTarget: String?
   public var preserveTransform: Bool
   public var preserveTargetName: Bool
   public var constraints: SceneEditConstraints?
+  public var op: SceneEditOp
+  /// Append only: named node to attach under (default: active scene root list).
+  public var parent: String?
+  /// Append only: transform composed onto each appended root.
+  public var transform: SceneEditTransform?
+  /// Replace/append: assign a copy of this named node's first material to the new subtree.
+  public var copyMaterialFrom: String?
 
   public init(
-    target: String,
+    target: String = "",
     replacementTarget: String? = nil,
     preserveTransform: Bool = true,
     preserveTargetName: Bool = true,
-    constraints: SceneEditConstraints? = nil
+    constraints: SceneEditConstraints? = nil,
+    op: SceneEditOp = .replace,
+    parent: String? = nil,
+    transform: SceneEditTransform? = nil,
+    copyMaterialFrom: String? = nil
   ) {
     self.target = target
     self.replacementTarget = replacementTarget
     self.preserveTransform = preserveTransform
     self.preserveTargetName = preserveTargetName
     self.constraints = constraints
+    self.op = op
+    self.parent = parent
+    self.transform = transform
+    self.copyMaterialFrom = copyMaterialFrom
   }
 }
 
@@ -93,11 +136,21 @@ public struct SceneEditReceipt: Sendable, Equatable {
   public var revision: Int
   public var status: SceneEditStatus
   public var applied: Bool
+  /// Replace/remove: the target; append: `[parent]`, or empty for the scene root.
   public var targets: [String]
   public var constraints: [SceneEditConstraintResult]
   public var errors: [String]
   public var warnings: [String]
   public var undoDepth: Int
+  public var op: SceneEditOp = .replace
+}
+
+/// Result of `SceneEditor.prepareSceneEditResult`.
+public struct PreparedSceneEdit: Sendable, Equatable {
+  public var glb: Data
+  public var constraints: [SceneEditConstraintResult]
+  /// Non-fatal notes (name collisions, ignored options, empty scene).
+  public var warnings: [String]
 }
 
 public enum SceneEditError: Error, LocalizedError, Equatable {
@@ -107,15 +160,17 @@ public enum SceneEditError: Error, LocalizedError, Equatable {
   case previewAlreadyPending
   case noPendingPreview
   case nothingToUndo
+  /// Edit validation failure; the message matches Web `three-live/edits` verbatim.
+  case invalidEdit(String)
 
   public var errorDescription: String? {
     switch self {
     case .invalidGlb(let m): return "Invalid GLB: \(m)"
-    case .targetNotFound(let n): return "Target node not found: \(n)"
-    case .ambiguousTarget(let n): return "Target node name is ambiguous: \(n)"
+    case .targetNotFound(let n), .ambiguousTarget(let n): return "Target \"\(n)\" is absent or ambiguous"
     case .previewAlreadyPending: return "A preview edit is already pending; accept or reject it first."
     case .noPendingPreview: return "No pending preview edit."
     case .nothingToUndo: return "Undo stack is empty."
+    case .invalidEdit(let m): return m
     }
   }
 }
@@ -147,28 +202,50 @@ public final class SceneEditor {
   public var undoDepth: Int { undoStack.count }
   public var hasPendingPreview: Bool { pendingPreview != nil }
 
-  /// Stages a subtree replacement preview without committing it to the undo stack yet.
-  public func previewNodeEdit(replacementGlb: Data, options: SceneEditOptions) throws -> SceneEditReceipt {
+  /// Receipt targets: replace/remove target, or `[parent]` for append.
+  public static func editTargets(_ options: SceneEditOptions) -> [String] {
+    let t: String? = options.target.isEmpty ? nil : options.target
+    if options.op == .append {
+      let p: String? = (options.parent?.isEmpty ?? true) ? nil : options.parent
+      return [p ?? t].compactMap { $0 }
+    }
+    return [t].compactMap { $0 }
+  }
+
+  /// Stages a scene edit preview without committing it to the undo stack yet.
+  /// `replacementGlb` is required for `.replace` / `.append` and must be nil for `.remove`.
+  /// When a constraint fails nothing is published and a `.rejected` receipt
+  /// (`errors == ["Edit constraints failed"]`) is returned.
+  public func previewNodeEdit(replacementGlb: Data? = nil, options: SceneEditOptions) throws
+    -> SceneEditReceipt
+  {
     guard pendingPreview == nil else { throw SceneEditError.previewAlreadyPending }
-    let (merged, constraints) = try Self.prepareSceneEdit(
+    let prepared = try Self.prepareSceneEditResult(
       baseGlb: currentGlb,
       replacementGlb: replacementGlb,
       options: options
     )
     editCounter += 1
-    let receipt = SceneEditReceipt(
+    var receipt = SceneEditReceipt(
       editId: editCounter,
       revision: revision,
       status: .preview,
       applied: true,
-      targets: [options.target],
-      constraints: constraints,
+      targets: Self.editTargets(options),
+      constraints: prepared.constraints,
       errors: [],
-      warnings: [],
-      undoDepth: undoStack.count
+      warnings: prepared.warnings,
+      undoDepth: undoStack.count,
+      op: options.op
     )
-    pendingPreview = (merged, receipt)
-    onApplyModel?(merged)
+    if prepared.constraints.contains(where: { !$0.passed }) {
+      receipt.status = .rejected
+      receipt.applied = false
+      receipt.errors = ["Edit constraints failed"]
+      return receipt
+    }
+    pendingPreview = (prepared.glb, receipt)
+    onApplyModel?(prepared.glb)
     return receipt
   }
 
@@ -182,17 +259,13 @@ public final class SceneEditor {
     currentGlb = pending.glb
     revision += 1
     pendingPreview = nil
-    return SceneEditReceipt(
-      editId: pending.receipt.editId,
-      revision: revision,
-      status: .accepted,
-      applied: true,
-      targets: pending.receipt.targets,
-      constraints: pending.receipt.constraints,
-      errors: [],
-      warnings: [],
-      undoDepth: undoStack.count
-    )
+    var rc = pending.receipt
+    rc.revision = revision
+    rc.status = .accepted
+    rc.applied = true
+    rc.errors = []
+    rc.undoDepth = undoStack.count
+    return rc
   }
 
   /// Discards the staged preview and restores the last accepted GLB.
@@ -200,17 +273,13 @@ public final class SceneEditor {
     guard let pending = pendingPreview else { throw SceneEditError.noPendingPreview }
     pendingPreview = nil
     onApplyModel?(currentGlb)
-    return SceneEditReceipt(
-      editId: pending.receipt.editId,
-      revision: revision,
-      status: .rejected,
-      applied: false,
-      targets: pending.receipt.targets,
-      constraints: pending.receipt.constraints,
-      errors: [],
-      warnings: [],
-      undoDepth: undoStack.count
-    )
+    var rc = pending.receipt
+    rc.revision = revision
+    rc.status = .rejected
+    rc.applied = false
+    rc.errors = []
+    rc.undoDepth = undoStack.count
+    return rc
   }
 
   /// Undoes the most recently accepted edit and restores the previous GLB.
@@ -236,241 +305,416 @@ public final class SceneEditor {
     )
   }
 
-  // MARK: - GLB Splicing
+  // MARK: - Scene edits
 
+  /// Back-compat wrapper returning `(glb, constraints)`; see `prepareSceneEditResult`.
   public static func prepareSceneEdit(
     baseGlb: Data,
-    replacementGlb: Data,
+    replacementGlb: Data?,
     options: SceneEditOptions
   ) throws -> (Data, [SceneEditConstraintResult]) {
-    var (baseJson, baseBin) = try unpackGlb(baseGlb)
-    let (repJson, repBin) = try unpackGlb(replacementGlb)
+    let r = try prepareSceneEditResult(
+      baseGlb: baseGlb, replacementGlb: replacementGlb, options: options)
+    return (r.glb, r.constraints)
+  }
 
-    var baseNodes = (baseJson["nodes"] as? [[String: Any]]) ?? []
-    let repNodes = (repJson["nodes"] as? [[String: Any]]) ?? []
-
-    let matches = baseNodes.enumerated().compactMap { ($0.element["name"] as? String) == options.target ? $0.offset : nil }
-    if matches.isEmpty { throw SceneEditError.targetNotFound(options.target) }
-    if matches.count > 1 { throw SceneEditError.ambiguousTarget(options.target) }
-    let targetIdx = matches[0]
-
-    let repRootIdx: Int
-    if let repName = options.replacementTarget, !repName.isEmpty {
-      guard let idx = repNodes.firstIndex(where: { ($0["name"] as? String) == repName }) else {
-        throw SceneEditError.targetNotFound(repName)
+  /// Applies a scene edit at the glTF document level and grades constraints (line-by-line Web
+  /// `prepareSceneEdit` parity, including error strings). Existing indices never move for
+  /// append/remove; replace compacts like Web.
+  public static func prepareSceneEditResult(
+    baseGlb: Data,
+    replacementGlb: Data?,
+    options: SceneEditOptions
+  ) throws -> PreparedSceneEdit {
+    typealias C = SceneEditCore
+    switch options.op {
+    case .remove:
+      return try prepareRemove(baseGlb, replacementGlb, options)
+    case .append:
+      guard let rep = replacementGlb else { throw C.err("op 'append' needs a replacement") }
+      return try prepareAppend(baseGlb, rep, options)
+    case .replace:
+      guard let rep = replacementGlb else { throw C.err("op 'replace' needs a replacement") }
+      if options.parent != nil || options.transform != nil {
+        throw C.err("`parent` and `transform` are only valid for op 'append'")
       }
-      repRootIdx = idx
-    } else if let idx = repNodes.firstIndex(where: { $0["mesh"] != nil }) {
-      repRootIdx = idx
-    } else if !repNodes.isEmpty {
-      repRootIdx = 0
-    } else {
-      throw SceneEditError.invalidGlb("Replacement GLB contains no nodes")
+      if options.target.isEmpty { throw C.err("op 'replace' needs a target") }
+      return try prepareReplace(baseGlb, rep, options)
     }
+  }
 
-    // Grade geometric constraints before splicing.
-    let baseExtent = nodeMeshExtent(gltf: baseJson, nodeIndex: targetIdx)
-    let repExtent = nodeMeshExtent(gltf: repJson, nodeIndex: repRootIdx)
-    var constraintResults: [SceneEditConstraintResult] = []
-    if let c = options.constraints, let re = repExtent {
-      if let tol = c.preserveHeightTolerance, let be = baseExtent {
-        constraintResults.append(
-          SceneEditConstraintResult(name: "preserveHeight", passed: abs(re.1 - be.1) <= tol))
-      }
-      if let tol = c.preserveBoundsTolerance, let be = baseExtent {
-        let ok = abs(re.0 - be.0) <= tol && abs(re.1 - be.1) <= tol && abs(re.2 - be.2) <= tol
-        constraintResults.append(SceneEditConstraintResult(name: "preserveBounds", passed: ok))
-      }
-      if let tol = c.preserveFootprintTolerance, let be = baseExtent {
-        let ok = abs(re.0 - be.0) <= tol && abs(re.2 - be.2) <= tol
-        constraintResults.append(SceneEditConstraintResult(name: "preserveFootprint", passed: ok))
-      }
-      if let mb = c.maxBounds {
-        let ok = re.0 <= mb.0 && re.1 <= mb.1 && re.2 <= mb.2
-        constraintResults.append(SceneEditConstraintResult(name: "maxBounds", passed: ok))
-      }
+  private typealias C = SceneEditCore
+
+  private static func readTol(_ t: Double) throws -> Double {
+    if !t.isFinite || t < 0 { throw C.err("Invalid constraint tolerance") }
+    return t
+  }
+
+  private static func gradeSubtree(
+    _ c: SceneEditConstraints, _ input: C.Doc, _ g: SEObj, _ after: C.Bounds, _ afterTargets: [Int],
+    _ checks: inout [SceneEditConstraintResult]
+  ) throws {
+    if let mb = c.maxBounds {
+      let a = [mb.0, mb.1, mb.2]
+      if a.contains(where: { !$0.isFinite || $0 < 0 }) { throw C.err("Invalid maxBounds constraint") }
+      let size = after.size
+      checks.append(
+        SceneEditConstraintResult(name: "maxBounds", passed: (0..<3).allSatisfy { size[$0] <= a[$0] }))
     }
-
-    // Pad base BIN to 4-byte boundary and append replacement BIN.
-    while baseBin.count % 4 != 0 { baseBin.append(0) }
-    let binByteOffset = baseBin.count
-    baseBin.append(repBin)
-    while baseBin.count % 4 != 0 { baseBin.append(0) }
-
-    var baseBufferViews = (baseJson["bufferViews"] as? [[String: Any]]) ?? []
-    let bvBase = baseBufferViews.count
-    for var bv in (repJson["bufferViews"] as? [[String: Any]]) ?? [] {
-      let oldOff = (bv["byteOffset"] as? NSNumber)?.intValue ?? 0
-      bv["buffer"] = 0
-      bv["byteOffset"] = oldOff + binByteOffset
-      baseBufferViews.append(bv)
-    }
-    baseJson["bufferViews"] = baseBufferViews
-    baseJson["buffers"] = [["byteLength": baseBin.count]]
-
-    var baseAccessors = (baseJson["accessors"] as? [[String: Any]]) ?? []
-    let accBase = baseAccessors.count
-    for var acc in (repJson["accessors"] as? [[String: Any]]) ?? [] {
-      if let bv = (acc["bufferView"] as? NSNumber)?.intValue {
-        acc["bufferView"] = bv + bvBase
-      }
-      baseAccessors.append(acc)
-    }
-    baseJson["accessors"] = baseAccessors
-
-    var baseMaterials = (baseJson["materials"] as? [[String: Any]]) ?? []
-    let matBase = baseMaterials.count
-    for mat in (repJson["materials"] as? [[String: Any]]) ?? [] {
-      baseMaterials.append(mat)
-    }
-    if !baseMaterials.isEmpty { baseJson["materials"] = baseMaterials }
-
-    var baseMeshes = (baseJson["meshes"] as? [[String: Any]]) ?? []
-    let meshBase = baseMeshes.count
-    for var mesh in (repJson["meshes"] as? [[String: Any]]) ?? [] {
-      if let prims = mesh["primitives"] as? [[String: Any]] {
-        var newPrims: [[String: Any]] = []
-        for var p in prims {
-          if let attrs = p["attributes"] as? [String: Any] {
-            var newAttrs: [String: Any] = [:]
-            for (k, v) in attrs {
-              if let iv = (v as? NSNumber)?.intValue { newAttrs[k] = iv + accBase }
-            }
-            p["attributes"] = newAttrs
-          }
-          if let idx = (p["indices"] as? NSNumber)?.intValue { p["indices"] = idx + accBase }
-          if let mat = (p["material"] as? NSNumber)?.intValue { p["material"] = mat + matBase }
-          newPrims.append(p)
+    if let name = c.matchMaterialOf, !name.isEmpty {
+      let refMat = try C.firstMaterial(input.gltf, try C.resolveTargets(input.gltf, [name]))
+      var all = true
+      for i in try C.collectDescendants(g, afterTargets) {
+        let n = try C.nodeAt(g, i)
+        guard let mesh = C.obj(C.arr(g["meshes"])?.at(C.int(n["mesh"]) ?? -1)) else { continue }
+        for p in C.arr(mesh["primitives"])?.a ?? [] {
+          let mat = C.obj(C.arr(g["materials"])?.at(C.int(C.obj(p)?["material"]) ?? -1)) ?? SEObj()
+          if !C.sameMaterialProps(mat, refMat) { all = false }
         }
-        mesh["primitives"] = newPrims
       }
-      baseMeshes.append(mesh)
+      checks.append(SceneEditConstraintResult(name: "matchMaterialOf", passed: all))
     }
-    baseJson["meshes"] = baseMeshes
+  }
 
-    // Splice replacement root node onto targetIdx.
-    var mergedTarget = baseNodes[targetIdx]
-    let repNode = repNodes[repRootIdx]
-    if let rm = (repNode["mesh"] as? NSNumber)?.intValue {
-      mergedTarget["mesh"] = rm + meshBase
+  private static func assignMaterial(_ g: SEObj, _ copied: SEObj?, _ roots: [Int]) throws {
+    guard let copied = copied else { return }
+    let mats = C.list(g, "materials")
+    mats.a.append(copied)
+    let matIndex = Double(mats.count - 1)
+    for i in try C.collectDescendants(g, roots) {
+      guard let mesh = C.obj(C.arr(g["meshes"])?.at(C.int(try C.nodeAt(g, i)["mesh"]) ?? -1)) else {
+        continue
+      }
+      for p in C.arr(mesh["primitives"])?.a ?? [] { C.obj(p)?["material"] = matIndex }
+    }
+  }
+
+  private static func sceneRoots(_ r: SEObj) throws -> [Int] {
+    let scene = C.obj(C.arr(r["scenes"])?.at(C.int(r["scene"] ?? 0.0) ?? -1))
+    return try (C.arr(scene?["nodes"])?.a ?? []).map {
+      guard let i = C.int($0) else { throw C.err("Invalid node reference") }
+      return i
+    }
+  }
+
+  private static func prepareRemove(
+    _ baseGlb: Data, _ replacementGlb: Data?, _ options: SceneEditOptions
+  ) throws -> PreparedSceneEdit {
+    let base = try C.unpack(baseGlb)
+    let g = base.gltf
+    try C.assertSupportedBaseExtensions(g)
+    var warnings: [String] = []
+    if replacementGlb != nil { throw C.err("op 'remove' does not take a replacement") }
+    if options.target.isEmpty { throw C.err("op 'remove' needs a target") }
+    let selected = try C.resolveTargets(g, [options.target])
+    let attached = C.attachedNodes(g)
+    for i in selected where attached != nil && !attached!.contains(i) {
+      let name = (try C.nodeAt(g, i)["name"] as? String) ?? ""
+      throw C.err("Target \"\(name)\" is not attached to a scene")
+    }
+    try C.assertNoOverlap(g, selected)
+    let affected = Set(try C.collectDescendants(g, selected))
+    try C.assertSafeEditSubtree(g, affected, [])
+    for sk in C.arr(g["skins"])?.a ?? [] {
+      guard let skin = C.obj(sk) else { continue }
+      let joints = C.arr(skin["joints"])?.a ?? []
+      if joints.contains(where: { C.int($0).map { affected.contains($0) } ?? false })
+        || (C.int(skin["skeleton"]).map { affected.contains($0) } ?? false)
+      {
+        throw C.err("Edit detaches skin joints")
+      }
+    }
+    try C.assertNodesUnreferenced(g, affected)
+    if options.constraints != nil { warnings.append("\"constraints\" is ignored for op 'remove'") }
+    if !(options.copyMaterialFrom?.isEmpty ?? true) {
+      warnings.append("\"copyMaterialFrom\" is ignored for op 'remove'")
+    }
+    if options.parent != nil { warnings.append("\"parent\" is ignored for op 'remove'") }
+    if options.transform != nil { warnings.append("\"transform\" is ignored for op 'remove'") }
+    if !(options.replacementTarget?.isEmpty ?? true) {
+      warnings.append("\"replacementTarget\" is ignored for op 'remove'")
+    }
+    if !options.preserveTransform { warnings.append("\"preserveTransform\" is ignored for op 'remove'") }
+    if !options.preserveTargetName { warnings.append("\"preserveTargetName\" is ignored for op 'remove'") }
+    let removed = Set(selected)
+    for nAny in C.arr(g["nodes"])?.a ?? [] {
+      guard let n = C.obj(nAny), let ch = C.arr(n["children"]) else { continue }
+      let kept = ch.a.filter { !(C.int($0).map { removed.contains($0) } ?? false) }
+      if kept.isEmpty { n.remove("children") } else { n["children"] = SEArr(kept) }
+    }
+    for sAny in C.arr(g["scenes"])?.a ?? [] {
+      guard let s = C.obj(sAny), let sn = C.arr(s["nodes"]) else { continue }
+      s["nodes"] = SEArr(sn.a.filter { !(C.int($0).map { removed.contains($0) } ?? false) })
+    }
+    if !C.activeSceneHasMesh(g) { warnings.append("Removal leaves the active scene without meshes") }
+    return PreparedSceneEdit(glb: try C.pack(base), constraints: [], warnings: warnings)
+  }
+
+  private static func prepareAppend(
+    _ baseGlb: Data, _ replacementGlb: Data, _ options: SceneEditOptions
+  ) throws -> PreparedSceneEdit {
+    let input = try C.unpack(baseGlb)
+    let base = try C.unpack(baseGlb)
+    let candidate = try C.unpack(replacementGlb)
+    let g = base.gltf
+    var warnings: [String] = []
+    try C.assertSupportedBaseExtensions(g)
+    let transform = try C.validateTransform(options.transform)
+
+    var parentName = options.parent
+    if !options.target.isEmpty {
+      if let p = parentName, p != options.target {
+        throw C.err("op 'append' takes a single `parent` (`target` is an alias)")
+      }
+      parentName = options.target
+    }
+    var parentIdx: Int? = nil
+    if let parentName = parentName {
+      let p = try C.resolveTargets(g, [parentName])[0]
+      if let attached = C.attachedNodes(g), !attached.contains(p) {
+        throw C.err("Parent \"\(parentName)\" is not attached to a scene")
+      }
+      // TRS animation on the parent is fine: appended content follows it.
+      try C.assertSafeEditSubtree(g, [p], [p])
+      parentIdx = p
+    }
+    if !options.preserveTransform { warnings.append("\"preserveTransform\" is ignored for op 'append'") }
+    if !options.preserveTargetName { warnings.append("\"preserveTargetName\" is ignored for op 'append'") }
+
+    try C.assertReplacementSupported(g, candidate.gltf)
+    try C.assertBufferViewRanges(base)
+    var copied: SEObj? = nil
+    if let name = options.copyMaterialFrom, !name.isEmpty {
+      copied = C.cloneObj(try C.firstMaterial(g, try C.resolveTargets(g, [name])))
+    }
+
+    // Prune the replacement to the chosen roots (reindexes the replacement only).
+    let r = candidate.gltf
+    let pruneRoots: [Int]
+    if let rt = options.replacementTarget, !rt.isEmpty {
+      pruneRoots = try C.resolveTargets(r, [rt])
     } else {
-      mergedTarget.removeValue(forKey: "mesh")
+      pruneRoots = try sceneRoots(r)
     }
-    if !options.preserveTransform {
-      for k in ["translation", "rotation", "scale", "matrix"] {
-        if let v = repNode[k] { mergedTarget[k] = v } else { mergedTarget.removeValue(forKey: k) }
+    if pruneRoots.isEmpty { throw C.err("Replacement has no scene roots") }
+    try C.assertNoOverlap(r, pruneRoots)
+    r["scenes"] = SEArr([SEObj(["nodes": C.ints(pruneRoots)])])
+    r["scene"] = 0.0
+    try C.compactGltfDocument(candidate)
+    let roots = try sceneRoots(r)
+    let repFallback = C.obj(C.arr(r["buffers"])?.at(1))
+    let baseFallback = C.obj(C.arr(g["buffers"])?.at(1))
+
+    let offset = try C.mergeReplacementResources(base, candidate)
+    let nodeOffset = offset["nodes"]!
+    let newRoots = roots.map { $0 + nodeOffset }
+
+    if baseFallback != nil || repFallback != nil {
+      let baseLen =
+        baseFallback.map { ((C.int($0["byteLength"] ?? 0.0) ?? 0) + 3) & ~3 } ?? 0
+      var repLen = 0
+      let bvs = C.list(g, "bufferViews")
+      for k in offset["bufferViews"]!..<bvs.count {
+        guard let bv = C.obj(bvs.a[k]) else { continue }
+        if C.meshoptExt(bv) != nil, C.num(bv["buffer"]) == 1 {
+          let off = (C.int(bv["byteOffset"] ?? 0.0) ?? 0) + baseLen
+          bv["byteOffset"] = Double(off)
+          repLen = max(repLen, off + (C.int(bv["byteLength"] ?? 0.0) ?? 0))
+        }
+      }
+      if let src = baseFallback ?? repFallback {
+        let fb = C.cloneObj(src)
+        fb["byteLength"] = Double(max(baseLen, repLen))
+        C.list(g, "buffers").a.append(fb)
       }
     }
-    if !options.preserveTargetName, let rn = repNode["name"] as? String {
-      mergedTarget["name"] = rn
-    }
-    baseNodes[targetIdx] = mergedTarget
-    baseJson["nodes"] = baseNodes
 
-    let packed = try packGlb(json: baseJson, bin: baseBin)
-    return (packed, constraintResults)
-  }
+    if let t = transform {
+      for i in newRoots { try C.applyAppendTransform(try C.nodeAt(g, i), t) }
+    }
+    if let p = parentIdx {
+      let parent = try C.nodeAt(g, p)
+      var kids: [Any] = C.arr(parent["children"])?.a ?? []
+      for r in newRoots { kids.append(Double(r)) }
+      parent["children"] = SEArr(kids)
+    } else {
+      let scenes = C.list(g, "scenes")
+      let si = g.has("scene") ? (C.int(g["scene"]) ?? -1) : 0
+      if scenes.count == 0 && si == 0 { scenes.a.append(SEObj()) }
+      guard let scene = C.obj(scenes.at(si)) else { throw C.err("Invalid active scene") }
+      var sceneNodes: [Any] = C.arr(scene["nodes"])?.a ?? []
+      for r in newRoots { sceneNodes.append(Double(r)) }
+      scene["nodes"] = SEArr(sceneNodes)
+      if !g.has("scene") { g["scene"] = Double(si) }
+    }
+    try assignMaterial(g, copied, newRoots)
 
-  private static func nodeMeshExtent(gltf: [String: Any], nodeIndex: Int) -> (Double, Double, Double)? {
-    guard let nodes = gltf["nodes"] as? [[String: Any]], nodeIndex < nodes.count,
-      let meshIdx = (nodes[nodeIndex]["mesh"] as? NSNumber)?.intValue,
-      let meshes = gltf["meshes"] as? [[String: Any]], meshIdx < meshes.count,
-      let prims = meshes[meshIdx]["primitives"] as? [[String: Any]],
-      let accessors = gltf["accessors"] as? [[String: Any]]
-    else { return nil }
-    var minV = (Double.infinity, Double.infinity, Double.infinity)
-    var maxV = (-Double.infinity, -Double.infinity, -Double.infinity)
-    var found = false
-    for p in prims {
-      guard let attrs = p["attributes"] as? [String: Any],
-        let posIdx = (attrs["POSITION"] as? NSNumber)?.intValue,
-        posIdx >= 0, posIdx < accessors.count,
-        let mn = accessors[posIdx]["min"] as? [NSNumber], mn.count >= 3,
-        let mx = accessors[posIdx]["max"] as? [NSNumber], mx.count >= 3
-      else { continue }
-      let acc = accessors[posIdx]
-      let compType = XRJSON.number(acc["componentType"]).flatMap { Int(exactly: $0) }
-      let isNorm = XRJSON.bool(acc["normalized"]) == true
-      let x0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[0].doubleValue, componentType: compType, normalized: isNorm)
-      let y0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[1].doubleValue, componentType: compType, normalized: isNorm)
-      let z0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[2].doubleValue, componentType: compType, normalized: isNorm)
-      let x1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[0].doubleValue, componentType: compType, normalized: isNorm)
-      let y1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[1].doubleValue, componentType: compType, normalized: isNorm)
-      let z1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[2].doubleValue, componentType: compType, normalized: isNorm)
-      minV.0 = min(minV.0, min(x0, x1))
-      minV.1 = min(minV.1, min(y0, y1))
-      minV.2 = min(minV.2, min(z0, z1))
-      maxV.0 = max(maxV.0, max(x0, x1))
-      maxV.1 = max(maxV.1, max(y0, y1))
-      maxV.2 = max(maxV.2, max(z0, z1))
-      found = true
-    }
-    return found ? (maxV.0 - minV.0, maxV.1 - minV.1, maxV.2 - minV.2) : nil
-  }
-
-  private static func readU32LE(_ data: Data, at offset: Int) -> UInt32 {
-    UInt32(data[offset])
-      | (UInt32(data[offset + 1]) << 8)
-      | (UInt32(data[offset + 2]) << 16)
-      | (UInt32(data[offset + 3]) << 24)
-  }
-
-  private static func appendU32LE(_ data: inout Data, _ value: UInt32) {
-    data.append(contentsOf: [
-      UInt8(value & 0xFF),
-      UInt8((value >> 8) & 0xFF),
-      UInt8((value >> 16) & 0xFF),
-      UInt8((value >> 24) & 0xFF),
-    ])
-  }
-
-  private static func unpackGlb(_ data: Data) throws -> ([String: Any], Data) {
-    guard data.count >= 20, data.count <= maxGlbBytes else {
-      throw SceneEditError.invalidGlb("GLB size out of bounds")
-    }
-    guard readU32LE(data, at: 0) == 0x4654_6C67, readU32LE(data, at: 4) == 2 else {
-      throw SceneEditError.invalidGlb("Bad GLB v2 header")
-    }
-    let jsonLen = Int(readU32LE(data, at: 12))
-    let jsonType = readU32LE(data, at: 16)
-    guard jsonType == 0x4E4F_534A, jsonLen > 0, jsonLen <= maxJsonBytes, 20 + jsonLen <= data.count else {
-      throw SceneEditError.invalidGlb("Invalid JSON chunk")
-    }
-    let jsonSlice = data.subdata(in: 20..<(20 + jsonLen))
-    guard let parsed = try JSONSerialization.jsonObject(with: jsonSlice) as? [String: Any] else {
-      throw SceneEditError.invalidGlb("JSON root is not an object")
-    }
-    var bin = Data()
-    let binHeaderOffset = 20 + jsonLen
-    if binHeaderOffset + 8 <= data.count {
-      let binLen = Int(readU32LE(data, at: binHeaderOffset))
-      let binType = readU32LE(data, at: binHeaderOffset + 4)
-      if binType == 0x004E_4942, binHeaderOffset + 8 + binLen <= data.count {
-        bin = data.subdata(in: (binHeaderOffset + 8)..<(binHeaderOffset + 8 + binLen))
+    var existing = Set<String>()
+    let attached = C.attachedNodes(g)
+    for i in 0..<nodeOffset {
+      if let name = try C.nodeAt(g, i)["name"] as? String, attached?.contains(i) ?? true {
+        existing.insert(name)
       }
     }
-    return (parsed, bin)
+    var collisions: [String] = []
+    for i in try C.collectDescendants(g, newRoots).sorted() {
+      if let name = try C.nodeAt(g, i)["name"] as? String, existing.contains(name),
+        !collisions.contains(name)
+      {
+        collisions.append(name)
+      }
+    }
+    for name in collisions {
+      warnings.append(
+        "Appended node name \"\(name)\" duplicates an existing node; targeting \"\(name)\" by name is now ambiguous"
+      )
+    }
+
+    let after = try C.computeSubtreeBounds(base, newRoots)
+    var checks: [SceneEditConstraintResult] = []
+    if let c = options.constraints {
+      if c.preserveHeightTolerance != nil {
+        warnings.append("Constraint \"preserveHeight\" is ignored for op 'append'")
+      }
+      if c.preserveBoundsTolerance != nil {
+        warnings.append("Constraint \"preserveBounds\" is ignored for op 'append'")
+      }
+      if c.preserveFootprintTolerance != nil {
+        warnings.append("Constraint \"preserveFootprint\" is ignored for op 'append'")
+      }
+      try gradeSubtree(c, input, g, after, newRoots, &checks)
+    }
+    return PreparedSceneEdit(glb: try C.pack(base), constraints: checks, warnings: warnings)
   }
 
-  private static func packGlb(json: [String: Any], bin: Data) throws -> Data {
-    var jsonBytes = try JSONSerialization.data(withJSONObject: json)
-    while jsonBytes.count % 4 != 0 { jsonBytes.append(0x20) }
-    var binBytes = bin
-    while binBytes.count % 4 != 0 { binBytes.append(0x00) }
-    let hasBin = !binBytes.isEmpty
-    let totalLen = 12 + 8 + jsonBytes.count + (hasBin ? 8 + binBytes.count : 0)
-    var out = Data(capacity: totalLen)
-    appendU32LE(&out, 0x4654_6C67)
-    appendU32LE(&out, 2)
-    appendU32LE(&out, UInt32(totalLen))
-    appendU32LE(&out, UInt32(jsonBytes.count))
-    appendU32LE(&out, 0x4E4F_534A)
-    out.append(jsonBytes)
-    if hasBin {
-      appendU32LE(&out, UInt32(binBytes.count))
-      appendU32LE(&out, 0x004E_4942)
-      out.append(binBytes)
+  private static func prepareReplace(
+    _ baseGlb: Data, _ replacementGlb: Data, _ options: SceneEditOptions
+  ) throws -> PreparedSceneEdit {
+    let input = try C.unpack(baseGlb)
+    let base = try C.unpack(baseGlb)
+    let candidate = try C.unpack(replacementGlb)
+    let g = base.gltf
+    let r = candidate.gltf
+    try C.assertSupportedBaseExtensions(g)
+    let targetNames = [options.target]
+    let selected = try C.resolveTargets(g, targetNames)
+    if let attached = C.attachedNodes(g) {
+      for i in selected where !attached.contains(i) {
+        let name = (try C.nodeAt(g, i)["name"] as? String) ?? ""
+        throw C.err("Target \"\(name)\" is not attached to a scene")
+      }
     }
-    return out
+    let selectedSet = Set(selected)
+    let affected = Set(try C.collectDescendants(g, selected))
+    try C.assertSafeEditSubtree(g, affected, selectedSet)
+    try C.assertNoOverlap(g, selected)
+    try C.assertReplacementSupported(g, r)
+
+    var copied: SEObj? = nil
+    if let name = options.copyMaterialFrom, !name.isEmpty {
+      copied = C.cloneObj(try C.firstMaterial(g, try C.resolveTargets(g, [name])))
+    }
+    let roots: [Int]
+    if let rt = options.replacementTarget, !rt.isEmpty {
+      roots = try C.resolveTargets(r, [rt])
+    } else {
+      roots = try sceneRoots(r)
+    }
+    if roots.isEmpty { throw C.err("Replacement has no scene roots") }
+    // Every root must be a real replacement node (no aliasing base nodes / cycles).
+    _ = try C.collectDescendants(r, roots)
+
+    let offset = try C.mergeReplacementResources(base, candidate)
+    let nodes = C.list(g, "nodes")
+    let repNodeCount = C.list(r, "nodes").count
+    let nOff = offset["nodes"]!
+    let repNodes = (nOff..<(nOff + repNodeCount)).compactMap { C.obj(nodes.a[$0]).map(C.cloneObj) }
+    var inserted: [[Int]] = []
+    for i in selected {
+      let node = try C.nodeAt(g, i)
+      node.remove("mesh")
+      var nodeOffset = nOff
+      if i != selected[0] {
+        nodeOffset = nodes.count
+        for cl in repNodes {
+          let clone = C.cloneObj(cl)
+          if let ch = C.arr(clone["children"]) {
+            clone["children"] = C.ints(ch.a.compactMap { C.int($0) }.map { $0 - nOff + nodeOffset })
+          }
+          nodes.a.append(clone)
+        }
+      }
+      let kids = roots.map { $0 + nodeOffset }
+      node["children"] = C.ints(kids)
+      inserted.append(kids)
+      if options.preserveTargetName {
+        for root in kids {
+          let rn = try C.nodeAt(g, root)
+          if (rn["name"] as? String) == (node["name"] as? String) { rn.remove("name") }
+        }
+      }
+      if !options.preserveTransform {
+        for k in ["matrix", "translation", "rotation", "scale"] { node.remove(k) }
+      }
+      if !options.preserveTargetName && roots.count == 1 {
+        if let next = C.obj(C.list(r, "nodes").at(roots[0]))?["name"] {
+          node["name"] = next
+        } else {
+          node.remove("name")
+        }
+        try C.nodeAt(g, kids[0]).remove("name")
+      }
+    }
+    if let copied = copied {
+      let mats = C.list(g, "materials")
+      mats.a.append(copied)
+      let matIndex = Double(mats.count - 1)
+      for list in inserted {
+        for i in try C.collectDescendants(g, list) {
+          guard let mesh = C.obj(C.arr(g["meshes"])?.at(C.int(try C.nodeAt(g, i)["mesh"]) ?? -1)) else {
+            continue
+          }
+          for p in C.arr(mesh["primitives"])?.a ?? [] { C.obj(p)?["material"] = matIndex }
+        }
+      }
+    }
+
+    let nodeRemap = try C.compactGltfDocument(base, replacedTargets: selectedSet)
+    let afterTargets = try selected.map { i -> Int in
+      guard let v = nodeRemap[i] else { throw C.err("Invalid node reference") }
+      return v
+    }
+    let after = try C.computeSubtreeBounds(base, afterTargets)
+    var checks: [SceneEditConstraintResult] = []
+    if let c = options.constraints {
+      let before = try C.computeSubtreeBounds(input, try C.resolveTargets(input.gltf, targetNames))
+      let bs = before.size
+      let asz = after.size
+      func placement(_ ax: Int, _ tol: Double) -> Bool {
+        let scale = max(bs[ax], 1e-6)
+        return abs(after.min[ax] - before.min[ax]) <= tol * scale
+          && abs(after.max[ax] - before.max[ax]) <= tol * scale
+      }
+      if let t = c.preserveHeightTolerance {
+        let tol = try readTol(t)
+        checks.append(
+          SceneEditConstraintResult(
+            name: "preserveHeight", passed: abs(asz[1] - bs[1]) <= tol * max(bs[1], 1e-6)))
+      }
+      if let t = c.preserveBoundsTolerance {
+        let tol = try readTol(t)
+        checks.append(
+          SceneEditConstraintResult(name: "preserveBounds", passed: (0..<3).allSatisfy { placement($0, tol) }))
+      }
+      if let t = c.preserveFootprintTolerance {
+        let tol = try readTol(t)
+        let ok =
+          [0, 2].allSatisfy { placement($0, tol) }
+          && abs(after.min[1] - before.min[1]) <= tol * max(bs[1], 1e-6)
+        checks.append(SceneEditConstraintResult(name: "preserveFootprint", passed: ok))
+      }
+      try gradeSubtree(c, input, g, after, afterTargets, &checks)
+    }
+    return PreparedSceneEdit(glb: try C.pack(base), constraints: checks, warnings: [])
   }
 }

@@ -1,0 +1,934 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @fileoverview `op: 'append' | 'remove'` scene edits plus the shared
+ * cross-platform parity goldens in `testdata/golden/scene_edits/` (also
+ * asserted by iOS `SceneEditorTests` and Android `SceneEditorTest`).
+ * Regenerate with `UPDATE_GOLDEN=1 npm test`.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  prepareSceneEdit,
+  SceneEditor,
+  type SceneEditOptions,
+} from '../src/edits';
+import * as THREE from 'three';
+import {editSandboxedNode} from '../src/sandbox-edits';
+import type {GLBData} from '../src/glb-utils';
+import {hydrateGLBDataToThree} from '../src/three-hydrate';
+
+// ---------------------------------------------------------------------------
+// Deterministic fixtures (plain glTF; no three.js dependency).
+
+function cubeBin(): ArrayBuffer {
+  const pos = new Float32Array([
+    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5,
+    -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+  ]);
+  const idx = new Uint16Array([
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  ]);
+  const out = new Uint8Array(96 + 72);
+  out.set(new Uint8Array(pos.buffer), 0);
+  out.set(new Uint8Array(idx.buffer), 96);
+  return out.buffer;
+}
+
+const CUBE_RESOURCES = {
+  accessors: [
+    {
+      bufferView: 0,
+      componentType: 5126,
+      count: 8,
+      type: 'VEC3',
+      min: [-0.5, -0.5, -0.5],
+      max: [0.5, 0.5, 0.5],
+    },
+    {bufferView: 1, componentType: 5123, count: 36, type: 'SCALAR'},
+  ],
+  bufferViews: [
+    {buffer: 0, byteOffset: 0, byteLength: 96, target: 34962},
+    {buffer: 0, byteOffset: 96, byteLength: 72, target: 34963},
+  ],
+  buffers: [{byteLength: 168}],
+};
+
+const cubePrim = (material: number) => ({
+  attributes: {POSITION: 0},
+  indices: 1,
+  material,
+});
+
+function baseFixture(): GLBData {
+  return {
+    gltf: {
+      asset: {version: '2.0', generator: 'three-live scene_edits golden'},
+      scene: 0,
+      scenes: [{nodes: [0]}],
+      nodes: [
+        {name: 'Room', children: [1, 3, 5]},
+        {name: 'Counter', translation: [0, 0, 0], children: [2]},
+        {
+          name: 'CounterTop',
+          mesh: 0,
+          translation: [0, 0.5, 0],
+          scale: [2, 1, 0.6],
+        },
+        {
+          name: 'Lamp',
+          mesh: 1,
+          translation: [1.5, 0.25, 0],
+          scale: [0.2, 0.5, 0.2],
+          children: [4],
+        },
+        {name: 'LampShade', mesh: 1, translation: [0, 0.6, 0], scale: [2, 0.4, 2]},
+        {
+          name: 'Table',
+          mesh: 0,
+          translation: [-1.5, 0.375, 0],
+          rotation: [0, 0.25881904510252074, 0, 0.9659258262890683],
+          scale: [1, 0.75, 1],
+        },
+      ],
+      meshes: [
+        {name: 'WoodCube', primitives: [cubePrim(0)]},
+        {name: 'MetalCube', primitives: [cubePrim(1)]},
+      ],
+      materials: [
+        {
+          name: 'Wood',
+          pbrMetallicRoughness: {
+            baseColorFactor: [0.6, 0.4, 0.2, 1],
+            metallicFactor: 0,
+            roughnessFactor: 0.8,
+          },
+        },
+        {
+          name: 'Metal',
+          pbrMetallicRoughness: {metallicFactor: 1, roughnessFactor: 0.3},
+        },
+      ],
+      ...structuredClone(CUBE_RESOURCES),
+    },
+    bin: cubeBin(),
+    lights: [],
+  };
+}
+
+function replacementFixture(): GLBData {
+  return {
+    gltf: {
+      asset: {version: '2.0', generator: 'three-live scene_edits golden'},
+      scene: 0,
+      scenes: [{nodes: [0]}],
+      nodes: [
+        {
+          name: 'HotPad',
+          mesh: 0,
+          translation: [0, 0.01, 0],
+          scale: [0.3, 0.02, 0.3],
+          children: [1],
+        },
+        {
+          name: 'HotPadHandle',
+          mesh: 0,
+          translation: [0.6, 0, 0],
+          scale: [0.3, 1, 0.3],
+        },
+        {name: 'Spare', mesh: 0},
+      ],
+      meshes: [{name: 'CorkCube', primitives: [cubePrim(0)]}],
+      materials: [
+        {
+          name: 'Cork',
+          pbrMetallicRoughness: {
+            baseColorFactor: [0.8, 0.7, 0.5, 1],
+            metallicFactor: 0,
+            roughnessFactor: 1,
+            baseColorTexture: {index: 0},
+          },
+        },
+        {name: 'Unused'},
+      ],
+      textures: [{source: 0, sampler: 0}],
+      samplers: [{magFilter: 9729, minFilter: 9987}],
+      images: [{bufferView: 2, mimeType: 'image/png'}],
+      accessors: structuredClone(CUBE_RESOURCES.accessors),
+      bufferViews: [
+        ...structuredClone(CUBE_RESOURCES.bufferViews),
+        {buffer: 0, byteOffset: 168, byteLength: 8},
+      ],
+      buffers: [{byteLength: 176}],
+    },
+    bin: (() => {
+      const out = new Uint8Array(176);
+      out.set(new Uint8Array(cubeBin()), 0);
+      out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 168);
+      return out.buffer;
+    })(),
+    lights: [],
+  };
+}
+
+function packGlb(doc: GLBData): Uint8Array {
+  const enc = new TextEncoder();
+  const raw = enc.encode(JSON.stringify(doc.gltf));
+  const jsonLen = (raw.length + 3) & ~3;
+  const binLen = (doc.bin.byteLength + 3) & ~3;
+  const total = 12 + 8 + jsonLen + (binLen ? 8 + binLen : 0);
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, jsonLen, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.fill(0x20, 20, 20 + jsonLen);
+  out.set(raw, 20);
+  if (binLen) {
+    dv.setUint32(20 + jsonLen, binLen, true);
+    dv.setUint32(24 + jsonLen, 0x004e4942, true);
+    out.set(new Uint8Array(doc.bin), 28 + jsonLen);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Platform-neutral scene summary (mirrored by the iOS/Android tests).
+
+type Mat = number[];
+
+function localMatrix(n: any): Mat {
+  if (Array.isArray(n.matrix) && n.matrix.length === 16) return [...n.matrix];
+  const [x, y, z, w] = n.rotation ?? [0, 0, 0, 1];
+  const [sx, sy, sz] = n.scale ?? [1, 1, 1];
+  const t = n.translation ?? [0, 0, 0];
+  return [
+    (1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
+    2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+    2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
+    t[0], t[1], t[2], 1,
+  ];
+}
+
+function mul(a: Mat, b: Mat): Mat {
+  const o = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k];
+      o[c * 4 + r] = v;
+    }
+  }
+  return o;
+}
+
+const round6 = (v: number) => {
+  const r = Math.round(v * 1e6) / 1e6;
+  return Object.is(r, -0) ? 0 : r;
+};
+
+interface SummaryNode {
+  name: string | null;
+  parent: number;
+  mesh: boolean;
+  bounds: {min: number[]; max: number[]} | null;
+}
+
+interface SceneSummary {
+  roots: Array<string | null>;
+  nodes: SummaryNode[];
+  meshCount: number;
+  materialCount: number;
+  textureCount: number;
+  rawNodeCount: number;
+}
+
+/**
+ * DFS pre-order over the active scene; world AABBs from POSITION accessor
+ * min/max corners (rounded to 1e-6).
+ */
+function summarize(doc: GLBData): SceneSummary {
+  const g = doc.gltf;
+  const scene = g.scenes?.[g.scene ?? 0] ?? {nodes: []};
+  const nodes: SummaryNode[] = [];
+  const meshes = new Set<number>();
+  const materials = new Set<number>();
+  const visit = (i: number, parent: number, pm: Mat) => {
+    const n = g.nodes[i];
+    const wm = mul(pm, localMatrix(n));
+    let bounds: SummaryNode['bounds'] = null;
+    if (n.mesh !== undefined) {
+      meshes.add(n.mesh);
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      for (const p of g.meshes[n.mesh].primitives) {
+        if (p.material !== undefined) materials.add(p.material);
+        const acc = g.accessors[p.attributes.POSITION];
+        for (let c = 0; c < 8; c++) {
+          const lp = [0, 1, 2].map((a) => ((c >> a) & 1 ? acc.max[a] : acc.min[a]));
+          for (let a = 0; a < 3; a++) {
+            const v = wm[a] * lp[0] + wm[4 + a] * lp[1] + wm[8 + a] * lp[2] + wm[12 + a];
+            min[a] = Math.min(min[a], v);
+            max[a] = Math.max(max[a], v);
+          }
+        }
+      }
+      bounds = {min: min.map(round6), max: max.map(round6)};
+    }
+    const me = nodes.length;
+    nodes.push({name: n.name ?? null, parent, mesh: n.mesh !== undefined, bounds});
+    for (const c of n.children || []) visit(c, me, wm);
+  };
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  for (const r of scene.nodes || []) visit(r, -1, identity);
+  const textures = new Set<number>();
+  for (const mi of materials) {
+    const visit = (v: any) => {
+      if (!v || typeof v !== 'object') return;
+      for (const k of Object.keys(v)) {
+        if (k.endsWith('Texture') && typeof v[k]?.index === 'number') textures.add(v[k].index);
+        visit(v[k]);
+      }
+    };
+    visit(g.materials?.[mi]);
+  }
+  return {
+    roots: (scene.nodes || []).map((r: number) => g.nodes[r].name ?? null),
+    nodes,
+    meshCount: meshes.size,
+    materialCount: materials.size,
+    textureCount: textures.size,
+    rawNodeCount: (g.nodes || []).length,
+  };
+}
+
+function assertSummaryNear(
+  label: string,
+  actual: SceneSummary,
+  expected: any,
+  tol = 1e-5,
+) {
+  assert.deepEqual(actual.roots, expected.roots, `${label}: roots`);
+  assert.equal(actual.meshCount, expected.meshCount, `${label}: meshCount`);
+  assert.equal(actual.materialCount, expected.materialCount, `${label}: materialCount`);
+  assert.equal(actual.textureCount, expected.textureCount, `${label}: textureCount`);
+  if (expected.rawNodeCount !== undefined) {
+    assert.equal(actual.rawNodeCount, expected.rawNodeCount, `${label}: rawNodeCount`);
+  }
+  assert.equal(actual.nodes.length, expected.nodes.length, `${label}: node count`);
+  actual.nodes.forEach((n, i) => {
+    const e = expected.nodes[i];
+    assert.equal(n.name, e.name, `${label}: node ${i} name`);
+    assert.equal(n.parent, e.parent, `${label}: node ${i} parent`);
+    assert.equal(n.mesh, e.mesh, `${label}: node ${i} mesh`);
+    assert.equal(n.bounds === null, e.bounds === null, `${label}: node ${i} bounds`);
+    if (n.bounds && e.bounds) {
+      for (const k of ['min', 'max'] as const) {
+        for (let a = 0; a < 3; a++) {
+          assert.ok(
+            Math.abs(n.bounds[k][a] - e.bounds[k][a]) <= tol,
+            `${label}: node ${i} (${n.name}) ${k}[${a}] ${n.bounds[k][a]} vs ${e.bounds[k][a]}`,
+          );
+        }
+      }
+    }
+  });
+}
+
+const GOLDEN_CASES: Array<{name: string; options: Record<string, unknown>}> = [
+  {name: 'replace', options: {op: 'replace', target: 'Table'}},
+  {
+    name: 'append_parent',
+    options: {op: 'append', parent: 'Counter', transform: {translation: [0.3, 1, 0]}},
+  },
+  {
+    name: 'append_root_transform',
+    options: {
+      op: 'append',
+      transform: {
+        translation: [1, 0, 1],
+        rotation: [0, 0.7071067811865476, 0, 0.7071067811865476],
+        scale: [2, 2, 2],
+      },
+    },
+  },
+  {
+    name: 'append_matrix_replacement_target',
+    options: {
+      op: 'append',
+      parent: 'Room',
+      replacementTarget: 'HotPadHandle',
+      transform: {matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1]},
+    },
+  },
+  {name: 'remove', options: {op: 'remove', target: 'Lamp'}},
+  {name: 'remove_everything', options: {op: 'remove', target: 'Room'}},
+  {
+    name: 'replace_with_children_constraints',
+    options: {
+      op: 'replace',
+      target: 'Lamp',
+      copyMaterialFrom: 'Table',
+      constraints: {
+        preserveHeight: {tolerance: 0.05},
+        preserveFootprint: true,
+        maxBounds: [1, 1, 1],
+        matchMaterialOf: 'Table',
+      },
+    },
+  },
+  {
+    name: 'replace_rename_no_transform',
+    options: {
+      op: 'replace',
+      target: 'Counter',
+      preserveTargetName: false,
+      preserveTransform: false,
+      constraints: {preserveBounds: {tolerance: 0.1}},
+    },
+  },
+  {
+    name: 'append_root_without_transform',
+    options: {
+      op: 'append',
+      parent: 'Room',
+      replacementTarget: 'Spare',
+      transform: {translation: [0, 2, 0], scale: [0.5, 0.5, 0.5]},
+    },
+  },
+  {
+    name: 'append_constraint_rejected',
+    options: {
+      op: 'append',
+      parent: 'Counter',
+      constraints: {maxBounds: [1, 1, 1], matchMaterialOf: 'Table', preserveHeight: true},
+    },
+  },
+];
+
+function findGoldenDir(): string {
+  const candidates = [
+    process.env['THREE_LIVE_GOLDEN_DIR'],
+    path.resolve(__dirname, '../../../testdata/golden'),
+    path.resolve(__dirname, '../../testdata/golden'),
+    path.resolve(process.cwd(), 'testdata/golden'),
+  ].filter((d): d is string => Boolean(d));
+  const dir = candidates.find((d) => fs.existsSync(d));
+  assert.ok(dir, 'testdata/golden found');
+  return path.join(dir, 'scene_edits');
+}
+
+async function runGoldenParity() {
+  const dir = findGoldenDir();
+  const update = process.env['UPDATE_GOLDEN'] === '1' || !fs.existsSync(dir);
+  const baseBytes = packGlb(baseFixture());
+  const repBytes = packGlb(replacementFixture());
+  if (update) {
+    fs.mkdirSync(dir, {recursive: true});
+    fs.writeFileSync(path.join(dir, 'base.glb'), baseBytes);
+    fs.writeFileSync(path.join(dir, 'replacement.glb'), repBytes);
+  }
+  // The committed GLBs are the source of truth for every platform.
+  const base = toDoc(fs.readFileSync(path.join(dir, 'base.glb')));
+  const rep = toDoc(fs.readFileSync(path.join(dir, 'replacement.glb')));
+  assert.deepEqual(
+    new Uint8Array(fs.readFileSync(path.join(dir, 'base.glb'))),
+    baseBytes,
+    'golden base.glb matches the fixture builder (regenerate with UPDATE_GOLDEN=1)',
+  );
+
+  const results: any[] = [];
+  for (const c of GOLDEN_CASES) {
+    const opts = c.options as unknown as SceneEditOptions;
+    const prepared = prepareSceneEdit(
+      base,
+      c.options['op'] === 'remove' ? null : rep,
+      opts,
+    );
+    const summary = summarize(prepared.model);
+    const expectedSummary: any = {...summary};
+    const rejected = prepared.constraints.some((k) => !k.passed);
+    results.push({
+      name: c.name,
+      options: c.options,
+      warnings: prepared.warnings,
+      constraints: prepared.constraints,
+      expected: expectedSummary,
+    });
+
+    // preview -> accept -> undo restores the base exactly.
+    let current: GLBData = base;
+    const host = {
+      getLoadedModel: () => current,
+      async loadModel(m: GLBData) {
+        current = m;
+      },
+    };
+    const editor = new SceneEditor(host);
+    const pv = await editor.previewEdit({
+      ...(c.options as any),
+      ...(c.options['op'] === 'remove' ? {} : {replacement: rep}),
+    });
+    assert.deepEqual(pv.constraints, prepared.constraints, `${c.name}: constraints`);
+    if (rejected) {
+      assert.equal(pv.status, 'rejected', `${c.name}: failed constraints reject`);
+      assert.deepEqual(pv.errors, ['Edit constraints failed']);
+      assert.equal(current, base, `${c.name}: rejected preview publishes nothing`);
+      await editor.dispose();
+      continue;
+    }
+    assert.deepEqual(pv.errors, [], `${c.name}: preview errors`);
+    assert.equal(pv.op, c.options['op']);
+    assert.deepEqual(pv.warnings, prepared.warnings, `${c.name}: preview warnings`);
+    assertSummaryNear(`${c.name} preview`, summarize(current), expectedSummary);
+    const acc = editor.acceptEdit();
+    assert.equal(acc.status, 'accepted');
+    const undone = await editor.undoEdit();
+    assert.equal(undone.status, 'undone', `${c.name}: undo`);
+    assert.deepEqual(current.gltf, base.gltf, `${c.name}: undo restores JSON exactly`);
+    assert.deepEqual(
+      new Uint8Array(current.bin),
+      new Uint8Array(base.bin),
+      `${c.name}: undo restores BIN exactly`,
+    );
+    await editor.dispose();
+  }
+
+  const golden = {
+    description:
+      'Shared Web/iOS/Android scene edit parity goldens. Regenerate with UPDATE_GOLDEN=1 npm test (three-live/tests/scene_edits_ops_test.ts).',
+    tolerance: 1e-5,
+    base: summarize(base),
+    cases: results,
+  };
+  const expectedPath = path.join(dir, 'expected.json');
+  if (update) {
+    fs.writeFileSync(expectedPath, JSON.stringify(golden, null, 2) + '\n');
+  }
+  const expected = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
+  assertSummaryNear('base', golden.base, expected.base, expected.tolerance);
+  assert.equal(expected.cases.length, results.length, 'golden case count');
+  // Hydrating after remove must not resurrect detached nodes.
+  for (const [i, c] of GOLDEN_CASES.entries()) {
+    if (c.options['op'] !== 'remove') continue;
+    const model = prepareSceneEdit(base, null, c.options as any).model;
+    const names: string[] = [];
+    hydrateGLBDataToThree(model, THREE).scene.traverse((o: any) => {
+      if (o.name) names.push(o.name);
+    });
+    for (const n of expected.cases[i].expected.nodes) {
+      if (n.name) assert.ok(names.includes(n.name), `${c.name}: hydrated ${n.name}`);
+    }
+    const live = new Set(expected.cases[i].expected.nodes.map((n: any) => n.name));
+    for (const n of base.gltf.nodes) {
+      if (!live.has(n.name)) {
+        assert.ok(!names.includes(n.name), `${c.name}: detached ${n.name} not hydrated`);
+      }
+    }
+  }
+  for (const [i, r] of results.entries()) {
+    const e = expected.cases[i];
+    assert.equal(r.name, e.name);
+    assert.deepEqual(r.options, e.options, `${r.name}: options`);
+    assert.deepEqual(r.warnings, e.warnings, `${r.name}: warnings`);
+    assert.deepEqual(r.constraints, e.constraints, `${r.name}: constraints`);
+    assertSummaryNear(r.name, r.expected, e.expected, expected.tolerance);
+  }
+}
+
+function toDoc(buf: Uint8Array): GLBData {
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  const dv = new DataView(ab);
+  const jsonLen = dv.getUint32(12, true);
+  const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 20, jsonLen)));
+  const binLen = dv.getUint32(20 + jsonLen, true);
+  return {gltf, bin: ab.slice(28 + jsonLen, 28 + jsonLen + binLen), lights: []};
+}
+
+// ---------------------------------------------------------------------------
+// Semantics & safety guards.
+
+function throwsMsg(fn: () => unknown, re: RegExp, label: string) {
+  assert.throws(fn, (e: unknown) => re.test(String(e)), label);
+}
+
+async function runSemantics() {
+  const base = baseFixture();
+  const rep = replacementFixture();
+
+  // Append keeps every existing index (nodes, meshes, materials, accessors).
+  const appended = prepareSceneEdit(base, rep, {op: 'append', parent: 'Counter'});
+  const g = appended.model.gltf;
+  for (const k of ['nodes', 'meshes', 'materials', 'accessors', 'bufferViews']) {
+    const before = (base.gltf as any)[k];
+    assert.deepEqual(
+      g[k].slice(0, before.length).map((x: any) => ({...x, children: undefined})),
+      before.map((x: any) => ({...x, children: undefined})),
+      `append preserves existing ${k}`,
+    );
+  }
+  assert.deepEqual(g.nodes[1].children, [2, 6], 'appended under Counter');
+  assert.equal(g.nodes.length, 8, 'Spare (unreachable) pruned');
+  assert.equal(g.materials.length, 3, 'Unused material pruned');
+  assert.deepEqual(new Uint8Array(appended.model.bin).slice(0, 168), new Uint8Array(base.bin));
+
+  // Default parent = active scene root list; target is an alias for parent.
+  const atRoot = prepareSceneEdit(base, rep, {op: 'append'});
+  assert.deepEqual(atRoot.model.gltf.scenes[0].nodes, [0, 6]);
+  const viaTarget = prepareSceneEdit(base, rep, {op: 'append', target: 'Lamp'});
+  assert.deepEqual(viaTarget.model.gltf.nodes[3].children, [4, 6]);
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'append', parent: 'Lamp', target: 'Room'}),
+    /single `parent`/,
+    'conflicting target/parent',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'append', parent: 'Nope'}),
+    /absent or ambiguous/,
+    'missing parent',
+  );
+  const dup = structuredClone(base);
+  dup.gltf.nodes.push({name: 'Counter'});
+  dup.gltf.nodes[0].children.push(6);
+  throwsMsg(
+    () => prepareSceneEdit(dup, rep, {op: 'append', parent: 'Counter'}),
+    /absent or ambiguous/,
+    'ambiguous parent',
+  );
+
+  // Transform validation.
+  for (const [transform, re] of [
+    [{translation: [0, NaN, 0]}, /translation/],
+    [{rotation: [0, 0, 0, 2]}, /unit quaternion/],
+    [{scale: [1, 1]}, /scale/],
+    [{matrix: new Array(15).fill(0)}, /matrix/],
+    [{matrix: new Array(16).fill(0), translation: [0, 0, 0]}, /cannot be combined/],
+  ] as const) {
+    throwsMsg(
+      () => prepareSceneEdit(base, rep, {op: 'append', transform: transform as any}),
+      re,
+      `invalid transform ${JSON.stringify(transform)}`,
+    );
+  }
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {target: 'Table', replacement: rep, parent: 'Room'} as any),
+    /only valid for op 'append'/,
+    'parent on replace',
+  );
+
+  // Parent guards (skin / instancing / LOD).
+  const inst = structuredClone(base);
+  inst.gltf.extensionsUsed = ['EXT_mesh_gpu_instancing'];
+  inst.gltf.nodes[1].extensions = {EXT_mesh_gpu_instancing: {attributes: {}}};
+  throwsMsg(
+    () => prepareSceneEdit(inst, rep, {op: 'append', parent: 'Counter'}),
+    /Skinned, instanced, LOD/,
+    'instanced parent rejected',
+  );
+  const lod = structuredClone(base);
+  lod.gltf.extensionsUsed = ['MSFT_lod'];
+  lod.gltf.nodes[5].extensions = {MSFT_lod: {ids: [1]}};
+  throwsMsg(
+    () => prepareSceneEdit(lod, rep, {op: 'append', parent: 'Counter'}),
+    /Skinned, instanced, LOD/,
+    'LOD-referenced parent rejected',
+  );
+
+  // Name collisions: names kept, warning reported.
+  const collide = replacementFixture();
+  collide.gltf.nodes[0].name = 'Lamp';
+  const collided = prepareSceneEdit(base, collide, {op: 'append'});
+  assert.equal(collided.model.gltf.nodes[6].name, 'Lamp');
+  assert.equal(collided.warnings.length, 1);
+  assert.match(collided.warnings[0], /"Lamp" duplicates an existing node/);
+
+  // Constraints on append: maxBounds/matchMaterialOf graded, preserve* ignored.
+  const graded = prepareSceneEdit(base, rep, {
+    op: 'append',
+    parent: 'Counter',
+    copyMaterialFrom: 'Lamp',
+    constraints: {maxBounds: [1, 1, 1], matchMaterialOf: 'LampShade', preserveHeight: true},
+  });
+  assert.deepEqual(graded.constraints, [
+    {name: 'maxBounds', passed: true},
+    {name: 'matchMaterialOf', passed: true},
+  ]);
+  assert.deepEqual(graded.warnings, [`Constraint "preserveHeight" is ignored for op 'append'`]);
+  const tooBig = prepareSceneEdit(base, rep, {
+    op: 'append',
+    transform: {scale: [100, 100, 100]},
+    constraints: {maxBounds: [1, 1, 1]},
+  });
+  assert.deepEqual(tooBig.constraints, [{name: 'maxBounds', passed: false}]);
+
+  // Remove: detach-only (indices stable), guards, warnings.
+  const removed = prepareSceneEdit(base, null, {op: 'remove', target: 'Lamp'});
+  assert.equal(removed.model.gltf.nodes.length, base.gltf.nodes.length);
+  assert.deepEqual(removed.model.gltf.nodes[0].children, [1, 5]);
+  assert.deepEqual(removed.warnings, []);
+  throwsMsg(
+    () => prepareSceneEdit(removed.model, null, {op: 'remove', target: 'Lamp'}),
+    /not attached/,
+    'removing a detached node',
+  );
+  // Remove-then-append with the same name resolves to the attached node.
+  const readded = prepareSceneEdit(removed.model, collide, {op: 'append', parent: 'Room'});
+  assert.deepEqual(readded.warnings, [], 'detached names do not collide');
+  const reRemoved = prepareSceneEdit(readded.model, null, {op: 'remove', target: 'Lamp'});
+  assert.deepEqual(reRemoved.model.gltf.nodes[0].children, [1, 5]);
+  throwsMsg(
+    () => prepareSceneEdit(base, rep as any, {op: 'remove', target: 'Lamp', replacement: rep} as any),
+    /does not take a replacement/,
+    'remove with replacement',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(base, null, {op: 'remove'} as any),
+    /needs a target/,
+    'remove without target',
+  );
+  const anim = structuredClone(base);
+  anim.gltf.animations = [
+    {
+      samplers: [{input: 0, output: 0}],
+      channels: [{sampler: 0, target: {node: 4, path: 'translation'}}],
+    },
+  ];
+  throwsMsg(
+    () => prepareSceneEdit(anim, null, {op: 'remove', target: 'Lamp'}),
+    /Skinned, instanced, LOD, or animated/,
+    'animated descendant rejected',
+  );
+  const ptr = structuredClone(base);
+  ptr.gltf.extensionsUsed = ['KHR_interactivity'];
+  ptr.gltf.extensions = {
+    KHR_interactivity: {
+      graphs: [
+        {
+          nodes: [
+            {op: 'pointer/set', configuration: {pointer: {value: ['/nodes/4/translation']}}},
+          ],
+        },
+      ],
+    },
+  };
+  throwsMsg(
+    () => prepareSceneEdit(ptr, null, {op: 'remove', target: 'Lamp'}),
+    /KHR_interactivity/,
+    'interactivity pointer into removed subtree rejected',
+  );
+  assert.doesNotThrow(
+    () => prepareSceneEdit(ptr, null, {op: 'remove', target: 'Table'}),
+    'unrelated interactivity pointer allowed',
+  );
+  const hit = structuredClone(base);
+  hit.gltf.extensionsUsed = ['KHR_interactivity'];
+  hit.gltf.extensions = {
+    KHR_interactivity: {
+      graphs: [{nodes: [{op: 'event/onSelect', configuration: {nodeIndex: {value: [3]}}}]}],
+    },
+  };
+  throwsMsg(
+    () => prepareSceneEdit(hit, null, {op: 'remove', target: 'Lamp'}),
+    /KHR_interactivity/,
+    'interactivity hit node rejected',
+  );
+  const skin = structuredClone(base);
+  skin.gltf.skins = [{joints: [4]}];
+  throwsMsg(
+    () => prepareSceneEdit(skin, null, {op: 'remove', target: 'Lamp'}),
+    /skin joints/,
+    'skin joint rejected',
+  );
+  const all = prepareSceneEdit(base, null, {op: 'remove', target: ['Lamp', 'Table', 'Counter']});
+  assert.deepEqual(all.warnings, ['Removal leaves the active scene without meshes']);
+  throwsMsg(
+    () => prepareSceneEdit(base, null, {op: 'remove', target: ['Lamp', 'LampShade']}),
+    /Overlapping/,
+    'overlapping remove targets',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'bogus', target: 'Lamp'} as any),
+    /Unknown edit op/,
+    'unknown op',
+  );
+
+  // Exact cross-platform error strings.
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'append', parent: 'Nope'}),
+    /^Error: Target "Nope" is absent or ambiguous$/,
+    'exact missing-name message',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(removed.model, rep, {target: 'Lamp', replacement: rep}),
+    /^Error: Target "Lamp" is not attached to a scene$/,
+    'replace on a detached node',
+  );
+  // Shear / projection / quaternion normalization.
+  const rotated = replacementFixture();
+  rotated.gltf.nodes[0].rotation = [0, 0.3826834323650898, 0, 0.9238795325112867];
+  throwsMsg(
+    () => prepareSceneEdit(base, rotated, {op: 'append', transform: {scale: [3, 1, 1]}}),
+    /would shear/,
+    'shearing composition rejected',
+  );
+  throwsMsg(
+    () =>
+      prepareSceneEdit(base, rep, {
+        op: 'append',
+        transform: {matrix: [1, 0, 0, 0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+      }),
+    /affine TRS matrix/,
+    'projective matrix rejected',
+  );
+  const spareRot = prepareSceneEdit(base, rep, {
+    op: 'append',
+    replacementTarget: 'Spare',
+    transform: {rotation: [0, 0, 0, 1.0009]},
+  });
+  assert.deepEqual(spareRot.model.gltf.nodes[6].rotation, [0, 0, 0, 1], 'quaternion normalized');
+  // Invalid active scene index fails instead of writing holes.
+  const badScene = structuredClone(base);
+  badScene.gltf.scene = 3;
+  throwsMsg(
+    () => prepareSceneEdit(badScene, rep, {op: 'append'}),
+    /Invalid active scene/,
+    'invalid active scene',
+  );
+  // Malformed replacement bufferView range cannot alias the base BIN.
+  const evil = replacementFixture();
+  evil.gltf.bufferViews[0].byteOffset = -168;
+  throwsMsg(
+    () => prepareSceneEdit(base, evil, {op: 'append'}),
+    /Invalid bufferView byte range/,
+    'negative replacement bufferView offset',
+  );
+  // Replace on a scene-less base and bad replacement roots fail cleanly.
+  const sceneless = structuredClone(base);
+  delete sceneless.gltf.scenes;
+  delete sceneless.gltf.scene;
+  throwsMsg(
+    () => prepareSceneEdit(sceneless, rep, {target: 'Table', replacement: rep}),
+    /^Error: Invalid node reference$/,
+    'replace on a scene-less base',
+  );
+  for (const badRoot of [-6, 99]) {
+    const badRep = replacementFixture();
+    badRep.gltf.scenes[0].nodes = [badRoot];
+    throwsMsg(
+      () => prepareSceneEdit(base, badRep, {target: 'Table', replacement: badRep}),
+      /^Error: Invalid node reference$/,
+      `replacement root ${badRoot}`,
+    );
+  }
+  // Malformed TRS outside the edited subtree does not block an edit (NaN only there).
+  const shortTrs = structuredClone(base);
+  shortTrs.gltf.nodes[2].rotation = [0, 0];
+  assert.doesNotThrow(() => prepareSceneEdit(shortTrs, rep, {op: 'append', parent: 'Counter'}));
+
+  // Repeated replace stays bounded (compaction reclaims the old subtree).
+  let cycled: GLBData = base;
+  const sizes: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    cycled = prepareSceneEdit(cycled, rep, {target: 'Table', replacement: rep}).model;
+    sizes.push(cycled.bin.byteLength, cycled.gltf.nodes.length);
+  }
+  assert.deepEqual(sizes.slice(2), sizes.slice(0, sizes.length - 2), 'replace does not grow');
+
+  // SceneEditor: receipts, reject, multi-step undo.
+  let current: GLBData = base;
+  const host = {
+    getLoadedModel: () => current,
+    async loadModel(m: GLBData) {
+      current = m;
+    },
+  };
+  const editor = new SceneEditor(host);
+  const p1 = await editor.previewEdit({op: 'append', parent: 'Counter', replacement: rep});
+  assert.deepEqual(p1.targets, ['Counter']);
+  assert.equal(p1.op, 'append');
+  const r1 = await editor.rejectEdit();
+  assert.equal(r1.status, 'rejected');
+  assert.deepEqual(current.gltf, base.gltf);
+  await editor.previewEdit({op: 'append', replacement: rep});
+  editor.acceptEdit();
+  const afterAppend = current;
+  const p2 = await editor.previewEdit({op: 'remove', target: 'Lamp'});
+  assert.deepEqual(p2.targets, ['Lamp']);
+  assert.equal(p2.op, 'remove');
+  editor.acceptEdit();
+  assert.equal(summarize(current).nodes.some((n) => n.name === 'Lamp'), false);
+  await editor.undoEdit();
+  assert.deepEqual(current.gltf, afterAppend.gltf, 'undo of remove restores it exactly');
+  await editor.undoEdit();
+  assert.deepEqual(current.gltf, base.gltf, 'undo of append removes it');
+  const bad = await editor.previewEdit({op: 'remove', target: 'Nope'});
+  assert.equal(bad.status, 'rejected');
+  assert.match(bad.errors[0], /absent or ambiguous/);
+  await editor.dispose();
+
+  // editSandboxedNode: op/parent/transform, remove without script.
+  const fakeSandbox = {
+    async compile() {
+      return {glbData: rep};
+    },
+    hydrate(model: GLBData) {
+      return {glbData: model};
+    },
+  };
+  const currentScene = {glbData: base} as any;
+  const sAppend = await editSandboxedNode(
+    fakeSandbox as any,
+    currentScene,
+    {op: 'append', parent: 'Counter', transform: {translation: [0, 1, 0]}, replacementScript: 'x'},
+    {},
+  );
+  assert.equal(sAppend.receipt.applied, true);
+  assert.deepEqual(sAppend.receipt.targets, ['Counter']);
+  assert.equal(sAppend.receipt.op, 'append');
+  assert.deepEqual((sAppend.scene as any).glbData.gltf.nodes[1].children, [2, 6]);
+  const sRemove = await editSandboxedNode(
+    fakeSandbox as any,
+    currentScene,
+    {op: 'remove', target: 'Lamp'},
+    {},
+  );
+  assert.deepEqual(sRemove.receipt.targets, ['Lamp']);
+  assert.deepEqual((sRemove.scene as any).glbData.gltf.nodes[0].children, [1, 5]);
+  await assert.rejects(
+    editSandboxedNode(
+      fakeSandbox as any,
+      currentScene,
+      {op: 'remove', target: 'Lamp', replacementScript: 'x'} as any,
+      {},
+    ),
+    /does not take/,
+  );
+}
+
+async function main() {
+  await runSemantics();
+  await runGoldenParity();
+  console.log('scene_edits_ops_test: all tests passed');
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
