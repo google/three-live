@@ -813,7 +813,9 @@ export interface ThreeLiveAttributes {
   /**
    * A-la-carte domain kits loaded inside the script sandbox before the scene
    * script runs (comma- or space-separated): "mechanical", "architecture",
-   * "industrial", "science", "interior", or "all".
+   * "industrial", "science", "interior", "landscape", "furniture", or "all",
+   * plus the optional add-ons "cad" (`three-live-cad.min.js`) and "lighting"
+   * (`three-live-lighting.min.js`).
    */
   'kits'?: string;
   /** Lower bounds for camera orbit ("theta phi radius"). */

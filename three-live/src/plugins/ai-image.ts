@@ -20,9 +20,11 @@ import {
   type AIChatContentPart,
   type AIChatMessage,
   type AIEditableElement,
+  type CompiledScene,
   currentSource,
   dryRunCompile,
   type EditSceneResult,
+  executeCompiled,
   extractScript,
   MAX_HISTORY,
   MAX_SCRIPT_BYTES,
@@ -977,12 +979,37 @@ export async function compileFromImage(
   let warnings: string[] = [];
   let repairs = 0;
   let visualTurnsUsed = 0;
-  let bestCandidate: {code: string; warnings: string[]; model: unknown} | null =
-    null;
+  let bestCandidate: {
+    code: string;
+    warnings: string[];
+    model: unknown;
+    compiled?: CompiledScene;
+  } | null = null;
+  // Sandbox compiles still referenced (active / best candidate), reused for
+  // the final hot-swap; superseded ones are released right away.
+  let activeCompiled: CompiledScene | undefined;
+  const pool = new Set<CompiledScene>();
+  const prune = () => {
+    for (const c of pool) {
+      if (c === activeCompiled || c === bestCandidate?.compiled) continue;
+      pool.delete(c);
+      c.release();
+    }
+  };
+  const releaseAll = () => {
+    activeCompiled = undefined;
+    bestCandidate = bestCandidate && {...bestCandidate, compiled: undefined};
+    prune();
+  };
 
   const evalCandidate = async (
     candidate: string,
-  ): Promise<{err: string; warn: string[]; model: unknown}> => {
+  ): Promise<{
+    err: string;
+    warn: string[];
+    model: unknown;
+    compiled?: CompiledScene;
+  }> => {
     if (!candidate) {
       return {
         err: 'The model reply did not contain a scene script.',
@@ -1007,6 +1034,7 @@ export async function compileFromImage(
         signal,
         'compileFromImage',
       );
+      if (res.compiled) pool.add(res.compiled);
       const warn = [...res.warnings];
       const summary = sceneSummary(res.model);
       if (
@@ -1016,13 +1044,14 @@ export async function compileFromImage(
         warn.push('[TL204] Node with userData.xr is missing a unique .name.');
       }
       if (summary.meshes === 0) {
+        prune();
         return {
           err: 'The generated scene contains no meshes.',
           warn,
           model: null,
         };
       }
-      return {err: '', warn, model: res.model};
+      return {err: '', warn, model: res.model, compiled: res.compiled};
     } catch (caught: unknown) {
       checkSig();
       const e = caught as {name?: string; message?: string} | null;
@@ -1065,10 +1094,17 @@ export async function compileFromImage(
       warnings = ev.warn;
       if (!error) {
         activeModel = ev.model;
+        activeCompiled = ev.compiled;
         if (!bestCandidate) {
-          bestCandidate = {code, warnings: [...warnings], model: ev.model};
+          bestCandidate = {
+            code,
+            warnings: [...warnings],
+            model: ev.model,
+            compiled: ev.compiled,
+          };
         }
       }
+      prune();
       if (!error && warnings.length === 0) break;
       if (turn < maxRepairs) {
         repairs++;
@@ -1083,6 +1119,7 @@ export async function compileFromImage(
       code = bestCandidate.code;
       warnings = bestCandidate.warnings;
       activeModel = bestCandidate.model;
+      activeCompiled = bestCandidate.compiled;
       error = '';
     }
 
@@ -1139,11 +1176,16 @@ export async function compileFromImage(
             checkSig();
           }
         }
-        if (ev.err || ev.warn.length > warnings.length) break;
+        if (ev.err || ev.warn.length > warnings.length) {
+          prune();
+          break;
+        }
 
         code = candCode;
         warnings = ev.warn;
         activeModel = ev.model;
+        activeCompiled = ev.compiled;
+        prune();
         visualTurnsUsed++;
         el.fireEvent?.('three-live-image-progress', {
           phase: 'visual',
@@ -1154,14 +1196,25 @@ export async function compileFromImage(
         });
       }
     }
+  } catch (e: unknown) {
+    releaseAll();
+    throw e;
   } finally {
     options.signal?.removeEventListener('abort', onOuterAbort);
     if (el.__tlAiAbort === ctrl) el.__tlAiAbort = null;
   }
 
-  if (!error && !options.dryRun) {
+  const finalCompiled = error ? undefined : activeCompiled;
+  activeCompiled = finalCompiled;
+  bestCandidate = null;
+  prune();
+  if (error || options.dryRun) {
+    releaseAll();
+  } else {
     try {
-      await el.executeScript(code);
+      // Loads the validated dry-run model instead of compiling `code` again.
+      await executeCompiled(el, code, finalCompiled);
+      pool.clear();
       if (prevSource.trim()) {
         const history: string[] = (el.__tlAiHistory ??= []);
         history.push(prevSource);

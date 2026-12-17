@@ -25,7 +25,7 @@
 
 ## Domain Kits Quick Reference (7 Kits, 86 Geometries, 28 Helpers)
 
-Opt in via `<three-live kits="architecture,interior,...">` (or `kits="all"`), or import `three-live/kits/<name>`:
+Opt in via `<three-live kits="architecture,interior,...">` (or `kits="all"`), or import `three-live/kits/<name>`. Add-ons load the same way: `kits="cad"` (`three-live-cad.min.js`: `CSG`, `ExtrudeGeometry`, `TextGeometry`, ...) and `kits="lighting"` (`three-live-lighting.min.js`: `AOBaker`).
 
 - **`THREE.Architecture`** (`kits="architecture"`): `WallGeometry`, `WallNetworkGeometry`, `SlabGeometry`, `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `WindowGeometry`, `RailingGeometry`, `WallHandrailGeometry`, `ColumnGeometry`, `ArchwayGeometry`, `createDoorGroup`, `createWindowGroup`, `createElevatorGroup`, `createCeilingGroup`, `createWallHandrailGroup`, `createRecessedCove`, `createRecessedLinearChannel`
 - **`THREE.Interior`** (`kits="interior"`): `CabinetGeometry`, `CabinetRunGeometry`, `CountertopGeometry`, `MirrorGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `BathAccessoryGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`, `ApplianceGeometry`, `LightFixtureGeometry`, `FireplaceGeometry`, `ClosetSystemGeometry`, `createMaterial`, `createCabinetGroup`, `createCabinetRunGroup`, `createToiletGroup`, `createVanityGroup`, `createMirrorGroup`, `createBathAccessoryGroup`, `createShowerGroup`, `createLightFixtureGroup`

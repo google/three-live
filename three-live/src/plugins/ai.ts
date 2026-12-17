@@ -29,6 +29,7 @@ import {
   checkPluginCapability,
   getSharedRegistry,
   hasPluginCapability,
+  type PrecompiledScript,
   type ThreeLivePlugin,
 } from '../plugin';
 import {
@@ -42,6 +43,7 @@ import {
   installTextureSupport,
   onElementCompiled,
   onElementRun,
+  texturePackToken,
   withElementTexturePack,
 } from './ai-texture';
 import {
@@ -185,6 +187,7 @@ export interface AIEditableElement {
     script: string,
     signal?: AbortSignal,
   ): Promise<{model: unknown; warnings: string[]}>;
+  __tlPrecompiledScript?: PrecompiledScript;
   fireEvent?(type: string, detail?: unknown): void;
   editScene?: (
     instruction: string,
@@ -714,13 +717,42 @@ export function sceneSummary(model: unknown): {
   return {meshNames, meshes, unnamedXrNodes};
 }
 
+/** Result of {@link dryRunCompile}. */
+export interface DryRunResult {
+  model: unknown;
+  warnings: string[];
+  /**
+   * The compiled scene, ready to hot-swap via {@link executeCompiled} without
+   * a second sandbox compile (absent for custom `compileScript` hosts).
+   */
+  compiled?: CompiledScene;
+}
+
+/** A dry-run compile that can be committed to the live scene once. */
+export interface CompiledScene extends PrecompiledScript {
+  /**
+   * Inputs the compile depended on (sandbox, kits, limits, texture pack); a
+   * mismatch at commit time forces a recompile.
+   */
+  readonly inputs: readonly unknown[];
+}
+
+function compileInputs(el: AIEditableElement): unknown[] {
+  return [
+    el.sandbox ?? 'worker',
+    (el.scriptKits ?? []).join(),
+    el.sandboxLimits ?? getSharedRegistry().sandboxLimits ?? null,
+    ...texturePackToken(el as unknown as AITextureElement),
+  ];
+}
+
 /** Compiles `script` in the element's sandbox without touching the live scene. */
 export function dryRunCompile(
   el: AIEditableElement,
   script: string,
   signal?: AbortSignal,
   caller = 'editScene',
-): Promise<{model: unknown; warnings: string[]}> {
+): Promise<DryRunResult> {
   if (typeof el.compileScript === 'function') {
     if (signal?.aborted) {
       return Promise.reject(signal.reason ?? new Error(`${caller} aborted`));
@@ -736,21 +768,33 @@ export function dryRunCompile(
     );
   }
   const warnings: string[] = [];
+  const texEl = el as unknown as AITextureElement;
   return new Promise((resolve, reject) => {
     let handle: {terminate?: () => void} | void;
     let done = false;
-    const finish = (fn: () => void) => {
+    let released = false;
+    let sawTransforms = false;
+    // Live callbacks of a kept (animated) worker, routed by the host on commit.
+    // tslint:disable-next-line:no-any Script runner callback shapes.
+    let live: {onUpdateTransforms?: (t: any) => void; onError?: (e: Error) => void; onToast?: (m: string) => void} | null = null;
+    const terminate = () => {
+      if (released) return;
+      released = true;
+      try {
+        handle?.terminate?.();
+      } catch {}
+    };
+    const finish = (fn: () => void, keep = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      try {
-        handle?.terminate?.();
-      } catch {}
+      if (!keep) terminate();
       fn();
     };
-    const effectiveLimits =
-      el.sandboxLimits ?? getSharedRegistry().sandboxLimits ?? null;
+    const inputs = compileInputs(el);
+    const sandbox = inputs[0] as string;
+    const effectiveLimits = inputs[2] as CompileLimits | null;
     const dryRunTimeoutMs = Math.max(
       DRY_RUN_TIMEOUT_MS,
       (typeof effectiveLimits?.timeoutMs === 'number'
@@ -772,34 +816,61 @@ export function dryRunCompile(
     );
     if (signal?.aborted) return onAbort();
     signal?.addEventListener('abort', onAbort, {once: true});
+    const onModelReady = (model: unknown) => {
+      // Keep the worker only for scenes that keep animating after the first
+      // frame; static scenes are done once the model is ready.
+      const keep = /\banimate\b/.test(script) || sawTransforms;
+      const compiled: CompiledScene = {
+        code: script,
+        model,
+        sandbox,
+        inputs,
+        handle: keep ? {terminate} : null,
+        bind: (cb) => {
+          live = cb;
+        },
+        release: terminate,
+      };
+      finish(() => resolve({model, warnings, compiled}), keep);
+    };
     Promise.resolve(
-      runner.execute(
-        script,
-        el.sandbox ?? 'worker',
-        {
-          onModelReady: (model: unknown) =>
-            finish(() => resolve({model, warnings})),
-          onError: (err: Error) =>
-            finish(() =>
-              reject(err instanceof Error ? err : new Error(String(err))),
-            ),
-          onToast: (msg: string) => {
-            if (warnings.length < 20) warnings.push(String(msg));
+      // The pack must ride along so the reused model matches executeScript().
+      withElementTexturePack(texEl, () =>
+        getSharedRegistry().scriptRunner.execute(
+          script,
+          sandbox,
+          {
+            onModelReady,
+            onUpdateTransforms: (t: unknown) => {
+              sawTransforms = true;
+              live?.onUpdateTransforms?.(t);
+            },
+            onError: (err: Error) => {
+              const e = err instanceof Error ? err : new Error(String(err));
+              if (done) live?.onError?.(e);
+              else finish(() => reject(e));
+            },
+            onToast: (msg: string) => {
+              if (done) live?.onToast?.(String(msg));
+              else if (warnings.length < 20) warnings.push(String(msg));
+            },
           },
-        },
-        {
-          allowClientScripts: true,
-          kits: el.scriptKits?.length ? el.scriptKits : undefined,
-          ...(effectiveLimits ? {limits: effectiveLimits} : {}),
-        },
+          {
+            allowClientScripts: true,
+            kits: el.scriptKits?.length ? el.scriptKits : undefined,
+            ...(effectiveLimits ? {limits: effectiveLimits} : {}),
+            // Hand back GLBData (no binary GLB encode) so the accepted model
+            // can be loaded as-is instead of being compiled again.
+            transferMode: 'structured',
+          },
+        ),
       ),
     ).then(
       (h) => {
         handle = h;
-        if (done) {
-          try {
-            h?.terminate?.();
-          } catch {}
+        if (released) {
+          released = false;
+          terminate();
         }
       },
       (err) =>
@@ -808,6 +879,40 @@ export function dryRunCompile(
         ),
     );
   });
+}
+
+type CompileLimits = Readonly<{timeoutMs?: number; [k: string]: unknown}>;
+
+/**
+ * Hot-swaps `code` into the live scene through `el.executeScript()` (so every
+ * wrapper, hook, capability check, and event still runs), loading the model
+ * from `compiled` instead of compiling the same script again when it is
+ * still valid: same code, sandbox, kits, limits, and texture pack. Falls back
+ * to a regular compile otherwise.
+ */
+export async function executeCompiled(
+  el: AIEditableElement,
+  code: string,
+  compiled?: CompiledScene | null,
+): Promise<unknown> {
+  const now = compileInputs(el);
+  const usable =
+    !!compiled &&
+    compiled.code === code &&
+    compiled.model != null &&
+    compiled.inputs.length === now.length &&
+    compiled.inputs.every((v, i) => v === now[i]);
+  if (!usable) compiled?.release();
+  el.__tlPrecompiledScript = usable ? compiled : undefined;
+  try {
+    return await el.executeScript(code);
+  } finally {
+    // Not consumed (no script host, capability denied, custom executeScript).
+    if (compiled && el.__tlPrecompiledScript === compiled) {
+      el.__tlPrecompiledScript = undefined;
+      compiled.release();
+    }
+  }
 }
 
 /** Longest selection forwarded to a model. */
@@ -947,8 +1052,12 @@ export async function editScene(
   let error = '';
   let warnings: string[] = [];
   let repairs = 0;
+  // The accepted candidate's sandbox compile, reused for the hot-swap.
+  let compiled: CompiledScene | undefined;
   try {
     for (let turn = 0; turn <= maxRepairs; turn++) {
+      compiled?.release();
+      compiled = undefined;
       const reply = await provider.complete({messages, signal});
       if (signal.aborted) throw signal.reason;
       const edited = applySceneEdit(maskedSource, reply);
@@ -966,6 +1075,7 @@ export async function editScene(
         try {
           const res = await dryRunCompile(el, code, signal);
           warnings = res.warnings;
+          compiled = res.compiled;
           const summary = sceneSummary(res.model);
           if (summary.meshes === 0) {
             error = 'The edited scene contains no meshes.';
@@ -1004,14 +1114,20 @@ export async function editScene(
         );
       }
     }
+  } catch (e: unknown) {
+    compiled?.release();
+    throw e;
   } finally {
     options.signal?.removeEventListener('abort', onOuterAbort);
     if (el.__tlAiAbort === ctrl) el.__tlAiAbort = null;
   }
 
-  if (!error && !options.dryRun) {
+  if (error || options.dryRun) {
+    compiled?.release();
+  } else {
     try {
-      await el.executeScript(code);
+      // Loads the validated dry-run model instead of compiling `code` again.
+      await executeCompiled(el, code, compiled);
       const history: string[] = (el.__tlAiHistory ??= []);
       history.push(source);
       if (history.length > MAX_HISTORY) history.shift();

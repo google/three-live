@@ -409,12 +409,13 @@ const SANDBOX_KIT_NAMES: readonly string[] = [
 /** Optional add-on authoring bundles loadable via `kits` (not part of `three-live-kits.min.js`). */
 const SANDBOX_ADDON_BUNDLES: Readonly<Record<string, {file: string; namespace: string}>> = {
   lighting: {file: 'three-live-lighting.min.js', namespace: 'AOBaker'},
+  cad: {file: 'three-live-cad.min.js', namespace: 'TextGeometry'},
 };
 
 /**
  * Normalizes a `kits` attribute value (comma- or space-separated) or list into
  * unique lowercase kit names. `all` subsumes every individual domain kit (while
- * preserving optional add-ons like `lighting`). Unknown names are kept so the
+ * preserving optional add-ons like `lighting` and `cad`). Unknown names are kept so the
  * sandbox can reject them with a clear error.
  */
 export function parseSandboxKits(
@@ -432,7 +433,7 @@ export function parseSandboxKits(
 
 /**
  * Overrides the IIFE bundle URL for one domain kit (`architecture`, ...,
- * `landscape`, `furniture`, `lighting`, or `all`). Pass `null` to fall back to
+ * `landscape`, `furniture`, `lighting`, `cad`, or `all`). Pass `null` to fall back to
  * deriving it next to the engine bundle.
  */
 export function setSandboxKitSrc(name: string, src: string | null): void {
@@ -488,7 +489,7 @@ function resolveSandboxKitSrcs(
     if (!isAll && SANDBOX_KIT_NAMES.indexOf(name) < 0 && !addon) {
       throw new Error(`SecurityError: Unknown domain kit "${name}".`);
     }
-    // `architecture` -> `Architecture`, `lighting` -> `AOBaker`.
+    // `architecture` -> `Architecture`, `lighting` -> `AOBaker`, `cad` -> `TextGeometry`.
     if (addon) {
       if (hostNs[addon.namespace]) continue;
     } else if (

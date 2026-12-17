@@ -752,7 +752,7 @@ function renderLlmsDiscoverabilitySummary(kitCatalog, attrCatalog) {
   const lines = [
     `## Domain Kits Quick Reference (${kitCatalog.length} Kits, ${totalGeos} Geometries, ${totalCreators} Helpers)`,
     '',
-    'Opt in via `<three-live kits="architecture,interior,...">` (or `kits="all"`), or import `three-live/kits/<name>`:',
+    'Opt in via `<three-live kits="architecture,interior,...">` (or `kits="all"`), or import `three-live/kits/<name>`. Add-ons load the same way: `kits="cad"` (`three-live-cad.min.js`: `CSG`, `ExtrudeGeometry`, `TextGeometry`, ...) and `kits="lighting"` (`three-live-lighting.min.js`: `AOBaker`).',
     '',
   ];
 
