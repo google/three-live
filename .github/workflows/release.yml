@@ -712,7 +712,7 @@ jobs:
           import ThreeLiveCompiler
           import ThreeLiveKernels
 
-          guard ThreeLiveKernels.abiVersion == 1, ThreeLiveKernels.kernelCount == 33 else {
+          guard ThreeLiveKernels.abiVersion == 1, ThreeLiveKernels.kernelCount == 34 else {
               fatalError("Resolved ThreeLiveKernels did not expose expected ABI v1 descriptor table")
           }
 
