@@ -31,10 +31,16 @@ final class DomainFixturesN11ParityTests: XCTestCase {
       .deletingLastPathComponent() // ios
       .deletingLastPathComponent() // mobile
       .deletingLastPathComponent() // repo root
-    let fixtureURL = repoRoot
+    let spmURL = repoRoot
       .appendingPathComponent("evals")
       .appendingPathComponent("fixtures")
       .appendingPathComponent(filename)
+    var candidates: [URL] = [spmURL]
+    if let resourceURL = Bundle(for: Self.self).resourceURL {
+      candidates.append(resourceURL.appendingPathComponent("evals/fixtures").appendingPathComponent(filename))
+      candidates.append(resourceURL.appendingPathComponent(filename))
+    }
+    let fixtureURL = candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? spmURL
     return try String(contentsOf: fixtureURL, encoding: .utf8)
   }
 
