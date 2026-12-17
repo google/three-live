@@ -44,8 +44,9 @@ const KIT_SPECS = [
     file: 'three-live/src/kits/architecture.ts',
     bundle: 'three-live-kit-architecture.min.js',
     importPath: 'three-live/kits/architecture',
-    summary: 'Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, elevators, and recessed ceiling coves/channels.',
+    summary: 'Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, elevators, and recessed ceiling coves, tray ceilings & channels.',
     notes: [
+      '`createCeilingGroup(options?: CeilingGroupOptions, materials?)` supports rectangular and polygonal (including L-shaped) rooms with upward-recessed `coves` and first-class stepped/beveled 1- or 2-tier `tray` ceilings (`tray: true` or `CeilingTraySpec` with `profile: \'stepped\' | \'beveled\'`, `tiers: 1 | 2`, `inset`, `recessDepth`, and concealed perimeter `userData.xr.lighting` LED uplighting).',
       '`createRecessedCove(options?: RecessedCoveOptions)` returns a geometry named `RecessedCoveGeometry` (`profile: \'slot\' | \'shelf\' | \'recessed-led\'`) recessed upward above the ceiling plane (`y >= 0`) with `geometry.userData.cutout` matching `SlabGeometry` openings.',
       '`createRecessedLinearChannel(options?: RecessedLinearChannelOptions)` returns a geometry named `RecessedLinearChannelGeometry` (plaster-in channel + mud flanges + diffuser lens) with `geometry.userData.cutout` for `SlabGeometry`.',
       'Use `THREE.Architecture.materials(geometry, spec)` to map named slots (e.g. `frame`, `glass`, `hardware`, `extFrame`, `intFrame`, `track`, `reveal`) cleanly onto multi-group kit geometries.',

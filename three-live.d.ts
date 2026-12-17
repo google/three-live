@@ -112,6 +112,8 @@ export {
   type CeilingCoveStyle,
   type CeilingCutout,
   type CeilingGroupOptions,
+  type CeilingTrayProfile,
+  type CeilingTraySpec,
   type ColumnOptions,
   type DoorGroupOptions,
   type DoorHandleStyle,
