@@ -616,7 +616,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     addQuad(matIdx: number, a: V3, b: V3, c: V3, d: V3, uvA?: [number, number], uvB?: [number, number], uvC?: [number, number], uvD?: [number, number]): void;
     addDoubleQuad(matIdx: number, a: V3, b: V3, c: V3, d: V3, uvA?: [number, number], uvB?: [number, number], uvC?: [number, number], uvD?: [number, number]): void;
     addBox(matIdx: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, uvScale?: number): void;
-    addOrientedBox(matIdx: number, center: V3, ax: V3, ay: V3, az: V3, hx: number, hy: number, hz: number, uvScale?: number, rotateUv90?: boolean): void;
+    addOrientedBox(matIdx: number, center: V3, ax: V3, ay: V3, az: V3, hx: number, hy: number, hz: number, uvScale?: number, rotateUv90?: boolean, posZMat?: number, negZMat?: number): void;
     triCount(): number;
     applyTo(geom: any): void;
   }
@@ -707,6 +707,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       hz: number,
       uvScale = 1,
       rotateUv90 = false,
+      posZMat = matIdx,
+      negZMat = matIdx,
     ) => {
       const s = uvScale > 1e-5 ? uvScale : 1;
       const sx = v3Scale(ax, hx);
@@ -727,9 +729,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const sUv1: [number, number] = rotateUv90 ? [0, uZ] : [uZ, 0];
       const sUv2: [number, number] = rotateUv90 ? [uY, uZ] : [uZ, uY];
       // +Z front
-      addQuad(matIdx, pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1), fUv0, fUv1, fUv2, fUv3);
+      addQuad(posZMat, pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1), fUv0, fUv1, fUv2, fUv3);
       // -Z back
-      addQuad(matIdx, pt(1, -1, -1), pt(-1, -1, -1), pt(-1, 1, -1), pt(1, 1, -1), fUv0, fUv1, fUv2, fUv3);
+      addQuad(negZMat, pt(1, -1, -1), pt(-1, -1, -1), pt(-1, 1, -1), pt(1, 1, -1), fUv0, fUv1, fUv2, fUv3);
       // +X right
       addQuad(matIdx, pt(1, -1, 1), pt(1, -1, -1), pt(1, 1, -1), pt(1, 1, 1), fUv0, sUv1, sUv2, fUv3);
       // -X left
@@ -2817,9 +2819,14 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   ): {innerRadius: number; outerRadius: number; reliefHeight: number} => {
     const so: TerrainRadialSkirtOptions =
       skirtInput && typeof skirtInput === 'object' ? skirtInput : {};
-    const defInner = Math.max(1.0, Math.hypot(lotHalfW, lotHalfD) * 0.95);
+    const minHalf = Math.min(lotHalfW, lotHalfD);
+    const defInner = Math.max(1.0, Math.hypot(lotHalfW, lotHalfD) * 1.02);
     const innerR = clamp(num(so.innerRadius, defInner), 0.5, 400);
     const outerR = clamp(num(so.outerRadius, Math.max(innerR * 3.5, 65)), innerR + 1.0, 1000);
+    // Anchor ring 0 strictly inside the rectangular lot inradius (tucked under the perimeter
+    // earth skirt) so there is zero open void on any rectangular lot (even 24x12), while
+    // `innerR` acts as the relief-onset radius outside the lot perimeter.
+    const r0 = Math.min(innerR, Math.max(0.5, minHalf * 0.85));
     const relief = clamp(num(so.reliefHeight, 3.2), 0, 80);
     const falloff = clamp(num(so.falloff, 1.6), 0.5, 4.0);
     const defRings = detail === 'low' ? 6 : detail === 'high' ? 16 : 10;
@@ -2848,11 +2855,18 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       return t * t * (3 - 2 * t);
     };
 
+    const hasBridge = innerR > r0 + 0.05;
+    const bridgeRings = hasBridge ? Math.max(1, Math.min(2, Math.floor(rings * 0.25))) : 0;
+    const outerRings = Math.max(1, rings - bridgeRings);
     const ringCount = rings + 1;
     const radii = new Float64Array(ringCount);
     for (let ri = 0; ri < ringCount; ri++) {
-      const t = ri / rings;
-      radii[ri] = lerp(innerR, outerR, Math.pow(t, 1.35));
+      if (bridgeRings > 0 && ri <= bridgeRings) {
+        radii[ri] = lerp(r0, innerR, ri / bridgeRings);
+      } else {
+        const u = (ri - bridgeRings) / outerRings;
+        radii[ri] = lerp(hasBridge ? innerR : r0, outerR, Math.pow(u, 1.35));
+      }
     }
 
     const xs = new Float64Array(ringCount * segs);
@@ -2861,26 +2875,35 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     // Tuck inner ring 12 cm below lot grade (inside default 0.6 m perimeter earth skirt)
     // so the context skirt never forms a flat coplanar ring overlapping lot props (TL308).
     const innerDrop = 0.12;
+    const tuckAtInner = hasBridge ? innerDrop - 0.015 : innerDrop;
     for (let ri = 0; ri < ringCount; ri++) {
-      const t = ri / rings;
+      const isBridge = bridgeRings > 0 && ri <= bridgeRings;
+      const uBridge = bridgeRings > 0 ? ri / bridgeRings : 0;
+      const u = isBridge ? 0 : (ri - bridgeRings) / outerRings;
       const r = radii[ri];
-      const env = smoothstep(0, 0.35, t) * Math.pow(t, falloff * 0.5);
-      const rimEase = 1 - 0.15 * smoothstep(0.82, 1.0, t);
+      const env = isBridge ? 0 : smoothstep(0, 0.35, u) * Math.pow(u, falloff * 0.5);
+      const rimEase = isBridge ? 1 : 1 - 0.15 * smoothstep(0.82, 1.0, u);
       for (let si = 0; si < segs; si++) {
         const th = (si / segs) * TAU;
         const x = Math.cos(th) * r;
         const z = Math.sin(th) * r;
-        let hSum = 0;
-        for (let hi = 0; hi < harm.length; hi++) {
-          const [af, rf, phA, phR, w] = harm[hi];
-          const wave = Math.sin(th * af + phA) * Math.cos(t * Math.PI * rf + phR);
-          hSum += w * (0.5 + 0.5 * wave);
-        }
-        // Subtle angular undulation beyond ring 0 ensures organic low-poly slope (never a flat shelf)
-        const baseLift = relief > 1e-4 ? smoothstep(0, 0.25, t) * (innerDrop + 0.14 * (0.4 + 0.6 * hSum)) : 0;
-        let y = baseY - innerDrop + baseLift + relief * env * rimEase * hSum;
-        if (elevFn) {
-          y += num(elevFn(x, z), 0) * env;
+        let y: number;
+        if (isBridge) {
+          y = baseY - innerDrop + 0.015 * uBridge;
+        } else {
+          let hSum = 0;
+          for (let hi = 0; hi < harm.length; hi++) {
+            const [af, rf, phA, phR, w] = harm[hi];
+            const wave = Math.sin(th * af + phA) * Math.cos(u * Math.PI * rf + phR);
+            hSum += w * (0.5 + 0.5 * wave);
+          }
+          // Subtle angular undulation beyond innerR ensures organic low-poly slope (never a flat shelf)
+          const baseLift =
+            relief > 1e-4 ? smoothstep(0, 0.25, u) * (tuckAtInner + 0.14 * (0.4 + 0.6 * hSum)) : 0;
+          y = baseY - tuckAtInner + baseLift + relief * env * rimEase * hSum;
+          if (elevFn) {
+            y += (num(elevFn(x, z), baseY) - baseY) * env;
+          }
         }
         if (Math.abs(x) <= lotHalfW + 0.15 && Math.abs(z) <= lotHalfD + 0.15 && y > baseY - 0.06) {
           y = baseY - innerDrop;
@@ -3181,19 +3204,20 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       );
     }
 
+    let edgeSum = 0;
+    let edgeCount = 0;
+    for (let ix = 0; ix < cols; ix++) {
+      edgeSum += gridY[ix] + gridY[segZ * cols + ix];
+      edgeCount += 2;
+    }
+    for (let iz = 1; iz < segZ; iz++) {
+      edgeSum += gridY[iz * cols] + gridY[iz * cols + segX];
+      edgeCount += 2;
+    }
+    const avgEdgeY = edgeCount > 0 ? edgeSum / edgeCount : 0;
+
     let radialMeta: {innerRadius: number; outerRadius: number; reliefHeight: number} | undefined;
     if (wantRadialSkirt && opts.radialSkirt) {
-      let edgeSum = 0;
-      let edgeCount = 0;
-      for (let ix = 0; ix < cols; ix++) {
-        edgeSum += gridY[ix] + gridY[segZ * cols + ix];
-        edgeCount += 2;
-      }
-      for (let iz = 1; iz < segZ; iz++) {
-        edgeSum += gridY[iz * cols] + gridY[iz * cols + segX];
-        edgeCount += 2;
-      }
-      const avgEdgeY = edgeCount > 0 ? edgeSum / edgeCount : 0;
       radialMeta = emitRadialSkirt(
         b,
         contextMatIdx,
@@ -3220,6 +3244,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         maxCorner: {position: [width * 0.5, gridY[rows * cols - 1], depth * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
       },
       elevationRange: [minY, maxY],
+      edgeElevation: avgEdgeY,
       ...(radialMeta ? {radialSkirt: radialMeta} : {}),
     };
     if (clampedByBudget) {
@@ -3258,13 +3283,14 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const lotBaseY = Array.isArray(lotGeom.userData?.frames?.base?.position)
           ? num(lotGeom.userData.frames.base.position[1], 0)
           : 0;
+        const lotEdgeY = num(lotGeom.userData?.edgeElevation, lotBaseY);
         const sb = createBuilder(1);
         radialMeta = emitRadialSkirt(
           sb,
           0,
           width * 0.5,
           depth * 0.5,
-          lotBaseY,
+          lotEdgeY,
           opts.radialSkirt,
           uvScale,
           detail,
@@ -3274,10 +3300,17 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         sb.applyTo(skirtGeom);
         skirtGeom.userData = {
           materialSlots: ['context'],
-          frames: {base: {position: [0, lotBaseY, 0], normal: [0, -1, 0], up: [0, 0, 1]}},
+          frames: {base: {position: [0, lotEdgeY, 0], normal: [0, -1, 0], up: [0, 0, 1]}},
           radialSkirt: radialMeta,
         };
-        const skirtMesh = new Mesh(skirtGeom, materials(skirtGeom, materialSpec));
+        const skirtDepth = clamp(num(opts.skirtDepth, 0.6), 0, 50);
+        const contextSlotIdx = skirtDepth > 0 ? 2 : 1;
+        const skirtMatSpec = Array.isArray(materialSpec)
+          ? materialSpec[contextSlotIdx] !== undefined
+            ? materialSpec[contextSlotIdx]
+            : materialSpec[0]
+          : materialSpec;
+        const skirtMesh = new Mesh(skirtGeom, materials(skirtGeom, skirtMatSpec));
         skirtMesh.name = `${tName}_context_skirt`;
         skirtMesh.castShadow = false;
         skirtMesh.receiveShadow = true;
@@ -4417,7 +4450,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const c = poly[(i + 1) % poly.length];
         area2 += a[0] * c[1] - c[0] * a[1];
       }
-      if (area2 > 0) poly.reverse();
+      if (Math.abs(area2) < 1e-6) {
+        const hw = width * 0.5;
+        const hd = depth * 0.5;
+        poly = [[-hw, hd], [hw, hd], [hw, -hd], [-hw, -hd]];
+      } else if (area2 > 0) {
+        poly.reverse();
+      }
 
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (let i = 0; i < poly.length; i++) {
@@ -4466,18 +4505,42 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           {s: sB1, t: tb, xz: toXZ(sB1, tb)},
           {s: sA1, t: tb, xz: toXZ(sA1, tb)},
         ];
-        const q0 = rawCorners[0].xz, q1 = rawCorners[1].xz, q2 = rawCorners[2].xz;
-        // Outward +Y requires (q1 - q0) x (q2 - q0) pointing +Y => crossXZ = dx1*dz2 - dz1*dx2 < 0
-        const crossXZ = (q1[0] - q0[0]) * (q2[1] - q0[1]) - (q1[1] - q0[1]) * (q2[0] - q0[0]);
-        const ring = crossXZ > 0 ? [rawCorners[0], rawCorners[3], rawCorners[2], rawCorners[1]] : rawCorners;
+        // Compute signed 2D shoelace area over all 4 corners (handles sharp vertices where q0 === q1)
+        let quadArea2 = 0;
+        for (let k = 0; k < 4; k++) {
+          const a = rawCorners[k].xz;
+          const c = rawCorners[(k + 1) & 3].xz;
+          quadArea2 += a[0] * c[1] - c[0] * a[1];
+        }
+        if (Math.abs(quadArea2) < 1e-8) return;
+        // Outward +Y in XZ requires CCW from +Y => quadArea2 < 0
+        const ordered = quadArea2 > 0 ? [rawCorners[0], rawCorners[3], rawCorners[2], rawCorners[1]] : rawCorners;
+        // Deduplicate coincident consecutive vertices (triangle tips) to avoid zero-area cap triangles
+        const ring: Array<{s: number; t: number; xz: [number, number]}> = [];
+        for (let k = 0; k < 4; k++) {
+          const c = ordered[k];
+          const prev = ring.length > 0 ? ring[ring.length - 1] : null;
+          if (!prev || Math.hypot(c.xz[0] - prev.xz[0], c.xz[1] - prev.xz[1]) > 1e-5) {
+            ring.push(c);
+          }
+        }
+        if (ring.length > 2 && Math.hypot(ring[0].xz[0] - ring[ring.length - 1].xz[0], ring[0].xz[1] - ring[ring.length - 1].xz[1]) <= 1e-5) {
+          ring.pop();
+        }
+        if (ring.length < 3) return;
         const topV: V3[] = ring.map((c) => [c.xz[0], yTop, c.xz[1]]);
         const botV: V3[] = ring.map((c) => [c.xz[0], yDeckBot, c.xz[1]]);
         const uvs: Array<[number, number]> = ring.map((c) => [c.s, c.t]);
         // Top (+Y) & Bottom (-Y) with wood grain along u (= plank run axis s)
-        b.addQuad(0, topV[0], topV[1], topV[2], topV[3], uvs[0], uvs[1], uvs[2], uvs[3]);
-        b.addQuad(0, botV[3], botV[2], botV[1], botV[0], uvs[3], uvs[2], uvs[1], uvs[0]);
-        for (let k = 0; k < 4; k++) {
-          const kn = (k + 1) & 3;
+        if (ring.length === 3) {
+          b.addTri(0, topV[0], topV[1], topV[2], uvs[0], uvs[1], uvs[2]);
+          b.addTri(0, botV[2], botV[1], botV[0], uvs[2], uvs[1], uvs[0]);
+        } else {
+          b.addQuad(0, topV[0], topV[1], topV[2], topV[3], uvs[0], uvs[1], uvs[2], uvs[3]);
+          b.addQuad(0, botV[3], botV[2], botV[1], botV[0], uvs[3], uvs[2], uvs[1], uvs[0]);
+        }
+        for (let k = 0; k < ring.length; k++) {
+          const kn = (k + 1) % ring.length;
           const eLen = Math.hypot(ring[kn].xz[0] - ring[k].xz[0], ring[kn].xz[1] - ring[k].xz[1]);
           if (eLen < 1e-5) continue;
           b.addQuad(0, botV[k], botV[kn], topV[kn], topV[k], [0, 0], [eLen, 0], [eLen, boardThickness], [0, boardThickness]);
@@ -4701,7 +4764,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     frameSlotIdx: {posts: number; hardware: number},
     leafSlotIdx: {boards: number; posts: number; hardware: number; backing: number},
     opts: GateOptions,
-    leafOffset: V3,
+    pivotLocal: boolean,
     staticSwingRad = 0,
   ): {
     width: number;
@@ -4740,13 +4803,32 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const latch: GateLatchStyle =
       opts.latch === 'thumb' || opts.latch === 'none' ? opts.latch : 'lever';
 
+    // Keep entire leaf assembly (boards + Z-frame) cleanly centered inside [-halfP + 7 mm, +halfP - 7 mm]
+    // so both faces clear post depth without TL308 coplanar overlap or hinge-post clipping when swinging open.
+    const maxLeafHalfZ = Math.max(0.012, halfP - 0.007);
+    const effBoardT = doubleSided
+      ? Math.min(thickness, Math.max(0.008, (maxLeafHalfZ - 0.006) * 0.72))
+      : Math.min(thickness, Math.max(0.008, maxLeafHalfZ * 1.1));
+    const frameHalfT = doubleSided
+      ? Math.max(0.004, Math.min(0.016, maxLeafHalfZ - effBoardT - 0.002))
+      : Math.max(0.004, Math.min(0.016, (2 * maxLeafHalfZ - effBoardT - 0.002) * 0.5));
+    const dblFaceDist = doubleSided ? frameHalfT + effBoardT * 0.5 + 0.002 : 0;
+    const halfSingleStack = (effBoardT + 0.002 + frameHalfT * 2) * 0.5;
+    const singleBoardZ = doubleSided ? 0 : halfSingleStack - effBoardT * 0.5;
+    const frameZ = doubleSided ? 0 : -halfSingleStack + frameHalfT;
+    const leafFrontZ = doubleSided ? dblFaceDist + effBoardT * 0.5 : halfSingleStack;
+    const leafBackZ = -leafFrontZ;
+    const capHalfZ = topCap ? Math.min(halfP - 0.006, leafFrontZ + 0.004) : leafFrontZ;
+
     const hw = width * 0.5;
     const hingeSign = hinge === 'right' ? 1 : -1;
     const swingSign = (hinge === 'left' ? 1 : -1) * (swingDirection === 'in' ? 1 : -1);
     const swingRad = swingSign * openAngleDeg * DEG2RAD;
     const hingeX = hingeSign * hw;
-    const hingeZ = swingDirection === 'out' ? halfP * 0.65 : -halfP * 0.65;
+    const hingeMag = Math.min(halfP - 0.004, Math.max(halfP * 0.65, capHalfZ + 0.002));
+    const hingeZ = swingDirection === 'out' ? hingeMag : -hingeMag;
     const pivot: V3 = [hingeX, 0, hingeZ];
+    const leafOffset: V3 = pivotLocal ? pivot : [0, 0, 0];
     const hasBacking = style === 'shiplap';
     const capH = 0.035;
     const postTopY = height + 0.04;
@@ -4783,8 +4865,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
     if (latch !== 'none') {
       const latchPostFaceX = -hingeSign * hw;
-      const sx0 = Math.min(latchPostFaceX, latchPostFaceX + hingeSign * 0.014);
-      const sx1 = Math.max(latchPostFaceX, latchPostFaceX + hingeSign * 0.014);
+      const sx0 = Math.min(latchPostFaceX, latchPostFaceX + hingeSign * 0.010);
+      const sx1 = Math.max(latchPostFaceX, latchPostFaceX + hingeSign * 0.010);
       frameB.addBox(frameSlotIdx.hardware, sx0, latchY - 0.04, -0.022, sx1, latchY + 0.04, 0.022, 1);
     }
 
@@ -4814,6 +4896,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       y1: number,
       z1: number,
       rotateUv90 = false,
+      posZMat = matIdx,
+      negZMat = matIdx,
     ) => {
       const cxL = (x0 + x1) * 0.5;
       const cyL = (y0 + y1) * 0.5;
@@ -4829,12 +4913,12 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         Math.max(1e-4, (z1 - z0) * 0.5),
         1,
         rotateUv90,
+        posZMat,
+        negZMat,
       );
     };
 
     // 2. Gate leaf structural Z-frame (stiles, rails, diagonal brace)
-    const frameHalfT = doubleSided ? Math.min(0.016, halfP * 0.45) : Math.min(0.020, halfP * 0.5);
-    const frameZ = doubleSided ? 0 : -thickness * 0.5 - frameHalfT - 0.002;
     const stileW = 0.055;
     const railH = 0.065;
     const railY0 = leafBotY + 0.08;
@@ -4866,22 +4950,33 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
 
     // 3. Leaf boards / shiplap / pickets
-    const dblFaceDist = frameHalfT + thickness * 0.5 + 0.002;
     const sides: ReadonlyArray<readonly [number, number]> = doubleSided
       ? [[1, dblFaceDist], [-1, -dblFaceDist]]
-      : [[1, 0]];
+      : [[1, singleBoardZ]];
     const isVertShiplap = style === 'shiplap' && orientation === 'vertical';
-    const shClear = Math.max(0.002, 0.08 * thickness);
-    const shRem = Math.max(0.002, thickness - shClear);
-    const shBackHT = Math.min(thickness * 0.22, shRem * 0.45);
+    const shClear = Math.max(0.002, 0.08 * effBoardT);
+    const shRem = Math.max(0.002, effBoardT - shClear);
+    const shBackHT = Math.min(effBoardT * 0.22, shRem * 0.45);
     const shBoardHT = Math.max(0.0005, (shRem - shBackHT * 2) * 0.5);
-    const shBackOff = thickness * 0.5 - shBackHT;
-    const shBoardOff = thickness * 0.5 - shBoardHT;
+    const shBackOff = effBoardT * 0.5 - shBackHT;
+    const shBoardOff = effBoardT * 0.5 - shBoardHT;
 
     if (style === 'shiplap' && !isVertShiplap) {
       for (const [fSign, sLat] of sides) {
         const bkZ = sLat - fSign * shBackOff;
-        addLeafBox(leafSlotIdx.backing, leafX0, leafBotY, bkZ - shBackHT, leafX1, leafTopY, bkZ + shBackHT);
+        // Only the board-facing groove face receives backing slot; rear face + edges stay in boards (matching FenceGeometry)
+        addLeafBox(
+          leafSlotIdx.boards,
+          leafX0,
+          leafBotY,
+          bkZ - shBackHT,
+          leafX1,
+          leafTopY,
+          bkZ + shBackHT,
+          false,
+          fSign > 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+          fSign < 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+        );
       }
       const pitch = boardWidth + boardGap;
       const rows = Math.max(1, Math.min(32, Math.floor((leafSpanH + boardGap) / pitch)));
@@ -4896,7 +4991,18 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     } else if (isVertShiplap) {
       for (const [fSign, sLat] of sides) {
         const bkZ = sLat - fSign * shBackOff;
-        addLeafBox(leafSlotIdx.backing, leafX0, leafBotY, bkZ - shBackHT, leafX1, leafTopY, bkZ + shBackHT, true);
+        addLeafBox(
+          leafSlotIdx.boards,
+          leafX0,
+          leafBotY,
+          bkZ - shBackHT,
+          leafX1,
+          leafTopY,
+          bkZ + shBackHT,
+          true,
+          fSign > 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+          fSign < 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+        );
       }
       const grooveGap = Math.max(boardGap, 0.004);
       const count = Math.max(1, Math.min(32, Math.floor((leafSpanW + grooveGap) / (boardWidth + grooveGap))));
@@ -4914,7 +5020,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       for (let k = 0; k < count; k++) {
         const bx0 = leafX0 + k * (actualW + boardGap);
         for (const [, sLat] of sides) {
-          addLeafBox(leafSlotIdx.boards, bx0, leafBotY, sLat - thickness * 0.5, bx0 + actualW, leafTopY, sLat + thickness * 0.5, true);
+          addLeafBox(leafSlotIdx.boards, bx0, leafBotY, sLat - effBoardT * 0.5, bx0 + actualW, leafTopY, sLat + effBoardT * 0.5, true);
         }
       }
     } else {
@@ -4925,30 +5031,30 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const pW = Math.min(boardWidth, step * 0.72);
       const tipH = Math.min(pW * 0.65, leafSpanH * 0.14);
       const bodyTop = Math.max(leafBotY + 0.06, leafTopY - tipH);
+      const pht = effBoardT * 0.5;
+      const pZ0 = singleBoardZ - pht;
+      const pZ1 = singleBoardZ + pht;
       for (let k = 0; k < count; k++) {
         const pcx = leafX0 + (k + 0.5) * step;
         const phw = pW * 0.5;
-        const pht = thickness * 0.5;
-        addLeafBox(leafSlotIdx.boards, pcx - phw, leafBotY, -pht, pcx + phw, bodyTop, pht, true);
-        const lF = xformPt(pcx - phw, bodyTop, pht);
-        const rF = xformPt(pcx + phw, bodyTop, pht);
-        const tF = xformPt(pcx, leafTopY, pht);
-        const lB = xformPt(pcx - phw, bodyTop, -pht);
-        const rB = xformPt(pcx + phw, bodyTop, -pht);
-        const tB = xformPt(pcx, leafTopY, -pht);
+        addLeafBox(leafSlotIdx.boards, pcx - phw, leafBotY, pZ0, pcx + phw, bodyTop, pZ1, true);
+        const lF = xformPt(pcx - phw, bodyTop, pZ1);
+        const rF = xformPt(pcx + phw, bodyTop, pZ1);
+        const tF = xformPt(pcx, leafTopY, pZ1);
+        const lB = xformPt(pcx - phw, bodyTop, pZ0);
+        const rB = xformPt(pcx + phw, bodyTop, pZ0);
+        const tB = xformPt(pcx, leafTopY, pZ0);
         const u0 = bodyTop - leafBotY;
         leafB.addTri(leafSlotIdx.boards, lF, rF, tF, [u0, 0], [u0, pW], [u0 + tipH, phw]);
         leafB.addTri(leafSlotIdx.boards, rB, lB, tB, [u0, 0], [u0, pW], [u0 + tipH, phw]);
-        leafB.addQuad(leafSlotIdx.boards, lB, lF, tF, tB, [u0, 0], [u0, thickness], [u0 + tipH, thickness], [u0 + tipH, 0]);
-        leafB.addQuad(leafSlotIdx.boards, rF, rB, tB, tF, [u0, 0], [u0, thickness], [u0 + tipH, thickness], [u0 + tipH, 0]);
+        leafB.addQuad(leafSlotIdx.boards, lB, lF, tF, tB, [u0, 0], [u0, effBoardT], [u0 + tipH, effBoardT], [u0 + tipH, 0]);
+        leafB.addQuad(leafSlotIdx.boards, rF, rB, tB, tF, [u0, 0], [u0, effBoardT], [u0 + tipH, effBoardT], [u0 + tipH, 0]);
       }
     }
 
-    // Optional leaf top cap rail
-    const leafFrontZ = doubleSided ? dblFaceDist + thickness * 0.5 : thickness * 0.5;
-    const leafBackZ = doubleSided ? -(dblFaceDist + thickness * 0.5) : frameZ - frameHalfT;
+    // Optional leaf top cap rail (clamped >= 6 mm inside post depth to stay TL308-safe)
     if (topCap) {
-      addLeafBox(leafSlotIdx.posts, leafX0, leafTopY, leafBackZ - 0.006, leafX1, leafTopY + capH, leafFrontZ + 0.006);
+      addLeafBox(leafSlotIdx.posts, leafX0, leafTopY, -capHalfZ, leafX1, leafTopY + capH, capHalfZ);
     }
 
     // 4. Strap hinges & latch hardware on leaf
@@ -5034,7 +5140,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         {posts: 1, hardware: 2},
         {boards: 0, posts: 1, hardware: 2, backing: hasBacking ? 3 : 1},
         opts,
-        [0, 0, 0],
+        false,
         staticRad,
       );
       b.applyTo(this);
@@ -5099,24 +5205,21 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const bFrame = createBuilder(2); // 0: posts, 1: hardware
         const bLeaf = createBuilder(hasBacking ? 4 : 3); // 0: boards, 1: posts, 2: hardware, 3?: backing
 
-        // Precompute exact hinge pivot to emit leaf directly in pivot-local space
-        const width = clamp(num(opts.width, 1.05), 0.55, 3.0);
-        const postSize = clamp(num(opts.postSize, 0.10), 0.05, 0.25);
+        // Honor openFraction when interactive === false by baking staticSwingRad in pivot-local space
+        const openFrac = clamp(num(opts.openFraction, 0), 0, 1);
         const hinge: 'left' | 'right' = opts.hinge === 'right' ? 'right' : 'left';
         const swingDirection: 'in' | 'out' = opts.swingDirection === 'out' ? 'out' : 'in';
-        const pivot: V3 = [
-          (hinge === 'right' ? 1 : -1) * width * 0.5,
-          0,
-          (swingDirection === 'out' ? 1 : -1) * postSize * 0.5 * 0.65,
-        ];
+        const openAngleDeg = clamp(num(opts.openAngleDeg, 95), 15, 150);
+        const swingSign = (hinge === 'left' ? 1 : -1) * (swingDirection === 'in' ? 1 : -1);
+        const staticSwingRad = !interactive ? swingSign * openAngleDeg * DEG2RAD * openFrac : 0;
         const meta = emitGateParts(
           bFrame,
           bLeaf,
           {posts: 0, hardware: 1},
           {boards: 0, posts: 1, hardware: 2, backing: hasBacking ? 3 : 1},
           opts,
-          pivot,
-          0,
+          true,
+          staticSwingRad,
         );
 
         const frameGeom = new BufferGeometry();
@@ -5135,7 +5238,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const root = new Group();
         root.name = gName;
 
-        const frameMesh = new Mesh(frameGeom, materials(frameGeom, materialSpec));
+        const frameMatSpec = Array.isArray(materialSpec)
+          ? [
+              materialSpec[1] !== undefined ? materialSpec[1] : materialSpec[0],
+              materialSpec[2] !== undefined ? materialSpec[2] : materialSpec[materialSpec.length - 1],
+            ]
+          : materialSpec;
+        const frameMesh = new Mesh(frameGeom, materials(frameGeom, frameMatSpec));
         frameMesh.name = `${gName}_frame`;
         root.add(frameMesh);
 

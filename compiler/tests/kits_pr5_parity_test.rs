@@ -35,6 +35,28 @@ fn test_pr5_interior_and_landscape_kits_boa_parity_and_validation() {
         mirror.position.set(-4, 1.2, -3);
         scene.add(mirror);
 
+        // P1-3 regression: slim frameless backlit planar mirror (0 TL308)
+        const slimMirror = THREE.Interior.createMirrorGroup({
+            name: 'SlimBacklitMirror',
+            frame: 'none',
+            backlit: true,
+            depth: 0.010,
+            planarMirror: true,
+        });
+        slimMirror.position.set(-6.5, 1.2, -3);
+        scene.add(slimMirror);
+
+        // P1-2 regression: wide arch planar mirror (ear-clipped 100% +Z)
+        const wideArch = THREE.Interior.createMirrorGroup({
+            name: 'WideArchMirror',
+            shape: 'arch',
+            width: 1.5,
+            height: 0.9,
+            planarMirror: true,
+        });
+        wideArch.position.set(-9, 1.2, -3);
+        scene.add(wideArch);
+
         // I2: Curbless wet-room shower with partial glassWidth and dual showerheads
         const shower = THREE.Interior.createShowerGroup({
             name: 'WetShower',
@@ -98,7 +120,7 @@ fn test_pr5_interior_and_landscape_kits_boa_parity_and_validation() {
         deckMesh.position.set(2, 0, -4);
         scene.add(deckMesh);
 
-        // L2: Matching double-sided vertical shiplap interactive yard gate
+        // L2: Matching double-sided & single-sided (board, shiplap, picket) interactive yard gates (0 TL308)
         const gate = THREE.Landscape.createGateGroup({
             name: 'YardGate',
             style: 'shiplap',
@@ -114,9 +136,52 @@ fn test_pr5_interior_and_landscape_kits_boa_parity_and_validation() {
         gate.position.set(7.5, 0, 0);
         scene.add(gate);
 
+        const singleBoardGate = THREE.Landscape.createGateGroup({
+            name: 'SingleBoardGate',
+            style: 'board',
+            doubleSided: false,
+            width: 1.05,
+            height: 1.8,
+            hinge: 'left',
+            swingDirection: 'in',
+            openAngleDeg: 95,
+            latch: 'lever',
+        });
+        singleBoardGate.position.set(9.5, 0, 0);
+        scene.add(singleBoardGate);
+
+        const singleShiplapGate = THREE.Landscape.createGateGroup({
+            name: 'SingleShiplapGate',
+            style: 'shiplap',
+            orientation: 'vertical',
+            doubleSided: false,
+            width: 1.05,
+            height: 1.8,
+            hinge: 'right',
+            swingDirection: 'out',
+            openAngleDeg: 95,
+            latch: 'thumb',
+        });
+        singleShiplapGate.position.set(9.5, 0, 3);
+        scene.add(singleShiplapGate);
+
+        const singlePicketGate = THREE.Landscape.createGateGroup({
+            name: 'SinglePicketGate',
+            style: 'picket',
+            doubleSided: false,
+            width: 1.0,
+            height: 1.1,
+            hinge: 'left',
+            swingDirection: 'in',
+            openAngleDeg: 95,
+            latch: 'thumb',
+        });
+        singlePicketGate.position.set(7.5, 0, 3);
+        scene.add(singlePicketGate);
+
         // L3: Double-sided vertical shiplap fence on exact-multiple 24m run (10 exact bays, >= 2mm backing gap)
         const fenceGeom = new THREE.Landscape.FenceGeometry({
-            path: [[-12, 0, -8], [12, 0, -8]],
+            path: [[-12, 0, -5.5], [12, 0, -5.5]],
             style: 'shiplap',
             orientation: 'vertical',
             doubleSided: true,
@@ -128,12 +193,12 @@ fn test_pr5_interior_and_landscape_kits_boa_parity_and_validation() {
         fenceMesh.name = 'RearFence';
         scene.add(fenceMesh);
 
-        // L4: Composable lot terrain + non-shadow-casting boundsIgnore radial horizon skirt
+        // L4 & P0-1 regression: 24x12 rectangular lot terrain + zero-void non-shadow-casting boundsIgnore radial horizon skirt
         const terrain = THREE.Landscape.createTerrainGroup({
             name: 'SiteTerrain',
             width: 24,
-            depth: 20,
-            radialSkirt: { innerRadius: 16, outerRadius: 70, reliefHeight: 3.5, seed: 5 },
+            depth: 12,
+            radialSkirt: true,
         });
         terrain.position.set(0, -0.02, 0);
         scene.add(terrain);

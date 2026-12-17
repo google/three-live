@@ -1541,32 +1541,47 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return pts;
   }
 
-  /** Single-sided +Z planar polygon in XY for real-time `planarMirror` reflective glass surfaces. */
+  /** Single-sided +Z planar polygon in XY (ear-clipped) for real-time `planarMirror` reflective glass surfaces. */
   function rawPlanarPolyXY(xyPts: readonly [number, number][], z: number): RawBuf {
     const b = newBuf();
-    const clean: [number, number][] = [];
+    const dedup: [number, number][] = [];
     for (let i = 0; i < xyPts.length; i++) {
       const p = xyPts[i];
-      const prev = clean.length > 0 ? clean[clean.length - 1] : null;
+      const prev = dedup.length > 0 ? dedup[dedup.length - 1] : null;
       if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 0.0008) {
-        clean.push([p[0], p[1]]);
+        dedup.push([p[0], p[1]]);
       }
     }
     if (
-      clean.length > 2 &&
-      Math.hypot(clean[0][0] - clean[clean.length - 1][0], clean[0][1] - clean[clean.length - 1][1]) <= 0.0008
+      dedup.length > 2 &&
+      Math.hypot(dedup[0][0] - dedup[dedup.length - 1][0], dedup[0][1] - dedup[dedup.length - 1][1]) <= 0.0008
     ) {
-      clean.pop();
+      dedup.pop();
     }
-    if (clean.length < 3) return b;
+    if (dedup.length < 3) return b;
     let area2 = 0;
-    for (let i = 0; i < clean.length; i++) {
-      const a = clean[i],
-        c = clean[(i + 1) % clean.length];
+    for (let i = 0; i < dedup.length; i++) {
+      const a = dedup[i],
+        c = dedup[(i + 1) % dedup.length];
       area2 += a[0] * c[1] - c[0] * a[1];
     }
     if (Math.abs(area2) < 1e-10) return b;
-    if (area2 < 0) clean.reverse();
+    if (area2 < 0) dedup.reverse();
+
+    // Strip strictly collinear intermediate vertices so ear-clipping never stalls on flat shoulders
+    const crossXY = (a: [number, number], bPt: [number, number], c: [number, number]) =>
+      (bPt[0] - a[0]) * (c[1] - a[1]) - (bPt[1] - a[1]) * (c[0] - a[0]);
+    const clean: [number, number][] = [];
+    for (let i = 0; i < dedup.length; i++) {
+      const pa = dedup[(i + dedup.length - 1) % dedup.length];
+      const pb = dedup[i];
+      const pc = dedup[(i + 1) % dedup.length];
+      if (Math.abs(crossXY(pa, pb, pc)) > 1e-10) {
+        clean.push(pb);
+      }
+    }
+    if (clean.length < 3) return b;
+
     let minX = Infinity,
       maxX = -Infinity,
       minY = Infinity,
@@ -1579,18 +1594,60 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
     const invW = 1 / Math.max(1e-5, maxX - minX);
     const invH = 1 / Math.max(1e-5, maxY - minY);
-    const p0 = clean[0];
-    const u0 = (p0[0] - minX) * invW;
-    const v0 = (p0[1] - minY) * invH;
-    for (let i = 1; i < clean.length - 1; i++) {
-      const p1 = clean[i],
-        p2 = clean[i + 1];
+
+    // Ear-clipping triangulation in XY (guarantees 100% +Z CCW triangles on concave silhouettes like wide arches)
+    const polyIdx = clean.map((_, i) => i);
+    const tris: [number, number, number][] = [];
+    const ptInTri = (p: [number, number], a: [number, number], bPt: [number, number], c: [number, number]) => {
+      const c1 = crossXY(a, bPt, p);
+      const c2 = crossXY(bPt, c, p);
+      const c3 = crossXY(c, a, p);
+      return c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9;
+    };
+    let guard = polyIdx.length * polyIdx.length + 10;
+    while (polyIdx.length > 3 && guard-- > 0) {
+      let clipped = false;
+      const m = polyIdx.length;
+      for (let i = 0; i < m; i++) {
+        const ia = polyIdx[(i + m - 1) % m];
+        const ib = polyIdx[i];
+        const ic = polyIdx[(i + 1) % m];
+        const pa = clean[ia],
+          pb = clean[ib],
+          pc = clean[ic];
+        if (crossXY(pa, pb, pc) <= 1e-10) continue;
+        let hasInside = false;
+        for (let k = 0; k < m; k++) {
+          const ik = polyIdx[k];
+          if (ik === ia || ik === ib || ik === ic) continue;
+          if (ptInTri(clean[ik], pa, pb, pc)) {
+            hasInside = true;
+            break;
+          }
+        }
+        if (!hasInside) {
+          tris.push([ia, ib, ic]);
+          polyIdx.splice(i, 1);
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) break;
+    }
+    if (polyIdx.length === 3 && crossXY(clean[polyIdx[0]], clean[polyIdx[1]], clean[polyIdx[2]]) > 1e-10) {
+      tris.push([polyIdx[0], polyIdx[1], polyIdx[2]]);
+    }
+
+    for (const [ia, ib, ic] of tris) {
+      const p0 = clean[ia],
+        p1 = clean[ib],
+        p2 = clean[ic];
       pushTri(
         b,
         p0[0], p0[1], z,
         p1[0], p1[1], z,
         p2[0], p2[1], z,
-        u0, v0,
+        (p0[0] - minX) * invW, (p0[1] - minY) * invH,
         (p1[0] - minX) * invW, (p1[1] - minY) * invH,
         (p2[0] - minX) * invW, (p2[1] - minY) * invH,
         0, 0, 1,
@@ -2318,6 +2375,64 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         outerBot[j][0], yBot, outerBot[j][1],
         outerBot[i][0], yBot, outerBot[i][1],
         0.5, 0.5, u1, 0, u0, 0,
+        0, -1, 0,
+      );
+    }
+    return b;
+  }
+
+  /** Watertight open-center hollow ring/shroud along Y `[y0, y1]` between outer & inner CCW XZ loops. */
+  function rawHollowRingY(
+    outerBot: readonly [number, number][],
+    outerTop: readonly [number, number][],
+    innerBot: readonly [number, number][],
+    innerTop: readonly [number, number][],
+    y0: number,
+    y1: number,
+  ): RawBuf {
+    const b = newBuf();
+    const n = outerTop.length;
+    if (n < 3 || y1 - y0 < 1e-5) return b;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const u0 = i / n,
+        u1 = (i + 1) / n;
+      // Outer wall (outward normal)
+      pushQuad(
+        b,
+        outerBot[i][0], y0, outerBot[i][1],
+        outerBot[j][0], y0, outerBot[j][1],
+        outerTop[j][0], y1, outerTop[j][1],
+        outerTop[i][0], y1, outerTop[i][1],
+        u0, 0, u1, 0, u1, 1, u0, 1,
+      );
+      // Inner cavity wall (inward normal)
+      pushQuad(
+        b,
+        innerTop[i][0], y1, innerTop[i][1],
+        innerTop[j][0], y1, innerTop[j][1],
+        innerBot[j][0], y0, innerBot[j][1],
+        innerBot[i][0], y0, innerBot[i][1],
+        u0, 1, u1, 1, u1, 0, u0, 0,
+      );
+      // Top annulus rim (+Y normal)
+      pushQuad(
+        b,
+        outerTop[i][0], y1, outerTop[i][1],
+        outerTop[j][0], y1, outerTop[j][1],
+        innerTop[j][0], y1, innerTop[j][1],
+        innerTop[i][0], y1, innerTop[i][1],
+        u0, 0, u1, 0, u1, 1, u0, 1,
+        0, 1, 0,
+      );
+      // Bottom annulus rim (-Y normal)
+      pushQuad(
+        b,
+        innerBot[i][0], y0, innerBot[i][1],
+        innerBot[j][0], y0, innerBot[j][1],
+        outerBot[j][0], y0, outerBot[j][1],
+        outerBot[i][0], y0, outerBot[i][1],
+        u0, 0, u1, 0, u1, 1, u0, 1,
         0, -1, 0,
       );
     }
@@ -4804,7 +4919,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const usePlanar = Boolean(split?.planarGlass);
     const glassTarget = split?.glassParts ?? parts;
     const ledTarget = split?.ledParts ?? parts;
-    const frontLedGap = split?.ledParts ? 0.0056 : 0.0005;
+    // Seat frontLit diffuser bar flush (0.5 mm) against mirror glass with 5.5 mm depth when split,
+    // so there is zero visible air gap AND the +Z front face clears zGlassFront by 6.0 mm (TL308-safe).
+    const frontLedGap = 0.0005;
+    const frontLedDepth = split?.ledParts ? 0.0055 : 0.002;
     const totalMirrorThick = medicineCabinet
       ? Math.max(0.08, mD)
       : frame === 'none'
@@ -4824,10 +4942,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           ox1 = cx + ow * 0.5;
         const oy0 = cy - oh * 0.5,
           oy1 = cy + oh * 0.5;
-        ledTarget.push({buf: rawBox(ox0, ox1, oy1 - bandW, oy1, zFace, zFace + 0.002), slot: 'emissive'});
-        ledTarget.push({buf: rawBox(ox0, ox1, oy0, oy0 + bandW, zFace, zFace + 0.002), slot: 'emissive'});
-        ledTarget.push({buf: rawBox(ox0, ox0 + bandW, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
-        ledTarget.push({buf: rawBox(ox1 - bandW, ox1, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox1, oy1 - bandW, oy1, zFace, zFace + frontLedDepth), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox1, oy0, oy0 + bandW, zFace, zFace + frontLedDepth), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox0 + bandW, oy0 + bandW, oy1 - bandW, zFace, zFace + frontLedDepth), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox1 - bandW, ox1, oy0 + bandW, oy1 - bandW, zFace, zFace + frontLedDepth), slot: 'emissive'});
       } else {
         // Build perimeter frosted LED ring strip along the mirror silhouette
         const outerL = makeMirrorLoopXY(cx, cy, ow, oh, bandShape, segs);
@@ -4848,7 +4966,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
                 [ix0, iy0],
               ],
               zFace,
-              zFace + 0.002,
+              zFace + frontLedDepth,
             ),
             slot: 'emissive',
           });
@@ -4910,8 +5028,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (frame === 'none') {
       const gLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
       if (usePlanar) {
-        // Slim backing substrate >= 6.5 mm behind reflective planar face to prevent TL308 coplanar overlap
-        const zSub1 = Math.max(zFront0 + 0.002, zGlassFront - 0.0065);
+        // Keep substrate +Z >= 6 mm ahead of backlit halo front (zBack + 0.010) AND >= 6.5 mm behind planar mirror glass (TL308-safe)
+        const minSub1 = backlit && !recessed ? zBack + 0.016 : zFront0 + 0.002;
+        const zSub1 = Math.max(minSub1, zGlassFront - 0.0065);
+        zGlassFront = Math.max(zGlassFront, zSub1 + 0.0065);
         parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zSub1), slot: 'mirror_frame'});
         glassTarget.push({buf: rawPlanarPolyXY(gLoop, zGlassFront), slot: glassSlot});
       } else {
@@ -5955,11 +6075,19 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             baseRx = -Math.min(hw - 0.20, 0.58 - hw);
           }
         }
-        const pairSpread = Math.min(0.28, Math.max(0.18, hw - 0.22));
+        const pairSpreadX = Math.min(0.28, Math.max(0.18, hw - 0.22));
+        const pairSpreadZ = Math.min(0.28, Math.max(0.18, hd - 0.22));
         for (let ci = 0; ci < ceilingHeads.length; ci++) {
           const ch = ceilingHeads[ci];
-          const rx = ceilingHeads.length === 1 ? baseRx : (ci === 0 ? -pairSpread : pairSpread);
-          const rz = baseRz;
+          // Spread dual ceiling heads parallel to fixtureWall so baseRx/baseRz wall-arm clearance is preserved
+          const rx =
+            ceilingHeads.length === 1 || fixtureWall !== 'back'
+              ? baseRx
+              : clamp(baseRx + (ci === 0 ? -pairSpreadX : pairSpreadX), -hw + 0.16, hw - 0.16);
+          const rz =
+            ceilingHeads.length === 1 || fixtureWall === 'back'
+              ? baseRz
+              : clamp(baseRz + (ci === 0 ? -pairSpreadZ : pairSpreadZ), -hd + 0.16, hd - 0.16);
           staticParts.push({buf: rawCylinder(rx, ry + 0.015, rz, 0.012, 0.012, dropLen, 10, 'y'), slot: 'metal'});
           if (ch === 'ceiling-rain-square') {
             staticParts.push({buf: rawBox(rx - 0.14, rx + 0.14, ry, ry + 0.014, rz - 0.14, rz + 0.14), slot: 'metal'});
@@ -7660,31 +7788,38 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const headH = clamp(h * 0.22, 0.08, 0.22);
       const capH = 0.026;
       const bodyTop = h - headH - capH;
-      const emitY0 = bodyTop + 0.004;
-      const emitY1 = h - capH - 0.004;
+      const emitY0 = bodyTop + 0.0055;
+      const emitY1 = h - capH - 0.0055;
       if (shape === 'square') {
         parts.push({buf: rawBox(-r - 0.016, r + 0.016, 0, baseH, -r - 0.016, r + 0.016), slot: 'metal'});
         parts.push({buf: rawBox(-r, r, baseH + sep, bodyTop, -r, r), slot: 'metal'});
         emTarget.push({buf: rawBox(-r * 0.84, r * 0.84, emitY0, emitY1, -r * 0.84, r * 0.84), slot: 'emissive'});
-        // 3 anti-glare horizontal louver fins around light head
+        // 3 open-center hollow square louver fins outside r * 0.86 so center cavity & PointLight stay unoccluded
+        const oS = r * 0.99;
+        const iS = r * 0.86;
+        const oSq: [number, number][] = [[oS, oS], [oS, -oS], [-oS, -oS], [-oS, oS]];
+        const iSq: [number, number][] = [[iS, iS], [iS, -iS], [-iS, -iS], [-iS, iS]];
         for (let li = 1; li <= 3; li++) {
           const ly = emitY0 + ((emitY1 - emitY0) * li) / 4;
-          parts.push({buf: rawBox(-r * 0.99, r * 0.99, ly - 0.004, ly + 0.004, -r * 0.99, r * 0.99), slot: 'metal'});
+          parts.push({buf: rawHollowRingY(oSq, oSq, iSq, iSq, ly - 0.004, ly + 0.004), slot: 'metal'});
         }
         parts.push({buf: rawBox(-r - 0.004, r + 0.004, h - capH, h, -r - 0.004, r + 0.004), slot: 'metal'});
       } else {
         parts.push({buf: rawCylinder(0, 0, 0, r + 0.016, r + 0.016, baseH, segs, 'y'), slot: 'metal'});
         parts.push({buf: rawCylinder(0, baseH + sep, 0, r, r, Math.max(0.05, bodyTop - baseH - sep), segs, 'y'), slot: 'metal'});
         emTarget.push({buf: rawCylinder(0, emitY0, 0, r * 0.84, r * 0.84, Math.max(0.03, emitY1 - emitY0), segs, 'y'), slot: 'emissive'});
+        // 3 open-center hollow annular louver rings outside r * 0.86 so center cavity & PointLight stay unoccluded
+        const oLoop = makePlanLoop(0, 0, r * 0.99, r * 0.99, 0, segs);
+        const iLoop = makePlanLoop(0, 0, r * 0.86, r * 0.86, 0, segs);
         for (let li = 1; li <= 3; li++) {
           const ly = emitY0 + ((emitY1 - emitY0) * li) / 4;
-          parts.push({buf: rawCylinder(0, ly - 0.004, 0, r * 0.99, r * 0.99, 0.008, segs, 'y'), slot: 'metal'});
+          parts.push({buf: rawHollowRingY(oLoop, oLoop, iLoop, iLoop, ly - 0.004, ly + 0.004), slot: 'metal'});
         }
         parts.push({buf: rawCylinder(0, h - capH, 0, r + 0.004, r + 0.004, capH, segs, 'y'), slot: 'metal'});
       }
       emitterPos = [0, (emitY0 + emitY1) * 0.5, 0];
     } else if (type === 'uplight') {
-      // Exterior ground/tree landscape spotlight housing grounded at y = 0 with stake/base, swivel yoke & angled cowl
+      // Exterior ground/tree landscape spotlight housing grounded at y = 0 with stake/base, swivel yoke & open-top angled cowl
       isExterior = true;
       const h = num(opts.height, 0.22, 0.10, 0.50);
       const dia = num(opts.diameter, 0.085, 0.04, 0.20);
@@ -7697,23 +7832,29 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       for (const sx of [-1, 1]) {
         parts.push({buf: rawBox(sx * (r + 0.003) - 0.005, sx * (r + 0.003) + 0.005, yokeY + 0.0105, yokeY + 0.052, -0.010, 0.010), slot: 'metal'});
       }
-      // Tilted lamp barrel + angled glare-shield cowl + recessed circular LED lens (aimed upward & slightly forward)
+      // Tilted lamp barrel + open-top hollow glare-shield cowl + unobstructed recessed circular LED lens
       const barrelLen = Math.max(0.08, h * 0.56);
       const tilt = 0.42; // ~24 deg off vertical (+Y toward +Z)
       const pivY = yokeY + 0.046;
       const bodyBuf = rotateBufX(rawCylinder(0, -barrelLen * 0.35, 0, r, r, barrelLen, segs, 'y'), tilt, 0, 0);
       translateBuf(bodyBuf, 0, pivY, 0);
       parts.push({buf: bodyBuf, slot: 'metal'});
-      // Angled top glare-shield shroud hood
+      // Open-top hollow cylindrical glare-shield shroud (inner radius > r * 0.82 leaves lens & beam completely unobstructed)
+      const cowlY0 = barrelLen * 0.65 + 0.0005;
+      const cowlY1 = cowlY0 + barrelLen * 0.28;
+      const cowlOutBot = makePlanLoop(0, 0, r + 0.003, r + 0.003, 0, segs);
+      const cowlOutTop = makePlanLoop(0, 0, r + 0.001, r + 0.001, 0, segs);
+      const cowlInBot = makePlanLoop(0, 0, r * 0.86, r * 0.86, 0, segs);
+      const cowlInTop = makePlanLoop(0, 0, r * 0.84, r * 0.84, 0, segs);
       const cowlBuf = rotateBufX(
-        rawCylinder(0, barrelLen * 0.65 + 0.0005, 0, r + 0.003, r * 0.94, barrelLen * 0.28, segs, 'y'),
+        rawHollowRingY(cowlOutBot, cowlOutTop, cowlInBot, cowlInTop, cowlY0, cowlY1),
         tilt,
         0,
         0,
       );
       translateBuf(cowlBuf, 0, pivY, 0);
       parts.push({buf: cowlBuf, slot: 'metal'});
-      // Circular recessed LED emitter lens near the top face of the barrel
+      // Circular recessed LED emitter lens seated inside the open hollow shroud (>= 6 mm above barrel top cap)
       const lensBuf = rotateBufX(
         rawCylinder(0, barrelLen * 0.65 + 0.006, 0, r * 0.78, r * 0.78, 0.006, segs, 'y'),
         tilt,
@@ -7722,7 +7863,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       );
       translateBuf(lensBuf, 0, pivY, 0);
       emTarget.push({buf: lensBuf, slot: 'emissive'});
-      emitterPos = [0, pivY + Math.cos(tilt) * barrelLen * 0.75, Math.sin(tilt) * barrelLen * 0.75];
+      // Position PointLight cleanly past the shroud mouth (>= 0.98 * barrelLen along tilted barrel axis)
+      emitterPos = [0, pivY + Math.cos(tilt) * barrelLen * 1.02, Math.sin(tilt) * barrelLen * 1.02];
     } else {
       // 'flush-mount'
       const style = opts.style ?? 'disc';
@@ -9407,6 +9549,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         mo.planarMirror &&
         !(typeof mo.planarMirror === 'object' && (mo.planarMirror as Record<string, unknown>)['enabled'] === false),
     );
+    const wantVanityMirrorLighting = Boolean(mo && (mo.backlit || mo.frontLit) && mo.lighting !== false);
+    const mirrorLightingSpec = wantVanityMirrorLighting
+      ? {
+          role: 'interior-lamp',
+          emissivePeak: 1.8,
+          duskThreshold: 10,
+          ...(typeof mo?.lighting === 'object' && mo.lighting ? mo.lighting : {}),
+        }
+      : null;
+    const delegateMirrorGroup = Boolean(mo && !isInteractiveMedCab && (wantVanityPlanar || wantVanityMirrorLighting));
     const upperMeta = emitVanityUpperParts(
       staticParts,
       opts,
@@ -9414,9 +9566,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       d,
       clearance + cabH,
       basins,
-      isInteractiveMedCab || wantVanityPlanar,
+      isInteractiveMedCab || delegateMirrorGroup,
     );
-    if (wantVanityPlanar && !isInteractiveMedCab && mo) {
+    if (delegateMirrorGroup && mo) {
       const mGap = num(mo.gap, 0.14, 0.04, 0.5);
       const mH = num(mo.height, 0.86, 0.35, 1.6);
       const mD = num(mo.depth, 0.032, 0.012, 0.22);
@@ -9473,10 +9625,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           x1 = mx + singleW * 0.5;
         const cabZ1 = zWall + mD - 0.018;
         if (mo.backlit && !mo.recessed) {
-          staticParts.push({
-            buf: rawBox(x0 + 0.015, x1 - 0.015, mY0 + 0.015, mY0 + mH - 0.015, zWall, zWall + 0.008),
-            slot: 'emissive',
-          });
+          const backLedG = new BufferGeometryBase();
+          finishGeom(backLedG, [
+            {buf: rawBox(x0 + 0.015, x1 - 0.015, mY0 + 0.015, mY0 + mH - 0.015, zWall, zWall + 0.008), slot: 'emissive'},
+          ]);
+          const backLedMesh = new Mesh(backLedG, resolveGroupMat(backLedG));
+          backLedMesh.name = mCount === 2 ? `${vName}_mirror${mi}_backlit_led` : `${vName}_mirror_backlit_led`;
+          if (mirrorLightingSpec) backLedMesh.userData.xr = {lighting: {...mirrorLightingSpec}};
+          root.add(backLedMesh);
         }
         // Hollow medicine cabinet box (sides, top, bottom, back, 2 interior glass shelves)
         const cz0 = mo.backlit && !mo.recessed ? zWall + 0.009 : zWall;
@@ -9495,6 +9651,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const hingeZ = r6(cabZ1 + 0.002);
         const dParts: TaggedPart[] = [];
         const dPlanarParts: TaggedPart[] = [];
+        const dLedParts: TaggedPart[] = [];
         let zDoorFace = 0.015;
         const dcx = (x0 + x1) * 0.5 - hingeX;
         if (mFrame !== 'none') {
@@ -9532,12 +9689,15 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             fx1 = x1 - hingeX - ins;
           const fy0 = mY0 + ins,
             fy1 = mY0 + mH - ins;
-          const zLedOff = wantVanityPlanar ? 0.0056 : 0.0005;
+          // Seated flush (0.5 mm) on mirror face with 5.5 mm depth => +Z clears zDoorFace by 6.0 mm (TL308-safe)
+          const zLed0 = zDoorFace + 0.0005;
+          const zLed1 = zDoorFace + 0.0060;
+          const frontLedTarget = wantVanityPlanar ? dLedParts : dParts;
           if (fx1 - fx0 > bw * 2.5 && fy1 - fy0 > bw * 2.5) {
-            dParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
+            frontLedTarget.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zLed0, zLed1), slot: 'emissive'});
+            frontLedTarget.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zLed0, zLed1), slot: 'emissive'});
+            frontLedTarget.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zLed0, zLed1), slot: 'emissive'});
+            frontLedTarget.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zLed0, zLed1), slot: 'emissive'});
           }
         }
         const doorName = `${vName}_mirrorDoor${mi}`;
@@ -9561,6 +9721,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         };
         const dMesh = new Mesh(doorG, resolveGroupMat(doorG));
         dMesh.name = `${doorName}_mesh`;
+        if (mo.frontLit && !wantVanityPlanar && mirrorLightingSpec) {
+          dMesh.userData.xr = {lighting: {...mirrorLightingSpec}};
+        }
         doorGroup.add(dMesh);
         if (dPlanarParts.length > 0) {
           const dpG = new BufferGeometryBase();
@@ -9577,6 +9740,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             },
           };
           doorGroup.add(dpMesh);
+        }
+        if (dLedParts.length > 0) {
+          const dlG = new BufferGeometryBase();
+          finishGeom(dlG, dLedParts);
+          const dlMesh = new Mesh(dlG, resolveGroupMat(dlG));
+          dlMesh.name = `${doorName}_led`;
+          if (mirrorLightingSpec) dlMesh.userData.xr = {lighting: {...mirrorLightingSpec}};
+          doorGroup.add(dlMesh);
         }
         root.add(doorGroup);
         medCabDoors.push(doorName);
@@ -9863,10 +10034,25 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             }
           : null;
 
-        const resolveGroupMat = (g: any): unknown => {
+        const resolveGroupMat = (g: any, combinedSlots?: readonly string[]): unknown => {
           if (materialSpec === undefined || materialSpec === null) return materials(g);
           if (typeof materialSpec === 'string') return createMaterial(materialSpec);
-          if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+          if (isMaterialInstance(materialSpec)) return materialSpec;
+          if (Array.isArray(materialSpec)) {
+            const subSlots: string[] = Array.isArray(g?.userData?.materialSlots) ? g.userData.materialSlots : [];
+            const defaults = materials(g);
+            const order = combinedSlots && combinedSlots.length > 0 ? combinedSlots : subSlots;
+            const resolved = subSlots.map((slot, si) => {
+              const ci = order.indexOf(slot);
+              const raw =
+                ci >= 0 && materialSpec[ci] !== undefined
+                  ? materialSpec[ci]
+                  : materialSpec[materialSpec.length - 1];
+              if (raw === undefined || raw === null) return defaults[si];
+              return isMaterialInstance(raw) ? raw : createMaterial(raw);
+            });
+            return resolved.length <= 1 ? (resolved[0] ?? defaults[0]) : resolved;
+          }
           if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
           return materialSpec;
         };
@@ -9885,15 +10071,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const sep = 0.0005;
           const cabZ1 = zWall + cabD - 0.018;
           const bodyParts: TaggedPart[] = [];
+          const backLedParts: TaggedPart[] = [];
           if (backlit && !recessed) {
-            const backLedG = new BufferGeometryBase();
-            finishGeom(backLedG, [
-              {buf: rawBox(x0 + 0.015, x1 - 0.015, 0.015, mH - 0.015, zWall, zWall + 0.008), slot: 'emissive'},
-            ]);
-            const backLedMesh = new Mesh(backLedG, resolveGroupMat(backLedG));
-            backLedMesh.name = `${mName}_backlit_led`;
-            if (lightingSpec) backLedMesh.userData.xr = {lighting: {...lightingSpec}};
-            root.add(backLedMesh);
+            backLedParts.push({
+              buf: rawBox(x0 + 0.015, x1 - 0.015, 0.015, mH - 0.015, zWall, zWall + 0.008),
+              slot: 'emissive',
+            });
           }
           const cz0 = backlit && !recessed ? zWall + 0.009 : zWall;
           bodyParts.push({buf: rawBox(x0, x0 + bt, 0, mH, cz0, cabZ1), slot: 'cabinet_box'});
@@ -9907,9 +10090,6 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           }
           const bodyG = new BufferGeometryBase();
           finishGeom(bodyG, bodyParts);
-          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
-          bodyMesh.name = `${mName}_body`;
-          root.add(bodyMesh);
 
           // Hinged interactive door at left edge
           const hingeX = r6(x0 + 0.002);
@@ -9971,31 +10151,52 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               fx1 = dx1 - ins;
             const fy0 = ins,
               fy1 = mH - ins;
-            const zLed0 = zDoorFace + 0.0056;
+            // Seated flush (0.5 mm) against mirror face with 5.5 mm depth => +Z clears zDoorFace by 6.0 mm (TL308-safe)
+            const zLed0 = zDoorFace + 0.0005;
+            const zLed1 = zDoorFace + 0.0060;
             if (fx1 - fx0 > bw * 2.5 && fy1 - fy0 > bw * 2.5) {
-              dLedParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zLed0, zLed0 + 0.002), slot: 'emissive'});
-              dLedParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
-              dLedParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
-              dLedParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zLed0, zLed1), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zLed0, zLed1), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zLed0, zLed1), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zLed0, zLed1), slot: 'emissive'});
             }
           }
           const dFrameG = new BufferGeometryBase();
           finishGeom(dFrameG, dFrameParts);
-          const dFrameMesh = new Mesh(dFrameG, resolveGroupMat(dFrameG));
+          const dGlassG = dGlassParts.length > 0 ? new BufferGeometryBase() : null;
+          if (dGlassG) finishGeom(dGlassG, dGlassParts);
+          const dLedG = dLedParts.length > 0 ? new BufferGeometryBase() : null;
+          if (dLedG) finishGeom(dLedG, dLedParts);
+          const backLedG = backLedParts.length > 0 ? new BufferGeometryBase() : null;
+          if (backLedG) finishGeom(backLedG, backLedParts);
+
+          const combinedSlots: string[] = [];
+          for (const g of [bodyG, dFrameG, dGlassG, dLedG, backLedG]) {
+            const sl: string[] = Array.isArray(g?.userData?.materialSlots) ? g.userData.materialSlots : [];
+            for (const s of sl) {
+              if (!combinedSlots.includes(s)) combinedSlots.push(s);
+            }
+          }
+          if (backLedG) {
+            const backLedMesh = new Mesh(backLedG, resolveGroupMat(backLedG, combinedSlots));
+            backLedMesh.name = `${mName}_backlit_led`;
+            if (lightingSpec) backLedMesh.userData.xr = {lighting: {...lightingSpec}};
+            root.add(backLedMesh);
+          }
+          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG, combinedSlots));
+          bodyMesh.name = `${mName}_body`;
+          root.add(bodyMesh);
+          const dFrameMesh = new Mesh(dFrameG, resolveGroupMat(dFrameG, combinedSlots));
           dFrameMesh.name = `${mName}_door_frame`;
           doorGroup.add(dFrameMesh);
-          if (dGlassParts.length > 0) {
-            const dGlassG = new BufferGeometryBase();
-            finishGeom(dGlassG, dGlassParts);
-            const dGlassMesh = new Mesh(dGlassG, resolveGroupMat(dGlassG));
+          if (dGlassG) {
+            const dGlassMesh = new Mesh(dGlassG, resolveGroupMat(dGlassG, combinedSlots));
             dGlassMesh.name = `${mName}_mirror_glass`;
             if (planarSpec) dGlassMesh.userData.xr = {planarMirror: {...planarSpec}};
             doorGroup.add(dGlassMesh);
           }
-          if (dLedParts.length > 0) {
-            const dLedG = new BufferGeometryBase();
-            finishGeom(dLedG, dLedParts);
-            const dLedMesh = new Mesh(dLedG, resolveGroupMat(dLedG));
+          if (dLedG) {
+            const dLedMesh = new Mesh(dLedG, resolveGroupMat(dLedG, combinedSlots));
             dLedMesh.name = `${mName}_led`;
             if (lightingSpec) dLedMesh.userData.xr = {lighting: {...lightingSpec}};
             doorGroup.add(dLedMesh);
@@ -10030,25 +10231,32 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             },
           );
           zGlassFront = info.zGlassFront;
-          if (bodyParts.length > 0) {
-            const bodyG = new BufferGeometryBase();
-            finishGeom(bodyG, bodyParts);
-            const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+          const bodyG = bodyParts.length > 0 ? new BufferGeometryBase() : null;
+          if (bodyG) finishGeom(bodyG, bodyParts);
+          const glassG = glassParts.length > 0 ? new BufferGeometryBase() : null;
+          if (glassG) finishGeom(glassG, glassParts);
+          const ledG = ledParts.length > 0 ? new BufferGeometryBase() : null;
+          if (ledG) finishGeom(ledG, ledParts);
+          const combinedSlots: string[] = [];
+          for (const g of [bodyG, glassG, ledG]) {
+            const sl: string[] = Array.isArray(g?.userData?.materialSlots) ? g.userData.materialSlots : [];
+            for (const s of sl) {
+              if (!combinedSlots.includes(s)) combinedSlots.push(s);
+            }
+          }
+          if (bodyG) {
+            const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG, combinedSlots));
             bodyMesh.name = `${mName}_body`;
             root.add(bodyMesh);
           }
-          if (glassParts.length > 0) {
-            const glassG = new BufferGeometryBase();
-            finishGeom(glassG, glassParts);
-            const glassMesh = new Mesh(glassG, resolveGroupMat(glassG));
+          if (glassG) {
+            const glassMesh = new Mesh(glassG, resolveGroupMat(glassG, combinedSlots));
             glassMesh.name = `${mName}_mirror_glass`;
             if (planarSpec) glassMesh.userData.xr = {planarMirror: {...planarSpec}};
             root.add(glassMesh);
           }
-          if (ledParts.length > 0) {
-            const ledG = new BufferGeometryBase();
-            finishGeom(ledG, ledParts);
-            const ledMesh = new Mesh(ledG, resolveGroupMat(ledG));
+          if (ledG) {
+            const ledMesh = new Mesh(ledG, resolveGroupMat(ledG, combinedSlots));
             ledMesh.name = `${mName}_led`;
             if (lightingSpec) ledMesh.userData.xr = {lighting: {...lightingSpec}};
             root.add(ledMesh);
@@ -10098,10 +10306,25 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           typeof opts.name === 'string' && opts.name.trim()
             ? opts.name.trim().slice(0, 64)
             : `BathAccessory${++bathAccessorySeq}`;
-        const resolveGroupMat = (g: any): unknown => {
+        const resolveGroupMat = (g: any, combinedSlots?: readonly string[]): unknown => {
           if (materialSpec === undefined || materialSpec === null) return materials(g);
           if (typeof materialSpec === 'string') return createMaterial(materialSpec);
-          if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+          if (isMaterialInstance(materialSpec)) return materialSpec;
+          if (Array.isArray(materialSpec)) {
+            const subSlots: string[] = Array.isArray(g?.userData?.materialSlots) ? g.userData.materialSlots : [];
+            const defaults = materials(g);
+            const order = combinedSlots && combinedSlots.length > 0 ? combinedSlots : subSlots;
+            const resolved = subSlots.map((slot, si) => {
+              const ci = order.indexOf(slot);
+              const raw =
+                ci >= 0 && materialSpec[ci] !== undefined
+                  ? materialSpec[ci]
+                  : materialSpec[materialSpec.length - 1];
+              if (raw === undefined || raw === null) return defaults[si];
+              return isMaterialInstance(raw) ? raw : createMaterial(raw);
+            });
+            return resolved.length <= 1 ? (resolved[0] ?? defaults[0]) : resolved;
+          }
           if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
           return materialSpec;
         };
@@ -10110,19 +10333,27 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const ledParts: TaggedPart[] = [];
         emitBathAccessoryParts(bodyParts, opts, ledParts);
 
+        const bodyG = bodyParts.length > 0 ? new BufferGeometryBase() : null;
+        if (bodyG) finishGeom(bodyG, bodyParts);
+        const ledG = ledParts.length > 0 ? new BufferGeometryBase() : null;
+        if (ledG) finishGeom(ledG, ledParts);
+        const combinedSlots: string[] = [];
+        for (const g of [bodyG, ledG]) {
+          const sl: string[] = Array.isArray(g?.userData?.materialSlots) ? g.userData.materialSlots : [];
+          for (const s of sl) {
+            if (!combinedSlots.includes(s)) combinedSlots.push(s);
+          }
+        }
+
         const root = new Group();
         root.name = aName;
-        if (bodyParts.length > 0) {
-          const bodyG = new BufferGeometryBase();
-          finishGeom(bodyG, bodyParts);
-          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+        if (bodyG) {
+          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG, combinedSlots));
           bodyMesh.name = `${aName}_body`;
           root.add(bodyMesh);
         }
-        if (ledParts.length > 0) {
-          const ledG = new BufferGeometryBase();
-          finishGeom(ledG, ledParts);
-          const ledMesh = new Mesh(ledG, resolveGroupMat(ledG));
+        if (ledG) {
+          const ledMesh = new Mesh(ledG, resolveGroupMat(ledG, combinedSlots));
           ledMesh.name = `${aName}_led`;
           if (opts.lighting !== false) {
             ledMesh.userData.xr = {
