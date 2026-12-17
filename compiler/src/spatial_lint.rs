@@ -1729,6 +1729,124 @@ struct PlanarFace {
     plane: f32,
     rect: [f32; 4],
     fill: f32,
+    tris: Vec<[[f32; 2]; 3]>,
+}
+
+/// Exact 2D area of the intersection of two 2D triangles via Sutherland-Hodgman clipping.
+fn tri_tri_overlap_area_2d(t1: [[f32; 2]; 3], t2: [[f32; 2]; 3]) -> f32 {
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| -> f32 {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let orient_ccw = |mut t: [[f32; 2]; 3]| -> Option<[[f32; 2]; 3]> {
+        let a2 = cross(t[0], t[1], t[2]);
+        if a2.abs() < 1e-10 {
+            return None;
+        }
+        if a2 < 0.0 {
+            t.swap(1, 2);
+        }
+        Some(t)
+    };
+    let (Some(a), Some(b)) = (orient_ccw(t1), orient_ccw(t2)) else {
+        return 0.0;
+    };
+    let mut poly = [[0.0f32; 2]; 8];
+    let mut poly_len = 3usize;
+    poly[0] = a[0];
+    poly[1] = a[1];
+    poly[2] = a[2];
+    let mut out = [[0.0f32; 2]; 8];
+    for edge in 0..3 {
+        let e0 = b[edge];
+        let e1 = b[(edge + 1) % 3];
+        let mut out_len = 0usize;
+        for i in 0..poly_len {
+            let cur = poly[i];
+            let prev = poly[(i + poly_len - 1) % poly_len];
+            let d_cur = cross(e0, e1, cur);
+            let d_prev = cross(e0, e1, prev);
+            let cur_in = d_cur >= -1e-7;
+            let prev_in = d_prev >= -1e-7;
+            if cur_in != prev_in {
+                let denom = d_prev - d_cur;
+                if denom.abs() > 1e-12 && out_len < 8 {
+                    let t = (d_prev / denom).clamp(0.0, 1.0);
+                    out[out_len] =
+                        [prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t];
+                    out_len += 1;
+                }
+            }
+            if cur_in && out_len < 8 {
+                out[out_len] = cur;
+                out_len += 1;
+            }
+        }
+        poly_len = out_len;
+        if poly_len < 3 {
+            return 0.0;
+        }
+        poly[..poly_len].copy_from_slice(&out[..poly_len]);
+    }
+    let mut area2 = 0.0f32;
+    for i in 0..poly_len {
+        let p = poly[i];
+        let q = poly[(i + 1) % poly_len];
+        area2 += p[0] * q[1] - q[0] * p[1];
+    }
+    area2.abs() * 0.5
+}
+
+fn tri_bbox_2d(t: [[f32; 2]; 3]) -> [f32; 4] {
+    [
+        t[0][0].min(t[1][0]).min(t[2][0]),
+        t[0][1].min(t[1][1]).min(t[2][1]),
+        t[0][0].max(t[1][0]).max(t[2][0]),
+        t[0][1].max(t[1][1]).max(t[2][1]),
+    ]
+}
+
+fn exact_planar_overlap(
+    a: &PlanarFace,
+    o: &PlanarFace,
+    inter: [f32; 4],
+    broadphase_est: f32,
+) -> f32 {
+    let overlaps_rect =
+        |bb: [f32; 4], r: [f32; 4]| bb[2] > r[0] && bb[0] < r[2] && bb[3] > r[1] && bb[1] < r[3];
+    let a_in: Vec<([[f32; 2]; 3], [f32; 4])> = a
+        .tris
+        .iter()
+        .filter_map(|&t| {
+            let bb = tri_bbox_2d(t);
+            overlaps_rect(bb, inter).then_some((t, bb))
+        })
+        .collect();
+    if a_in.is_empty() {
+        return 0.0;
+    }
+    let o_in: Vec<([[f32; 2]; 3], [f32; 4])> = o
+        .tris
+        .iter()
+        .filter_map(|&t| {
+            let bb = tri_bbox_2d(t);
+            overlaps_rect(bb, inter).then_some((t, bb))
+        })
+        .collect();
+    if o_in.is_empty() {
+        return 0.0;
+    }
+    if a_in.len().saturating_mul(o_in.len()) > 200_000 {
+        return broadphase_est;
+    }
+    let mut total = 0.0f32;
+    for &(ta, bba) in &a_in {
+        for &(to, bbo) in &o_in {
+            if overlaps_rect(bba, bbo) {
+                total += tri_tri_overlap_area_2d(ta, to);
+            }
+        }
+    }
+    total
 }
 
 /// `TL308`: finds axis-aligned faces of *different* opaque meshes (any parents, including
@@ -1784,8 +1902,11 @@ fn lint_coplanar_face_overlap(
                 return;
             }
             budget -= tri_count;
-            // (axis, positive, plane_mm) -> (rect, area_sum, plane_sum, n)
-            let mut groups: HashMap<(usize, bool, i64), ([f32; 4], f32, f32, u32)> = HashMap::new();
+            // (axis, positive, plane_mm) -> (rect, area_sum, plane_sum, n, tris)
+            let mut groups: HashMap<
+                (usize, bool, i64),
+                ([f32; 4], f32, f32, u32, Vec<[[f32; 2]; 3]>),
+            > = HashMap::new();
             for t in 0..tri_count {
                 let idx = |k: usize| -> Option<[f32; 3]> {
                     let vi = if mesh.indices.is_empty() {
@@ -1825,6 +1946,7 @@ fn lint_coplanar_face_overlap(
                     0.0,
                     0.0,
                     0,
+                    Vec::new(),
                 ));
                 for p in [a, b, c] {
                     entry.0[0] = entry.0[0].min(p[u]);
@@ -1835,8 +1957,9 @@ fn lint_coplanar_face_overlap(
                 entry.1 += area;
                 entry.2 += plane;
                 entry.3 += 1;
+                entry.4.push([[a[u], a[v]], [b[u], b[v]], [c[u], c[v]]]);
             }
-            for ((axis, positive, _), (rect, area_sum, plane_sum, n)) in groups {
+            for ((axis, positive, _), (rect, area_sum, plane_sum, n, tris)) in groups {
                 let rect_area = (rect[2] - rect[0]).max(0.0) * (rect[3] - rect[1]).max(0.0);
                 if area_sum < TL308_MIN_AREA || rect_area <= 1e-9 {
                     continue;
@@ -1850,6 +1973,7 @@ fn lint_coplanar_face_overlap(
                     plane: plane_sum / n.max(1) as f32,
                     rect,
                     fill: (area_sum / rect_area).min(1.0),
+                    tris,
                 });
             }
         }
@@ -1880,9 +2004,19 @@ fn lint_coplanar_face_overlap(
                 if gap >= TL308_PLANE_EPS {
                     continue;
                 }
-                let ou = (a.rect[2].min(o.rect[2]) - a.rect[0].max(o.rect[0])).max(0.0);
-                let ov = (a.rect[3].min(o.rect[3]) - a.rect[1].max(o.rect[1])).max(0.0);
-                let overlap = ou * ov * a.fill.min(o.fill);
+                let u0 = a.rect[0].max(o.rect[0]);
+                let v0 = a.rect[1].max(o.rect[1]);
+                let u1 = a.rect[2].min(o.rect[2]);
+                let v1 = a.rect[3].min(o.rect[3]);
+                let ou = (u1 - u0).max(0.0);
+                let ov = (v1 - v0).max(0.0);
+                let broadphase = ou * ov * a.fill.min(o.fill);
+                if broadphase < TL308_MIN_AREA {
+                    continue;
+                }
+                // Narrow-phase 2D triangle overlap eliminates false positives on hollow/annular
+                // meshes (e.g., radial horizon terrain skirts, courtyard rings, picture frames).
+                let overlap = exact_planar_overlap(a, o, [u0, v0, u1, v1], broadphase);
                 if overlap < TL308_MIN_AREA {
                     continue;
                 }

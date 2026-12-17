@@ -217,6 +217,26 @@ export interface PlantPatchMaterials {
   stem?: any;
 }
 
+/** Composable radial horizon terrain skirt surrounding a lot (`TerrainOptions.radialSkirt`). */
+export interface TerrainRadialSkirtOptions {
+  /** Inner flat/blended lot radius in meters (default: `0.95 * halfDiagonal`). */
+  innerRadius?: number;
+  /** Outer horizon radius in meters (default: `Math.max(innerRadius * 3.5, 65)`). */
+  outerRadius?: number;
+  /** Peak organic rolling relief amplitude toward the horizon in meters (default `3.2`). */
+  reliefHeight?: number;
+  /** Radial ease exponent controlling relief rise (`0.5..4.0`; default `1.6`). */
+  falloff?: number;
+  /** Concentric radial ring subdivisions (`2..32`; default `10`). */
+  rings?: number;
+  /** Angular segments around the horizon (`12..96`; default `36`). */
+  segments?: number;
+  /** Deterministic PRNG seed for rolling horizon hills (default `1`). */
+  seed?: number;
+  /** Base elevation at the inner lot boundary in meters (default: average edge height). */
+  baseElevation?: number;
+}
+
 /** Options for `THREE.Landscape.TerrainGeometry`. */
 export interface TerrainOptions {
   width?: number;
@@ -231,10 +251,101 @@ export interface TerrainOptions {
   elevationFn?: (x: number, z: number) => number;
   /** Depth of solid perimeter earth skirt below lowest edge (`0` disables; default `0.6`). */
   skirtDepth?: number;
+  /** Optional composable organic low-poly radial horizon terrain skirt surrounding the lot. */
+  radialSkirt?: boolean | TerrainRadialSkirtOptions;
   /** Meters per UV tile (default `2.0`). */
   uvScale?: number;
   detail?: LandscapeDetail;
   maxTriangles?: number;
+}
+
+/** Options for `THREE.Landscape.createTerrainGroup`. */
+export interface TerrainGroupOptions extends TerrainOptions {
+  name?: string;
+}
+
+/** Support post options for `THREE.Landscape.DeckGeometry`. */
+export interface DeckPostsOptions {
+  /** Maximum spacing between support posts in meters (default `2.0`). */
+  spacing?: number;
+  /** Square post width/depth in meters (default `0.10`). */
+  size?: number;
+  /** Embedment depth below `y = 0` grade in meters (default `0.30`). */
+  embedDepth?: number;
+}
+
+/** Options for `THREE.Landscape.DeckGeometry`. */
+export interface DeckOptions {
+  /** Deck width along X in meters when `polygon` is omitted (default `4.0`). */
+  width?: number;
+  /** Deck depth along Z in meters when `polygon` is omitted (default `3.0`). */
+  depth?: number;
+  /** Optional 2D XZ footprint polygon `[[x, z], ...]` for L-shaped or wrap-around decks. */
+  polygon?: ReadonlyArray<readonly [number, number]>;
+  /** Deck walking surface height above `y = 0` grade in meters (default `0.45`). */
+  elevation?: number;
+  /** Individual deck plank width in meters (default `0.14`). */
+  boardWidth?: number;
+  /** Gap between adjacent deck planks in meters (default `0.006`). */
+  boardGap?: number;
+  /** Deck plank thickness in meters (default `0.028`). */
+  boardThickness?: number;
+  /** Axis deck planks run along (`'x'` or `'z'`; default `'x'`). */
+  boardOrientation?: 'x' | 'z';
+  /** Perimeter rim joist / fascia height below the decking in meters (default `0.18`). */
+  fasciaHeight?: number;
+  /** Support posts extending down to `y = -embedDepth` (`true` default, `false` disables, or options). */
+  posts?: boolean | DeckPostsOptions;
+  /** Optional continuous perimeter apron/lattice skirt down to `y = 0` (default `false`). */
+  skirt?: boolean;
+  detail?: LandscapeDetail;
+  maxTriangles?: number;
+}
+
+/** Latch hardware style for `THREE.Landscape.GateGeometry` & `createGateGroup`. */
+export type GateLatchStyle = 'lever' | 'thumb' | 'none';
+
+/** Options for `THREE.Landscape.GateGeometry`. */
+export interface GateOptions {
+  /** Clear opening width between hinge & latch posts in meters (default `1.05`). */
+  width?: number;
+  /** Gate height above `y = 0` in meters (default `1.8`). */
+  height?: number;
+  /** Matching fence panel style (`'board' | 'shiplap' | 'picket'`; default `'board'`). */
+  style?: FenceStyle;
+  /** Plank orientation for `'shiplap'` (`'horizontal'` default or `'vertical'`). */
+  orientation?: FenceOrientation;
+  /** Good-neighbor boards on both sides of the gate frame (`'shiplap'` and `'board'`; default `false`). */
+  doubleSided?: boolean;
+  /** Flanking hinge/latch post width in meters (default `0.10`). */
+  postSize?: number;
+  /** Post embedment depth below `y = 0` in meters (default `0`). */
+  postEmbedDepth?: number;
+  boardWidth?: number;
+  boardGap?: number;
+  thickness?: number;
+  topCap?: boolean;
+  /** Side carrying hinges (`'left'` default or `'right'`). */
+  hinge?: 'left' | 'right';
+  /** Swing direction (`'in'` toward `-Z` or `'out'` toward `+Z`; default `'in'`). */
+  swingDirection?: 'in' | 'out';
+  /** Gate swing opening angle in degrees (`15..150`; default `95`). */
+  openAngleDeg?: number;
+  /** Latch hardware style (`'lever' | 'thumb' | 'none'`; default `'lever'`). */
+  latch?: GateLatchStyle;
+  /** Static open fraction (`0..1`, default `0`) for `GateGeometry`. */
+  openFraction?: number;
+  detail?: LandscapeDetail;
+  maxTriangles?: number;
+}
+
+/** Options for `THREE.Landscape.createGateGroup`. */
+export interface GateGroupOptions extends GateOptions {
+  name?: string;
+  /** Wire `KHR_interactivity` `toggleTransform` swing animation on the gate leaf (default `true`). */
+  interactive?: boolean;
+  /** Swing animation duration in seconds (default `0.55`). */
+  duration?: number;
 }
 
 /** Options for `THREE.Landscape.RetainingWallGeometry`. */
@@ -374,14 +485,22 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const FENCE_ORIENT_ENUM = 'horizontal vertical';
   const FENCE_POST_SIDE_ENUM = 'center back front';
   const FENCE_GRADE_ENUM = 'stepped raked';
+  const DECK_ORIENT_ENUM = 'x z';
+  const GATE_HINGE_ENUM = 'left right';
+  const GATE_SWING_ENUM = 'in out';
+  const GATE_LATCH_ENUM = 'lever thumb none';
 
   const TREE_KEYS = 'habit height spread trunkDiameter forkHeight lean gnarl rootFlare barkUvScale limbs crown foliage seed detail maxTriangles';
   const PLANT_KEYS = 'kind height spread seed detail maxTriangles';
   const PATCH_KEYS = 'kind height spread seed detail maxTriangles radius polygon count density minSpacing scaleRange elevationFn';
-  const TERRAIN_KEYS = 'width depth segmentsX segmentsZ heights gradePoints elevationFn skirtDepth uvScale detail maxTriangles';
+  const TERRAIN_KEYS = 'width depth segmentsX segmentsZ heights gradePoints elevationFn skirtDepth radialSkirt uvScale detail maxTriangles';
+  const TERRAIN_GROUP_KEYS = `${TERRAIN_KEYS} name`;
   const WALL_KEYS = 'path height thickness coping copingHeight copingOverhang footingDepth uvScale detail maxTriangles';
   const PATH_KEYS = 'path width thickness crown curb curbWidth curbHeight uvScale detail maxTriangles';
   const FENCE_KEYS = 'path style orientation postSide doubleSided postEmbedDepth skirtHeight gradeMode height postSpacing postSize boardWidth boardGap thickness topCap detail maxTriangles';
+  const DECK_KEYS = 'width depth polygon elevation boardWidth boardGap boardThickness boardOrientation fasciaHeight posts skirt detail maxTriangles';
+  const GATE_KEYS = 'width height style orientation doubleSided postSize postEmbedDepth boardWidth boardGap thickness topCap hinge swingDirection openAngleDeg latch openFraction detail maxTriangles';
+  const GATE_GROUP_KEYS = `${GATE_KEYS} name interactive duration`;
 
   const num = (v: unknown, fb: number): number => {
     const n = v == null ? NaN : Number(v);
@@ -497,7 +616,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     addQuad(matIdx: number, a: V3, b: V3, c: V3, d: V3, uvA?: [number, number], uvB?: [number, number], uvC?: [number, number], uvD?: [number, number]): void;
     addDoubleQuad(matIdx: number, a: V3, b: V3, c: V3, d: V3, uvA?: [number, number], uvB?: [number, number], uvC?: [number, number], uvD?: [number, number]): void;
     addBox(matIdx: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, uvScale?: number): void;
-    addOrientedBox(matIdx: number, center: V3, ax: V3, ay: V3, az: V3, hx: number, hy: number, hz: number, uvScale?: number): void;
+    addOrientedBox(matIdx: number, center: V3, ax: V3, ay: V3, az: V3, hx: number, hy: number, hz: number, uvScale?: number, rotateUv90?: boolean, posZMat?: number, negZMat?: number): void;
     triCount(): number;
     applyTo(geom: any): void;
   }
@@ -587,6 +706,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       hy: number,
       hz: number,
       uvScale = 1,
+      rotateUv90 = false,
+      posZMat = matIdx,
+      negZMat = matIdx,
     ) => {
       const s = uvScale > 1e-5 ? uvScale : 1;
       const sx = v3Scale(ax, hx);
@@ -600,14 +722,20 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const uX = (2 * hx) / s;
       const uY = (2 * hy) / s;
       const uZ = (2 * hz) / s;
+      const fUv0: [number, number] = [0, 0];
+      const fUv1: [number, number] = rotateUv90 ? [0, uX] : [uX, 0];
+      const fUv2: [number, number] = rotateUv90 ? [uY, uX] : [uX, uY];
+      const fUv3: [number, number] = rotateUv90 ? [uY, 0] : [0, uY];
+      const sUv1: [number, number] = rotateUv90 ? [0, uZ] : [uZ, 0];
+      const sUv2: [number, number] = rotateUv90 ? [uY, uZ] : [uZ, uY];
       // +Z front
-      addQuad(matIdx, pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1), [0, 0], [uX, 0], [uX, uY], [0, uY]);
+      addQuad(posZMat, pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1), fUv0, fUv1, fUv2, fUv3);
       // -Z back
-      addQuad(matIdx, pt(1, -1, -1), pt(-1, -1, -1), pt(-1, 1, -1), pt(1, 1, -1), [0, 0], [uX, 0], [uX, uY], [0, uY]);
+      addQuad(negZMat, pt(1, -1, -1), pt(-1, -1, -1), pt(-1, 1, -1), pt(1, 1, -1), fUv0, fUv1, fUv2, fUv3);
       // +X right
-      addQuad(matIdx, pt(1, -1, 1), pt(1, -1, -1), pt(1, 1, -1), pt(1, 1, 1), [0, 0], [uZ, 0], [uZ, uY], [0, uY]);
+      addQuad(matIdx, pt(1, -1, 1), pt(1, -1, -1), pt(1, 1, -1), pt(1, 1, 1), fUv0, sUv1, sUv2, fUv3);
       // -X left
-      addQuad(matIdx, pt(-1, -1, -1), pt(-1, -1, 1), pt(-1, 1, 1), pt(-1, 1, -1), [0, 0], [uZ, 0], [uZ, uY], [0, uY]);
+      addQuad(matIdx, pt(-1, -1, -1), pt(-1, -1, 1), pt(-1, 1, 1), pt(-1, 1, -1), fUv0, sUv1, sUv2, fUv3);
       // +Y top
       addQuad(matIdx, pt(-1, 1, 1), pt(1, 1, 1), pt(1, 1, -1), pt(-1, 1, -1), [0, 0], [uX, 0], [uX, uZ], [0, uZ]);
       // -Y bottom
@@ -2676,8 +2804,157 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     });
 
   // =========================================================================
-  // 3. TerrainGeometry
+  // 3. TerrainGeometry & createTerrainGroup (+ composable radialSkirt)
   // =========================================================================
+  const emitRadialSkirt = (
+    b: MeshBuilder,
+    matIdx: number,
+    lotHalfW: number,
+    lotHalfD: number,
+    defaultBaseY: number,
+    skirtInput: boolean | TerrainRadialSkirtOptions,
+    uvScale: number,
+    detail: 'low' | 'medium' | 'high',
+    elevFn: ((x: number, z: number) => number) | null,
+  ): {innerRadius: number; outerRadius: number; reliefHeight: number} => {
+    const so: TerrainRadialSkirtOptions =
+      skirtInput && typeof skirtInput === 'object' ? skirtInput : {};
+    const minHalf = Math.min(lotHalfW, lotHalfD);
+    const defInner = Math.max(1.0, Math.hypot(lotHalfW, lotHalfD) * 1.02);
+    const innerR = clamp(num(so.innerRadius, defInner), 0.5, 400);
+    const outerR = clamp(num(so.outerRadius, Math.max(innerR * 3.5, 65)), innerR + 1.0, 1000);
+    // Anchor ring 0 strictly inside the rectangular lot inradius (tucked under the perimeter
+    // earth skirt) so there is zero open void on any rectangular lot (even 24x12), while
+    // `innerR` acts as the relief-onset radius outside the lot perimeter.
+    const r0 = Math.min(innerR, Math.max(0.5, minHalf * 0.85));
+    const relief = clamp(num(so.reliefHeight, 3.2), 0, 80);
+    const falloff = clamp(num(so.falloff, 1.6), 0.5, 4.0);
+    const defRings = detail === 'low' ? 6 : detail === 'high' ? 16 : 10;
+    const defSegs = detail === 'low' ? 24 : detail === 'high' ? 48 : 36;
+    const rings = clamp(Math.floor(num(so.rings, defRings)), 2, 32);
+    const segs = clamp(Math.floor(num(so.segments, defSegs)), 12, 96);
+    const seed = Math.floor(num(so.seed, 1));
+    const baseY = num(so.baseElevation, defaultBaseY);
+
+    // Deterministic organic low-frequency hill harmonics (zero Math.random)
+    const rng = createRng(seed ^ 0x47a91);
+    const harm: Array<[number, number, number, number, number]> = [];
+    const angFreqs = [2, 3, 4, 5, 7];
+    const weights = [0.42, 0.28, 0.16, 0.09, 0.05];
+    for (let hi = 0; hi < angFreqs.length; hi++) {
+      harm.push([
+        angFreqs[hi],
+        0.65 + rng() * 1.4,
+        rng() * TAU,
+        rng() * TAU,
+        weights[hi],
+      ]);
+    }
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+
+    const hasBridge = innerR > r0 + 0.05;
+    const bridgeRings = hasBridge ? Math.max(1, Math.min(2, Math.floor(rings * 0.25))) : 0;
+    const outerRings = Math.max(1, rings - bridgeRings);
+    const ringCount = rings + 1;
+    const radii = new Float64Array(ringCount);
+    for (let ri = 0; ri < ringCount; ri++) {
+      if (bridgeRings > 0 && ri <= bridgeRings) {
+        radii[ri] = lerp(r0, innerR, ri / bridgeRings);
+      } else {
+        const u = (ri - bridgeRings) / outerRings;
+        radii[ri] = lerp(hasBridge ? innerR : r0, outerR, Math.pow(u, 1.35));
+      }
+    }
+
+    const xs = new Float64Array(ringCount * segs);
+    const ys = new Float64Array(ringCount * segs);
+    const zs = new Float64Array(ringCount * segs);
+    // Tuck inner ring 12 cm below lot grade (inside default 0.6 m perimeter earth skirt)
+    // so the context skirt never forms a flat coplanar ring overlapping lot props (TL308).
+    const innerDrop = 0.12;
+    const tuckAtInner = hasBridge ? innerDrop - 0.015 : innerDrop;
+    for (let ri = 0; ri < ringCount; ri++) {
+      const isBridge = bridgeRings > 0 && ri <= bridgeRings;
+      const uBridge = bridgeRings > 0 ? ri / bridgeRings : 0;
+      const u = isBridge ? 0 : (ri - bridgeRings) / outerRings;
+      const r = radii[ri];
+      const env = isBridge ? 0 : smoothstep(0, 0.35, u) * Math.pow(u, falloff * 0.5);
+      const rimEase = isBridge ? 1 : 1 - 0.15 * smoothstep(0.82, 1.0, u);
+      for (let si = 0; si < segs; si++) {
+        const th = (si / segs) * TAU;
+        const x = Math.cos(th) * r;
+        const z = Math.sin(th) * r;
+        let y: number;
+        if (isBridge) {
+          y = baseY - innerDrop + 0.015 * uBridge;
+        } else {
+          let hSum = 0;
+          for (let hi = 0; hi < harm.length; hi++) {
+            const [af, rf, phA, phR, w] = harm[hi];
+            const wave = Math.sin(th * af + phA) * Math.cos(u * Math.PI * rf + phR);
+            hSum += w * (0.5 + 0.5 * wave);
+          }
+          // Subtle angular undulation beyond innerR ensures organic low-poly slope (never a flat shelf)
+          const baseLift =
+            relief > 1e-4 ? smoothstep(0, 0.25, u) * (tuckAtInner + 0.14 * (0.4 + 0.6 * hSum)) : 0;
+          y = baseY - tuckAtInner + baseLift + relief * env * rimEase * hSum;
+          if (elevFn) {
+            y += (num(elevFn(x, z), baseY) - baseY) * env;
+          }
+        }
+        if (Math.abs(x) <= lotHalfW + 0.15 && Math.abs(z) <= lotHalfD + 0.15 && y > baseY - 0.06) {
+          y = baseY - innerDrop;
+        }
+        const idx = ri * segs + si;
+        xs[idx] = x;
+        ys[idx] = y;
+        zs[idx] = z;
+      }
+    }
+
+    const bk = b.getBucket(matIdx);
+    const baseVert = bk.pos.length / 3;
+    const invUv = 1 / Math.max(0.05, uvScale);
+    for (let ri = 0; ri < ringCount; ri++) {
+      const riPrev = ri > 0 ? ri - 1 : 0;
+      const riNext = ri < rings ? ri + 1 : rings;
+      for (let si = 0; si < segs; si++) {
+        const siPrev = (si + segs - 1) % segs;
+        const siNext = (si + 1) % segs;
+        const idx = ri * segs + si;
+        const iR0 = riPrev * segs + si;
+        const iR1 = riNext * segs + si;
+        const iT0 = ri * segs + siPrev;
+        const iT1 = ri * segs + siNext;
+        // Tangential vector along +theta (tVec) and radial outward vector (rVec):
+        // tVec × rVec points +Y upward (matches winding `(a, d, c), (a, c, b)`).
+        const tx = xs[iT1] - xs[iT0];
+        const ty = ys[iT1] - ys[iT0];
+        const tz = zs[iT1] - zs[iT0];
+        const rx = xs[iR1] - xs[iR0];
+        const ry = ys[iR1] - ys[iR0];
+        const rz = zs[iR1] - zs[iR0];
+        const n = v3Norm(v3Cross([tx, ty, tz], [rx, ry, rz]), [0, 1, 0]);
+        b.pushVert(bk, [xs[idx], ys[idx], zs[idx]], n, xs[idx] * invUv, zs[idx] * invUv);
+      }
+    }
+    for (let ri = 0; ri < rings; ri++) {
+      for (let si = 0; si < segs; si++) {
+        const sn = (si + 1) % segs;
+        const a = baseVert + ri * segs + si;
+        const b1 = baseVert + (ri + 1) * segs + si;
+        const c = baseVert + (ri + 1) * segs + sn;
+        const d = baseVert + ri * segs + sn;
+        // Strictly +Y outward winding: (a, d, c), (a, c, b1)
+        bk.idx.push(a, d, c, a, c, b1);
+      }
+    }
+    return {innerRadius: innerR, outerRadius: outerR, reliefHeight: relief};
+  };
+
   class TerrainGeometry extends BufferGeometry {
     constructor(options?: TerrainOptions) {
       super();
@@ -2826,7 +3103,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
     }
 
-    const b = createBuilder(skirtDepth > 0 ? 2 : 1);
+    const wantRadialSkirt = Boolean(opts.radialSkirt);
+    const contextMatIdx = skirtDepth > 0 ? 2 : 1;
+    const b = createBuilder((skirtDepth > 0 ? 2 : 1) + (wantRadialSkirt ? 1 : 0));
     const topBk = b.getBucket(0);
     const dxStep = width / segX;
     const dzStep = depth / segZ;
@@ -2925,10 +3204,39 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       );
     }
 
+    let edgeSum = 0;
+    let edgeCount = 0;
+    for (let ix = 0; ix < cols; ix++) {
+      edgeSum += gridY[ix] + gridY[segZ * cols + ix];
+      edgeCount += 2;
+    }
+    for (let iz = 1; iz < segZ; iz++) {
+      edgeSum += gridY[iz * cols] + gridY[iz * cols + segX];
+      edgeCount += 2;
+    }
+    const avgEdgeY = edgeCount > 0 ? edgeSum / edgeCount : 0;
+
+    let radialMeta: {innerRadius: number; outerRadius: number; reliefHeight: number} | undefined;
+    if (wantRadialSkirt && opts.radialSkirt) {
+      radialMeta = emitRadialSkirt(
+        b,
+        contextMatIdx,
+        halfW,
+        halfD,
+        avgEdgeY,
+        opts.radialSkirt,
+        uvScale,
+        detail,
+        elevFn,
+      );
+    }
+
     b.applyTo(this);
     const centerY = evalY(segX * 0.5, segZ * 0.5, 0, 0);
+    const tSlots = skirtDepth > 0 ? ['surface', 'skirt'] : ['surface'];
+    if (wantRadialSkirt) tSlots.push('context');
     this.userData = {
-      materialSlots: skirtDepth > 0 ? ['surface', 'skirt'] : ['surface'],
+      materialSlots: tSlots,
       xr: {navigable: 'walkable'},
       frames: {
         base: {position: [0, centerY, 0], normal: [0, -1, 0], up: [0, 0, 1]},
@@ -2936,12 +3244,93 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         maxCorner: {position: [width * 0.5, gridY[rows * cols - 1], depth * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
       },
       elevationRange: [minY, maxY],
+      edgeElevation: avgEdgeY,
+      ...(radialMeta ? {radialSkirt: radialMeta} : {}),
     };
     if (clampedByBudget) {
       kd(this, 'THREE.Landscape.TerrainGeometry', 'Terrain grid segments were reduced to satisfy maxTriangles budget.');
     }
     }
   }
+
+  let terrainSeq = 0;
+  // tslint:disable-next-line:no-any
+  const createTerrainGroup = (options?: TerrainGroupOptions, materialSpec?: any): any =>
+    vGrp('THREE.Landscape.createTerrainGroup', options, TERRAIN_GROUP_KEYS, {detail: DETAIL_ENUM}, () => {
+      const opts: TerrainGroupOptions = options && typeof options === 'object' ? options : {};
+      const tName =
+        typeof opts.name === 'string' && opts.name.trim()
+          ? opts.name.trim().slice(0, 64)
+          : `Terrain${++terrainSeq}`;
+      const grp = new Group();
+      grp.name = tName;
+
+      // Build inner navigable lot terrain without merging the horizon skirt
+      const lotOpts: TerrainOptions = {...opts, radialSkirt: false};
+      const lotGeom = new TerrainGeometry(lotOpts);
+      const lotMesh = new Mesh(lotGeom, materials(lotGeom, materialSpec));
+      lotMesh.name = `${tName}_lot`;
+      lotMesh.receiveShadow = true;
+      grp.add(lotMesh);
+
+      let radialMeta: {innerRadius: number; outerRadius: number; reliefHeight: number} | undefined;
+      if (opts.radialSkirt) {
+        const detail = detailVal(opts.detail);
+        const width = clamp(num(opts.width, 20), 0.5, 500);
+        const depth = clamp(num(opts.depth, 20), 0.5, 500);
+        const uvScale = clamp(num(opts.uvScale, 2.0), 0.05, 100);
+        const elevFn = typeof opts.elevationFn === 'function' ? opts.elevationFn : null;
+        const lotBaseY = Array.isArray(lotGeom.userData?.frames?.base?.position)
+          ? num(lotGeom.userData.frames.base.position[1], 0)
+          : 0;
+        const lotEdgeY = num(lotGeom.userData?.edgeElevation, lotBaseY);
+        const sb = createBuilder(1);
+        radialMeta = emitRadialSkirt(
+          sb,
+          0,
+          width * 0.5,
+          depth * 0.5,
+          lotEdgeY,
+          opts.radialSkirt,
+          uvScale,
+          detail,
+          elevFn,
+        );
+        const skirtGeom = new BufferGeometry();
+        sb.applyTo(skirtGeom);
+        skirtGeom.userData = {
+          materialSlots: ['context'],
+          frames: {base: {position: [0, lotEdgeY, 0], normal: [0, -1, 0], up: [0, 0, 1]}},
+          radialSkirt: radialMeta,
+        };
+        const skirtDepth = clamp(num(opts.skirtDepth, 0.6), 0, 50);
+        const contextSlotIdx = skirtDepth > 0 ? 2 : 1;
+        const skirtMatSpec = Array.isArray(materialSpec)
+          ? materialSpec[contextSlotIdx] !== undefined
+            ? materialSpec[contextSlotIdx]
+            : materialSpec[0]
+          : materialSpec;
+        const skirtMesh = new Mesh(skirtGeom, materials(skirtGeom, skirtMatSpec));
+        skirtMesh.name = `${tName}_context_skirt`;
+        skirtMesh.castShadow = false;
+        skirtMesh.receiveShadow = true;
+        skirtMesh.userData = {
+          boundsIgnore: true,
+          shadow: {cast: false, receive: true},
+          xr: {boundsIgnore: true},
+        };
+        grp.add(skirtMesh);
+      }
+
+      grp.userData = {
+        terrain: {
+          hasRadialSkirt: Boolean(opts.radialSkirt),
+          ...(radialMeta ? {radialSkirt: radialMeta} : {}),
+        },
+        frames: lotGeom.userData?.frames,
+      };
+      return grp;
+    });
 
   // Shared polyline parser & clamped-miter helper for RetainingWall / Path / Fence.
   const parsePolyline = (
@@ -3332,7 +3721,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const p1 = pts[s + 1];
       const hLen = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
       if (hLen < 1e-4) continue;
-      const nBays = Math.max(1, Math.min(64, Math.ceil(hLen / postSpacing)));
+      const nBays = Math.max(1, Math.min(64, Math.ceil(Math.max(1e-6, hLen - 1e-4) / postSpacing)));
       const ax: V3 = [(p1[0] - p0[0]) / hLen, 0, (p1[2] - p0[2]) / hLen];
       const az: V3 = [-ax[2], 0, ax[0]];
       for (let k = 0; k < nBays; k++) {
@@ -3386,6 +3775,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       latOff = 0,
       frontMatIdx = matIdx,
       backMatIdx = matIdx,
+      rotateUv90 = false,
     ) => {
       const fOff = latOff + halfT;
       const bOff = latOff - halfT;
@@ -3399,18 +3789,26 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const ab1: V3 = [pA[0] + az[0] * bOff, aY1, pA[2] + az[2] * bOff];
       const len = Math.hypot(pB[0] - pA[0], pB[2] - pA[2]);
       const hAvg = ((aY1 - aY0) + (bY1 - bY0)) * 0.5;
+      const fU1: [number, number] = rotateUv90 ? [0, len] : [len, 0];
+      const fU2: [number, number] = rotateUv90 ? [hAvg, len] : [len, hAvg];
+      const fU3: [number, number] = rotateUv90 ? [hAvg, 0] : [0, hAvg];
+      const eAU1: [number, number] = rotateUv90 ? [0, halfT * 2] : [halfT * 2, 0];
+      const eAU2: [number, number] = rotateUv90 ? [aY1 - aY0, halfT * 2] : [halfT * 2, aY1 - aY0];
+      const eAU3: [number, number] = rotateUv90 ? [aY1 - aY0, 0] : [0, aY1 - aY0];
+      const eBU2: [number, number] = rotateUv90 ? [bY1 - bY0, halfT * 2] : [halfT * 2, bY1 - bY0];
+      const eBU3: [number, number] = rotateUv90 ? [bY1 - bY0, 0] : [0, bY1 - bY0];
       // Front (+az)
-      b.addQuad(frontMatIdx, af0, bf0, bf1, af1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
+      b.addQuad(frontMatIdx, af0, bf0, bf1, af1, [0, 0], fU1, fU2, fU3);
       // Back (-az)
-      b.addQuad(backMatIdx, bb0, ab0, ab1, bb1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
+      b.addQuad(backMatIdx, bb0, ab0, ab1, bb1, [0, 0], fU1, fU2, fU3);
       // Top (+Y)
       b.addQuad(matIdx, af1, bf1, bb1, ab1, [0, 0], [len, 0], [len, halfT * 2], [0, halfT * 2]);
       // Bottom (-Y)
       b.addQuad(matIdx, ab0, bb0, bf0, af0, [0, 0], [len, 0], [len, halfT * 2], [0, halfT * 2]);
       // Start end (-ax)
-      b.addQuad(matIdx, ab0, af0, af1, ab1, [0, 0], [halfT * 2, 0], [halfT * 2, aY1 - aY0], [0, aY1 - aY0]);
+      b.addQuad(matIdx, ab0, af0, af1, ab1, [0, 0], eAU1, eAU2, eAU3);
       // End cap (+ax)
-      b.addQuad(matIdx, bf0, bb0, bb1, bf1, [0, 0], [halfT * 2, 0], [halfT * 2, bY1 - bY0], [0, bY1 - bY0]);
+      b.addQuad(matIdx, bf0, bb0, bb1, bf1, [0, 0], eAU1, eBU2, eBU3);
     };
 
     // Helper: add a closed vertical prism over a 4-point XZ quad (auto-oriented CCW for +Y outward top)
@@ -3759,11 +4157,17 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
 
       // Boards / planks / pickets (group 0)
+      // Quantization-safe shiplap backing clearance >= max(2mm, 0.08 * thickness) inside [-0.5t, +0.5t]
+      const shClear = Math.max(0.002, 0.08 * thickness);
+      const shRem = Math.max(0.002, thickness - shClear);
+      const shBackHT = Math.min(thickness * 0.22, shRem * 0.45);
+      const shBoardHT = Math.max(0.0005, (shRem - shBackHT * 2) * 0.5);
+      const shBackOff = thickness * 0.5 - shBackHT;
+      const shBoardOff = thickness * 0.5 - shBoardHT;
+      const vertGrain = orientation === 'vertical' || style === 'board' || style === 'picket';
       if (style === 'shiplap' && !isVertShiplap) {
         // Horizontal shiplap: non-overlapping solid backing — only the board-facing groove face
         // receives backingMatIdx so the inner/back side and edges stay in group 0 (boards).
-        const backHT = thickness * 0.22;
-        const plankHT = thickness * 0.27;
         const hSides: ReadonlyArray<readonly [number, number]> = doubleSided
           ? sideSpecs
           : [[cleanFaceSign, postSide === 'center' ? thickness * 0.2 : 0]];
@@ -3778,8 +4182,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             aTop,
             bBoardBase,
             bTop,
-            backHT,
-            shLat - fSign * (thickness * 0.28),
+            shBackHT,
+            shLat - fSign * shBackOff,
             fSign > 0 ? backingMatIdx : 0,
             fSign < 0 ? backingMatIdx : 0,
           );
@@ -3805,18 +4209,15 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               aBoardBase + yOff + rowH,
               bBoardBase + yOff,
               bBoardBase + yOff + rowH,
-              plankHT,
-              shLat + fSign * (thickness * 0.23),
+              shBoardHT,
+              shLat + fSign * shBoardOff,
             );
             totalMembers++;
           }
         }
       } else if (isVertShiplap) {
         // Vertical opaque shiplap: non-overlapping continuous solid backing behind proud vertical boards (group 0).
-        // Only the board-facing groove face uses backingMatIdx so the inner/back side and edges match group 0.
-        // Zero overlap along az eliminates TL308 coplanar z-fighting while keeping the fence 100% opaque.
-        const backHT = thickness * 0.22;
-        const boardHT = thickness * 0.27;
+        // Clearance >= max(2mm, 0.08 * thickness) prevents i16_norm quantization z-fighting on 25 m runs.
         for (let si = 0; si < sideSpecs.length; si++) {
           const [fSign, sLat] = sideSpecs[si];
           addSlopedPanel(
@@ -3828,10 +4229,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             aTop,
             bBoardBase,
             bTop,
-            backHT,
-            sLat - fSign * (thickness * 0.28),
+            shBackHT,
+            sLat - fSign * shBackOff,
             fSign > 0 ? backingMatIdx : 0,
             fSign < 0 ? backingMatIdx : 0,
+            true,
           );
         }
         const grooveGap = Math.max(boardGap, 0.004);
@@ -3840,7 +4242,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         if (simplifyBoards || totalMembers + count * sideSpecs.length > MAX_BOARDS * 2) {
           for (let si = 0; si < sideSpecs.length; si++) {
             const [fSign, sLat] = sideSpecs[si];
-            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, sLat + fSign * (thickness * 0.23));
+            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, shBoardHT, sLat + fSign * shBoardOff, 0, 0, true);
             if (!simplifyBoards) totalMembers++;
           }
         } else {
@@ -3855,7 +4257,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             const bz = lerp(pA[2], pB[2], midFrac);
             for (let si = 0; si < sideSpecs.length; si++) {
               const [fSign, sLat] = sideSpecs[si];
-              const faceLat = sLat + fSign * (thickness * 0.23);
+              const faceLat = sLat + fSign * shBoardOff;
               b.addOrientedBox(
                 0,
                 [bx + bay.az[0] * faceLat, (y0 + y1) * 0.5, bz + bay.az[2] * faceLat],
@@ -3864,8 +4266,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
                 bay.az,
                 actualW * 0.5,
                 (y1 - y0) * 0.5,
-                boardHT,
+                shBoardHT,
                 1,
+                true,
               );
               totalMembers++;
             }
@@ -3876,7 +4279,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const count = Math.max(1, Math.floor((clearLen + boardGap) / pitch));
         if (simplifyBoards || totalMembers + count * sideSpecs.length > MAX_BOARDS * 2) {
           for (let si = 0; si < sideSpecs.length; si++) {
-            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, thickness * 0.5, sideSpecs[si][1]);
+            addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, thickness * 0.5, sideSpecs[si][1], 0, 0, vertGrain);
             if (!simplifyBoards) totalMembers++;
           }
         } else {
@@ -3901,6 +4304,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
                 (y1 - y0) * 0.5,
                 thickness * 0.5,
                 1,
+                vertGrain,
               );
               totalMembers++;
             }
@@ -3931,6 +4335,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             (bodyTop - y0) * 0.5,
             thickness * 0.5,
             1,
+            vertGrain,
           );
           // Pointed picket cap (prism with 2 front/back triangles + 2 bevel quads)
           const hw = pW * 0.5;
@@ -3941,10 +4346,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           const lB: V3 = [cx - bay.ax[0] * hw - bay.az[0] * ht, bodyTop, cz - bay.ax[2] * hw - bay.az[2] * ht];
           const rB: V3 = [cx + bay.ax[0] * hw - bay.az[0] * ht, bodyTop, cz + bay.ax[2] * hw - bay.az[2] * ht];
           const tB: V3 = [cx - bay.az[0] * ht, y1, cz - bay.az[2] * ht];
-          b.addTri(0, lF, rF, tF);
-          b.addTri(0, rB, lB, tB);
-          b.addQuad(0, lB, lF, tF, tB);
-          b.addQuad(0, rF, rB, tB, tF);
+          const tipBaseU = bodyTop - y0;
+          b.addTri(0, lF, rF, tF, [tipBaseU, 0], [tipBaseU, pW], [tipBaseU + tipH, hw]);
+          b.addTri(0, rB, lB, tB, [tipBaseU, 0], [tipBaseU, pW], [tipBaseU + tipH, hw]);
+          b.addQuad(0, lB, lF, tF, tB, [tipBaseU, 0], [tipBaseU, thickness], [tipBaseU + tipH, thickness], [tipBaseU + tipH, 0]);
+          b.addQuad(0, rF, rB, tB, tF, [tipBaseU, 0], [tipBaseU, thickness], [tipBaseU + tipH, thickness], [tipBaseU + tipH, 0]);
           totalMembers++;
         }
       }
@@ -3977,10 +4383,930 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // =========================================================================
+  // 7. DeckGeometry (raised wood/composite rectangular or polygonal deck)
+  // =========================================================================
+  class DeckGeometry extends BufferGeometry {
+    constructor(options?: DeckOptions) {
+      super();
+      const opts = options && typeof options === 'object' ? options : {};
+      vOpt(
+        'THREE.Landscape.DeckGeometry',
+        opts,
+        DECK_KEYS,
+        {boardOrientation: DECK_ORIENT_ENUM, detail: DETAIL_ENUM},
+        this,
+      );
+
+      const detail = detailVal(opts.detail);
+      const width = clamp(num(opts.width, 4.0), 0.5, 40);
+      const depth = clamp(num(opts.depth, 3.0), 0.5, 40);
+      const elevation = clamp(num(opts.elevation, 0.45), 0.06, 6.0);
+      const boardWidth = clamp(num(opts.boardWidth, 0.14), 0.04, 0.40);
+      const boardGap = clamp(num(opts.boardGap, 0.006), 0, 0.04);
+      const boardThickness = clamp(num(opts.boardThickness, 0.028), 0.012, 0.08);
+      const boardOrient: 'x' | 'z' = opts.boardOrientation === 'z' ? 'z' : 'x';
+      const fasciaHeight = clamp(num(opts.fasciaHeight, 0.18), 0.04, 0.80);
+      const hasSkirt = opts.skirt === true;
+      const wantPosts = opts.posts !== false;
+      const postCfg: DeckPostsOptions =
+        opts.posts && typeof opts.posts === 'object' ? opts.posts : {};
+      const postSpacing = clamp(num(postCfg.spacing, 2.0), 0.5, 5.0);
+      const postSize = clamp(num(postCfg.size, 0.10), 0.05, 0.30);
+      const postEmbed = clamp(num(postCfg.embedDepth, 0.30), 0, 2.0);
+      const maxTriangles =
+        typeof opts.maxTriangles === 'number' && Number.isFinite(opts.maxTriangles)
+          ? clamp(Math.floor(opts.maxTriangles), 24, MAX_TRIS)
+          : null;
+
+      // Parse & orient 2D XZ footprint polygon CCW when viewed from +Y (signedArea2 < 0 in (x, z))
+      let poly: Array<[number, number]> = [];
+      if (Array.isArray(opts.polygon) && opts.polygon.length >= 3) {
+        const lim = Math.min(opts.polygon.length, MAX_POINTS);
+        for (let i = 0; i < lim; i++) {
+          const p = opts.polygon[i];
+          if (!Array.isArray(p) || p.length < 2) continue;
+          const x = num(p[0], NaN);
+          const z = num(p[1], NaN);
+          if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+          if (poly.length > 0) {
+            const prev = poly[poly.length - 1];
+            if (Math.hypot(x - prev[0], z - prev[1]) < 1e-4) continue;
+          }
+          poly.push([x, z]);
+        }
+        if (poly.length > 2 && Math.hypot(poly[0][0] - poly[poly.length - 1][0], poly[0][1] - poly[poly.length - 1][1]) < 1e-4) {
+          poly.pop();
+        }
+      }
+      if (poly.length < 3) {
+        const hw = width * 0.5;
+        const hd = depth * 0.5;
+        poly = [[-hw, hd], [hw, hd], [hw, -hd], [-hw, -hd]];
+      }
+      let area2 = 0;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const c = poly[(i + 1) % poly.length];
+        area2 += a[0] * c[1] - c[0] * a[1];
+      }
+      if (Math.abs(area2) < 1e-6) {
+        const hw = width * 0.5;
+        const hd = depth * 0.5;
+        poly = [[-hw, hd], [hw, hd], [hw, -hd], [-hw, -hd]];
+      } else if (area2 > 0) {
+        poly.reverse();
+      }
+
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < poly.length; i++) {
+        const [x, z] = poly[i];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+
+      const pointInPoly = (px: number, pz: number): boolean => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i][0], zi = poly[i][1];
+          const xj = poly[j][0], zj = poly[j][1];
+          if (((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi)) {
+            inside = !inside;
+          }
+        }
+        return inside;
+      };
+
+      const yTop = elevation;
+      const yDeckBot = elevation - boardThickness;
+      const yFasciaTop = yDeckBot - 0.001;
+      const yFasciaBot = Math.max(0, yFasciaTop - fasciaHeight);
+      const emitSkirt = hasSkirt && yFasciaBot > 0.01;
+      const b = createBuilder(emitSkirt ? 3 : 2);
+
+      // Helper: emit closed 6-face prism over a 4-vertex (s, t) trapezoid with grain UVs along s
+      const toXZ = (s: number, t: number): [number, number] =>
+        boardOrient === 'x' ? [s, t] : [t, s];
+      const addPlankPrism = (
+        sA0: number,
+        sB0: number,
+        ta: number,
+        sA1: number,
+        sB1: number,
+        tb: number,
+      ) => {
+        const rawCorners: Array<{s: number; t: number; xz: [number, number]}> = [
+          {s: sA0, t: ta, xz: toXZ(sA0, ta)},
+          {s: sB0, t: ta, xz: toXZ(sB0, ta)},
+          {s: sB1, t: tb, xz: toXZ(sB1, tb)},
+          {s: sA1, t: tb, xz: toXZ(sA1, tb)},
+        ];
+        // Compute signed 2D shoelace area over all 4 corners (handles sharp vertices where q0 === q1)
+        let quadArea2 = 0;
+        for (let k = 0; k < 4; k++) {
+          const a = rawCorners[k].xz;
+          const c = rawCorners[(k + 1) & 3].xz;
+          quadArea2 += a[0] * c[1] - c[0] * a[1];
+        }
+        if (Math.abs(quadArea2) < 1e-8) return;
+        // Outward +Y in XZ requires CCW from +Y => quadArea2 < 0
+        const ordered = quadArea2 > 0 ? [rawCorners[0], rawCorners[3], rawCorners[2], rawCorners[1]] : rawCorners;
+        // Deduplicate coincident consecutive vertices (triangle tips) to avoid zero-area cap triangles
+        const ring: Array<{s: number; t: number; xz: [number, number]}> = [];
+        for (let k = 0; k < 4; k++) {
+          const c = ordered[k];
+          const prev = ring.length > 0 ? ring[ring.length - 1] : null;
+          if (!prev || Math.hypot(c.xz[0] - prev.xz[0], c.xz[1] - prev.xz[1]) > 1e-5) {
+            ring.push(c);
+          }
+        }
+        if (ring.length > 2 && Math.hypot(ring[0].xz[0] - ring[ring.length - 1].xz[0], ring[0].xz[1] - ring[ring.length - 1].xz[1]) <= 1e-5) {
+          ring.pop();
+        }
+        if (ring.length < 3) return;
+        const topV: V3[] = ring.map((c) => [c.xz[0], yTop, c.xz[1]]);
+        const botV: V3[] = ring.map((c) => [c.xz[0], yDeckBot, c.xz[1]]);
+        const uvs: Array<[number, number]> = ring.map((c) => [c.s, c.t]);
+        // Top (+Y) & Bottom (-Y) with wood grain along u (= plank run axis s)
+        if (ring.length === 3) {
+          b.addTri(0, topV[0], topV[1], topV[2], uvs[0], uvs[1], uvs[2]);
+          b.addTri(0, botV[2], botV[1], botV[0], uvs[2], uvs[1], uvs[0]);
+        } else {
+          b.addQuad(0, topV[0], topV[1], topV[2], topV[3], uvs[0], uvs[1], uvs[2], uvs[3]);
+          b.addQuad(0, botV[3], botV[2], botV[1], botV[0], uvs[3], uvs[2], uvs[1], uvs[0]);
+        }
+        for (let k = 0; k < ring.length; k++) {
+          const kn = (k + 1) % ring.length;
+          const eLen = Math.hypot(ring[kn].xz[0] - ring[k].xz[0], ring[kn].xz[1] - ring[k].xz[1]);
+          if (eLen < 1e-5) continue;
+          b.addQuad(0, botV[k], botV[kn], topV[kn], topV[k], [0, 0], [eLen, 0], [eLen, boardThickness], [0, boardThickness]);
+        }
+      };
+
+      // 1. Decking planks (group 0) via exact vertex-split scanline decomposition
+      const stPoly: Array<[number, number]> = poly.map(([x, z]) =>
+        boardOrient === 'x' ? [x, z] : [z, x],
+      );
+      let tMin = Infinity, tMax = -Infinity;
+      const vertTs: number[] = [];
+      for (let i = 0; i < stPoly.length; i++) {
+        const tv = stPoly[i][1];
+        if (tv < tMin) tMin = tv;
+        if (tv > tMax) tMax = tv;
+        vertTs.push(tv);
+      }
+      vertTs.sort((a, c) => a - c);
+      const tSpan = Math.max(0.05, tMax - tMin);
+      const pitch = boardWidth + boardGap;
+      let nRows = Math.max(1, Math.floor((tSpan + boardGap) / pitch));
+      const rowCap = detail === 'low' ? Math.min(nRows, 16) : Math.min(nRows, MAX_BOARDS);
+      let clampedByBudget = false;
+      if (nRows > rowCap) nRows = rowCap;
+      if (maxTriangles !== null && nRows * 12 > maxTriangles * 0.65) {
+        nRows = Math.max(1, Math.floor((maxTriangles * 0.65) / 12));
+        clampedByBudget = true;
+      }
+      const actualBW = Math.max(0.02, (tSpan - (nRows - 1) * boardGap) / nRows);
+      const nPoly = stPoly.length;
+
+      for (let ri = 0; ri < nRows; ri++) {
+        const rT0 = tMin + ri * (actualBW + boardGap);
+        const rT1 = Math.min(tMax, rT0 + actualBW);
+        if (rT1 - rT0 < 1e-4) continue;
+        // Split strip at any polygon vertex t strictly inside (rT0, rT1) so every crossing edge is linear across [ta, tb]
+        const cuts: number[] = [rT0];
+        for (let vi = 0; vi < vertTs.length; vi++) {
+          const vt = vertTs[vi];
+          if (vt > rT0 + 1e-4 && vt < rT1 - 1e-4 && vt - cuts[cuts.length - 1] > 1e-4) {
+            cuts.push(vt);
+          }
+        }
+        cuts.push(rT1);
+        for (let ci = 0; ci < cuts.length - 1; ci++) {
+          const ta = cuts[ci];
+          const tb = cuts[ci + 1];
+          if (tb - ta < 1e-4) continue;
+          const tMid = (ta + tb) * 0.5;
+          const hits: Array<{sMid: number; sA: number; sB: number}> = [];
+          for (let ei = 0; ei < nPoly; ei++) {
+            const p0 = stPoly[ei];
+            const p1 = stPoly[(ei + 1) % nPoly];
+            const t0 = p0[1], t1 = p1[1];
+            if ((t0 <= tMid && t1 > tMid) || (t1 <= tMid && t0 > tMid)) {
+              const invDt = 1 / (t1 - t0);
+              const ds = p1[0] - p0[0];
+              hits.push({
+                sMid: p0[0] + (tMid - t0) * invDt * ds,
+                sA: p0[0] + (ta - t0) * invDt * ds,
+                sB: p0[0] + (tb - t0) * invDt * ds,
+              });
+            }
+          }
+          hits.sort((a, c) => a.sMid - c.sMid);
+          for (let hi = 0; hi + 1 < hits.length; hi += 2) {
+            const h0 = hits[hi];
+            const h1 = hits[hi + 1];
+            if (h1.sMid - h0.sMid < 1e-3) continue;
+            addPlankPrism(h0.sA, h1.sA, ta, h0.sB, h1.sB, tb);
+          }
+        }
+      }
+
+      // Compute outward unit edge normals and clamped inward miter vectors for perimeter fascia & skirt
+      const edgeOuts: Array<[number, number]> = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p0 = poly[i];
+        const p1 = poly[(i + 1) % poly.length];
+        const dx = p1[0] - p0[0];
+        const dz = p1[1] - p0[1];
+        const len = Math.max(1e-6, Math.hypot(dx, dz));
+        // CCW from +Y => outward normal = (-dz, dx) / len
+        edgeOuts.push([-dz / len, dx / len]);
+      }
+      const inMiters: Array<[number, number]> = [];
+      for (let i = 0; i < poly.length; i++) {
+        const o0 = edgeOuts[(i + poly.length - 1) % poly.length];
+        const o1 = edgeOuts[i];
+        const mx = -(o0[0] + o1[0]);
+        const mz = -(o0[1] + o1[1]);
+        const ml = Math.hypot(mx, mz);
+        if (ml < 1e-4) {
+          inMiters.push([-o1[0], -o1[1]]);
+        } else {
+          const ux = mx / ml;
+          const uz = mz / ml;
+          const denom = Math.max(0.45, ux * -o1[0] + uz * -o1[1]);
+          const sc = Math.min(2.2, 1 / denom);
+          inMiters.push([ux * sc, uz * sc]);
+        }
+      }
+
+      const emitPerimeterWall = (
+        matIdx: number,
+        outerInset: number,
+        thick: number,
+        y0: number,
+        y1: number,
+      ) => {
+        if (y1 - y0 < 1e-4) return;
+        const h = y1 - y0;
+        for (let i = 0; i < poly.length; i++) {
+          const j = (i + 1) % poly.length;
+          const p0 = poly[i], p1 = poly[j];
+          const m0 = inMiters[i], m1 = inMiters[j];
+          const o0x = p0[0] + m0[0] * outerInset, o0z = p0[1] + m0[1] * outerInset;
+          const o1x = p1[0] + m1[0] * outerInset, o1z = p1[1] + m1[1] * outerInset;
+          const i0x = p0[0] + m0[0] * (outerInset + thick), i0z = p0[1] + m0[1] * (outerInset + thick);
+          const i1x = p1[0] + m1[0] * (outerInset + thick), i1z = p1[1] + m1[1] * (outerInset + thick);
+          const len = Math.hypot(o1x - o0x, o1z - o0z);
+          if (len < 1e-4) continue;
+          const ob0: V3 = [o0x, y0, o0z], ob1: V3 = [o1x, y0, o1z];
+          const ot0: V3 = [o0x, y1, o0z], ot1: V3 = [o1x, y1, o1z];
+          const ib0: V3 = [i0x, y0, i0z], ib1: V3 = [i1x, y0, i1z];
+          const it0: V3 = [i0x, y1, i0z], it1: V3 = [i1x, y1, i1z];
+          // Outer (+out), Inner (-out), Top (+Y), Bottom (-Y)
+          b.addQuad(matIdx, ob0, ob1, ot1, ot0, [0, 0], [len, 0], [len, h], [0, h]);
+          b.addQuad(matIdx, ib1, ib0, it0, it1, [0, 0], [len, 0], [len, h], [0, h]);
+          b.addQuad(matIdx, ot0, ot1, it1, it0, [0, 0], [len, 0], [len, thick], [0, thick]);
+          b.addQuad(matIdx, ib0, ib1, ob1, ob0, [0, 0], [len, 0], [len, thick], [0, thick]);
+        }
+      };
+
+      // 2. Perimeter rim joist / fascia (group 1)
+      const fasciaT = 0.038;
+      emitPerimeterWall(1, 0, fasciaT, yFasciaBot, yFasciaTop);
+
+      // 3. Support posts (group 1)
+      if (wantPosts) {
+        const halfP = postSize * 0.5;
+        const postInset = fasciaT + halfP + 0.015;
+        const postTopY = yDeckBot - 0.002;
+        const postBotY = -postEmbed;
+        const postCenters: Array<[number, number]> = [];
+        const tryAddPost = (px: number, pz: number, minDist: number) => {
+          if (!pointInPoly(px, pz)) return;
+          for (let k = 0; k < postCenters.length; k++) {
+            if (Math.hypot(px - postCenters[k][0], pz - postCenters[k][1]) < minDist) return;
+          }
+          postCenters.push([px, pz]);
+        };
+        // Perimeter corner & edge posts
+        for (let i = 0; i < poly.length; i++) {
+          const j = (i + 1) % poly.length;
+          const p0 = poly[i], p1 = poly[j];
+          const m0 = inMiters[i], m1 = inMiters[j];
+          const aX = p0[0] + m0[0] * postInset, aZ = p0[1] + m0[1] * postInset;
+          const bX = p1[0] + m1[0] * postInset, bZ = p1[1] + m1[1] * postInset;
+          const eLen = Math.hypot(bX - aX, bZ - aZ);
+          const spans = Math.max(1, Math.ceil(Math.max(1e-6, eLen - 1e-4) / postSpacing));
+          for (let s = 0; s <= spans; s++) {
+            const f = s / spans;
+            tryAddPost(lerp(aX, bX, f), lerp(aZ, bZ, f), postSize * 1.6);
+          }
+        }
+        // Interior grid support posts for wide decks
+        const nx = Math.max(1, Math.ceil((maxX - minX) / postSpacing));
+        const nz = Math.max(1, Math.ceil((maxZ - minZ) / postSpacing));
+        for (let ix = 1; ix < nx; ix++) {
+          for (let iz = 1; iz < nz; iz++) {
+            const gx = minX + ((maxX - minX) * ix) / nx;
+            const gz = minZ + ((maxZ - minZ) * iz) / nz;
+            tryAddPost(gx, gz, postSpacing * 0.45);
+          }
+        }
+        for (let pi = 0; pi < postCenters.length; pi++) {
+          const [px, pz] = postCenters[pi];
+          b.addBox(1, px - halfP, postBotY, pz - halfP, px + halfP, postTopY, pz + halfP, 1);
+        }
+      }
+
+      // 4. Optional continuous perimeter apron/lattice skirt (group 2)
+      if (emitSkirt) {
+        emitPerimeterWall(2, 0.012, 0.022, 0, yFasciaBot - 0.001);
+      }
+
+      b.applyTo(this);
+      const deckSlots = emitSkirt ? ['decking', 'fascia', 'skirt'] : ['decking', 'fascia'];
+      this.userData = {
+        materialSlots: deckSlots,
+        xr: {navigable: 'walkable'},
+        deck: {
+          elevation,
+          boardOrientation: boardOrient,
+          hasPosts: wantPosts,
+          hasSkirt: emitSkirt,
+        },
+        frames: {
+          base: {position: [cx, 0, cz], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [cx, elevation, cz], normal: [0, 1, 0], up: [0, 0, 1]},
+          north: {position: [cx, elevation, minZ], normal: [0, 0, -1], up: [0, 1, 0]},
+          south: {position: [cx, elevation, maxZ], normal: [0, 0, 1], up: [0, 1, 0]},
+          west: {position: [minX, elevation, cz], normal: [-1, 0, 0], up: [0, 1, 0]},
+          east: {position: [maxX, elevation, cz], normal: [1, 0, 0], up: [0, 1, 0]},
+        },
+      };
+      if (clampedByBudget) {
+        kd(this, 'THREE.Landscape.DeckGeometry', 'Deck plank count was reduced to satisfy maxTriangles budget.');
+      }
+    }
+  }
+
+  // =========================================================================
+  // 8. GateGeometry & createGateGroup (matching FenceStyle + KHR_interactivity)
+  // =========================================================================
+  const emitGateParts = (
+    frameB: MeshBuilder,
+    leafB: MeshBuilder,
+    frameSlotIdx: {posts: number; hardware: number},
+    leafSlotIdx: {boards: number; posts: number; hardware: number; backing: number},
+    opts: GateOptions,
+    pivotLocal: boolean,
+    staticSwingRad = 0,
+  ): {
+    width: number;
+    height: number;
+    postSize: number;
+    hinge: 'left' | 'right';
+    swingDirection: 'in' | 'out';
+    openAngleDeg: number;
+    swingRad: number;
+    pivot: V3;
+    hasBacking: boolean;
+    style: FenceStyle;
+    wantDoubleSided: boolean;
+    doubleSided: boolean;
+  } => {
+    const styleRaw = opts.style;
+    const style: FenceStyle =
+      styleRaw === 'board' || styleRaw === 'shiplap' || styleRaw === 'picket' ? styleRaw : 'board';
+    const orientation: FenceOrientation = opts.orientation === 'vertical' ? 'vertical' : 'horizontal';
+    const wantDoubleSided = opts.doubleSided === true;
+    const doubleSided = wantDoubleSided && (style === 'shiplap' || style === 'board');
+    const width = clamp(num(opts.width, 1.05), 0.55, 3.0);
+    const height = clamp(num(opts.height, style === 'picket' ? 1.1 : 1.8), 0.5, 3.5);
+    const postSize = clamp(num(opts.postSize, 0.10), 0.05, 0.25);
+    const halfP = postSize * 0.5;
+    const postEmbedDepth = clamp(num(opts.postEmbedDepth, 0), 0, 1.5);
+    const defBW = style === 'picket' ? 0.09 : 0.14;
+    const defGap = style === 'picket' ? 0.06 : style === 'shiplap' ? 0.01 : 0.006;
+    const boardWidth = clamp(num(opts.boardWidth, defBW), 0.03, 0.4);
+    const boardGap = clamp(num(opts.boardGap, defGap), 0, 0.3);
+    const thickness = clamp(num(opts.thickness, 0.025), 0.008, 0.1);
+    const topCap = opts.topCap !== undefined ? Boolean(opts.topCap) : style === 'shiplap';
+    const hinge: 'left' | 'right' = opts.hinge === 'right' ? 'right' : 'left';
+    const swingDirection: 'in' | 'out' = opts.swingDirection === 'out' ? 'out' : 'in';
+    const openAngleDeg = clamp(num(opts.openAngleDeg, 95), 15, 150);
+    const latch: GateLatchStyle =
+      opts.latch === 'thumb' || opts.latch === 'none' ? opts.latch : 'lever';
+
+    // Keep entire leaf assembly (boards + Z-frame) cleanly centered inside [-halfP + 7 mm, +halfP - 7 mm]
+    // so both faces clear post depth without TL308 coplanar overlap or hinge-post clipping when swinging open.
+    const maxLeafHalfZ = Math.max(0.012, halfP - 0.007);
+    const effBoardT = doubleSided
+      ? Math.min(thickness, Math.max(0.008, (maxLeafHalfZ - 0.006) * 0.72))
+      : Math.min(thickness, Math.max(0.008, maxLeafHalfZ * 1.1));
+    const frameHalfT = doubleSided
+      ? Math.max(0.004, Math.min(0.016, maxLeafHalfZ - effBoardT - 0.002))
+      : Math.max(0.004, Math.min(0.016, (2 * maxLeafHalfZ - effBoardT - 0.002) * 0.5));
+    const dblFaceDist = doubleSided ? frameHalfT + effBoardT * 0.5 + 0.002 : 0;
+    const halfSingleStack = (effBoardT + 0.002 + frameHalfT * 2) * 0.5;
+    const singleBoardZ = doubleSided ? 0 : halfSingleStack - effBoardT * 0.5;
+    const frameZ = doubleSided ? 0 : -halfSingleStack + frameHalfT;
+    const leafFrontZ = doubleSided ? dblFaceDist + effBoardT * 0.5 : halfSingleStack;
+    const leafBackZ = -leafFrontZ;
+    const capHalfZ = topCap ? Math.min(halfP - 0.006, leafFrontZ + 0.004) : leafFrontZ;
+
+    const hw = width * 0.5;
+    const hingeSign = hinge === 'right' ? 1 : -1;
+    const swingSign = (hinge === 'left' ? 1 : -1) * (swingDirection === 'in' ? 1 : -1);
+    const swingRad = swingSign * openAngleDeg * DEG2RAD;
+    const hingeX = hingeSign * hw;
+    const hingeMag = Math.min(halfP - 0.004, Math.max(halfP * 0.65, capHalfZ + 0.002));
+    const hingeZ = swingDirection === 'out' ? hingeMag : -hingeMag;
+    const pivot: V3 = [hingeX, 0, hingeZ];
+    const leafOffset: V3 = pivotLocal ? pivot : [0, 0, 0];
+    const hasBacking = style === 'shiplap';
+    const capH = 0.035;
+    const postTopY = height + 0.04;
+    const leafBotY = 0.04;
+    const leafTopY = height;
+    const leafX0 = -hw + 0.012;
+    const leafX1 = hw - 0.012;
+    const leafSpanW = Math.max(0.2, leafX1 - leafX0);
+    const leafSpanH = Math.max(0.2, leafTopY - leafBotY);
+    const latchY = clamp(Math.min(height - 0.16, 0.98), leafBotY + 0.12, leafTopY - 0.10);
+
+    // 1. Flanking hinge & latch posts (frame)
+    for (const sx of [-1, 1]) {
+      const px = sx * (hw + halfP);
+      frameB.addBox(frameSlotIdx.posts, px - halfP, -postEmbedDepth, -halfP, px + halfP, postTopY, halfP, 1);
+      if (topCap) {
+        const capW = halfP + 0.01;
+        frameB.addBox(frameSlotIdx.posts, px - capW, postTopY, -capW, px + capW, postTopY + capH, capW, 1);
+      }
+    }
+    // Hinge knuckles on hinge post & latch strike on latch post
+    const hingeYs = [leafBotY + leafSpanH * 0.2, leafBotY + leafSpanH * 0.8];
+    for (const hy of hingeYs) {
+      frameB.addBox(
+        frameSlotIdx.hardware,
+        hingeX - 0.010,
+        hy - 0.022,
+        hingeZ - 0.010,
+        hingeX + 0.010,
+        hy + 0.022,
+        hingeZ + 0.010,
+        1,
+      );
+    }
+    if (latch !== 'none') {
+      const latchPostFaceX = -hingeSign * hw;
+      const sx0 = Math.min(latchPostFaceX, latchPostFaceX + hingeSign * 0.010);
+      const sx1 = Math.max(latchPostFaceX, latchPostFaceX + hingeSign * 0.010);
+      frameB.addBox(frameSlotIdx.hardware, sx0, latchY - 0.04, -0.022, sx1, latchY + 0.04, 0.022, 1);
+    }
+
+    // Transform helper for leaf geometry (supports both pivot-local output and static openFraction rotation)
+    const ca = Math.cos(staticSwingRad);
+    const sa = Math.sin(staticSwingRad);
+    const axL: V3 = [ca, 0, -sa];
+    const azL: V3 = [sa, 0, ca];
+    const xformPt = (x: number, y: number, z: number): V3 => {
+      if (Math.abs(staticSwingRad) > 1e-6) {
+        const rx = x - pivot[0];
+        const rz = z - pivot[2];
+        return [
+          pivot[0] + rx * ca + rz * sa - leafOffset[0],
+          y - leafOffset[1],
+          pivot[2] - rx * sa + rz * ca - leafOffset[2],
+        ];
+      }
+      return [x - leafOffset[0], y - leafOffset[1], z - leafOffset[2]];
+    };
+    const addLeafBox = (
+      matIdx: number,
+      x0: number,
+      y0: number,
+      z0: number,
+      x1: number,
+      y1: number,
+      z1: number,
+      rotateUv90 = false,
+      posZMat = matIdx,
+      negZMat = matIdx,
+    ) => {
+      const cxL = (x0 + x1) * 0.5;
+      const cyL = (y0 + y1) * 0.5;
+      const czL = (z0 + z1) * 0.5;
+      leafB.addOrientedBox(
+        matIdx,
+        xformPt(cxL, cyL, czL),
+        axL,
+        [0, 1, 0],
+        azL,
+        Math.max(1e-4, (x1 - x0) * 0.5),
+        Math.max(1e-4, (y1 - y0) * 0.5),
+        Math.max(1e-4, (z1 - z0) * 0.5),
+        1,
+        rotateUv90,
+        posZMat,
+        negZMat,
+      );
+    };
+
+    // 2. Gate leaf structural Z-frame (stiles, rails, diagonal brace)
+    const stileW = 0.055;
+    const railH = 0.065;
+    const railY0 = leafBotY + 0.08;
+    const railY1 = leafTopY - 0.12;
+    addLeafBox(leafSlotIdx.posts, leafX0, leafBotY, frameZ - frameHalfT, leafX0 + stileW, leafTopY, frameZ + frameHalfT, true);
+    addLeafBox(leafSlotIdx.posts, leafX1 - stileW, leafBotY, frameZ - frameHalfT, leafX1, leafTopY, frameZ + frameHalfT, true);
+    addLeafBox(leafSlotIdx.posts, leafX0 + stileW + 0.001, railY0, frameZ - frameHalfT, leafX1 - stileW - 0.001, railY0 + railH, frameZ + frameHalfT);
+    addLeafBox(leafSlotIdx.posts, leafX0 + stileW + 0.001, railY1 - railH, frameZ - frameHalfT, leafX1 - stileW - 0.001, railY1, frameZ + frameHalfT);
+    // Diagonal anti-sag brace running upward from hinge bottom to latch top
+    const diagA: V3 = [hinge === 'left' ? leafX0 + stileW : leafX1 - stileW, railY0 + railH, frameZ];
+    const diagB: V3 = [hinge === 'left' ? leafX1 - stileW : leafX0 + stileW, railY1 - railH, frameZ];
+    const ddx = diagB[0] - diagA[0], ddy = diagB[1] - diagA[1];
+    const dLen = Math.hypot(ddx, ddy);
+    if (dLen > 0.12) {
+      const ux = ddx / dLen, uy = ddy / dLen;
+      const dAx: V3 = [ux * ca, uy, -ux * sa];
+      const dAy: V3 = [-uy * ca, ux, uy * sa];
+      leafB.addOrientedBox(
+        leafSlotIdx.posts,
+        xformPt((diagA[0] + diagB[0]) * 0.5, (diagA[1] + diagB[1]) * 0.5, frameZ),
+        dAx,
+        dAy,
+        azL,
+        dLen * 0.5 - 0.01,
+        0.028,
+        Math.max(0.004, frameHalfT - 0.002),
+        1,
+      );
+    }
+
+    // 3. Leaf boards / shiplap / pickets
+    const sides: ReadonlyArray<readonly [number, number]> = doubleSided
+      ? [[1, dblFaceDist], [-1, -dblFaceDist]]
+      : [[1, singleBoardZ]];
+    const isVertShiplap = style === 'shiplap' && orientation === 'vertical';
+    const shClear = Math.max(0.002, 0.08 * effBoardT);
+    const shRem = Math.max(0.002, effBoardT - shClear);
+    const shBackHT = Math.min(effBoardT * 0.22, shRem * 0.45);
+    const shBoardHT = Math.max(0.0005, (shRem - shBackHT * 2) * 0.5);
+    const shBackOff = effBoardT * 0.5 - shBackHT;
+    const shBoardOff = effBoardT * 0.5 - shBoardHT;
+
+    if (style === 'shiplap' && !isVertShiplap) {
+      for (const [fSign, sLat] of sides) {
+        const bkZ = sLat - fSign * shBackOff;
+        // Only the board-facing groove face receives backing slot; rear face + edges stay in boards (matching FenceGeometry)
+        addLeafBox(
+          leafSlotIdx.boards,
+          leafX0,
+          leafBotY,
+          bkZ - shBackHT,
+          leafX1,
+          leafTopY,
+          bkZ + shBackHT,
+          false,
+          fSign > 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+          fSign < 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+        );
+      }
+      const pitch = boardWidth + boardGap;
+      const rows = Math.max(1, Math.min(32, Math.floor((leafSpanH + boardGap) / pitch)));
+      const rowH = (leafSpanH - (rows - 1) * boardGap) / rows;
+      for (let r = 0; r < rows; r++) {
+        const y0 = leafBotY + r * (rowH + boardGap);
+        for (const [fSign, sLat] of sides) {
+          const bZ = sLat + fSign * shBoardOff;
+          addLeafBox(leafSlotIdx.boards, leafX0, y0, bZ - shBoardHT, leafX1, y0 + rowH, bZ + shBoardHT);
+        }
+      }
+    } else if (isVertShiplap) {
+      for (const [fSign, sLat] of sides) {
+        const bkZ = sLat - fSign * shBackOff;
+        addLeafBox(
+          leafSlotIdx.boards,
+          leafX0,
+          leafBotY,
+          bkZ - shBackHT,
+          leafX1,
+          leafTopY,
+          bkZ + shBackHT,
+          true,
+          fSign > 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+          fSign < 0 ? leafSlotIdx.backing : leafSlotIdx.boards,
+        );
+      }
+      const grooveGap = Math.max(boardGap, 0.004);
+      const count = Math.max(1, Math.min(32, Math.floor((leafSpanW + grooveGap) / (boardWidth + grooveGap))));
+      const actualW = (leafSpanW - (count - 1) * grooveGap) / count;
+      for (let k = 0; k < count; k++) {
+        const bx0 = leafX0 + k * (actualW + grooveGap);
+        for (const [fSign, sLat] of sides) {
+          const bZ = sLat + fSign * shBoardOff;
+          addLeafBox(leafSlotIdx.boards, bx0, leafBotY, bZ - shBoardHT, bx0 + actualW, leafTopY, bZ + shBoardHT, true);
+        }
+      }
+    } else if (style === 'board') {
+      const count = Math.max(1, Math.min(32, Math.floor((leafSpanW + boardGap) / (boardWidth + boardGap))));
+      const actualW = (leafSpanW - (count - 1) * boardGap) / count;
+      for (let k = 0; k < count; k++) {
+        const bx0 = leafX0 + k * (actualW + boardGap);
+        for (const [, sLat] of sides) {
+          addLeafBox(leafSlotIdx.boards, bx0, leafBotY, sLat - effBoardT * 0.5, bx0 + actualW, leafTopY, sLat + effBoardT * 0.5, true);
+        }
+      }
+    } else {
+      // 'picket'
+      const pitch = boardWidth + Math.max(boardGap, 0.02);
+      const count = Math.max(2, Math.min(32, Math.floor((leafSpanW + boardGap) / pitch)));
+      const step = leafSpanW / count;
+      const pW = Math.min(boardWidth, step * 0.72);
+      const tipH = Math.min(pW * 0.65, leafSpanH * 0.14);
+      const bodyTop = Math.max(leafBotY + 0.06, leafTopY - tipH);
+      const pht = effBoardT * 0.5;
+      const pZ0 = singleBoardZ - pht;
+      const pZ1 = singleBoardZ + pht;
+      for (let k = 0; k < count; k++) {
+        const pcx = leafX0 + (k + 0.5) * step;
+        const phw = pW * 0.5;
+        addLeafBox(leafSlotIdx.boards, pcx - phw, leafBotY, pZ0, pcx + phw, bodyTop, pZ1, true);
+        const lF = xformPt(pcx - phw, bodyTop, pZ1);
+        const rF = xformPt(pcx + phw, bodyTop, pZ1);
+        const tF = xformPt(pcx, leafTopY, pZ1);
+        const lB = xformPt(pcx - phw, bodyTop, pZ0);
+        const rB = xformPt(pcx + phw, bodyTop, pZ0);
+        const tB = xformPt(pcx, leafTopY, pZ0);
+        const u0 = bodyTop - leafBotY;
+        leafB.addTri(leafSlotIdx.boards, lF, rF, tF, [u0, 0], [u0, pW], [u0 + tipH, phw]);
+        leafB.addTri(leafSlotIdx.boards, rB, lB, tB, [u0, 0], [u0, pW], [u0 + tipH, phw]);
+        leafB.addQuad(leafSlotIdx.boards, lB, lF, tF, tB, [u0, 0], [u0, effBoardT], [u0 + tipH, effBoardT], [u0 + tipH, 0]);
+        leafB.addQuad(leafSlotIdx.boards, rF, rB, tB, tF, [u0, 0], [u0, effBoardT], [u0 + tipH, effBoardT], [u0 + tipH, 0]);
+      }
+    }
+
+    // Optional leaf top cap rail (clamped >= 6 mm inside post depth to stay TL308-safe)
+    if (topCap) {
+      addLeafBox(leafSlotIdx.posts, leafX0, leafTopY, -capHalfZ, leafX1, leafTopY + capH, capHalfZ);
+    }
+
+    // 4. Strap hinges & latch hardware on leaf
+    const strapLen = Math.min(0.24, leafSpanW * 0.28);
+    const strapZ = swingDirection === 'out' ? leafFrontZ + 0.004 : leafBackZ - 0.004;
+    for (const hy of hingeYs) {
+      const sx0 = hinge === 'left' ? leafX0 : leafX1 - strapLen;
+      const sx1 = hinge === 'left' ? leafX0 + strapLen : leafX1;
+      addLeafBox(leafSlotIdx.hardware, sx0, hy - 0.018, strapZ - 0.003, sx1, hy + 0.018, strapZ + 0.003);
+    }
+    if (latch !== 'none') {
+      const latchEdgeX = hinge === 'left' ? leafX1 - 0.055 : leafX0 + 0.055;
+      const lxDir = hinge === 'left' ? -1 : 1;
+      // Front & back escutcheon plates
+      for (const sideZ of [leafFrontZ + 0.004, leafBackZ - 0.004]) {
+        const sgn = sideZ > 0 ? 1 : -1;
+        addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.022, latchY - 0.065, sideZ - 0.003, latchEdgeX + 0.022, latchY + 0.065, sideZ + 0.003);
+        if (latch === 'lever') {
+          // Horizontal lever stem + handle bar
+          addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.008, latchY - 0.008, sideZ, latchEdgeX + 0.008, latchY + 0.008, sideZ + sgn * 0.036);
+          const hx0 = Math.min(latchEdgeX, latchEdgeX + lxDir * 0.11);
+          const hx1 = Math.max(latchEdgeX, latchEdgeX + lxDir * 0.11);
+          addLeafBox(leafSlotIdx.hardware, hx0, latchY - 0.010, sideZ + sgn * 0.030, hx1, latchY + 0.010, sideZ + sgn * 0.044);
+        } else {
+          // Classic Suffolk thumb-latch vertical grip handle + thumb paddle
+          addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.008, latchY - 0.055, sideZ + sgn * 0.028, latchEdgeX + 0.008, latchY + 0.035, sideZ + sgn * 0.042);
+          addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.008, latchY - 0.055, sideZ, latchEdgeX + 0.008, latchY - 0.040, sideZ + sgn * 0.030);
+          addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.008, latchY + 0.020, sideZ, latchEdgeX + 0.008, latchY + 0.035, sideZ + sgn * 0.030);
+          addLeafBox(leafSlotIdx.hardware, latchEdgeX - 0.014, latchY + 0.038, sideZ + sgn * 0.005, latchEdgeX + 0.014, latchY + 0.052, sideZ + sgn * 0.046);
+        }
+      }
+    }
+
+    return {
+      width,
+      height,
+      postSize,
+      hinge,
+      swingDirection,
+      openAngleDeg,
+      swingRad,
+      pivot,
+      hasBacking,
+      style,
+      wantDoubleSided,
+      doubleSided,
+    };
+  };
+
+  class GateGeometry extends BufferGeometry {
+    constructor(options?: GateOptions) {
+      super();
+      const opts = options && typeof options === 'object' ? options : {};
+      vOpt(
+        'THREE.Landscape.GateGeometry',
+        opts,
+        GATE_KEYS,
+        {
+          style: FENCE_STYLE_ENUM,
+          orientation: FENCE_ORIENT_ENUM,
+          hinge: GATE_HINGE_ENUM,
+          swingDirection: GATE_SWING_ENUM,
+          latch: GATE_LATCH_ENUM,
+          detail: DETAIL_ENUM,
+        },
+        this,
+      );
+      const style: FenceStyle =
+        opts.style === 'board' || opts.style === 'shiplap' || opts.style === 'picket'
+          ? opts.style
+          : 'board';
+      const hasBacking = style === 'shiplap';
+      const b = createBuilder(hasBacking ? 4 : 3);
+      const openFrac = clamp(num(opts.openFraction, 0), 0, 1);
+      const hinge: 'left' | 'right' = opts.hinge === 'right' ? 'right' : 'left';
+      const swingDirection: 'in' | 'out' = opts.swingDirection === 'out' ? 'out' : 'in';
+      const openAngleDeg = clamp(num(opts.openAngleDeg, 95), 15, 150);
+      const swingSign = (hinge === 'left' ? 1 : -1) * (swingDirection === 'in' ? 1 : -1);
+      const staticRad = swingSign * openAngleDeg * DEG2RAD * openFrac;
+      const meta = emitGateParts(
+        b,
+        b,
+        {posts: 1, hardware: 2},
+        {boards: 0, posts: 1, hardware: 2, backing: hasBacking ? 3 : 1},
+        opts,
+        false,
+        staticRad,
+      );
+      b.applyTo(this);
+      const slots = hasBacking ? ['boards', 'posts', 'hardware', 'backing'] : ['boards', 'posts', 'hardware'];
+      const totalHalfW = meta.width * 0.5 + meta.postSize;
+      this.userData = {
+        materialSlots: slots,
+        gate: {
+          width: meta.width,
+          height: meta.height,
+          style: meta.style,
+          hinge: meta.hinge,
+          swingDirection: meta.swingDirection,
+          openAngleDeg: meta.openAngleDeg,
+        },
+        frames: {
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, meta.height, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          left: {position: [-totalHalfW, meta.height * 0.5, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [totalHalfW, meta.height * 0.5, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          hinge: {position: [...meta.pivot], normal: [0, 1, 0], up: [0, 0, 1]},
+        },
+      };
+      if (meta.wantDoubleSided && !meta.doubleSided) {
+        kd(
+          this,
+          'THREE.Landscape.GateGeometry',
+          `doubleSided is only supported for 'shiplap' and 'board' styles (ignored for '${meta.style}').`,
+        );
+      }
+    }
+  }
+
+  let gateSeq = 0;
+  // tslint:disable-next-line:no-any
+  const createGateGroup = (options?: GateGroupOptions, materialSpec?: any): any =>
+    vGrp(
+      'THREE.Landscape.createGateGroup',
+      options,
+      GATE_GROUP_KEYS,
+      {
+        style: FENCE_STYLE_ENUM,
+        orientation: FENCE_ORIENT_ENUM,
+        hinge: GATE_HINGE_ENUM,
+        swingDirection: GATE_SWING_ENUM,
+        latch: GATE_LATCH_ENUM,
+        detail: DETAIL_ENUM,
+      },
+      () => {
+        const opts: GateGroupOptions = options && typeof options === 'object' ? options : {};
+        const gName =
+          typeof opts.name === 'string' && opts.name.trim()
+            ? opts.name.trim().slice(0, 64)
+            : `Gate${++gateSeq}`;
+        const interactive = opts.interactive !== false;
+        const duration = clamp(num(opts.duration, 0.55), 0.05, 5.0);
+        const style: FenceStyle =
+          opts.style === 'board' || opts.style === 'shiplap' || opts.style === 'picket'
+            ? opts.style
+            : 'board';
+        const hasBacking = style === 'shiplap';
+        const bFrame = createBuilder(2); // 0: posts, 1: hardware
+        const bLeaf = createBuilder(hasBacking ? 4 : 3); // 0: boards, 1: posts, 2: hardware, 3?: backing
+
+        // Honor openFraction when interactive === false by baking staticSwingRad in pivot-local space
+        const openFrac = clamp(num(opts.openFraction, 0), 0, 1);
+        const hinge: 'left' | 'right' = opts.hinge === 'right' ? 'right' : 'left';
+        const swingDirection: 'in' | 'out' = opts.swingDirection === 'out' ? 'out' : 'in';
+        const openAngleDeg = clamp(num(opts.openAngleDeg, 95), 15, 150);
+        const swingSign = (hinge === 'left' ? 1 : -1) * (swingDirection === 'in' ? 1 : -1);
+        const staticSwingRad = !interactive ? swingSign * openAngleDeg * DEG2RAD * openFrac : 0;
+        const meta = emitGateParts(
+          bFrame,
+          bLeaf,
+          {posts: 0, hardware: 1},
+          {boards: 0, posts: 1, hardware: 2, backing: hasBacking ? 3 : 1},
+          opts,
+          true,
+          staticSwingRad,
+        );
+
+        const frameGeom = new BufferGeometry();
+        bFrame.applyTo(frameGeom);
+        frameGeom.userData = {materialSlots: ['posts', 'hardware']};
+
+        const leafGeom = new BufferGeometry();
+        bLeaf.applyTo(leafGeom);
+        leafGeom.userData = {
+          materialSlots: hasBacking
+            ? ['boards', 'posts', 'hardware', 'backing']
+            : ['boards', 'posts', 'hardware'],
+        };
+
+        const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+        const root = new Group();
+        root.name = gName;
+
+        const frameMatSpec = Array.isArray(materialSpec)
+          ? [
+              materialSpec[1] !== undefined ? materialSpec[1] : materialSpec[0],
+              materialSpec[2] !== undefined ? materialSpec[2] : materialSpec[materialSpec.length - 1],
+            ]
+          : materialSpec;
+        const frameMesh = new Mesh(frameGeom, materials(frameGeom, frameMatSpec));
+        frameMesh.name = `${gName}_frame`;
+        root.add(frameMesh);
+
+        const leafGroup = new Group();
+        leafGroup.name = `${gName}_leaf`;
+        leafGroup.position.set(r6(meta.pivot[0]), r6(meta.pivot[1]), r6(meta.pivot[2]));
+        if (interactive) {
+          const half = meta.swingRad * 0.5;
+          leafGroup.userData.xr = {interact: 'door'};
+          leafGroup.userData.interactivity = {
+            onSelect: [
+              {
+                action: 'toggleTransform',
+                property: 'rotation',
+                to: [0, r6(Math.sin(half)), 0, r6(Math.cos(half))],
+                duration,
+              },
+            ],
+          };
+        }
+        const leafMesh = new Mesh(leafGeom, materials(leafGeom, materialSpec));
+        leafMesh.name = `${gName}_leaf_mesh`;
+        leafGroup.add(leafMesh);
+        root.add(leafGroup);
+
+        const totalHalfW = meta.width * 0.5 + meta.postSize;
+        root.userData = {
+          gate: {
+            width: meta.width,
+            height: meta.height,
+            style: meta.style,
+            hinge: meta.hinge,
+            swingDirection: meta.swingDirection,
+            openAngleDeg: meta.openAngleDeg,
+            interactive,
+            leafName: leafGroup.name,
+          },
+          frames: {
+            base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+            top: {position: [0, meta.height, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+            left: {position: [-totalHalfW, meta.height * 0.5, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+            right: {position: [totalHalfW, meta.height * 0.5, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+            hinge: {position: [...meta.pivot], normal: [0, 1, 0], up: [0, 0, 1]},
+          },
+        };
+        if (meta.wantDoubleSided && !meta.doubleSided) {
+          kd(
+            root,
+            'THREE.Landscape.createGateGroup',
+            `doubleSided is only supported for 'shiplap' and 'board' styles (ignored for '${meta.style}').`,
+            true,
+          );
+        }
+        return root;
+      },
+    );
+
   const SLOT_COL: Record<string, number> = {
     bark: 0x6c5846, foliage: 0x5c8a45, surface: 0x6a8348, skirt: 0x2c2c2c,
     wall: 0x8d887e, coping: 0xb8b2a6, curb: 0xb8b2a6, boards: 0x8e6b48,
-    posts: 0x4a423a, backing: 0x26221e,
+    posts: 0x4a423a, backing: 0x26221e, decking: 0x8d6746, fascia: 0x664c37,
+    hardware: 0x26282c, context: 0x5c7640,
   };
   // Resolve slot-keyed materials matching `geo.userData.materialSlots` (mirrors THREE.Furniture.materials).
   // tslint:disable-next-line:no-any
@@ -4023,10 +5349,31 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     if (Array.isArray(spec)) {
       if (!spec.length) return oneOr(slots.map(fallback));
       const pi = slots.indexOf('posts');
-      return oneOr(slots.map((s, i) => coerceMat(spec[i] !== undefined ? spec[i] : s === 'backing' && pi >= 0 && spec[pi] !== undefined ? spec[pi] : spec[spec.length - 1], s)));
+      const si = slots.indexOf('surface');
+      return oneOr(slots.map((s, i) => coerceMat(
+        spec[i] !== undefined
+          ? spec[i]
+          : s === 'backing' && pi >= 0 && spec[pi] !== undefined
+            ? spec[pi]
+            : s === 'context' && si >= 0 && spec[si] !== undefined
+              ? spec[si]
+              : spec[spec.length - 1],
+        s,
+      )));
     }
     if (spec && typeof spec === 'object' && !spec.isMaterial && !isSingleMatOpts(spec)) {
-      return oneOr(slots.map((s) => coerceMat(hasOwn.call(spec, s) ? spec[s] : s === 'backing' && hasOwn.call(spec, 'posts') ? spec.posts : undefined, s)));
+      return oneOr(slots.map((s) => coerceMat(
+        hasOwn.call(spec, s)
+          ? spec[s]
+          : s === 'backing' && hasOwn.call(spec, 'posts')
+            ? spec.posts
+            : s === 'context' && hasOwn.call(spec, 'surface')
+              ? spec.surface
+              : s === 'fascia' && hasOwn.call(spec, 'posts')
+                ? spec.posts
+                : undefined,
+        s,
+      )));
     }
     if (spec != null) { const m = coerceMat(spec, slots[0]); return oneOr(slots.map(() => m)); }
     return oneOr(slots.map(fallback));
@@ -4045,9 +5392,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     PlantGeometry,
     createPlantPatch,
     TerrainGeometry,
+    createTerrainGroup,
     RetainingWallGeometry,
     PathGeometry,
     FenceGeometry,
+    DeckGeometry,
+    GateGeometry,
+    createGateGroup,
   };
 
   for (const Ctor of [
@@ -4057,6 +5408,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     RetainingWallGeometry,
     PathGeometry,
     FenceGeometry,
+    DeckGeometry,
+    GateGeometry,
   ]) {
     try {
       Object.freeze(Ctor.prototype);

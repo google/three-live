@@ -1026,7 +1026,7 @@ assets to be located.
 
 ## Domain Kits Primitive, Helper & Option Enum Reference
 
-All **7 parametric domain kits** (**82 `*Geometry` constructors** and **23 `create*` helpers**) are opt-in via `<three-live kits="architecture,interior,...">` (or `kits="all"`) and a-la-carte imports (`three-live/kits/<name>` or `three-live/kits`).
+All **7 parametric domain kits** (**85 `*Geometry` constructors** and **27 `create*` helpers**) are opt-in via `<three-live kits="architecture,interior,...">` (or `kits="all"`) and a-la-carte imports (`three-live/kits/<name>` or `three-live/kits`).
 
 ### `THREE.Architecture` (`kits="architecture"` / `three-live/kits/architecture` / `three-live-kit-architecture.min.js`)
 
@@ -1077,12 +1077,13 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 
 ### `THREE.Interior` (`kits="interior"` / `three-live/kits/interior` / `three-live-kit-interior.min.js`)
 
-Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, faucets, bath accessories, finish zones, appliances, light fixtures, fireplaces, and closet systems.
+Cabinets, cabinet runs, countertops, mirrors, vanities, showers, tubs, toilets, sinks, faucets, bath accessories, finish zones, appliances, interior & exterior light fixtures, fireplaces, and closet systems.
 
 - `ClosetSystemGeometry` stacks each column's `columns[].sections[]` **top-to-bottom** (index `0` sits directly under the top cap; the last entry sits at the bottom above the toe-kick).
-- `ShowerEnclosureGeometry` and `createShowerGroup` include integrated shower plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`); there is no standalone `ShowerFixtureGeometry` class.
-- `LightFixtureGeometry` and `createLightFixtureGroup` cover recessed cans, linear pendants, pendants, vanity bars, sconces, under-cabinet strips, track lights, and flush mounts (`LightFixtureType`).
-- `BathAccessoryGeometry` covers towel bars, heated towel rails, towel rings, toilet-paper holders, robe hooks, grab bars, and `'floating-shelf'` (`BathAccessoryType`).
+- `MirrorGeometry` and `createMirrorGroup` build standalone wall mirrors & medicine cabinets (`planarMirror: true` emits a separate front-facing reflective quad with `userData.xr.planarMirror`, and `backlit`/`frontLit` LED strips auto-tag `userData.xr.lighting`).
+- `ShowerEnclosureGeometry` and `createShowerGroup` include integrated shower plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead` accepts a single `ShowerheadType` or array such as `['ceiling-rain-square', 'wall-round']`, `handheld`, `valveStyle`, `bodyJets`) plus curbless `'wet-room'` partial `glassWidth` panels; there is no standalone `ShowerFixtureGeometry` class.
+- `LightFixtureGeometry` and `createLightFixtureGroup` cover recessed cans, linear pendants, pendants (`globe | dome | cylinder | cone | ring | saucer | drum | lantern`), vanity bars, sconces, under-cabinet strips, track lights, flush mounts, and exterior `'path-bollard'` / `'uplight'` fixtures (`createLightFixtureGroup` auto-tags `userData.xr.lighting` and optional `pointLight`).
+- `BathAccessoryGeometry` and `createBathAccessoryGroup` cover towel bars, heated towel rails, towel rings, toilet-paper holders, robe hooks, grab bars, and `'floating-shelf'` (with optional `ledStrip: 'down' | 'up' | 'up-down'`).
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
 | Export | Kind | Options Type | Key Option Enums / Fields |
@@ -1090,16 +1091,17 @@ Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, fa
 | `CabinetGeometry` | Geometry | `CabinetOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `blindSide`: 'left' \| 'right'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `backPanelStyle`: 'plain' \| 'shaker' \| 'fluted' \| 'beadboard' |
 | `CabinetRunGeometry` | Geometry | `CabinetRunOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `align`: 'center' \| 'left' |
 | `CountertopGeometry` | Geometry | `CountertopGeometryOptions` | `sideSplash`: 'none' \| 'left' \| 'right' \| 'both'; `edgeProfile`: `CountertopEdgeProfile`; `waterfall`: 'none' \| 'left' \| 'right' \| 'both' |
+| `MirrorGeometry` | Geometry | `MirrorOptions` | `shape`: `VanityMirrorShape`; `frame`: 'none' \| 'thin-metal' \| 'wood' \| 'beveled' |
 | `VanityGeometry` | Geometry | `VanityOptions` | `mounting`: 'floor' \| 'floating' \| 'legs' \| 'console'; `basinStyle`: 'undermount' \| 'vessel' \| 'drop-in' \| 'integrated-trough'; `basinShape`: 'rect' \| 'oval' \| 'round' \| 'trough'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `endPanels`: 'none' \| 'left' \| 'right' \| 'both' |
-| `ShowerEnclosureGeometry` | Geometry | `ShowerEnclosureOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`showerhead`: 'wall-round' \| 'wall-square' \| 'ceiling-rain-round' \| 'ceiling-rain-square' \| 'none'; `valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
+| `ShowerEnclosureGeometry` | Geometry | `ShowerEnclosureOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower' \| 'wet-room'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
 | `TubGeometry` | Geometry | `TubOptions` | `style`: `TubStyle`; `drainEnd`: 'left' \| 'right' \| 'center'; `apronStyle`: 'flat' \| 'fluted'; `filler`: 'floor-mount' \| 'deck-mount' \| 'wall-mount' |
 | `ToiletGeometry` | Geometry | `ToiletOptions` | `mount`: `ToiletMount`; `tank`: `ToiletTank`; `style`: `ToiletStyle`; `bowlShape`: `ToiletBowlShape`; `flush`: `ToiletFlush` |
-| `BathAccessoryGeometry` | Geometry | `BathAccessoryOptions` | `type`: `BathAccessoryType`; `profile`: 'round' \| 'square'; `shelfSlot`: 'glass' \| 'wood' \| 'metal' |
+| `BathAccessoryGeometry` | Geometry | `BathAccessoryOptions` | `type`: `BathAccessoryType`; `profile`: 'round' \| 'square'; `shelfSlot`: 'glass' \| 'wood' \| 'metal'; `ledStrip`: 'none' \| 'down' \| 'up' \| 'up-down' |
 | `SinkGeometry` | Geometry | `SinkOptions` | `category`: `SinkCategory`; `style`: `SinkStyle`; `shape`: `SinkShape`; `dividerHeight`: 'full' \| 'low'; `apronStyle`: 'flat' \| 'curved' \| 'fluted'; `drainboard`: 'left' \| 'right'; `drainPosition`: 'center' \| 'rear' \| 'rear-left' \| 'rear-right' |
 | `FaucetGeometry` | Geometry | `FaucetOptions` | `category`: `FaucetCategory`; `style`: `FaucetStyle`; `spoutProfile`: `FaucetSpoutProfile`; `sprayHead`: 'none' \| 'pull-down'; `handleStyle`: `FaucetHandleStyle`; `handlePosition`: 'right' \| 'left' \| 'top' \| 'front'; `escutcheon`: 'none' \| 'single-plate' \| 'rosettes' |
 | `FinishZoneGeometry` | Geometry | `FinishZoneOptions` | `plane`: 'wall' \| 'floor'; `pattern`: `FinishZonePattern` |
 | `ApplianceGeometry` | Geometry | `ApplianceOptions` | `type`: `ApplianceType`; `fuel`: 'induction' \| 'gas' \| 'radiant'; `controls`: 'top-hidden' \| 'front'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle` |
-| `LightFixtureGeometry` | Geometry | `LightFixtureOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
+| `LightFixtureGeometry` | Geometry | `LightFixtureOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring' \| 'saucer' \| 'drum' \| 'lantern'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
 | `FireplaceGeometry` | Geometry | `FireplaceOptions` | `style`: `FireplaceStyle` |
 | `ClosetSystemGeometry` | Geometry | `ClosetSystemOptions` | `columns[].sections[]` (top-to-bottom): `ClosetSectionSpec` ('hanging-single' \| 'hanging-double' \| 'shelves' \| 'drawers' \| 'shoe-rack'); `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `carcassInterior`: `InteriorMaterialSlot`; `carcassExterior`: `InteriorMaterialSlot` |
 | `createMaterial` | Helper | — | — |
@@ -1107,13 +1109,15 @@ Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, fa
 | `createCabinetRunGroup` | Helper | `CabinetRunOptions` | `type`: `CabinetType`; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `baseStyle`: `CabinetBaseStyle`; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `hardwarePosition`: 'auto' \| 'top' \| 'middle' \| 'bottom'; `endPanels`: 'none' \| 'left' \| 'right' \| 'both'; `align`: 'center' \| 'left' |
 | `createToiletGroup` | Helper | `ToiletGroupOptions` | `mount`: `ToiletMount`; `tank`: `ToiletTank`; `style`: `ToiletStyle`; `bowlShape`: `ToiletBowlShape`; `flush`: `ToiletFlush` |
 | `createVanityGroup` | Helper | `VanityGroupOptions` | `mounting`: 'floor' \| 'floating' \| 'legs' \| 'console'; `basinStyle`: 'undermount' \| 'vessel' \| 'drop-in' \| 'integrated-trough'; `basinShape`: 'rect' \| 'oval' \| 'round' \| 'trough'; `doorStyle`: `CabinetDoorStyle`; `hardware`: `CabinetHardwareStyle`; `doorHardware`: `CabinetHardwareStyle`; `drawerHardware`: `CabinetHardwareStyle`; `knobShape`: 'round' \| 'square' \| 't-knob'; `barProfile`: 'round' \| 'square'; `construction`: `CabinetConstruction`; `overlay`: `CabinetOverlay`; `endPanels`: 'none' \| 'left' \| 'right' \| 'both' |
-| `createShowerGroup` | Helper | `ShowerGroupOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`showerhead`: 'wall-round' \| 'wall-square' \| 'ceiling-rain-round' \| 'ceiling-rain-square' \| 'none'; `valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
-| `createLightFixtureGroup` | Helper | `LightFixtureGroupOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
+| `createMirrorGroup` | Helper | `MirrorGroupOptions` | `shape`: `VanityMirrorShape`; `frame`: 'none' \| 'thin-metal' \| 'wood' \| 'beveled' |
+| `createBathAccessoryGroup` | Helper | `BathAccessoryGroupOptions` | `type`: `BathAccessoryType`; `profile`: 'round' \| 'square'; `shelfSlot`: 'glass' \| 'wood' \| 'metal'; `ledStrip`: 'none' \| 'down' \| 'up' \| 'up-down' |
+| `createShowerGroup` | Helper | `ShowerGroupOptions` | `layout`: 'alcove' \| 'corner' \| 'walkin' \| 'neo-angle' \| 'tub-shower' \| 'wet-room'; `doorType`: 'hinged' \| 'pivot' \| 'sliding' \| 'bypass-double' \| 'bifold' \| 'none'; `frameStyle`: 'frameless' \| 'semi-frameless' \| 'framed' \| 'grid-mullion'; `drainStyle`: 'linear-center' \| 'linear-wall' \| 'point-center'; `fixtureWall`: 'left' \| 'right' \| 'back'; `fixtures`: `ShowerFixtureOptions` (`valveStyle`: 'single-lever' \| 'thermostatic-dual' \| 'digital-pad') |
+| `createLightFixtureGroup` | Helper | `LightFixtureGroupOptions` | `type`: `LightFixtureType`; `shade`: 'globe' \| 'dome' \| 'cylinder' \| 'cone' \| 'ring' \| 'saucer' \| 'drum' \| 'lantern'; `shape`: 'round' \| 'square'; `orientation`: 'horizontal' \| 'vertical' |
 <!-- mdformat on -->
 
 - **Utilities:** `materials`, `standardClearances`
 
-<details><summary><strong>Exported Option Union Types (29)</strong></summary>
+<details><summary><strong>Exported Option Union Types (30)</strong></summary>
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
 | Type | Allowed Values |
@@ -1129,6 +1133,7 @@ Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, fa
 | `CabinetBaseStyle` | `'toe-kick'` \| `'none'` \| `'plinth'` \| `'legs'` \| `'tapered-legs'` |
 | `CountertopEdgeProfile` | `'square'` \| `'eased'` \| `'beveled'` \| `'bullnose'` \| `'half-bullnose'` \| `'ogee'` \| `'mitered-apron'` |
 | `VanityMirrorShape` | `'rect'` \| `'rounded-rect'` \| `'pill'` \| `'round'` \| `'arch'` |
+| `ShowerheadType` | `'wall-round'` \| `'wall-square'` \| `'ceiling-rain-round'` \| `'ceiling-rain-square'` \| `'none'` |
 | `TubStyle` | `'freestanding'` \| `'freestanding-oval'` \| `'freestanding-rect'` \| `'freestanding-slipper'` \| `'alcove'` \| `'drop-in'` \| `'undermount'` \| `'corner'` \| `'clawfoot'` \| `'japanese-soaking'` |
 | `ToiletMount` | `'floor'` \| `'wall-hung'` |
 | `ToiletTank` | `'two-piece'` \| `'one-piece'` \| `'tankless'` \| `'concealed'` \| `'flushometer'` |
@@ -1145,7 +1150,7 @@ Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, fa
 | `FaucetHandleStyle` | `'lever'` \| `'pin-lever'` \| `'cross'` \| `'knob'` |
 | `FinishZonePattern` | `'flat'` \| `'slat-wall'` \| `'board-and-batten'` \| `'wainscoting'` \| `'picture-frame'` \| `'beadboard'` |
 | `ApplianceType` | `'refrigerator'` \| `'wine-cooler'` \| `'range'` \| `'cooktop'` \| `'wall-oven'` \| `'microwave'` \| `'range-hood'` \| `'dishwasher'` \| `'washer'` \| `'dryer'` |
-| `LightFixtureType` | `'recessed'` \| `'linear-pendant'` \| `'pendant'` \| `'vanity-bar'` \| `'sconce'` \| `'under-cabinet-strip'` \| `'track'` \| `'flush-mount'` |
+| `LightFixtureType` | `'recessed'` \| `'linear-pendant'` \| `'pendant'` \| `'vanity-bar'` \| `'sconce'` \| `'under-cabinet-strip'` \| `'track'` \| `'flush-mount'` \| `'path-bollard'` \| `'uplight'` |
 | `FireplaceStyle` | `'linear-recessed'` \| `'corner-2sided'` \| `'peninsula-3sided'` \| `'traditional-mantel'` |
 <!-- mdformat on -->
 
@@ -1230,9 +1235,10 @@ Sofas, lounge chairs, beds, nightstands, tables, dining sets, chairs, desks, sto
 
 ### `THREE.Landscape` (`kits="landscape"` / `three-live/kits/landscape` / `three-live-kit-landscape.min.js`)
 
-Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain, retaining walls, pathways, and board/shiplap/picket fences.
+Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain & composable radial horizon skirts, raised decks, retaining walls, pathways, fences, and interactive yard gates.
 
 - Use `createTree(options, materials)` and `createPlantPatch(options, materials)` for ready-to-add multi-material / instanced vegetation groups, or `TreeGeometry` / `PlantGeometry` for raw geometries.
+- Use `createTerrainGroup({ radialSkirt: true })` for a lot terrain paired with a non-shadow-casting, `boundsIgnore: true` radial horizon skirt, and `createGateGroup` for `KHR_interactivity`-hinged yard gates matching `FenceGeometry`.
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
 | Export | Kind | Options Type | Key Option Enums / Fields |
@@ -1243,13 +1249,17 @@ Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain, retaining 
 | `RetainingWallGeometry` | Geometry | `RetainingWallOptions` | `detail`: `LandscapeDetail` |
 | `PathGeometry` | Geometry | `PathOptions` | `detail`: `LandscapeDetail` |
 | `FenceGeometry` | Geometry | `FenceOptions` | `style`: `FenceStyle`; `orientation`: `FenceOrientation`; `postSide`: `FencePostSide`; `gradeMode`: `FenceGradeMode`; `detail`: `LandscapeDetail` |
+| `DeckGeometry` | Geometry | `DeckOptions` | `boardOrientation`: 'x' \| 'z'; `detail`: `LandscapeDetail` |
+| `GateGeometry` | Geometry | `GateOptions` | `style`: `FenceStyle`; `orientation`: `FenceOrientation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `latch`: `GateLatchStyle`; `detail`: `LandscapeDetail` |
 | `createTree` | Helper | `TreeOptions` | `habit`: `TreeHabit`; `detail`: `LandscapeDetail` |
 | `createPlantPatch` | Helper | `PlantPatchOptions` | `kind`: `PlantKind`; `detail`: `LandscapeDetail` |
+| `createTerrainGroup` | Helper | `TerrainGroupOptions` | `detail`: `LandscapeDetail` |
+| `createGateGroup` | Helper | `GateGroupOptions` | `style`: `FenceStyle`; `orientation`: `FenceOrientation`; `hinge`: 'left' \| 'right'; `swingDirection`: 'in' \| 'out'; `latch`: `GateLatchStyle`; `detail`: `LandscapeDetail` |
 <!-- mdformat on -->
 
 - **Utilities:** `materials`
 
-<details><summary><strong>Exported Option Union Types (7)</strong></summary>
+<details><summary><strong>Exported Option Union Types (8)</strong></summary>
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
 | Type | Allowed Values |
@@ -1261,6 +1271,7 @@ Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain, retaining 
 | `FenceOrientation` | `'horizontal'` \| `'vertical'` |
 | `FencePostSide` | `'center'` \| `'back'` \| `'front'` |
 | `FenceGradeMode` | `'stepped'` \| `'raked'` |
+| `GateLatchStyle` | `'lever'` \| `'thumb'` \| `'none'` |
 <!-- mdformat on -->
 
 </details>
