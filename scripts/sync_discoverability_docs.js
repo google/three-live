@@ -57,12 +57,13 @@ const KIT_SPECS = [
     file: 'three-live/src/kits/interior.ts',
     bundle: 'three-live-kit-interior.min.js',
     importPath: 'three-live/kits/interior',
-    summary: 'Cabinets, cabinet runs, countertops, vanities, showers, tubs, toilets, sinks, faucets, bath accessories, finish zones, appliances, light fixtures, fireplaces, and closet systems.',
+    summary: 'Cabinets, cabinet runs, countertops, mirrors, vanities, showers, tubs, toilets, sinks, faucets, bath accessories, finish zones, appliances, interior & exterior light fixtures, fireplaces, and closet systems.',
     notes: [
       '`ClosetSystemGeometry` stacks each column\'s `columns[].sections[]` **top-to-bottom** (index `0` sits directly under the top cap; the last entry sits at the bottom above the toe-kick).',
-      '`ShowerEnclosureGeometry` and `createShowerGroup` include integrated shower plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`); there is no standalone `ShowerFixtureGeometry` class.',
-      '`LightFixtureGeometry` and `createLightFixtureGroup` cover recessed cans, linear pendants, pendants, vanity bars, sconces, under-cabinet strips, track lights, and flush mounts (`LightFixtureType`).',
-      '`BathAccessoryGeometry` covers towel bars, heated towel rails, towel rings, toilet-paper holders, robe hooks, grab bars, and `\'floating-shelf\'` (`BathAccessoryType`).',
+      '`MirrorGeometry` and `createMirrorGroup` build standalone wall mirrors & medicine cabinets (`planarMirror: true` emits a separate front-facing reflective quad with `userData.xr.planarMirror`, and `backlit`/`frontLit` LED strips auto-tag `userData.xr.lighting`).',
+      '`ShowerEnclosureGeometry` and `createShowerGroup` include integrated shower plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead` accepts a single `ShowerheadType` or array such as `[\'ceiling-rain-square\', \'wall-round\']`, `handheld`, `valveStyle`, `bodyJets`) plus curbless `\'wet-room\'` partial `glassWidth` panels; there is no standalone `ShowerFixtureGeometry` class.',
+      '`LightFixtureGeometry` and `createLightFixtureGroup` cover recessed cans, linear pendants, pendants (`globe | dome | cylinder | cone | ring | saucer | drum | lantern`), vanity bars, sconces, under-cabinet strips, track lights, flush mounts, and exterior `\'path-bollard\'` / `\'uplight\'` fixtures (`createLightFixtureGroup` auto-tags `userData.xr.lighting` and optional `pointLight`).',
+      '`BathAccessoryGeometry` and `createBathAccessoryGroup` cover towel bars, heated towel rails, towel rings, toilet-paper holders, robe hooks, grab bars, and `\'floating-shelf\'` (with optional `ledStrip: \'down\' | \'up\' | \'up-down\'`).',
     ],
   },
   {
@@ -82,9 +83,10 @@ const KIT_SPECS = [
     file: 'three-live/src/kits/landscape.ts',
     bundle: 'three-live-kit-landscape.min.js',
     importPath: 'three-live/kits/landscape',
-    summary: 'Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain, retaining walls, pathways, and board/shiplap/picket fences.',
+    summary: 'Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain & composable radial horizon skirts, raised decks, retaining walls, pathways, fences, and interactive yard gates.',
     notes: [
       'Use `createTree(options, materials)` and `createPlantPatch(options, materials)` for ready-to-add multi-material / instanced vegetation groups, or `TreeGeometry` / `PlantGeometry` for raw geometries.',
+      'Use `createTerrainGroup({ radialSkirt: true })` for a lot terrain paired with a non-shadow-casting, `boundsIgnore: true` radial horizon skirt, and `createGateGroup` for `KHR_interactivity`-hinged yard gates matching `FenceGeometry`.',
     ],
   },
   {

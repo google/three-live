@@ -3184,6 +3184,44 @@ const
             ],
           },
           {
+            slug: 'interior-mirror',
+            domain: 'interior',
+            ctor: 'MirrorGeometry',
+            summary:
+                'Standalone architectural mirrors & recessed medicine cabinets across 5 silhouettes (rect, rounded-rect, pill, round, arch) with optional backlit/frontLit LED strips and native planarMirror reflections via createMirrorGroup.',
+            tags: ['mirror', 'bathroom', 'vanity', 'planarMirror', 'backlit', 'medicine cabinet'],
+            orbit: {theta: 20, phi: 12, zoom: 1.25},
+            variants: [
+              {
+                label: 'Backlit Arch Mirror (Thin Metal)',
+                code: wrapScene([
+                  'const mirror = THREE.Interior.createMirrorGroup({',
+                  '  shape: "arch", frame: "thin-metal", width: 0.80, height: 1.05, backlit: true, planarMirror: true,',
+                  '});',
+                  'scene.add(mirror);',
+                ]),
+              },
+              {
+                label: 'Front-Lit Pill Mirror (Beveled)',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.MirrorGeometry({',
+                  '  shape: "pill", frame: "beveled", width: 0.65, height: 1.10, frontLit: true,',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom)));',
+                ]),
+              },
+              {
+                label: 'Interactive Recessed Medicine Cabinet',
+                code: wrapScene([
+                  'const mirror = THREE.Interior.createMirrorGroup({',
+                  '  shape: "rect", frame: "wood", width: 0.76, height: 0.92, medicineCabinet: true, recessed: true, frontLit: true,',
+                  '});',
+                  'scene.add(mirror);',
+                ]),
+              },
+            ],
+          },
+          {
             slug: 'interior-vanity',
             domain: 'interior',
             ctor: 'VanityGeometry',
@@ -4013,6 +4051,65 @@ const
                   '  white',
                   ');',
                   'scene.add(fence);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-deck',
+            domain: 'landscape',
+            ctor: 'DeckGeometry',
+            summary:
+                'Raised wood/composite rectangular or polygonal (L-/wrap-around) decks with grain-aligned planks, perimeter fascia, support posts & optional apron skirt.',
+            tags: ['deck', 'patio', 'wood', 'composite', 'porch', 'hardscape'],
+            orbit: {theta: 32, phi: 24, zoom: 1.22},
+            variants: [
+              {
+                label: 'Raised Cedar Rectangular Deck',
+                code: wrapScene([
+                  'const deckGeo = new THREE.Landscape.DeckGeometry({',
+                  '  width: 4.5, depth: 3.2, elevation: 0.5, boardOrientation: "x", posts: true, skirt: true,',
+                  '});',
+                  'scene.add(new THREE.Mesh(deckGeo, THREE.Landscape.materials(deckGeo)));',
+                ]),
+              },
+              {
+                label: 'Wrap-Around L-Shaped Deck',
+                code: wrapScene([
+                  'const deckGeo = new THREE.Landscape.DeckGeometry({',
+                  '  polygon: [[0, 0], [4.2, 0], [4.2, 2.0], [2.0, 2.0], [2.0, 4.0], [0, 4.0]],',
+                  '  elevation: 0.45, boardOrientation: "z", posts: true,',
+                  '});',
+                  'scene.add(new THREE.Mesh(deckGeo, THREE.Landscape.materials(deckGeo, { decking: 0x9c724d, fascia: 0x4b423b })));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-gate',
+            domain: 'landscape',
+            ctor: 'GateGeometry',
+            summary:
+                'Matching yard gates across board, shiplap & picket fence styles with optional double-sided privacy boards, lever/thumb latches, and KHR_interactivity swing hinges via createGateGroup.',
+            tags: ['gate', 'fence', 'yard', 'shiplap', 'picket', 'interactive'],
+            orbit: {theta: 24, phi: 14, zoom: 1.24},
+            variants: [
+              {
+                label: 'Interactive Vertical Shiplap Gate (Double-Sided)',
+                code: wrapScene([
+                  'const gate = THREE.Landscape.createGateGroup({',
+                  '  style: "shiplap", orientation: "vertical", doubleSided: true, width: 1.1, height: 1.85, latch: "lever",',
+                  '});',
+                  'scene.add(gate);',
+                ]),
+              },
+              {
+                label: 'White Picket Garden Gate (Thumb Latch)',
+                code: wrapScene([
+                  'const gateGeo = new THREE.Landscape.GateGeometry({',
+                  '  style: "picket", width: 1.0, height: 1.15, latch: "thumb", openFraction: 0.25,',
+                  '});',
+                  'scene.add(new THREE.Mesh(gateGeo, THREE.Landscape.materials(gateGeo, { boards: 0xf1f5f9, posts: 0xe2e8f0, hardware: 0x1e293b })));',
                 ]),
               },
             ],

@@ -440,6 +440,39 @@ export interface VanityMirrorOptions {
   height?: number;
   depth?: number;
   gap?: number;
+  /** Opt-in real-time planar reflection mirror (`true` or `PlanarMirrorOptions`) in `createVanityGroup`. */
+  planarMirror?: boolean | Record<string, unknown>;
+  /** Daylight-controller lighting trait for LED strips (`false` disables, object overrides). */
+  lighting?: boolean | Record<string, unknown>;
+}
+
+/** Options for standalone `THREE.Interior.MirrorGeometry`. */
+export interface MirrorOptions {
+  shape?: VanityMirrorShape;
+  frame?: 'none' | 'thin-metal' | 'wood' | 'beveled';
+  /** Rear perimeter LED glow strip on `'emissive'` slot. */
+  backlit?: boolean;
+  /** Forward-facing perimeter frosted LED strip on `'emissive'` slot inset from mirror edge. */
+  frontLit?: boolean;
+  /** Recess the mirror / medicine cabinet body into the wall plane so only slim trim/glass protrudes. */
+  recessed?: boolean;
+  /** Deeper box cabinet with interior shelves (and hinged door in `createMirrorGroup`). */
+  medicineCabinet?: boolean;
+  width?: number;
+  height?: number;
+  depth?: number;
+  segments?: number;
+  /** Opt-in real-time planar reflection mirror (`true` or `PlanarMirrorOptions`) in `createMirrorGroup`. */
+  planarMirror?: boolean | Record<string, unknown>;
+  /** Daylight-controller lighting trait for LED strips (`false` disables, object overrides). */
+  lighting?: boolean | Record<string, unknown>;
+}
+
+/** Options for `THREE.Interior.createMirrorGroup`. */
+export interface MirrorGroupOptions extends MirrorOptions {
+  name?: string;
+  duration?: number;
+  doorOpenAngleDeg?: number;
 }
 
 /** Options for `THREE.Interior.VanityGeometry`. */
@@ -508,14 +541,18 @@ export interface ShowerBenchSpec {
   floating?: boolean;
 }
 
+/** Showerhead mounting & profile type. */
+export type ShowerheadType =
+  | 'wall-round'
+  | 'wall-square'
+  | 'ceiling-rain-round'
+  | 'ceiling-rain-square'
+  | 'none';
+
 /** Shower plumbing fixture options. */
 export interface ShowerFixtureOptions {
-  showerhead?:
-    | 'wall-round'
-    | 'wall-square'
-    | 'ceiling-rain-round'
-    | 'ceiling-rain-square'
-    | 'none';
+  /** Single showerhead or array of distinct showerheads (e.g. `['ceiling-rain-square', 'wall-round']`). */
+  showerhead?: ShowerheadType | readonly ShowerheadType[];
   /** Vertical slide bar + handheld shower wand + flexible hose. */
   handheld?: boolean;
   valveStyle?: 'single-lever' | 'thermostatic-dual' | 'digital-pad';
@@ -531,7 +568,9 @@ export interface ShowerEnclosureOptions {
   curbHeight?: number;
   curbWidth?: number;
   glassThickness?: number;
-  layout?: 'alcove' | 'corner' | 'walkin' | 'neo-angle' | 'tub-shower';
+  /** Partial-glass fixed panel width in meters (strictly `< width`; defaults to `0.55 * width` for `'wet-room'`). */
+  glassWidth?: number;
+  layout?: 'alcove' | 'corner' | 'walkin' | 'neo-angle' | 'tub-shower' | 'wet-room';
   doorType?: 'hinged' | 'pivot' | 'sliding' | 'bypass-double' | 'bifold' | 'none';
   frameStyle?: 'frameless' | 'semi-frameless' | 'framed' | 'grid-mullion';
   gridCols?: number;
@@ -654,7 +693,16 @@ export interface BathAccessoryOptions {
   /** Number of horizontal rungs on `'heated-towel-rail'` (default `7`, clamped `3..14`). */
   bars?: number;
   shelfSlot?: 'glass' | 'wood' | 'metal';
+  /** Recessed linear LED diffuser channel(s) on `'floating-shelf'` (`'none'` default). */
+  ledStrip?: 'none' | 'down' | 'up' | 'up-down';
+  /** Daylight-controller lighting trait for LED channel(s) in `createBathAccessoryGroup` (`false` disables, object overrides). */
+  lighting?: boolean | Record<string, unknown>;
   segments?: number;
+}
+
+/** Options for `THREE.Interior.createBathAccessoryGroup`. */
+export interface BathAccessoryGroupOptions extends BathAccessoryOptions {
+  name?: string;
 }
 
 /** Sink room category setting ergonomic defaults. */
@@ -851,7 +899,7 @@ export interface ApplianceOptions {
   hardware?: CabinetHardwareStyle;
 }
 
-/** Architectural interior lighting fixture type. */
+/** Architectural interior & exterior lighting fixture type. */
 export type LightFixtureType =
   | 'recessed'
   | 'linear-pendant'
@@ -860,14 +908,16 @@ export type LightFixtureType =
   | 'sconce'
   | 'under-cabinet-strip'
   | 'track'
-  | 'flush-mount';
+  | 'flush-mount'
+  | 'path-bollard'
+  | 'uplight';
 
 /** Options for `THREE.Interior.LightFixtureGeometry`. */
 export interface LightFixtureOptions {
   type?: LightFixtureType;
   /** Shape / shade / sconce / flush-mount style variant. */
   style?: string;
-  shade?: 'globe' | 'dome' | 'cylinder' | 'cone' | 'ring';
+  shade?: 'globe' | 'dome' | 'cylinder' | 'cone' | 'ring' | 'saucer' | 'drum' | 'lantern';
   shape?: 'round' | 'square';
   trimless?: boolean;
   orientation?: 'horizontal' | 'vertical';
@@ -884,15 +934,30 @@ export interface LightFixtureOptions {
 /** Options for `THREE.Interior.createLightFixtureGroup`. */
 export interface LightFixtureGroupOptions extends LightFixtureOptions {
   name?: string;
-  /** Attach a real `THREE.PointLight` / `THREE.SpotLight` emitting from the fixture. */
+  /** Attach a real `THREE.PointLight` emitting from the fixture. */
   light?:
     | boolean
     | {
         intensity?: number;
+        color?: number;
         colorTempK?: number;
         distance?: number;
+        decay?: number;
         castShadow?: boolean;
       };
+  /** Optional room-scoped `THREE.PointLight` tagged with `userData.xr.lighting` (alias/extension of `light`). */
+  pointLight?:
+    | boolean
+    | {
+        intensity?: number;
+        distance?: number;
+        color?: number;
+        colorTempK?: number;
+        decay?: number;
+        castShadow?: boolean;
+      };
+  /** Daylight-controller lighting trait (`false` disables auto-tagging, object overrides role/emissivePeak/duskThreshold). */
+  lighting?: boolean | Record<string, unknown>;
 }
 
 /** Architectural fireplace style. */
@@ -971,7 +1036,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   const _e10 = 'floor floating legs console';
   const _e11 = 'undermount vessel drop-in integrated-trough';
   const _e12 = 'rect oval round trough';
-  const _e13 = 'alcove corner walkin neo-angle tub-shower';
+  const _e13 = 'alcove corner walkin neo-angle tub-shower wet-room';
   const _e14 = 'hinged pivot sliding bypass-double bifold none';
   const _e15 = 'frameless semi-frameless framed grid-mullion';
   const _e16 = 'linear-center linear-wall point-center';
@@ -979,9 +1044,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   const _e18 = 'skirted standard square-modern';
   const _e19 = 'elongated round d-shape';
   const _e20 = 'lever-left lever-right top-dual-button wall-plate-rect wall-plate-round sensor none';
-  const _e21 = 'recessed linear-pendant pendant vanity-bar sconce under-cabinet-strip track flush-mount';
-  const _e22 = 'globe dome cylinder cone ring';
+  const _e21 = 'recessed linear-pendant pendant vanity-bar sconce under-cabinet-strip track flush-mount path-bollard uplight';
+  const _e22 = 'globe dome cylinder cone ring saucer drum lantern';
   const _e23 = 'horizontal vertical';
+  const _e24 = 'rect rounded-rect pill round arch';
+  const _e25 = 'none thin-metal wood beveled';
+  const _e26 = 'none down up up-down';
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
     if (__tlVDepth === 0) return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
@@ -1471,6 +1539,64 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       }
     }
     return pts;
+  }
+
+  /** Single-sided +Z planar polygon in XY for real-time `planarMirror` reflective glass surfaces. */
+  function rawPlanarPolyXY(xyPts: readonly [number, number][], z: number): RawBuf {
+    const b = newBuf();
+    const clean: [number, number][] = [];
+    for (let i = 0; i < xyPts.length; i++) {
+      const p = xyPts[i];
+      const prev = clean.length > 0 ? clean[clean.length - 1] : null;
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 0.0008) {
+        clean.push([p[0], p[1]]);
+      }
+    }
+    if (
+      clean.length > 2 &&
+      Math.hypot(clean[0][0] - clean[clean.length - 1][0], clean[0][1] - clean[clean.length - 1][1]) <= 0.0008
+    ) {
+      clean.pop();
+    }
+    if (clean.length < 3) return b;
+    let area2 = 0;
+    for (let i = 0; i < clean.length; i++) {
+      const a = clean[i],
+        c = clean[(i + 1) % clean.length];
+      area2 += a[0] * c[1] - c[0] * a[1];
+    }
+    if (Math.abs(area2) < 1e-10) return b;
+    if (area2 < 0) clean.reverse();
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    for (const [x, y] of clean) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const invW = 1 / Math.max(1e-5, maxX - minX);
+    const invH = 1 / Math.max(1e-5, maxY - minY);
+    const p0 = clean[0];
+    const u0 = (p0[0] - minX) * invW;
+    const v0 = (p0[1] - minY) * invH;
+    for (let i = 1; i < clean.length - 1; i++) {
+      const p1 = clean[i],
+        p2 = clean[i + 1];
+      pushTri(
+        b,
+        p0[0], p0[1], z,
+        p1[0], p1[1], z,
+        p2[0], p2[1], z,
+        u0, v0,
+        (p1[0] - minX) * invW, (p1[1] - minY) * invH,
+        (p2[0] - minX) * invW, (p2[1] - minY) * invH,
+        0, 0, 1,
+      );
+    }
+    return b;
   }
 
   /** Translates a RawBuf in place. */
@@ -4671,15 +4797,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     segs = 24,
     frontLit = false,
     recessed = false,
-  ): void {
+    glassSlot = 'glass',
+    split?: {glassParts?: TaggedPart[]; ledParts?: TaggedPart[]; planarGlass?: boolean},
+  ): {zGlassFront: number} {
     const cy = y0 + mH * 0.5;
+    const usePlanar = Boolean(split?.planarGlass);
+    const glassTarget = split?.glassParts ?? parts;
+    const ledTarget = split?.ledParts ?? parts;
+    const frontLedGap = split?.ledParts ? 0.0056 : 0.0005;
     const totalMirrorThick = medicineCabinet
       ? Math.max(0.08, mD)
       : frame === 'none'
-        ? Math.max(0.008, Math.min(0.016, mD))
+        ? Math.max(usePlanar ? 0.010 : 0.008, Math.min(0.016, mD))
         : frame === 'beveled'
-          ? 0.014
-          : Math.max(0.016, mD) + 0.006;
+          ? 0.0145
+          : Math.max(0.016, mD) + 0.0065;
     const recessShift = recessed ? Math.max(0, totalMirrorThick - 0.014) : 0;
     const zBack = zWall + 0.002 - recessShift;
     const emitFrontLedBand = (zFace: number, inset: number, bandW: number, bandShape: VanityMirrorShape = shape) => {
@@ -4692,10 +4824,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           ox1 = cx + ow * 0.5;
         const oy0 = cy - oh * 0.5,
           oy1 = cy + oh * 0.5;
-        parts.push({buf: rawBox(ox0, ox1, oy1 - bandW, oy1, zFace, zFace + 0.002), slot: 'emissive'});
-        parts.push({buf: rawBox(ox0, ox1, oy0, oy0 + bandW, zFace, zFace + 0.002), slot: 'emissive'});
-        parts.push({buf: rawBox(ox0, ox0 + bandW, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
-        parts.push({buf: rawBox(ox1 - bandW, ox1, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox1, oy1 - bandW, oy1, zFace, zFace + 0.002), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox1, oy0, oy0 + bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox0, ox0 + bandW, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        ledTarget.push({buf: rawBox(ox1 - bandW, ox1, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
       } else {
         // Build perimeter frosted LED ring strip along the mirror silhouette
         const outerL = makeMirrorLoopXY(cx, cy, ow, oh, bandShape, segs);
@@ -4707,7 +4839,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const [ox1, oy1] = outerL[j];
           const [ix0, iy0] = innerL[i];
           const [ix1, iy1] = innerL[j];
-          parts.push({
+          ledTarget.push({
             buf: rawExtrudedPolyXY(
               [
                 [ox0, oy0],
@@ -4725,13 +4857,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     };
     if (backlit && !recessed) {
       const haloLoop = makeMirrorLoopXY(cx, cy, Math.max(0.08, mW - 0.03), Math.max(0.08, mH - 0.03), shape, segs);
-      parts.push({buf: rawExtrudedPolyXY(haloLoop, zBack, zBack + 0.01), slot: 'emissive'});
+      ledTarget.push({buf: rawExtrudedPolyXY(haloLoop, zBack, zBack + 0.01), slot: 'emissive'});
     }
     const zBody0 = backlit && !recessed ? zBack + 0.011 : zBack;
     if (medicineCabinet) {
       // Deeper cabinet surround box behind reflective mirror front
       const cabD = Math.max(0.08, mD);
-      const boxT = 0.014;
       parts.push({buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zBody0, zBody0 + cabD - 0.018), slot: 'cabinet_box'});
       const zFront0 = zBody0 + cabD - 0.017;
       let zGlassFront = zFront0 + 0.016;
@@ -4741,40 +4872,62 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.012),
           slot: frame === 'wood' ? 'cabinet_front' : 'mirror_frame',
         });
-        parts.push({
-          buf: rawBox(cx - mW * 0.5 + fw, cx + mW * 0.5 - fw, y0 + fw, y0 + mH - fw, zFront0 + 0.013, zFront0 + 0.018),
-          slot: 'glass',
-        });
-        zGlassFront = zFront0 + 0.018;
+        zGlassFront = zFront0 + (usePlanar ? 0.0185 : 0.018);
+        if (usePlanar) {
+          const gLoop = makeMirrorLoopXY(cx, cy, Math.max(0.04, mW - fw * 2), Math.max(0.04, mH - fw * 2), 'rect', segs);
+          glassTarget.push({buf: rawPlanarPolyXY(gLoop, zGlassFront), slot: glassSlot});
+        } else {
+          glassTarget.push({
+            buf: rawBox(cx - mW * 0.5 + fw, cx + mW * 0.5 - fw, y0 + fw, y0 + mH - fw, zFront0 + 0.013, zGlassFront),
+            slot: glassSlot,
+          });
+        }
       } else {
-        parts.push({
-          buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.016),
-          slot: 'glass',
-        });
+        if (usePlanar) {
+          parts.push({buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.008), slot: 'mirror_frame'});
+          zGlassFront = zFront0 + 0.016;
+          glassTarget.push({buf: rawPlanarPolyXY(makeMirrorLoopXY(cx, cy, mW, mH, 'rect', segs), zGlassFront), slot: glassSlot});
+        } else {
+          glassTarget.push({
+            buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zGlassFront),
+            slot: glassSlot,
+          });
+        }
       }
       if (frontLit) {
         const inset = frame === 'wood' ? 0.044 : frame === 'thin-metal' ? 0.028 : 0.024;
-        emitFrontLedBand(zGlassFront + 0.0005, inset, 0.014, 'rect');
+        emitFrontLedBand(zGlassFront + frontLedGap, inset, 0.014, 'rect');
       }
       // Subtle finger pull tab at bottom center
       parts.push({
         buf: rawBox(cx - 0.03, cx + 0.03, y0 - 0.006, y0 - 0.0005, zFront0 + 0.004, zFront0 + 0.016),
         slot: 'metal',
       });
-      void boxT;
-      return;
+      return {zGlassFront};
     }
     const zFront0 = zBody0;
-    let zGlassFront = zFront0 + Math.max(0.008, Math.min(0.016, mD));
+    let zGlassFront = zFront0 + Math.max(usePlanar ? 0.010 : 0.008, Math.min(0.016, mD));
     if (frame === 'none') {
       const gLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
-      parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zGlassFront), slot: 'glass'});
+      if (usePlanar) {
+        // Slim backing substrate >= 6.5 mm behind reflective planar face to prevent TL308 coplanar overlap
+        const zSub1 = Math.max(zFront0 + 0.002, zGlassFront - 0.0065);
+        parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zSub1), slot: 'mirror_frame'});
+        glassTarget.push({buf: rawPlanarPolyXY(gLoop, zGlassFront), slot: glassSlot});
+      } else {
+        glassTarget.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zGlassFront), slot: glassSlot});
+      }
     } else if (frame === 'beveled') {
       const backLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
       const innerLoop = makeMirrorLoopXY(cx, cy, Math.max(0.06, mW - 0.036), Math.max(0.06, mH - 0.036), shape, segs);
-      parts.push({buf: rawExtrudedPolyXY(backLoop, zFront0, zFront0 + 0.008), slot: 'glass'});
-      parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + 0.009, zFront0 + 0.014), slot: 'glass'});
-      zGlassFront = zFront0 + 0.014;
+      parts.push({buf: rawExtrudedPolyXY(backLoop, zFront0, zFront0 + 0.008), slot: glassSlot});
+      if (usePlanar) {
+        zGlassFront = zFront0 + 0.0145;
+        glassTarget.push({buf: rawPlanarPolyXY(innerLoop, zGlassFront), slot: glassSlot});
+      } else {
+        zGlassFront = zFront0 + 0.014;
+        glassTarget.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + 0.009, zGlassFront), slot: glassSlot});
+      }
     } else {
       const fw = frame === 'wood' ? 0.032 : 0.012;
       const frameSlot = frame === 'wood' ? 'cabinet_box' : 'mirror_frame';
@@ -4782,12 +4935,79 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const innerLoop = makeMirrorLoopXY(cx, cy, Math.max(0.06, mW - fw * 2), Math.max(0.06, mH - fw * 2), shape, segs);
       const fDepth = Math.max(0.016, mD);
       parts.push({buf: rawExtrudedPolyXY(outerLoop, zFront0, zFront0 + fDepth), slot: frameSlot});
-      parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + fDepth + 0.001, zFront0 + fDepth + 0.006), slot: 'glass'});
-      zGlassFront = zFront0 + fDepth + 0.006;
+      if (usePlanar) {
+        zGlassFront = zFront0 + fDepth + 0.0065;
+        glassTarget.push({buf: rawPlanarPolyXY(innerLoop, zGlassFront), slot: glassSlot});
+      } else {
+        zGlassFront = zFront0 + fDepth + 0.006;
+        glassTarget.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + fDepth + 0.001, zGlassFront), slot: glassSlot});
+      }
     }
     if (frontLit) {
       const inset = frame === 'wood' ? 0.048 : frame === 'thin-metal' ? 0.028 : 0.024;
-      emitFrontLedBand(zGlassFront + 0.0005, inset, 0.014);
+      emitFrontLedBand(zGlassFront + frontLedGap, inset, 0.014);
+    }
+    return {zGlassFront};
+  }
+
+  // --- 2b. Standalone MirrorGeometry ---
+  class MirrorGeometry extends BufferGeometryBase {
+    constructor(opts: MirrorOptions = {}) {
+      super();
+      vOpt(
+        'MirrorGeometry',
+        opts,
+        'shape frame backlit frontLit recessed medicineCabinet width height depth segments planarMirror lighting',
+        {shape: _e24, frame: _e25},
+        this,
+      );
+      const shape: VanityMirrorShape = opts.shape ?? 'rect';
+      const frame = (opts.frame ?? (opts.backlit ? 'none' : 'thin-metal')) as
+        | 'none'
+        | 'thin-metal'
+        | 'wood'
+        | 'beveled';
+      const medCab = opts.medicineCabinet === true;
+      const backlit = opts.backlit === true;
+      const frontLit = opts.frontLit === true;
+      const recessed = opts.recessed === true;
+      const mH = num(opts.height, 0.92, 0.25, 2.6);
+      const mW = num(opts.width, shape === 'round' ? mH : 0.76, 0.25, 3.0);
+      const mD = num(opts.depth, medCab ? 0.12 : 0.032, 0.008, 0.30);
+      const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+      const parts: TaggedPart[] = [];
+      const {zGlassFront} = emitMirrorParts(
+        parts,
+        0,
+        0,
+        0,
+        mW,
+        mH,
+        mD,
+        shape,
+        frame,
+        backlit,
+        medCab,
+        segs,
+        frontLit,
+        recessed,
+        'mirror_glass',
+      );
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.mirror = {width: mW, height: mH, depth: mD, shape, frame, zGlassFront};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, 0], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          front: {position: [0, yMid, bb.max.z], normal: [0, 0, 1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -5176,11 +5396,18 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const h = num(opts.height, 2.10, 1.85, 2.8);
     const layout = opts.layout ?? 'alcove';
     const tubH = layout === 'tub-shower' ? num(opts.tubHeight, 0.52, 0.36, 0.70) : 0;
-    const curbH = layout === 'tub-shower' ? 0 : num(opts.curbHeight, 0.10, 0, 0.25);
+    const curbH =
+      layout === 'tub-shower'
+        ? 0
+        : num(opts.curbHeight, layout === 'wet-room' ? 0 : 0.10, 0, 0.25);
     const curbW = num(opts.curbWidth, 0.10, 0.05, 0.18);
     const glassT = num(opts.glassThickness, 0.01, 0.006, 0.02);
     const defaultDoor =
-      layout === 'walkin' ? 'none' : layout === 'tub-shower' ? 'bypass-double' : 'hinged';
+      layout === 'walkin' || layout === 'wet-room'
+        ? 'none'
+        : layout === 'tub-shower'
+          ? 'bypass-double'
+          : 'hinged';
     const doorType = opts.doorType ?? defaultDoor;
     const frameStyle = opts.frameStyle ?? 'frameless';
     const gridCols = intNum(opts.gridCols, 2, 1, 6);
@@ -5284,7 +5511,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
 
     // 3. Glass panels & doors
-    const gz = layout === 'tub-shower' ? hd - 0.038 : hd - curbW * 0.5;
+    const gz =
+      layout === 'tub-shower'
+        ? hd - 0.038
+        : layout === 'wet-room' && curbH <= 0.005
+          ? hd - 0.025
+          : hd - curbW * 0.5;
     let pivot: [number, number, number] = [0, 0, gz];
     let slideDist = 0;
     let outDoorW = 0;
@@ -5387,15 +5619,20 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           slot: 'metal',
         });
       } else {
-        const fixedFrac = layout === 'walkin' ? 0.58 : 0.48;
-        const fixedW = w * fixedFrac;
-        const doorW = w - fixedW;
+        const fixedFrac = layout === 'wet-room' ? 0.55 : layout === 'walkin' ? 0.58 : 0.48;
+        const maxFixedW = Math.max(0.32, w - (layout === 'wet-room' || layout === 'walkin' ? 0.18 : 0.32));
+        const fixedW =
+          opts.glassWidth !== undefined
+            ? num(opts.glassWidth, w * fixedFrac, 0.28, maxFixedW)
+            : w * fixedFrac;
+        const doorW = Math.max(0, w - fixedW);
         outDoorW = doorW;
+        const panelY0 = layout === 'wet-room' ? glassY0 + 0.0145 : glassY0;
         emitShowerGlassPanel(
           staticParts,
           -hw + 0.016,
           -hw + fixedW - 0.004,
-          glassY0,
+          panelY0,
           glassY1,
           gz,
           glassT,
@@ -5403,8 +5640,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           Math.max(1, Math.round(gridCols * 0.5)),
           gridRows,
         );
+        // Slim wall U-channel along left wall
         staticParts.push({buf: rawBox(-hw, -hw + 0.014, glassY0, glassY1, gz - 0.014, gz + 0.014), slot: 'metal'});
-        if (layout === 'walkin') {
+        if (layout === 'wet-room') {
+          // Slim curbless floor U-channel hardware beneath partial splash-screen panel
+          staticParts.push({
+            buf: rawBox(-hw + 0.015, -hw + fixedW - 0.004, glassY0, glassY0 + 0.014, gz - 0.013, gz + 0.013),
+            slot: 'metal',
+          });
+        }
+        if (layout === 'walkin' || layout === 'wet-room') {
           // Architectural overhead stabilizer bar from fixed glass top back to rear wall
           const barX = -hw + fixedW - 0.025;
           staticParts.push({
@@ -5609,7 +5854,18 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (wantFixtures) {
       const fo: ShowerFixtureOptions =
         opts.fixtures && typeof opts.fixtures === 'object' ? opts.fixtures : {};
-      const headType = fo.showerhead ?? 'wall-round';
+      const rawHeads = Array.isArray(fo.showerhead)
+        ? fo.showerhead
+        : [fo.showerhead ?? 'wall-round'];
+      const wallHeads: ShowerheadType[] = [];
+      const ceilingHeads: ShowerheadType[] = [];
+      const seenHeads = new Set<string>();
+      for (const ht of rawHeads) {
+        if (typeof ht !== 'string' || ht === 'none' || seenHeads.has(ht)) continue;
+        seenHeads.add(ht);
+        if (ht === 'wall-round' || ht === 'wall-square') wallHeads.push(ht);
+        else if (ht === 'ceiling-rain-round' || ht === 'ceiling-rain-square') ceilingHeads.push(ht);
+      }
       const valveStyle = fo.valveStyle ?? 'single-lever';
       const bodyJets = intNum(fo.bodyJets, 0, 0, 4);
       const fxLocal: TaggedPart[] = [];
@@ -5628,13 +5884,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         fxLocal.push({buf: rawBox(-0.008, 0.008, 1.05, 1.12, 0.046, 0.06), slot: 'metal'});
       }
 
-      // Wall-mounted showerhead
-      if (headType === 'wall-round' || headType === 'wall-square') {
-        fxLocal.push({buf: rawTube([[0, 2.02, 0.002], [0, 2.02, 0.24], [0, 1.97, 0.28]], 0.011, 10), slot: 'metal'});
-        if (headType === 'wall-square') {
-          fxLocal.push({buf: rawBox(-0.10, 0.10, 1.945, 1.965, 0.18, 0.38), slot: 'metal'});
+      // Wall-mounted showerhead(s) (spaced cleanly along wet wall when multiple are requested)
+      const wallSpan = fixtureWall === 'back' ? w : d;
+      const wallOff = Math.min(0.22, Math.max(0.14, wallSpan * 0.22));
+      for (let wi = 0; wi < wallHeads.length; wi++) {
+        const wh = wallHeads[wi];
+        const wx = wallHeads.length === 1 ? 0 : (wi === 0 ? -wallOff : wallOff);
+        fxLocal.push({buf: rawTube([[wx, 2.02, 0.002], [wx, 2.02, 0.24], [wx, 1.97, 0.28]], 0.011, 10), slot: 'metal'});
+        if (wh === 'wall-square') {
+          fxLocal.push({buf: rawBox(wx - 0.10, wx + 0.10, 1.945, 1.965, 0.18, 0.38), slot: 'metal'});
         } else {
-          fxLocal.push({buf: rawCylinder(0, 1.94, 0.28, 0.075, 0.022, 0.032, 12, 'y'), slot: 'metal'});
+          fxLocal.push({buf: rawCylinder(wx, 1.94, 0.28, 0.075, 0.022, 0.032, 12, 'y'), slot: 'metal'});
         }
       }
 
@@ -5679,15 +5939,33 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         staticParts.push(fb);
       }
 
-      // Ceiling rain showerhead (centered over pan, dropping from h)
-      if (headType === 'ceiling-rain-round' || headType === 'ceiling-rain-square') {
-        const dropLen = 0.16;
+      // Ceiling rain showerhead(s) (positioned over pan, offset cleanly from wall heads when both are present)
+      if (ceilingHeads.length > 0) {
+        const dropLen = wallHeads.length > 0 && h >= 2.12 ? Math.min(0.16, Math.max(0.08, h - 2.04)) : 0.16;
         const ry = h - dropLen;
-        staticParts.push({buf: rawCylinder(0, ry + 0.015, 0, 0.012, 0.012, dropLen, 10, 'y'), slot: 'metal'});
-        if (headType === 'ceiling-rain-square') {
-          staticParts.push({buf: rawBox(-0.14, 0.14, ry, ry + 0.014, -0.14, 0.14), slot: 'metal'});
-        } else {
-          staticParts.push({buf: rawCylinder(0, ry, 0, 0.14, 0.14, 0.014, 20, 'y'), slot: 'metal'});
+        let baseRx = 0;
+        let baseRz = 0;
+        if (wallHeads.length > 0) {
+          // Ensure >= 0.58 m clearance from wet wall when dual-head includes a projecting wall arm
+          if (fixtureWall === 'back' && hd < 0.58) {
+            baseRz = Math.min(hd - 0.20, 0.58 - hd);
+          } else if (fixtureWall === 'left' && hw < 0.58) {
+            baseRx = Math.min(hw - 0.20, 0.58 - hw);
+          } else if (fixtureWall === 'right' && hw < 0.58) {
+            baseRx = -Math.min(hw - 0.20, 0.58 - hw);
+          }
+        }
+        const pairSpread = Math.min(0.28, Math.max(0.18, hw - 0.22));
+        for (let ci = 0; ci < ceilingHeads.length; ci++) {
+          const ch = ceilingHeads[ci];
+          const rx = ceilingHeads.length === 1 ? baseRx : (ci === 0 ? -pairSpread : pairSpread);
+          const rz = baseRz;
+          staticParts.push({buf: rawCylinder(rx, ry + 0.015, rz, 0.012, 0.012, dropLen, 10, 'y'), slot: 'metal'});
+          if (ch === 'ceiling-rain-square') {
+            staticParts.push({buf: rawBox(rx - 0.14, rx + 0.14, ry, ry + 0.014, rz - 0.14, rz + 0.14), slot: 'metal'});
+          } else {
+            staticParts.push({buf: rawCylinder(rx, ry, rz, 0.14, 0.14, 0.014, 20, 'y'), slot: 'metal'});
+          }
         }
       }
     }
@@ -5726,7 +6004,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ShowerEnclosureGeometry extends BufferGeometryBase {
     constructor(opts: ShowerEnclosureOptions = {}) {
       super();
-      vOpt('ShowerEnclosureGeometry', opts, 'width depth height curbHeight curbWidth glassThickness layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, this);
+      vOpt('ShowerEnclosureGeometry', opts, 'width depth height curbHeight curbWidth glassThickness glassWidth layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, this);
       const parts: TaggedPart[] = [];
       const meta = emitShowerStaticAndDoor(parts, null, opts);
       finishGeom(this, parts);
@@ -6343,164 +6621,208 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
+  function emitBathAccessoryParts(
+    parts: TaggedPart[],
+    opts: BathAccessoryOptions,
+    ledParts?: TaggedPart[],
+  ): void {
+    const type: BathAccessoryType = opts.type ?? 'towel-bar';
+    const profile = opts.profile ?? 'round';
+    const segs = intNum(opts.segments, 14, 8, MAX_SEGS);
+    const defW =
+      type === 'towel-bar'
+        ? 0.60
+        : type === 'heated-towel-rail'
+          ? 0.55
+          : type === 'towel-ring'
+            ? 0.18
+            : type === 'tp-holder'
+              ? 0.16
+              : type === 'robe-hook'
+                ? 0.05
+                : type === 'grab-bar'
+                  ? 0.61
+                  : 0.50;
+    const defH = type === 'heated-towel-rail' ? 0.90 : type === 'towel-ring' ? 0.20 : 0.06;
+    const defProj =
+      type === 'floating-shelf'
+        ? 0.13
+        : type === 'heated-towel-rail'
+          ? 0.095
+          : type === 'grab-bar'
+            ? 0.076
+            : type === 'robe-hook'
+              ? 0.06
+              : 0.075;
+    const w = num(opts.width, defW, 0.04, 1.5);
+    const h = num(opts.height, defH, 0.04, 1.8);
+    const proj = num(opts.projection, defProj, 0.04, 0.30);
+
+    const emitFlange = (cx: number, cy: number, r = 0.024) => {
+      if (profile === 'square') {
+        parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0, 0.009), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(cx, cy, 0, r, r, 0.009, segs, 'z'), slot: 'metal'});
+      }
+    };
+    const emitStandoff = (cx: number, cy: number, r = 0.009, len = proj - 0.01) => {
+      if (profile === 'square') {
+        parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0.01, 0.01 + len), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(cx, cy, 0.01, r, r, len, segs, 'z'), slot: 'metal'});
+      }
+    };
+
+    if (type === 'towel-bar' || type === 'grab-bar') {
+      const barR = type === 'grab-bar' ? 0.016 : 0.009;
+      const flR = type === 'grab-bar' ? 0.038 : 0.024;
+      const postX = Math.max(0.05, w * 0.5 - 0.025);
+      for (const sx of [-1, 1]) {
+        emitFlange(sx * postX, 0, flR);
+        emitStandoff(sx * postX, 0, barR * 0.95, proj - barR - 0.01);
+      }
+      if (profile === 'square') {
+        parts.push({buf: rawBox(-w * 0.5, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(-w * 0.5, 0, proj, barR, barR, w, segs, 'x'), slot: 'metal'});
+      }
+    } else if (type === 'heated-towel-rail') {
+      const railR = 0.014;
+      const rungR = 0.009;
+      const postX = w * 0.5 - railR;
+      const bars = intNum(opts.bars, 7, 3, 14);
+      // 4 wall mounts (top/bottom left/right)
+      for (const sx of [-1, 1]) {
+        for (const sy of [0.08, h - 0.08]) {
+          emitFlange(sx * postX, sy, 0.022);
+          emitStandoff(sx * postX, sy, 0.009, proj - railR - 0.01);
+        }
+        // Vertical heated manifolds
+        if (profile === 'square') {
+          parts.push({buf: rawBox(sx * postX - railR, sx * postX + railR, 0, h, proj - railR, proj + railR), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(sx * postX, 0, proj, railR, railR, h, segs, 'y'), slot: 'metal'});
+        }
+      }
+      // Horizontal rungs
+      const innerSpan = Math.max(0.08, postX * 2 - railR * 2 - 0.002);
+      for (let bi = 0; bi < bars; bi++) {
+        const ry = 0.06 + ((h - 0.12) * bi) / Math.max(1, bars - 1);
+        if (profile === 'square') {
+          parts.push({buf: rawBox(-innerSpan * 0.5, innerSpan * 0.5, ry - rungR, ry + rungR, proj - rungR, proj + rungR), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(-innerSpan * 0.5, ry, proj, rungR, rungR, innerSpan, segs, 'x'), slot: 'metal'});
+        }
+      }
+    } else if (type === 'towel-ring') {
+      const ringR = Math.min(w, h) * 0.5;
+      emitFlange(0, ringR, 0.024);
+      emitStandoff(0, ringR, 0.009, proj - 0.018);
+      if (profile === 'square') {
+        const t = 0.008;
+        const x0 = -w * 0.5,
+          x1 = w * 0.5;
+        const y0 = -ringR,
+          y1 = ringR - 0.012;
+        parts.push({buf: rawBox(x0, x1, y0, y0 + t * 2, proj - t, proj + t), slot: 'metal'});
+        parts.push({buf: rawBox(x0, x0 + t * 2, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
+        parts.push({buf: rawBox(x1 - t * 2, x1, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
+        parts.push({buf: rawBox(x0, x1, y1 + 0.0005, y1 + t * 2, proj - t, proj + t), slot: 'metal'});
+      } else {
+        // Open C-loop tucked cleanly behind top standoff to stay strictly manifold
+        const pts: [number, number, number][] = [];
+        const nPts = 20;
+        const a0 = PI * 0.5 + 0.18;
+        const span = TAU - 0.36;
+        for (let i = 0; i <= nPts; i++) {
+          const a = a0 + (i / nPts) * span;
+          pts.push([Math.cos(a) * ringR, Math.sin(a) * ringR, proj]);
+        }
+        parts.push({buf: rawTube(pts, 0.007, 10), slot: 'metal'});
+      }
+    } else if (type === 'tp-holder') {
+      const barR = 0.008;
+      const postX = -w * 0.5 + 0.018;
+      emitFlange(postX, 0, 0.024);
+      emitStandoff(postX, 0, barR, Math.max(0.01, proj - barR - 0.011));
+      if (profile === 'square') {
+        parts.push({buf: rawBox(postX - barR, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
+        parts.push({buf: rawBox(w * 0.5 - barR * 2, w * 0.5, barR + 0.0005, barR + 0.018, proj - barR, proj + barR), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(postX - barR, 0, proj, barR, barR, w - 0.01, segs, 'x'), slot: 'metal'});
+        parts.push({buf: rawCylinder(w * 0.5 - 0.008, barR, proj, barR * 0.9, barR * 0.9, 0.018, 10, 'y'), slot: 'metal'});
+      }
+    } else if (type === 'robe-hook') {
+      emitFlange(0, 0, 0.022);
+      emitStandoff(0, 0, 0.009, Math.max(0.01, proj - 0.019));
+      if (profile === 'square') {
+        parts.push({buf: rawBox(-0.009, 0.009, -0.009, 0.026, proj - 0.008, proj + 0.006), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(0, -0.004, proj, 0.01, 0.01, 0.028, segs, 'y'), slot: 'metal'});
+      }
+    } else {
+      // 'floating-shelf'
+      const shelfSlot = opts.shelfSlot ?? 'glass';
+      const shT = shelfSlot === 'glass' ? 0.010 : 0.024;
+      const brkX = Math.max(0.06, w * 0.38);
+      for (const sx of [-1, 1]) {
+        emitFlange(sx * brkX, -0.018, 0.018);
+        parts.push({buf: rawBox(sx * brkX - 0.012, sx * brkX + 0.012, -shT - 0.014, -0.0005, 0.01, proj * 0.72), slot: 'metal'});
+      }
+      parts.push({buf: rawBox(-w * 0.5, w * 0.5, 0, shT, 0.006, proj), slot: shelfSlot});
+      // Slender metal front guard rail
+      const railY = shT + 0.032;
+      for (const sx of [-1, 1]) {
+        parts.push({buf: rawCylinder(sx * (w * 0.5 - 0.02), shT + 0.0005, proj - 0.012, 0.004, 0.004, 0.032, 8, 'y'), slot: 'metal'});
+      }
+      parts.push({buf: rawCylinder(-w * 0.5 + 0.016, railY, proj - 0.012, 0.004, 0.004, w - 0.032, 8, 'x'), slot: 'metal'});
+      // Optional recessed linear LED diffuser channel(s)
+      const ledStrip = opts.ledStrip ?? 'none';
+      if (ledStrip === 'down' || ledStrip === 'up' || ledStrip === 'up-down') {
+        const ledTarget = ledParts ?? parts;
+        const insetX = Math.min(0.025, w * 0.12);
+        const lx0 = -w * 0.5 + insetX;
+        const lx1 = w * 0.5 - insetX;
+        if (lx1 - lx0 > 0.02) {
+          if (ledStrip === 'down' || ledStrip === 'up-down') {
+            // Aluminum extrusion channel + frosted LED diffuser forward of wall brackets
+            const zd0 = Math.min(proj - 0.022, Math.max(proj * 0.74, 0.018));
+            const zd1 = Math.max(zd0 + 0.012, proj - 0.006);
+            parts.push({buf: rawBox(lx0 - 0.002, lx1 + 0.002, -0.0055, -0.0006, zd0 - 0.002, zd1 + 0.002), slot: 'metal'});
+            ledTarget.push({buf: rawBox(lx0, lx1, -0.0115, -0.006, zd0, zd1), slot: 'emissive'});
+          }
+          if (ledStrip === 'up' || ledStrip === 'up-down') {
+            // Top-rear linear uplight channel + frosted diffuser cleanly behind front guard rail
+            const zu0 = 0.010;
+            const zu1 = Math.min(proj - 0.024, 0.026);
+            if (zu1 > zu0 + 0.004) {
+              parts.push({buf: rawBox(lx0 - 0.002, lx1 + 0.002, shT + 0.0006, shT + 0.0055, zu0 - 0.002, zu1 + 0.002), slot: 'metal'});
+              ledTarget.push({buf: rawBox(lx0, lx1, shT + 0.006, shT + 0.0115, zu0, zu1), slot: 'emissive'});
+            }
+          }
+        }
+      }
+    }
+  }
+
   // --- 6b. BathAccessoryGeometry ---
   class BathAccessoryGeometry extends BufferGeometryBase {
     constructor(opts: BathAccessoryOptions = {}) {
       super();
-      vOpt('BathAccessoryGeometry', opts, 'type profile width height projection bars shelfSlot segments', {type: 'towel-bar heated-towel-rail towel-ring tp-holder robe-hook grab-bar floating-shelf', profile: 'round square', shelfSlot: 'glass wood metal'}, this);
-      const type: BathAccessoryType = opts.type ?? 'towel-bar';
-      const profile = opts.profile ?? 'round';
-      const segs = intNum(opts.segments, 14, 8, MAX_SEGS);
-      const defW =
-        type === 'towel-bar'
-          ? 0.60
-          : type === 'heated-towel-rail'
-            ? 0.55
-            : type === 'towel-ring'
-              ? 0.18
-              : type === 'tp-holder'
-                ? 0.16
-                : type === 'robe-hook'
-                  ? 0.05
-                  : type === 'grab-bar'
-                    ? 0.61
-                    : 0.50;
-      const defH = type === 'heated-towel-rail' ? 0.90 : type === 'towel-ring' ? 0.20 : 0.06;
-      const defProj =
-        type === 'floating-shelf'
-          ? 0.13
-          : type === 'heated-towel-rail'
-            ? 0.095
-            : type === 'grab-bar'
-              ? 0.076
-              : type === 'robe-hook'
-                ? 0.06
-                : 0.075;
-      const w = num(opts.width, defW, 0.04, 1.5);
-      const h = num(opts.height, defH, 0.04, 1.8);
-      const proj = num(opts.projection, defProj, 0.04, 0.30);
-
+      vOpt(
+        'BathAccessoryGeometry',
+        opts,
+        'type profile width height projection bars shelfSlot ledStrip lighting segments',
+        {
+          type: 'towel-bar heated-towel-rail towel-ring tp-holder robe-hook grab-bar floating-shelf',
+          profile: 'round square',
+          shelfSlot: 'glass wood metal',
+          ledStrip: _e26,
+        },
+        this,
+      );
       const parts: TaggedPart[] = [];
-      const emitFlange = (cx: number, cy: number, r = 0.024) => {
-        if (profile === 'square') {
-          parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0, 0.009), slot: 'metal'});
-        } else {
-          parts.push({buf: rawCylinder(cx, cy, 0, r, r, 0.009, segs, 'z'), slot: 'metal'});
-        }
-      };
-      const emitStandoff = (cx: number, cy: number, r = 0.009, len = proj - 0.01) => {
-        if (profile === 'square') {
-          parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0.01, 0.01 + len), slot: 'metal'});
-        } else {
-          parts.push({buf: rawCylinder(cx, cy, 0.01, r, r, len, segs, 'z'), slot: 'metal'});
-        }
-      };
-
-      if (type === 'towel-bar' || type === 'grab-bar') {
-        const barR = type === 'grab-bar' ? 0.016 : 0.009;
-        const flR = type === 'grab-bar' ? 0.038 : 0.024;
-        const postX = Math.max(0.05, w * 0.5 - 0.025);
-        for (const sx of [-1, 1]) {
-          emitFlange(sx * postX, 0, flR);
-          emitStandoff(sx * postX, 0, barR * 0.95, proj - barR - 0.01);
-        }
-        if (profile === 'square') {
-          parts.push({buf: rawBox(-w * 0.5, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
-        } else {
-          parts.push({buf: rawCylinder(-w * 0.5, 0, proj, barR, barR, w, segs, 'x'), slot: 'metal'});
-        }
-      } else if (type === 'heated-towel-rail') {
-        const railR = 0.014;
-        const rungR = 0.009;
-        const postX = w * 0.5 - railR;
-        const bars = intNum(opts.bars, 7, 3, 14);
-        // 4 wall mounts (top/bottom left/right)
-        for (const sx of [-1, 1]) {
-          for (const sy of [0.08, h - 0.08]) {
-            emitFlange(sx * postX, sy, 0.022);
-            emitStandoff(sx * postX, sy, 0.009, proj - railR - 0.01);
-          }
-          // Vertical heated manifolds
-          if (profile === 'square') {
-            parts.push({buf: rawBox(sx * postX - railR, sx * postX + railR, 0, h, proj - railR, proj + railR), slot: 'metal'});
-          } else {
-            parts.push({buf: rawCylinder(sx * postX, 0, proj, railR, railR, h, segs, 'y'), slot: 'metal'});
-          }
-        }
-        // Horizontal rungs
-        const innerSpan = Math.max(0.08, postX * 2 - railR * 2 - 0.002);
-        for (let bi = 0; bi < bars; bi++) {
-          const ry = 0.06 + ((h - 0.12) * bi) / Math.max(1, bars - 1);
-          if (profile === 'square') {
-            parts.push({buf: rawBox(-innerSpan * 0.5, innerSpan * 0.5, ry - rungR, ry + rungR, proj - rungR, proj + rungR), slot: 'metal'});
-          } else {
-            parts.push({buf: rawCylinder(-innerSpan * 0.5, ry, proj, rungR, rungR, innerSpan, segs, 'x'), slot: 'metal'});
-          }
-        }
-      } else if (type === 'towel-ring') {
-        const ringR = Math.min(w, h) * 0.5;
-        emitFlange(0, ringR, 0.024);
-        emitStandoff(0, ringR, 0.009, proj - 0.018);
-        if (profile === 'square') {
-          const t = 0.008;
-          const x0 = -w * 0.5,
-            x1 = w * 0.5;
-          const y0 = -ringR,
-            y1 = ringR - 0.012;
-          parts.push({buf: rawBox(x0, x1, y0, y0 + t * 2, proj - t, proj + t), slot: 'metal'});
-          parts.push({buf: rawBox(x0, x0 + t * 2, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
-          parts.push({buf: rawBox(x1 - t * 2, x1, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
-          parts.push({buf: rawBox(x0, x1, y1 + 0.0005, y1 + t * 2, proj - t, proj + t), slot: 'metal'});
-        } else {
-          // Open C-loop tucked cleanly behind top standoff to stay strictly manifold
-          const pts: [number, number, number][] = [];
-          const nPts = 20;
-          const a0 = PI * 0.5 + 0.18;
-          const span = TAU - 0.36;
-          for (let i = 0; i <= nPts; i++) {
-            const a = a0 + (i / nPts) * span;
-            pts.push([Math.cos(a) * ringR, Math.sin(a) * ringR, proj]);
-          }
-          parts.push({buf: rawTube(pts, 0.007, 10), slot: 'metal'});
-        }
-      } else if (type === 'tp-holder') {
-        const barR = 0.008;
-        const postX = -w * 0.5 + 0.018;
-        emitFlange(postX, 0, 0.024);
-        emitStandoff(postX, 0, barR, Math.max(0.01, proj - barR - 0.011));
-        if (profile === 'square') {
-          parts.push({buf: rawBox(postX - barR, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
-          parts.push({buf: rawBox(w * 0.5 - barR * 2, w * 0.5, barR + 0.0005, barR + 0.018, proj - barR, proj + barR), slot: 'metal'});
-        } else {
-          parts.push({buf: rawCylinder(postX - barR, 0, proj, barR, barR, w - 0.01, segs, 'x'), slot: 'metal'});
-          parts.push({buf: rawCylinder(w * 0.5 - 0.008, barR, proj, barR * 0.9, barR * 0.9, 0.018, 10, 'y'), slot: 'metal'});
-        }
-      } else if (type === 'robe-hook') {
-        emitFlange(0, 0, 0.022);
-        emitStandoff(0, 0, 0.009, Math.max(0.01, proj - 0.019));
-        if (profile === 'square') {
-          parts.push({buf: rawBox(-0.009, 0.009, -0.009, 0.026, proj - 0.008, proj + 0.006), slot: 'metal'});
-        } else {
-          parts.push({buf: rawCylinder(0, -0.004, proj, 0.01, 0.01, 0.028, segs, 'y'), slot: 'metal'});
-        }
-      } else {
-        // 'floating-shelf'
-        const shelfSlot = opts.shelfSlot ?? 'glass';
-        const shT = shelfSlot === 'glass' ? 0.010 : 0.024;
-        const brkX = Math.max(0.06, w * 0.38);
-        for (const sx of [-1, 1]) {
-          emitFlange(sx * brkX, -0.018, 0.018);
-          parts.push({buf: rawBox(sx * brkX - 0.012, sx * brkX + 0.012, -shT - 0.014, -0.0005, 0.01, proj * 0.72), slot: 'metal'});
-        }
-        parts.push({buf: rawBox(-w * 0.5, w * 0.5, 0, shT, 0.006, proj), slot: shelfSlot});
-        // Slender metal front guard rail
-        const railY = shT + 0.032;
-        for (const sx of [-1, 1]) {
-          parts.push({buf: rawCylinder(sx * (w * 0.5 - 0.02), shT + 0.0005, proj - 0.012, 0.004, 0.004, 0.032, 8, 'y'), slot: 'metal'});
-        }
-        parts.push({buf: rawCylinder(-w * 0.5 + 0.016, railY, proj - 0.012, 0.004, 0.004, w - 0.032, 8, 'x'), slot: 'metal'});
-      }
-
+      emitBathAccessoryParts(parts, opts);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -6565,29 +6887,35 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     cz: number,
     radius: number,
     segs = 16,
+    radiusY?: number,
+    ribAmp = 0,
+    ribFreq = 7,
   ): RawBuf {
     const b = newBuf();
     const r = Math.max(0.002, radius);
+    const ry = Math.max(0.002, radiusY ?? r);
     const nLon = clamp(Math.round(segs), 8, MAX_SEGS);
-    const nLat = clamp(Math.round(nLon * 0.6), 6, 32);
+    const nLat = clamp(Math.round(Math.max(nLon * 0.6, ribAmp > 0 ? ribFreq * 3 : 6)), 6, 36);
     const rings: [number, number, number][][] = [];
     for (let i = 1; i < nLat; i++) {
       const phi = (i / nLat) * PI;
       const sp = Math.sin(phi),
         cp = Math.cos(phi);
+      const ribScale = ribAmp > 0 ? 1 + ribAmp * Math.abs(Math.sin(phi * ribFreq)) : 1;
+      const rRing = r * sp * ribScale;
       const ring: [number, number, number][] = [];
       for (let j = 0; j < nLon; j++) {
         const th = (j / nLon) * TAU;
         ring.push([
-          cx + r * sp * Math.cos(th),
-          cy + r * cp,
-          cz - r * sp * Math.sin(th),
+          cx + rRing * Math.cos(th),
+          cy + ry * cp,
+          cz - rRing * Math.sin(th),
         ]);
       }
       rings.push(ring);
     }
-    const north: [number, number, number] = [cx, cy + r, cz];
-    const south: [number, number, number] = [cx, cy - r, cz];
+    const north: [number, number, number] = [cx, cy + ry, cz];
+    const south: [number, number, number] = [cx, cy - ry, cz];
     for (let j = 0; j < nLon; j++) {
       const k = (j + 1) % nLon;
       pushTri(b, north[0], north[1], north[2], rings[0][j][0], rings[0][j][1], rings[0][j][2], rings[0][k][0], rings[0][k][1], rings[0][k][2], 0.5, 1, j / nLon, 1 - 1 / nLat, (j + 1) / nLon, 1 - 1 / nLat);
@@ -7121,15 +7449,18 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
-  /** Emits architectural lighting fixture geometry and returns the light emitter center. */
+  /** Emits architectural lighting fixture geometry and returns the light emitter center & exterior flag. */
   function emitLightFixtureParts(
     parts: TaggedPart[],
     opts: LightFixtureOptions,
-  ): {emitterPos: [number, number, number]} {
+    emissiveParts?: TaggedPart[],
+  ): {emitterPos: [number, number, number]; isExterior: boolean} {
     const type: LightFixtureType = opts.type ?? 'linear-pendant';
     const segs = intNum(opts.segments, 18, 8, MAX_SEGS);
     const sep = 0.0005;
+    const emTarget = emissiveParts ?? parts;
     let emitterPos: [number, number, number] = [0, -0.5, 0];
+    let isExterior = false;
 
     if (type === 'recessed') {
       const shape = opts.shape ?? 'round';
@@ -7139,11 +7470,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (shape === 'square') {
         if (!trimless) parts.push({buf: rawBox(-r - 0.012, r + 0.012, -0.004, 0.002, -r - 0.012, r + 0.012), slot: 'metal'});
         parts.push({buf: rawBox(-r, r, 0.0025, 0.045, -r, r), slot: 'metal'});
-        parts.push({buf: rawBox(-r * 0.82, r * 0.82, -0.008, -0.0045, -r * 0.82, r * 0.82), slot: 'emissive'});
+        emTarget.push({buf: rawBox(-r * 0.82, r * 0.82, -0.010, -0.0045, -r * 0.82, r * 0.82), slot: 'emissive'});
       } else {
         if (!trimless) parts.push({buf: rawCylinder(0, -0.004, 0, r + 0.012, r + 0.012, 0.006, segs, 'y'), slot: 'metal'});
         parts.push({buf: rawCylinder(0, 0.0025, 0, r, r, 0.045, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, -0.008, 0, r * 0.82, r * 0.82, 0.0035, segs, 'y'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, -0.010, 0, r * 0.82, r * 0.82, 0.0055, segs, 'y'), slot: 'emissive'});
       }
       emitterPos = [0, -0.03, 0];
     } else if (type === 'linear-pendant') {
@@ -7158,13 +7489,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       for (const sx of [-1, 1]) {
         parts.push({buf: rawCylinder(sx * cableX, -drop + barH, 0, 0.0025, 0.0025, drop - barH - 0.0225, 8, 'y'), slot: 'metal'});
       }
-      // Slim extruded aluminum housing + bottom frosted LED diffuser
-      parts.push({buf: rawBox(-w * 0.5, w * 0.5, -drop + 0.006, -drop + barH, -barD * 0.5, barD * 0.5), slot: 'metal'});
-      parts.push({buf: rawBox(-w * 0.5 + 0.006, w * 0.5 - 0.006, -drop, -drop + 0.0055, -barD * 0.42, barD * 0.42), slot: 'emissive'});
+      // Slim extruded aluminum housing + bottom frosted LED diffuser (>= 6 mm separation)
+      parts.push({buf: rawBox(-w * 0.5, w * 0.5, -drop + 0.007, -drop + barH, -barD * 0.5, barD * 0.5), slot: 'metal'});
+      emTarget.push({buf: rawBox(-w * 0.5 + 0.006, w * 0.5 - 0.006, -drop, -drop + 0.0065, -barD * 0.42, barD * 0.42), slot: 'emissive'});
       emitterPos = [0, -drop - 0.04, 0];
     } else if (type === 'pendant') {
       const shade = opts.shade ?? 'globe';
-      const dia = num(opts.diameter, shade === 'ring' ? 0.60 : 0.24, 0.08, 1.4);
+      const defDia =
+        shade === 'ring'
+          ? 0.60
+          : shade === 'saucer'
+            ? 0.56
+            : shade === 'drum'
+              ? 0.46
+              : shade === 'lantern'
+                ? 0.44
+                : 0.24;
+      const dia = num(opts.diameter, defDia, 0.08, 1.4);
       const drop = num(opts.dropLength, 0.90, 0.20, 2.8);
       const r = dia * 0.5;
       // Canopy + vertical suspension rod/cord
@@ -7173,8 +7514,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const ringY = -drop;
         const oLoop = makePlanLoop(0, 0, r, r, 0, Math.max(24, segs));
         const iLoop = makePlanLoop(0, 0, Math.max(0.05, r - 0.026), Math.max(0.05, r - 0.026), 0, Math.max(24, segs));
-        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY + 0.006, ringY + 0.012, ringY + 0.034, 0, 0), slot: 'metal'});
-        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY, ringY + 0.002, ringY + 0.0055, 0, 0), slot: 'emissive'});
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY + 0.007, ringY + 0.013, ringY + 0.034, 0, 0), slot: 'metal'});
+        emTarget.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY, ringY + 0.002, ringY + 0.0065, 0, 0), slot: 'emissive'});
         // 3 suspension wires from canopy to ring
         for (let wi = 0; wi < 3; wi++) {
           const th = (wi / 3) * TAU;
@@ -7187,20 +7528,60 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       } else if (shade === 'globe') {
         parts.push({buf: rawCylinder(0, -drop + r + 0.02, 0, 0.004, 0.004, Math.max(0.05, drop - r - 0.045), 8, 'y'), slot: 'metal'});
         parts.push({buf: rawCylinder(0, -drop + r - 0.01, 0, 0.024, 0.016, 0.032, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawSphere(0, -drop, 0, r, segs), slot: 'emissive'});
+        emTarget.push({buf: rawSphere(0, -drop, 0, r, segs), slot: 'emissive'});
+        emitterPos = [0, -drop, 0];
+      } else if (shade === 'saucer') {
+        // Wide low-profile spun saucer profile (upper crown + tapered lower skirt + bottom frosted diffuser)
+        const shH = num(opts.height, 0.14, 0.06, 0.40);
+        const midY = -drop + shH * 0.48;
+        parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, midY, 0, r, r * 0.22, shH * 0.52, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + 0.010, 0, r * 0.64, r, Math.max(0.015, midY - (-drop + 0.010)), segs, 'y'), slot: 'metal'});
+        emTarget.push({buf: rawCylinder(0, -drop, 0, r * 0.60, r * 0.60, 0.009, segs, 'y'), slot: 'emissive'});
+        emitterPos = [0, -drop - 0.03, 0];
+      } else if (shade === 'drum') {
+        // Wide architectural drum shade with top/bottom trim rings + frosted lower diffuser
+        const shH = num(opts.height, 0.22, 0.08, 0.55);
+        parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + shH - 0.008, 0, r + 0.003, r + 0.003, 0.008, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + 0.010, 0, r, r, Math.max(0.02, shH - 0.018), segs, 'y'), slot: 'metal'});
+        emTarget.push({buf: rawCylinder(0, -drop, 0, r * 0.90, r * 0.90, 0.009, segs, 'y'), slot: 'emissive'});
+        emitterPos = [0, -drop - 0.03, 0];
+      } else if (shade === 'lantern') {
+        // Ribbed paper/linen spheroid lantern with slim horizontal bamboo/wire ribs & metal collars
+        const shH = num(opts.height, dia * 0.78, 0.14, 1.1);
+        const ry = shH * 0.5;
+        parts.push({buf: rawCylinder(0, -drop + ry + 0.012, 0, 0.004, 0.004, Math.max(0.05, drop - ry - 0.037), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + ry - 0.004, 0, r * 0.26, r * 0.22, 0.016, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop - ry - 0.012, 0, r * 0.20, r * 0.24, 0.014, segs, 'y'), slot: 'metal'});
+        emTarget.push({buf: rawSphere(0, -drop, 0, r, segs, ry, 0.035, 6), slot: 'emissive'});
+        // 5 horizontal structural wireframe ribs around lantern latitudes
+        const ribCount = 5;
+        const ribSegs = Math.max(16, segs);
+        for (let ri = 1; ri <= ribCount; ri++) {
+          const phi = (ri / (ribCount + 1)) * PI;
+          const rLat = r * Math.sin(phi) * 1.038 + 0.002;
+          const yLat = -drop + ry * Math.cos(phi);
+          const pts: [number, number, number][] = [];
+          for (let j = 0; j <= ribSegs; j++) {
+            const th = (j / ribSegs) * TAU;
+            pts.push([Math.cos(th) * rLat, yLat, -Math.sin(th) * rLat]);
+          }
+          parts.push({buf: rawTube(pts, 0.0022, 6), slot: 'metal'});
+        }
         emitterPos = [0, -drop, 0];
       } else if (shade === 'cylinder') {
         const shH = num(opts.height, 0.30, 0.10, 0.80);
         parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, -drop + 0.006, 0, r, r, shH - 0.006, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, -drop, 0, r * 0.86, r * 0.86, 0.0055, segs, 'y'), slot: 'emissive'});
+        parts.push({buf: rawCylinder(0, -drop + 0.007, 0, r, r, shH - 0.007, segs, 'y'), slot: 'metal'});
+        emTarget.push({buf: rawCylinder(0, -drop, 0, r * 0.86, r * 0.86, 0.0065, segs, 'y'), slot: 'emissive'});
         emitterPos = [0, -drop - 0.03, 0];
       } else {
         // 'dome' | 'cone'
         const shH = num(opts.height, shade === 'cone' ? 0.26 : 0.18, 0.08, 0.60);
         parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
         parts.push({buf: rawCylinder(0, -drop + 0.008, 0, r, r * (shade === 'cone' ? 0.18 : 0.42), shH - 0.008, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawSphere(0, -drop + 0.035, 0, Math.min(0.042, r * 0.45), 12), slot: 'emissive'});
+        emTarget.push({buf: rawSphere(0, -drop + 0.035, 0, Math.min(0.042, r * 0.45), 12), slot: 'emissive'});
         emitterPos = [0, -drop - 0.02, 0];
       }
     } else if (type === 'vanity-bar') {
@@ -7211,13 +7592,13 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (orient === 'vertical') {
         parts.push({buf: rawBox(-0.024, 0.024, -0.06, 0.06, 0, 0.012), slot: 'metal'});
         parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - barR - sep), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, -len * 0.5, proj, barR, barR, len, segs, 'y'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, -len * 0.5, proj, barR, barR, len, segs, 'y'), slot: 'emissive'});
         parts.push({buf: rawCylinder(0, -len * 0.5 - 0.016, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'y'), slot: 'metal'});
         parts.push({buf: rawCylinder(0, len * 0.5 + sep, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'y'), slot: 'metal'});
       } else {
         parts.push({buf: rawBox(-0.06, 0.06, -0.024, 0.024, 0, 0.012), slot: 'metal'});
         parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - barR - sep), slot: 'metal'});
-        parts.push({buf: rawCylinder(-len * 0.5, 0, proj, barR, barR, len, segs, 'x'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(-len * 0.5, 0, proj, barR, barR, len, segs, 'x'), slot: 'emissive'});
         parts.push({buf: rawCylinder(-len * 0.5 - 0.016, 0, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'x'), slot: 'metal'});
         parts.push({buf: rawCylinder(len * 0.5 + sep, 0, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'x'), slot: 'metal'});
       }
@@ -7229,29 +7610,29 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       parts.push({buf: rawCylinder(0, 0, 0, 0.045, 0.045, 0.012, segs, 'z'), slot: 'metal'});
       if (style === 'globe') {
         parts.push({buf: rawCylinder(0, 0, 0.0125, 0.009, 0.009, proj - 0.045, 10, 'z'), slot: 'metal'});
-        parts.push({buf: rawSphere(0, 0.04, proj, 0.065, segs), slot: 'emissive'});
+        emTarget.push({buf: rawSphere(0, 0.04, proj, 0.065, segs), slot: 'emissive'});
         emitterPos = [0, 0.04, proj];
       } else if (style === 'disc') {
         const r = num(opts.diameter, 0.24, 0.12, 0.50) * 0.5;
-        parts.push({buf: rawCylinder(0, 0, 0.0125, r * 0.85, r * 0.85, 0.016, segs, 'z'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, 0, 0.0125, r * 0.85, r * 0.85, 0.016, segs, 'z'), slot: 'emissive'});
         parts.push({buf: rawCylinder(0, 0, 0.029, r, r, 0.014, segs, 'z'), slot: 'metal'});
         emitterPos = [0, 0, 0.05];
       } else if (style === 'linear-vertical') {
         parts.push({buf: rawBox(-0.016, 0.016, -h * 0.5, h * 0.5, 0.0125, 0.036), slot: 'metal'});
-        parts.push({buf: rawBox(-0.011, 0.011, -h * 0.5 + 0.012, h * 0.5 - 0.012, 0.0365, 0.050), slot: 'emissive'});
+        emTarget.push({buf: rawBox(-0.011, 0.011, -h * 0.5 + 0.012, h * 0.5 - 0.012, 0.0365, 0.050), slot: 'emissive'});
         emitterPos = [0, 0, 0.07];
       } else {
         // 'cylinder-updown'
         parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - 0.034), slot: 'metal'});
         parts.push({buf: rawCylinder(0, -h * 0.5 + 0.006, proj, 0.034, 0.034, h - 0.012, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, h * 0.5 - 0.0055, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
-        parts.push({buf: rawCylinder(0, -h * 0.5, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, h * 0.5 - 0.0055, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, -h * 0.5, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
         emitterPos = [0, 0, proj];
       }
     } else if (type === 'under-cabinet-strip') {
       const w = num(opts.width, 0.60, 0.15, 2.4);
       parts.push({buf: rawBox(-w * 0.5, w * 0.5, -0.009, 0, -0.010, 0.010), slot: 'metal'});
-      parts.push({buf: rawBox(-w * 0.5 + 0.005, w * 0.5 - 0.005, -0.013, -0.0095, -0.007, 0.007), slot: 'emissive'});
+      emTarget.push({buf: rawBox(-w * 0.5 + 0.005, w * 0.5 - 0.005, -0.0155, -0.0095, -0.007, 0.007), slot: 'emissive'});
       emitterPos = [0, -0.025, 0];
     } else if (type === 'track') {
       const w = num(opts.width, 1.50, 0.45, 3.6);
@@ -7263,11 +7644,85 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const headBody = rotateBufX(rawCylinder(0, 0, 0, 0.028, 0.028, 0.095, 12, 'y'), 0.45, 0, 0);
         translateBuf(headBody, hx, -0.13, -0.02);
         parts.push({buf: headBody, slot: 'metal'});
-        const headLens = rotateBufX(rawCylinder(0, -0.005, 0, 0.023, 0.023, 0.0045, 12, 'y'), 0.45, 0, 0);
+        const headLens = rotateBufX(rawCylinder(0, -0.006, 0, 0.023, 0.023, 0.0055, 12, 'y'), 0.45, 0, 0);
         translateBuf(headLens, hx, -0.13, -0.02);
-        parts.push({buf: headLens, slot: 'emissive'});
+        emTarget.push({buf: headLens, slot: 'emissive'});
       }
       emitterPos = [0, -0.16, 0.03];
+    } else if (type === 'path-bollard') {
+      // Exterior landscape path bollard grounded at y = 0 with louvered frosted light head
+      isExterior = true;
+      const shape = opts.shape ?? 'round';
+      const h = num(opts.height, 0.72, 0.25, 1.4);
+      const dia = num(opts.diameter, 0.13, 0.06, 0.30);
+      const r = dia * 0.5;
+      const baseH = 0.018;
+      const headH = clamp(h * 0.22, 0.08, 0.22);
+      const capH = 0.026;
+      const bodyTop = h - headH - capH;
+      const emitY0 = bodyTop + 0.004;
+      const emitY1 = h - capH - 0.004;
+      if (shape === 'square') {
+        parts.push({buf: rawBox(-r - 0.016, r + 0.016, 0, baseH, -r - 0.016, r + 0.016), slot: 'metal'});
+        parts.push({buf: rawBox(-r, r, baseH + sep, bodyTop, -r, r), slot: 'metal'});
+        emTarget.push({buf: rawBox(-r * 0.84, r * 0.84, emitY0, emitY1, -r * 0.84, r * 0.84), slot: 'emissive'});
+        // 3 anti-glare horizontal louver fins around light head
+        for (let li = 1; li <= 3; li++) {
+          const ly = emitY0 + ((emitY1 - emitY0) * li) / 4;
+          parts.push({buf: rawBox(-r * 0.99, r * 0.99, ly - 0.004, ly + 0.004, -r * 0.99, r * 0.99), slot: 'metal'});
+        }
+        parts.push({buf: rawBox(-r - 0.004, r + 0.004, h - capH, h, -r - 0.004, r + 0.004), slot: 'metal'});
+      } else {
+        parts.push({buf: rawCylinder(0, 0, 0, r + 0.016, r + 0.016, baseH, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, baseH + sep, 0, r, r, Math.max(0.05, bodyTop - baseH - sep), segs, 'y'), slot: 'metal'});
+        emTarget.push({buf: rawCylinder(0, emitY0, 0, r * 0.84, r * 0.84, Math.max(0.03, emitY1 - emitY0), segs, 'y'), slot: 'emissive'});
+        for (let li = 1; li <= 3; li++) {
+          const ly = emitY0 + ((emitY1 - emitY0) * li) / 4;
+          parts.push({buf: rawCylinder(0, ly - 0.004, 0, r * 0.99, r * 0.99, 0.008, segs, 'y'), slot: 'metal'});
+        }
+        parts.push({buf: rawCylinder(0, h - capH, 0, r + 0.004, r + 0.004, capH, segs, 'y'), slot: 'metal'});
+      }
+      emitterPos = [0, (emitY0 + emitY1) * 0.5, 0];
+    } else if (type === 'uplight') {
+      // Exterior ground/tree landscape spotlight housing grounded at y = 0 with stake/base, swivel yoke & angled cowl
+      isExterior = true;
+      const h = num(opts.height, 0.22, 0.10, 0.50);
+      const dia = num(opts.diameter, 0.085, 0.04, 0.20);
+      const r = dia * 0.5;
+      // Ground base flange + riser + swivel U-yoke
+      parts.push({buf: rawCylinder(0, 0, 0, r * 0.95, r * 0.95, 0.014, segs, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(0, 0.0145, 0, 0.011, 0.011, 0.045, 10, 'y'), slot: 'metal'});
+      const yokeY = 0.062;
+      parts.push({buf: rawBox(-r - 0.010, r + 0.010, yokeY, yokeY + 0.010, -0.010, 0.010), slot: 'metal'});
+      for (const sx of [-1, 1]) {
+        parts.push({buf: rawBox(sx * (r + 0.003) - 0.005, sx * (r + 0.003) + 0.005, yokeY + 0.0105, yokeY + 0.052, -0.010, 0.010), slot: 'metal'});
+      }
+      // Tilted lamp barrel + angled glare-shield cowl + recessed circular LED lens (aimed upward & slightly forward)
+      const barrelLen = Math.max(0.08, h * 0.56);
+      const tilt = 0.42; // ~24 deg off vertical (+Y toward +Z)
+      const pivY = yokeY + 0.046;
+      const bodyBuf = rotateBufX(rawCylinder(0, -barrelLen * 0.35, 0, r, r, barrelLen, segs, 'y'), tilt, 0, 0);
+      translateBuf(bodyBuf, 0, pivY, 0);
+      parts.push({buf: bodyBuf, slot: 'metal'});
+      // Angled top glare-shield shroud hood
+      const cowlBuf = rotateBufX(
+        rawCylinder(0, barrelLen * 0.65 + 0.0005, 0, r + 0.003, r * 0.94, barrelLen * 0.28, segs, 'y'),
+        tilt,
+        0,
+        0,
+      );
+      translateBuf(cowlBuf, 0, pivY, 0);
+      parts.push({buf: cowlBuf, slot: 'metal'});
+      // Circular recessed LED emitter lens near the top face of the barrel
+      const lensBuf = rotateBufX(
+        rawCylinder(0, barrelLen * 0.65 + 0.006, 0, r * 0.78, r * 0.78, 0.006, segs, 'y'),
+        tilt,
+        0,
+        0,
+      );
+      translateBuf(lensBuf, 0, pivY, 0);
+      emTarget.push({buf: lensBuf, slot: 'emissive'});
+      emitterPos = [0, pivY + Math.cos(tilt) * barrelLen * 0.75, Math.sin(tilt) * barrelLen * 0.75];
     } else {
       // 'flush-mount'
       const style = opts.style ?? 'disc';
@@ -7278,14 +7733,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const oLoop = makePlanLoop(0, 0, r, r, 0, Math.max(24, segs));
         const iLoop = makePlanLoop(0, 0, Math.max(0.05, r - 0.04), Math.max(0.05, r - 0.04), 0, Math.max(24, segs));
         parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, -fh + 0.008, -fh + 0.014, 0, 0, 0), slot: 'metal'});
-        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, -fh, -fh + 0.003, -fh + 0.0075, 0, 0), slot: 'emissive'});
+        emTarget.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, -fh, -fh + 0.003, -fh + 0.0075, 0, 0), slot: 'emissive'});
       } else {
         parts.push({buf: rawCylinder(0, -fh + 0.010, 0, r, r, fh - 0.010, segs, 'y'), slot: 'metal'});
-        parts.push({buf: rawCylinder(0, -fh, 0, r * 0.92, r * 0.92, 0.0095, segs, 'y'), slot: 'emissive'});
+        emTarget.push({buf: rawCylinder(0, -fh, 0, r * 0.92, r * 0.92, 0.0095, segs, 'y'), slot: 'emissive'});
       }
       emitterPos = [0, -fh - 0.03, 0];
     }
-    return {emitterPos};
+    return {emitterPos, isExterior};
   }
 
   // --- 9c. LightFixtureGeometry ---
@@ -7300,10 +7755,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (bb) {
         this.userData = this.userData || {};
         this.userData.emitterPos = meta.emitterPos;
-        this.userData.frames = {
-          mount: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
-          bottom: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
-        };
+        this.userData.isExterior = meta.isExterior;
+        this.userData.frames = meta.isExterior
+          ? {
+              base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+              top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+            }
+          : {
+              mount: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+              bottom: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+            };
       }
     }
   }
@@ -8941,7 +9402,53 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const mo: VanityMirrorOptions | null =
       opts.mirror ? (typeof opts.mirror === 'object' ? opts.mirror : {}) : null;
     const isInteractiveMedCab = Boolean(mo && mo.medicineCabinet);
-    const upperMeta = emitVanityUpperParts(staticParts, opts, w, d, clearance + cabH, basins, isInteractiveMedCab);
+    const wantVanityPlanar = Boolean(
+      mo &&
+        mo.planarMirror &&
+        !(typeof mo.planarMirror === 'object' && (mo.planarMirror as Record<string, unknown>)['enabled'] === false),
+    );
+    const upperMeta = emitVanityUpperParts(
+      staticParts,
+      opts,
+      w,
+      d,
+      clearance + cabH,
+      basins,
+      isInteractiveMedCab || wantVanityPlanar,
+    );
+    if (wantVanityPlanar && !isInteractiveMedCab && mo) {
+      const mGap = num(mo.gap, 0.14, 0.04, 0.5);
+      const mH = num(mo.height, 0.86, 0.35, 1.6);
+      const mD = num(mo.depth, 0.032, 0.012, 0.22);
+      const mY0 = upperMeta.yCtTop + upperMeta.bsH + mGap;
+      const mShape: VanityMirrorShape = mo.shape ?? 'rect';
+      const mCount = intNum(mo.count, 1, 1, 2);
+      const pairXs = mCount === 2 ? (basins === 2 ? upperMeta.basinXs : [-w * 0.25, w * 0.25]) : [0];
+      const singleW =
+        mCount === 2
+          ? num(mo.width, Math.min(w * 0.43, mShape === 'round' ? mH : w * 0.43), 0.28, w * 0.48)
+          : num(mo.width, mShape === 'round' ? Math.min(w * 0.92, mH) : w * 0.94, 0.30, w * 1.05);
+      for (let mi = 0; mi < pairXs.length; mi++) {
+        const mg = createMirrorGroup(
+          {
+            name: mCount === 2 ? `${vName}_mirror${mi}` : `${vName}_mirror`,
+            shape: mShape,
+            frame: mo.frame,
+            backlit: mo.backlit,
+            frontLit: mo.frontLit,
+            recessed: mo.recessed,
+            width: singleW,
+            height: mH,
+            depth: mD,
+            planarMirror: mo.planarMirror,
+            lighting: mo.lighting,
+          },
+          materialSpec,
+        );
+        mg.position.set(r6(pairXs[mi]), r6(mY0), r6(-d * 0.5));
+        root.add(mg);
+      }
+    }
 
     const medCabDoors: string[] = [];
     if (isInteractiveMedCab && mo) {
@@ -8987,18 +9494,34 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const hingeX = r6(rightHinged ? x1 - 0.002 : x0 + 0.002);
         const hingeZ = r6(cabZ1 + 0.002);
         const dParts: TaggedPart[] = [];
+        const dPlanarParts: TaggedPart[] = [];
         let zDoorFace = 0.015;
+        const dcx = (x0 + x1) * 0.5 - hingeX;
         if (mFrame !== 'none') {
           const fw = mFrame === 'wood' ? 0.026 : 0.012;
           dParts.push({
             buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.012),
             slot: mFrame === 'wood' ? 'cabinet_front' : 'mirror_frame',
           });
-          dParts.push({
-            buf: rawBox(x0 - hingeX + fw, x1 - hingeX - fw, mY0 + fw, mY0 + mH - fw, 0.013, 0.018),
-            slot: 'glass',
+          zDoorFace = wantVanityPlanar ? 0.0185 : 0.018;
+          if (wantVanityPlanar) {
+            dPlanarParts.push({
+              buf: rawPlanarPolyXY(makeMirrorLoopXY(dcx, mY0 + mH * 0.5, Math.max(0.04, singleW - fw * 2), Math.max(0.04, mH - fw * 2), 'rect', 24), zDoorFace),
+              slot: 'mirror_glass',
+            });
+          } else {
+            dParts.push({
+              buf: rawBox(x0 - hingeX + fw, x1 - hingeX - fw, mY0 + fw, mY0 + mH - fw, 0.013, zDoorFace),
+              slot: 'glass',
+            });
+          }
+        } else if (wantVanityPlanar) {
+          dParts.push({buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.008), slot: 'mirror_frame'});
+          zDoorFace = 0.016;
+          dPlanarParts.push({
+            buf: rawPlanarPolyXY(makeMirrorLoopXY(dcx, mY0 + mH * 0.5, singleW, mH, 'rect', 24), zDoorFace),
+            slot: 'mirror_glass',
           });
-          zDoorFace = 0.018;
         } else {
           dParts.push({buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.015), slot: 'glass'});
         }
@@ -9009,11 +9532,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             fx1 = x1 - hingeX - ins;
           const fy0 = mY0 + ins,
             fy1 = mY0 + mH - ins;
+          const zLedOff = wantVanityPlanar ? 0.0056 : 0.0005;
           if (fx1 - fx0 > bw * 2.5 && fy1 - fy0 > bw * 2.5) {
-            dParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
-            dParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zDoorFace + zLedOff, zDoorFace + zLedOff + 0.002), slot: 'emissive'});
           }
         }
         const doorName = `${vName}_mirrorDoor${mi}`;
@@ -9038,6 +9562,22 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const dMesh = new Mesh(doorG, resolveGroupMat(doorG));
         dMesh.name = `${doorName}_mesh`;
         doorGroup.add(dMesh);
+        if (dPlanarParts.length > 0) {
+          const dpG = new BufferGeometryBase();
+          finishGeom(dpG, dPlanarParts);
+          const dpMesh = new Mesh(dpG, resolveGroupMat(dpG));
+          dpMesh.name = `${doorName}_mirror_glass`;
+          dpMesh.userData.xr = {
+            planarMirror: {
+              maxDistance: 4.0,
+              maxBounces: 2,
+              occlusionCheck: true,
+              resolution: 512,
+              ...(typeof mo.planarMirror === 'object' && mo.planarMirror ? mo.planarMirror : {}),
+            },
+          };
+          doorGroup.add(dpMesh);
+        }
         root.add(doorGroup);
         medCabDoors.push(doorName);
       }
@@ -9062,7 +9602,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
-    return vGrp('createShowerGroup', options, 'width depth height curbHeight curbWidth glassThickness layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight name duration doorOpenAngleDeg', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, () => {
+    return vGrp('createShowerGroup', options, 'width depth height curbHeight curbWidth glassThickness glassWidth layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight name duration doorOpenAngleDeg', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -9151,7 +9691,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
-    return vGrp('createLightFixtureGroup', options, 'type style shade shape trimless orientation width height depth diameter dropLength heads segments name light', {type: _e21, shade: _e22, shape: 'round square', orientation: _e23}, () => {
+    return vGrp('createLightFixtureGroup', options, 'type style shade shape trimless orientation width height depth diameter dropLength heads segments name light pointLight lighting', {type: _e21, shade: _e22, shape: 'round square', orientation: _e23}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -9177,49 +9717,433 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             : clamp(138.5177312231 * Math.log(t - 10) - 305.0447927307, 0, 255);
       return ((Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b)) >>> 0;
     };
+    const resolveFixtureMat = (g: any, arrayFallbackIdx = 0): unknown => {
+      if (materialSpec === undefined || materialSpec === null) return materials(g);
+      if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+      if (Array.isArray(materialSpec)) {
+        return materialSpec[arrayFallbackIdx] ?? materialSpec[materialSpec.length - 1] ?? materials(g);
+      }
+      if (isMaterialInstance(materialSpec)) return materialSpec;
+      if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+      return materialSpec;
+    };
 
-    const g = new LightFixtureGeometry(opts);
-    const resolvedMat =
-      materialSpec === undefined || materialSpec === null
-        ? materials(g)
-        : typeof materialSpec === 'string'
-          ? createMaterial(materialSpec)
-          : isMaterialInstance(materialSpec) || Array.isArray(materialSpec)
-            ? materialSpec
-            : typeof materialSpec === 'object'
-              ? materials(g, materialSpec as InteriorMaterialSlotMap)
-              : materialSpec;
+    const bodyParts: TaggedPart[] = [];
+    const emissiveParts: TaggedPart[] = [];
+    const meta = emitLightFixtureParts(bodyParts, opts, emissiveParts);
+    const bodyG = new BufferGeometryBase();
+    finishGeom(bodyG, bodyParts);
 
     const root = new Group();
     root.name = lName;
-    const mesh = new Mesh(g, resolvedMat);
+    const mesh = new Mesh(bodyG, resolveFixtureMat(bodyG, 0));
     mesh.name = `${lName}_body`;
     root.add(mesh);
 
-    const emitterPos: [number, number, number] = g.userData?.emitterPos ?? [0, -0.2, 0];
+    const isExterior = meta.isExterior;
+    const wantLighting = opts.lighting !== false;
+    const lightingTrait = wantLighting
+      ? {
+          role: isExterior ? 'exterior-lamp' : 'interior-lamp',
+          emissivePeak: isExterior ? 3.0 : 2.5,
+          duskThreshold: isExterior ? 2 : 10,
+          ...(opts.lighting && typeof opts.lighting === 'object' ? opts.lighting : {}),
+        }
+      : null;
+
+    if (emissiveParts.length > 0) {
+      const emG = new BufferGeometryBase();
+      finishGeom(emG, emissiveParts);
+      const emMesh = new Mesh(emG, resolveFixtureMat(emG, 1));
+      emMesh.name = `${lName}_emissive`;
+      if (lightingTrait) {
+        emMesh.userData.xr = {lighting: {...lightingTrait}};
+      }
+      // Attach under body so root.children remains [body] or [body, light]
+      mesh.add(emMesh);
+    }
+
+    const emitterPos: [number, number, number] = meta.emitterPos;
     let attachedLight = false;
-    if (opts.light) {
-      const lo = typeof opts.light === 'object' ? opts.light : {};
-      const colorHex = kelvinToHex(num(lo.colorTempK, 2700, 1800, 10000));
+    const lightCfg = opts.pointLight !== undefined ? opts.pointLight : opts.light;
+    if (lightCfg) {
+      const lo = typeof lightCfg === 'object' ? lightCfg : {};
+      const colorHex =
+        typeof lo.color === 'number' && Number.isFinite(lo.color)
+          ? lo.color >>> 0
+          : kelvinToHex(num(lo.colorTempK, 2700, 1800, 10000));
       const intensity = num(lo.intensity, 1.5, 0.05, 50);
       const distance = num(lo.distance, 6.0, 0.5, 30);
+      const decay = num(lo.decay, 2, 0, 4);
       const PointLightCtor = threeNs.PointLight;
       if (typeof PointLightCtor === 'function') {
-        const pt = new PointLightCtor(colorHex, intensity, distance);
+        const pt = new PointLightCtor(colorHex, intensity, distance, decay);
         pt.name = `${lName}_light`;
         pt.position.set(emitterPos[0], emitterPos[1], emitterPos[2]);
         if (lo.castShadow === true) pt.castShadow = true;
+        if (lightingTrait) {
+          pt.userData = pt.userData || {};
+          pt.userData.xr = {lighting: {...lightingTrait}};
+        }
         root.add(pt);
         attachedLight = true;
       }
     }
     root.userData.lightFixture = {
       type: opts.type ?? 'linear-pendant',
+      isExterior,
       emitterPos,
       hasLight: attachedLight,
     };
     return root;
   });
+  }
+
+  // --- 16. Standalone Mirror Rig (`createMirrorGroup`) ---
+  let mirrorSeq = 0;
+  function createMirrorGroup(
+    options: MirrorGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    return vGrp(
+      'createMirrorGroup',
+      options,
+      'shape frame backlit frontLit recessed medicineCabinet width height depth segments planarMirror lighting name duration doorOpenAngleDeg',
+      {shape: _e24, frame: _e25},
+      () => {
+        const Group = threeNs.Group;
+        const Mesh = threeNs.Mesh;
+        if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+          throw new TypeError('THREE.Interior.createMirrorGroup needs THREE.Group and THREE.Mesh');
+        }
+        const opts: MirrorGroupOptions = options && typeof options === 'object' ? options : {};
+        const mName =
+          typeof opts.name === 'string' && opts.name.trim()
+            ? opts.name.trim().slice(0, 64)
+            : `Mirror${++mirrorSeq}`;
+        const shape: VanityMirrorShape = opts.shape ?? 'rect';
+        const frame = (opts.frame ?? (opts.backlit ? 'none' : 'thin-metal')) as
+          | 'none'
+          | 'thin-metal'
+          | 'wood'
+          | 'beveled';
+        const medCab = opts.medicineCabinet === true;
+        const backlit = opts.backlit === true;
+        const frontLit = opts.frontLit === true;
+        const recessed = opts.recessed === true;
+        const mH = num(opts.height, 0.92, 0.25, 2.6);
+        const mW = num(opts.width, shape === 'round' ? mH : 0.76, 0.25, 3.0);
+        const mD = num(opts.depth, medCab ? 0.12 : 0.032, 0.008, 0.30);
+        const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+        const duration = num(opts.duration, 0.45, 0.05, 5);
+        const openDeg = num(opts.doorOpenAngleDeg, 95, 30, 135);
+        const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+        const wantPlanar = Boolean(
+          opts.planarMirror &&
+            !(typeof opts.planarMirror === 'object' && (opts.planarMirror as Record<string, unknown>)['enabled'] === false),
+        );
+        const planarSpec = wantPlanar
+          ? {
+              maxDistance: 4.0,
+              maxBounces: 2,
+              occlusionCheck: true,
+              resolution: 512,
+              ...(typeof opts.planarMirror === 'object' && opts.planarMirror ? opts.planarMirror : {}),
+            }
+          : null;
+        const wantLighting = opts.lighting !== false;
+        const lightingSpec = wantLighting
+          ? {
+              role: 'interior-lamp',
+              emissivePeak: 1.8,
+              duskThreshold: 10,
+              ...(typeof opts.lighting === 'object' && opts.lighting ? opts.lighting : {}),
+            }
+          : null;
+
+        const resolveGroupMat = (g: any): unknown => {
+          if (materialSpec === undefined || materialSpec === null) return materials(g);
+          if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+          if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+          if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+          return materialSpec;
+        };
+
+        const root = new Group();
+        root.name = mName;
+        let zGlassFront = mD;
+
+        if (medCab) {
+          // Hollow medicine cabinet box + interior glass shelves + hinged interactive mirror door
+          const cabD = Math.max(0.08, mD);
+          const zWall = 0.002 - (recessed ? Math.max(0.01, cabD - 0.018) : 0);
+          const x0 = -mW * 0.5,
+            x1 = mW * 0.5;
+          const bt = 0.014;
+          const sep = 0.0005;
+          const cabZ1 = zWall + cabD - 0.018;
+          const bodyParts: TaggedPart[] = [];
+          if (backlit && !recessed) {
+            const backLedG = new BufferGeometryBase();
+            finishGeom(backLedG, [
+              {buf: rawBox(x0 + 0.015, x1 - 0.015, 0.015, mH - 0.015, zWall, zWall + 0.008), slot: 'emissive'},
+            ]);
+            const backLedMesh = new Mesh(backLedG, resolveGroupMat(backLedG));
+            backLedMesh.name = `${mName}_backlit_led`;
+            if (lightingSpec) backLedMesh.userData.xr = {lighting: {...lightingSpec}};
+            root.add(backLedMesh);
+          }
+          const cz0 = backlit && !recessed ? zWall + 0.009 : zWall;
+          bodyParts.push({buf: rawBox(x0, x0 + bt, 0, mH, cz0, cabZ1), slot: 'cabinet_box'});
+          bodyParts.push({buf: rawBox(x1 - bt, x1, 0, mH, cz0, cabZ1), slot: 'cabinet_box'});
+          bodyParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, 0, bt, cz0, cabZ1), slot: 'cabinet_box'});
+          bodyParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, mH - bt, mH, cz0, cabZ1), slot: 'cabinet_box'});
+          bodyParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, bt + sep, mH - bt - sep, cz0, cz0 + bt), slot: 'cabinet_box'});
+          for (const frac of [0.33, 0.67]) {
+            const sy = bt + (mH - bt * 2) * frac;
+            bodyParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, sy - 0.004, sy + 0.004, cz0 + bt + sep, cabZ1 - 0.006), slot: 'glass'});
+          }
+          const bodyG = new BufferGeometryBase();
+          finishGeom(bodyG, bodyParts);
+          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+          bodyMesh.name = `${mName}_body`;
+          root.add(bodyMesh);
+
+          // Hinged interactive door at left edge
+          const hingeX = r6(x0 + 0.002);
+          const hingeZ = r6(cabZ1 + 0.002);
+          const doorGroup = new Group();
+          doorGroup.name = `${mName}_door`;
+          doorGroup.position.set(hingeX, 0, hingeZ);
+          const half = (-openDeg * PI) / 360;
+          doorGroup.userData.xr = {interact: 'door'};
+          doorGroup.userData.interactivity = {
+            onSelect: [
+              {
+                action: 'toggleTransform',
+                property: 'rotation',
+                to: [0, r6(Math.sin(half)), 0, r6(Math.cos(half))],
+                duration,
+              },
+            ],
+          };
+          const dFrameParts: TaggedPart[] = [];
+          const dGlassParts: TaggedPart[] = [];
+          const dLedParts: TaggedPart[] = [];
+          let zDoorFace = 0.016;
+          const dx0 = x0 - hingeX,
+            dx1 = x1 - hingeX;
+          const dcx = (dx0 + dx1) * 0.5;
+          if (frame !== 'none') {
+            const fw = frame === 'wood' ? 0.026 : 0.012;
+            dFrameParts.push({
+              buf: rawBox(dx0, dx1, 0, mH, 0, 0.012),
+              slot: frame === 'wood' ? 'cabinet_front' : 'mirror_frame',
+            });
+            zDoorFace = wantPlanar ? 0.0185 : 0.018;
+            if (wantPlanar) {
+              dGlassParts.push({
+                buf: rawPlanarPolyXY(makeMirrorLoopXY(dcx, mH * 0.5, Math.max(0.04, mW - fw * 2), Math.max(0.04, mH - fw * 2), 'rect', segs), zDoorFace),
+                slot: 'mirror_glass',
+              });
+            } else {
+              dFrameParts.push({buf: rawBox(dx0 + fw, dx1 - fw, fw, mH - fw, 0.013, zDoorFace), slot: 'mirror_glass'});
+            }
+          } else {
+            if (wantPlanar) {
+              dFrameParts.push({buf: rawBox(dx0, dx1, 0, mH, 0, 0.008), slot: 'mirror_frame'});
+              zDoorFace = 0.016;
+              dGlassParts.push({
+                buf: rawPlanarPolyXY(makeMirrorLoopXY(dcx, mH * 0.5, mW, mH, 'rect', segs), zDoorFace),
+                slot: 'mirror_glass',
+              });
+            } else {
+              dFrameParts.push({buf: rawBox(dx0, dx1, 0, mH, 0, zDoorFace), slot: 'mirror_glass'});
+            }
+          }
+          dFrameParts.push({buf: rawBox(dcx - 0.03, dcx + 0.03, -0.006, -0.0005, 0.004, 0.016), slot: 'metal'});
+          if (frontLit) {
+            const ins = frame === 'wood' ? 0.042 : frame === 'thin-metal' ? 0.026 : 0.022;
+            const bw = 0.014;
+            const fx0 = dx0 + ins,
+              fx1 = dx1 - ins;
+            const fy0 = ins,
+              fy1 = mH - ins;
+            const zLed0 = zDoorFace + 0.0056;
+            if (fx1 - fx0 > bw * 2.5 && fy1 - fy0 > bw * 2.5) {
+              dLedParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zLed0, zLed0 + 0.002), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
+              dLedParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zLed0, zLed0 + 0.002), slot: 'emissive'});
+            }
+          }
+          const dFrameG = new BufferGeometryBase();
+          finishGeom(dFrameG, dFrameParts);
+          const dFrameMesh = new Mesh(dFrameG, resolveGroupMat(dFrameG));
+          dFrameMesh.name = `${mName}_door_frame`;
+          doorGroup.add(dFrameMesh);
+          if (dGlassParts.length > 0) {
+            const dGlassG = new BufferGeometryBase();
+            finishGeom(dGlassG, dGlassParts);
+            const dGlassMesh = new Mesh(dGlassG, resolveGroupMat(dGlassG));
+            dGlassMesh.name = `${mName}_mirror_glass`;
+            if (planarSpec) dGlassMesh.userData.xr = {planarMirror: {...planarSpec}};
+            doorGroup.add(dGlassMesh);
+          }
+          if (dLedParts.length > 0) {
+            const dLedG = new BufferGeometryBase();
+            finishGeom(dLedG, dLedParts);
+            const dLedMesh = new Mesh(dLedG, resolveGroupMat(dLedG));
+            dLedMesh.name = `${mName}_led`;
+            if (lightingSpec) dLedMesh.userData.xr = {lighting: {...lightingSpec}};
+            doorGroup.add(dLedMesh);
+          }
+          root.add(doorGroup);
+          zGlassFront = hingeZ + zDoorFace;
+        } else {
+          const bodyParts: TaggedPart[] = [];
+          const glassParts: TaggedPart[] = [];
+          const ledParts: TaggedPart[] = [];
+          const splitLed = backlit || frontLit;
+          const info = emitMirrorParts(
+            bodyParts,
+            0,
+            0,
+            0,
+            mW,
+            mH,
+            mD,
+            shape,
+            frame,
+            backlit,
+            false,
+            segs,
+            frontLit,
+            recessed,
+            'mirror_glass',
+            {
+              glassParts: wantPlanar ? glassParts : undefined,
+              ledParts: splitLed ? ledParts : undefined,
+              planarGlass: wantPlanar,
+            },
+          );
+          zGlassFront = info.zGlassFront;
+          if (bodyParts.length > 0) {
+            const bodyG = new BufferGeometryBase();
+            finishGeom(bodyG, bodyParts);
+            const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+            bodyMesh.name = `${mName}_body`;
+            root.add(bodyMesh);
+          }
+          if (glassParts.length > 0) {
+            const glassG = new BufferGeometryBase();
+            finishGeom(glassG, glassParts);
+            const glassMesh = new Mesh(glassG, resolveGroupMat(glassG));
+            glassMesh.name = `${mName}_mirror_glass`;
+            if (planarSpec) glassMesh.userData.xr = {planarMirror: {...planarSpec}};
+            root.add(glassMesh);
+          }
+          if (ledParts.length > 0) {
+            const ledG = new BufferGeometryBase();
+            finishGeom(ledG, ledParts);
+            const ledMesh = new Mesh(ledG, resolveGroupMat(ledG));
+            ledMesh.name = `${mName}_led`;
+            if (lightingSpec) ledMesh.userData.xr = {lighting: {...lightingSpec}};
+            root.add(ledMesh);
+          }
+        }
+
+        root.userData.mirror = {
+          width: mW,
+          height: mH,
+          depth: mD,
+          shape,
+          frame,
+          planarMirror: wantPlanar,
+          medicineCabinet: medCab,
+          zGlassFront,
+        };
+        return root;
+      },
+    );
+  }
+
+  // --- 17. Bath Accessory Rig (`createBathAccessoryGroup`) ---
+  let bathAccessorySeq = 0;
+  function createBathAccessoryGroup(
+    options: BathAccessoryGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    return vGrp(
+      'createBathAccessoryGroup',
+      options,
+      'type profile width height projection bars shelfSlot ledStrip lighting segments name',
+      {
+        type: 'towel-bar heated-towel-rail towel-ring tp-holder robe-hook grab-bar floating-shelf',
+        profile: 'round square',
+        shelfSlot: 'glass wood metal',
+        ledStrip: _e26,
+      },
+      () => {
+        const Group = threeNs.Group;
+        const Mesh = threeNs.Mesh;
+        if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+          throw new TypeError('THREE.Interior.createBathAccessoryGroup needs THREE.Group and THREE.Mesh');
+        }
+        const opts: BathAccessoryGroupOptions = options && typeof options === 'object' ? options : {};
+        const aName =
+          typeof opts.name === 'string' && opts.name.trim()
+            ? opts.name.trim().slice(0, 64)
+            : `BathAccessory${++bathAccessorySeq}`;
+        const resolveGroupMat = (g: any): unknown => {
+          if (materialSpec === undefined || materialSpec === null) return materials(g);
+          if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+          if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+          if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+          return materialSpec;
+        };
+
+        const bodyParts: TaggedPart[] = [];
+        const ledParts: TaggedPart[] = [];
+        emitBathAccessoryParts(bodyParts, opts, ledParts);
+
+        const root = new Group();
+        root.name = aName;
+        if (bodyParts.length > 0) {
+          const bodyG = new BufferGeometryBase();
+          finishGeom(bodyG, bodyParts);
+          const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+          bodyMesh.name = `${aName}_body`;
+          root.add(bodyMesh);
+        }
+        if (ledParts.length > 0) {
+          const ledG = new BufferGeometryBase();
+          finishGeom(ledG, ledParts);
+          const ledMesh = new Mesh(ledG, resolveGroupMat(ledG));
+          ledMesh.name = `${aName}_led`;
+          if (opts.lighting !== false) {
+            ledMesh.userData.xr = {
+              lighting: {
+                role: 'interior-lamp',
+                emissivePeak: 1.8,
+                duskThreshold: 10,
+                ...(opts.lighting && typeof opts.lighting === 'object' ? opts.lighting : {}),
+              },
+            };
+          }
+          root.add(ledMesh);
+        }
+        root.userData.bathAccessory = {
+          type: opts.type ?? 'towel-bar',
+          ledStrip: opts.ledStrip ?? 'none',
+          hasLed: ledParts.length > 0,
+        };
+        return root;
+      },
+    );
   }
 
   const Interior = {
@@ -9236,11 +10160,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     createCabinetRunGroup,
     createToiletGroup,
     createVanityGroup,
+    createMirrorGroup,
+    createBathAccessoryGroup,
     createShowerGroup,
     createLightFixtureGroup,
     CabinetGeometry,
     CabinetRunGeometry,
     CountertopGeometry,
+    MirrorGeometry,
     VanityGeometry,
     ShowerEnclosureGeometry,
     TubGeometry,
@@ -9259,6 +10186,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     CabinetGeometry,
     CabinetRunGeometry,
     CountertopGeometry,
+    MirrorGeometry,
     VanityGeometry,
     ShowerEnclosureGeometry,
     TubGeometry,
