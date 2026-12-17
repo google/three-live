@@ -35,8 +35,8 @@ export type MaterialUvSpace = 'mesh' | 'world-metric';
 export interface MaterialUvOptions {
   readonly uvSpace: MaterialUvSpace;
   readonly tileSizeMeters: [number, number];
-  readonly uvOffsetMeters: [number, number];
-  readonly uvRotationDeg: number;
+  readonly uvOffsetMeters?: [number, number];
+  readonly uvRotationDeg?: number;
 }
 
 export interface WorldMetricUvSpec {
@@ -122,16 +122,15 @@ export const parseUvRotationDeg = (raw: unknown): number => (isFiniteF32(raw) ? 
 export function parseMaterialUv(raw: unknown): MaterialUvOptions | null {
   const r = hasUv(rec(raw));
   if (!r) return null;
-  const out: MaterialUvOptions = {
+  return {
     uvSpace: r.uvSpace === 'world-metric' ? 'world-metric' : 'mesh',
     tileSizeMeters: parseTileSizeMeters(r.tileSizeMeters),
+    ...(r.uvOffsetMeters != null ? {uvOffsetMeters: parseUvOffsetMeters(r.uvOffsetMeters)} : {}),
+    ...(r.uvRotationDeg != null ? {uvRotationDeg: parseUvRotationDeg(r.uvRotationDeg)} : {}),
   };
-  if (r.uvOffsetMeters != null) out.uvOffsetMeters = parseUvOffsetMeters(r.uvOffsetMeters);
-  if (r.uvRotationDeg != null) out.uvRotationDeg = parseUvRotationDeg(r.uvRotationDeg);
-  return out;
 }
 
-/** Emits `TL202` diagnostics for invalid `uvSpace` / `tileSizeMeters` / `uvOffsetMeters` / `uvRotationDeg`. */
+/** Emits `TL202` diagnostics for invalid UV options and procedural material knobs. */
 export function validateMaterialUvRecord(
   raw: unknown,
   nodeName: string,
@@ -154,6 +153,26 @@ export function validateMaterialUvRecord(
   }
   if (r.uvRotationDeg != null && !isFiniteF32(r.uvRotationDeg)) {
     bad('uvRotationDeg', 'must be a finite angle in degrees', 'Use e.g. 90 or 45.');
+  }
+  for (const [k, vals] of [
+    ['grain', ['cathedral', 'straight']],
+    ['weave', ['plain', 'twill', 'linen']],
+  ] as const) {
+    const v = r[k];
+    if (v != null && !(vals as readonly unknown[]).includes(v)) {
+      bad(k, `must be ${vals.join('|')}`, `Use ${vals.join(' | ')}.`);
+    }
+  }
+  for (const [k, hi, pos] of [
+    ['waviness', 1, 0],
+    ['groutWidth', 0.25, 1],
+    ['bevel', 1, 0],
+    ['variation', 1, 0],
+  ] as const) {
+    const v = r[k];
+    if (v != null && (typeof v !== 'number' || !isFin(v) || (pos ? v <= 0 : v < 0) || v > hi)) {
+      bad(k, `must be in ${pos ? `(0,${hi}]` : `[0,${hi}]`}`, `Keep '${k}' in range.`);
+    }
   }
 }
 

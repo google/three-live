@@ -107,7 +107,7 @@ impl PresetOptions {
             board_aspect: 1.0,
             grain: 0,
             waviness: 0.45,
-            grout_width: if kind == 15 { 0.024 } else { 0.022 },
+            grout_width: if kind == 16 { 0.022 } else { 0.024 },
             bevel: 0.5,
             variation: 0.5,
             weave: 0,
@@ -135,13 +135,13 @@ pub const fn default_preset_ao_strength(kind: u32) -> f64 {
     }
 }
 
-/// Default `groutWidth` for tile presets (`subwayTile` = 15, `stackedTile` = 16).
+/// Default `groutWidth` for tile presets (`stackedTile` = 16 -> `0.022`, others -> `0.024`).
 #[inline]
 pub const fn default_preset_grout_width(kind: u32) -> f64 {
-    if kind == 15 {
-        0.024
-    } else {
+    if kind == 16 {
         0.022
+    } else {
+        0.024
     }
 }
 
@@ -3113,6 +3113,9 @@ mod parity {
         assert_eq!(default_preset_normal_strength(13), 0.45);
         assert_eq!(default_preset_ao_strength(6), 0.6);
         assert_eq!(default_preset_ao_strength(13), 0.55);
+        assert_eq!(default_preset_grout_width(16), 0.022);
+        assert_eq!(default_preset_grout_width(15), 0.024);
+        assert_eq!(default_preset_grout_width(2), 0.024);
         for (kind, sc) in [(6u32, 4i64), (13u32, 4i64)] {
             let p = PresetParams {
                 kind,

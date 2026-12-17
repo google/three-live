@@ -277,9 +277,50 @@ final class ThreeLiveKernelsTests: XCTestCase {
         waviness: 0.12
       )
     )
+    let woodStrDefaultWav = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 2,
+        size: 16,
+        scale: 10,
+        seed: 1,
+        color: (0.55, 0.35, 0.17),
+        color2: (0.55, 0.35, 0.17),
+        roughness: 0.6,
+        normalStrength: 1.0,
+        grain: 1
+      )
+    )
     XCTAssertEqual(woodCat.albedo.count, 16 * 16 * 4)
     XCTAssertEqual(woodStr.albedo.count, 16 * 16 * 4)
     XCTAssertNotEqual(woodCat.albedo, woodStr.albedo)
+    XCTAssertEqual(woodStrDefaultWav.albedo, woodStr.albedo)
+
+    let stackedDefGw = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 16,
+        size: 64,
+        scale: 4,
+        seed: 2,
+        color: (0.95, 0.94, 0.92),
+        color2: (0.78, 0.77, 0.74),
+        roughness: 0.35,
+        normalStrength: 1.0
+      )
+    )
+    let stackedExplicitGw = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 16,
+        size: 64,
+        scale: 4,
+        seed: 2,
+        color: (0.95, 0.94, 0.92),
+        color2: (0.78, 0.77, 0.74),
+        roughness: 0.35,
+        normalStrength: 1.0,
+        groutWidth: 0.022
+      )
+    )
+    XCTAssertEqual(stackedDefGw.albedo, stackedExplicitGw.albedo)
 
     let fabPlain = try XCTUnwrap(
       ThreeLiveKernels.generateMaterialPresetExt(
@@ -308,5 +349,115 @@ final class ThreeLiveKernelsTests: XCTestCase {
       )
     )
     XCTAssertNotEqual(fabPlain.albedo, fabTwill.albedo)
+
+    // End-to-end session deferred procedural hydration wired to ThreeLiveKernels.generateMaterialPresetExt
+    let m2Gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "materials": [
+        [
+          "name": "cabinet_wood_straight",
+          "pbrMetallicRoughness": ["baseColorFactor": [1.0, 1.0, 1.0, 1.0]],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "wood",
+                "size": 16,
+                "scale": 10,
+                "seed": 5,
+                "grain": "straight",
+                "waviness": 0.1,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+        [
+          "name": "bath_tile_custom",
+          "pbrMetallicRoughness": ["baseColorFactor": [1.0, 1.0, 1.0, 1.0]],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "stackedTile",
+                "size": 16,
+                "scale": 4,
+                "seed": 6,
+                "groutColor": "#80848a",
+                "groutWidth": 0.06,
+                "bevel": 0.9,
+                "variation": 0.8,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+        [
+          "name": "sofa_fabric_twill",
+          "pbrMetallicRoughness": ["baseColorFactor": [1.0, 1.0, 1.0, 1.0]],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "fabric",
+                "size": 16,
+                "scale": 22,
+                "seed": 7,
+                "color": "#3b5b8c",
+                "color2": "#d8d2c5",
+                "weave": "twill",
+                "variation": 0.75,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+      ],
+    ]
+    let m2Session = XRLiveRuntimeSession(gltf: m2Gltf)
+    let m2Count = m2Session.materializeDeferredProceduralTextures { recipe in
+      let grainCode: UInt32 = recipe.grain == "straight" ? 1 : 0
+      let weaveCode: UInt32
+      switch recipe.weave {
+      case "twill": weaveCode = 1
+      case "linen": weaveCode = 2
+      default: weaveCode = 0
+      }
+      guard let out = ThreeLiveKernels.generateMaterialPresetExt(
+        kind: recipe.kind,
+        size: UInt32(recipe.size),
+        scale: Int64(recipe.scale),
+        seed: recipe.seed,
+        color: (recipe.colorRgb.x, recipe.colorRgb.y, recipe.colorRgb.z),
+        color2: (recipe.color2Rgb.x, recipe.color2Rgb.y, recipe.color2Rgb.z),
+        roughness: recipe.roughness,
+        normalStrength: recipe.normalStrength,
+        buttJoints: Int64(recipe.buttJoints),
+        boardAspect: recipe.boardAspect,
+        grain: grainCode,
+        waviness: recipe.waviness,
+        groutWidth: recipe.groutWidth,
+        bevel: recipe.bevel,
+        variation: recipe.variation,
+        weave: weaveCode
+      ) else { return nil }
+      return XRDeferredProceduralMaps(
+        size: out.size,
+        albedo: out.albedo,
+        normal: out.normal,
+        orm: out.orm,
+        hasAo: recipe.hasAo
+      )
+    }
+    XCTAssertEqual(m2Count, 3)
+    for idx in 0..<3 {
+      let mMaps = try XCTUnwrap(m2Session.materializedProceduralMaps[idx])
+      XCTAssertEqual(mMaps.size, 16)
+      XCTAssertTrue(mMaps.isValid)
+      let mSlots = try XCTUnwrap(m2Session.materialTextureSlots(for: idx))
+      let baseSlot = try XCTUnwrap(mSlots.texture(for: .baseColor))
+      XCTAssertEqual(baseSlot.sampler.maxAnisotropy, 8)
+      XCTAssertEqual(
+        mSlots.texture(for: .metallicRoughness)?.source,
+        mSlots.texture(for: .occlusion)?.source
+      )
+    }
   }
 }

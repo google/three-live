@@ -2144,14 +2144,16 @@ function runProceduralTests(): void {
 
     const tDef = PT.stackedTile({size: 128, scale: 4, seed: 3});
     const tWide = PT.stackedTile({size: 128, scale: 4, seed: 3, groutWidth: 0.14, groutColor: 0x334455});
+    const tNullC2 = PT.stackedTile({size: 32, seed: 3, color2: null, groutColor: 0x334455});
     const tBev = PT.stackedTile({size: 128, scale: 4, seed: 3, bevel: 1.0, variation: 1.0});
-    const sMort = PT.subwayTile({size: 64, scale: 4, seed: 3, mortarColor: 0x556677});
+    const sMort = PT.subwayTile({size: 64, scale: 4, seed: 3, color2: null, mortarColor: 0x556677});
     assert(
       fnv1a(tDef.map.image._data) !== fnv1a(tWide.map.image._data) &&
         fnv1a(tDef.normalMap.image._data) !== fnv1a(tBev.normalMap.image._data) &&
         tWide.map.userData.__tlProceduralRecipe?.color2 === '#334455' &&
+        tNullC2.map.userData.__tlProceduralRecipe?.color2 === '#334455' &&
         sMort.map.userData.__tlProceduralRecipe?.color2 === '#556677',
-      'stackedTile/subwayTile support groutWidth, bevel, variation, and groutColor/mortarColor aliases',
+      'stackedTile/subwayTile support groutWidth, bevel, variation, and groutColor/mortarColor aliases (incl. color2: null fallthrough)',
     );
 
     const fMono = PT.fabric({size: 32, scale: 22, seed: 4, color: 0x556677});

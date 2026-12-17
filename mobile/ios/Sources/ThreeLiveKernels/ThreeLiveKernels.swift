@@ -121,20 +121,22 @@ public enum ThreeLiveKernels {
     buttJoints: Int64 = 2,
     boardAspect: Double = 1.0,
     grain: UInt32 = 0,
-    waviness: Double = 0.45,
-    groutWidth: Double = 0.024,
+    waviness: Double? = nil,
+    groutWidth: Double? = nil,
     bevel: Double = 0.5,
     variation: Double = 0.5,
     weave: UInt32 = 0
   ) -> MaterialPresetOutput? {
+    let resolvedWav = waviness ?? (grain == 1 ? 0.12 : 0.45)
+    let resolvedGw = groutWidth ?? (kind == 16 ? 0.022 : 0.024)
     guard kind < 24, size >= 4, size <= 512, scale >= 1, scale <= 256,
       buttJoints >= 0, buttJoints <= 16, grain <= 1, weave <= 2,
       color.0.isFinite, color.1.isFinite, color.2.isFinite,
       color2.0.isFinite, color2.1.isFinite, color2.2.isFinite,
       roughness.isFinite, normalStrength.isFinite,
       boardAspect.isFinite, boardAspect >= 0.125, boardAspect <= 16.0,
-      waviness.isFinite, waviness >= 0.0, waviness <= 1.0,
-      groutWidth.isFinite, groutWidth >= 0.005, groutWidth <= 0.25,
+      resolvedWav.isFinite, resolvedWav >= 0.0, resolvedWav <= 1.0,
+      resolvedGw.isFinite, resolvedGw >= 0.005, resolvedGw <= 0.25,
       bevel.isFinite, bevel >= 0.0, bevel <= 1.0,
       variation.isFinite, variation >= 0.0, variation <= 1.0
     else { return nil }
@@ -154,8 +156,8 @@ public enum ThreeLiveKernels {
       buttJoints,
       boardAspect,
       grain,
-      waviness,
-      groutWidth,
+      resolvedWav,
+      resolvedGw,
       bevel,
       variation,
       weave

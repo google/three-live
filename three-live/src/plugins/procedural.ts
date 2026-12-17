@@ -1331,9 +1331,9 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const includeAo = raw.includeAo !== false;
     const aoOk = hasAo && includeAo;
     if (raw.slots != null && !Array.isArray(raw.slots)) return null;
-    const slots = Array.isArray(raw.slots)
+    const slots: string[] = Array.isArray(raw.slots)
       ? Array.from(
-          new Set(
+          new Set<string>(
             raw.slots.filter(
               (s: unknown): s is string =>
                 typeof s === 'string' && PRESET_SLOTS.includes(s) && (s !== 'aoMap' || aoOk),
@@ -6633,7 +6633,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const N = Math.max(16, Math.min(512, Math.round(finNum(o.size, 256))));
     const seed = Math.round(Math.abs(finNum(o.seed, 1))) >>> 0;
     const h1 = presetHex(o.color, d[1]);
-    const rawC2 = o.color2 !== undefined ? o.color2 : o.groutColor !== undefined ? o.groutColor : o.mortarColor;
+    const rawC2 = o.color2 != null ? o.color2 : o.groutColor != null ? o.groutColor : o.mortarColor;
     const h2 = presetHex(rawC2, d[2] || h1);
     const c = hexIntToRgb(h1);
     const c2 = hexIntToRgb(h2);

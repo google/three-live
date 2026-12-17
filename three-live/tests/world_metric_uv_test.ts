@@ -1370,6 +1370,32 @@ function makeWeldedBox(
     'GoodM1M2',
   );
   assert.equal(cleanDiags.filter((d) => d.code === 'TL202').length, 0);
+
+  // M2 knobs on material.userData.xr.material (without node.userData.xr.material) also emit TL202
+  const matOnlyScene = new T.Scene();
+  const badKnobMat = new T.MeshStandardMaterial();
+  badKnobMat.userData = {
+    xr: {
+      material: {
+        grain: 'curly',
+        weave: 'basket',
+        waviness: 1.5,
+        groutWidth: 0,
+        bevel: -0.1,
+        variation: 2,
+      },
+    },
+  };
+  const matOnlyMesh = new T.Mesh(new T.BoxGeometry(1, 1, 1), badKnobMat);
+  matOnlyMesh.name = 'BadMatKnobs';
+  matOnlyScene.add(matOnlyMesh);
+  const matDiags = auditSceneForLowering(matOnlyScene);
+  for (const field of ['grain', 'weave', 'waviness', 'groutWidth', 'bevel', 'variation']) {
+    assert.ok(
+      matDiags.some((d) => d.code === 'TL202' && d.message.includes(field)),
+      `expected TL202 on material.userData.xr.material for invalid ${field}`,
+    );
+  }
 }
 
 console.log('PASS world_metric_uv_test (all 11 suites passed)');
