@@ -22,458 +22,492 @@ limitations under the License.
   <title>Three-Live — AI-Native 3D &amp; XR for Android, iOS, and Web</title>
   <link rel="icon" type="image/svg+xml" href="./assets/logo.svg">
   <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at 50% 0%, #111c35 0%, #070a12 75%);
-      color: #f8fafc;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
+    :root {
+      color-scheme: dark;
+      --bg: #09090B;
+      --surface: #111113;
+      --surface-hover: #17171B;
+      --media-bg: #0B0F17;
+      --border: #232329;
+      --border-hover: #3F3F46;
+      --text: #F4F4F5;
+      --text-2: #A1A1AA;
+      --text-muted: #94949E;
+      --cta-bg: #F4F4F5;
+      --cta-bg-hover: #FFFFFF;
+      --cta-fg: #09090B;
+      --accent: #3B82F6; /* Active slide progress & focus-visible only */
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --container: 1200px;
+      --gutter: 24px;
+      --slide-ms: 9200ms;
     }
-    .hub {
-      max-width: 720px;
-      width: 100%;
-      background: rgba(15, 23, 42, 0.92);
-      border: 1px solid #334155;
-      border-radius: 18px;
-      padding: 20px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; min-height: 100vh; overflow-x: clip;
+      background: var(--bg); color: var(--text);
+      font-family: var(--font-sans); -webkit-font-smoothing: antialiased;
+    }
+    a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+
+    /* Shared micro-transitions */
+    .nav-link, .btn, .btn .glyph, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+      transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+    }
+
+    /* Top Navigation */
+    .topbar { border-bottom: 1px solid var(--border); }
+    .topbar-inner {
+      max-width: var(--container); height: 54px; margin: 0 auto; padding: 0 var(--gutter);
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
     }
     .brand {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 14px;
+      display: inline-flex; align-items: center; gap: 10px; border-radius: 2px;
+      color: var(--text); text-decoration: none; font-size: 14px; font-weight: 600;
+      letter-spacing: -0.02em; white-space: nowrap;
     }
-    .brand-left {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      min-width: 0;
+    .logo { width: 26px; height: 26px; flex-shrink: 0; }
+    .top-nav { display: flex; align-items: center; gap: 4px; }
+    .nav-link {
+      padding: 6px 10px; border-radius: 4px; color: var(--text-muted);
+      text-decoration: none; font-size: 13px; font-weight: 500; white-space: nowrap;
     }
-    .logo {
-      width: 40px;
-      height: 40px;
-      flex-shrink: 0;
-    }
-    h1 {
-      margin: 0;
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      line-height: 1.15;
-    }
-    p.sub {
-      margin: 2px 0 0;
-      color: #94a3b8;
-      font-size: 13px;
-      line-height: 1.35;
-    }
-    .why-pill {
-      flex-shrink: 0;
-      text-decoration: none;
-      font-size: 12px;
-      font-weight: 600;
-      color: #7dd3fc;
-      background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      padding: 6px 11px;
-      border-radius: 999px;
-      transition: background 0.15s ease, border-color 0.15s ease;
-      white-space: nowrap;
-    }
-    .why-pill:hover {
-      background: rgba(56, 189, 248, 0.22);
-      border-color: #38bdf8;
-    }
+    .nav-link:hover { color: var(--text); background: var(--surface); }
 
-    /* Carousel */
-    .carousel-viewport {
-      position: relative;
-      border-radius: 14px;
-      overflow: hidden;
-      background: #090d16;
-      border: 1px solid #334155;
-      margin-bottom: 14px;
+    /* Page Shell & Asymmetric Split Hero */
+    .page { max-width: var(--container); margin: 0 auto; padding: 28px var(--gutter) 0; }
+    .hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: center; }
+    .hero-rail { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px; margin: 0 0 14px;
+      font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--text-muted);
     }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #71717A; flex-shrink: 0; }
+    .hero h1 {
+      margin: 0; font-size: clamp(2rem, 3.5vw, 3rem); font-weight: 600;
+      letter-spacing: -0.03em; line-height: 1.08;
+    }
+    .hero-sub { margin: 14px 0 0; max-width: 44ch; font-size: 15px; line-height: 1.55; color: var(--text-2); }
+    .hero-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      height: 38px; padding: 0 16px; border-radius: 4px; border: 1px solid transparent;
+      font: 600 13.5px/1 var(--font-sans); letter-spacing: -0.01em;
+      text-decoration: none; white-space: nowrap;
+    }
+    .btn-primary { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
+    .btn-primary:hover { background: var(--cta-bg-hover); border-color: var(--cta-bg-hover); }
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { background: var(--surface-hover); border-color: var(--border-hover); }
+    .btn .glyph { font-family: var(--font-mono); font-weight: 400; }
+    .btn-primary:hover .glyph { transform: translateX(2px); }
+
+    .specs {
+      width: 100%; margin: 28px 0 0; padding-top: 16px; border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px 16px; align-items: baseline;
+    }
+    .specs dt {
+      font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--text-muted);
+    }
+    .specs dd { margin: 0; font: 400 12px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+
+    /* CAD Viewport Carousel */
+    .viewport {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+      overflow: hidden; min-width: 0; display: flex; flex-direction: column;
+    }
+    .viewport-bar {
+      height: 38px; padding: 0 6px 0 14px; display: flex; align-items: center;
+      justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border);
+    }
+    .viewport-label {
+      display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+      font: 500 11px/1 var(--font-mono); letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--text-2);
+    }
+    .viewport-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .slide-counter {
+      font: 400 11px/1 var(--font-mono); font-variant-numeric: tabular-nums;
+      color: var(--text-muted); letter-spacing: 0.04em; margin-right: 4px;
+    }
+    .vp-btn {
+      appearance: none; width: 28px; height: 28px; padding: 0; border-radius: 4px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text-2);
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .vp-btn:hover { color: var(--text); border-color: var(--border-hover); background: var(--surface-hover); }
+    .vp-btn svg { width: 14px; height: 14px; }
+
+    .carousel-stage { overflow: hidden; background: var(--media-bg); touch-action: pan-y; }
     .carousel-track {
-      display: flex;
-      overflow-x: auto;
-      scroll-snap-type: x mandatory;
-      scroll-behavior: smooth;
-      scrollbar-width: none;
-      -ms-overflow-style: none;
+      display: flex; will-change: transform; transform: translate3d(0%, 0, 0);
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .carousel-track::-webkit-scrollbar { display: none; }
-    .slide {
-      flex: 0 0 100%;
-      scroll-snap-align: start;
-      position: relative;
-      text-decoration: none;
-      color: inherit;
-      display: block;
-      min-width: 0;
+    .carousel-track.is-dragging { transition: none; }
+    .slide { flex: 0 0 100%; min-width: 0; margin: 0; display: flex; flex-direction: column; user-select: none; }
+    .slide-media {
+      aspect-ratio: 680 / 540; max-height: 420px; width: 100%; background: var(--media-bg);
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
-    .slide img {
-      display: block;
-      width: 100%;
-      height: auto;
-      aspect-ratio: 680 / 540;
-      object-fit: cover;
-    }
+    .slide-media img { width: 100%; height: 100%; object-fit: contain; }
     .slide-caption {
-      padding: 10px 14px;
-      background: #131c2e;
-      border-top: 1px solid #1e293b;
-      font-size: 12.5px;
-      color: #cbd5e1;
-      line-height: 1.35;
-      text-align: center;
+      padding: 9px 12px 4px; background: var(--surface); border-top: 1px solid var(--border);
+      font-size: 11px; letter-spacing: -0.01em; line-height: 1.45; color: var(--text-2); flex: 1 0 auto;
     }
-    .nav-btn {
-      position: absolute;
-      top: calc(50% - 22px);
-      transform: translateY(-50%);
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      background: rgba(15, 23, 42, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.38);
-      color: #f8fafc;
-      font-size: 20px;
-      line-height: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      z-index: 10;
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
-      padding: 0;
-    }
-    .nav-btn:hover {
-      background: rgba(30, 41, 59, 0.95);
-      border-color: #38bdf8;
-      transform: translateY(-50%) scale(1.05);
-    }
-    .nav-prev { left: 10px; }
-    .nav-next { right: 10px; }
-    .carousel-dots {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 8px 0 2px;
-      background: #131c2e;
-      border-top: 1px solid rgba(51, 65, 85, 0.45);
-    }
-    .dot-btn {
-      appearance: none;
-      width: 8px;
-      height: 8px;
-      border-radius: 999px;
-      border: none;
-      background: #475569;
-      padding: 0;
-      cursor: pointer;
-      transition: width 0.2s ease, background 0.2s ease;
-    }
-    .dot-btn.active {
-      width: 22px;
-      background: #38bdf8;
+    .slide-caption strong { color: var(--text); font-weight: 600; }
+    .slide-caption code {
+      font: 400 10.5px/1.2 var(--font-mono); color: var(--text); background: var(--bg);
+      border: 1px solid var(--border); border-radius: 2px; padding: 0 2px;
     }
 
-    /* Compact Playground Launch Buttons */
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
+    .viewport-footer { padding: 6px 14px 10px; background: var(--surface); }
+    .segment-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .seg-btn {
+      appearance: none; background: transparent; border: none; padding: 6px 0 2px;
+      text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 5px; border-radius: 2px;
     }
-    a.card {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      text-decoration: none;
-      color: inherit;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      padding: 12px 14px;
-      transition: transform 0.15s ease, border-color 0.15s ease;
+    .seg-track { position: relative; width: 100%; height: 2px; background: var(--border); overflow: hidden; }
+    .seg-fill {
+      position: absolute; inset: 0; background: var(--accent);
+      transform-origin: left center; transform: scaleX(0);
     }
-    a.card:hover {
-      transform: translateY(-1px);
-      border-color: #38bdf8;
+    .seg-btn.active .seg-fill { transform: scaleX(1); }
+    .segment-list.is-playing .seg-btn.active .seg-fill { animation: seg-progress var(--slide-ms) linear forwards; }
+    @keyframes seg-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+    .seg-label {
+      font: 400 11px/1.2 var(--font-mono); font-variant-numeric: tabular-nums;
+      color: var(--text-muted); letter-spacing: 0.03em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    a.card.card-wide {
-      grid-column: 1 / -1;
-      background: linear-gradient(135deg, #1b2840 0%, #162136 100%);
-    }
-    .card-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .card h2 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 700;
-    }
-    .badge {
-      font-family: ui-monospace, SFMono-Regular, monospace;
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(56, 189, 248, 0.15);
-      color: #38bdf8;
-      white-space: nowrap;
-    }
-    .card p {
-      margin: 0;
-      font-size: 12px;
-      color: #94a3b8;
-      line-height: 1.35;
-    }
+    .seg-btn:hover .seg-label, .seg-btn.active .seg-label { color: var(--text); }
 
-    /* Footer */
+    /* Interactive Environments Grid (modular auto-fit for v2.0) */
+    .catalog { margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--border); }
+    .section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+    .section-label, .footer-label {
+      margin: 0; font: 500 11px/1.2 var(--font-mono); letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--text-muted);
+    }
+    .section-meta { font: 400 11px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: 0.06em; color: var(--text-muted); }
+    .env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+    a.env-card {
+      display: flex; flex-direction: column; gap: 9px; padding: 18px 20px 20px; min-width: 0;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+      text-decoration: none; color: inherit;
+    }
+    a.env-card:hover { background: var(--surface-hover); border-color: var(--border-hover); }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .card-tag {
+      font: 500 11px/1.2 var(--font-mono); font-variant-numeric: tabular-nums;
+      letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .card-arrow { font: 400 14px/1 var(--font-mono); color: var(--text-muted); flex-shrink: 0; }
+    a.env-card:hover .card-arrow { color: var(--text); transform: translateX(3px); }
+    .env-card h3 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
+    .env-card h3 .tag-code { font: 500 14.5px/1.3 var(--font-mono); letter-spacing: -0.01em; }
+    .env-card p { margin: 0; font-size: 13px; line-height: 1.48; color: var(--text-2); }
+
+    /* Footer (.llm-bar) */
     .llm-bar {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid #1e293b;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: #64748b;
+      margin-top: 36px; padding: 22px 0 32px; border-top: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 20px 48px;
     }
-    .llm-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
+    .footer-group { display: flex; flex-direction: column; gap: 10px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .footer-links a {
+      display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 2px;
+      border: 1px solid var(--border); color: var(--text-muted); text-decoration: none;
+      font: 400 12px/1.2 var(--font-mono); white-space: nowrap;
     }
-    .llm-links a {
-      color: #94a3b8;
-      text-decoration: none;
-      background: rgba(30, 41, 59, 0.7);
-      border: 1px solid #334155;
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-family: ui-monospace, SFMono-Regular, monospace;
-      transition: color 0.15s ease, border-color 0.15s ease;
-    }
-    .llm-links a:hover {
-      color: #38bdf8;
-      border-color: #38bdf8;
-    }
+    .footer-links a:hover { color: var(--text); border-color: var(--border-hover); background: var(--surface); }
+    .footer-links-docs a { font: 500 12.5px/1.2 var(--font-sans); }
 
-    @media (max-width: 560px) {
-      body { padding: 10px; align-items: flex-start; }
-      .hub { padding: 14px; border-radius: 14px; }
-      h1 { font-size: 17px; }
-      p.sub { font-size: 12px; }
-      .tab-btn { font-size: 11px; padding: 7px 6px; }
-      .grid { grid-template-columns: 1fr; gap: 8px; }
-      .slide-caption { font-size: 11px; padding: 8px 11px; }
+    @media (max-width: 960px) {
+      .hero { grid-template-columns: 1fr; gap: 28px; }
+      .hero-sub { max-width: 60ch; }
+      .slide-media { max-height: 460px; }
+    }
+    @media (max-width: 640px) {
+      :root { --gutter: 16px; }
+      .page { padding-top: 24px; }
+      .top-nav { gap: 2px; }
+      .nav-link { font-size: 12.5px; padding: 6px 7px; }
+      .nav-optional { display: none; }
+      .hero-actions { width: 100%; }
+      .hero-actions .btn { flex: 1 1 auto; }
+      .specs { grid-template-columns: 72px minmax(0, 1fr); margin-top: 22px; }
+      .seg-label { font-size: 10.5px; }
+      .catalog { margin-top: 32px; }
+      .llm-bar { margin-top: 32px; padding-bottom: 28px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .carousel-track, .nav-link, .btn, .btn .glyph, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+        transition: none;
+      }
+      .segment-list.is-playing .seg-btn.active .seg-fill { animation: none; transform: scaleX(1); }
     }
   </style>
 </head>
 <body>
-  <div class="hub">
-    <div class="brand">
-      <div class="brand-left">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Three-Live home">
         <svg class="logo" viewBox="0 0 128 128" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="tl-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#0f172a"/>
-              <stop offset="100%" stop-color="#080c17"/>
-            </linearGradient>
-            <linearGradient id="tl-top" x1="64" y1="18" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#7dd3fc"/>
-              <stop offset="100%" stop-color="#38bdf8"/>
-            </linearGradient>
-            <linearGradient id="tl-left" x1="22" y1="42" x2="64" y2="110" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#818cf8"/>
-              <stop offset="100%" stop-color="#4f46e5"/>
-            </linearGradient>
-            <linearGradient id="tl-right" x1="106" y1="42" x2="64" y2="110" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#34d399"/>
-              <stop offset="100%" stop-color="#059669"/>
-            </linearGradient>
-          </defs>
-          <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#tl-bg)" stroke="#334155" stroke-width="3"/>
-          <polygon points="64,18 106,42 64,66 22,42" fill="url(#tl-top)"/>
-          <polygon points="22,42 64,66 64,110 22,86" fill="url(#tl-left)"/>
-          <polygon points="106,42 106,86 64,110 64,66" fill="url(#tl-right)"/>
-          <polygon points="64,34 88,48 64,62 40,48" fill="#0b1120" fill-opacity="0.45"/>
-          <polyline points="64,18 64,66 22,86" stroke="#e0f2fe" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.65"/>
-          <line x1="64" y1="66" x2="106" y2="86" stroke="#e0f2fe" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.65"/>
-          <circle cx="64" cy="66" r="5.5" fill="#f8fafc"/>
+          <rect x="4" y="4" width="120" height="120" rx="20" fill="#111113" stroke="#232329" stroke-width="4"/>
+          <polygon points="64,18 106,42 64,66 22,42" fill="#F4F4F5"/>
+          <polygon points="22,42 64,66 64,110 22,86" fill="#71717A"/>
+          <polygon points="106,42 106,86 64,110 64,66" fill="#3F3F46"/>
+          <polygon points="64,34 88,48 64,62 40,48" fill="#09090B" fill-opacity="0.5"/>
+          <polyline points="64,18 64,66 22,86" stroke="#09090B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.55"/>
+          <line x1="64" y1="66" x2="106" y2="86" stroke="#09090B" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.55"/>
+          <circle cx="64" cy="66" r="5" fill="#F4F4F5"/>
         </svg>
-        <div>
-          <h1>Three-Live</h1>
-          <p class="sub">Sandboxed Three.js for AI, mobile, and parametric CAD.</p>
-        </div>
-      </div>
-      <a class="why-pill" href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live?</a>
+        <span>Three-Live</span>
+      </a>
+      <nav class="top-nav" aria-label="Primary">
+        <a class="nav-link" href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live?</a>
+        <a class="nav-link nav-optional" href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
+        <a class="nav-link" href="./kits/index.html">Kits</a>
+        <a class="nav-link" href="https://github.com/google/three-live" target="_blank" rel="noopener">GitHub</a>
+      </nav>
     </div>
+  </header>
 
-    <div class="carousel-viewport" aria-label="Use case showcase">
-      <button class="nav-btn nav-prev" type="button" id="prevBtn" aria-label="Previous slide">&#8249;</button>
-      <button class="nav-btn nav-next" type="button" id="nextBtn" aria-label="Next slide">&#8250;</button>
-      <div class="carousel-track" id="track">
-        <div class="slide">
-          <img data-src="./assets/slide-product-ios.gif?v=20261111e" src="./assets/slide-product-ios.gif?v=20261111e" alt="Product customizer on iOS iPhone 16 Pro: Initial Scene, System-Blue AI Edit Prompt, and Updated Matte Obsidian & Lacquered Walnut Scene">
-          <div class="slide-caption">
-            <strong>iOS · Product AR:</strong> Speak or type an edit &amp; hot-swap Studio PBR + clearcoat materials into Apple AR Quick Look (<code>.usdz</code>).
+  <main class="page">
+    <section class="hero" aria-label="Overview and showcase">
+      <div class="hero-rail">
+        <p class="kicker"><span class="dot" aria-hidden="true"></span><span>Sandboxed Three.js · AI · Parametric CAD</span></p>
+        <h1>Three-Live</h1>
+        <p class="hero-sub">AI-native sandboxed Three.js runtime, parametric CAD kits, and on-device compilation to native mobile, AR, and Web.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="./three/index.html">Launch 3D Studio <span class="glyph" aria-hidden="true">&rarr;</span></a>
+          <a class="btn btn-secondary" href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live? <span class="glyph" aria-hidden="true">&#8599;</span></a>
+        </div>
+        <dl class="specs" aria-label="Technical specifications">
+          <dt>Runtime</dt><dd>Sandboxed WebGL / WebXR</dd>
+          <dt>Targets</dt><dd>USDZ · GLB · RealityKit · Filament</dd>
+          <dt>Catalog</dt><dd>86 Parametric Parts · 7 Kits</dd>
+        </dl>
+      </div>
+
+      <div class="viewport" id="viewport" role="region" aria-roledescription="carousel" aria-label="Use case showcase" tabindex="0">
+        <div class="viewport-bar">
+          <span class="viewport-label"><span class="dot" aria-hidden="true"></span>Runtime Preview</span>
+          <div class="viewport-controls">
+            <span class="slide-counter" id="vpCounter" aria-live="polite" aria-atomic="true">01 / 03</span>
+            <button class="vp-btn" type="button" id="prevBtn" aria-label="Previous slide" aria-controls="track">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M9.5 3.5L5 8l4.5 4.5"/></svg>
+            </button>
+            <button class="vp-btn" type="button" id="nextBtn" aria-label="Next slide" aria-controls="track">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M6.5 3.5L11 8l-4.5 4.5"/></svg>
+            </button>
           </div>
         </div>
-        <div class="slide">
-          <img data-src="./assets/slide-xr-android.gif" src="./assets/slide-xr-android.gif" alt="Spatial XR room staging on Android Pixel 9 Pro: Initial Room, System-Blue AI Edit Prompt, and Lit Brass & Fluted Ceramic Lamp" loading="lazy">
-          <div class="slide-caption">
-            <strong>Android · Spatial XR:</strong> Place translucent glass &amp; dynamic lighting onto metric ARCore / Filament room surfaces.
+
+        <div class="carousel-stage" id="stage">
+          <div class="carousel-track" id="track">
+            <figure class="slide" id="slide-0" role="tabpanel" aria-roledescription="slide" aria-label="1 of 3">
+              <div class="slide-media">
+                <img draggable="false" data-src="./assets/slide-product-ios.gif?v=20261111e" src="./assets/slide-product-ios.gif?v=20261111e" width="680" height="540" alt="Product customizer on iOS iPhone 16 Pro: Initial Scene, System-Blue AI Edit Prompt, and Updated Matte Obsidian &amp; Lacquered Walnut Scene">
+              </div>
+              <figcaption class="slide-caption"><strong>iOS · Product AR:</strong> Speak or type an edit &amp; hot-swap Studio PBR + clearcoat materials into Apple AR Quick Look (<code>.usdz</code>).</figcaption>
+            </figure>
+            <figure class="slide" id="slide-1" role="tabpanel" aria-roledescription="slide" aria-label="2 of 3" aria-hidden="true">
+              <div class="slide-media">
+                <img draggable="false" data-src="./assets/slide-xr-android.gif" src="./assets/slide-xr-android.gif" width="680" height="540" alt="Spatial XR room staging on Android Pixel 9 Pro: Initial Room, System-Blue AI Edit Prompt, and Lit Brass &amp; Fluted Ceramic Lamp" loading="lazy">
+              </div>
+              <figcaption class="slide-caption"><strong>Android · Spatial XR:</strong> Place translucent glass &amp; dynamic lighting onto metric ARCore / Filament room surfaces.</figcaption>
+            </figure>
+            <figure class="slide" id="slide-2" role="tabpanel" aria-roledescription="slide" aria-label="3 of 3" aria-hidden="true">
+              <div class="slide-media">
+                <img draggable="false" data-src="./assets/slide-cad-web.gif" src="./assets/slide-cad-web.gif" width="680" height="540" alt="Parametric CAD planetary gear assembly on Desktop Web: Initial Assembly, System-Blue AI Edit Prompt, and Rotating Gold TiN Sun Gear" loading="lazy">
+              </div>
+              <figcaption class="slide-caption"><strong>Web · Parametric CAD:</strong> Author CSG booleans, instanced fasteners &amp; live rotating gear trains in WebGL2 / WebGPU.</figcaption>
+            </figure>
           </div>
         </div>
-        <div class="slide">
-          <img data-src="./assets/slide-cad-web.gif" src="./assets/slide-cad-web.gif" alt="Parametric CAD planetary gear assembly on Desktop Web: Initial Assembly, System-Blue AI Edit Prompt, and Rotating Gold TiN Sun Gear" loading="lazy">
-          <div class="slide-caption">
-            <strong>Web · Parametric CAD:</strong> Author CSG booleans, instanced fasteners &amp; live rotating gear trains in WebGL2 / WebGPU.
+
+        <div class="viewport-footer">
+          <div class="segment-list" id="segments" role="tablist" aria-label="Slide indicators">
+            <button class="seg-btn active" type="button" role="tab" aria-selected="true" aria-controls="slide-0" data-slide="0" aria-label="Slide 1: iOS Product AR">
+              <span class="seg-track" aria-hidden="true"><span class="seg-fill"></span></span>
+              <span class="seg-label">01 iOS AR</span>
+            </button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" aria-controls="slide-1" data-slide="1" aria-label="Slide 2: Android Spatial XR">
+              <span class="seg-track" aria-hidden="true"><span class="seg-fill"></span></span>
+              <span class="seg-label">02 Android XR</span>
+            </button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" aria-controls="slide-2" data-slide="2" aria-label="Slide 3: Web Parametric CAD">
+              <span class="seg-track" aria-hidden="true"><span class="seg-fill"></span></span>
+              <span class="seg-label">03 Web CAD</span>
+            </button>
           </div>
         </div>
       </div>
-      <div class="carousel-dots" role="tablist" aria-label="Slide indicators">
-        <button class="dot-btn active" type="button" data-slide="0" aria-label="Slide 1: iOS Product AR"></button>
-        <button class="dot-btn" type="button" data-slide="1" aria-label="Slide 2: Android Spatial XR"></button>
-        <button class="dot-btn" type="button" data-slide="2" aria-label="Slide 3: Web Parametric CAD"></button>
-      </div>
-    </div>
+    </section>
 
-    <div class="grid">
-      <a class="card" href="./three/index.html">
-        <div class="card-top">
-          <h2>&lt;three-live&gt; 3D Studio</h2>
-          <span class="badge">Sandboxed Three.js</span>
-        </div>
-        <p>PBR, CAD CSG, TSL Shaders, AI Edit &amp; USDZ/GLB</p>
-      </a>
-      <a class="card" href="./xr/index.html">
-        <div class="card-top">
-          <h2>&lt;xr-live&gt; Spatial XR</h2>
-          <span class="badge">6DoF WebXR + Physics</span>
-        </div>
-        <p>6DoF WebXR, Splats, IK, Physics &amp; Gemini Live</p>
-      </a>
-      <a class="card card-wide" href="./kits/index.html">
-        <div class="card-top">
-          <h2>Domain Kits Visual Catalog</h2>
-          <span class="badge">67 Parts · 6 Kits</span>
-        </div>
-        <p>Browse &amp; inspect 64 watertight parametric constructors across Mechanical, Architecture, Industrial, Science &amp; Interior</p>
-      </a>
-    </div>
-
-    <div class="llm-bar">
-      <span>Docs &amp; Agent Feeds:</span>
-      <div class="llm-links">
-        <a href="./llms.txt">/llms.txt</a>
-        <a href="./llms-full.txt">/llms-full.txt</a>
-        <a href="./kits/index.html">Kits Gallery</a>
-        <a href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live</a>
-        <a href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
-        <a href="https://github.com/google/three-live/blob/main/skills/three-live-authoring/SKILL.md" target="_blank" rel="noopener">SKILL.md</a>
+    <section class="catalog" aria-labelledby="catalog-heading">
+      <div class="section-header">
+        <h2 id="catalog-heading" class="section-label">Interactive Environments &amp; Catalog</h2>
+        <span class="section-meta">03 MODULES</span>
       </div>
-    </div>
-  </div>
+      <div class="env-grid">
+        <a class="env-card" href="./three/index.html">
+          <div class="card-top"><span class="card-tag">Sandboxed Three.js</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <h3><span class="tag-code">&lt;three-live&gt;</span> 3D Studio</h3>
+          <p>PBR, CAD CSG, TSL Shaders, AI Edit &amp; USDZ/GLB</p>
+        </a>
+        <a class="env-card" href="./xr/index.html">
+          <div class="card-top"><span class="card-tag">6DoF WebXR + Physics</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <h3><span class="tag-code">&lt;xr-live&gt;</span> Spatial XR</h3>
+          <p>6DoF WebXR, Splats, IK, Physics &amp; Gemini Live</p>
+        </a>
+        <a class="env-card" href="./kits/index.html">
+          <div class="card-top"><span class="card-tag">86 Parts · 7 Kits</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <h3>Domain Kits Visual Catalog</h3>
+          <p>Browse &amp; inspect 86 watertight parametric constructors across Mechanical, Architecture, Industrial, Science, Interior, Landscape &amp; Furniture</p>
+        </a>
+      </div>
+    </section>
+
+    <footer class="llm-bar" aria-label="Documentation and agent feeds">
+      <div class="footer-group">
+        <span class="footer-label">Agent Feeds</span>
+        <div class="footer-links">
+          <a href="./llms.txt">/llms.txt</a>
+          <a href="./llms-full.txt">/llms-full.txt</a>
+          <a href="https://github.com/google/three-live/blob/main/skills/three-live-authoring/SKILL.md" target="_blank" rel="noopener">SKILL.md</a>
+        </div>
+      </div>
+      <div class="footer-group">
+        <span class="footer-label">Docs &amp; Reference</span>
+        <div class="footer-links footer-links-docs">
+          <a href="./kits/index.html">Kits Gallery</a>
+          <a href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live</a>
+          <a href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
+        </div>
+      </div>
+    </footer>
+  </main>
 
   <script>
     (() => {
+      const DURATION_MS = 9200; // Matches 46-frame @ 200ms GIF cycle
+      const viewport = document.getElementById('viewport');
+      const stage = document.getElementById('stage');
       const track = document.getElementById('track');
-      const dots = Array.from(document.querySelectorAll('.dot-btn'));
-      const imgs = Array.from(document.querySelectorAll('.slide img'));
-      const prevBtn = document.getElementById('prevBtn');
-      const nextBtn = document.getElementById('nextBtn');
-      const count = dots.length;
-      let timer = null;
-      let active = 0;
+      const slides = [...document.querySelectorAll('.slide')];
+      const segments = document.getElementById('segments');
+      const tabs = [...document.querySelectorAll('.seg-btn')];
+      const imgs = [...document.querySelectorAll('.slide img')];
+      const counter = document.getElementById('vpCounter');
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const count = slides.length;
+      let active = 0, timer = null, paused = false, drag = null;
 
-      function restartGif(idx) {
+      const setTransform = (idx, dx = 0) => {
+        track.style.transform = dx
+          ? `translate3d(calc(-${idx * 100}% + ${dx}px), 0, 0)`
+          : `translate3d(-${idx * 100}%, 0, 0)`;
+      };
+
+      const restartGif = (idx) => {
         const img = imgs[idx];
-        if (!img) return;
-        const base = img.getAttribute('data-src') || img.getAttribute('src');
-        if (base) {
-          img.src = '';
-          img.src = base;
-        }
-      }
+        const base = img && (img.dataset.src || img.getAttribute('src'));
+        if (!base) return;
+        img.removeAttribute('src');
+        void img.offsetWidth;
+        img.src = base;
+      };
 
-      function setActive(idx, scroll = true) {
+      const syncProgress = () => {
+        segments.classList.remove('is-playing');
+        if (reducedMotion || paused || document.hidden) return;
+        void segments.offsetWidth;
+        segments.classList.add('is-playing');
+      };
+
+      const setActive = (idx, restart = true) => {
         active = ((idx % count) + count) % count;
-        dots.forEach((d, i) => d.classList.toggle('active', i === active));
-        restartGif(active);
-        if (scroll && track) {
-          track.scrollTo({ left: track.clientWidth * active, behavior: 'smooth' });
-        }
-      }
-
-      function resetAuto() {
-        stopAuto();
-        timer = setInterval(() => {
-          setActive(active + 1, true);
-        }, 9200);
-      }
-
-      function stopAuto() {
-        if (timer) {
-          clearInterval(timer);
-          timer = null;
-        }
-      }
-
-      dots.forEach((dot, i) => {
-        dot.addEventListener('click', () => {
-          setActive(i, true);
-          resetAuto();
+        counter.textContent = `${String(active + 1).padStart(2, '0')} / ${String(count).padStart(2, '0')}`;
+        slides.forEach((s, i) => s.setAttribute('aria-hidden', String(i !== active)));
+        tabs.forEach((t, i) => {
+          t.classList.toggle('active', i === active);
+          t.setAttribute('aria-selected', String(i === active));
         });
+        setTransform(active);
+        if (restart) restartGif(active);
+      };
+
+      const stopAuto = () => {
+        clearInterval(timer);
+        timer = null;
+        segments.classList.remove('is-playing');
+      };
+
+      const startAuto = () => {
+        stopAuto();
+        if (reducedMotion || paused || document.hidden) return;
+        syncProgress();
+        timer = setInterval(() => { setActive(active + 1); syncProgress(); }, DURATION_MS);
+      };
+
+      const goTo = (idx) => { paused = false; setActive(idx); startAuto(); };
+
+      tabs.forEach((t, i) => t.addEventListener('click', () => goTo(i)));
+      document.getElementById('prevBtn').addEventListener('click', () => goTo(active - 1));
+      document.getElementById('nextBtn').addEventListener('click', () => goTo(active + 1));
+
+      viewport.addEventListener('keydown', (e) => {
+        const targets = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: count - 1 };
+        if (e.key in targets) { e.preventDefault(); goTo(targets[e.key]); }
       });
 
-      if (prevBtn) {
-        prevBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          setActive(active - 1, true);
-          resetAuto();
-        });
-      }
-      if (nextBtn) {
-        nextBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          setActive(active + 1, true);
-          resetAuto();
-        });
-      }
-
-      if (track) {
-        track.addEventListener('pointerdown', stopAuto, { passive: true });
-        track.addEventListener('touchstart', stopAuto, { passive: true });
-        track.addEventListener('scroll', () => {
-          const w = track.clientWidth || 1;
-          const idx = Math.round(track.scrollLeft / w);
-          if (idx >= 0 && idx < count && idx !== active) {
-            setActive(idx, false);
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, axis: null };
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!drag.axis) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          drag.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+          if (drag.axis === 'x') {
+            track.classList.add('is-dragging'); paused = true; stopAuto();
+            stage.setPointerCapture(e.pointerId);
           }
-        }, { passive: true });
-      }
+        }
+        if (drag.axis === 'x') {
+          drag.dx = dx;
+          const edge = (active === 0 && dx > 0) || (active === count - 1 && dx < 0);
+          setTransform(active, edge ? dx * 0.25 : dx);
+        }
+      });
+      const endDrag = (e) => {
+        if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+        const { axis, dx } = drag;
+        drag = null;
+        track.classList.remove('is-dragging');
+        if (axis !== 'x') return;
+        const threshold = Math.min(60, (stage.clientWidth || 1) * 0.16);
+        if (dx <= -threshold && active < count - 1) setActive(active + 1);
+        else if (dx >= threshold && active > 0) setActive(active - 1);
+        else setTransform(active);
+      };
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+      document.addEventListener('visibilitychange', () => document.hidden ? stopAuto() : startAuto());
 
-      // Advance after each single 3-step sequence finishes (2.8s Initial + 3.2s AI Edit + 3.2s Updated = 9.2s)
-      resetAuto();
+      setActive(0, false);
+      startAuto();
     })();
   </script>
 </body>
