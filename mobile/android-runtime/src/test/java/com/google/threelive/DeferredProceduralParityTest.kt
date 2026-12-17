@@ -467,4 +467,134 @@ class DeferredProceduralParityTest {
       )
     )
   }
+
+  @Test
+  fun deferredTreeBarkWithVertexAoAndPerHabitBaseTint() {
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "meshes": [
+          {
+            "name": "OakTrunk",
+            "primitives": [
+              {"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "COLOR_0": 3}, "material": 0}
+            ]
+          },
+          {
+            "name": "PineTrunk",
+            "primitives": [
+              {"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "COLOR_0": 3}, "material": 1}
+            ]
+          }
+        ],
+        "nodes": [
+          {"name": "OakTrunkNode", "mesh": 0},
+          {"name": "PineTrunkNode", "mesh": 1}
+        ],
+        "materials": [
+          {
+            "name": "oak_bark",
+            "pbrMetallicRoughness": {
+              "baseColorFactor": [0.132, 0.092, 0.062, 1.0],
+              "roughnessFactor": 0.92,
+              "metallicFactor": 0.0
+            },
+            "extras": {
+              "xr": {
+                "material": {
+                  "preset": "bark",
+                  "size": 256,
+                  "scale": 12,
+                  "color": "#e2e0dc",
+                  "color2": "#585552",
+                  "roughness": 0.92,
+                  "normalStrength": 1.0,
+                  "seed": 1,
+                  "slots": ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap"],
+                  "baseTint": [0.2307, 0.1620, 0.1095],
+                  "baseMetalness": 0.0,
+                  "deferred": true
+                }
+              }
+            }
+          },
+          {
+            "name": "pine_bark",
+            "pbrMetallicRoughness": {
+              "baseColorFactor": [0.160, 0.075, 0.041, 1.0],
+              "roughnessFactor": 0.92,
+              "metallicFactor": 0.0
+            },
+            "extras": {
+              "xr": {
+                "material": {
+                  "preset": "bark",
+                  "size": 256,
+                  "scale": 12,
+                  "color": "#e2e0dc",
+                  "color2": "#585552",
+                  "roughness": 0.92,
+                  "normalStrength": 1.0,
+                  "seed": 1,
+                  "slots": ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap"],
+                  "baseTint": [0.2789, 0.1329, 0.0723],
+                  "baseMetalness": 0.0,
+                  "deferred": true
+                }
+              }
+            }
+          }
+        ]
+      }
+      """
+        .trimIndent()
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    val recipes = session.deferredProceduralRecipes()
+    val r0 = requireNotNull(recipes[0])
+    val r1 = requireNotNull(recipes[1])
+    assertEquals("bark preset kernel index must be 20", 20, r0.kind)
+    assertEquals("Shared neutral bark across habits must share memoKey", r0.memoKey, r1.memoKey)
+    assertTrue("bark preset must wire packed ORM cavity AO", r0.expectsOcclusionSlot)
+    assertEquals(1.0, r0.aoStrength, 1e-9)
+
+    var synthCalls = 0
+    val hydrated =
+      session.materializeDeferredProceduralTextures { rec ->
+        synthCalls++
+        val byteCount = rec.size * rec.size * 4
+        val orm = ByteArray(byteCount) { 235.toByte() }
+        orm[0] = 160.toByte()
+        DeferredProceduralMaps(
+          size = rec.size,
+          albedo = ByteArray(byteCount) { 192.toByte() },
+          normal = ByteArray(byteCount) { 128.toByte() },
+          orm = orm,
+          hasAo = rec.hasAo,
+        )
+      }
+    assertEquals(2, hydrated)
+    assertEquals("Neutral bark shared across habits must synthesize once", 1, synthCalls)
+
+    val bc0 = requireNotNull(session.materialColor(0))
+    val bc1 = requireNotNull(session.materialColor(1))
+    assertEquals(0.2307f, bc0[0], 1e-4f)
+    assertEquals(0.1620f, bc0[1], 1e-4f)
+    assertEquals(0.1095f, bc0[2], 1e-4f)
+    assertEquals(1.0f, session.materialRoughness(0), 1e-5f)
+    assertEquals(0.0f, session.materialMetallic(0), 1e-5f)
+    assertEquals(0.2789f, bc1[0], 1e-4f)
+    assertEquals(0.1329f, bc1[1], 1e-4f)
+    assertEquals(0.0723f, bc1[2], 1e-4f)
+
+    val s0 = requireNotNull(session.materialTextureSlots(0))
+    val s1 = requireNotNull(session.materialTextureSlots(1))
+    assertEquals(s0.texture(TextureSlot.BASE_COLOR)?.source, s1.texture(TextureSlot.BASE_COLOR)?.source)
+    assertEquals(
+      s0.texture(TextureSlot.METALLIC_ROUGHNESS)?.source,
+      s0.texture(TextureSlot.OCCLUSION)?.source,
+    )
+    assertNotNull(s0.texture(TextureSlot.NORMAL))
+  }
 }

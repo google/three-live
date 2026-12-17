@@ -15,6 +15,7 @@
 import * as zlib from 'zlib';
 import * as RealThree from 'three';
 import {parseGLB} from '../src/glb-utils';
+import {landscapeKitPlugin} from '../src/kit-landscape';
 import {getSharedRegistry, registerPlugin} from '../src/plugin';
 import {
   installProceduralExtension,
@@ -1379,6 +1380,86 @@ async function main(): Promise<void> {
         'M2: deferred procedural roundtrip preserves wood/tile/fabric/stucco/asphalt knobs & stucco explicit aoStrength=1.0 bit-identically with 8x anisotropy',
       );
       m2Hyd.dispose();
+    }
+
+    // Landscape createTree default deferred procedural bark + COLOR_0 vertex AO + per-habit baseTint
+    {
+      registerPlugin(landscapeKitPlugin);
+      // tslint:disable-next-line:no-any
+      const L = (THREE as any).Landscape;
+      const treeScene = new Scene();
+      const oak = L.createTree({habit: 'spreading', height: 8, foliage: false, seed: 17, detail: 'low'});
+      oak.name = 'OakTree';
+      const pine = L.createTree({habit: 'conifer', height: 9, foliage: false, seed: 19, detail: 'low'});
+      pine.name = 'PineTree';
+      pine.position.set(5, 0, 0);
+      treeScene.add(oak, pine);
+
+      const embGlb = sceneToGLB(treeScene);
+      const defGlb = sceneToGLB(treeScene, {proceduralTextures: 'defer'});
+      const embParsed = parseGLB(toArrayBuffer(embGlb));
+      const defParsed = parseGLB(toArrayBuffer(defGlb));
+      assert(
+        (embParsed.gltf.images?.length ?? 0) === 3 && (defParsed.gltf.images?.length ?? 0) === 0,
+        `createTree default bark emits 3 embed images and 0 defer images (got ${embParsed.gltf.images?.length ?? 0}/${defParsed.gltf.images?.length ?? 0})`,
+      );
+
+      const hyd = hydrateGLBDataToThree(defParsed, RealThree, {syncProcedural: true});
+      const hCount = await hyd.proceduralReady!;
+      assert(hCount >= 2, `createTree deferred bark hydrated both habits (got ${hCount})`);
+
+      // Inspect the actual Trunk meshes on the hydrated scene graph (cloned for vertexColors=true!)
+      const oakTrunk = hyd.scene.getObjectByName('OakTree')?.getObjectByName('Trunk') as RealThree.Mesh | undefined;
+      const pineTrunk = hyd.scene.getObjectByName('PineTree')?.getObjectByName('Trunk') as RealThree.Mesh | undefined;
+      const oakMat = oakTrunk?.material as RealThree.MeshStandardMaterial | undefined;
+      const pineMat = pineTrunk?.material as RealThree.MeshStandardMaterial | undefined;
+      const expOakColor = new RealThree.Color(0x84705d);
+      const expPineColor = new RealThree.Color(0x90664c);
+      assert(
+        Boolean(
+          oakTrunk?.geometry?.getAttribute('color') &&
+            pineTrunk?.geometry?.getAttribute('color') &&
+            oakMat?.vertexColors === true &&
+            pineMat?.vertexColors === true,
+        ),
+        'Hydrated deferred createTree Trunk preserves COLOR_0 attribute and mat.vertexColors === true',
+      );
+      assert(
+        Boolean(
+          oakMat?.map instanceof RealThree.DataTexture &&
+            oakMat.normalMap instanceof RealThree.DataTexture &&
+            oakMat.roughnessMap instanceof RealThree.DataTexture &&
+            oakMat.aoMap === oakMat.roughnessMap &&
+            approx(oakMat.aoMapIntensity, 1.0, 1e-4) &&
+            oakMat.map === pineMat?.map &&
+            oakMat.normalMap === pineMat?.normalMap &&
+            oakMat.aoMap === pineMat?.aoMap,
+        ),
+        'Hydrated deferred createTree Trunk binds map/normalMap/roughnessMap/aoMap and shares single bark DataTexture set across habits',
+      );
+      assert(
+        Boolean(
+          oakMat &&
+            pineMat &&
+            approx(oakMat.color.r, expOakColor.r, 1e-4) &&
+            approx(oakMat.color.g, expOakColor.g, 1e-4) &&
+            approx(oakMat.color.b, expOakColor.b, 1e-4) &&
+            approx(pineMat.color.r, expPineColor.r, 1e-4) &&
+            approx(pineMat.color.g, expPineColor.g, 1e-4) &&
+            approx(pineMat.color.b, expPineColor.b, 1e-4),
+        ),
+        'Hydrated deferred createTree Trunk restores distinct per-habit baseTint onto mat.color (not overwritten with white)',
+      );
+      const embAlbedo = glbTextureRgba(
+        embParsed,
+        embParsed.gltf.materials[0]?.pbrMetallicRoughness?.baseColorTexture,
+      );
+      const hydAlbedo = (oakMat?.map?.image as {data?: Uint8Array} | undefined)?.data ?? null;
+      assert(
+        bytesEqual(embAlbedo, hydAlbedo),
+        'Hydrated deferred createTree bark albedo is bit-identical (ΔE = 0) to embed GLB',
+      );
+      hyd.dispose();
     }
   }
 
