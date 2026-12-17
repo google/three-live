@@ -192,6 +192,9 @@ constructor(
   private val nodeRawNoOcclusion: Array<Boolean?>
   private val nodeHasGpuInstancing: BooleanArray
   private val nodeGpuInstanceCounts: IntArray
+  private val nodeInstanceMatrices: Array<List<DoubleArray>?>
+  private val materialAlphaOpaque: BooleanArray
+  private val materialTransmissive: BooleanArray
   private val materialGlass: BooleanArray
   private val nodeOwnVisible: BooleanArray
   private val nodeLocalMatrices: List<DoubleArray>
@@ -508,6 +511,8 @@ constructor(
     val matNames = ArrayList<String>(materials.size)
     val matBlend = BooleanArray(materials.size)
     val matMask = BooleanArray(materials.size)
+    val matOpaque = BooleanArray(materials.size) { true }
+    val matTransmissive = BooleanArray(materials.size)
     val matGlass = BooleanArray(materials.size)
     val matDoubleSided = BooleanArray(materials.size)
     val matClearcoat = FloatArray(materials.size)
@@ -545,6 +550,7 @@ constructor(
       val alphaModeStr = MiniJson.asString(m?.get("alphaMode"))
       matBlend[mIdx] = alphaModeStr == "BLEND"
       matMask[mIdx] = alphaModeStr == "MASK"
+      matOpaque[mIdx] = alphaModeStr == null || alphaModeStr == "OPAQUE"
       matDoubleSided[mIdx] = (m?.get("doubleSided") as? Boolean) == true
       val pbr = MiniJson.asMap(m?.get("pbrMetallicRoughness"))
       val bc = MiniJson.asList(pbr?.get("baseColorFactor"))
@@ -576,6 +582,7 @@ constructor(
       }
       val txExt = MiniJson.asMap(mExts?.get("KHR_materials_transmission"))
       val txFactor = finiteFloat(txExt?.get("transmissionFactor"), 0f)
+      matTransmissive[mIdx] = txFactor > 0.01f
       matGlass[mIdx] = matBlend[mIdx] || baseColors[mIdx][3] < 0.99f || txFactor > 0.01f
       val extras = MiniJson.asMap(m?.get("extras"))
       val rawEnvInt = MiniJson.asFiniteDouble(extras?.get("envMapIntensity"))
@@ -599,6 +606,8 @@ constructor(
     materialNames = matNames
     materialAlphaBlend = matBlend
     materialAlphaMask = matMask
+    materialAlphaOpaque = matOpaque
+    materialTransmissive = matTransmissive
     materialGlass = matGlass
     materialDoubleSided = matDoubleSided
     materialClearcoat = matClearcoat
@@ -812,13 +821,31 @@ constructor(
         MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(it)?.get("extensions"))?.get("EXT_texture_webp")) !=
           null
       }
+    val rawBufferViews =
+      if (glbBin != null) (MiniJson.asList(root["bufferViews"]) ?: emptyList()).take(MAX_NODES)
+      else emptyList()
+    val rawBuffers =
+      if (glbBin != null) (MiniJson.asList(root["buffers"]) ?: emptyList()).take(MAX_NODES)
+      else emptyList()
     meshTriangles =
       if (glbBin != null) {
-        val rawBufferViews = (MiniJson.asList(root["bufferViews"]) ?: emptyList()).take(MAX_NODES)
-        val rawBuffers = (MiniJson.asList(root["buffers"]) ?: emptyList()).take(MAX_NODES)
         extractMeshTriangles(meshes, accessors, rawBufferViews, rawBuffers, glbBin)
       } else {
         List(meshes.size) { null }
+      }
+    nodeInstanceMatrices =
+      if (glbBin != null) {
+        extractInstanceMatrices(
+          nodes,
+          nodeHasGpuInstancing,
+          nodeGpuInstanceCounts,
+          accessors,
+          rawBufferViews,
+          rawBuffers,
+          glbBin,
+        )
+      } else {
+        arrayOfNulls(n)
       }
     meshCollisionBvhs = arrayOfNulls(meshes.size)
   }
@@ -935,32 +962,65 @@ constructor(
     return false
   }
 
+  /** Returns `true` when [nodeIndex] declares `EXT_mesh_gpu_instancing`. */
+  fun isNodeGpuInstanced(nodeIndex: Int): Boolean =
+    nodeIndex in 0 until nodeCount && nodeHasGpuInstancing[nodeIndex]
+
+  /**
+   * Returns decoded local `EXT_mesh_gpu_instancing` TRS column-major 4x4 matrices (`1..64`
+   * instances) for [nodeIndex], or `null` when un-instanced, outside the 64-instance cap, or backed
+   * by missing/malformed buffer data.
+   */
+  fun gpuInstanceMatricesForNode(nodeIndex: Int): List<DoubleArray>? =
+    if (nodeIndex in nodeInstanceMatrices.indices) nodeInstanceMatrices[nodeIndex] else null
+
   /**
    * Returns `true` when [nodeIndex] uses `EXT_mesh_gpu_instancing` and represents foliage,
-   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
+   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, non-OPAQUE alpha < 0.99,
    * transmission > 0.01, or instance count == 0 / > 64), matching Web/Rust/iOS.
    */
   fun isNodeInstancedFoliage(nodeIndex: Int): Boolean {
     if (nodeIndex !in 0 until nodeCount || !nodeHasGpuInstancing[nodeIndex]) return false
+    // Cross-platform 64-instance cap (Web/Rust/iOS/Android).
     val cnt = nodeGpuInstanceCounts[nodeIndex]
     if (cnt == 0 || cnt > 64) return true
     val mi = nodeMesh[nodeIndex]
     if (mi !in meshPrimitiveMaterials.indices) return false
     for (matIdx in meshPrimitiveMaterials[mi]) {
       if (matIdx !in materialAlphaMask.indices) continue
-      if (materialAlphaMask[matIdx] || materialGlass[matIdx]) return true
+      if (
+        materialAlphaMask[matIdx] ||
+          materialAlphaBlend[matIdx] ||
+          (!materialAlphaOpaque[matIdx] && materialBaseColors[matIdx][3] < 0.99f) ||
+          materialTransmissive[matIdx]
+      ) {
+        return true
+      }
     }
     return false
   }
 
-  /** Returns `true` when [nodeIndex] has at least one opaque primitive material for mirror occlusion. */
+  /**
+   * Returns `true` when [nodeIndex] has at least one opaque primitive material for mirror
+   * occlusion. Per glTF 2.0, `baseColorFactor[3]` is ignored when `alphaMode` is `"OPAQUE"`.
+   */
   fun isNodeMirrorOccluderOpaque(nodeIndex: Int): Boolean {
     if (nodeIndex !in 0 until nodeCount) return true
     val mi = nodeMesh[nodeIndex]
     if (mi !in meshPrimitiveMaterials.indices) return true
     val mats = meshPrimitiveMaterials[mi]
     if (mats.isEmpty()) return true
-    return mats.any { matIdx -> matIdx !in materialGlass.indices || !materialGlass[matIdx] }
+    return mats.any { matIdx ->
+      if (matIdx !in materialAlphaBlend.indices) {
+        true
+      } else {
+        val translucent =
+          materialAlphaBlend[matIdx] ||
+            (!materialAlphaOpaque[matIdx] && materialBaseColors[matIdx][3] < 0.99f) ||
+            materialTransmissive[matIdx]
+        !translucent
+      }
+    }
   }
 
   /** Returns `true` when any primitive material of [nodeIndex] sets `doubleSided: true`. */
@@ -1687,6 +1747,206 @@ constructor(
           posArr to idxArr
         }
       }
+    }
+
+    private fun extractInstanceMatrices(
+      nodes: List<Any?>,
+      nodeHasGpuInstancing: BooleanArray,
+      nodeGpuInstanceCounts: IntArray,
+      accessors: List<Any?>,
+      bufferViews: List<Any?>,
+      buffers: List<Any?>,
+      bin: ByteArray,
+    ): Array<List<DoubleArray>?> {
+      val result = arrayOfNulls<List<DoubleArray>>(nodes.size)
+      if (nodes.isEmpty() || accessors.isEmpty() || bufferViews.isEmpty() || bin.isEmpty()) {
+        return result
+      }
+      val buf0 = MiniJson.asMap(buffers.firstOrNull())
+      val binBuffer0Valid =
+        if (buf0 == null || buf0["uri"] != null) {
+          false
+        } else {
+          val exts = MiniJson.asMap(buf0["extensions"])
+          val isFallback =
+            MiniJson.asMap(exts?.get("EXT_meshopt_compression"))?.get("fallback") == true ||
+              MiniJson.asMap(exts?.get("KHR_meshopt_compression"))?.get("fallback") == true
+          !isFallback
+        }
+      val decodedBvs = HashMap<Int, Pair<ByteArray, Int>>()
+
+      fun resolveBufferView(bvIdx: Int): Pair<ByteArray, Int>? {
+        val bv = MiniJson.asMap(bufferViews.getOrNull(bvIdx)) ?: return null
+        decodedBvs[bvIdx]?.let { return it }
+        val declaredStride = optionalExactInt(bv, "byteStride") ?: return null
+        val exts = MiniJson.asMap(bv["extensions"])
+        val mopt =
+          MiniJson.asMap(exts?.get("EXT_meshopt_compression"))
+            ?: MiniJson.asMap(exts?.get("KHR_meshopt_compression"))
+        if (mopt != null) {
+          if (!binBuffer0Valid) return null
+          val bufIdx = optionalExactInt(mopt, "buffer") ?: return null
+          val mOff = optionalExactInt(mopt, "byteOffset") ?: return null
+          val mLen = exactNonNegInt(mopt["byteLength"]) ?: return null
+          val mStride = exactNonNegInt(mopt["byteStride"]) ?: return null
+          val mCount = exactNonNegInt(mopt["count"]) ?: return null
+          val mMode = MiniJson.asString(mopt["mode"]) ?: return null
+          val rawFilter = mopt["filter"]
+          val mFilter =
+            if (rawFilter == null) "NONE" else (MiniJson.asString(rawFilter) ?: return null)
+          if (bufIdx != 0 || mStride <= 0 || mLen > bin.size || mOff > bin.size - mLen) return null
+          val slice = bin.copyOfRange(mOff, mOff + mLen)
+          val decoded =
+            try {
+              MeshoptDecoder.decodeBuffer(slice, mCount, mStride, mMode, mFilter)
+            } catch (_: Throwable) {
+              return null
+            }
+          val entry = decoded to (if (declaredStride > 0) declaredStride else mStride)
+          decodedBvs[bvIdx] = entry
+          return entry
+        }
+        if (!binBuffer0Valid) return null
+        val bufIdx = optionalExactInt(bv, "buffer") ?: return null
+        val off = optionalExactInt(bv, "byteOffset") ?: return null
+        val len = exactNonNegInt(bv["byteLength"]) ?: return null
+        if (bufIdx != 0 || len > bin.size || off > bin.size - len) return null
+        val slice = bin.copyOfRange(off, off + len)
+        val entry = slice to declaredStride
+        decodedBvs[bvIdx] = entry
+        return entry
+      }
+
+      fun readInstVec(accIdx: Int, expectedType: String, comps: Int): DoubleArray? {
+        val acc = MiniJson.asMap(accessors.getOrNull(accIdx)) ?: return null
+        if (acc["sparse"] != null || MiniJson.asString(acc["type"]) != expectedType) return null
+        val compType = exactNonNegInt(acc["componentType"]) ?: return null
+        val count = exactNonNegInt(acc["count"]) ?: return null
+        if (count <= 0 || count > 64) return null
+        val bvIdx = exactNonNegInt(acc["bufferView"]) ?: return null
+        val (data, bvStride) = resolveBufferView(bvIdx) ?: return null
+        val compSize =
+          when (compType) {
+            5120, 5121 -> 1
+            5122, 5123 -> 2
+            5126 -> 4
+            else -> return null
+          }
+        val elemBytes = comps * compSize
+        val stride = if (bvStride > 0) bvStride else elemBytes
+        if (stride < elemBytes || stride > 4096) return null
+        val accOff = optionalExactInt(acc, "byteOffset") ?: return null
+        val lastEnd = accOff.toLong() + (count - 1).toLong() * stride.toLong() + elemBytes.toLong()
+        if (lastEnd > data.size.toLong()) return null
+        val normalized = acc["normalized"] == true
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val out = DoubleArray(count * comps)
+        for (i in 0 until count) {
+          val baseOff = accOff + i * stride
+          for (c in 0 until comps) {
+            val o = baseOff + c * compSize
+            val v =
+              when (compType) {
+                5126 -> buf.getFloat(o).toDouble()
+                5120 -> denormalizeAccessorValue(buf.get(o).toDouble(), 5120, normalized)
+                5121 -> denormalizeAccessorValue((buf.get(o).toInt() and 0xFF).toDouble(), 5121, normalized)
+                5122 -> denormalizeAccessorValue(buf.getShort(o).toDouble(), 5122, normalized)
+                5123 -> denormalizeAccessorValue((buf.getShort(o).toInt() and 0xFFFF).toDouble(), 5123, normalized)
+                else -> return null
+              }
+            if (!v.isFinite()) return null
+            out[i * comps + c] = v
+          }
+        }
+        return out
+      }
+
+      for (i in nodes.indices) {
+        if (!nodeHasGpuInstancing[i]) continue
+        val cntHint = nodeGpuInstanceCounts[i]
+        if (cntHint == 0 || cntHint > 64) continue
+        val node = MiniJson.asMap(nodes[i]) ?: continue
+        val exts = MiniJson.asMap(node["extensions"]) ?: continue
+        val instExt = MiniJson.asMap(exts["EXT_mesh_gpu_instancing"]) ?: continue
+        val instAttrs = MiniJson.asMap(instExt["attributes"]) ?: continue
+        val hasT = instAttrs["TRANSLATION"] != null
+        val hasR = instAttrs["ROTATION"] != null
+        val hasS = instAttrs["SCALE"] != null
+        if (!hasT && !hasR && !hasS) continue
+
+        var tVals: DoubleArray? = null
+        var rVals: DoubleArray? = null
+        var sVals: DoubleArray? = null
+        var instCount = -1
+        var ok = true
+
+        if (hasT) {
+          val ai = exactNonNegInt(instAttrs["TRANSLATION"])
+          val vals = if (ai != null) readInstVec(ai, "VEC3", 3) else null
+          if (vals == null) {
+            ok = false
+          } else {
+            tVals = vals
+            instCount = vals.size / 3
+          }
+        }
+        if (ok && hasR) {
+          val ai = exactNonNegInt(instAttrs["ROTATION"])
+          val vals = if (ai != null) readInstVec(ai, "VEC4", 4) else null
+          val c = if (vals != null) vals.size / 4 else -1
+          if (vals == null || (instCount >= 0 && instCount != c)) {
+            ok = false
+          } else {
+            rVals = vals
+            instCount = c
+          }
+        }
+        if (ok && hasS) {
+          val ai = exactNonNegInt(instAttrs["SCALE"])
+          val vals = if (ai != null) readInstVec(ai, "VEC3", 3) else null
+          val c = if (vals != null) vals.size / 3 else -1
+          if (vals == null || (instCount >= 0 && instCount != c)) {
+            ok = false
+          } else {
+            sVals = vals
+            instCount = c
+          }
+        }
+        if (!ok || instCount <= 0 || instCount > 64) continue
+
+        val mats = ArrayList<DoubleArray>(instCount)
+        for (k in 0 until instCount) {
+          val tx = if (tVals != null) tVals[k * 3] else 0.0
+          val ty = if (tVals != null) tVals[k * 3 + 1] else 0.0
+          val tz = if (tVals != null) tVals[k * 3 + 2] else 0.0
+          var qx = if (rVals != null) rVals[k * 4] else 0.0
+          var qy = if (rVals != null) rVals[k * 4 + 1] else 0.0
+          var qz = if (rVals != null) rVals[k * 4 + 2] else 0.0
+          var qw = if (rVals != null) rVals[k * 4 + 3] else 1.0
+          val qLen = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+          if (qLen > 1e-8) {
+            qx /= qLen; qy /= qLen; qz /= qLen; qw /= qLen
+          } else {
+            qx = 0.0; qy = 0.0; qz = 0.0; qw = 1.0
+          }
+          val sx = if (sVals != null) sVals[k * 3] else 1.0
+          val sy = if (sVals != null) sVals[k * 3 + 1] else 1.0
+          val sz = if (sVals != null) sVals[k * 3 + 2] else 1.0
+          val xx = qx * qx; val yy = qy * qy; val zz = qz * qz
+          val xy = qx * qy; val xz = qx * qz; val yz = qy * qz
+          val wx = qw * qx; val wy = qw * qy; val wz = qw * qz
+          mats.add(
+            doubleArrayOf(
+              (1.0 - 2.0 * (yy + zz)) * sx, (2.0 * (xy + wz)) * sx, (2.0 * (xz - wy)) * sx, 0.0,
+              (2.0 * (xy - wz)) * sy, (1.0 - 2.0 * (xx + zz)) * sy, (2.0 * (yz + wx)) * sy, 0.0,
+              (2.0 * (xz + wy)) * sz, (2.0 * (yz - wx)) * sz, (1.0 - 2.0 * (xx + yy)) * sz, 0.0,
+              tx, ty, tz, 1.0,
+            )
+          )
+        }
+        result[i] = mats
+      }
+      return result
     }
 
     private fun parseSceneBloom(raw: Any?): XRBloomTrait? {

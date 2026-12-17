@@ -2448,10 +2448,14 @@ export class PlanarMirrorControllerCore {
 
   // tslint:disable-next-line:no-any
   private static isNoOcc(o: any): boolean {
+    const ho = Object.prototype.hasOwnProperty;
     for (let c = o, d = 0; c && d < 64; d++, c = c.parent) {
       const u = c.userData;
-      if (typeof u?.noOcclusion === 'boolean') return u.noOcclusion;
-      if (typeof u?.xr?.noOcclusion === 'boolean') return u.xr.noOcclusion;
+      if (u && typeof u === 'object') {
+        if (ho.call(u, 'noOcclusion') && typeof u.noOcclusion === 'boolean') return u.noOcclusion;
+        const x = ho.call(u, 'xr') ? u.xr : null;
+        if (x && typeof x === 'object' && ho.call(x, 'noOcclusion') && typeof x.noOcclusion === 'boolean') return x.noOcclusion;
+      }
     }
     return false;
   }
@@ -2480,6 +2484,7 @@ export class PlanarMirrorControllerCore {
       if (!o || !o.visible) continue;
       if (o.isMesh && o.material && !PlanarMirrorControllerCore.isNoOcc(o)) {
         const mat = o.material, mm = Array.isArray(mat);
+        // Cross-platform 64-instance cap (Web/Rust/iOS/Android): denser scatters & foliage materials skip occlusion.
         const skipInst = o.isInstancedMesh && (
           !(o.count > 0 && o.count <= 64) ||
           (mm ? (!mat.length || mat.some(isFol)) : isFol(mat))
@@ -2518,7 +2523,8 @@ export class PlanarMirrorControllerCore {
           const me: ArrayLike<number> | undefined = o.matrixWorld?.elements;
           const nonAff = !me || me[3] !== 0 || me[7] !== 0 || me[11] !== 0 || me[15] !== 1;
           const dy = Boolean(o.isSkinnedMesh || o.morphTargetInfluences?.length);
-          const fb = Boolean(!p || !g || o.isInstancedMesh || dy || (mask & 8) || nonAff || Object.prototype.hasOwnProperty.call(o, 'raycast'));
+          const hasCustomRc = Object.prototype.hasOwnProperty.call(o, 'raycast');
+          const fb = Boolean(!p || !g || o.isInstancedMesh || dy || (mask & 8) || nonAff || hasCustomRc);
           if (dy) hasDyn = true;
 
           let gChg = e.g !== g || e.p !== p || e.pv !== pv || e.ix !== ix || e.iv !== iv ||
@@ -2535,13 +2541,14 @@ export class PlanarMirrorControllerCore {
             }
           }
           if (gChg) {
-            const pMut = e.g === g && e.p === p && e.pv !== pv;
-            const iMut = o.isInstancedMesh && e.nv !== nv;
+            const pMut = e.g === g && (e.p !== p || e.pv !== pv);
+            const iMut = o.isInstancedMesh && (e.nv !== nv || e.g !== g || e.p !== p);
             e.g = g; e.p = p; e.pv = pv; e.ix = ix; e.iv = iv; e.nv = nv;
             e.ds = ds; e.dc = dc; e.fb = fb; e.dy = dy; e.bv = null; chg = true;
             e.hl = false;
-            if (g && (!fb || o.isInstancedMesh)) {
+            if (g && (!fb || (o.isInstancedMesh && !dy && !hasCustomRc))) {
               const tgt = o.isInstancedMesh ? o : g;
+              if (o.isInstancedMesh && pMut && g.computeBoundingBox) g.computeBoundingBox();
               if ((!tgt.boundingBox || pMut || iMut) && tgt.computeBoundingBox) tgt.computeBoundingBox();
               const bb = tgt.boundingBox;
               if (bb && Number.isFinite(bb.min.x + bb.min.y + bb.min.z + bb.max.x + bb.max.y + bb.max.z)) {

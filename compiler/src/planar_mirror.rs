@@ -2091,19 +2091,23 @@ pub fn is_gltf_instanced_foliage_node(
         else {
             continue;
         };
-        let alpha_mode = mat.get("alphaMode").and_then(serde_json::Value::as_str);
-        if matches!(alpha_mode, Some("MASK" | "BLEND")) {
+        let alpha_mode =
+            mat.get("alphaMode").and_then(serde_json::Value::as_str).unwrap_or("OPAQUE");
+        if matches!(alpha_mode, "MASK" | "BLEND") {
             return true;
         }
-        let alpha_factor = mat
-            .get("pbrMetallicRoughness")
-            .and_then(|p| p.get("baseColorFactor"))
-            .and_then(serde_json::Value::as_array)
-            .and_then(|a| a.get(3))
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(1.0);
-        if alpha_factor < 0.99 {
-            return true;
+        // Per glTF 2.0, alpha channel of baseColorFactor is ignored when alphaMode is OPAQUE.
+        if alpha_mode != "OPAQUE" {
+            let alpha_factor = mat
+                .get("pbrMetallicRoughness")
+                .and_then(|p| p.get("baseColorFactor"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|a| a.get(3))
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(1.0);
+            if alpha_factor < 0.99 {
+                return true;
+            }
         }
         let tx = mat
             .get("extensions")
@@ -2522,11 +2526,17 @@ mod occlusion_tests {
             json!({ "name": "OpaqueWall", "alphaMode": "OPAQUE" }),
             json!({ "name": "LeafCutout", "alphaMode": "MASK", "alphaCutoff": 0.5 }),
             json!({ "name": "TranslucentLeaf", "alphaMode": "BLEND" }),
+            json!({
+                "name": "OpaqueWithLowAlphaFactor",
+                "alphaMode": "OPAQUE",
+                "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.5, 0.5, 0.4] }
+            }),
         ];
         let meshes = vec![
             json!({ "primitives": [{ "material": 0 }] }),
             json!({ "primitives": [{ "material": 1 }] }),
             json!({ "primitives": [{ "material": 2 }] }),
+            json!({ "primitives": [{ "material": 3 }] }),
         ];
         let accessors = vec![json!({ "count": 4 }), json!({ "count": 250 })];
         let nodes = vec![
@@ -2560,8 +2570,14 @@ mod occlusion_tests {
                 "mesh": 0,
                 "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } }
             }),
+            // 7: OPAQUE material with baseColorFactor[3]=0.4 -> per glTF 2.0 alpha is ignored -> occluding
+            json!({
+                "name": "InstancedOpaqueAlphaFactorIgnored",
+                "mesh": 3,
+                "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 0 } } }
+            }),
         ];
-        let parents = vec![None, Some(0), Some(0), None, None, None, None];
+        let parents = vec![None, Some(0), Some(0), None, None, None, None, None];
         assert!(resolve_gltf_node_no_occlusion(&nodes, &meshes, &parents, 1));
         assert!(!resolve_gltf_node_no_occlusion(&nodes, &meshes, &parents, 2));
         assert!(is_gltf_node_mirror_non_occluding(
@@ -2581,6 +2597,9 @@ mod occlusion_tests {
         ));
         assert!(is_gltf_node_mirror_non_occluding(
             &nodes, &meshes, &materials, &accessors, &parents, 6
+        ));
+        assert!(!is_gltf_node_mirror_non_occluding(
+            &nodes, &meshes, &materials, &accessors, &parents, 7
         ));
     }
 }

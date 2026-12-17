@@ -1002,5 +1002,24 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(fLin?.near ?? -1, 10.0, accuracy: 1e-4)
     XCTAssertEqual(fLin?.far ?? -1, 100.0, accuracy: 1e-4)
     XCTAssertEqual(fLin?.color, "#1a2b3c")
+
+    // P2-2: JSON numeric strings and negative clamping in explicit fog override.
+    ctrl.setFog("{\"type\":\"exp2\",\"density\":\"0.005\"}")
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.density ?? -1, 0.005, accuracy: 1e-6)
+    ctrl.setFog("{\"type\":\"exp2\",\"density\":-0.5}")
+    XCTAssertEqual(ctrl.effectiveFogOptions()?.density ?? -1, 0.0, accuracy: 1e-6)
+
+    // P2-1: Explicit setFog("exp2") and setFog("off") persist across subsequent setFogOptions(sceneFog).
+    let preLoad = DaylightController()
+    preLoad.setFog("exp2")
+    preLoad.setFogOptions(sceneFog)
+    XCTAssertEqual(preLoad.effectiveFogOptions()?.type, .exp2)
+    XCTAssertEqual(preLoad.effectiveFogOptions()?.density ?? -1, 0.0025, accuracy: 1e-6)
+    XCTAssertEqual(preLoad.effectiveFogOptions()?.color, "#1a2b3c")
+
+    let preOff = DaylightController()
+    preOff.setFog("off")
+    preOff.setFogOptions(sceneFog)
+    XCTAssertNil(preOff.effectiveFogOptions())
   }
 }

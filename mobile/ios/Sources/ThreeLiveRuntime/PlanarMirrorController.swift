@@ -2181,11 +2181,33 @@ public final class PlanarMirrorOcclusionIndex {
         SIMD4<Double>(Double(m.columns.3.x), Double(m.columns.3.y), Double(m.columns.3.z), Double(m.columns.3.w))
       )
       let id = usedIds.contains(rawName) ? "\(rawName)#\(i)" : rawName
-      usedIds.insert(id)
       let noOcc = session.isNodeNoOcclusion(i)
       let isVis = session.isEffectivelyVisible(i)
       let isOpaque = session.isNodeMirrorOccluderOpaque(i)
       let cull: PlanarMirrorOccluderCullMode = session.isNodeDoubleSided(i) ? .double : .front
+      if session.isGpuInstancedNode(i) {
+        guard let instMats = session.gpuInstanceMatrices(forNode: i), !instMats.isEmpty else {
+          continue
+        }
+        for (instIdx, instLocal) in instMats.enumerated() {
+          let baseId = "\(rawName)#inst\(instIdx)"
+          let instId = usedIds.contains(baseId) ? "\(rawName)#\(i)_inst\(instIdx)" : baseId
+          usedIds.insert(instId)
+          list.append(
+            PlanarMirrorOccluderMesh(
+              id: instId,
+              bvh: bvh,
+              worldMatrix: world * instLocal,
+              visible: isVis,
+              noOcclusion: noOcc,
+              opaque: isOpaque,
+              cullMode: cull
+            )
+          )
+        }
+        continue
+      }
+      usedIds.insert(id)
       list.append(
         PlanarMirrorOccluderMesh(
           id: id,

@@ -466,6 +466,8 @@ class DaylightController {
     get() = _solarOptions
   private var _fogOptions: FogOptions? = null
   private var _sceneFogOptions: FogOptions? = null
+  private var _hasExplicitFogOverride: Boolean = false
+  private var _explicitFogOverride: FogOverride? = null
   val fogOptions: FogOptions?
     get() = _fogOptions
 
@@ -661,19 +663,30 @@ class DaylightController {
 
   fun setFogOptions(opts: FogOptions?) {
     _sceneFogOptions = opts
-    _fogOptions = opts
+    _fogOptions =
+      if (_hasExplicitFogOverride) {
+        mergeMoodFog(_sceneFogOptions, true, _explicitFogOverride)
+      } else {
+        opts
+      }
   }
 
   fun setFog(raw: String?) {
     val s = raw?.trim()
     if (s.isNullOrEmpty()) {
+      _hasExplicitFogOverride = false
+      _explicitFogOverride = null
       _fogOptions = _sceneFogOptions
       return
     }
-    val parsed = parseMoodFogOverride(s)
+    val parsed = parseMoodFogOverride(s, lenient = true)
     if (parsed.first) {
+      _hasExplicitFogOverride = true
+      _explicitFogOverride = parsed.second
       _fogOptions = mergeMoodFog(_sceneFogOptions, true, parsed.second)
     } else {
+      _hasExplicitFogOverride = false
+      _explicitFogOverride = null
       _fogOptions = _sceneFogOptions
     }
   }
@@ -1371,7 +1384,22 @@ class DaylightController {
       )
     }
 
-    private fun parseMoodFogMap(map: Map<String, Any?>): Pair<Boolean, FogOverride?> {
+    private fun parseFogNumber(raw: Any?, hi: Double, lenient: Boolean): Float? {
+      if (!lenient) return nonNegFloat(raw, hi)
+      val d =
+        when (raw) {
+          is Number -> raw.toDouble()
+          is String -> raw.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+          else -> null
+        } ?: return null
+      if (!d.isFinite()) return null
+      return max(0.0, min(hi, d)).toFloat()
+    }
+
+    private fun parseMoodFogMap(
+      map: Map<String, Any?>,
+      lenient: Boolean = false,
+    ): Pair<Boolean, FogOverride?> {
       var fogType: FogType? = null
       if (map.containsKey("type")) {
         val s = (map["type"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: return false to null
@@ -1387,9 +1415,9 @@ class DaylightController {
       val color = if (autoCol) null else normalizeFogHex(map["color"])
       val rawAh = map["autoMatchHorizon"] ?: map["auto_match_horizon"]
       val autoMatch: Boolean? = if (autoCol) true else rawAh as? Boolean
-      val near = nonNegFloat(map["near"], 1e6)
-      val far = nonNegFloat(map["far"], 1e6)
-      val density = nonNegFloat(map["density"], 10.0)
+      val near = parseFogNumber(map["near"], 1e6, lenient)
+      val far = parseFogNumber(map["far"], 1e6, lenient)
+      val density = parseFogNumber(map["density"], 10.0, lenient)
       if (
         fogType == null &&
           color == null &&
@@ -1467,11 +1495,15 @@ class DaylightController {
      * Parses partial `mood.fog`, distinguishing invalid `(false to null)` from explicit suppress
      * `(true to null)`.
      */
-    fun parseMoodFogOverride(raw: Any?): Pair<Boolean, FogOverride?> {
+    @JvmOverloads
+    fun parseMoodFogOverride(
+      raw: Any?,
+      lenient: Boolean = false,
+    ): Pair<Boolean, FogOverride?> {
       if (raw == null || raw == false) return true to null
       if (raw is Boolean) return false to null
       val asMap = MiniJson.asMap(raw)
-      if (asMap != null) return parseMoodFogMap(asMap)
+      if (asMap != null) return parseMoodFogMap(asMap, lenient)
       val s = (raw as? String)?.trim() ?: return false to null
       if (s.isEmpty()) return false to null
       val low = s.lowercase(Locale.ROOT)
@@ -1483,7 +1515,7 @@ class DaylightController {
           } catch (_: Throwable) {
             null
           } ?: return false to null
-        return parseMoodFogMap(parsed)
+        return parseMoodFogMap(parsed, lenient)
       }
       val ov = parseFogStringOverride(s) ?: return false to null
       return true to ov
@@ -1496,7 +1528,7 @@ class DaylightController {
     fun resolveFogOverride(raw: Any?, base: FogOptions?): FogOptions? {
       if (raw == null) return base?.copy()
       if (raw is String && raw.trim().isEmpty()) return base?.copy()
-      val parsed = parseMoodFogOverride(raw)
+      val parsed = parseMoodFogOverride(raw, lenient = true)
       if (!parsed.first) return base?.copy()
       return mergeMoodFog(base, true, parsed.second)
     }

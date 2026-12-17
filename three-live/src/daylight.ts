@@ -980,7 +980,10 @@ export function parseMoodSkyOverride(raw: unknown): SkyOverride | undefined {
   };
 }
 
-function parseMoodFogObj(r: Record<string, unknown>): FogOverride | null | undefined {
+function parseMoodFogObj(
+  r: Record<string, unknown>,
+  lenient = false,
+): FogOverride | null | undefined {
   let type: FogType | undefined;
   if (r['type'] !== undefined) {
     if (typeof r['type'] !== 'string') return undefined;
@@ -998,9 +1001,14 @@ function parseMoodFogObj(r: Record<string, unknown>): FogOverride | null | undef
     : typeof rawAh === 'boolean'
       ? rawAh
       : undefined;
-  const near = nonNegClamp(r['near'], 1e6);
-  const far = nonNegClamp(r['far'], 1e6);
-  const density = nonNegClamp(r['density'], 10);
+  const pn = (v: unknown, hi: number): number | undefined => {
+    if (!lenient) return nonNegClamp(v, hi);
+    const n = fin(v) ? v : typeof v === 'string' && v.trim() !== '' && fin(+v) ? +v : undefined;
+    return n !== undefined ? cl(n, 0, hi) : undefined;
+  };
+  const near = pn(r['near'], 1e6);
+  const far = pn(r['far'], 1e6);
+  const density = pn(r['density'], 10);
   if (
     type === undefined &&
     color === undefined &&
@@ -1061,9 +1069,10 @@ function parseFogStringOverride(s: string): FogOverride | undefined {
  */
 export function parseMoodFogOverride(
   raw: unknown,
+  lenient = false,
 ): FogOverride | null | undefined {
   if (raw === null || raw === false) return null;
-  if (isObj(raw)) return parseMoodFogObj(raw);
+  if (isObj(raw)) return parseMoodFogObj(raw, lenient);
   if (typeof raw !== 'string') return undefined;
   const s = raw.trim();
   if (!s) return undefined;
@@ -1071,7 +1080,7 @@ export function parseMoodFogOverride(
   if (s[0] === '{' && s[s.length - 1] === '}') {
     try {
       const j = JSON.parse(s);
-      return isObj(j) ? parseMoodFogObj(j) : undefined;
+      return isObj(j) ? parseMoodFogObj(j, lenient) : undefined;
     } catch {
       return undefined;
     }

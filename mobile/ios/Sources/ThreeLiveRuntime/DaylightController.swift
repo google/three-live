@@ -583,6 +583,8 @@ public final class DaylightController {
   public private(set) var solarOptions: XRSolarOptions?
   public private(set) var fogOptions: XRFogOptions?
   private var sceneFogOptions: XRFogOptions?
+  private var hasExplicitFogOverride: Bool = false
+  private var explicitFogOverride: XRFogOverride?
   private var activeMoodRaw: String?
 
   /// True whenever daylight is activated via `timeOfDay`, procedural `skyOptions`, or
@@ -798,19 +800,30 @@ public final class DaylightController {
 
   public func setFogOptions(_ opts: XRFogOptions?) {
     sceneFogOptions = opts
-    fogOptions = opts
+    if hasExplicitFogOverride {
+      fogOptions = Self.mergeMoodFog(
+        sceneFogOptions, hasOverride: true, override: explicitFogOverride)
+    } else {
+      fogOptions = opts
+    }
   }
 
   public func setFog(_ raw: String?) {
     guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+      hasExplicitFogOverride = false
+      explicitFogOverride = nil
       fogOptions = sceneFogOptions
       return
     }
-    let parsed = Self.parseMoodFogOverride(s)
+    let parsed = Self.parseMoodFogOverride(s, lenient: true)
     if parsed.hasOverride {
+      hasExplicitFogOverride = true
+      explicitFogOverride = parsed.value
       fogOptions = Self.mergeMoodFog(
         sceneFogOptions, hasOverride: true, override: parsed.value)
     } else {
+      hasExplicitFogOverride = false
+      explicitFogOverride = nil
       fogOptions = sceneFogOptions
     }
   }
@@ -1461,7 +1474,23 @@ public final class DaylightController {
       mode: mode, clouds: clouds, iblNeutrality: iblNeut, iblGroundLift: iblLift)
   }
 
-  private static func parseMoodFogDict(_ dict: [String: Any]) -> (hasOverride: Bool, value: XRFogOverride?) {
+  private static func parseFogNumber(_ raw: Any?, max hi: Double, lenient: Bool) -> Float? {
+    if !lenient { return nonNegFloat(raw, max: hi) }
+    if let v = XRJSON.number(raw), v.isFinite {
+      return Float(max(0.0, min(hi, v)))
+    }
+    if let s = raw as? String {
+      let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !t.isEmpty, let v = Double(t), v.isFinite {
+        return Float(max(0.0, min(hi, v)))
+      }
+    }
+    return nil
+  }
+
+  private static func parseMoodFogDict(
+    _ dict: [String: Any], lenient: Bool = false
+  ) -> (hasOverride: Bool, value: XRFogOverride?) {
     var fogType: XRFogType? = nil
     if dict.keys.contains("type") {
       guard let s = dict["type"] as? String else { return (false, nil) }
@@ -1480,9 +1509,9 @@ public final class DaylightController {
     let color = autoCol ? nil : normalizeFogHex(dict["color"])
     let autoMatch: Bool? =
       autoCol ? true : XRJSON.bool(nonNull(dict, "autoMatchHorizon", "auto_match_horizon"))
-    let near = nonNegFloat(dict["near"], max: 1e6)
-    let far = nonNegFloat(dict["far"], max: 1e6)
-    let density = nonNegFloat(dict["density"], max: 10.0)
+    let near = parseFogNumber(dict["near"], max: 1e6, lenient: lenient)
+    let far = parseFogNumber(dict["far"], max: 1e6, lenient: lenient)
+    let density = parseFogNumber(dict["density"], max: 10.0, lenient: lenient)
     if fogType == nil && color == nil && autoMatch == nil && near == nil && far == nil
       && density == nil
     {
@@ -1534,12 +1563,14 @@ public final class DaylightController {
   }
 
   /// Parses partial `mood.fog`, distinguishing absent/invalid `(false, nil)` from explicit suppress `(true, nil)`.
-  public static func parseMoodFogOverride(_ raw: Any?) -> (hasOverride: Bool, value: XRFogOverride?) {
+  public static func parseMoodFogOverride(
+    _ raw: Any?, lenient: Bool = false
+  ) -> (hasOverride: Bool, value: XRFogOverride?) {
     guard let r = raw, !(r is NSNull) else { return (true, nil) }
     if let b = XRJSON.bool(r) {
       return b ? (false, nil) : (true, nil)
     }
-    if let dict = r as? [String: Any] { return parseMoodFogDict(dict) }
+    if let dict = r as? [String: Any] { return parseMoodFogDict(dict, lenient: lenient) }
     guard let s = (r as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty
     else { return (false, nil) }
     let low = s.lowercased()
@@ -1548,7 +1579,7 @@ public final class DaylightController {
       guard let data = s.data(using: .utf8),
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
       else { return (false, nil) }
-      return parseMoodFogDict(obj)
+      return parseMoodFogDict(obj, lenient: lenient)
     }
     guard let ov = parseFogStringOverride(s) else { return (false, nil) }
     return (true, ov)
@@ -1561,7 +1592,7 @@ public final class DaylightController {
     if let s = r as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       return base
     }
-    let parsed = parseMoodFogOverride(r)
+    let parsed = parseMoodFogOverride(r, lenient: true)
     if !parsed.hasOverride { return base }
     return mergeMoodFog(base, hasOverride: true, override: parsed.value)
   }

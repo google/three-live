@@ -438,7 +438,7 @@ function readSceneSkyAndSolar(viewer: any, st: LightingViewerState): void {
 function resolveExplicitFog(raw: unknown): FogOverride | null | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
   if (typeof raw === 'string' && !raw.trim()) return undefined;
-  return parseMoodFogOverride(raw);
+  return parseMoodFogOverride(raw, true);
 }
 
 // tslint:disable-next-line:no-any

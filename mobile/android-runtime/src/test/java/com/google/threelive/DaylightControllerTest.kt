@@ -1063,5 +1063,24 @@ class DaylightControllerTest {
     assertEquals(10.0f, fLin.near!!, 1e-4f)
     assertEquals(100.0f, fLin.far!!, 1e-4f)
     assertEquals("#1a2b3c", fLin.color)
+
+    // P2-2: JSON numeric strings and negative clamping in explicit fog override.
+    ctrl.setFog("""{"type":"exp2","density":"0.005"}""")
+    assertEquals(0.005f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+    ctrl.setFog("""{"type":"exp2","density":-0.5}""")
+    assertEquals(0.0f, ctrl.effectiveFogOptions()!!.density!!, 1e-6f)
+
+    // P2-1: Explicit setFog("exp2") and setFog("off") persist across subsequent setFogOptions(sceneFog).
+    val preLoad = DaylightController()
+    preLoad.setFog("exp2")
+    preLoad.setFogOptions(sceneFog)
+    assertEquals(FogType.EXP2, preLoad.effectiveFogOptions()!!.type)
+    assertEquals(0.0025f, preLoad.effectiveFogOptions()!!.density!!, 1e-6f)
+    assertEquals("#1a2b3c", preLoad.effectiveFogOptions()!!.color)
+
+    val preOff = DaylightController()
+    preOff.setFog("off")
+    preOff.setFogOptions(sceneFog)
+    assertNull(preOff.effectiveFogOptions())
   }
 }

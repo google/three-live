@@ -2427,7 +2427,7 @@ pub fn batch_static_glb(
         let effective_recv = safe_meta.receive_shadow.or(inh.receive_shadow);
         let effective_bounds_ignore = safe_meta.bounds_ignore.unwrap_or(inh.bounds_ignore)
             || (inh.bounds_ignore && safe_meta.bounds_ignore != Some(false));
-        let effective_no_occlusion = safe_meta.no_occlusion.unwrap_or(inh.no_occlusion);
+        let mut effective_no_occlusion = safe_meta.no_occlusion.unwrap_or(inh.no_occlusion);
         let effective_section_cap = safe_meta.section_cap.or(inh.section_cap);
         let mut effective_wt = inh.walkthrough.clone();
         effective_wt.override_with(&safe_meta.walkthrough);
@@ -2449,6 +2449,10 @@ pub fn batch_static_glb(
                 let mesh_has_weights =
                     mesh.get("weights").and_then(Value::as_array).is_some_and(|w| !w.is_empty());
                 let mesh_meta_opt = parse_safe_extras(mesh.get("extras"));
+                if let Some(ref mm) = mesh_meta_opt {
+                    effective_no_occlusion =
+                        safe_meta.no_occlusion.or(mm.no_occlusion).unwrap_or(inh.no_occlusion);
+                }
                 let preserve_id_blocked = mode == BatchStaticMode::PreserveIds
                     && (effective_explicit_id
                         || !is_auto_generated_name(mesh_name)
@@ -2482,10 +2486,7 @@ pub fn batch_static_glb(
                         .bounds_ignore
                         .or(mesh_meta.bounds_ignore)
                         .unwrap_or(inh.bounds_ignore);
-                    let final_no_occlusion = safe_meta
-                        .no_occlusion
-                        .or(mesh_meta.no_occlusion)
-                        .unwrap_or(inh.no_occlusion);
+                    let final_no_occlusion = effective_no_occlusion;
                     let final_section_cap =
                         safe_meta.section_cap.or(mesh_meta.section_cap).or(inh.section_cap);
                     let mut final_wt = inh.walkthrough.clone();
@@ -4915,5 +4916,35 @@ mod tests {
             !diags.iter().any(|d| d.code == "TL201"),
             "unexpected TL201 warning on noOcclusion batch: {diags:?}"
         );
+
+        // P2-4: `mesh.extras.noOcclusion = true` on a parent node propagates to child nodes.
+        let mut b2 = TestGlbBuilder::new();
+        let mat2 = b2.add_material("OPAQUE");
+        let m_plain = b2.add_tri_mesh(Some(mat2), true, false, false);
+        let m_no_occ = b2.add_tri_mesh(Some(mat2), true, false, false);
+        b2.meshes[m_no_occ]["extras"] = json!({ "noOcclusion": true });
+        let child_mesh = b2.add_node(json!({ "mesh": m_plain, "translation": [0.2, 0.0, 0.0] }));
+        let parent_mesh = b2.add_node(json!({
+            "mesh": m_no_occ,
+            "translation": [0.0, 0.0, 0.0],
+            "children": [child_mesh]
+        }));
+        let raw2 = b2.build(vec![parent_mesh]);
+        let (out2, stats2) = batch_static_glb(&raw2, BatchStaticMode::Merge).unwrap();
+        assert_eq!(
+            stats2.output_batches, 1,
+            "parent + child inherit mesh.extras.noOcclusion=true: {stats2:?}"
+        );
+        assert_eq!(stats2.merged_primitives, 2);
+        let (gj2, _) = parse_glb_chunks(&out2).unwrap();
+        let b2_node = gj2["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n.get("name").and_then(Value::as_str).is_some_and(|s| s.starts_with("Batch_"))
+            })
+            .unwrap();
+        assert_eq!(b2_node["extras"]["noOcclusion"].as_bool(), Some(true));
     }
 }

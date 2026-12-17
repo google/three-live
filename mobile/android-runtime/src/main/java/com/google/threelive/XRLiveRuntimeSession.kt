@@ -561,6 +561,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val alphaCutoff: DoubleArray
   private val materialAlphaBlend: BooleanArray
   private val materialAlphaMask: BooleanArray
+  private val materialAlphaOpaque: BooleanArray
   private val materialClearcoat: FloatArray
   private val materialClearcoatRoughness: FloatArray
   private val materialEnvMapIntensity: Array<Float?>
@@ -935,6 +936,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     alphaCutoff = DoubleArray(m) { 0.5 }
     materialAlphaBlend = BooleanArray(m)
     materialAlphaMask = BooleanArray(m)
+    materialAlphaOpaque = BooleanArray(m) { true }
     materialClearcoat = FloatArray(m)
     materialClearcoatRoughness = FloatArray(m)
     materialEnvMapIntensity = arrayOfNulls(m)
@@ -1017,6 +1019,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val alphaModeStr = MiniJson.asString(mat["alphaMode"])
       materialAlphaBlend[i] = alphaModeStr == "BLEND"
       materialAlphaMask[i] = alphaModeStr == "MASK"
+      materialAlphaOpaque[i] = alphaModeStr == null || alphaModeStr == "OPAQUE"
       materialClearcoat[i] = materialExtensions[i].clearcoatFactor
       materialClearcoatRoughness[i] = materialExtensions[i].clearcoatRoughnessFactor
       val mExtras = MiniJson.asMap(mat["extras"])
@@ -1857,11 +1860,12 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /**
    * Returns `true` when [nodeIndex] uses `EXT_mesh_gpu_instancing` and represents foliage,
-   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
+   * cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, non-OPAQUE alpha < 0.99,
    * transmission > 0.01, or instance count == 0 / > 64), matching Web/Rust/iOS.
    */
   fun isNodeInstancedFoliage(nodeIndex: Int): Boolean {
     if (nodeIndex !in 0 until nodeCount || !nodeHasGpuInstancing[nodeIndex]) return false
+    // Cross-platform 64-instance cap (Web/Rust/iOS/Android).
     val cnt = nodeGpuInstanceCounts[nodeIndex]
     if (cnt == 0 || cnt > 64) return true
     val mi = nodeMesh[nodeIndex]
@@ -1872,7 +1876,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       if (
         materialAlphaMask[matIdx] ||
           materialAlphaBlend[matIdx] ||
-          baseColor[matIdx * 4 + 3] < 0.99 ||
+          (!materialAlphaOpaque[matIdx] && baseColor[matIdx * 4 + 3] < 0.99) ||
           materialExtensions[matIdx].transmissionFactor > 0.01f
       ) {
         return true

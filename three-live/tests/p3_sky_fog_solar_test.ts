@@ -937,6 +937,19 @@ async function run(): Promise<void> {
         fScene.fog.color.getHexString() === '1a2b3c',
       'R2: setFog("linear") switches mode, preserves color, and falls back to near=10/far=100',
     );
+    // P2-2: JSON numeric string and negative clamp parity with parseFogAttribute.
+    vFog.setFog('{"type":"exp2","density":"0.005"}');
+    assert(
+      fScene.fog instanceof THREE.FogExp2 &&
+        approx(fScene.fog.density, 0.005, 1e-6) &&
+        fScene.fog.color.getHexString() === '1a2b3c',
+      'P2-2: setFog JSON accepts numeric string density="0.005" and preserves color',
+    );
+    vFog.setFog('{"type":"exp2","density":-0.5}');
+    assert(
+      fScene.fog instanceof THREE.FogExp2 && approx(fScene.fog.density, 0, 1e-6),
+      'P2-2: setFog JSON clamps negative finite density to 0 (matching "exp2 -0.5")',
+    );
     // "off" still disables fog completely.
     vFog.setFog('off');
     assert(fScene.fog === null, 'R2: setFog("off") disables fog completely');

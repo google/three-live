@@ -1305,6 +1305,71 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
   );
   scene.remove(instParent);
 
+  // P1-1 regressions: InstancedMesh geometry swap (0.1m -> 6m), in-place position mutation, and custom raycast.
+  const swapInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.1, 0.1, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  swapInst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, 2.0));
+  swapInst.instanceMatrix.needsUpdate = true;
+  scene.add(swapInst);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'tiny 0.1m InstancedMesh does not occlude full mirror quad',
+  );
+  // Swap geometry in-place to 6m wall without changing instanceMatrix version.
+  swapInst.geometry = new THREE.BoxGeometry(6, 4, 0.2);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh geometry swap (0.1m -> 6m) recomputes bounding box and occludes',
+  );
+  // Swap back to 0.1m geometry, render (caches tight 0.1m AABB), then mutate position buffer in-place to 6m.
+  const mutGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+  swapInst.geometry = mutGeo;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    1,
+    'swapping back to 0.1m InstancedMesh unoccludes mirror',
+  );
+  const posAttr = mutGeo.attributes.position as THREE.BufferAttribute;
+  for (let vi = 0; vi < posAttr.count; vi++) {
+    posAttr.setXYZ(vi, posAttr.getX(vi) * 60, posAttr.getY(vi) * 40, posAttr.getZ(vi) * 2);
+  }
+  posAttr.needsUpdate = true;
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh in-place position buffer mutation refreshes geometry & instance AABB and occludes',
+  );
+  // Custom own-property raycast on InstancedMesh falls into unbounded fallback (not pruned by stale AABB).
+  const tinyCustom = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.1, 0.1, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x444444}),
+    1,
+  );
+  tinyCustom.setMatrixAt(0, new THREE.Matrix4().makeTranslation(50, 1.5, 2.0));
+  tinyCustom.instanceMatrix.needsUpdate = true;
+  let customRcCalls = 0;
+  // tslint:disable-next-line:no-any
+  (tinyCustom as any).raycast = (_rc: any, hits: any[]) => {
+    customRcCalls++;
+    hits.push({distance: 2.0, object: tinyCustom});
+  };
+  scene.remove(swapInst);
+  scene.add(tinyCustom);
+  scene.updateMatrixWorld(true);
+  assert.strictEqual(
+    ctrl.render(renderer, scene, cam, false, false),
+    0,
+    'P1-1: InstancedMesh with custom own-property raycast routes through unbounded fallback and occludes',
+  );
+  assert.ok(customRcCalls > 0, 'P1-1: custom InstancedMesh raycast was invoked');
+  scene.remove(tinyCustom);
+
   ctrl.dispose();
   check(true, 'Accelerated mirror occlusion: dirty cache, last-blocker, last-open-ray, SAH TLAS/BLAS, INT16, cull sides, child prune, ancestor noOcclusion & InstancedMesh foliage guard');
 }

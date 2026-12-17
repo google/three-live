@@ -857,4 +857,106 @@ class PlanarMirrorControllerTest {
     assertTrue(occ.setOccluderVisible("SolidOverrideWall", false))
     assertFalse(occ.isMirrorOccluded("bath", eye, center, quad))
   }
+
+  @Test
+  fun opaqueGpuInstancedOccluderTransformsAndNoOriginPhantom() {
+    // Minimal 6x4 +Z quad at local origin (0,0,0) + 2-instance TRANSLATION = [[0,0,2], [5,0,2]].
+    val posFloats =
+      floatArrayOf(
+        -3f, -2f, 0f,
+        3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, -2f, 0f,
+        3f, 2f, 0f,
+        -3f, 2f, 0f,
+      )
+    val instTransFloats =
+      floatArrayOf(
+        0f, 0f, 2f,
+        5f, 0f, 2f,
+      )
+    val posBytes = posFloats.size * 4
+    val transBytes = instTransFloats.size * 4
+    val totalBytes = posBytes + transBytes
+    val bb = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
+    for (f in posFloats) bb.putFloat(f)
+    for (f in instTransFloats) bb.putFloat(f)
+    val bin = bb.array()
+
+    val gltfJson =
+      """{
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "buffers": [{ "byteLength": $totalBytes }],
+        "bufferViews": [
+          { "buffer": 0, "byteOffset": 0, "byteLength": $posBytes },
+          { "buffer": 0, "byteOffset": $posBytes, "byteLength": $transBytes }
+        ],
+        "accessors": [
+          { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-3, -2, 0], "max": [3, 2, 0] },
+          { "bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3" }
+        ],
+        "materials": [
+          {
+            "name": "OpaqueWithLowAlphaFactor",
+            "alphaMode": "OPAQUE",
+            "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.5, 0.5, 0.4] }
+          }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] }
+        ],
+        "nodes": [
+          {
+            "name": "InstancedWall",
+            "mesh": 0,
+            "extensions": { "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 1 } } }
+          }
+        ]
+      }"""
+
+    val index = GltfSceneIndex(gltfJson, bin)
+    val session = XRLiveRuntimeSession(gltfJson)
+    // OPAQUE ignores baseColorFactor[3] per glTF 2.0 -> not flagged as foliage.
+    assertFalse(index.isNodeInstancedFoliage(0))
+    assertFalse(session.isNodeInstancedFoliage(0))
+    assertEquals(2, index.gpuInstanceMatricesForNode(0)?.size)
+
+    val occ = PlanarMirrorOcclusionIndex()
+    assertEquals(2, occ.loadOccludersFromSceneIndex(index))
+
+    // Mirror at z=0 viewed from z=4 is occluded by instance 0 at (0, 0, 2).
+    val qOrigin =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(-1.0, -1.0, 0.0),
+        pb = doubleArrayOf(1.0, -1.0, 0.0),
+        pc = doubleArrayOf(-1.0, 1.0, 0.0),
+      )
+    assertTrue(
+      occ.isMirrorOccluded("m_z0", doubleArrayOf(0.0, 0.0, 4.0), doubleArrayOf(0.0, 0.0, 0.0), qOrigin)
+    )
+
+    // Mirror at z=-2 viewed from z=1 (ray crosses z=0) must NOT be occluded — no phantom at origin!
+    val qBack =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(-1.0, -1.0, -2.0),
+        pb = doubleArrayOf(1.0, -1.0, -2.0),
+        pc = doubleArrayOf(-1.0, 1.0, -2.0),
+      )
+    assertFalse(
+      occ.isMirrorOccluded("m_back", doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, -2.0), qBack)
+    )
+
+    // Mirror at x=5, z=0 viewed from (5, 0, 4) is occluded by instance 1 at (5, 0, 2).
+    val qRight =
+      PlanarMirrorQuad(
+        pa = doubleArrayOf(4.0, -1.0, 0.0),
+        pb = doubleArrayOf(6.0, -1.0, 0.0),
+        pc = doubleArrayOf(4.0, 1.0, 0.0),
+      )
+    assertTrue(
+      occ.isMirrorOccluded("m_right", doubleArrayOf(5.0, 0.0, 4.0), doubleArrayOf(5.0, 0.0, 0.0), qRight)
+    )
+  }
 }

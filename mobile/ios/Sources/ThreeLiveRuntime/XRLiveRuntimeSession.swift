@@ -485,6 +485,7 @@ public final class XRLiveRuntimeSession {
     var alphaCutoff = 0.5
     var alphaBlend = false
     var alphaMask = false
+    var alphaOpaque = true
     var doubleSided = false
     var clearcoat = 0.0
     var clearcoatRoughness = 0.0
@@ -785,6 +786,7 @@ public final class XRLiveRuntimeSession {
   private var nodes: [NodeState] = []
   private var hasExplicitShadowCaster = false
   private var nodeInstanceCounts: [Int] = []
+  private var nodeInstanceMatrices: [Int: [simd_double4x4]] = [:]
   private var parentOf: [Int: Int] = [:]
   private var materials: [MaterialData] = []
   private var meshDefaultMaterials: [[Int]] = []
@@ -1403,6 +1405,7 @@ public final class XRLiveRuntimeSession {
         let alphaModeStr = XRJSON.string(m["alphaMode"])
         mat.alphaBlend = alphaModeStr == "BLEND"
         mat.alphaMask = alphaModeStr == "MASK"
+        mat.alphaOpaque = alphaModeStr == nil || alphaModeStr == "OPAQUE"
         mat.doubleSided = XRJSON.bool(m["doubleSided"]) == true
         let parsedExts = XRMaterialExtensionsState.parseMaterial(m)
         mat.extensions = parsedExts
@@ -2285,17 +2288,31 @@ public final class XRLiveRuntimeSession {
     return false
   }
 
+  /// Returns `true` when node `index` uses `EXT_mesh_gpu_instancing`.
+  public func isGpuInstancedNode(_ index: Int) -> Bool {
+    index >= 0 && index < nodes.count && nodes[index].hasGpuInstancing
+  }
+
+  /// Returns decoded local `EXT_mesh_gpu_instancing` TRS matrices (`1...64` instances) for node
+  /// `index`, or `nil` when un-instanced, outside the 64-instance cap, or backed by invalid/missing data.
+  public func gpuInstanceMatrices(forNode index: Int) -> [simd_double4x4]? {
+    nodeInstanceMatrices[index]
+  }
+
   /// Returns `true` when node `index` uses `EXT_mesh_gpu_instancing` and represents foliage,
-  /// cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, alpha < 0.99,
-  /// transmission > 0.01, or instance count == 0 / > 64), matching Web `planar-mirror-core.ts`.
+  /// cutout, translucent, or dense scatter geometry (`MASK`/`BLEND`, non-OPAQUE alpha < 0.99,
+  /// transmission > 0.01, or instance count == 0 / > 64), matching Web/Rust/Android.
   public func isInstancedFoliageNode(_ index: Int) -> Bool {
     guard index >= 0, index < nodes.count, nodes[index].hasGpuInstancing else { return false }
+    // Cross-platform 64-instance cap (Web/Rust/iOS/Android).
     if let cnt = nodes[index].gpuInstanceCount, cnt <= 0 || cnt > 64 { return true }
     guard let mi = nodes[index].mesh, mi < meshMaterials.count else { return false }
     for matIdx in meshMaterials[mi] {
       guard matIdx >= 0, matIdx < materials.count else { continue }
       let m = materials[matIdx]
-      if m.alphaMask || m.alphaBlend || m.baseColor.w < 0.99 || m.extensions.transmissionFactor > 0.01 {
+      if m.alphaMask || m.alphaBlend || (!m.alphaOpaque && m.baseColor.w < 0.99)
+        || m.extensions.transmissionFactor > 0.01
+      {
         return true
       }
     }
@@ -2303,12 +2320,20 @@ public final class XRLiveRuntimeSession {
   }
 
   /// Returns `true` when node `index` has at least one opaque primitive material for mirror occlusion.
+  /// Per glTF 2.0, `baseColorFactor[3]` is ignored when `alphaMode` is `"OPAQUE"` (or omitted).
   public func isNodeMirrorOccluderOpaque(_ index: Int) -> Bool {
     guard index >= 0, index < nodes.count, let mi = nodes[index].mesh, mi < meshMaterials.count
     else { return true }
     let mats = meshMaterials[mi]
     if mats.isEmpty { return true }
-    return mats.contains { !isGlassMaterial($0) }
+    return mats.contains { matIdx in
+      guard matIdx >= 0, matIdx < materials.count else { return true }
+      let mat = materials[matIdx]
+      let translucent =
+        mat.alphaBlend || (!mat.alphaOpaque && mat.baseColor.w < 0.99)
+        || mat.extensions.transmissionFactor > 0.01
+      return !translucent
+    }
   }
 
   /// Returns `true` when any primitive material of node `index` declares `doubleSided: true`.
@@ -3470,6 +3495,160 @@ public final class XRLiveRuntimeSession {
           )
         }
       }
+    }
+
+    // Decode per-instance TRS matrices for solid opaque EXT_mesh_gpu_instancing nodes (1...64 instances).
+    func readInstVec(_ accIdx: Int, expectedType: String, comps: Int) -> [Double]? {
+      guard accIdx >= 0, accIdx < rawAccessors.count,
+        let acc = XRJSON.object(rawAccessors[accIdx]),
+        acc["sparse"] == nil || acc["sparse"] is NSNull,
+        XRJSON.string(acc["type"]) == expectedType,
+        let compType = exactNonNegInt(acc["componentType"]),
+        let count = exactNonNegInt(acc["count"]),
+        count > 0, count <= 64,
+        let bvIdx = exactNonNegInt(acc["bufferView"]),
+        let resolved = resolveBufferView(bvIdx)
+      else { return nil }
+      let compSize: Int
+      switch compType {
+      case 5120, 5121: compSize = 1
+      case 5122, 5123: compSize = 2
+      case 5126: compSize = 4
+      default: return nil
+      }
+      let elemBytes = comps * compSize
+      let stride = resolved.stride > 0 ? resolved.stride : elemBytes
+      guard stride >= elemBytes, stride <= 4096,
+        let accOff = optionalExactInt(acc, "byteOffset"),
+        accOff <= resolved.data.count
+      else { return nil }
+      let span = Int64(count - 1) * Int64(stride) + Int64(elemBytes)
+      guard span <= Int64(resolved.data.count - accOff) else { return nil }
+      let normalized = XRJSON.bool(acc["normalized"]) == true
+      let data = resolved.data
+      var out = [Double]()
+      out.reserveCapacity(count * comps)
+      for idx in 0..<count {
+        let baseOff = accOff + idx * stride
+        for c in 0..<comps {
+          let o = baseOff + c * compSize
+          let val: Double
+          switch compType {
+          case 5126:
+            val = Double(Float(bitPattern: readU32LE(data, at: o)))
+          case 5120:
+            val = Self.denormalizeAccessorValue(
+              Double(Int8(bitPattern: data[data.startIndex + o])),
+              componentType: 5120,
+              normalized: normalized
+            )
+          case 5121:
+            val = Self.denormalizeAccessorValue(
+              Double(data[data.startIndex + o]),
+              componentType: 5121,
+              normalized: normalized
+            )
+          case 5122:
+            val = Self.denormalizeAccessorValue(
+              Double(Int16(bitPattern: readU16LE(data, at: o))),
+              componentType: 5122,
+              normalized: normalized
+            )
+          case 5123:
+            val = Self.denormalizeAccessorValue(
+              Double(readU16LE(data, at: o)),
+              componentType: 5123,
+              normalized: normalized
+            )
+          default:
+            return nil
+          }
+          guard val.isFinite else { return nil }
+          out.append(val)
+        }
+      }
+      return out
+    }
+
+    let rawNodes = Array((XRJSON.array(root["nodes"]) ?? []).prefix(nodes.count))
+    for i in 0..<rawNodes.count {
+      guard nodes[i].hasGpuInstancing else { continue }
+      if let cnt = nodes[i].gpuInstanceCount, cnt <= 0 || cnt > 64 { continue }
+      guard let nodeObj = XRJSON.object(rawNodes[i]),
+        let exts = XRJSON.object(nodeObj["extensions"]),
+        let instExt = XRJSON.object(exts["EXT_mesh_gpu_instancing"]),
+        let instAttrs = XRJSON.object(instExt["attributes"])
+      else { continue }
+
+      let hasT = instAttrs["TRANSLATION"] != nil && !(instAttrs["TRANSLATION"] is NSNull)
+      let hasR = instAttrs["ROTATION"] != nil && !(instAttrs["ROTATION"] is NSNull)
+      let hasS = instAttrs["SCALE"] != nil && !(instAttrs["SCALE"] is NSNull)
+      guard hasT || hasR || hasS else { continue }
+
+      var tVals: [Double]? = nil
+      var rVals: [Double]? = nil
+      var sVals: [Double]? = nil
+      var count: Int? = nil
+
+      if hasT {
+        guard let ai = exactNonNegInt(instAttrs["TRANSLATION"]),
+          let vals = readInstVec(ai, expectedType: "VEC3", comps: 3)
+        else { continue }
+        tVals = vals
+        count = vals.count / 3
+      }
+      if hasR {
+        guard let ai = exactNonNegInt(instAttrs["ROTATION"]),
+          let vals = readInstVec(ai, expectedType: "VEC4", comps: 4)
+        else { continue }
+        let c = vals.count / 4
+        if let prev = count, prev != c { continue }
+        rVals = vals
+        count = c
+      }
+      if hasS {
+        guard let ai = exactNonNegInt(instAttrs["SCALE"]),
+          let vals = readInstVec(ai, expectedType: "VEC3", comps: 3)
+        else { continue }
+        let c = vals.count / 3
+        if let prev = count, prev != c { continue }
+        sVals = vals
+        count = c
+      }
+      guard let instCount = count, instCount > 0, instCount <= 64 else { continue }
+
+      var mats = [simd_double4x4]()
+      mats.reserveCapacity(instCount)
+      for k in 0..<instCount {
+        let tx = tVals != nil ? tVals![k * 3] : 0.0
+        let ty = tVals != nil ? tVals![k * 3 + 1] : 0.0
+        let tz = tVals != nil ? tVals![k * 3 + 2] : 0.0
+        var qx = rVals != nil ? rVals![k * 4] : 0.0
+        var qy = rVals != nil ? rVals![k * 4 + 1] : 0.0
+        var qz = rVals != nil ? rVals![k * 4 + 2] : 0.0
+        var qw = rVals != nil ? rVals![k * 4 + 3] : 1.0
+        let qLen = sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+        if qLen > 1e-8 {
+          qx /= qLen; qy /= qLen; qz /= qLen; qw /= qLen
+        } else {
+          qx = 0.0; qy = 0.0; qz = 0.0; qw = 1.0
+        }
+        let sx = sVals != nil ? sVals![k * 3] : 1.0
+        let sy = sVals != nil ? sVals![k * 3 + 1] : 1.0
+        let sz = sVals != nil ? sVals![k * 3 + 2] : 1.0
+        let xx = qx * qx, yy = qy * qy, zz = qz * qz
+        let xy = qx * qy, xz = qx * qz, yz = qy * qz
+        let wx = qw * qx, wy = qw * qy, wz = qw * qz
+        mats.append(
+          simd_double4x4(
+            SIMD4<Double>((1.0 - 2.0 * (yy + zz)) * sx, (2.0 * (xy + wz)) * sx, (2.0 * (xz - wy)) * sx, 0.0),
+            SIMD4<Double>((2.0 * (xy - wz)) * sy, (1.0 - 2.0 * (xx + zz)) * sy, (2.0 * (yz + wx)) * sy, 0.0),
+            SIMD4<Double>((2.0 * (xz + wy)) * sz, (2.0 * (yz - wx)) * sz, (1.0 - 2.0 * (xx + yy)) * sz, 0.0),
+            SIMD4<Double>(tx, ty, tz, 1.0)
+          )
+        )
+      }
+      nodeInstanceMatrices[i] = mats
     }
   }
 

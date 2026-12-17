@@ -2439,13 +2439,34 @@ class PlanarMirrorOcclusionIndex {
       if (index.isNodeInstancedFoliage(i)) continue
       val bvh = index.collisionBvhForNode(i) ?: continue
       val wm = index.computeNodeWorldMatrix(i, includeHidden = true) ?: continue
-      val id = if (usedIds.add(rawName)) rawName else "$rawName#$i"
       val noOcc = index.isNodeNoOcclusion(i)
       val vis = index.isNodeEffectivelyVisible(i)
       val opaque = index.isNodeMirrorOccluderOpaque(i)
       val cull =
         if (index.isNodeDoubleSided(i)) PlanarMirrorOccluderCullMode.DOUBLE
         else PlanarMirrorOccluderCullMode.FRONT
+      if (index.isNodeGpuInstanced(i)) {
+        val instMats = index.gpuInstanceMatricesForNode(i)
+        if (instMats.isNullOrEmpty()) continue
+        for ((instIdx, instLocal) in instMats.withIndex()) {
+          val instWm = XRSpatialMath.mat4Multiply(wm, instLocal, DoubleArray(16))
+          val baseId = "$rawName#inst$instIdx"
+          val instId = if (usedIds.add(baseId)) baseId else "$rawName#${i}_inst$instIdx"
+          list.add(
+            PlanarMirrorOccluderMesh(
+              id = instId,
+              bvh = bvh,
+              worldMatrix = instWm,
+              visible = vis,
+              noOcclusion = noOcc,
+              opaque = opaque,
+              cullMode = cull,
+            )
+          )
+        }
+        continue
+      }
+      val id = if (usedIds.add(rawName)) rawName else "$rawName#$i"
       list.add(
         PlanarMirrorOccluderMesh(
           id = id,
