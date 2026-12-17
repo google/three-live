@@ -310,11 +310,24 @@ class Audit2MaterialTest {
               "texCoord": 0,
               "extensions": {"KHR_texture_transform": {"texCoord": 1, "scale": [2.0, 2.0]}}
             },
-            "occlusionTexture": {"index": 0, "texCoord": 1}
+            "occlusionTexture": {"index": 0, "texCoord": 1},
+            "extensions": {
+              "MOZ_lightmap": {"index": 0, "intensity": 1.25}
+            },
+            "extras": {
+              "xr": {
+                "lightMapMoods": {
+                  "night": {"index": 0, "intensity": 0.5}
+                }
+              }
+            }
           },
           {
             "name": "OpaqueDefault",
-            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]},
+            "extensions": {
+              "MOZ_lightmap": {"index": 0}
+            }
           }
         ]
       }
@@ -332,6 +345,19 @@ class Audit2MaterialTest {
       1,
       slots[0].texture(TextureSlot.NORMAL)?.texCoord,
     )
+    assertEquals(
+      "MOZ_lightmap without explicit texCoord inherits defaultLmTc (1 with TEXCOORD_1)",
+      1,
+      slots[0].texture(TextureSlot.LIGHT_MAP)?.texCoord,
+    )
+    assertEquals(1, slots[0].lightMapTexCoord)
+    assertEquals(1, slots[0].lightMapMoods["night"]?.texture?.texCoord)
+    assertEquals(
+      "MOZ_lightmap without TEXCOORD_1 inherits defaultLmTc (0)",
+      0,
+      slots[1].texture(TextureSlot.LIGHT_MAP)?.texCoord,
+    )
+    assertEquals(0, slots[1].lightMapTexCoord)
 
     val index = GltfSceneIndex(json)
     assertTrue(index.materialAlphaMask[0])

@@ -273,3 +273,52 @@ fn test_alpha_test_mask_glb_usdz_and_render_cutout_parity() {
     );
     assert!(usda.contains("float outputs:a"), "USDZ DiffuseTexture must declare outputs:a");
 }
+
+#[test]
+fn test_raw_extract_opacity_node_and_uv0_lightmap_transform_parity() {
+    let script = r#"
+        const lmTex = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1);
+        lmTex.repeat.set(2, 3);
+        lmTex.needsUpdate = true;
+
+        // Mesh without uv1: lightMap resolves to channel 0 -> raw_uvs gets repeat (2, 3).
+        const lmMat = new THREE.MeshStandardMaterial({
+            name: 'Uv0LightMap',
+            lightMap: lmTex,
+        });
+        scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), lmMat));
+
+        // Material with opacityNode + alphaTest: BLEND must win over MASK on raw extract too.
+        const opMat = new THREE.MeshStandardMaterial({
+            name: 'OpacityNodeMat',
+            alphaTest: 0.4,
+        });
+        opMat.opacityNode = THREE.TSL.float(0.6);
+        scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), opMat));
+    "#;
+
+    let raw_sg = validate_three_script(script).expect("validate_three_script raw path");
+    let lm_mesh = &raw_sg.meshes[0];
+    assert!(lm_mesh.uvs1.is_empty(), "mesh 0 has no uv1");
+    let max_u = lm_mesh.uvs.iter().map(|uv| uv[0]).fold(0.0f32, f32::max);
+    let max_v = lm_mesh.uvs.iter().map(|uv| uv[1]).fold(0.0f32, f32::max);
+    assert!(
+        (max_u - 2.0).abs() < 1e-4 && (max_v - 3.0).abs() < 1e-4,
+        "lightMap repeat (2,3) without uv1 must transform uv0; got max=({max_u}, {max_v})"
+    );
+
+    let op_mat = raw_sg.materials.iter().find(|m| m.name == "OpacityNodeMat").unwrap();
+    assert!(op_mat.alpha_blend, "opacityNode must set alpha_blend=true on raw extract");
+    assert!(!op_mat.alpha_mask, "opacityNode BLEND must override alphaTest MASK on raw extract");
+
+    let glb = transcode_three_to_glb(script).expect("compile to GLB");
+    let gltf = parse_glb_json(&glb);
+    let gltf_op = gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"].as_str() == Some("OpacityNodeMat"))
+        .unwrap();
+    assert_eq!(gltf_op["alphaMode"].as_str(), Some("BLEND"));
+    assert!(gltf_op.get("alphaCutoff").is_none());
+}

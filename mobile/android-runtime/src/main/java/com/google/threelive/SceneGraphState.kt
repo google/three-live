@@ -282,7 +282,7 @@ class MaterialTextureSlots(
       val rawSmps = MiniJson.asList(root["samplers"]) ?: emptyList()
       val rawImgs = MiniJson.asList(root["images"]) ?: emptyList()
 
-      fun parseSlot(obj: Map<String, Any?>?): TextureState? {
+      fun parseSlot(obj: Map<String, Any?>?, defaultTexCoord: Int = 0): TextureState? {
         if (obj == null) return null
         val texIdx = intOrNull(obj["index"]) ?: return null
         if (texIdx !in rawTexs.indices) return null
@@ -305,7 +305,7 @@ class MaterialTextureSlots(
         val tf = MiniJson.asMap(exts?.get("KHR_texture_transform"))
         val xtTc = intOrNull(tf?.get("texCoord"))?.takeIf { it >= 0 }
         val baseTc = intOrNull(obj["texCoord"])?.takeIf { it >= 0 }
-        val slotTexCoord = xtTc ?: baseTc ?: 0
+        val slotTexCoord = xtTc ?: baseTc ?: defaultTexCoord
         if (tf != null) {
           (tf["rotation"] as? Number)?.toDouble()?.let { sampler = sampler.withRotation(it) }
           val sc = MiniJson.asList(tf["scale"])
@@ -440,18 +440,10 @@ class MaterialTextureSlots(
               )
             }
             MiniJson.asMap(exts["MOZ_lightmap"])?.let { lm ->
-              val lmTex = parseSlot(lm)
+              val lmTex = parseSlot(lm, defaultTexCoord = defaultLmTc)
               if (lmTex != null) {
                 matSlots.setTexture(TextureSlot.LIGHT_MAP, lmTex)
-                val lmXt = MiniJson.asMap(MiniJson.asMap(lm["extensions"])?.get("KHR_texture_transform"))
-                val xtTc = intOrNull(lmXt?.get("texCoord"))
-                val tc = intOrNull(lm["texCoord"])
-                matSlots.lightMapTexCoord =
-                  when {
-                    xtTc != null && xtTc >= 0 -> xtTc
-                    tc != null && tc >= 0 -> tc
-                    else -> defaultLmTc
-                  }
+                matSlots.lightMapTexCoord = lmTex.texCoord
                 val rawInt = (lm["intensity"] as? Number)?.toDouble()
                 matSlots.lightMapIntensity =
                   if (rawInt != null && rawInt.isFinite()) maxOf(0.0, rawInt) else 1.0
@@ -476,16 +468,8 @@ class MaterialTextureSlots(
                 continue
               }
               val mDef = MiniJson.asMap(moodsObj[moodName]) ?: continue
-              val mTex = parseSlot(mDef) ?: continue
-              val mXt = MiniJson.asMap(MiniJson.asMap(mDef["extensions"])?.get("KHR_texture_transform"))
-              val xtTc = intOrNull(mXt?.get("texCoord"))
-              val rawTc = intOrNull(mDef["texCoord"])
-              val tc =
-                when {
-                  xtTc != null && xtTc >= 0 -> xtTc
-                  rawTc != null && rawTc >= 0 -> rawTc
-                  else -> defaultLmTc
-                }
+              val mTex = parseSlot(mDef, defaultTexCoord = defaultLmTc) ?: continue
+              val tc = mTex.texCoord
               val rawInt = (mDef["intensity"] as? Number)?.toDouble()
               val intensity =
                 if (rawInt != null && rawInt.isFinite()) maxOf(0.0, rawInt)

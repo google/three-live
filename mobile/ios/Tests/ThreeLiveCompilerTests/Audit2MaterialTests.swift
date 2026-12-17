@@ -282,10 +282,23 @@ final class Audit2MaterialTests: XCTestCase {
             "extensions": ["KHR_texture_transform": ["texCoord": 1, "scale": [2.0, 2.0]]],
           ],
           "occlusionTexture": ["index": 0, "texCoord": 1],
+          "extensions": [
+            "MOZ_lightmap": ["index": 0, "intensity": 1.25]
+          ],
+          "extras": [
+            "xr": [
+              "lightMapMoods": [
+                "night": ["index": 0, "intensity": 0.5]
+              ]
+            ]
+          ],
         ],
         [
           "name": "OpaqueDefault",
           "pbrMetallicRoughness": ["baseColorFactor": [1, 1, 1, 1]],
+          "extensions": [
+            "MOZ_lightmap": ["index": 0]
+          ],
         ],
       ],
     ]
@@ -298,6 +311,15 @@ final class Audit2MaterialTests: XCTestCase {
     XCTAssertEqual(
       slots[0].texture(for: .normal)?.texCoord, 1,
       "KHR_texture_transform.texCoord overrides TextureInfo.texCoord")
+    XCTAssertEqual(
+      slots[0].texture(for: .lightMap)?.texCoord, 1,
+      "MOZ_lightmap without explicit texCoord inherits defaultLmTc (1 with TEXCOORD_1)")
+    XCTAssertEqual(slots[0].lightMapTexCoord, 1)
+    XCTAssertEqual(slots[0].lightMapMoods["night"]?.texCoord, 1)
+    XCTAssertEqual(
+      slots[1].texture(for: .lightMap)?.texCoord, 0,
+      "MOZ_lightmap without TEXCOORD_1 inherits defaultLmTc (0)")
+    XCTAssertEqual(slots[1].lightMapTexCoord, 0)
 
     let session = XRLiveRuntimeSession(gltf: gltf)
     let mat0 = try XCTUnwrap(session.material(at: 0))

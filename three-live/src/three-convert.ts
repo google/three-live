@@ -4734,10 +4734,31 @@ function serializeScene(
           if (!allPrimsWm) {
             addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
           }
-          const uv1Attr = geo.attributes.uv1 ?? geo.attributes.uv2;
+          const matUsesCh2 = (mm: any): boolean => {
+            if (!mm || typeof mm !== 'object') return false;
+            for (const k of ['map', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'emissiveMap', 'aoMap', 'lightMap']) {
+              if (mm[k]?.channel === 2) return true;
+            }
+            for (const [, e] of lightmapMoodEntries(mm.userData?.xr?.lightMapMoods)) {
+              const t = e && typeof e === 'object' && 'map' in e ? e.map : e;
+              if (e?.texCoord === 2 || t?.channel === 2) return true;
+            }
+            return false;
+          };
+          const hasUv1Attr = Boolean(geo.attributes.uv1);
+          const rawVarMats =
+            obj.userData?.variants && typeof obj.userData.variants === 'object'
+              ? Object.values(obj.userData.variants)
+              : [];
+          const uv2IsCh2 =
+            !hasUv1Attr &&
+            Boolean(geo.attributes.uv2) &&
+            (baseOmList.some(matUsesCh2) || rawVarMats.some(matUsesCh2));
+          const uv1Attr = uv2IsCh2 ? undefined : (geo.attributes.uv1 ?? geo.attributes.uv2);
+          const uv2Attr = hasUv1Attr || uv2IsCh2 ? geo.attributes.uv2 : undefined;
           for (const [attr, name] of [
             [uv1Attr, 'TEXCOORD_1'],
-            [geo.attributes.uv1 && geo.attributes.uv2, 'TEXCOORD_2'],
+            [uv2Attr, 'TEXCOORD_2'],
             [geo.attributes.uv3, 'TEXCOORD_3'],
           ] as const) {
             if (attr && (attr.itemSize === undefined || attr.itemSize === 2)) {
@@ -9394,22 +9415,12 @@ export function extractMeshesFromGLB(
   const gltfTextures = gltf.textures || [];
   const gltfImages = gltf.images || [];
   const gltfSamplers = gltf.samplers || [];
-  const maxSceneNodes = securityLimits.maxMeshes * 4;
-  if (nodes.length > maxSceneNodes) {
-    throw new Error(
-      `GLB node count (${nodes.length}) exceeds MAX_SCENE_NODES (${maxSceneNodes})`,
-    );
-  }
-  if (meshes.length > securityLimits.maxMeshes) {
-    throw new Error(
-      `GLB mesh count (${meshes.length}) exceeds MAX_MESHES (${securityLimits.maxMeshes})`,
-    );
-  }
-  if (gltfImages.length > securityLimits.maxTextures) {
-    throw new Error(
-      `GLB image count (${gltfImages.length}) exceeds MAX_TEXTURES (${securityLimits.maxTextures})`,
-    );
-  }
+  const checkCount = (len: number, max: number, label: string, cap: string) => {
+    if (len > max) throw new Error(`GLB ${label} count (${len}) exceeds ${cap} (${max})`);
+  };
+  checkCount(nodes.length, securityLimits.maxMeshes * 4, 'node', 'MAX_SCENE_NODES');
+  checkCount(meshes.length, securityLimits.maxMeshes, 'mesh', 'MAX_MESHES');
+  checkCount(gltfImages.length, securityLimits.maxTextures, 'image', 'MAX_TEXTURES');
   let extractedMeshes = 0;
   let extractedVertices = 0;
   let extractedIndices = 0;
@@ -9558,8 +9569,18 @@ export function extractMeshesFromGLB(
     }
   }
 
-  const typeComps = (typeName: string | undefined): number =>
-    ({SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16}[typeName || ''] || 1);
+  const typeComps = (t: string | undefined): number =>
+    t === 'VEC2'
+      ? 2
+      : t === 'VEC3'
+        ? 3
+        : t === 'VEC4' || t === 'MAT2'
+          ? 4
+          : t === 'MAT3'
+            ? 9
+            : t === 'MAT4'
+              ? 16
+              : 1;
 
   function getBufferSlice(accessorIndex: number): {
     acc: any;
@@ -9681,6 +9702,21 @@ export function extractMeshesFromGLB(
     iCount: number;
     base: Omit<USDAMeshData, 'name' | 'xrTraits' | 'invisible'>;
   }
+  const mulRgb = (
+    src: Float32Array,
+    r: number,
+    g: number,
+    b: number,
+    inPlace: boolean,
+  ): Float32Array => {
+    const dst = inPlace ? src : new Float32Array(src.length);
+    for (let i = 0; i < src.length; i += 3) {
+      dst[i] = src[i]! * r;
+      dst[i + 1] = src[i + 1]! * g;
+      dst[i + 2] = src[i + 2]! * b;
+    }
+    return dst;
+  };
   const extractedPrimCache = new Map<number, CachedExtractedPrim[]>();
 
   function extractPrimitives(
@@ -10005,20 +10041,9 @@ export function extractMeshesFromGLB(
       }
 
       if (colors) {
-        const cr = color[0];
-        const cg = color[1];
-        const cb = color[2];
+        const [cr, cg, cb] = color;
         if (cr !== 1 || cg !== 1 || cb !== 1) {
-          const dst =
-            colors.buffer === binBuffer
-              ? new Float32Array(colors.length)
-              : colors;
-          for (let i = 0; i < colors.length; i += 3) {
-            dst[i] = colors[i]! * cr;
-            dst[i + 1] = colors[i + 1]! * cg;
-            dst[i + 2] = colors[i + 2]! * cb;
-          }
-          colors = dst;
+          colors = mulRgb(colors, cr, cg, cb, colors.buffer !== binBuffer);
         }
         if (!textures?.[0]) {
           materialName = `${materialName}_vc`;
@@ -10263,15 +10288,8 @@ export function extractMeshesFromGLB(
                 const cr = hasCol ? cData![inst * 3]! : 1;
                 const cg = hasCol ? cData![inst * 3 + 1]! : 1;
                 const cb = hasCol ? cData![inst * 3 + 2]! : 1;
-                let instColors = pm.colors;
-                if (hasCol && pm.colors) {
-                  instColors = new Float32Array(pm.colors.length);
-                  for (let ci = 0; ci < pm.colors.length; ci += 3) {
-                    instColors[ci] = pm.colors[ci]! * cr;
-                    instColors[ci + 1] = pm.colors[ci + 1]! * cg;
-                    instColors[ci + 2] = pm.colors[ci + 2]! * cb;
-                  }
-                }
+                const instColors =
+                  hasCol && pm.colors ? mulRgb(pm.colors, cr, cg, cb, false) : pm.colors;
                 children.push({
                   ...pm,
                   name: `${pm.name}_${inst}`,
@@ -11008,7 +11026,8 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
     if (matProps.ior !== 1.5) {
       extraInputs += `float inputs:ior = ${formatNum(matProps.ior)}\n`;
     }
-    const isMask = matProps.alphaCutoff !== undefined;
+    const cutoff = matProps.alphaCutoff !== undefined ? finUsd(matProps.alphaCutoff, 0.5) : 0;
+    const isMask = cutoff > 0;
     if (ma?.opacity) {
       extraInputs += `float inputs:opacity.timeSamples = { ${fmtScalarTs(ma.opacity)} }\n`;
     } else if (isMask && dt) {
@@ -11017,7 +11036,7 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
       extraInputs += `float inputs:opacity = ${formatNum(matProps.opacity)}\n`;
     }
     if (isMask) {
-      extraInputs += `float inputs:opacityThreshold = ${formatNum(Math.max(0.0001, Math.min(1, finUsd(matProps.alphaCutoff, 0.5))))}\n`;
+      extraInputs += `float inputs:opacityThreshold = ${formatNum(Math.max(0.0001, Math.min(1, cutoff)))}\n`;
     }
     const bindLightmapAsEmissive = Boolean(
       lt && !et && !ma?.emissive && er <= 0 && eg <= 0 && eb <= 0,
@@ -11053,13 +11072,9 @@ ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
       const st1 = tex.texCoord === 1 && matProps.hasUvs1;
       if (st1) needsSt1 = true;
       else needsSt0 = true;
-      const sc = tex.scale
-        ? `float4 inputs:scale = ${f4(tex.scale[0], tex.scale[1], tex.scale[2], tex.scale[3])}\n`
-        : '';
-      const bi = tex.bias
-        ? `float4 inputs:bias = ${f4(tex.bias[0], tex.bias[1], tex.bias[2], tex.bias[3])}\n`
-        : '';
-      texBody += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn(st1 ? 'PrimvarReader1' : 'PrimvarReader', 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${sc}${bi}${outs}}\n`;
+      const v4 = (k: string, a?: [number, number, number, number]) =>
+        a ? `float4 inputs:${k} = ${f4(a[0], a[1], a[2], a[3])}\n` : '';
+      texBody += `def Shader "${nodeName}"\n{\nuniform token info:id = "UsdUVTexture"\nasset inputs:file = @${sanitizeUsdStringLiteral(tex.file).replace(/@/g, '')}@\nfloat2 inputs:st${conn(st1 ? 'PrimvarReader1' : 'PrimvarReader', 'result')}\ntoken inputs:sourceColorSpace = "${cs}"\ntoken inputs:wrapS = "${tex.wrapS || 'repeat'}"\ntoken inputs:wrapT = "${tex.wrapT || 'repeat'}"\n${v4('scale', tex.scale)}${v4('bias', tex.bias)}${outs}}\n`;
     };
     const rgbOut = 'float3 outputs:rgb\n';
     emitTex('DiffuseTexture', dt, 'sRGB', rgbOut + (isMask ? 'float outputs:a\n' : ''));
@@ -11345,20 +11360,22 @@ def Scope "Meshes"
   }
   const meshGeomStrCache = new Map<USDAMeshData['positions'], CachedMeshGeomStr>();
   const vertexAOStrCache = new Map<Float32Array, string>();
+  const sameGeom = (
+    a: Pick<CachedMeshGeomStr, 'indices' | 'normals' | 'uvs' | 'uvs1' | 'colors'>,
+    b: USDAMeshData,
+  ) =>
+    a.indices === b.indices &&
+    a.normals === b.normals &&
+    a.uvs === b.uvs &&
+    a.uvs1 === b.uvs1 &&
+    a.colors === b.colors;
 
   const vAttr = (decl: string, vals: string) =>
     `${decl} = [${vals}] (\ninterpolation = "vertex"\n)\n`;
   const formatMeshBody = (mesh: USDAMeshData): string => {
     const cached = meshGeomStrCache.get(mesh.positions);
     let body: string;
-    if (
-      cached &&
-      cached.indices === mesh.indices &&
-      cached.normals === mesh.normals &&
-      cached.uvs === mesh.uvs &&
-      cached.uvs1 === mesh.uvs1 &&
-      cached.colors === mesh.colors
-    ) {
+    if (cached && sameGeom(cached, mesh)) {
       body = cached.geomBody;
     } else {
       const posCount = (mesh.positions.length / 3) | 0;
@@ -11461,11 +11478,7 @@ point3f[] points = [${formatPointsArray(mesh.positions)}]
       for (let i = 0; i < list.length; i++) {
         const b = list[i];
         if (
-          b.indices === n.indices &&
-          b.normals === n.normals &&
-          b.uvs === n.uvs &&
-          b.uvs1 === n.uvs1 &&
-          b.colors === n.colors &&
+          sameGeom(b, n) &&
           b.materialName === n.materialName &&
           b.castShadow === n.castShadow
         ) {

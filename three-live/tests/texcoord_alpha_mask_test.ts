@@ -24,7 +24,7 @@
  */
 
 import * as THREE from 'three';
-import {parseGLB} from '../src/glb-utils';
+import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {threeAuthorPlugin} from '../src/three-author';
 import {glbToUSDZ, sceneToCanvas3D, sceneToGLB} from '../src/three-convert';
 import {hydrateGLBDataToThree} from '../src/three-hydrate';
@@ -478,6 +478,140 @@ console.log('=== Testing texture.channel -> texCoord & material.alphaTest -> MAS
       Math.abs(gltf.materials[0].alphaCutoff - 0.35) < 1e-6,
     'headless three-author alphaTest: 0.35 -> alphaMode: MASK, alphaCutoff: 0.35',
   );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Audit regression tests: uv2-only + channel=2 vs legacy uv2-only + aoMap
+// ---------------------------------------------------------------------------
+{
+  const scene = new THREE.Scene();
+
+  // Mesh A: uv2-only geometry + map.channel = 2 -> must emit TEXCOORD_2 (not TEXCOORD_1).
+  const gCh2 = new THREE.PlaneGeometry(1, 1);
+  const uv0A = gCh2.attributes.uv as THREE.BufferAttribute;
+  gCh2.setAttribute(
+    'uv2',
+    new THREE.BufferAttribute(new Float32Array(uv0A.count * 2).fill(0.5), 2),
+  );
+  const ch2Map = makeDataTex([255, 200, 100, 255, 100, 200, 255, 255]);
+  ch2Map.channel = 2;
+  scene.add(
+    new THREE.Mesh(
+      gCh2,
+      new THREE.MeshStandardMaterial({name: 'Uv2OnlyCh2', map: ch2Map}),
+    ),
+  );
+
+  // Mesh B: legacy Three.js uv2-only geometry + aoMap (default channel) -> keeps TEXCOORD_1.
+  const gLegacy = new THREE.PlaneGeometry(1, 1);
+  const uv0B = gLegacy.attributes.uv as THREE.BufferAttribute;
+  gLegacy.setAttribute(
+    'uv2',
+    new THREE.BufferAttribute(new Float32Array(uv0B.count * 2).fill(0.25), 2),
+  );
+  const aoLegacy = makeDataTex([255, 255, 255, 255, 180, 180, 180, 255]);
+  scene.add(
+    new THREE.Mesh(
+      gLegacy,
+      new THREE.MeshStandardMaterial({name: 'Uv2LegacyAo', aoMap: aoLegacy}),
+    ),
+  );
+
+  const {gltf} = sceneToCanvas3D(scene);
+  const attrsCh2 = gltf.meshes[0].primitives[0].attributes;
+  assert(
+    typeof attrsCh2.TEXCOORD_2 === 'number' && attrsCh2.TEXCOORD_1 === undefined,
+    'uv2-only + map.channel = 2 emits TEXCOORD_2 and omits TEXCOORD_1',
+  );
+  assert(
+    gltf.materials[0].pbrMetallicRoughness?.baseColorTexture?.texCoord === 2,
+    'uv2-only + map.channel = 2 sets baseColorTexture.texCoord === 2',
+  );
+  const attrsLegacy = gltf.meshes[1].primitives[0].attributes;
+  assert(
+    typeof attrsLegacy.TEXCOORD_1 === 'number' && attrsLegacy.TEXCOORD_2 === undefined,
+    'legacy uv2-only + aoMap (default channel) still emits TEXCOORD_1',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 6. Audit regression tests: USDZ MASK alphaCutoff: 0.0 & typeComps prototype guard
+// ---------------------------------------------------------------------------
+{
+  const scene = new THREE.Scene();
+  const tex = makeDataTex([255, 0, 0, 255, 255, 0, 0, 0]);
+  scene.add(
+    new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshStandardMaterial({name: 'MaskZeroCutoff', map: tex, alphaTest: 0.5}),
+    ),
+  );
+  const parsed = parseGLB(sceneToGLB(scene));
+  parsed.gltf.materials[0].alphaMode = 'MASK';
+  parsed.gltf.materials[0].alphaCutoff = 0.0;
+  const zeroCutoffGlb = new Uint8Array(packGLBDataToArrayBuffer(parsed));
+  const usda = extractUsdaFromUsdz(glbToUSDZ(zeroCutoffGlb));
+  const block = extractMaterialBlock(usda, 'MaskZeroCutoff');
+  assert(
+    !block.includes('inputs:opacityThreshold') && !block.includes('float outputs:a'),
+    'USDZ does not emit inputs:opacityThreshold = 0.0001 when glTF alphaMode=MASK has alphaCutoff=0.0',
+  );
+
+  // Untrusted GLB with accessor.type = 'toString' must not hit Object.prototype.toString.
+  const protoParsed = parseGLB(sceneToGLB(scene));
+  const idxAccIdx = protoParsed.gltf.meshes[0].primitives[0].indices as number;
+  protoParsed.gltf.accessors[idxAccIdx].type = 'toString';
+  const protoGlb = new Uint8Array(packGLBDataToArrayBuffer(protoParsed));
+  let protoOk = false;
+  try {
+    const out = glbToUSDZ(protoGlb);
+    protoOk = out.byteLength > 0;
+  } catch {
+    protoOk = false;
+  }
+  assert(
+    protoOk,
+    'typeComps guards Object.prototype ("toString" resolves to 1 component instead of Function/NaN)',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Audit regression test: hydrateGLBDataToThree clone avoids Frame-1 needsUpdate
+//    when async Image has not loaded (source.data == null)
+// ---------------------------------------------------------------------------
+{
+  const scene = new THREE.Scene();
+  const emTex = makeDataTex([0, 0, 0, 255, 0, 255, 0, 255]);
+  emTex.channel = 1;
+  scene.add(
+    new THREE.Mesh(
+      makeQuadWithUv1(),
+      new THREE.MeshStandardMaterial({
+        name: 'AsyncCloneCheck',
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: emTex,
+      }),
+    ),
+  );
+  const glb = sceneToGLB(scene);
+  // Parsed from binary GLB (no rawImages, headless Node has no Image): source.data is null.
+  const hydratedAsync = hydrateGLBDataToThree(parseGLB(glb), THREE);
+  const asyncMat = hydratedAsync.materials[0] as THREE.MeshStandardMaterial;
+  assert(
+    asyncMat.emissiveMap?.channel === 1 && asyncMat.emissiveMap?.version === 0,
+    'hydrateGLBDataToThree cloned async texture with null source.data keeps version === 0 (no Frame-1 warning)',
+  );
+  hydratedAsync.dispose();
+
+  // Structured payload with rawImages (sync DataTexture): source.data is present -> version >= 1.
+  const {gltf, bin, rawImages} = sceneToCanvas3D(scene, {rawImages: true});
+  const hydratedSync = hydrateGLBDataToThree({gltf, bin, rawImages}, THREE);
+  const syncMat = hydratedSync.materials[0] as THREE.MeshStandardMaterial;
+  assert(
+    syncMat.emissiveMap?.channel === 1 && (syncMat.emissiveMap?.version ?? 0) >= 1,
+    'hydrateGLBDataToThree cloned DataTexture with loaded source.data keeps version >= 1',
+  );
+  hydratedSync.dispose();
 }
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);

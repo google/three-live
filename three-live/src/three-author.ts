@@ -2133,7 +2133,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         ];
         let matMetallic = m.metalness !== undefined ? m.metalness : 0.0;
         let matRoughness = m.roughness !== undefined ? m.roughness : 0.5;
-        let matAlphaBlend = Boolean(m.transparent || (m.opacity ?? 1) < 1);
+        let matAlphaBlend = Boolean(
+          m.transparent || (m.opacity ?? 1) < 1 || (m as any).opacityNode,
+        );
         let matBaseTex: string | null = mapUrl || null;
         let matMrTex: string | null = mrUri || null;
         let matEmFactor: [number, number, number] = emFactor;
@@ -2345,6 +2347,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       uvs: ArrayLike<number> | null,
       mat: Material | null | undefined,
       targetCh = 0,
+      hasUv1 = false,
     ): ArrayLike<number> | null => {
       if (!uvs || !mat) return uvs;
       const m = mat as unknown as Record<string, unknown>;
@@ -2363,8 +2366,17 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         xf = textureTransformOf(t);
         if (xf) break;
       }
-      if (!xf && targetCh === 1) {
-        xf = textureTransformOf(m['lightMap']);
+      if (!xf && m['lightMap']) {
+        const rawLmCh = (m['lightMap'] as {channel?: unknown}).channel;
+        const lmCh =
+          typeof rawLmCh === 'number' && Number.isInteger(rawLmCh) && rawLmCh > 0
+            ? rawLmCh
+            : hasUv1
+              ? 1
+              : 0;
+        if (lmCh === targetCh) {
+          xf = textureTransformOf(m['lightMap']);
+        }
       }
       if (!xf) return uvs;
       const out = Float32Array.from(uvs);
@@ -2673,14 +2685,15 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             (uv1Attr.itemSize === undefined || uv1Attr.itemSize === 2)
               ? uv1Attr.array
               : null;
-          const rawUvs1 = rawUvsWithTransform(origRawUvs1, primaryMatRef, 1);
+          const hasUv1 = Boolean(origRawUvs1);
+          const rawUvs1 = rawUvsWithTransform(origRawUvs1, primaryMatRef, 1, hasUv1);
           rawMeshes.push({
             name: autoNames?.get(node) || node.name || `Mesh_${rawMeshes.length}`,
             raw_positions: posAttr.array,
             raw_normals: geo.attributes.normal
               ? geo.attributes.normal.array
               : null,
-            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef),
+            raw_uvs: rawUvsWithTransform(origRawUvs, primaryMatRef, 0, hasUv1),
             raw_uvs1: rawUvs1,
             raw_colors: rawColors,
             raw_indices: geo.index ? geo.index.array : null,
@@ -3433,7 +3446,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         if (!rg) {
           const res = projectWorldMetricPrimitive(pos, norm, si, 0, vc0, wMat, isDyn, pw.specs[0]!, 3, vBudget);
           if (!res.remap) {
-            rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+            rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0], 0, Boolean(uv1));
             continue;
           }
           const n = res.vertexCount;
@@ -3449,7 +3462,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           if (oN) rm.raw_normals = oN;
           if (oC) rm.raw_colors = oC;
           if (oU1) rm.raw_uvs1 = oU1; else if (rm.raw_uvs1) rm.raw_uvs1 = null;
-          rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0]);
+          rm.raw_uvs = rawUvsWithTransform(res.uvs, pw.groupMats[0], 0, Boolean(rm.raw_uvs1));
           if (res.indices) rm.raw_indices = res.indices;
           rm.vertex_count = n;
           cumV += n - vc0;
@@ -3493,7 +3506,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           if (vO + n > vBudget) {
             throw new Error(`Scene exceeds maximum allowed vertices (${vO + n}/${vBudget})`);
           }
-          const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi]) || gUv;
+          const xfUv = rawUvsWithTransform(gUv, pw.groupMats[gi], 0, Boolean(uv1)) || gUv;
           for (let k = 0; k < n; k++) {
             const ri = gRm ? gRm[k]! : (sl ? k : s + k), ov = ri * 3;
             oP.push(pos[ov]!, pos[ov + 1]!, pos[ov + 2]!);

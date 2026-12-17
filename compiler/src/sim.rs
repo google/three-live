@@ -2693,6 +2693,9 @@ fn khr_read_pointer(
                 _ => None,
             };
         }
+        if parts[3] == "alphaCutoff" {
+            return khr_num_val(mat.alpha_cutoff as f64);
+        }
         if parts[3] == "emissiveFactor" {
             let base = khr_emissive_base
                 .get(&idx)
@@ -4012,6 +4015,19 @@ fn dispatch_gltf_khr_interactivity(
                                             }
                                         }
                                         _ => {}
+                                    }
+                                } else if parts[3] == "alphaCutoff" {
+                                    if let Some(v) = khr_unwrap_f64(&val_v) {
+                                        if v.is_finite() {
+                                            mat.alpha_cutoff = v.clamp(0.0, 1.0) as f32;
+                                            push_khr_event(
+                                                triggered_events,
+                                                format!(
+                                                    "khr:{}:alphaCutoff:material_{}",
+                                                    op, mat_idx
+                                                ),
+                                            );
+                                        }
                                     }
                                 } else if parts[3] == "emissiveFactor" {
                                     if let Some(arr) = val_v.as_array() {
@@ -5346,6 +5362,62 @@ mod khr_vm_tests {
         let bob = scene.nodes.iter().find(|n| n.name == "bob").expect("bob");
         let want_y = 1.0 + (12.0f32).sin() * 0.25;
         assert!((bob.translation[1] - want_y).abs() < 1e-3, "bob y {}", bob.translation[1]);
+    }
+
+    #[test]
+    fn khr_interactivity_pointer_get_and_set_alpha_cutoff() {
+        let mut g = G::default();
+        let start = g.add("event/onStart", json!({}));
+        let get_c = g.add("pointer/get", json!({}));
+        g.cfg(get_c, json!({ "pointer": "/materials/0/alphaCutoff" }));
+        let added = g.add("math/add", json!({ "a": r(get_c, "value"), "b": { "value": 0.4 } }));
+        let set_c0 = g.add("pointer/set", json!({ "value": r(added, "value") }));
+        g.cfg(set_c0, json!({ "pointer": "/materials/0/alphaCutoff" }));
+        let set_c1 = g.add("pointer/set", json!({ "value": { "value": 2.5 } }));
+        g.cfg(set_c1, json!({ "pointer": "/materials/1/alphaCutoff" }));
+        let set_c2 = g.add("pointer/set", json!({ "value": { "value": -0.5 } }));
+        g.cfg(set_c2, json!({ "pointer": "/materials/2/alphaCutoff" }));
+        g.flow(start, set_c0, "out");
+        g.flow(set_c0, set_c1, "out");
+        g.flow(set_c1, set_c2, "out");
+
+        let gltf = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "m" }],
+            "materials": [
+                { "name": "Mask0", "alphaMode": "MASK", "alphaCutoff": 0.25 },
+                { "name": "MaskHi", "alphaMode": "MASK", "alphaCutoff": 0.5 },
+                { "name": "MaskLo", "alphaMode": "MASK", "alphaCutoff": 0.5 }
+            ],
+            "extensionsUsed": ["KHR_interactivity"],
+            "extensions": { "KHR_interactivity": { "graphs": [{ "nodes": g.nodes }] } }
+        });
+        let (report, frames) =
+            simulate_scenario_from_source(&pack_glb(&gltf), true, 0.1, &[], &[1])
+                .expect("simulates");
+        let scene = &frames.last().expect("frame").1;
+        assert!(
+            (scene.materials[0].alpha_cutoff - 0.65).abs() < 1e-5,
+            "expected pointer/get (0.25) + 0.4 = 0.65, got {}",
+            scene.materials[0].alpha_cutoff
+        );
+        assert!(
+            (scene.materials[1].alpha_cutoff - 1.0).abs() < 1e-5,
+            "expected >1 clamped to 1.0, got {}",
+            scene.materials[1].alpha_cutoff
+        );
+        assert!(
+            scene.materials[2].alpha_cutoff.abs() < 1e-5,
+            "expected <0 clamped to 0.0, got {}",
+            scene.materials[2].alpha_cutoff
+        );
+        assert!(
+            report.triggered_events.iter().any(|e| e == "khr:event/onStart:alphaCutoff:material_0"),
+            "expected alphaCutoff event in {:?}",
+            report.triggered_events
+        );
     }
 }
 
