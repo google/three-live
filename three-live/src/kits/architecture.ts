@@ -11,10 +11,12 @@
  * Self-contained watertight 2-manifold `BufferGeometry` generators for building,
  * interior, BIM, RoomPlan, and simulation-greybox elements:
  * - `WallGeometry` (walls with rectangular, semicircular, segmental & pointed Gothic openings, segmented baseboards & cornices)
- * - `SlabGeometry` (horizontal floor, ceiling & balcony slabs with stairwell/atrium shaft cutouts)
+ * - `SlabGeometry` (rectangular & polygonal horizontal floor, ceiling & balcony slabs with stairwell/atrium/polygonal shaft & ceiling cove cutouts)
+ * - `createCeilingGroup` (ceiling slab + validated upward-recessed ceiling coves with concealed knife-edge LED shelves & `userData.xr.lighting` strips)
  * - `StaircaseGeometry` (IBC code-compliant straight, L-landing, U-switchback, and spiral stairs with left/right turn handing)
  * - `RoofGeometry` (gable, hip, shed, mansard, gambrel, and flat-parapet roofs with overhangs & vaulted shells)
- * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXXO, exposed-rail barn, split-jamb pocket, bifold & closet bypass doors across 10 panel/lite styles, trimless flush jamb returns, return grilles, two-finish frames + hardware)
+ * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXO/OXXO, exposed-rail barn, split-jamb pocket, bifold, closet bypass & sectional garage doors across 11 panel/lite styles incl. full-lite, trimless flush jamb returns, return grilles, two-finish frames + hardware)
+ * - `resolveDoorOrientation` (world-axis helper mapping wall start/end & direction intent to local `hinge`/`swingDirection`/`slideSide`)
  * - `WindowGeometry` (fixed, picture, single-hung, double-hung, OX/XO/XOX/OXXO slider, casement, awning, hopper, mullion-grid, arched, round & butt-glazed corner-90 windows)
  * - `RailingGeometry` (IBC code-spaced baluster, horizontal-bar, panel, and cable guardrails along polyline paths)
  * - `createRecessedCove` / `createRecessedLinearChannel` (recessed ceiling lighting housings + cutout rects)
@@ -136,7 +138,13 @@ export interface SlabOptions {
   depth?: number;
   length?: number;
   thickness?: number;
+  /** 2D XZ outer footprint polygon `[[x, z], ...]` (CW or CCW; mutually exclusive with `width`/`depth`/`length`). */
+  polygon?: ReadonlyArray<readonly [number, number]>;
+  /** Irregular 2D XZ interior cutout polygons `[[[x, z], ...], ...]` (combinable with `openings` and `coves`). */
+  holePolygons?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
   openings?: readonly SlabOpeningSpec[];
+  /** Optional upward-recessed ceiling cove cutouts punched through the slab. */
+  coves?: readonly CeilingCoveCutoutSpec[];
   origin?: 'top' | 'bottom' | 'center';
 }
 
@@ -352,9 +360,13 @@ export type DoorStyle =
   | 'panel-6'
   | 'vision-lite'
   | 'half-lite'
+  | 'full-lite'
   | 'french'
   | 'louvered'
   | 'arched';
+
+/** Preset multi-panel sliding door track pattern (`O` = fixed panel, `X` = operable sliding panel). */
+export type DoorTrackPattern = 'OX' | 'XO' | 'OXO' | 'OXXO';
 
 /** Architectural door operation mechanism. */
 export type DoorOperation =
@@ -384,22 +396,29 @@ export type DoorHandleStyle =
 export interface DoorOptions {
   style?: DoorStyle;
   operation?: DoorOperation;
-  /** Leaf count: swing `1 | 2`, bifold `2 | 4`, slider `4` (`OXXO`), bypass `2 | 3` panels (default `2`). */
+  /** Leaf count: swing `1 | 2`, bifold `2 | 4`, slider `2 | 3 | 4` (`'OX'` / `'OXO'` / `'OXXO'`), bypass `2 | 3` panels (default `2`). */
   leaves?: 1 | 2 | 3 | 4;
   hinge?: 'left' | 'right';
   swingDirection?: 'in' | 'out';
-  trackPattern?: string;
+  /** Slider panel layout (`O` = fixed, `X` = operable): presets `'OX'` / `'XO'` / `'OXO'` / `'OXXO'` or custom `X`/`O` pattern. */
+  trackPattern?: DoorTrackPattern | (string & {});
   slideSide?: 'left' | 'right' | 'bi-parting';
   handle?: DoorHandleStyle;
   width?: number;
   height?: number;
   thickness?: number;
+  /** `'full-lite'` only: vertical left/right perimeter stile width in meters (default `0.09`). */
+  stileWidth?: number;
+  /** `'full-lite'` only: top horizontal rail height in meters (default `0.09`). */
+  railWidth?: number;
+  /** `'full-lite'` only: bottom kick rail height in meters (default `0.15`). */
+  bottomRailHeight?: number;
   includeFrame?: boolean;
   frameWidth?: number;
   frameDepth?: number;
   openFraction?: number;
   openAngleDeg?: number;
-  /** Whether lite styles (`vision-lite`, `half-lite`, `french`) include group-1 glazing panes (default `true`). */
+  /** Whether lite styles (`vision-lite`, `half-lite`, `full-lite`, `french`) include group-1 glazing panes (default `true`). */
   glazing?: boolean;
   /**
    * Trimless opening: no casing; the jambs and head become a flush 12.5 mm
@@ -492,6 +511,37 @@ export interface DoorGroupOptions extends DoorOptions {
    * operable leaves together in sync.
    */
   linkedLeaves?: boolean;
+}
+
+/** Horizontal XZ point or direction vector (`[x, z]` or 3D `[x, y, z]`, ignoring Y). */
+export type WorldXZPointOrVec =
+  | readonly [number, number]
+  | readonly [number, number, number];
+
+/** Horizontal XZ direction vector (`[dx, dz]` or 3D `[dx, dy, dz]`, ignoring Y). */
+export type WorldXZDirection = WorldXZPointOrVec;
+
+/** World-space orientation intent for `THREE.Architecture.resolveDoorOrientation`. */
+export interface DoorOrientationIntent {
+  /** World-space horizontal direction vector toward the desired hinge jamb (relative direction, not a world point; use `hingePoint` for a world position). */
+  hingeToward?: WorldXZDirection;
+  /** World-space horizontal direction vector toward the desired swing side (relative direction, not a world point; use `swingPoint` for a world position). */
+  swingToward?: WorldXZDirection;
+  /** World-space horizontal direction vector toward the desired slide direction (relative direction, not a world point; use `slidePoint` for a world position). */
+  slideToward?: WorldXZDirection;
+  /** World-space XZ point (`[x, z]` or `[x, y, z]`) on the desired hinge side, resolved relative to the wall midpoint `(wallStart + wallEnd) * 0.5`. */
+  hingePoint?: WorldXZPointOrVec;
+  /** World-space XZ point (`[x, z]` or `[x, y, z]`) on the desired swing side, resolved relative to the wall midpoint `(wallStart + wallEnd) * 0.5`. */
+  swingPoint?: WorldXZPointOrVec;
+  /** World-space XZ point (`[x, z]` or `[x, y, z]`) on the desired slide side, resolved relative to the wall midpoint `(wallStart + wallEnd) * 0.5`. */
+  slidePoint?: WorldXZPointOrVec;
+}
+
+/** Door-local orientation options matching `DoorOptions` / `createDoorGroup`. */
+export interface DoorOrientationResult {
+  hinge: 'left' | 'right';
+  swingDirection: 'in' | 'out';
+  slideSide: 'left' | 'right';
 }
 
 /** Architectural window style and sash operation. */
@@ -655,6 +705,51 @@ export interface CeilingCutout {
   depth: number;
 }
 
+/** Recessed ceiling cove profile style. */
+export type CeilingCoveStyle = 'slot' | 'shelf' | 'recessed-led';
+
+/** One upward-recessed ceiling cove cutout and housing specification. */
+export interface CeilingCoveCutoutSpec {
+  /** Center X in slab plan coordinates (m, default `0`). */
+  x?: number;
+  /** Center Z in slab plan coordinates (m, default `0`). */
+  z?: number;
+  /** Cove opening width along local X in meters (must be `> 0`). */
+  width: number;
+  /** Cove opening depth along local Z in meters (must be `> 0`). */
+  depth: number;
+  /** Upward recess depth above the ceiling finish plane `yClg` (m, strictly `> 0`; default `0.12` slot / `0.15` shelf / `0.035` recessed-led). */
+  recessDepth?: number;
+  /** Alias for `recessDepth`. */
+  recess?: number;
+  /** Plan rotation around Y in radians (default `0`). */
+  rotationY?: number;
+  /** Cove housing profile (`'slot'`, `'shelf'` with concealed knife-edge LED ledge, or `'recessed-led'`). */
+  style?: CeilingCoveStyle;
+  /** Alias for `style` (harmonized with `RecessedCoveOptions.profile`). */
+  profile?: CeilingCoveStyle;
+  /** `'shelf'` only: concealed inward knife-edge shelf width in meters (default `0.08`). */
+  shelfWidth?: number;
+  /** `'shelf'` only: upward lift of shelf bottom above ceiling finish plane `yClg` (m, must be `>= 0`; default `0.015`). */
+  shelfLift?: number;
+  /** Whether to emit the concealed emissive LED strip mesh tagged with `userData.xr.lighting` (default `true`). */
+  ledStrip?: boolean;
+  /** Optional `userData.xr.lighting` overrides attached to the LED strip mesh, or `false` to omit `userData.xr.lighting` (default `{ role: 'interior-lamp', duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5 }`). */
+  lighting?: Record<string, unknown> | false;
+}
+
+/** Options for `THREE.Architecture.createCeilingGroup`. */
+export interface CeilingGroupOptions extends SlabOptions {
+  /** Unique node-name prefix (default `Ceiling1`, `Ceiling2`, ...). */
+  name?: string;
+  /** Reference elevation Y of the ceiling slab in meters (default `0`; with default `origin: 'bottom'`, finished ceiling plane `yClg = ceilingY`). */
+  ceilingY?: number;
+  /** Optional upper plenum Y limit in meters: throws if any cove's `yClg + recessDepth > plenumTopY`. */
+  plenumTopY?: number;
+  /** Optional maximum upward recess depth in meters: throws if any cove's `recessDepth > maxRecessDepth`. */
+  maxRecessDepth?: number;
+}
+
 /** Options for `THREE.Architecture.createRecessedCove`. */
 export interface RecessedCoveOptions {
   /** `'slot'` drywall reveal, `'shelf'` indirect cove with a hiding lip, or `'recessed-led'` aluminum LED channel. */
@@ -714,22 +809,80 @@ export interface ArchwayOptions {
 }
 
 /**
+ * Resolves world-axis door orientation intent into `DoorGeometry` / `createDoorGroup`
+ * local options (`{ hinge, swingDirection, slideSide }`).
+ *
+ * Coordinate convention (matching `WallNetworkGeometry` / `WallGeometry` / `DoorGeometry`
+ * when oriented at `rotationY = Math.atan2(-(endZ - startZ), endX - startX)`):
+ * - Local `+X` runs along unit wall tangent `T = normalize(wallEnd - wallStart)` (`'right'`; `-X` = `'left'`).
+ * - Local `+Y` is world up `(0, 1, 0)`.
+ * - Local `+Z` is the right-hand front normal `N = T × +Y = (-T.z, 0, T.x)` (`swingDirection: 'out'`; `-Z` = `'in'`).
+ *
+ * All vector inputs accept 2D `[x, z]` or 3D `[x, y, z]` (using X and Z).
+ */
+export function resolveDoorOrientation(
+  wallStart: WorldXZPointOrVec,
+  wallEnd: WorldXZPointOrVec,
+  intent: DoorOrientationIntent = {},
+): DoorOrientationResult {
+  const xz = (v: WorldXZPointOrVec): [number, number] => {
+    const x = Number(v?.[0]);
+    const z = Number(v?.length === 3 ? v[2] : v?.[1]);
+    if (!v || (v.length !== 2 && v.length !== 3) || !Number.isFinite(x) || !Number.isFinite(z)) {
+      throw new RangeError('resolveDoorOrientation: invalid XZ vector');
+    }
+    return [x, z];
+  };
+  const [sx, sz] = xz(wallStart);
+  const [ex, ez] = xz(wallEnd);
+  const dx = ex - sx;
+  const dz = ez - sz;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-9) throw new RangeError('resolveDoorOrientation: degenerate wall');
+  const tx = dx / len;
+  const tz = dz / len;
+  const mx = (sx + ex) * 0.5;
+  const mz = (sz + ez) * 0.5;
+  const pick = (
+    dir: WorldXZPointOrVec | undefined,
+    pt: WorldXZPointOrVec | undefined,
+    ax: number,
+    az: number,
+    fb: boolean,
+  ): boolean => {
+    const raw = dir ?? pt;
+    if (raw == null) return fb;
+    const [x, z] = xz(raw);
+    const dp = (dir != null ? x : x - mx) * ax + (dir != null ? z : z - mz) * az;
+    return Math.abs(dp) <= 1e-12 ? fb : dp > 0;
+  };
+  const o = intent && typeof intent === 'object' ? intent : {};
+  return {
+    hinge: pick(o.hingeToward, o.hingePoint, tx, tz, false) ? 'right' : 'left',
+    swingDirection: pick(o.swingToward, o.swingPoint, -tz, tx, true) ? 'out' : 'in',
+    slideSide: pick(o.slideToward, o.slidePoint, tx, tz, true) ? 'right' : 'left',
+  };
+}
+
+/**
  * Self-contained installer attaching `THREE.Architecture` onto a `THREE`
  * namespace and plugin registry.
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installArchitectureKit(threeNs: any, reg?: any): any {
   let __tlVDepth = 0;
-  const _e0 = 'flush panel-1 panel-2 panel-4 panel-6 vision-lite half-lite french louvered arched';
+  const _e0 = 'flush panel-1 panel-2 panel-4 panel-6 vision-lite half-lite full-lite french louvered arched';
   const _e1 = 'swing slider barn pocket bifold bypass sectional';
   const _e2 = 'left right bi-parting';
   const _e3 = 'lever knob push-bar pull edge-pull recessed-pull none';
   const _e4 = 'all frame leaves';
   const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched round corner-90';
-  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom pocketRecess pocketTravelFraction recessedTrack grainDirection';
+  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness stileWidth railWidth bottomRailHeight includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom pocketRecess pocketTravelFraction recessedTrack grainDirection';
   const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments cornerPostWidth interiorFrame recess origin';
   const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4, pocketRecess: 'proud flush', grainDirection: 'horizontal vertical'};
   const _d1 = {style: _e5, hinge: 'left right', interiorFrame: 'full flush-return', origin: 'center sill'};
+  const _kCove = 'x z width depth recessDepth recess rotationY style profile shelfWidth shelfLift ledStrip lighting';
+  const _dCove = {style: 'slot shelf recessed-led', profile: 'slot shelf recessed-led'};
   const _kOp = 'id x anchor allowFlushEdges y sillHeight width height shape radius segments arch wrapCorner';
   const _dOp = {anchor: 'center start end clear-start clear-end fill-clear', shape: 'rect circle arch', arch: 'semicircular segmental pointed none', wrapCorner: 'start end'};
   const _kWs = 'id start end thickness height baseY baseYProfile topYProfile openings align baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide materialKey frontMaterial backMaterial returnMaterial returnSplit';
@@ -3088,104 +3241,297 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     return g;
   }
 
+  interface ResolvedCeilingCove {
+    x: number;
+    z: number;
+    w: number;
+    d: number;
+    h: number;
+    rotY: number;
+    style: CeilingCoveStyle;
+    sw: number;
+    lift: number;
+    liftSet: boolean;
+    led: boolean;
+    lighting?: Record<string, unknown> | false;
+  }
+
+  const rectUV = (rw: number, rd: number, ccw: boolean, cx = 0, cv = 0): Pt2[] => {
+    const hw = rw * 0.5;
+    const hd = rd * 0.5;
+    return ccw
+      ? [[cx - hw, cv - hd], [cx + hw, cv - hd], [cx + hw, cv + hd], [cx - hw, cv + hd]]
+      : [[cx - hw, cv - hd], [cx - hw, cv + hd], [cx + hw, cv + hd], [cx + hw, cv - hd]];
+  };
+
+  function resolveCoveSpec(raw: CeilingCoveCutoutSpec, idx: number, caller: string): ResolvedCeilingCove {
+    const fail = (m: string): never => {
+      throw new RangeError(`${caller}: cove[${idx}] ${m}`);
+    };
+    if (!raw || typeof raw !== 'object') fail('invalid spec');
+    const w = Number(raw.width);
+    const d = Number(raw.depth);
+    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(d) || d <= 0) fail('width/depth must be > 0');
+    const rs = raw.style ?? raw.profile;
+    const style: CeilingCoveStyle =
+      rs === 'shelf' || rs === 'recessed-led' || rs === 'slot'
+        ? rs
+        : raw.shelfWidth != null || raw.shelfLift != null
+          ? 'shelf'
+          : 'slot';
+    const defH = style === 'shelf' ? 0.15 : style === 'recessed-led' ? 0.035 : 0.12;
+    const rawH = raw.recessDepth !== undefined ? raw.recessDepth : raw.recess;
+    const h = rawH === undefined ? defH : Number(rawH);
+    if (!Number.isFinite(h) || h <= 0) fail('recessDepth must be > 0');
+    const liftSet = raw.shelfLift !== undefined;
+    const lift = liftSet ? Number(raw.shelfLift) : style === 'shelf' ? 0.015 : 0;
+    if (!Number.isFinite(lift) || lift < 0) fail('shelfLift must be >= 0');
+    const sw = raw.shelfWidth === undefined ? (style === 'shelf' ? 0.08 : 0) : Number(raw.shelfWidth);
+    if (!Number.isFinite(sw) || sw < 0) fail('shelfWidth must be >= 0');
+    return {
+      x: num(raw.x, 0),
+      z: num(raw.z, 0),
+      w: clamp(w, 0.02, 50),
+      d: clamp(d, 0.02, 50),
+      h,
+      rotY: num(raw.rotationY, 0),
+      style,
+      sw,
+      lift,
+      liftSet,
+      led: raw.ledStrip !== false,
+      lighting:
+        raw.lighting === false
+          ? false
+          : raw.lighting && typeof raw.lighting === 'object'
+            ? raw.lighting
+            : undefined,
+    };
+  }
+
+  function coveRectToUV(c: ResolvedCeilingCove): Pt2[] {
+    const cs = Math.cos(c.rotY);
+    const sn = Math.sin(c.rotY);
+    return sanitizeLoop(
+      rectUV(c.w, c.d, true).map(([lx, lz]): Pt2 => [
+        c.x + lx * cs + lz * sn,
+        -(c.z - lx * sn + lz * cs),
+      ]),
+      false,
+    );
+  }
+
+  const ptSegDistSq2D = (p: Pt2, u: Pt2, v: Pt2): number => {
+    const dx = v[0] - u[0];
+    const dy = v[1] - u[1];
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-12 ? clamp(((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / l2, 0, 1) : 0;
+    return (u[0] + t * dx - p[0]) ** 2 + (u[1] + t * dy - p[1]) ** 2;
+  };
+
+  function cleanPolyXZToUV(
+    raw: ReadonlyArray<readonly [number, number]>,
+    wantCCW: boolean,
+    label: string,
+  ): Pt2[] {
+    if (!Array.isArray(raw) || raw.length < 3) throw new RangeError(`${label}: need >= 3 points`);
+    const rawUV: Pt2[] = raw.map((p, i) => {
+      const x = Number(p?.[0]);
+      const z = Number(p?.[1]);
+      if (!p || p.length < 2 || !Number.isFinite(x) || !Number.isFinite(z)) {
+        throw new RangeError(`${label}: invalid vertex ${i}`);
+      }
+      return [x, -z];
+    });
+    const dedup = sanitizeLoop(rawUV, wantCCW);
+    const dn = dedup.length;
+    for (let i = 0; i < dn; i++) {
+      for (let j = i + 1; j < dn; j++) {
+        if (samePt2(dedup[i], dedup[j])) throw new RangeError(`${label}: self-intersecting pinched vertex`);
+      }
+    }
+    const pts: Pt2[] = [];
+    for (let i = 0; i < dn; i++) {
+      const a = dedup[(i + dn - 1) % dn];
+      const b = dedup[i];
+      const c = dedup[(i + 1) % dn];
+      const abx = b[0] - a[0];
+      const aby = b[1] - a[1];
+      const bcx = c[0] - b[0];
+      const bcy = c[1] - b[1];
+      if (Math.abs(abx * bcy - aby * bcx) <= 1e-9 * Math.hypot(abx, aby) * Math.hypot(bcx, bcy)) {
+        if (abx * bcx + aby * bcy < 0) throw new RangeError(`${label}: self-intersecting backtrack`);
+        continue;
+      }
+      pts.push(b);
+    }
+    const m = pts.length;
+    if (m < 3) throw new RangeError(`${label}: degenerate polygon`);
+    for (let i = 0; i < m; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % m];
+      for (let j = i + 2; j < m; j++) {
+        if (i === 0 && j === m - 1) continue;
+        if (segsProperlyCross(a, b, pts[j], pts[(j + 1) % m])) {
+          throw new RangeError(`${label}: self-intersecting polygon`);
+        }
+      }
+      for (let k = 0; k < m; k++) {
+        if (k !== i && k !== (i + 1) % m && ptSegDistSq2D(pts[k], a, b) <= 1e-10) {
+          throw new RangeError(`${label}: self-intersecting pinched edge`);
+        }
+      }
+    }
+    if (Math.abs(signedArea2D(pts)) < 1e-6) throw new RangeError(`${label}: degenerate polygon`);
+    return sanitizeLoop(pts, wantCCW);
+  }
+
+  function ptInLoop2D(p: Pt2, loop: readonly Pt2[]): boolean {
+    let inside = false;
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const [xi, yi] = loop[i];
+      const [xj, yj] = loop[j];
+      if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  function loopsTouchOrCross(a: readonly Pt2[], b: readonly Pt2[]): boolean {
+    const na = a.length;
+    const nb = b.length;
+    for (let i = 0; i < na; i++) {
+      const p = a[i];
+      const q = a[(i + 1) % na];
+      for (let j = 0; j < nb; j++) {
+        const r = b[j];
+        const s = b[(j + 1) % nb];
+        if (ptSegDistSq2D(p, r, s) <= 1e-10 || ptSegDistSq2D(r, p, q) <= 1e-10 || segsProperlyCross(p, q, r, s)) return true;
+      }
+    }
+    return false;
+  }
+
+  const loopStrictlyInside = (inner: readonly Pt2[], outer: readonly Pt2[]) =>
+    !loopsTouchOrCross(inner, outer) &&
+    inner.every((p) => ptInLoop2D(p, outer)) &&
+    !outer.some((p) => ptInLoop2D(p, inner));
+
+  const loopsOverlap2D = (a: readonly Pt2[], b: readonly Pt2[]) =>
+    loopsTouchOrCross(a, b) || ptInLoop2D(a[0], b) || ptInLoop2D(b[0], a);
+
   // --- 1b. SlabGeometry ---
   class SlabGeometry extends BufferGeometry {
     constructor(options: SlabOptions = {}) {
       super();
-      vOpt('SlabGeometry', options, 'width depth length thickness openings origin', {origin: 'top bottom center'}, this);
-      const w = clamp(num(options.width, 6.0), 0.2, 200);
-      const d = clamp(num(options.depth ?? options.length, 6.0), 0.2, 200);
+      vOpt(
+        'SlabGeometry',
+        options,
+        'width depth length thickness polygon holePolygons openings coves origin',
+        {origin: 'top bottom center'},
+        this,
+      );
+      const hasPoly = options.polygon != null;
+      if (hasPoly && (options.width != null || options.depth != null || options.length != null)) {
+        throw new Error('SlabGeometry: polygon is mutually exclusive with width/depth/length');
+      }
       const t = clamp(num(options.thickness, 0.2), 0.02, 4);
       const origin = options.origin ?? 'top';
-      const hW = w * 0.5;
-      const hD = d * 0.5;
 
       // Extruded along 'y': (u = x, w = y, -v = z) => v = -z!
-      const outer: Pt2[] = [
-        [-hW, -hD],
-        [hW, -hD],
-        [hW, hD],
-        [-hW, hD],
-      ];
+      let outer: Pt2[];
+      let w: number;
+      let d: number;
+      let frameCx = 0;
+      let frameCz = 0;
+      if (hasPoly) {
+        outer = cleanPolyXZToUV(options.polygon!, true, 'SlabGeometry.polygon');
+        let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+        for (const [u, v] of outer) {
+          if (u < u0) u0 = u;
+          if (u > u1) u1 = u;
+          if (v < v0) v0 = v;
+          if (v > v1) v1 = v;
+        }
+        w = u1 - u0;
+        d = v1 - v0;
+        frameCx = (u0 + u1) * 0.5;
+        frameCz = -(v0 + v1) * 0.5;
+      } else {
+        w = clamp(num(options.width, 6.0), 0.2, 200);
+        d = clamp(num(options.depth ?? options.length, 6.0), 0.2, 200);
+        outer = rectUV(w, d, true);
+      }
+
+      const hW = w * 0.5;
+      const hD = d * 0.5;
       const margin = Math.min(0.06, w * 0.05, d * 0.05);
       const rawOps = Array.isArray(options.openings)
         ? options.openings.slice(0, MAX_OPENINGS)
         : [];
       const holes: Pt2[][] = [];
       const placed: Array<[number, number, number, number]> = [];
+      const mkCircle = (cx: number, cv: number, r: number): Pt2[] =>
+        Array.from({length: 24}, (_, i): Pt2 => {
+          const a = -(i * TAU) / 24;
+          return [cx + r * Math.cos(a), cv + r * Math.sin(a)];
+        });
 
       for (const op of rawOps) {
-        if (!op) continue;
-        if (
-          op.shape === 'circle' ||
-          (op.shape !== 'rect' && op.radius != null)
-        ) {
+        if (!op || holes.length >= MAX_OPENINGS) continue;
+        const isCircle = op.shape === 'circle' || (op.shape !== 'rect' && op.radius != null);
+        let hLoop: Pt2[];
+        if (isCircle) {
           const r = clamp(
             num(op.radius, Math.min(w, d) * 0.15),
             0.05,
-            Math.min(hW, hD) - margin,
+            Math.min(hW, hD) - (hasPoly ? 0 : margin),
           );
-          const cx = clamp(num(op.x, 0), -hW + margin + r, hW - margin - r);
-          const cz = clamp(num(op.z, 0), -hD + margin + r, hD - margin - r);
-          const cv = -cz;
-          let overlaps = false;
-          for (const [px0, pv0, px1, pv1] of placed) {
-            if (
-              cx - r < px1 + margin * 0.5 &&
-              cx + r > px0 - margin * 0.5 &&
-              cv - r < pv1 + margin * 0.5 &&
-              cv + r > pv0 - margin * 0.5
-            ) {
-              overlaps = true;
-              break;
-            }
+          const cx = hasPoly ? num(op.x, frameCx) : clamp(num(op.x, 0), -hW + margin + r, hW - margin - r);
+          const cv = -(hasPoly ? num(op.z, frameCz) : clamp(num(op.z, 0), -hD + margin + r, hD - margin - r));
+          if (!hasPoly) {
+            if (placed.some(([p0, q0, p1, q1]) => cx - r < p1 + margin * 0.5 && cx + r > p0 - margin * 0.5 && cv - r < q1 + margin * 0.5 && cv + r > q0 - margin * 0.5)) continue;
+            placed.push([cx - r, cv - r, cx + r, cv + r]);
           }
-          if (overlaps) continue;
-          placed.push([cx - r, cv - r, cx + r, cv + r]);
-          const cPts: Pt2[] = [];
-          for (let i = 0; i < 24; i++) {
-            const a = -(i * TAU) / 24;
-            cPts.push([cx + r * Math.cos(a), cv + r * Math.sin(a)]);
-          }
-          holes.push(cPts);
+          hLoop = mkCircle(cx, cv, r);
         } else {
-          const ow = clamp(num(op.width, 1.2), 0.08, w - 2 * margin);
-          const od = clamp(num(op.depth, 2.4), 0.08, d - 2 * margin);
-          const cx = clamp(
-            num(op.x, 0),
-            -hW + margin + ow * 0.5,
-            hW - margin - ow * 0.5,
-          );
-          const cz = clamp(
-            num(op.z, 0),
-            -hD + margin + od * 0.5,
-            hD - margin - od * 0.5,
-          );
-          const cv = -cz;
-          const x0 = cx - ow * 0.5;
-          const x1 = cx + ow * 0.5;
-          const v0 = cv - od * 0.5;
-          const v1 = cv + od * 0.5;
-          let overlaps = false;
-          for (const [px0, pv0, px1, pv1] of placed) {
-            if (
-              x0 < px1 + margin * 0.5 &&
-              x1 > px0 - margin * 0.5 &&
-              v0 < pv1 + margin * 0.5 &&
-              v1 > pv0 - margin * 0.5
-            ) {
-              overlaps = true;
-              break;
-            }
+          const ow = clamp(num(op.width, 1.2), 0.08, w - (hasPoly ? 0 : 2 * margin));
+          const od = clamp(num(op.depth, 2.4), 0.08, d - (hasPoly ? 0 : 2 * margin));
+          const cx = hasPoly ? num(op.x, frameCx) : clamp(num(op.x, 0), -hW + margin + ow * 0.5, hW - margin - ow * 0.5);
+          const cv = -(hasPoly ? num(op.z, frameCz) : clamp(num(op.z, 0), -hD + margin + od * 0.5, hD - margin - od * 0.5));
+          if (!hasPoly) {
+            const x0 = cx - ow * 0.5, x1 = cx + ow * 0.5, v0 = cv - od * 0.5, v1 = cv + od * 0.5;
+            if (placed.some(([p0, q0, p1, q1]) => x0 < p1 + margin * 0.5 && x1 > p0 - margin * 0.5 && v0 < q1 + margin * 0.5 && v1 > q0 - margin * 0.5)) continue;
+            placed.push([x0, v0, x1, v1]);
           }
-          if (overlaps) continue;
-          placed.push([x0, v0, x1, v1]);
-          holes.push([
-            [x0, v0],
-            [x0, v1],
-            [x1, v1],
-            [x1, v0],
-          ]);
+          hLoop = rectUV(ow, od, false, cx, cv);
+        }
+        if (hasPoly && (!loopStrictlyInside(hLoop, outer) || holes.some((h) => loopsOverlap2D(hLoop, h)))) {
+          continue;
+        }
+        holes.push(hLoop);
+      }
+
+      const pushCheckedHole = (hLoop: Pt2[], label: string) => {
+        if (holes.length >= MAX_OPENINGS) throw new RangeError(`${label} exceeds MAX_ARCH_OPENINGS (${MAX_OPENINGS})`);
+        if (!loopStrictlyInside(hLoop, outer)) throw new RangeError(`${label} outside slab footprint`);
+        if (holes.some((prev) => loopsOverlap2D(hLoop, prev))) throw new RangeError(`${label} overlaps existing opening`);
+        holes.push(hLoop);
+      };
+
+      if (Array.isArray(options.holePolygons)) {
+        for (let hi = 0; hi < options.holePolygons.length; hi++) {
+          const lbl = `SlabGeometry.holePolygons[${hi}]`;
+          pushCheckedHole(cleanPolyXZToUV(options.holePolygons[hi], false, lbl), lbl);
+        }
+      }
+
+      let coveCount = 0;
+      if (Array.isArray(options.coves)) {
+        for (let ci = 0; ci < options.coves.length; ci++) {
+          const rawCove = options.coves[ci];
+          vOpt('CeilingCove', rawCove, _kCove, _dCove, this);
+          pushCheckedHole(coveRectToUV(resolveCoveSpec(rawCove, ci, 'SlabGeometry')), `SlabGeometry.coves[${ci}]`);
+          coveCount++;
         }
       }
 
@@ -3199,17 +3545,19 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         slab,
         'SlabGeometry',
         {
-          width: w,
-          depth: d,
+          width: r6(w),
+          depth: r6(d),
           thickness: t,
-          openingCount: placed.length,
+          openingCount: holes.length,
+          ...(hasPoly ? {polygonal: true, vertexCount: outer.length} : {}),
+          ...(coveCount > 0 ? {coveCount} : {}),
           origin,
         },
         groups,
       );
       this.userData.frames = {
-        top: {position: [0, y1, 0], normal: [0, 1, 0], up: [0, 0, 1]},
-        bottom: {position: [0, y0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        top: {position: [r6(frameCx), y1, r6(frameCz)], normal: [0, 1, 0], up: [0, 0, 1]},
+        bottom: {position: [r6(frameCx), y0, r6(frameCz)], normal: [0, -1, 0], up: [0, 0, 1]},
       };
     }
   }
@@ -4548,6 +4896,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     clr: number,
     overlapW: number,
     openFrac: number,
+    preferRight = false,
+    fallbackPat = 'XO',
   ): {
     pattern: string;
     trackCount: number;
@@ -4561,11 +4911,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }>;
   } {
     const maxPanels = clamp(Math.floor((clearW - 2 * clr) / 0.075), 2, 6);
-    const cleaned = String(rawPat ?? 'XO')
-      .toUpperCase()
-      .replace(/[^XO]/g, '')
-      .slice(0, maxPanels);
-    const pat = cleaned.length >= 2 ? cleaned : 'XO';
+    const normPat = (s: unknown) =>
+      String(s ?? '')
+        .toUpperCase()
+        .replace(/[^XO]/g, '')
+        .slice(0, maxPanels);
+    const cleaned = normPat(rawPat);
+    const fb = normPat(fallbackPat);
+    const pat = cleaned.length >= 2 ? cleaned : fb.length >= 2 ? fb : 'XO';
     const n = pat.length;
     const allX = !pat.includes('O');
     const effOverlap = Math.min(
@@ -4589,7 +4942,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         targets[i] = i;
       } else {
         let tgt = i;
-        if (i > 0 && pat[i - 1] === 'O') tgt = i - 1;
+        if (preferRight && i + 1 < n && pat[i + 1] === 'O') tgt = i + 1;
+        else if (i > 0 && pat[i - 1] === 'O') tgt = i - 1;
         else if (i + 1 < n && pat[i + 1] === 'O') tgt = i + 1;
         else {
           let bestD = 99;
@@ -4601,10 +4955,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
         }
         targets[i] = tgt;
-        tracks[i] =
-          i > 0 && pat[i - 1] === 'X' && targets[i - 1] === tgt
-            ? tracks[i - 1] + 1
-            : 1;
+        let trk = 1;
+        for (let j = 0; j < i; j++) {
+          if (pat[j] === 'X' && targets[j] === tgt) trk++;
+        }
+        tracks[i] = trk;
       }
       if (tracks[i] > maxTrack) maxTrack = tracks[i];
     }
@@ -4732,14 +5087,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const operation: DoorOperation = options.operation ?? 'swing';
       const isBypass = operation === 'bypass';
       const isSectional = operation === 'sectional';
+      const isSlider = operation === 'slider';
+      const patHintLen =
+        typeof options.trackPattern === 'string'
+          ? options.trackPattern.toUpperCase().replace(/[^XO]/g, '').length
+          : 0;
+      const sliderHintN =
+        patHintLen >= 2 ? patHintLen : options.leaves === 4 ? 4 : options.leaves === 3 ? 3 : 2;
       const w = clamp(
         num(
           options.width,
-          isSectional ? 2.7 : operation === 'slider' || isBypass ? 1.8 : 0.9,
+          isSectional
+            ? 2.7
+            : isSlider
+              ? sliderHintN >= 4
+                ? 3.2
+                : sliderHintN === 3
+                  ? 2.7
+                  : 1.8
+              : isBypass
+                ? 1.8
+                : 0.9,
         ),
         0.4,
         8,
       );
+      const flStileOpt = clamp(num(options.stileWidth, 0.09), 0.02, 0.5);
+      const flRailOpt = clamp(num(options.railWidth, 0.09), 0.02, 0.5);
+      const flBotRailOpt = clamp(num(options.bottomRailHeight, 0.15), 0.02, 0.8);
+      let sliderPanelCount = sliderHintN;
+      let sliderPatternStr = '';
       const h = clamp(num(options.height, isSectional ? 2.2 : 2.1), 1.0, 5);
       const leafT = clamp(
         num(options.thickness, isBypass ? 0.035 : 0.045),
@@ -4851,6 +5228,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         lt: number,
         latchSign: number,
         archMode: 'none' | 'full' | 'left-half' | 'right-half',
+        flushFaceMask = 0,
       ): RawBufs[] => {
         const lhw = lw * 0.5;
         const leafOuter: Pt2[] = [
@@ -4989,6 +5367,33 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               'z',
             ),
           );
+        } else if (style === 'full-lite') {
+          // Continuous perimeter frame (stiles + top rail + bottom rail) with single recessed glazing pane
+          const maxStile = Math.max(0.02, (lw - 0.03) * 0.5);
+          const effStile = Math.min(flStileOpt, maxStile);
+          const maxRailSum = Math.max(0.04, lh - 0.04);
+          const railScale =
+            flRailOpt + flBotRailOpt > maxRailSum
+              ? maxRailSum / (flRailOpt + flBotRailOpt)
+              : 1;
+          const effTopRail = flRailOpt * railScale;
+          const effBotRail = flBotRailOpt * railScale;
+          const liteW = lw - 2 * effStile;
+          const liteY0 = yLeaf0 + effBotRail;
+          const liteH = lh - effTopRail - effBotRail;
+          const flHoles: Pt2[][] = [];
+          if (liteW > 0.02 && liteH > 0.03) {
+            flHoles.push(makeOpeningHoleCW(0, liteY0, liteW, liteH, false));
+            if (hasGlazing) {
+              const gt = Math.min(0.008, Math.max(0.002, lt * 0.35));
+              glassParts.push(
+                buildBox(0, liteY0 + liteH * 0.5, 0, liteW - 1e-3, liteH - 1e-3, gt),
+              );
+            }
+          }
+          leafParts.push(
+            extrudeProfile(leafOuter, flHoles, -lt * 0.5, lt * 0.5, 'z'),
+          );
         } else if (style === 'french') {
           const cols = lw > 0.7 ? 2 : 1;
           const rows = 4;
@@ -5071,90 +5476,81 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
 
         // Hardware trim on both faces of active leaf (2e-4 m proud of leaf surfaces)
         if (handleStyle !== 'none' && latchSign !== 0 && lw > 0.24) {
+          const isFL = style === 'full-lite';
+          const flEffStile = Math.min(flStileOpt, Math.max(0.02, (lw - 0.03) * 0.5));
           const hy = yLeaf0 + Math.min(lh * 0.47, 0.98);
-          const hx =
-            latchSign * Math.max(0, lhw - Math.max(0.055, stileW * 0.5));
+          const hx = isFL
+            ? latchSign * Math.max(0, lhw - flEffStile * 0.5)
+            : latchSign * Math.max(0, lhw - Math.max(0.055, stileW * 0.5));
           for (const zSgn of [-1, 1]) {
             const zSurf = zSgn * (lt * 0.5 + 3e-4);
-            if (handleStyle === 'push-bar') {
-              const barW = lw * 0.74;
+            // On slider faces that pass another track (flushFaceMask bit 1 = +Z, bit 2 = -Z),
+            // emit a flush mortise pull (1.6mm proud, hardware slot 2) so handles never collide with adjacent panels.
+            const isFlushFace = (flushFaceMask & (zSgn > 0 ? 1 : 2)) !== 0;
+            if (isFlushFace && (handleStyle === 'pull' || handleStyle === 'lever' || handleStyle === 'knob')) {
+              const fpW = isFL ? Math.min(0.024, flEffStile * 0.72) : 0.024;
+              hwParts.push(buildBox(hx, hy, zSurf + zSgn * 0.0008, fpW, 0.16, 0.0016));
+            } else if (handleStyle === 'push-bar') {
+              const brkW = isFL ? Math.min(0.04, flEffStile * 0.8) : 0.04;
+              const brkX = isFL ? Math.max(0.02, lhw - flEffStile * 0.5) : lw * 0.74 * 0.38;
+              const barW = isFL ? brkX * 2 + brkW : lw * 0.74;
               hwParts.push(
-                buildBox(
-                  -barW * 0.38,
-                  hy,
-                  zSurf + zSgn * 0.018,
-                  0.04,
-                  0.05,
-                  0.036,
-                ),
-                buildBox(
-                  barW * 0.38,
-                  hy,
-                  zSurf + zSgn * 0.018,
-                  0.04,
-                  0.05,
-                  0.036,
-                ),
+                buildBox(-brkX, hy, zSurf + zSgn * 0.018, brkW, 0.05, 0.036),
+                buildBox(brkX, hy, zSurf + zSgn * 0.018, brkW, 0.05, 0.036),
                 buildBox(0, hy, zSurf + zSgn * 0.045, barW, 0.034, 0.016),
               );
             } else if (handleStyle === 'pull') {
+              const postW = isFL ? Math.min(0.016, flEffStile * 0.65) : 0.016;
+              const gripW = isFL ? Math.min(0.018, flEffStile * 0.72) : 0.018;
               hwParts.push(
-                buildBox(
-                  hx,
-                  hy + 0.08,
-                  zSurf + zSgn * 0.014,
-                  0.016,
-                  0.016,
-                  0.028,
-                ),
-                buildBox(
-                  hx,
-                  hy - 0.08,
-                  zSurf + zSgn * 0.014,
-                  0.016,
-                  0.016,
-                  0.028,
-                ),
-                buildBox(hx, hy, zSurf + zSgn * 0.036, 0.018, 0.22, 0.016),
+                buildBox(hx, hy + 0.08, zSurf + zSgn * 0.014, postW, 0.016, 0.028),
+                buildBox(hx, hy - 0.08, zSurf + zSgn * 0.014, postW, 0.016, 0.028),
+                buildBox(hx, hy, zSurf + zSgn * 0.036, gripW, 0.22, 0.016),
               );
             } else if (handleStyle === 'edge-pull') {
               // Flush edge pull: a thin plate on each face at the latch edge
               // (the edge wrap is added once, below).
-              const ex = latchSign * (lhw - 0.016);
+              const epW = isFL ? Math.min(0.028, flEffStile * 0.85) : 0.028;
+              const ex = latchSign * (lhw - epW * 0.5 - 0.002);
               hwParts.push(
-                buildBox(ex, hy, zSurf + zSgn * 0.001, 0.028, 0.11, 0.002),
+                buildBox(ex, hy, zSurf + zSgn * 0.001, epW, 0.11, 0.002),
               );
             } else if (handleStyle === 'recessed-pull') {
               // Recessed finger cup: slim bezel ring (hardware group 2) +
               // recessed cup interior plate (reveal group 5).
-              const rx = latchSign * Math.max(0, lhw - 0.08);
+              const rx = isFL
+                ? latchSign * Math.max(0, lhw - flEffStile * 0.5)
+                : latchSign * Math.max(0, lhw - 0.08);
+              const bHalf = isFL ? Math.min(0.024, flEffStile * 0.44) : 0.024;
+              const cW = bHalf;
               hwParts.push(
                 extrudeProfile(
                   [
-                    [rx - 0.024, hy - 0.075],
-                    [rx + 0.024, hy - 0.075],
-                    [rx + 0.024, hy + 0.075],
-                    [rx - 0.024, hy + 0.075],
+                    [rx - bHalf, hy - 0.075],
+                    [rx + bHalf, hy - 0.075],
+                    [rx + bHalf, hy + 0.075],
+                    [rx - bHalf, hy + 0.075],
                   ],
-                  [makeOpeningHoleCW(rx, hy - 0.063, 0.024, 0.126, false)],
+                  [makeOpeningHoleCW(rx, hy - 0.063, cW, 0.126, false)],
                   zSgn > 0 ? zSurf : zSurf - 0.0015,
                   zSgn > 0 ? zSurf + 0.0015 : zSurf,
                   'z',
                 ),
               );
               revealParts.push(
-                buildBox(rx, hy, zSurf + zSgn * 0.0005, 0.0236, 0.1256, 0.0006),
+                buildBox(rx, hy, zSurf + zSgn * 0.0005, Math.max(0.004, cW - 4e-4), 0.1256, 0.0006),
               );
             } else if (handleStyle === 'knob') {
+              const ks = isFL ? Math.min(1, (flEffStile * 0.44) / 0.026) : 1;
               const knob = revolveClosedProfile(
                 [
                   [0, 0],
-                  [0.026, 0],
-                  [0.026, 0.008],
-                  [0.011, 0.01],
-                  [0.011, 0.032],
-                  [0.027, 0.042],
-                  [0.027, 0.058],
+                  [0.026 * ks, 0],
+                  [0.026 * ks, 0.008],
+                  [0.011 * ks, 0.01],
+                  [0.011 * ks, 0.032],
+                  [0.027 * ks, 0.042],
+                  [0.027 * ks, 0.058],
                   [0, 0.062],
                 ],
                 16,
@@ -5172,11 +5568,13 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             } else {
               // 'lever'
               const leverLen = Math.min(0.115, lw * 0.28);
+              const rosW = isFL ? Math.min(0.046, flEffStile * 0.88) : 0.046;
+              const spW = Math.min(0.018, rosW * 0.6);
               hwParts.push(
-                buildBox(hx, hy, zSurf + zSgn * 0.004, 0.046, 0.046, 0.008),
-                buildBox(hx, hy, zSurf + zSgn * 0.024, 0.018, 0.018, 0.03),
+                buildBox(hx, hy, zSurf + zSgn * 0.004, rosW, rosW, 0.008),
+                buildBox(hx, hy, zSurf + zSgn * 0.024, spW, spW, 0.03),
                 buildBox(
-                  hx - latchSign * (leverLen * 0.5 - 0.009),
+                  hx - latchSign * (leverLen * 0.5 - spW * 0.5),
                   hy,
                   zSurf + zSgn * 0.046,
                   leverLen,
@@ -5347,7 +5745,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const effPanelH = Math.max(0.08, panelH - revealGap);
         const topGlazed =
           hasGlazing &&
-          (style === 'vision-lite' || style === 'half-lite' || style === 'french');
+          (style === 'vision-lite' ||
+            style === 'half-lite' ||
+            style === 'full-lite' ||
+            style === 'french');
         const evalTrack = (s: number): {y: number; z: number; rx: number} => {
           if (s <= yArc) {
             return {y: s, z: zClosed, rx: 0};
@@ -5371,12 +5772,21 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const pParts: RawBufs[] = [];
           const gParts: RawBufs[] = [];
           const isTop = k === nSections - 1;
-          if (topGlazed && isTop && clearW > 0.6 && effPanelH > 0.25) {
+          if (topGlazed && (isTop || style === 'full-lite') && clearW > 0.6 && effPanelH > 0.25) {
             const nLites = clampInt(Math.round(clearW / 0.65), 2, 6, 4);
-            const stile = Math.min(0.08, clearW / (nLites * 4));
-            const rail = Math.min(0.075, effPanelH * 0.22);
+            const isFL = style === 'full-lite';
+            const stile = isFL
+              ? Math.min(flStileOpt, Math.max(0.02, (clearW - nLites * 0.06) / (nLites + 1)))
+              : Math.min(0.08, clearW / (nLites * 4));
+            const topR = isFL ? flRailOpt : Math.min(0.075, effPanelH * 0.22);
+            const botR = isFL ? (k === 0 ? flBotRailOpt : flRailOpt) : topR;
+            const maxRSum = Math.max(0.04, effPanelH - 0.06);
+            const rScale = topR + botR > maxRSum ? maxRSum / (topR + botR) : 1;
+            const effTopR = topR * rScale;
+            const effBotR = botR * rScale;
             const liteW = (clearW - stile * (nLites + 1)) / nLites;
-            const liteH = Math.max(0.06, effPanelH - rail * 2);
+            const liteH = Math.max(0.06, effPanelH - effTopR - effBotR);
+            const liteY0 = -effPanelH * 0.5 + effBotR;
             const outerP: Pt2[] = [
               [-clearW * 0.5, -effPanelH * 0.5],
               [clearW * 0.5, -effPanelH * 0.5],
@@ -5386,8 +5796,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             const holesP: Pt2[][] = [];
             for (let li = 0; li < nLites; li++) {
               const lx = -clearW * 0.5 + stile + li * (liteW + stile) + liteW * 0.5;
-              holesP.push(makeOpeningHoleCW(lx, -liteH * 0.5, liteW, liteH, false));
-              gParts.push(buildBox(lx, 0, 0, liteW - 0.002, liteH - 0.002, 0.006));
+              holesP.push(makeOpeningHoleCW(lx, liteY0, liteW, liteH, false));
+              gParts.push(buildBox(lx, liteY0 + liteH * 0.5, 0, liteW - 0.002, liteH - 0.002, 0.006));
             }
             pParts.push(extrudeProfile(outerP, holesP, -leafT * 0.5, leafT * 0.5, 'z'));
           } else {
@@ -5426,18 +5836,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
       } else if (operation === 'slider') {
         const sillH = 0.025;
-        if (includeFrame) {
-          const fOuter: Pt2[] = [
-            [-hW - fw, 0],
-            [hW + fw, 0],
-            [hW + fw, h + fw],
-            [-hW - fw, h + fw],
-          ];
-          const fHole = makeOpeningHoleCW(0, sillH, w, h - sillH, false);
-          add(-1, extrudeProfile(fOuter, [fHole], -fd * 0.5, fd * 0.5, 'z'));
-        }
         const defaultPat =
-          options.leaves === 4 ? 'OXXO' : options.leaves === 1 ? 'XO' : 'XO';
+          options.leaves === 4
+            ? 'OXXO'
+            : options.leaves === 3
+              ? 'OXO'
+              : options.slideSide === 'right'
+                ? 'XO'
+                : 'OX';
         const clr = 0.003;
         const overlapW = Math.min(0.06, w * 0.04);
         const solved = resolveSliderPanels(
@@ -5446,18 +5852,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           clr,
           overlapW,
           openFrac,
+          options.slideSide === 'right',
+          defaultPat,
         );
+        sliderPanelCount = solved.panels.length;
+        sliderPatternStr = solved.pattern;
+        const trkN = Math.max(2, solved.trackCount);
+        const trackGap = Math.min(0.006, Math.max(0.0025, (fd * 0.14) / Math.max(1, trkN - 1)));
+        const maxTrackEnv = Math.max(0.01, fd - 0.012);
         const pThick = Math.min(
           leafT,
-          (fd * 0.82) / Math.max(2, solved.trackCount),
+          Math.max(0.012, (maxTrackEnv - (trkN - 1) * trackGap) / trkN),
         );
-        const zSpan = (solved.trackCount - 1) * (pThick + 0.006);
+        const zSpan = (solved.trackCount - 1) * (pThick + trackGap);
+        const effFd = Math.max(fd, zSpan + pThick + 0.012);
+        if (includeFrame) {
+          const fOuter: Pt2[] = [
+            [-hW - fw, 0],
+            [hW + fw, 0],
+            [hW + fw, h + fw],
+            [-hW - fw, h + fw],
+          ];
+          const fHole = makeOpeningHoleCW(0, sillH, w, h - sillH, false);
+          add(-1, extrudeProfile(fOuter, [fHole], -effFd * 0.5, effFd * 0.5, 'z'));
+        }
         for (let i = 0; i < solved.panels.length; i++) {
           const pan = solved.panels[i];
-          const zMid = zSpan * 0.5 - pan.track * (pThick + 0.006);
-          // Latch side from the closed position, so the handle rides with the
-          // panel instead of jumping sides once it crosses the center.
-          const latchSign = pan.operable ? (pan.x0 <= 0 ? -1 : 1) : 0;
+          const zMid = zSpan * 0.5 - pan.track * (pThick + trackGap);
+          // Uniform leading/pull edge opposite slide travel: center meeting stiles on OXXO,
+          // jamb edges on OX/XO/XOX, and clear pull side on OXO/OXX/XXO.
+          const latchSign = pan.operable ? (pan.travel < 0 ? 1 : -1) : 0;
+          // Faces facing another track use flush mortise pulls to guarantee 0 handle/panel collision.
+          const flushMask =
+            (pan.track > 0 ? 1 : 0) | (pan.track < solved.trackCount - 1 ? 2 : 0);
           const leaf = buildDoorLeaf(
             pan.w,
             h - sillH - 2 * clr,
@@ -5465,6 +5892,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             pThick,
             latchSign,
             'none',
+            flushMask,
           );
           xformList(leaf, pan.cx, 0, zMid);
           add(i, ...leaf);
@@ -5794,7 +6222,21 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         {
           style,
           operation,
-          leaves: isSectional ? nSections : isBypass ? nBy : (options.leaves ?? 1),
+          leaves: isSectional
+            ? nSections
+            : isBypass
+              ? nBy
+              : isSlider
+                ? sliderPanelCount
+                : (options.leaves ?? 1),
+          ...(isSlider ? {trackPattern: sliderPatternStr} : {}),
+          ...(style === 'full-lite'
+            ? {
+                stileWidth: flStileOpt,
+                railWidth: flRailOpt,
+                bottomRailHeight: flBotRailOpt,
+              }
+            : {}),
           ...(isSectional ? {sections: nSections, trackRadius: Math.min(secTrackR, Math.max(0.15, secHeadroom))} : {}),
           ...(operation === 'pocket' ? {pocketRecess: pocketRecessVal, pocketTravelFraction: pocketTravelVal} : {}),
           ...(recessedTrack ? {recessedTrack: true} : {}),
@@ -7169,12 +7611,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const pmTrack = hasPm('track') ? makeArchSlotMat('track', ownPm('track')) : undefined;
     const pmReveal = hasPm('reveal') ? makeArchSlotMat('reveal', ownPm('reveal')) : undefined;
     let lazyGlass: unknown;
+    let lazyHw: unknown;
     let lazyTrack: unknown;
     let lazyReveal: unknown;
     const getGlassMat = () => pmGlass ?? (lazyGlass ?? (lazyGlass = defaultArchSlotMat('glass')));
+    const getHwMat = () => pmHw ?? (lazyHw ?? (lazyHw = defaultArchSlotMat('hardware')));
     const getTrackMat = () => pmTrack ?? (lazyTrack ?? (lazyTrack = defaultTrackMat()));
     const getRevealMat = () => pmReveal ?? (lazyReveal ?? (lazyReveal = defaultRevealMat()));
-    const four = [ext, pmGlass ?? ext, pmHw ?? ext, pmInt ?? ext];
+    const four = [ext, pmGlass, pmHw ?? ext, pmInt ?? ext];
     const leafMaterials = isPartMap
       ? two
         ? (normSlot('frame', ownPm('leaf')) ?? four)
@@ -7194,38 +7638,47 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const resolveDoorMats = (geo: any, rawMat: unknown, splitOn: boolean): unknown => {
       let mx = 0;
       let hasGlassGrp = false;
+      let hasHwGrp = false;
       if (Array.isArray(geo?.groups)) {
         for (const gr of geo.groups) {
           const mi = gr?.materialIndex ?? 0;
           if (mi > mx) mx = mi;
           if (mi === 1) hasGlassGrp = true;
+          if (mi === 2) hasHwGrp = true;
         }
       }
       if (rawMat == null) {
         if (isPartMap && (pmGlass != null || pmHw != null || pmTrack != null || pmReveal != null)) {
           return archMaterials(geo, pm);
         }
+        if (hasGlassGrp) return archMaterials(geo);
         return rawMat;
       }
       if (Array.isArray(rawMat)) {
         if (rawMat.length === 0) return rawMat;
         const needLen = Math.max(rawMat.length, splitOn ? 4 : 0, mx + 1);
         const hasSparseHole = rawMat.some((m) => m == null);
-        if (needLen <= rawMat.length && !hasSparseHole && pmTrack === undefined && pmReveal === undefined) {
+        const hasScalar = rawMat.some((m) => m != null && !isArchMatInstance(m));
+        if (needLen <= rawMat.length && !hasSparseHole && !hasScalar && pmTrack === undefined && pmReveal === undefined) {
           return rawMat;
         }
-        const out = rawMat.slice();
+        const out = rawMat.map((m, i) =>
+          m == null ? m : normSlot(i === 1 ? 'glass' : i === 2 ? 'hardware' : i === 4 ? 'track' : i === 5 ? 'reveal' : 'frame', m),
+        );
         const b0 = out[0] ?? defaultArchSlotMat('frame');
         for (let i = 0; i < out.length; i++) {
           if (out[i] == null) {
-            if (i === 4) out[i] = getTrackMat();
+            if (i === 1 && hasGlassGrp) out[i] = getGlassMat();
+            else if (i === 4) out[i] = getTrackMat();
             else if (i === 5) out[i] = getRevealMat();
             else out[i] = b0;
           }
         }
         while (out.length < needLen) {
           const idx = out.length;
-          if (idx === 4) out.push(getTrackMat());
+          if (idx === 1 && hasGlassGrp) out.push(getGlassMat());
+          else if (idx === 2 && hasGlassGrp && hasHwGrp) out.push(getHwMat());
+          else if (idx === 4) out.push(getTrackMat());
           else if (idx === 5) out.push(getRevealMat());
           else out.push(b0);
         }
@@ -7233,13 +7686,22 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         if (pmReveal !== undefined && out.length > 5) out[5] = pmReveal;
         return out;
       }
-      if (!isPartMap) return rawMat;
-      if (!splitOn && mx < 4 && pmGlass == null && pmHw == null && pmTrack === undefined && pmReveal === undefined) {
-        return rawMat;
+      const normRaw = normSlot('frame', rawMat);
+      if (!isPartMap) {
+        if (!hasGlassGrp && !splitOn && mx < 4) return normRaw;
+        const needLen = Math.max(splitOn ? 4 : 3, mx + 1);
+        const out = [normRaw, hasGlassGrp ? getGlassMat() : normRaw, hasHwGrp ? getHwMat() : normRaw];
+        if (needLen > 3) out.push(normRaw);
+        if (needLen > 4) out.push(getTrackMat());
+        if (needLen > 5) out.push(getRevealMat());
+        return out;
+      }
+      if (!splitOn && !hasGlassGrp && mx < 4 && pmGlass == null && pmHw == null && pmTrack === undefined && pmReveal === undefined) {
+        return normRaw;
       }
       const needLen = Math.max(splitOn ? 4 : 3, mx + 1);
-      const out = [rawMat, hasGlassGrp ? getGlassMat() : (pmGlass ?? rawMat), pmHw ?? rawMat];
-      if (needLen > 3) out.push(pmInt ?? rawMat);
+      const out = [normRaw, hasGlassGrp ? getGlassMat() : (pmGlass ?? normRaw), pmHw ?? normRaw];
+      if (needLen > 3) out.push(pmInt ?? normRaw);
       if (needLen > 4) out.push(getTrackMat());
       if (needLen > 5) out.push(getRevealMat());
       return out;
@@ -7643,6 +8105,305 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       L,
       W + 2 * t,
     );
+  }
+
+  /** Self-contained worker-safe `resolveDoorOrientation` (mirrors module export). */
+  function resolveDoorOrientation(
+    wallStart: WorldXZPointOrVec,
+    wallEnd: WorldXZPointOrVec,
+    intent: DoorOrientationIntent = {},
+  ): DoorOrientationResult {
+    const xz = (v: WorldXZPointOrVec): [number, number] => {
+      const x = Number(v?.[0]);
+      const z = Number(v?.length === 3 ? v[2] : v?.[1]);
+      if (!v || (v.length !== 2 && v.length !== 3) || !Number.isFinite(x) || !Number.isFinite(z)) {
+        throw new RangeError('resolveDoorOrientation: invalid XZ vector');
+      }
+      return [x, z];
+    };
+    const [sx, sz] = xz(wallStart);
+    const [ex, ez] = xz(wallEnd);
+    const dx = ex - sx;
+    const dz = ez - sz;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-9) throw new RangeError('resolveDoorOrientation: degenerate wall');
+    const tx = dx / len;
+    const tz = dz / len;
+    const mx = (sx + ex) * 0.5;
+    const mz = (sz + ez) * 0.5;
+    const pick = (
+      dir: WorldXZPointOrVec | undefined,
+      pt: WorldXZPointOrVec | undefined,
+      ax: number,
+      az: number,
+      fb: boolean,
+    ): boolean => {
+      const raw = dir ?? pt;
+      if (raw == null) return fb;
+      const [x, z] = xz(raw);
+      const dp = (dir != null ? x : x - mx) * ax + (dir != null ? z : z - mz) * az;
+      return Math.abs(dp) <= 1e-12 ? fb : dp > 0;
+    };
+    const o = intent && typeof intent === 'object' ? intent : {};
+    return {
+      hinge: pick(o.hingeToward, o.hingePoint, tx, tz, false) ? 'right' : 'left',
+      swingDirection: pick(o.swingToward, o.swingPoint, -tz, tx, true) ? 'out' : 'in',
+      slideSide: pick(o.slideToward, o.slidePoint, tx, tz, true) ? 'right' : 'left',
+    };
+  }
+
+  let ceilingSeq = 0;
+
+  /**
+   * Builds a ceiling `THREE.Group` with a rectangular or polygonal `SlabGeometry`
+   * and integrated upward-recessed ceiling coves (`y ∈ [yClg, yClg + recessDepth]`),
+   * optional concealed knife-edge LED shelves (`shelfLift >= 0`), plenum-limit
+   * validation (`plenumTopY` / `maxRecessDepth`), and emissive LED strips tagged
+   * with `userData.xr.lighting`.
+   */
+  function createCeilingGroup(
+    options: CeilingGroupOptions = {},
+    materials?: unknown,
+    // tslint:disable-next-line:no-any THREE.Group from the host namespace.
+  ): any {
+    const rawOpts: CeilingGroupOptions = options && typeof options === 'object' ? options : {};
+    const rawCoves = Array.isArray(rawOpts.coves) ? rawOpts.coves : [];
+    const coveDiags: unknown[] = [];
+    for (const cv of rawCoves) {
+      if (cv && typeof cv === 'object') {
+        const cd = vOpt('CeilingCove', cv, _kCove, _dCove);
+        if (Array.isArray(cd)) coveDiags.push(...cd);
+      }
+    }
+    const rootOut = vGrp(
+      'createCeilingGroup',
+      options,
+      'width depth length thickness polygon holePolygons openings coves origin name ceilingY plenumTopY maxRecessDepth',
+      {origin: 'top bottom center'},
+      () => {
+        const Group = threeNs.Group;
+        const Mesh = threeNs.Mesh;
+        if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+          throw new TypeError('THREE.Architecture.createCeilingGroup needs THREE.Group and THREE.Mesh');
+        }
+        const name =
+          typeof rawOpts.name === 'string' && rawOpts.name.trim()
+            ? rawOpts.name.trim().slice(0, 64)
+            : `Ceiling${++ceilingSeq}`;
+        const fail = (m: string): never => {
+          throw new RangeError(`createCeilingGroup: ${m}`);
+        };
+        const t = clamp(num(rawOpts.thickness, 0.2), 0.02, 4);
+        const origin = rawOpts.origin ?? 'bottom';
+        const ceilingY = num(rawOpts.ceilingY, 0);
+        const yClg = ceilingY + (origin === 'bottom' ? 0 : origin === 'center' ? -t * 0.5 : -t);
+        const hasPlenum = rawOpts.plenumTopY !== undefined;
+        const plenumTopY = hasPlenum ? Number(rawOpts.plenumTopY) : Infinity;
+        if (hasPlenum && !Number.isFinite(plenumTopY)) fail('plenumTopY must be finite');
+        const hasMaxRec = rawOpts.maxRecessDepth !== undefined;
+        const maxRec = hasMaxRec ? Number(rawOpts.maxRecessDepth) : Infinity;
+        if (hasMaxRec && (!Number.isFinite(maxRec) || maxRec <= 0)) fail('maxRecessDepth must be > 0');
+
+        const resolvedCoves = rawCoves.map((c, idx) => {
+          const s = resolveCoveSpec(c, idx, 'createCeilingGroup');
+          if (hasPlenum && yClg + s.h > plenumTopY + 1e-6) fail(`cove[${idx}] breaches plenumTopY`);
+          if (hasMaxRec && s.h > maxRec + 1e-6) fail(`cove[${idx}] exceeds maxRecessDepth`);
+          if (s.style === 'shelf') {
+            const wt = mn(0.0125, s.w * 0.15, s.d * 0.15);
+            const lidT = mn(wt, s.h * 0.25);
+            const gap = mn(2e-4, s.h * 0.04);
+            const wallTop = s.h - lidT - gap;
+            const minShelfClr = s.led ? 0.022 : 0.012;
+            if (!s.liftSet) {
+              // Scale default shelfLift down gracefully on shallow coves (e.g. recessDepth 0.04) while staying >= 6mm.
+              s.lift = mn(0.015, mx(0.006, wallTop - minShelfClr - 0.001));
+            }
+            if (wallTop - s.lift < minShelfClr - 1e-6) {
+              fail(`cove[${idx}] recessDepth (${s.h}m) too shallow for shelf at shelfLift=${s.lift}m`);
+            }
+          }
+          return s;
+        });
+
+        const {name: _n, ceilingY: _cy, plenumTopY: _py, maxRecessDepth: _mr, ...restSlab} = rawOpts;
+        const slabGeo = new SlabGeometry({...restSlab, thickness: t, origin});
+
+        const mkClg = (v: unknown) => makeArchMat(v, 0xf4f3ef, 0.85, 0);
+        const mkLed = (v: unknown) => {
+          if (isArchMatInstance(v)) return v;
+          if (v && typeof v === 'object' && !Array.isArray(v) && typeof (v as {getHex?: unknown}).getHex !== 'function') {
+            return makeArchMat(v, 0xfff6e5, 0.35, 0, {emissive: 0xffebd0, emissiveIntensity: 2.5});
+          }
+          const col = parseArchHex(v, 0xfff6e5);
+          return makeArchMat({color: col, emissive: col, emissiveIntensity: 2.5}, 0xfff6e5, 0.35, 0);
+        };
+        const mm =
+          materials && typeof materials === 'object' && !Array.isArray(materials) && !isArchMatInstance(materials) && typeof (materials as {getHex?: unknown}).getHex !== 'function'
+            ? (materials as Record<string, unknown>)
+            : null;
+        const isMap = Boolean(mm && ['ceiling', 'soffit', 'top', 'edge', 'slab', 'cove', 'housing', 'led', 'emissive'].some((k) => k in mm));
+        let slabMat: unknown;
+        let coveMat: unknown;
+        let ledMat: unknown;
+        if (Array.isArray(materials)) {
+          const m0 = mkClg(materials[0]);
+          const m1 = materials[1] != null ? mkClg(materials[1]) : m0;
+          slabMat = [m0, m1, materials[2] != null ? mkClg(materials[2]) : m1];
+          coveMat = materials[3] != null ? mkClg(materials[3]) : m1;
+          ledMat = mkLed(materials[4]);
+        } else if (isMap && mm) {
+          const baseC = mkClg(mm.ceiling ?? mm.soffit ?? mm.slab ?? mm.top);
+          const sofM = mm.soffit != null ? mkClg(mm.soffit) : baseC;
+          slabMat = [mm.top != null ? mkClg(mm.top) : mm.slab != null ? mkClg(mm.slab) : baseC, sofM, mm.edge != null ? mkClg(mm.edge) : sofM];
+          coveMat = mm.cove != null ? mkClg(mm.cove) : mm.housing != null ? mkClg(mm.housing) : sofM;
+          ledMat = mkLed(mm.led ?? mm.emissive);
+        } else {
+          const m = mkClg(materials);
+          slabMat = [m, m, m];
+          coveMat = m;
+          ledMat = mkLed(undefined);
+        }
+
+        const root = new Group();
+        root.name = name;
+        const slabMesh = new Mesh(slabGeo, slabMat);
+        slabMesh.name = `${name}_slab`;
+        slabMesh.position.set(0, r6(ceilingY), 0);
+        root.add(slabMesh);
+
+        const ring = (oW: number, oD: number, iW: number, iD: number, y0: number, y1: number) =>
+          extrudeProfile(rectUV(oW, oD, true), [rectUV(iW, iD, false)], y0, y1, 'y');
+
+        const coveMeta: Array<Record<string, unknown>> = [];
+        for (let ci = 0; ci < resolvedCoves.length; ci++) {
+          const c = resolvedCoves[ci];
+          const {w: W, d: D, h: H} = c;
+          const wt = mn(c.style === 'recessed-led' ? 0.006 : 0.0125, W * 0.15, D * 0.15);
+          const lidT = mn(wt, H * 0.25);
+          const gap = mn(2e-4, H * 0.04);
+          const wallTop = mx(gap * 2, H - lidT - gap);
+          // 6mm shadow-reveal base inside the slab cutout shaft avoids coplanar Y- overlap with slab soffit (TL308),
+          // lowered to match c.lift when a shelf is placed below 6mm (e.g. shelfLift: 0) so no gap opens under the wall.
+          const defWallY0 = mn(0.006, wallTop * 0.2);
+          const wallY0 = c.style === 'shelf' && c.lift < defWallY0 ? c.lift : defWallY0;
+          const wIn = mx(0.008, W - 2 * wt);
+          const dIn = mx(0.008, D - 2 * wt);
+
+          const houseParts: RawBufs[] = [ring(W, D, wIn, dIn, wallY0, wallTop), buildBox(0, H - lidT * 0.5, 0, W, lidT, D)];
+          const ledParts: RawBufs[] = [];
+
+          if (c.style === 'shelf') {
+            const availH = mx(0.01, wallTop - c.lift - gap);
+            // Reserve >= 17mm above shelf when LED is enabled so lipY0/ledY0/ledY1/lipTop stay >= 6mm apart (0 TL308).
+            const shelfT = mn(0.0125, mx(0.004, c.led ? mn(availH * 0.22, availH - 0.017) : availH * 0.25));
+            const sY0 = c.lift;
+            const sY1 = sY0 + shelfT;
+            const reqSw = clamp(c.sw, 0.015, 0.6);
+            const lipT = mn(0.01, reqSw * 0.32);
+            const lipY0 = sY1 + gap;
+            const lipH = mn(0.032, mx(0.016, (wallTop - gap - lipY0) * 0.92));
+            const lipTop = mn(wallTop - gap, lipY0 + lipH);
+            const ledOff = mn(0.006, mx(gap, (lipTop - lipY0) * 0.4));
+            const ledY0 = lipY0 + ledOff;
+            const ledH = mn(0.0065, mx(0.0025, lipTop - ledY0 - 0.0062));
+            const ledY1 = mn(wallTop - gap, ledY0 + ledH);
+
+            if (wIn > 2 * reqSw + 0.06 && dIn > 2 * reqSw + 0.06) {
+              const soW = wIn - 4e-4, soD = dIn - 4e-4, siW = soW - 2 * reqSw, siD = soD - 2 * reqSw;
+              houseParts.push(ring(soW, soD, siW, siD, sY0, sY1));
+              if (lipTop > lipY0 + 0.002) houseParts.push(ring(siW + 2 * lipT, siD + 2 * lipT, siW, siD, lipY0, lipTop));
+              if (c.led && ledY1 > ledY0 + 5e-4) {
+                const stW = mn(0.012, mx(0.004, reqSw - lipT - 0.002) * 0.55);
+                const mW = (soW + siW + 2 * lipT) * 0.5, mD = (soD + siD + 2 * lipT) * 0.5;
+                ledParts.push(ring(mW + stW, mD + stW, mW - stW, mD - stW, ledY0, ledY1));
+              }
+            } else {
+              const longX = wIn >= dIn;
+              const spanL = (longX ? wIn : dIn) - 4e-4;
+              const spanT = longX ? dIn : wIn;
+              const sW = mn(reqSw, spanT * 0.45);
+              const lT = mn(0.01, sW * 0.32);
+              const mkLin = (y0: number, y1: number, off: number, tw: number, trim = 0) =>
+                longX
+                  ? buildBox(0, (y0 + y1) * 0.5, off, mx(0.01, spanL - trim), y1 - y0, tw)
+                  : buildBox(off, (y0 + y1) * 0.5, 0, tw, y1 - y0, mx(0.01, spanL - trim));
+              houseParts.push(mkLin(sY0, sY1, spanT * 0.5 - sW * 0.5 - 2e-4, sW));
+              if (lipTop > lipY0 + 0.001) houseParts.push(mkLin(lipY0, lipTop, spanT * 0.5 - sW + lT * 0.5 - 2e-4, lT));
+              if (c.led && ledY1 > ledY0 + 5e-4) {
+                ledParts.push(mkLin(ledY0, ledY1, spanT * 0.5 - (sW - lT) * 0.5 - 2e-4, mn(0.012, mx(0.003, (sW - lT) * 0.6)), 0.004));
+              }
+            }
+          } else if (c.style === 'recessed-led' && c.led) {
+            const lY = wallY0 + mn(0.006, (wallTop - wallY0) * 0.3);
+            const lH = mn(0.006, mx(0.0015, (wallTop - lY) * 0.35));
+            ledParts.push(buildBox(0, lY + lH * 0.5, 0, mx(0.006, wIn - 8e-4), lH, mx(0.006, dIn - 8e-4)));
+          } else if (c.led) {
+            const ledClr = mn(0.006, (wallTop - wallY0) * 0.2);
+            const ledY1 = wallTop - ledClr;
+            const ledY0 = mx(wallY0 + gap, ledY1 - mn(0.006, mx(0.0015, (wallTop - wallY0) * 0.18)));
+            if (mn(wIn, dIn) > 0.25) {
+              ledParts.push(ring(wIn - 0.02, dIn - 0.02, wIn - 0.044, dIn - 0.044, ledY0, ledY1));
+            } else {
+              const longX = wIn >= dIn;
+              ledParts.push(buildBox(0, (ledY0 + ledY1) * 0.5, 0, longX ? mx(0.008, wIn - 0.01) : mn(0.014, wIn * 0.5), ledY1 - ledY0, longX ? mn(0.014, dIn * 0.5) : mx(0.008, dIn - 0.01)));
+            }
+          }
+
+          const place = (parts: RawBufs[], typeName: string, meshName: string, mat: unknown, params: Record<string, unknown>) => {
+            const g = new BufferGeometry();
+            applyBuffers(g, mergeRaw(parts), typeName, params);
+            const m = new Mesh(g, mat);
+            m.name = meshName;
+            m.position.set(r6(c.x), r6(yClg), r6(c.z));
+            if (Math.abs(c.rotY) > 1e-9 && m.rotation) m.rotation.y = c.rotY;
+            root.add(m);
+            return m;
+          };
+          place(houseParts, 'RecessedCoveGeometry', `${name}_cove${ci}`, coveMat, {profile: c.style, width: W, depth: D, recessDepth: H, shelfWidth: c.sw, shelfLift: c.lift});
+          if (ledParts.length > 0) {
+            const lm = place(ledParts, 'RecessedCoveLedGeometry', `${name}_cove${ci}_led`, ledMat, {profile: c.style, width: W, depth: D, recessDepth: H});
+            if (c.lighting !== false) {
+              lm.userData = lm.userData || {};
+              lm.userData.xr = {lighting: {role: 'interior-lamp', duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5, ...(c.lighting ?? {})}};
+            }
+          }
+          coveMeta.push({
+            index: ci,
+            style: c.style,
+            x: r6(c.x),
+            z: r6(c.z),
+            width: r6(W),
+            depth: r6(D),
+            recessDepth: r6(H),
+            rotationY: r6(c.rotY),
+            minY: r6(yClg),
+            maxY: r6(yClg + H),
+            ledStrip: ledParts.length > 0,
+          });
+        }
+
+        root.userData = root.userData || {};
+        root.userData.ceiling = {
+          yClg: r6(yClg),
+          thickness: r6(t),
+          ...(hasPlenum ? {plenumTopY: r6(plenumTopY)} : {}),
+          coves: coveMeta,
+        };
+        return root;
+      },
+    );
+    if (coveDiags.length > 0 && rootOut && typeof rootOut === 'object') {
+      const prev = Array.isArray(rootOut.__tlKitDiags) ? rootOut.__tlKitDiags : [];
+      try {
+        Object.defineProperty(rootOut, '__tlKitDiags', {
+          value: [...prev, ...coveDiags].slice(0, 32),
+          enumerable: false,
+          configurable: true,
+          writable: true,
+        });
+      } catch {}
+    }
+    return rootOut;
   }
 
   // --- 11. Window rigs (frame + pivoting / sliding operable sash groups) ---
@@ -8518,10 +9279,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     MAX_ARCH_SEGMENTS: MAX_SEGS,
     MAX_ARCH_WALLS: MAX_WALLS,
     codeStairSpec,
+    resolveDoorOrientation,
     materials: archMaterials,
     createDoorGroup,
     createWindowGroup,
     createElevatorGroup,
+    createCeilingGroup,
     createRecessedCove,
     createRecessedLinearChannel,
     buildWallNetwork,
