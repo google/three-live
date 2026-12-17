@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import Foundation
 import XCTest
 import simd
 
@@ -71,5 +72,167 @@ final class CameraBookmarksTests: XCTestCase {
     XCTAssertEqual(wt.getBookmarks().map(\.name), ["Roof"])
     XCTAssertTrue(wt.goToBookmark(named: "Roof", instant: true))
     XCTAssertEqual(wt.pose.position.y, 6.0, accuracy: 1e-5)
+  }
+
+  func testTargetFallbackEyePositionAssetAndNodeBookmarks() throws {
+    let gltfJson = """
+      {
+        "asset": {
+          "version": "2.0",
+          "extras": {
+            "bookmarks": [
+              { "name": "AssetEye", "eyePosition": [1, 2.65, 4], "target": [1, 2.65, -1] }
+            ]
+          }
+        },
+        "scene": 0,
+        "scenes": [
+          {
+            "name": "Scene",
+            "nodes": [0, 1],
+            "extras": {
+              "bookmarks": [
+                { "name": "LookPosX", "position": [0, 0, 0], "target": [5, 1.65, 0] },
+                { "name": "LookNegXDown", "position": [0, 0, 0], "target": [-2, -0.35, 0] },
+                { "name": "PartialYaw", "position": [0, 0, 0], "yawDeg": 33, "target": [0, 3.65, -2] },
+                { "name": "Coincident", "position": [1, 0, 2], "target": [1, 1.65, 2] },
+                { "name": "Overhead", "position": [0, 0, 0], "target": [0, 10, 0] }
+              ]
+            }
+          }
+        ],
+        "nodes": [
+          { "name": "Floor" },
+          {
+            "name": "HallMarker",
+            "translation": [0, 0, 4],
+            "extras": { "bookmark": { "name": "NodeTarget", "target": [-4, 1.65, 4] } }
+          }
+        ]
+      }
+      """
+    let root = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(gltfJson.utf8)) as? [String: Any])
+    let session = XRLiveRuntimeSession(gltf: root)
+    let byName = Dictionary(uniqueKeysWithValues: session.cameraBookmarks.map { ($0.name, $0) })
+    XCTAssertEqual(session.cameraBookmarks.count, 7)
+
+    let posX = try XCTUnwrap(byName["LookPosX"])
+    XCTAssertEqual(try XCTUnwrap(posX.yawDeg), -90.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(posX.pitchDeg), 0.0, accuracy: 1e-5)
+
+    let negXDown = try XCTUnwrap(byName["LookNegXDown"])
+    XCTAssertEqual(try XCTUnwrap(negXDown.yawDeg), 90.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(negXDown.pitchDeg), -45.0, accuracy: 1e-4)
+
+    let partial = try XCTUnwrap(byName["PartialYaw"])
+    XCTAssertEqual(try XCTUnwrap(partial.yawDeg), 33.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(partial.pitchDeg), 45.0, accuracy: 1e-4)
+
+    let coin = try XCTUnwrap(byName["Coincident"])
+    XCTAssertNil(coin.yawDeg)
+    XCTAssertNil(coin.pitchDeg)
+
+    let overhead = try XCTUnwrap(byName["Overhead"])
+    XCTAssertNil(overhead.yawDeg)
+    XCTAssertEqual(try XCTUnwrap(overhead.pitchDeg), 85.0, accuracy: 1e-5)
+
+    let assetEye = try XCTUnwrap(byName["AssetEye"])
+    XCTAssertEqual(assetEye.position.x, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(assetEye.position.y, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(assetEye.position.z, 4.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(assetEye.yawDeg), 0.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(assetEye.pitchDeg), 0.0, accuracy: 1e-5)
+
+    let nodeBm = try XCTUnwrap(byName["NodeTarget"])
+    XCTAssertEqual(nodeBm.position.z, 4.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(nodeBm.yawDeg), 90.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(nodeBm.pitchDeg), 0.0, accuracy: 1e-5)
+
+    // Programmatic helper supports custom eyeHeight
+    let customBm = try XCTUnwrap(
+      CameraBookmark.fromTarget(
+        name: "CustomEye",
+        position: SIMD3<Double>(0, 3.8, 2),
+        target: SIMD3<Double>(0, 3.8, -2),
+        isEyePosition: true,
+        eyeHeight: 1.8
+      ))
+    XCTAssertEqual(customBm.position.y, 2.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(customBm.yawDeg), 0.0, accuracy: 1e-5)
+    XCTAssertEqual(try XCTUnwrap(customBm.pitchDeg), 0.0, accuracy: 1e-5)
+  }
+
+  func testOrbitToWalkAndFlyHandoffSeeding() {
+    var orbit = XROrbitCameraState()
+    var opts = XRCameraOptions()
+    opts.cameraOrbit = "120deg 60deg 6m" // theta=120deg, polar=60deg => elevation phi=+30deg (looking down 30deg)
+    opts.autoRotate = true
+    opts.autoRotateDelay = 0
+    opts.rotationPerSecond = "30deg"
+    orbit.apply(opts)
+    orbit.snap()
+    // Advance 1.0 s => turntable advances +30deg, so model-space yaw = 120 - 30 = 90deg.
+    _ = orbit.step(dt: 0.25, now: 1.0)
+    _ = orbit.step(dt: 0.25, now: 1.25)
+    _ = orbit.step(dt: 0.25, now: 1.5)
+    _ = orbit.step(dt: 0.25, now: 1.75)
+
+    // 1. Explicit .orbit -> .walkthrough and .orbit -> .fly seeding.
+    let wtOrbitToWalk = WalkthroughController()
+    wtOrbitToWalk.setNavigationMode(.orbit)
+    wtOrbitToWalk.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtOrbitToWalk.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtOrbitToWalk.pose.pitchDeg, 0.0, accuracy: 1e-5)
+
+    let wtOrbitToFly = WalkthroughController()
+    wtOrbitToFly.setNavigationMode(.orbit)
+    wtOrbitToFly.setNavigationMode(.fly, fromOrbit: orbit)
+    XCTAssertEqual(wtOrbitToFly.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtOrbitToFly.pose.pitchDeg, -30.0, accuracy: 1e-3)
+
+    // 2. Fresh controller (default .walkthrough, uninitialized pose) seeds cleanly once.
+    let wtFresh = WalkthroughController()
+    wtFresh.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtFresh.pose.yawDeg, 90.0, accuracy: 0.5)
+    XCTAssertEqual(wtFresh.pose.pitchDeg, 0.0, accuracy: 1e-5)
+
+    // 3. Walk -> Orbit -> Walk preserves walked/turned pose (never clobbered by a new orbit).
+    wtFresh.applyLookDelta(dxDeg: 25.0, dyDeg: 5.0)
+    let savedYaw = wtFresh.pose.yawDeg
+    let savedPitch = wtFresh.pose.pitchDeg
+    wtFresh.setNavigationMode(.orbit)
+    var otherOrbit = XROrbitCameraState()
+    var otherOpts = XRCameraOptions()
+    otherOpts.cameraOrbit = "210deg 75deg 5m"
+    otherOrbit.apply(otherOpts)
+    otherOrbit.snap()
+    wtFresh.setNavigationMode(.walkthrough, fromOrbit: otherOrbit)
+    XCTAssertEqual(wtFresh.pose.yawDeg, savedYaw, accuracy: 1e-5)
+    XCTAssertEqual(wtFresh.pose.pitchDeg, savedPitch, accuracy: 1e-5)
+
+    // 4. applyCameraStart, teleportTo, and goToBookmark are never overwritten by Orbit seeding.
+    let wtStart = WalkthroughController()
+    XCTAssertTrue(wtStart.applyCameraStart("1 0 2 180 -10"))
+    wtStart.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtStart.pose.yawDeg, 180.0, accuracy: 1e-5)
+    XCTAssertEqual(wtStart.pose.pitchDeg, -10.0, accuracy: 1e-5)
+
+    let wtTeleport = WalkthroughController()
+    wtTeleport.teleportTo(x: 2, y: 0, z: 3, yawDeg: -45, pitchDeg: 12)
+    wtTeleport.setNavigationMode(.orbit)
+    wtTeleport.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtTeleport.pose.yawDeg, -45.0, accuracy: 1e-5)
+    XCTAssertEqual(wtTeleport.pose.pitchDeg, 12.0, accuracy: 1e-5)
+
+    let wtBookmark = WalkthroughController()
+    wtBookmark.setBookmarks([
+      CameraBookmark(name: "Spot", position: SIMD3<Double>(0, 0, 5), yawDeg: 135, pitchDeg: -8)
+    ])
+    XCTAssertTrue(wtBookmark.goToBookmark(named: "Spot", instant: true))
+    wtBookmark.setNavigationMode(.orbit)
+    wtBookmark.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtBookmark.pose.yawDeg, 135.0, accuracy: 1e-5)
+    XCTAssertEqual(wtBookmark.pose.pitchDeg, -8.0, accuracy: 1e-5)
   }
 }

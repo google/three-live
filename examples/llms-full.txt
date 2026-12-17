@@ -2746,6 +2746,29 @@ and `KHR_interactivity` door/drawer/elevator interaction:
         action (and stops `preventDefault()` on unbound keys); passing `null`
         clears all custom overrides back to the active `arrow-keys` preset
         defaults.
+-   **Named Camera Bookmarks (`scene.userData.bookmarks` & `node.userData.bookmark`):**
+    -   Define named viewpoints in `scene.userData.bookmarks` (exported to
+        `scenes[0].extras.bookmarks`, surfaced as clickable pills with
+        `bookmarks-ui` and via `el.getBookmarks()` / `el.setBookmarks()` /
+        `el.goToBookmark(nameOrIndex)`), or attach `node.userData.bookmark` to
+        inherit a node's world position.
+    -   `position: [x, y, z]` is **foot / floor height** in meters (camera eye
+        sits at `y + eyeHeight`, default `1.65 m`). Use `eyePosition: [ex, ey, ez]`
+        to specify eye height directly (normalized via `footY = ey - eyeHeight`).
+    -   Orient with `yawDeg` / `pitchDeg` (`0°` faces `-Z`, positive yaw turns
+        left/CCW, pitch clamped `[-85°, +85°]`; shorthand `yaw`/`pitch` accepted)
+        or `target: [tx, ty, tz]` (derives missing `yawDeg`/`pitchDeg` from the
+        eye point at both compile time and runtime; avoid `lookAt`, flagged by
+        `TL201`). Entering Walk/Fly from Orbit without `camera-start` seeds the
+        initial heading from the active Orbit camera (level pitch in `walkthrough`,
+        clamped orbit pitch in `fly`).
+
+    ```javascript
+    scene.userData.bookmarks = [
+      { name: 'Entry', position: [0, 0, 5], yawDeg: 0, pitchDeg: -5 },
+      { name: 'Island', eyePosition: [2, 1.65, 3], target: [0, 0.9, 0] },
+    ];
+    ```
 
 ### Pluggable glTF Decoders (`Meshopt`, `Draco`, `KTX2`)
 

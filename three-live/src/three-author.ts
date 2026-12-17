@@ -2963,7 +2963,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     // here because the per-node `validateXRTraits(parsedXR, nodeLabel)` loop
     // below emits the full canonical XR schema diagnostics with resolved names.
     for (const d of auditSceneForLowering(activeScene)) {
-      if (d.code === 'TL201' || d.code === 'TL202') continue;
+      if ((d.code === 'TL201' || d.code === 'TL202') && !d.symbol?.startsWith('bookmark')) continue;
       seenAuthorDiagSymbols.add(`${d.code}|${d.symbol ?? ''}`);
       pushDiag(
         d.code,

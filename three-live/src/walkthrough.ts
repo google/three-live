@@ -28,6 +28,7 @@ export type {
   WalkthroughAction,
   WalkthroughArrowKeysMode,
   WalkthroughBookmark,
+  WalkthroughBookmarkInput,
   WalkthroughCollisionMode,
   WalkthroughHostElement,
   WalkthroughInteractKind,

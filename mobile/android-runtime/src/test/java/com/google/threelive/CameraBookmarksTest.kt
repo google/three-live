@@ -18,6 +18,8 @@ package com.google.threelive
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +89,174 @@ class CameraBookmarksTest {
     assertEquals(listOf("Roof"), wt.getBookmarks().map { it.name })
     assertTrue(wt.goToBookmark("Roof", instant = true))
     assertEquals(6.0, wt.pose.y, 1e-5)
+  }
+
+  @Test
+  fun parsesTargetFallbackEyePositionAssetAndNodeBookmarks() {
+    val gltfJson =
+      """
+      {
+        "asset": {
+          "version": "2.0",
+          "extras": {
+            "bookmarks": [
+              {"name": "AssetEye", "eyePosition": [1, 2.65, 4], "target": [1, 2.65, -1]}
+            ]
+          }
+        },
+        "scene": 0,
+        "scenes": [
+          {
+            "name": "Scene",
+            "nodes": [0, 1],
+            "extras": {
+              "bookmarks": [
+                {"name": "LookPosX", "position": [0, 0, 0], "target": [5, 1.65, 0]},
+                {"name": "LookNegXDown", "position": [0, 0, 0], "target": [-2, -0.35, 0]},
+                {"name": "PartialYaw", "position": [0, 0, 0], "yawDeg": 33, "target": [0, 3.65, -2]},
+                {"name": "Coincident", "position": [1, 0, 2], "target": [1, 1.65, 2]},
+                {"name": "Overhead", "position": [0, 0, 0], "target": [0, 10, 0]}
+              ]
+            }
+          }
+        ],
+        "nodes": [
+          {"name": "Floor"},
+          {
+            "name": "HallMarker",
+            "translation": [0, 0, 4],
+            "extras": {"bookmark": {"name": "NodeTarget", "target": [-4, 1.65, 4]}}
+          }
+        ]
+      }
+      """
+        .trimIndent()
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    val byName = session.cameraBookmarks.associateBy { it.name }
+    assertEquals(7, session.cameraBookmarks.size)
+
+    val posX = byName["LookPosX"]!!
+    assertEquals(-90.0, posX.yawDeg!!, 1e-5)
+    assertEquals(0.0, posX.pitchDeg!!, 1e-5)
+
+    val negXDown = byName["LookNegXDown"]!!
+    assertEquals(90.0, negXDown.yawDeg!!, 1e-5)
+    assertEquals(-45.0, negXDown.pitchDeg!!, 1e-4)
+
+    val partial = byName["PartialYaw"]!!
+    assertEquals(33.0, partial.yawDeg!!, 1e-5)
+    assertEquals(45.0, partial.pitchDeg!!, 1e-4)
+
+    val coin = byName["Coincident"]!!
+    assertNull(coin.yawDeg)
+    assertNull(coin.pitchDeg)
+
+    val overhead = byName["Overhead"]!!
+    assertNull(overhead.yawDeg)
+    assertEquals(85.0, overhead.pitchDeg!!, 1e-5)
+
+    val assetEye = byName["AssetEye"]!!
+    assertEquals(1.0, assetEye.x, 1e-5)
+    assertEquals(1.0, assetEye.y, 1e-5)
+    assertEquals(4.0, assetEye.z, 1e-5)
+    assertEquals(0.0, assetEye.yawDeg!!, 1e-5)
+    assertEquals(0.0, assetEye.pitchDeg!!, 1e-5)
+
+    val nodeBm = byName["NodeTarget"]!!
+    assertEquals(4.0, nodeBm.z, 1e-5)
+    assertEquals(90.0, nodeBm.yawDeg!!, 1e-5)
+    assertEquals(0.0, nodeBm.pitchDeg!!, 1e-5)
+
+    val customBm =
+      XRLiveRuntimeSession.CameraBookmark.fromTarget(
+        name = "CustomEye",
+        x = 0.0,
+        y = 3.8,
+        z = 2.0,
+        targetX = 0.0,
+        targetY = 3.8,
+        targetZ = -2.0,
+        isEyePosition = true,
+        eyeHeight = 1.8,
+      )
+    assertNotNull(customBm)
+    assertEquals(2.0, customBm!!.y, 1e-5)
+    assertEquals(0.0, customBm.yawDeg!!, 1e-5)
+    assertEquals(0.0, customBm.pitchDeg!!, 1e-5)
+  }
+
+  @Test
+  fun orbitToWalkAndFlyHandoffSeeding() {
+    val orbit = OrbitCameraState()
+    orbit.applyOptions(
+      ThreeLiveCameraOptions(
+        cameraOrbit = "120deg 60deg 6m",
+        autoRotate = true,
+        autoRotateDelayMs = 0L,
+        rotationPerSecond = "30deg",
+      )
+    )
+    orbit.snap()
+    // Advance 1.0 s => turntable advances +30deg, so model-space yaw = 120 - 30 = 90deg.
+    orbit.step(0.25, 1000L)
+    orbit.step(0.25, 1250L)
+    orbit.step(0.25, 1500L)
+    orbit.step(0.25, 1750L)
+
+    // 1. Explicit ORBIT -> WALKTHROUGH and ORBIT -> FLY seeding.
+    val wtOrbitToWalk = WalkthroughController()
+    wtOrbitToWalk.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtOrbitToWalk.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(90.0, wtOrbitToWalk.pose.yawDeg, 0.5)
+    assertEquals(0.0, wtOrbitToWalk.pose.pitchDeg, 1e-5)
+
+    val wtOrbitToFly = WalkthroughController()
+    wtOrbitToFly.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtOrbitToFly.setNavigationMode(WalkthroughNavigationMode.FLY, fromOrbit = orbit)
+    assertEquals(90.0, wtOrbitToFly.pose.yawDeg, 0.5)
+    assertEquals(-30.0, wtOrbitToFly.pose.pitchDeg, 1e-3)
+
+    // 2. Fresh controller (default WALKTHROUGH, uninitialized pose) seeds cleanly once.
+    val wtFresh = WalkthroughController()
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(90.0, wtFresh.pose.yawDeg, 0.5)
+    assertEquals(0.0, wtFresh.pose.pitchDeg, 1e-5)
+
+    // 3. WALKTHROUGH -> ORBIT -> WALKTHROUGH preserves walked/turned pose (no clobber).
+    wtFresh.applyLookDelta(25.0, 5.0)
+    val savedYaw = wtFresh.pose.yawDeg
+    val savedPitch = wtFresh.pose.pitchDeg
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    val otherOrbit = OrbitCameraState()
+    otherOrbit.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "210deg 75deg 5m"))
+    otherOrbit.snap()
+    wtFresh.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = otherOrbit)
+    assertEquals(savedYaw, wtFresh.pose.yawDeg, 1e-5)
+    assertEquals(savedPitch, wtFresh.pose.pitchDeg, 1e-5)
+
+    // 4. applyCameraStart, teleportTo, and goToBookmark are never overwritten by Orbit seeding.
+    val wtStart = WalkthroughController()
+    assertTrue(wtStart.applyCameraStart("1 0 2 180 -10"))
+    wtStart.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(180.0, wtStart.pose.yawDeg, 1e-5)
+    assertEquals(-10.0, wtStart.pose.pitchDeg, 1e-5)
+
+    val wtTeleport = WalkthroughController()
+    wtTeleport.teleportTo(2.0, 0.0, 3.0, -45.0, 12.0)
+    wtTeleport.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtTeleport.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(-45.0, wtTeleport.pose.yawDeg, 1e-5)
+    assertEquals(12.0, wtTeleport.pose.pitchDeg, 1e-5)
+
+    val wtBookmark = WalkthroughController()
+    wtBookmark.setBookmarks(
+      listOf(XRLiveRuntimeSession.CameraBookmark("Spot", 0.0, 0.0, 5.0, 135.0, -8.0))
+    )
+    assertTrue(wtBookmark.goToBookmark("Spot", instant = true))
+    wtBookmark.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtBookmark.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(135.0, wtBookmark.pose.yawDeg, 1e-5)
+    assertEquals(-8.0, wtBookmark.pose.pitchDeg, 1e-5)
   }
 }
