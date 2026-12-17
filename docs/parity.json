@@ -2063,17 +2063,17 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/scene_edits_test.ts",
-          "notes": "Scene edit ops replace (default) / append (parent + transform, existing node indices preserved) / remove (detach-only), locked across platforms by the shared testdata/golden/scene_edits goldens (also three-live/tests/scene_edits_ops_test.ts)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SceneEditorTests.swift",
-          "notes": "Scene edit ops replace (default) / append (parent + transform, existing node indices preserved) / remove (detach-only), locked across platforms by the shared testdata/golden/scene_edits goldens (also three-live/tests/scene_edits_ops_test.ts)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SceneEditorTest.kt",
-          "notes": "Scene edit ops replace (default) / append (parent + transform, existing node indices preserved) / remove (detach-only), locked across platforms by the shared testdata/golden/scene_edits goldens (also three-live/tests/scene_edits_ops_test.ts)."
+          "notes": "Scene edit ops replace (default, compacting) / append (parent + transform, existing indices preserved) / remove (detach-only); native SceneEditCore is a line-by-line port of the Web algorithm, locked by the shared testdata/golden/scene_edits goldens (three-live/tests/scene_edits_ops_test.ts, SceneEditGoldenTests.swift, SceneEditorTest.kt)."
         }
       }
     },

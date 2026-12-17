@@ -116,11 +116,22 @@ await editor.undoEdit(); // restores the lamp exactly
   are appended to `receipt.warnings`. Preview / accept / reject / undo work for
   every op (undo of an append removes it; undo of a remove restores it
   exactly).
-- **Native parity notes:** iOS/Android grade append `maxBounds` from
-  `POSITION` accessor min/max corners (Web uses drawn vertices), and native
-  `replace` detaches the old target children instead of compacting the
-  document; the shared goldens compare the live (scene-reachable) graph,
-  world-space bounds within `1e-5`, and raw node counts for append/remove.
+- **Native parity:** iOS (`SceneEditCore.swift`) and Android (`SceneEditCore.kt`)
+  are line-by-line ports of this algorithm: same validation and extension
+  allowlists, same compaction and reference remapping on `replace`, same
+  world-space vertex bounds and relative tolerances, same warnings and error
+  strings, and failed constraints never publish a preview. The shared goldens
+  compare the live graph, raw node counts, mesh/material/texture counts,
+  world-space bounds within `1e-5`, warnings, and constraint results.
+- **Growth:** `append` compacts only the replacement and `remove` only
+  detaches, so append/remove-only sessions keep detached entries until the
+  next `replace` (which compacts) or an export. Every output must stay within
+  the `64 MiB` BIN / `4 MiB` JSON limits (`Edit document exceeds storage
+  limit`). Runtimes that walk `gltf.nodes` directly must respect scene
+  reachability (the sandbox hydrator and XR sim do).
+- **Transforms** must stay TRS-decomposable: projective / sheared
+  `transform.matrix` values and compositions that would shear a rotated root
+  (non-uniform scale) are rejected; near-unit quaternions are normalized.
 
 ## Constraints & Asset Compaction
 

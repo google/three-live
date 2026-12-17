@@ -110,8 +110,12 @@ export type SceneEditOptions =
   | SceneAppendEditOptions
   | SceneRemoveEditOptions;
 
-/** Loose internal view of any `SceneEditOptions` variant. */
-interface AnySceneEditOptions {
+/**
+ * Flat (non-union) superset of every `SceneEditOptions` variant, for callers
+ * that need `Omit` / `Pick` / mapped types (which do not distribute over the
+ * union). Validated at runtime by `prepareSceneEdit`.
+ */
+export interface SceneEditOptionsBase {
   op?: SceneEditOp;
   target?: string | string[];
   replacement?: SceneEditPayload | Promise<SceneEditPayload>;
@@ -124,6 +128,8 @@ interface AnySceneEditOptions {
   parent?: string;
   transform?: SceneEditTransform;
 }
+
+type AnySceneEditOptions = SceneEditOptionsBase;
 
 export interface SceneEditReceipt {
   editId: number;
@@ -1181,6 +1187,7 @@ function mergeReplacementResources(
   if (byteOffset + candidate.bin.byteLength > MAX_BYTES) {
     fail('Merged edit exceeds storage limit');
   }
+  assertBufferViewRanges(candidate);
   for (const bv of r.bufferViews) {
     const mExt = meshoptExt(bv);
     if (mExt && typeof mExt === 'object') {
@@ -1261,6 +1268,39 @@ function mergeReplacementResources(
   base.bin = bytes.buffer;
   g.buffers = [{byteLength: bytes.length}];
   return offset;
+}
+
+/** Every (non-fallback) bufferView must lie inside the document's BIN chunk. */
+function assertBufferViewRanges(doc: GLBData): void {
+  for (const bv of doc.gltf.bufferViews || []) {
+    if (!bv || typeof bv !== 'object') fail('Invalid bufferView byte range');
+    const mExt = meshoptExt(bv);
+    const holder = mExt && typeof mExt === 'object' ? mExt : bv;
+    if (holder === bv && Number(bv.buffer ?? 0) !== 0) continue;
+    const off = Number(holder.byteOffset ?? 0);
+    const bl = Number(holder.byteLength ?? 0);
+    if (
+      !Number.isInteger(off) ||
+      !Number.isInteger(bl) ||
+      off < 0 ||
+      bl < 0 ||
+      off + bl > doc.bin.byteLength
+    ) {
+      fail(holder === bv ? 'Invalid bufferView byte range' : 'Invalid meshopt byte range');
+    }
+  }
+}
+
+/** Output documents obey the same limits as inputs (64 MiB BIN, 4 MiB JSON). */
+function assertWithinLimits(doc: GLBData): GLBData {
+  if (
+    doc.bin.byteLength > MAX_BYTES ||
+    new TextEncoder().encode(JSON.stringify(doc.gltf)).byteLength >
+      MAX_JSON_BYTES
+  ) {
+    fail('Edit document exceeds storage limit');
+  }
+  return doc;
 }
 
 function readConstraintTol(
@@ -1354,6 +1394,30 @@ function mulMat4(a: Mat4, b: Mat4): Mat4 {
   return out;
 }
 
+/** True when `m` is affine with mutually orthogonal basis columns (TRS-decomposable). */
+function isDecomposable(m: Mat4): boolean {
+  if (
+    Math.abs(m[3]) > 1e-6 ||
+    Math.abs(m[7]) > 1e-6 ||
+    Math.abs(m[11]) > 1e-6 ||
+    Math.abs(m[15] - 1) > 1e-6
+  ) {
+    return false;
+  }
+  const col = (c: number) => [m[c * 4], m[c * 4 + 1], m[c * 4 + 2]];
+  const cols = [col(0), col(1), col(2)];
+  for (let a = 0; a < 3; a++) {
+    for (let b = a + 1; b < 3; b++) {
+      const dot =
+        cols[a][0] * cols[b][0] + cols[a][1] * cols[b][1] + cols[a][2] * cols[b][2];
+      const la = Math.hypot(cols[a][0], cols[a][1], cols[a][2]);
+      const lb = Math.hypot(cols[b][0], cols[b][1], cols[b][2]);
+      if (Math.abs(dot) > 1e-5 * Math.max(la * lb, 1e-12)) return false;
+    }
+  }
+  return true;
+}
+
 /** Validates an append transform; returns `null` for an empty transform. */
 function validateAppendTransform(t: unknown): SceneEditTransform | null {
   if (t === undefined || t === null) return null;
@@ -1380,6 +1444,9 @@ function validateAppendTransform(t: unknown): SceneEditTransform | null {
     if (!finiteVec(tr.matrix, 16)) {
       fail('transform.matrix must be 16 finite numbers');
     }
+    if (!isDecomposable(tr.matrix as number[])) {
+      fail('transform.matrix must be an affine TRS matrix (no shear or projection)');
+    }
     return {matrix: [...(tr.matrix as number[])]};
   }
   const out: Record<string, number[]> = {};
@@ -1394,10 +1461,11 @@ function validateAppendTransform(t: unknown): SceneEditTransform | null {
       fail('transform.rotation must be 4 finite numbers');
     }
     const q = tr.rotation as number[];
-    if (Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) > 1e-3) {
+    const len = Math.hypot(q[0], q[1], q[2], q[3]);
+    if (Math.abs(len - 1) > 1e-3) {
       fail('transform.rotation must be a unit quaternion');
     }
-    out.rotation = [...q];
+    out.rotation = q.map((v) => v / len);
   }
   if (tr.scale !== undefined) {
     if (!finiteVec(tr.scale, 3)) {
@@ -1442,6 +1510,11 @@ function applyAppendTransform(node: any, t: SceneEditTransform): void {
   const m = mulMat4(tm, nm);
   if (m.some((v) => !Number.isFinite(v))) {
     fail('Appended transform is not representable');
+  }
+  if (!isDecomposable(m)) {
+    fail(
+      'Appended transform would shear the appended root (non-uniform scale on a rotated root)',
+    );
   }
   node.matrix = m;
   delete node.translation;
@@ -1569,7 +1642,15 @@ function prepareRemove(
     }
   }
   assertNodesUnreferenced(g, affected);
-  for (const k of ['constraints', 'copyMaterialFrom', 'parent', 'transform']) {
+  for (const k of [
+    'constraints',
+    'copyMaterialFrom',
+    'parent',
+    'transform',
+    'replacementTarget',
+    'preserveTransform',
+    'preserveTargetName',
+  ]) {
     if ((options as Record<string, unknown>)[k] !== undefined) {
       warnings.push(`"${k}" is ignored for op 'remove'`);
     }
@@ -1589,7 +1670,7 @@ function prepareRemove(
   if (!activeSceneHasMesh(g)) {
     warnings.push('Removal leaves the active scene without meshes');
   }
-  return {model: base, constraints: [], warnings};
+  return {model: assertWithinLimits(base), constraints: [], warnings};
 }
 
 function prepareAppend(
@@ -1629,6 +1710,7 @@ function prepareAppend(
   }
 
   assertReplacementSupported(g, candidate.gltf);
+  assertBufferViewRanges(base);
   const copiedMaterial = options.copyMaterialFrom
     ? structuredClone(
         firstMaterial(g, resolveTargets(g, options.copyMaterialFrom)),
@@ -1681,7 +1763,16 @@ function prepareAppend(
   } else {
     g.scenes ||= [];
     const si = g.scene ?? 0;
-    g.scenes[si] ||= {};
+    if (!g.scenes.length && si === 0) g.scenes.push({});
+    if (
+      !Number.isInteger(si) ||
+      si < 0 ||
+      si >= g.scenes.length ||
+      !g.scenes[si] ||
+      typeof g.scenes[si] !== 'object'
+    ) {
+      fail('Invalid active scene');
+    }
     g.scenes[si].nodes = [...(g.scenes[si].nodes || []), ...newRoots];
     if (g.scene === undefined) g.scene = si;
   }
@@ -1725,7 +1816,7 @@ function prepareAppend(
     }
     gradeSubtreeConstraints(c, input, g, after, newRoots, checks);
   }
-  return {model: base, constraints: checks, warnings};
+  return {model: assertWithinLimits(base), constraints: checks, warnings};
 }
 
 /**
@@ -1759,6 +1850,12 @@ export function prepareSceneEdit(
   assertSupportedBaseExtensions(g);
   const target = o.target!;
   const selected = resolveTargets(g, target);
+  const attachedForReplace = attachedNodes(g);
+  for (const i of selected) {
+    if (attachedForReplace && !attachedForReplace.has(i)) {
+      fail(`Target "${g.nodes[i].name}" is not attached to a scene`);
+    }
+  }
   const selectedSet = new Set(selected);
   const affected = collectDescendants(g, selected);
   assertSafeEditSubtree(g, affected, selectedSet);
@@ -1872,7 +1969,7 @@ export function prepareSceneEdit(
     }
     gradeSubtreeConstraints(c, input, g, after, afterTargets, checks);
   }
-  return {model: base, constraints: checks, warnings: []};
+  return {model: assertWithinLimits(base), constraints: checks, warnings: []};
 }
 
 /** Receipt `targets`: replace/remove targets, or `[parent]` for append. */

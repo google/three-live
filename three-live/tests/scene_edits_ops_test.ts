@@ -27,8 +27,10 @@ import {
   SceneEditor,
   type SceneEditOptions,
 } from '../src/edits';
+import * as THREE from 'three';
 import {editSandboxedNode} from '../src/sandbox-edits';
 import type {GLBData} from '../src/glb-utils';
+import {hydrateGLBDataToThree} from '../src/three-hydrate';
 
 // ---------------------------------------------------------------------------
 // Deterministic fixtures (plain glTF; no three.js dependency).
@@ -159,13 +161,27 @@ function replacementFixture(): GLBData {
             baseColorFactor: [0.8, 0.7, 0.5, 1],
             metallicFactor: 0,
             roughnessFactor: 1,
+            baseColorTexture: {index: 0},
           },
         },
         {name: 'Unused'},
       ],
-      ...structuredClone(CUBE_RESOURCES),
+      textures: [{source: 0, sampler: 0}],
+      samplers: [{magFilter: 9729, minFilter: 9987}],
+      images: [{bufferView: 2, mimeType: 'image/png'}],
+      accessors: structuredClone(CUBE_RESOURCES.accessors),
+      bufferViews: [
+        ...structuredClone(CUBE_RESOURCES.bufferViews),
+        {buffer: 0, byteOffset: 168, byteLength: 8},
+      ],
+      buffers: [{byteLength: 176}],
     },
-    bin: cubeBin(),
+    bin: (() => {
+      const out = new Uint8Array(176);
+      out.set(new Uint8Array(cubeBin()), 0);
+      out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 168);
+      return out.buffer;
+    })(),
     lights: [],
   };
 }
@@ -240,6 +256,7 @@ interface SceneSummary {
   nodes: SummaryNode[];
   meshCount: number;
   materialCount: number;
+  textureCount: number;
   rawNodeCount: number;
 }
 
@@ -281,11 +298,23 @@ function summarize(doc: GLBData): SceneSummary {
   };
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   for (const r of scene.nodes || []) visit(r, -1, identity);
+  const textures = new Set<number>();
+  for (const mi of materials) {
+    const visit = (v: any) => {
+      if (!v || typeof v !== 'object') return;
+      for (const k of Object.keys(v)) {
+        if (k.endsWith('Texture') && typeof v[k]?.index === 'number') textures.add(v[k].index);
+        visit(v[k]);
+      }
+    };
+    visit(g.materials?.[mi]);
+  }
   return {
     roots: (scene.nodes || []).map((r: number) => g.nodes[r].name ?? null),
     nodes,
     meshCount: meshes.size,
     materialCount: materials.size,
+    textureCount: textures.size,
     rawNodeCount: (g.nodes || []).length,
   };
 }
@@ -299,6 +328,7 @@ function assertSummaryNear(
   assert.deepEqual(actual.roots, expected.roots, `${label}: roots`);
   assert.equal(actual.meshCount, expected.meshCount, `${label}: meshCount`);
   assert.equal(actual.materialCount, expected.materialCount, `${label}: materialCount`);
+  assert.equal(actual.textureCount, expected.textureCount, `${label}: textureCount`);
   if (expected.rawNodeCount !== undefined) {
     assert.equal(actual.rawNodeCount, expected.rawNodeCount, `${label}: rawNodeCount`);
   }
@@ -350,6 +380,47 @@ const GOLDEN_CASES: Array<{name: string; options: Record<string, unknown>}> = [
   },
   {name: 'remove', options: {op: 'remove', target: 'Lamp'}},
   {name: 'remove_everything', options: {op: 'remove', target: 'Room'}},
+  {
+    name: 'replace_with_children_constraints',
+    options: {
+      op: 'replace',
+      target: 'Lamp',
+      copyMaterialFrom: 'Table',
+      constraints: {
+        preserveHeight: {tolerance: 0.05},
+        preserveFootprint: true,
+        maxBounds: [1, 1, 1],
+        matchMaterialOf: 'Table',
+      },
+    },
+  },
+  {
+    name: 'replace_rename_no_transform',
+    options: {
+      op: 'replace',
+      target: 'Counter',
+      preserveTargetName: false,
+      preserveTransform: false,
+      constraints: {preserveBounds: {tolerance: 0.1}},
+    },
+  },
+  {
+    name: 'append_root_without_transform',
+    options: {
+      op: 'append',
+      parent: 'Room',
+      replacementTarget: 'Spare',
+      transform: {translation: [0, 2, 0], scale: [0.5, 0.5, 0.5]},
+    },
+  },
+  {
+    name: 'append_constraint_rejected',
+    options: {
+      op: 'append',
+      parent: 'Counter',
+      constraints: {maxBounds: [1, 1, 1], matchMaterialOf: 'Table', preserveHeight: true},
+    },
+  },
 ];
 
 function findGoldenDir(): string {
@@ -393,12 +464,12 @@ async function runGoldenParity() {
     );
     const summary = summarize(prepared.model);
     const expectedSummary: any = {...summary};
-    // Replace compacts on Web but only detaches on mobile: compare live graph.
-    if (c.options['op'] === 'replace') delete expectedSummary.rawNodeCount;
+    const rejected = prepared.constraints.some((k) => !k.passed);
     results.push({
       name: c.name,
       options: c.options,
       warnings: prepared.warnings,
+      constraints: prepared.constraints,
       expected: expectedSummary,
     });
 
@@ -415,6 +486,14 @@ async function runGoldenParity() {
       ...(c.options as any),
       ...(c.options['op'] === 'remove' ? {} : {replacement: rep}),
     });
+    assert.deepEqual(pv.constraints, prepared.constraints, `${c.name}: constraints`);
+    if (rejected) {
+      assert.equal(pv.status, 'rejected', `${c.name}: failed constraints reject`);
+      assert.deepEqual(pv.errors, ['Edit constraints failed']);
+      assert.equal(current, base, `${c.name}: rejected preview publishes nothing`);
+      await editor.dispose();
+      continue;
+    }
     assert.deepEqual(pv.errors, [], `${c.name}: preview errors`);
     assert.equal(pv.op, c.options['op']);
     assert.deepEqual(pv.warnings, prepared.warnings, `${c.name}: preview warnings`);
@@ -446,11 +525,30 @@ async function runGoldenParity() {
   const expected = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
   assertSummaryNear('base', golden.base, expected.base, expected.tolerance);
   assert.equal(expected.cases.length, results.length, 'golden case count');
+  // Hydrating after remove must not resurrect detached nodes.
+  for (const [i, c] of GOLDEN_CASES.entries()) {
+    if (c.options['op'] !== 'remove') continue;
+    const model = prepareSceneEdit(base, null, c.options as any).model;
+    const names: string[] = [];
+    hydrateGLBDataToThree(model, THREE).scene.traverse((o: any) => {
+      if (o.name) names.push(o.name);
+    });
+    for (const n of expected.cases[i].expected.nodes) {
+      if (n.name) assert.ok(names.includes(n.name), `${c.name}: hydrated ${n.name}`);
+    }
+    const live = new Set(expected.cases[i].expected.nodes.map((n: any) => n.name));
+    for (const n of base.gltf.nodes) {
+      if (!live.has(n.name)) {
+        assert.ok(!names.includes(n.name), `${c.name}: detached ${n.name} not hydrated`);
+      }
+    }
+  }
   for (const [i, r] of results.entries()) {
     const e = expected.cases[i];
     assert.equal(r.name, e.name);
     assert.deepEqual(r.options, e.options, `${r.name}: options`);
     assert.deepEqual(r.warnings, e.warnings, `${r.name}: warnings`);
+    assert.deepEqual(r.constraints, e.constraints, `${r.name}: constraints`);
     assertSummaryNear(r.name, r.expected, e.expected, expected.tolerance);
   }
 }
@@ -670,6 +768,65 @@ async function runSemantics() {
     /Unknown edit op/,
     'unknown op',
   );
+
+  // Exact cross-platform error strings.
+  throwsMsg(
+    () => prepareSceneEdit(base, rep, {op: 'append', parent: 'Nope'}),
+    /^Error: Target "Nope" is absent or ambiguous$/,
+    'exact missing-name message',
+  );
+  throwsMsg(
+    () => prepareSceneEdit(removed.model, rep, {target: 'Lamp', replacement: rep}),
+    /^Error: Target "Lamp" is not attached to a scene$/,
+    'replace on a detached node',
+  );
+  // Shear / projection / quaternion normalization.
+  const rotated = replacementFixture();
+  rotated.gltf.nodes[0].rotation = [0, 0.3826834323650898, 0, 0.9238795325112867];
+  throwsMsg(
+    () => prepareSceneEdit(base, rotated, {op: 'append', transform: {scale: [3, 1, 1]}}),
+    /would shear/,
+    'shearing composition rejected',
+  );
+  throwsMsg(
+    () =>
+      prepareSceneEdit(base, rep, {
+        op: 'append',
+        transform: {matrix: [1, 0, 0, 0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+      }),
+    /affine TRS matrix/,
+    'projective matrix rejected',
+  );
+  const spareRot = prepareSceneEdit(base, rep, {
+    op: 'append',
+    replacementTarget: 'Spare',
+    transform: {rotation: [0, 0, 0, 1.0009]},
+  });
+  assert.deepEqual(spareRot.model.gltf.nodes[6].rotation, [0, 0, 0, 1], 'quaternion normalized');
+  // Invalid active scene index fails instead of writing holes.
+  const badScene = structuredClone(base);
+  badScene.gltf.scene = 3;
+  throwsMsg(
+    () => prepareSceneEdit(badScene, rep, {op: 'append'}),
+    /Invalid active scene/,
+    'invalid active scene',
+  );
+  // Malformed replacement bufferView range cannot alias the base BIN.
+  const evil = replacementFixture();
+  evil.gltf.bufferViews[0].byteOffset = -168;
+  throwsMsg(
+    () => prepareSceneEdit(base, evil, {op: 'append'}),
+    /Invalid bufferView byte range/,
+    'negative replacement bufferView offset',
+  );
+  // Repeated replace stays bounded (compaction reclaims the old subtree).
+  let cycled: GLBData = base;
+  const sizes: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    cycled = prepareSceneEdit(cycled, rep, {target: 'Table', replacement: rep}).model;
+    sizes.push(cycled.bin.byteLength, cycled.gltf.nodes.length);
+  }
+  assert.deepEqual(sizes.slice(2), sizes.slice(0, sizes.length - 2), 'replace does not grow');
 
   // SceneEditor: receipts, reject, multi-step undo.
   let current: GLBData = base;

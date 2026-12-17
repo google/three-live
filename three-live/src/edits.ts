@@ -27,6 +27,7 @@ export type {
   SceneEditHost,
   SceneEditOp,
   SceneEditOptions,
+  SceneEditOptionsBase,
   SceneEditPayload,
   SceneEditReceipt,
   SceneEditTransform,

@@ -202,8 +202,17 @@ class SceneEditorTest {
     val nodes: List<SNode>,
     val meshCount: Int,
     val materialCount: Int,
+    val textureCount: Int,
     val rawNodeCount: Int,
   )
+
+  private fun collectTextures(v: Any?, out: MutableSet<Int>) {
+    val m = v as? Map<*, *> ?: return
+    for ((k, c) in m) {
+      if (k is String && k.endsWith("Texture")) ((c as? Map<*, *>)?.get("index") as? Number)?.let { out.add(it.toInt()) }
+      collectTextures(c, out)
+    }
+  }
 
   /** DFS pre-order over the active scene; world AABBs from POSITION min/max corners. */
   private fun summarize(glb: ByteArray): Summary {
@@ -250,11 +259,15 @@ class SceneEditorTest {
     val identity = doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
     val roots = ints(scene?.get("nodes"))
     for (r in roots) visit(r, -1, identity)
+    val texSet = HashSet<Int>()
+    val mats = g["materials"] as? List<*> ?: emptyList<Any?>()
+    for (mi in matSet) collectTextures(mats.getOrNull(mi), texSet)
     return Summary(
       roots.map { (nodes[it] as Map<*, *>)["name"] as? String },
       out,
       meshSet.size,
       matSet.size,
+      texSet.size,
       nodes.size,
     )
   }
@@ -263,6 +276,7 @@ class SceneEditorTest {
     assertEquals("$label roots", expected["roots"], actual.roots)
     assertEquals("$label meshCount", (expected["meshCount"] as Number).toInt(), actual.meshCount)
     assertEquals("$label materialCount", (expected["materialCount"] as Number).toInt(), actual.materialCount)
+    assertEquals("$label textureCount", (expected["textureCount"] as Number).toInt(), actual.textureCount)
     (expected["rawNodeCount"] as? Number)?.let {
       assertEquals("$label rawNodeCount", it.toInt(), actual.rawNodeCount)
     }
@@ -294,12 +308,34 @@ class SceneEditorTest {
         t["matrix"] != null -> SceneEditTransform.Matrix(nums(t["matrix"])!!)
         else -> SceneEditTransform.Trs(nums(t["translation"]), nums(t["rotation"]), nums(t["scale"]))
       }
+    val c = o["constraints"] as? Map<*, *>
+    fun tol(v: Any?, fallback: Double): Double? =
+      when (v) {
+        null, false -> null
+        true -> fallback
+        is Map<*, *> -> (v["tolerance"] as? Number)?.toDouble() ?: fallback
+        else -> null
+      }
+    val constraints =
+      c?.let {
+        SceneEditConstraints(
+          preserveHeightTolerance = tol(it["preserveHeight"], 0.05),
+          preserveBoundsTolerance = tol(it["preserveBounds"], 0.1),
+          preserveFootprintTolerance = tol(it["preserveFootprint"], 0.1),
+          maxBounds = nums(it["maxBounds"]),
+          matchMaterialOf = it["matchMaterialOf"] as? String,
+        )
+      }
     return SceneEditOptions(
-      target = o["target"] as? String,
+      target = (o["target"] as? String) ?: "",
       replacementTarget = o["replacementTarget"] as? String,
+      preserveTransform = o["preserveTransform"] != false,
+      preserveTargetName = o["preserveTargetName"] != false,
+      constraints = constraints,
       op = SceneEditOp.valueOf((o["op"] as String).uppercase()),
       parent = o["parent"] as? String,
       transform = transform,
+      copyMaterialFrom = o["copyMaterialFrom"] as? String,
     )
   }
 
@@ -312,7 +348,7 @@ class SceneEditorTest {
     val tol = (golden["tolerance"] as Number).toDouble()
     assertSummary("base", summarize(base), golden["base"] as Map<*, *>, tol)
     val cases = golden["cases"] as List<*>
-    assertEquals(6, cases.size)
+    assertEquals(10, cases.size)
     for (cAny in cases) {
       val c = cAny as Map<*, *>
       val name = c["name"] as String
@@ -320,13 +356,29 @@ class SceneEditorTest {
       val replacement = if (opts.op == SceneEditOp.REMOVE) null else rep
       val prepared = SceneEditor.prepareSceneEditResult(base, replacement, opts)
       assertEquals("$name warnings", c["warnings"], prepared.warnings)
+      val expectedChecks =
+        (c["constraints"] as List<*>).map {
+          val m = it as Map<*, *>
+          SceneEditConstraintResult(m["name"] as String, m["passed"] == true)
+        }
+      assertEquals("$name constraints", expectedChecks, prepared.constraints)
       assertSummary(name, summarize(prepared.glb), c["expected"] as Map<*, *>, tol)
 
       // preview -> accept -> undo restores the base bytes exactly.
       val editor = SceneEditor(base)
+      var applied = 0
+      editor.onApplyModel = { applied++ }
       val pv = editor.previewNodeEdit(replacement, opts)
       assertEquals(opts.op, pv.op)
       assertEquals(prepared.warnings, pv.warnings)
+      if (expectedChecks.any { !it.passed }) {
+        assertEquals("$name rejected", SceneEditStatus.REJECTED, pv.status)
+        assertEquals(listOf("Edit constraints failed"), pv.errors)
+        assertFalse(editor.hasPendingPreview)
+        assertEquals(0, applied)
+        assertArrayEquals(base, editor.currentGlb)
+        continue
+      }
       editor.acceptNodeEdit()
       assertSummary("$name accepted", summarize(editor.currentGlb), c["expected"] as Map<*, *>, tol)
       editor.undoNodeEdit()
@@ -466,5 +518,87 @@ class SceneEditorTest {
     editor.undoNodeEdit()
     assertArrayEquals(base, editor.currentGlb)
     assertNull(SceneEditor.editTargets(SceneEditOptions(op = SceneEditOp.APPEND)).firstOrNull())
+
+    // Exact cross-platform error strings.
+    fun msg(block: () -> Unit): String? =
+      try {
+        block()
+        null
+      } catch (e: IllegalArgumentException) {
+        e.message
+      }
+    assertEquals(
+      "Target \"Nope\" is absent or ambiguous",
+      msg { SceneEditor.prepareSceneEditResult(base, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Nope")) },
+    )
+    assertEquals(
+      "Target \"Lamp\" is not attached to a scene",
+      msg { SceneEditor.prepareSceneEditResult(removed.glb, rep, SceneEditOptions(target = "Lamp")) },
+    )
+    assertEquals(
+      "Edit detaches node referenced by KHR_interactivity",
+      msg { SceneEditor.prepareSceneEditResult(pointer, null, SceneEditOptions(op = SceneEditOp.REMOVE, target = "Lamp")) },
+    )
+    // Replace runs the same reference checks (old children are compacted away).
+    assertEquals(
+      "Edit detaches resource referenced by pointer",
+      msg { SceneEditor.prepareSceneEditResult(pointer, rep, SceneEditOptions(target = "Lamp")) },
+    )
+
+    // Hostile input fails with errors, never crashes.
+    val badScene = withJson { it["scene"] = 3_000_000_000.0 }
+    assertEquals(
+      "Invalid active scene",
+      msg { SceneEditor.prepareSceneEditResult(badScene, rep, SceneEditOptions(op = SceneEditOp.APPEND)) },
+    )
+    val negScene = withJson { it["scene"] = -1 }
+    assertTrue(msg { SceneEditor.prepareSceneEditResult(negScene, rep, SceneEditOptions(op = SceneEditOp.APPEND)) } != null)
+    val shortTrs = withJson {
+      @Suppress("UNCHECKED_CAST")
+      ((it["nodes"] as List<*>)[2] as MutableMap<String, Any?>)["rotation"] = listOf(0, 0)
+    }
+    assertEquals(
+      "Invalid node transform",
+      msg { SceneEditor.prepareSceneEditResult(shortTrs, rep, SceneEditOptions(op = SceneEditOp.APPEND, parent = "Counter")) },
+    )
+    val truncated = base.copyOf(base.size - 8)
+    ByteBuffer.wrap(truncated).order(ByteOrder.LITTLE_ENDIAN).putInt(8, truncated.size)
+    assertEquals("Truncated GLB BIN", msg { SceneEditor.prepareSceneEditResult(truncated, null, SceneEditOptions(op = SceneEditOp.REMOVE, target = "Lamp")) })
+    val evilRep = run {
+      @Suppress("UNCHECKED_CAST")
+      val j = (MiniJson.parse(MiniJson.stringify(unpackJson(rep))) as Map<String, Any?>).toMutableMap()
+      @Suppress("UNCHECKED_CAST")
+      ((j["bufferViews"] as List<*>)[0] as MutableMap<String, Any?>)["byteOffset"] = -168
+      val bb = ByteBuffer.wrap(rep).order(ByteOrder.LITTLE_ENDIAN)
+      makeGlb(MiniJson.stringify(j), rep.copyOfRange(28 + bb.getInt(12), rep.size))
+    }
+    assertEquals(
+      "Invalid bufferView byte range",
+      msg { SceneEditor.prepareSceneEditResult(base, evilRep, SceneEditOptions(op = SceneEditOp.APPEND)) },
+    )
+    val rotated = run {
+      @Suppress("UNCHECKED_CAST")
+      val j = (MiniJson.parse(MiniJson.stringify(unpackJson(rep))) as Map<String, Any?>).toMutableMap()
+      @Suppress("UNCHECKED_CAST")
+      ((j["nodes"] as List<*>)[0] as MutableMap<String, Any?>)["rotation"] = listOf(0, 0.3826834323650898, 0, 0.9238795325112867)
+      val bb = ByteBuffer.wrap(rep).order(ByteOrder.LITTLE_ENDIAN)
+      makeGlb(MiniJson.stringify(j), rep.copyOfRange(28 + bb.getInt(12), rep.size))
+    }
+    assertTrue(
+      msg {
+        SceneEditor.prepareSceneEditResult(
+          base, rotated, SceneEditOptions(op = SceneEditOp.APPEND, transform = SceneEditTransform.Trs(scale = doubleArrayOf(3.0, 1.0, 1.0))),
+        )
+      }!!.contains("would shear"),
+    )
+
+    // Repeated replace stays bounded (compaction reclaims the old subtree).
+    var cycled = base
+    val sizes = ArrayList<Int>()
+    repeat(6) {
+      cycled = SceneEditor.prepareSceneEditResult(cycled, rep, SceneEditOptions(target = "Table")).glb
+      sizes.add(cycled.size)
+    }
+    assertEquals(sizes.drop(1), sizes.dropLast(1))
   }
 }
