@@ -2940,8 +2940,9 @@ All **7 parametric domain kits** (**86 `*Geometry` constructors** and **28 `crea
 
 ### `THREE.Architecture` (`kits="architecture"` / `three-live/kits/architecture` / `three-live-kit-architecture.min.js`)
 
-Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, elevators, and recessed ceiling coves/channels.
+Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, elevators, and recessed ceiling coves, tray ceilings & channels.
 
+- `createCeilingGroup(options?: CeilingGroupOptions, materials?)` supports rectangular and polygonal (including L-shaped) rooms with upward-recessed `coves` and first-class stepped/beveled 1- or 2-tier `tray` ceilings (`tray: true` or `CeilingTraySpec` with `profile: 'stepped' | 'beveled'`, `tiers: 1 | 2`, `inset`, `recessDepth`, and concealed perimeter `userData.xr.lighting` LED uplighting).
 - `createRecessedCove(options?: RecessedCoveOptions)` returns a geometry named `RecessedCoveGeometry` (`profile: 'slot' | 'shelf' | 'recessed-led'`) recessed upward above the ceiling plane (`y >= 0`) with `geometry.userData.cutout` matching `SlabGeometry` openings.
 - `createRecessedLinearChannel(options?: RecessedLinearChannelOptions)` returns a geometry named `RecessedLinearChannelGeometry` (plaster-in channel + mud flanges + diffuser lens) with `geometry.userData.cutout` for `SlabGeometry`.
 - Use `THREE.Architecture.materials(geometry, spec)` to map named slots (e.g. `frame`, `glass`, `hardware`, `extFrame`, `intFrame`, `track`, `reveal`) cleanly onto multi-group kit geometries.
@@ -2969,7 +2970,7 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 
 - **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `materials`, `buildWallNetwork`
 
-<details><summary><strong>Exported Option Union Types (13)</strong></summary>
+<details><summary><strong>Exported Option Union Types (14)</strong></summary>
 
 | Type | Allowed Values |
 | :--- | :--- |
@@ -2986,6 +2987,7 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 | `DoorHandleStyle` | `'lever'` \| `'knob'` \| `'push-bar'` \| `'pull'` \| `'edge-pull'` \| `'recessed-pull'` \| `'none'` |
 | `WindowStyle` | `'fixed'` \| `'picture'` \| `'single-hung'` \| `'double-hung'` \| `'slider'` \| `'casement'` \| `'awning'` \| `'hopper'` \| `'mullion-grid'` \| `'arched'` \| `'round'` \| `'corner-90'` |
 | `CeilingCoveStyle` | `'slot'` \| `'shelf'` \| `'recessed-led'` |
+| `CeilingTrayProfile` | `'stepped'` \| `'beveled'` |
 
 </details>
 

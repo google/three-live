@@ -11,8 +11,8 @@
  * Self-contained watertight 2-manifold `BufferGeometry` generators for building,
  * interior, BIM, RoomPlan, and simulation-greybox elements:
  * - `WallGeometry` (walls with rectangular, semicircular, segmental & pointed Gothic openings, segmented baseboards & cornices)
- * - `SlabGeometry` (rectangular & polygonal horizontal floor, ceiling & balcony slabs with stairwell/atrium/polygonal shaft & ceiling cove cutouts)
- * - `createCeilingGroup` (ceiling slab + validated upward-recessed ceiling coves with concealed knife-edge LED shelves & `userData.xr.lighting` strips)
+ * - `SlabGeometry` (rectangular & polygonal horizontal floor, ceiling & balcony slabs with stairwell/atrium/polygonal shaft, ceiling cove & tray cutouts)
+ * - `createCeilingGroup` (ceiling slab + validated upward-recessed ceiling coves & stepped/beveled 1- or 2-tier tray ceilings with concealed knife-edge LED shelves & `userData.xr.lighting` strips)
  * - `StaircaseGeometry` (IBC code-compliant straight, L-landing, U-switchback, multi-flight, winder, and spiral stairs with solid/sloped/stepped undersides, left/right turn handing & selectable per-side guardrails/wall-handrails)
  * - `RoofGeometry` (gable, hip, shed, mansard, gambrel, and flat-parapet roofs with overhangs & vaulted shells)
  * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXO/OXXO, exposed-rail barn, split-jamb pocket, bifold, closet bypass & sectional garage doors across 11 panel/lite styles incl. full-lite, trimless flush jamb returns, return grilles, two-finish frames + hardware)
@@ -146,6 +146,8 @@ export interface SlabOptions {
   openings?: readonly SlabOpeningSpec[];
   /** Optional upward-recessed ceiling cove cutouts punched through the slab. */
   coves?: readonly CeilingCoveCutoutSpec[];
+  /** Optional recessed tray ceiling perimeter cutout (`true` for defaults or `CeilingTraySpec`). */
+  tray?: boolean | CeilingTraySpec;
   origin?: 'top' | 'bottom' | 'center';
 }
 
@@ -884,15 +886,46 @@ export interface CeilingCoveCutoutSpec {
   lighting?: Record<string, unknown> | false;
 }
 
+/** Tray ceiling side transition profile. */
+export type CeilingTrayProfile = 'stepped' | 'beveled';
+
+/** Recessed tray ceiling specification for `createCeilingGroup` and `SlabGeometry`. */
+export interface CeilingTraySpec {
+  /** Perimeter soffit border inset from the outer ceiling boundary (m, default `0.55`). Rectangular ceilings also accept `[insetX, insetZ]`. */
+  inset?: number | readonly [number, number];
+  /** Total upward recess depth above the ceiling finish plane `yClg` (m, strictly `> 0`, default `0.25`). */
+  recessDepth?: number;
+  /** Alias for `recessDepth`. */
+  recess?: number;
+  /** Tray side transition profile: `'stepped'` (crisp 90° modern step, default) or `'beveled'` (angled sloped sides). */
+  profile?: CeilingTrayProfile;
+  /** Alias for `profile`. */
+  style?: CeilingTrayProfile;
+  /** `'beveled'` only: horizontal inward run of the angled tray side slope (m; default `min(recessDepth, ...)` for a 45° tray bevel, clamped safely so the raised flat ceiling field stays positive). */
+  bevelWidth?: number;
+  /** Number of upward tray tiers (`1 | 2`, default `1`). */
+  tiers?: 1 | 2;
+  /** `tiers: 2` only: additional inward step width for the upper tier (m, default `0.35`). */
+  tierInset?: number;
+  /** Emit a concealed perimeter uplighting LED strip tucked along the inner tray ledge (default `true`). */
+  ledStrip?: boolean;
+  /** Concealed inward LED shelf width in meters (default `0.08`). */
+  shelfWidth?: number;
+  /** Upward lift of the LED shelf bottom above `yClg` (m, `>= 0`, default `0.015`). */
+  shelfLift?: number;
+  /** Optional `userData.xr.lighting` overrides attached to the LED strip mesh, or `false` to omit `userData.xr.lighting` (default `{ role: 'interior-lamp', duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5 }`). */
+  lighting?: Record<string, unknown> | false;
+}
+
 /** Options for `THREE.Architecture.createCeilingGroup`. */
 export interface CeilingGroupOptions extends SlabOptions {
   /** Unique node-name prefix (default `Ceiling1`, `Ceiling2`, ...). */
   name?: string;
   /** Reference elevation Y of the ceiling slab in meters (default `0`; with default `origin: 'bottom'`, finished ceiling plane `yClg = ceilingY`). */
   ceilingY?: number;
-  /** Optional upper plenum Y limit in meters: throws if any cove's `yClg + recessDepth > plenumTopY`. */
+  /** Optional upper plenum Y limit in meters: throws if any cove or tray's `yClg + recessDepth > plenumTopY`. */
   plenumTopY?: number;
-  /** Optional maximum upward recess depth in meters: throws if any cove's `recessDepth > maxRecessDepth`. */
+  /** Optional maximum upward recess depth in meters: throws if any cove or tray's `recessDepth > maxRecessDepth`. */
   maxRecessDepth?: number;
 }
 
@@ -1029,6 +1062,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const _d1 = {style: _e5, hinge: 'left right', interiorFrame: 'full flush-return', origin: 'center sill'};
   const _kCove = 'x z width depth recessDepth recess rotationY style profile shelfWidth shelfLift ledStrip lighting';
   const _dCove = {style: 'slot shelf recessed-led', profile: 'slot shelf recessed-led'};
+  const _kTray = 'inset recessDepth recess profile style bevelWidth tiers tierInset ledStrip shelfWidth shelfLift lighting';
+  const _dTray = {profile: 'stepped beveled', style: 'stepped beveled'};
   const _kOp = 'id x anchor allowFlushEdges y sillHeight width height shape radius segments arch wrapCorner';
   const _dOp = {anchor: 'center start end clear-start clear-end fill-clear', shape: 'rect circle arch', arch: 'semicircular segmental pointed none', wrapCorner: 'start end'};
   const _kWs = 'id start end thickness height baseY baseYProfile topYProfile openings align baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide materialKey frontMaterial backMaterial returnMaterial returnSplit';
@@ -1049,14 +1084,38 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     return undefined;
   };
   // tslint:disable-next-line:no-any
+  const setDiags = (target: any, vals: unknown[]) => {
+    try { Object.defineProperty(target, '__tlKitDiags', {value: vals.slice(0, 32), enumerable: false, configurable: true, writable: true}); } catch {}
+  };
+  // tslint:disable-next-line:no-any
+  const needGM = (fn: string): [any, any] => {
+    const Group = threeNs.Group, Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError(`THREE.Architecture.${fn} needs THREE.Group and THREE.Mesh`);
+    }
+    return [Group, Mesh];
+  };
+  // tslint:disable-next-line:no-any
+  const mkMesh = (Mesh: any, geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown): any => {
+    const m = new Mesh(geo, mat);
+    m.name = nm;
+    m.position.set(x, y, z);
+    return m;
+  };
+  const toGroupedGeo = (parts: RawBufs[], label: string, meta: Record<string, unknown>) => {
+    const g = new BufferGeometry(), {buf, groups} = mergeGrouped(parts);
+    applyBuffers(g, buf, label, meta, groups);
+    return g;
+  };
+  const pickName = (v: unknown, fb: string): string =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : fb;
+  // tslint:disable-next-line:no-any
   const vGrp = <T>(ctor: string, o: unknown, keys: string, enums: Record<string, string> | undefined, build: () => T): T => {
     const d = vOpt(ctor, o, keys, enums);
     __tlVDepth++;
     try {
       const out = build();
-      if (Array.isArray(d) && d.length > 0 && out && typeof out === 'object') {
-        try { Object.defineProperty(out, '__tlKitDiags', { value: d, enumerable: false, configurable: true, writable: true }); } catch {}
-      }
+      if (Array.isArray(d) && d.length > 0 && out && typeof out === 'object') setDiags(out, d);
       return out;
     } finally {
       __tlVDepth--;
@@ -1066,13 +1125,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   // tslint:disable-next-line:no-any
   const kd = (target: any, symbol: string, message: string, force = false) => {
     if ((__tlVDepth > 0 && !force) || !target || typeof target !== 'object') return;
-    const d = {code: 'TL211', severity: 'warning', symbol, message};
-    try {
-      const prev = Array.isArray(target.__tlKitDiags) ? target.__tlKitDiags : [];
-      if (prev.length < 32) {
-        Object.defineProperty(target, '__tlKitDiags', {value: [...prev, d], enumerable: false, configurable: true, writable: true});
-      }
-    } catch {}
+    const prev = Array.isArray(target.__tlKitDiags) ? target.__tlKitDiags : [];
+    if (prev.length < 32) setDiags(target, [...prev, {code: 'TL211', severity: 'warning', symbol, message}]);
   };
   /** `splitFrame` meshes need slot 3: pad short material arrays with slot 0. */
   const pad4 = (m: unknown, on: boolean): unknown => {
@@ -1099,6 +1153,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }
     return fallback;
   };
+  const isPlainSpec = (v: unknown): v is Record<string, unknown> =>
+    Boolean(v && typeof v === 'object' && !Array.isArray(v) && !isArchMatInstance(v) && typeof (v as {getHex?: unknown}).getHex !== 'function');
   // tslint:disable-next-line:no-any
   const makeArchMat = (spec: unknown, defColor: number, defRough = 0.65, defMetal = 0.0, defExtra?: Record<string, unknown>): any => {
     if (isArchMatInstance(spec)) return spec;
@@ -1130,8 +1186,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   // warm plaster wall/soffit, wood/stone cap, metallic rail, warm LED emissive).
   // tslint:disable-next-line:no-any
   const makeArchSlotMat = (slot: string, spec?: unknown): any => {
-    if (slot === 'track') return makeArchMat(spec, 0xc8ccd0, 0.42, 0.25);
-    if (slot === 'reveal') return makeArchMat(spec, 0x76726c, 0.82, 0.0);
+    const tbl: Record<string, [number, number, number]> = {
+      track: [0xc8ccd0, 0.42, 0.25], reveal: [0x76726c, 0.82, 0],
+      hardware: [0x383c42, 0.35, 0.65], wall: [0xece9e3, 0.85, 0],
+      soffit: [0xf2f0ec, 0.85, 0], cap: [0xc8b294, 0.55, 0], rail: [0x383c42, 0.38, 0.45],
+    };
+    if (tbl[slot]) return makeArchMat(spec, ...tbl[slot]);
     if (slot === 'glass') {
       return makeArchMat(spec, 0x9bd0e8, 0.08, 0.05, {
         transparent: true,
@@ -1140,20 +1200,20 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         clearcoatRoughness: 0.08,
       });
     }
-    if (slot === 'hardware') return makeArchMat(spec, 0x383c42, 0.35, 0.65);
-    if (slot === 'wall') return makeArchMat(spec, 0xece9e3, 0.85, 0.0);
-    if (slot === 'soffit') return makeArchMat(spec, 0xf2f0ec, 0.85, 0.0);
-    if (slot === 'cap') return makeArchMat(spec, 0xc8b294, 0.55, 0.0);
-    if (slot === 'rail') return makeArchMat(spec, 0x383c42, 0.38, 0.45);
     if (slot === 'emissive' || slot === 'led') {
       if (isArchMatInstance(spec)) return spec;
-      if (spec && typeof spec === 'object' && !Array.isArray(spec) && typeof (spec as {getHex?: unknown}).getHex !== 'function') {
-        return makeArchMat(spec, 0xfff4df, 0.35, 0.0, {emissive: 0xffebd0, emissiveIntensity: 2.5});
-      }
+      if (isPlainSpec(spec)) return makeArchMat(spec, 0xfff4df, 0.35, 0, {emissive: 0xffebd0, emissiveIntensity: 2.5});
       const col = parseArchHex(spec, 0xfff4df);
-      return makeArchMat({color: col, emissive: col, emissiveIntensity: 2.5}, 0xfff4df, 0.35, 0.0);
+      return makeArchMat({color: col, emissive: col, emissiveIntensity: 2.5}, 0xfff4df, 0.35, 0);
     }
-    return makeArchMat(spec, 0xe7e5e4, 0.6, 0.0);
+    return makeArchMat(spec, 0xe7e5e4, 0.6, 0);
+  };
+  // tslint:disable-next-line:no-any
+  const attachInteriorLamp = (m: any, lighting: Record<string, unknown> | false | undefined) => {
+    if (lighting !== false) {
+      m.userData = m.userData || {};
+      m.userData.xr = {lighting: {role: 'interior-lamp', duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5, ...(lighting && typeof lighting === 'object' ? lighting : {})}};
+    }
   };
   const defaultTrackMat = () => makeArchSlotMat('track');
   const defaultRevealMat = () => makeArchSlotMat('reveal');
@@ -1172,28 +1232,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       slots = geom.userData.materialSlots;
     } else {
       let mx = 2;
-      if (Array.isArray(geom?.groups)) {
-        for (const gr of geom.groups) {
-          const mi = gr?.materialIndex ?? 0;
-          if (mi > mx) mx = mi;
-        }
-      }
-      const splitFlag = Boolean(geom?.parameters?.splitFrame);
-      slots = [splitFlag ? 'extFrame' : 'frame', 'glass', 'hardware', 'intFrame', 'track', 'reveal'].slice(
-        0,
-        Math.max(3, mx + 1),
-      );
+      if (Array.isArray(geom?.groups)) for (const gr of geom.groups) if ((gr?.materialIndex ?? 0) > mx) mx = gr.materialIndex;
+      slots = [geom?.parameters?.splitFrame ? 'extFrame' : 'frame', 'glass', 'hardware', 'intFrame', 'track', 'reveal'].slice(0, Math.max(3, mx + 1));
     }
-    if (spec == null) {
-      return slots.map((s) => defaultArchSlotMat(s));
-    }
-    if (
-      isArchMatInstance(spec) ||
-      typeof spec === 'number' ||
-      typeof spec === 'string' ||
-      (typeof spec === 'object' && typeof (spec as {getHex?: unknown}).getHex === 'function')
-    ) {
-      const m = makeArchMat(spec, 0xe7e5e4, 0.6, 0.0);
+    if (spec == null) return slots.map(defaultArchSlotMat);
+    const scalarSlots = (v: unknown) => {
+      const m = makeArchMat(v, 0xe7e5e4, 0.6, 0);
       return slots.map((s) =>
         s === 'glass' && !(m as {transparent?: boolean})?.transparent
           ? defaultArchSlotMat('glass')
@@ -1201,71 +1245,46 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             ? defaultArchSlotMat('emissive')
             : m,
       );
+    };
+    if (
+      isArchMatInstance(spec) ||
+      typeof spec === 'number' ||
+      typeof spec === 'string' ||
+      (typeof spec === 'object' && typeof (spec as {getHex?: unknown}).getHex === 'function')
+    ) {
+      return scalarSlots(spec);
     }
+    if (typeof spec !== 'object') return slots.map(defaultArchSlotMat);
     if (Array.isArray(spec)) {
       const base = spec[0] != null ? makeArchSlotMat(slots[0], spec[0]) : undefined;
-      return slots.map((s, i) => {
-        if (spec[i] != null) return makeArchSlotMat(s, spec[i]);
-        if (s === 'glass' || s === 'emissive' || s === 'track' || s === 'reveal') {
-          return defaultArchSlotMat(s);
-        }
-        return base ?? defaultArchSlotMat(s);
-      });
+      return slots.map((s, i) =>
+        spec[i] != null
+          ? makeArchSlotMat(s, spec[i])
+          : s === 'glass' || s === 'emissive' || s === 'track' || s === 'reveal'
+            ? defaultArchSlotMat(s)
+            : base ?? defaultArchSlotMat(s),
+      );
     }
-    if (typeof spec === 'object') {
-      const rec = spec as Record<string, unknown>;
-      const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(rec, k) && rec[k] != null;
-      const hasAnyKey = (k: string) => Object.prototype.hasOwnProperty.call(rec, k);
-      const mapKeys = [
-        'frame', 'leaf', 'extFrame', 'intFrame', 'glass', 'panel', 'hardware',
-        'track', 'reveal', 'wall', 'cap', 'soffit', 'stair', 'treads', 'tread',
-        'riser', 'stringer', 'rail', 'emissive', 'led',
-      ];
-      const isMap = mapKeys.some(hasAnyKey) || slots.some(hasAnyKey);
-      if (!isMap) {
-        const m = makeArchMat(rec, 0xe7e5e4, 0.6, 0.0);
-        return slots.map((s) =>
-          s === 'glass' && !(m as {transparent?: boolean})?.transparent
-            ? defaultArchSlotMat('glass')
-            : s === 'emissive'
-              ? defaultArchSlotMat('emissive')
-              : m,
-        );
+    const rec = spec as Record<string, unknown>;
+    const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(rec, k) && rec[k] != null;
+    const hasAnyKey = (k: string) => Object.prototype.hasOwnProperty.call(rec, k);
+    const mapKeys = 'frame leaf extFrame intFrame glass panel hardware track reveal wall cap soffit stair treads tread riser stringer rail emissive led'.split(' ');
+    if (!mapKeys.some(hasAnyKey) && !slots.some(hasAnyKey)) return scalarSlots(rec);
+    const fb: Record<string, string> = {
+      extFrame: 'frame leaf intFrame', frame: 'extFrame leaf rail', intFrame: 'frame extFrame leaf',
+      glass: 'panel', wall: 'frame', rail: 'frame', stair: 'treads tread riser stringer frame', emissive: 'led',
+    };
+    const cache = new Map<string, unknown>();
+    return slots.map((s) => {
+      if (cache.has(s)) return cache.get(s);
+      let raw = hasOwn(s) ? rec[s] : undefined;
+      if (raw === undefined && fb[s]) {
+        for (const fk of fb[s].split(' ')) if (hasOwn(fk)) { raw = rec[fk]; break; }
       }
-      const cache = new Map<string, unknown>();
-      const getSlot = (s: string) => {
-        if (cache.has(s)) return cache.get(s);
-        let raw: unknown;
-        if (hasOwn(s)) raw = rec[s];
-        else if (s === 'extFrame') {
-          raw = hasOwn('frame') ? rec.frame : hasOwn('leaf') ? rec.leaf : hasOwn('intFrame') ? rec.intFrame : undefined;
-        } else if (s === 'frame') {
-          raw = hasOwn('extFrame') ? rec.extFrame : hasOwn('leaf') ? rec.leaf : hasOwn('rail') ? rec.rail : undefined;
-        } else if (s === 'intFrame') {
-          raw = hasOwn('frame') ? rec.frame : hasOwn('extFrame') ? rec.extFrame : hasOwn('leaf') ? rec.leaf : undefined;
-        } else if (s === 'glass') {
-          raw = hasOwn('panel') ? rec.panel : undefined;
-        } else if (s === 'wall') {
-          raw = hasOwn('frame') ? rec.frame : undefined;
-        } else if (s === 'rail') {
-          raw = hasOwn('frame') ? rec.frame : undefined;
-        } else if (s === 'stair') {
-          raw = hasOwn('treads') ? rec.treads
-            : hasOwn('tread') ? rec.tread
-            : hasOwn('riser') ? rec.riser
-            : hasOwn('stringer') ? rec.stringer
-            : hasOwn('frame') ? rec.frame
-            : undefined;
-        } else if (s === 'emissive') {
-          raw = hasOwn('led') ? rec.led : undefined;
-        }
-        const m = raw != null ? makeArchSlotMat(s, raw) : defaultArchSlotMat(s);
-        cache.set(s, m);
-        return m;
-      };
-      return slots.map((s) => getSlot(s));
-    }
-    return slots.map((s) => defaultArchSlotMat(s));
+      const m = raw != null ? makeArchSlotMat(s, raw) : defaultArchSlotMat(s);
+      cache.set(s, m);
+      return m;
+    });
   };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
@@ -3491,14 +3510,23 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       : [[cx - hw, cv - hd], [cx - hw, cv + hd], [cx + hw, cv + hd], [cx + hw, cv - hd]];
   };
 
+  const reqNum = (v: unknown, fb: number | undefined, fail: (m: string) => never, k: string, z = false): number => {
+    if (v === undefined && fb !== undefined) return fb;
+    if (typeof v !== 'number' || !Number.isFinite(v) || (z ? v < 0 : v <= 0)) {
+      fail(`${k} must be ${z ? '>= 0' : '> 0'}`);
+    }
+    return v;
+  };
+  const normLight = (v: unknown): Record<string, unknown> | false | undefined =>
+    v === false ? false : v && typeof v === 'object' ? (v as Record<string, unknown>) : undefined;
+
   function resolveCoveSpec(raw: CeilingCoveCutoutSpec, idx: number, caller: string): ResolvedCeilingCove {
     const fail = (m: string): never => {
       throw new RangeError(`${caller}: cove[${idx}] ${m}`);
     };
     if (!raw || typeof raw !== 'object') fail('invalid spec');
-    const w = Number(raw.width);
-    const d = Number(raw.depth);
-    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(d) || d <= 0) fail('width/depth must be > 0');
+    const w = reqNum(raw.width, undefined, fail, 'width/depth');
+    const d = reqNum(raw.depth, undefined, fail, 'width/depth');
     const rs = raw.style ?? raw.profile;
     const style: CeilingCoveStyle =
       rs === 'shelf' || rs === 'recessed-led' || rs === 'slot'
@@ -3508,13 +3536,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           : 'slot';
     const defH = style === 'shelf' ? 0.15 : style === 'recessed-led' ? 0.035 : 0.12;
     const rawH = raw.recessDepth !== undefined ? raw.recessDepth : raw.recess;
-    const h = rawH === undefined ? defH : Number(rawH);
-    if (!Number.isFinite(h) || h <= 0) fail('recessDepth must be > 0');
+    const h = reqNum(rawH, defH, fail, 'recessDepth');
     const liftSet = raw.shelfLift !== undefined;
-    const lift = liftSet ? Number(raw.shelfLift) : style === 'shelf' ? 0.015 : 0;
-    if (!Number.isFinite(lift) || lift < 0) fail('shelfLift must be >= 0');
-    const sw = raw.shelfWidth === undefined ? (style === 'shelf' ? 0.08 : 0) : Number(raw.shelfWidth);
-    if (!Number.isFinite(sw) || sw < 0) fail('shelfWidth must be >= 0');
+    const lift = reqNum(raw.shelfLift, style === 'shelf' ? 0.015 : 0, fail, 'shelfLift', true);
+    const sw = reqNum(raw.shelfWidth, style === 'shelf' ? 0.08 : 0, fail, 'shelfWidth', true);
     return {
       x: num(raw.x, 0),
       z: num(raw.z, 0),
@@ -3527,12 +3552,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       lift,
       liftSet,
       led: raw.ledStrip !== false,
-      lighting:
-        raw.lighting === false
-          ? false
-          : raw.lighting && typeof raw.lighting === 'object'
-            ? raw.lighting
-            : undefined,
+      lighting: normLight(raw.lighting),
     };
   }
 
@@ -3555,6 +3575,24 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const t = l2 > 1e-12 ? clamp(((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / l2, 0, 1) : 0;
     return (u[0] + t * dx - p[0]) ** 2 + (u[1] + t * dy - p[1]) ** 2;
   };
+
+  function loopSelfIntersects(pts: readonly Pt2[]): string | null {
+    const m = pts.length;
+    for (let i = 0; i < m; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % m];
+      for (let j = i + 2; j < m; j++) {
+        if (i === 0 && j === m - 1) continue;
+        if (segsProperlyCross(a, b, pts[j], pts[(j + 1) % m])) return 'self-intersecting polygon';
+      }
+      for (let k = 0; k < m; k++) {
+        if (k !== i && k !== (i + 1) % m && ptSegDistSq2D(pts[k], a, b) <= 1e-10) {
+          return 'self-intersecting pinched edge';
+        }
+      }
+    }
+    return null;
+  }
 
   function cleanPolyXZToUV(
     raw: ReadonlyArray<readonly [number, number]>,
@@ -3592,23 +3630,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       }
       pts.push(b);
     }
-    const m = pts.length;
-    if (m < 3) throw new RangeError(`${label}: degenerate polygon`);
-    for (let i = 0; i < m; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % m];
-      for (let j = i + 2; j < m; j++) {
-        if (i === 0 && j === m - 1) continue;
-        if (segsProperlyCross(a, b, pts[j], pts[(j + 1) % m])) {
-          throw new RangeError(`${label}: self-intersecting polygon`);
-        }
-      }
-      for (let k = 0; k < m; k++) {
-        if (k !== i && k !== (i + 1) % m && ptSegDistSq2D(pts[k], a, b) <= 1e-10) {
-          throw new RangeError(`${label}: self-intersecting pinched edge`);
-        }
-      }
-    }
+    if (pts.length < 3) throw new RangeError(`${label}: degenerate polygon`);
+    const bad = loopSelfIntersects(pts);
+    if (bad) throw new RangeError(`${label}: ${bad}`);
     if (Math.abs(signedArea2D(pts)) < 1e-6) throw new RangeError(`${label}: degenerate polygon`);
     return sanitizeLoop(pts, wantCCW);
   }
@@ -3646,6 +3670,117 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const loopsOverlap2D = (a: readonly Pt2[], b: readonly Pt2[]) =>
     loopsTouchOrCross(a, b) || ptInLoop2D(a[0], b) || ptInLoop2D(b[0], a);
 
+  // [insetX, insetZ, h, isBev, bevelWidth, tiers, tierInset, led, sw, swSet, lift, liftSet, lighting]
+  type ResolvedCeilingTray = [
+    number, number, number, boolean, number | undefined, 1 | 2, number,
+    boolean, number, boolean, number, boolean, Record<string, unknown> | false | undefined,
+  ];
+
+  function resolveTraySpec(raw: boolean | CeilingTraySpec, caller: string): ResolvedCeilingTray {
+    const fail = (m: string): never => {
+      throw new RangeError(`${caller}: tray ${m}`);
+    };
+    const s: CeilingTraySpec =
+      raw === true ? {} : raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : fail('invalid spec');
+    let ix: number;
+    let iz: number;
+    if (Array.isArray(s.inset)) {
+      if (
+        s.inset.length !== 2 ||
+        typeof s.inset[0] !== 'number' ||
+        typeof s.inset[1] !== 'number' ||
+        !Number.isFinite(s.inset[0]) ||
+        !Number.isFinite(s.inset[1]) ||
+        s.inset[0] <= 0 ||
+        s.inset[1] <= 0
+      ) {
+        fail('inset [insetX, insetZ] must be positive finite numbers');
+      }
+      ix = s.inset[0];
+      iz = s.inset[1];
+    } else {
+      ix = iz = reqNum(s.inset, 0.55, fail, 'inset');
+    }
+    const rawH = s.recessDepth !== undefined ? s.recessDepth : s.recess;
+    const h = reqNum(rawH, 0.25, fail, 'recessDepth');
+    const bev = (s.profile ?? s.style) === 'beveled';
+    const bw = s.bevelWidth !== undefined ? reqNum(s.bevelWidth, undefined, fail, 'bevelWidth') : undefined;
+    if (s.tiers !== undefined && s.tiers !== 1 && s.tiers !== 2) fail('tiers must be 1 or 2');
+    const tiers: 1 | 2 = s.tiers === 2 ? 2 : 1;
+    const ti = reqNum(s.tierInset, 0.35, fail, 'tierInset');
+    const swSet = s.shelfWidth !== undefined;
+    const sw = reqNum(s.shelfWidth, 0.08, fail, 'shelfWidth', true);
+    const liftSet = s.shelfLift !== undefined;
+    const lift = reqNum(s.shelfLift, 0.015, fail, 'shelfLift', true);
+    return [ix, iz, h, bev, bw, tiers, ti, s.ledStrip !== false, sw, swSet, lift, liftSet, normLight(s.lighting)];
+  }
+
+  const slabOuterUV = (o: SlabOptions, label: string): Pt2[] =>
+    o.polygon != null
+      ? cleanPolyXZToUV(o.polygon, true, label)
+      : rectUV(clamp(num(o.width, 6), 0.2, 200), clamp(num(o.depth ?? o.length, 6), 0.2, 200), true);
+
+  function tryOffsetLoopInward(outer: readonly Pt2[], dx: number, dz = dx, minEdge = 0.02): Pt2[] | null {
+    const n = outer.length;
+    if (n < 3 || dx <= 0 || dz <= 0) return null;
+    const ed: Array<[number, number, number, number, number, number]> = [];
+    for (let i = 0; i < n; i++) {
+      const a = outer[i], b = outer[(i + 1) % n], ux = b[0] - a[0], uy = b[1] - a[1], l = hyp(ux, uy);
+      if (l <= 1e-9) return null;
+      const inX = -uy / l, inY = ux / l;
+      ed.push([inX, inY, dx === dz ? dx : hyp(inX * dx, inY * dz), ux, uy, l]);
+    }
+    const res: Pt2[] = [];
+    for (let i = 0; i < n; i++) {
+      const [n1x, n1y, d1] = ed[(i + n - 1) % n], [n2x, n2y, d2] = ed[i], det = n1x * n2y - n1y * n2x;
+      let ox: number, oy: number;
+      if (abs(det) < 1e-8) {
+        const dm = (d1 + d2) * 0.5; ox = n1x * dm; oy = n1y * dm;
+      } else {
+        ox = (d1 * n2y - n1y * d2) / det; oy = (n1x * d2 - d1 * n2x) / det;
+        const ml = hyp(ox, oy), maxL = 8 * mx(d1, d2);
+        if (ml > maxL) { ox *= maxL / ml; oy *= maxL / ml; }
+      }
+      if (!Number.isFinite(ox) || !Number.isFinite(oy)) return null;
+      res.push([outer[i][0] + ox, outer[i][1] + oy]);
+    }
+    for (let i = 0; i < n; i++) {
+      const a = res[i], b = res[(i + 1) % n], ix = b[0] - a[0], iy = b[1] - a[1], il = hyp(ix, iy);
+      if (il < minEdge || ix * ed[i][3] + iy * ed[i][4] <= 1e-4 * il * ed[i][5]) return null;
+    }
+    return signedArea2D(res) >= 1e-4 && !loopSelfIntersects(res) && loopStrictlyInside(res, outer) ? res : null;
+  }
+
+  function requireTrayOuterLoop(outer: readonly Pt2[], tr: ResolvedCeilingTray, caller: string): Pt2[] {
+    const tLoop = tryOffsetLoopInward(outer, tr[0], tr[1], 0.04);
+    if (!tLoop || !tryOffsetLoopInward(tLoop, 0.008)) throw new RangeError(`${caller}: tray inset too large`);
+    return tLoop;
+  }
+
+  function polyBevelShell(
+    bO: readonly Pt2[], tO: readonly Pt2[], bI: readonly Pt2[], tI: readonly Pt2[],
+    y0: number, y1: number, bw: number, wt: number,
+  ): RawBufs {
+    const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
+    const p3 = (p: Pt2, y: number): Vec3 => [p[0], y, -p[1]];
+    const q = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, u0: number, u1: number, v0: number, v1: number) =>
+      emitFlatQuad(pos, nrm, uv, idx, a, b, c, d, u0, u1, v0, v1);
+    const n = bO.length;
+    const sL = hyp(bw, y1 - y0);
+    for (let i = 0, u0 = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const bo0 = p3(bO[i], y0), bo1 = p3(bO[j], y0), to0 = p3(tO[i], y1), to1 = p3(tO[j], y1);
+      const bi0 = p3(bI[i], y0), bi1 = p3(bI[j], y0), ti0 = p3(tI[i], y1), ti1 = p3(tI[j], y1);
+      const u1 = u0 + hyp(bO[j][0] - bO[i][0], bO[j][1] - bO[i][1]);
+      q(bo0, bo1, to1, to0, u0, u1, 0, sL);
+      q(bi1, bi0, ti0, ti1, u0, u1, 0, sL);
+      q(bo1, bo0, bi0, bi1, u0, u1, 0, wt);
+      q(to0, to1, ti1, ti0, u0, u1, 0, wt);
+      u0 = u1;
+    }
+    return {pos, nrm, uv, idx};
+  }
+
   // --- 1b. SlabGeometry ---
   class SlabGeometry extends BufferGeometry {
     constructor(options: SlabOptions = {}) {
@@ -3653,7 +3788,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       vOpt(
         'SlabGeometry',
         options,
-        'width depth length thickness polygon holePolygons openings coves origin',
+        'width depth length thickness polygon holePolygons openings coves tray origin',
         {origin: 'top bottom center'},
         this,
       );
@@ -3665,28 +3800,17 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const origin = options.origin ?? 'top';
 
       // Extruded along 'y': (u = x, w = y, -v = z) => v = -z!
-      let outer: Pt2[];
-      let w: number;
-      let d: number;
-      let frameCx = 0;
-      let frameCz = 0;
+      const outer = slabOuterUV(options, 'SlabGeometry.polygon');
+      let w: number, d: number, frameCx = 0, frameCz = 0;
       if (hasPoly) {
-        outer = cleanPolyXZToUV(options.polygon!, true, 'SlabGeometry.polygon');
         let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
         for (const [u, v] of outer) {
-          if (u < u0) u0 = u;
-          if (u > u1) u1 = u;
-          if (v < v0) v0 = v;
-          if (v > v1) v1 = v;
+          if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
         }
-        w = u1 - u0;
-        d = v1 - v0;
-        frameCx = (u0 + u1) * 0.5;
-        frameCz = -(v0 + v1) * 0.5;
+        w = u1 - u0; d = v1 - v0; frameCx = (u0 + u1) * 0.5; frameCz = -(v0 + v1) * 0.5;
       } else {
-        w = clamp(num(options.width, 6.0), 0.2, 200);
-        d = clamp(num(options.depth ?? options.length, 6.0), 0.2, 200);
-        outer = rectUV(w, d, true);
+        w = clamp(num(options.width, 6), 0.2, 200);
+        d = clamp(num(options.depth ?? options.length, 6), 0.2, 200);
       }
 
       const hW = w * 0.5;
@@ -3762,6 +3886,16 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         }
       }
 
+      let hasTray = false;
+      if (options.tray !== undefined && options.tray !== false && options.tray !== null) {
+        if (typeof options.tray === 'object' && !Array.isArray(options.tray)) {
+          vOpt('CeilingTray', options.tray, _kTray, _dTray, this);
+        }
+        const tr = resolveTraySpec(options.tray, 'SlabGeometry');
+        pushCheckedHole(requireTrayOuterLoop(outer, tr, 'SlabGeometry').slice().reverse(), 'SlabGeometry.tray');
+        hasTray = true;
+      }
+
       const y0 = origin === 'bottom' ? 0 : origin === 'center' ? -t * 0.5 : -t;
       const y1 = y0 + t;
       const slab = extrudeProfile(outer, holes, y0, y1, 'y');
@@ -3778,6 +3912,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           openingCount: holes.length,
           ...(hasPoly ? {polygonal: true, vertexCount: outer.length} : {}),
           ...(coveCount > 0 ? {coveCount} : {}),
+          ...(hasTray ? {tray: true} : {}),
           origin,
         },
         groups,
@@ -6552,140 +6687,42 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         raw = extrudeProfile(profile, [], -hD, hD, 'z');
       } else {
         // 'hip' or 'mansard': exact closed 2-manifold layered prismoid
-        const pos: number[] = [];
-        const nrm: number[] = [];
-        const uv: number[] = [];
-        const idx: number[] = [];
-        let vC = 0;
-        const pushQuad = (
-          a: [number, number, number],
-          b: [number, number, number],
-          c: [number, number, number],
-          p4: [number, number, number],
-        ) => {
-          const ux = b[0] - a[0];
-          const uy = b[1] - a[1];
-          const uz = b[2] - a[2];
-          const vx = p4[0] - a[0];
-          const vy = p4[1] - a[1];
-          const vz = p4[2] - a[2];
-          let nx = uy * vz - uz * vy;
-          let ny = uz * vx - ux * vz;
-          let nz = ux * vy - uy * vx;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          nx /= nl;
-          ny /= nl;
-          nz /= nl;
-          pos.push(...a, ...b, ...c, ...p4);
-          for (let k = 0; k < 4; k++) nrm.push(nx, ny, nz);
-          uv.push(0, 0, 1, 0, 1, 1, 0, 1);
-          idx.push(vC, vC + 1, vC + 2, vC, vC + 2, vC + 3);
-          vC += 4;
+        const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
+        const pushQuad = (a: Vec3, b: Vec3, c: Vec3, d4: Vec3) => emitFlatQuad(pos, nrm, uv, idx, a, b, c, d4, 0, 1, 0, 1);
+        const pushTri = (a: Vec3, b: Vec3, c: Vec3) => {
+          const prev = uv.length;
+          emitFlatQuad(pos, nrm, uv, idx, a, b, c, c, 0, 1, 0, 1);
+          if (uv.length > prev) uv[uv.length - 2] = 0.5;
         };
-        const pushTri = (
-          a: [number, number, number],
-          b: [number, number, number],
-          c: [number, number, number],
-        ) => {
-          const ux = b[0] - a[0];
-          const uy = b[1] - a[1];
-          const uz = b[2] - a[2];
-          const vx = c[0] - a[0];
-          const vy = c[1] - a[1];
-          const vz = c[2] - a[2];
-          let nx = uy * vz - uz * vy;
-          let ny = uz * vx - ux * vz;
-          let nz = ux * vy - uy * vx;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          nx /= nl;
-          ny /= nl;
-          nz /= nl;
-          pos.push(...a, ...b, ...c);
-          for (let k = 0; k < 3; k++) nrm.push(nx, ny, nz);
-          uv.push(0, 0, 1, 0, 0.5, 1);
-          idx.push(vC, vC + 1, vC + 2);
-          vC += 3;
-        };
+        const ring4 = (rx: number, rz: number, y: number): Vec3[] => [[-rx, y, rz], [rx, y, rz], [rx, y, -rz], [-rx, y, -rz]];
+        const band = (lo: Vec3[], hi: Vec3[]) => { for (let i = 0; i < 4; i++) pushQuad(lo[i], lo[(i + 1) & 3], hi[(i + 1) & 3], hi[i]); };
 
         // Bottom soffit (y = 0, outward -Y) + vertical fascia ring (y ∈ [0, fasciaH])
-        const b0: [number, number, number] = [-hW, 0, hD];
-        const b1: [number, number, number] = [hW, 0, hD];
-        const b2: [number, number, number] = [hW, 0, -hD];
-        const b3: [number, number, number] = [-hW, 0, -hD];
-        const e0: [number, number, number] = [-hW, fasciaH, hD];
-        const e1: [number, number, number] = [hW, fasciaH, hD];
-        const e2: [number, number, number] = [hW, fasciaH, -hD];
-        const e3: [number, number, number] = [-hW, fasciaH, -hD];
-
-        pushQuad(b3, b2, b1, b0); // bottom
-        pushQuad(b0, b1, e1, e0); // +Z fascia
-        pushQuad(b1, b2, e2, e1); // +X fascia
-        pushQuad(b2, b3, e3, e2); // -Z fascia
-        pushQuad(b3, b0, e0, e3); // -X fascia
+        const b = ring4(hW, hD, 0), e = ring4(hW, hD, fasciaH);
+        pushQuad(b[3], b[2], b[1], b[0]);
+        band(b, e);
 
         if (style === 'mansard') {
-          const inset = Math.min(hW, hD) * 0.38;
-          const deckY = fasciaH + roofH * 0.72;
-          const capY = fasciaH + roofH;
-          const m0: [number, number, number] = [-hW + inset, deckY, hD - inset];
-          const m1: [number, number, number] = [hW - inset, deckY, hD - inset];
-          const m2: [number, number, number] = [hW - inset, deckY, -hD + inset];
-          const m3: [number, number, number] = [
-            -hW + inset,
-            deckY,
-            -hD + inset,
-          ];
-          pushQuad(e0, e1, m1, m0);
-          pushQuad(e1, e2, m2, m1);
-          pushQuad(e2, e3, m3, m2);
-          pushQuad(e3, e0, m0, m3);
-          const inset2 = Math.min(hW, hD) * 0.72;
-          const t0: [number, number, number] = [
-            -hW + inset2,
-            capY,
-            hD - inset2,
-          ];
-          const t1: [number, number, number] = [hW - inset2, capY, hD - inset2];
-          const t2: [number, number, number] = [
-            hW - inset2,
-            capY,
-            -hD + inset2,
-          ];
-          const t3: [number, number, number] = [
-            -hW + inset2,
-            capY,
-            -hD + inset2,
-          ];
-          pushQuad(m0, m1, t1, t0);
-          pushQuad(m1, m2, t2, t1);
-          pushQuad(m2, m3, t3, t2);
-          pushQuad(m3, m0, t0, t3);
-          pushQuad(t0, t1, t2, t3);
+          const ins = mn(hW, hD) * 0.38, ins2 = mn(hW, hD) * 0.72;
+          const m = ring4(hW - ins, hD - ins, fasciaH + roofH * 0.72);
+          const tp = ring4(hW - ins2, hD - ins2, fasciaH + roofH);
+          band(e, m);
+          band(m, tp);
+          pushQuad(tp[0], tp[1], tp[2], tp[3]);
         } else {
           // Hip roof: ridge along the longer axis (or single apex when square)
           const topY = fasciaH + roofH;
           if (Math.abs(hD - hW) < 1e-4) {
-            const apex: [number, number, number] = [0, topY, 0];
-            pushTri(e0, e1, apex);
-            pushTri(e1, e2, apex);
-            pushTri(e2, e3, apex);
-            pushTri(e3, e0, apex);
+            const apex: Vec3 = [0, topY, 0];
+            for (let i = 0; i < 4; i++) pushTri(e[i], e[(i + 1) & 3], apex);
           } else if (hD > hW) {
-            const rHalf = hD - hW;
-            const rF: [number, number, number] = [0, topY, rHalf];
-            const rB: [number, number, number] = [0, topY, -rHalf];
-            pushTri(e0, e1, rF);
-            pushQuad(e1, e2, rB, rF);
-            pushTri(e2, e3, rB);
-            pushQuad(e3, e0, rF, rB);
+            const rF: Vec3 = [0, topY, hD - hW], rB: Vec3 = [0, topY, -(hD - hW)];
+            pushTri(e[0], e[1], rF); pushQuad(e[1], e[2], rB, rF);
+            pushTri(e[2], e[3], rB); pushQuad(e[3], e[0], rF, rB);
           } else {
-            const rHalf = hW - hD;
-            const rR: [number, number, number] = [rHalf, topY, 0];
-            const rL: [number, number, number] = [-rHalf, topY, 0];
-            pushQuad(e0, e1, rR, rL);
-            pushTri(e1, e2, rR);
-            pushQuad(e2, e3, rL, rR);
-            pushTri(e3, e0, rL);
+            const rR: Vec3 = [hW - hD, topY, 0], rL: Vec3 = [-(hW - hD), topY, 0];
+            pushQuad(e[0], e[1], rR, rL); pushTri(e[1], e[2], rR);
+            pushQuad(e[2], e[3], rL, rR); pushTri(e[3], e[0], rL);
           }
         }
         raw = {pos, nrm, uv, idx};
@@ -8785,17 +8822,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       `${_kWh} name lighting`,
       _dWh,
       () => {
-        const Group = threeNs.Group;
-        const Mesh = threeNs.Mesh;
-        if (typeof Group !== 'function' || typeof Mesh !== 'function') {
-          throw new TypeError(
-            'THREE.Architecture.createWallHandrailGroup needs THREE.Group and THREE.Mesh',
-          );
-        }
-        const name =
-          typeof rawOpts.name === 'string' && rawOpts.name.trim()
-            ? rawOpts.name.trim().slice(0, 64)
-            : `WallHandrail${++wallHandrailSeq}`;
+        const [Group, Mesh] = needGM('createWallHandrailGroup');
+        const name = pickName(rawOpts.name, `WallHandrail${++wallHandrailSeq}`);
         const built = buildWallHandrailParts(rawOpts);
         const railGeo = new BufferGeometry();
         finishWallHandrailGeo(railGeo, built, false);
@@ -8817,23 +8845,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           ledGeo.userData.materialSlots = ['emissive'];
           const ledSpec = Array.isArray(materials)
             ? materials[2]
-            : materials && typeof materials === 'object' && !isArchMatInstance(materials) && typeof (materials as {getHex?: unknown}).getHex !== 'function'
-              ? ((materials as Record<string, unknown>).led ?? (materials as Record<string, unknown>).emissive)
+            : isPlainSpec(materials)
+              ? (materials.led ?? materials.emissive)
               : undefined;
           const ledMesh = new Mesh(ledGeo, makeArchSlotMat('emissive', ledSpec));
           ledMesh.name = `${name}_led`;
-          if (rawOpts.lighting !== false) {
-            ledMesh.userData = ledMesh.userData || {};
-            ledMesh.userData.xr = {
-              lighting: {
-                role: 'interior-lamp',
-                duskThreshold: 10,
-                fadeWidth: 12,
-                emissivePeak: 2.5,
-                ...(rawOpts.lighting && typeof rawOpts.lighting === 'object' ? rawOpts.lighting : {}),
-              },
-            };
-          }
+          attachInteriorLamp(ledMesh, rawOpts.lighting);
           root.add(ledMesh);
         }
 
@@ -9191,19 +9208,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
     return vGrp('createDoorGroup', options, _k0 + ' name duration frameMaterial linkedLeaves', _d0, () => {
-    const Group = threeNs.Group;
-    const Mesh = threeNs.Mesh;
-    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
-      throw new TypeError(
-        'THREE.Architecture.createDoorGroup needs THREE.Group and THREE.Mesh',
-      );
-    }
+    const [Group, Mesh] = needGM('createDoorGroup');
     const opts: DoorGroupOptions =
       options && typeof options === 'object' ? options : {};
-    const name =
-      typeof opts.name === 'string' && opts.name.trim()
-        ? opts.name.trim().slice(0, 64)
-        : `Door${++doorSeq}`;
+    const name = pickName(opts.name, `Door${++doorSeq}`);
     const duration = clamp(num(opts.duration, 0.6), 0, 10);
     const initFrac =
       opts.openFraction != null ? clamp(num(opts.openFraction, 0), 0, 1) : 0;
@@ -9212,15 +9220,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     // Bypass panels share an opening; linking them would swap or collide them.
     const linked = opts.linkedLeaves === true && !isBy;
     const isPartMap =
-      Boolean(materials) &&
-      typeof materials === 'object' &&
-      !Array.isArray(materials) &&
-      !(materials as {isMaterial?: boolean}).isMaterial &&
-      typeof (materials as {type?: unknown}).type !== 'string' &&
-      ['frame', 'leaf', 'extFrame', 'intFrame', 'glass', 'hardware', 'track', 'reveal'].some(
-        (k) =>
-          Object.prototype.hasOwnProperty.call(materials as object, k) &&
-          (materials as Record<string, unknown>)[k] != null,
+      isPlainSpec(materials) &&
+      'frame leaf extFrame intFrame glass hardware track reveal'.split(' ').some(
+        (k) => Object.prototype.hasOwnProperty.call(materials, k) && materials[k] != null,
       );
     const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
     const hasPm = (k: string) => isPartMap && Object.prototype.hasOwnProperty.call(pm, k) && pm[k] != null;
@@ -9314,39 +9316,22 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         return out;
       }
       const normRaw = normSlot('frame', rawMat);
-      if (!isPartMap) {
-        if (!hasGlassGrp && !splitOn && mx < 4) return normRaw;
-        const needLen = Math.max(splitOn ? 4 : 3, mx + 1);
-        const out = [normRaw, hasGlassGrp ? getGlassMat() : normRaw, hasHwGrp ? getHwMat() : normRaw];
-        if (needLen > 3) out.push(normRaw);
-        if (needLen > 4) out.push(getTrackMat());
-        if (needLen > 5) out.push(getRevealMat());
-        return out;
-      }
-      if (!splitOn && !hasGlassGrp && mx < 4 && pmGlass == null && pmHw == null && pmTrack === undefined && pmReveal === undefined) {
+      if (!splitOn && !hasGlassGrp && mx < 4 && (!isPartMap || (pmGlass == null && pmHw == null && pmTrack === undefined && pmReveal === undefined))) {
         return normRaw;
       }
       const needLen = Math.max(splitOn ? 4 : 3, mx + 1);
-      const out = [normRaw, hasGlassGrp ? getGlassMat() : (pmGlass ?? normRaw), pmHw ?? normRaw];
-      if (needLen > 3) out.push(pmInt ?? normRaw);
+      const out = [
+        normRaw,
+        hasGlassGrp ? getGlassMat() : (isPartMap ? pmGlass ?? normRaw : normRaw),
+        isPartMap ? pmHw ?? normRaw : hasHwGrp ? getHwMat() : normRaw,
+      ];
+      if (needLen > 3) out.push(isPartMap ? pmInt ?? normRaw : normRaw);
       if (needLen > 4) out.push(getTrackMat());
       if (needLen > 5) out.push(getRevealMat());
       return out;
     };
     const base: DoorOptions = {...opts, part: 'all', leafIndex: undefined};
-    const mk = (
-      geo: unknown,
-      nm: string,
-      x: number,
-      y: number,
-      z: number,
-      mat: unknown,
-    ) => {
-      const mesh = new Mesh(geo, mat);
-      mesh.name = nm;
-      mesh.position.set(x, y, z);
-      return mesh;
-    };
+    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat);
     const frameGeo = new DoorGeometry({...base, part: 'frame', splitFrame: splitF});
     const frameMats = resolveDoorMats(frameGeo, frameMaterials, splitF);
     // Per-leaf initial fraction (bypass doors pose only panel 0).
@@ -9782,11 +9767,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   let ceilingSeq = 0;
 
   /**
-   * Builds a ceiling `THREE.Group` with a rectangular or polygonal `SlabGeometry`
-   * and integrated upward-recessed ceiling coves (`y ∈ [yClg, yClg + recessDepth]`),
-   * optional concealed knife-edge LED shelves (`shelfLift >= 0`), plenum-limit
-   * validation (`plenumTopY` / `maxRecessDepth`), and emissive LED strips tagged
-   * with `userData.xr.lighting`.
+   * Builds a ceiling `THREE.Group` with a rectangular or polygonal `SlabGeometry`,
+   * integrated upward-recessed ceiling coves and/or stepped/beveled 1- or 2-tier
+   * tray ceilings (`y ∈ [yClg, yClg + recessDepth]`), optional concealed knife-edge
+   * LED shelves (`shelfLift >= 0`), plenum-limit validation (`plenumTopY` /
+   * `maxRecessDepth`), and emissive LED strips tagged with `userData.xr.lighting`.
    */
   function createCeilingGroup(
     options: CeilingGroupOptions = {},
@@ -9795,28 +9780,25 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   ): any {
     const rawOpts: CeilingGroupOptions = options && typeof options === 'object' ? options : {};
     const rawCoves = Array.isArray(rawOpts.coves) ? rawOpts.coves : [];
-    const coveDiags: unknown[] = [];
+    const subDiags: unknown[] = [];
     for (const cv of rawCoves) {
       if (cv && typeof cv === 'object') {
         const cd = vOpt('CeilingCove', cv, _kCove, _dCove);
-        if (Array.isArray(cd)) coveDiags.push(...cd);
+        if (Array.isArray(cd)) subDiags.push(...cd);
       }
+    }
+    if (rawOpts.tray && typeof rawOpts.tray === 'object' && !Array.isArray(rawOpts.tray)) {
+      const td = vOpt('CeilingTray', rawOpts.tray, _kTray, _dTray);
+      if (Array.isArray(td)) subDiags.push(...td);
     }
     const rootOut = vGrp(
       'createCeilingGroup',
       options,
-      'width depth length thickness polygon holePolygons openings coves origin name ceilingY plenumTopY maxRecessDepth',
+      'width depth length thickness polygon holePolygons openings coves tray origin name ceilingY plenumTopY maxRecessDepth',
       {origin: 'top bottom center'},
       () => {
-        const Group = threeNs.Group;
-        const Mesh = threeNs.Mesh;
-        if (typeof Group !== 'function' || typeof Mesh !== 'function') {
-          throw new TypeError('THREE.Architecture.createCeilingGroup needs THREE.Group and THREE.Mesh');
-        }
-        const name =
-          typeof rawOpts.name === 'string' && rawOpts.name.trim()
-            ? rawOpts.name.trim().slice(0, 64)
-            : `Ceiling${++ceilingSeq}`;
+        const [Group, Mesh] = needGM('createCeilingGroup');
+        const name = pickName(rawOpts.name, `Ceiling${++ceilingSeq}`);
         const fail = (m: string): never => {
           throw new RangeError(`createCeilingGroup: ${m}`);
         };
@@ -9825,81 +9807,157 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const ceilingY = num(rawOpts.ceilingY, 0);
         const yClg = ceilingY + (origin === 'bottom' ? 0 : origin === 'center' ? -t * 0.5 : -t);
         const hasPlenum = rawOpts.plenumTopY !== undefined;
-        const plenumTopY = hasPlenum ? Number(rawOpts.plenumTopY) : Infinity;
-        if (hasPlenum && !Number.isFinite(plenumTopY)) fail('plenumTopY must be finite');
+        if (hasPlenum && (typeof rawOpts.plenumTopY !== 'number' || !Number.isFinite(rawOpts.plenumTopY))) {
+          fail('plenumTopY must be finite');
+        }
+        const plenumTopY = hasPlenum ? rawOpts.plenumTopY! : Infinity;
         const hasMaxRec = rawOpts.maxRecessDepth !== undefined;
-        const maxRec = hasMaxRec ? Number(rawOpts.maxRecessDepth) : Infinity;
-        if (hasMaxRec && (!Number.isFinite(maxRec) || maxRec <= 0)) fail('maxRecessDepth must be > 0');
+        if (
+          hasMaxRec &&
+          (typeof rawOpts.maxRecessDepth !== 'number' || !Number.isFinite(rawOpts.maxRecessDepth) || rawOpts.maxRecessDepth <= 0)
+        ) {
+          fail('maxRecessDepth must be > 0');
+        }
+        const maxRec = hasMaxRec ? rawOpts.maxRecessDepth! : Infinity;
+
+        const checkDepth = (h: number, lbl: string) => {
+          if (hasPlenum && yClg + h > plenumTopY + 1e-6) fail(`${lbl} breaches plenumTopY`);
+          if (hasMaxRec && h > maxRec + 1e-6) fail(`${lbl} exceeds maxRecessDepth`);
+        };
+        const checkShelf = (topY: number, lift: number, liftSet: boolean, minClr: number, lbl: string): number => {
+          const lf = liftSet ? lift : mn(0.015, mx(0.006, topY - minClr - 0.001));
+          if (topY - lf < minClr - 1e-6) fail(`${lbl} too shallow`);
+          return lf;
+        };
 
         const resolvedCoves = rawCoves.map((c, idx) => {
           const s = resolveCoveSpec(c, idx, 'createCeilingGroup');
-          if (hasPlenum && yClg + s.h > plenumTopY + 1e-6) fail(`cove[${idx}] breaches plenumTopY`);
-          if (hasMaxRec && s.h > maxRec + 1e-6) fail(`cove[${idx}] exceeds maxRecessDepth`);
+          checkDepth(s.h, `cove[${idx}]`);
           if (s.style === 'shelf') {
             const wt = mn(0.0125, s.w * 0.15, s.d * 0.15);
-            const lidT = mn(wt, s.h * 0.25);
-            const gap = mn(2e-4, s.h * 0.04);
-            const wallTop = s.h - lidT - gap;
-            const minShelfClr = s.led ? 0.022 : 0.012;
-            if (!s.liftSet) {
-              // Scale default shelfLift down gracefully on shallow coves (e.g. recessDepth 0.04) while staying >= 6mm.
-              s.lift = mn(0.015, mx(0.006, wallTop - minShelfClr - 0.001));
-            }
-            if (wallTop - s.lift < minShelfClr - 1e-6) {
-              fail(`cove[${idx}] recessDepth (${s.h}m) too shallow for shelf at shelfLift=${s.lift}m`);
-            }
+            s.lift = checkShelf(s.h - mn(wt, s.h * 0.25) - mn(2e-4, s.h * 0.04), s.lift, s.liftSet, s.led ? 0.022 : 0.012, `cove[${idx}] recessDepth`);
           }
           return s;
         });
+
+        const tr = rawOpts.tray !== undefined && rawOpts.tray !== false && rawOpts.tray !== null
+          ? resolveTraySpec(rawOpts.tray, 'createCeilingGroup')
+          : null;
+        if (tr) checkDepth(tr[2], 'tray');
 
         const {name: _n, ceilingY: _cy, plenumTopY: _py, maxRecessDepth: _mr, ...restSlab} = rawOpts;
         const slabGeo = new SlabGeometry({...restSlab, thickness: t, origin});
 
         const mkClg = (v: unknown) => makeArchMat(v, 0xf4f3ef, 0.85, 0);
-        const mkLed = (v: unknown) => {
-          if (isArchMatInstance(v)) return v;
-          if (v && typeof v === 'object' && !Array.isArray(v) && typeof (v as {getHex?: unknown}).getHex !== 'function') {
-            return makeArchMat(v, 0xfff6e5, 0.35, 0, {emissive: 0xffebd0, emissiveIntensity: 2.5});
-          }
-          const col = parseArchHex(v, 0xfff6e5);
-          return makeArchMat({color: col, emissive: col, emissiveIntensity: 2.5}, 0xfff6e5, 0.35, 0);
-        };
-        const mm =
-          materials && typeof materials === 'object' && !Array.isArray(materials) && !isArchMatInstance(materials) && typeof (materials as {getHex?: unknown}).getHex !== 'function'
-            ? (materials as Record<string, unknown>)
-            : null;
-        const isMap = Boolean(mm && ['ceiling', 'soffit', 'top', 'edge', 'slab', 'cove', 'housing', 'led', 'emissive'].some((k) => k in mm));
-        let slabMat: unknown;
-        let coveMat: unknown;
-        let ledMat: unknown;
+        const mOf = (v: unknown, fb: unknown) => (v != null ? mkClg(v) : fb);
+        const mkLed = (v: unknown) => makeArchSlotMat('emissive', v);
+        const mm = isPlainSpec(materials) ? materials : null;
+        const isMap = Boolean(mm && 'ceiling soffit top edge slab cove tray housing led emissive'.split(' ').some((k) => k in mm));
+        let slabMat: unknown, coveMat: unknown, trayMat: unknown, ledMat: unknown;
         if (Array.isArray(materials)) {
-          const m0 = mkClg(materials[0]);
-          const m1 = materials[1] != null ? mkClg(materials[1]) : m0;
-          slabMat = [m0, m1, materials[2] != null ? mkClg(materials[2]) : m1];
-          coveMat = materials[3] != null ? mkClg(materials[3]) : m1;
+          const m0 = mkClg(materials[0]), m1 = mOf(materials[1], m0);
+          slabMat = [m0, m1, mOf(materials[2], m1)];
+          trayMat = coveMat = mOf(materials[3], m1);
           ledMat = mkLed(materials[4]);
         } else if (isMap && mm) {
           const baseC = mkClg(mm.ceiling ?? mm.soffit ?? mm.slab ?? mm.top);
-          const sofM = mm.soffit != null ? mkClg(mm.soffit) : baseC;
-          slabMat = [mm.top != null ? mkClg(mm.top) : mm.slab != null ? mkClg(mm.slab) : baseC, sofM, mm.edge != null ? mkClg(mm.edge) : sofM];
-          coveMat = mm.cove != null ? mkClg(mm.cove) : mm.housing != null ? mkClg(mm.housing) : sofM;
+          const sofM = mOf(mm.soffit, baseC);
+          slabMat = [mOf(mm.top ?? mm.slab, baseC), sofM, mOf(mm.edge, sofM)];
+          coveMat = mOf(mm.cove ?? mm.housing, sofM);
+          trayMat = mOf(mm.tray, coveMat);
           ledMat = mkLed(mm.led ?? mm.emissive);
         } else {
           const m = mkClg(materials);
           slabMat = [m, m, m];
-          coveMat = m;
+          trayMat = coveMat = m;
           ledMat = mkLed(undefined);
         }
 
         const root = new Group();
         root.name = name;
-        const slabMesh = new Mesh(slabGeo, slabMat);
-        slabMesh.name = `${name}_slab`;
-        slabMesh.position.set(0, r6(ceilingY), 0);
-        root.add(slabMesh);
+        root.add(mkMesh(Mesh, slabGeo, `${name}_slab`, 0, r6(ceilingY), 0, slabMat));
 
         const ring = (oW: number, oD: number, iW: number, iD: number, y0: number, y1: number) =>
           extrudeProfile(rectUV(oW, oD, true), [rectUV(iW, iD, false)], y0, y1, 'y');
+        const polyRing = (oCCW: readonly Pt2[], iCCW: readonly Pt2[], y0: number, y1: number) =>
+          extrudeProfile(oCCW, [iCCW.slice().reverse()], y0, y1, 'y');
+
+        const placeAt = (
+          parts: RawBufs[],
+          typeName: string,
+          meshName: string,
+          mat: unknown,
+          params: Record<string, unknown>,
+          px = 0,
+          pz = 0,
+          rotY = 0,
+        ) => {
+          const g = new BufferGeometry();
+          applyBuffers(g, mergeRaw(parts), typeName, params);
+          const m = mkMesh(Mesh, g, meshName, r6(px), r6(yClg), r6(pz), mat);
+          if (abs(rotY) > 1e-9 && m.rotation) m.rotation.y = rotY;
+          root.add(m);
+          return m;
+        };
+
+        const shelfVerts = (topY: number, lift: number, led: boolean, gap: number, maxLip: number): [number, number, number, number, number, number] => {
+          const availH = mx(0.01, topY - lift - gap);
+          const sY1 = lift + mn(0.0125, mx(0.004, led ? mn(availH * 0.22, availH - 0.017) : availH * 0.25));
+          const lipY0 = sY1 + gap;
+          const lipTop = mn(topY - gap, lipY0 + mn(maxLip, mx(0.0155, (topY - gap - lipY0) * 0.92)));
+          const ledY0 = lipY0 + mn(0.0062, mx(gap, (lipTop - lipY0) * 0.4));
+          return [lift, sY1, lipY0, lipTop, ledY0, mn(topY - gap, ledY0 + mn(0.0062, mx(0.0025, lipTop - ledY0 - 0.0062)))];
+        };
+        const off = (l: readonly Pt2[], d: number, me = 0.02) => tryOffsetLoopInward(l, d, d, me);
+        const maxOff = (ok: (d: number) => boolean, req: number, lo0: number): number => {
+          if (ok(req)) return req;
+          if (req <= lo0 || !ok(lo0)) return 0;
+          let lo = lo0, hi = req;
+          for (let k = 0; k < 14; k++) { const m = (lo + hi) * 0.5; if (ok(m)) lo = m; else hi = m; }
+          return lo;
+        };
+        const emitShelfGeo = (
+          shelfOut: readonly Pt2[],
+          lipOut: readonly Pt2[],
+          shelfIn: readonly Pt2[],
+          effSw: number,
+          lipT: number,
+          led: boolean,
+          [sY0, sY1, lipY0, lipTop, ledY0, ledY1]: [number, number, number, number, number, number],
+          hParts: RawBufs[],
+          lParts: RawBufs[],
+        ) => {
+          hParts.push(polyRing(shelfOut, shelfIn, sY0, sY1));
+          if (lipTop > lipY0 + 0.002) hParts.push(polyRing(lipOut, shelfIn, lipY0, lipTop));
+          if (led && ledY1 > ledY0 + 5e-4) {
+            const tw = effSw - lipT, hs = mn(0.006, mx(0.002, tw * 0.22));
+            const ledOut = tw * 0.5 - hs > 1e-4 ? off(shelfOut, tw * 0.5 - hs) : null;
+            const ledIn = ledOut ? off(ledOut, hs * 2) : null;
+            if (ledOut && ledIn) lParts.push(polyRing(ledOut, ledIn, ledY0, ledY1));
+          }
+        };
+        const resolveShelfLoops = (loopIn: readonly Pt2[], reqSw: number, minSw: number, gap: number) => {
+          const shelfOut = off(loopIn, gap);
+          const effSw = shelfOut ? maxOff((d) => Boolean(off(shelfOut, d)), clamp(reqSw, minSw, 0.6), minSw) : 0;
+          if (!shelfOut || effSw < minSw) return null;
+          const lipT = mn(0.01, effSw * 0.3);
+          const lipOut = off(shelfOut, effSw - lipT);
+          const shelfIn = lipOut ? off(lipOut, lipT) : null;
+          return lipOut && shelfIn ? {shelfOut, lipOut, shelfIn, effSw, lipT} : null;
+        };
+        const addPolyShelf = (
+          loopIn: readonly Pt2[],
+          reqSw: number,
+          minSw: number,
+          led: boolean,
+          sv: [number, number, number, number, number, number],
+          gap: number,
+          hParts: RawBufs[],
+          lParts: RawBufs[],
+        ) => {
+          const sh = resolveShelfLoops(loopIn, reqSw, minSw, gap);
+          if (sh) emitShelfGeo(sh.shelfOut, sh.lipOut, sh.shelfIn, sh.effSw, sh.lipT, led, sv, hParts, lParts);
+        };
 
         const coveMeta: Array<Record<string, unknown>> = [];
         for (let ci = 0; ci < resolvedCoves.length; ci++) {
@@ -9909,8 +9967,6 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const lidT = mn(wt, H * 0.25);
           const gap = mn(2e-4, H * 0.04);
           const wallTop = mx(gap * 2, H - lidT - gap);
-          // 6mm shadow-reveal base inside the slab cutout shaft avoids coplanar Y- overlap with slab soffit (TL308),
-          // lowered to match c.lift when a shelf is placed below 6mm (e.g. shelfLift: 0) so no gap opens under the wall.
           const defWallY0 = mn(0.006, wallTop * 0.2);
           const wallY0 = c.style === 'shelf' && c.lift < defWallY0 ? c.lift : defWallY0;
           const wIn = mx(0.008, W - 2 * wt);
@@ -9920,44 +9976,24 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const ledParts: RawBufs[] = [];
 
           if (c.style === 'shelf') {
-            const availH = mx(0.01, wallTop - c.lift - gap);
-            // Reserve >= 17mm above shelf when LED is enabled so lipY0/ledY0/ledY1/lipTop stay >= 6mm apart (0 TL308).
-            const shelfT = mn(0.0125, mx(0.004, c.led ? mn(availH * 0.22, availH - 0.017) : availH * 0.25));
-            const sY0 = c.lift;
-            const sY1 = sY0 + shelfT;
+            const sv = shelfVerts(wallTop, c.lift, c.led, gap, 0.032);
             const reqSw = clamp(c.sw, 0.015, 0.6);
-            const lipT = mn(0.01, reqSw * 0.32);
-            const lipY0 = sY1 + gap;
-            const lipH = mn(0.032, mx(0.016, (wallTop - gap - lipY0) * 0.92));
-            const lipTop = mn(wallTop - gap, lipY0 + lipH);
-            const ledOff = mn(0.006, mx(gap, (lipTop - lipY0) * 0.4));
-            const ledY0 = lipY0 + ledOff;
-            const ledH = mn(0.0065, mx(0.0025, lipTop - ledY0 - 0.0062));
-            const ledY1 = mn(wallTop - gap, ledY0 + ledH);
-
             if (wIn > 2 * reqSw + 0.06 && dIn > 2 * reqSw + 0.06) {
-              const soW = wIn - 4e-4, soD = dIn - 4e-4, siW = soW - 2 * reqSw, siD = soD - 2 * reqSw;
-              houseParts.push(ring(soW, soD, siW, siD, sY0, sY1));
-              if (lipTop > lipY0 + 0.002) houseParts.push(ring(siW + 2 * lipT, siD + 2 * lipT, siW, siD, lipY0, lipTop));
-              if (c.led && ledY1 > ledY0 + 5e-4) {
-                const stW = mn(0.012, mx(0.004, reqSw - lipT - 0.002) * 0.55);
-                const mW = (soW + siW + 2 * lipT) * 0.5, mD = (soD + siD + 2 * lipT) * 0.5;
-                ledParts.push(ring(mW + stW, mD + stW, mW - stW, mD - stW, ledY0, ledY1));
-              }
+              addPolyShelf(rectUV(wIn, dIn, true), reqSw, 0.015, c.led, sv, 2e-4, houseParts, ledParts);
             } else {
               const longX = wIn >= dIn;
               const spanL = (longX ? wIn : dIn) - 4e-4;
               const spanT = longX ? dIn : wIn;
               const sW = mn(reqSw, spanT * 0.45);
               const lT = mn(0.01, sW * 0.32);
-              const mkLin = (y0: number, y1: number, off: number, tw: number, trim = 0) =>
+              const mkLin = (y0: number, y1: number, ox: number, tw: number, trim = 0) =>
                 longX
-                  ? buildBox(0, (y0 + y1) * 0.5, off, mx(0.01, spanL - trim), y1 - y0, tw)
-                  : buildBox(off, (y0 + y1) * 0.5, 0, tw, y1 - y0, mx(0.01, spanL - trim));
-              houseParts.push(mkLin(sY0, sY1, spanT * 0.5 - sW * 0.5 - 2e-4, sW));
-              if (lipTop > lipY0 + 0.001) houseParts.push(mkLin(lipY0, lipTop, spanT * 0.5 - sW + lT * 0.5 - 2e-4, lT));
-              if (c.led && ledY1 > ledY0 + 5e-4) {
-                ledParts.push(mkLin(ledY0, ledY1, spanT * 0.5 - (sW - lT) * 0.5 - 2e-4, mn(0.012, mx(0.003, (sW - lT) * 0.6)), 0.004));
+                  ? buildBox(0, (y0 + y1) * 0.5, ox, mx(0.01, spanL - trim), y1 - y0, tw)
+                  : buildBox(ox, (y0 + y1) * 0.5, 0, tw, y1 - y0, mx(0.01, spanL - trim));
+              houseParts.push(mkLin(sv[0], sv[1], spanT * 0.5 - sW * 0.5 - 2e-4, sW));
+              if (sv[3] > sv[2] + 0.001) houseParts.push(mkLin(sv[2], sv[3], spanT * 0.5 - sW + lT * 0.5 - 2e-4, lT));
+              if (c.led && sv[5] > sv[4] + 5e-4) {
+                ledParts.push(mkLin(sv[4], sv[5], spanT * 0.5 - (sW - lT) * 0.5 - 2e-4, mn(0.012, mx(0.003, (sW - lT) * 0.6)), 0.004));
               }
             }
           } else if (c.style === 'recessed-led' && c.led) {
@@ -9976,23 +10012,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             }
           }
 
-          const place = (parts: RawBufs[], typeName: string, meshName: string, mat: unknown, params: Record<string, unknown>) => {
-            const g = new BufferGeometry();
-            applyBuffers(g, mergeRaw(parts), typeName, params);
-            const m = new Mesh(g, mat);
-            m.name = meshName;
-            m.position.set(r6(c.x), r6(yClg), r6(c.z));
-            if (Math.abs(c.rotY) > 1e-9 && m.rotation) m.rotation.y = c.rotY;
-            root.add(m);
-            return m;
-          };
-          place(houseParts, 'RecessedCoveGeometry', `${name}_cove${ci}`, coveMat, {profile: c.style, width: W, depth: D, recessDepth: H, shelfWidth: c.sw, shelfLift: c.lift});
+          placeAt(houseParts, 'RecessedCoveGeometry', `${name}_cove${ci}`, coveMat, {profile: c.style, width: W, depth: D, recessDepth: H, shelfWidth: c.sw, shelfLift: c.lift}, c.x, c.z, c.rotY);
           if (ledParts.length > 0) {
-            const lm = place(ledParts, 'RecessedCoveLedGeometry', `${name}_cove${ci}_led`, ledMat, {profile: c.style, width: W, depth: D, recessDepth: H});
-            if (c.lighting !== false) {
-              lm.userData = lm.userData || {};
-              lm.userData.xr = {lighting: {role: 'interior-lamp', duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5, ...(c.lighting ?? {})}};
-            }
+            attachInteriorLamp(placeAt(ledParts, 'RecessedCoveLedGeometry', `${name}_cove${ci}_led`, ledMat, {profile: c.style, width: W, depth: D, recessDepth: H}, c.x, c.z, c.rotY), c.lighting);
           }
           coveMeta.push({
             index: ci,
@@ -10009,26 +10031,114 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           });
         }
 
+        let trayMeta: Record<string, unknown> | undefined;
+        if (tr) {
+          const [ix, iz, H, isBev, reqBw, tiers, ti, led, sw, swSet, lift0, liftSet, lighting] = tr;
+          const outerTray = requireTrayOuterLoop(slabOuterUV(rawOpts, 'createCeilingGroup.polygon'), tr, 'createCeilingGroup');
+          let wt = 0.0125, loop1In = off(outerTray, wt);
+          if (!loop1In) { wt = 0.008; loop1In = off(outerTray, wt); if (!loop1In) fail('tray inset too large'); }
+          const isTwo = tiers === 2, yMid = isTwo ? H * 0.5 : H;
+          const soffitT = mn(wt, yMid * 0.25), lidT = mn(wt, (isTwo ? H - yMid : H) * 0.25), gap = mn(2e-4, yMid * 0.04);
+          const tier1Top = mx(gap * 2, yMid - (isTwo ? soffitT : lidT) - gap);
+          const wantShelf = led || (swSet && sw > 0);
+          const shelfLoops = wantShelf ? resolveShelfLoops(loop1In, sw, 0.02, gap) : null;
+          const hasShelf = Boolean(shelfLoops);
+          const bevelRes = isBev && hasShelf ? 0.0145 : 0;
+          const lift = hasShelf ? checkShelf(tier1Top, lift0, liftSet, (led ? 0.022 : 0.012) + bevelRes, 'tray recessDepth') : 0;
+          if ((!hasShelf && tier1Top < mn(0.006, tier1Top * 0.2) + 0.004) || (isTwo && H - lidT - gap - (yMid + gap) < 0.004)) {
+            fail('tray recessDepth too shallow');
+          }
+
+          const defWallY0 = mn(0.006, tier1Top * 0.2);
+          const wallY0 = hasShelf && lift < defWallY0 ? lift : defWallY0;
+          const trayParts: RawBufs[] = [], trayLedParts: RawBufs[] = [];
+          let slopeY0 = wallY0;
+
+          if (hasShelf && shelfLoops) {
+            const sv = shelfVerts(tier1Top - bevelRes, lift, led, gap, isBev ? 0.024 : 0.032);
+            slopeY0 = (led ? mx(sv[3], sv[5]) : sv[3]) + 0.0065;
+            emitShelfGeo(shelfLoops.shelfOut, shelfLoops.lipOut, shelfLoops.shelfIn, shelfLoops.effSw, shelfLoops.lipT, led, sv, trayParts, trayLedParts);
+          }
+
+          if (isTwo && ti <= wt + 0.005) fail('tray tierInset too small');
+          const t2Bot = yMid + gap, t2Top = H - lidT - gap;
+          let usedBw: number | undefined;
+          let capLoop: Pt2[];
+
+          if (!isBev) {
+            trayParts.push(polyRing(outerTray, loop1In, wallY0, tier1Top));
+            capLoop = outerTray;
+            if (isTwo) {
+              const loop2Out = off(outerTray, ti, 0.04), loop2In = loop2Out ? off(loop2Out, wt) : null;
+              if (!loop2Out || !loop2In) fail('tray tierInset collapses tier 2');
+              trayParts.push(polyRing(outerTray, loop2Out, yMid - soffitT, yMid));
+              trayParts.push(polyRing(loop2Out, loop2In, t2Bot, t2Top));
+              capLoop = loop2Out;
+            }
+          } else {
+            if (hasShelf) trayParts.push(polyRing(outerTray, loop1In, wallY0, slopeY0 - gap));
+            const t1Rise = tier1Top - slopeY0;
+            if (isTwo) {
+              const step2Check = off(outerTray, ti, 0.04);
+              if (!step2Check || !off(step2Check, wt)) fail('tray tierInset collapses tier 2');
+              const okJoint = (d: number): boolean => {
+                const t1Top = off(outerTray, d, 0.04);
+                if (!t1Top || !off(t1Top, wt)) return false;
+                const l2Out = off(t1Top, ti, 0.04);
+                if (!l2Out || !off(l2Out, wt)) return false;
+                const t2T = off(l2Out, d, 0.04);
+                return Boolean(t2T && off(t2T, wt));
+              };
+              const bw = maxOff(okJoint, reqBw ?? mn(t1Rise, t2Top - t2Bot), 0.005);
+              if (bw <= 0) fail('tray tierInset leaves no space for beveled tier 2');
+              const t1TopOut = off(outerTray, bw, 0.04)!;
+              trayParts.push(polyBevelShell(outerTray, t1TopOut, loop1In, off(t1TopOut, wt)!, slopeY0, tier1Top, bw, wt));
+              const loop2Out = off(t1TopOut, ti, 0.04)!;
+              const loop2In = off(loop2Out, wt)!;
+              trayParts.push(polyRing(t1TopOut, loop2Out, yMid - soffitT, yMid));
+              const t2TopOut = off(loop2Out, bw, 0.04)!;
+              trayParts.push(polyBevelShell(loop2Out, t2TopOut, loop2In, off(t2TopOut, wt)!, t2Bot, t2Top, bw, wt));
+              usedBw = bw;
+              capLoop = t2TopOut;
+            } else {
+              const bw = maxOff((d) => { const a = off(outerTray, d, 0.04); return Boolean(a && off(a, wt)); }, reqBw ?? t1Rise, 0.005);
+              if (bw <= 0) fail('tray bevelWidth leaves no space for raised ceiling field');
+              const t1TopOut = off(outerTray, bw, 0.04)!;
+              trayParts.push(polyBevelShell(outerTray, t1TopOut, loop1In, off(t1TopOut, wt)!, slopeY0, tier1Top, bw, wt));
+              usedBw = bw;
+              capLoop = t1TopOut;
+            }
+          }
+
+          trayParts.push(extrudeProfile(capLoop, [], H - lidT, H, 'y'));
+          const baseP = {profile: (isBev ? 'beveled' : 'stepped') as CeilingTrayProfile, tiers, recessDepth: r6(H)};
+          const trayParams: Record<string, unknown> = {
+            ...baseP,
+            inset: ix === iz ? r6(ix) : [r6(ix), r6(iz)],
+            ...(isTwo ? {tierInset: r6(ti)} : {}),
+            ...(usedBw !== undefined ? {bevelWidth: r6(usedBw)} : {}),
+            shelfWidth: hasShelf && shelfLoops ? r6(shelfLoops.effSw) : 0,
+            shelfLift: hasShelf ? r6(lift) : 0,
+          };
+          placeAt(trayParts, 'CeilingTrayGeometry', `${name}_tray`, trayMat, trayParams);
+          if (trayLedParts.length > 0) attachInteriorLamp(placeAt(trayLedParts, 'CeilingTrayLedGeometry', `${name}_tray_led`, ledMat, baseP), lighting);
+          trayMeta = {...trayParams, minY: r6(yClg), maxY: r6(yClg + H), ledStrip: trayLedParts.length > 0};
+        }
+
         root.userData = root.userData || {};
         root.userData.ceiling = {
           yClg: r6(yClg),
           thickness: r6(t),
           ...(hasPlenum ? {plenumTopY: r6(plenumTopY)} : {}),
           coves: coveMeta,
+          ...(trayMeta ? {tray: trayMeta} : {}),
         };
         return root;
       },
     );
-    if (coveDiags.length > 0 && rootOut && typeof rootOut === 'object') {
+    if (subDiags.length > 0 && rootOut && typeof rootOut === 'object') {
       const prev = Array.isArray(rootOut.__tlKitDiags) ? rootOut.__tlKitDiags : [];
-      try {
-        Object.defineProperty(rootOut, '__tlKitDiags', {
-          value: [...prev, ...coveDiags].slice(0, 32),
-          enumerable: false,
-          configurable: true,
-          writable: true,
-        });
-      } catch {}
+      setDiags(rootOut, [...prev, ...subDiags]);
     }
     return rootOut;
   }
@@ -10043,19 +10153,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
     return vGrp('createWindowGroup', options, _k1 + ' name duration openAngleDeg frameMaterial linkedSashes', _d1, () => {
-    const Group = threeNs.Group;
-    const Mesh = threeNs.Mesh;
-    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
-      throw new TypeError(
-        'THREE.Architecture.createWindowGroup needs THREE.Group and THREE.Mesh',
-      );
-    }
+    const [Group, Mesh] = needGM('createWindowGroup');
     const opts: WindowGroupOptions =
       options && typeof options === 'object' ? options : {};
-    const name =
-      typeof opts.name === 'string' && opts.name.trim()
-        ? opts.name.trim().slice(0, 64)
-        : `Window${++windowSeq}`;
+    const name = pickName(opts.name, `Window${++windowSeq}`);
     const style: WindowStyle = opts.style ?? 'casement';
     const w = clamp(num(opts.width, 1.2), 0.3, 12);
     const h = clamp(num(opts.height, 1.4), 0.3, 12);
@@ -10075,20 +10176,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const rows = clampInt(opts.mullionsY ?? opts.rows, 1, 16, 1);
 
     const isPartMap =
-      Boolean(materials) &&
-      typeof materials === 'object' &&
-      !Array.isArray(materials) &&
-      !(materials as {isMaterial?: boolean}).isMaterial &&
-      typeof (materials as {type?: unknown}).type !== 'string' &&
-      ['frame', 'sash', 'extFrame', 'intFrame', 'glass'].some(
-        (k) => k in (materials as object),
-      );
+      isPlainSpec(materials) &&
+      'frame sash extFrame intFrame glass'.split(' ').some((k) => k in materials);
     const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
     const resolveFinish = (v: unknown): unknown => {
-      if (v === undefined || v === null) return undefined;
-      if (typeof v === 'object' && ((v as {isMaterial?: boolean}).isMaterial || typeof (v as {type?: unknown}).type === 'string')) {
-        return v;
-      }
+      if (v == null) return undefined;
+      if (isArchMatInstance(v)) return v;
       if ((typeof v === 'number' || typeof v === 'string') && typeof threeNs.MeshStandardMaterial === 'function') {
         return new threeNs.MeshStandardMaterial({color: v, roughness: 0.45});
       }
@@ -10137,29 +10230,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const frameMats = pad4(frameMaterials, splitF);
     const sashMats = pad4(sashMaterials, splitS);
 
-    const toGeo = (
-      parts: RawBufs[],
-      label: string,
-      meta: Record<string, unknown>,
-    ) => {
-      const g = new BufferGeometry();
-      const {buf, groups} = mergeGrouped(parts);
-      applyBuffers(g, buf, label, meta, groups);
-      return g;
-    };
-    const mk = (
-      geo: unknown,
-      nm: string,
-      x: number,
-      y: number,
-      z: number,
-      mat: unknown,
-    ) => {
-      const m = new Mesh(geo, mat);
-      m.name = nm;
-      m.position.set(x, y, z);
-      return m;
-    };
+    const toGeo = toGroupedGeo;
+    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat);
     const quatAxis = (
       axis: readonly [number, number, number],
       degs: number,
@@ -10577,19 +10649,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
     return vGrp('createElevatorGroup', options, 'name width depth height floors initialFloor speed duration doorWidth doorHeight doorType doorDuration shaft handrail', {doorType: 'bi-parting single-slide none'}, () => {
-    const Group = threeNs.Group;
-    const Mesh = threeNs.Mesh;
-    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
-      throw new TypeError(
-        'THREE.Architecture.createElevatorGroup needs THREE.Group and THREE.Mesh',
-      );
-    }
+    const [Group, Mesh] = needGM('createElevatorGroup');
     const opts: ElevatorGroupOptions =
       options && typeof options === 'object' ? options : {};
-    const name =
-      typeof opts.name === 'string' && opts.name.trim()
-        ? opts.name.trim().slice(0, 64)
-        : `Elevator${++elevatorSeq}`;
+    const name = pickName(opts.name, `Elevator${++elevatorSeq}`);
     const w = clamp(num(opts.width, 1.5), 0.9, 4.0);
     const d = clamp(num(opts.depth, 1.6), 0.9, 4.0);
     const h = clamp(num(opts.height, 2.35), 1.9, 3.5);
@@ -10619,48 +10682,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const hasShaft = opts.shaft !== false;
     const hasRail = opts.handrail !== false;
 
-    const isPartMap =
-      Boolean(materials) &&
-      typeof materials === 'object' &&
-      !Array.isArray(materials) &&
-      !(materials as {isMaterial?: boolean}).isMaterial &&
-      typeof (materials as {type?: unknown}).type !== 'string' &&
-      ('cab' in (materials as object) ||
-        'doors' in (materials as object) ||
-        'shaft' in (materials as object) ||
-        'button' in (materials as object));
-    const matMap = isPartMap
-      ? (materials as {
-          cab?: unknown;
-          doors?: unknown;
-          shaft?: unknown;
-          button?: unknown;
-        })
-      : {};
+    const isPartMap = isPlainSpec(materials) && 'cab doors shaft button'.split(' ').some((k) => k in materials);
+    const matMap = (isPartMap ? materials : {}) as Record<string, unknown>;
     const cabMat = isPartMap ? (matMap.cab ?? materials) : materials;
     const doorMat = isPartMap ? (matMap.doors ?? matMap.cab) : materials;
     const shaftMat = isPartMap ? (matMap.shaft ?? matMap.cab) : materials;
     const btnMat = isPartMap ? (matMap.button ?? matMap.doors ?? matMap.cab) : materials;
 
-    const toGeo = (parts: RawBufs[], label: string) => {
-      const g = new BufferGeometry();
-      const {buf, groups} = mergeGrouped(parts);
-      applyBuffers(g, buf, label, {width: w, depth: d, height: h}, groups);
-      return g;
-    };
-    const mk = (
-      geo: unknown,
-      nm: string,
-      x: number,
-      y: number,
-      z: number,
-      mat: unknown,
-    ) => {
-      const m = new Mesh(geo, mat);
-      m.name = nm;
-      m.position.set(x, y, z);
-      return m;
-    };
+    const toGeo = (parts: RawBufs[], label: string) => toGroupedGeo(parts, label, {width: w, depth: d, height: h});
+    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat);
 
     const root = new Group();
     root.name = name;
