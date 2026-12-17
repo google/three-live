@@ -794,6 +794,15 @@ export function withElementTexturePack<T>(
   }
 }
 
+/**
+ * Identity snapshot of the element's texture pack (the map and its entries),
+ * so callers can tell whether a compile used the pack that is current now.
+ */
+export function texturePackToken(el: AITextureElement): readonly unknown[] {
+  const st = el.__tlTex;
+  return st ? [st.pack, ...st.pack.values()] : [];
+}
+
 function resolveImageProvider(
   el: AITextureElement,
   override?: ThreeLiveImageProvider,

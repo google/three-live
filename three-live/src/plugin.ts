@@ -941,6 +941,22 @@ export interface PostProcessingControllerLike {
   dispose(): void;
 }
 
+/**
+ * A scene script that was already compiled (and validated) in the element's
+ * sandbox, e.g. by `editScene()` / `compileFromImage()` dry runs. Stashed
+ * one-shot on the element as `__tlPrecompiledScript` right before
+ * `el.executeScript(code)` so the script host loads `model` instead of
+ * compiling `code` a second time. Ignored unless `code` (and `sandbox`) match
+ * the executed script exactly.
+ */
+export interface PrecompiledScript {
+  readonly code: string;
+  /** Structured `GLBData` (or binary GLB) produced by the sandbox. */
+  readonly model: unknown;
+  /** Sandbox mode the model was compiled in. */
+  readonly sandbox?: string;
+}
+
 /** Shared cross-bundle script & sandbox-limits host for `ThreeLiveElement`. */
 export interface ScriptElementHost {
   // tslint:disable-next-line:no-any

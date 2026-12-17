@@ -17,7 +17,11 @@ import {
   CLIENT_SCRIPTS_DISABLED_ERROR,
   CLIENT_SCRIPTS_DISABLED_TOAST,
 } from './messages';
-import {getSharedRegistry, type ScriptElementHost} from './plugin';
+import {
+  getSharedRegistry,
+  type PrecompiledScript,
+  type ScriptElementHost,
+} from './plugin';
 import {
   resolveSandboxLimits,
   type SandboxLimits,
@@ -209,6 +213,13 @@ const scriptHostImpl: ScriptElementHost = {
       el.emitError(error, 'security');
       return Promise.reject(error);
     }
+    const precompiled = takePrecompiled(el, script);
+    if (precompiled) {
+      return runWithScriptRunner(el, (_runner, callbacks) => {
+        callbacks.onModelReady(precompiled.model);
+        return Promise.resolve();
+      });
+    }
     return runWithScriptRunner(el, (runner, callbacks) =>
       runner.execute(script, el.sandbox, callbacks, {
         allowClientScripts: true,
@@ -219,6 +230,22 @@ const scriptHostImpl: ScriptElementHost = {
     );
   },
 };
+
+/**
+ * Consumes the one-shot `__tlPrecompiledScript` stash. Returns it only when it
+ * was compiled from exactly `script` in the element's current sandbox mode, so
+ * a stale model is never applied.
+ */
+function takePrecompiled(el: any, script: string): PrecompiledScript | null {
+  const pre: PrecompiledScript | undefined = el.__tlPrecompiledScript;
+  el.__tlPrecompiledScript = undefined;
+  return pre &&
+    pre.code === script &&
+    pre.model != null &&
+    (pre.sandbox ?? 'worker') === (el.sandbox ?? 'worker')
+    ? pre
+    : null;
+}
 
 export function installScriptHost(): void {
   const reg = getSharedRegistry();

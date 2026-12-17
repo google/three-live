@@ -20,9 +20,11 @@ import {
   type AIChatContentPart,
   type AIChatMessage,
   type AIEditableElement,
+  type CompiledScene,
   currentSource,
   dryRunCompile,
   type EditSceneResult,
+  executeCompiled,
   extractScript,
   MAX_HISTORY,
   MAX_SCRIPT_BYTES,
@@ -977,12 +979,23 @@ export async function compileFromImage(
   let warnings: string[] = [];
   let repairs = 0;
   let visualTurnsUsed = 0;
-  let bestCandidate: {code: string; warnings: string[]; model: unknown} | null =
-    null;
+  let bestCandidate: {
+    code: string;
+    warnings: string[];
+    model: unknown;
+    compiled?: CompiledScene;
+  } | null = null;
+  // The active candidate's sandbox compile, reused for the final hot-swap.
+  let activeCompiled: CompiledScene | undefined;
 
   const evalCandidate = async (
     candidate: string,
-  ): Promise<{err: string; warn: string[]; model: unknown}> => {
+  ): Promise<{
+    err: string;
+    warn: string[];
+    model: unknown;
+    compiled?: CompiledScene;
+  }> => {
     if (!candidate) {
       return {
         err: 'The model reply did not contain a scene script.',
@@ -1022,7 +1035,7 @@ export async function compileFromImage(
           model: null,
         };
       }
-      return {err: '', warn, model: res.model};
+      return {err: '', warn, model: res.model, compiled: res.compiled};
     } catch (caught: unknown) {
       checkSig();
       const e = caught as {name?: string; message?: string} | null;
@@ -1065,8 +1078,14 @@ export async function compileFromImage(
       warnings = ev.warn;
       if (!error) {
         activeModel = ev.model;
+        activeCompiled = ev.compiled;
         if (!bestCandidate) {
-          bestCandidate = {code, warnings: [...warnings], model: ev.model};
+          bestCandidate = {
+            code,
+            warnings: [...warnings],
+            model: ev.model,
+            compiled: ev.compiled,
+          };
         }
       }
       if (!error && warnings.length === 0) break;
@@ -1083,6 +1102,7 @@ export async function compileFromImage(
       code = bestCandidate.code;
       warnings = bestCandidate.warnings;
       activeModel = bestCandidate.model;
+      activeCompiled = bestCandidate.compiled;
       error = '';
     }
 
@@ -1094,9 +1114,18 @@ export async function compileFromImage(
         code,
       });
       for (let vStep = 1; vStep <= visualTurns; vStep++) {
+        // A copy: renderers may detach `bin` or annotate the glTF JSON, and
+        // the original is what the live scene loads.
+        const m = activeModel as {gltf?: unknown; bin?: ArrayBuffer} | null;
+        const copy =
+          m instanceof ArrayBuffer
+            ? m.slice(0)
+            : m?.gltf
+              ? {...m, gltf: structuredClone(m.gltf), bin: m.bin?.slice(0)}
+              : m;
         const cmpUrl = options.renderComparison
-          ? await options.renderComparison(code, activeModel, imageUrl)
-          : await renderComparisonSheetDataUrl(el, code, activeModel, imageUrl);
+          ? await options.renderComparison(code, copy, imageUrl)
+          : await renderComparisonSheetDataUrl(el, code, copy, imageUrl);
         checkSig();
         if (!cmpUrl || !isAllowedImageUrl(cmpUrl)) break;
 
@@ -1144,6 +1173,7 @@ export async function compileFromImage(
         code = candCode;
         warnings = ev.warn;
         activeModel = ev.model;
+        activeCompiled = ev.compiled;
         visualTurnsUsed++;
         el.fireEvent?.('three-live-image-progress', {
           phase: 'visual',
@@ -1161,7 +1191,8 @@ export async function compileFromImage(
 
   if (!error && !options.dryRun) {
     try {
-      await el.executeScript(code);
+      // Loads the validated dry-run model instead of compiling `code` again.
+      await executeCompiled(el, code, activeCompiled);
       if (prevSource.trim()) {
         const history: string[] = (el.__tlAiHistory ??= []);
         history.push(prevSource);
