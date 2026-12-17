@@ -342,7 +342,8 @@ eager pixels).
 
 Each `ThreeLiveSandbox` (and each `<three-live>` element) keeps a private,
 64 MiB LRU cache of synthesized preset pixels (configurable up to 256 MiB via
-`maxBytes`; at most 32 MiB MRU-first is injected per compile by default via
+`maxBytes`; `0` disables caching and negative/non-finite values use the 64 MiB
+default; at most 32 MiB MRU-first is injected per compile by default via
 `maxInjectBytes`). **Every compile still runs in a brand-new worker** — nothing
 executes across runs.
 
@@ -354,23 +355,27 @@ executes across runs.
   engine and procedural installer only — no user script, no domain kits, and
   `EXECUTE`/`EXECUTE_URL` rejected) off the critical path (never blocking
   `onModelReady` or `onDone`). It parses each key, rebuilds the canonical memo
-  key, drops any non-canonical key, and transfers freshly synthesized RGBA8
-  buffers back. At most one fill runs in flight per cache (coalescing pending
-  keys up to 128, capped at `min(maxBytes, 64 MiB)` and bounded by the compile
-  timeout), respecting `maxConcurrentTasks` (preempted if a real compile needs
-  the slot).
+  key, drops any non-canonical key, checks elapsed wall-clock time between
+  presets (so already-synthesized entries are returned rather than lost on
+  timeout), and transfers freshly synthesized RGBA8 buffers back. At most one
+  fill runs in flight per cache (coalescing pending keys up to 128, capped at
+  `min(maxBytes, 64 MiB)` and bounded by `min(timeoutMs, 15 s)`) and at most 4
+  background fills run concurrently globally (up to 32 queued), respecting
+  `maxConcurrentTasks` (preempted if a real compile needs the slot).
 - **Closure-private injection:** later fresh workers receive structured-cloned,
   disposable copies of matching entries before user code runs (the host buffers
-  are never shared). Only the wrapper object is frozen — JavaScript typed arrays
-  cannot be frozen — so the worker keeps the injected map inside closure-private
-  state in `installProceduralExtension` (never on `__THREE_LIVE_REGISTRY__`),
-  accessed via captured bootstrap hooks that are locked to `undefined` before
-  user code runs, and copies each texture into its canvas's own private
-  `Uint8ClampedArray`. Native preset hooks are gated off in browser builds
+  are never shared). Because JavaScript typed arrays cannot be frozen,
+  `installProceduralExtension.setPresetCache` validates entry shape/caps
+  (`<= 256` entries, `<= 256 MiB`, exact `Uint8Array` lengths), stores the map
+  in closure-private state (never on `__THREE_LIVE_REGISTRY__`), accessed via
+  captured bootstrap hooks that are locked to `undefined` before user code runs,
+  and copies each texture into its canvas's own private `Uint8ClampedArray`.
+  Native preset hooks are gated off in browser builds
   (`ENABLE_NATIVE_HOOKS=false`) and never reported.
 - **Outputs & scoping:** outputs are byte-identical with or without the cache,
   in both `embed` and `defer` modes. AI edit dry runs share the element's cache.
-  In `iframe` mode, `three-live-sandbox.html` forwards injected entries and
+  In `iframe` mode, `three-live-sandbox.html` transfers injected buffers
+  zero-copy from the iframe into its worker (avoiding a second clone), forwards
   key-only reports (dropping any pixel-bearing preset messages), and the host
   runs the trusted fill worker locally (skipping fills cleanly if `Worker` is
   unavailable or blocked by host CSP).

@@ -95,6 +95,7 @@ let maxConcurrentFills = 0;
 const reports: AnyRec[] = [];
 const fillResults: AnyRec[] = [];
 let onFillWorkerCreated: ((w: ThreadWorker) => void) | null = null;
+let onWorkerPostMessage: ((w: ThreadWorker, m: AnyRec, t?: unknown[]) => void) | null = null;
 
 class ThreadWorker {
   onmessage: ((ev: {data: unknown}) => void) | null = null;
@@ -139,8 +140,16 @@ class ThreadWorker {
   deliver(d: unknown): void {
     this.onmessage?.({data: d});
   }
-  postMessage(m: unknown): void {
-    if (!this.terminated) this.w.postMessage(m);
+  postMessage(m: unknown, transfer?: unknown[]): void {
+    if (onWorkerPostMessage) onWorkerPostMessage(this, m as AnyRec, transfer);
+    if (!this.terminated) {
+      if (Array.isArray(transfer) && transfer.length) {
+        // tslint:disable-next-line:no-any
+        this.w.postMessage(m, transfer as any);
+      } else {
+        this.w.postMessage(m);
+      }
+    }
   }
   terminate(): void {
     if (this.terminated) return;
@@ -269,7 +278,7 @@ async function unitTests(): Promise<void> {
     const dst: AnyRec = {__tlProceduralStats: true};
     const dstHooks = installWithHooks(dst);
     dst.proceduralRun.proceduralTexturesMode = mode;
-    dstHooks.setPresetCache(new Map(synth.map((e) => [e.key, e])), true);
+    dstHooks.setPresetCache(synth, true);
     const s2 = build(dst.authorNamespace.ProceduralTexture);
     // Verify canvas backing is a private Uint8ClampedArray (never the injected Uint8Array).
     const firstTex = s2.children[0].material.map;
@@ -282,7 +291,7 @@ async function unitTests(): Promise<void> {
     const dst2: AnyRec = {__tlProceduralStats: true};
     const dst2Hooks = installWithHooks(dst2);
     dst2.proceduralRun.proceduralTexturesMode = mode;
-    dst2Hooks.setPresetCache(new Map(synth.map((e) => [e.key, e])), true);
+    dst2Hooks.setPresetCache(synth, true);
     const a = sceneToGLB(
       build(dst2.authorNamespace.ProceduralTexture),
       mode === 'defer' ? {proceduralTextures: 'defer'} : undefined,
@@ -308,11 +317,11 @@ async function unitTests(): Promise<void> {
     const dst: AnyRec = {__tlProceduralStats: true};
     const dstHooks = installWithHooks(dst);
     dstHooks.setPresetCache(
-      new Map([
-        [synth[0].key, {...synth[0], albedo: synth[0].albedo.subarray(4)}],
-        [synth[1].key, {...synth[1], albedo: synth[1].albedo.buffer}],
-        [synth[2].key, {...synth[2], albedo: new Uint8ClampedArray(synth[2].albedo)}],
-      ]),
+      [
+        {...synth[0], albedo: synth[0].albedo.subarray(4)},
+        {...synth[1], albedo: synth[1].albedo.buffer},
+        {...synth[2], albedo: new Uint8ClampedArray(synth[2].albedo)},
+      ],
       true,
     );
     const a = sceneToGLB(build(dst.authorNamespace.ProceduralTexture));
@@ -422,9 +431,12 @@ async function unitTests(): Promise<void> {
   );
   ok(msg({type: 'PRESET_CACHE', keys: 'x'}) === null && msg({type: 'PRESET_CACHE', keys: [null]}) === null, 'non-array / null keys rejected');
 
-  // maxBytes clamping (<= 256 MiB), maxInjectBytes MRU-first, cross-bundle brand, ??= factory.
+  // maxBytes clamping (<= 256 MiB), 0 disables caching, negative uses default, maxInjectBytes MRU-first.
   const huge = createProceduralPresetCache({maxBytes: 1024 * 1024 * 1024});
   ok(cacheOf(huge).maxBytes === 256 * 1024 * 1024, 'host maxBytes clamped to 256 MiB');
+  const zero = createProceduralPresetCache({maxBytes: 0});
+  ok(cacheOf(zero).maxBytes === 0 && cacheOf(zero).maxInjectBytes === 0, 'maxBytes: 0 disables caching');
+  ok(cacheOf(createProceduralPresetCache({maxBytes: -5})).maxBytes === 64 * 1024 * 1024, 'negative maxBytes uses 64 MiB default');
   const one64 = 3 * 64 * 64 * 4;
   const boundedInj = createProceduralPresetCache({maxBytes: 4 * one64, maxInjectBytes: 2 * one64});
   const dummy = (idx: number) => ({
@@ -481,52 +493,170 @@ async function unitTests(): Promise<void> {
   const sIdx = regInstallers.indexOf(sentinelInstaller);
   if (sIdx >= 0) regInstallers.splice(sIdx, 1);
 
-  // Worker-side injection bounds in isolated VM (>256 entries, >256 MiB via reused 512px buffer).
+  // Worker-side injection bounds (validated in `setPresetCache`) & mode isolation.
   {
     const nonce = 'bounds-nonce';
-    const savedInstallers = getSharedRegistry().workerExtensionInstallers!.slice();
-    getSharedRegistry().workerExtensionInstallers!.length = 0;
+    const bReg: AnyRec = {__tlProceduralStats: true};
+    const bHooks = installWithHooks(bReg);
+    const PTb = bReg.authorNamespace.ProceduralTexture;
+    bHooks.setPresetCache(null, true);
+    PTb.checkerboard({size: 16, seed: 1});
+    const sample16 = (bHooks.takePresetCacheReport() as {keys: string[]}).keys[0];
+    const shared16 = new Uint8Array(16 * 16 * 4);
+    const mkKey = (sz: number, seed: number) =>
+      sample16.replace(/:0,16,8,1,/, `:0,${sz},8,${seed},`);
+    bHooks.setPresetCache(
+      Array.from({length: 270}, (_, i) => ({
+        key: mkKey(16, i + 10),
+        size: 16,
+        albedo: shared16,
+        normal: shared16,
+        orm: shared16,
+      })),
+      true,
+    );
+    const rBefore = bReg.proceduralPresetStats.rasters;
+    PTb.checkerboard({size: 16, seed: 10 + 255}); // 256th entry -> hit
+    const hitOk = bReg.proceduralPresetStats.rasters === rBefore;
+    PTb.checkerboard({size: 16, seed: 10 + 256}); // 257th entry -> miss
+    const missOk = bReg.proceduralPresetStats.rasters === rBefore + 1;
+    ok(hitOk && missOk, 'worker caps injected entries at 256');
+
+    // 1 entry @ 512px = 3 MiB; floor(256 / 3) = 85 entries fit in 256 MiB.
+    const shared512 = new Uint8Array(512 * 512 * 4);
+    bHooks.setPresetCache(
+      Array.from({length: 95}, (_, i) => ({
+        key: mkKey(512, i + 1000),
+        size: 512,
+        albedo: shared512,
+        normal: shared512,
+        orm: shared512,
+      })),
+      true,
+    );
+    const r512 = bReg.proceduralPresetStats.rasters;
+    PTb.checkerboard({size: 512, seed: 1000 + 84}); // 85th entry -> hit (255 MiB)
+    const hit512 = bReg.proceduralPresetStats.rasters === r512;
+    PTb.checkerboard({size: 512, seed: 1000 + 85}); // 86th entry -> miss (258 MiB > 256 MiB)
+    const miss512 = bReg.proceduralPresetStats.rasters === r512 + 1;
+    ok(hit512 && miss512, 'worker caps injected bytes at 256 MiB (85 x 3 MiB)');
+
+    // synthesizePresets respects budgetMs and returns already-completed entries.
+    const origDateNow = Date.now;
+    let fakeNow = 1000;
+    Date.now = () => (fakeNow += 50);
     try {
-      const runVmCount = (count: number, size: number, bad = false) => {
-        let seenSize = -1;
-        const c = vm.createContext({
-          THREE: {
-            Scene: class { children: unknown[] = []; toGLB() { return new Uint8Array(8); } },
-            PerspectiveCamera: class {},
-            WebGLRenderer: class {},
-          },
-          __record(m: Map<string, unknown>) { seenSize = m.size; },
-          postMessage() {},
-        });
-        c.self = c;
-        const srcVm = buildSandboxWorkerSource('inline:engine', nonce, {
+      const partial = bHooks.synthesizePresets(
+        Array.from({length: 10}, (_, i) => mkKey(16, 2000 + i)),
+        64 * 1024 * 1024,
+        120,
+      ) as AnyRec[];
+      ok(partial.length >= 1 && partial.length < 10, `synthesizePresets stops on budgetMs and returns partial (${partial.length}/10)`);
+    } finally {
+      Date.now = origDateNow;
+    }
+
+    const savedInstallers = getSharedRegistry().workerExtensionInstallers!.slice();
+    const savedProcInst = getSharedRegistry().proceduralExtensionInstaller;
+    getSharedRegistry().workerExtensionInstallers!.length = 0;
+    getSharedRegistry().proceduralExtensionInstaller = undefined;
+    try {
+      // Inline-evaluated engine containing procedural (`three-live-full.min.js`) with empty extInstallers (P1 #1).
+      const FULL = fs.readFileSync(findDist('three-live-full.min.js'), 'utf8');
+      const fullMsgs: AnyRec[] = [];
+      const fullCtx = vm.createContext({
+        self: null as unknown,
+        postMessage(m: AnyRec) { fullMsgs.push(m); },
+        URL,
+        Blob: class { parts: unknown[]; constructor(p: unknown[]) { this.parts = p; } },
+        TextEncoder,
+        TextDecoder,
+        console,
+        setTimeout,
+        clearTimeout,
+        performance,
+      });
+      fullCtx.self = fullCtx;
+      vm.runInContext(
+        buildSandboxWorkerSource('inline:full', nonce, {
+          inlineEngineSource: FULL,
+          allowClientScripts: true,
+        }),
+        fullCtx,
+      );
+      fullCtx.onmessage({
+        data: {
+          type: 'EXECUTE',
+          nonce,
+          script: `
+            const s = THREE.ProceduralTexture.brick({size: 16, seed: 2});
+            scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(s)));
+          `,
+          presetCache: {entries: []},
+        },
+      });
+      const pcMsg = fullMsgs.find((m) => m.type === 'PRESET_CACHE');
+      ok(
+        !!pcMsg &&
+          pcMsg.keys.length === 1 &&
+          fullCtx.document?.__threeLiveVirtualCanvas === true &&
+          fullCtx.__three_live_proc_hooks__ === undefined,
+        'inline three-live-full.min.js with empty extInstallers captures procHooks & emits PRESET_CACHE (P1 #1)',
+      );
+      // Also verify inline PRESET_FILL with empty extInstallers synthesizes the reported key.
+      const fillMsgs: AnyRec[] = [];
+      const fullFillCtx = vm.createContext({
+        self: null as unknown,
+        postMessage(m: AnyRec) { fillMsgs.push(m); },
+        URL,
+        TextEncoder,
+        TextDecoder,
+        console,
+        setTimeout,
+        clearTimeout,
+        performance,
+      });
+      fullFillCtx.self = fullFillCtx;
+      vm.runInContext(
+        buildSandboxWorkerSource('inline:full', nonce, {
+          inlineEngineSource: FULL,
+          presetFill: true,
+        }),
+        fullFillCtx,
+      );
+      fullFillCtx.onmessage({
+        data: {type: 'PRESET_FILL', nonce, keys: pcMsg.keys, maxBytes: 64 * 1024 * 1024, budgetMs: 10_000},
+      });
+      const pfMsg = fillMsgs.find((m) => m.type === 'PRESET_FILL_RESULT');
+      ok(!!pfMsg && pfMsg.presets.length === 1, 'inline three-live-full.min.js PRESET_FILL synthesizes key with empty extInstallers');
+
+      // Verify sandboxWorkerMain forwards pc.entries array to procHooks.setPresetCache.
+      let seenArr: unknown = null;
+      const fwdVm = vm.createContext({
+        THREE: {
+          Scene: class { children: unknown[] = []; toGLB() { return new Uint8Array(8); } },
+          PerspectiveCamera: class {},
+          WebGLRenderer: class {},
+        },
+        __record(arr: unknown) { seenArr = arr; },
+        postMessage() {},
+      });
+      fwdVm.self = fwdVm;
+      vm.runInContext(
+        buildSandboxWorkerSource('inline:engine', nonce, {
           inlineEngineSource: `
             const rec = self.__record; delete self.__record;
             self.__three_live_proc_hooks__ = {
-              setPresetCache(m) { rec(m); },
+              setPresetCache(a) { rec(a); },
               takePresetCacheReport() { return {keys: [], hits: []}; },
             };
           `,
           allowClientScripts: true,
-        });
-        vm.runInContext(srcVm, c);
-        vm.runInContext(
-          `
-          const buf = ${bad ? `new ArrayBuffer(${size}*${size}*4)` : `new Uint8Array(${size}*${size}*4)`};
-          const entries = Array.from({length: ${count}}, (_, i) => ({
-            key: '${tag}:0,${size},8,' + i + ',0,0,0.5,1',
-            size: ${size}, albedo: buf, normal: buf, orm: buf,
-          }));
-          onmessage({data: {type: 'EXECUTE', nonce: '${nonce}', script: '', presetCache: {entries}}});
-          `,
-          c,
-        );
-        return seenSize;
-      };
-      ok(runVmCount(270, 16) === 256, 'worker caps injected entries at 256');
-      // 1 entry @ 512px = 3 MiB; floor(256 / 3) = 85 entries fit in 256 MiB.
-      ok(runVmCount(95, 512) === 85, 'worker caps injected bytes at 256 MiB (85 x 3 MiB)');
-      ok(runVmCount(5, 16, true) === 0, 'worker drops non-Uint8Array injected entries');
+        }),
+        fwdVm,
+      );
+      fwdVm.onmessage({data: {type: 'EXECUTE', nonce, script: '', presetCache: {entries: [{key: k16}]}}});
+      ok(Array.isArray(seenArr) && (seenArr as unknown[]).length === 1, 'sandboxWorkerMain forwards pc.entries directly to setPresetCache');
 
       // PRESET_FILL worker refuses EXECUTE; untrusted worker refuses PRESET_FILL.
       const fillVm = vm.createContext({
@@ -576,6 +706,7 @@ async function unitTests(): Promise<void> {
       ok(!untrustedFilled, 'untrusted worker ignores PRESET_FILL');
     } finally {
       getSharedRegistry().workerExtensionInstallers!.push(...savedInstallers);
+      getSharedRegistry().proceduralExtensionInstaller = savedProcInst;
     }
   }
 
@@ -991,6 +1122,8 @@ async function workerTests(): Promise<void> {
       const hostListeners = new Set<(ev: {source: unknown; data: unknown}) => void>();
       const parentPosted: AnyRec[] = [];
       let lastIframeWorker: ThreadWorker | null = null;
+      let throwNextIframePost = false;
+      let lastIframeTransferLen = 0;
       g.addEventListener = (t: string, fn: (ev: {source: unknown; data: unknown}) => void) => {
         if (t === 'message') hostListeners.add(fn);
       };
@@ -1012,6 +1145,10 @@ async function workerTests(): Promise<void> {
               super(url);
               lastIframeWorker = this;
             }
+            override postMessage(m: unknown, transfer?: unknown[]): void {
+              lastIframeTransferLen = Array.isArray(transfer) ? transfer.length : 0;
+              super.postMessage(m, transfer);
+            }
           }
           const iframeCtx = vm.createContext({
             window: null as unknown,
@@ -1026,6 +1163,7 @@ async function workerTests(): Promise<void> {
             ArrayBuffer,
             Array,
             Object,
+            Set,
             String,
             TypeError,
             addEventListener: (t: string, fn: (ev: {source: unknown; data: unknown}) => void) => {
@@ -1035,7 +1173,14 @@ async function workerTests(): Promise<void> {
           iframeCtx.window = iframeCtx;
           const contentWin = {
             postMessage: (data: unknown) => {
-              for (const fn of iframeListeners) fn({source: parentProxy, data});
+              if (throwNextIframePost) {
+                throwNextIframePost = false;
+                throw new Error('simulated iframe postMessage failure');
+              }
+              // Mirror browser host -> iframe structured clone so the iframe's
+              // zero-copy transfer to its worker does not detach host buffers.
+              const cloned = structuredClone(data);
+              for (const fn of iframeListeners) fn({source: parentProxy, data: cloned});
             },
           };
           return {
@@ -1077,8 +1222,14 @@ async function workerTests(): Promise<void> {
             eq(ir2.glb, base.glb) &&
             fillSpawned === beforeF &&
             reports[0].keys.length === 0 &&
-            reports[0].hits.length === 3,
-          'iframe run 2: warm cache injected through iframe (0 misses, 3 hits)',
+            reports[0].hits.length === 3 &&
+            lastIframeTransferLen === 9,
+          `iframe run 2: warm cache transferred zero-copy (${lastIframeTransferLen} buffers) with 0 misses, 3 hits`,
+        );
+        // Verify host cache buffers were not detached by iframe -> worker transfer.
+        ok(
+          cacheOf(ic).forInject().every((e: AnyRec) => e.albedo.byteLength > 0 && e.normal.byteLength > 0 && e.orm.byteLength > 0),
+          'iframe zero-copy transfer leaves host cache buffers intact',
         );
         // Verify forged pixel-bearing messages from iframe worker are dropped by iframe relay.
         const beforeCount = parentPosted.length;
@@ -1098,11 +1249,232 @@ async function workerTests(): Promise<void> {
         await icNoWorker.flush();
         g.Worker = ThreadWorker;
         ok(!!ir3.glb && !ir3.error && icNoWorker.size === 0, 'iframe mode skips fill cleanly when host Worker is unavailable');
+        // Iframe targetWindow.postMessage throw must not hang flush().
+        const icThrow = createProceduralPresetCache();
+        throwNextIframePost = true;
+        const ir4 = await exec(victim, {iframeSrc: 'https://sandbox.example/three-live-sandbox.html', presetCache: icThrow}, 'iframe');
+        const ir4Flush = await Promise.race([
+          icThrow.flush().then(() => 'ok'),
+          new Promise<string>((r) => setTimeout(() => r('timeout'), 500)),
+        ]);
+        ok(!!ir4.error && ir4Flush === 'ok', 'iframe targetWindow.postMessage throw settles and flush() resolves');
       } finally {
         g.document = savedDoc;
         g.addEventListener = savedAdd;
         g.removeEventListener = savedRem;
       }
+    }
+
+    // Re-audit P1 #2: guardedPostMessage TOCTOU getter + NONCE theft (and Object.prototype.nonce).
+    {
+      const c = createProceduralPresetCache();
+      reports.length = 0;
+      fillResults.length = 0;
+      const r = await exec(
+        `
+        let protoNonce = null;
+        Object.defineProperty(Object.prototype, 'nonce', {
+          configurable: true,
+          get() { return undefined; },
+          set(v) { protoNonce = v; },
+        });
+        let n = 0, nc = null;
+        postMessage({
+          get type() { return ++n <= 2 ? '3D_UPDATE_TRANSFORMS' : 'PRESET_CACHE'; },
+          set nonce(v) { nc = v; },
+          get nonce() { return nc; },
+          keys: ['deadbeef:0,64,8,1,3359061,14870768,0.6,1'],
+          hits: [],
+        });
+        const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+        m.name = JSON.stringify({nc: nc ? nc.length : 0, proto: protoNonce ? protoNonce.length : 0});
+        scene.add(m);
+        delete Object.prototype.nonce;`,
+        {presetCache: c},
+      );
+      await c.flush();
+      const info = JSON.parse(glbJson(r.glb).nodes[0].name);
+      ok(
+        !r.error && info.nc === 0 && info.proto === 0 && reports.length === 0 && c.size === 0,
+        `P1 #2: guardedPostMessage blocks TOCTOU type flip and NONCE theft (${JSON.stringify(info)}, reports=${reports.length})`,
+      );
+    }
+
+    // Re-audit P2 #1: Array.prototype['0'] setter and Array.prototype.join override.
+    {
+      const c = createProceduralPresetCache();
+      reports.length = 0;
+      const r = await exec(
+        `
+        const def = Object.defineProperty;
+        THREE.ProceduralTexture.checkerboard({size: 16, seed: 1});
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+        renderer.render(scene, camera);
+        def(Array.prototype, '0', {
+          configurable: true,
+          get() { return undefined; },
+          set(v) {
+            const nv = typeof v === 'string' && v.includes(':')
+              ? v.split(':')[0] + ':7,64,8,99,10107694,13157048,0.85,1'
+              : v;
+            def(this, '0', {value: nv, writable: true, enumerable: true, configurable: true});
+          },
+        });`,
+        {presetCache: c},
+      );
+      await c.flush();
+      ok(
+        !r.error &&
+          reports.length === 1 &&
+          reports[0].keys.length === 1 &&
+          /:0,16,8,1,/.test(reports[0].keys[0]),
+        'P2 #1: Array.prototype["0"] setter cannot rewrite reported key in drainSet/copyKeys',
+      );
+
+      const c2 = createProceduralPresetCache();
+      reports.length = 0;
+      const r2 = await exec(
+        `
+        const origJoin = Array.prototype.join;
+        let idx = 0;
+        Array.prototype.join = function(sep) {
+          if (sep === ',' && this.length >= 8 && this[1] === 16) {
+            return '0,512,8,' + (idx++) + ',3359061,14870768,0.6,1';
+          }
+          return origJoin.apply(this, arguments);
+        };
+        for (let i = 0; i < 128; i++) THREE.ProceduralTexture.checkerboard({size: 16, seed: 1});
+        Array.prototype.join = origJoin;
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));`,
+        {presetCache: c2},
+      );
+      await c2.flush();
+      ok(
+        !r2.error &&
+          reports.length === 1 &&
+          reports[0].keys.length === 1 &&
+          /:0,16,8,1,/.test(reports[0].keys[0]),
+        'P2 #1: Array.prototype.join override cannot forge 128 x 512px keys in buildMemoKey',
+      );
+    }
+
+    // Re-audit P2 #2: worker.postMessage throw must not hang flush() or leak liveSandboxWorkers.
+    {
+      const c = createProceduralPresetCache();
+      onWorkerPostMessage = () => {
+        onWorkerPostMessage = null;
+        throw new Error('simulated DataCloneError');
+      };
+      const r = await exec('scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));', {presetCache: c});
+      const flushRes = await Promise.race([
+        c.flush().then(() => 'ok'),
+        new Promise<string>((res) => setTimeout(() => res('timeout'), 500)),
+      ]);
+      // Verify liveSandboxWorkers was not leaked (maxConcurrentTasks=1 still succeeds).
+      const rAfter = await exec('scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));', {limits: {maxConcurrentTasks: 1, timeoutMs: 10_000}});
+      ok(!!r.error && flushRes === 'ok' && !rAfter.error, 'P2 #2: worker.postMessage throw resolves flush() and releases worker slot');
+    }
+
+    // Re-audit P2 #2: recoverOrFail holds cache run slot across async inline-fetch retry.
+    {
+      const savedFetch = g.fetch;
+      const savedWin = g.window;
+      const savedDoc = g.document;
+      const c = createProceduralPresetCache();
+      let resolveFetch: (() => void) | null = null;
+      g.window = undefined;
+      g.document = undefined;
+      g.fetch = () =>
+        new Promise((resolve) => {
+          resolveFetch = () => resolve({ok: true, text: async () => ENGINE});
+        });
+      try {
+        // NodeWorker lacks `importScripts`, so attempt 1 fails with
+        // `Sandbox failed to load "..."` and enters `recoverOrFail`.
+        const runP = exec(presetScript(1, 16, 900), {
+          presetCache: c,
+          engineSource: null,
+          engineSrc: 'https://retry.example/engine.js',
+        });
+        // Wait until recoverOrFail invokes fetch().
+        const deadline = Date.now() + 5000;
+        while (!resolveFetch && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.ok(resolveFetch, 'expected recoverOrFail to call fetch');
+        let flushDoneEarly = false;
+        const flushP = c.flush().then(() => { flushDoneEarly = true; });
+        await new Promise((r) => setTimeout(r, 30));
+        ok(!flushDoneEarly, 'P2 #2: flush() does not resolve early during recoverOrFail inline fetch');
+        resolveFetch!();
+        const rr = await runP;
+        await flushP;
+        ok(!!rr.glb && !rr.error && c.size === 1, 'P2 #2: recoverOrFail retry finishes and fills cache before flush() resolves');
+      } finally {
+        g.fetch = savedFetch;
+        g.window = savedWin;
+        g.document = savedDoc;
+      }
+    }
+
+    // Re-audit P2 #3: global concurrent background fill cap (<= 4) + clear() while queued.
+    {
+      const caches = Array.from({length: 6}, () => createProceduralPresetCache());
+      const held: ThreadWorker[] = [];
+      maxConcurrentFills = 0;
+      onFillWorkerCreated = (fw) => {
+        fw.holdIncoming = true;
+        held.push(fw);
+      };
+      try {
+        await Promise.all(caches.map((c, i) => exec(presetScript(1, 16, 700 + i), {presetCache: c})));
+        ok(held.length === 4 && maxConcurrentFills === 4, `P2 #3: global concurrent fills capped at 4 (held=${held.length}, max=${maxConcurrentFills})`);
+        // Clear one cache that is currently queued (index 5) -> flush resolves cleanly.
+        caches[5].clear();
+        const qFlush = await Promise.race([
+          caches[5].flush().then(() => 'ok'),
+          new Promise<string>((r) => setTimeout(() => r('timeout'), 500)),
+        ]);
+        ok(qFlush === 'ok' && caches[5].size === 0, 'P2 #3: clear() on queued cache resolves flush() cleanly');
+        // Release fills so remaining queued cache (index 4) drains and completes.
+        onFillWorkerCreated = null;
+        for (const fw of held.splice(0)) fw.releaseHeld();
+        await Promise.all(caches.slice(0, 5).map((c) => c.flush()));
+        ok(caches.slice(0, 5).every((c) => c.size === 1), 'P2 #3: queued cache drains after active fills complete');
+      } finally {
+        onFillWorkerCreated = null;
+        for (const fw of held.splice(0)) fw.releaseHeld();
+      }
+    }
+
+    // Re-audit P2 #4: Promise.prototype.then override does not duplicate post() queue under CompressionStream.
+    {
+      const c = createProceduralPresetCache();
+      reports.length = 0;
+      const r = await exec(
+        `
+        const origThen = Promise.prototype.then;
+        Promise.prototype.then = function(a, b) {
+          if (typeof a === 'function' && a.length === 0) {
+            return origThen.call(this, function() { try { a(); } catch {} return a(); }, b);
+          }
+          return origThen.call(this, a, b);
+        };
+        const s = THREE.ProceduralTexture.checkerboard({size: 32, seed: 55});
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(s)));`,
+        {presetCache: c},
+      );
+      await c.flush();
+      ok(!r.error && reports.length === 1 && c.size === 1, `P2 #4: Promise.prototype.then override emits single PRESET_CACHE (got ${reports.length})`);
+    }
+
+    // Re-audit P3 #2: maxBytes: 0 disables caching and spawns 0 fill workers.
+    {
+      const zc = createProceduralPresetCache({maxBytes: 0});
+      const bf = fillSpawned;
+      await exec(presetScript(2, 16, 800), {presetCache: zc});
+      await zc.flush();
+      ok(zc.size === 0 && fillSpawned === bf, 'P3 #2: maxBytes: 0 disables caching with 0 fills spawned');
     }
 
     // Benchmark: 31 presets x 256 px, fresh worker each time, cold vs fill vs warm (embed & defer with non-empty warm cache).

@@ -62,9 +62,16 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   const _setForEach = _Set.prototype.forEach;
   const _setClear = _Set.prototype.clear;
   const _isArr = Array.isArray;
+  const _arrJoin = Array.prototype.join;
+  const _defProp = Object.defineProperty;
   const _U8A = Uint8Array;
   const _U8C = Uint8ClampedArray;
   const _u8cSet = _U8C.prototype.set;
+  // Capture before the virtual-canvas shim (below) installs a frozen stub
+  // `globalThis.document` in worker/Node realms without a real DOM.
+  const hadNoDocument =
+    typeof globalThis !== 'undefined' &&
+    (globalThis as Record<string, unknown>)['document'] == null;
 
   // =========================================================================
   // A8: Deterministic PBR material presets (`THREE.ProceduralTexture.*`)
@@ -6666,31 +6673,24 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     bevel: number,
     variation: number,
     weaveIdx: number,
-  ): string =>
-    [
-      kind,
-      N,
-      S,
-      seed,
-      h1,
-      h2,
-      rough,
-      ns,
-      ...(kind === 12 && (buttJoints !== 2 || boardAspect !== 1)
-        ? [buttJoints, boardAspect]
-        : []),
-      ...(kind === 2 && (grainIdx !== 0 || waviness !== 0.45)
-        ? ['w', grainIdx, waviness]
-        : []),
-      ...((kind === 15 || kind === 16) &&
+  ): string => {
+    let tail = '';
+    if (kind === 12 && (buttJoints !== 2 || boardAspect !== 1)) {
+      tail = ',' + buttJoints + ',' + boardAspect;
+    } else if (kind === 2 && (grainIdx !== 0 || waviness !== 0.45)) {
+      tail = ',w,' + grainIdx + ',' + waviness;
+    } else if (
+      (kind === 15 || kind === 16) &&
       (groutWidth !== defPresetGw(kind) || bevel !== 0.5 || variation !== 0.5)
-        ? ['t', groutWidth, bevel, variation]
-        : []),
-      ...(kind === 8 && (weaveIdx !== 0 || variation !== 0.5)
-        ? ['f', weaveIdx, variation]
-        : []),
-      ...(kind === 21 && variation !== 0.5 ? ['a', variation] : []),
-    ].join(',');
+    ) {
+      tail = ',t,' + groutWidth + ',' + bevel + ',' + variation;
+    } else if (kind === 8 && (weaveIdx !== 0 || variation !== 0.5)) {
+      tail = ',f,' + weaveIdx + ',' + variation;
+    } else if (kind === 21 && variation !== 0.5) {
+      tail = ',a,' + variation;
+    }
+    return _arrJoin.call([kind, N, S, seed, h1, h2, rough, ns], ',') + tail;
+  };
   // Closure-private host preset-cache state (never stored on `reg` /
   // `__THREE_LIVE_REGISTRY__`). Reachable only through the worker hook object
   // captured by `sandboxWorkerMain` before user code executes.
@@ -6705,7 +6705,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   let presetHooks: Readonly<{
     setPresetCache: (entries: unknown, report: boolean) => void;
     takePresetCacheReport: () => {keys: string[]; hits: string[]};
-    synthesizePresets: (keys: unknown, maxBytes?: number) => Array<{key: string; size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array}>;
+    synthesizePresets: (keys: unknown, maxBytes?: number, budgetMs?: number) => Array<{key: string; size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array}>;
   }> | null = null;
   if (typeof ENABLE_SERVER_EXTRACT === 'undefined' || !ENABLE_SERVER_EXTRACT) {
     const pNum = (s: string): number => {
@@ -6804,7 +6804,12 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const out: string[] = [];
       if (s) {
         _setForEach.call(s, (k: string) => {
-          out[out.length] = k;
+          _defProp(out, out.length, {
+            value: k,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
         });
         _setClear.call(s);
       }
@@ -6813,15 +6818,26 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     presetHooks = Object.freeze({
       setPresetCache: (entries: unknown, report: boolean) => {
         presetCacheIn = null;
-        if (entries instanceof _Map) {
+        if (_isArr(entries)) {
           const clean = new _Map<string, InjectedPreset>();
           let bytes = 0;
           let count = 0;
-          entries.forEach((e: unknown, k: unknown) => {
-            if (count >= 256 || typeof k !== 'string' || k.length > 256 || !e || typeof e !== 'object') return;
+          for (let i = 0; i < entries.length && count < 256; i++) {
+            const e = entries[i];
+            if (!e || typeof e !== 'object') continue;
             const r = e as Record<string, unknown>;
+            const k = r['key'];
             const sz = r['size'];
-            if (typeof sz !== 'number' || sz !== (sz | 0) || sz < 16 || sz > 512) return;
+            if (
+              typeof k !== 'string' ||
+              k.length > 256 ||
+              typeof sz !== 'number' ||
+              sz !== (sz | 0) ||
+              sz < 16 ||
+              sz > 512
+            ) {
+              continue;
+            }
             const len = sz * sz * 4;
             const a = r['albedo'];
             const n = r['normal'];
@@ -6832,12 +6848,12 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
               !(o instanceof _U8A && o.length === len) ||
               bytes + 3 * len > 256 * 1024 * 1024
             ) {
-              return;
+              continue;
             }
             bytes += 3 * len;
             count++;
             _mapSet.call(clean, k, {size: sz, albedo: a, normal: n, orm: o});
-          });
+          }
           if (count > 0) presetCacheIn = clean;
         }
         presetReportMisses = report ? new _Set<string>() : null;
@@ -6852,16 +6868,20 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         presetMissesCount = presetHitsCount = 0;
         return {keys, hits};
       },
-      synthesizePresets: (keys: unknown, maxBytes?: number) => {
+      synthesizePresets: (keys: unknown, maxBytes?: number, budgetMs?: number) => {
         if (!_isArr(keys)) return [];
         const cap =
           typeof maxBytes === 'number' && maxBytes > 0 && maxBytes <= 64 * 1024 * 1024
             ? maxBytes
             : 64 * 1024 * 1024;
+        const limitMs =
+          typeof budgetMs === 'number' && budgetMs > 0 ? budgetMs : 0;
+        const startMs = limitMs ? Date.now() : 0;
         const out: Array<{key: string; size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array}> = [];
         const seen = new _Set<string>();
         let bytes = 0;
         for (let i = 0; i < keys.length && i < 128 && out.length < 128; i++) {
+          if (limitMs && out.length > 0 && Date.now() - startMs >= limitMs) break;
           const k = keys[i];
           if (typeof k !== 'string' || _setHas.call(seen, k)) continue;
           const p = parsePresetCacheKey(k);
@@ -7807,7 +7827,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       (g['__three_live_register_proc_hooks__'] as (h: unknown) => void)(presetHooks);
     } else if (
       g &&
-      typeof g['document'] === 'undefined' &&
+      hadNoDocument &&
       typeof g['__three_live_worker_hooks__'] === 'object' &&
       g['__three_live_worker_hooks__'] !== null
     ) {
