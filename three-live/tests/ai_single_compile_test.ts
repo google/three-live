@@ -14,10 +14,11 @@
 
 // editScene() / compileFromImage() compile each accepted edit exactly once:
 // the validated dry-run model is hot-swapped instead of recompiling the same
-// script, animated scenes keep their live worker, and the `cad` add-on is a
-// sandbox kit.
+// script, errors raised after the first model still reject, and the `cad`
+// add-on is a sandbox kit.
 
 import {ensureCapabilityChecker} from '../src/capabilities';
+import {SANDBOX_HOST_SCENE_LIMITS} from '../src/glb-utils';
 import {getSharedRegistry} from '../src/plugin';
 import {
   aiPlugin,
@@ -54,9 +55,10 @@ function assert(condition: boolean, testName: string): void {
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 // ---------------------------------------------------------------------------
-// Counting ScriptRunner: reports a structured model whose node names are the
-// `name = '...'` assignments in the script; `/*fail*/` throws, `/*hang*/`
-// never finishes, and scripts mentioning `animate` stream transforms.
+// Counting ScriptRunner mimicking the sandbox lifecycle: 3D_MODEL_READY, then
+// DONE (`onDone`). The model's node names are the `name = '...'` assignments.
+// `/*fail*/` errors before the model, `/*err-after*/` errors after it,
+// `/*nodone*/` is a custom runner without DONE support, `/*hang*/` never finishes.
 // ---------------------------------------------------------------------------
 
 interface RunnerCall {
@@ -74,7 +76,7 @@ function modelFor(script: string) {
       asset: {version: '2.0'},
       nodes: names.map((name, i) => ({name, mesh: i})),
     },
-    bin: new Uint8Array(0),
+    bin: new ArrayBuffer(8),
     __from: script,
   };
 }
@@ -91,12 +93,22 @@ getSharedRegistry().scriptRunner = {
           return;
         }
         cb.onModelReady(modelFor(script));
+        setTimeout(() => {
+          if (call.terminated) return;
+          if (script.includes('/*err-after*/')) {
+            cb.onError?.(new Error('Worker script error: late failure'));
+          } else if (!script.includes('/*nodone*/')) {
+            cb.onDone?.();
+          }
+        }, 0);
       }, 0);
     }
     return Promise.resolve({
       terminate() {
         call.terminated++;
       },
+      // Like the real sandbox; `/*nodone*/` mimics a custom runner.
+      ...(script.includes('/*nodone*/') ? {} : {reportsDone: true}),
     });
   },
 };
@@ -108,7 +120,7 @@ const ANIMATED = `${WITH_LAMP}\nfunction animate(t) { lamp.rotation.y = t; }`;
 /** A `<three-live>` stand-in wired to the real script host. */
 function hostElement() {
   const loads: any[] = [];
-  const transforms: any[] = [];
+  const loadLimits: any[] = [];
   const events: Array<{type: string; detail: any}> = [];
   let controller: AbortController | null = null;
   const el: any = {
@@ -119,10 +131,9 @@ function hostElement() {
     scriptHandle: null,
     selectedMesh: null,
     failNextLoad: false,
+    denyScripts: false,
     holdNextLoad: null as null | ((release: () => void) => void),
-    viewer: {
-      updateMeshTransforms: (t: any) => transforms.push(t),
-    },
+    viewer: {updateMeshTransforms: () => {}},
     querySelector: (sel: string) =>
       sel.includes('text/three') ? {textContent: BASE} : null,
     getAttribute: () => null,
@@ -130,7 +141,7 @@ function hostElement() {
     fireEvent: (type: string, detail: any) => events.push({type, detail}),
     showToast: () => {},
     emitError: () => {},
-    checkCapability: () => true,
+    checkCapability: (cap: string) => !(el.denyScripts && cap === 'scripts'),
     beginLoad() {
       const handle = el.scriptHandle;
       const prev = controller;
@@ -141,7 +152,7 @@ function hostElement() {
       return controller;
     },
     trackLoad: <T>(p: Promise<T>) => p,
-    loadModelWithLimits(model: any, _limits: any, current: AbortController) {
+    loadModelWithLimits(model: any, limits: any, current: AbortController) {
       return new Promise((resolve, reject) => {
         const finish = () => {
           if (current.signal.aborted) return reject(current.signal.reason);
@@ -150,6 +161,7 @@ function hostElement() {
             return reject(new Error('viewer limits exceeded'));
           }
           loads.push(model);
+          loadLimits.push(limits);
           resolve(model);
         };
         const hold = el.holdNextLoad;
@@ -163,7 +175,7 @@ function hostElement() {
     },
   };
   aiPlugin.onElementConnected!(el);
-  return {el, loads, transforms, events};
+  return {el, loads, loadLimits, events};
 }
 
 function provider(replies: string[]): ThreeLiveAIProvider {
@@ -182,7 +194,7 @@ async function run(): Promise<void> {
   // 1. editScene: exactly one runner call, structured transfer, model reused.
   {
     calls.length = 0;
-    const {el, loads} = hostElement();
+    const {el, loads, loadLimits} = hostElement();
     const res = await editScene(el, 'add a lantern', {
       provider: provider([WITH_LAMP]),
     });
@@ -197,8 +209,12 @@ async function run(): Promise<void> {
       'the precompiled dry-run model is loaded into the element',
     );
     assert(
+      loadLimits[0] === SANDBOX_HOST_SCENE_LIMITS,
+      'the precompiled model is still loaded under the host scene limits',
+    );
+    assert(
       calls[0].terminated === 1 && el.scriptHandle === null,
-      'static scenes release the dry-run worker',
+      'the dry-run worker is released once the script is DONE',
     );
     assert(
       el.__tlAiSource === WITH_LAMP &&
@@ -223,35 +239,65 @@ async function run(): Promise<void> {
     );
   }
 
-  // 2. Animated scripts keep the live worker and stream transforms.
+  // 2. Errors after the first model still reject (no partial scene applied).
   {
     calls.length = 0;
-    const {el, loads, transforms} = hostElement();
+    const {el, loads} = hostElement();
+    const res = await editScene(el, 'add a lantern', {
+      provider: provider([`${WITH_LAMP}/*err-after*/`]),
+      maxRepairs: 0,
+    });
+    assert(
+      !res.applied && /late failure/.test(res.error ?? ''),
+      'an ERROR after 3D_MODEL_READY rejects the edit',
+    );
+    assert(
+      loads.length === 0 && el.__tlAiSource === undefined,
+      'the partial model is never applied',
+    );
+
+    calls.length = 0;
+    const repaired = await editScene(el, 'add a lantern', {
+      provider: provider([`${WITH_LAMP}/*err-after*/`, WITH_LAMP]),
+    });
+    assert(
+      repaired.applied && repaired.repairs === 1 && calls.length === 2,
+      'a late error gets a repair turn like any compile error',
+    );
+    assert(
+      loads.length === 1 && loads[0].__from === WITH_LAMP,
+      'only the repaired model is loaded',
+    );
+  }
+
+  // 3. Animated scripts: one compile; the model (with baked motion) is reused.
+  {
+    calls.length = 0;
+    const {el, loads} = hostElement();
     const res = await editScene(el, 'spin the lantern', {
       provider: provider([ANIMATED]),
     });
-    assert(res.applied, 'editScene applies an animated edit');
-    assert(calls.length === 1, 'animated edit compiles once');
+    assert(res.applied && calls.length === 1, 'animated edit compiles once');
     assert(
-      calls[0].terminated === 0 && el.scriptHandle !== null,
-      'animated scenes keep the live dry-run worker as el.scriptHandle',
+      loads.length === 1 && loads[0].__from === ANIMATED,
+      'animated model loaded once',
     );
-    assert(loads.length === 1, 'animated model loaded once');
-    calls[0].cb.onUpdateTransforms([{name: 'Lantern', rotation: [0, 1, 0, 0]}]);
-    assert(
-      transforms.length === 1 && transforms[0][0].name === 'Lantern',
-      'live transforms from the kept worker reach the viewer',
-    );
-    el.beginLoad();
-    assert(
-      calls[0].terminated === 1,
-      'the kept worker is terminated by the next load',
-    );
-    calls[0].cb.onUpdateTransforms([{name: 'Lantern'}]);
-    assert(transforms.length === 1, 'no transforms after the worker is released');
   }
 
-  // 3. Repair turns: only the accepted candidate is loaded; one compile each.
+  // 4. Custom runners without DONE support are accepted at the model.
+  {
+    calls.length = 0;
+    const {el, loads} = hostElement();
+    const res = await editScene(el, 'add a lantern', {
+      provider: provider([`${WITH_LAMP}/*nodone*/`]),
+    });
+    assert(
+      res.applied && calls.length === 1 && loads.length === 1,
+      'a runner without DONE support still compiles once',
+    );
+  }
+
+  // 5. Repair turns: only the accepted candidate is loaded; one compile each.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -269,7 +315,7 @@ async function run(): Promise<void> {
     );
   }
 
-  // 4. dryRun: validates (one compile) but never applies or keeps a worker.
+  // 6. dryRun: validates (one compile) but never applies.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -281,12 +327,12 @@ async function run(): Promise<void> {
     assert(calls.length === 1 && loads.length === 0, 'dryRun does not apply');
     assert(
       calls[0].terminated === 1 && el.scriptHandle === null,
-      'dryRun releases a kept animated worker',
+      'dryRun releases its worker',
     );
     assert(el.__tlAiSource === undefined, 'dryRun leaves sceneSource untouched');
   }
 
-  // 5. Load failure still rolls back to the previous scene.
+  // 7. Load failure still rolls back to the previous scene.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -302,13 +348,16 @@ async function run(): Promise<void> {
     );
     assert(el.__tlAiSource === BASE, 'sceneSource rolls back on load failure');
     assert(
-      calls.length === 2 && calls[1].script === BASE && loads.at(-1)?.__from === BASE,
-      'previous scene is recompiled and restored',
+      calls.length === 2 && calls[1].script === BASE,
+      'previous scene is recompiled for the rollback',
     );
     assert(!el.__tlAiHistory?.length, 'failed edit is not pushed to history');
+    await tick();
+    await tick();
+    assert(loads.at(-1)?.__from === BASE, 'previous scene is restored');
   }
 
-  // 6. A load superseded mid-commit rejects and rolls back.
+  // 8. A load superseded mid-commit rejects and rolls back.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -330,7 +379,7 @@ async function run(): Promise<void> {
     );
   }
 
-  // 7. Abort during the dry run terminates the worker; nothing loads.
+  // 9. Abort during the dry run terminates the worker; nothing loads.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -348,57 +397,44 @@ async function run(): Promise<void> {
     }
     assert(rejected.includes('user cancelled'), 'abort rejects editScene');
     assert(
-      calls.length === 1 && calls[0].terminated >= 1 && loads.length === 0,
+      calls.length === 1 && calls[0].terminated === 1 && loads.length === 0,
       'aborted dry run terminates its worker and loads nothing',
     );
   }
 
-  // 8. Stale precompiled models are never applied.
+  // 10. Stale precompiled models are never applied.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
     const dry = await dryRunCompile(el, ANIMATED);
     await executeCompiled(el, WITH_LAMP, dry.compiled);
     assert(
-      calls.length === 2 && calls[1].script === WITH_LAMP,
+      calls.length === 2 &&
+        calls[1].script === WITH_LAMP &&
+        loads.at(-1)?.__from === WITH_LAMP,
       'code mismatch recompiles the executed script',
-    );
-    assert(
-      calls[0].terminated === 1 && loads.at(-1)?.__from === WITH_LAMP,
-      'mismatched precompiled worker is released, fresh model loaded',
     );
 
     calls.length = 0;
-    const dry2 = await dryRunCompile(el, ANIMATED);
+    const dry2 = await dryRunCompile(el, WITH_LAMP);
     el.sandboxLimits = {timeoutMs: 1234};
-    await executeCompiled(el, ANIMATED, dry2.compiled);
-    assert(
-      calls.length === 2 &&
-        calls[1].script === ANIMATED &&
-        calls[0].terminated === 1,
-      'changed sandbox limits invalidate (and release) the precompiled model',
-    );
+    await executeCompiled(el, WITH_LAMP, dry2.compiled);
+    assert(calls.length === 2, 'changed sandbox limits invalidate the model');
     el.sandboxLimits = null;
 
     calls.length = 0;
-    const dry2b = await dryRunCompile(el, ANIMATED);
+    const dry2b = await dryRunCompile(el, WITH_LAMP);
     el.scriptKits = ['cad'];
-    await executeCompiled(el, ANIMATED, dry2b.compiled);
-    assert(
-      calls.length === 2 && calls[0].terminated === 1,
-      'changed kits invalidate (and release) the precompiled model',
-    );
+    await executeCompiled(el, WITH_LAMP, dry2b.compiled);
+    assert(calls.length === 2, 'changed kits invalidate the model');
     delete el.scriptKits;
 
     calls.length = 0;
-    const dry2c = await dryRunCompile(el, ANIMATED);
+    const dry2c = await dryRunCompile(el, WITH_LAMP);
     el.__tlTex.pack = new Map([['wood', {spec: {size: 4}, rgba: new Uint8Array(64)}]]);
-    await executeCompiled(el, ANIMATED, dry2c.compiled);
+    await executeCompiled(el, WITH_LAMP, dry2c.compiled);
     el.__tlTex.pack = new Map();
-    assert(
-      calls.length === 2 && calls[0].terminated === 1,
-      'a changed texture pack invalidates (and releases) the precompiled model',
-    );
+    assert(calls.length === 2, 'a changed texture pack invalidates the model');
 
     calls.length = 0;
     const dry3 = await dryRunCompile(el, WITH_LAMP);
@@ -419,9 +455,26 @@ async function run(): Promise<void> {
       calls.length === 2 && calls[1].script === BASE && loads.at(-1)?.__from === BASE,
       'script host ignores a stash for different code',
     );
+
+    // Capability denied: nothing loads and the stash is dropped.
+    calls.length = 0;
+    const before = loads.length;
+    const dry5 = await dryRunCompile(el, WITH_LAMP);
+    el.denyScripts = true;
+    let denied = false;
+    try {
+      await executeCompiled(el, WITH_LAMP, dry5.compiled);
+    } catch {
+      denied = true;
+    }
+    el.denyScripts = false;
+    assert(
+      denied && loads.length === before && el.__tlPrecompiledScript === undefined,
+      'capability-denied executeScript applies nothing and drops the stash',
+    );
   }
 
-  // 9. Hosts without the precompiled path (custom executeScript) still work.
+  // 11. Hosts without the precompiled path (custom executeScript) still work.
   {
     calls.length = 0;
     const {el} = hostElement();
@@ -430,16 +483,15 @@ async function run(): Promise<void> {
       executed.push(s);
       return Promise.resolve();
     };
-    aiPlugin.onElementConnected!(el); // no-op (already installed)
     const res = await editScene(el, 'spin it', {provider: provider([ANIMATED])});
     assert(res.applied && executed[0] === ANIMATED, 'custom executeScript is used');
     assert(
-      calls[0].terminated === 1 && el.__tlPrecompiledScript === undefined,
-      'unconsumed precompiled stash is released',
+      el.__tlPrecompiledScript === undefined,
+      'an unconsumed precompiled stash is dropped',
     );
   }
 
-  // 10. compileFromImage: one compile per accepted candidate.
+  // 12. compileFromImage: one compile per accepted candidate.
   {
     calls.length = 0;
     const {el, loads} = hostElement();
@@ -469,10 +521,6 @@ async function run(): Promise<void> {
     });
     assert(res2.applied && res2.repairs === 1, 'compileFromImage repair accepted');
     assert(calls.length === 2, 'one compile per image candidate');
-    assert(
-      calls[1].terminated === 0 && el.scriptHandle !== null,
-      'animated image scene keeps its live worker',
-    );
 
     calls.length = 0;
     const res3 = await compileFromImage(el, png, {
@@ -494,9 +542,39 @@ async function run(): Promise<void> {
       !res4.applied && el.__tlAiSource === prev,
       'compileFromImage load failure rolls back',
     );
+    await tick();
+    await tick();
+
+    // Visual turns render a copy; the live scene loads the untouched model.
+    calls.length = 0;
+    loads.length = 0;
+    const seen: any[] = [];
+    const res5 = await compileFromImage(el, png, {
+      provider: provider([WITH_LAMP, WITH_LAMP]),
+      visualTurns: 1,
+      renderComparison: async (_code: string, model: any) => {
+        seen.push(model);
+        // A hostile renderer: mutate the JSON and detach the buffer.
+        model.gltf.nodes.length = 0;
+        structuredClone(model.bin, {transfer: [model.bin]});
+        return 'data:image/png;base64,iVBORw0KGgo=';
+      },
+    });
+    assert(res5.applied, 'compileFromImage with visualTurns applies');
+    assert(
+      calls.length === 1 && seen.length === 1,
+      'visual turn renders the candidate once (unchanged reply: no recompile)',
+    );
+    assert(
+      loads.length === 1 &&
+        seen[0] !== loads[0] &&
+        loads[0].gltf.nodes.length === 2 &&
+        loads[0].bin.byteLength === 8,
+      'the comparison renderer gets a copy; the live load is untouched',
+    );
   }
 
-  // 11. `cad` is a sandbox kit add-on.
+  // 13. `cad` is a sandbox kit add-on.
   {
     const engine = 'https://cdn.example.com/dist/three-live.min.js';
     assert(
@@ -538,6 +616,7 @@ async function run(): Promise<void> {
       terminate() {}
     };
     setSandboxEngineSrc(engine);
+    let lastHandle: any = null;
     const runKits = async (kits: string[]) => {
       let error = '';
       const handle = await authorScriptRunner
@@ -555,6 +634,7 @@ async function run(): Promise<void> {
         .catch((e: Error) => {
           error ||= e.message;
         });
+      lastHandle = handle;
       (handle as any)?.terminate?.();
       return error;
     };
@@ -566,6 +646,10 @@ async function run(): Promise<void> {
           src.includes('https://cdn.example.com/dist/three-live-cad.min.js') &&
           src.includes('https://cdn.example.com/dist/three-live-kits.min.js'),
         "kits: ['all','cad'] loads three-live-kits.min.js and three-live-cad.min.js in the worker",
+      );
+      assert(
+        lastHandle?.reportsDone === true,
+        'the sandbox runner handle advertises onDone (DONE) support',
       );
       const before = workers;
       const unknown = await runKits(['all', 'rocketry']);

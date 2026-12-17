@@ -55,10 +55,14 @@ export interface ScriptExecutionCallbacks {
   onUpdateTransforms?: (transforms: any) => void;
   onError?: (err: Error) => void;
   onToast?: (message: string) => void;
+  /** The script finished (after its last model / transforms); the sandbox is retired. */
+  onDone?: () => void;
 }
 
 export interface ScriptExecutionHandle {
   terminate: () => void;
+  /** The runner calls `onDone` once the script has finished. */
+  reportsDone?: boolean;
 }
 
 /**
@@ -1596,6 +1600,7 @@ function dispatchValidatedSandboxMessage(
       // The script has finished and flushed every frame it is going to
       // send, so the sandbox can be retired.
       shutdown();
+      callbacks.onDone?.();
       return;
     case 'ERROR':
       shutdown();
@@ -1805,7 +1810,7 @@ function executeInSandboxIframe(
     throw error;
   }
   container.appendChild(iframe);
-  return {terminate: shutdown};
+  return {terminate: shutdown, reportsDone: true};
 }
 
 function runSandboxedJob(
@@ -2058,6 +2063,7 @@ function runSandboxedJob(
       cancelled = true;
       activeShutdown();
     },
+    reportsDone: true,
   });
 }
 

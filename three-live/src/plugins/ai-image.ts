@@ -985,22 +985,8 @@ export async function compileFromImage(
     model: unknown;
     compiled?: CompiledScene;
   } | null = null;
-  // Sandbox compiles still referenced (active / best candidate), reused for
-  // the final hot-swap; superseded ones are released right away.
+  // The active candidate's sandbox compile, reused for the final hot-swap.
   let activeCompiled: CompiledScene | undefined;
-  const pool = new Set<CompiledScene>();
-  const prune = () => {
-    for (const c of pool) {
-      if (c === activeCompiled || c === bestCandidate?.compiled) continue;
-      pool.delete(c);
-      c.release();
-    }
-  };
-  const releaseAll = () => {
-    activeCompiled = undefined;
-    bestCandidate = bestCandidate && {...bestCandidate, compiled: undefined};
-    prune();
-  };
 
   const evalCandidate = async (
     candidate: string,
@@ -1034,7 +1020,6 @@ export async function compileFromImage(
         signal,
         'compileFromImage',
       );
-      if (res.compiled) pool.add(res.compiled);
       const warn = [...res.warnings];
       const summary = sceneSummary(res.model);
       if (
@@ -1044,7 +1029,6 @@ export async function compileFromImage(
         warn.push('[TL204] Node with userData.xr is missing a unique .name.');
       }
       if (summary.meshes === 0) {
-        prune();
         return {
           err: 'The generated scene contains no meshes.',
           warn,
@@ -1104,7 +1088,6 @@ export async function compileFromImage(
           };
         }
       }
-      prune();
       if (!error && warnings.length === 0) break;
       if (turn < maxRepairs) {
         repairs++;
@@ -1131,9 +1114,18 @@ export async function compileFromImage(
         code,
       });
       for (let vStep = 1; vStep <= visualTurns; vStep++) {
+        // A copy: renderers may detach `bin` or annotate the glTF JSON, and
+        // the original is what the live scene loads.
+        const m = activeModel as {gltf?: unknown; bin?: ArrayBuffer} | null;
+        const copy =
+          m instanceof ArrayBuffer
+            ? m.slice(0)
+            : m?.gltf
+              ? {...m, gltf: structuredClone(m.gltf), bin: m.bin?.slice(0)}
+              : m;
         const cmpUrl = options.renderComparison
-          ? await options.renderComparison(code, activeModel, imageUrl)
-          : await renderComparisonSheetDataUrl(el, code, activeModel, imageUrl);
+          ? await options.renderComparison(code, copy, imageUrl)
+          : await renderComparisonSheetDataUrl(el, code, copy, imageUrl);
         checkSig();
         if (!cmpUrl || !isAllowedImageUrl(cmpUrl)) break;
 
@@ -1176,16 +1168,12 @@ export async function compileFromImage(
             checkSig();
           }
         }
-        if (ev.err || ev.warn.length > warnings.length) {
-          prune();
-          break;
-        }
+        if (ev.err || ev.warn.length > warnings.length) break;
 
         code = candCode;
         warnings = ev.warn;
         activeModel = ev.model;
         activeCompiled = ev.compiled;
-        prune();
         visualTurnsUsed++;
         el.fireEvent?.('three-live-image-progress', {
           phase: 'visual',
@@ -1196,25 +1184,15 @@ export async function compileFromImage(
         });
       }
     }
-  } catch (e: unknown) {
-    releaseAll();
-    throw e;
   } finally {
     options.signal?.removeEventListener('abort', onOuterAbort);
     if (el.__tlAiAbort === ctrl) el.__tlAiAbort = null;
   }
 
-  const finalCompiled = error ? undefined : activeCompiled;
-  activeCompiled = finalCompiled;
-  bestCandidate = null;
-  prune();
-  if (error || options.dryRun) {
-    releaseAll();
-  } else {
+  if (!error && !options.dryRun) {
     try {
       // Loads the validated dry-run model instead of compiling `code` again.
-      await executeCompiled(el, code, finalCompiled);
-      pool.clear();
+      await executeCompiled(el, code, activeCompiled);
       if (prevSource.trim()) {
         const history: string[] = (el.__tlAiHistory ??= []);
         history.push(prevSource);

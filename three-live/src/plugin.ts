@@ -946,8 +946,8 @@ export interface PostProcessingControllerLike {
  * sandbox, e.g. by `editScene()` / `compileFromImage()` dry runs. Stashed
  * one-shot on the element as `__tlPrecompiledScript` right before
  * `el.executeScript(code)` so the script host loads `model` instead of
- * compiling `code` a second time. Ignored (and released) unless `code`
- * matches the executed script exactly.
+ * compiling `code` a second time. Ignored unless `code` (and `sandbox`) match
+ * the executed script exactly.
  */
 export interface PrecompiledScript {
   readonly code: string;
@@ -955,13 +955,6 @@ export interface PrecompiledScript {
   readonly model: unknown;
   /** Sandbox mode the model was compiled in. */
   readonly sandbox?: string;
-  /** Live worker handle (animated scenes that stream transforms), if kept. */
-  readonly handle?: {terminate(): void} | null;
-  /** Routes the kept worker's live callbacks to the element. */
-  // tslint:disable-next-line:no-any Script runner callback shapes.
-  bind?(callbacks: {onUpdateTransforms?: (t: any) => void; onError?: (e: Error) => void; onToast?: (m: string) => void}): void;
-  /** Terminates the kept worker (no-op once the host adopted it). */
-  release(): void;
 }
 
 /** Shared cross-bundle script & sandbox-limits host for `ThreeLiveElement`. */

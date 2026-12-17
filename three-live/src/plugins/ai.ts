@@ -746,7 +746,11 @@ function compileInputs(el: AIEditableElement): unknown[] {
   ];
 }
 
-/** Compiles `script` in the element's sandbox without touching the live scene. */
+/**
+ * Compiles `script` in the element's sandbox without touching the live scene.
+ * Resolves once the script has finished (DONE), so an error raised after the
+ * first model still rejects, as it did when the edit was compiled again.
+ */
 export function dryRunCompile(
   el: AIEditableElement,
   script: string,
@@ -768,28 +772,20 @@ export function dryRunCompile(
     );
   }
   const warnings: string[] = [];
-  const texEl = el as unknown as AITextureElement;
   return new Promise((resolve, reject) => {
-    let handle: {terminate?: () => void} | void;
+    let handle: {terminate?: () => void; reportsDone?: boolean} | void;
+    let started = false;
+    let scriptDone = false;
     let done = false;
-    let released = false;
-    let sawTransforms = false;
-    // Live callbacks of a kept (animated) worker, routed by the host on commit.
-    // tslint:disable-next-line:no-any Script runner callback shapes.
-    let live: {onUpdateTransforms?: (t: any) => void; onError?: (e: Error) => void; onToast?: (m: string) => void} | null = null;
-    const terminate = () => {
-      if (released) return;
-      released = true;
-      try {
-        handle?.terminate?.();
-      } catch {}
-    };
-    const finish = (fn: () => void, keep = false) => {
+    let model: unknown;
+    const finish = (fn: () => void) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (!keep) terminate();
+      try {
+        handle?.terminate?.();
+      } catch {}
       fn();
     };
     const inputs = compileInputs(el);
@@ -814,45 +810,42 @@ export function dryRunCompile(
         ),
       dryRunTimeoutMs,
     );
+    // Accept the model once the script is DONE (runners that report it), so
+    // an ERROR after the first model still rejects; other runners at once.
+    const settle = () =>
+      model === undefined ||
+      !started ||
+      (handle?.reportsDone && !scriptDone) ||
+      finish(() =>
+        resolve({
+          model,
+          warnings,
+          compiled: {code: script, model, sandbox, inputs},
+        }),
+      );
     if (signal?.aborted) return onAbort();
     signal?.addEventListener('abort', onAbort, {once: true});
-    const onModelReady = (model: unknown) => {
-      // Keep the worker only for scenes that keep animating after the first
-      // frame; static scenes are done once the model is ready.
-      const keep = /\banimate\b/.test(script) || sawTransforms;
-      const compiled: CompiledScene = {
-        code: script,
-        model,
-        sandbox,
-        inputs,
-        handle: keep ? {terminate} : null,
-        bind: (cb) => {
-          live = cb;
-        },
-        release: terminate,
-      };
-      finish(() => resolve({model, warnings, compiled}), keep);
-    };
     Promise.resolve(
       // The pack must ride along so the reused model matches executeScript().
-      withElementTexturePack(texEl, () =>
+      withElementTexturePack(el as unknown as AITextureElement, () =>
         getSharedRegistry().scriptRunner.execute(
           script,
           sandbox,
           {
-            onModelReady,
-            onUpdateTransforms: (t: unknown) => {
-              sawTransforms = true;
-              live?.onUpdateTransforms?.(t);
+            onModelReady: (m: unknown) => {
+              model = m;
+              settle();
             },
-            onError: (err: Error) => {
-              const e = err instanceof Error ? err : new Error(String(err));
-              if (done) live?.onError?.(e);
-              else finish(() => reject(e));
+            onDone: () => {
+              scriptDone = true;
+              settle();
             },
+            onError: (err: Error) =>
+              finish(() =>
+                reject(err instanceof Error ? err : new Error(String(err))),
+              ),
             onToast: (msg: string) => {
-              if (done) live?.onToast?.(String(msg));
-              else if (warnings.length < 20) warnings.push(String(msg));
+              if (warnings.length < 20) warnings.push(String(msg));
             },
           },
           {
@@ -868,10 +861,9 @@ export function dryRunCompile(
     ).then(
       (h) => {
         handle = h;
-        if (released) {
-          released = false;
-          terminate();
-        }
+        started = true;
+        if (done) h?.terminate?.();
+        else settle();
       },
       (err) =>
         finish(() =>
@@ -896,22 +888,19 @@ export async function executeCompiled(
   compiled?: CompiledScene | null,
 ): Promise<unknown> {
   const now = compileInputs(el);
-  const usable =
-    !!compiled &&
+  el.__tlPrecompiledScript =
+    compiled &&
     compiled.code === code &&
     compiled.model != null &&
     compiled.inputs.length === now.length &&
-    compiled.inputs.every((v, i) => v === now[i]);
-  if (!usable) compiled?.release();
-  el.__tlPrecompiledScript = usable ? compiled : undefined;
+    compiled.inputs.every((v, i) => v === now[i])
+      ? compiled
+      : undefined;
   try {
     return await el.executeScript(code);
   } finally {
     // Not consumed (no script host, capability denied, custom executeScript).
-    if (compiled && el.__tlPrecompiledScript === compiled) {
-      el.__tlPrecompiledScript = undefined;
-      compiled.release();
-    }
+    el.__tlPrecompiledScript = undefined;
   }
 }
 
@@ -1056,7 +1045,6 @@ export async function editScene(
   let compiled: CompiledScene | undefined;
   try {
     for (let turn = 0; turn <= maxRepairs; turn++) {
-      compiled?.release();
       compiled = undefined;
       const reply = await provider.complete({messages, signal});
       if (signal.aborted) throw signal.reason;
@@ -1114,17 +1102,12 @@ export async function editScene(
         );
       }
     }
-  } catch (e: unknown) {
-    compiled?.release();
-    throw e;
   } finally {
     options.signal?.removeEventListener('abort', onOuterAbort);
     if (el.__tlAiAbort === ctrl) el.__tlAiAbort = null;
   }
 
-  if (error || options.dryRun) {
-    compiled?.release();
-  } else {
+  if (!error && !options.dryRun) {
     try {
       // Loads the validated dry-run model instead of compiling `code` again.
       await executeCompiled(el, code, compiled);

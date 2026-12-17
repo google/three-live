@@ -211,15 +211,13 @@ const scriptHostImpl: ScriptElementHost = {
       const error = err instanceof Error ? err : new Error(String(err));
       el.showToast(error.message);
       el.emitError(error, 'security');
-      takePrecompiled(el, script)?.release();
       return Promise.reject(error);
     }
     const precompiled = takePrecompiled(el, script);
     if (precompiled) {
       return runWithScriptRunner(el, (_runner, callbacks) => {
-        precompiled.bind?.(callbacks);
         callbacks.onModelReady(precompiled.model);
-        return Promise.resolve(precompiled.handle ?? undefined);
+        return Promise.resolve();
       });
     }
     return runWithScriptRunner(el, (runner, callbacks) =>
@@ -235,24 +233,18 @@ const scriptHostImpl: ScriptElementHost = {
 
 /**
  * Consumes the one-shot `__tlPrecompiledScript` stash. Returns it only when it
- * was compiled from exactly `script` in the element's current sandbox mode;
- * any other stash is released so a stale model is never applied.
+ * was compiled from exactly `script` in the element's current sandbox mode, so
+ * a stale model is never applied.
  */
 function takePrecompiled(el: any, script: string): PrecompiledScript | null {
   const pre: PrecompiledScript | undefined = el.__tlPrecompiledScript;
-  if (!pre) return null;
   el.__tlPrecompiledScript = undefined;
-  if (
+  return pre &&
     pre.code === script &&
     pre.model != null &&
     (pre.sandbox ?? 'worker') === (el.sandbox ?? 'worker')
-  ) {
-    return pre;
-  }
-  try {
-    pre.release();
-  } catch {}
-  return null;
+    ? pre
+    : null;
 }
 
 export function installScriptHost(): void {
