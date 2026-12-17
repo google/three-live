@@ -489,6 +489,7 @@ export {
   type WalkthroughAction,
   type WalkthroughArrowKeysMode,
   type WalkthroughBookmark,
+  type WalkthroughBookmarkInput,
   type WalkthroughCollisionMode,
   type WalkthroughHostElement,
   type WalkthroughInteractKind,

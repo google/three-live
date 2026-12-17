@@ -296,6 +296,7 @@ constructor(
 
   var activeBookmarkIndex: Int? = null
     private set
+  private var hasCameraStartPose = false
 
   // Moving-platform riding state
   private var supportingNodeIndex = -1
@@ -747,10 +748,40 @@ constructor(
     return max(0.2, min(20.0, v * scale))
   }
 
-  fun setNavigationMode(newMode: WalkthroughNavigationMode) {
+  /**
+   * Seeds the first-person heading (and optionally pitch) from an active orbit camera in model
+   * space, undoing any turntable yaw so Orbit -> Walk/Fly faces the same horizontal direction.
+   */
+  @JvmOverloads
+  fun seedFromOrbit(orbit: OrbitCameraState, includePitch: Boolean = false) {
+    val rawYaw = Math.toDegrees(orbit.theta - orbit.turntableRad)
+    if (rawYaw.isFinite()) {
+      pose.yawDeg = if (rawYaw == 0.0) 0.0 else rawYaw
+    }
+    if (includePitch && orbit.phi.isFinite()) {
+      // `OrbitCameraState.phi` is elevation above horizon; looking down (+phi) maps to -pitch.
+      val rawPitch = (-Math.toDegrees(orbit.phi)).coerceIn(-85.0, 85.0)
+      pose.pitchDeg = if (rawPitch == 0.0) 0.0 else rawPitch
+    } else {
+      pose.pitchDeg = 0.0
+    }
+  }
+
+  /**
+   * Switches navigation mode, optionally seeding heading (and pitch for [WalkthroughNavigationMode.FLY])
+   * from [fromOrbit] when entering Walk/Fly without an explicit `camera-start` pose.
+   */
+  @JvmOverloads
+  fun setNavigationMode(
+    newMode: WalkthroughNavigationMode,
+    fromOrbit: OrbitCameraState? = null,
+  ) {
     val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
     mode = newMode
     pose.flying = (newMode == WalkthroughNavigationMode.FLY)
+    if (wasOrbit && mode != WalkthroughNavigationMode.ORBIT && fromOrbit != null && !hasCameraStartPose) {
+      seedFromOrbit(fromOrbit, includePitch = (mode == WalkthroughNavigationMode.FLY))
+    }
     if (pose.flying) {
       pose.grounded = false
       pose.vy = 0.0
@@ -901,6 +932,7 @@ constructor(
       yawDeg = tokens.getOrNull(3),
       pitchDeg = tokens.getOrNull(4),
     )
+    hasCameraStartPose = true
     return true
   }
 

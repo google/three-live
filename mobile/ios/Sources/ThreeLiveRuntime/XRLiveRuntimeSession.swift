@@ -242,9 +242,13 @@ public struct XRAmbientOcclusionOptions: Sendable, Equatable {
   }
 }
 
-/// Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`
+/// Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`,
+/// `asset.extras.bookmarks`, or node-level `extras.bookmark` markers
 /// (cross-platform parity with `WalkthroughBookmark` in `three-live/src/plugins/walkthrough.ts`).
 public struct CameraBookmark: Sendable, Equatable {
+  public static let defaultEyeHeight: Double = 1.65
+  public static let maxPitchDeg: Double = 85.0
+
   public var name: String
   public var position: SIMD3<Double>
   public var yawDeg: Double?
@@ -260,6 +264,78 @@ public struct CameraBookmark: Sendable, Equatable {
     self.position = position
     self.yawDeg = yawDeg
     self.pitchDeg = pitchDeg
+  }
+
+  /// Normalizes a bookmark from `position` (foot/floor height) or `eyePosition` (eye height),
+  /// deriving missing `yawDeg`/`pitchDeg` from `target` using the canonical `-Z` forward convention.
+  public static func normalized(
+    name: String,
+    position: SIMD3<Double>? = nil,
+    eyePosition: SIMD3<Double>? = nil,
+    yawDeg: Double? = nil,
+    pitchDeg: Double? = nil,
+    target: SIMD3<Double>? = nil,
+    eyeHeight: Double = defaultEyeHeight
+  ) -> CameraBookmark? {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let eyeH = (eyeHeight.isFinite && eyeHeight > 0) ? eyeHeight : Self.defaultEyeHeight
+    let footPos: SIMD3<Double>
+    let eyeY: Double
+    if let p = position, p.x.isFinite, p.y.isFinite, p.z.isFinite {
+      footPos = p
+      eyeY = p.y + eyeH
+    } else if let e = eyePosition, e.x.isFinite, e.y.isFinite, e.z.isFinite {
+      footPos = SIMD3<Double>(e.x, e.y - eyeH, e.z)
+      eyeY = e.y
+    } else {
+      return nil
+    }
+    var resolvedYaw: Double? = (yawDeg != nil && yawDeg!.isFinite) ? yawDeg : nil
+    var resolvedPitch: Double? =
+      (pitchDeg != nil && pitchDeg!.isFinite)
+      ? max(-Self.maxPitchDeg, min(Self.maxPitchDeg, pitchDeg!)) : nil
+    if (resolvedYaw == nil || resolvedPitch == nil),
+      let t = target, t.x.isFinite, t.y.isFinite, t.z.isFinite
+    {
+      let dx = t.x - footPos.x
+      let dy = t.y - eyeY
+      let dz = t.z - footPos.z
+      let horiz = hypot(dx, dz)
+      if dx * dx + dy * dy + dz * dz > 1e-12 {
+        if resolvedYaw == nil && horiz > 1e-6 {
+          let y = atan2(-dx, -dz) * 180.0 / .pi
+          resolvedYaw = (y == 0) ? 0 : y
+        }
+        if resolvedPitch == nil {
+          let p = max(-Self.maxPitchDeg, min(Self.maxPitchDeg, atan2(dy, horiz) * 180.0 / .pi))
+          resolvedPitch = (p == 0) ? 0 : p
+        }
+      }
+    }
+    return CameraBookmark(
+      name: trimmed,
+      position: footPos,
+      yawDeg: resolvedYaw,
+      pitchDeg: resolvedPitch
+    )
+  }
+
+  /// Convenience factory deriving `yawDeg`/`pitchDeg` to look at `target`.
+  public static func fromTarget(
+    name: String,
+    position: SIMD3<Double>,
+    target: SIMD3<Double>,
+    isEyePosition: Bool = false,
+    eyeHeight: Double = defaultEyeHeight
+  ) -> CameraBookmark? {
+    normalized(
+      name: name,
+      position: isEyePosition ? nil : position,
+      eyePosition: isEyePosition ? position : nil,
+      target: target,
+      eyeHeight: eyeHeight
+    )
   }
 }
 
@@ -1286,6 +1362,50 @@ public final class XRLiveRuntimeSession {
       }
       return nil
     }
+    var parsedBookmarks: [CameraBookmark] = []
+    var seenBookmarkNames = Set<String>()
+    let readBookmarkVec3: (Any?) -> SIMD3<Double>? = { val in
+      guard let arr = XRJSON.array(val), arr.count >= 3,
+        let x = XRJSON.number(arr[0]), x.isFinite,
+        let y = XRJSON.number(arr[1]), y.isFinite,
+        let z = XRJSON.number(arr[2]), z.isFinite
+      else { return nil }
+      return SIMD3<Double>(x, y, z)
+    }
+    let appendParsedBookmark: (Any, SIMD3<Double>?, String?) -> Void = {
+      raw, fallbackPos, fallbackName in
+      guard parsedBookmarks.count < 64 else { return }
+      let bmObj: [String: Any]
+      if let dict = XRJSON.object(raw) {
+        bmObj = dict
+      } else if XRJSON.bool(raw) == true, let fn = fallbackName {
+        bmObj = ["name": fn]
+      } else {
+        return
+      }
+      let rawName = XRJSON.string(bmObj["name"]) ?? fallbackName ?? ""
+      let pos = readBookmarkVec3(bmObj["position"])
+      let eyePos = readBookmarkVec3(bmObj["eyePosition"])
+      let target = readBookmarkVec3(bmObj["target"])
+      let rawYaw = XRJSON.number(bmObj["yawDeg"]) ?? XRJSON.number(bmObj["yaw"])
+      let rawPitch = XRJSON.number(bmObj["pitchDeg"]) ?? XRJSON.number(bmObj["pitch"])
+      let resolvedPos = pos ?? (eyePos == nil ? fallbackPos : nil)
+      guard
+        let normalized = CameraBookmark.normalized(
+          name: rawName,
+          position: resolvedPos,
+          eyePosition: eyePos,
+          yawDeg: rawYaw,
+          pitchDeg: rawPitch,
+          target: target
+        )
+      else { return }
+      let key = normalized.name.lowercased()
+      guard !seenBookmarkNames.contains(key) else { return }
+      seenBookmarkNames.insert(key)
+      parsedBookmarks.append(normalized)
+    }
+
     var sceneHasBloomKey = false
     if let rawScenes = XRJSON.array(root["scenes"]), !rawScenes.isEmpty {
       let rawSi = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
@@ -1294,26 +1414,8 @@ public final class XRLiveRuntimeSession {
         let sceneExtras = XRJSON.object(sceneObj["extras"])
       {
         if let rawBookmarks = XRJSON.array(sceneExtras["bookmarks"]) {
-          for raw in rawBookmarks.prefix(64) {
-            guard let bm = XRJSON.object(raw),
-              let name = XRJSON.string(bm["name"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty,
-              let posArr = XRJSON.array(bm["position"]), posArr.count >= 3,
-              let px = XRJSON.number(posArr[0]), px.isFinite,
-              let py = XRJSON.number(posArr[1]), py.isFinite,
-              let pz = XRJSON.number(posArr[2]), pz.isFinite
-            else { continue }
-            let rawYaw = XRJSON.number(bm["yawDeg"]) ?? XRJSON.number(bm["yaw"])
-            let rawPitch = XRJSON.number(bm["pitchDeg"]) ?? XRJSON.number(bm["pitch"])
-            let yaw = (rawYaw != nil && rawYaw!.isFinite) ? rawYaw : nil
-            let pitch = (rawPitch != nil && rawPitch!.isFinite) ? max(-85.0, min(85.0, rawPitch!)) : nil
-            cameraBookmarks.append(
-              CameraBookmark(
-                name: name,
-                position: SIMD3<Double>(px, py, pz),
-                yawDeg: yaw,
-                pitchDeg: pitch
-              ))
+          for raw in rawBookmarks {
+            appendParsedBookmark(raw, nil, nil)
           }
         }
         if let tlObj = XRJSON.object(sceneExtras["threeLive"]),
@@ -1351,6 +1453,11 @@ public final class XRLiveRuntimeSession {
     if let asset = XRJSON.object(root["asset"]) {
       isAuthoredAsset = XRJSON.string(asset["generator"]) == "ThreeLiveConvert"
       if let assetExtras = XRJSON.object(asset["extras"]) {
+        if let rawAssetBookmarks = XRJSON.array(assetExtras["bookmarks"]) {
+          for raw in rawAssetBookmarks {
+            appendParsedBookmark(raw, nil, nil)
+          }
+        }
         if let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
           envInt.isFinite,
           abs(envInt - 1.0) > 1e-4
@@ -1367,6 +1474,23 @@ public final class XRLiveRuntimeSession {
         }
       }
     }
+    for (i, raw) in rawNodes.enumerated() {
+      guard parsedBookmarks.count < 64 else { break }
+      guard let n = XRJSON.object(raw),
+        let nExtras = XRJSON.object(n["extras"]),
+        let bMeta = nExtras["bookmark"],
+        !(bMeta is NSNull),
+        XRJSON.bool(bMeta) != false
+      else { continue }
+      let worldT = XRSpatialMath.decompose(worldMatrix(of: i)).translation
+      let nodePos = SIMD3<Double>(Double(worldT.x), Double(worldT.y), Double(worldT.z))
+      let trimmedNodeName = nodes[i].name?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let fallbackName =
+        (trimmedNodeName != nil && !trimmedNodeName!.isEmpty)
+        ? trimmedNodeName! : "View \(parsedBookmarks.count + 1)"
+      appendParsedBookmark(bMeta, nodePos, fallbackName)
+    }
+    cameraBookmarks = parsedBookmarks
     if let scenes = XRJSON.array(root["scenes"]), !scenes.isEmpty {
       let rawIdx = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
       let sIdx = (rawIdx >= 0 && rawIdx < scenes.count) ? rawIdx : 0

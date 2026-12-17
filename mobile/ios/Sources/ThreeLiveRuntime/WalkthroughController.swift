@@ -345,6 +345,7 @@ public final class WalkthroughController {
   // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
   private var bookmarks: [CameraBookmark] = []
   public private(set) var activeBookmarkIndex: Int?
+  private var hasCameraStartPose = false
 
   // Moving-platform riding state
   private var supportingNodeIndex: Int = -1
@@ -902,10 +903,38 @@ public final class WalkthroughController {
     return max(0.2, min(20.0, val * scale))
   }
 
+  /// Seeds the first-person heading (and optionally pitch) from an active orbit camera in model
+  /// space, undoing any turntable yaw so Orbit -> Walk/Fly faces the same horizontal direction.
+  public func seedFromOrbit(_ orbit: XROrbitCameraState, includePitch: Bool = false) {
+    let rawYaw = (orbit.theta - orbit.turntable) * 180.0 / .pi
+    if rawYaw.isFinite {
+      pose.yawDeg = (rawYaw == 0) ? 0 : rawYaw
+    }
+    if includePitch && orbit.phi.isFinite {
+      // `XROrbitCameraState.phi` is elevation above horizon; looking down (+phi) maps to -pitch.
+      let rawPitch = max(-85.0, min(85.0, -orbit.phi * 180.0 / .pi))
+      pose.pitchDeg = (rawPitch == 0) ? 0 : rawPitch
+    } else {
+      pose.pitchDeg = 0
+    }
+  }
+
   public func setNavigationMode(_ newMode: WalkthroughNavigationMode) {
+    setNavigationMode(newMode, fromOrbit: nil)
+  }
+
+  /// Switches navigation mode, optionally seeding heading (and pitch for `.fly`) from the active
+  /// orbit camera when entering Walk/Fly without an explicit `camera-start` pose.
+  public func setNavigationMode(
+    _ newMode: WalkthroughNavigationMode,
+    fromOrbit orbit: XROrbitCameraState?
+  ) {
     let wasOrbit = (mode == .orbit)
     mode = newMode
     pose.flying = (newMode == .fly)
+    if wasOrbit && mode != .orbit, let orbit = orbit, !hasCameraStartPose {
+      seedFromOrbit(orbit, includePitch: mode == .fly)
+    }
     if pose.flying {
       pose.grounded = false
       pose.vy = 0
@@ -1050,6 +1079,7 @@ public final class WalkthroughController {
       yawDeg: tokens.count >= 4 ? tokens[3] : nil,
       pitchDeg: tokens.count >= 5 ? tokens[4] : nil
     )
+    hasCameraStartPose = true
     return true
   }
 

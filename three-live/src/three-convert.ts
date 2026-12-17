@@ -1437,6 +1437,106 @@ function resolveProceduralAnimate(
  * 3D/cube/video textures, empty `CanvasTexture`, `SkinnedMesh` weights).
  */
 // tslint:disable-next-line:no-any Dynamic Three.js scene graph across realms.
+const BM_KEYS_RE = /^(name|position|eyePosition|yawDeg|yaw|pitchDeg|pitch|target)$/;
+const BM_LOOK_RE = /^(look_?at|look|dir(ection)?|aim|orientation|rotation|facing)$/i;
+const BM_POS_RE = /^(pos|eye(_?pos(ition)?)?|camera_?position|origin|location)$/i;
+const BM_POS_H = "Use 'position: [x, y, z]' (foot/floor height) or 'eyePosition: [x, y, z]' (eye height).";
+const BM_LOOK_H = "Use 'target: [x, y, z]' or 'yawDeg'/'pitchDeg'.";
+
+const isBmNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const readBmVec3 = (v: unknown): [number, number, number] | null =>
+  Array.isArray(v) && v.length >= 3 && isBmNum(v[0]) && isBmNum(v[1]) && isBmNum(v[2])
+    ? [v[0], v[1], v[2]]
+    : null;
+
+// tslint:disable-next-line:no-any Dynamic author bookmark objects.
+function normalizeBookmarkForExport(raw: any, fb?: [number, number, number]): any {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = {...raw};
+  const pos = readBmVec3(raw.position),
+    eye = readBmVec3(raw.eyePosition);
+  let foot = pos,
+    eyeY = pos ? pos[1] + 1.65 : 0;
+  if (!foot && eye) {
+    foot = [eye[0], eye[1] - 1.65, eye[2]];
+    eyeY = eye[1];
+    out.position = [...foot];
+    if (raw.position == null) delete out.eyePosition;
+  } else if (!foot && fb) {
+    foot = fb;
+    eyeY = fb[1] + 1.65;
+  }
+  const tgt = readBmVec3(raw.target);
+  if (foot && tgt) {
+    const hasY = isBmNum(raw.yawDeg) || isBmNum(raw.yaw),
+      hasP = isBmNum(raw.pitchDeg) || isBmNum(raw.pitch);
+    if (!hasY || !hasP) {
+      const dx = tgt[0] - foot[0],
+        dy = tgt[1] - eyeY,
+        dz = tgt[2] - foot[2],
+        h = Math.hypot(dx, dz);
+      if (dx * dx + dy * dy + dz * dz > 1e-12) {
+        if (!hasY && h > 1e-6) out.yawDeg = (Math.atan2(-dx, -dz) * 180) / Math.PI || 0;
+        if (!hasP) {
+          out.pitchDeg = Math.max(-85, Math.min(85, (Math.atan2(dy, h) * 180) / Math.PI)) || 0;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function validateBookmarkObj(
+  // tslint:disable-next-line:no-any Dynamic author bookmark objects.
+  raw: any,
+  label: string,
+  isNode: boolean,
+  fbName: string | undefined,
+  nodeName: string | undefined,
+  push: (d: LoweringDiagnostic) => void,
+): void {
+  const warn = (code: 'TL201' | 'TL202', sym: string, msg: string, hint: string) =>
+    push({
+      code,
+      severity: 'warning',
+      symbol: `bookmark:${label}:${sym}`,
+      nodeName,
+      message: `Bookmark ${label} ${msg}`,
+      hint,
+    });
+  if (isNode && raw === true) {
+    if (!fbName?.trim()) warn('TL202', 'name', "missing 'name'.", BM_POS_H);
+    warn('TL202', 'look', "omits 'yawDeg', 'yaw', and 'target'.", BM_LOOK_H);
+    return;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warn('TL202', 'obj', 'must be an object.', BM_POS_H);
+    return;
+  }
+  for (const k of Object.keys(raw)) {
+    if (!BM_KEYS_RE.test(k)) {
+      warn('TL201', k, `has unknown key '${k}'.`, BM_LOOK_RE.test(k) ? BM_LOOK_H : BM_POS_RE.test(k) ? BM_POS_H : BM_LOOK_H);
+    }
+  }
+  const nameOk = typeof raw.name === 'string' && raw.name.trim().length > 0;
+  if ((!isNode && !nameOk) || (isNode && (raw.name !== undefined ? !nameOk : !fbName?.trim()))) {
+    warn('TL202', 'name', "missing 'name'.", BM_POS_H);
+  }
+  const hasPos = raw.position !== undefined,
+    hasEye = raw.eyePosition !== undefined;
+  if (!isNode && !hasPos && !hasEye) warn('TL202', 'pos', "missing 'position' or 'eyePosition'.", BM_POS_H);
+  if (hasPos && hasEye) warn('TL202', 'bothPos', "specifies both 'position' and 'eyePosition'.", BM_POS_H);
+  for (const k of ['position', 'eyePosition', 'target'] as const) {
+    if (raw[k] !== undefined && !readBmVec3(raw[k])) warn('TL202', k, `has invalid '${k}'.`, BM_POS_H);
+  }
+  for (const k of ['yawDeg', 'yaw', 'pitchDeg', 'pitch'] as const) {
+    if (raw[k] !== undefined && !isBmNum(raw[k])) warn('TL202', k, `has invalid '${k}'.`, BM_LOOK_H);
+  }
+  if (raw.yawDeg === undefined && raw.yaw === undefined && raw.target === undefined) {
+    warn('TL202', 'look', "omits 'yawDeg', 'yaw', and 'target'.", BM_LOOK_H);
+  }
+}
+
 export function auditSceneForLowering(
   scene: any,
   options?: ConvertAnimOptions,
@@ -2051,10 +2151,31 @@ export function auditSceneForLowering(
         push({code, severity: 'warning', nodeName, message, hint}),
       !hasFullXrValidator,
     );
+    const rawNodeBm = obj !== scene ? obj.userData?.bookmark : undefined;
+    if (rawNodeBm !== undefined && rawNodeBm !== false && rawNodeBm !== null) {
+      validateBookmarkObj(rawNodeBm, `on node '${xrLabel}'`, true, nodeName, nodeName, push);
+    }
 
     if (Array.isArray(obj.children)) {
       for (let i = obj.children.length - 1; i >= 0; i--) {
         stack.push(obj.children[i]);
+      }
+    }
+  }
+
+  const rawSceneBms = scene.userData?.bookmarks;
+  if (rawSceneBms !== undefined) {
+    if (!Array.isArray(rawSceneBms)) {
+      push({
+        code: 'TL202',
+        severity: 'warning',
+        symbol: 'bookmark:bookmarks',
+        message: 'scene.userData.bookmarks must be an array.',
+        hint: BM_POS_H,
+      });
+    } else {
+      for (let i = 0; i < rawSceneBms.length; i++) {
+        validateBookmarkObj(rawSceneBms[i], `bookmarks[${i}]`, false, undefined, undefined, push);
       }
     }
   }
@@ -2418,7 +2539,8 @@ function serializeScene(
       if (
         anyN.isLight ||
         (anyN.color && anyN.intensity !== undefined) ||
-        typeof anyN._bakeAuthorGeometry === 'function'
+        typeof anyN._bakeAuthorGeometry === 'function' ||
+        Boolean((anyN.userData as {bookmark?: unknown} | undefined)?.bookmark)
       ) {
         needsMatrixWorld = true;
       }
@@ -4132,7 +4254,17 @@ function serializeScene(
           }
         : obj.userData;
       const safeExtras = toSafeExtrasJson(mergedUd);
-      if (safeExtras) node.extras = safeExtras;
+      if (safeExtras) {
+        node.extras = safeExtras;
+        if (safeExtras.bookmark && typeof safeExtras.bookmark === 'object' && !Array.isArray(safeExtras.bookmark)) {
+          // tslint:disable-next-line:no-any Dynamic Three.js matrixWorld elements.
+          const me = (obj as any).matrixWorld?.elements;
+          safeExtras.bookmark = normalizeBookmarkForExport(
+            safeExtras.bookmark,
+            me && isBmNum(me[12]) && isBmNum(me[13]) && isBmNum(me[14]) ? [me[12], me[13], me[14]] : [px, py, pz],
+          );
+        }
+      }
       if (mergedUd.xr) {
         const sceneCoreExt = buildSceneCoreExtension(mergedUd.xr);
         node.extensions = {
@@ -8921,7 +9053,9 @@ function serializeScene(
   // and scene-level bloom (EffectComposer/UnrealBloomPass + explicit userData.xr.bloom).
   const sceneExtras: Record<string, unknown> = {};
   if (Array.isArray((scene as {userData?: {bookmarks?: unknown[]}}).userData?.bookmarks)) {
-    sceneExtras.bookmarks = (scene as {userData?: {bookmarks?: unknown[]}}).userData!.bookmarks;
+    sceneExtras.bookmarks = (scene as {userData?: {bookmarks?: unknown[]}}).userData!.bookmarks.map(
+      (b) => normalizeBookmarkForExport(b),
+    );
   }
   const explicitCamOpts = (
     scene as {userData?: {threeLive?: {cameraOptions?: Record<string, unknown>}}}

@@ -22,7 +22,7 @@ import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/m
 import {getRegisteredPlugins, registerPlugin} from '../src/plugin';
 import {interactivityPlugin} from '../src/plugins/interactivity';
 import {THREE} from '../src/three-author';
-import {sceneToGLB} from '../src/three-convert';
+import {auditSceneForLowering, sceneToGLB} from '../src/three-convert';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {
@@ -3196,6 +3196,242 @@ check(
       resolveMeshNavHint({name: 'PrecedenceNode', nodeIndex: 2}, precGltf, 2) === false,
     'P1-5: Node ANDROID_xr_scenecore beats mesh.userData, empty xr.walkthrough does not shadow top walkthrough, and node.extras.walkable has highest precedence',
   );
+}
+
+// ── Walkthrough Bookmark Ergonomics & Orbit->Walk Defaults ──
+{
+  // 1. target fallback & eyePosition alias on raw GLB (default 1.65m and custom 1.8m eye-height)
+  const rawGltf = {
+    scene: 0,
+    scenes: [
+      {
+        extras: {
+          bookmarks: [
+            // position + target -> looking along -Z from eye (0, 1.65, 5) to (0, 1.65, 0) => yaw=0, pitch=0
+            {name: 'LookNegZ', position: [0, 0, 5], target: [0, 1.65, 0]},
+            // position + target along +X from eye (0, 1.65, 0) to (5, 1.65, 0) => yaw=-90, pitch=0
+            {name: 'LookPosX', position: [0, 0, 0], target: [5, 1.65, 0]},
+            // position + target along -X, 45deg down => eye (0, 1.65, 0) to (-2, -0.35, 0) => yaw=+90, pitch=-45
+            {name: 'LookNegXDown', position: [0, 0, 0], target: [-2, -0.35, 0]},
+            // eyePosition + target => footY = ey - eyeHeight; eye (1, 2.65, 4) -> target (1, 2.65, -1) => yaw=0, pitch=0
+            {name: 'EyeTarget', eyePosition: [1, 2.65, 4], target: [1, 2.65, -1]},
+            // explicit yawDeg overrides target yaw while pitchDeg is still derived
+            {name: 'PartialOverride', position: [0, 0, 0], yawDeg: 33, target: [0, 3.65, -2]},
+            // coincident target guard (distSq <= 1e-12) -> yawDeg & pitchDeg remain undefined
+            {name: 'Coincident', position: [1, 0, 2], target: [1, 1.65, 2]},
+            // vertical target guard (horiz <= 1e-6) -> yawDeg undefined, pitchDeg clamped to +85
+            {name: 'Overhead', position: [0, 0, 0], target: [0, 10, 0]},
+          ],
+        },
+      },
+    ],
+    nodes: [
+      {
+        name: 'MarkerNode',
+        translation: [0, 0, 4],
+        extras: {bookmark: {name: 'NodeTarget', target: [-4, 1.65, 4]}},
+      },
+    ],
+  };
+
+  const bmsDefault = extractWalkthroughBookmarks(rawGltf);
+  const byName = (list: ReturnType<typeof extractWalkthroughBookmarks>, n: string) =>
+    list.find((b) => b.name === n)!;
+  check(
+    bmsDefault.length === 8 &&
+      Math.abs((byName(bmsDefault, 'LookNegZ').yawDeg ?? NaN) - 0) < 1e-6 &&
+      Math.abs((byName(bmsDefault, 'LookNegZ').pitchDeg ?? NaN) - 0) < 1e-6 &&
+      Math.abs((byName(bmsDefault, 'LookPosX').yawDeg ?? NaN) - -90) < 1e-6 &&
+      Math.abs((byName(bmsDefault, 'LookNegXDown').yawDeg ?? NaN) - 90) < 1e-6 &&
+      Math.abs((byName(bmsDefault, 'LookNegXDown').pitchDeg ?? NaN) - -45) < 1e-4,
+    'extractWalkthroughBookmarks derives canonical yawDeg/pitchDeg from target',
+  );
+  const eyeBmDef = byName(bmsDefault, 'EyeTarget');
+  check(
+    Math.abs(eyeBmDef.position[0] - 1) < 1e-6 &&
+      Math.abs(eyeBmDef.position[1] - 1.0) < 1e-6 &&
+      Math.abs(eyeBmDef.position[2] - 4) < 1e-6 &&
+      Math.abs((eyeBmDef.yawDeg ?? NaN) - 0) < 1e-6 &&
+      Math.abs((eyeBmDef.pitchDeg ?? NaN) - 0) < 1e-6,
+    'eyePosition converts to footY = ey - 1.65 and derives target look angles from ey',
+  );
+  const partialBm = byName(bmsDefault, 'PartialOverride');
+  check(
+    Math.abs((partialBm.yawDeg ?? NaN) - 33) < 1e-6 &&
+      Math.abs((partialBm.pitchDeg ?? NaN) - 45) < 1e-4,
+    'Explicit yawDeg overrides target yaw while pitchDeg is still derived from target',
+  );
+  const coinBm = byName(bmsDefault, 'Coincident');
+  const overBm = byName(bmsDefault, 'Overhead');
+  const nodeBm = byName(bmsDefault, 'NodeTarget');
+  check(
+    coinBm.yawDeg === undefined &&
+      coinBm.pitchDeg === undefined &&
+      overBm.yawDeg === undefined &&
+      overBm.pitchDeg === 85 &&
+      Math.abs((nodeBm.yawDeg ?? NaN) - 90) < 1e-6 &&
+      Math.abs((nodeBm.pitchDeg ?? NaN) - 0) < 1e-6,
+    'Coincident target leaves angles unset, overhead target clamps pitch +85 with unset yaw, and node marker supports target',
+  );
+
+  // Custom eye-height="1.8m" applies to both raw GLB extraction and setBookmarks()
+  const floorMesh = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const ehHost = makeMockHost({navigation: 'walkthrough', 'eye-height': '1.8m'}, [floorMesh], 10);
+  ehHost.viewer.gltf = rawGltf;
+  walkthroughPlugin.onElementConnected!(ehHost.host);
+  walkthroughPlugin.onLoadModel!(ehHost.viewer);
+  const customEyeGlb = ehHost.host.getBookmarks!().find((b) => b.name === 'EyeTarget')!;
+  check(
+    Math.abs(customEyeGlb.position[1] - (2.65 - 1.8)) < 1e-6 &&
+      Math.abs((customEyeGlb.pitchDeg ?? NaN) - 0) < 1e-6,
+    `Custom eye-height="1.8m" applies to raw GLB eyePosition (footY=${customEyeGlb.position[1]})`,
+  );
+  ehHost.host.setBookmarks!([
+    {name: 'ProgrammaticEye', eyePosition: [2, 3.8, 1], target: [2, 3.8, -3]},
+  ]);
+  const progBm = ehHost.host.getBookmarks!()[0];
+  check(
+    Math.abs(progBm.position[1] - 2.0) < 1e-6 &&
+      Math.abs((progBm.yawDeg ?? NaN) - 0) < 1e-6 &&
+      Math.abs((progBm.pitchDeg ?? NaN) - 0) < 1e-6,
+    `setBookmarks() accepts WalkthroughBookmarkInput eyePosition + target with custom eye-height (footY=${progBm.position[1]})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(ehHost.host);
+
+  // 2. Compile-time normalization in sceneToGLB() & auditSceneForLowering() TL201/TL202 diagnostics
+  const bmScene = new THREE.Scene();
+  bmScene.add(
+    new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), new THREE.MeshStandardMaterial()),
+  );
+  (bmScene.userData as any).bookmarks = [
+    {name: 'Entry', position: [0, 0, 5], target: [0, 1.65, 0]},
+    {name: 'EyeDesk', eyePosition: [2, 2.65, 0], target: [-2, 2.65, 0]},
+  ];
+  const nodeMarker = new THREE.Object3D();
+  nodeMarker.name = 'HallMarker';
+  nodeMarker.position.set(0, 0, 4);
+  (nodeMarker.userData as any).bookmark = {name: 'Hall', target: [0, 1.65, -1]};
+  bmScene.add(nodeMarker);
+
+  const cleanDiags = auditSceneForLowering(bmScene).filter(
+    (d) => d.code === 'TL201' || d.code === 'TL202',
+  );
+  check(
+    cleanDiags.length === 0,
+    `Valid target & eyePosition bookmarks emit 0 TL201/TL202 warnings (got ${JSON.stringify(cleanDiags)})`,
+  );
+
+  const bmGlb = sceneToGLB(bmScene);
+  const bmParsed = parseGLB(bmGlb);
+  const exportedBms = bmParsed.gltf.scenes?.[0]?.extras?.bookmarks ?? [];
+  const exportedNodeBm = bmParsed.gltf.nodes?.find((n: any) => n.name === 'HallMarker')?.extras
+    ?.bookmark;
+  check(
+    exportedBms.length === 2 &&
+      Math.abs(exportedBms[0].yawDeg - 0) < 1e-6 &&
+      Math.abs(exportedBms[0].pitchDeg - 0) < 1e-6 &&
+      Array.isArray(exportedBms[1].position) &&
+      Math.abs(exportedBms[1].position[1] - 1.0) < 1e-6 &&
+      exportedBms[1].eyePosition === undefined &&
+      Math.abs(exportedBms[1].yawDeg - 90) < 1e-6 &&
+      Math.abs(exportedBms[1].pitchDeg - 0) < 1e-6 &&
+      Math.abs(exportedNodeBm?.yawDeg - 0) < 1e-6 &&
+      Math.abs(exportedNodeBm?.pitchDeg - 0) < 1e-6,
+    `sceneToGLB normalizes target, eyePosition->position, and node bookmark target cleanly (${JSON.stringify(exportedBms)}, node=${JSON.stringify(exportedNodeBm)})`,
+  );
+
+  // Invalid bookmarks emit TL201 (lookAt/pos) and TL202 (missing look, both pos+eyePosition, malformed vectors)
+  const badScene = new THREE.Scene();
+  badScene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  (badScene.userData as any).bookmarks = [
+    {name: 'WrongKey', position: [0, 0, 5], lookAt: [0, 1, 0]},
+    {name: 'BothPos', position: [0, 0, 5], eyePosition: [0, 1.65, 5], yawDeg: 0},
+    {name: 'NoLook', position: [0, 0, 5]},
+    {name: 'BadVec', position: [1, NaN, 0], target: [1]},
+  ];
+  const badDiags = auditSceneForLowering(badScene);
+  check(
+    badDiags.some((d) => d.code === 'TL201' && d.message.includes('lookAt') && d.hint?.includes('target')) &&
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("both 'position' and 'eyePosition'")) &&
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("omits 'yawDeg', 'yaw', and 'target'")) &&
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'position'")) &&
+      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'target'")),
+    `auditSceneForLowering emits TL201/TL202 bookmark diagnostics (${JSON.stringify(badDiags.map((d) => [d.code, d.message]))})`,
+  );
+  // Preserves unknown key `lookAt` on exported GLB so Rust glb_validate still detects TL201!
+  const badExported = parseGLB(sceneToGLB(badScene)).gltf.scenes?.[0]?.extras?.bookmarks ?? [];
+  check(
+    Array.isArray(badExported[0]?.lookAt),
+    'sceneToGLB preserves unknown bookmark keys (e.g. lookAt) so glb_validate.rs still flags TL201',
+  );
+
+  // 3. Bare Orbit -> Walk / Fly handoff (with non-zero orbit.theta AND non-zero turntableRotation)
+  const handoffFloor = makeGpuMesh('HandoffFloor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const orbitHost = makeMockHost({}, [handoffFloor], 10);
+  orbitHost.viewer.setCamera(120, 65, 6);
+  orbitHost.viewer.turntableRotation = (30 * Math.PI) / 180; // model rotated +30deg => model-space yaw = 120 - 30 = 90deg
+  orbitHost.viewer.resetTurntableRotation = (t = 0) => {
+    orbitHost.viewer.turntableRotation = t;
+  };
+  walkthroughPlugin.onElementConnected!(orbitHost.host);
+  walkthroughPlugin.onLoadModel!(orbitHost.viewer);
+  orbitHost.host.setNavigationMode!('walkthrough');
+  const walkPose = orbitHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(walkPose.yawDeg - 90) < 1e-5 &&
+      Math.abs(walkPose.pitchDeg - 0) < 1e-5 &&
+      orbitHost.viewer.turntableRotation === 0,
+    `Bare Orbit -> Walk seeds yawDeg=90 (theta=120 - turntable=30) with level pitch=0 (got yaw=${walkPose.yawDeg}, pitch=${walkPose.pitchDeg})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(orbitHost.host);
+
+  // Bare Orbit -> Fly seeds BOTH yawDeg and clamped pitchDeg = phiDeg - 90
+  const flyOrbitHost = makeMockHost({}, [handoffFloor], 10);
+  flyOrbitHost.viewer.setCamera(45, 60, 6); // phi=60deg (polar) => pitch = 60 - 90 = -30deg (looking down)
+  flyOrbitHost.viewer.turntableRotation = (15 * Math.PI) / 180; // yaw = 45 - 15 = 30deg
+  flyOrbitHost.viewer.resetTurntableRotation = (t = 0) => {
+    flyOrbitHost.viewer.turntableRotation = t;
+  };
+  walkthroughPlugin.onElementConnected!(flyOrbitHost.host);
+  walkthroughPlugin.onLoadModel!(flyOrbitHost.viewer);
+  flyOrbitHost.host.setNavigationMode!('fly');
+  const flyPose = flyOrbitHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(flyPose.yawDeg - 30) < 1e-5 && Math.abs(flyPose.pitchDeg - -30) < 1e-5,
+    `Bare Orbit -> Fly seeds yawDeg=30 and clamped pitchDeg=-30 (got yaw=${flyPose.yawDeg}, pitch=${flyPose.pitchDeg})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(flyOrbitHost.host);
+
+  // camera-start precedence is preserved over Orbit heading, and goToBookmark transitions smoothly from Orbit heading
+  const csHost = makeMockHost({'camera-start': '1 0 2 180 -10'}, [handoffFloor], 10);
+  csHost.viewer.setCamera(75, 60, 6);
+  walkthroughPlugin.onElementConnected!(csHost.host);
+  walkthroughPlugin.onLoadModel!(csHost.viewer);
+  csHost.host.setNavigationMode!('walkthrough');
+  const csPose = csHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(csPose.yawDeg - 180) < 1e-5 && Math.abs(csPose.pitchDeg - -10) < 1e-5,
+    'camera-start takes precedence over Orbit heading on Orbit -> Walk handoff',
+  );
+  walkthroughPlugin.onElementDisconnected!(csHost.host);
+
+  const bmOrbitHost = makeMockHost({}, [handoffFloor], 10);
+  bmOrbitHost.viewer.setCamera(60, 70, 6);
+  bmOrbitHost.viewer.turntableRotation = 0;
+  walkthroughPlugin.onElementConnected!(bmOrbitHost.host);
+  walkthroughPlugin.onLoadModel!(bmOrbitHost.viewer);
+  bmOrbitHost.host.setBookmarks!([{name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}]); // yawDeg = +90
+  bmOrbitHost.host.goToBookmark!('TargetSpot', {duration: 0.4});
+  // After 0.1s (25% of 0.4s ease-out), yaw should be ~77.3deg (strictly between orbit 60deg and target 90deg)
+  walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
+  const midBmYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
+  for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
+  const endBmYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
+  check(
+    midBmYaw > 65 && midBmYaw < 85 && Math.abs(endBmYaw - 90) < 1e-3,
+    `goToBookmark from Orbit transitions smoothly from orbit heading 60deg -> 90deg (mid=${midBmYaw.toFixed(1)}, end=${endBmYaw.toFixed(1)})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(bmOrbitHost.host);
 }
 
 // 6. Async check: asset-resolver.ts de-normalizes quantized POSITION accessor.min/max during fit.
