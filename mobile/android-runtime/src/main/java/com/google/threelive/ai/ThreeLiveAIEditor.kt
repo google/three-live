@@ -430,6 +430,25 @@ constructor(
 
   @Volatile var listener: Listener? = null
 
+  /**
+   * Optional precompiled hot-swap path. When set, [editScene] / [compileFromImage] ask the core to
+   * return the GLB from the same evaluation that validates the accepted script and call this with
+   * `(code, glb)` instead of [applyScene], so the accepted edit is compiled only once. For
+   * deterministic scripts the GLB is byte-identical to `ThreeCompiler.compileToBytes(code)` with
+   * the built-in native backend and strict limits (with `animate(t)` baked unless
+   * [compiledSceneBakesAnimations] is `false`); it is only used for the exact accepted code,
+   * options, and AI texture pack. Leave `null` (the default) to keep compiling in [applyScene], and
+   * whenever [applyScene] uses a custom backend, trusted limits, USDZ, or other options; undo,
+   * rollback, and texture re-applies always use [applyScene].
+   */
+  @Volatile var applyCompiledScene: (suspend (code: String, glb: ByteArray) -> Unit)? = null
+
+  /**
+   * Whether the GLB handed to [applyCompiledScene] bakes `animate(t)` (default `true`, matching
+   * `ThreeCompiler.compileToBytes`). A GLB compiled with other options is never handed over.
+   */
+  @Volatile var compiledSceneBakesAnimations: Boolean = true
+
   /** Optional capability policy override (`null` falls back to [ThreeLiveCapabilities.default]). */
   @Volatile var capabilities: ThreeLiveCapabilities? = null
 
@@ -766,6 +785,48 @@ constructor(
     }
   }
 
+  /** GLB the core compiled while validating [code] (one evaluation for validate + load). */
+  internal class CompiledScene(
+    val code: String,
+    val glb: ByteArray,
+    val bakeAnimations: Boolean,
+    /** Texture-pack token the GLB was compiled with (`texture_pack_token`). */
+    val texturePackToken: Long,
+  )
+
+  /** `bakeAnimations` for a precompiled validate, or `null` when no [applyCompiledScene] is set. */
+  private fun precompileOption(): Boolean? =
+    if (applyCompiledScene == null) null else compiledSceneBakesAnimations
+
+  /**
+   * Loads an accepted script: the precompiled GLB via [applyCompiledScene] when it is still valid
+   * (same code, options, and texture pack), otherwise [applyScene].
+   */
+  private suspend fun applyAccepted(code: String, compiled: CompiledScene?) {
+    val fn = applyCompiledScene
+    if (
+      fn != null &&
+        compiled != null &&
+        compiled.code == code &&
+        compiled.bakeAnimations == compiledSceneBakesAnimations &&
+        currentTexturePackToken() == compiled.texturePackToken
+    ) {
+      fn(code, compiled.glb)
+    } else {
+      applyScene(code)
+    }
+  }
+
+  /** The core's current texture-pack token (`null` if the core cannot report it). */
+  private suspend fun currentTexturePackToken(): Long? =
+    try {
+      (core.call(mapOf("op" to "texture_pack_token"))["texturePackToken"] as? Number)?.toLong()
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      null
+    }
+
   /**
    * Edits the scene. A newer call supersedes an in-flight one (which then returns `applied =
    * false`). Never throws for model or compile failures; those come back as [EditResult.error].
@@ -798,6 +859,8 @@ constructor(
     var error: String? = null
     var warnings = emptyList<String>()
     var repairs = 0
+    val precompileBake = if (dryRun) null else precompileOption()
+    var compiled: CompiledScene? = null
     fun superseded() = generation != myGen
     try {
       val built =
@@ -817,17 +880,21 @@ constructor(
         code = core.call(mapOf("op" to "extract", "reply" to reply))["code"] as? String ?: ""
         val v =
           core.call(
-            mapOf(
-              "op" to "validate",
-              "code" to code,
-              "selection" to selection,
-              "instruction" to text,
+            withCompile(
+              mapOf(
+                "op" to "validate",
+                "code" to code,
+                "selection" to selection,
+                "instruction" to text,
+              ),
+              precompileBake,
             )
           )
         if (superseded())
           return finish(text, EditResult(false, code, repairs, warnings, SUPERSEDED))
         warnings = MiniJson.asList(v["warnings"])?.filterIsInstance<String>() ?: emptyList()
         error = if (v["ok"] == true) null else (v["error"] as? String ?: "The edit was rejected.")
+        compiled = if (error == null) compiledScene(v, code, precompileBake) else null
         if (error == null) break
         if (turn < repairsAllowed) {
           repairs++
@@ -844,7 +911,7 @@ constructor(
     }
     if (error == null && !dryRun) {
       try {
-        applyScene(code)
+        applyAccepted(code, compiled)
         synchronized(lock) {
           history.addLast(base)
           while (history.size > MAX_HISTORY) history.removeFirst()
@@ -921,7 +988,9 @@ constructor(
     var error: String? = null
     var warnings = emptyList<String>()
     var repairs = 0
-    var bestCandidate: Pair<String, List<String>>? = null
+    var bestCandidate: Triple<String, List<String>, CompiledScene?>? = null
+    val precompileBake = if (dryRun) null else precompileOption()
+    var compiled: CompiledScene? = null
     fun superseded() = generation != myGen
     try {
       val msgReq =
@@ -944,7 +1013,8 @@ constructor(
             EditResult(false, code, repairs, warnings, IMAGE_SUPERSEDED),
           )
         code = core.call(mapOf("op" to "extract", "reply" to reply))["code"] as? String ?: ""
-        val v = core.call(mapOf("op" to "image_validate", "code" to code))
+        val v =
+          core.call(withCompile(mapOf("op" to "image_validate", "code" to code), precompileBake))
         if (superseded())
           return finishImage(
             cleanPrompt,
@@ -954,8 +1024,9 @@ constructor(
         error =
           if (v["ok"] == true) null
           else (v["error"] as? String ?: "The generated scene was rejected.")
+        compiled = if (error == null) compiledScene(v, code, precompileBake) else null
         if (error == null) {
-          bestCandidate = code to warnings
+          bestCandidate = Triple(code, warnings, compiled)
         }
         if (error == null && warnings.isEmpty()) break
         if (turn < repairsAllowed) {
@@ -976,12 +1047,13 @@ constructor(
     if (error != null && bestCandidate != null) {
       code = bestCandidate.first
       warnings = bestCandidate.second
+      compiled = bestCandidate.third
       error = null
     }
 
     if (error == null && !dryRun) {
       try {
-        applyScene(code)
+        applyAccepted(code, compiled)
         synchronized(lock) {
           if (base.isNotBlank()) {
             history.addLast(base)
@@ -1104,6 +1176,21 @@ constructor(
     /** Most meshes one selection may hold (same as the web). */
     const val MAX_SELECTION = 50
     private const val MAX_QUERY = 2000
+
+    /** Adds `compile` / `bakeAnimations` to a validate request when a GLB is wanted. */
+    private fun withCompile(req: Map<String, Any?>, bake: Boolean?): Map<String, Any?> =
+      if (bake == null) req else req + mapOf("compile" to true, "bakeAnimations" to bake)
+
+    /**
+     * The GLB in an accepted `validate` / `image_validate` response for exactly [code], compiled
+     * with the requested options.
+     */
+    internal fun compiledScene(v: Map<String, Any?>, code: String, bake: Boolean?): CompiledScene? {
+      if (bake == null || v["bakeAnimations"] != bake) return null
+      val token = (v["texturePackToken"] as? Number)?.toLong() ?: return null
+      val glb = (v["glb"] as? String)?.let { LiveBase64.decodeOrNull(it) } ?: return null
+      return if (glb.isEmpty()) null else CompiledScene(code, glb, bake, token)
+    }
 
     /** Detects `image/png`, `image/jpeg`, or `image/webp` magic bytes, or returns `null`. */
     @JvmStatic

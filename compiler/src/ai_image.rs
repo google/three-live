@@ -464,12 +464,34 @@ pub fn build_visual_turn_messages(
 /// Returns `ok = true` when the script compiles and contains at least one mesh, along with any
 /// repairable warnings (`TL102`, `TL2xx`, `TL3xx`, `TL4xx`).
 pub fn validate_image_scene(code: &str) -> ImageSceneValidation {
-    let fail = |error: String| ImageSceneValidation {
-        ok: false,
-        error: Some(error),
-        warnings: Vec::new(),
-        mesh_names: Vec::new(),
-        mesh_count: 0,
+    validate_image_scene_inner(code, None).0
+}
+
+/// Like [`validate_image_scene`], but evaluates the script **once** and also returns the compiled
+/// GLB (byte-identical to `transcode_three_to_glb_with_options(code, bake_animations)`) when the
+/// scene is accepted (`ok`, possibly with repairable warnings).
+pub fn validate_image_scene_compiled(
+    code: &str,
+    bake_animations: bool,
+) -> (ImageSceneValidation, Option<Vec<u8>>) {
+    validate_image_scene_inner(code, Some(bake_animations))
+}
+
+fn validate_image_scene_inner(
+    code: &str,
+    compile: Option<bool>,
+) -> (ImageSceneValidation, Option<Vec<u8>>) {
+    let fail = |error: String| {
+        (
+            ImageSceneValidation {
+                ok: false,
+                error: Some(error),
+                warnings: Vec::new(),
+                mesh_names: Vec::new(),
+                mesh_count: 0,
+            },
+            None,
+        )
     };
     if code.trim().is_empty() {
         return fail("The model reply did not contain a scene script.".to_string());
@@ -477,7 +499,7 @@ pub fn validate_image_scene(code: &str) -> ImageSceneValidation {
     if code.len() > MAX_SCRIPT_BYTES {
         return fail("The generated script exceeds the 1 MB script limit.".to_string());
     }
-    let mut scene = match crate::validate_three_script(code) {
+    let (mut scene, glb) = match crate::ai_edit::run_scene(code, compile) {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
@@ -533,7 +555,7 @@ pub fn validate_image_scene(code: &str) -> ImageSceneValidation {
     {
         warnings.push("[TL204] Node with userData.xr is missing a unique .name.".to_string());
     }
-    ImageSceneValidation { ok: true, error: None, warnings, mesh_names: names, mesh_count }
+    (ImageSceneValidation { ok: true, error: None, warnings, mesh_names: names, mesh_count }, glb)
 }
 
 /// `ai_call` handler for `{"op": "image_messages", "imageUrl": "...", "prompt"?: "...", "priors"?:
@@ -551,8 +573,12 @@ pub fn image_messages_call(req: &Value) -> Value {
 /// `ai_call` handler for `{"op": "image_validate", "code": "..."}`.
 pub fn image_validate_call(req: &Value) -> Value {
     let code = req.get("code").and_then(Value::as_str).unwrap_or("");
-    let v = validate_image_scene(code);
-    serde_json::to_value(v).unwrap_or_else(|e| json!({"error": e.to_string()}))
+    let compile = crate::ai_edit::compile_arg(req);
+    let pack_token = crate::ai_edit::texture_pack_token();
+    let (v, glb) = validate_image_scene_inner(code, compile);
+    let mut out = serde_json::to_value(v).unwrap_or_else(|e| json!({"error": e.to_string()}));
+    crate::ai_edit::attach_glb(&mut out, glb, compile, pack_token);
+    out
 }
 
 /// `ai_call` handler for `{"op": "image_repair", "error"?: "...", "warnings"?: [...]}`.

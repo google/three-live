@@ -165,12 +165,93 @@ pub struct EditValidation {
 /// rules: the script must compile, contain at least one mesh, and keep every selected mesh
 /// (unless the instruction removes or renames something).
 pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> EditValidation {
-    let fail = |error: String| EditValidation {
-        ok: false,
-        error: Some(error),
-        warnings: Vec::new(),
-        mesh_names: Vec::new(),
-        mesh_count: 0,
+    validate_edit_inner(code, selection, instruction, None).0
+}
+
+/// Like [`validate_edit`], but evaluates the script **once** and also returns the compiled GLB
+/// (byte-identical to `transcode_three_to_glb_with_options(code, bake_animations)`, i.e.
+/// `ThreeCompiler.compile(code)` for `bake_animations = true`) when the edit is accepted, so the
+/// caller can load it instead of compiling the accepted script again.
+pub fn validate_edit_compiled(
+    code: &str,
+    selection: &[String],
+    instruction: &str,
+    bake_animations: bool,
+) -> (EditValidation, Option<Vec<u8>>) {
+    validate_edit_inner(code, selection, instruction, Some(bake_animations))
+}
+
+/// Runs `code` once: just the scene graph, or (`compile = Some(bake)`) the scene graph plus GLB.
+pub(crate) fn run_scene(
+    code: &str,
+    compile: Option<bool>,
+) -> Result<(crate::SceneGraph, Option<Vec<u8>>), String> {
+    match compile {
+        None => crate::validate_three_script(code).map(|s| (s, None)),
+        Some(bake) => crate::validate_three_script_with_glb(code, bake).map(|(s, g)| (s, Some(g))),
+    }
+}
+
+/// `compile` / `bakeAnimations` request fields shared by `validate` and `image_validate`.
+pub(crate) fn compile_arg(req: &Value) -> Option<bool> {
+    if req.get("compile").and_then(Value::as_bool) == Some(true) {
+        Some(req.get("bakeAnimations").and_then(Value::as_bool).unwrap_or(true))
+    } else {
+        None
+    }
+}
+
+/// Largest GLB returned inline (base64 inside the JSON reply). Bigger scenes report
+/// `glbOmitted: "size"` and the host compiles them in `applyScene` as before.
+pub const MAX_INLINE_GLB_BYTES: usize = 8 << 20;
+
+/// Token of the process-wide texture pack (`texture_pack_set` / `texture_pack_add` change it;
+/// `0` when no pack is set). A GLB is only reusable while this token is unchanged.
+pub fn texture_pack_token() -> u64 {
+    crate::ai_texture::active_pack().1
+}
+
+/// Adds the accepted GLB to a `validate` / `image_validate` response as `glb` (base64) plus
+/// `glbBytes`, echoing the `bakeAnimations` option and the `texturePackToken` it was compiled
+/// with. `pack_token` is the token read before compiling; if the pack changed during the compile
+/// (or the GLB exceeds [`MAX_INLINE_GLB_BYTES`]) no GLB is returned (`glbOmitted`).
+pub(crate) fn attach_glb(
+    out: &mut Value,
+    glb: Option<Vec<u8>>,
+    bake: Option<bool>,
+    pack_token: u64,
+) {
+    let (Some(glb), Some(bake)) = (glb, bake) else { return };
+    if pack_token != texture_pack_token() {
+        out["glbOmitted"] = json!("texture-pack-changed");
+    } else if glb.len() > MAX_INLINE_GLB_BYTES {
+        out["glbOmitted"] = json!("size");
+        out["glbBytes"] = json!(glb.len());
+    } else {
+        out["glbBytes"] = json!(glb.len());
+        out["glb"] = json!(crate::kernels::encode_base64(&glb));
+        out["bakeAnimations"] = json!(bake);
+        out["texturePackToken"] = json!(pack_token);
+    }
+}
+
+fn validate_edit_inner(
+    code: &str,
+    selection: &[String],
+    instruction: &str,
+    compile: Option<bool>,
+) -> (EditValidation, Option<Vec<u8>>) {
+    let fail = |error: String| {
+        (
+            EditValidation {
+                ok: false,
+                error: Some(error),
+                warnings: Vec::new(),
+                mesh_names: Vec::new(),
+                mesh_count: 0,
+            },
+            None,
+        )
     };
     if code.trim().is_empty() {
         return fail("The model reply did not contain a scene script.".to_string());
@@ -178,7 +259,7 @@ pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> Edi
     if code.len() > MAX_SCRIPT_BYTES {
         return fail("The generated script exceeds the 1 MB script limit.".to_string());
     }
-    let scene = match crate::validate_three_script(code) {
+    let (scene, glb) = match run_scene(code, compile) {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
@@ -217,7 +298,8 @@ pub fn validate_edit(code: &str, selection: &[String], instruction: &str) -> Edi
     } else {
         None
     };
-    EditValidation { ok: error.is_none(), error, warnings, mesh_names: names, mesh_count }
+    let glb = if error.is_none() { glb } else { None };
+    (EditValidation { ok: error.is_none(), error, warnings, mesh_names: names, mesh_count }, glb)
 }
 
 /// Short spoken summary of an edit result (matches `describeEditResult` on the web).
@@ -247,6 +329,15 @@ fn selection_arg(req: &Value) -> Vec<String> {
 
 /// One JSON request → one JSON response; the single entry point mobile apps call.
 ///
+/// `validate` / `image_validate` accept `"compile": true` (plus optional boolean
+/// `"bakeAnimations"`, default `true`; non-boolean values are ignored): an accepted script then
+/// also returns `glb` (base64), `glbBytes`, `bakeAnimations`, and `texturePackToken`, compiled
+/// from the same evaluation (serialized before the validation scene graph is extracted, so for
+/// deterministic scripts it is byte-identical to `transcode_three_to_glb_with_options`), so
+/// hosts can load it instead of compiling the script again. The GLB is omitted (`glbOmitted`)
+/// when the texture pack changed during the compile or it exceeds [`MAX_INLINE_GLB_BYTES`].
+/// `texture_pack_token` returns the current pack token so hosts can detect a later change.
+///
 /// Ops: `messages`, `repair`, `extract`, `validate`, `describe`, the image ops (`image_*`), the AI
 /// texture ops (`texture_key`, `texture_derive`, `texture_pack_validate`, `texture_pack_add`,
 /// `texture_image_request`, `texture_image_parse`, `texture_pack_set`, `texture_requests`), plus
@@ -270,10 +361,13 @@ pub fn ai_call(request: &str) -> String {
         "repair" => json!({"message": repair_message(str_arg(&req, "error").unwrap_or(""))}),
         "extract" => json!({"code": extract_script(str_arg(&req, "reply").unwrap_or(""))}),
         "validate" => {
-            let v = validate_edit(
+            let compile = compile_arg(&req);
+            let pack_token = texture_pack_token();
+            let (v, glb) = validate_edit_inner(
                 str_arg(&req, "code").unwrap_or(""),
                 &selection_arg(&req),
                 str_arg(&req, "instruction").unwrap_or(""),
+                compile,
             );
             let mut out = json!({
                 "ok": v.ok,
@@ -284,6 +378,7 @@ pub fn ai_call(request: &str) -> String {
             if let Some(e) = v.error {
                 out["error"] = json!(e);
             }
+            attach_glb(&mut out, glb, compile, pack_token);
             out
         }
         "describe" => json!({
@@ -311,6 +406,7 @@ pub fn ai_call(request: &str) -> String {
         "texture_image_parse" => crate::ai_texture::texture_image_parse_call(&req),
         "texture_pack_set" => crate::ai_texture::texture_pack_set_call(&req),
         "texture_requests" => crate::ai_texture::texture_requests_call(&req),
+        "texture_pack_token" => json!({"texturePackToken": texture_pack_token()}),
         _ if op.starts_with("voice_") => crate::ai_voice::voice_call(op, &req),
         _ => json!({"error": format!("unknown op '{}'", op)}),
     };
@@ -431,6 +527,259 @@ mod tests {
         let long = describe_result(false, Some(&"bad\n".repeat(200)));
         assert!(long.starts_with("Sorry, I couldn't apply that: bad bad"));
         assert!(long.chars().count() < 200);
+    }
+
+    const ANIMATED: &str = "const roof = new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), new THREE.MeshStandardMaterial());\nroof.name = 'Roof';\nscene.add(roof);\nfunction animate(t) { roof.rotation.y = t; }";
+
+    fn glb_of(r: &Value) -> Vec<u8> {
+        crate::kernels::decode_base64_str(r["glb"].as_str().expect("glb"), 64 << 20).unwrap()
+    }
+
+    #[test]
+    fn validate_compile_returns_the_glb_compile_would_produce() {
+        for code in [BASE, ANIMATED] {
+            let r: Value = serde_json::from_str(&ai_call(
+                &json!({"op": "validate", "code": code, "selection": "Roof", "instruction": "x",
+                        "compile": true})
+                .to_string(),
+            ))
+            .unwrap();
+            assert_eq!(r["ok"], true, "{r}");
+            let glb = glb_of(&r);
+            assert_eq!(r["glbBytes"], json!(glb.len()));
+            assert_eq!(r["bakeAnimations"], true);
+            assert_eq!(&glb[0..4], b"glTF");
+            let compiled = crate::transcode_three_to_glb(code).unwrap();
+            assert_eq!(glb, compiled, "validate+compile GLB must equal ThreeCompiler.compile");
+        }
+        // bakeAnimations: false matches the unbaked compile.
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": ANIMATED, "instruction": "x", "compile": true,
+                    "bakeAnimations": false})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["bakeAnimations"], false);
+        assert_eq!(
+            glb_of(&r),
+            crate::transcode_three_to_glb_with_options(ANIMATED, false).unwrap()
+        );
+    }
+
+    #[test]
+    fn validate_compile_is_backward_compatible_and_skips_rejected_edits() {
+        // No `compile`: same response as before (no GLB).
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": BASE, "instruction": "x"}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        assert!(r.get("glb").is_none() && r.get("glbBytes").is_none());
+        // Rejected (lost selection / compile error): never a GLB.
+        let lost: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": BASE, "selection": "Lamp", "instruction": "red",
+                    "compile": true})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(lost["ok"], false);
+        assert!(lost.get("glb").is_none());
+        let broken: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": "scene.add(new THREE.Nope());", "instruction": "x",
+                    "compile": true})
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(broken["ok"], false);
+        assert!(broken.get("glb").is_none());
+        // The Rust API agrees with the JSON op.
+        let (v, glb) = validate_edit_compiled(BASE, &["Roof".to_string()], "x", true);
+        assert!(v.ok);
+        assert_eq!(v, validate_edit(BASE, &["Roof".to_string()], "x"));
+        assert_eq!(glb.unwrap(), crate::transcode_three_to_glb(BASE).unwrap());
+    }
+
+    /// A SpotLight whose target sits under a group with a hand-set matrix
+    /// (`matrixAutoUpdate = false`): scene-graph extraction must not clobber it before the GLB
+    /// is serialized.
+    const MANUAL_MATRIX: &str = "\
+        const g = new THREE.Group(); g.name = 'Rig'; g.matrixAutoUpdate = false;\n\
+        g.matrix.makeTranslation(5, 0, 0); g.position.set(1, 2, 3); scene.add(g);\n\
+        const box = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());\n\
+        box.name = 'Box'; g.add(box);\n\
+        const spot = new THREE.SpotLight(0xffffff, 2); spot.position.set(0, 4, 0); scene.add(spot);\n\
+        const target = new THREE.Object3D(); target.name = 'Target'; g.add(target);\n\
+        spot.target = target;";
+
+    /// Scripts whose `onSelect` handlers mutate closure state that `animate(t)` reads: the
+    /// validation scene-graph extraction traces those handlers, so it must run after the GLB is
+    /// serialized or the baked animation changes (vault door opens / bounce appears).
+    const BYTE_IDENTITY_SCRIPTS: &[(&str, &str)] = &[
+        ("vanilla/anim_07", include_str!("../../evals/scripts/vanilla/anim_07.js")),
+        ("guided/anim_07", include_str!("../../evals/scripts/guided/anim_07.js")),
+        ("vanilla/anim_12", include_str!("../../evals/scripts/vanilla/anim_12.js")),
+        ("manual-matrix", MANUAL_MATRIX),
+        ("animated", ANIMATED),
+    ];
+
+    #[test]
+    fn validate_glb_is_byte_identical_for_interactive_and_manual_matrix_scripts() {
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        for (name, code) in BYTE_IDENTITY_SCRIPTS {
+            for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
+                for bake in [true, false] {
+                    with_procedural_textures_mode(mode, || {
+                        let separate = crate::transcode_three_to_glb_with_options(code, bake)
+                            .unwrap_or_else(|e| panic!("{name}: compile failed: {e}"));
+                        let (scene, glb) = crate::validate_three_script_with_glb(code, bake)
+                            .unwrap_or_else(|e| panic!("{name}: validate+compile failed: {e}"));
+                        assert!(
+                            glb == separate,
+                            "{name} ({mode:?}, bake={bake}): validate GLB differs from compile \
+                             ({} vs {} bytes)",
+                            glb.len(),
+                            separate.len()
+                        );
+                        // The validation scene graph is unaffected by serializing first.
+                        let plain = crate::validate_three_script(code).unwrap();
+                        let names = |s: &crate::SceneGraph| {
+                            (
+                                s.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>(),
+                                s.nodes.iter().filter(|n| n.mesh.is_some()).count(),
+                                s.meshes.len(),
+                            )
+                        };
+                        assert_eq!(names(&scene), names(&plain), "{name}: scene graph changed");
+                    });
+                }
+            }
+            // The accept/reject decision and warnings match the plain validators.
+            assert_eq!(
+                validate_edit_compiled(code, &[], "x", true).0,
+                validate_edit(code, &[], "x")
+            );
+            assert_eq!(
+                crate::ai_image::validate_image_scene_compiled(code, true).0,
+                crate::ai_image::validate_image_scene(code),
+                "{name}: image validation changed"
+            );
+        }
+    }
+
+    /// Corpus check (slow; `cargo test --release --lib -- --ignored validate_glb_corpus`): for
+    /// every deterministic eval script, the validate GLB equals the compile GLB in all
+    /// procedural-mode / bake combinations.
+    #[test]
+    #[ignore]
+    fn validate_glb_corpus_byte_identity() {
+        use crate::constants::{with_procedural_textures_mode, ProceduralTexturesMode};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/scripts");
+        let mut files = Vec::new();
+        let mut dirs = vec![root];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "js") {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let (mut same, mut nondet, mut both_err, mut bad) = (0, 0, 0, Vec::new());
+        for f in &files {
+            let code = std::fs::read_to_string(f).unwrap();
+            for mode in [ProceduralTexturesMode::Embed, ProceduralTexturesMode::Defer] {
+                for bake in [true, false] {
+                    with_procedural_textures_mode(mode, || {
+                        let a = crate::transcode_three_to_glb_with_options(&code, bake);
+                        let b = crate::transcode_three_to_glb_with_options(&code, bake);
+                        let c = crate::validate_three_script_with_glb(&code, bake).map(|r| r.1);
+                        match (a, b, c) {
+                            (Err(_), _, Err(_)) => both_err += 1,
+                            (Ok(a), Ok(b), Ok(_)) if a != b => nondet += 1,
+                            (Ok(a), _, Ok(c)) if a == c => same += 1,
+                            (Ok(a), _, Ok(c)) => {
+                                // Re-check: a script whose compile output itself varies between
+                                // runs (wall-clock/GC-sensitive) is nondeterministic, not a
+                                // validate/compile mismatch.
+                                let more: Vec<_> = (0..3)
+                                    .map(|_| {
+                                        crate::transcode_three_to_glb_with_options(&code, bake)
+                                    })
+                                    .collect();
+                                if more.iter().any(|m| m.as_ref().ok() != Some(&a)) {
+                                    nondet += 1;
+                                } else {
+                                    bad.push(format!(
+                                        "{} {mode:?} bake={bake}: {} vs {} bytes",
+                                        f.display(),
+                                        c.len(),
+                                        a.len()
+                                    ));
+                                }
+                            }
+                            _ => bad.push(format!("{} {mode:?} bake={bake}: error", f.display())),
+                        }
+                    });
+                }
+            }
+        }
+        eprintln!(
+            "corpus: {} scripts, {same} identical, {nondet} nondeterministic, {both_err} both-error, \
+             {} differing",
+            files.len(),
+            bad.len()
+        );
+        assert!(bad.is_empty(), "validate GLB differs from compile GLB: {bad:#?}");
+    }
+
+    #[test]
+    fn validate_compile_reports_the_texture_pack_token_and_size_cap() {
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "validate", "code": BASE, "instruction": "x", "compile": true})
+                .to_string(),
+        ))
+        .unwrap();
+        let token: Value =
+            serde_json::from_str(&ai_call(&json!({"op": "texture_pack_token"}).to_string()))
+                .unwrap();
+        assert_eq!(r["texturePackToken"], token["texturePackToken"]);
+        assert!(r.get("glbOmitted").is_none());
+        // A pack change between reading the token and attaching the GLB drops the GLB.
+        let mut out = json!({"ok": true});
+        attach_glb(&mut out, Some(b"glTF".to_vec()), Some(true), texture_pack_token() + 1);
+        assert_eq!(out["glbOmitted"], "texture-pack-changed");
+        assert!(out.get("glb").is_none());
+        // Oversized GLBs are not inlined.
+        let mut big = json!({"ok": true});
+        attach_glb(
+            &mut big,
+            Some(vec![0u8; MAX_INLINE_GLB_BYTES + 1]),
+            Some(true),
+            texture_pack_token(),
+        );
+        assert_eq!(big["glbOmitted"], "size");
+        assert!(big.get("glb").is_none());
+    }
+
+    #[test]
+    fn image_validate_compile_returns_the_compiled_glb() {
+        let r: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "image_validate", "code": BASE, "compile": true}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(glb_of(&r), crate::transcode_three_to_glb(BASE).unwrap());
+        let plain: Value = serde_json::from_str(&ai_call(
+            &json!({"op": "image_validate", "code": BASE}).to_string(),
+        ))
+        .unwrap();
+        assert!(plain.get("glb").is_none());
+        let (v, glb) = crate::ai_image::validate_image_scene_compiled(BASE, true);
+        assert_eq!(v, crate::ai_image::validate_image_scene(BASE));
+        assert!(glb.is_some());
     }
 
     #[test]

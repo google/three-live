@@ -153,6 +153,33 @@ let rate = try await session.start()
 try MicrophoneStreamer(sampleRate: rate, capabilities: caps) { session.sendAudio($0) }.start()
 ```
 
+### Compile Accepted Edits Once
+
+By default the core checks each candidate script (`validate` / `image_validate`), and then
+`applyScene(code)` compiles the accepted one again. Set `applyCompiledScene` to skip that second
+compile. The editor then asks the core for the GLB produced by the same run that checked the
+script, and passes it to you with the code:
+
+```kotlin
+editor.applyCompiledScene = { code, glb -> renderer.loadGlb(glb) }
+```
+
+```swift
+editor.applyCompiledScene = { code, glb in try await reload(glb) }
+```
+
+- For deterministic scripts (no `Math.random()` or similar), the GLB is byte-for-byte what
+  `ThreeCompiler.compileToBytes(code)` / `ThreeCompiler.compile(code)` returns with the built-in
+  native compiler and strict limits. `animate(t)` is baked in unless you set
+  `compiledSceneBakesAnimations = false`.
+- The editor only passes a GLB that was compiled from exactly the accepted code, with the current
+  options and the current AI texture pack. If the pack changed in between, or the GLB is over the
+  inline size cap (8 MB), it calls `applyScene(code)` instead.
+- `dryRun`, undo, rollback after a failed load, and texture re-applies still call `applyScene`.
+- Leave `applyCompiledScene` unset if `applyScene` builds anything else. That covers USDZ, AO,
+  compression, `compileTrusted(limits: .web / .studio)`, other compile options, and a custom
+  `ThreeCompiler` backend (`setBackend`).
+
 ## Room Scans as Image-to-Scene Priors
 
 `compileFromImage` gets real-world scale from metric priors. On LiDAR iPhones
