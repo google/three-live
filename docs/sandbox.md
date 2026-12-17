@@ -341,23 +341,52 @@ eager pixels).
 ### Preset pixel cache across compiles
 
 Each `ThreeLiveSandbox` (and each `<three-live>` element) keeps a private,
-64 MiB LRU cache of synthesized preset pixels. **Every compile still runs in a
-brand-new worker** — nothing executes across runs. After a run, the worker
-reports newly synthesized presets; the host validates them (algorithm-versioned
-key that must match the exact size, exact RGBA8 lengths, at most 128 presets /
-64 MiB per report) and injects matching entries read-only (structured-cloned)
-into later workers before user code runs, so repeated compiles of the same
-scene skip preset synthesis. Outputs are byte-identical with or without the
-cache, in both `embed` and `defer` modes; AI edit dry runs share the element's
-cache, and the iframe sandbox relays it.
+64 MiB LRU cache of synthesized preset pixels (configurable up to 256 MiB via
+`maxBytes`; at most 32 MiB MRU-first is injected per compile by default via
+`maxInjectBytes`). **Every compile still runs in a brand-new worker** — nothing
+executes across runs.
 
-The cache holds plain pixel data only and is scoped to one session/element,
-so a script can at most affect later compiles of its own session (exactly
-what it could already render). Opt out with `proceduralCache: false`
-(`<three-live procedural-cache="off">`), and drop it with
-`clearProceduralCache()`; `dispose()` and element disconnect clear it too.
-Custom runners can pass their own `presetCache` from
-`createProceduralPresetCache({maxBytes})`.
+- **Trusted-fill integrity:** the host **never** accepts raw pixel buffers from
+  a worker that has executed untrusted code. After `DONE`, an untrusted worker
+  reports only recipe keys (strings: missed keys for filling, up to 128, and hit
+  keys for LRU recency, up to 256), validated with a strict build-versioned key
+  format. The host then spawns a fresh, dedicated `PRESET_FILL` worker (same
+  engine and procedural installer only — no user script, no domain kits, and
+  `EXECUTE`/`EXECUTE_URL` rejected) off the critical path (never blocking
+  `onModelReady` or `onDone`). It parses each key, rebuilds the canonical memo
+  key, drops any non-canonical key, and transfers freshly synthesized RGBA8
+  buffers back. At most one fill runs in flight per cache (coalescing pending
+  keys up to 128, capped at `min(maxBytes, 64 MiB)` and bounded by the compile
+  timeout), respecting `maxConcurrentTasks` (preempted if a real compile needs
+  the slot).
+- **Closure-private injection:** later fresh workers receive structured-cloned,
+  disposable copies of matching entries before user code runs (the host buffers
+  are never shared). Only the wrapper object is frozen — JavaScript typed arrays
+  cannot be frozen — so the worker keeps the injected map inside closure-private
+  state in `installProceduralExtension` (never on `__THREE_LIVE_REGISTRY__`),
+  accessed via captured bootstrap hooks that are locked to `undefined` before
+  user code runs, and copies each texture into its canvas's own private
+  `Uint8ClampedArray`. Native preset hooks are gated off in browser builds
+  (`ENABLE_NATIVE_HOOKS=false`) and never reported.
+- **Outputs & scoping:** outputs are byte-identical with or without the cache,
+  in both `embed` and `defer` modes. AI edit dry runs share the element's cache.
+  In `iframe` mode, `three-live-sandbox.html` forwards injected entries and
+  key-only reports (dropping any pixel-bearing preset messages), and the host
+  runs the trusted fill worker locally (skipping fills cleanly if `Worker` is
+  unavailable or blocked by host CSP).
+- **Multi-tenant isolation:** because untrusted workers can never supply pixels,
+  one script cannot poison another script's textures. However, a low-bandwidth
+  hit/miss timing side channel remains across runs sharing the same cache. **Do
+  not share a cached `ThreeLiveSandbox` across mutually distrusting authors or
+  tenants** — pass `proceduralCache: false` or use one sandbox per tenant.
+- **Lifecycle:** opt out with `proceduralCache: false`
+  (`<three-live procedural-cache="off">`), and drop it (cancelling any in-flight
+  fill and incrementing the cache generation so stale results are discarded)
+  with `clearProceduralCache()`; `dispose()` clears it too. Element disconnect
+  defers clearing via a microtask so synchronous DOM reparenting preserves the
+  cache. Custom runners can pass their own `presetCache` from
+  `createProceduralPresetCache({maxBytes, maxInjectBytes})` and await pending
+  background fills via `await cache.flush()`.
 
 ## Security model
 

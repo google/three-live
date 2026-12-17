@@ -446,6 +446,11 @@ export interface SharedThreeLiveRegistry {
    * authoring extensions (`cadPlugin`, `ikPlugin`).
    */
   workerExtensionInstallers?: Array<(threeNs: unknown, reg: unknown) => void>;
+  /**
+   * Procedural extension installer alone, used by trusted `PRESET_FILL` workers
+   * so they never serialize or execute unrelated domain kits.
+   */
+  proceduralExtensionInstaller?: (threeNs: unknown, reg: unknown) => void;
   /** Listeners installed by `ThreeLiveElement` bundles to wire plugin-owned attributes & prototype properties. */
   pluginRegisteredListeners?: Array<(plugin: ThreeLivePlugin) => void>;
   /**
@@ -1369,10 +1374,6 @@ export interface ProceduralRunState {
   proceduralTexturesMode: 'embed' | 'defer';
   /** Warm realms keep preset pixels in the private memo across compiles. */
   retainPixels?: boolean;
-  /** Host preset pixel cache entries injected into a fresh sandbox worker. */
-  presetCacheIn?: Map<string, unknown>;
-  /** Newly synthesized presets reported back to the host cache. */
-  presetCacheOut?: unknown[];
 }
 
 /**

@@ -6639,7 +6639,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/procedural_preset_cache_test.ts",
-          "notes": "Every compile still runs in a brand-new worker. Newly synthesized presets are reported back (validated: algorithm-versioned key that must match the exact size, exact RGBA8 lengths, <= 128 presets / 64 MiB per report) into a host LRU cache (64 MiB default) scoped to one ThreeLiveSandbox or <three-live> element, and injected read-only (structured-cloned) into later workers before user code runs. Outputs are byte-identical with or without the cache (embed and defer). Iframe sandboxes relay the cache. Cleared on dispose()/disconnect and by clearProceduralCache()."
+          "notes": "Every compile still runs in a brand-new worker. Untrusted workers report only build-versioned recipe keys (never pixel buffers): up to 128 missed keys and 256 hit keys (for real LRU recency). After DONE, a fresh trusted PRESET_FILL worker (no user script, no domain kits, canonical key re-encoding) synthesizes missing entries off the critical path (<= 128 keys / min(maxBytes, 64 MiB), max 1 fill in flight, generation-guarded) into a host LRU cache (64 MiB default, clamped <= 256 MiB; 32 MiB MRU-first injected per compile). Later fresh workers receive structured-cloned disposable copies in closure-private state (never on __THREE_LIVE_REGISTRY__; private Uint8ClampedArray per canvas). Outputs are byte-identical with or without the cache (embed and defer). Iframe sandboxes relay injection and key-only reports; host runs trusted fills when Worker is available. Cleared on dispose(), clearProceduralCache(), and deferred microtask disconnect (preserving DOM reparenting)."
         },
         "ios": {
           "status": "gap"
@@ -6657,7 +6657,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/procedural_preset_cache_test.ts",
-          "notes": "Drops the element-scoped procedural preset pixel cache (also cleared on disconnect)."
+          "notes": "Drops the element-scoped procedural preset pixel cache and cancels any in-flight trusted fill (also cleared via microtask on disconnect so DOM reparenting preserves it)."
         },
         "ios": {
           "status": "gap"

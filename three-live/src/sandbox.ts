@@ -124,10 +124,14 @@ export interface SandboxOptions {
    */
   readonly proceduralTextures?: 'embed' | 'defer';
   /**
-   * Session-scoped procedural preset pixel cache (default `true`): presets
-   * synthesized by one compile are injected read-only into later fresh
-   * workers of this sandbox. Outputs are byte-identical either way; `false`
-   * opts out. Cleared by `clearProceduralCache()` and `dispose()`.
+   * Session-scoped procedural preset pixel cache (default `true`): untrusted
+   * workers report only recipe keys (never pixel buffers), and a fresh trusted
+   * fill worker synthesizes missing presets off the critical path into a host
+   * LRU. Later fresh workers receive structured-cloned disposable copies in
+   * closure-private state. Outputs are byte-identical either way; `false` opts
+   * out. Do not share one cached sandbox across mutually distrusting authors
+   * (hit/miss timing side channel): pass `proceduralCache: false` or use one
+   * sandbox per tenant. Cleared by `clearProceduralCache()` and `dispose()`.
    */
   readonly proceduralCache?: boolean;
 }

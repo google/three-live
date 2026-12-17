@@ -40,6 +40,8 @@ import {
   type SandboxLimitsProfile,
 } from './security-limits';
 
+declare const ENABLE_SANDBOX_HOST: boolean | undefined;
+
 export {
   getDefaultSandboxLimits,
   getSandboxLimitsPreset,
@@ -136,9 +138,11 @@ export interface ScriptExecutionOptions extends SandboxEngineOverrides {
   /**
    * Host-side procedural preset pixel cache (from
    * `createProceduralPresetCache()`), scoped to one sandbox session or
-   * element. Matching presets are injected read-only into each fresh worker
-   * and newly synthesized ones are reported back; outputs are byte-identical
-   * with or without it. `null` / omitted disables it.
+   * element. Untrusted workers receive structured-cloned disposable copies in
+   * closure-private state and report only recipe keys (never pixel buffers);
+   * missing keys are synthesized off the critical path in a fresh trusted fill
+   * worker. Outputs are byte-identical with or without it. `null` / omitted
+   * disables it.
    */
   readonly presetCache?: ProceduralPresetCache | null;
 }
@@ -584,9 +588,11 @@ function resolveSandboxScriptUrl(scriptUrl: string): string {
 }
 
 const REVOKED_WORKER_GLOBALS: readonly string[] =
-  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics __three_live_set_limits__ __three_live_worker_hooks__'.split(
-    ' ',
-  );
+  ('fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics __three_live_set_limits__ __three_live_worker_hooks__' +
+    (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST
+      ? ' __three_live_proc_hooks__ __three_live_register_proc_hooks__'
+      : '')
+  ).split(' ');
 
 /** Options controlling the execution capabilities of a generated sandbox worker. */
 export interface SandboxWorkerSourceOptions {
@@ -598,6 +604,12 @@ export interface SandboxWorkerSourceOptions {
   readonly transferMode?: SandboxTransferMode;
   /** Optional host-validated resource quotas baked into the worker bootstrap. */
   readonly limits?: SandboxLimitsInput | null;
+  /**
+   * Trusted fill-only mode: loads the clean engine (and procedural installer
+   * alone, never user scripts or domain kits) and only accepts `PRESET_FILL`
+   * messages to synthesize canonical procedural preset pixels.
+   */
+  readonly presetFill?: boolean;
 }
 
 /** Values baked into a generated sandbox worker. */
@@ -612,6 +624,7 @@ interface SandboxWorkerConfig {
   readonly kitSrcs?: readonly string[];
   readonly transferMode?: SandboxTransferMode;
   readonly limits?: RuntimeSecurityLimits;
+  readonly presetFill?: boolean;
 }
 
 /**
@@ -635,11 +648,14 @@ function sandboxWorkerMain(
   const scope: any = self;
   const NONCE = cfg.nonce;
   const ENGINE_SRC = cfg.engineSrc;
-  const ALLOWED_SCRIPT_URL = cfg.allowedScriptUrl;
-  const ALLOW_CLIENT_SCRIPTS = cfg.allowClientScripts;
+  const PRESET_FILL_ONLY =
+    (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) &&
+    cfg.presetFill === true;
+  const ALLOWED_SCRIPT_URL = PRESET_FILL_ONLY ? null : cfg.allowedScriptUrl;
+  const ALLOW_CLIENT_SCRIPTS = PRESET_FILL_ONLY ? false : cfg.allowClientScripts;
   const REVOKED = cfg.revoked;
-  const KIT_SRCS: readonly string[] = cfg.kitSrcs || [];
-  const STRUCTURED = cfg.transferMode === 'structured';
+  const KIT_SRCS: readonly string[] = PRESET_FILL_ONLY ? [] : (cfg.kitSrcs || []);
+  const STRUCTURED = !PRESET_FILL_ONLY && cfg.transferMode === 'structured';
 
   // Capture the channel back to the host before the author script can see it,
   // so it cannot forge a 3D_MODEL_READY message.
@@ -676,6 +692,18 @@ function sandboxWorkerMain(
   // tslint:disable-next-line:no-any
   let createClientScript: any = null;
   let kitUrlsToLoad: unknown[] = KIT_SRCS.slice();
+
+  // tslint:disable-next-line:no-any
+  let procHooks: any = null;
+  let procHooksSealed = false;
+  if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+    const ph = scope.__three_live_proc_hooks__;
+    if (ph && typeof ph === 'object') procHooks = ph;
+    // tslint:disable-next-line:no-any
+    scope.__three_live_register_proc_hooks__ = function (h: any) {
+      if (!procHooksSealed && h && typeof h === 'object') procHooks = h;
+    };
+  }
 
   try {
     let scriptUrlToLoad: unknown = ENGINE_SRC;
@@ -838,6 +866,11 @@ function sandboxWorkerMain(
       : null;
   lockProto('__three_live_set_limits__', undefined);
   lockProto('__three_live_worker_hooks__', undefined);
+  if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+    procHooksSealed = true;
+    lockProto('__three_live_register_proc_hooks__', undefined);
+    lockProto('__three_live_proc_hooks__', undefined);
+  }
 
   for (let i = 0; i < REVOKED.length; i++) {
     lockProto(REVOKED[i], undefined);
@@ -943,12 +976,61 @@ function sandboxWorkerMain(
 
   lockProto('postMessage', guardedPostMessage, true);
 
+  const isArr = Array.isArray;
   let started = false;
 
   // tslint:disable-next-line:no-any
   scope.onmessage = function (e: any) {
     const data = e && e.data;
     if (!data || data.nonce !== NONCE) return;
+    if (
+      (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) &&
+      PRESET_FILL_ONLY
+    ) {
+      if (data.type !== 'PRESET_FILL' || started) return;
+      started = true;
+      try {
+        if (procHooks && typeof procHooks.synthesizePresets === 'function') {
+          const maxBytes =
+            typeof data.maxBytes === 'number' && data.maxBytes > 0
+              ? Math.min(data.maxBytes, 64 * 1024 * 1024)
+              : 64 * 1024 * 1024;
+          const list = procHooks.synthesizePresets(data.keys, maxBytes);
+          const presets: unknown[] = [];
+          const xfer: ArrayBuffer[] = [];
+          let outBytes = 0;
+          const own = (a: Uint8Array) => {
+            const b =
+              a.byteOffset === 0 &&
+              a.byteLength === a.buffer.byteLength &&
+              xfer.indexOf(a.buffer as ArrayBuffer) < 0
+                ? a
+                : new Uint8Array(a);
+            xfer.push(b.buffer as ArrayBuffer);
+            return b;
+          };
+          for (let i = 0; isArr(list) && i < list.length && presets.length < 128; i++) {
+            const item = list[i];
+            const cost = 3 * item.size * item.size * 4;
+            if (outBytes + cost > maxBytes) continue;
+            outBytes += cost;
+            presets.push({
+              key: item.key,
+              size: item.size,
+              albedo: own(item.albedo),
+              normal: own(item.normal),
+              orm: own(item.orm),
+            });
+          }
+          if (presets.length) post({type: 'PRESET_FILL_RESULT', nonce: NONCE, presets}, xfer);
+        }
+        post({type: 'DONE', nonce: NONCE});
+      } catch (err) {
+        // tslint:disable-next-line:no-any
+        fail((err && (err as any).message) || err);
+      }
+      return;
+    }
     if (data.type !== 'EXECUTE' && data.type !== 'EXECUTE_URL') return;
     if (started) return;
     started = true;
@@ -981,41 +1063,44 @@ function sandboxWorkerMain(
     }
     // `proceduralTextures: 'defer'`: zero-rasterize presets + deferred export.
     const DEFER = data.proceduralTextures === 'defer';
-    // Host preset pixel cache: keep only exact-size, bounded entries (plain
-    // data, structured-cloned per worker so the host copy stays untouched).
-    const pc = data.presetCache;
-    const REPORT_PRESETS =
-      !!pc &&
-      typeof pc === 'object' &&
-      !!workerHooks &&
-      typeof workerHooks.setPresetCache === 'function';
-    if (REPORT_PRESETS) {
-      const inj = new Map();
-      const list = Array.isArray(pc.entries) ? pc.entries : [];
-      let injBytes = 0;
-      for (let i = 0; i < list.length && inj.size < 256; i++) {
-        const e = list[i];
-        const sz = e && e.size;
-        const len = sz * sz * 4;
-        if (
-          e &&
-          typeof e.key === 'string' &&
-          e.key.length <= 256 &&
-          sz === (sz | 0) &&
-          sz >= 16 &&
-          sz <= 512 &&
-          e.albedo instanceof Uint8Array &&
-          e.albedo.length === len &&
-          e.normal instanceof Uint8Array &&
-          e.normal.length === len &&
-          e.orm instanceof Uint8Array &&
-          e.orm.length === len &&
-          (injBytes += 3 * len) <= 256 * 1024 * 1024
-        ) {
-          inj.set(e.key, Object.freeze({size: sz, albedo: e.albedo, normal: e.normal, orm: e.orm}));
+    let reportPresets = false;
+    if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+      // Each fresh worker receives a structured-cloned disposable copy (host
+      // buffers are never shared). Object.freeze freezes the wrapper object
+      // only — typed arrays cannot be frozen — so `installProceduralExtension`
+      // keeps the map closure-private and copies into each canvas's own
+      // Uint8ClampedArray.
+      const pc = data.presetCache;
+      if (pc && typeof pc === 'object' && procHooks && typeof procHooks.setPresetCache === 'function') {
+        reportPresets = true;
+        const inj = new Map();
+        const list = isArr(pc.entries) ? pc.entries : [];
+        let injBytes = 0;
+        for (let i = 0; i < list.length && inj.size < 256; i++) {
+          const entry = list[i];
+          const sz = entry && entry.size;
+          const len = sz * sz * 4;
+          if (
+            entry &&
+            typeof entry.key === 'string' &&
+            entry.key.length <= 256 &&
+            sz === (sz | 0) &&
+            sz >= 16 &&
+            sz <= 512 &&
+            entry.albedo instanceof Uint8Array &&
+            entry.albedo.length === len &&
+            entry.normal instanceof Uint8Array &&
+            entry.normal.length === len &&
+            entry.orm instanceof Uint8Array &&
+            entry.orm.length === len &&
+            injBytes + 3 * len <= 256 * 1024 * 1024
+          ) {
+            injBytes += 3 * len;
+            inj.set(entry.key, Object.freeze({size: sz, albedo: entry.albedo, normal: entry.normal, orm: entry.orm}));
+          }
         }
+        procHooks.setPresetCache(inj, true);
       }
-      workerHooks.setPresetCache(inj, true);
     }
 
     try {
@@ -1236,26 +1321,23 @@ function sandboxWorkerMain(
           );
         }
       }
-      if (REPORT_PRESETS && typeof workerHooks.takePresetCacheOut === 'function') {
-        const out = workerHooks.takePresetCacheOut();
-        const presets: unknown[] = [];
-        const xfer: ArrayBuffer[] = [];
-        let outBytes = 0;
-        for (let i = 0; i < out.length && presets.length < 128; i++) {
-          const e = out[i];
-          const len = e.size * e.size * 4;
-          if ((outBytes += 3 * len) > 64 * 1024 * 1024) break;
-          const own = (a: Uint8Array) => {
-            const b =
-              a.byteOffset === 0 && a.byteLength === a.buffer.byteLength && xfer.indexOf(a.buffer as ArrayBuffer) < 0
-                ? a
-                : new Uint8Array(a);
-            xfer.push(b.buffer as ArrayBuffer);
-            return b;
-          };
-          presets.push({key: e.key, size: e.size, albedo: own(e.albedo), normal: own(e.normal), orm: own(e.orm)});
-        }
-        if (presets.length) post({type: 'PRESET_CACHE', nonce: NONCE, presets}, xfer);
+      if (
+        (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) &&
+        reportPresets &&
+        typeof procHooks.takePresetCacheReport === 'function'
+      ) {
+        // Report recipe keys only (never raw pixel buffers from an untrusted realm).
+        const rep = procHooks.takePresetCacheReport();
+        const copyKeys = (src: unknown, cap: number) => {
+          const out: string[] = [];
+          for (let i = 0; isArr(src) && i < src.length && out.length < cap; i++) {
+            if (typeof src[i] === 'string' && src[i].length <= 256) out[out.length] = src[i];
+          }
+          return out;
+        };
+        const keys = copyKeys(rep && rep.keys, 128);
+        const hits = copyKeys(rep && rep.hits, 256);
+        if (keys.length || hits.length) post({type: 'PRESET_CACHE', nonce: NONCE, keys, hits});
       }
       post({type: 'DONE', nonce: NONCE});
     } catch (err) {
@@ -1283,13 +1365,17 @@ export function buildSandboxWorkerSource(
   nonce: string,
   options?: SandboxWorkerSourceOptions,
 ): string {
-  const allowedScriptUrl = options?.allowedScriptUrl ?? null;
-  const allowClientScripts =
-    options?.allowClientScripts ?? allowedScriptUrl === null;
+  const presetFill =
+    (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) &&
+    options?.presetFill === true;
+  const allowedScriptUrl = presetFill ? null : (options?.allowedScriptUrl ?? null);
+  const allowClientScripts = presetFill
+    ? false
+    : (options?.allowClientScripts ?? allowedScriptUrl === null);
   const inlineSource = options?.inlineEngineSource ?? null;
   const hasInlineEngine =
     typeof inlineSource === 'string' && inlineSource.length > 0;
-  const kitSrcs = options?.kitSrcs ?? [];
+  const kitSrcs = presetFill ? [] : (options?.kitSrcs ?? []);
   const resolvedLimits =
     options?.limits != null
       ? toRuntimeSecurityLimits(resolveSandboxLimits(options.limits))
@@ -1301,20 +1387,30 @@ export function buildSandboxWorkerSource(
     allowedScriptUrl,
     allowClientScripts,
     revoked: REVOKED_WORKER_GLOBALS,
+    ...(presetFill ? {presetFill: true} : {}),
     ...(hasInlineEngine ? {inlineEngine: true} : {}),
     ...(kitSrcs.length > 0 ? {kitSrcs: [...kitSrcs]} : {}),
-    ...(options?.transferMode === 'structured'
+    ...(!presetFill && options?.transferMode === 'structured'
       ? {transferMode: 'structured' as const}
       : {}),
     ...(resolvedLimits ? {limits: resolvedLimits} : {}),
   };
-  const installerExprs = (getSharedRegistry().workerExtensionInstallers ?? [])
+  const reg = getSharedRegistry();
+  const rawInstallers = presetFill
+    ? typeof reg.proceduralExtensionInstaller === 'function'
+      ? [reg.proceduralExtensionInstaller]
+      : []
+    : (reg.workerExtensionInstallers ?? []);
+  const installerExprs = rawInstallers
     .map((fn) => `(${fn.toString()})`)
     .join(',');
   const prefix = hasInlineEngine ? `${inlineSource}\n` : '';
+  const tail = presetFill
+    ? 'null,null'
+    : `(${makePngDeflater.toString()}),(${decodeStoredPngRgba.toString()})`;
   // The 'use strict' prologue applies to the whole worker script; a directive
   // inside the function could be stripped when the bundle is itself strict.
-  return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],(${makePngDeflater.toString()}),(${decodeStoredPngRgba.toString()}));`;
+  return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],${tail});`;
 }
 
 /** Reports a sandbox job that hit the active execution watchdog timeout. */
@@ -1363,7 +1459,7 @@ function scriptByteLength(script: string): number {
 export type ValidatedSandboxWorkerMessage =
   | {type: 'READY'}
   | {type: 'DONE'}
-  | {type: 'PRESET_CACHE'; presets: PresetCacheEntry[]}
+  | {type: 'PRESET_CACHE'; keys: string[]; hits: string[]}
   | {type: 'ERROR'; message: string}
   | {
       type: '3D_UPDATE_TRANSFORMS';
@@ -1376,7 +1472,7 @@ export type ValidatedSandboxWorkerMessage =
 const MAX_WORKER_ERROR_LENGTH = 1024;
 
 // -------------------------------------------------------------------------
-// Host-side procedural preset pixel cache (fresh workers only)
+// Host-side procedural preset pixel cache (fresh workers + trusted fill)
 // -------------------------------------------------------------------------
 
 /** One cached preset: exact-size RGBA8 maps keyed by the versioned memo key. */
@@ -1388,39 +1484,133 @@ interface PresetCacheEntry {
   readonly orm: Uint8Array;
 }
 
-/** Most presets / bytes accepted from one worker report. */
+const DEFAULT_PRESET_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_PRESET_CACHE_BYTES = 256 * 1024 * 1024;
+const DEFAULT_PRESET_INJECT_BYTES = 32 * 1024 * 1024;
+const MAX_PRESET_INJECT_COUNT = 256;
+/** Most missing presets / bytes accepted in one report or trusted fill. */
 const MAX_PRESET_REPORT_COUNT = 128;
 const MAX_PRESET_REPORT_BYTES = 64 * 1024 * 1024;
-/** `<algo hash>:<kind>,<size>,<scale>,...` (see procedural.ts `presetCacheKey`). */
-const PRESET_KEY_RE = /^[0-9a-f]{8}:\d{1,2},\d{2,3},[0-9a-z.,\-]{1,220}$/;
+const MAX_PRESET_KEY_LENGTH = 256;
+const MAX_PRESET_FILL_TIMEOUT_MS = 30_000;
+/** `<algo hash>:<kind>,<size>,<scale>,...` (see procedural.ts `buildMemoKey`). */
+const PRESET_KEY_RE =
+  /^[0-9a-f]{8}:(?:\d|[1-9]\d),(?:[1-9]\d{1,2}),[0-9a-z.,\-]{1,220}$/;
+/** Cross-bundle brand so two runner bundles on one page share caches safely. */
+const PRESET_CACHE_BRAND: symbol =
+  typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST
+    ? /* @__PURE__ */ Symbol.for('three-live.ProceduralPresetCache.v1')
+    : (null as unknown as symbol);
+
+interface PresetFillContext {
+  readonly engineSrc: string;
+  readonly inlineEngineSource: string | null;
+  readonly limits: Readonly<SandboxLimits>;
+  readonly runner: (
+    keys: readonly string[],
+    maxBytes: number,
+    ctx: PresetFillContext,
+    onResult: (entries: PresetCacheEntry[]) => void,
+    onFinish: (preempted: boolean) => void,
+  ) => (preempted?: boolean) => void;
+}
 
 /**
- * Session-scoped LRU cache of synthesized procedural preset pixels. Entries
- * are plain data (never code) reported by fresh sandbox workers after a
- * validated run and injected read-only into later workers of the same
- * session/element, so `THREE.ProceduralTexture` presets are not re-rasterized
- * on every compile. Outputs are byte-identical with or without the cache.
+ * Session-scoped LRU cache of synthesized procedural preset pixels. Untrusted
+ * fresh workers report only recipe keys (never pixel buffers); the host spawns
+ * a fresh trusted fill worker (no user script, no user kits) after `DONE` to
+ * synthesize missing keys, and injects structured-cloned disposable copies
+ * into later fresh workers in closure-private state. Outputs are byte-identical
+ * with or without the cache.
  */
 export interface ProceduralPresetCache {
   /** Cached presets. */
   readonly size: number;
   /** Cached RGBA8 bytes. */
   readonly byteLength: number;
-  /** Drops every cached preset. */
+  /** Drops every cached preset and cancels any in-flight background fill. */
   clear(): void;
+  /** Resolves once active runs using this cache and any pending trusted fill complete. */
+  flush(): Promise<void>;
 }
 
-class PresetPixelCache implements ProceduralPresetCache {
+/** Unmangled cross-bundle contract used by `sandbox-runner.ts` across bundles. */
+interface PresetCacheInternal extends ProceduralPresetCache {
+  readonly [PRESET_CACHE_BRAND]: true;
+  readonly generation: number;
+  readonly maxBytes: number;
+  readonly maxInjectBytes: number;
+  beginRun(): void;
+  endRun(): void;
+  touch(keys: readonly string[]): void;
+  put(e: PresetCacheEntry, expectedGen?: number): void;
+  forInject(): PresetCacheEntry[];
+  enqueueFill(
+    keys: readonly string[],
+    expectedGen: number,
+    ctx: PresetFillContext,
+  ): void;
+}
+
+function presetKeySize(key: string): number {
+  const c1 = key.indexOf(',');
+  const c2 = key.indexOf(',', c1 + 1);
+  if (c1 < 0 || c2 < 0) return 0;
+  const sz = Number(key.slice(c1 + 1, c2));
+  return Number.isInteger(sz) && sz >= 16 && sz <= 512 ? sz : 0;
+}
+
+class PresetPixelCache implements PresetCacheInternal {
+  declare readonly [PRESET_CACHE_BRAND]: true;
   private readonly map = new Map<string, PresetCacheEntry>();
   private bytes = 0;
-  constructor(private readonly budget: number) {}
+  private gen = 0;
+  private activeRuns = 0;
+  private fillRunning = false;
+  private activeFillKeys = new Set<string>();
+  private activeFillCancel: ((preempted?: boolean) => void) | null = null;
+  private pending = new Set<string>();
+  private pendingFillCtx: PresetFillContext | null = null;
+  private flushWaiters: Array<() => void> = [];
+  constructor(
+    private readonly budget: number,
+    private readonly injectBudget: number,
+  ) {
+    (this as unknown as Record<symbol, boolean>)[PRESET_CACHE_BRAND] = true;
+  }
   get size(): number {
     return this.map.size;
   }
   get byteLength(): number {
     return this.bytes;
   }
-  put(e: PresetCacheEntry): void {
+  get generation(): number {
+    return this.gen;
+  }
+  get maxBytes(): number {
+    return this.budget;
+  }
+  get maxInjectBytes(): number {
+    return this.injectBudget;
+  }
+  beginRun(): void {
+    this.activeRuns++;
+  }
+  endRun(): void {
+    if (this.activeRuns > 0) this.activeRuns--;
+    this.maybeResolveFlush();
+  }
+  touch(keys: readonly string[]): void {
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = this.map.get(k);
+      if (!v) continue;
+      this.map.delete(k);
+      this.map.set(k, v);
+    }
+  }
+  put(e: PresetCacheEntry, expectedGen?: number): void {
+    if (expectedGen !== undefined && expectedGen !== this.gen) return;
     const b = 3 * e.size * e.size * 4;
     if (b > this.budget) return;
     const prev = this.map.get(e.key);
@@ -1436,35 +1626,223 @@ class PresetPixelCache implements ProceduralPresetCache {
       this.bytes -= 3 * v.size * v.size * 4;
     }
   }
-  entries(): PresetCacheEntry[] {
-    return Array.from(this.map.values());
+  forInject(): PresetCacheEntry[] {
+    const all = Array.from(this.map.values());
+    const out: PresetCacheEntry[] = [];
+    let bytes = 0;
+    for (let i = all.length - 1; i >= 0 && out.length < MAX_PRESET_INJECT_COUNT; i--) {
+      const e = all[i];
+      const b = 3 * e.size * e.size * 4;
+      if (bytes + b > this.injectBudget) continue;
+      bytes += b;
+      out.push(e);
+    }
+    return out;
+  }
+  enqueueFill(
+    keys: readonly string[],
+    expectedGen: number,
+    ctx: PresetFillContext,
+  ): void {
+    if (expectedGen !== this.gen || this.budget <= 0) return;
+    let added = false;
+    for (let i = 0; i < keys.length && this.pending.size < MAX_PRESET_REPORT_COUNT; i++) {
+      const k = keys[i];
+      const sz = presetKeySize(k);
+      if (sz && 3 * sz * sz * 4 <= this.budget && !this.map.has(k) && !this.activeFillKeys.has(k) && !this.pending.has(k)) {
+        this.pending.add(k);
+        added = true;
+      }
+    }
+    if (!added) return;
+    this.pendingFillCtx = ctx;
+    if (!this.fillRunning) this.pumpFill();
+  }
+  private stopFill(): void {
+    this.pending.clear();
+    this.pendingFillCtx = null;
+    this.fillRunning = false;
+    this.maybeResolveFlush();
+  }
+  private pumpFill(): void {
+    const ctx = this.pendingFillCtx;
+    if (!ctx || this.pending.size === 0) {
+      this.activeFillCancel = null;
+      this.activeFillKeys.clear();
+      this.stopFill();
+      return;
+    }
+    const maxFillBytes = Math.min(this.budget, MAX_PRESET_REPORT_BYTES);
+    // Keep the most-recent tail that fits `maxFillBytes` so we never waste CPU
+    // synthesizing presets that LRU eviction would immediately drop.
+    const raw = Array.from(this.pending);
+    this.pending.clear();
+    const rev: string[] = [];
+    let batchBytes = 0;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      const k = raw[i];
+      if (this.map.has(k)) continue;
+      const sz = presetKeySize(k);
+      const cost = 3 * sz * sz * 4;
+      if (!sz || batchBytes + cost > maxFillBytes) continue;
+      batchBytes += cost;
+      rev.push(k);
+    }
+    if (rev.length === 0) {
+      this.stopFill();
+      return;
+    }
+    const batch = rev.reverse();
+    const gen = this.gen;
+    this.fillRunning = true;
+    this.activeFillKeys = new Set(batch);
+    let finished = false;
+    const cancel = ctx.runner(
+      batch,
+      maxFillBytes,
+      ctx,
+      (entries) => {
+        if (this.gen !== gen) return;
+        for (const e of entries) this.put(e, gen);
+      },
+      (preempted) => {
+        if (finished) return;
+        finished = true;
+        this.activeFillCancel = null;
+        this.activeFillKeys.clear();
+        if (!preempted && this.gen === gen && this.pending.size > 0) this.pumpFill();
+        else this.stopFill();
+      },
+    );
+    if (!finished) this.activeFillCancel = cancel;
   }
   clear(): void {
+    this.gen++;
     this.map.clear();
     this.bytes = 0;
+    this.activeFillKeys.clear();
+    const cancel = this.activeFillCancel;
+    this.activeFillCancel = null;
+    this.stopFill();
+    if (cancel) cancel(false);
+  }
+  flush(): Promise<void> {
+    if (this.activeRuns === 0 && !this.fillRunning && this.pending.size === 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.flushWaiters.push(resolve);
+    });
+  }
+  private maybeResolveFlush(): void {
+    if (this.activeRuns !== 0 || this.fillRunning || this.pending.size !== 0) return;
+    for (const w of this.flushWaiters.splice(0)) w();
   }
 }
+
+/** Active background trusted-fill cancel hooks, used to preempt fills when at worker capacity. */
+const activeFillCancels = /* @__PURE__ */ new Set<(preempted?: boolean) => void>();
 
 /**
  * Creates a procedural preset pixel cache for one sandbox session or element
- * (default budget 64 MiB of RGBA8, LRU eviction).
+ * (default budget 64 MiB of RGBA8 clamped to 256 MiB, real LRU eviction;
+ * per-compile injection capped at 32 MiB MRU-first by default).
  */
 export function createProceduralPresetCache(options?: {
   readonly maxBytes?: number;
+  readonly maxInjectBytes?: number;
 }): ProceduralPresetCache {
-  const mb = options?.maxBytes;
-  return new PresetPixelCache(
-    typeof mb === 'number' && mb > 0 && Number.isFinite(mb) ? mb : 64 * 1024 * 1024,
-  );
+  if (typeof ENABLE_SANDBOX_HOST !== 'undefined' && !ENABLE_SANDBOX_HOST) {
+    return Object.freeze({
+      size: 0,
+      byteLength: 0,
+      clear() {},
+      flush: () => Promise.resolve(),
+    });
+  } else {
+    const mb = options?.maxBytes;
+    const budget =
+      typeof mb === 'number' && mb > 0 && Number.isFinite(mb)
+        ? Math.min(mb, MAX_PRESET_CACHE_BYTES)
+        : DEFAULT_PRESET_CACHE_BYTES;
+    const mib = options?.maxInjectBytes;
+    const injectBudget =
+      typeof mib === 'number' && mib >= 0 && Number.isFinite(mib)
+        ? Math.min(mib, budget)
+        : Math.min(DEFAULT_PRESET_INJECT_BYTES, budget);
+    return new PresetPixelCache(budget, injectBudget);
+  }
 }
-(getSharedRegistry() as {createProceduralPresetCache?: unknown}).createProceduralPresetCache =
-  createProceduralPresetCache;
-
-function toPresetCache(v: unknown): PresetPixelCache | null {
-  return v instanceof PresetPixelCache ? v : null;
+if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+  (getSharedRegistry() as {createProceduralPresetCache?: unknown}).createProceduralPresetCache ??=
+    createProceduralPresetCache;
 }
 
-function validatePresetReport(raw: unknown): PresetCacheEntry[] | null {
+function toPresetCache(v: unknown): PresetCacheInternal | null {
+  if (typeof ENABLE_SANDBOX_HOST !== 'undefined' && !ENABLE_SANDBOX_HOST) {
+    return null;
+  } else {
+    return v &&
+      typeof v === 'object' &&
+      (v as Record<symbol, unknown>)[PRESET_CACHE_BRAND] === true
+      ? (v as PresetCacheInternal)
+      : null;
+  }
+}
+
+function validatePresetKeyList(raw: unknown, maxCount: number): string[] | null {
+  if (!Array.isArray(raw) || raw.length > maxCount) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const k = raw[i];
+    if (
+      typeof k !== 'string' ||
+      k.length > MAX_PRESET_KEY_LENGTH ||
+      !PRESET_KEY_RE.test(k) ||
+      presetKeySize(k) === 0
+    ) {
+      return null;
+    }
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** Spawns a blob Web Worker and returns a single-shot URL revoker alongside it. */
+function spawnBlobWorker(
+  source: string,
+): {worker: Worker; revoke: () => void} {
+  let workerUrl: string | null = null;
+  const revoke = (): void => {
+    if (workerUrl !== null) {
+      const u = workerUrl;
+      workerUrl = null;
+      URL.revokeObjectURL(u);
+    }
+  };
+  try {
+    workerUrl = URL.createObjectURL(
+      new Blob([source], {type: 'application/javascript'}),
+    );
+    const trustedUrl = toTrustedWorkerScriptURL(workerUrl);
+    // Double cast bridges `TrustedScriptURLLike` to `Worker`'s DOM parameter type.
+    return {worker: new Worker(trustedUrl as unknown as string), revoke};
+  } catch (err) {
+    revoke();
+    throw err;
+  }
+}
+
+/** Validates pixel payloads returned strictly by a fresh trusted `PRESET_FILL` worker. */
+function validatePresetFillResult(
+  raw: unknown,
+  requested: ReadonlySet<string>,
+  maxBytes: number,
+): PresetCacheEntry[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_PRESET_REPORT_COUNT) return null;
   const out: PresetCacheEntry[] = [];
   let bytes = 0;
@@ -1475,27 +1853,103 @@ function validatePresetReport(raw: unknown): PresetCacheEntry[] | null {
     const size = r['size'];
     if (
       typeof key !== 'string' ||
-      !PRESET_KEY_RE.test(key) ||
-      !Number.isInteger(size) ||
-      (size as number) < 16 ||
-      (size as number) > 512 ||
-      key.split(',')[1] !== String(size)
+      !requested.has(key) ||
+      typeof size !== 'number' ||
+      presetKeySize(key) !== size
     ) {
       return null;
     }
-    const len = (size as number) * (size as number) * 4;
+    const len = size * size * 4;
     const maps: Uint8Array[] = [];
     for (const k of ['albedo', 'normal', 'orm']) {
       const a = r[k];
-      const u = a instanceof Uint8Array ? a : a instanceof ArrayBuffer ? new Uint8Array(a) : null;
+      const u =
+        a instanceof Uint8Array
+          ? a
+          : a instanceof ArrayBuffer
+            ? new Uint8Array(a)
+            : null;
       if (!u || u.length !== len) return null;
       maps.push(u);
     }
     bytes += 3 * len;
-    if (bytes > MAX_PRESET_REPORT_BYTES) return null;
-    out.push({key, size: size as number, albedo: maps[0], normal: maps[1], orm: maps[2]});
+    if (bytes > maxBytes) return null;
+    out.push({key, size, albedo: maps[0], normal: maps[1], orm: maps[2]});
   }
   return out;
+}
+
+function runPresetFillWorker(
+  keys: readonly string[],
+  maxBytes: number,
+  ctx: PresetFillContext,
+  onResult: (entries: PresetCacheEntry[]) => void,
+  onFinish: (preempted: boolean) => void,
+): (preempted?: boolean) => void {
+  if (
+    typeof Worker === 'undefined' ||
+    liveSandboxWorkers >= ctx.limits.maxConcurrentTasks
+  ) {
+    onFinish(false);
+    return () => {};
+  }
+  const nonce = newSandboxNonce();
+  const workerSource = buildSandboxWorkerSource(ctx.engineSrc, nonce, {
+    inlineEngineSource:
+      ctx.inlineEngineSource ?? cachedEngineSources.get(ctx.engineSrc) ?? null,
+    limits: ctx.limits,
+    presetFill: true,
+  });
+  let spawnedWorker: {worker: Worker; revoke: () => void};
+  try {
+    spawnedWorker = spawnBlobWorker(workerSource);
+  } catch {
+    onFinish(false);
+    return () => {};
+  }
+  const {worker, revoke} = spawnedWorker;
+  const requested = new Set(keys);
+  liveSandboxWorkers++;
+  let settled = false;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const cancel = (preempted = false): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(watchdog);
+    activeFillCancels.delete(cancel);
+    liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
+    revoke();
+    try { worker.terminate(); } catch {}
+    onFinish(preempted);
+  };
+  activeFillCancels.add(cancel);
+  watchdog = setTimeout(cancel, Math.min(ctx.limits.timeoutMs, MAX_PRESET_FILL_TIMEOUT_MS));
+  worker.onmessage = (event: MessageEvent): void => {
+    if (settled) return;
+    const raw = event.data;
+    if (!raw || typeof raw !== 'object') return;
+    const rec = raw as Record<string, unknown>;
+    if (rec['nonce'] !== nonce) return;
+    if (rec['type'] === 'READY') {
+      revoke();
+      return;
+    }
+    if (rec['type'] === 'PRESET_FILL_RESULT') {
+      const validated = validatePresetFillResult(rec['presets'], requested, maxBytes);
+      if (validated && validated.length) onResult(validated);
+      return;
+    }
+    if (rec['type'] === 'DONE' || rec['type'] === 'ERROR') {
+      cancel(false);
+    }
+  };
+  worker.onerror = (): void => cancel(false);
+  try {
+    worker.postMessage({type: 'PRESET_FILL', nonce, keys: [...keys], maxBytes});
+  } catch {
+    cancel(false);
+  }
+  return cancel;
 }
 const MAX_TRANSFORM_KEY_LENGTH = 256;
 const MAX_STRUCTURED_JSON_DEPTH = 32;
@@ -1581,15 +2035,28 @@ export function validateSandboxWorkerMessage(
   const record = raw as Record<string, unknown>;
   if (record['nonce'] !== expectedNonce) return null;
   const type = record['type'];
+  if (
+    (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) &&
+    type === 'PRESET_CACHE'
+  ) {
+    if (record['presets'] !== undefined) return null;
+    const keys =
+      record['keys'] === undefined
+        ? undefined
+        : validatePresetKeyList(record['keys'], MAX_PRESET_REPORT_COUNT);
+    const hits =
+      record['hits'] === undefined
+        ? undefined
+        : validatePresetKeyList(record['hits'], MAX_PRESET_INJECT_COUNT);
+    return keys === null || hits === null || (keys === undefined && hits === undefined)
+      ? null
+      : {type: 'PRESET_CACHE', keys: keys ?? [], hits: hits ?? []};
+  }
   switch (type) {
     case 'READY':
       return {type: 'READY'};
     case 'DONE':
       return {type: 'DONE'};
-    case 'PRESET_CACHE': {
-      const presets = validatePresetReport(record['presets']);
-      return presets ? {type: 'PRESET_CACHE', presets} : null;
-    }
     case 'ERROR': {
       const rawMessage =
         typeof record['message'] === 'string'
@@ -1786,15 +2253,69 @@ function assertScriptWithinBudget(
 
 interface SandboxDispatchState {
   modelDispatched: boolean;
-  presetCache?: PresetPixelCache | null;
+  onPresetCache?: (keys: string[], hits: string[]) => void;
+  finishCache?: (ok: boolean) => void;
+}
+
+function createPresetCacheDispatchState(
+  presetCache: PresetCacheInternal | null | undefined,
+  engineSrc: string,
+  inlineEngineSource: string | null,
+  limits: Readonly<SandboxLimits>,
+): SandboxDispatchState {
+  if (typeof ENABLE_SANDBOX_HOST !== 'undefined' && !ENABLE_SANDBOX_HOST) {
+    return {modelDispatched: false};
+  } else {
+    if (!presetCache) return {modelDispatched: false};
+    const gen = presetCache.generation;
+    let reported = false;
+    let finished = false;
+    let keys: string[] = [];
+    let hits: string[] = [];
+    presetCache.beginRun();
+    return {
+      modelDispatched: false,
+      onPresetCache: (k, h) => {
+        if (reported || presetCache.generation !== gen) return;
+        reported = true;
+        keys = k;
+        hits = h;
+      },
+      finishCache: (ok) => {
+        if (finished) return;
+        finished = true;
+        try {
+          if (ok && presetCache.generation === gen) {
+            if (hits.length) presetCache.touch(hits);
+            if (keys.length) {
+              presetCache.enqueueFill(keys, gen, {
+                engineSrc,
+                inlineEngineSource,
+                limits,
+                runner: runPresetFillWorker,
+              });
+            }
+          }
+        } finally {
+          presetCache.endRun();
+        }
+      },
+    };
+  }
 }
 
 function dispatchValidatedSandboxMessage(
   validated: ValidatedSandboxWorkerMessage,
   callbacks: ScriptExecutionCallbacks,
-  shutdown: () => void,
+  shutdown: (fromDone?: boolean) => void,
   state: SandboxDispatchState,
 ): void {
+  if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+    if (validated.type === 'PRESET_CACHE') {
+      state.onPresetCache?.(validated.keys, validated.hits);
+      return;
+    }
+  }
   switch (validated.type) {
     case 'READY':
       return;
@@ -1806,14 +2327,16 @@ function dispatchValidatedSandboxMessage(
       state.modelDispatched = true;
       callbacks.onModelReady(validated.payload);
       return;
-    case 'PRESET_CACHE':
-      for (const e of validated.presets) state.presetCache?.put(e);
-      return;
     case 'DONE':
       // The script has finished and flushed every frame it is going to
-      // send, so the sandbox can be retired.
-      shutdown();
-      callbacks.onDone?.();
+      // send, so the sandbox can be retired before scheduling any background
+      // trusted preset fill off the critical path.
+      shutdown(true);
+      try {
+        callbacks.onDone?.();
+      } finally {
+        state.finishCache?.(true);
+      }
       return;
     case 'ERROR':
       shutdown();
@@ -1821,10 +2344,8 @@ function dispatchValidatedSandboxMessage(
         new Error(`Worker script error: ${validated.message}`),
       );
       return;
-    default: {
-      const exhaustiveCheck: never = validated;
-      return exhaustiveCheck;
-    }
+    default:
+      return;
   }
 }
 
@@ -1838,7 +2359,7 @@ type SandboxExecutionJob = (
   readonly engine?: SandboxEngineOverrides;
   readonly limits: Readonly<SandboxLimits>;
   readonly proceduralTextures?: 'embed' | 'defer';
-  readonly presetCache?: PresetPixelCache | null;
+  readonly presetCache?: PresetCacheInternal | null;
 };
 
 /**
@@ -1921,10 +2442,12 @@ function executeInSandboxIframe(
   liveSandboxWorkers++;
   let settled = false;
   let runMessageSent = false;
-  const dispatchState: SandboxDispatchState = {
-    modelDispatched: false,
-    presetCache: job.presetCache,
-  };
+  const dispatchState = createPresetCacheDispatchState(
+    job.presetCache,
+    engineSrc,
+    inlineEngineSource,
+    job.limits,
+  );
   let watchdog: ReturnType<typeof setTimeout> | undefined;
 
   const sendRunPayload = (): void => {
@@ -1934,6 +2457,12 @@ function executeInSandboxIframe(
       return;
     }
     runMessageSent = true;
+    const presetCache =
+      typeof ENABLE_SANDBOX_HOST !== 'undefined' && !ENABLE_SANDBOX_HOST
+        ? null
+        : job.presetCache
+          ? {entries: job.presetCache.forInject()}
+          : null;
     targetWindow.postMessage(
       job.kind === 'url'
         ? {
@@ -1943,7 +2472,7 @@ function executeInSandboxIframe(
             scriptUrl: job.scriptUrl,
             texturePack: job.texturePack ?? null,
             proceduralTextures: job.proceduralTextures ?? 'embed',
-            presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
+            presetCache,
           }
         : {
             type: 'SANDBOX_RUN',
@@ -1952,13 +2481,13 @@ function executeInSandboxIframe(
             script: job.script,
             texturePack: job.texturePack ?? null,
             proceduralTextures: job.proceduralTextures ?? 'embed',
-            presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
+            presetCache,
           },
       '*',
     );
   };
 
-  let shutdown = (): void => {};
+  let shutdown = (_fromDone = false): void => {};
 
   const onWindowMessage = (event: MessageEvent): void => {
     if (settled) return;
@@ -1985,7 +2514,7 @@ function executeInSandboxIframe(
     );
   };
 
-  shutdown = (): void => {
+  shutdown = (fromDone = false): void => {
     if (settled) return;
     settled = true;
     if (watchdog !== undefined) clearTimeout(watchdog);
@@ -1998,6 +2527,7 @@ function executeInSandboxIframe(
     } else if (iframe.parentNode) {
       iframe.parentNode.removeChild(iframe);
     }
+    if (!fromDone) dispatchState.finishCache?.(false);
   };
 
   watchdog = setTimeout(() => {
@@ -2062,6 +2592,16 @@ function runSandboxedJob(
     );
   }
 
+  if (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST) {
+    while (
+      liveSandboxWorkers >= job.limits.maxConcurrentTasks &&
+      activeFillCancels.size > 0
+    ) {
+      const cancel = activeFillCancels.values().next().value;
+      if (cancel) cancel(true);
+      else break;
+    }
+  }
   if (liveSandboxWorkers >= job.limits.maxConcurrentTasks) {
     return reject(
       `SecurityError: ${liveSandboxWorkers} workers running, meeting SECURITY_3D_MAX_CONCURRENT_TASKS (${job.limits.maxConcurrentTasks}).`,
@@ -2151,27 +2691,12 @@ function runSandboxedJob(
           },
     );
     let worker: Worker;
-    let workerUrl: string | null = null;
-    const revokeWorkerUrl = (): void => {
-      if (workerUrl !== null) {
-        const u = workerUrl;
-        workerUrl = null;
-        URL.revokeObjectURL(u);
-      }
-    };
+    let revokeWorkerUrl: () => void;
     try {
-      const blob = new Blob([workerSource], {
-        type: 'application/javascript',
-      });
-      workerUrl = URL.createObjectURL(blob);
-      const trustedUrl = toTrustedWorkerScriptURL(workerUrl);
-      // Double cast is necessary to bridge `TrustedScriptURLLike` to the
-      // `Worker` constructor parameter, which browsers accept at runtime
-      // under `require-trusted-types-for 'script'` even though `lib.dom.d.ts`
-      // types it as `string | URL`.
-      worker = new Worker(trustedUrl as unknown as string);
+      const spawned = spawnBlobWorker(workerSource);
+      worker = spawned.worker;
+      revokeWorkerUrl = spawned.revoke;
     } catch (error: unknown) {
-      revokeWorkerUrl();
       const message = error instanceof Error ? error.message : String(error);
       return {ok: false, message};
     }
@@ -2179,19 +2704,22 @@ function runSandboxedJob(
     liveSandboxWorkers++;
     let settled = false;
     let readyReceived = false;
-    const dispatchState: SandboxDispatchState = {
-    modelDispatched: false,
-    presetCache: job.presetCache,
-  };
+    const dispatchState = createPresetCacheDispatchState(
+      job.presetCache,
+      engineSrc,
+      activeInline,
+      job.limits,
+    );
     let watchdog: ReturnType<typeof setTimeout> | undefined;
 
-    const shutdown = (): void => {
+    const shutdown = (fromDone = false): void => {
       if (settled) return;
       settled = true;
       if (watchdog !== undefined) clearTimeout(watchdog);
       liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
       revokeWorkerUrl();
       worker.terminate();
+      if (!fromDone) dispatchState.finishCache?.(false);
     };
     activeShutdown = shutdown;
 
@@ -2257,6 +2785,12 @@ function runSandboxedJob(
       recoverOrFail(new Error(`Worker execution error: ${event.message}`));
     };
 
+    const presetCache =
+      typeof ENABLE_SANDBOX_HOST !== 'undefined' && !ENABLE_SANDBOX_HOST
+        ? null
+        : job.presetCache
+          ? {entries: job.presetCache.forInject()}
+          : null;
     if (job.kind === 'url') {
       worker.postMessage({
         type: 'EXECUTE_URL',
@@ -2264,7 +2798,7 @@ function runSandboxedJob(
         nonce,
         texturePack: job.texturePack ?? null,
         proceduralTextures: job.proceduralTextures ?? 'embed',
-        presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
+        presetCache,
       });
     } else {
       worker.postMessage({
@@ -2273,7 +2807,7 @@ function runSandboxedJob(
         nonce,
         texturePack: job.texturePack ?? null,
         proceduralTextures: job.proceduralTextures ?? 'embed',
-        presetCache: job.presetCache ? {entries: job.presetCache.entries()} : null,
+        presetCache,
       });
     }
     return {ok: true};

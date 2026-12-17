@@ -30,6 +30,10 @@ import {installProceduralView} from '../procedural-view';
 
 export type {ProceduralMaterialRecipe};
 
+declare const ENABLE_NATIVE_HOOKS: boolean | undefined;
+declare const ENABLE_SERVER_EXTRACT: boolean | undefined;
+declare const PROCEDURAL_PRESET_ALGO_TAG: string | undefined;
+
 /**
  * Self-contained installer that attaches `Box3`, `Sphere`, and extended
  * `Vector3` / `Matrix4` / `BufferGeometry` bounding helpers onto a `THREE`
@@ -49,6 +53,18 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   };
   const clamp01 = (v: unknown): number =>
     Math.max(0, Math.min(1, finNum(v, 0)));
+  const _Map = Map;
+  const _Set = Set;
+  const _mapGet = _Map.prototype.get;
+  const _mapSet = _Map.prototype.set;
+  const _setAdd = _Set.prototype.add;
+  const _setHas = _Set.prototype.has;
+  const _setForEach = _Set.prototype.forEach;
+  const _setClear = _Set.prototype.clear;
+  const _isArr = Array.isArray;
+  const _U8A = Uint8Array;
+  const _U8C = Uint8ClampedArray;
+  const _u8cSet = _U8C.prototype.set;
 
   // =========================================================================
   // A8: Deterministic PBR material presets (`THREE.ProceduralTexture.*`)
@@ -1091,6 +1107,9 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     ];
   };
 
+  // Tracks whether the most recent `presetPixels` call used a native Rust hook
+  // so host worker caches never report native-hook outputs.
+  let lastPresetWasNative = false;
   // Generates [albedo, normal, orm] RGBA8 buffers from canonical params.
   const presetPixels = (
     kind: number,
@@ -1110,45 +1129,54 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     variation = 0.5,
     weave = 0,
   ): Uint8Array[] => {
-    const g = globalThis as Record<string, unknown>;
-    const defGw = defPresetGw(kind);
-    const isDefExt =
-      buttJoints === 2 &&
-      boardAspect === 1 &&
-      grain === 0 &&
-      waviness === 0.45 &&
-      groutWidth === defGw &&
-      bevelAmt === 0.5 &&
-      variation === 0.5 &&
-      weave === 0;
-    if (isDefExt) {
-      const nat = g['__three_live_native_material_preset__'];
-      if (typeof nat === 'function') {
-        const res = nat(kind, N, S, seed, ...c, ...c2, rough, ns);
-        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
-      }
-    } else {
-      const natExt = g['__three_live_native_material_preset_ext__'];
-      if (typeof natExt === 'function') {
-        const res = natExt(
-          kind,
-          N,
-          S,
-          seed,
-          ...c,
-          ...c2,
-          rough,
-          ns,
-          buttJoints,
-          boardAspect,
-          grain,
-          waviness,
-          groutWidth,
-          bevelAmt,
-          variation,
-          weave,
-        );
-        if (Array.isArray(res) && res.length === 3) return res as Uint8Array[];
+    lastPresetWasNative = false;
+    if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
+      const g = globalThis as Record<string, unknown>;
+      const defGw = defPresetGw(kind);
+      const isDefExt =
+        buttJoints === 2 &&
+        boardAspect === 1 &&
+        grain === 0 &&
+        waviness === 0.45 &&
+        groutWidth === defGw &&
+        bevelAmt === 0.5 &&
+        variation === 0.5 &&
+        weave === 0;
+      if (isDefExt) {
+        const nat = g['__three_live_native_material_preset__'];
+        if (typeof nat === 'function') {
+          const res = nat(kind, N, S, seed, ...c, ...c2, rough, ns);
+          if (Array.isArray(res) && res.length === 3) {
+            lastPresetWasNative = true;
+            return res as Uint8Array[];
+          }
+        }
+      } else {
+        const natExt = g['__three_live_native_material_preset_ext__'];
+        if (typeof natExt === 'function') {
+          const res = natExt(
+            kind,
+            N,
+            S,
+            seed,
+            ...c,
+            ...c2,
+            rough,
+            ns,
+            buttJoints,
+            boardAspect,
+            grain,
+            waviness,
+            groutWidth,
+            bevelAmt,
+            variation,
+            weave,
+          );
+          if (Array.isArray(res) && res.length === 3) {
+            lastPresetWasNative = true;
+            return res as Uint8Array[];
+          }
+        }
       }
     }
     const albedo = new Uint8Array(N * N * 4);
@@ -4324,7 +4352,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     c._bh = c._h > 0 ? Math.min(MAX_BACKING_DIM, c._h) : 1;
     c._sx = c._w > 0 ? c._bw / c._w : 1;
     c._sy = c._h > 0 ? c._bh / c._h : 1;
-    c._data = new Uint8ClampedArray(c._bw * c._bh * 4);
+    c._data = new _U8C(c._bw * c._bh * 4);
     if (c._ctx2d) resetCtx(c._ctx2d);
     c._ver++;
   };
@@ -6601,18 +6629,259 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   let presetRasterCount = 0;
   let presetSampleCount = 0;
   let presetCacheHits = 0;
-  // Host preset-cache keys are versioned by a hash of the synthesis code, so a
-  // cache filled by a different engine build never matches.
-  let algoTag = '';
-  const presetCacheKey = (memoKey: string): string => {
-    if (!algoTag) {
-      let h = 0x811c9dc5;
-      const src = String(pShade) + String(presetPixels) + String(heightToNormal);
-      for (let i = 0; i < src.length; i++) h = Math.imul(h ^ src.charCodeAt(i), 0x01000193);
-      algoTag = (h >>> 0).toString(16).padStart(8, '0');
-    }
-    return algoTag + ':' + memoKey;
-  };
+  // Host preset-cache keys are versioned by a build-time SHA-256 of
+  // `procedural.ts` + package version (with an eager install-time fallback for
+  // unbundled TS), so a cache filled by a different engine build never matches
+  // and user code cannot tamper with the tag via `Function.prototype.toString`.
+  const algoTag: string =
+    typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT
+      ? ''
+      : typeof PROCEDURAL_PRESET_ALGO_TAG === 'string'
+        ? PROCEDURAL_PRESET_ALGO_TAG
+        : (() => {
+            let h = 0x811c9dc5;
+            const src =
+              String(pShade) +
+              String(presetPixels) +
+              String(heightToNormal) +
+              String(canonScale) +
+              PRESET_NAMES.join(',');
+            for (let i = 0; i < src.length; i++) h = Math.imul(h ^ src.charCodeAt(i), 0x01000193);
+            return (h >>> 0).toString(16).padStart(8, '0');
+          })();
+  const buildMemoKey = (
+    kind: number,
+    N: number,
+    S: number,
+    seed: number,
+    h1: number,
+    h2: number,
+    rough: number,
+    ns: number,
+    buttJoints: number,
+    boardAspect: number,
+    grainIdx: number,
+    waviness: number,
+    groutWidth: number,
+    bevel: number,
+    variation: number,
+    weaveIdx: number,
+  ): string =>
+    [
+      kind,
+      N,
+      S,
+      seed,
+      h1,
+      h2,
+      rough,
+      ns,
+      ...(kind === 12 && (buttJoints !== 2 || boardAspect !== 1)
+        ? [buttJoints, boardAspect]
+        : []),
+      ...(kind === 2 && (grainIdx !== 0 || waviness !== 0.45)
+        ? ['w', grainIdx, waviness]
+        : []),
+      ...((kind === 15 || kind === 16) &&
+      (groutWidth !== defPresetGw(kind) || bevel !== 0.5 || variation !== 0.5)
+        ? ['t', groutWidth, bevel, variation]
+        : []),
+      ...(kind === 8 && (weaveIdx !== 0 || variation !== 0.5)
+        ? ['f', weaveIdx, variation]
+        : []),
+      ...(kind === 21 && variation !== 0.5 ? ['a', variation] : []),
+    ].join(',');
+  // Closure-private host preset-cache state (never stored on `reg` /
+  // `__THREE_LIVE_REGISTRY__`). Reachable only through the worker hook object
+  // captured by `sandboxWorkerMain` before user code executes.
+  type InjectedPreset = {size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array};
+  let presetCacheIn: Map<string, InjectedPreset> | null = null;
+  let presetReportMisses: Set<string> | null = null;
+  let presetReportHits: Set<string> | null = null;
+  let presetMissesCount = 0;
+  let presetHitsCount = 0;
+  // Build-gated inside an `if` so esbuild strips `parsePresetCacheKey` and the
+  // worker hooks completely from the embedded compiler bundle (`ENABLE_SERVER_EXTRACT=true`).
+  let presetHooks: Readonly<{
+    setPresetCache: (entries: unknown, report: boolean) => void;
+    takePresetCacheReport: () => {keys: string[]; hits: string[]};
+    synthesizePresets: (keys: unknown, maxBytes?: number) => Array<{key: string; size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array}>;
+  }> | null = null;
+  if (typeof ENABLE_SERVER_EXTRACT === 'undefined' || !ENABLE_SERVER_EXTRACT) {
+    const pNum = (s: string): number => {
+      if (!s || s.length > 24) return NaN;
+      const n = Number(s);
+      return Number.isFinite(n) && String(n) === s ? n : NaN;
+    };
+    const parsePresetCacheKey = (key: string) => {
+      if (typeof key !== 'string' || key.length > 256 || key.indexOf(':') !== 8 || key.slice(0, 8) !== algoTag) {
+        return null;
+      }
+      const parts = key.slice(9).split(',');
+      if (parts.length < 8 || parts.length > 12) return null;
+      const kind = pNum(parts[0]);
+      const N = pNum(parts[1]);
+      const S = pNum(parts[2]);
+      const seed = pNum(parts[3]);
+      const h1 = pNum(parts[4]);
+      const h2 = pNum(parts[5]);
+      const rough = pNum(parts[6]);
+      const ns = pNum(parts[7]);
+      if (
+        kind !== (kind | 0) || kind < 0 || kind >= PRESET_NAMES.length ||
+        N !== (N | 0) || N < 16 || N > 512 ||
+        S !== canonScale(kind, S) ||
+        seed !== (seed >>> 0) ||
+        h1 !== (h1 | 0) || h1 < 0 || h1 > 0xffffff ||
+        h2 !== (h2 | 0) || h2 < 0 || h2 > 0xffffff ||
+        !(rough >= 0 && rough <= 1) ||
+        !(ns >= 0 && ns <= 8)
+      ) {
+        return null;
+      }
+      let buttJoints = 2;
+      let boardAspect = 1;
+      let grainIdx = 0;
+      let waviness = 0.45;
+      let groutWidth = defPresetGw(kind);
+      let bevel = 0.5;
+      let variation = 0.5;
+      let weaveIdx = 0;
+      if (parts.length > 8) {
+        if (kind === 12 && parts.length === 10) {
+          buttJoints = pNum(parts[8]);
+          boardAspect = pNum(parts[9]);
+          if (
+            buttJoints !== (buttJoints | 0) || buttJoints < 0 || buttJoints > 16 ||
+            !(boardAspect >= 0.125 && boardAspect <= 16) ||
+            (buttJoints === 0 && boardAspect !== 1)
+          ) {
+            return null;
+          }
+        } else if (kind === 2 && parts[8] === 'w' && parts.length === 11) {
+          grainIdx = pNum(parts[9]);
+          waviness = pNum(parts[10]);
+          if ((grainIdx !== 0 && grainIdx !== 1) || !(waviness >= 0 && waviness <= 1)) return null;
+        } else if ((kind === 15 || kind === 16) && parts[8] === 't' && parts.length === 12) {
+          groutWidth = pNum(parts[9]);
+          bevel = pNum(parts[10]);
+          variation = pNum(parts[11]);
+          if (
+            !(groutWidth >= 0.005 && groutWidth <= 0.25) ||
+            !(bevel >= 0 && bevel <= 1) ||
+            !(variation >= 0 && variation <= 1)
+          ) {
+            return null;
+          }
+        } else if (kind === 8 && parts[8] === 'f' && parts.length === 11) {
+          weaveIdx = pNum(parts[9]);
+          variation = pNum(parts[10]);
+          if ((weaveIdx !== 0 && weaveIdx !== 1 && weaveIdx !== 2) || !(variation >= 0 && variation <= 1)) return null;
+        } else if (kind === 21 && parts[8] === 'a' && parts.length === 10) {
+          variation = pNum(parts[9]);
+          if (!(variation >= 0 && variation <= 1)) return null;
+        } else {
+          return null;
+        }
+      }
+      if (
+        algoTag +
+          ':' +
+          buildMemoKey(
+            kind, N, S, seed, h1, h2, rough, ns,
+            buttJoints, boardAspect, grainIdx, waviness, groutWidth, bevel, variation, weaveIdx,
+          ) !==
+        key
+      ) {
+        return null;
+      }
+      return {
+        kind, N, S, seed, h1, h2, rough, ns,
+        buttJoints, boardAspect, grainIdx, waviness, groutWidth, bevel, variation, weaveIdx,
+      };
+    };
+    const drainSet = (s: Set<string> | null): string[] => {
+      const out: string[] = [];
+      if (s) {
+        _setForEach.call(s, (k: string) => {
+          out[out.length] = k;
+        });
+        _setClear.call(s);
+      }
+      return out;
+    };
+    presetHooks = Object.freeze({
+      setPresetCache: (entries: unknown, report: boolean) => {
+        presetCacheIn = null;
+        if (entries instanceof _Map) {
+          const clean = new _Map<string, InjectedPreset>();
+          let bytes = 0;
+          let count = 0;
+          entries.forEach((e: unknown, k: unknown) => {
+            if (count >= 256 || typeof k !== 'string' || k.length > 256 || !e || typeof e !== 'object') return;
+            const r = e as Record<string, unknown>;
+            const sz = r['size'];
+            if (typeof sz !== 'number' || sz !== (sz | 0) || sz < 16 || sz > 512) return;
+            const len = sz * sz * 4;
+            const a = r['albedo'];
+            const n = r['normal'];
+            const o = r['orm'];
+            if (
+              !(a instanceof _U8A && a.length === len) ||
+              !(n instanceof _U8A && n.length === len) ||
+              !(o instanceof _U8A && o.length === len) ||
+              bytes + 3 * len > 256 * 1024 * 1024
+            ) {
+              return;
+            }
+            bytes += 3 * len;
+            count++;
+            _mapSet.call(clean, k, {size: sz, albedo: a, normal: n, orm: o});
+          });
+          if (count > 0) presetCacheIn = clean;
+        }
+        presetReportMisses = report ? new _Set<string>() : null;
+        presetReportHits = report ? new _Set<string>() : null;
+        presetMissesCount = 0;
+        presetHitsCount = 0;
+      },
+      takePresetCacheReport: () => {
+        const keys = drainSet(presetReportMisses);
+        const hits = drainSet(presetReportHits);
+        presetReportMisses = presetReportHits = null;
+        presetMissesCount = presetHitsCount = 0;
+        return {keys, hits};
+      },
+      synthesizePresets: (keys: unknown, maxBytes?: number) => {
+        if (!_isArr(keys)) return [];
+        const cap =
+          typeof maxBytes === 'number' && maxBytes > 0 && maxBytes <= 64 * 1024 * 1024
+            ? maxBytes
+            : 64 * 1024 * 1024;
+        const out: Array<{key: string; size: number; albedo: Uint8Array; normal: Uint8Array; orm: Uint8Array}> = [];
+        const seen = new _Set<string>();
+        let bytes = 0;
+        for (let i = 0; i < keys.length && i < 128 && out.length < 128; i++) {
+          const k = keys[i];
+          if (typeof k !== 'string' || _setHas.call(seen, k)) continue;
+          const p = parsePresetCacheKey(k);
+          if (!p) continue;
+          const cost = 3 * p.N * p.N * 4;
+          if (bytes + cost > cap) continue;
+          _setAdd.call(seen, k);
+          const px = presetPixels(
+            p.kind, p.N, p.S, p.seed, hexIntToRgb(p.h1), hexIntToRgb(p.h2),
+            p.rough, p.ns, p.buttJoints, p.boardAspect,
+            p.grainIdx, p.waviness, p.groutWidth, p.bevel, p.variation, p.weaveIdx,
+          );
+          if (lastPresetWasNative) continue;
+          bytes += cost;
+          out.push({key: k, size: p.N, albedo: px[0], normal: px[1], orm: px[2]});
+        }
+        return out;
+      },
+    });
+  }
   // Mutable per-run state shared by every installer (`proceduralTexturesMode`
   // from the host/worker, `proceduralRunEpoch` bumped between runs). Created
   // now, before hardened hosts freeze the registry.
@@ -6654,6 +6923,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     variation: number,
     weave: number,
   ): boolean => {
+    if (typeof ENABLE_NATIVE_HOOKS === 'undefined' || !ENABLE_NATIVE_HOOKS) return false;
     const g = globalThis as Record<string, unknown>;
     const isDefExt =
       buttJoints === 2 &&
@@ -6771,25 +7041,10 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       isFab && (o.weave === 'twill' || o.weave === 'linen') ? o.weave : 'plain';
     const weaveIdx = weaveStr === 'twill' ? 1 : weaveStr === 'linen' ? 2 : 0;
     // Identical options share textures (scene texture quotas count objects).
-    const memoKey = [
-      kind,
-      N,
-      S,
-      seed,
-      h1,
-      h2,
-      rough,
-      ns,
-      ...(kind === 12 && (buttJoints !== 2 || boardAspect !== 1)
-        ? [buttJoints, boardAspect]
-        : []),
-      ...(isWood && (grainIdx !== 0 || waviness !== 0.45) ? ['w', grainIdx, waviness] : []),
-      ...(isTile && (groutWidth !== defGw || bevel !== 0.5 || variation !== 0.5)
-        ? ['t', groutWidth, bevel, variation]
-        : []),
-      ...(isFab && (weaveIdx !== 0 || variation !== 0.5) ? ['f', weaveIdx, variation] : []),
-      ...(kind === 21 && variation !== 0.5 ? ['a', variation] : []),
-    ].join(',');
+    const memoKey = buildMemoKey(
+      kind, N, S, seed, h1, h2, rough, ns,
+      buttJoints, boardAspect, grainIdx, waviness, groutWidth, bevel, variation, weaveIdx,
+    );
     const hasAo = ((AO_PRESET_MASK >>> kind) & 1) === 1;
     const rawAo = o.aoStrength;
     const aoNum =
@@ -6829,24 +7084,17 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const memoEnt = ent;
     const retain = run?.retainPixels === true;
     // Host-provided preset pixel cache (fresh sandbox workers): exact-size RGBA8
-    // keyed by the algorithm-versioned memo key. Pixels are plain data; canvases
-    // copy out of them, and averages are recomputed from them exactly.
-    const cacheKey = presetCacheKey(memoKey);
-    const fromCache = (): boolean => {
-      const inj = run?.presetCacheIn?.get?.(cacheKey);
-      const len = N * N * 4;
-      if (
-        memoEnt.px ||
-        !inj ||
-        inj.size !== N ||
-        !(inj.albedo instanceof Uint8Array && inj.albedo.length === len) ||
-        !(inj.normal instanceof Uint8Array && inj.normal.length === len) ||
-        !(inj.orm instanceof Uint8Array && inj.orm.length === len)
-      ) {
-        return false;
-      }
-      presetCacheHits++;
-      const px = [inj.albedo, inj.normal, inj.orm];
+    // keyed by the build-versioned memo key, held in closure-private state.
+    // Canvases copy into their own private Uint8ClampedArray; averages are
+    // recomputed from them exactly. Only recipe keys (never pixel buffers) are
+    // recorded for reporting back to the host.
+    const cacheKey =
+      typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT
+        ? ''
+        : algoTag + ':' + memoKey;
+    // Only account (and LRU-trim) while the memo still owns this entry; a
+    // re-raster or cache fill of an evicted entry lives only as long as its textures.
+    const storeMemoPx = (px: Uint8Array[]) => {
       memoEnt.px = px;
       if (pixelMemo.get(memoKey) === memoEnt) {
         pixelMemo.delete(memoKey);
@@ -6855,7 +7103,22 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         pixelMemoBytes += memoEnt.b;
         trimPixelMemo(memoEnt);
       }
-      return true;
+    };
+    const fromCache = (): boolean => {
+      if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
+        return false;
+      } else {
+        if (memoEnt.px || !presetCacheIn) return false;
+        const inj = _mapGet.call(presetCacheIn, cacheKey);
+        if (!inj || inj.size !== N) return false;
+        presetCacheHits++;
+        if (presetReportHits && presetHitsCount < 256 && !_setHas.call(presetReportHits, cacheKey)) {
+          _setAdd.call(presetReportHits, cacheKey);
+          presetHitsCount++;
+        }
+        storeMemoPx([inj.albedo, inj.normal, inj.orm]);
+        return true;
+      }
     };
     const raster = (): Uint8Array[] => {
       if (!memoEnt.px && !fromCache()) {
@@ -6878,20 +7141,18 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
           variation,
           weaveIdx,
         );
-        memoEnt.px = px;
-        // Only account (and LRU-trim) while the memo still owns this entry; a
-        // re-raster of an evicted entry lives only as long as its textures.
-        if (pixelMemo.get(memoKey) === memoEnt) {
-          pixelMemo.delete(memoKey);
-          pixelMemo.set(memoKey, memoEnt);
-          memoEnt.b = pxBytes(px);
-          pixelMemoBytes += memoEnt.b;
-          trimPixelMemo(memoEnt);
-        }
-        // Report newly synthesized presets back to the host cache (bounded).
-        const out = run?.presetCacheOut;
-        if (Array.isArray(out) && out.length < 128) {
-          out.push({key: cacheKey, size: N, albedo: px[0], normal: px[1], orm: px[2]});
+        storeMemoPx(px);
+        // Report only the recipe key of newly synthesized (non-native) presets;
+        // the host re-synthesizes pixels in a fresh trusted fill worker.
+        if (
+          (typeof ENABLE_SERVER_EXTRACT === 'undefined' || !ENABLE_SERVER_EXTRACT) &&
+          !lastPresetWasNative &&
+          presetReportMisses &&
+          presetMissesCount < 128 &&
+          !_setHas.call(presetReportMisses, cacheKey)
+        ) {
+          _setAdd.call(presetReportMisses, cacheKey);
+          presetMissesCount++;
         }
         return px;
       }
@@ -7016,7 +7277,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const mkCanvas = (idx: number) => {
       if (!lazy) {
         const vc = new VirtualCanvas(N, N);
-        vc._data.set(raster()[idx]);
+        _u8cSet.call(vc._data, raster()[idx]);
         vc._ver++;
         return vc;
       }
@@ -7032,8 +7293,8 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         enumerable: true,
         configurable: true,
         get() {
-          const d = new Uint8ClampedArray(N * N * 4);
-          d.set(raster()[idx]);
+          const d = new _U8C(N * N * 4);
+          _u8cSet.call(d, raster()[idx]);
           settle(d);
           if (--pendingCopies === 0) release();
           return d;
@@ -7305,7 +7566,10 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     // objects) but never across packs: the memo is keyed by a per-compile pack
     // token (Boa) or the pack object's identity (Web workers).
     const g = globalThis as Record<string, unknown>;
-    const nat = g['__three_live_native_texture_pack__'];
+    const nat =
+      typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS
+        ? g['__three_live_native_texture_pack__']
+        : undefined;
     const host = g['__three_live_host__'] as
       | {
           texturePackLookup?: (
@@ -7537,6 +7801,27 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     };
   }
 
+  if (presetHooks && (typeof ENABLE_SERVER_EXTRACT === 'undefined' || !ENABLE_SERVER_EXTRACT)) {
+    const g = typeof globalThis !== 'undefined' ? (globalThis as Record<string, unknown>) : null;
+    if (g && typeof g['__three_live_register_proc_hooks__'] === 'function') {
+      (g['__three_live_register_proc_hooks__'] as (h: unknown) => void)(presetHooks);
+    } else if (
+      g &&
+      typeof g['document'] === 'undefined' &&
+      typeof g['__three_live_worker_hooks__'] === 'object' &&
+      g['__three_live_worker_hooks__'] !== null
+    ) {
+      try {
+        Object.defineProperty(g, '__three_live_proc_hooks__', {
+          value: presetHooks,
+          writable: false,
+          configurable: true,
+          enumerable: false,
+        });
+      } catch {}
+    }
+  }
+
   return exportsMap;
 }
 
@@ -7550,6 +7835,7 @@ export const proceduralPlugin: ThreeLivePlugin = {
     registerWorkerExtensionInstaller(installProceduralExtension);
     installProceduralView();
     const reg = getSharedRegistry();
+    reg.proceduralExtensionInstaller = installProceduralExtension;
     const threeNs =
       reg.threeNamespace ??
       (typeof globalThis !== 'undefined'

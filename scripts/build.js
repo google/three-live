@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -63,10 +64,28 @@ const SPDX_SHORT_BANNER = [
   ' */',
 ].join('\n');
 
+const PROCEDURAL_PRESET_ALGO_TAG = (() => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(THREE_LIVE_DIR, 'package.json'), 'utf8'),
+  );
+  const src = fs.readFileSync(
+    path.join(THREE_LIVE_DIR, 'src/plugins/procedural.ts'),
+  );
+  return crypto
+    .createHash('sha256')
+    .update(String(pkg.version || ''))
+    .update('\0')
+    .update(src)
+    .digest('hex')
+    .slice(0, 8);
+})();
+
 const DEFAULT_DEFINES = {
   'IS_DEV': 'false',
   'ENABLE_NATIVE_HOOKS': 'false',
   'ENABLE_SERVER_EXTRACT': 'false',
+  'ENABLE_SANDBOX_HOST': 'true',
+  'PROCEDURAL_PRESET_ALGO_TAG': JSON.stringify(PROCEDURAL_PRESET_ALGO_TAG),
   'SECURITY_3D_EXECUTION_CEILING_MS': '250',
   'SECURITY_3D_INTERRUPT_CHECK_OPCODES': '100000',
   'SECURITY_3D_MAX_HEAP_BYTES': '16777216',
@@ -637,6 +656,7 @@ async function buildThreeLive() {
     'IS_DEV': 'false',
     'ENABLE_NATIVE_HOOKS': 'true',
     'ENABLE_SERVER_EXTRACT': 'true',
+    'ENABLE_SANDBOX_HOST': 'false',
   };
   buildTarget({
     entryPoints: [path.join(THREE_LIVE_DIR, 'src/compiler-bundle.ts')],
@@ -1058,6 +1078,7 @@ async function buildThreeLive() {
       'IS_DEV': 'false',
       'ENABLE_NATIVE_HOOKS': 'false',
       'ENABLE_SERVER_EXTRACT': 'false',
+      'ENABLE_SANDBOX_HOST': 'false',
     },
     outfile: path.join(tlDist, 'three-live-sandbox-engine.min.js'),
   });
@@ -3057,7 +3078,7 @@ function reportSizes() {
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
     {name: 'three-live-webgpu.min.js', budgetKb: '445', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
-    {name: 'three-live.min.js', budgetKb: '492', noMangleBudgetKb: '496', noTerserBudgetKb: '508'},
+    {name: 'three-live.min.js', budgetKb: '494', noMangleBudgetKb: '498', noTerserBudgetKb: '510'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3073,11 +3094,11 @@ function reportSizes() {
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '14'},
-    {name: 'three-live-sandbox.min.js', budgetKb: '35', noTerserBudgetKb: '37'},
-    {name: 'three-live-r3f.min.js', budgetKb: '35', noTerserBudgetKb: '37'},
+    {name: 'three-live-sandbox.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
+    {name: 'three-live-r3f.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
-    {name: 'three-live-sandbox-engine.min.js', budgetKb: '217', noTerserBudgetKb: '221'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '216', noTerserBudgetKb: '220'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '24', noMangleBudgetKb: '25', noTerserBudgetKb: '25'},
     {name: 'three-live-lighting.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
@@ -3092,8 +3113,8 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '641', noMangleBudgetKb: '644', noTerserBudgetKb: '664'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '403'},
+    {name: 'three-live-full.min.js', budgetKb: '643', noMangleBudgetKb: '646', noTerserBudgetKb: '666'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '402'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
@@ -3223,7 +3244,6 @@ function reportSizes() {
       }
     }
     const procSentinels = [
-      ['__three_live_native_material_preset__', 'procedural preset kernels (three-live-procedural)'],
       ['ProceduralTexture: unknown preset', 'procedural material presets (three-live-procedural)'],
       ['__tlProceduralRecipe', 'procedural recipe tagger (three-live-procedural)'],
       ['herringbone', 'procedural preset table (three-live-procedural)'],
