@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Performance
+
+-   **Zero-rasterize deferred procedural presets:** with `proceduralTextures: 'defer'` (`ThreeLiveSandbox` / `ScriptRunner` option, `<three-live procedural-textures="defer">` incl. the AI edit dry run, Boa and Node compilers via `--procedural-textures defer`) or per preset `THREE.ProceduralTexture.<preset>({deferred: true})`, `makePreset()` no longer runs full-res `presetPixels()`: textures carry the recipe and synthesize pixels lazily on first real access, and fallback averages shade only the existing stride lattice (bit-identical, tolerance 0). Deferred and embedded GLBs are byte-identical to before (golden hashes). Node CLI 31-preset defer: 2.5 s → 0.41 s; Boa: 2.27 s → 1.89 s. `SceneQuotaValidator` no longer PNG-encodes `CanvasTexture`s just to count them. Warm compiler realms start a new procedural run epoch per compile (Texture objects are never shared across scripts) and keep preset pixels in a private 64 MiB LRU; one-shot runs drop them after copy-out.
+
 ### Breaking Changes & Migration
 
 - **`xr-live` package and `<xr-live>` element removed — folded into opt-in `three-live` plugins:**

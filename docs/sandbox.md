@@ -309,6 +309,34 @@ Limits are **strictly fail-closed**:
   `{maxMeshes: 10, timeoutMs: 500}`) or load an older engine bundle, enforcement
   still fails closed.
 
+## Faster compiles: deferred procedural presets
+
+Scenes with many `THREE.ProceduralTexture` presets compile much faster with
+`proceduralTextures: 'defer'`:
+
+```ts
+const sandbox = new ThreeLiveSandbox({engineSrc, proceduralTextures: 'defer'});
+```
+
+The same option exists on `ScriptRunner` (`proceduralTextures`), on
+`<three-live procedural-textures="defer">`, on the CLI
+(`--procedural-textures defer`), and per preset
+(`THREE.ProceduralTexture.wood({deferred: true})`; `deferred: false` forces
+eager pixels).
+
+- `makePreset()` returns textures that carry the canonical recipe and
+  synthesize their RGBA8 pixels lazily on first real access (canvas reads,
+  `'embed'` export, image export). No full-res rasterization happens for a
+  deferred export.
+- Fallback PBR averages shade only the stride lattice the full-res average
+  already samples, so they are **bit-identical** (tolerance 0). With a native
+  preset kernel (Rust/Boa compiler, iOS, Android) the native raster stays the
+  source of truth.
+- Deferred GLBs (`material.extras.xr.material` with `deferred: true`) are
+  byte-identical to an eager deferred export, and viewers with the
+  `three-live/procedural` plugin hydrate bit-identical maps (ΔE = 0). Without
+  the plugin, viewers render the averages.
+
 ## Security model
 
 The boundary doesn't depend on the renderer:

@@ -3092,8 +3092,8 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '638', noMangleBudgetKb: '641', noTerserBudgetKb: '661'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '400'},
+    {name: 'three-live-full.min.js', budgetKb: '639', noMangleBudgetKb: '642', noTerserBudgetKb: '662'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '402'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
@@ -3380,8 +3380,12 @@ function testThreeLive() {
   const hasThreeWebGPU =
       !process.env.THREE_SRC_DIR &&
       fs.existsSync(path.join(ROOT_DIR, 'node_modules/three/build/three.webgpu.js'));
+  const testFilter = process.env.THREE_LIVE_TEST_FILTER
+      ? new RegExp(process.env.THREE_LIVE_TEST_FILTER)
+      : null;
   const testFiles = fs.readdirSync(testDir).filter((f) => {
     if (!f.endsWith('_test.ts')) return false;
+    if (testFilter && !testFilter.test(f)) return false;
     if (/^three_webgpu_.*_test\.ts$/.test(f) && !hasThreeWebGPU) return false;
     return true;
   });

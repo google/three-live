@@ -1,0 +1,5 @@
+{
+  "source": "main@643e40bb (pre-PR eager presets), 6 presets x 64 px; see perf_deferred_presets_test.ts buildGoldenScene()",
+  "defer": "6eab068d6cc3d06e57916c31f4b691b2ddb44b6cded6c4f5b8cf8373229e5e5d",
+  "embed": "9d765fd054c60acb852f00b383a5e78348b9d0530026a25e030a0d6e27b65487"
+}

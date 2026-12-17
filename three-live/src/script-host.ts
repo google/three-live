@@ -190,6 +190,7 @@ const scriptHostImpl: ScriptElementHost = {
         ...(kits.length > 0 ? {kits} : {}),
         ...(limits ? {limits} : {}),
         transferMode: 'structured',
+        ...proceduralTexturesOption(el),
       });
     });
   },
@@ -226,10 +227,21 @@ const scriptHostImpl: ScriptElementHost = {
         kits: getScriptKits(el),
         ...(limits ? {limits} : {}),
         transferMode: 'structured',
+        ...proceduralTexturesOption(el),
       }),
     );
   },
 };
+
+/**
+ * `procedural-textures="defer"`: zero-rasterize presets in the sandbox; the
+ * viewer's procedural host hydrates them bit-identically.
+ */
+function proceduralTexturesOption(el: any): {proceduralTextures?: 'defer'} {
+  return el.getAttribute?.('procedural-textures') === 'defer'
+    ? {proceduralTextures: 'defer'}
+    : {};
+}
 
 /**
  * Consumes the one-shot `__tlPrecompiledScript` stash. Returns it only when it

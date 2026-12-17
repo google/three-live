@@ -57,6 +57,7 @@ import {
   securityLimits,
 } from './security-limits';
 import {
+  getProceduralRunState,
   getSharedRegistry,
   registerWorkerExtensionInstaller,
 } from './plugin';
@@ -440,9 +441,9 @@ export class Scene extends RawThree.Scene {
     return sceneToCanvas3D(this as any, options);
   }
 
-  public toGLB(): Uint8Array {
+  public toGLB(options?: Parameters<typeof sceneToGLB>[1]): Uint8Array {
     SceneQuotaValidator.validate(this);
-    return sceneToGLB(this as any);
+    return sceneToGLB(this as any, options);
   }
 
   public toUSDZ(options?: import('./three-convert').USDZOptions): Uint8Array {
@@ -555,7 +556,10 @@ export class SceneQuotaValidator {
               if (!tex) return;
               textureObjs.add(tex);
               const img = (tex as {image?: unknown}).image;
-              const src = (tex as {source?: unknown}).source;
+              // Only read `source` without an image object: on CanvasTextures it
+              // synthesizes + PNG-encodes pixels (defeats deferred presets).
+              let src: unknown;
+              if (!img || typeof img !== 'object') src = (tex as {source?: unknown}).source;
               textures.add(
                 img && typeof img === 'object'
                   ? img
@@ -1654,6 +1658,11 @@ if (
     setSimTimeMs,
     resolveActiveScene: (s?: unknown) =>
       resolveActiveScene(s, () => new Scene()),
+    // `proceduralTextures: 'defer'` -> zero-rasterize ProceduralTexture presets.
+    setProceduralTexturesMode: (mode: unknown) => {
+      const st = getProceduralRunState();
+      if (st) st.proceduralTexturesMode = mode === 'defer' ? 'defer' : 'embed';
+    },
   });
 }
 if (
@@ -1752,6 +1761,13 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     // Reset Mulberry32 seed inside Three.js MathUtils.seededRandom cleanly.
     MathUtils.seededRandom(1234567 - 0x6d2b79f5);
     resetCompilerState();
+    // New procedural run epoch: never hand the previous script's Texture objects out.
+    const pr = getProceduralRunState();
+    if (pr) {
+      pr.proceduralRunEpoch++;
+      // Warm realm: keep the private preset pixel memo across compiles.
+      pr.retainPixels = true;
+    }
     delete globalRoot.animate;
     delete globalRoot.__three_live_animate_takes_dt__;
     defaultScene = new Scene();

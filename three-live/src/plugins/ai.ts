@@ -737,9 +737,19 @@ export interface CompiledScene extends PrecompiledScript {
   readonly inputs: readonly unknown[];
 }
 
+/** The element's `procedural-textures` mode (matches its live compiles). */
+function proceduralTexturesOf(el: AIEditableElement): 'defer' | undefined {
+  return (el as {getAttribute?(name: string): string | null}).getAttribute?.(
+    'procedural-textures',
+  ) === 'defer'
+    ? 'defer'
+    : undefined;
+}
+
 function compileInputs(el: AIEditableElement): unknown[] {
   return [
     el.sandbox ?? 'worker',
+    proceduralTexturesOf(el) ?? 'embed',
     (el.scriptKits ?? []).join(),
     el.sandboxLimits ?? getSharedRegistry().sandboxLimits ?? null,
     ...texturePackToken(el as unknown as AITextureElement),
@@ -855,6 +865,8 @@ export function dryRunCompile(
             // Hand back GLBData (no binary GLB encode) so the accepted model
             // can be loaded as-is instead of being compiled again.
             transferMode: 'structured',
+            // Same preset mode as executeScript() so the reused model matches.
+            ...(proceduralTexturesOf(el) ? {proceduralTextures: 'defer' as const} : {}),
           },
         ),
       ),

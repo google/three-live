@@ -39,6 +39,7 @@ import {
   type ThreeLiveHostContractV1,
 } from './compiler-polyfills';
 import {
+  getProceduralRunState,
   getSharedRegistry,
   registerPlugin as rawRegisterPlugin,
   type ThreeLivePlugin,
@@ -168,6 +169,14 @@ g['__three_live_set_deferred_ao__'] = (enabled: boolean) => {
 g['__three_live_take_deferred_ao__'] = () => {
   assertNotInUserScript('__three_live_take_deferred_ao__');
   return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
+};
+// Bootstrap host-only procedural texture mode hook: `'defer'` makes
+// `THREE.ProceduralTexture.*` skip full-res rasterization (lazy pixels + coarse
+// fallback averages) for `--procedural-textures defer` compiles.
+g['__three_live_set_procedural_textures__'] = (mode: unknown) => {
+  assertNotInUserScript('__three_live_set_procedural_textures__');
+  const st = getProceduralRunState();
+  if (st) st.proceduralTexturesMode = mode === 'defer' ? 'defer' : 'embed';
 };
 
 let hardenLazyNamespace: ((val: unknown) => void) | null = null;
@@ -421,6 +430,13 @@ function ensureHostedAuthorGlobals(): void {
       clearAuthorWarnings();
       takeDeferredNativeAOImpl?.();
       resetCompilerState();
+      // New procedural run epoch: warm VMs keep the private preset pixel memo but
+      // never hand a previous script's (mutable) Texture objects to the next one.
+      const pr = getProceduralRunState();
+      if (pr) {
+        pr.proceduralRunEpoch++;
+        pr.retainPixels = true;
+      }
       delete g['animate'];
       delete g['__three_live_animate_takes_dt__'];
       const cam = new PerspectiveCamera(45, 1, 0.1, 1000);
@@ -1396,6 +1412,7 @@ export function installSandboxHardening(
     '__three_live_prepare_isolated__',
     '__three_live_set_deferred_ao__',
     '__three_live_take_deferred_ao__',
+    '__three_live_set_procedural_textures__',
     '__three_live_register_lazy_kit__',
   ]) {
     try {

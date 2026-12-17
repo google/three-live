@@ -126,6 +126,13 @@ export interface ScriptExecutionOptions extends SandboxEngineOverrides {
    * Trusted host JS only; never derive from untrusted scene scripts or markup.
    */
   readonly limits?: SandboxLimitsInput | null;
+  /**
+   * Procedural preset serialization: `'embed'` (default) bakes preset PNG
+   * maps; `'defer'` skips full-res `THREE.ProceduralTexture` rasterization in
+   * the sandbox (lazy pixels, bit-identical fallback averages) and emits
+   * deferred recipes that three-live runtimes hydrate bit-identically.
+   */
+  readonly proceduralTextures?: 'embed' | 'defer';
 }
 
 export interface ScriptRunner {
@@ -964,10 +971,15 @@ function sandboxWorkerMain(
       }
       scope.__three_live_texture_pack__ = Object.freeze(clean);
     }
+    // `proceduralTextures: 'defer'`: zero-rasterize presets + deferred export.
+    const DEFER = data.proceduralTextures === 'defer';
 
     try {
       if (workerHooks && typeof workerHooks.setSimTimeMs === 'function') {
         workerHooks.setSimTimeMs(0);
+      }
+      if (workerHooks && typeof workerHooks.setProceduralTexturesMode === 'function') {
+        workerHooks.setProceduralTexturesMode(DEFER ? 'defer' : 'embed');
       }
       let scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
@@ -1054,7 +1066,9 @@ function sandboxWorkerMain(
           THREE.SceneQuotaValidator.validate(scene);
         }
         if (STRUCTURED && typeof scene.toCanvas3D === 'function') {
-          const data = scene.toCanvas3D({rawImages: true});
+          const data = scene.toCanvas3D(
+            DEFER ? {rawImages: true, proceduralTextures: 'defer'} : {rawImages: true},
+          );
           const rawBin = data.bin;
           const binBuffer =
             rawBin instanceof ArrayBuffer
@@ -1159,7 +1173,9 @@ function sandboxWorkerMain(
             transfer,
           );
         } else {
-          const glbBytes = scene.toGLB();
+          const glbBytes = scene.toGLB(
+            DEFER ? {proceduralTextures: 'defer'} : undefined,
+          );
           const glbBuffer =
             glbBytes instanceof ArrayBuffer
               ? glbBytes
@@ -1624,6 +1640,7 @@ type SandboxExecutionJob = (
   readonly transferMode?: SandboxTransferMode;
   readonly engine?: SandboxEngineOverrides;
   readonly limits: Readonly<SandboxLimits>;
+  readonly proceduralTextures?: 'embed' | 'defer';
 };
 
 /**
@@ -1724,6 +1741,7 @@ function executeInSandboxIframe(
             workerSource,
             scriptUrl: job.scriptUrl,
             texturePack: job.texturePack ?? null,
+            proceduralTextures: job.proceduralTextures ?? 'embed',
           }
         : {
             type: 'SANDBOX_RUN',
@@ -1731,6 +1749,7 @@ function executeInSandboxIframe(
             workerSource,
             script: job.script,
             texturePack: job.texturePack ?? null,
+            proceduralTextures: job.proceduralTextures ?? 'embed',
           },
       '*',
     );
@@ -2038,6 +2057,7 @@ function runSandboxedJob(
         scriptUrl: job.scriptUrl,
         nonce,
         texturePack: job.texturePack ?? null,
+        proceduralTextures: job.proceduralTextures ?? 'embed',
       });
     } else {
       worker.postMessage({
@@ -2045,6 +2065,7 @@ function runSandboxedJob(
         script: job.script,
         nonce,
         texturePack: job.texturePack ?? null,
+        proceduralTextures: job.proceduralTextures ?? 'embed',
       });
     }
     return {ok: true};
@@ -2141,6 +2162,7 @@ export const authorScriptRunner: ScriptRunner = {
         transferMode: options?.transferMode,
         engine: pickEngineOverrides(options),
         limits,
+        proceduralTextures: options?.proceduralTextures,
       },
       sandbox,
       callbacks,
@@ -2184,6 +2206,7 @@ export const authorScriptRunner: ScriptRunner = {
         transferMode: options?.transferMode,
         engine: pickEngineOverrides(options),
         limits,
+        proceduralTextures: options?.proceduralTextures,
       },
       sandbox,
       callbacks,

@@ -115,6 +115,12 @@ export interface SandboxOptions {
   readonly assetResolverLimits?: AssetResolverLimits | null;
   /** Optional `resolveAssetsInGlb` function (from `three-live/assets`). */
   readonly resolveAssets?: typeof resolveAssetsInGlb;
+  /**
+   * `'defer'` skips full-res `THREE.ProceduralTexture` rasterization in the
+   * sandbox and emits deferred preset recipes (bit-identical runtime
+   * hydration); `'embed'` (default) bakes preset PNG maps.
+   */
+  readonly proceduralTextures?: 'embed' | 'defer';
 }
 
 export interface SandboxCompileResult {
@@ -401,6 +407,7 @@ export class ThreeLiveSandbox {
         engineSource: opts.engineSource,
         iframeSrc: opts.iframeSrc,
         limits: opts.limits,
+        proceduralTextures: opts.proceduralTextures,
       };
 
       const promise =

@@ -56,6 +56,8 @@
       data.texturePack && typeof data.texturePack === 'object'
         ? data.texturePack
         : null;
+    var proceduralTextures =
+      data.proceduralTextures === 'defer' ? 'defer' : 'embed';
     var lockedDown = false;
     function ensureLockedDown() {
       if (lockedDown) return;
@@ -121,6 +123,7 @@
             nonce: nonce,
             scriptUrl: scriptUrl,
             texturePack: texturePack,
+            proceduralTextures: proceduralTextures,
           });
         } else {
           ensureLockedDown();
@@ -129,6 +132,7 @@
             nonce: nonce,
             script: script,
             texturePack: texturePack,
+            proceduralTextures: proceduralTextures,
           });
         }
         return;

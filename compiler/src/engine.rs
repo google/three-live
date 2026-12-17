@@ -525,6 +525,10 @@ pub struct ThreeEngine {
     /// Host-only isolated-script prep hook (quota charge + sim reset + captured `animate` source)
     /// captured before hardening deletes it.
     prepare_isolated_fn: Option<JsObject>,
+    /// Host-only `__three_live_set_procedural_textures__` hook (zero-rasterize deferred
+    /// `THREE.ProceduralTexture` presets under `--procedural-textures defer`), captured
+    /// before hardening deletes it.
+    set_procedural_textures_fn: Option<JsObject>,
     /// Most recent [`CompilerLimits`] synced into Boa `RuntimeLimits` and the JS authoring layer.
     applied_limits: Option<CompilerLimits>,
     /// Extension registry generation active when this VM was initialized & hardened.
@@ -744,6 +748,11 @@ impl ThreeEngine {
             .get(js_string!("__three_live_prepare_isolated__"), &mut context)
             .ok()
             .and_then(|v| v.as_callable());
+        let set_procedural_textures_fn = context
+            .global_object()
+            .get(js_string!("__three_live_set_procedural_textures__"), &mut context)
+            .ok()
+            .and_then(|v| v.as_callable());
 
         // 3.6. Register per-namespace lazy Layer 4 standard kits (parsed & frozen on first
         //      `THREE.<Kit>` read) and evaluate any trusted host extensions before lockdown.
@@ -776,12 +785,22 @@ impl ThreeEngine {
             max_heap_bytes,
             set_limits_fn,
             prepare_isolated_fn,
+            set_procedural_textures_fn,
             applied_limits: None,
             extensions_generation,
             poisoned: false,
         };
         engine.sync_limits()?;
         Ok(engine)
+    }
+
+    /// Sets the JS procedural preset mode through the captured host-only hook (no-op for
+    /// bundles that predate it).
+    fn set_procedural_textures_mode(&mut self, defer: bool) {
+        if let Some(f) = self.set_procedural_textures_fn.clone() {
+            let mode = if defer { js_string!("defer") } else { js_string!("embed") };
+            let _ = f.call(&JsValue::undefined(), &[JsValue::from(mode)], &mut self.context);
+        }
     }
 
     /// Syncs the thread's active [`CompilerLimits`] into Boa `RuntimeLimits`, the `HostHooks`
@@ -1227,8 +1246,14 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
         let clock = Stopwatch::start();
         let lazy_start_ms = lazy_kit_bootstrap_ms();
 
-        // 1. Evaluate user script under active execution ceiling
-        if let Err(e) = self.eval_isolated_script(script, &clock) {
+        // 1. Evaluate user script under active execution ceiling (deferred presets skip
+        //    full-res synthesis while the script runs; always reset to embed afterwards).
+        let defer_proc = crate::constants::active_procedural_textures_mode()
+            == crate::constants::ProceduralTexturesMode::Defer;
+        self.set_procedural_textures_mode(defer_proc);
+        let eval_res = self.eval_isolated_script(script, &clock);
+        self.set_procedural_textures_mode(false);
+        if let Err(e) = eval_res {
             let _ = self.reset_scene();
             return Err(e);
         }
@@ -1238,8 +1263,6 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
-        let defer_proc = crate::constants::active_procedural_textures_mode()
-            == crate::constants::ProceduralTexturesMode::Defer;
         let glb_call = match (bake_animations, defer_proc) {
             (true, false) => "ThreeEngine.serializeCurrentSceneToGLB();",
             (false, false) => "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false });",
