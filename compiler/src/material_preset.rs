@@ -274,12 +274,31 @@ fn voronoi(u: f64, v: f64, p: i64, jitter: f64, seed: u32) -> (f64, f64, i64, i6
     (f1.sqrt(), f2.sqrt(), bx, by)
 }
 
-/// Seamless periodic 2-pass anisotropic-edge Voronoi evaluated over the 3×3 cell
-/// neighborhood around `(floor(u * px), floor(v * py))` on a `px × py` integer lattice.
-/// Returns `(edge_dist, bx, by)` with the minimum bisector distance against the other 8
-/// cells in the 3×3 neighborhood (`h_thin` attenuates horizontal plate-cap thickness
-/// relative to vertical fissures). Matches `pVorBark` in
-/// `three-live/src/plugins/procedural.ts` operation-for-operation.
+/// Symmetric cap-lifted bisector distance between two relative Voronoi sites `(q1, q2)`:
+/// vertical bisectors (`|mx| ≈ ml`) stay deep (`d_bis -> 0`), while horizontal cell caps
+/// (`mx ≈ 0`) are lifted by `cap_lift`, opening closed Voronoi polygons into long vertical
+/// furrows. Matches `pCapEd` in `three-live/src/plugins/procedural.ts` operation-for-operation.
+#[inline]
+fn bark_cap_edge(q1x: f64, q1y: f64, q2x: f64, q2y: f64, cap_lift: f64) -> f64 {
+    let mx = q2x - q1x;
+    let my = q2y - q1y;
+    let ml = (mx * mx + my * my).sqrt();
+    if ml <= 1e-6 {
+        return 0.0;
+    }
+    let d_bis = ((q2x + q1x) * mx + (q2y + q1y) * my).abs() / (2.0 * ml);
+    let iv = 1.0 - mx.abs() / ml;
+    d_bis + iv * iv * cap_lift
+}
+
+/// Seamless periodic cap-lifted Voronoi evaluated over all unordered site pairs in the 3×3
+/// cell neighborhood around `(floor(u * px - ro), floor(v * py))` on a dyadically row-staggered
+/// `px × py` integer lattice (`0, 0.5, 0.25, 0.75`). Returns
+/// `min_{i < j} (bark_cap_edge(q_i, q_j) + 2 * (min(r_i, r_j) - r_1))` (using exact sound
+/// pruning when the penalty already exceeds the current minimum), staying C0-continuous across
+/// every site-ranking transition within the 3×3 neighborhood while lifting horizontal cell caps
+/// into long vertical furrows. Matches `pVorBark` in `three-live/src/plugins/procedural.ts`
+/// operation-for-operation.
 #[allow(clippy::too_many_arguments)]
 fn voronoi_bark(
     u: f64,
@@ -287,67 +306,74 @@ fn voronoi_bark(
     px: i64,
     py: i64,
     jitter: f64,
-    h_thin: f64,
+    cap_lift: f64,
     seed: u32,
     s1: u32,
-) -> (f64, i64, i64) {
+) -> f64 {
     let gu = u * px as f64;
     let gv = v * py as f64;
-    let cx = gu.floor() as i64;
     let cy = gv.floor() as i64;
     let off = (1.0 - jitter) * 0.5;
-    let mut f1 = 1e9f64;
-    let mut q1x = 0.0;
-    let mut q1y = 0.0;
-    let mut bdx = 0i64;
-    let mut bdy = 0i64;
-    let mut bx = 0i64;
-    let mut by = 0i64;
     let mut qxs = [0.0f64; 9];
     let mut qys = [0.0f64; 9];
+    let mut rs = [0.0f64; 9];
+    let mut r1 = 1e9f64;
+    let mut i1 = 0usize;
     let mut k = 0usize;
     for dy in -1..=1i64 {
+        let ny = cy + dy;
+        let wy = ny.rem_euclid(py);
+        let ro = (((wy & 1) << 1) | ((wy >> 1) & 1)) as f64 * 0.25;
+        let cx = (gu - ro).floor() as i64;
         for dx in -1..=1i64 {
             let nx = cx + dx;
-            let ny = cy + dy;
             let wx = nx.rem_euclid(px);
-            let wy = ny.rem_euclid(py);
-            let qx = nx as f64 + off + jitter * rnd(wx, wy, seed) - gu;
+            let qx = nx as f64 + ro + off + jitter * rnd(wx, wy, seed) - gu;
             let qy = ny as f64 + off + jitter * rnd(wx, wy, s1) - gv;
+            let r = (qx * qx + qy * qy).sqrt();
             qxs[k] = qx;
             qys[k] = qy;
-            let d = qx * qx + qy * qy;
-            if d < f1 {
-                f1 = d;
-                q1x = qx;
-                q1y = qy;
-                bdx = dx;
-                bdy = dy;
-                bx = wx;
-                by = wy;
+            rs[k] = r;
+            if r < r1 {
+                r1 = r;
+                i1 = k;
             }
             k += 1;
         }
     }
-    let mut ed = 1e9f64;
-    k = 0;
-    for dy in -1..=1i64 {
-        for dx in -1..=1i64 {
-            if dx != bdx || dy != bdy {
-                let mx = qxs[k] - q1x;
-                let my = qys[k] - q1y;
-                let den = (mx * mx + my * my * h_thin).sqrt();
-                if den > 1e-6 {
-                    let d = ((qxs[k] + q1x) * mx + (qys[k] + q1y) * my) / (2.0 * den);
-                    if d < ed {
-                        ed = d;
-                    }
+    let q1x = qxs[i1];
+    let q1y = qys[i1];
+    let mut best = 1e9f64;
+    for j in 0..9 {
+        if j != i1 {
+            let c = bark_cap_edge(q1x, q1y, qxs[j], qys[j], cap_lift);
+            if c < best {
+                best = c;
+            }
+        }
+    }
+    for i in 0..8 {
+        if i == i1 {
+            continue;
+        }
+        let ri = rs[i];
+        let qix = qxs[i];
+        let qiy = qys[i];
+        for j in (i + 1)..9 {
+            if j == i1 {
+                continue;
+            }
+            let rj = rs[j];
+            let pen = 2.0 * ((if ri < rj { ri } else { rj }) - r1);
+            if pen < best {
+                let c = bark_cap_edge(qix, qiy, qxs[j], qys[j], cap_lift) + pen;
+                if c < best {
+                    best = c;
                 }
             }
-            k += 1;
         }
     }
-    (if ed < 0.0 { 0.0 } else { ed }, bx, by)
+    best
 }
 
 #[inline]
@@ -1041,15 +1067,15 @@ fn shade_with_ao(
     }
 }
 
-/// Tile-stationary species-neutral anisotropic cellular bark kernel (`kind == 20`):
+/// Tile-stationary species-neutral stringy furrowed bark kernel (`kind == 20`):
 /// returns `([r, g, b, h, rough, metal], ao)`. Albedo is derived strictly from `color`
 /// and `color2` with luminance variation only, with a calm `0.50..1.00` cavity AO floor
 /// in `orm.R`. Matches `three-live/src/plugins/procedural.ts` `kind === 20`
 /// operation-for-operation.
 fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
     let sb = |o: u32| p.seed.wrapping_add(o);
-    let px = ((p.scale * 3 + 1) / 2).max(1);
-    let py = ((p.scale * 2 + 2) / 3).max(2);
+    let px = ((p.scale * 4 + 1) / 3).max(1);
+    let py = ((p.scale + 2) / 3).max(2);
     let wp_x = (px / 2).max(4);
     let wp_y = (py / 2).max(3);
     let pxf = px as f64;
@@ -1061,38 +1087,43 @@ fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
     let w_s = fbm(u, v, px, py * 2, 2, sb(7)) - 0.5;
     let w_j = fbm(u, v, px * 2, py * 4, 2, sb(5)) - 0.5;
     let w_v = fbm(u, v, px, py, 2, sb(3)) - 0.5;
-    let wu = u + (w_m * 0.88 + w_s * 0.3 + w_j * 0.24) / pxf;
-    let wv = v + (w_v * 0.28 + w_j * 0.12) / pyf;
-    let (e1, bx1, by1) = voronoi_bark(wu, wv, px, py, 0.96, 0.045, sb(11), sb(13));
-    let (e2, bx2, by2) =
-        voronoi_bark(wu + 0.5 / pxf, wv + 0.37 / pyf, px * 2, py * 2, 0.96, 0.045, sb(17), sb(19));
-    let fiber = fbm(wu, v, px * 5, py * 2, 3, sb(23));
-    let fine_fib = fbm(wu, v, px * 9, py * 4, 2, sb(29));
-    let grit = fbm(u, v, px * 8, px * 4, 2, sb(31));
-    let depth1 = 0.74 + 0.26 * smooth(0.2, 0.8, fbm(u, v, px, py, 2, sb(37)));
-    let f_pert = (fiber - 0.5) * 0.18 + (fine_fib - 0.5) * 0.07;
-    let r1 = 1.0 - (1.0 - smooth(0.0, 0.2, e1 + f_pert * 0.5)) * depth1;
-    let sp_depth = 0.7 + 0.3 * smooth(0.22, 0.78, fbm(wu, wv, px * 2, py * 2, 2, sb(41)));
-    let split = (1.0 - smooth(0.0, 0.14, e2 + f_pert * 0.38)) * sp_depth * 0.42 * r1;
-    let dome = 0.74 + 0.26 * smooth(0.02, 0.46, e1 + f_pert * 0.3);
+    let wu = u + (w_m + w_s * 0.36 + w_j * 0.22) / pxf;
+    let wv = v + (w_v * 0.24 + w_j * 0.1) / pyf;
+    let e1 = voronoi_bark(wu, wv, px, py, 0.82, 0.65, sb(11), sb(13));
+    let e2 = voronoi_bark(wu + 0.5 / pxf, wv + 0.5 / pyf, px, py, 0.82, 0.65, sb(17), sb(19));
+    let e3 =
+        voronoi_bark(wu + 0.25 / pxf, wv + 0.37 / pyf, px * 2, py * 2, 0.82, 0.65, sb(21), sb(27));
+    let fiber = fbm(wu, v, px * 4, py * 2, 3, sb(23));
+    let fine_fib = fbm(wu, v, px * 8, py * 4, 2, sb(29));
+    let grit = fbm(u, v, px * 6, py * 12, 2, sb(31));
+    let f_pert = (fiber - 0.5) * 0.16 + (fine_fib - 0.5) * 0.06;
+    let d1 = 0.74 + 0.26 * smooth(0.2, 0.8, fbm(u, v, px, py * 2, 2, sb(37)));
+    let d2 = 0.66 + 0.26 * smooth(0.2, 0.8, fbm(u, v, px, py * 2, 2, sb(39)));
+    let r1 = 1.0 - (1.0 - smooth(0.0, 0.16, e1 + f_pert * 0.45)) * d1;
+    let r2 = 1.0 - (1.0 - smooth(0.0, 0.14, e2 + f_pert * 0.45)) * d2;
+    let ridge = r1 * r2;
+    let sp_depth = 0.68 + 0.32 * smooth(0.22, 0.78, fbm(wu, wv, px * 2, py * 2, 2, sb(41)));
+    let split = (1.0 - smooth(0.0, 0.15, e3 + f_pert * 0.35)) * sp_depth * 0.4 * ridge;
+    let fib_groove = (1.0 - smooth(0.2, 0.65, fiber)) * 0.2 * ridge;
+    let dome = 0.76 + 0.24 * smooth(0.02, 0.42, (if e1 < e2 { e1 } else { e2 }) + f_pert * 0.25);
     let mottle = fbm(u, v, wp_x, wp_y, 2, sb(47));
-    let p_tone = rnd(bx1, by1, sb(53)) * 0.68 + rnd(bx2, by2, sb(57)) * 0.32;
-    let surf = (r1 - split - (1.0 - fiber) * 0.07 * r1).clamp(0.0, 1.0);
-    let col_t = smooth(0.04, 0.78, surf);
-    let p_lum = 0.86
-        + 0.1 * (p_tone - 0.5)
+    let r_tone = fbm(wu, v, px, py * 2, 2, sb(53));
+    let surf = (ridge - split - fib_groove).clamp(0.0, 1.0);
+    let col_t = smooth(0.03, 0.76, surf);
+    let p_lum = 0.855
+        + 0.06 * (r_tone - 0.5)
         + 0.05 * (mottle - 0.5)
-        + 0.24 * (fiber - 0.5)
-        + 0.12 * (fine_fib - 0.5)
-        + 0.1 * (grit - 0.5)
+        + 0.34 * (fiber - 0.5)
+        + 0.16 * (fine_fib - 0.5)
+        + 0.08 * (grit - 0.5)
         + 0.15 * dome;
-    let f_lum = 0.8 + 0.32 * fiber + 0.1 * (grit - 0.5);
+    let f_lum = 0.82 + 0.34 * fiber + 0.08 * (grit - 0.5);
     let h = 0.24
-        + 0.18 * (surf * dome)
-        + 0.02 * (p_tone - 0.5) * r1
-        + 0.044 * (fiber - 0.5) * (0.35 + 0.65 * r1)
-        + 0.018 * (fine_fib - 0.5) * r1
-        + 0.014 * (grit - 0.5);
+        + 0.165 * (surf * dome)
+        + 0.012 * (r_tone - 0.5) * ridge
+        + 0.064 * (fiber - 0.5) * (0.35 + 0.65 * ridge)
+        + 0.026 * (fine_fib - 0.5) * ridge
+        + 0.012 * (grit - 0.5);
     let ro = mix(
         (rough + 0.06).clamp(0.05, 0.99),
         (rough - 0.08).max(0.05),
@@ -1107,7 +1138,7 @@ fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
             ro,
             0.0,
         ],
-        0.5 + 0.5 * smooth(0.0, 0.92, surf),
+        0.5 + 0.5 * smooth(0.0, 0.9, surf),
     )
 }
 
@@ -2687,6 +2718,45 @@ mod tests {
         assert!(col_std < 0.035, "bark col-mean std-dev too high: {col_std:.4}");
         assert!(q_dev < 0.025, "bark max quadrant deviation too high: {q_dev:.4}");
 
+        // Vertical-furrow anisotropy: stringy vertical ridges must have much steeper horizontal than vertical gradients.
+        let lum_at = |x: usize, y: usize| -> f64 {
+            let o = (y * n + x) * 4;
+            (0.2126 * dm.albedo[o] as f64
+                + 0.7152 * dm.albedo[o + 1] as f64
+                + 0.0722 * dm.albedo[o + 2] as f64)
+                / 255.0
+        };
+        let mut grad_x = 0.0f64;
+        let mut grad_y = 0.0f64;
+        for y in 0..n {
+            let yn = (y + 1) % n;
+            for x in 0..n {
+                let l0 = lum_at(x, y);
+                grad_x += (lum_at((x + 1) % n, y) - l0).abs();
+                grad_y += (lum_at(x, yn) - l0).abs();
+            }
+        }
+        let vert_aniso = grad_x / grad_y;
+        assert!(vert_aniso >= 3.0, "bark vertical-furrow anisotropy too low: {vert_aniso:.3}");
+
+        // Cross-language bit-exact parity across edge-case scales and seeds (pinned in three_procedural_test.ts).
+        for &(sc, sd, exp) in &[
+            (1i64, 0u32, [4216246415u32, 3242784633, 4256970713]),
+            (2, 1, [2622406039, 3524982758, 744936722]),
+            (6, 7, [2713620703, 1744318559, 2537856387]),
+            (24, u32::MAX, [2438107316, 2430895066, 1547720302]),
+            (12, 0, [1823015329, 3640396105, 3876600308]),
+            (12, u32::MAX, [1704833394, 2321814767, 2850798305]),
+        ] {
+            let ep = PresetParams { size: 32, scale: sc, seed: sd, ..def_p };
+            let em = generate_material_preset(&ep);
+            assert_eq!(
+                [fnv1a32(&em.albedo), fnv1a32(&em.normal), fnv1a32(&em.orm)],
+                exp,
+                "bark edge-case parity mismatch for scale={sc}, seed={sd}"
+            );
+        }
+
         // Neutral PR #401 calibration: 0xe2e0dc / 0x585552 keeps mean linear luminance in [0.55, 0.62].
         let neu_p = PresetParams {
             color: [0xe2 as f64 / 255.0, 0xe0 as f64 / 255.0, 0xdc as f64 / 255.0],
@@ -2892,7 +2962,7 @@ pub(crate) const PARITY_HASHES: [[u32; 3]; 24] = [
     [1148535115, 1932108236, 3768963407],
     [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
-    [675696238, 3439790446, 1923236497],
+    [206750410, 554836477, 443622050],
     [1286709244, 2488387656, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],

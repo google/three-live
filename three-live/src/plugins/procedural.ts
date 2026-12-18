@@ -249,69 +249,85 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   };
   const _vqx = new Float64Array(9);
   const _vqy = new Float64Array(9);
+  const _vr = new Float64Array(9);
+  const pCapEd = (
+    q1x: number,
+    q1y: number,
+    q2x: number,
+    q2y: number,
+    capLift: number,
+  ): number => {
+    const mx = q2x - q1x;
+    const my = q2y - q1y;
+    const ml = Math.sqrt(mx * mx + my * my);
+    if (ml <= 1e-6) return 0;
+    const dBis = Math.abs((q2x + q1x) * mx + (q2y + q1y) * my) / (2 * ml);
+    const iv = 1 - Math.abs(mx) / ml;
+    return dBis + iv * iv * capLift;
+  };
   const pVorBark = (
     u: number,
     v: number,
     px: number,
     py: number,
     jitter: number,
-    hThin: number,
+    capLift: number,
     seed: number,
     s1 = (seed + 1) >>> 0,
-  ): [number, number, number] => {
+  ): number => {
     const gu = u * px;
     const gv = v * py;
-    const cx = Math.floor(gu);
     const cy = Math.floor(gv);
     const off = (1 - jitter) * 0.5;
-    let f1 = 1e9;
-    let q1x = 0;
-    let q1y = 0;
-    let bdx = 0;
-    let bdy = 0;
-    let bx = 0;
-    let by = 0;
+    let r1 = 1e9;
+    let i1 = 0;
     let k = 0;
     for (let dy = -1; dy <= 1; dy++) {
+      const ny = cy + dy;
+      const wy = pMod(ny, py);
+      const ro = (((wy & 1) << 1) | ((wy >> 1) & 1)) * 0.25;
+      const cx = Math.floor(gu - ro);
       for (let dx = -1; dx <= 1; dx++) {
         const nx = cx + dx;
-        const ny = cy + dy;
         const wx = pMod(nx, px);
-        const wy = pMod(ny, py);
-        const qx = nx + off + jitter * pRnd(wx, wy, seed) - gu;
+        const qx = nx + ro + off + jitter * pRnd(wx, wy, seed) - gu;
         const qy = ny + off + jitter * pRnd(wx, wy, s1) - gv;
+        const r = Math.sqrt(qx * qx + qy * qy);
         _vqx[k] = qx;
         _vqy[k] = qy;
-        const d = qx * qx + qy * qy;
-        if (d < f1) {
-          f1 = d;
-          q1x = qx;
-          q1y = qy;
-          bdx = dx;
-          bdy = dy;
-          bx = wx;
-          by = wy;
+        _vr[k] = r;
+        if (r < r1) {
+          r1 = r;
+          i1 = k;
         }
         k++;
       }
     }
-    let ed = 1e9;
-    k = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dx !== bdx || dy !== bdy) {
-          const mx = _vqx[k] - q1x;
-          const my = _vqy[k] - q1y;
-          const den = Math.sqrt(mx * mx + my * my * hThin);
-          if (den > 1e-6) {
-            const d = ((_vqx[k] + q1x) * mx + (_vqy[k] + q1y) * my) / (2 * den);
-            if (d < ed) ed = d;
-          }
-        }
-        k++;
+    const q1x = _vqx[i1];
+    const q1y = _vqy[i1];
+    let best = 1e9;
+    for (let j = 0; j < 9; j++) {
+      if (j !== i1) {
+        const c = pCapEd(q1x, q1y, _vqx[j], _vqy[j], capLift);
+        if (c < best) best = c;
       }
     }
-    return [ed < 0 ? 0 : ed, bx, by];
+    for (let i = 0; i < 8; i++) {
+      if (i === i1) continue;
+      const ri = _vr[i];
+      const qix = _vqx[i];
+      const qiy = _vqy[i];
+      for (let j = i + 1; j < 9; j++) {
+        if (j === i1) continue;
+        const rj = _vr[j];
+        const pen = 2 * ((ri < rj ? ri : rj) - r1);
+        if (pen < best) {
+          const c = pCapEd(qix, qiy, _vqx[j], _vqy[j], capLift) + pen;
+          if (c < best) best = c;
+        }
+      }
+    }
+    return best;
   };
   const pDir = (
     wx: number,
@@ -837,58 +853,72 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       ];
     }
     if (kind === 20) {
-      // bark: tile-stationary species-neutral anisotropic cellular bark plates,
-      // branching vertical fissures, fibrous grain, and calm cavity AO in orm.R.
-      const px = Math.max(1, Math.floor((S * 3 + 1) / 2));
-      const py = Math.max(2, Math.floor((S * 2 + 2) / 3));
+      // bark: tile-stationary species-neutral stringy furrowed bark with
+      // cap-lifted staggered vertical ridges, fibrous grain, and calm cavity AO in orm.R.
+      const px = Math.max(1, Math.floor((S * 4 + 1) / 3));
+      const py = Math.max(2, Math.floor((S + 2) / 3));
       const wpX = Math.max(4, Math.floor(px / 2));
       const wpY = Math.max(3, Math.floor(py / 2));
       const wM = f2(u, v, wpX, py, 1) - 0.5;
       const wS = f2(u, v, px, py * 2, 7) - 0.5;
       const wJ = f2(u, v, px * 2, py * 4, 5) - 0.5;
       const wV = f2(u, v, px, py, 3) - 0.5;
-      const wu = u + (wM * 0.88 + wS * 0.3 + wJ * 0.24) / px;
-      const wv = v + (wV * 0.28 + wJ * 0.12) / py;
-      const [e1, bx1, by1] = pVorBark(wu, wv, px, py, 0.96, 0.045, sb(11), sb(13));
-      const [e2, bx2, by2] = pVorBark(
+      const wu = u + (wM + wS * 0.36 + wJ * 0.22) / px;
+      const wv = v + (wV * 0.24 + wJ * 0.1) / py;
+      const e1 = pVorBark(wu, wv, px, py, 0.82, 0.65, sb(11), sb(13));
+      const e2 = pVorBark(
         wu + 0.5 / px,
-        wv + 0.37 / py,
-        px * 2,
-        py * 2,
-        0.96,
-        0.045,
+        wv + 0.5 / py,
+        px,
+        py,
+        0.82,
+        0.65,
         sb(17),
         sb(19),
       );
-      const fiber = pFbm(wu, v, px * 5, py * 2, 3, sb(23));
-      const fineFib = f2(wu, v, px * 9, py * 4, 29);
-      const grit = f2(u, v, px * 8, px * 4, 31);
-      const depth1 = 0.74 + 0.26 * pSmooth(0.2, 0.8, f2(u, v, px, py, 37));
-      const fPert = (fiber - 0.5) * 0.18 + (fineFib - 0.5) * 0.07;
-      const r1 = 1 - (1 - pSmooth(0, 0.2, e1 + fPert * 0.5)) * depth1;
-      const spDepth = 0.7 + 0.3 * pSmooth(0.22, 0.78, f2(wu, wv, px * 2, py * 2, 41));
-      const split = (1 - pSmooth(0, 0.14, e2 + fPert * 0.38)) * spDepth * 0.42 * r1;
-      const dome = 0.74 + 0.26 * pSmooth(0.02, 0.46, e1 + fPert * 0.3);
+      const e3 = pVorBark(
+        wu + 0.25 / px,
+        wv + 0.37 / py,
+        px * 2,
+        py * 2,
+        0.82,
+        0.65,
+        sb(21),
+        sb(27),
+      );
+      const fiber = pFbm(wu, v, px * 4, py * 2, 3, sb(23));
+      const fineFib = f2(wu, v, px * 8, py * 4, 29);
+      const grit = f2(u, v, px * 6, py * 12, 31);
+      const fPert = (fiber - 0.5) * 0.16 + (fineFib - 0.5) * 0.06;
+      const d1 = 0.74 + 0.26 * pSmooth(0.2, 0.8, f2(u, v, px, py * 2, 37));
+      const d2 = 0.66 + 0.26 * pSmooth(0.2, 0.8, f2(u, v, px, py * 2, 39));
+      const r1 = 1 - (1 - pSmooth(0, 0.16, e1 + fPert * 0.45)) * d1;
+      const r2 = 1 - (1 - pSmooth(0, 0.14, e2 + fPert * 0.45)) * d2;
+      const ridge = r1 * r2;
+      const spDepth = 0.68 + 0.32 * pSmooth(0.22, 0.78, f2(wu, wv, px * 2, py * 2, 41));
+      const split = (1 - pSmooth(0, 0.15, e3 + fPert * 0.35)) * spDepth * 0.4 * ridge;
+      const fibGroove = (1 - pSmooth(0.2, 0.65, fiber)) * 0.2 * ridge;
+      const dome = 0.76 + 0.24 * pSmooth(0.02, 0.42, (e1 < e2 ? e1 : e2) + fPert * 0.25);
       const mottle = f2(u, v, wpX, wpY, 47);
-      const pTone = pRnd(bx1, by1, sb(53)) * 0.68 + pRnd(bx2, by2, sb(57)) * 0.32;
-      const surf = pCl(r1 - split - (1 - fiber) * 0.07 * r1, 0, 1);
-      const colT = pSmooth(0.04, 0.78, surf);
+      const rTone = f2(wu, v, px, py * 2, 53);
+      const surf = pCl(ridge - split - fibGroove, 0, 1);
+      const colT = pSmooth(0.03, 0.76, surf);
       const pLum =
-        0.86 +
-        0.1 * (pTone - 0.5) +
+        0.855 +
+        0.06 * (rTone - 0.5) +
         0.05 * (mottle - 0.5) +
-        0.24 * (fiber - 0.5) +
-        0.12 * (fineFib - 0.5) +
-        0.1 * (grit - 0.5) +
+        0.34 * (fiber - 0.5) +
+        0.16 * (fineFib - 0.5) +
+        0.08 * (grit - 0.5) +
         0.15 * dome;
-      const fLum = 0.8 + 0.32 * fiber + 0.1 * (grit - 0.5);
+      const fLum = 0.82 + 0.34 * fiber + 0.08 * (grit - 0.5);
       const h =
         0.24 +
-        0.18 * (surf * dome) +
-        0.02 * (pTone - 0.5) * r1 +
-        0.044 * (fiber - 0.5) * (0.35 + 0.65 * r1) +
-        0.018 * (fineFib - 0.5) * r1 +
-        0.014 * (grit - 0.5);
+        0.165 * (surf * dome) +
+        0.012 * (rTone - 0.5) * ridge +
+        0.064 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
+        0.026 * (fineFib - 0.5) * ridge +
+        0.012 * (grit - 0.5);
       const ro = pRo(0.06, 0.08, surf * (0.65 + 0.35 * fiber));
       return [
         pMix(c2[0] * fLum, c[0] * pLum, colT),
@@ -897,7 +927,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         h,
         ro,
         0,
-        0.5 + 0.5 * pSmooth(0, 0.92, surf),
+        0.5 + 0.5 * pSmooth(0, 0.9, surf),
       ];
     }
     if (kind === 21) {
