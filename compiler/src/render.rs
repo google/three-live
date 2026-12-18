@@ -572,7 +572,10 @@ fn shade_pbr_ext(
     let hemi_light_idx = lights.iter().position(|l| l.light_type == "hemisphere");
     let hemi_light = hemi_light_idx.map(|i| &lights[i]);
     let hemi_dir = hemi_light
-        .filter(|hl| dot3(hl.position, hl.position) > 1e-12)
+        .filter(|hl| {
+            let d2 = dot3(hl.position, hl.position);
+            d2.is_finite() && d2 > 1e-12
+        })
         .map(|hl| normalize3(hl.position))
         .unwrap_or([0.0, 1.0, 0.0]);
     let hemi_t = (0.5 * (dot3(n, hemi_dir) + 1.0)).clamp(0.0, 1.0);

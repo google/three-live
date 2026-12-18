@@ -1047,5 +1047,45 @@ final class DaylightControllerTests: XCTestCase {
     let bounceOffPreset = DaylightController.parseMoodPreset("{\"timeOfDay\":\"dusk\",\"bounceOff\":true}")
     let bounceOffState = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0, preset: bounceOffPreset)
     XCTAssertEqual(bounceOffState.hemisphereIntensity, 0.0, accuracy: 1e-6)
+
+    // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped.
+    let metalDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: false,
+      metallic: 1.0,
+      roughness: 0.15,
+      clearcoat: 0.0,
+      origEnvMapIntensity: 1.0,
+      explicitEnvMapIntensity: nil,
+      dielecEnv: 0.45,
+      daylightAmbientIntensity: noon.ambientIntensity,
+      glassEnvAttenuation: 1.0
+    )
+    XCTAssertEqual(metalDay ?? -1, noon.ambientIntensity, accuracy: 1e-5)
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 0.0,
+        roughness: 0.9,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: 0.45,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
+    )
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 1.0,
+        roughness: 0.15,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: nil,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
+    )
   }
 }

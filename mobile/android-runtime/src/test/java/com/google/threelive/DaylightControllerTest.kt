@@ -1114,5 +1114,47 @@ class DaylightControllerTest {
     val bounceOffPreset = DaylightController.parseMoodPreset("""{"timeOfDay":"dusk","bounceOff":true}""")
     val bounceOffState = DaylightController.evaluateDaylightState(12.0, 145.0, bounceOffPreset)
     assertEquals(0f, bounceOffState.hemisphereIntensity, 1e-6f)
+
+    // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped.
+    val metalDay =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = false,
+        metallic = 1.0f,
+        roughness = 0.15f,
+        clearcoat = 0.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = null,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 1.0f,
+      )
+    assertNotNull(metalDay)
+    assertEquals(noon.ambientIntensity, metalDay!!, 1e-5f)
+    assertNull(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = false,
+        metallic = 0.0f,
+        roughness = 0.9f,
+        clearcoat = 0.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = null,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 1.0f,
+      )
+    )
+    assertNull(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = false,
+        metallic = 1.0f,
+        roughness = 0.15f,
+        clearcoat = 0.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = null,
+        dielecEnv = null,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 1.0f,
+      )
+    )
   }
 }

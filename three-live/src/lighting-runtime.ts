@@ -1069,7 +1069,7 @@ function nowTimestampMs(): number {
 }
 
 // tslint:disable-next-line:no-any
-function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): void {
+function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): boolean {
   const hasCustomEnv = Boolean(ctx.ce() || ctx.he());
   const usingSkyPmrem = Boolean(
     !hasCustomEnv && st.envTgt && viewer.scene?.environment === st.envTgt.texture,
@@ -1088,6 +1088,7 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
       ? state.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE
       : state.ambientIntensity;
   }
+  return usingSkyPmrem;
 }
 
 // tslint:disable-next-line:no-any
@@ -1148,7 +1149,7 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
       applyDaylightRigIntensities(viewer, st, st.lastState, c);
     }
     invalidateMeter(st);
-    c.applyEnv(null, c.es());
+    c.applyEnv(WEB_DAYLIGHT_PMREM_ENV_SCALE, c.es());
     prevEnv?.dispose();
     c.invMirrors();
     viewer.requestRender();
@@ -1946,7 +1947,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.sun.target.position.set(c[0], c[1], c[2]);
     st.sun.target.updateMatrixWorld();
     st.sun.color.setRGB(state.sunColor[0], state.sunColor[1], state.sunColor[2]);
-    st.sun.intensity = state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE;
     st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled);
     const sunMapSize = viewer.getShadowMapSize();
     ctx.applySms(st.sun, sunMapSize);
@@ -2074,8 +2074,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       setDaylightSkyDomeVisible(st, false);
     }
     scheduleDaylightPmremBake(viewer, st, T);
-    applyDaylightRigIntensities(viewer, st, state, ctx);
-    ctx.applyEnv(null, state.ambientIntensity, false, state.glassEnvAttenuation);
+    const usingSkyPmrem = applyDaylightRigIntensities(viewer, st, state, ctx);
+    ctx.applyEnv(
+      usingSkyPmrem ? WEB_DAYLIGHT_PMREM_ENV_SCALE : null,
+      state.ambientIntensity,
+      false,
+      state.glassEnvAttenuation,
+    );
 
     // tslint:disable-next-line:no-any
     const meshByName = new Map<string, any>();
