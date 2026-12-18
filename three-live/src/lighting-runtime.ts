@@ -117,6 +117,19 @@ import type {LightingTraitOptions} from './xr-trait-schema';
 export const ADAPTIVE_EXPOSURE_METER_INTERVAL_MS = 250;
 /** Minimum interval / settle debounce (ms) between PMREM IBL rebakes during live scrubbing. */
 export const DAYLIGHT_PMREM_SCRUB_INTERVAL_MS = 150;
+/**
+ * Web daylight rig radiometric calibration factors.
+ *
+ * Three.js physical PBR adds full-sphere PMREM diffuse irradiance on top of
+ * analytical `HemisphereLight`, which previously double-counted unshadowed sky
+ * fill (`~1.6:1` midday contrast). These backend scales align Web (WebGL2 and
+ * WebGPU) with Rust, iOS RealityKit, and Android Filament (`~3.3–4.5:1` clear-
+ * sky lit-to-shadow contrast) without mutating shared `SOLAR_ELEVATION_KNOTS`.
+ */
+export const WEB_DAYLIGHT_PMREM_ENV_SCALE = 0.45;
+export const WEB_DAYLIGHT_HEMI_WITH_PMREM_SCALE = 0.2;
+export const WEB_DAYLIGHT_HEMI_NO_PMREM_SCALE = 0.55;
+export const WEB_DAYLIGHT_SUN_SCALE = 1.15;
 
 const SKY_TEX_W = 256;
 const SKY_TEX_H = 128;
@@ -1056,6 +1069,29 @@ function nowTimestampMs(): number {
 }
 
 // tslint:disable-next-line:no-any
+function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): boolean {
+  const hasCustomEnv = Boolean(ctx.ce() || ctx.he());
+  const usingSkyPmrem = Boolean(
+    !hasCustomEnv && st.envTgt && viewer.scene?.environment === st.envTgt.texture,
+  );
+  const hasEnv = Boolean(viewer.scene?.environment);
+  if (st.sun) {
+    st.sun.intensity = state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE;
+  }
+  if (st.hemi) {
+    st.hemi.intensity =
+      state.hemisphereIntensity *
+      (hasEnv ? WEB_DAYLIGHT_HEMI_WITH_PMREM_SCALE : WEB_DAYLIGHT_HEMI_NO_PMREM_SCALE);
+  }
+  if (viewer.scene) {
+    viewer.scene.environmentIntensity = usingSkyPmrem
+      ? state.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE
+      : state.ambientIntensity;
+  }
+  return usingSkyPmrem;
+}
+
+// tslint:disable-next-line:no-any
 function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
   if (st.pmremTimer !== null) {
     clearTimeout(st.pmremTimer);
@@ -1064,7 +1100,7 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
   st.pmremPending = false;
   const c = viewer.getLightingBridge();
   const pg = c.pg();
-  if (c.d() || !isDaylightActive(viewer, st, c) || c.ce() || !pg || !st.dome || !st.skyMat) {
+  if (c.d() || !isDaylightActive(viewer, st, c) || c.ce() || c.he() || !pg || !st.dome || !st.skyMat) {
     return;
   }
   // tslint:disable-next-line:no-any
@@ -1109,8 +1145,11 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
     viewer.daylightEnvTarget = nextEnv;
     viewer.scene.environment = nextEnv.texture;
     viewer.environmentTexture = nextEnv.texture;
+    if (st.lastState) {
+      applyDaylightRigIntensities(viewer, st, st.lastState, c);
+    }
     invalidateMeter(st);
-    c.applyEnv(null, c.es());
+    c.applyEnv(WEB_DAYLIGHT_PMREM_ENV_SCALE, c.es());
     prevEnv?.dispose();
     c.invMirrors();
     viewer.requestRender();
@@ -1126,7 +1165,7 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
 function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
   st.lastThree = T;
   const ctx = viewer.getLightingBridge();
-  if (ctx.d() || ctx.ce() || !ctx.pg()) return;
+  if (ctx.d() || ctx.ce() || ctx.he() || !ctx.pg()) return;
   if (!st.envTgt) {
     runDaylightPmremBake(viewer, st, T);
     return;
@@ -1908,7 +1947,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.sun.target.position.set(c[0], c[1], c[2]);
     st.sun.target.updateMatrixWorld();
     st.sun.color.setRGB(state.sunColor[0], state.sunColor[1], state.sunColor[2]);
-    st.sun.intensity = state.sunIntensity;
     st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled);
     const sunMapSize = viewer.getShadowMapSize();
     ctx.applySms(st.sun, sunMapSize);
@@ -1980,8 +2018,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         : state.groundColor;
     st.hemi.color.setRGB(hemiSky[0], hemiSky[1], hemiSky[2]);
     st.hemi.groundColor.setRGB(hemiGround[0], hemiGround[1], hemiGround[2]);
-    st.hemi.intensity = state.hemisphereIntensity;
-    viewer.scene.environmentIntensity = state.ambientIntensity;
     if (!ctx.ce() && !ctx.he() && st.envTgt) {
       viewer.scene.environment = st.envTgt.texture;
       viewer.environmentTexture = viewer.scene.environment;
@@ -2038,7 +2074,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       setDaylightSkyDomeVisible(st, false);
     }
     scheduleDaylightPmremBake(viewer, st, T);
-    ctx.applyEnv(null, state.ambientIntensity, false, state.glassEnvAttenuation);
+    const usingSkyPmrem = applyDaylightRigIntensities(viewer, st, state, ctx);
+    ctx.applyEnv(
+      usingSkyPmrem ? WEB_DAYLIGHT_PMREM_ENV_SCALE : null,
+      state.ambientIntensity,
+      false,
+      state.glassEnvAttenuation,
+    );
 
     // tslint:disable-next-line:no-any
     const meshByName = new Map<string, any>();

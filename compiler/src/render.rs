@@ -569,8 +569,16 @@ fn shade_pbr_ext(
         [base[0] * (1.0 - metallic), base[1] * (1.0 - metallic), base[2] * (1.0 - metallic)];
 
     // Hemisphere ambient fill (use physical hemisphere light from --mood/daylight when present)
-    let hemi_t = (0.5 * (n[1] + 1.0)).clamp(0.0, 1.0);
-    let hemi_light = lights.iter().find(|l| l.light_type == "hemisphere");
+    let hemi_light_idx = lights.iter().position(|l| l.light_type == "hemisphere");
+    let hemi_light = hemi_light_idx.map(|i| &lights[i]);
+    let hemi_dir = hemi_light
+        .filter(|hl| {
+            let d2 = dot3(hl.position, hl.position);
+            d2.is_finite() && d2 > 1e-12
+        })
+        .map(|hl| normalize3(hl.position))
+        .unwrap_or([0.0, 1.0, 0.0]);
+    let hemi_t = (0.5 * (dot3(n, hemi_dir) + 1.0)).clamp(0.0, 1.0);
     let (sky_amb, gnd_amb, amb_scale, headlight) = if let Some(hl) = hemi_light {
         let hi = hl.intensity.clamp(0.0, 5.0);
         let gnd = hl.ground_color.unwrap_or([0.08, 0.08, 0.10]);
@@ -622,7 +630,7 @@ fn shade_pbr_ext(
     let alpha2 = (alpha * alpha).max(0.0001);
     let k = ((roughness + 1.0) * (roughness + 1.0)) / 8.0;
 
-    for light in active_lights {
+    for (li, light) in active_lights.iter().enumerate() {
         let lt = light.light_type.as_str();
         if lt == "ambient" {
             for c in 0..3 {
@@ -631,6 +639,11 @@ fn shade_pbr_ext(
             continue;
         }
         if lt == "hemisphere" {
+            // The primary hemisphere light is already applied as the calibrated ambient fill
+            // above; skip it here so unshadowed sky/ground fill is never double-counted.
+            if hemi_light_idx == Some(li) {
+                continue;
+            }
             let gnd = light.ground_color.unwrap_or([0.2, 0.2, 0.2]);
             let dir = if dot3(light.position, light.position) > 1e-12 {
                 normalize3(light.position)
@@ -3835,5 +3848,127 @@ mod slice_filter_tests {
         assert!(apply_max_active_local_lights(&mut scene, Some(1), [0.0, 0.0, 0.0]));
         assert_eq!(scene.lights.len(), 1);
         assert_eq!(scene.lights[0].color, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn test_daylight_midday_contrast_does_not_double_count_hemisphere() {
+        let invert_aces_u8 = |u: u8| -> f32 {
+            let m = (u as f32 / 255.0).clamp(0.0, 0.995).powf(2.2);
+            // Invert (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14) = m
+            let a = 2.51 - 2.43 * m;
+            let b = 0.03 - 0.59 * m;
+            let c = -0.14 * m;
+            ((-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a)).max(0.0)
+        };
+        let luma_u8 = |px: [u8; 4]| -> f32 {
+            0.2126 * invert_aces_u8(px[0])
+                + 0.7152 * invert_aces_u8(px[1])
+                + 0.0722 * invert_aces_u8(px[2])
+        };
+
+        let base_scene = SceneGraph::default();
+        let (day_scene, day_state) = crate::daylight::apply_daylight_to_scene(
+            &base_scene,
+            "day",
+            145.0,
+            crate::daylight::DaylightLampsMode::Auto,
+        )
+        .expect("apply_daylight_to_scene(day)");
+        let hemi_only: Vec<Light3D> =
+            day_scene.lights.iter().filter(|l| l.light_type == "hemisphere").cloned().collect();
+        assert_eq!(hemi_only.len(), 1, "daylight injects a single hemisphere light");
+
+        let mat = Material3D {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            roughness: 0.9,
+            metallic: 0.0,
+            ..Default::default()
+        };
+        let view_pos = [0.0, 2.0, 2.0];
+        let ground_lit = shade_pbr_ext(
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            view_pos,
+            &mat,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            [0.0; 3],
+            None,
+            None,
+            &day_scene.lights,
+            1.0,
+        );
+        let ground_shaded = shade_pbr_ext(
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            view_pos,
+            &mat,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            [0.0; 3],
+            None,
+            None,
+            &hemi_only,
+            1.0,
+        );
+        let ground_ratio = luma_u8(ground_lit) / luma_u8(ground_shaded).max(1e-5);
+        assert!(
+            ground_ratio >= 3.0 && ground_ratio <= 6.5,
+            "Rust midday clear-sky ground contrast must stay in >=3.0:1 outdoor band (got {ground_ratio:.2}:1, lit={ground_lit:?}, shaded={ground_shaded:?}, elev={})",
+            day_state.elevation_deg
+        );
+
+        // Mid-afternoon (~37 deg sun): vertical wall facing sun vs opposite shaded wall
+        let (aft_scene, aft_state) = crate::daylight::apply_daylight_to_scene(
+            &base_scene,
+            "16",
+            145.0,
+            crate::daylight::DaylightLampsMode::Auto,
+        )
+        .expect("apply_daylight_to_scene(16)");
+        let ld = aft_state.light_direction;
+        let hlen = (ld[0] * ld[0] + ld[2] * ld[2]).sqrt().max(1e-5);
+        let sun_wall_n = [ld[0] / hlen, 0.0, ld[2] / hlen];
+        let opp_wall_n = [-sun_wall_n[0], 0.0, -sun_wall_n[2]];
+        let wall_lit = shade_pbr_ext(
+            [0.0, 0.0, 0.0],
+            sun_wall_n,
+            [sun_wall_n[0] * 3.0, 1.0, sun_wall_n[2] * 3.0],
+            &mat,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            [0.0; 3],
+            None,
+            None,
+            &aft_scene.lights,
+            1.0,
+        );
+        let wall_shaded = shade_pbr_ext(
+            [0.0, 0.0, 0.0],
+            opp_wall_n,
+            [opp_wall_n[0] * 3.0, 1.0, opp_wall_n[2] * 3.0],
+            &mat,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            [0.0; 3],
+            None,
+            None,
+            &aft_scene.lights,
+            1.0,
+        );
+        let wall_ratio = luma_u8(wall_lit) / luma_u8(wall_shaded).max(1e-5);
+        assert!(
+            wall_ratio >= 3.0 && wall_ratio <= 6.5,
+            "Rust mid-afternoon vertical wall sunlit/shaded contrast must stay in >=3.0:1 outdoor band (got {wall_ratio:.2}:1, lit={wall_lit:?}, shaded={wall_shaded:?}, elev={})",
+            aft_state.elevation_deg
+        );
     }
 }

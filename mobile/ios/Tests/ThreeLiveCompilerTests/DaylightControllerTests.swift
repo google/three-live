@@ -1022,4 +1022,70 @@ final class DaylightControllerTests: XCTestCase {
     preOff.setFogOptions(sceneFog)
     XCTAssertNil(preOff.effectiveFogOptions())
   }
+
+  func testClearSkyMiddayOutdoorContrastRatioParity() {
+    func luma(_ c: SIMD3<Float>) -> Float {
+      0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+    }
+    let noon = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0)
+    // Mirrors XRLiveRealityKitSession.applyDaylight: sun = 900 * sunIntensity,
+    // hemiFill = 240 * (hemisphereIntensity / 0.9) from +Y, paired with dimmed IBL (-1 EV).
+    let sunLux = max(Float(0), noon.sunIntensity * 900.0) * luma(noon.sunColor) * max(Float(0), noon.lightDirection.y)
+    let hemiLux = 240.0 * (noon.hemisphereIntensity / 0.9) * luma(noon.skyZenithColor)
+    let iblApproxLux: Float = 250.0 * noon.ambientIntensity * 0.5
+    let groundShaded = hemiLux + iblApproxLux
+    let groundContrast = (groundShaded + sunLux) / groundShaded
+    XCTAssertGreaterThanOrEqual(groundContrast, 3.0)
+
+    let aft = DaylightController.evaluateDaylightState(hour: 16.0, sunAzimuthDeg: 145.0)
+    let horizCos = (aft.lightDirection.x * aft.lightDirection.x + aft.lightDirection.z * aft.lightDirection.z).squareRoot()
+    let aftSunWall = max(Float(0), aft.sunIntensity * 900.0) * luma(aft.sunColor) * horizCos
+    let aftIblWall: Float = 250.0 * aft.ambientIntensity * 0.5
+    let wallContrast = (aftIblWall + aftSunWall) / aftIblWall
+    XCTAssertGreaterThanOrEqual(wallContrast, 3.0)
+
+    let bounceOffPreset = DaylightController.parseMoodPreset("{\"timeOfDay\":\"dusk\",\"bounceOff\":true}")
+    let bounceOffState = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0, preset: bounceOffPreset)
+    XCTAssertEqual(bounceOffState.hemisphereIntensity, 0.0, accuracy: 1e-6)
+
+    // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped.
+    let metalDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: false,
+      metallic: 1.0,
+      roughness: 0.15,
+      clearcoat: 0.0,
+      origEnvMapIntensity: 1.0,
+      explicitEnvMapIntensity: nil,
+      dielecEnv: 0.45,
+      daylightAmbientIntensity: noon.ambientIntensity,
+      glassEnvAttenuation: 1.0
+    )
+    XCTAssertEqual(metalDay ?? -1, noon.ambientIntensity, accuracy: 1e-5)
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 0.0,
+        roughness: 0.9,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: 0.45,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
+    )
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 1.0,
+        roughness: 0.15,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: nil,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
+    )
+  }
 }
