@@ -2259,10 +2259,58 @@ console.log('\n[14] Default tree realism polish (trunk wiggle, botanical palette
     `6-habit createTree defer GLB emits 0 images and 6 deferred bark recipes with per-habit baseTint`,
   );
   const defUsda = generateUSDA(sixDefGlb);
-  check(
-    defUsda.includes('DisplayColorReader') && !defUsda.includes('nan'),
-    'Untextured GLB->USDA fallback from deferred createTree GLB succeeds cleanly',
+  const spreadDefBc = defBarkMats[0]?.pbrMetallicRoughness?.baseColorFactor as number[] | undefined;
+  const fbRgbs = Array.from(
+    defUsda.matchAll(/DisplayColorReader[\s\S]*?float3 inputs:fallback = \(([^,]+),\s*([^,]+),\s*([^)]+)\)/g),
+    (m) => [Number(m[1]), Number(m[2]), Number(m[3])],
   );
+  const spreadFb =
+    spreadDefBc &&
+    fbRgbs.find(
+      (rgb) =>
+        Math.abs(rgb[0] - spreadDefBc[0]) < 0.01 &&
+        Math.abs(rgb[1] - spreadDefBc[1]) < 0.01 &&
+        Math.abs(rgb[2] - spreadDefBc[2]) < 0.01,
+    );
+  const allBarkFbsMatch = defBarkMats.every((m: any) => {
+    const bc = m?.pbrMetallicRoughness?.baseColorFactor as number[] | undefined;
+    return Boolean(
+      bc &&
+        fbRgbs.some(
+          (rgb) =>
+            Math.abs(rgb[0] - bc[0]) < 0.01 &&
+            Math.abs(rgb[1] - bc[1]) < 0.01 &&
+            Math.abs(rgb[2] - bc[2]) < 0.01,
+        ),
+    );
+  });
+  check(
+    Boolean(
+      defUsda.includes('DisplayColorReader') &&
+        !defUsda.includes('nan') &&
+        spreadFb &&
+        spreadFb[0] > 0.11 &&
+        allBarkFbsMatch,
+    ),
+    `Untextured GLB->USDA fallback from deferred createTree GLB matches baseColorFactor without double-darkening (spreading=${spreadFb?.map((v) => v.toFixed(4)).join(', ')} vs bc=${spreadDefBc?.slice(0, 3).map((v) => v.toFixed(4)).join(', ')}, matched=${fbRgbs.length})`,
+  );
+
+  // Guarded ProceduralTexture.bark mock resilience: throwing bark() or empty {} falls back cleanly
+  for (const [label, mockBark] of [
+    ['throwing bark()', () => { throw new Error('boom'); }],
+    ['empty {} bark()', () => ({})],
+  ] as const) {
+    const mockReg: {authorNamespace: Record<string, unknown>} = {
+      authorNamespace: {ProceduralTexture: {bark: mockBark}},
+    };
+    const mockNs = installLandscapeKit(THREE, mockReg) as {Landscape: typeof L};
+    const tMock = mockNs.Landscape.createTree({habit: 'spreading', foliage: false, seed: 5, detail: 'low'});
+    const mMock = tMock.getObjectByName('Trunk').material;
+    check(
+      !mMock.map && !mMock.normalMap && mMock.vertexColors === true && Math.abs(mMock.roughness - 0.92) < 1e-6,
+      `Malformed ProceduralTexture.${label} falls back cleanly to flat vertexColors bark (roughness=0.92)`,
+    );
+  }
 
   // L1 Front Yard with ProceduralTexture installed compiles within strict 16-texture limit (=== 3 images!)
   let repoRoot = __dirname;

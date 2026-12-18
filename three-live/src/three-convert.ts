@@ -9939,7 +9939,12 @@ export function extractMeshesFromGLB(
           hasColorScale ? [color[0], color[1], color[2], baseOp] : undefined,
         );
         const avgColor = mat.extras?.avgColor;
-        if (!dt && Array.isArray(avgColor) && avgColor.length >= 3) {
+        if (
+          !dt &&
+          !mat.extras?.xr?.material?.deferred &&
+          Array.isArray(avgColor) &&
+          avgColor.length >= 3
+        ) {
           color = [
             color[0] * avgColor[0],
             color[1] * avgColor[1],

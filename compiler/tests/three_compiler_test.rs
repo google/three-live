@@ -14131,6 +14131,7 @@ fn test_m1_m2_world_metric_offset_rot_and_procedural_knobs_parity() {
 }
 
 #[test]
+#[cfg(feature = "kits")]
 fn test_landscape_tree_default_realism_polish_embed_defer_usdz() {
     use three_live_compiler::{
         materialize_deferred_glb_textures, read_glb, transcode_glb_to_usdz,

@@ -2272,11 +2272,24 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       data.barkBuilder.applyTo(barkGeom);
       barkGeom.userData = {frames: data.frames};
       const ptBark = materials?.bark ? null : lookupProceduralBark();
-      const barkMaps = ptBark ? ptBark({color: 0xe2e0dc, color2: 0x585552, roughness: 0.92}) : null;
+      // tslint:disable-next-line:no-any
+      let barkMaps: any = null;
+      if (ptBark) {
+        try {
+          const m = ptBark({color: 0xe2e0dc, color2: 0x585552, roughness: 0.92});
+          if (m && typeof m === 'object' && m.map) barkMaps = m;
+        } catch {}
+      }
       const barkMat = materials?.bark
         ? withBarkVertexAO(materials.bark, barkGeom)
         : barkMaps
-          ? new MeshStandardMaterial({color: pal.bark, ...barkMaps, roughness: 1.0, metalness: 0.0, vertexColors: true})
+          ? new MeshStandardMaterial({
+              color: pal.bark,
+              ...barkMaps,
+              roughness: barkMaps.roughnessMap ? 1.0 : 0.92,
+              metalness: 0.0,
+              vertexColors: true,
+            })
           : new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
       const trunkMesh = new Mesh(barkGeom, barkMat);
       trunkMesh.name = 'Trunk';
