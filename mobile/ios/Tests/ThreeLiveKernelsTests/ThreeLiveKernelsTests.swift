@@ -481,9 +481,9 @@ final class ThreeLiveKernelsTests: XCTestCase {
         normalStrength: 1.25
       )
     )
-    XCTAssertEqual(fnv1a(barkParity.albedo), 675_696_238)
-    XCTAssertEqual(fnv1a(barkParity.normal), 3_439_790_446)
-    XCTAssertEqual(fnv1a(barkParity.orm), 1_923_236_497)
+    XCTAssertEqual(fnv1a(barkParity.albedo), 206_750_410)
+    XCTAssertEqual(fnv1a(barkParity.normal), 554_836_477)
+    XCTAssertEqual(fnv1a(barkParity.orm), 443_622_050)
 
     let barkDef = try XCTUnwrap(
       ThreeLiveKernels.generateMaterialPreset(
@@ -504,6 +504,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
     var rowM = [Double](repeating: 0.0, count: n)
     var colM = [Double](repeating: 0.0, count: n)
     var qM = [Double](repeating: 0.0, count: 4)
+    var lum = [Double](repeating: 0.0, count: n * n)
     var meanLum = 0.0
     for y in 0..<n {
       for x in 0..<n {
@@ -511,6 +512,7 @@ final class ThreeLiveKernelsTests: XCTestCase {
         let l = (0.2126 * Double(barkDef.albedo[o])
           + 0.7152 * Double(barkDef.albedo[o + 1])
           + 0.0722 * Double(barkDef.albedo[o + 2])) / 255.0
+        lum[y * n + x] = l
         meanLum += l / Double(n * n)
         rowM[y] += l / Double(n)
         colM[x] += l / Double(n)
@@ -523,6 +525,17 @@ final class ThreeLiveKernelsTests: XCTestCase {
         if nz < barkNzMin { barkNzMin = nz }
       }
     }
+    var gradX = 0.0
+    var gradY = 0.0
+    for y in 0..<n {
+      let yn = (y + 1) % n
+      for x in 0..<n {
+        let l0 = lum[y * n + x]
+        gradX += abs(lum[y * n + ((x + 1) % n)] - l0)
+        gradY += abs(lum[yn * n + x] - l0)
+      }
+    }
+    let vertAniso = gradX / gradY
     let rowStd = (rowM.reduce(0.0) { $0 + ($1 - meanLum) * ($1 - meanLum) } / Double(n)).squareRoot()
     let colStd = (colM.reduce(0.0) { $0 + ($1 - meanLum) * ($1 - meanLum) } / Double(n)).squareRoot()
     let qDev = qM.map { abs($0 - meanLum) }.max() ?? 1.0
@@ -533,5 +546,6 @@ final class ThreeLiveKernelsTests: XCTestCase {
     XCTAssertLessThan(rowStd, 0.025)
     XCTAssertLessThan(colStd, 0.035)
     XCTAssertLessThan(qDev, 0.025)
+    XCTAssertGreaterThanOrEqual(vertAniso, 3.0)
   }
 }

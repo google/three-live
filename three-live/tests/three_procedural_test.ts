@@ -1311,7 +1311,7 @@ function runProceduralTests(): void {
     [1148535115, 1932108236, 3768963407],
     [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
-    [675696238, 3439790446, 1923236497],
+    [206750410, 554836477, 443622050],
     [1286709244, 2488387656, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],
@@ -1381,7 +1381,7 @@ function runProceduralTests(): void {
     );
   });
 
-  // Bark preset: tile-stationary anisotropic cellular bark plates, species-neutral
+  // Bark preset: tile-stationary stringy/furrowed vertical bark, species-neutral
   // grayscale invariance, safe outward normals, calm cavity AO (115..165 min, >=245 max)
   // packed in orm.R shared as aoMap (zero extra GLB image), repeat dedupe, and
   // declarative materializePreset aoMap lifecycle.
@@ -1441,6 +1441,17 @@ function runProceduralTests(): void {
       seamY += Math.abs(lumAt(i, 0) - lumAt(i, N - 1)) / N;
       intY += Math.abs(lumAt(i, 128) - lumAt(i, 127)) / N;
     }
+    // Vertical-furrow anisotropy: stringy vertical ridges have much steeper horizontal than vertical gradients.
+    let gradX = 0, gradY = 0;
+    for (let y = 0; y < N; y++) {
+      const yn = (y + 1) % N;
+      for (let x = 0; x < N; x++) {
+        const l0 = lumAt(x, y);
+        gradX += Math.abs(lumAt((x + 1) % N, y) - l0);
+        gradY += Math.abs(lumAt(x, yn) - l0);
+      }
+    }
+    const vertAniso = gradX / gradY;
     const srgbToLin = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
     const barkNeu = PT.bark({size: 256, scale: 12, seed: 1, color: 0xe2e0dc, color2: 0x585552});
     const nAlb = barkNeu.map.image._data as Uint8Array;
@@ -1458,9 +1469,31 @@ function runProceduralTests(): void {
         qDev < 0.025 &&
         seamX < intX * 2.5 &&
         seamY < intY * 2.5 &&
+        vertAniso >= 3.0 &&
         neuLinMean >= 0.55 &&
         neuLinMean <= 0.62,
-      `ProceduralTexture.bark is tile-stationary (rowStd=${rowStd.toFixed(4)}, colStd=${colStd.toFixed(4)}, qDev=${qDev.toFixed(4)}, neuLin=${neuLinMean.toFixed(4)})`,
+      `ProceduralTexture.bark is tile-stationary and vertically furrowed (rowStd=${rowStd.toFixed(4)}, colStd=${colStd.toFixed(4)}, qDev=${qDev.toFixed(4)}, aniso=${vertAniso.toFixed(2)}, neuLin=${neuLinMean.toFixed(4)})`,
+    );
+    // Cross-language edge-case parity (scale=1/2/6/24/12, seed=0/1/7/0xffffffff) pinned identically in material_preset.rs.
+    const barkEdgeCases: Array<[number, number, [number, number, number]]> = [
+      [1, 0, [4216246415, 3242784633, 4256970713]],
+      [2, 1, [2622406039, 3524982758, 744936722]],
+      [6, 7, [2713620703, 1744318559, 2537856387]],
+      [24, 0xffffffff, [2438107316, 2430895066, 1547720302]],
+      [12, 0, [1823015329, 3640396105, 3876600308]],
+      [12, 0xffffffff, [1704833394, 2321814767, 2850798305]],
+    ];
+    const barkEdgeFailures: string[] = [];
+    for (const [sc, sd, exp] of barkEdgeCases) {
+      const m = PT.bark({size: 32, scale: sc, seed: sd});
+      const got = [fnv1a(m.map.image._data), fnv1a(m.normalMap.image._data), fnv1a(m.roughnessMap.image._data)];
+      if (JSON.stringify(got) !== JSON.stringify(exp)) {
+        barkEdgeFailures.push(`[scale=${sc},seed=${sd}] got=[${got.join(',')}] exp=[${exp.join(',')}]`);
+      }
+    }
+    assert(
+      barkEdgeFailures.length === 0,
+      `ProceduralTexture.bark matches Rust byte-for-byte across edge-case scales and seeds${barkEdgeFailures.length ? ` (${barkEdgeFailures.join('; ')})` : ''}`,
     );
     const barkRep = PT.bark({size: 32, seed: 3, repeat: [3, 2]});
     const barkS1 = PT.bark({size: 16, scale: 1, seed: 0xffffffff});
