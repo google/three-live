@@ -3705,4 +3705,39 @@ mod tests {
         let merged_j = resolve_mood_fog(Some(&scene_fog), Some(&ov_json)).unwrap();
         assert!((merged_j.density.unwrap() - 0.0025).abs() < 1e-6);
     }
+
+    #[test]
+    fn clear_sky_midday_contrast_band_parity() {
+        let luma = |c: [f32; 3]| -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] };
+        let noon = evaluate_daylight_state(12.0, 145.0);
+        let sky_l = luma(noon.sky_zenith_color);
+        let sun_l = luma(noon.sun_color);
+        let hi = noon.hemisphere_intensity;
+        // Mirrors render.rs calibrated single-hemisphere ambient fill + Lambertian direct sun
+        let amb_up = sky_l * 0.42 * hi + 0.05 * hi * 0.7;
+        let sun_up = (0.96 / std::f32::consts::PI)
+            * noon.sun_intensity
+            * sun_l
+            * noon.light_direction[1].max(0.0);
+        let ground_ratio = (amb_up + sun_up) / amb_up;
+        assert!(
+            ground_ratio >= 3.0 && ground_ratio <= 6.5,
+            "midday ground lit/shaded ratio should stay in outdoor >=3.0:1 band, got {ground_ratio:.2}:1"
+        );
+
+        let aft = evaluate_daylight_state(16.0, 145.0);
+        let aft_sky_l = luma(aft.sky_zenith_color);
+        let aft_gnd_l = luma(aft.ground_color);
+        let aft_sun_l = luma(aft.sun_color);
+        let aft_hi = aft.hemisphere_intensity;
+        let amb_wall =
+            0.5 * (aft_sky_l * 0.42 * aft_hi + aft_gnd_l * 0.30 * aft_hi) + 0.05 * aft_hi * 0.7;
+        let horiz_cos = (aft.light_direction[0].powi(2) + aft.light_direction[2].powi(2)).sqrt();
+        let sun_wall = (0.96 / std::f32::consts::PI) * aft.sun_intensity * aft_sun_l * horiz_cos;
+        let wall_ratio = (amb_wall + sun_wall) / amb_wall;
+        assert!(
+            wall_ratio >= 3.0 && wall_ratio <= 6.5,
+            "mid-afternoon vertical wall lit/shaded ratio should stay in outdoor >=3.0:1 band, got {wall_ratio:.2}:1"
+        );
+    }
 }

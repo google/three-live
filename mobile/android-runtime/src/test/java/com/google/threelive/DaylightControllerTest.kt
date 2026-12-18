@@ -1083,4 +1083,36 @@ class DaylightControllerTest {
     preOff.setFogOptions(sceneFog)
     assertNull(preOff.effectiveFogOptions())
   }
+
+  @Test
+  fun clearSkyMiddayOutdoorContrastRatioParity() {
+    fun luma(c: FloatArray): Float = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]
+    // Mirrors ThreeLiveFilamentRenderer.applyDaylight: SUN_LUX = 90_000, FILL_LUX = 28_000,
+    // AMBIENT_LUX = 38_400 with STUDIO_IRRADIANCE_SH (SH0 ~0.21, SH1 ~0.085).
+    val sunLuxBase = 90_000f
+    val fillLuxBase = 28_000f
+    val ambientLuxBase = 38_400f
+
+    val noon = DaylightController.evaluateDaylightState(12.0, 145.0)
+    val sunUp =
+      sunLuxBase * (noon.sunIntensity / 2.8f) * luma(noon.sunColor) * noon.lightDirection[1].coerceAtLeast(0f)
+    val fillUp = fillLuxBase * (noon.hemisphereIntensity / 0.9f) * luma(noon.skyZenithColor) * 0.438f
+    val ambUp = ambientLuxBase * noon.ambientIntensity * 0.295f
+    val groundContrast = (ambUp + fillUp + sunUp) / (ambUp + fillUp)
+    assertTrue("midday Filament ground contrast >= 3.0:1 (got $groundContrast)", groundContrast >= 3.0f)
+
+    val aft = DaylightController.evaluateDaylightState(16.0, 145.0)
+    val horizCos =
+      Math.sqrt((aft.lightDirection[0] * aft.lightDirection[0] + aft.lightDirection[2] * aft.lightDirection[2]).toDouble())
+        .toFloat()
+    val sunWall = sunLuxBase * (aft.sunIntensity / 2.8f) * luma(aft.sunColor) * horizCos
+    val fillWallWorst = fillLuxBase * (aft.hemisphereIntensity / 0.9f) * luma(aft.skyZenithColor) * 0.828f
+    val ambWall = ambientLuxBase * aft.ambientIntensity * 0.21f
+    val wallContrast = (ambWall + sunWall) / (ambWall + fillWallWorst)
+    assertTrue("afternoon Filament wall contrast >= 3.0:1 (got $wallContrast)", wallContrast >= 3.0f)
+
+    val bounceOffPreset = DaylightController.parseMoodPreset("""{"timeOfDay":"dusk","bounceOff":true}""")
+    val bounceOffState = DaylightController.evaluateDaylightState(12.0, 145.0, bounceOffPreset)
+    assertEquals(0f, bounceOffState.hemisphereIntensity, 1e-6f)
+  }
 }
