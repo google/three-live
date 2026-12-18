@@ -1905,7 +1905,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
                 : height * 0.58
               : baseForkY;
         const topSpread = isMulti ? spread * 0.16 : 0;
-        const wiggleScale = Math.min(height, stemTopH * 2.5) * 0.1;
+        // Damp lower-trunk S-wiggle (0.45x of branch gnarl) so mature boles stay sturdy while limbs keep full gnarl.
+        const wiggleScale = Math.min(height, stemTopH * 2.5) * 0.045;
         const w1x = (rng() - 0.5) * gnarl * wiggleScale * 0.75;
         const w1z = (rng() - 0.5) * gnarl * wiggleScale * 0.75;
         const w2x = (rng() - 0.5) * gnarl * wiggleScale;
@@ -2228,21 +2229,35 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // Neutral-albedo procedural bark helper (optional peer: falls back cleanly when three-live-procedural is absent).
+  // Uses one shared neutral base so all 6 habits share <= 3 embedded images / 1 deferred recipe while tinting via `color`.
+  // tslint:disable-next-line:no-any
+  const lookupProceduralBark = (): ((opts?: any) => any) | null => {
+    // tslint:disable-next-line:no-any
+    let pt: any = reg?.authorNamespace?.ProceduralTexture;
+    if (!pt) {
+      try {
+        if ('ProceduralTexture' in threeNs) pt = threeNs.ProceduralTexture;
+      } catch {}
+    }
+    return pt && typeof pt.bark === 'function' ? pt.bark : null;
+  };
+
   const defaultTreePalette = (habit: TreeHabit): {bark: number; tones: [number, number, number]} => {
     switch (habit) {
       case 'conifer':
-        return {bark: 0x7c553d, tones: [0x4c8248, 0x629e5a, 0x80bc72]};
+        return {bark: 0x90664c, tones: [0x2a4530, 0x3f6145, 0x628562]};
       case 'columnar':
-        return {bark: 0x6e5b4a, tones: [0x4b7f48, 0x629b5c, 0x7eb874]};
+        return {bark: 0x806c59, tones: [0x2f4b32, 0x456847, 0x6c9067]};
       case 'palm':
-        return {bark: 0x998168, tones: [0x5c9644, 0x76b256, 0x96cf70]};
+        return {bark: 0xb0967b, tones: [0x3e5c2d, 0x5a7f40, 0x89ab60]};
       case 'multi-stem':
-        return {bark: 0x9e8f7e, tones: [0x5c8e48, 0x74aa5a, 0x92c672]};
+        return {bark: 0xb5a593, tones: [0x3f5834, 0x5b7a4a, 0x88a668]};
       case 'oval':
-        return {bark: 0x776554, tones: [0x588c42, 0x72a854, 0x90c66e]};
+        return {bark: 0x8c7865, tones: [0x3a542f, 0x547443, 0x82a260]};
       case 'spreading':
       default:
-        return {bark: 0x705e4c, tones: [0x588a42, 0x72a854, 0x92c46d]};
+        return {bark: 0x84705d, tones: [0x364f2c, 0x4f6e3e, 0x7e9d5d]};
     }
   };
 
@@ -2256,9 +2271,26 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const barkGeom = new BufferGeometry();
       data.barkBuilder.applyTo(barkGeom);
       barkGeom.userData = {frames: data.frames};
+      const ptBark = materials?.bark ? null : lookupProceduralBark();
+      // tslint:disable-next-line:no-any
+      let barkMaps: any = null;
+      if (ptBark) {
+        try {
+          const m = ptBark({color: 0xe2e0dc, color2: 0x585552, roughness: 0.92});
+          if (m && typeof m === 'object' && m.map) barkMaps = m;
+        } catch {}
+      }
       const barkMat = materials?.bark
         ? withBarkVertexAO(materials.bark, barkGeom)
-        : new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
+        : barkMaps
+          ? new MeshStandardMaterial({
+              color: pal.bark,
+              ...barkMaps,
+              roughness: barkMaps.roughnessMap ? 1.0 : 0.92,
+              metalness: 0.0,
+              vertexColors: true,
+            })
+          : new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
       const trunkMesh = new Mesh(barkGeom, barkMat);
       trunkMesh.name = 'Trunk';
 
@@ -2311,6 +2343,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
         const userFol = materials?.foliage;
         const toneNames = ['FoliageShadow', 'FoliageMid', 'FoliageSun'];
+        const toneRoughness = [0.88, 0.84, 0.76];
 
         for (let t = 0; t < 3; t++) {
           const list = toneBuckets[t];
@@ -2320,7 +2353,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               ? userFol[Math.min(t, userFol.length - 1)]
               : !Array.isArray(userFol) && userFol
                 ? userFol
-                : new MeshStandardMaterial({color: pal.tones[t], roughness: 0.78, metalness: 0.0});
+                : new MeshStandardMaterial({color: pal.tones[t], roughness: toneRoughness[t], metalness: 0.0});
           if (typeof InstancedMesh === 'function' && protoGeom) {
             const instMesh = new InstancedMesh(protoGeom, mat, list.length);
             instMesh.name = toneNames[t];

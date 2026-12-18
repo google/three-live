@@ -26,6 +26,7 @@ import {
   STANDARD_SEMANTIC_DOMAIN_PACKS,
 } from '../src/kits/semantic-domain-types';
 import {registerPlugin} from '../src/plugin';
+import {proceduralPlugin} from '../src/plugins/procedural';
 import {SemanticDocumentStore} from '../src/semantic-document';
 import {
   clearAuthorDiagnostics,
@@ -2068,6 +2069,267 @@ console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & 
   check(
     !/displayOcclusion/.test(plainUsda) && /DisplayColorReader/.test(plainUsda),
     'Untextured default bark keeps displayColor diffuse path (no displayOcclusion)',
+  );
+}
+
+// 14. Default tree realism polish: damped lower-trunk S-wiggle, calm botanical palettes +
+//     Shadow/Mid/Sun roughness progression, untextured fallback, and auto-wired shared
+//     ProceduralTexture.bark across all 6 habits + L1 (embed & defer).
+console.log('\n[14] Default tree realism polish (trunk wiggle, botanical palettes, auto-wired bark)');
+{
+  // 14a. Lower-trunk S-wiggle is damped while scaffold limbs retain full gnarl
+  const trunkOnly = L.createTree({
+    habit: 'spreading',
+    height: 12,
+    spread: 10,
+    forkHeight: 0.38,
+    gnarl: 0.7,
+    foliage: false,
+    seed: 42,
+    detail: 'medium',
+  });
+  const tGeo = trunkOnly.getObjectByName('Trunk').geometry;
+  const tPos = tGeo.attributes.position.array as Float32Array;
+  const tUv = tGeo.attributes.uv.array as Float32Array;
+  let segs = 0;
+  for (let j = 1; j < 40; j++) {
+    if (Math.abs(tUv[j * 2 + 1]) > 1e-6) {
+      segs = j - 1;
+      break;
+    }
+  }
+  const stride = segs + 1;
+  const uMax = tUv[segs * 2];
+  let maxTrunkDeflect = 0;
+  let prevRingY = 0;
+  let measuredRings = 0;
+  for (let r = 1; r < 30; r++) {
+    const base = r * stride;
+    if ((base + segs) * 3 + 2 >= tPos.length) break;
+    if (Math.abs(tUv[base * 2]) > 1e-6 || Math.abs(tUv[(base + segs) * 2] - uMax) > 1e-5) break;
+    let sx = 0, sy = 0, sz = 0;
+    for (let j = 0; j < segs; j++) {
+      const idx = (base + j) * 3;
+      sx += tPos[idx];
+      sy += tPos[idx + 1];
+      sz += tPos[idx + 2];
+    }
+    const ry = sy / segs;
+    if (ry <= prevRingY + 1e-4) break;
+    prevRingY = ry;
+    measuredRings++;
+    maxTrunkDeflect = Math.max(maxTrunkDeflect, Math.hypot(sx / segs, sz / segs));
+  }
+  check(
+    measuredRings >= 8 && maxTrunkDeflect > 0.005 && maxTrunkDeflect < 0.22,
+    `Damped lower-trunk wiggle at gnarl=0.7 stays organic yet sturdy (rings=${measuredRings}, maxDeflect=${maxTrunkDeflect.toFixed(4)}m)`,
+  );
+
+  // Scaffold limbs still respond strongly to full gnarl (0 vs 0.7)
+  const straightLimbs = new L.TreeGeometry({
+    habit: 'spreading',
+    height: 12,
+    spread: 10,
+    forkHeight: 0.38,
+    gnarl: 0,
+    foliage: false,
+    seed: 42,
+    detail: 'low',
+  });
+  const gnarledLimbs = new L.TreeGeometry({
+    habit: 'spreading',
+    height: 12,
+    spread: 10,
+    forkHeight: 0.38,
+    gnarl: 0.7,
+    foliage: false,
+    seed: 42,
+    detail: 'low',
+  });
+  const spA = straightLimbs.attributes.position.array as Float32Array;
+  const spB = gnarledLimbs.attributes.position.array as Float32Array;
+  let maxUpperDiff = 0;
+  for (let i = 0; i < Math.min(spA.length, spB.length); i += 3) {
+    if (spA[i + 1] > 12 * 0.42) {
+      maxUpperDiff = Math.max(maxUpperDiff, Math.hypot(spA[i] - spB[i], spA[i + 1] - spB[i + 1], spA[i + 2] - spB[i + 2]));
+    }
+  }
+  check(
+    maxUpperDiff > 0.45,
+    `Scaffold limbs retain full gnarl deflection (maxUpperDiff=${maxUpperDiff.toFixed(3)}m)`,
+  );
+
+  // 14b. Calm botanical foliage palettes + [0.88, 0.84, 0.76] Shadow/Mid/Sun roughness
+  const expectedTones: Record<string, [number, number, number]> = {
+    spreading: [0x364f2c, 0x4f6e3e, 0x7e9d5d],
+    oval: [0x3a542f, 0x547443, 0x82a260],
+    conifer: [0x2a4530, 0x3f6145, 0x628562],
+    columnar: [0x2f4b32, 0x456847, 0x6c9067],
+    'multi-stem': [0x3f5834, 0x5b7a4a, 0x88a668],
+    palm: [0x3e5c2d, 0x5a7f40, 0x89ab60],
+  };
+  const expRough = [0.88, 0.84, 0.76];
+  const bucketNames = ['FoliageShadow', 'FoliageMid', 'FoliageSun'];
+  for (const [habit, tones] of Object.entries(expectedTones)) {
+    const tr = L.createTree({habit, seed: 77, detail: 'medium'});
+    for (let b = 0; b < 3; b++) {
+      const m = tr.getObjectByName(bucketNames[b])?.material;
+      if (!m) continue;
+      check(
+        m.color?.getHex?.() === tones[b] && Math.abs((m.roughness ?? 0) - expRough[b]) < 1e-6,
+        `${habit} ${bucketNames[b]} uses calm tone 0x${tones[b].toString(16)} and roughness=${expRough[b]}`,
+      );
+    }
+  }
+  // Caller-provided materials.foliage remains untouched
+  const customFol = new T.MeshStandardMaterial({color: 0xcc5522, roughness: 0.42});
+  const customFolTree = L.createTree({habit: 'spreading', seed: 19, detail: 'low'}, {foliage: customFol});
+  check(
+    customFolTree.getObjectByName('FoliageMid')?.material === customFol &&
+      Math.abs(customFol.roughness - 0.42) < 1e-6,
+    'Caller-provided materials.foliage is preserved untouched',
+  );
+
+  // 14c. Clean untextured fallback BEFORE proceduralPlugin is registered
+  const fallbackTree = L.createTree({habit: 'spreading', foliage: false, seed: 5, detail: 'low'});
+  const fbMat = fallbackTree.getObjectByName('Trunk').material;
+  check(
+    !fbMat.map && !fbMat.normalMap && !fbMat.aoMap && fbMat.vertexColors === true && Math.abs(fbMat.roughness - 0.92) < 1e-6,
+    'Without ProceduralTexture installed, createTree falls back cleanly to flat vertexColors bark (roughness=0.92)',
+  );
+
+  // 14d. Auto-wired shared ProceduralTexture.bark AFTER proceduralPlugin is registered
+  registerPlugin(proceduralPlugin);
+  const allHabits = ['spreading', 'oval', 'columnar', 'conifer', 'multi-stem', 'palm'] as const;
+  const sixScene = new T.Scene();
+  // tslint:disable-next-line:no-any
+  const barkMats: any[] = [];
+  for (let i = 0; i < allHabits.length; i++) {
+    const t = L.createTree({habit: allHabits[i], seed: 100 + i, detail: 'low'});
+    t.position.set(i * 6, 0, 0);
+    sixScene.add(t);
+    barkMats.push(t.getObjectByName('Trunk').material);
+  }
+  check(
+    barkMats.every(
+      (m) =>
+        Boolean(m.map) &&
+        Boolean(m.normalMap) &&
+        Boolean(m.roughnessMap) &&
+        m.roughnessMap === m.metalnessMap &&
+        m.aoMap === m.roughnessMap &&
+        m.vertexColors === true &&
+        Math.abs(m.roughness - 1.0) < 1e-6 &&
+        Math.abs(m.metalness) < 1e-6,
+    ),
+    'With ProceduralTexture installed, all 6 habits auto-wire shared ORM bark maps + vertexColors=true',
+  );
+  check(
+    barkMats.every(
+      (m) => m.map === barkMats[0].map && m.normalMap === barkMats[0].normalMap && m.aoMap === barkMats[0].aoMap,
+    ),
+    'All 6 habits share identical ProceduralTexture.bark texture objects',
+  );
+  const distinctBarkHexes = new Set(barkMats.map((m) => m.color?.getHex?.()));
+  check(distinctBarkHexes.size === 6, `All 6 habits keep distinct calibrated bark tints (got ${distinctBarkHexes.size})`);
+
+  // Embed mode: 6-habit scene uses strictly <= 3 images total (fits SECURITY_3D_MAX_TEXTURES=16)
+  const sixEmbGlb = sceneToGLB(sixScene);
+  const sixEmbParsed = parseGLB(sixEmbGlb);
+  // tslint:disable-next-line:no-any
+  const sixEmbJ = sixEmbParsed.gltf as any;
+  check(
+    (sixEmbJ.images?.length ?? 0) === 3,
+    `6-habit createTree embed GLB emits exactly 3 shared bark images (got ${sixEmbJ.images?.length ?? 0})`,
+  );
+  // Defer mode: 0 images, deferred=true, preset='bark', baseTint, COLOR_0 preserved, no double-darkening in USDA
+  const sixDefGlb = sceneToGLB(sixScene, {proceduralTextures: 'defer'});
+  const sixDefParsed = parseGLB(sixDefGlb);
+  // tslint:disable-next-line:no-any
+  const sixDefJ = sixDefParsed.gltf as any;
+  const defBarkMats = (sixDefJ.materials ?? []).filter((m: any) => m.extras?.xr?.material?.preset === 'bark');
+  check(
+    (sixDefJ.images?.length ?? 0) === 0 &&
+      defBarkMats.length === 6 &&
+      defBarkMats.every(
+        (m: any) =>
+          m.extras?.xr?.material?.deferred === true &&
+          Array.isArray(m.extras?.xr?.material?.baseTint),
+      ),
+    `6-habit createTree defer GLB emits 0 images and 6 deferred bark recipes with per-habit baseTint`,
+  );
+  const defUsda = generateUSDA(sixDefGlb);
+  const spreadDefBc = defBarkMats[0]?.pbrMetallicRoughness?.baseColorFactor as number[] | undefined;
+  const fbRgbs = Array.from(
+    defUsda.matchAll(/DisplayColorReader[\s\S]*?float3 inputs:fallback = \(([^,]+),\s*([^,]+),\s*([^)]+)\)/g),
+    (m) => [Number(m[1]), Number(m[2]), Number(m[3])],
+  );
+  const spreadFb =
+    spreadDefBc &&
+    fbRgbs.find(
+      (rgb) =>
+        Math.abs(rgb[0] - spreadDefBc[0]) < 0.01 &&
+        Math.abs(rgb[1] - spreadDefBc[1]) < 0.01 &&
+        Math.abs(rgb[2] - spreadDefBc[2]) < 0.01,
+    );
+  const allBarkFbsMatch = defBarkMats.every((m: any) => {
+    const bc = m?.pbrMetallicRoughness?.baseColorFactor as number[] | undefined;
+    return Boolean(
+      bc &&
+        fbRgbs.some(
+          (rgb) =>
+            Math.abs(rgb[0] - bc[0]) < 0.01 &&
+            Math.abs(rgb[1] - bc[1]) < 0.01 &&
+            Math.abs(rgb[2] - bc[2]) < 0.01,
+        ),
+    );
+  });
+  check(
+    Boolean(
+      defUsda.includes('DisplayColorReader') &&
+        !defUsda.includes('nan') &&
+        spreadFb &&
+        spreadFb[0] > 0.11 &&
+        allBarkFbsMatch,
+    ),
+    `Untextured GLB->USDA fallback from deferred createTree GLB matches baseColorFactor without double-darkening (spreading=${spreadFb?.map((v) => v.toFixed(4)).join(', ')} vs bc=${spreadDefBc?.slice(0, 3).map((v) => v.toFixed(4)).join(', ')}, matched=${fbRgbs.length})`,
+  );
+
+  // Guarded ProceduralTexture.bark mock resilience: throwing bark() or empty {} falls back cleanly
+  for (const [label, mockBark] of [
+    ['throwing bark()', () => { throw new Error('boom'); }],
+    ['empty {} bark()', () => ({})],
+  ] as const) {
+    const mockReg: {authorNamespace: Record<string, unknown>} = {
+      authorNamespace: {ProceduralTexture: {bark: mockBark}},
+    };
+    const mockNs = installLandscapeKit(THREE, mockReg) as {Landscape: typeof L};
+    const tMock = mockNs.Landscape.createTree({habit: 'spreading', foliage: false, seed: 5, detail: 'low'});
+    const mMock = tMock.getObjectByName('Trunk').material;
+    check(
+      !mMock.map && !mMock.normalMap && mMock.vertexColors === true && Math.abs(mMock.roughness - 0.92) < 1e-6,
+      `Malformed ProceduralTexture.${label} falls back cleanly to flat vertexColors bark (roughness=0.92)`,
+    );
+  }
+
+  // L1 Front Yard with ProceduralTexture installed compiles within strict 16-texture limit (=== 3 images!)
+  let repoRoot = __dirname;
+  while (!fs.existsSync(path.join(repoRoot, 'evals/fixtures/l1_front_yard.js'))) {
+    const parent = path.dirname(repoRoot);
+    if (parent === repoRoot) break;
+    repoRoot = parent;
+  }
+  const l1Src = fs.readFileSync(path.join(repoRoot, 'evals/fixtures/l1_front_yard.js'), 'utf8');
+  const l1Scene = new T.Scene();
+  new Function('THREE', 'scene', l1Src)(T, l1Scene);
+  const l1Glb = sceneToGLB(l1Scene);
+  const l1Parsed = parseGLB(l1Glb);
+  // tslint:disable-next-line:no-any
+  const l1J = l1Parsed.gltf as any;
+  const l1Diags = getLastConversionDiagnostics();
+  check(
+    (l1J.images?.length ?? 0) <= 3 && !l1Diags.some((d) => d.severity === 'error' || d.code === 'TL105'),
+    `L1 front yard with auto-wired procedural bark emits <= 3 images (${l1J.images?.length ?? 0}) and 0 errors`,
   );
 }
 

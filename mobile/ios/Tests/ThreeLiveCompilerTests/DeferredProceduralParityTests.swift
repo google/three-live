@@ -372,4 +372,127 @@ final class DeferredProceduralParityTests: XCTestCase {
       "xr": ["material": ["preset": "subwayTile", "groutWidth": 0.0, "deferred": true]]
     ]))
   }
+
+  /// Deferred neutral-albedo ProceduralTexture.bark shared across multiple tree habits on
+  /// Trunk meshes carrying COLOR_0 vertex AO synthesizes once, restores distinct per-habit
+  /// baseTint / baseRoughness / baseMetalness, and wires shared ORM to occlusion.
+  func testDeferredTreeBarkWithVertexAOAndPerHabitBaseTint() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "meshes": [
+        [
+          "name": "OakTrunk",
+          "primitives": [
+            ["attributes": ["POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "COLOR_0": 3], "material": 0]
+          ],
+        ],
+        [
+          "name": "PineTrunk",
+          "primitives": [
+            ["attributes": ["POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "COLOR_0": 3], "material": 1]
+          ],
+        ],
+      ],
+      "nodes": [
+        ["name": "OakTrunkNode", "mesh": 0],
+        ["name": "PineTrunkNode", "mesh": 1],
+      ],
+      "materials": [
+        [
+          "name": "oak_bark",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [0.132, 0.092, 0.062, 1.0],
+            "roughnessFactor": 0.92,
+            "metallicFactor": 0.0,
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "bark",
+                "size": 256,
+                "scale": 12,
+                "color": "#e2e0dc",
+                "color2": "#585552",
+                "roughness": 0.92,
+                "normalStrength": 1.0,
+                "seed": 1,
+                "slots": ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap"],
+                "baseTint": [0.2307, 0.1620, 0.1095],
+                "baseMetalness": 0.0,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+        [
+          "name": "pine_bark",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [0.160, 0.075, 0.041, 1.0],
+            "roughnessFactor": 0.92,
+            "metallicFactor": 0.0,
+          ],
+          "extras": [
+            "xr": [
+              "material": [
+                "preset": "bark",
+                "size": 256,
+                "scale": 12,
+                "color": "#e2e0dc",
+                "color2": "#585552",
+                "roughness": 0.92,
+                "normalStrength": 1.0,
+                "seed": 1,
+                "slots": ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap"],
+                "baseTint": [0.2789, 0.1329, 0.0723],
+                "baseMetalness": 0.0,
+                "deferred": true,
+              ]
+            ]
+          ],
+        ],
+      ],
+    ]
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let r0 = try XCTUnwrap(session.deferredProceduralRecipes[0])
+    let r1 = try XCTUnwrap(session.deferredProceduralRecipes[1])
+    XCTAssertEqual(r0.kind, 20, "bark preset kernel index must be 20")
+    XCTAssertEqual(r0.memoKey, r1.memoKey, "Shared neutral bark across habits must share memoKey")
+    XCTAssertTrue(r0.expectsOcclusionSlot, "bark preset must wire packed ORM cavity AO")
+    XCTAssertEqual(r0.aoStrength, 1.0, accuracy: 1e-9)
+
+    var synthCalls = 0
+    let hydrated = session.materializeDeferredProceduralTextures { rec in
+      synthCalls += 1
+      let byteCount = rec.size * rec.size * 4
+      var orm = Data(repeating: 235, count: byteCount)
+      orm[0] = 160 // bark furrow cavity AO in orm.R
+      return XRDeferredProceduralMaps(
+        size: rec.size,
+        albedo: Data(repeating: 192, count: byteCount),
+        normal: Data(repeating: 128, count: byteCount),
+        orm: orm,
+        hasAo: rec.hasAo
+      )
+    }
+    XCTAssertEqual(hydrated, 2)
+    XCTAssertEqual(synthCalls, 1, "Neutral bark shared across habits must synthesize once")
+
+    let m0 = try XCTUnwrap(session.material(at: 0))
+    let m1 = try XCTUnwrap(session.material(at: 1))
+    XCTAssertEqual(m0.baseColorFactor.x, 0.2307, accuracy: 1e-4)
+    XCTAssertEqual(m0.baseColorFactor.y, 0.1620, accuracy: 1e-4)
+    XCTAssertEqual(m0.baseColorFactor.z, 0.1095, accuracy: 1e-4)
+    XCTAssertEqual(m0.roughnessFactor, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(m0.metallicFactor, 0.0, accuracy: 1e-5)
+    XCTAssertEqual(m1.baseColorFactor.x, 0.2789, accuracy: 1e-4)
+    XCTAssertEqual(m1.baseColorFactor.y, 0.1329, accuracy: 1e-4)
+    XCTAssertEqual(m1.baseColorFactor.z, 0.0723, accuracy: 1e-4)
+
+    let s0 = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    let s1 = try XCTUnwrap(session.materialTextureSlots(for: 1))
+    XCTAssertEqual(s0.texture(for: .baseColor)?.source, s1.texture(for: .baseColor)?.source)
+    XCTAssertEqual(s0.texture(for: .metallicRoughness)?.source, s0.texture(for: .occlusion)?.source)
+    XCTAssertNotNil(s0.texture(for: .normal))
+  }
 }

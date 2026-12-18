@@ -465,4 +465,48 @@ final class LandscapeKitTests: XCTestCase {
     XCTAssertTrue(usda.contains("DoubleShiplapFence"))
     XCTAssertTrue(usda.contains("DoubleBoardFence"))
   }
+
+  /// Default `createTree()` across all 6 habits auto-wires a single shared neutral
+  /// `ProceduralTexture.bark` set (<= 3 images total) with per-habit tinting, `COLOR_0`
+  /// basal vertex AO, calm botanical foliage tones with `[0.88, 0.84, 0.76]` roughness,
+  /// and clean USDZ export.
+  func testCreateTreeDefaultRealismPolishParity() async throws {
+    let script = """
+      const habits = ['spreading', 'oval', 'columnar', 'conifer', 'multi-stem', 'palm'];
+      for (let i = 0; i < habits.length; i++) {
+        const t = THREE.Landscape.createTree({ habit: habits[i], gnarl: 0.7, seed: 30 + i, detail: 'low' });
+        t.name = 'Tree_' + habits[i];
+        t.position.set(i * 6, 0, 0);
+        scene.add(t);
+      }
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any])
+    let images = try XCTUnwrap(gltf["images"] as? [[String: Any]])
+    XCTAssertEqual(images.count, 3, "6 tree habits must share 3 procedural bark images total")
+
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let materials = try XCTUnwrap(gltf["materials"] as? [[String: Any]])
+    let trunkNodes = nodes.filter { ($0["name"] as? String) == "Trunk" && $0["mesh"] != nil }
+    XCTAssertEqual(trunkNodes.count, 6)
+    for tn in trunkNodes {
+      let meshIdx = try XCTUnwrap(tn["mesh"] as? Int)
+      let prim = try XCTUnwrap((meshes[meshIdx]["primitives"] as? [[String: Any]])?.first)
+      let attrs = try XCTUnwrap(prim["attributes"] as? [String: Any])
+      XCTAssertNotNil(attrs["COLOR_0"], "Default procedural bark Trunk must keep COLOR_0 vertex AO")
+      let mat = materials[try XCTUnwrap(prim["material"] as? Int)]
+      let pbr = try XCTUnwrap(mat["pbrMetallicRoughness"] as? [String: Any])
+      XCTAssertNotNil(pbr["baseColorTexture"])
+      XCTAssertNotNil(mat["normalTexture"])
+      XCTAssertNotNil(mat["occlusionTexture"])
+    }
+
+    let usdz = try await ThreeCompiler.compileUSDZ(script)
+    let usda = String(decoding: usdz, as: UTF8.self)
+    XCTAssertTrue(usda.contains("DiffuseTexture"))
+    XCTAssertTrue(usda.contains("OcclusionTexture"))
+  }
 }

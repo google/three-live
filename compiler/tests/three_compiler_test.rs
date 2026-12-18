@@ -14129,3 +14129,212 @@ fn test_m1_m2_world_metric_offset_rot_and_procedural_knobs_parity() {
         "expected stucco default aoStrength 0.55 on materialized GLB, got {occ_strength}"
     );
 }
+
+#[test]
+#[cfg(feature = "kits")]
+fn test_landscape_tree_default_realism_polish_embed_defer_usdz() {
+    use three_live_compiler::{
+        materialize_deferred_glb_textures, read_glb, transcode_glb_to_usdz,
+        transcode_three_to_glb_with_procedural_mode, transcode_three_to_usdz,
+        validate_scene_source, ProceduralTexturesMode,
+    };
+
+    // 1. All 6 habits + damped lower-trunk wiggle check + calm botanical tones & roughness progression
+    let six_habits_script = r#"
+        const habits = ['spreading', 'oval', 'columnar', 'conifer', 'multi-stem', 'palm'];
+        const expRough = [0.88, 0.84, 0.76];
+        const names = ['FoliageShadow', 'FoliageMid', 'FoliageSun'];
+        for (let i = 0; i < habits.length; i++) {
+            const t = THREE.Landscape.createTree({
+                habit: habits[i],
+                gnarl: 0.7,
+                seed: 40 + i,
+                detail: 'low',
+            });
+            t.name = 'Tree_' + i + '_' + habits[i];
+            t.position.set(i * 7, 0, 0);
+            const trunk = t.getObjectByName('Trunk');
+            if (!trunk?.material?.map || !trunk.material.normalMap || !trunk.material.aoMap || !trunk.material.vertexColors) {
+                throw new Error('Default bark missing auto-wired ProceduralTexture.bark or vertexColors on ' + habits[i]);
+            }
+            for (let b = 0; b < 3; b++) {
+                const fm = t.getObjectByName(names[b])?.material;
+                if (fm && Math.abs(fm.roughness - expRough[b]) > 1e-6) {
+                    throw new Error(`Expected ${habits[i]} ${names[b]} roughness ${expRough[b]}, got ${fm.roughness}`);
+                }
+            }
+            scene.add(t);
+        }
+        // Damped lower-trunk S-wiggle check on mature trunk (gnarl=0.7)
+        const bare = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 12,
+            spread: 10,
+            forkHeight: 0.38,
+            gnarl: 0.7,
+            foliage: false,
+            seed: 42,
+            detail: 'medium',
+        });
+        bare.name = 'DampedTrunkProbe';
+        const pos = bare.getObjectByName('Trunk').geometry.attributes.position.array;
+        const uv = bare.getObjectByName('Trunk').geometry.attributes.uv.array;
+        let segs = 0;
+        for (let j = 1; j < 40; j++) { if (Math.abs(uv[j * 2 + 1]) > 1e-6) { segs = j - 1; break; } }
+        const stride = segs + 1;
+        const uMax = uv[segs * 2];
+        let maxDeflect = 0;
+        let prevY = 0;
+        let rings = 0;
+        for (let r = 1; r < 30; r++) {
+            const base = r * stride;
+            if ((base + segs) * 3 + 2 >= pos.length) break;
+            if (Math.abs(uv[base * 2]) > 1e-6 || Math.abs(uv[(base + segs) * 2] - uMax) > 1e-5) break;
+            let sx = 0, sy = 0, sz = 0;
+            for (let j = 0; j < segs; j++) {
+                const k = (base + j) * 3;
+                sx += pos[k]; sy += pos[k + 1]; sz += pos[k + 2];
+            }
+            const ry = sy / segs;
+            if (ry <= prevY + 1e-4) break;
+            prevY = ry;
+            rings++;
+            maxDeflect = Math.max(maxDeflect, Math.hypot(sx / segs, sz / segs));
+        }
+        if (!(rings >= 8 && maxDeflect > 0.005 && maxDeflect < 0.22)) {
+            throw new Error('Unexpected lower-trunk lateral deflection: rings=' + rings + ' deflect=' + maxDeflect);
+        }
+        scene.add(bare);
+    "#;
+
+    let parse_json = |glb: &[u8]| -> serde_json::Value {
+        let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        serde_json::from_slice(&glb[20..20 + len]).expect("valid glTF JSON")
+    };
+
+    // Embed mode: strictly <= 3 shared bark images across all 6 habits + probe, 0 errors / 0 TL105
+    let emb_glb = transcode_three_to_glb_with_procedural_mode(
+        six_habits_script,
+        true,
+        ProceduralTexturesMode::Embed,
+    )
+    .expect("6-habit embed compile");
+    let emb_json = parse_json(&emb_glb);
+    let emb_imgs = emb_json["images"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert_eq!(emb_imgs, 3, "6 habits must share 1 neutral bark texture set (3 images total)");
+    let (_, emb_diags) = three_live_compiler::glb_validate::validate_glb_bytes(&emb_glb);
+    assert!(
+        !emb_diags.iter().any(|d| d.severity == "error" || d.code == "TL105"),
+        "unexpected embed validation errors: {:?}",
+        emb_diags
+    );
+
+    // Defer mode: 0 images, deferred:true, preset:"bark", baseTint per habit, COLOR_0 preserved
+    let def_glb = transcode_three_to_glb_with_procedural_mode(
+        six_habits_script,
+        true,
+        ProceduralTexturesMode::Defer,
+    )
+    .expect("6-habit defer compile");
+    let def_json = parse_json(&def_glb);
+    assert_eq!(def_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    let def_bark_mats: Vec<&serde_json::Value> = def_json["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["extras"]["xr"]["material"]["preset"].as_str() == Some("bark"))
+        .collect();
+    assert_eq!(def_bark_mats.len(), 7, "expected 6 habits + bare probe deferred bark materials");
+    for m in &def_bark_mats {
+        let rec = &m["extras"]["xr"]["material"];
+        assert_eq!(rec["deferred"], serde_json::json!(true));
+        assert!(rec["baseTint"].is_array(), "deferred bark must carry per-habit baseTint");
+    }
+
+    // Verify Trunk primitives keep COLOR_0 in both embed and defer GLBs
+    for (label, j) in [("embed", &emb_json), ("defer", &def_json)] {
+        let nodes = j["nodes"].as_array().unwrap();
+        let meshes = j["meshes"].as_array().unwrap();
+        let trunks: Vec<_> = nodes.iter().filter(|n| n["name"].as_str() == Some("Trunk")).collect();
+        assert_eq!(trunks.len(), 7, "{label}: expected 7 Trunk nodes");
+        for tn in trunks {
+            let mi = tn["mesh"].as_u64().unwrap() as usize;
+            assert!(
+                meshes[mi]["primitives"][0]["attributes"]["COLOR_0"].is_u64(),
+                "{label}: Trunk primitive must keep COLOR_0 vertex AO"
+            );
+        }
+    }
+
+    // read_glb materializes deferred GLB bit-identically to embed GLB (baseColorFactor + textures)
+    let emb_sg = read_glb(&emb_glb).expect("read embed sg");
+    let def_sg = read_glb(&def_glb).expect("read defer sg");
+    assert_eq!(emb_sg.materials.len(), def_sg.materials.len());
+    for (em, dm) in emb_sg.materials.iter().zip(def_sg.materials.iter()) {
+        for c in 0..4 {
+            assert!(
+                (em.base_color[c] - dm.base_color[c]).abs() < 1e-5,
+                "baseColor[{c}] mismatch on {}",
+                em.name
+            );
+        }
+        assert!((em.roughness - dm.roughness).abs() < 1e-5);
+        assert!((em.metallic - dm.metallic).abs() < 1e-5);
+        assert_eq!(em.base_color_texture.is_some(), dm.base_color_texture.is_some());
+        assert_eq!(em.occlusion_texture.is_some(), dm.occlusion_texture.is_some());
+    }
+
+    // Native Rust materialization deduplicates all 7 bark materials to 3 PNGs
+    let (mat_glb, mat_count) =
+        materialize_deferred_glb_textures(&def_glb).expect("materialize tree defer GLB");
+    assert_eq!(mat_count, 7);
+    let mat_json = parse_json(&mat_glb);
+    assert_eq!(
+        mat_json["images"].as_array().map(|a| a.len()).unwrap_or(0),
+        3,
+        "materialized deferred tree GLB must deduplicate to 3 PNGs"
+    );
+
+    // USDZ exports cleanly from both embed and defer GLBs
+    let usdz_emb = transcode_three_to_usdz(six_habits_script).expect("embed tree USDZ");
+    let usdz_def = transcode_glb_to_usdz(&def_glb).expect("defer tree USDZ");
+    let usda_emb = String::from_utf8_lossy(&usdz_emb);
+    let usda_def = String::from_utf8_lossy(&usdz_def);
+    for (label, usda) in [("embed", &usda_emb), ("defer", &usda_def)] {
+        assert!(usda.contains("DiffuseTexture"), "{label} USDZ missing DiffuseTexture");
+        assert!(usda.contains("OcclusionTexture"), "{label} USDZ missing OcclusionTexture");
+        assert!(usda.contains("NormalTexture"), "{label} USDZ missing NormalTexture");
+        assert!(!usda.contains("nan"), "{label} USDZ contains NaN");
+    }
+
+    // 2. Warm-engine embed -> defer -> embed roundtrip with createTree never leaks stale bark canvases
+    let emb_again = transcode_three_to_glb_with_procedural_mode(
+        six_habits_script,
+        true,
+        ProceduralTexturesMode::Embed,
+    )
+    .expect("warm embed after defer");
+    assert_eq!(parse_json(&emb_again)["images"].as_array().map(|a| a.len()).unwrap_or(0), 3);
+
+    // 3. L1 Front Yard fixture compiles cleanly under BOTH embed (<=3 bark images, 0 TL105) & defer
+    let l1_src = include_str!("../../evals/fixtures/l1_front_yard.js");
+    let (_, l1_diags) = validate_scene_source(l1_src, "L1");
+    assert!(
+        !l1_diags.iter().any(|d| d.severity == "error" || d.code == "TL105"),
+        "L1 validation errors: {:?}",
+        l1_diags
+    );
+    let l1_emb =
+        transcode_three_to_glb_with_procedural_mode(l1_src, true, ProceduralTexturesMode::Embed)
+            .expect("L1 embed compile");
+    let l1_emb_json = parse_json(&l1_emb);
+    let l1_emb_imgs = l1_emb_json["images"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert!(l1_emb_imgs <= 3, "L1 embed must use <= 3 bark images (got {l1_emb_imgs})");
+    let l1_def =
+        transcode_three_to_glb_with_procedural_mode(l1_src, true, ProceduralTexturesMode::Defer)
+            .expect("L1 defer compile");
+    let l1_def_json = parse_json(&l1_def);
+    assert_eq!(l1_def_json["images"].as_array().map(|a| a.len()).unwrap_or(0), 0);
+    let l1_usdz = transcode_glb_to_usdz(&l1_def).expect("L1 defer USDZ");
+    assert!(l1_usdz.len() > 4096 && &l1_usdz[0..2] == b"PK");
+}
