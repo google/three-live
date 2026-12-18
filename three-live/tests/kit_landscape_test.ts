@@ -1822,7 +1822,7 @@ console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & 
     `Diameter-aware tessellation scales up vertices (thin=${thinGeo.attributes.position.count}, thick=${thickGeo.attributes.position.count})`,
   );
 
-  // Inspect first trunk ring (y=0, stride = trunkSegs + 1) on thick trunk (1.2m -> trunkSegs=20, circum~3.05m -> uReps=3)
+  // Inspect first trunk ring (y=0, stride = trunkSegs + 1) on thick trunk (1.2m -> trunkSegs=20, circum~3.05m, default barkUvScale=1.25 -> uReps=2)
   const pos = thickGeo.attributes.position.array as Float32Array;
   const norm = thickGeo.attributes.normal.array as Float32Array;
   const uv = thickGeo.attributes.uv.array as Float32Array;
@@ -1837,8 +1837,11 @@ console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & 
   check(segs >= 16, `1.2m medium trunk uses >=16 radial segments (got ${segs})`);
   const uMax = uv[segs * 2];
   check(
-    uMax >= 3 && Math.abs(uMax - Math.round(uMax)) < 1e-5,
-    `1.2m trunk uses seamless integer metric uReps >= 3 (got ${uMax})`,
+    Math.abs(uv[0]) < 1e-6 &&
+      Math.abs(uv[1]) < 1e-6 &&
+      uMax === 2 &&
+      Math.abs(uMax - Math.round(uMax)) < 1e-5,
+    `1.2m trunk with default barkUvScale=1.25m starts at (0,0) with seamless integer uReps=2 (got ${uMax})`,
   );
   // Seam wrap position, normal, and vertex color welded identically on ALL rings (incl. twisted upper rings)
   const stride = segs + 1;
@@ -1907,26 +1910,129 @@ console.log('\n[12] Trunk tessellation, seam-welded flare normals, metric UVs & 
   const rStep = Math.hypot(pos[Math.round(segs / 5) * 3], pos[Math.round(segs / 5) * 3 + 2]);
   check(Math.abs(r0 - rStep) > 0.01, `Multi-harmonic flare breaks robotic 5-fold symmetry (|r0-r1|=${Math.abs(r0 - rStep).toFixed(4)})`);
 
-  // Custom barkUvScale increases uReps proportionally and clamps invalid/extreme inputs cleanly
+  // Custom barkUvScale increases uReps proportionally without shifting skeleton geometry, and clamps invalid inputs cleanly
+  const legacyUv = L.createTree({
+    habit: 'spreading',
+    height: 12,
+    trunkDiameter: 1.2,
+    forkHeight: 0.4,
+    rootFlare: 1.85,
+    gnarl: 0.3,
+    barkUvScale: 0.9,
+    foliage: false,
+    seed: 12,
+    detail: 'medium',
+  });
   const fineUv = L.createTree({
     habit: 'spreading',
     height: 12,
     trunkDiameter: 1.2,
+    forkHeight: 0.4,
+    rootFlare: 1.85,
+    gnarl: 0.3,
     barkUvScale: 0.45,
     foliage: false,
     seed: 12,
     detail: 'medium',
   });
-  const fineUvArr = fineUv.children.find((c: any) => c.name === 'Trunk').geometry.attributes.uv.array as Float32Array;
-  const fineUMax = fineUvArr[segs * 2];
+  const legacyGeo = legacyUv.children.find((c: any) => c.name === 'Trunk').geometry;
+  const fineGeo = fineUv.children.find((c: any) => c.name === 'Trunk').geometry;
+  const legacyUMax = (legacyGeo.attributes.uv.array as Float32Array)[segs * 2];
+  const fineUMax = (fineGeo.attributes.uv.array as Float32Array)[segs * 2];
+  const finePos = fineGeo.attributes.position.array as Float32Array;
+  let maxSkeletonDiff = 0;
+  for (let i = 0; i < pos.length; i++) maxSkeletonDiff = Math.max(maxSkeletonDiff, Math.abs(pos[i] - finePos[i]));
   check(
-    fineUMax > uMax && Math.abs(fineUMax - Math.round(fineUMax)) < 1e-5,
-    `Smaller barkUvScale increases integer uReps (${uMax} -> ${fineUMax})`,
+    legacyUMax === 3 &&
+      fineUMax > legacyUMax &&
+      uMax < legacyUMax &&
+      Math.abs(fineUMax - Math.round(fineUMax)) < 1e-5 &&
+      finePos.length === pos.length &&
+      maxSkeletonDiff < 1e-6,
+    `Default barkUvScale=1.25m reduces tile repeats vs 0.9m/0.45m (${uMax} < ${legacyUMax} < ${fineUMax}) with zero skeleton shift (${maxSkeletonDiff})`,
   );
   for (const badScale of [0, -1, NaN, Infinity, 100]) {
     const bt = L.createTree({habit: 'spreading', height: 8, trunkDiameter: 0.8, barkUvScale: badScale, foliage: false, seed: 2, detail: 'low'});
     const buv = bt.children.find((c: any) => c.name === 'Trunk').geometry.attributes.uv.array as Float32Array;
     check(Number.isFinite(buv[0]) && Number.isFinite(buv[10]), `barkUvScale=${badScale} clamps cleanly without NaN/Inf`);
+  }
+
+  // Per-limb deterministic (uOff, vOff) breaks inter-branch bark repetition while keeping exact integer uReps wrap on every limb
+  {
+    const limbCfg = {
+      habit: 'spreading' as const,
+      height: 8,
+      spread: 7,
+      trunkDiameter: 0.8,
+      limbs: [
+        {azimuthDeg: 0, elevationDeg: 30, length: 3.2, radius: 0.24},
+        {azimuthDeg: 90, elevationDeg: 32, length: 3.0, radius: 0.22},
+        {azimuthDeg: 180, elevationDeg: 28, length: 3.1, radius: 0.23},
+        {azimuthDeg: 270, elevationDeg: 34, length: 2.9, radius: 0.21},
+      ],
+      foliage: false,
+      seed: 17,
+      detail: 'low' as const,
+      maxTriangles: 1000, // forces maxOrder=1, trunkSegs=6, trunkSteps=6, limbSegs=4, limbSteps=4
+    };
+    const tA = L.createTree(limbCfg);
+    const tB = L.createTree(limbCfg);
+    const gA = tA.children.find((c: any) => c.name === 'Trunk').geometry;
+    const gB = tB.children.find((c: any) => c.name === 'Trunk').geometry;
+    const uvA = gA.attributes.uv.array as Float32Array;
+    const uvB = gB.attributes.uv.array as Float32Array;
+    // Trunk: (6 + 3) * (6 + 1) = 63 verts; each of the 4 limbs: (4 + 3) * (4 + 1) = 35 verts.
+    const trunkVerts = (6 + 3) * (6 + 1);
+    const limbVerts = (4 + 3) * (4 + 1);
+    check(
+      gA.attributes.position.count === trunkVerts + 4 * limbVerts,
+      `Per-limb UV test tree has expected vertex layout (${gA.attributes.position.count})`,
+    );
+    const limbOrigins: string[] = [];
+    let allSeamsInteger = true;
+    let allInUnitPhase = true;
+    for (let li = 0; li < 4; li++) {
+      const baseV = trunkVerts + li * limbVerts;
+      const u0 = uvA[baseV * 2];
+      const v0 = uvA[baseV * 2 + 1];
+      const uEnd = uvA[(baseV + 4) * 2];
+      const vEnd = uvA[(baseV + 4) * 2 + 1];
+      const span = uEnd - u0;
+      const rounded = Math.round(span);
+      if (rounded < 1 || Math.abs(span - rounded) > 1e-5 || Math.abs(vEnd - v0) > 1e-5) {
+        allSeamsInteger = false;
+      }
+      if (u0 < 0 || u0 >= 1 || v0 < 0 || v0 >= 1) allInUnitPhase = false;
+      limbOrigins.push(`${u0.toFixed(5)},${v0.toFixed(5)}`);
+    }
+    const uniqueOrigins = new Set(limbOrigins).size;
+    let maxUvDetDiff = 0;
+    for (let i = 0; i < uvA.length; i++) maxUvDetDiff = Math.max(maxUvDetDiff, Math.abs(uvA[i] - uvB[i]));
+    check(
+      Math.abs(uvA[0]) < 1e-6 &&
+        Math.abs(uvA[1]) < 1e-6 &&
+        uniqueOrigins === 4 &&
+        allSeamsInteger &&
+        allInUnitPhase &&
+        maxUvDetDiff === 0,
+      `Sibling scaffold limbs get 4 distinct deterministic [0,1)^2 UV phases with exact integer uReps wrap (${limbOrigins.join(' | ')})`,
+    );
+    // Multi-stem trees keep primary stem 0 at (0,0) and offset secondary stems deterministically
+    const ms = L.createTree({habit: 'multi-stem', height: 6, spread: 5, foliage: false, seed: 5, detail: 'low'});
+    const msUv = ms.children.find((c: any) => c.name === 'Trunk').geometry.attributes.uv.array as Float32Array;
+    let msSegs = 0;
+    while (msSegs + 1 < 40 && Math.abs(msUv[(msSegs + 1) * 2 + 1]) < 1e-6) msSegs++;
+    const stemVerts = (8 + 3) * (msSegs + 1); // detail='low' -> trunkSteps=8
+    const s1u = msUv[stemVerts * 2], s1v = msUv[stemVerts * 2 + 1];
+    const s2u = msUv[stemVerts * 2 * 2], s2v = msUv[stemVerts * 2 * 2 + 1];
+    check(
+      Math.abs(msUv[0]) < 1e-6 &&
+        Math.abs(msUv[1]) < 1e-6 &&
+        (s1u > 0 || s1v > 0) &&
+        (s2u > 0 || s2v > 0) &&
+        (Math.abs(s1u - s2u) > 1e-4 || Math.abs(s1v - s2v) > 1e-4),
+      `Multi-stem secondary trunks get distinct non-zero UV offsets (s1=${s1u.toFixed(3)},${s1v.toFixed(3)}; s2=${s2u.toFixed(3)},${s2v.toFixed(3)})`,
+    );
   }
 
   // Neutral grayscale vertex-color AO (COLOR_0): darker at base than mid-trunk, R===G===B in [0.48, 1]

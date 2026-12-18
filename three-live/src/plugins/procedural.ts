@@ -247,6 +247,72 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     }
     return [Math.sqrt(f1), Math.sqrt(f2), bx, by];
   };
+  const _vqx = new Float64Array(9);
+  const _vqy = new Float64Array(9);
+  const pVorBark = (
+    u: number,
+    v: number,
+    px: number,
+    py: number,
+    jitter: number,
+    hThin: number,
+    seed: number,
+    s1 = (seed + 1) >>> 0,
+  ): [number, number, number] => {
+    const gu = u * px;
+    const gv = v * py;
+    const cx = Math.floor(gu);
+    const cy = Math.floor(gv);
+    const off = (1 - jitter) * 0.5;
+    let f1 = 1e9;
+    let q1x = 0;
+    let q1y = 0;
+    let bdx = 0;
+    let bdy = 0;
+    let bx = 0;
+    let by = 0;
+    let k = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const wx = pMod(nx, px);
+        const wy = pMod(ny, py);
+        const qx = nx + off + jitter * pRnd(wx, wy, seed) - gu;
+        const qy = ny + off + jitter * pRnd(wx, wy, s1) - gv;
+        _vqx[k] = qx;
+        _vqy[k] = qy;
+        const d = qx * qx + qy * qy;
+        if (d < f1) {
+          f1 = d;
+          q1x = qx;
+          q1y = qy;
+          bdx = dx;
+          bdy = dy;
+          bx = wx;
+          by = wy;
+        }
+        k++;
+      }
+    }
+    let ed = 1e9;
+    k = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx !== bdx || dy !== bdy) {
+          const mx = _vqx[k] - q1x;
+          const my = _vqy[k] - q1y;
+          const den = Math.sqrt(mx * mx + my * my * hThin);
+          if (den > 1e-6) {
+            const d = ((_vqx[k] + q1x) * mx + (_vqy[k] + q1y) * my) / (2 * den);
+            if (d < ed) ed = d;
+          }
+        }
+        k++;
+      }
+    }
+    return [ed < 0 ? 0 : ed, bx, by];
+  };
   const pDir = (
     wx: number,
     wy: number,
@@ -771,70 +837,58 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       ];
     }
     if (kind === 20) {
-      // bark: species-neutral braided vertical furrows, fibrous plates, subtle
-      // cross-flakes, and packed cavity AO in orm.R (derived strictly from c & c2).
-      const px = S;
-      const py = Math.max(1, Math.floor((S + 3) / 4));
-      const wSlow = f2(u, v, Math.max(1, Math.floor((px + 2) / 3)), py, 1) - 0.5;
-      const wPinch = f2(u, v, px, py * 2, 5) - 0.5;
-      const wJag = f2(u, v, px * 3, py * 6, 9) - 0.5;
-      const sh = wSlow * 1.15 + wJag * 0.34;
-      const phA = u * px + sh + wPinch * 0.68;
-      const phB = u * px + 0.5 + sh - wPinch * 0.62;
-      const wu = u + (sh + wPinch * 0.28) / px;
-      const dA = 0.42 + 0.58 * pSmooth(0.28, 0.68, f2(u, v, px, py, 13));
-      const dB =
-        0.28 + 0.72 * pSmooth(0.32, 0.7, f2(u + 0.5 / px, v + 0.37, px, py, 17));
-      const tA = pTri(phA);
-      const tB = pTri(phB);
-      const ridge =
-        (1 - (1 - pSmooth(0, 0.36, tA)) * dA) *
-        (1 - (1 - pSmooth(0, 0.32, tB)) * dB * 0.9);
-      const dome = pMix(
-        1,
-        0.74 + 0.26 * pSmooth(0, 0.85, Math.min(tA, pMix(1, tB, dB))),
-        ridge,
+      // bark: tile-stationary species-neutral anisotropic cellular bark plates,
+      // branching vertical fissures, fibrous grain, and calm cavity AO in orm.R.
+      const px = Math.max(1, Math.floor((S * 3 + 1) / 2));
+      const py = Math.max(2, Math.floor((S * 2 + 2) / 3));
+      const wpX = Math.max(4, Math.floor(px / 2));
+      const wpY = Math.max(3, Math.floor(py / 2));
+      const wM = f2(u, v, wpX, py, 1) - 0.5;
+      const wS = f2(u, v, px, py * 2, 7) - 0.5;
+      const wJ = f2(u, v, px * 2, py * 4, 5) - 0.5;
+      const wV = f2(u, v, px, py, 3) - 0.5;
+      const wu = u + (wM * 0.88 + wS * 0.3 + wJ * 0.24) / px;
+      const wv = v + (wV * 0.28 + wJ * 0.12) / py;
+      const [e1, bx1, by1] = pVorBark(wu, wv, px, py, 0.96, 0.045, sb(11), sb(13));
+      const [e2, bx2, by2] = pVorBark(
+        wu + 0.5 / px,
+        wv + 0.37 / py,
+        px * 2,
+        py * 2,
+        0.96,
+        0.045,
+        sb(17),
+        sb(19),
       );
-      const spMod = pSmooth(0.38, 0.72, f2(wu, v, px * 2, py * 3, 21));
-      const split =
-        (1 - pSmooth(0, 0.24, pTri(wu * (px * 2) + wJag * 0.6))) *
-        spMod *
-        0.46 *
-        ridge;
-      const fPy = py * 5;
-      const flkV = v * fPy + pVal(phA, v * py, px, py, sb(25)) * 2.9;
-      const flkGate =
-        pSmooth(0.52, 0.84, pVal(phA, v * fPy, px, fPy, sb(29))) * ridge;
-      const flake = (1 - pSmooth(0, 0.13, pTri(flkV))) * flkGate * 0.26;
-      const flkStep = (pVal(phA, flkV, px, fPy, sb(31)) - 0.5) * flkGate;
-      const fiber = pFbm(wu, v, px * 5, py * 6, 3, sb(35));
-      const grit = f2(u, v, px * 9, px * 5, 41);
-      const mottle = f2(
-        u,
-        v,
-        Math.max(1, Math.floor(px / 4)),
-        Math.max(1, Math.floor((py + 1) / 2)),
-        47,
-      );
-      const pTone = pVal(phA, v * (py * 2), px, py * 2, sb(53));
-      const surf = Math.max(0, ridge - split - flake);
-      const colT = pSmooth(0.08, 0.8, surf);
+      const fiber = pFbm(wu, v, px * 5, py * 2, 3, sb(23));
+      const fineFib = f2(wu, v, px * 9, py * 4, 29);
+      const grit = f2(u, v, px * 8, px * 4, 31);
+      const depth1 = 0.74 + 0.26 * pSmooth(0.2, 0.8, f2(u, v, px, py, 37));
+      const fPert = (fiber - 0.5) * 0.18 + (fineFib - 0.5) * 0.07;
+      const r1 = 1 - (1 - pSmooth(0, 0.2, e1 + fPert * 0.5)) * depth1;
+      const spDepth = 0.7 + 0.3 * pSmooth(0.22, 0.78, f2(wu, wv, px * 2, py * 2, 41));
+      const split = (1 - pSmooth(0, 0.14, e2 + fPert * 0.38)) * spDepth * 0.42 * r1;
+      const dome = 0.74 + 0.26 * pSmooth(0.02, 0.46, e1 + fPert * 0.3);
+      const mottle = f2(u, v, wpX, wpY, 47);
+      const pTone = pRnd(bx1, by1, sb(53)) * 0.68 + pRnd(bx2, by2, sb(57)) * 0.32;
+      const surf = pCl(r1 - split - (1 - fiber) * 0.07 * r1, 0, 1);
+      const colT = pSmooth(0.04, 0.78, surf);
       const pLum =
-        0.8 +
-        0.34 * (pTone - 0.5) +
-        0.26 * (mottle - 0.5) +
-        0.36 * (fiber - 0.5) +
-        0.2 * (grit - 0.5) +
-        0.18 * dome +
-        0.18 * flkStep;
-      const fLum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
+        0.86 +
+        0.1 * (pTone - 0.5) +
+        0.05 * (mottle - 0.5) +
+        0.24 * (fiber - 0.5) +
+        0.12 * (fineFib - 0.5) +
+        0.1 * (grit - 0.5) +
+        0.15 * dome;
+      const fLum = 0.8 + 0.32 * fiber + 0.1 * (grit - 0.5);
       const h =
-        0.26 +
+        0.24 +
         0.18 * (surf * dome) +
-        0.04 * flkStep +
-        0.03 * (pTone - 0.5) * ridge +
-        0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge) +
-        0.02 * (grit - 0.5);
+        0.02 * (pTone - 0.5) * r1 +
+        0.044 * (fiber - 0.5) * (0.35 + 0.65 * r1) +
+        0.018 * (fineFib - 0.5) * r1 +
+        0.014 * (grit - 0.5);
       const ro = pRo(0.06, 0.08, surf * (0.65 + 0.35 * fiber));
       return [
         pMix(c2[0] * fLum, c[0] * pLum, colT),
@@ -843,7 +897,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         h,
         ro,
         0,
-        0.28 + 0.72 * pSmooth(0, 0.96, surf),
+        0.5 + 0.5 * pSmooth(0, 0.92, surf),
       ];
     }
     if (kind === 21) {
@@ -1218,8 +1272,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         albedo[o + 1] = pByte(t[1]);
         albedo[o + 2] = pByte(t[2]);
         albedo[o + 3] = 255;
-        orm[o] =
-          t.length > 6 ? pByte(kind === 20 ? t[6] : pCl(t[6], 0.38, 1)) : 255;
+        orm[o] = t.length > 6 ? pByte(pCl(t[6], 0.38, 1)) : 255;
         orm[o + 1] = pByte(t[4]);
         orm[o + 2] = pByte(t[5]);
         orm[o + 3] = 255;

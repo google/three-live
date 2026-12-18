@@ -509,4 +509,54 @@ final class LandscapeKitTests: XCTestCase {
     XCTAssertTrue(usda.contains("DiffuseTexture"))
     XCTAssertTrue(usda.contains("OcclusionTexture"))
   }
+
+  /// Verifies default `barkUvScale` (1.25 m) and distinct deterministic per-limb bark UV phase
+  /// offsets with exact integer `uReps` seam wrap on iOS `ThreeCompiler`.
+  func testCreateTreeDefaultBarkUvScaleAndPerLimbOffsets() async throws {
+    let script = """
+      const cfg = {
+        habit: 'spreading',
+        height: 8,
+        spread: 7,
+        trunkDiameter: 1.2,
+        limbs: [
+          { azimuthDeg: 0, elevationDeg: 30, length: 3.2, radius: 0.24 },
+          { azimuthDeg: 90, elevationDeg: 32, length: 3.0, radius: 0.22 },
+          { azimuthDeg: 180, elevationDeg: 28, length: 3.1, radius: 0.23 },
+          { azimuthDeg: 270, elevationDeg: 34, length: 2.9, radius: 0.21 },
+        ],
+        foliage: false,
+        seed: 17,
+        detail: 'low',
+        maxTriangles: 1000,
+      };
+      const tree = THREE.Landscape.createTree(cfg);
+      const uv = tree.children.find((c) => c.name === 'Trunk').geometry.attributes.uv.array;
+      const trunkUReps = uv[6 * 2];
+      if (Math.abs(uv[0]) > 1e-6 || trunkUReps !== 2) {
+        throw new Error('Expected default barkUvScale=1.25 trunk uReps=2 at u0=0, got ' + uv[0] + ',' + trunkUReps);
+      }
+      const trunkVerts = 9 * 7;
+      const limbVerts = 7 * 5;
+      const origins = new Set();
+      for (let i = 0; i < 4; i++) {
+        const b = trunkVerts + i * limbVerts;
+        const u0 = uv[b * 2], v0 = uv[b * 2 + 1], u1 = uv[(b + 4) * 2];
+        const span = u1 - u0;
+        if (Math.round(span) < 1 || Math.abs(span - Math.round(span)) > 1e-5) {
+          throw new Error('Limb ' + i + ' UV seam wrap is not integer: ' + span);
+        }
+        origins.add(u0.toFixed(5) + ',' + v0.toFixed(5));
+      }
+      if (origins.size !== 4) {
+        throw new Error('Expected 4 distinct per-limb UV origins, got ' + origins.size);
+      }
+      tree.name = 'OffsetUvOak';
+      scene.add(tree);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    XCTAssertGreaterThan(glb.count, 500)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    XCTAssertNotNil(session.nodeIndex(named: "OffsetUvOak"))
+  }
 }

@@ -597,4 +597,63 @@ class DeferredProceduralParityTest {
     )
     assertNotNull(s0.texture(TextureSlot.NORMAL))
   }
+
+  @Test
+  fun barkDeferredRecipeDefaultsAndSharedOrmHydration() {
+    val barkJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "materials": [
+          {
+            "name": "tree_bark",
+            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]},
+            "extras": {
+              "xr": {
+                "material": {
+                  "preset": "bark",
+                  "size": 64,
+                  "seed": 1,
+                  "deferred": true
+                }
+              }
+            }
+          }
+        ]
+      }
+      """
+        .trimIndent()
+    val session = XRLiveRuntimeSession(barkJson)
+    val rec = requireNotNull(session.deferredProceduralRecipes()[0])
+    assertEquals(20, rec.kind)
+    assertEquals(12, rec.scale)
+    assertEquals("#73695f", rec.color)
+    assertEquals("#2d2722", rec.color2)
+    assertEquals(0.92, rec.roughness, 1e-9)
+    assertEquals(1.0, rec.normalStrength, 1e-9)
+    assertEquals(1.0, rec.aoStrength, 1e-9)
+    assertTrue(rec.hasAo)
+    assertTrue(rec.expectsOcclusionSlot)
+
+    val count =
+      session.materializeDeferredProceduralTextures { r ->
+        val n = r.size * r.size * 4
+        val orm = ByteArray(n) { 255.toByte() }
+        orm[0] = 128.toByte() // calm 0.50 bark cavity AO floor in orm.R
+        DeferredProceduralMaps(
+          size = r.size,
+          albedo = ByteArray(n) { 120.toByte() },
+          normal = ByteArray(n) { 128.toByte() },
+          orm = orm,
+          hasAo = r.hasAo,
+        )
+      }
+    assertEquals(1, count)
+    val slots = requireNotNull(session.materialTextureSlots(0))
+    assertNotNull(slots.texture(TextureSlot.OCCLUSION)?.source)
+    assertEquals(
+      slots.texture(TextureSlot.METALLIC_ROUGHNESS)?.source,
+      slots.texture(TextureSlot.OCCLUSION)?.source,
+    )
+  }
 }

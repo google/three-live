@@ -1311,7 +1311,7 @@ function runProceduralTests(): void {
     [1148535115, 1932108236, 3768963407],
     [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
-    [867345037, 558541436, 3920655910],
+    [675696238, 3439790446, 1923236497],
     [1286709244, 2488387656, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],
@@ -1361,7 +1361,7 @@ function runProceduralTests(): void {
     } else {
       let lo = 255, hi = 0;
       for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
-      const floorAo = name === 'bark' ? 68 : 96;
+      const floorAo = name === 'bark' ? 115 : 96;
       // fabric at size=64, scale=32 hits mid-thread sample qu/qv=±0.5 (constant 238).
       aoOk =
         r.aoMap === r.roughnessMap &&
@@ -1381,11 +1381,12 @@ function runProceduralTests(): void {
     );
   });
 
-  // Bark preset: species-neutral grayscale invariance, safe outward normals,
-  // packed orm.R shared as aoMap (zero extra GLB image), repeat dedupe, and
+  // Bark preset: tile-stationary anisotropic cellular bark plates, species-neutral
+  // grayscale invariance, safe outward normals, calm cavity AO (115..165 min, >=245 max)
+  // packed in orm.R shared as aoMap (zero extra GLB image), repeat dedupe, and
   // declarative materializePreset aoMap lifecycle.
   {
-    const bark = PT.bark({size: 256, scale: 12, seed: 1, color: 0x808080, color2: 0x2e2e2e});
+    const bark = PT.bark({size: 256, scale: 12, seed: 1, color: 0xaaaaaa, color2: 0x444444});
     const alb = bark.map.image._data as Uint8Array;
     const nrm = bark.normalMap.image._data as Uint8Array;
     const orm = bark.roughnessMap.image._data as Uint8Array;
@@ -1402,6 +1403,65 @@ function runProceduralTests(): void {
       if (orm[i] > aoMax) aoMax = orm[i];
       if (orm[i + 2] !== 0) nonZeroMetal++;
     }
+    // Tile-stationarity metrics on default 256x256 bark (scale: 12, seed: 1) + neutral PR #401 calibration
+    const barkDef = PT.bark({size: 256, scale: 12, seed: 1});
+    const dAlb = barkDef.map.image._data as Uint8Array;
+    const N = 256;
+    const rowM = new Float64Array(N);
+    const colM = new Float64Array(N);
+    const qM = [0, 0, 0, 0];
+    let meanLum = 0;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const o = (y * N + x) * 4;
+        const L = (0.2126 * dAlb[o] + 0.7152 * dAlb[o + 1] + 0.0722 * dAlb[o + 2]) / 255;
+        meanLum += L / (N * N);
+        rowM[y] += L / N;
+        colM[x] += L / N;
+        qM[(y >= N / 2 ? 2 : 0) + (x >= N / 2 ? 1 : 0)] += L / ((N * N) / 4);
+      }
+    }
+    const stdOf = (arr: Float64Array) => {
+      let s = 0;
+      for (let i = 0; i < arr.length; i++) s += (arr[i] - meanLum) * (arr[i] - meanLum);
+      return Math.sqrt(s / arr.length);
+    };
+    const rowStd = stdOf(rowM);
+    const colStd = stdOf(colM);
+    const qDev = Math.max(...qM.map((q) => Math.abs(q - meanLum)));
+    // Seamless wrap across u = 0 <-> 1 and v = 0 <-> 1 (edge wrap diff stays comparable to interior step diff)
+    const lumAt = (x: number, y: number) => {
+      const o = (y * N + x) * 4;
+      return (0.2126 * dAlb[o] + 0.7152 * dAlb[o + 1] + 0.0722 * dAlb[o + 2]) / 255;
+    };
+    let seamX = 0, intX = 0, seamY = 0, intY = 0;
+    for (let i = 0; i < N; i++) {
+      seamX += Math.abs(lumAt(0, i) - lumAt(N - 1, i)) / N;
+      intX += Math.abs(lumAt(128, i) - lumAt(127, i)) / N;
+      seamY += Math.abs(lumAt(i, 0) - lumAt(i, N - 1)) / N;
+      intY += Math.abs(lumAt(i, 128) - lumAt(i, 127)) / N;
+    }
+    const srgbToLin = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    const barkNeu = PT.bark({size: 256, scale: 12, seed: 1, color: 0xe2e0dc, color2: 0x585552});
+    const nAlb = barkNeu.map.image._data as Uint8Array;
+    let neuLinMean = 0;
+    for (let i = 0; i < nAlb.length; i += 4) {
+      neuLinMean +=
+        (0.2126 * srgbToLin(nAlb[i] / 255) +
+          0.7152 * srgbToLin(nAlb[i + 1] / 255) +
+          0.0722 * srgbToLin(nAlb[i + 2] / 255)) /
+        (N * N);
+    }
+    assert(
+      rowStd < 0.025 &&
+        colStd < 0.035 &&
+        qDev < 0.025 &&
+        seamX < intX * 2.5 &&
+        seamY < intY * 2.5 &&
+        neuLinMean >= 0.55 &&
+        neuLinMean <= 0.62,
+      `ProceduralTexture.bark is tile-stationary (rowStd=${rowStd.toFixed(4)}, colStd=${colStd.toFixed(4)}, qDev=${qDev.toFixed(4)}, neuLin=${neuLinMean.toFixed(4)})`,
+    );
     const barkRep = PT.bark({size: 32, seed: 3, repeat: [3, 2]});
     const barkS1 = PT.bark({size: 16, scale: 1, seed: 0xffffffff});
     const barkScene = new Scene();
@@ -1415,8 +1475,9 @@ function runProceduralTests(): void {
     assert(
       maxChDiff === 0 &&
         minNz > 140 &&
-        aoMin < 120 &&
-        aoMax > 240 &&
+        aoMin >= 115 &&
+        aoMin <= 165 &&
+        aoMax >= 245 &&
         nonZeroMetal === 0 &&
         bark.aoMap === bark.roughnessMap &&
         bark.aoMap === bark.metalnessMap &&
@@ -1432,7 +1493,7 @@ function runProceduralTests(): void {
         barkFlat.aoMap === barkFlat.roughnessMap &&
         bfg.images.length === 2 &&
         bfg.materials[0].occlusionTexture?.index === bfg.materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index,
-      `ProceduralTexture.bark is neutral (diff=${maxChDiff}), safe normals (minNz=${minNz}), cavity AO (${aoMin}..${aoMax}), and shares orm/aoMap (images=${bg.images.length})`,
+      `ProceduralTexture.bark is neutral (diff=${maxChDiff}), safe normals (minNz=${minNz}), calm cavity AO (${aoMin}..${aoMax}), and shares orm/aoMap (images=${bg.images.length})`,
     );
     // materializePreset: attaches aoMap for AO presets (bark/wood/etc.), clears owned aoMap when
     // switching to a flat preset (marble), attaches on marble -> bark, preserves caller-owned
