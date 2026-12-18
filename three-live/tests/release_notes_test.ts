@@ -104,7 +104,34 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] v1.5.0 extracts isolated 1.5.0 section cleanly');
 }
 
-// 3. Unstamped tag falls back to [Unreleased] with rewritten version heading.
+// 3. Exact v2.0.0 extraction covers 2.0.0 entries without leaking [1.5.1] or [1.5.0].
+{
+  const notes200 = extractReleaseNotes(changelogText, 'v2.0.0');
+  assert(
+    notes200.startsWith('## [2.0.0] - 2026-12-18\n'),
+    'Expected [2.0.0] heading at start of v2.0.0 notes',
+  );
+  for (const expected of [
+    'xr-live',
+    'three-live/kits/electronics',
+    'Binary GLB texture storage',
+    'append',
+    'texture.channel',
+    'Voronoi bark',
+  ]) {
+    assert(
+      notes200.includes(expected),
+      `Expected "${expected}" in [2.0.0] section`,
+    );
+  }
+  assert(
+    !notes200.includes('## [1.5.1]') && !notes200.includes('## [1.5.0]'),
+    '[2.0.0] extraction must stop before ## [1.5.1]',
+  );
+  console.log('   [PASS] v2.0.0 extracts isolated 2.0.0 section cleanly');
+}
+
+// 4. Unstamped tag falls back to [Unreleased] with rewritten version heading.
 {
   const syntheticChangelog = [
     '## [Unreleased]',
@@ -134,7 +161,7 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] Unstamped release tag falls back to [Unreleased]');
 }
 
-// 4. Rejects malformed tags and empty sections.
+// 5. Rejects malformed tags and empty sections.
 {
   let threwBadTag = false;
   try {

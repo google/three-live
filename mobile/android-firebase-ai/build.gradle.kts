@@ -63,7 +63,7 @@ publishing {
     register<MavenPublication>("release") {
       groupId = "com.google.threelive"
       artifactId = "firebase-ai"
-      version = "1.5.0"
+      version = "2.0.0"
       afterEvaluate { from(components["release"]) }
 
       pom {
