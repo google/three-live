@@ -459,5 +459,79 @@ final class ThreeLiveKernelsTests: XCTestCase {
         mSlots.texture(for: .occlusion)?.source
       )
     }
+
+    // Verify tile-stationary bark preset (kind 20) matches JS/Rust parity hashes and calm cavity AO.
+    let fnv1a: (Data) -> UInt32 = { data in
+      var h: UInt32 = 0x811C_9DC5
+      for b in data {
+        h ^= UInt32(b)
+        h = h &* 0x0100_0193
+      }
+      return h
+    }
+    let barkParity = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPreset(
+        kind: 20,
+        size: 64,
+        scale: 12,
+        seed: 7,
+        color: (153.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0),
+        color2: (217.0 / 255.0, 217.0 / 255.0, 204.0 / 255.0),
+        roughness: 0.5,
+        normalStrength: 1.25
+      )
+    )
+    XCTAssertEqual(fnv1a(barkParity.albedo), 675_696_238)
+    XCTAssertEqual(fnv1a(barkParity.normal), 3_439_790_446)
+    XCTAssertEqual(fnv1a(barkParity.orm), 1_923_236_497)
+
+    let barkDef = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPreset(
+        kind: 20,
+        size: 256,
+        scale: 12,
+        seed: 1,
+        color: (115.0 / 255.0, 105.0 / 255.0, 95.0 / 255.0),
+        color2: (45.0 / 255.0, 39.0 / 255.0, 34.0 / 255.0),
+        roughness: 0.92,
+        normalStrength: 1.0
+      )
+    )
+    var barkAoMin: UInt8 = 255
+    var barkAoMax: UInt8 = 0
+    var barkNzMin: UInt8 = 255
+    let n = 256
+    var rowM = [Double](repeating: 0.0, count: n)
+    var colM = [Double](repeating: 0.0, count: n)
+    var qM = [Double](repeating: 0.0, count: 4)
+    var meanLum = 0.0
+    for y in 0..<n {
+      for x in 0..<n {
+        let o = (y * n + x) * 4
+        let l = (0.2126 * Double(barkDef.albedo[o])
+          + 0.7152 * Double(barkDef.albedo[o + 1])
+          + 0.0722 * Double(barkDef.albedo[o + 2])) / 255.0
+        meanLum += l / Double(n * n)
+        rowM[y] += l / Double(n)
+        colM[x] += l / Double(n)
+        let qi = (y >= n / 2 ? 2 : 0) + (x >= n / 2 ? 1 : 0)
+        qM[qi] += l / Double(n * n / 4)
+        let ao = barkDef.orm[o]
+        if ao < barkAoMin { barkAoMin = ao }
+        if ao > barkAoMax { barkAoMax = ao }
+        let nz = barkDef.normal[o + 2]
+        if nz < barkNzMin { barkNzMin = nz }
+      }
+    }
+    let rowStd = (rowM.reduce(0.0) { $0 + ($1 - meanLum) * ($1 - meanLum) } / Double(n)).squareRoot()
+    let colStd = (colM.reduce(0.0) { $0 + ($1 - meanLum) * ($1 - meanLum) } / Double(n)).squareRoot()
+    let qDev = qM.map { abs($0 - meanLum) }.max() ?? 1.0
+    XCTAssertGreaterThanOrEqual(barkAoMin, 115)
+    XCTAssertLessThanOrEqual(barkAoMin, 165)
+    XCTAssertGreaterThanOrEqual(barkAoMax, 245)
+    XCTAssertGreaterThan(barkNzMin, 140)
+    XCTAssertLessThan(rowStd, 0.025)
+    XCTAssertLessThan(colStd, 0.035)
+    XCTAssertLessThan(qDev, 0.025)
   }
 }

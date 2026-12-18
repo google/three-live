@@ -154,7 +154,7 @@ export interface TreeOptions {
   gnarl?: number;
   /** Basal root flare multiplier (`1..2.5`). */
   rootFlare?: number;
-  /** Target world-meter size per seamless bark UV tile (`0.15..6.0`, default `0.9`). */
+  /** Target world-meter size per seamless bark UV tile (`0.15..6.0`, default `1.25`). */
   barkUvScale?: number;
   /** Optional named-object primary limbs replacing default scaffold branches. */
   limbs?: readonly TreeLimbSpec[];
@@ -938,6 +938,20 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     ];
   };
 
+  // Pure deterministic per-limb UV phase offset in [0, 1)^2 (consumes zero rng() calls
+  // so tree skeletons and foliage stay bit-identical while adjacent limbs never repeat).
+  const limbUvOff = (sd: number, order: number, idx: number): {uOff: number; vOff: number} => {
+    let h =
+      (Math.imul(sd | 0, 0x27d4eb2d) ^
+        Math.imul(order + 1, 0x165667b1) ^
+        Math.imul(idx + 1, 0x9e3779b9)) >>>
+      0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    return {uOff: (h & 0xffff) / 65536, vOff: ((h >>> 16) & 0xffff) / 65536};
+  };
+
   // Tapered spline tube with parallel-transport (Bishop) frames, optional C1 root
   // flare with multi-harmonic flutes, habit-scaled meso-ridges or palm rings,
   // metric integer-tiled UVs, seam-welded smooth vertex normals, neutral grayscale
@@ -958,6 +972,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       ringAmp?: number;
       groundBottom?: boolean;
       uvS?: number;
+      uOff?: number;
+      vOff?: number;
       rgA?: number;
       ao?: 1 | 2;
     },
@@ -999,6 +1015,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const uvS = opts?.uvS;
     const uReps = uvS && uvS > 0 ? Math.max(1, Math.round(circum / uvS)) : 1;
     const invV = uReps / circum;
+    const uOff = opts?.uOff !== undefined && Number.isFinite(opts.uOff) ? opts.uOff : 0;
+    const vOff = opts?.vOff !== undefined && Number.isFinite(opts.vOff) ? opts.vOff : 0;
     const cosAng = f64(segs + 1), sinAng = f64(segs + 1);
     for (let j = 0; j <= segs; j++) {
       const a = j < segs ? (j / segs) * TAU : 0;
@@ -1049,7 +1067,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const baseScaleR = (r0 + (r1 - r0) * t) * (1 + (flare - 1) * fC) * (ringFreq > 0 ? 1 + ringAmp * Math.sin(t * ringFreq * TAU) : 1);
       const twist = 0.16 * arcLen;
       const swellEnv = rgA > 0 ? 0.024 * Math.sin(t * Math.PI) * Math.sin(t * TAU + fp) : 0;
-      const vCoord = arcLen * invV;
+      const vCoord = vOff + arcLen * invV;
       const forkAo = aoM === 1 && t > 0.75 ? 1 - 1.6 * (t - 0.75) * (t - 0.75) : 1;
       const brAo = aoM === 2 && t < 0.25 ? 1 - 2.56 * (0.25 - t) * (0.25 - t) : 1;
 
@@ -1079,7 +1097,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           : sy[i] + ny * r;
         bkPos.push(sx[i] + nx * r, py, sz[i] + nz * r);
         bkNorm.push(nx, ny, nz);
-        bkUv.push(u * uReps, vCoord);
+        bkUv.push(uOff + u * uReps, vCoord);
         if (bkCol) {
           const ao =
             aoM === 1
@@ -1451,7 +1469,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const forkHeight = clamp(num(opts.forkHeight, hDef[2]), 0.08, 0.9);
     const gnarl = clamp(num(opts.gnarl, hDef[3]), 0, 1);
     const rootFlare = clamp(num(opts.rootFlare, habit === 'palm' ? 1.35 : 1.65), 1, 2.5);
-    const barkUvScale = clamp(num(opts.barkUvScale, 0.9), 0.15, 6.0);
+    const barkUvScale = clamp(num(opts.barkUvScale, 1.25), 0.15, 6.0);
 
     let leanX = 0, leanZ = 0;
     if (Array.isArray(opts.lean) && opts.lean.length >= 2) {
@@ -1536,7 +1554,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const instances: FoliageInstance[] = [];
     let branchCount = 0;
     const estTrunkTris = trunkSegs * (trunkSteps + 1) * stemCount * 2;
-    const trunkOpts = (rf: number, extra?: {flutes?: number; ringFreq?: number; ringAmp?: number}) => ({
+    const trunkOpts = (
+      rf: number,
+      extra?: {flutes?: number; ringFreq?: number; ringAmp?: number; uOff?: number; vOff?: number},
+    ) => ({
       rootFlare: rf, flutePhase: rng() * TAU, groundBottom: true, uvS: barkUvScale, rgA: trunkRgA, ao: 1 as const, ...extra,
     });
     const budgetBranches =
@@ -1583,6 +1604,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       segs: number,
       steps: number,
       liftEnd = 0,
+      branchOrder = 1,
     ): {pts: V3[]; tip: V3; tipDir: V3; pruned: boolean; tipRadius: number} => {
       let d = v3Norm(dir);
       // Bias direction upward when starting or reaching below global clearHeight or a strict clearZone.
@@ -1629,7 +1651,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const pts: V3[] = [start, p1, p2, p3];
       // Taper clipped leaders smoothly into slender tips instead of terminating as blunt stubs.
       const effREnd = wasClipped ? Math.min(rEnd, Math.max(0.008, rStart * 0.22)) : rEnd;
-      const res = addSplineTube(barkBuilder, 0, pts, rStart, effREnd, segs, steps, {uvS: barkUvScale, ao: 2});
+      const res = addSplineTube(barkBuilder, 0, pts, rStart, effREnd, segs, steps, {
+        uvS: barkUvScale,
+        ao: 2,
+        ...limbUvOff(seed, branchOrder, branchCount),
+      });
       branchCount++;
       return {pts, tip: res.tipPos, tipDir: res.tipDir, pruned: false, tipRadius: effREnd};
     };
@@ -1672,7 +1698,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         trunkR * 0.55,
         trunkSegs,
         2,
-        {uvS: barkUvScale, ao: 2},
+        {uvS: barkUvScale, ao: 2, ...limbUvOff(seed, 1, 0)},
       );
       const crownBase = v3Add(trunkTopPos, [0, height * 0.045, 0]);
       if (foliage) {
@@ -1770,7 +1796,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const steps = order === 1 ? limbSteps : twigSteps;
         const r1 = Math.max(0.006, r0 * (order === maxOrder ? 0.24 : 0.56));
         const lift = habit === 'spreading' ? len * 0.12 : habit === 'columnar' ? len * 0.2 : len * 0.08;
-        const {pts, tip, tipDir, pruned, tipRadius} = growLimbSpline(start, dir, len, r0, r1, limbGnarl, segs, steps, lift);
+        const {pts, tip, tipDir, pruned, tipRadius} = growLimbSpline(start, dir, len, r0, r1, limbGnarl, segs, steps, lift, order);
         if (pruned) return;
 
         if (order >= maxOrder) {
@@ -1936,7 +1962,16 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         ];
         const stemR0 = isMulti ? trunkR * (0.78 + 0.25 * rng()) : trunkR;
         const stemR1 = stemR0 * (habit === 'columnar' ? 0.25 : 0.62);
-        const res = addSplineTube(barkBuilder, 0, pts, stemR0, stemR1, trunkSegs, trunkSteps, trunkOpts(isMulti ? Math.min(rootFlare, 1.35) : rootFlare));
+        const res = addSplineTube(
+          barkBuilder,
+          0,
+          pts,
+          stemR0,
+          stemR1,
+          trunkSegs,
+          trunkSteps,
+          trunkOpts(isMulti ? Math.min(rootFlare, 1.35) : rootFlare, s > 0 ? limbUvOff(seed, 0, s) : undefined),
+        );
         trunkCurves.push(pts);
         if (s === 0) trunkTopPos = res.tipPos;
       }
@@ -2571,7 +2606,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           clamp(spread * 0.01, 0.004, 0.015),
           4,
           2,
-          {groundBottom: true},
+          {groundBottom: true, ...(s > 0 ? limbUvOff(seed, 0, s) : undefined)},
         );
       }
 

@@ -3114,7 +3114,7 @@ function reportSizes() {
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
     {name: 'three-live-full.min.js', budgetKb: '645', noMangleBudgetKb: '648', noTerserBudgetKb: '668'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '404'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},

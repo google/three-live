@@ -274,6 +274,82 @@ fn voronoi(u: f64, v: f64, p: i64, jitter: f64, seed: u32) -> (f64, f64, i64, i6
     (f1.sqrt(), f2.sqrt(), bx, by)
 }
 
+/// Seamless periodic 2-pass anisotropic-edge Voronoi evaluated over the 3×3 cell
+/// neighborhood around `(floor(u * px), floor(v * py))` on a `px × py` integer lattice.
+/// Returns `(edge_dist, bx, by)` with the minimum bisector distance against the other 8
+/// cells in the 3×3 neighborhood (`h_thin` attenuates horizontal plate-cap thickness
+/// relative to vertical fissures). Matches `pVorBark` in
+/// `three-live/src/plugins/procedural.ts` operation-for-operation.
+#[allow(clippy::too_many_arguments)]
+fn voronoi_bark(
+    u: f64,
+    v: f64,
+    px: i64,
+    py: i64,
+    jitter: f64,
+    h_thin: f64,
+    seed: u32,
+    s1: u32,
+) -> (f64, i64, i64) {
+    let gu = u * px as f64;
+    let gv = v * py as f64;
+    let cx = gu.floor() as i64;
+    let cy = gv.floor() as i64;
+    let off = (1.0 - jitter) * 0.5;
+    let mut f1 = 1e9f64;
+    let mut q1x = 0.0;
+    let mut q1y = 0.0;
+    let mut bdx = 0i64;
+    let mut bdy = 0i64;
+    let mut bx = 0i64;
+    let mut by = 0i64;
+    let mut qxs = [0.0f64; 9];
+    let mut qys = [0.0f64; 9];
+    let mut k = 0usize;
+    for dy in -1..=1i64 {
+        for dx in -1..=1i64 {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            let wx = nx.rem_euclid(px);
+            let wy = ny.rem_euclid(py);
+            let qx = nx as f64 + off + jitter * rnd(wx, wy, seed) - gu;
+            let qy = ny as f64 + off + jitter * rnd(wx, wy, s1) - gv;
+            qxs[k] = qx;
+            qys[k] = qy;
+            let d = qx * qx + qy * qy;
+            if d < f1 {
+                f1 = d;
+                q1x = qx;
+                q1y = qy;
+                bdx = dx;
+                bdy = dy;
+                bx = wx;
+                by = wy;
+            }
+            k += 1;
+        }
+    }
+    let mut ed = 1e9f64;
+    k = 0;
+    for dy in -1..=1i64 {
+        for dx in -1..=1i64 {
+            if dx != bdx || dy != bdy {
+                let mx = qxs[k] - q1x;
+                let my = qys[k] - q1y;
+                let den = (mx * mx + my * my * h_thin).sqrt();
+                if den > 1e-6 {
+                    let d = ((qxs[k] + q1x) * mx + (qys[k] + q1y) * my) / (2.0 * den);
+                    if d < ed {
+                        ed = d;
+                    }
+                }
+            }
+            k += 1;
+        }
+    }
+    (if ed < 0.0 { 0.0 } else { ed }, bx, by)
+}
+
 #[inline]
 fn to_byte(v: f64) -> u8 {
     if v <= 0.0 {
@@ -965,63 +1041,58 @@ fn shade_with_ao(
     }
 }
 
-/// Species-neutral braided furrowed bark kernel (`kind == 20`): returns
-/// `([r, g, b, h, rough, metal], ao)`. Albedo is derived strictly from `color`
-/// and `color2` with luminance variation only. Matches
-/// `three-live/src/plugins/procedural.ts` `kind === 20` operation-for-operation.
+/// Tile-stationary species-neutral anisotropic cellular bark kernel (`kind == 20`):
+/// returns `([r, g, b, h, rough, metal], ao)`. Albedo is derived strictly from `color`
+/// and `color2` with luminance variation only, with a calm `0.50..1.00` cavity AO floor
+/// in `orm.R`. Matches `three-live/src/plugins/procedural.ts` `kind === 20`
+/// operation-for-operation.
 fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
     let sb = |o: u32| p.seed.wrapping_add(o);
-    let px = p.scale;
-    let py = ((p.scale + 3) / 4).max(1);
-    let w_px = ((px + 2) / 3).max(1);
+    let px = ((p.scale * 3 + 1) / 2).max(1);
+    let py = ((p.scale * 2 + 2) / 3).max(2);
+    let wp_x = (px / 2).max(4);
+    let wp_y = (py / 2).max(3);
     let pxf = px as f64;
     let pyf = py as f64;
     let c = p.color;
     let c2 = p.color2;
     let rough = p.roughness;
-    let w_slow = fbm(u, v, w_px, py, 2, sb(1)) - 0.5;
-    let w_pinch = fbm(u, v, px, py * 2, 2, sb(5)) - 0.5;
-    let w_jag = fbm(u, v, px * 3, py * 6, 2, sb(9)) - 0.5;
-    let sh = w_slow * 1.15 + w_jag * 0.34;
-    let ph_a = u * pxf + sh + w_pinch * 0.68;
-    let ph_b = u * pxf + 0.5 + sh - w_pinch * 0.62;
-    let wu = u + (sh + w_pinch * 0.28) / pxf;
-    let d_a = 0.42 + 0.58 * smooth(0.28, 0.68, fbm(u, v, px, py, 2, sb(13)));
-    let d_b = 0.28 + 0.72 * smooth(0.32, 0.7, fbm(u + 0.5 / pxf, v + 0.37, px, py, 2, sb(17)));
-    let t_a = tri(ph_a);
-    let t_b = tri(ph_b);
-    let ridge = (1.0 - (1.0 - smooth(0.0, 0.36, t_a)) * d_a)
-        * (1.0 - (1.0 - smooth(0.0, 0.32, t_b)) * d_b * 0.9);
-    let dome = mix(1.0, 0.74 + 0.26 * smooth(0.0, 0.85, t_a.min(mix(1.0, t_b, d_b))), ridge);
-    let sp_mod = smooth(0.38, 0.72, fbm(wu, v, px * 2, py * 3, 2, sb(21)));
-    let split =
-        (1.0 - smooth(0.0, 0.24, tri(wu * (px * 2) as f64 + w_jag * 0.6))) * sp_mod * 0.46 * ridge;
-    let f_py = py * 5;
-    let f_pyf = f_py as f64;
-    let flk_v = v * f_pyf + value_noise(ph_a, v * pyf, px, py, sb(25)) * 2.9;
-    let flk_gate = smooth(0.52, 0.84, value_noise(ph_a, v * f_pyf, px, f_py, sb(29))) * ridge;
-    let flake = (1.0 - smooth(0.0, 0.13, tri(flk_v))) * flk_gate * 0.26;
-    let flk_step = (value_noise(ph_a, flk_v, px, f_py, sb(31)) - 0.5) * flk_gate;
-    let fiber = fbm(wu, v, px * 5, py * 6, 3, sb(35));
-    let grit = fbm(u, v, px * 9, px * 5, 2, sb(41));
-    let mottle = fbm(u, v, (px / 4).max(1), ((py + 1) / 2).max(1), 2, sb(47));
-    let p_tone = value_noise(ph_a, v * (py * 2) as f64, px, py * 2, sb(53));
-    let surf = (ridge - split - flake).max(0.0);
-    let col_t = smooth(0.08, 0.8, surf);
-    let p_lum = 0.8
-        + 0.34 * (p_tone - 0.5)
-        + 0.26 * (mottle - 0.5)
-        + 0.36 * (fiber - 0.5)
-        + 0.2 * (grit - 0.5)
-        + 0.18 * dome
-        + 0.18 * flk_step;
-    let f_lum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
-    let h = 0.26
+    let w_m = fbm(u, v, wp_x, py, 2, sb(1)) - 0.5;
+    let w_s = fbm(u, v, px, py * 2, 2, sb(7)) - 0.5;
+    let w_j = fbm(u, v, px * 2, py * 4, 2, sb(5)) - 0.5;
+    let w_v = fbm(u, v, px, py, 2, sb(3)) - 0.5;
+    let wu = u + (w_m * 0.88 + w_s * 0.3 + w_j * 0.24) / pxf;
+    let wv = v + (w_v * 0.28 + w_j * 0.12) / pyf;
+    let (e1, bx1, by1) = voronoi_bark(wu, wv, px, py, 0.96, 0.045, sb(11), sb(13));
+    let (e2, bx2, by2) =
+        voronoi_bark(wu + 0.5 / pxf, wv + 0.37 / pyf, px * 2, py * 2, 0.96, 0.045, sb(17), sb(19));
+    let fiber = fbm(wu, v, px * 5, py * 2, 3, sb(23));
+    let fine_fib = fbm(wu, v, px * 9, py * 4, 2, sb(29));
+    let grit = fbm(u, v, px * 8, px * 4, 2, sb(31));
+    let depth1 = 0.74 + 0.26 * smooth(0.2, 0.8, fbm(u, v, px, py, 2, sb(37)));
+    let f_pert = (fiber - 0.5) * 0.18 + (fine_fib - 0.5) * 0.07;
+    let r1 = 1.0 - (1.0 - smooth(0.0, 0.2, e1 + f_pert * 0.5)) * depth1;
+    let sp_depth = 0.7 + 0.3 * smooth(0.22, 0.78, fbm(wu, wv, px * 2, py * 2, 2, sb(41)));
+    let split = (1.0 - smooth(0.0, 0.14, e2 + f_pert * 0.38)) * sp_depth * 0.42 * r1;
+    let dome = 0.74 + 0.26 * smooth(0.02, 0.46, e1 + f_pert * 0.3);
+    let mottle = fbm(u, v, wp_x, wp_y, 2, sb(47));
+    let p_tone = rnd(bx1, by1, sb(53)) * 0.68 + rnd(bx2, by2, sb(57)) * 0.32;
+    let surf = (r1 - split - (1.0 - fiber) * 0.07 * r1).clamp(0.0, 1.0);
+    let col_t = smooth(0.04, 0.78, surf);
+    let p_lum = 0.86
+        + 0.1 * (p_tone - 0.5)
+        + 0.05 * (mottle - 0.5)
+        + 0.24 * (fiber - 0.5)
+        + 0.12 * (fine_fib - 0.5)
+        + 0.1 * (grit - 0.5)
+        + 0.15 * dome;
+    let f_lum = 0.8 + 0.32 * fiber + 0.1 * (grit - 0.5);
+    let h = 0.24
         + 0.18 * (surf * dome)
-        + 0.04 * flk_step
-        + 0.03 * (p_tone - 0.5) * ridge
-        + 0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge)
-        + 0.02 * (grit - 0.5);
+        + 0.02 * (p_tone - 0.5) * r1
+        + 0.044 * (fiber - 0.5) * (0.35 + 0.65 * r1)
+        + 0.018 * (fine_fib - 0.5) * r1
+        + 0.014 * (grit - 0.5);
     let ro = mix(
         (rough + 0.06).clamp(0.05, 0.99),
         (rough - 0.08).max(0.05),
@@ -1036,7 +1107,7 @@ fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
             ro,
             0.0,
         ],
-        0.28 + 0.72 * smooth(0.0, 0.96, surf),
+        0.5 + 0.5 * smooth(0.0, 0.92, surf),
     )
 }
 
@@ -2488,7 +2559,7 @@ mod tests {
                 // Relief, bark, and outdoor presets pack genuine cavity AO into orm.R.
                 let min_ao = a.orm.chunks_exact(4).map(|p| p[0]).min().unwrap();
                 let max_ao = a.orm.chunks_exact(4).map(|p| p[0]).max().unwrap();
-                let floor_ao = if kind == 20 { 68 } else { 96 };
+                let floor_ao = if kind == 20 { 115 } else { 96 };
                 // At size=32, scale=8 (4 px/row) brick's feathered mortar fills the row;
                 // full 1.0 brick-face AO is verified in `relief_presets_pack_expected_cavity_ao_ranges`.
                 assert!(
@@ -2555,10 +2626,10 @@ mod tests {
 
     #[test]
     fn bark_is_species_neutral_has_cavity_ao_and_safe_normals() {
-        // Grayscale inputs must yield strictly neutral grayscale albedo (no hardcoded hue tint).
-        let mut gs = params(20, 64, 12);
-        gs.color = [0.5, 0.5, 0.5];
-        gs.color2 = [0.18, 0.18, 0.18];
+        // Grayscale inputs (0xaaaaaa / 0x444444) must yield strictly neutral grayscale albedo.
+        let mut gs = params(20, 256, 12);
+        gs.color = [170.0 / 255.0; 3];
+        gs.color2 = [68.0 / 255.0; 3];
         gs.roughness = 0.92;
         gs.normal_strength = 1.0;
         let gm = generate_material_preset(&gs);
@@ -2566,16 +2637,85 @@ mod tests {
             gm.albedo.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2]),
             "bark albedo must be strictly neutral for grayscale inputs"
         );
-        // Packed cavity AO in orm.R has genuine furrow-to-ridge range; non-metallic; safe outward normals.
+        // Packed cavity AO in orm.R has calm 0.50..1.00 furrow-to-ridge range; non-metallic; safe normals.
         let ao_min = gm.orm.chunks_exact(4).map(|px| px[0]).min().unwrap();
         let ao_max = gm.orm.chunks_exact(4).map(|px| px[0]).max().unwrap();
         let nz_min = gm.normal.chunks_exact(4).map(|px| px[2]).min().unwrap();
         assert!(
-            ao_min < 120 && ao_max > 240,
-            "expected bark cavity AO range, got {ao_min}..{ao_max}"
+            (115..=165).contains(&ao_min) && ao_max >= 245,
+            "expected calm bark cavity AO range (115..=165 min, >=245 max), got {ao_min}..{ao_max}"
         );
         assert!(gm.orm.chunks_exact(4).all(|px| px[2] == 0), "bark must be non-metallic");
         assert!(nz_min > 140, "bark normal.z must stay safely outward, got min {nz_min}");
+
+        // Tile-stationarity metrics on default 256x256 bark (scale=12, seed=1, 0x73695f / 0x2d2722).
+        let def_p = PresetParams {
+            kind: 20,
+            size: 256,
+            scale: 12,
+            seed: 1,
+            color: [0x73 as f64 / 255.0, 0x69 as f64 / 255.0, 0x5f as f64 / 255.0],
+            color2: [0x2d as f64 / 255.0, 0x27 as f64 / 255.0, 0x22 as f64 / 255.0],
+            roughness: 0.92,
+            normal_strength: 1.0,
+        };
+        let dm = generate_material_preset(&def_p);
+        let n = 256usize;
+        let nf = n as f64;
+        let mut row_m = vec![0.0f64; n];
+        let mut col_m = vec![0.0f64; n];
+        let mut q_m = [0.0f64; 4];
+        let mut mean_lum = 0.0f64;
+        for y in 0..n {
+            for x in 0..n {
+                let o = (y * n + x) * 4;
+                let l = (0.2126 * dm.albedo[o] as f64
+                    + 0.7152 * dm.albedo[o + 1] as f64
+                    + 0.0722 * dm.albedo[o + 2] as f64)
+                    / 255.0;
+                mean_lum += l / (nf * nf);
+                row_m[y] += l / nf;
+                col_m[x] += l / nf;
+                q_m[(if y >= n / 2 { 2 } else { 0 }) + if x >= n / 2 { 1 } else { 0 }] +=
+                    l / (nf * nf * 0.25);
+            }
+        }
+        let row_std = (row_m.iter().map(|v| (v - mean_lum).powi(2)).sum::<f64>() / nf).sqrt();
+        let col_std = (col_m.iter().map(|v| (v - mean_lum).powi(2)).sum::<f64>() / nf).sqrt();
+        let q_dev = q_m.iter().map(|&q| (q - mean_lum).abs()).fold(0.0f64, f64::max);
+        assert!(row_std < 0.025, "bark row-mean std-dev too high: {row_std:.4}");
+        assert!(col_std < 0.035, "bark col-mean std-dev too high: {col_std:.4}");
+        assert!(q_dev < 0.025, "bark max quadrant deviation too high: {q_dev:.4}");
+
+        // Neutral PR #401 calibration: 0xe2e0dc / 0x585552 keeps mean linear luminance in [0.55, 0.62].
+        let neu_p = PresetParams {
+            color: [0xe2 as f64 / 255.0, 0xe0 as f64 / 255.0, 0xdc as f64 / 255.0],
+            color2: [0x58 as f64 / 255.0, 0x55 as f64 / 255.0, 0x52 as f64 / 255.0],
+            ..def_p
+        };
+        let nm = generate_material_preset(&neu_p);
+        let srgb_to_lin = |v: f64| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let neu_lin_mean: f64 = nm
+            .albedo
+            .chunks_exact(4)
+            .map(|px| {
+                0.2126 * srgb_to_lin(px[0] as f64 / 255.0)
+                    + 0.7152 * srgb_to_lin(px[1] as f64 / 255.0)
+                    + 0.0722 * srgb_to_lin(px[2] as f64 / 255.0)
+            })
+            .sum::<f64>()
+            / (nf * nf);
+        assert!(
+            (0.55..=0.62).contains(&neu_lin_mean),
+            "neutral bark mean linear luminance drifted: {neu_lin_mean:.4}"
+        );
+
         // Edge-case scales (1, odd 3/7, max 256), u32::MAX seed, and rough 0/1 bounds stay periodic.
         for &(sc, ro) in &[(1, 0.0), (3, 0.92), (7, 1.0), (256, 0.5)] {
             let mut ep = params(20, 16, sc);
@@ -2583,12 +2723,13 @@ mod tests {
             ep.roughness = ro;
             let def_opts = PresetOptions::default_for_kind(20);
             let (a, ao_a) = shade_with_ao(&ep, 0.17, 0.43, 0, 0, &def_opts);
-            let (b, ao_b) = shade_with_ao(&ep, 1.17, 1.43, 0, 0, &def_opts);
+            let (bu, ao_bu) = shade_with_ao(&ep, 1.17, 0.43, 0, 0, &def_opts);
+            let (bv, ao_bv) = shade_with_ao(&ep, 0.17, 1.43, 0, 0, &def_opts);
             assert!((0.05..=0.99).contains(&a[4]), "bark roughness out of range: {}", a[4]);
             for c in 0..6 {
-                assert!((a[c] - b[c]).abs() < 1e-6);
+                assert!((a[c] - bu[c]).abs() < 1e-6 && (a[c] - bv[c]).abs() < 1e-6);
             }
-            assert!((ao_a - ao_b).abs() < 1e-6);
+            assert!((ao_a - ao_bu).abs() < 1e-6 && (ao_a - ao_bv).abs() < 1e-6);
         }
         let mut s1 = params(20, 32, 1);
         s1.seed = u32::MAX;
@@ -2751,7 +2892,7 @@ pub(crate) const PARITY_HASHES: [[u32; 3]; 24] = [
     [1148535115, 1932108236, 3768963407],
     [3795243846, 562294213, 3531871891],
     [3285246919, 2819087971, 4232698287],
-    [867345037, 558541436, 3920655910],
+    [675696238, 3439790446, 1923236497],
     [1286709244, 2488387656, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],
