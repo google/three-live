@@ -88,7 +88,15 @@ export default function StudioApp() {
   const [lastCameraOrbit, setLastCameraOrbit] = useState('');
   const [pinnedCameraOrbit, setPinnedCameraOrbit] = useState('');
   const [pinnedCameraTarget, setPinnedCameraTarget] = useState('');
+  const [defaultCameraOrbit, setDefaultCameraOrbit] = useState('');
+  const [defaultCameraTarget, setDefaultCameraTarget] = useState('');
+  const [defaultFieldOfView, setDefaultFieldOfView] = useState('');
+  const [fieldOfView, setFieldOfView] = useState('');
+  const [minCameraOrbit, setMinCameraOrbit] = useState('');
+  const [maxCameraOrbit, setMaxCameraOrbit] = useState('');
   const [cameraResetKey, setCameraResetKey] = useState(0);
+  const [isLoadingModel, setIsLoadingModel] = useState(false);
+  const [loadingLabel, setLoadingLabel] = useState('Loading model...');
   const [arAvailable, setArAvailable] = useState(false);
 
   // Optional solar lighting state (shown only when scene declares hasSolar)
@@ -250,12 +258,22 @@ export default function StudioApp() {
           <VStack style={{gap: '12px', width: '100%', boxSizing: 'border-box'}}>
             {/* Click-to-target selection chips */}
             <VStack style={{gap: '6px', width: '100%'}}>
-              <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
-                TARGET (click any mesh in 3D)
-              </Text>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  {selections.length > 0 ? 'SELECTED (' + selections.length + ')' : 'TARGET'}
+                </Text>
+                {selections.length > 0 && (
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.clearSelection')}>
+                    Clear
+                  </Button>
+                )}
+              </HStack>
               {selections.length === 0 ? (
                 <Text style={{fontSize: '12px', color: '#64748b'}}>
-                  Whole scene
+                  Whole scene · click a mesh (Shift/Ctrl+click for multi)
                 </Text>
               ) : (
                 <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
@@ -695,8 +713,12 @@ export default function StudioApp() {
         sceneSrc={modelUrl}
         code={inlineCode}
         cameraControls={true}
+        autoplay={false}
         cameraOrbit={pinnedCameraOrbit}
         cameraTarget={pinnedCameraTarget}
+        fieldOfView={fieldOfView}
+        minCameraOrbit={minCameraOrbit}
+        maxCameraOrbit={maxCameraOrbit}
         cameraResetKey={cameraResetKey}
         navigation={navigation}
         walkFov={walkFov + 'deg'}
@@ -738,6 +760,17 @@ export default function StudioApp() {
         onNavigationChange={(e) => setNavigation(e.mode)}
         onBookmarkChange={(e) => setActiveBookmark(e.name)}
       />
+
+      {/* Loading curtain hiding progressive texture/shader hydration flicker */}
+      {isLoadingModel && (
+        <Box id="studio_loading_curtain" className="studio-loading-curtain">
+          <Box className="studio-pill" style={{padding: '10px 18px'}}>
+            <Text style={{fontSize: '13px', fontWeight: '500', color: '#e2e8f0'}}>
+              {loadingLabel}
+            </Text>
+          </Box>
+        </Box>
+      )}
 
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
@@ -1018,7 +1051,10 @@ export default function StudioApp() {
           <Button
             className="studio-btn"
             style={!isWalking ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-            onClick={() => setNavigation('orbit')}>
+            onClick={() => {
+              setNavigation('orbit');
+              setFieldOfView(defaultFieldOfView);
+            }}>
             Orbit
           </Button>
           {showWalk && (

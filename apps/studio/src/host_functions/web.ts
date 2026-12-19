@@ -23,6 +23,147 @@ let initialized = false;
 let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
+let lastViewerConfig = null;
+let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
+let lastPointerDown = null;
+let lastMeshClickAt = 0;
+
+const VIEWER_ATTR_MAP = {
+  renderer: 'renderer',
+  shadowMaps: 'shadow-maps',
+  shadowIntensity: 'shadow-intensity',
+  shadowSoftness: 'shadow-softness',
+  shadowMapSize: 'shadow-map-size',
+  ambientOcclusion: 'ambient-occlusion',
+  ambientOcclusionIntensity: 'ambient-occlusion-intensity',
+  ambientOcclusionRadius: 'ambient-occlusion-radius',
+  ambientOcclusionQuality: 'ambient-occlusion-quality',
+  toneMapping: 'tone-mapping',
+  bloom: 'bloom',
+  bloomThreshold: 'bloom-threshold',
+  bloomRadius: 'bloom-radius',
+  daylightLamps: 'daylight-lamps',
+  sky: 'sky',
+  skyClouds: 'sky-clouds',
+  iblNeutrality: 'ibl-neutrality',
+  fog: 'fog',
+  mood: 'mood',
+  exposure: 'exposure',
+  quality: 'quality',
+  maxActiveLocalLights: 'max-active-local-lights',
+  maxLocalShadowLights: 'max-local-shadow-lights',
+  autoOpenDoors: 'auto-open-doors',
+  dragLook: 'drag-look',
+  hoverRing: 'hover-ring',
+  collision: 'collision',
+  collisionMaxMeshTris: 'collision-max-mesh-tris',
+  interactDistance: 'interact-distance',
+  minFieldOfView: 'min-field-of-view',
+  maxFieldOfView: 'max-field-of-view',
+};
+
+function viewportElement() {
+  return document.querySelector('three-live') || document.getElementById('studio_viewport');
+}
+
+function isViewportEvent(ev) {
+  if (!ev) return false;
+  if (typeof ev.composedPath === 'function') {
+    const path = ev.composedPath();
+    for (let i = 0; i < path.length; i++) {
+      const n = path[i];
+      if (n && n.tagName && String(n.tagName).toLowerCase() === 'three-live') return true;
+    }
+    return false;
+  }
+  const t = ev.target;
+  return Boolean(t && t.closest && t.closest('three-live'));
+}
+
+const DEFERRED_QUALITY_KEYS = new Set([
+  'shadowMaps',
+  'shadowIntensity',
+  'shadowSoftness',
+  'shadowMapSize',
+  'ambientOcclusion',
+  'ambientOcclusionIntensity',
+  'ambientOcclusionRadius',
+  'ambientOcclusionQuality',
+  'bloom',
+  'bloomThreshold',
+  'bloomRadius',
+]);
+
+function applyViewerAttrs(viewer, el, includeHeavy) {
+  const target = el || viewportElement();
+  if (!target) return;
+  const wantAutoplay = Boolean(viewer && viewer.autoplay === true);
+  if (wantAutoplay) {
+    target.setAttribute('autoplay', '');
+  } else {
+    target.removeAttribute('autoplay');
+    if (typeof target.pause === 'function') {
+      try {
+        target.pause();
+      } catch {
+        // Ignore if viewer not ready.
+      }
+    }
+  }
+  if (!viewer || typeof viewer !== 'object') return;
+  for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
+    if (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key)) continue;
+    const val = viewer[key];
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'boolean') {
+      if (val) target.setAttribute(attr, 'true');
+      else target.removeAttribute(attr);
+    } else {
+      target.setAttribute(attr, String(val));
+    }
+  }
+  if (viewer.solar && typeof viewer.solar === 'object') {
+    const s = viewer.solar;
+    if (typeof s.latitude === 'number') target.setAttribute('solar-latitude', String(s.latitude));
+    if (typeof s.longitude === 'number') target.setAttribute('solar-longitude', String(s.longitude));
+    if (typeof s.tzOffsetHours === 'number') target.setAttribute('solar-tz', String(s.tzOffsetHours));
+    if (typeof s.northYawDeg === 'number') target.setAttribute('north-yaw', String(s.northYawDeg));
+  }
+}
+
+function applyCameraAttrs(cam, el) {
+  if (!cam || typeof cam !== 'object') return;
+  const target = el || viewportElement();
+  if (!target) return;
+  if (cam.orbit) target.setAttribute('camera-orbit', String(cam.orbit));
+  if (cam.target) target.setAttribute('camera-target', String(cam.target));
+  if (cam.fieldOfView) target.setAttribute('field-of-view', String(cam.fieldOfView));
+  if (cam.minOrbit) target.setAttribute('min-camera-orbit', String(cam.minOrbit));
+  if (cam.maxOrbit) target.setAttribute('max-camera-orbit', String(cam.maxOrbit));
+}
+
+function clearSelection() {
+  const prev = read('selections', []);
+  const hadSel = Array.isArray(prev) && prev.length > 0;
+  const hadMesh = Boolean(read('selectedMesh', ''));
+  if (!hadSel && !hadMesh) return false;
+  batch(() => {
+    write('selections', []);
+    write('selectedMesh', '');
+  });
+  const tl = document.querySelector('three-live');
+  if (tl) {
+    tl.removeAttribute('selected-mesh');
+    if (tl.viewer && typeof tl.viewer.setSelectedMesh === 'function') {
+      try {
+        tl.viewer.setSelectedMesh('');
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+  return true;
+}
 
 function aether() {
   return window.Aether;
@@ -245,6 +386,18 @@ function applyProject(project, base, preserveView) {
   }));
   const resolvedGlb = project.glbUrl ? apiUrl(base, project.glbUrl) : '';
   const prevModelUrl = String(read('modelUrl', ''));
+  const projCam = project.camera && typeof project.camera === 'object' ? project.camera : null;
+  const projViewer = project.viewer && typeof project.viewer === 'object' ? project.viewer : null;
+  lastViewerConfig = projViewer;
+
+  // Apply base viewer & initial camera attributes before updating modelUrl so
+  // <three-live> frames on the very first load; defer heavy shadow/AO/bloom
+  // passes until `load` finishes so procedural texture hydration doesn't re-run
+  // full shadow/post-processing frames on every micro-batch.
+  applyViewerAttrs(projViewer, null, false);
+  if (!preserveView && projCam) {
+    applyCameraAttrs(projCam);
+  }
 
   batch(() => {
     write('title', project.title || 'Three-Live Studio');
@@ -309,16 +462,31 @@ function applyProject(project, base, preserveView) {
       write('layerNames', []);
       write('layerRows', []);
     }
+    if (!preserveView) {
+      write('defaultCameraOrbit', (projCam && projCam.orbit) || '');
+      write('defaultCameraTarget', (projCam && projCam.target) || '');
+      write('defaultFieldOfView', (projCam && projCam.fieldOfView) || '');
+      write('fieldOfView', (projCam && projCam.fieldOfView) || '');
+      write('minCameraOrbit', (projCam && projCam.minOrbit) || '');
+      write('maxCameraOrbit', (projCam && projCam.maxOrbit) || '');
+      if (projCam && projCam.orbit) write('pinnedCameraOrbit', projCam.orbit);
+      if (projCam && projCam.target) write('pinnedCameraTarget', projCam.target);
+    }
     if (resolvedGlb) {
       if (preserveView && prevModelUrl && prevModelUrl !== resolvedGlb) {
         const cam = captureLiveCamera();
         if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
         if (cam.target) write('pinnedCameraTarget', cam.target);
       }
+      if (prevModelUrl !== resolvedGlb) {
+        write('isLoadingModel', true);
+        write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '...');
+      }
       write('inlineCode', '');
       write('modelUrl', resolvedGlb);
       write('hasModel', true);
     } else if (!read('inlineCode', '')) {
+      write('isLoadingModel', false);
       write('hasModel', false);
     }
   });
@@ -413,13 +581,23 @@ async function uploadOrOpenEntries(entries) {
     const lower = name.toLowerCase();
     const uri = entry.file ? URL.createObjectURL(entry.file) : entry.uri;
     if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+      lastViewerConfig = null;
+      applyViewerAttrs(null);
+      clearSelection();
       batch(() => {
         write('inlineCode', '');
         write('modelUrl', uri);
         write('modelFile', name);
         write('title', name.replace(/\.(glb|gltf)$/i, ''));
         write('hasModel', true);
+        write('isLoadingModel', true);
+        write('loadingLabel', 'Loading ' + name + '...');
+        write('defaultCameraOrbit', '');
+        write('defaultCameraTarget', '');
+        write('defaultFieldOfView', '');
         write('pinnedCameraOrbit', '');
+        write('pinnedCameraTarget', '');
+        write('fieldOfView', '');
         write('layerNames', []);
         write('hiddenLayerList', []);
         write('soloLayer', '');
@@ -437,7 +615,14 @@ async function uploadOrOpenEntries(entries) {
         write('entryFile', name);
         write('title', name.replace(/\.js$/i, ''));
         write('hasModel', true);
+        write('isLoadingModel', true);
+        write('loadingLabel', 'Loading ' + name + '...');
+        write('defaultCameraOrbit', '');
+        write('defaultCameraTarget', '');
+        write('defaultFieldOfView', '');
         write('pinnedCameraOrbit', '');
+        write('pinnedCameraTarget', '');
+        write('fieldOfView', '');
         write('layerNames', []);
         write('hiddenLayerList', []);
         write('soloLayer', '');
@@ -593,7 +778,64 @@ export default {
         }
       });
 
+      window.addEventListener(
+        'pointerdown',
+        (e) => {
+          lastPointerMods = {
+            shift: Boolean(e.shiftKey),
+            ctrl: Boolean(e.ctrlKey),
+            meta: Boolean(e.metaKey),
+            at: performance.now(),
+          };
+          lastPointerDown = {
+            x: e.clientX,
+            y: e.clientY,
+            button: e.button,
+            onViewport: isViewportEvent(e),
+          };
+        },
+        true,
+      );
+      window.addEventListener(
+        'pointerup',
+        (e) => {
+          const now = performance.now();
+          lastPointerMods = {
+            shift: Boolean(e.shiftKey),
+            ctrl: Boolean(e.ctrlKey),
+            meta: Boolean(e.metaKey),
+            at: now,
+          };
+          const down = lastPointerDown;
+          lastPointerDown = null;
+          if (!down || !down.onViewport || down.button !== 0) return;
+          const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+          const isMulti = Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
+          if (dist < 5 && !isMulti) {
+            setTimeout(() => {
+              if (lastMeshClickAt < now) {
+                clearSelection();
+              }
+            }, 30);
+          }
+        },
+        true,
+      );
+      window.addEventListener(
+        'click',
+        (e) => {
+          lastPointerMods = {
+            shift: Boolean(e.shiftKey),
+            ctrl: Boolean(e.ctrlKey),
+            meta: Boolean(e.metaKey),
+            at: performance.now(),
+          };
+        },
+        true,
+      );
+
       window.addEventListener('keydown', (e) => {
+        if (e.isComposing) return;
         const tag = e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
@@ -610,6 +852,13 @@ export default {
           if (read('backendModalOpen', false)) write('backendModalOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
           else if (read('layersOpen', false)) write('layersOpen', false);
+          else if (clearSelection()) return;
+          else if (read('navigation', 'orbit') !== 'orbit') {
+            batch(() => {
+              write('navigation', 'orbit');
+              write('fieldOfView', String(read('defaultFieldOfView', '')));
+            });
+          }
           else if (read('drawerOpen', false)) write('drawerOpen', false);
         }
       });
@@ -617,12 +866,81 @@ export default {
       if (savedMode !== 'offline') {
         void connectBridge(savedUrl, true);
       }
+      // Re-apply viewer config & disable autoplay as soon as <three-live> materializes.
+      const attachViewport = (tl) => {
+        if (!tl || tl.__studioAttached) return;
+        tl.__studioAttached = true;
+        applyViewerAttrs(lastViewerConfig, tl, false);
+        const defOrbit = String(read('pinnedCameraOrbit', '') || read('defaultCameraOrbit', ''));
+        const defTarget = String(read('pinnedCameraTarget', '') || read('defaultCameraTarget', ''));
+        const defFov = String(read('fieldOfView', '') || read('defaultFieldOfView', ''));
+        if (defOrbit || defTarget || defFov) {
+          applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov}, tl);
+        }
+        let safetyTimer = null;
+        const finishLoad = () => {
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
+          applyViewerAttrs(lastViewerConfig, tl, true);
+          if (!(lastViewerConfig && lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
+            try {
+              tl.pause();
+            } catch {
+              // Ignore.
+            }
+          }
+          // Wait one animation frame so deferred shadows/AO/bloom render behind
+          // the loading curtain before revealing the viewport.
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => requestAnimationFrame(() => write('isLoadingModel', false)));
+          } else {
+            write('isLoadingModel', false);
+          }
+        };
+        if (tl.isModelLoaded) {
+          finishLoad();
+        }
+        tl.addEventListener('progress', (ev) => {
+          if (!read('isLoadingModel', false)) return;
+          const p = ev && ev.detail && typeof ev.detail.totalProgress === 'number' ? ev.detail.totalProgress : -1;
+          if (p >= 0.94) {
+            write('loadingLabel', 'Hydrating textures...');
+            if (!safetyTimer) {
+              safetyTimer = setTimeout(() => {
+                safetyTimer = null;
+                if (read('isLoadingModel', false) && typeof tl.getLoadedModel === 'function' && tl.getLoadedModel()) {
+                  write('isLoadingModel', false);
+                }
+              }, 12000);
+            }
+          } else if (p > 0) {
+            write('loadingLabel', 'Loading ' + String(read('title', 'model')) + '... ' + Math.round(p * 100) + '%');
+          }
+        });
+        tl.addEventListener('load', finishLoad);
+      };
+      const existingTl = document.querySelector('three-live');
+      if (existingTl) {
+        attachViewport(existingTl);
+      } else {
+        const bootObs = new MutationObserver(() => {
+          const tl = document.querySelector('three-live');
+          if (!tl) return;
+          attachViewport(tl);
+          bootObs.disconnect();
+        });
+        bootObs.observe(document.body || document.documentElement, {childList: true, subtree: true});
+      }
+
       // Surface <three-live> decode/load errors cleanly in the UI.
       document.addEventListener(
         'error',
         (ev) => {
           const target = ev && ev.target;
           if (target && target.tagName && String(target.tagName).toLowerCase() === 'three-live') {
+            write('isLoadingModel', false);
             const msg = (ev.detail && (ev.detail.message || ev.detail.error)) || 'Failed to load 3D model';
             showToast(String(msg));
           }
@@ -922,14 +1240,17 @@ export default {
 
   'studio.onMeshClick': {
     run: ({args}) => {
+      const now = performance.now();
+      lastMeshClickAt = now;
       const mesh = String((args && args.mesh) || '').trim();
-      if (!mesh) return;
+      if (!mesh) {
+        clearSelection();
+        return;
+      }
       const hitX = Number(args && args.hitX) || 0;
       const hitY = Number(args && args.hitY) || 0;
       const hitZ = Number(args && args.hitZ) || 0;
       const nodeIndex = Number.isInteger(args && args.nodeIndex) ? args.nodeIndex : -1;
-      const prev = Array.isArray(read('selections', [])) ? read('selections', []).slice() : [];
-      const idx = prev.findIndex((s) => s.mesh === mesh);
       const entry = {
         mesh,
         nodeIndex,
@@ -938,12 +1259,42 @@ export default {
         hitZ,
         coordsLabel: hitX.toFixed(2) + ', ' + hitY.toFixed(2) + ', ' + hitZ.toFixed(2),
       };
-      if (idx >= 0) prev[idx] = entry;
-      else prev.push(entry);
+      const prev = Array.isArray(read('selections', [])) ? read('selections', []).slice() : [];
+      const isMulti =
+        (lastPointerMods.shift || lastPointerMods.ctrl || lastPointerMods.meta) &&
+        now - lastPointerMods.at < 500;
+      let next;
+      if (isMulti) {
+        const idx = prev.findIndex((s) => s.mesh === mesh);
+        if (idx >= 0) {
+          prev.splice(idx, 1);
+          next = prev;
+        } else {
+          prev.push(entry);
+          next = prev;
+        }
+      } else if (prev.length === 1 && prev[0].mesh === mesh) {
+        // Clicking the sole selected mesh again toggles it off.
+        next = [];
+      } else {
+        // Plain click selects only the clicked mesh.
+        next = [entry];
+      }
+      const activeMesh = next.length ? next[next.length - 1].mesh : '';
       batch(() => {
-        write('selections', prev);
-        write('selectedMesh', mesh);
+        write('selections', next);
+        write('selectedMesh', activeMesh);
       });
+      if (!activeMesh) {
+        const tl = document.querySelector('three-live');
+        if (tl) tl.removeAttribute('selected-mesh');
+      }
+    },
+  },
+
+  'studio.clearSelection': {
+    run: () => {
+      clearSelection();
     },
   },
 
@@ -952,10 +1303,15 @@ export default {
       const mesh = String((args && args.mesh) || '');
       const prev = Array.isArray(read('selections', [])) ? read('selections', []) : [];
       const next = prev.filter((s) => s.mesh !== mesh);
+      const activeMesh = next.length ? next[next.length - 1].mesh : '';
       batch(() => {
         write('selections', next);
-        write('selectedMesh', next.length ? next[next.length - 1].mesh : '');
+        write('selectedMesh', activeMesh);
       });
+      if (!activeMesh) {
+        const tl = document.querySelector('three-live');
+        if (tl) tl.removeAttribute('selected-mesh');
+      }
     },
   },
 
@@ -1042,12 +1398,20 @@ export default {
   },
   'studio.resetCamera': {
     run: () => {
+      const defOrbit = String(read('defaultCameraOrbit', ''));
+      const defTarget = String(read('defaultCameraTarget', ''));
+      const defFov = String(read('defaultFieldOfView', ''));
+      clearSelection();
       batch(() => {
-        write('pinnedCameraOrbit', '');
-        write('pinnedCameraTarget', '');
-        write('selectedMesh', '');
+        write('navigation', 'orbit');
+        write('pinnedCameraOrbit', defOrbit);
+        write('pinnedCameraTarget', defTarget);
+        write('fieldOfView', defFov);
         write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
       });
+      if (defOrbit || defTarget || defFov) {
+        applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
+      }
     },
   },
 } satisfies HostFunctions;

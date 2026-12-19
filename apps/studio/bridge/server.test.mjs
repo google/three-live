@@ -234,6 +234,55 @@ test('health, project, file upload, edit POST+GET SSE split, checks, exports, an
   }
 });
 
+test('studio.json merges camera/viewer config with GLB cameraOptions and CLI overrides', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(
+    path.join(projectDir, 'model.glb'),
+    makeMinimalGlb({
+      asset: {version: '2.0'},
+      scene: 0,
+      scenes: [
+        {
+          extras: {
+            threeLive: {
+              cameraOptions: {
+                cameraTarget: '1m 2m 3m',
+                maxCameraOrbit: 'auto 165deg 68m',
+              },
+            },
+          },
+        },
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(projectDir, 'studio.json'),
+    JSON.stringify({
+      title: 'Config Title',
+      subtitle: 'Config Sub',
+      camera: {orbit: '120deg 88.5deg 23.1m', fieldOfView: '38deg'},
+      viewer: {shadowMaps: 'pcf', shadowIntensity: 0.88, autoplay: false},
+    }),
+  );
+  const srv = await startServer({projectDir, cameraTarget: '3.5m 3.2m 0.5m'});
+  try {
+    const proj = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(proj.title, 'Config Title');
+    assert.equal(proj.subtitle, 'Config Sub');
+    assert.deepEqual(proj.camera, {
+      orbit: '120deg 88.5deg 23.1m',
+      target: '3.5m 3.2m 0.5m',
+      fieldOfView: '38deg',
+      maxOrbit: 'auto 165deg 68m',
+    });
+    assert.equal(proj.viewer.shadowMaps, 'pcf');
+    assert.equal(proj.viewer.autoplay, false);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
 test('POST /edit returns 409 when no runner configured', async () => {
   const projectDir = makeTempDir();
   const srv = await startServer({projectDir, runner: 'none'});

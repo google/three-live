@@ -218,7 +218,9 @@ NV_DIR="$OUT_DIR/native_views/ThreeLive"
 if [ -d "$NV_DIR" ]; then
   EXTRA_SCRIPTS=""
   PREFIX="${BASE_PATH%/}/native_views/ThreeLive"
-  for bundle in three-live-meshopt.min.js three-live-lighting.min.js three-live-mirrors.min.js three-live-procedural.min.js; do
+  # Note: three-live-procedural is already bundled inside three-live-full.js;
+  # only load the external self-registering add-ons it excludes.
+  for bundle in three-live-meshopt.min.js three-live-lighting.min.js three-live-mirrors.min.js; do
     if [ ! -f "$NV_DIR/$bundle" ] && [ -f "$THREE_LIVE_DIST/$bundle" ]; then
       cp "$THREE_LIVE_DIST/$bundle" "$NV_DIR/$bundle"
     fi

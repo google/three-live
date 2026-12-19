@@ -176,6 +176,7 @@ export function inspectGlbMetadata(glbPath) {
     hasBookmarks: false,
     bookmarkNames: [],
     layerNames: [],
+    cameraOptions: null,
   };
   if (!glbPath || !fs.existsSync(glbPath)) return empty;
   let fd;
@@ -238,6 +239,11 @@ export function inspectGlbMetadata(glbPath) {
         layerNames.push(lay);
       }
     }
+    const rawCamOpts =
+      activeScene?.extras?.threeLive?.cameraOptions ||
+      gltf?.asset?.extras?.threeLive?.cameraOptions ||
+      null;
+    const cameraOptions = rawCamOpts && typeof rawCamOpts === 'object' ? rawCamOpts : null;
     return {
       meshCount: meshes.length,
       triCount,
@@ -246,6 +252,7 @@ export function inspectGlbMetadata(glbPath) {
       hasBookmarks: bookmarkNames.length > 0,
       bookmarkNames,
       layerNames,
+      cameraOptions,
     };
   } catch {
     return empty;
@@ -559,10 +566,24 @@ export function createBridgeServer(rawOptions = {}) {
   const projectDir = path.resolve(rawOptions.projectDir || process.cwd());
   fs.mkdirSync(projectDir, {recursive: true});
 
+  // Load optional generic project config (`studio.json` or `--config <path>`).
+  let fileConfig = {};
+  const configPath = rawOptions.config
+    ? path.resolve(rawOptions.config)
+    : path.join(projectDir, 'studio.json');
+  if (fs.existsSync(configPath) && fs.statSync(configPath).isFile()) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') fileConfig = parsed;
+    } catch {
+      // Ignore malformed studio.json so the bridge still starts cleanly.
+    }
+  }
+
   const runner = resolveRunner(rawOptions);
   const cliBin = findThreeLiveCli(rawOptions.cliBin);
-  const buildCmd = rawOptions.buildCmd || null;
-  const checkCmd = rawOptions.checkCmd || null;
+  const buildCmd = rawOptions.buildCmd || fileConfig.buildCmd || null;
+  const checkCmd = rawOptions.checkCmd || fileConfig.checkCmd || null;
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
   const corsOrigin = rawOptions.corsOrigin || null;
   const engine = rawOptions.engine || 'node';
@@ -571,12 +592,30 @@ export function createBridgeServer(rawOptions = {}) {
   const compress = rawOptions.compress || 'none';
   const batchStatic = rawOptions.batchStatic || 'off';
   const assetDir = rawOptions.assetDir ? path.resolve(rawOptions.assetDir) : null;
-  const extraExports = Array.isArray(rawOptions.exports) ? rawOptions.exports : [];
-  const title = rawOptions.title || path.basename(projectDir);
-  const subtitle = rawOptions.subtitle || '';
+  const configExports = Array.isArray(fileConfig.exports) ? fileConfig.exports : [];
+  const extraExports = [...configExports, ...(Array.isArray(rawOptions.exports) ? rawOptions.exports : [])];
+  const title = rawOptions.title || fileConfig.title || path.basename(projectDir);
+  const subtitle = rawOptions.subtitle !== undefined ? rawOptions.subtitle : (fileConfig.subtitle || '');
+  const configCamera = fileConfig.camera && typeof fileConfig.camera === 'object' ? fileConfig.camera : {};
+  const cliCamera = {
+    orbit: rawOptions.cameraOrbit,
+    target: rawOptions.cameraTarget,
+    fieldOfView: rawOptions.fieldOfView,
+    minOrbit: rawOptions.minCameraOrbit,
+    maxOrbit: rawOptions.maxCameraOrbit,
+  };
+  const viewerConfig = fileConfig.viewer && typeof fileConfig.viewer === 'object' ? fileConfig.viewer : {};
 
-  let entryFile = rawOptions.entry ? toPosix(rawOptions.entry) : autoDetectEntry(projectDir);
-  let modelFile = rawOptions.model ? toPosix(rawOptions.model) : autoDetectModel(projectDir);
+  let entryFile = rawOptions.entry
+    ? toPosix(rawOptions.entry)
+    : fileConfig.entry
+      ? toPosix(fileConfig.entry)
+      : autoDetectEntry(projectDir);
+  let modelFile = rawOptions.model
+    ? toPosix(rawOptions.model)
+    : fileConfig.model
+      ? toPosix(fileConfig.model)
+      : autoDetectModel(projectDir);
   let latestChecks = null;
 
   const studioDir = path.join(projectDir, '.studio');
@@ -707,9 +746,12 @@ export function createBridgeServer(rawOptions = {}) {
         bytes: fileSize(path.join(projectDir, modelFile)),
       });
     }
+    const seenPaths = new Set();
     for (let i = 0; i < extraExports.length; i++) {
       const spec = extraExports[i];
       if (!spec || !spec.path) continue;
+      if (seenPaths.has(spec.path)) continue;
+      seenPaths.add(spec.path);
       let abs;
       try {
         abs = safeResolve(projectDir, spec.path);
@@ -733,6 +775,25 @@ export function createBridgeServer(rawOptions = {}) {
     const absModel = modelFile ? path.join(projectDir, modelFile) : null;
     const glbMeta = inspectGlbMetadata(absModel);
     const files = listProjectFiles(projectDir);
+    const co = glbMeta.cameraOptions || {};
+    const camera = {};
+    const orbit = cliCamera.orbit || configCamera.orbit || configCamera.cameraOrbit || co.cameraOrbit || '';
+    const target = cliCamera.target || configCamera.target || configCamera.cameraTarget || co.cameraTarget || '';
+    const fov = cliCamera.fieldOfView || configCamera.fieldOfView || co.fieldOfView || '';
+    const minOrbit = cliCamera.minOrbit || configCamera.minOrbit || configCamera.minCameraOrbit || co.minCameraOrbit || '';
+    const maxOrbit = cliCamera.maxOrbit || configCamera.maxOrbit || configCamera.maxCameraOrbit || co.maxCameraOrbit || '';
+    if (orbit) camera.orbit = orbit;
+    if (target) camera.target = target;
+    if (fov) camera.fieldOfView = fov;
+    if (minOrbit) camera.minOrbit = minOrbit;
+    if (maxOrbit) camera.maxOrbit = maxOrbit;
+    const viewerSolar = viewerConfig.solar && typeof viewerConfig.solar === 'object' ? viewerConfig.solar : null;
+    const mergedSolar = glbMeta.solar || viewerSolar
+      ? {...(glbMeta.solar || {}), ...(viewerSolar || {})}
+      : null;
+    const hasSolar = Boolean(
+      mergedSolar && typeof mergedSolar.latitude === 'number' && Number.isFinite(mergedSolar.latitude),
+    );
     return {
       title,
       subtitle,
@@ -742,8 +803,10 @@ export function createBridgeServer(rawOptions = {}) {
       glbUrl: activeGlbUrl(),
       meshCount: glbMeta.meshCount,
       triCount: glbMeta.triCount,
-      hasSolar: glbMeta.hasSolar,
-      solar: glbMeta.solar,
+      camera: Object.keys(camera).length ? camera : null,
+      viewer: Object.keys(viewerConfig).length ? viewerConfig : null,
+      hasSolar,
+      solar: hasSolar ? mergedSolar : null,
       hasBookmarks: glbMeta.hasBookmarks,
       bookmarkNames: glbMeta.bookmarkNames,
       layerNames: glbMeta.layerNames,

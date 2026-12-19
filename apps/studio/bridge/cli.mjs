@@ -26,6 +26,12 @@ Options:
   --model <file>                Prebuilt .glb file relative to project dir
   --title <text>                Project title shown in Studio
   --subtitle <text>             Project subtitle shown in Studio
+  --config <file>               Optional studio.json config (auto-loaded from project dir)
+  --camera-orbit <str>          Initial camera-orbit (e.g. "120deg 88.5deg 23.1m")
+  --camera-target <str>         Initial camera-target (e.g. "3.5m 3.2m 0.5m")
+  --field-of-view <str>         Initial field-of-view (e.g. "38deg")
+  --min-camera-orbit <str>      Minimum camera-orbit clamp
+  --max-camera-orbit <str>      Maximum camera-orbit clamp
   --host <host>                 Bind address (default: 127.0.0.1)
   --port <port>                 Bind port (default: 4310)
   --serve-static <dir>          Serve built Studio static bundle at /
@@ -76,6 +82,12 @@ function parseArgs(argv) {
       case '--model': opts.model = val; break;
       case '--title': opts.title = val; break;
       case '--subtitle': opts.subtitle = val; break;
+      case '--config': opts.config = val; break;
+      case '--camera-orbit': opts.cameraOrbit = val; break;
+      case '--camera-target': opts.cameraTarget = val; break;
+      case '--field-of-view': opts.fieldOfView = val; break;
+      case '--min-camera-orbit': opts.minCameraOrbit = val; break;
+      case '--max-camera-orbit': opts.maxCameraOrbit = val; break;
       case '--host': opts.host = val; break;
       case '--port':
         opts.port = Number(val);

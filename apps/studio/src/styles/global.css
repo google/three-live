@@ -25,6 +25,18 @@
   display: block;
 }
 
+.studio-loading-curtain {
+  position: fixed;
+  inset: 0;
+  background: #0d1016;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 8;
+  transition: opacity 240ms ease;
+  pointer-events: auto;
+}
+
 .studio-overlay-layer {
   position: fixed;
   inset: 0;
