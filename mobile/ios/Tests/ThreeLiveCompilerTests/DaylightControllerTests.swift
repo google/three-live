@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
 import XCTest
 @testable import ThreeLiveRuntime
 
@@ -1048,19 +1049,34 @@ final class DaylightControllerTests: XCTestCase {
     let bounceOffState = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0, preset: bounceOffPreset)
     XCTAssertEqual(bounceOffState.hemisphereIntensity, 0.0, accuracy: 1e-6)
 
-    // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped.
-    let metalDay = DaylightController.evaluateMaterialEnvIntensity(
-      transparent: false,
-      metallic: 1.0,
-      roughness: 0.15,
-      clearcoat: 0.0,
-      origEnvMapIntensity: 1.0,
-      explicitEnvMapIntensity: nil,
-      dielecEnv: 0.45,
-      daylightAmbientIntensity: noon.ambientIntensity,
-      glassEnvAttenuation: 1.0
+    // During daylight, opaque metals (brushed stainless & bare metal) inherit calibrated scene
+    // ambient IBL across all platforms (never decoupled even if a non-nil dielecEnv is passed).
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 0.85,
+        roughness: 0.27,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: 0.45,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
     )
-    XCTAssertEqual(metalDay ?? -1, noon.ambientIntensity, accuracy: 1e-5)
+    XCTAssertNil(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 1.0,
+        roughness: 0.15,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: 0.45,
+        daylightAmbientIntensity: noon.ambientIntensity,
+        glassEnvAttenuation: 1.0
+      )
+    )
     XCTAssertNil(
       DaylightController.evaluateMaterialEnvIntensity(
         transparent: false,
@@ -1087,5 +1103,64 @@ final class DaylightControllerTests: XCTestCase {
         glassEnvAttenuation: 1.0
       )
     )
+
+    // Studio mode (daylightAmbientIntensity == nil) still boosts opaque metals.
+    for de: Float in [0.32, 0.56] {
+      let expectedStainless: Float = de + (1.05 - de) * Float(pow(Double(0.85), 0.65))
+      let studioStainless = DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 0.85,
+        roughness: 0.27,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: de,
+        daylightAmbientIntensity: nil,
+        glassEnvAttenuation: 1.0
+      )
+      XCTAssertEqual(studioStainless ?? -1, expectedStainless, accuracy: 1e-5)
+
+      let studioBare = DaylightController.evaluateMaterialEnvIntensity(
+        transparent: false,
+        metallic: 1.0,
+        roughness: 0.15,
+        clearcoat: 0.0,
+        origEnvMapIntensity: 1.0,
+        explicitEnvMapIntensity: nil,
+        dielecEnv: de,
+        daylightAmbientIntensity: nil,
+        glassEnvAttenuation: 1.0
+      )
+      XCTAssertEqual(studioBare ?? -1, Float(1.05), accuracy: 1e-5)
+    }
+
+    // Clearcoat glass and explicit envMapIntensity still decouple during daylight and scale by dl * glassAtten.
+    let glassDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true,
+      metallic: 0.0,
+      roughness: 0.03,
+      clearcoat: 1.0,
+      origEnvMapIntensity: 1.0,
+      explicitEnvMapIntensity: nil,
+      dielecEnv: 0.45,
+      daylightAmbientIntensity: noon.ambientIntensity,
+      glassEnvAttenuation: 0.5
+    )
+    let expectedGlassDay: Float = 1.35 * noon.ambientIntensity * 0.5
+    XCTAssertEqual(glassDay ?? -1, expectedGlassDay, accuracy: 1e-5)
+
+    let explicitDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: false,
+      metallic: 0.85,
+      roughness: 0.27,
+      clearcoat: 0.0,
+      origEnvMapIntensity: 1.0,
+      explicitEnvMapIntensity: 1.45,
+      dielecEnv: 0.45,
+      daylightAmbientIntensity: noon.ambientIntensity,
+      glassEnvAttenuation: 0.5
+    )
+    let expectedExplicitDay: Float = 1.45 * noon.ambientIntensity * 0.5
+    XCTAssertEqual(explicitDay ?? -1, expectedExplicitDay, accuracy: 1e-5)
   }
 }

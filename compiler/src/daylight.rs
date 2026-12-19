@@ -2330,24 +2330,15 @@ pub fn evaluate_material_env_intensity(
     let cc = if clearcoat.is_finite() { clearcoat.clamp(0.0, 1.0) } else { 0.0 };
     let is_glass = transparent && cc >= 0.5 && roughness.is_finite() && roughness <= 0.15;
     if let Some(d) = dl {
-        if is_glass {
-            return Some(orig * (1.0 + 0.35 * cc) * d * glass_atten);
-        }
-        if let Some(de) = dielec_env.filter(|v| v.is_finite()) {
-            let metal = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
-            if !transparent && metal > 0.1 {
-                return Some(orig * (de + (1.0 - de) * metal.powf(0.65)) * d);
-            }
-        }
-        return None;
+        return if is_glass { Some(orig * (1.0 + 0.35 * cc) * d * glass_atten) } else { None };
     }
     if let Some(de) = dielec_env.filter(|v| v.is_finite()) {
+        if is_glass {
+            return Some(orig * de.max(1.0 + 0.35 * cc));
+        }
         let metal = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
         if !transparent && metal > 0.1 {
             return Some(orig * (de + (1.05 - de) * metal.powf(0.65)));
-        }
-        if is_glass {
-            return Some(orig * de.max(1.0 + 0.35 * cc));
         }
     }
     None
@@ -3749,21 +3740,37 @@ mod tests {
             "mid-afternoon vertical wall lit/shaded ratio should stay in outdoor >=3.0:1 band, got {wall_ratio:.2}:1"
         );
 
-        // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped to 0.45x.
-        let metal_day = evaluate_material_env_intensity(
-            false,
-            1.0,
-            0.15,
-            0.0,
-            1.0,
+        // During daylight, opaque metals (brushed stainless & bare metal) inherit calibrated scene
+        // ambient IBL across all platforms (never decoupled even if a non-None dielec_env is passed).
+        assert_eq!(
+            evaluate_material_env_intensity(
+                false,
+                0.85,
+                0.27,
+                0.0,
+                1.0,
+                None,
+                Some(0.45),
+                Some(noon.ambient_intensity),
+                1.0,
+            ),
             None,
-            Some(0.45),
-            Some(noon.ambient_intensity),
-            1.0,
+            "brushed stainless must inherit calibrated scene IBL during daylight"
         );
-        assert!(
-            metal_day.is_some_and(|v| (v - noon.ambient_intensity).abs() < 1e-5),
-            "opaque metal under damped daylight PMREM must retain 1.0x sky reflection, got {metal_day:?}"
+        assert_eq!(
+            evaluate_material_env_intensity(
+                false,
+                1.0,
+                0.15,
+                0.0,
+                1.0,
+                None,
+                Some(0.45),
+                Some(noon.ambient_intensity),
+                1.0,
+            ),
+            None,
+            "bare opaque metal must inherit calibrated scene IBL during daylight"
         );
         assert_eq!(
             evaluate_material_env_intensity(
@@ -3792,6 +3799,73 @@ mod tests {
                 1.0,
             ),
             None
+        );
+
+        // Studio mode (daylight_ambient = None) still boosts opaque metals against dimmed dielectrics.
+        for de in [0.32_f32, 0.56_f32] {
+            let expected_stainless = de + (1.05 - de) * 0.85_f32.powf(0.65);
+            let studio_stainless = evaluate_material_env_intensity(
+                false,
+                0.85,
+                0.27,
+                0.0,
+                1.0,
+                None,
+                Some(de),
+                None,
+                1.0,
+            );
+            assert!(
+                studio_stainless.is_some_and(|v| (v - expected_stainless).abs() < 1e-5),
+                "studio mode (de={de}) must boost brushed stainless to {expected_stainless}, got {studio_stainless:?}"
+            );
+            let studio_bare = evaluate_material_env_intensity(
+                false,
+                1.0,
+                0.15,
+                0.0,
+                1.0,
+                None,
+                Some(de),
+                None,
+                1.0,
+            );
+            assert!(
+                studio_bare.is_some_and(|v| (v - 1.05).abs() < 1e-5),
+                "studio mode (de={de}) must boost bare metal to 1.05, got {studio_bare:?}"
+            );
+        }
+
+        // Clearcoat glass and explicit envMapIntensity still decouple during daylight and honor glass_atten.
+        let glass_day = evaluate_material_env_intensity(
+            true,
+            0.0,
+            0.03,
+            1.0,
+            1.0,
+            None,
+            Some(0.45),
+            Some(noon.ambient_intensity),
+            0.5,
+        );
+        assert!(
+            glass_day.is_some_and(|v| (v - 1.35 * noon.ambient_intensity * 0.5).abs() < 1e-5),
+            "daylight clearcoat glass must decouple and scale by dl * glass_atten, got {glass_day:?}"
+        );
+        let explicit_day = evaluate_material_env_intensity(
+            false,
+            0.85,
+            0.27,
+            0.0,
+            1.0,
+            Some(1.45),
+            Some(0.45),
+            Some(noon.ambient_intensity),
+            0.5,
+        );
+        assert!(
+            explicit_day.is_some_and(|v| (v - 1.45 * noon.ambient_intensity * 0.5).abs() < 1e-5),
+            "daylight explicit envMapIntensity must decouple and scale by dl * glass_atten, got {explicit_day:?}"
         );
     }
 }

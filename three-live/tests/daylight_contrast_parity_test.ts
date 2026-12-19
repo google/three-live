@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import * as THREE from 'three';
-import {evaluateDaylightState} from '../src/daylight';
+import {evaluateDaylightState, evaluateMaterialEnvIntensity} from '../src/daylight';
 import {parseGLB} from '../src/glb-utils';
 import {
   installLightingRuntime,
@@ -446,15 +446,63 @@ async function run(): Promise<void> {
     view.dispose();
   }
 
-  // 5. Bare metals preserve full 1.0x outdoor sky reflections, clearcoat glass is NOT double-attenuated,
-  //    custom HDRI keeps metals on scene.environmentIntensity, and disabling daylight restores cleanly.
+  // 5. Daylight metal IBL parity: opaque metals (brushed stainless & bare metal) inherit calibrated
+  //    scene.environmentIntensity during daylight (envMap === null, no __tlOwnedEnvMap recompile),
+  //    studio mode still boosts metals cleanly and studio -> daylight detaches __tlOwnedEnvMap,
+  //    clearcoat glass & explicit extras.envMapIntensity stay decoupled during daylight and dim at dusk/night,
+  //    and custom HDRI + disabling daylight restore cleanly.
   {
+    const noonState = evaluateDaylightState(12, 145);
+    const duskState = evaluateDaylightState(18.25, 145);
+    const nightState = evaluateDaylightState(22.5, 145);
+
+    // Pure evaluateMaterialEnvIntensity checks across daylight vs studio
+    assert(
+      evaluateMaterialEnvIntensity(false, 0.85, 0.27, 0, 1, null, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 1) ===
+        null &&
+        evaluateMaterialEnvIntensity(false, 1.0, 0.15, 0, 1, null, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 1) ===
+          null &&
+        evaluateMaterialEnvIntensity(false, 0.85, 0.27, 0, 1, null, null, noonState.ambientIntensity, 1) === null,
+      'evaluateMaterialEnvIntensity returns null for brushed stainless & bare metal during daylight (even if dielecEnv is passed)',
+    );
+    for (const de of [0.32, 0.56]) {
+      const expStainless = de + (1.05 - de) * Math.pow(0.85, 0.65);
+      const studioStainless = evaluateMaterialEnvIntensity(false, 0.85, 0.27, 0, 1, null, de, null, 1);
+      const studioBare = evaluateMaterialEnvIntensity(false, 1.0, 0.15, 0, 1, null, de, null, 1);
+      assert(
+        studioStainless !== null &&
+          approx(studioStainless, expStainless, 1e-5) &&
+          studioBare !== null &&
+          approx(studioBare, 1.05, 1e-5),
+        `studio mode (dielecEnv=${de}) still boosts brushed stainless (${studioStainless?.toFixed(4)}) and bare metal (${studioBare?.toFixed(4)})`,
+      );
+    }
+    assert(
+      approx(
+        evaluateMaterialEnvIntensity(true, 0, 0.03, 1.0, 1, null, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 0.5)!,
+        1.35 * noonState.ambientIntensity * 0.5,
+        1e-5,
+      ) &&
+        approx(
+          evaluateMaterialEnvIntensity(false, 0.85, 0.27, 0, 1, 1.45, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 0.5)!,
+          1.45 * noonState.ambientIntensity * 0.5,
+          1e-5,
+        ),
+      'daylight clearcoat glass and explicit envMapIntensity remain decoupled and scale by dl * glassAtten',
+    );
+
     const srcScene = new THREE.Scene();
     const drywall = new THREE.Mesh(
       new THREE.BoxGeometry(2, 2, 0.2),
       new THREE.MeshStandardMaterial({name: 'MatteDrywall', color: 0xeae6df, roughness: 0.9, metalness: 0}),
     );
     drywall.name = 'Drywall';
+
+    const stainlessMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({name: 'BrushedStainless', color: 0xd4d8dc, roughness: 0.27, metalness: 0.85}),
+    );
+    stainlessMesh.name = 'BrushedStainlessMesh';
 
     const metalMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1),
@@ -485,25 +533,46 @@ async function run(): Promise<void> {
     const autoGlass = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.04), autoGlassMat);
     autoGlass.name = 'AutoGlassMesh';
 
-    srcScene.add(drywall, metalMesh, explicitGlass, autoGlass);
+    srcScene.add(drywall, stainlessMesh, metalMesh, explicitGlass, autoGlass);
     const glb = parseGLB(sceneToGLB(srcScene));
 
     const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {
       autoStart: false,
     } as any);
     const mock = makeMockPmrem();
+    const studioTex = new THREE.Texture();
+    studioTex.name = 'mockStudioPmrem';
     (view as any).pmremGenerator = mock.pmrem;
-    view.setSkyConfig({sky: 'atmospheric'});
-    view.setTimeOfDay('noon');
-    await view.loadGLBData(glb);
+    (view as any).defaultEnvTarget = {texture: studioTex, dispose() {}};
+    (view as any).scene.environment = studioTex;
 
+    // Start in authored studio mode (time-of-day="off"): verify opaque metals are boosted via __tlOwnedEnvMap
+    await view.loadGLBData(glb);
     const matOf = (name: string) =>
       ((view as any).meshObjects as THREE.Mesh[]).find((m) => m.name === name)?.material as THREE.MeshPhysicalMaterial;
     const dryM = matOf('Drywall');
+    const stainlessM = matOf('BrushedStainlessMesh');
     const metalM = matOf('BareMetalMesh');
     const expGlassM = matOf('ExplicitGlassMesh');
     const autoGlassM = matOf('AutoGlassMesh');
-    const noonState = evaluateDaylightState(12, 145);
+    const expectedStudioStainless = 0.56 + (1.05 - 0.56) * Math.pow(0.85, 0.65);
+
+    assert(
+      approx((view as any).scene.environmentIntensity, 0.56, 1e-4) &&
+        dryM.envMap === null &&
+        !dryM.userData.__tlOwnedEnvMap &&
+        stainlessM.envMap === studioTex &&
+        stainlessM.userData.__tlOwnedEnvMap === true &&
+        approx(stainlessM.envMapIntensity, expectedStudioStainless, 1e-3) &&
+        metalM.envMap === studioTex &&
+        metalM.userData.__tlOwnedEnvMap === true &&
+        approx(metalM.envMapIntensity, 1.05, 1e-3),
+      `studio mode (time-of-day="off") boosts brushed stainless (${stainlessM.envMapIntensity.toFixed(3)}) and bare metal (${metalM.envMapIntensity.toFixed(3)})`,
+    );
+
+    // Transition studio -> procedural daylight PMREM: opaque metals MUST detach __tlOwnedEnvMap cleanly
+    view.setSkyConfig({sky: 'atmospheric'});
+    view.setTimeOfDay('noon');
     const skyEnvTex = (view as any).daylightEnvTarget?.texture;
 
     assert(
@@ -513,32 +582,53 @@ async function run(): Promise<void> {
       'matte drywall inherits calibrated 0.45x scene.environmentIntensity with envMap === null',
     );
     assert(
-      metalM.envMap === skyEnvTex &&
-        metalM.userData.__tlOwnedEnvMap === true &&
-        approx(metalM.envMapIntensity, 1.0 * noonState.ambientIntensity, 1e-3),
-      `bare metal (metalness=1) keeps full 1.0 * ambientIntensity sky reflection under procedural PMREM (got ${metalM.envMapIntensity.toFixed(3)})`,
+      stainlessM.envMap === null &&
+        !stainlessM.userData.__tlOwnedEnvMap &&
+        approx(stainlessM.envMapIntensity, 1.0, 1e-4) &&
+        metalM.envMap === null &&
+        !metalM.userData.__tlOwnedEnvMap &&
+        approx(metalM.envMapIntensity, 1.0, 1e-4),
+      `studio -> daylight cleanly detaches __tlOwnedEnvMap on brushed stainless and bare metal so they inherit calibrated 0.45x scene.environmentIntensity`,
     );
     assert(
       expGlassM.envMap === skyEnvTex &&
+        expGlassM.userData.__tlOwnedEnvMap === true &&
         approx(expGlassM.envMapIntensity, 1.45 * noonState.ambientIntensity, 1e-3),
       `explicit clearcoat glass keeps full 1.45 * ambientIntensity without 0.45x double-attenuation (got ${expGlassM.envMapIntensity.toFixed(3)})`,
     );
     assert(
       autoGlassM.envMap === skyEnvTex &&
+        autoGlassM.userData.__tlOwnedEnvMap === true &&
         approx(autoGlassM.envMapIntensity, 1.35 * noonState.ambientIntensity, 1e-3),
       `auto clearcoat glass keeps full 1.35 * ambientIntensity without 0.45x double-attenuation (got ${autoGlassM.envMapIntensity.toFixed(3)})`,
     );
 
+    // Dusk & night dim clearcoat glass reflections cleanly while keeping opaque metals on scene.environmentIntensity
+    view.setTimeOfDay('dusk');
+    assert(
+      expGlassM.envMapIntensity < 1.45 * noonState.ambientIntensity &&
+        approx(expGlassM.envMapIntensity, 1.45 * duskState.ambientIntensity, 1e-2) &&
+        approx(autoGlassM.envMapIntensity, 1.35 * duskState.ambientIntensity, 1e-2) &&
+        stainlessM.envMap === null &&
+        !stainlessM.userData.__tlOwnedEnvMap &&
+        metalM.envMap === null &&
+        !metalM.userData.__tlOwnedEnvMap,
+      `dusk dims clearcoat glass reflections while keeping metals on calibrated scene.environmentIntensity (exp=${expGlassM.envMapIntensity.toFixed(3)}, auto=${autoGlassM.envMapIntensity.toFixed(3)})`,
+    );
+
     view.setTimeOfDay('night');
-    const nightState = evaluateDaylightState(22.5, 145);
     assert(
       expGlassM.envMapIntensity < 0.25 &&
         autoGlassM.envMapIntensity < 0.25 &&
-        approx(metalM.envMapIntensity, nightState.ambientIntensity, 1e-2),
-      `night dims glass and bare metal sky reflections smoothly (exp=${expGlassM.envMapIntensity.toFixed(3)}, auto=${autoGlassM.envMapIntensity.toFixed(3)}, metal=${metalM.envMapIntensity.toFixed(3)})`,
+        approx((view as any).scene.environmentIntensity, nightState.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE, 1e-4) &&
+        stainlessM.envMap === null &&
+        !stainlessM.userData.__tlOwnedEnvMap &&
+        metalM.envMap === null &&
+        !metalM.userData.__tlOwnedEnvMap,
+      `night dims glass reflections below 0.25 while opaque metals inherit dark calibrated scene.environmentIntensity (exp=${expGlassM.envMapIntensity.toFixed(3)}, auto=${autoGlassM.envMapIntensity.toFixed(3)})`,
     );
 
-    // Under custom environment-image, metal detaches __tlOwnedEnvMap and inherits full scene.environmentIntensity
+    // Under custom environment-image, opaque metals stay on envMap === null and inherit full scene.environmentIntensity
     view.setTimeOfDay('noon');
     const customTex = new THREE.Texture();
     customTex.name = 'customHdriForMetal';
@@ -548,9 +638,11 @@ async function run(): Promise<void> {
     (view as any).applyDaylight();
     assert(
       approx((view as any).scene.environmentIntensity, noonState.ambientIntensity) &&
+        stainlessM.envMap === null &&
+        !stainlessM.userData.__tlOwnedEnvMap &&
         metalM.envMap === null &&
         !metalM.userData.__tlOwnedEnvMap,
-      'under custom environment-image, bare metal keeps envMap === null and inherits full scene.environmentIntensity',
+      'under custom environment-image, opaque metals keep envMap === null and inherit full scene.environmentIntensity',
     );
 
     // Clear custom env back to procedural sky PMREM, then disable daylight completely and verify clean restore
@@ -559,8 +651,12 @@ async function run(): Promise<void> {
     (view as any).applyDaylight();
     assert(
       approx((view as any).scene.environmentIntensity, noonState.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE) &&
-        metalM.envMap === (view as any).daylightEnvTarget?.texture,
-      'restoring procedural sky PMREM re-enables 0.45x dielectric / 1.0x metal split',
+        stainlessM.envMap === null &&
+        !stainlessM.userData.__tlOwnedEnvMap &&
+        metalM.envMap === null &&
+        !metalM.userData.__tlOwnedEnvMap &&
+        expGlassM.envMap === (view as any).daylightEnvTarget?.texture,
+      'restoring procedural sky PMREM keeps opaque metals on calibrated 0.45x scene IBL and glass decoupled',
     );
 
     view.setTimeOfDay('off');
@@ -568,12 +664,17 @@ async function run(): Promise<void> {
     const studioEnvInt = (view as any).scene.environmentIntensity as number;
     assert(
       (view as any).daylightEnvTarget === null &&
-        Math.abs(studioEnvInt - 0.45) > 0.05 &&
-        (approx(studioEnvInt, 0.56, 1e-4) || approx(studioEnvInt, 1.0, 1e-4)),
-      `disabling daylight restores studio scene.environmentIntensity (got ${studioEnvInt.toFixed(3)}, not stuck at 0.45)`,
+        approx(studioEnvInt, 0.56, 1e-4) &&
+        stainlessM.envMap === studioTex &&
+        stainlessM.userData.__tlOwnedEnvMap === true &&
+        approx(stainlessM.envMapIntensity, expectedStudioStainless, 1e-3) &&
+        metalM.envMap === studioTex &&
+        metalM.userData.__tlOwnedEnvMap === true &&
+        approx(metalM.envMapIntensity, 1.05, 1e-3),
+      `disabling daylight restores authored studio scene.environmentIntensity=0.56 and studio metal boost (got envInt=${studioEnvInt.toFixed(3)})`,
     );
 
-    // Also verify external non-authored glTF restores full 1.0 scene.environmentIntensity & detaches metal __tlOwnedEnvMap
+    // Also verify external non-authored glTF keeps metals on calibrated 0.45x daylight IBL and restores 1.0 on off
     const extGlb = parseGLB(sceneToGLB(srcScene));
     if (extGlb.gltf?.asset) extGlb.gltf.asset.generator = 'ExternalExporter';
     const extView = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);
@@ -582,22 +683,28 @@ async function run(): Promise<void> {
     extView.setSkyConfig({sky: 'atmospheric'});
     extView.setTimeOfDay('noon');
     await extView.loadGLBData(extGlb);
+    const extStainless = ((extView as any).meshObjects as THREE.Mesh[]).find((m) => m.name === 'BrushedStainlessMesh')!
+      .material as THREE.MeshStandardMaterial;
     const extMetal = ((extView as any).meshObjects as THREE.Mesh[]).find((m) => m.name === 'BareMetalMesh')!
       .material as THREE.MeshStandardMaterial;
     assert(
-      approx((extView as any).scene.environmentIntensity, 0.45, 1e-3) &&
-        extMetal.userData.__tlOwnedEnvMap === true &&
-        approx(extMetal.envMapIntensity, 1.0, 1e-3),
-      'external glTF metal gets full 1.0x sky reflection under procedural daylight PMREM',
+      approx((extView as any).scene.environmentIntensity, noonState.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE, 1e-3) &&
+        extStainless.envMap === null &&
+        !extStainless.userData.__tlOwnedEnvMap &&
+        extMetal.envMap === null &&
+        !extMetal.userData.__tlOwnedEnvMap,
+      'external glTF metals inherit calibrated 0.45x scene.environmentIntensity without __tlOwnedEnvMap during procedural daylight PMREM',
     );
     extView.setTimeOfDay('off');
     extView.setSkyConfig({sky: null});
     assert(
       approx((extView as any).scene.environmentIntensity, 1.0, 1e-4) &&
+        extStainless.envMap === null &&
+        !extStainless.userData.__tlOwnedEnvMap &&
         extMetal.envMap === null &&
         !extMetal.userData.__tlOwnedEnvMap &&
         approx(extMetal.envMapIntensity, 1.0, 1e-4),
-      `disabling daylight on external glTF restores scene.environmentIntensity=1.0 and detaches metal __tlOwnedEnvMap (envInt=${(extView as any).scene.environmentIntensity}, owned=${extMetal.userData.__tlOwnedEnvMap})`,
+      `disabling daylight on external glTF restores scene.environmentIntensity=1.0 with envMap === null (envInt=${(extView as any).scene.environmentIntensity}, owned=${extMetal.userData.__tlOwnedEnvMap})`,
     );
     extView.dispose();
     view.dispose();
