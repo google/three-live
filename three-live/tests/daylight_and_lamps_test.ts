@@ -17,10 +17,13 @@ import {
   evaluateLampFactor,
   evaluateMaterialEnvIntensity,
   evaluateSkyDomeColor,
+  isDirectionalSunActive,
   isReflectiveClearcoatGlass,
   parseDaylightLampsMode,
   parseSunAzimuth,
   parseTimeOfDay,
+  resolveSolarEventTime,
+  SUN_ACTIVE_EPS,
 } from '../src/daylight';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
@@ -90,11 +93,77 @@ assert(golden.elevationDeg > 0 && golden.elevationDeg < 15, 'golden hour elevati
 assert(golden.sunColor[0] > golden.sunColor[2] + 0.25, 'golden hour sun is warm amber');
 
 assert(dusk.elevationDeg < 0 && dusk.elevationDeg > -10, 'dusk is in civil twilight');
+assert(dusk.sunIntensity === 0, 'dusk has zero synthetic directional intensity');
 assert(night.isNight, 'night sets isNight = true');
-assert(night.sunIntensity < 0.2, 'night moonlight intensity is low');
-assert(night.sunColor[2] > night.sunColor[0], 'night moonlight is cool blue-tinted');
+assert(night.sunIntensity === 0, 'night has zero synthetic moonlight intensity');
+assert(night.sunColor[2] > night.sunColor[0], 'night sunColor keeps cool blue tint for explicit overrides');
 assert(night.ambientIntensity < 0.2, 'night ambient intensity is dim');
-assert(night.lightDirection[1] > 0.3, 'night moonlight comes from elevated sky');
+assert(
+  night.lightDirection[1] === 0 &&
+    approx(Math.hypot(night.lightDirection[0], night.lightDirection[1], night.lightDirection[2]), 1, 1e-5),
+  'night lightDirection is unit-length on the horizon (no elevated opposite-azimuth moon)',
+);
+assert(
+  night.lightDirection[0] * night.sunDirection[0] + night.lightDirection[2] * night.sunDirection[2] > 0,
+  'night lightDirection preserves true solar azimuth (never flipped 180°)',
+);
+
+// 2b. Option A regression checks: dusk (-6°), blue-hour (-4.5°), night (-18°), nadir (-90°),
+//     sunrise/midday/sunset, and explicit MoodPreset.sunIntensity override.
+{
+  const sfSolar = {latitude: 37.7749, date: '2026-06-21'};
+  for (const ev of ['blue-hour', 'dusk', 'night'] as const) {
+    const h = resolveSolarEventTime(ev, sfSolar)!;
+    const st = evaluateDaylightState(h, 145, undefined, sfSolar);
+    const lLen = Math.hypot(st.lightDirection[0], st.lightDirection[1], st.lightDirection[2]);
+    const hDot = st.lightDirection[0] * st.sunDirection[0] + st.lightDirection[2] * st.sunDirection[2];
+    assert(st.sunIntensity === 0, `${ev} (${st.elevationDeg.toFixed(1)}°) sunIntensity === 0`);
+    assert(st.lightDirection[1] === 0, `${ev} lightDirection[1] === 0 (horizon-clamped, never underground)`);
+    assert(approx(lLen, 1, 1e-5), `${ev} lightDirection is unit length`);
+    assert(hDot > 0, `${ev} lightDirection preserves true solar azimuth (hDot=${hDot.toFixed(4)} > 0)`);
+  }
+
+  // Exact nadir (-90°): equinox equator midnight -> safe unit vector [0, 0, 1], no NaN/singularity.
+  const eqSolar = {latitude: 0, date: '2026-03-20'};
+  const nadirSt = evaluateDaylightState(0.0, 145, undefined, eqSolar);
+  assert(nadirSt.elevationDeg < -85, `equinox equator midnight near nadir (${nadirSt.elevationDeg.toFixed(2)}°)`);
+  assert(
+    nadirSt.lightDirection.every(Number.isFinite) &&
+      nadirSt.lightDirection[1] === 0 &&
+      approx(Math.hypot(nadirSt.lightDirection[0], nadirSt.lightDirection[1], nadirSt.lightDirection[2]), 1, 1e-5),
+    'nadir lightDirection stays finite unit-length on horizon',
+  );
+
+  // Above -1.5° (sunrise, midday, sunset): sunIntensity > 0 and lightDirection matches sunDirection when >= 0.
+  for (const ev of ['sunrise', 'midday', 'sunset'] as const) {
+    const h = resolveSolarEventTime(ev, sfSolar)!;
+    const st = evaluateDaylightState(h, 145, undefined, sfSolar);
+    assert(st.sunIntensity > 0, `${ev} (${st.elevationDeg.toFixed(2)}°) has sunIntensity > 0`);
+    if (st.sunDirection[1] >= 0) {
+      assert(
+        approx(st.lightDirection[0], st.sunDirection[0], 1e-6) &&
+          approx(st.lightDirection[1], st.sunDirection[1], 1e-6) &&
+          approx(st.lightDirection[2], st.sunDirection[2], 1e-6),
+        `${ev} lightDirection matches sunDirection`,
+      );
+    }
+  }
+
+  // Explicit MoodPreset.sunIntensity > 0 at night & dusk still lights with cool tint and true azimuth.
+  const nightOv = evaluateDaylightState(22.5, 145, {sunIntensity: 0.3}, sfSolar);
+  assert(approx(nightOv.sunIntensity, 0.3, 1e-6), 'explicit MoodPreset.sunIntensity override preserved at night');
+  assert(nightOv.sunColor[2] > nightOv.sunColor[0], 'explicit night override without sunColor gets cool tint');
+  assert(
+    nightOv.lightDirection[1] === 0 &&
+      nightOv.lightDirection[0] * nightOv.sunDirection[0] + nightOv.lightDirection[2] * nightOv.sunDirection[2] > 0,
+    'explicit night override uses horizon-clamped non-flipped solar azimuth',
+  );
+
+  assert(!isDirectionalSunActive(0), 'isDirectionalSunActive(0) is false');
+  assert(!isDirectionalSunActive(SUN_ACTIVE_EPS), 'isDirectionalSunActive(SUN_ACTIVE_EPS) is false');
+  assert(isDirectionalSunActive(SUN_ACTIVE_EPS + 1e-6), 'isDirectionalSunActive(>eps) is true');
+  assert(!isDirectionalSunActive(Number.NaN), 'isDirectionalSunActive(NaN) is false');
+}
 
 // 3. evaluateLampFactor policy & Hermite smoothstep
 const interiorTrait = parseLightingTrait({
@@ -224,6 +293,16 @@ const nightZenith = evaluateSkyDomeColor(0, 1, 0, nightSky);
 assert(
   nightZenith[2] < 0.25 && nightZenith[0] < 0.15,
   'night zenith is dark blue',
+);
+const nightHorizonAtLightDir = evaluateSkyDomeColor(
+  nightSky.lightDirection[0],
+  0.001,
+  nightSky.lightDirection[2],
+  nightSky,
+);
+assert(
+  nightHorizonAtLightDir[0] < 0.15 && nightHorizonAtLightDir[2] < 0.25,
+  'night horizon at solar azimuth has no synthetic moon disc/halo',
 );
 
 // Glass IBL & per-material envMapIntensity helper parity checks

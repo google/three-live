@@ -927,7 +927,7 @@ pub fn evaluate_sky_dome_color(
         smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
     };
     let day_w = smoothstep(-6.0, -1.0, elev);
-    let dir_vis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev));
+    let dir_vis = smoothstep(-2.0, 0.5, elev);
     let s_dir = state.sun_direction;
     let s_hlen = (f64::from(s_dir[0]).powi(2) + f64::from(s_dir[2]).powi(2)).sqrt();
     let (hlx, hlz) = if s_hlen > 1e-6 {
@@ -2170,6 +2170,14 @@ pub fn parse_mood_preset(
     })
 }
 
+/// Minimum directional `sun_intensity` considered active for lighting and shadow casting.
+pub const SUN_ACTIVE_EPS: f32 = 1e-4;
+
+/// Returns true when a directional solar/mood light intensity is active (`> SUN_ACTIVE_EPS`).
+pub fn is_directional_sun_active(sun_intensity: f32) -> bool {
+    sun_intensity.is_finite() && sun_intensity > SUN_ACTIVE_EPS
+}
+
 /// Evaluates physical solar elevation, light direction, color temperature, sky colors,
 /// and ambient intensity mirroring `daylight.ts::evaluateDaylightState`.
 pub fn evaluate_daylight_state(raw_hour: f64, raw_azimuth_deg: f64) -> DaylightState {
@@ -2215,22 +2223,27 @@ pub fn evaluate_daylight_state_with_solar(
     let s_len = (sx * sx + sy * sy + sz * sz).sqrt().max(1e-8);
     let sun_direction = [(sx / s_len) as f32, (sy / s_len) as f32, (sz / s_len) as f32];
     let is_night = elevation_deg < -4.0;
-    let light_direction = if is_night {
-        let mx = -sx;
-        let my = (-sy).max(0.35);
-        let mz = -sz;
-        let len = (mx * mx + my * my + mz * mz).sqrt().max(1e-8);
-        [(mx / len) as f32, (my / len) as f32, (mz / len) as f32]
-    } else {
+    let light_direction = if sun_direction[1] >= 0.0 {
         sun_direction
+    } else {
+        // Project onto the horizon preserving true solar azimuth (no 180° flip, no underground
+        // light, and no nadir singularity at -90°).
+        let hx = f64::from(sun_direction[0]);
+        let hz = f64::from(sun_direction[2]);
+        let h_len = hx.hypot(hz);
+        if h_len > 1e-6 {
+            [(hx / h_len) as f32, 0.0, (hz / h_len) as f32]
+        } else {
+            [0.0, 0.0, 1.0]
+        }
     };
 
     let solar_l = evaluate_solar_elevation_lighting(elevation_deg);
-    let moon_color = [0.55, 0.68, 0.92];
+    let night_tint_color = [0.55, 0.68, 0.92];
     let sun_color_64 =
-        lerp_rgb(moon_color, solar_l.sun_color, smoothstep(-6.0, -1.0, elevation_deg));
-    let moon_intensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevation_deg));
-    let base_sun_intensity = (solar_l.sun_intensity + moon_intensity) as f32;
+        lerp_rgb(night_tint_color, solar_l.sun_color, smoothstep(-6.0, -1.0, elevation_deg));
+    // No synthetic opposite-azimuth moonlight: solar_l.sun_intensity smoothly reaches 0 at <= -1.5°.
+    let base_sun_intensity = solar_l.sun_intensity as f32;
     let sky_zenith_64 = solar_l.sky_zenith;
     let sky_horizon_64 = solar_l.sky_horizon;
     let ground_64 = solar_l.ground_color;
@@ -2242,9 +2255,11 @@ pub fn evaluate_daylight_state_with_solar(
         sun_color_64[1] as f32,
         sun_color_64[2] as f32,
     ]);
-    let sun_scale = preset.and_then(|p| p.sun_intensity_scale).unwrap_or(1.0);
+    let raw_sun_scale = preset.and_then(|p| p.sun_intensity_scale).unwrap_or(1.0);
+    let sun_scale = if raw_sun_scale.is_finite() { raw_sun_scale.max(0.0) } else { 0.0 };
+    let raw_sun_intensity = preset.and_then(|p| p.sun_intensity).unwrap_or(base_sun_intensity);
     let sun_intensity =
-        preset.and_then(|p| p.sun_intensity).unwrap_or(base_sun_intensity) * sun_scale;
+        (if raw_sun_intensity.is_finite() { raw_sun_intensity.max(0.0) } else { 0.0 }) * sun_scale;
     let sky_zenith_color = preset.and_then(|p| p.sky_zenith_color).unwrap_or([
         sky_zenith_64[0] as f32,
         sky_zenith_64[1] as f32,
@@ -2577,19 +2592,23 @@ pub fn apply_daylight_to_scene(
         }
     }
 
-    // Inject physical solar/moon directional light + hemisphere sky fill (unless bounce_off zeroes it)
-    out.lights.push(Light3D {
-        light_type: "directional".to_string(),
-        color: state.sun_color,
-        intensity: state.sun_intensity,
-        position: [
-            state.light_direction[0] * 20.0,
-            state.light_direction[1] * 20.0,
-            state.light_direction[2] * 20.0,
-        ],
-        direction: Some(state.light_direction),
-        ..Default::default()
-    });
+    // Inject physical solar directional light only when active (> SUN_ACTIVE_EPS), followed by
+    // hemisphere sky fill (unless bounce_off zeroes it). Below the horizon, no directional light
+    // is injected unless an explicit MoodPreset.sun_intensity override activates it.
+    if is_directional_sun_active(state.sun_intensity) {
+        out.lights.push(Light3D {
+            light_type: "directional".to_string(),
+            color: state.sun_color,
+            intensity: state.sun_intensity,
+            position: [
+                state.light_direction[0] * 20.0,
+                state.light_direction[1] * 20.0,
+                state.light_direction[2] * 20.0,
+            ],
+            direction: Some(state.light_direction),
+            ..Default::default()
+        });
+    }
     // Always push the hemisphere light (with intensity 0.0 when bounce_off) so
     // the software renderer uses the explicit daylight hemisphere branch instead
     // of falling back to its default bright studio ambient + camera headlight.
@@ -3867,5 +3886,113 @@ mod tests {
             explicit_day.is_some_and(|v| (v - 1.45 * noon.ambient_intensity * 0.5).abs() < 1e-5),
             "daylight explicit envMapIntensity must decouple and scale by dl * glass_atten, got {explicit_day:?}"
         );
+    }
+
+    #[test]
+    fn no_synthetic_moonlight_or_directional_shadows_below_horizon() {
+        let sf_solar = SolarOptions {
+            latitude: 37.7749,
+            date: Some("2026-06-21".into()),
+            ..Default::default()
+        };
+
+        // Dusk (-6°), blue-hour (-4.5°), and night (-18°): sun_intensity == 0, horizon-clamped
+        // unit vector preserving true solar azimuth (no 180° flip), and NO directional light
+        // injected by apply_daylight_to_scene (only hemisphere + authored lamps).
+        for ev in ["blue-hour", "dusk", "night"] {
+            let h = resolve_solar_event_time(ev, Some(&sf_solar)).expect("solar event time");
+            let st = evaluate_daylight_state_with_solar(h, 145.0, None, Some(&sf_solar));
+            assert_eq!(
+                st.sun_intensity, 0.0,
+                "{ev} must have zero synthetic directional intensity"
+            );
+            assert_eq!(st.light_direction[1], 0.0, "{ev} light_direction must sit on horizon");
+            let len = (st.light_direction[0].powi(2)
+                + st.light_direction[1].powi(2)
+                + st.light_direction[2].powi(2))
+            .sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "{ev} light_direction must be unit length ({len})");
+            let h_dot = st.light_direction[0] * st.sun_direction[0]
+                + st.light_direction[2] * st.sun_direction[2];
+            assert!(
+                h_dot > 0.0,
+                "{ev} light_direction must preserve true solar azimuth (h_dot={h_dot})"
+            );
+            assert!(!is_directional_sun_active(st.sun_intensity));
+
+            let mut scene = SceneGraph { solar: Some(sf_solar.clone()), ..Default::default() };
+            scene.lights.push(Light3D {
+                light_type: "point".into(),
+                intensity: 2.0,
+                ..Default::default()
+            });
+            let (out, applied_st) =
+                apply_daylight_to_scene(&scene, ev, 145.0, DaylightLampsMode::Auto)
+                    .expect("apply_daylight_to_scene");
+            assert_eq!(applied_st.sun_intensity, 0.0);
+            let dir_count = out.lights.iter().filter(|l| l.light_type == "directional").count();
+            let hemi_count = out.lights.iter().filter(|l| l.light_type == "hemisphere").count();
+            assert_eq!(dir_count, 0, "{ev} must NOT inject a directional light");
+            assert_eq!(hemi_count, 1, "{ev} must still inject hemisphere light");
+        }
+
+        // Near-nadir (-90°) at equator equinox midnight: unit vector on horizon, no NaN/singularity.
+        let eq_solar =
+            SolarOptions { latitude: 0.0, date: Some("2026-03-20".into()), ..Default::default() };
+        let nadir = evaluate_daylight_state_with_solar(0.0, 145.0, None, Some(&eq_solar));
+        assert!(nadir.elevation_deg < -85.0);
+        assert!(nadir.light_direction.iter().all(|v| v.is_finite()));
+        assert_eq!(nadir.light_direction[1], 0.0);
+        let nadir_len = (nadir.light_direction[0].powi(2)
+            + nadir.light_direction[1].powi(2)
+            + nadir.light_direction[2].powi(2))
+        .sqrt();
+        assert!((nadir_len - 1.0).abs() < 1e-5);
+
+        // Above -1.5° (sunrise, midday, sunset): directional light IS injected with expected dir/intensity.
+        let base_scene = SceneGraph { solar: Some(sf_solar.clone()), ..Default::default() };
+        for ev in ["sunrise", "midday", "sunset"] {
+            let (out, st) =
+                apply_daylight_to_scene(&base_scene, ev, 145.0, DaylightLampsMode::Auto)
+                    .expect("apply_daylight_to_scene day");
+            assert!(st.sun_intensity > 0.0, "{ev} must have sun_intensity > 0");
+            assert!(is_directional_sun_active(st.sun_intensity));
+            let dir = out
+                .lights
+                .iter()
+                .find(|l| l.light_type == "directional")
+                .expect("daytime event must inject directional sun");
+            assert!((dir.intensity - st.sun_intensity).abs() < 1e-5);
+            assert_eq!(dir.direction, Some(st.light_direction));
+            if st.sun_direction[1] >= 0.0 {
+                assert_eq!(st.light_direction, st.sun_direction);
+            }
+        }
+
+        // Explicit MoodPreset.sun_intensity > 0 at night DOES inject directional light with
+        // intensity = 0.25, cool night tint, and non-flipped horizon direction.
+        let scene_ov = SceneGraph {
+            solar: Some(sf_solar.clone()),
+            moods: Some(serde_json::json!({
+                "moonlit": { "timeOfDay": "night", "sunIntensity": 0.25 }
+            })),
+            ..Default::default()
+        };
+        let (ov_out, ov_st) =
+            apply_daylight_to_scene(&scene_ov, "moonlit", 145.0, DaylightLampsMode::Auto)
+                .expect("apply_daylight_to_scene moonlit");
+        assert!((ov_st.sun_intensity - 0.25).abs() < 1e-6);
+        assert!(ov_st.sun_color[2] > ov_st.sun_color[0], "explicit night override keeps cool tint");
+        assert_eq!(ov_st.light_direction[1], 0.0);
+        let ov_hdot = ov_st.light_direction[0] * ov_st.sun_direction[0]
+            + ov_st.light_direction[2] * ov_st.sun_direction[2];
+        assert!(ov_hdot > 0.0, "explicit night override preserves true solar azimuth");
+        let ov_dir = ov_out
+            .lights
+            .iter()
+            .find(|l| l.light_type == "directional")
+            .expect("explicit MoodPreset.sun_intensity > 0 must inject directional light");
+        assert!((ov_dir.intensity - 0.25).abs() < 1e-6);
+        assert_eq!(ov_dir.direction, Some(ov_st.light_direction));
     }
 }

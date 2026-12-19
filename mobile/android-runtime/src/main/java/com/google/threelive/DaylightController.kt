@@ -1973,27 +1973,32 @@ class DaylightController {
         floatArrayOf((sx / sLen).toFloat(), (sy / sLen).toFloat(), (sz / sLen).toFloat())
       val isNight = elevationDeg < -4.0
       val lightDirection =
-        if (isNight) {
-          val mx = -sx
-          val my = max(0.35, -sy)
-          val mz = -sz
-          val mLen = hypot(hypot(mx, my), mz).let { if (it > 0.0) it else 1.0 }
-          floatArrayOf((mx / mLen).toFloat(), (my / mLen).toFloat(), (mz / mLen).toFloat())
-        } else {
+        if (sunDirection[1] >= 0f) {
           sunDirection.copyOf()
+        } else {
+          // Project onto the horizon preserving true solar azimuth (no 180° flip, no underground
+          // light, and no nadir singularity at -90°).
+          val hx = sunDirection[0].toDouble()
+          val hz = sunDirection[2].toDouble()
+          val hLen = hypot(hx, hz)
+          if (hLen > 1e-6) {
+            floatArrayOf((hx / hLen).toFloat(), 0f, (hz / hLen).toFloat())
+          } else {
+            floatArrayOf(0f, 0f, 1f)
+          }
         }
 
       val solarL = evaluateSolarElevationLighting(elevationDeg)
-      val moonColor = floatArrayOf(0.55f, 0.68f, 0.92f)
+      val nightTintColor = floatArrayOf(0.55f, 0.68f, 0.92f)
       val solarSunCol =
         floatArrayOf(
           solarL.sunColor[0].toFloat(),
           solarL.sunColor[1].toFloat(),
           solarL.sunColor[2].toFloat(),
         )
-      val baseSunColor = lerpRgb(moonColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
-      val moonIntensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevationDeg))
-      val baseSunIntensity = (solarL.sunIntensity + moonIntensity).toFloat()
+      val baseSunColor = lerpRgb(nightTintColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
+      // No synthetic opposite-azimuth moonlight: solarL.sunIntensity smoothly reaches 0 at <= -1.5°.
+      val baseSunIntensity = solarL.sunIntensity.toFloat()
       val baseSkyZenith =
         floatArrayOf(
           solarL.skyZenith[0].toFloat(),
@@ -2016,7 +2021,10 @@ class DaylightController {
 
       val bounceOff = preset?.bounceOff ?: false
       val sunColor = preset?.sunColor?.copyOf() ?: baseSunColor
-      val sunIntensity = (preset?.sunIntensity ?: baseSunIntensity) * (preset?.sunIntensityScale ?: 1.0f)
+      val sunScale = (preset?.sunIntensityScale ?: 1.0f).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+      val sunIntensity =
+        ((preset?.sunIntensity ?: baseSunIntensity).takeIf { it.isFinite() }?.coerceAtLeast(0f)
+          ?: 0f) * sunScale
       val skyZenithColor = preset?.skyZenithColor?.copyOf() ?: baseSkyZenith
       val skyHorizonColor = preset?.skyHorizonColor?.copyOf() ?: baseSkyHorizon
       val groundColor =
@@ -2135,7 +2143,7 @@ class DaylightController {
         if (state.sunsetGlow.isFinite()) clamp01(state.sunsetGlow.toDouble())
         else smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
       val dayW = smoothstep(-6.0, -1.0, elev)
-      val dirVis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev))
+      val dirVis = smoothstep(-2.0, 0.5, elev)
       val sDir = state.sunDirection
       val sHLen = hypot(sDir[0].toDouble(), sDir[2].toDouble())
       val hlx = if (sHLen > 1e-6) sDir[0].toDouble() / sHLen else 1.0
@@ -2369,6 +2377,13 @@ class DaylightController {
       val effSpecular = clamp01((0.5f * ratio * dlScale).toDouble()).toFloat()
       return floatArrayOf(effClearcoat, effSpecular)
     }
+
+    /** Minimum directional `sunIntensity` considered active for lighting and shadow casting. */
+    const val SUN_ACTIVE_EPS: Float = 1e-4f
+
+    /** Returns true when a directional solar/mood light intensity is active (`> 1e-4f`). */
+    fun isDirectionalSunActive(sunIntensity: Float): Boolean =
+      sunIntensity.isFinite() && sunIntensity > SUN_ACTIVE_EPS
 
     private fun clamp01(x: Double): Double = max(0.0, min(1.0, x))
 

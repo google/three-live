@@ -1985,24 +1985,28 @@ public final class DaylightController {
     let sunDirection = SIMD3<Float>(Float(sx * sInv), Float(sy * sInv), Float(sz * sInv))
     let isNight = elevationDeg < -4.0
     let lightDirection: SIMD3<Float>
-    if isNight {
-      let mx = -sx
-      let my = max(0.35, -sy)
-      let mz = -sz
-      let mLen = sqrt(mx * mx + my * my + mz * mz)
-      let inv = mLen > 0 ? 1.0 / mLen : 1.0
-      lightDirection = SIMD3<Float>(Float(mx * inv), Float(my * inv), Float(mz * inv))
-    } else {
+    if sunDirection.y >= 0 {
       lightDirection = sunDirection
+    } else {
+      // Project onto the horizon preserving true solar azimuth (no 180° flip, no underground
+      // light, and no lookAt colinear-up singularity at nadir -90°).
+      let hx = Double(sunDirection.x)
+      let hz = Double(sunDirection.z)
+      let hLen = sqrt(hx * hx + hz * hz)
+      if hLen > 1e-6 {
+        lightDirection = SIMD3<Float>(Float(hx / hLen), 0, Float(hz / hLen))
+      } else {
+        lightDirection = SIMD3<Float>(0, 0, 1)
+      }
     }
 
     let solarL = evaluateSolarElevationLighting(elevationDeg)
-    let moonColor = SIMD3<Float>(0.55, 0.68, 0.92)
+    let nightTintColor = SIMD3<Float>(0.55, 0.68, 0.92)
     let solarSunCol = SIMD3<Float>(
       Float(solarL.sunColor.x), Float(solarL.sunColor.y), Float(solarL.sunColor.z))
-    let baseSunColor = lerpRgb(moonColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
-    let moonIntensity = 0.12 * (1.0 - smoothstep(-8.0, -4.0, elevationDeg))
-    let baseSunIntensity = Float(solarL.sunIntensity + moonIntensity)
+    let baseSunColor = lerpRgb(nightTintColor, solarSunCol, smoothstep(-6.0, -1.0, elevationDeg))
+    // No synthetic opposite-azimuth moonlight: solarL.sunIntensity smoothly reaches 0 at <= -1.5°.
+    let baseSunIntensity = Float(solarL.sunIntensity)
     let baseSkyZenith = SIMD3<Float>(
       Float(solarL.skyZenith.x), Float(solarL.skyZenith.y), Float(solarL.skyZenith.z))
     let baseSkyHorizon = SIMD3<Float>(
@@ -2013,7 +2017,10 @@ public final class DaylightController {
 
     let bounceOff = preset?.bounceOff ?? false
     let sunColor = preset?.sunColor ?? baseSunColor
-    let sunIntensity = (preset?.sunIntensity ?? baseSunIntensity) * (preset?.sunIntensityScale ?? 1.0)
+    let rawSunScale = preset?.sunIntensityScale ?? 1.0
+    let sunScale = rawSunScale.isFinite ? max(0.0, rawSunScale) : 0.0
+    let rawSunIntensity = preset?.sunIntensity ?? baseSunIntensity
+    let sunIntensity = (rawSunIntensity.isFinite ? max(0.0, rawSunIntensity) : 0.0) * sunScale
     let skyZenithColor = preset?.skyZenithColor ?? baseSkyZenith
     let skyHorizonColor = preset?.skyHorizonColor ?? baseSkyHorizon
     let groundColor = preset?.groundColor ?? (bounceOff ? SIMD3<Float>(0, 0, 0) : baseGround)
@@ -2127,7 +2134,7 @@ public final class DaylightController {
       ? clamp01(Double(state.sunsetGlow))
       : smoothstep(-14.0, -1.0, elev) * (1.0 - smoothstep(4.0, 22.0, elev))
     let dayW = smoothstep(-6.0, -1.0, elev)
-    let dirVis = clamp01((1.0 - smoothstep(-8.0, -4.0, elev)) + smoothstep(-2.0, 0.5, elev))
+    let dirVis = smoothstep(-2.0, 0.5, elev)
     let sDir = state.sunDirection
     let sHLen = sqrt(Double(sDir.x) * Double(sDir.x) + Double(sDir.z) * Double(sDir.z))
     let hlx = sHLen > 1e-6 ? Double(sDir.x) / sHLen : 1.0
@@ -2339,6 +2346,22 @@ public final class DaylightController {
     let ratio = min(2.0, target / sceneEnv)
     let effSpecular = Float(clamp01(Double(0.5 * ratio * dlScale)))
     return (clearcoat: effClearcoat, specular: effSpecular)
+  }
+
+  /// Minimum directional `sunIntensity` considered active for lighting and shadow casting.
+  public static let sunActiveEps: Float = 1e-4
+
+  /// Returns true when a directional solar/mood light intensity is active (`> 1e-4`).
+  public static func isDirectionalSunActive(sunIntensity: Float) -> Bool {
+    sunIntensity.isFinite && sunIntensity > sunActiveEps
+  }
+
+  /// Returns true when the directional solar/mood light should cast shadows.
+  public static func shouldCastDirectionalShadow(
+    sunIntensity: Float,
+    shadowsDisabled: Bool
+  ) -> Bool {
+    !shadowsDisabled && isDirectionalSunActive(sunIntensity: sunIntensity)
   }
 
   private static func clamp01(_ x: Double) -> Double {

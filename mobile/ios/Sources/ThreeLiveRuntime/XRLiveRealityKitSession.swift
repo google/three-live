@@ -772,28 +772,32 @@
         let effectiveExp = state.exposure ?? exp
         let scale = max(0.0, effectiveExp.isFinite ? effectiveExp : 1.0)
 
-        let sun = DirectionalLight()
-        sun.light.intensity = max(0, state.sunIntensity * 900) * scale
-        sun.light.color = XRPlatformColor(
-          red: Self.srgbComponent(state.sunColor.x),
-          green: Self.srgbComponent(state.sunColor.y),
-          blue: Self.srgbComponent(state.sunColor.z),
-          alpha: 1.0)
         let shadowsDisabled = shadowMapsMode == .off
         let sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
-        if !shadowsDisabled {
-          let span = max(5.0, max(1.0, sceneRadius) * 1.6)
-          let mapSize = sceneRadius > 8.0 ? 2048 : 1024
-          let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-            frustumHalfExtent: span, mapSize: mapSize)
-          var shadow = DirectionalLightComponent.Shadow()
-          shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
-            normalBiasMeters: normalBias, isExplicit: false)
-          sun.shadow = shadow
+        if DaylightController.isDirectionalSunActive(sunIntensity: state.sunIntensity) {
+          let sun = DirectionalLight()
+          sun.light.intensity = max(0, state.sunIntensity * 900) * scale
+          sun.light.color = XRPlatformColor(
+            red: Self.srgbComponent(state.sunColor.x),
+            green: Self.srgbComponent(state.sunColor.y),
+            blue: Self.srgbComponent(state.sunColor.z),
+            alpha: 1.0)
+          if DaylightController.shouldCastDirectionalShadow(
+            sunIntensity: state.sunIntensity, shadowsDisabled: shadowsDisabled)
+          {
+            let span = max(5.0, max(1.0, sceneRadius) * 1.6)
+            let mapSize = sceneRadius > 8.0 ? 2048 : 1024
+            let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+              frustumHalfExtent: span, mapSize: mapSize)
+            var shadow = DirectionalLightComponent.Shadow()
+            shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+              normalBiasMeters: normalBias, isExplicit: false)
+            sun.shadow = shadow
+          }
+          let sunPos = state.lightDirection * 6.0
+          sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
+          container.addChild(sun)
         }
-        let sunPos = state.lightDirection * 6.0
-        sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
-        container.addChild(sun)
 
         let skyOpts = daylightController.effectiveSkyOptions()
         if state.hemisphereIntensity > 0 {

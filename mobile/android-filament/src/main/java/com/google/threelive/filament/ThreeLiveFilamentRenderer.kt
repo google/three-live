@@ -2211,6 +2211,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         lm.setIntensity(fillInstance, if (useStudioLights) FILL_LUX else 0f)
       }
     }
+    val daylightSunActive =
+      if (timeOfDayActive) {
+        com.google.threelive.DaylightController.isDirectionalSunActive(
+          daylightController.evaluate()?.sunIntensity ?: 0f
+        )
+      } else {
+        false
+      }
     if (sunInstance != 0) {
       val sunCasts =
         sunShadowCasterEnabled(
@@ -2218,6 +2226,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           timeOfDayActive = timeOfDayActive,
           hasScenePunctualLights = hasScenePunctualLights,
           hasExplicitShadowCasters = shadowLights.isNotEmpty(),
+          daylightSunActive = daylightSunActive,
         )
       lm.setShadowCaster(sunInstance, sunCasts)
       val sceneRadius =
@@ -2735,12 +2744,31 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     tslBuffersByIndex = emptyArray()
     tslUsesFilamat = BooleanArray(0)
     val timeOfDayActive = daylightController.isActive
+    val daylightSunActive =
+      if (timeOfDayActive) {
+        com.google.threelive.DaylightController.isDirectionalSunActive(
+          daylightController.evaluate()?.sunIntensity ?: 0f
+        )
+      } else {
+        false
+      }
     val sunInstance = engine.lightManager.getInstance(sunEntity)
     if (sunInstance != 0) {
       if (!timeOfDayActive) {
+        engine.lightManager.setColor(sunInstance, 1f, 0.99f, 0.97f)
         engine.lightManager.setIntensity(sunInstance, SUN_LUX)
+        engine.lightManager.setDirection(sunInstance, -0.5f, -1.0f, -0.8f)
       }
-      engine.lightManager.setShadowCaster(sunInstance, shadowMapsMode != "off")
+      engine.lightManager.setShadowCaster(
+        sunInstance,
+        sunShadowCasterEnabled(
+          shadowsDisabled = shadowMapsMode == "off",
+          timeOfDayActive = timeOfDayActive,
+          hasScenePunctualLights = false,
+          hasExplicitShadowCasters = false,
+          daylightSunActive = daylightSunActive,
+        ),
+      )
     }
     val fillInstance = engine.lightManager.getInstance(fillLightEntity)
     if (fillInstance != 0 && !timeOfDayActive) {
@@ -3110,8 +3138,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       camera.setExposure(16f, 1f / 125f, 100f * exp)
     }
     if (sunInst != 0) {
+      val sunActive =
+        com.google.threelive.DaylightController.isDirectionalSunActive(state.sunIntensity)
       lm.setColor(sunInst, state.sunColor[0], state.sunColor[1], state.sunColor[2])
-      lm.setIntensity(sunInst, SUN_LUX * (state.sunIntensity / 2.8f))
+      lm.setIntensity(sunInst, if (sunActive) SUN_LUX * (state.sunIntensity / 2.8f) else 0f)
       lm.setDirection(
         sunInst,
         -state.lightDirection[0],
@@ -3318,9 +3348,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       timeOfDayActive: Boolean,
       hasScenePunctualLights: Boolean,
       hasExplicitShadowCasters: Boolean,
+      daylightSunActive: Boolean = true,
     ): Boolean =
       !shadowsDisabled &&
-        (timeOfDayActive || (!hasScenePunctualLights && !hasExplicitShadowCasters))
+        ((timeOfDayActive && daylightSunActive) ||
+          (!timeOfDayActive && !hasScenePunctualLights && !hasExplicitShadowCasters))
 
     /**
      * Scales Three.js-authored `KHR_lights_punctual` intensities into Filament's Sunny-16

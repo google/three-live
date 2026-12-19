@@ -278,25 +278,70 @@ async function run(): Promise<void> {
       `twilight/night curves remain smooth without jumps (max jumps env=${maxEnvJump.toFixed(4)}, hemi=${maxHemiJump.toFixed(4)}, sun=${maxSunJump.toFixed(4)})`,
     );
 
-    // Civil twilight (~18.15 -> -2.9 deg): sunIntensity === 0
+    // Civil twilight (~18.15 -> -2.9 deg): sunIntensity === 0, sun hidden & non-shadow-casting
     view.setTimeOfDay(18.15);
     assert(
-      sun.intensity === 0,
-      `civil twilight (~-2.9 deg) zeroes daylightSun.intensity (got ${sun.intensity})`,
+      sun.intensity === 0 && sun.visible === false && sun.castShadow === false,
+      `civil twilight (~-2.9 deg) zeroes & hides daylightSun (int=${sun.intensity}, vis=${sun.visible}, cast=${sun.castShadow})`,
     );
 
-    // Deep night (22.5): dim ambient/hemi and soft moonlight
+    // Deep night (22.5): dim ambient/hemi and zero synthetic directional moonlight / shadows
     view.setTimeOfDay('night');
     assert(
-      scene.environmentIntensity < 0.08 && hemi.intensity < 0.03 && sun.intensity > 0 && sun.intensity < 0.2,
-      `night lighting stays dark & crisp (env=${scene.environmentIntensity.toFixed(3)}, hemi=${hemi.intensity.toFixed(3)}, sun=${sun.intensity.toFixed(3)})`,
+      scene.environmentIntensity < 0.08 &&
+        hemi.intensity < 0.03 &&
+        sun.intensity === 0 &&
+        sun.visible === false &&
+        sun.castShadow === false,
+      `night lighting has zero directional sun & shadows (env=${scene.environmentIntensity.toFixed(3)}, hemi=${hemi.intensity.toFixed(3)}, sun=${sun.intensity.toFixed(3)}, vis=${sun.visible}, cast=${sun.castShadow})`,
     );
 
-    // bounceOff: true zeroes daylightHemi.intensity
+    // Toggling shadow-maps / calling syncShadowState at dusk/night MUST NOT re-enable sun.castShadow
+    for (const tod of ['dusk', 'night'] as const) {
+      view.setTimeOfDay(tod);
+      view.shadowMaps = 'off';
+      view.shadowMaps = 'pcss';
+      view.shadowMaps = 'pcf';
+      view.setShadow(1.0);
+      getSharedRegistry().lightingRuntimeHost?.syncShadowState(view, true, 3, 16, false);
+      assert(
+        sun.visible === false && sun.intensity === 0 && sun.castShadow === false,
+        `toggling shadow-maps at ${tod} keeps daylightSun hidden & non-shadow-casting (vis=${sun.visible}, int=${sun.intensity}, cast=${sun.castShadow})`,
+      );
+    }
+
+    // Above -1.5° (sunrise, midday, sunset): sun.visible === true and sun.castShadow === true
+    for (const h of [6.1, 12.0, 17.9]) {
+      view.setTimeOfDay(h);
+      assert(
+        sun.visible === true && sun.intensity > 0 && sun.castShadow === true,
+        `daytime hour=${h} enables daylightSun & shadow casting (vis=${sun.visible}, int=${sun.intensity.toFixed(3)}, cast=${sun.castShadow})`,
+      );
+    }
+
+    // Explicit MoodPreset.sunIntensity > 0 override at night still lights and casts shadows
+    // with horizon-clamped non-flipped solar azimuth.
+    view.setMood({timeOfDay: 'night', sunIntensity: 0.35});
+    const ovState = evaluateDaylightState(22.5, 145, {sunIntensity: 0.35});
+    const center = (view as any).bounds.center as [number, number, number];
+    const relX = sun.position.x - center[0];
+    const relY = sun.position.y - center[1];
+    const relZ = sun.position.z - center[2];
+    const azDot = relX * ovState.sunDirection[0] + relZ * ovState.sunDirection[2];
+    assert(
+      sun.visible === true &&
+        approx(sun.intensity, 0.35 * WEB_DAYLIGHT_SUN_SCALE, 1e-4) &&
+        sun.castShadow === true &&
+        approx(relY, 0, 1e-4) &&
+        azDot > 0,
+      `explicit MoodPreset.sunIntensity at night enables sun & shadow with horizon-clamped true azimuth (vis=${sun.visible}, int=${sun.intensity.toFixed(3)}, cast=${sun.castShadow}, relY=${relY.toFixed(4)}, azDot=${azDot.toFixed(4)})`,
+    );
+
+    // bounceOff: true zeroes daylightHemi.intensity (and dusk keeps sun off)
     view.setMood({timeOfDay: 'dusk', bounceOff: true});
     assert(
-      hemi.intensity === 0,
-      `bounceOff: true keeps daylightHemi.intensity === 0 (got ${hemi.intensity})`,
+      hemi.intensity === 0 && sun.visible === false && sun.castShadow === false,
+      `bounceOff: true at dusk keeps daylightHemi.intensity === 0 and sun inactive (hemi=${hemi.intensity}, vis=${sun.visible}, cast=${sun.castShadow})`,
     );
     view.dispose();
   }

@@ -169,7 +169,7 @@ export interface SkyRenderOptions {
   readonly groundColor: readonly [number, number, number];
   readonly sunColor: readonly [number, number, number];
   readonly sunDir: readonly [number, number, number];
-  /** True solar unit direction for azimuth-aligned twilight glow (even when `sunDir` flips to moon). */
+  /** True solar unit direction for azimuth-aligned twilight glow. */
   readonly solarDir?: readonly [number, number, number];
   /** Optional explicit twilight glow factor `[0, 1]`; defaults to continuous elevation curve. */
   readonly sunsetGlow?: number;
@@ -394,7 +394,7 @@ export interface MoodPreset {
   readonly sunAzimuth?: number;
   /** Optional lamp-switching policy override (`auto | all-punctual | on | off`). */
   readonly daylightLamps?: DaylightLampsMode;
-  /** Linear RGB directional sun/moon color override. */
+  /** Linear RGB directional light color override. */
   readonly sunColor?: readonly [number, number, number];
   /** Linear RGB sky zenith color override. */
   readonly skyZenithColor?: readonly [number, number, number];
@@ -476,9 +476,9 @@ export interface DaylightState {
   readonly sunAzimuthDeg: number;
   /** Solar elevation angle in degrees (`-75..+75`). */
   readonly elevationDeg: number;
-  /** Unit vector from origin toward the active directional light (sun or moon). */
+  /** Unit vector from origin toward the directional sun (horizon-clamped at true solar azimuth when below horizon). */
   readonly lightDirection: readonly [number, number, number];
-  /** True when the sun is below `-4°` and directional light falls back to moonlight. */
+  /** True when the sun is below `-4°` (night / late civil twilight; directional sun intensity is 0 unless overridden by a mood preset). */
   readonly isNight: boolean;
   /** Linear RGB directional light color. */
   readonly sunColor: readonly [number, number, number];
@@ -510,7 +510,7 @@ export interface DaylightState {
   readonly solarElevationDeg: number;
   /** Solar compass azimuth in degrees (alias of `sunAzimuthDeg`, `[0, 360)`). */
   readonly solarAzimuthDeg: number;
-  /** True right-handed unit vector toward the sun (even when `isNight` flips `lightDirection` to moonlight). */
+  /** True right-handed unit vector toward the sun (including negative Y below the horizon). */
   readonly sunDirection: readonly [number, number, number];
   /** Continuous solar correlated color temperature in Kelvin (`1850..6200`). */
   readonly sunColorTempK: number;
@@ -524,6 +524,14 @@ export interface DaylightState {
   readonly skyAmbientFactor: number;
   /** Per-mood `MOZ_lightmap` intensity multiplier (`0..10`, default `1`). */
   readonly lightMapIntensityScale: number;
+}
+
+/** Minimum directional `sunIntensity` considered active for lighting and shadow casting. */
+export const SUN_ACTIVE_EPS = 1e-4;
+
+/** Returns true when a directional solar/mood light intensity is active (`> SUN_ACTIVE_EPS`). */
+export function isDirectionalSunActive(sunIntensity: number): boolean {
+  return Number.isFinite(sunIntensity) && sunIntensity > SUN_ACTIVE_EPS;
 }
 
 function clamp01(x: number): number {
@@ -1594,27 +1602,25 @@ export function evaluateDaylightState(
   const sunDirection: [number, number, number] = [sx / sLen, sy / sLen, sz / sLen];
   const isNight = elevationDeg < -4;
   let lightDirection: [number, number, number];
-  if (isNight) {
-    // Elevated opposite-azimuth moonlight so night scenes keep gentle form definition.
-    const mx = -sx;
-    const my = Math.max(0.35, -sy);
-    const mz = -sz;
-    const mLen = Math.hypot(mx, my, mz) || 1;
-    lightDirection = [mx / mLen, my / mLen, mz / mLen];
-  } else {
+  if (sunDirection[1] >= 0) {
     lightDirection = [sunDirection[0], sunDirection[1], sunDirection[2]];
+  } else {
+    // Project onto the horizon preserving true solar azimuth (no 180° flip, no underground light,
+    // and no lookAt colinear-up singularity at nadir -90°).
+    const hLen = Math.hypot(sunDirection[0], sunDirection[2]);
+    lightDirection =
+      hLen > 1e-6 ? [sunDirection[0] / hLen, 0, sunDirection[2] / hLen] : [0, 0, 1];
   }
 
   const solarL = evaluateSolarElevationLighting(elevationDeg);
-  const moonColor: [number, number, number] = [0.55, 0.68, 0.92];
+  const nightTintColor: [number, number, number] = [0.55, 0.68, 0.92];
   const baseSunColor = lerpRgb(
-    moonColor,
+    nightTintColor,
     solarL.sunColor,
     smoothstep(-6, -1, elevationDeg),
   );
-  // Smoothly extinguish moonlight before directional flip at -4° so directional irradiance never pops.
-  const moonIntensity = 0.12 * (1 - smoothstep(-8, -4, elevationDeg));
-  const baseSunIntensity = solarL.sunIntensity + moonIntensity;
+  // No synthetic opposite-azimuth moonlight: solarL.sunIntensity smoothly reaches 0 at <= -1.5°.
+  const baseSunIntensity = solarL.sunIntensity;
   const baseSkyZenith: [number, number, number] = [
     solarL.skyZenith[0],
     solarL.skyZenith[1],
@@ -1637,12 +1643,18 @@ export function evaluateDaylightState(
   const sunColor: [number, number, number] = preset?.sunColor
     ? [preset.sunColor[0], preset.sunColor[1], preset.sunColor[2]]
     : baseSunColor;
+  const rawSunScale = preset?.sunIntensityScale;
   const sunScale =
-    preset?.sunIntensityScale !== undefined ? preset.sunIntensityScale : 1;
-  const sunIntensity =
-    (preset?.sunIntensity !== undefined
+    rawSunScale !== undefined
+      ? (Number.isFinite(rawSunScale) ? Math.max(0, rawSunScale) : 0)
+      : 1;
+  const rawSunIntensity =
+    preset?.sunIntensity !== undefined
       ? preset.sunIntensity
-      : baseSunIntensity) * sunScale;
+      : baseSunIntensity;
+  const sunIntensity =
+    (Number.isFinite(rawSunIntensity) ? Math.max(0, rawSunIntensity) : 0) *
+    sunScale;
   const skyZenithColor: [number, number, number] = preset?.skyZenithColor
     ? [
         preset.skyZenithColor[0],
@@ -1798,7 +1810,7 @@ export function evaluateSkyDomeColor(
   const sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2];
   const clampedDot = sunDot > 0 ? sunDot : 0;
   const dayW = smoothstep(-6, -1, elev);
-  const dirVis = (1 - smoothstep(-8, -4, elev)) + smoothstep(-2, 0.5, elev);
+  const dirVis = smoothstep(-2, 0.5, elev);
   const halo = Math.pow(clampedDot, 24 - 10 * dayW) * (0.25 + 0.2 * dayW);
   const disc = smoothstep(0.9992, 0.99985, sunDot) * (1.2 + 3.3 * dayW);
   const boost = (halo + disc) * clamp01(dirVis);
@@ -2318,7 +2330,7 @@ export function renderEquirectangularSkyRGBA(opts: SkyRenderOptions): Uint8Array
     : smoothstep(-14, -1, elev) * (1 - smoothstep(4, 22, elev));
   const dayW = smoothstep(-6, -1, elev);
   const starFade = smoothstep(-5, -14, elev);
-  const dirVis = clamp01((1 - smoothstep(-8, -4, elev)) + smoothstep(-2, 0.5, elev));
+  const dirVis = smoothstep(-2, 0.5, elev);
   const twilightFade = fin(opts.elevationDeg)
     ? smoothstep(-12, -6, opts.elevationDeg)
     : night

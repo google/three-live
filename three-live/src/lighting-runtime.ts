@@ -38,6 +38,7 @@ import {
   evaluateLampFactor,
   evaluateSolarElevationLighting,
   hasExplicitLightMoodOverride,
+  isDirectionalSunActive,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
@@ -69,6 +70,7 @@ import {
   resolveSolarEventTime,
   shouldMuteAuthoredDirectionalLight,
   solveSolarEvents,
+  SUN_ACTIVE_EPS,
   tryParseLightMapRole,
   type DaylightState,
   type FogOptions,
@@ -1076,7 +1078,10 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
   );
   const hasEnv = Boolean(viewer.scene?.environment);
   if (st.sun) {
-    st.sun.intensity = state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE;
+    const sunActive = isDirectionalSunActive(state.sunIntensity);
+    st.sun.visible = sunActive;
+    st.sun.intensity = sunActive ? state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE : 0;
+    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunActive;
   }
   if (st.hemi) {
     st.hemi.intensity =
@@ -1938,6 +1943,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const r = Math.max(viewer.bounds.radius, 1);
     const dist = Math.max(8, r * 3);
     const c = viewer.bounds.center;
+    const sunActive = isDirectionalSunActive(state.sunIntensity);
+    st.sun.visible = sunActive;
     st.sun.position.set(
       c[0] + state.lightDirection[0] * dist,
       c[1] + state.lightDirection[1] * dist,
@@ -1946,7 +1953,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.sun.target.position.set(c[0], c[1], c[2]);
     st.sun.target.updateMatrixWorld();
     st.sun.color.setRGB(state.sunColor[0], state.sunColor[1], state.sunColor[2]);
-    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled);
+    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunActive;
     const sunMapSize = viewer.getShadowMapSize();
     ctx.applySms(st.sun, sunMapSize);
     const shadowCam = st.sun.shadow.camera;
@@ -2230,9 +2237,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   },
 
   syncShadowState(viewer, enabled, radius, blurSamples, shaderDirty) {
-    const sun = viewerStates.get(viewer)?.sun;
+    const st = viewerStates.get(viewer);
+    const sun = st?.sun;
     if (!sun) return;
-    sun.castShadow = enabled;
+    const sunActive = Boolean(st.lastState && isDirectionalSunActive(st.lastState.sunIntensity));
+    sun.visible = sunActive;
+    sun.castShadow = enabled && sunActive;
     sun.shadow.radius = radius;
     sun.shadow.blurSamples = blurSamples;
     if (shaderDirty && sun.shadow.map) {
@@ -2347,6 +2357,7 @@ export {
   formatHourHHMM,
   formatSolarSeason,
   hasExplicitLightMoodOverride,
+  isDirectionalSunActive,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
@@ -2377,6 +2388,7 @@ export {
   resolveSolarEventTime,
   shouldMuteAuthoredDirectionalLight,
   solveSolarEvents,
+  SUN_ACTIVE_EPS,
   tryParseLightMapRole,
   type DaylightControlsCallbacks,
   type DaylightControlsHandle,

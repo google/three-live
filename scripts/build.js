@@ -2477,6 +2477,8 @@ async function buildThreeLive() {
       'export declare function hasExplicitLightMoodOverride(role: string | null | undefined, perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined, moodName: string | null | undefined, preset: MoodPreset | null | undefined): boolean;',
       'export declare function shouldMuteAuthoredDirectionalLight(isDirectional: boolean, role: string | null | undefined, perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined, moodName: string | null | undefined, preset: MoodPreset | null | undefined): boolean;',
       'export declare function resolveEffectiveLightForMood(baseline: LightBaseline, role: string | null | undefined, perLightMoods: Readonly<Record<string, MoodLightOverride>> | null | undefined, moodName: string | null | undefined, preset: MoodPreset | null | undefined, globalLampFactor?: number, globalDecay?: number | null): ResolvedLightState;',
+      'export declare const SUN_ACTIVE_EPS: number;',
+      'export declare function isDirectionalSunActive(sunIntensity: number): boolean;',
       'export declare function evaluateDaylightState(rawHour: number, rawAzimuthDeg?: number, preset?: MoodPreset | null, solar?: SolarOptions | null): DaylightState;',
       'export declare function evaluateLampFactor(elevationDeg: number, mode: DaylightLampsMode, trait?: Record<string, any> | null): number;',
       '',

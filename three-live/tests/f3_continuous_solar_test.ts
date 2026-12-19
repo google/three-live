@@ -23,7 +23,7 @@
  *     ordering, < 0.01° round-trip vs computeSolarPosition, polar day/night & white nights
  *     with zero NaN in resolveSolarEventTime.
  *  4. True-solar-azimuth-aligned twilight sunsetGlow in evaluateSkyDomeColor and
- *     renderEquirectangularSkyRGBA (including at -5° when lightDirection is moonlight).
+ *     renderEquirectangularSkyRGBA (including at -4.5° blue-hour when below horizon).
  *  5. Symbolic event re-resolution on solar-date / solar-latitude change + live-scrub
  *     PMREM throttle (~150 ms) + trailing/explicit flushIbl + skyBuf reuse + shadow update.
  *  6. Opt-in daylight-controls floating UI pill (mock DOM: mount, compact mode, zero
@@ -130,7 +130,7 @@ function assertVec3Close(
 console.log('=== Testing F3: Continuous Physical Solar Lighting ===');
 
 // ---------------------------------------------------------------------------
-// 1. C^1 Continuity sweep across [-90°, +90°] + Kelvin & moonlight transitions
+// 1. C^1 Continuity sweep across [-90°, +90°] + Kelvin & twilight transitions
 // ---------------------------------------------------------------------------
 {
   const step = 0.25;
@@ -241,17 +241,21 @@ console.log('=== Testing F3: Continuous Physical Solar Lighting ===');
   assertClose(evaluateSolarElevationLighting(-12).skyAmbientFactor, 0.06, 1e-6, 'skyAmbientFactor floor is 0.06 at -12°');
   assertClose(evaluateSolarElevationLighting(20).skyAmbientFactor, 1.0, 1e-6, 'skyAmbientFactor ceiling is 1.0 at +20°');
 
-  // Directional irradiance (sunIntensity * lightDirection) is continuous across the -4° moonlight handoff.
+  // Directional irradiance (sunIntensity * lightDirection) is continuous across sunset/twilight and stays 0 below -1.5°.
   const solarEq: SolarOptions = {latitude: 0, date: '2026-03-20'};
   const evM4 = solveSolarEvents(0, '2026-03-20');
-  // Sample finely around -4° (between blueHour -4.5° and sunset -0.833°).
+  // Sample finely around sunset (-0.833°) through dusk (-6°).
   const hStart = evM4.sunset!;
   const hEnd = evM4.dusk!;
   let maxIrrJump = 0;
   let maxM4Jump = 0;
+  let allBelowZero = true;
   let prevSt = evaluateDaylightState(hStart, 145, undefined, solarEq);
   for (let i = 1; i <= 80; i++) {
     const curSt = evaluateDaylightState(hStart + ((hEnd - hStart) * i) / 80, 145, undefined, solarEq);
+    if (curSt.solarElevationDeg <= -1.5 && curSt.sunIntensity !== 0) {
+      allBelowZero = false;
+    }
     for (let c = 0; c < 3; c++) {
       const pIrr = prevSt.sunIntensity * prevSt.lightDirection[c];
       const cIrr = curSt.sunIntensity * curSt.lightDirection[c];
@@ -264,8 +268,8 @@ console.log('=== Testing F3: Continuous Physical Solar Lighting ===');
     prevSt = curSt;
   }
   assert(
-    maxIrrJump < 0.02 && maxM4Jump < 0.002,
-    `directional irradiance continuous across -4° moonlight transition (max=${maxIrrJump.toFixed(5)}, @-4°=${maxM4Jump.toFixed(5)})`,
+    maxIrrJump < 0.02 && maxM4Jump === 0 && allBelowZero,
+    `directional irradiance continuous across twilight and identically 0 below -1.5° (max=${maxIrrJump.toFixed(5)}, @-4°=${maxM4Jump.toFixed(5)}, belowZero=${allBelowZero})`,
   );
 
   // evaluateLampFactor uses continuous autoLampFactor for untagged all-punctual fixtures.
@@ -459,13 +463,19 @@ console.log('=== Testing F3: Continuous Physical Solar Lighting ===');
 }
 
 // ---------------------------------------------------------------------------
-// 4. Azimuth-aligned twilight sunsetGlow (including below -4° moonlight flip)
+// 4. Azimuth-aligned twilight sunsetGlow (including below -4° where lightDirection is horizon-clamped)
 // ---------------------------------------------------------------------------
 {
   const solar: SolarOptions = {latitude: 37.7749, date: '2026-06-21'};
-  const blueHr = resolveSolarEventTime('blue-hour', solar)!; // -4.5°: isNight=true, lightDir flipped!
+  const blueHr = resolveSolarEventTime('blue-hour', solar)!; // -4.5°: isNight=true, sunIntensity=0, lightDir horizon-clamped
   const blueSt = evaluateDaylightState(blueHr, 145, undefined, solar);
-  assert(blueSt.isNight && blueSt.sunsetGlow > 0.75, `blue-hour isNight with strong sunsetGlow (${blueSt.sunsetGlow.toFixed(3)})`);
+  assert(
+    blueSt.isNight &&
+      blueSt.sunIntensity === 0 &&
+      blueSt.lightDirection[1] === 0 &&
+      blueSt.sunsetGlow > 0.75,
+    `blue-hour isNight with zero sunIntensity, horizon-clamped lightDirection, and strong sunsetGlow (${blueSt.sunsetGlow.toFixed(3)})`,
+  );
   // Direction toward true sun azimuth at slight elevation vs exact opposite azimuth.
   const [sx, , sz] = blueSt.sunDirection;
   const hLen = Math.hypot(sx, sz) || 1;
