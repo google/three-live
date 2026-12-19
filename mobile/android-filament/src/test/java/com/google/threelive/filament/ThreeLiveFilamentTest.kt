@@ -365,8 +365,14 @@ class ThreeLiveFilamentTest {
     assertFalse(ThreeLiveFilamentRenderer.studioLightsEnabled(false, true))
     assertFalse(ThreeLiveFilamentRenderer.studioLightsEnabled(true, true))
 
-    // Sun shadow casting stays active during daylight even when scene punctual lights exist.
-    assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, true, true))
+    // Sun shadow casting stays active during daytime even when scene punctual lights exist,
+    // and stays OFF during dusk/night (daylightSunActive = false) even with 0 punctual lights
+    // (no studio fallback leak!).
+    assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, true, true, true))
+    assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, false, false, true))
+    assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, false, false, false))
+    assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, true, true, false))
+    assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(true, true, false, false, true))
     assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, false, false, false))
     assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, false, true, false))
     assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(true, true, false, false))

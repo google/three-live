@@ -43,9 +43,81 @@ final class DaylightControllerTests: XCTestCase {
 
     let night = DaylightController.evaluateDaylightState(hour: 22.5, sunAzimuthDeg: 145.0)
     XCTAssertTrue(night.isNight)
-    XCTAssertLessThan(night.sunIntensity, 0.2)
+    XCTAssertEqual(night.sunIntensity, 0.0, accuracy: 1e-6)
     XCTAssertGreaterThan(night.sunColor.z, night.sunColor.x)
-    XCTAssertGreaterThan(night.lightDirection.y, 0.3)
+    XCTAssertEqual(night.lightDirection.y, 0.0, accuracy: 1e-6)
+    let nightLen =
+      (night.lightDirection.x * night.lightDirection.x
+        + night.lightDirection.y * night.lightDirection.y
+        + night.lightDirection.z * night.lightDirection.z).squareRoot()
+    XCTAssertEqual(nightLen, 1.0, accuracy: 1e-5)
+    let nightHDot = night.lightDirection.x * night.sunDirection.x
+      + night.lightDirection.z * night.sunDirection.z
+    XCTAssertGreaterThan(nightHDot, 0.0)
+  }
+
+  func testNoSyntheticMoonlightOrDirectionalShadowsBelowHorizon() {
+    func vecLen(_ v: SIMD3<Float>) -> Float {
+      (v.x * v.x + v.y * v.y + v.z * v.z).squareRoot()
+    }
+    let sfSolar = XRSolarOptions(latitude: 37.7749, date: "2026-06-21")
+    for ev in ["blue-hour", "dusk", "night"] {
+      let h = DaylightController.resolveSolarEventTime(ev, solar: sfSolar)!
+      let st = DaylightController.evaluateDaylightState(
+        hour: h, sunAzimuthDeg: 145.0, preset: nil, solar: sfSolar)
+      XCTAssertEqual(st.sunIntensity, 0.0, accuracy: 1e-6, "\(ev) sunIntensity must be 0")
+      XCTAssertEqual(st.lightDirection.y, 0.0, accuracy: 1e-6, "\(ev) lightDirection.y must be 0")
+      XCTAssertEqual(vecLen(st.lightDirection), 1.0, accuracy: 1e-5, "\(ev) unit length")
+      let hDot = st.lightDirection.x * st.sunDirection.x + st.lightDirection.z * st.sunDirection.z
+      XCTAssertGreaterThan(hDot, 0.0, "\(ev) preserves true solar azimuth")
+      XCTAssertFalse(DaylightController.isDirectionalSunActive(sunIntensity: st.sunIntensity))
+      XCTAssertFalse(
+        DaylightController.shouldCastDirectionalShadow(
+          sunIntensity: st.sunIntensity, shadowsDisabled: false))
+    }
+
+    // Near-nadir (-90°): equinox equator midnight produces safe unit horizon vector.
+    let eqSolar = XRSolarOptions(latitude: 0.0, date: "2026-03-20")
+    let nadir = DaylightController.evaluateDaylightState(
+      hour: 0.0, sunAzimuthDeg: 145.0, preset: nil, solar: eqSolar)
+    XCTAssertLessThan(nadir.elevationDeg, -85.0)
+    XCTAssertTrue(nadir.lightDirection.x.isFinite && nadir.lightDirection.y.isFinite && nadir.lightDirection.z.isFinite)
+    XCTAssertEqual(nadir.lightDirection.y, 0.0, accuracy: 1e-6)
+    XCTAssertEqual(vecLen(nadir.lightDirection), 1.0, accuracy: 1e-5)
+
+    // Midday & sunset (above -1.5°): directional sun and shadows active unless shadowsDisabled.
+    for ev in ["midday", "sunset"] {
+      let h = DaylightController.resolveSolarEventTime(ev, solar: sfSolar)!
+      let st = DaylightController.evaluateDaylightState(
+        hour: h, sunAzimuthDeg: 145.0, preset: nil, solar: sfSolar)
+      XCTAssertGreaterThan(st.sunIntensity, 0.0)
+      XCTAssertTrue(DaylightController.isDirectionalSunActive(sunIntensity: st.sunIntensity))
+      XCTAssertTrue(
+        DaylightController.shouldCastDirectionalShadow(
+          sunIntensity: st.sunIntensity, shadowsDisabled: false))
+      XCTAssertFalse(
+        DaylightController.shouldCastDirectionalShadow(
+          sunIntensity: st.sunIntensity, shadowsDisabled: true))
+    }
+
+    // Explicit MoodPreset(sunIntensity: 0.2) at night activates sun + shadow with cool tint & true azimuth.
+    let nightPreset = MoodPreset(sunIntensity: 0.2)
+    let ov = DaylightController.evaluateDaylightState(
+      hour: 22.5, sunAzimuthDeg: 145.0, preset: nightPreset, solar: sfSolar)
+    XCTAssertEqual(ov.sunIntensity, 0.2, accuracy: 1e-6)
+    XCTAssertGreaterThan(ov.sunColor.z, ov.sunColor.x)
+    XCTAssertEqual(ov.lightDirection.y, 0.0, accuracy: 1e-6)
+    XCTAssertGreaterThan(
+      ov.lightDirection.x * ov.sunDirection.x + ov.lightDirection.z * ov.sunDirection.z, 0.0)
+    XCTAssertTrue(DaylightController.isDirectionalSunActive(sunIntensity: ov.sunIntensity))
+    XCTAssertTrue(
+      DaylightController.shouldCastDirectionalShadow(
+        sunIntensity: ov.sunIntensity, shadowsDisabled: false))
+    XCTAssertFalse(
+      DaylightController.shouldCastDirectionalShadow(
+        sunIntensity: ov.sunIntensity, shadowsDisabled: true))
+    XCTAssertFalse(DaylightController.isDirectionalSunActive(sunIntensity: Float.nan))
+    XCTAssertFalse(DaylightController.isDirectionalSunActive(sunIntensity: DaylightController.sunActiveEps))
   }
 
   func testLampFactorRespectsAutoAndAllPunctual() {

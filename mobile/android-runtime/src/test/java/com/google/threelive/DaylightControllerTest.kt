@@ -53,9 +53,74 @@ class DaylightControllerTest {
 
     val night = DaylightController.evaluateDaylightState(22.5, 145.0)
     assertTrue(night.isNight)
-    assertTrue(night.sunIntensity < 0.2f)
+    assertEquals(0.0f, night.sunIntensity, 1e-6f)
     assertTrue(night.sunColor[2] > night.sunColor[0])
-    assertTrue(night.lightDirection[1] > 0.3f)
+    assertEquals(0.0f, night.lightDirection[1], 1e-6f)
+    val nightLen =
+      kotlin.math.sqrt(
+        (night.lightDirection[0] * night.lightDirection[0] +
+          night.lightDirection[1] * night.lightDirection[1] +
+          night.lightDirection[2] * night.lightDirection[2]).toDouble()
+      )
+    assertEquals(1.0, nightLen, 1e-5)
+    val nightHDot =
+      night.lightDirection[0] * night.sunDirection[0] +
+        night.lightDirection[2] * night.sunDirection[2]
+    assertTrue(nightHDot > 0f)
+  }
+
+  @Test
+  fun noSyntheticMoonlightOrDirectionalShadowsBelowHorizon() {
+    val sfSolar = SolarOptions(latitude = 37.7749, date = "2026-06-21")
+    for (ev in listOf("blue-hour", "dusk", "night")) {
+      val h = DaylightController.resolveSolarEventTime(ev, sfSolar)!!
+      val st = DaylightController.evaluateDaylightState(h, 145.0, null, sfSolar)
+      assertEquals(0.0f, st.sunIntensity, 1e-6f)
+      assertEquals(0.0f, st.lightDirection[1], 1e-6f)
+      val len =
+        kotlin.math.sqrt(
+          (st.lightDirection[0] * st.lightDirection[0] +
+            st.lightDirection[1] * st.lightDirection[1] +
+            st.lightDirection[2] * st.lightDirection[2]).toDouble()
+        )
+      assertEquals(1.0, len, 1e-5)
+      val hDot = st.lightDirection[0] * st.sunDirection[0] + st.lightDirection[2] * st.sunDirection[2]
+      assertTrue("$ev must preserve true solar azimuth", hDot > 0f)
+      assertFalse(DaylightController.isDirectionalSunActive(st.sunIntensity))
+    }
+
+    // Near-nadir (-90 deg): equinox equator midnight produces safe unit horizon vector.
+    val eqSolar = SolarOptions(latitude = 0.0, date = "2026-03-20")
+    val nadir = DaylightController.evaluateDaylightState(0.0, 145.0, null, eqSolar)
+    assertTrue(nadir.elevationDeg < -85.0)
+    assertTrue(nadir.lightDirection.all { it.isFinite() })
+    assertEquals(0.0f, nadir.lightDirection[1], 1e-6f)
+    val nadirLen =
+      kotlin.math.sqrt(
+        (nadir.lightDirection[0] * nadir.lightDirection[0] +
+          nadir.lightDirection[1] * nadir.lightDirection[1] +
+          nadir.lightDirection[2] * nadir.lightDirection[2]).toDouble()
+      )
+    assertEquals(1.0, nadirLen, 1e-5)
+
+    // Midday & sunset (above -1.5 deg): directional sun active.
+    for (ev in listOf("midday", "sunset")) {
+      val h = DaylightController.resolveSolarEventTime(ev, sfSolar)!!
+      val st = DaylightController.evaluateDaylightState(h, 145.0, null, sfSolar)
+      assertTrue(st.sunIntensity > 0f)
+      assertTrue(DaylightController.isDirectionalSunActive(st.sunIntensity))
+    }
+
+    // Explicit MoodPreset.sunIntensity > 0 at night activates sun with cool tint and true azimuth.
+    val ov =
+      DaylightController.evaluateDaylightState(22.5, 145.0, MoodPreset(sunIntensity = 0.25f), sfSolar)
+    assertEquals(0.25f, ov.sunIntensity, 1e-6f)
+    assertTrue(ov.sunColor[2] > ov.sunColor[0])
+    assertEquals(0.0f, ov.lightDirection[1], 1e-6f)
+    assertTrue(ov.lightDirection[0] * ov.sunDirection[0] + ov.lightDirection[2] * ov.sunDirection[2] > 0f)
+    assertTrue(DaylightController.isDirectionalSunActive(ov.sunIntensity))
+    assertFalse(DaylightController.isDirectionalSunActive(Float.NaN))
+    assertFalse(DaylightController.isDirectionalSunActive(DaylightController.SUN_ACTIVE_EPS))
   }
 
   @Test
