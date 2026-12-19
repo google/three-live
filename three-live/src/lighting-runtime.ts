@@ -1069,7 +1069,7 @@ function nowTimestampMs(): number {
 }
 
 // tslint:disable-next-line:no-any
-function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): boolean {
+function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): void {
   const hasCustomEnv = Boolean(ctx.ce() || ctx.he());
   const usingSkyPmrem = Boolean(
     !hasCustomEnv && st.envTgt && viewer.scene?.environment === st.envTgt.texture,
@@ -1088,7 +1088,6 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
       ? state.ambientIntensity * WEB_DAYLIGHT_PMREM_ENV_SCALE
       : state.ambientIntensity;
   }
-  return usingSkyPmrem;
 }
 
 // tslint:disable-next-line:no-any
@@ -1149,7 +1148,7 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
       applyDaylightRigIntensities(viewer, st, st.lastState, c);
     }
     invalidateMeter(st);
-    c.applyEnv(WEB_DAYLIGHT_PMREM_ENV_SCALE, c.es());
+    c.applyEnv(null, c.es());
     prevEnv?.dispose();
     c.invMirrors();
     viewer.requestRender();
@@ -2074,13 +2073,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       setDaylightSkyDomeVisible(st, false);
     }
     scheduleDaylightPmremBake(viewer, st, T);
-    const usingSkyPmrem = applyDaylightRigIntensities(viewer, st, state, ctx);
-    ctx.applyEnv(
-      usingSkyPmrem ? WEB_DAYLIGHT_PMREM_ENV_SCALE : null,
-      state.ambientIntensity,
-      false,
-      state.glassEnvAttenuation,
-    );
+    applyDaylightRigIntensities(viewer, st, state, ctx);
+    ctx.applyEnv(null, state.ambientIntensity, false, state.glassEnvAttenuation);
 
     // tslint:disable-next-line:no-any
     const meshByName = new Map<string, any>();

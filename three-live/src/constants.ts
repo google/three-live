@@ -151,14 +151,14 @@ export function evaluateMaterialEnvIntensity(
   const orig = Number.isFinite(origEnv) ? Math.max(0, origEnv) : 1;
   const cc = Number.isFinite(clearcoat) ? clamp01(clearcoat) : 0;
   const isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness);
-  const hasDielec = dielecEnv !== null && Number.isFinite(dielecEnv);
-  if (isGlass) {
-    if (dl !== null) return orig * (1 + 0.35 * cc) * dl * glassAtten;
-    if (hasDielec) return orig * Math.max(dielecEnv, 1 + 0.35 * cc);
-  } else if (hasDielec && !transparent) {
+  if (dl !== null) {
+    return isGlass ? orig * (1 + 0.35 * cc) * dl * glassAtten : null;
+  }
+  if (dielecEnv !== null && Number.isFinite(dielecEnv)) {
+    if (isGlass) return orig * Math.max(dielecEnv, 1 + 0.35 * cc);
     const metal = Number.isFinite(metallic) ? clamp01(metallic) : 0;
-    if (metal > 0.1) {
-      return orig * (dielecEnv + ((dl !== null ? 1 : 1.05) - dielecEnv) * Math.pow(metal, 0.65)) * (dl ?? 1);
+    if (!transparent && metal > 0.1) {
+      return orig * (dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65));
     }
   }
   return null;

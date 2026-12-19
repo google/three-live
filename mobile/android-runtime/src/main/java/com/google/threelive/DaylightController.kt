@@ -2329,26 +2329,16 @@ class DaylightController {
       val cc = if (clearcoat.isFinite()) clamp01(clearcoat.toDouble()).toFloat() else 0f
       val isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness)
       if (dlScale != null) {
-        if (isGlass) {
-          return orig * (1.0f + 0.35f * cc) * dlScale * glassAtten
-        }
-        if (dielecEnv != null && dielecEnv.isFinite() && !transparent) {
-          val metal = if (metallic.isFinite()) clamp01(metallic.toDouble()).toFloat() else 0f
-          if (metal > 0.1f) {
-            val factor = dielecEnv + (1.0f - dielecEnv) * metal.toDouble().pow(0.65).toFloat()
-            return orig * factor * dlScale
-          }
-        }
-        return null
+        return if (isGlass) orig * (1.0f + 0.35f * cc) * dlScale * glassAtten else null
       }
       if (dielecEnv != null && dielecEnv.isFinite()) {
+        if (isGlass) {
+          val factor = max(dielecEnv, 1.0f + 0.35f * cc)
+          return orig * factor
+        }
         val metal = if (metallic.isFinite()) clamp01(metallic.toDouble()).toFloat() else 0f
         if (!transparent && metal > 0.1f) {
           val factor = dielecEnv + (1.05f - dielecEnv) * metal.toDouble().pow(0.65).toFloat()
-          return orig * factor
-        }
-        if (isGlass) {
-          val factor = max(dielecEnv, 1.0f + 0.35f * cc)
           return orig * factor
         }
       }

@@ -2304,26 +2304,16 @@ public final class DaylightController {
     let isGlass = isReflectiveClearcoatGlass(
       transparent: transparent, clearcoat: cc, roughness: roughness)
     if let dl = dlScale {
-      if isGlass {
-        return orig * (1.0 + 0.35 * cc) * dl * glassAtten
-      }
-      if let dEnv = dielecEnv, dEnv.isFinite, !transparent {
-        let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
-        if metal > 0.1 {
-          let factor = dEnv + (1.0 - dEnv) * Float(pow(Double(metal), 0.65))
-          return orig * factor * dl
-        }
-      }
-      return nil
+      return isGlass ? orig * (1.0 + 0.35 * cc) * dl * glassAtten : nil
     }
     if let dEnv = dielecEnv, dEnv.isFinite {
+      if isGlass {
+        let factor = max(dEnv, 1.0 + 0.35 * cc)
+        return orig * factor
+      }
       let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
       if !transparent && metal > 0.1 {
         let factor = dEnv + (1.05 - dEnv) * Float(pow(Double(metal), 0.65))
-        return orig * factor
-      }
-      if isGlass {
-        let factor = max(dEnv, 1.0 + 0.35 * cc)
         return orig * factor
       }
     }

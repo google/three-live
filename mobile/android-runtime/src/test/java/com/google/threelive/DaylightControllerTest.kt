@@ -1115,8 +1115,22 @@ class DaylightControllerTest {
     val bounceOffState = DaylightController.evaluateDaylightState(12.0, 145.0, bounceOffPreset)
     assertEquals(0f, bounceOffState.hemisphereIntensity, 1e-6f)
 
-    // Bare opaque metals preserve full 1.0x daylight sky reflections when dielectric PMREM is damped.
-    val metalDay =
+    // During daylight, opaque metals (brushed stainless & bare metal) inherit calibrated scene
+    // ambient IBL across all platforms (never decoupled even if a non-null dielecEnv is passed).
+    assertNull(
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = false,
+        metallic = 0.85f,
+        roughness = 0.27f,
+        clearcoat = 0.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = null,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 1.0f,
+      )
+    )
+    assertNull(
       DaylightController.evaluateMaterialEnvIntensity(
         transparent = false,
         metallic = 1.0f,
@@ -1128,8 +1142,7 @@ class DaylightControllerTest {
         daylightAmbientIntensity = noon.ambientIntensity,
         glassEnvAttenuation = 1.0f,
       )
-    assertNotNull(metalDay)
-    assertEquals(noon.ambientIntensity, metalDay!!, 1e-5f)
+    )
     assertNull(
       DaylightController.evaluateMaterialEnvIntensity(
         transparent = false,
@@ -1156,5 +1169,70 @@ class DaylightControllerTest {
         glassEnvAttenuation = 1.0f,
       )
     )
+
+    // Studio mode (daylightAmbientIntensity = null) still boosts opaque metals.
+    for (de in floatArrayOf(0.32f, 0.56f)) {
+      val expectedStainless = de + (1.05f - de) * Math.pow(0.85, 0.65).toFloat()
+      val studioStainless =
+        DaylightController.evaluateMaterialEnvIntensity(
+          transparent = false,
+          metallic = 0.85f,
+          roughness = 0.27f,
+          clearcoat = 0.0f,
+          origEnvMapIntensity = 1.0f,
+          explicitEnvMapIntensity = null,
+          dielecEnv = de,
+          daylightAmbientIntensity = null,
+          glassEnvAttenuation = 1.0f,
+        )
+      assertNotNull(studioStainless)
+      assertEquals(expectedStainless, studioStainless!!, 1e-5f)
+
+      val studioBare =
+        DaylightController.evaluateMaterialEnvIntensity(
+          transparent = false,
+          metallic = 1.0f,
+          roughness = 0.15f,
+          clearcoat = 0.0f,
+          origEnvMapIntensity = 1.0f,
+          explicitEnvMapIntensity = null,
+          dielecEnv = de,
+          daylightAmbientIntensity = null,
+          glassEnvAttenuation = 1.0f,
+        )
+      assertNotNull(studioBare)
+      assertEquals(1.05f, studioBare!!, 1e-5f)
+    }
+
+    // Clearcoat glass and explicit envMapIntensity still decouple during daylight and scale by dl * glassAtten.
+    val glassDay =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0.0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = null,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 0.5f,
+      )
+    assertNotNull(glassDay)
+    assertEquals(1.35f * noon.ambientIntensity * 0.5f, glassDay!!, 1e-5f)
+
+    val explicitDay =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = false,
+        metallic = 0.85f,
+        roughness = 0.27f,
+        clearcoat = 0.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 0.5f,
+      )
+    assertNotNull(explicitDay)
+    assertEquals(1.45f * noon.ambientIntensity * 0.5f, explicitDay!!, 1e-5f)
   }
 }
