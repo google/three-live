@@ -1,0 +1,18 @@
+{
+  "name": "@three-live/studio-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency local HTTP/SSE bridge for Three-Live Studio with pluggable coding-agent runners.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "three-live-studio": "./cli.mjs"
+  },
+  "scripts": {
+    "start": "node ./cli.mjs",
+    "test": "node --test ./server.test.mjs"
+  }
+}

@@ -1,0 +1,1264 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {ThreeLive} from '@aether/three-live';
+
+export const metadata = {
+  title: 'Three-Live Studio',
+  description: 'Generic multiplatform 3D viewer and AI-assisted scene editor.',
+};
+
+const PILL_BTN_BASE = {
+  backgroundColor: 'transparent',
+  color: '#e2e8f0',
+  border: 'none',
+  borderRadius: '999px',
+  padding: '6px 12px',
+  fontSize: '13px',
+  fontWeight: '500',
+  whiteSpace: 'nowrap',
+};
+
+const PILL_BTN_ACTIVE = {
+  backgroundColor: 'rgba(56, 189, 248, 0.22)',
+  color: '#7dd3fc',
+  border: '1px solid rgba(56, 189, 248, 0.45)',
+  borderRadius: '999px',
+  padding: '5px 12px',
+  fontSize: '13px',
+  fontWeight: '600',
+  whiteSpace: 'nowrap',
+};
+
+const CHIP_BTN_BASE = {
+  backgroundColor: 'rgba(255, 255, 255, 0.07)',
+  color: '#e2e8f0',
+  border: '1px solid rgba(255, 255, 255, 0.12)',
+  borderRadius: '8px',
+  padding: '4px 8px',
+  fontSize: '12px',
+  fontWeight: '500',
+  whiteSpace: 'nowrap',
+};
+
+const CHIP_BTN_ACTIVE = {
+  backgroundColor: 'rgba(56, 189, 248, 0.22)',
+  color: '#7dd3fc',
+  border: '1px solid rgba(56, 189, 248, 0.5)',
+  borderRadius: '8px',
+  padding: '4px 8px',
+  fontSize: '12px',
+  fontWeight: '600',
+  whiteSpace: 'nowrap',
+};
+
+export default function StudioApp() {
+  const isWide = useMedia('(min-width: 640px)');
+
+  // Scene & model state
+  const [title, setTitle] = useState('Three-Live Studio');
+  const [subtitle, setSubtitle] = useState('');
+  const [modelUrl, setModelUrl] = useState('');
+  const [inlineCode, setInlineCode] = useState('');
+  const [hasModel, setHasModel] = useState(false);
+  const [entryFile, setEntryFile] = useState('');
+  const [modelFile, setModelFile] = useState('');
+  const [modelBytesLabel, setModelBytesLabel] = useState('0 B');
+  const [meshCount, setMeshCount] = useState(0);
+  const [triCount, setTriCount] = useState(0);
+
+  // Camera & navigation state (metadata-driven)
+  const [hasWalkable, setHasWalkable] = useState(false);
+  const [hasBookmarks, setHasBookmarks] = useState(false);
+  const [bookmarkNames, setBookmarkNames] = useState([]);
+  const [activeBookmark, setActiveBookmark] = useState('');
+  const [navigation, setNavigation] = useState('orbit');
+  const [walkFov, setWalkFov] = useState(70);
+  const [lastCameraOrbit, setLastCameraOrbit] = useState('');
+  const [pinnedCameraOrbit, setPinnedCameraOrbit] = useState('');
+  const [pinnedCameraTarget, setPinnedCameraTarget] = useState('');
+  const [cameraResetKey, setCameraResetKey] = useState(0);
+  const [arAvailable, setArAvailable] = useState(false);
+
+  // Optional solar lighting state (shown only when scene declares hasSolar)
+  const [hasSolar, setHasSolar] = useState(false);
+  const [solarDate, setSolarDate] = useState('2026-06-21');
+  const [solarLatitude, setSolarLatitude] = useState(0);
+  const [solarLongitude, setSolarLongitude] = useState(0);
+  const [solarTz, setSolarTz] = useState(0);
+  const [northYaw, setNorthYaw] = useState(0);
+  const [timeOfDay, setTimeOfDay] = useState(10.5);
+  const [timeOfDayLabel, setTimeOfDayLabel] = useState('10:30');
+  const [sunriseHour, setSunriseHour] = useState(6.0);
+  const [sunsetHour, setSunsetHour] = useState(20.0);
+  const [sunriseLabel, setSunriseLabel] = useState('06:00');
+  const [sunsetLabel, setSunsetLabel] = useState('20:00');
+  const [solarSummaryText, setSolarSummaryText] = useState('');
+
+  // Optional layers state (hidden when scene declares no layers)
+  const [layerNames, setLayerNames] = useState([]);
+  const [layerRows, setLayerRows] = useState([]);
+  const [hiddenLayerList, setHiddenLayerList] = useState([]);
+  const [hiddenLayersStr, setHiddenLayersStr] = useState('');
+  const [soloLayer, setSoloLayer] = useState('');
+
+  // Popover, drawer & modal visibility
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [sunOpen, setSunOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState('edit');
+  const [sheetDetent, setSheetDetent] = useState('half');
+  const [backendModalOpen, setBackendModalOpen] = useState(false);
+  const [checksExpanded, setChecksExpanded] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [toastMessage, setToastMessage] = useState('');
+
+  // AI backend configuration
+  const [backendMode, setBackendMode] = useState('bridge');
+  const [bridgeUrl, setBridgeUrl] = useState('');
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [bridgeAgent, setBridgeAgent] = useState('');
+  const [bridgeRunner, setBridgeRunner] = useState('none');
+  const [bridgeError, setBridgeError] = useState('');
+  const [backendDotColor, setBackendDotColor] = useState('#94a3b8');
+  const [backendStatusLabel, setBackendStatusLabel] = useState('Offline');
+  const [directProvider, setDirectProvider] = useState('gemini');
+  const [directEndpoint, setDirectEndpoint] = useState('');
+  const [directModel, setDirectModel] = useState('gemini-2.5-flash');
+  const [directApiKey, setDirectApiKey] = useState('');
+
+  // Editing, selection, progress & versions
+  const [selections, setSelections] = useState([]);
+  const [selectedMesh, setSelectedMesh] = useState('');
+  const [promptText, setPromptText] = useState('');
+  const [isEditing, setIsEditing] = useState(false);
+  const [editSteps, setEditSteps] = useState([]);
+  const [editLogs, setEditLogs] = useState([]);
+  const [editError, setEditError] = useState('');
+  const [versions, setVersions] = useState([]);
+  const [activeVersionId, setActiveVersionId] = useState('');
+  const [canUndo, setCanUndo] = useState(false);
+  const [editPayload, setEditPayload] = useState('');
+  const [editRevision, setEditRevision] = useState(0);
+
+  // Project files, exports & optional generic checks
+  const [files, setFiles] = useState([]);
+  const [refFiles, setRefFiles] = useState([]);
+  const [sourceFiles, setSourceFiles] = useState([]);
+  const [exportsList, setExportsList] = useState([]);
+  const [hasChecks, setHasChecks] = useState(false);
+  const [checksOk, setChecksOk] = useState(true);
+  const [checksSummary, setChecksSummary] = useState('');
+  const [checksItems, setChecksItems] = useState([]);
+
+  useEffect(() => {
+    Aether.host('studio.init');
+  }, []);
+
+  const showWalk = hasWalkable || hasBookmarks;
+  const showLayers = layerNames.length > 0;
+  const isWalking = navigation === 'walkthrough';
+  const showTitleText = subtitle ? title + ' · ' + subtitle : title;
+  const statsLabel = meshCount + ' meshes · ' + triCount + ' tris · ' + modelBytesLabel;
+
+  const renderDrawer = (isMobile) => (
+    <VStack style={{flex: 1, minHeight: 0, width: '100%', boxSizing: 'border-box'}}>
+      {/* Drawer Header */}
+      <HStack
+        style={{
+          padding: '10px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          width: '100%',
+          boxSizing: 'border-box',
+        }}>
+        <HStack style={{gap: '4px', alignItems: 'center'}}>
+          <Button
+            className="studio-btn"
+            style={activeTab === 'edit' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+            onClick={() => setActiveTab('edit')}>
+            Edit
+          </Button>
+          <Button
+            className="studio-btn"
+            style={activeTab === 'files' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+            onClick={() => setActiveTab('files')}>
+            ◫ Files
+          </Button>
+        </HStack>
+
+        <HStack style={{gap: '6px', alignItems: 'center'}}>
+          <Button
+            className="studio-btn"
+            aria-label="Configure AI backend"
+            style={{
+              ...CHIP_BTN_BASE,
+              borderRadius: '999px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+            onClick={() => setBackendModalOpen(true)}>
+            <span style={{color: backendDotColor, fontSize: '11px'}}>●</span>
+            <span>{backendStatusLabel}</span>
+          </Button>
+          {isMobile && (
+            <Button
+              className="studio-btn"
+              aria-label="Cycle sheet height"
+              style={CHIP_BTN_BASE}
+              onClick={() =>
+                setSheetDetent((prev) => (prev === 'peek' ? 'half' : prev === 'half' ? 'full' : 'peek'))
+              }>
+              {sheetDetent === 'full' ? '▾' : '▴'}
+            </Button>
+          )}
+          <Button
+            className="studio-btn"
+            aria-label="Close drawer"
+            style={CHIP_BTN_BASE}
+            onClick={() => setDrawerOpen(false)}>
+            ×
+          </Button>
+        </HStack>
+      </HStack>
+
+      {/* Edit Tab */}
+      {activeTab === 'edit' && (
+        <ScrollView
+          className="studio-scroll"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            padding: '12px',
+            width: '100%',
+            boxSizing: 'border-box',
+          }}>
+          <VStack style={{gap: '12px', width: '100%', boxSizing: 'border-box'}}>
+            {/* Click-to-target selection chips */}
+            <VStack style={{gap: '6px', width: '100%'}}>
+              <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                TARGET (click any mesh in 3D)
+              </Text>
+              {selections.length === 0 ? (
+                <Text style={{fontSize: '12px', color: '#64748b'}}>
+                  Whole scene
+                </Text>
+              ) : (
+                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                  {selections.map((sel) => (
+                    <HStack
+                      key={sel.mesh}
+                      style={{
+                        backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                        border: '1px solid rgba(56, 189, 248, 0.4)',
+                        borderRadius: '999px',
+                        padding: '3px 8px',
+                        gap: '6px',
+                        alignItems: 'center',
+                      }}>
+                      <Text style={{fontSize: '12px', fontWeight: '500', color: '#bae6fd'}}>
+                        {'@' + sel.mesh}
+                      </Text>
+                      <Button
+                        className="studio-btn"
+                        aria-label={'Remove ' + sel.mesh}
+                        style={{
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          color: '#bae6fd',
+                          padding: '0 2px',
+                          fontSize: '13px',
+                        }}
+                        onClick={() => Aether.host('studio.removeSelection', {mesh: sel.mesh})}>
+                        ×
+                      </Button>
+                    </HStack>
+                  ))}
+                </HStack>
+              )}
+            </VStack>
+
+            {/* Prompt input */}
+            <VStack style={{gap: '8px', width: '100%'}}>
+              <textarea
+                className="studio-input studio-textarea"
+                rows={4}
+                placeholder="Describe an edit to this 3D scene..."
+                value={promptText}
+                onChange={(e) => setPromptText(e.target.value)}
+                style={{minHeight: '84px'}}
+              />
+              <HStack style={{gap: '8px', alignItems: 'center', justifyContent: 'space-between', width: '100%'}}>
+                <Button
+                  className="studio-btn"
+                  style={{...CHIP_BTN_BASE, padding: '7px 10px'}}
+                  onClick={() => Aether.host('studio.copyPrompt')}>
+                  Copy Prompt
+                </Button>
+                <Button
+                  className="studio-btn"
+                  disabled={isEditing}
+                  style={{
+                    backgroundColor: isEditing ? 'rgba(56, 189, 248, 0.35)' : '#38bdf8',
+                    color: '#0b1120',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '7px 16px',
+                    fontSize: '13px',
+                    fontWeight: '600',
+                  }}
+                  onClick={() => Aether.host('studio.sendEdit')}>
+                  {isEditing ? 'Running...' : 'Send ✦'}
+                </Button>
+              </HStack>
+            </VStack>
+
+            {/* Live SSE progress steps */}
+            {editSteps.length > 0 && (
+              <VStack style={{gap: '6px', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  PROGRESS
+                </Text>
+                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                  {editSteps.map((step) => (
+                    <Box
+                      key={step.id}
+                      style={{
+                        backgroundColor:
+                          step.status === 'error'
+                            ? 'rgba(239, 68, 68, 0.18)'
+                            : step.status === 'done'
+                              ? 'rgba(34, 197, 94, 0.16)'
+                              : 'rgba(56, 189, 248, 0.18)',
+                        border:
+                          step.status === 'error'
+                            ? '1px solid rgba(239, 68, 68, 0.45)'
+                            : step.status === 'done'
+                              ? '1px solid rgba(34, 197, 94, 0.4)'
+                              : '1px solid rgba(56, 189, 248, 0.45)',
+                        borderRadius: '999px',
+                        padding: '3px 9px',
+                      }}>
+                      <Text style={{fontSize: '12px', color: step.status === 'error' ? '#fca5a5' : step.status === 'done' ? '#86efac' : '#bae6fd'}}>
+                        {(step.status === 'done' ? '✓ ' : step.status === 'error' ? '✕ ' : '◌ ') + step.message}
+                      </Text>
+                    </Box>
+                  ))}
+                </HStack>
+              </VStack>
+            )}
+
+            {editError && (
+              <Box
+                style={{
+                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  borderRadius: '10px',
+                  padding: '8px 10px',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                }}>
+                <Text style={{fontSize: '12px', color: '#fca5a5'}}>
+                  {editError}
+                </Text>
+              </Box>
+            )}
+
+            {editLogs.length > 0 && (
+              <Box
+                className="studio-mono"
+                style={{
+                  backgroundColor: 'rgba(0, 0, 0, 0.35)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: '8px',
+                  padding: '8px',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                }}>
+                <VStack style={{gap: '2px'}}>
+                  {editLogs.map((line) => (
+                    <Text key={line} style={{fontSize: '11px', color: '#94a3b8'}}>
+                      {line}
+                    </Text>
+                  ))}
+                </VStack>
+              </Box>
+            )}
+
+            {/* Version history strip */}
+            {versions.length > 0 && (
+              <VStack style={{gap: '6px', width: '100%', paddingTop: '4px'}}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                    VERSIONS
+                  </Text>
+                  {canUndo && (
+                    <Button
+                      className="studio-btn"
+                      disabled={isEditing}
+                      style={CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.undoVersion')}>
+                      ↺ Undo
+                    </Button>
+                  )}
+                </HStack>
+                <HStack className="studio-scroll-x" style={{gap: '6px', alignItems: 'center', width: '100%'}}>
+                  {versions.map((v) => (
+                    <Button
+                      key={v.id}
+                      className="studio-btn"
+                      disabled={isEditing}
+                      style={v.active ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.restoreVersion', {versionId: v.id})}>
+                      {v.label}
+                    </Button>
+                  ))}
+                </HStack>
+              </VStack>
+            )}
+          </VStack>
+        </ScrollView>
+      )}
+
+      {/* Files Tab */}
+      {activeTab === 'files' && (
+        <ScrollView
+          className="studio-scroll"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            padding: '12px',
+            width: '100%',
+            boxSizing: 'border-box',
+          }}>
+          <VStack style={{gap: '14px', width: '100%', boxSizing: 'border-box'}}>
+            {/* Compiled Model */}
+            <VStack style={{gap: '6px', width: '100%'}}>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  COMPILED MODEL
+                </Text>
+                <Button
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.pickFiles', {mode: 'model'})}>
+                  Open / Replace
+                </Button>
+              </HStack>
+              <Box
+                style={{
+                  backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: '10px',
+                  padding: '8px 10px',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                }}>
+                <VStack style={{gap: '4px'}}>
+                  <Text style={{fontSize: '13px', fontWeight: '500', color: '#f1f5f9'}}>
+                    {modelFile || (inlineCode ? 'Inline sandbox script' : 'No model loaded')}
+                  </Text>
+                  {hasModel && (
+                    <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                      {statsLabel}
+                    </Text>
+                  )}
+                </VStack>
+              </Box>
+              {exportsList.length > 0 && (
+                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                  {exportsList.map((ex) => (
+                    <Button
+                      key={ex.id}
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() =>
+                        Aether.host('studio.openUrl', {url: ex.url, download: true, filename: ex.filename})
+                      }>
+                      {ex.label + ' (' + ex.sizeLabel + ')'}
+                    </Button>
+                  ))}
+                </HStack>
+              )}
+            </VStack>
+
+            {/* Scene Source */}
+            <VStack style={{gap: '6px', width: '100%'}}>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  SCENE SOURCE
+                </Text>
+                <Button
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.pickFiles', {mode: 'source'})}>
+                  Load .js
+                </Button>
+              </HStack>
+              {sourceFiles.length === 0 ? (
+                <Text style={{fontSize: '12px', color: '#64748b'}}>
+                  {entryFile || 'No source files attached'}
+                </Text>
+              ) : (
+                <VStack style={{gap: '4px', width: '100%'}}>
+                  {sourceFiles.map((f) => (
+                    <HStack
+                      key={f.path}
+                      style={{
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '5px 8px',
+                        borderRadius: '8px',
+                        backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text style={{fontSize: '12px', color: '#e2e8f0', flex: 1, minWidth: 0}}>
+                        {f.path}
+                      </Text>
+                      <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                        {f.sizeLabel}
+                      </Text>
+                      <Button
+                        className="studio-btn"
+                        style={CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
+                        View
+                      </Button>
+                    </HStack>
+                  ))}
+                </VStack>
+              )}
+            </VStack>
+
+            {/* Reference Inputs */}
+            <VStack style={{gap: '6px', width: '100%'}}>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  REFERENCE FILES
+                </Text>
+                <Button
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.pickFiles', {mode: 'reference'})}>
+                  + Add Files
+                </Button>
+              </HStack>
+              {refFiles.length === 0 ? (
+                <Text style={{fontSize: '12px', color: '#64748b'}}>
+                  Drop PDFs or images anywhere to attach.
+                </Text>
+              ) : (
+                <VStack style={{gap: '4px', width: '100%'}}>
+                  {refFiles.map((f) => (
+                    <HStack
+                      key={f.path}
+                      style={{
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '5px 8px',
+                        borderRadius: '8px',
+                        backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text style={{fontSize: '12px', color: '#e2e8f0', flex: 1, minWidth: 0}}>
+                        {f.name}
+                      </Text>
+                      <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                        {f.sizeLabel}
+                      </Text>
+                      <Button
+                        className="studio-btn"
+                        style={CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
+                        Open
+                      </Button>
+                    </HStack>
+                  ))}
+                </VStack>
+              )}
+            </VStack>
+
+            {/* Optional Solar Metadata Summary (shown only when hasSolar) */}
+            {hasSolar && (
+              <VStack style={{gap: '4px', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  SOLAR METADATA
+                </Text>
+                <VStack
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: '10px',
+                    padding: '8px 10px',
+                    gap: '4px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}>
+                  <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
+                    {solarSummaryText}
+                  </Text>
+                  <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                    {'Date: ' + solarDate + ' · Sunrise ' + sunriseLabel + ' · Sunset ' + sunsetLabel}
+                  </Text>
+                </VStack>
+              </VStack>
+            )}
+
+            {/* Optional Generic Checks Badge (shown only when bridge returns checks) */}
+            {hasChecks && (
+              <VStack style={{gap: '6px', width: '100%'}}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                    CHECKS
+                  </Text>
+                  <Button
+                    className="studio-btn"
+                    style={{
+                      ...CHIP_BTN_BASE,
+                      borderColor: checksOk ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)',
+                      color: checksOk ? '#86efac' : '#fca5a5',
+                    }}
+                    onClick={() => setChecksExpanded((prev) => !prev)}>
+                    {checksSummary + (checksExpanded ? ' ▴' : ' ▾')}
+                  </Button>
+                </HStack>
+                {checksExpanded && (
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    {checksItems.map((it) => (
+                      <VStack
+                        key={it.name}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: '8px',
+                          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                          gap: '4px',
+                          width: '100%',
+                          boxSizing: 'border-box',
+                        }}>
+                        <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                          <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
+                            {it.name}
+                          </Text>
+                          <Text style={{fontSize: '11px', fontWeight: '600', color: it.status === 'PASS' ? '#86efac' : '#fca5a5'}}>
+                            {it.status}
+                          </Text>
+                        </HStack>
+                        {it.detail && (
+                          <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                            {it.detail}
+                          </Text>
+                        )}
+                      </VStack>
+                    ))}
+                  </VStack>
+                )}
+              </VStack>
+            )}
+          </VStack>
+        </ScrollView>
+      )}
+    </VStack>
+  );
+
+  return (
+    <Box
+      style={{
+        position: 'relative',
+        width: '100%',
+        minHeight: '100vh',
+        backgroundColor: '#0d1016',
+        color: '#f1f5f9',
+      }}>
+      {/* Full-bleed 3D Viewport */}
+      <ThreeLive
+        id="studio_viewport"
+        className="studio-viewport"
+        style={{width: '100%', height: '100%'}}
+        sceneSrc={modelUrl}
+        code={inlineCode}
+        cameraControls={true}
+        cameraOrbit={pinnedCameraOrbit}
+        cameraTarget={pinnedCameraTarget}
+        cameraResetKey={cameraResetKey}
+        navigation={navigation}
+        walkFov={walkFov + 'deg'}
+        bookmarkName={activeBookmark}
+        selectedMesh={selectedMesh}
+        outlineSelected={true}
+        outlineColor="#38bdf8"
+        hiddenLayers={hiddenLayersStr}
+        soloLayer={soloLayer}
+        layersUi="false"
+        bookmarksUi={false}
+        proceduralTextures="defer"
+        timeOfDay={hasSolar ? String(timeOfDay) : ''}
+        solarDate={hasSolar ? solarDate : ''}
+        editPayload={editPayload}
+        editRevision={editRevision}
+        onSceneLoaded={(e) =>
+          Aether.host('studio.onSceneLoaded', {
+            hasWalkable: e.hasWalkable,
+            hasBookmarks: e.hasBookmarks,
+            bookmarkNamesJson: e.bookmarkNamesJson,
+            hasSolar: e.hasSolar,
+            solarMetaJson: e.solarMetaJson,
+            layerNamesJson: e.layerNamesJson,
+            meshCount: e.meshCount,
+            triCount: e.triCount,
+          })
+        }
+        onMeshClick={(e) =>
+          Aether.host('studio.onMeshClick', {
+            mesh: e.mesh,
+            nodeIndex: e.nodeIndex,
+            hitX: e.hitX,
+            hitY: e.hitY,
+            hitZ: e.hitZ,
+          })
+        }
+        onCameraChange={(e) => setLastCameraOrbit(e.orbit)}
+        onNavigationChange={(e) => setNavigation(e.mode)}
+        onBookmarkChange={(e) => setActiveBookmark(e.name)}
+      />
+
+      {/* Floating HUD Overlay */}
+      <Box className="studio-overlay-layer">
+        {/* Top-Left: Layers Chip (auto-hidden when scene has no layers) */}
+        {showLayers && (
+          <VStack
+            className="studio-interactive"
+            style={{
+              position: 'fixed',
+              top: '14px',
+              left: '14px',
+              gap: '8px',
+              alignItems: 'flex-start',
+              maxWidth: '260px',
+            }}>
+            <Button
+              className="studio-pill studio-btn"
+              style={{
+                color: '#f1f5f9',
+                padding: '7px 14px',
+                fontSize: '13px',
+                fontWeight: '500',
+              }}
+              onClick={() => setLayersOpen((prev) => !prev)}>
+              {'Layers (' + layerNames.length + ')'}
+            </Button>
+            {layersOpen && (
+              <VStack
+                className="studio-glass studio-scroll"
+                style={{
+                  borderRadius: '14px',
+                  padding: '8px',
+                  gap: '4px',
+                  width: '240px',
+                  maxHeight: '55vh',
+                  boxSizing: 'border-box',
+                }}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', padding: '2px 4px 6px'}}>
+                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                    SCENE LAYERS
+                  </Text>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.showAllLayers')}>
+                    Show all
+                  </Button>
+                </HStack>
+                {layerRows.map((row) => (
+                  <HStack
+                    key={row.name}
+                    style={{
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '6px',
+                      width: '100%',
+                    }}>
+                    <Button
+                      className="studio-btn"
+                      style={{
+                        ...CHIP_BTN_BASE,
+                        flex: 1,
+                        minWidth: 0,
+                        textAlign: 'left',
+                        opacity: row.hidden ? 0.45 : 1,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                      onClick={() => Aether.host('studio.toggleLayer', {name: row.name})}>
+                      {(row.hidden ? '○ ' : '● ') + row.name}
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={row.solo ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.soloLayer', {name: row.name})}>
+                      S
+                    </Button>
+                  </HStack>
+                ))}
+              </VStack>
+            )}
+          </VStack>
+        )}
+
+        {/* Top-Center: Project Title Pill */}
+        <Box
+          className="studio-pill studio-interactive"
+          style={{
+            position: 'fixed',
+            top: '14px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '7px 16px',
+            maxWidth: '52vw',
+          }}>
+          <Text
+            style={{fontSize: '13px', fontWeight: '600', color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
+            {showTitleText}
+          </Text>
+        </Box>
+
+        {/* Empty State Drop Card */}
+        {!hasModel && (
+          <VStack
+            className="studio-glass studio-interactive"
+            style={{
+              position: 'fixed',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              width: '400px',
+              maxWidth: '92vw',
+              borderRadius: '20px',
+              padding: '28px 24px',
+              gap: '16px',
+              alignItems: 'center',
+              textAlign: 'center',
+              boxSizing: 'border-box',
+            }}>
+            <Text style={{fontSize: '20px', fontWeight: '600', color: '#f8fafc'}}>
+              Three-Live Studio
+            </Text>
+            <Text style={{fontSize: '14px', color: '#94a3b8'}}>
+              Drop reference files (PDFs / images) to generate a 3D model, or drop an existing .js or .glb to open.
+            </Text>
+            <HStack style={{gap: '10px', flexWrap: 'wrap', justifyContent: 'center'}}>
+              <Button
+                className="studio-btn"
+                style={{
+                  backgroundColor: '#38bdf8',
+                  color: '#0b1120',
+                  border: 'none',
+                  borderRadius: '999px',
+                  padding: '9px 18px',
+                  fontSize: '13px',
+                  fontWeight: '600',
+                }}
+                onClick={() => Aether.host('studio.pickFiles', {mode: 'all'})}>
+                Open Files
+              </Button>
+              <Button
+                className="studio-btn"
+                style={{
+                  ...CHIP_BTN_BASE,
+                  borderRadius: '999px',
+                  padding: '9px 16px',
+                  fontSize: '13px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+                onClick={() => setBackendModalOpen(true)}>
+                <span style={{color: backendDotColor}}>●</span>
+                <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
+              </Button>
+            </HStack>
+          </VStack>
+        )}
+
+        {/* Walk-mode Bookmark Strip (only when in Walk mode and bookmarks exist) */}
+        {isWalking && bookmarkNames.length > 0 && (
+          <HStack
+            className="studio-pill studio-interactive studio-scroll-x"
+            style={{
+              position: 'fixed',
+              bottom: '68px',
+              left: drawerOpen && isWide ? '36%' : '50%',
+              transform: 'translateX(-50%)',
+              padding: '4px 6px',
+              gap: '4px',
+              maxWidth: drawerOpen && isWide ? '64vw' : '92vw',
+              alignItems: 'center',
+            }}>
+            {bookmarkNames.map((bm) => (
+              <Button
+                key={bm}
+                className="studio-btn"
+                style={activeBookmark === bm ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+                onClick={() => setActiveBookmark(bm)}>
+                {bm}
+              </Button>
+            ))}
+          </HStack>
+        )}
+
+        {/* Optional Sun / Solar Lighting Popover (only when hasSolar && sunOpen) */}
+        {hasSolar && sunOpen && (
+          <VStack
+            className="studio-glass studio-interactive"
+            style={{
+              position: 'fixed',
+              bottom: '68px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: '376px',
+              maxWidth: '94vw',
+              borderRadius: '16px',
+              padding: '14px',
+              gap: '12px',
+              boxSizing: 'border-box',
+            }}>
+            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+              <VStack style={{gap: '2px'}}>
+                <Text style={{fontSize: '13px', fontWeight: '600', color: '#f1f5f9'}}>
+                  {'Solar Lighting · ' + timeOfDayLabel}
+                </Text>
+                <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                  {'Sunrise ' + sunriseLabel + ' · Sunset ' + sunsetLabel}
+                </Text>
+              </VStack>
+              <svg width={38} height={38} viewBox="0 0 38 38" aria-label="North compass">
+                <circle cx="19" cy="19" r="16" stroke="rgba(255,255,255,0.22)" strokeWidth="1.5" fill="rgba(255,255,255,0.04)" />
+                <line x1="19" y1="6" x2="19" y2="19" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" />
+                <line x1="19" y1="19" x2="19" y2="30" stroke="#64748b" strokeWidth="1.5" strokeLinecap="round" />
+                <circle cx="19" cy="19" r="2.2" fill="#f1f5f9" />
+              </svg>
+            </HStack>
+
+            <VStack style={{gap: '4px', width: '100%'}}>
+              <Slider
+                min={0}
+                max={24}
+                step={0.25}
+                value={timeOfDay}
+                aria-label="Time of day"
+                onChange={(e) => Aether.host('studio.setTimeOfDay', {hour: Number(e.target.value)})}
+              />
+              <HStack style={{justifyContent: 'space-between', width: '100%'}}>
+                <Text style={{fontSize: '10px', color: '#64748b'}}>00:00</Text>
+                <Text style={{fontSize: '10px', color: '#f59e0b'}}>{'↑ ' + sunriseLabel}</Text>
+                <Text style={{fontSize: '10px', color: '#64748b'}}>12:00</Text>
+                <Text style={{fontSize: '10px', color: '#fb923c'}}>{'↓ ' + sunsetLabel}</Text>
+                <Text style={{fontSize: '10px', color: '#64748b'}}>24:00</Text>
+              </HStack>
+            </VStack>
+
+            <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center'}}>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 5.5})}>Dawn</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunriseHour})}>Sunrise</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 12.5})}>Noon</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunsetHour})}>Sunset</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 20.5})}>Dusk</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 23.0})}>Night</Button>
+            </HStack>
+
+            <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', width: '100%'}}>
+              <HStack style={{gap: '4px'}}>
+                <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setSolarDate', {date: '2026-12-21'})}>Winter</Button>
+                <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setSolarDate', {date: '2026-03-20'})}>Spring</Button>
+                <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setSolarDate', {date: '2026-06-21'})}>Summer</Button>
+                <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setSolarDate', {date: '2026-09-22'})}>Fall</Button>
+              </HStack>
+              <input
+                type="date"
+                className="studio-input"
+                aria-label="Solar date"
+                value={solarDate}
+                onChange={(e) => Aether.host('studio.setSolarDate', {date: e.target.value})}
+                style={{width: '132px', padding: '4px 6px', fontSize: '12px'}}
+              />
+            </HStack>
+          </VStack>
+        )}
+
+        {/* Bottom-Center Pill Bar */}
+        <HStack
+          className="studio-pill studio-interactive studio-scroll-x"
+          style={{
+            position: 'fixed',
+            bottom: '16px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '4px 6px',
+            gap: '4px',
+            alignItems: 'center',
+            maxWidth: '94vw',
+          }}>
+          <Button
+            className="studio-btn"
+            style={!isWalking ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+            onClick={() => setNavigation('orbit')}>
+            Orbit
+          </Button>
+          {showWalk && (
+            <Button
+              className="studio-btn"
+              style={isWalking ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => setNavigation('walkthrough')}>
+              Walk
+            </Button>
+          )}
+          {isWalking && (
+            <HStack style={{gap: '6px', alignItems: 'center', padding: '0 6px'}}>
+              <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                {'FOV ' + walkFov + '°'}
+              </Text>
+              <Box style={{width: '76px'}}>
+                <Slider
+                  min={45}
+                  max={110}
+                  step={1}
+                  value={walkFov}
+                  aria-label="Walk field of view"
+                  onChange={(e) => setWalkFov(Number(e.target.value))}
+                />
+              </Box>
+            </HStack>
+          )}
+          {hasSolar && (
+            <Button
+              className="studio-btn"
+              style={sunOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => setSunOpen((prev) => !prev)}>
+              Sun ▾
+            </Button>
+          )}
+          <Button
+            className="studio-btn"
+            style={PILL_BTN_BASE}
+            onClick={() => Aether.host('studio.resetCamera')}>
+            Reset
+          </Button>
+          <Button
+            className="studio-btn"
+            style={drawerOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+            onClick={() => setDrawerOpen((prev) => !prev)}>
+            Edit ✦
+          </Button>
+        </HStack>
+
+        {/* Toast feedback */}
+        {toastMessage && (
+          <Box
+            className="studio-pill studio-interactive"
+            style={{
+              position: 'fixed',
+              top: '58px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              padding: '6px 14px',
+              zIndex: 30,
+            }}>
+            <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
+              {toastMessage}
+            </Text>
+          </Box>
+        )}
+      </Box>
+
+      {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone */}
+      {drawerOpen && isWide && (
+        <Box id="studio_drawer" className="studio-drawer studio-glass">
+          {renderDrawer(false)}
+        </Box>
+      )}
+      {drawerOpen && !isWide && (
+        <Box
+          id="studio_sheet"
+          className="studio-sheet studio-glass"
+          style={{
+            height: sheetDetent === 'peek' ? '156px' : sheetDetent === 'full' ? '82vh' : '50vh',
+          }}>
+          {renderDrawer(true)}
+        </Box>
+      )}
+
+      {/* Drag-and-drop highlight ring */}
+      {isDraggingFile && (
+        <Box className="studio-drop-ring">
+          <Box className="studio-pill" style={{padding: '12px 22px'}}>
+            <Text style={{fontSize: '15px', fontWeight: '600', color: '#bae6fd'}}>
+              Drop .glb, .js, PDF, or image files
+            </Text>
+          </Box>
+        </Box>
+      )}
+
+      {/* AI Backend Modal */}
+      {backendModalOpen && (
+        <Dialog open={backendModalOpen} onClose={() => setBackendModalOpen(false)}>
+          <VStack
+            className="studio-glass"
+            style={{
+              width: '420px',
+              maxWidth: '92vw',
+              borderRadius: '16px',
+              padding: '18px',
+              gap: '14px',
+              color: '#f1f5f9',
+              boxSizing: 'border-box',
+            }}>
+            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+              <Text style={{fontSize: '16px', fontWeight: '600'}}>
+                AI Backend
+              </Text>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => setBackendModalOpen(false)}>
+                ×
+              </Button>
+            </HStack>
+
+            <HStack style={{gap: '6px', flexWrap: 'wrap'}}>
+              <Button
+                className="studio-btn"
+                style={backendMode === 'bridge' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setBackendMode', {mode: 'bridge'})}>
+                Local / Remote Bridge
+              </Button>
+              <Button
+                className="studio-btn"
+                style={backendMode === 'direct' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setBackendMode', {mode: 'direct'})}>
+                Direct API
+              </Button>
+              <Button
+                className="studio-btn"
+                style={backendMode === 'offline' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setBackendMode', {mode: 'offline'})}>
+                Offline
+              </Button>
+            </HStack>
+
+            {backendMode === 'bridge' && (
+              <VStack style={{gap: '10px', width: '100%'}}>
+                <Text style={{fontSize: '12px', color: '#94a3b8'}}>
+                  Leave empty to use the same origin, or enter a bridge URL (for example http://127.0.0.1:4310).
+                </Text>
+                <Input
+                  className="studio-input"
+                  placeholder="http://127.0.0.1:4310 (blank = same origin)"
+                  value={bridgeUrl}
+                  onChange={(e) => setBridgeUrl(e.target.value)}
+                />
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                  <Text style={{fontSize: '12px', color: bridgeConnected ? '#86efac' : '#94a3b8'}}>
+                    {bridgeConnected ? 'Connected (' + (bridgeAgent || 'no runner') + ')' : 'Not connected'}
+                  </Text>
+                  <Button
+                    className="studio-btn"
+                    style={{
+                      backgroundColor: '#38bdf8',
+                      color: '#0b1120',
+                      border: 'none',
+                      borderRadius: '10px',
+                      padding: '7px 14px',
+                      fontSize: '13px',
+                      fontWeight: '600',
+                    }}
+                    onClick={() => Aether.host('studio.connect', {url: bridgeUrl})}>
+                    Connect
+                  </Button>
+                </HStack>
+                {bridgeError && (
+                  <Text style={{fontSize: '12px', color: '#fca5a5'}}>
+                    {bridgeError}
+                  </Text>
+                )}
+                <Box
+                  className="studio-mono"
+                  style={{
+                    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+                    borderRadius: '8px',
+                    padding: '8px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}>
+                  <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                    node apps/studio/bridge/cli.mjs --runner claude-code --project .
+                  </Text>
+                </Box>
+              </VStack>
+            )}
+
+            {backendMode === 'direct' && (
+              <VStack style={{gap: '8px', width: '100%'}}>
+                <Text style={{fontSize: '12px', color: '#94a3b8'}}>
+                  Credentials stay on this device. Client-side Direct API patching lands in Milestone 4; for now, use a bridge or Copy Prompt.
+                </Text>
+                <Input
+                  className="studio-input"
+                  placeholder="Provider (gemini, openai-compatible)"
+                  value={directProvider}
+                  onChange={(e) => setDirectProvider(e.target.value)}
+                />
+                <Input
+                  className="studio-input"
+                  placeholder="Endpoint URL (optional for Gemini)"
+                  value={directEndpoint}
+                  onChange={(e) => setDirectEndpoint(e.target.value)}
+                />
+                <Input
+                  className="studio-input"
+                  placeholder="Model name"
+                  value={directModel}
+                  onChange={(e) => setDirectModel(e.target.value)}
+                />
+                <Input
+                  className="studio-input"
+                  type="password"
+                  placeholder="API key (stored locally)"
+                  value={directApiKey}
+                  onChange={(e) => setDirectApiKey(e.target.value)}
+                />
+                <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_ACTIVE}
+                    onClick={() => Aether.host('studio.saveDirectSettings')}>
+                    Save Locally
+                  </Button>
+                </HStack>
+              </VStack>
+            )}
+
+            {backendMode === 'offline' && (
+              <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                Offline mode requires no server or API key. Drop any .glb or .js to inspect locally, click meshes to build a target list, and use Copy Prompt to paste exact node names, hit coordinates, and camera pose into any coding agent.
+              </Text>
+            )}
+          </VStack>
+        </Dialog>
+      )}
+    </Box>
+  );
+}

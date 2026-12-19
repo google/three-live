@@ -1,0 +1,279 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {createBridgeServer, inspectGlbMetadata, safeResolve} from './server.mjs';
+
+function makeMinimalGlb(gltfObj) {
+  let json = Buffer.from(JSON.stringify(gltfObj), 'utf8');
+  const pad = (4 - (json.length % 4)) % 4;
+  if (pad) json = Buffer.concat([json, Buffer.alloc(pad, 0x20)]);
+  const total = 12 + 8 + json.length;
+  const header = Buffer.alloc(20);
+  header.writeUInt32LE(0x46546c67, 0); // glTF
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(total, 8);
+  header.writeUInt32LE(json.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16); // JSON
+  return Buffer.concat([header, json]);
+}
+
+async function startServer(opts) {
+  const bridge = createBridgeServer(opts);
+  await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
+  const {port} = bridge.server.address();
+  return {
+    bridge,
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => {
+      bridge.server.closeAllConnections?.();
+      return new Promise((resolve) => bridge.server.close(resolve));
+    },
+  };
+}
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'studio-bridge-test-'));
+}
+
+test('safeResolve blocks traversal and symlink escapes', () => {
+  const root = makeTempDir();
+  const outside = makeTempDir();
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+  fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'escape.txt'));
+  try {
+    assert.throws(() => safeResolve(root, '../secret.txt'));
+    assert.throws(() => safeResolve(root, 'a/../../secret.txt'));
+    assert.throws(() => safeResolve(root, 'escape.txt'));
+    assert.throws(() => safeResolve(root, 'foo\0bar'));
+    assert.equal(safeResolve(root, 'references/a.pdf'), path.join(fs.realpathSync(root), 'references', 'a.pdf'));
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+    fs.rmSync(outside, {recursive: true, force: true});
+  }
+});
+
+test('inspectGlbMetadata extracts meshes, triangles, solar, and bookmarks', () => {
+  const dir = makeTempDir();
+  const glbPath = path.join(dir, 'sample.glb');
+  fs.writeFileSync(
+    glbPath,
+    makeMinimalGlb({
+      asset: {version: '2.0'},
+      scene: 0,
+      scenes: [
+        {
+          extras: {
+            bookmarks: [{name: 'Entry'}, {name: 'Top'}],
+            xr: {solar: {latitude: 37.8, longitude: -122.25, timeOfDay: 10.5}},
+          },
+        },
+      ],
+      accessors: [{count: 12}],
+      meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+    }),
+  );
+  try {
+    const meta = inspectGlbMetadata(glbPath);
+    assert.equal(meta.meshCount, 1);
+    assert.equal(meta.triCount, 4);
+    assert.equal(meta.hasSolar, true);
+    assert.equal(meta.solar.latitude, 37.8);
+    assert.equal(meta.hasBookmarks, true);
+    assert.deepEqual(meta.bookmarkNames, ['Entry', 'Top']);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('health, project, file upload, edit POST+GET SSE split, checks, exports, and restore', async () => {
+  const projectDir = makeTempDir();
+  const staticDir = makeTempDir();
+  fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><title>Studio</title>');
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// v1\nconst color = 0x111111;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 1}}}));
+  fs.writeFileSync(path.join(projectDir, 'alt.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {alt: true}}}));
+
+  const agentCmd = `node -e "const fs=require('fs'); console.log('agent saw:', process.env.STUDIO_PROMPT); const c=fs.readFileSync('scene.js','utf8'); fs.writeFileSync('scene.js', c.replace('0x111111','0xff0000'));"`;
+  const buildCmd = `node -e "const fs=require('fs'); const src=fs.readFileSync('scene.js','utf8'); const j=Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{red:src.includes('0xff0000')}}})); const pad=(4-j.length%4)%4; const jb=pad?Buffer.concat([j,Buffer.alloc(pad,0x20)]):j; const h=Buffer.alloc(20); h.writeUInt32LE(0x46546c67,0); h.writeUInt32LE(2,4); h.writeUInt32LE(20+jb.length,8); h.writeUInt32LE(jb.length,12); h.writeUInt32LE(0x4e4f534a,16); fs.writeFileSync('model.glb', Buffer.concat([h,jb]));"`;
+  const checkCmd = `node -e "console.log(JSON.stringify({summary:'0 FAIL · 2 checks', passed:2, failed:0, items:[{name:'Manifold',status:'PASS'},{name:'Bounds',status:'PASS'}]}))"`;
+
+  const srv = await startServer({
+    projectDir,
+    serveStatic: staticDir,
+    title: 'Test Model',
+    subtitle: 'v1',
+    runner: 'custom',
+    agentCmd,
+    agentLabel: 'Stub Agent',
+    buildCmd,
+    checkCmd,
+    exports: [{label: 'Blender/DCC GLB', path: 'alt.glb'}],
+    corsOrigin: '*',
+  });
+
+  try {
+    // 1. Static index + CORS
+    const idxRes = await fetch(srv.baseUrl + '/');
+    assert.equal(idxRes.status, 200);
+    assert.match(await idxRes.text(), /Studio/);
+    assert.equal(idxRes.headers.get('access-control-allow-origin'), '*');
+
+    // 2. GET /health
+    const health = await (await fetch(srv.baseUrl + '/health')).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.runner, 'custom');
+    assert.equal(health.agent, 'Stub Agent');
+    assert.ok(health.capabilities.includes('coding-agent'));
+    assert.ok(health.capabilities.includes('checks'));
+
+    // 3. GET /project
+    const proj = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(proj.title, 'Test Model');
+    assert.equal(proj.entryFile, 'scene.js');
+    assert.equal(proj.modelFile, 'model.glb');
+    assert.equal(proj.versions.length, 1);
+    assert.equal(proj.activeVersionId, 'v1');
+    assert.equal(proj.exports.length, 2);
+    assert.equal(proj.exports[1].label, 'Blender/DCC GLB');
+
+    // 4. POST /project/files (reference PDF base64)
+    const upRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        name: 'spec.pdf',
+        contentBase64: Buffer.from('%PDF-1.4\n').toString('base64'),
+      }),
+    });
+    assert.equal(upRes.status, 200);
+    const upJson = await upRes.json();
+    assert.equal(upJson.uploaded[0].path, 'references/spec.pdf');
+    assert.ok(upJson.project.files.some((f) => f.path === 'references/spec.pdf' && f.kind === 'reference'));
+
+    // Path traversal blocked over HTTP (use raw socket path option so client does not normalize %2e%2e)
+    const {port} = new URL(srv.baseUrl);
+    const badStatus = await new Promise((resolve, reject) => {
+      http.get({hostname: '127.0.0.1', port: Number(port), path: '/files/%2e%2e/etc/passwd'}, (r) => {
+        r.resume();
+        resolve(r.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(badStatus, 400);
+
+    // 5. POST /edit -> 202 + GET /edit/:id/stream (SSE)
+    const editRes = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        prompt: 'make it red',
+        selection: [{mesh: 'Body', hitX: 0.1, hitY: 0.2, hitZ: 0.3}],
+        camera: {orbit: '45deg 60deg 2m', navigation: 'orbit'},
+      }),
+    });
+    assert.equal(editRes.status, 202);
+    const {editId, streamUrl} = await editRes.json();
+    assert.ok(editId.startsWith('edit_'));
+    assert.equal(streamUrl, `/edit/${editId}/stream`);
+
+    // Consume SSE stream (also verify late-subscriber replay afterwards)
+    const sseText = await (await fetch(srv.baseUrl + streamUrl)).text();
+    assert.match(sseText, /^event: connected/m);
+    const events = sseText
+      .split('\n\n')
+      .filter((blk) => blk.startsWith('data: '))
+      .map((blk) => JSON.parse(blk.slice('data: '.length)));
+    assert.ok(events.some((e) => e.type === 'status' && e.phase === 'agent'));
+    assert.ok(events.some((e) => e.type === 'log' && e.line.includes('make it red')));
+    const ready = events.find((e) => e.type === 'ready');
+    assert.ok(ready, 'expected ready SSE event');
+    assert.equal(ready.versionId, 'v2');
+    assert.equal(ready.changed, true);
+    assert.equal(ready.checks.summary, '0 FAIL · 2 checks');
+    // Verify AetherUX `dynamic_state.__studioSseEvent` mirror is present.
+    assert.equal(JSON.parse(ready.dynamic_state.__studioSseEvent).type, 'ready');
+
+    // Late subscriber receives full buffered replay
+    const replayText = await (await fetch(srv.baseUrl + streamUrl)).text();
+    assert.match(replayText, /"type":"ready"/);
+
+    // 6. POST /versions/v1/restore
+    assert.match(fs.readFileSync(path.join(projectDir, 'scene.js'), 'utf8'), /0xff0000/);
+    const restoreRes = await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'});
+    assert.equal(restoreRes.status, 200);
+    const restored = await restoreRes.json();
+    assert.equal(restored.versionId, 'v1');
+    assert.match(fs.readFileSync(path.join(projectDir, 'scene.js'), 'utf8'), /0x111111/);
+    assert.equal(restored.project.activeVersionId, 'v1');
+    assert.equal(restored.project.versions.length, 2);
+
+    // Versioned GLB download works
+    const v2Model = await fetch(srv.baseUrl + '/versions/v2/model.glb?download=1');
+    assert.equal(v2Model.status, 200);
+    assert.match(v2Model.headers.get('content-disposition'), /v2_model\.glb/);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+    fs.rmSync(staticDir, {recursive: true, force: true});
+  }
+});
+
+test('POST /edit returns 409 when no runner configured', async () => {
+  const projectDir = makeTempDir();
+  const srv = await startServer({projectDir, runner: 'none'});
+  try {
+    const res = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: 'hi'}),
+    });
+    assert.equal(res.status, 409);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('failed agent emits error SSE event without advancing version', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// initial\n');
+  const srv = await startServer({
+    projectDir,
+    runner: 'custom',
+    agentCmd: 'echo "boom" >&2; exit 2',
+  });
+  try {
+    const {streamUrl} = await (
+      await fetch(srv.baseUrl + '/edit', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({prompt: 'break it'}),
+      })
+    ).json();
+    const sseText = await (await fetch(srv.baseUrl + streamUrl)).text();
+    assert.match(sseText, /"type":"error"/);
+    assert.match(sseText, /boom/);
+    const proj = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(proj.versions.length, 1);
+    assert.equal(proj.activeVersionId, 'v1');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

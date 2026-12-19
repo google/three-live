@@ -1,0 +1,59 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Studio
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio/**'
+      - '.github/workflows/studio.yml'
+  pull_request:
+    paths:
+      - 'apps/studio/**'
+      - '.github/workflows/studio.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge-test:
+    name: Studio Bridge Tests & Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.x'
+
+      - name: Run bridge unit & integration tests
+        working-directory: apps/studio/bridge
+        run: node --test ./server.test.mjs
+
+      - name: Check build.sh syntax
+        run: bash -n apps/studio/build.sh
+
+      - name: Verify Studio stays external-first (no internal tooling refs)
+        run: |
+          if grep -rnI -iE 'jetski|agentapi|antigravity|cloudtop|corp\.google\.com' apps/studio; then
+            echo "Found forbidden internal reference in apps/studio"
+            exit 1
+          fi
