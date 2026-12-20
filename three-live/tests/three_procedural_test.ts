@@ -1293,26 +1293,26 @@ function runProceduralTests(): void {
   const PARITY_HASHES = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [4044141681, 1888396149, 1996273503],
-    [3324647719, 2659050445, 2746743098],
+    [1926636484, 3511963934, 4071856421],
+    [3324647719, 3828115428, 2746743098],
     [2185805582, 4034745237, 2813262117],
-    [1265016261, 4205602757, 4063555013],
-    [3162927241, 1787102600, 733364073],
-    [1449572113, 660517082, 2958541695],
-    [148628132, 112790460, 3261103557],
-    [716167143, 2720860795, 1956285490],
-    [1433902205, 225922196, 803529350],
-    [2879227610, 86556101, 1648758077],
-    [2228436477, 3962713919, 1636560142],
-    [486358594, 2899204669, 2772834251],
-    [99483332, 3581188677, 2789299853],
-    [3157221970, 2731370120, 247588143],
-    [1586920228, 899042724, 3835967949],
-    [1148535115, 1932108236, 3768963407],
-    [3795243846, 562294213, 3531871891],
-    [3285246919, 2819087971, 4232698287],
+    [1265016261, 1541639109, 4063555013],
+    [1351893253, 923730661, 1881885726],
+    [1449572113, 3287238289, 2958541695],
+    [148628132, 983776479, 3261103557],
+    [3292632923, 2966911867, 1221237490],
+    [1433902205, 4205029101, 803529350],
+    [2879227610, 3129091525, 1648758077],
+    [2228436477, 3998216214, 1636560142],
+    [781742410, 3479514428, 3688046820],
+    [99483332, 4180493112, 2789299853],
+    [3157221970, 3417515200, 247588143],
+    [1586920228, 1140154924, 3835967949],
+    [1148535115, 4239530170, 3768963407],
+    [3795243846, 459048901, 3531871891],
+    [3285246919, 3652825378, 4232698287],
     [206750410, 554836477, 443622050],
-    [1286709244, 2488387656, 3988018614],
+    [1286709244, 1839966362, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],
   ];
@@ -1528,6 +1528,90 @@ function runProceduralTests(): void {
         bfg.materials[0].occlusionTexture?.index === bfg.materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index,
       `ProceduralTexture.bark is neutral (diff=${maxChDiff}), safe normals (minNz=${minNz}), calm cavity AO (${aoMin}..${aoMax}), and shares orm/aoMap (images=${bg.images.length})`,
     );
+    // ProceduralTexture.wood default relief must read as calm finished architectural wood
+    // (no ~80° gouged blisters under grazing overhead light), while normalStrength: 3 scales up cleanly.
+    for (const [label, opts] of [
+      ['straight', {size: 256, grain: 'straight', color: 0xdac6a8, roughness: 0.56, seed: 59}],
+      ['cathedral', {size: 256, grain: 'cathedral', color: 0xc3a074, roughness: 0.52, seed: 67}],
+    ] as const) {
+      const wMat = PT.wood(opts);
+      const wn = wMat.normalMap.image._data as Uint8Array;
+      let wMinNz = 255, wMaxTilt = 0, wSumTilt = 0, wOver20 = 0;
+      const wN = 256 * 256;
+      for (let i = 0; i < wN; i++) {
+        const nx = wn[i * 4] / 127.5 - 1;
+        const ny = wn[i * 4 + 1] / 127.5 - 1;
+        const nz = wn[i * 4 + 2] / 127.5 - 1;
+        if (wn[i * 4 + 2] < wMinNz) wMinNz = wn[i * 4 + 2];
+        const tilt = (Math.atan2(Math.hypot(nx, ny), Math.max(1e-6, nz)) * 180) / Math.PI;
+        if (tilt > wMaxTilt) wMaxTilt = tilt;
+        wSumTilt += tilt;
+        if (tilt > 20) wOver20++;
+      }
+      const wMeanTilt = wSumTilt / wN;
+      assert(
+        wMinNz >= 244 && wMaxTilt <= 18 && wMeanTilt <= 5 && wOver20 === 0,
+        `ProceduralTexture.wood (${label}) default relief is calm satin (minNz=${wMinNz}, mean=${wMeanTilt.toFixed(1)}°, max=${wMaxTilt.toFixed(1)}°, >20°=${wOver20})`,
+      );
+      const wRough = PT.wood({...opts, normalStrength: 3});
+      const wrn = wRough.normalMap.image._data as Uint8Array;
+      let wrMinNz = 255, wrMaxTilt = 0;
+      for (let i = 0; i < wN; i++) {
+        const nx = wrn[i * 4] / 127.5 - 1;
+        const ny = wrn[i * 4 + 1] / 127.5 - 1;
+        const nz = wrn[i * 4 + 2] / 127.5 - 1;
+        if (wrn[i * 4 + 2] < wrMinNz) wrMinNz = wrn[i * 4 + 2];
+        const tilt = (Math.atan2(Math.hypot(nx, ny), Math.max(1e-6, nz)) * 180) / Math.PI;
+        if (tilt > wrMaxTilt) wrMaxTilt = tilt;
+      }
+      assert(
+        wrMaxTilt > 20 && wrMinNz >= 180,
+        `ProceduralTexture.wood (${label}, normalStrength=3) preserves tactile rough relief (minNz=${wrMinNz}, max=${wrMaxTilt.toFixed(1)}°)`,
+      );
+    }
+    // Cross-preset default relief calibration guard: calibrated architectural & surface
+    // presets stay natural (zero >45° craters/blisters on smooth surfaces, visible non-flat
+    // texture across all presets).
+    for (const [pName, minMean, maxMean, maxPeak, maxO45] of [
+      ['wood', 0.8, 5.0, 18.0, 0.0],
+      ['marble', 0.8, 5.0, 26.0, 0.0],
+      ['carbonFiber', 12.0, 34.0, 65.0, 20.0],
+      ['concrete', 1.5, 8.0, 24.0, 0.0],
+      ['brick', 8.0, 24.0, 66.0, 25.0],
+      ['fabric', 6.0, 24.0, 38.0, 0.0],
+      ['leather', 6.0, 22.0, 42.0, 0.0],
+      ['rust', 4.0, 16.0, 50.0, 2.0],
+      ['clapboard', 5.0, 18.0, 66.0, 12.0],
+      ['shiplap', 5.0, 20.0, 76.0, 20.0],
+      ['stucco', 2.5, 11.0, 26.0, 0.0],
+      ['shingle', 8.0, 24.0, 80.0, 18.0],
+      ['subwayTile', 5.0, 18.0, 72.0, 22.0],
+      ['stackedTile', 5.0, 18.0, 72.0, 22.0],
+      ['herringbone', 6.0, 22.0, 70.0, 24.0],
+      ['hexTile', 8.0, 25.0, 70.0, 26.0],
+      ['terrazzo', 0.6, 5.0, 32.0, 0.0],
+      ['asphalt', 12.0, 32.0, 68.0, 14.0],
+    ] as const) {
+      const pm = PT[pName]({size: 256, seed: 1});
+      const pn = pm.normalMap.image._data as Uint8Array;
+      let sumT = 0, maxT = 0, o45 = 0;
+      const tot = 256 * 256;
+      for (let i = 0; i < tot; i++) {
+        const nx = pn[i * 4] / 127.5 - 1;
+        const ny = pn[i * 4 + 1] / 127.5 - 1;
+        const nz = Math.max(1e-6, pn[i * 4 + 2] / 127.5 - 1);
+        const t = (Math.atan2(Math.hypot(nx, ny), nz) * 180) / Math.PI;
+        sumT += t;
+        if (t > maxT) maxT = t;
+        if (t > 45) o45++;
+      }
+      const meanT = sumT / tot;
+      const o45Pct = (100 * o45) / tot;
+      assert(
+        meanT >= minMean && meanT <= maxMean && maxT <= maxPeak && o45Pct <= maxO45,
+        `ProceduralTexture.${pName} default relief is natural (mean=${meanT.toFixed(1)}°, max=${maxT.toFixed(1)}°, >45°=${o45Pct.toFixed(1)}%)`,
+      );
+    }
     // materializePreset: attaches aoMap for AO presets (bark/wood/etc.), clears owned aoMap when
     // switching to a flat preset (marble), attaches on marble -> bark, preserves caller-owned
     // aoMap, splits shared material cleanly, and applies optional aoStrength -> occlusionTexture.strength.

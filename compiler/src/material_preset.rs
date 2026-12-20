@@ -464,20 +464,20 @@ fn shade_with_ao(
             let fiber_med = fbm(u, vw, 2, 36, 3, seed.wrapping_add(7));
             let fiber_fine = fbm(u, vw, 4, 80, 2, seed.wrapping_add(31));
             let fiber = fiber_med * 0.6 + fiber_fine * 0.4;
-            let pore_n = fbm(u, vw, 8, 96, 2, seed.wrapping_add(13));
-            let pore = smooth(0.72, 0.89, pore_n);
+            let pore_n = fbm(u, vw, 12, 128, 2, seed.wrapping_add(13));
+            let pore = smooth(0.68, 0.9, pore_n);
             let base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.1;
-            let dark = late * (if straight { 0.095 } else { 0.115 }) + pore * 0.07;
+            let dark = late * (if straight { 0.1 } else { 0.12 }) + pore * 0.055;
             (
                 [
                     c[0] * (base - dark * 0.82),
                     c[1] * (base - dark * 0.98),
                     c[2] * (base - dark * 1.18),
-                    0.55 + (fiber - 0.5) * 0.2 - late * 0.16 - pore * 0.28,
-                    (rough + late * 0.05 + pore * 0.11 - (fiber - 0.5) * 0.035).clamp(0.05, 0.99),
+                    0.52 + (fiber - 0.5) * 0.018 - late * 0.01 - pore * 0.008,
+                    (rough + late * 0.035 + pore * 0.045 - (fiber - 0.5) * 0.02).clamp(0.05, 0.99),
                     0.0,
                 ],
-                (1.0 - 0.15 * pore - 0.045 * late - 0.03 * (1.0 - smooth(0.25, 0.72, fiber)))
+                (1.0 - 0.08 * pore - 0.035 * late - 0.02 * (1.0 - smooth(0.25, 0.72, fiber)))
                     .clamp(0.38, 1.0),
             )
         }
@@ -496,7 +496,7 @@ fn shade_with_ao(
                     mix(c[0], c2[0], a) * cloud,
                     mix(c[1], c2[1], a) * cloud,
                     mix(c[2], c2[2], a) * cloud,
-                    0.5 - vein * 0.2,
+                    0.5 - vein * 0.025,
                     rough + vein * 0.1,
                     0.0,
                 ],
@@ -531,7 +531,7 @@ fn shade_with_ao(
                     c[0] * m + sheen,
                     c[1] * m + sheen,
                     c[2] * m + sheen,
-                    bump * 0.8,
+                    0.42 + bump * 0.12,
                     rough + 0.1 * (1.0 - bump),
                     0.0,
                 ],
@@ -541,27 +541,30 @@ fn shade_with_ao(
         // concrete
         6 => {
             let n = fbm(u, v, s, s, 4, seed);
-            let fine = fbm(u, v, s * 4, s * 4, 2, seed.wrapping_add(7));
+            let fine = fbm(u, v, s * 6, s * 6, 2, seed.wrapping_add(7));
             let sp = rnd(xi, yi, seed.wrapping_add(31));
-            let s12 = s * 12;
+            let s16 = s * 16;
+            let grain =
+                value_noise(u * s16 as f64, v * s16 as f64, s16, s16, seed.wrapping_add(23));
             let pit = smooth(
-                0.85,
-                0.93,
-                value_noise(u * s12 as f64, v * s12 as f64, s12, s12, seed.wrapping_add(17)),
+                0.87,
+                0.97,
+                value_noise(u * s16 as f64, v * s16 as f64, s16, s16, seed.wrapping_add(17)),
             );
-            let m = (1.0 + 0.09 * (n - 0.5) + 0.045 * (fine - 0.5) + 0.025 * (sp - 0.5))
-                * (1.0 - 0.14 * pit);
+            let m = (1.0 + 0.085 * (n - 0.5) + 0.05 * (fine - 0.5) + 0.025 * (sp - 0.5))
+                * (1.0 - 0.05 * pit);
             let col = k(m);
             (
                 [
                     col[0],
                     col[1],
                     col[2],
-                    0.5 + 0.12 * (n - 0.5) + 0.07 * (fine - 0.5) - 0.16 * pit,
+                    0.5 + 0.08 * (n - 0.5) + 0.055 * (fine - 0.5) + 0.022 * (grain - 0.5)
+                        - 0.016 * pit,
                     (rough + 0.04 * (0.5 - n) + 0.04 * pit).clamp(0.05, 0.99),
                     0.0,
                 ],
-                ((0.9 + 0.1 * smooth(0.24, 0.76, n * 0.6 + fine * 0.4)) * (1.0 - 0.12 * pit))
+                ((0.86 + 0.14 * smooth(0.24, 0.76, n * 0.55 + fine * 0.45)) * (1.0 - 0.06 * pit))
                     .clamp(0.38, 1.0),
             )
         }
@@ -594,7 +597,7 @@ fn shade_with_ao(
                     mix(c[0] * bm * (1.0 + 0.08 * kt), c2[0] * mm, mortar),
                     mix(c[1] * bm * (1.0 + 0.02 * kt), c2[1] * mm, mortar),
                     mix(c[2] * bm * (1.0 - 0.06 * kt), c2[2] * mm, mortar),
-                    (1.0 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
+                    (1.0 - mortar) * (0.56 + 0.045 * n) + mortar * 0.44,
                     mix(rough, 0.95, mortar),
                     0.0,
                 ],
@@ -643,7 +646,7 @@ fn shade_with_ao(
             let base_c = if warp { c } else { c2 };
             let shade =
                 (0.91 + 0.13 * h) * (1.0 + 0.05 * (n - 0.5) + (tr - 0.5) * (0.1 * v_amt) + slub);
-            let height = 0.35 + 0.42 * h + 0.05 * (n - 0.5);
+            let height = 0.47 + 0.042 * h + 0.02 * (n - 0.5);
             (
                 [base_c[0] * shade, base_c[1] * shade, base_c[2] * shade, height, rough, 0.0],
                 (0.78 + 0.22 * (h * (0.75 + 0.25 * cross))).clamp(0.38, 1.0),
@@ -651,40 +654,21 @@ fn shade_with_ao(
         }
         // leather
         9 => {
-            let gu = u * sf;
-            let gv = v * sf;
-            let cx = gu.floor() as i64;
-            let cy = gv.floor() as i64;
-            let mut f1 = 1e9f64;
-            let mut f2 = 1e9f64;
-            for dy in -1..=1i64 {
-                for dx in -1..=1i64 {
-                    let nx = cx + dx;
-                    let ny = cy + dy;
-                    let wx = nx.rem_euclid(s);
-                    let wy = ny.rem_euclid(s);
-                    let fx = nx as f64 + rnd(wx, wy, seed) - gu;
-                    let fy = ny as f64 + rnd(wx, wy, seed.wrapping_add(1)) - gv;
-                    let d = fx * fx + fy * fy;
-                    if d < f1 {
-                        f2 = f1;
-                        f1 = d;
-                    } else if d < f2 {
-                        f2 = d;
-                    }
-                }
-            }
-            let crease = 1.0 - smooth(0.0, 0.12, f2.sqrt() - f1.sqrt());
+            let s2 = s * 2;
             let n = fbm(u, v, 4, 4, 3, seed.wrapping_add(3));
-            let m = (0.85 + 0.2 * (n - 0.5)) * (1.0 - 0.3 * crease);
+            let w_u = ((fbm(u, v, s, s, 2, seed.wrapping_add(7)) - 0.5) * 0.35) / s2 as f64;
+            let w_v = ((fbm(u, v, s, s, 2, seed.wrapping_add(11)) - 0.5) * 0.35) / s2 as f64;
+            let (d1, d2, _, _) = voronoi(u + w_u, v + w_v, s2, 0.8, seed);
+            let crease = 1.0 - smooth(0.0, 0.38, d2 - d1);
+            let m = (0.92 + 0.12 * (n - 0.5)) * (1.0 - 0.08 * crease);
             let col = k(m);
             (
                 [
                     col[0],
                     col[1],
                     col[2],
-                    0.6 - 0.4 * crease + 0.1 * (n - 0.5),
-                    rough + 0.15 * crease,
+                    0.53 - 0.03 * crease + 0.018 * (n - 0.5),
+                    rough + 0.08 * crease,
                     0.0,
                 ],
                 1.0,
@@ -703,7 +687,7 @@ fn shade_with_ao(
             let ao =
                 (0.5 + 0.5 * smooth(0.03, 0.22, fv)) * (0.96 + 0.04 * smooth(0.25, 0.75, grain));
             (
-                [col[0], col[1], col[2], 0.2 + 0.7 * fv, rough + 0.1 * (1.0 - lap), 0.0],
+                [col[0], col[1], col[2], 0.45 + 0.12 * fv, rough + 0.1 * (1.0 - lap), 0.0],
                 ao.clamp(0.38, 1.0),
             )
         }
@@ -742,7 +726,7 @@ fn shade_with_ao(
                     mix(c[0] * bm, c2[0], gap),
                     mix(c[1] * bm, c2[1], gap),
                     mix(c[2] * bm, c2[2], gap),
-                    (1.0 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
+                    (1.0 - gap) * (0.56 + 0.016 * grain) + gap * 0.44,
                     mix(rough, 0.95, gap),
                     0.0,
                 ],
@@ -751,16 +735,19 @@ fn shade_with_ao(
         }
         // stucco
         13 => {
-            let n = fbm(u, v, s, s, 4, seed);
-            let fine = fbm(u, v, s * 6, s * 6, 2, seed.wrapping_add(13));
+            let n = fbm(u, v, s * 2, s * 2, 4, seed);
+            let fine = fbm(u, v, s * 10, s * 10, 2, seed.wrapping_add(13));
+            let s24 = s * 24;
+            let grain =
+                value_noise(u * s24 as f64, v * s24 as f64, s24, s24, seed.wrapping_add(23));
             let sp = rnd(xi, yi, seed.wrapping_add(31));
-            let col = k(1.0 + 0.055 * (n - 0.5) + 0.03 * (fine - 0.5) + 0.02 * (sp - 0.5));
+            let col = k(1.0 + 0.055 * (n - 0.5) + 0.036 * (fine - 0.5) + 0.02 * (sp - 0.5));
             (
                 [
                     col[0],
                     col[1],
                     col[2],
-                    0.5 + 0.14 * (fine - 0.5) + 0.05 * (n - 0.5) + 0.04 * (sp - 0.5),
+                    0.5 + 0.075 * (fine - 0.5) + 0.028 * (n - 0.5) + 0.028 * (grain - 0.5),
                     (rough + 0.035 * (fine - 0.5)).clamp(0.05, 0.99),
                     0.0,
                 ],
@@ -788,7 +775,7 @@ fn shade_with_ao(
                     mix(c[0] * bm, c2[0], gap),
                     mix(c[1] * bm, c2[1], gap),
                     mix(c[2] * bm, c2[2], gap),
-                    (1.0 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
+                    (1.0 - gap) * (0.46 + 0.12 * fv + 0.03 * (grit - 0.5)) + gap * 0.34,
                     mix(rough, 0.95, gap),
                     0.0,
                 ],
@@ -823,8 +810,8 @@ fn shade_with_ao(
                     mix(c[0] * tm, c2[0] * gm, grout),
                     mix(c[1] * tm, c2[1] * gm, grout),
                     mix(c[2] * tm, c2[2] * gm, grout),
-                    (1.0 - grout) * (0.74 + (0.04 + 0.14 * bev_amt) * bevel + 0.025 * (n - 0.5))
-                        + grout * 0.34,
+                    (1.0 - grout) * (0.56 + (0.015 + 0.045 * bev_amt) * bevel + 0.015 * (n - 0.5))
+                        + grout * 0.46,
                     mix(rough, 0.88, grout),
                     0.0,
                 ],
@@ -858,8 +845,8 @@ fn shade_with_ao(
                     mix(c[0] * tm, c2[0] * gm, grout),
                     mix(c[1] * tm, c2[1] * gm, grout),
                     mix(c[2] * tm, c2[2] * gm, grout),
-                    (1.0 - grout) * (0.76 + (0.03 + 0.13 * bev_amt) * bevel + 0.035 * (n - 0.5))
-                        + grout * 0.32,
+                    (1.0 - grout) * (0.57 + (0.015 + 0.04 * bev_amt) * bevel + 0.018 * (n - 0.5))
+                        + grout * 0.46,
                     mix(rough, 0.9, grout),
                     0.0,
                 ],
@@ -900,7 +887,7 @@ fn shade_with_ao(
                     mix(c[0] * bm, c2[0], grout),
                     mix(c[1] * bm, c2[1], grout),
                     mix(c[2] * bm, c2[2], grout),
-                    (1.0 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+                    (1.0 - grout) * (0.56 + 0.018 * grain) + grout * 0.45,
                     mix(rough, 0.92, grout),
                     0.0,
                 ],
@@ -950,7 +937,7 @@ fn shade_with_ao(
                     mix(c[0] * tm, c2[0] * gm, grout),
                     mix(c[1] * tm, c2[1] * gm, grout),
                     mix(c[2] * tm, c2[2] * gm, grout),
-                    (1.0 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
+                    (1.0 - grout) * (0.56 + 0.03 * bevel) + grout * 0.45,
                     mix(rough, 0.94, grout),
                     0.0,
                 ],
@@ -1033,7 +1020,7 @@ fn shade_with_ao(
                     mix(r0, c2[0] * tone1, chip_mask),
                     mix(g0, c2[1] * tone1, chip_mask),
                     mix(b0, c2[2] * tone1, chip_mask),
-                    0.55 + 0.08 * (n - 0.5) + 0.1 * chip_mask + 0.04 * fleck_mask,
+                    0.52 + 0.015 * (n - 0.5) + 0.015 * chip_mask + 0.008 * fleck_mask,
                     mix(rough + 0.12, 0.08f64.max(rough - 0.1), chip_mask.max(fleck_mask)),
                     0.0,
                 ],
@@ -1057,7 +1044,7 @@ fn shade_with_ao(
                     mix(c2[0] * mm, c[0] * rm, patch),
                     mix(c2[1] * mm, c[1] * rm, patch),
                     mix(c2[2] * mm, c[2] * rm, patch),
-                    0.4 + 0.4 * patch * detail + 0.1 * patch,
+                    0.48 + 0.12 * patch * detail + 0.03 * patch,
                     mix(0.35, rough, patch),
                     1.0 - patch,
                 ],
@@ -1215,8 +1202,8 @@ fn shade_asphalt(p: &PresetParams, u: f64, v: f64, opts: &PresetOptions) -> ([f6
         let c_agg = mix(mix(base, s2c, stone2), s1c, stone1);
         col[i] = mix(c_agg, c2[i] * 1.02, sp_w);
     }
-    let h = 0.46 + 0.024 * (grit - 0.5) + 0.014 * (fine - 0.5) + 0.038 * stone2 + 0.048 * crown1
-        - 0.064 * pit;
+    let h = 0.46 + 0.014 * (grit - 0.5) + 0.008 * (fine - 0.5) + 0.022 * stone2 + 0.028 * crown1
+        - 0.036 * pit;
     let crown = (crown1 * 0.72 + stone2 * 0.36).min(1.0);
     let ro = mix(
         (rough + 0.06).clamp(0.05, 0.99),
@@ -2935,6 +2922,159 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn wood_default_relief_is_calm_satin_for_architecture() {
+        for (label, grain, wav, seed) in
+            [("straight", 1u8, 0.12f64, 59u32), ("cathedral", 0u8, 0.45f64, 67u32)]
+        {
+            let p = PresetParams {
+                kind: 2,
+                size: 256,
+                scale: 10,
+                seed,
+                color: [0.85, 0.78, 0.66],
+                color2: [0.85, 0.78, 0.66],
+                roughness: 0.56,
+                normal_strength: 1.0,
+            };
+            let mut opts = PresetOptions::default_for_kind(2);
+            opts.grain = grain;
+            opts.waviness = wav;
+            let m = generate_material_preset_with_preset_options(&p, &opts);
+            let mut min_nz = 255u8;
+            let mut max_tilt_deg = 0.0f64;
+            let mut sum_tilt_deg = 0.0f64;
+            let mut over_20 = 0usize;
+            let n = (256 * 256) as f64;
+            for px in m.normal.chunks_exact(4) {
+                if px[2] < min_nz {
+                    min_nz = px[2];
+                }
+                let nx = px[0] as f64 / 127.5 - 1.0;
+                let ny = px[1] as f64 / 127.5 - 1.0;
+                let nz = px[2] as f64 / 127.5 - 1.0;
+                let tilt = nx.hypot(ny).atan2(nz.max(1e-6)).to_degrees();
+                if tilt > max_tilt_deg {
+                    max_tilt_deg = tilt;
+                }
+                sum_tilt_deg += tilt;
+                if tilt > 20.0 {
+                    over_20 += 1;
+                }
+            }
+            let mean_tilt_deg = sum_tilt_deg / n;
+            assert!(
+                min_nz >= 244 && max_tilt_deg <= 18.0 && mean_tilt_deg <= 5.0 && over_20 == 0,
+                "wood ({label}) default relief too steep: min_nz={min_nz}, mean={mean_tilt_deg:.2}°, max={max_tilt_deg:.2}°, >20°={over_20}"
+            );
+            let mut rough_p = p;
+            rough_p.normal_strength = 3.0;
+            let rm = generate_material_preset_with_preset_options(&rough_p, &opts);
+            let r_min_nz = rm.normal.chunks_exact(4).map(|px| px[2]).min().unwrap();
+            let r_max_tilt = rm
+                .normal
+                .chunks_exact(4)
+                .map(|px| {
+                    let nx = px[0] as f64 / 127.5 - 1.0;
+                    let ny = px[1] as f64 / 127.5 - 1.0;
+                    let nz = px[2] as f64 / 127.5 - 1.0;
+                    nx.hypot(ny).atan2(nz.max(1e-6)).to_degrees()
+                })
+                .fold(0.0f64, f64::max);
+            assert!(
+                r_max_tilt > 20.0 && r_min_nz >= 180,
+                "wood ({label}) rough normal_strength=3.0 out of range: min_nz={r_min_nz}, max_tilt={r_max_tilt:.2}°"
+            );
+        }
+    }
+
+    #[test]
+    fn presets_have_natural_balanced_default_relief() {
+        // Audit guard across calibrated architectural/surface presets at 256x256 with canonical
+        // default scale & default_preset_normal_strength: prevents regressing back to extreme
+        // blisters/craters (>45° on smooth architectural surfaces, >80° specular rails on
+        // masonry/tiles) while also ensuring every material retains visible tactile texture.
+        // (kind, scale, min_mean_deg, max_mean_deg, max_peak_deg, max_over45_pct)
+        let cases: [(u32, i64, f64, f64, f64, f64); 18] = [
+            (2, 10, 0.8, 5.0, 18.0, 0.0),     // wood
+            (3, 3, 0.8, 5.0, 26.0, 0.0),      // marble
+            (5, 8, 12.0, 34.0, 65.0, 20.0),   // carbonFiber
+            (6, 4, 1.5, 8.0, 24.0, 0.0),      // concrete (ns=0.5)
+            (7, 8, 8.0, 24.0, 66.0, 25.0),    // brick
+            (8, 32, 6.0, 24.0, 38.0, 0.0),    // fabric
+            (9, 12, 6.0, 22.0, 42.0, 0.0),    // leather
+            (10, 4, 4.0, 16.0, 50.0, 2.0),    // rust
+            (11, 8, 5.0, 18.0, 66.0, 12.0),   // clapboard
+            (12, 8, 5.0, 20.0, 76.0, 20.0),   // shiplap
+            (13, 4, 2.5, 11.0, 26.0, 0.0),    // stucco (ns=0.45)
+            (14, 8, 8.0, 24.0, 80.0, 18.0),   // shingle
+            (15, 8, 5.0, 18.0, 72.0, 22.0),   // subwayTile
+            (16, 8, 5.0, 18.0, 72.0, 22.0),   // stackedTile
+            (17, 8, 6.0, 22.0, 70.0, 24.0),   // herringbone
+            (18, 8, 8.0, 25.0, 70.0, 26.0),   // hexTile
+            (19, 6, 0.6, 5.0, 32.0, 0.0),     // terrazzo
+            (21, 32, 12.0, 32.0, 68.0, 14.0), // asphalt
+        ];
+        for (kind, sc, min_mean, max_mean, max_peak, max_o45) in cases {
+            let mut p = params(kind, 256, sc);
+            p.normal_strength = default_preset_normal_strength(kind);
+            let m = generate_material_preset(&p);
+            let mut sum_tilt = 0.0f64;
+            let mut max_tilt = 0.0f64;
+            let mut over_45 = 0usize;
+            let n = (256 * 256) as f64;
+            for px in m.normal.chunks_exact(4) {
+                let nx = px[0] as f64 / 127.5 - 1.0;
+                let ny = px[1] as f64 / 127.5 - 1.0;
+                let nz = (px[2] as f64 / 127.5 - 1.0).max(1e-6);
+                let tilt = nx.hypot(ny).atan2(nz).to_degrees();
+                sum_tilt += tilt;
+                if tilt > max_tilt {
+                    max_tilt = tilt;
+                }
+                if tilt > 45.0 {
+                    over_45 += 1;
+                }
+            }
+            let mean = sum_tilt / n;
+            let o45_pct = 100.0 * over_45 as f64 / n;
+            let name = MATERIAL_PRESETS[kind as usize];
+            assert!(
+                mean >= min_mean && mean <= max_mean && max_tilt <= max_peak && o45_pct <= max_o45,
+                "{name} default relief out of balanced range: mean={mean:.2}° (want {min_mean}..{max_mean}), max={max_tilt:.2}° (<= {max_peak}), >45°={o45_pct:.2}% (<= {max_o45}%)"
+            );
+        }
+
+        // Resolution-convergence guard: concrete (6) and stucco (13) must stay calm at 512x512
+        // (UV-space grain only in height, no texel-indexed white noise that scales linearly with N).
+        for &(kind, sc, max_mean_512, max_peak_512) in
+            &[(6u32, 4i64, 6.0f64, 30.0f64), (13, 4, 9.0, 28.0)]
+        {
+            let mut p = params(kind, 512, sc);
+            p.normal_strength = default_preset_normal_strength(kind);
+            let m = generate_material_preset(&p);
+            let mut sum_tilt = 0.0f64;
+            let mut max_tilt = 0.0f64;
+            let n = (512 * 512) as f64;
+            for px in m.normal.chunks_exact(4) {
+                let nx = px[0] as f64 / 127.5 - 1.0;
+                let ny = px[1] as f64 / 127.5 - 1.0;
+                let nz = (px[2] as f64 / 127.5 - 1.0).max(1e-6);
+                let tilt = nx.hypot(ny).atan2(nz).to_degrees();
+                sum_tilt += tilt;
+                if tilt > max_tilt {
+                    max_tilt = tilt;
+                }
+            }
+            let mean = sum_tilt / n;
+            let name = MATERIAL_PRESETS[kind as usize];
+            assert!(
+                mean <= max_mean_512 && max_tilt <= max_peak_512,
+                "{name} 512px relief drifted (resolution-dependent noise?): mean={mean:.2}° (<= {max_mean_512}), max={max_tilt:.2}° (<= {max_peak_512})"
+            );
+        }
+    }
 }
 
 /// FNV-1a hashes of `[albedo, normal, orm]` for [`parity_params`]. The JS kernels in
@@ -2944,26 +3084,26 @@ mod tests {
 pub(crate) const PARITY_HASHES: [[u32; 3]; 24] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [4044141681, 1888396149, 1996273503],
-    [3324647719, 2659050445, 2746743098],
+    [1926636484, 3511963934, 4071856421],
+    [3324647719, 3828115428, 2746743098],
     [2185805582, 4034745237, 2813262117],
-    [1265016261, 4205602757, 4063555013],
-    [3162927241, 1787102600, 733364073],
-    [1449572113, 660517082, 2958541695],
-    [148628132, 112790460, 3261103557],
-    [716167143, 2720860795, 1956285490],
-    [1433902205, 225922196, 803529350],
-    [2879227610, 86556101, 1648758077],
-    [2228436477, 3962713919, 1636560142],
-    [486358594, 2899204669, 2772834251],
-    [99483332, 3581188677, 2789299853],
-    [3157221970, 2731370120, 247588143],
-    [1586920228, 899042724, 3835967949],
-    [1148535115, 1932108236, 3768963407],
-    [3795243846, 562294213, 3531871891],
-    [3285246919, 2819087971, 4232698287],
+    [1265016261, 1541639109, 4063555013],
+    [1351893253, 923730661, 1881885726],
+    [1449572113, 3287238289, 2958541695],
+    [148628132, 983776479, 3261103557],
+    [3292632923, 2966911867, 1221237490],
+    [1433902205, 4205029101, 803529350],
+    [2879227610, 3129091525, 1648758077],
+    [2228436477, 3998216214, 1636560142],
+    [781742410, 3479514428, 3688046820],
+    [99483332, 4180493112, 2789299853],
+    [3157221970, 3417515200, 247588143],
+    [1586920228, 1140154924, 3835967949],
+    [1148535115, 4239530170, 3768963407],
+    [3795243846, 459048901, 3531871891],
+    [3285246919, 3652825378, 4232698287],
     [206750410, 554836477, 443622050],
-    [1286709244, 2488387656, 3988018614],
+    [1286709244, 1839966362, 3988018614],
     [1321795160, 2105693139, 2751839398],
     [802945014, 604212647, 156378155],
 ];
