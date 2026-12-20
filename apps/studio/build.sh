@@ -90,10 +90,23 @@ if [ -z "$AETHERUX_DIR" ] || [ ! -d "$AETHERUX_DIR" ]; then
     if [ ! -d "$AETHERUX_DIR/.git" ]; then
       echo "Cloning pinned AetherUX ($PINNED_REV) into $AETHERUX_DIR..."
       mkdir -p "$(dirname "$AETHERUX_DIR")"
-      git init "$AETHERUX_DIR"
-      git -C "$AETHERUX_DIR" remote add origin "$PINNED_REPO"
-      git -C "$AETHERUX_DIR" fetch --depth 1 origin "$PINNED_REV"
-      git -C "$AETHERUX_DIR" checkout FETCH_HEAD
+      STAGE_DIR="${AETHERUX_DIR}.tmp.$$"
+      rm -rf "$STAGE_DIR"
+      if ! (
+        set -e
+        git init "$STAGE_DIR"
+        git -C "$STAGE_DIR" remote add origin "$PINNED_REPO"
+        if git -C "$STAGE_DIR" fetch --depth 1 origin "$PINNED_REV"; then
+          git -C "$STAGE_DIR" checkout FETCH_HEAD
+        else
+          git -C "$STAGE_DIR" fetch --filter=blob:none --no-tags origin main
+          git -C "$STAGE_DIR" checkout "$PINNED_REV"
+        fi
+      ); then
+        rm -rf "$STAGE_DIR"
+        exit 1
+      fi
+      mv "$STAGE_DIR" "$AETHERUX_DIR"
     fi
   else
     echo "Error: AetherUX checkout not found. Set AETHERUX_DIR=/path/to/aetherux, pass --aetherux, or pass --fetch-aetherux (pinned rev $PINNED_REV)." >&2
@@ -182,7 +195,11 @@ find_bundler() {
 BUNDLER_BIN="$(find_bundler || true)"
 if [ -z "$BUNDLER_BIN" ]; then
   echo "Building aether_bundler in $AETHERUX_DIR..."
-  (cd "$AETHERUX_DIR" && bazel build -c opt //tools:aether_bundler)
+  BAZEL_FLAGS=(-c opt)
+  if [ "${CI:-}" = "true" ]; then
+    BAZEL_FLAGS+=(--config=ci)
+  fi
+  (cd "$AETHERUX_DIR" && bazel build "${BAZEL_FLAGS[@]}" //tools:aether_bundler)
   BUNDLER_BIN="$(find_bundler)"
 fi
 
