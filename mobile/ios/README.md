@@ -42,7 +42,7 @@ In your `Package.swift` or Xcode Project:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/google/three-live.git", from: "2.0.0")
+    .package(url: "https://github.com/google/three-live.git", from: "2.0.1")
 ]
 ```
 

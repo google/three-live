@@ -27,9 +27,9 @@ Android Kotlin and Java bindings for `three-live-compiler`.
 ```kotlin
 dependencies {
     // Turnkey compiler (bundles Rust + Boa JS engine + runtime):
-    implementation("com.google.threelive:compiler:2.0.0")
+    implementation("com.google.threelive:compiler:2.0.1")
     // Optional: the Filament renderer (adds Filament + gltfio).
-    implementation("com.google.threelive:filament:2.0.0")
+    implementation("com.google.threelive:filament:2.0.1")
 }
 ```
 

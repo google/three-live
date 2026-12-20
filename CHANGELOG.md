@@ -22,6 +22,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 --------------------------------------------------------------------------------
 
+## [2.0.1] - 2026-12-20
+
+### Changed
+
+- **Unified `selected-meshes` API & `selectedNodeIndices` (breaking cleanup prior to v2.0 announcement):** Collapsed the singular `selected-mesh` / `selectedMesh` / `setSelectedMesh` / `getSelectedMesh` API into a single plural `selected-meshes` / `selectedMeshes` (`string[]`) / `setSelectedMeshes` / `getSelectedMeshes` surface across Web, Android, and iOS. The `selected-meshes` attribute accepts either a single literal mesh name (preserving spaces and commas) or a JSON array of strings when trimmed text starts with `[` (capped at 50 deduplicated entries, round-tripping literal `[...]` names via JSON). Replaced `selectedNodeIndex` with `selectedNodeIndices: Set<Int>` in Android `XRSpatialFeatures` and iOS `XRSpatialRealityKitFeatures`, added `parseSelectedMeshes` and `resolveSelectedNodeIndices` on `XRLiveRuntimeSession` (Android/iOS), updated `spatial-measure` `showOnSelect` and AI selection plugins, and pointed `docs/parity.json` (`attr:selected-meshes`) to real Android/iOS unit tests (#410).
+
+### Added
+
+- **Three-Live Studio (Web MVP, `apps/studio/`):** Added an isolated, generic AetherUX web app and zero-dependency local Node.js bridge/CLI (`GET /health`, `GET /project`, `POST /project/files`, `POST /edit` + `GET /edit/:id/stream` SSE replay/stream, `POST /versions/:id/restore`) with metadata-driven HUD controls (`Layers`, `Walk` + `FOV`, `Sun ▾`, `Checks`, `Exports`), optional `studio.json` / CLI camera framing, loading curtain with deferred post-processing until `load`, `autoplay={false}` default, single/multi-select UX with `Escape`/empty-canvas clear, and scoped CI (`.github/workflows/studio.yml`) (#409).
+
+### Fixed
+
+- **Daylight night-side lighting & shadows (Web, Rust, iOS, Android):** Removed the synthetic 180-degree opposite-azimuth moonlight directional light and night sky-dome disc below `-4°`, projected `lightDirection` onto the horizon when below, and gated directional light visibility and shadow casting on `sunIntensity > 1e-4` so dusk/night scenes stay free of phantom shadows (also raised Android Gradle CI heap from `2g` to `4g`) (#408).
+- **Calibrated daylight IBL on opaque metals (Web, Rust, iOS, Android):** Restricted the `dielecEnv` bare-metal IBL boost to studio lighting (`daylightAmbient == null`) and stopped passing `WEB_DAYLIGHT_PMREM_ENV_SCALE` during Web daylight PMREM bakes, keeping opaque metals calibrated with dielectrics and avoiding per-material shader recompiles (#407).
+
+--------------------------------------------------------------------------------
+
 ## [2.0.0] - 2026-12-18
 
 ### Performance
