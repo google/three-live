@@ -437,7 +437,6 @@ function collectPrivateManglePlan(rootDir) {
 
   const exampleFiles = [
     ...listFiles(path.join(rootDir, 'examples'), (n) => /\.(?:html|js|ts|mjs)$/.test(n)),
-    ...listFiles(path.join(rootDir, 'three-live', 'examples'), (n) => /\.(?:html|js|ts|mjs)$/.test(n)),
     ...listFiles(threeLiveSrcDir, (n) => n.endsWith('.html')),
   ].filter((f) => !isBuiltBundleCopy(f)).sort();
 

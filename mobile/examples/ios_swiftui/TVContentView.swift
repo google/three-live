@@ -26,7 +26,7 @@
   /// key or D-pad) to step the camera, click to select what is under the center reticle,
   /// Play/Pause to reset the view, and Menu to return to the scene list.
   struct TVContentView: View {
-    private static let presets = SampleScenes.threeLivePresets + SampleScenes.xrLivePresets
+    private static let presets = SampleScenes.presets
 
     @State private var selectedIndex = 0
     @State private var scene: TVLoadedScene?
@@ -115,12 +115,7 @@
             Button {
               Task { await load(index) }
             } label: {
-              VStack(spacing: 4) {
-                Text(Self.presets[index].name)
-                Text(Self.presets[index].mode.rawValue)
-                  .font(.caption)
-                  .foregroundColor(.secondary)
-              }
+              Text(Self.presets[index].name)
             }
             .accessibilityIdentifier("preset-\(Self.presets[index].name)")
           }
@@ -149,7 +144,7 @@
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
         guard
           let loaded = TVLoadedScene(
-            glb: glb, entity: entity, mode: preset.mode,
+            glb: glb, entity: entity,
             onEvent: { id in statusMessage = "Event '\(id)'" })
         else {
           errorMessage = "Could not bind the compiled scene to RealityKit."
@@ -173,7 +168,7 @@
     let cameraOptions: XRCameraOptions
 
     /// Returns `nil` when the session cannot read the GLB's glTF JSON.
-    init?(glb: Data, entity: Entity, mode: StudioMode, onEvent: @escaping (String) -> Void) {
+    init?(glb: Data, entity: Entity, onEvent: @escaping (String) -> Void) {
       guard let live = XRLiveRealityKitSession(glbData: glb, root: entity) else { return nil }
       self.entity = entity
       self.live = live
@@ -182,7 +177,7 @@
       }
       // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
       cameraOptions = XRCameraOptions(
-        autoRotate: mode == .threeLive,
+        autoRotate: true,
         autoRotateDelay: 1.5
       )
       live.installStudioLights()

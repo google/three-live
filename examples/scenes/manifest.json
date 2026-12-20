@@ -1,0 +1,58 @@
+[
+  {
+    "id": "espresso",
+    "aliases": [
+      "artifact"
+    ],
+    "file": "espresso.js",
+    "name": "Espresso",
+    "description": "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream"
+  },
+  {
+    "id": "spheres",
+    "aliases": [
+      "living_room",
+      "living-room"
+    ],
+    "file": "living_room.js",
+    "name": "Living Room",
+    "description": "Fluted ceramic & brushed brass table lamp with warm glass dome shade"
+  },
+  {
+    "id": "cad",
+    "aliases": [
+      "cad_gears",
+      "cad-gears"
+    ],
+    "file": "cad_gears.js",
+    "name": "CAD Gears",
+    "description": "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts"
+  },
+  {
+    "id": "tsl",
+    "aliases": [
+      "holo_tsl",
+      "holo-tsl"
+    ],
+    "file": "holo_tsl.js",
+    "name": "Holo TSL",
+    "description": "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield"
+  },
+  {
+    "id": "instanced",
+    "aliases": [
+      "instanced_lattice",
+      "instanced-lattice"
+    ],
+    "file": "instanced_lattice.js",
+    "name": "Instanced Lattice",
+    "description": "125-instance hardware GPU crystal lattice around a glowing core"
+  },
+  {
+    "id": "pagoda",
+    "aliases": [],
+    "file": "pagoda.js",
+    "name": "Pagoda",
+    "description": "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire"
+  }
+]

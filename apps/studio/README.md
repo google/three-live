@@ -42,6 +42,10 @@ dependency.
 
    Output is written to `apps/studio/dist/`.
 
+   Shared sample `.js` scenes for quick testing live in
+   [`examples/scenes/`](../../examples/scenes/) (for example
+   `examples/scenes/espresso.js`).
+
 ## Run with the local bridge
 
 The zero-dependency bridge in `bridge/` serves any project directory over the

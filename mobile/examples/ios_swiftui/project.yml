@@ -51,6 +51,10 @@ targetTemplates:
           - UITests
           - .build
           - '*.xcodeproj'
+      # Reuse the repository's single-source-of-truth preset scripts as a bundled folder reference.
+      - path: ../../../examples/scenes
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: ThreeLiveCompiler
         product: ThreeLiveCompiler
