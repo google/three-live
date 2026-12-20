@@ -24,6 +24,8 @@ let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
 let lastViewerConfig = null;
+let safetyTimer = null;
+let safetyRevealGen = 0;
 let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
 let lastPointerDown = null;
 let lastMeshClickAt = 0;
@@ -159,10 +161,19 @@ function removeAttrIfPresent(el, attr) {
   if (el.hasAttribute(attr)) el.removeAttribute(attr);
 }
 
+function cancelSafetyReveal() {
+  safetyRevealGen += 1;
+  if (safetyTimer) {
+    clearTimeout(safetyTimer);
+    safetyTimer = null;
+  }
+}
+
 function applyViewerAttrs(viewer, el, includeHeavy) {
   const target = el || viewportElement();
   if (!target) return;
-  const wantAutoplay = Boolean(viewer && viewer.autoplay === true);
+  const cfg = viewer && typeof viewer === 'object' ? viewer : null;
+  const wantAutoplay = Boolean(cfg && cfg.autoplay === true);
   if (wantAutoplay) {
     setAttrIfChanged(target, 'autoplay', '');
   } else {
@@ -175,24 +186,34 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
       }
     }
   }
-  if (!viewer || typeof viewer !== 'object') return;
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
-    if (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key)) continue;
-    const val = viewer[key];
-    if (val === undefined || val === null || val === '') continue;
-    if (typeof val === 'boolean') {
+    if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
+      removeAttrIfPresent(target, attr);
+      continue;
+    }
+    const val = cfg[key];
+    if (val === undefined || val === null || val === '') {
+      removeAttrIfPresent(target, attr);
+    } else if (typeof val === 'boolean') {
       if (val) setAttrIfChanged(target, attr, 'true');
       else removeAttrIfPresent(target, attr);
     } else {
       setAttrIfChanged(target, attr, val);
     }
   }
-  if (viewer.solar && typeof viewer.solar === 'object') {
-    const s = viewer.solar;
-    if (typeof s.latitude === 'number') setAttrIfChanged(target, 'solar-latitude', s.latitude);
-    if (typeof s.longitude === 'number') setAttrIfChanged(target, 'solar-longitude', s.longitude);
-    if (typeof s.tzOffsetHours === 'number') setAttrIfChanged(target, 'solar-tz', s.tzOffsetHours);
-    if (typeof s.northYawDeg === 'number') setAttrIfChanged(target, 'north-yaw', s.northYawDeg);
+  const s = cfg && cfg.solar && typeof cfg.solar === 'object' ? cfg.solar : null;
+  const solarEntries = [
+    ['solar-latitude', s && s.latitude],
+    ['solar-longitude', s && s.longitude],
+    ['solar-tz', s && s.tzOffsetHours],
+    ['north-yaw', s && s.northYawDeg],
+  ];
+  for (const [attr, val] of solarEntries) {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      setAttrIfChanged(target, attr, val);
+    } else {
+      removeAttrIfPresent(target, attr);
+    }
   }
 }
 
@@ -527,8 +548,14 @@ function applyProject(project, base, preserveView) {
   // doesn't re-run full shadow/post-processing frames on every micro-batch.
   // If the same GLB is already loaded, apply heavy attrs immediately since no
   // new `load` event will fire.
-  const alreadyLoaded = Boolean(resolvedGlb && prevModelUrl === resolvedGlb && isViewportLoaded(viewportElement()));
-  applyViewerAttrs(projViewer, null, alreadyLoaded);
+  const tl = viewportElement();
+  const alreadyLoaded = Boolean(
+    resolvedGlb &&
+      prevModelUrl === resolvedGlb &&
+      (isViewportLoaded(tl) ||
+        (!read('isLoadingModel', false) && tl && typeof tl.getLoadedModel === 'function' && tl.getLoadedModel())),
+  );
+  applyViewerAttrs(projViewer, tl, alreadyLoaded);
   if (!preserveView && projCam) {
     applyCameraAttrs(projCam);
   }
@@ -613,6 +640,7 @@ function applyProject(project, base, preserveView) {
         if (cam.target) write('pinnedCameraTarget', cam.target);
       }
       if (prevModelUrl !== resolvedGlb) {
+        cancelSafetyReveal();
         localPatchUndoDepth = 0;
         activeDirectSource = '';
         queuedReplayPatches = Array.isArray(project.pendingPatches) ? project.pendingPatches.slice() : [];
@@ -623,6 +651,7 @@ function applyProject(project, base, preserveView) {
       write('modelUrl', resolvedGlb);
       write('hasModel', true);
     } else if (!read('inlineCode', '')) {
+      cancelSafetyReveal();
       write('isLoadingModel', false);
       write('hasModel', false);
     }
@@ -719,8 +748,9 @@ async function uploadOrOpenEntries(entries) {
     const lower = name.toLowerCase();
     const uri = entry.file ? URL.createObjectURL(entry.file) : entry.uri;
     if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+      cancelSafetyReveal();
       lastViewerConfig = null;
-      applyViewerAttrs(null);
+      applyViewerAttrs(null, null, false);
       clearSelection();
       resetLocalVersions('patch', null, 'Initial model');
       batch(() => {
@@ -748,6 +778,9 @@ async function uploadOrOpenEntries(entries) {
       showToast('Opened ' + name + ' locally');
     } else if (lower.endsWith('.js')) {
       const text = entry.file ? await entry.file.text() : await (await fetch(uri)).text();
+      cancelSafetyReveal();
+      lastViewerConfig = null;
+      applyViewerAttrs(null, null, false);
       clearSelection();
       activeDirectSource = text;
       resetLocalVersions('code', text, 'Initial script');
@@ -1481,12 +1514,9 @@ export default {
         if (defOrbit || defTarget || defFov) {
           applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov}, tl);
         }
-        let safetyTimer = null;
         const finishLoad = () => {
-          if (safetyTimer) {
-            clearTimeout(safetyTimer);
-            safetyTimer = null;
-          }
+          cancelSafetyReveal();
+          const gen = safetyRevealGen;
           applyViewerAttrs(lastViewerConfig, tl, true);
           if (!(lastViewerConfig && lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
             try {
@@ -1495,10 +1525,14 @@ export default {
               // Ignore.
             }
           }
-          // Wait one animation frame so deferred shadows/AO/bloom render behind
+          // Wait two animation frames so deferred shadows/AO/bloom render behind
           // the loading curtain before revealing the viewport.
           if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(() => requestAnimationFrame(() => write('isLoadingModel', false)));
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                if (gen === safetyRevealGen) write('isLoadingModel', false);
+              }),
+            );
           } else {
             write('isLoadingModel', false);
           }
@@ -1508,9 +1542,10 @@ export default {
         }
         const scheduleSafetyReveal = (delayMs) => {
           if (safetyTimer) return;
+          const gen = safetyRevealGen;
           safetyTimer = setTimeout(() => {
             safetyTimer = null;
-            if (!read('isLoadingModel', false)) return;
+            if (gen !== safetyRevealGen || !read('isLoadingModel', false)) return;
             if (isViewportLoaded(tl) || (typeof tl.getLoadedModel === 'function' && tl.getLoadedModel())) {
               finishLoad();
             } else {
@@ -1527,10 +1562,7 @@ export default {
             write('loadingLabel', 'Hydrating textures...');
             scheduleSafetyReveal(12000);
           } else if (p >= 0) {
-            if (safetyTimer) {
-              clearTimeout(safetyTimer);
-              safetyTimer = null;
-            }
+            cancelSafetyReveal();
             if (p > 0) {
               write('loadingLabel', 'Loading ' + String(read('title', 'model')) + '... ' + Math.round(p * 100) + '%');
             }
@@ -1557,6 +1589,7 @@ export default {
         (ev) => {
           const target = ev && ev.target;
           if (target && target.tagName && String(target.tagName).toLowerCase() === 'three-live') {
+            cancelSafetyReveal();
             write('isLoadingModel', false);
             const msg = (ev.detail && (ev.detail.message || ev.detail.error)) || 'Failed to load 3D model';
             showToast(String(msg));
@@ -1805,6 +1838,7 @@ export default {
         const rec = localVersions[idx];
         const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
         if (rec.kind === 'code' && typeof rec.code === 'string') {
+          cancelSafetyReveal();
           const cam = captureLiveCamera();
           activeDirectSource = rec.code;
           const tl = document.querySelector('three-live');

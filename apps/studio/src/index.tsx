@@ -768,6 +768,7 @@ export default function StudioApp() {
         style={{width: '100%', height: '100%'}}
         sceneSrc={modelUrl}
         code={inlineCode}
+        kits="all"
         cameraControls={true}
         autoplay={false}
         cameraOrbit={pinnedCameraOrbit}
