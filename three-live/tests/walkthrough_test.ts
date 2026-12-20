@@ -883,8 +883,15 @@ check(
   walkthroughPlugin.onUpdate!(autoHost.viewer, 0.15);
   const autoEvents = autoHost.events.filter((e) => e.type === 'walkthrough-interact');
   check(
-    autoEvents.length === 2 && Boolean(autoEvents[1].detail.meshName),
-    `auto-open-doors fires close once past 1.5x radius with preserved meshName (${autoEvents[1]?.detail?.meshName})`,
+    autoEvents.length === 2 &&
+      Boolean(autoEvents[1].detail.meshName) &&
+      autoEvents[0].detail.fromAutoOpen === true &&
+      autoEvents[1].detail.fromAutoOpen === true,
+    `auto-open-doors fires close once past 1.5x radius with preserved meshName and fromAutoOpen (${autoEvents[1]?.detail?.meshName})`,
+  );
+  check(
+    autoHost.events.filter((e) => e.type === 'meshclick').length === 0,
+    'auto-open-doors does not emit synthetic DOM meshclick events (avoids spuriously selecting doors)',
   );
 
   // Clicking / [E] on a door inside the auto-open zone toggles it exactly once:
@@ -3413,6 +3420,25 @@ check(
     `Bare Orbit -> Walk seeds yawDeg=90 (theta=120 - turntable=30) with level pitch=0 (got yaw=${walkPose.yawDeg}, pitch=${walkPose.pitchDeg})`,
   );
   walkthroughPlugin.onElementDisconnected!(orbitHost.host);
+
+  // Sloped lot / deep foundation: bounds.min.y far below y=0 must not trap Walk start underground
+  const deepFloor = makeGpuMesh('GroundFloor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const deepHost = makeMockHost({}, [deepFloor], 12);
+  deepHost.viewer.bounds = {
+    min: [-10, -6.3, -10],
+    max: [10, 8.0, 10],
+    center: [0, 0.85, 0],
+    radius: 14,
+  };
+  walkthroughPlugin.onElementConnected!(deepHost.host);
+  walkthroughPlugin.onLoadModel!(deepHost.viewer);
+  deepHost.host.setNavigationMode!('walkthrough');
+  const deepPose = deepHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(deepPose.position[1] - 0) < 1e-3,
+    `Walk initStartPose casts from above bounds.max.y so deep bounds.min.y=-6.3 lands on floor y=0 (got y=${deepPose.position[1].toFixed(3)})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(deepHost.host);
 
   // Bare Orbit -> Fly seeds BOTH yawDeg and clamped pitchDeg = phiDeg - 90
   const flyOrbitHost = makeMockHost({}, [handoffFloor], 10);

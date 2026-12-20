@@ -3684,18 +3684,20 @@ export class WalkthroughController {
     }
     this.wakeViewer(viewer, true);
     if (typeof CustomEvent !== 'undefined') {
-      this.host.dispatchEvent?.(
-        new CustomEvent('meshclick', {
-          bubbles: true,
-          composed: true,
-          detail,
-        }),
-      );
+      if (!fromAutoOpen) {
+        this.host.dispatchEvent?.(
+          new CustomEvent('meshclick', {
+            bubbles: true,
+            composed: true,
+            detail,
+          }),
+        );
+      }
       this.host.dispatchEvent?.(
         new CustomEvent('walkthrough-interact', {
           bubbles: true,
           composed: true,
-          detail,
+          detail: fromAutoOpen ? {...detail, fromAutoOpen: true} : detail,
         }),
       );
     }
@@ -4360,12 +4362,18 @@ export class WalkthroughController {
       if (viewer?.bounds?.center) {
         const c = viewer.bounds.center;
         const minY = viewer.bounds.min ? viewer.bounds.min[1] : 0;
+        const maxY = viewer.bounds.max ? viewer.bounds.max[1] : minY + 3.0;
         this.footPos = [c[0], minY, c[2]];
+        // Cast downward from above the scene bounds to minY so sloped terrain,
+        // basements, or foundation skirts below y=0 do not trap the start pose
+        // underground.
+        const rayStartY = Math.max(minY + 1.5, maxY + 0.5);
+        const rayDist = Math.max(3.0, rayStartY - minY + 1.0);
         const hit = raycastWalkthroughScene(
           viewer.meshes ?? [],
-          [c[0], minY + 1.5, c[2]],
+          [c[0], rayStartY, c[2]],
           [0, -1, 0],
-          3.0,
+          rayDist,
           'walkable',
           viewer,
         );

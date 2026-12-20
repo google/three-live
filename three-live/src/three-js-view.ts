@@ -1595,6 +1595,7 @@ export class ThreeJsView implements WebSceneRenderer {
   > = [];
   private lastNodeWorldMatrices: Array<Float32Array | null> = [];
   private originalEmissives = new Map<THREE.Material, THREE.Color>();
+  private selectedClonedMaterials?: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
 
   // Bound event listeners
   private onPointerDownBound: (e: PointerEvent) => void;
@@ -2783,7 +2784,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderSphere = null;
     this.worldMatrices = [];
     this.initialNodeTransforms = [];
-    this.originalEmissives.clear();
+    this.clearSelectionHighlights();
     this.originalEmissiveIntensities.clear();
     (this.lightingHostBound ?? getSharedRegistry().lightingRuntimeHost)?.onClearScene(this);
     this.activeMoodExposure = null;
@@ -6443,24 +6444,50 @@ export class ThreeJsView implements WebSceneRenderer {
     return true;
   }
 
-  public setSelectedMeshes(names: readonly string[]): void {
-    // Restore previous emissive highlights
-    for (const [mat, color] of this.originalEmissives.entries()) {
-      const std = mat as THREE.MeshStandardMaterial;
-      if (std.emissive) std.emissive.copy(color);
+  private clearSelectionHighlights(): void {
+    this.selectedClonedMaterials?.forEach((orig, m) => {
+      const keep = materialsOf(m);
+      m.material = orig;
+      const base = Array.isArray(orig) ? orig : [orig];
+      for (const c of keep) if (!base.includes(c)) c.dispose();
+    });
+    this.selectedClonedMaterials?.clear();
+    for (const [mat, color] of this.originalEmissives) {
+      (mat as THREE.MeshStandardMaterial).emissive?.copy(color);
     }
     this.originalEmissives.clear();
+  }
 
-    this.selectedMeshNames = new Set(names.filter(Boolean));
-
-    for (const m of this.meshObjects) {
-      if (!this.selectedMeshNames.has(m.name)) continue;
-      const mats = materialsOf(m);
-      for (const mat of mats) {
+  public setSelectedMeshes(names: readonly string[]): void {
+    this.clearSelectionHighlights();
+    const sel = (this.selectedMeshNames = new Set(names.filter(Boolean)));
+    if (sel.size) {
+      const shared = new Set<THREE.Material>();
+      for (const m of this.meshObjects) {
+        if (!sel.has(m.name)) for (const mat of materialsOf(m)) shared.add(mat);
+      }
+      let cloned = false;
+      const tint = (mat: THREE.Material): THREE.Material => {
         const std = mat as THREE.MeshStandardMaterial;
-        if (std && std.emissive) {
-          this.originalEmissives.set(mat, std.emissive.clone());
-          std.emissive.setRGB(0.15, 0.35, 0.6);
+        if (!std?.emissive) return mat;
+        if (shared.has(mat) && mat.clone) {
+          cloned = true;
+          const c = mat.clone() as THREE.MeshStandardMaterial;
+          c.emissive.setRGB(0.15, 0.35, 0.6);
+          return c;
+        }
+        if (!this.originalEmissives.has(mat)) this.originalEmissives.set(mat, std.emissive.clone());
+        std.emissive.setRGB(0.15, 0.35, 0.6);
+        return mat;
+      };
+      for (const m of this.meshObjects) {
+        if (!sel.has(m.name) || !m.material) continue;
+        cloned = false;
+        const orig = m.material;
+        const next = Array.isArray(orig) ? orig.map(tint) : tint(orig);
+        if (cloned) {
+          (this.selectedClonedMaterials ??= new Map()).set(m, orig);
+          m.material = next;
         }
       }
     }
@@ -7646,10 +7673,7 @@ export class ThreeJsView implements WebSceneRenderer {
     // applyEdits so unedited materials keep their true baselines (not selection
     // highlights or daytime dimming=0) and edited ones cleanly overwrite them.
     const hadSelected = this.selectedMeshNames.size > 0;
-    for (const [m, c] of this.originalEmissives) {
-      (m as THREE.MeshStandardMaterial).emissive?.copy(c);
-    }
-    this.originalEmissives.clear();
+    this.clearSelectionHighlights();
     for (const [m, i] of this.originalEmissiveIntensities) {
       (m as THREE.MeshStandardMaterial).emissiveIntensity = i;
     }

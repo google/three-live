@@ -349,6 +349,52 @@ async function run(): Promise<void> {
     }
   }
 
+  // Shared-material isolation: selecting one mesh must not tint unrelated meshes
+  // sharing the same glTF material, and selecting all sharers must still restore
+  // the original emissive color on deselect.
+  {
+    const sharedMat = new THREE.MeshStandardMaterial({
+      name: 'SharedWallPaint',
+      color: 0xe5e0d8,
+      emissive: 0x000000,
+    });
+    const scene = new THREE.Scene();
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 0.05), sharedMat);
+    door.name = 'DoorLeaf';
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(4, 3, 0.2), sharedMat);
+    wall.name = 'WallPanel';
+    wall.position.set(3, 0, 0);
+    scene.add(door, wall);
+
+    const view = new ThreeJsView(makeMockContainer({}), makeMockCanvas());
+    await view.loadGLB(sceneToGLB(scene));
+    const doorObj = view.scene.getObjectByName('DoorLeaf') as THREE.Mesh;
+    const wallObj = view.scene.getObjectByName('WallPanel') as THREE.Mesh;
+    const origWallMat = wallObj.material as THREE.MeshStandardMaterial;
+
+    view.setSelectedMeshes(['DoorLeaf']);
+    const doorMatSel = doorObj.material as THREE.MeshStandardMaterial;
+    const wallMatSel = wallObj.material as THREE.MeshStandardMaterial;
+    assert(
+      approx(doorMatSel.emissive.b, 0.6, 1e-2) && approx(wallMatSel.emissive.b, 0, 1e-4),
+      `selecting DoorLeaf does not tint WallPanel sharing SharedWallPaint (door.b=${doorMatSel.emissive.b}, wall.b=${wallMatSel.emissive.b})`,
+    );
+
+    view.setSelectedMeshes(['DoorLeaf', 'WallPanel']);
+    view.setSelectedMeshes([]);
+    const doorMatAfter = doorObj.material as THREE.MeshStandardMaterial;
+    const wallMatAfter = wallObj.material as THREE.MeshStandardMaterial;
+    assert(
+      doorMatAfter === origWallMat &&
+        wallMatAfter === origWallMat &&
+        approx(origWallMat.emissive.r, 0, 1e-4) &&
+        approx(origWallMat.emissive.g, 0, 1e-4) &&
+        approx(origWallMat.emissive.b, 0, 1e-4),
+      'deselecting restores original shared material instance and emissive color',
+    );
+    view.dispose();
+  }
+
   console.log(`Post-processing tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) {
     process.exit(1);

@@ -1129,7 +1129,12 @@ export default function StudioApp() {
             <Button
               className="studio-btn"
               style={isWalking ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-              onClick={() => setNavigation('walkthrough')}>
+              onClick={() => {
+                setNavigation('walkthrough');
+                if (!activeBookmark && bookmarkNames.length > 0) {
+                  setActiveBookmark(bookmarkNames[0]);
+                }
+              }}>
               Walk
             </Button>
           )}

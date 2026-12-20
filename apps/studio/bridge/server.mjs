@@ -43,6 +43,7 @@ const __dirname = path.dirname(__filename);
 
 const BRIDGE_VERSION = '0.2.0';
 const PATCHES_REL_PATH = 'src/patches.js';
+const SNAP_PATCHES_FILE = 'patches.json';
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 const MAX_JSON_BYTES = 140 * 1024 * 1024; // base64 headroom for 100 MiB uploads
 const MAX_LOG_LINE_LEN = 1200;
@@ -792,7 +793,50 @@ export function createBridgeServer(rawOptions = {}) {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   }
 
-  function createSnapshot(summary) {
+  function sanitizePatchPayload(patch) {
+    if (!patch || typeof patch !== 'object') return null;
+    const op = String(patch.op || '').trim().toLowerCase();
+    if (op !== 'remove' && op !== 'append' && op !== 'replace') return null;
+    const out = {op};
+    if (typeof patch.target === 'string' && patch.target) out.target = patch.target;
+    if (Array.isArray(patch.targets) && patch.targets.length) {
+      out.targets = patch.targets.map(String).filter(Boolean);
+    }
+    if (typeof patch.parent === 'string' && patch.parent) out.parent = patch.parent;
+    if (typeof patch.code === 'string' && patch.code) out.code = patch.code;
+    if (typeof patch.replacementTarget === 'string' && patch.replacementTarget) {
+      out.replacementTarget = patch.replacementTarget;
+    }
+    if (typeof patch.copyMaterialFrom === 'string' && patch.copyMaterialFrom) {
+      out.copyMaterialFrom = patch.copyMaterialFrom;
+    }
+    if (typeof patch.preserveTransform === 'boolean') out.preserveTransform = patch.preserveTransform;
+    if (typeof patch.preserveTargetName === 'boolean') out.preserveTargetName = patch.preserveTargetName;
+    if (patch.transform && typeof patch.transform === 'object') out.transform = patch.transform;
+    if (typeof patch.summary === 'string' && patch.summary) out.summary = patch.summary;
+    return out;
+  }
+
+  function resolveRecordModelVersionId(record) {
+    if (!record) return null;
+    if (record.hasModel) return record.id;
+    return record.modelVersionId || null;
+  }
+
+  function readPendingPatches(record) {
+    if (!record || !record.hasPendingPatches) return [];
+    const p = path.join(versionsDir, record.id, SNAP_PATCHES_FILE);
+    if (!fs.existsSync(p)) return [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function createSnapshot(summary, opts = {}) {
+    const copyModel = opts.copyModel !== false;
     const id = `v${manifest.nextId++}`;
     const snapDir = path.join(versionsDir, id);
     fs.mkdirSync(snapDir, {recursive: true});
@@ -804,7 +848,9 @@ export function createBridgeServer(rawOptions = {}) {
       entryFile,
       modelFile,
       hasModel: false,
+      modelVersionId: copyModel ? null : opts.modelVersionId || null,
       hasSrcDir: false,
+      hasPendingPatches: false,
     };
     if (entryFile) {
       const absEntry = path.join(projectDir, entryFile);
@@ -819,7 +865,15 @@ export function createBridgeServer(rawOptions = {}) {
       copyDirRecursive(srcDir, path.join(snapDir, 'src'));
       record.hasSrcDir = true;
     }
-    if (modelFile) {
+    if (Array.isArray(opts.pendingPatches) && opts.pendingPatches.length > 0) {
+      fs.writeFileSync(
+        path.join(snapDir, SNAP_PATCHES_FILE),
+        JSON.stringify(opts.pendingPatches, null, 2) + '\n',
+        'utf8',
+      );
+      record.hasPendingPatches = true;
+    }
+    if (copyModel && modelFile) {
       const absModel = path.join(projectDir, modelFile);
       if (fs.existsSync(absModel)) {
         fs.copyFileSync(absModel, path.join(snapDir, 'model.glb'));
@@ -872,8 +926,9 @@ export function createBridgeServer(rawOptions = {}) {
       entryFile = record.entryFile;
     }
     if (record.modelFile) {
-      const snapModel = path.join(snapDir, 'model.glb');
-      if (fs.existsSync(snapModel)) {
+      const snapModelId = resolveRecordModelVersionId(record);
+      const snapModel = snapModelId ? path.join(versionsDir, snapModelId, 'model.glb') : null;
+      if (snapModel && fs.existsSync(snapModel)) {
         const liveModel = safeResolve(projectDir, record.modelFile);
         fs.mkdirSync(path.dirname(liveModel), {recursive: true});
         fs.copyFileSync(snapModel, liveModel);
@@ -889,8 +944,9 @@ export function createBridgeServer(rawOptions = {}) {
 
   function activeGlbUrl() {
     const active = manifest.versions.find((v) => v.id === manifest.activeVersionId);
-    if (active && active.hasModel) {
-      return `/versions/${encodeURIComponent(active.id)}/model.glb`;
+    const mvId = resolveRecordModelVersionId(active);
+    if (mvId) {
+      return `/versions/${encodeURIComponent(mvId)}/model.glb`;
     }
     if (modelFile && fs.existsSync(path.join(projectDir, modelFile))) {
       return '/files/' + modelFile.split('/').map(encodeURIComponent).join('/');
@@ -958,12 +1014,14 @@ export function createBridgeServer(rawOptions = {}) {
     const hasSolar = Boolean(
       mergedSolar && typeof mergedSolar.latitude === 'number' && Number.isFinite(mergedSolar.latitude),
     );
+    const activeRecord = manifest.versions.find((v) => v.id === manifest.activeVersionId);
     return {
       title,
       subtitle,
       entryFile,
       modelFile,
       hasPatches: fs.existsSync(path.join(projectDir, PATCHES_REL_PATH)),
+      pendingPatches: readPendingPatches(activeRecord),
       modelBytes: absModel ? fileSize(absModel) : 0,
       glbUrl: activeGlbUrl(),
       meshCount: glbMeta.meshCount,
@@ -979,14 +1037,17 @@ export function createBridgeServer(rawOptions = {}) {
       exports: buildExportsList(),
       files,
       activeVersionId: manifest.activeVersionId,
-      versions: manifest.versions.map((v) => ({
-        id: v.id,
-        label: v.label,
-        createdAt: v.createdAt,
-        summary: v.summary,
-        glbUrl: v.hasModel ? `/versions/${encodeURIComponent(v.id)}/model.glb` : null,
-        active: v.id === manifest.activeVersionId,
-      })),
+      versions: manifest.versions.map((v) => {
+        const mvId = resolveRecordModelVersionId(v);
+        return {
+          id: v.id,
+          label: v.label,
+          createdAt: v.createdAt,
+          summary: v.summary,
+          glbUrl: mvId ? `/versions/${encodeURIComponent(mvId)}/model.glb` : null,
+          active: v.id === manifest.activeVersionId,
+        };
+      }),
     };
   }
 
@@ -1187,6 +1248,7 @@ export function createBridgeServer(rawOptions = {}) {
   // Edit job registry (bounded LRU-like insertion order).
   const jobs = new Map();
   let activeEditId = null;
+  let activePatch = false;
 
   function createEditJob(editReq) {
     const editId = `edit_${crypto.randomBytes(6).toString('hex')}`;
@@ -1447,7 +1509,7 @@ export function createBridgeServer(rawOptions = {}) {
     }
 
     if (req.method === 'POST' && pathname === '/project/patches') {
-      if (activeEditId) {
+      if (activeEditId || activePatch) {
         throw new HttpError(409, 'Cannot save a patch while an edit is running');
       }
       const raw = await readBody(req, 2 * 1024 * 1024);
@@ -1457,20 +1519,79 @@ export function createBridgeServer(rawOptions = {}) {
       } catch {
         throw new HttpError(400, 'Invalid JSON body');
       }
-      const rendered = appendPatchToFile(parsed);
-      const snap = createSnapshot(`Patch: ${rendered.summary}`.slice(0, 72));
-      sendJson(
-        res,
-        200,
-        {
-          ok: true,
-          patchId: rendered.id,
-          patchesFile: PATCHES_REL_PATH,
-          versionId: snap.id,
-          project: getProjectPayload(),
-        },
-        cHeaders,
-      );
+      activePatch = true;
+      try {
+        ensureBaselineSnapshot();
+        const prevActive = manifest.versions.find((v) => v.id === manifest.activeVersionId);
+        const absPatches = safeResolve(projectDir, PATCHES_REL_PATH);
+        const hadPatches = fs.existsSync(absPatches);
+        const prevPatches = hadPatches ? fs.readFileSync(absPatches, 'utf8') : null;
+        const hadSrcDir = fs.existsSync(path.dirname(absPatches));
+        const rendered = appendPatchToFile(parsed);
+        const canRebuild = Boolean(
+          buildCmd || (entryFile && fs.existsSync(safeResolve(projectDir, entryFile))),
+        );
+        let snap;
+        let rebuilt = false;
+        if (canRebuild) {
+          try {
+            await runBuild(() => {});
+            rebuilt = true;
+          } catch (err) {
+            if (hadPatches) {
+              fs.writeFileSync(absPatches, prevPatches, 'utf8');
+            } else {
+              if (fs.existsSync(absPatches)) fs.unlinkSync(absPatches);
+              if (!hadSrcDir) {
+                try {
+                  if (fs.readdirSync(path.dirname(absPatches)).length === 0) {
+                    fs.rmdirSync(path.dirname(absPatches));
+                  }
+                } catch {
+                  // Ignore if non-empty.
+                }
+              }
+            }
+            const prevMvId = resolveRecordModelVersionId(prevActive);
+            if (modelFile && prevMvId) {
+              const prevModel = path.join(versionsDir, prevMvId, 'model.glb');
+              if (fs.existsSync(prevModel)) {
+                fs.copyFileSync(prevModel, safeResolve(projectDir, modelFile));
+              }
+            }
+            throw err;
+          }
+          snap = createSnapshot(`Patch: ${rendered.summary}`.slice(0, 72));
+        } else {
+          // GLB-only project (no entry script or buildCmd): avoid copying a stale
+          // baseline GLB under a new version URL; point at the baseline model
+          // snapshot and persist the cumulative structured patch list for reload.
+          const baseModelVersionId = resolveRecordModelVersionId(prevActive);
+          const nextPending = readPendingPatches(prevActive);
+          const cleanPatch = sanitizePatchPayload(parsed);
+          if (cleanPatch) nextPending.push(cleanPatch);
+          snap = createSnapshot(`Patch: ${rendered.summary}`.slice(0, 72), {
+            copyModel: false,
+            modelVersionId: baseModelVersionId,
+            pendingPatches: nextPending,
+          });
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            patchId: rendered.id,
+            patchesFile: PATCHES_REL_PATH,
+            rebuilt,
+            versionId: snap.id,
+            project: getProjectPayload(),
+          },
+          cHeaders,
+        );
+      } finally {
+        activePatch = false;
+      }
       return;
     }
 
@@ -1557,8 +1678,8 @@ export function createBridgeServer(rawOptions = {}) {
       if (runner.id === 'none') {
         throw new HttpError(409, 'No agent runner configured. Start the bridge with --runner claude-code|gemini-cli|codex or --agent-cmd.');
       }
-      if (activeEditId) {
-        throw new HttpError(409, `An edit (${activeEditId}) is already in progress`);
+      if (activeEditId || activePatch) {
+        throw new HttpError(409, `An edit (${activeEditId || 'patch'}) is already in progress`);
       }
       const raw = await readBody(req, 2 * 1024 * 1024);
       let parsed;
@@ -1648,10 +1769,11 @@ export function createBridgeServer(rawOptions = {}) {
     if (req.method === 'GET' && versionModelMatch) {
       const versionId = versionModelMatch[1];
       const record = manifest.versions.find((v) => v.id === versionId);
-      if (!record || !record.hasModel) {
+      const mvId = resolveRecordModelVersionId(record);
+      if (!record || !mvId) {
         throw new HttpError(404, `Model for version "${versionId}" not found`);
       }
-      const snapModel = path.join(versionsDir, record.id, 'model.glb');
+      const snapModel = path.join(versionsDir, mvId, 'model.glb');
       if (!fs.existsSync(snapModel)) {
         throw new HttpError(404, `Snapshot model file missing`);
       }
