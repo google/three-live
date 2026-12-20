@@ -53,6 +53,9 @@ android {
   composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
 
   packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+
+  // Reuse the repository's single-source-of-truth preset scripts directly as APK assets.
+  sourceSets["main"].assets.srcDir(file("../../../examples/scenes"))
 }
 
 dependencies {

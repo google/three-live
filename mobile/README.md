@@ -83,12 +83,12 @@ Both native engines take binary glTF (`.glb`) as input. `three-live` executes pr
         JS engine.
     -   `Sources/ThreeLiveRuntime/RealityKitHelper.swift`: Integration recipe
         for Apple RealityKit / visionOS.
-- **`examples/android_compose/`**: Turnkey Android Studio project with Jetpack Compose code editor, live presets, and interactive Google Filament 3D viewport.
-- **`examples/ios_swiftui/`**: Turnkey Xcode project with SwiftUI monospace code editor, live presets, and interactive Apple RealityKit 3D viewport.
+- **`examples/android_compose/`**: Minimal zero-Aether Jetpack Compose + Google Filament quickstart loading shared presets from `examples/scenes/` with orbit/tap interactivity and 1-tap AR Scene Viewer.
+- **`examples/ios_swiftui/`**: Minimal zero-Aether SwiftUI + Apple RealityKit quickstart (plus the `ThreeLiveDemoTV` Apple TV target) loading shared presets from `examples/scenes/` with orbit/tap interactivity and 1-tap AR Quick Look.
 
-## Interactive Live Compiler Apps
+## Bare-Metal SDK Quickstarts
 
-Both Android and iOS include complete sample applications featuring an on-device code editor where developers can paste or edit arbitrary Three.js JavaScript scene graphs and compile them live into native 3D viewports:
+Both Android and iOS include concise (~200-line), zero-Aether sample apps that compile the shared preset scenes in [`examples/scenes/`](../examples/scenes/) on device into native 3D viewports with 1-tap AR handoff (for the full interactive multiplatform viewer and AI editor, see [`apps/studio/`](../apps/studio/README.md)):
 
 - **Android (Jetpack Compose + Filament)**: See [`mobile/examples/android_compose`](examples/android_compose/README.md)
 - **iOS (SwiftUI + RealityKit)**: See [`mobile/examples/ios_swiftui`](examples/ios_swiftui/README.md)

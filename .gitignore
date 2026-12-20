@@ -26,8 +26,6 @@ xr-live/dist/
 # Generated example bundles & embedded assets (created by `npm run build`)
 examples/three/three-live.js
 examples/**/*.min.js
-three-live/examples/three-live.js
-three-live/examples/*.min.js
 compiler/assets/three-author-engine.min.js
 compiler/assets/three-live-kits.min.js
 compiler/assets/lazy-kit-*.min.js

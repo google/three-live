@@ -14,38 +14,34 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Three-Live Android Live Compiler & AR Studio (Jetpack Compose + Google Filament + ARCore)
+# Three-Live Android SDK Quickstart (Jetpack Compose + Filament)
 
-A complete, turnkey native Android sample application demonstrating on-device
-compilation of Three.js JavaScript into binary glTF 2.0 (GLB) with zero memory
-copies, rendered interactively using Google Filament in 3D and Google ARCore
-Scene Viewer in AR.
+A minimal, zero-Aether Android sample showing how to embed `ThreeCompiler` and
+`ThreeLiveFilamentRenderer` directly in a Jetpack Compose app:
 
-## Features
+- Loads the shared preset `.js` scenes from [`examples/scenes/`](../../../examples/scenes/) via Gradle `assets.srcDir`.
+- Compiles Three.js scripts on device to binary glTF 2.0 (`.glb`) in native memory via `ThreeCompiler.compile`.
+- Renders with Google Filament (`ThreeLiveFilamentRenderer`) and handles orbit/tap interactivity via `ThreeLiveRuntimeBinding`.
+- Launches Google ARCore Scene Viewer in one tap via `SceneViewerHelper` (`FileProvider`).
 
-- **Live Code Editor**: Interactive Jetpack Compose monospace text area allowing developers to write, edit, or paste arbitrary Three.js scene scripts directly on Android devices.
--   **Unified Preset Gallery**: One-tap scene presets matching Web and iOS
-    (`Quantum Core`, `Torus Knot`, `Emerald Crystal`, `Orbital Spheres`).
-- **Sub-Millisecond Rust Compiler**: Embedded `libthree_live_compiler.so` compiled via Rust NDK.
-- **Zero-Copy JNI Buffer**: Allocates `.glb` wire bytes in native Rust memory and maps directly to a Java `DirectByteBuffer` (`GlbBuffer`), eliminating GC memory pressure and copies.
-- **Google Filament 3D Viewport**: Real-time PBR rendering with camera orbit and dynamic lighting.
--   **Google ARCore Scene Viewer (`View in AR`)**: Exports the compiled GLB via
-    `FileProvider` (`SceneViewerHelper.kt`) and launches full-screen Google
-    ARCore Scene Viewer (`ar_preferred` mode) to place models onto real-world
-    surfaces.
+> Looking for the full interactive viewer and AI scene editor (files, layers,
+> walkthrough, solar controls, Direct LLM API, and coding-agent bridge)? See
+> [**Three-Live Studio**](../../../apps/studio/README.md).
 
-## Quickstart
+## Run
 
-### 1. Build the Native Compiler AAR
+1. Build the native compiler AAR from the repository root:
 
-From repository root:
+   ```bash
+   bash scripts/build_android_aar.sh
+   ```
 
-```bash
-bash scripts/build_android_aar.sh
-```
+2. Assemble or install the debug APK:
 
-### 2. Open in Android Studio
+   ```bash
+   bash scripts/build_android_aar.sh --demo
+   ```
 
-1. Open Android Studio (Hedgehog or newer).
-2. Select **Open** and choose `mobile/examples/android_compose`.
-3. Sync Gradle and click **Run** (on physical device or x86_64 emulator with GLES 3.0+).
+   Or open the repository root in Android Studio and run the
+   `:mobile:examples:android_compose` configuration on a device or emulator with
+   GLES 3.0+.

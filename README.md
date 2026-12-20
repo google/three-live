@@ -28,7 +28,7 @@ limitations under the License.
 **[🧭 Why Three-Live?](docs/why-three-live.md)** •
 **[⚡ Quickstarts](#quickstarts)** •
 **[📦 Install](#install-packages-and-bundles)** •
-**[▶ Live 3D Studio](https://google.github.io/three-live/three/)** •
+**[▶ Live 3D Studio](https://google.github.io/three-live/studio/)** •
 **[🧩 Domain Kits Catalog](https://google.github.io/three-live/kits/)** •
 **[🥽 Live Spatial XR Studio](https://google.github.io/three-live/xr/)** •
 **[📚 Docs](#documentation-guide)**
@@ -832,15 +832,15 @@ components, and LLM authoring workflows:
 
 ## Build and run demos
 
-Run `make` (or `make help`) from the repository root to build packages, run tests, or open the interactive studio demos:
+Run `make` (or `make help`) from the repository root to build packages, run tests, or open the minimal zero-Aether SDK quickstarts (for the full interactive multiplatform editor, see [`apps/studio/`](apps/studio/README.md)):
 
 ```bash
 $ make doctor        # Check installed toolchains (Android NDK, Xcode, Rust, Node)
-$ make android-demo  # Build JNI .so slices and debug Compose APK, and open Android Studio
+$ make android-demo  # Build JNI .so slices and debug Compose quickstart APK
 $ make ios-demo      # Build XCFramework, generate .xcodeproj, and open in Xcode (macOS)
 $ make test          # Run full Android, iOS, Rust compiler, and Web parity test suites
 $ make web           # Compile all <three-live> and <xr-live> JS bundles and embedded engine
-$ make web-demo      # Launch web playgrounds at http://localhost:8888/three/ and /xr/
+$ make web-demo      # Serve zero-Aether HTML quickstart at /three/ and XR demo at /xr/
 ```
 
 ---

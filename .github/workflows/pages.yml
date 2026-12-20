@@ -28,18 +28,30 @@ concurrency:
 
 jobs:
   build-site:
-    name: Build Playgrounds & Web Bundles
+    name: Build Studio, Playgrounds & Web Bundles
     runs-on: ubuntu-latest
     outputs:
       pages_enabled: ${{ steps.check_pages.outputs.enabled }}
     steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20.x'
+          node-version: '22.x'
+
+      - name: Set up Bazel (for Three-Live Studio AetherUX bundler)
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: pages-studio
+          cache-save: ${{ github.event_name == 'push' }}
 
       - name: Install dependencies and build bundles
         run: |
@@ -54,7 +66,25 @@ jobs:
           cp dist/*.js dist/*.min.js dist/three-live-sandbox.html _site/dist/
           cp three-live/dist/*.min.js _site/dist/
           touch _site/.nojekyll
-          ls -la _site _site/three _site/xr _site/dist
+
+      - name: Build canonical Three-Live Studio into /studio
+        run: |
+          set -euo pipefail
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          bash apps/studio/build.sh \
+            --fetch-aetherux \
+            --mode production \
+            --base-path "/${REPO_NAME}/studio" \
+            --out _site/studio
+          test -f _site/studio/index.html
+          test -f _site/three/index.html
+          test -f _site/scenes/manifest.json
+          if grep -rnoE --include='*.html' '(src|href|content)="/_aether/[^"]*"' _site/studio | head -20 | grep .; then
+            echo "::error::Studio links /_aether/ outside /${REPO_NAME}/studio"
+            exit 1
+          fi
+          grep -q "\"base_path\":\"/${REPO_NAME}/studio\"" _site/studio/index.html
+          ls -la _site _site/studio _site/three _site/scenes _site/xr _site/dist
 
       - name: Check whether GitHub Pages is enabled for this repository
         id: check_pages
