@@ -1,0 +1,136 @@
+{
+  "name": "Three-Live Studio",
+  "version": "0.1.0",
+  "client_version": "v1",
+  "app_kind": "app",
+  "app_icon": "src/icon.svg",
+  "site_url": "",
+  "android": {
+    "application_id": "com.google.threelive.studio",
+    "version_code": 1
+  },
+  "ios": {
+    "bundle_id": "com.google.threelive.studio",
+    "build_number": "1"
+  },
+  "compiler": {
+    "profile": "parity"
+  },
+  "scripting": "enabled",
+  "kotlin_compiler": {
+    "enabled": false
+  },
+  "base_path": "",
+  "default_route": "/index",
+  "auth": {
+    "mode": "none"
+  },
+  "prefetch": "none",
+  "offline": "none",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4310,
+    "pid_file": ".aether.pid",
+    "tls": {
+      "enabled": false,
+      "cert": "",
+      "key": ""
+    },
+    "compression_dictionary": false
+  },
+  "framework_styles": {
+    "color_scheme": true,
+    "reset": true,
+    "tokens": true,
+    "base": true,
+    "components": true,
+    "inline": "cold"
+  },
+  "framework_scripts": {
+    "inline": "cold"
+  },
+  "errors": {
+    "404": "/error",
+    "500": "/error",
+    "default": "/error"
+  },
+  "styles_dir": "_aether/styles",
+  "bundles_dir": "_aether/bundles",
+  "icons": {
+    "custom": {
+      "entries": {}
+    }
+  },
+  "sandbox": {
+    "trusted_routes": [
+      "index.tsx",
+      "error.tsx"
+    ],
+    "allowed_rpc": [
+      "/health",
+      "/project",
+      "/project/files",
+      "/edit",
+      "/versions"
+    ],
+    "external_routes": {
+      "allow": [],
+      "trust": "untrusted"
+    }
+  },
+  "web": {
+    "head": {
+      "open_graph": true,
+      "twitter": false,
+      "canonical": false,
+      "favicons": true
+    },
+    "sdk_dir": "_aether/scripts",
+    "plugins": {
+      "common": true,
+      "i18n": false,
+      "hooks": true,
+      "spa": false,
+      "route_cache": false,
+      "forms": true,
+      "storage": true,
+      "state": true,
+      "range_patching": true,
+      "range_stream": true,
+      "lazy_views": false,
+      "gestures": "lazy",
+      "device": true,
+      "overlays": true,
+      "images": true,
+      "offline": false,
+      "component_cache": true,
+      "actions": true,
+      "rpc": true,
+      "entities": false,
+      "reactive_graph": false,
+      "concurrent_scheduler": false,
+      "virtual_list": false,
+      "subtree": false,
+      "experiments": false,
+      "resize": false,
+      "sse": true,
+      "media": false,
+      "iframe": false,
+      "canvas2d": false,
+      "svg_motion": false,
+      "text_fit": false,
+      "transitions": "lazy",
+      "rich_text": false,
+      "playback": false,
+      "system": "lazy",
+      "rate_limit": false,
+      "style_switch": false,
+      "webmcp": false,
+      "error_boundary": true
+    },
+    "custom_plugins": []
+  },
+  "native_views": {
+    "@aether/three-live": "^2.0"
+  }
+}

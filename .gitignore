@@ -74,3 +74,9 @@ docs/*-plan.md
 # Generated evaluation reports and renders
 evals/results/
 evals/scripts/*_repaired/
+
+# Three-Live Studio isolated AetherUX build artifacts
+apps/studio/dist/
+apps/studio/pages_dist/
+apps/studio/.aether/
+apps/studio/aether.lock.json

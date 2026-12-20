@@ -1,0 +1,13 @@
+{
+  "$schema": "https://aetherux.dev/schemas/tokens.map.v1.json",
+  "mappings": {
+    "color.primary": "color.primary",
+    "color.background": "color.background",
+    "color.surface": "color.surface",
+    "color.surface-subtle": "color.surface-subtle",
+    "color.surface-container": "color.surface-container",
+    "color.text": "color.text",
+    "color.text-muted": "color.text-muted",
+    "color.border": "color.border"
+  }
+}
