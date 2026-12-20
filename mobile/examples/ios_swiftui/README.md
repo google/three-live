@@ -16,7 +16,7 @@ limitations under the License.
 
 # Three-Live iOS & tvOS SDK Quickstart (SwiftUI + RealityKit)
 
-A minimal, zero-Aether SwiftUI sample showing how to embed `ThreeLiveCompiler`
+A minimal, standalone SwiftUI sample showing how to embed `ThreeLiveCompiler`
 and RealityKit directly in an Apple platform app (iOS, iPadOS, and
 [Apple TV](#apple-tv)):
 
@@ -62,9 +62,8 @@ macOS with Xcode 15 or newer is required.
 
 ## Apple TV
 
-The `ThreeLiveDemoTV` target ([`TVContentView.swift`](TVContentView.swift)) stays
-here because `@aether/three-live` does not currently target tvOS. It runs the
-same shared presets on tvOS 26+ (requires Xcode 26+ with the tvOS platform).
+The `ThreeLiveDemoTV` target ([`TVContentView.swift`](TVContentView.swift)) runs
+the same shared presets on tvOS 26+ (requires Xcode 26+ with the tvOS platform).
 
 Pick a scene, then choose **Explore**:
 

@@ -832,7 +832,7 @@ components, and LLM authoring workflows:
 
 ## Build and run demos
 
-Run `make` (or `make help`) from the repository root to build packages, run tests, or open the minimal zero-Aether SDK quickstarts (for the full interactive multiplatform editor, see [`apps/studio/`](apps/studio/README.md)):
+Run `make` (or `make help`) from the repository root to build packages, run tests, or open the minimal standalone SDK quickstarts (for the full interactive multiplatform editor, see [`apps/studio/`](apps/studio/README.md)):
 
 ```bash
 $ make doctor        # Check installed toolchains (Android NDK, Xcode, Rust, Node)
@@ -840,7 +840,7 @@ $ make android-demo  # Build JNI .so slices and debug Compose quickstart APK
 $ make ios-demo      # Build XCFramework, generate .xcodeproj, and open in Xcode (macOS)
 $ make test          # Run full Android, iOS, Rust compiler, and Web parity test suites
 $ make web           # Compile all <three-live> and <xr-live> JS bundles and embedded engine
-$ make web-demo      # Serve zero-Aether HTML quickstart at /three/ and XR demo at /xr/
+$ make web-demo      # Serve standalone HTML quickstart at /three/ and XR demo at /xr/
 ```
 
 ---

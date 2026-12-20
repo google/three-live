@@ -19,7 +19,7 @@ limitations under the License.
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>&lt;xr-live&gt; Spatial Computing Playground</title>
+  <title>&lt;three-live&gt; Spatial Computing Playground</title>
   <style>
     :root {
       --bg: #080b12;
@@ -971,7 +971,7 @@ limitations under the License.
   <header>
     <div class="brand">
       <h1>
-        <span class="tag-pill">&lt;xr-live&gt;</span>
+        <span class="tag-pill">&lt;three-live&gt;</span>
         Spatial Computing Playground
       </h1>
       <span class="size-pill">Sandboxed Three.js<span class="size-pill-detail"> — Physics + Hand Gestures + Depth + Spatial UI + USDZ</span></span>
@@ -1162,12 +1162,12 @@ limitations under the License.
         </div>
       </div>
 
-      <!-- MODE 5: XR-LIVE-SIM SCENARIOS -->
+      <!-- MODE 5: THREE-LIVE/SIM SCENARIOS -->
       <div class="mode-panel" id="panel-sim">
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">Simulation &amp; Scenarios</h2>
-            <span class="tag-pill">xr-live-sim</span>
+            <span class="tag-pill">three-live/sim</span>
           </div>
           <ol class="guide-list">
             <li><strong>Collect game:</strong> move with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (or the touch joystick), jump with <kbd>Space</kbd>, and fire with <kbd>F</kbd> or a tap. Collect all five gems before the timer runs out while two drones patrol and chase.</li>
@@ -1881,7 +1881,7 @@ scene.add(bolts);
 return scene;`
     };
 
-    // xr-live-sim presets (mode 5). Host attributes are applied by syncSimAttributes().
+    // three-live/sim presets (mode 5). Host attributes are applied by syncSimAttributes().
     const SIM_SCRIPTS = {
       game: `// Collect game: character-controller, steering-agents, hit-zones, objectives, synth-audio
 const scene = new THREE.Scene();
@@ -2929,7 +2929,7 @@ return scene;`
           : new Blob([glbBytes], { type: 'model/gltf-binary' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'xr-live-' + currentMode + '.' + format;
+      a.download = 'three-live-xr-' + currentMode + '.' + format;
       a.click();
       setToast('Exported scene as .' + format);
     }

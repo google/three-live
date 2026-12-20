@@ -16,7 +16,7 @@ limitations under the License.
 
 # Three-Live Android SDK Quickstart (Jetpack Compose + Filament)
 
-A minimal, zero-Aether Android sample showing how to embed `ThreeCompiler` and
+A minimal, standalone Android sample showing how to embed `ThreeCompiler` and
 `ThreeLiveFilamentRenderer` directly in a Jetpack Compose app:
 
 - Loads the shared preset `.js` scenes from [`examples/scenes/`](../../../examples/scenes/) via Gradle `assets.srcDir`.
