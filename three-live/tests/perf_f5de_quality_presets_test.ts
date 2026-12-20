@@ -15,7 +15,7 @@
  *    `quality-change` (`reason: 'preset-change'`), and `getPerfStats().qualityPreset`.
  *  - Pure `selectActiveLocalLights` & `extractFrustumPlanes` (<= 1e-3 intensity cull,
  *    frustum sphere culling, unbounded lights, 1.25x sticky hysteresis, ascending id tie-break).
- *  - `LocalLightPool` zero-recompile 42-light Ivanhoe simulation (30 PointLight + 12 SpotLight,
+ *  - `LocalLightPool` zero-recompile 42-light multi-room interior simulation (30 PointLight + 12 SpotLight,
  *    0.001 daytime lights, __tlAuthoredCastShadow, SpotLight with .map, hidden parent group,
  *    originally invisible light) verifying byte-identical visible `light.id` lists across 20
  *    camera orbits/teleports, live uniform forwarding, `getPerfStats().activeLights`, and
@@ -515,7 +515,7 @@ console.log('=== F5d/F5e quality presets & zero-recompile local-light pool tests
   check(true, 'selectActiveLocalLights & extractFrustumPlanes enforce <=1e-3 cull, frustum sphere cull, 1.25x hysteresis & id tie-break');
 }
 
-// ---- 5. LocalLightPool zero-recompile 42-light Ivanhoe simulation ----
+// ---- 5. LocalLightPool zero-recompile 42-light multi-room interior simulation ----
 {
   const {view} = makeView();
   const scene = view.scene;
