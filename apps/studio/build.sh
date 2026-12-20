@@ -194,6 +194,13 @@ find_bundler() {
 
 BUNDLER_BIN="$(find_bundler || true)"
 if [ -z "$BUNDLER_BIN" ]; then
+  # //tools:aether_bundler transitively depends on //chart_live/crates/d3-live,
+  # which expects the prebuilt d3-live JS bundles in chart_live/packages/d3-live/dist/.
+  D3_LIVE_DIR="$AETHERUX_DIR/chart_live/packages/d3-live"
+  if [ -f "$D3_LIVE_DIR/package.json" ] && [ ! -f "$D3_LIVE_DIR/dist/d3-live-engine.min.js" ]; then
+    echo "Building AetherUX d3-live JS bundles in $D3_LIVE_DIR..."
+    (cd "$D3_LIVE_DIR" && npm install --no-audit --no-fund && npm run build)
+  fi
   echo "Building aether_bundler in $AETHERUX_DIR..."
   BAZEL_FLAGS=(-c opt)
   if [ "${CI:-}" = "true" ]; then

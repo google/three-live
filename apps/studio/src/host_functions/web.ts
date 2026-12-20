@@ -146,14 +146,27 @@ const DEFERRED_QUALITY_KEYS = new Set([
   'bloomRadius',
 ]);
 
+function isViewportLoaded(el) {
+  return Boolean(el && (el.loaded || el.isModelLoaded));
+}
+
+function setAttrIfChanged(el, attr, value) {
+  const next = String(value);
+  if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+}
+
+function removeAttrIfPresent(el, attr) {
+  if (el.hasAttribute(attr)) el.removeAttribute(attr);
+}
+
 function applyViewerAttrs(viewer, el, includeHeavy) {
   const target = el || viewportElement();
   if (!target) return;
   const wantAutoplay = Boolean(viewer && viewer.autoplay === true);
   if (wantAutoplay) {
-    target.setAttribute('autoplay', '');
+    setAttrIfChanged(target, 'autoplay', '');
   } else {
-    target.removeAttribute('autoplay');
+    removeAttrIfPresent(target, 'autoplay');
     if (typeof target.pause === 'function') {
       try {
         target.pause();
@@ -168,18 +181,18 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     const val = viewer[key];
     if (val === undefined || val === null || val === '') continue;
     if (typeof val === 'boolean') {
-      if (val) target.setAttribute(attr, 'true');
-      else target.removeAttribute(attr);
+      if (val) setAttrIfChanged(target, attr, 'true');
+      else removeAttrIfPresent(target, attr);
     } else {
-      target.setAttribute(attr, String(val));
+      setAttrIfChanged(target, attr, val);
     }
   }
   if (viewer.solar && typeof viewer.solar === 'object') {
     const s = viewer.solar;
-    if (typeof s.latitude === 'number') target.setAttribute('solar-latitude', String(s.latitude));
-    if (typeof s.longitude === 'number') target.setAttribute('solar-longitude', String(s.longitude));
-    if (typeof s.tzOffsetHours === 'number') target.setAttribute('solar-tz', String(s.tzOffsetHours));
-    if (typeof s.northYawDeg === 'number') target.setAttribute('north-yaw', String(s.northYawDeg));
+    if (typeof s.latitude === 'number') setAttrIfChanged(target, 'solar-latitude', s.latitude);
+    if (typeof s.longitude === 'number') setAttrIfChanged(target, 'solar-longitude', s.longitude);
+    if (typeof s.tzOffsetHours === 'number') setAttrIfChanged(target, 'solar-tz', s.tzOffsetHours);
+    if (typeof s.northYawDeg === 'number') setAttrIfChanged(target, 'north-yaw', s.northYawDeg);
   }
 }
 
@@ -510,9 +523,12 @@ function applyProject(project, base, preserveView) {
 
   // Apply base viewer & initial camera attributes before updating modelUrl so
   // <three-live> frames on the very first load; defer heavy shadow/AO/bloom
-  // passes until `load` finishes so procedural texture hydration doesn't re-run
-  // full shadow/post-processing frames on every micro-batch.
-  applyViewerAttrs(projViewer, null, false);
+  // passes until `load` (or the safety timeout) so procedural texture hydration
+  // doesn't re-run full shadow/post-processing frames on every micro-batch.
+  // If the same GLB is already loaded, apply heavy attrs immediately since no
+  // new `load` event will fire.
+  const alreadyLoaded = Boolean(resolvedGlb && prevModelUrl === resolvedGlb && isViewportLoaded(viewportElement()));
+  applyViewerAttrs(projViewer, null, alreadyLoaded);
   if (!preserveView && projCam) {
     applyCameraAttrs(projCam);
   }
@@ -1487,24 +1503,37 @@ export default {
             write('isLoadingModel', false);
           }
         };
-        if (tl.isModelLoaded) {
+        if (isViewportLoaded(tl)) {
           finishLoad();
         }
+        const scheduleSafetyReveal = (delayMs) => {
+          if (safetyTimer) return;
+          safetyTimer = setTimeout(() => {
+            safetyTimer = null;
+            if (!read('isLoadingModel', false)) return;
+            if (isViewportLoaded(tl) || (typeof tl.getLoadedModel === 'function' && tl.getLoadedModel())) {
+              finishLoad();
+            } else {
+              // Model is still parsing/prewarming shaders; keep checking rather
+              // than dropping deferred shadow/AO/bloom attributes or the curtain.
+              scheduleSafetyReveal(2000);
+            }
+          }, delayMs);
+        };
         tl.addEventListener('progress', (ev) => {
           if (!read('isLoadingModel', false)) return;
           const p = ev && ev.detail && typeof ev.detail.totalProgress === 'number' ? ev.detail.totalProgress : -1;
           if (p >= 0.94) {
             write('loadingLabel', 'Hydrating textures...');
-            if (!safetyTimer) {
-              safetyTimer = setTimeout(() => {
-                safetyTimer = null;
-                if (read('isLoadingModel', false) && typeof tl.getLoadedModel === 'function' && tl.getLoadedModel()) {
-                  write('isLoadingModel', false);
-                }
-              }, 12000);
+            scheduleSafetyReveal(12000);
+          } else if (p >= 0) {
+            if (safetyTimer) {
+              clearTimeout(safetyTimer);
+              safetyTimer = null;
             }
-          } else if (p > 0) {
-            write('loadingLabel', 'Loading ' + String(read('title', 'model')) + '... ' + Math.round(p * 100) + '%');
+            if (p > 0) {
+              write('loadingLabel', 'Loading ' + String(read('title', 'model')) + '... ' + Math.round(p * 100) + '%');
+            }
           }
         });
         tl.addEventListener('load', finishLoad);
@@ -1905,6 +1934,7 @@ export default {
 
   'studio.onSceneLoaded': {
     run: ({args}) => {
+      applyViewerAttrs(lastViewerConfig, null, true);
       const ev = args || {};
       let layers = [];
       let bookmarks = [];
