@@ -1,11 +1,11 @@
 {
   "aetherux": {
     "repo": "https://github.com/google/aetherux.git",
-    "rev": "3894155",
+    "rev": "dbd99dd",
     "note": "Override locally with AETHERUX_DIR=/path/to/aetherux or --aetherux."
   },
   "native_views": {
-    "@aether/three-live": "^2.0.0"
+    "@aether/three-live": "^2.0.1"
   },
-  "three_live_version": "2.0.0"
+  "three_live_version": "2.0.1"
 }

@@ -1,0 +1,1496 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package com.google.aetherux.app.host
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import com.google.aetherux.adapter.DeviceHardware
+import com.google.aetherux.adapter.FilePickerOptions
+import com.google.aetherux.adapter.PickedFile
+import com.google.aetherux.render.HostFunctionCall
+import com.google.aetherux.render.HostFunctionRegistry
+import com.google.aetherux.render.StateStore
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.acos
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Native Android host functions for Three-Live Studio (`Aether.host("studio.*")`).
+ *
+ * Mirrors `src/host_functions/web.ts` for local/remote bridge HTTP+SSE (e.g.
+ * `adb reverse tcp:4310 tcp:4310` -> `http://127.0.0.1:4310`), standalone Direct
+ * LLM API editing (Tier 1 fast patches via `editPayload`/`editRevision` and
+ * Tier 2 `.js` edits compiled by the single-Boa `@aether/three-live` module),
+ * and native `OpenDocument` file picking via `DeviceHardware.showFilePicker`.
+ */
+object AppHostFunctions {
+  private const val PREFS_NAME = "three_live_studio"
+  private const val DEFAULT_BRIDGE_URL = "http://127.0.0.1:4310"
+  private const val HTTP_TIMEOUT_MS = 120_000
+  private const val MAX_SELECTED_MESHES = 50
+
+  private data class ProviderDefault(
+    val label: String,
+    val endpoint: String,
+    val model: String,
+    val requiresKey: Boolean,
+  )
+
+  private val providerDefaults =
+    mapOf(
+      "gemini" to
+        ProviderDefault(
+          "Gemini",
+          "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+          "gemini-2.5-flash",
+          true,
+        ),
+      "openai" to
+        ProviderDefault(
+          "OpenAI",
+          "https://api.openai.com/v1/chat/completions",
+          "gpt-4o-mini",
+          true,
+        ),
+      "anthropic" to
+        ProviderDefault(
+          "Anthropic",
+          "https://api.anthropic.com/v1/messages",
+          "claude-sonnet-4-20250514",
+          true,
+        ),
+      "openai-compatible" to ProviderDefault("Custom", "", "", false),
+    )
+
+  private val tier2Cues =
+    Regex(
+      "\\b(move|shift|slide|reposition|relocate|resize|scale\\s+whole|rescale|reshape|restructure|refactor|rewrite|rebuild|regenerate|redesign|re-?layout|layout|multi-?file|from\\s+pdf|from\\s+image|from\\s+plan|floor\\s*plan|entire|whole\\s+scene|all\\s+rooms|all\\s+walls|import|animation|animate|keyframes|interactivity|wireframe|elevation|section)\\b",
+      RegexOption.IGNORE_CASE,
+    )
+  private val tier1RemoveCues =
+    Regex("\\b(remove|delete|hide|erase|strip|drop|clear)\\b", RegexOption.IGNORE_CASE)
+  private val tier1AddCues =
+    Regex("\\b(add|place|put|insert|spawn|set\\s+down)\\b", RegexOption.IGNORE_CASE)
+  private val tier1ReplaceCues =
+    Regex(
+      "\\b(replace|swap|recolor|repaint|paint|tint|change\\s+color|make\\s+.{1,40}\\s+(red|blue|green|white|black|gray|grey|brown|yellow|orange|purple|pink|gold|silver|brass|copper|bronze|chrome|steel|wood|oak|walnut|concrete|asphalt|brick|marble|stone|glass|matte|glossy|darker|lighter|brighter))\\b",
+      RegexOption.IGNORE_CASE,
+    )
+
+  private val tier1SystemPrompt =
+    listOf(
+        "You generate a single compact JSON sub-node patch for a live Three-Live 3D scene.",
+        "Reply with ONLY a single JSON object (no markdown prose outside the JSON).",
+        "Supported schemas:",
+        "1) Remove: {\"op\":\"remove\",\"target\":\"MeshName\",\"summary\":\"short summary\"} (or \"targets\":[\"A\",\"B\"]).",
+        "2) Append: {\"op\":\"append\",\"parent\":\"OptionalParent\",\"transform\":{\"translation\":[0,0,0],\"scale\":[1,1,1]},\"code\":\"...\",\"summary\":\"short summary\"}.",
+        "3) Replace: {\"op\":\"replace\",\"target\":\"MeshName\",\"preserveTransform\":true,\"preserveTargetName\":true,\"code\":\"...\",\"summary\":\"short summary\"}.",
+        "Rules for \"code\": use only pre-defined globals THREE and scene; call scene.add(...) for the new Mesh or Group; no imports, renderer, DOM, network, or timers; meters (+Y up).",
+      )
+      .joinToString("\n")
+
+  private val tier2SystemPrompt =
+    listOf(
+        "You edit a Three.js scene script for Three-Live (compiled to glTF for Web, Android, and iOS).",
+        "Reply with the COMPLETE updated script inside a single ```js code block and nothing else.",
+        "Use only the pre-defined globals THREE, scene, and camera. No imports, renderer, loaders, DOM, network, or timers. Meters (+Y up).",
+      )
+      .joinToString("\n")
+
+  private data class LocalVersion(
+    val id: String,
+    val label: String,
+    val summary: String,
+    val kind: String, // "code" | "patch"
+    val code: String? = null,
+  )
+
+  private class PendingEdit(val revision: Int) {
+    val latch = CountDownLatch(1)
+    @Volatile var receipt: Map<String, String> = emptyMap()
+  }
+
+  private val io = Executors.newCachedThreadPool()
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val initialized = AtomicBoolean(false)
+  private val activeSseConn = AtomicReference<HttpURLConnection?>(null)
+  private val pendingEdit = AtomicReference<PendingEdit?>(null)
+  private val localPatchUndoDepth = AtomicInteger(0)
+  private val localNextVersion = AtomicInteger(1)
+  private val localVersions = mutableListOf<LocalVersion>()
+  private var toastRunnable: Runnable? = null
+
+  private lateinit var appContext: Context
+  private lateinit var prefs: SharedPreferences
+
+  fun registerAll(app: Context) {
+    appContext = app.applicationContext
+    prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    HostFunctionRegistry.register("studio.init") { call ->
+      val store = call.stateStore ?: return@register null
+      if (!initialized.compareAndSet(false, true)) return@register null
+      val savedUrl = prefs.getString("bridgeUrl", DEFAULT_BRIDGE_URL) ?: DEFAULT_BRIDGE_URL
+      val savedMode = prefs.getString("backendMode", "bridge") ?: "bridge"
+      postState(store) {
+        it.setState("bridgeUrl", savedUrl)
+        it.setState("backendMode", savedMode)
+        it.setState("directProvider", prefs.getString("directProvider", "gemini") ?: "gemini")
+        it.setState("directEndpoint", prefs.getString("directEndpoint", "") ?: "")
+        it.setState(
+          "directModel",
+          prefs.getString("directModel", "gemini-2.5-flash") ?: "gemini-2.5-flash",
+        )
+        it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
+        it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
+        it.setState("arAvailable", "true")
+        it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", 10.5)))
+        updateBackendStatus(it)
+      }
+      if (savedMode != "offline") {
+        io.execute { connectBridge(store, savedUrl, silent = true) }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.connect") { call ->
+      val store = call.stateStore ?: return@register null
+      val url = call.args["url"] ?: readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
+      io.execute { connectBridge(store, url, silent = false) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setBackendMode") { call ->
+      val store = call.stateStore ?: return@register null
+      val mode = call.args["mode"]?.ifEmpty { "bridge" } ?: "bridge"
+      prefs.edit().putString("backendMode", mode).apply()
+      postState(store) {
+        it.setState("backendMode", mode)
+        updateBackendStatus(it)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.selectDirectProvider") { call ->
+      val store = call.stateStore ?: return@register null
+      val provider = normalizeProvider(call.args["provider"] ?: "gemini")
+      val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+      postState(store) {
+        it.setState("directProvider", provider)
+        it.setState("directModel", def.model)
+        if (provider != "openai-compatible") it.setState("directEndpoint", "")
+        updateBackendStatus(it)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.saveDirectSettings") { call ->
+      val store = call.stateStore ?: return@register null
+      val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+      val endpoint = readStr(store, "directEndpoint", "").trim()
+      if (endpoint.isNotEmpty() && !isAllowedDirectEndpoint(endpoint)) {
+        showToast(store, "Endpoint must be https:// or http://localhost")
+        return@register null
+      }
+      val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+      val model = readStr(store, "directModel", def.model)
+      val apiKey = readStr(store, "directApiKey", "")
+      prefs
+        .edit()
+        .putString("directProvider", provider)
+        .putString("directEndpoint", endpoint)
+        .putString("directModel", model)
+        .putString("directApiKey", apiKey)
+        .putString("backendMode", "direct")
+        .apply()
+      postState(store) {
+        it.setState("directProvider", provider)
+        it.setState("backendMode", "direct")
+        updateBackendStatus(it)
+      }
+      showToast(store, "Saved Direct API settings locally")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setEditSpeedMode") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = (call.args["mode"] ?: "auto").lowercase(Locale.US)
+      val mode = if (raw == "fast" || raw == "full") raw else "auto"
+      prefs.edit().putString("editSpeedMode", mode).apply()
+      postState(store) { it.setState("editSpeedMode", mode) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.clearPendingImage") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { it.setState("directPendingImage", "") }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.pickFiles") { call ->
+      val store = call.stateStore ?: return@register null
+      val mode = call.args["mode"] ?: "all"
+      val mimes =
+        when (mode) {
+          "model" -> listOf("model/gltf-binary", "model/gltf+json", "application/octet-stream")
+          "source" -> listOf("text/javascript", "application/javascript", "text/plain")
+          "reference" -> listOf("application/pdf", "image/*")
+          else -> listOf("*/*")
+        }
+      mainHandler.post {
+        DeviceHardware.showFilePicker(FilePickerOptions(mimes, multiple = mode != "model")) { files
+          ->
+          if (files == null) {
+            showToast(store, "File picker unavailable")
+          } else if (files.isNotEmpty()) {
+            io.execute { handlePickedFiles(store, files) }
+          }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.sendEdit") { call ->
+      val store = call.stateStore ?: return@register null
+      val prompt = readStr(store, "promptText", "").trim()
+      if (prompt.isEmpty() || readBool(store, "isEditing", false)) return@register null
+      val mode = readStr(store, "backendMode", "bridge")
+      val connected = readBool(store, "bridgeConnected", false)
+      val speedMode = readStr(store, "editSpeedMode", "auto")
+      val selections = readJsonArray(store, "selections")
+      if (mode == "direct") {
+        io.execute { runDirectEdit(store, prompt, selections, speedMode) }
+        return@register null
+      }
+      if (mode != "bridge" || !connected) {
+        postState(store) { it.setState("backendModalOpen", "true") }
+        showToast(store, "Connect a bridge, configure Direct API, or use Copy Prompt.")
+        return@register null
+      }
+      io.execute { runBridgeEdit(store, prompt, selections, speedMode) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onEditResult") { call ->
+      val store = call.stateStore ?: return@register null
+      val depth = call.args["undoDepth"]?.toIntOrNull()
+      if (depth != null && depth >= 0) localPatchUndoDepth.set(depth)
+      val pending = pendingEdit.getAndSet(null)
+      if (pending != null) {
+        pending.receipt = call.args
+        pending.latch.countDown()
+      } else {
+        val op = call.args["op"] ?: ""
+        if (op.isNotEmpty() && op != "undo") {
+          if (call.args["applied"] == "true") showToast(store, "Patch applied ($op)")
+          else call.args["error"]?.takeIf { it.isNotEmpty() }?.let { showToast(store, "Patch error: $it") }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.restoreVersion") { call ->
+      val store = call.stateStore ?: return@register null
+      val versionId = call.args["versionId"] ?: return@register null
+      io.execute { restoreVersion(store, versionId) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.undoVersion") { call ->
+      val store = call.stateStore ?: return@register null
+      io.execute {
+        val versions = readJsonArray(store, "versions")
+        var activeIdx = -1
+        for (i in 0 until versions.length()) {
+          if (versions.optJSONObject(i)?.optBoolean("active") == true) {
+            activeIdx = i
+            break
+          }
+        }
+        if (activeIdx > 0) {
+          val prevId = versions.optJSONObject(activeIdx - 1)?.optString("id") ?: return@execute
+          restoreVersion(store, prevId)
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.copyPrompt") { call ->
+      val store = call.stateStore ?: return@register null
+      val text = buildCopyPrompt(store)
+      if (text.isEmpty()) return@register null
+      val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      if (cm != null) {
+        cm.setPrimaryClip(ClipData.newPlainText("Three-Live Studio Prompt", text))
+        showToast(store, "Copied context prompt")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openUrl") { call ->
+      val url = call.args["url"]?.trim() ?: return@register null
+      if (!url.startsWith("https://") && !url.startsWith("http://")) return@register null
+      runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        appContext.startActivity(intent)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onSceneLoaded") { call ->
+      val store = call.stateStore ?: return@register null
+      val layers = parseStringArray(call.args["layerNamesJson"]).filterNot { it.startsWith("Batch_") }
+      val bookmarks = parseStringArray(call.args["bookmarkNamesJson"])
+      val solarJson = call.args["solarMetaJson"]
+      val solar =
+        if (!solarJson.isNullOrBlank() && solarJson != "{}") runCatching { JSONObject(solarJson) }.getOrNull()
+        else null
+      postState(store) { s ->
+        val useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
+        val effectiveLayers =
+          if (useBridgeLayers) parseStringArray(readStr(s, "layerNames", "[]")) else layers
+        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { it in effectiveLayers }
+        val soloCur = readStr(s, "soloLayer", "")
+        val solo = if (soloCur in effectiveLayers) soloCur else ""
+        call.args["meshCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
+        call.args["triCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
+        s.setState("hasWalkable", (call.args["hasWalkable"] == "true").toString())
+        s.setState(
+          "hasBookmarks",
+          (call.args["hasBookmarks"] == "true" || bookmarks.isNotEmpty()).toString(),
+        )
+        if (bookmarks.isNotEmpty()) s.setState("bookmarkNames", JSONArray(bookmarks).toString())
+        s.setState("layerNames", JSONArray(effectiveLayers).toString())
+        s.setState("hiddenLayerList", JSONArray(hidden).toString())
+        s.setState("hiddenLayersStr", hidden.joinToString(","))
+        s.setState("soloLayer", solo)
+        s.setState("layerRows", buildLayerRowsJson(effectiveLayers, hidden, solo))
+        val hadSolar = readBool(s, "hasSolar", false)
+        if (call.args["hasSolar"] == "true" && solar != null) {
+          applySolarMeta(s, solar, preserveUserTime = hadSolar)
+        } else if (!hadSolar) {
+          s.setState("hasSolar", "false")
+        }
+        s.setState("isLoadingModel", "false")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onMeshClick") { call ->
+      val store = call.stateStore ?: return@register null
+      val mesh = call.args["mesh"]?.trim() ?: ""
+      if (mesh.isEmpty()) {
+        applySelection(store, JSONArray())
+        return@register null
+      }
+      val hitX = call.args["hitX"]?.toDoubleOrNull() ?: 0.0
+      val hitY = call.args["hitY"]?.toDoubleOrNull() ?: 0.0
+      val hitZ = call.args["hitZ"]?.toDoubleOrNull() ?: 0.0
+      val nodeIndex = call.args["nodeIndex"]?.toIntOrNull() ?: -1
+      val prev = readJsonArray(store, "selections")
+      val next = JSONArray()
+      if (!(prev.length() == 1 && prev.optJSONObject(0)?.optString("mesh") == mesh)) {
+        next.put(
+          JSONObject()
+            .put("mesh", mesh)
+            .put("nodeIndex", nodeIndex)
+            .put("hitX", hitX)
+            .put("hitY", hitY)
+            .put("hitZ", hitZ)
+            .put("coordsLabel", String.format(Locale.US, "%.2f, %.2f, %.2f", hitX, hitY, hitZ))
+        )
+      }
+      applySelection(store, next)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.clearSelection") { call ->
+      call.stateStore?.let { applySelection(it, JSONArray()) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.removeSelection") { call ->
+      val store = call.stateStore ?: return@register null
+      val mesh = call.args["mesh"] ?: return@register null
+      val prev = readJsonArray(store, "selections")
+      val next = JSONArray()
+      for (i in 0 until prev.length()) {
+        val obj = prev.optJSONObject(i) ?: continue
+        if (obj.optString("mesh") != mesh) next.put(obj)
+      }
+      applySelection(store, next)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.toggleLayer") { call ->
+      val store = call.stateStore ?: return@register null
+      val name = call.args["name"] ?: return@register null
+      postState(store) { s ->
+        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).toMutableSet()
+        if (!hidden.remove(name)) hidden.add(name)
+        val hiddenList = hidden.toList()
+        val solo = readStr(s, "soloLayer", "")
+        s.setState("hiddenLayerList", JSONArray(hiddenList).toString())
+        s.setState("hiddenLayersStr", hiddenList.joinToString(","))
+        s.setState("layerRows", buildLayerRowsJson(layers, hiddenList, solo))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.soloLayer") { call ->
+      val store = call.stateStore ?: return@register null
+      val name = call.args["name"] ?: return@register null
+      postState(store) { s ->
+        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
+        val cur = readStr(s, "soloLayer", "")
+        val nextSolo = if (cur == name) "" else name
+        s.setState("soloLayer", nextSolo)
+        s.setState("layerRows", buildLayerRowsJson(layers, hidden, nextSolo))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.showAllLayers") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        s.setState("hiddenLayerList", "[]")
+        s.setState("hiddenLayersStr", "")
+        s.setState("soloLayer", "")
+        s.setState("layerRows", buildLayerRowsJson(layers, emptyList(), ""))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setTimeOfDay") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = call.args["hour"]?.toDoubleOrNull() ?: return@register null
+      val h = max(0.0, min(24.0, raw))
+      postState(store) {
+        it.setState("timeOfDay", h.toString())
+        it.setState("timeOfDayLabel", formatHour(h))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setSolarDate") { call ->
+      val store = call.stateStore ?: return@register null
+      val dateStr = call.args["date"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@register null
+      postState(store) { s ->
+        val lat = readDouble(s, "solarLatitude", 37.8)
+        val lon = readDouble(s, "solarLongitude", -122.25)
+        val tz = readDouble(s, "solarTz", -7.0)
+        val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
+        s.setState("solarDate", dateStr)
+        s.setState("sunriseHour", sr.toString())
+        s.setState("sunsetHour", ss.toString())
+        s.setState("sunriseLabel", formatHour(sr))
+        s.setState("sunsetLabel", formatHour(ss))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.resetCamera") { call ->
+      val store = call.stateStore ?: return@register null
+      applySelection(store, JSONArray())
+      postState(store) { s ->
+        val defOrbit = readStr(s, "defaultCameraOrbit", "")
+        val defTarget = readStr(s, "defaultCameraTarget", "")
+        val defFov = readStr(s, "defaultFieldOfView", "")
+        s.setState("navigation", "orbit")
+        s.setState("pinnedCameraOrbit", defOrbit)
+        s.setState("pinnedCameraTarget", defTarget)
+        s.setState("fieldOfView", defFov)
+        s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
+      }
+      null
+    }
+  }
+
+  private fun postState(store: StateStore, block: (StateStore) -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) block(store)
+    else mainHandler.post { block(store) }
+  }
+
+  private fun readStr(store: StateStore, key: String, fallback: String): String =
+    store.getState(key) ?: fallback
+
+  private fun readBool(store: StateStore, key: String, fallback: Boolean): Boolean =
+    when (store.getState(key)?.lowercase(Locale.US)) {
+      "true", "1" -> true
+      "false", "0" -> false
+      else -> fallback
+    }
+
+  private fun readInt(store: StateStore, key: String, fallback: Int): Int =
+    store.getState(key)?.toIntOrNull() ?: fallback
+
+  private fun readDouble(store: StateStore, key: String, fallback: Double): Double =
+    store.getState(key)?.toDoubleOrNull() ?: fallback
+
+  private fun readJsonArray(store: StateStore, key: String): JSONArray =
+    runCatching { JSONArray(store.getState(key) ?: "[]") }.getOrElse { JSONArray() }
+
+  private fun parseStringArray(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
+      }
+      .getOrDefault(emptyList())
+  }
+
+  private fun showToast(store: StateStore, msg: String) {
+    mainHandler.post {
+      toastRunnable?.let { mainHandler.removeCallbacks(it) }
+      store.setState("toastMessage", msg)
+      if (msg.isNotEmpty()) {
+        val r = Runnable { store.setState("toastMessage", "") }
+        toastRunnable = r
+        mainHandler.postDelayed(r, 3600L)
+      }
+    }
+  }
+
+  private fun normalizeBaseUrl(raw: String): String = raw.trim().trimEnd('/')
+
+  private fun apiUrl(base: String, endpoint: String): String {
+    if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) return endpoint
+    val b = normalizeBaseUrl(base)
+    val p = if (endpoint.startsWith("/")) endpoint else "/$endpoint"
+    return if (b.isNotEmpty()) "$b$p" else p
+  }
+
+  private fun normalizeProvider(raw: String): String =
+    when (raw.trim().lowercase(Locale.US)) {
+      "gemini", "openai", "anthropic", "openai-compatible" -> raw.trim().lowercase(Locale.US)
+      "custom" -> "openai-compatible"
+      else -> "gemini"
+    }
+
+  private fun isLoopbackUrl(raw: String): Boolean =
+    runCatching {
+        val h = URL(raw).host.lowercase(Locale.US)
+        h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h.endsWith(".localhost")
+      }
+      .getOrDefault(false)
+
+  private fun isAllowedDirectEndpoint(raw: String): Boolean =
+    runCatching {
+        val u = URL(raw.trim())
+        u.protocol == "https" || (u.protocol == "http" && isLoopbackUrl(u.toString()))
+      }
+      .getOrDefault(false)
+
+  private fun isDirectReady(store: StateStore): Boolean {
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+    val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
+    val key = readStr(store, "directApiKey", "").trim()
+    if (endpoint.isEmpty() || !isAllowedDirectEndpoint(endpoint)) return false
+    if (def.requiresKey && key.isEmpty()) return false
+    return true
+  }
+
+  private fun updateBackendStatus(store: StateStore) {
+    val mode = readStr(store, "backendMode", "bridge")
+    val connected = readBool(store, "bridgeConnected", false)
+    val agent = readStr(store, "bridgeAgent", "")
+    val url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    when {
+      mode == "direct" -> {
+        val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+        val label = providerDefaults[provider]?.label ?: "Custom"
+        val ready = isDirectReady(store)
+        store.setState("backendDotColor", if (ready) "#38bdf8" else "#94a3b8")
+        store.setState("backendStatusLabel", if (ready) "Direct · $label" else "Direct API (setup)")
+      }
+      mode == "offline" -> {
+        store.setState("backendDotColor", "#94a3b8")
+        store.setState("backendStatusLabel", "Offline")
+      }
+      connected -> {
+        val remote = url.isNotEmpty() && !isLoopbackUrl(url)
+        store.setState("backendDotColor", if (agent.isNotEmpty()) "#22c55e" else "#f59e0b")
+        store.setState(
+          "backendStatusLabel",
+          if (agent.isNotEmpty()) (if (remote) "Remote · $agent" else "Local · $agent")
+          else "Bridge (no agent)",
+        )
+      }
+      else -> {
+        store.setState("backendDotColor", "#94a3b8")
+        store.setState("backendStatusLabel", "Offline")
+      }
+    }
+  }
+
+  private fun applySelection(store: StateStore, selections: JSONArray) {
+    val names = mutableListOf<String>()
+    for (i in 0 until selections.length()) {
+      val m = selections.optJSONObject(i)?.optString("mesh")?.take(200) ?: continue
+      if (m.isNotEmpty() && m !in names) names.add(m)
+      if (names.size >= MAX_SELECTED_MESHES) break
+    }
+    val encoded =
+      when {
+        names.isEmpty() -> ""
+        names.size == 1 && !names[0].trimStart().startsWith("[") -> names[0]
+        else -> JSONArray(names).toString()
+      }
+    postState(store) {
+      it.setState("selections", selections.toString())
+      it.setState("selectedMeshes", encoded)
+    }
+  }
+
+  private fun buildLayerRowsJson(layers: List<String>, hidden: List<String>, solo: String): String {
+    val arr = JSONArray()
+    for (name in layers) {
+      arr.put(JSONObject().put("name", name).put("hidden", name in hidden).put("solo", solo == name))
+    }
+    return arr.toString()
+  }
+
+  private fun formatBytes(bytes: Long): String =
+    when {
+      bytes < 1024L -> "$bytes B"
+      bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+      else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    }
+
+  private fun formatHour(h: Double): String {
+    val clamped = ((h % 24.0) + 24.0) % 24.0
+    val hh = floor(clamped).toInt()
+    val mm = ((clamped - hh) * 60.0).roundToInt()
+    val fh = if (mm == 60) (hh + 1) % 24 else hh
+    val fm = if (mm == 60) 0 else mm
+    return String.format(Locale.US, "%02d:%02d", fh, fm)
+  }
+
+  private fun computeSunHours(latDeg: Double, lonDeg: Double, tz: Double, isoDate: String): Pair<Double, Double> {
+    val lat = max(-89.0, min(89.0, latDeg))
+    val parts = isoDate.split("-")
+    val doy =
+      if (parts.size == 3) {
+        runCatching { java.time.LocalDate.of(parts[0].toInt(), parts[1].toInt(), parts[2].toInt()).dayOfYear }
+          .getOrDefault(172)
+      } else 172
+    val rad = Math.PI / 180.0
+    val decl = 23.44 * rad * sin((2.0 * Math.PI / 365.0) * (doy - 81))
+    val cosH = max(-1.0, min(1.0, -kotlin.math.tan(lat * rad) * kotlin.math.tan(decl) - 0.0145 / (cos(lat * rad) * cos(decl))))
+    val halfDay = (acos(cosH) / rad) / 15.0
+    val noon = 12.0 + (tz * 15.0 - lonDeg) / 15.0
+    return Pair(max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
+  }
+
+  private fun applySolarMeta(store: StateStore, solar: JSONObject, preserveUserTime: Boolean) {
+    if (!solar.has("latitude")) return
+    val lat = solar.optDouble("latitude", Double.NaN)
+    if (lat.isNaN()) return
+    val lon = solar.optDouble("longitude", 0.0)
+    val tz = if (solar.has("tzOffsetHours")) solar.optDouble("tzOffsetHours", 0.0) else solar.optDouble("tz", 0.0)
+    val north = if (solar.has("northYawDeg")) solar.optDouble("northYawDeg", 0.0) else solar.optDouble("northYaw", 0.0)
+    val dateStr =
+      if (preserveUserTime) readStr(store, "solarDate", solar.optString("date", "2026-06-21"))
+      else solar.optString("date", "2026-06-21").ifEmpty { "2026-06-21" }
+    val tod =
+      if (preserveUserTime) readDouble(store, "timeOfDay", solar.optDouble("timeOfDay", 10.5))
+      else solar.optDouble("timeOfDay", 10.5)
+    val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
+    store.setState("hasSolar", "true")
+    store.setState("solarLatitude", lat.toString())
+    store.setState("solarLongitude", lon.toString())
+    store.setState("solarTz", tz.toString())
+    store.setState("northYaw", north.toString())
+    store.setState("solarDate", dateStr)
+    store.setState("timeOfDay", tod.toString())
+    store.setState("timeOfDayLabel", formatHour(tod))
+    store.setState("sunriseHour", sr.toString())
+    store.setState("sunsetHour", ss.toString())
+    store.setState("sunriseLabel", formatHour(sr))
+    store.setState("sunsetLabel", formatHour(ss))
+    val sign = if (tz >= 0) "+" else ""
+    store.setState(
+      "solarSummaryText",
+      String.format(Locale.US, "%.3f, %.3f · UTC%s%.1f · North %.1f deg", lat, lon, sign, tz, north),
+    )
+  }
+
+  private fun httpRequest(
+    method: String,
+    urlStr: String,
+    headers: Map<String, String> = emptyMap(),
+    body: ByteArray? = null,
+  ): Pair<Int, String> {
+    val conn = URL(urlStr).openConnection() as HttpURLConnection
+    conn.requestMethod = method
+    conn.connectTimeout = 15_000
+    conn.readTimeout = HTTP_TIMEOUT_MS
+    for ((k, v) in headers) conn.setRequestProperty(k, v)
+    if (body != null) {
+      conn.doOutput = true
+      conn.outputStream.use { it.write(body) }
+    }
+    return try {
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+      Pair(code, text)
+    } finally {
+      conn.disconnect()
+    }
+  }
+
+  private fun connectBridge(store: StateStore, rawUrl: String, silent: Boolean) {
+    val base = normalizeBaseUrl(rawUrl)
+    prefs.edit().putString("bridgeUrl", base).apply()
+    postState(store) { it.setState("bridgeUrl", base) }
+    if (base.isEmpty()) return
+    runCatching {
+        val (code, text) = httpRequest("GET", apiUrl(base, "/health"))
+        if (code !in 200..299) error("HTTP $code")
+        val health = JSONObject(text)
+        if (!health.optBoolean("ok")) error("Unexpected health response")
+        val preserveDirect = silent && readStr(store, "backendMode", "bridge") == "direct"
+        val agent = health.optString("agent", "")
+        postState(store) { s ->
+          s.setState("bridgeConnected", "true")
+          s.setState("bridgeRunner", health.optString("runner", "none"))
+          s.setState("bridgeAgent", agent)
+          if (!preserveDirect) s.setState("backendMode", "bridge")
+          s.setState("bridgeError", "")
+          updateBackendStatus(s)
+        }
+        if (!preserveDirect) prefs.edit().putString("backendMode", "bridge").apply()
+        val (pCode, pText) = httpRequest("GET", apiUrl(base, "/project"))
+        if (pCode in 200..299) {
+          applyProject(store, JSONObject(pText), base, preserveView = false)
+        }
+        if (!silent) showToast(store, "Connected to ${agent.ifEmpty { "Studio bridge" }}")
+      }
+      .onFailure { err ->
+        postState(store) { s ->
+          s.setState("bridgeConnected", "false")
+          s.setState("bridgeRunner", "none")
+          s.setState("bridgeAgent", "")
+          if (!silent) s.setState("bridgeError", "Could not reach bridge: ${err.message ?: err}")
+          updateBackendStatus(s)
+        }
+      }
+  }
+
+  private fun applyProject(store: StateStore, project: JSONObject, base: String, preserveView: Boolean) {
+    val files = JSONArray()
+    val refFiles = JSONArray()
+    val sourceFiles = JSONArray()
+    val rawFiles = project.optJSONArray("files") ?: JSONArray()
+    for (i in 0 until rawFiles.length()) {
+      val f = rawFiles.optJSONObject(i) ?: continue
+      val bytes = f.optLong("bytes", 0L)
+      val kind = f.optString("kind", "other")
+      val item =
+        JSONObject()
+          .put("path", f.optString("path"))
+          .put("name", f.optString("name"))
+          .put("kind", kind)
+          .put("bytes", bytes)
+          .put("sizeLabel", formatBytes(bytes))
+          .put("url", apiUrl(base, f.optString("url")))
+      files.put(item)
+      if (kind == "reference") refFiles.put(item)
+      if (kind == "source") sourceFiles.put(item)
+    }
+    val exports = JSONArray()
+    val rawExports = project.optJSONArray("exports") ?: JSONArray()
+    for (i in 0 until rawExports.length()) {
+      val ex = rawExports.optJSONObject(i) ?: continue
+      exports.put(
+        JSONObject()
+          .put("id", ex.optString("id"))
+          .put("label", ex.optString("label"))
+          .put("filename", ex.optString("filename"))
+          .put("sizeLabel", formatBytes(ex.optLong("bytes", 0L)))
+          .put("url", apiUrl(base, ex.optString("url")))
+      )
+    }
+    val versions = JSONArray()
+    var activeIdx = -1
+    val rawVersions = project.optJSONArray("versions") ?: JSONArray()
+    for (i in 0 until rawVersions.length()) {
+      val v = rawVersions.optJSONObject(i) ?: continue
+      val active = v.optBoolean("active")
+      if (active) activeIdx = i
+      val glb = v.optString("glbUrl", "")
+      versions.put(
+        JSONObject()
+          .put("id", v.optString("id"))
+          .put("label", v.optString("label", v.optString("id")))
+          .put("summary", v.optString("summary", ""))
+          .put("glbUrl", if (glb.isNotEmpty()) apiUrl(base, glb) else "")
+          .put("active", active)
+      )
+    }
+    val rawGlb = project.optString("glbUrl", "")
+    val resolvedGlb = if (rawGlb.isNotEmpty()) apiUrl(base, rawGlb) else ""
+    val cam = project.optJSONObject("camera")
+    postState(store) { s ->
+      val prevUrl = readStr(s, "modelUrl", "")
+      s.setState("title", project.optString("title", "Three-Live Studio"))
+      s.setState("subtitle", project.optString("subtitle", ""))
+      s.setState("entryFile", project.optString("entryFile", ""))
+      s.setState("modelFile", project.optString("modelFile", ""))
+      s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
+      project.optInt("meshCount", 0).takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
+      project.optInt("triCount", 0).takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
+      s.setState("files", files.toString())
+      s.setState("refFiles", refFiles.toString())
+      s.setState("sourceFiles", sourceFiles.toString())
+      s.setState("exportsList", exports.toString())
+      s.setState("versions", versions.toString())
+      s.setState("activeVersionId", project.optString("activeVersionId", ""))
+      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
+      val checks = project.optJSONObject("checks")
+      if (checks != null) {
+        s.setState("hasChecks", "true")
+        s.setState("checksOk", checks.optBoolean("ok").toString())
+        s.setState("checksSummary", checks.optString("summary", ""))
+        s.setState("checksItems", (checks.optJSONArray("items") ?: JSONArray()).toString())
+      } else if (!preserveView) {
+        s.setState("hasChecks", "false")
+        s.setState("checksSummary", "")
+        s.setState("checksItems", "[]")
+      }
+      val solar = project.optJSONObject("solar")
+      if (project.optBoolean("hasSolar") && solar != null) {
+        applySolarMeta(s, solar, preserveView)
+      } else if (!preserveView && resolvedGlb.isEmpty()) {
+        s.setState("hasSolar", "false")
+      }
+      val bms = project.optJSONArray("bookmarkNames")
+      if (bms != null && bms.length() > 0) {
+        s.setState("hasBookmarks", "true")
+        s.setState("bookmarkNames", bms.toString())
+      } else if (!preserveView) {
+        s.setState("hasBookmarks", "false")
+        s.setState("bookmarkNames", "[]")
+      }
+      val layersArr = project.optJSONArray("layerNames")
+      if (layersArr != null && layersArr.length() > 0) {
+        val list = (0 until layersArr.length()).map { layersArr.optString(it) }.filter { it.isNotEmpty() }
+        val hidden = if (preserveView) parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { it in list } else emptyList()
+        val solo = if (preserveView) readStr(s, "soloLayer", "").takeIf { it in list } ?: "" else ""
+        s.setState("layerNames", JSONArray(list).toString())
+        s.setState("explicitLayersFromBridge", "true")
+        s.setState("hiddenLayerList", JSONArray(hidden).toString())
+        s.setState("hiddenLayersStr", hidden.joinToString(","))
+        s.setState("soloLayer", solo)
+        s.setState("layerRows", buildLayerRowsJson(list, hidden, solo))
+      } else if (!preserveView) {
+        s.setState("explicitLayersFromBridge", "false")
+        s.setState("layerNames", "[]")
+        s.setState("layerRows", "[]")
+      }
+      if (!preserveView) {
+        val orbit = cam?.optString("orbit", "") ?: ""
+        val target = cam?.optString("target", "") ?: ""
+        val fov = cam?.optString("fieldOfView", "") ?: ""
+        s.setState("defaultCameraOrbit", orbit)
+        s.setState("defaultCameraTarget", target)
+        s.setState("defaultFieldOfView", fov)
+        s.setState("fieldOfView", fov)
+        s.setState("minCameraOrbit", cam?.optString("minOrbit", "") ?: "")
+        s.setState("maxCameraOrbit", cam?.optString("maxOrbit", "") ?: "")
+        if (orbit.isNotEmpty()) s.setState("pinnedCameraOrbit", orbit)
+        if (target.isNotEmpty()) s.setState("pinnedCameraTarget", target)
+      }
+      if (resolvedGlb.isNotEmpty()) {
+        if (prevUrl != resolvedGlb) {
+          localPatchUndoDepth.set(0)
+          s.setState("isLoadingModel", "true")
+          s.setState("loadingLabel", (if (preserveView) "Updating " else "Loading ") + project.optString("title", "model") + "...")
+        }
+        s.setState("inlineCode", "")
+        s.setState("modelUrl", resolvedGlb)
+        s.setState("hasModel", "true")
+      } else if (readStr(s, "inlineCode", "").isEmpty()) {
+        s.setState("isLoadingModel", "false")
+        s.setState("hasModel", "false")
+      }
+    }
+  }
+
+  private fun readUriBytes(uriStr: String): ByteArray {
+    val uri = Uri.parse(uriStr)
+    val stream = appContext.contentResolver.openInputStream(uri) ?: error("Unable to open $uriStr")
+    return stream.use { input ->
+      val out = ByteArrayOutputStream()
+      val buf = ByteArray(64 * 1024)
+      while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        out.write(buf, 0, n)
+      }
+      out.toByteArray()
+    }
+  }
+
+  private fun handlePickedFiles(store: StateStore, files: List<PickedFile>) {
+    val connected = readBool(store, "bridgeConnected", false)
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    if (connected) {
+      var lastProject: JSONObject? = null
+      for (f in files) {
+        val name = f.name.ifEmpty { "upload.bin" }
+        val lower = name.lowercase(Locale.US)
+        val kind = when {
+          lower.endsWith(".glb") -> "model"
+          lower.endsWith(".js") || lower.endsWith(".mjs") -> "source"
+          else -> "reference"
+        }
+        showToast(store, "Uploading $name...")
+        val bytes = runCatching { readUriBytes(f.uri) }.getOrElse {
+          showToast(store, "Read failed: ${it.message}")
+          return
+        }
+        val url = apiUrl(base, "/project/files" + if (kind == "source") "?rebuild=1" else "")
+        val (code, text) = httpRequest(
+          "POST",
+          url,
+          mapOf("Content-Type" to "application/octet-stream", "X-File-Name" to name, "X-File-Kind" to kind),
+          bytes,
+        )
+        if (code !in 200..299) {
+          showToast(store, "Upload failed: HTTP $code")
+          return
+        }
+        lastProject = runCatching { JSONObject(text).optJSONObject("project") }.getOrNull() ?: lastProject
+      }
+      if (lastProject != null) {
+        applyProject(store, lastProject, base, preserveView = false)
+        showToast(store, "Uploaded ${files.joinToString(", ") { it.name }}")
+      }
+      return
+    }
+    for (f in files) {
+      val name = f.name.ifEmpty { "scene" }
+      val lower = name.lowercase(Locale.US)
+      val bytes = runCatching { readUriBytes(f.uri) }.getOrElse {
+        showToast(store, "Could not read $name: ${it.message}")
+        continue
+      }
+      if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+        val text = String(bytes, StandardCharsets.UTF_8)
+        resetLocalVersions(store, "code", text, "Initial script")
+        applySelection(store, JSONArray())
+        postState(store) { s ->
+          s.setState("modelUrl", "")
+          s.setState("inlineCode", text)
+          s.setState("entryFile", name)
+          s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
+          s.setState("hasModel", "true")
+          s.setState("isLoadingModel", "true")
+          s.setState("loadingLabel", "Compiling $name...")
+        }
+        showToast(store, "Loaded $name locally")
+      } else if (lower.endsWith(".glb") || lower.endsWith(".gltf")) {
+        val dir = File(appContext.cacheDir, "studio_models").apply { mkdirs() }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val out = File(dir, "${System.currentTimeMillis()}_$safeName")
+        out.writeBytes(bytes)
+        resetLocalVersions(store, "patch", null, "Initial model")
+        applySelection(store, JSONArray())
+        postState(store) { s ->
+          s.setState("inlineCode", "")
+          s.setState("modelUrl", Uri.fromFile(out).toString())
+          s.setState("modelFile", name)
+          s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+          s.setState("hasModel", "true")
+          s.setState("isLoadingModel", "true")
+          s.setState("loadingLabel", "Loading $name...")
+        }
+        showToast(store, "Opened $name locally")
+      } else {
+        showToast(store, "Connect a bridge to use reference files like $name")
+      }
+    }
+  }
+
+  private fun syncLocalVersionsUi(store: StateStore, activeId: String) {
+    val arr = JSONArray()
+    var activeIdx = -1
+    synchronized(localVersions) {
+      localVersions.forEachIndexed { idx, v ->
+        val active = v.id == activeId
+        if (active) activeIdx = idx
+        arr.put(JSONObject().put("id", v.id).put("label", v.label).put("summary", v.summary).put("glbUrl", "").put("active", active))
+      }
+    }
+    postState(store) { s ->
+      s.setState("versions", arr.toString())
+      s.setState("activeVersionId", activeId)
+      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
+    }
+  }
+
+  private fun resetLocalVersions(store: StateStore, kind: String, code: String?, summary: String) {
+    val id: String
+    synchronized(localVersions) {
+      localNextVersion.set(1)
+      localPatchUndoDepth.set(0)
+      localVersions.clear()
+      id = "v${localNextVersion.getAndIncrement()}"
+      localVersions.add(LocalVersion(id, id, summary, kind, code))
+    }
+    syncLocalVersionsUi(store, id)
+  }
+
+  private fun pushLocalVersion(store: StateStore, kind: String, code: String?, summary: String) {
+    val id: String
+    synchronized(localVersions) {
+      val curId = readStr(store, "activeVersionId", "")
+      val idx = localVersions.indexOfFirst { it.id == curId }
+      if (idx >= 0 && idx < localVersions.size - 1) {
+        while (localVersions.size > idx + 1) localVersions.removeAt(localVersions.lastIndex)
+      }
+      id = "v${localNextVersion.getAndIncrement()}"
+      localVersions.add(LocalVersion(id, id, summary.take(72), kind, code))
+    }
+    syncLocalVersionsUi(store, id)
+  }
+
+  private fun setEditStep(store: StateStore, message: String, status: String) {
+    postState(store) { s ->
+      val steps = readJsonArray(s, "editSteps")
+      for (i in 0 until steps.length()) {
+        val obj = steps.optJSONObject(i) ?: continue
+        if (obj.optString("status") == "running") obj.put("status", "done")
+      }
+      steps.put(JSONObject().put("id", "${steps.length() + 1}-${System.currentTimeMillis()}").put("message", message).put("status", status))
+      s.setState("editSteps", steps.toString())
+    }
+  }
+
+  private fun dispatchSceneEdit(store: StateStore, payload: JSONObject): Map<String, String> {
+    val rev = readInt(store, "editRevision", 0) + 1
+    val waiter = PendingEdit(rev)
+    pendingEdit.set(waiter)
+    postState(store) { s ->
+      s.setState("editPayload", payload.toString())
+      s.setState("editRevision", rev.toString())
+    }
+    if (!waiter.latch.await(30, TimeUnit.SECONDS)) {
+      pendingEdit.compareAndSet(waiter, null)
+      error("Timed out waiting for viewer edit receipt")
+    }
+    return waiter.receipt
+  }
+
+  private fun classifyEditTier(prompt: String, selections: JSONArray, mode: String, hasSource: Boolean): String {
+    val norm = mode.lowercase(Locale.US)
+    if (norm == "fast" || norm == "patch") return "tier1"
+    if (norm == "full") return "tier2"
+    if (!hasSource) return "tier1"
+    val hasSel = selections.length() > 0
+    if (tier2Cues.containsMatchIn(prompt)) return "tier2"
+    if (hasSel && tier1RemoveCues.containsMatchIn(prompt)) return "tier1"
+    if (hasSel && tier1ReplaceCues.containsMatchIn(prompt)) return "tier1"
+    if (tier1AddCues.containsMatchIn(prompt) && prompt.length <= 200) return "tier1"
+    return "tier2"
+  }
+
+  private fun callDirectLlm(store: StateStore, systemPrompt: String, userPrompt: String): String {
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+    val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
+    val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
+    val key = readStr(store, "directApiKey", "").trim()
+    if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
+    if (provider == "anthropic") {
+      val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")
+      if (key.isNotEmpty()) headers["x-api-key"] = key
+      val body = JSONObject()
+        .put("model", model.ifEmpty { "claude-sonnet-4-20250514" })
+        .put("max_tokens", 8192)
+        .put("system", systemPrompt)
+        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userPrompt)))
+      val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+      if (code !in 200..299) error("Anthropic HTTP $code: ${text.take(240)}")
+      val arr = JSONObject(text).optJSONArray("content") ?: JSONArray()
+      return buildString {
+        for (i in 0 until arr.length()) {
+          val b = arr.optJSONObject(i) ?: continue
+          if (b.optString("type") == "text") append(b.optString("text"))
+        }
+      }
+    }
+    val headers = mutableMapOf("Content-Type" to "application/json")
+    if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
+    val body = JSONObject()
+      .put("temperature", 0.2)
+      .put("stream", false)
+      .put(
+        "messages",
+        JSONArray()
+          .put(JSONObject().put("role", "system").put("content", systemPrompt))
+          .put(JSONObject().put("role", "user").put("content", userPrompt)),
+      )
+    if (model.isNotEmpty()) body.put("model", model)
+    val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+    if (code !in 200..299) error("LLM HTTP $code: ${text.take(240)}")
+    val choices = JSONObject(text).optJSONArray("choices")
+    return choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "") ?: ""
+  }
+
+  private fun parsePatchJson(raw: String): JSONObject {
+    var s = raw.trim()
+    Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)?.let { s = it.groupValues[1].trim() }
+    val first = s.indexOf('{')
+    val last = s.lastIndexOf('}')
+    if (first >= 0 && last > first) s = s.substring(first, last + 1)
+    val obj = JSONObject(s)
+    val op = obj.optString("op").trim().lowercase(Locale.US)
+    if (op != "remove" && op != "append" && op != "replace") error("Unsupported patch op: $op")
+    obj.put("op", op)
+    return obj
+  }
+
+  private fun extractJsBlock(raw: String): String {
+    val s = raw.trim()
+    val match = Regex("```(?:js|javascript)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)
+    return match?.groupValues?.get(1)?.trim() ?: s
+  }
+
+  private fun runDirectEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String) {
+    if (!isDirectReady(store)) {
+      postState(store) { it.setState("backendModalOpen", "true") }
+      showToast(store, "Configure Direct API provider and key first.")
+      return
+    }
+    postState(store) { s ->
+      s.setState("isEditing", "true")
+      s.setState("editError", "")
+      s.setState("editSteps", "[]")
+      s.setState("editLogs", "[]")
+    }
+    runCatching {
+        var source = readStr(store, "inlineCode", "")
+        val connected = readBool(store, "bridgeConnected", false)
+        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+        if (source.isBlank() && connected) {
+          val entry = readStr(store, "entryFile", "")
+          if (entry.isNotEmpty()) {
+            val enc = entry.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+            val (c, t) = httpRequest("GET", apiUrl(base, "/files/$enc"))
+            if (c in 200..299) source = t
+          }
+        }
+        val hasSource = source.isNotBlank()
+        val hasModel = readBool(store, "hasModel", false)
+        val tier = classifyEditTier(prompt, selections, speedMode, hasSource)
+        if (tier == "tier1" && hasModel) {
+          setEditStep(store, "Planning fast patch...", "running")
+          val selText = buildString {
+            for (i in 0 until selections.length()) {
+              val o = selections.optJSONObject(i) ?: continue
+              append(String.format(Locale.US, "- %s at (%.3f, %.3f, %.3f)\n", o.optString("mesh"), o.optDouble("hitX"), o.optDouble("hitY"), o.optDouble("hitZ")))
+            }
+          }
+          val userMsg = "Request: $prompt\n\n" + if (selText.isNotEmpty()) "Selected meshes:\n$selText" else "No mesh selected."
+          val patchResult = runCatching { parsePatchJson(callDirectLlm(store, tier1SystemPrompt, userMsg)) }
+          val patch = patchResult.getOrNull()
+          var patchErr = patchResult.exceptionOrNull()
+          if (patch != null) {
+            setEditStep(store, "Applying ${patch.optString("op")} patch...", "running")
+            val payload = JSONObject(patch.toString()).put("autoAccept", true)
+            val receipt = dispatchSceneEdit(store, payload)
+            if (receipt["applied"] == "true") {
+              val summary = patch.optString("summary", prompt.take(64))
+              if (connected) {
+                runCatching {
+                  httpRequest(
+                    "POST",
+                    apiUrl(base, "/project/patches"),
+                    mapOf("Content-Type" to "application/json"),
+                    JSONObject(patch.toString()).put("summary", summary).toString().toByteArray(StandardCharsets.UTF_8),
+                  )
+                }
+              } else {
+                pushLocalVersion(store, "patch", null, summary)
+              }
+              if (patch.optString("op") == "remove") {
+                val removed = mutableSetOf<String>()
+                patch.optString("target", "").takeIf { it.isNotEmpty() }?.let { removed.add(it) }
+                patch.optJSONArray("targets")?.let { arr -> for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let { removed.add(it) } }
+                if (removed.isNotEmpty()) {
+                  val cur = readJsonArray(store, "selections")
+                  val rem = JSONArray()
+                  for (i in 0 until cur.length()) {
+                    val o = cur.optJSONObject(i) ?: continue
+                    if (o.optString("mesh") !in removed) rem.put(o)
+                  }
+                  applySelection(store, rem)
+                }
+              }
+              setEditStep(store, "Applied fast patch", "done")
+              postState(store) {
+                it.setState("isEditing", "false")
+                it.setState("promptText", "")
+              }
+              showToast(store, "Fast patch applied")
+              return@runCatching
+            }
+            patchErr = IllegalStateException(receipt["error"] ?: "Fast patch rejected")
+          }
+          if (speedMode == "fast" || !hasSource) throw patchErr ?: IllegalStateException("Fast patch failed")
+          setEditStep(store, "Falling back to full edit...", "running")
+        }
+        if (!hasSource) error("Open a .js script for full edits, or switch Speed to Fast.")
+        setEditStep(store, "Editing scene script...", "running")
+        val selNames = (0 until selections.length()).mapNotNull { selections.optJSONObject(it)?.optString("mesh") }
+        val userMsg = buildString {
+          if (selNames.isNotEmpty()) append("Selected meshes: ${selNames.joinToString(", ")}\n\n")
+          append("Instruction: $prompt\n\nCurrent script:\n```js\n$source\n```")
+        }
+        val updated = extractJsBlock(callDirectLlm(store, tier2SystemPrompt, userMsg))
+        if (updated.isBlank()) error("Model returned an empty script")
+        if (!connected) {
+          synchronized(localVersions) { if (localVersions.isEmpty()) localVersions.add(LocalVersion("v${localNextVersion.getAndIncrement()}", "v1", "Initial script", "code", source)) }
+          pushLocalVersion(store, "code", updated, prompt.take(64))
+        }
+        postState(store) { s ->
+          s.setState("modelUrl", "")
+          s.setState("inlineCode", updated)
+          s.setState("hasModel", "true")
+          s.setState("isEditing", "false")
+          s.setState("promptText", "")
+        }
+        setEditStep(store, "Updated scene", "done")
+        showToast(store, "Scene updated")
+      }
+      .onFailure { err ->
+        setEditStep(store, "Failed", "error")
+        postState(store) {
+          it.setState("isEditing", "false")
+          it.setState("editError", err.message ?: err.toString())
+        }
+      }
+  }
+
+  private fun runBridgeEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String) {
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    val first = selections.optJSONObject(0)
+    val body = JSONObject()
+      .put("prompt", prompt)
+      .put("selection", selections)
+      .put(
+        "hitPoint",
+        if (first != null) JSONObject().put("x", first.optDouble("hitX")).put("y", first.optDouble("hitY")).put("z", first.optDouble("hitZ"))
+        else JSONObject.NULL,
+      )
+      .put(
+        "camera",
+        JSONObject()
+          .put("orbit", readStr(store, "lastCameraOrbit", ""))
+          .put("navigation", readStr(store, "navigation", "orbit"))
+          .put("bookmark", readStr(store, "activeBookmark", "")),
+      )
+      .put("mode", if (speedMode == "fast") "patch" else speedMode)
+
+    activeSseConn.getAndSet(null)?.disconnect()
+    postState(store) { s ->
+      s.setState("isEditing", "true")
+      s.setState("editError", "")
+      s.setState("editSteps", JSONArray().put(JSONObject().put("id", "0").put("message", "Starting edit...").put("status", "running")).toString())
+      s.setState("editLogs", "[]")
+    }
+    runCatching {
+        val (code, text) = httpRequest("POST", apiUrl(base, "/edit"), mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
+        val data = runCatching { JSONObject(text) }.getOrNull()
+        if (code !in 200..299 || data == null) error(data?.optString("error") ?: "HTTP $code")
+        val streamUrl = apiUrl(base, data.optString("streamUrl"))
+        val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          setRequestProperty("Accept", "text/event-stream")
+          connectTimeout = 15_000
+          readTimeout = 0
+        }
+        activeSseConn.set(conn)
+        var lastSeq = 0
+        try {
+          BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+            while (true) {
+              val line = reader.readLine() ?: break
+              if (!line.startsWith("data:")) continue
+              val payload = line.removePrefix("data:").trim()
+              val ev = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+              val seq = ev.optInt("seq", 0)
+              if (seq > 0) {
+                if (seq <= lastSeq) continue
+                lastSeq = seq
+              }
+              handleSseEvent(store, ev, base)
+              val t = ev.optString("type")
+              if (t == "ready" || t == "error") break
+            }
+          }
+        } finally {
+          activeSseConn.compareAndSet(conn, null)
+          conn.disconnect()
+        }
+      }
+      .onFailure { err ->
+        postState(store) { s ->
+          s.setState("isEditing", "false")
+          s.setState("editError", err.message ?: err.toString())
+          s.setState("editSteps", JSONArray().put(JSONObject().put("id", "err").put("message", "Failed").put("status", "error")).toString())
+        }
+      }
+  }
+
+  private fun handleSseEvent(store: StateStore, ev: JSONObject, base: String) {
+    when (ev.optString("type")) {
+      "status" -> setEditStep(store, ev.optString("message", "Working..."), "running")
+      "log" -> postState(store) { s ->
+        val logs = parseStringArray(readStr(s, "editLogs", "[]")).toMutableList()
+        logs.add(ev.optString("line", ""))
+        while (logs.size > 10) logs.removeAt(0)
+        s.setState("editLogs", JSONArray(logs).toString())
+      }
+      "patch" -> {
+        val payload = ev.opt("payload") ?: return
+        val str = if (payload is String) payload else payload.toString()
+        postState(store) { s ->
+          s.setState("editPayload", str)
+          s.setState("editRevision", (readInt(s, "editRevision", 0) + 1).toString())
+        }
+      }
+      "ready" -> {
+        setEditStep(store, ev.optString("message", "Updated"), "done")
+        postState(store) {
+          it.setState("isEditing", "false")
+          it.setState("editError", "")
+          it.setState("promptText", "")
+        }
+        ev.optJSONObject("project")?.let { applyProject(store, it, base, preserveView = true) }
+        showToast(store, ev.optString("message", "Scene updated"))
+      }
+      "error" -> {
+        setEditStep(store, "Failed", "error")
+        postState(store) {
+          it.setState("isEditing", "false")
+          it.setState("editError", ev.optString("message", "Edit failed"))
+        }
+      }
+    }
+  }
+
+  private fun restoreVersion(store: StateStore, versionId: String) {
+    if (!readBool(store, "bridgeConnected", false)) {
+      val rec: LocalVersion?
+      val curIdx: Int
+      val targetIdx: Int
+      synchronized(localVersions) {
+        targetIdx = localVersions.indexOfFirst { it.id == versionId }
+        curIdx = localVersions.indexOfFirst { it.id == readStr(store, "activeVersionId", "") }
+        rec = if (targetIdx >= 0) localVersions[targetIdx] else null
+      }
+      if (rec == null) return
+      if (rec.kind == "code" && rec.code != null) {
+        postState(store) { it.setState("inlineCode", rec.code) }
+        syncLocalVersionsUi(store, rec.id)
+        showToast(store, "Restored ${rec.id}")
+      } else if (rec.kind == "patch" && curIdx > targetIdx && localPatchUndoDepth.get() > 0) {
+        val steps = min(curIdx - targetIdx, localPatchUndoDepth.get())
+        repeat(steps) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
+        val activeId = synchronized(localVersions) {
+          while (localVersions.size > curIdx - steps + 1) localVersions.removeAt(localVersions.lastIndex)
+          localVersions.lastOrNull()?.id ?: ""
+        }
+        syncLocalVersionsUi(store, activeId)
+        showToast(store, "Reverted to $activeId")
+      }
+      return
+    }
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    val prevUrl = readStr(store, "modelUrl", "")
+    runCatching {
+        val enc = URLEncoder.encode(versionId, "UTF-8")
+        val (code, text) = httpRequest("POST", apiUrl(base, "/versions/$enc/restore"))
+        val data = JSONObject(text)
+        if (code !in 200..299) error(data.optString("error", "HTTP $code"))
+        val proj = data.optJSONObject("project")
+        if (proj != null) {
+          val nextUrl = proj.optString("glbUrl", "").let { if (it.isNotEmpty()) apiUrl(base, it) else "" }
+          if (localPatchUndoDepth.get() > 0 && nextUrl == prevUrl) {
+            runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
+          }
+          applyProject(store, proj, base, preserveView = true)
+        }
+        showToast(store, "Restored $versionId")
+      }
+      .onFailure { showToast(store, "Restore failed: ${it.message}") }
+  }
+
+  private fun buildCopyPrompt(store: StateStore): String {
+    val lines = mutableListOf<String>()
+    val prompt = readStr(store, "promptText", "").trim()
+    if (prompt.isNotEmpty()) lines.add(prompt)
+    val sels = readJsonArray(store, "selections")
+    if (sels.length() > 0) {
+      lines.add("")
+      lines.add("Target meshes:")
+      for (i in 0 until sels.length()) {
+        val s = sels.optJSONObject(i) ?: continue
+        lines.add(String.format(Locale.US, "- @%s (%.3f, %.3f, %.3f)", s.optString("mesh"), s.optDouble("hitX"), s.optDouble("hitY"), s.optDouble("hitZ")))
+      }
+    }
+    val camParts = mutableListOf("mode=${readStr(store, "navigation", "orbit")}")
+    readStr(store, "lastCameraOrbit", "").takeIf { it.isNotEmpty() }?.let { camParts.add("orbit=$it") }
+    readStr(store, "activeBookmark", "").takeIf { it.isNotEmpty() }?.let { camParts.add("bookmark=$it") }
+    lines.add("")
+    lines.add("Camera: ${camParts.joinToString(", ")}")
+    return lines.joinToString("\n").trim()
+  }
+}

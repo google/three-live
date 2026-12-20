@@ -19,6 +19,7 @@
  *   - GET  /health
  *   - GET  /project
  *   - POST /project/files
+ *   - POST /project/patches      -> appends accepted Tier 1 patch to src/patches.js
  *   - POST /edit                 -> 202 { editId, streamUrl }
  *   - GET  /edit/:id/stream      -> SSE stream (replays buffered events)
  *   - GET  /edit/:id             -> JSON job snapshot
@@ -40,7 +41,8 @@ import {fileURLToPath} from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BRIDGE_VERSION = '0.1.0';
+const BRIDGE_VERSION = '0.2.0';
+const PATCHES_REL_PATH = 'src/patches.js';
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 const MAX_JSON_BYTES = 140 * 1024 * 1024; // base64 headroom for 100 MiB uploads
 const MAX_LOG_LINE_LEN = 1200;
@@ -353,6 +355,7 @@ function listProjectFiles(projectDir, maxDepth = 5, maxFiles = 500) {
         if (IGNORED_DIRS.has(ent.name)) continue;
         walk(path.join(dir, ent.name), depth + 1);
       } else if (ent.isFile()) {
+        if (ent.name.startsWith('.studio-composed-')) continue;
         const full = path.join(dir, ent.name);
         let st;
         try {
@@ -403,6 +406,7 @@ function hashTree(dir) {
         hash.update('D:' + rel + '\n');
         walk(full);
       } else if (ent.isFile()) {
+        if (ent.name.startsWith('.studio-composed-')) continue;
         hash.update('F:' + rel + '\n');
         hash.update(fs.readFileSync(full));
         hash.update('\n');
@@ -521,6 +525,149 @@ function runProcess(command, args, opts) {
   });
 }
 
+const TIER2_CUES =
+  /\b(move|shift|slide|reposition|relocate|resize|scale\s+whole|rescale|reshape|restructure|refactor|rewrite|rebuild|regenerate|redesign|re-?layout|layout|multi-?file|from\s+pdf|from\s+image|from\s+plan|floor\s*plan|entire|whole\s+scene|all\s+rooms|all\s+walls|rotate\s+the\s+building|import|animation|animate|keyframes|interactivity|wireframe|elevation|section)\b/i;
+const TIER1_REMOVE_CUES = /\b(remove|delete|hide|erase|strip|drop|clear)\b/i;
+const TIER1_ADD_CUES = /\b(add|place|put|insert|spawn|set\s+down)\b/i;
+const TIER1_REPLACE_CUES =
+  /\b(replace|swap|recolor|repaint|paint|tint|change\s+color|make\s+.{1,40}\s+(red|blue|green|white|black|gray|grey|brown|yellow|orange|purple|pink|gold|silver|brass|copper|bronze|chrome|steel|wood|oak|walnut|concrete|asphalt|brick|marble|stone|glass|matte|glossy|darker|lighter|brighter))\b/i;
+
+/**
+ * Classifies an edit request into Tier 1 (fast sub-node patch via `edits.ts`)
+ * or Tier 2 (full script edit / rebuild).
+ */
+export function classifyEditTier({prompt = '', selection = [], mode = 'auto', hasSource = true} = {}) {
+  const normMode = String(mode || 'auto').toLowerCase();
+  if (normMode === 'fast' || normMode === 'patch' || normMode === 'tier1') return 'tier1';
+  if (normMode === 'full' || normMode === 'tier2') return 'tier2';
+  if (!hasSource) return 'tier1';
+  const text = String(prompt || '').trim();
+  if (!text) return 'tier2';
+  const hasSel = Array.isArray(selection) && selection.length > 0;
+  if (TIER2_CUES.test(text)) return 'tier2';
+  if (hasSel && TIER1_REMOVE_CUES.test(text)) return 'tier1';
+  if (hasSel && TIER1_REPLACE_CUES.test(text)) return 'tier1';
+  if (TIER1_ADD_CUES.test(text) && text.length <= 200) return 'tier1';
+  return 'tier2';
+}
+
+function normalizePatchTargets(patch) {
+  const raw = Array.isArray(patch?.targets) && patch.targets.length
+    ? patch.targets
+    : patch?.target !== undefined && patch?.target !== null
+      ? (Array.isArray(patch.target) ? patch.target : [patch.target])
+      : [];
+  return raw.map((t) => String(t || '').trim()).filter(Boolean);
+}
+
+/**
+ * Renders a self-contained, human-readable JS patch block for `src/patches.js`
+ * so accepted Tier 1 sub-node edits stay in sync with Tier 2 full rebuilds.
+ */
+export function renderPatchSnippet(patch) {
+  const op = String(patch?.op || '').trim().toLowerCase();
+  if (op !== 'remove' && op !== 'append' && op !== 'replace') {
+    throw new HttpError(400, `Unsupported patch op "${patch?.op}". Expected remove, append, or replace.`);
+  }
+  const targets = normalizePatchTargets(patch);
+  if ((op === 'remove' || op === 'replace') && targets.length === 0) {
+    throw new HttpError(400, `Patch op "${op}" requires target or targets`);
+  }
+  const code = typeof patch?.code === 'string' ? patch.code.trim() : '';
+  if ((op === 'append' || op === 'replace') && !code) {
+    throw new HttpError(400, `Patch op "${op}" requires code`);
+  }
+  const id = String(patch?.id || `patch_${crypto.randomBytes(4).toString('hex')}`).replace(/[^A-Za-z0-9_-]/g, '_');
+  const summary = String(patch?.summary || `${op}${targets.length ? ' ' + targets.join(', ') : ''}`)
+    .replace(/[\r\n]+/g, ' ')
+    .slice(0, 140);
+  const parentName = typeof patch?.parent === 'string' && patch.parent.trim() ? patch.parent.trim() : null;
+  const preserveTransform = patch?.preserveTransform !== false;
+  const preserveTargetName = patch?.preserveTargetName !== false;
+  const transform = patch?.transform && typeof patch.transform === 'object' ? patch.transform : null;
+
+  const lines = [
+    `// --- studio-patch: ${id} (${op}) ${summary} ---`,
+    '(function(THREE, scene) {',
+  ];
+  if (op === 'remove') {
+    lines.push(`  const __targets = ${JSON.stringify(targets)};`);
+    lines.push('  for (const __name of __targets) {');
+    lines.push('    let __obj = scene.getObjectByName(__name);');
+    lines.push('    while (__obj && __obj.parent) {');
+    lines.push('      __obj.parent.remove(__obj);');
+    lines.push('      __obj = scene.getObjectByName(__name);');
+    lines.push('    }');
+    lines.push('  }');
+  } else {
+    if (op === 'replace') {
+      lines.push(`  const __targets = ${JSON.stringify(targets)};`);
+      lines.push('  let __savedParent = scene;');
+      lines.push('  let __savedPos = null, __savedQuat = null, __savedScale = null;');
+      lines.push('  for (const __name of __targets) {');
+      lines.push('    let __obj = scene.getObjectByName(__name);');
+      lines.push('    if (__obj && !__savedPos) {');
+      lines.push('      if (__obj.parent) __savedParent = __obj.parent;');
+      lines.push('      __savedPos = __obj.position.clone();');
+      lines.push('      __savedQuat = __obj.quaternion.clone();');
+      lines.push('      __savedScale = __obj.scale.clone();');
+      lines.push('    }');
+      lines.push('    while (__obj && __obj.parent) {');
+      lines.push('      __obj.parent.remove(__obj);');
+      lines.push('      __obj = scene.getObjectByName(__name);');
+      lines.push('    }');
+      lines.push('  }');
+    }
+    lines.push('  const __before = new Set(scene.children.slice());');
+    lines.push('  (function() {');
+    for (const ln of code.split(/\r?\n/)) {
+      lines.push('    ' + ln);
+    }
+    lines.push('  })();');
+    lines.push('  const __added = scene.children.filter((__c) => !__before.has(__c));');
+    if (op === 'replace') {
+      lines.push(`  const __preserveTransform = ${JSON.stringify(preserveTransform)};`);
+      lines.push(`  const __preserveName = ${JSON.stringify(preserveTargetName)};`);
+      lines.push('  for (let __i = 0; __i < __added.length; __i++) {');
+      lines.push('    const __node = __added[__i];');
+      lines.push('    if (__preserveName && __targets.length === 1 && __added.length === 1 && !__node.name) {');
+      lines.push('      __node.name = __targets[0];');
+      lines.push('    }');
+      lines.push('    if (__preserveTransform && __savedPos) {');
+      lines.push('      __node.position.copy(__savedPos);');
+      lines.push('      __node.quaternion.copy(__savedQuat);');
+      lines.push('      __node.scale.copy(__savedScale);');
+      lines.push('    }');
+      lines.push('    if (__savedParent && __savedParent !== scene) {');
+      lines.push('      scene.remove(__node);');
+      lines.push('      __savedParent.add(__node);');
+      lines.push('    }');
+      lines.push('  }');
+    } else if (parentName || transform) {
+      lines.push(`  const __parent = ${parentName ? `scene.getObjectByName(${JSON.stringify(parentName)}) || scene` : 'scene'};`);
+      lines.push(`  const __xf = ${JSON.stringify(transform)};`);
+      lines.push('  for (const __node of __added) {');
+      lines.push('    if (__xf) {');
+      lines.push('      if (Array.isArray(__xf.translation) && __xf.translation.length === 3) __node.position.set(__xf.translation[0], __xf.translation[1], __xf.translation[2]);');
+      lines.push('      if (Array.isArray(__xf.rotation) && __xf.rotation.length === 4) __node.quaternion.set(__xf.rotation[0], __xf.rotation[1], __xf.rotation[2], __xf.rotation[3]);');
+      lines.push('      if (Array.isArray(__xf.scale) && __xf.scale.length === 3) __node.scale.set(__xf.scale[0], __xf.scale[1], __xf.scale[2]);');
+      lines.push('      if (Array.isArray(__xf.matrix) && __xf.matrix.length === 16 && typeof THREE.Matrix4 === "function") {');
+      lines.push('        const __m = new THREE.Matrix4().fromArray(__xf.matrix);');
+      lines.push('        __m.decompose(__node.position, __node.quaternion, __node.scale);');
+      lines.push('      }');
+      lines.push('    }');
+      lines.push('    if (__parent !== scene) {');
+      lines.push('      scene.remove(__node);');
+      lines.push('      __parent.add(__node);');
+      lines.push('    }');
+      lines.push('  }');
+    }
+  }
+  lines.push('})(THREE, scene);');
+  lines.push(`// --- /studio-patch: ${id} ---`);
+  return {id, op, summary, snippet: lines.join('\n') + '\n'};
+}
+
 function buildAgentPrompt(editReq, ctx) {
   const lines = [
     'Edit the Three-Live 3D scene in the current project directory.',
@@ -556,6 +703,12 @@ function buildAgentPrompt(editReq, ctx) {
   if (ctx.modelFile) lines.push(`Compiled model: ${ctx.modelFile}`);
   if (ctx.references.length) {
     lines.push(`Reference files: ${ctx.references.join(', ')}`);
+  }
+  if (ctx.hasPatches) {
+    lines.push(`Applied fast patches: ${PATCHES_REL_PATH} (preserve these or fold them cleanly into the main scene source).`);
+  }
+  if (editReq.mode && editReq.mode !== 'auto') {
+    lines.push(`Requested edit mode: ${editReq.mode}`);
   }
   lines.push('');
   lines.push('Modify only the necessary project source files in place. The bridge will rebuild the GLB automatically after you finish unless you already updated it.');
@@ -697,6 +850,17 @@ export function createBridgeServer(rawOptions = {}) {
       const liveSrc = path.join(projectDir, 'src');
       if (fs.existsSync(liveSrc)) fs.rmSync(liveSrc, {recursive: true, force: true});
       copyDirRecursive(snapSrc, liveSrc);
+    } else {
+      const livePatches = path.join(projectDir, PATCHES_REL_PATH);
+      if (fs.existsSync(livePatches)) {
+        fs.unlinkSync(livePatches);
+        const liveSrc = path.dirname(livePatches);
+        try {
+          if (fs.readdirSync(liveSrc).length === 0) fs.rmdirSync(liveSrc);
+        } catch {
+          // Ignore if non-empty.
+        }
+      }
     }
     if (record.entryFile) {
       const snapEntry = path.join(snapDir, 'entry', record.entryFile);
@@ -799,6 +963,7 @@ export function createBridgeServer(rawOptions = {}) {
       subtitle,
       entryFile,
       modelFile,
+      hasPatches: fs.existsSync(path.join(projectDir, PATCHES_REL_PATH)),
       modelBytes: absModel ? fileSize(absModel) : 0,
       glbUrl: activeGlbUrl(),
       meshCount: glbMeta.meshCount,
@@ -826,7 +991,7 @@ export function createBridgeServer(rawOptions = {}) {
   }
 
   function getHealthPayload() {
-    const capabilities = ['files', 'versions'];
+    const capabilities = ['files', 'versions', 'patches'];
     if (runner.id !== 'none') capabilities.push('coding-agent');
     if (buildCmd || cliBin) capabilities.push('build');
     if (checkCmd) capabilities.push('checks');
@@ -841,7 +1006,23 @@ export function createBridgeServer(rawOptions = {}) {
     };
   }
 
+  function appendPatchToFile(patch) {
+    ensureBaselineSnapshot();
+    const rendered = renderPatchSnippet(patch);
+    const absPatches = safeResolve(projectDir, PATCHES_REL_PATH);
+    fs.mkdirSync(path.dirname(absPatches), {recursive: true});
+    const exists = fs.existsSync(absPatches) && fs.readFileSync(absPatches, 'utf8').trim().length > 0;
+    const header = exists
+      ? '\n'
+      : '// Auto-generated by Three-Live Studio (accepted Tier 1 fast patches).\n' +
+        '// Included automatically during bridge rebuilds; safe to fold into your entry script.\n\n';
+    fs.appendFileSync(absPatches, header + rendered.snippet, 'utf8');
+    return rendered;
+  }
+
   async function runBuild(emit) {
+    const absPatches = path.join(projectDir, PATCHES_REL_PATH);
+    const hasPatches = fs.existsSync(absPatches) && fs.statSync(absPatches).size > 0;
     if (buildCmd) {
       emit({type: 'status', phase: 'build', message: 'Running build command...'});
       const t0 = Date.now();
@@ -853,6 +1034,7 @@ export function createBridgeServer(rawOptions = {}) {
           STUDIO_PROJECT_DIR: projectDir,
           STUDIO_ENTRY_FILE: entryFile || '',
           STUDIO_MODEL_FILE: modelFile || '',
+          STUDIO_PATCHES_FILE: hasPatches ? PATCHES_REL_PATH : '',
           THREE_LIVE_CLI_BIN: cliBin,
         },
         onLine: (line, stream) => emit({type: 'log', stream, line}),
@@ -870,9 +1052,22 @@ export function createBridgeServer(rawOptions = {}) {
     const absOut = safeResolve(projectDir, outRel);
     fs.mkdirSync(path.dirname(absOut), {recursive: true});
 
+    let buildInput = absEntry;
+    let composedTmp = null;
+    if (hasPatches && toPosix(entryFile) !== PATCHES_REL_PATH) {
+      composedTmp = path.join(
+        path.dirname(absEntry),
+        `.studio-composed-${crypto.randomBytes(4).toString('hex')}.js`,
+      );
+      const entrySrc = fs.readFileSync(absEntry, 'utf8');
+      const patchesSrc = fs.readFileSync(absPatches, 'utf8');
+      fs.writeFileSync(composedTmp, `${entrySrc}\n\n${patchesSrc}`, 'utf8');
+      buildInput = composedTmp;
+    }
+
     const args = [
       'convert',
-      absEntry,
+      buildInput,
       '-o',
       absOut,
       '-f',
@@ -891,12 +1086,23 @@ export function createBridgeServer(rawOptions = {}) {
     emit({type: 'status', phase: 'build', message: `Building ${path.basename(outRel)}...`});
     const t0 = Date.now();
     const isJsLauncher = cliBin.endsWith('.js') || cliBin.endsWith('.mjs');
-    const res = await runProcess(isJsLauncher ? process.execPath : cliBin, isJsLauncher ? [cliBin, ...args] : args, {
-      cwd: projectDir,
-      shell: false,
-      env: {...process.env},
-      onLine: (line, stream) => emit({type: 'log', stream, line}),
-    });
+    let res;
+    try {
+      res = await runProcess(isJsLauncher ? process.execPath : cliBin, isJsLauncher ? [cliBin, ...args] : args, {
+        cwd: projectDir,
+        shell: false,
+        env: {...process.env},
+        onLine: (line, stream) => emit({type: 'log', stream, line}),
+      });
+    } finally {
+      if (composedTmp) {
+        try {
+          fs.unlinkSync(composedTmp);
+        } catch {
+          // Ignore cleanup failure.
+        }
+      }
+    }
     const buildMs = Date.now() - t0;
     if (res.code !== 0) {
       const detail = (res.stderr || res.stdout || '').trim().split('\n').slice(-4).join(' | ');
@@ -1038,11 +1244,13 @@ export function createBridgeServer(rawOptions = {}) {
         const references = listProjectFiles(projectDir)
           .filter((f) => f.kind === 'reference')
           .map((f) => f.path);
-        const promptText = buildAgentPrompt(editReq, {entryFile, modelFile, references});
+        const hasPatchesBefore = fs.existsSync(path.join(projectDir, PATCHES_REL_PATH));
+        const promptText = buildAgentPrompt(editReq, {entryFile, modelFile, references, hasPatches: hasPatchesBefore});
 
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-studio-'));
         const promptFile = path.join(tmpDir, 'prompt.txt');
         const contextFile = path.join(tmpDir, 'context.json');
+        const patchOutFile = path.join(tmpDir, 'patch.json');
         fs.writeFileSync(promptFile, promptText, 'utf8');
         fs.writeFileSync(
           contextFile,
@@ -1057,6 +1265,7 @@ export function createBridgeServer(rawOptions = {}) {
               entryFile,
               modelFile,
               references,
+              patchesFile: hasPatchesBefore ? PATCHES_REL_PATH : null,
             },
             null,
             2,
@@ -1078,9 +1287,12 @@ export function createBridgeServer(rawOptions = {}) {
           env: {
             ...process.env,
             STUDIO_EDIT_ID: editId,
+            STUDIO_EDIT_MODE: String(editReq.mode || 'auto'),
             STUDIO_PROMPT: editReq.prompt,
             STUDIO_PROMPT_FILE: promptFile,
             STUDIO_CONTEXT_FILE: contextFile,
+            STUDIO_PATCH_OUT_FILE: patchOutFile,
+            STUDIO_PATCHES_FILE: hasPatchesBefore ? PATCHES_REL_PATH : '',
             STUDIO_PROJECT_DIR: projectDir,
             STUDIO_ENTRY_FILE: entryFile || '',
             STUDIO_MODEL_FILE: modelFile || '',
@@ -1091,6 +1303,20 @@ export function createBridgeServer(rawOptions = {}) {
         if (agentRes.code !== 0) {
           const tail = (agentRes.stderr || agentRes.stdout || '').trim().split('\n').slice(-4).join(' | ');
           throw new Error(`Agent exited with code ${agentRes.code}${tail ? ': ' + tail : ''}`);
+        }
+
+        if (fs.existsSync(patchOutFile)) {
+          try {
+            const patchPayload = JSON.parse(fs.readFileSync(patchOutFile, 'utf8'));
+            if (patchPayload && typeof patchPayload === 'object' && patchPayload.op) {
+              emit({type: 'patch', phase: 'patch', payload: patchPayload});
+              if (patchPayload.persist !== false) {
+                appendPatchToFile(patchPayload);
+              }
+            }
+          } catch (patchErr) {
+            emit({type: 'log', stream: 'stderr', line: `Ignored invalid patch.json: ${patchErr.message}`});
+          }
         }
 
         if (!entryFile) entryFile = autoDetectEntry(projectDir);
@@ -1217,6 +1443,34 @@ export function createBridgeServer(rawOptions = {}) {
 
     if (req.method === 'GET' && pathname === '/project') {
       sendJson(res, 200, getProjectPayload(), cHeaders);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/patches') {
+      if (activeEditId) {
+        throw new HttpError(409, 'Cannot save a patch while an edit is running');
+      }
+      const raw = await readBody(req, 2 * 1024 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const rendered = appendPatchToFile(parsed);
+      const snap = createSnapshot(`Patch: ${rendered.summary}`.slice(0, 72));
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          patchId: rendered.id,
+          patchesFile: PATCHES_REL_PATH,
+          versionId: snap.id,
+          project: getProjectPayload(),
+        },
+        cHeaders,
+      );
       return;
     }
 

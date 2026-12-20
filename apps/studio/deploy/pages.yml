@@ -1,0 +1,77 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Optional GitHub Pages deployment template for Three-Live Studio.
+# Copy this file to `.github/workflows/studio-pages.yml` in your repository
+# and enable Settings -> Pages -> Source: GitHub Actions.
+#
+# Visitors can drop any `.glb` or `.js` locally, edit directly with their own
+# LLM API key (stored only in browser localStorage), or connect to their own
+# bridge started with `--cors-origin https://<owner>.github.io`.
+
+name: Deploy Three-Live Studio
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio/**'
+      - '.github/workflows/studio-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-studio
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.x'
+
+      - name: Build three-live web bundles
+        run: npm ci && npm run build
+
+      - name: Build Three-Live Studio static bundle
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}
+        run: |
+          bash apps/studio/build.sh \
+            --fetch-aetherux \
+            --mode production \
+            --base-path "$BASE_PATH" \
+            --out apps/studio/pages_dist
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/studio/pages_dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
