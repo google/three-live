@@ -350,7 +350,7 @@ function buildTarget(options) {
     // Bundles that install the KHR_animation_pointer / MOZ_lightmap hosts at
     // init compile out ThreeJsView's late plugin re-hydration paths.
     'THREE_LIVE_BUNDLED_HOSTS':
-        /[\\/]src[\\/](?:index|full|webgpu-viewer|three-view-entry)\.ts$/.test(
+        /[\\/]src[\\/](?:index|full|full-webgpu|webgpu-viewer|three-view-entry)\.ts$/.test(
             String((options.entryPoints || [])[0] || '')) ? 'true' : 'false',
     ...(options.format !== 'esm'
       ? {'import.meta.url': '"https://three-live.local/"'}
@@ -373,7 +373,7 @@ function buildTarget(options) {
   const isHeadlessOnly =
     /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-convert-bundle\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
   const isWebGPUEntry =
-    /webgpu-viewer\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
+    /(?:webgpu-viewer|full-webgpu)\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
     !process.env.THREE_SRC_DIR &&
     fs.existsSync(threeWebgpuEntry);
   const useOfficialWebModule =
@@ -920,6 +920,53 @@ async function buildThreeLive() {
       target: 'es2022',
       define: {'IS_DEV': 'false'},
       outfile: path.join(tlDist, 'three-live-webgpu.min.js'),
+    });
+
+    // 9c. three-live-full-webgpu (single-bundle full replacement using
+    // WebGPURenderer + WebGLBackend fallback, zero duplicate three.module.js)
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/full-webgpu.ts')],
+      bundle: true,
+      format: 'esm',
+      minify: true,
+      target: 'es2022',
+      define: {
+        'IS_DEV': 'false',
+        'ENABLE_NATIVE_HOOKS': 'false',
+        'ENABLE_SERVER_EXTRACT': 'false',
+      },
+      outfile: path.join(tlDist, 'three-live-full-webgpu.js'),
+    });
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/full-webgpu.ts')],
+      bundle: true,
+      format: 'cjs',
+      minify: true,
+      target: 'es2022',
+      define: {
+        'IS_DEV': 'false',
+        'ENABLE_NATIVE_HOOKS': 'false',
+        'ENABLE_SERVER_EXTRACT': 'false',
+      },
+      outfile: path.join(tlDist, 'three-live-full-webgpu.cjs'),
+    });
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/full-webgpu.ts')],
+      bundle: true,
+      format: 'iife',
+      globalName: 'ThreeLiveBundle',
+      minify: true,
+      target: 'es2022',
+      banner: {js: `${FULL_LICENSE_BANNER}\nfunction __tl_iife(){`},
+      footer: {
+        js: ';return ThreeLiveBundle;}var ThreeLiveBundle=__tl_iife();if(typeof globalThis!=="undefined")globalThis.ThreeLiveBundle=ThreeLiveBundle;ThreeLiveBundle&&ThreeLiveBundle.setSandboxEngineSource&&ThreeLiveBundle.setSandboxEngineSource("("+__tl_iife.toString()+")();");',
+      },
+      define: {
+        'IS_DEV': 'false',
+        'ENABLE_NATIVE_HOOKS': 'false',
+        'ENABLE_SERVER_EXTRACT': 'false',
+      },
+      outfile: path.join(tlDist, 'three-live-full-webgpu.min.js'),
     });
   }
 
@@ -2989,6 +3036,11 @@ async function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-full.min.js'),
       path.join(DIST_DIR, 'three-live-full.min.js'));
+  if (fs.existsSync(path.join(tlDist, 'three-live-full-webgpu.min.js'))) {
+    fs.copyFileSync(
+        path.join(tlDist, 'three-live-full-webgpu.min.js'),
+        path.join(DIST_DIR, 'three-live-full-webgpu.min.js'));
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live.min.js'),
       path.join(ROOT_DIR, 'examples/three/three-live.js'));
@@ -3087,6 +3139,7 @@ function reportSizes() {
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
     {name: 'three-live-full.min.js', budgetKb: '646', noMangleBudgetKb: '649', noTerserBudgetKb: '668'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '765', noMangleBudgetKb: '770', noTerserBudgetKb: '790'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

@@ -59,6 +59,11 @@
       "import": "./dist/three-live-full.js",
       "require": "./dist/three-live-full.cjs"
     },
+    "./full-webgpu": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/three-live-full-webgpu.js",
+      "require": "./dist/three-live-full-webgpu.cjs"
+    },
     "./view": {
       "types": "./dist/three-view.d.ts",
       "import": "./dist/three-view.js",

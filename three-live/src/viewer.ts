@@ -43,6 +43,7 @@ import {
 } from './three-live-element';
 import {KTX2Loader} from 'three/examples/jsm/loaders/KTX2Loader.js';
 import {getSharedRegistry} from './plugin';
+import {getWebRendererFactory} from './renderer-adapter';
 import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
 
 declare const THREE_LIVE_LAZY_KTX2: boolean;
@@ -54,7 +55,9 @@ const createThreeJsRenderer = (
 ) => new ThreeJsView(container, canvas, opts);
 ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
-ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+if (!getWebRendererFactory('webgpu')) {
+  ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+}
 ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 
 // Viewer-only entrypoint bundles zero script execution, so default to the

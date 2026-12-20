@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (352 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (353 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 352 | 0 | 0 |
-| iOS / visionOS | 278 | 0 | 74 |
-| Android | 278 | 0 | 74 |
+| Web | 353 | 0 | 0 |
+| iOS / visionOS | 278 | 0 | 75 |
+| Android | 278 | 0 | 75 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -76,6 +76,8 @@ None — all tracked features have full cross-platform parity.
 | `attr:touch-action.ios` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `attr:with-credentials.android` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
 | `attr:with-credentials.ios` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
+| `bundle:three-live-full-webgpu.min.js.android` | Single-bundle WebGPU browser replacement for three-live-full.min.js; native platforms use RealityKit (iOS) and Filament (Android). |
+| `bundle:three-live-full-webgpu.min.js.ios` | Single-bundle WebGPU browser replacement for three-live-full.min.js; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-sandbox-ai.min.js.android` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |

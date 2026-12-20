@@ -17,6 +17,8 @@
  * `ThreeJsView` async WebGPURenderer lifecycle.
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {getSharedRegistry} from '../src/plugin';
 import {
   clearWebRendererFactories,
@@ -180,6 +182,30 @@ async function main(): Promise<void> {
       'registerWebGPURenderer always registers "webgpu" slot when loaded as add-on',
     );
     clearWebRendererFactories();
+  }
+
+  // 4. Built single-bundle full-webgpu replacement contains WebGPU runtime
+  // and sandbox bootstrap without WebGL2 GTAOPass duplication.
+  {
+    const bundlePath = path.resolve(
+      process.cwd(),
+      'dist/three-live-full-webgpu.min.js',
+    );
+    if (fs.existsSync(bundlePath)) {
+      const code = fs.readFileSync(bundlePath, 'utf8');
+      assert(
+        code.includes('WGSLNodeBuilder') && code.includes('WebGPUBackend'),
+        'dist/three-live-full-webgpu.min.js bundles three/webgpu backend',
+      );
+      assert(
+        code.includes('ThreeLiveBundle') && code.includes('setSandboxEngineSource'),
+        'dist/three-live-full-webgpu.min.js exports ThreeLiveBundle and sandbox bootstrap',
+      );
+      assert(
+        !code.includes('GTAOPass'),
+        'dist/three-live-full-webgpu.min.js excludes WebGL2 GTAOPass',
+      );
+    }
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);

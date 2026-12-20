@@ -23,6 +23,7 @@ import {installLightingRuntime} from './lighting-runtime';
 import {installPlanarMirrors} from './mirrors';
 import {installPostProcessing} from './postprocessing-plugin';
 import {getSharedRegistry} from './plugin';
+import {getWebRendererFactory} from './renderer-adapter';
 import {installScriptHost} from './script-host';
 import {installFollowHost} from './view-xr-hosts';
 import {authorScriptRunner, THREE} from './three-author';
@@ -73,7 +74,15 @@ const createThreeJsRenderer = (
 ) => new ThreeJsView(container, canvas, opts);
 ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
-ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+if (!getWebRendererFactory('webgpu')) {
+  ThreeLiveElement.registerRenderer('webgpu', (container, canvas, opts) => {
+    console.warn(
+      '[three-live] renderer="webgpu" requested without a loaded WebGPU bundle ' +
+        '(load three-live-full-webgpu.min.js or three-live-webgpu.min.js); falling back to WebGL2.',
+    );
+    return createThreeJsRenderer(container, canvas, opts);
+  });
+}
 ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 
 // Automatically register AR provider, XR scene converter, and Three.js script runner for the default bundle
