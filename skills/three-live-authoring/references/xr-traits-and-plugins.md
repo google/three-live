@@ -1,8 +1,8 @@
-# `<three-live>` & `<xr-live>` Complete Traits, Plugins & Events Reference
+# `<three-live>` Complete Spatial Traits, Plugins & Events Reference
 
-## 1. `<xr-live>` Host Attributes
+## 1. `<three-live>` Spatial XR Host Attributes
 
-`<xr-live>` inherits every `<three-live>` attribute (`src`, `ios-src`, `poster`, `scale`, `camera-orbit`, `camera-target`, `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `selected-meshes`, `camera-controls`, `ar`, `ar-modes`, `ar-scale`, `ar-placement`, `script-src`, `sandbox`, `allow-client-scripts`, `exposure`, `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness`, `tone-mapping`, `autoplay`, `animation-name`, `auto-rotate`) and adds:
+When `three-live/xr-engine` (and optional `three-live/xr-sensors` / `three-live/spatial` / `three-live/sim` / `three-live/splat-webgpu` plugins) are loaded, `<three-live>` supports every core attribute (`src`, `ios-src`, `poster`, `scale`, `camera-orbit`, `camera-target`, `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `selected-meshes`, `camera-controls`, `ar`, `ar-modes`, `ar-scale`, `ar-placement`, `script-src`, `sandbox`, `allow-client-scripts`, `exposure`, `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness`, `tone-mapping`, `autoplay`, `animation-name`, `auto-rotate`) and adds (note: internal plugin registration IDs retain their `xr-live-*` prefix):
 
 Attribute             | Values                                                                                         | Default     | Description
 :-------------------- | :--------------------------------------------------------------------------------------------- | :---------- | :----------
@@ -258,15 +258,14 @@ Any mesh or group inside `<script type="text/three">` can declare interactive st
 
 ---
 
-## 4. Programmatic Plugin Controllers (`xr-live/spatial`)
+## 4. Programmatic Plugin Controllers (`three-live/spatial`)
 
-When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
-`xr-live-full.min.js`):
+When importing from `three-live/spatial` (or loading `three-live-spatial.min.js`):
 
 - **Gemini Live (`gemini-live.ts`):**
 
     ```ts
-    import { connectGeminiLive } from 'xr-live/spatial';
+    import { connectGeminiLive } from 'three-live/spatial';
 
     const live = connectGeminiLive(xrElement, {
       url: 'wss://your-backend.example.com/gemini-live', // wss:// required (or ws://localhost)
@@ -282,7 +281,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 - **Spatial Paint (`spatial-paint.ts`):**
 
     ```ts
-    import { getSpatialPaintController } from 'xr-live/spatial';
+    import { getSpatialPaintController } from 'three-live/spatial';
 
     const paint = getSpatialPaintController(xrElement);
     paint.color = [0.22, 0.74, 0.97, 1.0];
@@ -293,7 +292,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 - **World Understanding (`world-understanding.ts`):**
 
     ```ts
-    import { detectObjects, parseDetections, XRTapeMeasure } from 'xr-live/spatial';
+    import { detectObjects, parseDetections, XRTapeMeasure } from 'three-live/spatial';
 
     const detections = parseDetections('[{"label":"chair","box":[200,300,800,700]}]');
     const located3D = detectObjects(xrElement, detections);
@@ -310,7 +309,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
       getPersistentAnchorsController,
       getSpatialLocomotionController,
       getSharedRoomController,
-    } from 'xr-live/spatial';
+    } from 'three-live/spatial';
 
     xrElement.setExplode(0.65);                     // Smoothly animate exploded-view [0..1]
     xrElement.clearMeasurements();                  // Clear locked 3D tape-measure segments
@@ -326,11 +325,11 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 
 Event Name                         | Dispatched By                | `event.detail` Payload
 :--------------------------------- | :--------------------------- | :---------------------
-`load`                             | `<three-live>` / `<xr-live>` | `{ model: GLBData }`
-`error`                            | `<three-live>` / `<xr-live>` | `{ error: Error }`
-`meshclick`                        | `<three-live>` / `<xr-live>` | `{ meshName, hitPoint, normal, distance }`
-`camera-change`                    | `<three-live>` / `<xr-live>` | `{ theta, phi, distance }`
-`ar-status`                        | `<three-live>` / `<xr-live>` | `{ status: 'session-started' \| 'not-presenting' \| 'failed', error? }`
+`load`                             | `<three-live>` | `{ model: GLBData }`
+`error`                            | `<three-live>` | `{ error: Error }`
+`meshclick`                        | `<three-live>` | `{ meshName, hitPoint, normal, distance }`
+`camera-change`                    | `<three-live>` | `{ theta, phi, distance }`
+`ar-status`                        | `<three-live>` | `{ status: 'session-started' \| 'not-presenting' \| 'failed', error? }`
 `interactivityEvent`               | `KHR_interactivity` VM       | `{ id: string, values: Record<string, any> }`
 `xr-select-start` / `move` / `end` | `XRInputManager`             | `{ hand: 'left' \| 'right' \| 'screen', pivotPosition, quaternion, rayOrigin, rayDirection, hit }`
 `xr-handles-change`                | `manipulation-handles`       | `{ mesh, scale: number, yawDeg: number }`
@@ -351,22 +350,22 @@ Event Name                         | Dispatched By                | `event.detai
 `peerjoin` / `peerleave`           | `shared-room`                | `{ peerId: string, name: string, color: string }`
 `peergrabconflict`                 | `shared-room`                | `{ peerId: string, nodeId: string }`
 `peersync`                         | `shared-room`                | `{ peerId: string, nodeId: string }`
-`characterjump` / `characterland`  | `xr-live-sim`                | `{ nodeId, position }` / `{ nodeId, fallSpeed }`
-`agentstatechange` / `agentreach`  | `xr-live-sim`                | `{ nodeId, state, targetId }` / `{ agentId, targetId, position }`
-`xrhit` / `xrdepleted`             | `xr-live-sim`                | `{ targetId, sourceId, amount, remaining, point }` / `{ targetId, group, scoreValue }`
-`xrzoneenter` / `xrzoneexit`       | `xr-live-sim`                | `{ zoneId, nodeId, group }`
-`xrspawn`                          | `xr-live-sim`                | `{ spawnerId, instanceId, index }`
-`xrobjective`                      | `xr-live-sim`                | `{ nodeId, tag, type, amount, totalScore, remainingRequired, outOfOrder }`
-`xrscorechange`                    | `xr-live-sim`                | `{ score, delta, attemptsLeft, timeRemaining }`
-`xrscenarioend`                    | `xr-live-sim`                | `{ outcome: 'pass' \| 'fail' \| 'timeout', finalScore, elapsedSec }`
+`characterjump` / `characterland`  | `three-live/sim`                | `{ nodeId, position }` / `{ nodeId, fallSpeed }`
+`agentstatechange` / `agentreach`  | `three-live/sim`                | `{ nodeId, state, targetId }` / `{ agentId, targetId, position }`
+`xrhit` / `xrdepleted`             | `three-live/sim`                | `{ targetId, sourceId, amount, remaining, point }` / `{ targetId, group, scoreValue }`
+`xrzoneenter` / `xrzoneexit`       | `three-live/sim`                | `{ zoneId, nodeId, group }`
+`xrspawn`                          | `three-live/sim`                | `{ spawnerId, instanceId, index }`
+`xrobjective`                      | `three-live/sim`                | `{ nodeId, tag, type, amount, totalScore, remainingRequired, outOfOrder }`
+`xrscorechange`                    | `three-live/sim`                | `{ score, delta, attemptsLeft, timeRemaining }`
+`xrscenarioend`                    | `three-live/sim`                | `{ outcome: 'pass' \| 'fail' \| 'timeout', finalScore, elapsedSec }`
 `xr-webmcp-capture`                | `xr-extras` (WebMCP)         | Fired when `capture_xr_view` captures a frame (`data-xr-webmcp-indicator="active"`).
 
 --------------------------------------------------------------------------------
 
-## 6. Simulation Plugins (`xr-live-sim`)
+## 6. Simulation Plugins (`three-live/sim`)
 
-Load `xr-live-sim.min.js` (global `XRSim`, included in `xr-live-full.min.js`) or
-import `xr-live/sim`. Systems step at a fixed 60 Hz (at most 5 steps per frame);
+Load `three-live-sim.min.js` (global `XRSim`) or
+import `three-live/sim`. Systems step at a fixed 60 Hz (at most 5 steps per frame);
 at most 128 spawned instances exist per scene.
 
 Trait clamping (defaults in parentheses):

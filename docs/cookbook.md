@@ -14,12 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# `<three-live>` & `<xr-live>` Developer Cookbook
+# `<three-live>` Developer Cookbook
 
 This cookbook provides copy-pasteable recipes for common 3D and Spatial Computing
 applications across Web, Android, and iOS/visionOS.
 
-- **Component Reference:** [`docs/three-live.md`](three-live.md) and [`docs/xr-live.md`](xr-live.md)
+- **Component Reference:** [`docs/three-live.md`](three-live.md) and [`docs/xr.md`](xr.md)
 - **LLM & Agent Guide:** [`docs/llm-guide.md`](llm-guide.md) and [`skills/three-live-authoring/SKILL.md`](../skills/three-live-authoring/SKILL.md)
 
 --------------------------------------------------------------------------------
@@ -94,16 +94,19 @@ Combines procedural PBR geometry, Khronos `KHR_interactivity` click behaviors
 
 --------------------------------------------------------------------------------
 
-## 2. Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Nodes (`<xr-live>`)
+## 2. Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Nodes (`three-live/xr-engine`)
 
 Uses the `manipulation-handles` and `head-follow` plugins so users can
 scale a model via 4 top-corner handles, rotate it about Y via the pedestal bar,
 and keep a floating HUD within a comfortable 18° deadzone.
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   id="handles-demo"
   allow-client-scripts
   xr-simulator="office"
@@ -151,7 +154,7 @@ and keep a floating HUD within a comfortable 18° deadzone.
     };
     scene.add(hud);
   </script>
-</xr-live>
+</three-live>
 
 <script>
   document.getElementById('handles-demo').addEventListener('xr-handles-change', (e) => {
@@ -162,7 +165,7 @@ and keep a floating HUD within a comfortable 18° deadzone.
 
 --------------------------------------------------------------------------------
 
-## 3. Multimodal Gemini Live Assistant & Hold-to-Ask (`<xr-live>`)
+## 3. Multimodal Gemini Live Assistant & Hold-to-Ask (`three-live/xr-engine`)
 
 Streams the XR viewport and microphone audio to a Gemini Live backend over
 `wss://`, unprojects 2D object detections into 3D space via
@@ -172,7 +175,7 @@ ask a voice question about that specific part.
 ```html
 <button id="start-gemini">Connect Gemini Live</button>
 
-<xr-live
+<three-live
   id="gemini-scene"
   allow-client-scripts
   world-understanding="planes reticle"
@@ -195,11 +198,12 @@ ask a voice question about that specific part.
     };
     scene.add(rotor);
   </script>
-</xr-live>
+</three-live>
 
 <script type="module">
-  import '/dist/xr-live-full.min.js';
-  import { connectGeminiLive } from '/dist/xr-live-spatial.min.js';
+  import 'three-live/full';
+  import 'three-live/xr-engine';
+  import { connectGeminiLive } from 'three-live/spatial';
 
   const xr = document.getElementById('gemini-scene');
   xr.addEventListener('xr-transcription', (e) => {
@@ -223,16 +227,19 @@ ask a voice question about that specific part.
 
 --------------------------------------------------------------------------------
 
-## 4. 3D Spatial Paint, Depth Particles & Gaussian Splats (`<xr-live>`)
+## 4. 3D Spatial Paint, Depth Particles & Gaussian Splats (`three-live/xr-engine`)
 
 Combines Catmull-Rom 3D tube painting (`spatial-paint`), depth-colliding particle
 emitters (`userData.xr.particles`), and `.splat` / `.spz` 3D Gaussian Splat
 streaming (`userData.xr.splatUrl`).
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   id="creative-xr"
   allow-client-scripts
   spatial-paint="#38bdf8"
@@ -262,7 +269,7 @@ streaming (`userData.xr.splatUrl`).
     };
     scene.add(splatNode);
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -305,19 +312,22 @@ func mountScene(script: String, in arView: ARView) async throws {
 
 --------------------------------------------------------------------------------
 
-## 6. CAD Exploded-View Assembly, Cross-Section Slicer, 3D Dimensions & Gaze Dwell (`<xr-live>`)
+## 6. CAD Exploded-View Assembly, Cross-Section Slicer, 3D Dimensions & Gaze Dwell (`three-live/xr-engine`)
 
 Combines `exploded-view` (`explode` + `section-plane`), `spatial-measure`
 (`userData.xr.dimensions` + point-to-point tape), and hands-free `gaze-dwell`
 selection for engineering design reviews:
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
 <input type="range" min="0" max="1" step="0.01" value="0.5"
   oninput="document.getElementById('cad-xr').setExplode(Number(this.value))" />
 
-<xr-live
+<three-live
   id="cad-xr"
   allow-client-scripts
   explode="0.5"
@@ -372,21 +382,24 @@ selection for engineering design reviews:
     scene.add(light);
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
 
-## 7. Modular Magnetic Snapping, Persistent `#xr-state` Layouts & XR Locomotion (`<xr-live>`)
+## 7. Modular Magnetic Snapping, Persistent `#xr-state` Layouts & XR Locomotion (`three-live/xr-engine`)
 
 Uses `magnetic-snap` (`snapSocket` + `snapTo`), `persistent-anchors` with
 `persist-url-hash` so rearranged layouts encode directly into `#xr-state=...`
 links, and `spatial-locomotion` parabolic teleportation across walkable floors:
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   id="layout-xr"
   allow-client-scripts
   magnetic-snap="all"
@@ -436,7 +449,7 @@ links, and `spatial-locomotion` parabolic teleportation across walkable floors:
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.0));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -450,9 +463,12 @@ synchronized 3D paint strokes via `BroadcastChannel`—or point
 phone collaboration:
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   id="collab-xr"
   allow-client-scripts
   shared-room="design-review-42"
@@ -480,7 +496,7 @@ phone collaboration:
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 
 <script>
   const collab = document.getElementById('collab-xr');
@@ -495,20 +511,20 @@ phone collaboration:
 
 --------------------------------------------------------------------------------
 
-## 9. Timed Training Drill with a Robot-Cell Safety Zone (`xr-live-sim`)
+## 9. Timed Training Drill with a Robot-Cell Safety Zone (`three-live/sim`)
 
-The optional `xr-live-sim` bundle turns a scene into a scored simulation. This
+The optional `three-live/sim` bundle turns a scene into a scored simulation. This
 drill asks the user to tap three parts in order within 60 seconds, while an
 automated guided vehicle (AGV) patrols through a robot cell that sounds an alarm
 whenever it's occupied. See
-[Simulation plugins](xr-live.md#simulation-plugins-xr-live-sim) for every trait,
+[Simulation plugins](xr.md#simulation-plugins-three-livesim) for every trait,
 attribute, and event.
 
 ```html
-<!-- Load after xr-live.min.js; xr-live-full.min.js already includes it. -->
-<script src="/dist/xr-live-sim.min.js"></script>
+<!-- Load after three-live.min.js (and three-live-xr.min.js for WebXR). -->
+<script src="/dist/three-live-sim.min.js"></script>
 
-<xr-live
+<three-live
   id="drill"
   allow-client-scripts
   objectives
@@ -555,7 +571,7 @@ attribute, and event.
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 
 <script>
   const drill = document.getElementById('drill');
@@ -684,7 +700,7 @@ Boolean subtraction (`THREE.CSG.subtract`), extruded 3D vector text
 
 --------------------------------------------------------------------------------
 
-## 11. Robotic Arm Inverse Kinematics (2-Bone & FABRIK IK) & Spatial Voice (`<xr-live>`)
+## 11. Robotic Arm Inverse Kinematics (2-Bone & FABRIK IK) & Spatial Voice (`three-live/xr-engine`)
 
 Attaches declarative `userData.xr.ik` (`solver: 'two-bone'` or `'fabrik'`) so a
 multi-joint articulated robotic arm continuously solves joint rotations toward a
@@ -692,9 +708,12 @@ grabbable 6DoF target orb, paired with `shared-room-voice` for WebRTC
 peer-to-peer spatialized voice chat:
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   id="ik-workbench"
   allow-client-scripts
   bloom="1.3"
@@ -765,5 +784,5 @@ peer-to-peer spatialized voice chat:
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 ```

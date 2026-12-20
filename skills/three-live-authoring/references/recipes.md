@@ -1,4 +1,4 @@
-# Copy-Paste Recipes for `<three-live>` and `<xr-live>`
+# Copy-Paste Recipes for `<three-live>`
 
 All 9 recipes below use features available in the repository today and work
 without external build steps.
@@ -72,12 +72,15 @@ without external build steps.
 
 ---
 
-## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`<xr-live>`)
+## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`three-live/xr-engine`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-mode="ar"
   xr-depth="occlusion-physics"
@@ -117,12 +120,12 @@ without external build steps.
     <div style="padding: 16px; background: #0f172a; color: #f8fafc; border-radius: 14px; width: 220px;">
       <h4 style="margin: 0 0 8px;">Physics Controls</h4>
       <p style="margin: 0 0 12px; font-size: 13px;">Grab spheres or bounce them off real-world surfaces.</p>
-      <button onclick="document.querySelector('xr-live').transitionToVR({ durationMs: 400 })">
+      <button onclick="document.querySelector('three-live').transitionToVR({ durationMs: 400 })">
         Toggle VR Environment
       </button>
     </div>
   </div>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -130,9 +133,12 @@ without external build steps.
 ## Recipe 3: Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Satellites
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-simulator="office"
   camera-controls
@@ -182,7 +188,7 @@ without external build steps.
     };
     scene.add(hudPill);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -191,8 +197,9 @@ without external build steps.
 
 ```html
 <script type="module">
-  import '/dist/xr-live-full.min.js';
-  import { connectGeminiLive } from '/dist/xr-live-spatial.min.js';
+  import 'three-live/full';
+  import 'three-live/xr-engine';
+  import { connectGeminiLive } from 'three-live/spatial';
 
   const xr = document.getElementById('gemini-xr');
 
@@ -218,7 +225,7 @@ without external build steps.
 
 <button id="connect-btn">Start Gemini Live Session</button>
 
-<xr-live
+<three-live
   id="gemini-xr"
   allow-client-scripts
   world-understanding="planes reticle"
@@ -241,7 +248,7 @@ without external build steps.
     };
     scene.add(artifact);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -249,9 +256,12 @@ without external build steps.
 ## Recipe 5: 3D Spatial Paint, Depth Particles & Gaussian Splats
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   spatial-paint="#38bdf8"
   xr-depth="occlusion"
@@ -282,7 +292,7 @@ without external build steps.
     };
     scene.add(splatAnchor);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -325,9 +335,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 7: CAD Exploded View, Cross-Section Slicer, 3D Dimensions & Gaze Dwell
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   explode="0.55"
   explode-mode="axial-y"
@@ -365,7 +378,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -373,9 +386,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 8: Magnetic Socket Snapping, `#xr-state` URL Persistence & XR Locomotion
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   magnetic-snap="all"
   snap-grid="0.05"
@@ -423,7 +439,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.0));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -431,9 +447,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 9: Zero-Backend Multi-User Co-Presence & Shared Spatial Paint (`shared-room`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   shared-room="studio-room-1"
   peer-name="Designer"
@@ -457,22 +476,22 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
 
-## Recipe 10: Timed Training Drill with a Safety Zone (`xr-live-sim`)
+## Recipe 10: Timed Training Drill with a Safety Zone (`three-live/sim`)
 
 Ordered task steps, a countdown, and an alarm zone around a robot cell. Load
-`xr-live-sim.min.js` (or use `xr-live-full.min.js`). Taps complete steps in
+`three-live-sim.min.js` after `three-live.min.js`. Taps complete steps in
 order; out-of-order taps play an `error` cue.
 
 ```html
-<!-- Load after xr-live.min.js; xr-live-full.min.js already includes it. -->
-<script src="/dist/xr-live-sim.min.js"></script>
+<!-- Load after three-live.min.js (and three-live-xr.min.js for WebXR). -->
+<script src="/dist/three-live-sim.min.js"></script>
 
-<xr-live
+<three-live
   id="drill"
   allow-client-scripts
   objectives
@@ -519,7 +538,7 @@ order; out-of-order taps play an `error` cue.
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 
 <script>
   const drill = document.getElementById('drill');
@@ -604,12 +623,15 @@ order; out-of-order taps play an `error` cue.
 
 --------------------------------------------------------------------------------
 
-## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`<xr-live>`)
+## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`three-live/xr-engine`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   bloom="1.3"
   outline="#38bdf8 0.025"
@@ -663,5 +685,5 @@ order; out-of-order taps play an `error` cue.
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```

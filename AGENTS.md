@@ -14,12 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# AGENTS.md — Three-Live & XR-Live Guide for Coding Agents
+# AGENTS.md — Three-Live Guide for Coding Agents
 
 This file provides high-signal context, architectural invariants, and authoring rules for AI coding assistants working in or building with the `three-live` repository.
 
 - **Building 3D / XR scenes or apps?** Read [`skills/three-live-authoring/SKILL.md`](skills/three-live-authoring/SKILL.md) and [`docs/llm-guide.md`](docs/llm-guide.md).
-- **Adding or modifying engine features / plugins?** Read [`skills/xr-live-plugin-dev/SKILL.md`](skills/xr-live-plugin-dev/SKILL.md).
+- **Adding or modifying engine features / plugins?** Read [`skills/three-live-plugin-dev/SKILL.md`](skills/three-live-plugin-dev/SKILL.md).
 
 ---
 
@@ -53,13 +53,11 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on (a la carte): ergonomic section-plane controller & UI (`section-axis`, `section-offset`, `section-ui`) | `<three-live>` | `three-live/section` | `three-live-section.min.js` |
 | Full 3D viewer + real Three.js `r171` + studio + CAD/CSG/Text + procedural + animation + IK + AI + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live/full` | `three-live-full.min.js` |
 | Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live/compiler-bundle` | `three-live-compiler-bundle.min.js` |
-| `.glb` / `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` (no scripting) | `<xr-live>` | *(script / monorepo)* | `xr-live-viewer.min.js` |
-| 6DoF WebXR + `<script type="text/three">` (real headless Three.js `r171`) + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live` | `xr-live.min.js` |
-| Add-on: hardware XR depth occlusion, heightfield physics, 25-joint hands, simulator, WebMCP | `<xr-live>` | `xr-live/sensors` | `xr-live-sensors.min.js` |
-| Add-on bundle with all 15 modular `<xr-live>` spatial UX, world, splat, audio & AI plugins | `<xr-live>` | `xr-live/spatial` | `xr-live-spatial.min.js` |
-| Add-on bundle with the 6 simulation plugins (character, agents, rigid-body/joints, hit zones, objectives, audio) | `<xr-live>` | `xr-live/sim` | `xr-live-sim.min.js` |
-| Add-on: opt-in WebGPU Gaussian Splatting compute & `drawIndirect` render accelerator | `<xr-live>` | `xr-live/webgpu` | `xr-live-webgpu.min.js` |
-| Full Spatial Computing + Depth Physics + 25-Joint Hands + all 15 spatial + 6 sim + WebGPU + TSL plugins | `<xr-live>` | *(script / monorepo)* | `xr-live-full.min.js` |
+| Add-on: 6DoF WebXR engine, spatial traits (`grab`, `scale`, `billboard`, `anchor`), `<div slot="spatial">`, `<xr-anchor>`, and mobile AR bridge (pair with `three-live`, `three-live/viewer`, or `three-live/full`) | `<three-live>` | `three-live/xr-engine` | `three-live-xr.min.js` |
+| Add-on: hardware XR depth occlusion, heightfield physics, 25-joint hands, simulator, WebMCP | `<three-live>` | `three-live/xr-sensors` | `three-live-xr-sensors.min.js` |
+| Add-on bundle with all 15 modular spatial UX, world, splat, audio & AI plugins | `<three-live>` | `three-live/spatial` | `three-live-spatial.min.js` |
+| Add-on bundle with the 6 simulation plugins (character, agents, rigid-body/joints, hit zones, objectives, audio) | `<three-live>` | `three-live/sim` | `three-live-sim.min.js` |
+| Add-on: opt-in WebGPU Gaussian Splatting compute & `drawIndirect` render accelerator | `<three-live>` | `three-live/splat-webgpu` | `three-live-splat-webgpu.min.js` |
 <!-- mdformat on -->
 
 Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) as regression guardrails; do not duplicate size numbers into public docs or demo pages.
@@ -322,7 +320,7 @@ Every procedural scene and `userData.xr` trait runs across **Web**, **Android**,
         `nodes[i].extras.xr` + `nodes[i].extensions.ANDROID_xr_scenecore`
         (`buildXRSceneCoreExtension()`), and flattening USDZ
         `customData = {dictionary xr = {...}}` (`flattenXRTraitsForUsd()`).
-2. **Web Runtime (`three-live/src/` & `xr-live/src/`):**
+2. **Web Runtime (`three-live/src/`):**
     -   `<three-live>` (`three-live/src/three-live-element.ts`) and `ThreeView`
         (`three-live/src/three-view.ts`) provide WebGL2 PBR rendering,
         `EXT_mesh_gpu_instancing` (`drawElementsInstanced`), 5 tone-mapping
@@ -336,17 +334,18 @@ Every procedural scene and `userData.xr` trait runs across **Web**, **Android**,
         `three-live/src/plugins/tsl.ts` compiling `extras.tsl` to WebGL2 GLSL ES
         300, WebGPU WGSL `GPURenderBundle`s, and USDZ `UsdShade` / MaterialX),
         Worker/iframe sandboxing, and plugin hooks (`three-live/src/plugin.ts`).
-    -   `<xr-live>` (`xr-live/src/xr-live-element.ts`), the 15 spatial plugins
-        (`xr-live/src/plugins/index.ts`: `head-follow`, `manipulation-handles`,
-        `world-understanding`, `gemini-live`, `spatial-paint`,
-        `depth-particles`, `splat-loader` with 3D covariance + SH degree 1–3,
-        `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`,
-        `persistent-anchors`, `spatial-locomotion`, `shared-room` with opt-in
-        WebRTC voice signaling, `spatial-audio` with 8 ambient loop presets and
-        `KHR_audio_emitter`), and the 6 `xr-live-sim` simulation plugins
-        (`xr-live/src/sim/index.ts`: `character-controller`, `steering-agents`,
-        `rigid-body`, `hit-zones`, `objectives`, `synth-audio`) implement 6DoF
-        WebXR, desktop simulation, and interactive scenarios.
+    -   The opt-in XR engine plugin (`three-live/src/xr/xr-plugin.ts`), the 15
+        spatial plugins (`three-live/src/xr/plugins/index.ts`: `head-follow`,
+        `manipulation-handles`, `world-understanding`, `gemini-live`,
+        `spatial-paint`, `depth-particles`, `splat-loader` with 3D covariance +
+        SH degree 1–3, `spatial-measure`, `magnetic-snap`, `gaze-dwell`,
+        `exploded-view`, `persistent-anchors`, `spatial-locomotion`,
+        `shared-room` with opt-in WebRTC voice signaling, `spatial-audio` with 8
+        ambient loop presets and `KHR_audio_emitter`), and the 6
+        `three-live/sim` simulation plugins (`three-live/src/xr/sim/index.ts`:
+        `character-controller`, `steering-agents`, `rigid-body`, `hit-zones`,
+        `objectives`, `synth-audio`) implement 6DoF WebXR, desktop simulation,
+        and interactive scenarios on `<three-live>`.
 3. **In-Process Rust Compiler (`compiler/`):**
     -   Embeds `compiler/assets/three-author-engine.min.js` inside an isolated
         Boa JS context with strict opcode/wall-clock watchdogs, outputting
@@ -388,7 +387,7 @@ Every procedural scene and `userData.xr` trait runs across **Web**, **Android**,
 
 **Parity Rule:** Whenever you add or modify a trait in
 `three-live/src/xr-trait-schema.ts`, you must update its handling in Web
-(`xr-live/src/plugins/`), Android (`mobile/android-runtime/`), and iOS/visionOS
+(`three-live/src/xr/plugins/`), Android (`mobile/android-runtime/`), and iOS/visionOS
 (`mobile/ios/Sources/ThreeLiveRuntime/`) and keep the cross-platform trait and
 golden parity tests green.
 

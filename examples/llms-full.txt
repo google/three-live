@@ -1,4 +1,4 @@
-# Three-Live & XR-Live Complete LLM Reference (`llms-full.txt`)
+# Three-Live Complete LLM Reference (`llms-full.txt`)
 
 > Auto-generated from `docs/` and `skills/`. Do not edit by hand; run `node scripts/build_llms_txt.js`.
 
@@ -6,16 +6,15 @@
 SOURCE: docs/llm-guide.md
 ================================================================================
 
-# LLM & Agent Authoring Guide (`three-live` & `xr-live`)
+# LLM & Agent Authoring Guide (`three-live`)
 
 This guide is designed for **LLMs, coding assistants, and autonomous agents**
-generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>` and
-`<xr-live>`.
+generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>`.
 
 - **Repository Agent Instructions:** [`AGENTS.md`](../AGENTS.md)
 - **Installable Agent Skills:**
   - [`skills/three-live-authoring/SKILL.md`](../skills/three-live-authoring/SKILL.md) (building 3D/XR scenes and apps)
-  - [`skills/xr-live-plugin-dev/SKILL.md`](../skills/xr-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
+  - [`skills/three-live-plugin-dev/SKILL.md`](../skills/three-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
 - **Single-File Context Feeds:** [`/llms.txt`](../llms.txt) (concise index) and [`/llms-full.txt`](../llms-full.txt) (complete reference)
 
 You can copy the **System Prompt Snippet** below directly into any LLM prompt or
@@ -26,15 +25,15 @@ agent skill to guarantee valid, zero-hallucination output.
 ## Copy-Paste System Prompt Snippet for LLMs
 
 ```markdown
-You are authoring 3D and Spatial Computing scenes using Google's `three-live` and `xr-live` web components.
+You are authoring 3D and Spatial Computing scenes using Google's `three-live` web component (`<three-live>`).
 
 ### 1. Choose the Right Component & Bundle
 - Use `<three-live>` (`three-live.min.js` or `three-live-full.min.js`) for 3D product viewers, procedural Three.js scenes, `KHR_interactivity` behavior graphs, PBR Next materials, and 1-tap mobile AR handoff (Quick Look / Scene Viewer / WebXR).
-- Use `<xr-live>` (`xr-live.min.js` or `xr-live-full.min.js`) when the scene requires interactive 6DoF WebXR, declarative spatial traits (`userData.xr`), spatial HTML cards (`<div slot="spatial">`), depth occlusion & physics (`xr-depth`), 25-joint hand tracking (`xr-hands`), any of the 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), or any of the 6 `xr-live-sim` simulation plugins (`character-controller`, `steering-agents`, `rigid-body`, `hit-zones`, `objectives`, `synth-audio`; available in `xr-live-sim.min.js` and `xr-live-full.min.js`).
+- Add opt-in XR/sim plugins to `<three-live>` (`three-live-xr.min.js`, plus `three-live-xr-sensors.min.js`, `three-live-spatial.min.js`, `three-live-sim.min.js`, and `three-live-splat-webgpu.min.js` as needed) when the scene requires interactive 6DoF WebXR, declarative spatial traits (`userData.xr`), spatial HTML cards (`<div slot="spatial">`), depth occlusion & physics (`xr-depth`), 25-joint hand tracking (`xr-hands`), any of the 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), or any of the 6 `three-live/sim` simulation plugins (`character-controller`, `steering-agents`, `rigid-body`, `hit-zones`, `objectives`, `synth-audio`).
 
 ### 2. Procedural `<script type="text/three">` Rules
 - Inside `<script type="text/three">`, the globals `THREE` and `scene` (a `THREE.Scene` instance) are pre-defined.
-- ALWAYS declare the required `capabilities="..."` attribute on `<three-live>` or `<xr-live>`: use `capabilities="scripts"` (or legacy `allow-client-scripts`) for pure inline `<script type="text/three">`, `capabilities="viewer"` for remote `.glb`/`.usdz` + 1-tap AR, `capabilities="all"` for full playgrounds, or fine-grained tokens (`scripts`, `network`, `remote_content`, `camera`, `microphone`, `sensors`, `storage`, `ai`, `external_handoff`, plus `-<cap>` negation and `network:https,wss@https://cdn.example.com` origin scoping). All capabilities default to off on the web (`TL401`/`TL403`).
+- ALWAYS declare the required `capabilities="..."` attribute on `<three-live>`: use `capabilities="scripts"` (or legacy `allow-client-scripts`) for pure inline `<script type="text/three">`, `capabilities="viewer"` for remote `.glb`/`.usdz` + 1-tap AR, `capabilities="all"` for full playgrounds, or fine-grained tokens (`scripts`, `network`, `remote_content`, `camera`, `microphone`, `sensors`, `storage`, `ai`, `external_handoff`, plus `-<cap>` negation and `network:https,wss@https://cdn.example.com` origin scoping). All capabilities default to off on the web (`TL401`/`TL403`).
 - Add all meshes, groups, and lights directly to `scene.add(...)`, and give interactive meshes a unique `mesh.name = '...'`.
 - Attach canonical spatial traits via `mesh.userData.xr = { ... }`:
   - `grab`: `'1-hand' | '2-hand' | true`
@@ -81,7 +80,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 ### 3. Allowed `THREE.*` Constructors inside `<script type="text/three">`
 - Math & IK: `Vector2`, `Vector3`, `Vector4`, `Euler`, `Quaternion`, `Matrix3`, `Matrix4`, `Color`, `MathUtils`, `Clock`, `IKSolver` (`solveTwoBone`, `solveFABRIK`)
 - Geometries, CAD & Domain Kits: `BoxGeometry` (`new THREE.BoxGeometry(w, h, d, { uvGenerator: 'world' })` for 1:1 world-meter face UVs), `PlaneGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `TorusGeometry`, `TorusKnotGeometry`, `LatheGeometry`, `TubeGeometry`, `Shape`, `Path`, `ShapeGeometry`, `ExtrudeGeometry` (straight `depth` or 3D `extrudePath`), `SweepGeometry(shape, curve, { steps, twist, scale, closed })` (twist-free sweep of a 2D `Shape` with holes along any 3D curve or `[[x, y, z], ...]` points: handrails, cords, neon tubes, pipes), `HelixCurve3` / `HelixGeometry({ radius, topRadius, pitch | height, turns, tubeRadius | shape, handedness })` (springs, coils, threads, spiral ramps), `LoftGeometry([shapeA, shapeB, ...] | [{ shape, y, scale, twist, translate }], { height, axis, interpolation: 'linear' | 'smooth', path, openTop, wallThickness })` (blend outer profiles: square-to-round legs, vases; `openTop: true` + `wallThickness` shells a watertight hollow vessel; holes are ignored), `PatternInstancer` / `Pattern` (`.linear(geo, mat, { count, step | span, centered })`, `.grid(geo, mat, { counts: [nx, ny, nz], spacing })`, `.circular(geo, mat, { count, radius, axis, angleSpan })`, `.alongCurve(geo, mat, { count, path })` return an `InstancedMesh`; `.toGeometry(inst)` bakes it for `CSG`, and `CSG.subtract(mesh, inst)` drills patterned holes), `TextGeometry`, `CSG` (`union`, `subtract`, `intersect`), `BufferGeometry`, `BufferAttribute`, plus 5 a la carte domain kits (`three-live-kits.min.js` or `three-live-kit-<domain>.min.js` on Web, built into CLI/MCP): `THREE.Mechanical` (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`, `metricFastener`, `gearMeshDistance`), `THREE.Architecture` (`WallGeometry` (`baseboardSide` / `corniceSide`: `'both' | 'front' | 'back'`) / `SlabGeometry` / `RoofGeometry` (`flat-parapet` `openSides`) with material groups: wall `[front/exterior +Z, back/interior -Z, trim]`, slab `[top, soffit, edges]`, roof `[weather surface, soffit, fascia/gable ends]`; pass all 3 materials, since groups without a material are not drawn, `StaircaseGeometry`, `DoorGeometry` (`operation: 'swing' | 'slider' | 'barn' | 'pocket' | 'bifold' | 'bypass' | 'sectional'`, `pocketRecess: 'proud' | 'flush'`, `pocketTravelFraction: 0.5..1.0`, `trimless` (no casing; flush 12.5 mm jamb return across `frameDepth`; pocket keeps its split-jamb slot & reveal liners), `returnGrille`, `handle` defaults by operation (`lever` / `edge-pull` / `recessed-pull` / `pull` / `knob`), material slots `0: frame/extFrame`, `1: glass`, `2: hardware`, `3: intFrame` (`splitFrame`), `4: track` (`bypass`/`sectional`), `5: reveal` (`recessed-pull` & trimless `pocket`), `part: 'frame' | 'leaves'`, `leafIndex`, hinge / slide metadata in `geometry.userData.leaves`), `THREE.Architecture.materials(geo, spec)` (named-slot material resolver with satin clear-aluminum `track` and soft shadow `reveal` defaults), `createDoorGroup(options, materials)` (ready-made door rig: stationary frame plus leaf pivot groups that swing, fold, or slide open on select; supports `frameMaterial`, `{ frame, leaf, glass, hardware, track, reveal }` or two-finish `{ extFrame, intFrame, glass, hardware, track, reveal }`, `linkedLeaves`, and initial `openFraction`), `WindowGeometry` (incl. `round` and butt-glazed `corner-90` with `returnWidth`; `splitFrame`), `createWindowGroup(options, materials)` (`{ extFrame, intFrame }` clad windows), `RailingGeometry` (`style: 'cable'`, `path: [[x, y, z], ...]` with per-point walking-surface `y` for sloped stairs and curved walls), `createRecessedCove({ profile: 'slot' | 'shelf' | 'recessed-led' })` and `createRecessedLinearChannel()` (housing geometry only, origin at the ceiling plane, `geometry.userData.cutout` = `SlabGeometry` opening rect), `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec`), `THREE.Industrial` (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `nominalPipeSpec`), `THREE.Science` (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, `elementSpec`)
-- Materials: `MeshStandardMaterial`, `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshPhysicalMaterial`, and loop-free `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` (`three-live-tsl` / `three-live-full` / `xr-live-full`; sockets `colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode` using `THREE.TSL` built-ins `uv`, `time`, `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`, `viewDirection`, `uniform(val, name)`, math/vector ops, and procedural `fresnel`, `simplexNoise2D`, `simplexNoise3D`, `voronoi2D`, `checker`, `triplanar`, `hueShift`, `bumpFromHeight`, `remap`; max 128 nodes, max 16 uniforms, never `TSL.Loop` or `ShaderMaterial`; plus `mesh.userData.variants` for `KHR_materials_variants`)
+- Materials: `MeshStandardMaterial`, `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshPhysicalMaterial`, and loop-free `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` (`three-live-tsl` / `three-live-full`; sockets `colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode` using `THREE.TSL` built-ins `uv`, `time`, `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`, `viewDirection`, `uniform(val, name)`, math/vector ops, and procedural `fresnel`, `simplexNoise2D`, `simplexNoise3D`, `voronoi2D`, `checker`, `triplanar`, `hueShift`, `bumpFromHeight`, `remap`; max 128 nodes, max 16 uniforms, never `TSL.Loop` or `ShaderMaterial`; plus `mesh.userData.variants` for `KHR_materials_variants`)
 - Material presets (`procedural` plugin; built into the CLI/MCP compiler — **24 built-in presets**): spread `THREE.ProceduralTexture.wood({ color: 0x8b5a2b, scale: 10, seed: 3 })` (also `marble`, `brick`, `concrete`, `brushedMetal`, `rust`, `leather`, `fabric`, `carbonFiber`, `checkerboard`, `grid`, `clapboard`, `shiplap` (`buttJoints`, `boardAspect` — use `buttJoints: 0` for continuous plank decking), `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo`, `bark`, `asphalt`, `soil`, `turf`; 17 relief & outdoor presets — `wood`, `concrete`, `brick`, `fabric`, `rust`, `clapboard`, `shiplap`, `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `bark`, `asphalt`, `soil`, `turf` — pack cavity AO in `orm.R` and share it as `aoMap` with zero extra PNGs, tunable via `aoStrength` in `0..1`) into `MeshStandardMaterial` for seamless, deterministic `map` + `normalMap` + ORM textures, or set `mesh.userData.xr = { material: 'marble' }` to bake a preset tinted by the material color (when non-white). Each preset adds up to 3 textures against the 16-texture scene quota: identical options return shared textures, and `normalStrength: 0` skips the normal map. To tile a preset, pass `repeat: 4` or `repeat: [4, 2]` (all maps tile together and count once against the quota); for your own textures set `tex.repeat.set(4, 2)` (plus `offset`, `rotation`, `center`) on every map of the material. It exports as `KHR_texture_transform`, so you do not need to scale UVs in the geometry. Textures repeat by default; set `tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping` to clamp. Optional AI texture: add `prompt` (and `size: 256 | 512 | 1024`, `seed`) to the object form, e.g. `mesh.userData.xr = { material: { preset: 'brick', prompt: 'weathered temple stone with moss' } }`. The compiler never generates images: the albedo comes from a texture pack the host supplies, and until an entry exists the preset is shown. Always keep a `preset` as the fallback.
 - Baked procedural animation: `scene.userData.animate = (t) => { ... }` is sampled into glTF animation tracks by `scene.toGLB()` (4 s at 15 fps by default). Set `scene.userData.animationDuration` (seconds, max 60) and `scene.userData.animationFps` (1-120) to match the motion, e.g. one crank revolution per loop; the final keyframe is sampled at exactly `t = animationDuration`, so author loops that end where they start (or that intentionally stop at the end pose).
 - Scene Graph, LOD & Instancing: `Scene`, `Group`, `Mesh`, `LOD` (`addLevel`, `getObjectForDistance`), `InstancedMesh` (`setMatrixAt`, `getMatrixAt`, `setColorAt`, `getColorAt`, `count`), `Object3D` (`position`, `rotation`, `scale`, `matrix`, `castShadow`, `receiveShadow`, `add`, `remove`, `traverse`)
@@ -218,12 +217,15 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
 </three-live>
 ```
 
-### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<xr-live>`)
+### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<three-live>`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-mode="ar"
   xr-depth="occlusion-physics"
@@ -268,15 +270,17 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
       <button onclick="console.log('Clicked in 3D space!')">Inspect Details</button>
     </div>
   </div>
-</xr-live>
+</three-live>
 ```
 
 ### Template 3: Collaborative CAD Studio (`exploded-view` + `spatial-measure` + `magnetic-snap` + `shared-room`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   spatial-measure="all"
   measure-unit="cm"
@@ -338,7 +342,7 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
     scene.add(key);
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 ```
 
 ### Template 4: Modern Custom Home Interiors (`THREE.Interior` + Tile/Terrazzo Textures)
@@ -1002,14 +1006,15 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : same-facing faces `< 5 mm` apart     :
 :         :          : overlapping `> 0.05 m²` (z-fighting  :
 :         :          : flicker).                            :
-| `TL401` | HTML     | `<three-live>` / `<xr-live>`         |
+| `TL401` | HTML     | `<three-live>`                       |
 :         :          : contains `<script                    :
 :         :          : type="text/three">` without          :
 :         :          : `allow-client-scripts`.              :
-| `TL402` | HTML     | `<xr-live>` spatial attributes/slots |
+| `TL402` | HTML     | Spatial XR attributes/slots          |
 :         :          : (`xr-hands`, `gemini-live`,          :
 :         :          : `plugins`, `slot="spatial"`) placed  :
-:         :          : on `<three-live>`.                   :
+:         :          : on `<three-live>` (ensure XR plugins :
+:         :          : are loaded).                         :
 | `TL601` | A11y     | Foreground mesh luminance contrast   |
 
 \: : : `< 3.0:1` (WCAG 2.1 SC 1.4.11) : : : : against dark studio viewport. : |
@@ -1027,11 +1032,11 @@ suggestion). :
 SOURCE: skills/three-live-authoring/references/xr-traits-and-plugins.md
 ================================================================================
 
-# `<three-live>` & `<xr-live>` Complete Traits, Plugins & Events Reference
+# `<three-live>` Complete Spatial Traits, Plugins & Events Reference
 
-## 1. `<xr-live>` Host Attributes
+## 1. `<three-live>` Spatial XR Host Attributes
 
-`<xr-live>` inherits every `<three-live>` attribute (`src`, `ios-src`, `poster`, `scale`, `camera-orbit`, `camera-target`, `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `selected-meshes`, `camera-controls`, `ar`, `ar-modes`, `ar-scale`, `ar-placement`, `script-src`, `sandbox`, `allow-client-scripts`, `exposure`, `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness`, `tone-mapping`, `autoplay`, `animation-name`, `auto-rotate`) and adds:
+When `three-live/xr-engine` (and optional `three-live/xr-sensors` / `three-live/spatial` / `three-live/sim` / `three-live/splat-webgpu` plugins) are loaded, `<three-live>` supports every core attribute (`src`, `ios-src`, `poster`, `scale`, `camera-orbit`, `camera-target`, `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `selected-meshes`, `camera-controls`, `ar`, `ar-modes`, `ar-scale`, `ar-placement`, `script-src`, `sandbox`, `allow-client-scripts`, `exposure`, `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness`, `tone-mapping`, `autoplay`, `animation-name`, `auto-rotate`) and adds (note: internal plugin registration IDs retain their `xr-live-*` prefix):
 
 Attribute             | Values                                                                                         | Default     | Description
 :-------------------- | :--------------------------------------------------------------------------------------------- | :---------- | :----------
@@ -1090,15 +1095,14 @@ Any mesh or group inside `<script type="text/three">` can declare interactive st
 
 ---
 
-## 4. Programmatic Plugin Controllers (`xr-live/spatial`)
+## 4. Programmatic Plugin Controllers (`three-live/spatial`)
 
-When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
-`xr-live-full.min.js`):
+When importing from `three-live/spatial` (or loading `three-live-spatial.min.js`):
 
 - **Gemini Live (`gemini-live.ts`):**
 
     ```ts
-    import { connectGeminiLive } from 'xr-live/spatial';
+    import { connectGeminiLive } from 'three-live/spatial';
 
     const live = connectGeminiLive(xrElement, {
       url: 'wss://your-backend.example.com/gemini-live', // wss:// required (or ws://localhost)
@@ -1114,7 +1118,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 - **Spatial Paint (`spatial-paint.ts`):**
 
     ```ts
-    import { getSpatialPaintController } from 'xr-live/spatial';
+    import { getSpatialPaintController } from 'three-live/spatial';
 
     const paint = getSpatialPaintController(xrElement);
     paint.color = [0.22, 0.74, 0.97, 1.0];
@@ -1125,7 +1129,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 - **World Understanding (`world-understanding.ts`):**
 
     ```ts
-    import { detectObjects, parseDetections, XRTapeMeasure } from 'xr-live/spatial';
+    import { detectObjects, parseDetections, XRTapeMeasure } from 'three-live/spatial';
 
     const detections = parseDetections('[{"label":"chair","box":[200,300,800,700]}]');
     const located3D = detectObjects(xrElement, detections);
@@ -1142,7 +1146,7 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
       getPersistentAnchorsController,
       getSpatialLocomotionController,
       getSharedRoomController,
-    } from 'xr-live/spatial';
+    } from 'three-live/spatial';
 
     xrElement.setExplode(0.65);                     // Smoothly animate exploded-view [0..1]
     xrElement.clearMeasurements();                  // Clear locked 3D tape-measure segments
@@ -1158,11 +1162,11 @@ When importing from `xr-live/spatial` (or using `xr-live-spatial.min.js` /
 
 Event Name                         | Dispatched By                | `event.detail` Payload
 :--------------------------------- | :--------------------------- | :---------------------
-`load`                             | `<three-live>` / `<xr-live>` | `{ model: GLBData }`
-`error`                            | `<three-live>` / `<xr-live>` | `{ error: Error }`
-`meshclick`                        | `<three-live>` / `<xr-live>` | `{ meshName, hitPoint, normal, distance }`
-`camera-change`                    | `<three-live>` / `<xr-live>` | `{ theta, phi, distance }`
-`ar-status`                        | `<three-live>` / `<xr-live>` | `{ status: 'session-started' \| 'not-presenting' \| 'failed', error? }`
+`load`                             | `<three-live>` | `{ model: GLBData }`
+`error`                            | `<three-live>` | `{ error: Error }`
+`meshclick`                        | `<three-live>` | `{ meshName, hitPoint, normal, distance }`
+`camera-change`                    | `<three-live>` | `{ theta, phi, distance }`
+`ar-status`                        | `<three-live>` | `{ status: 'session-started' \| 'not-presenting' \| 'failed', error? }`
 `interactivityEvent`               | `KHR_interactivity` VM       | `{ id: string, values: Record<string, any> }`
 `xr-select-start` / `move` / `end` | `XRInputManager`             | `{ hand: 'left' \| 'right' \| 'screen', pivotPosition, quaternion, rayOrigin, rayDirection, hit }`
 `xr-handles-change`                | `manipulation-handles`       | `{ mesh, scale: number, yawDeg: number }`
@@ -1183,22 +1187,22 @@ Event Name                         | Dispatched By                | `event.detai
 `peerjoin` / `peerleave`           | `shared-room`                | `{ peerId: string, name: string, color: string }`
 `peergrabconflict`                 | `shared-room`                | `{ peerId: string, nodeId: string }`
 `peersync`                         | `shared-room`                | `{ peerId: string, nodeId: string }`
-`characterjump` / `characterland`  | `xr-live-sim`                | `{ nodeId, position }` / `{ nodeId, fallSpeed }`
-`agentstatechange` / `agentreach`  | `xr-live-sim`                | `{ nodeId, state, targetId }` / `{ agentId, targetId, position }`
-`xrhit` / `xrdepleted`             | `xr-live-sim`                | `{ targetId, sourceId, amount, remaining, point }` / `{ targetId, group, scoreValue }`
-`xrzoneenter` / `xrzoneexit`       | `xr-live-sim`                | `{ zoneId, nodeId, group }`
-`xrspawn`                          | `xr-live-sim`                | `{ spawnerId, instanceId, index }`
-`xrobjective`                      | `xr-live-sim`                | `{ nodeId, tag, type, amount, totalScore, remainingRequired, outOfOrder }`
-`xrscorechange`                    | `xr-live-sim`                | `{ score, delta, attemptsLeft, timeRemaining }`
-`xrscenarioend`                    | `xr-live-sim`                | `{ outcome: 'pass' \| 'fail' \| 'timeout', finalScore, elapsedSec }`
+`characterjump` / `characterland`  | `three-live/sim`                | `{ nodeId, position }` / `{ nodeId, fallSpeed }`
+`agentstatechange` / `agentreach`  | `three-live/sim`                | `{ nodeId, state, targetId }` / `{ agentId, targetId, position }`
+`xrhit` / `xrdepleted`             | `three-live/sim`                | `{ targetId, sourceId, amount, remaining, point }` / `{ targetId, group, scoreValue }`
+`xrzoneenter` / `xrzoneexit`       | `three-live/sim`                | `{ zoneId, nodeId, group }`
+`xrspawn`                          | `three-live/sim`                | `{ spawnerId, instanceId, index }`
+`xrobjective`                      | `three-live/sim`                | `{ nodeId, tag, type, amount, totalScore, remainingRequired, outOfOrder }`
+`xrscorechange`                    | `three-live/sim`                | `{ score, delta, attemptsLeft, timeRemaining }`
+`xrscenarioend`                    | `three-live/sim`                | `{ outcome: 'pass' \| 'fail' \| 'timeout', finalScore, elapsedSec }`
 `xr-webmcp-capture`                | `xr-extras` (WebMCP)         | Fired when `capture_xr_view` captures a frame (`data-xr-webmcp-indicator="active"`).
 
 --------------------------------------------------------------------------------
 
-## 6. Simulation Plugins (`xr-live-sim`)
+## 6. Simulation Plugins (`three-live/sim`)
 
-Load `xr-live-sim.min.js` (global `XRSim`, included in `xr-live-full.min.js`) or
-import `xr-live/sim`. Systems step at a fixed 60 Hz (at most 5 steps per frame);
+Load `three-live-sim.min.js` (global `XRSim`) or
+import `three-live/sim`. Systems step at a fixed 60 Hz (at most 5 steps per frame);
 at most 128 spawned instances exist per scene.
 
 Trait clamping (defaults in parentheses):
@@ -1235,17 +1239,20 @@ Host attributes: `character-controller`, `character-speed`, `character-jump`,
 SOURCE: skills/three-live-authoring/references/recipes.md
 ================================================================================
 
-# Copy-Paste Recipes for `<three-live>` and `<xr-live>`
+# Copy-Paste Recipes for `<three-live>`
 
 All 9 recipes below use features available in the repository today and work
 without external build steps.
 
-## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`<xr-live>`)
+## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`three-live/xr-engine`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-mode="ar"
   xr-depth="occlusion-physics"
@@ -1285,12 +1292,12 @@ without external build steps.
     <div style="padding: 16px; background: #0f172a; color: #f8fafc; border-radius: 14px; width: 220px;">
       <h4 style="margin: 0 0 8px;">Physics Controls</h4>
       <p style="margin: 0 0 12px; font-size: 13px;">Grab spheres or bounce them off real-world surfaces.</p>
-      <button onclick="document.querySelector('xr-live').transitionToVR({ durationMs: 400 })">
+      <button onclick="document.querySelector('three-live').transitionToVR({ durationMs: 400 })">
         Toggle VR Environment
       </button>
     </div>
   </div>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -1298,9 +1305,12 @@ without external build steps.
 ## Recipe 3: Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Satellites
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-simulator="office"
   camera-controls
@@ -1350,7 +1360,7 @@ without external build steps.
     };
     scene.add(hudPill);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -1359,8 +1369,9 @@ without external build steps.
 
 ```html
 <script type="module">
-  import '/dist/xr-live-full.min.js';
-  import { connectGeminiLive } from '/dist/xr-live-spatial.min.js';
+  import 'three-live/full';
+  import 'three-live/xr-engine';
+  import { connectGeminiLive } from 'three-live/spatial';
 
   const xr = document.getElementById('gemini-xr');
 
@@ -1386,7 +1397,7 @@ without external build steps.
 
 <button id="connect-btn">Start Gemini Live Session</button>
 
-<xr-live
+<three-live
   id="gemini-xr"
   allow-client-scripts
   world-understanding="planes reticle"
@@ -1409,7 +1420,7 @@ without external build steps.
     };
     scene.add(artifact);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -1417,9 +1428,12 @@ without external build steps.
 ## Recipe 5: 3D Spatial Paint, Depth Particles & Gaussian Splats
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   spatial-paint="#38bdf8"
   xr-depth="occlusion"
@@ -1450,7 +1464,7 @@ without external build steps.
     };
     scene.add(splatAnchor);
   </script>
-</xr-live>
+</three-live>
 ```
 
 ---
@@ -1493,9 +1507,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 7: CAD Exploded View, Cross-Section Slicer, 3D Dimensions & Gaze Dwell
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   explode="0.55"
   explode-mode="axial-y"
@@ -1533,7 +1550,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -1541,9 +1558,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 8: Magnetic Socket Snapping, `#xr-state` URL Persistence & XR Locomotion
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   magnetic-snap="all"
   snap-grid="0.05"
@@ -1591,7 +1611,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.0));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
@@ -1599,9 +1619,12 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 9: Zero-Backend Multi-User Co-Presence & Shared Spatial Paint (`shared-room`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   shared-room="studio-room-1"
   peer-name="Designer"
@@ -1625,21 +1648,21 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```
 
 --------------------------------------------------------------------------------
 
-## Recipe 10: Timed Training Drill with a Safety Zone (`xr-live-sim`)
+## Recipe 10: Timed Training Drill with a Safety Zone (`three-live/sim`)
 
 Ordered task steps, a countdown, and an alarm zone around a robot cell. Load
-`xr-live-sim.min.js` (or use `xr-live-full.min.js`). Taps complete steps in
+`three-live-sim.min.js` after `three-live.min.js`. Taps complete steps in
 order; out-of-order taps play an `error` cue.
 
 ```html
-<script src="/dist/xr-live-sim.min.js"></script>
+<script src="/dist/three-live-sim.min.js"></script>
 
-<xr-live
+<three-live
   id="drill"
   allow-client-scripts
   objectives
@@ -1686,7 +1709,7 @@ order; out-of-order taps play an `error` cue.
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 
 <script>
   const drill = document.getElementById('drill');
@@ -1771,12 +1794,15 @@ order; out-of-order taps play an `error` cue.
 
 --------------------------------------------------------------------------------
 
-## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`<xr-live>`)
+## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`three-live/xr-engine`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   bloom="1.3"
   outline="#38bdf8 0.025"
@@ -1830,19 +1856,19 @@ order; out-of-order taps play an `error` cue.
 
     scene.add(new THREE.DirectionalLight(0xffffff, 2.2));
   </script>
-</xr-live>
+</three-live>
 ```
 
 ================================================================================
 SOURCE: skills/three-live-authoring/references/debugging-and-csp.md
 ================================================================================
 
-# Debugging, Sandboxing & CSP Guide (`<three-live>` & `<xr-live>`)
+# Debugging, Sandboxing & CSP Guide (`<three-live>`)
 
 ## 1. Why Nothing Renders (Top 4 Causes)
 
 1. **Missing `allow-client-scripts` attribute:**
-   - **Symptom:** `<three-live>` or `<xr-live>` with an inline `<script type="text/three">` stays blank and dispatches an `error` event with `CLIENT_SCRIPTS_DISABLED_ERROR`.
+   - **Symptom:** `<three-live>` with an inline `<script type="text/three">` stays blank and dispatches an `error` event with `CLIENT_SCRIPTS_DISABLED_ERROR`.
    - **Fix:** Add `allow-client-scripts` to the element (`<three-live allow-client-scripts ...>`) or set `ThreeLiveElement.allowClientScripts = true` before connecting.
 2. **Bundler moved the Worker engine asset (`sandboxEngineSrc`):**
    - **Symptom:** When bundling with Vite, Webpack, or Rollup instead of loading `/dist/three-live.min.js` via `<script>`, the sandbox Worker cannot auto-detect the IIFE bundle URL and fails closed.
@@ -1952,8 +1978,8 @@ Code    | Severity  | Condition                                                 
 `TL306` | `warning` | Co-located sibling meshes (`> 80%` overlap)                             | Offset sibling positions or use `THREE.CSG.subtract(a, b)` for boolean cutouts.
 `TL307` | `info`    | Floating or buried scene / character                                    | Align `min.y` to `0.0` (`mesh.position.y = height / 2`) so AR/VR placement sits on the floor.
 `TL308` | `warning` | Coplanar same-facing faces `< 5 mm` apart, `> 0.05 m²` overlap (z-fighting) | Trim one face so they meet edge-to-edge, delete the duplicate, or offset one surface by `>= 5 mm`.
-`TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `allow-client-scripts` to `<three-live>` or `<xr-live>`.
-`TL402` | `warning` | `<xr-live>` feature used on `<three-live>`                              | Upgrade the tag from `<three-live>` to `<xr-live>` and load `xr-live.min.js`.
+`TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `capabilities="scripts"` (or `allow-client-scripts`) to `<three-live>`.
+`TL402` | `warning` | Spatial XR attribute/slot used on `<three-live>`                        | Ensure the opt-in XR plugins (`three-live-xr.min.js`, plus `three-live-spatial.min.js` / `three-live-sim.min.js` as needed) are loaded.
 `TL601` | `warning` | Foreground mesh luminance contrast `< 3.0:1` (WCAG 2.1 SC 1.4.11)       | Use a brighter material color (`>= 0x94a3b8` / `0x38bdf8`), reduce `metalness` (`<= 0.55`), or add fill/rim lighting.
 `TL602` | `warning` | 3D text / label contrast `< 4.5:1` (WCAG 2.1 SC 1.4.3)                  | Use a high-luminance text color (`0xe2e8f0` or `0xffffff`) or add a contrasting backing plate.
 `TL603` | `warning` | Interactive target covers `< 0.4%` of viewport (`< 2.5°` XR angle)      | Increase target scale, add a larger collider proxy, or move it closer to the camera.
@@ -1974,7 +2000,7 @@ Reality handoff (iOS Quick Look `.usdz`, Android Scene Viewer, and WebXR).
 For interactive 6DoF WebXR spatial computing, declarative spatial traits
 (`grab`, `scale`, `billboard`, `anchor`), spatial HTML cards (`<div
 slot="spatial">`), depth/physics, and 25-joint hand tracking, see
-**[`docs/xr-live.md`](xr-live.md)**. See **[`README.md`](../README.md)** for JS
+**[`docs/xr.md`](xr.md)**. See **[`README.md`](../README.md)** for JS
 bundles and entry points.
 
 --------------------------------------------------------------------------------
@@ -2658,7 +2684,7 @@ Supported action objects in `onSelect` / `onHoverIn` / `onHoverOut` / `onStart` 
 ### Opt-in Loop-Free Node Materials (`three-live/tsl`)
 
 Import `three-live/tsl` (or include `dist/three-live-tsl.min.js`, built into
-`three-live-full.min.js` and `xr-live-full.min.js`) to author procedural PBR
+`three-live-full.min.js`) to author procedural PBR
 shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
 `THREE.TSL` inside `<script type="text/three">`:
 
@@ -3336,14 +3362,17 @@ Molecules, crystal lattices, atomic orbitals, optical elements, surface/parametr
 <!-- END:AUTO-GEN-KITS -->
 
 ================================================================================
-SOURCE: docs/xr-live.md
+SOURCE: docs/xr.md
 ================================================================================
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-# `<xr-live>` spatial computing and plugins guide
+# `<three-live>` spatial computing and XR plugins guide
 
-`<xr-live>` extends `<three-live>` into a full spatial computing runtime for
+Three-Live's opt-in XR plugins (`three-live/xr-engine`,
+`three-live/xr-sensors`, `three-live/spatial`, `three-live/sim`, and
+`three-live/splat-webgpu`) extend `<three-live>` (and `<model-viewer>`) into a
+full spatial computing runtime for
 **WebXR (Android XR, Meta Quest, and Apple Vision Pro)**, **mobile web AR**, and
 **native Android (`Google Filament` and Jetpack XR `SceneCore`) and iOS or
 visionOS (`Apple ARKit` and `RealityKit`)**.
@@ -3365,7 +3394,7 @@ For standard 3D viewing, `<model-viewer>` drop-in compatibility,
 
 --------------------------------------------------------------------------------
 
-## Why `<xr-live>` pairs WebXR with native Filament and RealityKit runtimes
+## Why Three-Live pairs WebXR with native Filament and RealityKit runtimes
 
 When building spatial features for phones, tablets, and headsets, relying on
 browser WebXR (`navigator.xr`) alone has three practical limitations:
@@ -3386,10 +3415,11 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
     monolithic runtime isn't necessary when a page only needs basic model
     viewing or one or two spatial tools.
 
-`<xr-live>` addresses both web and native apps from a single scene definition:
+Three-Live addresses both web and native apps from a single scene definition:
 
-*   **On the web (`<xr-live>`):** Pairs `<xr-live>` (`xr-live` or
-    `xr-live-viewer.min.js`) with opt-in sensor, spatial, simulation, and
+*   **On the web (`<three-live>`):** Pairs `<three-live>` (`three-live`,
+    `three-live-viewer.min.js`, or `three-live-full.min.js`) with
+    `three-live/xr-engine` and opt-in sensor, spatial, simulation, and
     WebGPU splat plugins so you only register the subsystems your app uses.
 *   **In native Android, iOS, and visionOS apps (`XRLiveRuntimeSession` and
     `XRLiveRealityKitSession`):** The in-process Rust compiler
@@ -3405,12 +3435,15 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
 
 ## Quickstart
 
-### Load the all-in-one bundle in HTML (`xr-live-full.min.js`)
+### Load the XR bundles in HTML
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-mode="ar"
   xr-depth="occlusion-physics"
@@ -3446,83 +3479,89 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
       <button id="buy-btn">Inspect in AR</button>
     </div>
   </div>
-</xr-live>
+</three-live>
 ```
 
 ### Register optional plugins for advanced features
 
-When bundling with Vite, Rollup, esbuild, or Webpack, you can pair `<xr-live>`
-(`xr-live`) with only the specific plugins your application uses:
+When bundling with Vite, Rollup, esbuild, or Webpack, you can pair `<three-live>`
+(`three-live` + `three-live/xr-engine`) with `three-live/spatial` (or register
+individual plugins from `three-live/src/xr/plugins/` when building from the
+monorepo):
 
 ```ts
-import { XRLiveElement } from 'xr-live';
-import { registerXRTraitSerializer } from 'three-live/src/xr-trait-schema';
-import { spatialMeasurePlugin } from 'xr-live/src/plugins/spatial-measure';
-import { magneticSnapPlugin } from 'xr-live/src/plugins/magnetic-snap';
-import { explodedViewPlugin } from 'xr-live/src/plugins/exploded-view';
+import { ThreeLiveElement } from 'three-live';
+import 'three-live/xr-engine';
+import {
+  spatialMeasurePlugin,
+  magneticSnapPlugin,
+  explodedViewPlugin,
+} from 'three-live/spatial';
 
-// Register only the plugins your scene uses
-registerXRTraitSerializer();
-XRLiveElement.registerPlugin(spatialMeasurePlugin);
-XRLiveElement.registerPlugin(magneticSnapPlugin);
-XRLiveElement.registerPlugin(explodedViewPlugin);
+// Importing `three-live/spatial` registers all 15 plugins; when importing
+// individual plugin modules from `three-live/src/xr/plugins/<name>`, call:
+ThreeLiveElement.registerPlugin(spatialMeasurePlugin);
+ThreeLiveElement.registerPlugin(magneticSnapPlugin);
+ThreeLiveElement.registerPlugin(explodedViewPlugin);
 ```
 
-To load all 15 spatial plugins without a bundler, import `xr-live/spatial`
-(`/dist/xr-live-spatial.min.js`) or `/dist/xr-live-full.min.js` (which also
-includes `xr-live/sensors`, the 6 `xr-live/sim` simulation plugins, and
-`xr-live/webgpu`). For WebGPU-accelerated 3D Gaussian Splatting without the full
-bundle, add `xr-live/webgpu` (`/dist/xr-live-webgpu.min.js`).
+To load all 15 spatial plugins without a bundler, import `three-live/spatial`
+(`/dist/three-live-spatial.min.js`), and add `three-live/xr-sensors`
+(`/dist/three-live-xr-sensors.min.js`) for depth/hands/simulator and
+`three-live/sim` (`/dist/three-live-sim.min.js`) for the 6 simulation plugins.
+For WebGPU-accelerated 3D Gaussian Splatting, add `three-live/splat-webgpu`
+(`/dist/three-live-splat-webgpu.min.js`) alongside `three-live/webgpu`.
 
 --------------------------------------------------------------------------------
 
-## Observed attributes (`<xr-live>` and `<xr-anchor>`)
+## Observed attributes (`<three-live>` and `<xr-anchor>`)
 
-`<xr-live>` inherits all
+With `three-live/xr-engine` and its companion plugins loaded, `<three-live>`
+supports all
 [`<three-live>` attributes](three-live.md#observed-attributes) and adds the
 spatial attributes listed in the following table:
 
 | Element | Attribute | Type and values | Default | Description |
 | :------------ | :-------------------- | :------------------ | :---------- | :------------------------------- |
-| `<xr-live>` | `xr-mode` | `'ar' \| 'vr' \| 'inline' \| 'auto'` | `'auto'` | Target WebXR session mode (`ar` requests `immersive-ar`; `vr` requests `immersive-vr`). |
-| `<xr-live>` | `xr-depth` | `'occlusion' \| 'occlusion-physics' \| 'mesh' \| 'none'` | `'none'` | Enables WebXR `depth-sensing`, PBR depth occlusion, and analytical heightfield physics. |
-| `<xr-live>` | `xr-hands` | `'gestures' \| 'joints' \| 'pinch' \| 'none'` | `'none'` | Enables 25-joint `XRHand` tracking (`hand-tracking`) and gesture classification. |
-| `<xr-live>` | `xr-simulator` | `'living-room' \| 'office' \| 'tabletop' \| 'none'` | `'none'` | Enables the desktop 6DoF keyboard and mouse simulator (`WASD`, `Q` and `E`, mouse look, and virtual hands). |
-| `<xr-live>` | `xr-profile` | `'quest3' \| 'android-xr' \| 'visionos' \| 'auto'` | `'auto'` | Target spatial hardware profile hint. |
-| `<xr-live>` | `sound-feedback` | `boolean` | `false` | Plays procedural Web Audio earcons (`grab`, `release`, `bounce`, `hover`) and mobile haptics. |
-| `<xr-live>` | `world-understanding` | `'' \| 'planes' \| 'planes reticle' \| 'false'` | — | Enables `xr-live-world-understanding` plane and mesh detection and the gaze surface reticle. |
-| `<xr-live>` | `spatial-paint` | `'' \| '#rrggbb' \| 'false'` | — | Enables `xr-live-spatial-paint`; pinching in empty space extrudes 3D Catmull-Rom tube strokes. |
-| `<xr-live>` | `spatial-measure` | `'' \| 'bounds' \| 'tape' \| 'all' \| 'none'` | — | Enables `xr-live-spatial-measure` 3D bounding-box dimension callouts and AR point-to-point tape measure. |
-| `<xr-live>` | `measure-unit` | `'auto' \| 'm' \| 'cm' \| 'mm' \| 'in' \| 'ft-in'` | `'auto'` | Default measurement display unit for `spatial-measure`. |
-| `<xr-live>` | `magnetic-snap` | `'' \| 'grid' \| 'surface' \| 'sockets' \| 'all' \| 'none'` | — | Enables `xr-live-magnetic-snap` socket, Cartesian grid, surface, and yaw-angle snapping. |
-| `<xr-live>` | `snap-grid` | `number` or `'gx gy gz'` (meters) | — | Default Cartesian snap grid spacing in meters (for example, `'0.05'` or `'0.05 0.05 0.05'`). |
-| `<xr-live>` | `snap-angle` | `number` (`0..180` degrees) | `0` | Default yaw rotation snap increment in degrees. |
-| `<xr-live>` | `gaze-dwell` | `'' \| 'auto' \| 'false' \| 'none'` | — | Enables `xr-live-gaze-dwell` hands-free eye and head gaze reticle and radial dwell selection. |
-| `<xr-live>` | `dwell-time` | `number` (`250..10000` ms) | `1200` | Default gaze dwell duration in milliseconds before triggering selection. |
-| `<xr-live>` | `explode` | `number` (`0..1`) | `0` | Normalized multi-part assembly explosion factor (`xr-live-exploded-view`). |
-| `<xr-live>` | `explode-mode` | `'radial' \| 'axial-x' \| 'axial-y' \| 'axial-z' \| 'hierarchical'` | `'radial'` | Automatic explosion vector strategy when a part omits `userData.xr.explode.direction`. |
-| `<xr-live>` | `explode-scale` | `number` | `1.0` | Global distance multiplier applied to per-part explosion offsets. |
-| `<xr-live>` | `section-plane` | `'none' \| 'x:<d>' \| 'y:<d>' \| 'z:<d>' \| '-x:<d>' \| '-y:<d>' \| '-z:<d>' \| 'interactive'` | `'none'` | Real-time GPU cross-section clipping plane in scene (model) space (`d` in meters; the cut follows the model through AR placement and turntable rotation) with optional draggable gizmo frame. |
-| `<xr-live>` | `section-gizmo` | `'auto' \| 'always' \| 'none'` | `'auto'` | Controls visibility of the `__xr_section_gizmo__` frame (`'auto'` shows it only when `section-plane="interactive"`). |
-| `<xr-live>` | `section-cap` | `'none' \| 'solid'` | `'none'` | `'solid'` fills the cut faces of closed meshes with flat poché caps (colored by `section-cap-color`, default `#6b7280`) in the WebGL2 pass (section-caps add-on: `xr-live-spatial`, `three-live-studio`, or the full bundles); WebGPU scenes fall back to WebGL2 while caps are on. Open or non-manifold meshes, `boundsIgnore` context meshes, meshes currently hidden by `cutaway`, and `userData.sectionCap = false` are skipped. |
-| `<xr-live>` | `section-cap-color` | `'#rrggbb' \| '#rgb' \| 'none'` | — | Shades exposed back-faces of sliced 2-manifold solids with a flat matte poché color when `section-plane` is active on WebGL2 and WebGPU. |
-| `<xr-live>` | `persistent-anchors` | `''` or `string` (namespace) | — | Enables `xr-live-persistent-anchors` cross-session transform persistence (`xr-live:anchors:<ns>`). |
-| `<xr-live>` | `persist-url-hash` | `boolean` | `false` | Syncs persisted node poses into `#xr-state=<base64url>` (`<= 8 KB`) for zero-backend link sharing. |
-| `<xr-live>` | `locomotion` | `'' \| 'teleport' \| 'snap-turn' \| 'smooth' \| 'teleport snap-turn' \| 'none'` | — | Enables `xr-live-spatial-locomotion` parabolic teleportation, thumbstick snap-turn, or smooth glide. |
-| `<xr-live>` | `snap-turn-deg` | `number` (degrees) | `30` | Horizontal thumbstick snap-turn angle in degrees. |
-| `<xr-live>` | `comfort-vignette` | `boolean` | `true` | Renders a `120ms` peripheral FOV comfort vignette during teleports and snap-turns. |
-| `<xr-live>` | `shared-room` | `'<room-id>'` or `'wss://...'` | — | Enables `xr-live-shared-room` multi-user co-presence via `BroadcastChannel` or WebSocket relay. |
-| `<xr-live>` | `shared-room-voice` | `boolean` | `false` | Opts in to voice **signaling** in `shared-room`: relays WebRTC offer/answer/ICE messages (`peerrtcsignal` event, `broadcastRtcSignal()`) and computes per-peer `voiceGain` (`computeSpatialVoiceGain`). Your app owns `getUserMedia`, `RTCPeerConnection`, and audio playback. |
-| `<xr-live>` | `peer-name` | `string` (max `32` chars) | — | Local peer display name broadcast to room participants. |
-| `<xr-live>` | `peer-color` | `'#rrggbb'` | `'#38bdf8'` | Local peer 3D visor and laser ray tint color in `shared-room`. |
-| `<xr-live>` | `bloom` | `boolean \| string` | — | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
-| `<xr-live>` | `outline` | `boolean \| string` | — | Enables silhouette outlines on `selected-meshes` or nodes with `userData.xr.outline` (`outline="#38bdf8 0.03"`). |
-| `<xr-live>` | `variant-name` | `string` | — | Active `KHR_materials_variants` product material variant name. |
-| `<xr-live>` | `splat-renderer` | `'auto' \| 'webgpu' \| 'hybrid' \| 'webgl2'` | `'auto'` | Gaussian Splatting execution mode when `xr-live-webgpu` is loaded (`'auto'` uses a 100% VRAM WebGPU `drawIndirect` overlay for pure-splat desktop scenes and a double-buffered `mapAsync` WebGL2 coprocessor during WebXR stereo sessions or mixed glTF + splat scenes). |
-| `<xr-live>` | `splat-quality` | `'normal' \| 'high'` | `'normal'` | Enables view-dependent Spherical Harmonics (degrees 1–3) on `.spz` Gaussian Splat clouds. |
-| `<xr-live>` | `webmcp` | `boolean` | `false` | Registers spatial AI tools (`inspect_xr_scene`, `place_xr_object_at_gaze`, `capture_xr_view`) on `navigator.modelContext`. |
-| `<xr-live>` | `webmcp-allow-depth` | `boolean` | `false` | Opt-in gate required before `capture_xr_view` exposes the 8×8 metric `depthGridMeters` array. |
-| `<xr-live>` | `webmcp-omit-pose` | `boolean` | `false` | Omits `headPosition` from `inspect_xr_scene` responses. |
+| `<three-live>` | `xr-mode` | `'ar' \| 'vr' \| 'inline' \| 'auto'` | `'auto'` | Target WebXR session mode (`ar` requests `immersive-ar`; `vr` requests `immersive-vr`). |
+| `<three-live>` | `xr-depth` | `'occlusion' \| 'occlusion-physics' \| 'mesh' \| 'none'` | `'none'` | Enables WebXR `depth-sensing`, PBR depth occlusion, and analytical heightfield physics. |
+| `<three-live>` | `xr-hands` | `'gestures' \| 'joints' \| 'pinch' \| 'none'` | `'none'` | Enables 25-joint `XRHand` tracking (`hand-tracking`) and gesture classification. |
+| `<three-live>` | `xr-simulator` | `'living-room' \| 'office' \| 'tabletop' \| 'none'` | `'none'` | Enables the desktop 6DoF keyboard and mouse simulator (`WASD`, `Q` and `E`, mouse look, and virtual hands). |
+| `<three-live>` | `xr-profile` | `'quest3' \| 'android-xr' \| 'visionos' \| 'auto'` | `'auto'` | Target spatial hardware profile hint. |
+| `<three-live>` | `sound-feedback` | `boolean` | `false` | Plays procedural Web Audio earcons (`grab`, `release`, `bounce`, `hover`) and mobile haptics. |
+| `<three-live>` | `world-understanding` | `'' \| 'planes' \| 'planes reticle' \| 'false'` | — | Enables `xr-live-world-understanding` plane and mesh detection and the gaze surface reticle. |
+| `<three-live>` | `spatial-paint` | `'' \| '#rrggbb' \| 'false'` | — | Enables `xr-live-spatial-paint`; pinching in empty space extrudes 3D Catmull-Rom tube strokes. |
+| `<three-live>` | `spatial-measure` | `'' \| 'bounds' \| 'tape' \| 'all' \| 'none'` | — | Enables `xr-live-spatial-measure` 3D bounding-box dimension callouts and AR point-to-point tape measure. |
+| `<three-live>` | `measure-unit` | `'auto' \| 'm' \| 'cm' \| 'mm' \| 'in' \| 'ft-in'` | `'auto'` | Default measurement display unit for `spatial-measure`. |
+| `<three-live>` | `magnetic-snap` | `'' \| 'grid' \| 'surface' \| 'sockets' \| 'all' \| 'none'` | — | Enables `xr-live-magnetic-snap` socket, Cartesian grid, surface, and yaw-angle snapping. |
+| `<three-live>` | `snap-grid` | `number` or `'gx gy gz'` (meters) | — | Default Cartesian snap grid spacing in meters (for example, `'0.05'` or `'0.05 0.05 0.05'`). |
+| `<three-live>` | `snap-angle` | `number` (`0..180` degrees) | `0` | Default yaw rotation snap increment in degrees. |
+| `<three-live>` | `gaze-dwell` | `'' \| 'auto' \| 'false' \| 'none'` | — | Enables `xr-live-gaze-dwell` hands-free eye and head gaze reticle and radial dwell selection. |
+| `<three-live>` | `dwell-time` | `number` (`250..10000` ms) | `1200` | Default gaze dwell duration in milliseconds before triggering selection. |
+| `<three-live>` | `explode` | `number` (`0..1`) | `0` | Normalized multi-part assembly explosion factor (`xr-live-exploded-view`). |
+| `<three-live>` | `explode-mode` | `'radial' \| 'axial-x' \| 'axial-y' \| 'axial-z' \| 'hierarchical'` | `'radial'` | Automatic explosion vector strategy when a part omits `userData.xr.explode.direction`. |
+| `<three-live>` | `explode-scale` | `number` | `1.0` | Global distance multiplier applied to per-part explosion offsets. |
+| `<three-live>` | `section-plane` | `'none' \| 'x:<d>' \| 'y:<d>' \| 'z:<d>' \| '-x:<d>' \| '-y:<d>' \| '-z:<d>' \| 'interactive'` | `'none'` | Real-time GPU cross-section clipping plane in scene (model) space (`d` in meters; the cut follows the model through AR placement and turntable rotation) with optional draggable gizmo frame. |
+| `<three-live>` | `section-gizmo` | `'auto' \| 'always' \| 'none'` | `'auto'` | Controls visibility of the `__xr_section_gizmo__` frame (`'auto'` shows it only when `section-plane="interactive"`). |
+| `<three-live>` | `section-cap` | `'none' \| 'solid'` | `'none'` | `'solid'` fills the cut faces of closed meshes with flat poché caps (colored by `section-cap-color`, default `#6b7280`) in the WebGL2 pass (section-caps add-on: `three-live/spatial`, `three-live/studio`, or `three-live/full`); WebGPU scenes fall back to WebGL2 while caps are on. Open or non-manifold meshes, `boundsIgnore` context meshes, meshes currently hidden by `cutaway`, and `userData.sectionCap = false` are skipped. |
+| `<three-live>` | `section-cap-color` | `'#rrggbb' \| '#rgb' \| 'none'` | — | Shades exposed back-faces of sliced 2-manifold solids with a flat matte poché color when `section-plane` is active on WebGL2 and WebGPU. |
+| `<three-live>` | `persistent-anchors` | `''` or `string` (namespace) | — | Enables `xr-live-persistent-anchors` cross-session transform persistence (`xr-live:anchors:<ns>`). |
+| `<three-live>` | `persist-url-hash` | `boolean` | `false` | Syncs persisted node poses into `#xr-state=<base64url>` (`<= 8 KB`) for zero-backend link sharing. |
+| `<three-live>` | `locomotion` | `'' \| 'teleport' \| 'snap-turn' \| 'smooth' \| 'teleport snap-turn' \| 'none'` | — | Enables `xr-live-spatial-locomotion` parabolic teleportation, thumbstick snap-turn, or smooth glide. |
+| `<three-live>` | `snap-turn-deg` | `number` (degrees) | `30` | Horizontal thumbstick snap-turn angle in degrees. |
+| `<three-live>` | `comfort-vignette` | `boolean` | `true` | Renders a `120ms` peripheral FOV comfort vignette during teleports and snap-turns. |
+| `<three-live>` | `shared-room` | `'<room-id>'` or `'wss://...'` | — | Enables `xr-live-shared-room` multi-user co-presence via `BroadcastChannel` or WebSocket relay. |
+| `<three-live>` | `shared-room-voice` | `boolean` | `false` | Opts in to voice **signaling** in `shared-room`: relays WebRTC offer/answer/ICE messages (`peerrtcsignal` event, `broadcastRtcSignal()`) and computes per-peer `voiceGain` (`computeSpatialVoiceGain`). Your app owns `getUserMedia`, `RTCPeerConnection`, and audio playback. |
+| `<three-live>` | `peer-name` | `string` (max `32` chars) | — | Local peer display name broadcast to room participants. |
+| `<three-live>` | `peer-color` | `'#rrggbb'` | `'#38bdf8'` | Local peer 3D visor and laser ray tint color in `shared-room`. |
+| `<three-live>` | `bloom` | `boolean \| string` | — | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
+| `<three-live>` | `outline` | `boolean \| string` | — | Enables silhouette outlines on `selected-meshes` or nodes with `userData.xr.outline` (`outline="#38bdf8 0.03"`). |
+| `<three-live>` | `variant-name` | `string` | — | Active `KHR_materials_variants` product material variant name. |
+| `<three-live>` | `splat-renderer` | `'auto' \| 'webgpu' \| 'hybrid' \| 'webgl2'` | `'auto'` | Gaussian Splatting execution mode when `three-live/splat-webgpu` is loaded (`'auto'` uses a 100% VRAM WebGPU `drawIndirect` overlay for pure-splat desktop scenes and a double-buffered `mapAsync` WebGL2 coprocessor during WebXR stereo sessions or mixed glTF + splat scenes). |
+| `<three-live>` | `splat-quality` | `'normal' \| 'high'` | `'normal'` | Enables view-dependent Spherical Harmonics (degrees 1–3) on `.spz` Gaussian Splat clouds. |
+| `<three-live>` | `webmcp` | `boolean` | `false` | Registers spatial AI tools (`inspect_xr_scene`, `place_xr_object_at_gaze`, `capture_xr_view`) on `navigator.modelContext`. |
+| `<three-live>` | `webmcp-allow-depth` | `boolean` | `false` | Opt-in gate required before `capture_xr_view` exposes the 8×8 metric `depthGridMeters` array. |
+| `<three-live>` | `webmcp-omit-pose` | `boolean` | `false` | Omits `headPosition` from `inspect_xr_scene` responses. |
 | `<xr-anchor>` | `surface` | `'floor' \| 'wall' \| 'table' \| 'ceiling'` | `'floor'` | Target semantic surface for declarative child placement. |
 | `<xr-anchor>` | `magnetic` | `boolean` | `false` | Continuously snaps the child anchor to the nearest matching surface plane. |
 
@@ -3576,10 +3615,12 @@ Android, and iOS or visionOS. The following table describes each trait key:
 
 ## Spatial plugin suite
 
-All 15 spatial plugins are included in `xr-live-full.min.js` and
-`xr-live-spatial.min.js`, or can be imported individually from
-`xr-live/src/plugins/<name>` and registered via
-`XRLiveElement.registerPlugin(plugin)`. Every plugin has a corresponding native
+All 15 spatial plugins are included in `three-live-spatial.min.js`
+(`three-live/spatial`), or can be imported individually from
+`three-live/src/xr/plugins/<name>` and registered via
+`ThreeLiveElement.registerPlugin(plugin)` (internal plugin registration IDs
+retain their `xr-live-*` prefix for compatibility). Every plugin has a
+corresponding native
 implementation in Android
 (`mobile/android-runtime/src/main/java/com/google/threelive/`) and iOS or
 visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
@@ -3631,7 +3672,7 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
     draw cycle; parallel stereo eyes with identical depth rows share one GPU
     order, while divergent eyes retain independent orders (at most two).
     Spherical-harmonic color refresh remains independent of index uploads. When
-    the optional `xr-live/webgpu` (`xr-live-webgpu.min.js`) accelerator is loaded,
+    the optional `three-live/splat-webgpu` (`three-live-splat-webgpu.min.js`) accelerator is loaded,
     `splat-loader` automatically offloads depth sorting (deterministic 2-pass
     8-bit tiled WGSL `@compute` radix sort) and fp16 Spherical Harmonics to
     WebGPU—either rendering oriented anisotropic eigenvector quads directly via
@@ -3706,22 +3747,25 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
 
 --------------------------------------------------------------------------------
 
-## Simulation plugins (`xr-live-sim`)
+## Simulation plugins (`three-live/sim`)
 
-The optional `xr-live-sim` bundle adds six plugins for interactive simulations:
+The optional `three-live/sim` bundle adds six plugins for interactive
+simulations:
 games, training drills, safety walkthroughs, and robot-cell or factory-floor
 rehearsals. Each plugin reads `userData.xr` traits from your scene and
-`<xr-live>` attributes from the host element, so a scene needs no per-frame
+`<three-live>` attributes from the host element, so a scene needs no per-frame
 code.
 
-Load the bundle after the core, or use `xr-live-full.min.js`, which includes it:
+Load the bundle after `three-live.min.js` (and `three-live-xr.min.js` if using
+WebXR):
 
 ```html
-<script src="/dist/xr-live.min.js"></script>
-<script src="/dist/xr-live-sim.min.js"></script> <!-- global XRSim -->
+<script src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-sim.min.js"></script> <!-- global XRSim -->
 ```
 
-With a bundler, import `xr-live/sim`. Importing the module registers all six
+With a bundler, import `three-live/sim`. Importing the module registers all six
 plugins.
 
 | Plugin | What it does |
@@ -3776,7 +3820,7 @@ face local +Z.
 | `synth-volume` | `0` to `1` | `0.7` |
 
 To restart a scenario, call `XRSim.resetSimScenario(element)` (or import
-`resetSimScenario` from `xr-live/sim`). Native host views can call
+`resetSimScenario` from `three-live/sim`). Native host views can call
 `world.reset()` whenever their scenario reset state changes.
 
 ### Simulation events
@@ -3821,9 +3865,9 @@ return scene;
 ```
 
 ```html
-<xr-live objectives scenario-timer="45" synth-audio>
+<three-live objectives scenario-timer="45" synth-audio>
   <script type="text/three">/* the scene above */</script>
-</xr-live>
+</three-live>
 ```
 
 Taps complete steps in order; an out-of-order tap plays `error`. Completing all
@@ -3907,7 +3951,7 @@ interactive textured quad inside WebXR and inline 3D views:
 
 ### Spatial DOM events
 
-The `<xr-live>` element dispatches the custom events listed in the following
+The `<three-live>` element dispatches the custom events listed in the following
 table:
 
 | Event | `event.detail` payload | Description |
@@ -3938,7 +3982,7 @@ table:
 
 ## Native mobile spatial bridges (no WebViews required)
 
-`xr-live` compiles scenes into self-contained `.glb` and `.usdz` binaries with
+Three-Live compiles scenes into self-contained `.glb` and `.usdz` binaries with
 embedded spatial trait metadata (`extras.xr`, `ANDROID_xr_scenecore`, and USDZ
 `customData.xr`), allowing native Android and iOS or visionOS apps to run full
 6DoF spatial experiences natively:

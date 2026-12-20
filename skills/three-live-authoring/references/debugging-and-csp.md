@@ -1,9 +1,9 @@
-# Debugging, Sandboxing & CSP Guide (`<three-live>` & `<xr-live>`)
+# Debugging, Sandboxing & CSP Guide (`<three-live>`)
 
 ## 1. Why Nothing Renders (Top 4 Causes)
 
 1. **Missing `allow-client-scripts` attribute:**
-   - **Symptom:** `<three-live>` or `<xr-live>` with an inline `<script type="text/three">` stays blank and dispatches an `error` event with `CLIENT_SCRIPTS_DISABLED_ERROR`.
+   - **Symptom:** `<three-live>` with an inline `<script type="text/three">` stays blank and dispatches an `error` event with `CLIENT_SCRIPTS_DISABLED_ERROR`.
    - **Fix:** Add `allow-client-scripts` to the element (`<three-live allow-client-scripts ...>`) or set `ThreeLiveElement.allowClientScripts = true` before connecting.
 2. **Bundler moved the Worker engine asset (`sandboxEngineSrc`):**
    - **Symptom:** When bundling with Vite, Webpack, or Rollup instead of loading `/dist/three-live.min.js` via `<script>`, the sandbox Worker cannot auto-detect the IIFE bundle URL and fails closed.
@@ -130,8 +130,8 @@ Code    | Severity  | Condition                                                 
 `TL306` | `warning` | Co-located sibling meshes (`> 80%` overlap)                             | Offset sibling positions or use `THREE.CSG.subtract(a, b)` for boolean cutouts.
 `TL307` | `info`    | Floating or buried scene / character                                    | Align `min.y` to `0.0` (`mesh.position.y = height / 2`) so AR/VR placement sits on the floor.
 `TL308` | `warning` | Coplanar same-facing faces `< 5 mm` apart, `> 0.05 m²` overlap (z-fighting) | Trim one face so they meet edge-to-edge, delete the duplicate, or offset one surface by `>= 5 mm`.
-`TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `allow-client-scripts` to `<three-live>` or `<xr-live>`.
-`TL402` | `warning` | `<xr-live>` feature used on `<three-live>`                              | Upgrade the tag from `<three-live>` to `<xr-live>` and load `xr-live.min.js`.
+`TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `capabilities="scripts"` (or `allow-client-scripts`) to `<three-live>`.
+`TL402` | `warning` | Spatial XR attribute/slot used on `<three-live>`                        | Ensure the opt-in XR plugins (`three-live-xr.min.js`, plus `three-live-spatial.min.js` / `three-live-sim.min.js` as needed) are loaded.
 `TL601` | `warning` | Foreground mesh luminance contrast `< 3.0:1` (WCAG 2.1 SC 1.4.11)       | Use a brighter material color (`>= 0x94a3b8` / `0x38bdf8`), reduce `metalness` (`<= 0.55`), or add fill/rim lighting.
 `TL602` | `warning` | 3D text / label contrast `< 4.5:1` (WCAG 2.1 SC 1.4.3)                  | Use a high-luminance text color (`0xe2e8f0` or `0xffffff`) or add a contrasting backing plate.
 `TL603` | `warning` | Interactive target covers `< 0.4%` of viewport (`< 2.5°` XR angle)      | Increase target scale, add a larger collider proxy, or move it closer to the camera.

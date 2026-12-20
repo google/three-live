@@ -13,8 +13,8 @@
 // limitations under the License.
 
 /**
- * @fileoverview Ambient and module declarations for three-live and xr-live.
- * Enables zero-config, type-safe usage of <three-live> and <xr-live> in React 19,
+ * @fileoverview Ambient and module declarations for three-live.
+ * Enables zero-config, type-safe usage of <three-live> in React 19,
  * Next.js, Vue, Svelte, and modern TSX/JSX environments.
  */
 
@@ -988,9 +988,9 @@ export interface ThreeLiveAttributes {
   'turn-speed'?: number | string;
   /** `three-live-walkthrough`: Optional JSON partial map of `WalkthroughAction` to `KeyboardEvent.code[]` overrides (e.g. `'{"jump":[]}'`). */
   'key-bindings'?: string;
-  /** `xr-live-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
+  /** `three-live/splat-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
   'splat-renderer'?: 'auto' | 'webgpu' | 'hybrid' | 'webgl2' | string;
-  /** `xr-live-spatial` / `xr-live-webgpu`: Spherical Harmonics view-dependent color quality (`'normal'` or `'high'`). */
+  /** `three-live/spatial` / `three-live/splat-webgpu`: Spherical Harmonics view-dependent color quality (`'normal'` or `'high'`). */
   'splat-quality'?: 'normal' | 'high' | string;
   /** Allow cross-origin `.splat` / `.spz` URLs on `userData.xr.splatUrl`. */
   'allow-remote-splats'?: boolean | string;
@@ -1055,7 +1055,7 @@ export interface ThreeLiveAttributes {
   'xr-depth'?: XRDepthMode;
   /** 25-joint hand tracking and gesture recognition mode ("gestures", "joints", "pinch", "none"). */
   'xr-hands'?: XRHandsMode;
-  /** Desktop 3D room preview environment, unrelated to `xr-live-sim` ("living-room", "office", "tabletop", "none"). */
+  /** Desktop 3D room preview environment, unrelated to `three-live/sim` ("living-room", "office", "tabletop", "none"). */
   'xr-simulator'?: XRSimulatorRoom;
   /** Spatial UI profile ("quest3", "android-xr", "visionos", "auto"). */
   'xr-profile'?: XRProfile;
@@ -1124,7 +1124,7 @@ export interface ThreeLiveAttributes {
   'peer-color'?: string;
   /** Opt-in WebRTC voice signaling relay (offer/answer/ICE) and `voiceGain` helpers in `shared-room`. Apps own `RTCPeerConnection` and audio. */
   'shared-room-voice'?: boolean | string;
-  /** xr-live-sim: character camera mode, or `none` to disable the character. */
+  /** three-live/sim: character camera mode, or `none` to disable the character. */
   'character-controller'?:
     | 'third-person'
     | 'first-person'
@@ -1132,42 +1132,42 @@ export interface ThreeLiveAttributes {
     | 'fixed-camera'
     | 'none';
   /**
-   * xr-live-sim: when the follow camera engages. `on-input` keeps the initial
+   * three-live/sim: when the follow camera engages. `on-input` keeps the initial
    * orbit framing until the first movement or jump input (overrides the
    * `character.cameraEngage` trait); `immediate` is the default.
    */
   'character-camera'?: 'immediate' | 'on-input';
-  /** xr-live-sim: character speed override (m/s). */
+  /** three-live/sim: character speed override (m/s). */
   'character-speed'?: number | string;
-  /** xr-live-sim: character jump velocity override (m/s). */
+  /** three-live/sim: character jump velocity override (m/s). */
   'character-jump'?: number | string;
-  /** xr-live-sim: on-screen joystick (`auto` shows it on touch screens). */
+  /** three-live/sim: on-screen joystick (`auto` shows it on touch screens). */
   'touch-joystick'?: 'auto' | 'always' | 'none';
-  /** xr-live-sim: `false` or `none` pauses steering agents. */
+  /** three-live/sim: `false` or `none` pauses steering agents. */
   'steering-agents'?: boolean | string;
-  /** xr-live-sim: firing mode (empty means `projectile`). */
+  /** three-live/sim: firing mode (empty means `projectile`). */
   'hit-zones'?: '' | 'projectile' | 'hitscan' | 'contact' | 'off';
-  /** xr-live-sim: shots per second (default: 4). */
+  /** three-live/sim: shots per second (default: 4). */
   'fire-rate'?: number | string;
-  /** xr-live-sim: projectile speed in m/s (default: 14). */
+  /** three-live/sim: projectile speed in m/s (default: 14). */
   'projectile-speed'?: number | string;
-  /** xr-live-sim: projectile gravity in m/s² (default: 0). */
+  /** three-live/sim: projectile gravity in m/s² (default: 0). */
   'projectile-gravity'?: number | string;
-  /** xr-live-sim: integrity removed per hit (default: 25). */
+  /** three-live/sim: integrity removed per hit (default: 25). */
   'hit-amount'?: number | string;
-  /** xr-live-sim: enables objectives and scoring (`none` disables). */
+  /** three-live/sim: enables objectives and scoring (`none` disables). */
   'objectives'?: boolean | string;
-  /** xr-live-sim: scenario countdown in seconds. */
+  /** three-live/sim: scenario countdown in seconds. */
   'scenario-timer'?: number | string;
-  /** xr-live-sim: score that passes the scenario. */
+  /** three-live/sim: score that passes the scenario. */
   'target-score'?: number | string;
-  /** xr-live-sim: attempts before the scenario fails. */
+  /** three-live/sim: attempts before the scenario fails. */
   'attempts'?: number | string;
-  /** xr-live-sim: score HUD style. */
+  /** three-live/sim: score HUD style. */
   'sim-hud'?: 'auto' | 'minimal' | 'none';
-  /** xr-live-sim: plays procedural audio cues (`muted` disables). */
+  /** three-live/sim: plays procedural audio cues (`muted` disables). */
   'synth-audio'?: boolean | string;
-  /** xr-live-sim: cue volume from 0 to 1 (default: 0.7). */
+  /** three-live/sim: cue volume from 0 to 1 (default: 0.7). */
   'synth-volume'?: number | string;
   /** Register WebMCP browser AI tools on `navigator.modelContext`. */
   'webmcp'?: boolean | string;
@@ -1269,7 +1269,7 @@ export interface ThreeLiveAttributes {
       triggerCount: number;
     }>,
   ) => void;
-  /** xr-live-sim events. */
+  /** three-live/sim events. */
   onxrcollision?: (
     e: CustomEvent<{
       nodeId: string;
