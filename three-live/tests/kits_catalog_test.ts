@@ -15,6 +15,8 @@
  */
 
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   installArchitectureKit,
   installFurnitureKit,
@@ -55,6 +57,7 @@ const catalog = require('../../examples/kits/catalog-data.js') as {
     orbit: {theta: number; phi: number; zoom: number};
     variants: Array<{label: string; code: string}>;
   }>;
+  thumbFile?: (slug: string, vIdx: number) => string;
 };
 
 async function runTests() {
@@ -130,6 +133,62 @@ async function runTests() {
   check(
     exportedCtors.length >= 82,
     `Expected at least 82 domain kit constructors, got ${exportedCtors.length}`,
+  );
+
+  // Verify every catalog item/variant has a valid non-empty WebP thumbnail in
+  // examples/kits/thumbs/ and is listed in docs/kits-gallery.md, with no orphans.
+  const repoRoot = [
+    path.resolve(__dirname, '../..'),
+    path.resolve(__dirname, '../../..'),
+    process.cwd(),
+  ].find((d) => fs.existsSync(path.join(d, 'examples/kits/thumbs')));
+  check(Boolean(repoRoot), 'Could not locate repo root containing examples/kits/thumbs');
+  const thumbsDir = path.join(repoRoot!, 'examples/kits/thumbs');
+  const galleryMd = fs.readFileSync(path.join(repoRoot!, 'docs/kits-gallery.md'), 'utf8');
+  const expectedThumbs = new Set<string>();
+  const missingThumbs: string[] = [];
+  const invalidThumbs: string[] = [];
+  const missingFromDoc: string[] = [];
+  for (const item of catalog.ITEMS) {
+    item.variants.forEach((_v, vIdx) => {
+      const file =
+        typeof catalog.thumbFile === 'function'
+          ? catalog.thumbFile(item.slug, vIdx)
+          : (!vIdx ? item.slug : `${item.slug}-v${vIdx}`) + '.webp';
+      expectedThumbs.add(file);
+      const fullPath = path.join(thumbsDir, file);
+      if (!fs.existsSync(fullPath)) {
+        missingThumbs.push(file);
+      } else {
+        const buf = fs.readFileSync(fullPath);
+        const isWebp =
+          buf.byteLength >= 512 &&
+          buf.toString('ascii', 0, 4) === 'RIFF' &&
+          buf.toString('ascii', 8, 12) === 'WEBP';
+        if (!isWebp) invalidThumbs.push(`${file} (${buf.byteLength}B)`);
+      }
+      if (!galleryMd.includes(`examples/kits/thumbs/${file}`)) {
+        missingFromDoc.push(file);
+      }
+    });
+  }
+  const diskThumbs = fs.readdirSync(thumbsDir).filter((f) => f.endsWith('.webp'));
+  const orphanThumbs = diskThumbs.filter((f) => !expectedThumbs.has(f));
+  check(
+    missingThumbs.length === 0,
+    `Missing kit thumbnails in examples/kits/thumbs/ (run \`node scripts/generate_kits_gallery.js --only-missing\`): ${missingThumbs.join(', ')}`,
+  );
+  check(
+    invalidThumbs.length === 0,
+    `Invalid or corrupt WebP thumbnails in examples/kits/thumbs/: ${invalidThumbs.join(', ')}`,
+  );
+  check(
+    orphanThumbs.length === 0,
+    `Orphaned thumbnails in examples/kits/thumbs/ not referenced by catalog-data.js: ${orphanThumbs.join(', ')}`,
+  );
+  check(
+    missingFromDoc.length === 0,
+    `Thumbnails missing from docs/kits-gallery.md (run \`node scripts/generate_kits_gallery.js --docs-only\`): ${missingFromDoc.join(', ')}`,
   );
 
   // Compile all default snippets + at least every variant across all catalog items

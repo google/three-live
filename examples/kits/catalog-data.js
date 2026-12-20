@@ -69,7 +69,7 @@ const DOMAINS = [
     bundle: 'three-live-kit-architecture.min.js',
     importPath: 'three-live/kits/architecture',
     description:
-        '10 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 6 operations (incl. closet bypass & trimless returns), 12-style windows (incl. round & corner-90), baluster/panel/cable guardrails along sloped & curved paths, classical columns, and masonry archways.',
+        '11 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 6 operations (incl. closet bypass & trimless returns), 12-style windows (incl. round & corner-90), baluster/panel/cable/glass/pony-wall guardrails, ADA wall handrails, classical columns, and masonry archways.',
     helpers: [
       {
         call: 'THREE.Architecture.codeStairSpec(totalRise, opts?)',
@@ -163,7 +163,7 @@ const DOMAINS = [
     bundle: 'three-live-kit-interior.min.js',
     importPath: 'three-live/kits/interior',
     description:
-        '15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 6 orthogonal kitchen/bath sink mounts, 6 faucet silhouettes, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.',
+        '16 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 6 orthogonal kitchen/bath sink mounts, 6 faucet silhouettes, wall-hung & tankless toilets, standalone architectural mirrors & medicine cabinets, floating/console vanities, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.',
     helpers: [
       {
         call: 'THREE.Interior.materials(geom, slotMap, fallback?)',
@@ -201,7 +201,7 @@ const DOMAINS = [
     bundle: 'three-live-kit-landscape.min.js',
     importPath: 'three-live/kits/landscape',
     description:
-        '6 deterministic, Boa-safe site & vegetation elements: seeded gnarled trees across 6 botanical habits (with instanced foliage sprigs/fronds and AssetResolver swap hooks), instanced shrub/grass/fern/groundcover patches, walkable graded terrain heightfields, curved retaining walls with coping, sloped walkways with curbs, and stepped/raked fences.',
+        '8 deterministic, Boa-safe site & vegetation elements: seeded gnarled trees across 6 botanical habits (with instanced foliage sprigs/fronds and AssetResolver swap hooks), instanced shrub/grass/fern/groundcover patches, walkable graded terrain heightfields, curved retaining walls with coping, sloped walkways with curbs, stepped/raked fences, raised rectangular/L-shaped decks, and matching interactive swing gates.',
     helpers: [
       {
         call: 'THREE.Landscape.createTree(options, materials?)',
@@ -1583,7 +1583,7 @@ const
                   'const geo = new THREE.Architecture.WallHandrailGeometry({',
                   '  path: [[-1.4, 0, 0], [1.4, 0, 0]], wallNormal: [0, 0, 1], profile: "square", diameter: 0.04, returns: true',
                   '});',
-                  'scene.add(new THREE.Mesh(geo, THREE.Architecture.materials(geo, { rail: 0x26292d, hardware: 0x94a3b8 })));',
+                  'scene.add(new THREE.Mesh(geo, THREE.Architecture.materials(geo, { rail: 0xcbd5e1, hardware: 0x94a3b8 })));',
                 ]),
               },
             ],
@@ -3241,9 +3241,10 @@ const
               {
                 label: 'Backlit Arch Mirror (Thin Metal)',
                 code: wrapScene([
-                  'const mirror = THREE.Interior.createMirrorGroup({',
-                  '  shape: "arch", frame: "thin-metal", width: 0.80, height: 1.05, backlit: true, planarMirror: true,',
-                  '});',
+                  'const mirror = THREE.Interior.createMirrorGroup(',
+                  '  { shape: "arch", frame: "thin-metal", width: 0.80, height: 1.05, backlit: true },',
+                  '  { mirror_frame: "brushed-brass" }',
+                  ');',
                   'scene.add(mirror);',
                 ]),
               },
@@ -4116,7 +4117,7 @@ const
                   'const deckGeo = new THREE.Landscape.DeckGeometry({',
                   '  width: 4.5, depth: 3.2, elevation: 0.5, boardOrientation: "x", posts: true, skirt: true,',
                   '});',
-                  'scene.add(new THREE.Mesh(deckGeo, THREE.Landscape.materials(deckGeo)));',
+                  'scene.add(new THREE.Mesh(deckGeo, THREE.Landscape.materials(deckGeo, { decking: 0xc49566, fascia: 0x9c724d, skirt: 0x7d6b5d })));',
                 ]),
               },
               {
@@ -4143,9 +4144,10 @@ const
               {
                 label: 'Interactive Vertical Shiplap Gate (Double-Sided)',
                 code: wrapScene([
-                  'const gate = THREE.Landscape.createGateGroup({',
-                  '  style: "shiplap", orientation: "vertical", doubleSided: true, width: 1.1, height: 1.85, latch: "lever",',
-                  '});',
+                  'const gate = THREE.Landscape.createGateGroup(',
+                  '  { style: "shiplap", orientation: "vertical", doubleSided: true, width: 1.1, height: 1.85, latch: "lever" },',
+                  '  { boards: 0xcfa274, posts: 0x9a8b7a, hardware: 0x1e293b }',
+                  ');',
                   'scene.add(gate);',
                 ]),
               },
