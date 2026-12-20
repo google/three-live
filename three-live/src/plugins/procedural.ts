@@ -400,11 +400,11 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     if (kind === 2) {
       const straight = grain === 1;
       const w = pCl(waviness, 0, 1);
-      const dw = pFbm(u, v, 1, 3, 2, (seed + 41) >>> 0);
+      const dw = f2(u, v, 1, 3, 41);
       const vW = v + (dw - 0.5) * (0.045 * w);
       const dome = pFbm(u, vW, 1, 3, 3, seed);
-      const swell = pFbm(u, vW, 1, 6, 3, (seed + 5) >>> 0);
-      const ripple = pFbm(u, vW, 2, 14, 2, (seed + 11) >>> 0);
+      const swell = pFbm(u, vW, 1, 6, 3, sb(5));
+      const ripple = f2(u, vW, 2, 14, 11);
       const kV = straight ? S : S >= 2 ? Math.floor(S / 2) : 1;
       const wobble =
         (straight
@@ -415,24 +415,24 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const rad = v * kV + wobble;
       const phase = pFrac(rad);
       const ring = pSmooth(0.76, 0.93, phase) * (1 - pSmooth(0.93, 1.0, phase));
-      const ringVar = pFbm(u, vW, 1, 8, 2, (seed + 23) >>> 0);
+      const ringVar = f2(u, vW, 1, 8, 23);
       const late = ring * (straight ? 0.3 + 0.5 * ringVar : 0.35 + 0.65 * ringVar);
-      const broad = pFbm(u, v, 1, 4, 3, (seed + 17) >>> 0);
-      const fiberMed = pFbm(u, vW, 2, 36, 3, (seed + 7) >>> 0);
-      const fiberFine = pFbm(u, vW, 4, 80, 2, (seed + 31) >>> 0);
+      const broad = pFbm(u, v, 1, 4, 3, sb(17));
+      const fiberMed = pFbm(u, vW, 2, 36, 3, sb(7));
+      const fiberFine = f2(u, vW, 4, 80, 31);
       const fiber = fiberMed * 0.6 + fiberFine * 0.4;
-      const poreN = pFbm(u, vW, 8, 96, 2, (seed + 13) >>> 0);
-      const pore = pSmooth(0.72, 0.89, poreN);
+      const poreN = f2(u, vW, 12, 128, 13);
+      const pore = pSmooth(0.68, 0.9, poreN);
       const base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.1;
-      const dark = late * (straight ? 0.095 : 0.115) + pore * 0.07;
+      const dark = late * (straight ? 0.1 : 0.12) + pore * 0.055;
       return [
         c[0] * (base - dark * 0.82),
         c[1] * (base - dark * 0.98),
         c[2] * (base - dark * 1.18),
-        0.55 + (fiber - 0.5) * 0.2 - late * 0.16 - pore * 0.28,
-        pCl(rough + late * 0.05 + pore * 0.11 - (fiber - 0.5) * 0.035, 0.05, 0.99),
+        0.52 + (fiber - 0.5) * 0.018 - late * 0.01 - pore * 0.008,
+        pCl(rough + late * 0.035 + pore * 0.045 - (fiber - 0.5) * 0.02, 0.05, 0.99),
         0,
-        1 - 0.15 * pore - 0.045 * late - 0.03 * (1 - pSmooth(0.25, 0.72, fiber)),
+        1 - 0.08 * pore - 0.035 * late - 0.02 * (1 - pSmooth(0.25, 0.72, fiber)),
       ];
     }
     if (kind === 3) {
@@ -447,7 +447,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         m[0] * cloud,
         m[1] * cloud,
         m[2] * cloud,
-        0.5 - vein * 0.2,
+        0.5 - vein * 0.025,
         rough + vein * 0.1,
         0,
       ];
@@ -477,27 +477,24 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         c[0] * m + sheen,
         c[1] * m + sheen,
         c[2] * m + sheen,
-        bump * 0.8,
+        0.42 + bump * 0.12,
         rough + 0.1 * (1 - bump),
         0,
       ];
     }
     if (kind === 6) {
       const n = pFbm(u, v, S, S, 4, seed);
-      const fine = f2(u, v, S * 4, S * 4, 7);
-      const sp = pRnd(xi, yi, (seed + 31) >>> 0);
-      const s12 = S * 12;
-      const pit = pSmooth(
-        0.85,
-        0.93,
-        pVal(u * s12, v * s12, s12, s12, (seed + 17) >>> 0),
-      );
+      const fine = f2(u, v, S * 6, S * 6, 7);
+      const sp = pRnd(xi, yi, sb(31));
+      const s16 = S * 16;
+      const grain = vSq(s16, 23);
+      const pit = pSmooth(0.87, 0.97, vSq(s16, 17));
       return [
-        ...k((1 + 0.09 * (n - 0.5) + 0.045 * (fine - 0.5) + 0.025 * (sp - 0.5)) * (1 - 0.14 * pit)),
-        0.5 + 0.12 * (n - 0.5) + 0.07 * (fine - 0.5) - 0.16 * pit,
+        ...k((1 + 0.085 * (n - 0.5) + 0.05 * (fine - 0.5) + 0.025 * (sp - 0.5)) * (1 - 0.05 * pit)),
+        0.5 + 0.08 * (n - 0.5) + 0.055 * (fine - 0.5) + 0.022 * (grain - 0.5) - 0.016 * pit,
         pCl(rough + 0.04 * (0.5 - n) + 0.04 * pit, 0.05, 0.99),
         0,
-        (0.9 + 0.1 * pSmooth(0.24, 0.76, n * 0.6 + fine * 0.4)) * (1 - 0.12 * pit),
+        (0.86 + 0.14 * pSmooth(0.24, 0.76, n * 0.55 + fine * 0.45)) * (1 - 0.06 * pit),
       ];
     }
     if (kind === 7) {
@@ -526,7 +523,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         pMix(c[0] * bm * (1 + 0.08 * kt), c2[0] * mm, mortar),
         pMix(c[1] * bm * (1 + 0.02 * kt), c2[1] * mm, mortar),
         pMix(c[2] * bm * (1 - 0.06 * kt), c2[2] * mm, mortar),
-        (1 - mortar) * (0.75 + 0.1 * n) + mortar * 0.2,
+        (1 - mortar) * (0.56 + 0.045 * n) + mortar * 0.44,
         pMix(rough, 0.95, mortar),
         0,
         pMix(faceAo, 0.5 + 0.1 * n, mortar),
@@ -561,20 +558,23 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         baseC[0] * shade,
         baseC[1] * shade,
         baseC[2] * shade,
-        0.35 + 0.42 * h + 0.05 * (n - 0.5),
+        0.47 + 0.042 * h + 0.02 * (n - 0.5),
         rough,
         0,
         0.78 + 0.22 * (h * (0.75 + 0.25 * cross)),
       ];
     }
     if (kind === 9) {
-      const [d1, d2] = pVor(u, v, S, 0, 1, seed);
-      const crease = 1 - pSmooth(0, 0.12, d2 - d1);
+      const s2 = S * 2;
       const n = pFbm(u, v, 4, 4, 3, sb(3));
+      const wU = ((f2(u, v, S, S, 7) - 0.5) * 0.35) / s2;
+      const wV = ((f2(u, v, S, S, 11) - 0.5) * 0.35) / s2;
+      const [d1, d2] = pVor(u + wU, v + wV, s2, (1 - 0.8) * 0.5, 0.8, seed);
+      const crease = 1 - pSmooth(0, 0.38, d2 - d1);
       return [
-        ...k((0.85 + 0.2 * (n - 0.5)) * (1 - 0.3 * crease)),
-        0.6 - 0.4 * crease + 0.1 * (n - 0.5),
-        rough + 0.15 * crease,
+        ...k((0.92 + 0.12 * (n - 0.5)) * (1 - 0.08 * crease)),
+        0.53 - 0.03 * crease + 0.018 * (n - 0.5),
+        rough + 0.08 * crease,
         0,
       ];
     }
@@ -595,7 +595,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         (0.96 + 0.04 * pSmooth(0.25, 0.75, grain));
       return [
         ...k(m),
-        0.2 + 0.7 * fv,
+        0.45 + 0.12 * fv,
         rough + 0.1 * (1 - lap),
         0,
         ao,
@@ -639,20 +639,21 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0.06 * (1 - pSmooth(gw, gw * 2.4, Math.min(fv, 1 - fv)));
       return [
         ...rgb3((a, b) => pMix(a * bm, b, gap)),
-        (1 - gap) * (0.7 + 0.1 * grain) + gap * 0.15,
+        (1 - gap) * (0.56 + 0.016 * grain) + gap * 0.44,
         pMix(rough, 0.95, gap),
         0,
         pMix(faceAo, 0.44 + 0.08 * grain, gap),
       ];
     }
     if (kind === 13) {
-      // stucco: calm, blotch-free fine-float plaster/stucco (centered luminance = 1.0).
-      const n = pFbm(u, v, S, S, 4, seed);
-      const fine = f2(u, v, S * 6, S * 6, 13);
+      // stucco: calm, blotch-free fine sand-float plaster/stucco (centered luminance = 1.0).
+      const n = pFbm(u, v, S * 2, S * 2, 4, seed);
+      const fine = f2(u, v, S * 10, S * 10, 13);
+      const grain = vSq(S * 24, 23);
       const sp = pRnd(xi, yi, sb(31));
       return [
-        ...k(1 + 0.055 * (n - 0.5) + 0.03 * (fine - 0.5) + 0.02 * (sp - 0.5)),
-        0.5 + 0.14 * (fine - 0.5) + 0.05 * (n - 0.5) + 0.04 * (sp - 0.5),
+        ...k(1 + 0.055 * (n - 0.5) + 0.036 * (fine - 0.5) + 0.02 * (sp - 0.5)),
+        0.5 + 0.075 * (fine - 0.5) + 0.028 * (n - 0.5) + 0.028 * (grain - 0.5),
         pCl(rough + 0.035 * (fine - 0.5), 0.05, 0.99),
         0,
         0.84 + 0.16 * pSmooth(0.2, 0.72, fine * 0.76 + n * 0.24),
@@ -678,7 +679,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         (1 - 0.48 * pSmooth(0.76, 1, fv));
       return [
         ...rgb3((a, b) => pMix(a * bm, b, gap)),
-        (1 - gap) * (0.25 + 0.6 * fv) + gap * 0.1,
+        (1 - gap) * (0.46 + 0.12 * fv + 0.03 * (grit - 0.5)) + gap * 0.34,
         pMix(rough, 0.95, gap),
         0,
         pMix(tabAo, 0.46 + 0.08 * grit, gap),
@@ -706,7 +707,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const tileAo = 1 - (0.02 + 0.04 * bevAmt) * (1 - bevel);
       return [
         ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.74 + (0.04 + 0.14 * bevAmt) * bevel + 0.025 * (n - 0.5)) + grout * 0.34,
+        (1 - grout) * (0.56 + (0.015 + 0.045 * bevAmt) * bevel + 0.015 * (n - 0.5)) + grout * 0.46,
         pMix(rough, 0.88, grout),
         0,
         pMix(tileAo, 0.68 + 0.06 * n, grout),
@@ -734,7 +735,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const tileAo = 1 - (0.02 + 0.04 * bevAmt) * (1 - bevel);
       return [
         ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.76 + (0.03 + 0.13 * bevAmt) * bevel + 0.035 * (n - 0.5)) + grout * 0.32,
+        (1 - grout) * (0.57 + (0.015 + 0.04 * bevAmt) * bevel + 0.018 * (n - 0.5)) + grout * 0.46,
         pMix(rough, 0.9, grout),
         0,
         pMix(tileAo, 0.68 + 0.06 * n, grout),
@@ -771,7 +772,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         (0.94 + 0.06 * pSmooth(gw, gw * 2.5, d));
       return [
         ...rgb3((a, b) => pMix(a * bm, b, grout)),
-        (1 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+        (1 - grout) * (0.56 + 0.018 * grain) + grout * 0.45,
         pMix(rough, 0.92, grout),
         0,
         pMix(faceAo, 0.58 + 0.08 * grain, grout),
@@ -817,7 +818,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       const bevel = pSmooth(gw, gw * 2.5, d);
       return [
         ...rgb3((a, b) => pMix(a * tm, b * gm, grout)),
-        (1 - grout) * (0.76 + 0.08 * bevel) + grout * 0.14,
+        (1 - grout) * (0.56 + 0.03 * bevel) + grout * 0.45,
         pMix(rough, 0.94, grout),
         0,
         pMix(0.94 + 0.06 * bevel, 0.58 + 0.08 * n, grout),
@@ -843,7 +844,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         ...rgb3((a, b) =>
           pMix(pMix(a * bm, b * tone2, fleckMask * 0.85), b * tone1, chipMask),
         ),
-        0.55 + 0.08 * (n - 0.5) + 0.1 * chipMask + 0.04 * fleckMask,
+        0.52 + 0.015 * (n - 0.5) + 0.015 * chipMask + 0.008 * fleckMask,
         pMix(
           rough + 0.12,
           Math.max(0.08, rough - 0.1),
@@ -991,7 +992,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
             spW,
           ),
         ),
-        0.46 + 0.024 * (grit - 0.5) + 0.014 * (fine - 0.5) + 0.038 * stone2 + 0.048 * crown1 - 0.064 * pit,
+        0.46 + 0.014 * (grit - 0.5) + 0.008 * (fine - 0.5) + 0.022 * stone2 + 0.028 * crown1 - 0.036 * pit,
         pRo(0.06, 0.12, pCl(Math.min(1, crown1 * 0.72 + stone2 * 0.36) * (1 - pit) + 0.08 * mv, 0, 1)),
         0,
         pCl(1 - 0.15 * gap * (0.45 + 0.55 * (1 - grit)) - 0.18 * pit, 0.68, 1),
@@ -1191,7 +1192,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const rm = 0.7 + 0.5 * detail;
     return [
       ...rgb3((a, b) => pMix(b * mm, a * rm, patch)),
-      0.4 + 0.4 * patch * detail + 0.1 * patch,
+      0.48 + 0.12 * patch * detail + 0.03 * patch,
       pMix(0.35, rough, patch),
       1 - patch,
       1 - patch * (0.06 + 0.32 * (1 - pSmooth(0.2, 0.72, detail))),

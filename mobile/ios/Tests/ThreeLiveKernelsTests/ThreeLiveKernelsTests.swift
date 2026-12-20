@@ -295,6 +295,78 @@ final class ThreeLiveKernelsTests: XCTestCase {
     XCTAssertNotEqual(woodCat.albedo, woodStr.albedo)
     XCTAssertEqual(woodStrDefaultWav.albedo, woodStr.albedo)
 
+    // Default finished-wood relief must remain calm satin at 256px (no deep gouged blisters under grazing light).
+    let woodCalmStr = try XCTUnwrap(
+      ThreeLiveKernels.generateMaterialPresetExt(
+        kind: 2,
+        size: 256,
+        scale: 10,
+        seed: 59,
+        color: (0.85, 0.78, 0.66),
+        color2: (0.85, 0.78, 0.66),
+        roughness: 0.56,
+        normalStrength: 1.0,
+        grain: 1,
+        waviness: 0.12
+      )
+    )
+    var minWoodNz: UInt8 = 255
+    var woodNonFlat = 0
+    for idx in stride(from: 0, to: woodCalmStr.normal.count, by: 4) {
+      if woodCalmStr.normal[idx + 2] < minWoodNz {
+        minWoodNz = woodCalmStr.normal[idx + 2]
+      }
+      if abs(Int(woodCalmStr.normal[idx]) - 128) > 1 || abs(Int(woodCalmStr.normal[idx + 1]) - 128) > 1 {
+        woodNonFlat += 1
+      }
+    }
+    XCTAssertGreaterThanOrEqual(minWoodNz, 244)
+    XCTAssertGreaterThan(woodNonFlat, 1000)
+
+    // Calibrated architectural surface presets via ThreeLiveKernels C ABI stay calm & visible
+    // at 256px (no excessive normal cliffs on concrete, stucco, marble, fabric, leather, or terrazzo).
+    let calmSurfaceSpecs: [(String, UInt32, Int64, Double, UInt8)] = [
+      ("marble", 3, 3, 1.0, 238),
+      ("concrete", 6, 4, 0.5, 244),
+      ("fabric", 8, 32, 1.0, 232),
+      ("leather", 9, 12, 1.0, 224),
+      ("stucco", 13, 4, 0.45, 244),
+      ("terrazzo", 19, 6, 1.0, 232),
+    ]
+    for (pName, kind, scale, ns, minExpectedNz) in calmSurfaceSpecs {
+      let m = try XCTUnwrap(
+        ThreeLiveKernels.generateMaterialPreset(
+          kind: kind,
+          size: 256,
+          scale: scale,
+          seed: 1,
+          color: (0.75, 0.72, 0.68),
+          color2: (0.45, 0.42, 0.38),
+          roughness: 0.75,
+          normalStrength: ns
+        )
+      )
+      var minNz: UInt8 = 255
+      var nonFlatCount = 0
+      for idx in stride(from: 0, to: m.normal.count, by: 4) {
+        let nz = m.normal[idx + 2]
+        if nz < minNz { minNz = nz }
+        if abs(Int(m.normal[idx]) - 128) > 1 || abs(Int(m.normal[idx + 1]) - 128) > 1 {
+          nonFlatCount += 1
+        }
+      }
+      XCTAssertGreaterThanOrEqual(
+        minNz,
+        minExpectedNz,
+        "\(pName) default relief too steep via C ABI: minNz=\(minNz) < \(minExpectedNz)"
+      )
+      XCTAssertGreaterThan(
+        nonFlatCount,
+        1000,
+        "\(pName) normal map unexpectedly flat via C ABI: nonFlatCount=\(nonFlatCount)"
+      )
+    }
+
     let stackedDefGw = try XCTUnwrap(
       ThreeLiveKernels.generateMaterialPresetExt(
         kind: 16,
@@ -484,6 +556,31 @@ final class ThreeLiveKernelsTests: XCTestCase {
     XCTAssertEqual(fnv1a(barkParity.albedo), 206_750_410)
     XCTAssertEqual(fnv1a(barkParity.normal), 554_836_477)
     XCTAssertEqual(fnv1a(barkParity.orm), 443_622_050)
+
+    // Verify calibrated wood, concrete, stucco, and leather parity hashes match JS/Rust byte-for-byte.
+    let calibratedParityCases: [(String, UInt32, Int64, UInt32, UInt32, UInt32)] = [
+      ("wood", 2, 10, 1_926_636_484, 3_511_963_934, 4_071_856_421),
+      ("concrete", 6, 4, 1_351_893_253, 923_730_661, 1_881_885_726),
+      ("leather", 9, 12, 3_292_632_923, 2_966_911_867, 1_221_237_490),
+      ("stucco", 13, 4, 781_742_410, 3_479_514_428, 3_688_046_820),
+    ]
+    for (label, kind, scale, expAlb, expNrm, expOrm) in calibratedParityCases {
+      let out = try XCTUnwrap(
+        ThreeLiveKernels.generateMaterialPreset(
+          kind: kind,
+          size: 64,
+          scale: scale,
+          seed: 7,
+          color: (153.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0),
+          color2: (217.0 / 255.0, 217.0 / 255.0, 204.0 / 255.0),
+          roughness: 0.5,
+          normalStrength: 1.25
+        )
+      )
+      XCTAssertEqual(fnv1a(out.albedo), expAlb, "\(label) albedo parity mismatch")
+      XCTAssertEqual(fnv1a(out.normal), expNrm, "\(label) normal parity mismatch")
+      XCTAssertEqual(fnv1a(out.orm), expOrm, "\(label) orm parity mismatch")
+    }
 
     let barkDef = try XCTUnwrap(
       ThreeLiveKernels.generateMaterialPreset(
