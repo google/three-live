@@ -28,6 +28,7 @@ import {
 } from '../src/daylight';
 import {parseGLB} from '../src/glb-utils';
 import {installLightingRuntime} from '../src/lighting-runtime';
+import {getSharedRegistry} from '../src/plugin';
 import {glbToUSDZ, sceneToGLB} from '../src/three-convert';
 import {hydrateGLBDataToThree} from '../src/three-hydrate';
 import {ThreeJsView} from '../src/three-js-view';
@@ -405,21 +406,32 @@ async function run(): Promise<void> {
     );
     h2.dispose();
 
-    // ThreeJsView integration + PMREM neutral IBL + disposal + fog override/restore
+    // ThreeJsView integration + PMREM neutral IBL + reuse + disposal + fog override/restore
     const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);
     let bakedTexData: Uint8Array | null = null;
+    let bakedTexRef: any = null;
     let bakedTexDisposed = false;
+    let bakedTexBakeCount = 0;
+    let bakedTexReused = false;
     let envDisposed = false;
     const fakePmrem = {
       dispose() {},
-      fromEquirectangular(tex: any) {
+      fromEquirectangular(tex: any, reuseTgt?: any) {
+        bakedTexBakeCount++;
         bakedTexData = new Uint8Array(tex.image.data);
-        const origDispose = tex.dispose.bind(tex);
-        tex.dispose = () => {
-          bakedTexDisposed = true;
-          origDispose();
-        };
+        if (bakedTexRef === null) {
+          bakedTexRef = tex;
+          const origDispose = tex.dispose.bind(tex);
+          tex.dispose = () => {
+            bakedTexDisposed = true;
+            origDispose();
+          };
+        } else if (bakedTexRef === tex) {
+          bakedTexReused = true;
+        }
+        if (reuseTgt) return reuseTgt;
         return {
+          width: 256,
           texture: new THREE.Texture(),
           dispose() {
             envDisposed = true;
@@ -445,9 +457,11 @@ async function run(): Promise<void> {
       'Sky dome uses equirectangular DataTexture with fog=false, toneMapped=false, depth*=false',
     );
     assert(
-      bakedTexData !== null && bakedTexDisposed,
-      'Neutral IBL baked via fromEquirectangular and temporary IBL texture disposed',
+      bakedTexData !== null && bakedTexRef !== null && !bakedTexDisposed,
+      'Neutral IBL baked via fromEquirectangular and persistent IBL texture kept alive for reuse',
     );
+    const initialIblVersion = bakedTexRef.version as number;
+    const initialEnvTex = (view as any).scene.environment;
     // Verify PMREM IBL texture is more neutral than the vivid visible dome texture
     const domeData = skyMat.map.image.data as Uint8Array;
     const iblData = bakedTexData as unknown as Uint8Array;
@@ -480,6 +494,19 @@ async function run(): Promise<void> {
       'autoMatchHorizon synced fog color to active daylight horizon',
     );
 
+    // Consecutive PMREM bake reuses both neutral IBL DataTexture (incrementing version) and PMREM CubeRenderTarget
+    view.setTimeOfDay(17.5);
+    getSharedRegistry().lightingRuntimeHost?.flushIbl?.(view);
+    assert(
+      bakedTexBakeCount >= 2 &&
+        bakedTexReused &&
+        bakedTexRef.version > initialIblVersion &&
+        !bakedTexDisposed &&
+        !envDisposed &&
+        vScene.environment === initialEnvTex,
+      'Consecutive neutral IBL bake reuses st.iblTex (bumping version) and PMREM target without disposal',
+    );
+
     // Explicit fog override, explicit 'none' disable, and null restore
     view.setFog('exp2 #112233 0.02');
     assert(vScene.fog instanceof THREE.FogExp2 && approx(vScene.fog.density, 0.02, 1e-5), 'setFog overrides GLB fog');
@@ -496,7 +523,10 @@ async function run(): Promise<void> {
       origSkyDispose();
     };
     view.dispose();
-    assert(skyTexDisposed && envDisposed, 'view.dispose() disposes sky DataTexture and PMREM target');
+    assert(
+      skyTexDisposed && bakedTexDisposed && envDisposed,
+      'view.dispose() disposes sky DataTexture, cached neutral IBL DataTexture, and PMREM target',
+    );
 
     // PMREMGenerator.fromScene fallback when fromEquirectangular is absent
     const view2 = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);

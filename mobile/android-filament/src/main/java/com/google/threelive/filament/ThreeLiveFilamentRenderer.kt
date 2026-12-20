@@ -3172,13 +3172,24 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       lm.setIntensity(fillInst, FILL_LUX * (state.hemisphereIntensity / 0.9f))
     }
     indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
-    val nextTex = createDaylightSkyCubemap(engine, state, skyOpts)
-    val nextSkybox = Skybox.Builder().environment(nextTex).build(engine)
-    scene.skybox = nextSkybox
-    daylightSkybox?.let { engine.destroySkybox(it) }
-    daylightSkyTexture?.let { engine.destroyTexture(it) }
-    daylightSkybox = nextSkybox
-    daylightSkyTexture = nextTex
+    val existingTex = daylightSkyTexture
+    val existingSkybox = daylightSkybox
+    if (
+      shouldReuseDaylightSkyCubemap(existingTex != null, existingSkybox != null) &&
+        existingTex != null &&
+        existingSkybox != null
+    ) {
+      uploadDaylightSkyCubemap(engine, existingTex, state, skyOpts)
+      if (scene.skybox !== existingSkybox) scene.skybox = existingSkybox
+    } else {
+      val nextTex = createDaylightSkyCubemap(engine, state, skyOpts)
+      val nextSkybox = Skybox.Builder().environment(nextTex).build(engine)
+      scene.skybox = nextSkybox
+      existingSkybox?.let { engine.destroySkybox(it) }
+      existingTex?.let { engine.destroyTexture(it) }
+      daylightSkybox = nextSkybox
+      daylightSkyTexture = nextTex
+    }
     applyMaterialEnvBalance(state.ambientIntensity, state.glassEnvAttenuation)
     applyDaylightEmissives(true)
     applyFilamentFog(daylightController.effectiveFogOptions())
@@ -3859,29 +3870,32 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return texture
     }
 
-    @Suppress("DEPRECATION")
-    private fun createDaylightSkyCubemap(
-      engine: Engine,
+    /**
+     * Returns true when an existing daylight sky cubemap texture and skybox can be updated
+     * in-place instead of destroying and recreating GPU resources on every time-of-day scrub.
+     */
+    internal fun shouldReuseDaylightSkyCubemap(hasTexture: Boolean, hasSkybox: Boolean): Boolean =
+      hasTexture && hasSkybox
+
+    /**
+     * Allocates a fresh direct RGBA16F cubemap buffer for the current daylight sky state (6 faces).
+     * A fresh buffer is allocated per upload so Filament's asynchronous JNI upload thread never
+     * races with subsequent CPU writes.
+     */
+    internal fun buildDaylightSkyCubemapBuffer(
+      size: Int,
       state: com.google.threelive.DaylightState,
       sky: com.google.threelive.SkyOptions? = null,
-    ): Texture {
-      val size = STUDIO_CUBEMAP_SIZE
-      val texture =
-        Texture.Builder()
-          .width(size)
-          .height(size)
-          .levels(1)
-          .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
-          .format(Texture.InternalFormat.RGBA16F)
-          .build(engine)
-      val buf = ByteBuffer.allocateDirect(6 * size * size * 8).order(ByteOrder.nativeOrder())
+    ): ByteBuffer {
+      val s = size.coerceAtLeast(1)
+      val buf = ByteBuffer.allocateDirect(6 * s * s * 8).order(ByteOrder.nativeOrder())
       val shorts = buf.asShortBuffer()
       val oneHalf = floatToHalf(1f)
       for (face in 0 until 6) {
-        for (y in 0 until size) {
-          val v = (2f * (y + 0.5f) / size) - 1f
-          for (x in 0 until size) {
-            val u = (2f * (x + 0.5f) / size) - 1f
+        for (y in 0 until s) {
+          val v = (2f * (y + 0.5f) / s) - 1f
+          for (x in 0 until s) {
+            val u = (2f * (x + 0.5f) / s) - 1f
             val rx: Float
             val ry: Float
             val rz: Float
@@ -3933,7 +3947,36 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
       buf.rewind()
+      return buf
+    }
+
+    private fun uploadDaylightSkyCubemap(
+      engine: Engine,
+      texture: Texture,
+      state: com.google.threelive.DaylightState,
+      sky: com.google.threelive.SkyOptions? = null,
+    ) {
+      val size = STUDIO_CUBEMAP_SIZE
+      val buf = buildDaylightSkyCubemapBuffer(size, state, sky)
       uploadCubemapLevel(engine, texture, 0, buf, size)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun createDaylightSkyCubemap(
+      engine: Engine,
+      state: com.google.threelive.DaylightState,
+      sky: com.google.threelive.SkyOptions? = null,
+    ): Texture {
+      val size = STUDIO_CUBEMAP_SIZE
+      val texture =
+        Texture.Builder()
+          .width(size)
+          .height(size)
+          .levels(1)
+          .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
+          .format(Texture.InternalFormat.RGBA16F)
+          .build(engine)
+      uploadDaylightSkyCubemap(engine, texture, state, sky)
       return texture
     }
 

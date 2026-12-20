@@ -364,6 +364,23 @@
     private var lastStudioExposure: Float?
     private var envBalancedMaterials = Set<Int>()
     private var lightBaselines: [Int: XRLightBaseline] = [:]
+    #if !os(visionOS)
+      private var daylightRigContainer: Entity?
+      private var daylightRigSignature: DaylightRigSignature?
+      private var daylightSunEntity: DirectionalLight?
+      private var daylightHemiEntity: DirectionalLight?
+      private var daylightPunctualEntities: [Int: Entity] = [:]
+      private var daylightSkyDomeEntity: ModelEntity?
+
+      private func clearCachedDaylightRig() {
+        daylightRigContainer = nil
+        daylightRigSignature = nil
+        daylightSunEntity = nil
+        daylightHemiEntity = nil
+        daylightPunctualEntities.removeAll()
+        daylightSkyDomeEntity = nil
+      }
+    #endif
     #if os(iOS) && canImport(CoreImage)
       private var activePostProcessor: AnyObject?
       private var baselineBloom: XRLiveBloom?
@@ -759,6 +776,9 @@
     public func applyDaylight() {
       let exp = lastStudioExposure ?? 1.0
       guard let state = daylightController.evaluate() else {
+        #if !os(visionOS)
+          clearCachedDaylightRig()
+        #endif
         installStudioLights(exposure: exp)
         applyMaterialEnvBalance(daylightAmbientIntensity: nil)
         applyDaylightEmissives(active: false)
@@ -766,65 +786,12 @@
         return
       }
       #if !os(visionOS)
-        root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
-        let container = Entity()
-        container.name = "ThreeLiveStudioLights"
         let effectiveExp = state.exposure ?? exp
         let scale = max(0.0, effectiveExp.isFinite ? effectiveExp : 1.0)
 
         let shadowsDisabled = shadowMapsMode == .off
-        let sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
-        if DaylightController.isDirectionalSunActive(sunIntensity: state.sunIntensity) {
-          let sun = DirectionalLight()
-          sun.light.intensity = max(0, state.sunIntensity * 900) * scale
-          sun.light.color = XRPlatformColor(
-            red: Self.srgbComponent(state.sunColor.x),
-            green: Self.srgbComponent(state.sunColor.y),
-            blue: Self.srgbComponent(state.sunColor.z),
-            alpha: 1.0)
-          if DaylightController.shouldCastDirectionalShadow(
-            sunIntensity: state.sunIntensity, shadowsDisabled: shadowsDisabled)
-          {
-            let span = max(5.0, max(1.0, sceneRadius) * 1.6)
-            let mapSize = sceneRadius > 8.0 ? 2048 : 1024
-            let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-              frustumHalfExtent: span, mapSize: mapSize)
-            var shadow = DirectionalLightComponent.Shadow()
-            shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
-              normalBiasMeters: normalBias, isExplicit: false)
-            sun.shadow = shadow
-          }
-          let sunPos = state.lightDirection * 6.0
-          sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
-          container.addChild(sun)
-        }
-
         let skyOpts = daylightController.effectiveSkyOptions()
-        if state.hemisphereIntensity > 0 {
-          let hemiFill = DirectionalLight()
-          hemiFill.light.intensity = 240 * (state.hemisphereIntensity / 0.9) * scale
-          let hemiRgb: SIMD3<Float>
-          if let rawNeut = skyOpts?.iblNeutrality, rawNeut.isFinite, rawNeut > 0 {
-            let nr = DaylightController.neutralizeSkyRGB(
-              r: Double(state.skyZenithColor.x),
-              g: Double(state.skyZenithColor.y),
-              b: Double(state.skyZenithColor.z),
-              neutrality: Double(rawNeut))
-            hemiRgb = SIMD3<Float>(Float(nr.x), Float(nr.y), Float(nr.z))
-          } else {
-            hemiRgb = state.skyZenithColor
-          }
-          hemiFill.light.color = XRPlatformColor(
-            red: Self.srgbComponent(hemiRgb.x),
-            green: Self.srgbComponent(hemiRgb.y),
-            blue: Self.srgbComponent(hemiRgb.z),
-            alpha: 1.0)
-          hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
-          container.addChild(hemiFill)
-        }
 
-        // Instantiate authored punctual lamps resolved from their immutable baseline snapshot
-        // (precedence: per-light xr.moods > mood.roleOverrides > global lamp/decay > baseline).
         // Rank nearest-N spot shadows by resolved mood intensity (PointLight lacks shadow maps).
         let activeDaylightShadowSet: Set<Int> =
           shadowMapsMode == .off
@@ -860,6 +827,16 @@
               !(($0.element.type == "directional" && $0.element.shadow?.cast == true)
                 || activeDaylightShadowSet.contains($0.offset))
             }).prefix(punctualBudget))
+
+        struct ResolvedPunctualEntry {
+          let lightIdx: Int
+          let lightDef: XRPunctualLight
+          let effectiveIntensity: Float
+          let resolved: XRResolvedLightState
+          let castsShadow: Bool
+        }
+        var resolvedEntries: [ResolvedPunctualEntry] = []
+        var punctualSlots: [DaylightPunctualSlot] = []
         var dirShadowBudget = shadowsDisabled ? 0 : 3
         for (lightIdx, lightDef) in orderedPunctuals {
           if let ni = lightDef.nodeIndex, !session.isEffectivelyVisible(ni) { continue }
@@ -878,6 +855,137 @@
             isLamp: isLamp)
           let effectiveIntensity = max(0, resolved.intensity.isFinite ? resolved.intensity : 0)
           if effectiveIntensity <= 1e-4 { continue }
+          let castsShadow: Bool
+          if lightDef.type == "directional" {
+            if dirShadowBudget > 0 && lightDef.shadow?.cast == true {
+              castsShadow = true
+              dirShadowBudget -= 1
+            } else {
+              castsShadow = false
+            }
+          } else if lightDef.type == "spot" {
+            castsShadow = activeDaylightShadowSet.contains(lightIdx)
+          } else {
+            castsShadow = false
+          }
+          resolvedEntries.append(
+            ResolvedPunctualEntry(
+              lightIdx: lightIdx,
+              lightDef: lightDef,
+              effectiveIntensity: effectiveIntensity,
+              resolved: resolved,
+              castsShadow: castsShadow))
+          punctualSlots.append(
+            DaylightPunctualSlot(index: lightIdx, type: lightDef.type, castsShadow: castsShadow))
+        }
+
+        let signature = DaylightController.daylightRigSignature(
+          shadowsDisabled: shadowsDisabled,
+          sunIntensity: state.sunIntensity,
+          hemisphereIntensity: state.hemisphereIntensity,
+          activeLocalShadowIndices: activeDaylightShadowSet,
+          punctuals: punctualSlots)
+
+        let canReuse: Bool = {
+          guard daylightRigSignature == signature,
+            let existingContainer = daylightRigContainer,
+            existingContainer.parent === root
+          else { return false }
+          if signature.sunActive && daylightSunEntity?.parent !== existingContainer { return false }
+          if !signature.sunActive && daylightSunEntity != nil { return false }
+          if signature.hasHemi && daylightHemiEntity?.parent !== existingContainer { return false }
+          if !signature.hasHemi && daylightHemiEntity != nil { return false }
+          if daylightPunctualEntities.count != resolvedEntries.count { return false }
+          for entry in resolvedEntries {
+            guard let entity = daylightPunctualEntities[entry.lightIdx],
+              entity.parent === existingContainer
+            else { return false }
+          }
+          return true
+        }()
+
+        let container: Entity
+        let sceneRadius: Float
+        if canReuse, let existingContainer = daylightRigContainer {
+          container = existingContainer
+          sceneRadius = 1.0
+        } else {
+          clearCachedDaylightRig()
+          root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
+          sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
+          let fresh = Entity()
+          fresh.name = "ThreeLiveStudioLights"
+          container = fresh
+        }
+
+        if signature.sunActive {
+          let sun: DirectionalLight
+          if canReuse, let existingSun = daylightSunEntity {
+            sun = existingSun
+          } else {
+            let created = DirectionalLight()
+            if DaylightController.shouldCastDirectionalShadow(
+              sunIntensity: state.sunIntensity, shadowsDisabled: shadowsDisabled)
+            {
+              let span = max(5.0, max(1.0, sceneRadius) * 1.6)
+              let mapSize = sceneRadius > 8.0 ? 2048 : 1024
+              let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+                frustumHalfExtent: span, mapSize: mapSize)
+              var shadow = DirectionalLightComponent.Shadow()
+              shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+                normalBiasMeters: normalBias, isExplicit: false)
+              created.shadow = shadow
+            }
+            container.addChild(created)
+            daylightSunEntity = created
+            sun = created
+          }
+          sun.light.intensity = max(0, state.sunIntensity * 900) * scale
+          sun.light.color = XRPlatformColor(
+            red: Self.srgbComponent(state.sunColor.x),
+            green: Self.srgbComponent(state.sunColor.y),
+            blue: Self.srgbComponent(state.sunColor.z),
+            alpha: 1.0)
+          let sunPos = state.lightDirection * 6.0
+          sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
+        }
+
+        if signature.hasHemi {
+          let hemiFill: DirectionalLight
+          if canReuse, let existingHemi = daylightHemiEntity {
+            hemiFill = existingHemi
+          } else {
+            let created = DirectionalLight()
+            created.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
+            container.addChild(created)
+            daylightHemiEntity = created
+            hemiFill = created
+          }
+          hemiFill.light.intensity = 240 * (state.hemisphereIntensity / 0.9) * scale
+          let hemiRgb: SIMD3<Float>
+          if let rawNeut = skyOpts?.iblNeutrality, rawNeut.isFinite, rawNeut > 0 {
+            let nr = DaylightController.neutralizeSkyRGB(
+              r: Double(state.skyZenithColor.x),
+              g: Double(state.skyZenithColor.y),
+              b: Double(state.skyZenithColor.z),
+              neutrality: Double(rawNeut))
+            hemiRgb = SIMD3<Float>(Float(nr.x), Float(nr.y), Float(nr.z))
+          } else {
+            hemiRgb = state.skyZenithColor
+          }
+          hemiFill.light.color = XRPlatformColor(
+            red: Self.srgbComponent(hemiRgb.x),
+            green: Self.srgbComponent(hemiRgb.y),
+            blue: Self.srgbComponent(hemiRgb.z),
+            alpha: 1.0)
+        }
+
+        // Update or instantiate authored punctual lamps resolved from immutable baselines.
+        for entry in resolvedEntries {
+          let lightIdx = entry.lightIdx
+          let lightDef = entry.lightDef
+          let effectiveIntensity = entry.effectiveIntensity
+          let resolved = entry.resolved
           let livePos =
             lightDef.nodeIndex.map { XRSpatialMath.decompose(session.worldMatrix(of: $0)).translation }
             ?? lightDef.position
@@ -888,24 +996,31 @@
             alpha: 1.0)
           let decayScale = Self.decayRadiusScale(resolved.decay)
           if lightDef.type == "directional" {
-            let dirLight = DirectionalLight()
+            let dirLight: DirectionalLight
+            if canReuse, let existing = daylightPunctualEntities[lightIdx] as? DirectionalLight {
+              dirLight = existing
+            } else {
+              let created = DirectionalLight()
+              if entry.castsShadow {
+                var shadow = DirectionalLightComponent.Shadow()
+                let halfExtent = max(0.25, sceneRadius) * 1.4
+                let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
+                let explicitBias = lightDef.shadow?.explicitNormalBias
+                let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+                  frustumHalfExtent: halfExtent,
+                  mapSize: mapSize,
+                  explicitNormalBias: explicitBias)
+                shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+                  normalBiasMeters: normalBias,
+                  isExplicit: explicitBias != nil)
+                created.shadow = shadow
+              }
+              container.addChild(created)
+              daylightPunctualEntities[lightIdx] = created
+              dirLight = created
+            }
             dirLight.light.intensity = effectiveIntensity * 800 * scale
             dirLight.light.color = color
-            if dirShadowBudget > 0 && lightDef.shadow?.cast == true {
-              var shadow = DirectionalLightComponent.Shadow()
-              let halfExtent = max(0.25, sceneRadius) * 1.4
-              let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
-              let explicitBias = lightDef.shadow?.explicitNormalBias
-              let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-                frustumHalfExtent: halfExtent,
-                mapSize: mapSize,
-                explicitNormalBias: explicitBias)
-              shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
-                normalBiasMeters: normalBias,
-                isExplicit: explicitBias != nil)
-              dirLight.shadow = shadow
-              dirShadowBudget -= 1
-            }
             let fromPos =
               simd_length_squared(livePos) > 1e-4
               ? livePos : SIMD3<Float>(1.8, 4.5, 2.2)
@@ -919,18 +1034,25 @@
             let up: SIMD3<Float> =
               abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
             dirLight.look(at: target, from: fromPos, upVector: up, relativeTo: container)
-            container.addChild(dirLight)
           } else if lightDef.type == "spot" {
-            let spot = SpotLight()
+            let spot: SpotLight
+            if canReuse, let existing = daylightPunctualEntities[lightIdx] as? SpotLight {
+              spot = existing
+            } else {
+              let created = SpotLight()
+              if entry.castsShadow {
+                created.shadow = SpotLightComponent.Shadow()
+              }
+              container.addChild(created)
+              daylightPunctualEntities[lightIdx] = created
+              spot = created
+            }
             spot.light.intensity = effectiveIntensity * 600 * scale
             spot.light.color = color
             spot.light.innerAngleInDegrees = lightDef.innerConeAngle * 180 / .pi
             spot.light.outerAngleInDegrees = lightDef.outerConeAngle * 180 / .pi
             if lightDef.range > 0 {
               spot.light.attenuationRadius = lightDef.range * decayScale
-            }
-            if activeDaylightShadowSet.contains(lightIdx) {
-              spot.shadow = SpotLightComponent.Shadow()
             }
             let target = livePos + lightDef.direction
             let rawFwd = target - livePos
@@ -940,24 +1062,48 @@
             let up: SIMD3<Float> =
               abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
             spot.look(at: target, from: livePos, upVector: up, relativeTo: container)
-            container.addChild(spot)
           } else {
-            let pt = PointLight()
+            let pt: PointLight
+            if canReuse, let existing = daylightPunctualEntities[lightIdx] as? PointLight {
+              pt = existing
+            } else {
+              let created = PointLight()
+              container.addChild(created)
+              daylightPunctualEntities[lightIdx] = created
+              pt = created
+            }
             pt.light.intensity = effectiveIntensity * 600 * scale
             pt.light.color = color
             if lightDef.range > 0 {
               pt.light.attenuationRadius = lightDef.range * decayScale
             }
             pt.position = livePos
-            container.addChild(pt)
           }
         }
 
-        if let skyDome = Self.makeDaylightSkyDomeEntity(state: state, sky: skyOpts) {
-          container.addChild(skyDome)
+        if let tex = Self.makeDaylightSkyDomeTexture(state: state, sky: skyOpts) {
+          if canReuse,
+            let existingDome = daylightSkyDomeEntity,
+            existingDome.parent === container,
+            var modelComp = existingDome.model
+          {
+            var mat = UnlitMaterial(color: .white)
+            mat.color = .init(texture: .init(tex))
+            modelComp.materials = [mat]
+            existingDome.model = modelComp
+          } else {
+            let skyDome = Self.makeDaylightSkyDomeEntity(texture: tex)
+            daylightSkyDomeEntity?.removeFromParent()
+            container.addChild(skyDome)
+            daylightSkyDomeEntity = skyDome
+          }
         }
 
-        root.addChild(container)
+        if !canReuse {
+          root.addChild(container)
+          daylightRigContainer = container
+          daylightRigSignature = signature
+        }
       #endif
       applyMaterialEnvBalance(
         daylightAmbientIntensity: state.ambientIntensity,
@@ -995,12 +1141,12 @@
     }
 
     #if !os(visionOS)
-      /// Builds an inverted procedural sky-dome `ModelEntity` sampled from
-      /// `DaylightController.evaluateSkyDomeColor` for iOS/macOS RealityKit.
-      private static func makeDaylightSkyDomeEntity(
+      /// Generates a procedural equirectangular sky-dome `TextureResource` sampled from
+      /// `DaylightController.evaluateSkyDomeColor` for iOS/macOS/tvOS RealityKit.
+      private static func makeDaylightSkyDomeTexture(
         state: DaylightState,
         sky: XRSkyOptions? = nil
-      ) -> ModelEntity? {
+      ) -> TextureResource? {
         let hasClouds = (sky?.clouds ?? 0) > 0
         let width = hasClouds ? 128 : 64
         let height = hasClouds ? 64 : 32
@@ -1032,13 +1178,14 @@
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { return nil }
         #if !os(tvOS)
-          guard
-            let tex = try? TextureResource.generate(from: cgImage, options: .init(semantic: .color))
-          else { return nil }
+          return try? TextureResource.generate(from: cgImage, options: .init(semantic: .color))
         #else
-          guard let tex = try? TextureResource(image: cgImage, options: .init(semantic: .color))
-          else { return nil }
+          return try? TextureResource(image: cgImage, options: .init(semantic: .color))
         #endif
+      }
+
+      /// Builds an inverted procedural sky-dome `ModelEntity` from a pre-generated sky texture.
+      private static func makeDaylightSkyDomeEntity(texture tex: TextureResource) -> ModelEntity {
         var mat = UnlitMaterial(color: .white)
         mat.color = .init(texture: .init(tex))
         let dome = ModelEntity(mesh: .generateSphere(radius: 60.0), materials: [mat])
@@ -1062,6 +1209,7 @@
     /// retain subtle studio shading.
     public func installStudioLights(exposure: Float = 1.0) {
       #if !os(visionOS)
+        clearCachedDaylightRig()
         lastStudioExposure = exposure
         root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
         let scale = max(0.0, exposure.isFinite ? exposure : 1.0)

@@ -926,7 +926,11 @@ class MockEl {
       sun.shadow.needsUpdate = false;
       host.setTimeOfDay(viewer, 6 + i * 0.6, T);
       host.applyDaylight(viewer, T);
-      assert(renderer.shadowMap.needsUpdate && sun.shadow.needsUpdate, `scrub frame ${i} invalidates sun shadow`);
+      const expectSunShadow = sun.intensity > 0;
+      assert(
+        renderer.shadowMap.needsUpdate === expectSunShadow && sun.shadow.needsUpdate === expectSunShadow,
+        `scrub frame ${i} (${expectSunShadow ? 'daytime invalidates' : 'below-horizon skips'} sun shadow)`,
+      );
     }
     assert(
       pmremBakes === bakesBeforeScrub,

@@ -2848,4 +2848,59 @@ public final class DaylightController {
     let far = max(near + 0.01, min(1e6, rawFar))
     return Float(clamp01((Double(distance) - near) / max(0.01, far - near)))
   }
+
+  /// Builds a canonical structural topology signature for a RealityKit daylight lighting rig.
+  /// When consecutive evaluations match, host sessions mutate light intensities, colors,
+  /// attenuation radii, and transforms in-place with zero entity teardown/recreation.
+  public static func daylightRigSignature(
+    shadowsDisabled: Bool,
+    sunIntensity: Float,
+    hemisphereIntensity: Float,
+    activeLocalShadowIndices: Set<Int>,
+    punctuals: [DaylightPunctualSlot]
+  ) -> DaylightRigSignature {
+    DaylightRigSignature(
+      shadowsDisabled: shadowsDisabled,
+      sunActive: isDirectionalSunActive(sunIntensity: sunIntensity),
+      hasHemi: hemisphereIntensity > 0,
+      activeLocalShadows: activeLocalShadowIndices.sorted(),
+      punctuals: punctuals
+    )
+  }
+}
+
+/// Structural descriptor for an active punctual light slot inside a daylight lighting rig.
+public struct DaylightPunctualSlot: Equatable, Hashable, Sendable {
+  public let index: Int
+  public let type: String
+  public let castsShadow: Bool
+
+  public init(index: Int, type: String, castsShadow: Bool) {
+    self.index = index
+    self.type = type
+    self.castsShadow = castsShadow
+  }
+}
+
+/// Canonical structural signature enabling in-place RealityKit daylight rig reuse across scrubs.
+public struct DaylightRigSignature: Equatable, Hashable, Sendable {
+  public let shadowsDisabled: Bool
+  public let sunActive: Bool
+  public let hasHemi: Bool
+  public let activeLocalShadows: [Int]
+  public let punctuals: [DaylightPunctualSlot]
+
+  public init(
+    shadowsDisabled: Bool,
+    sunActive: Bool,
+    hasHemi: Bool,
+    activeLocalShadows: [Int],
+    punctuals: [DaylightPunctualSlot]
+  ) {
+    self.shadowsDisabled = shadowsDisabled
+    self.sunActive = sunActive
+    self.hasHemi = hasHemi
+    self.activeLocalShadows = activeLocalShadows
+    self.punctuals = punctuals
+  }
 }

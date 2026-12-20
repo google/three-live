@@ -49,10 +49,15 @@ export function syncSceneStaticShadows(
   dirty: boolean,
   extra?: ReadonlyArray<LightWithShadowLike | null | undefined>,
 ): void {
+  const f = (o: LightWithShadowLike | null | undefined) =>
+    o?.shadow &&
+    (o.intensity != null && o.intensity <= 0
+      ? (o.shadow.autoUpdate = o.shadow.needsUpdate = false)
+      : lockLightShadow(o, dirty));
   scene?.traverse?.((o) => {
-    if (o.isLight && o.shadow) lockLightShadow(o, dirty);
+    if (o.isLight) f(o);
   });
-  if (extra) for (const l of extra) lockLightShadow(l, dirty);
+  if (extra) for (const l of extra) f(l);
 }
 
 /**
