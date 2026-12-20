@@ -131,7 +131,33 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] v2.0.0 extracts isolated 2.0.0 section cleanly');
 }
 
-// 4. Unstamped tag falls back to [Unreleased] with rewritten version heading.
+// 4. Exact v2.0.1 extraction covers 2.0.1 entries without leaking [2.0.0].
+{
+  const notes201 = extractReleaseNotes(changelogText, 'v2.0.1');
+  assert(
+    notes201.startsWith('## [2.0.1] - 2026-12-20\n'),
+    'Expected [2.0.1] heading at start of v2.0.1 notes',
+  );
+  for (const expected of [
+    'selected-meshes',
+    'selectedNodeIndices',
+    'Three-Live Studio',
+    'moonlight',
+    'dielecEnv',
+  ]) {
+    assert(
+      notes201.includes(expected),
+      `Expected "${expected}" in [2.0.1] section`,
+    );
+  }
+  assert(
+    !notes201.includes('## [2.0.0]'),
+    '[2.0.1] extraction must stop before ## [2.0.0]',
+  );
+  console.log('   [PASS] v2.0.1 extracts isolated 2.0.1 section cleanly');
+}
+
+// 5. Unstamped tag falls back to [Unreleased] with rewritten version heading.
 {
   const syntheticChangelog = [
     '## [Unreleased]',
@@ -161,7 +187,7 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] Unstamped release tag falls back to [Unreleased]');
 }
 
-// 5. Rejects malformed tags and empty sections.
+// 6. Rejects malformed tags and empty sections.
 {
   let threwBadTag = false;
   try {

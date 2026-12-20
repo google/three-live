@@ -159,7 +159,7 @@ publishing {
     register<MavenPublication>("release") {
       groupId = "com.google.threelive"
       artifactId = "filament"
-      version = "2.0.0"
+      version = "2.0.1"
       afterEvaluate { from(components["release"]) }
 
       pom {
