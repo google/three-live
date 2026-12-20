@@ -95,7 +95,7 @@ description: >-
 4. **Prefer `mesh.userData.xr = { ... }` over legacy `userData.xrTraits`:**
    - The structured `userData.xr` object supports all core and extended spatial traits and exports cleanly to `.glb` (`extras.xr` + `ANDROID_xr_scenecore`) and `.usdz` (`customData.xr`).
 5. **Always name interactive meshes (`mesh.name = '...'`):**
-   - `meshclick` events, `selected-mesh`, `userData.xr.orbit.target`, `userData.interactivity` target references, `holdToAsk` prompts, and WebMCP `place_xr_object_at_gaze` all identify nodes by `mesh.name`.
+   - `meshclick` events, `selected-meshes`, `userData.xr.orbit.target`, `userData.interactivity` target references, `holdToAsk` prompts, and WebMCP `place_xr_object_at_gaze` all identify nodes by `mesh.name`.
 6.  **Use loop-free `THREE.MeshStandardNodeMaterial` + `THREE.TSL` for
     procedural shaders (never `ShaderMaterial` or `TSL.Loop`):**
     -   Load `three-live-tsl.min.js` (or `three-live-full.min.js` /

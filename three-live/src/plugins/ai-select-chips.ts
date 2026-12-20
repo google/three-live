@@ -29,7 +29,7 @@ export interface AISelectChipsState {
 
 /** The element surface the chips use. */
 export interface AISelectChipsElement {
-  selectedMesh?: string | null;
+  selectedMeshes?: readonly string[];
   appendChild?(node: unknown): unknown;
   addEventListener?(type: string, fn: (e: Event) => void): void;
   removeEventListener?(type: string, fn: (e: Event) => void): void;

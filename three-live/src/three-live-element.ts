@@ -37,6 +37,7 @@ import {
   parseQualityPreset,
   resolveQualityPresetConfig,
 } from './adaptive-quality';
+import {parseSelectedMeshes, serializeSelectedMeshes} from './selected-meshes';
 export {parseMaxActiveLocalLights, parseQualityPreset, resolveQualityPresetConfig};
 export type {
   AdaptiveAoMode,
@@ -755,7 +756,7 @@ export interface ThreeLiveElement {
   scriptSrc: string | null;
   poster: string | null;
   alt: string | null;
-  selectedMesh: string | null;
+  selectedMeshes: string[];
   exposure: number;
   autoRotate: boolean;
   autoRotateDelay: number;
@@ -1057,7 +1058,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps daylight-controls sky sky-clouds ibl-neutrality solar-latitude solar-longitude solar-date solar-tz north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-meshes ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps daylight-controls sky sky-clouds ibl-neutrality solar-latitude solar-longitude solar-date solar-tz north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2161,9 +2162,9 @@ export class ThreeLiveElement extends BaseElement {
         break;
       }
 
-      case 'selected-mesh':
-        // Removing the attribute clears the highlight too.
-        v?.setSelectedMesh?.(newVal ?? '');
+      case 'selected-meshes':
+        // Removing or clearing the attribute clears the highlight too.
+        v?.setSelectedMeshes?.(this.selectedMeshes);
         needsRender = true;
         break;
 
@@ -4231,9 +4232,9 @@ export class ThreeLiveElement extends BaseElement {
       this.setSlotVisible('error', false);
       this.updateHotspots();
 
-      const selected = this.getAttr('selected-mesh');
-      if (selected) {
-        this.viewer.setSelectedMesh(selected);
+      const selected = this.selectedMeshes;
+      if (selected.length > 0) {
+        this.viewer.setSelectedMeshes(selected);
       }
       const initialVariant = this.getAttr('variant-name');
       if (initialVariant) {
@@ -4876,9 +4877,7 @@ export class ThreeLiveElement extends BaseElement {
         ? {theta: orbit.theta, phi: orbit.phi, radius: orbit.radius}
         : undefined,
       target: v.getTarget?.() ?? null,
-      selectedMeshes:
-        v.getSelectedMeshes?.() ??
-        (v.getSelectedMesh?.() ? [v.getSelectedMesh()] : []),
+      selectedMeshes: v.getSelectedMeshes?.() ?? [],
       variantName: v.getVariantName?.() ?? null,
     };
   }
@@ -6137,7 +6136,7 @@ export class ThreeLiveElement extends BaseElement {
   ) => Object.defineProperty(ThreeLiveElement.prototype, prop, {get, set, configurable: true});
   const kebab = (s: string) =>
     s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName sky solarLatitude solarLongitude solarDate solarTz fog'.split(
+  for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit iosSrc scriptSrc poster alt environmentImage skyboxImage animationName sky solarLatitude solarLongitude solarDate solarTz fog'.split(
     ' ',
   )) {
     const a = kebab(p);
@@ -6151,6 +6150,18 @@ export class ThreeLiveElement extends BaseElement {
       },
     );
   }
+  void def(
+    'selectedMeshes',
+    function (this: AttrTarget) {
+      return parseSelectedMeshes(this.getAttr('selected-meshes'));
+    },
+    function (this: AttrTarget, v: unknown) {
+      this.setAttr(
+        'selected-meshes',
+        serializeSelectedMeshes(v as readonly unknown[] | string | null | undefined),
+      );
+    },
+  );
   for (const p of 'cameraControls autoRotate outlineSelected autoplay disableZoom disablePan disableTap withCredentials generateSchema'.split(
     ' ',
   )) {

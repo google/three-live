@@ -96,7 +96,6 @@ export interface PostProcessingViewerLike {
     readonly threshold?: number;
     readonly radius?: number;
   } | null;
-  getSelectedMesh?: () => string;
   getSelectedMeshes?: () => string[];
   /** Optional quality preset accessor (`bloom: false` disables scene/mood/mesh bloom unless host `bloom` attr is set). */
   getQualityPresetConfig?: () => {readonly bloom: boolean | null};
@@ -341,7 +340,7 @@ export function isHostOutlineStagingMesh(name: string): boolean {
 /**
  * Resolves the silhouette outline for `mesh`:
  * host `outline="false" | "0" | "none"` wins, then the node's `outline` trait,
- * then active selection (`selected-mesh` / `setSelectedMeshes`) with host
+ * then active selection (`selected-meshes` / `setSelectedMeshes`) with host
  * `outline` / `outline-selected`, then the host `outline` attribute (skipping
  * staging meshes).
  */
@@ -377,12 +376,7 @@ export function resolveMeshOutline(
     el.hasAttribute('outline-selected') &&
     el.getAttribute('outline-selected') !== 'false';
 
-  const selectedNames =
-    typeof viewer.getSelectedMeshes === 'function'
-      ? viewer.getSelectedMeshes()
-      : viewer.getSelectedMesh?.()
-        ? [viewer.getSelectedMesh()]
-        : [];
+  const selectedNames = viewer.getSelectedMeshes?.() ?? [];
   if (selectedNames.length > 0) {
     if (!selectedNames.includes(mesh?.name)) return null;
     if (hostTrait) return hostTrait;

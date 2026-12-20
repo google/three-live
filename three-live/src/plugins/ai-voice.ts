@@ -8,7 +8,7 @@
  * @fileoverview "Tap & Speak" voice scene editing for `<three-live>` and
  * `<xr-live>` (part of `three-live-ai.min.js`, roadmap item B2b).
  *
- * - `ai-select-on-tap`: tapping a mesh sets `el.selectedMesh` (tap it again
+ * - `ai-select-on-tap`: tapping a mesh updates `el.selectedMeshes` (tap it again
  *   to clear), so "make this red" knows what "this" is.
  * - `el.startVoiceEdit()`: push-to-talk. The OS speech recognizer (Web Speech
  *   API) turns one utterance into an `editScene` instruction, and the result
@@ -233,7 +233,7 @@ export interface AIVoiceEditResult {
 
 /** The element surface voice editing relies on. */
 export interface AIVoiceElement {
-  selectedMesh?: string | null;
+  selectedMeshes?: readonly string[];
   aiProvider?: ThreeLiveAIProvider;
   getAttribute?(name: string): string | null;
   hasAttribute?(name: string): boolean;
@@ -1459,7 +1459,7 @@ async function applyPendingEdit(
 
 /**
  * Push-to-talk: listens for one utterance, then edits the scene with it
- * (applying it to `el.selectedMesh` when set) and speaks the result.
+ * (applying it to `el.selectedMeshes` when set) and speaks the result.
  */
 export async function startVoiceEdit(
   el: AIVoiceElement,

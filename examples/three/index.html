@@ -2061,7 +2061,6 @@ for (let t = 0; t < 5; t++) {
     currentPresetId = presetId;
     currentAiEditIndex = -1;
     renderAiPromptChips(presetId, -1);
-    el.selectedMesh = null;
     el.selectedMeshes = [];
     el.editHistory = [];
     el.__tlAiHistory = [];
@@ -2159,7 +2158,7 @@ for (let t = 0; t < 5; t++) {
     inspNorm.textContent = `[${hit.normal.map(n => n.toFixed(2)).join(", ")}]`;
     inspDist.textContent = `${hit.distance.toFixed(3)}m`;
     meshBadge.textContent = `Selected: ${hit.meshName}`;
-    el.selectedMesh = hit.meshName;
+    el.selectedMeshes = hit.meshName ? [hit.meshName] : [];
   });
 
   el.addEventListener("camera-change", (e) => {
@@ -3163,7 +3162,7 @@ for (let t = 0; t < 5; t++) {
 
     // Sync target mesh selection pill with viewport clicks
     function syncSelectionChip() {
-      const selected = el.selectedMesh;
+      const selected = el.selectedMeshes.join(", ");
       if (selected) {
         aiSelectionLabel.textContent = `Target: ${selected}`;
         aiSelectionChip.hidden = false;
@@ -3177,7 +3176,6 @@ for (let t = 0; t < 5; t++) {
     });
 
     aiClearSelectionBtn?.addEventListener("click", () => {
-      el.selectedMesh = null;
       el.selectedMeshes = [];
       meshBadge.textContent = "Click sub-mesh to pick";
       inspName.textContent = "None";
@@ -3206,8 +3204,8 @@ for (let t = 0; t < 5; t++) {
       el.__tlAiSource = codeEditor.value;
       aiSendBtn.disabled = true;
       setAiStatus(
-        el.selectedMesh
-          ? `Editing "${el.selectedMesh}" & validating in sandbox…`
+        el.selectedMeshes.length
+          ? `Editing "${el.selectedMeshes.join(", ")}" & validating in sandbox…`
           : "Generating & validating Three.js edit in sandbox…"
       );
       try {

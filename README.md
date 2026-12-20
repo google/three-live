@@ -314,7 +314,7 @@ quality never depends on the voice model.
 </three-live>
 ```
 
-*   `ai-select-on-tap`: tapping a mesh sets `selected-mesh` (tap again to
+*   `ai-select-on-tap`: tapping a mesh updates `selected-meshes` (tap again to
     clear), so "make this red" knows what "this" is.
 *   `ai-voice-button`: a mic button. With `ai-voice-url` it toggles a realtime
     voice conversation (`ai-voice-provider="ai-realtime"`, the default, for any

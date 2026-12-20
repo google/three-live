@@ -192,7 +192,7 @@ spatial attributes listed in the following table:
 | `<xr-live>` | `peer-name` | `string` (max `32` chars) | — | Local peer display name broadcast to room participants. |
 | `<xr-live>` | `peer-color` | `'#rrggbb'` | `'#38bdf8'` | Local peer 3D visor and laser ray tint color in `shared-room`. |
 | `<xr-live>` | `bloom` | `boolean \| string` | — | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
-| `<xr-live>` | `outline` | `boolean \| string` | — | Enables silhouette outlines on `selected-mesh` or nodes with `userData.xr.outline` (`outline="#38bdf8 0.03"`). |
+| `<xr-live>` | `outline` | `boolean \| string` | — | Enables silhouette outlines on `selected-meshes` or nodes with `userData.xr.outline` (`outline="#38bdf8 0.03"`). |
 | `<xr-live>` | `variant-name` | `string` | — | Active `KHR_materials_variants` product material variant name. |
 | `<xr-live>` | `splat-renderer` | `'auto' \| 'webgpu' \| 'hybrid' \| 'webgl2'` | `'auto'` | Gaussian Splatting execution mode when `xr-live-webgpu` is loaded (`'auto'` uses a 100% VRAM WebGPU `drawIndirect` overlay for pure-splat desktop scenes and a double-buffered `mapAsync` WebGL2 coprocessor during WebXR stereo sessions or mixed glTF + splat scenes). |
 | `<xr-live>` | `splat-quality` | `'normal' \| 'high'` | `'normal'` | Enables view-dependent Spherical Harmonics (degrees 1–3) on `.spz` Gaussian Splat clouds. |

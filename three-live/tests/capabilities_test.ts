@@ -651,7 +651,7 @@ async function runCapabilitiesTests(): Promise<void> {
   voiceLocalHost.capabilities = 'scripts';
   voiceLocalHost.setAttribute('ai-endpoint', 'https://llm.example.com/v1/chat');
   (voiceLocalHost as unknown as {viewer: unknown}).viewer = {
-    setSelectedMesh() {},
+    setSelectedMeshes() {},
     // The matcher indexes meshes with world bounds, so give it one primitive.
     meshes: [
       {

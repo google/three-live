@@ -173,8 +173,8 @@ constructor(
   /** Default unit (`auto`, `m`, `cm`, `mm`, `in`, `ft-in`) for `spatial-measure`. */
   var measureUnit: String = "auto"
 
-  /** Currently selected node index (used by `dimensions.showOnSelect`). */
-  var selectedNodeIndex: Int = -1
+  /** Currently selected node indices (used by `dimensions.showOnSelect`). */
+  var selectedNodeIndices: Set<Int> = emptySet()
 
   /**
    * Gaze-dwell activation mode: `"off"`, `"on"`, or `"auto"` (active when [stepGazeDwell]
@@ -840,7 +840,7 @@ constructor(
         cfg != null &&
           mb != null &&
           session.isEffectivelyVisible(dv.node) &&
-          (!cfg.showOnSelect || selectedNodeIndex == dv.node) &&
+          (!cfg.showOnSelect || dv.node in selectedNodeIndices) &&
           session.nodeWorldMatrix(dv.node, world)
       if (!show || cfg == null || mb == null) {
         if (dv.barMeshId >= 0) {

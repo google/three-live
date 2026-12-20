@@ -2729,7 +2729,6 @@ async function buildThreeLive() {
         'export interface PostProcessingViewerLike {',
         '  container?: HTMLElement | null;',
         '  meshes?: Array<any>;',
-        '  getSelectedMesh?: () => string;',
         '  getSelectedMeshes?: () => string[];',
         '}',
         'export interface PostProcessingThreeDeps {',
@@ -3070,11 +3069,12 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     // Ratcheted after Viewer Slim Tier 2 (+0.7 KB PR #374 solar/compileAsync;
-    // +2.3 KB PR B model byte LRU + two-layer PMREM/skybox LRU; still 1.7 KB
-    // under the <model-viewer> 284.3 KB gz ceiling). Raising it needs an
-    // explicit "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
+    // +2.3 KB PR B model byte LRU + two-layer PMREM/skybox LRU; +0.01 KB for
+    // `selected-meshes` single-name/JSON-array parser; still 1.3 KB under the
+    // <model-viewer> 284.3 KB gz ceiling). Raising it needs an explicit
+    // "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
     // shows per-module bytes.
-    {name: 'three-live-viewer.min.js', budgetKb: '283', noMangleBudgetKb: '286', noTerserBudgetKb: '293'},
+    {name: 'three-live-viewer.min.js', budgetKb: '284', noMangleBudgetKb: '286', noTerserBudgetKb: '293'},
     // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in

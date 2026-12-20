@@ -129,7 +129,7 @@ function hostElement() {
     sandbox: 'worker',
     sandboxLimits: null,
     scriptHandle: null,
-    selectedMesh: null,
+    selectedMeshes: [],
     failNextLoad: false,
     denyScripts: false,
     holdNextLoad: null as null | ((release: () => void) => void),

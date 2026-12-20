@@ -302,9 +302,13 @@ class XRSpatialFeaturesTest {
     assertEquals(1, f.dimensionCount)
     r.listener!!.onFrame(1.0 / 60, IDENTITY)
     assertTrue("showOnSelect hides dynamic meshes until selected", r.meshes.isEmpty())
-    f.selectedNodeIndex = 0
+    f.selectedNodeIndices = setOf(0)
     r.listener!!.onFrame(1.0 / 60, IDENTITY)
     // 1 batched bar mesh + 2 axis labels (x, y).
+    assertEquals(3, r.meshes.size)
+    // Multi-selection set containing node 0 keeps it visible; empty/other set hides it.
+    f.selectedNodeIndices = setOf(0, 99)
+    r.listener!!.onFrame(1.0 / 60, IDENTITY)
     assertEquals(3, r.meshes.size)
 
     var completed: String? = null
