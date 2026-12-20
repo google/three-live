@@ -21,6 +21,7 @@
  * tape measure that emits `measurecomplete`.
  */
 
+import {parseSelectedMeshes} from '../../selected-meshes';
 import {
   checkPluginCapability,
   type ThreeLivePlugin,
@@ -1033,7 +1034,10 @@ export class XRSpatialMeasureController {
     if (!Array.isArray(meshes)) return;
     const elemCfg = resolveSpatialMeasureConfig(element);
     const head = resolveHeadPose(viewer);
-    const selectedName = element?.getAttribute?.('selected-mesh') ?? null;
+    const selectedNames = Array.isArray(element?.selectedMeshes)
+      ? element.selectedMeshes
+      : parseSelectedMeshes(element?.getAttribute?.('selected-meshes'));
+    const selectedSet = selectedNames.length > 0 ? new Set<string>(selectedNames) : null;
     const isGrabbing = (m: unknown): boolean =>
       Boolean(element?.traitSystem?.isGrabbing?.(m));
 
@@ -1063,7 +1067,7 @@ export class XRSpatialMeasureController {
 
       const isSelected =
         isGrabbing(mesh) ||
-        Boolean(selectedName && mesh.name && mesh.name === selectedName);
+        Boolean(selectedSet && mesh.name && selectedSet.has(mesh.name));
       if (dims.showOnSelect && !isSelected) continue;
 
       seen.add(mesh);

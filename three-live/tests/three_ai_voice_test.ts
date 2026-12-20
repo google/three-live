@@ -97,7 +97,7 @@ function fakeElement(attrs: Record<string, string> = {}) {
     allowClientScripts: true,
     capabilities: 'scripts ai network microphone',
     sandbox: 'worker',
-    selectedMesh: null,
+    selectedMeshes: [],
     querySelector: (sel: string) =>
       sel.includes('text/three') ? {textContent: BASE} : null,
     getAttribute: (n: string) => attrs[n] ?? null,
@@ -413,7 +413,7 @@ async function run(): Promise<void> {
     const {el, events} = fakeElement();
     const {provider} = scripted([fenced(RED)]);
     el.aiProvider = provider;
-    el.selectedMesh = 'Roof';
+    el.selectedMeshes = ['Roof'];
     const t = fakeTransport();
     const mic = fakeMic();
     const sink = fakeSink();
@@ -691,7 +691,7 @@ async function run(): Promise<void> {
   {
     const {el, events} = fakeElement();
     el.aiProvider = scripted([fenced(RED)]).provider;
-    el.selectedMesh = 'Roof';
+    el.selectedMeshes = ['Roof'];
     const res = await el.startVoiceEdit({
       recognizer: recognizer('make it red', ['make', 'make it']),
       speak: false,
@@ -764,16 +764,16 @@ async function run(): Promise<void> {
     const {el, events} = fakeElement({'ai-select-on-tap': ''});
     el.fireEvent('meshclick', {meshName: 'Roof'});
     assert(
-      el.selectedMesh === 'Roof',
+      el.selectedMeshes.join(',') === 'Roof',
       'ai-select-on-tap selects the tapped mesh',
     );
     el.fireEvent('meshclick', {meshName: 'Roof'});
     assert(
-      el.selectedMesh === null,
+      el.selectedMeshes.length === 0,
       'Tapping the selected mesh again clears it',
     );
     el.fireEvent('meshclick', {meshName: ''});
-    assert(el.selectedMesh === null, 'Taps without a mesh name are ignored');
+    assert(el.selectedMeshes.length === 0, 'Taps without a mesh name are ignored');
     const sel = events
       .filter((e) => e.type === 'three-live-select')
       .map((e) => e.detail.mesh);
@@ -781,12 +781,12 @@ async function run(): Promise<void> {
     setSelectOnTap(el, false);
     el.fireEvent('meshclick', {meshName: 'Roof'});
     assert(
-      el.selectedMesh === null && el.listenerCount('meshclick') === 0,
+      el.selectedMeshes.length === 0 && el.listenerCount('meshclick') === 0,
       'setSelectOnTap(false) stops selecting',
     );
     const {el: plain} = fakeElement();
     plain.fireEvent('meshclick', {meshName: 'Roof'});
-    assert(plain.selectedMesh === null, 'Tap-to-select is off by default');
+    assert(plain.selectedMeshes.length === 0, 'Tap-to-select is off by default');
     plain.setSelectOnTap(true);
     plain.setSelectOnTap(true);
     assert(

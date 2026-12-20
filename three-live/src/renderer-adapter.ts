@@ -137,9 +137,8 @@ export interface WebSceneRenderer {
 
   // Picking & selection
   raycastFromScreenPoint(clientX: number, clientY: number): HitDetail | null;
-  setSelectedMesh(meshName: string): void;
   setSelectedMeshes(meshNames: readonly string[]): void;
-  getSelectedMesh(): string;
+  getSelectedMeshes(): string[];
 
   // Animations, variants & transforms
   getAvailableAnimations(): string[];

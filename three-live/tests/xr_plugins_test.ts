@@ -1690,7 +1690,7 @@ function testSpatialMeasure(): void {
   const viewer = {meshes: [chair] as unknown[]};
   const host: Record<string, any> = {
     hasAttribute: () => false,
-    getAttribute: (k: string) => (k === 'selected-mesh' ? host._sel : null),
+    getAttribute: (k: string) => (k === 'selected-meshes' ? host._sel : null),
     _sel: null as string | null,
   };
   const ctrl = new XRSpatialMeasureController();
@@ -1708,12 +1708,18 @@ function testSpatialMeasure(): void {
   const hostDisabled = {
     hasAttribute: (k: string) => k === 'spatial-measure',
     getAttribute: (k: string) =>
-      k === 'spatial-measure' ? 'none' : k === 'selected-mesh' ? 'chair' : null,
+      k === 'spatial-measure' ? 'none' : k === 'selected-meshes' ? '["chair","table"]' : null,
   };
   ctrl.update(viewer, hostDisabled);
   assert(
     viewer.meshes.length === 1,
     'spatial-measure="none" detaches per-node dimensions callouts',
+  );
+  host._sel = '["chair","other"]';
+  ctrl.update(viewer, host);
+  assert(
+    viewer.meshes.length === 5,
+    'showOnSelect attaches callouts when included in JSON array selected-meshes',
   );
   host._sel = null;
   ctrl.update(viewer, host);
@@ -4649,7 +4655,7 @@ async function testWebGL2StrictUniformsAndAlphaBlend(): Promise<void> {
   const glbData = parseGLB(scene.toGLB());
   const view = new ThreeJsView(containerStub, canvasStub, {autoStart: false});
   await view.loadGLBData(glbData);
-  view.setSelectedMesh('WallA');
+  view.setSelectedMeshes(['WallA']);
 
   const slotMgr = new XRSpatialSlotManager();
   const fakeSlotEl = {

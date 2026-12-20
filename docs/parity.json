@@ -502,9 +502,9 @@
       }
     },
     {
-      "id": "attr:selected-mesh",
+      "id": "attr:selected-meshes",
       "category": "attribute",
-      "name": "<three-live selected-mesh>",
+      "name": "<three-live selected-meshes>",
       "platforms": {
         "web": {
           "status": "supported",
@@ -512,11 +512,11 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SelectionAndPartIsolateTests.swift"
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SelectionAndPartIsolateTest.kt"
         }
       }
     },

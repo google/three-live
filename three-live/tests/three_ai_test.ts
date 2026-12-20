@@ -88,7 +88,7 @@ function fakeElement(opts: {allow?: boolean; selected?: string | null} = {}) {
     allowClientScripts: opts.allow ?? true,
     capabilities: (opts.allow ?? true) ? 'scripts ai network' : 'ai network',
     sandbox: 'worker',
-    selectedMesh: opts.selected ?? null,
+    selectedMeshes: opts.selected ? [opts.selected] : [],
     failNextExecute: false,
     querySelector: (sel: string) =>
       sel.includes('text/three') ? {textContent: BASE} : null,

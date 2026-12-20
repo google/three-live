@@ -130,7 +130,7 @@ function fakeElement(initialScript = '') {
     allowClientScripts: true,
     capabilities: 'scripts ai network remote_content',
     sandbox: 'worker',
-    selectedMesh: null,
+    selectedMeshes: [],
     viewer: {
       meshes: viewerMeshes,
       setSelectedMeshes() {},
@@ -689,9 +689,7 @@ async function runTests(): Promise<void> {
       provider: imgProvider,
     });
     assert(
-      imgRes.applied &&
-        el.selectedMesh === null &&
-        el.selectedMeshes.length === 0,
+      imgRes.applied && el.selectedMeshes.length === 0,
       'chaining step 1: compileFromImage applied and cleared stale selection from previous scene',
     );
 

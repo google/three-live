@@ -90,4 +90,33 @@ final class SelectionAndPartIsolateTests: XCTestCase {
     layersA.dispose()
     layersB.dispose()
   }
+
+  func testParseSelectedMeshesAndResolveNodeIndices() {
+    XCTAssertEqual(XRLiveRuntimeSession.parseSelectedMeshes(nil), [])
+    XCTAssertEqual(XRLiveRuntimeSession.parseSelectedMeshes("   "), [])
+    XCTAssertEqual(XRLiveRuntimeSession.parseSelectedMeshes("Bolt_A"), ["Bolt_A"])
+    XCTAssertEqual(XRLiveRuntimeSession.parseSelectedMeshes("Chair, Left"), ["Chair, Left"])
+    XCTAssertEqual(
+      XRLiveRuntimeSession.parseSelectedMeshes(#"["Bolt_A","Cover_Top","Bolt_A",""]"#),
+      ["Bolt_A", "Cover_Top"]
+    )
+    XCTAssertEqual(
+      XRLiveRuntimeSession.parseSelectedMeshes(#"["[Bracketed]"]"#),
+      ["[Bracketed]"]
+    )
+    XCTAssertEqual(XRLiveRuntimeSession.parseSelectedMeshes("[invalid"), [])
+    let many = "[" + (0..<80).map { #""M\#($0)""# }.joined(separator: ",") + "]"
+    XCTAssertEqual(
+      XRLiveRuntimeSession.parseSelectedMeshes(many).count,
+      XRLiveRuntimeSession.maxSelectedMeshes
+    )
+
+    let session = XRLiveRuntimeSession(gltf: Self.assemblyGltf)
+    XCTAssertEqual(session.resolveSelectedNodeIndices("Bolt_A"), [0])
+    XCTAssertEqual(
+      session.resolveSelectedNodeIndices(#"["Bolt_A","Missing","Cover_Top"]"#),
+      [0, 2]
+    )
+    XCTAssertEqual(session.resolveSelectedNodeIndices(""), [])
+  }
 }

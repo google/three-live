@@ -54,7 +54,7 @@ console.log('=== Starting Attribute Render Coalescing Tests ===');
   let pendingFrame: (() => void) | null = null;
 
   const state: Record<string, unknown> = {
-    selectedMesh: null,
+    selectedMeshes: [] as string[],
     exposure: null,
     adaptiveCfg: null,
     maxDpr: null,
@@ -70,8 +70,8 @@ console.log('=== Starting Attribute Render Coalescing Tests ===');
   };
 
   el.viewer = {
-    setSelectedMesh(name: string) {
-      state.selectedMesh = name;
+    setSelectedMeshes(names: readonly string[]) {
+      state.selectedMeshes = [...names];
     },
     setExposure(val: number | 'auto') {
       state.exposure = val;
@@ -145,7 +145,7 @@ console.log('=== Starting Attribute Render Coalescing Tests ===');
   el.setAttribute('mood', 'golden-hour');
   el.setAttribute('sun-azimuth', '210');
   el.setAttribute('daylight-lamps', 'on');
-  el.setAttribute('selected-mesh', 'Roof');
+  el.setAttribute('selected-meshes', '["Roof","Door"]');
   el.setAttribute('bloom', '0.8');
   el.setAttribute('shadow-maps', 'pcf');
   el.setAttribute('section-plane', 'y 1.2');
@@ -161,7 +161,10 @@ console.log('=== Starting Attribute Render Coalescing Tests ===');
   assert(state.mood === 'golden-hour', 'mood updated synchronously');
   assert(state.sunAzimuth === 210, 'sun-azimuth updated synchronously');
   assert(state.daylightLamps === 'on', 'daylight-lamps updated synchronously');
-  assert(state.selectedMesh === 'Roof', 'selected-mesh updated synchronously');
+  assert(
+    (state.selectedMeshes as string[]).join(',') === 'Roof,Door',
+    'selected-meshes updated synchronously',
+  );
   assert(state.shadowMaps === 'pcf', 'shadow-maps updated synchronously');
   assert(state.cutawayEnabled === false, 'cutaway updated synchronously');
   assert(

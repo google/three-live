@@ -92,8 +92,8 @@
     public var tapeMeasureEnabled: Bool = false
     /// Default unit (`"auto"`, `"m"`, `"cm"`, `"mm"`, `"in"`, `"ft-in"`) for `spatial-measure`.
     public var measureUnit: String = "auto"
-    /// Currently selected node index (used by `dimensions.showOnSelect`).
-    public var selectedNodeIndex: Int = -1
+    /// Currently selected node indices (used by `dimensions.showOnSelect`).
+    public var selectedNodeIndices: Set<Int> = []
     /// Gaze-dwell activation mode (`"off"`, `"on"`, `"auto"`).
     public var gazeDwellMode: String = "off"
     /// Default dwell duration in milliseconds (`250..10000`).
@@ -879,7 +879,7 @@
         let localBounds = resolvedNodeBounds(node)
         let show =
           cfg != nil && localBounds != nil && session.isEffectivelyVisible(node)
-          && (!(cfg?.showOnSelect ?? false) || selectedNodeIndex == node)
+          && (!(cfg?.showOnSelect ?? false) || selectedNodeIndices.contains(node))
         guard show, let cfg = cfg, let lb = localBounds else {
           dv.barEntity?.isEnabled = false
           for le in dv.labelEntities { le.isEnabled = false }

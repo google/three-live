@@ -2817,6 +2817,21 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Returns the index of the first node named [name], or `-1`. */
   fun nodeIndexOf(name: String): Int = nodeNames.indexOfFirst { it == name }
 
+  /**
+   * Resolves a `selected-meshes` attribute value (single literal mesh name or JSON array of names)
+   * into the matching set of node indices in this session.
+   */
+  fun resolveSelectedNodeIndices(raw: String?): Set<Int> {
+    val names = parseSelectedMeshes(raw)
+    if (names.isEmpty()) return emptySet()
+    val out = LinkedHashSet<Int>(names.size)
+    for (name in names) {
+      val idx = nodeIndexOf(name)
+      if (idx >= 0) out.add(idx)
+    }
+    return out
+  }
+
   /** Returns the parent node index of [nodeIndex], or `-1` when root or out of range. */
   fun nodeParentIndex(nodeIndex: Int): Int =
     if (nodeIndex in 0 until nodeCount) parent[nodeIndex] else -1
@@ -5132,6 +5147,36 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   companion object {
+    /** Maximum number of selected mesh names retained by [parseSelectedMeshes]. */
+    const val MAX_SELECTED_MESHES = 50
+
+    /**
+     * Parses a `selected-meshes` attribute value matching Web and iOS: empty/whitespace/null
+     * returns empty; a value whose trimmed form starts with `[` is parsed as a JSON array of
+     * strings (malformed JSON returns empty); any other value is kept as a single literal mesh
+     * name so spaces and commas remain lossless.
+     */
+    @JvmStatic
+    fun parseSelectedMeshes(raw: String?): List<String> {
+      if (raw == null) return emptyList()
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) return emptyList()
+      if (trimmed.startsWith("[")) {
+        val arr = MiniJson.asList(MiniJson.parseOrNull(raw)) ?: return emptyList()
+        val out = ArrayList<String>(arr.size.coerceAtMost(MAX_SELECTED_MESHES))
+        val seen = HashSet<String>()
+        for (item in arr) {
+          val s = (item as? String)?.take(200) ?: continue
+          if (s.isNotEmpty() && seen.add(s)) {
+            out.add(s)
+            if (out.size >= MAX_SELECTED_MESHES) break
+          }
+        }
+        return out
+      }
+      return listOf(raw.take(200))
+    }
+
     /** Maximum number of nodes permitted in a single behavior graph. */
     const val MAX_GRAPH_NODES = 1024
 

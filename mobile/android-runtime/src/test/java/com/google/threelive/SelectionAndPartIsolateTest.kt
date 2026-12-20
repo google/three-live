@@ -103,4 +103,38 @@ class SelectionAndPartIsolateTest {
     layersA.dispose()
     layersB.dispose()
   }
+
+  @Test
+  fun parseSelectedMeshesAndResolveNodeIndices() {
+    assertTrue(XRLiveRuntimeSession.parseSelectedMeshes(null).isEmpty())
+    assertTrue(XRLiveRuntimeSession.parseSelectedMeshes("   ").isEmpty())
+    assertEquals(listOf("Bolt_A"), XRLiveRuntimeSession.parseSelectedMeshes("Bolt_A"))
+    assertEquals(
+      listOf("Chair, Left"),
+      XRLiveRuntimeSession.parseSelectedMeshes("Chair, Left"),
+    )
+    assertEquals(
+      listOf("Bolt_A", "Cover_Top"),
+      XRLiveRuntimeSession.parseSelectedMeshes("""["Bolt_A","Cover_Top","Bolt_A",""]"""),
+    )
+    assertEquals(
+      listOf("[Bracketed]"),
+      XRLiveRuntimeSession.parseSelectedMeshes("""["[Bracketed]"]"""),
+    )
+    assertTrue(XRLiveRuntimeSession.parseSelectedMeshes("[invalid").isEmpty())
+    assertEquals(
+      XRLiveRuntimeSession.MAX_SELECTED_MESHES,
+      XRLiveRuntimeSession.parseSelectedMeshes(
+        (0 until 80).joinToString(prefix = "[", postfix = "]") { "\"M$it\"" }
+      ).size,
+    )
+
+    val session = XRLiveRuntimeSession(assemblyGltf)
+    assertEquals(setOf(0), session.resolveSelectedNodeIndices("Bolt_A"))
+    assertEquals(
+      setOf(0, 2),
+      session.resolveSelectedNodeIndices("""["Bolt_A","Missing","Cover_Top"]"""),
+    )
+    assertTrue(session.resolveSelectedNodeIndices("").isEmpty())
+  }
 }

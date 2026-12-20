@@ -111,8 +111,8 @@ async function runElementTests() {
     'observedAttributes contains field-of-view',
   );
   assert(
-    ThreeLiveElement.observedAttributes.includes('selected-mesh'),
-    'observedAttributes contains selected-mesh',
+    ThreeLiveElement.observedAttributes.includes('selected-meshes'),
+    'observedAttributes contains selected-meshes',
   );
   assert(
     ThreeLiveElement.observedAttributes.includes('ar'),
@@ -244,14 +244,47 @@ async function runElementTests() {
     'poster getter reads attribute',
   );
 
-  instance.selectedMesh = 'sole_accent';
+  instance.selectedMeshes = ['sole_accent'];
   assert(
-    attributes.get('selected-mesh') === 'sole_accent',
-    'selectedMesh setter updates attribute',
+    attributes.get('selected-meshes') === 'sole_accent',
+    'selectedMeshes setter writes single name verbatim',
   );
   assert(
-    instance.selectedMesh === 'sole_accent',
-    'selectedMesh getter reads attribute',
+    instance.selectedMeshes.join(',') === 'sole_accent',
+    'selectedMeshes getter reads single name',
+  );
+  instance.selectedMeshes = ['Chair, Left', 'Table Top'];
+  assert(
+    attributes.get('selected-meshes') === '["Chair, Left","Table Top"]',
+    'selectedMeshes setter serializes multiple names as JSON array',
+  );
+  assert(
+    instance.selectedMeshes.length === 2 &&
+      instance.selectedMeshes[0] === 'Chair, Left' &&
+      instance.selectedMeshes[1] === 'Table Top',
+    'selectedMeshes getter parses JSON array preserving commas and spaces',
+  );
+  instance.selectedMeshes = ['[Bracketed]'];
+  assert(
+    attributes.get('selected-meshes') === '["[Bracketed]"]' &&
+      instance.selectedMeshes[0] === '[Bracketed]',
+    'selectedMeshes round-trips single name starting with [ via JSON array',
+  );
+  attributes.set('selected-meshes', 'Single, With Comma');
+  assert(
+    instance.selectedMeshes.length === 1 &&
+      instance.selectedMeshes[0] === 'Single, With Comma',
+    'selectedMeshes preserves commas in a single literal attribute value',
+  );
+  attributes.set('selected-meshes', '[invalid');
+  assert(
+    instance.selectedMeshes.length === 0,
+    'selectedMeshes returns empty array on malformed JSON array',
+  );
+  instance.selectedMeshes = [];
+  assert(
+    !attributes.has('selected-meshes') && instance.selectedMeshes.length === 0,
+    'selectedMeshes setter removes attribute when empty',
   );
 
   instance.exposure = 1.75;
@@ -1260,7 +1293,7 @@ async function runElementTests() {
     bin: new ArrayBuffer(0),
   };
   (instance as any).viewer.loadGLBData = () => {};
-  (instance as any).viewer.setSelectedMesh = () => {};
+  (instance as any).viewer.setSelectedMeshes = () => {};
   await instance.loadModel(validMockGlb as any);
   assert(
     threeLoadDetail !== null &&

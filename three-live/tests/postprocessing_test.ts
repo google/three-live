@@ -255,7 +255,7 @@ async function run(): Promise<void> {
 
     container.setAttribute('outline-selected', '');
     container.setAttribute('outline-color', '#f43f5e');
-    view.setSelectedMesh('HeroCube');
+    view.setSelectedMeshes(['HeroCube']);
     view.render();
     assert(view.getActiveOutlineCount() === 1, 'outline-selected activates 1 outline for HeroCube');
 

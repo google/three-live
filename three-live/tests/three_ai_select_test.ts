@@ -102,7 +102,6 @@ function fakeElement(attrs: Record<string, string> = {}) {
     allowClientScripts: true,
     capabilities: 'scripts ai network microphone',
     sandbox: 'worker',
-    selectedMesh: null,
     viewer: {
       setSelectedMeshes: (names: readonly string[]) =>
         highlighted.push([...names]),
@@ -161,12 +160,12 @@ async function run(): Promise<void> {
         d1!.added.join() === 'Roof' &&
         d1!.source === 'voice' &&
         d1!.query === 'the roof' &&
-        el.selectedMesh === 'Roof',
-      'replace selects one mesh and mirrors selected-mesh',
+        el.selectedMeshes.join() === 'Roof',
+      'replace selects one mesh',
     );
     setSelection(el, ['Door', 'Roof'], {mode: 'add'});
     assert(
-      el.selectedMeshes.join() === 'Roof,Door' && el.selectedMesh === 'Roof',
+      el.selectedMeshes.join() === 'Roof,Door',
       'add keeps order and de-duplicates',
     );
     assert(
@@ -175,7 +174,7 @@ async function run(): Promise<void> {
     );
     setSelection(el, ['Roof', 'Chimney'], {mode: 'toggle'});
     assert(
-      el.selectedMeshes.join() === 'Door,Chimney' && el.selectedMesh === 'Door',
+      el.selectedMeshes.join() === 'Door,Chimney',
       'toggle flips membership',
     );
     setSelection(el, ['Door'], {mode: 'remove'});
@@ -186,7 +185,7 @@ async function run(): Promise<void> {
     );
     setSelection(el, null, {mode: 'clear'});
     assert(
-      el.selectedMeshes.length === 0 && el.selectedMesh === null,
+      el.selectedMeshes.length === 0,
       'clear empties the selection',
     );
     const sel = events.filter((e) => e.type === 'three-live-select');
@@ -202,10 +201,10 @@ async function run(): Promise<void> {
       el.selectedMeshes.join() === 'A,B',
       'the selectedMeshes setter cleans its input',
     );
-    el.selectedMesh = 'Lamp';
+    el.selectedMeshes = ['Lamp'];
     assert(
       getSelection(el).join() === 'Lamp',
-      'an external selected-mesh change wins',
+      'an external selectedMeshes change wins',
     );
     setSelection(
       el,

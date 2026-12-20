@@ -130,8 +130,8 @@ export interface EditSceneOptions {
   /** Provider override (defaults to `el.aiProvider`, then `ai-*` attributes). */
   readonly provider?: ThreeLiveAIProvider;
   /**
-   * Mesh name(s) the instruction refers to (defaults to `el.selectedMeshes`, then
-   * `el.selectedMesh`). Pass `null` or `[]` for no selection.
+   * Mesh name(s) the instruction refers to (defaults to `el.selectedMeshes`).
+   * Pass `null` or `[]` for no selection.
    */
   readonly selection?: string | readonly string[] | null;
   /** Script to edit (defaults to the element's current scene script). */
@@ -172,7 +172,6 @@ export interface AIEditableElement {
   }> | null;
   /** Domain kits requested by the host element's `kits` attribute. */
   scriptKits?: readonly string[];
-  selectedMesh?: string | null;
   selectedMeshes?: readonly string[];
   aiProvider?: ThreeLiveAIProvider;
   getAttribute?(name: string): string | null;
@@ -1031,9 +1030,7 @@ export async function editScene(
   const signal = ctrl.signal;
 
   const selected = normalizeSelection(
-    options.selection === undefined
-      ? (el.selectedMeshes ?? el.selectedMesh)
-      : options.selection,
+    options.selection === undefined ? el.selectedMeshes : options.selection,
   );
   // Kept as a string for one mesh so events and prompts stay as before.
   const selection = selected.length > 1 ? selected : (selected[0] ?? null);

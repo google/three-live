@@ -38,7 +38,7 @@ bundles and entry points.
   poster="/images/chair_poster.webp"
   camera-controls
   camera-orbit="30deg 70deg 3m"
-  selected-mesh="cushion"
+  selected-meshes="cushion"
   ar
   ar-modes="quick-look scene-viewer webxr"
   auto-rotate
@@ -84,7 +84,7 @@ bundles and entry points.
 | `generate-schema` | `boolean` | `three-live-viewer`+ | Adds Schema.org `3DModel` JSON-LD for `src` (and `ios-src`) to `<head>`. |
 | `animation-crossfade-duration` | `number` | `three-live-viewer`+ | Crossfade in milliseconds when `animation-name` changes (default `300`). |
 | `camera-fit-fill` | `number \| string` | `three-live-viewer`+ | Target viewport-fill fraction (`0.1`–`0.98`, percentage like `"72%"`, or `"auto"`) for perspective 8-corner AABB auto-framing whenever `camera-orbit` omits an explicit radius (respects FOV, aspect ratio, orbit angles, `camera-target`, and `boundsIgnore`). |
-| `selected-mesh` | `string` | `three-live-viewer`+ | Name of the sub-mesh to highlight. |
+| `selected-meshes` | `string` | `three-live-viewer`+ | Single sub-mesh name or JSON array of mesh names (e.g. `'["a","b"]'`) to highlight. |
 | `camera-controls` | `boolean` | `three-live-viewer`+ | Enables interactive orbit/pan/zoom camera controls (disabled by default unless `camera-controls` is present, matching `<model-viewer>`). |
 | `ar` | `boolean` | `three-live-viewer`+ | Enables the augmented reality launcher button. |
 | `ar-modes` | `string` | `three-live-viewer`+ | Space-delimited AR modes: `quick-look`, `scene-viewer`, `webxr`. |
@@ -109,7 +109,7 @@ bundles and entry points.
 | `tone-mapping` | `string` | `three-live-viewer`+ | Tone mapping mode: `"neutral"` (default, Khronos PBR Neutral), `"aces"` (ACES Filmic), `"agx"` (AgX Filmic), `"reinhard"`, or `"none"`. |
 | `variant-name` | `string` | `three-live-studio` | Active `KHR_materials_variants` product material variant name (e.g. `"Midnight Black"`). Also readable/writable via `viewer.variantName` and `viewer.availableVariants`. |
 | `bloom` | `boolean \| string` | `three-live-studio` | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
-| `outline` | `boolean \| string` | `three-live-studio` | Enables silhouette outlines on `selected-mesh`, nodes with `userData.xr.outline`, or all foreground meshes (`outline`, `outline="#38bdf8"`, or `outline="#38bdf8 0.025"`). |
+| `outline` | `boolean \| string` | `three-live-studio` | Enables silhouette outlines on `selected-meshes`, nodes with `userData.xr.outline`, or all foreground meshes (`outline`, `outline="#38bdf8"`, or `outline="#38bdf8 0.025"`). |
 | `autoplay` | `boolean` | `three-live-viewer`+ | Automatically starts keyframe animation playback on model load. |
 | `animation-name` | `string` | `three-live-viewer`+ | Name of specific glTF animation clip to play (defaults to first clip). |
 | `auto-rotate` | `boolean` | `three-live-viewer`+ | Turntable auto-rotation like `<model-viewer>`: after `auto-rotate-delay` (default `3000` ms) without interaction, the model spins about the camera target (the camera stays put). |
@@ -189,7 +189,7 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `max-camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `camera-fit-fill` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
-| `selected-mesh` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `selected-meshes` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `ar` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `ar-modes` | `ThreeLiveElement` (core) | ✓ | — | — |
 | `ar-scale` | `ThreeLiveElement` (core) | ✓ | — | — |
@@ -485,7 +485,7 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
     -   **Selection & Highlight Outlines (`outline` attribute or
         `mesh.userData.xr.outline`):** Inverted-hull and screen-space Sobel
         silhouette outlines (`{ color: '#38bdf8', thickness: 0.03 }`),
-        automatically highlighting `selected-mesh` or outlined nodes.
+        automatically highlighting `selected-meshes` or outlined nodes.
 -   **Distance-Based Level of Detail (`three-live/studio` / `lodPlugin`):**
     -   **`THREE.LOD` & `mesh.userData.xr.lod`:** Author multi-tier LOD groups
         via `const lod = new THREE.LOD(); lod.addLevel(highMesh, 0);

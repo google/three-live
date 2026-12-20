@@ -6443,10 +6443,6 @@ export class ThreeJsView implements WebSceneRenderer {
     return true;
   }
 
-  public setSelectedMesh(meshName: string): void {
-    this.setSelectedMeshes(meshName ? [meshName] : []);
-  }
-
   public setSelectedMeshes(names: readonly string[]): void {
     // Restore previous emissive highlights
     for (const [mat, color] of this.originalEmissives.entries()) {
@@ -6484,10 +6480,6 @@ export class ThreeJsView implements WebSceneRenderer {
     onPresent?: () => void;
   } | null {
     return getSharedRegistry().getWebGPUScenePassContext?.(this) ?? null;
-  }
-
-  public getSelectedMesh(): string {
-    return [...this.selectedMeshNames][0] || '';
   }
 
   public getSelectedMeshes(): string[] {

@@ -850,8 +850,8 @@ export interface ThreeLiveAttributes {
   'animation-crossfade-duration'?: number | string;
   /** Viewport-fill target (0.1..0.98, e.g. "0.72" or "72%", or "auto") for perspective AABB auto-framing when `camera-orbit` has no explicit radius. */
   'camera-fit-fill'?: number | string;
-  /** Sub-mesh name to highlight with interactive selection color. */
-  'selected-mesh'?: string;
+  /** Sub-mesh name or JSON array of mesh names to highlight with interactive selection color. */
+  'selected-meshes'?: string;
   /** Exposure / lighting multiplier (`number` or `'auto'` for eye adaptation; default: 1.0). */
   'exposure'?: number | string;
   /** Minimum automatic exposure clamp (`0.05..10.0`, default: `0.35`). */
@@ -894,7 +894,7 @@ export interface ThreeLiveAttributes {
   'bloom-radius'?: number | string;
   /** Declarative silhouette outline toggle or config. */
   'outline'?: boolean | string;
-  /** Highlight the currently `selected-mesh` with a silhouette outline. */
+  /** Highlight the currently `selected-meshes` with a silhouette outline. */
   'outline-selected'?: boolean | string;
   /** Silhouette outline CSS hex color (default: "#38bdf8"). */
   'outline-color'?: string;

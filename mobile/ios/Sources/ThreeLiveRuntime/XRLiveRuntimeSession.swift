@@ -1856,6 +1856,50 @@ public final class XRLiveRuntimeSession {
     index >= 0 && index < nodes.count ? nodes[index].name : nil
   }
 
+  /// Maximum number of selected mesh names retained by `parseSelectedMeshes(_:)`.
+  public static let maxSelectedMeshes = 50
+
+  /// Parses a `selected-meshes` attribute value matching Web and Android: empty/whitespace/nil
+  /// returns `[]`; a value whose trimmed form starts with `[` is parsed as a JSON array of
+  /// strings (malformed JSON returns `[]`); any other value is kept as a single literal mesh
+  /// name so spaces and commas remain lossless.
+  public static func parseSelectedMeshes(_ raw: String?) -> [String] {
+    guard let raw else { return [] }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    if trimmed.hasPrefix("[") {
+      guard let data = raw.data(using: .utf8),
+        let arr = (try? JSONSerialization.jsonObject(with: data)) as? [Any]
+      else { return [] }
+      var out: [String] = []
+      var seen = Set<String>()
+      out.reserveCapacity(min(arr.count, maxSelectedMeshes))
+      for item in arr {
+        guard let str = item as? String else { continue }
+        let s = String(str.prefix(200))
+        if !s.isEmpty && seen.insert(s).inserted {
+          out.append(s)
+          if out.count >= maxSelectedMeshes { break }
+        }
+      }
+      return out
+    }
+    return [String(raw.prefix(200))]
+  }
+
+  /// Resolves a `selected-meshes` attribute value into the matching set of node indices.
+  public func resolveSelectedNodeIndices(_ raw: String?) -> Set<Int> {
+    let names = Self.parseSelectedMeshes(raw)
+    guard !names.isEmpty else { return [] }
+    var out = Set<Int>()
+    for name in names {
+      if let idx = nodeIndex(named: name) {
+        out.insert(idx)
+      }
+    }
+    return out
+  }
+
   /// The first node index with glTF name `name`.
   public func nodeIndex(named name: String) -> Int? { nodeIndexByName[name] }
 
