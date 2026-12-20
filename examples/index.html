@@ -195,7 +195,7 @@ limitations under the License.
       text-transform: uppercase; color: var(--text-muted);
     }
     .section-meta { font: 400 11px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: 0.06em; color: var(--text-muted); }
-    .env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+    .env-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
     a.env-card {
       display: flex; flex-direction: column; gap: 9px; padding: 18px 20px 20px; min-width: 0;
       background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
@@ -233,6 +233,7 @@ limitations under the License.
       .hero { grid-template-columns: 1fr; gap: 28px; }
       .hero-sub { max-width: 60ch; }
       .slide-media { max-height: 460px; }
+      .env-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 640px) {
       :root { --gutter: 16px; }
@@ -245,6 +246,7 @@ limitations under the License.
       .specs { grid-template-columns: 72px minmax(0, 1fr); margin-top: 22px; }
       .seg-label { font-size: 10.5px; }
       .catalog { margin-top: 32px; }
+      .env-grid { grid-template-columns: 1fr; }
       .llm-bar { margin-top: 32px; padding-bottom: 28px; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -360,18 +362,18 @@ limitations under the License.
       </div>
       <div class="env-grid">
         <a class="env-card" href="./studio/index.html">
-          <div class="card-top"><span class="card-tag">AetherUX · Web / iOS / Android</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <div class="card-top"><span class="card-tag">Web · iOS · Android</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
           <h3><span class="tag-code">&lt;three-live&gt;</span> 3D Studio</h3>
           <p>Interactive viewer &amp; AI editor with Direct API, coding-agent bridge, layers, walk &amp; solar controls</p>
         </a>
         <a class="env-card" href="./three/index.html">
-          <div class="card-top"><span class="card-tag">Zero-Aether Quickstart</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <div class="card-top"><span class="card-tag">Standalone HTML</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
           <h3><span class="tag-code">&lt;three-live&gt;</span> HTML Quickstart</h3>
           <p>Minimal embeddable viewer with shared presets, CLI scene links &amp; 1-tap AR</p>
         </a>
         <a class="env-card" href="./xr/index.html">
           <div class="card-top"><span class="card-tag">6DoF WebXR + Physics</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
-          <h3><span class="tag-code">&lt;xr-live&gt;</span> Spatial XR</h3>
+          <h3><span class="tag-code">&lt;three-live&gt;</span> Spatial XR</h3>
           <p>6DoF WebXR, Splats, IK, Physics &amp; Gemini Live</p>
         </a>
         <a class="env-card" href="./kits/index.html">
