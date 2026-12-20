@@ -148,7 +148,9 @@ export default function StudioApp() {
 
   // Editing, selection, progress & versions
   const [selections, setSelections] = useState([]);
-  const [selectedMesh, setSelectedMesh] = useState('');
+  const [selectedMeshes, setSelectedMeshes] = useState('');
+  const [editSpeedMode, setEditSpeedMode] = useState('auto');
+  const [directPendingImage, setDirectPendingImage] = useState('');
   const [promptText, setPromptText] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [editSteps, setEditSteps] = useState([]);
@@ -309,6 +311,59 @@ export default function StudioApp() {
                 </HStack>
               )}
             </VStack>
+
+            {/* Edit speed routing (Tier 1 fast patch vs Tier 2 full rebuild) */}
+            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+              <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                SPEED
+              </Text>
+              <HStack style={{gap: '4px', alignItems: 'center'}}>
+                <Button
+                  className="studio-btn"
+                  style={editSpeedMode === 'auto' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'auto'})}>
+                  Auto
+                </Button>
+                <Button
+                  className="studio-btn"
+                  style={editSpeedMode === 'fast' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'fast'})}>
+                  Fast
+                </Button>
+                <Button
+                  className="studio-btn"
+                  style={editSpeedMode === 'full' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'full'})}>
+                  Full
+                </Button>
+              </HStack>
+            </HStack>
+
+            {/* Pending reference image chip for Direct API image-to-3D */}
+            {directPendingImage && (
+              <HStack
+                style={{
+                  backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  borderRadius: '10px',
+                  padding: '4px 10px',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                }}>
+                <Text style={{fontSize: '12px', color: '#bae6fd'}}>
+                  {'Image: ' + directPendingImage}
+                </Text>
+                <Button
+                  className="studio-btn"
+                  aria-label="Remove attached image"
+                  style={{backgroundColor: 'transparent', border: 'none', color: '#bae6fd', fontSize: '13px', padding: '0 2px'}}
+                  onClick={() => Aether.host('studio.clearPendingImage')}>
+                  ×
+                </Button>
+              </HStack>
+            )}
 
             {/* Prompt input */}
             <VStack style={{gap: '8px', width: '100%'}}>
@@ -708,6 +763,7 @@ export default function StudioApp() {
       {/* Full-bleed 3D Viewport */}
       <ThreeLive
         id="studio_viewport"
+        aria-label="Interactive 3D scene viewport"
         className="studio-viewport"
         style={{width: '100%', height: '100%'}}
         sceneSrc={modelUrl}
@@ -723,7 +779,7 @@ export default function StudioApp() {
         navigation={navigation}
         walkFov={walkFov + 'deg'}
         bookmarkName={activeBookmark}
-        selectedMesh={selectedMesh}
+        selectedMeshes={selectedMeshes}
         outlineSelected={true}
         outlineColor="#38bdf8"
         hiddenLayers={hiddenLayersStr}
@@ -759,6 +815,18 @@ export default function StudioApp() {
         onCameraChange={(e) => setLastCameraOrbit(e.orbit)}
         onNavigationChange={(e) => setNavigation(e.mode)}
         onBookmarkChange={(e) => setActiveBookmark(e.name)}
+        onEditResult={(e) =>
+          Aether.host('studio.onEditResult', {
+            revision: e.revision,
+            op: e.op,
+            status: e.status,
+            applied: e.applied,
+            undoDepth: e.undoDepth,
+            reclaimedBytes: e.reclaimedBytes,
+            error: e.error,
+            warningsJson: e.warningsJson,
+          })
+        }
       />
 
       {/* Loading curtain hiding progressive texture/shader hydration flicker */}
@@ -1249,17 +1317,41 @@ export default function StudioApp() {
             {backendMode === 'direct' && (
               <VStack style={{gap: '8px', width: '100%'}}>
                 <Text style={{fontSize: '12px', color: '#94a3b8'}}>
-                  Credentials stay on this device. Client-side Direct API patching lands in Milestone 4; for now, use a bridge or Copy Prompt.
+                  Credentials stay in browser storage on this device and are never sent to a bridge. Edit any opened .js or .glb directly via your LLM API.
                 </Text>
+                <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                  <Button
+                    className="studio-btn"
+                    style={directProvider === 'gemini' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'gemini'})}>
+                    Gemini
+                  </Button>
+                  <Button
+                    className="studio-btn"
+                    style={directProvider === 'openai' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'openai'})}>
+                    OpenAI
+                  </Button>
+                  <Button
+                    className="studio-btn"
+                    style={directProvider === 'anthropic' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'anthropic'})}>
+                    Anthropic
+                  </Button>
+                  <Button
+                    className="studio-btn"
+                    style={directProvider === 'openai-compatible' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'openai-compatible'})}>
+                    Custom
+                  </Button>
+                </HStack>
                 <Input
                   className="studio-input"
-                  placeholder="Provider (gemini, openai-compatible)"
-                  value={directProvider}
-                  onChange={(e) => setDirectProvider(e.target.value)}
-                />
-                <Input
-                  className="studio-input"
-                  placeholder="Endpoint URL (optional for Gemini)"
+                  placeholder={
+                    directProvider === 'openai-compatible'
+                      ? 'Endpoint URL (https://... or http://127.0.0.1:...)'
+                      : 'Endpoint URL override (optional)'
+                  }
                   value={directEndpoint}
                   onChange={(e) => setDirectEndpoint(e.target.value)}
                 />
@@ -1272,14 +1364,26 @@ export default function StudioApp() {
                 <Input
                   className="studio-input"
                   type="password"
-                  placeholder="API key (stored locally)"
+                  placeholder={
+                    directProvider === 'openai-compatible'
+                      ? 'API key (optional for local endpoints)'
+                      : 'API key (stored locally)'
+                  }
                   value={directApiKey}
                   onChange={(e) => setDirectApiKey(e.target.value)}
                 />
                 <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
                   <Button
                     className="studio-btn"
-                    style={CHIP_BTN_ACTIVE}
+                    style={{
+                      backgroundColor: '#38bdf8',
+                      color: '#0b1120',
+                      border: 'none',
+                      borderRadius: '10px',
+                      padding: '7px 14px',
+                      fontSize: '13px',
+                      fontWeight: '600',
+                    }}
                     onClick={() => Aether.host('studio.saveDirectSettings')}>
                     Save Locally
                   </Button>

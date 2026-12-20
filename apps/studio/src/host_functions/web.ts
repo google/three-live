@@ -27,6 +27,56 @@ let lastViewerConfig = null;
 let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
 let lastPointerDown = null;
 let lastMeshClickAt = 0;
+let pendingEditPromise = null;
+let pendingImage = null;
+let localVersions = [];
+let localNextVersionId = 1;
+let localPatchUndoDepth = 0;
+let activeDirectSource = '';
+
+const DIRECT_PROVIDER_DEFAULTS = {
+  gemini: {
+    label: 'Gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-2.5-flash',
+    requiresKey: true,
+  },
+  openai: {
+    label: 'OpenAI',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    model: 'gpt-4o-mini',
+    requiresKey: true,
+  },
+  anthropic: {
+    label: 'Anthropic',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    model: 'claude-sonnet-4-20250514',
+    requiresKey: true,
+  },
+  'openai-compatible': {
+    label: 'Custom',
+    endpoint: '',
+    model: '',
+    requiresKey: false,
+  },
+};
+
+const TIER2_CUES =
+  /\b(move|shift|slide|reposition|relocate|resize|scale\s+whole|rescale|reshape|restructure|refactor|rewrite|rebuild|regenerate|redesign|re-?layout|layout|multi-?file|from\s+pdf|from\s+image|from\s+plan|floor\s*plan|entire|whole\s+scene|all\s+rooms|all\s+walls|rotate\s+the\s+building|import|animation|animate|keyframes|interactivity|wireframe|elevation|section)\b/i;
+const TIER1_REMOVE_CUES = /\b(remove|delete|hide|erase|strip|drop|clear)\b/i;
+const TIER1_ADD_CUES = /\b(add|place|put|insert|spawn|set\s+down)\b/i;
+const TIER1_REPLACE_CUES =
+  /\b(replace|swap|recolor|repaint|paint|tint|change\s+color|make\s+.{1,40}\s+(red|blue|green|white|black|gray|grey|brown|yellow|orange|purple|pink|gold|silver|brass|copper|bronze|chrome|steel|wood|oak|walnut|concrete|asphalt|brick|marble|stone|glass|matte|glossy|darker|lighter|brighter))\b/i;
+
+const TIER1_PATCH_SYSTEM_PROMPT = [
+  'You generate a single compact JSON sub-node patch for a live Three-Live 3D scene.',
+  'Reply with ONLY a single JSON object (no markdown prose outside the JSON).',
+  'Supported schemas:',
+  '1) Remove: {"op":"remove","target":"MeshName","summary":"short summary"} (or "targets":["A","B"]).',
+  '2) Append: {"op":"append","parent":"OptionalParent","transform":{"translation":[0,0,0],"scale":[1,1,1]},"code":"...","summary":"short summary"}.',
+  '3) Replace: {"op":"replace","target":"MeshName","preserveTransform":true,"preserveTargetName":true,"code":"...","summary":"short summary"}.',
+  'Rules for "code": use only pre-defined globals THREE and scene; call scene.add(...) for the new Mesh or Group; no imports, renderer, DOM, network, or timers; meters (+Y up).',
+].join('\n');
 
 const VIEWER_ATTR_MAP = {
   renderer: 'renderer',
@@ -142,26 +192,48 @@ function applyCameraAttrs(cam, el) {
   if (cam.maxOrbit) target.setAttribute('max-camera-orbit', String(cam.maxOrbit));
 }
 
-function clearSelection() {
-  const prev = read('selections', []);
-  const hadSel = Array.isArray(prev) && prev.length > 0;
-  const hadMesh = Boolean(read('selectedMesh', ''));
-  if (!hadSel && !hadMesh) return false;
+function serializeSelectedMeshes(selections) {
+  const names = [];
+  if (Array.isArray(selections)) {
+    for (const s of selections) {
+      const m = typeof s === 'string' ? s : s && typeof s.mesh === 'string' ? s.mesh : '';
+      if (m && !names.includes(m)) names.push(m.slice(0, 200));
+      if (names.length >= 50) break;
+    }
+  }
+  if (names.length === 0) return '';
+  return names.length === 1 && names[0].trim()[0] !== '[' ? names[0] : JSON.stringify(names);
+}
+
+function applySelection(next) {
+  const encoded = serializeSelectedMeshes(next);
   batch(() => {
-    write('selections', []);
-    write('selectedMesh', '');
+    write('selections', next);
+    write('selectedMeshes', encoded);
   });
   const tl = document.querySelector('three-live');
   if (tl) {
-    tl.removeAttribute('selected-mesh');
-    if (tl.viewer && typeof tl.viewer.setSelectedMesh === 'function') {
-      try {
-        tl.viewer.setSelectedMesh('');
-      } catch {
-        // Ignore.
+    if (!encoded) {
+      tl.removeAttribute('selected-meshes');
+      if (typeof tl.setSelectedMeshes === 'function') {
+        try {
+          tl.setSelectedMeshes([]);
+        } catch {
+          // Ignore.
+        }
       }
+    } else if (tl.getAttribute('selected-meshes') !== encoded) {
+      tl.setAttribute('selected-meshes', encoded);
     }
   }
+}
+
+function clearSelection() {
+  const prev = read('selections', []);
+  const hadSel = Array.isArray(prev) && prev.length > 0;
+  const hadMesh = Boolean(read('selectedMeshes', ''));
+  if (!hadSel && !hadMesh) return false;
+  applySelection([]);
   return true;
 }
 
@@ -279,15 +351,59 @@ function computeSunHours(latDeg, lonDeg, tzHours, isoDate) {
   };
 }
 
+function isLoopbackUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    const h = u.hostname.toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.endsWith('.localhost');
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedDirectEndpoint(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && isLoopbackUrl(u.href);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDirectProvider(raw) {
+  const s = String(raw || 'gemini').trim().toLowerCase();
+  if (s === 'gemini' || s === 'openai' || s === 'anthropic' || s === 'openai-compatible') return s;
+  if (s === 'custom') return 'openai-compatible';
+  return 'gemini';
+}
+
+function getDirectConfig() {
+  const provider = normalizeDirectProvider(read('directProvider', 'gemini'));
+  const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
+  const endpoint = String(read('directEndpoint', '')).trim() || def.endpoint;
+  const model = String(read('directModel', '')).trim() || def.model;
+  const apiKey = String(read('directApiKey', '')).trim();
+  return {provider, label: def.label, endpoint, model, apiKey, requiresKey: def.requiresKey};
+}
+
+function isDirectConfigured(cfg) {
+  const c = cfg || getDirectConfig();
+  if (!c.endpoint || !isAllowedDirectEndpoint(c.endpoint)) return false;
+  if (c.requiresKey && !c.apiKey) return false;
+  return true;
+}
+
 function updateBackendStatus() {
   const mode = String(read('backendMode', 'bridge'));
   const connected = Boolean(read('bridgeConnected', false));
   const agent = String(read('bridgeAgent', ''));
   const url = normalizeBaseUrl(read('bridgeUrl', ''));
   if (mode === 'direct') {
-    const hasKey = Boolean(String(read('directApiKey', '')).trim());
-    write('backendDotColor', hasKey ? '#38bdf8' : '#94a3b8');
-    write('backendStatusLabel', hasKey ? 'Direct API' : 'Direct API (key needed)');
+    const cfg = getDirectConfig();
+    const ready = isDirectConfigured(cfg);
+    write('backendDotColor', ready ? '#38bdf8' : '#94a3b8');
+    write('backendStatusLabel', ready ? 'Direct · ' + cfg.label : 'Direct API (setup)');
   } else if (mode === 'offline') {
     write('backendDotColor', '#94a3b8');
     write('backendStatusLabel', 'Offline');
@@ -479,6 +595,8 @@ function applyProject(project, base, preserveView) {
         if (cam.target) write('pinnedCameraTarget', cam.target);
       }
       if (prevModelUrl !== resolvedGlb) {
+        localPatchUndoDepth = 0;
+        activeDirectSource = '';
         write('isLoadingModel', true);
         write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '...');
       }
@@ -501,14 +619,15 @@ async function connectBridge(rawUrl, silent) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const health = await res.json();
     if (!health || health.ok !== true) throw new Error('Unexpected health response');
+    const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
     batch(() => {
       write('bridgeConnected', true);
       write('bridgeRunner', String(health.runner || 'none'));
       write('bridgeAgent', String(health.agent || ''));
-      write('backendMode', 'bridge');
+      if (!preserveDirect) write('backendMode', 'bridge');
       write('bridgeError', '');
     });
-    savePref('backendMode', 'bridge');
+    if (!preserveDirect) savePref('backendMode', 'bridge');
     updateBackendStatus();
     const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
     if (pRes.ok) {
@@ -584,6 +703,7 @@ async function uploadOrOpenEntries(entries) {
       lastViewerConfig = null;
       applyViewerAttrs(null);
       clearSelection();
+      resetLocalVersions('patch', null, 'Initial model');
       batch(() => {
         write('inlineCode', '');
         write('modelUrl', uri);
@@ -609,6 +729,9 @@ async function uploadOrOpenEntries(entries) {
       showToast('Opened ' + name + ' locally');
     } else if (lower.endsWith('.js')) {
       const text = entry.file ? await entry.file.text() : await (await fetch(uri)).text();
+      clearSelection();
+      activeDirectSource = text;
+      resetLocalVersions('code', text, 'Initial script');
       batch(() => {
         write('modelUrl', '');
         write('inlineCode', text);
@@ -632,6 +755,26 @@ async function uploadOrOpenEntries(entries) {
         write('bookmarkNames', []);
       });
       showToast('Loaded ' + name + ' in local sandbox');
+    } else if (/\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+      const dataUrl = entry.file
+        ? await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Failed to read image'));
+            reader.readAsDataURL(entry.file);
+          })
+        : uri;
+      pendingImage = {name, dataUrl};
+      batch(() => {
+        write('directPendingImage', name);
+        write('drawerOpen', true);
+        write('activeTab', 'edit');
+      });
+      if (String(read('backendMode', 'bridge')) === 'direct') {
+        showToast('Attached ' + name + ' — describe the 3D scene and press Send');
+      } else {
+        showToast('Attached ' + name + ' (switch AI Backend to Direct API or connect a bridge)');
+      }
     } else {
       showToast('Connect a local bridge to use reference files like ' + name);
     }
@@ -721,6 +864,446 @@ function handleSseEvent(ev, base) {
   }
 }
 
+function syncLocalVersionsUi(activeId) {
+  const mapped = localVersions.map((v) => ({
+    id: v.id,
+    label: v.label,
+    summary: v.summary,
+    glbUrl: '',
+    active: v.id === activeId,
+  }));
+  const idx = mapped.findIndex((v) => v.active);
+  batch(() => {
+    write('versions', mapped);
+    write('activeVersionId', activeId || '');
+    write('canUndo', idx > 0 || localPatchUndoDepth > 0);
+  });
+}
+
+function resetLocalVersions(kind, code, summary) {
+  localNextVersionId = 1;
+  localPatchUndoDepth = 0;
+  const id = 'v' + localNextVersionId++;
+  localVersions = [{id, label: id, summary: summary || 'Initial', kind, code: code ?? null}];
+  syncLocalVersionsUi(id);
+}
+
+function pushLocalVersion(kind, code, summary) {
+  if (localVersions.length === 0) {
+    resetLocalVersions(kind, code, summary);
+    return localVersions[0];
+  }
+  const activeId = String(read('activeVersionId', ''));
+  const idx = localVersions.findIndex((v) => v.id === activeId);
+  if (idx >= 0 && idx < localVersions.length - 1) {
+    localVersions = localVersions.slice(0, idx + 1);
+  }
+  const id = 'v' + localNextVersionId++;
+  const rec = {id, label: id, summary: String(summary || 'Edit').slice(0, 72), kind, code: code ?? null};
+  localVersions.push(rec);
+  syncLocalVersionsUi(id);
+  return rec;
+}
+
+function setEditStep(message, status) {
+  const steps = Array.isArray(read('editSteps', [])) ? read('editSteps', []).slice() : [];
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+  }
+  steps.push({id: String(steps.length + 1) + '-' + Date.now(), message, status});
+  write('editSteps', steps);
+}
+
+function updateRunningStep(message) {
+  const steps = Array.isArray(read('editSteps', [])) ? read('editSteps', []).slice() : [];
+  if (steps.length > 0 && steps[steps.length - 1].status === 'running') {
+    steps[steps.length - 1] = {...steps[steps.length - 1], message};
+    write('editSteps', steps);
+  }
+}
+
+function classifyEditTier(prompt, selections, mode, hasSource) {
+  const norm = String(mode || 'auto').toLowerCase();
+  if (norm === 'fast' || norm === 'patch') return 'tier1';
+  if (norm === 'full') return 'tier2';
+  if (!hasSource) return 'tier1';
+  const text = String(prompt || '').trim();
+  if (!text) return 'tier2';
+  const hasSel = Array.isArray(selections) && selections.length > 0;
+  if (TIER2_CUES.test(text)) return 'tier2';
+  if (hasSel && TIER1_REMOVE_CUES.test(text)) return 'tier1';
+  if (hasSel && TIER1_REPLACE_CUES.test(text)) return 'tier1';
+  if (TIER1_ADD_CUES.test(text) && text.length <= 200) return 'tier1';
+  return 'tier2';
+}
+
+function buildDirectProvider(cfg, callbacks) {
+  const {provider, endpoint, model, apiKey} = cfg;
+  if (!isAllowedDirectEndpoint(endpoint)) {
+    throw new Error('Direct API endpoint must use https:// (or http:// on localhost).');
+  }
+  if (provider === 'anthropic') {
+    return {
+      async complete({messages, signal}) {
+        const systemParts = [];
+        const converted = [];
+        for (const m of messages || []) {
+          if (m.role === 'system') {
+            systemParts.push(typeof m.content === 'string' ? m.content : '');
+            continue;
+          }
+          if (Array.isArray(m.content)) {
+            const blocks = [];
+            for (const part of m.content) {
+              if (part.type === 'text') {
+                blocks.push({type: 'text', text: part.text});
+              } else if (part.type === 'image_url' && part.image_url && part.image_url.url) {
+                const match = String(part.image_url.url).match(/^data:([^;]+);base64,(.+)$/);
+                if (match) {
+                  blocks.push({
+                    type: 'image',
+                    source: {type: 'base64', media_type: match[1], data: match[2]},
+                  });
+                }
+              }
+            }
+            converted.push({role: m.role === 'assistant' ? 'assistant' : 'user', content: blocks});
+          } else {
+            converted.push({role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '')});
+          }
+        }
+        const headers = {
+          'Content-Type': 'application/json',
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        };
+        if (apiKey) headers['x-api-key'] = apiKey;
+        const body = {
+          model: model || DIRECT_PROVIDER_DEFAULTS.anthropic.model,
+          max_tokens: 8192,
+          messages: converted,
+        };
+        if (systemParts.length) body.system = systemParts.join('\n\n');
+        const res = await fetch(endpoint, {method: 'POST', headers, body: JSON.stringify(body), signal});
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error('Anthropic HTTP ' + res.status + ': ' + errText.slice(0, 240));
+        }
+        const json = await res.json();
+        const out = (Array.isArray(json.content) ? json.content : [])
+          .filter((b) => b && b.type === 'text')
+          .map((b) => b.text)
+          .join('');
+        return out;
+      },
+    };
+  }
+  const headers = {};
+  if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+  const bundle = window.ThreeLiveBundle;
+  if (bundle && typeof bundle.createAIChatProvider === 'function') {
+    return bundle.createAIChatProvider({
+      endpoint,
+      model: model || undefined,
+      headers,
+      stream: true,
+      onProgress: callbacks && callbacks.onProgress,
+      onStatus: callbacks && callbacks.onStatus,
+    });
+  }
+  return {
+    async complete({messages, signal}) {
+      const body = {messages, temperature: 0.2, stream: false};
+      if (model) body.model = model;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', ...headers},
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error('LLM HTTP ' + res.status + ': ' + errText.slice(0, 240));
+      }
+      const json = await res.json();
+      return String(json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content || '');
+    },
+  };
+}
+
+function parsePatchJson(rawText) {
+  let s = String(rawText || '').trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  const firstBrace = s.indexOf('{');
+  const lastBrace = s.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    s = s.slice(firstBrace, lastBrace + 1);
+  }
+  const parsed = JSON.parse(s);
+  if (!parsed || typeof parsed !== 'object') throw new Error('Patch response was not a JSON object');
+  const op = String(parsed.op || '').trim().toLowerCase();
+  if (op !== 'remove' && op !== 'append' && op !== 'replace') {
+    throw new Error('Unsupported patch op: ' + op);
+  }
+  parsed.op = op;
+  return parsed;
+}
+
+function dispatchSceneEdit(payloadObj) {
+  const rev = Number(read('editRevision', 0)) + 1;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (pendingEditPromise && pendingEditPromise.revision === rev) {
+        pendingEditPromise = null;
+        reject(new Error('Timed out waiting for viewer edit receipt'));
+      }
+    }, 30000);
+    pendingEditPromise = {
+      revision: rev,
+      resolve: (receipt) => {
+        clearTimeout(timer);
+        resolve(receipt);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    };
+    batch(() => {
+      write('editPayload', JSON.stringify(payloadObj));
+      write('editRevision', rev);
+    });
+  });
+}
+
+async function resolveCurrentSource() {
+  if (activeDirectSource && activeDirectSource.trim()) return activeDirectSource;
+  const inline = String(read('inlineCode', ''));
+  if (inline.trim()) return inline;
+  const connected = Boolean(read('bridgeConnected', false));
+  const entry = String(read('entryFile', '')).trim();
+  if (connected && entry) {
+    const base = normalizeBaseUrl(read('bridgeUrl', ''));
+    const url = apiUrl(base, '/files/' + entry.split('/').map(encodeURIComponent).join('/'));
+    const res = await fetch(url, {cache: 'no-store'});
+    if (res.ok) return await res.text();
+  }
+  return '';
+}
+
+async function runDirectEdit(prompt, selections, speedMode) {
+  const cfg = getDirectConfig();
+  if (!isDirectConfigured(cfg)) {
+    write('backendModalOpen', true);
+    showToast('Configure your Direct API provider, endpoint, and key first.');
+    return;
+  }
+  const tl = document.querySelector('three-live');
+  const bundle = window.ThreeLiveBundle;
+  if (!tl || !bundle) {
+    showToast('3D viewer is still initializing.');
+    return;
+  }
+
+  batch(() => {
+    write('isEditing', true);
+    write('editError', '');
+    write('editSteps', []);
+    write('editLogs', []);
+  });
+
+  const provider = buildDirectProvider(cfg, {
+    onProgress: (p) => {
+      if (p && p.chars > 0) {
+        updateRunningStep(
+          (p.phase === 'thinking' ? 'Thinking... ' : 'Generating... ') + p.chars + ' chars',
+        );
+      }
+    },
+    onStatus: (msg) => {
+      if (msg) {
+        const logs = Array.isArray(read('editLogs', [])) ? read('editLogs', []).slice() : [];
+        logs.push(String(msg));
+        if (logs.length > 10) logs.splice(0, logs.length - 10);
+        write('editLogs', logs);
+      }
+    },
+  });
+
+  try {
+    if (pendingImage && typeof bundle.compileFromImage === 'function') {
+      setEditStep('Generating 3D scene from ' + pendingImage.name + '...', 'running');
+      if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+      const result = await bundle.compileFromImage(tl, pendingImage.dataUrl, {
+        provider,
+        prompt,
+      });
+      if (!result || !result.applied) {
+        throw new Error((result && result.error) || 'Image-to-3D generation failed');
+      }
+      const imgName = pendingImage.name;
+      pendingImage = null;
+      activeDirectSource = result.code;
+      resetLocalVersions('code', result.code, 'From ' + imgName);
+      batch(() => {
+        write('directPendingImage', '');
+        write('title', imgName.replace(/\.[^.]+$/, ''));
+        write('modelFile', imgName.replace(/\.[^.]+$/, '') + '.js');
+        write('hasModel', true);
+        write('isEditing', false);
+        write('promptText', '');
+      });
+      setEditStep('Generated from image', 'done');
+      showToast('Generated 3D scene from ' + imgName);
+      return;
+    }
+
+    const source = await resolveCurrentSource();
+    const hasSource = Boolean(source && source.trim());
+    const hasModel = Boolean(read('hasModel', false));
+    const tier = classifyEditTier(prompt, selections, speedMode, hasSource);
+
+    if (tier === 'tier1' && hasModel) {
+      setEditStep('Planning fast patch...', 'running');
+      const selLines = selections.map(
+        (s) => '- ' + s.mesh + ' at (' + Number(s.hitX).toFixed(3) + ', ' + Number(s.hitY).toFixed(3) + ', ' + Number(s.hitZ).toFixed(3) + ')',
+      );
+      const userMsg = [
+        'Request: ' + prompt,
+        selLines.length ? 'Selected meshes:\n' + selLines.join('\n') : 'No mesh selected (whole scene).',
+      ].join('\n\n');
+      let patch = null;
+      let patchErr = null;
+      try {
+        const rawReply = await provider.complete({
+          messages: [
+            {role: 'system', content: TIER1_PATCH_SYSTEM_PROMPT},
+            {role: 'user', content: userMsg},
+          ],
+        });
+        patch = parsePatchJson(rawReply);
+      } catch (e) {
+        patchErr = e;
+      }
+
+      if (patch) {
+        setEditStep('Applying ' + patch.op + ' patch...', 'running');
+        const receipt = await dispatchSceneEdit({...patch, autoAccept: true});
+        if (receipt && receipt.applied) {
+          localPatchUndoDepth = Number(receipt.undoDepth) || localPatchUndoDepth + 1;
+          const summary = patch.summary || prompt.slice(0, 64);
+          if (read('bridgeConnected', false)) {
+            const base = normalizeBaseUrl(read('bridgeUrl', ''));
+            try {
+              const pRes = await fetch(apiUrl(base, '/project/patches'), {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({...patch, summary}),
+              });
+              if (pRes.ok) {
+                const pJson = await pRes.json();
+                if (pJson && pJson.project && Array.isArray(pJson.project.versions)) {
+                  const mapped = pJson.project.versions.map((v) => ({
+                    id: v.id,
+                    label: v.label || v.id,
+                    summary: v.summary || '',
+                    glbUrl: v.glbUrl ? apiUrl(base, v.glbUrl) : '',
+                    active: Boolean(v.active),
+                  }));
+                  const files = (Array.isArray(pJson.project.files) ? pJson.project.files : []).map((f) => ({
+                    path: f.path,
+                    name: f.name,
+                    kind: f.kind,
+                    bytes: f.bytes || 0,
+                    sizeLabel: formatBytes(f.bytes || 0),
+                    url: apiUrl(base, f.url),
+                  }));
+                  batch(() => {
+                    write('files', files);
+                    write('refFiles', files.filter((f) => f.kind === 'reference'));
+                    write('sourceFiles', files.filter((f) => f.kind === 'source'));
+                    write('versions', mapped);
+                    write('activeVersionId', pJson.project.activeVersionId || '');
+                    write('canUndo', mapped.findIndex((v) => v.active) > 0 || localPatchUndoDepth > 0);
+                  });
+                }
+              }
+            } catch {
+              // Keep live preview even if persistence fails; user still has undo.
+            }
+          } else {
+            pushLocalVersion('patch', null, summary);
+          }
+          if (patch.op === 'remove') {
+            const removed = new Set(
+              (Array.isArray(patch.targets) ? patch.targets : patch.target ? [patch.target] : []).map(String),
+            );
+            const curSels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
+            const remaining = curSels.filter((s) => !removed.has(String(s.mesh)));
+            if (remaining.length !== curSels.length) applySelection(remaining);
+          }
+          setEditStep('Applied fast patch', 'done');
+          batch(() => {
+            write('isEditing', false);
+            write('promptText', '');
+          });
+          showToast('Fast patch applied: ' + summary);
+          return;
+        }
+        patchErr = new Error((receipt && receipt.error) || 'Fast patch was rejected');
+      }
+
+      if (speedMode === 'fast' || !hasSource) {
+        throw patchErr || new Error('Fast patch failed');
+      }
+      setEditStep('Falling back to full edit...', 'running');
+    }
+
+    if (!hasSource) {
+      throw new Error('Open a .js scene script for full edits, or switch Speed to Fast for .glb patches.');
+    }
+
+    if (typeof bundle.editScene !== 'function') {
+      throw new Error('three-live-ai editScene unavailable in viewer bundle');
+    }
+    setEditStep('Editing scene via ' + cfg.label + '...', 'running');
+    if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+    const cam = captureLiveCamera();
+    const result = await bundle.editScene(tl, prompt, {
+      provider,
+      source,
+      selection: selections.map((s) => s.mesh),
+    });
+    if (!result || !result.applied) {
+      throw new Error((result && result.error) || 'Scene edit failed validation');
+    }
+    activeDirectSource = result.code;
+    if (!read('bridgeConnected', false)) {
+      if (localVersions.length === 0) resetLocalVersions('code', source, 'Initial script');
+      pushLocalVersion('code', result.code, prompt.slice(0, 64));
+    }
+    // Note: editScene() already hot-swapped result.code into `tl` — do not
+    // overwrite modelUrl/inlineCode attributes here or Aether will clear `src`
+    // and trigger a redundant recompile.
+    batch(() => {
+      if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
+      if (cam.target) write('pinnedCameraTarget', cam.target);
+      write('hasModel', true);
+      write('isEditing', false);
+      write('promptText', '');
+    });
+    setEditStep('Updated scene', 'done');
+    showToast('Scene updated via ' + cfg.label);
+  } catch (err) {
+    setEditStep('Failed', 'error');
+    batch(() => {
+      write('isEditing', false);
+      write('editError', err && err.message ? err.message : String(err));
+    });
+  }
+}
+
 export default {
   'studio.init': {
     run: () => {
@@ -737,6 +1320,7 @@ export default {
         write('directEndpoint', loadPref('directEndpoint', ''));
         write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
         write('directApiKey', loadPref('directApiKey', ''));
+        write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
         write('arAvailable', isMobileUa);
         write('timeOfDayLabel', formatHour(read('timeOfDay', 10.5)));
       });
@@ -966,14 +1550,71 @@ export default {
     },
   },
 
+  'studio.selectDirectProvider': {
+    run: ({args}) => {
+      const provider = normalizeDirectProvider(args && args.provider);
+      const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
+      batch(() => {
+        write('directProvider', provider);
+        write('directModel', def.model);
+        if (provider !== 'openai-compatible') write('directEndpoint', '');
+      });
+      updateBackendStatus();
+    },
+  },
+
   'studio.saveDirectSettings': {
     run: () => {
-      savePref('directProvider', read('directProvider', 'gemini'));
-      savePref('directEndpoint', read('directEndpoint', ''));
-      savePref('directModel', read('directModel', 'gemini-2.5-flash'));
+      const provider = normalizeDirectProvider(read('directProvider', 'gemini'));
+      const endpoint = String(read('directEndpoint', '')).trim();
+      if (endpoint && !isAllowedDirectEndpoint(endpoint)) {
+        showToast('Endpoint must be https:// or http://localhost');
+        return;
+      }
+      savePref('directProvider', provider);
+      savePref('directEndpoint', endpoint);
+      savePref('directModel', read('directModel', DIRECT_PROVIDER_DEFAULTS[provider].model));
       savePref('directApiKey', read('directApiKey', ''));
+      write('backendMode', 'direct');
+      savePref('backendMode', 'direct');
       updateBackendStatus();
       showToast('Saved Direct API settings locally');
+    },
+  },
+
+  'studio.setEditSpeedMode': {
+    run: ({args}) => {
+      const raw = String((args && args.mode) || 'auto').toLowerCase();
+      const mode = raw === 'fast' || raw === 'full' ? raw : 'auto';
+      write('editSpeedMode', mode);
+      savePref('editSpeedMode', mode);
+    },
+  },
+
+  'studio.clearPendingImage': {
+    run: () => {
+      pendingImage = null;
+      write('directPendingImage', '');
+    },
+  },
+
+  'studio.onEditResult': {
+    run: ({args}) => {
+      const receipt = args || {};
+      if (typeof receipt.undoDepth === 'number' && receipt.undoDepth >= 0) {
+        localPatchUndoDepth = receipt.undoDepth;
+      }
+      if (pendingEditPromise) {
+        const pending = pendingEditPromise;
+        pendingEditPromise = null;
+        pending.resolve(receipt);
+      } else if (receipt.op && receipt.op !== 'undo') {
+        if (receipt.applied) {
+          showToast('Patch applied (' + receipt.op + ')');
+        } else if (receipt.error) {
+          showToast('Patch error: ' + receipt.error);
+        }
+      }
     },
   },
 
@@ -1011,14 +1652,20 @@ export default {
       if (read('isEditing', false)) return;
       const connected = Boolean(read('bridgeConnected', false));
       const mode = String(read('backendMode', 'bridge'));
+      const selections = Array.isArray(read('selections', [])) ? read('selections', []) : [];
+      const speedMode = String(read('editSpeedMode', 'auto'));
+      if (mode === 'direct') {
+        await runDirectEdit(prompt, selections, speedMode);
+        return;
+      }
       if (mode !== 'bridge' || !connected) {
         write('backendModalOpen', true);
-        showToast('Connect a local bridge to run edits, or use Copy Prompt.');
+        showToast('Connect a bridge, configure Direct API, or use Copy Prompt.');
         return;
       }
       const base = normalizeBaseUrl(read('bridgeUrl', ''));
-      const selections = Array.isArray(read('selections', [])) ? read('selections', []) : [];
       const first = selections[0] || null;
+      const cam = captureLiveCamera();
       const payload = {
         prompt,
         selection: selections.map((s) => ({
@@ -1030,12 +1677,12 @@ export default {
         })),
         hitPoint: first ? {x: first.hitX, y: first.hitY, z: first.hitZ} : null,
         camera: {
-          orbit: captureLiveCamera().orbit || String(read('lastCameraOrbit', '')),
-          target: captureLiveCamera().target || '',
+          orbit: cam.orbit || String(read('lastCameraOrbit', '')),
+          target: cam.target || '',
           navigation: String(read('navigation', 'orbit')),
           bookmark: String(read('activeBookmark', '')),
         },
-        mode: 'auto',
+        mode: speedMode === 'fast' ? 'patch' : speedMode,
       };
 
       if (activeUnsub) {
@@ -1117,14 +1764,59 @@ export default {
     run: async ({args}) => {
       const versionId = String((args && args.versionId) || '');
       if (!versionId) return;
+      if (!read('bridgeConnected', false)) {
+        const idx = localVersions.findIndex((v) => v.id === versionId);
+        if (idx < 0) return;
+        const rec = localVersions[idx];
+        const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
+        if (rec.kind === 'code' && typeof rec.code === 'string') {
+          const cam = captureLiveCamera();
+          activeDirectSource = rec.code;
+          const tl = document.querySelector('three-live');
+          if (tl && typeof tl.executeScript === 'function') {
+            if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+            await tl.executeScript(rec.code);
+          } else {
+            write('inlineCode', rec.code);
+          }
+          batch(() => {
+            if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
+            if (cam.target) write('pinnedCameraTarget', cam.target);
+          });
+          syncLocalVersionsUi(rec.id);
+          showToast('Restored ' + rec.id);
+        } else if (rec.kind === 'patch' && curIdx > idx && localPatchUndoDepth > 0) {
+          const stepsBack = Math.min(curIdx - idx, localPatchUndoDepth);
+          for (let i = 0; i < stepsBack; i++) {
+            await dispatchSceneEdit({op: 'undo'});
+          }
+          localVersions = localVersions.slice(0, curIdx - stepsBack + 1);
+          syncLocalVersionsUi(localVersions[localVersions.length - 1].id);
+          showToast('Reverted to ' + localVersions[localVersions.length - 1].id);
+        }
+        return;
+      }
       const base = normalizeBaseUrl(read('bridgeUrl', ''));
+      const prevVersions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
+      const curIdx = prevVersions.findIndex((v) => v.active);
+      const targetIdx = prevVersions.findIndex((v) => v.id === versionId);
+      const prevUrl = String(read('modelUrl', ''));
       try {
         const res = await fetch(apiUrl(base, '/versions/' + encodeURIComponent(versionId) + '/restore'), {
           method: 'POST',
         });
         const data = await res.json();
         if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
-        if (data && data.project) applyProject(data.project, base, true);
+        if (data && data.project) {
+          const nextUrl = data.project.glbUrl ? apiUrl(base, data.project.glbUrl) : '';
+          if (localPatchUndoDepth > 0 && curIdx > targetIdx && targetIdx >= 0 && nextUrl === prevUrl) {
+            const stepsBack = Math.min(curIdx - targetIdx, localPatchUndoDepth);
+            for (let i = 0; i < stepsBack; i++) {
+              await dispatchSceneEdit({op: 'undo'});
+            }
+          }
+          applyProject(data.project, base, true);
+        }
         showToast('Restored ' + versionId);
       } catch (err) {
         showToast('Restore failed: ' + (err && err.message ? err.message : String(err)));
@@ -1133,7 +1825,21 @@ export default {
   },
 
   'studio.undoVersion': {
-    run: () => {
+    run: async () => {
+      if (!read('bridgeConnected', false)) {
+        const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
+        if (curIdx > 0 && localVersions[curIdx].kind === 'patch' && localPatchUndoDepth > 0) {
+          try {
+            await dispatchSceneEdit({op: 'undo'});
+            localVersions.pop();
+            syncLocalVersionsUi(localVersions[localVersions.length - 1].id);
+            showToast('Undid last patch');
+          } catch (err) {
+            showToast('Undo failed: ' + (err && err.message ? err.message : String(err)));
+          }
+          return;
+        }
+      }
       const versions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
       const idx = versions.findIndex((v) => v.active);
       if (idx > 0 && versions[idx - 1]) {
@@ -1280,15 +1986,7 @@ export default {
         // Plain click selects only the clicked mesh.
         next = [entry];
       }
-      const activeMesh = next.length ? next[next.length - 1].mesh : '';
-      batch(() => {
-        write('selections', next);
-        write('selectedMesh', activeMesh);
-      });
-      if (!activeMesh) {
-        const tl = document.querySelector('three-live');
-        if (tl) tl.removeAttribute('selected-mesh');
-      }
+      applySelection(next);
     },
   },
 
@@ -1303,15 +2001,7 @@ export default {
       const mesh = String((args && args.mesh) || '');
       const prev = Array.isArray(read('selections', [])) ? read('selections', []) : [];
       const next = prev.filter((s) => s.mesh !== mesh);
-      const activeMesh = next.length ? next[next.length - 1].mesh : '';
-      batch(() => {
-        write('selections', next);
-        write('selectedMesh', activeMesh);
-      });
-      if (!activeMesh) {
-        const tl = document.querySelector('three-live');
-        if (tl) tl.removeAttribute('selected-mesh');
-      }
+      applySelection(next);
     },
   },
 

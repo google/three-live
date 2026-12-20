@@ -13,7 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build Three-Live Studio (AetherUX static web bundle + portable IR).
+# Build Three-Live Studio (AetherUX static web bundle, portable IR, or native
+# Android / iOS harness).
 #
 # Resolution order for AetherUX:
 #   1. --aetherux <dir> or $AETHERUX_DIR
@@ -30,20 +31,28 @@ LOCK_FILE="$STUDIO_DIR/aetherux.lock.json"
 AETHERUX_DIR="${AETHERUX_DIR:-}"
 THREE_LIVE_DIST="${THREE_LIVE_DIST:-}"
 OUT_DIR="$STUDIO_DIR/dist"
+NATIVE_OUT_DIR="$STUDIO_DIR/.build/native"
+PLATFORM="web"
 MODE="production"
 BASE_PATH=""
 URL_STYLE="html"
 NO_AUDIT=0
 FETCH_AETHERUX=0
+LOCAL_ENGINE=0
+CLEAN_NATIVE=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --platform) PLATFORM="$2"; shift 2 ;;
+    --platform=*) PLATFORM="${1#*=}"; shift ;;
     --aetherux) AETHERUX_DIR="$2"; shift 2 ;;
     --aetherux=*) AETHERUX_DIR="${1#*=}"; shift ;;
     --three-live-dist) THREE_LIVE_DIST="$2"; shift 2 ;;
     --three-live-dist=*) THREE_LIVE_DIST="${1#*=}"; shift ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --out=*) OUT_DIR="${1#*=}"; shift ;;
+    --native-out) NATIVE_OUT_DIR="$2"; shift 2 ;;
+    --native-out=*) NATIVE_OUT_DIR="${1#*=}"; shift ;;
     --mode) MODE="$2"; shift 2 ;;
     --mode=*) MODE="${1#*=}"; shift ;;
     --base-path) BASE_PATH="$2"; shift 2 ;;
@@ -52,14 +61,21 @@ while [ "$#" -gt 0 ]; do
     --url-style=*) URL_STYLE="${1#*=}"; shift ;;
     --no-audit) NO_AUDIT=1; shift ;;
     --fetch-aetherux) FETCH_AETHERUX=1; shift ;;
+    --local-engine) LOCAL_ENGINE=1; shift ;;
+    --clean) CLEAN_NATIVE=1; shift ;;
     -h|--help)
-      sed -n '16,25p' "$0"
-      echo "Flags: --aetherux <dir> --three-live-dist <dir> --out <dir> --mode <dev|production> --base-path <p> --url-style <clean|html> --no-audit --fetch-aetherux"
+      sed -n '16,26p' "$0"
+      echo "Flags: --platform <web|android|ios> --aetherux <dir> --three-live-dist <dir> --out <dir> --native-out <dir> --mode <dev|production> --base-path <p> --url-style <clean|html> --no-audit --fetch-aetherux --local-engine --clean"
       exit 0
       ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$PLATFORM" in
+  web|android|ios) ;;
+  *) echo "Unsupported --platform '$PLATFORM'. Expected web, android, or ios." >&2; exit 2 ;;
+esac
 
 PINNED_REPO="$(python3 -c "import json; print(json.load(open('$LOCK_FILE'))['aetherux']['repo'])")"
 PINNED_REV="$(python3 -c "import json; print(json.load(open('$LOCK_FILE'))['aetherux']['rev'])")"
@@ -142,19 +158,22 @@ EOF
 chmod +x "$STAGER_SHIM"
 
 find_bundler() {
+  if [ -n "${AETHER_BUNDLER_BIN:-}" ] && [ -x "$AETHER_BUNDLER_BIN" ] && [ ! -d "$AETHER_BUNDLER_BIN" ]; then
+    echo "$AETHER_BUNDLER_BIN"
+    return 0
+  fi
+  local candidates=()
   for cand in \
     "$AETHERUX_DIR/bin/aether_bundler" \
-    "$AETHERUX_DIR/bazel-bin/tools/aether_bundler" \
-    "$AETHERUX_DIR/tools/aether_bundler"; do
+    "$AETHERUX_DIR/tools/aether_bundler" \
+    "$AETHERUX_DIR"/bazel-out/*/bin/tools/aether_bundler \
+    "$AETHERUX_DIR/bazel-bin/tools/aether_bundler"; do
     if [ -x "$cand" ] && [ ! -d "$cand" ]; then
-      echo "$cand"
-      return 0
+      candidates+=("$cand")
     fi
   done
-  local newest=""
-  newest="$(ls -t "$AETHERUX_DIR"/bazel-out/*/bin/tools/aether_bundler 2>/dev/null | head -n 1 || true)"
-  if [ -n "$newest" ] && [ -x "$newest" ]; then
-    echo "$newest"
+  if [ "${#candidates[@]}" -gt 0 ]; then
+    ls -t "${candidates[@]}" 2>/dev/null | head -n 1
     return 0
   fi
   return 1
@@ -194,6 +213,9 @@ export ESBUILD_BIN="$ESBUILD_PATH"
 export AETHER_RUNTIME_SRC="$AETHERUX_DIR/client/web/runtime/src"
 
 mkdir -p "$OUT_DIR"
+# Clear staged native_views and build cache so upgrades to @aether/three-live
+# (props, CSP directives, vendor bundles) are always picked up cleanly.
+rm -rf "$OUT_DIR/native_views" "$OUT_DIR/.aether_build_cache.json"
 
 ARGS=(
   --src "$STUDIO_DIR/src"
@@ -208,42 +230,64 @@ if [ "$NO_AUDIT" = "1" ]; then
   ARGS+=(--no-audit)
 fi
 
-echo "Building Three-Live Studio -> $OUT_DIR (mode=$MODE, aetherux=$AETHERUX_DIR)"
+echo "Building Three-Live Studio -> $OUT_DIR (platform=$PLATFORM, mode=$MODE, aetherux=$AETHERUX_DIR)"
 (cd "$STUDIO_DIR" && "$BUNDLER_BIN" "${ARGS[@]}")
 
-# Ensure optional self-registering v2.0.0 runtime add-ons (meshopt decoder,
-# solar/daylight lighting, planar mirrors) are staged and loaded before
-# three_live_view.js so compressed and deferred-texture GLBs decode offline.
-NV_DIR="$OUT_DIR/native_views/ThreeLive"
-if [ -d "$NV_DIR" ]; then
-  EXTRA_SCRIPTS=""
-  PREFIX="${BASE_PATH%/}/native_views/ThreeLive"
-  # Note: three-live-procedural is already bundled inside three-live-full.js;
-  # only load the external self-registering add-ons it excludes.
-  for bundle in three-live-meshopt.min.js three-live-lighting.min.js three-live-mirrors.min.js; do
-    if [ ! -f "$NV_DIR/$bundle" ] && [ -f "$THREE_LIVE_DIST/$bundle" ]; then
-      cp "$THREE_LIVE_DIST/$bundle" "$NV_DIR/$bundle"
-    fi
-    if [ -f "$NV_DIR/$bundle" ]; then
-      EXTRA_SCRIPTS="${EXTRA_SCRIPTS}<script src=\"${PREFIX}/${bundle}\" defer></script>"
-    fi
-  done
-  if [ -n "$EXTRA_SCRIPTS" ] && [ -f "$OUT_DIR/index.html" ]; then
-    python3 - "$OUT_DIR/index.html" "$PREFIX/web/three_live_view.js" "$EXTRA_SCRIPTS" <<'EOF'
-import sys
-html_path, marker_src, extra = sys.argv[1:4]
-html = open(html_path, encoding="utf-8").read()
-tag = f'<script src="{marker_src}" defer></script>'
-if tag in html and extra not in html:
-    html = html.replace(tag, extra + tag, 1)
-# Allow WebAssembly instantiation for three-live-meshopt.min.js without
-# permitting JS 'unsafe-eval'.
-csp_marker = "script-src 'self' "
-if "three-live-meshopt.min.js" in extra and csp_marker in html and "'wasm-unsafe-eval'" not in html:
-    html = html.replace(csp_marker, "script-src 'self' 'wasm-unsafe-eval' ", 1)
-open(html_path, "w", encoding="utf-8").write(html)
-EOF
+# Verify AetherUX SSR emitted 'wasm-unsafe-eval' (required by three-live-meshopt)
+# without JS 'unsafe-eval'. @aether/three-live >= 2.0.1 stages and loads
+# three-live-meshopt.min.js lazily; lighting, mirrors, and procedural plugins
+# are already bundled inside three-live-full.js.
+if [ -f "$OUT_DIR/index.html" ]; then
+  if ! grep -q "'wasm-unsafe-eval'" "$OUT_DIR/index.html"; then
+    echo "Warning: '$OUT_DIR/index.html' is missing 'wasm-unsafe-eval' in CSP. Rebuild aether_bundler from the pinned AetherUX revision ($PINNED_REV)." >&2
   fi
 fi
 
-echo "Done: $OUT_DIR"
+if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
+  mkdir -p "$NATIVE_OUT_DIR"
+  PREBUILD_ARGS=(
+    --prebuild "$STUDIO_DIR"
+    --mode "$MODE"
+  )
+  if [ "$CLEAN_NATIVE" = "1" ]; then
+    PREBUILD_ARGS+=(--clean)
+  fi
+  if [ "$LOCAL_ENGINE" = "1" ]; then
+    if [ "$PLATFORM" = "android" ] && [ -d "$REPO_ROOT/mobile" ]; then
+      PREBUILD_ARGS+=(--native-view-env "THREE_LIVE_ANDROID_DIR=$REPO_ROOT/mobile")
+    elif [ "$PLATFORM" = "ios" ] && [ -f "$REPO_ROOT/Package.swift" ]; then
+      PREBUILD_ARGS+=(--native-view-env "THREE_LIVE_IOS_DIR=$REPO_ROOT")
+    fi
+  fi
+  # Reuse prebuilt Aether native core libraries from AETHERUX_DIR/bazel-bin if present.
+  if [ "$PLATFORM" = "android" ]; then
+    CORE_SO="$AETHERUX_DIR/bazel-bin/client/core/android/libaether_client_core_shared.so"
+    if [ -f "$CORE_SO" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/client/core/android"
+      cp -f "$CORE_SO" "$NATIVE_OUT_DIR/client/core/android/libaether_client_core_shared.so"
+    fi
+  else
+    CORE_A="$AETHERUX_DIR/bazel-bin/client/core/ios/libaether_client_core_shared.a"
+    if [ -f "$CORE_A" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/client/core/ios"
+      cp -f "$CORE_A" "$NATIVE_OUT_DIR/client/core/ios/libaether_client_core_shared.a"
+    fi
+  fi
+  echo "Staging $PLATFORM harness -> $NATIVE_OUT_DIR/apps/studio/$PLATFORM"
+  AETHER_HOME="$AETHERUX_DIR" \
+  AETHER_OUT_ROOT="$NATIVE_OUT_DIR" \
+  AETHER_TARGET_PLATFORM="$PLATFORM" \
+  AETHER_TEMPLATES_DIR="$AETHERUX_DIR/apps/templates" \
+  AETHER_ASSETS_DIR="$AETHERUX_DIR/core/assets" \
+  python3 "$AETHERUX_DIR/tools/scaffolder.py" "${PREBUILD_ARGS[@]}"
+
+  if [ "$PLATFORM" = "android" ]; then
+    echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
+    echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."
+  else
+    echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
+    echo "Next (on macOS): build via 'xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
+  fi
+else
+  echo "Done: $OUT_DIR"
+fi

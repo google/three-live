@@ -18,7 +18,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {createBridgeServer, inspectGlbMetadata, safeResolve} from './server.mjs';
+import {classifyEditTier, createBridgeServer, inspectGlbMetadata, renderPatchSnippet, safeResolve} from './server.mjs';
 
 function makeMinimalGlb(gltfObj) {
   let json = Buffer.from(JSON.stringify(gltfObj), 'utf8');
@@ -321,6 +321,136 @@ test('failed agent emits error SSE event without advancing version', async () =>
     const proj = await (await fetch(srv.baseUrl + '/project')).json();
     assert.equal(proj.versions.length, 1);
     assert.equal(proj.activeVersionId, 'v1');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('classifyEditTier routes fast sub-node vs full rebuild edits', () => {
+  assert.equal(classifyEditTier({prompt: 'rewrite everything', mode: 'fast'}), 'tier1');
+  assert.equal(classifyEditTier({prompt: 'remove lamp', selection: [{mesh: 'Lamp'}], mode: 'full'}), 'tier2');
+  assert.equal(classifyEditTier({prompt: 'anything', hasSource: false}), 'tier1');
+  assert.equal(classifyEditTier({prompt: 'delete this', selection: [{mesh: 'Chair_1'}]}), 'tier1');
+  assert.equal(classifyEditTier({prompt: 'make the street concrete', selection: [{mesh: 'Street'}]}), 'tier1');
+  assert.equal(classifyEditTier({prompt: 'add a small potted plant'}), 'tier1');
+  assert.equal(classifyEditTier({prompt: 'move the garage 2m east and resize the roof'}), 'tier2');
+  assert.equal(classifyEditTier({prompt: 'rebuild entire floor plan from pdf'}), 'tier2');
+});
+
+test('renderPatchSnippet validates ops and produces valid JS blocks', () => {
+  assert.throws(() => renderPatchSnippet({op: 'noop'}));
+  assert.throws(() => renderPatchSnippet({op: 'remove'}));
+  assert.throws(() => renderPatchSnippet({op: 'append'}));
+
+  const rm = renderPatchSnippet({id: 'p1', op: 'remove', targets: ['Lamp_1', 'Lamp_2'], summary: 'drop lamps'});
+  assert.match(rm.snippet, /studio-patch: p1 \(remove\) drop lamps/);
+  assert.match(rm.snippet, /getObjectByName/);
+  assert.doesNotThrow(() => new Function('THREE', 'scene', rm.snippet));
+
+  const add = renderPatchSnippet({
+    id: 'p2',
+    op: 'append',
+    parent: 'Table',
+    transform: {translation: [1, 2, 3], scale: [2, 2, 2]},
+    code: 'scene.add(new THREE.Mesh());',
+  });
+  assert.doesNotThrow(() => new Function('THREE', 'scene', add.snippet));
+
+  const rep = renderPatchSnippet({
+    id: 'p3',
+    op: 'replace',
+    target: 'Cube',
+    preserveTransform: true,
+    code: 'scene.add(new THREE.Mesh());',
+  });
+  assert.doesNotThrow(() => new Function('THREE', 'scene', rep.snippet));
+});
+
+test('POST /project/patches persists src/patches.js, composes builds, and reverts on restore', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// base scene\nconst base = 1;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+
+  // Stub three-live-cli convert script that records the composed input file.
+  const capturedPath = path.join(projectDir, 'captured.txt');
+  const cliStub = path.join(projectDir, 'fake_cli.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const inFile = args[1];
+const outIdx = args.indexOf('-o');
+const outFile = args[outIdx + 1];
+fs.writeFileSync(${JSON.stringify(capturedPath)}, fs.readFileSync(inFile, 'utf8'));
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{ok:true}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67,0); h.writeUInt32LE(2,4); h.writeUInt32LE(20+jb.length,8); h.writeUInt32LE(jb.length,12); h.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(outFile, Buffer.concat([h, jb]));
+`,
+  );
+  // Agent that writes a STUDIO_PATCH_OUT_FILE instead of editing scene.js directly.
+  const agentCmd = `node -e "require('fs').writeFileSync(process.env.STUDIO_PATCH_OUT_FILE, JSON.stringify({op:'remove', target:'OldBox', summary:'drop old box'}));"`;
+
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'model.glb',
+    cliBin: cliStub,
+    runner: 'custom',
+    agentCmd,
+    agentLabel: 'Patch Agent',
+  });
+
+  try {
+    const health = await (await fetch(srv.baseUrl + '/health')).json();
+    assert.ok(health.capabilities.includes('patches'));
+
+    // 1. Direct POST /project/patches creates src/patches.js + v2 snapshot
+    const pRes = await fetch(srv.baseUrl + '/project/patches', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        op: 'append',
+        code: 'scene.add(new THREE.Mesh());',
+        summary: 'add mesh',
+      }),
+    });
+    assert.equal(pRes.status, 200);
+    const pJson = await pRes.json();
+    assert.equal(pJson.patchesFile, 'src/patches.js');
+    assert.equal(pJson.versionId, 'v2');
+    assert.equal(pJson.project.hasPatches, true);
+    assert.match(fs.readFileSync(path.join(projectDir, 'src', 'patches.js'), 'utf8'), /add mesh/);
+
+    // 2. Restore v1 removes src/patches.js cleanly
+    const rRes = await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'});
+    assert.equal(rRes.status, 200);
+    assert.equal(fs.existsSync(path.join(projectDir, 'src', 'patches.js')), false);
+
+    // 3. Agent writing STUDIO_PATCH_OUT_FILE emits SSE patch, persists src/patches.js, and composes build
+    const eRes = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: 'remove OldBox', mode: 'patch'}),
+    });
+    assert.equal(eRes.status, 202);
+    const {streamUrl} = await eRes.json();
+    const sseText = await (await fetch(srv.baseUrl + streamUrl)).text();
+    const events = sseText
+      .split('\n\n')
+      .filter((b) => b.startsWith('data: '))
+      .map((b) => JSON.parse(b.slice(6)));
+    assert.ok(events.some((e) => e.type === 'patch' && e.payload?.target === 'OldBox'));
+    assert.ok(events.some((e) => e.type === 'ready'));
+    const composed = fs.readFileSync(capturedPath, 'utf8');
+    assert.match(composed, /\/\/ base scene/);
+    assert.match(composed, /OldBox/);
+    // Ensure temporary composed file was cleaned up
+    const leftover = fs.readdirSync(projectDir).filter((f) => f.startsWith('.studio-composed-'));
+    assert.deepEqual(leftover, []);
   } finally {
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});

@@ -79,4 +79,8 @@ evals/scripts/*_repaired/
 apps/studio/dist/
 apps/studio/pages_dist/
 apps/studio/.aether/
+apps/studio/.build/
 apps/studio/aether.lock.json
+apps/studio/aether_native_views.d.ts
+apps/studio/aether_native_views.kt
+apps/studio/aether_native_views.swift

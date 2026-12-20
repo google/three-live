@@ -66,6 +66,7 @@ Supported runners: `none` (default), `claude-code`, `gemini-cli`, `codex`, and
 | `GET /health` | Reachability, runner/agent label, and capabilities. |
 | `GET /project` | Active `.glb` URL, metadata, files, versions, optional `checks`, and `exports`. |
 | `POST /project/files` | Upload reference files (PDFs/images), `.js` source, or `.glb` models. |
+| `POST /project/patches` | Append an accepted Tier 1 fast patch to `src/patches.js` and snapshot a new version. |
 | `POST /edit` | Start an edit; returns `202 { editId, streamUrl }`. |
 | `GET /edit/:id/stream` | SSE stream emitting `status`, `log`, `patch`, `ready`, or `error` (replays buffered events). |
 | `POST /versions/:id/restore` | Restore a snapshotted version and return its `.glb` URL. |
@@ -79,6 +80,87 @@ loaded scene or connected bridge declares the corresponding metadata:
 - **`Walk` + `FOV`**: shown only when the scene declares walkable surfaces or camera bookmarks.
 - **`Sun ▾`**: shown only when the scene declares solar metadata (`hasSolar`).
 - **`Checks` & extra `Exports`**: shown inside the `Files` tab when supplied by `--check-cmd` or `--export label=path`.
+
+## Direct LLM API mode (zero server)
+
+Open the **AI Backend** status pill inside the `Edit` drawer and choose
+**Direct API** to edit scenes directly from the browser with no bridge server:
+
+- Supported presets: **Gemini** (`gemini-2.5-flash` via OpenAI-compatible
+  endpoint), **OpenAI** (`gpt-4o-mini`), **Anthropic** (`claude-sonnet-4-20250514`,
+  sending `anthropic-dangerous-direct-browser-access: true`), and **Custom**
+  (any `https://` or loopback `http://127.0.0.1` / `localhost` OpenAI-compatible
+  endpoint such as Ollama, LM Studio, or vLLM; API key optional for local
+  endpoints).
+- Credentials stay strictly in on-device storage (`localStorage` on web,
+  `SharedPreferences` on Android) and are never sent to the bridge.
+- Drop any `.glb` (for fast sub-node patches), `.js` (for full script edits via
+  `three-live-ai` `editScene`), or reference image (`.png`/`.jpg`/`.webp` for
+  image-to-3D generation via `compileFromImage`).
+
+## Two-speed edit routing & `src/patches.js` sync
+
+The `SPEED` selector inside the `Edit` tab routes prompts across two tiers:
+
+- **Auto** (default): routes targeted removals, single-prop additions, and
+  material/replacement requests on selected meshes (or `.glb`-only scenes) to
+  **Tier 1**, and structural/multi-file/layout requests to **Tier 2**. If a Tier
+  1 patch is rejected while a `.js` source is available, Studio falls back to
+  Tier 2 automatically.
+- **Fast (Tier 1)**: asks for a compact JSON patch (`remove`, `append`, or
+  `replace`) and applies it live via `<three-live>` `edits` (`editPayload` /
+  `editRevision`) without a full rebuild. When a bridge is connected, accepted
+  patches are persisted to `src/patches.js` via `POST /project/patches` and
+  automatically composed into subsequent `three-live-cli convert` rebuilds
+  (and exposed to custom `--build-cmd` scripts via `STUDIO_PATCHES_FILE`).
+  Restoring an earlier version removes or rolls back `src/patches.js`.
+- **Full (Tier 2)**: runs full script editing (`editScene` in Direct API mode,
+  or your configured coding agent in bridge mode). Bridge agents can also write
+  a preview patch to `STUDIO_PATCH_OUT_FILE` to stream an immediate `patch` SSE
+  event before rebuilding.
+
+## Native Android & iOS builds
+
+Stage the native AetherUX harnesses from the same `apps/studio/src/index.tsx`
+source (automatically wiring `@aether/three-live` and
+`src/host_functions/android.kt` against the published `three-live` engine
+artifacts; pass `--local-engine` to substitute the local checkout instead):
+
+```bash
+# Android harness -> apps/studio/.build/native/apps/studio/android
+AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh --platform android --mode dev
+
+# Forward a local bridge from your workstation over USB for on-device testing:
+adb reverse tcp:4310 tcp:4310
+
+# iOS harness -> apps/studio/.build/native/apps/studio/ios
+AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh --platform ios --mode dev
+```
+
+Build the Aether native core library once inside `AETHERUX_DIR`
+(`bin/aether build --platform=android` or `--platform=ios` on macOS) and
+assemble with Gradle (`:app:assembleDebug`) or Xcode (`xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`).
+
+## Static hosting (GitHub Pages / Netlify / self-hosted)
+
+Studio builds to a self-contained static directory with no backend required
+(users can supply their own LLM API key in Direct API mode or connect to a
+remote HTTPS bridge started with `--cors-origin <origin>`):
+
+```bash
+# Build for a subpath (e.g. GitHub Pages project site):
+AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
+  --mode production \
+  --base-path /three-live \
+  --out apps/studio/pages_dist
+```
+
+- **GitHub Pages:** copy `apps/studio/deploy/pages.yml` to
+  `.github/workflows/studio-pages.yml` and enable **GitHub Actions** as the
+  Pages source.
+- **Netlify:** run `npx netlify-cli deploy --prod --dir=apps/studio/dist` (build
+  with default empty `--base-path`).
+- **Self-hosted:** serve `apps/studio/dist/` from any static HTTPS server.
 
 ## Tests
 
