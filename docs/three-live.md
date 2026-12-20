@@ -23,7 +23,7 @@ Reality handoff (iOS Quick Look `.usdz`, Android Scene Viewer, and WebXR).
 For interactive 6DoF WebXR spatial computing, declarative spatial traits
 (`grab`, `scale`, `billboard`, `anchor`), spatial HTML cards (`<div
 slot="spatial">`), depth/physics, and 25-joint hand tracking, see
-**[`docs/xr-live.md`](xr-live.md)**. See **[`README.md`](../README.md)** for JS
+**[`docs/xr.md`](xr.md)**. See **[`README.md`](../README.md)** for JS
 bundles and entry points.
 
 --------------------------------------------------------------------------------
@@ -715,7 +715,7 @@ Supported action objects in `onSelect` / `onHoverIn` / `onHoverOut` / `onStart` 
 ### Opt-in Loop-Free Node Materials (`three-live/tsl`)
 
 Import `three-live/tsl` (or include `dist/three-live-tsl.min.js`, built into
-`three-live-full.min.js` and `xr-live-full.min.js`) to author procedural PBR
+`three-live-full.min.js`) to author procedural PBR
 shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
 `THREE.TSL` inside `<script type="text/three">`:
 

@@ -1,16 +1,16 @@
 ---
-name: xr-live-plugin-dev
+name: three-live-plugin-dev
 description: >-
-  Adds or modifies <three-live> and <xr-live> plugins, userData.xr spatial
+  Adds or modifies <three-live> plugins, userData.xr spatial
   traits, glTF ANDROID_xr_scenecore extensions, USDZ customData.xr metadata,
   and native Android (Filament / SceneCore) or iOS/visionOS (RealityKit)
   runtime features. Use when contributing new capabilities to the three-live
   monorepo or keeping Web, Rust, Android, and iOS/visionOS runtimes in parity.
 ---
 
-# Developing Cross-Platform `<three-live>` & `<xr-live>` Plugins
+# Developing Cross-Platform `<three-live>` Plugins
 
-Every `<xr-live>` feature is authored once and executes across **Web (`WebGL2` / `WebXR`)**, **Android (`Filament` / Jetpack XR `SceneCore`)**, and **iOS & visionOS (`RealityKit`)**. Follow this 5-step workflow whenever adding or modifying a plugin or `userData.xr` trait so the platforms never drift.
+Every `<three-live>` spatial feature is authored once and executes across **Web (`WebGL2` / `WebXR`)**, **Android (`Filament` / Jetpack XR `SceneCore`)**, and **iOS & visionOS (`RealityKit`)**. Follow this 5-step workflow whenever adding or modifying a plugin or `userData.xr` trait so the platforms never drift.
 
 ---
 
@@ -25,14 +25,14 @@ Every `<xr-live>` feature is authored once and executes across **Web (`WebGL2` /
 
 ---
 
-## Step 2: Web Plugin (`xr-live/src/plugins/<name>.ts`)
+## Step 2: Web Plugin (`three-live/src/xr/plugins/<name>.ts`)
 
 1. Implement `ThreeLivePlugin` (`three-live/src/plugin.ts`):
-   - `name`: Unique `'xr-live-<name>'` identifier.
+   - `name`: Unique plugin identifier (existing XR plugins use the `'xr-live-<name>'` prefix for compatibility; new general plugins use `'three-live-<name>'`).
    - `onElementConnected(element)` / `onElementDisconnected(element)`: Attach and clean up DOM event listeners (`xr-select-start`, `xr-select-move`, `xr-select-end`) via `WeakMap` state.
    - `onConfigureXRSessionInit(element, sessionInit)`: Add required/optional WebXR features (e.g. `'plane-detection'`, `'mesh-detection'`, `'hand-tracking'`).
-   - `onXRFrame(viewer, session, frame, refSpace)` & `onUpdate(viewer, dt)`: Step per-frame simulation and dynamic meshes (`createDynamicMesh`, `updateDynamicMesh`, `removeDynamicMesh`, `setWorldTRS` from `xr-live/src/plugins/common.ts`).
-2. **Register and export** the plugin in `xr-live/src/plugins/index.ts`.
+   - `onXRFrame(viewer, session, frame, refSpace)` & `onUpdate(viewer, dt)`: Step per-frame simulation and dynamic meshes (`createDynamicMesh`, `updateDynamicMesh`, `removeDynamicMesh`, `setWorldTRS` from `three-live/src/xr/plugins/common.ts`).
+2. **Register and export** the plugin in `three-live/src/xr/plugins/index.ts`.
 3. **Bound all resources:** Enforce explicit constants (`MAX_*`) on any dynamic geometry, array, or network/event payload.
 
 ---

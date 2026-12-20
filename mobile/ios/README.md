@@ -140,7 +140,7 @@ func openAR(viewController: UIViewController) async {
 ### 4. Run behaviors and spatial traits natively
 
 Compiled `.glb` files carry `KHR_interactivity` behavior graphs and canonical
-`extras.xr` traits (see [`docs/xr-live.md`](../../docs/xr-live.md)).
+`extras.xr` traits (see [`docs/xr.md`](../../docs/xr.md)).
 `XRLiveRuntimeSession` (platform-neutral) executes them;
 `XRLiveRealityKitSession` binds it to RealityKit entities.
 

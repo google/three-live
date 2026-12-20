@@ -14,16 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# LLM & Agent Authoring Guide (`three-live` & `xr-live`)
+# LLM & Agent Authoring Guide (`three-live`)
 
 This guide is designed for **LLMs, coding assistants, and autonomous agents**
-generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>` and
-`<xr-live>`.
+generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>`.
 
 - **Repository Agent Instructions:** [`AGENTS.md`](../AGENTS.md)
 - **Installable Agent Skills:**
   - [`skills/three-live-authoring/SKILL.md`](../skills/three-live-authoring/SKILL.md) (building 3D/XR scenes and apps)
-  - [`skills/xr-live-plugin-dev/SKILL.md`](../skills/xr-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
+  - [`skills/three-live-plugin-dev/SKILL.md`](../skills/three-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
 - **Single-File Context Feeds:** [`/llms.txt`](../llms.txt) (concise index) and [`/llms-full.txt`](../llms-full.txt) (complete reference)
 
 You can copy the **System Prompt Snippet** below directly into any LLM prompt or
@@ -34,15 +33,15 @@ agent skill to guarantee valid, zero-hallucination output.
 ## Copy-Paste System Prompt Snippet for LLMs
 
 ```markdown
-You are authoring 3D and Spatial Computing scenes using Google's `three-live` and `xr-live` web components.
+You are authoring 3D and Spatial Computing scenes using Google's `three-live` web component (`<three-live>`).
 
 ### 1. Choose the Right Component & Bundle
 - Use `<three-live>` (`three-live.min.js` or `three-live-full.min.js`) for 3D product viewers, procedural Three.js scenes, `KHR_interactivity` behavior graphs, PBR Next materials, and 1-tap mobile AR handoff (Quick Look / Scene Viewer / WebXR).
-- Use `<xr-live>` (`xr-live.min.js` or `xr-live-full.min.js`) when the scene requires interactive 6DoF WebXR, declarative spatial traits (`userData.xr`), spatial HTML cards (`<div slot="spatial">`), depth occlusion & physics (`xr-depth`), 25-joint hand tracking (`xr-hands`), any of the 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), or any of the 6 `xr-live-sim` simulation plugins (`character-controller`, `steering-agents`, `rigid-body`, `hit-zones`, `objectives`, `synth-audio`; available in `xr-live-sim.min.js` and `xr-live-full.min.js`).
+- Add opt-in XR/sim plugins to `<three-live>` (`three-live-xr.min.js`, plus `three-live-xr-sensors.min.js`, `three-live-spatial.min.js`, `three-live-sim.min.js`, and `three-live-splat-webgpu.min.js` as needed) when the scene requires interactive 6DoF WebXR, declarative spatial traits (`userData.xr`), spatial HTML cards (`<div slot="spatial">`), depth occlusion & physics (`xr-depth`), 25-joint hand tracking (`xr-hands`), any of the 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), or any of the 6 `three-live/sim` simulation plugins (`character-controller`, `steering-agents`, `rigid-body`, `hit-zones`, `objectives`, `synth-audio`).
 
 ### 2. Procedural `<script type="text/three">` Rules
 - Inside `<script type="text/three">`, the globals `THREE` and `scene` (a `THREE.Scene` instance) are pre-defined.
-- ALWAYS declare the required `capabilities="..."` attribute on `<three-live>` or `<xr-live>`: use `capabilities="scripts"` (or legacy `allow-client-scripts`) for pure inline `<script type="text/three">`, `capabilities="viewer"` for remote `.glb`/`.usdz` + 1-tap AR, `capabilities="all"` for full playgrounds, or fine-grained tokens (`scripts`, `network`, `remote_content`, `camera`, `microphone`, `sensors`, `storage`, `ai`, `external_handoff`, plus `-<cap>` negation and `network:https,wss@https://cdn.example.com` origin scoping). All capabilities default to off on the web (`TL401`/`TL403`).
+- ALWAYS declare the required `capabilities="..."` attribute on `<three-live>`: use `capabilities="scripts"` (or legacy `allow-client-scripts`) for pure inline `<script type="text/three">`, `capabilities="viewer"` for remote `.glb`/`.usdz` + 1-tap AR, `capabilities="all"` for full playgrounds, or fine-grained tokens (`scripts`, `network`, `remote_content`, `camera`, `microphone`, `sensors`, `storage`, `ai`, `external_handoff`, plus `-<cap>` negation and `network:https,wss@https://cdn.example.com` origin scoping). All capabilities default to off on the web (`TL401`/`TL403`).
 - Add all meshes, groups, and lights directly to `scene.add(...)`, and give interactive meshes a unique `mesh.name = '...'`.
 - Attach canonical spatial traits via `mesh.userData.xr = { ... }`:
   - `grab`: `'1-hand' | '2-hand' | true`
@@ -89,7 +88,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 ### 3. Allowed `THREE.*` Constructors inside `<script type="text/three">`
 - Math & IK: `Vector2`, `Vector3`, `Vector4`, `Euler`, `Quaternion`, `Matrix3`, `Matrix4`, `Color`, `MathUtils`, `Clock`, `IKSolver` (`solveTwoBone`, `solveFABRIK`)
 - Geometries, CAD & Domain Kits: `BoxGeometry` (`new THREE.BoxGeometry(w, h, d, { uvGenerator: 'world' })` for 1:1 world-meter face UVs), `PlaneGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `TorusGeometry`, `TorusKnotGeometry`, `LatheGeometry`, `TubeGeometry`, `Shape`, `Path`, `ShapeGeometry`, `ExtrudeGeometry` (straight `depth` or 3D `extrudePath`), `SweepGeometry(shape, curve, { steps, twist, scale, closed })` (twist-free sweep of a 2D `Shape` with holes along any 3D curve or `[[x, y, z], ...]` points: handrails, cords, neon tubes, pipes), `HelixCurve3` / `HelixGeometry({ radius, topRadius, pitch | height, turns, tubeRadius | shape, handedness })` (springs, coils, threads, spiral ramps), `LoftGeometry([shapeA, shapeB, ...] | [{ shape, y, scale, twist, translate }], { height, axis, interpolation: 'linear' | 'smooth', path, openTop, wallThickness })` (blend outer profiles: square-to-round legs, vases; `openTop: true` + `wallThickness` shells a watertight hollow vessel; holes are ignored), `PatternInstancer` / `Pattern` (`.linear(geo, mat, { count, step | span, centered })`, `.grid(geo, mat, { counts: [nx, ny, nz], spacing })`, `.circular(geo, mat, { count, radius, axis, angleSpan })`, `.alongCurve(geo, mat, { count, path })` return an `InstancedMesh`; `.toGeometry(inst)` bakes it for `CSG`, and `CSG.subtract(mesh, inst)` drills patterned holes), `TextGeometry`, `CSG` (`union`, `subtract`, `intersect`), `BufferGeometry`, `BufferAttribute`, plus 5 a la carte domain kits (`three-live-kits.min.js` or `three-live-kit-<domain>.min.js` on Web, built into CLI/MCP): `THREE.Mechanical` (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`, `metricFastener`, `gearMeshDistance`), `THREE.Architecture` (`WallGeometry` (`baseboardSide` / `corniceSide`: `'both' | 'front' | 'back'`) / `SlabGeometry` / `RoofGeometry` (`flat-parapet` `openSides`) with material groups: wall `[front/exterior +Z, back/interior -Z, trim]`, slab `[top, soffit, edges]`, roof `[weather surface, soffit, fascia/gable ends]`; pass all 3 materials, since groups without a material are not drawn, `StaircaseGeometry`, `DoorGeometry` (`operation: 'swing' | 'slider' | 'barn' | 'pocket' | 'bifold' | 'bypass' | 'sectional'`, `pocketRecess: 'proud' | 'flush'`, `pocketTravelFraction: 0.5..1.0`, `trimless` (no casing; flush 12.5 mm jamb return across `frameDepth`; pocket keeps its split-jamb slot & reveal liners), `returnGrille`, `handle` defaults by operation (`lever` / `edge-pull` / `recessed-pull` / `pull` / `knob`), material slots `0: frame/extFrame`, `1: glass`, `2: hardware`, `3: intFrame` (`splitFrame`), `4: track` (`bypass`/`sectional`), `5: reveal` (`recessed-pull` & trimless `pocket`), `part: 'frame' | 'leaves'`, `leafIndex`, hinge / slide metadata in `geometry.userData.leaves`), `THREE.Architecture.materials(geo, spec)` (named-slot material resolver with satin clear-aluminum `track` and soft shadow `reveal` defaults), `createDoorGroup(options, materials)` (ready-made door rig: stationary frame plus leaf pivot groups that swing, fold, or slide open on select; supports `frameMaterial`, `{ frame, leaf, glass, hardware, track, reveal }` or two-finish `{ extFrame, intFrame, glass, hardware, track, reveal }`, `linkedLeaves`, and initial `openFraction`), `WindowGeometry` (incl. `round` and butt-glazed `corner-90` with `returnWidth`; `splitFrame`), `createWindowGroup(options, materials)` (`{ extFrame, intFrame }` clad windows), `RailingGeometry` (`style: 'cable'`, `path: [[x, y, z], ...]` with per-point walking-surface `y` for sloped stairs and curved walls), `createRecessedCove({ profile: 'slot' | 'shelf' | 'recessed-led' })` and `createRecessedLinearChannel()` (housing geometry only, origin at the ceiling plane, `geometry.userData.cutout` = `SlabGeometry` opening rect), `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec`), `THREE.Industrial` (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `nominalPipeSpec`), `THREE.Science` (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, `elementSpec`)
-- Materials: `MeshStandardMaterial`, `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshPhysicalMaterial`, and loop-free `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` (`three-live-tsl` / `three-live-full` / `xr-live-full`; sockets `colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode` using `THREE.TSL` built-ins `uv`, `time`, `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`, `viewDirection`, `uniform(val, name)`, math/vector ops, and procedural `fresnel`, `simplexNoise2D`, `simplexNoise3D`, `voronoi2D`, `checker`, `triplanar`, `hueShift`, `bumpFromHeight`, `remap`; max 128 nodes, max 16 uniforms, never `TSL.Loop` or `ShaderMaterial`; plus `mesh.userData.variants` for `KHR_materials_variants`)
+- Materials: `MeshStandardMaterial`, `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshPhysicalMaterial`, and loop-free `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` (`three-live-tsl` / `three-live-full`; sockets `colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode` using `THREE.TSL` built-ins `uv`, `time`, `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`, `viewDirection`, `uniform(val, name)`, math/vector ops, and procedural `fresnel`, `simplexNoise2D`, `simplexNoise3D`, `voronoi2D`, `checker`, `triplanar`, `hueShift`, `bumpFromHeight`, `remap`; max 128 nodes, max 16 uniforms, never `TSL.Loop` or `ShaderMaterial`; plus `mesh.userData.variants` for `KHR_materials_variants`)
 - Material presets (`procedural` plugin; built into the CLI/MCP compiler — **24 built-in presets**): spread `THREE.ProceduralTexture.wood({ color: 0x8b5a2b, scale: 10, seed: 3 })` (also `marble`, `brick`, `concrete`, `brushedMetal`, `rust`, `leather`, `fabric`, `carbonFiber`, `checkerboard`, `grid`, `clapboard`, `shiplap` (`buttJoints`, `boardAspect` — use `buttJoints: 0` for continuous plank decking), `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo`, `bark`, `asphalt`, `soil`, `turf`; 17 relief & outdoor presets — `wood`, `concrete`, `brick`, `fabric`, `rust`, `clapboard`, `shiplap`, `stucco`, `shingle`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `bark`, `asphalt`, `soil`, `turf` — pack cavity AO in `orm.R` and share it as `aoMap` with zero extra PNGs, tunable via `aoStrength` in `0..1`) into `MeshStandardMaterial` for seamless, deterministic `map` + `normalMap` + ORM textures, or set `mesh.userData.xr = { material: 'marble' }` to bake a preset tinted by the material color (when non-white). Each preset adds up to 3 textures against the 16-texture scene quota: identical options return shared textures, and `normalStrength: 0` skips the normal map. To tile a preset, pass `repeat: 4` or `repeat: [4, 2]` (all maps tile together and count once against the quota); for your own textures set `tex.repeat.set(4, 2)` (plus `offset`, `rotation`, `center`) on every map of the material. It exports as `KHR_texture_transform`, so you do not need to scale UVs in the geometry. Textures repeat by default; set `tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping` to clamp. Optional AI texture: add `prompt` (and `size: 256 | 512 | 1024`, `seed`) to the object form, e.g. `mesh.userData.xr = { material: { preset: 'brick', prompt: 'weathered temple stone with moss' } }`. The compiler never generates images: the albedo comes from a texture pack the host supplies, and until an entry exists the preset is shown. Always keep a `preset` as the fallback.
 - Baked procedural animation: `scene.userData.animate = (t) => { ... }` is sampled into glTF animation tracks by `scene.toGLB()` (4 s at 15 fps by default). Set `scene.userData.animationDuration` (seconds, max 60) and `scene.userData.animationFps` (1-120) to match the motion, e.g. one crank revolution per loop; the final keyframe is sampled at exactly `t = animationDuration`, so author loops that end where they start (or that intentionally stop at the end pose).
 - Scene Graph, LOD & Instancing: `Scene`, `Group`, `Mesh`, `LOD` (`addLevel`, `getObjectForDistance`), `InstancedMesh` (`setMatrixAt`, `getMatrixAt`, `setColorAt`, `getColorAt`, `count`), `Object3D` (`position`, `rotation`, `scale`, `matrix`, `castShadow`, `receiveShadow`, `add`, `remove`, `traverse`)
@@ -226,12 +225,15 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
 </three-live>
 ```
 
-### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<xr-live>`)
+### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<three-live>`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-xr-sensors.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   xr-mode="ar"
   xr-depth="occlusion-physics"
@@ -276,15 +278,17 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
       <button onclick="console.log('Clicked in 3D space!')">Inspect Details</button>
     </div>
   </div>
-</xr-live>
+</three-live>
 ```
 
 ### Template 3: Collaborative CAD Studio (`exploded-view` + `spatial-measure` + `magnetic-snap` + `shared-room`)
 
 ```html
-<script src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-xr.min.js"></script>
+<script src="/dist/three-live-spatial.min.js"></script>
 
-<xr-live
+<three-live
   allow-client-scripts
   spatial-measure="all"
   measure-unit="cm"
@@ -346,7 +350,7 @@ For sunlit architectural, landscape, and outdoor scenes, prefer **continuous ele
     scene.add(key);
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   </script>
-</xr-live>
+</three-live>
 ```
 
 ### Template 4: Modern Custom Home Interiors (`THREE.Interior` + Tile/Terrazzo Textures)
@@ -1010,14 +1014,15 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : same-facing faces `< 5 mm` apart     :
 :         :          : overlapping `> 0.05 m²` (z-fighting  :
 :         :          : flicker).                            :
-| `TL401` | HTML     | `<three-live>` / `<xr-live>`         |
+| `TL401` | HTML     | `<three-live>`                       |
 :         :          : contains `<script                    :
 :         :          : type="text/three">` without          :
 :         :          : `allow-client-scripts`.              :
-| `TL402` | HTML     | `<xr-live>` spatial attributes/slots |
+| `TL402` | HTML     | Spatial XR attributes/slots          |
 :         :          : (`xr-hands`, `gemini-live`,          :
 :         :          : `plugins`, `slot="spatial"`) placed  :
-:         :          : on `<three-live>`.                   :
+:         :          : on `<three-live>` (ensure XR plugins :
+:         :          : are loaded).                         :
 | `TL601` | A11y     | Foreground mesh luminance contrast   |
 
 \: : : `< 3.0:1` (WCAG 2.1 SC 1.4.11) : : : : against dark studio viewport. : |

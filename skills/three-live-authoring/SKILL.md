@@ -3,17 +3,17 @@ name: three-live-authoring
 description: >-
   Builds interactive 3D viewers, procedural Three.js scenes, AR product
   configurators, and 6DoF WebXR, Android XR, and iOS/visionOS spatial computing
-  apps using <three-live> and <xr-live>. Use when creating or editing
-  <three-live> or <xr-live> HTML elements, writing <script type="text/three">
+  apps using <three-live>. Use when creating or editing
+  <three-live> HTML elements, writing <script type="text/three">
   procedural scenes, configuring userData.xr spatial traits or
   userData.interactivity behavior graphs, building <div slot="spatial"> 3D HTML
   cards, or integrating native Android (Filament / Jetpack XR SceneCore) and
   iOS/visionOS (RealityKit) spatial views.
 ---
 
-# Authoring 3D & Spatial Apps with `<three-live>` and `<xr-live>`
+# Authoring 3D & Spatial Apps with `<three-live>`
 
-`<three-live>` and `<xr-live>` compile declarative HTML and sandboxed Three.js scripts (`<script type="text/three">`) into WebGL2/WebXR on the web, Google Filament & Jetpack XR SceneCore on Android, and Apple RealityKit & Quick Look on iOS/visionOS.
+`<three-live>` compiles declarative HTML and sandboxed Three.js scripts (`<script type="text/three">`) into WebGL2/WebGPU/WebXR on the web, Google Filament & Jetpack XR SceneCore on Android, and Apple RealityKit & Quick Look on iOS/visionOS.
 
 ## 1. Choose the Right Component & Bundle
 
@@ -39,7 +39,7 @@ description: >-
         `MeshStandardNodeMaterial` + `el.setMaterialUniform()`), skeletal
         animations & 2-bone/FABRIK `ik`, or 2D screen-space hotspots
         (`slot="hotspot-*"`)
-- **Use `<xr-live>` (`xr-live-full.min.js`)** when you need:
+- **Add `three-live/xr-engine` (`three-live-xr.min.js`) — plus `three-live-xr-sensors.min.js` and `three-live-spatial.min.js` as needed — to `<three-live>`** when you need:
     - 6DoF WebXR (`xr-mode="ar"` / `"vr"` / `"auto"`) or desktop 6DoF simulation (`xr-simulator="living-room"`)
     -   Declarative spatial manipulation traits (`grab`, `scale`, `billboard`,
         `follow`, `anchor`, `physics`, `orbit`, `handles`, `dimensions`,
@@ -60,7 +60,7 @@ description: >-
         (`persistent-anchors`), parabolic XR locomotion (`locomotion`), or
         multi-user co-presence & WebRTC voice signaling (`shared-room` +
         `shared-room-voice`; your app owns the `RTCPeerConnection`).
--   **Add `xr-live-sim.min.js` (included in `xr-live-full.min.js`)** when the
+-   **Add `three-live/sim` (`three-live-sim.min.js`)** when the
     scene is an interactive simulation: a game, training drill, or safety
     walkthrough with a controllable character (`character`), steering agents
     (`agent`), integrity and hits (`integrity`, `hit-zones`), trigger zones
@@ -73,8 +73,7 @@ description: >-
 
 ## 2. Critical Rules That Prevent Broken Scenes
 
-1.  **Declare `capabilities="..."` explicitly on `<three-live>` and
-    `<xr-live>`:**
+1.  **Declare `capabilities="..."` explicitly on `<three-live>`:**
     -   All 9 capabilities (`scripts`, `network`, `remote_content`, `camera`,
         `microphone`, `sensors`, `storage`, `ai`, `external_handoff`) default to
         **off** on Web (`ThreeLiveCapabilities` on Android/iOS defaults to
@@ -98,8 +97,7 @@ description: >-
    - `meshclick` events, `selected-meshes`, `userData.xr.orbit.target`, `userData.interactivity` target references, `holdToAsk` prompts, and WebMCP `place_xr_object_at_gaze` all identify nodes by `mesh.name`.
 6.  **Use loop-free `THREE.MeshStandardNodeMaterial` + `THREE.TSL` for
     procedural shaders (never `ShaderMaterial` or `TSL.Loop`):**
-    -   Load `three-live-tsl.min.js` (or `three-live-full.min.js` /
-        `xr-live-full.min.js`) and assign `colorNode`, `opacityNode`,
+    -   Load `three-live-tsl.min.js` (or `three-live-full.min.js`) and assign `colorNode`, `opacityNode`,
         `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`,
         `bumpNode`, or `positionNode` using `THREE.TSL` (`uv`, `time`,
         `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`,
@@ -164,14 +162,14 @@ Trait Key                | Accepted Values                                      
 `lod`                    | `boolean \| number[] \| { distances?: number[], ratios?: number[], levels?: Array<{ distance: number, ratio?: number, node?: string }>, cullDistance?: number, hysteresis?: number }`                                                                                                                                 | Distance-based Level-of-Detail switching with hysteresis, far-distance culling, and automatic vertex-clustering decimation (also `new THREE.LOD()`).
 `text`                   | `{ text: string, size?: number, depth?: number, bevelEnabled?: boolean, bevelThickness?: number, bevelSize?: number }`                                                                                                                                                                                                | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`.
 `audioEmitter` / `audio` | `'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water'` or `'https://.../sound.mp3'` or `{ preset?, src?, volume?, loop?, autoplay?, playOnSelect?, distanceModel?, refDistance?, maxDistance?, rolloffFactor?, coneInnerAngle?, coneOuterAngle?, coneOuterGain?, pitchHz? }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), exporting `KHR_audio_emitter` and USDZ `SpatialAudio`.
-`character`              | `true \| 'third-person' \| 'first-person' \| 'top-down' \| 'fixed'` **or** `{ speed, jumpVelocity, radius, height, cameraMode, clips }`                                                                                                                                                                               | (`xr-live-sim`) Keyboard, gamepad, or touch-joystick character that slides along `collidable` nodes.
-`agent`                  | `'patrol' \| 'chase' \| 'flee' \| 'follow' \| 'wander'` **or** `{ mode, target, speed, sightRadius, waypoints }`                                                                                                                                                                                                      | (`xr-live-sim`) Steering agent; `target: 'user'` means the character, else the viewer.
-`integrity`              | `number` **or** `{ max, group, showBar, scoreValue, contactAmount, hideOnDepleted }`                                                                                                                                                                                                                                  | (`xr-live-sim`) Takes hits from other groups; emits `xrhit` and `xrdepleted`.
-`zone`                   | `'box' \| 'sphere'` **or** `{ shape, size, radius, watchGroups, color }`                                                                                                                                                                                                                                              | (`xr-live-sim`) Emits `xrzoneenter` / `xrzoneexit` for characters, agents, and integrity nodes.
-`spawner`                | `'TemplateName'` **or** `{ template, intervalSec, maxActive, totalCount, spawnRadius }`                                                                                                                                                                                                                               | (`xr-live-sim`) Clones a hidden template node; emits `xrspawn`.
-`objective`              | `'pickup' \| 'checkpoint' \| 'key' \| 'time-bonus' \| 'restore'` **or** `{ type, amount, order, required, radius, respawnSec }`                                                                                                                                                                                       | (`xr-live-sim`) Completed by proximity to the character, or by tap without one; `order > 0` enforces sequence.
-`audioCues`              | `{ onTap?, onObjective?, onHit?, onDepleted?, onZoneEnter?, onZoneExit?, onSpawn?, onJump?, onLand? }` (cue names such as `'confirm'`, `'alarm'`)                                                                                                                                                                     | (`xr-live-sim`) Procedural cues with `synth-audio`; separate from the file-based `audio` trait.
-`collidable`             | `true`                                                                                                                                                                                                                                                                                                                | (`xr-live-sim`) Wall or floor for characters and agents.
+`character`              | `true \| 'third-person' \| 'first-person' \| 'top-down' \| 'fixed'` **or** `{ speed, jumpVelocity, radius, height, cameraMode, clips }`                                                                                                                                                                               | (`three-live/sim`) Keyboard, gamepad, or touch-joystick character that slides along `collidable` nodes.
+`agent`                  | `'patrol' \| 'chase' \| 'flee' \| 'follow' \| 'wander'` **or** `{ mode, target, speed, sightRadius, waypoints }`                                                                                                                                                                                                      | (`three-live/sim`) Steering agent; `target: 'user'` means the character, else the viewer.
+`integrity`              | `number` **or** `{ max, group, showBar, scoreValue, contactAmount, hideOnDepleted }`                                                                                                                                                                                                                                  | (`three-live/sim`) Takes hits from other groups; emits `xrhit` and `xrdepleted`.
+`zone`                   | `'box' \| 'sphere'` **or** `{ shape, size, radius, watchGroups, color }`                                                                                                                                                                                                                                              | (`three-live/sim`) Emits `xrzoneenter` / `xrzoneexit` for characters, agents, and integrity nodes.
+`spawner`                | `'TemplateName'` **or** `{ template, intervalSec, maxActive, totalCount, spawnRadius }`                                                                                                                                                                                                                               | (`three-live/sim`) Clones a hidden template node; emits `xrspawn`.
+`objective`              | `'pickup' \| 'checkpoint' \| 'key' \| 'time-bonus' \| 'restore'` **or** `{ type, amount, order, required, radius, respawnSec }`                                                                                                                                                                                       | (`three-live/sim`) Completed by proximity to the character, or by tap without one; `order > 0` enforces sequence.
+`audioCues`              | `{ onTap?, onObjective?, onHit?, onDepleted?, onZoneEnter?, onZoneExit?, onSpawn?, onJump?, onLand? }` (cue names such as `'confirm'`, `'alarm'`)                                                                                                                                                                     | (`three-live/sim`) Procedural cues with `synth-audio`; separate from the file-based `audio` trait.
+`collidable`             | `true`                                                                                                                                                                                                                                                                                                                | (`three-live/sim`) Wall or floor for characters and agents.
 `pointerEvents`          | `'none'`                                                                                                                                                                                                                                                                                                              | Excludes the mesh from raycast picking so rays pass through to objects behind it.
 
 ---
@@ -183,7 +181,7 @@ Read these reference files when you need detailed schemas, copy-pasteable recipe
 -   **[`references/xr-traits-and-plugins.md`](references/xr-traits-and-plugins.md)**:
     Complete attribute tables, clamping ranges, DOM events,
     `userData.interactivity` (`KHR_interactivity`) actions, all 15 spatial
-    plugin controllers, the 6 `xr-live-sim` simulation plugins, Gemini Live API,
+    plugin controllers, the 6 `three-live/sim` simulation plugins, Gemini Live API,
     and WebMCP tool schemas.
 -   **[`references/recipes.md`](references/recipes.md)**: 10 production-ready,
     copy-pasteable code templates (E-commerce configurator, Physics ballpit &
@@ -191,7 +189,7 @@ Read these reference files when you need detailed schemas, copy-pasteable recipe
     Understanding, Spatial Paint + Particles + Gaussian Splats, Native
     Android/iOS integration, CAD Exploded View + Measure + Gaze Dwell, Magnetic
     Snapping + Persistent `#xr-state` + Locomotion, Multi-User `shared-room`
-    Co-Presence, and an `xr-live-sim` training drill).
+    Co-Presence, and an `three-live/sim` training drill).
 -   **[`references/debugging-and-csp.md`](references/debugging-and-csp.md)**:
     Diagnosing blank scenes, inspecting `THREE.getAuthorWarnings()`, running
     closed-loop `three-live-cli validate --json` / `render --view=quad` /

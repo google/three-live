@@ -40,7 +40,7 @@ within a week (depending on the severity of the report).
     (`SECURITY_3D_EXECUTION_CEILING_MS`), strict loop/recursion/stack limits
     (`RuntimeLimits`), hard heap caps (`HostHooks::max_buffer_size`), and
     `std::panic::catch_unwind` across every FFI/JNI boundary.
--   **Web (`<three-live>` / `<xr-live>`)**: By default (`sandbox="worker"`),
+-   **Web (`<three-live>`)**: By default (`sandbox="worker"`),
     procedural scripts run in a dedicated Web Worker that non-configurably
     revokes `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`,
     `importScripts`, `navigator`, `indexedDB`, `caches`, `cookieStore`,
@@ -54,7 +54,7 @@ within a week (depending on the severity of the report).
     parsing and **must** be rendered using `element.textContent` (never
     `innerHTML`).
 
-### 2. WebXR & WebMCP Privacy (`<xr-live webmcp>`)
+### 2. WebXR & WebMCP Privacy (`<three-live webmcp>`)
 
 -   **No Passthrough Camera Capture**: `captureXRViewFrame` and the
     `capture_xr_view` WebMCP tool read **only** the virtual WebGL framebuffer
@@ -68,14 +68,14 @@ within a week (depending on the severity of the report).
         cm)** resolution (`quantizeHeadPosition`) to prevent sub-millimeter
         biometric height or tremor fingerprinting. Embedders can omit
         `headPosition` entirely from `inspect_xr_scene` by setting the
-        `webmcp-omit-pose` attribute on `<xr-live>`.
+        `webmcp-omit-pose` attribute on `<three-live>`.
     -   `depthGridMeters`: Optional 8×8 coarse metric depth grid (`64` floats).
         Disabled by default in WebMCP; only populated when the embedder
-        explicitly sets the `webmcp-allow-depth` attribute on `<xr-live>`
+        explicitly sets the `webmcp-allow-depth` attribute on `<three-live>`
         **and** the caller passes `includeDepth: true`.
 -   **Capture Indicator & Event**: Invoking `capture_xr_view` sets
     `data-xr-webmcp-indicator="active"` and dispatches an `xr-webmcp-capture`
-    `CustomEvent` on the `<xr-live>` element so the host page can surface a
+    `CustomEvent` on the `<three-live>` element so the host page can surface a
     visible capture indicator.
 
 ### 3. Capability-Based Security (`capabilities` & `ThreeLiveCapabilities`)
