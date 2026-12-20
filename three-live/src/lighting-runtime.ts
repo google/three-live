@@ -187,10 +187,14 @@ interface LightingViewerState {
   // tslint:disable-next-line:no-any
   skyTex: any | null;
   skyBuf: Uint8Array | null;
+  // tslint:disable-next-line:no-any
+  iblTex: any | null;
   iblBuf: Uint8Array | null;
   lastSky: Omit<SkyRenderOptions, 'out'> | null;
   // tslint:disable-next-line:no-any
   envTgt: any | null;
+  // tslint:disable-next-line:no-any
+  envTgtPg: any | null;
   pmremTimer: ReturnType<typeof setTimeout> | null;
   pmremLastBakeMs: number;
   pmremPending: boolean;
@@ -249,9 +253,11 @@ function getState(viewer: object): LightingViewerState {
       skyMat: null,
       skyTex: null,
       skyBuf: null,
+      iblTex: null,
       iblBuf: null,
       lastSky: null,
       envTgt: null,
+      envTgtPg: null,
       pmremTimer: null,
       pmremLastBakeMs: -Infinity,
       pmremPending: false,
@@ -424,17 +430,32 @@ function snapshotLightBaseline(
   return base;
 }
 
-function restoreLightBaselines(st: LightingViewerState): void {
+// tslint:disable-next-line:no-any
+function dirtyRendererShadows(viewer: any): void {
+  const sm = viewer?.renderer?.shadowMap;
+  if (sm && sm.needsUpdate !== undefined) sm.needsUpdate = true;
+}
+
+// tslint:disable-next-line:no-any
+function restoreLightBaselines(viewer: any, st: LightingViewerState): void {
   for (const [lightObj, base] of st.lightBaselines) {
+    const prevInt = lightObj.intensity;
     lightObj.intensity = base.intensity;
     lightObj.color?.setRGB?.(base.color[0], base.color[1], base.color[2]);
     if (base.decay !== null) {
       lightObj.decay = base.decay;
     }
+    if (prevInt <= 0 && base.intensity > 0 && lightObj.castShadow && lightObj.shadow) {
+      lockLightShadow(lightObj, true);
+      dirtyRendererShadows(viewer);
+    }
   }
   for (const [lightObj, castShadow] of st.lightCastShadows) {
     lightObj.castShadow = castShadow;
-    if (castShadow) lockLightShadow(lightObj, true);
+    if (castShadow) {
+      lockLightShadow(lightObj, true);
+      dirtyRendererShadows(viewer);
+    }
   }
   st.lightCastShadows.clear();
 }
@@ -478,11 +499,21 @@ function applyFogState(viewer: any, st: LightingViewerState, T?: Record<string, 
   if (!viewer.scene) return;
   if (!eff) {
     viewer.scene.fog = null;
-  } else if (three) {
-    if (eff.type === 'exp2') {
-      viewer.scene.fog = new three.FogExp2(eff.color, eff.density ?? 0.01);
-    } else {
-      viewer.scene.fog = new three.Fog(eff.color, eff.near ?? 10, eff.far ?? 100);
+  } else {
+    const cur = viewer.scene.fog;
+    const isExp = eff.type === 'exp2';
+    if (cur && (isExp ? cur.isFogExp2 : cur.isFog && !cur.isFogExp2)) {
+      cur.color?.set?.(eff.color);
+      if (isExp) {
+        cur.density = eff.density ?? 0.01;
+      } else {
+        cur.near = eff.near ?? 10;
+        cur.far = eff.far ?? 100;
+      }
+    } else if (three) {
+      viewer.scene.fog = isExp
+        ? new three.FogExp2(eff.color, eff.density ?? 0.01)
+        : new three.Fog(eff.color, eff.near ?? 10, eff.far ?? 100);
     }
   }
   syncFogCameraFar(viewer, eff);
@@ -529,15 +560,18 @@ function resolveRecBinding(rec: any, moodName: string | null, T?: Record<string,
 }
 
 // tslint:disable-next-line:no-any
+function lightMapRecGetter(three: any): ((m: any) => any) | null {
+  return typeof three?.getLightMapMoodRecord === 'function'
+    ? three.getLightMapMoodRecord
+    : (getSharedRegistry().lightmapShadows?.get ?? null);
+}
+
+// tslint:disable-next-line:no-any
 function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Record<string, any> | null): void {
   const p = st.lastLmParams;
   if (!p) return;
   const three = T ?? st.lastThree;
-  // `MOZ_lightmap` records live in the registered `lightmapShadows` host (Viewer Slim Tier 1).
-  const getRec =
-    typeof three?.getLightMapMoodRecord === 'function'
-      ? three.getLightMapMoodRecord
-      : (getSharedRegistry().lightmapShadows?.get ?? null);
+  const getRec = lightMapRecGetter(three);
   const ctx = viewer.getLightingBridge();
   const seen = new Set<unknown>();
   for (const mesh of ctx.mo?.() || []) {
@@ -594,12 +628,7 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
 
 // tslint:disable-next-line:no-any
 function restoreLightmapBaselines(st: LightingViewerState, T?: Record<string, any> | null): void {
-  const three = T ?? st.lastThree;
-  // `MOZ_lightmap` records live in the registered `lightmapShadows` host (Viewer Slim Tier 1).
-  const getRec =
-    typeof three?.getLightMapMoodRecord === 'function'
-      ? three.getLightMapMoodRecord
-      : (getSharedRegistry().lightmapShadows?.get ?? null);
+  const getRec = lightMapRecGetter(T ?? st.lastThree);
   for (const mat of st.lmTouched) {
     const rec = getRec ? getRec(mat) : undefined;
     if (rec?.base && typeof rec.base.intensity === 'number') {
@@ -1005,6 +1034,18 @@ function ensureDaylightRig(viewer: any, st: LightingViewerState, T: Record<strin
 }
 
 // tslint:disable-next-line:no-any
+function makeSkyMat(map: any, T: Record<string, any>): any {
+  return new T.MeshBasicMaterial({
+    map,
+    side: T.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    fog: false,
+    toneMapped: false,
+  });
+}
+
+// tslint:disable-next-line:no-any
 function ensureDaylightSkyDome(viewer: any, st: LightingViewerState, T: Record<string, any>): any {
   if (!st.skyTex) {
     st.skyBuf = new Uint8Array(SKY_TEX_W * SKY_TEX_H * 4);
@@ -1013,14 +1054,7 @@ function ensureDaylightSkyDome(viewer: any, st: LightingViewerState, T: Record<s
   if (!st.skyMat) {
     // Renderer-agnostic MeshBasicMaterial + equirectangular DataTexture:
     // works identically on WebGL2 and WebGPU with zero GLSL/WGSL divergence.
-    st.skyMat = new T.MeshBasicMaterial({
-      map: st.skyTex,
-      side: T.BackSide,
-      depthWrite: false,
-      depthTest: false,
-      fog: false,
-      toneMapped: false,
-    });
+    st.skyMat = makeSkyMat(st.skyTex, T);
     viewer.daylightSkyMat = st.skyMat;
   }
   if (!st.dome) {
@@ -1071,6 +1105,67 @@ function nowTimestampMs(): number {
 }
 
 // tslint:disable-next-line:no-any
+function isWebGpuViewer(viewer: any): boolean {
+  return Boolean(viewer?.isWebGPURenderer || viewer?.renderer?.isWebGPURenderer);
+}
+
+// tslint:disable-next-line:no-any
+function syncSunShadow(sun: any, active: boolean, dirty = active): void {
+  if (active) {
+    lockLightShadow(sun, dirty);
+  } else if (sun?.shadow) {
+    sun.shadow.autoUpdate = false;
+    sun.shadow.needsUpdate = false;
+  }
+}
+
+// tslint:disable-next-line:no-any
+function clearSceneLightCaches(viewer: any, st: LightingViewerState): void {
+  st.lightBaselines.clear();
+  st.lightCastShadows.clear();
+  st.lightMeta.clear();
+  st.lmBaselines.clear();
+  st.lmTouched.clear();
+  st.lastLmParams = null;
+  st.baselineBloomCaptured = false;
+  st.baselineBloom = null;
+  st.activeBloom = null;
+  viewer.moodBloomOverride = undefined;
+}
+
+function clearPmremTimer(st: LightingViewerState): void {
+  if (st.pmremTimer !== null) {
+    clearTimeout(st.pmremTimer);
+    st.pmremTimer = null;
+  }
+}
+
+// tslint:disable-next-line:no-any
+function clearPmremCache(viewer: any, st: LightingViewerState): void {
+  clearPmremTimer(st);
+  st.pmremPending = false;
+  st.scrubbing = false;
+  st.lastState = null;
+  st.envTgt?.dispose?.();
+  st.envTgt = null;
+  st.envTgtPg = null;
+  viewer.daylightEnvTarget = null;
+  st.iblTex?.dispose?.();
+  st.iblTex = null;
+  st.iblBuf = null;
+  st.lastSky = null;
+  viewer.daylightSkyOptions = null;
+}
+
+// tslint:disable-next-line:no-any
+function canReusePmremTarget(tgt: any, envSrcTex: any, pg: any, expectedPg: any): boolean {
+  if (!tgt || expectedPg !== pg) return false;
+  if (typeof tgt.width !== 'number') return true;
+  const q = envSrcTex ? (envSrcTex.image?.width ?? SKY_TEX_W) >> 2 : 0;
+  return tgt.width === (q > 255 ? 1 << (31 - Math.clz32(q)) : 256);
+}
+
+// tslint:disable-next-line:no-any
 function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): void {
   const hasCustomEnv = Boolean(ctx.ce() || ctx.he());
   const usingSkyPmrem = Boolean(
@@ -1079,9 +1174,10 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
   const hasEnv = Boolean(viewer.scene?.environment);
   if (st.sun) {
     const sunActive = isDirectionalSunActive(state.sunIntensity);
-    st.sun.visible = sunActive;
+    const sunVis = isWebGpuViewer(viewer) || sunActive;
+    st.sun.visible = sunVis;
     st.sun.intensity = sunActive ? state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE : 0;
-    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunActive;
+    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunVis;
   }
   if (st.hemi) {
     st.hemi.intensity =
@@ -1097,18 +1193,13 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
 
 // tslint:disable-next-line:no-any
 function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
-  if (st.pmremTimer !== null) {
-    clearTimeout(st.pmremTimer);
-    st.pmremTimer = null;
-  }
+  clearPmremTimer(st);
   st.pmremPending = false;
   const c = viewer.getLightingBridge();
   const pg = c.pg();
   if (c.d() || !isDaylightActive(viewer, st, c) || c.ce() || c.he() || !pg || !st.dome || !st.skyMat) {
     return;
   }
-  // tslint:disable-next-line:no-any
-  let tempIblTex: any = null;
   // tslint:disable-next-line:no-any
   let tempIblMat: any = null;
   try {
@@ -1120,32 +1211,38 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
     if (useNeutralIbl && last) {
       if (!st.iblBuf) st.iblBuf = new Uint8Array(SKY_TEX_W * SKY_TEX_H * 4);
       renderEquirectangularSkyRGBA({...last, out: st.iblBuf});
-      tempIblTex = createEquirectSkyTexture(st.iblBuf, T);
-      envSrcTex = tempIblTex;
+      if (!st.iblTex) {
+        st.iblTex = createEquirectSkyTexture(st.iblBuf, T);
+      } else {
+        st.iblTex.needsUpdate = true;
+      }
+      envSrcTex = st.iblTex;
     }
+    const useEquirect = Boolean(envSrcTex && typeof pg.fromEquirectangular === 'function');
+    const reuseTgt = canReusePmremTarget(st.envTgt, useEquirect ? envSrcTex : null, pg, st.envTgtPg)
+      ? st.envTgt
+      : null;
     let nextEnv;
-    if (envSrcTex && typeof pg.fromEquirectangular === 'function') {
-      nextEnv = pg.fromEquirectangular(envSrcTex);
+    if (useEquirect) {
+      nextEnv = reuseTgt
+        ? pg.fromEquirectangular(envSrcTex, reuseTgt)
+        : pg.fromEquirectangular(envSrcTex);
     } else {
       const skyScene = new T.Scene();
       let mat = st.skyMat;
-      if (tempIblTex) {
-        tempIblMat = new T.MeshBasicMaterial({
-          map: tempIblTex,
-          side: T.BackSide,
-          depthWrite: false,
-          depthTest: false,
-          fog: false,
-          toneMapped: false,
-        });
+      if (useNeutralIbl && st.iblTex) {
+        tempIblMat = makeSkyMat(st.iblTex, T);
         mat = tempIblMat;
       }
       skyScene.add(new T.Mesh(st.dome.geometry, mat));
-      nextEnv = pg.fromScene(skyScene, 0.04);
+      nextEnv = reuseTgt
+        ? pg.fromScene(skyScene, 0.04, 0.1, 100, {renderTarget: reuseTgt})
+        : pg.fromScene(skyScene, 0.04);
     }
     st.pmremLastBakeMs = nowTimestampMs();
     const prevEnv = st.envTgt;
     st.envTgt = nextEnv;
+    st.envTgtPg = pg;
     viewer.daylightEnvTarget = nextEnv;
     viewer.scene.environment = nextEnv.texture;
     viewer.environmentTexture = nextEnv.texture;
@@ -1154,14 +1251,13 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
     }
     invalidateMeter(st);
     c.applyEnv(null, c.es());
-    prevEnv?.dispose();
+    if (prevEnv && prevEnv !== nextEnv) prevEnv.dispose();
     c.invMirrors();
     viewer.requestRender();
   } catch {
     // Headless/mock WebGL contexts may not support PMREMGenerator.
   } finally {
     tempIblMat?.dispose?.();
-    tempIblTex?.dispose?.();
   }
 }
 
@@ -1188,9 +1284,7 @@ function scheduleDaylightPmremBake(viewer: any, st: LightingViewerState, T: Reco
     }
     return;
   }
-  if (st.pmremTimer !== null) {
-    clearTimeout(st.pmremTimer);
-  }
+  clearPmremTimer(st);
   st.pmremTimer = setTimeout(() => runDaylightPmremBake(viewer, st, T), DAYLIGHT_PMREM_SCRUB_INTERVAL_MS);
 }
 
@@ -1248,18 +1342,18 @@ function collectSceneLightTraits(viewer: any, root: any, st: LightingViewerState
   const rawKhrLights = Array.isArray(viewer.gltf?.extensions?.KHR_lights_punctual?.lights)
     ? viewer.gltf.extensions.KHR_lights_punctual.lights
     : [];
-  const nodeNameCount = new Map<string, number>();
-  for (const n of rawNodes) {
-    if (typeof n?.name === 'string' && n.name.length > 0) {
-      nodeNameCount.set(n.name, (nodeNameCount.get(n.name) ?? 0) + 1);
+  // tslint:disable-next-line:no-any
+  const countNames = (items: any[]): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (const item of items) {
+      if (typeof item?.name === 'string' && item.name.length > 0) {
+        out.set(item.name, (out.get(item.name) ?? 0) + 1);
+      }
     }
-  }
-  const khrNameCount = new Map<string, number>();
-  for (const kl of rawKhrLights) {
-    if (typeof kl?.name === 'string' && kl.name.length > 0) {
-      khrNameCount.set(kl.name, (khrNameCount.get(kl.name) ?? 0) + 1);
-    }
-  }
+    return out;
+  };
+  const nodeNameCount = countNames(rawNodes);
+  const khrNameCount = countNames(rawKhrLights);
   const isUniqLightName = (name?: string): name is string =>
     typeof name === 'string' &&
     name.length > 0 &&
@@ -1294,17 +1388,13 @@ function collectSceneLightTraits(viewer: any, root: any, st: LightingViewerState
       parseRawLightingTrait(
         nXr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
       );
-    if (typeof n?.name === 'string' && n.name.length > 0) {
-      if (trait) putUniq(gltfLightingByName, n.name, trait);
-      if (nXr) putUniq(gltfNodeXrByName, n.name, nXr);
-      if (kXr) putUniq(gltfKhrXrByName, n.name, kXr);
-      if (kDec !== undefined) putUniq(gltfKhrDecayByName, n.name, kDec);
-    }
-    if (typeof kl?.name === 'string' && kl.name.length > 0 && kl.name !== n?.name) {
-      if (nXr) putUniq(gltfNodeXrByName, kl.name, nXr);
-      if (kXr) putUniq(gltfKhrXrByName, kl.name, kXr);
-      if (kDec !== undefined) putUniq(gltfKhrDecayByName, kl.name, kDec);
-      if (trait) putUniq(gltfLightingByName, kl.name, trait);
+    for (const nm of n?.name === kl?.name ? [n?.name] : [n?.name, kl?.name]) {
+      if (typeof nm === 'string' && nm.length > 0) {
+        if (trait) putUniq(gltfLightingByName, nm, trait);
+        if (nXr) putUniq(gltfNodeXrByName, nm, nXr);
+        if (kXr) putUniq(gltfKhrXrByName, nm, kXr);
+        if (kDec !== undefined) putUniq(gltfKhrDecayByName, nm, kDec);
+      }
     }
     const nObj = nodeObjs[ni];
     if (nObj) {
@@ -1347,27 +1437,24 @@ function collectSceneLightTraits(viewer: any, root: any, st: LightingViewerState
   // tslint:disable-next-line:no-any
   root.traverse((obj: any) => {
     if (obj.isLight) {
-      const boundByObj =
-        knownNodeObjs.has(obj) || Boolean(obj.parent && knownNodeObjs.has(obj.parent));
+      const p = obj.parent;
+      const boundByObj = knownNodeObjs.has(obj) || Boolean(p && knownNodeObjs.has(p));
+      const byObj = <V>(m: Map<unknown, V>): V | undefined => m.get(obj) ?? (p ? m.get(p) : undefined);
+      const byNm = <V>(m: Map<string, V | typeof AMBIG>, name?: string): V | undefined =>
+        boundByObj ? undefined : getUniq(m, name);
       const directTrait =
-        parseRawLightingFromXR(gltfKhrXrByObj.get(obj) ?? gltfKhrXrByObj.get(obj.parent)) ??
+        parseRawLightingFromXR(byObj(gltfKhrXrByObj)) ??
         parseRawLightingFromXR(obj.userData?.xr) ??
-        parseRawLightingFromXR(obj.parent?.userData?.xr) ??
-        gltfTraitByObj.get(obj) ??
-        (obj.parent ? gltfTraitByObj.get(obj.parent) : undefined) ??
-        parseRawLightingFromXR(gltfNodeXrByObj.get(obj) ?? gltfNodeXrByObj.get(obj.parent)) ??
-        (boundByObj
-          ? null
-          : (getUniq(gltfLightingByName, obj.name) ??
-            getUniq(gltfLightingByName, obj.parent?.name) ??
-            null));
+        parseRawLightingFromXR(p?.userData?.xr) ??
+        byObj(gltfTraitByObj) ??
+        parseRawLightingFromXR(byObj(gltfNodeXrByObj)) ??
+        byNm(gltfLightingByName, obj.name) ??
+        byNm(gltfLightingByName, p?.name) ??
+        null;
       const khrDecay =
-        gltfKhrDecayByObj.get(obj) ??
-        (obj.parent ? gltfKhrDecayByObj.get(obj.parent) : undefined) ??
-        (boundByObj
-          ? undefined
-          : (getUniq(gltfKhrDecayByName, obj.name) ??
-            getUniq(gltfKhrDecayByName, obj.parent?.name))) ??
+        byObj(gltfKhrDecayByObj) ??
+        byNm(gltfKhrDecayByName, obj.name) ??
+        byNm(gltfKhrDecayByName, p?.name) ??
         readKhrDecay(obj.userData?.decay);
       const existing = entryByLight.get(obj);
       if (existing) {
@@ -1395,15 +1482,15 @@ function collectSceneLightTraits(viewer: any, root: any, st: LightingViewerState
         snapshotLightBaseline(st, obj, obj.intensity, origDecay);
       }
       const meta = mergeLightMeta([
-        boundByObj ? undefined : getUniq(gltfNodeXrByName, obj.parent?.name),
-        obj.parent ? gltfNodeXrByObj.get(obj.parent) : undefined,
-        obj.parent?.userData?.xr,
-        boundByObj ? undefined : getUniq(gltfNodeXrByName, obj.name),
+        byNm(gltfNodeXrByName, p?.name),
+        p ? gltfNodeXrByObj.get(p) : undefined,
+        p?.userData?.xr,
+        byNm(gltfNodeXrByName, obj.name),
         gltfNodeXrByObj.get(obj),
         obj.userData?.xr,
-        boundByObj ? undefined : getUniq(gltfKhrXrByName, obj.parent?.name),
-        obj.parent ? gltfKhrXrByObj.get(obj.parent) : undefined,
-        boundByObj ? undefined : getUniq(gltfKhrXrByName, obj.name),
+        byNm(gltfKhrXrByName, p?.name),
+        p ? gltfKhrXrByObj.get(p) : undefined,
+        byNm(gltfKhrXrByName, obj.name),
         gltfKhrXrByObj.get(obj),
       ]);
       st.lightMeta.set(obj, meta);
@@ -1438,6 +1525,19 @@ function isOffValue(value: unknown): boolean {
 }
 
 // tslint:disable-next-line:no-any
+function applyPresetHour(preset: MoodPreset, solar: SolarOptions | null, ctx: any): void {
+  const h =
+    preset.timeOfDayEvent && solar
+      ? (resolveSolarEventTime(preset.timeOfDayEvent, solar) ?? preset.timeOfDay)
+      : preset.timeOfDay;
+  if (h !== undefined && h !== null) {
+    ctx.setTd(h);
+  } else if (ctx.td() === null) {
+    ctx.setTd(12);
+  }
+}
+
+// tslint:disable-next-line:no-any
 function resolvePendingMoodAndTime(viewer: any, st: LightingViewerState): void {
   const ctx = viewer.getLightingBridge();
   let rawMood = ctx.am() as string | number | MoodPresetInput | null;
@@ -1465,15 +1565,7 @@ function resolvePendingMoodAndTime(viewer: any, st: LightingViewerState): void {
     } else {
       st.preset = preset;
       st.activeEvent = preset.timeOfDayEvent ?? null;
-      const presetHour =
-        preset.timeOfDayEvent && solar
-          ? (resolveSolarEventTime(preset.timeOfDayEvent, solar) ?? preset.timeOfDay)
-          : preset.timeOfDay;
-      if (presetHour !== undefined && presetHour !== null) {
-        ctx.setTd(presetHour);
-      } else if (ctx.td() === null) {
-        ctx.setTd(12);
-      }
+      applyPresetHour(preset, solar, ctx);
     }
     return;
   }
@@ -1520,16 +1612,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const st = getState(viewer);
     st.lastThree = _T;
     invalidateMeter(st);
-    st.lightBaselines.clear();
-    st.lightCastShadows.clear();
-    st.lightMeta.clear();
-    st.lmBaselines.clear();
-    st.lmTouched.clear();
-    st.lastLmParams = null;
-    st.baselineBloomCaptured = false;
-    st.baselineBloom = null;
-    st.activeBloom = null;
-    viewer.moodBloomOverride = undefined;
+    clearSceneLightCaches(viewer, st);
     st.moods = readSceneMoods(viewer);
     readSceneSkyAndSolar(viewer, st);
     resolvePendingMoodAndTime(viewer, st);
@@ -1543,29 +1626,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const st = viewerStates.get(viewer);
     if (!st) return;
     invalidateMeter(st);
-    if (st.pmremTimer !== null) {
-      clearTimeout(st.pmremTimer);
-      st.pmremTimer = null;
-    }
-    st.pmremPending = false;
-    st.scrubbing = false;
-    st.lastState = null;
+    clearPmremTimer(st);
+    st.pmremPending = st.scrubbing = false;
     st.moods = {};
-    st.preset = null;
-    st.sceneSky = null;
-    st.sceneSolar = null;
-    st.sceneFog = null;
-    st.lightBaselines.clear();
-    st.lightCastShadows.clear();
-    st.lightMeta.clear();
-    st.lmBaselines.clear();
-    st.lmTouched.clear();
-    st.lastLmParams = null;
-    st.baselineBloomCaptured = false;
-    st.baselineBloom = null;
-    st.activeBloom = null;
-    viewer.moodBloomOverride = undefined;
-    viewer.daylightSkyOptions = null;
+    st.lastState = st.preset = st.sceneSky = st.sceneSolar = st.sceneFog = viewer.daylightSkyOptions = null;
+    clearSceneLightCaches(viewer, st);
     if (st.explicitFog === undefined) {
       st.activeFog = null;
       if (viewer.scene) viewer.scene.fog = null;
@@ -1579,59 +1644,24 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   onDispose(viewer) {
     const st = viewerStates.get(viewer);
     if (!st) return;
-    if (st.controls) {
-      st.controls.dispose();
-      st.controls = null;
-    }
-    if (st.pmremTimer !== null) {
-      clearTimeout(st.pmremTimer);
-      st.pmremTimer = null;
-    }
-    st.pmremPending = false;
-    st.scrubbing = false;
-    st.activeEvent = null;
-    st.lastState = null;
-    st.envTgt?.dispose?.();
-    st.envTgt = null;
-    viewer.daylightEnvTarget = null;
+    st.controls?.dispose();
+    clearPmremCache(viewer, st);
     if (st.dome) {
       st.grp?.remove?.(st.dome);
       st.dome.geometry?.dispose?.();
-      st.dome = null;
-      viewer.daylightSkyDome = null;
     }
     st.skyMat?.dispose?.();
-    st.skyMat = null;
-    viewer.daylightSkyMat = null;
     st.skyTex?.dispose?.();
-    st.skyTex = null;
-    st.skyBuf = null;
-    st.iblBuf = null;
-    st.lastSky = null;
-    viewer.daylightSkyOptions = null;
-    st.lightBaselines.clear();
-    st.lightCastShadows.clear();
-    st.lightMeta.clear();
-    st.lmBaselines.clear();
-    st.lmTouched.clear();
-    st.lastLmParams = null;
-    st.baselineBloomCaptured = false;
-    st.baselineBloom = null;
-    st.activeBloom = null;
-    st.lastThree = null;
-    viewer.moodBloomOverride = undefined;
     st.sun?.shadow?.map?.dispose?.();
-    if (st.grp) {
-      viewer.scene?.remove?.(st.grp);
-    }
-    st.grp = null;
-    st.hemi = null;
-    st.sun = null;
-    viewer.daylightGroup = null;
-    viewer.daylightHemi = null;
-    viewer.daylightSun = null;
+    if (st.grp) viewer.scene?.remove?.(st.grp);
+    viewer.daylightSkyDome =
+      viewer.daylightSkyMat =
+      viewer.daylightGroup =
+      viewer.daylightHemi =
+      viewer.daylightSun =
+        null;
+    clearSceneLightCaches(viewer, st);
     st.mt?.dispose?.();
-    st.mt = null;
     disposeMeterPbos(viewer, st);
     viewerStates.delete(viewer);
   },
@@ -1669,8 +1699,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   stepAdaptiveExposure(viewer, dt, T) {
     const st = viewerStates.get(viewer);
     if (!st || !st.ae.enabled) return;
-    const nowMs =
-      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const nowMs = nowTimestampMs();
     const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
     const sig = computeMeterSignature(viewer, st);
     const pendingPbo = hasPendingPbo(st);
@@ -1756,15 +1785,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         ctx.setTd(null);
         ctx.setMoodExp(null);
       } else {
-        const resolvedHour =
-          preset.timeOfDayEvent && solar
-            ? (resolveSolarEventTime(preset.timeOfDayEvent, solar) ?? preset.timeOfDay)
-            : preset.timeOfDay;
-        if (resolvedHour !== undefined && resolvedHour !== null) {
-          ctx.setTd(resolvedHour);
-        } else if (ctx.td() === null) {
-          ctx.setTd(12);
-        }
+        applyPresetHour(preset, solar, ctx);
       }
     }
   },
@@ -1841,19 +1862,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st) return false;
     if (st.grp) st.grp.visible = false;
     setDaylightSkyDomeVisible(st, false);
-    if (st.pmremTimer !== null) {
-      clearTimeout(st.pmremTimer);
-      st.pmremTimer = null;
-    }
-    st.pmremPending = false;
-    st.scrubbing = false;
-    st.lastState = null;
-    st.envTgt?.dispose?.();
-    st.envTgt = null;
-    viewer.daylightEnvTarget = null;
-    st.lastSky = null;
-    viewer.daylightSkyOptions = null;
-    restoreLightBaselines(st);
+    clearPmremCache(viewer, st);
+    restoreLightBaselines(viewer, st);
     restoreLightmapBaselines(st, T);
     viewer.moodBloomOverride = undefined;
     st.activeBloom = computeEffectiveBloom(viewer, st, undefined);
@@ -1944,7 +1954,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const dist = Math.max(8, r * 3);
     const c = viewer.bounds.center;
     const sunActive = isDirectionalSunActive(state.sunIntensity);
-    st.sun.visible = sunActive;
     st.sun.position.set(
       c[0] + state.lightDirection[0] * dist,
       c[1] + state.lightDirection[1] * dist,
@@ -1953,7 +1962,6 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.sun.target.position.set(c[0], c[1], c[2]);
     st.sun.target.updateMatrixWorld();
     st.sun.color.setRGB(state.sunColor[0], state.sunColor[1], state.sunColor[2]);
-    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunActive;
     const sunMapSize = viewer.getShadowMapSize();
     ctx.applySms(st.sun, sunMapSize);
     const shadowCam = st.sun.shadow.camera;
@@ -1972,10 +1980,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     shadowCam.near = 0.1;
     shadowCam.far = dist + span * 2;
     shadowCam.updateProjectionMatrix();
-    lockLightShadow(st.sun, true);
-    if (viewer.renderer?.shadowMap && viewer.renderer.shadowMap.needsUpdate !== undefined) {
-      viewer.renderer.shadowMap.needsUpdate = true;
-    }
+    syncSunShadow(st.sun, sunActive);
+    if (sunActive) dirtyRendererShadows(viewer);
     invalidateMeter(st);
 
     const hasHostSky =
@@ -2163,7 +2169,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         isLamp ? factor * state.lampIntensityScale : factor,
         entry.originalDecay !== null && !isSun ? state.lightDecay : null,
       );
+      const prevInt = lightObj.intensity;
       lightObj.intensity = resolved.intensity;
+      if (prevInt <= 0 && resolved.intensity > 0 && lightObj.castShadow && lightObj.shadow) {
+        lockLightShadow(lightObj, true);
+        dirtyRendererShadows(viewer);
+      }
       lightObj.color?.setRGB?.(
         resolved.color[0],
         resolved.color[1],
@@ -2233,7 +2244,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
         size,
       );
     }
-    lockLightShadow(st.sun, changed);
+    syncSunShadow(st.sun, !st.lastState || isDirectionalSunActive(st.lastState.sunIntensity), changed);
   },
 
   syncShadowState(viewer, enabled, radius, blurSamples, shaderDirty) {
@@ -2241,15 +2252,17 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const sun = st?.sun;
     if (!sun) return;
     const sunActive = Boolean(st.lastState && isDirectionalSunActive(st.lastState.sunIntensity));
-    sun.visible = sunActive;
-    sun.castShadow = enabled && sunActive;
+    const webgpu = isWebGpuViewer(viewer);
+    const sunVis = webgpu || sunActive;
+    sun.visible = sunVis;
+    sun.castShadow = enabled && sunVis;
     sun.shadow.radius = radius;
     sun.shadow.blurSamples = blurSamples;
-    if (shaderDirty && sun.shadow.map) {
+    if (shaderDirty && sun.shadow.map && !webgpu) {
       sun.shadow.map.dispose();
       sun.shadow.map = null;
     }
-    lockLightShadow(sun, true);
+    syncSunShadow(sun, sunActive);
   },
 
   updateSkyDomePosition(viewer, cameraPos) {

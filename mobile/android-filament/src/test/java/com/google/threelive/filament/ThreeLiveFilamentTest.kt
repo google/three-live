@@ -411,4 +411,29 @@ class ThreeLiveFilamentTest {
     assertEquals(listOf("point", "spot", "directional"), index.punctualLights.map { it.type })
     assertTrue(index.punctualLights.all { it.shadow == null })
   }
+
+  @Test
+  fun daylightSkyCubemapReusesTextureAndBuildsDistinctAsyncBuffers() {
+    assertTrue(ThreeLiveFilamentRenderer.shouldReuseDaylightSkyCubemap(true, true))
+    assertFalse(ThreeLiveFilamentRenderer.shouldReuseDaylightSkyCubemap(false, true))
+    assertFalse(ThreeLiveFilamentRenderer.shouldReuseDaylightSkyCubemap(true, false))
+    assertFalse(ThreeLiveFilamentRenderer.shouldReuseDaylightSkyCubemap(false, false))
+
+    val noon = com.google.threelive.DaylightController.evaluateDaylightState(12.0, 145.0)
+    val night = com.google.threelive.DaylightController.evaluateDaylightState(22.5, 145.0)
+    val sky = com.google.threelive.SkyOptions(mode = com.google.threelive.SkyMode.ATMOSPHERIC)
+    val size = 8
+    val expectedBytes = 6 * size * size * 8
+
+    val noonBufA = ThreeLiveFilamentRenderer.buildDaylightSkyCubemapBuffer(size, noon, sky)
+    val noonBufB = ThreeLiveFilamentRenderer.buildDaylightSkyCubemapBuffer(size, noon, sky)
+    val nightBuf = ThreeLiveFilamentRenderer.buildDaylightSkyCubemapBuffer(size, night, sky)
+
+    assertEquals(expectedBytes, noonBufA.remaining())
+    assertEquals(expectedBytes, nightBuf.remaining())
+    // Fresh direct ByteBuffer per upload ensures async Filament JNI uploads never race.
+    assertTrue(noonBufA !== noonBufB)
+    assertEquals(noonBufA, noonBufB)
+    assertNotEquals(noonBufA, nightBuf)
+  }
 }

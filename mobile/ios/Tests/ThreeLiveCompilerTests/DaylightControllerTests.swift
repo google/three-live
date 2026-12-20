@@ -1235,4 +1235,95 @@ final class DaylightControllerTests: XCTestCase {
     let expectedExplicitDay: Float = 1.45 * noon.ambientIntensity * 0.5
     XCTAssertEqual(explicitDay ?? -1, expectedExplicitDay, accuracy: 1e-5)
   }
+
+  func testDaylightRigSignatureStabilityAndInvalidation() {
+    let morning = DaylightController.evaluateDaylightState(hour: 9.0, sunAzimuthDeg: 145.0)
+    let afternoon = DaylightController.evaluateDaylightState(hour: 15.0, sunAzimuthDeg: 145.0)
+    let dusk = DaylightController.evaluateDaylightState(hour: 18.25, sunAzimuthDeg: 145.0)
+    let night = DaylightController.evaluateDaylightState(hour: 22.5, sunAzimuthDeg: 145.0)
+
+    let lampA = DaylightPunctualSlot(index: 0, type: "spot", castsShadow: true)
+    let lampB = DaylightPunctualSlot(index: 1, type: "point", castsShadow: false)
+
+    // Daytime scrubs with identical topology produce equal signatures (enabling in-place update).
+    let sigMorning = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: morning.sunIntensity,
+      hemisphereIntensity: morning.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampA, lampB]
+    )
+    let sigAfternoon = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: afternoon.sunIntensity,
+      hemisphereIntensity: afternoon.hemisphereIntensity,
+      activeLocalShadowIndices: [3, 0], // Set ordering normalized via sorted()
+      punctuals: [lampA, lampB]
+    )
+    XCTAssertEqual(sigMorning, sigAfternoon)
+    XCTAssertTrue(sigMorning.sunActive)
+    XCTAssertTrue(sigMorning.hasHemi)
+    XCTAssertEqual(sigMorning.activeLocalShadows, [0, 3])
+
+    // Crossing the horizon (sun active -> inactive) invalidates the rig signature.
+    let sigDusk = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: dusk.sunIntensity,
+      hemisphereIntensity: dusk.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampA, lampB]
+    )
+    XCTAssertFalse(sigDusk.sunActive)
+    XCTAssertNotEqual(sigMorning, sigDusk)
+
+    // Night scrubs with identical topology remain stable (in-place update at night too).
+    let sigNight = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: night.sunIntensity,
+      hemisphereIntensity: night.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampA, lampB]
+    )
+    XCTAssertEqual(sigDusk, sigNight)
+
+    // Shadow mode toggle invalidates signature.
+    let sigNoShadows = DaylightController.daylightRigSignature(
+      shadowsDisabled: true,
+      sunIntensity: morning.sunIntensity,
+      hemisphereIntensity: morning.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampA, lampB]
+    )
+    XCTAssertNotEqual(sigMorning, sigNoShadows)
+
+    // Active local shadow set change invalidates signature.
+    let sigDiffShadowSet = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: morning.sunIntensity,
+      hemisphereIntensity: morning.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 4],
+      punctuals: [lampA, lampB]
+    )
+    XCTAssertNotEqual(sigMorning, sigDiffShadowSet)
+
+    // Lamp toggling on/off or shadow assignment change invalidates signature.
+    let sigOneLamp = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: morning.sunIntensity,
+      hemisphereIntensity: morning.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampA]
+    )
+    XCTAssertNotEqual(sigMorning, sigOneLamp)
+
+    let lampANoShadow = DaylightPunctualSlot(index: 0, type: "spot", castsShadow: false)
+    let sigLampShadowChanged = DaylightController.daylightRigSignature(
+      shadowsDisabled: false,
+      sunIntensity: morning.sunIntensity,
+      hemisphereIntensity: morning.hemisphereIntensity,
+      activeLocalShadowIndices: [0, 3],
+      punctuals: [lampANoShadow, lampB]
+    )
+    XCTAssertNotEqual(sigMorning, sigLampShadowChanged)
+  }
 }
