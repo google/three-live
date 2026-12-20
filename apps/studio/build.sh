@@ -77,6 +77,18 @@ case "$PLATFORM" in
   *) echo "Unsupported --platform '$PLATFORM'. Expected web, android, or ios." >&2; exit 2 ;;
 esac
 
+# Normalize output directories to absolute paths before cd-ing into $STUDIO_DIR
+# so relative --out values (e.g. _site/studio) neither land under apps/studio/
+# nor produce malformed relative imports inside aether_bundler.
+resolve_abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$(pwd)" "$1" ;;
+  esac
+}
+OUT_DIR="$(resolve_abs_path "$OUT_DIR")"
+NATIVE_OUT_DIR="$(resolve_abs_path "$NATIVE_OUT_DIR")"
+
 PINNED_REPO="$(python3 -c "import json; print(json.load(open('$LOCK_FILE'))['aetherux']['repo'])")"
 PINNED_REV="$(python3 -c "import json; print(json.load(open('$LOCK_FILE'))['aetherux']['rev'])")"
 
@@ -237,6 +249,7 @@ export ESBUILD_BIN="$ESBUILD_PATH"
 export AETHER_RUNTIME_SRC="$AETHERUX_DIR/client/web/runtime/src"
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 # Clear staged native_views and build cache so upgrades to @aether/three-live
 # (props, CSP directives, vendor bundles) are always picked up cleanly.
 rm -rf "$OUT_DIR/native_views" "$OUT_DIR/.aether_build_cache.json"
@@ -269,6 +282,7 @@ fi
 
 if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
   mkdir -p "$NATIVE_OUT_DIR"
+  NATIVE_OUT_DIR="$(cd "$NATIVE_OUT_DIR" && pwd)"
   PREBUILD_ARGS=(
     --prebuild "$STUDIO_DIR"
     --mode "$MODE"
