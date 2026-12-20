@@ -134,6 +134,10 @@ async function main(): Promise<void> {
     assert(view.isWebGPURenderer === true, 'ThreeJsView exposes isWebGPURenderer=true');
     assert(view.backendReady === false, 'ThreeJsView starts with backendReady=false for async backend');
     assert(view.gl === null, 'ThreeJsView does not extract WebGL context for WebGPU backend');
+    assert(
+      view.getGLContext() === null,
+      'getGLContext() returns null without calling renderer.getContext() before WebGPU ready',
+    );
 
     // Calling render() before ready resolves must be a safe no-op.
     view.render();

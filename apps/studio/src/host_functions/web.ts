@@ -24,6 +24,7 @@ let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
 let lastViewerConfig = null;
+let defaultRendererAttr = null;
 let safetyTimer = null;
 let safetyRevealGen = 0;
 let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
@@ -83,7 +84,6 @@ const TIER1_PATCH_SYSTEM_PROMPT = [
 ].join('\n');
 
 const VIEWER_ATTR_MAP = {
-  renderer: 'renderer',
   shadowMaps: 'shadow-maps',
   shadowIntensity: 'shadow-intensity',
   shadowSoftness: 'shadow-softness',
@@ -184,6 +184,33 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
       } catch {
         // Ignore if viewer not ready.
       }
+    }
+  }
+  const isMaterialized = Boolean(
+    target.tagName && String(target.tagName).toLowerCase() === 'three-live',
+  );
+  if (isMaterialized && defaultRendererAttr === null) {
+    defaultRendererAttr = String(target.getAttribute('renderer') || '')
+      .trim()
+      .toLowerCase();
+  }
+  if (isMaterialized) {
+    const desiredRenderer =
+      cfg && cfg.renderer ? String(cfg.renderer).trim().toLowerCase() : '';
+    if (
+      desiredRenderer === 'webgl2' ||
+      desiredRenderer === 'webgpu' ||
+      desiredRenderer === 'auto'
+    ) {
+      // Stay on webgl2 when the browser/loader fell back from webgpu so we
+      // never trigger a redundant rehydration or missing-bundle warning.
+      const nextRenderer =
+        desiredRenderer === 'webgpu' && defaultRendererAttr === 'webgl2'
+          ? 'webgl2'
+          : desiredRenderer;
+      setAttrIfChanged(target, 'renderer', nextRenderer);
+    } else if (defaultRendererAttr) {
+      setAttrIfChanged(target, 'renderer', defaultRendererAttr);
     }
   }
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
