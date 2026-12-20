@@ -501,22 +501,61 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       'Tier 2 render skips AO (no dispose!), skips mirrors, and skips bloom (no dispose!)',
     );
 
-    // Drive Tier 2 -> Tier 3 (DPR 2.0 -> 1.5, exactly 1 resize) -> Tier 4 (DPR 1.5 -> 1.0, 1 grace + 4 slow).
+    // Drive Tier 2 -> Tier 3 (DPR 2.0 -> 1.5) -> Tier 4 (DPR 1.5 -> 1.0, 1 grace + 4 slow).
+    // Swapchain setPixelRatio/setSize MUST be deferred until the start of the next
+    // render() (immediately before drawing) so neither WebGL2 nor WebGPU presents a
+    // blank cleared canvas frame between recordRenderDurationForDpr() and render().
     for (let i = 0; i < 4; i++) view.recordRenderDurationForDpr(35, true, undefined, 1400 + i * 35);
+    const canvasRef = (view as any).canvas as HTMLCanvasElement;
     check(
       view.getPerfStats().qualityTier === 3 &&
         approx(view.getEffectiveDpr(), 1.5) &&
-        setPixelRatioCalls === prBefore + 1 &&
-        setSizeCalls === szBefore + 1,
-      'Tier 3: resizes DPR 2.0 -> 1.5 with exactly 1 setPixelRatio/setSize',
+        setPixelRatioCalls === prBefore &&
+        setSizeCalls === szBefore &&
+        canvasRef.width === 640 * 2 &&
+        canvasRef.height === 360 * 2,
+      'Tier 3: updates DPR 2.0 -> 1.5 logically without wiping canvas before next render()',
     );
+    const orderEvents: string[] = [];
+    const origSetSize = fakeRenderer.setSize;
+    const origRenderTrack = fakeRenderer.render;
+    fakeRenderer.setSize = (w: number, h: number) => {
+      orderEvents.push(`setSize:${Math.ceil(w * currentRendererDpr)}x${Math.ceil(h * currentRendererDpr)}`);
+      origSetSize(w, h);
+    };
+    fakeRenderer.render = () => {
+      orderEvents.push(`render:${canvasRef.width}x${canvasRef.height}`);
+      origRenderTrack();
+    };
+    view.render();
+    check(
+      setPixelRatioCalls === prBefore + 1 &&
+        setSizeCalls === szBefore + 1 &&
+        orderEvents.length >= 2 &&
+        orderEvents[0] === 'setSize:960x540' &&
+        orderEvents[1] === 'render:960x540',
+      'Tier 3: next render() applies setSize(960x540) immediately before drawing',
+    );
+    orderEvents.length = 0;
     for (let i = 0; i < 5; i++) view.recordRenderDurationForDpr(35, true, undefined, 1600 + i * 35);
     check(
       view.getPerfStats().qualityTier === 4 &&
         approx(view.getEffectiveDpr(), 1.0) &&
-        setPixelRatioCalls === prBefore + 2 &&
-        setSizeCalls === szBefore + 2,
-      'Tier 4: resizes DPR 1.5 -> 1.0 with exactly 1 setPixelRatio/setSize after grace frame',
+        setPixelRatioCalls === prBefore + 1 &&
+        setSizeCalls === szBefore + 1 &&
+        canvasRef.width === 960 &&
+        canvasRef.height === 540,
+      'Tier 4: defers DPR 1.5 -> 1.0 canvas resize until next render() after grace frame',
+    );
+    view.render();
+    fakeRenderer.setSize = origSetSize;
+    fakeRenderer.render = origRenderTrack;
+    check(
+      setPixelRatioCalls === prBefore + 2 &&
+        setSizeCalls === szBefore + 2 &&
+        orderEvents[0] === 'setSize:640x360' &&
+        orderEvents[1] === 'render:640x360',
+      'Tier 4: next render() applies setSize(640x360) immediately before drawing',
     );
 
     // Unsized beginCapture() while at Tier 4 forces full Tier 0 + full DPR 2.0 without polluting EMA!
@@ -609,8 +648,10 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       'flushAdaptiveSettle(nowMs) does not settle early before 250 ms',
     );
 
-    // Fire 250 ms settle timer -> restores Tier 0, DPR 2.0, tx=1.0, invalidates mirrors (M7), emits quality-change(settled:true) + render-scale, queues 1 crisp frame.
+    // Fire 250 ms settle timer -> restores Tier 0, DPR 2.0, tx=1.0, invalidates mirrors (M7), emits quality-change(settled:true) + render-scale, queues 1 crisp frame WITHOUT resizing canvas yet.
     const invBeforeSettle = mirrorInvalidates;
+    const szBeforeSettle = setSizeCalls;
+    const wBeforeSettle = canvasRef.width;
     for (const entry of [...timers.values()]) entry.fn();
     timers.clear();
     const lastQc = qualityEvents.at(-1);
@@ -620,6 +661,8 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
         approx(view.getEffectiveDpr(), 2.0) &&
         approx(fakeRenderer.transmissionResolutionScale, 1.0) &&
         mirrorInvalidates > invBeforeSettle &&
+        setSizeCalls === szBeforeSettle &&
+        canvasRef.width === wBeforeSettle &&
         lastQc?.tier === 0 &&
         lastQc?.previousTier === 4 &&
         lastQc?.settled === true &&
@@ -627,17 +670,19 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
         lastRs?.reason === '' &&
         lastRs?.qualityTier === 0 &&
         rafs.size === 1,
-      '250 ms settle timer restores Tier 0, full DPR, tx=1.0, invalidates mirrors, emits quality-change(settled:true) & render-scale, and schedules 1 crisp frame',
+      '250 ms settle timer restores Tier 0, full DPR, tx=1.0, invalidates mirrors, emits quality-change(settled:true) & render-scale, and schedules 1 crisp frame without wiping canvas prematurely',
     );
     flushRaf(2400);
     check(
-      view.isIdle() &&
+      setSizeCalls === szBeforeSettle + 1 &&
+        canvasRef.width === 640 * 2 &&
+        view.isIdle() &&
         aoCalls === 4 &&
         !lastAoHalfRes &&
         mirrorCalls === 4 &&
         lastMirrorOpts === undefined &&
         bloomCalls === 4,
-      'settle render executes at full quality and returns to 0% idle GPU',
+      'settle render applies full-DPR setSize before drawing at full quality and returns to 0% idle GPU',
     );
 
     // clearScene() & dispose() cancel pending settle timer and reset cleanly.

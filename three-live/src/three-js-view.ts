@@ -1374,6 +1374,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private inCapture = false;
   private captureHold = false;
   private capturePendingResize = false;
+  private pendingPixelRatioSync = false;
+  private hasRenderedFrame = false;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -2814,7 +2816,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.applyTransmissionScale?.(1.0);
     if (!this.destroyed && aqReset) {
       const dprChanged = aqReset.dprChanged || Math.abs(1.0 - prevAqDpr) > 1e-4;
-      if (dprChanged) this.syncPixelRatio();
+      if (dprChanged) this.deferPixelRatioSync();
       else if (aqReset.changed) this.emitRenderScale();
       if (aqReset.changed || dprChanged) {
         this.emitQualityChange(aqReset, false, 'scene-clear', prevAqMs);
@@ -2902,7 +2904,11 @@ export class ThreeJsView implements WebSceneRenderer {
     const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || this.canvas.height || 150));
     this.lastCssWidth = w;
     this.lastCssHeight = h;
-    this.syncPixelRatio(w, h);
+    if (this.hasRenderedFrame && !this.inCapture && this.backendReady !== false) {
+      this.deferPixelRatioSync();
+    } else {
+      this.syncPixelRatio(w, h);
+    }
     const oldFramed = this.adjustFovDeg(this.framedFovDeg);
     const oldMax = this.getEffectiveMaxFovDeg();
     this.camera.aspect = w / h;
@@ -3120,7 +3126,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (res.previousTier > 0) this.planarMirrors?.invalidate?.();
     const dprChanged = res.dprChanged || Math.abs(1.0 - prevDpr) > 1e-4;
     if (dprChanged) {
-      this.syncPixelRatio();
+      this.deferPixelRatioSync();
     } else if (res.changed) {
       this.emitRenderScale();
     }
@@ -3174,7 +3180,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.applyTransmissionScale(1.0);
       if (res.previousTier > 0) this.planarMirrors?.invalidate?.();
       const dprChanged = res.dprChanged || Math.abs(1.0 - prevDpr) > 1e-4;
-      if (dprChanged) this.syncPixelRatio();
+      if (dprChanged) this.deferPixelRatioSync();
       else if (res.changed) this.emitRenderScale();
       if (res.changed || dprChanged) {
         this.emitQualityChange(res, false, 'disabled', prevMs, prevDpr);
@@ -3227,7 +3233,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.applyTransmissionScale?.(res.state.transmissionScale);
     this.planarMirrors?.invalidate?.();
     if (dprCh || res.dprChanged || Math.abs((this.dynamicDprScale ?? 1) - prevDyn) > 1e-4) {
-      (this.resize ?? this.syncPixelRatio)?.call(this);
+      (this.resize ?? this.deferPixelRatioSync)?.call(this);
     } else if (res.changed) this.emitRenderScale?.();
     this.emitQualityChange(res, false, 'preset-change', prevMs, prevDyn);
     if (!this.destroyed && !this.paused) this.requestRender?.();
@@ -3433,14 +3439,33 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   /**
-   * Applies the effective DPR and canvas size, then reports `render-scale`
-   * (on attach and whenever the rendered DPR or quality tier changes).
+   * Defers the canvas-wiping `setPixelRatio`/`setSize` call until the start of
+   * the next `render()` so neither WebGL2 nor WebGPU exposes a 1-frame blank
+   * drawing buffer between resize and draw. Emits `render-scale` immediately.
    */
-  private syncPixelRatio(w = this.lastCssWidth, h = this.lastCssHeight): void {
+  private deferPixelRatioSync(): void {
     if (this.inCapture) {
       this.capturePendingResize = true;
       return;
     }
+    this.pendingPixelRatioSync = true;
+    this.emitRenderScale();
+  }
+
+  /**
+   * Applies the effective DPR and canvas size, then reports `render-scale`
+   * (on attach and whenever the rendered DPR or quality tier changes).
+   */
+  private syncPixelRatio(
+    w = this.lastCssWidth,
+    h = this.lastCssHeight,
+    emit = true,
+  ): void {
+    if (this.inCapture) {
+      this.capturePendingResize = true;
+      return;
+    }
+    this.pendingPixelRatioSync = false;
     const dpr = this.getEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
@@ -3448,7 +3473,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const pr5 = vPr5(this);
     pr5.ec?.setSize?.(pxW, pxH, false);
     pr5.er?.resize?.(pxW, pxH);
-    this.emitRenderScale(w, h, dpr);
+    if (emit) this.emitRenderScale(w, h, dpr);
   }
 
   /**
@@ -3487,7 +3512,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.applyTransmissionScale(res.state.transmissionScale);
     const dprChanged = res.dprChanged || Math.abs(this.dynamicDprScale - prevDpr) > 1e-4;
     if (dprChanged) {
-      this.syncPixelRatio();
+      this.deferPixelRatioSync();
     } else if (res.changed) {
       this.emitRenderScale();
     }
@@ -3981,6 +4006,10 @@ export class ThreeJsView implements WebSceneRenderer {
     try {
     this.hydrateLateInteractivity?.();
     if (this.destroyed) return;
+    if (this.pendingPixelRatioSync && !xrOverride && !this.inCapture) {
+      this.syncPixelRatio(undefined, undefined, false);
+    }
+    if (!xrOverride) this.hasRenderedFrame = true;
 
     if (this.boundsAndShadowDirty) this.updateBoundingBoxAndShadowIfDirty?.();
 
@@ -9487,6 +9516,9 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public beginCapture(opts?: CaptureOptions): (() => void) | null {
     if (this.destroyed || this.inCapture || this.inRender || this.backendReady === false) return null;
+    if (this.pendingPixelRatioSync) {
+      this.syncPixelRatio(undefined, undefined, false);
+    }
     const preCaptureDpr = this.getEffectiveDpr?.() ?? 1;
     const preCaptureTier = this.adaptiveQuality?.tier ?? 0;
     this.inCapture = true;

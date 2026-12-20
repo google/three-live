@@ -1510,6 +1510,7 @@ export class ThreeLiveElement extends BaseElement {
 
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
+  private activeRendererFactory: WebRendererFactory | null = null;
   /** Active rendering `<canvas>` inside the Shadow DOM (or Light DOM fallback). */
   public canvas: HTMLCanvasElement | null = null;
   private stageEl: HTMLDivElement | null = null;
@@ -1975,6 +1976,7 @@ export class ThreeLiveElement extends BaseElement {
     this.toastTimer = null;
     this.viewer?.destroy();
     this.viewer = null;
+    this.activeRendererFactory = null;
     this._originalGltfJson = null;
     this.isModelLoaded = false;
     this.deferredLazyLoad = false;
@@ -2387,9 +2389,23 @@ export class ThreeLiveElement extends BaseElement {
         this.updateARButtonVisibility();
         break;
 
-      case 'renderer':
-        needsRender = true;
+      case 'renderer': {
+        const nextFactory = this.resolveRendererFactory();
+        if (
+          v &&
+          this.isConnectedEl &&
+          this.isRevealed &&
+          nextFactory &&
+          this.activeRendererFactory &&
+          nextFactory !== this.activeRendererFactory
+        ) {
+          this.evictFromContextPool();
+          this.rehydrateFromContextPool();
+        } else {
+          needsRender = true;
+        }
         break;
+      }
 
       case 'shadow-maps':
         if (v) v.shadowMaps = newVal !== null ? this.shadowMaps : undefined;
@@ -5095,6 +5111,7 @@ export class ThreeLiveElement extends BaseElement {
       null;
     this.viewer.destroy?.();
     this.viewer = null;
+    this.activeRendererFactory = null;
     this.isModelLoaded = false;
 
     try {
@@ -5306,6 +5323,14 @@ export class ThreeLiveElement extends BaseElement {
     this.fireEvent('three-context-restored', {originalEvent});
   }
 
+  private resolveRendererFactory(): WebRendererFactory | undefined {
+    return this.defaultRendererName === 'legacy-webgl2'
+      ? getWebRendererFactory('legacy-webgl2')
+      : (getWebRendererFactory(this.renderer) ??
+        getWebRendererFactory(this.defaultRendererName) ??
+        getWebRendererFactory('auto'));
+  }
+
   private initViewer(opts: {skipModelLoad?: boolean} = {}): void {
     if (!this.canvas) return;
 
@@ -5404,12 +5429,7 @@ export class ThreeLiveElement extends BaseElement {
         this.fireEvent('camera-change', cam);
       },
     };
-    const customFactory: WebRendererFactory | undefined =
-      this.defaultRendererName === 'legacy-webgl2'
-        ? getWebRendererFactory('legacy-webgl2')
-        : (getWebRendererFactory(this.renderer) ??
-          getWebRendererFactory(this.defaultRendererName) ??
-          getWebRendererFactory('auto'));
+    const customFactory = this.resolveRendererFactory();
     if (!customFactory) {
       throw new Error(
         `No web renderer registered for "${this.renderer || this.defaultRendererName}". ` +
@@ -5426,6 +5446,7 @@ export class ThreeLiveElement extends BaseElement {
         this.canvas,
         viewOpts,
       ) as unknown as ThreeView;
+      this.activeRendererFactory = customFactory;
     } catch (err) {
       pool.release(client);
       throw err;

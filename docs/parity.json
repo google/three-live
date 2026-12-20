@@ -2392,6 +2392,23 @@
       }
     },
     {
+      "id": "bundle:three-live-full-webgpu.min.js",
+      "category": "bundle",
+      "name": "three-live-full-webgpu.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_webgpu_backend_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-tsl.min.js",
       "category": "bundle",
       "name": "three-live-tsl.min.js",
@@ -6802,6 +6819,14 @@
     "bundle:three-live-webgpu.min.js.android": {
       "kind": "permanent",
       "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "bundle:three-live-full-webgpu.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Single-bundle WebGPU browser replacement for three-live-full.min.js; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "bundle:three-live-full-webgpu.min.js.android": {
+      "kind": "permanent",
+      "reason": "Single-bundle WebGPU browser replacement for three-live-full.min.js; native platforms use RealityKit (iOS) and Filament (Android)."
     },
     "method:showToast.ios": {
       "kind": "permanent",
