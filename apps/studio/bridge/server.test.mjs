@@ -372,7 +372,8 @@ test('POST /project/patches persists src/patches.js, composes builds, and revert
   fs.writeFileSync(path.join(projectDir, 'scene.js'), '// base scene\nconst base = 1;\n');
   fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
 
-  // Stub three-live-cli convert script that records the composed input file.
+  // Stub three-live-cli convert script that records the composed input file and
+  // embeds it in the emitted GLB JSON chunk so snapshot bytes can be verified.
   const capturedPath = path.join(projectDir, 'captured.txt');
   const cliStub = path.join(projectDir, 'fake_cli.mjs');
   fs.writeFileSync(
@@ -382,8 +383,9 @@ const args = process.argv.slice(2);
 const inFile = args[1];
 const outIdx = args.indexOf('-o');
 const outFile = args[outIdx + 1];
-fs.writeFileSync(${JSON.stringify(capturedPath)}, fs.readFileSync(inFile, 'utf8'));
-const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{ok:true}}}));
+const composed = fs.readFileSync(inFile, 'utf8');
+fs.writeFileSync(${JSON.stringify(capturedPath)}, composed);
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{ok:true,composed}}}));
 const pad = (4 - j.length % 4) % 4;
 const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
 const h = Buffer.alloc(20);
@@ -451,6 +453,144 @@ fs.writeFileSync(outFile, Buffer.concat([h, jb]));
     // Ensure temporary composed file was cleaned up
     const leftover = fs.readdirSync(projectDir).filter((f) => f.startsWith('.studio-composed-'));
     assert.deepEqual(leftover, []);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('POST /project/patches rebuilds snapshots across v1->v2->v3, reload, and v3->v2 restore', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// base scene\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {composed: 'baseline'}}}));
+
+  const cliStub = path.join(projectDir, 'fake_cli.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const composed = fs.readFileSync(args[1], 'utf8');
+if (composed.includes('FORCE_FAIL')) {
+  fs.writeFileSync(args[args.indexOf('-o') + 1], 'corrupt');
+  process.stderr.write('simulated compile error\\n');
+  process.exit(1);
+}
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{composed}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67,0); h.writeUInt32LE(2,4); h.writeUInt32LE(20+jb.length,8); h.writeUInt32LE(jb.length,12); h.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([h, jb]));
+`,
+  );
+
+  let srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+  try {
+    // Apply patch 1 -> v2
+    const r2 = await fetch(srv.baseUrl + '/project/patches', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({op: 'append', code: '/* PATCH_ONE */', summary: 'patch one'}),
+    });
+    assert.equal(r2.status, 200);
+    const j2 = await r2.json();
+    assert.equal(j2.rebuilt, true);
+    assert.equal(j2.versionId, 'v2');
+    assert.equal(j2.project.glbUrl, '/versions/v2/model.glb');
+    assert.deepEqual(j2.project.pendingPatches, []);
+
+    // Apply patch 2 -> v3
+    const r3 = await fetch(srv.baseUrl + '/project/patches', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({op: 'append', code: '/* PATCH_TWO */', summary: 'patch two'}),
+    });
+    assert.equal(r3.status, 200);
+    const j3 = await r3.json();
+    assert.equal(j3.rebuilt, true);
+    assert.equal(j3.versionId, 'v3');
+
+    // Failed patch build rolls back src/patches.js and live model.glb without creating v4
+    const rFail = await fetch(srv.baseUrl + '/project/patches', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({op: 'append', code: '/* FORCE_FAIL */', summary: 'bad patch'}),
+    });
+    assert.equal(rFail.status, 500);
+    const patchesAfterFail = fs.readFileSync(path.join(projectDir, 'src', 'patches.js'), 'utf8');
+    assert.doesNotMatch(patchesAfterFail, /FORCE_FAIL/);
+    assert.match(patchesAfterFail, /PATCH_TWO/);
+    assert.match(fs.readFileSync(path.join(projectDir, 'model.glb'), 'utf8'), /PATCH_TWO/);
+
+    // Restart bridge (simulating full reload) -> GET /project returns v3 with both patches
+    await srv.close();
+    srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+    const reloaded = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(reloaded.activeVersionId, 'v3');
+    assert.equal(reloaded.glbUrl, '/versions/v3/model.glb');
+    assert.equal(reloaded.versions.length, 3);
+    const v3Bytes = await (await fetch(srv.baseUrl + reloaded.glbUrl)).text();
+    assert.match(v3Bytes, /PATCH_ONE/);
+    assert.match(v3Bytes, /PATCH_TWO/);
+
+    // Restore v3 -> v2 -> serves v2 GLB with PATCH_ONE only
+    const rest2 = await (await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'})).json();
+    assert.equal(rest2.project.activeVersionId, 'v2');
+    assert.equal(rest2.project.glbUrl, '/versions/v2/model.glb');
+    const v2Bytes = await (await fetch(srv.baseUrl + rest2.project.glbUrl)).text();
+    assert.match(v2Bytes, /PATCH_ONE/);
+    assert.doesNotMatch(v2Bytes, /PATCH_TWO/);
+    const liveV2 = fs.readFileSync(path.join(projectDir, 'model.glb'), 'utf8');
+    assert.match(liveV2, /PATCH_ONE/);
+    assert.doesNotMatch(liveV2, /PATCH_TWO/);
+
+    // Restore v2 -> v1 -> baseline GLB without either patch, src/patches.js removed
+    const rest1 = await (await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'})).json();
+    assert.equal(rest1.project.glbUrl, '/versions/v1/model.glb');
+    const v1Bytes = await (await fetch(srv.baseUrl + rest1.project.glbUrl)).text();
+    assert.match(v1Bytes, /baseline/);
+    assert.doesNotMatch(v1Bytes, /PATCH_ONE/);
+    assert.equal(fs.existsSync(path.join(projectDir, 'src', 'patches.js')), false);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('POST /project/patches on GLB-only project keeps activeGlbUrl consistent and records pendingPatches', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  try {
+    const r2 = await (
+      await fetch(srv.baseUrl + '/project/patches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({op: 'remove', target: 'Lamp_A', summary: 'drop A'}),
+      })
+    ).json();
+    assert.equal(r2.rebuilt, false);
+    assert.equal(r2.versionId, 'v2');
+    assert.equal(r2.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(r2.project.pendingPatches.length, 1);
+    assert.equal(r2.project.pendingPatches[0].target, 'Lamp_A');
+    assert.equal(fs.existsSync(path.join(projectDir, '.studio', 'versions', 'v2', 'model.glb')), false);
+
+    const r3 = await (
+      await fetch(srv.baseUrl + '/project/patches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({op: 'remove', target: 'Lamp_B', summary: 'drop B'}),
+      })
+    ).json();
+    assert.equal(r3.versionId, 'v3');
+    assert.equal(r3.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(r3.project.pendingPatches.length, 2);
+
+    const rest2 = await (await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'})).json();
+    assert.equal(rest2.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(rest2.project.pendingPatches.length, 1);
+    assert.equal(rest2.project.pendingPatches[0].target, 'Lamp_A');
   } finally {
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});

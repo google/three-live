@@ -33,6 +33,8 @@ let localVersions = [];
 let localNextVersionId = 1;
 let localPatchUndoDepth = 0;
 let activeDirectSource = '';
+let queuedReplayPatches = [];
+let isReplayingPatches = false;
 
 const DIRECT_PROVIDER_DEFAULTS = {
   gemini: {
@@ -597,6 +599,7 @@ function applyProject(project, base, preserveView) {
       if (prevModelUrl !== resolvedGlb) {
         localPatchUndoDepth = 0;
         activeDirectSource = '';
+        queuedReplayPatches = Array.isArray(project.pendingPatches) ? project.pendingPatches.slice() : [];
         write('isLoadingModel', true);
         write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '...');
       }
@@ -1194,6 +1197,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
           localPatchUndoDepth = Number(receipt.undoDepth) || localPatchUndoDepth + 1;
           const summary = patch.summary || prompt.slice(0, 64);
           if (read('bridgeConnected', false)) {
+            setEditStep('Saving patch snapshot...', 'running');
             const base = normalizeBaseUrl(read('bridgeUrl', ''));
             try {
               const pRes = await fetch(apiUrl(base, '/project/patches'), {
@@ -1603,6 +1607,8 @@ export default {
       const receipt = args || {};
       if (typeof receipt.undoDepth === 'number' && receipt.undoDepth >= 0) {
         localPatchUndoDepth = receipt.undoDepth;
+        const versions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
+        write('canUndo', versions.findIndex((v) => v && v.active) > 0 || localPatchUndoDepth > 0);
       }
       if (pendingEditPromise) {
         const pending = pendingEditPromise;
@@ -1779,6 +1785,7 @@ export default {
           } else {
             write('inlineCode', rec.code);
           }
+          localPatchUndoDepth = 0;
           batch(() => {
             if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
             if (cam.target) write('pinnedCameraTarget', cam.target);
@@ -1809,10 +1816,21 @@ export default {
         if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
         if (data && data.project) {
           const nextUrl = data.project.glbUrl ? apiUrl(base, data.project.glbUrl) : '';
-          if (localPatchUndoDepth > 0 && curIdx > targetIdx && targetIdx >= 0 && nextUrl === prevUrl) {
-            const stepsBack = Math.min(curIdx - targetIdx, localPatchUndoDepth);
-            for (let i = 0; i < stepsBack; i++) {
-              await dispatchSceneEdit({op: 'undo'});
+          if (nextUrl === prevUrl) {
+            if (localPatchUndoDepth > 0 && curIdx > targetIdx && targetIdx >= 0) {
+              const stepsBack = Math.min(curIdx - targetIdx, localPatchUndoDepth);
+              for (let i = 0; i < stepsBack; i++) {
+                await dispatchSceneEdit({op: 'undo'});
+              }
+            } else if (Array.isArray(data.project.pendingPatches) && data.project.pendingPatches.length > 0) {
+              while (localPatchUndoDepth > 0) {
+                const r = await dispatchSceneEdit({op: 'undo'});
+                if (!r || !r.applied) break;
+              }
+              for (const p of data.project.pendingPatches) {
+                const r = await dispatchSceneEdit({...p, autoAccept: true});
+                if (!r || !r.applied) break;
+              }
             }
           }
           applyProject(data.project, base, true);
@@ -1941,6 +1959,22 @@ export default {
           write('hasSolar', false);
         }
       });
+      if (queuedReplayPatches.length > 0 && !isReplayingPatches) {
+        const batchPatches = queuedReplayPatches.splice(0, queuedReplayPatches.length);
+        isReplayingPatches = true;
+        (async () => {
+          try {
+            for (const p of batchPatches) {
+              const r = await dispatchSceneEdit({...p, autoAccept: true});
+              if (!r || !r.applied) break;
+            }
+          } catch {
+            // Keep loaded base scene if replay fails.
+          } finally {
+            isReplayingPatches = false;
+          }
+        })();
+      }
     },
   },
 

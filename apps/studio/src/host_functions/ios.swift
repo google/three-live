@@ -1,0 +1,2176 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import AetherUXSdk
+import Foundation
+import Security
+import aether_client_core_shared
+
+#if canImport(UIKit)
+  import UIKit
+#elseif canImport(AppKit)
+  import AppKit
+#endif
+
+/// Native iOS (and macOS fallback) host functions for Three-Live Studio (`Aether.host("studio.*")`).
+///
+/// Mirrors `src/host_functions/web.ts` and `src/host_functions/android.kt` for local/remote bridge
+/// HTTP+SSE, standalone Direct LLM API editing (Tier 1 fast patches via `editPayload`/`editRevision`
+/// and Tier 2 `.js` edits compiled by the single-Boa `@aether/three-live` module), and native
+/// document picking via `DeviceHardware.shared.showFilePicker`.
+enum AppHostFunctions {
+  static func registerAll() {
+    StudioHostRuntime.shared.registerAll()
+  }
+}
+
+private struct StudioError: LocalizedError {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
+}
+
+private struct ProviderDefault: Sendable {
+  let label: String
+  let endpoint: String
+  let model: String
+  let requiresKey: Bool
+}
+
+private struct LocalVersion: Sendable {
+  let id: String
+  let label: String
+  let summary: String
+  let kind: String  // "code" | "patch"
+  let code: String?
+}
+
+/// Transfers `StateStore` (backed by Rust `RwLock`/`Mutex`) across concurrency boundaries cleanly
+/// under both Swift 5 and Swift 6 strict concurrency checking.
+private final class StoreBox: @unchecked Sendable {
+  let store: StateStore
+  init(_ store: StateStore) { self.store = store }
+}
+
+private final class PendingEdit: @unchecked Sendable {
+  let revision: Int
+  let continuation: CheckedContinuation<[String: String], Error>
+  var timeoutTask: Task<Void, Never>?
+
+  init(revision: Int, continuation: CheckedContinuation<[String: String], Error>) {
+    self.revision = revision
+    self.continuation = continuation
+  }
+}
+
+private final class StudioHostRuntime: @unchecked Sendable {
+  static let shared = StudioHostRuntime()
+
+  private let suiteName = "com.google.threelive.studio"
+  private let keychainService = "com.google.threelive.studio"
+  private let keychainApiKeyAccount = "directApiKey"
+  private let defaultBridgeUrl = "http://127.0.0.1:4310"
+  private let maxSelectedMeshes = 50
+  private let posixLocale = Locale(identifier: "en_US_POSIX")
+
+  private let providerDefaults: [String: ProviderDefault] = [
+    "gemini": ProviderDefault(
+      label: "Gemini",
+      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      model: "gemini-2.5-flash",
+      requiresKey: true
+    ),
+    "openai": ProviderDefault(
+      label: "OpenAI",
+      endpoint: "https://api.openai.com/v1/chat/completions",
+      model: "gpt-4o-mini",
+      requiresKey: true
+    ),
+    "anthropic": ProviderDefault(
+      label: "Anthropic",
+      endpoint: "https://api.anthropic.com/v1/messages",
+      model: "claude-sonnet-4-20250514",
+      requiresKey: true
+    ),
+    "openai-compatible": ProviderDefault(
+      label: "Custom",
+      endpoint: "",
+      model: "",
+      requiresKey: false
+    ),
+  ]
+
+  private let tier2Cues = StudioHostRuntime.compileRegex(
+    "\\b(move|shift|slide|reposition|relocate|resize|scale\\s+whole|rescale|reshape|restructure|refactor|rewrite|rebuild|regenerate|redesign|re-?layout|layout|multi-?file|from\\s+pdf|from\\s+image|from\\s+plan|floor\\s*plan|entire|whole\\s+scene|all\\s+rooms|all\\s+walls|import|animation|animate|keyframes|interactivity|wireframe|elevation|section)\\b"
+  )
+  private let tier1RemoveCues = StudioHostRuntime.compileRegex(
+    "\\b(remove|delete|hide|erase|strip|drop|clear)\\b"
+  )
+  private let tier1AddCues = StudioHostRuntime.compileRegex(
+    "\\b(add|place|put|insert|spawn|set\\s+down)\\b"
+  )
+  private let tier1ReplaceCues = StudioHostRuntime.compileRegex(
+    "\\b(replace|swap|recolor|repaint|paint|tint|change\\s+color|make\\s+.{1,40}\\s+(red|blue|green|white|black|gray|grey|brown|yellow|orange|purple|pink|gold|silver|brass|copper|bronze|chrome|steel|wood|oak|walnut|concrete|asphalt|brick|marble|stone|glass|matte|glossy|darker|lighter|brighter))\\b"
+  )
+  private let jsonFenceRegex = StudioHostRuntime.compileRegex(
+    "```(?:json)?\\s*([\\s\\S]*?)```"
+  )
+  private let jsFenceRegex = StudioHostRuntime.compileRegex(
+    "```(?:js|javascript)?\\s*([\\s\\S]*?)```"
+  )
+  private let unsafeFilenameRegex = StudioHostRuntime.compileRegex(
+    "[^A-Za-z0-9._-]"
+  )
+
+  private let tier1SystemPrompt = [
+    "You generate a single compact JSON sub-node patch for a live Three-Live 3D scene.",
+    "Reply with ONLY a single JSON object (no markdown prose outside the JSON).",
+    "Supported schemas:",
+    "1) Remove: {\"op\":\"remove\",\"target\":\"MeshName\",\"summary\":\"short summary\"} (or \"targets\":[\"A\",\"B\"]).",
+    "2) Append: {\"op\":\"append\",\"parent\":\"OptionalParent\",\"transform\":{\"translation\":[0,0,0],\"scale\":[1,1,1]},\"code\":\"...\",\"summary\":\"short summary\"}.",
+    "3) Replace: {\"op\":\"replace\",\"target\":\"MeshName\",\"preserveTransform\":true,\"preserveTargetName\":true,\"code\":\"...\",\"summary\":\"short summary\"}.",
+    "Rules for \"code\": use only pre-defined globals THREE and scene; call scene.add(...) for the new Mesh or Group; no imports, renderer, DOM, network, or timers; meters (+Y up).",
+  ].joined(separator: "\n")
+
+  private let tier2SystemPrompt = [
+    "You edit a Three.js scene script for Three-Live (compiled to glTF for Web, Android, and iOS).",
+    "Reply with the COMPLETE updated script inside a single ```js code block and nothing else.",
+    "Use only the pre-defined globals THREE, scene, and camera. No imports, renderer, loaders, DOM, network, or timers. Meters (+Y up).",
+  ].joined(separator: "\n")
+
+  private let lock = NSLock()
+  private var initialized = false
+  private var activeSseTask: Task<Void, Never>?
+  private var pendingEdit: PendingEdit?
+  private var localPatchUndoDepth = 0
+  private var localNextVersion = 1
+  private var localVersions: [LocalVersion] = []
+  private var queuedReplayPatchJsons: [String] = []
+  private var replayingPatches = false
+  private var toastWorkItem: DispatchWorkItem?
+  private var inMemoryApiKey = ""
+
+  private let defaults: UserDefaults
+  private let httpSession: URLSession
+  private let sseSession: URLSession
+
+  private init() {
+    self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
+    let httpCfg = URLSessionConfiguration.default
+    httpCfg.timeoutIntervalForRequest = 120
+    httpCfg.timeoutIntervalForResource = 300
+    self.httpSession = URLSession(configuration: httpCfg)
+
+    let sseCfg = URLSessionConfiguration.default
+    sseCfg.timeoutIntervalForRequest = 600
+    sseCfg.timeoutIntervalForResource = 0
+    self.sseSession = URLSession(configuration: sseCfg)
+  }
+
+  private static func compileRegex(_ pattern: String) -> NSRegularExpression {
+    // All patterns are static literals checked at authoring time.
+    return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+  }
+
+  func registerAll() {
+    let reg = HostFunctionRegistry.shared
+
+    reg.register("studio.init") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let shouldInit = lock.withLock { () -> Bool in
+        if initialized { return false }
+        initialized = true
+        return true
+      }
+      guard shouldInit else { return nil }
+
+      let savedUrl = prefString("bridgeUrl", defaultBridgeUrl)
+      let savedMode = prefString("backendMode", "bridge")
+      let savedProvider = prefString("directProvider", "gemini")
+      let savedEndpoint = prefString("directEndpoint", "")
+      let savedModel = prefString("directModel", "gemini-2.5-flash")
+      let savedKey = readApiKey()
+      let savedSpeed = prefString("editSpeedMode", "auto")
+      #if os(iOS)
+        let arAvailable = "true"
+      #else
+        let arAvailable = "false"
+      #endif
+
+      postState(box) { [self] s in
+        s.setState(key: "bridgeUrl", value: savedUrl)
+        s.setState(key: "backendMode", value: savedMode)
+        s.setState(key: "directProvider", value: savedProvider)
+        s.setState(key: "directEndpoint", value: savedEndpoint)
+        s.setState(key: "directModel", value: savedModel)
+        s.setState(key: "directApiKey", value: savedKey)
+        s.setState(key: "editSpeedMode", value: savedSpeed)
+        s.setState(key: "arAvailable", value: arAvailable)
+        s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 10.5)))
+        updateBackendStatus(s)
+      }
+      if savedMode != "offline" {
+        Task { await self.connectBridge(box, rawUrl: savedUrl, silent: true) }
+      }
+      return nil
+    }
+
+    reg.register("studio.connect") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let url = call.args["url"] ?? readStr(rawStore, "bridgeUrl", defaultBridgeUrl)
+      Task { await self.connectBridge(box, rawUrl: url, silent: false) }
+      return nil
+    }
+
+    reg.register("studio.setBackendMode") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let raw = call.args["mode"] ?? ""
+      let mode = raw.isEmpty ? "bridge" : raw
+      defaults.set(mode, forKey: "backendMode")
+      postState(box) { [self] s in
+        s.setState(key: "backendMode", value: mode)
+        updateBackendStatus(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.selectDirectProvider") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let provider = normalizeProvider(call.args["provider"] ?? "gemini")
+      let def = providerDefault(for: provider)
+      postState(box) { [self] s in
+        s.setState(key: "directProvider", value: provider)
+        s.setState(key: "directModel", value: def.model)
+        if provider != "openai-compatible" {
+          s.setState(key: "directEndpoint", value: "")
+        }
+        updateBackendStatus(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.saveDirectSettings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let provider = normalizeProvider(readStr(rawStore, "directProvider", "gemini"))
+      let endpoint = readStr(rawStore, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !endpoint.isEmpty && !isAllowedDirectEndpoint(endpoint) {
+        showToast(box, "Endpoint must be https:// or http://localhost")
+        return nil
+      }
+      let def = providerDefault(for: provider)
+      let model = readStr(rawStore, "directModel", def.model)
+      let apiKey = readStr(rawStore, "directApiKey", "")
+      defaults.set(provider, forKey: "directProvider")
+      defaults.set(endpoint, forKey: "directEndpoint")
+      defaults.set(model, forKey: "directModel")
+      defaults.set("direct", forKey: "backendMode")
+      saveApiKey(apiKey)
+      postState(box) { [self] s in
+        s.setState(key: "directProvider", value: provider)
+        s.setState(key: "backendMode", value: "direct")
+        updateBackendStatus(s)
+      }
+      showToast(box, "Saved Direct API settings locally")
+      return nil
+    }
+
+    reg.register("studio.setEditSpeedMode") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let raw = (call.args["mode"] ?? "auto").lowercased()
+      let mode = (raw == "fast" || raw == "full") ? raw : "auto"
+      defaults.set(mode, forKey: "editSpeedMode")
+      postState(box) { s in s.setState(key: "editSpeedMode", value: mode) }
+      return nil
+    }
+
+    reg.register("studio.clearPendingImage") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { s in s.setState(key: "directPendingImage", value: "") }
+      return nil
+    }
+
+    reg.register("studio.pickFiles") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let mode = call.args["mode"] ?? "all"
+      let mimes: [String]
+      switch mode {
+      case "model":
+        mimes = ["model/gltf-binary", "model/gltf+json", ".glb", ".gltf"]
+      case "source":
+        mimes = ["text/javascript", "application/javascript", ".js", ".mjs"]
+      case "reference":
+        mimes = ["application/pdf", "image/*"]
+      default:
+        mimes = ["*/*"]
+      }
+      let options = FilePickerOptions(mimeTypes: mimes, multiple: mode != "model")
+      DeviceHardware.shared.showFilePicker(options: options) { [self] files in
+        guard let files else {
+          showToast(box, "File picker unavailable")
+          return
+        }
+        guard !files.isEmpty else { return }
+        Task { await self.handlePickedFiles(box, files: files) }
+      }
+      return nil
+    }
+
+    reg.register("studio.sendEdit") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let prompt = readStr(rawStore, "promptText", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if prompt.isEmpty || readBool(rawStore, "isEditing", false) { return nil }
+      let mode = readStr(rawStore, "backendMode", "bridge")
+      let connected = readBool(rawStore, "bridgeConnected", false)
+      let speedMode = readStr(rawStore, "editSpeedMode", "auto")
+      let selectionsJson = readStr(rawStore, "selections", "[]")
+      if mode == "direct" {
+        Task {
+          await self.runDirectEdit(
+            box, prompt: prompt, selectionsJson: selectionsJson, speedMode: speedMode)
+        }
+        return nil
+      }
+      if mode != "bridge" || !connected {
+        postState(box) { s in s.setState(key: "backendModalOpen", value: "true") }
+        showToast(box, "Connect a bridge, configure Direct API, or use Copy Prompt.")
+        return nil
+      }
+      Task {
+        await self.runBridgeEdit(
+          box, prompt: prompt, selectionsJson: selectionsJson, speedMode: speedMode)
+      }
+      return nil
+    }
+
+    reg.register("studio.onEditResult") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      if let depth = parseArgInt(call.args["undoDepth"]), depth >= 0 {
+        lock.withLock { localPatchUndoDepth = depth }
+        postState(box) { [self] s in
+          let versions = parseJsonArray(readStr(s, "versions", "[]"))
+          let canUndo = activeVersionIndex(versions) > 0 || depth > 0
+          s.setState(key: "canUndo", value: canUndo ? "true" : "false")
+        }
+      }
+      let waiter = lock.withLock { () -> PendingEdit? in
+        let current = pendingEdit
+        pendingEdit = nil
+        return current
+      }
+      if let waiter {
+        waiter.timeoutTask?.cancel()
+        waiter.continuation.resume(returning: call.args)
+      } else {
+        let op = call.args["op"] ?? ""
+        if !op.isEmpty && op != "undo" {
+          if parseArgBool(call.args["applied"]) {
+            showToast(box, "Patch applied (\(op))")
+          } else if let err = call.args["error"], !err.isEmpty {
+            showToast(box, "Patch error: \(err)")
+          }
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.restoreVersion") { [self] call in
+      guard let rawStore = call.stateStore, let versionId = call.args["versionId"], !versionId.isEmpty
+      else { return nil }
+      let box = StoreBox(rawStore)
+      Task { await self.restoreVersion(box, versionId: versionId) }
+      return nil
+    }
+
+    reg.register("studio.undoVersion") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      Task {
+        let versions = self.parseJsonArray(self.readStr(box.store, "versions", "[]"))
+        let activeIdx = self.activeVersionIndex(versions)
+        if activeIdx > 0,
+          let prevObj = versions[activeIdx - 1] as? [String: Any],
+          let prevId = prevObj["id"] as? String, !prevId.isEmpty
+        {
+          await self.restoreVersion(box, versionId: prevId)
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.copyPrompt") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let text = buildCopyPrompt(rawStore)
+      guard !text.isEmpty else { return nil }
+      Task { @MainActor in
+        #if canImport(UIKit)
+          UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(text, forType: .string)
+        #endif
+      }
+      showToast(box, "Copied context prompt")
+      return nil
+    }
+
+    reg.register("studio.openUrl") { call in
+      guard let raw = call.args["url"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://"),
+        let url = URL(string: raw)
+      else { return nil }
+      Task { @MainActor in
+        #if canImport(UIKit)
+          UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        #elseif canImport(AppKit)
+          NSWorkspace.shared.open(url)
+        #endif
+      }
+      return nil
+    }
+
+    reg.register("studio.onSceneLoaded") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let layers = parseStringArray(call.args["layerNamesJson"]).filter { !$0.hasPrefix("Batch_") }
+      let bookmarks = parseStringArray(call.args["bookmarkNamesJson"])
+      let solarRaw = (call.args["solarMetaJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let meshCount = parseArgInt(call.args["meshCount"])
+      let triCount = parseArgInt(call.args["triCount"])
+      let hasWalkable = parseArgBool(call.args["hasWalkable"])
+      let hasBookmarks = parseArgBool(call.args["hasBookmarks"]) || !bookmarks.isEmpty
+      let hasSolar = parseArgBool(call.args["hasSolar"])
+
+      postState(box) { [self] s in
+        let useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
+        let effectiveLayers =
+          useBridgeLayers ? parseStringArray(readStr(s, "layerNames", "[]")) : layers
+        let layerSet = Set(effectiveLayers)
+        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter {
+          layerSet.contains($0)
+        }
+        let soloCur = readStr(s, "soloLayer", "")
+        let solo = layerSet.contains(soloCur) ? soloCur : ""
+        if let mc = meshCount, mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
+        if let tc = triCount, tc > 0 { s.setState(key: "triCount", value: String(tc)) }
+        s.setState(key: "hasWalkable", value: hasWalkable ? "true" : "false")
+        s.setState(key: "hasBookmarks", value: hasBookmarks ? "true" : "false")
+        if !bookmarks.isEmpty { s.setState(key: "bookmarkNames", value: stringifyJson(bookmarks)) }
+        s.setState(key: "layerNames", value: stringifyJson(effectiveLayers))
+        s.setState(key: "hiddenLayerList", value: stringifyJson(hidden))
+        s.setState(key: "hiddenLayersStr", value: hidden.joined(separator: ","))
+        s.setState(key: "soloLayer", value: solo)
+        s.setState(key: "layerRows", value: buildLayerRowsJson(effectiveLayers, hidden: hidden, solo: solo))
+        let hadSolar = readBool(s, "hasSolar", false)
+        if hasSolar, !solarRaw.isEmpty, solarRaw != "{}",
+          let solar = parseJsonObject(solarRaw)
+        {
+          applySolarMeta(s, solar: solar, preserveUserTime: hadSolar)
+        } else if !hadSolar {
+          s.setState(key: "hasSolar", value: "false")
+        }
+        s.setState(key: "isLoadingModel", value: "false")
+      }
+
+      let toReplay = lock.withLock { () -> [String] in
+        if queuedReplayPatchJsons.isEmpty || replayingPatches { return [] }
+        replayingPatches = true
+        let copy = queuedReplayPatchJsons
+        queuedReplayPatchJsons.removeAll()
+        return copy
+      }
+      if !toReplay.isEmpty {
+        Task {
+          defer { self.lock.withLock { self.replayingPatches = false } }
+          for patchJson in toReplay {
+            guard var obj = self.parseJsonObject(patchJson) else { break }
+            obj["autoAccept"] = true
+            let payloadStr = self.stringifyJson(obj)
+            guard let receipt = try? await self.dispatchSceneEdit(box, payloadJson: payloadStr),
+              self.parseArgBool(receipt["applied"])
+            else { break }
+          }
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.onMeshClick") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let mesh = (call.args["mesh"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if mesh.isEmpty {
+        applySelection(box, selections: [])
+        return nil
+      }
+      let hitX = sanitizeFinite(Double(call.args["hitX"] ?? "") ?? 0.0)
+      let hitY = sanitizeFinite(Double(call.args["hitY"] ?? "") ?? 0.0)
+      let hitZ = sanitizeFinite(Double(call.args["hitZ"] ?? "") ?? 0.0)
+      let nodeIndex = parseArgInt(call.args["nodeIndex"]) ?? -1
+      let prev = parseJsonArray(readStr(rawStore, "selections", "[]"))
+      var next: [[String: Any]] = []
+      let isSameSingle =
+        prev.count == 1 && (prev.first as? [String: Any])?["mesh"] as? String == mesh
+      if !isSameSingle {
+        next.append([
+          "mesh": mesh,
+          "nodeIndex": nodeIndex,
+          "hitX": hitX,
+          "hitY": hitY,
+          "hitZ": hitZ,
+          "coordsLabel": String(format: "%.2f, %.2f, %.2f", locale: posixLocale, hitX, hitY, hitZ),
+        ])
+      }
+      applySelection(box, selections: next)
+      return nil
+    }
+
+    reg.register("studio.clearSelection") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      applySelection(StoreBox(rawStore), selections: [])
+      return nil
+    }
+
+    reg.register("studio.removeSelection") { [self] call in
+      guard let rawStore = call.stateStore, let mesh = call.args["mesh"] else { return nil }
+      let prev = parseJsonArray(readStr(rawStore, "selections", "[]"))
+      let next = prev.compactMap { $0 as? [String: Any] }.filter { ($0["mesh"] as? String) != mesh }
+      applySelection(StoreBox(rawStore), selections: next)
+      return nil
+    }
+
+    reg.register("studio.toggleLayer") { [self] call in
+      guard let rawStore = call.stateStore, let name = call.args["name"] else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        var hidden = Set(parseStringArray(readStr(s, "hiddenLayerList", "[]")))
+        if hidden.remove(name) == nil { hidden.insert(name) }
+        let hiddenList = Array(hidden)
+        let solo = readStr(s, "soloLayer", "")
+        s.setState(key: "hiddenLayerList", value: stringifyJson(hiddenList))
+        s.setState(key: "hiddenLayersStr", value: hiddenList.joined(separator: ","))
+        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: hiddenList, solo: solo))
+      }
+      return nil
+    }
+
+    reg.register("studio.soloLayer") { [self] call in
+      guard let rawStore = call.stateStore, let name = call.args["name"] else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
+        let cur = readStr(s, "soloLayer", "")
+        let nextSolo = (cur == name) ? "" : name
+        s.setState(key: "soloLayer", value: nextSolo)
+        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: hidden, solo: nextSolo))
+      }
+      return nil
+    }
+
+    reg.register("studio.showAllLayers") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        s.setState(key: "hiddenLayerList", value: "[]")
+        s.setState(key: "hiddenLayersStr", value: "")
+        s.setState(key: "soloLayer", value: "")
+        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: [], solo: ""))
+      }
+      return nil
+    }
+
+    reg.register("studio.setTimeOfDay") { [self] call in
+      guard let rawStore = call.stateStore,
+        let raw = Double(call.args["hour"] ?? ""), raw.isFinite
+      else { return nil }
+      let h = max(0.0, min(24.0, raw))
+      postState(StoreBox(rawStore)) { [self] s in
+        s.setState(key: "timeOfDay", value: String(h))
+        s.setState(key: "timeOfDayLabel", value: formatHour(h))
+      }
+      return nil
+    }
+
+    reg.register("studio.setSolarDate") { [self] call in
+      guard let rawStore = call.stateStore,
+        let raw = call.args["date"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+      else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let lat = readDouble(s, "solarLatitude", 37.8)
+        let lon = readDouble(s, "solarLongitude", -122.25)
+        let tz = readDouble(s, "solarTz", -7.0)
+        let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: raw)
+        s.setState(key: "solarDate", value: raw)
+        s.setState(key: "sunriseHour", value: String(sr))
+        s.setState(key: "sunsetHour", value: String(ss))
+        s.setState(key: "sunriseLabel", value: formatHour(sr))
+        s.setState(key: "sunsetLabel", value: formatHour(ss))
+      }
+      return nil
+    }
+
+    reg.register("studio.resetCamera") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      applySelection(box, selections: [])
+      postState(box) { [self] s in
+        let defOrbit = readStr(s, "defaultCameraOrbit", "")
+        let defTarget = readStr(s, "defaultCameraTarget", "")
+        let defFov = readStr(s, "defaultFieldOfView", "")
+        s.setState(key: "navigation", value: "orbit")
+        s.setState(key: "pinnedCameraOrbit", value: defOrbit)
+        s.setState(key: "pinnedCameraTarget", value: defTarget)
+        s.setState(key: "fieldOfView", value: defFov)
+        s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
+      }
+      return nil
+    }
+  }
+
+  // MARK: - Preferences & Keychain
+
+  private func prefString(_ key: String, _ fallback: String) -> String {
+    defaults.string(forKey: key) ?? fallback
+  }
+
+  private func readApiKey() -> String {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: keychainService,
+      kSecAttrAccount as String: keychainApiKeyAccount,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    if status == errSecSuccess, let data = item as? Data,
+      let str = String(data: data, encoding: .utf8)
+    {
+      lock.withLock { inMemoryApiKey = str }
+      return str
+    }
+    return lock.withLock { inMemoryApiKey }
+  }
+
+  private func saveApiKey(_ key: String) {
+    lock.withLock { inMemoryApiKey = key }
+    let baseQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: keychainService,
+      kSecAttrAccount as String: keychainApiKeyAccount,
+    ]
+    SecItemDelete(baseQuery as CFDictionary)
+    guard !key.isEmpty, let data = key.data(using: .utf8) else { return }
+    var addQuery = baseQuery
+    addQuery[kSecValueData as String] = data
+    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    _ = SecItemAdd(addQuery as CFDictionary, nil)
+  }
+
+  // MARK: - StateStore & JSON helpers
+
+  private func postState(_ box: StoreBox, _ block: @escaping @Sendable (StateStore) -> Void) {
+    if Thread.isMainThread {
+      block(box.store)
+      NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+    } else {
+      DispatchQueue.main.async {
+        block(box.store)
+        NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+      }
+    }
+  }
+
+  private func postStateAsync(_ box: StoreBox, _ block: @escaping @Sendable (StateStore) -> Void)
+    async
+  {
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async {
+        block(box.store)
+        NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+        cont.resume()
+      }
+    }
+  }
+
+  private func readStr(_ store: StateStore, _ key: String, _ fallback: String) -> String {
+    store.getState(key: key) ?? fallback
+  }
+
+  private func readBool(_ store: StateStore, _ key: String, _ fallback: Bool) -> Bool {
+    switch store.getState(key: key)?.lowercased() {
+    case "true", "1": return true
+    case "false", "0": return false
+    default: return fallback
+    }
+  }
+
+  private func readInt(_ store: StateStore, _ key: String, _ fallback: Int) -> Int {
+    parseArgInt(store.getState(key: key)) ?? fallback
+  }
+
+  private func readDouble(_ store: StateStore, _ key: String, _ fallback: Double) -> Double {
+    guard let s = store.getState(key: key), let v = Double(s), v.isFinite else { return fallback }
+    return v
+  }
+
+  private func parseArgBool(_ raw: String?) -> Bool {
+    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+      return false
+    }
+    return r == "true" || r == "1"
+  }
+
+  private func parseArgInt(_ raw: String?) -> Int? {
+    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else {
+      return nil
+    }
+    if let i = Int(r) { return i }
+    if let d = Double(r), d.isFinite { return Int(d) }
+    return nil
+  }
+
+  private func sanitizeFinite(_ v: Double) -> Double { v.isFinite ? v : 0.0 }
+
+  private func jsonBool(_ any: Any?) -> Bool {
+    if let num = any as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+      return num.boolValue
+    }
+    if let b = any as? Bool { return b }
+    if let s = any as? String { return parseArgBool(s) }
+    return false
+  }
+
+  private func jsonInt(_ any: Any?, _ fallback: Int = 0) -> Int {
+    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+      return num.intValue
+    }
+    if let s = any as? String, let i = parseArgInt(s) { return i }
+    return fallback
+  }
+
+  private func jsonInt64(_ any: Any?, _ fallback: Int64 = 0) -> Int64 {
+    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+      return num.int64Value
+    }
+    if let s = any as? String, let i = Int64(s) { return i }
+    return fallback
+  }
+
+  private func jsonDouble(_ any: Any?, _ fallback: Double = 0.0) -> Double {
+    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+      let v = num.doubleValue
+      return v.isFinite ? v : fallback
+    }
+    if let s = any as? String, let v = Double(s), v.isFinite { return v }
+    return fallback
+  }
+
+  private func jsonString(_ any: Any?, _ fallback: String = "") -> String {
+    if let s = any as? String { return s }
+    return fallback
+  }
+
+  private func parseJsonObject(_ raw: String) -> [String: Any]? {
+    guard let data = raw.data(using: .utf8),
+      let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
+    else { return nil }
+    return obj
+  }
+
+  private func parseJsonArray(_ raw: String) -> [Any] {
+    guard let data = raw.data(using: .utf8),
+      let arr = try? JSONSerialization.jsonObject(with: data, options: []) as? [Any]
+    else { return [] }
+    return arr
+  }
+
+  private func parseStringArray(_ raw: String?) -> [String] {
+    guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+    return parseJsonArray(raw).compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+  }
+
+  private func stringifyJson(_ obj: Any) -> String {
+    guard JSONSerialization.isValidJSONObject(obj),
+      let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+      let str = String(data: data, encoding: .utf8)
+    else {
+      return obj is [Any] ? "[]" : "{}"
+    }
+    return str
+  }
+
+  private func activeVersionIndex(_ versions: [Any]) -> Int {
+    for (idx, entry) in versions.enumerated() {
+      if let obj = entry as? [String: Any], jsonBool(obj["active"]) { return idx }
+    }
+    return -1
+  }
+
+  private func showToast(_ box: StoreBox, _ msg: String) {
+    DispatchQueue.main.async { [self] in
+      let prev = lock.withLock { () -> DispatchWorkItem? in
+        let old = toastWorkItem
+        toastWorkItem = nil
+        return old
+      }
+      prev?.cancel()
+      box.store.setState(key: "toastMessage", value: msg)
+      NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+      if !msg.isEmpty {
+        let item = DispatchWorkItem {
+          box.store.setState(key: "toastMessage", value: "")
+          NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+        }
+        lock.withLock { toastWorkItem = item }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: item)
+      }
+    }
+  }
+
+  // MARK: - URL, provider & formatting helpers
+
+  private func normalizeBaseUrl(_ raw: String) -> String {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while s.hasSuffix("/") { s.removeLast() }
+    return s
+  }
+
+  private func apiUrl(_ base: String, _ endpoint: String) -> String {
+    let lower = endpoint.lowercased()
+    if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return endpoint }
+    let b = normalizeBaseUrl(base)
+    let p = endpoint.hasPrefix("/") ? endpoint : "/\(endpoint)"
+    return b.isEmpty ? p : "\(b)\(p)"
+  }
+
+  private func encodePathSegment(_ seg: String) -> String {
+    var allowed = CharacterSet.urlPathAllowed
+    allowed.remove(charactersIn: "/")
+    return seg.addingPercentEncoding(withAllowedCharacters: allowed) ?? seg
+  }
+
+  private func normalizeProvider(_ raw: String) -> String {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "gemini": return "gemini"
+    case "openai": return "openai"
+    case "anthropic": return "anthropic"
+    case "openai-compatible", "custom": return "openai-compatible"
+    default: return "gemini"
+    }
+  }
+
+  private func providerDefault(for provider: String) -> ProviderDefault {
+    providerDefaults[provider] ?? providerDefaults["gemini"]!
+  }
+
+  private func isLoopbackUrl(_ raw: String) -> Bool {
+    guard let comps = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+      let h = comps.host?.lowercased()
+    else { return false }
+    return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]"
+      || h.hasSuffix(".localhost")
+  }
+
+  private func isAllowedDirectEndpoint(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let comps = URLComponents(string: trimmed),
+      let scheme = comps.scheme?.lowercased()
+    else { return false }
+    return scheme == "https" || (scheme == "http" && isLoopbackUrl(trimmed))
+  }
+
+  private func isDirectReady(_ store: StateStore) -> Bool {
+    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let def = providerDefault(for: provider)
+    let configured = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let endpoint = configured.isEmpty ? def.endpoint : configured
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if endpoint.isEmpty || !isAllowedDirectEndpoint(endpoint) { return false }
+    if def.requiresKey && key.isEmpty { return false }
+    return true
+  }
+
+  private func updateBackendStatus(_ store: StateStore) {
+    let mode = readStr(store, "backendMode", "bridge")
+    let connected = readBool(store, "bridgeConnected", false)
+    let agent = readStr(store, "bridgeAgent", "")
+    let url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    if mode == "direct" {
+      let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+      let label = providerDefault(for: provider).label
+      let ready = isDirectReady(store)
+      store.setState(key: "backendDotColor", value: ready ? "#38bdf8" : "#94a3b8")
+      store.setState(
+        key: "backendStatusLabel", value: ready ? "Direct · \(label)" : "Direct API (setup)")
+    } else if mode == "offline" {
+      store.setState(key: "backendDotColor", value: "#94a3b8")
+      store.setState(key: "backendStatusLabel", value: "Offline")
+    } else if connected {
+      let remote = !url.isEmpty && !isLoopbackUrl(url)
+      store.setState(key: "backendDotColor", value: agent.isEmpty ? "#f59e0b" : "#22c55e")
+      let label: String
+      if agent.isEmpty {
+        label = "Bridge (no agent)"
+      } else {
+        label = remote ? "Remote · \(agent)" : "Local · \(agent)"
+      }
+      store.setState(key: "backendStatusLabel", value: label)
+    } else {
+      store.setState(key: "backendDotColor", value: "#94a3b8")
+      store.setState(key: "backendStatusLabel", value: "Offline")
+    }
+  }
+
+  private func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
+    var names: [String] = []
+    for item in selections {
+      guard let raw = item["mesh"] as? String else { continue }
+      let m = String(raw.prefix(200))
+      if !m.isEmpty && !names.contains(m) { names.append(m) }
+      if names.count >= maxSelectedMeshes { break }
+    }
+    let encoded: String
+    if names.isEmpty {
+      encoded = ""
+    } else if names.count == 1
+      && !names[0].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[")
+    {
+      encoded = names[0]
+    } else {
+      encoded = stringifyJson(names)
+    }
+    let selectionsJson = stringifyJson(selections)
+    postState(box) { s in
+      s.setState(key: "selections", value: selectionsJson)
+      s.setState(key: "selectedMeshes", value: encoded)
+    }
+  }
+
+  private func buildLayerRowsJson(_ layers: [String], hidden: [String], solo: String) -> String {
+    let hiddenSet = Set(hidden)
+    let rows: [[String: Any]] = layers.map { name in
+      ["name": name, "hidden": hiddenSet.contains(name), "solo": solo == name]
+    }
+    return stringifyJson(rows)
+  }
+
+  private func formatBytes(_ bytes: Int64) -> String {
+    if bytes < 1024 { return "\(bytes) B" }
+    if bytes < 1024 * 1024 {
+      return String(format: "%.1f KB", locale: posixLocale, Double(bytes) / 1024.0)
+    }
+    return String(format: "%.2f MB", locale: posixLocale, Double(bytes) / (1024.0 * 1024.0))
+  }
+
+  private func formatHour(_ h: Double) -> String {
+    let clamped = (h.truncatingRemainder(dividingBy: 24.0) + 24.0).truncatingRemainder(dividingBy: 24.0)
+    let hh = Int(floor(clamped))
+    let mm = Int(((clamped - Double(hh)) * 60.0).rounded())
+    let fh = (mm == 60) ? (hh + 1) % 24 : hh
+    let fm = (mm == 60) ? 0 : mm
+    return String(format: "%02d:%02d", locale: posixLocale, fh, fm)
+  }
+
+  private func computeSunHours(latDeg: Double, lonDeg: Double, tz: Double, isoDate: String) -> (
+    Double, Double
+  ) {
+    let lat = max(-89.0, min(89.0, latDeg))
+    var doy = 172
+    let parts = isoDate.split(separator: "-")
+    if parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) {
+      var cal = Calendar(identifier: .gregorian)
+      cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+      let comps = DateComponents(year: y, month: m, day: d)
+      if let date = cal.date(from: comps), let ord = cal.ordinality(of: .day, in: .year, for: date) {
+        doy = ord
+      }
+    }
+    let rad = Double.pi / 180.0
+    let decl = 23.44 * rad * sin((2.0 * Double.pi / 365.0) * Double(doy - 81))
+    let cosH = max(
+      -1.0,
+      min(
+        1.0,
+        -tan(lat * rad) * tan(decl) - 0.0145 / (cos(lat * rad) * cos(decl))
+      ))
+    let halfDay = (acos(cosH) / rad) / 15.0
+    let noon = 12.0 + (tz * 15.0 - lonDeg) / 15.0
+    return (max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
+  }
+
+  private func applySolarMeta(_ store: StateStore, solar: [String: Any], preserveUserTime: Bool) {
+    guard solar["latitude"] != nil else { return }
+    let lat = jsonDouble(solar["latitude"], .nan)
+    guard lat.isFinite else { return }
+    let lon = jsonDouble(solar["longitude"], 0.0)
+    let tz =
+      solar["tzOffsetHours"] != nil
+      ? jsonDouble(solar["tzOffsetHours"], 0.0) : jsonDouble(solar["tz"], 0.0)
+    let north =
+      solar["northYawDeg"] != nil
+      ? jsonDouble(solar["northYawDeg"], 0.0) : jsonDouble(solar["northYaw"], 0.0)
+    let solarDate = jsonString(solar["date"], "2026-06-21")
+    let fallbackDate = solarDate.isEmpty ? "2026-06-21" : solarDate
+    let dateStr = preserveUserTime ? readStr(store, "solarDate", fallbackDate) : fallbackDate
+    let defaultTod = jsonDouble(solar["timeOfDay"], 10.5)
+    let tod = preserveUserTime ? readDouble(store, "timeOfDay", defaultTod) : defaultTod
+    let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: dateStr)
+    store.setState(key: "hasSolar", value: "true")
+    store.setState(key: "solarLatitude", value: String(lat))
+    store.setState(key: "solarLongitude", value: String(lon))
+    store.setState(key: "solarTz", value: String(tz))
+    store.setState(key: "northYaw", value: String(north))
+    store.setState(key: "solarDate", value: dateStr)
+    store.setState(key: "timeOfDay", value: String(tod))
+    store.setState(key: "timeOfDayLabel", value: formatHour(tod))
+    store.setState(key: "sunriseHour", value: String(sr))
+    store.setState(key: "sunsetHour", value: String(ss))
+    store.setState(key: "sunriseLabel", value: formatHour(sr))
+    store.setState(key: "sunsetLabel", value: formatHour(ss))
+    let sign = tz >= 0 ? "+" : ""
+    store.setState(
+      key: "solarSummaryText",
+      value: String(
+        format: "%.3f, %.3f · UTC%@%.1f · North %.1f deg",
+        locale: posixLocale, lat, lon, sign, tz, north))
+  }
+
+  // MARK: - HTTP & bridge sync
+
+  private func httpRequest(
+    method: String,
+    urlStr: String,
+    headers: [String: String] = [:],
+    body: Data? = nil
+  ) async throws -> (Int, String) {
+    guard let url = URL(string: urlStr) else {
+      throw StudioError("Invalid URL: \(urlStr)")
+    }
+    var req = URLRequest(url: url)
+    req.httpMethod = method
+    req.cachePolicy = .reloadIgnoringLocalCacheData
+    for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+    req.httpBody = body
+    let (data, response) = try await httpSession.data(for: req)
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    let text = String(data: data, encoding: .utf8) ?? ""
+    return (code, text)
+  }
+
+  private func connectBridge(_ box: StoreBox, rawUrl: String, silent: Bool) async {
+    let base = normalizeBaseUrl(rawUrl)
+    defaults.set(base, forKey: "bridgeUrl")
+    await postStateAsync(box) { s in s.setState(key: "bridgeUrl", value: base) }
+    guard !base.isEmpty else { return }
+    do {
+      let (code, text) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/health"))
+      guard (200..<300).contains(code) else { throw StudioError("HTTP \(code)") }
+      guard let health = parseJsonObject(text), jsonBool(health["ok"]) else {
+        throw StudioError("Unexpected health response")
+      }
+      let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
+      let runner = jsonString(health["runner"], "none")
+      let agent = jsonString(health["agent"], "")
+      await postStateAsync(box) { [self] s in
+        s.setState(key: "bridgeConnected", value: "true")
+        s.setState(key: "bridgeRunner", value: runner)
+        s.setState(key: "bridgeAgent", value: agent)
+        if !preserveDirect { s.setState(key: "backendMode", value: "bridge") }
+        s.setState(key: "bridgeError", value: "")
+        updateBackendStatus(s)
+      }
+      if !preserveDirect { defaults.set("bridge", forKey: "backendMode") }
+      let (pCode, pText) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/project"))
+      if (200..<300).contains(pCode) {
+        applyProject(box, projectJson: pText, base: base, preserveView: false)
+      }
+      if !silent {
+        showToast(box, "Connected to \(agent.isEmpty ? "Studio bridge" : agent)")
+      }
+    } catch {
+      let msg = error.localizedDescription
+      postState(box) { [self] s in
+        s.setState(key: "bridgeConnected", value: "false")
+        s.setState(key: "bridgeRunner", value: "none")
+        s.setState(key: "bridgeAgent", value: "")
+        if !silent { s.setState(key: "bridgeError", value: "Could not reach bridge: \(msg)") }
+        updateBackendStatus(s)
+      }
+    }
+  }
+
+  private func buildProjectLists(_ project: [String: Any], base: String) -> (
+    filesJson: String, refFilesJson: String, sourceFilesJson: String,
+    exportsJson: String, versionsJson: String, activeIdx: Int
+  ) {
+    var files: [[String: Any]] = []
+    var refFiles: [[String: Any]] = []
+    var sourceFiles: [[String: Any]] = []
+    for raw in (project["files"] as? [Any]) ?? [] {
+      guard let f = raw as? [String: Any] else { continue }
+      let bytes = jsonInt64(f["bytes"], 0)
+      let kind = jsonString(f["kind"], "other")
+      let item: [String: Any] = [
+        "path": jsonString(f["path"]),
+        "name": jsonString(f["name"]),
+        "kind": kind,
+        "bytes": bytes,
+        "sizeLabel": formatBytes(bytes),
+        "url": apiUrl(base, jsonString(f["url"])),
+      ]
+      files.append(item)
+      if kind == "reference" { refFiles.append(item) }
+      if kind == "source" { sourceFiles.append(item) }
+    }
+
+    var exports: [[String: Any]] = []
+    for raw in (project["exports"] as? [Any]) ?? [] {
+      guard let ex = raw as? [String: Any] else { continue }
+      exports.append([
+        "id": jsonString(ex["id"]),
+        "label": jsonString(ex["label"]),
+        "filename": jsonString(ex["filename"]),
+        "sizeLabel": formatBytes(jsonInt64(ex["bytes"], 0)),
+        "url": apiUrl(base, jsonString(ex["url"])),
+      ])
+    }
+
+    var versions: [[String: Any]] = []
+    var activeIdx = -1
+    for (idx, raw) in ((project["versions"] as? [Any]) ?? []).enumerated() {
+      guard let v = raw as? [String: Any] else { continue }
+      let active = jsonBool(v["active"])
+      if active { activeIdx = idx }
+      let id = jsonString(v["id"])
+      let label = jsonString(v["label"], id)
+      let glb = jsonString(v["glbUrl"])
+      versions.append([
+        "id": id,
+        "label": label.isEmpty ? id : label,
+        "summary": jsonString(v["summary"]),
+        "glbUrl": glb.isEmpty ? "" : apiUrl(base, glb),
+        "active": active,
+      ])
+    }
+
+    return (
+      stringifyJson(files), stringifyJson(refFiles), stringifyJson(sourceFiles),
+      stringifyJson(exports), stringifyJson(versions), activeIdx
+    )
+  }
+
+  private func applyProject(_ box: StoreBox, projectJson: String, base: String, preserveView: Bool) {
+    postState(box) { [self] s in
+      guard let project = parseJsonObject(projectJson) else { return }
+      let lists = buildProjectLists(project, base: base)
+      let rawGlb = jsonString(project["glbUrl"])
+      let resolvedGlb = rawGlb.isEmpty ? "" : apiUrl(base, rawGlb)
+      let prevUrl = readStr(s, "modelUrl", "")
+      let title = jsonString(project["title"], "Three-Live Studio")
+      let undoDepth = lock.withLock { localPatchUndoDepth }
+
+      s.setState(key: "title", value: title.isEmpty ? "Three-Live Studio" : title)
+      s.setState(key: "subtitle", value: jsonString(project["subtitle"]))
+      s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
+      s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
+      s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
+      let mc = jsonInt(project["meshCount"], 0)
+      if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
+      let tc = jsonInt(project["triCount"], 0)
+      if tc > 0 { s.setState(key: "triCount", value: String(tc)) }
+      s.setState(key: "files", value: lists.filesJson)
+      s.setState(key: "refFiles", value: lists.refFilesJson)
+      s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
+      s.setState(key: "exportsList", value: lists.exportsJson)
+      s.setState(key: "versions", value: lists.versionsJson)
+      s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
+      s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+
+      if let checks = project["checks"] as? [String: Any] {
+        s.setState(key: "hasChecks", value: "true")
+        s.setState(key: "checksOk", value: jsonBool(checks["ok"]) ? "true" : "false")
+        s.setState(key: "checksSummary", value: jsonString(checks["summary"]))
+        s.setState(
+          key: "checksItems", value: stringifyJson((checks["items"] as? [Any]) ?? []))
+      } else if !preserveView {
+        s.setState(key: "hasChecks", value: "false")
+        s.setState(key: "checksSummary", value: "")
+        s.setState(key: "checksItems", value: "[]")
+      }
+
+      if jsonBool(project["hasSolar"]), let solar = project["solar"] as? [String: Any] {
+        applySolarMeta(s, solar: solar, preserveUserTime: preserveView)
+      } else if !preserveView && resolvedGlb.isEmpty {
+        s.setState(key: "hasSolar", value: "false")
+      }
+
+      if let bms = project["bookmarkNames"] as? [Any], !bms.isEmpty {
+        s.setState(key: "hasBookmarks", value: "true")
+        s.setState(key: "bookmarkNames", value: stringifyJson(bms))
+      } else if !preserveView {
+        s.setState(key: "hasBookmarks", value: "false")
+        s.setState(key: "bookmarkNames", value: "[]")
+      }
+
+      if let layersRaw = project["layerNames"] as? [Any], !layersRaw.isEmpty {
+        let list = layersRaw.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        let listSet = Set(list)
+        let hidden =
+          preserveView
+          ? parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { listSet.contains($0) }
+          : []
+        let curSolo = readStr(s, "soloLayer", "")
+        let solo = (preserveView && listSet.contains(curSolo)) ? curSolo : ""
+        s.setState(key: "layerNames", value: stringifyJson(list))
+        s.setState(key: "explicitLayersFromBridge", value: "true")
+        s.setState(key: "hiddenLayerList", value: stringifyJson(hidden))
+        s.setState(key: "hiddenLayersStr", value: hidden.joined(separator: ","))
+        s.setState(key: "soloLayer", value: solo)
+        s.setState(key: "layerRows", value: buildLayerRowsJson(list, hidden: hidden, solo: solo))
+      } else if !preserveView {
+        s.setState(key: "explicitLayersFromBridge", value: "false")
+        s.setState(key: "layerNames", value: "[]")
+        s.setState(key: "layerRows", value: "[]")
+      }
+
+      if !preserveView {
+        let cam = project["camera"] as? [String: Any]
+        let orbit = jsonString(cam?["orbit"])
+        let target = jsonString(cam?["target"])
+        let fov = jsonString(cam?["fieldOfView"])
+        s.setState(key: "defaultCameraOrbit", value: orbit)
+        s.setState(key: "defaultCameraTarget", value: target)
+        s.setState(key: "defaultFieldOfView", value: fov)
+        s.setState(key: "fieldOfView", value: fov)
+        s.setState(key: "minCameraOrbit", value: jsonString(cam?["minOrbit"]))
+        s.setState(key: "maxCameraOrbit", value: jsonString(cam?["maxOrbit"]))
+        if !orbit.isEmpty { s.setState(key: "pinnedCameraOrbit", value: orbit) }
+        if !target.isEmpty { s.setState(key: "pinnedCameraTarget", value: target) }
+      }
+
+      if !resolvedGlb.isEmpty {
+        if prevUrl != resolvedGlb {
+          let pending = (project["pendingPatches"] as? [Any]) ?? []
+          let pendingJsons = pending.compactMap { entry -> String? in
+            guard let obj = entry as? [String: Any] else { return nil }
+            return stringifyJson(obj)
+          }
+          lock.withLock {
+            localPatchUndoDepth = 0
+            queuedReplayPatchJsons = pendingJsons
+          }
+          s.setState(key: "isLoadingModel", value: "true")
+          let prefix = preserveView ? "Updating " : "Loading "
+          s.setState(
+            key: "loadingLabel",
+            value: "\(prefix)\(title.isEmpty ? "model" : title)...")
+        }
+        s.setState(key: "inlineCode", value: "")
+        s.setState(key: "modelUrl", value: resolvedGlb)
+        s.setState(key: "hasModel", value: "true")
+      } else if readStr(s, "inlineCode", "").isEmpty {
+        s.setState(key: "isLoadingModel", value: "false")
+        s.setState(key: "hasModel", value: "false")
+      }
+    }
+  }
+
+  private func applyPatchProjectMetadata(_ box: StoreBox, projectJson: String, base: String) {
+    postState(box) { [self] s in
+      guard let project = parseJsonObject(projectJson) else { return }
+      let lists = buildProjectLists(project, base: base)
+      let undoDepth = lock.withLock { localPatchUndoDepth }
+      s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
+      let mc = jsonInt(project["meshCount"], 0)
+      if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
+      let tc = jsonInt(project["triCount"], 0)
+      if tc > 0 { s.setState(key: "triCount", value: String(tc)) }
+      s.setState(key: "files", value: lists.filesJson)
+      s.setState(key: "refFiles", value: lists.refFilesJson)
+      s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
+      s.setState(key: "exportsList", value: lists.exportsJson)
+      s.setState(key: "versions", value: lists.versionsJson)
+      s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
+      s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+    }
+  }
+
+  // MARK: - File picking
+
+  private func readPickedFileBytes(_ uriStr: String) throws -> Data {
+    guard let url = URL(string: uriStr), url.isFileURL else {
+      throw StudioError("Unsupported file URI")
+    }
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    return try Data(contentsOf: url)
+  }
+
+  private func handlePickedFiles(_ box: StoreBox, files: [AetherUXSdk.PickedFile]) async {
+    let connected = readBool(box.store, "bridgeConnected", false)
+    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    if connected {
+      var lastProjectJson: String?
+      for f in files {
+        let name = f.name.isEmpty ? "upload.bin" : f.name
+        let lower = name.lowercased()
+        let kind: String
+        if lower.hasSuffix(".glb") {
+          kind = "model"
+        } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
+          kind = "source"
+        } else {
+          kind = "reference"
+        }
+        showToast(box, "Uploading \(name)...")
+        let bytes: Data
+        do {
+          bytes = try readPickedFileBytes(f.uri)
+        } catch {
+          showToast(box, "Read failed: \(error.localizedDescription)")
+          return
+        }
+        let endpoint = "/project/files" + (kind == "source" ? "?rebuild=1" : "")
+        do {
+          let (code, text) = try await httpRequest(
+            method: "POST",
+            urlStr: apiUrl(base, endpoint),
+            headers: [
+              "Content-Type": "application/octet-stream",
+              "X-File-Name": name,
+              "X-File-Kind": kind,
+            ],
+            body: bytes
+          )
+          guard (200..<300).contains(code) else {
+            showToast(box, "Upload failed: HTTP \(code)")
+            return
+          }
+          if let parsed = parseJsonObject(text), let proj = parsed["project"] as? [String: Any] {
+            lastProjectJson = stringifyJson(proj)
+          }
+        } catch {
+          showToast(box, "Upload failed: \(error.localizedDescription)")
+          return
+        }
+      }
+      if let lastProjectJson {
+        applyProject(box, projectJson: lastProjectJson, base: base, preserveView: false)
+        let joined = files.map { $0.name }.joined(separator: ", ")
+        showToast(box, "Uploaded \(joined)")
+      }
+      return
+    }
+
+    for f in files {
+      let name = f.name.isEmpty ? "scene" : f.name
+      let lower = name.lowercased()
+      let bytes: Data
+      do {
+        bytes = try readPickedFileBytes(f.uri)
+      } catch {
+        showToast(box, "Could not read \(name): \(error.localizedDescription)")
+        continue
+      }
+      if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
+        let text = String(decoding: bytes, as: UTF8.self)
+        resetLocalVersions(box, kind: "code", code: text, summary: "Initial script")
+        applySelection(box, selections: [])
+        let title = stripExtension(name, suffixes: [".mjs", ".js"])
+        postState(box) { s in
+          s.setState(key: "modelUrl", value: "")
+          s.setState(key: "inlineCode", value: text)
+          s.setState(key: "entryFile", value: name)
+          s.setState(key: "title", value: title)
+          s.setState(key: "hasModel", value: "true")
+          s.setState(key: "isLoadingModel", value: "true")
+          s.setState(key: "loadingLabel", value: "Compiling \(name)...")
+        }
+        showToast(box, "Loaded \(name) locally")
+      } else if lower.hasSuffix(".glb") || lower.hasSuffix(".gltf") {
+        let caches =
+          FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+          ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("studio_models", isDirectory: true)
+        do {
+          try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+          let ns = name as NSString
+          let safeName = unsafeFilenameRegex.stringByReplacingMatches(
+            in: name, options: [], range: NSRange(location: 0, length: ns.length),
+            withTemplate: "_")
+          let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
+          let outUrl = dir.appendingPathComponent("\(stamp)_\(safeName)")
+          try bytes.write(to: outUrl, options: .atomic)
+          resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
+          applySelection(box, selections: [])
+          let title = stripExtension(name, suffixes: [".gltf", ".glb"])
+          let fileUri = outUrl.absoluteString
+          postState(box) { s in
+            s.setState(key: "inlineCode", value: "")
+            s.setState(key: "modelUrl", value: fileUri)
+            s.setState(key: "modelFile", value: name)
+            s.setState(key: "title", value: title)
+            s.setState(key: "hasModel", value: "true")
+            s.setState(key: "isLoadingModel", value: "true")
+            s.setState(key: "loadingLabel", value: "Loading \(name)...")
+          }
+          showToast(box, "Opened \(name) locally")
+        } catch {
+          showToast(box, "Could not save \(name): \(error.localizedDescription)")
+        }
+      } else {
+        showToast(box, "Connect a bridge to use reference files like \(name)")
+      }
+    }
+  }
+
+  private func stripExtension(_ name: String, suffixes: [String]) -> String {
+    let lower = name.lowercased()
+    for s in suffixes where lower.hasSuffix(s) {
+      return String(name.dropLast(s.count))
+    }
+    return name
+  }
+
+  // MARK: - Local version history
+
+  private func syncLocalVersionsUi(_ box: StoreBox, activeId: String) {
+    let (arr, activeIdx, undoDepth) = lock.withLock { () -> ([[String: Any]], Int, Int) in
+      var out: [[String: Any]] = []
+      var found = -1
+      for (idx, v) in localVersions.enumerated() {
+        let active = (v.id == activeId)
+        if active { found = idx }
+        out.append([
+          "id": v.id,
+          "label": v.label,
+          "summary": v.summary,
+          "glbUrl": "",
+          "active": active,
+        ])
+      }
+      return (out, found, localPatchUndoDepth)
+    }
+    let versionsJson = stringifyJson(arr)
+    postState(box) { s in
+      s.setState(key: "versions", value: versionsJson)
+      s.setState(key: "activeVersionId", value: activeId)
+      s.setState(key: "canUndo", value: (activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+    }
+  }
+
+  private func resetLocalVersions(_ box: StoreBox, kind: String, code: String?, summary: String) {
+    let id = lock.withLock { () -> String in
+      localNextVersion = 1
+      localPatchUndoDepth = 0
+      localVersions.removeAll()
+      let nextId = "v\(localNextVersion)"
+      localNextVersion += 1
+      localVersions.append(
+        LocalVersion(id: nextId, label: nextId, summary: summary, kind: kind, code: code))
+      return nextId
+    }
+    syncLocalVersionsUi(box, activeId: id)
+  }
+
+  private func pushLocalVersion(_ box: StoreBox, kind: String, code: String?, summary: String) {
+    let curId = readStr(box.store, "activeVersionId", "")
+    let id = lock.withLock { () -> String in
+      if let idx = localVersions.firstIndex(where: { $0.id == curId }),
+        idx < localVersions.count - 1
+      {
+        localVersions.removeSubrange((idx + 1)...)
+      }
+      let nextId = "v\(localNextVersion)"
+      localNextVersion += 1
+      localVersions.append(
+        LocalVersion(
+          id: nextId, label: nextId, summary: String(summary.prefix(72)), kind: kind, code: code))
+      return nextId
+    }
+    syncLocalVersionsUi(box, activeId: id)
+  }
+
+  // MARK: - Scene edits & Direct LLM
+
+  private func setEditStep(_ box: StoreBox, _ message: String, status: String) {
+    postState(box) { [self] s in
+      var steps = parseJsonArray(readStr(s, "editSteps", "[]")).compactMap { $0 as? [String: Any] }
+      for i in steps.indices {
+        if (steps[i]["status"] as? String) == "running" { steps[i]["status"] = "done" }
+      }
+      let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
+      steps.append(["id": "\(steps.count + 1)-\(stamp)", "message": message, "status": status])
+      s.setState(key: "editSteps", value: stringifyJson(steps))
+    }
+  }
+
+  private func dispatchSceneEdit(_ box: StoreBox, payloadJson: String) async throws -> [String:
+    String]
+  {
+    let rev = readInt(box.store, "editRevision", 0) + 1
+    return try await withCheckedThrowingContinuation {
+      (cont: CheckedContinuation<[String: String], Error>) in
+      let waiter = PendingEdit(revision: rev, continuation: cont)
+      waiter.timeoutTask = Task { [weak self, weak waiter] in
+        try? await Task.sleep(nanoseconds: 30_000_000_000)
+        guard let self, let waiter else { return }
+        let expired = self.lock.withLock { () -> Bool in
+          guard self.pendingEdit === waiter else { return false }
+          self.pendingEdit = nil
+          return true
+        }
+        if expired {
+          waiter.continuation.resume(
+            throwing: StudioError("Timed out waiting for viewer edit receipt"))
+        }
+      }
+      let displaced = lock.withLock { () -> PendingEdit? in
+        let prev = pendingEdit
+        pendingEdit = waiter
+        return prev
+      }
+      if let displaced {
+        displaced.timeoutTask?.cancel()
+        displaced.continuation.resume(throwing: StudioError("Superseded by newer edit"))
+      }
+      postState(box) { s in
+        s.setState(key: "editPayload", value: payloadJson)
+        s.setState(key: "editRevision", value: String(rev))
+      }
+    }
+  }
+
+  private func regexMatches(_ regex: NSRegularExpression, in text: String) -> Bool {
+    let ns = text as NSString
+    return regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+      != nil
+  }
+
+  private func firstCapture(_ regex: NSRegularExpression, in text: String) -> String? {
+    let ns = text as NSString
+    guard
+      let match = regex.firstMatch(
+        in: text, options: [], range: NSRange(location: 0, length: ns.length)),
+      match.numberOfRanges > 1
+    else { return nil }
+    let r = match.range(at: 1)
+    guard r.location != NSNotFound else { return nil }
+    return ns.substring(with: r)
+  }
+
+  private func classifyEditTier(prompt: String, selectionCount: Int, mode: String, hasSource: Bool)
+    -> String
+  {
+    let norm = mode.lowercased()
+    if norm == "fast" || norm == "patch" { return "tier1" }
+    if norm == "full" { return "tier2" }
+    if !hasSource { return "tier1" }
+    let hasSel = selectionCount > 0
+    if regexMatches(tier2Cues, in: prompt) { return "tier2" }
+    if hasSel && regexMatches(tier1RemoveCues, in: prompt) { return "tier1" }
+    if hasSel && regexMatches(tier1ReplaceCues, in: prompt) { return "tier1" }
+    if regexMatches(tier1AddCues, in: prompt) && prompt.count <= 200 { return "tier1" }
+    return "tier2"
+  }
+
+  private func callDirectLlm(_ box: StoreBox, systemPrompt: String, userPrompt: String)
+    async throws -> String
+  {
+    let store = box.store
+    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let def = providerDefault(for: provider)
+    let rawEndpoint = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
+    let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = rawModel.isEmpty ? def.model : rawModel
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isAllowedDirectEndpoint(endpoint) else {
+      throw StudioError("Endpoint must be https:// or http://localhost")
+    }
+    if provider == "anthropic" {
+      var headers = [
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+      ]
+      if !key.isEmpty { headers["x-api-key"] = key }
+      let body: [String: Any] = [
+        "model": model.isEmpty ? "claude-sonnet-4-20250514" : model,
+        "max_tokens": 8192,
+        "system": systemPrompt,
+        "messages": [["role": "user", "content": userPrompt]],
+      ]
+      let bodyData = try JSONSerialization.data(withJSONObject: body)
+      let (code, text) = try await httpRequest(
+        method: "POST", urlStr: endpoint, headers: headers, body: bodyData)
+      guard (200..<300).contains(code) else {
+        throw StudioError("Anthropic HTTP \(code): \(String(text.prefix(240)))")
+      }
+      let parsed = parseJsonObject(text) ?? [:]
+      let blocks = (parsed["content"] as? [Any]) ?? []
+      return blocks.compactMap { b -> String? in
+        guard let obj = b as? [String: Any], (obj["type"] as? String) == "text" else { return nil }
+        return obj["text"] as? String
+      }.joined()
+    }
+
+    var headers = ["Content-Type": "application/json"]
+    if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
+    var body: [String: Any] = [
+      "temperature": 0.2,
+      "stream": false,
+      "messages": [
+        ["role": "system", "content": systemPrompt],
+        ["role": "user", "content": userPrompt],
+      ],
+    ]
+    if !model.isEmpty { body["model"] = model }
+    let bodyData = try JSONSerialization.data(withJSONObject: body)
+    let (code, text) = try await httpRequest(
+      method: "POST", urlStr: endpoint, headers: headers, body: bodyData)
+    guard (200..<300).contains(code) else {
+      throw StudioError("LLM HTTP \(code): \(String(text.prefix(240)))")
+    }
+    let parsed = parseJsonObject(text) ?? [:]
+    let choices = (parsed["choices"] as? [Any]) ?? []
+    let first = choices.first as? [String: Any]
+    let message = first?["message"] as? [String: Any]
+    return jsonString(message?["content"])
+  }
+
+  private func parsePatchJson(_ raw: String) throws -> [String: Any] {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let fenced = firstCapture(jsonFenceRegex, in: s) {
+      s = fenced.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let first = s.firstIndex(of: "{"), let last = s.lastIndex(of: "}"), first < last {
+      s = String(s[first...last])
+    }
+    guard var obj = parseJsonObject(s) else {
+      throw StudioError("Model did not return a JSON patch object")
+    }
+    let op = jsonString(obj["op"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard op == "remove" || op == "append" || op == "replace" else {
+      throw StudioError("Unsupported patch op: \(op)")
+    }
+    obj["op"] = op
+    return obj
+  }
+
+  private func extractJsBlock(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let fenced = firstCapture(jsFenceRegex, in: s) {
+      return fenced.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return s
+  }
+
+  private func runDirectEdit(
+    _ box: StoreBox, prompt: String, selectionsJson: String, speedMode: String
+  ) async {
+    guard isDirectReady(box.store) else {
+      postState(box) { s in s.setState(key: "backendModalOpen", value: "true") }
+      showToast(box, "Configure Direct API provider and key first.")
+      return
+    }
+    await postStateAsync(box) { s in
+      s.setState(key: "isEditing", value: "true")
+      s.setState(key: "editError", value: "")
+      s.setState(key: "editSteps", value: "[]")
+      s.setState(key: "editLogs", value: "[]")
+    }
+    do {
+      let selections = parseJsonArray(selectionsJson).compactMap { $0 as? [String: Any] }
+      var source = readStr(box.store, "inlineCode", "")
+      let connected = readBool(box.store, "bridgeConnected", false)
+      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+      if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && connected {
+        let entry = readStr(box.store, "entryFile", "")
+        if !entry.isEmpty {
+          let enc = entry.split(separator: "/").map { encodePathSegment(String($0)) }.joined(
+            separator: "/")
+          if let (c, t) = try? await httpRequest(method: "GET", urlStr: apiUrl(base, "/files/\(enc)")),
+            (200..<300).contains(c)
+          {
+            source = t
+          }
+        }
+      }
+      let hasSource = !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let hasModel = readBool(box.store, "hasModel", false)
+      let tier = classifyEditTier(
+        prompt: prompt, selectionCount: selections.count, mode: speedMode, hasSource: hasSource)
+
+      if tier == "tier1" && hasModel {
+        setEditStep(box, "Planning fast patch...", status: "running")
+        let selText = selections.map { o in
+          String(
+            format: "- %@ at (%.3f, %.3f, %.3f)",
+            locale: posixLocale,
+            jsonString(o["mesh"]),
+            jsonDouble(o["hitX"]),
+            jsonDouble(o["hitY"]),
+            jsonDouble(o["hitZ"]))
+        }.joined(separator: "\n")
+        let userMsg =
+          "Request: \(prompt)\n\n" + (selText.isEmpty ? "No mesh selected." : "Selected meshes:\n\(selText)\n")
+
+        var patch: [String: Any]?
+        var patchErr: Error?
+        do {
+          let reply = try await callDirectLlm(
+            box, systemPrompt: tier1SystemPrompt, userPrompt: userMsg)
+          patch = try parsePatchJson(reply)
+        } catch {
+          patchErr = error
+        }
+
+        if let patch {
+          let op = jsonString(patch["op"])
+          setEditStep(box, "Applying \(op) patch...", status: "running")
+          var payload = patch
+          payload["autoAccept"] = true
+          let receipt = try await dispatchSceneEdit(box, payloadJson: stringifyJson(payload))
+          if parseArgBool(receipt["applied"]) {
+            let depth = parseArgInt(receipt["undoDepth"])
+            lock.withLock {
+              if let depth, depth >= 0 {
+                localPatchUndoDepth = depth
+              } else {
+                localPatchUndoDepth += 1
+              }
+            }
+            let summary = jsonString(patch["summary"], String(prompt.prefix(64)))
+            let cleanSummary = summary.isEmpty ? String(prompt.prefix(64)) : summary
+            if connected {
+              setEditStep(box, "Saving patch snapshot...", status: "running")
+              var saveBody = patch
+              saveBody["summary"] = cleanSummary
+              var synced = false
+              if let bodyData = try? JSONSerialization.data(withJSONObject: saveBody),
+                let (pCode, pText) = try? await httpRequest(
+                  method: "POST",
+                  urlStr: apiUrl(base, "/project/patches"),
+                  headers: ["Content-Type": "application/json"],
+                  body: bodyData),
+                (200..<300).contains(pCode),
+                let parsed = parseJsonObject(pText),
+                let proj = parsed["project"] as? [String: Any]
+              {
+                applyPatchProjectMetadata(box, projectJson: stringifyJson(proj), base: base)
+                synced = true
+              }
+              if !synced {
+                let d = lock.withLock { localPatchUndoDepth }
+                postState(box) { [self] s in
+                  let versions = parseJsonArray(readStr(s, "versions", "[]"))
+                  let canUndo = activeVersionIndex(versions) > 0 || d > 0
+                  s.setState(key: "canUndo", value: canUndo ? "true" : "false")
+                }
+              }
+            } else {
+              pushLocalVersion(box, kind: "patch", code: nil, summary: cleanSummary)
+            }
+
+            if op == "remove" {
+              var removed = Set<String>()
+              let single = jsonString(patch["target"])
+              if !single.isEmpty { removed.insert(single) }
+              if let targets = patch["targets"] as? [Any] {
+                for t in targets {
+                  let ts = jsonString(t)
+                  if !ts.isEmpty { removed.insert(ts) }
+                }
+              }
+              if !removed.isEmpty {
+                let cur = parseJsonArray(readStr(box.store, "selections", "[]")).compactMap {
+                  $0 as? [String: Any]
+                }
+                let rem = cur.filter { !removed.contains(jsonString($0["mesh"])) }
+                applySelection(box, selections: rem)
+              }
+            }
+            setEditStep(box, "Applied fast patch", status: "done")
+            postState(box) { s in
+              s.setState(key: "isEditing", value: "false")
+              s.setState(key: "promptText", value: "")
+            }
+            showToast(box, "Fast patch applied")
+            return
+          }
+          patchErr = StudioError(
+            receipt["error"].flatMap { $0.isEmpty ? nil : $0 } ?? "Fast patch rejected")
+        }
+        if speedMode == "fast" || !hasSource {
+          throw patchErr ?? StudioError("Fast patch failed")
+        }
+        setEditStep(box, "Falling back to full edit...", status: "running")
+      }
+
+      guard hasSource else {
+        throw StudioError("Open a .js script for full edits, or switch Speed to Fast.")
+      }
+      setEditStep(box, "Editing scene script...", status: "running")
+      let selNames = selections.compactMap { ($0["mesh"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+      var userMsg = ""
+      if !selNames.isEmpty { userMsg += "Selected meshes: \(selNames.joined(separator: ", "))\n\n" }
+      userMsg += "Instruction: \(prompt)\n\nCurrent script:\n```js\n\(source)\n```"
+      let reply = try await callDirectLlm(
+        box, systemPrompt: tier2SystemPrompt, userPrompt: userMsg)
+      let updated = extractJsBlock(reply)
+      guard !updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw StudioError("Model returned an empty script")
+      }
+      if !connected {
+        let initialSource = source
+        lock.withLock {
+          if localVersions.isEmpty {
+            let id = "v\(localNextVersion)"
+            localNextVersion += 1
+            localVersions.append(
+              LocalVersion(
+                id: id, label: "v1", summary: "Initial script", kind: "code", code: initialSource))
+          }
+        }
+        pushLocalVersion(box, kind: "code", code: updated, summary: String(prompt.prefix(64)))
+      }
+      lock.withLock { localPatchUndoDepth = 0 }
+      postState(box) { s in
+        s.setState(key: "modelUrl", value: "")
+        s.setState(key: "inlineCode", value: updated)
+        s.setState(key: "hasModel", value: "true")
+        s.setState(key: "isEditing", value: "false")
+        s.setState(key: "promptText", value: "")
+      }
+      setEditStep(box, "Updated scene", status: "done")
+      showToast(box, "Scene updated")
+    } catch {
+      let msg = error.localizedDescription
+      setEditStep(box, "Failed", status: "error")
+      postState(box) { s in
+        s.setState(key: "isEditing", value: "false")
+        s.setState(key: "editError", value: msg)
+      }
+    }
+  }
+
+  private func runBridgeEdit(
+    _ box: StoreBox, prompt: String, selectionsJson: String, speedMode: String
+  ) async {
+    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    let selections = parseJsonArray(selectionsJson)
+    let first = selections.first as? [String: Any]
+    let hitPoint: Any
+    if let first {
+      hitPoint = [
+        "x": jsonDouble(first["hitX"]),
+        "y": jsonDouble(first["hitY"]),
+        "z": jsonDouble(first["hitZ"]),
+      ]
+    } else {
+      hitPoint = NSNull()
+    }
+    let bodyObj: [String: Any] = [
+      "prompt": prompt,
+      "selection": selections,
+      "hitPoint": hitPoint,
+      "camera": [
+        "orbit": readStr(box.store, "lastCameraOrbit", ""),
+        "navigation": readStr(box.store, "navigation", "orbit"),
+        "bookmark": readStr(box.store, "activeBookmark", ""),
+      ],
+      "mode": speedMode == "fast" ? "patch" : speedMode,
+    ]
+    let bodyData: Data
+    do {
+      bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+    } catch {
+      let msg = error.localizedDescription
+      postState(box) { s in s.setState(key: "editError", value: msg) }
+      return
+    }
+    let prevTask = lock.withLock { () -> Task<Void, Never>? in
+      let old = activeSseTask
+      activeSseTask = nil
+      return old
+    }
+    prevTask?.cancel()
+
+    await postStateAsync(box) { [self] s in
+      s.setState(key: "isEditing", value: "true")
+      s.setState(key: "editError", value: "")
+      s.setState(
+        key: "editSteps",
+        value: stringifyJson([["id": "0", "message": "Starting edit...", "status": "running"]]))
+      s.setState(key: "editLogs", value: "[]")
+    }
+
+    let task = Task { [self] in
+      do {
+        let (code, text) = try await httpRequest(
+          method: "POST",
+          urlStr: apiUrl(base, "/edit"),
+          headers: ["Content-Type": "application/json"],
+          body: bodyData)
+        let data = parseJsonObject(text)
+        guard (200..<300).contains(code), let data else {
+          throw StudioError(jsonString(data?["error"], "HTTP \(code)"))
+        }
+        let streamPath = jsonString(data["streamUrl"])
+        guard let streamUrl = URL(string: apiUrl(base, streamPath)) else {
+          throw StudioError("Invalid streamUrl")
+        }
+        var req = URLRequest(url: streamUrl)
+        req.httpMethod = "GET"
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (bytes, response) = try await sseSession.bytes(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+          throw StudioError("SSE HTTP \(http.statusCode)")
+        }
+        var lastSeq = 0
+        for try await line in bytes.lines {
+          if Task.isCancelled { break }
+          guard line.hasPrefix("data:") else { continue }
+          let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+          guard let ev = parseJsonObject(payload) else { continue }
+          let seq = jsonInt(ev["seq"], 0)
+          if seq > 0 {
+            if seq <= lastSeq { continue }
+            lastSeq = seq
+          }
+          handleSseEvent(box, ev: ev, base: base)
+          let t = jsonString(ev["type"])
+          if t == "ready" || t == "error" { break }
+        }
+      } catch is CancellationError {
+        // Superseded by a newer edit.
+      } catch {
+        let msg = error.localizedDescription
+        postState(box) { [self] s in
+          s.setState(key: "isEditing", value: "false")
+          s.setState(key: "editError", value: msg)
+          s.setState(
+            key: "editSteps",
+            value: stringifyJson([["id": "err", "message": "Failed", "status": "error"]]))
+        }
+      }
+      lock.withLock {
+        if activeSseTask?.isCancelled == false && !Task.isCancelled {
+          activeSseTask = nil
+        }
+      }
+    }
+    lock.withLock { activeSseTask = task }
+    await task.value
+  }
+
+  private func handleSseEvent(_ box: StoreBox, ev: [String: Any], base: String) {
+    switch jsonString(ev["type"]) {
+    case "status":
+      setEditStep(box, jsonString(ev["message"], "Working..."), status: "running")
+    case "log":
+      let line = jsonString(ev["line"])
+      postState(box) { [self] s in
+        var logs = parseStringArray(readStr(s, "editLogs", "[]"))
+        logs.append(line)
+        if logs.count > 10 { logs.removeFirst(logs.count - 10) }
+        s.setState(key: "editLogs", value: stringifyJson(logs))
+      }
+    case "patch":
+      guard let payload = ev["payload"] else { return }
+      let str: String
+      if let s = payload as? String {
+        str = s
+      } else {
+        str = stringifyJson(payload)
+      }
+      postState(box) { [self] s in
+        s.setState(key: "editPayload", value: str)
+        s.setState(key: "editRevision", value: String(readInt(s, "editRevision", 0) + 1))
+      }
+    case "ready":
+      let message = jsonString(ev["message"], "Updated")
+      setEditStep(box, message, status: "done")
+      postState(box) { s in
+        s.setState(key: "isEditing", value: "false")
+        s.setState(key: "editError", value: "")
+        s.setState(key: "promptText", value: "")
+      }
+      if let proj = ev["project"] as? [String: Any] {
+        applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+      }
+      showToast(box, message.isEmpty ? "Scene updated" : message)
+    case "error":
+      let message = jsonString(ev["message"], "Edit failed")
+      setEditStep(box, "Failed", status: "error")
+      postState(box) { s in
+        s.setState(key: "isEditing", value: "false")
+        s.setState(key: "editError", value: message)
+      }
+    default:
+      break
+    }
+  }
+
+  // MARK: - Version restore & copy prompt
+
+  private func restoreVersion(_ box: StoreBox, versionId: String) async {
+    if !readBool(box.store, "bridgeConnected", false) {
+      let activeId = readStr(box.store, "activeVersionId", "")
+      let snap = lock.withLock { () -> (LocalVersion?, Int, Int, Bool) in
+        let tIdx = localVersions.firstIndex(where: { $0.id == versionId }) ?? -1
+        let cIdx = localVersions.firstIndex(where: { $0.id == activeId }) ?? -1
+        let rec = tIdx >= 0 ? localVersions[tIdx] : nil
+        let onlyPatches =
+          tIdx >= 0 && cIdx > tIdx
+          && localVersions[(tIdx + 1)...cIdx].allSatisfy { $0.kind == "patch" }
+        return (rec, cIdx, tIdx, onlyPatches)
+      }
+      guard let rec = snap.0 else { return }
+      let curIdx = snap.1
+      let targetIdx = snap.2
+      let onlyPatchesBetween = snap.3
+
+      if rec.kind == "code", let targetCode = rec.code {
+        let currentCode = readStr(box.store, "inlineCode", "")
+        if currentCode == targetCode {
+          let patchCount = curIdx > targetIdx ? (curIdx - targetIdx) : 0
+          var undoneAll = false
+          let currentDepth = lock.withLock { localPatchUndoDepth }
+          if onlyPatchesBetween && patchCount > 0 && currentDepth >= patchCount {
+            for _ in 0..<patchCount {
+              _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
+            }
+            undoneAll = lock.withLock { localPatchUndoDepth == 0 }
+          }
+          if !undoneAll {
+            // Force ThreeLiveView's loadedKey ("code:\(code.hashValue)") to change and recompile.
+            lock.withLock { localPatchUndoDepth = 0 }
+            await postStateAsync(box) { s in s.setState(key: "inlineCode", value: "") }
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
+          }
+        } else {
+          lock.withLock { localPatchUndoDepth = 0 }
+          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
+        }
+        syncLocalVersionsUi(box, activeId: rec.id)
+        showToast(box, "Restored \(rec.id)")
+      } else if rec.kind == "patch", curIdx > targetIdx {
+        let depth = lock.withLock { localPatchUndoDepth }
+        if depth > 0 {
+          let steps = min(curIdx - targetIdx, depth)
+          for _ in 0..<steps {
+            _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
+          }
+          let newActive = lock.withLock { () -> String in
+            let keep = curIdx - steps + 1
+            if localVersions.count > keep { localVersions.removeSubrange(keep...) }
+            return localVersions.last?.id ?? ""
+          }
+          syncLocalVersionsUi(box, activeId: newActive)
+          showToast(box, "Reverted to \(newActive)")
+        }
+      }
+      return
+    }
+
+    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    let prevVersions = parseJsonArray(readStr(box.store, "versions", "[]"))
+    let curIdx = activeVersionIndex(prevVersions)
+    let targetIdx =
+      prevVersions.firstIndex(where: { ($0 as? [String: Any])?["id"] as? String == versionId })
+      ?? -1
+    let prevUrl = readStr(box.store, "modelUrl", "")
+    do {
+      let enc = encodePathSegment(versionId)
+      let (code, text) = try await httpRequest(
+        method: "POST", urlStr: apiUrl(base, "/versions/\(enc)/restore"))
+      let data = parseJsonObject(text)
+      guard (200..<300).contains(code), let data else {
+        throw StudioError(jsonString(data?["error"], "HTTP \(code)"))
+      }
+      if let proj = data["project"] as? [String: Any] {
+        let rawNext = jsonString(proj["glbUrl"])
+        let nextUrl = rawNext.isEmpty ? "" : apiUrl(base, rawNext)
+        if nextUrl == prevUrl {
+          let depth = lock.withLock { localPatchUndoDepth }
+          if depth > 0 && curIdx > targetIdx && targetIdx >= 0 {
+            let steps = min(curIdx - targetIdx, depth)
+            for _ in 0..<steps {
+              _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
+            }
+          } else if let pending = proj["pendingPatches"] as? [Any], !pending.isEmpty {
+            while lock.withLock({ localPatchUndoDepth }) > 0 {
+              guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
+                parseArgBool(r["applied"])
+              else { break }
+            }
+            for rawPatch in pending {
+              guard var p = rawPatch as? [String: Any] else { continue }
+              p["autoAccept"] = true
+              guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
+                parseArgBool(r["applied"])
+              else { break }
+            }
+          }
+        }
+        applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+      }
+      showToast(box, "Restored \(versionId)")
+    } catch {
+      showToast(box, "Restore failed: \(error.localizedDescription)")
+    }
+  }
+
+  private func buildCopyPrompt(_ store: StateStore) -> String {
+    var lines: [String] = []
+    let prompt = readStr(store, "promptText", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !prompt.isEmpty { lines.append(prompt) }
+    let sels = parseJsonArray(readStr(store, "selections", "[]")).compactMap { $0 as? [String: Any] }
+    if !sels.isEmpty {
+      lines.append("")
+      lines.append("Target meshes:")
+      for s in sels {
+        lines.append(
+          String(
+            format: "- @%@ (%.3f, %.3f, %.3f)",
+            locale: posixLocale,
+            jsonString(s["mesh"]),
+            jsonDouble(s["hitX"]),
+            jsonDouble(s["hitY"]),
+            jsonDouble(s["hitZ"])))
+      }
+    }
+    var camParts = ["mode=\(readStr(store, "navigation", "orbit"))"]
+    let orbit = readStr(store, "lastCameraOrbit", "")
+    if !orbit.isEmpty { camParts.append("orbit=\(orbit)") }
+    let bookmark = readStr(store, "activeBookmark", "")
+    if !bookmark.isEmpty { camParts.append("bookmark=\(bookmark)") }
+    lines.append("")
+    lines.append("Camera: \(camParts.joined(separator: ", "))")
+    return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+}

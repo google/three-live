@@ -157,6 +157,8 @@ object AppHostFunctions {
   private val localPatchUndoDepth = AtomicInteger(0)
   private val localNextVersion = AtomicInteger(1)
   private val localVersions = mutableListOf<LocalVersion>()
+  private val queuedReplayPatches = mutableListOf<JSONObject>()
+  private val replayingPatches = AtomicBoolean(false)
   private var toastRunnable: Runnable? = null
 
   private lateinit var appContext: Context
@@ -312,8 +314,14 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.onEditResult") { call ->
       val store = call.stateStore ?: return@register null
-      val depth = call.args["undoDepth"]?.toIntOrNull()
-      if (depth != null && depth >= 0) localPatchUndoDepth.set(depth)
+      val depth = call.args["undoDepth"]?.toIntOrNull() ?: call.args["undoDepth"]?.toDoubleOrNull()?.toInt()
+      if (depth != null && depth >= 0) {
+        localPatchUndoDepth.set(depth)
+        postState(store) { s ->
+          val canUndo = activeVersionIndex(readJsonArray(s, "versions")) > 0 || depth > 0
+          s.setState("canUndo", canUndo.toString())
+        }
+      }
       val pending = pendingEdit.getAndSet(null)
       if (pending != null) {
         pending.receipt = call.args
@@ -411,6 +419,23 @@ object AppHostFunctions {
           s.setState("hasSolar", "false")
         }
         s.setState("isLoadingModel", "false")
+      }
+      val toReplay = synchronized(queuedReplayPatches) {
+        if (queuedReplayPatches.isEmpty()) emptyList()
+        else queuedReplayPatches.toList().also { queuedReplayPatches.clear() }
+      }
+      if (toReplay.isNotEmpty() && replayingPatches.compareAndSet(false, true)) {
+        io.execute {
+          try {
+            for (patch in toReplay) {
+              val payload = JSONObject(patch.toString()).put("autoAccept", true)
+              val receipt = runCatching { dispatchSceneEdit(store, payload) }.getOrNull() ?: break
+              if (receipt["applied"] != "true") break
+            }
+          } finally {
+            replayingPatches.set(false)
+          }
+        }
       }
       null
     }
@@ -568,6 +593,13 @@ object AppHostFunctions {
 
   private fun readDouble(store: StateStore, key: String, fallback: Double): Double =
     store.getState(key)?.toDoubleOrNull() ?: fallback
+
+  private fun activeVersionIndex(versions: JSONArray): Int {
+    for (i in 0 until versions.length()) {
+      if (versions.optJSONObject(i)?.optBoolean("active") == true) return i
+    }
+    return -1
+  }
 
   private fun readJsonArray(store: StateStore, key: String): JSONArray =
     runCatching { JSONArray(store.getState(key) ?: "[]") }.getOrElse { JSONArray() }
@@ -948,6 +980,15 @@ object AppHostFunctions {
       if (resolvedGlb.isNotEmpty()) {
         if (prevUrl != resolvedGlb) {
           localPatchUndoDepth.set(0)
+          val pending = project.optJSONArray("pendingPatches")
+          synchronized(queuedReplayPatches) {
+            queuedReplayPatches.clear()
+            if (pending != null) {
+              for (i in 0 until pending.length()) {
+                pending.optJSONObject(i)?.let { queuedReplayPatches.add(it) }
+              }
+            }
+          }
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", (if (preserveView) "Updating " else "Loading ") + project.optString("title", "model") + "...")
         }
@@ -958,6 +999,71 @@ object AppHostFunctions {
         s.setState("isLoadingModel", "false")
         s.setState("hasModel", "false")
       }
+    }
+  }
+
+  private fun applyPatchProjectMetadata(store: StateStore, project: JSONObject, base: String) {
+    val files = JSONArray()
+    val refFiles = JSONArray()
+    val sourceFiles = JSONArray()
+    val rawFiles = project.optJSONArray("files") ?: JSONArray()
+    for (i in 0 until rawFiles.length()) {
+      val f = rawFiles.optJSONObject(i) ?: continue
+      val bytes = f.optLong("bytes", 0L)
+      val kind = f.optString("kind", "other")
+      val item =
+        JSONObject()
+          .put("path", f.optString("path"))
+          .put("name", f.optString("name"))
+          .put("kind", kind)
+          .put("bytes", bytes)
+          .put("sizeLabel", formatBytes(bytes))
+          .put("url", apiUrl(base, f.optString("url")))
+      files.put(item)
+      if (kind == "reference") refFiles.put(item)
+      if (kind == "source") sourceFiles.put(item)
+    }
+    val exports = JSONArray()
+    val rawExports = project.optJSONArray("exports") ?: JSONArray()
+    for (i in 0 until rawExports.length()) {
+      val ex = rawExports.optJSONObject(i) ?: continue
+      exports.put(
+        JSONObject()
+          .put("id", ex.optString("id"))
+          .put("label", ex.optString("label"))
+          .put("filename", ex.optString("filename"))
+          .put("sizeLabel", formatBytes(ex.optLong("bytes", 0L)))
+          .put("url", apiUrl(base, ex.optString("url")))
+      )
+    }
+    val versions = JSONArray()
+    var activeIdx = -1
+    val rawVersions = project.optJSONArray("versions") ?: JSONArray()
+    for (i in 0 until rawVersions.length()) {
+      val v = rawVersions.optJSONObject(i) ?: continue
+      val active = v.optBoolean("active")
+      if (active) activeIdx = i
+      val glb = v.optString("glbUrl", "")
+      versions.put(
+        JSONObject()
+          .put("id", v.optString("id"))
+          .put("label", v.optString("label", v.optString("id")))
+          .put("summary", v.optString("summary", ""))
+          .put("glbUrl", if (glb.isNotEmpty()) apiUrl(base, glb) else "")
+          .put("active", active)
+      )
+    }
+    postState(store) { s ->
+      s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
+      project.optInt("meshCount", 0).takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
+      project.optInt("triCount", 0).takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
+      s.setState("files", files.toString())
+      s.setState("refFiles", refFiles.toString())
+      s.setState("sourceFiles", sourceFiles.toString())
+      s.setState("exportsList", exports.toString())
+      s.setState("versions", versions.toString())
+      s.setState("activeVersionId", project.optString("activeVersionId", ""))
+      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
     }
   }
 
@@ -1246,15 +1352,37 @@ object AppHostFunctions {
             val payload = JSONObject(patch.toString()).put("autoAccept", true)
             val receipt = dispatchSceneEdit(store, payload)
             if (receipt["applied"] == "true") {
+              val depth =
+                receipt["undoDepth"]?.toIntOrNull()
+                  ?: receipt["undoDepth"]?.toDoubleOrNull()?.toInt()
+              if (depth != null && depth >= 0) localPatchUndoDepth.set(depth)
+              else localPatchUndoDepth.incrementAndGet()
               val summary = patch.optString("summary", prompt.take(64))
               if (connected) {
+                setEditStep(store, "Saving patch snapshot...", "running")
+                var synced = false
                 runCatching {
-                  httpRequest(
-                    "POST",
-                    apiUrl(base, "/project/patches"),
-                    mapOf("Content-Type" to "application/json"),
-                    JSONObject(patch.toString()).put("summary", summary).toString().toByteArray(StandardCharsets.UTF_8),
-                  )
+                  val (pCode, pText) =
+                    httpRequest(
+                      "POST",
+                      apiUrl(base, "/project/patches"),
+                      mapOf("Content-Type" to "application/json"),
+                      JSONObject(patch.toString()).put("summary", summary).toString().toByteArray(StandardCharsets.UTF_8),
+                    )
+                  if (pCode in 200..299) {
+                    val proj = JSONObject(pText).optJSONObject("project")
+                    if (proj != null) {
+                      applyPatchProjectMetadata(store, proj, base)
+                      synced = true
+                    }
+                  }
+                }
+                if (!synced) {
+                  postState(store) { s ->
+                    val canUndo =
+                      activeVersionIndex(readJsonArray(s, "versions")) > 0 || localPatchUndoDepth.get() > 0
+                    s.setState("canUndo", canUndo.toString())
+                  }
                 }
               } else {
                 pushLocalVersion(store, "patch", null, summary)
@@ -1299,6 +1427,7 @@ object AppHostFunctions {
           synchronized(localVersions) { if (localVersions.isEmpty()) localVersions.add(LocalVersion("v${localNextVersion.getAndIncrement()}", "v1", "Initial script", "code", source)) }
           pushLocalVersion(store, "code", updated, prompt.take(64))
         }
+        localPatchUndoDepth.set(0)
         postState(store) { s ->
           s.setState("modelUrl", "")
           s.setState("inlineCode", updated)
@@ -1431,14 +1560,35 @@ object AppHostFunctions {
       val rec: LocalVersion?
       val curIdx: Int
       val targetIdx: Int
+      val onlyPatchesBetween: Boolean
       synchronized(localVersions) {
         targetIdx = localVersions.indexOfFirst { it.id == versionId }
         curIdx = localVersions.indexOfFirst { it.id == readStr(store, "activeVersionId", "") }
         rec = if (targetIdx >= 0) localVersions[targetIdx] else null
+        onlyPatchesBetween =
+          targetIdx >= 0 && curIdx > targetIdx &&
+            (targetIdx + 1..curIdx).all { localVersions[it].kind == "patch" }
       }
       if (rec == null) return
       if (rec.kind == "code" && rec.code != null) {
-        postState(store) { it.setState("inlineCode", rec.code) }
+        val currentCode = readStr(store, "inlineCode", "")
+        if (currentCode == rec.code) {
+          val patchCount = if (curIdx > targetIdx) curIdx - targetIdx else 0
+          var undoneAll = false
+          if (onlyPatchesBetween && patchCount > 0 && localPatchUndoDepth.get() >= patchCount) {
+            repeat(patchCount) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
+            undoneAll = localPatchUndoDepth.get() == 0
+          }
+          if (!undoneAll) {
+            // Force Compose's LaunchedEffect(config.code) to re-run when inlineCode is unchanged.
+            localPatchUndoDepth.set(0)
+            postState(store) { it.setState("inlineCode", "") }
+            mainHandler.postDelayed({ store.setState("inlineCode", rec.code) }, 16L)
+          }
+        } else {
+          localPatchUndoDepth.set(0)
+          postState(store) { it.setState("inlineCode", rec.code) }
+        }
         syncLocalVersionsUi(store, rec.id)
         showToast(store, "Restored ${rec.id}")
       } else if (rec.kind == "patch" && curIdx > targetIdx && localPatchUndoDepth.get() > 0) {
@@ -1454,6 +1604,12 @@ object AppHostFunctions {
       return
     }
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    val prevVersions = readJsonArray(store, "versions")
+    val curIdx = activeVersionIndex(prevVersions)
+    val targetIdx =
+      (0 until prevVersions.length()).firstOrNull {
+        prevVersions.optJSONObject(it)?.optString("id") == versionId
+      } ?: -1
     val prevUrl = readStr(store, "modelUrl", "")
     runCatching {
         val enc = URLEncoder.encode(versionId, "UTF-8")
@@ -1463,8 +1619,24 @@ object AppHostFunctions {
         val proj = data.optJSONObject("project")
         if (proj != null) {
           val nextUrl = proj.optString("glbUrl", "").let { if (it.isNotEmpty()) apiUrl(base, it) else "" }
-          if (localPatchUndoDepth.get() > 0 && nextUrl == prevUrl) {
-            runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
+          if (nextUrl == prevUrl) {
+            if (localPatchUndoDepth.get() > 0 && curIdx > targetIdx && targetIdx >= 0) {
+              val steps = min(curIdx - targetIdx, localPatchUndoDepth.get())
+              repeat(steps) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
+            } else {
+              val pending = proj.optJSONArray("pendingPatches")
+              if (pending != null && pending.length() > 0) {
+                while (localPatchUndoDepth.get() > 0) {
+                  val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
+                  if (r == null || r["applied"] != "true") break
+                }
+                for (i in 0 until pending.length()) {
+                  val p = pending.optJSONObject(i) ?: continue
+                  val r = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }.getOrNull()
+                  if (r == null || r["applied"] != "true") break
+                }
+              }
+            }
           }
           applyProject(store, proj, base, preserveView = true)
         }

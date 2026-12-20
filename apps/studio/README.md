@@ -93,7 +93,8 @@ Open the **AI Backend** status pill inside the `Edit` drawer and choose
   endpoint such as Ollama, LM Studio, or vLLM; API key optional for local
   endpoints).
 - Credentials stay strictly in on-device storage (`localStorage` on web,
-  `SharedPreferences` on Android) and are never sent to the bridge.
+  `SharedPreferences` on Android, Keychain on iOS/macOS) and are never sent to
+  the bridge.
 - Drop any `.glb` (for fast sub-node patches), `.js` (for full script edits via
   `three-live-ai` `editScene`), or reference image (`.png`/`.jpg`/`.webp` for
   image-to-3D generation via `compileFromImage`).
@@ -122,9 +123,10 @@ The `SPEED` selector inside the `Edit` tab routes prompts across two tiers:
 ## Native Android & iOS builds
 
 Stage the native AetherUX harnesses from the same `apps/studio/src/index.tsx`
-source (automatically wiring `@aether/three-live` and
-`src/host_functions/android.kt` against the published `three-live` engine
-artifacts; pass `--local-engine` to substitute the local checkout instead):
+source (automatically wiring `@aether/three-live`,
+`src/host_functions/android.kt`, and `src/host_functions/ios.swift` against the
+published `three-live` engine artifacts; pass `--local-engine` to substitute the
+local checkout instead):
 
 ```bash
 # Android harness -> apps/studio/.build/native/apps/studio/android
