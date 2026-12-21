@@ -764,6 +764,7 @@ constructor(
    */
   @JvmOverloads
   fun seedFromOrbit(orbit: OrbitCameraState, includePitch: Boolean = false) {
+    if (hasInitializedPose) return
     val rawYaw = Math.toDegrees(orbit.theta - orbit.turntableRad)
     if (rawYaw.isFinite()) {
       pose.yawDeg = if (rawYaw == 0.0) 0.0 else rawYaw

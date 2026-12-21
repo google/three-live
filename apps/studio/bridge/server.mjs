@@ -511,6 +511,9 @@ function runProcess(command, args, opts) {
       stderr += text;
       errBuf = flushLines(errBuf + text, 'stderr');
     });
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when a fast-exiting child closes stdin before write finishes.
+    });
     if (opts.stdin !== undefined && opts.stdin !== null) {
       child.stdin.write(opts.stdin);
     }

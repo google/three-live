@@ -287,5 +287,26 @@ class CameraBookmarksTest {
     assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wtCut.mode)
     assertEquals(5.0, wtCut.pose.z, 1e-5)
     assertEquals(90.0, wtCut.pose.yawDeg, 1e-5)
+
+    // 6. Calling seedFromOrbit after setNavigationMode already initialized bookmarks[0] must not
+    // overwrite bookmarks[0]'s heading/pitch or start a glide on goToBookmark("First").
+    val wtHostBridge = WalkthroughController()
+    wtHostBridge.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtHostBridge.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark("First", 2.0, 0.0, 4.0, 45.0, -5.0),
+        XRLiveRuntimeSession.CameraBookmark("Second", 0.0, 0.0, 5.0, 90.0, 0.0),
+      )
+    )
+    wtHostBridge.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    wtHostBridge.seedFromOrbit(orbit, includePitch = false)
+    assertEquals(45.0, wtHostBridge.pose.yawDeg, 1e-5)
+    assertEquals(-5.0, wtHostBridge.pose.pitchDeg, 1e-5)
+    assertTrue(wtHostBridge.goToBookmark("First", instant = false, duration = 0.4))
+    wtHostBridge.step(0.1)
+    assertEquals(2.0, wtHostBridge.pose.x, 1e-5)
+    assertEquals(4.0, wtHostBridge.pose.z, 1e-5)
+    assertEquals(45.0, wtHostBridge.pose.yawDeg, 1e-5)
+    assertEquals(-5.0, wtHostBridge.pose.pitchDeg, 1e-5)
   }
 }

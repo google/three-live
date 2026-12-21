@@ -1,7 +1,7 @@
 {
   "aetherux": {
     "repo": "https://github.com/google/aetherux.git",
-    "rev": "d2a085ddb2b0a367554a7bba0b1503c9937334ff",
+    "rev": "b5fc5ad2383552419d59e5190ca6cb7a778d666d",
     "note": "Override locally with AETHERUX_DIR=/path/to/aetherux or --aetherux."
   },
   "native_views": {

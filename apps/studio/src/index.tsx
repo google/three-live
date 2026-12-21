@@ -1085,6 +1085,7 @@ export default function StudioApp() {
         kits="all"
         renderer="webgpu"
         cameraControls={true}
+        ar={arAvailable}
         autoplay={false}
         autoRotate={autoRotate}
         exposure={viewExposure}

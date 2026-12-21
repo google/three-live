@@ -259,5 +259,25 @@ final class CameraBookmarksTests: XCTestCase {
     XCTAssertEqual(wtCut.mode, .walkthrough)
     XCTAssertEqual(wtCut.pose.position.z, 5.0, accuracy: 1e-5)
     XCTAssertEqual(wtCut.pose.yawDeg, 90.0, accuracy: 1e-5)
+
+    // 6. Calling seedFromOrbit after applyAttributes/setNavigationMode initialized bookmarks[0]
+    // (as host wrappers like ThreeLiveView.applyWalkthrough do) must not overwrite bookmarks[0]
+    // or trigger a glide on a subsequent goToBookmark("First").
+    let wtHostBridge = WalkthroughController()
+    wtHostBridge.setNavigationMode(.orbit)
+    wtHostBridge.setBookmarks([
+      CameraBookmark(name: "First", position: SIMD3<Double>(2, 0, 4), yawDeg: 45, pitchDeg: -5),
+      CameraBookmark(name: "Second", position: SIMD3<Double>(0, 0, 5), yawDeg: 90, pitchDeg: 0),
+    ])
+    wtHostBridge.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    wtHostBridge.seedFromOrbit(orbit, includePitch: false)
+    XCTAssertEqual(wtHostBridge.pose.yawDeg, 45.0, accuracy: 1e-5)
+    XCTAssertEqual(wtHostBridge.pose.pitchDeg, -5.0, accuracy: 1e-5)
+    XCTAssertTrue(wtHostBridge.goToBookmark(named: "First", instant: false, duration: 0.4))
+    wtHostBridge.step(dt: 0.1)
+    XCTAssertEqual(wtHostBridge.pose.position.x, 2.0, accuracy: 1e-5)
+    XCTAssertEqual(wtHostBridge.pose.position.z, 4.0, accuracy: 1e-5)
+    XCTAssertEqual(wtHostBridge.pose.yawDeg, 45.0, accuracy: 1e-5)
+    XCTAssertEqual(wtHostBridge.pose.pitchDeg, -5.0, accuracy: 1e-5)
   }
 }
