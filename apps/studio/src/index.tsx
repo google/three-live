@@ -101,13 +101,13 @@ export default function StudioApp() {
 
   // Optional solar lighting state (shown only when scene declares hasSolar)
   const [hasSolar, setHasSolar] = useState(false);
-  const [solarDate, setSolarDate] = useState('2026-06-21');
+  const [solarDate, setSolarDate] = useState('');
   const [solarLatitude, setSolarLatitude] = useState(0);
   const [solarLongitude, setSolarLongitude] = useState(0);
   const [solarTz, setSolarTz] = useState(0);
   const [northYaw, setNorthYaw] = useState(0);
-  const [timeOfDay, setTimeOfDay] = useState(10.5);
-  const [timeOfDayLabel, setTimeOfDayLabel] = useState('10:30');
+  const [timeOfDay, setTimeOfDay] = useState(12.0);
+  const [timeOfDayLabel, setTimeOfDayLabel] = useState('12:00');
   const [sunriseHour, setSunriseHour] = useState(6.0);
   const [sunsetHour, setSunsetHour] = useState(20.0);
   const [sunriseLabel, setSunriseLabel] = useState('06:00');
@@ -791,6 +791,7 @@ export default function StudioApp() {
         proceduralTextures="defer"
         timeOfDay={hasSolar ? String(timeOfDay) : ''}
         solarDate={hasSolar ? solarDate : ''}
+        solarTz={solarTz}
         editPayload={editPayload}
         editRevision={editRevision}
         onSceneLoaded={(e) =>

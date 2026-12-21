@@ -36,7 +36,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -67,6 +69,7 @@ object AppHostFunctions {
   private const val DEFAULT_BRIDGE_URL = "http://127.0.0.1:4310"
   private const val HTTP_TIMEOUT_MS = 120_000
   private const val MAX_SELECTED_MESHES = 50
+  private const val DEFAULT_TIME_OF_DAY = 12.0
 
   private data class ProviderDefault(
     val label: String,
@@ -185,7 +188,9 @@ object AppHostFunctions {
         it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
         it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
         it.setState("arAvailable", "true")
-        it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", 10.5)))
+        it.setState("solarDate", localIsoDate())
+        it.setState("solarTz", localTzOffsetHours().toString())
+        it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", DEFAULT_TIME_OF_DAY)))
         updateBackendStatus(it)
       }
       if (savedMode != "offline") {
@@ -545,7 +550,7 @@ object AppHostFunctions {
       postState(store) { s ->
         val lat = readDouble(s, "solarLatitude", 37.8)
         val lon = readDouble(s, "solarLongitude", -122.25)
-        val tz = readDouble(s, "solarTz", -7.0)
+        val tz = readDouble(s, "solarTz", localTzOffsetHours())
         val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
         s.setState("solarDate", dateStr)
         s.setState("sunriseHour", sr.toString())
@@ -757,19 +762,45 @@ object AppHostFunctions {
     return Pair(max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
   }
 
+  private fun localIsoDate(): String {
+    val c = Calendar.getInstance()
+    return String.format(
+      Locale.US,
+      "%04d-%02d-%02d",
+      c.get(Calendar.YEAR),
+      c.get(Calendar.MONTH) + 1,
+      c.get(Calendar.DAY_OF_MONTH),
+    )
+  }
+
+  private fun localTzOffsetHours(): Double =
+    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 3600000.0
+
   private fun applySolarMeta(store: StateStore, solar: JSONObject, preserveUserTime: Boolean) {
     if (!solar.has("latitude")) return
     val lat = solar.optDouble("latitude", Double.NaN)
     if (lat.isNaN()) return
     val lon = solar.optDouble("longitude", 0.0)
-    val tz = if (solar.has("tzOffsetHours")) solar.optDouble("tzOffsetHours", 0.0) else solar.optDouble("tz", 0.0)
+    val fallbackTz =
+      when {
+        solar.has("tzOffsetHours") && !solar.isNull("tzOffsetHours") ->
+          solar.optDouble("tzOffsetHours", localTzOffsetHours())
+        solar.has("tz") && !solar.isNull("tz") -> solar.optDouble("tz", localTzOffsetHours())
+        else -> localTzOffsetHours()
+      }.let { if (it.isFinite()) it else localTzOffsetHours() }
+    val tz = if (preserveUserTime) readDouble(store, "solarTz", fallbackTz) else fallbackTz
     val north = if (solar.has("northYawDeg")) solar.optDouble("northYawDeg", 0.0) else solar.optDouble("northYaw", 0.0)
+    val authoredDate = if (solar.has("date") && !solar.isNull("date")) solar.optString("date", "").trim() else ""
+    val fallbackDate = authoredDate.ifEmpty { localIsoDate() }
     val dateStr =
-      if (preserveUserTime) readStr(store, "solarDate", solar.optString("date", "2026-06-21"))
-      else solar.optString("date", "2026-06-21").ifEmpty { "2026-06-21" }
-    val tod =
-      if (preserveUserTime) readDouble(store, "timeOfDay", solar.optDouble("timeOfDay", 10.5))
-      else solar.optDouble("timeOfDay", 10.5)
+      if (preserveUserTime) readStr(store, "solarDate", fallbackDate).trim().ifEmpty { fallbackDate }
+      else fallbackDate
+    val rawTod =
+      if (solar.has("timeOfDay") && !solar.isNull("timeOfDay"))
+        solar.optDouble("timeOfDay", DEFAULT_TIME_OF_DAY)
+      else DEFAULT_TIME_OF_DAY
+    val fallbackTod = if (rawTod.isFinite()) rawTod else DEFAULT_TIME_OF_DAY
+    val tod = if (preserveUserTime) readDouble(store, "timeOfDay", fallbackTod) else fallbackTod
     val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
     store.setState("hasSolar", "true")
     store.setState("solarLatitude", lat.toString())

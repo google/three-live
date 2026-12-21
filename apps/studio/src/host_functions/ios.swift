@@ -218,7 +218,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directApiKey", value: savedKey)
         s.setState(key: "editSpeedMode", value: savedSpeed)
         s.setState(key: "arAvailable", value: arAvailable)
-        s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 10.5)))
+        s.setState(key: "solarDate", value: self.localIsoDate())
+        s.setState(key: "solarTz", value: String(self.localTzOffsetHours()))
+        s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 12.0)))
         updateBackendStatus(s)
       }
       if savedMode != "offline" {
@@ -618,7 +620,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(StoreBox(rawStore)) { [self] s in
         let lat = readDouble(s, "solarLatitude", 37.8)
         let lon = readDouble(s, "solarLongitude", -122.25)
-        let tz = readDouble(s, "solarTz", -7.0)
+        let tz = readDouble(s, "solarTz", self.localTzOffsetHours())
         let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: raw)
         s.setState(key: "solarDate", value: raw)
         s.setState(key: "sunriseHour", value: String(sr))
@@ -1019,22 +1021,47 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return (max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
   }
 
+  private func localIsoDate() -> String {
+    let c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+    return String(
+      format: "%04d-%02d-%02d",
+      locale: posixLocale,
+      c.year ?? 2026,
+      c.month ?? 1,
+      c.day ?? 1)
+  }
+
+  private func localTzOffsetHours() -> Double {
+    Double(TimeZone.current.secondsFromGMT()) / 3600.0
+  }
+
   private func applySolarMeta(_ store: StateStore, solar: [String: Any], preserveUserTime: Bool) {
     guard solar["latitude"] != nil else { return }
     let lat = jsonDouble(solar["latitude"], .nan)
     guard lat.isFinite else { return }
     let lon = jsonDouble(solar["longitude"], 0.0)
-    let tz =
-      solar["tzOffsetHours"] != nil
-      ? jsonDouble(solar["tzOffsetHours"], 0.0) : jsonDouble(solar["tz"], 0.0)
+    let rawTz: Double
+    if let v = solar["tzOffsetHours"], !(v is NSNull) {
+      rawTz = jsonDouble(v, localTzOffsetHours())
+    } else if let v = solar["tz"], !(v is NSNull) {
+      rawTz = jsonDouble(v, localTzOffsetHours())
+    } else {
+      rawTz = localTzOffsetHours()
+    }
+    let fallbackTz = rawTz.isFinite ? rawTz : localTzOffsetHours()
+    let tz = preserveUserTime ? readDouble(store, "solarTz", fallbackTz) : fallbackTz
     let north =
       solar["northYawDeg"] != nil
       ? jsonDouble(solar["northYawDeg"], 0.0) : jsonDouble(solar["northYaw"], 0.0)
-    let solarDate = jsonString(solar["date"], "2026-06-21")
-    let fallbackDate = solarDate.isEmpty ? "2026-06-21" : solarDate
-    let dateStr = preserveUserTime ? readStr(store, "solarDate", fallbackDate) : fallbackDate
-    let defaultTod = jsonDouble(solar["timeOfDay"], 10.5)
-    let tod = preserveUserTime ? readDouble(store, "timeOfDay", defaultTod) : defaultTod
+    let solarDate = jsonString(solar["date"], "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackDate = solarDate.isEmpty ? localIsoDate() : solarDate
+    let curDate = preserveUserTime
+      ? readStr(store, "solarDate", fallbackDate).trimmingCharacters(in: .whitespacesAndNewlines)
+      : fallbackDate
+    let dateStr = curDate.isEmpty ? fallbackDate : curDate
+    let rawTod = (solar["timeOfDay"] is NSNull) ? 12.0 : jsonDouble(solar["timeOfDay"], 12.0)
+    let fallbackTod = rawTod.isFinite ? rawTod : 12.0
+    let tod = preserveUserTime ? readDouble(store, "timeOfDay", fallbackTod) : fallbackTod
     let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: dateStr)
     store.setState(key: "hasSolar", value: "true")
     store.setState(key: "solarLatitude", value: String(lat))
