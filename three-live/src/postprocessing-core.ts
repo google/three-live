@@ -76,6 +76,9 @@ export interface PostProcessingThreeDeps {
   readonly Vector4: new (x?: number, y?: number, z?: number, w?: number) => any;
   // tslint:disable-next-line:no-any
   readonly WebGLRenderTarget: new (w: number, h: number, opts?: any) => any;
+  readonly HalfFloatType?: THREE.TextureDataType;
+  readonly FloatType?: THREE.TextureDataType;
+  readonly UnsignedByteType?: THREE.TextureDataType;
 }
 
 /** Minimal viewer shape consumed by bloom & outline resolution helpers. */
@@ -546,6 +549,8 @@ export class ThreePostProcessingControllerCore
   private webgpuBloomMats: WebGPUBloomMaterials | null = null;
   private bloomForWebGPU = false;
   private bloomCanvasFormat: string | null = null;
+  private bloomTexType: THREE.TextureDataType | undefined = undefined;
+  private bloomIsHdr = false;
   private sceneTex: THREE.FramebufferTexture | null = null;
   private bloomTargets: THREE.WebGLRenderTarget[] = [];
   private bloomWidth = 0;
@@ -837,22 +842,80 @@ export class ThreePostProcessingControllerCore
     const h = Math.floor(height);
     if (w < 2 || h < 2) return bloom;
 
-    const wgBackend = (
-      renderer as unknown as {
-        backend?: {
-          isWebGPUBackend?: boolean;
-          utils?: {getPreferredCanvasFormat?: () => string};
+    const wgRenderer = renderer as unknown as {
+      isWebGPURenderer?: boolean;
+      needsFrameBufferTarget?: boolean;
+      _outputBufferType?: THREE.TextureDataType;
+      _getFrameBufferTarget?: () => {
+        texture?: {type?: THREE.TextureDataType};
+      } | null;
+      backend?: {
+        isWebGPUBackend?: boolean;
+        utils?: {
+          getPreferredCanvasFormat?: () => string;
+          getTextureFormatGPU?: (tex: unknown) => string;
         };
+      };
+    };
+    const wgBackend = wgRenderer.backend;
+    let sceneTexFormat: string | null = null;
+    let sceneTexType: THREE.TextureDataType | undefined = undefined;
+    let isHdrTarget = false;
+    if (isWebGPU && wgBackend?.isWebGPUBackend) {
+      if (wgRenderer.needsFrameBufferTarget) {
+        // When tone mapping or colorSpace conversion is enabled on Three.js
+        // WebGPURenderer, `copyFramebufferToTexture()` copies from the
+        // internal linear HDR `frameBufferTarget` (default `rgba16float`), NOT
+        // the `bgra8unorm` swapchain. Match its format & type so WebGPU's
+        // `copyTextureToTexture` check (`sourceGPU.format === destinationGPU.format`)
+        // succeeds.
+        const fbt =
+          typeof wgRenderer._getFrameBufferTarget === 'function'
+            ? wgRenderer._getFrameBufferTarget()
+            : null;
+        sceneTexType =
+          fbt?.texture?.type ??
+          wgRenderer._outputBufferType ??
+          this.T.HalfFloatType;
+        const fbtGpuFmt =
+          fbt?.texture &&
+          typeof wgBackend.utils?.getTextureFormatGPU === 'function'
+            ? wgBackend.utils.getTextureFormatGPU(fbt.texture)
+            : undefined;
+        if (typeof fbtGpuFmt === 'string' && fbtGpuFmt) {
+          sceneTexFormat = fbtGpuFmt;
+        } else if (
+          this.T.FloatType !== undefined &&
+          sceneTexType === this.T.FloatType
+        ) {
+          sceneTexFormat = 'rgba32float';
+        } else if (
+          this.T.UnsignedByteType !== undefined &&
+          sceneTexType === this.T.UnsignedByteType
+        ) {
+          sceneTexFormat = 'rgba8unorm';
+        } else {
+          sceneTexFormat = 'rgba16float';
+        }
+        isHdrTarget =
+          sceneTexFormat === 'rgba16float' || sceneTexFormat === 'rgba32float';
+      } else if (
+        typeof wgBackend.utils?.getPreferredCanvasFormat === 'function'
+      ) {
+        sceneTexFormat = wgBackend.utils.getPreferredCanvasFormat();
+        sceneTexType = this.T.UnsignedByteType;
+        isHdrTarget = false;
       }
-    ).backend;
-    const canvasFormat =
-      isWebGPU &&
-      wgBackend?.isWebGPUBackend &&
-      typeof wgBackend.utils?.getPreferredCanvasFormat === 'function'
-        ? wgBackend.utils.getPreferredCanvasFormat()
-        : null;
+    }
 
-    this.ensureBloomResources(w, h, webgpuProvider, canvasFormat);
+    this.ensureBloomResources(
+      w,
+      h,
+      webgpuProvider,
+      sceneTexFormat,
+      sceneTexType,
+      isHdrTarget,
+    );
     if (
       !this.quadScene ||
       !this.quadCamera ||
@@ -876,10 +939,13 @@ export class ThreePostProcessingControllerCore
       renderer.autoClear = false;
 
       if (this.webgpuBloomMats) {
-        // `sceneTex` is an 8-bit LDR framebuffer copy (`[0..1]`); clamp the
-        // prefilter threshold below 1.0 so HDR-authored thresholds (e.g. 1.05)
-        // still bloom bright highlights visibly on LDR swapchains.
-        const ldrThreshold = Math.min(bloom.threshold, 0.85);
+        // Linear HDR `frameBufferTarget` (`rgba16float`/`rgba32float`) preserves
+        // intensities > 1.0 so authored HDR thresholds apply directly. On 8-bit
+        // LDR swapchains (`[0..1]`), clamp below 1.0 so bright highlights still
+        // bloom visibly.
+        const prefilterThreshold = this.bloomIsHdr
+          ? bloom.threshold
+          : Math.min(bloom.threshold, 0.85);
         let srcW = w;
         let srcH = h;
         for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
@@ -888,7 +954,7 @@ export class ThreePostProcessingControllerCore
             i,
             1.0 / srcW,
             1.0 / srcH,
-            i === 0 ? ldrThreshold : 0.0,
+            i === 0 ? prefilterThreshold : 0.0,
           );
           this.quadMesh.material = this.webgpuBloomMats.downMats[i] as THREE.Material;
           renderer.setRenderTarget(dst);
@@ -1018,7 +1084,8 @@ export class ThreePostProcessingControllerCore
   }
 
   private disposeOutlineRecord(rec: OutlineRecord): void {
-    this.outlineScene.remove(rec.obj);
+    this.outlineRoot.remove(rec.obj);
+    rec.obj.removeFromParent?.();
     rec.mat.dispose();
     // Geometry is owned by the source mesh; do not dispose it here.
   }
@@ -1036,6 +1103,8 @@ export class ThreePostProcessingControllerCore
     this.bloomHeight = 0;
     this.bloomForWebGPU = false;
     this.bloomCanvasFormat = null;
+    this.bloomTexType = undefined;
+    this.bloomIsHdr = false;
   }
 
   private ensureBloomResources(
@@ -1043,6 +1112,8 @@ export class ThreePostProcessingControllerCore
     h: number,
     webgpuProvider?: WebGPUNodeShaderProvider,
     canvasFormat: string | null = null,
+    sceneTexType?: THREE.TextureDataType,
+    isHdrTarget = false,
   ): void {
     const T = this.T;
     const wantWebGPU = Boolean(webgpuProvider);
@@ -1096,7 +1167,9 @@ export class ThreePostProcessingControllerCore
       this.bloomWidth === w &&
       this.bloomHeight === h &&
       this.bloomForWebGPU === wantWebGPU &&
-      this.bloomCanvasFormat === canvasFormat
+      this.bloomCanvasFormat === canvasFormat &&
+      this.bloomTexType === sceneTexType &&
+      this.bloomIsHdr === isHdrTarget
     ) {
       return;
     }
@@ -1104,12 +1177,17 @@ export class ThreePostProcessingControllerCore
     this.disposeBloomTargets();
     this.bloomForWebGPU = wantWebGPU;
     this.bloomCanvasFormat = canvasFormat;
+    this.bloomTexType = sceneTexType;
+    this.bloomIsHdr = isHdrTarget;
 
     const sceneTex = new T.FramebufferTexture(w, h);
+    if (sceneTexType !== undefined) {
+      sceneTex.type = sceneTexType;
+    }
     if (canvasFormat) {
-      // Match WebGPU's swapchain texture format (e.g. `bgra8unorm`) so
-      // `WebGPUBackend.copyFramebufferToTexture()` succeeds when copying the
-      // default canvas framebuffer while tone mapping is enabled.
+      // Match the active WebGPU framebuffer format (`rgba16float` when
+      // `needsFrameBufferTarget` is active for tone mapping/colorSpace, or the
+      // swapchain format like `bgra8unorm` when rendering directly to canvas).
       (sceneTex as {internalFormat?: string}).internalFormat = canvasFormat;
     }
     sceneTex.minFilter = T.LinearFilter;
@@ -1119,19 +1197,24 @@ export class ThreePostProcessingControllerCore
     sceneTex.colorSpace = T.NoColorSpace as THREE.ColorSpace;
     this.sceneTex = sceneTex;
 
+    const mipOpts: Record<string, unknown> = {
+      minFilter: T.LinearFilter,
+      magFilter: T.LinearFilter,
+      wrapS: T.ClampToEdgeWrapping,
+      wrapT: T.ClampToEdgeWrapping,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+    if (isHdrTarget && T.HalfFloatType !== undefined) {
+      mipOpts['type'] = T.HalfFloatType;
+    }
+
     let mipW = w;
     let mipH = h;
     for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
       mipW = Math.max(1, mipW >> 1);
       mipH = Math.max(1, mipH >> 1);
-      const rt = new T.WebGLRenderTarget(mipW, mipH, {
-        minFilter: T.LinearFilter,
-        magFilter: T.LinearFilter,
-        wrapS: T.ClampToEdgeWrapping,
-        wrapT: T.ClampToEdgeWrapping,
-        depthBuffer: false,
-        stencilBuffer: false,
-      });
+      const rt = new T.WebGLRenderTarget(mipW, mipH, mipOpts);
       rt.texture.colorSpace = T.NoColorSpace as THREE.ColorSpace;
       this.bloomTargets.push(rt);
     }

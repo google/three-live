@@ -3067,6 +3067,41 @@ async function runThreeViewTests() {
     view.dispose();
   }
 
+  // Transient pullout for Auto-rotate preserves initial framing on resetCamera()
+  {
+    const roomScene = new THREE.Scene();
+    roomScene.add(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(8, 3, 8),
+        new THREE.MeshStandardMaterial({color: 0xcccccc}),
+      ),
+    );
+    const rv = new ThreeView(mockCanvas, mockCanvas, {autoStart: false} as any);
+    await rv.loadGLBData(parseGLB(roomScene.toGLB()));
+    const initOrbit = rv.getCameraOrbit();
+    const initTarget = rv.getTarget();
+    // Simulate Studio pulling out transiently for Auto-rotate via setTarget/setCamera/jumpCameraToGoal
+    rv.setTarget(1, 1, 1);
+    rv.setCamera(45, 65, initOrbit.radius + 10);
+    rv.jumpCameraToGoal();
+    const pulled = rv.getCameraOrbit();
+    assert(
+      pulled.radius > initOrbit.radius + 5,
+      `transient auto-rotate pullout moves camera outside room (radius=${pulled.radius.toFixed(2)})`,
+    );
+    rv.resetCamera();
+    rv.jumpCameraToGoal();
+    const afterReset = rv.getCameraOrbit();
+    assert(
+      Math.abs(afterReset.radius - initOrbit.radius) < 1e-4 &&
+        Math.abs(afterReset.theta - initOrbit.theta) < 1e-4 &&
+        Math.abs(afterReset.phi - initOrbit.phi) < 1e-4 &&
+        rv.getTarget() === initTarget,
+      `resetCamera() restores original initial framing after transient pullout (radius=${afterReset.radius.toFixed(3)} vs ${initOrbit.radius.toFixed(3)})`,
+    );
+    rv.dispose();
+  }
+
   console.log(
     `\n🏆 three-view Test Results: ${passed} Passed, ${failed} Failed.`,
   );

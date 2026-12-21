@@ -395,26 +395,46 @@ async function run(): Promise<void> {
     view.dispose();
   }
 
-  // WebGPU bloom swapchain format matching (`bgra8unorm`) & ClippingGroup outline clipping
+  // WebGPU bloom format matching against real three/webgpu `WebGPUBackend` + `WebGPUTextureUtils`
+  // & ClippingGroup outlineRoot cleanup on deselect / clearScene
   {
     const reg = getSharedRegistry();
     const savedProvider = reg.webgpuNodeShaderProvider;
     const savedClippingCtor = reg.webgpuClippingGroupCtor;
+    const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origGpuUsage = (globalThis as any).GPUTextureUsage;
     let copiedTex: any = null;
+    let lastMip0Threshold = -1;
+    let outlineDisposeCount = 0;
+    const createdClippingGroups: any[] = [];
     class FakeClippingGroup extends THREE.Group {
       isClippingGroup = true;
       enabled = false;
       clipShadows = false;
       clippingPlanes: THREE.Plane[] = [];
+      constructor() {
+        super();
+        createdClippingGroups.push(this);
+      }
     }
     reg.webgpuClippingGroupCtor = FakeClippingGroup;
     reg.webgpuNodeShaderProvider = {
       createContactShadowMaterials: () => ({} as any),
-      createOutlineMaterial: () => ({material: new THREE.MeshBasicMaterial(), setParams() {}}),
+      createOutlineMaterial: () => {
+        const mat = new THREE.MeshBasicMaterial();
+        const origDispose = mat.dispose.bind(mat);
+        mat.dispose = () => {
+          outlineDisposeCount++;
+          origDispose();
+        };
+        return {material: mat, setParams() {}};
+      },
       createBloomMaterials: () => ({
         downMats: [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()],
         upMats: [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()],
-        setDownParams() {},
+        setDownParams(mipIdx: number, _tx: number, _ty: number, threshold: number) {
+          if (mipIdx === 0) lastMip0Threshold = threshold;
+        },
         setUpParams() {},
         dispose() {},
       }),
@@ -422,35 +442,216 @@ async function run(): Promise<void> {
       createPlanarMirrorFallbackMaterial: () => ({} as any),
     };
     try {
-      const pp = reg.createPostProcessingController!(THREE as any);
+      (globalThis as any).GPUTextureUsage = {
+        COPY_SRC: 1,
+        COPY_DST: 2,
+        TEXTURE_BINDING: 4,
+        STORAGE_BINDING: 8,
+        RENDER_ATTACHMENT: 16,
+      };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {gpu: {getPreferredCanvasFormat: () => 'bgra8unorm'}},
+      });
+
+      const fsMod = await import('node:fs');
+      const pathMod = await import('node:path');
+      const urlMod = await import('node:url');
+      const webgpuPath = pathMod.resolve(process.cwd(), 'node_modules/three/build/three.webgpu.js');
+      assert(fsMod.existsSync(webgpuPath), `three/webgpu module exists at ${webgpuPath}`);
+      const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<any>;
+      const threeWebGPU: any = await dynamicImport(urlMod.pathToFileURL(webgpuPath).href);
+      const gpuCopies: Array<{srcFmt: string; dstFmt: string}> = [];
+      const mockDevice = {
+        features: new Set(['core-features-and-limits']),
+        limits: {maxTextureDimension2D: 8192},
+        lost: new Promise(() => {}),
+        createTexture: (desc: any) => ({
+          ...desc,
+          mipLevelCount: desc.mipLevelCount || 1,
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createCommandEncoder: () => ({
+          copyTextureToTexture: (src: any, dst: any) => {
+            gpuCopies.push({srcFmt: src.texture.format, dstFmt: dst.texture.format});
+          },
+          finish: () => ({}),
+        }),
+        queue: {submit() {}},
+      };
+      const mockCtx = {
+        configure() {},
+        getCurrentTexture: () => ({format: 'bgra8unorm', mipLevelCount: 1, width: 320, height: 240}),
+      };
+      const mockCanvas = {width: 320, height: 240, setAttribute() {}, getContext: () => mockCtx};
+      const realBackend = new threeWebGPU.WebGPUBackend({device: mockDevice, context: mockCtx});
       const fakeWGRenderer: any = {
         isWebGPURenderer: true,
+        needsFrameBufferTarget: true,
+        _outputBufferType: THREE.HalfFloatType,
+        _samples: 0,
+        domElement: mockCanvas,
+        backend: realBackend,
         autoClear: true,
-        backend: {
-          isWebGPUBackend: true,
-          utils: {getPreferredCanvasFormat: () => 'bgra8unorm'},
-        },
+        getCanvasTarget: () => ({
+          isDefaultCanvasTarget: true,
+          domElement: mockCanvas,
+          width: 320,
+          height: 240,
+        }),
+        getDrawingBufferSize: (v: THREE.Vector2) => v.set(320, 240),
+        onDeviceLost() {},
+        onError() {},
         getRenderTarget: () => null,
         setRenderTarget: () => {},
         setScissorTest: () => {},
-        copyFramebufferToTexture: (tex: any) => {
-          copiedTex = tex;
-        },
         render: () => {},
       };
-      const viewerLike: any = {
-        container: makeMockContainer({bloom: '0.5'}),
+      await realBackend.init(fakeWGRenderer);
+
+      const realFrameBufferTarget = new threeWebGPU.RenderTarget(320, 240, {
+        type: THREE.HalfFloatType,
+        format: THREE.RGBAFormat,
+        colorSpace: THREE.LinearSRGBColorSpace,
+      });
+      realBackend.textureUtils.createTexture(realFrameBufferTarget.texture, {
+        width: 320,
+        height: 240,
+        depth: 1,
+        levels: 1,
+        needsMipmaps: false,
+      });
+      const fbtRenderContext = {
+        renderTarget: realFrameBufferTarget,
+        textures: [realFrameBufferTarget.texture],
+        depth: false,
+        stencil: false,
+      };
+      const canvasRenderContext = {
+        renderTarget: null,
+        textures: null,
+        depth: false,
+        stencil: false,
+      };
+      fakeWGRenderer._getFrameBufferTarget = () =>
+        fakeWGRenderer.needsFrameBufferTarget ? realFrameBufferTarget : null;
+      fakeWGRenderer.copyFramebufferToTexture = (tex: any) => {
+        const activeFbt = fakeWGRenderer._getFrameBufferTarget();
+        const rc = activeFbt ? fbtRenderContext : canvasRenderContext;
+        if (!realBackend.get(tex).texture) {
+          realBackend.textureUtils.createTexture(tex, {
+            width: 320,
+            height: 240,
+            depth: 1,
+            levels: 1,
+            needsMipmaps: false,
+            renderTarget: activeFbt,
+          });
+        }
+        realBackend.copyFramebufferToTexture(tex, rc, new THREE.Vector4(0, 0, 320, 240));
+        copiedTex = tex;
+      };
+
+      const pp = reg.createPostProcessingController!(THREE as any);
+
+      // Case 1: needsFrameBufferTarget === true (SRGBColorSpace + tone mapping -> rgba16float HDR)
+      const hdrViewer: any = {
+        container: makeMockContainer({bloom: '0.5', 'bloom-threshold': '1.05'}),
         meshes: [],
       };
-      const res = pp.renderBloom(viewerLike, fakeWGRenderer, 320, 240, false);
+      const resHdr = pp.renderBloom(hdrViewer, fakeWGRenderer, 320, 240, false);
       assert(
-        res !== null && copiedTex?.internalFormat === 'bgra8unorm',
-        `WebGPU bloom sets FramebufferTexture.internalFormat to preferred swapchain format (got ${copiedTex?.internalFormat})`,
+        resHdr !== null &&
+          gpuCopies.length === 1 &&
+          gpuCopies[0].srcFmt === 'rgba16float' &&
+          gpuCopies[0].dstFmt === 'rgba16float' &&
+          copiedTex?.internalFormat === 'rgba16float' &&
+          copiedTex?.type === THREE.HalfFloatType,
+        `WebGPU bloom passes real WebGPUBackend.copyFramebufferToTexture with rgba16float/HalfFloatType when needsFrameBufferTarget=true (copies=${JSON.stringify(gpuCopies)})`,
       );
+      assert(
+        approx(lastMip0Threshold, 1.05, 1e-4),
+        `WebGPU linear HDR bloom honors authored threshold 1.05 without 0.85 LDR clamp (got ${lastMip0Threshold})`,
+      );
+
+      // Case 2: needsFrameBufferTarget === false (direct swapchain -> bgra8unorm LDR + 0.85 clamp)
+      fakeWGRenderer.needsFrameBufferTarget = false;
+      const resLdr = pp.renderBloom(hdrViewer, fakeWGRenderer, 320, 240, false);
+      assert(
+        resLdr !== null &&
+          gpuCopies.length === 2 &&
+          gpuCopies[1].srcFmt === 'bgra8unorm' &&
+          gpuCopies[1].dstFmt === 'bgra8unorm' &&
+          copiedTex?.internalFormat === 'bgra8unorm' &&
+          copiedTex?.type === THREE.UnsignedByteType,
+        `WebGPU bloom passes real WebGPUBackend.copyFramebufferToTexture with bgra8unorm when needsFrameBufferTarget=false (copies=${JSON.stringify(gpuCopies)})`,
+      );
+      assert(
+        approx(lastMip0Threshold, 0.85, 1e-4),
+        `WebGPU LDR swapchain bloom clamps threshold to 0.85 (got ${lastMip0Threshold})`,
+      );
+
+      // Case 3: ClippingGroup outlineRoot cleanup on deselect (pruneOutlines) and clearScene
+      assert(createdClippingGroups.length === 1, 'PostProcessingController creates WebGPU ClippingGroup outlineRoot');
+      const outlineRoot = createdClippingGroups[0];
+      const srcMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+      srcMesh.name = 'TargetCube';
+      const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+      let selected: string[] = ['TargetCube'];
+      const outlineViewer: any = {
+        container: makeMockContainer({'outline-selected': ''}),
+        meshes: [{name: 'TargetCube', mesh: srcMesh}],
+        getSelectedMeshes: () => selected,
+      };
+      const count1 = pp.renderOutlines(
+        outlineViewer,
+        fakeWGRenderer,
+        cam,
+        320,
+        240,
+        (e: any) => e.mesh,
+        null,
+      );
+      assert(
+        count1 === 1 && outlineRoot.children.length === 1,
+        `ClippingGroup outlineRoot attaches outline mesh on selection (count=${count1}, children=${outlineRoot.children.length})`,
+      );
+
+      // Deselect -> pruneOutlines must remove from outlineRoot, not just outlineScene
+      selected = [];
+      const count2 = pp.renderOutlines(
+        outlineViewer,
+        fakeWGRenderer,
+        cam,
+        320,
+        240,
+        (e: any) => e.mesh,
+        null,
+      );
+      assert(
+        count2 === 0 && outlineRoot.children.length === 0 && outlineDisposeCount === 1,
+        `ClippingGroup outlineRoot removes disposed outline mesh on deselect (children=${outlineRoot.children.length}, disposes=${outlineDisposeCount})`,
+      );
+
+      // Re-select then clearScene -> outlineRoot must be empty again
+      selected = ['TargetCube'];
+      pp.renderOutlines(outlineViewer, fakeWGRenderer, cam, 320, 240, (e: any) => e.mesh, null);
+      assert(outlineRoot.children.length === 1, 're-selecting attaches outline mesh to outlineRoot');
+      pp.clearScene();
+      assert(
+        outlineRoot.children.length === 0 && outlineDisposeCount === 2,
+        `clearScene removes outline mesh from ClippingGroup outlineRoot (children=${outlineRoot.children.length}, disposes=${outlineDisposeCount})`,
+      );
+
+      realFrameBufferTarget.dispose();
       pp.dispose();
     } finally {
       reg.webgpuNodeShaderProvider = savedProvider;
       reg.webgpuClippingGroupCtor = savedClippingCtor;
+      if (origGpuUsage === undefined) delete (globalThis as any).GPUTextureUsage;
+      else (globalThis as any).GPUTextureUsage = origGpuUsage;
+      if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
     }
   }
 
