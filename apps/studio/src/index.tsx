@@ -72,6 +72,8 @@ export default function StudioApp() {
   const [modelUrl, setModelUrl] = useState('');
   const [inlineCode, setInlineCode] = useState('');
   const [hasModel, setHasModel] = useState(false);
+  const [demoScenes, setDemoScenes] = useState([]);
+  const [activeDemoId, setActiveDemoId] = useState('');
   const [entryFile, setEntryFile] = useState('');
   const [modelFile, setModelFile] = useState('');
   const [modelBytesLabel, setModelBytesLabel] = useState('0 B');
@@ -98,6 +100,25 @@ export default function StudioApp() {
   const [isLoadingModel, setIsLoadingModel] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState('Loading model...');
   const [arAvailable, setArAvailable] = useState(false);
+
+  // View, inspect & XR controls (reactive <ThreeLive> props)
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [viewExposure, setViewExposure] = useState(1.0);
+  const [viewExposureLabel, setViewExposureLabel] = useState('1.00');
+  const [viewToneMapping, setViewToneMapping] = useState('neutral');
+  const [viewBloom, setViewBloom] = useState(0);
+  const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
+  const [explode, setExplode] = useState(0);
+  const [explodeLabel, setExplodeLabel] = useState('0%');
+  const [sectionPlane, setSectionPlane] = useState('none');
+  const [spatialMeasure, setSpatialMeasure] = useState('none');
+  const [xrMode, setXrMode] = useState('none');
+  const [xrSimulator, setXrSimulator] = useState('none');
+  const [xrDepth, setXrDepth] = useState('none');
+  const [xrHands, setXrHands] = useState('none');
+  const [sharedRoomInput, setSharedRoomInput] = useState('');
+  const [sharedRoom, setSharedRoom] = useState('false');
+  const [sharedRoomVoice, setSharedRoomVoice] = useState(false);
 
   // Optional solar lighting state (shown only when scene declares hasSolar)
   const [hasSolar, setHasSolar] = useState(false);
@@ -126,6 +147,8 @@ export default function StudioApp() {
   const [sunOpen, setSunOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('edit');
+  const [viewSectionOpen, setViewSectionOpen] = useState(false);
+  const [xrSectionOpen, setXrSectionOpen] = useState(false);
   const [sheetDetent, setSheetDetent] = useState('half');
   const [backendModalOpen, setBackendModalOpen] = useState(false);
   const [checksExpanded, setChecksExpanded] = useState(false);
@@ -503,6 +526,251 @@ export default function StudioApp() {
                 </HStack>
               </VStack>
             )}
+            {/* Collapsible View & Inspect controls */}
+            <VStack
+              style={{
+                gap: '8px',
+                width: '100%',
+                paddingTop: '10px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+              }}>
+              <Button
+                className="studio-btn"
+                style={{
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  padding: '2px 0',
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+                onClick={() => setViewSectionOpen((prev) => !prev)}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  VIEW &amp; INSPECT
+                </Text>
+                <Text style={{fontSize: '11px', color: '#64748b'}}>
+                  {viewSectionOpen ? '▾' : '▸'}
+                </Text>
+              </Button>
+              {viewSectionOpen && (
+                <VStack style={{gap: '10px', width: '100%'}}>
+                  <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Auto-rotate</Text>
+                    <HStack style={{gap: '6px'}}>
+                      <Button
+                        className="studio-btn"
+                        style={autoRotate ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.setViewOption', {key: 'autoRotate', value: !autoRotate})}>
+                        {autoRotate ? 'On' : 'Off'}
+                      </Button>
+                      <Button
+                        className="studio-btn"
+                        style={CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.resetView')}>
+                        Reset
+                      </Button>
+                    </HStack>
+                  </HStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <HStack style={{justifyContent: 'space-between', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Exposure</Text>
+                      <Text style={{fontSize: '11px', color: '#94a3b8'}}>{viewExposureLabel}</Text>
+                    </HStack>
+                    <Slider
+                      min={0.4}
+                      max={2.5}
+                      step={0.05}
+                      value={viewExposure}
+                      aria-label="Exposure"
+                      onChange={(e) => Aether.host('studio.setViewOption', {key: 'exposure', value: Number(e.target.value)})}
+                    />
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Tone mapping</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={viewToneMapping === 'neutral' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'neutral'})}>Neutral</Button>
+                      <Button className="studio-btn" style={viewToneMapping === 'aces' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'aces'})}>ACES</Button>
+                      <Button className="studio-btn" style={viewToneMapping === 'agx' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'agx'})}>AgX</Button>
+                      <Button className="studio-btn" style={viewToneMapping === 'reinhard' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'reinhard'})}>Reinhard</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <HStack style={{justifyContent: 'space-between', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Bloom</Text>
+                      <Text style={{fontSize: '11px', color: '#94a3b8'}}>{viewBloomLabel}</Text>
+                    </HStack>
+                    <Slider
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={viewBloom}
+                      aria-label="Bloom"
+                      onChange={(e) => Aether.host('studio.setViewOption', {key: 'bloom', value: Number(e.target.value)})}
+                    />
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <HStack style={{justifyContent: 'space-between', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Explode</Text>
+                      <Text style={{fontSize: '11px', color: '#94a3b8'}}>{explodeLabel}</Text>
+                    </HStack>
+                    <Slider
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={explode}
+                      aria-label="Explode"
+                      onChange={(e) => Aether.host('studio.setViewOption', {key: 'explode', value: Number(e.target.value)})}
+                    />
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Section cut</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={sectionPlane === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('none')}>Off</Button>
+                      <Button className="studio-btn" style={sectionPlane === 'x:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('x:0')}>X</Button>
+                      <Button className="studio-btn" style={sectionPlane === 'y:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('y:0')}>Y</Button>
+                      <Button className="studio-btn" style={sectionPlane === 'z:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('z:0')}>Z</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Measure</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={spatialMeasure === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('none')}>Off</Button>
+                      <Button className="studio-btn" style={spatialMeasure === 'bounds' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('bounds')}>Bounds</Button>
+                      <Button className="studio-btn" style={spatialMeasure === 'tape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('tape')}>Tape</Button>
+                    </HStack>
+                  </VStack>
+                </VStack>
+              )}
+            </VStack>
+
+            {/* Collapsible XR controls */}
+            <VStack
+              style={{
+                gap: '8px',
+                width: '100%',
+                paddingTop: '10px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+              }}>
+              <Button
+                className="studio-btn"
+                style={{
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  padding: '2px 0',
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+                onClick={() => setXrSectionOpen((prev) => !prev)}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  XR
+                </Text>
+                <Text style={{fontSize: '11px', color: '#64748b'}}>
+                  {xrSectionOpen ? '▾' : '▸'}
+                </Text>
+              </Button>
+              {xrSectionOpen && (
+                <VStack style={{gap: '10px', width: '100%'}}>
+                  {arAvailable && hasModel && (
+                    <Button
+                      className="studio-btn"
+                      style={{
+                        backgroundColor: '#38bdf8',
+                        color: '#0b1120',
+                        border: 'none',
+                        borderRadius: '10px',
+                        padding: '8px 12px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        width: '100%',
+                      }}
+                      onClick={() => Aether.host('studio.activateAR')}>
+                      View in AR
+                    </Button>
+                  )}
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Session mode</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={xrMode === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrMode('none')}>Off</Button>
+                      <Button className="studio-btn" style={xrMode === 'auto' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrMode('auto')}>Auto</Button>
+                      <Button className="studio-btn" style={xrMode === 'ar' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrMode('ar')}>AR</Button>
+                      <Button className="studio-btn" style={xrMode === 'vr' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrMode('vr')}>VR</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>3D Room simulator</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={xrSimulator === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrSimulator('none')}>Off</Button>
+                      <Button className="studio-btn" style={xrSimulator === 'living-room' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrSimulator('living-room')}>Room</Button>
+                      <Button className="studio-btn" style={xrSimulator === 'office' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrSimulator('office')}>Office</Button>
+                      <Button className="studio-btn" style={xrSimulator === 'tabletop' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrSimulator('tabletop')}>Table</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Depth</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={xrDepth === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrDepth('none')}>Off</Button>
+                      <Button className="studio-btn" style={xrDepth === 'occlusion' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrDepth('occlusion')}>Occlusion</Button>
+                      <Button className="studio-btn" style={xrDepth === 'occlusion-physics' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrDepth('occlusion-physics')}>Physics</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '4px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Hands</Text>
+                    <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                      <Button className="studio-btn" style={xrHands === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrHands('none')}>Off</Button>
+                      <Button className="studio-btn" style={xrHands === 'gestures' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrHands('gestures')}>Gestures</Button>
+                      <Button className="studio-btn" style={xrHands === 'joints' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setXrHands('joints')}>Joints</Button>
+                    </HStack>
+                  </VStack>
+
+                  <VStack style={{gap: '6px', width: '100%'}}>
+                    <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Shared room</Text>
+                      <Button
+                        className="studio-btn"
+                        style={sharedRoomVoice ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => setSharedRoomVoice((prev) => !prev)}>
+                        {sharedRoomVoice ? 'Voice: On' : 'Voice: Off'}
+                      </Button>
+                    </HStack>
+                    <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
+                      <Box style={{flex: 1, minWidth: 0}}>
+                        <Input
+                          className="studio-input"
+                          placeholder="Room name or wss://…"
+                          value={sharedRoomInput}
+                          onChange={(e) => setSharedRoomInput(e.target.value)}
+                        />
+                      </Box>
+                      <Button
+                        className="studio-btn"
+                        style={sharedRoom !== 'false' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => {
+                          if (sharedRoom !== 'false') {
+                            setSharedRoom('false');
+                          } else if (sharedRoomInput) {
+                            setSharedRoom(sharedRoomInput);
+                          }
+                        }}>
+                        {sharedRoom !== 'false' ? 'Leave' : 'Join'}
+                      </Button>
+                    </HStack>
+                  </VStack>
+                </VStack>
+              )}
+            </VStack>
           </VStack>
         </ScrollView>
       )}
@@ -552,6 +820,28 @@ export default function StudioApp() {
                   )}
                 </VStack>
               </Box>
+              {hasModel && (
+                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.exportModel', {format: 'glb'})}>
+                    Export .glb
+                  </Button>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.exportModel', {format: 'usdz'})}>
+                    Export .usdz
+                  </Button>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.shareLink')}>
+                    Share link
+                  </Button>
+                </HStack>
+              )}
               {exportsList.length > 0 && (
                 <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
                   {exportsList.map((ex) => (
@@ -570,6 +860,24 @@ export default function StudioApp() {
             </VStack>
 
             {/* Scene Source */}
+            {demoScenes.length > 0 && (
+              <VStack style={{gap: '6px', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                  DEMO SCENES
+                </Text>
+                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                  {demoScenes.map((d) => (
+                    <Button
+                      key={d.id}
+                      className="studio-btn"
+                      style={activeDemoId === d.id ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
+                      {d.name}
+                    </Button>
+                  ))}
+                </HStack>
+              </VStack>
+            )}
             <VStack style={{gap: '6px', width: '100%'}}>
               <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                 <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
@@ -772,6 +1080,19 @@ export default function StudioApp() {
         renderer="webgpu"
         cameraControls={true}
         autoplay={false}
+        autoRotate={autoRotate}
+        exposure={viewExposure}
+        toneMapping={viewToneMapping}
+        bloom={viewBloom}
+        explode={explode}
+        sectionPlane={sectionPlane}
+        spatialMeasure={spatialMeasure}
+        xrMode={xrMode}
+        xrSimulator={xrSimulator}
+        xrDepth={xrDepth}
+        xrHands={xrHands}
+        sharedRoom={sharedRoom}
+        sharedRoomVoice={sharedRoomVoice}
         cameraOrbit={pinnedCameraOrbit}
         cameraTarget={pinnedCameraTarget}
         fieldOfView={fieldOfView}
@@ -952,7 +1273,7 @@ export default function StudioApp() {
               top: '50%',
               left: '50%',
               transform: 'translate(-50%, -50%)',
-              width: '400px',
+              width: '440px',
               maxWidth: '92vw',
               borderRadius: '20px',
               padding: '28px 24px',
@@ -998,6 +1319,36 @@ export default function StudioApp() {
                 <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
               </Button>
             </HStack>
+            {demoScenes.length > 0 && (
+              <VStack
+                style={{
+                  gap: '8px',
+                  width: '100%',
+                  paddingTop: '14px',
+                  borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                  alignItems: 'center',
+                }}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b', letterSpacing: '0.06em'}}>
+                  OR TRY A DEMO
+                </Text>
+                <HStack style={{gap: '6px', flexWrap: 'wrap', justifyContent: 'center'}}>
+                  {demoScenes.map((d) => (
+                    <Button
+                      key={d.id}
+                      className="studio-btn"
+                      style={{
+                        ...CHIP_BTN_BASE,
+                        borderRadius: '10px',
+                        padding: '6px 11px',
+                        fontSize: '12px',
+                      }}
+                      onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
+                      {d.name}
+                    </Button>
+                  ))}
+                </HStack>
+              </VStack>
+            )}
           </VStack>
         )}
 

@@ -875,7 +875,7 @@ fn mcp_tool_definitions_base() -> Value {
                     },
                     "base": {
                         "type": "string",
-                        "description": "Playground page the link opens (default https://google.github.io/three-live/three/)."
+                        "description": "Playground page the link opens (default https://google.github.io/three-live/studio/)."
                     }
                 }
             },
@@ -3208,7 +3208,7 @@ mod tests {
         let report: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         let url = report["url"].as_str().unwrap();
-        assert!(url.starts_with("https://google.github.io/three-live/three/#s=z:"), "{url}");
+        assert!(url.starts_with("https://google.github.io/three-live/studio/#s=z:"), "{url}");
         assert_eq!(report["fitsQr"], json!(true));
         assert!(report["qrSvg"].as_str().unwrap().starts_with("<svg"));
         assert!(report["qrText"].as_str().unwrap().contains('\u{2588}'));

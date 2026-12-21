@@ -56,6 +56,14 @@ private struct LocalVersion: Sendable {
   let code: String?
 }
 
+private struct DemoScene: Sendable {
+  let id: String
+  let file: String
+  let name: String
+  let description: String
+  let aliases: [String]
+}
+
 /// Transfers `StateStore` (backed by Rust `RwLock`/`Mutex`) across concurrency boundaries cleanly
 /// under both Swift 5 and Swift 6 strict concurrency checking.
 private final class StoreBox: @unchecked Sendable {
@@ -82,7 +90,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let keychainApiKeyAccount = "directApiKey"
   private let defaultBridgeUrl = "http://127.0.0.1:4310"
   private let maxSelectedMeshes = 50
+  private let maxLinkScriptBytes = 128 * 1024
+  private let maxLinkPayloadChars = 64 * 1024
+  private let publicStudioUrl = "https://google.github.io/three-live/studio/"
+  private let publicScenesBaseUrl = "https://google.github.io/three-live/scenes/"
   private let posixLocale = Locale(identifier: "en_US_POSIX")
+
+  private let defaultDemoScenes: [DemoScene] = [
+    DemoScene(id: "espresso", file: "espresso.js", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
+    DemoScene(id: "spheres", file: "living_room.js", name: "Living Room", description: "Fluted ceramic & brushed brass table lamp with warm glass dome shade", aliases: ["living_room", "living-room"]),
+    DemoScene(id: "cad", file: "cad_gears.js", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
+    DemoScene(id: "tsl", file: "holo_tsl.js", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
+    DemoScene(id: "instanced", file: "instanced_lattice.js", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"]),
+    DemoScene(id: "pagoda", file: "pagoda.js", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: []),
+  ]
 
   private let providerDefaults: [String: ProviderDefault] = [
     "gemini": ProviderDefault(
@@ -158,6 +179,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var localVersions: [LocalVersion] = []
   private var queuedReplayPatchJsons: [String] = []
   private var replayingPatches = false
+  private var demoCatalog: [DemoScene] = []
+  private var loadedDemoId = ""
+  private var loadedDemoSource = ""
   private var toastWorkItem: DispatchWorkItem?
   private var inMemoryApiKey = ""
 
@@ -222,6 +246,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "solarTz", value: String(self.localTzOffsetHours()))
         s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 12.0)))
         updateBackendStatus(s)
+      }
+      Task {
+        let demos = self.loadDemoManifest()
+        let json = self.serializeDemos(demos)
+        self.postState(box) { s in s.setState(key: "demoScenes", value: json) }
       }
       if savedMode != "offline" {
         Task { await self.connectBridge(box, rawUrl: savedUrl, silent: true) }
@@ -645,6 +674,144 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
       }
+      return nil
+    }
+
+    reg.register("studio.loadDemo") { [self] call in
+      guard let rawStore = call.stateStore,
+        let id = call.args["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty
+      else { return nil }
+      let box = StoreBox(rawStore)
+      Task { await self.loadDemoById(box, id: id) }
+      return nil
+    }
+
+    reg.register("studio.setViewOption") { [self] call in
+      guard let rawStore = call.stateStore, let key = call.args["key"] else { return nil }
+      let raw = call.args["value"] ?? ""
+      let box = StoreBox(rawStore)
+      switch key {
+      case "autoRotate":
+        let next = parseArgBool(raw)
+        postState(box) { s in s.setState(key: "autoRotate", value: next ? "true" : "false") }
+      case "exposure":
+        guard let v = Double(raw), v.isFinite else { return nil }
+        let clamped = max(0.4, min(2.5, v))
+        let label = String(format: "%.2f", locale: posixLocale, clamped)
+        postState(box) { s in
+          s.setState(key: "viewExposure", value: String(clamped))
+          s.setState(key: "viewExposureLabel", value: label)
+        }
+      case "toneMapping":
+        let tm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard" else { return nil }
+        postState(box) { s in s.setState(key: "viewToneMapping", value: tm) }
+      case "bloom":
+        guard let v = Double(raw), v.isFinite else { return nil }
+        let clamped = max(0.0, min(1.0, v))
+        let label = String(format: "%.2f", locale: posixLocale, clamped)
+        postState(box) { s in
+          s.setState(key: "viewBloom", value: String(clamped))
+          s.setState(key: "viewBloomLabel", value: label)
+        }
+      case "explode":
+        guard let v = Double(raw), v.isFinite else { return nil }
+        let clamped = max(0.0, min(1.0, v))
+        let pct = Int((clamped * 100.0).rounded())
+        postState(box) { s in
+          s.setState(key: "explode", value: String(clamped))
+          s.setState(key: "explodeLabel", value: "\(pct)%")
+        }
+      default:
+        break
+      }
+      return nil
+    }
+
+    reg.register("studio.resetView") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in resetViewState(s) }
+      return nil
+    }
+
+    reg.register("studio.exportModel") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let format = (call.args["format"] ?? "glb").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if !readBool(rawStore, "hasModel", false) {
+        showToast(box, "Open a model before exporting")
+        return nil
+      }
+      if readBool(rawStore, "bridgeConnected", false) {
+        let exports = parseJsonArray(readStr(rawStore, "exportsList", "[]"))
+        var matchUrl = ""
+        for item in exports {
+          guard let ex = item as? [String: Any] else { continue }
+          let fn = jsonString(ex["filename"]).lowercased()
+          if fn.hasSuffix(".\(format)") {
+            matchUrl = jsonString(ex["url"])
+            break
+          }
+        }
+        if matchUrl.isEmpty && format == "glb" {
+          matchUrl = readStr(rawStore, "modelUrl", "")
+        }
+        if matchUrl.lowercased().hasPrefix("http://") || matchUrl.lowercased().hasPrefix("https://"),
+          let url = URL(string: matchUrl)
+        {
+          Task { @MainActor in
+            #if canImport(UIKit)
+              UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            #elseif canImport(AppKit)
+              NSWorkspace.shared.open(url)
+            #endif
+          }
+          return nil
+        }
+      }
+      showToast(box, "Connect a bridge to export .\(format) on iOS")
+      return nil
+    }
+
+    reg.register("studio.shareLink") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let activeDemo = readStr(rawStore, "activeDemoId", "")
+      let code = readStr(rawStore, "inlineCode", "")
+      let (demoId, demoSrc, undoDepth) = lock.withLock {
+        (loadedDemoId, loadedDemoSource, localPatchUndoDepth)
+      }
+      if !demoId.isEmpty && activeDemo == demoId && code == demoSrc && undoDepth == 0 {
+        let url = "\(publicStudioUrl)#p=\(encodePathSegment(demoId))"
+        copyToClipboard(box, text: url, toast: "Copied demo link")
+        return nil
+      }
+      if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        showToast(box, "Share link works for .js scenes and demos (export .glb to share binary models)")
+        return nil
+      }
+      let rawBytes = Data(code.utf8)
+      if rawBytes.count > maxLinkScriptBytes {
+        showToast(box, "Scene exceeds 128 KB link limit")
+        return nil
+      }
+      let b64 = rawBytes.base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+      let encoded = "b:\(b64)"
+      if encoded.count > maxLinkPayloadChars {
+        showToast(box, "Scene is too large for a URL link")
+        return nil
+      }
+      let msg = undoDepth > 0 ? "Copied share link (fast patches are not included)" : "Copied share link"
+      copyToClipboard(box, text: "\(publicStudioUrl)#s=\(encoded)", toast: msg)
+      return nil
+    }
+
+    reg.register("studio.activateAR") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      showToast(StoreBox(rawStore), "Use the AR button in the viewport to launch Quick Look")
       return nil
     }
   }
@@ -1216,9 +1383,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let prevUrl = readStr(s, "modelUrl", "")
       let title = jsonString(project["title"], "Three-Live Studio")
       let undoDepth = lock.withLock { localPatchUndoDepth }
+      lock.withLock {
+        loadedDemoId = ""
+        loadedDemoSource = ""
+      }
+      if !preserveView { resetViewState(s) }
 
       s.setState(key: "title", value: title.isEmpty ? "Three-Live Studio" : title)
       s.setState(key: "subtitle", value: jsonString(project["subtitle"]))
+      s.setState(key: "activeDemoId", value: "")
       s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
       s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
       s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
@@ -1422,14 +1595,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
         let text = String(decoding: bytes, as: UTF8.self)
+        lock.withLock {
+          loadedDemoId = ""
+          loadedDemoSource = ""
+        }
         resetLocalVersions(box, kind: "code", code: text, summary: "Initial script")
         applySelection(box, selections: [])
         let title = stripExtension(name, suffixes: [".mjs", ".js"])
-        postState(box) { s in
+        postState(box) { [self] s in
+          resetViewState(s)
           s.setState(key: "modelUrl", value: "")
           s.setState(key: "inlineCode", value: text)
           s.setState(key: "entryFile", value: name)
           s.setState(key: "title", value: title)
+          s.setState(key: "activeDemoId", value: "")
           s.setState(key: "hasModel", value: "true")
           s.setState(key: "isLoadingModel", value: "true")
           s.setState(key: "loadingLabel", value: "Compiling \(name)...")
@@ -1449,15 +1628,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
           let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
           let outUrl = dir.appendingPathComponent("\(stamp)_\(safeName)")
           try bytes.write(to: outUrl, options: .atomic)
+          lock.withLock {
+            loadedDemoId = ""
+            loadedDemoSource = ""
+          }
           resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
           applySelection(box, selections: [])
           let title = stripExtension(name, suffixes: [".gltf", ".glb"])
           let fileUri = outUrl.absoluteString
-          postState(box) { s in
+          postState(box) { [self] s in
+            resetViewState(s)
             s.setState(key: "inlineCode", value: "")
             s.setState(key: "modelUrl", value: fileUri)
             s.setState(key: "modelFile", value: name)
             s.setState(key: "title", value: title)
+            s.setState(key: "activeDemoId", value: "")
             s.setState(key: "hasModel", value: "true")
             s.setState(key: "isLoadingModel", value: "true")
             s.setState(key: "loadingLabel", value: "Loading \(name)...")
@@ -2199,5 +2384,147 @@ private final class StudioHostRuntime: @unchecked Sendable {
     lines.append("")
     lines.append("Camera: \(camParts.joined(separator: ", "))")
     return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func resetViewState(_ s: StateStore) {
+    s.setState(key: "autoRotate", value: "false")
+    s.setState(key: "viewExposure", value: "1.0")
+    s.setState(key: "viewExposureLabel", value: "1.00")
+    s.setState(key: "viewToneMapping", value: "neutral")
+    s.setState(key: "viewBloom", value: "0")
+    s.setState(key: "viewBloomLabel", value: "0.00")
+    s.setState(key: "explode", value: "0")
+    s.setState(key: "explodeLabel", value: "0%")
+    s.setState(key: "sectionPlane", value: "none")
+    s.setState(key: "spatialMeasure", value: "none")
+    s.setState(key: "xrMode", value: "none")
+    s.setState(key: "xrSimulator", value: "none")
+    s.setState(key: "xrDepth", value: "none")
+    s.setState(key: "xrHands", value: "none")
+    s.setState(key: "sharedRoom", value: "false")
+    s.setState(key: "sharedRoomInput", value: "")
+    s.setState(key: "sharedRoomVoice", value: "false")
+  }
+
+  private func copyToClipboard(_ box: StoreBox, text: String, toast: String) {
+    Task { @MainActor in
+      #if canImport(UIKit)
+        UIPasteboard.general.string = text
+      #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+      #endif
+    }
+    showToast(box, toast)
+  }
+
+  private func loadDemoManifest() -> [DemoScene] {
+    var parsed: [DemoScene] = []
+    if let url = Bundle.main.url(forResource: "manifest", withExtension: "json", subdirectory: "scenes"),
+      let data = try? Data(contentsOf: url),
+      let raw = String(data: data, encoding: .utf8)
+    {
+      for item in parseJsonArray(raw) {
+        guard let o = item as? [String: Any] else { continue }
+        let id = jsonString(o["id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let file = jsonString(o["file"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !file.isEmpty else { continue }
+        let name = jsonString(o["name"], id)
+        let desc = jsonString(o["description"])
+        let aliases = ((o["aliases"] as? [Any]) ?? []).compactMap { $0 as? String }
+        parsed.append(DemoScene(id: id, file: file, name: name.isEmpty ? id : name, description: desc, aliases: aliases))
+      }
+    }
+    let list = parsed.isEmpty ? defaultDemoScenes : parsed
+    lock.withLock { demoCatalog = list }
+    return list
+  }
+
+  private func serializeDemos(_ demos: [DemoScene]) -> String {
+    let arr: [[String: Any]] = demos.map { d in
+      [
+        "id": d.id,
+        "file": d.file,
+        "name": d.name,
+        "description": d.description,
+        "aliases": d.aliases,
+      ]
+    }
+    return stringifyJson(arr)
+  }
+
+  private func loadDemoById(_ box: StoreBox, id: String) async {
+    let existing = lock.withLock { demoCatalog }
+    let list = existing.isEmpty ? loadDemoManifest() : existing
+    guard let preset = list.first(where: { $0.id == id || $0.aliases.contains(id) }) else {
+      showToast(box, "Unknown demo \"\(id)\"")
+      return
+    }
+    var loadedCode: String?
+    let nsFile = preset.file as NSString
+    if let url = Bundle.main.url(
+      forResource: nsFile.deletingPathExtension,
+      withExtension: nsFile.pathExtension,
+      subdirectory: "scenes"),
+      let data = try? Data(contentsOf: url)
+    {
+      loadedCode = String(decoding: data, as: UTF8.self)
+    }
+    if loadedCode == nil {
+      let urlStr = publicScenesBaseUrl + encodePathSegment(preset.file)
+      if let (status, body) = try? await httpRequest(method: "GET", urlStr: urlStr),
+        (200..<300).contains(status)
+      {
+        loadedCode = body
+      }
+    }
+    guard let code = loadedCode else {
+      showToast(box, "Failed to load \(preset.name)")
+      return
+    }
+    lock.withLock {
+      queuedReplayPatchJsons.removeAll()
+      loadedDemoId = preset.id
+      loadedDemoSource = code
+    }
+    resetLocalVersions(box, kind: "code", code: code, summary: "Demo: \(preset.name)")
+    applySelection(box, selections: [])
+    let sameCode = readStr(box.store, "inlineCode", "") == code
+    postState(box) { [self] s in
+      resetViewState(s)
+      s.setState(key: "viewExposure", value: "1.15")
+      s.setState(key: "viewExposureLabel", value: "1.15")
+      s.setState(key: "viewToneMapping", value: "aces")
+      s.setState(key: "modelUrl", value: "")
+      s.setState(key: "inlineCode", value: sameCode ? "" : code)
+      s.setState(key: "entryFile", value: preset.file)
+      s.setState(key: "modelFile", value: "")
+      s.setState(key: "title", value: preset.name)
+      s.setState(key: "subtitle", value: preset.description)
+      s.setState(key: "activeDemoId", value: preset.id)
+      s.setState(key: "hasModel", value: "true")
+      s.setState(key: "isLoadingModel", value: "true")
+      s.setState(key: "loadingLabel", value: "Loading \(preset.name)...")
+      s.setState(key: "explicitLayersFromBridge", value: "false")
+      s.setState(key: "layerNames", value: "[]")
+      s.setState(key: "layerRows", value: "[]")
+      s.setState(key: "hiddenLayerList", value: "[]")
+      s.setState(key: "hiddenLayersStr", value: "")
+      s.setState(key: "soloLayer", value: "")
+      s.setState(key: "hasChecks", value: "false")
+      s.setState(key: "checksSummary", value: "")
+      s.setState(key: "checksItems", value: "[]")
+      s.setState(key: "hasSolar", value: "false")
+      s.setState(key: "hasWalkable", value: "false")
+      s.setState(key: "hasBookmarks", value: "false")
+      s.setState(key: "bookmarkNames", value: "[]")
+      s.setState(key: "navigation", value: "orbit")
+      s.setState(key: "activeBookmark", value: "")
+    }
+    if sameCode {
+      try? await Task.sleep(nanoseconds: 16_000_000)
+      postState(box) { s in s.setState(key: "inlineCode", value: code) }
+    }
+    showToast(box, "Loaded \(preset.name)")
   }
 }

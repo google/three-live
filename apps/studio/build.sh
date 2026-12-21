@@ -270,6 +270,16 @@ fi
 echo "Building Three-Live Studio -> $OUT_DIR (platform=$PLATFORM, mode=$MODE, aetherux=$AETHERUX_DIR)"
 (cd "$STUDIO_DIR" && "$BUNDLER_BIN" "${ARGS[@]}")
 
+# Stage shared demo scenes from examples/scenes/ (single source of truth) into
+# $OUT_DIR/scenes/ so Studio's demo picker and #p= links work standalone on any
+# base path (GitHub Pages /studio, standalone deploys, or local bridge).
+if [ -d "$REPO_ROOT/examples/scenes" ]; then
+  rm -rf "$OUT_DIR/scenes"
+  mkdir -p "$OUT_DIR/scenes"
+  cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$OUT_DIR/scenes/"
+  cp -f "$REPO_ROOT/examples/scenes/"*.js "$OUT_DIR/scenes/"
+fi
+
 # Verify AetherUX SSR emitted 'wasm-unsafe-eval' (required by three-live-meshopt)
 # without JS 'unsafe-eval'. @aether/three-live >= 2.0.1 stages and loads
 # three-live-meshopt.min.js lazily; lighting, mirrors, and procedural plugins
@@ -320,9 +330,17 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
   python3 "$AETHERUX_DIR/tools/scaffolder.py" "${PREBUILD_ARGS[@]}"
 
   if [ "$PLATFORM" = "android" ]; then
+    if [ -d "$REPO_ROOT/examples/scenes" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
+      cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
+    fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
     echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."
   else
+    if [ -d "$REPO_ROOT/examples/scenes" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/scenes"
+      cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/scenes/"
+    fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
     echo "Next (on macOS): build via 'xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
   fi

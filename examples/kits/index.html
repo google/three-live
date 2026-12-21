@@ -945,7 +945,7 @@ limitations under the License.
               Constructors <span class="seg-count" id="seg-ctors-count">57</span>
             </button>
           </div>
-          <a class="back-link" href="../three/index.html">&lt;three-live&gt; Studio &#8599;</a>
+          <a class="back-link" href="../studio/index.html">&lt;three-live&gt; Studio &#8599;</a>
           <a class="back-link" href="https://github.com/google/three-live/blob/main/docs/kits-gallery.md" target="_blank" rel="noopener">Markdown Docs &#8599;</a>
         </div>
       </div>
@@ -1375,7 +1375,6 @@ limitations under the License.
         if (engineReadyPromise) return engineReadyPromise;
         engineReadyPromise = (async () => {
           const engineUrl = await loadScriptChain([
-            '../three/three-live.js',
             '../dist/three-live.min.js',
             '../../three-live/dist/three-live.min.js',
           ]);
@@ -1393,17 +1392,14 @@ limitations under the License.
           await Promise.all([
             inlineWarmup,
             loadScriptChain([
-              '../three/three-live-studio.min.js',
               '../dist/three-live-studio.min.js',
               '../../three-live/dist/three-live-studio.min.js',
             ]),
             loadScriptChain([
-              '../three/three-live-procedural.min.js',
               '../dist/three-live-procedural.min.js',
               '../../three-live/dist/three-live-procedural.min.js',
             ]).catch(() => null),
             loadScriptChain([
-              '../three/three-live-kits.min.js',
               '../dist/three-live-kits.min.js',
               '../../three-live/dist/three-live-kits.min.js',
             ]),
