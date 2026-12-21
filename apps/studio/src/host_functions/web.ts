@@ -19,6 +19,7 @@
 import type {HostFunctions} from 'aether/host';
 
 const STORAGE_PREFIX = 'threeLiveStudio.';
+const DEFAULT_TIME_OF_DAY = 12.0;
 let initialized = false;
 let activeUnsub = null;
 let toastTimer = null;
@@ -232,7 +233,6 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
   const solarEntries = [
     ['solar-latitude', s && s.latitude],
     ['solar-longitude', s && s.longitude],
-    ['solar-tz', s && s.tzOffsetHours],
     ['north-yaw', s && s.northYawDeg],
   ];
   for (const [attr, val] of solarEntries) {
@@ -483,18 +483,45 @@ function updateBackendStatus() {
   }
 }
 
+function localIsoDate() {
+  const d = new Date();
+  return (
+    d.getFullYear() +
+    '-' +
+    String(d.getMonth() + 1).padStart(2, '0') +
+    '-' +
+    String(d.getDate()).padStart(2, '0')
+  );
+}
+
+function localTzOffsetHours() {
+  const h = -new Date().getTimezoneOffset() / 60;
+  return h === 0 ? 0 : h;
+}
+
 function applySolarMeta(solar, preserveUserTime) {
   if (!solar || typeof solar !== 'object' || typeof solar.latitude !== 'number') {
     return;
   }
   const lat = solar.latitude;
   const lon = typeof solar.longitude === 'number' ? solar.longitude : 0;
-  const tz = typeof solar.tzOffsetHours === 'number' ? solar.tzOffsetHours : (typeof solar.tz === 'number' ? solar.tz : 0);
+  const fallbackTz =
+    typeof solar.tzOffsetHours === 'number' && Number.isFinite(solar.tzOffsetHours)
+      ? solar.tzOffsetHours
+      : typeof solar.tz === 'number' && Number.isFinite(solar.tz)
+        ? solar.tz
+        : localTzOffsetHours();
+  const tz = preserveUserTime ? Number(read('solarTz', fallbackTz)) : fallbackTz;
   const north = typeof solar.northYawDeg === 'number' ? solar.northYawDeg : (typeof solar.northYaw === 'number' ? solar.northYaw : 0);
-  const dateStr = preserveUserTime ? String(read('solarDate', solar.date || '2026-06-21')) : String(solar.date || '2026-06-21');
-  const tod = preserveUserTime
-    ? Number(read('timeOfDay', typeof solar.timeOfDay === 'number' ? solar.timeOfDay : 10.5))
-    : (typeof solar.timeOfDay === 'number' ? solar.timeOfDay : 10.5);
+  const fallbackDate =
+    typeof solar.date === 'string' && solar.date.trim() ? solar.date.trim() : localIsoDate();
+  const curDate = preserveUserTime ? String(read('solarDate', '') || '').trim() : '';
+  const dateStr = curDate || fallbackDate;
+  const fallbackTod =
+    typeof solar.timeOfDay === 'number' && Number.isFinite(solar.timeOfDay)
+      ? solar.timeOfDay
+      : DEFAULT_TIME_OF_DAY;
+  const tod = preserveUserTime ? Number(read('timeOfDay', fallbackTod)) : fallbackTod;
   const sun = computeSunHours(lat, lon, tz, dateStr);
   write('hasSolar', true);
   write('solarLatitude', lat);
@@ -1402,7 +1429,9 @@ export default {
         write('directApiKey', loadPref('directApiKey', ''));
         write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
         write('arAvailable', isMobileUa);
-        write('timeOfDayLabel', formatHour(read('timeOfDay', 10.5)));
+        write('solarDate', localIsoDate());
+        write('solarTz', localTzOffsetHours());
+        write('timeOfDayLabel', formatHour(read('timeOfDay', DEFAULT_TIME_OF_DAY)));
       });
       const enableArIfSupported = () => {
         const tl = document.querySelector('three-live');
@@ -2200,7 +2229,7 @@ export default {
       if (!dateStr) return;
       const lat = Number(read('solarLatitude', 37.8));
       const lon = Number(read('solarLongitude', -122.25));
-      const tz = Number(read('solarTz', -7));
+      const tz = Number(read('solarTz', localTzOffsetHours()));
       const sun = computeSunHours(lat, lon, tz, dateStr);
       batch(() => {
         write('solarDate', dateStr);
