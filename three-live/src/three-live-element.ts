@@ -4169,6 +4169,9 @@ export class ThreeLiveElement extends BaseElement {
             maxDistance: max.distance,
           });
         }
+        if (!this.hasAttribute('camera-orbit')) {
+          this.applyCameraOrbit(sceneCamOpts?.cameraOrbit ?? null);
+        }
         if (!this.hasAttribute('auto-rotate')) {
           this.viewer.setAutoRotate(
             typeof sceneCamOpts?.autoRotate === 'boolean'
@@ -5736,9 +5739,22 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private applyCameraOrbit(cameraOrbitStr: string | null): void {
-    if (!cameraOrbitStr || !this.viewer) return;
+    if (!this.viewer) return;
+    const effective =
+      cameraOrbitStr && cameraOrbitStr.trim()
+        ? cameraOrbitStr
+        : (this._sceneCameraOptions?.cameraOrbit ?? '');
+    if (!effective.trim()) {
+      // Removing `camera-orbit` (when no scene cameraOptions override exists)
+      // returns orbit angles and distance to the default auto-framed view.
+      this.viewer.setInitialCamera(0, 75);
+      (
+        this.viewer as unknown as {useDefaultDistance?: () => void}
+      ).useDefaultDistance?.();
+      return;
+    }
     try {
-      const parsed: CameraState = JSON.parse(cameraOrbitStr);
+      const parsed: CameraState = JSON.parse(effective);
       this.viewer.setInitialCamera(
         Number.isFinite(parsed.theta) ? parsed.theta : undefined,
         Number.isFinite(parsed.phi) ? parsed.phi : undefined,
@@ -5746,11 +5762,11 @@ export class ThreeLiveElement extends BaseElement {
         Number.isFinite(parsed.zoom) ? parsed.zoom : undefined,
       );
     } catch {
-      const o = this.parseOrbitLimit(cameraOrbitStr);
+      const o = this.parseOrbitLimit(effective);
       // <model-viewer>: an `auto` angle is the default orbit (0deg / 75deg).
-      const normalized = /calc\(|env\(|turn|cm|mm/i.test(cameraOrbitStr)
-        ? (normalizeCssValue(cameraOrbitStr) ?? cameraOrbitStr)
-        : cameraOrbitStr;
+      const normalized = /calc\(|env\(|turn|cm|mm/i.test(effective)
+        ? (normalizeCssValue(effective) ?? effective)
+        : effective;
       const [a0, a1] = normalized.trim().toLowerCase().split(/\s+/);
       if (a0 === 'auto') o.theta = 0;
       if (a1 === 'auto') o.phi = 75;
@@ -5759,7 +5775,7 @@ export class ThreeLiveElement extends BaseElement {
         o.phi !== undefined ||
         o.distance !== undefined ||
         o.distancePercent !== undefined ||
-        /\bauto\b/i.test(cameraOrbitStr)
+        /\bauto\b/i.test(effective)
       ) {
         (
           this.viewer as unknown as {

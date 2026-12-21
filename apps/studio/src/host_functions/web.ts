@@ -544,6 +544,38 @@ function applyCameraAttrs(cam, el) {
   if (cam.maxOrbit) target.setAttribute('max-camera-orbit', String(cam.maxOrbit));
 }
 
+function clearCameraAttrs(el) {
+  const target = el || viewportElement();
+  if (!target) return;
+  for (const attr of [
+    'camera-orbit',
+    'camera-target',
+    'field-of-view',
+    'min-camera-orbit',
+    'max-camera-orbit',
+  ]) {
+    if (target.hasAttribute(attr)) target.removeAttribute(attr);
+  }
+  if (typeof target.resetTurntableRotation === 'function') {
+    try {
+      target.resetTurntableRotation(0);
+    } catch {
+      // Ignore.
+    }
+  }
+  const v = target.viewer;
+  if (v) {
+    try {
+      v.clearTarget?.();
+      v.setInitialTarget?.(null);
+      v.setInitialCamera?.(0, 75);
+      v.useDefaultDistance?.();
+    } catch {
+      // Ignore.
+    }
+  }
+}
+
 function serializeSelectedMeshes(selections) {
   const names = [];
   if (Array.isArray(selections)) {
@@ -1098,7 +1130,15 @@ function openLocalScript(name, text, opts) {
   lastViewerConfig = o.viewerConfig || null;
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
+  clearCameraAttrs();
   clearSelection();
+  // Remove any active GLB `src` BEFORE Aether updates `code` + `scenesrc` in
+  // the same batch; otherwise `scenesrc=""` can remove `src` after `code`
+  // triggers `executeScript()` and abort the incoming script compilation.
+  const preTl = viewportElement();
+  if (preTl && preTl.hasAttribute('src')) {
+    preTl.removeAttribute('src');
+  }
   queuedReplayPatches = [];
   activeBridgePendingPatches = [];
   activeDirectSource = text;
@@ -1122,6 +1162,8 @@ function openLocalScript(name, text, opts) {
     write('pinnedCameraOrbit', '');
     write('pinnedCameraTarget', '');
     write('fieldOfView', '');
+    write('minCameraOrbit', '');
+    write('maxCameraOrbit', '');
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('explicitLayersFromBridge', false);
@@ -1284,6 +1326,7 @@ async function uploadOrOpenEntries(entries) {
       lastViewerConfig = null;
       resetViewState(false);
       applyViewerAttrs(null, null, false);
+      clearCameraAttrs();
       clearSelection();
       activeDirectSource = '';
       loadedDemoId = '';
@@ -1306,6 +1349,8 @@ async function uploadOrOpenEntries(entries) {
         write('pinnedCameraOrbit', '');
         write('pinnedCameraTarget', '');
         write('fieldOfView', '');
+        write('minCameraOrbit', '');
+        write('maxCameraOrbit', '');
         write('explicitLayersFromBridge', false);
         write('layerNames', []);
         write('layerRows', []);

@@ -88,7 +88,7 @@ object AppHostFunctions {
   private val defaultDemoScenes =
     listOf(
       DemoScene("espresso", "espresso.js", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
-      DemoScene("spheres", "living_room.js", "Living Room", "Fluted ceramic & brushed brass table lamp with warm glass dome shade", listOf("living_room", "living-room")),
+      DemoScene("spheres", "living_room.js", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room")),
       DemoScene("cad", "cad_gears.js", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
       DemoScene("tsl", "holo_tsl.js", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
       DemoScene("instanced", "instanced_lattice.js", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice")),
@@ -1445,6 +1445,7 @@ object AppHostFunctions {
         applySelection(store, JSONArray())
         postState(store) { s ->
           resetViewState(s)
+          clearCameraState(s)
           s.setState("modelUrl", "")
           s.setState("inlineCode", text)
           s.setState("entryFile", name)
@@ -1466,6 +1467,7 @@ object AppHostFunctions {
         applySelection(store, JSONArray())
         postState(store) { s ->
           resetViewState(s)
+          clearCameraState(s)
           s.setState("inlineCode", "")
           s.setState("modelUrl", Uri.fromFile(out).toString())
           s.setState("modelFile", name)
@@ -2103,6 +2105,17 @@ object AppHostFunctions {
     return arr.toString()
   }
 
+  private fun clearCameraState(s: StateStore) {
+    s.setState("defaultCameraOrbit", "")
+    s.setState("defaultCameraTarget", "")
+    s.setState("defaultFieldOfView", "")
+    s.setState("pinnedCameraOrbit", "")
+    s.setState("pinnedCameraTarget", "")
+    s.setState("fieldOfView", "")
+    s.setState("minCameraOrbit", "")
+    s.setState("maxCameraOrbit", "")
+  }
+
   private fun loadDemoById(store: StateStore, id: String) {
     val list = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
     val preset = list.firstOrNull { it.id == id || id in it.aliases }
@@ -2133,6 +2146,7 @@ object AppHostFunctions {
     val sameCode = readStr(store, "inlineCode", "") == code
     postState(store) { s ->
       resetViewState(s)
+      clearCameraState(s)
       s.setState("viewExposure", "1.15")
       s.setState("viewExposureLabel", "1.15")
       s.setState("viewToneMapping", "aces")

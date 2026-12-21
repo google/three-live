@@ -1504,6 +1504,27 @@ async function runElementTests() {
     );
   }
 
+  // Removing `camera-orbit` clears pinned initial distance & angles back to default auto-framing
+  {
+    const calls: string[] = [];
+    const savedViewer = (instance as any).viewer;
+    (instance as any).viewer = {
+      setInitialCamera(t?: number, p?: number, d?: number) {
+        calls.push(`init:${t},${p},${d}`);
+      },
+      useDefaultDistance() {
+        calls.push('useDefaultDistance');
+      },
+    };
+    instance.setAttribute('camera-orbit', '120deg 88.5deg 23.1m');
+    instance.removeAttribute('camera-orbit');
+    (instance as any).viewer = savedViewer;
+    assert(
+      calls.includes('init:0,75,undefined') && calls.includes('useDefaultDistance'),
+      'removeAttribute("camera-orbit") resets orbit angles and clears pinned distance to auto-framing',
+    );
+  }
+
   console.log(
     `\n🏆 <three-live> Element Test Results: ${passed} Passed, ${failed} Failed.`,
   );
