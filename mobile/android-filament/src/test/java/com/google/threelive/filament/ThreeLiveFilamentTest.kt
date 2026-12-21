@@ -436,4 +436,14 @@ class ThreeLiveFilamentTest {
     assertEquals(noonBufA, noonBufB)
     assertNotEquals(noonBufA, nightBuf)
   }
+
+  @Test
+  fun effectiveExposureCombinesHostAndMoodExposure() {
+    assertEquals(1.0f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(1.0f, null), 1e-6f)
+    assertEquals(1.6f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(1.6f, null), 1e-6f)
+    assertEquals(1.2f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(1.5f, 0.8f), 1e-6f)
+    assertEquals(0.05f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(0.0f, null), 1e-6f)
+    assertEquals(4.0f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(10.0f, 2.0f), 1e-6f)
+    assertEquals(1.0f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(Float.NaN, null), 1e-6f)
+  }
 }

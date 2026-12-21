@@ -109,6 +109,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   var toneMappingMode: String = "neutral"
     private set
 
+  /** Active host exposure multiplier (parity with `<three-live exposure>`, default `1.0`). */
+  var exposure: Float = 1.0f
+    private set
+
   /** Active depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`). */
   var shadowMapsMode: String = "auto"
     private set
@@ -501,6 +505,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     engine.destroyColorGrading(prev)
     // The clear color is pre-inverted through the active curve; recompute it for the new mode.
     setClearColor(lastClearSrgb)
+  }
+
+  /** Sets the host exposure multiplier (`<three-live exposure>`), layered with active mood exposure. */
+  override fun setExposure(exposure: Float) {
+    if (disposed) return
+    this.exposure = if (exposure.isFinite()) exposure.coerceIn(0.05f, 4.0f) else 1.0f
+    if (!adaptiveExposureController.enabled) {
+      val eff = resolveEffectiveExposure(this.exposure, daylightController.evaluate()?.exposure)
+      camera.setExposure(16f, 1f / 125f, 100f * eff)
+    }
   }
 
   private val lightBaselines = HashMap<Int, com.google.threelive.LightBaseline>()
@@ -3126,7 +3140,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       daylightSkyTexture?.let { engine.destroyTexture(it) }
       daylightSkyTexture = null
       if (!adaptiveExposureController.enabled) {
-        camera.setExposure(16f, 1f / 125f, 100f)
+        camera.setExposure(16f, 1f / 125f, 100f * resolveEffectiveExposure(this.exposure, null))
       }
       applyMaterialEnvBalance(null)
       applyDaylightEmissives(false)
@@ -3136,8 +3150,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return
     }
     if (!adaptiveExposureController.enabled) {
-      val exp = state.exposure?.takeIf { it.isFinite() }?.coerceIn(0.1f, 4.0f) ?: 1.0f
-      camera.setExposure(16f, 1f / 125f, 100f * exp)
+      val eff = resolveEffectiveExposure(this.exposure, state.exposure)
+      camera.setExposure(16f, 1f / 125f, 100f * eff)
     }
     if (sunInst != 0) {
       val sunActive =
@@ -4152,6 +4166,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       out[14] = t.getOrElse(2) { 0f }
       out[15] = 1f
       return out
+    }
+
+    /** Resolves effective Filament exposure multiplier from host `exposure` and optional mood override. */
+    internal fun resolveEffectiveExposure(hostExposure: Float, moodExposure: Float?): Float {
+      val host = if (hostExposure.isFinite()) hostExposure.coerceIn(0.05f, 4.0f) else 1.0f
+      val mood = moodExposure?.takeIf { it.isFinite() }?.coerceIn(0.1f, 4.0f) ?: 1.0f
+      return (host * mood).coerceIn(0.05f, 4.0f)
     }
 
     /** Slab test: distance along the ray to where it enters [box] (min xyz, max xyz), or `null`. */

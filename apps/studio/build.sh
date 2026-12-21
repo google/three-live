@@ -297,7 +297,21 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
     --prebuild "$STUDIO_DIR"
     --mode "$MODE"
   )
-  if [ "$CLEAN_NATIVE" = "1" ]; then
+  # For iOS, stage examples/scenes/ into Resources/scenes BEFORE scaffolder.py
+  # writes AetherApp.xcodeproj so Copy Bundle Resources indexes `scenes` as a
+  # folder reference (matching Bundle.main.url(..., subdirectory: "scenes")).
+  # Because scaffolder.py deletes dest_ios when --clean is passed, handle
+  # --clean here for iOS and omit --clean from PREBUILD_ARGS.
+  if [ "$PLATFORM" = "ios" ]; then
+    if [ "$CLEAN_NATIVE" = "1" ]; then
+      rm -rf "$NATIVE_OUT_DIR/apps/studio/ios"
+    fi
+    if [ -d "$REPO_ROOT/examples/scenes" ]; then
+      rm -rf "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes"
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes"
+      cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/"
+    fi
+  elif [ "$CLEAN_NATIVE" = "1" ]; then
     PREBUILD_ARGS+=(--clean)
   fi
   if [ "$LOCAL_ENGINE" = "1" ]; then
@@ -337,10 +351,6 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
     echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
     echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."
   else
-    if [ -d "$REPO_ROOT/examples/scenes" ]; then
-      mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/scenes"
-      cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/scenes/"
-    fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
     echo "Next (on macOS): build via 'xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
   fi

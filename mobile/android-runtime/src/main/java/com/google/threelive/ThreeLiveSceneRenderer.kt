@@ -68,6 +68,12 @@ interface ThreeLiveSceneRenderer {
   fun setToneMapping(mode: String) {}
 
   /**
+   * Sets the linear exposure multiplier (matching the web `exposure` attribute, default `1.0`).
+   * Renderers without configurable exposure ignore it.
+   */
+  fun setExposure(exposure: Float) {}
+
+  /**
    * Selects the depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`, matching the web
    * `shadow-maps` attribute). Renderers without depth shadow maps ignore it.
    */

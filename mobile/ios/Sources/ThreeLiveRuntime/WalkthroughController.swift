@@ -916,6 +916,7 @@ public final class WalkthroughController {
   /// Seeds the first-person heading (and optionally pitch) from an active orbit camera in model
   /// space, undoing any turntable yaw so Orbit -> Walk/Fly faces the same horizontal direction.
   public func seedFromOrbit(_ orbit: XROrbitCameraState, includePitch: Bool = false) {
+    guard !hasInitializedPose else { return }
     let rawYaw = (orbit.theta - orbit.turntable) * 180.0 / .pi
     if rawYaw.isFinite {
       pose.yawDeg = (rawYaw == 0) ? 0 : rawYaw
