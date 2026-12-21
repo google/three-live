@@ -54,6 +54,7 @@ let localNextVersionId = 1;
 let localPatchUndoDepth = 0;
 let activeDirectSource = '';
 let queuedReplayPatches = [];
+let activeBridgePendingPatches = [];
 let isReplayingPatches = false;
 
 const DIRECT_PROVIDER_DEFAULTS = {
@@ -1031,6 +1032,9 @@ function applyProject(project, base, preserveView) {
         write('isLoadingModel', true);
         write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '...');
       }
+      activeBridgePendingPatches = Array.isArray(project.pendingPatches)
+        ? project.pendingPatches.map((p) => JSON.stringify(p))
+        : [];
       write('inlineCode', '');
       write('modelUrl', resolvedGlb);
       write('hasModel', true);
@@ -1096,6 +1100,7 @@ function openLocalScript(name, text, opts) {
   applyViewerAttrs(lastViewerConfig, null, false);
   clearSelection();
   queuedReplayPatches = [];
+  activeBridgePendingPatches = [];
   activeDirectSource = text;
   loadedDemoId = demoId;
   loadedDemoSource = demoId ? text : '';
@@ -1284,6 +1289,7 @@ async function uploadOrOpenEntries(entries) {
       loadedDemoId = '';
       loadedDemoSource = '';
       queuedReplayPatches = [];
+      activeBridgePendingPatches = [];
       resetLocalVersions('patch', null, 'Initial model');
       batch(() => {
         write('inlineCode', '');
@@ -1384,9 +1390,19 @@ function handleSseEvent(ev, base) {
     if (logs.length > 10) logs.splice(0, logs.length - 10);
     write('editLogs', logs);
   } else if (ev.type === 'patch' && ev.payload) {
+    let payloadStr;
+    try {
+      const parsed = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : {...ev.payload};
+      if (parsed && typeof parsed === 'object' && parsed.autoAccept === undefined) {
+        parsed.autoAccept = true;
+      }
+      payloadStr = JSON.stringify(parsed);
+    } catch {
+      payloadStr = typeof ev.payload === 'string' ? ev.payload : JSON.stringify(ev.payload);
+    }
     const rev = Number(read('editRevision', 0)) + 1;
     batch(() => {
-      write('editPayload', typeof ev.payload === 'string' ? ev.payload : JSON.stringify(ev.payload));
+      write('editPayload', payloadStr);
       write('editRevision', rev);
     });
   } else if (ev.type === 'ready') {
@@ -2412,17 +2428,27 @@ export default {
         if (data && data.project) {
           const nextUrl = data.project.glbUrl ? apiUrl(base, data.project.glbUrl) : '';
           if (nextUrl === prevUrl) {
-            if (localPatchUndoDepth > 0 && curIdx > targetIdx && targetIdx >= 0) {
-              const stepsBack = Math.min(curIdx - targetIdx, localPatchUndoDepth);
+            const targetPending = Array.isArray(data.project.pendingPatches) ? data.project.pendingPatches : [];
+            const targetKeys = targetPending.map((p) => JSON.stringify(p));
+            const prevKeys = activeBridgePendingPatches;
+            const isPrefix = (shorter, longer) =>
+              shorter.length <= longer.length && shorter.every((v, i) => v === longer[i]);
+            if (isPrefix(targetKeys, prevKeys) && localPatchUndoDepth >= prevKeys.length - targetKeys.length) {
+              const stepsBack = prevKeys.length - targetKeys.length;
               for (let i = 0; i < stepsBack; i++) {
                 await dispatchSceneEdit({op: 'undo'});
               }
-            } else if (Array.isArray(data.project.pendingPatches) && data.project.pendingPatches.length > 0) {
+            } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth === prevKeys.length) {
+              for (let i = prevKeys.length; i < targetPending.length; i++) {
+                const r = await dispatchSceneEdit({...targetPending[i], autoAccept: true});
+                if (!r || !r.applied) break;
+              }
+            } else {
               while (localPatchUndoDepth > 0) {
                 const r = await dispatchSceneEdit({op: 'undo'});
                 if (!r || !r.applied) break;
               }
-              for (const p of data.project.pendingPatches) {
+              for (const p of targetPending) {
                 const r = await dispatchSceneEdit({...p, autoAccept: true});
                 if (!r || !r.applied) break;
               }

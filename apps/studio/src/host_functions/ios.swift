@@ -178,6 +178,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var localNextVersion = 1
   private var localVersions: [LocalVersion] = []
   private var queuedReplayPatchJsons: [String] = []
+  private var activeBridgePendingPatchJsons: [String] = []
   private var replayingPatches = false
   private var demoCatalog: [DemoScene] = []
   private var loadedDemoId = ""
@@ -1578,21 +1579,23 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
 
       if !resolvedGlb.isEmpty {
+        let currentPending = ((project["pendingPatches"] as? [Any]) ?? []).compactMap { entry -> String? in
+          guard let obj = entry as? [String: Any] else { return nil }
+          return stringifyJson(obj)
+        }
         if prevUrl != resolvedGlb {
-          let pending = (project["pendingPatches"] as? [Any]) ?? []
-          let pendingJsons = pending.compactMap { entry -> String? in
-            guard let obj = entry as? [String: Any] else { return nil }
-            return stringifyJson(obj)
-          }
           lock.withLock {
             localPatchUndoDepth = 0
-            queuedReplayPatchJsons = pendingJsons
+            queuedReplayPatchJsons = currentPending
+            activeBridgePendingPatchJsons = currentPending
           }
           s.setState(key: "isLoadingModel", value: "true")
           let prefix = preserveView ? "Updating " : "Loading "
           s.setState(
             key: "loadingLabel",
             value: "\(prefix)\(title.isEmpty ? "model" : title)...")
+        } else {
+          lock.withLock { activeBridgePendingPatchJsons = currentPending }
         }
         s.setState(key: "inlineCode", value: "")
         s.setState(key: "modelUrl", value: resolvedGlb)
@@ -2328,8 +2331,16 @@ private final class StudioHostRuntime: @unchecked Sendable {
     case "patch":
       guard let payload = ev["payload"] else { return }
       let str: String
-      if let s = payload as? String {
-        str = s
+      if var dict = payload as? [String: Any] {
+        if dict["autoAccept"] == nil { dict["autoAccept"] = true }
+        str = stringifyJson(dict)
+      } else if let s = payload as? String {
+        if var dict = parseJsonObject(s) {
+          if dict["autoAccept"] == nil { dict["autoAccept"] = true }
+          str = stringifyJson(dict)
+        } else {
+          str = s
+        }
       } else {
         str = stringifyJson(payload)
       }
@@ -2443,20 +2454,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let rawNext = jsonString(proj["glbUrl"])
         let nextUrl = rawNext.isEmpty ? "" : apiUrl(base, rawNext)
         if nextUrl == prevUrl {
-          let depth = lock.withLock { localPatchUndoDepth }
-          if depth > 0 && curIdx > targetIdx && targetIdx >= 0 {
-            let steps = min(curIdx - targetIdx, depth)
-            for _ in 0..<steps {
+          let targetList = ((proj["pendingPatches"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }
+          let targetKeys = targetList.map { stringifyJson($0) }
+          let (prevKeys, depth) = lock.withLock { (activeBridgePendingPatchJsons, localPatchUndoDepth) }
+          func isPrefix(_ shorter: [String], _ longer: [String]) -> Bool {
+            shorter.count <= longer.count && zip(shorter, longer).allSatisfy(==)
+          }
+          if isPrefix(targetKeys, prevKeys) && depth >= prevKeys.count - targetKeys.count {
+            for _ in 0..<(prevKeys.count - targetKeys.count) {
               _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
             }
-          } else if let pending = proj["pendingPatches"] as? [Any], !pending.isEmpty {
+          } else if isPrefix(prevKeys, targetKeys) && depth == prevKeys.count {
+            for idx in prevKeys.count..<targetList.count {
+              var p = targetList[idx]
+              p["autoAccept"] = true
+              guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
+                parseArgBool(r["applied"])
+              else { break }
+            }
+          } else {
             while lock.withLock({ localPatchUndoDepth }) > 0 {
               guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
                 parseArgBool(r["applied"])
               else { break }
             }
-            for rawPatch in pending {
-              guard var p = rawPatch as? [String: Any] else { continue }
+            for rawPatch in targetList {
+              var p = rawPatch
               p["autoAccept"] = true
               guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
                 parseArgBool(r["applied"])
@@ -2602,6 +2625,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     lock.withLock {
       queuedReplayPatchJsons.removeAll()
+      activeBridgePendingPatchJsons.removeAll()
       loadedDemoId = preset.id
       loadedDemoSource = code
     }
