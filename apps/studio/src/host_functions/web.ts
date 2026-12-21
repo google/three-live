@@ -379,14 +379,14 @@ function ensureCameraOutsideRoomForAutoRotate() {
       orbit && Number.isFinite(orbit.radius) ? orbit.radius : 0,
       (halfDiag + 0.6) / sinPhi,
     );
-    const targetStr =
-      Number(center.x).toFixed(3) + 'm ' + Number(center.y).toFixed(3) + 'm ' + Number(center.z).toFixed(3) + 'm';
-    const orbitStr = thetaDeg.toFixed(1) + 'deg ' + phiDeg.toFixed(1) + 'deg ' + minRadius.toFixed(2) + 'm';
-    batch(() => {
-      write('pinnedCameraTarget', targetStr);
-      write('pinnedCameraOrbit', orbitStr);
-    });
-    applyCameraAttrs({target: targetStr, orbit: orbitStr});
+    // Use transient viewer camera setters so `initialTheta`/`initialPhi`/
+    // `initialDistance` (and `initialCustomTarget`) stay untouched and Reset
+    // still returns to the scene's original framing on demos and local GLBs.
+    if (typeof viewer.setTarget === 'function' && typeof viewer.setCamera === 'function') {
+      viewer.setTarget(Number(center.x), Number(center.y), Number(center.z));
+      viewer.setCamera(thetaDeg, phiDeg, minRadius);
+      if (typeof viewer.jumpCameraToGoal === 'function') viewer.jumpCameraToGoal();
+    }
   } catch {
     // Ignore if camera API is not yet ready.
   }

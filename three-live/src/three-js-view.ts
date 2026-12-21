@@ -347,6 +347,7 @@ const HOST_THREE = {
   PropertyBinding: _T_PropertyBinding,
   ShaderMaterial: _T_ShaderMaterial,
   WebGLRenderTarget: _T_WebGLRenderTarget,
+  FloatType: 1015,
   HalfFloatType: 1016,
   UnsignedByteType: 1009,
   isMeshCutAway,
