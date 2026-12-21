@@ -1304,6 +1304,10 @@ const PLUGIN_OVERRIDE_KEYS = new Set<string>([
   'ArrowHelper',
   'Box3Helper',
   'BoxHelper',
+  'TSL',
+  'TSLNode',
+  'MeshStandardNodeMaterial',
+  'MeshPhysicalNodeMaterial',
 ]);
 
 // Freeze pure-JS 2D curve prototypes against sandbox prototype pollution.

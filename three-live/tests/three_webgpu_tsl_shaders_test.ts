@@ -21,6 +21,7 @@
 
 import * as THREE from 'three';
 import {getSharedRegistry} from '../src/plugin';
+import {THREE as AuthorTHREE} from '../src/three-author';
 import {tslPlugin} from '../src/tsl';
 import {
   TSL_EXTRAS_KEY,
@@ -410,6 +411,32 @@ console.log('=== Three WebGPU TSL Shaders & Hydrator Tests ===');
     reg.plugins.splice(0, reg.plugins.length, ...savedPlugins);
     reg.interactivityTrsSync = savedTrsSync;
   }
+}
+
+// 5. Under `three/webgpu` aliasing, AuthorTHREE.TSL and MeshStandardNodeMaterial
+//    must resolve to Three-Live's portable authoring extension (not upstream three/tsl).
+{
+  const TSL = AuthorTHREE.TSL;
+  assert(
+    typeof TSL?.uv?.mul === 'function' &&
+      typeof TSL?.voronoi2D === 'function' &&
+      typeof TSL?.triplanar === 'function' &&
+      typeof TSL?.fresnel === 'function' &&
+      typeof TSL?.bumpFromHeight === 'function' &&
+      typeof TSL?.hueShift === 'function',
+    'AuthorTHREE.TSL exposes portable fluent API (TSL.uv.mul, voronoi2D, triplanar, fresnel, hueShift) even under three/webgpu',
+  );
+  const cell = TSL.voronoi2D(TSL.uv.mul(7.0), 0.85);
+  const mat = new AuthorTHREE.MeshStandardNodeMaterial({name: 'WebGpuTslAuthorCheck', metalness: 0.9});
+  mat.colorNode = TSL.mix(TSL.color(0x1e293b), TSL.color(0xe2e8f0), cell);
+  mat.roughnessNode = TSL.remap(cell, 0.0, 1.0, 0.12, 0.52);
+  mat.bumpNode = TSL.bumpFromHeight(cell, 0.35);
+  const serialized = typeof mat._serializeTslGraph === 'function' ? mat._serializeTslGraph() : null;
+  const validated = serialized ? validateTslGraph(serialized) : null;
+  assert(
+    Boolean(validated && validated.ok),
+    'AuthorTHREE.MeshStandardNodeMaterial serializes a valid TSL IR graph under three/webgpu',
+  );
 }
 
 console.log(`\nResults: ${passed} passed, ${failed} failed`);

@@ -98,7 +98,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private let defaultDemoScenes: [DemoScene] = [
     DemoScene(id: "espresso", file: "espresso.js", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
-    DemoScene(id: "spheres", file: "living_room.js", name: "Living Room", description: "Fluted ceramic & brushed brass table lamp with warm glass dome shade", aliases: ["living_room", "living-room"]),
+    DemoScene(id: "spheres", file: "living_room.js", name: "Living Room", description: "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", aliases: ["living_room", "living-room"]),
     DemoScene(id: "cad", file: "cad_gears.js", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
     DemoScene(id: "tsl", file: "holo_tsl.js", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
     DemoScene(id: "instanced", file: "instanced_lattice.js", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"]),
@@ -1718,6 +1718,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let title = stripExtension(name, suffixes: [".mjs", ".js"])
         postState(box) { [self] s in
           resetViewState(s)
+          clearCameraState(s)
           s.setState(key: "modelUrl", value: "")
           s.setState(key: "inlineCode", value: text)
           s.setState(key: "entryFile", value: name)
@@ -1752,6 +1753,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           let fileUri = outUrl.absoluteString
           postState(box) { [self] s in
             resetViewState(s)
+            clearCameraState(s)
             s.setState(key: "inlineCode", value: "")
             s.setState(key: "modelUrl", value: fileUri)
             s.setState(key: "modelFile", value: name)
@@ -2594,6 +2596,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return stringifyJson(arr)
   }
 
+  private func clearCameraState(_ s: StateStore) {
+    s.setState(key: "defaultCameraOrbit", value: "")
+    s.setState(key: "defaultCameraTarget", value: "")
+    s.setState(key: "defaultFieldOfView", value: "")
+    s.setState(key: "pinnedCameraOrbit", value: "")
+    s.setState(key: "pinnedCameraTarget", value: "")
+    s.setState(key: "fieldOfView", value: "")
+    s.setState(key: "minCameraOrbit", value: "")
+    s.setState(key: "maxCameraOrbit", value: "")
+  }
+
   private func loadDemoById(_ box: StoreBox, id: String) async {
     let existing = lock.withLock { demoCatalog }
     let list = existing.isEmpty ? loadDemoManifest() : existing
@@ -2634,6 +2647,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let sameCode = readStr(box.store, "inlineCode", "") == code
     postState(box) { [self] s in
       resetViewState(s)
+      clearCameraState(s)
       s.setState(key: "viewExposure", value: "1.15")
       s.setState(key: "viewExposureLabel", value: "1.15")
       s.setState(key: "viewToneMapping", value: "aces")
