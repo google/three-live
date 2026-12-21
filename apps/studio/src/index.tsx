@@ -239,7 +239,7 @@ export default function StudioApp() {
     ? activeVersionLabel
     : activeVersionId
       ? activeVersionId
-      : 'v1';
+      : '';
   const historyCountLabel = versions.length === 1 ? '1 version' : versions.length + ' versions';
 
   const renderDrawer = (isMobile) => (

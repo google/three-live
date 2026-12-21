@@ -1005,6 +1005,12 @@ export function createBridgeServer(rawOptions = {}) {
       // Ignore corrupt manifest and start fresh.
     }
   }
+  if (
+    manifest.versions.length > 0 &&
+    !manifest.versions.some((v) => v && v.id === manifest.activeVersionId)
+  ) {
+    manifest.activeVersionId = manifest.versions[manifest.versions.length - 1].id;
+  }
 
   function saveManifest() {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
@@ -1054,12 +1060,14 @@ export function createBridgeServer(rawOptions = {}) {
 
   function createSnapshot(summary, opts = {}) {
     const copyModel = opts.copyModel !== false;
+    const parentId = opts.parentId !== undefined ? opts.parentId : (manifest.activeVersionId || null);
     const id = `v${manifest.nextId++}`;
     const snapDir = path.join(versionsDir, id);
     fs.mkdirSync(snapDir, {recursive: true});
     const record = {
       id,
       label: id,
+      parentId,
       createdAt: new Date().toISOString(),
       summary: summary || 'Snapshot',
       entryFile,
@@ -1255,11 +1263,14 @@ export function createBridgeServer(rawOptions = {}) {
       exports: buildExportsList(),
       files,
       activeVersionId: manifest.activeVersionId,
-      versions: manifest.versions.map((v) => {
+      versions: manifest.versions.map((v, idx) => {
         const mvId = resolveRecordModelVersionId(v);
+        const parentId =
+          v.parentId !== undefined ? v.parentId : (idx > 0 ? manifest.versions[idx - 1].id : null);
         return {
           id: v.id,
           label: v.label,
+          parentId,
           createdAt: v.createdAt,
           summary: v.summary,
           glbUrl: mvId ? `/versions/${encodeURIComponent(mvId)}/model.glb` : null,
@@ -2198,6 +2209,7 @@ export function createBridgeServer(rawOptions = {}) {
       const contentType = String(req.headers['content-type'] || '').toLowerCase();
       let items = [];
       let rebuild = url.searchParams.get('rebuild') === '1';
+      let uploadSummary = '';
 
       if (contentType.includes('application/json')) {
         const raw = await readBody(req, MAX_JSON_BYTES);
@@ -2208,6 +2220,9 @@ export function createBridgeServer(rawOptions = {}) {
           throw new HttpError(400, 'Invalid JSON body');
         }
         rebuild = Boolean(parsed.rebuild ?? rebuild);
+        if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+          uploadSummary = parsed.summary.trim().slice(0, 72);
+        }
         items = Array.isArray(parsed.files) ? parsed.files : [parsed];
       } else {
         const raw = await readBody(req, MAX_UPLOAD_BYTES);
@@ -2271,7 +2286,9 @@ export function createBridgeServer(rawOptions = {}) {
           touchedScene = true;
         }
         if (touchedScene) {
-          createSnapshot(`Uploaded ${uploaded.map((u) => path.basename(u.path)).join(', ')}`);
+          createSnapshot(
+            uploadSummary || `Uploaded ${uploaded.map((u) => path.basename(u.path)).join(', ')}`,
+          );
         }
         lastWatchedHashes = computeWorkspaceHashes();
         const nextProject = getProjectPayload();

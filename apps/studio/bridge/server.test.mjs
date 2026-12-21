@@ -1240,3 +1240,150 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('branched GLB-only patches record parentId, isolate sibling pendingPatches, and preserve history on restore', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  try {
+    const p1 = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(p1.activeVersionId, 'v1');
+    assert.equal(p1.versions[0].parentId, null);
+
+    // Branch A: v1 -> v2 (drop Lamp_A)
+    const r2 = await (
+      await fetch(srv.baseUrl + '/project/patches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({op: 'remove', target: 'Lamp_A', summary: 'drop A'}),
+      })
+    ).json();
+    assert.equal(r2.versionId, 'v2');
+    assert.equal(r2.project.versions.find((v) => v.id === 'v2').parentId, 'v1');
+    assert.deepEqual(
+      r2.project.pendingPatches.map((p) => p.target),
+      ['Lamp_A'],
+    );
+
+    // Restore v1, then Branch B: v1 -> v3 (drop Lamp_B)
+    const rest1 = await (await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'})).json();
+    assert.equal(rest1.project.activeVersionId, 'v1');
+    assert.deepEqual(rest1.project.pendingPatches, []);
+
+    const r3 = await (
+      await fetch(srv.baseUrl + '/project/patches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({op: 'remove', target: 'Lamp_B', summary: 'drop B'}),
+      })
+    ).json();
+    assert.equal(r3.versionId, 'v3');
+    assert.equal(r3.project.versions.find((v) => v.id === 'v3').parentId, 'v1');
+    assert.deepEqual(
+      r3.project.pendingPatches.map((p) => p.target),
+      ['Lamp_B'],
+    );
+
+    // Cross-branch restore v3 -> v2 keeps all 3 versions and returns v2's pendingPatches
+    const rest2 = await (await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'})).json();
+    assert.equal(rest2.project.activeVersionId, 'v2');
+    assert.equal(rest2.project.glbUrl, '/versions/v1/model.glb');
+    assert.deepEqual(
+      rest2.project.pendingPatches.map((p) => p.target),
+      ['Lamp_A'],
+    );
+    assert.deepEqual(
+      rest2.project.versions.map((v) => ({id: v.id, parentId: v.parentId})),
+      [
+        {id: 'v1', parentId: null},
+        {id: 'v2', parentId: 'v1'},
+        {id: 'v3', parentId: 'v1'},
+      ],
+    );
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('POST /project/files?rebuild=1 records summary + parentId and startup defaults stale activeVersionId to latest', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// v1\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 1}}}));
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const src = fs.readFileSync(args[1], 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{src}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
+`,
+  );
+
+  let srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+  try {
+    // Tier 2 direct edit persistence via POST /project/files?rebuild=1 with custom summary
+    const up2 = await (
+      await fetch(srv.baseUrl + '/project/files?rebuild=1', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          rebuild: true,
+          summary: 'Make roof pitched',
+          files: [{path: 'scene.js', name: 'scene.js', kind: 'source', content: '// v2 pitched\n', activate: true}],
+        }),
+      })
+    ).json();
+    assert.equal(up2.project.activeVersionId, 'v2');
+    const v2 = up2.project.versions.find((v) => v.id === 'v2');
+    assert.equal(v2.summary, 'Make roof pitched');
+    assert.equal(v2.parentId, 'v1');
+
+    // Restore v1, then upload a branched Tier 2 edit -> v3 has parentId 'v1'
+    await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'});
+    const up3 = await (
+      await fetch(srv.baseUrl + '/project/files?rebuild=1', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          rebuild: true,
+          summary: 'Add skylight',
+          files: [{path: 'scene.js', name: 'scene.js', kind: 'source', content: '// v3 skylight\n', activate: true}],
+        }),
+      })
+    ).json();
+    assert.equal(up3.project.activeVersionId, 'v3');
+    const v3 = up3.project.versions.find((v) => v.id === 'v3');
+    assert.equal(v3.summary, 'Add skylight');
+    assert.equal(v3.parentId, 'v1');
+
+    // Corrupt/clear activeVersionId in manifest.json -> server startup must default to latest (v3), not v1
+    await srv.close();
+    const manifestPath = path.join(projectDir, '.studio', 'manifest.json');
+    const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    mf.activeVersionId = '';
+    fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2));
+
+    srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+    const projEmpty = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(projEmpty.activeVersionId, 'v3');
+    assert.equal(projEmpty.versions.find((v) => v.active)?.id, 'v3');
+
+    await srv.close();
+    mf.activeVersionId = 'v999';
+    fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2));
+
+    srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+    const projStale = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(projStale.activeVersionId, 'v3');
+    assert.equal(projStale.versions.find((v) => v.active)?.id, 'v3');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
