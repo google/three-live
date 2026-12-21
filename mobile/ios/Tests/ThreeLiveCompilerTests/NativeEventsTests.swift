@@ -257,9 +257,9 @@ final class NativeEventsTests: XCTestCase {
         minCameraOrbit: "-90deg 20deg 2m",
         maxCameraOrbit: "90deg 120deg 8m",
         fieldOfView: "55deg",
+        autoRotate: true,
         minFieldOfView: "20deg",
-        maxFieldOfView: "70deg",
-        autoRotate: true))
+        maxFieldOfView: "70deg"))
     cam.setBounds(center: SIMD3<Double>(0, 0, 0), radius: 1)
     XCTAssertEqual(cam.theta, 45 * .pi / 180, accuracy: 1e-9)
     XCTAssertEqual(cam.phi, 30 * .pi / 180, accuracy: 1e-9)
