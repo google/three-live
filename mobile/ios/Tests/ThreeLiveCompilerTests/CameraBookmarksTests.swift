@@ -234,5 +234,30 @@ final class CameraBookmarksTests: XCTestCase {
     wtBookmark.setNavigationMode(.walkthrough, fromOrbit: orbit)
     XCTAssertEqual(wtBookmark.pose.yawDeg, 135.0, accuracy: 1e-5)
     XCTAssertEqual(wtBookmark.pose.pitchDeg, -8.0, accuracy: 1e-5)
+
+    // 5. Orbit -> Walk seeds directly at bookmarks[0] when present; goToBookmark from Orbit cuts immediately.
+    let wtFirstBm = WalkthroughController()
+    wtFirstBm.setNavigationMode(.orbit)
+    wtFirstBm.setBookmarks([
+      CameraBookmark(name: "First", position: SIMD3<Double>(2, 0, 4), yawDeg: 45, pitchDeg: -5),
+      CameraBookmark(name: "Second", position: SIMD3<Double>(0, 0, 5), yawDeg: 90, pitchDeg: 0),
+    ])
+    wtFirstBm.setNavigationMode(.walkthrough, fromOrbit: orbit)
+    XCTAssertEqual(wtFirstBm.activeBookmarkIndex, 0)
+    XCTAssertEqual(wtFirstBm.pose.position.x, 2.0, accuracy: 1e-5)
+    XCTAssertEqual(wtFirstBm.pose.position.z, 4.0, accuracy: 1e-5)
+    XCTAssertEqual(wtFirstBm.pose.yawDeg, 45.0, accuracy: 1e-5)
+    XCTAssertEqual(wtFirstBm.pose.pitchDeg, -5.0, accuracy: 1e-5)
+
+    let wtCut = WalkthroughController()
+    wtCut.setNavigationMode(.orbit)
+    wtCut.setBookmarks([
+      CameraBookmark(name: "First", position: SIMD3<Double>(2, 0, 4), yawDeg: 45, pitchDeg: -5),
+      CameraBookmark(name: "Second", position: SIMD3<Double>(0, 0, 5), yawDeg: 90, pitchDeg: 0),
+    ])
+    XCTAssertTrue(wtCut.goToBookmark(named: "Second", instant: false, duration: 0.4))
+    XCTAssertEqual(wtCut.mode, .walkthrough)
+    XCTAssertEqual(wtCut.pose.position.z, 5.0, accuracy: 1e-5)
+    XCTAssertEqual(wtCut.pose.yawDeg, 90.0, accuracy: 1e-5)
   }
 }

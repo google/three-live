@@ -393,7 +393,15 @@ public final class WalkthroughController {
     guard index >= 0, index < bookmarks.count else { return false }
     let bm = bookmarks[index]
     activeBookmarkIndex = index
-    if instant {
+    let enteringFromOrbit = (mode == .orbit)
+    let samePose =
+      hasInitializedPose
+      && pose.position.x == bm.position.x
+      && pose.position.y == bm.position.y
+      && pose.position.z == bm.position.z
+      && (bm.yawDeg == nil || pose.yawDeg == bm.yawDeg)
+      && (bm.pitchDeg == nil || pose.pitchDeg == bm.pitchDeg)
+    if instant || enteringFromOrbit || !hasInitializedPose || samePose {
       teleportTo(
         x: bm.position.x,
         y: bm.position.y,
@@ -401,6 +409,7 @@ public final class WalkthroughController {
         yawDeg: bm.yawDeg,
         pitchDeg: bm.pitchDeg
       )
+      if enteringFromOrbit { setNavigationMode(.walkthrough) }
     } else {
       glideStart = pose.position
       glideTarget = bm.position
@@ -934,8 +943,19 @@ public final class WalkthroughController {
     let wasOrbit = (mode == .orbit)
     mode = newMode
     pose.flying = (newMode == .fly)
-    if mode != .orbit, let orbit = orbit, !hasInitializedPose {
-      seedFromOrbit(orbit, includePitch: mode == .fly)
+    if mode != .orbit, !hasInitializedPose {
+      if let first = bookmarks.first {
+        activeBookmarkIndex = 0
+        teleportTo(
+          x: first.position.x,
+          y: first.position.y,
+          z: first.position.z,
+          yawDeg: first.yawDeg,
+          pitchDeg: first.pitchDeg
+        )
+      } else if let orbit = orbit {
+        seedFromOrbit(orbit, includePitch: mode == .fly)
+      }
     }
     if pose.flying {
       pose.grounded = false

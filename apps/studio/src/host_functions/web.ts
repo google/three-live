@@ -1864,12 +1864,16 @@ export default {
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
           e.preventDefault();
-          write('drawerOpen', !read('drawerOpen', false));
+          const next = !read('drawerOpen', false);
+          write('drawerOpen', next);
+          if (!next) clearSelection();
           return;
         }
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
           e.preventDefault();
-          write('drawerOpen', !read('drawerOpen', false));
+          const next = !read('drawerOpen', false);
+          write('drawerOpen', next);
+          if (!next) clearSelection();
           return;
         }
         if (e.key === 'Escape') {
@@ -2436,6 +2440,10 @@ export default {
     run: ({args}) => {
       const now = performance.now();
       lastMeshClickAt = now;
+      if (!read('drawerOpen', false) || String(read('activeTab', 'edit')) !== 'edit') {
+        clearSelection();
+        return;
+      }
       const mesh = String((args && args.mesh) || '').trim();
       if (!mesh) {
         clearSelection();

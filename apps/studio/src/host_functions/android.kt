@@ -478,6 +478,10 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.onMeshClick") { call ->
       val store = call.stateStore ?: return@register null
+      if (!readBool(store, "drawerOpen", false) || readStr(store, "activeTab", "edit") != "edit") {
+        applySelection(store, JSONArray())
+        return@register null
+      }
       val mesh = call.args["mesh"]?.trim() ?: ""
       if (mesh.isEmpty()) {
         applySelection(store, JSONArray())

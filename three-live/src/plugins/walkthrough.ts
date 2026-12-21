@@ -2693,29 +2693,36 @@ export class WalkthroughController {
     if (idx < 0) return false;
     const bm = this.bookmarks[idx];
     this.activeBookmarkIndex = idx;
-    if (this.mode === 'orbit') {
-      this.setNavigationMode('walkthrough');
-    }
-    this.stopMotion();
+    const fromOrbit = this.mode === 'orbit';
     const targetYaw = bm.yawDeg ?? this.yawDeg;
     const targetPitch = bm.pitchDeg ?? this.pitchDeg;
     const dur = options?.instant
       ? 0
       : Math.max(0.05, Math.min(4, Number(options?.duration) || BOOKMARK_DURATION));
-    if (dur <= 0 || !this.initializedPose) {
+    const jump =
+      dur <= 0 ||
+      fromOrbit ||
+      !this.initializedPose ||
+      (this.footPos.every((v, i) => v === bm.position[i]) &&
+        this.yawDeg === targetYaw &&
+        this.pitchDeg === targetPitch);
+    if (jump) {
       this.bookmarkTransition = null;
-      this.footPos = [bm.position[0], bm.position[1], bm.position[2]];
+      this.footPos = [...bm.position];
       this.yawDeg = targetYaw;
       this.pitchDeg = targetPitch;
       this.initializedPose = true;
       this.grounded = !this.flying;
+    }
+    if (fromOrbit) this.setNavigationMode('walkthrough');
+    this.stopMotion();
+    if (jump) {
       this.refreshStandingPlatform(this.host.viewer);
       this.applyPoseToViewer(this.host.viewer);
-      this.wakeViewer(undefined, true);
     } else {
       this.bookmarkTransition = {
-        fromPos: [this.footPos[0], this.footPos[1], this.footPos[2]],
-        toPos: [bm.position[0], bm.position[1], bm.position[2]],
+        fromPos: [...this.footPos],
+        toPos: [...bm.position],
         fromYaw: this.yawDeg,
         deltaYaw: shortestAngleDeltaDeg(this.yawDeg, targetYaw),
         fromPitch: this.pitchDeg,
@@ -2723,8 +2730,8 @@ export class WalkthroughController {
         elapsed: 0,
         duration: dur,
       };
-      this.wakeViewer(undefined, true);
     }
+    this.wakeViewer(undefined, true);
     this.renderBookmarksUi();
     if (typeof CustomEvent !== 'undefined') {
       this.host.dispatchEvent?.(
@@ -4353,10 +4360,15 @@ export class WalkthroughController {
   ): void {
     if (this.initializedPose && !force) return;
     const start = parseCameraStart(this.host.getAttribute?.('camera-start'));
-    if (start) {
-      this.footPos = [...start.position];
-      if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
-      if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
+    const seed = start ?? this.bookmarks[0];
+    if (seed) {
+      this.footPos = [...seed.position];
+      if (seed.yawDeg !== undefined) this.yawDeg = seed.yawDeg;
+      if (seed.pitchDeg !== undefined) this.pitchDeg = seed.pitchDeg;
+      if (!start) {
+        this.activeBookmarkIndex = 0;
+        this.grounded = !this.flying;
+      }
       this.refreshStandingPlatform(viewer);
     } else {
       if (viewer?.bounds?.center) {

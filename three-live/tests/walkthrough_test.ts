@@ -3470,21 +3470,59 @@ check(
   );
   walkthroughPlugin.onElementDisconnected!(csHost.host);
 
+  // Bare Orbit -> Walk seeds directly at bookmarks[0] (not bounds.center) and skips a redundant tween
+  const bmWalkHost = makeMockHost({}, [handoffFloor], 10);
+  bmWalkHost.viewer.setCamera(60, 70, 6);
+  bmWalkHost.viewer.turntableRotation = 0;
+  walkthroughPlugin.onElementConnected!(bmWalkHost.host);
+  walkthroughPlugin.onLoadModel!(bmWalkHost.viewer);
+  bmWalkHost.host.setBookmarks!([
+    {name: 'FirstSpot', position: [2, 0, 4], yawDeg: 45, pitchDeg: -5},
+    {name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}, // yawDeg = +90
+  ]);
+  bmWalkHost.host.setNavigationMode!('walkthrough');
+  const firstPose = bmWalkHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(firstPose.position[0] - 2) < 1e-5 &&
+      Math.abs(firstPose.position[2] - 4) < 1e-5 &&
+      Math.abs(firstPose.yawDeg - 45) < 1e-5 &&
+      Math.abs(firstPose.pitchDeg - -5) < 1e-5,
+    `Orbit -> Walk seeds directly at bookmarks[0] instead of bounds.center (got ${JSON.stringify(firstPose.position)}, yaw=${firstPose.yawDeg})`,
+  );
+  bmWalkHost.host.goToBookmark!('FirstSpot', {duration: 0.4});
+  check(
+    (bmWalkHost.host.walkthroughController as any).bookmarkTransition === null,
+    'goToBookmark to already-active bookmark pose does not start a zero-distance transition',
+  );
+  // Jumping to another bookmark while already in Walk still transitions smoothly
+  bmWalkHost.host.goToBookmark!('TargetSpot', {duration: 0.4});
+  walkthroughPlugin.onUpdate!(bmWalkHost.viewer, 0.1);
+  const midWalkYaw = bmWalkHost.host.walkthroughController!.getPose().yawDeg;
+  for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(bmWalkHost.viewer, 0.1);
+  const endWalkYaw = bmWalkHost.host.walkthroughController!.getPose().yawDeg;
+  check(
+    midWalkYaw > 50 && midWalkYaw < 85 && Math.abs(endWalkYaw - 90) < 1e-3,
+    `goToBookmark while already in Walk transitions smoothly 45deg -> 90deg (mid=${midWalkYaw.toFixed(1)}, end=${endWalkYaw.toFixed(1)})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(bmWalkHost.host);
+
+  // goToBookmark directly from Orbit cuts straight to the target bookmark without tweening from bounds.center
   const bmOrbitHost = makeMockHost({}, [handoffFloor], 10);
   bmOrbitHost.viewer.setCamera(60, 70, 6);
   bmOrbitHost.viewer.turntableRotation = 0;
   walkthroughPlugin.onElementConnected!(bmOrbitHost.host);
   walkthroughPlugin.onLoadModel!(bmOrbitHost.viewer);
-  bmOrbitHost.host.setBookmarks!([{name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}]); // yawDeg = +90
+  bmOrbitHost.host.setBookmarks!([
+    {name: 'FirstSpot', position: [2, 0, 4], yawDeg: 45, pitchDeg: -5},
+    {name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}, // yawDeg = +90
+  ]);
   bmOrbitHost.host.goToBookmark!('TargetSpot', {duration: 0.4});
-  // After 0.1s (25% of 0.4s ease-out), yaw should be ~77.3deg (strictly between orbit 60deg and target 90deg)
-  walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
-  const midBmYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
-  for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
-  const endBmYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
+  const cutPose = bmOrbitHost.host.walkthroughController!.getPose();
   check(
-    midBmYaw > 65 && midBmYaw < 85 && Math.abs(endBmYaw - 90) < 1e-3,
-    `goToBookmark from Orbit transitions smoothly from orbit heading 60deg -> 90deg (mid=${midBmYaw.toFixed(1)}, end=${endBmYaw.toFixed(1)})`,
+    Math.abs(cutPose.position[2] - 5) < 1e-5 &&
+      Math.abs(cutPose.yawDeg - 90) < 1e-3 &&
+      (bmOrbitHost.host.walkthroughController as any).bookmarkTransition === null,
+    `goToBookmark from Orbit cuts directly to TargetSpot on frame 0 (pos=${JSON.stringify(cutPose.position)}, yaw=${cutPose.yawDeg.toFixed(1)})`,
   );
   walkthroughPlugin.onElementDisconnected!(bmOrbitHost.host);
 }

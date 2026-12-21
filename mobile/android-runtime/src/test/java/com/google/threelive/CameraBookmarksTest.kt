@@ -258,5 +258,34 @@ class CameraBookmarksTest {
     wtBookmark.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
     assertEquals(135.0, wtBookmark.pose.yawDeg, 1e-5)
     assertEquals(-8.0, wtBookmark.pose.pitchDeg, 1e-5)
+
+    // 5. ORBIT -> WALKTHROUGH seeds directly at bookmarks[0] when present; goToBookmark from ORBIT cuts immediately.
+    val wtFirstBm = WalkthroughController()
+    wtFirstBm.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtFirstBm.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark("First", 2.0, 0.0, 4.0, 45.0, -5.0),
+        XRLiveRuntimeSession.CameraBookmark("Second", 0.0, 0.0, 5.0, 90.0, 0.0),
+      )
+    )
+    wtFirstBm.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
+    assertEquals(0, wtFirstBm.activeBookmarkIndex)
+    assertEquals(2.0, wtFirstBm.pose.x, 1e-5)
+    assertEquals(4.0, wtFirstBm.pose.z, 1e-5)
+    assertEquals(45.0, wtFirstBm.pose.yawDeg, 1e-5)
+    assertEquals(-5.0, wtFirstBm.pose.pitchDeg, 1e-5)
+
+    val wtCut = WalkthroughController()
+    wtCut.setNavigationMode(WalkthroughNavigationMode.ORBIT)
+    wtCut.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark("First", 2.0, 0.0, 4.0, 45.0, -5.0),
+        XRLiveRuntimeSession.CameraBookmark("Second", 0.0, 0.0, 5.0, 90.0, 0.0),
+      )
+    )
+    assertTrue(wtCut.goToBookmark("Second", instant = false, duration = 0.4))
+    assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wtCut.mode)
+    assertEquals(5.0, wtCut.pose.z, 1e-5)
+    assertEquals(90.0, wtCut.pose.yawDeg, 1e-5)
   }
 }
