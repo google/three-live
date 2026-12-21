@@ -75,5 +75,10 @@ final class SpatialMeasureN6Tests: XCTestCase {
       XCTAssertGreaterThan(geo.positions.count, 0, "Expected glyph positions for \(text)")
       XCTAssertGreaterThan(geo.indices.count, 0, "Expected glyph indices for \(text)")
     }
+
+    let smallScale = SpatialMeasure.computeVisualScale(spanMeters: 0.4)
+    let largeScale = SpatialMeasure.computeVisualScale(spanMeters: 30.0)
+    XCTAssertGreaterThan(largeScale.barHalfThickness, smallScale.barHalfThickness * 10)
+    XCTAssertGreaterThan(largeScale.labelCharHeight, smallScale.labelCharHeight * 10)
   }
 }

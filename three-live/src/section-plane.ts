@@ -43,7 +43,8 @@ const IDENTITY: readonly number[] = [
   1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
 ];
 
-const SPEC_RE = /^([+-]?[xyz])\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/;
+const SPEC_RE =
+  /^([+-]?[xyz])(?:\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?))?$/;
 
 /**
  * Resolves the active world-space section plane for `viewerObj`.
@@ -97,7 +98,13 @@ export function resolveSectionPlane(
     if (!match) return null;
     const sign = match[1].startsWith('-') ? -1 : 1;
     const axis = match[1].replace(/^[+-]/, '');
-    const val = Math.max(-1000, Math.min(1000, Number(match[2]) || 0));
+    const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+    const defaultVal =
+      viewer.bounds?.center && Number.isFinite(viewer.bounds.center[axisIdx])
+        ? viewer.bounds.center[axisIdx]
+        : 0;
+    const parsedVal = match[2] !== undefined ? Number(match[2]) : defaultVal;
+    const val = Math.max(-1000, Math.min(1000, Number.isFinite(parsedVal) ? parsedVal : defaultVal));
     localN =
       axis === 'x' ? [sign, 0, 0] : axis === 'y' ? [0, sign, 0] : [0, 0, sign];
     localC = val * sign;

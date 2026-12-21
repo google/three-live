@@ -159,9 +159,11 @@ import {
   buildDimensionCallouts,
   buildSegmentBarsGeometry,
   buildVectorLabelGeometry,
+  computeMeasureVisualScale,
   computeWorldBounds,
   formatSpatialDimension,
   MAX_TAPE_SEGMENTS,
+  spatialMeasurePlugin,
   XRSpatialMeasureController,
 } from '../src/xr/plugins/spatial-measure';
 import {
@@ -1762,6 +1764,54 @@ function testSpatialMeasure(): void {
     viewer.meshes.length === 1,
     'dispose cleans up all dynamic measure meshes',
   );
+
+  // Selection-aware Bounds + proportional visual scale on multi-mesh scenes
+  const smallScale = computeMeasureVisualScale(0.4);
+  const largeScale = computeMeasureVisualScale(30);
+  assert(
+    largeScale.barHalfThickness > smallScale.barHalfThickness * 10 &&
+      largeScale.labelCharHeight > smallScale.labelCharHeight * 10,
+    'computeMeasureVisualScale scales bars and labels proportionally for architectural spans',
+  );
+  const multiViewer: any = {
+    meshes: [
+      meshAt('Wall_A', [-5, 1.5, 0]),
+      meshAt('Wall_B', [5, 1.5, 0]),
+      meshAt('Roof', [0, 4, 0]),
+    ],
+    renderCount: 0,
+    requestRender() {
+      this.renderCount++;
+    },
+  };
+  const multiHost: Record<string, any> = {
+    _view: multiViewer,
+    _sel: null as string | null,
+    _mode: 'bounds',
+    hasAttribute: (k: string) => k === 'spatial-measure',
+    getAttribute: (k: string) =>
+      k === 'spatial-measure' ? multiHost._mode : k === 'selected-meshes' ? multiHost._sel : null,
+  };
+  const multiCtrl = new XRSpatialMeasureController();
+  multiCtrl.update(multiViewer, multiHost);
+  assert(
+    multiViewer.meshes.some((m: any) => m.name === '__xr_dim_bars_scene') &&
+      multiViewer.meshes.length === 7,
+    'spatial-measure="bounds" with no selection draws 1 overall scene box (1 bar + 3 labels)',
+  );
+  multiHost._sel = 'Wall_A';
+  multiCtrl.update(multiViewer, multiHost);
+  assert(
+    !multiViewer.meshes.some((m: any) => m.name === '__xr_dim_bars_scene') &&
+      multiViewer.meshes.some((m: any) => m.name === '__xr_dim_bars_Wall_A'),
+    'spatial-measure="bounds" switches to selected mesh bounds when a mesh is selected',
+  );
+  spatialMeasurePlugin.onAttributeChanged?.(multiHost, 'spatial-measure', 'none', 'bounds');
+  assert(
+    multiViewer.renderCount > 0,
+    'spatialMeasurePlugin.onAttributeChanged wakes viewer.requestRender()',
+  );
+  multiCtrl.dispose(multiViewer);
 }
 
 function testMagneticSnap(): void {
@@ -2019,6 +2069,8 @@ function testExplodedView(): void {
   const secX = parseSectionPlaneSpec('x:0.25');
   const secNegZ = parseSectionPlaneSpec('-z:0.1');
   const secInt = parseSectionPlaneSpec('interactive', [0.15, 0, 0]);
+  const secBareY = parseSectionPlaneSpec('y', [1.2, 3.5, -2.0]);
+  const secBareNegZ = parseSectionPlaneSpec('-z', [1.2, 3.5, -2.0]);
   assert(
     secX.enabled && near(secX.normal[0], 1) && near(secX.constant, 0.25),
     'section-plane parses x:0.25',
@@ -2034,9 +2086,48 @@ function testExplodedView(): void {
     'interactive section-plane centers on assembly X',
   );
   assert(
+    secBareY.enabled && near(secBareY.normal[1], 1) && near(secBareY.constant, 3.5),
+    'bare y section-plane defaults to model center Y',
+  );
+  assert(
+    secBareNegZ.enabled && near(secBareNegZ.normal[2], -1) && near(secBareNegZ.constant, 2.0),
+    'bare -z section-plane defaults to negated model center Z',
+  );
+  assert(
     buildSectionGizmoGeometry(0.3).positions.length > 0,
     'section gizmo frame geometry builds',
   );
+
+  // Explode spring animation wakes demand-driven render loop until settled
+  {
+    let wakes = 0;
+    const exViewer: any = {
+      meshes: [meshAt('PartA', [0.5, 0, 0]), meshAt('PartB', [-0.5, 0, 0])],
+      requestRender() {
+        wakes++;
+      },
+    };
+    const exHost: any = {
+      _view: exViewer,
+      getAttribute: (k: string) => (k === 'explode' ? '0.8' : null),
+      hasAttribute: (k: string) => k === 'explode',
+    };
+    exViewer.container = exHost;
+    explodedViewPlugin.onAttributeChanged?.(exHost, 'explode', '0', '0.8');
+    assert(wakes >= 1, 'explode attribute change wakes requestRender()');
+    assert(
+      explodedViewPlugin.needsContinuousFrame?.(exViewer) === true,
+      'explodedViewPlugin.needsContinuousFrame returns true while spring is animating',
+    );
+    const wakesBefore = wakes;
+    explodedViewPlugin.onUpdate?.(exViewer, 1 / 60);
+    assert(wakes > wakesBefore, 'exploded-view update requests next frame while converging');
+    for (let i = 0; i < 120; i++) explodedViewPlugin.onUpdate?.(exViewer, 1 / 60);
+    assert(
+      explodedViewPlugin.needsContinuousFrame?.(exViewer) === false,
+      'explodedViewPlugin.needsContinuousFrame returns false once settled',
+    );
+  }
 
   const offZero = computeExplodedNodeOffset({
     restPosition: [0.5, 0, 0],

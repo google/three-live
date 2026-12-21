@@ -620,6 +620,13 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   webgpuLightProbeCtor?: new () => any;
   /**
+   * Optional `THREE.ClippingGroup` constructor registered by `three-live/webgpu`
+   * so section-plane clipping works natively on `WebGPURenderer` (which ignores
+   * WebGL2 `material.clippingPlanes`).
+   */
+  // tslint:disable-next-line:no-any
+  webgpuClippingGroupCtor?: new () => any;
+  /**
    * Optional incremental mesh-transform updater installed by `three-author` /
    * `script-host` for procedural script animations.
    */

@@ -256,14 +256,23 @@ export function parseSectionPlaneSpec(
     return {enabled: true, normal: [1, 0, 0], constant: cx, interactive: true};
   }
   const m =
-    /^([+-]?[xyz])\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/.exec(s);
+    /^([+-]?[xyz])(?:\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?))?$/.exec(s);
   if (!m) {
     return {enabled: false, normal: [1, 0, 0], constant: 0, interactive: false};
   }
   const axisToken = m[1];
   const sign = axisToken.startsWith('-') ? -1 : 1;
   const axisChar = axisToken.replace(/^[+-]/, '');
-  const val = clampNum(Number(m[2]), -1000, 1000, 0);
+  const axisIdx = axisChar === 'x' ? 0 : axisChar === 'y' ? 1 : 2;
+  const fallbackVal = Number.isFinite(defaultCenter[axisIdx])
+    ? defaultCenter[axisIdx]
+    : 0;
+  const val = clampNum(
+    m[2] !== undefined ? Number(m[2]) : fallbackVal,
+    -1000,
+    1000,
+    fallbackVal,
+  );
   const normal: Vec3 =
     axisChar === 'x'
       ? [sign, 0, 0]
@@ -453,6 +462,11 @@ export class XRExplodedViewController {
     return this.currentFactor;
   }
 
+  /** Returns whether the explode spring is still converging toward `targetFactor`. */
+  get isAnimating(): boolean {
+    return Math.abs(this.targetFactor - this.currentFactor) > 1e-4;
+  }
+
   /**
    * Returns the active section plane in world space (what the shader clips
    * against). `section-plane` specs are authored in scene space so the cut
@@ -486,6 +500,8 @@ export class XRExplodedViewController {
     } else {
       this.targetFactor = clamped;
     }
+    const viewer = element?._view ?? element?.viewer;
+    viewer?.requestRender?.();
   }
 
   /** Captures rest poses from `viewer.meshes` on model load or scene change. */
@@ -721,9 +737,14 @@ export class XRExplodedViewController {
         : cfg.targetFactor;
     this.targetFactor = desiredTarget;
 
+    const defaultCenter =
+      this.parts.length > 0
+        ? this.assemblyCenter
+        : ((viewer as {bounds?: {center?: readonly number[]}}).bounds?.center ??
+          this.assemblyCenter);
     const sectionParsed = parseSectionPlaneSpec(
       cfg.sectionSpec,
-      this.assemblyCenter,
+      defaultCenter,
     );
     if (!sectionParsed.interactive) {
       this.interactivePlaneOffset = null;
@@ -762,6 +783,8 @@ export class XRExplodedViewController {
     this.currentFactor += (this.targetFactor - this.currentFactor) * alpha;
     if (Math.abs(this.targetFactor - this.currentFactor) < 1e-4) {
       this.currentFactor = this.targetFactor;
+    } else {
+      viewer.requestRender?.();
     }
 
     const root = rootMatrix(viewer);
@@ -997,6 +1020,12 @@ export const explodedViewPlugin: ThreeLivePlugin = {
     const ctrl = getExplodedViewController(element);
     element.setExplode = (factor: number) =>
       ctrl.setExplode(factor, element, 'api');
+    const initExplode = element.getAttribute?.('explode');
+    if (initExplode !== null && initExplode !== undefined) {
+      const next =
+        initExplode === '' ? 1 : clampNum(Number(initExplode), 0, 1, 0);
+      ctrl.setExplode(next, element, 'attribute');
+    }
     if (
       typeof element.addEventListener !== 'function' ||
       listeners.has(element)
@@ -1060,7 +1089,15 @@ export const explodedViewPlugin: ThreeLivePlugin = {
             ? clampNum(Number(newVal), 0, 1, 0)
             : 0;
       ctrl.setExplode(next, element, 'attribute');
+    } else if (name === 'explode-mode' || name === 'explode-scale') {
+      const viewer = element._view ?? element.viewer;
+      viewer?.requestRender?.();
     }
+  },
+  needsContinuousFrame(viewer: unknown): boolean {
+    const v = viewer as {container?: object} | null;
+    const ctrl = controllers.get(v?.container ?? (viewer as object));
+    return Boolean(ctrl?.isAnimating);
   },
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
   onElementDisconnected(element: any): void {

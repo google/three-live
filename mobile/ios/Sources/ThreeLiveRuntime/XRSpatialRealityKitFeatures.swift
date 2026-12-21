@@ -260,6 +260,7 @@
     private var contactShadows: [ContactShadowNode] = []
     private var dimensionVisuals: [Int: DimensionVisual] = [:]
     private var dimensionNodeOrder: [Int] = []
+    private var sceneBoundsVisual: DimensionVisual?
     private var tapeSegments: [TapeVisual] = []
     private var activeTape: TapeVisual?
     private var snapTraits: [Int: XRLiveSnapTo] = [:]
@@ -618,6 +619,9 @@
       contactShadows.removeAll()
       dimensionVisuals.removeAll()
       dimensionNodeOrder.removeAll()
+      sceneBoundsVisual?.barEntity?.removeFromParent()
+      for le in sceneBoundsVisual?.labelEntities ?? [] { le.removeFromParent() }
+      sceneBoundsVisual = nil
       snapTraits.removeAll()
       socketTraits.removeAll()
       activeSocketByNode.removeAll()
@@ -863,8 +867,9 @@
 
     private func stepDimensions(camera: simd_float4x4) {
       let session = live.session
-      if measureBoundsEnabled {
-        for n in 0..<session.nodeCount where dimensionVisuals[n] == nil {
+      let hasSelection = !selectedNodeIndices.isEmpty
+      if measureBoundsEnabled && hasSelection {
+        for n in selectedNodeIndices where dimensionVisuals[n] == nil {
           if resolvedNodeBounds(n) != nil {
             dimensionVisuals[n] = DimensionVisual(node: n, trait: nil)
             dimensionNodeOrder.append(n)
@@ -874,12 +879,15 @@
       var activeLabels = 0
       for node in dimensionNodeOrder {
         guard let dv = dimensionVisuals[node] else { continue }
+        let isSelected = selectedNodeIndices.contains(node)
         let cfg =
-          dv.trait ?? (measureBoundsEnabled ? XRLiveDimensions(unit: measureUnit) : nil)
+          dv.trait
+          ?? ((measureBoundsEnabled && hasSelection && isSelected)
+            ? XRLiveDimensions(unit: measureUnit) : nil)
         let localBounds = resolvedNodeBounds(node)
         let show =
           cfg != nil && localBounds != nil && session.isEffectivelyVisible(node)
-          && (!(cfg?.showOnSelect ?? false) || selectedNodeIndices.contains(node))
+          && (!(cfg?.showOnSelect ?? false) || isSelected)
         guard show, let cfg = cfg, let lb = localBounds else {
           dv.barEntity?.isEnabled = false
           for le in dv.labelEntities { le.isEnabled = false }
@@ -887,6 +895,8 @@
         }
         let wb = SpatialMeasure.computeWorldBounds(
           localMin: lb.min, localMax: lb.max, worldMatrix: session.worldMatrix(of: node))
+        let span = Swift.max(wb.size.x, Swift.max(wb.size.y, wb.size.z))
+        let vs = SpatialMeasure.computeVisualScale(spanMeters: span)
         let unit = (cfg.unit == "auto" && measureUnit != "auto") ? measureUnit : cfg.unit
         let key =
           "\(Int((wb.min.x * 1000).rounded())),\(Int((wb.min.y * 1000).rounded())),\(Int((wb.min.z * 1000).rounded()))|"
@@ -895,7 +905,7 @@
         if key != dv.cacheKey {
           dv.cacheKey = key
           let callouts = SpatialMeasure.buildDimensionCallouts(
-            min: wb.min, max: wb.max, axes: cfg.axes)
+            min: wb.min, max: wb.max, axes: cfg.axes, offset: vs.offset, tickHalf: vs.tickHalf)
           var segs: [(SIMD3<Float>, SIMD3<Float>)] = []
           segs.reserveCapacity(callouts.count * 3)
           for c in callouts {
@@ -903,7 +913,8 @@
             segs.append((c.tickStartA, c.tickStartB))
             segs.append((c.tickEndA, c.tickEndB))
           }
-          let barGeo = SpatialMeasure.buildSegmentBarsGeometry(segs, halfThickness: 0.002)
+          let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
+            segs, halfThickness: vs.barHalfThickness)
           let mat = Self.material(Self.parseHexRgba(cfg.color))
           if let bMesh = Self.mesh(barGeo) {
             if let existing = dv.barEntity {
@@ -923,7 +934,9 @@
           for i in 0..<allowed {
             let c = callouts[i]
             let lGeo = SpatialMeasure.buildVectorLabelGeometry(
-              SpatialMeasure.formatDimension(c.lengthMeters, unit: unit))
+              SpatialMeasure.formatDimension(c.lengthMeters, unit: unit),
+              charHeight: vs.labelCharHeight,
+              strokeWidth: vs.labelStrokeWidth)
             if let lMesh = Self.mesh(lGeo) {
               if i < dv.labelEntities.count {
                 dv.labelEntities[i].model = ModelComponent(mesh: lMesh, materials: [mat])
@@ -946,6 +959,95 @@
           le.setTransformMatrix(
             Self.billboardTransform(at: dv.labelPositions[i], camera: camera), relativeTo: nil)
         }
+      }
+
+      if measureBoundsEnabled && !hasSelection {
+        var sceneMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
+        var sceneMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
+        var found = false
+        for n in 0..<session.nodeCount {
+          guard session.isEffectivelyVisible(n), let lb = resolvedNodeBounds(n) else { continue }
+          let wb = SpatialMeasure.computeWorldBounds(
+            localMin: lb.min, localMax: lb.max, worldMatrix: session.worldMatrix(of: n))
+          sceneMin = simd_min(sceneMin, wb.min)
+          sceneMax = simd_max(sceneMax, wb.max)
+          found = true
+        }
+        if found {
+          let dv = sceneBoundsVisual ?? {
+            let v = DimensionVisual(node: -1, trait: nil)
+            sceneBoundsVisual = v
+            return v
+          }()
+          let size = simd_max(.zero, sceneMax - sceneMin)
+          let span = Swift.max(size.x, Swift.max(size.y, size.z))
+          let vs = SpatialMeasure.computeVisualScale(spanMeters: span)
+          let key =
+            "scene|\(Int((sceneMin.x * 1000).rounded())),\(Int((sceneMin.y * 1000).rounded())),\(Int((sceneMin.z * 1000).rounded()))|"
+            + "\(Int((sceneMax.x * 1000).rounded())),\(Int((sceneMax.y * 1000).rounded())),\(Int((sceneMax.z * 1000).rounded()))|\(measureUnit)"
+          if key != dv.cacheKey {
+            dv.cacheKey = key
+            let callouts = SpatialMeasure.buildDimensionCallouts(
+              min: sceneMin, max: sceneMax, axes: ["x", "y", "z"], offset: vs.offset,
+              tickHalf: vs.tickHalf)
+            var segs: [(SIMD3<Float>, SIMD3<Float>)] = []
+            for c in callouts {
+              segs.append((c.start, c.end))
+              segs.append((c.tickStartA, c.tickStartB))
+              segs.append((c.tickEndA, c.tickEndB))
+            }
+            let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
+              segs, halfThickness: vs.barHalfThickness)
+            let mat = Self.material(Self.parseHexRgba("#38bdf8"))
+            if let bMesh = Self.mesh(barGeo) {
+              if let existing = dv.barEntity {
+                existing.model = ModelComponent(mesh: bMesh, materials: [mat])
+              } else {
+                let be = ModelEntity(mesh: bMesh, materials: [mat])
+                container.addChild(be)
+                dv.barEntity = be
+              }
+            }
+            let allowed = max(
+              0, min(callouts.count, SpatialMeasure.maxDimensionLabels - activeLabels))
+            while dv.labelEntities.count > allowed {
+              dv.labelEntities.removeLast().removeFromParent()
+            }
+            dv.labelPositions.removeAll(keepingCapacity: true)
+            for i in 0..<allowed {
+              let c = callouts[i]
+              let lGeo = SpatialMeasure.buildVectorLabelGeometry(
+                SpatialMeasure.formatDimension(c.lengthMeters, unit: measureUnit),
+                charHeight: vs.labelCharHeight,
+                strokeWidth: vs.labelStrokeWidth)
+              if let lMesh = Self.mesh(lGeo) {
+                if i < dv.labelEntities.count {
+                  dv.labelEntities[i].model = ModelComponent(mesh: lMesh, materials: [mat])
+                } else {
+                  let le = ModelEntity(mesh: lMesh, materials: [mat])
+                  container.addChild(le)
+                  dv.labelEntities.append(le)
+                }
+                dv.labelPositions.append(c.labelPosition)
+              }
+            }
+          }
+          if let be = dv.barEntity {
+            be.isEnabled = true
+            be.setTransformMatrix(matrix_identity_float4x4, relativeTo: nil)
+          }
+          for (i, le) in dv.labelEntities.enumerated() where i < dv.labelPositions.count {
+            le.isEnabled = true
+            le.setTransformMatrix(
+              Self.billboardTransform(at: dv.labelPositions[i], camera: camera), relativeTo: nil)
+          }
+        } else if let dv = sceneBoundsVisual {
+          dv.barEntity?.isEnabled = false
+          for le in dv.labelEntities { le.isEnabled = false }
+        }
+      } else if let dv = sceneBoundsVisual {
+        dv.barEntity?.isEnabled = false
+        for le in dv.labelEntities { le.isEnabled = false }
       }
       for seg in tapeSegments { positionTape(seg, camera: camera) }
       if let active = activeTape { positionTape(active, camera: camera) }

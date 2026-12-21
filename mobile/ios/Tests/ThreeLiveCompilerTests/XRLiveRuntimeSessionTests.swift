@@ -1806,6 +1806,16 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertTrue(sec.enabled)
     XCTAssertEqual(sec.normal.z, -1, accuracy: 1e-5)
     XCTAssertEqual(sec.constant, -0.2, accuracy: 1e-5)
+
+    let bareY = ExplodedView.parseSectionPlane("y", defaultCenter: SIMD3<Float>(1, 3.5, -2))
+    XCTAssertTrue(bareY.enabled)
+    XCTAssertEqual(bareY.normal.y, 1, accuracy: 1e-5)
+    XCTAssertEqual(bareY.constant, 3.5, accuracy: 1e-5)
+
+    let bareNegZ = ExplodedView.parseSectionPlane("-z", defaultCenter: SIMD3<Float>(1, 3.5, -2))
+    XCTAssertTrue(bareNegZ.enabled)
+    XCTAssertEqual(bareNegZ.normal.z, -1, accuracy: 1e-5)
+    XCTAssertEqual(bareNegZ.constant, 2.0, accuracy: 1e-5)
   }
 
   func testPersistentAnchorsAndSpatialLocomotionParity() throws {

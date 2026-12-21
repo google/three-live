@@ -530,6 +530,7 @@ export class ThreePostProcessingControllerCore
 {
   private readonly T: PostProcessingThreeDeps;
   private readonly outlineScene: THREE.Scene;
+  private readonly outlineRoot: THREE.Object3D;
   private readonly outlinePool = new Map<THREE.Object3D, OutlineRecord>();
   private lastActiveOutlineCount = 0;
   private lastHasPulsingOutline = false;
@@ -544,6 +545,7 @@ export class ThreePostProcessingControllerCore
   private upMat: THREE.ShaderMaterial | null = null;
   private webgpuBloomMats: WebGPUBloomMaterials | null = null;
   private bloomForWebGPU = false;
+  private bloomCanvasFormat: string | null = null;
   private sceneTex: THREE.FramebufferTexture | null = null;
   private bloomTargets: THREE.WebGLRenderTarget[] = [];
   private bloomWidth = 0;
@@ -552,6 +554,17 @@ export class ThreePostProcessingControllerCore
   constructor(threeDeps: PostProcessingThreeDeps) {
     this.T = threeDeps;
     this.outlineScene = new threeDeps.Scene();
+    const WebGPUClippingGroup = getSharedRegistry().webgpuClippingGroupCtor;
+    if (typeof WebGPUClippingGroup === 'function') {
+      const cg = new WebGPUClippingGroup();
+      cg.enabled = false;
+      cg.clipShadows = false;
+      cg.clippingPlanes = [];
+      this.outlineScene.add(cg);
+      this.outlineRoot = cg;
+    } else {
+      this.outlineRoot = this.outlineScene;
+    }
   }
 
   /** Number of outline shells rendered in the most recent frame. */
@@ -697,7 +710,7 @@ export class ThreePostProcessingControllerCore
         }
         obj.matrixAutoUpdate = false;
         obj.frustumCulled = false;
-        this.outlineScene.add(obj);
+        this.outlineRoot.add(obj);
         rec = {
           obj,
           mat,
@@ -760,6 +773,17 @@ export class ThreePostProcessingControllerCore
     this.lastHasPulsingOutline = anyPulsing;
     if (activeCount === 0) return 0;
 
+    const clipGroup = this.outlineRoot as THREE.Object3D & {
+      isClippingGroup?: boolean;
+      enabled?: boolean;
+      clippingPlanes?: THREE.Plane[];
+    };
+    if (clipGroup.isClippingGroup) {
+      const hasPlanes = Boolean(clippingPlanes && clippingPlanes.length > 0);
+      clipGroup.enabled = hasPlanes;
+      clipGroup.clippingPlanes = hasPlanes ? clippingPlanes! : [];
+    }
+
     const prevAutoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {
@@ -813,7 +837,22 @@ export class ThreePostProcessingControllerCore
     const h = Math.floor(height);
     if (w < 2 || h < 2) return bloom;
 
-    this.ensureBloomResources(w, h, webgpuProvider);
+    const wgBackend = (
+      renderer as unknown as {
+        backend?: {
+          isWebGPUBackend?: boolean;
+          utils?: {getPreferredCanvasFormat?: () => string};
+        };
+      }
+    ).backend;
+    const canvasFormat =
+      isWebGPU &&
+      wgBackend?.isWebGPUBackend &&
+      typeof wgBackend.utils?.getPreferredCanvasFormat === 'function'
+        ? wgBackend.utils.getPreferredCanvasFormat()
+        : null;
+
+    this.ensureBloomResources(w, h, webgpuProvider, canvasFormat);
     if (
       !this.quadScene ||
       !this.quadCamera ||
@@ -837,6 +876,10 @@ export class ThreePostProcessingControllerCore
       renderer.autoClear = false;
 
       if (this.webgpuBloomMats) {
+        // `sceneTex` is an 8-bit LDR framebuffer copy (`[0..1]`); clamp the
+        // prefilter threshold below 1.0 so HDR-authored thresholds (e.g. 1.05)
+        // still bloom bright highlights visibly on LDR swapchains.
+        const ldrThreshold = Math.min(bloom.threshold, 0.85);
         let srcW = w;
         let srcH = h;
         for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
@@ -845,7 +888,7 @@ export class ThreePostProcessingControllerCore
             i,
             1.0 / srcW,
             1.0 / srcH,
-            i === 0 ? bloom.threshold : 0.0,
+            i === 0 ? ldrThreshold : 0.0,
           );
           this.quadMesh.material = this.webgpuBloomMats.downMats[i] as THREE.Material;
           renderer.setRenderTarget(dst);
@@ -886,6 +929,7 @@ export class ThreePostProcessingControllerCore
         // Downsample pyramid: sceneTex -> mip0 (soft-knee threshold) -> mip1 -> mip2
         this.quadMesh.material = this.downMat;
 
+        const ldrThreshold = Math.min(bloom.threshold, 0.85);
         let srcTex: THREE.Texture = this.sceneTex;
         let srcW = w;
         let srcH = h;
@@ -897,7 +941,7 @@ export class ThreePostProcessingControllerCore
             1.0 / srcH,
           );
           this.downMat.uniforms['uThreshold'].value =
-            i === 0 ? bloom.threshold : 0.0;
+            i === 0 ? ldrThreshold : 0.0;
           renderer.setRenderTarget(dst);
           renderer.render(this.quadScene, this.quadCamera);
           srcTex = dst.texture;
@@ -991,12 +1035,14 @@ export class ThreePostProcessingControllerCore
     this.bloomWidth = 0;
     this.bloomHeight = 0;
     this.bloomForWebGPU = false;
+    this.bloomCanvasFormat = null;
   }
 
   private ensureBloomResources(
     w: number,
     h: number,
     webgpuProvider?: WebGPUNodeShaderProvider,
+    canvasFormat: string | null = null,
   ): void {
     const T = this.T;
     const wantWebGPU = Boolean(webgpuProvider);
@@ -1049,15 +1095,23 @@ export class ThreePostProcessingControllerCore
       this.bloomTargets.length === BLOOM_MIP_COUNT &&
       this.bloomWidth === w &&
       this.bloomHeight === h &&
-      this.bloomForWebGPU === wantWebGPU
+      this.bloomForWebGPU === wantWebGPU &&
+      this.bloomCanvasFormat === canvasFormat
     ) {
       return;
     }
 
     this.disposeBloomTargets();
     this.bloomForWebGPU = wantWebGPU;
+    this.bloomCanvasFormat = canvasFormat;
 
     const sceneTex = new T.FramebufferTexture(w, h);
+    if (canvasFormat) {
+      // Match WebGPU's swapchain texture format (e.g. `bgra8unorm`) so
+      // `WebGPUBackend.copyFramebufferToTexture()` succeeds when copying the
+      // default canvas framebuffer while tone mapping is enabled.
+      (sceneTex as {internalFormat?: string}).internalFormat = canvasFormat;
+    }
     sceneTex.minFilter = T.LinearFilter;
     sceneTex.magFilter = T.LinearFilter;
     sceneTex.wrapS = T.ClampToEdgeWrapping;

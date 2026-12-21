@@ -851,12 +851,47 @@ function quantKey(v: readonly number[]): string {
   return `${Math.round(v[0] * 1000)},${Math.round(v[1] * 1000)},${Math.round(v[2] * 1000)}`;
 }
 
+/** Scale-proportional dimension visual sizes computed from an object/scene span. */
+export interface MeasureVisualScale {
+  readonly offset: number;
+  readonly tickHalf: number;
+  readonly barHalfThickness: number;
+  readonly labelCharHeight: number;
+  readonly labelStrokeWidth: number;
+  readonly dashLength: number;
+  readonly gapLength: number;
+  readonly labelLift: number;
+}
+
+/**
+ * Scales dimension bars, ticks, dashes, and 3D vector numerals proportionally
+ * to `spanMeters` so callouts remain legible from tabletop props (~0.2 m) to
+ * architectural buildings (~40 m) while keeping small-object defaults intact.
+ */
+export function computeMeasureVisualScale(
+  spanMeters: number,
+): MeasureVisualScale {
+  const span = Number.isFinite(spanMeters) && spanMeters > 0 ? spanMeters : 1;
+  const scale = Math.max(1, Math.min(40, span / 1.5));
+  return {
+    offset: Math.max(CALLOUT_OFFSET_METERS, 0.04 * scale),
+    tickHalf: Math.max(CALLOUT_TICK_HALF_METERS, 0.018 * scale),
+    barHalfThickness: Math.max(0.002, 0.0022 * scale),
+    labelCharHeight: Math.max(0.028, 0.032 * scale),
+    labelStrokeWidth: Math.max(0.0038, 0.0044 * scale),
+    dashLength: Math.max(0.025, 0.03 * scale),
+    gapLength: Math.max(0.015, 0.018 * scale),
+    labelLift: Math.max(0.035, 0.042 * scale),
+  };
+}
+
 /**
  * Per-element controller driving bounding-box dimension callouts and interactive
  * point-to-point AR tape measurements.
  */
 export class XRSpatialMeasureController {
   private readonly nodeVisuals = new Map<object, NodeCalloutVisual>();
+  private sceneBoundsVisual: NodeCalloutVisual | null = null;
   readonly tapeSegments: TapeSegmentRecord[] = [];
   private activeTape: {
     hand: string;
@@ -869,6 +904,31 @@ export class XRSpatialMeasureController {
   } | null = null;
   private lastTapMs = 0;
 
+  /** Returns whether a live tape-measure drag/click is currently in progress. */
+  hasActiveTape(hand?: string): boolean {
+    if (!this.activeTape) return false;
+    return hand === undefined || this.activeTape.hand === hand;
+  }
+
+  /** Cancels any active tape-measure segment (optionally filtered by `hand`). */
+  cancelTape(viewer: PluginViewer | undefined, hand?: string): boolean {
+    if (!this.activeTape) return false;
+    if (hand !== undefined && this.activeTape.hand !== hand) return false;
+    this.cancelActiveTape(viewer);
+    return true;
+  }
+
+  private tapeVisualScale(
+    viewer: PluginViewer | undefined,
+    dist: number,
+  ): MeasureVisualScale {
+    const bRad = Number(
+      (viewer as {bounds?: {radius?: number}} | undefined)?.bounds?.radius,
+    );
+    const sceneSpan = Number.isFinite(bRad) && bRad > 0 ? bRad * 2 : 0;
+    return computeMeasureVisualScale(Math.max(dist, sceneSpan * 0.25));
+  }
+
   /** Starts a live tape-measure segment at `start`. */
   beginTape(
     viewer: PluginViewer,
@@ -877,11 +937,35 @@ export class XRSpatialMeasureController {
     unit: DimensionUnit = 'auto',
   ): void {
     this.cancelActiveTape(viewer);
-    const lineGeo = buildSegmentBarsGeometry([[start, start]], 0.0025);
-    const labelGeo = buildVectorLabelGeometry(formatSpatialDimension(0, unit));
+    const vs = this.tapeVisualScale(viewer, 0);
+    const markerHalf = vs.barHalfThickness * 2.5;
+    const markerSegs: Array<[Vec3, Vec3]> = [
+      [
+        [start[0] - markerHalf, start[1], start[2]],
+        [start[0] + markerHalf, start[1], start[2]],
+      ],
+      [
+        [start[0], start[1] - markerHalf, start[2]],
+        [start[0], start[1] + markerHalf, start[2]],
+      ],
+      [
+        [start[0], start[1], start[2] - markerHalf],
+        [start[0], start[1], start[2] + markerHalf],
+      ],
+    ];
+    const lineGeo = buildSegmentBarsGeometry(
+      markerSegs,
+      vs.barHalfThickness * 1.15,
+    );
+    const labelGeo = buildVectorLabelGeometry(
+      formatSpatialDimension(0, unit),
+      vs.labelCharHeight,
+      vs.labelStrokeWidth,
+    );
     const lineMesh = createDynamicMesh(viewer, lineGeo, {
       name: '__xr_tape_active_line__',
       color: [0.22, 0.74, 0.97, 1],
+      emissiveFactor: [0.2, 0.65, 0.9],
       roughness: 0.3,
       pickable: false,
       worldSpace: true,
@@ -889,6 +973,7 @@ export class XRSpatialMeasureController {
     const labelMesh = createDynamicMesh(viewer, labelGeo, {
       name: '__xr_tape_active_label__',
       color: [1, 1, 1, 1],
+      emissiveFactor: [0.9, 0.95, 1.0],
       roughness: 0.2,
       pickable: false,
       worldSpace: true,
@@ -897,7 +982,7 @@ export class XRSpatialMeasureController {
       viewer,
       labelMesh,
       [0, 0, 0, 1],
-      [start[0], start[1] + 0.03, start[2]],
+      [start[0], start[1] + vs.labelLift, start[2]],
       [1, 1, 1],
     );
     this.activeTape = {
@@ -921,21 +1006,31 @@ export class XRSpatialMeasureController {
     if (!end.every(Number.isFinite)) return false;
     a.current = [...end];
     const dist = vLen(vSub(a.current, a.start));
-    const dashes = buildDashedSegments(a.start, a.current, 0.025, 0.015);
+    const vs = this.tapeVisualScale(viewer, dist);
+    const dashes = buildDashedSegments(
+      a.start,
+      a.current,
+      vs.dashLength,
+      vs.gapLength,
+    );
     updateDynamicMesh(
       viewer,
       a.lineMesh,
-      buildSegmentBarsGeometry(dashes, 0.0022),
+      buildSegmentBarsGeometry(dashes, vs.barHalfThickness * 1.1),
     );
     updateDynamicMesh(
       viewer,
       a.labelMesh,
-      buildVectorLabelGeometry(formatSpatialDimension(dist, unit)),
+      buildVectorLabelGeometry(
+        formatSpatialDimension(dist, unit),
+        vs.labelCharHeight,
+        vs.labelStrokeWidth,
+      ),
     );
     const head = resolveHeadPose(viewer);
     const mid: Vec3 = [
       (a.start[0] + a.current[0]) * 0.5,
-      (a.start[1] + a.current[1]) * 0.5 + 0.035,
+      (a.start[1] + a.current[1]) * 0.5 + vs.labelLift,
       (a.start[2] + a.current[2]) * 0.5,
     ];
     const q = computeBillboardQuaternion(mid, head.position, 'spherical');
@@ -980,13 +1075,23 @@ export class XRSpatialMeasureController {
     }
     this.lastTapMs = 0;
     const formatted = formatSpatialDimension(dist, unit);
-    const dashes = buildDashedSegments(a.start, a.current, 0.025, 0.015);
+    const vs = this.tapeVisualScale(viewer, dist);
+    const dashes = buildDashedSegments(
+      a.start,
+      a.current,
+      vs.dashLength,
+      vs.gapLength,
+    );
     updateDynamicMesh(
       viewer,
       a.lineMesh,
-      buildSegmentBarsGeometry(dashes, 0.0022),
+      buildSegmentBarsGeometry(dashes, vs.barHalfThickness * 1.1),
     );
-    updateDynamicMesh(viewer, a.labelMesh, buildVectorLabelGeometry(formatted));
+    updateDynamicMesh(
+      viewer,
+      a.labelMesh,
+      buildVectorLabelGeometry(formatted, vs.labelCharHeight, vs.labelStrokeWidth),
+    );
 
     if (this.tapeSegments.length >= MAX_TAPE_SEGMENTS) {
       const oldest = this.tapeSegments.shift();
@@ -1027,6 +1132,136 @@ export class XRSpatialMeasureController {
     }
   }
 
+  private syncCalloutVisual(
+    viewer: PluginViewer,
+    existing: NodeCalloutVisual | undefined | null,
+    headPos: Vec3,
+    nameTag: string,
+    wbMin: Vec3,
+    wbMax: Vec3,
+    axes: readonly DimensionAxis[],
+    pointCallouts: readonly PointToPointCallout[],
+    unit: DimensionUnit,
+    scale: number,
+    colorHex: string,
+    allowedLabels: number,
+    cacheKey: string,
+  ): NodeCalloutVisual {
+    let vis = existing ?? null;
+    if (vis) {
+      reattachDynamicMesh(viewer, vis.barMesh);
+      for (const lm of vis.labelMeshes) reattachDynamicMesh(viewer, lm);
+    }
+    if (!vis || vis.cacheKey !== cacheKey) {
+      const span = Math.max(
+        wbMax[0] - wbMin[0],
+        wbMax[1] - wbMin[1],
+        wbMax[2] - wbMin[2],
+      );
+      const vs = computeMeasureVisualScale(span);
+      const callouts = buildDimensionCallouts(
+        wbMin,
+        wbMax,
+        axes,
+        vs.offset,
+        vs.tickHalf,
+      );
+      const segs: Array<[Vec3, Vec3]> = [];
+      for (const c of callouts) {
+        segs.push(
+          [c.start, c.end],
+          [c.tickStartA, c.tickStartB],
+          [c.tickEndA, c.tickEndB],
+        );
+      }
+      for (const pc of pointCallouts) {
+        segs.push(
+          [pc.start, pc.end],
+          [pc.extStartA, pc.extStartB],
+          [pc.extEndA, pc.extEndB],
+          [pc.tickStartA, pc.tickStartB],
+          [pc.tickEndA, pc.tickEndB],
+        );
+      }
+      const barGeo = buildSegmentBarsGeometry(segs, vs.barHalfThickness);
+      const rgba = parseHexColor(colorHex);
+      const emissive: [number, number, number] = [
+        rgba[0] * 0.85,
+        rgba[1] * 0.85,
+        rgba[2] * 0.85,
+      ];
+      if (!vis) {
+        const barMesh = createDynamicMesh(viewer, barGeo, {
+          name: `__xr_dim_bars_${nameTag}`,
+          color: rgba,
+          emissiveFactor: emissive,
+          roughness: 0.35,
+          pickable: false,
+          worldSpace: true,
+        });
+        vis = {barMesh, labelMeshes: [], labelPositions: [], cacheKey};
+      } else {
+        updateDynamicMesh(viewer, vis.barMesh, barGeo);
+        vis.barMesh.primitives[0].baseColor = [...rgba];
+        vis.barMesh.primitives[0].emissiveFactor = [...emissive];
+        vis.cacheKey = cacheKey;
+      }
+      const labelSpecs: Array<{key: string; text: string; position: Vec3}> = [];
+      for (const c of callouts) {
+        labelSpecs.push({
+          key: c.axis,
+          text: formatSpatialDimension(c.lengthMeters, unit, scale),
+          position: c.labelPosition,
+        });
+      }
+      for (let pi = 0; pi < pointCallouts.length; pi++) {
+        const pc = pointCallouts[pi];
+        labelSpecs.push({
+          key: `pt_${pi}`,
+          text: pc.formattedLabel,
+          position: pc.labelPosition,
+        });
+      }
+      const labelCount = Math.min(labelSpecs.length, allowedLabels);
+      while (vis.labelMeshes.length > labelCount) {
+        removeDynamicMesh(viewer, vis.labelMeshes.pop());
+      }
+      vis.labelPositions = [];
+      for (let i = 0; i < labelCount; i++) {
+        const spec = labelSpecs[i];
+        const lGeo = buildVectorLabelGeometry(
+          spec.text,
+          vs.labelCharHeight,
+          vs.labelStrokeWidth,
+        );
+        if (i < vis.labelMeshes.length) {
+          updateDynamicMesh(viewer, vis.labelMeshes[i], lGeo);
+          vis.labelMeshes[i].primitives[0].baseColor = [...rgba];
+          vis.labelMeshes[i].primitives[0].emissiveFactor = [...emissive];
+        } else {
+          vis.labelMeshes.push(
+            createDynamicMesh(viewer, lGeo, {
+              name: `__xr_dim_label_${nameTag}_${spec.key}`,
+              color: rgba,
+              emissiveFactor: emissive,
+              roughness: 0.25,
+              pickable: false,
+              worldSpace: true,
+            }),
+          );
+        }
+        vis.labelPositions.push(spec.position);
+      }
+    }
+    applyWorldMatrix(viewer, vis.barMesh);
+    for (let i = 0; i < vis.labelMeshes.length; i++) {
+      const pos = vis.labelPositions[i];
+      const q = computeBillboardQuaternion(pos, headPos, 'spherical');
+      setWorldTRS(viewer, vis.labelMeshes[i], q, pos, [1, 1, 1]);
+    }
+    return vis;
+  }
+
   /** Syncs bounding-box dimension callouts and tape billboards for the frame. */
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
   update(viewer: PluginViewer, element?: any): void {
@@ -1043,6 +1278,14 @@ export class XRSpatialMeasureController {
 
     const seen = new Set<object>();
     let activeLabelCount = 0;
+    const hasSelection =
+      Boolean(selectedSet && selectedSet.size > 0) ||
+      meshes.some((m) => m && !m.isPluginMesh && isGrabbing(m));
+
+    const sceneMin: Vec3 = [Infinity, Infinity, Infinity];
+    const sceneMax: Vec3 = [-Infinity, -Infinity, -Infinity];
+    const allMin: Vec3 = [Infinity, Infinity, Infinity];
+    const allMax: Vec3 = [-Infinity, -Infinity, -Infinity];
 
     for (const mesh of meshes) {
       if (elemCfg.disabled) break;
@@ -1050,9 +1293,13 @@ export class XRSpatialMeasureController {
       if (typeof mesh.name === 'string' && mesh.name.startsWith('__xr_'))
         continue;
       const rawTraits = getMeshXRTraits(mesh);
+      const isSelected =
+        isGrabbing(mesh) ||
+        Boolean(selectedSet && mesh.name && selectedSet.has(mesh.name));
+      const authoredDims = parseDimensions(rawTraits?.dimensions);
       const dims =
-        parseDimensions(rawTraits?.dimensions) ??
-        (elemCfg.boundsEnabled
+        authoredDims ??
+        (elemCfg.boundsEnabled && hasSelection && isSelected
           ? {
               enabled: true as const,
               unit: elemCfg.defaultUnit,
@@ -1063,143 +1310,127 @@ export class XRSpatialMeasureController {
               points: [],
             }
           : null);
-      if (!dims) continue;
 
-      const isSelected =
-        isGrabbing(mesh) ||
-        Boolean(selectedSet && mesh.name && selectedSet.has(mesh.name));
+      if (!dims) {
+        if (elemCfg.boundsEnabled && !hasSelection) {
+          const local = computeLocalBounds(mesh);
+          const worldMat = meshWorldMatrix(viewer, mesh);
+          const wb = computeWorldBounds(local.min, local.max, worldMat);
+          for (let k = 0; k < 3; k++) {
+            if (wb.min[k] < allMin[k]) allMin[k] = wb.min[k];
+            if (wb.max[k] > allMax[k]) allMax[k] = wb.max[k];
+          }
+          const ignored = Boolean(
+            mesh.boundsIgnore ||
+              mesh.extras?.boundsIgnore === true ||
+              mesh.userData?.boundsIgnore === true ||
+              rawTraits?.boundsIgnore === true,
+          );
+          if (!ignored) {
+            for (let k = 0; k < 3; k++) {
+              if (wb.min[k] < sceneMin[k]) sceneMin[k] = wb.min[k];
+              if (wb.max[k] > sceneMax[k]) sceneMax[k] = wb.max[k];
+            }
+          }
+        }
+        continue;
+      }
+
       if (dims.showOnSelect && !isSelected) continue;
 
       seen.add(mesh);
       const local = computeLocalBounds(mesh);
       const worldMat = meshWorldMatrix(viewer, mesh);
       const wb = computeWorldBounds(local.min, local.max, worldMat);
+      const vs = computeMeasureVisualScale(
+        Math.max(wb.size[0], wb.size[1], wb.size[2]),
+      );
       const effectiveUnit: DimensionUnit =
         dims.unit === 'auto' && elemCfg.defaultUnit !== 'auto'
           ? elemCfg.defaultUnit
           : dims.unit;
       const effectiveScale =
         dims.scale !== 1 ? dims.scale : elemCfg.defaultScale;
-      const totalCallouts = dims.axes.length + dims.points.length;
       const allowedLabels = Math.max(
         0,
-        Math.min(totalCallouts, MAX_DIMENSION_LABELS - activeLabelCount),
+        Math.min(
+          dims.axes.length + dims.points.length,
+          MAX_DIMENSION_LABELS - activeLabelCount,
+        ),
       );
       const cacheKey = `${quantKey(wb.min)}|${quantKey(wb.max)}|${effectiveUnit}|${effectiveScale}|${dims.axes.join('')}|p${dims.points.length}|${dims.color}|${allowedLabels}`;
-
-      let vis = this.nodeVisuals.get(mesh);
-      if (vis) {
-        reattachDynamicMesh(viewer, vis.barMesh);
-        for (const lm of vis.labelMeshes) reattachDynamicMesh(viewer, lm);
-      }
-
-      if (!vis || vis.cacheKey !== cacheKey) {
-        const callouts = buildDimensionCallouts(wb.min, wb.max, dims.axes);
-        const pointCallouts = dims.points.map((p) =>
-          buildPointToPointCallout(
-            applyWorldMatrix(worldMat, p.from),
-            applyWorldMatrix(worldMat, p.to),
-            {
-              offset: p.offset,
-              unit: p.unit ?? effectiveUnit,
-              scale: p.scale ?? effectiveScale,
-              label: p.label,
-            },
-          ),
-        );
-        const segs: Array<[Vec3, Vec3]> = [];
-        for (const c of callouts) {
-          segs.push(
-            [c.start, c.end],
-            [c.tickStartA, c.tickStartB],
-            [c.tickEndA, c.tickEndB],
-          );
-        }
-        for (const pc of pointCallouts) {
-          segs.push(
-            [pc.start, pc.end],
-            [pc.extStartA, pc.extStartB],
-            [pc.extEndA, pc.extEndB],
-            [pc.tickStartA, pc.tickStartB],
-            [pc.tickEndA, pc.tickEndB],
-          );
-        }
-        const barGeo = buildSegmentBarsGeometry(segs, 0.002);
-        const rgba = parseHexColor(dims.color);
-        if (!vis) {
-          const barMesh = createDynamicMesh(viewer, barGeo, {
-            name: `__xr_dim_bars_${mesh.name || 'node'}`,
-            color: rgba,
-            roughness: 0.35,
-            pickable: false,
-            worldSpace: true,
-          });
-          vis = {barMesh, labelMeshes: [], labelPositions: [], cacheKey};
-          this.nodeVisuals.set(mesh, vis);
-        } else {
-          updateDynamicMesh(viewer, vis.barMesh, barGeo);
-          vis.barMesh.primitives[0].baseColor = [...rgba];
-          vis.cacheKey = cacheKey;
-        }
-
-        const labelSpecs: Array<{
-          key: string;
-          text: string;
-          position: Vec3;
-        }> = [];
-        for (const c of callouts) {
-          labelSpecs.push({
-            key: c.axis,
-            text: formatSpatialDimension(
-              c.lengthMeters,
-              effectiveUnit,
-              effectiveScale,
-            ),
-            position: c.labelPosition,
-          });
-        }
-        for (let pi = 0; pi < pointCallouts.length; pi++) {
-          const pc = pointCallouts[pi];
-          labelSpecs.push({
-            key: `pt_${pi}`,
-            text: pc.formattedLabel,
-            position: pc.labelPosition,
-          });
-        }
-
-        const labelCount = Math.min(labelSpecs.length, allowedLabels);
-        while (vis.labelMeshes.length > labelCount) {
-          removeDynamicMesh(viewer, vis.labelMeshes.pop());
-        }
-        vis.labelPositions = [];
-        for (let i = 0; i < labelCount; i++) {
-          const spec = labelSpecs[i];
-          const lGeo = buildVectorLabelGeometry(spec.text);
-          if (i < vis.labelMeshes.length) {
-            updateDynamicMesh(viewer, vis.labelMeshes[i], lGeo);
-            vis.labelMeshes[i].primitives[0].baseColor = [...rgba];
-          } else {
-            vis.labelMeshes.push(
-              createDynamicMesh(viewer, lGeo, {
-                name: `__xr_dim_label_${mesh.name || 'node'}_${spec.key}`,
-                color: rgba,
-                roughness: 0.25,
-                pickable: false,
-                worldSpace: true,
-              }),
-            );
-          }
-          vis.labelPositions.push(spec.position);
-        }
-      }
-
+      const existing = this.nodeVisuals.get(mesh);
+      const pointCallouts =
+        !existing || existing.cacheKey !== cacheKey
+          ? dims.points.map((p) =>
+              buildPointToPointCallout(
+                applyWorldMatrix(worldMat, p.from),
+                applyWorldMatrix(worldMat, p.to),
+                {
+                  offset: p.offset ?? vs.offset,
+                  tickHalf: vs.tickHalf,
+                  unit: p.unit ?? effectiveUnit,
+                  scale: p.scale ?? effectiveScale,
+                  label: p.label,
+                },
+              ),
+            )
+          : [];
+      const vis = this.syncCalloutVisual(
+        viewer,
+        existing,
+        head.position,
+        mesh.name || 'node',
+        wb.min,
+        wb.max,
+        dims.axes,
+        pointCallouts,
+        effectiveUnit,
+        effectiveScale,
+        dims.color,
+        allowedLabels,
+        cacheKey,
+      );
+      this.nodeVisuals.set(mesh, vis);
       activeLabelCount += vis.labelMeshes.length;
-      applyWorldMatrix(viewer, vis.barMesh);
-      for (let i = 0; i < vis.labelMeshes.length; i++) {
-        const pos = vis.labelPositions[i];
-        const q = computeBillboardQuaternion(pos, head.position, 'spherical');
-        setWorldTRS(viewer, vis.labelMeshes[i], q, pos, [1, 1, 1]);
+    }
+
+    const useMin = Number.isFinite(sceneMin[0]) ? sceneMin : allMin;
+    const useMax = Number.isFinite(sceneMax[0]) ? sceneMax : allMax;
+    const showSceneBounds =
+      !elemCfg.disabled &&
+      elemCfg.boundsEnabled &&
+      !hasSelection &&
+      Number.isFinite(useMin[0]) &&
+      Number.isFinite(useMax[0]);
+    if (showSceneBounds) {
+      const allowedLabels = Math.max(
+        0,
+        Math.min(3, MAX_DIMENSION_LABELS - activeLabelCount),
+      );
+      const cacheKey = `scene|${quantKey(useMin)}|${quantKey(useMax)}|${elemCfg.defaultUnit}|${elemCfg.defaultScale}|${allowedLabels}`;
+      this.sceneBoundsVisual = this.syncCalloutVisual(
+        viewer,
+        this.sceneBoundsVisual,
+        head.position,
+        'scene',
+        useMin,
+        useMax,
+        ['x', 'y', 'z'],
+        [],
+        elemCfg.defaultUnit,
+        elemCfg.defaultScale,
+        '#38bdf8',
+        allowedLabels,
+        cacheKey,
+      );
+      activeLabelCount += this.sceneBoundsVisual.labelMeshes.length;
+    } else if (this.sceneBoundsVisual) {
+      removeDynamicMesh(viewer, this.sceneBoundsVisual.barMesh);
+      for (const lm of this.sceneBoundsVisual.labelMeshes) {
+        removeDynamicMesh(viewer, lm);
       }
+      this.sceneBoundsVisual = null;
     }
 
     for (const [m, vis] of this.nodeVisuals.entries()) {
@@ -1215,9 +1446,10 @@ export class XRSpatialMeasureController {
       reattachDynamicMesh(viewer, seg.lineMesh);
       reattachDynamicMesh(viewer, seg.labelMesh);
       applyWorldMatrix(viewer, seg.lineMesh);
+      const vs = this.tapeVisualScale(viewer, seg.distanceMeters);
       const mid: Vec3 = [
         (seg.start[0] + seg.end[0]) * 0.5,
-        (seg.start[1] + seg.end[1]) * 0.5 + 0.035,
+        (seg.start[1] + seg.end[1]) * 0.5 + vs.labelLift,
         (seg.start[2] + seg.end[2]) * 0.5,
       ];
       const q = computeBillboardQuaternion(mid, head.position, 'spherical');
@@ -1233,6 +1465,13 @@ export class XRSpatialMeasureController {
   /** Disposes all callouts and tape segments. */
   dispose(viewer: PluginViewer | undefined): void {
     this.clearMeasurements(viewer);
+    if (this.sceneBoundsVisual) {
+      removeDynamicMesh(viewer, this.sceneBoundsVisual.barMesh);
+      for (const lm of this.sceneBoundsVisual.labelMeshes) {
+        removeDynamicMesh(viewer, lm);
+      }
+      this.sceneBoundsVisual = null;
+    }
     for (const vis of this.nodeVisuals.values()) {
       removeDynamicMesh(viewer, vis.barMesh);
       for (const lm of vis.labelMeshes) removeDynamicMesh(viewer, lm);
@@ -1242,7 +1481,10 @@ export class XRSpatialMeasureController {
 }
 
 const controllers = new WeakMap<object, XRSpatialMeasureController>();
-const listeners = new WeakMap<object, Array<[string, EventListener]>>();
+const listeners = new WeakMap<
+  object,
+  Array<{target: EventTarget; name: string; fn: EventListener}>
+>();
 
 /** Returns (creating on first use) the `spatial-measure` controller for `key`. */
 export function getSpatialMeasureController(
@@ -1372,18 +1614,115 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       const completed = ctrl.endTape(viewer, d?.hand, cfg.defaultUnit);
       if (completed) emitPluginEvent(element, 'measurecomplete', completed);
     };
-    const bound: Array<[string, EventListener]> = [
-      ['xr-select-start', onStart],
-      ['xr-select-move', onMove],
-      ['xr-select-end', onEnd],
+
+    let desktopDown: {pointerId: number; x: number; y: number} | null = null;
+    const desktopTapeCtx = (): {viewer: PluginViewer; unit: DimensionUnit} | null => {
+      const cfg = resolveSpatialMeasureConfig(element);
+      const viewer = viewerOf();
+      if (!cfg.tapeEnabled || !viewer || (viewer as {xrSessionActive?: boolean}).xrSessionActive) {
+        return null;
+      }
+      return {viewer, unit: cfg.defaultUnit};
+    };
+    const hitFromPointer = (viewer: PluginViewer, pe: PointerEvent): Vec3 | null => {
+      const hp = (
+        viewer as {
+          raycastFromScreenPoint?: (x: number, y: number) => {hitPoint?: readonly number[]} | null;
+        }
+      ).raycastFromScreenPoint?.(pe.clientX, pe.clientY)?.hitPoint;
+      return hp && hp.length >= 3 && Number.isFinite(hp[0]) && Number.isFinite(hp[1]) && Number.isFinite(hp[2])
+        ? [hp[0], hp[1], hp[2]]
+        : null;
+    };
+    const onPointerDown = (e: Event): void => {
+      const pe = e as PointerEvent;
+      if (pe.button !== 0 || !desktopTapeCtx()) {
+        desktopDown = null;
+        return;
+      }
+      desktopDown = {pointerId: pe.pointerId, x: pe.clientX, y: pe.clientY};
+    };
+    const onPointerMove = (e: Event): void => {
+      if (!ctrl.hasActiveTape('mouse')) return;
+      const ctx = desktopTapeCtx();
+      const pt = ctx ? hitFromPointer(ctx.viewer, e as PointerEvent) : null;
+      if (ctx && pt && ctrl.updateTape(ctx.viewer, pt, 'mouse', ctx.unit)) {
+        ctx.viewer.requestRender?.();
+      }
+    };
+    const onPointerUp = (e: Event): void => {
+      const pe = e as PointerEvent;
+      const down = desktopDown;
+      desktopDown = null;
+      if (!down || down.pointerId !== pe.pointerId || Math.hypot(pe.clientX - down.x, pe.clientY - down.y) > 6) {
+        return;
+      }
+      const ctx = desktopTapeCtx();
+      const pt = ctx ? hitFromPointer(ctx.viewer, pe) : null;
+      if (!ctx || !pt) return;
+      if (!ctrl.hasActiveTape('mouse')) {
+        ctrl.beginTape(ctx.viewer, pt, 'mouse', ctx.unit);
+      } else {
+        ctrl.updateTape(ctx.viewer, pt, 'mouse', ctx.unit);
+        const completed = ctrl.endTape(ctx.viewer, 'mouse', ctx.unit);
+        if (completed) emitPluginEvent(element, 'measurecomplete', completed);
+      }
+      ctx.viewer.requestRender?.();
+    };
+    const onPointerCancel = (): void => {
+      desktopDown = null;
+    };
+    const onKeyDown = (e: Event): void => {
+      if ((e as KeyboardEvent).key !== 'Escape') return;
+      const viewer = viewerOf();
+      if (!viewer) return;
+      if (ctrl.cancelTape(viewer, 'mouse')) {
+        viewer.requestRender?.();
+      } else if (resolveSpatialMeasureConfig(element).tapeEnabled && ctrl.tapeSegments.length > 0) {
+        ctrl.clearMeasurements(viewer);
+        viewer.requestRender?.();
+      }
+    };
+
+    const bound: Array<{target: EventTarget; name: string; fn: EventListener}> = [
+      {target: element, name: 'xr-select-start', fn: onStart},
+      {target: element, name: 'xr-select-move', fn: onMove},
+      {target: element, name: 'xr-select-end', fn: onEnd},
+      {target: element, name: 'pointerdown', fn: onPointerDown},
+      {target: element, name: 'pointermove', fn: onPointerMove},
+      {target: element, name: 'pointerup', fn: onPointerUp},
+      {target: element, name: 'pointercancel', fn: onPointerCancel},
     ];
-    for (const [name, fn] of bound) element.addEventListener(name, fn);
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      bound.push({target: window, name: 'keydown', fn: onKeyDown});
+    }
+    for (const item of bound) item.target.addEventListener(item.name, item.fn);
     listeners.set(element, bound);
   },
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
+  onAttributeChanged(
+    element: any,
+    name: string,
+    _oldVal: string | null,
+    _newVal: string | null,
+  ): void {
+    if (!element) return;
+    const viewer = element._view ?? element.viewer;
+    if (name === 'spatial-measure') {
+      const cfg = resolveSpatialMeasureConfig(element);
+      if (!cfg.tapeEnabled) {
+        controllers.get(element)?.clearMeasurements(viewer);
+      }
+    }
+    viewer?.requestRender?.();
+  },
+  // tslint:disable-next-line:no-any Host element is `<xr-live>`.
   onElementDisconnected(element: any): void {
-    for (const [name, fn] of listeners.get(element) ?? []) {
-      element.removeEventListener?.(name, fn);
+    for (const item of listeners.get(element) ?? []) {
+      item.target.removeEventListener?.(item.name, item.fn);
     }
     listeners.delete(element);
     controllers.get(element)?.dispose(element?._view ?? element?.viewer);

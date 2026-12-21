@@ -1871,7 +1871,17 @@ export class ThreeJsView implements WebSceneRenderer {
     this.pendingLoadPromise = this.backendReadyPromise;
 
     this.scene = new THREE.Scene();
-    this.modelRoot = new THREE.Group();
+    const WebGPUClippingGroup =
+      this.isWebGPURenderer ? getSharedRegistry().webgpuClippingGroupCtor : undefined;
+    if (typeof WebGPUClippingGroup === 'function') {
+      const cg = new WebGPUClippingGroup();
+      cg.enabled = false;
+      cg.clipShadows = true;
+      cg.clippingPlanes = [];
+      this.modelRoot = cg;
+    } else {
+      this.modelRoot = new THREE.Group();
+    }
     this.modelRoot.name = '__three_live_model_root__';
     this.modelRoot.matrixAutoUpdate = false;
     this.scene.add(this.modelRoot);
@@ -4537,11 +4547,15 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  private isCameraOutsideRoomForAutoRotate(): boolean {
+  private isCameraOutsideRoomForAutoRotate(assumeActive = false): boolean {
     const bMin = this.bounds.min;
     const bMax = this.bounds.max;
     // The room's footprint as swept by the turntable about its pivot.
-    const sw = this.turntableSwing(this.bounds.center[0], this.bounds.center[2]);
+    const sw = this.turntableSwing(
+      this.bounds.center[0],
+      this.bounds.center[2],
+      assumeActive,
+    );
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     const sinPhi = this.currDistance * Math.sin(this.currPhi);
     const ex = c[0] + sinPhi * Math.sin(this.currTheta);
@@ -4561,8 +4575,14 @@ export class ThreeJsView implements WebSceneRenderer {
    * non-zero the model swings about the pivot (the camera target), so the
    * swept sphere is centered on the pivot, padded by the offset to it.
    */
-  private turntableSwing(cx: number, cz: number): {x: number; z: number; pad: number} {
-    if (!this.autoRotate && this.turntableRotation === 0) return {x: cx, z: cz, pad: 0};
+  private turntableSwing(
+    cx: number,
+    cz: number,
+    assumeActive = false,
+  ): {x: number; z: number; pad: number} {
+    if (!assumeActive && !this.autoRotate && this.turntableRotation === 0) {
+      return {x: cx, z: cz, pad: 0};
+    }
     const [px, , pz] = this.getTurntablePivot();
     return {x: px, z: pz, pad: Math.hypot(px - cx, pz - cz)};
   }
@@ -6051,9 +6071,19 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setAutoRotate(enabled: boolean): void {
-    this.autoRotate = enabled;
+    const next = Boolean(enabled);
+    if (next && !this.autoRotate) {
+      // Enabling auto-rotate explicitly starts rotating right away instead of
+      // waiting out the post-drag autoRotateDelay countdown.
+      this.lastInteractTime = -Infinity;
+    }
+    this.autoRotate = next;
     this.clearAutoRotateWakeTimer();
     this.requestRender();
+  }
+
+  public isAutoRotateBlockedByBounds(): boolean {
+    return !this.isCameraOutsideRoomForAutoRotate(true);
   }
 
   public getAutoRotate(): boolean {
@@ -9790,9 +9820,22 @@ export class ThreeJsView implements WebSceneRenderer {
       active &&
         ('enabled' in active ? (active as {enabled?: boolean}).enabled !== false : true),
     );
+    const clippingRoot = this.modelRoot as THREE.Group & {
+      isClippingGroup?: boolean;
+      enabled?: boolean;
+      clipShadows?: boolean;
+      clippingPlanes?: THREE.Plane[];
+    };
     if (!enabled || !active) {
-      if (this.clippingActive) this.planarMirrors?.invalidate();
+      if (this.clippingActive) {
+        this.planarMirrors?.invalidate();
+        this.invalidateShadowMap();
+      }
       this.clippingActive = false;
+      if (clippingRoot?.isClippingGroup) {
+        clippingRoot.enabled = false;
+        clippingRoot.clippingPlanes = [];
+      }
       for (const m of this.meshObjects) {
         const mats = materialsOf(m);
         for (const mat of mats) {
@@ -9827,8 +9870,14 @@ export class ThreeJsView implements WebSceneRenderer {
       Math.abs(this.clippingPlane.constant - prevC) > 1e-6
     ) {
       this.planarMirrors?.invalidate();
+      this.invalidateShadowMap();
     }
     const planes = [this.clippingPlane];
+    if (clippingRoot?.isClippingGroup) {
+      clippingRoot.enabled = true;
+      clippingRoot.clipShadows = true;
+      clippingRoot.clippingPlanes = planes;
+    }
     for (const m of this.meshObjects) {
       const mats = materialsOf(m);
       for (const mat of mats) {

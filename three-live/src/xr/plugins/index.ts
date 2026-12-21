@@ -42,7 +42,7 @@
  */
 
 import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from '../../brand';
-import {registerPlugin} from '../../plugin';
+import {registerPlugin, wakeLiveViewers} from '../../plugin';
 import {sectionCapsPlugin} from '../../plugins/section-caps';
 import {registerXRTraitSerializer} from '../../xr-trait-schema';
 import {depthParticlesPlugin} from './depth-particles';
@@ -98,6 +98,7 @@ if (
     if (!el.isConnected) continue;
     for (const plugin of xrSpatialPlugins) plugin.onElementConnected?.(el);
   }
+  wakeLiveViewers();
 }
 
 export {
