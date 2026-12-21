@@ -51,9 +51,12 @@ private struct ProviderDefault: Sendable {
 private struct LocalVersion: Sendable {
   let id: String
   let label: String
+  let parentId: String?
   let summary: String
   let kind: String  // "code" | "patch"
   let code: String?
+  let baseCode: String?
+  let patchJsons: [String]
 }
 
 private struct DemoScene: Sendable {
@@ -181,6 +184,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var localPatchUndoDepth = 0
   private var localNextVersion = 1
   private var localVersions: [LocalVersion] = []
+  private var activeLocalBaseCode: String?
+  private var activeLocalPatchJsons: [String] = []
   private var queuedReplayPatchJsons: [String] = []
   private var activeBridgePendingPatchJsons: [String] = []
   private var replayingPatches = false
@@ -453,7 +458,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         lock.withLock { localPatchUndoDepth = depth }
         postState(box) { [self] s in
           let versions = parseJsonArray(readStr(s, "versions", "[]"))
-          let canUndo = activeVersionIndex(versions) > 0 || depth > 0
+          let canUndo = !resolveUndoTargetId(versions).isEmpty || depth > 0
           s.setState(key: "canUndo", value: canUndo ? "true" : "false")
         }
       }
@@ -493,12 +498,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { s in s.setState(key: "historyOpen", value: "false") }
       Task {
         let versions = self.parseJsonArray(self.readStr(box.store, "versions", "[]"))
-        let activeIdx = self.activeVersionIndex(versions)
-        if activeIdx > 0,
-          let prevObj = versions[activeIdx - 1] as? [String: Any],
-          let prevId = prevObj["id"] as? String, !prevId.isEmpty
+        let targetId = self.resolveUndoTargetId(versions)
+        if !targetId.isEmpty {
+          await self.restoreVersion(box, versionId: targetId)
+          return
+        }
+        if !self.readBool(box.store, "bridgeConnected", false)
+          && self.lock.withLock({ self.localPatchUndoDepth > 0 })
         {
-          await self.restoreVersion(box, versionId: prevId)
+          if (try? await self.dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")) != nil {
+            self.showToast(box, "Undid last patch")
+          }
         }
       }
       return nil
@@ -1093,7 +1103,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func stringifyJson(_ obj: Any) -> String {
     guard JSONSerialization.isValidJSONObject(obj),
-      let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+      let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
       let str = String(data: data, encoding: .utf8)
     else {
       return obj is [Any] ? "[]" : "{}"
@@ -1106,6 +1116,28 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if let obj = entry as? [String: Any], jsonBool(obj["active"]) { return idx }
     }
     return -1
+  }
+
+  private func resolveUndoTargetId(_ versions: [Any]) -> String {
+    let idx = activeVersionIndex(versions)
+    guard idx >= 0, let cur = versions[idx] as? [String: Any] else { return "" }
+    if cur.keys.contains("parentId") {
+      if let rawParent = cur["parentId"] as? String {
+        let trimmed = rawParent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty,
+          versions.contains(where: { ($0 as? [String: Any])?["id"] as? String == trimmed })
+        {
+          return trimmed
+        }
+      }
+      return ""
+    }
+    if idx > 0, let prev = versions[idx - 1] as? [String: Any],
+      let prevId = prev["id"] as? String, !prevId.isEmpty
+    {
+      return prevId
+    }
+    return ""
   }
 
   private func showToast(_ box: StoreBox, _ msg: String) {
@@ -1652,7 +1684,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private func buildProjectLists(_ project: [String: Any], base: String) -> (
     filesJson: String, refFilesJson: String, sourceFilesJson: String,
     exportsJson: String, versionsJson: String, historyItemsJson: String,
-    activeVersionLabel: String, activeIdx: Int
+    activeVersionLabel: String, canUndoByVersion: Bool
   ) {
     var files: [[String: Any]] = []
     var refFiles: [[String: Any]] = []
@@ -1686,29 +1718,48 @@ private final class StudioHostRuntime: @unchecked Sendable {
       ])
     }
 
+    let rawVersions = (project["versions"] as? [Any]) ?? []
     var versions: [[String: Any]] = []
-    var activeIdx = -1
-    for (idx, raw) in ((project["versions"] as? [Any]) ?? []).enumerated() {
+    for (idx, raw) in rawVersions.enumerated() {
       guard let v = raw as? [String: Any] else { continue }
       let active = jsonBool(v["active"])
-      if active { activeIdx = idx }
       let id = jsonString(v["id"])
       let label = jsonString(v["label"], id)
       let glb = jsonString(v["glbUrl"])
+      let parentVal: Any
+      if v.keys.contains("parentId") {
+        let p = jsonString(v["parentId"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.isEmpty {
+          parentVal = NSNull()
+        } else {
+          parentVal = p
+        }
+      } else if idx > 0, let prev = rawVersions[idx - 1] as? [String: Any] {
+        let prevId = jsonString(prev["id"])
+        if prevId.isEmpty {
+          parentVal = NSNull()
+        } else {
+          parentVal = prevId
+        }
+      } else {
+        parentVal = NSNull()
+      }
       versions.append([
         "id": id,
         "label": label.isEmpty ? id : label,
+        "parentId": parentVal,
         "summary": jsonString(v["summary"]),
         "glbUrl": glb.isEmpty ? "" : apiUrl(base, glb),
         "active": active,
       ])
     }
 
+    let canUndoByVersion = !resolveUndoTargetId(versions).isEmpty
     let historyState = buildHistoryState(versions, activeVersionId: jsonString(project["activeVersionId"]))
     return (
       stringifyJson(files), stringifyJson(refFiles), stringifyJson(sourceFiles),
       stringifyJson(exports), stringifyJson(versions), historyState.historyItemsJson,
-      historyState.activeVersionLabel, activeIdx
+      historyState.activeVersionLabel, canUndoByVersion
     )
   }
 
@@ -1746,7 +1797,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
       s.setState(key: "activeVersionLabel", value: lists.activeVersionLabel)
       s.setState(key: "historyOpen", value: "false")
-      s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+      s.setState(key: "canUndo", value: (lists.canUndoByVersion || undoDepth > 0) ? "true" : "false")
 
       if let checks = project["checks"] as? [String: Any] {
         s.setState(key: "hasChecks", value: "true")
@@ -1843,7 +1894,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
     postState(box) { [self] s in
       guard let project = parseJsonObject(projectJson) else { return }
       let lists = buildProjectLists(project, base: base)
-      let undoDepth = lock.withLock { localPatchUndoDepth }
+      let currentPending = ((project["pendingPatches"] as? [Any]) ?? []).compactMap { entry -> String? in
+        guard let obj = entry as? [String: Any] else { return nil }
+        return stringifyJson(obj)
+      }
+      let undoDepth = lock.withLock { () -> Int in
+        activeBridgePendingPatchJsons = currentPending
+        return localPatchUndoDepth
+      }
       s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
       let mc = jsonInt(project["meshCount"], 0)
       if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
@@ -1858,7 +1916,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
       s.setState(key: "activeVersionLabel", value: lists.activeVersionLabel)
       s.setState(key: "historyOpen", value: "false")
-      s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+      s.setState(key: "canUndo", value: (lists.canUndoByVersion || undoDepth > 0) ? "true" : "false")
     }
   }
 
@@ -2016,31 +2074,36 @@ private final class StudioHostRuntime: @unchecked Sendable {
   // MARK: - Local version history
 
   private func syncLocalVersionsUi(_ box: StoreBox, activeId: String) {
-    let (arr, activeIdx, undoDepth) = lock.withLock { () -> ([[String: Any]], Int, Int) in
+    let (arr, undoDepth) = lock.withLock { () -> ([[String: Any]], Int) in
       var out: [[String: Any]] = []
-      var found = -1
-      for (idx, v) in localVersions.enumerated() {
-        let active = (v.id == activeId)
-        if active { found = idx }
+      for v in localVersions {
+        let parentVal: Any
+        if let pid = v.parentId {
+          parentVal = pid
+        } else {
+          parentVal = NSNull()
+        }
         out.append([
           "id": v.id,
           "label": v.label,
+          "parentId": parentVal,
           "summary": v.summary,
           "glbUrl": "",
-          "active": active,
+          "active": v.id == activeId,
         ])
       }
-      return (out, found, localPatchUndoDepth)
+      return (out, localPatchUndoDepth)
     }
     let versionsJson = stringifyJson(arr)
     let historyState = buildHistoryState(arr, activeVersionId: activeId)
+    let canUndo = !resolveUndoTargetId(arr).isEmpty || undoDepth > 0
     postState(box) { s in
       s.setState(key: "versions", value: versionsJson)
       s.setState(key: "historyItems", value: historyState.historyItemsJson)
       s.setState(key: "activeVersionId", value: activeId)
       s.setState(key: "activeVersionLabel", value: historyState.activeVersionLabel)
       s.setState(key: "historyOpen", value: "false")
-      s.setState(key: "canUndo", value: (activeIdx > 0 || undoDepth > 0) ? "true" : "false")
+      s.setState(key: "canUndo", value: canUndo ? "true" : "false")
     }
   }
 
@@ -2049,28 +2112,91 @@ private final class StudioHostRuntime: @unchecked Sendable {
       localNextVersion = 1
       localPatchUndoDepth = 0
       localVersions.removeAll()
+      activeLocalBaseCode = code
+      activeLocalPatchJsons = []
       let nextId = "v\(localNextVersion)"
       localNextVersion += 1
       localVersions.append(
-        LocalVersion(id: nextId, label: nextId, summary: summary, kind: kind, code: code))
+        LocalVersion(
+          id: nextId,
+          label: nextId,
+          parentId: nil,
+          summary: summary,
+          kind: kind,
+          code: code,
+          baseCode: code,
+          patchJsons: []))
       return nextId
     }
     syncLocalVersionsUi(box, activeId: id)
   }
 
-  private func pushLocalVersion(_ box: StoreBox, kind: String, code: String?, summary: String) {
+  private func pushLocalVersion(
+    _ box: StoreBox, kind: String, code: String?, summary: String, patchJson: String? = nil
+  ) {
     let curId = readStr(box.store, "activeVersionId", "")
     let id = lock.withLock { () -> String in
-      if let idx = localVersions.firstIndex(where: { $0.id == curId }),
-        idx < localVersions.count - 1
-      {
-        localVersions.removeSubrange((idx + 1)...)
+      if localVersions.isEmpty {
+        localNextVersion = 1
+        let rootId = "v\(localNextVersion)"
+        localNextVersion += 1
+        let rootBase = kind == "code" ? code : nil
+        localVersions.append(
+          LocalVersion(
+            id: rootId,
+            label: rootId,
+            parentId: nil,
+            summary: kind == "code" ? String(summary.prefix(72)) : "Initial model",
+            kind: kind,
+            code: rootBase,
+            baseCode: rootBase,
+            patchJsons: []))
+        if kind == "patch", let patchJson {
+          let nextId = "v\(localNextVersion)"
+          localNextVersion += 1
+          localVersions.append(
+            LocalVersion(
+              id: nextId,
+              label: nextId,
+              parentId: rootId,
+              summary: String(summary.prefix(72)),
+              kind: "patch",
+              code: nil,
+              baseCode: rootBase,
+              patchJsons: [patchJson]))
+          activeLocalBaseCode = rootBase
+          activeLocalPatchJsons = [patchJson]
+          return nextId
+        }
+        activeLocalBaseCode = rootBase
+        activeLocalPatchJsons = []
+        return rootId
       }
+      let parent = localVersions.first(where: { $0.id == curId }) ?? localVersions.last
       let nextId = "v\(localNextVersion)"
       localNextVersion += 1
+      let baseCode: String?
+      var patches: [String]
+      if kind == "code" {
+        baseCode = code
+        patches = []
+      } else {
+        baseCode = parent?.baseCode
+        patches = parent?.patchJsons ?? []
+        if let patchJson { patches.append(patchJson) }
+      }
       localVersions.append(
         LocalVersion(
-          id: nextId, label: nextId, summary: String(summary.prefix(72)), kind: kind, code: code))
+          id: nextId,
+          label: nextId,
+          parentId: parent?.id,
+          summary: String(summary.prefix(72)),
+          kind: kind,
+          code: kind == "code" ? baseCode : nil,
+          baseCode: baseCode,
+          patchJsons: patches))
+      activeLocalBaseCode = baseCode
+      activeLocalPatchJsons = patches
       return nextId
     }
     syncLocalVersionsUi(box, activeId: id)
@@ -2349,12 +2475,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
                 let d = lock.withLock { localPatchUndoDepth }
                 postState(box) { [self] s in
                   let versions = parseJsonArray(readStr(s, "versions", "[]"))
-                  let canUndo = activeVersionIndex(versions) > 0 || d > 0
+                  let canUndo = !resolveUndoTargetId(versions).isEmpty || d > 0
                   s.setState(key: "canUndo", value: canUndo ? "true" : "false")
                 }
               }
             } else {
-              pushLocalVersion(box, kind: "patch", code: nil, summary: cleanSummary)
+              pushLocalVersion(
+                box, kind: "patch", code: nil, summary: cleanSummary,
+                patchJson: stringifyJson(patch))
             }
 
             if op == "remove" {
@@ -2406,29 +2534,66 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard !updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw StudioError("Model returned an empty script")
       }
-      if !connected {
-        let initialSource = source
-        lock.withLock {
-          if localVersions.isEmpty {
-            let id = "v\(localNextVersion)"
-            localNextVersion += 1
-            localVersions.append(
-              LocalVersion(
-                id: id, label: "v1", summary: "Initial script", kind: "code", code: initialSource))
-          }
+      lock.withLock { localPatchUndoDepth = 0 }
+      var syncedToBridge = false
+      if connected {
+        setEditStep(box, "Saving updated script to bridge...", status: "running")
+        let entryRaw = readStr(box.store, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPath = entryRaw.isEmpty ? "scene.js" : entryRaw
+        let targetName = (targetPath as NSString).lastPathComponent
+        let filePayload: [String: Any] = [
+          "rebuild": true,
+          "summary": String(prompt.prefix(72)),
+          "files": [
+            [
+              "path": targetPath,
+              "name": targetName.isEmpty ? "scene.js" : targetName,
+              "kind": "source",
+              "content": updated,
+              "activate": true,
+            ]
+          ],
+        ]
+        if let bodyData = try? JSONSerialization.data(withJSONObject: filePayload),
+          let (upCode, upText) = try? await httpRequest(
+            method: "POST",
+            urlStr: apiUrl(base, "/project/files?rebuild=1"),
+            headers: ["Content-Type": "application/json"],
+            body: bodyData),
+          (200..<300).contains(upCode),
+          let parsed = parseJsonObject(upText),
+          let proj = parsed["project"] as? [String: Any]
+        {
+          applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+          syncedToBridge = true
+        }
+      } else {
+        if lock.withLock({ localVersions.isEmpty }) {
+          resetLocalVersions(box, kind: "code", code: source, summary: "Initial script")
         }
         pushLocalVersion(box, kind: "code", code: updated, summary: String(prompt.prefix(64)))
       }
-      lock.withLock { localPatchUndoDepth = 0 }
-      postState(box) { s in
-        s.setState(key: "modelUrl", value: "")
-        s.setState(key: "inlineCode", value: updated)
-        s.setState(key: "hasModel", value: "true")
-        s.setState(key: "isEditing", value: "false")
-        s.setState(key: "promptText", value: "")
+      if !syncedToBridge {
+        postState(box) { s in
+          s.setState(key: "modelUrl", value: "")
+          s.setState(key: "inlineCode", value: updated)
+          s.setState(key: "hasModel", value: "true")
+          s.setState(key: "isEditing", value: "false")
+          s.setState(key: "promptText", value: "")
+        }
+      } else {
+        postState(box) { s in
+          s.setState(key: "hasModel", value: "true")
+          s.setState(key: "isEditing", value: "false")
+          s.setState(key: "promptText", value: "")
+        }
       }
       setEditStep(box, "Updated scene", status: "done")
-      showToast(box, "Scene updated")
+      showToast(
+        box,
+        connected && !syncedToBridge
+          ? "Scene updated locally (bridge rebuild unavailable)"
+          : "Scene updated")
     } catch {
       let msg = error.localizedDescription
       setEditStep(box, "Failed", status: "error")
@@ -2610,71 +2775,77 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func restoreVersion(_ box: StoreBox, versionId: String) async {
     if !readBool(box.store, "bridgeConnected", false) {
-      let activeId = readStr(box.store, "activeVersionId", "")
-      let snap = lock.withLock { () -> (LocalVersion?, Int, Int, Bool) in
-        let tIdx = localVersions.firstIndex(where: { $0.id == versionId }) ?? -1
-        let cIdx = localVersions.firstIndex(where: { $0.id == activeId }) ?? -1
-        let rec = tIdx >= 0 ? localVersions[tIdx] : nil
-        let onlyPatches =
-          tIdx >= 0 && cIdx > tIdx
-          && localVersions[(tIdx + 1)...cIdx].allSatisfy { $0.kind == "patch" }
-        return (rec, cIdx, tIdx, onlyPatches)
+      let snap = lock.withLock { () -> (LocalVersion?, String?, [String], Int) in
+        let rec = localVersions.first(where: { $0.id == versionId })
+        return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth)
       }
       guard let rec = snap.0 else { return }
-      let curIdx = snap.1
-      let targetIdx = snap.2
-      let onlyPatchesBetween = snap.3
-
-      if rec.kind == "code", let targetCode = rec.code {
+      let prevBase = snap.1
+      let prevKeys = snap.2
+      let depth = snap.3
+      let targetKeys = rec.patchJsons
+      let sameBase = (rec.baseCode == prevBase)
+      func isPrefix(_ shorter: [String], _ longer: [String]) -> Bool {
+        shorter.count <= longer.count && zip(shorter, longer).allSatisfy(==)
+      }
+      func reloadBaseAndReplay(_ targetCode: String) async {
+        lock.withLock {
+          localPatchUndoDepth = 0
+          queuedReplayPatchJsons = targetKeys
+        }
         let currentCode = readStr(box.store, "inlineCode", "")
         if currentCode == targetCode {
-          let patchCount = curIdx > targetIdx ? (curIdx - targetIdx) : 0
-          var undoneAll = false
-          let currentDepth = lock.withLock { localPatchUndoDepth }
-          if onlyPatchesBetween && patchCount > 0 && currentDepth >= patchCount {
-            for _ in 0..<patchCount {
-              _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
-            }
-            undoneAll = lock.withLock { localPatchUndoDepth == 0 }
-          }
-          if !undoneAll {
-            // Force ThreeLiveView's loadedKey ("code:\(code.hashValue)") to change and recompile.
-            lock.withLock { localPatchUndoDepth = 0 }
-            await postStateAsync(box) { s in s.setState(key: "inlineCode", value: "") }
-            try? await Task.sleep(nanoseconds: 16_000_000)
-            await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
-          }
+          // Force ThreeLiveView's loadedKey ("code:\(code.hashValue)") to change and recompile.
+          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: "") }
+          try? await Task.sleep(nanoseconds: 16_000_000)
+          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
         } else {
-          lock.withLock { localPatchUndoDepth = 0 }
           await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
         }
-        syncLocalVersionsUi(box, activeId: rec.id)
-        showToast(box, "Restored \(rec.id)")
-      } else if rec.kind == "patch", curIdx > targetIdx {
-        let depth = lock.withLock { localPatchUndoDepth }
-        if depth > 0 {
-          let steps = min(curIdx - targetIdx, depth)
-          for _ in 0..<steps {
+      }
+      func replayPatchJson(_ patchJson: String) async -> Bool {
+        guard var obj = parseJsonObject(patchJson) else { return false }
+        obj["autoAccept"] = true
+        guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(obj)),
+          parseArgBool(r["applied"])
+        else { return false }
+        return true
+      }
+
+      if sameBase {
+        if isPrefix(targetKeys, prevKeys) && depth >= prevKeys.count - targetKeys.count {
+          for _ in 0..<(prevKeys.count - targetKeys.count) {
             _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
           }
-          let newActive = lock.withLock { () -> String in
-            let keep = curIdx - steps + 1
-            if localVersions.count > keep { localVersions.removeSubrange(keep...) }
-            return localVersions.last?.id ?? ""
+        } else if isPrefix(prevKeys, targetKeys) && depth == prevKeys.count {
+          for idx in prevKeys.count..<targetKeys.count {
+            if !(await replayPatchJson(targetKeys[idx])) { break }
           }
-          syncLocalVersionsUi(box, activeId: newActive)
-          showToast(box, "Reverted to \(newActive)")
+        } else if depth >= prevKeys.count {
+          while lock.withLock({ localPatchUndoDepth }) > 0 {
+            guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
+              parseArgBool(r["applied"])
+            else { break }
+          }
+          for patchJson in targetKeys {
+            if !(await replayPatchJson(patchJson)) { break }
+          }
+        } else if let targetCode = rec.baseCode {
+          await reloadBaseAndReplay(targetCode)
         }
+      } else if let targetCode = rec.baseCode {
+        await reloadBaseAndReplay(targetCode)
       }
+      lock.withLock {
+        activeLocalBaseCode = rec.baseCode
+        activeLocalPatchJsons = targetKeys
+      }
+      syncLocalVersionsUi(box, activeId: rec.id)
+      showToast(box, "Restored \(rec.id)")
       return
     }
 
     let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
-    let prevVersions = parseJsonArray(readStr(box.store, "versions", "[]"))
-    let curIdx = activeVersionIndex(prevVersions)
-    let targetIdx =
-      prevVersions.firstIndex(where: { ($0 as? [String: Any])?["id"] as? String == versionId })
-      ?? -1
     let prevUrl = readStr(box.store, "modelUrl", "")
     lock.withLock { isRestoringVersion = true }
     defer { lock.withLock { isRestoringVersion = false } }

@@ -52,6 +52,8 @@ let pendingImage = null;
 let localVersions = [];
 let localNextVersionId = 1;
 let localPatchUndoDepth = 0;
+let activeLocalBaseCode = null;
+let activeLocalPatches = [];
 let activeDirectSource = '';
 let queuedReplayPatches = [];
 let activeBridgePendingPatches = [];
@@ -1124,9 +1126,10 @@ function applyProject(project, base, preserveView) {
     sizeLabel: formatBytes(ex.bytes || 0),
     url: apiUrl(base, ex.url),
   }));
-  const versions = (Array.isArray(project.versions) ? project.versions : []).map((v) => ({
+  const versions = (Array.isArray(project.versions) ? project.versions : []).map((v, idx, arr) => ({
     id: v.id,
     label: v.label || v.id,
+    parentId: v.parentId !== undefined ? (v.parentId || null) : (idx > 0 ? arr[idx - 1].id : null),
     summary: v.summary || '',
     glbUrl: v.glbUrl ? apiUrl(base, v.glbUrl) : '',
     active: Boolean(v.active),
@@ -1184,8 +1187,7 @@ function applyProject(project, base, preserveView) {
     write('activeVersionId', activeVersionId);
     write('activeVersionLabel', historyState.activeVersionLabel);
     write('historyOpen', false);
-    const activeIdx = versions.findIndex((v) => v.active);
-    write('canUndo', activeIdx > 0);
+    write('canUndo', Boolean(resolveUndoTargetId(versions)) || localPatchUndoDepth > 0);
     if (project.checks && typeof project.checks === 'object') {
       write('hasChecks', true);
       write('checksOk', Boolean(project.checks.ok));
@@ -1693,15 +1695,31 @@ function handleSseEvent(ev, base) {
   }
 }
 
+function resolveUndoTargetId(versions) {
+  const list = Array.isArray(versions) ? versions : [];
+  const idx = list.findIndex((v) => v && v.active);
+  if (idx < 0) return '';
+  const cur = list[idx];
+  const explicitParent = cur && typeof cur.parentId === 'string' ? cur.parentId.trim() : '';
+  if (explicitParent && list.some((v) => v && v.id === explicitParent)) {
+    return explicitParent;
+  }
+  if (cur && cur.parentId === null) return '';
+  if (idx > 0 && list[idx - 1] && list[idx - 1].id) {
+    return String(list[idx - 1].id);
+  }
+  return '';
+}
+
 function syncLocalVersionsUi(activeId) {
   const mapped = localVersions.map((v) => ({
     id: v.id,
     label: v.label,
+    parentId: v.parentId === undefined ? null : v.parentId,
     summary: v.summary,
     glbUrl: '',
     active: v.id === activeId,
   }));
-  const idx = mapped.findIndex((v) => v.active);
   const historyState = buildHistoryState(mapped, activeId || '');
   batch(() => {
     write('versions', mapped);
@@ -1709,7 +1727,7 @@ function syncLocalVersionsUi(activeId) {
     write('activeVersionId', activeId || '');
     write('activeVersionLabel', historyState.activeVersionLabel);
     write('historyOpen', false);
-    write('canUndo', idx > 0 || localPatchUndoDepth > 0);
+    write('canUndo', Boolean(resolveUndoTargetId(mapped)) || localPatchUndoDepth > 0);
   });
 }
 
@@ -1717,23 +1735,78 @@ function resetLocalVersions(kind, code, summary) {
   localNextVersionId = 1;
   localPatchUndoDepth = 0;
   const id = 'v' + localNextVersionId++;
-  localVersions = [{id, label: id, summary: summary || 'Initial', kind, code: code ?? null}];
+  const baseCode = typeof code === 'string' ? code : null;
+  activeLocalBaseCode = baseCode;
+  activeLocalPatches = [];
+  localVersions = [
+    {
+      id,
+      label: id,
+      parentId: null,
+      summary: summary || 'Initial',
+      kind,
+      code: baseCode,
+      baseCode,
+      patches: [],
+    },
+  ];
   syncLocalVersionsUi(id);
 }
 
-function pushLocalVersion(kind, code, summary) {
+function pushLocalVersion(kind, code, summary, patchObj) {
   if (localVersions.length === 0) {
     resetLocalVersions(kind, code, summary);
+    if (kind === 'patch' && patchObj) {
+      const clean = {...patchObj};
+      const id = 'v' + localNextVersionId++;
+      const parent = localVersions[0];
+      const rec = {
+        id,
+        label: id,
+        parentId: parent.id,
+        summary: String(summary || 'Edit').slice(0, 72),
+        kind: 'patch',
+        code: null,
+        baseCode: parent.baseCode,
+        patches: [clean],
+      };
+      localVersions.push(rec);
+      activeLocalBaseCode = rec.baseCode;
+      activeLocalPatches = [JSON.stringify(clean)];
+      syncLocalVersionsUi(id);
+      return rec;
+    }
     return localVersions[0];
   }
   const activeId = String(read('activeVersionId', ''));
-  const idx = localVersions.findIndex((v) => v.id === activeId);
-  if (idx >= 0 && idx < localVersions.length - 1) {
-    localVersions = localVersions.slice(0, idx + 1);
-  }
+  const parent =
+    localVersions.find((v) => v.id === activeId) || localVersions[localVersions.length - 1] || null;
   const id = 'v' + localNextVersionId++;
-  const rec = {id, label: id, summary: String(summary || 'Edit').slice(0, 72), kind, code: code ?? null};
+  let baseCode = null;
+  let patches = [];
+  if (kind === 'code') {
+    baseCode = typeof code === 'string' ? code : null;
+    patches = [];
+  } else {
+    baseCode = parent ? parent.baseCode : (activeDirectSource || null);
+    patches = parent && Array.isArray(parent.patches) ? parent.patches.slice() : [];
+    if (patchObj && typeof patchObj === 'object') {
+      patches.push({...patchObj});
+    }
+  }
+  const rec = {
+    id,
+    label: id,
+    parentId: parent ? parent.id : null,
+    summary: String(summary || 'Edit').slice(0, 72),
+    kind,
+    code: kind === 'code' ? baseCode : null,
+    baseCode,
+    patches,
+  };
   localVersions.push(rec);
+  activeLocalBaseCode = baseCode;
+  activeLocalPatches = patches.map((p) => JSON.stringify(p));
   syncLocalVersionsUi(id);
   return rec;
 }
@@ -2038,9 +2111,10 @@ async function runDirectEdit(prompt, selections, speedMode) {
               if (pRes.ok) {
                 const pJson = await pRes.json();
                 if (pJson && pJson.project && Array.isArray(pJson.project.versions)) {
-                  const mapped = pJson.project.versions.map((v) => ({
+                  const mapped = pJson.project.versions.map((v, idx, arr) => ({
                     id: v.id,
                     label: v.label || v.id,
+                    parentId: v.parentId !== undefined ? (v.parentId || null) : (idx > 0 ? arr[idx - 1].id : null),
                     summary: v.summary || '',
                     glbUrl: v.glbUrl ? apiUrl(base, v.glbUrl) : '',
                     active: Boolean(v.active),
@@ -2053,6 +2127,9 @@ async function runDirectEdit(prompt, selections, speedMode) {
                     sizeLabel: formatBytes(f.bytes || 0),
                     url: apiUrl(base, f.url),
                   }));
+                  activeBridgePendingPatches = Array.isArray(pJson.project.pendingPatches)
+                    ? pJson.project.pendingPatches.map((p) => JSON.stringify(p))
+                    : [];
                   const nextActiveId = pJson.project.activeVersionId || '';
                   const historyState = buildHistoryState(mapped, nextActiveId);
                   batch(() => {
@@ -2064,7 +2141,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
                     write('activeVersionId', nextActiveId);
                     write('activeVersionLabel', historyState.activeVersionLabel);
                     write('historyOpen', false);
-                    write('canUndo', mapped.findIndex((v) => v.active) > 0 || localPatchUndoDepth > 0);
+                    write('canUndo', Boolean(resolveUndoTargetId(mapped)) || localPatchUndoDepth > 0);
                   });
                 }
               }
@@ -2072,7 +2149,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
               // Keep live preview even if persistence fails; user still has undo.
             }
           } else {
-            pushLocalVersion('patch', null, summary);
+            pushLocalVersion('patch', null, summary, patch);
           }
           if (patch.op === 'remove') {
             const removed = new Set(
@@ -2118,13 +2195,51 @@ async function runDirectEdit(prompt, selections, speedMode) {
       throw new Error((result && result.error) || 'Scene edit failed validation');
     }
     activeDirectSource = result.code;
-    if (!read('bridgeConnected', false)) {
+    localPatchUndoDepth = 0;
+    let syncedToBridge = false;
+    if (read('bridgeConnected', false)) {
+      setEditStep('Saving updated script to bridge...', 'running');
+      const base = normalizeBaseUrl(read('bridgeUrl', ''));
+      const targetPath = String(read('entryFile', '') || '').trim() || 'scene.js';
+      const targetName = targetPath.split('/').pop() || 'scene.js';
+      try {
+        const upRes = await fetch(apiUrl(base, '/project/files?rebuild=1'), {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            rebuild: true,
+            summary: prompt.slice(0, 72),
+            files: [
+              {
+                path: targetPath,
+                name: targetName,
+                kind: 'source',
+                content: result.code,
+                activate: true,
+              },
+            ],
+          }),
+        });
+        if (upRes.ok) {
+          const upJson = await upRes.json();
+          if (upJson && upJson.project) {
+            applyProject(upJson.project, base, true);
+            syncedToBridge = true;
+          }
+        }
+      } catch {
+        // Keep hot-swapped preview even if bridge persistence fails.
+      }
+      if (!syncedToBridge) {
+        // Clear stale modelUrl so restoring v1 sees nextUrl !== prevUrl and reloads cleanly.
+        write('modelUrl', '');
+      }
+    } else {
       if (localVersions.length === 0) resetLocalVersions('code', source, 'Initial script');
       pushLocalVersion('code', result.code, prompt.slice(0, 64));
     }
-    // Note: editScene() already hot-swapped result.code into `tl` — do not
-    // overwrite modelUrl/inlineCode attributes here or Aether will clear `src`
-    // and trigger a redundant recompile.
+    // Note: when not synced to a rebuilt bridge GLB, editScene() already
+    // hot-swapped result.code into `tl` without overwriting inlineCode.
     batch(() => {
       if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
       if (cam.target) write('pinnedCameraTarget', cam.target);
@@ -2133,7 +2248,11 @@ async function runDirectEdit(prompt, selections, speedMode) {
       write('promptText', '');
     });
     setEditStep('Updated scene', 'done');
-    showToast('Scene updated via ' + cfg.label);
+    showToast(
+      read('bridgeConnected', false) && !syncedToBridge
+        ? 'Scene updated locally (bridge rebuild unavailable)'
+        : 'Scene updated via ' + cfg.label,
+    );
   } catch (err) {
     setEditStep('Failed', 'error');
     batch(() => {
@@ -2515,7 +2634,7 @@ export default {
       if (typeof receipt.undoDepth === 'number' && receipt.undoDepth >= 0) {
         localPatchUndoDepth = receipt.undoDepth;
         const versions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
-        write('canUndo', versions.findIndex((v) => v && v.active) > 0 || localPatchUndoDepth > 0);
+        write('canUndo', Boolean(resolveUndoTargetId(versions)) || localPatchUndoDepth > 0);
       }
       if (pendingEditPromise) {
         const pending = pendingEditPromise;
@@ -2679,43 +2798,72 @@ export default {
       write('historyOpen', false);
       if (!versionId) return;
       if (!read('bridgeConnected', false)) {
-        const idx = localVersions.findIndex((v) => v.id === versionId);
-        if (idx < 0) return;
-        const rec = localVersions[idx];
-        const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
-        if (rec.kind === 'code' && typeof rec.code === 'string') {
+        const rec = localVersions.find((v) => v.id === versionId);
+        if (!rec) return;
+        const targetPatches = Array.isArray(rec.patches) ? rec.patches : [];
+        const targetKeys = targetPatches.map((p) => JSON.stringify(p));
+        const prevKeys = activeLocalPatches;
+        const sameBase = rec.baseCode === activeLocalBaseCode;
+        const isPrefix = (shorter, longer) =>
+          shorter.length <= longer.length && shorter.every((v, i) => v === longer[i]);
+
+        const reloadBaseAndReplay = async (codeStr) => {
           cancelSafetyReveal();
           const cam = captureLiveCamera();
-          activeDirectSource = rec.code;
+          activeDirectSource = codeStr;
           const tl = document.querySelector('three-live');
           if (tl && typeof tl.executeScript === 'function') {
             if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
-            await tl.executeScript(rec.code);
+            await tl.executeScript(codeStr);
+            localPatchUndoDepth = 0;
+            for (const p of targetPatches) {
+              const r = await dispatchSceneEdit({...p, autoAccept: true});
+              if (!r || !r.applied) break;
+            }
           } else {
-            write('inlineCode', rec.code);
+            localPatchUndoDepth = 0;
+            queuedReplayPatches = targetPatches.slice();
+            write('inlineCode', codeStr);
           }
-          localPatchUndoDepth = 0;
           batch(() => {
             if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
             if (cam.target) write('pinnedCameraTarget', cam.target);
           });
-          syncLocalVersionsUi(rec.id);
-          showToast('Restored ' + rec.id);
-        } else if (rec.kind === 'patch' && curIdx > idx && localPatchUndoDepth > 0) {
-          const stepsBack = Math.min(curIdx - idx, localPatchUndoDepth);
-          for (let i = 0; i < stepsBack; i++) {
-            await dispatchSceneEdit({op: 'undo'});
+        };
+
+        if (sameBase) {
+          if (isPrefix(targetKeys, prevKeys) && localPatchUndoDepth >= prevKeys.length - targetKeys.length) {
+            const stepsBack = prevKeys.length - targetKeys.length;
+            for (let i = 0; i < stepsBack; i++) {
+              await dispatchSceneEdit({op: 'undo'});
+            }
+          } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth === prevKeys.length) {
+            for (let i = prevKeys.length; i < targetPatches.length; i++) {
+              const r = await dispatchSceneEdit({...targetPatches[i], autoAccept: true});
+              if (!r || !r.applied) break;
+            }
+          } else if (localPatchUndoDepth >= prevKeys.length) {
+            while (localPatchUndoDepth > 0) {
+              const r = await dispatchSceneEdit({op: 'undo'});
+              if (!r || !r.applied) break;
+            }
+            for (const p of targetPatches) {
+              const r = await dispatchSceneEdit({...p, autoAccept: true});
+              if (!r || !r.applied) break;
+            }
+          } else if (typeof rec.baseCode === 'string') {
+            await reloadBaseAndReplay(rec.baseCode);
           }
-          localVersions = localVersions.slice(0, curIdx - stepsBack + 1);
-          syncLocalVersionsUi(localVersions[localVersions.length - 1].id);
-          showToast('Reverted to ' + localVersions[localVersions.length - 1].id);
+        } else if (typeof rec.baseCode === 'string') {
+          await reloadBaseAndReplay(rec.baseCode);
         }
+        activeLocalBaseCode = rec.baseCode;
+        activeLocalPatches = targetKeys;
+        syncLocalVersionsUi(rec.id);
+        showToast('Restored ' + rec.id);
         return;
       }
       const base = normalizeBaseUrl(read('bridgeUrl', ''));
-      const prevVersions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
-      const curIdx = prevVersions.findIndex((v) => v.active);
-      const targetIdx = prevVersions.findIndex((v) => v.id === versionId);
       const prevUrl = String(read('modelUrl', ''));
       isRestoringVersion = true;
       try {
@@ -2767,26 +2915,21 @@ export default {
   'studio.undoVersion': {
     run: async () => {
       write('historyOpen', false);
-      if (!read('bridgeConnected', false)) {
-        const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
-        if (curIdx > 0 && localVersions[curIdx].kind === 'patch' && localPatchUndoDepth > 0) {
-          try {
-            await dispatchSceneEdit({op: 'undo'});
-            localVersions.pop();
-            syncLocalVersionsUi(localVersions[localVersions.length - 1].id);
-            showToast('Undid last patch');
-          } catch (err) {
-            showToast('Undo failed: ' + (err && err.message ? err.message : String(err)));
-          }
-          return;
-        }
-      }
       const versions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
-      const idx = versions.findIndex((v) => v.active);
-      if (idx > 0 && versions[idx - 1]) {
+      const targetId = resolveUndoTargetId(versions);
+      if (targetId) {
         const fn = aether() && aether().host;
         if (typeof fn === 'function') {
-          fn('studio.restoreVersion', {versionId: versions[idx - 1].id});
+          fn('studio.restoreVersion', {versionId: targetId});
+        }
+        return;
+      }
+      if (!read('bridgeConnected', false) && localPatchUndoDepth > 0) {
+        try {
+          await dispatchSceneEdit({op: 'undo'});
+          showToast('Undid last patch');
+        } catch (err) {
+          showToast('Undo failed: ' + (err && err.message ? err.message : String(err)));
         }
       }
     },

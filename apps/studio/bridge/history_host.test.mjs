@@ -1,0 +1,545 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createBridgeServer} from './server.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STUDIO_ROOT = path.resolve(__dirname, '..');
+const WEB_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'web.ts');
+const ANDROID_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'android.kt');
+const IOS_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'ios.swift');
+
+function makeMinimalGlb(gltfObj) {
+  let json = Buffer.from(JSON.stringify(gltfObj), 'utf8');
+  const pad = (4 - (json.length % 4)) % 4;
+  if (pad) json = Buffer.concat([json, Buffer.alloc(pad, 0x20)]);
+  const total = 12 + 8 + json.length;
+  const header = Buffer.alloc(20);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(total, 8);
+  header.writeUInt32LE(json.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16);
+  return Buffer.concat([header, json]);
+}
+
+async function startServer(opts) {
+  const bridge = createBridgeServer(opts);
+  await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
+  const {port} = bridge.server.address();
+  return {
+    bridge,
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => {
+      bridge.server.closeAllConnections?.();
+      return new Promise((resolve) => bridge.server.close(resolve));
+    },
+  };
+}
+
+/**
+ * Loads `apps/studio/src/host_functions/web.ts` in an isolated Node environment
+ * with mock Aether state store, `<three-live>` viewer, and Direct LLM bundle.
+ */
+async function createWebHostHarness(opts = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-web-host-test-'));
+  const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const jsSrc = rawSrc
+    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
+    .replace(/\}\s*satisfies\s+HostFunctions;\s*$/, '};\n');
+  const modPath = path.join(tmpDir, 'web_host.mjs');
+  fs.writeFileSync(modPath, jsSrc, 'utf8');
+
+  const state = new Map();
+  const storage = new Map();
+  const editLog = [];
+  const executedScripts = [];
+  let undoStack = [];
+  let hosts = null;
+
+  const mockViewer = {
+    attrs: new Map(),
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    },
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    },
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    },
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    },
+    getCameraOrbit() {
+      return {theta: 0.5, phi: 1.1, radius: 5};
+    },
+    getCameraTarget() {
+      return {x: 0, y: 0, z: 0};
+    },
+    async executeScript(code) {
+      executedScripts.push(code);
+      undoStack = [];
+    },
+  };
+
+  function dispatchPendingEdit(payloadStr) {
+    const parsed = JSON.parse(payloadStr);
+    editLog.push(parsed);
+    if (parsed.op === 'undo') {
+      if (undoStack.length > 0) undoStack.pop();
+    } else {
+      undoStack.push(parsed);
+    }
+    const receipt = {
+      op: parsed.op,
+      applied: true,
+      undoDepth: undoStack.length,
+    };
+    queueMicrotask(() => {
+      hosts['studio.onEditResult'].run({args: receipt});
+    });
+  }
+
+  const aetherApi = {
+    read(k) {
+      return state.get(k);
+    },
+    write(k, v) {
+      state.set(k, v);
+      if (k === 'editRevision') {
+        const payload = state.get('editPayload');
+        if (typeof payload === 'string' && payload) {
+          dispatchPendingEdit(payload);
+        }
+      }
+    },
+    batch(fn) {
+      fn();
+    },
+    host(name, args = {}) {
+      if (!hosts || !hosts[name]) {
+        throw new Error(`Unknown host function: ${name}`);
+      }
+      return hosts[name].run({args});
+    },
+    device: {
+      showFilePicker: opts.showFilePicker || (async () => []),
+    },
+  };
+
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    location: globalThis.location,
+    MutationObserver: globalThis.MutationObserver,
+    EventSource: globalThis.EventSource,
+    fetch: globalThis.fetch,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  };
+
+  const activeTimers = new Set();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...rest);
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return realClearTimeout(id);
+  };
+
+  const realFetch = globalThis.fetch;
+  const llmReplies = opts.llmReplies ? opts.llmReplies.slice() : [];
+  const nextEditCodes = opts.editCodes ? opts.editCodes.slice() : [];
+
+  const win = {
+    Aether: aetherApi,
+    location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/', search: '', hash: ''},
+    addEventListener() {},
+    removeEventListener() {},
+    open() {},
+    ThreeLiveBundle: {
+      createAIChatProvider() {
+        return {
+          async complete() {
+            const reply = llmReplies.shift();
+            if (reply === undefined) throw new Error('No mocked LLM reply queued');
+            return reply;
+          },
+        };
+      },
+      async editScene(_tl, prompt, {source}) {
+        const nextCode = nextEditCodes.shift();
+        const code = nextCode !== undefined ? nextCode : `${source}\n// edited: ${prompt}\n`;
+        executedScripts.push(code);
+        undoStack = [];
+        return {applied: true, code};
+      },
+    },
+  };
+
+  globalThis.window = win;
+  globalThis.location = win.location;
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  globalThis.document = {
+    querySelector(sel) {
+      return sel === 'three-live' ? mockViewer : null;
+    },
+    getElementById(id) {
+      return id === 'studio_viewport' ? mockViewer : null;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    body: {appendChild() {}},
+    createElement() {
+      return {click() {}, remove() {}};
+    },
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.EventSource = class {
+    close() {}
+  };
+  if (opts.fetchWrapper) {
+    globalThis.fetch = (url, init) => opts.fetchWrapper(url, init, realFetch);
+  }
+
+  const mod = await import(pathToFileURL(modPath).href);
+  hosts = mod.default;
+
+  return {
+    hosts,
+    state,
+    editLog,
+    executedScripts,
+    mockViewer,
+    getUndoStack: () => undoStack.slice(),
+    setUndoDepth: (n) => {
+      undoStack = Array.from({length: n}, (_, i) => ({op: 'stub', i}));
+    },
+    cleanup() {
+      for (const id of activeTimers) realClearTimeout(id);
+      activeTimers.clear();
+      for (const [k, v] of Object.entries(prevGlobals)) {
+        if (v === undefined) delete globalThis[k];
+        else globalThis[k] = v;
+      }
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    },
+  };
+}
+
+test('web.ts offline branched history keeps sibling branches, follows parentId on Undo, and replays patches on restore', async () => {
+  const h = await createWebHostHarness({
+    llmReplies: [
+      JSON.stringify({op: 'remove', target: 'Chair_A', summary: 'drop Chair_A'}),
+      JSON.stringify({op: 'remove', target: 'Chair_B', summary: 'drop Chair_B'}),
+    ],
+    editCodes: ['// v4 rewritten script\nconst v = 4;\n'],
+  });
+  try {
+    // Load initial .js script offline -> v1 (root, parentId: null)
+    h.state.set('bridgeConnected', false);
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-test');
+    h.state.set('editSpeedMode', 'auto');
+    h.state.set('hasModel', true);
+
+    const fileV1 = {
+      name: 'room.js',
+      async text() {
+        return '// v1 base script\nconst v = 1;\n';
+      },
+    };
+    globalThis.window.Aether.device.showFilePicker = async () => ({
+      status: 'picked',
+      files: [{name: 'room.js', file: fileV1}],
+    });
+    const prevCreateObjUrl = URL.createObjectURL;
+    URL.createObjectURL = () => 'blob:mock-room';
+    try {
+      await h.hosts['studio.pickFiles'].run({args: {mode: 'source'}});
+    } finally {
+      URL.createObjectURL = prevCreateObjUrl;
+    }
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.equal(h.state.get('canUndo'), false);
+    assert.equal(h.state.get('versions')[0].parentId, null);
+
+    // Branch A: Tier 1 fast patch (v1 -> v2)
+    h.state.set('selections', [{mesh: 'Chair_A', hitX: 0, hitY: 0, hitZ: 0}]);
+    h.state.set('promptText', 'remove Chair_A');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.equal(h.state.get('canUndo'), true);
+    assert.equal(h.state.get('versions').find((v) => v.id === 'v2').parentId, 'v1');
+    assert.equal(h.getUndoStack().length, 1);
+
+    // Restore v1 -> undoes Chair_A patch AND preserves v2 in history
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v1'}});
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.equal(h.state.get('canUndo'), false);
+    assert.equal(h.getUndoStack().length, 0);
+    assert.deepEqual(
+      h.state.get('versions').map((v) => v.id),
+      ['v1', 'v2'],
+    );
+
+    // Branch B: Tier 1 fast patch from v1 (v1 -> v3, sibling of v2)
+    h.state.set('selections', [{mesh: 'Chair_B', hitX: 0, hitY: 0, hitZ: 0}]);
+    h.state.set('promptText', 'remove Chair_B');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+    assert.deepEqual(
+      h.state.get('versions').map((v) => ({id: v.id, parentId: v.parentId})),
+      [
+        {id: 'v1', parentId: null},
+        {id: 'v2', parentId: 'v1'},
+        {id: 'v3', parentId: 'v1'},
+      ],
+    );
+
+    // Undo from v3 must restore parentId (v1), NOT linear predecessor (v2), and NOT pop v3!
+    await h.hosts['studio.undoVersion'].run({});
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.equal(h.getUndoStack().length, 0);
+    assert.deepEqual(
+      h.state.get('versions').map((v) => v.id),
+      ['v1', 'v2', 'v3'],
+    );
+
+    // Forward restore to v2 replays Chair_A patch
+    h.editLog.length = 0;
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v2'}});
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['remove:Chair_A'],
+    );
+
+    // Cross-branch restore v2 -> v3 undoes Chair_A and replays Chair_B
+    h.editLog.length = 0;
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v3'}});
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['undo:', 'remove:Chair_B'],
+    );
+
+    // Tier 2 full edit from v3 -> v4 (parentId: v3), then Undo restores v3 (reloads v1 base + replays Chair_B)
+    h.state.set('editSpeedMode', 'full');
+    h.state.set('promptText', 'rewrite entire room');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v4');
+    assert.equal(h.state.get('versions').find((v) => v.id === 'v4').parentId, 'v3');
+
+    h.editLog.length = 0;
+    h.executedScripts.length = 0;
+    await h.hosts['studio.undoVersion'].run({});
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+    assert.match(h.executedScripts[0], /v1 base script/);
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['remove:Chair_B'],
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('web.ts Tier 2 Direct edit persists via POST /project/files?rebuild=1 and clears stale modelUrl on fallback', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-tier2-bridge-'));
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// v1 bridge script\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 1}}}));
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const src = fs.readFileSync(args[1], 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{src}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
+`,
+  );
+
+  let failUploads = false;
+  const srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+  const h = await createWebHostHarness({
+    editCodes: ['// v2 persisted script\n', '// v3 local fallback script\n'],
+    fetchWrapper: (url, init, realFetch) => {
+      if (failUploads && String(url).includes('/project/files?rebuild=1')) {
+        return Promise.resolve(new Response('{"error":"build failed"}', {status: 500}));
+      }
+      return realFetch(url, init);
+    },
+  });
+  try {
+    h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v1'; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(h.state.get('bridgeConnected'), true);
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-test');
+    h.state.set('editSpeedMode', 'full');
+    h.state.set('promptText', 'update facade trim');
+    await h.hosts['studio.sendEdit'].run({});
+
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.match(String(h.state.get('modelUrl')), /\/versions\/v2\/model\.glb$/);
+    const v2 = h.state.get('versions').find((v) => v.id === 'v2');
+    assert.equal(v2.summary, 'update facade trim');
+    assert.equal(v2.parentId, 'v1');
+    assert.match(fs.readFileSync(path.join(projectDir, 'scene.js'), 'utf8'), /v2 persisted script/);
+
+    // Simulate bridge rebuild failure on a subsequent Tier 2 edit -> clears stale modelUrl so restoring v1 reloads cleanly
+    failUploads = true;
+    h.state.set('promptText', 'fallback edit');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('modelUrl'), '');
+
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v1'}});
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.match(String(h.state.get('modelUrl')), /\/versions\/v1\/model\.glb$/);
+  } finally {
+    h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('web.ts bridge GLB-only branched restore replays sibling pendingPatches forward/backward and follows parentId on Undo', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-glb-branch-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  const h = await createWebHostHarness({
+    llmReplies: [
+      JSON.stringify({op: 'remove', target: 'Lamp_A', summary: 'drop Lamp_A'}),
+      JSON.stringify({op: 'remove', target: 'Lamp_B', summary: 'drop Lamp_B'}),
+    ],
+  });
+  try {
+    h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v1'; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(h.state.get('bridgeConnected'), true);
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-test');
+    h.state.set('editSpeedMode', 'fast');
+
+    // v1 -> v2 (Lamp_A)
+    h.state.set('promptText', 'remove Lamp_A');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+
+    // Restore v1 (undo Lamp_A)
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v1'}});
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.equal(h.getUndoStack().length, 0);
+
+    // v1 -> v3 (Lamp_B)
+    h.state.set('promptText', 'remove Lamp_B');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+    assert.equal(h.state.get('versions').find((v) => v.id === 'v3').parentId, 'v1');
+
+    // Cross-branch backward restore v3 -> v2 (same glbUrl): undoes Lamp_B, replays Lamp_A
+    h.editLog.length = 0;
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v2'}});
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['undo:', 'remove:Lamp_A'],
+    );
+
+    // Cross-branch forward restore v2 -> v3 (same glbUrl): undoes Lamp_A, replays Lamp_B
+    h.editLog.length = 0;
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v3'}});
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['undo:', 'remove:Lamp_B'],
+    );
+
+    // Undo on v3 restores v1 (parentId), NOT v2!
+    h.editLog.length = 0;
+    await h.hosts['studio.undoVersion'].run({});
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.deepEqual(
+      h.editLog.map((e) => `${e.op}:${e.target || ''}`),
+      ['undo:'],
+    );
+  } finally {
+    h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('Web, Android, and iOS host implementations maintain History + Undo + Tier 2 Bridge sync parity', () => {
+  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+
+  for (const [label, src] of [
+    ['web.ts', webSrc],
+    ['android.kt', androidSrc],
+    ['ios.swift', iosSrc],
+  ]) {
+    assert.match(src, /resolveUndoTargetId/, `${label} must implement parent-aware resolveUndoTargetId`);
+    assert.match(src, /\/project\/files\?rebuild=1/, `${label} must persist Tier 2 edits via /project/files?rebuild=1`);
+    assert.match(src, /activeLocalBaseCode/, `${label} must track activeLocalBaseCode for offline restores`);
+    assert.match(src, /parentId/, `${label} must preserve parentId on version entries`);
+  }
+
+  // Ensure none of the platforms destructively pop or truncate localVersions on undo/restore/branch
+  assert.doesNotMatch(webSrc, /localVersions\.pop\(/, 'web.ts must not destructively pop localVersions on undo');
+  assert.doesNotMatch(androidSrc, /localVersions\.removeAt\(/, 'android.kt must not truncate localVersions');
+  assert.doesNotMatch(iosSrc, /localVersions\.removeSubrange\(/, 'ios.swift must not truncate localVersions');
+  // Ensure iOS uses deterministic JSON key sorting for patch prefix comparisons
+  assert.match(iosSrc, /\.sortedKeys/, 'ios.swift stringifyJson must use .sortedKeys for deterministic patch prefix matching');
+});

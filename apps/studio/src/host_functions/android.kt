@@ -167,9 +167,12 @@ object AppHostFunctions {
   private data class LocalVersion(
     val id: String,
     val label: String,
+    val parentId: String?,
     val summary: String,
     val kind: String, // "code" | "patch"
     val code: String? = null,
+    val baseCode: String? = null,
+    val patchJsons: List<String> = emptyList(),
   )
 
   private class PendingEdit(val revision: Int) {
@@ -190,6 +193,8 @@ object AppHostFunctions {
   private val localPatchUndoDepth = AtomicInteger(0)
   private val localNextVersion = AtomicInteger(1)
   private val localVersions = mutableListOf<LocalVersion>()
+  private var activeLocalBaseCode: String? = null
+  private val activeLocalPatchJsons = mutableListOf<String>()
   private val queuedReplayPatches = mutableListOf<JSONObject>()
   private val activeBridgePendingPatches = mutableListOf<String>()
   private val replayingPatches = AtomicBoolean(false)
@@ -411,7 +416,7 @@ object AppHostFunctions {
       if (depth != null && depth >= 0) {
         localPatchUndoDepth.set(depth)
         postState(store) { s ->
-          val canUndo = activeVersionIndex(readJsonArray(s, "versions")) > 0 || depth > 0
+          val canUndo = resolveUndoTargetId(readJsonArray(s, "versions")).isNotEmpty() || depth > 0
           s.setState("canUndo", canUndo.toString())
         }
       }
@@ -442,16 +447,14 @@ object AppHostFunctions {
       postState(store) { it.setState("historyOpen", "false") }
       io.execute {
         val versions = readJsonArray(store, "versions")
-        var activeIdx = -1
-        for (i in 0 until versions.length()) {
-          if (versions.optJSONObject(i)?.optBoolean("active") == true) {
-            activeIdx = i
-            break
-          }
+        val targetId = resolveUndoTargetId(versions)
+        if (targetId.isNotEmpty()) {
+          restoreVersion(store, targetId)
+          return@execute
         }
-        if (activeIdx > 0) {
-          val prevId = versions.optJSONObject(activeIdx - 1)?.optString("id") ?: return@execute
-          restoreVersion(store, prevId)
+        if (!readBool(store, "bridgeConnected", false) && localPatchUndoDepth.get() > 0) {
+          val ok = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.isSuccess
+          if (ok) showToast(store, "Undid last patch")
         }
       }
       null
@@ -874,6 +877,29 @@ object AppHostFunctions {
       if (versions.optJSONObject(i)?.optBoolean("active") == true) return i
     }
     return -1
+  }
+
+  private fun resolveUndoTargetId(versions: JSONArray): String {
+    val idx = activeVersionIndex(versions)
+    if (idx < 0) return ""
+    val cur = versions.optJSONObject(idx) ?: return ""
+    if (cur.has("parentId")) {
+      if (!cur.isNull("parentId")) {
+        val explicitParent = cur.optString("parentId", "").trim()
+        if (explicitParent.isNotEmpty()) {
+          for (i in 0 until versions.length()) {
+            if (versions.optJSONObject(i)?.optString("id") == explicitParent) {
+              return explicitParent
+            }
+          }
+        }
+      }
+      return ""
+    }
+    if (idx > 0) {
+      return versions.optJSONObject(idx - 1)?.optString("id", "") ?: ""
+    }
+    return ""
   }
 
   private fun formatVersionDisplayLabel(label: String, summary: String): String {
@@ -1424,22 +1450,31 @@ object AppHostFunctions {
       )
     }
     val versions = JSONArray()
-    var activeIdx = -1
     val rawVersions = project.optJSONArray("versions") ?: JSONArray()
     for (i in 0 until rawVersions.length()) {
       val v = rawVersions.optJSONObject(i) ?: continue
       val active = v.optBoolean("active")
-      if (active) activeIdx = i
       val glb = v.optString("glbUrl", "")
+      val parentVal: Any =
+        if (v.has("parentId")) {
+          if (v.isNull("parentId")) JSONObject.NULL
+          else v.optString("parentId", "").trim().ifEmpty { JSONObject.NULL }
+        } else if (i > 0) {
+          rawVersions.optJSONObject(i - 1)?.optString("id", "")?.ifEmpty { null } ?: JSONObject.NULL
+        } else {
+          JSONObject.NULL
+        }
       versions.put(
         JSONObject()
           .put("id", v.optString("id"))
           .put("label", v.optString("label", v.optString("id")))
+          .put("parentId", parentVal)
           .put("summary", v.optString("summary", ""))
           .put("glbUrl", if (glb.isNotEmpty()) apiUrl(base, glb) else "")
           .put("active", active)
       )
     }
+    val canUndoByVersion = resolveUndoTargetId(versions).isNotEmpty()
     val rawGlb = project.optString("glbUrl", "")
     val resolvedGlb = if (rawGlb.isNotEmpty()) apiUrl(base, rawGlb) else ""
     val cam = project.optJSONObject("camera")
@@ -1467,7 +1502,7 @@ object AppHostFunctions {
       s.setState("activeVersionId", activeVersionId)
       s.setState("activeVersionLabel", activeVersionLabel)
       s.setState("historyOpen", "false")
-      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
+      s.setState("canUndo", (canUndoByVersion || localPatchUndoDepth.get() > 0).toString())
       val checks = project.optJSONObject("checks")
       if (checks != null) {
         s.setState("hasChecks", "true")
@@ -1591,22 +1626,40 @@ object AppHostFunctions {
       )
     }
     val versions = JSONArray()
-    var activeIdx = -1
     val rawVersions = project.optJSONArray("versions") ?: JSONArray()
     for (i in 0 until rawVersions.length()) {
       val v = rawVersions.optJSONObject(i) ?: continue
       val active = v.optBoolean("active")
-      if (active) activeIdx = i
       val glb = v.optString("glbUrl", "")
+      val parentVal: Any =
+        if (v.has("parentId")) {
+          if (v.isNull("parentId")) JSONObject.NULL
+          else v.optString("parentId", "").trim().ifEmpty { JSONObject.NULL }
+        } else if (i > 0) {
+          rawVersions.optJSONObject(i - 1)?.optString("id", "")?.ifEmpty { null } ?: JSONObject.NULL
+        } else {
+          JSONObject.NULL
+        }
       versions.put(
         JSONObject()
           .put("id", v.optString("id"))
           .put("label", v.optString("label", v.optString("id")))
+          .put("parentId", parentVal)
           .put("summary", v.optString("summary", ""))
           .put("glbUrl", if (glb.isNotEmpty()) apiUrl(base, glb) else "")
           .put("active", active)
       )
     }
+    val currentPending = project.optJSONArray("pendingPatches")
+    synchronized(activeBridgePendingPatches) {
+      activeBridgePendingPatches.clear()
+      if (currentPending != null) {
+        for (i in 0 until currentPending.length()) {
+          currentPending.optJSONObject(i)?.let { activeBridgePendingPatches.add(it.toString()) }
+        }
+      }
+    }
+    val canUndoByVersion = resolveUndoTargetId(versions).isNotEmpty()
     postState(store) { s ->
       s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
       project.optInt("meshCount", 0).takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
@@ -1622,7 +1675,7 @@ object AppHostFunctions {
       s.setState("activeVersionId", activeVersionId)
       s.setState("activeVersionLabel", activeVersionLabel)
       s.setState("historyOpen", "false")
-      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
+      s.setState("canUndo", (canUndoByVersion || localPatchUndoDepth.get() > 0).toString())
     }
   }
 
@@ -1734,22 +1787,28 @@ object AppHostFunctions {
 
   private fun syncLocalVersionsUi(store: StateStore, activeId: String) {
     val arr = JSONArray()
-    var activeIdx = -1
     synchronized(localVersions) {
-      localVersions.forEachIndexed { idx, v ->
-        val active = v.id == activeId
-        if (active) activeIdx = idx
-        arr.put(JSONObject().put("id", v.id).put("label", v.label).put("summary", v.summary).put("glbUrl", "").put("active", active))
+      localVersions.forEach { v ->
+        arr.put(
+          JSONObject()
+            .put("id", v.id)
+            .put("label", v.label)
+            .put("parentId", v.parentId ?: JSONObject.NULL)
+            .put("summary", v.summary)
+            .put("glbUrl", "")
+            .put("active", v.id == activeId)
+        )
       }
     }
     val (historyItems, activeVersionLabel) = buildHistoryState(arr, activeId)
+    val canUndo = resolveUndoTargetId(arr).isNotEmpty() || localPatchUndoDepth.get() > 0
     postState(store) { s ->
       s.setState("versions", arr.toString())
       s.setState("historyItems", historyItems.toString())
       s.setState("activeVersionId", activeId)
       s.setState("activeVersionLabel", activeVersionLabel)
       s.setState("historyOpen", "false")
-      s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
+      s.setState("canUndo", canUndo.toString())
     }
   }
 
@@ -1759,22 +1818,99 @@ object AppHostFunctions {
       localNextVersion.set(1)
       localPatchUndoDepth.set(0)
       localVersions.clear()
+      activeLocalBaseCode = code
+      activeLocalPatchJsons.clear()
       id = "v${localNextVersion.getAndIncrement()}"
-      localVersions.add(LocalVersion(id, id, summary, kind, code))
+      localVersions.add(
+        LocalVersion(
+          id = id,
+          label = id,
+          parentId = null,
+          summary = summary,
+          kind = kind,
+          code = code,
+          baseCode = code,
+          patchJsons = emptyList(),
+        )
+      )
     }
     syncLocalVersionsUi(store, id)
   }
 
-  private fun pushLocalVersion(store: StateStore, kind: String, code: String?, summary: String) {
+  private fun pushLocalVersion(
+    store: StateStore,
+    kind: String,
+    code: String?,
+    summary: String,
+    patchJson: String? = null,
+  ) {
     val id: String
     synchronized(localVersions) {
-      val curId = readStr(store, "activeVersionId", "")
-      val idx = localVersions.indexOfFirst { it.id == curId }
-      if (idx >= 0 && idx < localVersions.size - 1) {
-        while (localVersions.size > idx + 1) localVersions.removeAt(localVersions.lastIndex)
+      if (localVersions.isEmpty()) {
+        localNextVersion.set(1)
+        val rootId = "v${localNextVersion.getAndIncrement()}"
+        val rootBase = if (kind == "code") code else null
+        localVersions.add(
+          LocalVersion(
+            id = rootId,
+            label = rootId,
+            parentId = null,
+            summary = if (kind == "code") summary.take(72) else "Initial model",
+            kind = kind,
+            code = rootBase,
+            baseCode = rootBase,
+            patchJsons = emptyList(),
+          )
+        )
+        if (kind == "patch" && patchJson != null) {
+          id = "v${localNextVersion.getAndIncrement()}"
+          localVersions.add(
+            LocalVersion(
+              id = id,
+              label = id,
+              parentId = rootId,
+              summary = summary.take(72),
+              kind = "patch",
+              code = null,
+              baseCode = rootBase,
+              patchJsons = listOf(patchJson),
+            )
+          )
+          activeLocalBaseCode = rootBase
+          activeLocalPatchJsons.clear()
+          activeLocalPatchJsons.add(patchJson)
+        } else {
+          id = rootId
+          activeLocalBaseCode = rootBase
+          activeLocalPatchJsons.clear()
+        }
+      } else {
+        val curId = readStr(store, "activeVersionId", "")
+        val parent = localVersions.firstOrNull { it.id == curId } ?: localVersions.lastOrNull()
+        id = "v${localNextVersion.getAndIncrement()}"
+        val baseCode = if (kind == "code") code else parent?.baseCode
+        val patches =
+          if (kind == "code") emptyList()
+          else buildList {
+            parent?.patchJsons?.let { addAll(it) }
+            if (patchJson != null) add(patchJson)
+          }
+        localVersions.add(
+          LocalVersion(
+            id = id,
+            label = id,
+            parentId = parent?.id,
+            summary = summary.take(72),
+            kind = kind,
+            code = if (kind == "code") baseCode else null,
+            baseCode = baseCode,
+            patchJsons = patches,
+          )
+        )
+        activeLocalBaseCode = baseCode
+        activeLocalPatchJsons.clear()
+        activeLocalPatchJsons.addAll(patches)
       }
-      id = "v${localNextVersion.getAndIncrement()}"
-      localVersions.add(LocalVersion(id, id, summary.take(72), kind, code))
     }
     syncLocalVersionsUi(store, id)
   }
@@ -1953,12 +2089,12 @@ object AppHostFunctions {
                 if (!synced) {
                   postState(store) { s ->
                     val canUndo =
-                      activeVersionIndex(readJsonArray(s, "versions")) > 0 || localPatchUndoDepth.get() > 0
+                      resolveUndoTargetId(readJsonArray(s, "versions")).isNotEmpty() || localPatchUndoDepth.get() > 0
                     s.setState("canUndo", canUndo.toString())
                   }
                 }
               } else {
-                pushLocalVersion(store, "patch", null, summary)
+                pushLocalVersion(store, "patch", null, summary, patch.toString())
               }
               if (patch.optString("op") == "remove") {
                 val removed = mutableSetOf<String>()
@@ -1996,20 +2132,71 @@ object AppHostFunctions {
         }
         val updated = extractJsBlock(callDirectLlm(store, tier2SystemPrompt, userMsg))
         if (updated.isBlank()) error("Model returned an empty script")
-        if (!connected) {
-          synchronized(localVersions) { if (localVersions.isEmpty()) localVersions.add(LocalVersion("v${localNextVersion.getAndIncrement()}", "v1", "Initial script", "code", source)) }
+        localPatchUndoDepth.set(0)
+        var syncedToBridge = false
+        if (connected) {
+          setEditStep(store, "Saving updated script to bridge...", "running")
+          val targetPath = readStr(store, "entryFile", "").trim().ifEmpty { "scene.js" }
+          val targetName = targetPath.substringAfterLast('/').ifEmpty { "scene.js" }
+          runCatching {
+            val payload =
+              JSONObject()
+                .put("rebuild", true)
+                .put("summary", prompt.take(72))
+                .put(
+                  "files",
+                  JSONArray()
+                    .put(
+                      JSONObject()
+                        .put("path", targetPath)
+                        .put("name", targetName)
+                        .put("kind", "source")
+                        .put("content", updated)
+                        .put("activate", true)
+                    ),
+                )
+            val (upCode, upText) =
+              httpRequest(
+                "POST",
+                apiUrl(base, "/project/files?rebuild=1"),
+                mapOf("Content-Type" to "application/json"),
+                payload.toString().toByteArray(StandardCharsets.UTF_8),
+              )
+            if (upCode in 200..299) {
+              val proj = JSONObject(upText).optJSONObject("project")
+              if (proj != null) {
+                applyProject(store, proj, base, preserveView = true)
+                syncedToBridge = true
+              }
+            }
+          }
+        } else {
+          if (synchronized(localVersions) { localVersions.isEmpty() }) {
+            resetLocalVersions(store, "code", source, "Initial script")
+          }
           pushLocalVersion(store, "code", updated, prompt.take(64))
         }
-        localPatchUndoDepth.set(0)
-        postState(store) { s ->
-          s.setState("modelUrl", "")
-          s.setState("inlineCode", updated)
-          s.setState("hasModel", "true")
-          s.setState("isEditing", "false")
-          s.setState("promptText", "")
+        if (!syncedToBridge) {
+          postState(store) { s ->
+            s.setState("modelUrl", "")
+            s.setState("inlineCode", updated)
+            s.setState("hasModel", "true")
+            s.setState("isEditing", "false")
+            s.setState("promptText", "")
+          }
+        } else {
+          postState(store) { s ->
+            s.setState("hasModel", "true")
+            s.setState("isEditing", "false")
+            s.setState("promptText", "")
+          }
         }
         setEditStep(store, "Updated scene", "done")
-        showToast(store, "Scene updated")
+        showToast(
+          store,
+          if (connected && !syncedToBridge) "Scene updated locally (bridge rebuild unavailable)"
+          else "Scene updated",
+        )
       }
       .onFailure { err ->
         setEditStep(store, "Failed", "error")
@@ -2137,58 +2324,75 @@ object AppHostFunctions {
   private fun restoreVersion(store: StateStore, versionId: String) {
     if (!readBool(store, "bridgeConnected", false)) {
       val rec: LocalVersion?
-      val curIdx: Int
-      val targetIdx: Int
-      val onlyPatchesBetween: Boolean
+      val prevBase: String?
+      val prevKeys: List<String>
       synchronized(localVersions) {
-        targetIdx = localVersions.indexOfFirst { it.id == versionId }
-        curIdx = localVersions.indexOfFirst { it.id == readStr(store, "activeVersionId", "") }
-        rec = if (targetIdx >= 0) localVersions[targetIdx] else null
-        onlyPatchesBetween =
-          targetIdx >= 0 && curIdx > targetIdx &&
-            (targetIdx + 1..curIdx).all { localVersions[it].kind == "patch" }
+        rec = localVersions.firstOrNull { it.id == versionId }
+        prevBase = activeLocalBaseCode
+        prevKeys = activeLocalPatchJsons.toList()
       }
       if (rec == null) return
-      if (rec.kind == "code" && rec.code != null) {
+      val targetKeys = rec.patchJsons
+      val sameBase = rec.baseCode == prevBase
+      fun isPrefix(shorter: List<String>, longer: List<String>): Boolean =
+        shorter.size <= longer.size && shorter.indices.all { shorter[it] == longer[it] }
+      fun reloadBaseAndReplay(targetCode: String) {
+        localPatchUndoDepth.set(0)
+        synchronized(queuedReplayPatches) {
+          queuedReplayPatches.clear()
+          for (raw in targetKeys) {
+            runCatching { JSONObject(raw) }.getOrNull()?.let { queuedReplayPatches.add(it) }
+          }
+        }
         val currentCode = readStr(store, "inlineCode", "")
-        if (currentCode == rec.code) {
-          val patchCount = if (curIdx > targetIdx) curIdx - targetIdx else 0
-          var undoneAll = false
-          if (onlyPatchesBetween && patchCount > 0 && localPatchUndoDepth.get() >= patchCount) {
-            repeat(patchCount) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
-            undoneAll = localPatchUndoDepth.get() == 0
-          }
-          if (!undoneAll) {
-            // Force Compose's LaunchedEffect(config.code) to re-run when inlineCode is unchanged.
-            localPatchUndoDepth.set(0)
-            postState(store) { it.setState("inlineCode", "") }
-            mainHandler.postDelayed({ store.setState("inlineCode", rec.code) }, 16L)
-          }
+        if (currentCode == targetCode) {
+          // Force Compose's LaunchedEffect(config.code) to re-run when inlineCode is unchanged.
+          postState(store) { it.setState("inlineCode", "") }
+          mainHandler.postDelayed({ store.setState("inlineCode", targetCode) }, 16L)
         } else {
-          localPatchUndoDepth.set(0)
-          postState(store) { it.setState("inlineCode", rec.code) }
+          postState(store) { it.setState("inlineCode", targetCode) }
         }
-        syncLocalVersionsUi(store, rec.id)
-        showToast(store, "Restored ${rec.id}")
-      } else if (rec.kind == "patch" && curIdx > targetIdx && localPatchUndoDepth.get() > 0) {
-        val steps = min(curIdx - targetIdx, localPatchUndoDepth.get())
-        repeat(steps) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
-        val activeId = synchronized(localVersions) {
-          while (localVersions.size > curIdx - steps + 1) localVersions.removeAt(localVersions.lastIndex)
-          localVersions.lastOrNull()?.id ?: ""
-        }
-        syncLocalVersionsUi(store, activeId)
-        showToast(store, "Reverted to $activeId")
       }
+      fun replayPatchJson(raw: String): Boolean {
+        val obj = runCatching { JSONObject(raw).put("autoAccept", true) }.getOrNull() ?: return false
+        val r = runCatching { dispatchSceneEdit(store, obj) }.getOrNull()
+        return r != null && r["applied"] == "true"
+      }
+
+      if (sameBase) {
+        val depth = localPatchUndoDepth.get()
+        if (isPrefix(targetKeys, prevKeys) && depth >= prevKeys.size - targetKeys.size) {
+          repeat(prevKeys.size - targetKeys.size) {
+            runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
+          }
+        } else if (isPrefix(prevKeys, targetKeys) && depth == prevKeys.size) {
+          for (i in prevKeys.size until targetKeys.size) {
+            if (!replayPatchJson(targetKeys[i])) break
+          }
+        } else if (depth >= prevKeys.size) {
+          while (localPatchUndoDepth.get() > 0) {
+            val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
+            if (r == null || r["applied"] != "true") break
+          }
+          for (raw in targetKeys) {
+            if (!replayPatchJson(raw)) break
+          }
+        } else if (rec.baseCode != null) {
+          reloadBaseAndReplay(rec.baseCode)
+        }
+      } else if (rec.baseCode != null) {
+        reloadBaseAndReplay(rec.baseCode)
+      }
+      synchronized(localVersions) {
+        activeLocalBaseCode = rec.baseCode
+        activeLocalPatchJsons.clear()
+        activeLocalPatchJsons.addAll(targetKeys)
+      }
+      syncLocalVersionsUi(store, rec.id)
+      showToast(store, "Restored ${rec.id}")
       return
     }
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-    val prevVersions = readJsonArray(store, "versions")
-    val curIdx = activeVersionIndex(prevVersions)
-    val targetIdx =
-      (0 until prevVersions.length()).firstOrNull {
-        prevVersions.optJSONObject(it)?.optString("id") == versionId
-      } ?: -1
     val prevUrl = readStr(store, "modelUrl", "")
     isRestoringVersion.set(true)
     try {
