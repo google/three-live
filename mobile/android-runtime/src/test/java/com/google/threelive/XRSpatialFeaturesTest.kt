@@ -465,6 +465,16 @@ class XRSpatialFeaturesTest {
     val sec = ExplodedView.parseSectionPlane("-z:0.2")
     assertTrue(sec.enabled)
     assertEquals(-0.2, sec.constant, 1e-6)
+    val bareY = ExplodedView.parseSectionPlane("y", doubleArrayOf(1.0, 3.5, -2.0))
+    assertTrue(bareY.enabled)
+    assertEquals(3.5, bareY.constant, 1e-6)
+    val bareNegZ = ExplodedView.parseSectionPlane("-z", doubleArrayOf(1.0, 3.5, -2.0))
+    assertTrue(bareNegZ.enabled)
+    assertEquals(2.0, bareNegZ.constant, 1e-6)
+    val smallScale = SpatialMeasure.computeVisualScale(0.4)
+    val largeScale = SpatialMeasure.computeVisualScale(30.0)
+    assertTrue(largeScale.barHalfThickness > smallScale.barHalfThickness * 10.0)
+    assertTrue(largeScale.labelCharHeight > smallScale.labelCharHeight * 10.0)
 
     f.sectionPlaneSpec = "interactive"
     f.setExplode(1.0, "slider")

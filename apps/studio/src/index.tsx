@@ -128,6 +128,9 @@ export default function StudioApp() {
   const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
   const [explode, setExplode] = useState(0);
   const [explodeLabel, setExplodeLabel] = useState('0%');
+  const [sectionAxis, setSectionAxis] = useState('none');
+  const [sectionOffset, setSectionOffset] = useState(0.5);
+  const [sectionOffsetLabel, setSectionOffsetLabel] = useState('50%');
   const [sectionPlane, setSectionPlane] = useState('none');
   const [spatialMeasure, setSpatialMeasure] = useState('none');
   const [xrMode, setXrMode] = useState('none');
@@ -719,22 +722,38 @@ export default function StudioApp() {
                     />
                   </VStack>
 
-                  <VStack style={{gap: '4px', width: '100%'}}>
+                  <VStack style={{gap: '6px', width: '100%'}}>
                     <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Section cut</Text>
                     <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
-                      <Button className="studio-btn" style={sectionPlane === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('none')}>Off</Button>
-                      <Button className="studio-btn" style={sectionPlane === 'x:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('x:0')}>X</Button>
-                      <Button className="studio-btn" style={sectionPlane === 'y:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('y:0')}>Y</Button>
-                      <Button className="studio-btn" style={sectionPlane === 'z:0' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSectionPlane('z:0')}>Z</Button>
+                      <Button className="studio-btn" style={sectionAxis === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'none'})}>Off</Button>
+                      <Button className="studio-btn" style={sectionAxis === 'x' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'x'})}>X</Button>
+                      <Button className="studio-btn" style={sectionAxis === 'y' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'y'})}>Y</Button>
+                      <Button className="studio-btn" style={sectionAxis === 'z' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'z'})}>Z</Button>
                     </HStack>
+                    {sectionAxis !== 'none' && (
+                      <VStack style={{gap: '4px', width: '100%'}}>
+                        <HStack style={{justifyContent: 'space-between', width: '100%'}}>
+                          <Text style={{fontSize: '11px', color: '#94a3b8'}}>Cut position</Text>
+                          <Text style={{fontSize: '11px', color: '#94a3b8'}}>{sectionOffsetLabel}</Text>
+                        </HStack>
+                        <Slider
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={sectionOffset}
+                          aria-label="Section cut position"
+                          onChange={(e) => Aether.host('studio.setViewOption', {key: 'sectionOffset', value: Number(e.target.value)})}
+                        />
+                      </VStack>
+                    )}
                   </VStack>
 
                   <VStack style={{gap: '4px', width: '100%'}}>
                     <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Measure</Text>
                     <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
-                      <Button className="studio-btn" style={spatialMeasure === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('none')}>Off</Button>
-                      <Button className="studio-btn" style={spatialMeasure === 'bounds' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('bounds')}>Bounds</Button>
-                      <Button className="studio-btn" style={spatialMeasure === 'tape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => setSpatialMeasure('tape')}>Tape</Button>
+                      <Button className="studio-btn" style={spatialMeasure === 'none' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'none'})}>Off</Button>
+                      <Button className="studio-btn" style={spatialMeasure === 'bounds' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'bounds'})}>Bounds</Button>
+                      <Button className="studio-btn" style={spatialMeasure === 'tape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE} onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'tape'})}>Tape</Button>
                     </HStack>
                   </VStack>
                 </VStack>

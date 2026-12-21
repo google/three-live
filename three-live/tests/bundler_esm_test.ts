@@ -107,14 +107,15 @@ async function main(): Promise<void> {
     hasPrivMangle = false;
   }
   // Ratcheted with `three-live-viewer.min.js` after Viewer Slim Tier 2
-  // (+0.7 KB PR #374 solar/compileAsync, +2.3 KB model & PMREM/skybox LRU caches).
+  // (+0.7 KB PR #374 solar/compileAsync, +2.3 KB model & PMREM/skybox LRU caches,
+  // +0.1 KB WebGPU ClippingGroup section cuts & auto-rotate bounds helper).
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 123
-      : 126
+      ? 124
+      : 127
     : hasPrivMangle
-      ? 127
-      : 130;
+      ? 128
+      : 131;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,

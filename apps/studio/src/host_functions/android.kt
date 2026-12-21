@@ -480,6 +480,9 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.onMeshClick") { call ->
       val store = call.stateStore ?: return@register null
+      if (readStr(store, "spatialMeasure", "none") == "tape") {
+        return@register null
+      }
       if (!readBool(store, "drawerOpen", false) || readStr(store, "activeTab", "edit") != "edit") {
         applySelection(store, JSONArray())
         return@register null
@@ -628,7 +631,12 @@ object AppHostFunctions {
       when (key) {
         "autoRotate" -> {
           val next = raw.equals("true", ignoreCase = true) || raw == "1"
-          postState(store) { it.setState("autoRotate", next.toString()) }
+          postState(store) {
+            if (next && readStr(it, "navigation", "orbit") == "walkthrough") {
+              it.setState("navigation", "orbit")
+            }
+            it.setState("autoRotate", next.toString())
+          }
         }
         "exposure" -> {
           val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
@@ -659,13 +667,57 @@ object AppHostFunctions {
             it.setState("explodeLabel", "${(clamped * 100.0).roundToInt()}%")
           }
         }
+        "sectionAxis" -> {
+          val axis = raw.trim().lowercase(Locale.US)
+          if (axis != "none" && axis != "x" && axis != "y" && axis != "z") return@register null
+          postState(store) {
+            it.setState("sectionAxis", axis)
+            it.setState("sectionOffset", "0.5")
+            it.setState("sectionOffsetLabel", "50%")
+            it.setState("sectionPlane", axis)
+          }
+        }
+        "sectionOffset" -> {
+          val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
+          val clamped = max(0.0, min(1.0, v))
+          val axis = readStr(store, "sectionAxis", "none")
+          if (axis != "x" && axis != "y" && axis != "z") return@register null
+          val meters = (clamped - 0.5) * 10.0
+          val spec =
+            if (kotlin.math.abs(clamped - 0.5) < 0.005) axis
+            else String.format(Locale.US, "%s:%.2f", axis, meters)
+          postState(store) {
+            it.setState("sectionOffset", clamped.toString())
+            it.setState("sectionOffsetLabel", "${(clamped * 100.0).roundToInt()}%")
+            it.setState("sectionPlane", spec)
+          }
+        }
+        "spatialMeasure" -> {
+          val mode = raw.trim().lowercase(Locale.US)
+          if (mode != "none" && mode != "bounds" && mode != "tape") return@register null
+          postState(store) { it.setState("spatialMeasure", mode) }
+          if (mode == "tape") {
+            showToast(store, "Tape measure: tap two points on the model")
+          }
+        }
       }
       null
     }
 
     HostFunctionRegistry.register("studio.resetView") { call ->
       val store = call.stateStore ?: return@register null
-      postState(store) { resetViewState(it) }
+      applySelection(store, JSONArray())
+      postState(store) { s ->
+        resetViewState(s)
+        val defOrbit = readStr(s, "defaultCameraOrbit", "")
+        val defTarget = readStr(s, "defaultCameraTarget", "")
+        val defFov = readStr(s, "defaultFieldOfView", "")
+        s.setState("navigation", "orbit")
+        s.setState("pinnedCameraOrbit", defOrbit)
+        s.setState("pinnedCameraTarget", defTarget)
+        s.setState("fieldOfView", defFov)
+        s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
+      }
       null
     }
 
@@ -1936,6 +1988,9 @@ object AppHostFunctions {
     s.setState("viewBloomLabel", "0.00")
     s.setState("explode", "0")
     s.setState("explodeLabel", "0%")
+    s.setState("sectionAxis", "none")
+    s.setState("sectionOffset", "0.5")
+    s.setState("sectionOffsetLabel", "50%")
     s.setState("sectionPlane", "none")
     s.setState("spatialMeasure", "none")
     s.setState("xrMode", "none")

@@ -122,6 +122,34 @@ public enum SpatialMeasure {
     return WorldBounds(min: mn, max: mx, size: simd_max(.zero, mx - mn))
   }
 
+  /// Scale-proportional dimension visual sizes computed from an object/scene span.
+  public struct VisualScale: Sendable, Equatable {
+    public var offset: Float
+    public var tickHalf: Float
+    public var barHalfThickness: Float
+    public var labelCharHeight: Float
+    public var labelStrokeWidth: Float
+    public var dashLength: Float
+    public var gapLength: Float
+    public var labelLift: Float
+  }
+
+  /// Scales callout bars, ticks, dashes, and labels proportionally to `spanMeters`.
+  public static func computeVisualScale(spanMeters: Float) -> VisualScale {
+    let span = (spanMeters.isFinite && spanMeters > 0) ? spanMeters : 1
+    let s = Swift.max(Float(1), Swift.min(Float(40), span / 1.5))
+    return VisualScale(
+      offset: Swift.max(calloutOffsetMeters, 0.04 * s),
+      tickHalf: Swift.max(calloutTickHalfMeters, 0.018 * s),
+      barHalfThickness: Swift.max(0.002, 0.0022 * s),
+      labelCharHeight: Swift.max(0.028, 0.032 * s),
+      labelStrokeWidth: Swift.max(0.0038, 0.0044 * s),
+      dashLength: Swift.max(0.025, 0.03 * s),
+      gapLength: Swift.max(0.015, 0.018 * s),
+      labelLift: Swift.max(0.035, 0.042 * s)
+    )
+  }
+
   /// Builds world-space dimension callout descriptors along `axes` outside `[min, max]`.
   public static func buildDimensionCallouts(
     min mn: SIMD3<Float>,

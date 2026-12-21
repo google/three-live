@@ -288,6 +288,9 @@ function resetViewState(reapplyConfig) {
     write('autoRotate', false);
     write('explode', 0);
     write('explodeLabel', '0%');
+    write('sectionAxis', 'none');
+    write('sectionOffset', 0.5);
+    write('sectionOffsetLabel', '50%');
     write('sectionPlane', 'none');
     write('spatialMeasure', 'none');
     write('xrMode', 'none');
@@ -300,6 +303,91 @@ function resetViewState(reapplyConfig) {
   });
   if (reapplyConfig) {
     applyViewerAttrs(lastViewerConfig, null, isViewportLoaded(viewportElement()));
+  }
+}
+
+function resetCameraToDefault() {
+  const defOrbit = String(read('defaultCameraOrbit', ''));
+  const defTarget = String(read('defaultCameraTarget', ''));
+  const defFov = String(read('defaultFieldOfView', ''));
+  clearSelection();
+  batch(() => {
+    write('navigation', 'orbit');
+    write('pinnedCameraOrbit', defOrbit);
+    write('pinnedCameraTarget', defTarget);
+    write('fieldOfView', defFov);
+    write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
+  });
+  const tl = viewportElement();
+  if (tl && typeof tl.resetTurntableRotation === 'function') {
+    try {
+      tl.resetTurntableRotation(0);
+    } catch {
+      // Ignore if viewer not ready.
+    }
+  }
+  if (defOrbit || defTarget || defFov) {
+    applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
+  }
+}
+
+function computeSectionPlaneValue(axis, normOffset) {
+  const t = Math.max(0, Math.min(1, Number(normOffset)));
+  if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
+    return {spec: 'none', label: '50%'};
+  }
+  const tl = viewportElement();
+  try {
+    const center = tl && typeof tl.getBoundingBoxCenter === 'function' ? tl.getBoundingBoxCenter() : null;
+    const dims = tl && typeof tl.getDimensions === 'function' ? tl.getDimensions() : null;
+    const c = center ? Number(center[axis]) : NaN;
+    const d = dims ? Number(dims[axis]) : NaN;
+    if (Number.isFinite(c) && Number.isFinite(d) && d > 1e-4) {
+      const minV = c - d * 0.5;
+      const val = minV + t * d;
+      return {spec: axis + ':' + val.toFixed(3), label: val.toFixed(2) + ' m'};
+    }
+  } catch {
+    // Fall back to model-midpoint bare axis or normalized offset.
+  }
+  if (Math.abs(t - 0.5) < 0.005) {
+    return {spec: axis, label: '50%'};
+  }
+  const fallbackVal = (t - 0.5) * 10;
+  return {spec: axis + ':' + fallbackVal.toFixed(2), label: Math.round(t * 100) + '%'};
+}
+
+function ensureCameraOutsideRoomForAutoRotate() {
+  const tl = viewportElement();
+  if (!tl) return;
+  const viewer = tl.viewer;
+  if (!viewer || typeof viewer.isAutoRotateBlockedByBounds !== 'function') return;
+  if (!viewer.isAutoRotateBlockedByBounds()) return;
+  try {
+    const dims = typeof tl.getDimensions === 'function' ? tl.getDimensions() : null;
+    const center = typeof tl.getBoundingBoxCenter === 'function' ? tl.getBoundingBoxCenter() : null;
+    const orbit = typeof tl.getCameraOrbit === 'function' ? tl.getCameraOrbit() : null;
+    if (!dims || !center) return;
+    const halfDiag = Math.hypot(Number(dims.x) || 0, Number(dims.z) || 0) * 0.5;
+    if (!Number.isFinite(halfDiag) || halfDiag <= 0) return;
+    const thetaDeg = orbit && Number.isFinite(orbit.theta) ? (orbit.theta * 180) / Math.PI : 0;
+    const rawPhiDeg = orbit && Number.isFinite(orbit.phi) ? (orbit.phi * 180) / Math.PI : 70;
+    const phiDeg = Math.max(20, Math.min(76, rawPhiDeg));
+    const sinPhi = Math.max(0.3, Math.sin((phiDeg * Math.PI) / 180));
+    const minRadius = Math.max(
+      orbit && Number.isFinite(orbit.radius) ? orbit.radius : 0,
+      (halfDiag + 0.6) / sinPhi,
+    );
+    const targetStr =
+      Number(center.x).toFixed(3) + 'm ' + Number(center.y).toFixed(3) + 'm ' + Number(center.z).toFixed(3) + 'm';
+    const orbitStr = thetaDeg.toFixed(1) + 'deg ' + phiDeg.toFixed(1) + 'deg ' + minRadius.toFixed(2) + 'm';
+    batch(() => {
+      write('pinnedCameraTarget', targetStr);
+      write('pinnedCameraOrbit', orbitStr);
+    });
+    applyCameraAttrs({target: targetStr, orbit: orbitStr});
+  } catch {
+    // Ignore if camera API is not yet ready.
   }
 }
 
@@ -2487,6 +2575,9 @@ export default {
     run: ({args}) => {
       const now = performance.now();
       lastMeshClickAt = now;
+      if (String(read('spatialMeasure', 'none')) === 'tape') {
+        return;
+      }
       if (!read('drawerOpen', false) || String(read('activeTab', 'edit')) !== 'edit') {
         clearSelection();
         return;
@@ -2631,20 +2722,7 @@ export default {
   },
   'studio.resetCamera': {
     run: () => {
-      const defOrbit = String(read('defaultCameraOrbit', ''));
-      const defTarget = String(read('defaultCameraTarget', ''));
-      const defFov = String(read('defaultFieldOfView', ''));
-      clearSelection();
-      batch(() => {
-        write('navigation', 'orbit');
-        write('pinnedCameraOrbit', defOrbit);
-        write('pinnedCameraTarget', defTarget);
-        write('fieldOfView', defFov);
-        write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
-      });
-      if (defOrbit || defTarget || defFov) {
-        applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
-      }
+      resetCameraToDefault();
     },
   },
 
@@ -2665,6 +2743,12 @@ export default {
       if (key === 'autoRotate') {
         const next = raw === true || raw === 'true' || raw === 1 || raw === '1';
         userTouchedView = true;
+        if (next) {
+          if (String(read('navigation', 'orbit')) === 'walkthrough') {
+            write('navigation', 'orbit');
+          }
+          ensureCameraOutsideRoomForAutoRotate();
+        }
         write('autoRotate', next);
       } else if (key === 'exposure') {
         const n = Number(raw);
@@ -2698,6 +2782,45 @@ export default {
           write('explode', clamped);
           write('explodeLabel', Math.round(clamped * 100) + '%');
         });
+      } else if (key === 'sectionAxis') {
+        const axis = String(raw || 'none').trim().toLowerCase();
+        if (axis !== 'none' && axis !== 'x' && axis !== 'y' && axis !== 'z') return;
+        if (axis === 'none') {
+          batch(() => {
+            write('sectionAxis', 'none');
+            write('sectionOffset', 0.5);
+            write('sectionOffsetLabel', '50%');
+            write('sectionPlane', 'none');
+          });
+        } else {
+          const offset = 0.5;
+          const resolved = computeSectionPlaneValue(axis, offset);
+          batch(() => {
+            write('sectionAxis', axis);
+            write('sectionOffset', offset);
+            write('sectionOffsetLabel', resolved.label);
+            write('sectionPlane', resolved.spec);
+          });
+        }
+      } else if (key === 'sectionOffset') {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return;
+        const clamped = Math.max(0, Math.min(1, n));
+        const axis = String(read('sectionAxis', 'none'));
+        if (axis !== 'x' && axis !== 'y' && axis !== 'z') return;
+        const resolved = computeSectionPlaneValue(axis, clamped);
+        batch(() => {
+          write('sectionOffset', clamped);
+          write('sectionOffsetLabel', resolved.label);
+          write('sectionPlane', resolved.spec);
+        });
+      } else if (key === 'spatialMeasure') {
+        const mode = String(raw || 'none').trim().toLowerCase();
+        if (mode !== 'none' && mode !== 'bounds' && mode !== 'tape') return;
+        write('spatialMeasure', mode);
+        if (mode === 'tape') {
+          showToast('Tape measure: click two points on the model (Esc to clear)');
+        }
       }
     },
   },
@@ -2705,6 +2828,7 @@ export default {
   'studio.resetView': {
     run: () => {
       resetViewState(true);
+      resetCameraToDefault();
     },
   },
 

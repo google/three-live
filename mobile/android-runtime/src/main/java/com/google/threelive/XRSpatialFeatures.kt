@@ -319,6 +319,7 @@ constructor(
   private val strokes = ArrayList<Stroke>()
   private val splats = ArrayList<SplatCloud>()
   private val dimensionVisuals = LinkedHashMap<Int, DimensionVisual>()
+  private var sceneBoundsVisual: DimensionVisual? = null
   private val tapeSegments = ArrayList<TapeVisual>()
   private var activeTape: TapeVisual? = null
   private val snapTraits = HashMap<Int, XRSnapToTrait>()
@@ -579,6 +580,11 @@ constructor(
       if (dv.barMeshId >= 0) renderer.removeDynamicMesh(dv.barMeshId)
       for (id in dv.labelMeshIds) renderer.removeDynamicMesh(id)
     }
+    sceneBoundsVisual?.let { dv ->
+      if (dv.barMeshId >= 0) renderer.removeDynamicMesh(dv.barMeshId)
+      for (id in dv.labelMeshIds) renderer.removeDynamicMesh(id)
+    }
+    sceneBoundsVisual = null
     if (previewRingMeshId >= 0) renderer.removeDynamicMesh(previewRingMeshId)
     previewRingMeshId = -1
     if (gazeReticleMeshId >= 0) renderer.removeDynamicMesh(gazeReticleMeshId)
@@ -822,10 +828,13 @@ constructor(
   }
 
   private fun stepDimensions(cameraWorld: FloatArray) {
-    if (measureBoundsEnabled) {
-      for (n in 0 until scene.nodeCount) {
+    val hasSelection = selectedNodeIndices.isNotEmpty()
+    if (measureBoundsEnabled && hasSelection) {
+      for (n in selectedNodeIndices) {
         if (
-          scene.meshBounds.getOrNull(scene.nodeMesh[n]) != null && !dimensionVisuals.containsKey(n)
+          n in 0 until scene.nodeCount &&
+            scene.meshBounds.getOrNull(scene.nodeMesh[n]) != null &&
+            !dimensionVisuals.containsKey(n)
         ) {
           dimensionVisuals[n] = DimensionVisual(n, null)
         }
@@ -833,14 +842,17 @@ constructor(
     }
     var activeLabels = 0
     for (dv in dimensionVisuals.values) {
+      val isSelected = dv.node in selectedNodeIndices
       val cfg =
-        dv.trait ?: if (measureBoundsEnabled) XRDimensionsTrait(unit = measureUnit) else null
+        dv.trait
+          ?: if (measureBoundsEnabled && hasSelection && isSelected) XRDimensionsTrait(unit = measureUnit)
+          else null
       val mb = scene.meshBounds.getOrNull(scene.nodeMesh[dv.node])
       val show =
         cfg != null &&
           mb != null &&
           session.isEffectivelyVisible(dv.node) &&
-          (!cfg.showOnSelect || dv.node in selectedNodeIndices) &&
+          (!cfg.showOnSelect || isSelected) &&
           session.nodeWorldMatrix(dv.node, world)
       if (!show || cfg == null || mb == null) {
         if (dv.barMeshId >= 0) {
@@ -854,6 +866,8 @@ constructor(
         continue
       }
       val wb = SpatialMeasure.computeWorldBounds(mb.copyOfRange(0, 3), mb.copyOfRange(3, 6), world)
+      val span = Math.max(wb.size[0], Math.max(wb.size[1], wb.size[2]))
+      val vs = SpatialMeasure.computeVisualScale(span)
       val unit = if (cfg.unit == "auto" && measureUnit != "auto") measureUnit else cfg.unit
       val key =
         "${Math.round(wb.min[0] * 1000)},${Math.round(wb.min[1] * 1000)},${Math.round(wb.min[2] * 1000)}|" +
@@ -861,14 +875,15 @@ constructor(
           "$unit|${cfg.axes.joinToString("")}|${cfg.color}"
       if (key != dv.cacheKey) {
         dv.cacheKey = key
-        val callouts = SpatialMeasure.buildDimensionCallouts(wb.min, wb.max, cfg.axes)
+        val callouts =
+          SpatialMeasure.buildDimensionCallouts(wb.min, wb.max, cfg.axes, vs.offset, vs.tickHalf)
         val segs = ArrayList<Pair<DoubleArray, DoubleArray>>(callouts.size * 3)
         for (c in callouts) {
           segs.add(c.start to c.end)
           segs.add(c.tickStartA to c.tickStartB)
           segs.add(c.tickEndA to c.tickEndB)
         }
-        val barGeo = SpatialMeasure.buildSegmentBarsGeometry(segs, 0.002)
+        val barGeo = SpatialMeasure.buildSegmentBarsGeometry(segs, vs.barHalfThickness)
         val color = parseHexRgba(cfg.color)
         if (dv.barMeshId < 0) {
           dv.barMeshId =
@@ -886,7 +901,9 @@ constructor(
           val c = callouts[i]
           val lGeo =
             SpatialMeasure.buildVectorLabelGeometry(
-              SpatialMeasure.formatDimension(c.lengthMeters, unit)
+              SpatialMeasure.formatDimension(c.lengthMeters, unit),
+              vs.labelCharHeight,
+              vs.labelStrokeWidth,
             )
           if (i < dv.labelMeshIds.size) {
             renderer.updateDynamicMesh(
@@ -911,6 +928,107 @@ constructor(
       for (i in dv.labelMeshIds.indices) {
         billboardMatrix(dv.labelPositions[i], cameraWorld)
         renderer.setDynamicMeshTransform(dv.labelMeshIds[i], matrix)
+      }
+    }
+
+    if (measureBoundsEnabled && !hasSelection) {
+      val sMin = doubleArrayOf(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)
+      val sMax = doubleArrayOf(Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY)
+      var found = false
+      for (n in 0 until scene.nodeCount) {
+        val mb = scene.meshBounds.getOrNull(scene.nodeMesh[n]) ?: continue
+        if (!session.isEffectivelyVisible(n) || !session.nodeWorldMatrix(n, world)) continue
+        val wb = SpatialMeasure.computeWorldBounds(mb.copyOfRange(0, 3), mb.copyOfRange(3, 6), world)
+        for (k in 0 until 3) {
+          if (wb.min[k] < sMin[k]) sMin[k] = wb.min[k]
+          if (wb.max[k] > sMax[k]) sMax[k] = wb.max[k]
+        }
+        found = true
+      }
+      if (found) {
+        val dv = sceneBoundsVisual ?: DimensionVisual(-1, null).also { sceneBoundsVisual = it }
+        val span = Math.max(sMax[0] - sMin[0], Math.max(sMax[1] - sMin[1], sMax[2] - sMin[2]))
+        val vs = SpatialMeasure.computeVisualScale(span)
+        val key =
+          "scene|${Math.round(sMin[0] * 1000)},${Math.round(sMin[1] * 1000)},${Math.round(sMin[2] * 1000)}|" +
+            "${Math.round(sMax[0] * 1000)},${Math.round(sMax[1] * 1000)},${Math.round(sMax[2] * 1000)}|$measureUnit"
+        if (key != dv.cacheKey) {
+          dv.cacheKey = key
+          val callouts =
+            SpatialMeasure.buildDimensionCallouts(sMin, sMax, listOf("x", "y", "z"), vs.offset, vs.tickHalf)
+          val segs = ArrayList<Pair<DoubleArray, DoubleArray>>(callouts.size * 3)
+          for (c in callouts) {
+            segs.add(c.start to c.end)
+            segs.add(c.tickStartA to c.tickStartB)
+            segs.add(c.tickEndA to c.tickEndB)
+          }
+          val barGeo = SpatialMeasure.buildSegmentBarsGeometry(segs, vs.barHalfThickness)
+          val color = parseHexRgba("#38bdf8")
+          if (dv.barMeshId < 0) {
+            dv.barMeshId =
+              renderer.addDynamicMesh(barGeo.positions, barGeo.normals, barGeo.indices, color)
+          } else {
+            renderer.updateDynamicMesh(dv.barMeshId, barGeo.positions, barGeo.normals, barGeo.indices)
+          }
+          val allowed =
+            Math.max(0, Math.min(callouts.size, SpatialMeasure.MAX_DIMENSION_LABELS - activeLabels))
+          while (dv.labelMeshIds.size > allowed) {
+            renderer.removeDynamicMesh(dv.labelMeshIds.removeAt(dv.labelMeshIds.lastIndex))
+          }
+          dv.labelPositions.clear()
+          for (i in 0 until allowed) {
+            val c = callouts[i]
+            val lGeo =
+              SpatialMeasure.buildVectorLabelGeometry(
+                SpatialMeasure.formatDimension(c.lengthMeters, measureUnit),
+                vs.labelCharHeight,
+                vs.labelStrokeWidth,
+              )
+            if (i < dv.labelMeshIds.size) {
+              renderer.updateDynamicMesh(
+                dv.labelMeshIds[i],
+                lGeo.positions,
+                lGeo.normals,
+                lGeo.indices,
+              )
+            } else {
+              dv.labelMeshIds.add(
+                renderer.addDynamicMesh(lGeo.positions, lGeo.normals, lGeo.indices, color)
+              )
+            }
+            dv.labelPositions.add(c.labelPosition)
+          }
+        }
+        if (dv.barMeshId >= 0) {
+          identityMatrix()
+          renderer.setDynamicMeshTransform(dv.barMeshId, matrix)
+        }
+        for (i in dv.labelMeshIds.indices) {
+          billboardMatrix(dv.labelPositions[i], cameraWorld)
+          renderer.setDynamicMeshTransform(dv.labelMeshIds[i], matrix)
+        }
+      } else {
+        sceneBoundsVisual?.let { dv ->
+          if (dv.barMeshId >= 0) {
+            zeroMatrix()
+            renderer.setDynamicMeshTransform(dv.barMeshId, matrix)
+          }
+          for (id in dv.labelMeshIds) {
+            zeroMatrix()
+            renderer.setDynamicMeshTransform(id, matrix)
+          }
+        }
+      }
+    } else {
+      sceneBoundsVisual?.let { dv ->
+        if (dv.barMeshId >= 0) {
+          zeroMatrix()
+          renderer.setDynamicMeshTransform(dv.barMeshId, matrix)
+        }
+        for (id in dv.labelMeshIds) {
+          zeroMatrix()
+          renderer.setDynamicMeshTransform(id, matrix)
+        }
       }
     }
     for (seg in tapeSegments) positionTape(seg, cameraWorld)

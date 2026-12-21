@@ -156,22 +156,34 @@ public enum ExplodedView {
     let parts = s.split(separator: ":", maxSplits: 1).map {
       $0.trimmingCharacters(in: .whitespaces)
     }
-    guard parts.count == 2, let rawVal = Double(parts[1]), rawVal.isFinite else {
-      return SectionPlaneState(
-        enabled: false, normal: SIMD3<Float>(1, 0, 0), constant: 0, interactive: false)
-    }
     let axisToken = parts[0]
     let sign: Float = axisToken.hasPrefix("-") ? -1 : 1
     let axisChar = axisToken.trimmingCharacters(in: CharacterSet(charactersIn: "+-"))
-    let val = Float(XRJSON.clampNum(rawVal, -1000, 1000, 0))
     let normal: SIMD3<Float>
+    let fallbackVal: Float
     switch axisChar {
-    case "x": normal = SIMD3<Float>(sign, 0, 0)
-    case "y": normal = SIMD3<Float>(0, sign, 0)
-    case "z": normal = SIMD3<Float>(0, 0, sign)
+    case "x":
+      normal = SIMD3<Float>(sign, 0, 0)
+      fallbackVal = defaultCenter.x.isFinite ? defaultCenter.x : 0
+    case "y":
+      normal = SIMD3<Float>(0, sign, 0)
+      fallbackVal = defaultCenter.y.isFinite ? defaultCenter.y : 0
+    case "z":
+      normal = SIMD3<Float>(0, 0, sign)
+      fallbackVal = defaultCenter.z.isFinite ? defaultCenter.z : 0
     default:
       return SectionPlaneState(
         enabled: false, normal: SIMD3<Float>(1, 0, 0), constant: 0, interactive: false)
+    }
+    let val: Float
+    if parts.count == 2 {
+      guard let rawVal = Double(parts[1]), rawVal.isFinite else {
+        return SectionPlaneState(
+          enabled: false, normal: SIMD3<Float>(1, 0, 0), constant: 0, interactive: false)
+      }
+      val = Float(XRJSON.clampNum(rawVal, -1000, 1000, Double(fallbackVal)))
+    } else {
+      val = Float(XRJSON.clampNum(Double(fallbackVal), -1000, 1000, 0))
     }
     return SectionPlaneState(
       enabled: true, normal: normal, constant: val * sign, interactive: false)

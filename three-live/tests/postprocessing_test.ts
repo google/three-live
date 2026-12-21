@@ -395,6 +395,65 @@ async function run(): Promise<void> {
     view.dispose();
   }
 
+  // WebGPU bloom swapchain format matching (`bgra8unorm`) & ClippingGroup outline clipping
+  {
+    const reg = getSharedRegistry();
+    const savedProvider = reg.webgpuNodeShaderProvider;
+    const savedClippingCtor = reg.webgpuClippingGroupCtor;
+    let copiedTex: any = null;
+    class FakeClippingGroup extends THREE.Group {
+      isClippingGroup = true;
+      enabled = false;
+      clipShadows = false;
+      clippingPlanes: THREE.Plane[] = [];
+    }
+    reg.webgpuClippingGroupCtor = FakeClippingGroup;
+    reg.webgpuNodeShaderProvider = {
+      createContactShadowMaterials: () => ({} as any),
+      createOutlineMaterial: () => ({material: new THREE.MeshBasicMaterial(), setParams() {}}),
+      createBloomMaterials: () => ({
+        downMats: [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()],
+        upMats: [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()],
+        setDownParams() {},
+        setUpParams() {},
+        dispose() {},
+      }),
+      createPlanarMirrorMaterial: () => ({} as any),
+      createPlanarMirrorFallbackMaterial: () => ({} as any),
+    };
+    try {
+      const pp = reg.createPostProcessingController!(THREE as any);
+      const fakeWGRenderer: any = {
+        isWebGPURenderer: true,
+        autoClear: true,
+        backend: {
+          isWebGPUBackend: true,
+          utils: {getPreferredCanvasFormat: () => 'bgra8unorm'},
+        },
+        getRenderTarget: () => null,
+        setRenderTarget: () => {},
+        setScissorTest: () => {},
+        copyFramebufferToTexture: (tex: any) => {
+          copiedTex = tex;
+        },
+        render: () => {},
+      };
+      const viewerLike: any = {
+        container: makeMockContainer({bloom: '0.5'}),
+        meshes: [],
+      };
+      const res = pp.renderBloom(viewerLike, fakeWGRenderer, 320, 240, false);
+      assert(
+        res !== null && copiedTex?.internalFormat === 'bgra8unorm',
+        `WebGPU bloom sets FramebufferTexture.internalFormat to preferred swapchain format (got ${copiedTex?.internalFormat})`,
+      );
+      pp.dispose();
+    } finally {
+      reg.webgpuNodeShaderProvider = savedProvider;
+      reg.webgpuClippingGroupCtor = savedClippingCtor;
+    }
+  }
+
   console.log(`Post-processing tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) {
     process.exit(1);

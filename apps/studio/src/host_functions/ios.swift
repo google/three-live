@@ -551,6 +551,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.onMeshClick") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      if readStr(rawStore, "spatialMeasure", "none") == "tape" {
+        return nil
+      }
       if !readBool(rawStore, "drawerOpen", false) || readStr(rawStore, "activeTab", "edit") != "edit" {
         applySelection(box, selections: [])
         return nil
@@ -699,7 +702,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
       switch key {
       case "autoRotate":
         let next = parseArgBool(raw)
-        postState(box) { s in s.setState(key: "autoRotate", value: next ? "true" : "false") }
+        postState(box) { [self] s in
+          if next && readStr(s, "navigation", "orbit") == "walkthrough" {
+            s.setState(key: "navigation", value: "orbit")
+          }
+          s.setState(key: "autoRotate", value: next ? "true" : "false")
+        }
       case "exposure":
         guard let v = Double(raw), v.isFinite else { return nil }
         let clamped = max(0.4, min(2.5, v))
@@ -728,6 +736,38 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "explode", value: String(clamped))
           s.setState(key: "explodeLabel", value: "\(pct)%")
         }
+      case "sectionAxis":
+        let axis = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard axis == "none" || axis == "x" || axis == "y" || axis == "z" else { return nil }
+        postState(box) { s in
+          s.setState(key: "sectionAxis", value: axis)
+          s.setState(key: "sectionOffset", value: "0.5")
+          s.setState(key: "sectionOffsetLabel", value: "50%")
+          s.setState(key: "sectionPlane", value: axis)
+        }
+      case "sectionOffset":
+        guard let v = Double(raw), v.isFinite else { return nil }
+        let clamped = max(0.0, min(1.0, v))
+        let axis = readStr(rawStore, "sectionAxis", "none")
+        guard axis == "x" || axis == "y" || axis == "z" else { return nil }
+        let meters = (clamped - 0.5) * 10.0
+        let spec =
+          abs(clamped - 0.5) < 0.005
+          ? axis
+          : String(format: "%@:%.2f", locale: posixLocale, axis, meters)
+        let pct = Int((clamped * 100.0).rounded())
+        postState(box) { s in
+          s.setState(key: "sectionOffset", value: String(clamped))
+          s.setState(key: "sectionOffsetLabel", value: "\(pct)%")
+          s.setState(key: "sectionPlane", value: spec)
+        }
+      case "spatialMeasure":
+        let mode = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard mode == "none" || mode == "bounds" || mode == "tape" else { return nil }
+        postState(box) { s in s.setState(key: "spatialMeasure", value: mode) }
+        if mode == "tape" {
+          showToast(box, "Tape measure: tap two points on the model")
+        }
       default:
         break
       }
@@ -736,7 +776,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
     reg.register("studio.resetView") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in resetViewState(s) }
+      let box = StoreBox(rawStore)
+      applySelection(box, selections: [])
+      postState(box) { [self] s in
+        resetViewState(s)
+        let defOrbit = readStr(s, "defaultCameraOrbit", "")
+        let defTarget = readStr(s, "defaultCameraTarget", "")
+        let defFov = readStr(s, "defaultFieldOfView", "")
+        s.setState(key: "navigation", value: "orbit")
+        s.setState(key: "pinnedCameraOrbit", value: defOrbit)
+        s.setState(key: "pinnedCameraTarget", value: defTarget)
+        s.setState(key: "fieldOfView", value: defFov)
+        s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
+      }
       return nil
     }
 
@@ -2458,6 +2510,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "viewBloomLabel", value: "0.00")
     s.setState(key: "explode", value: "0")
     s.setState(key: "explodeLabel", value: "0%")
+    s.setState(key: "sectionAxis", value: "none")
+    s.setState(key: "sectionOffset", value: "0.5")
+    s.setState(key: "sectionOffsetLabel", value: "50%")
     s.setState(key: "sectionPlane", value: "none")
     s.setState(key: "spatialMeasure", value: "none")
     s.setState(key: "xrMode", value: "none")

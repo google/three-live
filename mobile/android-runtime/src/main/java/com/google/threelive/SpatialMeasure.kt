@@ -130,6 +130,35 @@ object SpatialMeasure {
     )
   }
 
+  /** Scale-proportional dimension visual sizes computed from an object/scene span. */
+  data class VisualScale(
+    val offset: Double,
+    val tickHalf: Double,
+    val barHalfThickness: Double,
+    val labelCharHeight: Double,
+    val labelStrokeWidth: Double,
+    val dashLength: Double,
+    val gapLength: Double,
+    val labelLift: Double,
+  )
+
+  /** Scales callout bars, ticks, dashes, and labels proportionally to [spanMeters]. */
+  @JvmStatic
+  fun computeVisualScale(spanMeters: Double): VisualScale {
+    val span = if (spanMeters.isFinite() && spanMeters > 0.0) spanMeters else 1.0
+    val s = Math.max(1.0, Math.min(40.0, span / 1.5))
+    return VisualScale(
+      offset = Math.max(CALLOUT_OFFSET_METERS, 0.04 * s),
+      tickHalf = Math.max(CALLOUT_TICK_HALF_METERS, 0.018 * s),
+      barHalfThickness = Math.max(0.002, 0.0022 * s),
+      labelCharHeight = Math.max(0.028, 0.032 * s),
+      labelStrokeWidth = Math.max(0.0038, 0.0044 * s),
+      dashLength = Math.max(0.025, 0.03 * s),
+      gapLength = Math.max(0.015, 0.018 * s),
+      labelLift = Math.max(0.035, 0.042 * s),
+    )
+  }
+
   /** Builds world-space dimension callout descriptors along [axes] outside `[min, max]`. */
   @JvmStatic
   @JvmOverloads

@@ -22,8 +22,8 @@
  * or Google3 `r161` builds.
  */
 
-// @ts-ignore `WebGPURenderer` & `LightProbe` are provided via `three-webgpu.ts` in `three-live-webgpu` builds.
-import {LightProbe, WebGPURenderer} from 'three';
+// @ts-ignore `ClippingGroup`, `LightProbe`, & `WebGPURenderer` are provided via `three-webgpu.ts` in `three-live-webgpu` builds.
+import {ClippingGroup, LightProbe, WebGPURenderer} from 'three';
 import {getSharedRegistry} from './plugin';
 import {
   applyShaderErrorChecking,
@@ -36,6 +36,9 @@ import {installWebGPUPassContext} from './webgpu-pass-context';
 installWebGPUPassContext();
 if (typeof LightProbe === 'function') {
   getSharedRegistry().webgpuLightProbeCtor = LightProbe;
+}
+if (typeof ClippingGroup === 'function') {
+  getSharedRegistry().webgpuClippingGroupCtor = ClippingGroup;
 }
 
 export function createWebGPURendererBackend(

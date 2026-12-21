@@ -3074,7 +3074,7 @@ function reportSizes() {
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
     {name: 'three-live-webgpu.min.js', budgetKb: '446', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
-    {name: 'three-live.min.js', budgetKb: '496', noMangleBudgetKb: '500', noTerserBudgetKb: '511'},
+    {name: 'three-live.min.js', budgetKb: '497', noMangleBudgetKb: '501', noTerserBudgetKb: '512'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3109,12 +3109,12 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '646', noMangleBudgetKb: '649', noTerserBudgetKb: '668'},
+    {name: 'three-live-full.min.js', budgetKb: '648', noMangleBudgetKb: '651', noTerserBudgetKb: '670'},
     {name: 'three-live-full-webgpu.min.js', budgetKb: '765', noMangleBudgetKb: '770', noTerserBudgetKb: '790'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
-    {name: 'three-live-spatial.min.js', budgetKb: '70', noMangleBudgetKb: '71', noTerserBudgetKb: '73'},
+    {name: 'three-live-spatial.min.js', budgetKb: '71', noMangleBudgetKb: '72', noTerserBudgetKb: '74'},
     {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},
   ];

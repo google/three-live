@@ -24,7 +24,7 @@ object ExplodedView {
   const val TWO_HAND_SPAN_METERS: Double = 0.4
   private val MODES = setOf("radial", "axial-x", "axial-y", "axial-z", "hierarchical")
   private val SECTION_REGEX =
-    Regex("^([+-]?[xyz])\\s*:\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?)$")
+    Regex("^([+-]?[xyz])(?:\\s*:\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?))?$")
 
   data class SectionPlaneState(
     val enabled: Boolean,
@@ -177,8 +177,15 @@ object ExplodedView {
     val axisToken = m.groupValues[1]
     val sign = if (axisToken.startsWith("-")) -1.0 else 1.0
     val axisChar = axisToken.trimStart('+', '-')
+    val axisIdx = when (axisChar) { "x" -> 0; "y" -> 1; else -> 2 }
+    val fallbackVal = defaultCenter.getOrElse(axisIdx) { 0.0 }.let { if (it.isFinite()) it else 0.0 }
+    val rawNum = m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
     val value =
-      XRSpatialMath.clampNum(m.groupValues[2].toDoubleOrNull() ?: Double.NaN, -1000.0, 1000.0, 0.0)
+      if (rawNum != null) {
+        XRSpatialMath.clampNum(rawNum.toDoubleOrNull() ?: Double.NaN, -1000.0, 1000.0, fallbackVal)
+      } else {
+        XRSpatialMath.clampNum(fallbackVal, -1000.0, 1000.0, 0.0)
+      }
     val normal =
       when (axisChar) {
         "x" -> doubleArrayOf(sign, 0.0, 0.0)

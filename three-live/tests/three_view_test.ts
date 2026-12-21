@@ -1872,7 +1872,7 @@ async function runThreeViewTests() {
     roomView.resetTurntableRotation(0);
     roomView.stepFrame(0.1);
     assert(
-      roomView.turntableRotation === 0,
+      roomView.turntableRotation === 0 && roomView.isAutoRotateBlockedByBounds() === true,
       'autoRotate pauses turntableRotation while camera eye is inside room swept bounds',
     );
 
@@ -1880,10 +1880,26 @@ async function runThreeViewTests() {
     roomView.setTarget(0, 1.34, 0.35);
     roomView.setCamera(0, 65, 9.5);
     roomView.jumpCameraToGoal();
+    assert(
+      roomView.isAutoRotateBlockedByBounds() === false,
+      'isAutoRotateBlockedByBounds returns false once camera orbits outside room swept bounds',
+    );
     roomView.stepFrame(0.1);
     assert(
       Math.abs(roomView.turntableRotation - (Math.PI / 2) * 0.1) < 1e-4,
       'autoRotate resumes turntableRotation once camera orbits outside room swept bounds',
+    );
+
+    // Explicitly toggling setAutoRotate(true) starts immediately even with non-zero autoRotateDelay
+    roomView.setAutoRotate(false);
+    roomView.setAutoRotateDelay(3000);
+    (roomView as any).lastInteractTime = performance.now();
+    roomView.resetTurntableRotation(0);
+    roomView.setAutoRotate(true);
+    roomView.stepFrame(0.1);
+    assert(
+      Math.abs(roomView.turntableRotation - (Math.PI / 2) * 0.1) < 1e-4,
+      'setAutoRotate(true) clears stale lastInteractTime so rotation begins immediately',
     );
 
     // Raycast from above skips single-sided downward-facing ceiling and picks Master_Bed!
