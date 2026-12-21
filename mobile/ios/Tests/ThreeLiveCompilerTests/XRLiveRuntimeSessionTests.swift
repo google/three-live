@@ -3202,18 +3202,34 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     ]
     let fwd = SIMD3<Double>(0, 0, -1)
 
+    // Equal-distance behind-vs-forward check isolates cameraForward weighting cleanly.
+    let fwdSplit = [
+      XRLocalShadowLightCandidate(id: 1, position: SIMD3(0, 0, 3), intensity: 12.0, range: 8.0),
+      XRLocalShadowLightCandidate(id: 2, position: SIMD3(0, 0, -3), intensity: 5.0, range: 8.0),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: fwdSplit, cameraPos: SIMD3(0, 0, 0), maxCount: 1, frustumPlanes: planes
+      ),
+      [1]
+    )
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: fwdSplit,
+        cameraPos: SIMD3(0, 0, 0),
+        maxCount: 1,
+        frustumPlanes: planes,
+        cameraForward: fwd
+      ),
+      [2]
+    )
+
     // Dusk repro: distant behind-camera exterior flood (I=5, d=5m, r=8m, dot=-0.8)
     // vs nearby in-view handrail accent (I=0.3, d=1.5m, r=2m, dot=+0.9).
     let duskRepro = [
       XRLocalShadowLightCandidate(id: 1, position: SIMD3(3, 0, 4), intensity: 5.0, range: 8.0),
       XRLocalShadowLightCandidate(id: 2, position: SIMD3(0.654, 0, -1.35), intensity: 0.3, range: 2.0),
     ]
-    XCTAssertEqual(
-      RenderScalePolicy.selectActiveLocalLights(
-        candidates: duskRepro, cameraPos: SIMD3(0, 0, 0), maxCount: 1, frustumPlanes: planes
-      ),
-      [1]
-    )
     XCTAssertEqual(
       RenderScalePolicy.selectActiveLocalLights(
         candidates: duskRepro,
@@ -3259,6 +3275,44 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
         cameraForward: fwd
       ),
       [12, 14]
+    )
+
+    // Perceptual + lit-volume-aware scoring:
+    // 1. Nearby low-intensity short-range accent beats distant high-intensity floodlight (both in front).
+    let accentVsFlood = [
+      XRLocalShadowLightCandidate(id: 101, position: SIMD3(0, 0, -8), intensity: 6.0, range: 6.0),
+      XRLocalShadowLightCandidate(id: 102, position: SIMD3(0, 0, -2), intensity: 0.4, range: 2.0),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: accentVsFlood, cameraPos: SIMD3(0, 0, 0), maxCount: 1, cameraForward: fwd
+      ),
+      [102]
+    )
+
+    // 2. Equal-distance / equal-range lights still rank by brightness.
+    let equalDist = [
+      XRLocalShadowLightCandidate(id: 201, position: SIMD3(0, 0, -3), intensity: 0.5, range: 5.0),
+      XRLocalShadowLightCandidate(id: 202, position: SIMD3(0, 0, -3), intensity: 5.0, range: 5.0),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: equalDist, cameraPos: SIMD3(0, 0, 0), maxCount: 2, cameraForward: fwd
+      ),
+      [202, 201]
+    )
+
+    // 3. Infinite-range (range = 0) light does not unfairly beat a nearby bounded light whose lit
+    //    volume contains the camera.
+    let unboundedVsBounded = [
+      XRLocalShadowLightCandidate(id: 301, position: SIMD3(0, 0, -2), intensity: 2.0, range: 0.0),
+      XRLocalShadowLightCandidate(id: 302, position: SIMD3(0, 0, -2), intensity: 0.5, range: 3.0),
+    ]
+    XCTAssertEqual(
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates: unboundedVsBounded, cameraPos: SIMD3(0, 0, 0), maxCount: 2, cameraForward: fwd
+      ),
+      [302, 301]
     )
   }
 

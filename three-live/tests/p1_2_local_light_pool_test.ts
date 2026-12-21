@@ -497,31 +497,42 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   const planes = extractFrustumPlanes(vp.elements)!;
   const fwd = [0, 0, -1] as const;
 
+  // Equal-distance behind-vs-forward check isolates cameraForward weighting and invalid-forward fallbacks.
+  const fwdSplit = [
+    {id: 1, position: [0, 0, 3] as const, intensity: 12.0, range: 8.0, isCurrentlyActive: false},
+    {id: 2, position: [0, 0, -3] as const, intensity: 5.0, range: 8.0, isCurrentlyActive: false},
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(fwdSplit, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR),
+    [1],
+    'cameraForward=undefined uses viewWeight = 1.0',
+  );
+  assert.deepStrictEqual(
+    selectActiveLocalLights(fwdSplit, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [2],
+    'cameraForward=fwd prefers in-front light over brighter equal-distance behind-camera light',
+  );
+
+  // P2-2(c): NaN / [0, 0, 0] cameraForward gracefully falls back to unweighted scoring (viewWeight = 1.0).
+  assert.deepStrictEqual(
+    selectActiveLocalLights(fwdSplit, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [0, 0, 0]),
+    [1],
+    'zero cameraForward [0,0,0] falls back cleanly to viewWeight = 1.0',
+  );
+  assert.deepStrictEqual(
+    selectActiveLocalLights(fwdSplit, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [NaN, 0, -1]),
+    [1],
+    'NaN cameraForward falls back cleanly to viewWeight = 1.0',
+  );
+
   const duskRepro = [
     {id: 1, position: [3, 0, 4] as const, intensity: 5.0, range: 8.0, isCurrentlyActive: false},
     {id: 2, position: [0.654, 0, -1.35] as const, intensity: 0.3, range: 2.0, isCurrentlyActive: false},
   ];
   assert.deepStrictEqual(
-    selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR),
-    [1],
-    'cameraForward=undefined preserves backwards-compatible inverse-square ranking',
-  );
-  assert.deepStrictEqual(
     selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
     [2],
     'dusk repro: nearby in-view handrail accent beats distant behind-camera exterior flood',
-  );
-
-  // P2-2(c): NaN / [0, 0, 0] cameraForward gracefully falls back to unweighted scoring (viewWeight = 1.0).
-  assert.deepStrictEqual(
-    selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [0, 0, 0]),
-    [1],
-    'zero cameraForward [0,0,0] falls back cleanly to viewWeight = 1.0',
-  );
-  assert.deepStrictEqual(
-    selectActiveLocalLights(duskRepro, [0, 0, 0], 1, planes, LOCAL_LIGHT_HYSTERESIS_FACTOR, [NaN, 0, -1]),
-    [1],
-    'NaN cameraForward falls back cleanly to viewWeight = 1.0',
   );
 
   // Extreme behind-camera flood (I=6, d=4m, dot=-0.9) vs dim nearby accent (I=0.25, d=1.2m, dot=+0.9).
@@ -726,6 +737,57 @@ function makeMockWebGpuView(attrs: Record<string, string> = {}) {
   spPool.dispose();
 
   check(true, 'Tight spotlight cone bounding sphere handles away-facing cull, camPos==coneCenter, degenerate dirs, pi/4 & pi/2');
+}
+
+// ---- 5. Perceptual (sqrt) + lit-volume-aware (dEdge) scoring ----
+{
+  const fwd = [0, 0, -1] as const;
+
+  // 1. Nearby low-intensity short-range accent beats distant high-intensity floodlight (both in front).
+  const accentVsFlood = [
+    {id: 101, position: [0, 0, -8] as const, intensity: 6.0, range: 6.0, isCurrentlyActive: false},
+    {id: 102, position: [0, 0, -2] as const, intensity: 0.4, range: 2.0, isCurrentlyActive: false},
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(accentVsFlood, [0, 0, 0], 1, null, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [102],
+    'nearby accent (I=0.4, r=2m, d=2m) beats distant floodlight (I=6, r=6m, d=8m)',
+  );
+
+  // Real-world handrail LED (I=0.44, r=2.1m, d=2m) vs distant flood (I=5.8, r=6.6m, d=8m).
+  const handrailVsFlood = [
+    {id: 111, position: [0, 0, -8] as const, intensity: 5.8, range: 6.6, isCurrentlyActive: false},
+    {id: 112, position: [0, 0, -2] as const, intensity: 0.44, range: 2.1, isCurrentlyActive: false},
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(handrailVsFlood, [0, 0, 0], 1, null, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [112],
+    'handrail LED (I=0.44, r=2.1m, d=2m) beats distant exterior flood (I=5.8, r=6.6m, d=8m)',
+  );
+
+  // 2. Equal-distance / equal-range lights still rank by brightness.
+  const equalDist = [
+    {id: 201, position: [0, 0, -3] as const, intensity: 0.5, range: 5.0, isCurrentlyActive: false},
+    {id: 202, position: [0, 0, -3] as const, intensity: 5.0, range: 5.0, isCurrentlyActive: false},
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(equalDist, [0, 0, 0], 2, null, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [202, 201],
+    'equal-distance / equal-range lights still rank by brightness (I=5.0 beats I=0.5)',
+  );
+
+  // 3. Infinite-range (range = 0) light does not unfairly beat a nearby bounded light containing the camera.
+  const unboundedVsBounded = [
+    {id: 301, position: [0, 0, -2] as const, intensity: 2.0, range: 0.0, isCurrentlyActive: false},
+    {id: 302, position: [0, 0, -2] as const, intensity: 0.5, range: 3.0, isCurrentlyActive: false},
+  ];
+  assert.deepStrictEqual(
+    selectActiveLocalLights(unboundedVsBounded, [0, 0, 0], 2, null, LOCAL_LIGHT_HYSTERESIS_FACTOR, fwd),
+    [302, 301],
+    'infinite-range light (range=0) does not unfairly outscore a nearby bounded light containing the camera',
+  );
+
+  check(true, 'Perceptual (sqrt) + lit-volume-aware (dEdge) scoring protects nearby accents across bounded/unbounded lights');
 }
 
 console.log(`\nALL ${passed} P1.2 LocalLightPool checks PASSED`);

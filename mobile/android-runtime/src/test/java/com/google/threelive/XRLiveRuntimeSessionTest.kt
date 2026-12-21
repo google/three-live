@@ -2827,6 +2827,29 @@ class XRLiveRuntimeSessionTest {
       )
     val fwd = doubleArrayOf(0.0, 0.0, -1.0)
 
+    // Equal-distance behind-vs-forward check isolates cameraForward weighting cleanly.
+    val fwdSplit =
+      listOf(
+        LocalShadowLightCandidate(1, 0.0, 0.0, 3.0, 12.0, 8.0),
+        LocalShadowLightCandidate(2, 0.0, 0.0, -3.0, 5.0, 8.0),
+      )
+    assertEquals(
+      listOf(1),
+      RenderScalePolicy.selectActiveLocalLights(fwdSplit, 0.0, 0.0, 0.0, 1, planes),
+    )
+    assertEquals(
+      listOf(2),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = fwdSplit,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 1,
+        frustumPlanes = planes,
+        cameraForward = fwd,
+      ),
+    )
+
     // Dusk repro: distant behind-camera exterior flood (I=5, d=5m, r=8m, dot=-0.8)
     // vs nearby in-view handrail accent (I=0.3, d=1.5m, r=2m, dot=+0.9).
     val duskRepro =
@@ -2834,10 +2857,6 @@ class XRLiveRuntimeSessionTest {
         LocalShadowLightCandidate(1, 3.0, 0.0, 4.0, 5.0, 8.0),
         LocalShadowLightCandidate(2, 0.654, 0.0, -1.35, 0.3, 2.0),
       )
-    assertEquals(
-      listOf(1),
-      RenderScalePolicy.selectActiveLocalLights(duskRepro, 0.0, 0.0, 0.0, 1, planes),
-    )
     assertEquals(
       listOf(2),
       RenderScalePolicy.selectActiveLocalLights(
@@ -2886,6 +2905,62 @@ class XRLiveRuntimeSessionTest {
         camZ = 0.0,
         maxCount = 10,
         frustumPlanes = planes,
+        cameraForward = fwd,
+      ),
+    )
+
+    // Perceptual + lit-volume-aware scoring:
+    // 1. Nearby low-intensity short-range accent beats distant high-intensity floodlight (both in front).
+    val accentVsFlood =
+      listOf(
+        LocalShadowLightCandidate(101, 0.0, 0.0, -8.0, 6.0, 6.0),
+        LocalShadowLightCandidate(102, 0.0, 0.0, -2.0, 0.4, 2.0),
+      )
+    assertEquals(
+      listOf(102),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = accentVsFlood,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 1,
+        cameraForward = fwd,
+      ),
+    )
+
+    // 2. Equal-distance / equal-range lights still rank by brightness.
+    val equalDist =
+      listOf(
+        LocalShadowLightCandidate(201, 0.0, 0.0, -3.0, 0.5, 5.0),
+        LocalShadowLightCandidate(202, 0.0, 0.0, -3.0, 5.0, 5.0),
+      )
+    assertEquals(
+      listOf(202, 201),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = equalDist,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 2,
+        cameraForward = fwd,
+      ),
+    )
+
+    // 3. Infinite-range (range = 0) light does not unfairly beat a nearby bounded light whose lit
+    //    volume contains the camera.
+    val unboundedVsBounded =
+      listOf(
+        LocalShadowLightCandidate(301, 0.0, 0.0, -2.0, 2.0, 0.0),
+        LocalShadowLightCandidate(302, 0.0, 0.0, -2.0, 0.5, 3.0),
+      )
+    assertEquals(
+      listOf(302, 301),
+      RenderScalePolicy.selectActiveLocalLights(
+        candidates = unboundedVsBounded,
+        camX = 0.0,
+        camY = 0.0,
+        camZ = 0.0,
+        maxCount = 2,
         cameraForward = fwd,
       ),
     )

@@ -300,11 +300,12 @@ public enum RenderScalePolicy {
     return min(maxActiveLocalLightsLimit, Int(raw.rounded()))
   }
 
-  /// Selects up to `maxCount` active local punctual lights by inverse-distance intensity
-  /// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
-  /// normalized frustum sphere / tight spotlight-cone culling, optional forward camera-cone
-  /// alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x`
-  /// default), and deterministic ascending `id` tie-breaking.
+  /// Selects up to `maxCount` active local punctual lights by perceptual (`sqrt(intensity)`)
+  /// lit-volume-aware proximity (`dEdge^2 + 0.25*d^2 + 0.5` when bounded, `d^2 + 1` when
+  /// unbounded) with `<= 1e-3` intensity culling, optional 6-plane normalized frustum sphere /
+  /// tight spotlight-cone culling, optional forward camera-cone alignment weighting
+  /// (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x` default), and
+  /// deterministic ascending `id` tie-breaking.
   public static func selectActiveLocalLights(
     candidates: [XRLocalShadowLightCandidate],
     cameraPos: SIMD3<Double>,
@@ -370,6 +371,10 @@ public enum RenderScalePolicy {
       let vz = pz - cz
       let rawDist = sqrt(vx * vx + vy * vy + vz * vz)
       let dist = max(0.1, rawDist)
+      let svx = sx - cx
+      let svy = sy - cy
+      let svz = sz - cz
+      let dCenter = hasCone ? sqrt(svx * svx + svy * svy + svz * svz) : rawDist
       var viewWeight = 1.0
       if let f = fwdUnit {
         var fDot: Double =
@@ -377,20 +382,23 @@ public enum RenderScalePolicy {
           ? 1.0
           : max(-1.0, min(1.0, (f.x * vx + f.y * vy + f.z * vz) / rawDist))
         if hasCone {
-          let svx = sx - cx
-          let svy = sy - cy
-          let svz = sz - cz
-          let sd = sqrt(svx * svx + svy * svy + svz * svz)
           let cDot: Double =
-            sd <= 1e-4
+            dCenter <= 1e-4
             ? 1.0
-            : max(-1.0, min(1.0, (f.x * svx + f.y * svy + f.z * svz) / sd))
+            : max(-1.0, min(1.0, (f.x * svx + f.y * svy + f.z * svz) / dCenter))
           if cDot > fDot { fDot = cDot }
         }
         let align = 0.5 + 0.5 * fDot
         viewWeight = localLightRearWeight + (1.0 - localLightRearWeight) * align * align
       }
-      let base = (c.intensity / (dist * dist + 1.0)) * viewWeight
+      let denom: Double
+      if rad > 0.0 {
+        let dEdge = max(0.0, dCenter - rad)
+        denom = dEdge * dEdge + 0.25 * dist * dist + 0.5
+      } else {
+        denom = dist * dist + 1.0
+      }
+      let base = (sqrt(c.intensity) / denom) * viewWeight
       return (id: c.id, score: c.isCurrentlyActive ? base * hyst : base)
     }
     let ordered = scored.sorted { a, b in
