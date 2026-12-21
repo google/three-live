@@ -63,7 +63,7 @@ async function createWebHostHarness(opts = {}) {
   const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
   const jsSrc = rawSrc
     .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-    .replace(/\}\s*satisfies\s+HostFunctions;\s*$/, '};\n');
+    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
   const modPath = path.join(tmpDir, 'web_host.mjs');
   fs.writeFileSync(modPath, jsSrc, 'utf8');
 
@@ -402,16 +402,17 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
 
   let failUploads = false;
   const srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
-  const h = await createWebHostHarness({
-    editCodes: ['// v2 persisted script\n', '// v3 local fallback script\n'],
-    fetchWrapper: (url, init, realFetch) => {
-      if (failUploads && String(url).includes('/project/files?rebuild=1')) {
-        return Promise.resolve(new Response('{"error":"build failed"}', {status: 500}));
-      }
-      return realFetch(url, init);
-    },
-  });
+  let h = null;
   try {
+    h = await createWebHostHarness({
+      editCodes: ['// v2 persisted script\n', '// v3 local fallback script\n'],
+      fetchWrapper: (url, init, realFetch) => {
+        if (failUploads && String(url).includes('/project/files?rebuild=1')) {
+          return Promise.resolve(new Response('{"error":"build failed"}', {status: 500}));
+        }
+        return realFetch(url, init);
+      },
+    });
     h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
     for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v1'; i++) {
       await new Promise((r) => setTimeout(r, 15));
@@ -443,7 +444,7 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
     assert.equal(h.state.get('activeVersionId'), 'v1');
     assert.match(String(h.state.get('modelUrl')), /\/versions\/v1\/model\.glb$/);
   } finally {
-    h.cleanup();
+    if (h) h.cleanup();
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
@@ -453,13 +454,14 @@ test('web.ts bridge GLB-only branched restore replays sibling pendingPatches for
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-glb-branch-'));
   fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
   const srv = await startServer({projectDir, model: 'model.glb'});
-  const h = await createWebHostHarness({
-    llmReplies: [
-      JSON.stringify({op: 'remove', target: 'Lamp_A', summary: 'drop Lamp_A'}),
-      JSON.stringify({op: 'remove', target: 'Lamp_B', summary: 'drop Lamp_B'}),
-    ],
-  });
+  let h = null;
   try {
+    h = await createWebHostHarness({
+      llmReplies: [
+        JSON.stringify({op: 'remove', target: 'Lamp_A', summary: 'drop Lamp_A'}),
+        JSON.stringify({op: 'remove', target: 'Lamp_B', summary: 'drop Lamp_B'}),
+      ],
+    });
     h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
     for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v1'; i++) {
       await new Promise((r) => setTimeout(r, 15));
@@ -514,7 +516,7 @@ test('web.ts bridge GLB-only branched restore replays sibling pendingPatches for
       ['undo:'],
     );
   } finally {
-    h.cleanup();
+    if (h) h.cleanup();
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
