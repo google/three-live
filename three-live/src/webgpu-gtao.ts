@@ -178,7 +178,7 @@ function hideExcluded(scene: unknown): Array<{visible: boolean}> {
 
 /** `three/tsl` GTAO provider for {@link ScreenSpaceAOProvider}. */
 export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
-  render({viewer, renderer, scene, camera, width, height, forceHalfRes}) {
+  render({viewer, renderer, scene, camera, width, height, forceHalfRes, resolutionScale, intensityScale}) {
     // tslint:disable-next-line:no-any
     const r = renderer as any;
     if (!r?.isWebGPURenderer || !scene || !camera) return false;
@@ -215,8 +215,10 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     // `renderer.getDrawingBufferSize()`, so applying `scale` to all three runs
     // the full AO pipeline at exact 0.5x (never 0.25x double-scaled). Force 1x
     // on 1px dimensions so `Math.floor(dim * 0.5)` never allocates a 0px texture.
-    const halfRes = cfg.halfRes || Boolean(forceHalfRes);
-    const scale = halfRes && dbW >= 2 && dbH >= 2 ? 0.5 : 1;
+    let reqScale = cfg.halfRes || forceHalfRes ? 0.5 : 1;
+    if (resolutionScale! > 0 && resolutionScale! < reqScale) reqScale = resolutionScale!;
+    const scale =
+      dbW >= 4 && dbH >= 4 ? reqScale : dbW >= 2 && dbH >= 2 ? Math.max(0.5, reqScale) : 1;
     s.scenePass?.setResolutionScale?.(scale);
     s.aoNode.resolutionScale = scale;
     s.denoisePass?.setResolutionScale?.(scale);
@@ -224,7 +226,8 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     s.aoNode.radius.value = cfg.radius;
     s.aoNode.distanceExponent.value = 1;
     s.aoNode.thickness.value = cfg.thickness;
-    s.intensity.value = cfg.intensity;
+    s.intensity.value =
+      cfg.intensity * (intensityScale! >= 0 && intensityScale! < 1 ? intensityScale! : 1);
     s.renderToken = (s.renderToken ?? 0) + 1;
     const prevAutoClear = r.autoClear;
     // The depth prepass and GTAO run inside this render (updateBefore).

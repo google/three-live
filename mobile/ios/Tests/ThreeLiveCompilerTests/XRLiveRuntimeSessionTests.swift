@@ -3293,7 +3293,7 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     let t2 = s.getAdaptiveQualityState()
     XCTAssertEqual(t2.tier, 2)
     XCTAssertEqual(t2.dprScale, 1.0, accuracy: 1e-6)
-    XCTAssertEqual(t2.aoMode, .skip)
+    XCTAssertEqual(t2.aoMode, .quarter)
     XCTAssertEqual(t2.mirrorMode, .skip)
     XCTAssertTrue(t2.skipBloom)
     XCTAssertEqual(events.last?.dprChanged, false)
@@ -3304,6 +3304,7 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
       t += 0.035
     }
     XCTAssertEqual(s.getPerfStats().qualityTier, 3)
+    XCTAssertEqual(s.getAdaptiveQualityState().aoMode, .quarter)
     XCTAssertEqual(s.getPerfStats().dynamicDprScale, 0.75, accuracy: 1e-6)
     XCTAssertEqual(events.last?.dprChanged, true)
 
@@ -3313,9 +3314,11 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
       t += 0.035
     }
     XCTAssertEqual(s.getPerfStats().qualityTier, 3)
+    XCTAssertEqual(s.getAdaptiveQualityState().aoMode, .quarter)
     let lastInteractive = t
     s.recordAdaptiveFrame(frameMs: 35.0, interactive: true, nowSec: t, deviceDpr: 2.0, hints: heavy)
     XCTAssertEqual(s.getPerfStats().qualityTier, 4)
+    XCTAssertEqual(s.getAdaptiveQualityState().aoMode, .skip)
     XCTAssertEqual(s.getPerfStats().dynamicDprScale, 0.5, accuracy: 1e-6)
 
     // Capture forces effective Tier 0 without resetting live tier.
@@ -3327,6 +3330,7 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     let early = s.checkAdaptiveSettle(nowSec: lastInteractive + 0.1)
     XCTAssertFalse(early.changed)
     XCTAssertEqual(s.getPerfStats().qualityTier, 4)
+    XCTAssertEqual(s.getAdaptiveQualityState().aoMode, .skip)
     let settled = s.checkAdaptiveSettle(nowSec: lastInteractive + 0.25)
     XCTAssertTrue(settled.changed)
     XCTAssertTrue(settled.settled)

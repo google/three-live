@@ -584,6 +584,7 @@ data class LocalShadowLightCandidate(
 enum class AdaptiveAoMode {
   FULL,
   HALF,
+  QUARTER,
   SKIP,
 }
 
@@ -944,7 +945,7 @@ class AdaptiveQualityController {
       return AdaptiveQualityState(
         tier = clamped,
         dprScale = resolveTierDprScale(clamped, baseDpr, minRenderScale),
-        aoMode = AdaptiveAoMode.SKIP,
+        aoMode = if (clamped >= 4) AdaptiveAoMode.SKIP else AdaptiveAoMode.QUARTER,
         mirrorMode = AdaptiveMirrorMode.SKIP,
         skipBloom = true,
         pauseExposureMeter = true,

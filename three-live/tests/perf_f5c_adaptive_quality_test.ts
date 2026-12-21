@@ -123,17 +123,21 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       res.previousTier === 1 &&
       res.state.tier === 2 &&
       res.state.dprScale === 1 &&
-      res.state.aoMode === 'skip' &&
+      res.state.aoMode === 'quarter' &&
       res.state.mirrorMode === 'skip' &&
       res.state.skipBloom === true &&
       res.state.pauseExposureMeter === true,
-    'Tier 1 -> 2: zero-realloc skip AO/mirrors/bloom (DPR still 1.0)',
+    'Tier 1 -> 2: quarter-res AO + skip mirrors/bloom (DPR still 1.0)',
   );
 
   for (let i = 0; i < 4; i++) res = c.recordFrame(35, true, 2, 0.5, heavy, (t += 35));
   check(
-    res.changed && res.dprChanged && res.state.tier === 3 && approx(res.state.dprScale, 0.75),
-    'Tier 2 -> 3: first swapchain DPR resize (0.75 on 2x Retina)',
+    res.changed &&
+      res.dprChanged &&
+      res.state.tier === 3 &&
+      res.state.aoMode === 'quarter' &&
+      approx(res.state.dprScale, 0.75),
+    'Tier 2 -> 3: first swapchain DPR resize (0.75 on 2x Retina, keeps quarter-res AO)',
   );
 
   // Post-DPR-resize 1-frame grace period: a huge spike on the resize frame is ignored.
@@ -150,8 +154,12 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
   const lastInteractiveT = (t += 35);
   res = c.recordFrame(35, true, 2, 0.5, heavy, lastInteractiveT);
   check(
-    res.changed && res.dprChanged && res.state.tier === 4 && approx(res.state.dprScale, 0.5),
-    'Tier 3 -> 4: second swapchain DPR resize (0.5 on 2x Retina)',
+    res.changed &&
+      res.dprChanged &&
+      res.state.tier === 4 &&
+      res.state.aoMode === 'skip' &&
+      approx(res.state.dprScale, 0.5),
+    'Tier 3 -> 4: second swapchain DPR resize (0.5 on 2x Retina, skips AO as last resort)',
   );
 
   // Capture override returns Tier 0 without mutating live tier.
@@ -351,10 +359,14 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
     let aoCalls = 0;
     let aoDisposeCalls = 0;
     let lastAoHalfRes: boolean | undefined;
+    let lastAoResScale: number | undefined;
+    let lastAoIntScale: number | undefined;
     reg.screenSpaceAO = {
       render(p) {
         aoCalls++;
         lastAoHalfRes = p.forceHalfRes;
+        lastAoResScale = p.resolutionScale;
+        lastAoIntScale = p.intensityScale;
         return true;
       },
       dispose() {
@@ -493,12 +505,14 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
     );
     view.render();
     check(
-      aoCalls === 2 &&
+      aoCalls === 3 &&
+        lastAoResScale === 0.25 &&
+        lastAoIntScale === undefined &&
         aoDisposeCalls === 0 &&
         mirrorCalls === 2 &&
         bloomCalls === 2 &&
         bloomDisposeCalls === 0,
-      'Tier 2 render skips AO (no dispose!), skips mirrors, and skips bloom (no dispose!)',
+      'Tier 2 render keeps AO at quarter-res (0.25x, full intensity, no dispose!), skips mirrors & bloom',
     );
 
     // Drive Tier 2 -> Tier 3 (DPR 2.0 -> 1.5) -> Tier 4 (DPR 1.5 -> 1.0, 1 grace + 4 slow).
@@ -554,8 +568,23 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       setPixelRatioCalls === prBefore + 2 &&
         setSizeCalls === szBefore + 2 &&
         orderEvents[0] === 'setSize:640x360' &&
-        orderEvents[1] === 'render:640x360',
-      'Tier 4: next render() applies setSize(640x360) immediately before drawing',
+        orderEvents[1] === 'render:640x360' &&
+        lastAoResScale === 0.25 &&
+        typeof lastAoIntScale === 'number' &&
+        lastAoIntScale > 0 &&
+        lastAoIntScale < 1,
+      'Tier 4: applies setSize(640x360) before drawing and starts smooth AO fade-out at 0.25x',
+    );
+    // Finish the 180 ms AO fade-out (2 x 100 ms clamped ticks) and verify AO is skipped once at 0.
+    for (let i = 0; i < 3; i++) {
+      (view as any).aoRampLastMs = performance.now() - 100;
+      view.render();
+    }
+    const aoCallsAfterFadeOut = aoCalls;
+    view.render();
+    check(
+      aoCalls === aoCallsAfterFadeOut && (view as any).aoIntensityFactor === 0 && aoDisposeCalls === 0,
+      'Tier 4: skips AO pass (without disposing) once 180 ms fade-out reaches 0',
     );
 
     // Unsized beginCapture() while at Tier 4 forces full Tier 0 + full DPR 2.0 without polluting EMA!
@@ -585,8 +614,10 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       approx(sawDprInCap, 2.0) &&
         approx(sawTxInCap, 1.0) &&
         sawStateInCap?.tier === 0 &&
-        aoCalls === 3 &&
+        aoCalls === aoCallsAfterFadeOut + 1 &&
         !lastAoHalfRes &&
+        lastAoResScale === undefined &&
+        lastAoIntScale === undefined &&
         mirrorCalls === 3 &&
         lastMirrorOpts === undefined &&
         mirrorInvalidates > invPreCap &&
@@ -673,19 +704,31 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       '250 ms settle timer restores Tier 0, full DPR, tx=1.0, invalidates mirrors, emits quality-change(settled:true) & render-scale, and schedules 1 crisp frame without wiping canvas prematurely',
     );
     flushRaf(2400);
+    const fadeInFirst = lastAoIntScale;
+    for (let i = 0; i < 3 && (view as any).aoIntensityFactor < 1; i++) {
+      (view as any).aoRampLastMs = performance.now() - 100;
+      flushRaf(2400 + (i + 1) * 16);
+    }
     check(
       setSizeCalls === szBeforeSettle + 1 &&
         canvasRef.width === 640 * 2 &&
+        typeof fadeInFirst === 'number' &&
+        fadeInFirst > 0 &&
+        fadeInFirst < 1 &&
+        (view as any).aoIntensityFactor === 1 &&
         view.isIdle() &&
-        aoCalls === 4 &&
         !lastAoHalfRes &&
-        mirrorCalls === 4 &&
+        lastAoResScale === undefined &&
+        lastAoIntScale === undefined &&
+        mirrorCalls >= 4 &&
         lastMirrorOpts === undefined &&
-        bloomCalls === 4,
-      'settle render applies full-DPR setSize before drawing at full quality and returns to 0% idle GPU',
+        bloomCalls >= 4,
+      'settle render applies full-DPR setSize before drawing, smoothly ramps AO intensity back to 1.0, and returns to 0% idle GPU',
     );
 
     // clearScene() & dispose() cancel pending settle timer and reset cleanly.
+    // Reset EMA seeded by the 16 ms idle fade-in frames above so 4 x 35 ms steps cleanly to Tier 1.
+    (view as any).adaptiveQuality.resetToFull(false);
     for (let i = 0; i < 4; i++) view.recordRenderDurationForDpr(35, true, undefined, 2500 + i * 35);
     assert.strictEqual(view.getPerfStats().qualityTier, 1);
     view.stepFrame(0.016);
@@ -1358,6 +1401,23 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
     camera: cam,
     width: 400,
     height: 200,
+    resolutionScale: 0.25,
+    intensityScale: 0.5,
+  });
+  const quarterSpec = {
+    w: st.width,
+    h: st.height,
+    s: st.samples,
+    ds: st.denoiseSamples,
+    intensity: st.blend.uniforms['intensity'].value,
+  };
+  webglScreenSpaceAO.render({
+    viewer,
+    renderer: fakeGLRenderer,
+    scene,
+    camera: cam,
+    width: 400,
+    height: 200,
     forceHalfRes: false,
   });
   check(
@@ -1368,11 +1428,16 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
       halfSpec.h === 100 &&
       halfSpec.s === 16 &&
       halfSpec.ds === 16 &&
+      quarterSpec.w === 100 &&
+      quarterSpec.h === 50 &&
+      quarterSpec.s === 16 &&
+      quarterSpec.ds === 16 &&
+      approx(quarterSpec.intensity, 0.5) &&
       st.width === 400 &&
       st.height === 200 &&
       gtaoSampleUpdates === 0 &&
       pdSampleUpdates === 0,
-    'webglScreenSpaceAO forceHalfRes toggles 400x200 <-> 200x100 with 0 sample-count recompiles (samples stays 16)',
+    'webglScreenSpaceAO resolutionScale toggles 400x200 <-> 200x100 <-> 100x50 and intensityScale with 0 sample-count recompiles (samples stays 16)',
   );
   // Verify ThreeJsView.setAdaptiveQualityEnabled(false) and ThreeLiveElement quality-change forwarding.
   const qcElEvents: QualityChangeDetail[] = [];

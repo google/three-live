@@ -111,7 +111,7 @@ export function parseMaxActiveLocalLights(
 export type AdaptiveQualityTier = 0 | 1 | 2 | 3 | 4;
 
 /** Screen-space AO execution mode for the current adaptive tier. */
-export type AdaptiveAoMode = 'full' | 'half' | 'skip';
+export type AdaptiveAoMode = 'full' | 'half' | 'quarter' | 'skip';
 
 /** Planar mirror execution mode for the current adaptive tier. */
 export type AdaptiveMirrorMode = 'full' | 'throttle' | 'skip';
@@ -231,7 +231,7 @@ export function adaptiveStateForTier(
   return {
     tier,
     dprScale: resolveTierDprScale(tier, baseDpr, minRenderScale),
-    aoMode: 'skip',
+    aoMode: tier >= 4 ? 'skip' : 'quarter',
     mirrorMode: 'skip',
     skipBloom: true,
     pauseExposureMeter: true,

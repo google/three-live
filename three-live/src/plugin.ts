@@ -192,6 +192,10 @@ export interface ScreenSpaceAOProvider {
     height: number;
     /** Forces half-resolution AO without altering compiled sample counts (adaptive Tier 1). */
     forceHalfRes?: boolean;
+    /** Optional AO resolution multiplier (e.g. `0.5` or `0.25`); capped by `forceHalfRes` and preset `halfRes`. */
+    resolutionScale?: number;
+    /** Optional AO blend multiplier in `[0, 1]` used to ramp intensity smoothly across adaptive transitions. */
+    intensityScale?: number;
   }): boolean;
   /** Releases GPU resources owned for `viewer`. */
   dispose?(viewer: unknown): void;

@@ -2922,7 +2922,7 @@ class XRLiveRuntimeSessionTest {
     val t2 = s.getAdaptiveQualityState()
     assertEquals(2, t2.tier)
     assertEquals(1.0, t2.dprScale, 1e-6)
-    assertEquals(AdaptiveAoMode.SKIP, t2.aoMode)
+    assertEquals(AdaptiveAoMode.QUARTER, t2.aoMode)
     assertEquals(AdaptiveMirrorMode.SKIP, t2.mirrorMode)
     assertTrue(t2.skipBloom)
     assertFalse(events.last().dprChanged)
@@ -2933,6 +2933,7 @@ class XRLiveRuntimeSessionTest {
       t += 0.035
     }
     assertEquals(3, s.getPerfStats().qualityTier)
+    assertEquals(AdaptiveAoMode.QUARTER, s.getAdaptiveQualityState().aoMode)
     assertEquals(0.75, s.getPerfStats().dynamicDprScale, 1e-6)
     assertTrue(events.last().dprChanged)
 
@@ -2944,6 +2945,7 @@ class XRLiveRuntimeSessionTest {
     val lastInteractive = t
     s.recordAdaptiveFrame(frameMs = 35.0, interactive = true, nowSec = t, deviceDpr = 2.0, hints = heavy)
     assertEquals(4, s.getPerfStats().qualityTier)
+    assertEquals(AdaptiveAoMode.SKIP, s.getAdaptiveQualityState().aoMode)
     assertEquals(0.5, s.getPerfStats().dynamicDprScale, 1e-6)
 
     // Capture forces effective Tier 0 without resetting live tier.

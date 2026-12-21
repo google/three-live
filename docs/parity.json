@@ -5730,7 +5730,7 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/perf_f5c_adaptive_quality_test.ts",
-          "notes": "ThreeJsView AdaptiveQualityController (0->1->2 zero-realloc cuts before 3->4 DPR resize), 250 ms debounced crisp idle settle, capture Tier 0 override, and quality-change / enriched render-scale events."
+          "notes": "ThreeJsView AdaptiveQualityController (0 full -> 1 half AO -> 2 quarter AO / skip mirrors & bloom -> 3 DPR 0.75 + quarter AO -> 4 DPR 0.5 + skip AO), 180 ms smooth AO intensity ramp across skip/restore on WebGL2 & WebGPU, 250 ms debounced crisp idle settle, capture Tier 0 override, and quality-change / enriched render-scale events."
         },
         "ios": {
           "status": "supported",

@@ -3102,7 +3102,7 @@ function reportSizes() {
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
-    {name: 'three-live-webgpu.min.js', budgetKb: '445', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '446', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
     {name: 'three-live.min.js', budgetKb: '496', noMangleBudgetKb: '500', noTerserBudgetKb: '511'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
