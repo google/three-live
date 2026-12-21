@@ -20,12 +20,28 @@ import type {HostFunctions} from 'aether/host';
 
 const STORAGE_PREFIX = 'threeLiveStudio.';
 const DEFAULT_TIME_OF_DAY = 12.0;
+const DEFAULT_VIEW_EXPOSURE = 1.0;
+const DEFAULT_VIEW_TONE_MAPPING = 'neutral';
+const DEMO_VIEWER_CONFIG = {
+  exposure: 1.15,
+  toneMapping: 'aces',
+  bloom: 0,
+  shadowIntensity: 0.82,
+};
+const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
+const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
+const PUBLIC_STUDIO_URL = 'https://google.github.io/three-live/studio/';
 let initialized = false;
 let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
 let lastViewerConfig = null;
 let defaultRendererAttr = null;
+let userTouchedView = false;
+let demoCatalog = [];
+let loadedDemoId = '';
+let loadedDemoSource = '';
+let hashLoadGen = 0;
 let safetyTimer = null;
 let safetyRevealGen = 0;
 let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
@@ -93,8 +109,6 @@ const VIEWER_ATTR_MAP = {
   ambientOcclusionIntensity: 'ambient-occlusion-intensity',
   ambientOcclusionRadius: 'ambient-occlusion-radius',
   ambientOcclusionQuality: 'ambient-occlusion-quality',
-  toneMapping: 'tone-mapping',
-  bloom: 'bloom',
   bloomThreshold: 'bloom-threshold',
   bloomRadius: 'bloom-radius',
   daylightLamps: 'daylight-lamps',
@@ -103,7 +117,6 @@ const VIEWER_ATTR_MAP = {
   iblNeutrality: 'ibl-neutrality',
   fog: 'fog',
   mood: 'mood',
-  exposure: 'exposure',
   quality: 'quality',
   maxActiveLocalLights: 'max-active-local-lights',
   maxLocalShadowLights: 'max-local-shadow-lights',
@@ -242,6 +255,193 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
       removeAttrIfPresent(target, attr);
     }
   }
+  if (!userTouchedView) {
+    const nextExp =
+      cfg && typeof cfg.exposure === 'number' && Number.isFinite(cfg.exposure)
+        ? cfg.exposure
+        : DEFAULT_VIEW_EXPOSURE;
+    const nextTm =
+      cfg && typeof cfg.toneMapping === 'string' && cfg.toneMapping.trim()
+        ? cfg.toneMapping.trim()
+        : DEFAULT_VIEW_TONE_MAPPING;
+    const nextBloom =
+      includeHeavy && cfg && typeof cfg.bloom === 'number' && Number.isFinite(cfg.bloom) && cfg.bloom > 0
+        ? cfg.bloom
+        : 0;
+    batch(() => {
+      write('viewExposure', nextExp);
+      write('viewExposureLabel', nextExp.toFixed(2));
+      write('viewToneMapping', nextTm);
+      write('viewBloom', nextBloom);
+      write('viewBloomLabel', nextBloom.toFixed(2));
+    });
+    setAttrIfChanged(target, 'exposure', nextExp);
+    setAttrIfChanged(target, 'tone-mapping', nextTm);
+    if (nextBloom > 0) setAttrIfChanged(target, 'bloom', nextBloom);
+    else removeAttrIfPresent(target, 'bloom');
+  }
+}
+
+function resetViewState(reapplyConfig) {
+  userTouchedView = false;
+  batch(() => {
+    write('autoRotate', false);
+    write('explode', 0);
+    write('explodeLabel', '0%');
+    write('sectionPlane', 'none');
+    write('spatialMeasure', 'none');
+    write('xrMode', 'none');
+    write('xrSimulator', 'none');
+    write('xrDepth', 'none');
+    write('xrHands', 'none');
+    write('sharedRoom', 'false');
+    write('sharedRoomInput', '');
+    write('sharedRoomVoice', false);
+  });
+  if (reapplyConfig) {
+    applyViewerAttrs(lastViewerConfig, null, isViewportLoaded(viewportElement()));
+  }
+}
+
+function sceneAssetUrl(rel) {
+  const base = document.baseURI || window.location.href;
+  const u = new URL(base);
+  if (!u.pathname.endsWith('/') && !/\.[^/]+$/.test(u.pathname)) {
+    u.pathname += '/';
+  }
+  return new URL('scenes/' + rel, u).href;
+}
+
+function hasSceneHash() {
+  const raw = String((window.location && window.location.hash) || '').replace(/^#/, '');
+  if (!raw) return false;
+  const params = new URLSearchParams(raw);
+  return params.has('s') || params.has('p');
+}
+
+function fromBase64Url(text) {
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Invalid base64url link.');
+  const b64 = text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4);
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+function toBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function decodeSceneParam(value) {
+  const str = String(value || '');
+  if (str.length > MAX_LINK_PAYLOAD_CHARS) throw new Error('Shared link is too long.');
+  const kind = str.slice(0, 2);
+  const raw = fromBase64Url(str.slice(2));
+  let bytes = raw;
+  if (kind === 'z:') {
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error('This browser cannot decode compressed scene links.');
+    }
+    const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const {done, value: chunk} = await reader.read();
+      if (done) break;
+      total += chunk.length;
+      if (total > MAX_LINK_SCRIPT_BYTES) {
+        await reader.cancel();
+        throw new Error('Scene exceeds 128 KB.');
+      }
+      chunks.push(chunk);
+    }
+    bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      bytes.set(c, offset);
+      offset += c.length;
+    }
+  } else if (kind !== 'b:') {
+    throw new Error('Unknown shared link format.');
+  }
+  if (bytes.length > MAX_LINK_SCRIPT_BYTES) throw new Error('Scene exceeds 128 KB.');
+  return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+}
+
+async function encodeSceneParam(code) {
+  const bytes = new TextEncoder().encode(String(code || ''));
+  if (bytes.length > MAX_LINK_SCRIPT_BYTES) throw new Error('Scene exceeds 128 KB.');
+  let encoded;
+  if (typeof CompressionStream === 'function') {
+    const reader = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw')).getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const {done, value: chunk} = await reader.read();
+      if (done) break;
+      total += chunk.length;
+      chunks.push(chunk);
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.length;
+    }
+    encoded = 'z:' + toBase64Url(out);
+  } else {
+    encoded = 'b:' + toBase64Url(bytes);
+  }
+  if (encoded.length > MAX_LINK_PAYLOAD_CHARS) {
+    throw new Error('Compressed scene is too large for a URL link.');
+  }
+  return encoded;
+}
+
+function findDemo(key) {
+  const k = String(key || '').trim();
+  if (!k) return null;
+  return demoCatalog.find((p) => p.id === k || (Array.isArray(p.aliases) && p.aliases.includes(k))) || null;
+}
+
+function slugifyFilename(raw, fallback) {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || fallback;
+}
+
+function triggerBlobDownload(url, filename, revoke) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  if (revoke) {
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore.
+      }
+    }, 5000);
+  }
+}
+
+async function writeClipboardText(text) {
+  if (aether() && aether().clipboard && typeof aether().clipboard.writeText === 'function') {
+    await aether().clipboard.writeText(text);
+    return;
+  }
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  throw new Error('Clipboard unavailable');
 }
 
 function applyCameraAttrs(cam, el) {
@@ -595,6 +795,11 @@ function applyProject(project, base, preserveView) {
   const projCam = project.camera && typeof project.camera === 'object' ? project.camera : null;
   const projViewer = project.viewer && typeof project.viewer === 'object' ? project.viewer : null;
   lastViewerConfig = projViewer;
+  if (!preserveView) {
+    resetViewState(false);
+  }
+  loadedDemoId = '';
+  loadedDemoSource = '';
 
   // Apply base viewer & initial camera attributes before updating modelUrl so
   // <three-live> frames on the very first load; defer heavy shadow/AO/bloom
@@ -617,6 +822,7 @@ function applyProject(project, base, preserveView) {
   batch(() => {
     write('title', project.title || 'Three-Live Studio');
     write('subtitle', project.subtitle || '');
+    write('activeDemoId', '');
     write('entryFile', project.entryFile || '');
     write('modelFile', project.modelFile || '');
     write('modelBytesLabel', formatBytes(project.modelBytes || 0));
@@ -712,7 +918,7 @@ function applyProject(project, base, preserveView) {
   });
 }
 
-async function connectBridge(rawUrl, silent) {
+async function connectBridge(rawUrl, silent, skipProject) {
   const base = normalizeBaseUrl(rawUrl !== undefined ? rawUrl : read('bridgeUrl', ''));
   write('bridgeUrl', base);
   savePref('bridgeUrl', base);
@@ -731,10 +937,12 @@ async function connectBridge(rawUrl, silent) {
     });
     if (!preserveDirect) savePref('backendMode', 'bridge');
     updateBackendStatus();
-    const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
-    if (pRes.ok) {
-      const project = await pRes.json();
-      applyProject(project, base, false);
+    if (!skipProject) {
+      const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
+      if (pRes.ok) {
+        const project = await pRes.json();
+        applyProject(project, base, false);
+      }
     }
     if (!silent) showToast('Connected to ' + (health.agent || 'Studio bridge'));
     return true;
@@ -749,6 +957,147 @@ async function connectBridge(rawUrl, silent) {
     });
     updateBackendStatus();
     return false;
+  }
+}
+
+function openLocalScript(name, text, opts) {
+  const o = opts || {};
+  const title = o.title || name.replace(/\.m?js$/i, '');
+  const demoId = o.demoId || '';
+  const summary = o.summary || 'Initial script';
+  const prevInline = String(read('inlineCode', ''));
+  cancelSafetyReveal();
+  lastViewerConfig = o.viewerConfig || null;
+  resetViewState(false);
+  applyViewerAttrs(lastViewerConfig, null, false);
+  clearSelection();
+  queuedReplayPatches = [];
+  activeDirectSource = text;
+  loadedDemoId = demoId;
+  loadedDemoSource = demoId ? text : '';
+  resetLocalVersions('code', text, summary);
+  batch(() => {
+    write('modelUrl', '');
+    write('inlineCode', text);
+    write('entryFile', name);
+    write('modelFile', '');
+    write('title', title);
+    write('subtitle', o.subtitle || '');
+    write('activeDemoId', demoId);
+    write('hasModel', true);
+    write('isLoadingModel', true);
+    write('loadingLabel', 'Loading ' + (o.title || name) + '...');
+    write('defaultCameraOrbit', '');
+    write('defaultCameraTarget', '');
+    write('defaultFieldOfView', '');
+    write('pinnedCameraOrbit', '');
+    write('pinnedCameraTarget', '');
+    write('fieldOfView', '');
+    write('navigation', 'orbit');
+    write('activeBookmark', '');
+    write('explicitLayersFromBridge', false);
+    write('layerNames', []);
+    write('layerRows', []);
+    write('hiddenLayerList', []);
+    write('hiddenLayersStr', '');
+    write('soloLayer', '');
+    write('hasChecks', false);
+    write('checksSummary', '');
+    write('checksItems', []);
+    write('hasSolar', false);
+    write('hasWalkable', false);
+    write('hasBookmarks', false);
+    write('bookmarkNames', []);
+  });
+  const tl = document.querySelector('three-live');
+  if (tl && prevInline === text && typeof tl.executeScript === 'function') {
+    tl.removeAttribute('src');
+    tl.setAttribute('allow-client-scripts', '');
+    void tl.executeScript(text);
+  }
+}
+
+async function loadDemoManifest() {
+  try {
+    const res = await fetch(sceneAssetUrl('manifest.json'), {cache: 'no-store'});
+    if (!res.ok) return;
+    const list = await res.json();
+    if (!Array.isArray(list)) return;
+    demoCatalog = list
+      .filter((p) => p && typeof p.id === 'string' && typeof p.file === 'string')
+      .map((p) => ({
+        id: String(p.id),
+        file: String(p.file),
+        name: String(p.name || p.id),
+        description: String(p.description || ''),
+        aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
+      }));
+    write('demoScenes', demoCatalog);
+  } catch {
+    // Demos are optional when served without a scenes/ directory.
+  }
+}
+
+async function loadDemoById(id, updateHash) {
+  const preset = findDemo(id);
+  if (!preset) {
+    showToast('Unknown demo "' + String(id || '') + '"');
+    return false;
+  }
+  const gen = ++hashLoadGen;
+  if (updateHash && !read('bridgeConnected', false)) {
+    try {
+      history.replaceState(null, '', '#p=' + encodeURIComponent(preset.id));
+    } catch {
+      // Ignore.
+    }
+  }
+  try {
+    const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const code = await res.text();
+    if (gen !== hashLoadGen) return false;
+    openLocalScript(preset.file, code, {
+      title: preset.name,
+      subtitle: preset.description,
+      demoId: preset.id,
+      summary: 'Demo: ' + preset.name,
+      viewerConfig: DEMO_VIEWER_CONFIG,
+    });
+    showToast('Loaded ' + preset.name);
+    return true;
+  } catch (err) {
+    if (gen === hashLoadGen) {
+      showToast('Failed to load ' + preset.name + ': ' + (err && err.message ? err.message : String(err)));
+    }
+    return false;
+  }
+}
+
+async function openFromHash() {
+  const raw = String((window.location && window.location.hash) || '').replace(/^#/, '');
+  if (!raw) return;
+  const params = new URLSearchParams(raw);
+  if (params.has('s')) {
+    const gen = ++hashLoadGen;
+    try {
+      const code = await decodeSceneParam(params.get('s'));
+      if (gen !== hashLoadGen) return;
+      openLocalScript('shared.js', code, {
+        title: 'Shared scene',
+        summary: 'Shared link',
+        viewerConfig: DEMO_VIEWER_CONFIG,
+      });
+      showToast('Loaded shared scene');
+    } catch (err) {
+      if (gen === hashLoadGen) {
+        showToast('Could not open link: ' + (err && err.message ? err.message : String(err)));
+      }
+    }
+    return;
+  }
+  if (params.has('p')) {
+    await loadDemoById(params.get('p'), false);
   }
 }
 
@@ -804,14 +1153,20 @@ async function uploadOrOpenEntries(entries) {
     if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
       cancelSafetyReveal();
       lastViewerConfig = null;
+      resetViewState(false);
       applyViewerAttrs(null, null, false);
       clearSelection();
+      activeDirectSource = '';
+      loadedDemoId = '';
+      loadedDemoSource = '';
+      queuedReplayPatches = [];
       resetLocalVersions('patch', null, 'Initial model');
       batch(() => {
         write('inlineCode', '');
         write('modelUrl', uri);
         write('modelFile', name);
         write('title', name.replace(/\.(glb|gltf)$/i, ''));
+        write('activeDemoId', '');
         write('hasModel', true);
         write('isLoadingModel', true);
         write('loadingLabel', 'Loading ' + name + '...');
@@ -821,8 +1176,11 @@ async function uploadOrOpenEntries(entries) {
         write('pinnedCameraOrbit', '');
         write('pinnedCameraTarget', '');
         write('fieldOfView', '');
+        write('explicitLayersFromBridge', false);
         write('layerNames', []);
+        write('layerRows', []);
         write('hiddenLayerList', []);
+        write('hiddenLayersStr', '');
         write('soloLayer', '');
         write('hasSolar', false);
         write('hasWalkable', false);
@@ -832,34 +1190,7 @@ async function uploadOrOpenEntries(entries) {
       showToast('Opened ' + name + ' locally');
     } else if (lower.endsWith('.js')) {
       const text = entry.file ? await entry.file.text() : await (await fetch(uri)).text();
-      cancelSafetyReveal();
-      lastViewerConfig = null;
-      applyViewerAttrs(null, null, false);
-      clearSelection();
-      activeDirectSource = text;
-      resetLocalVersions('code', text, 'Initial script');
-      batch(() => {
-        write('modelUrl', '');
-        write('inlineCode', text);
-        write('entryFile', name);
-        write('title', name.replace(/\.js$/i, ''));
-        write('hasModel', true);
-        write('isLoadingModel', true);
-        write('loadingLabel', 'Loading ' + name + '...');
-        write('defaultCameraOrbit', '');
-        write('defaultCameraTarget', '');
-        write('defaultFieldOfView', '');
-        write('pinnedCameraOrbit', '');
-        write('pinnedCameraTarget', '');
-        write('fieldOfView', '');
-        write('layerNames', []);
-        write('hiddenLayerList', []);
-        write('soloLayer', '');
-        write('hasSolar', false);
-        write('hasWalkable', false);
-        write('hasBookmarks', false);
-        write('bookmarkNames', []);
-      });
+      openLocalScript(name, text, {summary: 'Initial script'});
       showToast('Loaded ' + name + ' in local sandbox');
     } else if (/\.(png|jpe?g|webp|gif)$/i.test(lower)) {
       const dataUrl = entry.file
@@ -1556,9 +1887,16 @@ export default {
         }
       });
 
+      const initialHashScene = hasSceneHash();
       if (savedMode !== 'offline') {
-        void connectBridge(savedUrl, true);
+        void connectBridge(savedUrl, true, initialHashScene);
       }
+      void loadDemoManifest().then(() => {
+        if (hasSceneHash()) void openFromHash();
+      });
+      window.addEventListener('hashchange', () => {
+        void openFromHash();
+      });
       // Re-apply viewer config & disable autoplay as soon as <three-live> materializes.
       const attachViewport = (tl) => {
         if (!tl || tl.__studioAttached) return;
@@ -1993,11 +2331,7 @@ export default {
       const text = buildCopyPromptText();
       if (!text) return;
       try {
-        if (aether() && aether().clipboard && typeof aether().clipboard.writeText === 'function') {
-          await aether().clipboard.writeText(text);
-        } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          await navigator.clipboard.writeText(text);
-        }
+        await writeClipboardText(text);
         showToast('Copied context prompt');
       } catch {
         showToast('Could not write to clipboard');
@@ -2255,6 +2589,178 @@ export default {
       });
       if (defOrbit || defTarget || defFov) {
         applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
+      }
+    },
+  },
+
+  'studio.loadDemo': {
+    run: async ({args}) => {
+      const id = String((args && args.id) || '').trim();
+      if (!id) return;
+      if (demoCatalog.length === 0) await loadDemoManifest();
+      await loadDemoById(id, true);
+    },
+  },
+
+  'studio.setViewOption': {
+    run: ({args}) => {
+      const key = String((args && args.key) || '');
+      const raw = args ? args.value : undefined;
+      const tl = document.querySelector('three-live');
+      if (key === 'autoRotate') {
+        const next = raw === true || raw === 'true' || raw === 1 || raw === '1';
+        userTouchedView = true;
+        write('autoRotate', next);
+      } else if (key === 'exposure') {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return;
+        const clamped = Math.max(0.4, Math.min(2.5, n));
+        userTouchedView = true;
+        batch(() => {
+          write('viewExposure', clamped);
+          write('viewExposureLabel', clamped.toFixed(2));
+        });
+        if (tl) setAttrIfChanged(tl, 'exposure', clamped);
+      } else if (key === 'toneMapping') {
+        const s = String(raw || '').trim().toLowerCase();
+        if (s !== 'neutral' && s !== 'aces' && s !== 'agx' && s !== 'reinhard') return;
+        userTouchedView = true;
+        write('viewToneMapping', s);
+      } else if (key === 'bloom') {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return;
+        const clamped = Math.max(0, Math.min(1, n));
+        userTouchedView = true;
+        batch(() => {
+          write('viewBloom', clamped);
+          write('viewBloomLabel', clamped.toFixed(2));
+        });
+      } else if (key === 'explode') {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return;
+        const clamped = Math.max(0, Math.min(1, n));
+        batch(() => {
+          write('explode', clamped);
+          write('explodeLabel', Math.round(clamped * 100) + '%');
+        });
+      }
+    },
+  },
+
+  'studio.resetView': {
+    run: () => {
+      resetViewState(true);
+    },
+  },
+
+  'studio.exportModel': {
+    run: async ({args}) => {
+      const format = String((args && args.format) || 'glb').trim().toLowerCase();
+      if (!read('hasModel', false)) {
+        showToast('Open a model before exporting');
+        return;
+      }
+      const tl = document.querySelector('three-live');
+      if (!tl) {
+        showToast('3D viewer is still initializing');
+        return;
+      }
+      const slug = slugifyFilename(read('title', '') || read('modelFile', '') || read('entryFile', ''), 'scene');
+      try {
+        if (format === 'glb') {
+          if (typeof tl.exportScene !== 'function') {
+            showToast('GLB export unavailable');
+            return;
+          }
+          showToast('Exporting ' + slug + '.glb...');
+          const blob = await tl.exportScene({binary: true});
+          triggerBlobDownload(URL.createObjectURL(blob), slug + '.glb', true);
+          showToast('Exported ' + slug + '.glb');
+        } else if (format === 'usdz') {
+          showToast('Exporting ' + slug + '.usdz...');
+          let url = '';
+          if (typeof tl.prepareUSDZ === 'function') {
+            url = await tl.prepareUSDZ();
+          }
+          if (!url) {
+            const createUsdz = window.ThreeLiveBundle && window.ThreeLiveBundle.createUSDZBlob;
+            if (typeof createUsdz !== 'function' || typeof tl.exportScene !== 'function') {
+              showToast('USDZ export unavailable');
+              return;
+            }
+            const raw = typeof tl.getLoadedModel === 'function' ? tl.getLoadedModel() : null;
+            const src = raw || (await (await tl.exportScene({binary: true})).arrayBuffer());
+            url = URL.createObjectURL(createUsdz(src));
+          }
+          triggerBlobDownload(url, slug + '.usdz', true);
+          showToast('Exported ' + slug + '.usdz');
+        } else {
+          showToast('Unsupported export format: ' + format);
+        }
+      } catch (err) {
+        showToast('Export failed: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.shareLink': {
+    run: async () => {
+      const origin = window.location && window.location.origin;
+      const shareBase =
+        origin && origin !== 'null'
+          ? origin + window.location.pathname
+          : PUBLIC_STUDIO_URL;
+      const activeDemo = String(read('activeDemoId', ''));
+      if (
+        loadedDemoId &&
+        activeDemo === loadedDemoId &&
+        activeDirectSource === loadedDemoSource &&
+        localPatchUndoDepth === 0
+      ) {
+        const url = shareBase + '#p=' + encodeURIComponent(loadedDemoId);
+        try {
+          await writeClipboardText(url);
+          showToast('Copied demo link');
+        } catch {
+          showToast('Could not write link to clipboard');
+        }
+        return;
+      }
+      const code = activeDirectSource || String(read('inlineCode', ''));
+      if (!code.trim()) {
+        showToast('Share link works for .js scenes and demos (export .glb to share binary models)');
+        return;
+      }
+      try {
+        const encoded = await encodeSceneParam(code);
+        const url = shareBase + '#s=' + encoded;
+        await writeClipboardText(url);
+        showToast(
+          localPatchUndoDepth > 0
+            ? 'Copied share link (fast patches are not included)'
+            : 'Copied share link',
+        );
+      } catch (err) {
+        showToast('Share link failed: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.activateAR': {
+    run: async () => {
+      const tl = document.querySelector('three-live');
+      if (!tl || typeof tl.activateAR !== 'function') {
+        showToast('AR is unavailable on this device');
+        return;
+      }
+      try {
+        tl.setAttribute('ar', '');
+        const res = await tl.activateAR();
+        if (res && res.started === false) {
+          showToast(res.reason || res.error || 'AR session did not start');
+        }
+      } catch (err) {
+        showToast('AR unavailable: ' + (err && err.message ? err.message : String(err)));
       }
     },
   },

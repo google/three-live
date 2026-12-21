@@ -22,6 +22,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.FilePickerOptions
 import com.google.aetherux.adapter.PickedFile
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.Deflater
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.floor
@@ -70,6 +72,28 @@ object AppHostFunctions {
   private const val HTTP_TIMEOUT_MS = 120_000
   private const val MAX_SELECTED_MESHES = 50
   private const val DEFAULT_TIME_OF_DAY = 12.0
+  private const val MAX_LINK_SCRIPT_BYTES = 128 * 1024
+  private const val MAX_LINK_PAYLOAD_CHARS = 64 * 1024
+  private const val PUBLIC_STUDIO_URL = "https://google.github.io/three-live/studio/"
+  private const val PUBLIC_SCENES_BASE_URL = "https://google.github.io/three-live/scenes/"
+
+  private data class DemoScene(
+    val id: String,
+    val file: String,
+    val name: String,
+    val description: String,
+    val aliases: List<String>,
+  )
+
+  private val defaultDemoScenes =
+    listOf(
+      DemoScene("espresso", "espresso.js", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
+      DemoScene("spheres", "living_room.js", "Living Room", "Fluted ceramic & brushed brass table lamp with warm glass dome shade", listOf("living_room", "living-room")),
+      DemoScene("cad", "cad_gears.js", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
+      DemoScene("tsl", "holo_tsl.js", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
+      DemoScene("instanced", "instanced_lattice.js", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice")),
+      DemoScene("pagoda", "pagoda.js", "Pagoda", "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", emptyList()),
+    )
 
   private data class ProviderDefault(
     val label: String,
@@ -162,6 +186,9 @@ object AppHostFunctions {
   private val localVersions = mutableListOf<LocalVersion>()
   private val queuedReplayPatches = mutableListOf<JSONObject>()
   private val replayingPatches = AtomicBoolean(false)
+  private val demoCatalog = mutableListOf<DemoScene>()
+  @Volatile private var loadedDemoId = ""
+  @Volatile private var loadedDemoSource = ""
   private var toastRunnable: Runnable? = null
 
   private lateinit var appContext: Context
@@ -192,6 +219,10 @@ object AppHostFunctions {
         it.setState("solarTz", localTzOffsetHours().toString())
         it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", DEFAULT_TIME_OF_DAY)))
         updateBackendStatus(it)
+      }
+      io.execute {
+        val demos = loadDemoManifest()
+        postState(store) { it.setState("demoScenes", serializeDemos(demos)) }
       }
       if (savedMode != "offline") {
         io.execute { connectBridge(store, savedUrl, silent = true) }
@@ -576,6 +607,130 @@ object AppHostFunctions {
       }
       null
     }
+
+    HostFunctionRegistry.register("studio.loadDemo") { call ->
+      val store = call.stateStore ?: return@register null
+      val id = call.args["id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@register null
+      io.execute { loadDemoById(store, id) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setViewOption") { call ->
+      val store = call.stateStore ?: return@register null
+      val key = call.args["key"] ?: return@register null
+      val raw = call.args["value"] ?: ""
+      when (key) {
+        "autoRotate" -> {
+          val next = raw.equals("true", ignoreCase = true) || raw == "1"
+          postState(store) { it.setState("autoRotate", next.toString()) }
+        }
+        "exposure" -> {
+          val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
+          val clamped = max(0.4, min(2.5, v))
+          postState(store) {
+            it.setState("viewExposure", clamped.toString())
+            it.setState("viewExposureLabel", String.format(Locale.US, "%.2f", clamped))
+          }
+        }
+        "toneMapping" -> {
+          val s = raw.trim().lowercase(Locale.US)
+          if (s != "neutral" && s != "aces" && s != "agx" && s != "reinhard") return@register null
+          postState(store) { it.setState("viewToneMapping", s) }
+        }
+        "bloom" -> {
+          val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
+          val clamped = max(0.0, min(1.0, v))
+          postState(store) {
+            it.setState("viewBloom", clamped.toString())
+            it.setState("viewBloomLabel", String.format(Locale.US, "%.2f", clamped))
+          }
+        }
+        "explode" -> {
+          val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
+          val clamped = max(0.0, min(1.0, v))
+          postState(store) {
+            it.setState("explode", clamped.toString())
+            it.setState("explodeLabel", "${(clamped * 100.0).roundToInt()}%")
+          }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.resetView") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { resetViewState(it) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.exportModel") { call ->
+      val store = call.stateStore ?: return@register null
+      val format = (call.args["format"] ?: "glb").trim().lowercase(Locale.US)
+      if (!readBool(store, "hasModel", false)) {
+        showToast(store, "Open a model before exporting")
+        return@register null
+      }
+      if (readBool(store, "bridgeConnected", false)) {
+        val exports = readJsonArray(store, "exportsList")
+        var matchUrl = ""
+        for (i in 0 until exports.length()) {
+          val ex = exports.optJSONObject(i) ?: continue
+          val fn = ex.optString("filename", "").lowercase(Locale.US)
+          if (fn.endsWith(".$format")) {
+            matchUrl = ex.optString("url", "")
+            break
+          }
+        }
+        if (matchUrl.isEmpty() && format == "glb") {
+          matchUrl = readStr(store, "modelUrl", "")
+        }
+        if (matchUrl.startsWith("http://") || matchUrl.startsWith("https://")) {
+          runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(matchUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+          }
+          return@register null
+        }
+      }
+      showToast(store, "Connect a bridge to export .${format} on Android")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.shareLink") { call ->
+      val store = call.stateStore ?: return@register null
+      val activeDemo = readStr(store, "activeDemoId", "")
+      val code = readStr(store, "inlineCode", "")
+      if (loadedDemoId.isNotEmpty() && activeDemo == loadedDemoId && code == loadedDemoSource && localPatchUndoDepth.get() == 0) {
+        val url = "${PUBLIC_STUDIO_URL}#p=${URLEncoder.encode(loadedDemoId, "UTF-8")}"
+        copyToClipboard(store, url, "Copied demo link")
+        return@register null
+      }
+      if (code.isBlank()) {
+        showToast(store, "Share link works for .js scenes and demos (export .glb to share binary models)")
+        return@register null
+      }
+      val rawBytes = code.toByteArray(StandardCharsets.UTF_8)
+      if (rawBytes.size > MAX_LINK_SCRIPT_BYTES) {
+        showToast(store, "Scene exceeds 128 KB link limit")
+        return@register null
+      }
+      val encoded = runCatching { "z:" + deflateRawBase64Url(rawBytes) }.getOrNull()
+      if (encoded == null || encoded.length > MAX_LINK_PAYLOAD_CHARS) {
+        showToast(store, "Scene is too large for a URL link")
+        return@register null
+      }
+      val msg =
+        if (localPatchUndoDepth.get() > 0) "Copied share link (fast patches are not included)"
+        else "Copied share link"
+      copyToClipboard(store, "${PUBLIC_STUDIO_URL}#s=$encoded", msg)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.activateAR") { call ->
+      val store = call.stateStore ?: return@register null
+      showToast(store, "Use the AR button in the viewport to launch Scene Viewer")
+      null
+    }
   }
 
   private fun postState(store: StateStore, block: (StateStore) -> Unit) {
@@ -940,8 +1095,12 @@ object AppHostFunctions {
     val cam = project.optJSONObject("camera")
     postState(store) { s ->
       val prevUrl = readStr(s, "modelUrl", "")
+      loadedDemoId = ""
+      loadedDemoSource = ""
+      if (!preserveView) resetViewState(s)
       s.setState("title", project.optString("title", "Three-Live Studio"))
       s.setState("subtitle", project.optString("subtitle", ""))
+      s.setState("activeDemoId", "")
       s.setState("entryFile", project.optString("entryFile", ""))
       s.setState("modelFile", project.optString("modelFile", ""))
       s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
@@ -1159,13 +1318,17 @@ object AppHostFunctions {
       }
       if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
         val text = String(bytes, StandardCharsets.UTF_8)
+        loadedDemoId = ""
+        loadedDemoSource = ""
         resetLocalVersions(store, "code", text, "Initial script")
         applySelection(store, JSONArray())
         postState(store) { s ->
+          resetViewState(s)
           s.setState("modelUrl", "")
           s.setState("inlineCode", text)
           s.setState("entryFile", name)
           s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
+          s.setState("activeDemoId", "")
           s.setState("hasModel", "true")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Compiling $name...")
@@ -1176,13 +1339,17 @@ object AppHostFunctions {
         val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val out = File(dir, "${System.currentTimeMillis()}_$safeName")
         out.writeBytes(bytes)
+        loadedDemoId = ""
+        loadedDemoSource = ""
         resetLocalVersions(store, "patch", null, "Initial model")
         applySelection(store, JSONArray())
         postState(store) { s ->
+          resetViewState(s)
           s.setState("inlineCode", "")
           s.setState("modelUrl", Uri.fromFile(out).toString())
           s.setState("modelFile", name)
           s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+          s.setState("activeDemoId", "")
           s.setState("hasModel", "true")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Loading $name...")
@@ -1695,5 +1862,160 @@ object AppHostFunctions {
     lines.add("")
     lines.add("Camera: ${camParts.joinToString(", ")}")
     return lines.joinToString("\n").trim()
+  }
+
+  private fun resetViewState(s: StateStore) {
+    s.setState("autoRotate", "false")
+    s.setState("viewExposure", "1.0")
+    s.setState("viewExposureLabel", "1.00")
+    s.setState("viewToneMapping", "neutral")
+    s.setState("viewBloom", "0")
+    s.setState("viewBloomLabel", "0.00")
+    s.setState("explode", "0")
+    s.setState("explodeLabel", "0%")
+    s.setState("sectionPlane", "none")
+    s.setState("spatialMeasure", "none")
+    s.setState("xrMode", "none")
+    s.setState("xrSimulator", "none")
+    s.setState("xrDepth", "none")
+    s.setState("xrHands", "none")
+    s.setState("sharedRoom", "false")
+    s.setState("sharedRoomInput", "")
+    s.setState("sharedRoomVoice", "false")
+  }
+
+  private fun copyToClipboard(store: StateStore, text: String, toast: String) {
+    mainHandler.post {
+      val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      if (cm != null) {
+        cm.setPrimaryClip(ClipData.newPlainText("Three-Live Studio", text))
+        showToast(store, toast)
+      } else {
+        showToast(store, "Clipboard unavailable")
+      }
+    }
+  }
+
+  private fun deflateRawBase64Url(input: ByteArray): String {
+    val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+    return try {
+      deflater.setInput(input)
+      deflater.finish()
+      val out = ByteArrayOutputStream()
+      val buf = ByteArray(4096)
+      while (!deflater.finished()) {
+        val n = deflater.deflate(buf)
+        if (n <= 0) break
+        out.write(buf, 0, n)
+      }
+      Base64.encodeToString(out.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    } finally {
+      deflater.end()
+    }
+  }
+
+  private fun loadDemoManifest(): List<DemoScene> {
+    val parsed =
+      runCatching {
+          val raw = appContext.assets.open("scenes/manifest.json").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+          val arr = JSONArray(raw)
+          buildList {
+            for (i in 0 until arr.length()) {
+              val o = arr.optJSONObject(i) ?: continue
+              val id = o.optString("id", "").trim()
+              val file = o.optString("file", "").trim()
+              if (id.isEmpty() || file.isEmpty()) continue
+              val aliases = parseStringArray(o.optJSONArray("aliases")?.toString())
+              add(DemoScene(id, file, o.optString("name", id), o.optString("description", ""), aliases))
+            }
+          }
+        }
+        .getOrNull()
+        ?.takeIf { it.isNotEmpty() }
+    val list = parsed ?: defaultDemoScenes
+    synchronized(demoCatalog) {
+      demoCatalog.clear()
+      demoCatalog.addAll(list)
+    }
+    return list
+  }
+
+  private fun serializeDemos(demos: List<DemoScene>): String {
+    val arr = JSONArray()
+    for (d in demos) {
+      arr.put(
+        JSONObject()
+          .put("id", d.id)
+          .put("file", d.file)
+          .put("name", d.name)
+          .put("description", d.description)
+          .put("aliases", JSONArray(d.aliases))
+      )
+    }
+    return arr.toString()
+  }
+
+  private fun loadDemoById(store: StateStore, id: String) {
+    val list = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
+    val preset = list.firstOrNull { it.id == id || id in it.aliases }
+    if (preset == null) {
+      showToast(store, "Unknown demo \"$id\"")
+      return
+    }
+    val code =
+      runCatching {
+          appContext.assets.open("scenes/${preset.file}").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        }
+        .getOrNull()
+        ?: runCatching {
+          val (status, body) = httpRequest("GET", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
+          if (status in 200..299) body else null
+        }
+        .getOrNull()
+    if (code == null) {
+      showToast(store, "Failed to load ${preset.name}")
+      return
+    }
+    synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
+    loadedDemoId = preset.id
+    loadedDemoSource = code
+    resetLocalVersions(store, "code", code, "Demo: ${preset.name}")
+    applySelection(store, JSONArray())
+    val sameCode = readStr(store, "inlineCode", "") == code
+    postState(store) { s ->
+      resetViewState(s)
+      s.setState("viewExposure", "1.15")
+      s.setState("viewExposureLabel", "1.15")
+      s.setState("viewToneMapping", "aces")
+      s.setState("modelUrl", "")
+      s.setState("inlineCode", if (sameCode) "" else code)
+      s.setState("entryFile", preset.file)
+      s.setState("modelFile", "")
+      s.setState("title", preset.name)
+      s.setState("subtitle", preset.description)
+      s.setState("activeDemoId", preset.id)
+      s.setState("hasModel", "true")
+      s.setState("isLoadingModel", "true")
+      s.setState("loadingLabel", "Loading ${preset.name}...")
+      s.setState("explicitLayersFromBridge", "false")
+      s.setState("layerNames", "[]")
+      s.setState("layerRows", "[]")
+      s.setState("hiddenLayerList", "[]")
+      s.setState("hiddenLayersStr", "")
+      s.setState("soloLayer", "")
+      s.setState("hasChecks", "false")
+      s.setState("checksSummary", "")
+      s.setState("checksItems", "[]")
+      s.setState("hasSolar", "false")
+      s.setState("hasWalkable", "false")
+      s.setState("hasBookmarks", "false")
+      s.setState("bookmarkNames", "[]")
+      s.setState("navigation", "orbit")
+      s.setState("activeBookmark", "")
+    }
+    if (sameCode) {
+      mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)
+    }
+    showToast(store, "Loaded ${preset.name}")
   }
 }

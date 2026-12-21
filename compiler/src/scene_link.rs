@@ -15,16 +15,16 @@
 //! Playground scene links and QR codes (`three-live-cli link`, MCP `three_live_link`).
 //!
 //! A scene link opens a Three.js script in the web playground:
-//! `https://google.github.io/three-live/three/#s=z:<base64url>`, where the payload is the
+//! `https://google.github.io/three-live/studio/#s=z:<base64url>`, where the payload is the
 //! script compressed with raw DEFLATE (RFC 1951) and encoded as unpadded base64url. The
-//! fragment never reaches the server. The playground decodes it with
-//! `DecompressionStream('deflate-raw')` (`examples/three/index.html`).
+//! fragment never reaches the server. Three-Live Studio decodes it with
+//! `DecompressionStream('deflate-raw')` (`examples/three/` redirects preserving the hash).
 //!
 //! [`QrCode`] is a small, dependency-free QR Code Model 2 encoder (ISO/IEC 18004): byte
 //! mode, error correction level M, versions 1-40.
 
 /// The public playground the links open by default.
-pub const DEFAULT_PLAYGROUND_URL: &str = "https://google.github.io/three-live/three/";
+pub const DEFAULT_PLAYGROUND_URL: &str = "https://google.github.io/three-live/studio/";
 
 /// Longest link worth putting in a QR code: version 28 at level M (129 x 129 modules),
 /// which a phone still scans from a laptop screen.

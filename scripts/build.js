@@ -3041,35 +3041,6 @@ async function buildThreeLive() {
         path.join(tlDist, 'three-live-full-webgpu.min.js'),
         path.join(DIST_DIR, 'three-live-full-webgpu.min.js'));
   }
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-studio.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-studio.min.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-lighting.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-lighting.min.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-cad.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-cad.min.js'));
-  for (const [, outBase] of kitTargets) {
-    fs.copyFileSync(
-        path.join(tlDist, `${outBase}.min.js`),
-        path.join(ROOT_DIR, `examples/three/${outBase}.min.js`));
-  }
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-procedural.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-procedural.min.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-animation.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-animation.min.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-tsl.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-tsl.min.js'));
-  fs.copyFileSync(
-      sandboxHtmlSrc,
-      path.join(ROOT_DIR, 'examples/three/three-live-sandbox.html'));
 
   try {
     fs.mkdirSync('/tmp/three-live-cache', { recursive: true });
