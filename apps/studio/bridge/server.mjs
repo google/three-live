@@ -715,7 +715,18 @@ function buildAgentPrompt(editReq, ctx) {
     lines.push(`Requested edit mode: ${editReq.mode}`);
   }
   lines.push('');
-  lines.push('Modify only the necessary project source files in place. The bridge will rebuild the GLB automatically after you finish unless you already updated it.');
+  if (ctx.tier === 'tier1' && ctx.patchOutFile) {
+    lines.push(
+      `Fast sub-node patch mode (tier1) is enabled. If this edit only adds a standalone object/prop, removes selected mesh(es), or replaces a selected mesh without changing the surrounding structure, write a single JSON patch object to ${ctx.patchOutFile} (and do NOT modify ${ctx.entryFile || 'project source files'}) so Studio applies it live without recompiling the full model:`,
+    );
+    lines.push('- Append: {"op":"append","code":"...plain Three.js using THREE and scene; call scene.add(...)...","summary":"short summary"} (optional "parent", "transform":{"translation":[x,y,z],"scale":[1,1,1]})');
+    lines.push('- Remove: {"op":"remove","target":"MeshName","summary":"short summary"} (or "targets":["A","B"])');
+    lines.push('- Replace: {"op":"replace","target":"MeshName","preserveTransform":true,"preserveTargetName":true,"code":"...plain Three.js...","summary":"short summary"}');
+    lines.push('Patch code rules: use only globals THREE and scene; meters (+Y up); no imports, renderer, DOM, network, or timers. You may read the entry script for coordinates/materials, then write only the patch JSON file.');
+    lines.push('If the edit genuinely requires modifying existing structural geometry across the main scene, skip the patch file and edit the project source files in place instead (the bridge will rebuild the GLB automatically).');
+  } else {
+    lines.push('Modify only the necessary project source files in place. The bridge will rebuild the GLB automatically after you finish unless you already updated it.');
+  }
   return lines.join('\n');
 }
 
@@ -1310,12 +1321,25 @@ export function createBridgeServer(rawOptions = {}) {
           .filter((f) => f.kind === 'reference')
           .map((f) => f.path);
         const hasPatchesBefore = fs.existsSync(path.join(projectDir, PATCHES_REL_PATH));
-        const promptText = buildAgentPrompt(editReq, {entryFile, modelFile, references, hasPatches: hasPatchesBefore});
+        const tier = classifyEditTier({
+          prompt: editReq.prompt,
+          selection: editReq.selection || [],
+          mode: editReq.mode || 'auto',
+          hasSource: Boolean(entryFile),
+        });
 
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-studio-'));
         const promptFile = path.join(tmpDir, 'prompt.txt');
         const contextFile = path.join(tmpDir, 'context.json');
         const patchOutFile = path.join(tmpDir, 'patch.json');
+        const promptText = buildAgentPrompt(editReq, {
+          entryFile,
+          modelFile,
+          references,
+          hasPatches: hasPatchesBefore,
+          tier,
+          patchOutFile,
+        });
         fs.writeFileSync(promptFile, promptText, 'utf8');
         fs.writeFileSync(
           contextFile,
@@ -1327,6 +1351,8 @@ export function createBridgeServer(rawOptions = {}) {
               hitPoint: editReq.hitPoint || null,
               camera: editReq.camera || null,
               mode: editReq.mode || 'auto',
+              tier,
+              patchOutFile,
               entryFile,
               modelFile,
               references,
@@ -1353,6 +1379,7 @@ export function createBridgeServer(rawOptions = {}) {
             ...process.env,
             STUDIO_EDIT_ID: editId,
             STUDIO_EDIT_MODE: String(editReq.mode || 'auto'),
+            STUDIO_EDIT_TIER: tier,
             STUDIO_PROMPT: editReq.prompt,
             STUDIO_PROMPT_FILE: promptFile,
             STUDIO_CONTEXT_FILE: contextFile,
@@ -1370,28 +1397,86 @@ export function createBridgeServer(rawOptions = {}) {
           throw new Error(`Agent exited with code ${agentRes.code}${tail ? ': ' + tail : ''}`);
         }
 
-        if (fs.existsSync(patchOutFile)) {
-          try {
-            const patchPayload = JSON.parse(fs.readFileSync(patchOutFile, 'utf8'));
-            if (patchPayload && typeof patchPayload === 'object' && patchPayload.op) {
-              emit({type: 'patch', phase: 'patch', payload: patchPayload});
-              if (patchPayload.persist !== false) {
-                appendPatchToFile(patchPayload);
-              }
-            }
-          } catch (patchErr) {
-            emit({type: 'log', stream: 'stderr', line: `Ignored invalid patch.json: ${patchErr.message}`});
-          }
-        }
-
         if (!entryFile) entryFile = autoDetectEntry(projectDir);
         if (!modelFile) modelFile = autoDetectModel(projectDir);
 
         const absEntryAfter = entryFile ? path.join(projectDir, entryFile) : null;
         const absModelAfter = modelFile ? path.join(projectDir, modelFile) : null;
         const entryChanged = sha256File(absEntryAfter) !== entryHashBefore;
-        const srcChanged = hashTree(path.join(projectDir, 'src')) !== srcHashBefore;
+        const srcChangedByAgent = hashTree(path.join(projectDir, 'src')) !== srcHashBefore;
         const modelChangedByAgent = sha256File(absModelAfter) !== modelHashBefore;
+
+        let appliedPatch = null;
+        let renderedPatch = null;
+        let rawPatch = null;
+        if (fs.existsSync(patchOutFile)) {
+          try {
+            const parsedPatch = JSON.parse(fs.readFileSync(patchOutFile, 'utf8'));
+            const cleanPatch = sanitizePatchPayload(parsedPatch);
+            if (!cleanPatch) {
+              throw new Error('Missing or unsupported patch op');
+            }
+            // Validate op requirements (targets / code) before emitting or persisting.
+            renderPatchSnippet(parsedPatch);
+            rawPatch = parsedPatch;
+            appliedPatch = cleanPatch;
+            const livePayload = {
+              ...cleanPatch,
+              autoAccept: parsedPatch.autoAccept !== false,
+            };
+            emit({type: 'patch', phase: 'patch', payload: livePayload});
+            if (parsedPatch.persist !== false) {
+              renderedPatch = appendPatchToFile(parsedPatch);
+            }
+          } catch (patchErr) {
+            emit({type: 'log', stream: 'stderr', line: `Ignored invalid patch.json: ${patchErr.message}`});
+          }
+        }
+
+        const normMode = String(editReq.mode || 'auto').toLowerCase();
+        const canFastPatch = Boolean(
+          appliedPatch &&
+            !entryChanged &&
+            !srcChangedByAgent &&
+            !modelChangedByAgent &&
+            absModelAfter &&
+            fs.existsSync(absModelAfter) &&
+            normMode !== 'full',
+        );
+
+        if (canFastPatch) {
+          const prevActive = manifest.versions.find((v) => v.id === manifest.activeVersionId);
+          const baseModelVersionId = resolveRecordModelVersionId(prevActive);
+          const nextPending = readPendingPatches(prevActive);
+          nextPending.push(appliedPatch);
+          const patchSummary =
+            (renderedPatch && renderedPatch.summary) ||
+            appliedPatch.summary ||
+            editReq.prompt.trim() ||
+            'Fast patch';
+          const snap = createSnapshot(`Patch: ${patchSummary}`.slice(0, 72), {
+            copyModel: false,
+            modelVersionId: baseModelVersionId,
+            pendingPatches: nextPending,
+          });
+          const project = getProjectPayload();
+          emit({
+            type: 'ready',
+            phase: 'done',
+            message: 'Applied fast patch',
+            glbUrl: project.glbUrl,
+            versionId: snap.id,
+            changed: true,
+            fastPatch: true,
+            buildMs: 0,
+            diffSummary: `Saved ${snap.id} (fast patch)`,
+            checks: latestChecks,
+            project,
+          });
+          return;
+        }
+
+        const srcChanged = srcChangedByAgent || Boolean(renderedPatch) || Boolean(rawPatch && rawPatch.persist !== false);
         const needsRebuild =
           Boolean(buildCmd && (entryChanged || srcChanged || !modelChangedByAgent)) ||
           Boolean(
@@ -1425,6 +1510,7 @@ export function createBridgeServer(rawOptions = {}) {
           glbUrl: project.glbUrl,
           versionId,
           changed,
+          fastPatch: false,
           buildMs,
           diffSummary: changed ? `Saved ${versionId}` : 'Agent completed with no scene changes',
           checks,

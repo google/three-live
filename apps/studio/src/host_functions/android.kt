@@ -185,6 +185,7 @@ object AppHostFunctions {
   private val localNextVersion = AtomicInteger(1)
   private val localVersions = mutableListOf<LocalVersion>()
   private val queuedReplayPatches = mutableListOf<JSONObject>()
+  private val activeBridgePendingPatches = mutableListOf<String>()
   private val replayingPatches = AtomicBoolean(false)
   private val demoCatalog = mutableListOf<DemoScene>()
   @Volatile private var loadedDemoId = ""
@@ -1288,6 +1289,15 @@ object AppHostFunctions {
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", (if (preserveView) "Updating " else "Loading ") + project.optString("title", "model") + "...")
         }
+        val currentPending = project.optJSONArray("pendingPatches")
+        synchronized(activeBridgePendingPatches) {
+          activeBridgePendingPatches.clear()
+          if (currentPending != null) {
+            for (i in 0 until currentPending.length()) {
+              currentPending.optJSONObject(i)?.let { activeBridgePendingPatches.add(it.toString()) }
+            }
+          }
+        }
         s.setState("inlineCode", "")
         s.setState("modelUrl", resolvedGlb)
         s.setState("hasModel", "true")
@@ -1842,7 +1852,13 @@ object AppHostFunctions {
       }
       "patch" -> {
         val payload = ev.opt("payload") ?: return
-        val str = if (payload is String) payload else payload.toString()
+        val str =
+          runCatching {
+              val obj = if (payload is JSONObject) JSONObject(payload.toString()) else JSONObject(payload.toString())
+              if (!obj.has("autoAccept")) obj.put("autoAccept", true)
+              obj.toString()
+            }
+            .getOrElse { if (payload is String) payload else payload.toString() }
         postState(store) { s ->
           s.setState("editPayload", str)
           s.setState("editRevision", (readInt(s, "editRevision", 0) + 1).toString())
@@ -1933,21 +1949,35 @@ object AppHostFunctions {
         if (proj != null) {
           val nextUrl = proj.optString("glbUrl", "").let { if (it.isNotEmpty()) apiUrl(base, it) else "" }
           if (nextUrl == prevUrl) {
-            if (localPatchUndoDepth.get() > 0 && curIdx > targetIdx && targetIdx >= 0) {
-              val steps = min(curIdx - targetIdx, localPatchUndoDepth.get())
-              repeat(steps) { runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) } }
-            } else {
-              val pending = proj.optJSONArray("pendingPatches")
-              if (pending != null && pending.length() > 0) {
-                while (localPatchUndoDepth.get() > 0) {
-                  val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
-                  if (r == null || r["applied"] != "true") break
-                }
+            val pending = proj.optJSONArray("pendingPatches")
+            val targetList = buildList {
+              if (pending != null) {
                 for (i in 0 until pending.length()) {
-                  val p = pending.optJSONObject(i) ?: continue
-                  val r = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }.getOrNull()
-                  if (r == null || r["applied"] != "true") break
+                  pending.optJSONObject(i)?.let { add(it) }
                 }
+              }
+            }
+            val targetKeys = targetList.map { it.toString() }
+            val prevKeys = synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.toList() }
+            fun isPrefix(shorter: List<String>, longer: List<String>): Boolean =
+              shorter.size <= longer.size && shorter.indices.all { shorter[it] == longer[it] }
+            if (isPrefix(targetKeys, prevKeys) && localPatchUndoDepth.get() >= prevKeys.size - targetKeys.size) {
+              repeat(prevKeys.size - targetKeys.size) {
+                runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
+              }
+            } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth.get() == prevKeys.size) {
+              for (i in prevKeys.size until targetList.size) {
+                val r = runCatching { dispatchSceneEdit(store, JSONObject(targetList[i].toString()).put("autoAccept", true)) }.getOrNull()
+                if (r == null || r["applied"] != "true") break
+              }
+            } else {
+              while (localPatchUndoDepth.get() > 0) {
+                val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
+                if (r == null || r["applied"] != "true") break
+              }
+              for (p in targetList) {
+                val r = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }.getOrNull()
+                if (r == null || r["applied"] != "true") break
               }
             }
           }
@@ -2095,6 +2125,7 @@ object AppHostFunctions {
       return
     }
     synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
+    synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
     loadedDemoId = preset.id
     loadedDemoSource = code
     resetLocalVersions(store, "code", code, "Demo: ${preset.name}")

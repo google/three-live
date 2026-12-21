@@ -432,7 +432,10 @@ fs.writeFileSync(outFile, Buffer.concat([h, jb]));
     assert.equal(rRes.status, 200);
     assert.equal(fs.existsSync(path.join(projectDir, 'src', 'patches.js')), false);
 
-    // 3. Agent writing STUDIO_PATCH_OUT_FILE emits SSE patch, persists src/patches.js, and composes build
+    // 3. Agent writing STUDIO_PATCH_OUT_FILE emits SSE patch (autoAccept: true),
+    //    persists src/patches.js, skips full recompile (buildMs === 0), and keeps
+    //    glbUrl on the baseline snapshot while tracking pendingPatches for reload.
+    if (fs.existsSync(capturedPath)) fs.unlinkSync(capturedPath);
     const eRes = await fetch(srv.baseUrl + '/edit', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -445,14 +448,148 @@ fs.writeFileSync(outFile, Buffer.concat([h, jb]));
       .split('\n\n')
       .filter((b) => b.startsWith('data: '))
       .map((b) => JSON.parse(b.slice(6)));
-    assert.ok(events.some((e) => e.type === 'patch' && e.payload?.target === 'OldBox'));
-    assert.ok(events.some((e) => e.type === 'ready'));
+    const patchEv = events.find((e) => e.type === 'patch');
+    assert.ok(patchEv && patchEv.payload?.target === 'OldBox');
+    assert.equal(patchEv.payload.autoAccept, true);
+    const readyEv = events.find((e) => e.type === 'ready');
+    assert.ok(readyEv);
+    assert.equal(readyEv.fastPatch, true);
+    assert.equal(readyEv.buildMs, 0);
+    assert.equal(fs.existsSync(capturedPath), false, 'fast patch must skip full CLI recompile');
+    assert.equal(readyEv.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(readyEv.project.pendingPatches.length, 1);
+    assert.equal(readyEv.project.pendingPatches[0].target, 'OldBox');
+    assert.match(fs.readFileSync(path.join(projectDir, 'src', 'patches.js'), 'utf8'), /OldBox/);
+
+    // 4. Subsequent rebuild (e.g. file upload or Tier 2 edit) composes scene.js + src/patches.js
+    const upRes = await fetch(srv.baseUrl + '/project/files?rebuild=1', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name: 'scene.js', content: '// base scene v2\nconst base = 2;\n', rebuild: true}),
+    });
+    assert.equal(upRes.status, 200);
     const composed = fs.readFileSync(capturedPath, 'utf8');
-    assert.match(composed, /\/\/ base scene/);
+    assert.match(composed, /\/\/ base scene v2/);
     assert.match(composed, /OldBox/);
     // Ensure temporary composed file was cleaned up
     const leftover = fs.readdirSync(projectDir).filter((f) => f.startsWith('.studio-composed-'));
     assert.deepEqual(leftover, []);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('POST /edit routes tier1 fast-patch vs tier2 rebuild and survives reload/restore', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// base house\nconst x = 1;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 1}}}));
+  const buildCountFile = path.join(projectDir, 'build_count.txt');
+  const seenTierFile = path.join(projectDir, 'seen_tier.txt');
+  const buildScript = path.join(projectDir, 'fake_build.mjs');
+  fs.writeFileSync(
+    buildScript,
+    `import fs from 'node:fs';
+const countFile = ${JSON.stringify(buildCountFile)};
+const n = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8')) : 0) + 1;
+fs.writeFileSync(countFile, String(n));
+const src = fs.readFileSync('scene.js', 'utf8');
+const j = Buffer.from(JSON.stringify({asset: {version: '2.0', extras: {n, src}}}));
+const pad = (4 - (j.length % 4)) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67, 0); h.writeUInt32LE(2, 4); h.writeUInt32LE(20 + jb.length, 8); h.writeUInt32LE(jb.length, 12); h.writeUInt32LE(0x4e4f534a, 16);
+fs.writeFileSync('model.glb', Buffer.concat([h, jb]));
+`,
+  );
+  const agentScript = path.join(projectDir, 'fake_agent.mjs');
+  fs.writeFileSync(
+    agentScript,
+    `import fs from 'node:fs';
+const tier = process.env.STUDIO_EDIT_TIER || '';
+const prompt = process.env.STUDIO_PROMPT || '';
+fs.appendFileSync(${JSON.stringify(seenTierFile)}, tier + '\\n');
+if (tier === 'tier1' && !prompt.includes('FALLBACK')) {
+  fs.writeFileSync(
+    process.env.STUDIO_PATCH_OUT_FILE,
+    JSON.stringify({op: 'append', code: 'scene.add(new THREE.Mesh());', summary: 'add car'}),
+  );
+} else {
+  fs.appendFileSync('scene.js', '// edit: ' + prompt + '\\n');
+}
+`,
+  );
+  const buildCmd = `node ${JSON.stringify(buildScript)}`;
+  const agentCmd = `node ${JSON.stringify(agentScript)}`;
+
+  let srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'model.glb',
+    runner: 'custom',
+    agentCmd,
+    buildCmd,
+  });
+
+  async function runEdit(body) {
+    const res = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 202);
+    const {streamUrl} = await res.json();
+    const sse = await (await fetch(srv.baseUrl + streamUrl)).text();
+    return sse
+      .split('\n\n')
+      .filter((b) => b.startsWith('data: '))
+      .map((b) => JSON.parse(b.slice(6)));
+  }
+
+  try {
+    // 1. Auto-classified Tier 1 ("add a car to the driveway") skips full rebuild
+    const ev1 = await runEdit({prompt: 'add a car to the driveway'});
+    const r1 = ev1.find((e) => e.type === 'ready');
+    assert.equal(r1.fastPatch, true);
+    assert.equal(r1.buildMs, 0);
+    assert.equal(r1.versionId, 'v2');
+    assert.equal(r1.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(r1.project.pendingPatches.length, 1);
+    assert.equal(fs.existsSync(buildCountFile), false);
+
+    // 2. Restart bridge server -> GET /project still serves v2 pendingPatches on v1 GLB
+    await srv.close();
+    srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', runner: 'custom', agentCmd, buildCmd});
+    const reloaded = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(reloaded.activeVersionId, 'v2');
+    assert.equal(reloaded.glbUrl, '/versions/v1/model.glb');
+    assert.equal(reloaded.pendingPatches.length, 1);
+
+    // 3. Tier 1 edit where agent falls back to editing scene.js directly still runs full rebuild
+    const ev2 = await runEdit({prompt: 'add a driveway pergola FALLBACK'});
+    const r2 = ev2.find((e) => e.type === 'ready');
+    assert.equal(r2.fastPatch, false);
+    assert.equal(r2.versionId, 'v3');
+    assert.equal(r2.project.glbUrl, '/versions/v3/model.glb');
+    assert.deepEqual(r2.project.pendingPatches, []);
+    assert.equal(fs.readFileSync(buildCountFile, 'utf8'), '1');
+
+    // 4. Tier 2 structural edit ("move the garage 2m east") gets STUDIO_EDIT_TIER=tier2 and rebuilds
+    const ev3 = await runEdit({prompt: 'move the garage 2m east'});
+    const r3 = ev3.find((e) => e.type === 'ready');
+    assert.equal(r3.fastPatch, false);
+    assert.equal(r3.versionId, 'v4');
+    assert.equal(fs.readFileSync(buildCountFile, 'utf8'), '2');
+
+    // Verify exact tiers passed to agent
+    const tiers = fs.readFileSync(seenTierFile, 'utf8').trim().split('\n');
+    assert.deepEqual(tiers, ['tier1', 'tier1', 'tier2']);
+
+    // 5. Restore v2 from v4 restores pendingPatches + v1 baseline GLB
+    const rest = await (await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'})).json();
+    assert.equal(rest.project.activeVersionId, 'v2');
+    assert.equal(rest.project.glbUrl, '/versions/v1/model.glb');
+    assert.equal(rest.project.pendingPatches.length, 1);
   } finally {
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});
