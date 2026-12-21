@@ -182,6 +182,13 @@ export default function StudioApp() {
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgeAgent, setBridgeAgent] = useState('');
   const [bridgeRunner, setBridgeRunner] = useState('none');
+  const [bridgeLiveWatch, setBridgeLiveWatch] = useState(false);
+  const [bridgeSetupRunner, setBridgeSetupRunner] = useState('antigravity');
+  const [bridgeSetupCmd, setBridgeSetupCmd] = useState(
+    'node apps/studio/bridge/cli.mjs --runner antigravity --project .',
+  );
+  const [bridgeMcpCmd, setBridgeMcpCmd] = useState('node apps/studio/bridge/cli.mjs mcp');
+  const [bridgeOriginHint, setBridgeOriginHint] = useState('');
   const [bridgeError, setBridgeError] = useState('');
   const [backendDotColor, setBackendDotColor] = useState('#94a3b8');
   const [backendStatusLabel, setBackendStatusLabel] = useState('Offline');
@@ -1743,17 +1750,19 @@ export default function StudioApp() {
             {backendMode === 'bridge' && (
               <VStack style={{gap: '10px', width: '100%'}}>
                 <Text style={{fontSize: '12px', color: '#94a3b8'}}>
-                  Leave empty to use the same origin, or enter a bridge URL (for example http://127.0.0.1:4310).
+                  Connect to a local or remote Studio bridge (for example http://127.0.0.1:4310, or leave blank for same origin).
                 </Text>
                 <Input
                   className="studio-input"
                   placeholder="http://127.0.0.1:4310 (blank = same origin)"
                   value={bridgeUrl}
-                  onChange={(e) => setBridgeUrl(e.target.value)}
+                  onChange={(e) => Aether.host('studio.setBridgeUrl', {url: e.target.value})}
                 />
                 <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                   <Text style={{fontSize: '12px', color: bridgeConnected ? '#86efac' : '#94a3b8'}}>
-                    {bridgeConnected ? 'Connected (' + (bridgeAgent || 'no runner') + ')' : 'Not connected'}
+                    {bridgeConnected
+                      ? 'Connected (' + (bridgeAgent || (bridgeLiveWatch ? 'Live Watch' : 'no runner')) + ')'
+                      : 'Not connected'}
                   </Text>
                   <Button
                     className="studio-btn"
@@ -1775,19 +1784,105 @@ export default function StudioApp() {
                     {bridgeError}
                   </Text>
                 )}
-                <Box
-                  className="studio-mono"
-                  style={{
-                    backgroundColor: 'rgba(0, 0, 0, 0.35)',
-                    borderRadius: '8px',
-                    padding: '8px',
-                    width: '100%',
-                    boxSizing: 'border-box',
-                  }}>
-                  <Text style={{fontSize: '11px', color: '#94a3b8'}}>
-                    node apps/studio/bridge/cli.mjs --runner claude-code --project .
+                <VStack style={{gap: '6px', width: '100%'}}>
+                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                    CODING AGENT RUNNER
                   </Text>
-                </Box>
+                  <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'antigravity' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'antigravity'})}>
+                      Antigravity
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'claude-code' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'claude-code'})}>
+                      Claude Code
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'codex' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'codex'})}>
+                      Codex
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'gemini-cli' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'gemini-cli'})}>
+                      Gemini CLI
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'watch' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'watch'})}>
+                      Watch / MCP
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={bridgeSetupRunner === 'custom' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'custom'})}>
+                      Custom
+                    </Button>
+                  </HStack>
+                  <Box
+                    className="studio-mono"
+                    style={{
+                      backgroundColor: 'rgba(0, 0, 0, 0.35)',
+                      borderRadius: '8px',
+                      padding: '8px',
+                      width: '100%',
+                      boxSizing: 'border-box',
+                    }}>
+                    <VStack style={{gap: '6px', width: '100%'}}>
+                      <Text style={{fontSize: '11px', color: '#cbd5e1'}}>
+                        {bridgeSetupCmd}
+                      </Text>
+                      <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
+                        <Button
+                          className="studio-btn"
+                          style={CHIP_BTN_BASE}
+                          onClick={() => Aether.host('studio.copyBridgeCommand', {which: 'bridge'})}>
+                          Copy command
+                        </Button>
+                      </HStack>
+                    </VStack>
+                  </Box>
+                  {bridgeSetupRunner === 'watch' && (
+                    <Box
+                      className="studio-mono"
+                      style={{
+                        backgroundColor: 'rgba(0, 0, 0, 0.28)',
+                        borderRadius: '8px',
+                        padding: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <VStack style={{gap: '6px', width: '100%'}}>
+                        <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                          MCP server for an open Antigravity, Claude Code, or Codex session:
+                        </Text>
+                        <Text style={{fontSize: '11px', color: '#cbd5e1'}}>
+                          {bridgeMcpCmd}
+                        </Text>
+                        <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
+                          <Button
+                            className="studio-btn"
+                            style={CHIP_BTN_BASE}
+                            onClick={() => Aether.host('studio.copyBridgeCommand', {which: 'mcp'})}>
+                            Copy MCP command
+                          </Button>
+                        </HStack>
+                      </VStack>
+                    </Box>
+                  )}
+                  {bridgeOriginHint && (
+                    <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                      {bridgeOriginHint}
+                    </Text>
+                  )}
+                </VStack>
               </VStack>
             )}
 

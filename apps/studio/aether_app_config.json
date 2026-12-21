@@ -71,6 +71,9 @@
       "/project",
       "/project/files",
       "/project/patches",
+      "/project/rebuild",
+      "/context",
+      "/events",
       "/edit",
       "/versions"
     ],

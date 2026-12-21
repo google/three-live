@@ -56,19 +56,66 @@ SSE split) and can serve `apps/studio/dist/` same-origin:
 node apps/studio/bridge/cli.mjs \
   --project /path/to/your-scene \
   --serve-static apps/studio/dist \
-  --runner claude-code \
+  --runner antigravity \
   --port 4310
 ```
 
-Supported runners: `none` (default), `claude-code`, `gemini-cli`, `codex`, and
-`custom --agent-cmd "<command>"`.
+Supported runners: `none` (default), `antigravity` (`agy` CLI), `claude-code`,
+`codex`, `gemini-cli`, and `custom --agent-cmd "<command>"`.
+
+### Connecting from GitHub Pages (or any hosted HTTPS Studio)
+
+When opening the hosted Studio at `https://google.github.io/three-live/studio/`,
+pass `--cors-origin https://google.github.io` so the local bridge enables CORS
+and Chrome's `Access-Control-Allow-Private-Network: true` preflight header:
+
+```bash
+node apps/studio/bridge/cli.mjs \
+  --project /path/to/your-scene \
+  --runner antigravity \
+  --cors-origin https://google.github.io
+```
+
+> Works in Chrome, Edge, and Firefox against `http://127.0.0.1:4310`. Safari
+> blocks `https://` → `http://127.0.0.1` mixed content; on Safari serve Studio
+> locally with `--serve-static apps/studio/dist`.
+
+### Live Watch & MCP Server (for already-open agent sessions)
+
+If you already have an interactive **Antigravity**, **Claude Code**, or
+**Codex** session open in your repo, start the bridge with `--watch` (so edits
+on disk auto-rebuild and live-reload Studio over `GET /events`) and register
+the zero-dependency Studio bridge MCP server:
+
+```bash
+# Terminal 1: local bridge with live file watching (+ CORS for GitHub Pages)
+node apps/studio/bridge/cli.mjs --watch --project . --cors-origin https://google.github.io
+```
+
+```json
+{
+  "mcpServers": {
+    "three-live-studio": {
+      "command": "node",
+      "args": ["apps/studio/bridge/cli.mjs", "mcp", "--url", "http://127.0.0.1:4310"]
+    }
+  }
+}
+```
+
+The Studio MCP server exposes `studio_get_context` (live clicked meshes, 3D hit
+coordinates, camera pose, and draft prompt), `studio_get_project`,
+`studio_apply_patch`, `studio_rebuild`, and `studio_restore_version`.
 
 ### Bridge endpoints
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /health` | Reachability, runner/agent label, and capabilities. |
+| `GET /health` | Reachability, runner/agent label, watch status, and capabilities. |
 | `GET /project` | Active `.glb` URL, metadata, files, versions, optional `checks`, and `exports`. |
+| `GET /context` / `POST /context` | Read or push live viewer selection, 3D click `hitPoint`, camera pose, and draft prompt (also persisted to `.studio/context.json`). |
+| `GET /events` | SSE stream pushing `project_updated` events for instant live reloads across connected Studio windows. |
+| `POST /project/rebuild` | Rebuild the project after external source edits, run checks, snapshot a version, and broadcast `project_updated`. |
 | `POST /project/files` | Upload reference files (PDFs/images), `.js` source, or `.glb` models. |
 | `POST /project/patches` | Append an accepted Tier 1 fast patch to `src/patches.js` and snapshot a new version. |
 | `POST /edit` | Start an edit; returns `202 { editId, streamUrl }`. |

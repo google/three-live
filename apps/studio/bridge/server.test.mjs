@@ -17,8 +17,17 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {classifyEditTier, createBridgeServer, inspectGlbMetadata, renderPatchSnippet, safeResolve} from './server.mjs';
+import {createStudioMcpHandler, MCP_TOOLS, normalizeBridgeUrl, runStdioMcpServer} from './mcp.mjs';
+import {
+  classifyEditTier,
+  createBridgeServer,
+  inspectGlbMetadata,
+  renderPatchSnippet,
+  resolveRunner,
+  safeResolve,
+} from './server.mjs';
 
 function makeMinimalGlb(gltfObj) {
   let json = Buffer.from(JSON.stringify(gltfObj), 'utf8');
@@ -728,6 +737,504 @@ test('POST /project/patches on GLB-only project keeps activeGlbUrl consistent an
     assert.equal(rest2.project.glbUrl, '/versions/v1/model.glb');
     assert.equal(rest2.project.pendingPatches.length, 1);
     assert.equal(rest2.project.pendingPatches[0].target, 'Lamp_A');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('resolveRunner supports antigravity (agy) at parity with claude-code, codex, and gemini-cli', () => {
+  const agy = resolveRunner({runner: 'antigravity'});
+  assert.equal(agy.id, 'antigravity');
+  assert.equal(agy.label, 'Antigravity');
+  assert.equal(agy.command, 'agy');
+  assert.deepEqual(agy.args, ['--mode', 'accept-edits']);
+  assert.equal(agy.addDirArg, '--add-dir');
+  assert.equal(agy.shell, false);
+
+  const alias = resolveRunner({runner: 'AGY'});
+  assert.equal(alias.id, 'antigravity');
+  assert.equal(alias.command, 'agy');
+
+  assert.equal(resolveRunner({runner: 'claude-code'}).command, 'claude');
+  assert.equal(resolveRunner({runner: 'codex'}).command, 'codex');
+  assert.equal(resolveRunner({runner: 'gemini-cli'}).command, 'gemini');
+  assert.throws(() => resolveRunner({runner: 'unknown-agent'}), /antigravity/);
+});
+
+test('CORS and Private Network Access headers allow configured GitHub Pages origin and reject others', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({
+    projectDir,
+    model: 'model.glb',
+    corsOrigin: 'https://google.github.io/, http://localhost:8080',
+  });
+  try {
+    // Allowed HTTPS origin with Chrome Private Network Access preflight
+    const preflightOk = await fetch(srv.baseUrl + '/edit', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://google.github.io',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Private-Network': 'true',
+      },
+    });
+    assert.equal(preflightOk.status, 204);
+    assert.equal(preflightOk.headers.get('access-control-allow-origin'), 'https://google.github.io');
+    assert.equal(preflightOk.headers.get('access-control-allow-private-network'), 'true');
+    assert.match(preflightOk.headers.get('vary') || '', /Access-Control-Request-Private-Network/);
+
+    // Disallowed origin gets neither ACAO nor PNA
+    const preflightBad = await fetch(srv.baseUrl + '/edit', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Private-Network': 'true',
+      },
+    });
+    assert.equal(preflightBad.status, 204);
+    assert.equal(preflightBad.headers.get('access-control-allow-origin'), null);
+    assert.equal(preflightBad.headers.get('access-control-allow-private-network'), null);
+
+    // Allowed origin receives CORS headers on GET /health and on 409 error responses
+    const healthRes = await fetch(srv.baseUrl + '/health', {
+      headers: {Origin: 'https://google.github.io'},
+    });
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), 'https://google.github.io');
+    const health = await healthRes.json();
+    assert.equal(health.corsEnabled, true);
+    assert.ok(health.capabilities.includes('context'));
+    assert.ok(health.capabilities.includes('events'));
+    assert.ok(health.capabilities.includes('rebuild'));
+
+    const errRes = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Origin: 'https://google.github.io'},
+      body: JSON.stringify({prompt: 'test'}),
+    });
+    assert.equal(errRes.status, 409);
+    assert.equal(errRes.headers.get('access-control-allow-origin'), 'https://google.github.io');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('POST/GET /context, POST /project/rebuild, GET /events SSE, and --watch live reload work end-to-end', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '/* v1 */ const color = 0x111111;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {tag: 'v1'}}}));
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const src = fs.readFileSync(args[1], 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{src}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67,0); h.writeUInt32LE(2,4); h.writeUInt32LE(20+jb.length,8); h.writeUInt32LE(jb.length,12); h.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([h, jb]));
+`,
+  );
+
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'model.glb',
+    cliBin: cliStub,
+    watch: true,
+  });
+  try {
+    const health = await (await fetch(srv.baseUrl + '/health')).json();
+    assert.equal(health.watch, true);
+    assert.ok(health.capabilities.includes('live-watch'));
+
+    // 1. Live viewer context roundtrip + .studio/context.json persistence
+    const ctxPost = await fetch(srv.baseUrl + '/context', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        selection: ['Kitchen_Island'],
+        hitPoint: {x: 1.23456, y: 0.9, z: -2.5},
+        camera: {orbit: '35deg 72deg 4.2m', navigation: 'orbit'},
+        prompt: 'Make the island darker walnut',
+      }),
+    });
+    assert.equal(ctxPost.status, 200);
+    const ctxGet = await (await fetch(srv.baseUrl + '/context')).json();
+    assert.deepEqual(ctxGet.context.selection, ['Kitchen_Island']);
+    assert.deepEqual(ctxGet.context.hitPoint, [1.2346, 0.9, -2.5]);
+    assert.equal(ctxGet.context.camera.orbit, '35deg 72deg 4.2m');
+    assert.equal(ctxGet.context.prompt, 'Make the island darker walnut');
+    assert.ok(fs.existsSync(path.join(projectDir, '.studio', 'context.json')));
+
+    // 2. Open GET /events SSE stream and verify project_updated arrives on POST /project/rebuild
+    const sseAbort = new AbortController();
+    const sseEvents = [];
+    const sseReady = new Promise((resolve) => {
+      (async () => {
+        try {
+          const res = await fetch(srv.baseUrl + '/events', {signal: sseAbort.signal});
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, {stream: true});
+            const parts = buf.split('\n\n');
+            buf = parts.pop() || '';
+            for (const block of parts) {
+              if (block.includes('event: connected')) resolve();
+              const dataLine = block.split('\n').find((l) => l.startsWith('data:'));
+              if (dataLine && !block.includes('event: connected')) {
+                sseEvents.push(JSON.parse(dataLine.slice(5).trim()));
+              }
+            }
+          }
+        } catch {
+          // Aborted at test end.
+        }
+      })();
+    });
+    await sseReady;
+
+    // External edit + POST /project/rebuild -> rebuilds, snapshots v2, broadcasts project_updated
+    fs.writeFileSync(path.join(projectDir, 'scene.js'), '/* v2 */ const color = 0x5c3a21;\n');
+    const rebRes = await fetch(srv.baseUrl + '/project/rebuild', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({summary: 'Darker walnut island'}),
+    });
+    assert.equal(rebRes.status, 200);
+    const rebJson = await rebRes.json();
+    assert.equal(rebJson.rebuilt, true);
+    assert.equal(rebJson.changed, true);
+    assert.equal(rebJson.versionId, 'v2');
+
+    // Wait briefly for SSE frame delivery
+    for (let i = 0; i < 30 && !sseEvents.some((e) => e.versionId === 'v2'); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(sseEvents.some((e) => e.type === 'project_updated' && e.versionId === 'v2' && e.reason === 'rebuild'));
+
+    // 3. External file save triggers --watch debounce rebuild -> v3 without infinite loop
+    fs.writeFileSync(path.join(projectDir, 'scene.js'), '/* v3 watch */ const color = 0x3b2414;\n');
+    for (let i = 0; i < 50 && !sseEvents.some((e) => e.versionId === 'v3'); i++) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.ok(sseEvents.some((e) => e.type === 'project_updated' && e.versionId === 'v3' && e.reason === 'watch'));
+
+    sseAbort.abort();
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('Studio Bridge MCP server supports newline & Content-Length framing and all 5 tools against a live bridge', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '/* base */ const c = 0xaaaaaa;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 'base'}}}));
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const src = fs.readFileSync(args[1], 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{src}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67,0); h.writeUInt32LE(2,4); h.writeUInt32LE(20+jb.length,8); h.writeUInt32LE(jb.length,12); h.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([h, jb]));
+`,
+  );
+
+  assert.throws(() => normalizeBridgeUrl('file:///etc/passwd'));
+
+  const srv = await startServer({projectDir, entry: 'scene.js', model: 'model.glb', cliBin: cliStub});
+  try {
+    // Seed live context as if Studio user clicked a mesh
+    await fetch(srv.baseUrl + '/context', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({selection: ['Cabinet_Left'], hitPoint: [0.5, 1.0, -0.2]}),
+    });
+
+    const {handleMessage} = createStudioMcpHandler({bridgeUrl: srv.baseUrl});
+    const init = await handleMessage({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-03-26'}});
+    assert.equal(init.result.protocolVersion, '2025-03-26');
+    assert.equal(init.result.serverInfo.name, 'three-live-studio-bridge');
+
+    const listed = await handleMessage({jsonrpc: '2.0', id: 2, method: 'tools/list'});
+    assert.equal(listed.result.tools.length, MCP_TOOLS.length);
+    assert.ok(listed.result.tools.some((t) => t.name === 'studio_get_context'));
+
+    const ctxReply = await handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {name: 'studio_get_context', arguments: {}},
+    });
+    assert.equal(ctxReply.result.isError, undefined);
+    const ctxData = JSON.parse(ctxReply.result.content[0].text);
+    assert.deepEqual(ctxData.context.selection, ['Cabinet_Left']);
+
+    const patchReply = await handleMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'studio_apply_patch',
+        arguments: {op: 'append', code: '/* MCP_PATCH */', summary: 'mcp patch'},
+      },
+    });
+    assert.equal(patchReply.result.isError, undefined);
+    const patchData = JSON.parse(patchReply.result.content[0].text);
+    assert.equal(patchData.versionId, 'v2');
+
+    fs.writeFileSync(path.join(projectDir, 'scene.js'), '/* mcp_rebuild */ const c = 0x222222;\n');
+    const rebReply = await handleMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: {name: 'studio_rebuild', arguments: {summary: 'mcp rebuild'}},
+    });
+    const rebData = JSON.parse(rebReply.result.content[0].text);
+    assert.equal(rebData.versionId, 'v3');
+    assert.equal(rebData.rebuilt, true);
+
+    const restoreReply = await handleMessage({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {name: 'studio_restore_version', arguments: {versionId: 'v1'}},
+    });
+    const restoreData = JSON.parse(restoreReply.result.content[0].text);
+    assert.equal(restoreData.versionId, 'v1');
+
+    // Verify stdio wire transport for BOTH newline-delimited JSON and Content-Length framing
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks = [];
+    stdout.on('data', (c) => chunks.push(c));
+    const done = runStdioMcpServer({bridgeUrl: srv.baseUrl, stdin, stdout});
+    stdin.write(JSON.stringify({jsonrpc: '2.0', id: 10, method: 'ping'}) + '\n');
+    const framedReq = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {name: 'studio_get_project', arguments: {}},
+    });
+    stdin.write(`Content-Length: ${Buffer.byteLength(framedReq, 'utf8')}\r\n\r\n${framedReq}`);
+    stdin.end();
+    await done;
+    const outStr = Buffer.concat(chunks).toString('utf8');
+    assert.match(outStr, /"id":10,"result":\{\}/);
+    assert.match(outStr, /Content-Length: \d+\r\n\r\n\{"jsonrpc":"2\.0","id":11/);
+
+    // Unreachable bridge yields clean isError with actionable startup hint
+    const dead = createStudioMcpHandler({
+      bridgeUrl: 'http://127.0.0.1:1',
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+    const errReply = await dead.handleMessage({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: {name: 'studio_get_context', arguments: {}},
+    });
+    assert.equal(errReply.result.isError, true);
+    assert.match(errReply.result.content[0].text, /--watch/);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('bridge rejects disallowed Origin with 403, enforces JSON Content-Type (415), and matches Origin case-insensitively', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({
+    projectDir,
+    model: 'model.glb',
+    corsOrigin: 'https://google.github.io',
+  });
+  try {
+    // Disallowed cross-origin requests are blocked with 403 (preventing no-cors CSRF)
+    for (const [method, ep] of [
+      ['GET', '/health'],
+      ['POST', '/context'],
+      ['POST', '/project/patches'],
+      ['POST', '/project/rebuild'],
+      ['POST', '/edit'],
+    ]) {
+      const res = await fetch(srv.baseUrl + ep, {
+        method,
+        headers: {
+          Origin: 'https://evil.example',
+          ...(method === 'POST' ? {'Content-Type': 'text/plain'} : {}),
+        },
+        body: method === 'POST' ? JSON.stringify({prompt: 'pwn'}) : undefined,
+      });
+      assert.equal(res.status, 403, `${method} ${ep} should reject disallowed Origin`);
+    }
+
+    // Same-origin browser requests succeed
+    const sameOriginRes = await fetch(srv.baseUrl + '/health', {
+      headers: {Origin: srv.baseUrl},
+    });
+    assert.equal(sameOriginRes.status, 200);
+
+    // Case-insensitive CORS origin matching reflects exact Origin header
+    const mixedCaseRes = await fetch(srv.baseUrl + '/health', {
+      headers: {Origin: 'https://Google.GitHub.IO'},
+    });
+    assert.equal(mixedCaseRes.status, 200);
+    assert.equal(mixedCaseRes.headers.get('access-control-allow-origin'), 'https://Google.GitHub.IO');
+
+    // Non-JSON Content-Type on JSON POST endpoints is rejected with 415
+    for (const ep of ['/context', '/project/patches', '/project/rebuild', '/edit']) {
+      const res = await fetch(srv.baseUrl + ep, {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain'},
+        body: JSON.stringify({prompt: 'hi'}),
+      });
+      assert.equal(res.status, 415, `POST ${ep} with text/plain should return 415`);
+    }
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('MCP server handles Content-Type before Content-Length, mixed LF/CRLF frames, invalid JSON-RPC, and async invalid --url', async () => {
+  // Invalid --url rejects the returned Promise cleanly instead of throwing synchronously
+  await assert.rejects(() => runStdioMcpServer({bridgeUrl: 'file:///etc/passwd'}), /Unsupported bridge URL protocol/);
+
+  const {handleMessage} = createStudioMcpHandler({
+    bridgeUrl: 'http://127.0.0.1:4310',
+    fetchImpl: async () => new Response(JSON.stringify({ok: true}), {status: 200}),
+  });
+  const arrErr = await handleMessage([]);
+  assert.equal(arrErr.error.code, -32600);
+  const emptyErr = await handleMessage({});
+  assert.equal(emptyErr.error.code, -32600);
+  const initNotif = await handleMessage({jsonrpc: '2.0', method: 'initialize'});
+  assert.equal(initNotif, null);
+
+  // Send 2 header-framed messages in ONE chunk:
+  // Frame 1 uses Content-Type before Content-Length and LF-only (\n\n) separator
+  // Frame 2 immediately follows with CRLF (\r\n\r\n) separator
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const chunks = [];
+  stdout.on('data', (c) => chunks.push(c));
+  const done = runStdioMcpServer({bridgeUrl: 'http://127.0.0.1:4310', stdin, stdout});
+  const m1 = JSON.stringify({jsonrpc: '2.0', id: 21, method: 'ping'});
+  const m2 = JSON.stringify({jsonrpc: '2.0', id: 22, method: 'ping'});
+  const combined =
+    `Content-Type: application/vscode-jsonrpc; charset=utf-8\nContent-Length: ${Buffer.byteLength(m1, 'utf8')}\n\n${m1}` +
+    `Content-Length: ${Buffer.byteLength(m2, 'utf8')}\r\n\r\n${m2}`;
+  stdin.write(combined);
+  stdin.end();
+  await done;
+  const outStr = Buffer.concat(chunks).toString('utf8');
+  assert.doesNotMatch(outStr, /-32700/);
+  assert.match(outStr, /"id":21,"result":\{\}/);
+  assert.match(outStr, /"id":22,"result":\{\}/);
+});
+
+test('--watch detects sibling root module edits and keeps watching src/ after version restore', async () => {
+  const projectDir = makeTempDir();
+  fs.mkdirSync(path.join(projectDir, 'src'), {recursive: true});
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// entry\n');
+  fs.writeFileSync(path.join(projectDir, 'helpers.js'), 'export const k = 1;\n');
+  fs.writeFileSync(path.join(projectDir, 'src', 'part.js'), 'export const p = 1;\n');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0', extras: {v: 1}}}));
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const h = fs.existsSync('helpers.js') ? fs.readFileSync('helpers.js', 'utf8') : '';
+const p = fs.existsSync('src/part.js') ? fs.readFileSync('src/part.js', 'utf8') : '';
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{h,p}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
+`,
+  );
+
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'model.glb',
+    cliBin: cliStub,
+    watch: true,
+  });
+  try {
+    const sseAbort = new AbortController();
+    const sseEvents = [];
+    const sseReady = new Promise((resolve) => {
+      (async () => {
+        try {
+          const res = await fetch(srv.baseUrl + '/events', {signal: sseAbort.signal});
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, {stream: true});
+            const parts = buf.split('\n\n');
+            buf = parts.pop() || '';
+            for (const block of parts) {
+              if (block.includes('event: connected')) resolve();
+              const dataLine = block.split('\n').find((l) => l.startsWith('data:'));
+              if (dataLine && !block.includes('event: connected')) {
+                sseEvents.push(JSON.parse(dataLine.slice(5).trim()));
+              }
+            }
+          }
+        } catch {
+          // Aborted.
+        }
+      })();
+    });
+    await sseReady;
+
+    // 1. Edit sibling root module helpers.js -> triggers --watch rebuild -> v2
+    fs.writeFileSync(path.join(projectDir, 'helpers.js'), 'export const k = 2;\n');
+    for (let i = 0; i < 60 && !sseEvents.some((e) => e.versionId === 'v2'); i++) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const v2Ev = sseEvents.find((e) => e.versionId === 'v2');
+    assert.ok(v2Ev, 'expected sibling helpers.js edit to trigger watch rebuild');
+    assert.equal(v2Ev.dynamic_state, undefined, '/events should emit plain SSE payloads without dynamic_state');
+
+    // 2. Restore v1 (recreates src/) -> editing src/part.js must STILL trigger --watch -> v3
+    const restRes = await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'});
+    assert.equal(restRes.status, 200);
+    fs.writeFileSync(path.join(projectDir, 'src', 'part.js'), 'export const p = 3;\n');
+    for (let i = 0; i < 60 && !sseEvents.some((e) => e.versionId === 'v3'); i++) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.ok(
+      sseEvents.some((e) => e.versionId === 'v3' && e.reason === 'watch'),
+      'expected --watch to keep firing on src/ edits after restoreSnapshot()',
+    );
+
+    sseAbort.abort();
   } finally {
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});

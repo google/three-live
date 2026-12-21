@@ -15,10 +15,15 @@
 
 import os from 'node:os';
 import {createBridgeServer} from './server.mjs';
+import {runStdioMcpServer} from './mcp.mjs';
 
-const HELP = `Usage: three-live-studio [options]
+const HELP = `Usage:
+  three-live-studio [options]
+  three-live-studio mcp [--url http://127.0.0.1:4310]
 
-Start the local HTTP/SSE bridge for Three-Live Studio.
+Start the local HTTP/SSE bridge for Three-Live Studio, or run the stdio MCP
+server so an already-open coding agent (Antigravity, Claude Code, Codex,
+Gemini CLI) can read live selection/camera context and push live reloads.
 
 Options:
   --project <dir>               Project directory (default: current directory)
@@ -35,9 +40,10 @@ Options:
   --host <host>                 Bind address (default: 127.0.0.1)
   --port <port>                 Bind port (default: 4310)
   --serve-static <dir>          Serve built Studio static bundle at /
-  --runner <name>               none | claude-code | gemini-cli | codex | custom
+  --runner <name>               none | antigravity | claude-code | codex | gemini-cli | custom
   --agent-cmd <cmd>             Shell command when using --runner custom
   --agent-label <text>          Display label for a custom agent runner
+  --watch                       Watch project files and live-reload connected Studio clients
   --cli-bin <path>              Path to three-live-cli binary
   --build-cmd <cmd>             Custom build command (overrides three-live-cli convert)
   --check-cmd <cmd>             Optional post-build check command
@@ -48,20 +54,37 @@ Options:
   --batch-static <mode>         off | merge | preserve-ids (default: off)
   --asset-dir <dir>             Approved external GLB asset directory
   --export <label=path>         Extra export download entry (repeatable)
-  --cors-origin <origin>        Allow cross-origin requests from <origin> (or *)
+  --cors-origin <origin>        Allow cross-origin requests from <origin> (comma-separated or *)
   -h, --help                    Show this help text
+
+MCP Subcommand Options:
+  --url <bridge-url>            Running Studio bridge URL (default: http://127.0.0.1:4310)
 `;
 
 function parseArgs(argv) {
   const opts = {
+    mode: 'serve',
     host: '127.0.0.1',
     port: 4310,
     exports: [],
   };
-  for (let i = 0; i < argv.length; i++) {
+  let start = 0;
+  if (argv[0] === 'mcp') {
+    opts.mode = 'mcp';
+    start = 1;
+  }
+  for (let i = start; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') {
       opts.help = true;
+      continue;
+    }
+    if (arg === '--watch') {
+      opts.watch = true;
+      continue;
+    }
+    if (arg === '--no-watch') {
+      opts.watch = false;
       continue;
     }
     const eq = arg.indexOf('=');
@@ -77,6 +100,7 @@ function parseArgs(argv) {
       throw new Error(`Unexpected argument: ${arg}`);
     }
     switch (flag) {
+      case '--url': opts.bridgeUrl = val; break;
       case '--project': opts.projectDir = val; break;
       case '--entry': opts.entry = val; break;
       case '--model': opts.model = val; break;
@@ -138,20 +162,38 @@ function main() {
     return;
   }
 
+  if (opts.mode === 'mcp') {
+    runStdioMcpServer({bridgeUrl: opts.bridgeUrl}).catch((err) => {
+      process.stderr.write(`MCP server error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    });
+    return;
+  }
+
   const bridge = createBridgeServer(opts);
   bridge.server.listen(opts.port, opts.host, () => {
     const addr = bridge.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : opts.port;
     const displayHost = opts.host === '0.0.0.0' ? os.hostname() : opts.host;
+    const effectiveCors =
+      Array.isArray(bridge.corsOrigins) && bridge.corsOrigins.length
+        ? bridge.corsOrigins.join(', ')
+        : opts.corsOrigin || '';
     process.stdout.write(
       `Three-Live Studio bridge listening on http://${displayHost}:${port}/\n` +
         `  project: ${bridge.projectDir}\n` +
         `  runner:  ${bridge.runner.id}${bridge.runner.label ? ` (${bridge.runner.label})` : ''}\n` +
+        (bridge.watch ? `  watch:   enabled (auto-rebuild + live reload)\n` : '') +
+        (effectiveCors ? `  cors:    ${effectiveCors} (PNA enabled)\n` : '') +
         (opts.serveStatic ? `  static:  ${opts.serveStatic}\n` : ''),
     );
   });
 
   const shutdown = () => {
+    bridge.close();
+    if (typeof bridge.server.closeAllConnections === 'function') {
+      bridge.server.closeAllConnections();
+    }
     bridge.server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   };

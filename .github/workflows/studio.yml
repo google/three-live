@@ -53,7 +53,7 @@ jobs:
 
       - name: Verify Studio stays external-first (no internal tooling refs)
         run: |
-          if grep -rnI -iE 'jetski|agentapi|antigravity|cloudtop|corp\.google\.com' apps/studio; then
+          if grep -rnI -iE 'jetski|agentapi|cloudtop|corp\.google\.com' apps/studio; then
             echo "Found forbidden internal reference in apps/studio"
             exit 1
           fi
