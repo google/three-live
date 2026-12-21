@@ -766,6 +766,37 @@ function captureLiveCamera() {
   return {orbit, target};
 }
 
+function formatVersionDisplayLabel(label, summary) {
+  const base = String(label || '').trim();
+  const cleanSummary = String(summary || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanSummary || cleanSummary === base) return base;
+  return base ? base + ' · ' + cleanSummary : cleanSummary;
+}
+
+function buildHistoryState(versions, activeVersionId) {
+  const list = Array.isArray(versions) ? versions : [];
+  const items = [];
+  let activeLabel = '';
+  for (let i = list.length - 1; i >= 0; i--) {
+    const v = list[i];
+    const id = String((v && v.id) || '');
+    const label = String((v && v.label) || id);
+    const summary = String((v && v.summary) || '');
+    const displayLabel = formatVersionDisplayLabel(label, summary);
+    const active = Boolean(v && v.active);
+    if (active && !activeLabel) activeLabel = displayLabel;
+    items.push({id, label, summary, displayLabel, active});
+  }
+  if (!activeLabel && activeVersionId) {
+    const hit = items.find((item) => item.id === activeVersionId);
+    activeLabel = hit ? hit.displayLabel : String(activeVersionId);
+  }
+  if (!activeLabel && items.length > 0) activeLabel = items[0].displayLabel;
+  return {historyItems: items, activeVersionLabel: activeLabel};
+}
+
 function applyProject(project, base, preserveView) {
   if (!project || typeof project !== 'object') return;
   const files = (Array.isArray(project.files) ? project.files : []).map((f) => ({
@@ -836,8 +867,13 @@ function applyProject(project, base, preserveView) {
     write('refFiles', files.filter((f) => f.kind === 'reference'));
     write('sourceFiles', files.filter((f) => f.kind === 'source'));
     write('exportsList', exportsList);
+    const activeVersionId = project.activeVersionId || '';
+    const historyState = buildHistoryState(versions, activeVersionId);
     write('versions', versions);
-    write('activeVersionId', project.activeVersionId || '');
+    write('historyItems', historyState.historyItems);
+    write('activeVersionId', activeVersionId);
+    write('activeVersionLabel', historyState.activeVersionLabel);
+    write('historyOpen', false);
     const activeIdx = versions.findIndex((v) => v.active);
     write('canUndo', activeIdx > 0);
     if (project.checks && typeof project.checks === 'object') {
@@ -1310,9 +1346,13 @@ function syncLocalVersionsUi(activeId) {
     active: v.id === activeId,
   }));
   const idx = mapped.findIndex((v) => v.active);
+  const historyState = buildHistoryState(mapped, activeId || '');
   batch(() => {
     write('versions', mapped);
+    write('historyItems', historyState.historyItems);
     write('activeVersionId', activeId || '');
+    write('activeVersionLabel', historyState.activeVersionLabel);
+    write('historyOpen', false);
     write('canUndo', idx > 0 || localPatchUndoDepth > 0);
   });
 }
@@ -1657,12 +1697,17 @@ async function runDirectEdit(prompt, selections, speedMode) {
                     sizeLabel: formatBytes(f.bytes || 0),
                     url: apiUrl(base, f.url),
                   }));
+                  const nextActiveId = pJson.project.activeVersionId || '';
+                  const historyState = buildHistoryState(mapped, nextActiveId);
                   batch(() => {
                     write('files', files);
                     write('refFiles', files.filter((f) => f.kind === 'reference'));
                     write('sourceFiles', files.filter((f) => f.kind === 'source'));
                     write('versions', mapped);
-                    write('activeVersionId', pJson.project.activeVersionId || '');
+                    write('historyItems', historyState.historyItems);
+                    write('activeVersionId', nextActiveId);
+                    write('activeVersionLabel', historyState.activeVersionLabel);
+                    write('historyOpen', false);
                     write('canUndo', mapped.findIndex((v) => v.active) > 0 || localPatchUndoDepth > 0);
                   });
                 }
@@ -2229,6 +2274,7 @@ export default {
   'studio.restoreVersion': {
     run: async ({args}) => {
       const versionId = String((args && args.versionId) || '');
+      write('historyOpen', false);
       if (!versionId) return;
       if (!read('bridgeConnected', false)) {
         const idx = localVersions.findIndex((v) => v.id === versionId);
@@ -2305,6 +2351,7 @@ export default {
 
   'studio.undoVersion': {
     run: async () => {
+      write('historyOpen', false);
       if (!read('bridgeConnected', false)) {
         const curIdx = localVersions.findIndex((v) => v.id === String(read('activeVersionId', '')));
         if (curIdx > 0 && localVersions[curIdx].kind === 'patch' && localPatchUndoDepth > 0) {
