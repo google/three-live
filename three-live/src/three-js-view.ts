@@ -2004,6 +2004,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getGLContext(): WebGL2RenderingContext | null {
+    if (this.isWebGPURenderer) return this.gl;
     return (this.renderer.getContext?.() as WebGL2RenderingContext | null) ?? this.gl;
   }
 

@@ -769,6 +769,7 @@ export default function StudioApp() {
         sceneSrc={modelUrl}
         code={inlineCode}
         kits="all"
+        renderer="webgpu"
         cameraControls={true}
         autoplay={false}
         cameraOrbit={pinnedCameraOrbit}
