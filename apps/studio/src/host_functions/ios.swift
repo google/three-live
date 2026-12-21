@@ -549,6 +549,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.onMeshClick") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      if !readBool(rawStore, "drawerOpen", false) || readStr(rawStore, "activeTab", "edit") != "edit" {
+        applySelection(box, selections: [])
+        return nil
+      }
       let mesh = (call.args["mesh"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if mesh.isEmpty {
         applySelection(box, selections: [])

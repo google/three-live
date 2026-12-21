@@ -228,7 +228,10 @@ export default function StudioApp() {
           <Button
             className="studio-btn"
             style={activeTab === 'files' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-            onClick={() => setActiveTab('files')}>
+            onClick={() => {
+              setActiveTab('files');
+              Aether.host('studio.clearSelection');
+            }}>
             ◫ Files
           </Button>
         </HStack>
@@ -263,7 +266,10 @@ export default function StudioApp() {
             className="studio-btn"
             aria-label="Close drawer"
             style={CHIP_BTN_BASE}
-            onClick={() => setDrawerOpen(false)}>
+            onClick={() => {
+              setDrawerOpen(false);
+              Aether.host('studio.clearSelection');
+            }}>
             ×
           </Button>
         </HStack>
@@ -1526,7 +1532,14 @@ export default function StudioApp() {
           <Button
             className="studio-btn"
             style={drawerOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-            onClick={() => setDrawerOpen((prev) => !prev)}>
+            onClick={() => {
+              if (drawerOpen) {
+                setDrawerOpen(false);
+                Aether.host('studio.clearSelection');
+              } else {
+                setDrawerOpen(true);
+              }
+            }}>
             Edit ✦
           </Button>
         </HStack>

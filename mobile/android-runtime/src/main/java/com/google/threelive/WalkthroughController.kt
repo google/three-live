@@ -335,8 +335,17 @@ constructor(
     if (index !in bookmarks.indices) return false
     val bm = bookmarks[index]
     activeBookmarkIndex = index
-    if (instant) {
+    val enteringFromOrbit = (mode == WalkthroughNavigationMode.ORBIT)
+    val samePose =
+      hasInitializedPose &&
+        pose.x == bm.x &&
+        pose.y == bm.y &&
+        pose.z == bm.z &&
+        (bm.yawDeg == null || pose.yawDeg == bm.yawDeg) &&
+        (bm.pitchDeg == null || pose.pitchDeg == bm.pitchDeg)
+    if (instant || enteringFromOrbit || !hasInitializedPose || samePose) {
       teleportTo(bm.x, bm.y, bm.z, bm.yawDeg, bm.pitchDeg)
+      if (enteringFromOrbit) setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
     } else {
       glideStartX = pose.x
       glideStartY = pose.y
@@ -781,8 +790,14 @@ constructor(
     val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
     mode = newMode
     pose.flying = (newMode == WalkthroughNavigationMode.FLY)
-    if (mode != WalkthroughNavigationMode.ORBIT && fromOrbit != null && !hasInitializedPose) {
-      seedFromOrbit(fromOrbit, includePitch = (mode == WalkthroughNavigationMode.FLY))
+    if (mode != WalkthroughNavigationMode.ORBIT && !hasInitializedPose) {
+      val first = bookmarks.firstOrNull()
+      if (first != null) {
+        activeBookmarkIndex = 0
+        teleportTo(first.x, first.y, first.z, first.yawDeg, first.pitchDeg)
+      } else if (fromOrbit != null) {
+        seedFromOrbit(fromOrbit, includePitch = (mode == WalkthroughNavigationMode.FLY))
+      }
     }
     if (pose.flying) {
       pose.grounded = false
