@@ -411,6 +411,7 @@ class OrbitCameraState {
   private var targetPhi = DEFAULT_PHI
   private var targetDistance = DEFAULT_DISTANCE
   private var customTarget: DoubleArray? = null
+  private var initialCustomTarget: DoubleArray? = null
   private var followTarget: DoubleArray? = null
   /** Follow framing (`phi` radians, distance) kept across [applyOptions]. */
   private var followFrame: DoubleArray? = null
@@ -440,6 +441,68 @@ class OrbitCameraState {
   private var lastPhi = Int.MIN_VALUE
   private var lastZoom = Double.NaN
 
+  /** Resets all camera state, framing, limits, and targets back to initial defaults. */
+  fun reset() {
+    rawBoundsCenter = doubleArrayOf(0.0, 0.0, 0.0)
+    rawBoundsRadius = 1.0
+    boundsCenter = doubleArrayOf(0.0, 0.0, 0.0)
+    boundsRadius = 1.0
+    idealAspect = 1.0
+    fieldOfViewDeg = DEFAULT_FOV_DEG
+    minimumFieldOfViewDeg = DEFAULT_MIN_FOV_DEG
+    maximumFieldOfViewDeg = DEFAULT_FOV_DEG
+    framedFieldOfViewDeg = DEFAULT_FOV_DEG
+    zoomSensitivity = 1.0
+    distanceMode = "auto"
+    interactive = true
+    theta = DEFAULT_THETA
+    phi = DEFAULT_PHI
+    distance = DEFAULT_DISTANCE
+    turntableRad = 0.0
+    modelOrientation = doubleArrayOf(0.0, 0.0, 0.0)
+    modelScale = doubleArrayOf(1.0, 1.0, 1.0)
+    panSensitivity = 1.0
+    disablePan = false
+    disableZoom = false
+    skyboxHeight = 0.0
+    targetTheta = DEFAULT_THETA
+    targetPhi = DEFAULT_PHI
+    targetDistance = DEFAULT_DISTANCE
+    customTarget = null
+    initialCustomTarget = null
+    followTarget = null
+    followFrame = null
+    minTheta = Double.NEGATIVE_INFINITY
+    maxTheta = Double.POSITIVE_INFINITY
+    minPhi = -PHI_LIMIT
+    maxPhi = PHI_LIMIT
+    minDistance = null
+    maxDistance = null
+    autoRotate = false
+    autoRotateSpeed = DEFAULT_ROTATION_SPEED
+    autoRotateDelayMs = 3000L
+    lastInteractionMs = Long.MIN_VALUE / 2
+    initialTheta = null
+    initialPhi = null
+    initialDistance = null
+    initialDistancePercent = null
+    lastTheta = Int.MIN_VALUE
+    lastPhi = Int.MIN_VALUE
+    lastZoom = Double.NaN
+  }
+
+  /** Resets the camera pose to the active authored/default framing and target. */
+  fun resetCamera() {
+    followTarget = null
+    followFrame = null
+    turntableRad = 0.0
+    customTarget = initialCustomTarget?.copyOf()
+    targetTheta = clampTheta(initialTheta ?: DEFAULT_THETA)
+    targetPhi = clampPhi(initialPhi ?: DEFAULT_PHI)
+    targetDistance = clampDistance(resolvedInitialDistance)
+    snap()
+  }
+
   /** Applies every option; orbit strings follow the `<three-live>` attribute grammar. */
   fun applyOptions(options: ThreeLiveCameraOptions) {
     interactive = options.cameraControls
@@ -449,8 +512,13 @@ class OrbitCameraState {
     }
     autoRotateDelayMs = max(0L, options.autoRotateDelayMs)
     autoRotateSpeed = parseRotationPerSecond(options.rotationPerSecond)
+    val fovAuto = options.fieldOfView?.trim()?.equals("auto", ignoreCase = true) == true
     val parsedFov = parseFieldOfView(options.fieldOfView)
-    parsedFov?.let { framedFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    if (fovAuto) {
+      framedFieldOfViewDeg = DEFAULT_FOV_DEG
+    } else {
+      parsedFov?.let { framedFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    }
     options.zoomSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { zoomSensitivity = it }
     options.panSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { panSensitivity = it }
     disablePan = options.disablePan
@@ -460,17 +528,26 @@ class OrbitCameraState {
     modelScale = parseScale(options.scale)
     // Like `<model-viewer>`, a new transform updates the bounds but does not re-frame.
     updateTransformedBounds()
-    // Limits persist across partial option updates; only set values change them.
-    parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
-    parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    // Limits persist across partial option updates; only set values (or "auto") change them.
+    if (options.minFieldOfView?.trim()?.equals("auto", ignoreCase = true) == true) {
+      minimumFieldOfViewDeg = DEFAULT_MIN_FOV_DEG
+    } else {
+      parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    }
+    if (options.maxFieldOfView?.trim()?.equals("auto", ignoreCase = true) == true) {
+      maximumFieldOfViewDeg = DEFAULT_FOV_DEG
+    } else {
+      parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    }
     maximumFieldOfViewDeg = maxOf(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
-    val baseFov = if (parsedFov != null) framedFieldOfViewDeg else fieldOfViewDeg
+    val baseFov = if (fovAuto || parsedFov != null) framedFieldOfViewDeg else fieldOfViewDeg
     fieldOfViewDeg = baseFov.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     distanceMode =
       options.distanceMode?.trim()?.lowercase()?.takeIf {
         it == "absolute" || it == "relative" || it == "auto"
       } ?: "auto"
-    customTarget = parseCameraTarget(options.cameraTarget)
+    initialCustomTarget = parseCameraTarget(options.cameraTarget)
+    customTarget = initialCustomTarget?.copyOf()
     applyOrbitLimits(options.minCameraOrbit, options.maxCameraOrbit)
     applyCameraOrbit(options.cameraOrbit)
     // A sim follow camera keeps its framing when host camera options change.
@@ -835,7 +912,24 @@ class OrbitCameraState {
   }
 
   private fun applyCameraOrbit(orbit: String?) {
-    val parts = orbit?.trim()?.split(WHITESPACE)?.filter { it.isNotEmpty() } ?: return
+    val parts = orbit?.trim()?.split(WHITESPACE)?.filter { it.isNotEmpty() }
+    if (parts == null || parts.isEmpty()) {
+      val hadInitial =
+        initialTheta != null ||
+          initialPhi != null ||
+          initialDistance != null ||
+          initialDistancePercent != null
+      initialTheta = null
+      initialPhi = null
+      initialDistance = null
+      initialDistancePercent = null
+      if (hadInitial) {
+        targetTheta = clampTheta(DEFAULT_THETA)
+        targetPhi = clampPhi(DEFAULT_PHI)
+        targetDistance = clampDistance(defaultDistance)
+      }
+      return
+    }
     if (parts.size < 2) return
     val t = parseAngleDeg(parts[0])
     val p = parseAngleDeg(parts[1])

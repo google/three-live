@@ -263,6 +263,7 @@ public struct XROrbitCameraState: Sendable {
   private var targetPhi = XROrbitCameraState.defaultPhi
   private var targetDistance = 3.0
   private var customTarget: SIMD3<Double>?
+  private var initialCustomTarget: SIMD3<Double>?
   private var followTarget: SIMD3<Double>?
   /// Follow framing (`phi` radians, distance) kept across `apply(_:)`.
   private var followFrame: (phi: Double, distance: Double)?
@@ -300,6 +301,23 @@ public struct XROrbitCameraState: Sendable {
 
   public init() {}
 
+  /// Resets all camera state, framing, limits, and targets back to initial defaults.
+  public mutating func reset() {
+    self = XROrbitCameraState()
+  }
+
+  /// Resets the camera pose to the active authored/default framing and target.
+  public mutating func resetCamera() {
+    followTarget = nil
+    followFrame = nil
+    turntable = 0
+    customTarget = initialCustomTarget
+    targetTheta = clampTheta(initialTheta ?? Self.defaultTheta)
+    targetPhi = clampPhi(initialPhi ?? Self.defaultPhi)
+    targetDistance = clampDistance(resolvedInitialDistance)
+    snap()
+  }
+
   /// Applies every option.
   public mutating func apply(_ o: XRCameraOptions) {
     interactive = o.cameraControls
@@ -309,8 +327,13 @@ public struct XROrbitCameraState: Sendable {
     }
     autoRotateDelay = max(0, o.autoRotateDelay)
     autoRotateSpeed = Self.parseRotationPerSecond(o.rotationPerSecond)
+    let fovAuto = o.fieldOfView?.trimmingCharacters(in: .whitespaces).lowercased() == "auto"
     let parsedFov = Self.parseFieldOfView(o.fieldOfView)
-    if let f = parsedFov { framedFieldOfViewDeg = min(179, max(1, f)) }
+    if fovAuto {
+      framedFieldOfViewDeg = Self.defaultFieldOfViewDeg
+    } else if let f = parsedFov {
+      framedFieldOfViewDeg = min(179, max(1, f))
+    }
     if let z = o.zoomSensitivity, z.isFinite, z >= 0 { zoomSensitivity = z }
     if let p = o.panSensitivity, p.isFinite, p >= 0 { panSensitivity = p }
     disablePan = o.disablePan
@@ -321,11 +344,19 @@ public struct XROrbitCameraState: Sendable {
     modelScale = Self.parseScale(o.scale)
     // Like `<model-viewer>`, a new transform updates the bounds but does not re-frame.
     updateTransformedBounds()
-    // Limits persist across partial option updates; only set values change them.
-    if let v = Self.parseFieldOfView(o.minFieldOfView) { minimumFieldOfViewDeg = min(179, max(1, v)) }
-    if let v = Self.parseFieldOfView(o.maxFieldOfView) { maximumFieldOfViewDeg = min(179, max(1, v)) }
+    // Limits persist across partial option updates; only set values (or "auto") change them.
+    if o.minFieldOfView?.trimmingCharacters(in: .whitespaces).lowercased() == "auto" {
+      minimumFieldOfViewDeg = Self.defaultMinFieldOfViewDeg
+    } else if let v = Self.parseFieldOfView(o.minFieldOfView) {
+      minimumFieldOfViewDeg = min(179, max(1, v))
+    }
+    if o.maxFieldOfView?.trimmingCharacters(in: .whitespaces).lowercased() == "auto" {
+      maximumFieldOfViewDeg = Self.defaultFieldOfViewDeg
+    } else if let v = Self.parseFieldOfView(o.maxFieldOfView) {
+      maximumFieldOfViewDeg = min(179, max(1, v))
+    }
     maximumFieldOfViewDeg = max(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
-    let baseFov = parsedFov != nil ? framedFieldOfViewDeg : fieldOfViewDeg
+    let baseFov = (fovAuto || parsedFov != nil) ? framedFieldOfViewDeg : fieldOfViewDeg
     fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, baseFov))
     if let mode = o.distanceMode?.trimmingCharacters(in: .whitespaces).lowercased(),
       mode == "absolute" || mode == "relative" || mode == "auto"
@@ -334,7 +365,8 @@ public struct XROrbitCameraState: Sendable {
     } else {
       distanceMode = "auto"
     }
-    customTarget = Self.parseCameraTarget(o.cameraTarget)
+    initialCustomTarget = Self.parseCameraTarget(o.cameraTarget)
+    customTarget = initialCustomTarget
     applyLimits(o.minCameraOrbit, o.maxCameraOrbit)
     applyOrbit(o.cameraOrbit)
     // A sim follow camera keeps its framing when host camera options change.
@@ -667,7 +699,25 @@ public struct XROrbitCameraState: Sendable {
   }
 
   private mutating func applyOrbit(_ s: String?) {
-    guard let parts = s.map(Self.split), parts.count >= 2 else { return }
+    let parts = s.map(Self.split) ?? []
+    if parts.isEmpty {
+      let hadInitial =
+        initialTheta != nil ||
+        initialPhi != nil ||
+        initialDistance != nil ||
+        initialDistancePercent != nil
+      initialTheta = nil
+      initialPhi = nil
+      initialDistance = nil
+      initialDistancePercent = nil
+      if hadInitial {
+        targetTheta = clampTheta(Self.defaultTheta)
+        targetPhi = clampPhi(Self.defaultPhi)
+        targetDistance = clampDistance(defaultDistance)
+      }
+      return
+    }
+    guard parts.count >= 2 else { return }
     let t = Self.parseAngleDeg(parts[0])
     let p = Self.parseAngleDeg(parts[1])
     // `<model-viewer>`: an `auto` angle is the default orbit (θ 0°, polar 75°).

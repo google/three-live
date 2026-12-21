@@ -239,6 +239,65 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
     cam.apply(XRCameraOptions(fieldOfView: "45deg"))
     XCTAssertEqual(cam.fieldOfViewDeg, 45, accuracy: 1e-9)
+    cam.apply(
+      XRCameraOptions(
+        fieldOfView: "auto", minFieldOfView: "auto", maxFieldOfView: "auto"))
+    XCTAssertEqual(cam.minimumFieldOfViewDeg, 12, accuracy: 1e-9)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 30, accuracy: 1e-9)
+    XCTAssertEqual(cam.framedFieldOfViewDeg, 30, accuracy: 1e-9)
+    XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
+  }
+
+  func testClearingCameraOrbitAndResetRestoresDefaultFraming() {
+    var cam = XROrbitCameraState()
+    cam.apply(
+      XRCameraOptions(
+        cameraOrbit: "45deg 60deg 5m",
+        cameraTarget: "1m 2m 0m",
+        minCameraOrbit: "-90deg 20deg 2m",
+        maxCameraOrbit: "90deg 120deg 8m",
+        fieldOfView: "55deg",
+        minFieldOfView: "20deg",
+        maxFieldOfView: "70deg",
+        autoRotate: true))
+    cam.setBounds(center: SIMD3<Double>(0, 0, 0), radius: 1)
+    XCTAssertEqual(cam.theta, 45 * .pi / 180, accuracy: 1e-9)
+    XCTAssertEqual(cam.phi, 30 * .pi / 180, accuracy: 1e-9)
+    XCTAssertEqual(cam.distance, 5, accuracy: 1e-9)
+    XCTAssertEqual(cam.fieldOfViewDeg, 55, accuracy: 1e-9)
+    XCTAssertTrue(cam.hasCustomTarget)
+
+    cam.apply(XRCameraOptions(cameraOrbit: nil))
+    cam.snap()
+    let ideal55 = 1.0 / sin(55.0 * .pi / 360.0)
+    XCTAssertEqual(cam.theta, 0, accuracy: 1e-9)
+    XCTAssertEqual(cam.phi, 15 * .pi / 180, accuracy: 1e-9)
+    XCTAssertEqual(cam.distance, 1.05 * ideal55, accuracy: 1e-9)
+
+    cam.drag(dx: -50, dy: 0, now: 1)
+    cam.snap()
+    let draggedTheta = cam.theta
+    XCTAssertGreaterThan(draggedTheta, 0.1)
+    cam.apply(XRCameraOptions(autoRotate: true))
+    XCTAssertEqual(cam.theta, draggedTheta, accuracy: 1e-9)
+
+    cam.pan(dx: 40, dy: 20, viewHeight: 400, now: 2)
+    XCTAssertTrue(cam.hasCustomTarget)
+    cam.resetCamera()
+    XCTAssertFalse(cam.hasCustomTarget)
+    XCTAssertEqual(cam.theta, 0, accuracy: 1e-9)
+    XCTAssertEqual(cam.phi, 15 * .pi / 180, accuracy: 1e-9)
+    XCTAssertEqual(cam.distance, 1.05 * ideal55, accuracy: 1e-9)
+
+    cam.reset()
+    cam.setBounds(center: SIMD3<Double>(0, 1, 0), radius: 1)
+    let ideal30 = 1.0 / sin(15.0 * .pi / 180.0)
+    XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
+    XCTAssertEqual(cam.framedFieldOfViewDeg, 30, accuracy: 1e-9)
+    XCTAssertEqual(cam.theta, 0, accuracy: 1e-9)
+    XCTAssertEqual(cam.phi, 15 * .pi / 180, accuracy: 1e-9)
+    XCTAssertEqual(cam.distance, 1.05 * ideal30, accuracy: 1e-9)
+    XCTAssertFalse(cam.hasCustomTarget)
   }
 
   /// Narrow viewports widen vertical FOV by `idealAspect / aspect` like `<model-viewer>`

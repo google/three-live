@@ -296,6 +296,90 @@ class ThreeLiveRendererTest {
     assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
     cam.applyOptions(ThreeLiveCameraOptions(fieldOfView = "45deg"))
     assertEquals(45.0, cam.fieldOfViewDeg, 1e-9)
+    // "auto" restores `<model-viewer>` default FOV (30deg) and limits (12deg..30deg).
+    cam.applyOptions(
+      ThreeLiveCameraOptions(
+        fieldOfView = "auto",
+        minFieldOfView = "auto",
+        maxFieldOfView = "auto",
+      )
+    )
+    assertEquals(12.0, cam.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.maximumFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.framedFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+  }
+
+  @Test
+  fun clearingCameraOrbitAndResettingStateRestoresDefaultFraming() {
+    val cam = OrbitCameraState()
+    // Scene 1: pinned orbit, target, limits, and custom FOV.
+    cam.applyOptions(
+      ThreeLiveCameraOptions(
+        cameraOrbit = "45deg 60deg 5m",
+        cameraTarget = "1m 2m 0m",
+        minCameraOrbit = "-90deg 20deg 2m",
+        maxCameraOrbit = "90deg 120deg 8m",
+        fieldOfView = "55deg",
+        minFieldOfView = "20deg",
+        maxFieldOfView = "70deg",
+        autoRotate = true,
+      )
+    )
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(Math.toRadians(45.0), cam.theta, 1e-9)
+    assertEquals(Math.toRadians(30.0), cam.phi, 1e-9)
+    assertEquals(5.0, cam.distance, 1e-9)
+    assertEquals(55.0, cam.fieldOfViewDeg, 1e-9)
+    assertTrue(cam.hasCustomTarget)
+
+    // Clearing cameraOrbit (null or blank) clears pinned initial* and restores default framing.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = null))
+    cam.snap()
+    val ideal55 = 1.0 / Math.sin(Math.toRadians(55.0) / 2.0)
+    assertEquals(0.0, cam.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), cam.phi, 1e-9)
+    assertEquals(1.05 * ideal55, cam.distance, 1e-9)
+
+    // Re-pin then clear with empty string + verify manual drag survives when cameraOrbit was never pinned.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "120deg 80deg 200%"))
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(Math.toRadians(120.0), cam.theta, 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = ""))
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(0.0, cam.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), cam.phi, 1e-9)
+    assertEquals(1.05 * ideal55, cam.distance, 1e-9)
+
+    // Partial option update (e.g. toggling autoRotate) without prior cameraOrbit keeps user orbit.
+    cam.drag(-50.0, 0.0, 100L)
+    cam.snap()
+    val draggedTheta = cam.theta
+    assertTrue(draggedTheta > 0.1)
+    cam.applyOptions(ThreeLiveCameraOptions(autoRotate = true))
+    assertEquals(draggedTheta, cam.theta, 1e-9)
+
+    // resetCamera() restores authored/default framing and authored target after drag/pan.
+    cam.pan(40.0, 20.0, 400.0, 200L)
+    assertTrue(cam.hasCustomTarget)
+    cam.resetCamera()
+    assertFalse(cam.hasCustomTarget)
+    assertEquals(0.0, cam.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), cam.phi, 1e-9)
+    assertEquals(1.05 * ideal55, cam.distance, 1e-9)
+
+    // reset() clears everything (simulating scene switch from pinned scene to default demo/local).
+    cam.reset()
+    cam.setBounds(doubleArrayOf(0.0, 1.0, 0.0), 1.0)
+    val ideal30 = 1.0 / Math.sin(Math.toRadians(15.0))
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.framedFieldOfViewDeg, 1e-9)
+    assertEquals(12.0, cam.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.maximumFieldOfViewDeg, 1e-9)
+    assertEquals(0.0, cam.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), cam.phi, 1e-9)
+    assertEquals(1.05 * ideal30, cam.distance, 1e-9)
+    assertFalse(cam.hasCustomTarget)
   }
 
   @Test
