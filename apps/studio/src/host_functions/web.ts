@@ -610,6 +610,7 @@ function applySelection(next) {
       tl.setAttribute('selected-meshes', encoded);
     }
   }
+  scheduleBridgeContextSync();
 }
 
 function clearSelection() {
@@ -778,10 +779,197 @@ function isDirectConfigured(cfg) {
   return true;
 }
 
+let activeProjectEvents = null;
+let bridgeCapabilities = new Set();
+let contextSyncTimer = null;
+let isRestoringVersion = false;
+
+function isHostedCrossOrigin() {
+  try {
+    const loc = window.location;
+    if (!loc || !loc.origin || loc.origin === 'null') return false;
+    return !isLoopbackUrl(loc.origin);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeSetupRunner(raw) {
+  const r = String(raw || '').trim().toLowerCase();
+  if (
+    r === 'antigravity' ||
+    r === 'claude-code' ||
+    r === 'codex' ||
+    r === 'gemini-cli' ||
+    r === 'watch' ||
+    r === 'custom'
+  ) {
+    return r;
+  }
+  if (r === 'agy') return 'antigravity';
+  if (r === 'claude') return 'claude-code';
+  if (r === 'gemini') return 'gemini-cli';
+  return 'antigravity';
+}
+
+function buildBridgeSetupCommands(runnerRaw, bridgeUrlRaw) {
+  const runner = normalizeSetupRunner(runnerRaw);
+  const crossOrigin = isHostedCrossOrigin();
+  const origin = crossOrigin ? window.location.origin : '';
+  const corsFlag = origin ? ' --cors-origin ' + origin : '';
+  let cmd;
+  if (runner === 'watch') {
+    cmd = 'node apps/studio/bridge/cli.mjs --watch --project .' + corsFlag;
+  } else if (runner === 'custom') {
+    cmd = 'node apps/studio/bridge/cli.mjs --runner custom --agent-cmd "<cmd>" --project .' + corsFlag;
+  } else {
+    cmd = 'node apps/studio/bridge/cli.mjs --runner ' + runner + ' --project .' + corsFlag;
+  }
+  const base = normalizeBaseUrl(bridgeUrlRaw || '');
+  const mcpCmd =
+    base && base !== 'http://127.0.0.1:4310'
+      ? 'node apps/studio/bridge/cli.mjs mcp --url ' + base
+      : 'node apps/studio/bridge/cli.mjs mcp';
+  const hint = crossOrigin
+    ? 'Hosted over ' +
+      origin +
+      ': command includes --cors-origin ' +
+      origin +
+      ' (works in Chrome/Edge/Firefox; Safari blocks HTTPS→localhost — use --serve-static).'
+    : '';
+  return {runner, cmd, mcpCmd, hint};
+}
+
+function refreshBridgeSetupUi(runnerRaw, bridgeUrlRaw) {
+  const info = buildBridgeSetupCommands(
+    runnerRaw !== undefined ? runnerRaw : read('bridgeSetupRunner', 'antigravity'),
+    bridgeUrlRaw !== undefined ? bridgeUrlRaw : read('bridgeUrl', ''),
+  );
+  batch(() => {
+    write('bridgeSetupRunner', info.runner);
+    write('bridgeSetupCmd', info.cmd);
+    write('bridgeMcpCmd', info.mcpCmd);
+    write('bridgeOriginHint', info.hint);
+  });
+}
+
+function closeProjectEvents() {
+  if (activeProjectEvents) {
+    try {
+      activeProjectEvents.close();
+    } catch {
+      // Ignore.
+    }
+    activeProjectEvents = null;
+  }
+}
+
+async function applyGlbOnlyLiveUpdate(ev) {
+  try {
+    if (ev.reason === 'patch' && !ev.rebuilt && ev.patch && typeof ev.patch === 'object') {
+      await dispatchSceneEdit({...ev.patch, autoAccept: true});
+    } else if (ev.reason === 'restore') {
+      while (localPatchUndoDepth > 0) {
+        const r = await dispatchSceneEdit({op: 'undo'});
+        if (!r || !r.applied) break;
+      }
+      const pending = ev.project && Array.isArray(ev.project.pendingPatches) ? ev.project.pendingPatches : [];
+      for (const p of pending) {
+        if (!p || typeof p !== 'object') continue;
+        const r = await dispatchSceneEdit({...p, autoAccept: true});
+        if (!r || !r.applied) break;
+      }
+    }
+  } catch {
+    // Non-fatal if viewport edit queue is unavailable.
+  }
+}
+
+function openProjectEvents(base) {
+  closeProjectEvents();
+  if (!bridgeCapabilities.has('events') || typeof EventSource !== 'function') return;
+  try {
+    const es = new EventSource(apiUrl(base, '/events'));
+    es.onmessage = (m) => {
+      try {
+        const ev = JSON.parse(m.data);
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.type === 'project_updated' && ev.project) {
+          if (read('isEditing', false) || isRestoringVersion) return;
+          const nextVer = String(ev.versionId || ev.project.activeVersionId || '');
+          const curVer = String(read('activeVersionId', ''));
+          const nextUrl = ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
+          const curUrl = String(read('modelUrl', ''));
+          if (nextVer && nextVer === curVer && nextUrl === curUrl) return;
+          applyProject(ev.project, base, true);
+          if (curUrl && nextUrl === curUrl) {
+            void applyGlbOnlyLiveUpdate(ev);
+          }
+          const label = ev.summary || (nextVer ? 'Updated ' + nextVer : 'Scene reloaded');
+          showToast('Live reload · ' + label);
+        } else if (ev.type === 'watch_error' && ev.message) {
+          showToast('Watch build failed: ' + String(ev.message));
+        }
+      } catch {
+        // Ignore malformed SSE payload.
+      }
+    };
+    activeProjectEvents = es;
+  } catch {
+    // Ignore if EventSource unavailable.
+  }
+}
+
+function scheduleBridgeContextSync() {
+  if (!read('bridgeConnected', false) || !bridgeCapabilities.has('context')) return;
+  if (contextSyncTimer) clearTimeout(contextSyncTimer);
+  contextSyncTimer = setTimeout(() => {
+    contextSyncTimer = null;
+    if (!read('bridgeConnected', false) || !bridgeCapabilities.has('context')) return;
+    const base = normalizeBaseUrl(read('bridgeUrl', ''));
+    const sels = read('selections', []);
+    const selection = Array.isArray(sels)
+      ? sels
+          .map((s) => (typeof s === 'string' ? s : s && (s.mesh || s.name) ? String(s.mesh || s.name) : ''))
+          .filter(Boolean)
+      : [];
+    const lastSel = Array.isArray(sels) && sels.length > 0 ? sels[sels.length - 1] : null;
+    const lastHit =
+      lastSel &&
+      typeof lastSel.hitX === 'number' &&
+      typeof lastSel.hitY === 'number' &&
+      typeof lastSel.hitZ === 'number' &&
+      Number.isFinite(lastSel.hitX) &&
+      Number.isFinite(lastSel.hitY) &&
+      Number.isFinite(lastSel.hitZ)
+        ? [lastSel.hitX, lastSel.hitY, lastSel.hitZ]
+        : null;
+    const cam = captureLiveCamera();
+    const nav = String(read('navigation', 'orbit') || '');
+    const bm = String(read('activeBookmark', '') || '');
+    const camera =
+      cam.orbit || cam.target || nav || bm
+        ? {
+            ...(cam.orbit ? {orbit: cam.orbit} : {}),
+            ...(cam.target ? {target: cam.target} : {}),
+            ...(nav ? {navigation: nav} : {}),
+            ...(bm ? {bookmark: bm} : {}),
+          }
+        : null;
+    const prompt = String(read('promptText', '') || '');
+    void fetch(apiUrl(base, '/context'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({selection, hitPoint: lastHit, camera, prompt}),
+    }).catch(() => {});
+  }, 250);
+}
+
 function updateBackendStatus() {
   const mode = String(read('backendMode', 'bridge'));
   const connected = Boolean(read('bridgeConnected', false));
   const agent = String(read('bridgeAgent', ''));
+  const liveWatch = Boolean(read('bridgeLiveWatch', false));
   const url = normalizeBaseUrl(read('bridgeUrl', ''));
   if (mode === 'direct') {
     const cfg = getDirectConfig();
@@ -793,10 +981,11 @@ function updateBackendStatus() {
     write('backendStatusLabel', 'Offline');
   } else if (connected) {
     const isRemote = Boolean(url && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(url));
-    write('backendDotColor', agent ? '#22c55e' : '#f59e0b');
+    const activeLabel = agent || (liveWatch ? 'Live Watch' : '');
+    write('backendDotColor', activeLabel ? '#22c55e' : '#f59e0b');
     write(
       'backendStatusLabel',
-      agent ? (isRemote ? 'Remote · ' + agent : 'Local · ' + agent) : 'Bridge (no agent)',
+      activeLabel ? (isRemote ? 'Remote · ' + activeLabel : 'Local · ' + activeLabel) : 'Bridge (no agent)',
     );
   } else {
     write('backendDotColor', '#94a3b8');
@@ -1081,22 +1270,28 @@ function applyProject(project, base, preserveView) {
 async function connectBridge(rawUrl, silent, skipProject) {
   const base = normalizeBaseUrl(rawUrl !== undefined ? rawUrl : read('bridgeUrl', ''));
   write('bridgeUrl', base);
-  savePref('bridgeUrl', base);
+  refreshBridgeSetupUi(undefined, base);
   try {
     const res = await fetch(apiUrl(base, '/health'), {cache: 'no-store'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const health = await res.json();
     if (!health || health.ok !== true) throw new Error('Unexpected health response');
+    savePref('bridgeUrl', base);
+    bridgeCapabilities = new Set(Array.isArray(health.capabilities) ? health.capabilities : []);
+    const liveWatch = Boolean(health.watch || bridgeCapabilities.has('live-watch'));
     const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
     batch(() => {
       write('bridgeConnected', true);
       write('bridgeRunner', String(health.runner || 'none'));
       write('bridgeAgent', String(health.agent || ''));
+      write('bridgeLiveWatch', liveWatch);
       if (!preserveDirect) write('backendMode', 'bridge');
       write('bridgeError', '');
     });
     if (!preserveDirect) savePref('backendMode', 'bridge');
     updateBackendStatus();
+    openProjectEvents(base);
+    scheduleBridgeContextSync();
     if (!skipProject) {
       const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
       if (pRes.ok) {
@@ -1104,15 +1299,27 @@ async function connectBridge(rawUrl, silent, skipProject) {
         applyProject(project, base, false);
       }
     }
-    if (!silent) showToast('Connected to ' + (health.agent || 'Studio bridge'));
+    if (!silent) {
+      showToast('Connected to ' + (health.agent || (liveWatch ? 'Studio Live Watch' : 'Studio bridge')));
+    }
     return true;
   } catch (err) {
+    closeProjectEvents();
+    bridgeCapabilities = new Set();
     batch(() => {
       write('bridgeConnected', false);
       write('bridgeRunner', 'none');
       write('bridgeAgent', '');
+      write('bridgeLiveWatch', false);
       if (!silent) {
-        write('bridgeError', 'Could not reach bridge: ' + (err && err.message ? err.message : String(err)));
+        let msg = 'Could not reach bridge: ' + (err && err.message ? err.message : String(err));
+        if (isHostedCrossOrigin() && Boolean(base) && isLoopbackUrl(base)) {
+          msg +=
+            '. Make sure the bridge is started with --cors-origin ' +
+            window.location.origin +
+            ' (and allow local network access if prompted).';
+        }
+        write('bridgeError', msg);
       }
     });
     updateBackendStatus();
@@ -1944,10 +2151,14 @@ export default {
 
       const savedUrl = loadPref('bridgeUrl', '');
       const savedMode = loadPref('backendMode', 'bridge');
+      const savedSetupRunner = normalizeSetupRunner(loadPref('bridgeSetupRunner', 'antigravity'));
+      const crossOriginHost = isHostedCrossOrigin();
+      const initialBridgeUrl = savedUrl || (crossOriginHost ? 'http://127.0.0.1:4310' : '');
       const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
       batch(() => {
-        write('bridgeUrl', savedUrl);
+        write('bridgeUrl', initialBridgeUrl);
         write('backendMode', savedMode);
+        write('bridgeSetupRunner', savedSetupRunner);
         write('directProvider', loadPref('directProvider', 'gemini'));
         write('directEndpoint', loadPref('directEndpoint', ''));
         write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
@@ -1958,6 +2169,7 @@ export default {
         write('solarTz', localTzOffsetHours());
         write('timeOfDayLabel', formatHour(read('timeOfDay', DEFAULT_TIME_OF_DAY)));
       });
+      refreshBridgeSetupUi(savedSetupRunner, initialBridgeUrl);
       const enableArIfSupported = () => {
         const tl = document.querySelector('three-live');
         if (tl) tl.setAttribute('ar', '');
@@ -2086,7 +2298,9 @@ export default {
       });
 
       const initialHashScene = hasSceneHash();
-      if (savedMode !== 'offline') {
+      // On hosted HTTPS origins (e.g. GitHub Pages) with no previously saved bridgeUrl,
+      // don't auto-probe loopback on first load (avoids unsolicited Local Network Access prompts).
+      if (savedMode !== 'offline' && (!crossOriginHost || Boolean(savedUrl))) {
         void connectBridge(savedUrl, true, initialHashScene);
       }
       void loadDemoManifest().then(() => {
@@ -2161,6 +2375,9 @@ export default {
           }
         });
         tl.addEventListener('load', finishLoad);
+        tl.addEventListener('camera-change', () => {
+          scheduleBridgeContextSync();
+        });
       };
       const existingTl = document.querySelector('three-live');
       if (existingTl) {
@@ -2199,11 +2416,47 @@ export default {
     },
   },
 
+  'studio.setBridgeUrl': {
+    run: ({args}) => {
+      const raw = args && args.url !== undefined ? String(args.url) : '';
+      write('bridgeUrl', raw);
+      refreshBridgeSetupUi(undefined, raw);
+    },
+  },
+
+  'studio.selectBridgeRunner': {
+    run: ({args}) => {
+      const runner = normalizeSetupRunner(args && args.runner);
+      savePref('bridgeSetupRunner', runner);
+      refreshBridgeSetupUi(runner);
+    },
+  },
+
+  'studio.copyBridgeCommand': {
+    run: async ({args}) => {
+      const which = String((args && args.which) || 'bridge');
+      const liveInfo = buildBridgeSetupCommands(read('bridgeSetupRunner', 'antigravity'), read('bridgeUrl', ''));
+      const text = which === 'mcp' ? liveInfo.mcpCmd : liveInfo.cmd;
+      if (!text) return;
+      try {
+        await writeClipboardText(text);
+        showToast(which === 'mcp' ? 'Copied MCP command' : 'Copied bridge command');
+      } catch {
+        showToast('Could not write to clipboard');
+      }
+    },
+  },
+
   'studio.setBackendMode': {
     run: ({args}) => {
       const mode = String((args && args.mode) || 'bridge');
       write('backendMode', mode);
       savePref('backendMode', mode);
+      if (mode === 'offline') {
+        closeProjectEvents();
+      } else if (mode === 'bridge' && read('bridgeConnected', false)) {
+        openProjectEvents(normalizeBaseUrl(read('bridgeUrl', '')));
+      }
       updateBackendStatus();
     },
   },
@@ -2464,6 +2717,7 @@ export default {
       const curIdx = prevVersions.findIndex((v) => v.active);
       const targetIdx = prevVersions.findIndex((v) => v.id === versionId);
       const prevUrl = String(read('modelUrl', ''));
+      isRestoringVersion = true;
       try {
         const res = await fetch(apiUrl(base, '/versions/' + encodeURIComponent(versionId) + '/restore'), {
           method: 'POST',
@@ -2504,6 +2758,8 @@ export default {
         showToast('Restored ' + versionId);
       } catch (err) {
         showToast('Restore failed: ' + (err && err.message ? err.message : String(err)));
+      } finally {
+        isRestoringVersion = false;
       }
     },
   },

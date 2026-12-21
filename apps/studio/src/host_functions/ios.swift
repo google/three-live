@@ -173,6 +173,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let lock = NSLock()
   private var initialized = false
   private var activeSseTask: Task<Void, Never>?
+  private var activeEventsTask: Task<Void, Never>?
+  private var eventsGeneration = 0
+  private var isRestoringVersion = false
+  private var bridgeCapabilities: Set<String> = []
   private var pendingEdit: PendingEdit?
   private var localPatchUndoDepth = 0
   private var localNextVersion = 1
@@ -223,6 +227,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
       let savedUrl = prefString("bridgeUrl", defaultBridgeUrl)
       let savedMode = prefString("backendMode", "bridge")
+      let savedSetupRunner = normalizeSetupRunner(prefString("bridgeSetupRunner", "antigravity"))
       let savedProvider = prefString("directProvider", "gemini")
       let savedEndpoint = prefString("directEndpoint", "")
       let savedModel = prefString("directModel", "gemini-2.5-flash")
@@ -237,6 +242,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { [self] s in
         s.setState(key: "bridgeUrl", value: savedUrl)
         s.setState(key: "backendMode", value: savedMode)
+        s.setState(key: "bridgeSetupRunner", value: savedSetupRunner)
+        s.setState(key: "bridgeSetupCmd", value: buildBridgeSetupCmd(savedSetupRunner))
+        s.setState(key: "bridgeMcpCmd", value: buildBridgeMcpCmd(savedUrl))
+        s.setState(key: "bridgeOriginHint", value: "")
         s.setState(key: "directProvider", value: savedProvider)
         s.setState(key: "directEndpoint", value: savedEndpoint)
         s.setState(key: "directModel", value: savedModel)
@@ -267,12 +276,56 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.setBridgeUrl") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let raw = call.args["url"] ?? ""
+      let box = StoreBox(rawStore)
+      postState(box) { [self] s in
+        s.setState(key: "bridgeUrl", value: raw)
+        s.setState(key: "bridgeMcpCmd", value: buildBridgeMcpCmd(raw))
+      }
+      return nil
+    }
+
+    reg.register("studio.selectBridgeRunner") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let runner = normalizeSetupRunner(call.args["runner"] ?? "antigravity")
+      defaults.set(runner, forKey: "bridgeSetupRunner")
+      let url = readStr(rawStore, "bridgeUrl", defaultBridgeUrl)
+      postState(box) { [self] s in
+        s.setState(key: "bridgeSetupRunner", value: runner)
+        s.setState(key: "bridgeSetupCmd", value: buildBridgeSetupCmd(runner))
+        s.setState(key: "bridgeMcpCmd", value: buildBridgeMcpCmd(url))
+      }
+      return nil
+    }
+
+    reg.register("studio.copyBridgeCommand") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let which = call.args["which"] ?? "bridge"
+      let text =
+        which == "mcp"
+        ? buildBridgeMcpCmd(readStr(rawStore, "bridgeUrl", defaultBridgeUrl))
+        : buildBridgeSetupCmd(readStr(rawStore, "bridgeSetupRunner", "antigravity"))
+      guard !text.isEmpty else { return nil }
+      copyToClipboard(box, text: text, toast: which == "mcp" ? "Copied MCP command" : "Copied bridge command")
+      return nil
+    }
+
     reg.register("studio.setBackendMode") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
       let raw = call.args["mode"] ?? ""
       let mode = raw.isEmpty ? "bridge" : raw
       defaults.set(mode, forKey: "backendMode")
+      if mode == "offline" {
+        stopProjectEvents()
+      } else if mode == "bridge" && readBool(rawStore, "bridgeConnected", false) {
+        let base = normalizeBaseUrl(readStr(rawStore, "bridgeUrl", defaultBridgeUrl))
+        if !base.isEmpty { startProjectEvents(box, base: base) }
+      }
       postState(box) { [self] s in
         s.setState(key: "backendMode", value: mode)
         updateBackendStatus(s)
@@ -1139,10 +1192,173 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return true
   }
 
+  private func normalizeSetupRunner(_ raw: String) -> String {
+    let r = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch r {
+    case "antigravity", "agy": return "antigravity"
+    case "claude-code", "claude": return "claude-code"
+    case "codex": return "codex"
+    case "gemini-cli", "gemini": return "gemini-cli"
+    case "watch": return "watch"
+    case "custom": return "custom"
+    default: return "antigravity"
+    }
+  }
+
+  private func buildBridgeSetupCmd(_ runnerRaw: String) -> String {
+    let runner = normalizeSetupRunner(runnerRaw)
+    switch runner {
+    case "watch":
+      return "node apps/studio/bridge/cli.mjs --watch --project ."
+    case "custom":
+      return "node apps/studio/bridge/cli.mjs --runner custom --agent-cmd \"<cmd>\" --project ."
+    default:
+      return "node apps/studio/bridge/cli.mjs --runner \(runner) --project ."
+    }
+  }
+
+  private func buildBridgeMcpCmd(_ rawUrl: String) -> String {
+    let base = normalizeBaseUrl(rawUrl)
+    if !base.isEmpty && base != defaultBridgeUrl {
+      return "node apps/studio/bridge/cli.mjs mcp --url \(base)"
+    }
+    return "node apps/studio/bridge/cli.mjs mcp"
+  }
+
+  private func stopProjectEvents() {
+    let prev = lock.withLock { () -> Task<Void, Never>? in
+      eventsGeneration += 1
+      let t = activeEventsTask
+      activeEventsTask = nil
+      return t
+    }
+    prev?.cancel()
+  }
+
+  private func applyGlbOnlyLiveUpdate(_ box: StoreBox, ev: [String: Any], projObj: [String: Any]) async {
+    let reason = jsonString(ev["reason"])
+    if reason == "patch" && !jsonBool(ev["rebuilt"]), var patchObj = ev["patch"] as? [String: Any] {
+      patchObj["autoAccept"] = true
+      _ = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(patchObj))
+    } else if reason == "restore" {
+      while lock.withLock({ localPatchUndoDepth }) > 0 {
+        guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
+          parseArgBool(r["applied"])
+        else { break }
+      }
+      if let pending = projObj["pendingPatches"] as? [Any] {
+        for rawPatch in pending {
+          guard var p = rawPatch as? [String: Any] else { continue }
+          p["autoAccept"] = true
+          guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
+            parseArgBool(r["applied"])
+          else { break }
+        }
+      }
+    }
+  }
+
+  private func startProjectEvents(_ box: StoreBox, base: String) {
+    let (gen, prev, hasEvents) = lock.withLock { () -> (Int, Task<Void, Never>?, Bool) in
+      eventsGeneration += 1
+      let g = eventsGeneration
+      let t = activeEventsTask
+      activeEventsTask = nil
+      return (g, t, bridgeCapabilities.contains("events"))
+    }
+    prev?.cancel()
+    guard hasEvents, let url = URL(string: apiUrl(base, "/events")) else { return }
+    let task = Task { [self] in
+      guard lock.withLock({ eventsGeneration == gen }) else { return }
+      var req = URLRequest(url: url)
+      req.httpMethod = "GET"
+      req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+      req.cachePolicy = .reloadIgnoringLocalCacheData
+      do {
+        let (bytes, response) = try await sseSession.bytes(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+          return
+        }
+        for try await line in bytes.lines {
+          if Task.isCancelled || !lock.withLock({ eventsGeneration == gen }) { break }
+          guard line.hasPrefix("data:") else { continue }
+          let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+          guard let ev = parseJsonObject(payload) else { continue }
+          let evType = jsonString(ev["type"])
+          if evType == "project_updated", let projObj = ev["project"] as? [String: Any] {
+            if readBool(box.store, "isEditing", false) || lock.withLock({ isRestoringVersion }) { continue }
+            let nextVer = jsonString(ev["versionId"], jsonString(projObj["activeVersionId"]))
+            let curVer = readStr(box.store, "activeVersionId", "")
+            let rawGlb = jsonString(projObj["glbUrl"])
+            let nextUrl = rawGlb.isEmpty ? "" : apiUrl(base, rawGlb)
+            let curUrl = readStr(box.store, "modelUrl", "")
+            if !nextVer.isEmpty && nextVer == curVer && nextUrl == curUrl { continue }
+            let projJson = stringifyJson(projObj)
+            applyProject(box, projectJson: projJson, base: base, preserveView: true)
+            if !curUrl.isEmpty && nextUrl == curUrl {
+              await applyGlbOnlyLiveUpdate(box, ev: ev, projObj: projObj)
+            }
+            let summary = jsonString(ev["summary"], nextVer.isEmpty ? "Scene reloaded" : "Updated \(nextVer)")
+            showToast(box, "Live reload · \(summary)")
+          } else if evType == "watch_error" {
+            let msg = jsonString(ev["message"])
+            if !msg.isEmpty { showToast(box, "Watch build failed: \(msg)") }
+          }
+        }
+      } catch {
+        // Ignore stream cancellation or disconnect.
+      }
+    }
+    let stillCurrent = lock.withLock { () -> Bool in
+      guard eventsGeneration == gen else { return false }
+      activeEventsTask = task
+      return true
+    }
+    if !stillCurrent { task.cancel() }
+  }
+
+  private func syncBridgeContext(_ box: StoreBox, selections: [[String: Any]]) {
+    guard readBool(box.store, "bridgeConnected", false) else { return }
+    let hasCtx = lock.withLock { bridgeCapabilities.contains("context") }
+    guard hasCtx else { return }
+    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    guard !base.isEmpty else { return }
+    let names = selections.compactMap { ($0["mesh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    var payload: [String: Any] = [
+      "selection": names,
+      "prompt": readStr(box.store, "promptText", ""),
+    ]
+    if let last = selections.last,
+      let hx = last["hitX"] as? Double,
+      let hy = last["hitY"] as? Double,
+      let hz = last["hitZ"] as? Double,
+      hx.isFinite, hy.isFinite, hz.isFinite
+    {
+      payload["hitPoint"] = [hx, hy, hz]
+    }
+    var cam: [String: Any] = [:]
+    let orbit = readStr(box.store, "lastCameraOrbit", "")
+    if !orbit.isEmpty { cam["orbit"] = orbit }
+    let nav = readStr(box.store, "navigation", "orbit")
+    if !nav.isEmpty { cam["navigation"] = nav }
+    let bm = readStr(box.store, "activeBookmark", "")
+    if !bm.isEmpty { cam["bookmark"] = bm }
+    if !cam.isEmpty { payload["camera"] = cam }
+    guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    Task { [self] in
+      _ = try? await httpRequest(
+        method: "POST",
+        urlStr: apiUrl(base, "/context"),
+        headers: ["Content-Type": "application/json"],
+        body: body)
+    }
+  }
+
   private func updateBackendStatus(_ store: StateStore) {
     let mode = readStr(store, "backendMode", "bridge")
     let connected = readBool(store, "bridgeConnected", false)
     let agent = readStr(store, "bridgeAgent", "")
+    let liveWatch = readBool(store, "bridgeLiveWatch", false)
     let url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
     if mode == "direct" {
       let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
@@ -1156,12 +1372,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       store.setState(key: "backendStatusLabel", value: "Offline")
     } else if connected {
       let remote = !url.isEmpty && !isLoopbackUrl(url)
-      store.setState(key: "backendDotColor", value: agent.isEmpty ? "#f59e0b" : "#22c55e")
+      let activeLabel = !agent.isEmpty ? agent : (liveWatch ? "Live Watch" : "")
+      store.setState(key: "backendDotColor", value: activeLabel.isEmpty ? "#f59e0b" : "#22c55e")
       let label: String
-      if agent.isEmpty {
+      if activeLabel.isEmpty {
         label = "Bridge (no agent)"
       } else {
-        label = remote ? "Remote · \(agent)" : "Local · \(agent)"
+        label = remote ? "Remote · \(activeLabel)" : "Local · \(activeLabel)"
       }
       store.setState(key: "backendStatusLabel", value: label)
     } else {
@@ -1193,6 +1410,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "selections", value: selectionsJson)
       s.setState(key: "selectedMeshes", value: encoded)
     }
+    syncBridgeContext(box, selections: selections)
   }
 
   private func buildLayerRowsJson(_ layers: [String], hidden: [String], solo: String) -> String {
@@ -1334,7 +1552,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private func connectBridge(_ box: StoreBox, rawUrl: String, silent: Bool) async {
     let base = normalizeBaseUrl(rawUrl)
     defaults.set(base, forKey: "bridgeUrl")
-    await postStateAsync(box) { s in s.setState(key: "bridgeUrl", value: base) }
+    await postStateAsync(box) { [self] s in
+      s.setState(key: "bridgeUrl", value: base)
+      s.setState(key: "bridgeMcpCmd", value: buildBridgeMcpCmd(base))
+    }
     guard !base.isEmpty else { return }
     do {
       let (code, text) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/health"))
@@ -1342,6 +1563,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let health = parseJsonObject(text), jsonBool(health["ok"]) else {
         throw StudioError("Unexpected health response")
       }
+      let caps = Set(((health["capabilities"] as? [Any]) ?? []).compactMap { $0 as? String })
+      lock.withLock { bridgeCapabilities = caps }
+      let liveWatch = jsonBool(health["watch"]) || caps.contains("live-watch")
       let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
       let runner = jsonString(health["runner"], "none")
       let agent = jsonString(health["agent"], "")
@@ -1349,24 +1573,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "bridgeConnected", value: "true")
         s.setState(key: "bridgeRunner", value: runner)
         s.setState(key: "bridgeAgent", value: agent)
+        s.setState(key: "bridgeLiveWatch", value: liveWatch ? "true" : "false")
         if !preserveDirect { s.setState(key: "backendMode", value: "bridge") }
         s.setState(key: "bridgeError", value: "")
         updateBackendStatus(s)
       }
       if !preserveDirect { defaults.set("bridge", forKey: "backendMode") }
+      startProjectEvents(box, base: base)
+      let currentSels = parseJsonArray(readStr(box.store, "selections", "[]")).compactMap { $0 as? [String: Any] }
+      syncBridgeContext(box, selections: currentSels)
       let (pCode, pText) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/project"))
       if (200..<300).contains(pCode) {
         applyProject(box, projectJson: pText, base: base, preserveView: false)
       }
       if !silent {
-        showToast(box, "Connected to \(agent.isEmpty ? "Studio bridge" : agent)")
+        let label = !agent.isEmpty ? agent : (liveWatch ? "Studio Live Watch" : "Studio bridge")
+        showToast(box, "Connected to \(label)")
       }
     } catch {
+      stopProjectEvents()
+      lock.withLock { bridgeCapabilities = [] }
       let msg = error.localizedDescription
       postState(box) { [self] s in
         s.setState(key: "bridgeConnected", value: "false")
         s.setState(key: "bridgeRunner", value: "none")
         s.setState(key: "bridgeAgent", value: "")
+        s.setState(key: "bridgeLiveWatch", value: "false")
         if !silent { s.setState(key: "bridgeError", value: "Could not reach bridge: \(msg)") }
         updateBackendStatus(s)
       }
@@ -2444,6 +2676,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       prevVersions.firstIndex(where: { ($0 as? [String: Any])?["id"] as? String == versionId })
       ?? -1
     let prevUrl = readStr(box.store, "modelUrl", "")
+    lock.withLock { isRestoringVersion = true }
+    defer { lock.withLock { isRestoringVersion = false } }
     do {
       let enc = encodePathSegment(versionId)
       let (code, text) = try await httpRequest(

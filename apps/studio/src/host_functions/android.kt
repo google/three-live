@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
 import kotlin.math.acos
@@ -180,6 +181,11 @@ object AppHostFunctions {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val initialized = AtomicBoolean(false)
   private val activeSseConn = AtomicReference<HttpURLConnection?>(null)
+  private val activeEventsConn = AtomicReference<HttpURLConnection?>(null)
+  private val eventsLock = Any()
+  private val eventsGeneration = AtomicLong(0L)
+  private val isRestoringVersion = AtomicBoolean(false)
+  @Volatile private var bridgeCapabilities: Set<String> = emptySet()
   private val pendingEdit = AtomicReference<PendingEdit?>(null)
   private val localPatchUndoDepth = AtomicInteger(0)
   private val localNextVersion = AtomicInteger(1)
@@ -204,9 +210,14 @@ object AppHostFunctions {
       if (!initialized.compareAndSet(false, true)) return@register null
       val savedUrl = prefs.getString("bridgeUrl", DEFAULT_BRIDGE_URL) ?: DEFAULT_BRIDGE_URL
       val savedMode = prefs.getString("backendMode", "bridge") ?: "bridge"
+      val savedSetupRunner = normalizeSetupRunner(prefs.getString("bridgeSetupRunner", "antigravity") ?: "antigravity")
       postState(store) {
         it.setState("bridgeUrl", savedUrl)
         it.setState("backendMode", savedMode)
+        it.setState("bridgeSetupRunner", savedSetupRunner)
+        it.setState("bridgeSetupCmd", buildBridgeSetupCmd(savedSetupRunner))
+        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(savedUrl))
+        it.setState("bridgeOriginHint", "")
         it.setState("directProvider", prefs.getString("directProvider", "gemini") ?: "gemini")
         it.setState("directEndpoint", prefs.getString("directEndpoint", "") ?: "")
         it.setState(
@@ -238,10 +249,55 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.setBridgeUrl") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = call.args["url"] ?: ""
+      postState(store) {
+        it.setState("bridgeUrl", raw)
+        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(raw))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.selectBridgeRunner") { call ->
+      val store = call.stateStore ?: return@register null
+      val runner = normalizeSetupRunner(call.args["runner"] ?: "antigravity")
+      prefs.edit().putString("bridgeSetupRunner", runner).apply()
+      val url = readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
+      postState(store) {
+        it.setState("bridgeSetupRunner", runner)
+        it.setState("bridgeSetupCmd", buildBridgeSetupCmd(runner))
+        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(url))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.copyBridgeCommand") { call ->
+      val store = call.stateStore ?: return@register null
+      val which = call.args["which"] ?: "bridge"
+      val text =
+        if (which == "mcp") buildBridgeMcpCmd(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
+        else buildBridgeSetupCmd(readStr(store, "bridgeSetupRunner", "antigravity"))
+      if (text.isNotEmpty()) {
+        copyToClipboard(
+          store,
+          text,
+          if (which == "mcp") "Copied MCP command" else "Copied bridge command",
+        )
+      }
+      null
+    }
+
     HostFunctionRegistry.register("studio.setBackendMode") { call ->
       val store = call.stateStore ?: return@register null
       val mode = call.args["mode"]?.ifEmpty { "bridge" } ?: "bridge"
       prefs.edit().putString("backendMode", mode).apply()
+      if (mode == "offline") {
+        stopProjectEvents()
+      } else if (mode == "bridge" && readBool(store, "bridgeConnected", false)) {
+        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
+        if (base.isNotEmpty()) startProjectEvents(store, base)
+      }
       postState(store) {
         it.setState("backendMode", mode)
         updateBackendStatus(it)
@@ -927,10 +983,176 @@ object AppHostFunctions {
     return true
   }
 
+  private fun optNullableString(obj: JSONObject, key: String, fallback: String = ""): String =
+    if (obj.isNull(key)) fallback else obj.optString(key, fallback)
+
+  private fun normalizeSetupRunner(raw: String): String =
+    when (raw.trim().lowercase(Locale.US)) {
+      "antigravity", "agy" -> "antigravity"
+      "claude-code", "claude" -> "claude-code"
+      "codex" -> "codex"
+      "gemini-cli", "gemini" -> "gemini-cli"
+      "watch" -> "watch"
+      "custom" -> "custom"
+      else -> "antigravity"
+    }
+
+  private fun buildBridgeSetupCmd(runnerRaw: String): String =
+    when (val runner = normalizeSetupRunner(runnerRaw)) {
+      "watch" -> "node apps/studio/bridge/cli.mjs --watch --project ."
+      "custom" -> "node apps/studio/bridge/cli.mjs --runner custom --agent-cmd \"<cmd>\" --project ."
+      else -> "node apps/studio/bridge/cli.mjs --runner $runner --project ."
+    }
+
+  private fun buildBridgeMcpCmd(rawUrl: String): String {
+    val base = normalizeBaseUrl(rawUrl)
+    return if (base.isNotEmpty() && base != DEFAULT_BRIDGE_URL) {
+      "node apps/studio/bridge/cli.mjs mcp --url $base"
+    } else {
+      "node apps/studio/bridge/cli.mjs mcp"
+    }
+  }
+
+  private fun stopProjectEvents() {
+    val prev = synchronized(eventsLock) {
+      eventsGeneration.incrementAndGet()
+      activeEventsConn.getAndSet(null)
+    }
+    prev?.let { runCatching { it.disconnect() } }
+  }
+
+  private fun applyGlbOnlyLiveUpdate(store: StateStore, ev: JSONObject, proj: JSONObject) {
+    val reason = optNullableString(ev, "reason")
+    if (reason == "patch" && !ev.optBoolean("rebuilt", false)) {
+      val patch = ev.optJSONObject("patch") ?: return
+      runCatching { dispatchSceneEdit(store, JSONObject(patch.toString()).put("autoAccept", true)) }
+    } else if (reason == "restore") {
+      while (localPatchUndoDepth.get() > 0) {
+        val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
+        if (r == null || r["applied"] != "true") break
+      }
+      val pending = proj.optJSONArray("pendingPatches") ?: return
+      for (i in 0 until pending.length()) {
+        val p = pending.optJSONObject(i) ?: continue
+        val r =
+          runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }
+            .getOrNull()
+        if (r == null || r["applied"] != "true") break
+      }
+    }
+  }
+
+  private fun startProjectEvents(store: StateStore, base: String) {
+    val (gen, prev) = synchronized(eventsLock) {
+      val g = eventsGeneration.incrementAndGet()
+      Pair(g, activeEventsConn.getAndSet(null))
+    }
+    prev?.let { runCatching { it.disconnect() } }
+    if (!bridgeCapabilities.contains("events")) return
+    io.execute {
+      if (eventsGeneration.get() != gen) return@execute
+      var conn: HttpURLConnection? = null
+      try {
+        conn = (URL(apiUrl(base, "/events")).openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = 8000
+          readTimeout = 0
+          setRequestProperty("Accept", "text/event-stream")
+          setRequestProperty("Cache-Control", "no-cache")
+        }
+        val registered = synchronized(eventsLock) {
+          if (eventsGeneration.get() != gen) {
+            false
+          } else {
+            activeEventsConn.getAndSet(conn)?.let { runCatching { it.disconnect() } }
+            true
+          }
+        }
+        if (!registered) {
+          runCatching { conn.disconnect() }
+          return@execute
+        }
+        if (conn.responseCode !in 200..299) return@execute
+        conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+          while (eventsGeneration.get() == gen && activeEventsConn.get() === conn) {
+            val line = reader.readLine() ?: break
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            val ev = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+            val evType = optNullableString(ev, "type")
+            if (evType == "project_updated") {
+              if (readBool(store, "isEditing", false) || isRestoringVersion.get()) continue
+              val proj = ev.optJSONObject("project") ?: continue
+              val nextVer = optNullableString(ev, "versionId", optNullableString(proj, "activeVersionId"))
+              val curVer = readStr(store, "activeVersionId", "")
+              val rawGlb = optNullableString(proj, "glbUrl")
+              val nextUrl = if (rawGlb.isNotEmpty()) apiUrl(base, rawGlb) else ""
+              val curUrl = readStr(store, "modelUrl", "")
+              if (nextVer.isNotEmpty() && nextVer == curVer && nextUrl == curUrl) continue
+              applyProject(store, proj, base, preserveView = true)
+              if (curUrl.isNotEmpty() && nextUrl == curUrl) {
+                applyGlbOnlyLiveUpdate(store, ev, proj)
+              }
+              val summary =
+                optNullableString(ev, "summary", if (nextVer.isNotEmpty()) "Updated $nextVer" else "Scene reloaded")
+              showToast(store, "Live reload · $summary")
+            } else if (evType == "watch_error") {
+              val msg = optNullableString(ev, "message")
+              if (msg.isNotEmpty()) showToast(store, "Watch build failed: $msg")
+            }
+          }
+        }
+      } catch (_: Throwable) {
+        // Ignore disconnect on cancel/shutdown.
+      } finally {
+        if (conn != null) {
+          activeEventsConn.compareAndSet(conn, null)
+          runCatching { conn.disconnect() }
+        }
+      }
+    }
+  }
+
+  private fun syncBridgeContext(store: StateStore, selections: JSONArray) {
+    if (!readBool(store, "bridgeConnected", false) || !bridgeCapabilities.contains("context")) return
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    if (base.isEmpty()) return
+    val names = JSONArray()
+    var lastHit: JSONArray? = null
+    for (i in 0 until selections.length()) {
+      val obj = selections.optJSONObject(i) ?: continue
+      val mesh = obj.optString("mesh", "").trim()
+      if (mesh.isNotEmpty()) names.put(mesh)
+      val hx = obj.optDouble("hitX", Double.NaN)
+      val hy = obj.optDouble("hitY", Double.NaN)
+      val hz = obj.optDouble("hitZ", Double.NaN)
+      if (hx.isFinite() && hy.isFinite() && hz.isFinite()) {
+        lastHit = JSONArray().put(hx).put(hy).put(hz)
+      }
+    }
+    val payload = JSONObject().put("selection", names).put("prompt", readStr(store, "promptText", ""))
+    if (lastHit != null) payload.put("hitPoint", lastHit)
+    val cam = JSONObject()
+    val orbit = readStr(store, "lastCameraOrbit", "")
+    if (orbit.isNotEmpty()) cam.put("orbit", orbit)
+    val nav = readStr(store, "navigation", "orbit")
+    if (nav.isNotEmpty()) cam.put("navigation", nav)
+    val bm = readStr(store, "activeBookmark", "")
+    if (bm.isNotEmpty()) cam.put("bookmark", bm)
+    if (cam.length() > 0) payload.put("camera", cam)
+    val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+    io.execute {
+      runCatching {
+        httpRequest("POST", apiUrl(base, "/context"), mapOf("Content-Type" to "application/json"), bytes)
+      }
+    }
+  }
+
   private fun updateBackendStatus(store: StateStore) {
     val mode = readStr(store, "backendMode", "bridge")
     val connected = readBool(store, "bridgeConnected", false)
     val agent = readStr(store, "bridgeAgent", "")
+    val liveWatch = readBool(store, "bridgeLiveWatch", false)
     val url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
     when {
       mode == "direct" -> {
@@ -946,10 +1168,11 @@ object AppHostFunctions {
       }
       connected -> {
         val remote = url.isNotEmpty() && !isLoopbackUrl(url)
-        store.setState("backendDotColor", if (agent.isNotEmpty()) "#22c55e" else "#f59e0b")
+        val activeLabel = agent.ifEmpty { if (liveWatch) "Live Watch" else "" }
+        store.setState("backendDotColor", if (activeLabel.isNotEmpty()) "#22c55e" else "#f59e0b")
         store.setState(
           "backendStatusLabel",
-          if (agent.isNotEmpty()) (if (remote) "Remote · $agent" else "Local · $agent")
+          if (activeLabel.isNotEmpty()) (if (remote) "Remote · $activeLabel" else "Local · $activeLabel")
           else "Bridge (no agent)",
         )
       }
@@ -977,6 +1200,7 @@ object AppHostFunctions {
       it.setState("selections", selections.toString())
       it.setState("selectedMeshes", encoded)
     }
+    syncBridgeContext(store, selections)
   }
 
   private fun buildLayerRowsJson(layers: List<String>, hidden: List<String>, solo: String): String {
@@ -1106,35 +1330,59 @@ object AppHostFunctions {
   private fun connectBridge(store: StateStore, rawUrl: String, silent: Boolean) {
     val base = normalizeBaseUrl(rawUrl)
     prefs.edit().putString("bridgeUrl", base).apply()
-    postState(store) { it.setState("bridgeUrl", base) }
+    postState(store) {
+      it.setState("bridgeUrl", base)
+      it.setState("bridgeMcpCmd", buildBridgeMcpCmd(base))
+    }
     if (base.isEmpty()) return
     runCatching {
         val (code, text) = httpRequest("GET", apiUrl(base, "/health"))
         if (code !in 200..299) error("HTTP $code")
         val health = JSONObject(text)
         if (!health.optBoolean("ok")) error("Unexpected health response")
+        val capsArr = health.optJSONArray("capabilities")
+        val caps = buildSet {
+          if (capsArr != null) {
+            for (i in 0 until capsArr.length()) {
+              val c = capsArr.optString(i, "")
+              if (c.isNotEmpty()) add(c)
+            }
+          }
+        }
+        bridgeCapabilities = caps
+        val liveWatch = health.optBoolean("watch", false) || caps.contains("live-watch")
         val preserveDirect = silent && readStr(store, "backendMode", "bridge") == "direct"
-        val agent = health.optString("agent", "")
+        val runner = optNullableString(health, "runner", "none")
+        val agent = optNullableString(health, "agent", "")
         postState(store) { s ->
           s.setState("bridgeConnected", "true")
-          s.setState("bridgeRunner", health.optString("runner", "none"))
+          s.setState("bridgeRunner", runner)
           s.setState("bridgeAgent", agent)
+          s.setState("bridgeLiveWatch", if (liveWatch) "true" else "false")
           if (!preserveDirect) s.setState("backendMode", "bridge")
           s.setState("bridgeError", "")
           updateBackendStatus(s)
         }
         if (!preserveDirect) prefs.edit().putString("backendMode", "bridge").apply()
+        startProjectEvents(store, base)
+        syncBridgeContext(store, readJsonArray(store, "selections"))
         val (pCode, pText) = httpRequest("GET", apiUrl(base, "/project"))
         if (pCode in 200..299) {
           applyProject(store, JSONObject(pText), base, preserveView = false)
         }
-        if (!silent) showToast(store, "Connected to ${agent.ifEmpty { "Studio bridge" }}")
+        if (!silent) {
+          val label = agent.ifEmpty { if (liveWatch) "Studio Live Watch" else "Studio bridge" }
+          showToast(store, "Connected to $label")
+        }
       }
       .onFailure { err ->
+        stopProjectEvents()
+        bridgeCapabilities = emptySet()
         postState(store) { s ->
           s.setState("bridgeConnected", "false")
           s.setState("bridgeRunner", "none")
           s.setState("bridgeAgent", "")
+          s.setState("bridgeLiveWatch", "false")
           if (!silent) s.setState("bridgeError", "Could not reach bridge: ${err.message ?: err}")
           updateBackendStatus(s)
         }
@@ -1942,14 +2190,17 @@ object AppHostFunctions {
         prevVersions.optJSONObject(it)?.optString("id") == versionId
       } ?: -1
     val prevUrl = readStr(store, "modelUrl", "")
-    runCatching {
+    isRestoringVersion.set(true)
+    try {
+      runCatching {
         val enc = URLEncoder.encode(versionId, "UTF-8")
         val (code, text) = httpRequest("POST", apiUrl(base, "/versions/$enc/restore"))
         val data = JSONObject(text)
-        if (code !in 200..299) error(data.optString("error", "HTTP $code"))
+        if (code !in 200..299) error(optNullableString(data, "error", "HTTP $code"))
         val proj = data.optJSONObject("project")
         if (proj != null) {
-          val nextUrl = proj.optString("glbUrl", "").let { if (it.isNotEmpty()) apiUrl(base, it) else "" }
+          val rawNext = optNullableString(proj, "glbUrl")
+          val nextUrl = if (rawNext.isNotEmpty()) apiUrl(base, rawNext) else ""
           if (nextUrl == prevUrl) {
             val pending = proj.optJSONArray("pendingPatches")
             val targetList = buildList {
@@ -1988,6 +2239,9 @@ object AppHostFunctions {
         showToast(store, "Restored $versionId")
       }
       .onFailure { showToast(store, "Restore failed: ${it.message}") }
+    } finally {
+      isRestoringVersion.set(false)
+    }
   }
 
   private fun buildCopyPrompt(store: StateStore): String {

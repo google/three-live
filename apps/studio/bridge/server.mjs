@@ -48,7 +48,10 @@ const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 const MAX_JSON_BYTES = 140 * 1024 * 1024; // base64 headroom for 100 MiB uploads
 const MAX_LOG_LINE_LEN = 1200;
 const MAX_JOB_HISTORY = 32;
+const MAX_PROJECT_SUBSCRIBERS = 32;
 const IGNORED_DIRS = new Set(['.git', '.studio', 'node_modules', '.aether']);
+const WATCH_SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.json']);
+const WATCH_EVENT_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.glb', '.gltf', '.json']);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -269,6 +272,16 @@ export function resolveRunner(options = {}) {
   if (runner === 'none') {
     return {id: 'none', label: null, command: null, args: [], shell: false};
   }
+  if (runner === 'antigravity' || runner === 'agy') {
+    return {
+      id: 'antigravity',
+      label: 'Antigravity',
+      command: 'agy',
+      args: ['--mode', 'accept-edits'],
+      addDirArg: '--add-dir',
+      shell: false,
+    };
+  }
   if (runner === 'claude-code' || runner === 'claude') {
     return {
       id: 'claude-code',
@@ -308,7 +321,9 @@ export function resolveRunner(options = {}) {
       shell: true,
     };
   }
-  throw new Error(`Unsupported runner "${options.runner}". Expected none, claude-code, gemini-cli, codex, or custom.`);
+  throw new Error(
+    `Unsupported runner "${options.runner}". Expected none, antigravity, claude-code, codex, gemini-cli, or custom.`,
+  );
 }
 
 function findThreeLiveCli(explicit) {
@@ -416,6 +431,70 @@ function hashTree(dir) {
   }
   walk(dir);
   return hash.digest('hex');
+}
+
+function hashWatchSources(rootDir, maxDepth = 5) {
+  if (!fs.existsSync(rootDir)) return '';
+  const hash = crypto.createHash('sha256');
+  function walk(d, depth) {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(d, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (IGNORED_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+      const full = path.join(d, ent.name);
+      const rel = toPosix(path.relative(rootDir, full));
+      if (ent.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (
+          ent.name.startsWith('.studio-composed-') ||
+          ent.name.endsWith('~') ||
+          ent.name.endsWith('.tmp') ||
+          ent.name === 'studio.json' ||
+          ent.name === 'package-lock.json'
+        ) {
+          continue;
+        }
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!WATCH_SOURCE_EXTS.has(ext)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size > 4 * 1024 * 1024) continue;
+          hash.update('F:' + rel + '\n');
+          hash.update(fs.readFileSync(full));
+          hash.update('\n');
+        } catch {
+          // Ignore file disappearing mid-save.
+        }
+      }
+    }
+  }
+  walk(rootDir, 0);
+  return hash.digest('hex');
+}
+
+function isSameOrigin(rawOrigin, reqHost) {
+  if (!rawOrigin || !reqHost) return false;
+  try {
+    const originUrl = new URL(rawOrigin);
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+    const hostUrl = new URL(`${originUrl.protocol}//${String(reqHost).trim()}`);
+    return originUrl.host.toLowerCase() === hostUrl.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function requireJsonContentType(req) {
+  const ct = String(req.headers['content-type'] || '').trim();
+  if (!/^application\/json(?:\s*;|$)/i.test(ct)) {
+    throw new HttpError(415, 'Content-Type must be application/json');
+  }
 }
 
 function autoDetectEntry(projectDir) {
@@ -753,7 +832,15 @@ export function createBridgeServer(rawOptions = {}) {
   const buildCmd = rawOptions.buildCmd || fileConfig.buildCmd || null;
   const checkCmd = rawOptions.checkCmd || fileConfig.checkCmd || null;
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
-  const corsOrigin = rawOptions.corsOrigin || null;
+  const rawCorsOrigin = rawOptions.corsOrigin || fileConfig.corsOrigin || null;
+  const displayCorsOrigins = rawCorsOrigin
+    ? String(rawCorsOrigin)
+        .split(',')
+        .map((s) => s.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    : [];
+  const allowedCorsOrigins = displayCorsOrigins.map((s) => (s === '*' ? '*' : s.toLowerCase()));
+  const watchEnabled = Boolean(rawOptions.watch ?? fileConfig.watch ?? false);
   const engine = rawOptions.engine || 'node';
   const limitsProfile = rawOptions.limitsProfile || 'studio';
   const proceduralTextures = rawOptions.proceduralTextures || 'defer';
@@ -789,7 +876,123 @@ export function createBridgeServer(rawOptions = {}) {
   const studioDir = path.join(projectDir, '.studio');
   const versionsDir = path.join(studioDir, 'versions');
   const manifestPath = path.join(studioDir, 'manifest.json');
+  const contextPath = path.join(studioDir, 'context.json');
   fs.mkdirSync(versionsDir, {recursive: true});
+
+  let viewerContext = {
+    selection: [],
+    hitPoint: null,
+    camera: null,
+    prompt: '',
+    updatedAt: null,
+  };
+  if (fs.existsSync(contextPath)) {
+    try {
+      const parsedCtx = JSON.parse(fs.readFileSync(contextPath, 'utf8'));
+      if (parsedCtx && typeof parsedCtx === 'object') {
+        viewerContext = {
+          selection: Array.isArray(parsedCtx.selection) ? parsedCtx.selection.map(String).slice(0, 64) : [],
+          hitPoint:
+            Array.isArray(parsedCtx.hitPoint) &&
+            parsedCtx.hitPoint.length === 3 &&
+            parsedCtx.hitPoint.every((v) => typeof v === 'number' && Number.isFinite(v))
+              ? parsedCtx.hitPoint
+              : null,
+          camera: parsedCtx.camera && typeof parsedCtx.camera === 'object' ? parsedCtx.camera : null,
+          prompt: typeof parsedCtx.prompt === 'string' ? parsedCtx.prompt.slice(0, 8192) : '',
+          updatedAt: typeof parsedCtx.updatedAt === 'string' ? parsedCtx.updatedAt : null,
+        };
+      }
+    } catch {
+      // Ignore corrupt context file.
+    }
+  }
+
+  function sanitizeViewerContext(raw) {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const selection = Array.isArray(obj.selection)
+      ? obj.selection
+          .map((s) => String(s || '').trim().slice(0, 256))
+          .filter(Boolean)
+          .slice(0, 64)
+      : [];
+    let hitPoint = null;
+    if (
+      Array.isArray(obj.hitPoint) &&
+      obj.hitPoint.length === 3 &&
+      obj.hitPoint.every((n) => typeof n === 'number' && Number.isFinite(n))
+    ) {
+      hitPoint = obj.hitPoint.map((n) => Math.round(n * 1e4) / 1e4);
+    } else if (
+      obj.hitPoint &&
+      typeof obj.hitPoint === 'object' &&
+      typeof obj.hitPoint.x === 'number' &&
+      typeof obj.hitPoint.y === 'number' &&
+      typeof obj.hitPoint.z === 'number' &&
+      Number.isFinite(obj.hitPoint.x) &&
+      Number.isFinite(obj.hitPoint.y) &&
+      Number.isFinite(obj.hitPoint.z)
+    ) {
+      hitPoint = [obj.hitPoint.x, obj.hitPoint.y, obj.hitPoint.z].map((n) => Math.round(n * 1e4) / 1e4);
+    }
+    let camera = null;
+    if (obj.camera && typeof obj.camera === 'object') {
+      const cam = {};
+      if (typeof obj.camera.orbit === 'string' && obj.camera.orbit.trim()) {
+        cam.orbit = obj.camera.orbit.trim().slice(0, 128);
+      }
+      if (typeof obj.camera.target === 'string' && obj.camera.target.trim()) {
+        cam.target = obj.camera.target.trim().slice(0, 128);
+      }
+      if (typeof obj.camera.fieldOfView === 'string' && obj.camera.fieldOfView.trim()) {
+        cam.fieldOfView = obj.camera.fieldOfView.trim().slice(0, 64);
+      }
+      if (typeof obj.camera.navigation === 'string' && obj.camera.navigation.trim()) {
+        cam.navigation = obj.camera.navigation.trim().slice(0, 32);
+      }
+      if (typeof obj.camera.bookmark === 'string' && obj.camera.bookmark.trim()) {
+        cam.bookmark = obj.camera.bookmark.trim().slice(0, 128);
+      }
+      if (Object.keys(cam).length) camera = cam;
+    }
+    const prompt = typeof obj.prompt === 'string' ? obj.prompt.slice(0, 8192) : '';
+    return {
+      selection,
+      hitPoint,
+      camera,
+      prompt,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  function saveViewerContext(nextCtx) {
+    viewerContext = nextCtx;
+    try {
+      fs.writeFileSync(contextPath, JSON.stringify(viewerContext, null, 2) + '\n', 'utf8');
+    } catch {
+      // Non-fatal if context file cannot be written.
+    }
+  }
+
+  const projectSubscribers = new Set();
+  const sseKeepaliveTimers = new Set();
+  let projectEventSeq = 0;
+
+  function broadcastProjectEvent(ev) {
+    const payload = {
+      ...ev,
+      seq: ++projectEventSeq,
+      timestamp: new Date().toISOString(),
+    };
+    const frame = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const sub of projectSubscribers) {
+      try {
+        sub.write(frame);
+      } catch {
+        projectSubscribers.delete(sub);
+      }
+    }
+  }
 
   let manifest = {nextId: 1, activeVersionId: null, versions: []};
   if (fs.existsSync(manifestPath)) {
@@ -951,6 +1154,7 @@ export function createBridgeServer(rawOptions = {}) {
     }
     manifest.activeVersionId = record.id;
     saveManifest();
+    restartWatchers();
     return record;
   }
 
@@ -1066,8 +1270,9 @@ export function createBridgeServer(rawOptions = {}) {
   }
 
   function getHealthPayload() {
-    const capabilities = ['files', 'versions', 'patches'];
+    const capabilities = ['files', 'versions', 'patches', 'context', 'events', 'rebuild'];
     if (runner.id !== 'none') capabilities.push('coding-agent');
+    if (watchEnabled) capabilities.push('live-watch');
     if (buildCmd || cliBin) capabilities.push('build');
     if (checkCmd) capabilities.push('checks');
     return {
@@ -1076,6 +1281,8 @@ export function createBridgeServer(rawOptions = {}) {
       version: BRIDGE_VERSION,
       runner: runner.id,
       agent: runner.label,
+      watch: watchEnabled,
+      corsEnabled: allowedCorsOrigins.length > 0,
       capabilities,
       title,
     };
@@ -1263,6 +1470,126 @@ export function createBridgeServer(rawOptions = {}) {
   const jobs = new Map();
   let activeEditId = null;
   let activePatch = false;
+  let activeRebuild = false;
+  let activeUpload = false;
+
+  function isBusy() {
+    return Boolean(activeEditId || activePatch || activeRebuild || activeUpload);
+  }
+
+  function currentBridgeUrl() {
+    try {
+      const addr = server.address();
+      if (addr && typeof addr === 'object' && addr.port) {
+        const rawHost = addr.address === '0.0.0.0' || addr.address === '::' ? '127.0.0.1' : addr.address;
+        const host = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+        return `http://${host}:${addr.port}`;
+      }
+    } catch {
+      // Server not listening yet.
+    }
+    return '';
+  }
+
+  function computeWorkspaceHashes() {
+    const absEntry = entryFile ? path.join(projectDir, entryFile) : null;
+    const absModel = modelFile ? path.join(projectDir, modelFile) : null;
+    return {
+      entryHash: sha256File(absEntry),
+      sourceHash: hashWatchSources(projectDir),
+      modelHash: sha256File(absModel),
+    };
+  }
+  let lastWatchedHashes = computeWorkspaceHashes();
+
+  async function triggerExternalRebuild(opts = {}) {
+    if (isBusy()) {
+      throw new HttpError(409, 'Cannot rebuild while another edit, patch, upload, or rebuild is running');
+    }
+    activeRebuild = true;
+    try {
+      ensureBaselineSnapshot();
+      if (!entryFile) entryFile = autoDetectEntry(projectDir);
+      if (!modelFile) modelFile = autoDetectModel(projectDir);
+      const before = lastWatchedHashes;
+      const now = computeWorkspaceHashes();
+      const entryChanged = now.entryHash !== before.entryHash;
+      const sourceChanged = now.sourceHash !== before.sourceHash;
+      const modelChanged = now.modelHash !== before.modelHash;
+      const force = Boolean(opts.force);
+      const summary =
+        typeof opts.summary === 'string' && opts.summary.trim()
+          ? opts.summary.trim().slice(0, 72)
+          : opts.reason === 'watch'
+            ? 'Live reload (file edit)'
+            : 'External rebuild';
+
+      if (!force && !entryChanged && !sourceChanged && !modelChanged) {
+        return {
+          ok: true,
+          rebuilt: false,
+          changed: false,
+          buildMs: 0,
+          versionId: manifest.activeVersionId,
+          glbUrl: activeGlbUrl(),
+          checks: latestChecks,
+          project: getProjectPayload(),
+        };
+      }
+
+      const canBuild = Boolean(
+        buildCmd || (entryFile && fs.existsSync(safeResolve(projectDir, entryFile))),
+      );
+      const shouldBuild =
+        canBuild && (force || entryChanged || sourceChanged || !modelChanged || !modelFile);
+      let buildMs = 0;
+      let rebuilt = false;
+      if (shouldBuild) {
+        buildMs = await runBuild(() => {});
+        rebuilt = true;
+      }
+      const checks = await runChecks(() => {});
+      const after = computeWorkspaceHashes();
+      lastWatchedHashes = after;
+      const changed =
+        force ||
+        entryChanged ||
+        sourceChanged ||
+        modelChanged ||
+        after.modelHash !== before.modelHash;
+
+      let versionId = manifest.activeVersionId;
+      if (changed) {
+        const snap = createSnapshot(summary);
+        versionId = snap.id;
+      }
+      const project = getProjectPayload();
+      if (changed) {
+        broadcastProjectEvent({
+          type: 'project_updated',
+          reason: opts.reason || 'rebuild',
+          summary,
+          versionId,
+          glbUrl: project.glbUrl,
+          buildMs,
+          project,
+        });
+      }
+      return {
+        ok: true,
+        rebuilt,
+        changed,
+        buildMs,
+        versionId,
+        glbUrl: project.glbUrl,
+        checks,
+        project,
+      };
+    } finally {
+      activeRebuild = false;
+      drainPendingWatch();
+    }
+  }
 
   function createEditJob(editReq) {
     const editId = `edit_${crypto.randomBytes(6).toString('hex')}`;
@@ -1313,6 +1640,7 @@ export function createBridgeServer(rawOptions = {}) {
       }
     };
 
+    activeEditId = editId;
     (async () => {
       let tmpDir = null;
       try {
@@ -1367,11 +1695,12 @@ export function createBridgeServer(rawOptions = {}) {
         const absEntryBefore = entryFile ? path.join(projectDir, entryFile) : null;
         const absModelBefore = modelFile ? path.join(projectDir, modelFile) : null;
         const entryHashBefore = sha256File(absEntryBefore);
-        const srcHashBefore = hashTree(path.join(projectDir, 'src'));
+        const sourceHashBefore = hashWatchSources(projectDir);
         const modelHashBefore = sha256File(absModelBefore);
 
         emit({type: 'status', phase: 'agent', message: `Running ${runner.label || runner.id}...`});
-        const agentRes = await runProcess(runner.command, runner.args, {
+        const spawnArgs = runner.addDirArg ? [...runner.args, runner.addDirArg, tmpDir] : runner.args;
+        const agentRes = await runProcess(runner.command, spawnArgs, {
           cwd: projectDir,
           shell: runner.shell,
           stdin: promptText,
@@ -1388,6 +1717,7 @@ export function createBridgeServer(rawOptions = {}) {
             STUDIO_PROJECT_DIR: projectDir,
             STUDIO_ENTRY_FILE: entryFile || '',
             STUDIO_MODEL_FILE: modelFile || '',
+            STUDIO_BRIDGE_URL: currentBridgeUrl(),
             THREE_LIVE_CLI_BIN: cliBin,
           },
           onLine: (line, stream) => emit({type: 'log', stream, line}),
@@ -1403,12 +1733,13 @@ export function createBridgeServer(rawOptions = {}) {
         const absEntryAfter = entryFile ? path.join(projectDir, entryFile) : null;
         const absModelAfter = modelFile ? path.join(projectDir, modelFile) : null;
         const entryChanged = sha256File(absEntryAfter) !== entryHashBefore;
-        const srcChangedByAgent = hashTree(path.join(projectDir, 'src')) !== srcHashBefore;
+        const sourceChangedByAgent = hashWatchSources(projectDir) !== sourceHashBefore;
         const modelChangedByAgent = sha256File(absModelAfter) !== modelHashBefore;
 
         let appliedPatch = null;
         let renderedPatch = null;
         let rawPatch = null;
+        const hadSrcDirBeforePatch = fs.existsSync(path.join(projectDir, 'src'));
         if (fs.existsSync(patchOutFile)) {
           try {
             const parsedPatch = JSON.parse(fs.readFileSync(patchOutFile, 'utf8'));
@@ -1427,6 +1758,7 @@ export function createBridgeServer(rawOptions = {}) {
             emit({type: 'patch', phase: 'patch', payload: livePayload});
             if (parsedPatch.persist !== false) {
               renderedPatch = appendPatchToFile(parsedPatch);
+              if (!hadSrcDirBeforePatch) restartWatchers();
             }
           } catch (patchErr) {
             emit({type: 'log', stream: 'stderr', line: `Ignored invalid patch.json: ${patchErr.message}`});
@@ -1437,7 +1769,7 @@ export function createBridgeServer(rawOptions = {}) {
         const canFastPatch = Boolean(
           appliedPatch &&
             !entryChanged &&
-            !srcChangedByAgent &&
+            !sourceChangedByAgent &&
             !modelChangedByAgent &&
             absModelAfter &&
             fs.existsSync(absModelAfter) &&
@@ -1459,7 +1791,18 @@ export function createBridgeServer(rawOptions = {}) {
             modelVersionId: baseModelVersionId,
             pendingPatches: nextPending,
           });
+          lastWatchedHashes = computeWorkspaceHashes();
           const project = getProjectPayload();
+          broadcastProjectEvent({
+            type: 'project_updated',
+            reason: 'patch',
+            editId,
+            patch: appliedPatch,
+            rebuilt: false,
+            versionId: snap.id,
+            glbUrl: project.glbUrl,
+            project,
+          });
           emit({
             type: 'ready',
             phase: 'done',
@@ -1476,14 +1819,15 @@ export function createBridgeServer(rawOptions = {}) {
           return;
         }
 
-        const srcChanged = srcChangedByAgent || Boolean(renderedPatch) || Boolean(rawPatch && rawPatch.persist !== false);
+        const sourceChanged =
+          sourceChangedByAgent || Boolean(renderedPatch) || Boolean(rawPatch && rawPatch.persist !== false);
         const needsRebuild =
-          Boolean(buildCmd && (entryChanged || srcChanged || !modelChangedByAgent)) ||
+          Boolean(buildCmd && (entryChanged || sourceChanged || !modelChangedByAgent)) ||
           Boolean(
             entryFile &&
               (!absModelAfter ||
                 !fs.existsSync(absModelAfter) ||
-                ((entryChanged || srcChanged) &&
+                ((entryChanged || sourceChanged) &&
                   (!modelChangedByAgent || fileMtimeMs(absEntryAfter) > fileMtimeMs(absModelAfter)))),
           );
 
@@ -1495,7 +1839,8 @@ export function createBridgeServer(rawOptions = {}) {
         const checks = await runChecks(emit);
 
         const modelHashFinal = sha256File(modelFile ? path.join(projectDir, modelFile) : null);
-        const changed = entryChanged || srcChanged || modelHashFinal !== modelHashBefore;
+        const changed = entryChanged || sourceChanged || modelHashFinal !== modelHashBefore;
+        lastWatchedHashes = computeWorkspaceHashes();
         let versionId = manifest.activeVersionId;
         if (changed) {
           const summary = editReq.prompt.trim().slice(0, 72) || 'Edit';
@@ -1503,6 +1848,17 @@ export function createBridgeServer(rawOptions = {}) {
           versionId = snap.id;
         }
         const project = getProjectPayload();
+        if (changed) {
+          broadcastProjectEvent({
+            type: 'project_updated',
+            reason: 'edit',
+            editId,
+            versionId,
+            glbUrl: project.glbUrl,
+            buildMs,
+            project,
+          });
+        }
         emit({
           type: 'ready',
           phase: 'done',
@@ -1531,22 +1887,51 @@ export function createBridgeServer(rawOptions = {}) {
             // Ignore temp cleanup failure.
           }
         }
+        drainPendingWatch();
       }
     })();
 
     return job;
   }
 
+  function isOriginAllowed(req) {
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (!rawOrigin) return true;
+    if (isSameOrigin(rawOrigin, req.headers.host)) return true;
+    if (!allowedCorsOrigins.length) return false;
+    if (allowedCorsOrigins.includes('*')) return true;
+    const normOrigin = rawOrigin.replace(/\/+$/, '').toLowerCase();
+    return allowedCorsOrigins.includes(normOrigin);
+  }
+
   function corsHeaders(req) {
-    if (!corsOrigin) return {};
-    const origin = req.headers.origin;
-    const value = corsOrigin === '*' ? '*' : origin === corsOrigin ? origin : corsOrigin;
-    return {
-      'Access-Control-Allow-Origin': value,
+    if (!allowedCorsOrigins.length) return {};
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const normOrigin = rawOrigin.replace(/\/+$/, '').toLowerCase();
+    const isWildcard = allowedCorsOrigins.includes('*');
+    const isMatchedCorsOrigin = Boolean(normOrigin && allowedCorsOrigins.includes(normOrigin));
+    const matchedOrigin = isWildcard
+      ? '*'
+      : isMatchedCorsOrigin
+        ? rawOrigin
+        : !normOrigin && displayCorsOrigins.length === 1
+          ? displayCorsOrigins[0]
+          : null;
+    if (!matchedOrigin) {
+      return {Vary: 'Origin, Access-Control-Request-Private-Network'};
+    }
+    const headers = {
+      'Access-Control-Allow-Origin': matchedOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, X-File-Name, X-File-Kind',
-      Vary: 'Origin',
+      Vary: 'Origin, Access-Control-Request-Private-Network',
     };
+    const pnaRequested =
+      String(req.headers['access-control-request-private-network'] || '').toLowerCase() === 'true';
+    if (pnaRequested && (isWildcard || isMatchedCorsOrigin)) {
+      headers['Access-Control-Allow-Private-Network'] = 'true';
+    }
+    return headers;
   }
 
   function serveFile(res, filePath, extraHeaders = {}, asDownload = false, downloadName = null) {
@@ -1571,6 +1956,9 @@ export function createBridgeServer(rawOptions = {}) {
       res.writeHead(204, cHeaders);
       res.end();
       return;
+    }
+    if (!isOriginAllowed(req)) {
+      throw new HttpError(403, 'Origin not allowed');
     }
 
     const rawUrl = req.url || '/';
@@ -1597,8 +1985,110 @@ export function createBridgeServer(rawOptions = {}) {
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/context') {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          context: {
+            ...viewerContext,
+            activeVersionId: manifest.activeVersionId,
+          },
+          project: {
+            title,
+            entryFile,
+            modelFile,
+            activeVersionId: manifest.activeVersionId,
+            glbUrl: activeGlbUrl(),
+          },
+        },
+        cHeaders,
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/context') {
+      requireJsonContentType(req);
+      const raw = await readBody(req, 64 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const nextCtx = sanitizeViewerContext(parsed);
+      saveViewerContext(nextCtx);
+      sendJson(res, 200, {ok: true, context: nextCtx}, cHeaders);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/events') {
+      if (projectSubscribers.size >= MAX_PROJECT_SUBSCRIBERS) {
+        throw new HttpError(503, 'Too many active event stream subscribers');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        ...cHeaders,
+      });
+      res.write(
+        `event: connected\ndata: ${JSON.stringify({
+          transport: 'sse',
+          watch: watchEnabled,
+          activeVersionId: manifest.activeVersionId,
+        })}\n\n`,
+      );
+      projectSubscribers.add(res);
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        clearInterval(keepalive);
+        sseKeepaliveTimers.delete(keepalive);
+        projectSubscribers.delete(res);
+      };
+      const keepalive = setInterval(() => {
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          cleanup();
+        }
+      }, 25000);
+      keepalive.unref();
+      sseKeepaliveTimers.add(keepalive);
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/rebuild') {
+      const hasContentType = Boolean(String(req.headers['content-type'] || '').trim());
+      if (hasContentType) requireJsonContentType(req);
+      const raw = await readBody(req, 64 * 1024);
+      let parsed = {};
+      if (raw.length > 0) {
+        requireJsonContentType(req);
+        try {
+          parsed = JSON.parse(raw.toString('utf8'));
+        } catch {
+          throw new HttpError(400, 'Invalid JSON body');
+        }
+      }
+      const result = await triggerExternalRebuild({
+        force: parsed.force !== false,
+        summary: parsed.summary,
+        reason: 'rebuild',
+      });
+      sendJson(res, 200, result, cHeaders);
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/project/patches') {
-      if (activeEditId || activePatch) {
+      requireJsonContentType(req);
+      if (isBusy()) {
         throw new HttpError(409, 'Cannot save a patch while an edit is running');
       }
       const raw = await readBody(req, 2 * 1024 * 1024);
@@ -1607,6 +2097,9 @@ export function createBridgeServer(rawOptions = {}) {
         parsed = JSON.parse(raw.toString('utf8') || '{}');
       } catch {
         throw new HttpError(400, 'Invalid JSON body');
+      }
+      if (isBusy()) {
+        throw new HttpError(409, 'Cannot save a patch while an edit is running');
       }
       activePatch = true;
       try {
@@ -1617,6 +2110,7 @@ export function createBridgeServer(rawOptions = {}) {
         const prevPatches = hadPatches ? fs.readFileSync(absPatches, 'utf8') : null;
         const hadSrcDir = fs.existsSync(path.dirname(absPatches));
         const rendered = appendPatchToFile(parsed);
+        if (!hadSrcDir) restartWatchers();
         const canRebuild = Boolean(
           buildCmd || (entryFile && fs.existsSync(safeResolve(projectDir, entryFile))),
         );
@@ -1665,6 +2159,18 @@ export function createBridgeServer(rawOptions = {}) {
             pendingPatches: nextPending,
           });
         }
+        const nextProject = getProjectPayload();
+        lastWatchedHashes = computeWorkspaceHashes();
+        broadcastProjectEvent({
+          type: 'project_updated',
+          reason: 'patch',
+          patchId: rendered.id,
+          patch: sanitizePatchPayload(parsed),
+          versionId: snap.id,
+          glbUrl: nextProject.glbUrl,
+          rebuilt,
+          project: nextProject,
+        });
         sendJson(
           res,
           200,
@@ -1674,17 +2180,21 @@ export function createBridgeServer(rawOptions = {}) {
             patchesFile: PATCHES_REL_PATH,
             rebuilt,
             versionId: snap.id,
-            project: getProjectPayload(),
+            project: nextProject,
           },
           cHeaders,
         );
       } finally {
         activePatch = false;
+        drainPendingWatch();
       }
       return;
     }
 
     if (req.method === 'POST' && pathname === '/project/files') {
+      if (isBusy()) {
+        throw new HttpError(409, 'Cannot upload files while another operation is running');
+      }
       const contentType = String(req.headers['content-type'] || '').toLowerCase();
       let items = [];
       let rebuild = url.searchParams.get('rebuild') === '1';
@@ -1709,66 +2219,89 @@ export function createBridgeServer(rawOptions = {}) {
       if (items.length === 0) {
         throw new HttpError(400, 'No files provided');
       }
+      if (isBusy()) {
+        throw new HttpError(409, 'Cannot upload files while another operation is running');
+      }
+      activeUpload = true;
+      try {
+        const uploaded = [];
+        let touchedScene = false;
+        for (const item of items) {
+          const rawName = String(item.name || (item.path ? path.basename(item.path) : '')).trim();
+          if (!rawName) throw new HttpError(400, 'File name is required');
+          const cleanBase = path.basename(rawName.replace(/\\/g, '/'));
+          const ext = path.extname(cleanBase).toLowerCase();
+          let dataBuf;
+          if (Buffer.isBuffer(item.buffer)) {
+            dataBuf = item.buffer;
+          } else if (typeof item.contentBase64 === 'string') {
+            dataBuf = Buffer.from(item.contentBase64, 'base64');
+          } else if (typeof item.content === 'string') {
+            dataBuf = Buffer.from(item.content, 'utf8');
+          } else {
+            throw new HttpError(400, `Missing content for "${cleanBase}"`);
+          }
+          if (dataBuf.length > MAX_UPLOAD_BYTES) {
+            throw new HttpError(413, `File "${cleanBase}" exceeds 100 MiB limit`);
+          }
 
-      const uploaded = [];
-      let touchedScene = false;
-      for (const item of items) {
-        const rawName = String(item.name || (item.path ? path.basename(item.path) : '')).trim();
-        if (!rawName) throw new HttpError(400, 'File name is required');
-        const cleanBase = path.basename(rawName.replace(/\\/g, '/'));
-        const ext = path.extname(cleanBase).toLowerCase();
-        let dataBuf;
-        if (Buffer.isBuffer(item.buffer)) {
-          dataBuf = item.buffer;
-        } else if (typeof item.contentBase64 === 'string') {
-          dataBuf = Buffer.from(item.contentBase64, 'base64');
-        } else if (typeof item.content === 'string') {
-          dataBuf = Buffer.from(item.content, 'utf8');
-        } else {
-          throw new HttpError(400, `Missing content for "${cleanBase}"`);
-        }
-        if (dataBuf.length > MAX_UPLOAD_BYTES) {
-          throw new HttpError(413, `File "${cleanBase}" exceeds 100 MiB limit`);
+          const kind = item.kind || classifyFile(cleanBase);
+          let relTarget = item.path ? String(item.path) : null;
+          if (!relTarget) {
+            relTarget = kind === 'reference' ? `references/${cleanBase}` : cleanBase;
+          }
+          const absTarget = safeResolve(projectDir, relTarget);
+          fs.mkdirSync(path.dirname(absTarget), {recursive: true});
+          fs.writeFileSync(absTarget, dataBuf);
+          const relPosix = toPosix(path.relative(projectDir, absTarget));
+          uploaded.push({path: relPosix, bytes: dataBuf.length, kind: classifyFile(relPosix)});
+
+          const activate = item.activate !== false;
+          if (ext === '.js' && (activate || !entryFile)) {
+            entryFile = relPosix;
+            touchedScene = true;
+          } else if (ext === '.glb' && (activate || !modelFile)) {
+            modelFile = relPosix;
+            touchedScene = true;
+          }
         }
 
-        const kind = item.kind || classifyFile(cleanBase);
-        let relTarget = item.path ? String(item.path) : null;
-        if (!relTarget) {
-          relTarget = kind === 'reference' ? `references/${cleanBase}` : cleanBase;
-        }
-        const absTarget = safeResolve(projectDir, relTarget);
-        fs.mkdirSync(path.dirname(absTarget), {recursive: true});
-        fs.writeFileSync(absTarget, dataBuf);
-        const relPosix = toPosix(path.relative(projectDir, absTarget));
-        uploaded.push({path: relPosix, bytes: dataBuf.length, kind: classifyFile(relPosix)});
-
-        const activate = item.activate !== false;
-        if (ext === '.js' && (activate || !entryFile)) {
-          entryFile = relPosix;
+        if (rebuild && entryFile) {
+          await runBuild(() => {});
           touchedScene = true;
-        } else if (ext === '.glb' && (activate || !modelFile)) {
-          modelFile = relPosix;
-          touchedScene = true;
         }
+        if (touchedScene) {
+          createSnapshot(`Uploaded ${uploaded.map((u) => path.basename(u.path)).join(', ')}`);
+        }
+        lastWatchedHashes = computeWorkspaceHashes();
+        const nextProject = getProjectPayload();
+        if (touchedScene) {
+          broadcastProjectEvent({
+            type: 'project_updated',
+            reason: 'upload',
+            versionId: manifest.activeVersionId,
+            glbUrl: nextProject.glbUrl,
+            project: nextProject,
+          });
+        }
+        sendJson(res, 200, {ok: true, uploaded, project: nextProject}, cHeaders);
+      } finally {
+        activeUpload = false;
+        drainPendingWatch();
       }
-
-      if (rebuild && entryFile) {
-        await runBuild(() => {});
-        touchedScene = true;
-      }
-      if (touchedScene) {
-        createSnapshot(`Uploaded ${uploaded.map((u) => path.basename(u.path)).join(', ')}`);
-      }
-      sendJson(res, 200, {ok: true, uploaded, project: getProjectPayload()}, cHeaders);
       return;
     }
 
     if (req.method === 'POST' && pathname === '/edit') {
+      requireJsonContentType(req);
       if (runner.id === 'none') {
-        throw new HttpError(409, 'No agent runner configured. Start the bridge with --runner claude-code|gemini-cli|codex or --agent-cmd.');
+        throw new HttpError(
+          409,
+          'No agent runner configured. Start the bridge with --runner antigravity|claude-code|codex|gemini-cli or --agent-cmd.',
+        );
       }
-      if (activeEditId || activePatch) {
-        throw new HttpError(409, `An edit (${activeEditId || 'patch'}) is already in progress`);
+      if (isBusy()) {
+        throw new HttpError(409, `An edit (${activeEditId || 'busy'}) is already in progress`);
       }
       const raw = await readBody(req, 2 * 1024 * 1024);
       let parsed;
@@ -1781,8 +2314,10 @@ export function createBridgeServer(rawOptions = {}) {
       if (!prompt) {
         throw new HttpError(400, 'prompt is required');
       }
+      if (isBusy()) {
+        throw new HttpError(409, `An edit (${activeEditId || 'busy'}) is already in progress`);
+      }
       const job = createEditJob({...parsed, prompt});
-      activeEditId = job.editId;
       sendJson(
         res,
         202,
@@ -1845,11 +2380,19 @@ export function createBridgeServer(rawOptions = {}) {
 
     const restoreMatch = pathname.match(/^\/versions\/([^/]+)\/restore$/);
     if (req.method === 'POST' && restoreMatch) {
-      if (activeEditId) {
+      if (isBusy()) {
         throw new HttpError(409, 'Cannot restore while an edit is running');
       }
       const record = restoreSnapshot(restoreMatch[1]);
+      lastWatchedHashes = computeWorkspaceHashes();
       const project = getProjectPayload();
+      broadcastProjectEvent({
+        type: 'project_updated',
+        reason: 'restore',
+        versionId: record.id,
+        glbUrl: project.glbUrl,
+        project,
+      });
       sendJson(res, 200, {ok: true, versionId: record.id, glbUrl: project.glbUrl, project}, cHeaders);
       return;
     }
@@ -1941,11 +2484,145 @@ export function createBridgeServer(rawOptions = {}) {
     });
   });
 
+  const watchers = [];
+  let watchDebounceTimer = null;
+  let watchPending = false;
+
+  function isIgnoredWatchPath(filename) {
+    if (!filename) return false;
+    const norm = toPosix(String(filename));
+    const parts = norm.split('/');
+    if (parts.some((p) => IGNORED_DIRS.has(p))) return true;
+    const base = parts[parts.length - 1] || '';
+    if (
+      base.startsWith('.studio-composed-') ||
+      base.startsWith('.') ||
+      base.endsWith('~') ||
+      base.endsWith('.tmp') ||
+      base === 'studio.json' ||
+      base === 'package-lock.json'
+    ) {
+      return true;
+    }
+    const ext = path.extname(base).toLowerCase();
+    return ext !== '' && !WATCH_EVENT_EXTS.has(ext);
+  }
+
+  function drainPendingWatch() {
+    if (watchEnabled && watchPending && !isBusy()) {
+      watchPending = false;
+      scheduleWatchRebuild();
+    }
+  }
+
+  function scheduleWatchRebuild() {
+    if (isBusy()) {
+      watchPending = true;
+      return;
+    }
+    if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+    watchDebounceTimer = setTimeout(() => {
+      watchDebounceTimer = null;
+      if (isBusy()) {
+        watchPending = true;
+        return;
+      }
+      triggerExternalRebuild({force: false, reason: 'watch'})
+        .catch((err) => {
+          broadcastProjectEvent({
+            type: 'watch_error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          drainPendingWatch();
+        });
+    }, 300);
+    watchDebounceTimer.unref();
+  }
+
+  function attachWatcher(dirPath, options, onFsEvent) {
+    try {
+      const w = options ? fs.watch(dirPath, options, onFsEvent) : fs.watch(dirPath, onFsEvent);
+      w.on('error', () => {});
+      watchers.push(w);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function closeWatchers() {
+    while (watchers.length) {
+      try {
+        watchers.pop().close();
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  function startWatchers() {
+    if (!watchEnabled) return;
+    const onFsEvent = (_eventType, filename) => {
+      if (isIgnoredWatchPath(filename)) return;
+      scheduleWatchRebuild();
+    };
+    if (attachWatcher(projectDir, {recursive: true}, onFsEvent)) return;
+    // Fallback when recursive fs.watch is unavailable: watch project root + non-ignored subdirs.
+    const watchSubdirs = (dir, depth) => {
+      attachWatcher(dir, null, onFsEvent);
+      if (depth >= 3) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, {withFileTypes: true});
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (!ent.isDirectory() || IGNORED_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+        watchSubdirs(path.join(dir, ent.name), depth + 1);
+      }
+    };
+    watchSubdirs(projectDir, 0);
+  }
+
+  function restartWatchers() {
+    if (!watchEnabled) return;
+    closeWatchers();
+    startWatchers();
+  }
+  startWatchers();
+
+  function cleanupBridgeResources() {
+    if (watchDebounceTimer) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+    closeWatchers();
+    for (const t of sseKeepaliveTimers) clearInterval(t);
+    sseKeepaliveTimers.clear();
+    for (const sub of projectSubscribers) {
+      try {
+        sub.end();
+      } catch {
+        // Ignore.
+      }
+    }
+    projectSubscribers.clear();
+  }
+
+  server.on('close', cleanupBridgeResources);
+
   return {
     server,
     projectDir,
     runner,
+    watch: watchEnabled,
+    corsOrigins: displayCorsOrigins,
     getHealthPayload,
     getProjectPayload,
+    triggerExternalRebuild,
+    close: cleanupBridgeResources,
   };
 }
