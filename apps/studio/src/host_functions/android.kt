@@ -374,6 +374,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.restoreVersion") { call ->
       val store = call.stateStore ?: return@register null
+      postState(store) { it.setState("historyOpen", "false") }
       val versionId = call.args["versionId"] ?: return@register null
       io.execute { restoreVersion(store, versionId) }
       null
@@ -381,6 +382,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.undoVersion") { call ->
       val store = call.stateStore ?: return@register null
+      postState(store) { it.setState("historyOpen", "false") }
       io.execute {
         val versions = readJsonArray(store, "versions")
         var activeIdx = -1
@@ -765,6 +767,49 @@ object AppHostFunctions {
     return -1
   }
 
+  private fun formatVersionDisplayLabel(label: String, summary: String): String {
+    val base = label.trim()
+    val cleanSummary = summary.trim().replace(Regex("\\s+"), " ")
+    if (cleanSummary.isEmpty() || cleanSummary == base) return base
+    return if (base.isNotEmpty()) "$base · $cleanSummary" else cleanSummary
+  }
+
+  private fun buildHistoryState(versions: JSONArray, activeVersionId: String): Pair<JSONArray, String> {
+    val items = JSONArray()
+    var activeLabel = ""
+    for (i in versions.length() - 1 downTo 0) {
+      val v = versions.optJSONObject(i) ?: continue
+      val id = v.optString("id", "")
+      val label = v.optString("label", id).ifEmpty { id }
+      val summary = v.optString("summary", "")
+      val displayLabel = formatVersionDisplayLabel(label, summary)
+      val active = v.optBoolean("active")
+      if (active && activeLabel.isEmpty()) activeLabel = displayLabel
+      items.put(
+        JSONObject()
+          .put("id", id)
+          .put("label", label)
+          .put("summary", summary)
+          .put("displayLabel", displayLabel)
+          .put("active", active)
+      )
+    }
+    if (activeLabel.isEmpty() && activeVersionId.isNotEmpty()) {
+      for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        if (item.optString("id") == activeVersionId) {
+          activeLabel = item.optString("displayLabel", activeVersionId)
+          break
+        }
+      }
+      if (activeLabel.isEmpty()) activeLabel = activeVersionId
+    }
+    if (activeLabel.isEmpty() && items.length() > 0) {
+      activeLabel = items.optJSONObject(0)?.optString("displayLabel", "") ?: ""
+    }
+    return items to activeLabel
+  }
+
   private fun readJsonArray(store: StateStore, key: String): JSONArray =
     runCatching { JSONArray(store.getState(key) ?: "[]") }.getOrElse { JSONArray() }
 
@@ -1114,8 +1159,13 @@ object AppHostFunctions {
       s.setState("refFiles", refFiles.toString())
       s.setState("sourceFiles", sourceFiles.toString())
       s.setState("exportsList", exports.toString())
+      val activeVersionId = project.optString("activeVersionId", "")
+      val (historyItems, activeVersionLabel) = buildHistoryState(versions, activeVersionId)
       s.setState("versions", versions.toString())
-      s.setState("activeVersionId", project.optString("activeVersionId", ""))
+      s.setState("historyItems", historyItems.toString())
+      s.setState("activeVersionId", activeVersionId)
+      s.setState("activeVersionLabel", activeVersionLabel)
+      s.setState("historyOpen", "false")
       s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
       val checks = project.optJSONObject("checks")
       if (checks != null) {
@@ -1255,8 +1305,13 @@ object AppHostFunctions {
       s.setState("refFiles", refFiles.toString())
       s.setState("sourceFiles", sourceFiles.toString())
       s.setState("exportsList", exports.toString())
+      val activeVersionId = project.optString("activeVersionId", "")
+      val (historyItems, activeVersionLabel) = buildHistoryState(versions, activeVersionId)
       s.setState("versions", versions.toString())
-      s.setState("activeVersionId", project.optString("activeVersionId", ""))
+      s.setState("historyItems", historyItems.toString())
+      s.setState("activeVersionId", activeVersionId)
+      s.setState("activeVersionLabel", activeVersionLabel)
+      s.setState("historyOpen", "false")
       s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
     }
   }
@@ -1375,9 +1430,13 @@ object AppHostFunctions {
         arr.put(JSONObject().put("id", v.id).put("label", v.label).put("summary", v.summary).put("glbUrl", "").put("active", active))
       }
     }
+    val (historyItems, activeVersionLabel) = buildHistoryState(arr, activeId)
     postState(store) { s ->
       s.setState("versions", arr.toString())
+      s.setState("historyItems", historyItems.toString())
       s.setState("activeVersionId", activeId)
+      s.setState("activeVersionLabel", activeVersionLabel)
+      s.setState("historyOpen", "false")
       s.setState("canUndo", (activeIdx > 0 || localPatchUndoDepth.get() > 0).toString())
     }
   }

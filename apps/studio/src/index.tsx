@@ -63,6 +63,24 @@ const CHIP_BTN_ACTIVE = {
   whiteSpace: 'nowrap',
 };
 
+const HISTORY_ITEM_BASE = {
+  ...CHIP_BTN_BASE,
+  width: '100%',
+  textAlign: 'left',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  padding: '6px 8px',
+};
+
+const HISTORY_ITEM_ACTIVE = {
+  ...CHIP_BTN_ACTIVE,
+  width: '100%',
+  textAlign: 'left',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  padding: '6px 8px',
+};
+
 export default function StudioApp() {
   const isWide = useMedia('(min-width: 640px)');
 
@@ -180,7 +198,10 @@ export default function StudioApp() {
   const [editLogs, setEditLogs] = useState([]);
   const [editError, setEditError] = useState('');
   const [versions, setVersions] = useState([]);
+  const [historyItems, setHistoryItems] = useState([]);
   const [activeVersionId, setActiveVersionId] = useState('');
+  const [activeVersionLabel, setActiveVersionLabel] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [editPayload, setEditPayload] = useState('');
   const [editRevision, setEditRevision] = useState(0);
@@ -204,6 +225,12 @@ export default function StudioApp() {
   const isWalking = navigation === 'walkthrough';
   const showTitleText = subtitle ? title + ' · ' + subtitle : title;
   const statsLabel = meshCount + ' meshes · ' + triCount + ' tris · ' + modelBytesLabel;
+  const historyTriggerLabel = activeVersionLabel
+    ? activeVersionLabel
+    : activeVersionId
+      ? activeVersionId
+      : 'v1';
+  const historyCountLabel = versions.length === 1 ? '1 version' : versions.length + ' versions';
 
   const renderDrawer = (isMobile) => (
     <VStack style={{flex: 1, minHeight: 0, width: '100%', boxSizing: 'border-box'}}>
@@ -230,6 +257,7 @@ export default function StudioApp() {
             style={activeTab === 'files' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
             onClick={() => {
               setActiveTab('files');
+              setHistoryOpen(false);
               Aether.host('studio.clearSelection');
             }}>
             ◫ Files
@@ -268,6 +296,7 @@ export default function StudioApp() {
             style={CHIP_BTN_BASE}
             onClick={() => {
               setDrawerOpen(false);
+              setHistoryOpen(false);
               Aether.host('studio.clearSelection');
             }}>
             ×
@@ -501,35 +530,91 @@ export default function StudioApp() {
               </Box>
             )}
 
-            {/* Version history strip */}
+            {/* Edit history dropdown + undo */}
             {versions.length > 0 && (
               <VStack style={{gap: '6px', width: '100%', paddingTop: '4px'}}>
                 <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                   <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
-                    VERSIONS
+                    HISTORY
                   </Text>
+                  <Text style={{fontSize: '11px', color: '#64748b'}}>
+                    {historyCountLabel}
+                  </Text>
+                </HStack>
+                <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
+                  <Button
+                    className="studio-btn"
+                    aria-label="Select history version"
+                    disabled={isEditing}
+                    style={{
+                      ...CHIP_BTN_BASE,
+                      flex: 1,
+                      minWidth: 0,
+                      padding: '6px 10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                    onClick={() => setHistoryOpen((prev) => !prev)}>
+                    <Text
+                      style={{
+                        fontSize: '12px',
+                        color: '#e2e8f0',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                        flex: 1,
+                        textAlign: 'left',
+                      }}>
+                      {historyTriggerLabel}
+                    </Text>
+                    <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                      {historyOpen ? '▴' : '▾'}
+                    </Text>
+                  </Button>
                   {canUndo && (
                     <Button
                       className="studio-btn"
                       disabled={isEditing}
-                      style={CHIP_BTN_BASE}
-                      onClick={() => Aether.host('studio.undoVersion')}>
+                      style={{...CHIP_BTN_BASE, padding: '6px 10px'}}
+                      onClick={() => {
+                        setHistoryOpen(false);
+                        Aether.host('studio.undoVersion');
+                      }}>
                       ↺ Undo
                     </Button>
                   )}
                 </HStack>
-                <HStack className="studio-scroll-x" style={{gap: '6px', alignItems: 'center', width: '100%'}}>
-                  {versions.map((v) => (
-                    <Button
-                      key={v.id}
-                      className="studio-btn"
-                      disabled={isEditing}
-                      style={v.active ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                      onClick={() => Aether.host('studio.restoreVersion', {versionId: v.id})}>
-                      {v.label}
-                    </Button>
-                  ))}
-                </HStack>
+                {historyOpen && !isEditing && (
+                  <VStack
+                    className="studio-scroll"
+                    style={{
+                      backgroundColor: 'rgba(15, 23, 42, 0.9)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      borderRadius: '10px',
+                      padding: '6px',
+                      gap: '4px',
+                      width: '100%',
+                      maxHeight: '220px',
+                      boxSizing: 'border-box',
+                    }}>
+                    {historyItems.map((v) => (
+                      <Button
+                        key={v.id}
+                        className="studio-btn"
+                        disabled={isEditing}
+                        style={v.active ? HISTORY_ITEM_ACTIVE : HISTORY_ITEM_BASE}
+                        onClick={() => {
+                          setHistoryOpen(false);
+                          Aether.host('studio.restoreVersion', {versionId: v.id});
+                        }}>
+                        {(v.active ? '✓ ' : '') + v.displayLabel}
+                      </Button>
+                    ))}
+                  </VStack>
+                )}
               </VStack>
             )}
             {/* Collapsible View & Inspect controls */}

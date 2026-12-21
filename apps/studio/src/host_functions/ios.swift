@@ -425,9 +425,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
 
     reg.register("studio.restoreVersion") { [self] call in
-      guard let rawStore = call.stateStore, let versionId = call.args["versionId"], !versionId.isEmpty
-      else { return nil }
+      guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      postState(box) { s in s.setState(key: "historyOpen", value: "false") }
+      guard let versionId = call.args["versionId"], !versionId.isEmpty else { return nil }
       Task { await self.restoreVersion(box, versionId: versionId) }
       return nil
     }
@@ -435,6 +436,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.undoVersion") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      postState(box) { s in s.setState(key: "historyOpen", value: "false") }
       Task {
         let versions = self.parseJsonArray(self.readStr(box.store, "versions", "[]"))
         let activeIdx = self.activeVersionIndex(versions)
@@ -1318,9 +1320,54 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
+  private func formatVersionDisplayLabel(_ label: String, _ summary: String) -> String {
+    let base = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanSummary = summary
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+    if cleanSummary.isEmpty || cleanSummary == base { return base }
+    return base.isEmpty ? cleanSummary : "\(base) · \(cleanSummary)"
+  }
+
+  private func buildHistoryState(_ versions: [[String: Any]], activeVersionId: String) -> (
+    historyItemsJson: String, activeVersionLabel: String
+  ) {
+    var items: [[String: Any]] = []
+    var activeLabel = ""
+    for v in versions.reversed() {
+      let id = jsonString(v["id"])
+      let rawLabel = jsonString(v["label"], id)
+      let label = rawLabel.isEmpty ? id : rawLabel
+      let summary = jsonString(v["summary"])
+      let displayLabel = formatVersionDisplayLabel(label, summary)
+      let active = jsonBool(v["active"])
+      if active && activeLabel.isEmpty { activeLabel = displayLabel }
+      items.append([
+        "id": id,
+        "label": label,
+        "summary": summary,
+        "displayLabel": displayLabel,
+        "active": active,
+      ])
+    }
+    if activeLabel.isEmpty && !activeVersionId.isEmpty {
+      if let hit = items.first(where: { jsonString($0["id"]) == activeVersionId }) {
+        activeLabel = jsonString(hit["displayLabel"], activeVersionId)
+      } else {
+        activeLabel = activeVersionId
+      }
+    }
+    if activeLabel.isEmpty, let first = items.first {
+      activeLabel = jsonString(first["displayLabel"])
+    }
+    return (stringifyJson(items), activeLabel)
+  }
+
   private func buildProjectLists(_ project: [String: Any], base: String) -> (
     filesJson: String, refFilesJson: String, sourceFilesJson: String,
-    exportsJson: String, versionsJson: String, activeIdx: Int
+    exportsJson: String, versionsJson: String, historyItemsJson: String,
+    activeVersionLabel: String, activeIdx: Int
   ) {
     var files: [[String: Any]] = []
     var refFiles: [[String: Any]] = []
@@ -1372,9 +1419,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       ])
     }
 
+    let historyState = buildHistoryState(versions, activeVersionId: jsonString(project["activeVersionId"]))
     return (
       stringifyJson(files), stringifyJson(refFiles), stringifyJson(sourceFiles),
-      stringifyJson(exports), stringifyJson(versions), activeIdx
+      stringifyJson(exports), stringifyJson(versions), historyState.historyItemsJson,
+      historyState.activeVersionLabel, activeIdx
     )
   }
 
@@ -1408,7 +1457,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
       s.setState(key: "exportsList", value: lists.exportsJson)
       s.setState(key: "versions", value: lists.versionsJson)
+      s.setState(key: "historyItems", value: lists.historyItemsJson)
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
+      s.setState(key: "activeVersionLabel", value: lists.activeVersionLabel)
+      s.setState(key: "historyOpen", value: "false")
       s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
 
       if let checks = project["checks"] as? [String: Any] {
@@ -1515,7 +1567,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
       s.setState(key: "exportsList", value: lists.exportsJson)
       s.setState(key: "versions", value: lists.versionsJson)
+      s.setState(key: "historyItems", value: lists.historyItemsJson)
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
+      s.setState(key: "activeVersionLabel", value: lists.activeVersionLabel)
+      s.setState(key: "historyOpen", value: "false")
       s.setState(key: "canUndo", value: (lists.activeIdx > 0 || undoDepth > 0) ? "true" : "false")
     }
   }
@@ -1689,9 +1744,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return (out, found, localPatchUndoDepth)
     }
     let versionsJson = stringifyJson(arr)
+    let historyState = buildHistoryState(arr, activeVersionId: activeId)
     postState(box) { s in
       s.setState(key: "versions", value: versionsJson)
+      s.setState(key: "historyItems", value: historyState.historyItemsJson)
       s.setState(key: "activeVersionId", value: activeId)
+      s.setState(key: "activeVersionLabel", value: historyState.activeVersionLabel)
+      s.setState(key: "historyOpen", value: "false")
       s.setState(key: "canUndo", value: (activeIdx > 0 || undoDepth > 0) ? "true" : "false")
     }
   }
