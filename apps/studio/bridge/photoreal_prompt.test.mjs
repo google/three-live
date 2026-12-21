@@ -14,6 +14,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 import {
   DEFAULT_IMAGE_MODELS,
@@ -215,4 +218,25 @@ test('formatTime12h, formatSolarDateHuman, computeSolarPosition, and formatPhoto
     formatPhotoFilename('Espresso Machine!', 'photoreal', fixed),
     'espresso-machine_20260621_1405_photoreal.png',
   );
+});
+
+test('global.css defines native-safe .studio-split-slider opacity >= 0.01 for Android/iOS while global.web.css hides Web input', () => {
+  const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const globalCss = fs.readFileSync(path.join(studioRoot, 'src', 'styles', 'global.css'), 'utf8');
+  const webCss = fs.readFileSync(path.join(studioRoot, 'src', 'styles', 'global.web.css'), 'utf8');
+
+  const nativeMatch = globalCss.match(/\.studio-split-slider\s*\{([^}]*)\}/);
+  assert.ok(nativeMatch, 'global.css must define .studio-split-slider for Android/iOS native bundles');
+  const nativeBody = nativeMatch[1];
+  assert.match(nativeBody, /width:\s*100%/);
+  assert.match(nativeBody, /height:\s*100%/);
+  const opMatch = nativeBody.match(/opacity:\s*([0-9.]+)/);
+  assert.ok(opMatch, 'global.css .studio-split-slider must specify opacity');
+  const opVal = Number(opMatch[1]);
+  assert.ok(
+    opVal >= 0.01 && opVal <= 0.05,
+    `global.css .studio-split-slider opacity (${opVal}) must be in [0.01, 0.05] to keep UIKit hitTest active`,
+  );
+
+  assert.match(webCss, /\.studio-split-slider[\s\S]*?opacity:\s*0\s*;/);
 });
