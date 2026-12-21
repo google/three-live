@@ -1012,10 +1012,12 @@ impl From<&LocalShadowLightCandidate> for LocalLightCandidate {
     }
 }
 
-/// Selects up to `max_count` active local punctual lights by inverse-distance intensity with
-/// `<= 1e-3` intensity culling, optional 6-plane frustum sphere / tight spotlight-cone culling,
-/// optional forward camera-cone alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`),
-/// sticky hysteresis (`1.25x` default), and deterministic ascending `id` tie-breaking.
+/// Selects up to `max_count` active local punctual lights by perceptual (`sqrt(intensity)`)
+/// lit-volume-aware proximity (`d_edge^2 + 0.25 * d^2 + 0.5` when bounded, `d^2 + 1` when
+/// unbounded) with `<= 1e-3` intensity culling, optional 6-plane frustum sphere / tight
+/// spotlight-cone culling, optional forward camera-cone alignment weighting
+/// (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x` default), and
+/// deterministic ascending `id` tie-breaking.
 pub fn select_active_local_lights_oriented(
     candidates: &[LocalLightCandidate],
     camera_pos: [f64; 3],
@@ -1095,6 +1097,11 @@ pub fn select_active_local_lights_oriented(
             let vz = pz - cz;
             let raw_dist = (vx * vx + vy * vy + vz * vz).sqrt();
             let dist = raw_dist.max(0.1);
+            let svx = sx - cx;
+            let svy = sy - cy;
+            let svz = sz - cz;
+            let d_center =
+                if has_cone { (svx * svx + svy * svy + svz * svz).sqrt() } else { raw_dist };
             let view_weight = if let Some([fx, fy, fz]) = fwd_unit {
                 let mut f_dot = if raw_dist <= 1e-4 {
                     1.0
@@ -1102,14 +1109,10 @@ pub fn select_active_local_lights_oriented(
                     ((fx * vx + fy * vy + fz * vz) / raw_dist).clamp(-1.0, 1.0)
                 };
                 if has_cone {
-                    let svx = sx - cx;
-                    let svy = sy - cy;
-                    let svz = sz - cz;
-                    let sd = (svx * svx + svy * svy + svz * svz).sqrt();
-                    let c_dot = if sd <= 1e-4 {
+                    let c_dot = if d_center <= 1e-4 {
                         1.0
                     } else {
-                        ((fx * svx + fy * svy + fz * svz) / sd).clamp(-1.0, 1.0)
+                        ((fx * svx + fy * svy + fz * svz) / d_center).clamp(-1.0, 1.0)
                     };
                     if c_dot > f_dot {
                         f_dot = c_dot;
@@ -1120,7 +1123,13 @@ pub fn select_active_local_lights_oriented(
             } else {
                 1.0
             };
-            let base = (c.intensity / (dist * dist + 1.0)) * view_weight;
+            let denom = if rad > 0.0 {
+                let d_edge = (d_center - rad).max(0.0);
+                d_edge * d_edge + 0.25 * dist * dist + 0.5
+            } else {
+                dist * dist + 1.0
+            };
+            let base = (c.intensity.sqrt() / denom) * view_weight;
             let score = if c.is_currently_active { base * hyst } else { base };
             Some((c.id, score))
         })
@@ -1132,10 +1141,10 @@ pub fn select_active_local_lights_oriented(
     scored.into_iter().take(max_count).map(|(id, _)| id).collect()
 }
 
-/// Selects up to `max_count` active local punctual lights by inverse-distance intensity
-/// (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
-/// normalized frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis
-/// (`1.25x` default), and deterministic ascending `id` tie-breaking.
+/// Selects up to `max_count` active local punctual lights by perceptual (`sqrt(intensity)`)
+/// lit-volume-aware proximity with `<= 1e-3` intensity culling, optional 6-plane normalized
+/// frustum sphere culling (`nx*x + ny*y + nz*z + d >= -range`), sticky hysteresis (`1.25x`
+/// default), and deterministic ascending `id` tie-breaking.
 pub fn select_active_local_lights(
     candidates: &[LocalShadowLightCandidate],
     camera_pos: [f64; 3],
@@ -1446,6 +1455,50 @@ mod quality_preset_tests {
             [0.0, 0.0, 1.0, 40.0],
         ];
         let fwd = Some([0.0, 0.0, -1.0]);
+        // Equal-distance behind-vs-forward check isolates camera_forward weighting cleanly.
+        let fwd_split = [
+            LocalLightCandidate {
+                id: 1,
+                position: [0.0, 0.0, 3.0],
+                intensity: 12.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+            LocalLightCandidate {
+                id: 2,
+                position: [0.0, 0.0, -3.0],
+                intensity: 5.0,
+                range: 8.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &fwd_split,
+                [0.0, 0.0, 0.0],
+                None,
+                1,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &fwd_split,
+                [0.0, 0.0, 0.0],
+                fwd,
+                1,
+                Some(&planes),
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![2]
+        );
+
         let dusk_repro = [
             LocalLightCandidate {
                 id: 1,
@@ -1466,17 +1519,6 @@ mod quality_preset_tests {
                 cone_angle_rad: None,
             },
         ];
-        assert_eq!(
-            select_active_local_lights_oriented(
-                &dusk_repro,
-                [0.0, 0.0, 0.0],
-                None,
-                1,
-                Some(&planes),
-                LOCAL_LIGHT_HYSTERESIS_FACTOR
-            ),
-            vec![1]
-        );
         assert_eq!(
             select_active_local_lights_oriented(
                 &dusk_repro,
@@ -1547,6 +1589,111 @@ mod quality_preset_tests {
                 LOCAL_LIGHT_HYSTERESIS_FACTOR
             ),
             vec![12, 14]
+        );
+    }
+
+    #[test]
+    fn select_active_local_lights_perceptual_and_lit_volume_scoring() {
+        let fwd = Some([0.0, 0.0, -1.0]);
+
+        // 1. Nearby low-intensity short-range accent beats distant bright floodlight (both in front).
+        let accent_vs_flood = [
+            LocalLightCandidate {
+                id: 101,
+                position: [0.0, 0.0, -8.0],
+                intensity: 6.0,
+                range: 6.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+            LocalLightCandidate {
+                id: 102,
+                position: [0.0, 0.0, -2.0],
+                intensity: 0.4,
+                range: 2.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &accent_vs_flood,
+                [0.0, 0.0, 0.0],
+                fwd,
+                1,
+                None,
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![102]
+        );
+
+        // 2. Equal-distance / equal-range lights still rank by brightness.
+        let equal_dist = [
+            LocalLightCandidate {
+                id: 201,
+                position: [0.0, 0.0, -3.0],
+                intensity: 0.5,
+                range: 5.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+            LocalLightCandidate {
+                id: 202,
+                position: [0.0, 0.0, -3.0],
+                intensity: 5.0,
+                range: 5.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &equal_dist,
+                [0.0, 0.0, 0.0],
+                fwd,
+                2,
+                None,
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![202, 201]
+        );
+
+        // 3. Infinite-range (range = 0) light does not unfairly beat a nearby bounded light
+        //    whose lit volume contains the camera.
+        let unbounded_vs_bounded = [
+            LocalLightCandidate {
+                id: 301,
+                position: [0.0, 0.0, -2.0],
+                intensity: 2.0,
+                range: 0.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+            LocalLightCandidate {
+                id: 302,
+                position: [0.0, 0.0, -2.0],
+                intensity: 0.5,
+                range: 3.0,
+                is_currently_active: false,
+                direction: None,
+                cone_angle_rad: None,
+            },
+        ];
+        assert_eq!(
+            select_active_local_lights_oriented(
+                &unbounded_vs_bounded,
+                [0.0, 0.0, 0.0],
+                fwd,
+                2,
+                None,
+                LOCAL_LIGHT_HYSTERESIS_FACTOR
+            ),
+            vec![302, 301]
         );
     }
 }

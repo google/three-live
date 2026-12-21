@@ -185,24 +185,28 @@ function scoreLight(
   const vx = px - cx, vy = py - cy, vz = pz - cz;
   const rawDist = Math.hypot(vx, vy, vz);
   const d = Math.max(0.1, rawDist);
+  const svx = sx - cx, svy = sy - cy, svz = sz - cz;
+  const dCenter = hasCone ? Math.hypot(svx, svy, svz) : rawDist;
   let viewWeight = 1;
   if (hasFwd) {
     let fDot = dirDot(fx, fy, fz, vx, vy, vz, rawDist);
     if (hasCone) {
-      const svx = sx - cx, svy = sy - cy, svz = sz - cz;
-      const cDot = dirDot(fx, fy, fz, svx, svy, svz, Math.hypot(svx, svy, svz));
+      const cDot = dirDot(fx, fy, fz, svx, svy, svz, dCenter);
       if (cDot > fDot) fDot = cDot;
     }
     const align = 0.5 + 0.5 * fDot;
     viewWeight = LOCAL_LIGHT_REAR_WEIGHT + (1 - LOCAL_LIGHT_REAR_WEIGHT) * align * align;
   }
-  return (intensity / (d * d + 1)) * viewWeight * (active ? hyst : 1);
+  const dEdge = rad > 0 ? Math.max(0, dCenter - rad) : 0;
+  const denom = rad > 0 ? dEdge * dEdge + 0.25 * d * d + 0.5 : d * d + 1;
+  return (Math.sqrt(intensity) / denom) * viewWeight * (active ? hyst : 1);
 }
 
 /**
- * Selects up to `maxCount` active local lights by inverse-distance intensity
- * with optional frustum sphere / tight spotlight-cone culling, forward camera-cone
- * weighting, `1.25x` sticky hysteresis, and ascending `id` tie-break.
+ * Selects up to `maxCount` active local lights by perceptual (`sqrt(intensity)`)
+ * lit-volume-aware proximity (`dEdge^2 + 0.25*d^2 + 0.5` when bounded, `d^2 + 1`
+ * when unbounded) with optional frustum sphere / tight spotlight-cone culling,
+ * forward camera-cone weighting, `1.25x` sticky hysteresis, and ascending `id` tie-break.
  */
 export function selectActiveLocalLights(
   candidates: readonly LocalLightCandidate[],

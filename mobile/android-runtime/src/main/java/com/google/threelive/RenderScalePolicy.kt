@@ -387,7 +387,8 @@ object RenderScalePolicy {
 
   /**
    * Selects up to [maxCount] active local punctual lights by inverse-distance intensity
-   * (`intensity / (max(0.1, d)^2 + 1)`) with `<= 1e-3` intensity culling, optional 6-plane
+   * perceptual (`sqrt(intensity)`) lit-volume-aware proximity (`dEdge^2 + 0.25*d^2 + 0.5`
+   * when bounded, `d^2 + 1` when unbounded) with `<= 1e-3` intensity culling, optional 6-plane
    * normalized frustum sphere / tight spotlight-cone culling, optional forward camera-cone
    * alignment weighting (`0.15 + 0.85 * (0.5 + 0.5 * dot)^2`), sticky hysteresis (`1.25x`
    * default), and deterministic ascending `id` tie-breaking.
@@ -486,6 +487,10 @@ object RenderScalePolicy {
       val vz = c.z - cz
       val rawDist = kotlin.math.sqrt(vx * vx + vy * vy + vz * vz)
       val dist = maxOf(0.1, rawDist)
+      val svx = sx - cx
+      val svy = sy - cy
+      val svz = sz - cz
+      val dCenter = if (hasCone) kotlin.math.sqrt(svx * svx + svy * svy + svz * svz) else rawDist
       var viewWeight = 1.0
       if (hasFwd) {
         var fDot =
@@ -495,22 +500,25 @@ object RenderScalePolicy {
             ((fx * vx + fy * vy + fz * vz) / rawDist).coerceIn(-1.0, 1.0)
           }
         if (hasCone) {
-          val svx = sx - cx
-          val svy = sy - cy
-          val svz = sz - cz
-          val sd = kotlin.math.sqrt(svx * svx + svy * svy + svz * svz)
           val cDot =
-            if (sd <= 1e-4) {
+            if (dCenter <= 1e-4) {
               1.0
             } else {
-              ((fx * svx + fy * svy + fz * svz) / sd).coerceIn(-1.0, 1.0)
+              ((fx * svx + fy * svy + fz * svz) / dCenter).coerceIn(-1.0, 1.0)
             }
           if (cDot > fDot) fDot = cDot
         }
         val align = 0.5 + 0.5 * fDot
         viewWeight = LOCAL_LIGHT_REAR_WEIGHT + (1.0 - LOCAL_LIGHT_REAR_WEIGHT) * align * align
       }
-      val base = (c.intensity / (dist * dist + 1.0)) * viewWeight
+      val denom =
+        if (rad > 0.0) {
+          val dEdge = maxOf(0.0, dCenter - rad)
+          dEdge * dEdge + 0.25 * dist * dist + 0.5
+        } else {
+          dist * dist + 1.0
+        }
+      val base = (kotlin.math.sqrt(c.intensity) / denom) * viewWeight
       scored.add(ScoredLocalShadowLight(c.id, true, if (c.isCurrentlyActive) base * hyst else base))
     }
     return scored

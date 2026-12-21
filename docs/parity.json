@@ -1454,17 +1454,17 @@
         "web": {
           "status": "supported",
           "test": "three-live/tests/p1_2_local_light_pool_test.ts",
-          "notes": "Zero-recompile fixed-identity LocalLightPool proxy pool (default 16 on auto/medium, 8 low, 24 high, unlimited ultra; clamped 0..128 or unlimited) preserving visible light.id sets for Three.js r187 LightsNode.customCacheKey while applying <= 1e-3 intensity culling, 6-plane frustum sphere / tight spotlight-cone culling, forward camera-cone weighting, 1.25x sticky hysteresis, and per-RENDER WebGPU AnalyticLightNode / nodeFrame refresh on slot mutation (zero same-frameId mirror/render flash). Shared select_active_local_lights_oriented contract in Rust compiler. The pool ships in three-live, three-live-full, three-live-webgpu, three-view.js, and the opt-in three-live/lighting plugin (installLocalLightPool); the lean three-live-viewer keeps authored lights until it loads (late load pools live viewers; viewer_slim_tier2_test.ts)."
+          "notes": "Zero-recompile fixed-identity LocalLightPool proxy pool (default 16 on auto/medium, 8 low, 24 high, unlimited ultra; clamped 0..128 or unlimited) preserving visible light.id sets for Three.js r187 LightsNode.customCacheKey while applying <= 1e-3 intensity culling, 6-plane frustum sphere / tight spotlight-cone culling, perceptual sqrt(intensity) + lit-volume-aware (dEdge) proximity scoring, forward camera-cone weighting, 1.25x sticky hysteresis, and per-RENDER WebGPU AnalyticLightNode / nodeFrame refresh on slot mutation (zero same-frameId mirror/render flash). Shared select_active_local_lights_oriented contract in Rust compiler. The pool ships in three-live, three-live-full, three-live-webgpu, three-view.js, and the opt-in three-live/lighting plugin (installLocalLightPool); the lean three-live-viewer keeps authored lights until it loads (late load pools live viewers; viewer_slim_tier2_test.ts)."
         },
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
-          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere / tight spotlight-cone cull, forward camera-cone weighting, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
+          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere / tight spotlight-cone cull, perceptual sqrt(intensity) + lit-volume-aware proximity scoring, forward camera-cone weighting, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt",
-          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere / tight spotlight-cone cull, forward camera-cone weighting, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
+          "notes": "RenderScalePolicy.clampMaxActiveLocalLights + selectActiveLocalLights (<= 1e-3 cull, 6-plane frustum sphere / tight spotlight-cone cull, perceptual sqrt(intensity) + lit-volume-aware proximity scoring, forward camera-cone weighting, 1.25x hysteresis) and XRLiveRuntimeSession.setMaxActiveLocalLights / clearMaxActiveLocalLightsOverride."
         }
       }
     },
