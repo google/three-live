@@ -1376,6 +1376,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private capturePendingResize = false;
   private pendingPixelRatioSync = false;
   private hasRenderedFrame = false;
+  private aoIntensityFactor = 1;
+  private aoRampLastMs = -1;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -2810,6 +2812,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.clearAdaptiveEffectLatches?.();
     const prevAqDpr = this.dynamicDprScale ?? 1.0;
     const prevAqMs = this.currentPacingFrameMs?.() ?? 0;
+    this.aoIntensityFactor = 1;
+    this.aoRampLastMs = -1;
     const aqReset = this.adaptiveQuality?.resetToFull(false);
     this.dynamicDprScale = 1.0;
     this.renderTimeEmaMs = 0;
@@ -4246,29 +4250,57 @@ export class ThreeJsView implements WebSceneRenderer {
         }
         // Screen-space AO (`ambient-occlusion`): multiplied into the scene
         // pass before contact shadows / outlines / bloom. Mono only.
-        if (!xrOverride && !this.stereoSBS && !this.xrSessionActive && aq.aoMode !== 'skip') {
-          const aoRan = Boolean(
-            reg.screenSpaceAO?.render({
-              viewer: this,
-              renderer: this.renderer,
-              scene: this.scene,
-              camera: renderCam,
-              width: dbW,
-              height: dbH,
-              ...(aq.aoMode === 'half' ? {forceHalfRes: true} : {}),
-            }),
-          );
+        if (!xrOverride && !this.stereoSBS && !this.xrSessionActive && reg.screenSpaceAO) {
+          const targetAo = aq.aoMode === 'skip' ? 0 : 1;
+          let aoFactor = 1;
+          let rampActive = false;
           if (!this.inCapture) {
-            const isHigh = this.getEffectiveAoQuality?.() === 'high';
-            if (aq.aoMode === 'full') {
-              this.hasObservedAoFull = Boolean(reg.screenSpaceAO);
-              this.hadAoEnabled = aoRan;
-              this.hadAoFullRes = aoRan && isHigh;
-            } else if (aoRan) {
-              this.hadAoEnabled = true;
-              if (isHigh) this.hadAoFullRes = true;
+            if (this.aoIntensityFactor !== targetAo) {
+              const step =
+                (this.aoRampLastMs >= 0
+                  ? Math.max(0, Math.min(100, renderSubmitT0 - this.aoRampLastMs))
+                  : 16) / 180;
+              this.aoIntensityFactor = targetAo
+                ? Math.min(1, this.aoIntensityFactor + step)
+                : Math.max(0, this.aoIntensityFactor - step);
+              this.aoRampLastMs = this.aoIntensityFactor === targetAo ? -1 : renderSubmitT0;
+              rampActive = this.aoIntensityFactor !== targetAo;
+            }
+            aoFactor = this.aoIntensityFactor;
+          }
+          if (aoFactor > 1e-3) {
+            const aoRan = Boolean(
+              reg.screenSpaceAO.render({
+                viewer: this,
+                renderer: this.renderer,
+                scene: this.scene,
+                camera: renderCam,
+                width: dbW,
+                height: dbH,
+                forceHalfRes: aq.aoMode === 'half',
+                resolutionScale:
+                  aq.aoMode === 'full' ? undefined : aq.aoMode === 'half' ? 0.5 : 0.25,
+                intensityScale: aoFactor < 1 ? aoFactor : undefined,
+              }),
+            );
+            if (!aoRan && rampActive) {
+              this.aoIntensityFactor = 1;
+              this.aoRampLastMs = -1;
+              rampActive = false;
+            }
+            if (!this.inCapture) {
+              const isHigh = this.getEffectiveAoQuality?.() === 'high';
+              if (aq.aoMode === 'full') {
+                this.hasObservedAoFull = Boolean(reg.screenSpaceAO);
+                this.hadAoEnabled = aoRan;
+                this.hadAoFullRes = aoRan && isHigh;
+              } else if (aoRan) {
+                this.hadAoEnabled = true;
+                if (isHigh) this.hadAoFullRes = true;
+              }
             }
           }
+          if (rampActive && !this.destroyed && !this.paused) this.requestRender();
         }
         this.contactShadow.render(
           this.renderer,

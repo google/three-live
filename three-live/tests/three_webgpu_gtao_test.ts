@@ -274,6 +274,24 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
     camera,
     width: 1920,
     height: 1080,
+    resolutionScale: 0.25,
+    intensityScale: 0.5,
+  });
+  check(
+    stQ.scenePass.getResolutionScale() === 0.25 &&
+      stQ.aoNode.resolutionScale === 0.25 &&
+      stQ.denoisePass?.getResolutionScale() === 0.25 &&
+      stQ.intensity.value === 0.5 &&
+      stQ.aoNode.samples.value === 16,
+    'F5c: resolutionScale=0.25 & intensityScale=0.5 scale WebGPU GTAO to quarter-res and half intensity without altering samples',
+  );
+  webgpuScreenSpaceAO.render({
+    viewer: qViewer,
+    renderer: fakeRenderer,
+    scene,
+    camera,
+    width: 1920,
+    height: 1080,
     forceHalfRes: false,
   });
   check(

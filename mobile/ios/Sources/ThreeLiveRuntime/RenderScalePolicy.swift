@@ -498,6 +498,7 @@ public struct XRLocalShadowLightCandidate: Sendable, Equatable {
 public enum AdaptiveAoMode: String, Sendable, Equatable {
   case full
   case half
+  case quarter
   case skip
 }
 
@@ -671,7 +672,7 @@ public struct AdaptiveQualityController: Sendable, Equatable {
     return AdaptiveQualityState(
       tier: clamped,
       dprScale: resolveTierDprScale(tier: clamped, baseDpr: baseDpr, minRenderScale: minRenderScale),
-      aoMode: .skip,
+      aoMode: clamped >= 4 ? .skip : .quarter,
       mirrorMode: .skip,
       skipBloom: true,
       pauseExposureMeter: true,

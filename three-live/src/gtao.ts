@@ -120,7 +120,7 @@ function disposeState(s: ViewerAOState): void {
 
 /** WebGL `GTAOPass` provider for {@link ScreenSpaceAOProvider}. */
 export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
-  render({viewer, renderer, scene, camera, width, height, forceHalfRes}) {
+  render({viewer, renderer, scene, camera, width, height, forceHalfRes, resolutionScale, intensityScale}) {
     const r = renderer as THREE.WebGLRenderer & {isWebGPURenderer?: boolean};
     if (!r || r.isWebGPURenderer || !scene || !camera) return false;
     const cfg = resolveScreenSpaceAOConfig(
@@ -136,9 +136,10 @@ export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
       }
       return false;
     }
-    const halfRes = cfg.halfRes || Boolean(forceHalfRes);
-    const w = Math.max(1, Math.round(halfRes ? width / 2 : width));
-    const h = Math.max(1, Math.round(halfRes ? height / 2 : height));
+    let reqScale = cfg.halfRes || forceHalfRes ? 0.5 : 1;
+    if (resolutionScale! > 0 && resolutionScale! < reqScale) reqScale = resolutionScale!;
+    const w = Math.max(1, Math.round(width * reqScale));
+    const h = Math.max(1, Math.round(height * reqScale));
     const cam = camera as THREE.Camera;
     const isPerspective = Boolean((cam as THREE.PerspectiveCamera).isPerspectiveCamera);
     if (s && (s.scene !== scene || s.camera !== cam || s.isPerspective !== isPerspective)) {
@@ -178,7 +179,8 @@ export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
       // Multiply the denoised AO into the frame that was just drawn.
       r.setRenderTarget(prevTarget);
       r.autoClear = false;
-      s.blend.uniforms['intensity'].value = cfg.intensity;
+      s.blend.uniforms['intensity'].value =
+        cfg.intensity * (intensityScale! >= 0 && intensityScale! < 1 ? intensityScale! : 1);
       s.blend.uniforms['tDiffuse'].value = s.pass.pdRenderTarget.texture;
       s.quad.render(r);
     } finally {

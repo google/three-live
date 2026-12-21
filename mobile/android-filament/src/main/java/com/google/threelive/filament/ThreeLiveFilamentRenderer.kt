@@ -664,7 +664,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         opts.enabled = false
         opts.bentNormals = false
       }
-      com.google.threelive.AdaptiveAoMode.HALF -> {
+      // Filament AmbientOcclusionOptions.resolution only accepts 0.5f or 1.0f.
+      com.google.threelive.AdaptiveAoMode.HALF,
+      com.google.threelive.AdaptiveAoMode.QUARTER -> {
         opts.resolution = 0.5f
       }
       com.google.threelive.AdaptiveAoMode.FULL -> {}
