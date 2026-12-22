@@ -133,7 +133,7 @@ html, body {
   flex: 0 0 176px;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 640px) and (min-height: 560px) {
   .studio-zero-state {
     width: 700px;
     padding: 26px 26px 24px;
