@@ -724,3 +724,213 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   // Ensure iOS uses deterministic JSON key sorting for patch prefix comparisons
   assert.match(iosSrc, /\.sortedKeys/, 'ios.swift stringifyJson must use .sortedKeys for deterministic patch prefix matching');
 });
+
+test('web.ts openPhotoAiSettings and savePhotoAiSettings keep Edit pane connected to Bridge', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-photo-settings-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({
+    projectDir,
+    model: 'model.glb',
+    runner: 'custom',
+    agentCmd: 'true',
+    agentLabel: 'Custom Agent',
+  });
+  let h = null;
+  try {
+    h = await createWebHostHarness();
+    h.state.set('backendMode', 'bridge');
+    h.state.set('bridgeUrl', srv.baseUrl);
+    h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    for (let i = 0; i < 60 && h.state.get('bridgeConnected') !== true; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(h.state.get('backendMode'), 'bridge');
+    assert.equal(h.state.get('bridgeConnected'), true);
+    assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
+    assert.equal(h.state.get('photoCanPhotoreal'), false);
+    assert.equal(h.state.get('photoAiState'), 'text-only');
+    assert.match(String(h.state.get('photoCapabilityReason')), /Edit pane uses Custom Agent/);
+
+    // Clicking Configure Image AI must NOT flip backendMode to 'direct'
+    h.state.set('photoOpen', true);
+    h.hosts['studio.openPhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoOpen'), false);
+    assert.equal(h.state.get('backendModalOpen'), true);
+    assert.equal(h.state.get('photoSettingsOpen'), true);
+    assert.equal(h.state.get('backendMode'), 'bridge');
+    assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
+
+    // Saving a dedicated Photo Image AI key enables Photoreal while Edit stays on Bridge
+    h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
+    h.state.set('photoApiKey', 'sk-photo-test');
+    h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('backendMode'), 'bridge');
+    assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
+    assert.equal(h.state.get('photoCanPhotoreal'), true);
+    assert.equal(h.state.get('photoAiState'), 'ready');
+    assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
+  } finally {
+    if (h) h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('Web, Android, and iOS host implementations maintain Photo Preview + separate Image AI parity', () => {
+  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+
+  for (const [label, src] of [
+    ['web.ts', webSrc],
+    ['android.kt', androidSrc],
+    ['ios.swift', iosSrc],
+  ]) {
+    assert.match(src, /photoBackendLabel/, `${label} must populate photoBackendLabel`);
+    assert.match(src, /photoSettingsOpen/, `${label} must toggle photoSettingsOpen without switching backendMode`);
+    assert.match(src, /studio\.savePhotoAiSettings/, `${label} must implement studio.savePhotoAiSettings`);
+    assert.match(src, /studio\.selectPhotoProvider/, `${label} must implement studio.selectPhotoProvider`);
+    assert.match(src, /photoStageW/, `${label} must compute photoStageW/photoStageH`);
+    assert.match(src, /photoCompact/, `${label} must compute photoCompact for full-screen mobile layout`);
+  }
+
+  // Web must use data:image/png;base64, URLs (not blob: URLs) for Aether <Image> reactive binding
+  assert.match(webSrc, /'data:image\/png;base64,'/, 'web.ts must bind raster data:image/png;base64, URLs for Photo Preview');
+  // Ensure openPhotoAiSettings never overwrites backendMode to direct
+  const openWebMatch = webSrc.match(/'studio\.openPhotoAiSettings':[\s\S]{0,400}/);
+  assert.ok(openWebMatch && !/write\('backendMode',\s*'direct'\)/.test(openWebMatch[0]), 'web.ts openPhotoAiSettings must not mutate backendMode');
+});
+
+test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, isolates custom directEndpoint, and fits landscape phones', async () => {
+  const TINY_PNG_B64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const TINY_PNG_BUF = Buffer.from(TINY_PNG_B64, 'base64');
+  const seenRequests = [];
+  const prevImage = globalThis.Image;
+  const prevFileReader = globalThis.FileReader;
+  let h = null;
+  try {
+    globalThis.Image = class MockImage {
+      constructor() {
+        this.naturalWidth = 1688;
+        this.naturalHeight = 780;
+        this.width = 1688;
+        this.height = 780;
+      }
+      set src(_v) {
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    globalThis.FileReader = class MockFileReader {
+      readAsDataURL() {
+        this.result = 'data:image/png;base64,' + TINY_PNG_B64;
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    h = await createWebHostHarness({
+      fetchWrapper: async (url, init, realFetch) => {
+        const urlStr = String(url);
+        if (urlStr.includes('generativelanguage.googleapis.com')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response(
+            JSON.stringify({
+              candidates: [{content: {parts: [{inlineData: {mimeType: 'image/png', data: TINY_PNG_B64}}]}}],
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}},
+          );
+        }
+        if (urlStr.includes('api.openai.com/v1/images/edits')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response(JSON.stringify({data: [{b64_json: TINY_PNG_B64}]}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        if (urlStr.includes('custom-llm.example')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response('should never send photoApiKey to custom-llm.example', {status: 500});
+        }
+        if (urlStr === 'mock://capture.png') {
+          return new Response(TINY_PNG_BUF, {status: 200, headers: {'Content-Type': 'image/png'}});
+        }
+        return realFetch(url, init);
+      },
+    });
+    const origCreateElement = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({drawImage() {}}),
+          toDataURL: () => 'data:image/png;base64,' + TINY_PNG_B64,
+        };
+      }
+      return origCreateElement(tag);
+    };
+    // Set landscape phone viewport 844x390
+    globalThis.window.innerWidth = 844;
+    globalThis.window.innerHeight = 390;
+
+    // 1) Direct OpenAI works even when photoProvider is '' or legacy 'gemini' with empty photoApiKey
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-direct-openai');
+    h.state.set('photoProvider', 'gemini');
+    h.state.set('photoApiKey', '');
+    h.hosts['studio.setBackendMode'].run({args: {mode: 'direct'}});
+    assert.equal(h.state.get('photoCanPhotoreal'), true);
+    assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
+
+    // Seed captured 3D photo via studio.onPhotoCaptured
+    await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://capture.png'}});
+    assert.match(String(h.state.get('photo3dDataUrl')), /^data:image\/png;base64,/);
+
+    // Verify landscape phone with AI controls active never overflows (390 - 228 = 162)
+    const stageH = parseInt(String(h.state.get('photoStageH')), 10);
+    assert.equal(h.state.get('photoCompact'), true);
+    assert.ok(stageH <= 162, `expected landscape phone stageH <= 162, got ${stageH}`);
+
+    // Render with reused Direct OpenAI key -> hits api.openai.com with sk-direct-openai
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
+    assert.equal(seenRequests[0].headers.Authorization, 'Bearer sk-direct-openai');
+
+    // 2) Edit uses openai-compatible with custom directEndpoint + dedicated Gemini photoApiKey
+    //    MUST NOT send x-goog-api-key to custom-llm.example!
+    seenRequests.length = 0;
+    h.state.set('directProvider', 'openai-compatible');
+    h.state.set('directEndpoint', 'https://custom-llm.example/v1/chat/completions');
+    h.state.set('directApiKey', 'sk-custom-edit');
+    h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'gemini'}});
+    h.state.set('photoApiKey', 'AIza-photo-secret');
+    h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoCanPhotoreal'), true);
+    assert.equal(h.state.get('photoBackendLabel'), 'Gemini · gemini-2.5-flash-image');
+
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(
+      seenRequests[0].url,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent',
+    );
+    assert.equal(seenRequests[0].headers['x-goog-api-key'], 'AIza-photo-secret');
+
+    // 3) Same custom directEndpoint + dedicated OpenAI photoApiKey -> hits api.openai.com, NEVER custom-llm.example
+    seenRequests.length = 0;
+    h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
+    h.state.set('photoApiKey', 'sk-photo-secret');
+    h.hosts['studio.savePhotoAiSettings'].run({});
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
+    assert.equal(seenRequests[0].headers.Authorization, 'Bearer sk-photo-secret');
+  } finally {
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
+    if (prevFileReader === undefined) delete globalThis.FileReader;
+    else globalThis.FileReader = prevFileReader;
+    if (h) h.cleanup();
+  }
+});

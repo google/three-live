@@ -45,3 +45,8 @@ html, body {
 .studio-split-handle {
   pointer-events: none;
 }
+
+.studio-photo-scrim {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}

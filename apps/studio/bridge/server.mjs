@@ -850,8 +850,19 @@ export function createBridgeServer(rawOptions = {}) {
   const photorealEndpoint = String(
     rawOptions.photorealEndpoint || fileConfig.photorealEndpoint || '',
   ).trim();
+  const photorealCmd = String(
+    rawOptions.photorealCmd || fileConfig.photorealCmd || process.env.STUDIO_PHOTOREAL_CMD || '',
+  ).trim();
+  const photorealLabel = String(
+    rawOptions.photorealLabel ||
+      fileConfig.photorealLabel ||
+      process.env.STUDIO_PHOTOREAL_LABEL ||
+      (photorealCmd
+        ? 'Custom Image AI'
+        : photorealModel || (photorealProvider ? DEFAULT_IMAGE_MODELS[photorealProvider] || photorealProvider : '')),
+  ).trim();
   const photorealEnabled = Boolean(
-    (photorealProvider === 'gemini' || photorealProvider === 'openai') && photorealApiKey,
+    photorealCmd || ((photorealProvider === 'gemini' || photorealProvider === 'openai') && photorealApiKey),
   );
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
   const rawCorsOrigin = rawOptions.corsOrigin || fileConfig.corsOrigin || null;
@@ -1318,6 +1329,13 @@ export function createBridgeServer(rawOptions = {}) {
       watch: watchEnabled,
       corsEnabled: allowedCorsOrigins.length > 0,
       capabilities,
+      photoreal: photorealEnabled
+        ? {
+            provider: photorealCmd ? 'custom' : photorealProvider,
+            model: photorealCmd ? '' : photorealModel,
+            label: photorealLabel,
+          }
+        : null,
       title,
     };
   }
@@ -2125,7 +2143,7 @@ export function createBridgeServer(rawOptions = {}) {
       if (!photorealEnabled) {
         throw new HttpError(
           501,
-          'Bridge photoreal rendering is not configured. Start with --photoreal-provider gemini|openai and STUDIO_PHOTOREAL_API_KEY, or use Direct API settings.',
+          'Bridge photoreal rendering is not configured. Start with --photoreal-provider gemini|openai and STUDIO_PHOTOREAL_API_KEY, --photoreal-cmd "<cmd>", or configure Image AI in Settings.',
         );
       }
       const raw = await readBody(req, 25 * 1024 * 1024);
@@ -2140,6 +2158,57 @@ export function createBridgeServer(rawOptions = {}) {
       const prompt = appendPhotoPromptTweak(parsed.prompt, parsed.tweak);
       if (!imageBase64) throw new HttpError(400, 'imageBase64 is required');
       if (!prompt) throw new HttpError(400, 'prompt is required');
+
+      if (photorealCmd) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-photoreal-'));
+        const inFile = path.join(tmpDir, 'input.png');
+        const outFile = path.join(tmpDir, 'output.png');
+        const promptFile = path.join(tmpDir, 'prompt.txt');
+        try {
+          fs.writeFileSync(inFile, Buffer.from(imageBase64, 'base64'));
+          fs.writeFileSync(promptFile, prompt, 'utf8');
+          const result = await runProcess(photorealCmd, [], {
+            cwd: projectDir,
+            shell: true,
+            stdin: prompt,
+            env: {
+              ...process.env,
+              STUDIO_PROJECT_DIR: projectDir,
+              STUDIO_PHOTO_IN_FILE: inFile,
+              STUDIO_PHOTO_OUT_FILE: outFile,
+              STUDIO_PHOTO_PROMPT_FILE: promptFile,
+              STUDIO_PHOTO_MIME_TYPE: mimeType,
+            },
+          });
+          if (result.code !== 0) {
+            const errDetail = (result.stderr || result.stdout || `exit code ${result.code}`).trim().slice(0, 280);
+            throw new HttpError(502, `Photoreal command failed: ${errDetail}`);
+          }
+          if (!fs.existsSync(outFile)) {
+            throw new HttpError(502, 'Photoreal command did not write STUDIO_PHOTO_OUT_FILE');
+          }
+          const outBuf = fs.readFileSync(outFile);
+          if (!outBuf.length) {
+            throw new HttpError(502, 'Photoreal command produced an empty image');
+          }
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              provider: 'custom',
+              model: photorealLabel,
+              mimeType: 'image/png',
+              imageBase64: outBuf.toString('base64'),
+            },
+            cHeaders,
+          );
+        } finally {
+          fs.rmSync(tmpDir, {recursive: true, force: true});
+        }
+        return;
+      }
+
       const model =
         String(parsed.model || '').trim() ||
         photorealModel ||

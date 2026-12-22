@@ -95,6 +95,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let suiteName = "com.google.threelive.studio"
   private let keychainService = "com.google.threelive.studio"
   private let keychainApiKeyAccount = "directApiKey"
+  private let keychainPhotoApiKeyAccount = "photoApiKey"
   private let defaultBridgeUrl = "http://127.0.0.1:4310"
   private let maxSelectedMeshes = 50
   private let maxLinkScriptBytes = 128 * 1024
@@ -186,8 +187,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     + "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, "
     + "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
   private let photorealTextOnlyReason =
-    "Current provider is text-only — Save/Share the PNG with the copied prompt, "
-    + "or connect a Gemini/OpenAI key in Settings for 1-click rendering."
+    "Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, "
+    + "or configure Image AI in Settings for 1-click rendering."
   private let photoMonths = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -202,6 +203,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var eventsGeneration = 0
   private var isRestoringVersion = false
   private var bridgeCapabilities: Set<String> = []
+  private var bridgePhotorealLabel = ""
   private var pendingEdit: PendingEdit?
   private var activeBridgePatchTask: Task<Result<[String: String], Error>, Never>?
   private var localPatchUndoDepth = 0
@@ -223,6 +225,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var loadedDemoSource = ""
   private var toastWorkItem: DispatchWorkItem?
   private var inMemoryApiKey = ""
+  private var inMemoryPhotoApiKey = ""
 
   private let defaults: UserDefaults
   private let httpSession: URLSession
@@ -267,6 +270,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let savedModel = prefString("directModel", "gemini-2.5-flash")
       let savedImageModel = prefString("directImageModel", "")
       let savedKey = readApiKey()
+      let savedPhotoProvider = normalizePhotoProvider(prefString("photoProvider", ""))
+      let savedPhotoImageModel = prefString("photoImageModel", "")
+      let savedPhotoApiKey = readPhotoApiKey()
       let savedSpeed = prefString("editSpeedMode", "auto")
       #if os(iOS)
         let arAvailable = "true"
@@ -286,6 +292,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directModel", value: savedModel)
         s.setState(key: "directImageModel", value: savedImageModel)
         s.setState(key: "directApiKey", value: savedKey)
+        s.setState(key: "photoProvider", value: savedPhotoProvider)
+        s.setState(key: "photoImageModel", value: savedPhotoImageModel)
+        s.setState(key: "photoApiKey", value: savedPhotoApiKey)
         s.setState(key: "editSpeedMode", value: savedSpeed)
         s.setState(key: "arAvailable", value: arAvailable)
         s.setState(key: "photoCanNativeShare", value: "true")
@@ -293,6 +302,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "solarTz", value: String(self.localTzOffsetHours()))
         s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 12.0)))
         updateBackendStatus(s)
+        syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
       }
       Task {
         let demos = self.loadDemoManifest()
@@ -412,6 +422,40 @@ private final class StudioHostRuntime: @unchecked Sendable {
         updateBackendStatus(s)
       }
       showToast(box, "Saved Direct API settings locally")
+      return nil
+    }
+
+    reg.register("studio.selectPhotoProvider") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let norm = normalizePhotoProvider(call.args["provider"] ?? "gemini")
+      let provider = norm.isEmpty ? "gemini" : norm
+      defaults.set(provider, forKey: "photoProvider")
+      postState(box) { [self] s in
+        s.setState(key: "photoProvider", value: provider)
+        s.setState(key: "photoImageModel", value: "")
+        updateBackendStatus(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.savePhotoAiSettings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let key = readStr(rawStore, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let model = readStr(rawStore, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let directProv = normalizeProvider(readStr(rawStore, "directProvider", "gemini"))
+      let rawProv = normalizePhotoProvider(readStr(rawStore, "photoProvider", ""))
+      let provider = key.isEmpty ? "" : (rawProv.isEmpty ? (directProv == "openai" ? "openai" : "gemini") : rawProv)
+      defaults.set(provider, forKey: "photoProvider")
+      defaults.set(model, forKey: "photoImageModel")
+      savePhotoApiKey(key)
+      // Preserve `backendMode` so saving Image AI settings never disrupts the Edit pane.
+      postState(box) { [self] s in
+        s.setState(key: "photoProvider", value: provider)
+        updateBackendStatus(s)
+      }
+      showToast(box, key.isEmpty ? "Cleared dedicated Photo Image AI key" : "Saved Photo Image AI settings locally")
       return nil
     }
 
@@ -1025,6 +1069,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let nextRev = readInt(rawStore, "photoCaptureRevision", 0) + 1
       postState(box) { [self] s in
         updateBackendStatus(s)
+        syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
         s.setState(key: "photoOpen", value: "true")
         s.setState(key: "photoBusy", value: "true")
         s.setState(key: "photoRendering", value: "false")
@@ -1101,10 +1146,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
             mood: mood,
             visibleNames: namesForPrompt
           )
-          postState(box) { s in
+          postState(box) { [self] s in
             s.setState(key: "photo3dDataUrl", value: previewDataUrl)
             s.setState(key: "photoWidth", value: String(width))
             s.setState(key: "photoHeight", value: String(height))
+            syncPhotoStageLayoutOnMain(s, photoWidth: width, photoHeight: height)
             s.setState(key: "photoScenePrompt", value: scenePrompt)
             s.setState(key: "photoCanNativeShare", value: "true")
             s.setState(key: "photoBusy", value: "false")
@@ -1120,6 +1166,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
     reg.register("studio.photorealRender") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
+      if readBool(rawStore, "photoRendering", false) { return nil }
       let box = StoreBox(rawStore)
       let uploadB64 = lock.withLock { photo3dUploadB64 }
       guard !uploadB64.isEmpty else {
@@ -1130,7 +1177,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard cap.canPhotoreal else {
         showToast(
           box,
-          cap.reason.isEmpty ? "Connect a Gemini or OpenAI API key to render photoreal photos" : cap.reason
+          cap.reason.isEmpty ? "Configure an Image AI key in Settings to render photoreal photos" : cap.reason
         )
         return nil
       }
@@ -1256,9 +1303,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.openPhotoAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      // Preserve active `backendMode` (Edit pane) and open the dedicated Photoreal Image AI section.
       postState(box) { [self] s in
         s.setState(key: "photoOpen", value: "false")
-        s.setState(key: "backendMode", value: "direct")
+        s.setState(key: "photoSettingsOpen", value: "true")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
       }
@@ -1297,6 +1345,40 @@ private final class StudioHostRuntime: @unchecked Sendable {
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: keychainService,
       kSecAttrAccount as String: keychainApiKeyAccount,
+    ]
+    SecItemDelete(baseQuery as CFDictionary)
+    guard !key.isEmpty, let data = key.data(using: .utf8) else { return }
+    var addQuery = baseQuery
+    addQuery[kSecValueData as String] = data
+    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    _ = SecItemAdd(addQuery as CFDictionary, nil)
+  }
+
+  private func readPhotoApiKey() -> String {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: keychainService,
+      kSecAttrAccount as String: keychainPhotoApiKeyAccount,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    if status == errSecSuccess, let data = item as? Data,
+      let str = String(data: data, encoding: .utf8)
+    {
+      lock.withLock { inMemoryPhotoApiKey = str }
+      return str
+    }
+    return lock.withLock { inMemoryPhotoApiKey }
+  }
+
+  private func savePhotoApiKey(_ key: String) {
+    lock.withLock { inMemoryPhotoApiKey = key }
+    let baseQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: keychainService,
+      kSecAttrAccount as String: keychainPhotoApiKeyAccount,
     ]
     SecItemDelete(baseQuery as CFDictionary)
     guard !key.isEmpty, let data = key.data(using: .utf8) else { return }
@@ -1740,43 +1822,164 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let state: String
     let reason: String
     let provider: String
+    let model: String
+    let backendLabel: String
+  }
+
+  private func normalizePhotoProvider(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s == "gemini" || s == "openai" { return s }
+    return ""
+  }
+
+  private func resolvePhotoDirectCredentials(_ store: StateStore, provider: String) -> (apiKey: String, imageModel: String, allowDirectEndpoint: Bool) {
+    let dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let dKey = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let dImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
+    let pKey = readStr(store, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let pImgModel = readStr(store, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let usingDedicatedKey = !pKey.isEmpty && (pProv.isEmpty || pProv == provider)
+    let effKey = usingDedicatedKey ? pKey : (dProv == provider ? dKey : "")
+    let defaultModel = provider == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
+    let applyDedicatedModel = pProv.isEmpty || pProv == provider
+    let effModel = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (dProv == provider && !dImgModel.isEmpty ? dImgModel : defaultModel)
+    return (effKey, effModel, !usingDedicatedKey && dProv == provider)
+  }
+
+  private func currentViewportPointsOnMain() -> (width: Double, height: Double) {
+    #if canImport(UIKit)
+      return MainActor.assumeIsolated {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let bounds =
+          scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.bounds
+          ?? scenes.flatMap(\.windows).first?.bounds
+          ?? UIScreen.main.bounds
+        return (Double(bounds.width), Double(bounds.height))
+      }
+    #elseif canImport(AppKit)
+      return MainActor.assumeIsolated {
+        let size = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
+        return (Double(size.width), Double(size.height))
+      }
+    #else
+      return (390.0, 844.0)
+    #endif
+  }
+
+  private func syncPhotoStageLayoutOnMain(_ store: StateStore, photoWidth: Int, photoHeight: Int) {
+    let vp = currentViewportPointsOnMain()
+    let vw = vp.width > 0 ? vp.width : 390.0
+    let vh = vp.height > 0 ? vp.height : 844.0
+    let compact = vw < 640.0 || vh < 560.0
+    let pw = photoWidth > 0 ? Double(photoWidth) : vw
+    let ph = photoHeight > 0 ? Double(photoHeight) : vh
+    let aspect = max(0.25, min(4.0, pw / ph))
+    let hasAi = readBool(store, "photoCanPhotoreal", false)
+    let chromeH = compact ? (hasAi ? 228.0 : 176.0) : (hasAi ? 224.0 : 174.0)
+    let availW = compact ? max(120.0, floor(vw - 20.0)) : max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))
+    var stageW = availW
+    var stageH = stageW / aspect
+    if stageH > availH {
+      stageH = availH
+      stageW = stageH * aspect
+    }
+    let minStage = compact ? 80 : 160
+    let finalW = max(minStage, min(Int(availW), Int(stageW.rounded())))
+    let finalH = max(minStage, min(Int(availH), Int(stageH.rounded())))
+    let modalW = compact ? Int(vw.rounded()) : max(540, min(Int(floor(vw * 0.92)), finalW + 44))
+    store.setState(key: "photoStageW", value: "\(finalW)px")
+    store.setState(key: "photoStageH", value: "\(finalH)px")
+    store.setState(key: "photoModalW", value: "\(modalW)px")
+    store.setState(key: "photoCompact", value: compact ? "true" : "false")
   }
 
   private func resolvePhotoCapability(_ store: StateStore) -> PhotoCapability {
     let mode = readStr(store, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let connected = readBool(store, "bridgeConnected", false)
-    if mode == "direct" {
-      let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-      let def = providerDefault(for: provider)
-      let configured = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let endpoint = configured.isEmpty ? def.endpoint : configured
-      let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if (provider == "gemini" || provider == "openai") && !key.isEmpty {
-        return PhotoCapability(canPhotoreal: true, state: "ready", reason: "", provider: provider)
-      }
-      if (provider == "anthropic" && !key.isEmpty) || (provider == "openai-compatible" && !endpoint.isEmpty) {
+    let editAgent = readStr(store, "bridgeAgent", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let dDef = providerDefault(for: dProv)
+    let configuredEp = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let endpoint = configuredEp.isEmpty ? dDef.endpoint : configuredEp
+    let dKey = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let dImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
+    let pKey = readStr(store, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let pImgModel = readStr(store, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let (caps, bridgeLabel) = lock.withLock { (bridgeCapabilities, bridgePhotorealLabel) }
+
+    if mode == "bridge" && connected && caps.contains("photoreal") {
+      return PhotoCapability(
+        canPhotoreal: true,
+        state: "ready",
+        reason: "",
+        provider: "bridge",
+        model: bridgeLabel,
+        backendLabel: bridgeLabel.isEmpty ? "Bridge Photoreal" : "Bridge · \(bridgeLabel)"
+      )
+    }
+
+    if mode != "offline" {
+      if !pKey.isEmpty {
+        let effProv = !pProv.isEmpty ? pProv : ((dProv == "gemini" || dProv == "openai") ? dProv : "gemini")
+        let defaultModel = effProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
+        let model = !pImgModel.isEmpty ? pImgModel : ((effProv == dProv && !dImgModel.isEmpty) ? dImgModel : defaultModel)
+        let provName = effProv == "openai" ? "OpenAI" : "Gemini"
         return PhotoCapability(
-          canPhotoreal: false,
-          state: "text-only",
-          reason: photorealTextOnlyReason,
-          provider: provider
+          canPhotoreal: true,
+          state: "ready",
+          reason: "",
+          provider: effProv,
+          model: model,
+          backendLabel: "\(provName) · \(model)"
         )
       }
-      return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: provider)
-    }
-    if mode == "bridge" && connected {
-      let caps = lock.withLock { bridgeCapabilities }
-      if caps.contains("photoreal") {
-        return PhotoCapability(canPhotoreal: true, state: "ready", reason: "", provider: "bridge")
+      if (dProv == "gemini" || dProv == "openai") && !dKey.isEmpty {
+        let defaultModel = dProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
+        let applyDedicatedModel = pProv.isEmpty || pProv == dProv
+        let model = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (!dImgModel.isEmpty ? dImgModel : defaultModel)
+        let provName = dProv == "openai" ? "OpenAI" : "Gemini"
+        return PhotoCapability(
+          canPhotoreal: true,
+          state: "ready",
+          reason: "",
+          provider: dProv,
+          model: model,
+          backendLabel: "\(provName) · \(model)"
+        )
       }
+    }
+
+    if mode == "bridge" && connected {
+      let agentName = editAgent.isEmpty ? "Studio Bridge" : editAgent
       return PhotoCapability(
         canPhotoreal: false,
         state: "text-only",
-        reason: photorealTextOnlyReason,
-        provider: "bridge"
+        reason: "Edit pane uses \(agentName) (3D code edits, not image generation) — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
+        provider: "bridge",
+        model: "",
+        backendLabel: ""
       )
     }
-    return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: "")
+
+    if mode == "direct" {
+      if (dProv == "anthropic" && !dKey.isEmpty) || (dProv == "openai-compatible" && !endpoint.isEmpty) {
+        let label = dProv == "anthropic" ? "Anthropic" : "Custom"
+        return PhotoCapability(
+          canPhotoreal: false,
+          state: "text-only",
+          reason: "Edit provider (\(label)) is text-only — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
+          provider: dProv,
+          model: "",
+          backendLabel: ""
+        )
+      }
+      return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: dProv, model: "", backendLabel: "")
+    }
+
+    return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: "", model: "", backendLabel: "")
   }
 
   private func updateBackendStatus(_ store: StateStore) {
@@ -1813,7 +2016,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let cap = resolvePhotoCapability(store)
     store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
     store.setState(key: "photoAiState", value: cap.state)
+    store.setState(key: "photoBackendLabel", value: cap.backendLabel)
     store.setState(key: "photoCapabilityReason", value: cap.reason)
+    if readBool(store, "photoOpen", false) {
+      syncPhotoStageLayoutOnMain(
+        store,
+        photoWidth: readInt(store, "photoWidth", 0),
+        photoHeight: readInt(store, "photoHeight", 0)
+      )
+    }
   }
 
   private func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
@@ -1997,7 +2208,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
           ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty }
       )
-      lock.withLock { bridgeCapabilities = caps }
+      let photoMeta = health["photoreal"] as? [String: Any]
+      let pLabel = jsonString(photoMeta?["label"], jsonString(photoMeta?["model"], jsonString(photoMeta?["provider"])))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      lock.withLock {
+        bridgeCapabilities = caps
+        bridgePhotorealLabel = pLabel
+      }
       let liveWatch = jsonBool(health["watch"]) || caps.contains("live-watch")
       let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
       let runner = jsonString(health["runner"], "none")
@@ -2025,7 +2242,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
     } catch {
       stopProjectEvents()
-      lock.withLock { bridgeCapabilities = [] }
+      lock.withLock {
+        bridgeCapabilities = []
+        bridgePhotorealLabel = ""
+      }
       let msg = error.localizedDescription
       postState(box) { [self] s in
         s.setState(key: "bridgeConnected", value: "false")
@@ -3853,10 +4073,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   #endif
 
-  private func resolveGeminiImageEndpoint(_ store: StateStore) -> String {
-    let rawModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let model = rawModel.isEmpty ? defaultGeminiImageModel : rawModel
-    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+  private func resolveGeminiImageEndpoint(
+    _ store: StateStore,
+    modelOverride: String = "",
+    allowDirectEndpoint: Bool = false
+  ) -> String {
+    let creds = resolvePhotoDirectCredentials(store, provider: "gemini")
+    let model = modelOverride.isEmpty ? creds.imageModel : modelOverride
+    let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
     if custom.lowercased().contains(":generatecontent") { return custom }
     if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
       let port = u.port.map { ":\($0)" } ?? ""
@@ -3865,8 +4089,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return "https://generativelanguage.googleapis.com/v1beta/models/\(encodePathSegment(model)):generateContent"
   }
 
-  private func resolveOpenAiImageEditEndpoint(_ store: StateStore) -> String {
-    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+  private func resolveOpenAiImageEditEndpoint(_ store: StateStore, allowDirectEndpoint: Bool = false) -> String {
+    let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
     if custom.lowercased().contains("/images/edits") { return custom }
     if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
       let port = u.port.map { ":\($0)" } ?? ""
@@ -3880,9 +4104,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
     uploadB64: String,
     fullPrompt: String
   ) async throws -> Data {
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let creds = resolvePhotoDirectCredentials(store, provider: "gemini")
+    let key = creds.apiKey
     guard !key.isEmpty else { throw StudioError("Gemini API key required") }
-    let url = resolveGeminiImageEndpoint(store)
+    let url = resolveGeminiImageEndpoint(
+      store,
+      modelOverride: creds.imageModel,
+      allowDirectEndpoint: creds.allowDirectEndpoint
+    )
     guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
     let payload: [String: Any] = [
       "contents": [
@@ -3931,12 +4160,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
     uploadB64: String,
     fullPrompt: String
   ) async throws -> Data {
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let creds = resolvePhotoDirectCredentials(store, provider: "openai")
+    let key = creds.apiKey
     guard !key.isEmpty else { throw StudioError("OpenAI API key required") }
-    let url = resolveOpenAiImageEditEndpoint(store)
+    let url = resolveOpenAiImageEditEndpoint(store, allowDirectEndpoint: creds.allowDirectEndpoint)
     guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
-    let rawModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let model = rawModel.isEmpty ? defaultOpenAiImageModel : rawModel
+    let model = creds.imageModel
     guard let imageBytes = Data(base64Encoded: uploadB64) else {
       throw StudioError("Invalid base64 capture")
     }
