@@ -1377,3 +1377,68 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   assert.ok(iosSrc.includes('COMPRESSION_ZLIB'), 'iOS studio.shareLink must use deflate-raw COMPRESSION_ZLIB');
   assert.ok(iosSrc.includes('"z:\\(deflated)"'), 'iOS studio.shareLink must emit z: prefix');
 });
+
+test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and index.tsx', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ao-parity-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  fs.writeFileSync(
+    path.join(projectDir, 'studio.json'),
+    JSON.stringify({
+      title: 'AO House',
+      viewer: {
+        ambientOcclusion: 'gtao',
+        ambientOcclusionIntensity: 0.85,
+        ambientOcclusionRadius: '0.35m',
+        ambientOcclusionQuality: 'high',
+      },
+    }),
+  );
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  let h = null;
+  try {
+    h = await createWebHostHarness();
+    await h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    await waitFor(() => h.state.get('bridgeConnected') === true && h.state.get('activeVersionId') === 'v1');
+    // Deferred while model has not yet finished loading on Web.
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'off');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '');
+
+    await h.hosts['studio.onSceneLoaded'].run({args: {}});
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao');
+    assert.equal(h.state.get('viewAmbientOcclusionIntensity'), '0.85');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '0.35');
+    assert.equal(h.state.get('viewAmbientOcclusionQuality'), 'high');
+
+    await h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'off');
+    assert.equal(h.state.get('viewAmbientOcclusionIntensity'), '');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '');
+    assert.equal(h.state.get('viewAmbientOcclusionQuality'), 'auto');
+  } finally {
+    if (h) h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+
+  const indexSrc = fs.readFileSync(path.resolve(WEB_HOST_PATH, '../..', 'index.tsx'), 'utf8');
+  for (const prop of [
+    'ambientOcclusion={viewAmbientOcclusion}',
+    'ambientOcclusionIntensity={viewAmbientOcclusionIntensity}',
+    'ambientOcclusionRadius={viewAmbientOcclusionRadius}',
+    'ambientOcclusionQuality={viewAmbientOcclusionQuality}',
+  ]) {
+    assert.ok(indexSrc.includes(prop), `index.tsx must bind ${prop}`);
+  }
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of [
+      'viewAmbientOcclusion',
+      'viewAmbientOcclusionIntensity',
+      'viewAmbientOcclusionRadius',
+      'viewAmbientOcclusionQuality',
+      'ambientOcclusionRadius',
+    ]) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must wire ${token}`);
+    }
+  }
+});

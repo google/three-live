@@ -50,7 +50,12 @@ check(parseAmbientOcclusionMode('nonsense') === 'off', 'unknown mode -> off');
   check(on.enabled && on.quality === 'medium' && on.halfRes, 'gtao enabled even on low-power; medium = half-res (matches Filament)');
   check(
     Math.abs(on.radius - autoAmbientOcclusionRadius(5)) < 1e-9 && Math.abs(on.radius - 0.4) < 1e-9,
-    'auto radius = clamp(0.08 * sceneRadius, 0.05, 1.5)',
+    'auto radius = clamp(0.08 * sceneRadius, 0.05, 0.5)',
+  );
+  check(
+    Math.abs(autoAmbientOcclusionRadius(20) - 0.5) < 1e-9 &&
+      Math.abs(autoAmbientOcclusionRadius(0.2) - 0.05) < 1e-9,
+    'auto radius caps large architectural scenes at 0.5m and floors tiny scenes at 0.05m',
   );
   check(on.thickness === on.radius, 'occluder thickness tracks radius (no silhouette halos)');
   const autoDesk = resolveScreenSpaceAOConfig(host({'ambient-occlusion': 'auto'}), 5, {lowPower: false});

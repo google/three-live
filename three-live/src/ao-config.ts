@@ -91,10 +91,10 @@ export function parseAmbientOcclusionMode(
   return raw != null && v === '' ? 'gtao' : 'off';
 }
 
-/** Default radius: `clamp(0.08 * sceneRadius, 0.05, 1.5)` meters. */
+/** Default radius: `clamp(0.08 * sceneRadius, 0.05, 0.5)` meters. */
 export function autoAmbientOcclusionRadius(sceneRadius: number): number {
   const r = Number.isFinite(sceneRadius) && sceneRadius > 0 ? sceneRadius : 1;
-  return Math.min(1.5, Math.max(0.05, 0.08 * r));
+  return Math.min(0.5, Math.max(0.05, 0.08 * r));
 }
 
 function prefersLowPower(): boolean {

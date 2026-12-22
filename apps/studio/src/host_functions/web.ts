@@ -227,6 +227,33 @@ function cancelSafetyReveal() {
   }
 }
 
+function normalizeViewerAmbientOcclusion(cfg, includeHeavy) {
+  if (!includeHeavy || !cfg || typeof cfg !== 'object') {
+    return {mode: 'off', intensity: '', radius: '', quality: 'auto'};
+  }
+  const rawMode = String(cfg.ambientOcclusion ?? '').trim().toLowerCase();
+  const mode =
+    rawMode === 'gtao' || rawMode === 'bake' || rawMode === 'auto' || rawMode === 'off'
+      ? rawMode
+      : 'off';
+  const rawInt =
+    cfg.ambientOcclusionIntensity === undefined ||
+    cfg.ambientOcclusionIntensity === null ||
+    cfg.ambientOcclusionIntensity === '' ||
+    typeof cfg.ambientOcclusionIntensity === 'boolean'
+      ? NaN
+      : Number(cfg.ambientOcclusionIntensity);
+  const intensity = Number.isFinite(rawInt) ? String(Math.max(0, Math.min(2, rawInt))) : '';
+  const rawRadStr = String(cfg.ambientOcclusionRadius ?? '').trim().toLowerCase();
+  const rawRad =
+    !rawRadStr || rawRadStr === 'auto' ? NaN : Number(rawRadStr.replace(/m$/, ''));
+  const radius =
+    Number.isFinite(rawRad) && rawRad > 0 ? String(Math.max(0.05, Math.min(10, rawRad))) : '';
+  const rawQ = String(cfg.ambientOcclusionQuality ?? '').trim().toLowerCase();
+  const quality = rawQ === 'low' || rawQ === 'medium' || rawQ === 'high' ? rawQ : 'auto';
+  return {mode, intensity, radius, quality};
+}
+
 function applyViewerAttrs(viewer, el, includeHeavy) {
   const target = el || viewportElement();
   if (!target) return;
@@ -299,6 +326,13 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
       removeAttrIfPresent(target, attr);
     }
   }
+  const nextAo = normalizeViewerAmbientOcclusion(cfg, includeHeavy);
+  batch(() => {
+    write('viewAmbientOcclusion', nextAo.mode);
+    write('viewAmbientOcclusionIntensity', nextAo.intensity);
+    write('viewAmbientOcclusionRadius', nextAo.radius);
+    write('viewAmbientOcclusionQuality', nextAo.quality);
+  });
   if (!userTouchedView) {
     const nextExp =
       cfg && typeof cfg.exposure === 'number' && Number.isFinite(cfg.exposure)
@@ -380,6 +414,10 @@ function resetViewState(reapplyConfig) {
   userTouchedView = false;
   batch(() => {
     write('autoRotate', false);
+    write('viewAmbientOcclusion', 'off');
+    write('viewAmbientOcclusionIntensity', '');
+    write('viewAmbientOcclusionRadius', '');
+    write('viewAmbientOcclusionQuality', 'auto');
     write('explode', 0);
     write('explodeLabel', '0%');
     write('sectionAxis', 'none');

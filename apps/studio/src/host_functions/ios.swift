@@ -2774,6 +2774,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoSource = ""
       }
       if !preserveView { resetViewState(s) }
+      let viewerCfg = project["viewer"] as? [String: Any]
+      if !preserveView || viewerCfg != nil {
+        applyViewerAmbientOcclusion(s, viewer: viewerCfg)
+      }
 
       let effectiveTitle = title.isEmpty ? "Three-Live Studio" : title
       s.setState(key: "title", value: effectiveTitle)
@@ -4067,8 +4071,53 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private func applyViewerAmbientOcclusion(_ s: StateStore, viewer: [String: Any]?) {
+    let rawMode = jsonString(viewer?["ambientOcclusion"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let mode = (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") ? rawMode : "off"
+    let rawInt = viewer?["ambientOcclusionIntensity"]
+    let intVal: Double?
+    if let n = rawInt as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+      intVal = n.doubleValue.isFinite ? n.doubleValue : nil
+    } else if let str = rawInt as? String, let d = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite {
+      intVal = d
+    } else {
+      intVal = nil
+    }
+    let intensity = intVal.map { String(max(0.0, min(2.0, $0))) } ?? ""
+    let rawRad = viewer?["ambientOcclusionRadius"]
+    let radVal: Double?
+    if let n = rawRad as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+      radVal = (n.doubleValue.isFinite && n.doubleValue > 0) ? n.doubleValue : nil
+    } else if let str = rawRad as? String {
+      let t = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if t.isEmpty || t == "auto" {
+        radVal = nil
+      } else {
+        let stripped = t.hasSuffix("m") ? String(t.dropLast()) : t
+        if let d = Double(stripped), d.isFinite, d > 0 {
+          radVal = d
+        } else {
+          radVal = nil
+        }
+      }
+    } else {
+      radVal = nil
+    }
+    let radius = radVal.map { String(max(0.05, min(10.0, $0))) } ?? ""
+    let rawQ = jsonString(viewer?["ambientOcclusionQuality"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let quality = (rawQ == "low" || rawQ == "medium" || rawQ == "high") ? rawQ : "auto"
+    s.setState(key: "viewAmbientOcclusion", value: mode)
+    s.setState(key: "viewAmbientOcclusionIntensity", value: intensity)
+    s.setState(key: "viewAmbientOcclusionRadius", value: radius)
+    s.setState(key: "viewAmbientOcclusionQuality", value: quality)
+  }
+
   private func resetViewState(_ s: StateStore) {
     s.setState(key: "autoRotate", value: "false")
+    s.setState(key: "viewAmbientOcclusion", value: "off")
+    s.setState(key: "viewAmbientOcclusionIntensity", value: "")
+    s.setState(key: "viewAmbientOcclusionRadius", value: "")
+    s.setState(key: "viewAmbientOcclusionQuality", value: "auto")
     s.setState(key: "viewExposure", value: "1.0")
     s.setState(key: "viewExposureLabel", value: "1.00")
     s.setState(key: "viewToneMapping", value: "neutral")
