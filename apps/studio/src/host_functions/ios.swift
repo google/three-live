@@ -419,9 +419,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { [self] s in
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
+        s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
-        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
-          s.setState(key: "backendModalOpen", value: "false")
+        if readBool(s, "photoOpen", false) {
+          if readBool(s, "photoCanPhotoreal", false) {
+            s.setState(key: "backendModalOpen", value: "false")
+          }
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
       }
       showToast(box, "Saved Direct API settings locally")
@@ -456,9 +460,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       // Preserve `backendMode` so saving Image AI settings never disrupts the Edit pane.
       postState(box) { [self] s in
         s.setState(key: "photoProvider", value: provider)
+        s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
-        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
-          s.setState(key: "backendModalOpen", value: "false")
+        if readBool(s, "photoOpen", false) {
+          if readBool(s, "photoCanPhotoreal", false) {
+            s.setState(key: "backendModalOpen", value: "false")
+          }
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
       }
       showToast(box, key.isEmpty ? "Cleared dedicated Photo Image AI key" : "Saved Photo Image AI settings locally")
@@ -1163,6 +1171,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoOpen", value: "true")
         s.setState(key: "photoBusy", value: "true")
         s.setState(key: "photoRendering", value: "false")
+        s.setState(key: "photoError", value: "")
         s.setState(key: "photoViewMode", value: "3d")
         s.setState(key: "photoSplitPct", value: "50")
         s.setState(key: "photoRealDataUrl", value: "")
@@ -1309,6 +1318,61 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       return nil
     }
+
+    reg.register("studio.dismissPhotoError") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      postState(box) { [self] s in
+        s.setState(key: "photoError", value: "")
+        if readBool(s, "photoOpen", false) {
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+        }
+      }
+      return nil
+    }
+  }
+
+  private func formatPhotorealError(_ raw: String?) -> String {
+    var detail = (raw ?? "")
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    for prefix in [
+      "^(?:Photoreal render failed:\\s*)+",
+      "^(?:Photoreal command failed:\\s*)+",
+      "^(?:Photoreal agent reported failure:\\s*)+",
+    ] {
+      detail = detail.replacingOccurrences(
+        of: prefix, with: "", options: [.regularExpression, .caseInsensitive]
+      )
+    }
+    detail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+    if detail.isEmpty {
+      return "Photoreal render failed. Retry or check your backend in AI Settings."
+    }
+    if detail.count > 200 {
+      detail = String(detail.prefix(197)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+    let low = detail.lowercased()
+    func matches(_ pattern: String) -> Bool {
+      low.range(of: pattern, options: .regularExpression) != nil
+    }
+    let hint: String
+    if matches("\\b503\\b|no capacity|overloaded|unavailable|temporarily busy|try again later") {
+      hint = "Image backend is temporarily busy. Retry shortly or switch backends in AI Settings."
+    } else if matches("\\b429\\b|rate limit|quota|resource exhausted") {
+      hint = "Image backend rate limit or quota reached. Retry shortly or switch backends in AI Settings."
+    } else if matches("\\b401\\b|\\b403\\b|unauthorized|forbidden|invalid api key|api key not valid|authentication") {
+      hint = "Image AI authentication failed. Check your API key in AI Settings."
+    } else if matches("\\b501\\b|not configured") {
+      hint = "Photoreal rendering is not configured. Connect an image backend in AI Settings."
+    } else if matches("timed out|timeout|\\b504\\b|\\b408\\b|exit code 124") {
+      hint = "Photoreal render timed out. Retry or switch backends in AI Settings."
+    } else if matches("failed to fetch|networkerror|econnrefused|unreachable|could not connect|offline") {
+      hint = "Could not reach the image backend. Check your connection or AI Settings."
+    } else {
+      return "Photoreal render failed: \(detail)"
+    }
+    return "\(hint) (\(detail))"
   }
 
   private func runPhotorealRender(_ box: StoreBox, promptOverride: String?, tweakOverride: String?) {
@@ -1341,7 +1405,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       photoRenderGen += 1
       return photoRenderGen
     }
-    postState(box) { s in s.setState(key: "photoRendering", value: "true") }
+    postState(box) { [self] s in
+      s.setState(key: "photoRendering", value: "true")
+      s.setState(key: "photoError", value: "")
+      if readBool(s, "photoOpen", false) {
+        syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+      }
+    }
     Task { [self] in
       do {
         let rawImgData: Data
@@ -1386,6 +1456,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "photoViewMode", value: "split")
           s.setState(key: "photoSplitPct", value: "50")
           s.setState(key: "photoRendering", value: "false")
+          s.setState(key: "photoError", value: "")
           syncPhotoStageLayoutOnMain(
             s,
             photoWidth: readInt(s, "photoWidth", 0),
@@ -1395,8 +1466,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
         showToast(box, "Photoreal render ready")
       } catch {
         guard lock.withLock({ photoRenderGen }) == gen else { return }
-        postState(box) { s in s.setState(key: "photoRendering", value: "false") }
-        showToast(box, "Photoreal render failed: \(error.localizedDescription)")
+        let friendly = formatPhotorealError(error.localizedDescription)
+        postState(box) { [self] s in
+          s.setState(key: "photoRendering", value: "false")
+          s.setState(key: "photoError", value: friendly)
+          if readBool(s, "photoOpen", false) {
+            syncPhotoStageLayoutOnMain(
+              s,
+              photoWidth: readInt(s, "photoWidth", 0),
+              photoHeight: readInt(s, "photoHeight", 0)
+            )
+          } else {
+            showToast(box, friendly)
+          }
+        }
       }
     }
   }
@@ -1962,7 +2045,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let pw = photoWidth > 0 ? Double(photoWidth) : vw
     let ph = photoHeight > 0 ? Double(photoHeight) : vh
     let aspect = max(0.25, min(4.0, pw / ph))
-    let hasExtraRow = !readStr(store, "photoRealDataUrl", "").isEmpty
+    let hasExtraRow =
+      !readStr(store, "photoRealDataUrl", "").isEmpty || !readStr(store, "photoError", "").isEmpty
     let chromeH = compact ? (hasExtraRow ? 184.0 : 124.0) : (hasExtraRow ? 188.0 : 128.0)
     let availW = compact ? max(120.0, floor(vw - 24.0)) : max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))

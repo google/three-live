@@ -292,6 +292,7 @@ export default function StudioApp() {
   const [photoOpen, setPhotoOpen] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoRendering, setPhotoRendering] = useState(false);
+  const [photoError, setPhotoError] = useState('');
   const [photoViewMode, setPhotoViewMode] = useState('3d');
   const [photoSplitPct, setPhotoSplitPct] = useState(50);
   const [photo3dDataUrl, setPhoto3dDataUrl] = useState('');
@@ -2222,24 +2223,6 @@ export default function StudioApp() {
             Edit ✦
           </Button>
         </HStack>
-
-        {/* Toast feedback */}
-        {toastMessage && (
-          <Box
-            className="studio-pill studio-interactive"
-            style={{
-              position: 'fixed',
-              top: '58px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              padding: '6px 14px',
-              zIndex: 30,
-            }}>
-            <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
-              {toastMessage}
-            </Text>
-          </Box>
-        )}
       </Box>
 
       {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone */}
@@ -2549,6 +2532,70 @@ export default function StudioApp() {
               )}
             </Box>
 
+            {/* Actionable inline Photoreal error banner */}
+            {photoError && (
+              <HStack
+                id="studio_photo_error_banner"
+                style={{
+                  gap: '8px',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  width: '100%',
+                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(239, 68, 68, 0.38)',
+                  borderRadius: '10px',
+                  padding: '8px 10px',
+                  boxSizing: 'border-box',
+                }}>
+                <Text style={{fontSize: '12px', color: '#fecaca', flex: 1, minWidth: '180px'}}>
+                  {photoError}
+                </Text>
+                <HStack style={{gap: '6px', alignItems: 'center'}}>
+                  <Button
+                    id="studio_photo_error_retry_btn"
+                    type="button"
+                    className="studio-btn"
+                    disabled={photoRendering || photoBusy || !photo3dDataUrl}
+                    style={{
+                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
+                      color: '#fee2e2',
+                      border: '1px solid rgba(248, 113, 113, 0.5)',
+                      borderRadius: '8px',
+                      padding: '4px 10px',
+                      fontSize: '12px',
+                      fontWeight: '600',
+                      whiteSpace: 'nowrap',
+                    }}
+                    onClick={() =>
+                      Aether.host('studio.photorealRender', {
+                        tweak: photoTweak,
+                        prompt: photoScenePrompt,
+                      })
+                    }>
+                    Retry
+                  </Button>
+                  <Button
+                    id="studio_photo_error_settings_btn"
+                    type="button"
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                    AI Settings
+                  </Button>
+                  <Button
+                    id="studio_photo_error_dismiss_btn"
+                    type="button"
+                    className="studio-btn"
+                    aria-label="Dismiss photoreal error"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.dismissPhotoError')}>
+                    ✕
+                  </Button>
+                </HStack>
+              </HStack>
+            )}
+
             {/* Post-render Refinement Row (shown ONLY after the first Photoreal render exists) */}
             {photoHasReal && (
               <form
@@ -2682,6 +2729,26 @@ export default function StudioApp() {
               </HStack>
             </HStack>
           </VStack>
+        </Box>
+      )}
+
+      {/* Toast feedback (rendered at root above Photo Preview overlay across Web, Android, and iOS) */}
+      {toastMessage && (
+        <Box
+          id="studio_toast"
+          className="studio-pill studio-interactive"
+          style={{
+            position: 'fixed',
+            top: '58px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            maxWidth: '90vw',
+            padding: '6px 14px',
+            zIndex: 60,
+          }}>
+          <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
+            {toastMessage}
+          </Text>
         </Box>
       )}
 

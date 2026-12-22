@@ -774,6 +774,7 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
       }
     };
     let openAiCalls = 0;
+    let nextOpenAiError = null;
     h = await createWebHostHarness({
       fetchWrapper: async (url, init, realFetch) => {
         const urlStr = String(url);
@@ -782,6 +783,14 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
         }
         if (urlStr.includes('api.openai.com/v1/images/edits')) {
           openAiCalls++;
+          if (nextOpenAiError) {
+            const {status, message} = nextOpenAiError;
+            nextOpenAiError = null;
+            return new Response(JSON.stringify({error: {message}}), {
+              status,
+              headers: {'Content-Type': 'application/json'},
+            });
+          }
           return new Response(JSON.stringify({data: [{b64_json: TINY_PNG_B64}]}), {
             status: 200,
             headers: {'Content-Type': 'application/json'},
@@ -841,7 +850,33 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoViewMode'), 'split');
+    assert.equal(h.state.get('photoError'), '');
     assert.match(String(h.state.get('photoRealDataUrl')), /^data:image\/png;base64,/);
+
+    // 503 capacity failure while Photo Preview is open sets actionable photoError (and clears on dismiss)
+    h.state.set('toastMessage', '');
+    nextOpenAiError = {status: 503, message: 'HTTP 503 UNAVAILABLE: No capacity available'};
+    await h.hosts['studio.photorealRender'].run({args: {tweak: 'warmer', prompt: ''}});
+    assert.equal(h.state.get('photoRendering'), false);
+    const errMsg = String(h.state.get('photoError'));
+    assert.match(errMsg, /temporarily busy/i);
+    assert.match(errMsg, /AI Settings/);
+    assert.match(errMsg, /503/);
+    assert.equal(h.state.get('toastMessage'), '', 'Avoid duplicate toast while inline banner is visible');
+    h.hosts['studio.dismissPhotoError'].run({});
+    assert.equal(h.state.get('photoError'), '');
+
+    // Failure while Photo Preview is closed still surfaces via toastMessage
+    h.state.set('photoOpen', false);
+    nextOpenAiError = {status: 503, message: 'No capacity available'};
+    await h.hosts['studio.photorealRender'].run({args: {tweak: '', prompt: ''}});
+    assert.match(String(h.state.get('toastMessage')), /temporarily busy/i);
+
+    // Saving Photo AI settings clears any stale photoError
+    h.state.set('photoOpen', true);
+    h.state.set('photoError', 'Image AI authentication failed.');
+    await h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoError'), '');
   } finally {
     if (prevImage === undefined) delete globalThis.Image;
     else globalThis.Image = prevImage;

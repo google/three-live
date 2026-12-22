@@ -29,6 +29,7 @@ import {
   dedupeSceneCues,
   formatCameraLensCue,
   formatPhotoFilename,
+  formatPhotorealError,
   formatSolarDateHuman,
   formatSolarLightingCue,
   formatTime12h,
@@ -424,10 +425,12 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const indexSrc = fs.readFileSync(path.join(studioRoot, 'src', 'index.tsx'), 'utf8');
   const photoIdx = indexSrc.indexOf('id="studio_photo_overlay"');
+  const toastIdx = indexSrc.indexOf('id="studio_toast"');
   const modalIdx = indexSrc.indexOf('<Dialog open={backendModalOpen}');
   assert.ok(photoIdx > 0, 'index.tsx must render #studio_photo_overlay');
-  assert.ok(modalIdx > photoIdx, 'AI Backend <Dialog> must render after #studio_photo_overlay so it stacks above Photo Preview');
-  const photoOverlaySrc = indexSrc.slice(photoIdx, modalIdx);
+  assert.ok(toastIdx > photoIdx, '#studio_toast must render after #studio_photo_overlay so toasts are not hidden behind Photo Preview');
+  assert.ok(modalIdx > toastIdx, 'AI Backend <Dialog> must render after #studio_toast and #studio_photo_overlay');
+  const photoOverlaySrc = indexSrc.slice(photoIdx, toastIdx);
   const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
   const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
   const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');
@@ -437,6 +440,11 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.doesNotMatch(indexSrc, /studio_photo_setup_tray|studio_photo_setup_key_input|photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/);
   assert.match(photoOverlaySrc, /Make Photoreal ✦/);
   assert.match(photoOverlaySrc, /Re-render ✦/);
+  assert.match(photoOverlaySrc, /studio_photo_error_banner/);
+  assert.match(photoOverlaySrc, /studio_photo_error_retry_btn/);
+  assert.match(photoOverlaySrc, /studio_photo_error_settings_btn/);
+  assert.match(photoOverlaySrc, /studio_photo_error_dismiss_btn/);
+  assert.match(photoOverlaySrc, /studio\.dismissPhotoError/);
   assert.match(indexSrc, /Save Photoreal/);
   assert.match(indexSrc, /Save 3D/);
   assert.match(photoOverlaySrc, /studio-photo-panel/);
@@ -450,6 +458,9 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
     assert.match(src, /studio\.openPhotoAiSettings/, `${name} must register studio.openPhotoAiSettings`);
+    assert.match(src, /studio\.dismissPhotoError/, `${name} must register studio.dismissPhotoError`);
+    assert.match(src, /formatPhotorealError/, `${name} must implement formatPhotorealError`);
+    assert.match(src, /photoError/, `${name} must populate and clear photoError`);
     assert.doesNotMatch(src, /studio\.togglePhotoSetup/, `${name} must not expose removed studio.togglePhotoSetup`);
     assert.doesNotMatch(src, /studio\.saveAndRenderPhoto/, `${name} must not expose removed studio.saveAndRenderPhoto`);
     assert.doesNotMatch(src, /photoSetupOpen/, `${name} must not reference removed photoSetupOpen`);
@@ -473,4 +484,26 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     'web.ts must write data:image/png;base64,... (not blob: URL) to photo3dDataUrl',
   );
   assert.match(webSrc, /'data:image\/png;base64,'\s*\+\s*uploadB64/);
+});
+
+test('formatPhotorealError produces concise actionable hints and strips repeated wrapper prefixes', () => {
+  const cap = formatPhotorealError(
+    'Photoreal command failed: Photoreal agent reported failure: HTTP 503 UNAVAILABLE: No capacity available for model example-image',
+  );
+  assert.match(cap, /temporarily busy/i);
+  assert.match(cap, /AI Settings/);
+  assert.match(cap, /503/);
+  assert.doesNotMatch(cap, /Photoreal command failed:|Photoreal agent reported failure:/);
+
+  assert.match(formatPhotorealError('HTTP 429 rate limit exceeded'), /rate limit or quota/i);
+  assert.match(formatPhotorealError('HTTP 401 unauthorized: invalid API key'), /authentication failed/i);
+  assert.match(formatPhotorealError('HTTP 501 not configured'), /not configured/i);
+  assert.match(formatPhotorealError('Process timed out (exit code 124)'), /timed out/i);
+  assert.match(formatPhotorealError('TypeError: Failed to fetch'), /Could not reach/i);
+  assert.match(formatPhotorealError('unexpected decoder failure'), /^Photoreal render failed: unexpected decoder failure$/);
+  assert.match(formatPhotorealError(''), /Retry or check your backend in AI Settings/);
+
+  const long = formatPhotorealError('x'.repeat(260));
+  assert.ok(long.length < 240, `Expected truncated error, got length ${long.length}`);
+  assert.match(long, /…$/);
 });

@@ -1145,7 +1145,7 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
     photoWidthOverride !== undefined ? Number(photoWidthOverride) : Number(read('photoWidth', 0));
   const ph =
     photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
-  const hasExtraRow = Boolean(read('photoRealDataUrl', ''));
+  const hasExtraRow = Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoError', ''));
   const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
   batch(() => {
     write('photoStageW', layout.widthPx);
@@ -3034,9 +3034,11 @@ export default {
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
       updateBackendStatus();
+      write('photoError', '');
       if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
         write('backendModalOpen', false);
       }
+      if (read('photoOpen', false)) syncPhotoStageLayout();
       showToast('Saved Direct API settings locally');
     },
   },
@@ -3067,9 +3069,11 @@ export default {
       // Intentionally preserve `backendMode` so saving Image AI settings never
       // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
       updateBackendStatus();
+      write('photoError', '');
       if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
         write('backendModalOpen', false);
       }
+      if (read('photoOpen', false)) syncPhotoStageLayout();
       showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
     },
   },
@@ -3986,6 +3990,7 @@ export default {
         write('photoOpen', true);
         write('photoBusy', true);
         write('photoRendering', false);
+        write('photoError', '');
         write('photoViewMode', '3d');
         write('photoSplitPct', 50);
         write('photoRealDataUrl', '');
@@ -4138,7 +4143,44 @@ export default {
       updateBackendStatus();
     },
   },
+
+  'studio.dismissPhotoError': {
+    run: () => {
+      write('photoError', '');
+      if (read('photoOpen', false)) syncPhotoStageLayout();
+    },
+  },
 } satisfies HostFunctions;
+
+function formatPhotorealError(raw) {
+  let detail = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:Photoreal render failed:\s*)+/i, '')
+    .replace(/^(?:Photoreal command failed:\s*)+/i, '')
+    .replace(/^(?:Photoreal agent reported failure:\s*)+/i, '')
+    .trim();
+  if (!detail) return 'Photoreal render failed. Retry or check your backend in AI Settings.';
+  if (detail.length > 200) detail = detail.slice(0, 197).trimEnd() + '…';
+  const low = detail.toLowerCase();
+  let hint = '';
+  if (/\b503\b|no capacity|overloaded|unavailable|temporarily busy|try again later/.test(low)) {
+    hint = 'Image backend is temporarily busy. Retry shortly or switch backends in AI Settings.';
+  } else if (/\b429\b|rate limit|quota|resource exhausted/.test(low)) {
+    hint = 'Image backend rate limit or quota reached. Retry shortly or switch backends in AI Settings.';
+  } else if (/\b401\b|\b403\b|unauthorized|forbidden|invalid api key|api key not valid|authentication/.test(low)) {
+    hint = 'Image AI authentication failed. Check your API key in AI Settings.';
+  } else if (/\b501\b|not configured/.test(low)) {
+    hint = 'Photoreal rendering is not configured. Connect an image backend in AI Settings.';
+  } else if (/timed out|timeout|\b504\b|\b408\b|exit code 124/.test(low)) {
+    hint = 'Photoreal render timed out. Retry or switch backends in AI Settings.';
+  } else if (/failed to fetch|networkerror|econnrefused|unreachable|could not connect|offline/.test(low)) {
+    hint = 'Could not reach the image backend. Check your connection or AI Settings.';
+  } else {
+    return 'Photoreal render failed: ' + detail;
+  }
+  return hint + ' (' + detail + ')';
+}
 
 async function runPhotorealRender(args) {
   if (read('photoRendering', false)) return;
@@ -4162,7 +4204,11 @@ async function runPhotorealRender(args) {
   const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
   const fullPrompt = appendPhotoPromptTweak(basePrompt, tweak);
   const gen = ++photoRenderGen;
-  write('photoRendering', true);
+  batch(() => {
+    write('photoRendering', true);
+    write('photoError', '');
+  });
+  if (read('photoOpen', false)) syncPhotoStageLayout();
   try {
     const uploadB64 =
       photo3dUploadBase64 || (photo3dBlob ? await blobToMaxEdgeBase64(photo3dBlob, 1600) : '');
@@ -4208,13 +4254,22 @@ async function runPhotorealRender(args) {
       write('photoViewMode', 'split');
       write('photoSplitPct', 50);
       write('photoRendering', false);
+      write('photoError', '');
     });
     syncPhotoStageLayout();
     showToast('Photoreal render ready');
   } catch (err) {
     if (gen !== photoRenderGen) return;
-    write('photoRendering', false);
-    showToast('Photoreal render failed: ' + (err && err.message ? err.message : String(err)));
+    const friendly = formatPhotorealError(err && err.message ? err.message : String(err));
+    batch(() => {
+      write('photoRendering', false);
+      write('photoError', friendly);
+    });
+    if (read('photoOpen', false)) {
+      syncPhotoStageLayout();
+    } else {
+      showToast(friendly);
+    }
   }
 }
 
@@ -4610,7 +4665,11 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     visibleNames,
   });
   const previewDataUrl = 'data:image/png;base64,' + uploadB64;
-  const layout = computePhotoStageLayout(width, height, Boolean(read('photoRealDataUrl', '')));
+  const layout = computePhotoStageLayout(
+    width,
+    height,
+    Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoError', '')),
+  );
   photo3dBlob = blob;
   photo3dUploadBase64 = uploadB64;
   batch(() => {
