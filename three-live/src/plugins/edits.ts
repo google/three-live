@@ -176,7 +176,9 @@ const khrMat = (s: string) =>
   s.split(' ').map((k) => `KHR_materials_${k}`);
 
 const ALLOWED_REPLACEMENT_EXTENSIONS = new Set([
-  ...khrMat('unlit clearcoat transmission ior volume specular sheen'),
+  ...khrMat(
+    'unlit clearcoat transmission ior volume specular sheen emissive_strength iridescence anisotropy dispersion',
+  ),
   'KHR_mesh_quantization',
   'KHR_node_visibility',
   'KHR_texture_transform',
@@ -193,7 +195,7 @@ const SAFE_TARGET_NODE_EXTENSIONS = new Set([
 const SUPPORTED_BASE_EXTENSIONS = new Set([
   ...ALLOWED_REPLACEMENT_EXTENSIONS,
   ...SAFE_TARGET_NODE_EXTENSIONS,
-  ...khrMat('emissive_strength iridescence anisotropy dispersion variants'),
+  ...khrMat('variants'),
   'KHR_texture_transform',
   'KHR_lights_punctual',
   'KHR_audio_emitter',

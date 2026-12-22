@@ -203,6 +203,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var isRestoringVersion = false
   private var bridgeCapabilities: Set<String> = []
   private var pendingEdit: PendingEdit?
+  private var activeBridgePatchTask: Task<Result<[String: String], Error>, Never>?
   private var localPatchUndoDepth = 0
   private var localNextVersion = 1
   private var localVersions: [LocalVersion] = []
@@ -510,7 +511,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           if parseArgBool(call.args["applied"]) {
             showToast(box, "Patch applied (\(op))")
           } else if let err = call.args["error"], !err.isEmpty {
-            showToast(box, "Patch error: \(err)")
+            reportPatchFailure(box, prefix: "Patch error", message: err)
           }
         }
       }
@@ -632,14 +633,29 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       if !toReplay.isEmpty {
         Task {
+          var replayErr: String?
           defer { self.lock.withLock { self.replayingPatches = false } }
           for patchJson in toReplay {
-            guard var obj = self.parseJsonObject(patchJson) else { break }
+            guard var obj = self.parseJsonObject(patchJson) else {
+              replayErr = "Invalid saved patch JSON"
+              break
+            }
             obj["autoAccept"] = true
             let payloadStr = self.stringifyJson(obj)
-            guard let receipt = try? await self.dispatchSceneEdit(box, payloadJson: payloadStr),
-              self.parseArgBool(receipt["applied"])
-            else { break }
+            do {
+              let receipt = try await self.dispatchSceneEdit(box, payloadJson: payloadStr)
+              if !self.parseArgBool(receipt["applied"]) {
+                let err = receipt["error"] ?? ""
+                replayErr = err.isEmpty ? "Failed to apply saved patch" : err
+                break
+              }
+            } catch {
+              replayErr = error.localizedDescription
+              break
+            }
+          }
+          if let err = replayErr, !err.isEmpty {
+            self.reportPatchFailure(box, prefix: "Patch replay failed", message: err)
           }
         }
       }
@@ -1579,11 +1595,25 @@ private final class StudioHostRuntime: @unchecked Sendable {
     prev?.cancel()
   }
 
+  private func reportPatchFailure(_ box: StoreBox, prefix: String, message: String?) {
+    let raw = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let msg = raw.isEmpty ? "Fast patch was rejected by viewer" : raw
+    postState(box) { s in s.setState(key: "editError", value: "\(prefix): \(msg)") }
+    showToast(box, "\(prefix): \(msg)")
+  }
+
   private func applyGlbOnlyLiveUpdate(_ box: StoreBox, ev: [String: Any], projObj: [String: Any]) async {
     let reason = jsonString(ev["reason"])
     if reason == "patch" && !jsonBool(ev["rebuilt"]), var patchObj = ev["patch"] as? [String: Any] {
       patchObj["autoAccept"] = true
-      _ = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(patchObj))
+      do {
+        let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(patchObj))
+        if !parseArgBool(r["applied"]) {
+          reportPatchFailure(box, prefix: "Patch error", message: r["error"])
+        }
+      } catch {
+        reportPatchFailure(box, prefix: "Patch error", message: error.localizedDescription)
+      }
     } else if reason == "restore" {
       while lock.withLock({ localPatchUndoDepth }) > 0 {
         guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
@@ -1594,9 +1624,16 @@ private final class StudioHostRuntime: @unchecked Sendable {
         for rawPatch in pending {
           guard var p = rawPatch as? [String: Any] else { continue }
           p["autoAccept"] = true
-          guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
-            parseArgBool(r["applied"])
-          else { break }
+          do {
+            let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(p))
+            if !parseArgBool(r["applied"]) {
+              reportPatchFailure(box, prefix: "Patch replay failed", message: r["error"])
+              break
+            }
+          } catch {
+            reportPatchFailure(box, prefix: "Patch replay failed", message: error.localizedDescription)
+            break
+          }
         }
       }
     }
@@ -3005,12 +3042,16 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { s in s.setState(key: "editError", value: msg) }
       return
     }
-    let prevTask = lock.withLock { () -> Task<Void, Never>? in
+    let (prevTask, prevPatchTask) = lock.withLock {
+      () -> (Task<Void, Never>?, Task<Result<[String: String], Error>, Never>?) in
       let old = activeSseTask
+      let oldPatch = activeBridgePatchTask
       activeSseTask = nil
-      return old
+      activeBridgePatchTask = nil
+      return (old, oldPatch)
     }
     prevTask?.cancel()
+    prevPatchTask?.cancel()
 
     await postStateAsync(box) { [self] s in
       s.setState(key: "isEditing", value: "true")
@@ -3055,7 +3096,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
             if seq <= lastSeq { continue }
             lastSeq = seq
           }
-          handleSseEvent(box, ev: ev, base: base)
+          await handleSseEvent(box, ev: ev, base: base)
           let t = jsonString(ev["type"])
           if t == "ready" || t == "error" { break }
         }
@@ -3081,7 +3122,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     await task.value
   }
 
-  private func handleSseEvent(_ box: StoreBox, ev: [String: Any], base: String) {
+  private func handleSseEvent(_ box: StoreBox, ev: [String: Any], base: String) async {
     switch jsonString(ev["type"]) {
     case "status":
       setEditStep(box, jsonString(ev["message"], "Working..."), status: "running")
@@ -3095,7 +3136,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
     case "patch":
       guard let payload = ev["payload"] else { return }
-      let str: String
+      let str: String?
       if var dict = payload as? [String: Any] {
         if dict["autoAccept"] == nil { dict["autoAccept"] = true }
         str = stringifyJson(dict)
@@ -3104,28 +3145,92 @@ private final class StudioHostRuntime: @unchecked Sendable {
           if dict["autoAccept"] == nil { dict["autoAccept"] = true }
           str = stringifyJson(dict)
         } else {
-          str = s
+          str = nil
         }
       } else {
         str = stringifyJson(payload)
       }
-      postState(box) { [self] s in
-        s.setState(key: "editPayload", value: str)
-        s.setState(key: "editRevision", value: String(readInt(s, "editRevision", 0) + 1))
+      let task = Task<Result<[String: String], Error>, Never> { [self] in
+        guard let str else {
+          return .failure(StudioError("Invalid patch payload from bridge"))
+        }
+        do {
+          return .success(try await self.dispatchSceneEdit(box, payloadJson: str))
+        } catch {
+          return .failure(error)
+        }
       }
+      let prevPatch = lock.withLock { () -> Task<Result<[String: String], Error>, Never>? in
+        let old = activeBridgePatchTask
+        activeBridgePatchTask = task
+        return old
+      }
+      prevPatch?.cancel()
     case "ready":
-      let message = jsonString(ev["message"], "Updated")
-      setEditStep(box, message, status: "done")
-      postState(box) { s in
-        s.setState(key: "isEditing", value: "false")
-        s.setState(key: "editError", value: "")
-        s.setState(key: "promptText", value: "")
-      }
-      if let proj = ev["project"] as? [String: Any] {
+      let prevModelUrl = readStr(box.store, "modelUrl", "")
+      let proj = ev["project"] as? [String: Any]
+      let rawNextGlb = proj.map { jsonString($0["glbUrl"]) } ?? ""
+      let nextGlbUrl = rawNextGlb.isEmpty ? "" : apiUrl(base, rawNextGlb)
+      if let proj {
         applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
       }
-      showToast(box, message.isEmpty ? "Scene updated" : message)
+      let patchTask = lock.withLock { () -> Task<Result<[String: String], Error>, Never>? in
+        let t = activeBridgePatchTask
+        activeBridgePatchTask = nil
+        return t
+      }
+      let expectsLivePatch =
+        patchTask != nil &&
+        (jsonBool(ev["fastPatch"]) || nextGlbUrl.isEmpty || nextGlbUrl == prevModelUrl)
+      if expectsLivePatch, let patchTask {
+        setEditStep(box, "Applying fast patch...", status: "running")
+        let outcome = await patchTask.value
+        let receipt = try? outcome.get()
+        if let receipt, parseArgBool(receipt["applied"]) {
+          let message = jsonString(ev["message"], "Applied fast patch")
+          setEditStep(box, message, status: "done")
+          postState(box) { s in
+            s.setState(key: "isEditing", value: "false")
+            s.setState(key: "editError", value: "")
+            s.setState(key: "promptText", value: "")
+          }
+          showToast(box, message.isEmpty ? "Applied fast patch" : message)
+        } else {
+          let errFromReceipt = (receipt?["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let errFromTask: String
+          if case .failure(let err) = outcome {
+            errFromTask = err.localizedDescription
+          } else {
+            errFromTask = ""
+          }
+          let errMsg =
+            !errFromReceipt.isEmpty
+            ? errFromReceipt
+            : (!errFromTask.isEmpty ? errFromTask : "Fast patch was rejected by viewer")
+          setEditStep(box, "Patch failed", status: "error")
+          postState(box) { s in
+            s.setState(key: "isEditing", value: "false")
+            s.setState(key: "editError", value: "Patch error: \(errMsg)")
+          }
+          showToast(box, "Patch error: \(errMsg)")
+        }
+      } else {
+        let message = jsonString(ev["message"], "Updated")
+        setEditStep(box, message, status: "done")
+        postState(box) { s in
+          s.setState(key: "isEditing", value: "false")
+          s.setState(key: "editError", value: "")
+          s.setState(key: "promptText", value: "")
+        }
+        showToast(box, message.isEmpty ? "Scene updated" : message)
+      }
     case "error":
+      let prevPatch = lock.withLock { () -> Task<Result<[String: String], Error>, Never>? in
+        let old = activeBridgePatchTask
+        activeBridgePatchTask = nil
+        return old
+      }
+      prevPatch?.cancel()
       let message = jsonString(ev["message"], "Edit failed")
       setEditStep(box, "Failed", status: "error")
       postState(box) { s in
@@ -3226,6 +3331,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if let proj = data["project"] as? [String: Any] {
         let rawNext = jsonString(proj["glbUrl"])
         let nextUrl = rawNext.isEmpty ? "" : apiUrl(base, rawNext)
+        var replayErr: String?
         if nextUrl == prevUrl {
           let targetList = ((proj["pendingPatches"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }
           let targetKeys = targetList.map { stringifyJson($0) }
@@ -3241,9 +3347,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
             for idx in prevKeys.count..<targetList.count {
               var p = targetList[idx]
               p["autoAccept"] = true
-              guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
-                parseArgBool(r["applied"])
-              else { break }
+              do {
+                let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(p))
+                if !parseArgBool(r["applied"]) {
+                  let err = r["error"] ?? ""
+                  replayErr = err.isEmpty ? "Failed to apply saved patch" : err
+                  break
+                }
+              } catch {
+                replayErr = error.localizedDescription
+                break
+              }
             }
           } else {
             while lock.withLock({ localPatchUndoDepth }) > 0 {
@@ -3254,13 +3368,25 @@ private final class StudioHostRuntime: @unchecked Sendable {
             for rawPatch in targetList {
               var p = rawPatch
               p["autoAccept"] = true
-              guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(p)),
-                parseArgBool(r["applied"])
-              else { break }
+              do {
+                let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(p))
+                if !parseArgBool(r["applied"]) {
+                  let err = r["error"] ?? ""
+                  replayErr = err.isEmpty ? "Failed to apply saved patch" : err
+                  break
+                }
+              } catch {
+                replayErr = error.localizedDescription
+                break
+              }
             }
           }
         }
         applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+        if let err = replayErr, !err.isEmpty {
+          reportPatchFailure(box, prefix: "Patch replay failed", message: err)
+          return
+        }
       }
       showToast(box, "Restored \(versionId)")
     } catch {

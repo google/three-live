@@ -995,6 +995,46 @@ async function runTests() {
     sceneEditsPlugin.onElementDisconnected?.(texHost);
   }
 
+  // 15c. Replacements may carry safe KHR material extensions (emissive_strength,
+  // iridescence, anisotropy, dispersion), while KHR_materials_variants remains rejected.
+  {
+    const makeSimpleRep = (name: string) => {
+      const s = new Scene();
+      const m = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({color: 0xffffff}));
+      m.name = name;
+      s.add(m);
+      return toGLBData(s.toGLB());
+    };
+    const extBase = buildTowerScene('Tower');
+    const emRep = makeSimpleRep('GlowingProp');
+    emRep.gltf.extensionsUsed = [
+      'KHR_materials_emissive_strength',
+      'KHR_materials_iridescence',
+      'KHR_materials_anisotropy',
+      'KHR_materials_dispersion',
+    ];
+    emRep.gltf.materials[0].extensions = {
+      KHR_materials_emissive_strength: {emissiveStrength: 2.5},
+      KHR_materials_iridescence: {iridescenceFactor: 0.4},
+      KHR_materials_anisotropy: {anisotropyStrength: 0.3},
+      KHR_materials_dispersion: {dispersion: 0.1},
+    };
+    const merged = prepareSceneEdit(extBase, emRep, {op: 'append'});
+    for (const extName of emRep.gltf.extensionsUsed) {
+      assert.ok(
+        merged.model.gltf.extensionsUsed?.includes(extName),
+        `Expected appended model to preserve ${extName}`,
+      );
+    }
+
+    const varRep = makeSimpleRep('VariantProp');
+    varRep.gltf.extensionsUsed = ['KHR_materials_variants'];
+    assert.throws(
+      () => prepareSceneEdit(extBase, varRep, {op: 'append'}),
+      /Unsupported replacement features/,
+    );
+  }
+
   // 16. Package exports & standalone TypeScript declaration check (`three-live/edits`)
   {
     // Walk up from the test entry point, cwd, and __dirname so the check also

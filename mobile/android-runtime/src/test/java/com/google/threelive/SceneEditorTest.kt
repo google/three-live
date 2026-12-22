@@ -841,5 +841,49 @@ class SceneEditorTest {
       sizes.add(cycled.size)
     }
     assertEquals(sizes.drop(1), sizes.dropLast(1))
+
+    // Replacements may carry safe KHR material extensions (emissive_strength, iridescence,
+    // anisotropy, dispersion), while KHR_materials_variants remains rejected.
+    val emRep = run {
+      @Suppress("UNCHECKED_CAST")
+      val j = (MiniJson.parse(MiniJson.stringify(unpackJson(rep))) as Map<String, Any?>).toMutableMap()
+      val extList =
+        listOf(
+          "KHR_materials_emissive_strength",
+          "KHR_materials_iridescence",
+          "KHR_materials_anisotropy",
+          "KHR_materials_dispersion",
+        )
+      j["extensionsUsed"] = extList
+      @Suppress("UNCHECKED_CAST")
+      val mat0 = (j["materials"] as List<*>)[0] as MutableMap<String, Any?>
+      mat0["extensions"] =
+        mapOf(
+          "KHR_materials_emissive_strength" to mapOf("emissiveStrength" to 2.5),
+          "KHR_materials_iridescence" to mapOf("iridescenceFactor" to 0.4),
+          "KHR_materials_anisotropy" to mapOf("anisotropyStrength" to 0.3),
+          "KHR_materials_dispersion" to mapOf("dispersion" to 0.1),
+        )
+      val bb = ByteBuffer.wrap(rep).order(ByteOrder.LITTLE_ENDIAN)
+      makeGlb(MiniJson.stringify(j), rep.copyOfRange(28 + bb.getInt(12), rep.size))
+    }
+    val emMerged = SceneEditor.prepareSceneEditResult(base, emRep, SceneEditOptions(op = SceneEditOp.APPEND))
+    val emUsed = (unpackJson(emMerged.glb)["extensionsUsed"] as List<*>).map { it.toString() }.toSet()
+    assertTrue(emUsed.contains("KHR_materials_emissive_strength"))
+    assertTrue(emUsed.contains("KHR_materials_iridescence"))
+    assertTrue(emUsed.contains("KHR_materials_anisotropy"))
+    assertTrue(emUsed.contains("KHR_materials_dispersion"))
+
+    val varRep = run {
+      @Suppress("UNCHECKED_CAST")
+      val j = (MiniJson.parse(MiniJson.stringify(unpackJson(rep))) as Map<String, Any?>).toMutableMap()
+      j["extensionsUsed"] = listOf("KHR_materials_variants")
+      val bb = ByteBuffer.wrap(rep).order(ByteOrder.LITTLE_ENDIAN)
+      makeGlb(MiniJson.stringify(j), rep.copyOfRange(28 + bb.getInt(12), rep.size))
+    }
+    assertEquals(
+      "Unsupported replacement features",
+      msg { SceneEditor.prepareSceneEditResult(base, varRep, SceneEditOptions(op = SceneEditOp.APPEND)) },
+    )
   }
 }

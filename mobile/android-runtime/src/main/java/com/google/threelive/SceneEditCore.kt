@@ -39,7 +39,9 @@ internal object SceneEditCore {
   private fun khrMat(s: String) = s.split(' ').map { "KHR_materials_$it" }
 
   private val ALLOWED_REPLACEMENT_EXTENSIONS: Set<String> =
-    (khrMat("unlit clearcoat transmission ior volume specular sheen") +
+    (khrMat(
+        "unlit clearcoat transmission ior volume specular sheen emissive_strength iridescence anisotropy dispersion"
+      ) +
         listOf(
           "KHR_mesh_quantization",
           "KHR_node_visibility",
@@ -55,7 +57,7 @@ internal object SceneEditCore {
   private val SUPPORTED_BASE_EXTENSIONS: Set<String> =
     ALLOWED_REPLACEMENT_EXTENSIONS +
       SAFE_TARGET_NODE_EXTENSIONS +
-      khrMat("emissive_strength iridescence anisotropy dispersion variants") +
+      khrMat("variants") +
       listOf(
         "KHR_texture_transform",
         "KHR_lights_punctual",

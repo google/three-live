@@ -47,7 +47,9 @@ enum SceneEditCore {
   }
 
   static let allowedReplacementExtensions: Set<String> = Set(
-    khrMat("unlit clearcoat transmission ior volume specular sheen") + [
+    khrMat(
+      "unlit clearcoat transmission ior volume specular sheen emissive_strength iridescence anisotropy dispersion"
+    ) + [
       "KHR_mesh_quantization", "KHR_node_visibility", "KHR_texture_transform",
       "EXT_meshopt_compression", "KHR_meshopt_compression",
     ])
@@ -58,7 +60,7 @@ enum SceneEditCore {
 
   static let supportedBaseExtensions: Set<String> = allowedReplacementExtensions
     .union(safeTargetNodeExtensions)
-    .union(khrMat("emissive_strength iridescence anisotropy dispersion variants"))
+    .union(khrMat("variants"))
     .union([
       "KHR_texture_transform", "KHR_lights_punctual", "KHR_audio_emitter", "KHR_interactivity",
       "KHR_animation_pointer", "EXT_mesh_gpu_instancing", "MSFT_lod",
