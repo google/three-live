@@ -647,22 +647,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
         let effectiveLayers =
           useBridgeLayers ? parseStringArray(readStr(s, "layerNames", "[]")) : layers
-        let layerSet = Set(effectiveLayers)
-        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter {
-          layerSet.contains($0)
-        }
+        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
         let soloCur = readStr(s, "soloLayer", "")
-        let solo = layerSet.contains(soloCur) ? soloCur : ""
+        let filter = readStr(s, "layerFilter", "")
         if let mc = meshCount, mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
         if let tc = triCount, tc > 0 { s.setState(key: "triCount", value: String(tc)) }
         s.setState(key: "hasWalkable", value: hasWalkable ? "true" : "false")
         s.setState(key: "hasBookmarks", value: hasBookmarks ? "true" : "false")
         if !bookmarks.isEmpty { s.setState(key: "bookmarkNames", value: stringifyJson(bookmarks)) }
-        s.setState(key: "layerNames", value: stringifyJson(effectiveLayers))
-        s.setState(key: "hiddenLayerList", value: stringifyJson(hidden))
-        s.setState(key: "hiddenLayersStr", value: hidden.joined(separator: ","))
-        s.setState(key: "soloLayer", value: solo)
-        s.setState(key: "layerRows", value: buildLayerRowsJson(effectiveLayers, hidden: hidden, solo: solo))
+        applyLayerState(s, layers: effectiveLayers, hidden: hidden, solo: soloCur, filter: filter)
         let hadSolar = readBool(s, "hasSolar", false)
         if hasSolar, !solarRaw.isEmpty, solarRaw != "{}",
           let solar = parseJsonObject(solarRaw)
@@ -767,26 +760,39 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let rawStore = call.stateStore, let name = call.args["name"] else { return nil }
       postState(StoreBox(rawStore)) { [self] s in
         let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        var hidden = Set(parseStringArray(readStr(s, "hiddenLayerList", "[]")))
-        if hidden.remove(name) == nil { hidden.insert(name) }
-        let hiddenList = Array(hidden)
+        guard layers.contains(name) else { return }
         let solo = readStr(s, "soloLayer", "")
-        s.setState(key: "hiddenLayerList", value: stringifyJson(hiddenList))
-        s.setState(key: "hiddenLayersStr", value: hiddenList.joined(separator: ","))
-        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: hiddenList, solo: solo))
+        let nextHidden: [String]
+        if !solo.isEmpty && layers.contains(solo) {
+          nextHidden = (name == solo) ? layers : layers.filter { $0 != solo && $0 != name }
+        } else {
+          var hidden = Set(parseStringArray(readStr(s, "hiddenLayerList", "[]")))
+          if hidden.remove(name) == nil { hidden.insert(name) }
+          nextHidden = Array(hidden)
+        }
+        let filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers: layers, hidden: nextHidden, solo: "", filter: filter)
       }
       return nil
     }
 
     reg.register("studio.soloLayer") { [self] call in
-      guard let rawStore = call.stateStore, let name = call.args["name"] else { return nil }
+      guard let rawStore = call.stateStore else { return nil }
+      let name = (call.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       postState(StoreBox(rawStore)) { [self] s in
         let layers = parseStringArray(readStr(s, "layerNames", "[]"))
         let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
         let cur = readStr(s, "soloLayer", "")
-        let nextSolo = (cur == name) ? "" : name
-        s.setState(key: "soloLayer", value: nextSolo)
-        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: hidden, solo: nextSolo))
+        let nextSolo: String
+        if name.isEmpty || cur == name {
+          nextSolo = ""
+        } else if layers.contains(name) {
+          nextSolo = name
+        } else {
+          nextSolo = cur
+        }
+        let filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers: layers, hidden: hidden, solo: nextSolo, filter: filter)
       }
       return nil
     }
@@ -795,10 +801,30 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let rawStore = call.stateStore else { return nil }
       postState(StoreBox(rawStore)) { [self] s in
         let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        s.setState(key: "hiddenLayerList", value: "[]")
-        s.setState(key: "hiddenLayersStr", value: "")
-        s.setState(key: "soloLayer", value: "")
-        s.setState(key: "layerRows", value: buildLayerRowsJson(layers, hidden: [], solo: ""))
+        let filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers: layers, hidden: [], solo: "", filter: filter)
+      }
+      return nil
+    }
+
+    reg.register("studio.hideAllLayers") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        let filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers: layers, hidden: layers, solo: "", filter: filter)
+      }
+      return nil
+    }
+
+    reg.register("studio.setLayerFilter") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let query = call.args["query"] ?? ""
+      postState(StoreBox(rawStore)) { [self] s in
+        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
+        let solo = readStr(s, "soloLayer", "")
+        applyLayerState(s, layers: layers, hidden: hidden, solo: solo, filter: query)
       }
       return nil
     }
@@ -2062,12 +2088,52 @@ private final class StudioHostRuntime: @unchecked Sendable {
     syncBridgeContext(box, selections: selections)
   }
 
-  private func buildLayerRowsJson(_ layers: [String], hidden: [String], solo: String) -> String {
+  private func buildLayerRowsJson(
+    _ layers: [String],
+    hidden: [String],
+    solo: String,
+    filter: String = ""
+  ) -> String {
     let hiddenSet = Set(hidden)
-    let rows: [[String: Any]] = layers.map { name in
-      ["name": name, "hidden": hiddenSet.contains(name), "solo": solo == name]
+    let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var rows: [[String: Any]] = []
+    for name in layers {
+      if !q.isEmpty && !name.lowercased().contains(q) { continue }
+      let isHidden = !solo.isEmpty ? (solo != name) : hiddenSet.contains(name)
+      rows.append(["name": name, "hidden": isHidden, "solo": solo == name])
     }
     return stringifyJson(rows)
+  }
+
+  private func applyLayerState(
+    _ s: StateStore,
+    layers: [String],
+    hidden: [String],
+    solo: String,
+    filter: String
+  ) {
+    let list = layers.filter { !$0.isEmpty }
+    let layerSet = Set(list)
+    var seenHidden = Set<String>()
+    var cleanHidden: [String] = []
+    for h in hidden where layerSet.contains(h) && !seenHidden.contains(h) {
+      seenHidden.insert(h)
+      cleanHidden.append(h)
+    }
+    let cleanSolo = layerSet.contains(solo) ? solo : ""
+    let visibleCount = !cleanSolo.isEmpty ? 1 : max(0, list.count - cleanHidden.count)
+    let hiddenCount = max(0, list.count - visibleCount)
+    s.setState(key: "layerNames", value: stringifyJson(list))
+    s.setState(key: "hiddenLayerList", value: stringifyJson(cleanHidden))
+    s.setState(key: "hiddenLayersStr", value: cleanHidden.joined(separator: ","))
+    s.setState(key: "soloLayer", value: cleanSolo)
+    s.setState(key: "layerFilter", value: filter)
+    s.setState(key: "visibleLayerCount", value: String(visibleCount))
+    s.setState(key: "hiddenLayerCount", value: String(hiddenCount))
+    s.setState(key: "layerRows", value: buildLayerRowsJson(list, hidden: cleanHidden, solo: cleanSolo, filter: filter))
+    if list.isEmpty {
+      s.setState(key: "layersOpen", value: "false")
+    }
   }
 
   private func formatBytes(_ bytes: Int64) -> String {
@@ -2459,23 +2525,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
       if let layersRaw = project["layerNames"] as? [Any], !layersRaw.isEmpty {
         let list = layersRaw.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        let listSet = Set(list)
-        let hidden =
-          preserveView
-          ? parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { listSet.contains($0) }
-          : []
-        let curSolo = readStr(s, "soloLayer", "")
-        let solo = (preserveView && listSet.contains(curSolo)) ? curSolo : ""
-        s.setState(key: "layerNames", value: stringifyJson(list))
+        let hidden = preserveView ? parseStringArray(readStr(s, "hiddenLayerList", "[]")) : []
+        let solo = preserveView ? readStr(s, "soloLayer", "") : ""
+        let filter = preserveView ? readStr(s, "layerFilter", "") : ""
         s.setState(key: "explicitLayersFromBridge", value: "true")
-        s.setState(key: "hiddenLayerList", value: stringifyJson(hidden))
-        s.setState(key: "hiddenLayersStr", value: hidden.joined(separator: ","))
-        s.setState(key: "soloLayer", value: solo)
-        s.setState(key: "layerRows", value: buildLayerRowsJson(list, hidden: hidden, solo: solo))
+        applyLayerState(s, layers: list, hidden: hidden, solo: solo, filter: filter)
       } else if !preserveView {
         s.setState(key: "explicitLayersFromBridge", value: "false")
-        s.setState(key: "layerNames", value: "[]")
-        s.setState(key: "layerRows", value: "[]")
+        applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       }
 
       if !preserveView {
@@ -3789,11 +3846,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "isLoadingModel", value: "true")
       s.setState(key: "loadingLabel", value: "Loading \(preset.name)...")
       s.setState(key: "explicitLayersFromBridge", value: "false")
-      s.setState(key: "layerNames", value: "[]")
-      s.setState(key: "layerRows", value: "[]")
-      s.setState(key: "hiddenLayerList", value: "[]")
-      s.setState(key: "hiddenLayersStr", value: "")
-      s.setState(key: "soloLayer", value: "")
+      applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")
       s.setState(key: "checksSummary", value: "")
       s.setState(key: "checksItems", value: "[]")

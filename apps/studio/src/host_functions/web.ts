@@ -326,6 +326,42 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
   }
 }
 
+function applyLayerState(layers, hidden, solo, filter) {
+  const list = Array.isArray(layers) ? layers.filter((n) => typeof n === 'string' && n.length > 0) : [];
+  const layerSet = new Set(list);
+  const seenHidden = new Set();
+  const cleanHidden = [];
+  for (const h of Array.isArray(hidden) ? hidden : []) {
+    if (layerSet.has(h) && !seenHidden.has(h)) {
+      seenHidden.add(h);
+      cleanHidden.push(h);
+    }
+  }
+  const cleanSolo = typeof solo === 'string' && layerSet.has(solo) ? solo : '';
+  const cleanFilter = typeof filter === 'string' ? filter : String(read('layerFilter', '') || '');
+  const q = cleanFilter.trim().toLowerCase();
+  const visibleCount = cleanSolo ? 1 : Math.max(0, list.length - cleanHidden.length);
+  const hiddenCount = Math.max(0, list.length - visibleCount);
+  const rows = list
+    .filter((name) => !q || name.toLowerCase().includes(q))
+    .map((name) => ({
+      name,
+      hidden: cleanSolo ? name !== cleanSolo : seenHidden.has(name),
+      solo: cleanSolo === name,
+    }));
+  write('layerNames', list);
+  write('hiddenLayerList', cleanHidden);
+  write('hiddenLayersStr', cleanHidden.join(','));
+  write('soloLayer', cleanSolo);
+  write('layerFilter', cleanFilter);
+  write('visibleLayerCount', visibleCount);
+  write('hiddenLayerCount', hiddenCount);
+  write('layerRows', rows);
+  if (list.length === 0) {
+    write('layersOpen', false);
+  }
+}
+
 function resetViewState(reapplyConfig) {
   userTouchedView = false;
   batch(() => {
@@ -1452,19 +1488,12 @@ function applyProject(project, base, preserveView) {
       const solo = preserveView && project.layerNames.includes(String(read('soloLayer', '')))
         ? String(read('soloLayer', ''))
         : '';
-      write('layerNames', project.layerNames);
+      const filter = preserveView ? String(read('layerFilter', '')) : '';
       write('explicitLayersFromBridge', true);
-      write('hiddenLayerList', hidden);
-      write('hiddenLayersStr', hidden.join(','));
-      write('soloLayer', solo);
-      write(
-        'layerRows',
-        project.layerNames.map((n) => ({name: n, hidden: hidden.includes(n), solo: solo === n})),
-      );
+      applyLayerState(project.layerNames, hidden, solo, filter);
     } else if (!preserveView) {
       write('explicitLayersFromBridge', false);
-      write('layerNames', []);
-      write('layerRows', []);
+      applyLayerState([], [], '', '');
     }
     if (!preserveView) {
       write('defaultCameraOrbit', (projCam && projCam.orbit) || '');
@@ -1620,11 +1649,7 @@ function openLocalScript(name, text, opts) {
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('explicitLayersFromBridge', false);
-    write('layerNames', []);
-    write('layerRows', []);
-    write('hiddenLayerList', []);
-    write('hiddenLayersStr', '');
-    write('soloLayer', '');
+    applyLayerState([], [], '', '');
     write('hasChecks', false);
     write('checksSummary', '');
     write('checksItems', []);
@@ -1805,11 +1830,7 @@ async function uploadOrOpenEntries(entries) {
         write('minCameraOrbit', '');
         write('maxCameraOrbit', '');
         write('explicitLayersFromBridge', false);
-        write('layerNames', []);
-        write('layerRows', []);
-        write('hiddenLayerList', []);
-        write('hiddenLayersStr', '');
-        write('soloLayer', '');
+        applyLayerState([], [], '', '');
         write('hasSolar', false);
         write('hasWalkable', false);
         write('hasBookmarks', false);
@@ -2639,6 +2660,14 @@ export default {
       window.addEventListener(
         'pointerdown',
         (e) => {
+          if (read('layersOpen', false)) {
+            const target = e.target;
+            const insideLayers =
+              target && typeof target.closest === 'function' && Boolean(target.closest('#studio_layers_hud'));
+            if (!insideLayers) {
+              write('layersOpen', false);
+            }
+          }
           lastPointerMods = {
             shift: Boolean(e.shiftKey),
             ctrl: Boolean(e.ctrlKey),
@@ -3376,27 +3405,16 @@ export default {
       const effectiveLayers = useBridgeLayers
         ? (Array.isArray(read('layerNames', [])) ? read('layerNames', []) : filteredLayers)
         : filteredLayers;
-      const existingHidden = new Set(Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : []);
+      const existingHidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
       const existingSolo = String(read('soloLayer', ''));
-      const layerSet = new Set(effectiveLayers);
-      const nextHidden = Array.from(existingHidden).filter((l) => layerSet.has(l));
-      const nextSolo = layerSet.has(existingSolo) ? existingSolo : '';
-      const layerRows = effectiveLayers.map((name) => ({
-        name,
-        hidden: nextHidden.includes(name),
-        solo: nextSolo === name,
-      }));
+      const existingFilter = String(read('layerFilter', ''));
       batch(() => {
         write('meshCount', Number(ev.meshCount) || Number(read('meshCount', 0)));
         write('triCount', Number(ev.triCount) || Number(read('triCount', 0)));
         write('hasWalkable', Boolean(ev.hasWalkable));
         write('hasBookmarks', Boolean(ev.hasBookmarks) || (Array.isArray(bookmarks) && bookmarks.length > 0));
         write('bookmarkNames', Array.isArray(bookmarks) && bookmarks.length > 0 ? bookmarks : (read('bookmarkNames', [])));
-        write('layerNames', effectiveLayers);
-        write('layerRows', layerRows);
-        write('hiddenLayerList', nextHidden);
-        write('hiddenLayersStr', nextHidden.join(','));
-        write('soloLayer', nextSolo);
+        applyLayerState(effectiveLayers, existingHidden, existingSolo, existingFilter);
         if (Boolean(ev.hasSolar) && solar) {
           applySolarMeta(solar, hadSolar);
         } else {
@@ -3501,35 +3519,38 @@ export default {
     run: ({args}) => {
       const name = String((args && args.name) || '');
       const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      const hidden = new Set(Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : []);
-      if (hidden.has(name)) hidden.delete(name);
-      else hidden.add(name);
-      const nextHidden = Array.from(hidden);
+      if (!name || !layers.includes(name)) return;
       const solo = String(read('soloLayer', ''));
+      let nextHidden;
+      if (solo && layers.includes(solo)) {
+        // Exiting solo via row click materializes the effective visible set before toggling `name`.
+        nextHidden =
+          name === solo
+            ? layers.slice()
+            : layers.filter((l) => l !== solo && l !== name);
+      } else {
+        const hidden = new Set(Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : []);
+        if (hidden.has(name)) hidden.delete(name);
+        else hidden.add(name);
+        nextHidden = Array.from(hidden);
+      }
+      const filter = String(read('layerFilter', ''));
       batch(() => {
-        write('hiddenLayerList', nextHidden);
-        write('hiddenLayersStr', nextHidden.join(','));
-        write(
-          'layerRows',
-          layers.map((n) => ({name: n, hidden: nextHidden.includes(n), solo: solo === n})),
-        );
+        applyLayerState(layers, nextHidden, '', filter);
       });
     },
   },
 
   'studio.soloLayer': {
     run: ({args}) => {
-      const name = String((args && args.name) || '');
+      const name = String((args && args.name) || '').trim();
       const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
       const hidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
       const cur = String(read('soloLayer', ''));
-      const nextSolo = cur === name ? '' : name;
+      const nextSolo = !name || cur === name ? '' : layers.includes(name) ? name : cur;
+      const filter = String(read('layerFilter', ''));
       batch(() => {
-        write('soloLayer', nextSolo);
-        write(
-          'layerRows',
-          layers.map((n) => ({name: n, hidden: hidden.includes(n), solo: nextSolo === n})),
-        );
+        applyLayerState(layers, hidden, nextSolo, filter);
       });
     },
   },
@@ -3537,14 +3558,31 @@ export default {
   'studio.showAllLayers': {
     run: () => {
       const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
+      const filter = String(read('layerFilter', ''));
       batch(() => {
-        write('hiddenLayerList', []);
-        write('hiddenLayersStr', '');
-        write('soloLayer', '');
-        write(
-          'layerRows',
-          layers.map((n) => ({name: n, hidden: false, solo: false})),
-        );
+        applyLayerState(layers, [], '', filter);
+      });
+    },
+  },
+
+  'studio.hideAllLayers': {
+    run: () => {
+      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
+      const filter = String(read('layerFilter', ''));
+      batch(() => {
+        applyLayerState(layers, layers.slice(), '', filter);
+      });
+    },
+  },
+
+  'studio.setLayerFilter': {
+    run: ({args}) => {
+      const query = String((args && args.query) || '');
+      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
+      const hidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
+      const solo = String(read('soloLayer', ''));
+      batch(() => {
+        applyLayerState(layers, hidden, solo, query);
       });
     },
   },

@@ -313,6 +313,11 @@ export class LayersController {
           this.layerVisible.set(name, !hiddenSet.has(name));
         }
         this.soloed = null;
+      } else if (changed && changed.has('hidden-layers')) {
+        for (const name of this.layerOrder) {
+          this.layerVisible.set(name, true);
+        }
+        this.soloed = null;
       }
     }
     if (!changed || changed.has('solo-layer')) {
