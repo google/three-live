@@ -119,6 +119,10 @@ export interface WalkthroughBookmark {
   pitch?: number;
   /** Optional 3D world point `[tx, ty, tz]` to look at when `yawDeg`/`pitchDeg` are omitted. */
   target?: [number, number, number];
+  /** Optional vertical field of view override in degrees (`[12, 110]`). */
+  fovDeg?: number;
+  /** Optional vertical architectural lens shift (`[-0.35, 0.35]`). */
+  lensShift?: number;
 }
 
 export type WalkthroughBookmarkInput = Omit<WalkthroughBookmark, 'position'> & {
@@ -393,6 +397,10 @@ function normalizeBookmark(
   if (rawTarget) bm.target = [rawTarget[0], rawTarget[1], rawTarget[2]];
   if (yawDeg !== undefined) bm.yawDeg = yawDeg;
   if (pitchDeg !== undefined) bm.pitchDeg = pitchDeg;
+  const rawFov = readBookmarkFiniteNum(raw.fovDeg);
+  if (rawFov !== undefined) bm.fovDeg = Math.max(12, Math.min(110, rawFov));
+  const rawShift = readBookmarkFiniteNum(raw.lensShift);
+  if (rawShift !== undefined) bm.lensShift = Math.max(-0.35, Math.min(0.35, rawShift));
   return bm;
 }
 
@@ -2715,6 +2723,8 @@ export class WalkthroughController {
       this.grounded = !this.flying;
     }
     if (fromOrbit) this.setNavigationMode('walkthrough');
+    if (bm.fovDeg !== undefined) this.setWalkFov(bm.fovDeg);
+    this.host.viewer?.setCameraLensShift?.(bm.lensShift ?? 0);
     this.stopMotion();
     if (jump) {
       this.refreshStandingPlatform(this.host.viewer);

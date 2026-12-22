@@ -309,4 +309,45 @@ class CameraBookmarksTest {
     assertEquals(45.0, wtHostBridge.pose.yawDeg, 1e-5)
     assertEquals(-5.0, wtHostBridge.pose.pitchDeg, 1e-5)
   }
+
+  @Test
+  fun normalizedClampsOptionalFovDegAndLensShift() {
+    val bm =
+      XRLiveRuntimeSession.CameraBookmark.normalized(
+        name = "Hero",
+        position = doubleArrayOf(1.0, 0.0, 2.0),
+        fovDeg = 180.0,
+        lensShift = -0.9,
+      )!!
+    assertEquals(110.0, bm.fovDeg!!, 1e-9)
+    assertEquals(-0.35, bm.lensShift!!, 1e-9)
+
+    val wt = WalkthroughController()
+    val shifts = mutableListOf<Double>()
+    val fovs = mutableListOf<Double?>()
+    wt.onLensShiftChanged = { shifts.add(it) }
+    wt.onWalkFovChanged = { fovs.add(it) }
+    wt.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark.normalized(
+          name = "Shifted",
+          position = doubleArrayOf(0.0, 0.0, 0.0),
+          fovDeg = 53.0,
+          lensShift = 0.18,
+        )!!,
+        XRLiveRuntimeSession.CameraBookmark.normalized(
+          name = "Neutral",
+          position = doubleArrayOf(2.0, 0.0, 0.0),
+        )!!,
+      )
+    )
+    assertEquals(true, wt.goToBookmark("Shifted", instant = true))
+    assertEquals(53.0, wt.walkFov, 1e-6)
+    assertEquals(0.18, wt.lensShift, 1e-6)
+    assertEquals(0.18, shifts.last(), 1e-6)
+    assertEquals(53.0, fovs.last()!!, 1e-6)
+    assertEquals(true, wt.goToBookmark("Neutral", instant = true))
+    assertEquals(0.0, wt.lensShift, 1e-6)
+    assertEquals(0.0, shifts.last(), 1e-6)
+  }
 }

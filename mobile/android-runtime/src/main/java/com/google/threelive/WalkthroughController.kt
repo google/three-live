@@ -364,8 +364,21 @@ constructor(
       floorRing.active = false
     }
     hasInitializedPose = true
+    bm.fovDeg?.let { setWalkFov(it) }
+    val nextShift = (bm.lensShift ?: 0.0).coerceIn(-0.35, 0.35)
+    if (kotlin.math.abs(nextShift - lensShift) > 1e-6 || bm.lensShift != null) {
+      lensShift = nextShift
+      onLensShiftChanged?.invoke(nextShift)
+    }
     return true
   }
+
+  /** Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted). */
+  var onLensShiftChanged: ((Double) -> Unit)? = null
+
+  /** Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`). */
+  var lensShift: Double = 0.0
+    private set
 
   /** Invoked when [walkFov] changes while in WALKTHROUGH or FLY mode (`null` = inherit orbit FOV). */
   var onWalkFovChanged: ((Double?) -> Unit)? = null

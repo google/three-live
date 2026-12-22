@@ -133,6 +133,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val z: Double,
     val yawDeg: Double? = null,
     val pitchDeg: Double? = null,
+    val fovDeg: Double? = null,
+    val lensShift: Double? = null,
   ) {
     companion object {
       const val DEFAULT_EYE_HEIGHT: Double = 1.65
@@ -152,6 +154,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
         pitchDeg: Double? = null,
         target: DoubleArray? = null,
         eyeHeight: Double = DEFAULT_EYE_HEIGHT,
+        fovDeg: Double? = null,
+        lensShift: Double? = null,
       ): CameraBookmark? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
@@ -215,7 +219,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
             }
           }
         }
-        return CameraBookmark(trimmed, fx, fy, fz, resolvedYaw, resolvedPitch)
+        val resolvedFov = fovDeg?.takeIf { it.isFinite() }?.coerceIn(12.0, 110.0)
+        val resolvedShift = lensShift?.takeIf { it.isFinite() }?.coerceIn(-0.35, 0.35)
+        return CameraBookmark(trimmed, fx, fy, fz, resolvedYaw, resolvedPitch, resolvedFov, resolvedShift)
       }
 
       /** Convenience factory computing `yawDeg`/`pitchDeg` to look at `(targetX, targetY, targetZ)`. */
@@ -940,6 +946,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
           yawDeg = rawYaw,
           pitchDeg = rawPitch,
           target = target,
+          fovDeg = (bm["fovDeg"] as? Number)?.toDouble(),
+          lensShift = (bm["lensShift"] as? Number)?.toDouble(),
         ) ?: return
       val key = normalized.name.lowercase(java.util.Locale.US)
       if (!seenBookmarkNames.add(key)) return

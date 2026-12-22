@@ -988,6 +988,7 @@ object AppHostFunctions {
         s.setState("activeBookmark", name)
         if (match == null) {
           s.setState("viewerBookmarkName", name)
+          s.setState("cameraLensShift", "0")
           return@postState
         }
         s.setState("viewerBookmarkName", "")
@@ -1016,6 +1017,9 @@ object AppHostFunctions {
           val eh = match.optDouble("eyeHeight", Double.NaN)
           if (eh.isFinite()) s.setState("frameEyeHeight", eh.toString())
         }
+        val rawShift = if (match.has("lensShift") && !match.isNull("lensShift")) match.optDouble("lensShift", Double.NaN) else Double.NaN
+        val sh = if (rawShift.isFinite()) rawShift.coerceIn(-0.35, 0.35) else 0.0
+        s.setState("cameraLensShift", sh.toString())
         val act = JSONObject().put("jump", true)
         if (orbit.isNotEmpty()) act.put("orbit", orbit)
         if (target.isNotEmpty()) act.put("target", target)
@@ -1048,6 +1052,8 @@ object AppHostFunctions {
       if (nav == "walkthrough" || nav == "fly") {
         entry.put("eyeHeight", readDouble(store, "frameEyeHeight", 1.65))
       }
+      val sh = readDouble(store, "cameraLensShift", 0.0)
+      if (sh.isFinite() && abs(sh) > 1e-4) entry.put("lensShift", sh.coerceIn(-0.35, 0.35))
       val existed = synchronized(savedBookmarksLock) {
         mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks).any { it.equals(name, ignoreCase = true) }
       }
@@ -1127,6 +1133,7 @@ object AppHostFunctions {
         .put("maxFieldOfView", readStr(store, "maxFieldOfView", ""))
         .put("walkFov", readInt(store, "walkFov", 70))
         .put("eyeHeight", readDouble(store, "frameEyeHeight", 1.65))
+        .put("cameraLensShift", readDouble(store, "cameraLensShift", 0.0))
         .put("frameLensMm", readInt(store, "frameLensMm", 0))
         .put("frameIsLevel", readBool(store, "frameIsLevel", false))
         .put("activeBookmark", readStr(store, "activeBookmark", ""))
@@ -1276,6 +1283,7 @@ object AppHostFunctions {
         s.setState("maxFieldOfView", prev.optString("maxFieldOfView", ""))
         s.setState("walkFov", prev.optInt("walkFov", 70).toString())
         s.setState("frameEyeHeight", prev.optDouble("eyeHeight", 1.65).toString())
+        s.setState("cameraLensShift", prev.optDouble("cameraLensShift", 0.0).toString())
         s.setState("frameLensMm", prev.optInt("frameLensMm", 0).toString())
         s.setState("frameIsLevel", prev.optBoolean("frameIsLevel", false).toString())
         s.setState("activeBookmark", prev.optString("activeBookmark", ""))
@@ -1306,6 +1314,63 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.setLensShift") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = call.args["shift"]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+      val next = (raw.coerceIn(-0.35, 0.35) * 1000.0).roundToInt() / 1000.0
+      postState(store) { s ->
+        s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", next.toString())
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.toggleCutaway") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        val next = if (readStr(s, "cutawayMode", "auto") == "off") "auto" else "off"
+        s.setState("cutawayMode", next)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.hideSelectedMeshes") { call ->
+      val store = call.stateStore ?: return@register null
+      val sels = readJsonArray(store, "selections")
+      if (sels.length() == 0) return@register null
+      val cur = parseStringArray(readStr(store, "hiddenMeshList", "[]")).toMutableList()
+      val seen = cur.toMutableSet()
+      var added = 0
+      for (i in 0 until sels.length()) {
+        val name = sels.optJSONObject(i)?.optString("mesh", "")?.trim().orEmpty()
+        if (name.isNotEmpty() && seen.add(name)) {
+          cur.add(name)
+          added += 1
+        }
+      }
+      if (added == 0) return@register null
+      val encoded = JSONArray(cur).toString()
+      applySelection(store, JSONArray())
+      postState(store) { s ->
+        s.setState("hiddenMeshList", encoded)
+        s.setState("hiddenMeshesStr", encoded)
+      }
+      showToast(store, "Hid $added " + if (added == 1) "mesh" else "meshes")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.restoreHiddenMeshes") { call ->
+      val store = call.stateStore ?: return@register null
+      val cur = parseStringArray(readStr(store, "hiddenMeshList", "[]"))
+      if (cur.isEmpty()) return@register null
+      postState(store) { s ->
+        s.setState("hiddenMeshList", "[]")
+        s.setState("hiddenMeshesStr", "")
+      }
+      showToast(store, "Restored hidden meshes")
+      null
+    }
+
     HostFunctionRegistry.register("studio.resetCamera") { call ->
       val store = call.stateStore ?: return@register null
       applySelection(store, JSONArray())
@@ -1319,6 +1384,9 @@ object AppHostFunctions {
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", "0")
+        s.setState("hiddenMeshList", "[]")
+        s.setState("hiddenMeshesStr", "")
         s.setState("frameLensMm", "0")
         s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
@@ -1495,6 +1563,9 @@ object AppHostFunctions {
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", "0")
+        s.setState("hiddenMeshList", "[]")
+        s.setState("hiddenMeshesStr", "")
         s.setState("frameLensMm", "0")
         s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
@@ -1514,6 +1585,9 @@ object AppHostFunctions {
         s.setState("frameAutoStatus", "")
         s.setState("frameAutoError", "")
         s.setState("frameHasUndo", "false")
+        s.setState("cameraLensShift", "0")
+        s.setState("hiddenMeshList", "[]")
+        s.setState("hiddenMeshesStr", "")
         s.setState("savedBookmarkCount", "0")
       }
       synchronized(savedBookmarksLock) {
@@ -1553,6 +1627,9 @@ object AppHostFunctions {
         s.setState("navigation", "orbit")
         s.setState("activeBookmark", "")
         s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", "0")
+        s.setState("hiddenMeshList", "[]")
+        s.setState("hiddenMeshesStr", "")
         s.setState("hasSolar", "false")
         s.setState("hasWalkable", "false")
         s.setState("hasBookmarks", "false")
@@ -3595,6 +3672,9 @@ object AppHostFunctions {
           s.setState("navigation", "orbit")
           s.setState("activeBookmark", "")
           s.setState("viewerBookmarkName", "")
+          s.setState("cameraLensShift", "0")
+          s.setState("hiddenMeshList", "[]")
+          s.setState("hiddenMeshesStr", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Compiling $name...")
         }
@@ -3641,6 +3721,9 @@ object AppHostFunctions {
           s.setState("navigation", "orbit")
           s.setState("activeBookmark", "")
           s.setState("viewerBookmarkName", "")
+          s.setState("cameraLensShift", "0")
+          s.setState("hiddenMeshList", "[]")
+          s.setState("hiddenMeshesStr", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Loading $name...")
         }
@@ -4627,6 +4710,9 @@ object AppHostFunctions {
       s.setState("navigation", "orbit")
       s.setState("activeBookmark", "")
       s.setState("viewerBookmarkName", "")
+      s.setState("cameraLensShift", "0")
+      s.setState("hiddenMeshList", "[]")
+      s.setState("hiddenMeshesStr", "")
     }
     if (sameCode) {
       mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)

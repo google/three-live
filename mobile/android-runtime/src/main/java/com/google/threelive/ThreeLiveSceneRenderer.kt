@@ -80,6 +80,12 @@ interface ThreeLiveSceneRenderer {
   fun setExposure(exposure: Float) {}
 
   /**
+   * Sets non-destructive vertical architectural lens shift as a fraction of viewport height
+   * in `[-0.35, 0.35]`; positive shifts the view upward without tilting the camera.
+   */
+  fun setCameraLensShift(shiftY: Float) {}
+
+  /**
    * Selects the depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`, matching the web
    * `shadow-maps` attribute). Renderers without depth shadow maps ignore it.
    */

@@ -619,3 +619,79 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift parity', () => {
+  const repoRoot = path.resolve(studioDir, '../..');
+  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  assert.match(indexSrc, /aria-label="Vertical lens shift"/);
+  assert.match(indexSrc, /id="studio_frame_cutaway_btn"/);
+  assert.match(indexSrc, /id="studio_frame_hide_sel_btn"/);
+  assert.match(indexSrc, /id="studio_frame_restore_hidden_btn"/);
+  assert.match(indexSrc, /cameraLensShift=\{cameraLensShift\}/);
+  assert.match(indexSrc, /cutaway=\{cutawayMode\}/);
+  assert.match(indexSrc, /hiddenMeshes=\{hiddenMeshesStr\}/);
+
+  for (const rel of [
+    'src/host_functions/web.ts',
+    'src/host_functions/android.kt',
+    'src/host_functions/ios.swift',
+  ]) {
+    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    for (const h of [
+      'studio.setLensShift',
+      'studio.toggleCutaway',
+      'studio.hideSelectedMeshes',
+      'studio.restoreHiddenMeshes',
+    ]) {
+      assert.ok(src.includes(h), `${rel} missing ${h}`);
+    }
+  }
+
+  const webView = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-js-view.ts'), 'utf8');
+  assert.ok(webView.includes('setCameraLensShift'));
+  assert.ok(webView.includes('setViewOffset'));
+  const webWalk = fs.readFileSync(path.join(repoRoot, 'three-live/src/plugins/walkthrough.ts'), 'utf8');
+  assert.ok(webWalk.includes('if (bm.fovDeg !== undefined) this.setWalkFov(bm.fovDeg)'));
+  assert.ok(webWalk.includes('setCameraLensShift?.(bm.lensShift ?? 0)'));
+  const ktWalk = fs.readFileSync(
+    path.join(repoRoot, 'mobile/android-runtime/src/main/java/com/google/threelive/WalkthroughController.kt'),
+    'utf8',
+  );
+  assert.ok(ktWalk.includes('onLensShiftChanged'));
+  assert.ok(ktWalk.includes('bm.fovDeg?.let { setWalkFov(it) }'));
+  const swiftWalk = fs.readFileSync(
+    path.join(repoRoot, 'mobile/ios/Sources/ThreeLiveRuntime/WalkthroughController.swift'),
+    'utf8',
+  );
+  assert.ok(swiftWalk.includes('onLensShiftChanged'));
+  assert.ok(swiftWalk.includes('if let fov = bm.fovDeg { setWalkFov(fov) }'));
+
+  // Studio selectBookmark must reset cameraLensShift to 0 when a bookmark omits lensShift,
+  // and setLensShift must clear viewerBookmarkName across all 3 platforms.
+  const webHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  assert.match(webHost, /if \(!match\)[\s\S]{0,200}write\('cameraLensShift', 0\)/);
+  assert.match(webHost, /'studio\.setLensShift'[\s\S]{0,260}write\('viewerBookmarkName', ''\)/);
+  const ktHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/android.kt'), 'utf8');
+  assert.match(ktHost, /if \(match == null\)[\s\S]{0,160}s\.setState\("cameraLensShift", "0"\)/);
+  assert.match(ktHost, /"studio\.setLensShift"[\s\S]{0,360}s\.setState\("viewerBookmarkName", ""\)/);
+  const swHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/ios.swift'), 'utf8');
+  assert.match(swHost, /guard let mj = matchJson[\s\S]{0,180}setState\(key: "cameraLensShift", value: "0"\)/);
+  assert.match(swHost, /"studio\.setLensShift"[\s\S]{0,360}setState\(key: "viewerBookmarkName", value: ""\)/);
+  const webEl = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
+  assert.ok(webEl.includes('camera-lens-shift'));
+  const filament = fs.readFileSync(
+    path.join(repoRoot, 'mobile/android-filament/src/main/java/com/google/threelive/filament/ThreeLiveFilamentRenderer.kt'),
+    'utf8',
+  );
+  assert.ok(filament.includes('override fun setCameraLensShift'));
+  assert.ok(filament.includes('Camera.Projection.PERSPECTIVE'));
+  for (const rel of [
+    'three-live/src/plugins/walkthrough.ts',
+    'mobile/android-runtime/src/main/java/com/google/threelive/XRLiveRuntimeSession.kt',
+    'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRuntimeSession.swift',
+  ]) {
+    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(src.includes('fovDeg'), `${rel} missing fovDeg`);
+    assert.ok(src.includes('lensShift'), `${rel} missing lensShift`);
+  }
+});

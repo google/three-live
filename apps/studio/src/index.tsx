@@ -196,6 +196,10 @@ export default function StudioApp() {
   const [defaultFieldOfView, setDefaultFieldOfView] = useState('');
   const [fieldOfView, setFieldOfView] = useState('');
   const [maxFieldOfView, setMaxFieldOfView] = useState('');
+  const [cameraLensShift, setCameraLensShift] = useState(0);
+  const [cutawayMode, setCutawayMode] = useState('auto');
+  const [hiddenMeshList, setHiddenMeshList] = useState([]);
+  const [hiddenMeshesStr, setHiddenMeshesStr] = useState('');
   const [cameraAction, setCameraAction] = useState('');
   const [frameIsLevel, setFrameIsLevel] = useState(false);
   const [frameLensMm, setFrameLensMm] = useState(0);
@@ -401,6 +405,9 @@ export default function StudioApp() {
   const popoverBottom = showBookmarkStrip ? '112px' : '68px';
   const frameStatusLabel =
     (frameIsLevel ? 'Level' : 'Tilted') + (frameLensMm > 0 ? ' · ' + frameLensMm + 'mm' : '');
+  const lensShiftPct = Math.round(cameraLensShift * 100);
+  const lensShiftPctLabel = (lensShiftPct > 0 ? '+' : '') + lensShiftPct + '%';
+  const hiddenMeshCount = hiddenMeshList.length;
 
   const selectDrawerTab = (tab) => {
     setActiveTab(tab);
@@ -1662,6 +1669,9 @@ export default function StudioApp() {
         cameraTarget={pinnedCameraTarget}
         fieldOfView={fieldOfView}
         maxFieldOfView={maxFieldOfView}
+        cameraLensShift={cameraLensShift}
+        cutaway={cutawayMode}
+        hiddenMeshes={hiddenMeshesStr}
         cameraAction={cameraAction}
         minCameraOrbit={minCameraOrbit}
         maxCameraOrbit={maxCameraOrbit}
@@ -2477,6 +2487,60 @@ export default function StudioApp() {
                     Square up
                   </Button>
                 </HStack>
+              )}
+            </HStack>
+
+            <HStack style={{gap: '8px', alignItems: 'center', width: '100%'}}>
+              <Text style={{fontSize: '11px', color: '#94a3b8'}}>Shift</Text>
+              <Box style={{flex: 1, minWidth: '80px'}}>
+                <Slider
+                  min={-0.35}
+                  max={0.35}
+                  step={0.01}
+                  value={cameraLensShift}
+                  aria-label="Vertical lens shift"
+                  onChange={(e) => Aether.host('studio.setLensShift', {shift: Number(e.target.value)})}
+                />
+              </Box>
+              <Text className="studio-tabular" style={{fontSize: '11px', color: '#cbd5e1', minWidth: '34px', textAlign: 'right'}}>
+                {lensShiftPctLabel}
+              </Text>
+              {lensShiftPct !== 0 && (
+                <Button
+                  id="studio_frame_shift_reset_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setLensShift', {shift: 0})}>
+                  0%
+                </Button>
+              )}
+            </HStack>
+
+            <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+              <Button
+                id="studio_frame_cutaway_btn"
+                className="studio-btn"
+                style={cutawayMode === 'auto' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.toggleCutaway')}>
+                {cutawayMode === 'auto' ? 'Cutaway: On' : 'Cutaway: Off'}
+              </Button>
+              {frameHasSelection && (
+                <Button
+                  id="studio_frame_hide_sel_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.hideSelectedMeshes')}>
+                  Hide selected
+                </Button>
+              )}
+              {hiddenMeshCount > 0 && (
+                <Button
+                  id="studio_frame_restore_hidden_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_ACTIVE}
+                  onClick={() => Aether.host('studio.restoreHiddenMeshes')}>
+                  {'Restore hidden (' + hiddenMeshCount + ')'}
+                </Button>
               )}
             </HStack>
 

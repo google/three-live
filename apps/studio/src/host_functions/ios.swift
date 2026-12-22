@@ -1041,6 +1041,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "activeBookmark", value: name)
         guard let mj = matchJson, let m = parseJsonObject(mj) else {
           s.setState(key: "viewerBookmarkName", value: name)
+          s.setState(key: "cameraLensShift", value: "0")
           return
         }
         s.setState(key: "viewerBookmarkName", value: "")
@@ -1067,6 +1068,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         if let eh = (m["eyeHeight"] as? NSNumber)?.doubleValue, eh.isFinite {
           s.setState(key: "frameEyeHeight", value: String(eh))
         }
+        let rawShift = (m["lensShift"] as? NSNumber)?.doubleValue
+        let sh = (rawShift != nil && rawShift!.isFinite) ? max(-0.35, min(0.35, rawShift!)) : 0.0
+        s.setState(key: "cameraLensShift", value: String(sh))
         var act: [String: Any] = ["jump": true]
         if !orbit.isEmpty { act["orbit"] = orbit }
         if !target.isEmpty { act["target"] = target }
@@ -1107,6 +1111,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if nav == "walkthrough" || nav == "fly" {
         entry["eyeHeight"] = readDouble(rawStore, "frameEyeHeight", 1.65)
       }
+      let sh = readDouble(rawStore, "cameraLensShift", 0.0)
+      if sh.isFinite && abs(sh) > 1e-4 { entry["lensShift"] = max(-0.35, min(0.35, sh)) }
       let existed = lock.withLock {
         mergeBookmarkNameList(sceneList: sceneBookmarkNames, savedList: savedBookmarks)
           .contains { $0.lowercased() == name.lowercased() }
@@ -1197,6 +1203,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         "maxFieldOfView": readStr(rawStore, "maxFieldOfView", ""),
         "walkFov": readInt(rawStore, "walkFov", 70),
         "eyeHeight": readDouble(rawStore, "frameEyeHeight", 1.65),
+        "cameraLensShift": readDouble(rawStore, "cameraLensShift", 0.0),
         "frameLensMm": readInt(rawStore, "frameLensMm", 0),
         "frameIsLevel": readBool(rawStore, "frameIsLevel", false),
         "activeBookmark": readStr(rawStore, "activeBookmark", ""),
@@ -1373,6 +1380,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "maxFieldOfView", value: (prev["maxFieldOfView"] as? String) ?? "")
         s.setState(key: "walkFov", value: String((prev["walkFov"] as? NSNumber)?.intValue ?? 70))
         s.setState(key: "frameEyeHeight", value: String((prev["eyeHeight"] as? NSNumber)?.doubleValue ?? 1.65))
+        s.setState(key: "cameraLensShift", value: String((prev["cameraLensShift"] as? NSNumber)?.doubleValue ?? 0.0))
         s.setState(key: "frameLensMm", value: String((prev["frameLensMm"] as? NSNumber)?.intValue ?? 0))
         s.setState(key: "frameIsLevel", value: jsonBool(prev["frameIsLevel"]) ? "true" : "false")
         s.setState(key: "activeBookmark", value: (prev["activeBookmark"] as? String) ?? "")
@@ -1403,6 +1411,65 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.setLensShift") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let raw = (Double(call.args["shift"] ?? "")).flatMap { $0.isFinite ? $0 : nil } ?? 0.0
+      let next = (max(-0.35, min(0.35, raw)) * 1000.0).rounded() / 1000.0
+      postState(StoreBox(rawStore)) { s in
+        s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: String(next))
+      }
+      return nil
+    }
+
+    reg.register("studio.toggleCutaway") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        let next = readStr(s, "cutawayMode", "auto") == "off" ? "auto" : "off"
+        s.setState(key: "cutawayMode", value: next)
+      }
+      return nil
+    }
+
+    reg.register("studio.hideSelectedMeshes") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let sels = parseJsonArray(readStr(rawStore, "selections", "[]"))
+      guard !sels.isEmpty else { return nil }
+      var cur = parseStringArray(readStr(rawStore, "hiddenMeshList", "[]"))
+      var seen = Set(cur)
+      var added = 0
+      for item in sels {
+        let name = ((item as? [String: Any])?["mesh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty && seen.insert(name).inserted {
+          cur.append(name)
+          added += 1
+        }
+      }
+      guard added > 0 else { return nil }
+      let encoded = stringifyJson(cur)
+      applySelection(box, selections: [])
+      postState(box) { s in
+        s.setState(key: "hiddenMeshList", value: encoded)
+        s.setState(key: "hiddenMeshesStr", value: encoded)
+      }
+      showToast(box, "Hid \(added) " + (added == 1 ? "mesh" : "meshes"))
+      return nil
+    }
+
+    reg.register("studio.restoreHiddenMeshes") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let cur = parseStringArray(readStr(rawStore, "hiddenMeshList", "[]"))
+      guard !cur.isEmpty else { return nil }
+      postState(box) { s in
+        s.setState(key: "hiddenMeshList", value: "[]")
+        s.setState(key: "hiddenMeshesStr", value: "")
+      }
+      showToast(box, "Restored hidden meshes")
+      return nil
+    }
+
     reg.register("studio.resetCamera") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -1417,6 +1484,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "maxFieldOfView", value: "")
         s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: "0")
+        s.setState(key: "hiddenMeshList", value: "[]")
+        s.setState(key: "hiddenMeshesStr", value: "")
         s.setState(key: "frameLensMm", value: "0")
         s.setState(key: "frameIsLevel", value: "false")
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
@@ -1602,6 +1672,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "maxFieldOfView", value: "")
         s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: "0")
+        s.setState(key: "hiddenMeshList", value: "[]")
+        s.setState(key: "hiddenMeshesStr", value: "")
         s.setState(key: "frameLensMm", value: "0")
         s.setState(key: "frameIsLevel", value: "false")
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
@@ -1630,6 +1703,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "frameAutoStatus", value: "")
         s.setState(key: "frameAutoError", value: "")
         s.setState(key: "frameHasUndo", value: "false")
+        s.setState(key: "cameraLensShift", value: "0")
+        s.setState(key: "hiddenMeshList", value: "[]")
+        s.setState(key: "hiddenMeshesStr", value: "")
         s.setState(key: "savedBookmarkCount", value: "0")
       }
       lock.withLock {
@@ -1665,6 +1741,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "activeBookmark", value: "")
         s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: "0")
+        s.setState(key: "hiddenMeshList", value: "[]")
+        s.setState(key: "hiddenMeshesStr", value: "")
         s.setState(key: "hasSolar", value: "false")
         s.setState(key: "hasWalkable", value: "false")
         s.setState(key: "hasBookmarks", value: "false")
@@ -3986,6 +4065,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "navigation", value: "orbit")
           s.setState(key: "activeBookmark", value: "")
           s.setState(key: "viewerBookmarkName", value: "")
+          s.setState(key: "cameraLensShift", value: "0")
+          s.setState(key: "hiddenMeshList", value: "[]")
+          s.setState(key: "hiddenMeshesStr", value: "")
           s.setState(key: "isLoadingModel", value: "true")
           s.setState(key: "loadingLabel", value: "Compiling \(name)...")
         }
@@ -4045,6 +4127,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "navigation", value: "orbit")
             s.setState(key: "activeBookmark", value: "")
             s.setState(key: "viewerBookmarkName", value: "")
+            s.setState(key: "cameraLensShift", value: "0")
+            s.setState(key: "hiddenMeshList", value: "[]")
+            s.setState(key: "hiddenMeshesStr", value: "")
             s.setState(key: "isLoadingModel", value: "true")
             s.setState(key: "loadingLabel", value: "Loading \(name)...")
           }
@@ -5250,6 +5335,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "navigation", value: "orbit")
       s.setState(key: "activeBookmark", value: "")
       s.setState(key: "viewerBookmarkName", value: "")
+      s.setState(key: "cameraLensShift", value: "0")
+      s.setState(key: "hiddenMeshList", value: "[]")
+      s.setState(key: "hiddenMeshesStr", value: "")
     }
     if sameCode {
       try? await Task.sleep(nanoseconds: 16_000_000)

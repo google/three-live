@@ -424,8 +424,19 @@ public final class WalkthroughController {
       floorRing.active = false
     }
     hasInitializedPose = true
+    if let fov = bm.fovDeg { setWalkFov(fov) }
+    let nextShift = max(-0.35, min(0.35, bm.lensShift ?? 0.0))
+    if abs(nextShift - lensShift) > 1e-6 || bm.lensShift != nil {
+      lensShift = nextShift
+      onLensShiftChanged?(nextShift)
+    }
     return true
   }
+
+  /// Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted).
+  public var onLensShiftChanged: ((Double) -> Void)?
+  /// Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`).
+  public private(set) var lensShift: Double = 0.0
 
   /// Invoked when `walkFov` changes while in `.walkthrough` or `.fly` mode (`nil` = inherit orbit FOV).
   public var onWalkFovChanged: ((Double?) -> Void)?
