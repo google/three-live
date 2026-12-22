@@ -202,6 +202,10 @@ export default function StudioApp() {
   const [frameEyeHeight, setFrameEyeHeight] = useState(1.65);
   const [frameSaveOpen, setFrameSaveOpen] = useState(false);
   const [frameSaveName, setFrameSaveName] = useState('');
+  const [frameAutoBusy, setFrameAutoBusy] = useState(false);
+  const [frameAutoStatus, setFrameAutoStatus] = useState('');
+  const [frameAutoError, setFrameAutoError] = useState('');
+  const [frameHasUndo, setFrameHasUndo] = useState(false);
   const [savedBookmarkCount, setSavedBookmarkCount] = useState(0);
   const [minCameraOrbit, setMinCameraOrbit] = useState('');
   const [maxCameraOrbit, setMaxCameraOrbit] = useState('');
@@ -1732,6 +1736,7 @@ export default function StudioApp() {
             height: e.height,
             fovDeg: e.fovDeg,
             visibleNamesJson: e.visibleNamesJson,
+            walkPoseJson: e.walkPoseJson,
             error: e.error,
           })
         }
@@ -2305,6 +2310,77 @@ export default function StudioApp() {
                 ✕
               </Button>
             </HStack>
+
+            <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+              <Button
+                id="studio_frame_auto_btn"
+                className="studio-btn"
+                style={frameAutoBusy ? CHIP_BTN_BASE : CHIP_BTN_ACTIVE}
+                onClick={() => Aether.host('studio.autoFrameShot')}>
+                {frameAutoBusy ? 'Framing…' : 'Auto-frame ✦'}
+              </Button>
+              {frameAutoBusy && (
+                <Button
+                  id="studio_frame_auto_cancel_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.cancelAutoFrame')}>
+                  Cancel
+                </Button>
+              )}
+              {!frameAutoBusy && frameHasUndo && (
+                <Button
+                  id="studio_frame_undo_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.undoFrame')}>
+                  Undo frame
+                </Button>
+              )}
+            </HStack>
+
+            {frameAutoStatus ? (
+              <Text
+                id="studio_frame_auto_status"
+                style={{fontSize: '11px', color: '#cbd5e1', width: '100%', lineHeight: '1.35'}}>
+                {frameAutoStatus}
+              </Text>
+            ) : null}
+
+            {frameAutoError ? (
+              <HStack
+                id="studio_frame_auto_error"
+                style={{
+                  gap: '6px',
+                  alignItems: 'center',
+                  width: '100%',
+                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(248, 113, 113, 0.35)',
+                  borderRadius: '10px',
+                  padding: '6px 8px',
+                  boxSizing: 'border-box',
+                  flexWrap: 'wrap',
+                }}>
+                <Text style={{fontSize: '11px', color: '#fecaca', flex: 1, minWidth: '120px'}}>
+                  {frameAutoError}
+                </Text>
+                <Button
+                  id="studio_frame_error_settings_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.openAutoFrameAiSettings')}>
+                  AI Settings
+                </Button>
+                <Button
+                  id="studio_frame_error_dismiss_btn"
+                  className="studio-btn"
+                  aria-label="Dismiss auto-frame error"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.dismissFrameError')}>
+                  ✕
+                </Button>
+              </HStack>
+            ) : null}
 
             <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
               <Button

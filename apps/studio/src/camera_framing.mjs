@@ -34,6 +34,7 @@ export const EYE_HEIGHT_PRESETS = Object.freeze([
 
 export const FRAME_MAX_FOV_DEG = 100;
 export const MAX_SAVED_BOOKMARKS = 64;
+export const AUTO_FRAME_MAX_STEPS = 4;
 
 /** Converts a 35mm full-frame focal length (mm) to rounded vertical FOV degrees. */
 export function focalLengthToVfovDeg(mm) {
@@ -213,6 +214,132 @@ export function mergeBookmarkNames(sceneNames, savedList) {
       seen.add(key);
       out.push(s);
     }
+  }
+  return out;
+}
+
+/** System prompt enforcing the 6-rule architectural photography rubric (camera-only). */
+export function buildAutoFrameSystemPrompt() {
+  return [
+    'You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.',
+    'Never ask to edit, add, remove, or move 3D geometry.',
+    'Apply these 6 framing rules:',
+    '1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.',
+    '2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.',
+    '3. Clean symmetry or two-point angle: either square up cleanly to a centered opening/wall or hold a confident 25-40deg two-point corner composition.',
+    '4. Natural focal length: pick vertical fovDeg (36x24mm full-frame) between 24 and 72 (typically 38-67 for interiors, 27-53 for exteriors).',
+    '5. Balanced headroom & ground: leave breathing room above roof/ceiling and grounded floor below; do not clip the hero subject.',
+    '6. Minimal displacement: refine the current vantage rather than jumping to the opposite side unless completely blocked.',
+    'Reply with ONLY one JSON object (no markdown prose):',
+    '{"done":boolean,"navigation":"orbit"|"walkthrough","orbit":"thetaDeg phiDeg radiusM","target":"xM yM zM","eyePosition":[x,y,z],"yawDeg":number,"pitchDeg":number,"eyeHeight":number,"fovDeg":number,"critique":"short 1-line note"}',
+    'Omit unused pose fields. Set done=true once framing satisfies all 6 rules.',
+  ].join('\n');
+}
+
+/** Builds a compact per-step user prompt with camera state and scene summary. */
+export function buildAutoFrameUserPrompt(ctx) {
+  const c = ctx && typeof ctx === 'object' ? ctx : {};
+  const payload = {
+    step: Number(c.step) || 1,
+    maxSteps: Number(c.maxSteps) || AUTO_FRAME_MAX_STEPS,
+    navigation: c.navigation || 'orbit',
+    orbit: c.orbit || '',
+    target: c.target || '',
+    fovDeg: Number.isFinite(Number(c.fovDeg)) ? Number(c.fovDeg) : 30,
+    activeBookmark: c.activeBookmark || '',
+    selection: Array.isArray(c.selection) ? c.selection.slice(0, 8) : [],
+    previousCritiques: Array.isArray(c.history) ? c.history.slice(-4) : [],
+    sceneSummary: c.sceneSummary || null,
+  };
+  return 'Evaluate the attached viewport screenshot and return the next camera JSON:\n' + JSON.stringify(payload);
+}
+
+/** Extracts, validates, and clamps a camera proposal JSON object from vision LLM output. */
+export function parseAutoFrameResponse(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    let s = raw.trim();
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
+    if (fenced) s = fenced[1].trim();
+    const first = s.indexOf('{');
+    const last = s.lastIndexOf('}');
+    if (first >= 0 && last > first) s = s.slice(first, last + 1);
+    try {
+      obj = JSON.parse(s);
+    } catch {
+      throw new Error('Auto-frame model returned invalid JSON');
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('Auto-frame response must be a JSON object');
+  }
+  const out = sanitizeCameraRelayPayload(obj);
+  out.done = obj.done === true;
+  out.critique = String(obj.critique || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  if (!out.done && !out.orbit && !out.target && !out.eyePosition && out.fovDeg === undefined) {
+    throw new Error('Auto-frame response contained no camera adjustment');
+  }
+  return out;
+}
+
+/** Validates and clamps a camera relay payload shared by POST /context/camera and Auto-frame. */
+export function sanitizeCameraRelayPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  const navRaw = typeof raw.navigation === 'string' ? raw.navigation.trim().toLowerCase() : '';
+  if (navRaw === 'orbit' || navRaw === 'walkthrough' || navRaw === 'fly') {
+    out.navigation = navRaw;
+  }
+  if (typeof raw.orbit === 'string' && raw.orbit.trim()) {
+    const trimmed = raw.orbit.trim().slice(0, 120);
+    const parsed = parseOrbitString(trimmed);
+    if (parsed) {
+      const rTok = parsed.radiusStr;
+      if (rTok.endsWith('m')) {
+        const rv = Number(rTok.slice(0, -1));
+        const clampedR = Number.isFinite(rv) ? Math.max(0.1, Math.min(5000, rv)) : null;
+        if (clampedR !== null) {
+          out.orbit = `${parsed.thetaDeg.toFixed(2)}deg ${Math.max(1, Math.min(179, parsed.phiDeg)).toFixed(2)}deg ${clampedR.toFixed(3)}m`;
+        }
+      } else {
+        out.orbit = `${parsed.thetaDeg.toFixed(2)}deg ${Math.max(1, Math.min(179, parsed.phiDeg)).toFixed(2)}deg ${rTok}`;
+      }
+    }
+  }
+  if (typeof raw.target === 'string' && raw.target.trim()) {
+    const parts = raw.target.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const nums = parts.slice(0, 3).map((p) => Number(p.replace(/m$/i, '')));
+      if (nums.every((n) => Number.isFinite(n))) {
+        out.target = formatTargetMeters(nums[0], nums[1], nums[2]);
+      }
+    }
+  }
+  const isFiniteScalar = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
+  if (
+    Array.isArray(raw.eyePosition) &&
+    raw.eyePosition.length >= 3 &&
+    raw.eyePosition.slice(0, 3).every(isFiniteScalar)
+  ) {
+    out.eyePosition = raw.eyePosition.slice(0, 3).map((n) => Number(Number(n).toFixed(4)));
+  }
+  if (isFiniteScalar(raw.yawDeg)) {
+    out.yawDeg = Number(Number(raw.yawDeg).toFixed(3));
+  }
+  if (isFiniteScalar(raw.pitchDeg)) {
+    out.pitchDeg = Math.max(-85, Math.min(85, Number(Number(raw.pitchDeg).toFixed(3))));
+  }
+  if (isFiniteScalar(raw.eyeHeight)) {
+    out.eyeHeight = Math.max(0.4, Math.min(4.0, Number(Number(raw.eyeHeight).toFixed(3))));
+  }
+  if (isFiniteScalar(raw.fovDeg)) {
+    out.fovDeg = Math.max(18, Math.min(FRAME_MAX_FOV_DEG, Number(Number(raw.fovDeg).toFixed(2))));
+  }
+  if (typeof raw.jump === 'boolean') {
+    out.jump = raw.jump;
   }
   return out;
 }

@@ -39,7 +39,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/photoreal_prompt.mjs';
 import {
+  buildAutoFrameSystemPrompt,
   mergeBookmarkNames,
+  parseAutoFrameResponse,
+  sanitizeCameraRelayPayload,
   sanitizeSavedBookmark,
   upsertSavedBookmark,
 } from '../src/camera_framing.mjs';
@@ -266,6 +269,152 @@ export function inspectGlbMetadata(glbPath) {
       layerNames,
       cameraOptions,
     };
+  } catch {
+    return empty;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+}
+
+function mulMat4(a, b) {
+  const out = new Float64Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[0 * 4 + r] * b[c * 4 + 0] +
+        a[1 * 4 + r] * b[c * 4 + 1] +
+        a[2 * 4 + r] * b[c * 4 + 2] +
+        a[3 * 4 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+
+function nodeLocalMat4(nd) {
+  if (Array.isArray(nd?.matrix) && nd.matrix.length === 16) {
+    return Float64Array.from(nd.matrix.map((v) => (Number.isFinite(v) ? v : 0)));
+  }
+  const t = Array.isArray(nd?.translation) && nd.translation.length >= 3 ? nd.translation : [0, 0, 0];
+  const r = Array.isArray(nd?.rotation) && nd.rotation.length >= 4 ? nd.rotation : [0, 0, 0, 1];
+  const s = Array.isArray(nd?.scale) && nd.scale.length >= 3 ? nd.scale : [1, 1, 1];
+  const [x, y, z, w] = r;
+  const [sx, sy, sz] = s;
+  const x2 = x + x, y2 = y + y, z2 = z + z;
+  const xx = x * x2, xy = x * y2, xz = x * z2;
+  const yy = y * y2, yz = y * z2, zz = z * z2;
+  const wx = w * x2, wy = w * y2, wz = w * z2;
+  return Float64Array.from([
+    (1 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0,
+    (xy - wz) * sy, (1 - (xx + zz)) * sy, (yz + wx) * sy, 0,
+    (xz + wy) * sz, (yz - wx) * sz, (1 - (xx + yy)) * sz, 0,
+    t[0], t[1], t[2], 1,
+  ]);
+}
+
+/**
+ * Extracts a compact spatial manifest (named meshes + world-space AABB center & size
+ * in meters) from a GLB JSON chunk for AI auto-framing context.
+ */
+export function extractGlbSceneSummary(glbPath, maxItems = 120) {
+  const empty = {bounds: null, items: []};
+  if (!glbPath || !fs.existsSync(glbPath)) return empty;
+  let fd;
+  try {
+    fd = fs.openSync(glbPath, 'r');
+    const header = Buffer.alloc(20);
+    if (fs.readSync(fd, header, 0, 20, 0) < 20) return empty;
+    const magic = header.readUInt32LE(0);
+    const chunkLen = header.readUInt32LE(12);
+    const chunkType = header.readUInt32LE(16);
+    if (magic !== 0x46546c67 || chunkType !== 0x4e4f534a || chunkLen === 0 || chunkLen > 32 * 1024 * 1024) {
+      return empty;
+    }
+    const jsonBuf = Buffer.alloc(chunkLen);
+    if (fs.readSync(fd, jsonBuf, 0, chunkLen, 20) < chunkLen) return empty;
+    const gltf = JSON.parse(jsonBuf.toString('utf8'));
+    const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+    const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+    const accessors = Array.isArray(gltf.accessors) ? gltf.accessors : [];
+    const parent = new Int32Array(nodes.length).fill(-1);
+    for (let i = 0; i < nodes.length; i++) {
+      for (const c of Array.isArray(nodes[i]?.children) ? nodes[i].children : []) {
+        if (Number.isInteger(c) && c >= 0 && c < nodes.length) parent[c] = i;
+      }
+    }
+    const worldCache = new Array(nodes.length).fill(null);
+    const worldOf = (idx, depth = 0) => {
+      if (worldCache[idx]) return worldCache[idx];
+      const local = nodeLocalMat4(nodes[idx]);
+      const p = parent[idx];
+      const m = p >= 0 && depth < 64 ? mulMat4(worldOf(p, depth + 1), local) : local;
+      worldCache[idx] = m;
+      return m;
+    };
+    const items = [];
+    let gMin = [Infinity, Infinity, Infinity];
+    let gMax = [-Infinity, -Infinity, -Infinity];
+    const r2 = (v) => Number(v.toFixed(2));
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (!Number.isInteger(nd?.mesh) || !meshes[nd.mesh]) continue;
+      const mesh = meshes[nd.mesh];
+      const name = String(nd.name || mesh.name || '').trim();
+      const m = worldOf(i);
+      let mn = [Infinity, Infinity, Infinity];
+      let mx = [-Infinity, -Infinity, -Infinity];
+      let hasPos = false;
+      for (const prim of Array.isArray(mesh.primitives) ? mesh.primitives : []) {
+        const acc = Number.isInteger(prim?.attributes?.POSITION) ? accessors[prim.attributes.POSITION] : null;
+        if (!acc || !Array.isArray(acc.min) || !Array.isArray(acc.max) || acc.min.length < 3 || acc.max.length < 3) {
+          continue;
+        }
+        hasPos = true;
+        for (let bx = 0; bx < 2; bx++) {
+          for (let by = 0; by < 2; by++) {
+            for (let bz = 0; bz < 2; bz++) {
+              const px = bx ? acc.max[0] : acc.min[0];
+              const py = by ? acc.max[1] : acc.min[1];
+              const pz = bz ? acc.max[2] : acc.min[2];
+              const wx = m[0] * px + m[4] * py + m[8] * pz + m[12];
+              const wy = m[1] * px + m[5] * py + m[9] * pz + m[13];
+              const wz = m[2] * px + m[6] * py + m[10] * pz + m[14];
+              if (wx < mn[0]) mn[0] = wx; if (wy < mn[1]) mn[1] = wy; if (wz < mn[2]) mn[2] = wz;
+              if (wx > mx[0]) mx[0] = wx; if (wy > mx[1]) mx[1] = wy; if (wz > mx[2]) mx[2] = wz;
+            }
+          }
+        }
+      }
+      if (!hasPos) continue;
+      for (let k = 0; k < 3; k++) {
+        if (mn[k] < gMin[k]) gMin[k] = mn[k];
+        if (mx[k] > gMax[k]) gMax[k] = mx[k];
+      }
+      if (!name || name.startsWith('__') || name.startsWith('Batch_')) continue;
+      const sx = Math.max(0, mx[0] - mn[0]);
+      const sy = Math.max(0, mx[1] - mn[1]);
+      const sz = Math.max(0, mx[2] - mn[2]);
+      items.push({
+        name: name.slice(0, 64),
+        center: [r2((mn[0] + mx[0]) / 2), r2((mn[1] + mx[1]) / 2), r2((mn[2] + mx[2]) / 2)],
+        size: [r2(sx), r2(sy), r2(sz)],
+        _vol: sx * sy * sz + sx * sy + sy * sz + sx * sz,
+      });
+    }
+    items.sort((a, b) => b._vol - a._vol);
+    const trimmed = items.slice(0, Math.max(1, maxItems)).map(({name, center, size}) => ({name, center, size}));
+    const bounds = Number.isFinite(gMin[0])
+      ? {
+          center: [r2((gMin[0] + gMax[0]) / 2), r2((gMin[1] + gMax[1]) / 2), r2((gMin[2] + gMax[2]) / 2)],
+          size: [r2(gMax[0] - gMin[0]), r2(gMax[1] - gMin[1]), r2(gMax[2] - gMin[2])],
+        }
+      : null;
+    return {bounds, items: trimmed};
   } catch {
     return empty;
   } finally {
@@ -878,6 +1027,10 @@ export function createBridgeServer(rawOptions = {}) {
   const photorealEnabled = Boolean(
     photorealCmd || ((photorealProvider === 'gemini' || photorealProvider === 'openai') && photorealApiKey),
   );
+  const frameCmd = String(
+    rawOptions.frameCmd || fileConfig.frameCmd || process.env.STUDIO_FRAME_CMD || '',
+  ).trim();
+  const frameEnabled = Boolean(frameCmd);
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
   const rawCorsOrigin = rawOptions.corsOrigin || fileConfig.corsOrigin || null;
   const displayCorsOrigins = rawCorsOrigin
@@ -1042,6 +1195,7 @@ export function createBridgeServer(rawOptions = {}) {
 
   const projectSubscribers = new Set();
   const sseKeepaliveTimers = new Set();
+  const pendingCaptures = new Map();
   let projectEventSeq = 0;
 
   function broadcastProjectEvent(ev) {
@@ -1398,12 +1552,22 @@ export function createBridgeServer(rawOptions = {}) {
   }
 
   function getHealthPayload() {
-    const capabilities = ['files', 'versions', 'patches', 'context', 'events', 'rebuild', 'bookmarks'];
+    const capabilities = [
+      'files',
+      'versions',
+      'patches',
+      'context',
+      'events',
+      'rebuild',
+      'bookmarks',
+      'camera-relay',
+    ];
     if (runner.id !== 'none') capabilities.push('coding-agent');
     if (watchEnabled) capabilities.push('live-watch');
     if (buildCmd || cliBin) capabilities.push('build');
     if (checkCmd) capabilities.push('checks');
     if (photorealEnabled) capabilities.push('photoreal');
+    if (frameEnabled) capabilities.push('auto-frame');
     return {
       ok: true,
       service: 'three-live-studio-bridge',
@@ -2164,6 +2328,98 @@ export function createBridgeServer(rawOptions = {}) {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/context/camera') {
+      requireJsonContentType(req);
+      const raw = await readBody(req, 64 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const camera = sanitizeCameraRelayPayload(parsed);
+      if (Object.keys(camera).length === 0) {
+        throw new HttpError(400, 'Camera relay payload contained no valid fields');
+      }
+      saveViewerContext({
+        ...viewerContext,
+        camera: {...(viewerContext.camera || {}), ...camera},
+        updatedAt: new Date().toISOString(),
+      });
+      broadcastProjectEvent({type: 'camera', camera});
+      sendJson(res, 200, {ok: true, camera}, cHeaders);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/context/capture') {
+      const hasContentType = Boolean(String(req.headers['content-type'] || '').trim());
+      if (hasContentType) requireJsonContentType(req);
+      if (projectSubscribers.size === 0) {
+        throw new HttpError(503, 'No connected Studio viewport subscribed to /events');
+      }
+      const raw = await readBody(req, 16 * 1024);
+      let parsed = {};
+      if (raw.length > 0) {
+        try {
+          parsed = JSON.parse(raw.toString('utf8'));
+        } catch {
+          throw new HttpError(400, 'Invalid JSON body');
+        }
+      }
+      const maxDimension = Math.max(128, Math.min(2048, Number(parsed.maxDimension) || 768));
+      const mimeType = parsed.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      const requestId = crypto.randomBytes(8).toString('hex');
+      const captured = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingCaptures.delete(requestId);
+          reject(new HttpError(504, 'Timed out waiting for Studio viewport capture'));
+        }, 15000);
+        timer.unref();
+        pendingCaptures.set(requestId, {resolve, reject, timer});
+        broadcastProjectEvent({type: 'capture_request', requestId, maxDimension, mimeType});
+      });
+      sendJson(res, 200, {ok: true, ...captured}, cHeaders);
+      return;
+    }
+
+    const capResultMatch = req.method === 'POST' && /^\/context\/capture-result\/([a-f0-9]+)$/i.exec(pathname);
+    if (capResultMatch) {
+      requireJsonContentType(req);
+      const reqId = capResultMatch[1];
+      const waiter = pendingCaptures.get(reqId);
+      const raw = await readBody(req, 15 * 1024 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      if (!waiter) {
+        sendJson(res, 404, {ok: false, error: 'Unknown or expired capture request'}, cHeaders);
+        return;
+      }
+      clearTimeout(waiter.timer);
+      pendingCaptures.delete(reqId);
+      if (parsed.error) {
+        waiter.reject(new HttpError(502, String(parsed.error).slice(0, 280)));
+      } else {
+        const b64 = String(parsed.imageBase64 || '').trim();
+        if (!b64) {
+          waiter.reject(new HttpError(400, 'imageBase64 is required'));
+        } else {
+          waiter.resolve({
+            imageBase64: b64,
+            mimeType: typeof parsed.mimeType === 'string' && parsed.mimeType ? parsed.mimeType : 'image/png',
+            width: Number(parsed.width) || 0,
+            height: Number(parsed.height) || 0,
+            fovDeg: Number(parsed.fovDeg) || 0,
+          });
+        }
+      }
+      sendJson(res, 200, {ok: true}, cHeaders);
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/events') {
       if (projectSubscribers.size >= MAX_PROJECT_SUBSCRIBERS) {
         throw new HttpError(503, 'Too many active event stream subscribers');
@@ -2202,6 +2458,81 @@ export function createBridgeServer(rawOptions = {}) {
       sseKeepaliveTimers.add(keepalive);
       req.on('close', cleanup);
       res.on('close', cleanup);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/project/scene-summary') {
+      const absModel = modelFile ? path.join(projectDir, modelFile) : null;
+      const summary = extractGlbSceneSummary(absModel, 120);
+      sendJson(res, 200, {ok: true, ...summary, camera: viewerContext.camera}, cHeaders);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/frame') {
+      requireJsonContentType(req);
+      if (!frameEnabled) {
+        throw new HttpError(
+          501,
+          'Bridge auto-framing is not configured. Start with --frame-cmd "<cmd>" or configure a Direct API key in AI Settings.',
+        );
+      }
+      const raw = await readBody(req, 20 * 1024 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const imageBase64 = String(parsed.imageBase64 || '').trim();
+      if (!imageBase64) throw new HttpError(400, 'imageBase64 is required');
+      const mimeType = parsed.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-frame-'));
+      const inFile = path.join(tmpDir, `input.${ext}`);
+      const ctxFile = path.join(tmpDir, 'context.json');
+      const outFile = path.join(tmpDir, 'output.json');
+      try {
+        fs.writeFileSync(inFile, Buffer.from(imageBase64, 'base64'));
+        const contextPayload = {
+          systemPrompt: buildAutoFrameSystemPrompt(),
+          step: Number(parsed.step) || 1,
+          maxSteps: Number(parsed.maxSteps) || 4,
+          navigation: parsed.navigation || 'orbit',
+          orbit: parsed.orbit || '',
+          target: parsed.target || '',
+          fovDeg: parsed.fovDeg,
+          activeBookmark: parsed.activeBookmark || '',
+          selection: Array.isArray(parsed.selection) ? parsed.selection : [],
+          history: Array.isArray(parsed.history) ? parsed.history : [],
+          sceneSummary: parsed.sceneSummary || null,
+        };
+        fs.writeFileSync(ctxFile, JSON.stringify(contextPayload, null, 2), 'utf8');
+        const result = await runProcess(frameCmd, [], {
+          cwd: projectDir,
+          shell: true,
+          stdin: JSON.stringify(contextPayload),
+          env: {
+            ...process.env,
+            STUDIO_PROJECT_DIR: projectDir,
+            STUDIO_FRAME_IN_FILE: inFile,
+            STUDIO_FRAME_CONTEXT_FILE: ctxFile,
+            STUDIO_FRAME_OUT_FILE: outFile,
+            STUDIO_FRAME_MIME_TYPE: mimeType,
+          },
+        });
+        if (result.code !== 0) {
+          const errDetail = (result.stderr || result.stdout || `exit code ${result.code}`).trim().slice(0, 280);
+          throw new HttpError(502, `Auto-frame command failed: ${errDetail}`);
+        }
+        const rawOut = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : result.stdout;
+        const proposal = parseAutoFrameResponse(String(rawOut || ''));
+        sendJson(res, 200, {ok: true, proposal}, cHeaders);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        throw new HttpError(502, (err && err.message) || 'Auto-frame failed');
+      } finally {
+        fs.rmSync(tmpDir, {recursive: true, force: true});
+      }
       return;
     }
 
@@ -2965,6 +3296,11 @@ export function createBridgeServer(rawOptions = {}) {
         // Ignore.
       }
     }
+    for (const [, waiter] of pendingCaptures) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new HttpError(503, 'Bridge closed'));
+    }
+    pendingCaptures.clear();
     projectSubscribers.clear();
   }
 

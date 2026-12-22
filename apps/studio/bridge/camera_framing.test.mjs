@@ -18,9 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {createBridgeServer} from './server.mjs';
+import {createBridgeServer, extractGlbSceneSummary} from './server.mjs';
+import {createStudioMcpHandler, MCP_TOOLS} from './mcp.mjs';
 
 import {
+  buildAutoFrameSystemPrompt,
   closestLensPresetMm,
   focalLengthToVfovDeg,
   formatTargetMeters,
@@ -28,7 +30,9 @@ import {
   LENS_PRESETS,
   levelOrbitString,
   mergeBookmarkNames,
+  parseAutoFrameResponse,
   parseOrbitString,
+  sanitizeCameraRelayPayload,
   sanitizeSavedBookmark,
   squareUpOrbitFromNormal,
   upsertSavedBookmark,
@@ -237,10 +241,16 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   const storage = new Map();
   const attrs = new Map();
   const cameraActions = [];
+  const navCalls = [];
+  let navMode = 'orbit';
   const mockViewer = {
     setAttribute(k, v) {
       attrs.set(k, String(v));
-      if (k === 'data-camera-action') cameraActions.push(JSON.parse(String(v)));
+      if (k === 'data-camera-action') {
+        const parsed = JSON.parse(String(v));
+        cameraActions.push(parsed);
+        navCalls.push('action:' + navMode);
+      }
     },
     getAttribute(k) {
       return attrs.has(k) ? attrs.get(k) : null;
@@ -250,6 +260,21 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     },
     removeAttribute(k) {
       attrs.delete(k);
+    },
+    getNavigationMode() {
+      return navMode;
+    },
+    setNavigationMode(m) {
+      navMode = m;
+      navCalls.push('nav:' + m);
+    },
+    walkthroughController: {
+      getMode: () => navMode,
+      setNavigationMode: (m) => {
+        navMode = m;
+        navCalls.push('nav:' + m);
+      },
+      getPose: () => ({position: [1.5, 0, -3.2], yawDeg: 42, pitchDeg: -4, eyeHeight: 1.25}),
     },
     getCameraOrbit() {
       return {theta: 0.4, phi: Math.PI / 2, radius: 4.5};
@@ -336,6 +361,28 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('viewerBookmarkName'), 'Living');
     hosts['studio.resetCamera'].run({args: {}});
     assert.equal(state.get('viewerBookmarkName'), '');
+
+    // 7. openAutoFrameAiSettings switches modal to direct, collapses photoSettingsOpen,
+    //    and leaves persisted backendMode untouched.
+    state.set('backendMode', 'bridge');
+    state.set('photoSettingsOpen', true);
+    state.set('backendModalOpen', false);
+    storage.clear();
+    hosts['studio.openAutoFrameAiSettings'].run({args: {}});
+    assert.equal(state.get('backendMode'), 'direct');
+    assert.equal(state.get('photoSettingsOpen'), false);
+    assert.equal(state.get('backendModalOpen'), true);
+    assert.equal(storage.has('studio.backendMode'), false);
+    assert.equal(storage.has('backendMode'), false);
+
+    // 8. Switching from walkthrough to an orbit saved bookmark exits walkthrough
+    //    BEFORE emitting data-camera-action (so deactivateWalkthrough does not clobber pose).
+    navMode = 'walkthrough';
+    state.set('navigation', 'walkthrough');
+    navCalls.length = 0;
+    hosts['studio.selectBookmark'].run({args: {name: 'Kitchen'}});
+    assert.equal(navMode, 'orbit');
+    assert.deepEqual(navCalls.slice(0, 2), ['nav:orbit', 'action:orbit']);
   } finally {
     for (const id of activeTimers) realClearTimeout(id);
     globalThis.setTimeout = realSetTimeout;
@@ -345,5 +392,230 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     globalThis.localStorage = prevLs;
     globalThis.Aether = prevAether;
     fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+});
+
+test('Auto-frame prompt/parser clamps bounds and enforces strict JSON', () => {
+  const sys = buildAutoFrameSystemPrompt();
+  assert.match(sys, /ONLY the virtual camera/i);
+  assert.match(sys, /6 framing rules/i);
+
+  const parsed = parseAutoFrameResponse(
+    '```json\n{"done":false,"navigation":"orbit","orbit":"32.5deg 220deg -5m","target":"1m 2m 3m","fovDeg":140,"critique":"  Step   back  "}\n```',
+  );
+  assert.equal(parsed.done, false);
+  assert.equal(parsed.orbit, '32.50deg 179.00deg 0.100m');
+  assert.equal(parsed.target, '1.0000m 2.0000m 3.0000m');
+  assert.equal(parsed.fovDeg, 100);
+  assert.equal(parsed.critique, 'Step back');
+
+  const doneOnly = parseAutoFrameResponse('{"done":true,"critique":"Balanced framing"}');
+  assert.equal(doneOnly.done, true);
+  assert.throws(() => parseAutoFrameResponse('not json'));
+  assert.throws(() => parseAutoFrameResponse('{"done":false}'));
+
+  const clamped = sanitizeCameraRelayPayload({fovDeg: 5, eyeHeight: 9, pitchDeg: -120});
+  assert.equal(clamped.fovDeg, 18);
+  assert.equal(clamped.eyeHeight, 4);
+  assert.equal(clamped.pitchDeg, -85);
+
+  // Null/empty/boolean optional fields from LLM JSON must be ignored, not coerced to 0.
+  const nulls = sanitizeCameraRelayPayload({
+    orbit: '10deg 90deg 5m',
+    fovDeg: null,
+    eyeHeight: null,
+    yawDeg: '',
+    pitchDeg: false,
+    eyePosition: [null, null, null],
+  });
+  assert.equal(nulls.fovDeg, undefined);
+  assert.equal(nulls.eyeHeight, undefined);
+  assert.equal(nulls.yawDeg, undefined);
+  assert.equal(nulls.pitchDeg, undefined);
+  assert.equal(nulls.eyePosition, undefined);
+});
+
+test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI parity', async () => {
+  // UI parity: 1-click Auto-frame button with NO prompt input box inside Frame popover.
+  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  assert.match(indexSrc, /id="studio_frame_auto_btn"/);
+  assert.match(indexSrc, /id="studio_frame_auto_cancel_btn"/);
+  assert.match(indexSrc, /id="studio_frame_undo_btn"/);
+  assert.match(indexSrc, /id="studio_frame_auto_error"/);
+  assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
+  assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
+  assert.match(indexSrc, /walkPoseJson:\s*e\.walkPoseJson/);
+  for (const rel of [
+    'src/host_functions/web.ts',
+    'src/host_functions/android.kt',
+    'src/host_functions/ios.swift',
+  ]) {
+    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    for (const h of [
+      'studio.autoFrameShot',
+      'studio.cancelAutoFrame',
+      'studio.undoFrame',
+      'studio.dismissFrameError',
+      'studio.openAutoFrameAiSettings',
+      '/project/frame',
+      '/project/scene-summary',
+      'capture_request',
+      'eyePosition',
+    ]) {
+      assert.ok(src.includes(h), `${rel} missing ${h}`);
+    }
+    if (rel !== 'src/host_functions/web.ts') {
+      assert.ok(src.includes('walkPoseJson'), `${rel} missing walkPoseJson`);
+    }
+  }
+  const webSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  assert.match(
+    webSrc,
+    /function callDirectVisionAutoFrame[\s\S]{0,600}anthropic-dangerous-direct-browser-access/,
+  );
+  assert.ok(webSrc.includes('exitWalkthroughIfEnteringOrbit'));
+  assert.ok(webSrc.includes('captureWalkthroughPose'));
+
+  // MCP declares studio_set_camera & studio_capture_viewport.
+  const toolNames = MCP_TOOLS.map((t) => t.name);
+  assert.ok(toolNames.includes('studio_set_camera'));
+  assert.ok(toolNames.includes('studio_capture_viewport'));
+
+  // Minimal GLB with a translated named node for scene-summary.
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-studio-frame-'));
+  const gltf = {
+    asset: {version: '2.0'},
+    scene: 0,
+    scenes: [{nodes: [0]}],
+    nodes: [{name: 'HeroWall', mesh: 0, translation: [2, 1, 0]}],
+    meshes: [{name: 'HeroWall', primitives: [{attributes: {POSITION: 0}}]}],
+    accessors: [{count: 8, min: [-1, -1, -0.2], max: [1, 1, 0.2]}],
+  };
+  const jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const pad = (4 - (jsonBuf.length % 4)) % 4;
+  const padded = Buffer.concat([jsonBuf, Buffer.alloc(pad, 0x20)]);
+  const hdr = Buffer.alloc(20);
+  hdr.writeUInt32LE(0x46546c67, 0);
+  hdr.writeUInt32LE(2, 4);
+  hdr.writeUInt32LE(20 + padded.length, 8);
+  hdr.writeUInt32LE(padded.length, 12);
+  hdr.writeUInt32LE(0x4e4f534a, 16);
+  const glbPath = path.join(projectDir, 'scene.glb');
+  fs.writeFileSync(glbPath, Buffer.concat([hdr, padded]));
+
+  const summary = extractGlbSceneSummary(glbPath);
+  assert.equal(summary.items.length, 1);
+  assert.deepEqual(summary.items[0].center, [2, 1, 0]);
+  assert.deepEqual(summary.items[0].size, [2, 2, 0.4]);
+
+  // Bridge without --frame-cmd returns 501.
+  const srvNoFrame = await startBridge(projectDir);
+  try {
+    const r501 = await fetch(srvNoFrame.baseUrl + '/project/frame', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({imageBase64: 'AA=='}),
+    });
+    assert.equal(r501.status, 501);
+  } finally {
+    await srvNoFrame.close();
+  }
+
+  // Bridge with --frame-cmd + SSE capture relay + MCP tools.
+  const fakeScript = path.join(projectDir, 'frame.mjs');
+  fs.writeFileSync(
+    fakeScript,
+    `import fs from 'node:fs'; fs.writeFileSync(process.env.STUDIO_FRAME_OUT_FILE, JSON.stringify({done:true,orbit:'20deg 90deg 6m',fovDeg:53,critique:'Looks sharp'}));`,
+  );
+  const bridge = createBridgeServer({
+    projectDir,
+    model: 'scene.glb',
+    host: '127.0.0.1',
+    port: 0,
+    frameCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)}`,
+  });
+  await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
+  const {port} = bridge.server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const health = await (await fetch(baseUrl + '/health')).json();
+    assert.ok(health.capabilities.includes('auto-frame'));
+    assert.ok(health.capabilities.includes('camera-relay'));
+
+    const sumRes = await (await fetch(baseUrl + '/project/scene-summary')).json();
+    assert.equal(sumRes.ok, true);
+    assert.equal(sumRes.items[0].name, 'HeroWall');
+
+    const frRes = await (
+      await fetch(baseUrl + '/project/frame', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({imageBase64: 'AA==', step: 1}),
+      })
+    ).json();
+    assert.equal(frRes.ok, true);
+    assert.equal(frRes.proposal.done, true);
+    assert.equal(frRes.proposal.fovDeg, 53);
+
+    // Subscribe to /events and verify studio_set_camera + studio_capture_viewport relay.
+    const sseAbort = new AbortController();
+    const sseEvents = [];
+    const sseResp = await fetch(baseUrl + '/events', {signal: sseAbort.signal});
+    const reader = sseResp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const pump = (async () => {
+      try {
+        while (true) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, {stream: true});
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const ev = JSON.parse(line.slice(5).trim());
+            sseEvents.push(ev);
+            if (ev.type === 'capture_request') {
+              await fetch(baseUrl + '/context/capture-result/' + ev.requestId, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({imageBase64: 'iVBORw==', mimeType: 'image/png', width: 64, height: 48, fovDeg: 53}),
+              });
+            }
+          }
+        }
+      } catch {
+        // Aborted on cleanup.
+      }
+    })();
+
+    const mcp = createStudioMcpHandler({bridgeUrl: baseUrl});
+    const setRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {name: 'studio_set_camera', arguments: {orbit: '30deg 90deg 7m', fovDeg: 38}},
+    });
+    assert.equal(setRes.result.isError, undefined);
+
+    const capRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {name: 'studio_capture_viewport', arguments: {maxDimension: 512}},
+    });
+    assert.equal(capRes.result.isError, undefined);
+    assert.equal(capRes.result.content[0].type, 'image');
+    assert.equal(capRes.result.content[0].data, 'iVBORw==');
+    assert.ok(sseEvents.some((e) => e.type === 'camera' && e.camera.fovDeg === 38));
+
+    sseAbort.abort();
+    await pump;
+  } finally {
+    bridge.close();
+    bridge.server.closeAllConnections?.();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
